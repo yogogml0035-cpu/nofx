@@ -27,12 +27,24 @@ function formatNumber(value: number, decimals: number = 2): string {
   return value.toFixed(decimals)
 }
 
-// Format duration from minutes
-function formatDuration(minutes: number): string {
-  if (!minutes || minutes <= 0) return '-'
-  if (minutes < 60) return `${minutes.toFixed(0)}m`
-  if (minutes < 1440) return `${(minutes / 60).toFixed(1)}h`
-  return `${(minutes / 1440).toFixed(1)}d`
+// Format real holding duration from seconds (Item #31 / A1): <60s shows seconds,
+// <1h shows minutes+seconds, otherwise hours+minutes+seconds. No integer-minute truncation.
+function formatHoldingDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '-'
+  if (seconds < 60) return `${Math.floor(seconds)}s`
+  const mins = Math.floor(seconds / 60)
+  const secs = Math.floor(seconds % 60)
+  if (mins < 60) return `${mins}m${secs.toString().padStart(2, '0')}s`
+  const hours = Math.floor(mins / 60)
+  return `${hours}h${(mins % 60).toString().padStart(2, '0')}m${secs.toString().padStart(2, '0')}s`
+}
+
+// Display a small non-zero amount without hiding it as 0.00.
+function formatAmount(value: number): string {
+  if (Math.abs(value) >= 100) return value.toFixed(2)
+  if (Math.abs(value) >= 0.01) return value.toFixed(4)
+  if (value === 0) return '0.000000'
+  return value.toFixed(6)
 }
 
 // Format date
@@ -233,30 +245,32 @@ function DirectionStatsCard({ stat, language }: { stat: DirectionStats; language
 function PositionRow({ position }: { position: HistoricalPosition }) {
   const side = position.side || ''
   const isLong = side.toUpperCase() === 'LONG'
-  const realizedPnl = position.realized_pnl || 0
-  const isProfitable = realizedPnl >= 0
+  // Profit = net (Item #31 / A2): prefer net_pnl, fall back to realized_pnl (migrated rows).
+  const netPnl = position.net_pnl ?? position.realized_pnl ?? 0
+  const grossPnl = position.gross_pnl ?? position.realized_pnl ?? 0
+  const entryFee = position.entry_fee ?? 0
+  const exitFee = position.exit_fee ?? 0
+  const fundingFee = position.funding_fee ?? 0
+  const isProfitable = netPnl >= 0
   const sideColor = isLong ? '#0ECB81' : '#F6465D'
   const pnlColor = isProfitable ? '#0ECB81' : '#F6465D'
 
-  // Calculate holding time
+  // Calculate real holding time in seconds
   const entryTime = position.entry_time ? new Date(position.entry_time).getTime() : 0
   const exitTime = position.exit_time ? new Date(position.exit_time).getTime() : 0
-  const holdingMinutes = entryTime && exitTime && exitTime > entryTime ? (exitTime - entryTime) / 60000 : 0
+  const holdingSeconds = entryTime && exitTime && exitTime > entryTime ? (exitTime - entryTime) / 1000 : 0
 
-  // Calculate PnL percentage based on entry price
+  // Margin return on net PnL: net / (entry price × base quantity / actual leverage).
   const entryPrice = position.entry_price || 0
   const exitPrice = position.exit_price || 0
+  const displayQty = position.entry_quantity || position.quantity || 0
+  const leverage = position.leverage || 1
   let pnlPct = 0
-  if (entryPrice > 0) {
-    if (isLong) {
-      pnlPct = ((exitPrice - entryPrice) / entryPrice) * 100
-    } else {
-      pnlPct = ((entryPrice - exitPrice) / entryPrice) * 100
-    }
+  const margin = entryPrice > 0 && displayQty > 0 && leverage > 0 ? (entryPrice * displayQty) / leverage : 0
+  if (margin > 0) {
+    pnlPct = (netPnl / margin) * 100
   }
 
-  // Use entry_quantity for display (original position size)
-  const displayQty = position.entry_quantity || position.quantity || 0
 
   return (
     <tr
@@ -304,13 +318,17 @@ function PositionRow({ position }: { position: HistoricalPosition }) {
 
       {/* P&L */}
       <td className="py-3 px-4 text-right">
-        <div className="font-mono font-semibold" style={{ color: pnlColor }}>
+        <div className="font-mono font-semibold" style={{ color: pnlColor }} title={`net = gross − entry fee − exit fee + funding
+net ${formatAmount(netPnl)} = gross ${formatAmount(grossPnl)} − ${formatAmount(entryFee)} − ${formatAmount(exitFee)} + ${formatAmount(fundingFee)}
+source: ${position.pnl_source || 'unknown'}; exit: ${position.exit_source || 'unknown'}`}>
           {isProfitable ? '+' : ''}
-          {formatNumber(realizedPnl)}
+          {formatAmount(netPnl)}
+          <span className="ml-1 text-[10px] font-normal" style={{ color: '#848E9C' }}>net</span>
         </div>
         <div className="text-xs" style={{ color: pnlColor }}>
           {pnlPct >= 0 ? '+' : ''}
           {pnlPct.toFixed(2)}%
+          <span className="ml-1" style={{ color: '#848E9C' }}>margin return</span>
         </div>
       </td>
 
@@ -323,7 +341,7 @@ function PositionRow({ position }: { position: HistoricalPosition }) {
 
       {/* Duration */}
       <td className="py-3 px-4 text-center text-sm" style={{ color: '#848E9C' }}>
-        {formatDuration(holdingMinutes)}
+        {formatHoldingDuration(holdingSeconds)}
       </td>
 
       {/* Exit Time */}
@@ -409,7 +427,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             new Date(a.exit_time || 0).getTime() - new Date(b.exit_time || 0).getTime()
           break
         case 'pnl':
-          comparison = (a.realized_pnl || 0) - (b.realized_pnl || 0)
+          comparison = (a.net_pnl ?? a.realized_pnl ?? 0) - (b.net_pnl ?? b.realized_pnl ?? 0)
           break
         case 'pnl_pct': {
           const aPrice = a.entry_price || 1
@@ -818,16 +836,16 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
                 <span
                   style={{
                     color:
-                      filteredAndSortedPositions.reduce((sum, p) => sum + (p.realized_pnl || 0), 0) >= 0
+                      filteredAndSortedPositions.reduce((sum, p) => sum + (p.net_pnl ?? p.realized_pnl ?? 0), 0) >= 0
                         ? '#0ECB81'
                         : '#F6465D',
                   }}
                 >
-                  {filteredAndSortedPositions.reduce((sum, p) => sum + (p.realized_pnl || 0), 0) >= 0
+                  {filteredAndSortedPositions.reduce((sum, p) => sum + (p.net_pnl ?? p.realized_pnl ?? 0), 0) >= 0
                     ? '+'
                     : ''}
                   {formatNumber(
-                    filteredAndSortedPositions.reduce((sum, p) => sum + (p.realized_pnl || 0), 0)
+                    filteredAndSortedPositions.reduce((sum, p) => sum + (p.net_pnl ?? p.realized_pnl ?? 0), 0)
                   )}
                 </span>
               </span>

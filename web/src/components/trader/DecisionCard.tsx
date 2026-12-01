@@ -112,6 +112,52 @@ function ActionCard({ action, language, onSymbolClick }: { action: DecisionActio
         </div>
       </div>
 
+      {/* Protection result (Item #31 / A4): requested vs confirmed identity/price, status and reason */}
+      {isProtectionUpdate && action.protection_result && (
+        <div className="mt-2 pt-2 text-xs leading-relaxed" style={{ borderTop: '1px solid #2B3139' }}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span style={{ color: '#848E9C' }}>保护更新结果</span>
+            <span
+              className="px-2 py-0.5 rounded font-semibold"
+              style={{
+                background: action.protection_status === 'applied'
+                  ? 'rgba(14,203,129,0.12)'
+                  : action.protection_status === 'unchanged'
+                    ? 'rgba(240,185,11,0.12)'
+                    : action.protection_status === 'pending'
+                      ? 'rgba(240,185,11,0.12)'
+                      : 'rgba(246,70,93,0.12)',
+                color: action.protection_status === 'applied'
+                  ? '#0ECB81'
+                  : action.protection_status === 'rejected'
+                    ? '#F6465D'
+                    : '#F0B90B',
+              }}
+            >
+              {action.protection_status === 'applied' ? '已回读确认生效'
+                : action.protection_status === 'unchanged' ? '无需修改'
+                  : action.protection_status === 'pending' ? '状态待确认' : '已拒绝'}
+            </span>
+            {action.protection_old_price !== undefined && action.protection_new_price !== undefined && (
+              <span className="font-mono" style={{ color: '#EAECEF' }}>
+                {formatPrice(action.protection_old_price)} → {formatPrice(action.protection_new_price)}
+              </span>
+            )}
+            {action.protection_order_id && (
+              <span className="font-mono" style={{ color: '#848E9C' }}>
+                生效单号 {action.protection_order_id}
+              </span>
+            )}
+            {action.protection_confirm_source && (
+              <span style={{ color: '#848E9C' }}>确认来源 {action.protection_confirm_source}</span>
+            )}
+          </div>
+          {!action.success && action.error && (
+            <div className="mt-1" style={{ color: '#F6465D' }}>{action.error}</div>
+          )}
+        </div>
+      )}
+
       {/* Protection update: the new trigger price */}
       {isProtectionUpdate && (
         <div className="mt-2 pt-2 flex items-center gap-2 text-sm" style={{ borderTop: '1px solid #2B3139' }}>
@@ -121,6 +167,13 @@ function ActionCard({ action, language, onSymbolClick }: { action: DecisionActio
           <span className="font-mono font-semibold" style={{ color: config.color }}>
             {formatPrice(protectionPrice)}
           </span>
+        </div>
+      )}
+
+      {/* Order identity: decimal string to avoid JS precision loss (Item #31 / A3) */}
+      {action.order_id_string && (
+        <div className="mt-2 text-xs font-mono" style={{ color: '#848E9C' }}>
+          order/trade id: {action.order_id_string}
         </div>
       )}
 

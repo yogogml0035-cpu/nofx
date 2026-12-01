@@ -38,8 +38,19 @@ export interface Position {
   leverage: number
   unrealized_pnl: number
   unrealized_pnl_pct: number
+  unrealized_pnl_pct_basis?: string // margin = 保证金收益率
   liquidation_price: number
   margin_used: number
+  // Item #31 / A1：真实入场时刻、状态快照时刻、持仓秒数与来源
+  entry_time_ms?: number
+  snapshot_time_ms?: number
+  holding_seconds?: number
+  entry_time_source?: string // db_position / entry_fill / first_observed / ...
+  entry_fee?: number
+  exit_fee?: number
+  funding_fee?: number
+  last_protection_result?: string
+  open_decision_id?: number
 }
 
 export interface DecisionAction {
@@ -54,6 +65,16 @@ export interface DecisionAction {
   confidence?: number     // AI confidence (0-100)
   reasoning?: string      // Brief reasoning
   order_id: number
+  // 大整数订单 ID 的十进制字符串（JS number 超过 2^53 会丢精度，Item #31 / A3）
+  order_id_string?: string
+  invalidation?: string   // 开仓证伪条件原文（A5）
+  // 保护动作结果（A4）
+  protection_result?: string
+  protection_status?: string // applied / unchanged / rejected / pending
+  protection_order_id?: string
+  protection_old_price?: number
+  protection_new_price?: number
+  protection_confirm_source?: string
   timestamp: string
   success: boolean
   error?: string
@@ -163,7 +184,22 @@ export interface HistoricalPosition {
   exit_price: number
   exit_order_id: string
   exit_time: string
+  // realized_pnl 承载净额（Profit = 净额，Item #31 / A2）；以下字段给出毛额、费用与来源
   realized_pnl: number
+  gross_pnl?: number
+  net_pnl?: number
+  entry_fee?: number
+  exit_fee?: number
+  funding_fee?: number
+  pnl_source?: string
+  fee_source?: string
+  exit_source?: string
+  open_decision_id?: number
+  close_decision_id?: number
+  run_id?: string
+  source?: string
+  source_note?: string
+  leverage_source?: string
   fee: number
   leverage: number
   status: string

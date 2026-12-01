@@ -7,6 +7,17 @@ import { PositionHistory } from '../components/trader/PositionHistory'
 import { PunkAvatar, getTraderAvatar } from '../components/common/PunkAvatar'
 import { confirmToast, notify } from '../lib/notify'
 import { formatPrice, formatQuantity } from '../utils/format'
+
+// Real holding duration (Item #31 / A1): seconds under a minute, minutes+seconds under an hour.
+function formatHoldingDuration(seconds?: number): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return '-'
+  if (seconds < 60) return `${Math.floor(seconds)}s`
+  const mins = Math.floor(seconds / 60)
+  const secs = Math.floor(seconds % 60)
+  if (mins < 60) return `${mins}m${secs.toString().padStart(2, '0')}s`
+  const hours = Math.floor(mins / 60)
+  return `${hours}h${(mins % 60).toString().padStart(2, '0')}m${secs.toString().padStart(2, '0')}s`
+}
 import { t, type Language } from '../i18n/translations'
 import { LogOut, Loader2, Eye, EyeOff, Copy, Check } from 'lucide-react'
 import { DeepVoidBackground } from '../components/common/DeepVoidBackground'
@@ -686,6 +697,12 @@ export function TraderDashboardPage({
                             {t('traderDashboard.uPnL', language)}
                           </th>
                           <th
+                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center hidden md:table-cell"
+                            title="Holding duration since the real entry time"
+                          >
+                            {t('positionHistory.duration', language)}
+                          </th>
+                          <th
                             className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
                             title={t('liqPrice', language)}
                           >
@@ -775,6 +792,16 @@ export function TraderDashboardPage({
                                 {pos.unrealized_pnl >= 0 ? '+' : ''}
                                 {pos.unrealized_pnl.toFixed(2)}
                               </span>
+                            </td>
+                            <td
+                              className="px-1 py-3 font-mono whitespace-nowrap text-center text-nofx-text-muted hidden md:table-cell"
+                              title={
+                                pos.entry_time_ms
+                                  ? `opened ${new Date(pos.entry_time_ms).toLocaleString()} (${pos.entry_time_source || 'unknown'})`
+                                  : '入场时间待确认'
+                              }
+                            >
+                              {pos.entry_time_ms ? formatHoldingDuration(pos.holding_seconds) : '入场时间待确认'}
                             </td>
                             <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-muted hidden md:table-cell">
                               {formatPrice(pos.liquidation_price)}
