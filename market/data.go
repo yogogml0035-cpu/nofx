@@ -3,6 +3,7 @@ package market
 import (
 	"fmt"
 	"math"
+	"nofx/canonical"
 	"nofx/logger"
 	"strings"
 	"time"
@@ -134,20 +135,10 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 }
 
 // Normalize normalizes symbol
-// For crypto: ensures it's a USDT trading pair
+// For crypto: ensures it's a USDT trading pair.
+// 归一化只经 canonical.Symbol（Item #31 / A1 的唯一入口），不在这里各自处理字符串。
 func Normalize(symbol string) string {
-	symbol = strings.ToUpper(symbol)
-
-	// Remove exchange-specific separators (Gate uses BTC_USDT, OKX uses BTC-USDT-SWAP)
-	symbol = strings.ReplaceAll(symbol, "_", "")
-	symbol = strings.ReplaceAll(symbol, "-SWAP", "")
-	symbol = strings.ReplaceAll(symbol, "-", "")
-
-	// For regular crypto assets
-	if strings.HasSuffix(symbol, "USDT") {
-		return symbol
-	}
-	return symbol + "USDT"
+	return canonical.WithQuote(symbol)
 }
 
 // MatchKey returns the exchange-agnostic comparison key for a trading pair:
@@ -155,9 +146,7 @@ func Normalize(symbol string) string {
 // "BTC/USDT", "BTC-USDT" and "BTC_USDT" all become "BTCUSDT". A bare ticker
 // that merely ends in the letters SWAP (e.g. "XSWAP") is left untouched.
 func MatchKey(symbol string) string {
-	s := strings.ToUpper(strings.TrimSpace(symbol))
-	s = strings.TrimSuffix(s, "-SWAP")
-	return strings.NewReplacer("/", "", "-", "", "_", "").Replace(s)
+	return canonical.Symbol(symbol)
 }
 
 // QuoteCurrency returns the quote currency of a pair (USDT, USDC or USD), or

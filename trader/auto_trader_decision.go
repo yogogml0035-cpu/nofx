@@ -1,6 +1,8 @@
 package trader
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"nofx/kernel"
@@ -9,6 +11,7 @@ import (
 	"nofx/store"
 	"nofx/telemetry"
 	"nofx/trader/types"
+	"strings"
 	"time"
 )
 
@@ -204,7 +207,8 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 		// Calculate P&L percentage (based on margin)
 		pnlPct := calculatePnLPercentage(unrealizedPnl, marginUsed)
 
-		result = append(result, map[string]interface{}{
+		// 真实入场时刻、持仓秒数与已付费用：页面与模型使用同一来源（Item #31 / A1）。
+		item := map[string]interface{}{
 			"symbol":             symbol,
 			"side":               side,
 			"entry_price":        entryPrice,
@@ -215,7 +219,28 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			"unrealized_pnl_pct": pnlPct,
 			"liquidation_price":  liquidationPrice,
 			"margin_used":        marginUsed,
-		})
+			"unrealized_pnl_pct_basis": "margin",
+			"snapshot_time_ms":   time.Now().UTC().UnixMilli(),
+		}
+		if at.store != nil {
+			if dbPos, err := at.store.Position().GetOpenPositionBySymbol(at.id, symbol, side); err == nil && dbPos != nil {
+				item["entry_fee"] = dbPos.EntryFee
+				item["exit_fee"] = dbPos.ExitFee
+				item["funding_fee"] = dbPos.FundingFee
+				item["entry_time_ms"] = dbPos.EntryTime
+				item["entry_time_source"] = "db_position"
+			  	if dbPos.EntryTime > 0 {
+					seconds := time.Now().UnixMilli() - dbPos.EntryTime
+					if seconds < 0 {
+						seconds = 0
+					}
+					item["holding_seconds"] = seconds / 1000
+				}
+				item["last_protection_result"] = dbPos.LastProtectionResult
+				item["open_decision_id"] = dbPos.OpenDecisionID
+			}
+		}
+		result = append(result, item)
 	}
 
 	return result, nil
@@ -507,4 +532,61 @@ func (at *AutoTrader) recordOrderFill(orderRecordID int64, exchangeOrderID, symb
 // GetOpenOrders returns open orders (pending SL/TP) from exchange
 func (at *AutoTrader) GetOpenOrders(symbol string) ([]OpenOrder, error) {
 	return at.trader.GetOpenOrders(symbol)
+}
+
+// persistModelUsage 把每次实际模型调用的 usage/request 留痕落库（Item #31 / A8）。
+// provider 未返回 usage 时 UsageSource=unavailable，数字保持 0 且 UsagePresent=false。
+func (at *AutoTrader) persistModelUsage(record *store.DecisionRecord, decision *kernel.FullDecision) {
+	if at.store == nil || record == nil || decision == nil || decision.ModelUsage == nil {
+		return
+	}
+	if decision.SkippedReason != "" {
+		return
+	}
+	u := decision.ModelUsage
+	result := "success"
+	if u.ErrorMessage != "" {
+		result = "error"
+		if strings.Contains(strings.ToLower(u.ErrorMessage), "timeout") || strings.Contains(strings.ToLower(u.ErrorMessage), "deadline") {
+			result = "timeout"
+		}
+	}
+	row := &store.AIUsageRecord{
+		TraderID:         at.id,
+		DecisionID:       record.ID,
+		CycleNumber:      record.CycleNumber,
+		Attempt:          u.Attempts,
+		Model:            u.Model,
+		Provider:         u.Provider,
+		GatewayURL:       u.GatewayURL,
+		RequestID:        u.RequestID,
+		FinishReason:     u.FinishReason,
+		PromptTokens:     u.PromptTokens,
+		CompletionTokens: u.CompletionTokens,
+		TotalTokens:      u.TotalTokens,
+		ReasoningTokens:  u.ReasoningTokens,
+		CachedTokens:     u.CachedTokens,
+		UsagePresent:     u.UsagePresent,
+		UsageSource:      u.UsageSource,
+		RawUsageSummary:  u.RawUsageSummary,
+		RequestHash:      hashContent(decision.SystemPrompt + "\n" + decision.UserPrompt),
+		ResponseHash:     hashContent(decision.RawResponse),
+		StartedAt:        u.StartedAt,
+		EndedAt:          u.EndedAt,
+		DurationMs:       u.DurationMs,
+		Result:           result,
+		ErrorMessage:     u.ErrorMessage,
+	}
+	if err := at.store.AIUsage().Save(row); err != nil {
+		at.logWarnf("⚠️ Failed to persist model usage: %v", err)
+	}
+}
+
+// hashContent 返回内容的 SHA-256（16 进制），空内容保留空串。
+func hashContent(content string) string {
+	if content == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"nofx/canonical"
 	"time"
 
 	"gorm.io/gorm"
@@ -91,7 +92,20 @@ type DecisionAction struct {
 	ClosePercent float64   `json:"close_percent,omitempty"`
 	Confidence   int       `json:"confidence,omitempty"` // AI confidence (0-100)
 	Reasoning    string    `json:"reasoning,omitempty"`  // Brief reasoning
-	OrderID      int64     `json:"order_id"`
+	// OrderID 交易所订单/成交 ID。大整数在 JSON 里另有十进制字符串（OrderIDString），
+	// 前端与外部调用方必须使用字符串以避免 JS 精度丢失（Item #31 / A3）。
+	OrderID       int64  `json:"order_id"`
+	OrderIDString string `json:"order_id_string,omitempty"`
+	// Invalidation 开仓时模型给出的证伪条件原文（Item #31 / A5）。
+	Invalidation string `json:"invalidation,omitempty"`
+	// ProtectionResult 结构化保护动作结果：请求值/结果/错误/旧新生效值/确认来源/时间
+	// （Item #31 / A4）。下一轮 prompt 从仓位记录读取同一份结果。
+	ProtectionResult      string `json:"protection_result,omitempty"`
+	ProtectionStatus      string `json:"protection_status,omitempty"` // applied / unchanged / rejected / pending
+	ProtectionOrderID     string `json:"protection_order_id,omitempty"`
+	ProtectionOldPrice    float64 `json:"protection_old_price,omitempty"`
+	ProtectionNewPrice    float64 `json:"protection_new_price,omitempty"`
+	ProtectionConfirmSource string `json:"protection_confirm_source,omitempty"`
 	Timestamp    time.Time `json:"timestamp"`
 	Success      bool      `json:"success"`
 	Error        string    `json:"error"`
@@ -312,4 +326,38 @@ func (s *DecisionStore) GetLastCycleNumber(traderID string) (int, error) {
 		return 0, nil
 	}
 	return *cycleNumber, nil
+}
+
+// FindOpenDecisionContext 找到建立该仓位生命周期的开仓决策记录与依据（Item #31 / A5）。
+// 用于：开仓决策保存先于 OrderSync 落库、或历史迁移未回填 entry_reason 时，下一轮仍能读到原依据。
+func (s *DecisionStore) FindOpenDecisionContext(traderID, symbol string, entryMs int64) (decisionID int64, reasoning, invalidation string, ok bool) {
+	if entryMs <= 0 {
+		return 0, "", "", false
+	}
+	var rows []*DecisionRecordDB
+	err := s.db.Where("trader_id = ? AND timestamp >= ? AND timestamp <= ?",
+		traderID, time.UnixMilli(entryMs-60_000).UTC(), time.UnixMilli(entryMs+180_000).UTC()).
+		Order("timestamp ASC").Limit(100).Find(&rows).Error
+	if err != nil {
+		return 0, "", "", false
+	}
+	for _, row := range rows {
+		var actions []DecisionAction
+		if err := json.Unmarshal([]byte(row.Decisions), &actions); err != nil {
+			continue
+		}
+		for _, action := range actions {
+			if !action.Success {
+				continue
+			}
+			if action.Action != "open_long" && action.Action != "open_short" {
+				continue
+			}
+			if canonical.Symbol(action.Symbol) != canonical.Symbol(symbol) {
+				continue
+			}
+			return row.ID, action.Reasoning, action.Invalidation, true
+		}
+	}
+	return 0, "", "", false
 }

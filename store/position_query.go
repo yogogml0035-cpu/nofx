@@ -19,34 +19,49 @@ type TraderStats struct {
 	AvgWin         float64 `json:"avg_win"`
 	AvgLoss        float64 `json:"avg_loss"`
 	MaxDrawdownPct float64 `json:"max_drawdown_pct"`
+	// PnLBasis 统计口径：net = 毛额 − 双边手续费 + 资金费（Item #31 / A2）。
+	PnLBasis string `json:"pnl_basis"`
+	// RunID 统计覆盖的运行段；空表示全部可归属记录。
+	RunID string `json:"run_id,omitempty"`
+}
+
+// effectiveNetPnL 返回一条已平仓记录的净额。
+// 新记录与迁移后的记录由 net_pnl 提供；尚未迁移的旧记录按 毛额−费用 回退（不隐藏费用）。
+func effectiveNetPnL(pos TraderPosition) float64 {
+	if pos.PnLSource != "" {
+		return pos.NetPnL
+	}
+	return pos.RealizedPnL - pos.Fee
 }
 
 // GetPositionStats gets position statistics
 func (s *PositionStore) GetPositionStats(traderID string) (map[string]interface{}, error) {
 	stats := make(map[string]interface{})
 
-	type result struct {
-		Total    int
-		Wins     int
-		TotalPnL float64
-		TotalFee float64
-	}
-	var r result
-
-	err := s.db.Model(&TraderPosition{}).
-		Select("COUNT(*) as total, SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END) as wins, COALESCE(SUM(realized_pnl), 0) as total_pnl, COALESCE(SUM(fee), 0) as total_fee").
-		Where("trader_id = ? AND status = ?", traderID, "CLOSED").
-		Scan(&r).Error
-	if err != nil {
+	var positions []TraderPosition
+	if err := s.db.Where("trader_id = ? AND status = ?", traderID, "CLOSED").Find(&positions).Error; err != nil {
 		return nil, err
 	}
 
-	stats["total_trades"] = r.Total
-	stats["win_trades"] = r.Wins
-	stats["total_pnl"] = r.TotalPnL
-	stats["total_fee"] = r.TotalFee
-	if r.Total > 0 {
-		stats["win_rate"] = float64(r.Wins) / float64(r.Total) * 100
+	var wins, total int
+	var totalNet, totalFee float64
+	for _, pos := range positions {
+		total++
+		net := effectiveNetPnL(pos)
+		totalNet += net
+		totalFee += pos.Fee
+		if net > 0 {
+			wins++
+		}
+	}
+
+	stats["total_trades"] = total
+	stats["win_trades"] = wins
+	stats["total_pnl"] = totalNet
+	stats["total_fee"] = totalFee
+	stats["pnl_basis"] = "net"
+	if total > 0 {
+		stats["win_rate"] = float64(wins) / float64(total) * 100
 	} else {
 		stats["win_rate"] = 0.0
 	}
@@ -54,12 +69,22 @@ func (s *PositionStore) GetPositionStats(traderID string) (map[string]interface{
 	return stats, nil
 }
 
-// GetFullStats gets complete trading statistics
+// GetFullStats gets complete trading statistics.
+// 胜率、盈亏因子、夏普与回撤都以净额计算，并与提示词/页面标注同一口径（Item #31 / A2）。
 func (s *PositionStore) GetFullStats(traderID string) (*TraderStats, error) {
-	stats := &TraderStats{}
+	return s.GetFullStatsForRun(traderID, "")
+}
 
+// GetFullStatsForRun 只统计可归属指定运行段（runID 为空表示该 trader 全部记录）的已平仓记录。
+func (s *PositionStore) GetFullStatsForRun(traderID, runID string) (*TraderStats, error) {
+	stats := &TraderStats{PnLBasis: "net", RunID: runID}
+
+	query := s.db.Where("trader_id = ? AND status = ?", traderID, "CLOSED")
+	if runID != "" {
+		query = query.Where("run_id = ?", runID)
+	}
 	var count int64
-	if err := s.db.Model(&TraderPosition{}).Where("trader_id = ? AND status = ?", traderID, "CLOSED").Count(&count).Error; err != nil {
+	if err := query.Model(&TraderPosition{}).Count(&count).Error; err != nil {
 		return nil, err
 	}
 	if count == 0 {
@@ -78,17 +103,21 @@ func (s *PositionStore) GetFullStats(traderID string) (*TraderStats, error) {
 	var totalWin, totalLoss float64
 
 	for _, pos := range positions {
+		if runID != "" && pos.RunID != runID {
+			continue
+		}
+		net := effectiveNetPnL(pos)
 		stats.TotalTrades++
-		stats.TotalPnL += pos.RealizedPnL
+		stats.TotalPnL += net
 		stats.TotalFee += pos.Fee
-		pnls = append(pnls, pos.RealizedPnL)
+		pnls = append(pnls, net)
 
-		if pos.RealizedPnL > 0 {
+		if net > 0 {
 			stats.WinTrades++
-			totalWin += pos.RealizedPnL
-		} else if pos.RealizedPnL < 0 {
+			totalWin += net
+		} else if net < 0 {
 			stats.LossTrades++
-			totalLoss += -pos.RealizedPnL
+			totalLoss += -net
 		}
 	}
 
@@ -116,15 +145,34 @@ func (s *PositionStore) GetFullStats(traderID string) (*TraderStats, error) {
 
 // RecentTrade recent trade record
 type RecentTrade struct {
-	Symbol       string  `json:"symbol"`
-	Side         string  `json:"side"`
-	EntryPrice   float64 `json:"entry_price"`
-	ExitPrice    float64 `json:"exit_price"`
-	RealizedPnL  float64 `json:"realized_pnl"`
-	PnLPct       float64 `json:"pnl_pct"`
-	EntryTime    int64   `json:"entry_time"`
-	ExitTime     int64   `json:"exit_time"`
-	HoldDuration string  `json:"hold_duration"`
+	Symbol  string  `json:"symbol"`
+	Side    string  `json:"side"`
+	EntryPrice float64 `json:"entry_price"`
+	ExitPrice  float64 `json:"exit_price"`
+	// RealizedPnL 沿用字段名承载净额（Profit = 净额，Item #31 / A2）；毛额单独给出。
+	RealizedPnL float64 `json:"realized_pnl"`
+	GrossPnL    float64 `json:"gross_pnl"`
+	NetPnL      float64 `json:"net_pnl"`
+	EntryFee    float64 `json:"entry_fee"`
+	ExitFee     float64 `json:"exit_fee"`
+	FundingFee  float64 `json:"funding_fee"`
+	// PnLPct 保证金收益率（净额 ÷ 开仓保证金），口径随 PnLPctBasis 标注。
+	PnLPct      float64 `json:"pnl_pct"`
+	PnLPctBasis string  `json:"pnl_pct_basis"`
+	Leverage    int     `json:"leverage"`
+	EntryTime   int64   `json:"entry_time"`
+	ExitTime    int64   `json:"exit_time"`
+	HoldDuration string `json:"hold_duration"`
+	HoldSeconds int64  `json:"hold_seconds"`
+	// ExitSource 退出来源：model / exchange_stop / manual / unknown。
+	ExitSource string `json:"exit_source"`
+	// CloseReason 平仓原因（同步/对账/模型等）。
+	CloseReason string `json:"close_reason"`
+	// OpenDecisionID / CloseDecisionID 对应决策记录 ID，0 = 未知。
+	OpenDecisionID  int64 `json:"open_decision_id"`
+	CloseDecisionID int64 `json:"close_decision_id"`
+	// PnLSource 毛额来源，unknown 字段不伪造（Item #31 / A3）。
+	PnLSource string `json:"pnl_source"`
 }
 
 // GetRecentTrades gets recent closed trades
@@ -140,26 +188,40 @@ func (s *PositionStore) GetRecentTrades(traderID string, limit int) ([]RecentTra
 
 	var trades []RecentTrade
 	for _, pos := range positions {
+		net := effectiveNetPnL(pos)
 		t := RecentTrade{
-			Symbol:      pos.Symbol,
-			Side:        strings.ToLower(pos.Side),
-			EntryPrice:  pos.EntryPrice,
-			ExitPrice:   pos.ExitPrice,
-			RealizedPnL: pos.RealizedPnL,
-			EntryTime:   pos.EntryTime / 1000, // Convert ms to seconds for API compatibility
+			Symbol:          pos.Symbol,
+			Side:            strings.ToLower(pos.Side),
+			EntryPrice:      pos.EntryPrice,
+			ExitPrice:       pos.ExitPrice,
+			RealizedPnL:     net,
+			GrossPnL:        pos.GrossPnL,
+			NetPnL:          net,
+			EntryFee:        pos.EntryFee,
+			ExitFee:         pos.ExitFee,
+			FundingFee:      pos.FundingFee,
+			PnLPctBasis:     "margin",
+			Leverage:        pos.Leverage,
+			EntryTime:       pos.EntryTime / 1000, // Convert ms to seconds for API compatibility
+			ExitSource:      pos.ExitSource,
+			CloseReason:     pos.CloseReason,
+			OpenDecisionID:  pos.OpenDecisionID,
+			CloseDecisionID: pos.CloseDecisionID,
+			PnLSource:       pos.PnLSource,
 		}
 
 		if pos.ExitTime > 0 {
 			t.ExitTime = pos.ExitTime / 1000 // Convert ms to seconds
 			durationMs := pos.ExitTime - pos.EntryTime
 			t.HoldDuration = formatDurationMs(durationMs)
+			t.HoldSeconds = durationMs / 1000
 		}
 
-		if pos.EntryPrice > 0 {
-			if t.Side == "long" {
-				t.PnLPct = (pos.ExitPrice - pos.EntryPrice) / pos.EntryPrice * 100 * float64(pos.Leverage)
-			} else {
-				t.PnLPct = (pos.EntryPrice - pos.ExitPrice) / pos.EntryPrice * 100 * float64(pos.Leverage)
+		// 保证金收益率：盈亏 ÷ 开仓保证金（名义价值 ÷ 真实成交杠杆），与历史表标注一致。
+		if pos.EntryPrice > 0 && pos.EntryQuantity > 0 && pos.Leverage > 0 {
+			margin := pos.EntryPrice * pos.EntryQuantity / float64(pos.Leverage)
+			if margin > 0 {
+				t.PnLPct = net / margin * 100
 			}
 		}
 
@@ -251,8 +313,8 @@ func (s *PositionStore) GetSymbolStats(traderID string, limit int) ([]SymbolStat
 		}
 		s := symbolMap[pos.Symbol]
 		s.TotalTrades++
-		s.TotalPnL += pos.RealizedPnL
-		if pos.RealizedPnL > 0 {
+		s.TotalPnL += effectiveNetPnL(pos)
+		if effectiveNetPnL(pos) > 0 {
 			s.WinTrades++
 		}
 
@@ -341,8 +403,8 @@ func (s *PositionStore) GetHoldingTimeStats(traderID string) ([]HoldingTimeStats
 
 		r := rangeStats[rangeKey]
 		r.count++
-		r.totalPnL += pos.RealizedPnL
-		if pos.RealizedPnL > 0 {
+		r.totalPnL += effectiveNetPnL(pos)
+		if effectiveNetPnL(pos) > 0 {
 			r.wins++
 		}
 	}
@@ -387,8 +449,8 @@ func (s *PositionStore) GetDirectionStats(traderID string) ([]DirectionStats, er
 		}
 		s := sideStats[pos.Side]
 		s.TradeCount++
-		s.TotalPnL += pos.RealizedPnL
-		if pos.RealizedPnL > 0 {
+		s.TotalPnL += effectiveNetPnL(pos)
+		if effectiveNetPnL(pos) > 0 {
 			s.WinRate++
 		}
 	}

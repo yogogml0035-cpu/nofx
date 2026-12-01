@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"nofx/canonical"
 	"strings"
 	"time"
 
@@ -101,8 +102,8 @@ func (s *PositionStore) GetHistorySummary(traderID string) (*HistorySummary, err
 	s.db.Where("trader_id = ? AND status = ?", traderID, "CLOSED").
 		Order("exit_time DESC").Limit(20).Find(&recent)
 	for _, pos := range recent {
-		summary.RecentPnL += pos.RealizedPnL
-		if pos.RealizedPnL > 0 {
+		summary.RecentPnL += effectiveNetPnL(pos)
+		if effectiveNetPnL(pos) > 0 {
 			summary.RecentWinRate++
 		}
 	}
@@ -131,7 +132,7 @@ func (s *PositionStore) calculateStreaks(traderID string, summary *HistorySummar
 	isFirst := true
 
 	for _, pos := range positions {
-		isWin := pos.RealizedPnL > 0
+		isWin := effectiveNetPnL(pos) > 0
 
 		if isFirst {
 			if isWin {
@@ -237,6 +238,9 @@ func (s *PositionStore) CreateFromClosedPnL(traderID, exchangeID, exchangeType s
 	}
 
 	nowMs := time.Now().UTC().UnixMilli()
+	// 交易所已给已实现盈亏：按毛额入账；费用为合计值，无法拆到单边时标 legacy_aggregate，
+	// 净额按 毛额 − 合计费用 计算（Item #31 / A2）。
+	net := record.RealizedPnL - record.Fee
 	pos := &TraderPosition{
 		TraderID:           traderID,
 		ExchangeID:         exchangeID,
@@ -252,7 +256,13 @@ func (s *PositionStore) CreateFromClosedPnL(traderID, exchangeID, exchangeType s
 		ExitOrderID:        record.OrderID,
 		ExitTime:           exitTimeMs,
 		RealizedPnL:        record.RealizedPnL,
+		GrossPnL:           record.RealizedPnL,
+		EntryFee:           record.Fee,
+		ExitFee:            0,
+		NetPnL:             net,
 		Fee:                record.Fee,
+		PnLSource:          "exchange_reported",
+		FeeSource:          "legacy_aggregate",
 		Leverage:           record.Leverage,
 		Status:             "CLOSED",
 		CloseReason:        record.CloseType,
@@ -305,4 +315,67 @@ func (s *PositionStore) SyncClosedPositions(traderID, exchangeID, exchangeType s
 		}
 	}
 	return created, skipped, nil
+}
+
+// UpdateOpenPositionEntryContext 把开仓决策的原依据、失效条件与结构快照绑定到真实仓位生命周期
+// （Item #31 / A5）。只更新 OPEN 记录，重启后仍可读。
+func (s *PositionStore) UpdateOpenPositionEntryContext(traderID, symbol, side string, openDecisionID int64, reason, invalidation, structure string) error {
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	updates := map[string]interface{}{
+		"open_decision_id": openDecisionID,
+		"entry_reason":     reason,
+		"invalidation":     invalidation,
+		"entry_structure":  structure,
+		"updated_at":       time.Now().UTC().UnixMilli(),
+	}
+	result := s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", traderID, symbol, side, PositionStatusOpen).
+		Updates(updates)
+	if result.Error != nil {
+		return fmt.Errorf("failed to persist entry context: %w", result.Error)
+	}
+	return nil
+}
+
+// UpdateOpenPositionCloseDecision 记录平仓决策 ID 与退出来源（model）。
+func (s *PositionStore) UpdateOpenPositionCloseDecision(traderID, symbol, side string, closeDecisionID int64, exitSource string) error {
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	return s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", traderID, symbol, side, PositionStatusOpen).
+		Updates(map[string]interface{}{
+			"close_decision_id": closeDecisionID,
+			"exit_source":       exitSource,
+			"updated_at":        time.Now().UTC().UnixMilli(),
+		}).Error
+}
+
+// UpdatePositionProtectionResult 把最近一次保护动作的结构化结果写到真实仓位，供下一轮 prompt 读取。
+func (s *PositionStore) UpdatePositionProtectionResult(traderID, symbol, side, summary string, atMs int64) error {
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	return s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", traderID, symbol, side, PositionStatusOpen).
+		Updates(map[string]interface{}{
+			"last_protection_result": summary,
+			"protection_updated_at":  atMs,
+			"updated_at":             time.Now().UTC().UnixMilli(),
+		}).Error
+}
+
+// UpdateOpenPositionLeverage 写入真实成交杠杆（开仓成交后由 trader 决策路径调用）。
+func (s *PositionStore) UpdateOpenPositionLeverage(traderID, symbol, side string, leverage int) error {
+	if leverage <= 0 {
+		return nil
+	}
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	return s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", traderID, symbol, side, PositionStatusOpen).
+		Updates(map[string]interface{}{
+			"leverage":        leverage,
+			"leverage_source": "decision",
+			"updated_at":      time.Now().UTC().UnixMilli(),
+		}).Error
 }
