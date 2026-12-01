@@ -189,12 +189,6 @@ func (at *AutoTrader) runCycle() error {
 		}
 	}
 
-	// Record AI charge (track cost regardless of decision outcome)
-	if aiDecision != nil && at.store != nil {
-		if chargeErr := at.store.AICharge().Record(at.id, at.aiModel, at.config.AIModel, 0); chargeErr != nil {
-			at.logWarnf("⚠️ Failed to record AI charge: %v", chargeErr)
-		}
-	}
 
 	if err != nil {
 		at.consecutiveAIFailures++
@@ -231,6 +225,7 @@ func (at *AutoTrader) runCycle() error {
 			at.logWarnf("⚠ Failed to save decision record: %v", saveErr)
 		} else {
 			at.persistModelUsage(record, aiDecision)
+			at.recordAICharge(record.ID)
 		}
 
 		// In safe mode, don't return error — keep the loop running to retry next cycle
@@ -383,6 +378,7 @@ func (at *AutoTrader) runCycle() error {
 	} else {
 		at.persistDecisionAttribution(record, ctx)
 		at.persistModelUsage(record, aiDecision)
+		at.recordAICharge(record.ID)
 	}
 
 	return nil

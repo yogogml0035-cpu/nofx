@@ -6,6 +6,7 @@ package trader
 // 开仓路径不再使用旧内嵌行情路径（⑮ 已删除）。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"nofx/kernel"
@@ -158,13 +159,17 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 	status := result.Status
 	if status == "" {
 		status = "rejected"
+		if err != nil && isUnknownProtectionOutcome(err) {
+			// 传输/超时等结果未知：先标“状态待确认”，回读后才按实态结算（Item #31 / A4 V6）。
+			status = "pending"
+		}
 	}
 	actionRecord.ProtectionStatus = status
 	actionRecord.ProtectionOrderID = result.EffectiveOrderID
 	actionRecord.ProtectionOldPrice = result.OldPrice
 	actionRecord.ProtectionNewPrice = result.NewPrice
 	actionRecord.ProtectionConfirmSource = result.ConfirmSource
-	if err != nil {
+	if err != nil && status != "pending" {
 		status = "rejected"
 		actionRecord.ProtectionStatus = status
 	}
@@ -621,4 +626,25 @@ func (at *AutoTrader) executePartialCloseWithRecord(decision *kernel.Decision, a
 	logger.Infof("  ✓ Partially closed %s %s: contracts=%s remaining=%s fillPrice=%.6g",
 		strings.ToLower(side), decision.Symbol, result.Contracts, result.Remaining, result.FillPrice)
 	return nil
+}
+
+// isUnknownProtectionOutcome 判断保护写操作的结果是否属于“状态待确认”：
+// 传输中断、超时、连接重置等无法从响应判定成败的情况。显式业务拒绝不算未知。
+func isUnknownProtectionOutcome(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"timeout", "deadline exceeded", "connection reset", "broken pipe",
+		"unexpected eof", "i/o timeout", "temporary failure", "connection refused",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }

@@ -590,3 +590,13 @@ func hashContent(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(sum[:])
 }
+
+// recordAICharge 记录固定估价（source=estimate），并绑定本轮决策 ID，使费用与逻辑调用可关联。
+func (at *AutoTrader) recordAICharge(decisionID int64) {
+	if at.store == nil || strings.TrimSpace(at.aiModel) == "" {
+		return
+	}
+	if err := at.store.AICharge().Record(at.id, at.aiModel, at.config.AIModel, decisionID); err != nil {
+		at.logWarnf("⚠️ Failed to record AI charge: %v", err)
+	}
+}

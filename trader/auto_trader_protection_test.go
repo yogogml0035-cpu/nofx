@@ -4,6 +4,7 @@ package trader
 // 持仓不存在拒绝、保护丢失时立即平仓、每轮持仓信息带当前止损止盈。
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -324,4 +325,19 @@ func TestSortDecisionsPutsProtectionUpdatesBeforeOpen(t *testing.T) {
 		[]string{sorted[1].Action, sorted[2].Action}, "保护修改先于开新仓")
 	assert.Equal(t, "open_long", sorted[3].Action)
 	assert.Equal(t, "wait", sorted[4].Action)
+}
+
+// Item #31 / A4 V6：传输/超时等结果未知先标 pending（状态待确认），不凭入参记成功/拒绝。
+func TestUpdateProtectionUnknownOutcomeIsPending(t *testing.T) {
+	stub := &protectionStub{positions: longPosition(), updateError: context.DeadlineExceeded}
+	at := newProtectionAutoTrader(stub)
+	action := &store.DecisionAction{}
+
+	err := at.executeDecisionWithRecord(&kernel.Decision{
+		Symbol: "DOGE_USDT", Action: "update_stop_loss", StopLoss: 0.052,
+	}, action)
+	require.Error(t, err)
+	assert.Equal(t, "pending", action.ProtectionStatus)
+	assert.Contains(t, action.ProtectionResult, "status=pending")
+	assert.Contains(t, action.ProtectionResult, "deadline exceeded")
 }
