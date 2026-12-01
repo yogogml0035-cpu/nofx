@@ -42,6 +42,15 @@ type positionRow struct {
 	CloseDecisionID int64   `json:"close_decision_id"`
 	Leverage        int     `json:"leverage"`
 	LeverageSource  string  `json:"leverage_source"`
+	// Item #31 复核修复（H1/H2/H4/H5）：本轮必须持久化并可核对的字段。
+	EntryTimeSource      string `json:"entry_time_source"`
+	StopOrderID          string `json:"stop_order_id"`
+	StopOrderSource      string `json:"stop_order_source"`
+	EntryReason          string `json:"entry_reason"`
+	Invalidation         string `json:"invalidation"`
+	EntryStructure       string `json:"entry_structure"`
+	LastProtectionResult string `json:"last_protection_result"`
+	FundingSource        string `json:"funding_source"`
 }
 
 type holdingCheck struct {
@@ -56,26 +65,65 @@ type holdingCheck struct {
 }
 
 type report struct {
-	DBPath        string        `json:"db_path"`
-	GeneratedAt   string        `json:"generated_at_utc"`
-	TraderID      string        `json:"trader_id"`
-	Positions     []positionRow `json:"positions"`
-	WindowTotals  totals        `json:"window_totals"`
-	AllTotals     totals        `json:"all_totals"`
-	EquityFirst   equityPoint   `json:"equity_first"`
-	DecisionCount int           `json:"decision_count"`
-	HoldingSample holdingSample `json:"holding_sample_171"`
-	HoldingCheck  holdingCheck  `json:"holding_check_83"`
+	DBPath        string           `json:"db_path"`
+	GeneratedAt   string           `json:"generated_at_utc"`
+	TraderID      string           `json:"trader_id"`
+	Positions     []positionRow    `json:"positions"`
+	WindowTotals  totals           `json:"window_totals"`
+	AllTotals     totals           `json:"all_totals"`
+	EquityFirst   equityPoint      `json:"equity_first"`
+	DecisionCount int              `json:"decision_count"`
+	HoldingSample holdingSample    `json:"holding_sample_171"`
+	HoldingCheck  holdingCheck     `json:"holding_check_83"`
+	Backfill      backfillCheck    `json:"backfill_check"`
+	OpenContext   openContextCheck `json:"open_decision_context_170"`
+	Prompts       promptsReport    `json:"prompts"`
+}
+
+// openContextCheck 验证 H1：运行时 FindOpenDecisionContext 在真实 #170 开仓时刻返回 #175 及其
+// CoT 摘要/失效条件（不依赖迁移后的仓位字段）。
+type openContextCheck struct {
+	PositionID     int64  `json:"position_id"`
+	EntryUTC       string `json:"entry_utc"`
+	DecisionID     int64  `json:"decision_id"`
+	OK             bool   `json:"ok"`
+	ReasoningChars int    `json:"reasoning_characters"`
+	Invalidation   string `json:"invalidation"`
+}
+
+// backfillCheck 汇总 H1/H2/H4/H5 的持久字段覆盖情况（逐仓位明细见 positions）。
+type backfillCheck struct {
+	Positions                    int               `json:"positions"`
+	EntryTimeSourceNonEmpty      int               `json:"entry_time_source_non_empty"`
+	EntryTimeSourceByValue       map[string]int    `json:"entry_time_source_by_value"`
+	StopOrderIDs                 map[string]string `json:"stop_order_ids"` // id -> stop_order_id（仅非空）
+	StopOrderMissingExchangeStop []int64           `json:"stop_order_missing_for_exchange_stop,omitempty"`
+	EntryReasonNonEmpty14        int               `json:"entry_reason_non_empty_positions_7_14"`
+	InvalidationNonEmpty14       int               `json:"invalidation_non_empty_positions_7_14"`
+	EntryStructureNonEmpty14     int               `json:"entry_structure_non_empty_positions_7_14"`
+	LastProtectionNonEmpty14     int               `json:"last_protection_non_empty_positions_7_14"`
+	ProtectionFailureEvents      int               `json:"protection_failure_events_in_decisions"`
+	PositionsWithLastFailure     int               `json:"positions_with_last_result_rejected"`
+	FundingSourceNonEmpty        int               `json:"funding_source_non_empty"`
+}
+
+// promptsReport 是候选代码渲染的下一轮 prompt 证据（H1/H10）。
+type promptsReport struct {
+	SamplesRendered int            `json:"samples_rendered"`
+	EmptyInputs     int            `json:"empty_inputs"`
+	Prompt171       promptSample   `json:"prompt_171"`
+	RenderedDir     string         `json:"rendered_dir"`
+	AtLeast         []promptSample `json:"at_least_97_176_321"`
 }
 
 type totals struct {
-	Count      int     `json:"count"`
-	Gross      float64 `json:"gross_usdt"`
-	Fees       float64 `json:"fees_usdt"`
-	Funding    float64 `json:"funding_usdt"`
-	Net        float64 `json:"net_usdt"`
-	NetWins    int     `json:"net_wins"`
-	ZeroPnL    int     `json:"zero_pnl"`
+	Count   int     `json:"count"`
+	Gross   float64 `json:"gross_usdt"`
+	Fees    float64 `json:"fees_usdt"`
+	Funding float64 `json:"funding_usdt"`
+	Net     float64 `json:"net_usdt"`
+	NetWins int     `json:"net_wins"`
+	ZeroPnL int     `json:"zero_pnl"`
 }
 
 type equityPoint struct {
@@ -99,6 +147,9 @@ func main() {
 	dbPath := flag.String("db", ".nofx-local/item-31-implementation/db/data.db", "database copy path")
 	outPath := flag.String("out", "", "write JSON report to this path (optional)")
 	holdingPath := flag.String("holding", ".nofx-local/item-31-implementation/holding-duration-check.json", "frozen holding-duration fixture")
+	samplesDir := flag.String("samples", "", "investigation raw/samples directory (render candidate prompts, optional)")
+	renderOut := flag.String("render-out", "", "write candidate-rendered prompts to this directory (optional)")
+	prompt171 := flag.String("prompt-171", "", "write the #170→#171 next-round prompt evidence file (optional)")
 	flag.Parse()
 
 	st, err := store.New(*dbPath)
@@ -108,7 +159,8 @@ func main() {
 	defer st.Close()
 
 	var traderID string
-	if err := st.GormDB().Raw("SELECT id FROM traders ORDER BY created_at DESC LIMIT 1").Scan(&traderID).Error; err != nil || traderID == "" {
+	// 选有真实持仓的 trader（冻结库里有 14 个仓位的 DeepSeek trader），不按创建时间猜测。
+	if err := st.GormDB().Raw(`SELECT trader_id FROM trader_positions GROUP BY trader_id ORDER BY COUNT(*) DESC LIMIT 1`).Scan(&traderID).Error; err != nil || traderID == "" {
 		fatal("read trader: %v (id=%q)", err, traderID)
 	}
 
@@ -129,6 +181,10 @@ func main() {
 			Source: pos.Source, SourceNote: pos.SourceNote, RunID: pos.RunID,
 			ExitSource: pos.ExitSource, OpenDecisionID: pos.OpenDecisionID,
 			CloseDecisionID: pos.CloseDecisionID, Leverage: pos.Leverage, LeverageSource: pos.LeverageSource,
+			EntryTimeSource: pos.EntryTimeSource, StopOrderID: pos.StopOrderID,
+			StopOrderSource: pos.StopOrderSource, EntryReason: pos.EntryReason,
+			Invalidation: pos.Invalidation, EntryStructure: pos.EntryStructure,
+			LastProtectionResult: pos.LastProtectionResult, FundingSource: pos.FundingSource,
 		}
 		if pos.ExitTime > pos.EntryTime && pos.EntryTime > 0 {
 			row.HoldSeconds = (pos.ExitTime - pos.EntryTime) / 1000
@@ -177,9 +233,9 @@ func main() {
 			realSeconds := snapshotUTC.Unix() - samplePos.EntryTime/1000
 			rep.HoldingSample = holdingSample{
 				DecisionID: rec.ID, DecisionCycle: rec.CycleNumber, PositionID: samplePos.ID,
-				SnapshotUTC: snapshotUTC.Format(time.RFC3339),
-				EntryUTC:    time.UnixMilli(samplePos.EntryTime).UTC().Format(time.RFC3339),
-				RealSeconds: realSeconds,
+				SnapshotUTC:   snapshotUTC.Format(time.RFC3339),
+				EntryUTC:      time.UnixMilli(samplePos.EntryTime).UTC().Format(time.RFC3339),
+				RealSeconds:   realSeconds,
 				PromptHolding: extractHolding(rec.InputPrompt),
 			}
 			if realSeconds > 0 {
@@ -189,6 +245,21 @@ func main() {
 	}
 
 	rep.HoldingCheck = verifyHoldingFixture(st, *holdingPath)
+	rep.Backfill = verifyBackfillFields(rep.Positions, st, traderID)
+	rep.OpenContext = checkOpenDecisionContext(st, traderID)
+
+	if *samplesDir != "" {
+		prompts, samples, err := renderCandidatePrompts(st, traderID, *samplesDir, *renderOut)
+		if err != nil {
+			fatal("render candidate prompts: %v", err)
+		}
+		rep.Prompts = prompts
+		if *prompt171 != "" {
+			if err := writePrompt171(*prompt171, samples); err != nil {
+				fatal("write #171 prompt evidence: %v", err)
+			}
+		}
+	}
 
 	payload, _ := json.MarshalIndent(rep, "", "  ")
 	fmt.Println(string(payload))
@@ -236,6 +307,85 @@ func main() {
 		fmt.Fprintf(os.Stderr, "#171 real seconds = %d (want 204)\n", rep.HoldingSample.RealSeconds)
 		failed = true
 	}
+
+	// Item #31 C2 回填字段：真实副本逐项核对（不符即失败，不隐藏）。
+	fmt.Fprintln(os.Stderr, "\n=== item31 backfill fields ===")
+	fmt.Fprintf(os.Stderr, "entry_time_source non-empty: %d/%d %v\n",
+		rep.Backfill.EntryTimeSourceNonEmpty, rep.Backfill.Positions, rep.Backfill.EntryTimeSourceByValue)
+	if rep.Backfill.EntryTimeSourceNonEmpty != rep.Backfill.Positions || rep.Backfill.Positions == 0 {
+		fmt.Fprintln(os.Stderr, "entry_time_source coverage MISMATCH")
+		failed = true
+	}
+	expectedStops := map[string]string{
+		"8": "2126700339347329024", "9": "2126710637382864896", "12": "2126758347351789568",
+	}
+	for id, want := range expectedStops {
+		if got := rep.Backfill.StopOrderIDs[id]; got != want {
+			fmt.Fprintf(os.Stderr, "position %s stop_order_id=%q want %q\n", id, got, want)
+			failed = true
+		}
+	}
+	if len(rep.Backfill.StopOrderMissingExchangeStop) > 0 {
+		fmt.Fprintf(os.Stderr, "exchange_stop positions missing stop_order_id: %v\n", rep.Backfill.StopOrderMissingExchangeStop)
+		failed = true
+	}
+	fmt.Fprintf(os.Stderr, "positions 7-14: reason=%d invalidation=%d structure=%d last_protection=%d (want 8 each)\n",
+		rep.Backfill.EntryReasonNonEmpty14, rep.Backfill.InvalidationNonEmpty14,
+		rep.Backfill.EntryStructureNonEmpty14, rep.Backfill.LastProtectionNonEmpty14)
+	if rep.Backfill.EntryReasonNonEmpty14 != 8 || rep.Backfill.InvalidationNonEmpty14 != 8 ||
+		rep.Backfill.EntryStructureNonEmpty14 != 8 || rep.Backfill.LastProtectionNonEmpty14 != 8 {
+		fmt.Fprintln(os.Stderr, "positions 7-14 backfill coverage MISMATCH")
+		failed = true
+	}
+	fmt.Fprintf(os.Stderr, "protection failure events in decisions = %d (want 51); positions with last result rejected = %d\n",
+		rep.Backfill.ProtectionFailureEvents, rep.Backfill.PositionsWithLastFailure)
+	if rep.Backfill.ProtectionFailureEvents != 51 {
+		fmt.Fprintln(os.Stderr, "protection failure event count MISMATCH")
+		failed = true
+	}
+	if rep.Backfill.FundingSourceNonEmpty != rep.Backfill.Positions {
+		fmt.Fprintf(os.Stderr, "funding_source non-empty %d/%d MISMATCH\n",
+			rep.Backfill.FundingSourceNonEmpty, rep.Backfill.Positions)
+		failed = true
+	}
+
+	fmt.Fprintf(os.Stderr, "open decision context (position %d, entry %s): decision=%d ok=%v reason_chars=%d invalidation=%q\n",
+		rep.OpenContext.PositionID, rep.OpenContext.EntryUTC, rep.OpenContext.DecisionID,
+		rep.OpenContext.OK, rep.OpenContext.ReasoningChars, rep.OpenContext.Invalidation)
+	if !rep.OpenContext.OK || rep.OpenContext.DecisionID != 175 || rep.OpenContext.ReasoningChars == 0 || rep.OpenContext.Invalidation == "" {
+		fmt.Fprintln(os.Stderr, "runtime open decision context fallback MISMATCH")
+		failed = true
+	}
+
+	if *samplesDir != "" {
+		fmt.Fprintf(os.Stderr, "\n=== candidate prompt render ===\n")
+		fmt.Fprintf(os.Stderr, "rendered=%d empty=%d atLeast=%d renderedDir=%s\n",
+			rep.Prompts.SamplesRendered, rep.Prompts.EmptyInputs, len(rep.Prompts.AtLeast), rep.Prompts.RenderedDir)
+		if rep.Prompts.SamplesRendered != 36 || rep.Prompts.EmptyInputs != 1 {
+			fmt.Fprintln(os.Stderr, "prompt sample coverage MISMATCH (want 36 valid + 1 empty)")
+			failed = true
+		}
+		if rep.Prompts.Prompt171.DecisionID != 176 {
+			fmt.Fprintln(os.Stderr, "#171 prompt sample missing")
+			failed = true
+		} else {
+			userPrompt, err := os.ReadFile(rep.Prompts.Prompt171.UserPromptPath)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "read #171 rendered prompt: %v\n", err)
+				failed = true
+			} else {
+				required := []string{"Original entry basis (decision #175)", "Invalidation:", "Holding Duration 3m24s (204s)", "Opened 2026-11-28 16:51:44", "Last protection update"}
+				for _, want := range required {
+					if !strings.Contains(string(userPrompt), want) {
+						fmt.Fprintf(os.Stderr, "#171 rendered prompt missing %q\n", want)
+						failed = true
+					}
+				}
+				fmt.Fprintf(os.Stderr, "#171 rendered user chars=%d stored=%d positions=%d\n",
+					rep.Prompts.Prompt171.UserChars, rep.Prompts.Prompt171.OldUserChars, rep.Prompts.Prompt171.Positions)
+			}
+		}
+	}
 	fmt.Fprintf(os.Stderr, "window net wins=%d/%d, all net wins=%d/%d, positions=%d, decisions=%d\n",
 		rep.WindowTotals.NetWins, rep.WindowTotals.Count, rep.AllTotals.NetWins, rep.AllTotals.Count,
 		len(rep.Positions), rep.DecisionCount)
@@ -265,6 +415,7 @@ func fatal(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
 	os.Exit(1)
 }
+
 // verifyHoldingFixture 用冻结的 83 行快照与真实 DB 入场时间重算持仓秒数：
 // 检查每一行的 actual_elapsed_seconds，并统计原 prompt 的少报分钟数。
 func verifyHoldingFixture(st *store.Store, path string) holdingCheck {
