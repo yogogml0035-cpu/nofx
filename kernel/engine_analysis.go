@@ -126,6 +126,9 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		AltcoinLeverage: riskConfig.AltcoinMaxLeverage,
 		Prices:          marketPrices(ctx),
 		Positions:       ctx.Positions,
+		// 已收线资格必须来自本轮行情快照本身（Item #31 / A6）：生产构造缺失时
+		// 声明结构的开仓会被错误拒绝、不声明时完全跳过检查，两者都不成立。
+		ClosedBars: closedBarStates(ctx),
 	})
 
 	if decision != nil {
@@ -302,9 +305,10 @@ func parseFullDecisionResponse(aiResponse string, sizing DecisionSizing) (*FullD
 // captureModelUsage 读取 client 最近一次响应的 provider usage / request ID / attempt 与错误。
 func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Duration) *ModelUsage {
 	usage := &ModelUsage{
-		StartedAt:  started.UTC(),
-		EndedAt:    time.Now().UTC(),
-		DurationMs: duration.Milliseconds(),
+		CallID:      fmt.Sprintf("call_%d", started.UTC().UnixNano()),
+		StartedAt:   started.UTC(),
+		EndedAt:     time.Now().UTC(),
+		DurationMs:  duration.Milliseconds(),
 		UsageSource: "unavailable",
 	}
 	if embedder, ok := client.(mcp.ClientEmbedder); ok {
@@ -336,6 +340,26 @@ func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Dur
 					usage.UsageSource = "provider"
 				}
 			}
+		}
+	}
+	// 每次 attempt 独立留痕（A8）；客户端不支持时保留逻辑调用汇总行。
+	type attemptReporter interface {
+		LastCallAttemptRecords() []mcp.CallAttemptRecord
+	}
+	if reporter, ok := client.(attemptReporter); ok {
+		records := reporter.LastCallAttemptRecords()
+		usage.AttemptDetails = make([]ModelAttempt, 0, len(records))
+		for _, record := range records {
+			usage.AttemptDetails = append(usage.AttemptDetails, ModelAttempt{
+				Attempt: record.Attempt, StartedAt: record.StartedAt, EndedAt: record.EndedAt,
+				DurationMs: record.DurationMs, Result: record.Result, ErrorMessage: record.ErrorMessage,
+				RequestHash: record.RequestHash, ResponseHash: record.ResponseHash,
+				RequestID: record.RequestID, FinishReason: record.FinishReason,
+				PromptTokens: record.PromptTokens, CompletionTokens: record.CompletionTokens,
+				TotalTokens: record.TotalTokens, ReasoningTokens: record.ReasoningTokens,
+				CachedTokens: record.CachedTokens, UsagePresent: record.UsagePresent,
+				UsageSource: record.UsageSource, RawUsageSummary: record.RawUsageSummary,
+			})
 		}
 	}
 	return usage

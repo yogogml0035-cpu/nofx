@@ -31,7 +31,7 @@ func TestLeverageTierMatchesSymbolVariants(t *testing.T) {
 		t.Run(tc.symbol, func(t *testing.T) {
 			d := &Decision{Symbol: tc.symbol, Action: "open_long", Leverage: 50, StopLoss: 90, TakeProfit: 150}
 			sizing := DecisionSizing{Principal: 1000, PositionPercent: 10, BTCETHLeverage: 20, AltcoinLeverage: 5,
-				Prices: map[string]float64{tc.symbol: 100}}
+				Prices: map[string]float64{tc.symbol: 100}, ClosedBars: closedStructure(tc.symbol)}
 			require.NoError(t, validateDecision(d, sizing))
 			assert.Equal(t, tc.want, d.Leverage, "leverage above the tier max falls back to the tier max")
 		})

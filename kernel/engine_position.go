@@ -20,6 +20,11 @@ import (
 // 开仓与每次修改止损共用这一上限。
 const MaxLossPercentOfPrincipal = 2.0
 
+// DefaultStructureTimeframe 是现行短线策略判断结构所用的周期（15M，见业务合同 A6）。
+// 模型未声明 structure_timeframe 时按该周期校验最后一根必须已收线，不能退化为“不检查”；
+// 声明了其他周期则以声明值为准。
+const DefaultStructureTimeframe = "15m"
+
 // DecisionSizing 一次决策的金额与价格输入。
 // Principal/PositionPercent 决定开仓名义价值；Prices 用于校验止损止盈方向与亏损上限，
 // 取模型在同一轮提示词里看到的现价；Positions 是本轮提示词里的持仓快照，
@@ -88,18 +93,21 @@ func validateDecision(d *Decision, sizing DecisionSizing) error {
 	}
 
 	// 已收线资格（Item #31 / A6）：开仓声明所依据的结构周期时，该周期最后一根必须已收线；
-	// 未收线（将成未成）按现行规则等待，拒绝进入交易所。未声明时不做事后推测。
-	if tf := strings.ToLower(strings.TrimSpace(d.StructureTimeframe)); tf != "" {
-		states := sizing.ClosedBars[normalizeClosedBarSymbol(d.Symbol)]
-		state, ok := states[tf]
-		if !ok || state == "" || state == "unknown" {
-			return fmt.Errorf("unclosed_structure:%s: %s has no verifiable closed-bar state for timeframe %s in this snapshot; waiting for a confirmed closed structure",
-				tf, d.Symbol, tf)
-		}
-		if state != "closed" {
-			return fmt.Errorf("unclosed_structure:%s: %s last bar of %s is %s, not closed; the current strategy waits for the right-side confirmation instead of entering on a forming bar",
-				tf, d.Symbol, tf, state)
-		}
+	// 未收线（将成未成）按现行规则等待，拒绝进入交易所。模型未声明时按现行策略结构周期
+	// 15M 校验——「不声明即跳过」会让 A6 的确定性资格门在生产路径失效。
+	tf := strings.ToLower(strings.TrimSpace(d.StructureTimeframe))
+	if tf == "" {
+		tf = DefaultStructureTimeframe
+	}
+	states := sizing.ClosedBars[normalizeClosedBarSymbol(d.Symbol)]
+	state, ok := states[tf]
+	if !ok || state == "" || state == "unknown" {
+		return fmt.Errorf("unclosed_structure:%s: %s has no verifiable closed-bar state for timeframe %s in this snapshot; waiting for a confirmed closed structure",
+			tf, d.Symbol, tf)
+	}
+	if state != "closed" {
+		return fmt.Errorf("unclosed_structure:%s: %s last bar of %s is %s, not closed; the current strategy waits for the right-side confirmation instead of entering on a forming bar",
+			tf, d.Symbol, tf, state)
 	}
 
 	// Asset tiering for the leverage limit:

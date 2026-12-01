@@ -323,7 +323,7 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | hold | wait\n")
 		sb.WriteString(fmt.Sprintf("- `confidence`: 0-100 (开仓建议 ≥ %d)\n", riskControl.MinConfidence))
 		sb.WriteString("- 开仓时必填: leverage, stop_loss, take_profit, confidence\n")
-		sb.WriteString("- 可选: `structure_timeframe` 填入本次开仓依据的已收线结构周期 (例如 \"15m\"); 该周期最后一根未收线时系统按「将成未成等待」拒绝该开仓; `invalidation` 用一句话写证伪条件, 会随仓位带入后续每一轮\n")
+		sb.WriteString("- 可选: `structure_timeframe` 填入本次开仓依据的已收线结构周期 (例如 \"15m\"); 该周期最后一根未收线时系统按「将成未成等待」拒绝该开仓; 未填写时按现行策略结构周期 15m 校验。`invalidation` 用一句话写证伪条件, 会随仓位带入后续每一轮\n")
 		sb.WriteString("- 开仓金额由系统按本金 × 百分比计算, 决策 JSON 不需要也无法指定金额字段\n")
 		sb.WriteString("- 分批平仓: `close_long_partial` / `close_short_partial` 仅用于持仓行标注 `Partial Close: available` 的仓位; `close_percent` 取 0-100 (不含 100), 系统按合约最小步长向下取整换算张数, 过小的比例会被拒绝; 100% 是全平, 请用 `close_long` / `close_short`\n")
 		sb.WriteString(fmt.Sprintf("- 分批平仓示例: {\"symbol\": \"%s\", \"action\": \"%s\", \"close_percent\": 50} (仅格式示例, 只在持仓标记 available 时使用)\n", partialSymbol, partialAction))
@@ -340,7 +340,7 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | hold | wait\n")
 		sb.WriteString(fmt.Sprintf("- `confidence`: 0-100 (opening recommended ≥ %d)\n", riskControl.MinConfidence))
 		sb.WriteString("- Required when opening: leverage, stop_loss, take_profit, confidence\n")
-		sb.WriteString("- Optional: `structure_timeframe` names the timeframe whose CLOSED structure this entry relies on (e.g. \"15m\"); if its last bar is still open the open is refused (the strategy waits for the right-side confirmation). `invalidation` records the condition that invalidates the idea in one sentence and follows the position into later rounds.\n")
+		sb.WriteString("- Optional: `structure_timeframe` names the timeframe whose CLOSED structure this entry relies on (e.g. \"15m\"); if its last bar is still open the open is refused (the strategy waits for the right-side confirmation). When omitted, the current strategy's 15m structure timeframe is validated. `invalidation` records the condition that invalidates the idea in one sentence and follows the position into later rounds.\n")
 		sb.WriteString("- The open notional is computed by the system from principal × percent; the decision JSON neither needs nor accepts an amount field\n")
 		sb.WriteString("- Partial close: use `close_long_partial` / `close_short_partial` only for positions marked `Partial Close: available`; `close_percent` is in 0-100 (excluding 100), the system floors the resulting contracts to the contract size step and refuses ratios that round below one step; 100% is a full close, use `close_long` / `close_short`\n")
 		sb.WriteString(fmt.Sprintf("- Partial-close example: {\"symbol\": \"%s\", \"action\": \"%s\", \"close_percent\": 50} (format only; use it only when the position is marked available)\n", partialSymbol, partialAction))
@@ -580,8 +580,7 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 	WriteMarketEnv(&sb, ctx.MarketEnv, *e.config, e.GetLanguage())
 
 	// Data availability (Item #31 / A6): structure and volume claims must cite CLOSED bars.
-	sb.WriteString("## Market Data Availability\n")
-	sb.WriteString("Each timeframe states whether its last bar is CLOSED or OPEN. Structure and volume rules may only use CLOSED bars; the last bar marked OPEN is still forming and must not be cited as a closed structure. If the state is UNKNOWN, do not claim that timeframe is closed.\n\n")
+	sb.WriteString(MarketDataAvailabilitySection())
 
 	// Candidate coins (exclude coins already in positions to avoid duplicate data)
 	positionSymbols := make(map[string]bool)
@@ -617,6 +616,23 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 	sb.WriteString("Now please analyze and output your decision (Chain of Thought + JSON)\n")
 
 	return sb.String()
+}
+
+// RenderPositionInfo 用与生产 user prompt 相同的渲染路径输出一条持仓块。
+// 仅供离线验证工具在真实记录上重放下一轮 prompt（Item #31 / A5 证据），生产路径仍经
+// BuildUserPrompt 调用同一实现。
+func (e *StrategyEngine) RenderPositionInfo(index int, pos PositionInfo, ctx *Context) string {
+	if ctx == nil {
+		ctx = &Context{}
+	}
+	return e.formatPositionInfo(index, pos, ctx)
+}
+
+// MarketDataAvailabilitySection 返回 user prompt 中「已收线资格」静态说明段（Item #31 / A6）。
+// 生产 BuildUserPrompt 与离线验证工具共用同一文本，避免证据与运行不一致。
+func MarketDataAvailabilitySection() string {
+	return "## Market Data Availability\n" +
+		"Each timeframe states whether its last bar is CLOSED or OPEN. Structure and volume rules may only use CLOSED bars; the last bar marked OPEN is still forming and must not be cited as a closed structure. If the state is UNKNOWN, do not claim that timeframe is closed.\n\n"
 }
 
 func (e *StrategyEngine) formatPositionInfo(index int, pos PositionInfo, ctx *Context) string {
@@ -1044,10 +1060,40 @@ func CompareMarketDataRenderings(engine *StrategyEngine, data *market.Data) []Ma
 			check(tf, fmt.Sprintf("bar[%d].close", i), fmt.Sprintf("%.4f", k.Close))
 			check(tf, fmt.Sprintf("bar[%d].volume", i), fmt.Sprintf("%.2f", k.Volume))
 		}
-		check(tf, "EMA20", formatFloatSlice(series.EMA20Values))
-		check(tf, "EMA50", formatFloatSlice(series.EMA50Values))
-		check(tf, "MACD", formatFloatSlice(series.MACDValues))
-		check(tf, "ATR14", fmt.Sprintf("%.4f", series.ATR14))
+		if len(series.EMA20Values) > 0 {
+			check(tf, "EMA20", formatFloatSlice(series.EMA20Values))
+		}
+		if len(series.EMA50Values) > 0 {
+			check(tf, "EMA50", formatFloatSlice(series.EMA50Values))
+		}
+		if len(series.MACDValues) > 0 {
+			check(tf, "MACD", formatFloatSlice(series.MACDValues))
+		}
+		if series.ATR14 > 0 {
+			check(tf, "ATR14", fmt.Sprintf("%.4f", series.ATR14))
+		}
+		if indicators.EnableRSI {
+			if len(series.RSI7Values) > 0 {
+				check(tf, "RSI7", formatFloatSlice(series.RSI7Values))
+			}
+			if len(series.RSI14Values) > 0 {
+				check(tf, "RSI14", formatFloatSlice(series.RSI14Values))
+			}
+		}
+		if indicators.EnableBOLL && len(series.BOLLUpper) > 0 {
+			check(tf, "BOLL Upper", formatFloatSlice(series.BOLLUpper))
+			check(tf, "BOLL Middle", formatFloatSlice(series.BOLLMiddle))
+			check(tf, "BOLL Lower", formatFloatSlice(series.BOLLLower))
+		}
+		// 无 K 线时 Volume/Mid prices 走单独分支（L6：逐字段覆盖，不只看 OHLCV 行）。
+		if len(series.Klines) == 0 {
+			if len(series.MidPrices) > 0 {
+				check(tf, "Mid prices", formatFloatSlice(series.MidPrices))
+			}
+			if indicators.EnableVolume && len(series.Volume) > 0 {
+				check(tf, "Volume (USDT)", formatFloatSlice(series.Volume))
+			}
+		}
 		if series.LastBarStatus != "" {
 			label := "last bar state UNKNOWN"
 			switch series.LastBarStatus {

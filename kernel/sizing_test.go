@@ -82,6 +82,7 @@ func sizingFor(principal, percent, price float64) DecisionSizing {
 		BTCETHLeverage:  10,
 		AltcoinLeverage: 5,
 		Prices:          map[string]float64{"SOLUSDT": price},
+		ClosedBars:      closedStructure("SOLUSDT", "SOL", "SOL-USDC", "BTCUSDT"),
 	}
 }
 
@@ -254,6 +255,7 @@ func TestValidateDecisionAcceptsNotionalBelowOldThresholds(t *testing.T) {
 		BTCETHLeverage:  10,
 		AltcoinLeverage: 5,
 		Prices:          map[string]float64{"SOLUSDT": 100, "BTCUSDT": 100000},
+		ClosedBars:      closedStructure("SOLUSDT", "BTCUSDT"),
 	}
 	cases := []Decision{
 		{Symbol: "SOLUSDT", Action: "open_long", Leverage: 3, StopLoss: 95, TakeProfit: 120},
@@ -283,6 +285,7 @@ func TestModelSuppliedAmountIsIgnored(t *testing.T) {
 		BTCETHLeverage:  10,
 		AltcoinLeverage: 5,
 		Prices:          map[string]float64{"BTCUSDT": 100000},
+		ClosedBars:      closedStructure("BTCUSDT"),
 	}
 
 	full, err := parseFullDecisionResponse(response, sizing)
