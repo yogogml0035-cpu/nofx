@@ -134,7 +134,11 @@ type TraderPosition struct {
 	EntryFee   float64 `gorm:"column:entry_fee;default:0" json:"entry_fee"`
 	ExitFee    float64 `gorm:"column:exit_fee;default:0" json:"exit_fee"`
 	FundingFee float64 `gorm:"column:funding_fee;default:0" json:"funding_fee"`
-	NetPnL     float64 `gorm:"column:net_pnl;default:0" json:"net_pnl"`
+	// FundingSource 资金费来源：ledger（Gate 账户流水按生命周期累计）/ unavailable（历史无流水，
+	// 不把 0 当真实资金费）。FundingCheckedAt 为最近一次流水查询时刻（Unix ms）。
+	FundingSource    string  `gorm:"column:funding_source;default:''" json:"funding_source"`
+	FundingCheckedAt int64   `gorm:"column:funding_checked_at;default:0" json:"funding_checked_at"`
+	NetPnL           float64 `gorm:"column:net_pnl;default:0" json:"net_pnl"`
 	// PnLSource 毛额来源：exchange_prices（交易所价格重算）/ legacy_stored（历史存储值，仅迁移）/
 	// exchange_fills（逐笔成交累计，新记录）。
 	PnLSource string `gorm:"column:pnl_source;default:''" json:"pnl_source"`
@@ -143,13 +147,16 @@ type TraderPosition struct {
 
 	// ---- A3 来源与基线 ----
 	// RunID 归属的运行段（trader 创建时刻的运行标识）；创建前的导入记录单独标注。
-	RunID          string `gorm:"column:run_id;default:''" json:"run_id"`
-	OpenDecisionID int64  `gorm:"column:open_decision_id;default:0" json:"open_decision_id"`
-	CloseDecisionID int64 `gorm:"column:close_decision_id;default:0" json:"close_decision_id"`
+	RunID           string `gorm:"column:run_id;default:''" json:"run_id"`
+	OpenDecisionID  int64  `gorm:"column:open_decision_id;default:0" json:"open_decision_id"`
+	CloseDecisionID int64  `gorm:"column:close_decision_id;default:0" json:"close_decision_id"`
 	// ExitSource 退出来源：model / exchange_stop / manual / unknown。
 	ExitSource string `gorm:"column:exit_source;default:''" json:"exit_source"`
 	// StopOrderID 触发该仓位退出的交易所条件单 ID（交易所止损时记录）。
 	StopOrderID string `gorm:"column:stop_order_id;default:''" json:"stop_order_id"`
+	// StopOrderSource 条件单 ID 的来源：exchange_trigger（运行时按触发后普通委托关联）/
+	// investigation_evidence（冻结调查证据回填）/ unavailable（无法定位）。
+	StopOrderSource string `gorm:"column:stop_order_source;default:''" json:"stop_order_source"`
 	// SourceNote 来源说明：历史调用方待定位、开发验证证据等。
 	SourceNote string `gorm:"column:source_note;default:''" json:"source_note"`
 	// LeverageSource 杠杆来源：decision（开仓决策）/ exchange / unknown。
@@ -158,8 +165,8 @@ type TraderPosition struct {
 	// ---- A5 跨轮状态与依据 ----
 	// EntryReason 开仓当轮的原依据摘要；Invalidation 失效条件原文；
 	// EntryStructure 开仓时依据的已收线结构快照（周期与最后一根已收线时间）。
-	EntryReason string `gorm:"column:entry_reason;default:''" json:"entry_reason"`
-	Invalidation string `gorm:"column:invalidation;default:''" json:"invalidation"`
+	EntryReason    string `gorm:"column:entry_reason;default:''" json:"entry_reason"`
+	Invalidation   string `gorm:"column:invalidation;default:''" json:"invalidation"`
 	EntryStructure string `gorm:"column:entry_structure;default:''" json:"entry_structure"`
 	// LastProtectionResult 最近一次保护动作的结构化结果（请求值/结果/错误/新旧生效值/确认来源/时间），
 	// 进入下一轮 prompt 的「上次执行结果」。
@@ -239,7 +246,10 @@ func (s *PositionStore) InitTables() error {
 			if err := s.migratePositionAmounts(); err != nil {
 				return err
 			}
-			return s.migratePositionAttribution()
+			if err := s.migratePositionAttribution(); err != nil {
+				return err
+			}
+			return s.migratePositionBackfill()
 		}
 	}
 
@@ -266,15 +276,18 @@ func (s *PositionStore) InitTables() error {
 	if err := s.migratePositionAmounts(); err != nil {
 		return err
 	}
-	return s.migratePositionAttribution()
+	if err := s.migratePositionAttribution(); err != nil {
+		return err
+	}
+	return s.migratePositionBackfill()
 }
 
 // item31PositionColumns 是 Item #31 新增的列。AutoMigrate 之外单独确保存在：
 // PostgreSQL 既有表跳过 AutoMigrate，缺列会让所有持仓查询失败。
 var item31PositionColumns = []string{
 	"entry_time_source",
-	"gross_pnl", "entry_fee", "exit_fee", "funding_fee", "net_pnl", "pnl_source", "fee_source",
-	"run_id", "open_decision_id", "close_decision_id", "exit_source", "stop_order_id", "source_note", "leverage_source",
+	"gross_pnl", "entry_fee", "exit_fee", "funding_fee", "funding_source", "funding_checked_at", "net_pnl", "pnl_source", "fee_source",
+	"run_id", "open_decision_id", "close_decision_id", "exit_source", "stop_order_id", "stop_order_source", "source_note", "leverage_source",
 	"entry_reason", "invalidation", "entry_structure", "last_protection_result", "protection_updated_at",
 }
 
@@ -293,11 +306,12 @@ func (s *PositionStore) ensurePositionColumns() error {
 
 // migratePositionAmounts 为旧记录补齐原精度金额与费用拆分（增量、幂等，不删除/不改写其他字段）。
 // 只处理 pnl_source 仍为空的已平仓记录：算过的记录不会再次进入。
-//   毛额：用交易所真实入场/出场价与开仓数量重算（(exit-entry)×qty，方向感知），
-//         价格不可得时保留历史存储值并标 legacy_stored，不伪造。
-//   费用：用逐笔成交的 commission 按开/平方向拆分；合计与历史 fee 不一致时（例如
-//         当时的平仓成交已超出同步窗口）保留历史合计并标 legacy_aggregate，不编造拆分。
-//   净额：gross - entry_fee - exit_fee + funding（资金费历史无记录，记 0 且由 funding 列可查）。
+//
+//	毛额：用交易所真实入场/出场价与开仓数量重算（(exit-entry)×qty，方向感知），
+//	      价格不可得时保留历史存储值并标 legacy_stored，不伪造。
+//	费用：用逐笔成交的 commission 按开/平方向拆分；合计与历史 fee 不一致时（例如
+//	      当时的平仓成交已超出同步窗口）保留历史合计并标 legacy_aggregate，不编造拆分。
+//	净额：gross - entry_fee - exit_fee + funding（资金费历史无记录，记 0 且由 funding 列可查）。
 func (s *PositionStore) migratePositionAmounts() error {
 	var positions []TraderPosition
 	if err := s.db.Where("pnl_source = '' AND status IN ?", []string{PositionStatusClosed, PositionStatusReconciled}).
@@ -545,12 +559,12 @@ func (s *PositionStore) UpdatePositionQuantityAndPrice(id int64, addQty float64,
 	nowMs := time.Now().UTC().UnixMilli()
 
 	return s.db.Model(&TraderPosition{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"quantity":     newQty,
+		"quantity":       newQty,
 		"entry_quantity": newEntryQty,
-		"entry_price":  newEntryPrice,
-		"fee":          newFee,
-		"entry_fee":    pos.EntryFee + addFee,
-		"updated_at":   nowMs,
+		"entry_price":    newEntryPrice,
+		"fee":            newFee,
+		"entry_fee":      pos.EntryFee + addFee,
+		"updated_at":     nowMs,
 	}).Error
 }
 
@@ -585,19 +599,19 @@ func (s *PositionStore) ReducePositionQuantity(id int64, reduceQty float64, exit
 	if newQty <= positionQuantityTolerance(pos.EntryQuantity) {
 		// Auto-close: set status to CLOSED
 		return s.db.Model(&TraderPosition{}).Where("id = ?", id).Updates(map[string]interface{}{
-			"quantity":    0,
-			"fee":         newFee,
-			"exit_price":  newExitPrice,
+			"quantity":     0,
+			"fee":          newFee,
+			"exit_price":   newExitPrice,
 			"realized_pnl": newGross,
-			"gross_pnl":   newGross,
-			"exit_fee":    pos.ExitFee + addFee,
-			"net_pnl":     newNet,
-			"pnl_source":  "exchange_fills",
-			"fee_source":  "fills",
-			"status":      "CLOSED",
-			"exit_time":   nowMs,
+			"gross_pnl":    newGross,
+			"exit_fee":     pos.ExitFee + addFee,
+			"net_pnl":      newNet,
+			"pnl_source":   "exchange_fills",
+			"fee_source":   "fills",
+			"status":       "CLOSED",
+			"exit_time":    nowMs,
 			"close_reason": "sync",
-			"updated_at":  nowMs,
+			"updated_at":   nowMs,
 		}).Error
 	}
 
@@ -730,19 +744,61 @@ func (s *PositionStore) GetOpenPositionBySymbol(traderID, symbol, side string) (
 	return nil, err
 }
 
-// GetEarliestEntryFillTime 返回该 trader 在 symbol/side 上最早一笔开仓成交的时间（Unix ms）。
-// 只用于 DB 仓位记录缺失 entry_time 时的真实来源回退（Item #31 / A1）；查不到返回 0。
-func (s *PositionStore) GetEarliestEntryFillTime(traderID, symbol, side string) (int64, error) {
+// PositionLifecycleLowerBound 返回同一 trader/symbol 上、本仓位之前最近一次已结束生命周期的
+// 退出时刻（Unix ms）；没有时返回 0。入场时间回退查询用它作为当前仓位的生命周期下界，
+// 禁止跨仓位取到上一笔仓位的开仓成交（Item #31 / A1，H3）。
+func (s *PositionStore) PositionLifecycleLowerBound(traderID, symbol string, excludeID int64, beforeMs int64) int64 {
+	if traderID == "" || symbol == "" {
+		return 0
+	}
+	symbol = canonical.Symbol(symbol)
+	if beforeMs <= 0 {
+		beforeMs = time.Now().UTC().UnixMilli()
+	}
+	var bound int64
+	err := s.db.Raw(`
+		SELECT COALESCE(MAX(exit_time), 0)
+		FROM trader_positions
+		WHERE trader_id = ? AND symbol = ? AND id <> ? AND exit_time > 0 AND exit_time <= ?
+	`, traderID, symbol, excludeID, beforeMs).Scan(&bound).Error
+	if err != nil {
+		return 0
+	}
+	return bound
+}
+
+// GetEarliestEntryFillTime 返回该仓位生命周期内最早一笔开仓成交的时间（Unix ms）。
+// 只用于 DB 仓位记录缺失 entry_time 时的真实来源回退（Item #31 / A1）：
+//   - entryOrderID 非空时优先按该成交/订单精确关联（trader_positions.entry_order_id 存
+//     真实 exchange_trade_id；兼容存量里存订单 ID 的形态）；
+//   - 否则按订单方向（多开 BUY / 空开 SELL）与 order_action LIKE 'open_%' 过滤，
+//     并且只取 lifecycleLowerMs 之后、now 之前的成交；
+//   - Gate 是单向持仓，trader_orders.position_side 恒为 BOTH，不能按它区分开平。
+//
+// 查不到返回 0。
+func (s *PositionStore) GetEarliestEntryFillTime(traderID, symbol, side, entryOrderID string, lifecycleLowerMs, nowMs int64) (int64, error) {
 	symbol = canonical.Symbol(symbol)
 	side = canonical.Side(side)
+	openSide := "BUY"
+	if side == "SHORT" {
+		openSide = "SELL"
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UTC().UnixMilli()
+	}
 	var earliest int64
-	err := s.db.Raw(`
+	query := `
 		SELECT COALESCE(MIN(f.created_at), 0)
 		FROM trader_fills f
 		JOIN trader_orders o ON o.id = f.order_id
-		WHERE f.trader_id = ? AND f.symbol = ? AND o.position_side = ? AND o.order_action LIKE 'open_%'
-	`, traderID, symbol, side).Scan(&earliest).Error
-	if err != nil {
+		WHERE f.trader_id = ? AND f.symbol = ? AND o.order_action LIKE 'open_%'
+		  AND o.side = ? AND f.created_at >= ? AND f.created_at <= ?`
+	args := []interface{}{traderID, symbol, openSide, lifecycleLowerMs, nowMs + 5000}
+	if entryOrderID = strings.TrimSpace(entryOrderID); entryOrderID != "" {
+		query += ` AND (f.exchange_trade_id = ? OR o.exchange_order_id = ?)`
+		args = append(args, entryOrderID, entryOrderID)
+	}
+	if err := s.db.Raw(query, args...).Scan(&earliest).Error; err != nil {
 		return 0, fmt.Errorf("failed to query earliest entry fill: %w", err)
 	}
 	return earliest, nil

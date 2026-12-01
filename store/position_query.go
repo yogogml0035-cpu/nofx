@@ -15,7 +15,9 @@ type TraderStats struct {
 	ProfitFactor   float64 `json:"profit_factor"`
 	SharpeRatio    float64 `json:"sharpe_ratio"`
 	TotalPnL       float64 `json:"total_pnl"`
+	TotalGross     float64 `json:"total_gross"`
 	TotalFee       float64 `json:"total_fee"`
+	ZeroTrades     int     `json:"zero_trades"`
 	AvgWin         float64 `json:"avg_win"`
 	AvgLoss        float64 `json:"avg_loss"`
 	MaxDrawdownPct float64 `json:"max_drawdown_pct"`
@@ -43,22 +45,27 @@ func (s *PositionStore) GetPositionStats(traderID string) (map[string]interface{
 		return nil, err
 	}
 
-	var wins, total int
-	var totalNet, totalFee float64
+	var wins, total, zero int
+	var totalNet, totalFee, totalGross float64
 	for _, pos := range positions {
 		total++
 		net := effectiveNetPnL(pos)
 		totalNet += net
 		totalFee += pos.Fee
+		totalGross += pos.GrossPnL
 		if net > 0 {
 			wins++
+		} else if net == 0 {
+			zero++
 		}
 	}
 
 	stats["total_trades"] = total
 	stats["win_trades"] = wins
 	stats["total_pnl"] = totalNet
+	stats["total_gross"] = totalGross
 	stats["total_fee"] = totalFee
+	stats["zero_trades"] = zero
 	stats["pnl_basis"] = "net"
 	if total > 0 {
 		stats["win_rate"] = float64(wins) / float64(total) * 100
@@ -109,6 +116,7 @@ func (s *PositionStore) GetFullStatsForRun(traderID, runID string) (*TraderStats
 		net := effectiveNetPnL(pos)
 		stats.TotalTrades++
 		stats.TotalPnL += net
+		stats.TotalGross += pos.GrossPnL
 		stats.TotalFee += pos.Fee
 		pnls = append(pnls, net)
 
@@ -118,6 +126,8 @@ func (s *PositionStore) GetFullStatsForRun(traderID, runID string) (*TraderStats
 		} else if net < 0 {
 			stats.LossTrades++
 			totalLoss += -net
+		} else {
+			stats.ZeroTrades++
 		}
 	}
 
@@ -145,8 +155,8 @@ func (s *PositionStore) GetFullStatsForRun(traderID, runID string) (*TraderStats
 
 // RecentTrade recent trade record
 type RecentTrade struct {
-	Symbol  string  `json:"symbol"`
-	Side    string  `json:"side"`
+	Symbol     string  `json:"symbol"`
+	Side       string  `json:"side"`
 	EntryPrice float64 `json:"entry_price"`
 	ExitPrice  float64 `json:"exit_price"`
 	// RealizedPnL 沿用字段名承载净额（Profit = 净额，Item #31 / A2）；毛额单独给出。
@@ -157,13 +167,13 @@ type RecentTrade struct {
 	ExitFee     float64 `json:"exit_fee"`
 	FundingFee  float64 `json:"funding_fee"`
 	// PnLPct 保证金收益率（净额 ÷ 开仓保证金），口径随 PnLPctBasis 标注。
-	PnLPct      float64 `json:"pnl_pct"`
-	PnLPctBasis string  `json:"pnl_pct_basis"`
-	Leverage    int     `json:"leverage"`
-	EntryTime   int64   `json:"entry_time"`
-	ExitTime    int64   `json:"exit_time"`
-	HoldDuration string `json:"hold_duration"`
-	HoldSeconds int64  `json:"hold_seconds"`
+	PnLPct       float64 `json:"pnl_pct"`
+	PnLPctBasis  string  `json:"pnl_pct_basis"`
+	Leverage     int     `json:"leverage"`
+	EntryTime    int64   `json:"entry_time"`
+	ExitTime     int64   `json:"exit_time"`
+	HoldDuration string  `json:"hold_duration"`
+	HoldSeconds  int64   `json:"hold_seconds"`
 	// ExitSource 退出来源：model / exchange_stop / manual / unknown。
 	ExitSource string `json:"exit_source"`
 	// CloseReason 平仓原因（同步/对账/模型等）。
@@ -373,8 +383,8 @@ func (s *PositionStore) GetHoldingTimeStats(traderID string) ([]HoldingTimeStats
 	}
 
 	rangeStats := map[string]*struct {
-		count   int
-		wins    int
+		count    int
+		wins     int
 		totalPnL float64
 	}{
 		"<1h":   {},

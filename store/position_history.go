@@ -364,6 +364,75 @@ func (s *PositionStore) UpdatePositionProtectionResult(traderID, symbol, side, s
 		}).Error
 }
 
+// UpdateClosedPositionStopOrder 记录触发该仓位退出的交易所条件单 ID（Item #31 / A3，H2）。
+// 只按真实平仓成交（exit_order_id）定位刚结束的生命周期，避免同一 symbol 的其它仓位串号。
+// 已关闭与已对账（RECONCILED）结束的生命周期都可回填：迟到平仓成交走对账回填路径。
+func (s *PositionStore) UpdateClosedPositionStopOrder(traderID, symbol, side, exitTradeID string, exitTimeMs int64, stopOrderID string) error {
+	if strings.TrimSpace(stopOrderID) == "" {
+		return nil
+	}
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	query := s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status IN ?",
+			traderID, symbol, side, []string{PositionStatusClosed, PositionStatusReconciled})
+	if strings.TrimSpace(exitTradeID) != "" {
+		query = query.Where("(exit_order_id = ? OR (exit_order_id = '' AND exit_time >= ? AND exit_time <= ?))",
+			exitTradeID, exitTimeMs-60_000, exitTimeMs+5000)
+	} else {
+		query = query.Where("exit_time >= ? AND exit_time <= ?", exitTimeMs-60_000, exitTimeMs+5000)
+	}
+	return query.Updates(map[string]interface{}{
+		"stop_order_id":     stopOrderID,
+		"stop_order_source": "exchange_trigger",
+		"updated_at":        time.Now().UTC().UnixMilli(),
+	}).Error
+}
+
+// UpdatePositionFunding 写入按账户流水累计的资金费净收入（Item #31 / A2，H5）。
+// 重算 net_pnl = gross − entry_fee − exit_fee + funding；source=ledger 表示流水可读。
+func (s *PositionStore) UpdatePositionFunding(id int64, fundingFee float64, source string, checkedAtMs int64) error {
+	var pos TraderPosition
+	if err := s.db.First(&pos, id).Error; err != nil {
+		return fmt.Errorf("failed to get position for funding update: %w", err)
+	}
+	net := pos.GrossPnL - pos.EntryFee - pos.ExitFee + fundingFee
+	return s.db.Model(&TraderPosition{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"funding_fee":        fundingFee,
+		"funding_source":     source,
+		"funding_checked_at": checkedAtMs,
+		"net_pnl":            net,
+		"updated_at":         time.Now().UTC().UnixMilli(),
+	}).Error
+}
+
+// PositionsNeedingFunding 返回需要刷新资金费的生命周期：流水来源为空/不可用，或仍持仓且
+// 最近一次查询超过间隔（跨资金费时点的持仓需要继续累计）。
+func (s *PositionStore) PositionsNeedingFunding(traderID string, nowMs, staleMs int64) ([]TraderPosition, error) {
+	var positions []TraderPosition
+	err := s.db.Where(
+		"trader_id = ? AND entry_time > 0 AND (funding_source IN ('', 'unavailable') OR (status = ? AND funding_checked_at < ?))",
+		traderID, PositionStatusOpen, nowMs-staleMs,
+	).Find(&positions).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to query positions needing funding: %w", err)
+	}
+	return positions, nil
+}
+
+// UpdatePositionProtectionResultByID 按仓位记录 ID 写入保护结果（含已平仓生命周期）。
+func (s *PositionStore) UpdatePositionProtectionResultByID(id int64, summary string, atMs int64) error {
+	if id == 0 {
+		return nil
+	}
+	return s.db.Model(&TraderPosition{}).Where("id = ?", id).
+		Updates(map[string]interface{}{
+			"last_protection_result": summary,
+			"protection_updated_at":  atMs,
+			"updated_at":             time.Now().UTC().UnixMilli(),
+		}).Error
+}
+
 // UpdateOpenPositionLeverage 写入真实成交杠杆（开仓成交后由 trader 决策路径调用）。
 func (s *PositionStore) UpdateOpenPositionLeverage(traderID, symbol, side string, leverage int) error {
 	if leverage <= 0 {

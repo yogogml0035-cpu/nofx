@@ -189,7 +189,6 @@ func (at *AutoTrader) runCycle() error {
 		}
 	}
 
-
 	if err != nil {
 		at.consecutiveAIFailures++
 		record.Success = false
@@ -722,6 +721,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			ProtectionConfirmed:           protectionConfirmed,
 		}
 		at.applyPositionMetadata(&info, dbPos)
+		at.convergePendingProtection(&info, dbPos)
 		positionInfos = append(positionInfos, info)
 	}
 
@@ -825,25 +825,25 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				}
 
 				ctx.RecentOrders = append(ctx.RecentOrders, kernel.RecentOrder{
-					Symbol:          trade.Symbol,
-					Side:            trade.Side,
-					EntryPrice:      trade.EntryPrice,
-					ExitPrice:       trade.ExitPrice,
-					RealizedPnL:     trade.NetPnL,
-					GrossPnL:        trade.GrossPnL,
-					NetPnL:          trade.NetPnL,
-					EntryFee:        trade.EntryFee,
-					ExitFee:         trade.ExitFee,
-					FundingFee:      trade.FundingFee,
-					PnLPct:          trade.PnLPct,
-					PnLPctBasis:     trade.PnLPctBasis,
-					EntryTime:       entryTimeStr,
-					ExitTime:        exitTimeStr,
-					HoldDuration:    trade.HoldDuration,
-					HoldSeconds:     trade.HoldSeconds,
-					ExitSource:      trade.ExitSource,
-					OpenDecisionID:  trade.OpenDecisionID,
-					BasisRef:        recentBasisRef(trade.OpenDecisionID),
+					Symbol:         trade.Symbol,
+					Side:           trade.Side,
+					EntryPrice:     trade.EntryPrice,
+					ExitPrice:      trade.ExitPrice,
+					RealizedPnL:    trade.NetPnL,
+					GrossPnL:       trade.GrossPnL,
+					NetPnL:         trade.NetPnL,
+					EntryFee:       trade.EntryFee,
+					ExitFee:        trade.ExitFee,
+					FundingFee:     trade.FundingFee,
+					PnLPct:         trade.PnLPct,
+					PnLPctBasis:    trade.PnLPctBasis,
+					EntryTime:      entryTimeStr,
+					ExitTime:       exitTimeStr,
+					HoldDuration:   trade.HoldDuration,
+					HoldSeconds:    trade.HoldSeconds,
+					ExitSource:     trade.ExitSource,
+					OpenDecisionID: trade.OpenDecisionID,
+					BasisRef:       recentBasisRef(trade.OpenDecisionID),
 				})
 			}
 		}

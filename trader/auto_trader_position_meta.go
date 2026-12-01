@@ -2,6 +2,7 @@ package trader
 
 import (
 	"fmt"
+	"math"
 	"nofx/kernel"
 	"nofx/store"
 	"strconv"
@@ -28,12 +29,28 @@ func recentBasisRef(openDecisionID int64) string {
 //  4. 首次观察时间——只有确实取不到时才用，并标注 first_observed，不冒充入场时间。
 func (at *AutoTrader) resolvePositionEntryTime(dbPos *store.TraderPosition, exchangePos map[string]interface{}, posKey string) (int64, string) {
 	if dbPos != nil && dbPos.EntryTime > 0 {
-		return dbPos.EntryTime, "db_position"
+		// 来源标签必须沿用记录里的真实来源（迁移回填 db_position / entry_fill），
+		// 不能把所有有 entry_time 的仓位一律标成 db_position（Item #31 / A1，H4）。
+		source := strings.TrimSpace(dbPos.EntryTimeSource)
+		if source == "" {
+			source = "db_position"
+		}
+		return dbPos.EntryTime, source
 	}
 	if at.store != nil {
 		symbol, _ := exchangePos["symbol"].(string)
 		side, _ := exchangePos["side"].(string)
-		if earliest, err := at.store.Position().GetEarliestEntryFillTime(at.id, symbol, side); err == nil && earliest > 0 {
+		nowMs := time.Now().UTC().UnixMilli()
+		excludeID := int64(0)
+		entryOrderID := ""
+		if dbPos != nil {
+			excludeID = dbPos.ID
+			entryOrderID = dbPos.EntryOrderID
+		}
+		// 生命周期下界：本仓位之前最近一次已结束仓位的退出时刻，防止把上一笔
+		// 仓位的开仓成交当成本仓位入场（position 8 取到 position 7 的成交）。
+		lowerBound := at.store.Position().PositionLifecycleLowerBound(at.id, symbol, excludeID, nowMs)
+		if earliest, err := at.store.Position().GetEarliestEntryFillTime(at.id, symbol, side, entryOrderID, lowerBound, nowMs); err == nil && earliest > 0 {
 			return earliest, "entry_fill"
 		}
 	}
@@ -84,15 +101,97 @@ func (at *AutoTrader) applyPositionMetadata(info *kernel.PositionInfo, dbPos *st
 			pct, reduced, dbPos.EntryQuantity, dbPos.Quantity)
 	}
 }
+
 // positionCacheKey 是峰值盈亏与首次观察时间的进程内缓存键：沿用交易所持仓的原始符号
 // 与小写方向（BTC_USDT_long），与历史写入保持一致；查询与比较才使用 canonical 归一化。
 func positionCacheKey(symbol, side string) string {
 	return strings.ToUpper(strings.TrimSpace(symbol)) + "_" + strings.ToLower(strings.TrimSpace(side))
 }
 
+// protectionSummaryField 读取保护结果摘要里的 key=value 字段（运行时写入的格式）。
+func protectionSummaryField(summary, key string) string {
+	for _, field := range strings.Fields(summary) {
+		if strings.HasPrefix(field, key+"=") {
+			return strings.TrimPrefix(field, key+"=")
+		}
+	}
+	return ""
+}
+
+func protectionSummaryFloat(summary, key string) float64 {
+	value, err := strconv.ParseFloat(protectionSummaryField(summary, key), 64)
+	if err != nil {
+		return 0
+	}
+	return value
+}
+
+func pricesEqual(a, b float64) bool {
+	return math.Abs(a-b) <= 1e-9*math.Max(1, math.Abs(b))
+}
+
+// convergePendingProtection 把上一轮“状态待确认”的保护动作按本轮真实回读结算（Item #31 / A4，H8）：
+//   - 本轮同侧有效保护已等于请求价 -> applied；
+//   - 仍是旧有效价 -> rejected（旧保护保留）；
+//   - 两者都不是（例如被交易所改成别的价） -> rejected 并记录实际有效价；
+//   - 本轮保护不可读（读取失败） -> 保持 pending，等下一轮再结算。
+//
+// 结算结果写回仓位记录，并进入本轮 prompt 的「上次保护更新」。
+func (at *AutoTrader) convergePendingProtection(info *kernel.PositionInfo, dbPos *store.TraderPosition) {
+	if at.store == nil || info == nil || dbPos == nil {
+		return
+	}
+	summary := dbPos.LastProtectionResult
+	if protectionSummaryField(summary, "status") != "pending" {
+		return
+	}
+	kind := protectionSummaryField(summary, "kind")
+	requested := protectionSummaryFloat(summary, "requested_price")
+	oldPrice := protectionSummaryFloat(summary, "old_effective")
+	if requested <= 0 || (kind != "stop_loss" && kind != "take_profit") {
+		return
+	}
+	effective := info.StopLoss
+	effectiveID := info.StopLossOrderID
+	if kind == "take_profit" {
+		effective = info.TakeProfit
+		effectiveID = info.TakeProfitOrderID
+	}
+	if effective <= 0 && !info.ProtectionConfirmed {
+		// 读不到保护：不能凭猜测结算，保留 pending 并记录本轮查询时刻之外的原文。
+		return
+	}
+	status := "rejected"
+	errorText := fmt.Sprintf("requested price %v was not the effective %s on next-cycle re-read; effective=%v",
+		requested, kind, effective)
+	switch {
+	case effective > 0 && pricesEqual(effective, requested):
+		status = "applied"
+		errorText = ""
+	case oldPrice > 0 && pricesEqual(effective, oldPrice):
+		errorText = fmt.Sprintf("requested price %v was not applied; old effective %v remains", requested, oldPrice)
+	case effective <= 0:
+		errorText = fmt.Sprintf("requested price %v was not applied; no open %s protection remains", requested, kind)
+	}
+	atMs := time.Now().UTC().UnixMilli()
+	settled := fmt.Sprintf(
+		"status=%s kind=%s requested_price=%v result=confirmed effective_id=%s old_effective=%v new_effective=%v confirm_source=next_cycle_readback at=%s",
+		status, kind, requested, effectiveID, oldPrice, effective, time.UnixMilli(atMs).UTC().Format(time.RFC3339))
+	if errorText != "" {
+		settled += " error=" + errorText
+	}
+	settled += "; settled_from_pending"
+	if err := at.store.Position().UpdatePositionProtectionResultByID(dbPos.ID, settled, atMs); err != nil {
+		at.logWarnf("⚠️ Failed to settle pending protection result: %v", err)
+	}
+	info.LastProtectionResult = settled
+	info.ProtectionUpdatedAt = atMs
+}
+
 // persistDecisionAttribution 在决策记录保存后把本轮动作绑定到真实仓位生命周期（Item #31 / A5）：
 //   - 开仓成功：写入决策 ID、原依据（模型 reasoning 或本轮思维链摘要）、失效条件与结构快照；
 //   - 平仓成功：写入平仓决策 ID 与退出来源 model。
+//
 // 历史快照不改写，后续变化通过新的动作记录累加。
 func (at *AutoTrader) persistDecisionAttribution(record *store.DecisionRecord, ctx *kernel.Context) {
 	if at.store == nil || record == nil || record.ID == 0 {

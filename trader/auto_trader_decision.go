@@ -209,20 +209,20 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 
 		// 真实入场时刻、持仓秒数与已付费用：页面与模型使用同一来源（Item #31 / A1）。
 		item := map[string]interface{}{
-			"symbol":             symbol,
-			"side":               side,
-			"entry_price":        entryPrice,
-			"mark_price":         markPrice,
-			"quantity":           quantity,
-			"leverage":           leverage,
-			"unrealized_pnl":     unrealizedPnl,
-			"unrealized_pnl_pct": pnlPct,
-			"liquidation_price":  liquidationPrice,
-			"margin_used":        marginUsed,
+			"symbol":                   symbol,
+			"side":                     side,
+			"entry_price":              entryPrice,
+			"mark_price":               markPrice,
+			"quantity":                 quantity,
+			"leverage":                 leverage,
+			"unrealized_pnl":           unrealizedPnl,
+			"unrealized_pnl_pct":       pnlPct,
+			"liquidation_price":        liquidationPrice,
+			"margin_used":              marginUsed,
 			"unrealized_pnl_pct_basis": "margin",
-			"estimated_close_fee":       quantity * markPrice * estimatedTakerFeeRate,
-			"estimated_fee_source":      fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
-			"snapshot_time_ms":   time.Now().UTC().UnixMilli(),
+			"estimated_close_fee":      quantity * markPrice * estimatedTakerFeeRate,
+			"estimated_fee_source":     fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
+			"snapshot_time_ms":         time.Now().UTC().UnixMilli(),
 		}
 		if at.store != nil {
 			if dbPos, err := at.store.Position().GetOpenPositionBySymbol(at.id, symbol, side); err == nil && dbPos != nil {
@@ -230,8 +230,12 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 				item["exit_fee"] = dbPos.ExitFee
 				item["funding_fee"] = dbPos.FundingFee
 				item["entry_time_ms"] = dbPos.EntryTime
-				item["entry_time_source"] = "db_position"
-			  	if dbPos.EntryTime > 0 {
+				source := strings.TrimSpace(dbPos.EntryTimeSource)
+				if source == "" && dbPos.EntryTime > 0 {
+					source = "db_position"
+				}
+				item["entry_time_source"] = source
+				if dbPos.EntryTime > 0 {
 					seconds := time.Now().UnixMilli() - dbPos.EntryTime
 					if seconds < 0 {
 						seconds = 0
@@ -557,6 +561,7 @@ func (at *AutoTrader) persistModelUsage(record *store.DecisionRecord, decision *
 		TraderID:         at.id,
 		DecisionID:       record.ID,
 		CycleNumber:      record.CycleNumber,
+		CallID:           u.CallID,
 		Attempt:          u.Attempts,
 		Model:            u.Model,
 		Provider:         u.Provider,
@@ -581,6 +586,27 @@ func (at *AutoTrader) persistModelUsage(record *store.DecisionRecord, decision *
 	}
 	if err := at.store.AIUsage().Save(row); err != nil {
 		at.logWarnf("⚠️ Failed to persist model usage: %v", err)
+	}
+	// 每个 attempt 独立留痕（A8）：重试的尝试各有开始/结束、结果、错误、hash、request ID 与 usage。
+	attempts := make([]store.AIUsageAttempt, 0, len(u.AttemptDetails))
+	for _, detail := range u.AttemptDetails {
+		attempts = append(attempts, store.AIUsageAttempt{
+			CallID: u.CallID, TraderID: at.id, DecisionID: record.ID, CycleNumber: record.CycleNumber,
+			Attempt: detail.Attempt, Model: u.Model, Provider: u.Provider, GatewayURL: u.GatewayURL,
+			RequestID: detail.RequestID, FinishReason: detail.FinishReason,
+			PromptTokens: detail.PromptTokens, CompletionTokens: detail.CompletionTokens,
+			TotalTokens: detail.TotalTokens, ReasoningTokens: detail.ReasoningTokens,
+			CachedTokens: detail.CachedTokens, UsagePresent: detail.UsagePresent,
+			UsageSource: detail.UsageSource, RawUsageSummary: detail.RawUsageSummary,
+			RequestHash: detail.RequestHash, ResponseHash: detail.ResponseHash,
+			StartedAt: detail.StartedAt, EndedAt: detail.EndedAt, DurationMs: detail.DurationMs,
+			Result: detail.Result, ErrorMessage: detail.ErrorMessage,
+		})
+	}
+	if len(attempts) > 0 {
+		if err := at.store.AIUsage().SaveAttempts(attempts); err != nil {
+			at.logWarnf("⚠️ Failed to persist model usage attempts: %v", err)
+		}
 	}
 }
 
