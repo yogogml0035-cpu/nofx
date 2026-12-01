@@ -1,0 +1,124 @@
+package mcp
+
+// Item #31 / A8：实际重试链路中每个 attempt 独立留痕（开始/结束、结果、错误、
+// 请求/响应 hash、provider request ID 与 usage），成功/失败/实际重试均可核对。
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func attemptTestClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	client := NewClient(
+		WithProvider(ProviderCustom),
+		WithHTTPClient(server.Client()),
+		WithAPIKey("test-key"),
+		WithBaseURL(server.URL),
+		WithModel("deepseek-v4.1-flash"),
+		WithMaxRetries(3),
+		WithRetryWaitBase(0),
+	).(*Client)
+	return client
+}
+
+func TestCallAttemptsRecordEachRetry(t *testing.T) {
+	var calls int32
+	client := attemptTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":{"message":"upstream unavailable"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"id": "chatcmpl-attempt-3",
+			"choices": [{"message":{"content":"<decision>[]</decision>"},"finish_reason":"stop"}],
+			"usage": {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16,
+			          "completion_tokens_details":{"reasoning_tokens": 2},
+			          "prompt_tokens_details":{"cached_tokens": 3}}
+		}`)
+	})
+
+	content, err := client.CallWithMessages("system prompt", "user prompt")
+	require.NoError(t, err)
+	assert.Contains(t, content, "<decision>")
+
+	records := client.LastCallAttemptRecords()
+	require.Len(t, records, 3, "每次实际 HTTP 尝试必须独立留痕")
+	assert.Equal(t, 3, client.LastCallAttempts())
+	for i, record := range records[:2] {
+		assert.Equal(t, i+1, record.Attempt)
+		assert.Equal(t, "error", record.Result)
+		assert.NotEmpty(t, record.ErrorMessage)
+		assert.NotEmpty(t, record.RequestHash)
+	}
+	success := records[2]
+	assert.Equal(t, "success", success.Result)
+	assert.Equal(t, "chatcmpl-attempt-3", success.RequestID)
+	assert.Equal(t, "stop", success.FinishReason)
+	assert.Equal(t, 11, success.PromptTokens)
+	assert.Equal(t, 5, success.CompletionTokens)
+	assert.Equal(t, 16, success.TotalTokens)
+	assert.Equal(t, 2, success.ReasoningTokens)
+	assert.Equal(t, 3, success.CachedTokens)
+	assert.True(t, success.UsagePresent)
+	assert.Equal(t, "provider", success.UsageSource)
+	assert.NotEmpty(t, success.ResponseHash)
+	assert.Equal(t, records[0].RequestHash, success.RequestHash, "同一逻辑调用各 attempt 的请求内容 hash 相同")
+}
+
+func TestCallAttemptsRecordFinalFailure(t *testing.T) {
+	client := attemptTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"message":"bad request"}}`)
+	})
+	_, err := client.CallWithMessages("system", "user")
+	require.Error(t, err)
+	records := client.LastCallAttemptRecords()
+	require.Len(t, records, 1, "不可重试错误只记录一次真实 attempt")
+	assert.Equal(t, "error", records[0].Result)
+	assert.Contains(t, records[0].ErrorMessage, "400")
+	assert.False(t, records[0].UsagePresent)
+	assert.Equal(t, "unavailable", records[0].UsageSource)
+	assert.Empty(t, records[0].ResponseHash)
+}
+
+func TestCallAttemptsRecordTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := NewClient(
+		WithProvider(ProviderCustom),
+		WithHTTPClient(server.Client()),
+		WithAPIKey("test-key"),
+		WithBaseURL(server.URL),
+		WithModel("deepseek-v4.1-flash"),
+		WithMaxRetries(1),
+		WithRetryWaitBase(0),
+		WithTimeout(80*time.Millisecond),
+	).(*Client)
+
+	_, err := client.CallWithMessages("system", "user")
+	require.Error(t, err)
+	records := client.LastCallAttemptRecords()
+	require.Len(t, records, 1)
+	assert.Equal(t, "timeout", records[0].Result, "超时必须与普通错误区分并独立留痕")
+	assert.NotEmpty(t, records[0].ErrorMessage)
+	assert.NotEmpty(t, records[0].RequestHash)
+	assert.False(t, records[0].UsagePresent)
+}

@@ -238,6 +238,11 @@ type TriggerOrderView struct {
 	InitialSize   int64
 	InitialAmount string // 小数张经此字段提交与返回（计划文档 F32）
 	Status        string
+	// TradeID 触发后创建的普通委托 ID（Gate FuturesPriceTriggeredOrder.trade_id）。
+	// 已完结条件单由此与真实成交/普通订单关联（Item #31 / A3，H2）。
+	TradeID    string
+	FinishAs   string
+	FinishTime int64 // Unix ms（Gate finish_time 为秒）
 }
 
 // OrderID 返回可用于二次调用的订单 ID 字符串
@@ -300,6 +305,14 @@ func parseTriggerOrder(order gateapi.FuturesPriceTriggeredOrder) (TriggerOrderVi
 		InitialSize:   order.Initial.Size,
 		InitialAmount: order.Initial.Amount,
 		Status:        order.Status,
+		TradeID:       strconv.FormatInt(order.TradeId, 10),
+		FinishAs:      order.FinishAs,
+	}
+	if order.TradeId == 0 {
+		view.TradeID = ""
+	}
+	if order.FinishTime > 0 {
+		view.FinishTime = int64(order.FinishTime * 1000)
 	}
 	view.Side, view.Kind, view.KindKnown = classifyTriggerOrder(order.OrderType, order.Trigger.Rule)
 	return view, nil
@@ -309,14 +322,24 @@ func parseTriggerOrder(order gateapi.FuturesPriceTriggeredOrder) (TriggerOrderVi
 // 已完结的条件单在完结 10 分钟后不能按 ID 查询（计划文档 F25），列表是唯一稳定入口，
 // 本适配层不封装按 ID 的单条查询。
 func (t *GateTrader) ListTriggerOrders(symbol string) ([]TriggerOrderView, error) {
+	return t.listTriggerOrdersWithStatus(symbol, "open")
+}
+
+// ListFinishedTriggerOrders 列出合约上已完结（status=finished）的条件单。
+// 用于把交易所止损触发与触发后的普通委托/成交关联（Item #31 / A3，H2）。
+func (t *GateTrader) ListFinishedTriggerOrders(symbol string) ([]TriggerOrderView, error) {
+	return t.listTriggerOrdersWithStatus(symbol, "finished")
+}
+
+func (t *GateTrader) listTriggerOrdersWithStatus(symbol, status string) ([]TriggerOrderView, error) {
 	symbol = t.convertSymbol(symbol)
 
 	opts := &gateapi.ListPriceTriggeredOrdersOpts{
 		Contract: optional.NewString(symbol),
 	}
-	orders, _, err := t.client.FuturesApi.ListPriceTriggeredOrders(t.ctx, "usdt", "open", opts)
+	orders, _, err := t.client.FuturesApi.ListPriceTriggeredOrders(t.ctx, "usdt", status, opts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list trigger orders: %w", err)
+		return nil, fmt.Errorf("failed to list %s trigger orders: %w", status, err)
 	}
 
 	views := make([]TriggerOrderView, 0, len(orders))
@@ -328,6 +351,36 @@ func (t *GateTrader) ListTriggerOrders(symbol string) ([]TriggerOrderView, error
 		views = append(views, view)
 	}
 	return views, nil
+}
+
+// FindTriggeredStopOrderID 在已完结条件单中找到「触发后创建了指定普通委托」的止损单 ID。
+// Gate 的完成的触价单带 trade_id（触发后订单 ID），与成交的 order_id 精确对应，
+// 因此不需要按时间窗猜测。找不到返回空字符串。
+func (t *GateTrader) FindTriggeredStopOrderID(symbol, side, ordinaryOrderID string) (string, error) {
+	normalized, err := normalizeSide(side)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(ordinaryOrderID) == "" {
+		return "", nil
+	}
+	views, err := t.ListFinishedTriggerOrders(symbol)
+	if err != nil {
+		return "", err
+	}
+	for _, view := range views {
+		if !view.KindKnown || view.Kind != ProtectiveStopLoss || view.Side != normalized {
+			continue
+		}
+		if view.TradeID != ordinaryOrderID {
+			continue
+		}
+		if view.FinishAs != "" && view.FinishAs != "succeeded" {
+			continue
+		}
+		return view.OrderID(), nil
+	}
+	return "", nil
 }
 
 // PlaceProtectiveOrder 提交构造好的条件单，返回订单 ID 字符串（优先 IdString）。

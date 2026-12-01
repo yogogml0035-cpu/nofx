@@ -53,8 +53,8 @@ type PositionInfo struct {
 	FeesKnown  bool    `json:"fees_known"`
 	// EstimatedCloseFee / EstimatedFeeSource 尚未成交的平仓费估算（按 taker 费率与快照名义价值），
 	// 明确标估算来源与时刻，实际成交后以真实 fills 结算（Item #31 / A2）。
-	EstimatedCloseFee    float64 `json:"estimated_close_fee"`
-	EstimatedFeeSource   string  `json:"estimated_fee_source,omitempty"`
+	EstimatedCloseFee  float64 `json:"estimated_close_fee"`
+	EstimatedFeeSource string  `json:"estimated_fee_source,omitempty"`
 	// PositionValue 名义价值 = 数量 × mark price。
 	PositionValue float64 `json:"position_value"`
 
@@ -68,8 +68,8 @@ type PositionInfo struct {
 	StopLoss   float64 `json:"stop_loss"`
 	TakeProfit float64 `json:"take_profit"`
 	// StopLossOrderID / TakeProfitOrderID 当前生效保护的条件单 ID；Status 为交易所状态。
-	StopLossOrderID   string `json:"stop_loss_order_id,omitempty"`
-	TakeProfitOrderID string `json:"take_profit_order_id,omitempty"`
+	StopLossOrderID       string `json:"stop_loss_order_id,omitempty"`
+	TakeProfitOrderID     string `json:"take_profit_order_id,omitempty"`
 	StopLossOrderStatus   string `json:"stop_loss_order_status,omitempty"`
 	TakeProfitOrderStatus string `json:"take_profit_order_status,omitempty"`
 	// ProtectionUnavailableReason 当前保护不可读的原因（StopLoss 或 TakeProfit 为 0 时非空）
@@ -151,8 +151,8 @@ type RecentOrder struct {
 	ExitSource     string  `json:"exit_source"`      // model / exchange_stop / manual / unknown
 	OpenDecisionID int64   `json:"open_decision_id"` // 开仓决策记录 ID（0 = 未知）
 	// BasisRef 原依据入口：开仓决策 ID 可追溯时给出，否则标 unavailable（Item #31 / A5）。
-	BasisRef       string  `json:"basis_ref"`
-	HoldSeconds    int64   `json:"hold_seconds"`     // 持仓真实秒数
+	BasisRef    string `json:"basis_ref"`
+	HoldSeconds int64  `json:"hold_seconds"` // 持仓真实秒数
 }
 
 // Context trading context (complete information passed to AI)
@@ -241,6 +241,8 @@ type FullDecision struct {
 // ModelUsage 一次实际模型调用的用量与请求留痕（Item #31 / A8）。
 // UsagePresent=false 时 provider 没有返回 usage：保留 unavailable，不填 0 冒充真实。
 type ModelUsage struct {
+	// CallID 逻辑调用标识：usage 汇总行与每个 attempt 行用同一 ID 关联（A8）。
+	CallID           string
 	RequestID        string
 	Provider         string
 	Model            string
@@ -255,10 +257,33 @@ type ModelUsage struct {
 	RawUsageSummary  string
 	FinishReason     string
 	Attempts         int
+	AttemptDetails   []ModelAttempt
 	StartedAt        time.Time
 	EndedAt          time.Time
 	DurationMs       int64
 	ErrorMessage     string
+}
+
+// ModelAttempt 一次实际 HTTP attempt 的用量与结果（Item #31 / A8）。
+type ModelAttempt struct {
+	Attempt          int
+	StartedAt        time.Time
+	EndedAt          time.Time
+	DurationMs       int64
+	Result           string // success / error / timeout
+	ErrorMessage     string
+	RequestHash      string
+	ResponseHash     string
+	RequestID        string
+	FinishReason     string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	ReasoningTokens  int
+	CachedTokens     int
+	UsagePresent     bool
+	UsageSource      string
+	RawUsageSummary  string
 }
 
 // RejectedDecision records why one model decision was dropped without failing the round.

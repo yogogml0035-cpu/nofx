@@ -69,13 +69,19 @@ func (s *Server) handleGetAIUsage(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	attempts, err := s.store.AIUsage().ListAttempts(traderID, limit*4)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"trader_id": traderID,
-		"usage_records": records,
-		"charges": charges,
+		"trader_id":         traderID,
+		"usage_records":     records,
+		"usage_attempts":    attempts,
+		"charges":           charges,
 		"charges_total_usd": total,
-		"charges_source": "estimate",
-		"currency": "USD",
-		"note": "Model cost is tracked separately from trade gross/net PnL",
+		"charges_source":    "estimate",
+		"currency":          "USD",
+		"note":              "Model cost is tracked separately from trade gross/net PnL; each logical call may have several attempts",
 	})
 }

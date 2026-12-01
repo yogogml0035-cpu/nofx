@@ -227,6 +227,48 @@ func samePrice(a, b float64) bool {
 	return math.Abs(a-b) <= 1e-9*math.Max(1, math.Abs(b))
 }
 
+// verifyEffectiveProtection 重算同侧有效保护，确认目标价确实成为该类型的最优（最先触发）保护。
+// 同侧可能残留多张同类条件单：只核对被改的 ID/价格不够——另一张更近的单仍是有效保护时，
+// 不能把动作记为 applied（Item #31 / A4，H8）。最多核对 3 次（列表有延迟）。
+func (t *GateTrader) verifyEffectiveProtection(symbol, side string, kind ProtectiveKind, market, wantPrice float64) error {
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		views, err := t.listProtectiveViews(symbol, side)
+		if err != nil {
+			lastErr = err
+		} else {
+			current := effectiveProtection(views, market)
+			effective := current.StopLoss
+			if kind == ProtectiveTakeProfit {
+				effective = current.TakeProfit
+			}
+			if effective > 0 && samePrice(effective, wantPrice) {
+				return nil
+			}
+			lastErr = fmt.Errorf(
+				"effective %s price is %v after the update, not the requested %v; another same-side %s order remains closer to the market",
+				protectiveKindLabel(kind), effective, wantPrice, protectiveKindLabel(kind))
+		}
+		if attempt < 3 {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	return lastErr
+}
+
+// isProtectiveOrderGone 识别“订单已不存在”类响应（V9：205 / AUTO_ORDER_NOT_FOUND）。
+// 已触发或被交易所自动撤掉的条件单再撤销会返回该错误；此时应视为旧保护已消失并继续
+// 受控重建，而不是失败恢复。
+func isProtectiveOrderGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "order_not_found") ||
+		strings.Contains(text, "auto_order_not_found") ||
+		strings.Contains(text, "order not found")
+}
+
 // verifyProtectiveOrder 核对新保护单出现在未触发列表中且触发价正确。
 // 交易所创建条件单后列表可能略有延迟，最多核对 3 次（间隔 200ms）。
 func (t *GateTrader) verifyProtectiveOrder(symbol, side string, kind ProtectiveKind, orderID string, price float64) error {
@@ -332,6 +374,7 @@ func validateMonotonicProtection(side string, kind types.ProtectionKind, oldPric
 //  3. amend 不可用/失败时，按受控顺序「撤旧并确认 -> 建新 -> 回读确认生效」；
 //     任一步失败都恢复旧价保护，不留下无保护持仓；
 //  4. 成功必须经条件单列表 + 仓位回读确认实际生效后记录。
+//
 // 失败时返回结构化结果（请求/网关/生效 ID、原因），由调用方原样保存并进入下一轮。
 func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
 	normalized, err := normalizeSide(req.Side)
@@ -458,7 +501,7 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 	}
 
 	// 1) 优先 amend 同一保护单：同 ID 恢复不得撤掉实际有效单。
-	amendResult, amendErr := t.amendProtection(symbol, normalized, gateKind, oldID, oldPrice, newPrice)
+	amendResult, amendErr := t.amendProtection(symbol, normalized, gateKind, oldID, oldPrice, newPrice, market)
 	if amendErr == nil {
 		amendResult.RequestedOrderID = oldID
 		amendResult.Kind = req.Kind
@@ -490,8 +533,9 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 }
 
 // amendProtection 在同一保护单上改触发价，并回读确认订单 ID、价格与仓位仍然有效。
-// 交易所返回空 ID（或同 ID）时沿用原 ID；只要回读确认价格已生效，就认为 amend 成功。
-func (t *GateTrader) amendProtection(symbol, side string, kind ProtectiveKind, oldID string, oldPrice, newPrice float64) (types.ProtectionUpdateResult, error) {
+// 交易所返回空 ID（或同 ID）时沿用原 ID；回读确认价格已生效且重算后的有效保护就是目标价，
+// 才认为 amend 成功——同侧多张同类单时，被改的单可能不是最先触发的那张（H8）。
+func (t *GateTrader) amendProtection(symbol, side string, kind ProtectiveKind, oldID string, oldPrice, newPrice, market float64) (types.ProtectionUpdateResult, error) {
 	returnedID, err := t.AmendProtectiveOrderTrigger(oldID, newPrice)
 	if err != nil {
 		return types.ProtectionUpdateResult{}, err
@@ -511,6 +555,9 @@ func (t *GateTrader) amendProtection(symbol, side string, kind ProtectiveKind, o
 		} else {
 			return types.ProtectionUpdateResult{}, err
 		}
+	}
+	if err := t.verifyEffectiveProtection(symbol, side, kind, market, newPrice); err != nil {
+		return types.ProtectionUpdateResult{}, err
 	}
 	if _, err := t.findPosition(symbol, side); err != nil {
 		return types.ProtectionUpdateResult{}, fmt.Errorf("cannot confirm the position after amend: %w", err)
@@ -544,8 +591,17 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 	}
 
 	replaced := make([]string, 0, len(oldOrders))
+	goneReported := make(map[string]error)
 	for _, old := range oldOrders {
 		if err := t.CancelProtectiveOrder(old.OrderID()); err != nil {
+			if isProtectiveOrderGone(err) {
+				// 旧单报告已不存在（V9：205 / AUTO_ORDER_NOT_FOUND）：是否真的消失由
+				// 随后的列表回读决定；列表仍是事实来源，不能只凭错误标签建新单。
+				logger.Infof("  [Gate] Old %s order %s reported gone: %v", protectiveKindLabel(kind), old.OrderID(), err)
+				goneReported[old.OrderID()] = err
+				replaced = append(replaced, old.OrderID())
+				continue
+			}
 			restoreErr := t.restoreReplacement(symbol, side, kind, "", oldPrice, market)
 			return result, false, errors.Join(
 				fmt.Errorf("failed to cancel old %s order %s: %w", protectiveKindLabel(kind), old.OrderID(), err),
@@ -562,6 +618,13 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 			t.restoreReplacement(symbol, side, kind, "", oldPrice, market))
 	}
 	if remaining := protectiveKindViews(after, kind); len(remaining) > 0 {
+		if cancelErr, reportedGone := goneReported[remaining[0].OrderID()]; reportedGone {
+			return result, false, errors.Join(
+				fmt.Errorf("failed to cancel old %s order %s: %w", protectiveKindLabel(kind), remaining[0].OrderID(), cancelErr),
+				fmt.Errorf("old %s order %s still visible after cancellation despite an order-not-found response: protection state is ambiguous",
+					protectiveKindLabel(kind), remaining[0].OrderID()),
+				t.restoreReplacement(symbol, side, kind, "", oldPrice, market))
+		}
 		return result, false, errors.Join(
 			fmt.Errorf("old %s order %s still visible after cancellation", protectiveKindLabel(kind), remaining[0].OrderID()),
 			t.restoreReplacement(symbol, side, kind, "", oldPrice, market))
@@ -580,6 +643,9 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 		return result, false, errors.Join(
 			fmt.Errorf("new %s order %s did not appear in the trigger order list: %w", protectiveKindLabel(kind), newOrderID, err),
 			t.restoreReplacement(symbol, side, kind, newOrderID, oldPrice, market))
+	}
+	if err := t.verifyEffectiveProtection(symbol, side, kind, market, newPrice); err != nil {
+		return result, false, errors.Join(err, t.restoreReplacement(symbol, side, kind, newOrderID, oldPrice, market))
 	}
 	// 回读仓位：确认方向与数量仍在，新保护作用于真实仓位
 	if _, err := t.findPosition(symbol, side); err != nil {

@@ -21,13 +21,16 @@ import (
 // gateMock 按 Gate 线上格式响应契约（DOGE_USDT：整数张；ETH_USDT：0.1 张步长），
 // 并记录收到的下单请求体供断言。
 type gateMock struct {
-	mu               sync.Mutex
-	orderBodies      []map[string]interface{}
-	positions        []map[string]interface{}          // GET /positions 的返回；nil 表示空仓
-	priceOrders      []map[string]interface{}          // GET /price_orders 的返回
-	orderByID        map[string]map[string]interface{} // GET /orders/{id} 的返回
-	contractOverride map[string]map[string]interface{} // 合约名 → 自定义元数据（特殊场景用）
-	tickerOverride   map[string]string                 // 合约名 → 自定义最新价
+	mu                  sync.Mutex
+	orderBodies         []map[string]interface{}
+	positions           []map[string]interface{}          // GET /positions 的返回；nil 表示空仓
+	priceOrders         []map[string]interface{}          // GET /price_orders?status=open 的返回
+	finishedPriceOrders []map[string]interface{}          // GET /price_orders?status=finished 的返回
+	accountBook         []map[string]interface{}          // GET /account_book 的返回（资金费流水）
+	accountBookFail     *gateAPIFailure                   // 非 nil 时 account_book 返回这个错误
+	orderByID           map[string]map[string]interface{} // GET /orders/{id} 的返回
+	contractOverride    map[string]map[string]interface{} // 合约名 → 自定义元数据（特殊场景用）
+	tickerOverride      map[string]string                 // 合约名 → 自定义最新价
 
 	// 仓位设置（合约 → 持仓条目，线上格式）。set_leverage 更新条目并返回它；
 	// 没有条目的合约 GET positions/{contract} 返回 POSITION_NOT_FOUND
@@ -40,18 +43,19 @@ type gateMock struct {
 	setLeverageRespondsWith func(mode, leverage string) map[string]interface{}
 
 	// 条件单（price_orders）：创建/撤销的失败注入与“看似成功但列表不生效”的场景
-	priceOrderBodies      []map[string]interface{} // POST /price_orders 的请求体
-	priceOrderFail        *gateAPIFailure          // 非 nil 时 POST /price_orders 返回这个错误
-	priceOrderFailAtPrice string                     // 非空时仅该触发价的创建请求失败（用于"新单被拒、旧价可恢复"）
-	omitPlacedPriceAtPrice string                    // 非空时仅该触发价的新单不进入列表
-	cancelPriceOrderFail  *gateAPIFailure          // 非 nil 时 DELETE /price_orders/{id} 返回这个错误
-	omitPlacedPriceOrders bool                     // 为 true 时新挂的条件单不进入列表（核对缺失）
-	cancelIneffective     bool                     // 为 true 时撤销返回成功但列表里的单不消失
-	amendPriceOrderFail   *gateAPIFailure          // 非 nil 时 PUT /price_orders/{id} 返回这个错误
-	omitAmendID           bool                     // 为 true 时改单响应不带 ID（按原 ID 收敛）
-	amendIneffective      bool                     // 为 true 时改单返回成功但列表价格不变
-	afterPriceOrderDelete func(m *gateMock)        // 撤销后钩子（构造“保护全部消失”的极端场景）
-	nextTriggerID         int64                    // 条件单 ID 自增（从 700000 起）
+	priceOrderBodies       []map[string]interface{} // POST /price_orders 的请求体
+	priceOrderFail         *gateAPIFailure          // 非 nil 时 POST /price_orders 返回这个错误
+	priceOrderFailAtPrice  string                   // 非空时仅该触发价的创建请求失败（用于"新单被拒、旧价可恢复"）
+	omitPlacedPriceAtPrice string                   // 非空时仅该触发价的新单不进入列表
+	cancelPriceOrderFail   *gateAPIFailure          // 非 nil 时 DELETE /price_orders/{id} 返回这个错误
+	cancelPriceOrderGone   bool                     // 为 true 时撤销返回 205/ORDER_NOT_FOUND 且列表移除该单
+	omitPlacedPriceOrders  bool                     // 为 true 时新挂的条件单不进入列表（核对缺失）
+	cancelIneffective      bool                     // 为 true 时撤销返回成功但列表里的单不消失
+	amendPriceOrderFail    *gateAPIFailure          // 非 nil 时 PUT /price_orders/{id} 返回这个错误
+	omitAmendID            bool                     // 为 true 时改单响应不带 ID（按原 ID 收敛）
+	amendIneffective       bool                     // 为 true 时改单返回成功但列表价格不变
+	afterPriceOrderDelete  func(m *gateMock)        // 撤销后钩子（构造“保护全部消失”的极端场景）
+	nextTriggerID          int64                    // 条件单 ID 自增（从 700000 起）
 
 	// requests 收到的请求（"方法 路径?查询串"），用于断言顺序
 	requests []string
@@ -273,9 +277,14 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == http.MethodGet && path == "/futures/usdt/price_orders":
 		contract := r.URL.Query().Get("contract")
+		status := r.URL.Query().Get("status")
 		m.mu.Lock()
-		orders := make([]map[string]interface{}, 0, len(m.priceOrders))
-		for _, order := range m.priceOrders {
+		source := m.priceOrders
+		if status == "finished" {
+			source = m.finishedPriceOrders
+		}
+		orders := make([]map[string]interface{}, 0, len(source))
+		for _, order := range source {
 			initial, _ := order["initial"].(map[string]interface{})
 			if contract != "" && initial["contract"] != contract {
 				continue
@@ -284,6 +293,26 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Unlock()
 		writeObj(orders)
+	case r.Method == http.MethodGet && path == "/futures/usdt/account_book":
+		contract := r.URL.Query().Get("contract")
+		m.mu.Lock()
+		fail := m.accountBookFail
+		entries := append([]map[string]interface{}(nil), m.accountBook...)
+		m.mu.Unlock()
+		if fail != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(fail.status)
+			fmt.Fprintf(w, `{"label":%q,"message":%q}`, fail.label, fail.message)
+			return
+		}
+		filtered := make([]map[string]interface{}, 0, len(entries))
+		for _, entry := range entries {
+			if contract != "" && entry["contract"] != "" && entry["contract"] != contract {
+				continue
+			}
+			filtered = append(filtered, entry)
+		}
+		writeObj(filtered)
 	case r.Method == http.MethodPut && strings.HasPrefix(path, "/futures/usdt/price_orders/amend/"):
 		idText := strings.TrimPrefix(path, "/futures/usdt/price_orders/amend/")
 		var body map[string]interface{}
@@ -356,6 +385,21 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/futures/usdt/price_orders/"):
 		idText := strings.TrimPrefix(path, "/futures/usdt/price_orders/")
 		m.mu.Lock()
+		if m.cancelPriceOrderGone {
+			kept := make([]map[string]interface{}, 0, len(m.priceOrders))
+			for _, order := range m.priceOrders {
+				if id, _ := order["id"].(int64); strconv.FormatInt(id, 10) == idText {
+					continue
+				}
+				kept = append(kept, order)
+			}
+			m.priceOrders = kept
+			m.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, `{"label":"ORDER_NOT_FOUND","message":"order not found"}`)
+			return
+		}
 		if m.cancelPriceOrderFail != nil {
 			failure := *m.cancelPriceOrderFail
 			m.mu.Unlock()

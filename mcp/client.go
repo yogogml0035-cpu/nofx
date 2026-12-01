@@ -1,15 +1,17 @@
 package mcp
 
 import (
-	"sync"
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -85,8 +87,32 @@ type Client struct {
 	// lastAttempts / lastCallError 记录本次逻辑调用的实际尝试次数与最后错误（Item #31 / A8）。
 	lastAttempts  int
 	lastCallError string
+	// lastAttemptRecords 记录本次逻辑调用每个 attempt 的独立留痕（A8：重试的每个 attempt
+	// 分别持久化，而不是只保留最后一次结果 + 次数）。
+	lastAttemptRecords []CallAttemptRecord
 }
 
+// CallAttemptRecord 是一次实际 HTTP attempt 的留痕（Item #31 / A8）。
+type CallAttemptRecord struct {
+	Attempt          int
+	StartedAt        time.Time
+	EndedAt          time.Time
+	DurationMs       int64
+	Result           string // success / error / timeout
+	ErrorMessage     string
+	RequestHash      string
+	ResponseHash     string
+	RequestID        string
+	FinishReason     string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	ReasoningTokens  int
+	CachedTokens     int
+	UsagePresent     bool
+	UsageSource      string
+	RawUsageSummary  string
+}
 
 // New creates default client (backward compatible)
 //
@@ -183,6 +209,9 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
 	}
 
+	client.resetCallTrace()
+	requestHash := hashText(systemPrompt + "\n" + userPrompt)
+
 	// Fixed retry flow
 	var lastErr error
 	maxRetries := client.Cfg.MaxRetries
@@ -193,7 +222,12 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 		}
 
 		// Call the fixed single-call flow
-		result, err := client.Hooks.Call(systemPrompt, userPrompt)
+		var result string
+		err := client.runAttempt(attempt, requestHash, func() error {
+			var callErr error
+			result, callErr = client.Hooks.Call(systemPrompt, userPrompt)
+			return callErr
+		})
 		if err == nil {
 			if attempt > 1 {
 				client.Log.Infof("✓ AI API retry succeeded")
@@ -223,6 +257,81 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
 	client.setCallOutcome(maxRetries, finalErr.Error())
 	return "", finalErr
+}
+
+// resetCallTrace 清空上一次逻辑调用的 attempt 留痕与响应，保证每一次逻辑调用独立。
+func (client *Client) resetCallTrace() {
+	client.lastResponseMu.Lock()
+	client.lastAttemptRecords = nil
+	client.lastResponse = nil
+	client.lastAttempts = 0
+	client.lastCallError = ""
+	client.lastResponseMu.Unlock()
+}
+
+// runAttempt 执行一次 HTTP attempt 并记录开始/结束、结果、错误、请求/响应 hash 与 usage。
+func (client *Client) runAttempt(attempt int, requestHash string, call func() error) error {
+	started := time.Now().UTC()
+	err := call()
+	ended := time.Now().UTC()
+
+	record := CallAttemptRecord{
+		Attempt:     attempt,
+		StartedAt:   started,
+		EndedAt:     ended,
+		DurationMs:  ended.Sub(started).Milliseconds(),
+		RequestHash: requestHash,
+		Result:      "success",
+		UsageSource: "unavailable",
+	}
+	if err != nil {
+		record.Result = "error"
+		record.ErrorMessage = err.Error()
+		if strings.Contains(strings.ToLower(err.Error()), "timeout") || strings.Contains(strings.ToLower(err.Error()), "deadline") {
+			record.Result = "timeout"
+		}
+	}
+
+	client.lastResponseMu.Lock()
+	if err == nil && client.lastResponse != nil {
+		resp := client.lastResponse
+		record.RequestID = resp.RequestID
+		record.FinishReason = resp.FinishReason
+		record.ResponseHash = hashText(resp.Content)
+		if resp.Usage != nil {
+			record.PromptTokens = resp.Usage.PromptTokens
+			record.CompletionTokens = resp.Usage.CompletionTokens
+			record.TotalTokens = resp.Usage.TotalTokens
+			record.ReasoningTokens = resp.Usage.ReasoningTokens
+			record.CachedTokens = resp.Usage.CachedTokens
+			record.UsagePresent = resp.Usage.Present
+			record.RawUsageSummary = resp.Usage.RawSummary
+			record.UsageSource = "unavailable"
+			if resp.Usage.Present {
+				record.UsageSource = "provider"
+			}
+		}
+	}
+	client.lastAttemptRecords = append(client.lastAttemptRecords, record)
+	client.lastResponseMu.Unlock()
+	return err
+}
+
+// LastCallAttemptRecords 返回本次逻辑调用每个 attempt 的留痕副本。
+func (client *Client) LastCallAttemptRecords() []CallAttemptRecord {
+	client.lastResponseMu.Lock()
+	defer client.lastResponseMu.Unlock()
+	out := make([]CallAttemptRecord, len(client.lastAttemptRecords))
+	copy(out, client.lastAttemptRecords)
+	return out
+}
+
+func hashText(text string) string {
+	if text == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 // LastCallAttempts returns how many HTTP attempts the most recent logical call made.
@@ -351,9 +460,9 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
+			PromptTokens      int `json:"prompt_tokens"`
+			CompletionTokens  int `json:"completion_tokens"`
+			TotalTokens       int `json:"total_tokens"`
 			CompletionDetails struct {
 				ReasoningTokens int `json:"reasoning_tokens"`
 			} `json:"completion_tokens_details"`
