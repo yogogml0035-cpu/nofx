@@ -31,6 +31,15 @@ type KlineBar struct {
 type TimeframeSeriesData struct {
 	Timeframe   string     `json:"timeframe"`    // Timeframe identifier, e.g. "5m", "15m", "1h"
 	Klines      []KlineBar `json:"klines"`       // Full OHLCV kline data
+	// LastBarClosed 最后一根 K 线在最近一次取数时刻是否已收线（Item #31 / A6）。
+	// 结构/量能只允许引用已收线数据；未收线 K 线保留实时状态标记。
+	LastBarClosed     bool   `json:"last_bar_closed"`
+	// LastBarStatus closed / open / unknown（周期无法识别时不得猜测）。
+	LastBarStatus     string `json:"last_bar_status"`
+	// LastClosedBarTime 最近一根已收线 K 线的开盘时间（ms UTC）；无则 0。
+	LastClosedBarTime int64  `json:"last_closed_bar_time"`
+	// SnapshotTimeMs 该序列的采集/计算时刻（ms UTC）。
+	SnapshotTimeMs    int64  `json:"snapshot_time_ms"`
 	MidPrices   []float64  `json:"mid_prices"`   // Price series (deprecated, kept for compatibility)
 	EMA20Values []float64  `json:"ema20_values"` // EMA20 series
 	EMA50Values []float64  `json:"ema50_values"` // EMA50 series

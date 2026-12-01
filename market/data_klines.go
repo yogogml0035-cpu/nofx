@@ -11,7 +11,9 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 		count = 10 // default
 	}
 
+	now := time.Now().UTC()
 	data := &TimeframeSeriesData{
+		SnapshotTimeMs: now.UnixMilli(),
 		Timeframe:   timeframe,
 		Klines:      make([]KlineBar, 0, count),
 		MidPrices:   make([]float64, 0, count),
@@ -25,6 +27,7 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 		BOLLMiddle:  make([]float64, 0, count),
 		BOLLLower:   make([]float64, 0, count),
 	}
+	data.LastBarStatus = "unknown"
 
 	// Get latest N data points based on count from config
 	start := len(klines) - count
@@ -86,6 +89,24 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 
 	// Calculate ATR14
 	data.ATR14 = calculateATR(klines, 14)
+
+	// 最后一根是否已收线：以取数时刻与周期时长判定；30d 只能近似，标 unknown 之外仍给出
+	// open/closed（时长按 30 天，月末可能差 1 天，调用方不得用于精确收线判断）。
+	if duration, ok := gateRetainedIntervalDurations[timeframe]; ok && len(data.Klines) > 0 {
+		last := data.Klines[len(data.Klines)-1]
+		closeAt := last.Time + duration.Milliseconds()
+		if now.UnixMilli() >= closeAt {
+			data.LastBarClosed = true
+			data.LastBarStatus = "closed"
+			data.LastClosedBarTime = last.Time
+		} else {
+			data.LastBarClosed = false
+			data.LastBarStatus = "open"
+			if len(data.Klines) >= 2 {
+				data.LastClosedBarTime = data.Klines[len(data.Klines)-2].Time
+			}
+		}
+	}
 
 	return data
 }

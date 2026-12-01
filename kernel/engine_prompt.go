@@ -323,6 +323,7 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | hold | wait\n")
 		sb.WriteString(fmt.Sprintf("- `confidence`: 0-100 (开仓建议 ≥ %d)\n", riskControl.MinConfidence))
 		sb.WriteString("- 开仓时必填: leverage, stop_loss, take_profit, confidence\n")
+		sb.WriteString("- 可选: `structure_timeframe` 填入本次开仓依据的已收线结构周期 (例如 \"15m\"); 该周期最后一根未收线时系统按「将成未成等待」拒绝该开仓; 未填写时按现行策略结构周期 15m 校验。`invalidation` 用一句话写证伪条件, 会随仓位带入后续每一轮\n")
 		sb.WriteString("- 开仓金额由系统按本金 × 百分比计算, 决策 JSON 不需要也无法指定金额字段\n")
 		sb.WriteString("- 分批平仓: `close_long_partial` / `close_short_partial` 仅用于持仓行标注 `Partial Close: available` 的仓位; `close_percent` 取 0-100 (不含 100), 系统按合约最小步长向下取整换算张数, 过小的比例会被拒绝; 100% 是全平, 请用 `close_long` / `close_short`\n")
 		sb.WriteString(fmt.Sprintf("- 分批平仓示例: {\"symbol\": \"%s\", \"action\": \"%s\", \"close_percent\": 50} (仅格式示例, 只在持仓标记 available 时使用)\n", partialSymbol, partialAction))
@@ -339,6 +340,7 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | hold | wait\n")
 		sb.WriteString(fmt.Sprintf("- `confidence`: 0-100 (opening recommended ≥ %d)\n", riskControl.MinConfidence))
 		sb.WriteString("- Required when opening: leverage, stop_loss, take_profit, confidence\n")
+		sb.WriteString("- Optional: `structure_timeframe` names the timeframe whose CLOSED structure this entry relies on (e.g. \"15m\"); if its last bar is still open the open is refused (the strategy waits for the right-side confirmation). When omitted, the current strategy's 15m structure timeframe is validated. `invalidation` records the condition that invalidates the idea in one sentence and follows the position into later rounds.\n")
 		sb.WriteString("- The open notional is computed by the system from principal × percent; the decision JSON neither needs nor accepts an amount field\n")
 		sb.WriteString("- Partial close: use `close_long_partial` / `close_short_partial` only for positions marked `Partial Close: available`; `close_percent` is in 0-100 (excluding 100), the system floors the resulting contracts to the contract size step and refuses ratios that round below one step; 100% is a full close, use `close_long` / `close_short`\n")
 		sb.WriteString(fmt.Sprintf("- Partial-close example: {\"symbol\": \"%s\", \"action\": \"%s\", \"close_percent\": 50} (format only; use it only when the position is marked available)\n", partialSymbol, partialAction))
@@ -460,16 +462,42 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 	// Recently completed orders (placed before positions to ensure visibility)
 	if len(ctx.RecentOrders) > 0 {
 		sb.WriteString("## Recent Completed Trades\n")
+		sb.WriteString("Profit is NET (gross − entry fee − exit fee + funding). Gross is listed separately.\n")
 		for i, order := range ctx.RecentOrders {
 			resultStr := "Profit"
-			if order.RealizedPnL < 0 {
+			if order.NetPnL < 0 {
 				resultStr = "Loss"
 			}
-			sb.WriteString(fmt.Sprintf("%d. %s %s | Entry %.4f Exit %.4f | %s: %+.2f USDT (%+.2f%%) | %s→%s (%s)\n",
-				i+1, order.Symbol, order.Side,
-				order.EntryPrice, order.ExitPrice,
-				resultStr, order.RealizedPnL, order.PnLPct,
-				order.EntryTime, order.ExitTime, order.HoldDuration))
+			basis := order.PnLPctBasis
+			if basis == "" {
+				basis = "margin"
+			}
+			exitSource := order.ExitSource
+			if exitSource == "" {
+				exitSource = "unknown"
+			}
+			holdSeconds := order.HoldSeconds
+			if holdSeconds == 0 && order.HoldDuration != "" {
+				// 兼容只填了文本时长的调用方：文本已含真实时长，不再换算
+			}
+			holdText := order.HoldDuration
+			if holdSeconds > 0 {
+				holdText = FormatHoldingDuration(holdSeconds)
+			}
+			basisRef := order.BasisRef
+			if basisRef == "" {
+				if order.OpenDecisionID > 0 {
+					basisRef = fmt.Sprintf("decision #%d", order.OpenDecisionID)
+				} else {
+					basisRef = "unavailable"
+				}
+			}
+			sb.WriteString(fmt.Sprintf("%d. %s %s | Entry %s Exit %s | %s (net): %+.6f USDT (%+.2f%% %s) | gross %+.6f, fees entry %.6f + exit %.6f, funding %+.6f | %s→%s (%s) | exit: %s | basis: %s\n",
+				i+1, order.Symbol, strings.ToUpper(order.Side),
+				formatPrice(order.EntryPrice), formatPrice(order.ExitPrice),
+				resultStr, order.NetPnL, order.PnLPct, basis,
+				order.GrossPnL, order.EntryFee, order.ExitFee, order.FundingFee,
+				order.EntryTime, order.ExitTime, holdText, exitSource, basisRef))
 		}
 		sb.WriteString("\n")
 	}
@@ -486,7 +514,7 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		}
 
 		if lang == LangChinese {
-			sb.WriteString("## 历史交易统计\n")
+			sb.WriteString("## 历史交易统计（净额口径：毛额 − 双边手续费 + 资金费）\n")
 			sb.WriteString(fmt.Sprintf("总交易: %d 笔 | 盈利因子: %.2f | 夏普比率: %.2f | 盈亏比: %.2f\n",
 				ctx.TradingStats.TotalTrades,
 				ctx.TradingStats.ProfitFactor,
@@ -509,7 +537,7 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 				sb.WriteString("表现: 正常 - 有优化空间\n")
 			}
 		} else {
-			sb.WriteString("## Historical Trading Statistics\n")
+			sb.WriteString("## Historical Trading Statistics (net basis: gross − entry fee − exit fee + funding)\n")
 			sb.WriteString(fmt.Sprintf("Total Trades: %d | Profit Factor: %.2f | Sharpe: %.2f | Win/Loss Ratio: %.2f\n",
 				ctx.TradingStats.TotalTrades,
 				ctx.TradingStats.ProfitFactor,
@@ -551,6 +579,9 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 	// only for strategies with market_context enabled and ai_trading)
 	WriteMarketEnv(&sb, ctx.MarketEnv, *e.config, e.GetLanguage())
 
+	// Data availability (Item #31 / A6): structure and volume claims must cite CLOSED bars.
+	sb.WriteString(MarketDataAvailabilitySection())
+
 	// Candidate coins (exclude coins already in positions to avoid duplicate data)
 	positionSymbols := make(map[string]bool)
 	for _, pos := range ctx.Positions {
@@ -587,23 +618,40 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 	return sb.String()
 }
 
+// RenderPositionInfo 用与生产 user prompt 相同的渲染路径输出一条持仓块。
+// 仅供离线验证工具在真实记录上重放下一轮 prompt（Item #31 / A5 证据），生产路径仍经
+// BuildUserPrompt 调用同一实现。
+func (e *StrategyEngine) RenderPositionInfo(index int, pos PositionInfo, ctx *Context) string {
+	if ctx == nil {
+		ctx = &Context{}
+	}
+	return e.formatPositionInfo(index, pos, ctx)
+}
+
+// MarketDataAvailabilitySection 返回 user prompt 中「已收线资格」静态说明段（Item #31 / A6）。
+// 生产 BuildUserPrompt 与离线验证工具共用同一文本，避免证据与运行不一致。
+func MarketDataAvailabilitySection() string {
+	return "## Market Data Availability\n" +
+		"Each timeframe states whether its last bar is CLOSED or OPEN. Structure and volume rules may only use CLOSED bars; the last bar marked OPEN is still forming and must not be cited as a closed structure. If the state is UNKNOWN, do not claim that timeframe is closed.\n\n"
+}
+
 func (e *StrategyEngine) formatPositionInfo(index int, pos PositionInfo, ctx *Context) string {
 	var sb strings.Builder
 
+	// 持仓时长：以快照时刻为准的真实秒数（Item #31 / A1），不再用分钟整数截断。
 	holdingDuration := ""
-	if pos.UpdateTime > 0 {
-		durationMs := time.Now().UnixMilli() - pos.UpdateTime
-		durationMin := durationMs / (1000 * 60)
-		if durationMin < 60 {
-			holdingDuration = fmt.Sprintf(" | Holding Duration %d min", durationMin)
-		} else {
-			durationHour := durationMin / 60
-			durationMinRemainder := durationMin % 60
-			holdingDuration = fmt.Sprintf(" | Holding Duration %dh %dm", durationHour, durationMinRemainder)
+	if pos.EntryTimeMs > 0 && pos.SnapshotTimeMs > 0 {
+		seconds := pos.HoldingSeconds
+		if seconds < 0 {
+			seconds = 0
 		}
+		holdingDuration = fmt.Sprintf(" | Holding Duration %s", FormatHoldingDuration(seconds))
 	}
 
-	positionValue := pos.Quantity * pos.MarkPrice
+	positionValue := pos.PositionValue
+	if positionValue == 0 {
+		positionValue = pos.Quantity * pos.MarkPrice
+	}
 	if positionValue < 0 {
 		positionValue = -positionValue
 	}
@@ -618,8 +666,14 @@ func (e *StrategyEngine) formatPositionInfo(index int, pos PositionInfo, ctx *Co
 	// 当前止损止盈：每轮从交易所条件单读取；不可读时明确标注，模型不得修改该持仓的保护。
 	protection := ""
 	if pos.StopLoss > 0 && pos.TakeProfit > 0 {
-		protection = fmt.Sprintf(" | SL %s | TP %s",
-			strconv.FormatFloat(pos.StopLoss, 'f', -1, 64), strconv.FormatFloat(pos.TakeProfit, 'f', -1, 64))
+		protection = fmt.Sprintf(" | SL %s", formatPrice(pos.StopLoss))
+		if pos.StopLossOrderID != "" {
+			protection += fmt.Sprintf(" (order %s%s)", pos.StopLossOrderID, statusSuffix(pos.StopLossOrderStatus))
+		}
+		protection += fmt.Sprintf(" | TP %s", formatPrice(pos.TakeProfit))
+		if pos.TakeProfitOrderID != "" {
+			protection += fmt.Sprintf(" (order %s%s)", pos.TakeProfitOrderID, statusSuffix(pos.TakeProfitOrderStatus))
+		}
 	} else {
 		reason := strings.TrimSpace(pos.ProtectionUnavailableReason)
 		if reason == "" {
@@ -628,10 +682,89 @@ func (e *StrategyEngine) formatPositionInfo(index int, pos PositionInfo, ctx *Co
 		protection = fmt.Sprintf(" | Protection: unknown (%s)", reason)
 	}
 
-	sb.WriteString(fmt.Sprintf("%d. %s %s | Entry %.4f Current %.4f | Qty %.4f | Position Value %.2f USDT | PnL%+.2f%% | PnL Amount%+.2f USDT | Peak PnL%.2f%% | Leverage %dx | Margin %.0f | Liq Price %.4f%s%s%s\n\n",
+	contracts := ""
+	if strings.TrimSpace(pos.Contracts) != "" {
+		contracts = fmt.Sprintf(" (%s contracts", pos.Contracts)
+		if pos.SizeStep != "" {
+			contracts += fmt.Sprintf(", size step %s", pos.SizeStep)
+		}
+		contracts += ")"
+	}
+
+	// 未实现盈亏金额保留原精度；百分比明确标注为保证金收益率。
+	sb.WriteString(fmt.Sprintf("%d. %s %s | Entry %s Current %s | Qty %s%s | Position Value %.2f USDT | PnL %+.2f%% (margin return) | PnL Amount %+.6f USDT | Peak PnL %.2f%% | Leverage %dx | Margin %.2f | Liq Price %s%s%s%s\n",
 		index, pos.Symbol, strings.ToUpper(pos.Side),
-		pos.EntryPrice, pos.MarkPrice, pos.Quantity, positionValue, pos.UnrealizedPnLPct, pos.UnrealizedPnL, pos.PeakPnLPct,
-		pos.Leverage, pos.MarginUsed, pos.LiquidationPrice, holdingDuration, partialClose, protection))
+		formatPrice(pos.EntryPrice), formatPrice(pos.MarkPrice), formatQuantity(pos.Quantity), contracts,
+		positionValue, pos.UnrealizedPnLPct, pos.UnrealizedPnL, pos.PeakPnLPct,
+		pos.Leverage, pos.MarginUsed, formatPrice(pos.LiquidationPrice), holdingDuration, partialClose, protection))
+
+	// 绝对时刻、费用与轮次状态：每一轮都给出真实时刻与来源，模型不需要从时长反推入场时刻。
+	var meta strings.Builder
+	if pos.EntryTimeMs > 0 {
+		meta.WriteString(fmt.Sprintf("   Opened %s UTC", formatAbsTime(pos.EntryTimeMs)))
+		if pos.EntryTimeSource != "" {
+			meta.WriteString(fmt.Sprintf(" (entry_time_source %s)", pos.EntryTimeSource))
+		}
+	}
+	if pos.SnapshotTimeMs > 0 {
+		if meta.Len() > 0 {
+			meta.WriteString(" | ")
+		}
+		meta.WriteString(fmt.Sprintf("Snapshot %s UTC", formatAbsTime(pos.SnapshotTimeMs)))
+	}
+	if meta.Len() > 0 {
+		sb.WriteString(meta.String())
+		sb.WriteString("\n")
+	}
+	feesLine := fmt.Sprintf("   Fees paid: entry %.6f USDT, exit %.6f USDT, funding %.6f USDT",
+		pos.EntryFee, pos.ExitFee, pos.FundingFee)
+	if pos.EstimatedCloseFee > 0 {
+		feesLine += fmt.Sprintf(" | estimated close fee %.6f USDT (estimate: %s)", pos.EstimatedCloseFee, pos.EstimatedFeeSource)
+	}
+	if !pos.FeesKnown && pos.EntryFee == 0 && pos.ExitFee == 0 {
+		feesLine = "   Fees paid: unknown (not recorded for this position)"
+	}
+	if pos.EntryOrderID != "" {
+		feesLine += fmt.Sprintf(" | Entry order/trade %s", pos.EntryOrderID)
+	}
+	sb.WriteString(feesLine)
+	sb.WriteString("\n")
+
+	// A5：原入场依据、失效条件与后续变化进入下一轮（不重放整段前轮正文，但保留原文入口）。
+	if pos.OriginalReason != "" || pos.Invalidation != "" || pos.EntryStructure != "" {
+		sb.WriteString("   Original entry basis")
+		if pos.OpenDecisionID > 0 {
+			sb.WriteString(fmt.Sprintf(" (decision #%d)", pos.OpenDecisionID))
+		}
+		sb.WriteString(": ")
+		parts := make([]string, 0, 3)
+		if pos.OriginalReason != "" {
+			parts = append(parts, pos.OriginalReason)
+		}
+		if pos.Invalidation != "" {
+			parts = append(parts, "Invalidation: "+pos.Invalidation)
+		}
+		if pos.EntryStructure != "" {
+			parts = append(parts, "Structure at entry: "+pos.EntryStructure)
+		}
+		sb.WriteString(strings.Join(parts, " | "))
+		sb.WriteString("\n")
+	}
+	if pos.LastProtectionResult != "" {
+		sb.WriteString("   Last protection update")
+		if pos.ProtectionUpdatedAt > 0 {
+			sb.WriteString(fmt.Sprintf(" (%s UTC)", formatAbsTime(pos.ProtectionUpdatedAt)))
+		}
+		sb.WriteString(": ")
+		sb.WriteString(pos.LastProtectionResult)
+		sb.WriteString("\n")
+	}
+	if pos.SubsequentChanges != "" {
+		sb.WriteString("   Subsequent changes: ")
+		sb.WriteString(pos.SubsequentChanges)
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\n")
 
 	if marketData, ok := ctx.MarketDataMap[pos.Symbol]; ok {
 		sb.WriteString(e.formatMarketData(marketData))
@@ -640,6 +773,46 @@ func (e *StrategyEngine) formatPositionInfo(index int, pos PositionInfo, ctx *Co
 	}
 
 	return sb.String()
+}
+
+// FormatHoldingDuration 把真实持仓秒数格式化为不会掩盖真实持仓的文本：
+// < 60s 显示秒；< 1h 显示 分+秒；其余显示 时+分+秒。前端沿用同一规则（Item #31 / A1）。
+func FormatHoldingDuration(seconds int64) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	if seconds < 60 {
+		return fmt.Sprintf("%ds", seconds)
+	}
+	minutes := seconds / 60
+	remain := seconds % 60
+	if minutes < 60 {
+		return fmt.Sprintf("%dm%02ds (%ds)", minutes, remain, seconds)
+	}
+	hours := minutes / 60
+	minutes = minutes % 60
+	return fmt.Sprintf("%dh%02dm%02ds (%ds)", hours, minutes, remain, seconds)
+}
+
+// formatPrice 保留交易所读数的有效精度：整数价格不补零，小数保留至完整表示。
+func formatPrice(price float64) string {
+	return strconv.FormatFloat(price, 'f', -1, 64)
+}
+
+// formatQuantity 保留数量原精度（最多 8 位小数），不把 0.0001 截断成 0。
+func formatQuantity(q float64) string {
+	return strconv.FormatFloat(q, 'f', -1, 64)
+}
+
+func formatAbsTime(ms int64) string {
+	return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04:05")
+}
+
+func statusSuffix(status string) string {
+	if strings.TrimSpace(status) == "" {
+		return ""
+	}
+	return ", status " + status
 }
 
 // ============================================================================
@@ -694,8 +867,22 @@ func (e *StrategyEngine) formatMarketData(data *market.Data) string {
 		timeframeOrder := []string{"10s", "1m", "5m", "15m", "30m", "1h", "4h", "8h", "1d", "7d", "1w", "30d"}
 		for _, tf := range timeframeOrder {
 			if tfData, ok := data.TimeframeData[tf]; ok {
-				sb.WriteString(fmt.Sprintf("=== %s Timeframe (oldest → latest) ===\n\n", strings.ToUpper(tf)))
-				e.formatTimeframeSeriesData(&sb, tfData, indicators)
+				status := "last bar state UNKNOWN"
+				switch tfData.LastBarStatus {
+				case "closed":
+					status = "last bar CLOSED"
+					if tfData.LastClosedBarTime > 0 {
+						status += " at " + time.UnixMilli(tfData.LastClosedBarTime).UTC().Format("01-02 15:04") + " UTC"
+					}
+				case "open":
+					status = "last bar OPEN (live, not closed)"
+				}
+				sb.WriteString(fmt.Sprintf("=== %s Timeframe (oldest → latest) | %s ===\n\n", strings.ToUpper(tf), status))
+				if indicators.Klines.CompactRendering {
+					e.formatTimeframeSeriesDataCompact(&sb, tfData, indicators)
+				} else {
+					e.formatTimeframeSeriesData(&sb, tfData, indicators)
+				}
 			}
 		}
 	}
@@ -757,6 +944,168 @@ func (e *StrategyEngine) formatTimeframeSeriesData(sb *strings.Builder, data *ma
 	}
 
 	sb.WriteString("\n")
+}
+
+// formatTimeframeSeriesDataCompact 是确定性无损紧凑表示的候选实现（Item #31 / A7）：
+// 共享时间轴 + 列式数值，每个字段与完整表示逐值相同（相同精度），不裁剪、不总结。
+// 默认不启用；只有逐字段对照与 tokenizer 计数确认后才可切换。
+func (e *StrategyEngine) formatTimeframeSeriesDataCompact(sb *strings.Builder, data *market.TimeframeSeriesData, indicators store.IndicatorConfig) {
+	if len(data.Klines) > 0 {
+		times := make([]string, len(data.Klines))
+		opens := make([]string, len(data.Klines))
+		highs := make([]string, len(data.Klines))
+		lows := make([]string, len(data.Klines))
+		closes := make([]string, len(data.Klines))
+		volumes := make([]string, len(data.Klines))
+		for i, k := range data.Klines {
+			times[i] = time.Unix(k.Time/1000, 0).UTC().Format("01-02 15:04")
+			opens[i] = fmt.Sprintf("%.4f", k.Open)
+			highs[i] = fmt.Sprintf("%.4f", k.High)
+			lows[i] = fmt.Sprintf("%.4f", k.Low)
+			closes[i] = fmt.Sprintf("%.4f", k.Close)
+			volumes[i] = fmt.Sprintf("%.2f", k.Volume)
+		}
+		sb.WriteString("columns: time(UTC), open, high, low, close, volume(USDT); one value per bar, same order\n")
+		sb.WriteString("time: " + strings.Join(times, ",") + "\n")
+		sb.WriteString("open: " + strings.Join(opens, ",") + "\n")
+		sb.WriteString("high: " + strings.Join(highs, ",") + "\n")
+		sb.WriteString("low: " + strings.Join(lows, ",") + "\n")
+		sb.WriteString("close: " + strings.Join(closes, ",") + "\n")
+		sb.WriteString("volume: " + strings.Join(volumes, ",") + "\n")
+		sb.WriteString(fmt.Sprintf("last_bar_index: %d | last_bar_marker: <- current\n", len(data.Klines)-1))
+	} else if len(data.MidPrices) > 0 {
+		sb.WriteString(fmt.Sprintf("Mid prices: %s\n\n", formatFloatSlice(data.MidPrices)))
+		if indicators.EnableVolume && len(data.Volume) > 0 {
+			sb.WriteString(fmt.Sprintf("Volume (USDT): %s\n\n", formatFloatSlice(data.Volume)))
+		}
+	}
+
+	if indicators.EnableEMA {
+		if len(data.EMA20Values) > 0 {
+			sb.WriteString(fmt.Sprintf("EMA20: %s\n", formatFloatSlice(data.EMA20Values)))
+		}
+		if len(data.EMA50Values) > 0 {
+			sb.WriteString(fmt.Sprintf("EMA50: %s\n", formatFloatSlice(data.EMA50Values)))
+		}
+	}
+	if indicators.EnableMACD && len(data.MACDValues) > 0 {
+		sb.WriteString(fmt.Sprintf("MACD: %s\n", formatFloatSlice(data.MACDValues)))
+	}
+	if indicators.EnableRSI {
+		if len(data.RSI7Values) > 0 {
+			sb.WriteString(fmt.Sprintf("RSI7: %s\n", formatFloatSlice(data.RSI7Values)))
+		}
+		if len(data.RSI14Values) > 0 {
+			sb.WriteString(fmt.Sprintf("RSI14: %s\n", formatFloatSlice(data.RSI14Values)))
+		}
+	}
+	if indicators.EnableATR && data.ATR14 > 0 {
+		sb.WriteString(fmt.Sprintf("ATR14: %.4f\n", data.ATR14))
+	}
+	if indicators.EnableBOLL && len(data.BOLLUpper) > 0 {
+		sb.WriteString(fmt.Sprintf("BOLL Upper: %s\n", formatFloatSlice(data.BOLLUpper)))
+		sb.WriteString(fmt.Sprintf("BOLL Middle: %s\n", formatFloatSlice(data.BOLLMiddle)))
+		sb.WriteString(fmt.Sprintf("BOLL Lower: %s\n", formatFloatSlice(data.BOLLLower)))
+	}
+	sb.WriteString("\n")
+}
+
+// MarketDataFieldComparison 是逐字段信息对照（Item #31 / A7）：对每个行情数值，
+// 给出它在完整表示与紧凑表示中的同精度格式化结果，并报告是否相等。
+type MarketDataFieldComparison struct {
+	Timeframe string
+	Field     string
+	Value     string
+	InFull    bool
+	InCompact bool
+	Equal     bool
+}
+
+// CompareMarketDataRenderings 用同一份行情生成完整与紧凑两种文本，逐字段比较数值表示。
+// 任何字段缺失或不同都会使 Equal=false；调用方不得在存在差异时把紧凑表示设为默认。
+func CompareMarketDataRenderings(engine *StrategyEngine, data *market.Data) []MarketDataFieldComparison {
+	indicators := engine.config.Indicators
+	full := &market.Data{Symbol: data.Symbol, CurrentPrice: data.CurrentPrice, TimeframeData: data.TimeframeData}
+	compact := &market.Data{Symbol: data.Symbol, CurrentPrice: data.CurrentPrice, TimeframeData: data.TimeframeData}
+
+	// 完整表示
+	fullIndicators := indicators
+	fullIndicators.Klines.CompactRendering = false
+	fullEngine := &StrategyEngine{config: &store.StrategyConfig{Indicators: fullIndicators, Language: engine.config.Language}}
+	fullText := fullEngine.formatMarketData(full)
+
+	// 紧凑表示
+	compactIndicators := indicators
+	compactIndicators.Klines.CompactRendering = true
+	compactEngine := &StrategyEngine{config: &store.StrategyConfig{Indicators: compactIndicators, Language: engine.config.Language}}
+	compactText := compactEngine.formatMarketData(compact)
+
+	var result []MarketDataFieldComparison
+	check := func(tf, field, value string) {
+		result = append(result, MarketDataFieldComparison{
+			Timeframe: tf, Field: field, Value: value,
+			InFull: strings.Contains(fullText, value), InCompact: strings.Contains(compactText, value),
+			Equal: strings.Contains(fullText, value) && strings.Contains(compactText, value),
+		})
+	}
+	for tf, series := range data.TimeframeData {
+		if series == nil {
+			continue
+		}
+		for i, k := range series.Klines {
+			check(tf, fmt.Sprintf("bar[%d].time", i), time.Unix(k.Time/1000, 0).UTC().Format("01-02 15:04"))
+			check(tf, fmt.Sprintf("bar[%d].open", i), fmt.Sprintf("%.4f", k.Open))
+			check(tf, fmt.Sprintf("bar[%d].high", i), fmt.Sprintf("%.4f", k.High))
+			check(tf, fmt.Sprintf("bar[%d].low", i), fmt.Sprintf("%.4f", k.Low))
+			check(tf, fmt.Sprintf("bar[%d].close", i), fmt.Sprintf("%.4f", k.Close))
+			check(tf, fmt.Sprintf("bar[%d].volume", i), fmt.Sprintf("%.2f", k.Volume))
+		}
+		if len(series.EMA20Values) > 0 {
+			check(tf, "EMA20", formatFloatSlice(series.EMA20Values))
+		}
+		if len(series.EMA50Values) > 0 {
+			check(tf, "EMA50", formatFloatSlice(series.EMA50Values))
+		}
+		if len(series.MACDValues) > 0 {
+			check(tf, "MACD", formatFloatSlice(series.MACDValues))
+		}
+		if series.ATR14 > 0 {
+			check(tf, "ATR14", fmt.Sprintf("%.4f", series.ATR14))
+		}
+		if indicators.EnableRSI {
+			if len(series.RSI7Values) > 0 {
+				check(tf, "RSI7", formatFloatSlice(series.RSI7Values))
+			}
+			if len(series.RSI14Values) > 0 {
+				check(tf, "RSI14", formatFloatSlice(series.RSI14Values))
+			}
+		}
+		if indicators.EnableBOLL && len(series.BOLLUpper) > 0 {
+			check(tf, "BOLL Upper", formatFloatSlice(series.BOLLUpper))
+			check(tf, "BOLL Middle", formatFloatSlice(series.BOLLMiddle))
+			check(tf, "BOLL Lower", formatFloatSlice(series.BOLLLower))
+		}
+		// 无 K 线时 Volume/Mid prices 走单独分支（L6：逐字段覆盖，不只看 OHLCV 行）。
+		if len(series.Klines) == 0 {
+			if len(series.MidPrices) > 0 {
+				check(tf, "Mid prices", formatFloatSlice(series.MidPrices))
+			}
+			if indicators.EnableVolume && len(series.Volume) > 0 {
+				check(tf, "Volume (USDT)", formatFloatSlice(series.Volume))
+			}
+		}
+		if series.LastBarStatus != "" {
+			label := "last bar state UNKNOWN"
+			switch series.LastBarStatus {
+			case "closed":
+				label = "last bar CLOSED"
+			case "open":
+				label = "last bar OPEN (live, not closed)"
+			}
+			check(tf, "last_bar_status", label)
+		}
+	}
+	return result
 }
 
 func formatFloatSlice(values []float64) string {

@@ -106,6 +106,19 @@ func (c *ClaudeClient) BuildMCPRequestBody(systemPrompt, userPrompt string) map[
 	return body
 }
 
+// WireOutputBudget returns the max_tokens actually sent: extended thinking may
+// raise the configured value to thinking budget + 4096 (36864 for effort=max).
+func (c *ClaudeClient) WireOutputBudget() int {
+	budget := claudeThinkingBudget(c.Cfg.ReasoningEffort)
+	if budget == 0 {
+		return c.MaxTokens
+	}
+	if wire := budget + 4096; wire > c.MaxTokens {
+		return wire
+	}
+	return c.MaxTokens
+}
+
 // claudeThinkingBudget maps our five-level effort scale to Anthropic's
 // extended-thinking token budget. Anthropic has no reasoning_effort field, so
 // the level has to be expressed as a budget (minimum 1024).
@@ -275,6 +288,7 @@ func (c *ClaudeClient) ParseMCPResponse(body []byte) (string, error) {
 // response envelope.
 func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, error) {
 	var raw struct {
+		ID      string `json:"id"`
 		Content []struct {
 			Type  string          `json:"type"`
 			Text  string          `json:"text,omitempty"`
@@ -283,8 +297,10 @@ func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, erro
 			Input json.RawMessage `json:"input,omitempty"`
 		} `json:"content"`
 		Usage struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
+			InputTokens              int `json:"input_tokens"`
+			OutputTokens             int `json:"output_tokens"`
+			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 		StopReason string `json:"stop_reason"`
 		Error      *struct {
@@ -311,7 +327,21 @@ func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, erro
 		})
 	}
 
-	result := &mcp.LLMResponse{FinishReason: raw.StopReason}
+	result := &mcp.LLMResponse{FinishReason: raw.StopReason, RequestID: raw.ID}
+	// usage 真实字段：input/output 为 provider 报数，cache 读写单独保留（Item #31 / A8）。
+	usage := &mcp.UsageDetail{
+		Provider:         c.Provider,
+		Model:            c.Model,
+		PromptTokens:     raw.Usage.InputTokens,
+		CompletionTokens: raw.Usage.OutputTokens,
+		TotalTokens:      total,
+		CachedTokens:     raw.Usage.CacheReadInputTokens,
+		Present:          total > 0 || raw.Usage.CacheReadInputTokens > 0 || raw.Usage.CacheCreationInputTokens > 0,
+		RawSummary: fmt.Sprintf(`{"input_tokens":%d,"output_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}`,
+			raw.Usage.InputTokens, raw.Usage.OutputTokens, raw.Usage.CacheReadInputTokens, raw.Usage.CacheCreationInputTokens),
+	}
+	result.Usage = usage
+
 	for _, block := range raw.Content {
 		switch block.Type {
 		case "text":

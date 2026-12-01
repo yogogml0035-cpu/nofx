@@ -3,6 +3,9 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"nofx/canonical"
+	"strconv"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -88,13 +91,26 @@ type DecisionAction struct {
 	StopLoss   float64 `json:"stop_loss,omitempty"`   // Stop loss price
 	TakeProfit float64 `json:"take_profit,omitempty"` // Take profit price
 	// ClosePercent 分批平仓比例（仅 close_*_partial 动作），用于前端展示
-	ClosePercent float64   `json:"close_percent,omitempty"`
-	Confidence   int       `json:"confidence,omitempty"` // AI confidence (0-100)
-	Reasoning    string    `json:"reasoning,omitempty"`  // Brief reasoning
-	OrderID      int64     `json:"order_id"`
-	Timestamp    time.Time `json:"timestamp"`
-	Success      bool      `json:"success"`
-	Error        string    `json:"error"`
+	ClosePercent float64 `json:"close_percent,omitempty"`
+	Confidence   int     `json:"confidence,omitempty"` // AI confidence (0-100)
+	Reasoning    string  `json:"reasoning,omitempty"`  // Brief reasoning
+	// OrderID 交易所订单/成交 ID。大整数在 JSON 里另有十进制字符串（OrderIDString），
+	// 前端与外部调用方必须使用字符串以避免 JS 精度丢失（Item #31 / A3）。
+	OrderID       int64  `json:"order_id"`
+	OrderIDString string `json:"order_id_string,omitempty"`
+	// Invalidation 开仓时模型给出的证伪条件原文（Item #31 / A5）。
+	Invalidation string `json:"invalidation,omitempty"`
+	// ProtectionResult 结构化保护动作结果：请求值/结果/错误/旧新生效值/确认来源/时间
+	// （Item #31 / A4）。下一轮 prompt 从仓位记录读取同一份结果。
+	ProtectionResult        string    `json:"protection_result,omitempty"`
+	ProtectionStatus        string    `json:"protection_status,omitempty"` // applied / unchanged / rejected / pending
+	ProtectionOrderID       string    `json:"protection_order_id,omitempty"`
+	ProtectionOldPrice      float64   `json:"protection_old_price,omitempty"`
+	ProtectionNewPrice      float64   `json:"protection_new_price,omitempty"`
+	ProtectionConfirmSource string    `json:"protection_confirm_source,omitempty"`
+	Timestamp               time.Time `json:"timestamp"`
+	Success                 bool      `json:"success"`
+	Error                   string    `json:"error"`
 }
 
 // Statistics statistics information
@@ -118,10 +134,56 @@ func (s *DecisionStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'decision_records'`).Scan(&tableExists)
 		if tableExists > 0 {
-			return nil
+			return s.migrateDecisionActionIDs()
 		}
 	}
-	return s.db.AutoMigrate(&DecisionRecordDB{})
+	if err := s.db.AutoMigrate(&DecisionRecordDB{}); err != nil {
+		return err
+	}
+	return s.migrateDecisionActionIDs()
+}
+
+// normalizeDecisionActionIDs 为动作里的大整数订单/成交 ID 生成规范十进制字符串
+// （Item #31 / A3，H7）：不改写数字字段（兼容旧调用方），字符串供前端与外部使用，
+// 避免 JS 在 >2^53 时丢精度。返回是否有改动。
+func normalizeDecisionActionIDs(actions []DecisionAction) bool {
+	changed := false
+	for i := range actions {
+		if actions[i].OrderID > 0 && actions[i].OrderIDString == "" {
+			actions[i].OrderIDString = strconv.FormatInt(actions[i].OrderID, 10)
+			changed = true
+		}
+	}
+	return changed
+}
+
+// migrateDecisionActionIDs 为既有 decision_records 的 actions 补 order_id_string（幂等、增量）。
+func (s *DecisionStore) migrateDecisionActionIDs() error {
+	var rows []struct {
+		ID        int64
+		Decisions string
+	}
+	if err := s.db.Table("decision_records").Select("id, decisions").Scan(&rows).Error; err != nil {
+		return fmt.Errorf("failed to query decision records for id migration: %w", err)
+	}
+	for _, row := range rows {
+		var actions []DecisionAction
+		if err := json.Unmarshal([]byte(row.Decisions), &actions); err != nil {
+			continue
+		}
+		if !normalizeDecisionActionIDs(actions) {
+			continue
+		}
+		encoded, err := json.Marshal(actions)
+		if err != nil {
+			continue
+		}
+		if err := s.db.Table("decision_records").Where("id = ?", row.ID).
+			Update("decisions", string(encoded)).Error; err != nil {
+			return fmt.Errorf("failed to migrate decision %d action ids: %w", row.ID, err)
+		}
+	}
+	return nil
 }
 
 // toRecord converts DB model to API struct
@@ -143,6 +205,8 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 	json.Unmarshal([]byte(db.CandidateCoins), &record.CandidateCoins)
 	json.Unmarshal([]byte(db.ExecutionLog), &record.ExecutionLog)
 	json.Unmarshal([]byte(db.Decisions), &record.Decisions)
+	// 读取路径同样规范化：旧记录即使尚未迁移，API/页面也能拿到十进制字符串（A3/H7）。
+	normalizeDecisionActionIDs(record.Decisions)
 	return record
 }
 
@@ -157,6 +221,7 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 	// Serialize arrays to JSON
 	candidateCoinsJSON, _ := json.Marshal(record.CandidateCoins)
 	executionLogJSON, _ := json.Marshal(record.ExecutionLog)
+	normalizeDecisionActionIDs(record.Decisions)
 	decisionsJSON, _ := json.Marshal(record.Decisions)
 
 	dbRecord := &DecisionRecordDB{
@@ -312,4 +377,53 @@ func (s *DecisionStore) GetLastCycleNumber(traderID string) (int, error) {
 		return 0, nil
 	}
 	return *cycleNumber, nil
+}
+
+// FindOpenDecisionContext 找到建立该仓位生命周期的开仓决策记录与依据（Item #31 / A5）。
+// 用于：开仓决策保存先于 OrderSync 落库、或历史迁移未回填 entry_reason 时，下一轮仍能读到原依据。
+// 源库开仓动作可能没有 reasoning/invalidation 字段（#175 的 1612 字符 CoT 只在 cot_trace）：
+// action 字段优先，缺失时回退同一记录的 cot_trace 有界摘要与 decision_json 的 invalidation，
+// 再回退到保护止损价；返回的 decision ID 供调用方引用原文。
+func (s *DecisionStore) FindOpenDecisionContext(traderID, symbol string, entryMs int64) (decisionID int64, reasoning, invalidation string, ok bool) {
+	if entryMs <= 0 {
+		return 0, "", "", false
+	}
+	var rows []*DecisionRecordDB
+	err := s.db.Where("trader_id = ? AND timestamp >= ? AND timestamp <= ?",
+		traderID, time.UnixMilli(entryMs-60_000).UTC(), time.UnixMilli(entryMs+180_000).UTC()).
+		Order("timestamp ASC").Limit(100).Find(&rows).Error
+	if err != nil {
+		return 0, "", "", false
+	}
+	for _, row := range rows {
+		var actions []DecisionAction
+		if err := json.Unmarshal([]byte(row.Decisions), &actions); err != nil {
+			continue
+		}
+		for _, action := range actions {
+			if !action.Success {
+				continue
+			}
+			if action.Action != "open_long" && action.Action != "open_short" {
+				continue
+			}
+			if canonical.Symbol(action.Symbol) != canonical.Symbol(symbol) {
+				continue
+			}
+			reason := strings.TrimSpace(action.Reasoning)
+			if reason == "" {
+				reason = cotExcerptForBackfill(row.CoTTrace, 600)
+			}
+			inval := strings.TrimSpace(action.Invalidation)
+			if inval == "" {
+				inval = invalidationFromDecisionJSON(row.DecisionJSON, symbol)
+			}
+			if inval == "" && action.StopLoss > 0 {
+				inval = fmt.Sprintf("price reaches the protective stop at %s",
+					strconv.FormatFloat(action.StopLoss, 'f', -1, 64))
+			}
+			return row.ID, reason, inval, true
+		}
+	}
+	return 0, "", "", false
 }

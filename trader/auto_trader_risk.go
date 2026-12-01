@@ -78,7 +78,7 @@ func (at *AutoTrader) checkPositionDrawdown() {
 		}
 
 		// Construct unique position identifier (distinguish long/short)
-		posKey := symbol + "_" + side
+		posKey := positionCacheKey(symbol, side)
 
 		// Get historical peak profit for this position
 		at.peakPnLCacheMutex.RLock()
@@ -189,7 +189,7 @@ func (at *AutoTrader) UpdatePeakPnL(symbol, side string, currentPnLPct float64) 
 	at.peakPnLCacheMutex.Lock()
 	defer at.peakPnLCacheMutex.Unlock()
 
-	posKey := symbol + "_" + side
+	posKey := positionCacheKey(symbol, side)
 	if peak, exists := at.peakPnLCache[posKey]; exists {
 		// Update peak (if long, take larger value; if short, currentPnLPct is negative, also compare)
 		if currentPnLPct > peak {
@@ -207,7 +207,7 @@ func (at *AutoTrader) ClearPeakPnLCache(symbol, side string) {
 	defer at.peakPnLCacheMutex.Unlock()
 
 	side = strings.ToLower(strings.TrimSpace(side))
-	delete(at.peakPnLCache, symbol+"_"+side)
+	delete(at.peakPnLCache, positionCacheKey(symbol, side))
 	// 缓存键由交易所持仓的原始符号构成（如 DOGE_USDT_long），而决策里的 symbol 可能是
 	// DOGEUSDT。按符号比较键再清一遍，避免同轮全平后同向再开仓沿用旧峰值。
 	target := positionSymbolKey(symbol)

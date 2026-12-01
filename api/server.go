@@ -261,6 +261,7 @@ Body: {"show_in_competition":<bool>}`,
 			// AI cost tracking
 			s.route(protected, "GET", "/ai-costs", "Get AI call costs for a trader (?trader_id=xxx&period=today)", s.handleGetAICosts)
 			s.route(protected, "GET", "/ai-costs/summary", "Get AI cost summary (?period=today)", s.handleGetAICostsSummary)
+			s.route(protected, "GET", "/ai-usage", "Per-call provider usage records and cost source (?trader_id=xxx&limit=50&period=all)", s.handleGetAIUsage)
 
 			// AI model configuration
 			s.routeWithSchema(protected, "GET", "/models", "List AI model configs",

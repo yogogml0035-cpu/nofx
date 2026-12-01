@@ -11,12 +11,14 @@ import (
 // InputTokens is a conservative bound for the rendered prompt, OutputBudget is
 // the max_tokens the client will send, and ContextWindow is shared by both.
 type PromptBudgetCheck struct {
-	Provider        string
-	Model           string
-	InputTokens     int
-	OutputBudget    int
-	ContextWindow   int
-	MaxOutputTokens int
+	Provider           string
+	Model              string
+	InputTokens        int
+	OutputBudget       int // 实际 wire max_tokens（含 provider 抬升，如 Claude thinking）
+	ConfiguredOutput   int // 配置输出预算（DeepSeek 目标路径保持 32000）
+	ContextWindow      int
+	MaxOutputTokens    int
+	CapabilitySource   string
 }
 
 // UsagePercent is the share of the model context this request can occupy.
@@ -40,10 +42,19 @@ func CheckPromptBudget(client mcp.AIClient, systemPrompt, userPrompt string) (Pr
 		base := embedder.BaseClient()
 		check.Provider = base.Provider
 		check.Model = base.Model
+		check.ConfiguredOutput = base.MaxTokens
 		check.OutputBudget = base.MaxTokens
 		capability := store.GetModelCapabilities(base.Provider, base.Model)
 		check.ContextWindow = capability.ContextWindow
 		check.MaxOutputTokens = capability.MaxOutputTokens
+		check.CapabilitySource = capability.Source
+	}
+	// 实际 wire 上限可能高于配置值（Claude extended thinking 抬到 thinking budget + 4096）；
+	// 预算检查必须覆盖真正发送的 max_tokens（Item #31 / A7）。
+	if reporter, ok := client.(mcp.OutputBudgetReporter); ok {
+		if wire := reporter.WireOutputBudget(); wire > 0 {
+			check.OutputBudget = wire
+		}
 	}
 
 	if check.MaxOutputTokens > 0 && check.OutputBudget > check.MaxOutputTokens {

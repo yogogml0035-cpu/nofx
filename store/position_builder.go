@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"math"
 	"nofx/logger"
 	"strings"
 	"time"
@@ -72,6 +71,9 @@ func (pb *PositionBuilder) handleOpen(
 			Status:             "OPEN",
 			Source:             "sync",
 			Fee:                fee,
+			EntryFee:           fee,
+			FeeSource:          "fills",
+			EntryTimeSource:    "entry_fill",
 			CreatedAt:          nowMs,
 			UpdatedAt:          nowMs,
 		}
@@ -113,20 +115,19 @@ func (pb *PositionBuilder) handleClose(
 		return nil
 	}
 
-	// Calculate realized PnL if not provided (some exchanges like Lighter don't return it)
+	// Calculate realized PnL if not provided (some exchanges like Lighter don't return it).
+	// 保留原精度，不先舍入到 0.01 USDT（Item #31 / A2）。
 	if realizedPnL == 0 && position.EntryPrice > 0 {
 		if side == "LONG" {
 			realizedPnL = (price - position.EntryPrice) * quantity
 		} else {
 			realizedPnL = (position.EntryPrice - price) * quantity
 		}
-		// Round to 2 decimal places
-		realizedPnL = math.Round(realizedPnL*100) / 100
 	}
 
 	if quantity < position.Quantity-positionQuantityTolerance(position.Quantity) {
 		// Partial close: reduce quantity and update weighted average exit price
-		logger.Infof("  📉 Partial close: %s %s %.6f → %.6f (closed %.6f @ %.2f, PnL: %.2f)",
+		logger.Infof("  📉 Partial close: %s %s %.6f → %.6f (closed %.6f @ %.2f, PnL: %.4f)",
 			symbol, side, position.Quantity, position.Quantity-quantity, quantity, price, realizedPnL)
 		return pb.positionStore.ReducePositionQuantity(position.ID, quantity, price, fee, realizedPnL)
 	} else {
@@ -151,22 +152,22 @@ func (pb *PositionBuilder) handleClose(
 			finalExitPrice = price
 		}
 
-		// Calculate total PnL (existing + new)
-		totalPnL := position.RealizedPnL + realizedPnL
+		// 原精度毛额累计；净额 = 毛额 - 双边费 + 资金费（资金费暂由同步层留痕，缺省 0）
+		totalGross := position.GrossPnL + realizedPnL
+		entryFee := position.EntryFee
+		exitFee := position.ExitFee + fee
 
-		// Calculate total fee (existing + new)
-		totalFee := position.Fee + fee
-
-		logger.Infof("  ✅ Full close: %s %s %.6f @ %.2f (avg exit: %.2f, entry: %.2f, PnL: %.2f)",
-			symbol, side, closeQty, price, finalExitPrice, position.EntryPrice, totalPnL)
+		logger.Infof("  ✅ Full close: %s %s %.6f @ %.2f (avg exit: %.2f, entry: %.2f, PnL: %.6f)",
+			symbol, side, closeQty, price, finalExitPrice, position.EntryPrice, totalGross)
 
 		return pb.positionStore.ClosePositionFully(
 			position.ID,
 			finalExitPrice,
 			orderID,
 			tradeTimeMs,
-			totalPnL,
-			totalFee,
+			totalGross,
+			entryFee,
+			exitFee,
 			"sync",
 		)
 	}

@@ -19,6 +19,7 @@ func TestLeverageFallback(t *testing.T) {
 			"BTCUSDT": 100000,
 			"ETHUSDT": 3500,
 		},
+		ClosedBars: closedStructure("SOLUSDT", "BTCUSDT", "ETHUSDT"),
 	}
 
 	tests := []struct {

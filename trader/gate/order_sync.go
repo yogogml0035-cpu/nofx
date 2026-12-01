@@ -177,6 +177,43 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 
 	logger.Infof("📥 Received %d trades from Gate", len(trades))
 
+	// 已完结条件单按合约缓存：用于把交易所止损触发与触发后的普通委托/成交关联
+	//（Item #31 / A3，H2）。读取失败不影响成交同步，只是条件单 ID 保持 unavailable。
+	finishedTriggers := make(map[string][]TriggerOrderView)
+	lookupTriggeredStop := func(symbol, side, ordinaryOrderID string) string {
+		if ordinaryOrderID == "" {
+			return ""
+		}
+		views, ok := finishedTriggers[symbol]
+		if !ok {
+			listed, err := t.ListFinishedTriggerOrders(symbol)
+			if err != nil {
+				logger.Infof("  ⚠️ Finished trigger orders unavailable for %s: %v", symbol, err)
+				finishedTriggers[symbol] = nil
+				return ""
+			}
+			views = listed
+			finishedTriggers[symbol] = views
+		}
+		normalized, err := normalizeSide(side)
+		if err != nil {
+			return ""
+		}
+		for _, view := range views {
+			if !view.KindKnown || view.Kind != ProtectiveStopLoss || view.Side != normalized {
+				continue
+			}
+			if view.TradeID != ordinaryOrderID {
+				continue
+			}
+			if view.FinishAs != "" && view.FinishAs != "succeeded" {
+				continue
+			}
+			return view.OrderID()
+		}
+		return ""
+	}
+
 	// Sort trades by time ASC (oldest first) for proper position building
 	sort.Slice(trades, func(i, j int) bool {
 		return trades[i].ExecTime.UnixMilli() < trades[j].ExecTime.UnixMilli()
@@ -321,6 +358,13 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 				continue
 			}
 			syncedCount++
+			if !isOpening {
+				if stopID := lookupTriggeredStop(symbol, positionSide, trade.OrderID); stopID != "" {
+					if err := positionStore.UpdateClosedPositionStopOrder(traderID, symbol, positionSide, trade.TradeID, execTimeMs, stopID); err != nil {
+						logger.Infof("  ⚠️ Failed to persist stop trigger order %s for backfilled trade %s: %v", stopID, trade.TradeID, err)
+					}
+				}
+			}
 			logger.Infof("  ✅ Synced trade (backfilled reconciled position): %s %s %s qty=%.6f price=%.6f pnl=%.2f action=%s",
 				trade.TradeID, symbol, side, trade.FillQty, trade.FillPrice, trade.ProfitLoss, trade.OrderAction)
 			continue
@@ -349,8 +393,22 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 		}
 
 		syncedCount++
+		if !isOpening {
+			// 触发后普通委托的 order_id 与已完结触发单的 trade_id 精确对应：找到止损触发单时
+			// 落库真实条件单 ID，A3 的退出链路才能闭合到触发它的条件单（H2）。
+			if stopID := lookupTriggeredStop(symbol, positionSide, trade.OrderID); stopID != "" {
+				if err := positionStore.UpdateClosedPositionStopOrder(traderID, symbol, positionSide, trade.TradeID, execTimeMs, stopID); err != nil {
+					logger.Infof("  ⚠️ Failed to persist stop trigger order %s for trade %s: %v", stopID, trade.TradeID, err)
+				}
+			}
+		}
 		logger.Infof("  ✅ Synced trade: %s %s %s qty=%.6f price=%.6f pnl=%.2f fee=%.6f action=%s",
 			trade.TradeID, symbol, side, trade.FillQty, trade.FillPrice, trade.ProfitLoss, trade.Fee, trade.OrderAction)
+	}
+
+	// 资金费按仓位生命周期从账户流水累计（只读；读不到保持 unavailable，Item #31 / A2 H5）。
+	if err := t.SyncPositionFunding(st, traderID); err != nil {
+		logger.Infof("  ⚠️ Funding sync skipped: %v", err)
 	}
 
 	logger.Infof("✅ Gate order sync completed: %d new trades synced", syncedCount)

@@ -34,6 +34,26 @@ type LLMResponse struct {
 	ReasoningContent string     // Thinking-model reasoning content
 	ToolCalls        []ToolCall // Structured tool invocations
 	FinishReason     string     // Upstream stop reason; "length"/"max_tokens" means truncated
+	// RequestID provider 返回的请求 ID（有则存，Item #31 / A8）。
+	RequestID string
+	// Usage provider 返回的用量明细；nil = 未返回（不得填 0 冒充真实）。
+	Usage *UsageDetail
+}
+
+// UsageDetail provider 返回的输入/输出/总量/推理/cache 用量，按真实字段与包含关系保存
+// （Item #31 / A8）。Provider=="" 表示 provider 没有返回 usage。
+type UsageDetail struct {
+	Provider         string
+	Model            string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	ReasoningTokens  int
+	CachedTokens     int
+	// Present provider 是否返回了可用的 usage（true 时以上数字是真实值，0 也是真实值）。
+	Present bool
+	// RawSummary provider usage 原始字段的脱敏摘要（JSON）。
+	RawSummary string
 }
 
 // Tool represents a tool/function that AI can call

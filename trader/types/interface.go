@@ -220,6 +220,12 @@ type PositionProtection struct {
 	TakeProfit       float64 // 有效止盈触发价；0 = 无
 	StopLossOrders   int     // 同侧止损条件单条数
 	TakeProfitOrders int     // 同侧止盈条件单条数
+	// StopLossOrderID / TakeProfitOrderID 当前有效保护的条件单 ID（距现价最近的一笔），
+	// StopLossOrderStatus / TakeProfitOrderStatus 为交易所返回的状态（Item #31 / A4）。
+	StopLossOrderID       string
+	TakeProfitOrderID     string
+	StopLossOrderStatus   string
+	TakeProfitOrderStatus string
 	Known            bool    // 止损与止盈都可读
 	Reason           string  // Known=false 的原因（英文，给日志与提示词）
 }
@@ -235,13 +241,26 @@ type ProtectionUpdateRequest struct {
 	MaxLossPercent float64        // 止损时的亏损上限（百分点）；止盈忽略
 }
 
-// ProtectionUpdateResult 改单结果：新保护单与它替换掉的旧保护单。
+// ProtectionUpdateResult 改单结果：请求/网关返回/实际生效三层身份（Item #31 / A4）。
 type ProtectionUpdateResult struct {
-	OrderID          string // 新保护单 ID
+	// RequestedOrderID 请求中指定的原始保护单 ID（amend 时=原单；新建时为空）。
+	RequestedOrderID string
+	// GatewayOrderID 交易所响应返回的订单 ID（可能为空或与原单相同）。
+	GatewayOrderID string
+	// EffectiveOrderID 回读确认实际生效的订单 ID。
+	EffectiveOrderID string
+	// OrderID 兼容字段：实际生效 ID（等价于 EffectiveOrderID）。
+	OrderID          string
 	Kind             ProtectionKind
-	OldPrice         float64  // 替换前生效的触发价；0 = 原先没有该类型的保护单
+	OldPrice         float64  // 更新前生效的触发价；0 = 原先没有该类型的保护单
 	NewPrice         float64  // 对齐后的实际触发价
 	ReplacedOrderIDs []string // 被撤销的旧保护单 ID
+	// ConfirmSource 成功确认来源（order_detail / trigger_list / position / none）。
+	ConfirmSource string
+	// Status applied（已生效）/ unchanged（目标与现有效一致）/ 空=失败。
+	Status string
+	// NoChange 目标价与已确认有效价相同，未改单。
+	NoChange bool
 }
 
 // ProtectiveOrderManager 止损止盈管理能力：每轮读取持仓当前的止损止盈，按需撤旧建新。

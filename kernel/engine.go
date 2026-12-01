@@ -32,6 +32,32 @@ type PositionInfo struct {
 	MarginUsed       float64 `json:"margin_used"`
 	UpdateTime       int64   `json:"update_time"` // Position update timestamp (milliseconds)
 
+	// ---- A1 状态与持仓（Item #31）----
+	// EntryTimeMs 入场时间的真实绝对时刻（Unix ms UTC）；EntryTimeSource 说明来源：
+	// db_position / entry_fill / first_observed。
+	EntryTimeMs     int64  `json:"entry_time_ms"`
+	EntryTimeSource string `json:"entry_time_source"`
+	// SnapshotTimeMs 本轮快照时刻（Unix ms UTC），持仓时长以此为准，不用展示时刻的 time.Now()。
+	SnapshotTimeMs int64 `json:"snapshot_time_ms"`
+	// HoldingSeconds 持仓真实秒数 = 快照时刻 − 入场时间。
+	HoldingSeconds int64 `json:"holding_seconds"`
+	// Contracts / SizeStep 交易所张数与最小步长（有精确读数时）。
+	Contracts string `json:"contracts,omitempty"`
+	SizeStep  string `json:"size_step,omitempty"`
+	// EntryOrderID / ExitOrderID 交易所订单/成交 ID。
+	EntryOrderID string `json:"entry_order_id,omitempty"`
+	// EntryFee / ExitFee / FundingFee 已付费用（原精度）；FeesKnown=false 表示费用不可得。
+	EntryFee   float64 `json:"entry_fee"`
+	ExitFee    float64 `json:"exit_fee"`
+	FundingFee float64 `json:"funding_fee"`
+	FeesKnown  bool    `json:"fees_known"`
+	// EstimatedCloseFee / EstimatedFeeSource 尚未成交的平仓费估算（按 taker 费率与快照名义价值），
+	// 明确标估算来源与时刻，实际成交后以真实 fills 结算（Item #31 / A2）。
+	EstimatedCloseFee  float64 `json:"estimated_close_fee"`
+	EstimatedFeeSource string  `json:"estimated_fee_source,omitempty"`
+	// PositionValue 名义价值 = 数量 × mark price。
+	PositionValue float64 `json:"position_value"`
+
 	// CanPartialClose 该持仓能否分批平仓：交易所可精确读取张数与最小步长，且持仓
 	// 张数严格大于一个最小步长。false 时模型不得发起 close_*_partial。
 	CanPartialClose bool `json:"can_partial_close"`
@@ -41,11 +67,30 @@ type PositionInfo struct {
 	// 不落库）。0 表示不可读，此时模型不得修改该持仓的保护。
 	StopLoss   float64 `json:"stop_loss"`
 	TakeProfit float64 `json:"take_profit"`
+	// StopLossOrderID / TakeProfitOrderID 当前生效保护的条件单 ID；Status 为交易所状态。
+	StopLossOrderID       string `json:"stop_loss_order_id,omitempty"`
+	TakeProfitOrderID     string `json:"take_profit_order_id,omitempty"`
+	StopLossOrderStatus   string `json:"stop_loss_order_status,omitempty"`
+	TakeProfitOrderStatus string `json:"take_profit_order_status,omitempty"`
 	// ProtectionUnavailableReason 当前保护不可读的原因（StopLoss 或 TakeProfit 为 0 时非空）
 	ProtectionUnavailableReason string `json:"protection_unavailable_reason,omitempty"`
 	// ProtectionConfirmed 为 true 表示交易所的条件单列表读取成功：此时 StopLoss==0 就是「确认没有止损」，
 	// 调用方可以做确定性处置（立即平仓）；false 时缺失只是「读不到」，不得据此平仓。
 	ProtectionConfirmed bool `json:"protection_confirmed"`
+
+	// ---- A5 跨轮状态与依据（Item #31）----
+	// OriginalReason 开仓当轮的原依据摘要；Invalidation 失效条件原文；
+	// EntryStructure 开仓时依据的已收线结构（周期与最后一根已收线时间）。
+	OriginalReason string `json:"original_reason,omitempty"`
+	Invalidation   string `json:"invalidation,omitempty"`
+	EntryStructure string `json:"entry_structure,omitempty"`
+	// OpenDecisionID 开仓决策记录 ID（0 = 未知）。
+	OpenDecisionID int64 `json:"open_decision_id,omitempty"`
+	// LastProtectionResult 最近一次保护动作结果（含失败原因）；ProtectionUpdatedAt 其时间。
+	LastProtectionResult string `json:"last_protection_result,omitempty"`
+	ProtectionUpdatedAt  int64  `json:"protection_updated_at,omitempty"`
+	// SubsequentChanges 开仓后的变化摘要（减仓比例、SL/TP 调整次数等）。
+	SubsequentChanges string `json:"subsequent_changes,omitempty"`
 }
 
 // AccountInfo account information
@@ -80,6 +125,7 @@ type TradingStats struct {
 	AvgWin         float64 `json:"avg_win"`          // Average win
 	AvgLoss        float64 `json:"avg_loss"`         // Average loss
 	MaxDrawdownPct float64 `json:"max_drawdown_pct"` // Maximum drawdown (%)
+	PnLBasis       string  `json:"pnl_basis"`        // net = 净额口径（Item #31 / A2）
 }
 
 // RecentOrder recently completed order (for AI input)
@@ -93,6 +139,20 @@ type RecentOrder struct {
 	EntryTime    string  `json:"entry_time"`    // Entry time
 	ExitTime     string  `json:"exit_time"`     // Exit time
 	HoldDuration string  `json:"hold_duration"` // Hold duration, e.g. "2h30m"
+
+	// ---- A2/A3（Item #31）----
+	GrossPnL       float64 `json:"gross_pnl"`        // 毛额（原精度）
+	NetPnL         float64 `json:"net_pnl"`          // 净额 = 毛额 − 双边费 + 资金费
+	EntryFee       float64 `json:"entry_fee"`        // 入场手续费
+	ExitFee        float64 `json:"exit_fee"`         // 出场手续费
+	FundingFee     float64 `json:"funding_fee"`      // 资金费净收入
+	PnLPctBasis    string  `json:"pnl_pct_basis"`    // margin = 保证金收益率
+	Leverage       int     `json:"leverage"`         // 真实成交杠杆
+	ExitSource     string  `json:"exit_source"`      // model / exchange_stop / manual / unknown
+	OpenDecisionID int64   `json:"open_decision_id"` // 开仓决策记录 ID（0 = 未知）
+	// BasisRef 原依据入口：开仓决策 ID 可追溯时给出，否则标 unavailable（Item #31 / A5）。
+	BasisRef    string `json:"basis_ref"`
+	HoldSeconds int64  `json:"hold_seconds"` // 持仓真实秒数
 }
 
 // Context trading context (complete information passed to AI)
@@ -141,6 +201,12 @@ type Decision struct {
 	// model-supplied amount from ever reaching execution.
 	NotionalUSD float64 `json:"-"`
 
+	// StructureTimeframe 开仓所依据的已收线结构周期（例如 "15m"）。可选：给出时
+	// 系统校验该周期最后一根 K 线已收线，未收线则拒绝该开仓（Item #31 / A6）。
+	StructureTimeframe string `json:"structure_timeframe,omitempty"`
+	// Invalidation 证伪条件原文（开仓时持久化，进入后续每一轮；Item #31 / A5）。
+	Invalidation string `json:"invalidation,omitempty"`
+
 	// Grid trading parameters
 	Price      float64 `json:"price,omitempty"`       // Limit order price (for grid)
 	Quantity   float64 `json:"quantity,omitempty"`    // Order quantity (for grid)
@@ -167,6 +233,57 @@ type FullDecision struct {
 	// SkippedReason is set when the engine returned without calling the model
 	// (for example no market data and no positions to manage).
 	SkippedReason string `json:"skipped_reason,omitempty"`
+	// ModelUsage 本次逻辑调用的 provider 用量与请求留痕（Item #31 / A8）；
+	// nil 表示没有发起模型调用。
+	ModelUsage *ModelUsage `json:"model_usage,omitempty"`
+}
+
+// ModelUsage 一次实际模型调用的用量与请求留痕（Item #31 / A8）。
+// UsagePresent=false 时 provider 没有返回 usage：保留 unavailable，不填 0 冒充真实。
+type ModelUsage struct {
+	// CallID 逻辑调用标识：usage 汇总行与每个 attempt 行用同一 ID 关联（A8）。
+	CallID           string
+	RequestID        string
+	Provider         string
+	Model            string
+	GatewayURL       string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	ReasoningTokens  int
+	CachedTokens     int
+	UsagePresent     bool
+	UsageSource      string // provider / unavailable
+	RawUsageSummary  string
+	FinishReason     string
+	Attempts         int
+	AttemptDetails   []ModelAttempt
+	StartedAt        time.Time
+	EndedAt          time.Time
+	DurationMs       int64
+	ErrorMessage     string
+}
+
+// ModelAttempt 一次实际 HTTP attempt 的用量与结果（Item #31 / A8）。
+type ModelAttempt struct {
+	Attempt          int
+	StartedAt        time.Time
+	EndedAt          time.Time
+	DurationMs       int64
+	Result           string // success / error / timeout
+	ErrorMessage     string
+	RequestHash      string
+	ResponseHash     string
+	RequestID        string
+	FinishReason     string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	ReasoningTokens  int
+	CachedTokens     int
+	UsagePresent     bool
+	UsageSource      string
+	RawUsageSummary  string
 }
 
 // RejectedDecision records why one model decision was dropped without failing the round.

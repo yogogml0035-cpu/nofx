@@ -31,8 +31,8 @@ func TestCheckPromptBudgetAcceptsDeepSeekV41Flash(t *testing.T) {
 	if want := store.EstimatePromptTokens("", prompt); got.InputTokens != want {
 		t.Fatalf("InputTokens = %d, want %d", got.InputTokens, want)
 	}
-	if got.ContextWindow != 1_000_000 {
-		t.Fatalf("ContextWindow = %d, want 1_000_000", got.ContextWindow)
+	if got.ContextWindow != 1_048_576 {
+		t.Fatalf("ContextWindow = %d, want the official 1,048,576", got.ContextWindow)
 	}
 	if got.OutputBudget != 32000 {
 		t.Fatalf("OutputBudget = %d, want 32000", got.OutputBudget)
@@ -67,7 +67,7 @@ func TestCheckPromptBudgetRejectsOutputBudgetAboveModelCap(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected the output budget above 384K to be rejected")
 	}
-	if !strings.Contains(err.Error(), "max output 384000") {
+	if !strings.Contains(err.Error(), "max output 393216") {
 		t.Fatalf("error must name the documented max output, got: %v", err)
 	}
 }

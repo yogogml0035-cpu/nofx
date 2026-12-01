@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -76,6 +79,39 @@ type Client struct {
 	// When provider.DeepSeekClient embeds Client, Hooks point to DeepSeekClient
 	// This way methods called in Call() are automatically dispatched to the overridden version
 	Hooks ClientHooks
+
+	// lastResponse 是最近一次解析到的 provider 响应（usage/request ID/finish reason），
+	// 供交易路径持久化用量（Item #31 / A8）。同一 client 由单条 trader 串行使用。
+	lastResponseMu sync.Mutex
+	lastResponse   *LLMResponse
+	// lastAttempts / lastCallError 记录本次逻辑调用的实际尝试次数与最后错误（Item #31 / A8）。
+	lastAttempts  int
+	lastCallError string
+	// lastAttemptRecords 记录本次逻辑调用每个 attempt 的独立留痕（A8：重试的每个 attempt
+	// 分别持久化，而不是只保留最后一次结果 + 次数）。
+	lastAttemptRecords []CallAttemptRecord
+}
+
+// CallAttemptRecord 是一次实际 HTTP attempt 的留痕（Item #31 / A8）。
+type CallAttemptRecord struct {
+	Attempt          int
+	StartedAt        time.Time
+	EndedAt          time.Time
+	DurationMs       int64
+	Result           string // success / error / timeout
+	ErrorMessage     string
+	RequestHash      string
+	ResponseHash     string
+	RequestID        string
+	FinishReason     string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	ReasoningTokens  int
+	CachedTokens     int
+	UsagePresent     bool
+	UsageSource      string
+	RawUsageSummary  string
 }
 
 // New creates default client (backward compatible)
@@ -173,6 +209,9 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
 	}
 
+	client.resetCallTrace()
+	requestHash := hashText(systemPrompt + "\n" + userPrompt)
+
 	// Fixed retry flow
 	var lastErr error
 	maxRetries := client.Cfg.MaxRetries
@@ -183,17 +222,24 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 		}
 
 		// Call the fixed single-call flow
-		result, err := client.Hooks.Call(systemPrompt, userPrompt)
+		var result string
+		err := client.runAttempt(attempt, requestHash, func() error {
+			var callErr error
+			result, callErr = client.Hooks.Call(systemPrompt, userPrompt)
+			return callErr
+		})
 		if err == nil {
 			if attempt > 1 {
 				client.Log.Infof("✓ AI API retry succeeded")
 			}
+			client.setCallOutcome(attempt, "")
 			return result, nil
 		}
 
 		lastErr = err
 		// Check if error is retryable via hooks (supports custom retry strategy)
 		if !client.Hooks.IsRetryableError(err) {
+			client.setCallOutcome(attempt, err.Error())
 			return "", err
 		}
 
@@ -202,13 +248,116 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
 			client.Log.Infof("⏳ Waiting %v before retry...", waitTime)
 			if err := sleepWithContext(context.Background(), waitTime); err != nil {
+				client.setCallOutcome(attempt, err.Error())
 				return "", err
 			}
 		}
 	}
 
-	return "", fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	client.setCallOutcome(maxRetries, finalErr.Error())
+	return "", finalErr
 }
+
+// resetCallTrace 清空上一次逻辑调用的 attempt 留痕与响应，保证每一次逻辑调用独立。
+func (client *Client) resetCallTrace() {
+	client.lastResponseMu.Lock()
+	client.lastAttemptRecords = nil
+	client.lastResponse = nil
+	client.lastAttempts = 0
+	client.lastCallError = ""
+	client.lastResponseMu.Unlock()
+}
+
+// runAttempt 执行一次 HTTP attempt 并记录开始/结束、结果、错误、请求/响应 hash 与 usage。
+func (client *Client) runAttempt(attempt int, requestHash string, call func() error) error {
+	started := time.Now().UTC()
+	err := call()
+	ended := time.Now().UTC()
+
+	record := CallAttemptRecord{
+		Attempt:     attempt,
+		StartedAt:   started,
+		EndedAt:     ended,
+		DurationMs:  ended.Sub(started).Milliseconds(),
+		RequestHash: requestHash,
+		Result:      "success",
+		UsageSource: "unavailable",
+	}
+	if err != nil {
+		record.Result = "error"
+		record.ErrorMessage = err.Error()
+		if strings.Contains(strings.ToLower(err.Error()), "timeout") || strings.Contains(strings.ToLower(err.Error()), "deadline") {
+			record.Result = "timeout"
+		}
+	}
+
+	client.lastResponseMu.Lock()
+	if err == nil && client.lastResponse != nil {
+		resp := client.lastResponse
+		record.RequestID = resp.RequestID
+		record.FinishReason = resp.FinishReason
+		record.ResponseHash = hashText(resp.Content)
+		if resp.Usage != nil {
+			record.PromptTokens = resp.Usage.PromptTokens
+			record.CompletionTokens = resp.Usage.CompletionTokens
+			record.TotalTokens = resp.Usage.TotalTokens
+			record.ReasoningTokens = resp.Usage.ReasoningTokens
+			record.CachedTokens = resp.Usage.CachedTokens
+			record.UsagePresent = resp.Usage.Present
+			record.RawUsageSummary = resp.Usage.RawSummary
+			record.UsageSource = "unavailable"
+			if resp.Usage.Present {
+				record.UsageSource = "provider"
+			}
+		}
+	}
+	client.lastAttemptRecords = append(client.lastAttemptRecords, record)
+	client.lastResponseMu.Unlock()
+	return err
+}
+
+// LastCallAttemptRecords 返回本次逻辑调用每个 attempt 的留痕副本。
+func (client *Client) LastCallAttemptRecords() []CallAttemptRecord {
+	client.lastResponseMu.Lock()
+	defer client.lastResponseMu.Unlock()
+	out := make([]CallAttemptRecord, len(client.lastAttemptRecords))
+	copy(out, client.lastAttemptRecords)
+	return out
+}
+
+func hashText(text string) string {
+	if text == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// LastCallAttempts returns how many HTTP attempts the most recent logical call made.
+func (client *Client) LastCallAttempts() int {
+	client.lastResponseMu.Lock()
+	defer client.lastResponseMu.Unlock()
+	return client.lastAttempts
+}
+
+// LastCallError returns the final error of the most recent logical call (empty on success).
+func (client *Client) LastCallError() string {
+	client.lastResponseMu.Lock()
+	defer client.lastResponseMu.Unlock()
+	return client.lastCallError
+}
+
+func (client *Client) setCallOutcome(attempts int, errText string) {
+	client.lastResponseMu.Lock()
+	client.lastAttempts = attempts
+	client.lastCallError = errText
+	client.lastResponseMu.Unlock()
+}
+
+// StoreLastResponse records a parsed provider response for durable usage persistence.
+// Providers with their own parser (Claude) call this too.
+func (client *Client) StoreLastResponse(r *LLMResponse) { client.setLastResponse(r) }
 
 func (client *Client) SetAuthHeader(reqHeader http.Header) {
 	reqHeader.Set("Authorization", fmt.Sprintf("Bearer %s", client.APIKey))
@@ -301,6 +450,7 @@ func ValidateLLMResponse(r *LLMResponse) error {
 // the text content and any tool calls.
 func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 	var result struct {
+		ID      string `json:"id"`
 		Choices []struct {
 			Message struct {
 				Content          string     `json:"content"`
@@ -310,9 +460,15 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
+			PromptTokens      int `json:"prompt_tokens"`
+			CompletionTokens  int `json:"completion_tokens"`
+			TotalTokens       int `json:"total_tokens"`
+			CompletionDetails struct {
+				ReasoningTokens int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
+			PromptDetails struct {
+				CachedTokens int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
 		} `json:"usage"`
 	}
 
@@ -322,6 +478,22 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 
 	if len(result.Choices) == 0 {
 		return nil, fmt.Errorf("API returned empty response")
+	}
+
+	// usage 只有 provider 实际返回时才标记 Present：缺失时保留“未记录”，不填 0 冒充真实。
+	usage := &UsageDetail{
+		Provider:         client.Provider,
+		Model:            client.Model,
+		PromptTokens:     result.Usage.PromptTokens,
+		CompletionTokens: result.Usage.CompletionTokens,
+		TotalTokens:      result.Usage.TotalTokens,
+		ReasoningTokens:  result.Usage.CompletionDetails.ReasoningTokens,
+		CachedTokens:     result.Usage.PromptDetails.CachedTokens,
+		Present:          result.Usage.TotalTokens > 0 || result.Usage.PromptTokens > 0 || result.Usage.CompletionTokens > 0,
+	}
+	if usage.Present {
+		raw, _ := json.Marshal(result.Usage)
+		usage.RawSummary = string(raw)
 	}
 
 	// Report token usage if callback is set
@@ -341,10 +513,14 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 		ReasoningContent: msg.ReasoningContent,
 		ToolCalls:        msg.ToolCalls,
 		FinishReason:     result.Choices[0].FinishReason,
+		RequestID:        result.ID,
+		Usage:            usage,
 	}
 	if err := ValidateLLMResponse(response); err != nil {
+		client.setLastResponse(nil)
 		return nil, err
 	}
+	client.setLastResponse(response)
 	return response, nil
 }
 
@@ -465,6 +641,25 @@ func (client *Client) String() string {
 // BaseClient returns the underlying *Client (satisfies ClientEmbedder interface).
 func (c *Client) BaseClient() *Client { return c }
 
+// LastResponse returns the most recent parsed provider response (usage/request ID/finish reason)
+// for the current logical call; nil when no response was parsed (failure before parse).
+func (client *Client) LastResponse() *LLMResponse {
+	client.lastResponseMu.Lock()
+	defer client.lastResponseMu.Unlock()
+	return client.lastResponse
+}
+
+func (client *Client) setLastResponse(r *LLMResponse) {
+	client.lastResponseMu.Lock()
+	client.lastResponse = r
+	client.lastResponseMu.Unlock()
+}
+
+// WireOutputBudget returns the max_tokens value this client actually sends on the wire.
+// The base OpenAI-compatible client sends MaxTokens as-is; providers that raise the cap
+// (Claude extended thinking) override this so prompt budgets cover the real value.
+func (c *Client) WireOutputBudget() int { return c.MaxTokens }
+
 // IsRetryableError determines if error is retryable (network errors, timeouts, etc.)
 func (client *Client) IsRetryableError(err error) bool {
 	errStr := err.Error()
@@ -481,7 +676,11 @@ func (client *Client) IsRetryableError(err error) bool {
 // Builder Pattern API (Advanced Features)
 // ============================================================
 
-// CallWithRequest calls AI API using Request object (supports advanced features)
+// CallWithRequest calls AI API using Request object (supports advanced features).
+//
+// 与 CallWithMessages 一样，每个实际 HTTP attempt 都经 runAttempt 记录到
+// lastAttemptRecords（A8 / C2.1 R4）。CallWithRequestFull 与流式入口仍不产生逐 attempt
+// 留痕，范围说明见修复报告。
 func (client *Client) CallWithRequest(req *Request) (string, error) {
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
@@ -491,6 +690,9 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 	if req.Model == "" {
 		req.Model = client.Model
 	}
+
+	client.resetCallTrace()
+	requestHash := client.requestHash(req)
 
 	// Fixed retry flow
 	var lastErr error
@@ -502,17 +704,24 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 
 		// Call single request
-		result, err := client.callWithRequest(req)
+		var result string
+		err := client.runAttempt(attempt, requestHash, func() error {
+			var callErr error
+			result, callErr = client.callWithRequest(req)
+			return callErr
+		})
 		if err == nil {
 			if attempt > 1 {
 				client.Log.Infof("✓ AI API retry succeeded")
 			}
+			client.setCallOutcome(attempt, "")
 			return result, nil
 		}
 
 		lastErr = err
 		// Check if error is retryable
 		if !client.Hooks.IsRetryableError(err) {
+			client.setCallOutcome(attempt, err.Error())
 			return "", err
 		}
 
@@ -521,12 +730,28 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
 			client.Log.Infof("⏳ Waiting %v before retry...", waitTime)
 			if err := sleepWithContext(contextFromRequest(req), waitTime); err != nil {
+				client.setCallOutcome(attempt, err.Error())
 				return "", err
 			}
 		}
 	}
 
-	return "", fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	client.setCallOutcome(maxRetries, finalErr.Error())
+	return "", finalErr
+}
+
+// requestHash 是 CallWithRequest 的请求内容 hash（与 CallWithMessages 的 system+user hash
+// 同口径：同一逻辑调用的所有 attempt 共享，重试之间不变）。
+func (client *Client) requestHash(req *Request) string {
+	if req == nil {
+		return ""
+	}
+	body := client.Hooks.BuildRequestBodyFromRequest(req)
+	if data, err := client.Hooks.MarshalRequestBody(body); err == nil {
+		return hashText(string(data))
+	}
+	return hashText(fmt.Sprintf("model=%s messages=%v", req.Model, req.Messages))
 }
 
 // CallWithRequestFull calls the AI API and returns both text content and tool calls.

@@ -189,13 +189,6 @@ func (at *AutoTrader) runCycle() error {
 		}
 	}
 
-	// Record AI charge (track cost regardless of decision outcome)
-	if aiDecision != nil && at.store != nil {
-		if chargeErr := at.store.AICharge().Record(at.id, at.aiModel, at.config.AIModel); chargeErr != nil {
-			at.logWarnf("⚠️ Failed to record AI charge: %v", chargeErr)
-		}
-	}
-
 	if err != nil {
 		at.consecutiveAIFailures++
 		record.Success = false
@@ -229,6 +222,9 @@ func (at *AutoTrader) runCycle() error {
 
 		if saveErr := at.saveDecision(record); saveErr != nil {
 			at.logWarnf("⚠ Failed to save decision record: %v", saveErr)
+		} else {
+			at.persistModelUsage(record, aiDecision)
+			at.recordAICharge(record.ID)
 		}
 
 		// In safe mode, don't return error — keep the loop running to retry next cycle
@@ -341,6 +337,7 @@ func (at *AutoTrader) runCycle() error {
 			ClosePercent: d.ClosePercent,
 			Confidence:   d.Confidence,
 			Reasoning:    d.Reasoning,
+			Invalidation: d.Invalidation,
 			Timestamp:    time.Now().UTC(),
 			Success:      false,
 		}
@@ -361,9 +358,26 @@ func (at *AutoTrader) runCycle() error {
 		record.Decisions = append(record.Decisions, actionRecord)
 	}
 
+	// 整轮 success 不得在任何动作失败（尤其保护动作）时仍为 true（Item #31 / A4）；
+	// 逐条结果仍保留在 Decisions 里，页面按“部分动作完成”展示。
+	failedActions := 0
+	for _, action := range record.Decisions {
+		if !action.Success {
+			failedActions++
+		}
+	}
+	if failedActions > 0 {
+		record.Success = false
+		record.ErrorMessage = fmt.Sprintf("%d of %d action(s) failed; see execution log", failedActions, len(record.Decisions))
+	}
+
 	// 9. Save decision record
 	if err := at.saveDecision(record); err != nil {
 		at.logWarnf("⚠ Failed to save decision record: %v", err)
+	} else {
+		at.persistDecisionAttribution(record, ctx)
+		at.persistModelUsage(record, aiDecision)
+		at.recordAICharge(record.ID)
 	}
 
 	return nil
@@ -537,6 +551,8 @@ func (at *AutoTrader) filterDecisionsToStrategyUniverseWithLog(decisions []kerne
 
 // buildTradingContext builds trading context
 func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
+	// 本轮快照时刻只取一次：持仓时长、绝对时间与 CurrentTime 必须来自同一时刻（Item #31 / A1）。
+	snapshotMs := time.Now().UTC().UnixMilli()
 	// 1. Get account information
 	account, err := types.ReadAccountBalance(at.trader)
 	if err != nil {
@@ -603,32 +619,18 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		// Calculate P&L percentage (based on margin, considering leverage)
 		pnlPct := calculatePnLPercentage(unrealizedPnl, marginUsed)
 
-		// Get position open time from exchange (preferred) or fallback to local tracking
-		posKey := symbol + "_" + side
+		// 入场时间：数据库仓位记录 → 该仓位最早开仓成交 → 交易所 createdTime → 首次观察。
+		// 标的/方向经 store 的 canonical 入口归一化后再查询（Item #31 / A1）。
+		posKey := positionCacheKey(symbol, side)
 		currentPositionKeys[posKey] = true
 
-		var updateTime int64
-		// Priority 1: Get from database (trader_positions table) - most accurate
+		var dbPos *store.TraderPosition
 		if at.store != nil {
-			if dbPos, err := at.store.Position().GetOpenPositionBySymbol(at.id, symbol, side); err == nil && dbPos != nil {
-				if dbPos.EntryTime > 0 {
-					updateTime = dbPos.EntryTime
-				}
+			if found, err := at.store.Position().GetOpenPositionBySymbol(at.id, symbol, side); err == nil && found != nil {
+				dbPos = found
 			}
 		}
-		// Priority 2: Get from exchange API (Bybit: createdTime, OKX: createdTime)
-		if updateTime == 0 {
-			if createdTime, ok := pos["createdTime"].(int64); ok && createdTime > 0 {
-				updateTime = createdTime
-			}
-		}
-		// Priority 3: Fallback to local tracking
-		if updateTime == 0 {
-			if _, exists := at.positionFirstSeenTime[posKey]; !exists {
-				at.positionFirstSeenTime[posKey] = time.Now().UnixMilli()
-			}
-			updateTime = at.positionFirstSeenTime[posKey]
-		}
+		entryTimeMs, entryTimeSource := at.resolvePositionEntryTime(dbPos, pos, posKey)
 
 		// Get peak profit rate for this position
 		at.peakPnLCacheMutex.RLock()
@@ -637,6 +639,8 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 
 		canPartialClose := false
 		partialCloseReason := "adapter does not support partial close"
+		contracts := ""
+		sizeStep := ""
 		if closer, ok := at.trader.(types.PartialCloser); ok {
 			status, err := closer.PartialCloseStatus(symbol, side)
 			if err != nil {
@@ -645,12 +649,15 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			} else {
 				canPartialClose = status.Supported
 				partialCloseReason = status.Reason
+				contracts = status.Contracts
+				sizeStep = status.SizeStep
 			}
 		}
 
 		// 当前止损止盈：每轮从交易所的未触发条件单读取（F9：不落库）；读不到时明确标注，
 		// 模型不得修改该持仓的保护（旧单无法枚举时不能保证被替换）。
 		var stopLoss, takeProfit float64
+		var stopOrderID, takeOrderID, stopStatus, takeStatus string
 		protectionReason := "adapter does not support protective order management"
 		protectionConfirmed := false
 		if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
@@ -663,13 +670,36 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				// 条件单列表读取成功：此时 StopLoss==0 就是「确认没有止损」（见 enforceProtectionInvariant）
 				protectionConfirmed = true
 				stopLoss, takeProfit = protection.StopLoss, protection.TakeProfit
+				stopOrderID, takeOrderID = protection.StopLossOrderID, protection.TakeProfitOrderID
+				stopStatus, takeStatus = protection.StopLossOrderStatus, protection.TakeProfitOrderStatus
 				if !protection.Known {
 					protectionReason = protection.Reason
 				}
 			}
 		}
+		// 页面展示实际有效保护及其采集时刻（R5）：保存本轮真实回读结果，API 只读这份快照。
+		at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+			StopLoss:          stopLoss,
+			TakeProfit:        takeProfit,
+			StopLossOrderID:   stopOrderID,
+			TakeProfitOrderID: takeOrderID,
+			StopLossStatus:    stopStatus,
+			TakeProfitStatus:  takeStatus,
+			Confirmed:         protectionConfirmed,
+			Reason:            protectionReason,
+			CapturedAtMs:      snapshotMs,
+		})
 
-		positionInfos = append(positionInfos, kernel.PositionInfo{
+		holdingSeconds := int64(0)
+		if entryTimeMs > 0 {
+			holdingSeconds = (snapshotMs - entryTimeMs) / 1000
+			if holdingSeconds < 0 {
+				holdingSeconds = 0
+			}
+		}
+
+		estimatedCloseFee := quantity * markPrice * estimatedTakerFeeRate
+		info := kernel.PositionInfo{
 			Symbol:                        symbol,
 			Side:                          side,
 			EntryPrice:                    entryPrice,
@@ -681,22 +711,34 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			PeakPnLPct:                    peakPnlPct,
 			LiquidationPrice:              liquidationPrice,
 			MarginUsed:                    marginUsed,
-			UpdateTime:                    updateTime,
+			UpdateTime:                    entryTimeMs,
+			EntryTimeMs:                   entryTimeMs,
+			EntryTimeSource:               entryTimeSource,
+			SnapshotTimeMs:                snapshotMs,
+			HoldingSeconds:                holdingSeconds,
+			Contracts:                     contracts,
+			SizeStep:                      sizeStep,
+			PositionValue:                 quantity * markPrice,
+			EstimatedCloseFee:             estimatedCloseFee,
+			EstimatedFeeSource:            fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
 			CanPartialClose:               canPartialClose,
 			PartialCloseUnavailableReason: partialCloseReason,
 			StopLoss:                      stopLoss,
 			TakeProfit:                    takeProfit,
+			StopLossOrderID:               stopOrderID,
+			TakeProfitOrderID:             takeOrderID,
+			StopLossOrderStatus:           stopStatus,
+			TakeProfitOrderStatus:         takeStatus,
 			ProtectionUnavailableReason:   protectionReason,
 			ProtectionConfirmed:           protectionConfirmed,
-		})
+		}
+		at.applyPositionMetadata(&info, dbPos)
+		at.convergePendingProtection(&info, dbPos)
+		positionInfos = append(positionInfos, info)
 	}
 
-	// Clean up closed position records
-	for key := range at.positionFirstSeenTime {
-		if !currentPositionKeys[key] {
-			delete(at.positionFirstSeenTime, key)
-		}
-	}
+	// Clean up closed position records（首见时间与保护快照一并清理）
+	at.prunePositionState(currentPositionKeys)
 	at.forgetClosedSelfOpened(func(key string) bool { return openPositionKeys[key] })
 	// 已平掉的仓位不再带上一笔的峰值：同一个合约同向再开仓时带着旧峰值，可能被回撤监控提前平掉
 	at.peakPnLCacheMutex.Lock()
@@ -742,7 +784,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 
 	// 6. Build context
 	ctx := &kernel.Context{
-		CurrentTime:     time.Now().UTC().Format("2006-01-02 15:04:05 UTC"),
+		CurrentTime:     time.UnixMilli(snapshotMs).UTC().Format("2006-01-02 15:04:05 UTC"),
 		RuntimeMinutes:  int(time.Since(at.startTime).Minutes()),
 		CallCount:       at.callCount,
 		BTCETHLeverage:  btcEthLeverage,
@@ -791,15 +833,25 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				}
 
 				ctx.RecentOrders = append(ctx.RecentOrders, kernel.RecentOrder{
-					Symbol:       trade.Symbol,
-					Side:         trade.Side,
-					EntryPrice:   trade.EntryPrice,
-					ExitPrice:    trade.ExitPrice,
-					RealizedPnL:  trade.RealizedPnL,
-					PnLPct:       trade.PnLPct,
-					EntryTime:    entryTimeStr,
-					ExitTime:     exitTimeStr,
-					HoldDuration: trade.HoldDuration,
+					Symbol:         trade.Symbol,
+					Side:           trade.Side,
+					EntryPrice:     trade.EntryPrice,
+					ExitPrice:      trade.ExitPrice,
+					RealizedPnL:    trade.NetPnL,
+					GrossPnL:       trade.GrossPnL,
+					NetPnL:         trade.NetPnL,
+					EntryFee:       trade.EntryFee,
+					ExitFee:        trade.ExitFee,
+					FundingFee:     trade.FundingFee,
+					PnLPct:         trade.PnLPct,
+					PnLPctBasis:    trade.PnLPctBasis,
+					EntryTime:      entryTimeStr,
+					ExitTime:       exitTimeStr,
+					HoldDuration:   trade.HoldDuration,
+					HoldSeconds:    trade.HoldSeconds,
+					ExitSource:     trade.ExitSource,
+					OpenDecisionID: trade.OpenDecisionID,
+					BasisRef:       recentBasisRef(trade.OpenDecisionID),
 				})
 			}
 		}
@@ -821,6 +873,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				AvgWin:         stats.AvgWin,
 				AvgLoss:        stats.AvgLoss,
 				MaxDrawdownPct: stats.MaxDrawdownPct,
+				PnLBasis:       stats.PnLBasis,
 			}
 			logger.Infof("📈 [%s] Trading stats: %d trades, %.1f%% win rate, PF=%.2f, Sharpe=%.2f, DD=%.1f%%",
 				at.name, stats.TotalTrades, stats.WinRate, stats.ProfitFactor, stats.SharpeRatio, stats.MaxDrawdownPct)

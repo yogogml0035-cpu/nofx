@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"nofx/canonical"
 	"strings"
 	"time"
 
@@ -101,8 +102,8 @@ func (s *PositionStore) GetHistorySummary(traderID string) (*HistorySummary, err
 	s.db.Where("trader_id = ? AND status = ?", traderID, "CLOSED").
 		Order("exit_time DESC").Limit(20).Find(&recent)
 	for _, pos := range recent {
-		summary.RecentPnL += pos.RealizedPnL
-		if pos.RealizedPnL > 0 {
+		summary.RecentPnL += effectiveNetPnL(pos)
+		if effectiveNetPnL(pos) > 0 {
 			summary.RecentWinRate++
 		}
 	}
@@ -131,7 +132,7 @@ func (s *PositionStore) calculateStreaks(traderID string, summary *HistorySummar
 	isFirst := true
 
 	for _, pos := range positions {
-		isWin := pos.RealizedPnL > 0
+		isWin := effectiveNetPnL(pos) > 0
 
 		if isFirst {
 			if isWin {
@@ -237,6 +238,9 @@ func (s *PositionStore) CreateFromClosedPnL(traderID, exchangeID, exchangeType s
 	}
 
 	nowMs := time.Now().UTC().UnixMilli()
+	// 交易所已给已实现盈亏：按毛额入账；费用为合计值，无法拆到单边时标 legacy_aggregate，
+	// 净额按 毛额 − 合计费用 计算（Item #31 / A2）。
+	net := record.RealizedPnL - record.Fee
 	pos := &TraderPosition{
 		TraderID:           traderID,
 		ExchangeID:         exchangeID,
@@ -252,7 +256,13 @@ func (s *PositionStore) CreateFromClosedPnL(traderID, exchangeID, exchangeType s
 		ExitOrderID:        record.OrderID,
 		ExitTime:           exitTimeMs,
 		RealizedPnL:        record.RealizedPnL,
+		GrossPnL:           record.RealizedPnL,
+		EntryFee:           record.Fee,
+		ExitFee:            0,
+		NetPnL:             net,
 		Fee:                record.Fee,
+		PnLSource:          "exchange_reported",
+		FeeSource:          "legacy_aggregate",
 		Leverage:           record.Leverage,
 		Status:             "CLOSED",
 		CloseReason:        record.CloseType,
@@ -305,4 +315,164 @@ func (s *PositionStore) SyncClosedPositions(traderID, exchangeID, exchangeType s
 		}
 	}
 	return created, skipped, nil
+}
+
+// UpdateOpenPositionEntryContext 把开仓决策的原依据、失效条件与结构快照绑定到真实仓位生命周期
+// （Item #31 / A5）。只更新 OPEN 记录，重启后仍可读。
+func (s *PositionStore) UpdateOpenPositionEntryContext(traderID, symbol, side string, openDecisionID int64, reason, invalidation, structure string) error {
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	updates := map[string]interface{}{
+		"open_decision_id": openDecisionID,
+		"entry_reason":     reason,
+		"invalidation":     invalidation,
+		"entry_structure":  structure,
+		"updated_at":       time.Now().UTC().UnixMilli(),
+	}
+	result := s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", traderID, symbol, side, PositionStatusOpen).
+		Updates(updates)
+	if result.Error != nil {
+		return fmt.Errorf("failed to persist entry context: %w", result.Error)
+	}
+	return nil
+}
+
+// UpdateOpenPositionCloseDecision 记录平仓决策 ID 与退出来源（model）。
+func (s *PositionStore) UpdateOpenPositionCloseDecision(traderID, symbol, side string, closeDecisionID int64, exitSource string) error {
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	return s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", traderID, symbol, side, PositionStatusOpen).
+		Updates(map[string]interface{}{
+			"close_decision_id": closeDecisionID,
+			"exit_source":       exitSource,
+			"updated_at":        time.Now().UTC().UnixMilli(),
+		}).Error
+}
+
+// UpdatePositionProtectionResult 把最近一次保护动作的结构化结果写到真实仓位，供下一轮 prompt 读取。
+func (s *PositionStore) UpdatePositionProtectionResult(traderID, symbol, side, summary string, atMs int64) error {
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	return s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", traderID, symbol, side, PositionStatusOpen).
+		Updates(map[string]interface{}{
+			"last_protection_result": summary,
+			"protection_updated_at":  atMs,
+			"updated_at":             time.Now().UTC().UnixMilli(),
+		}).Error
+}
+
+// UpdateClosedPositionStopOrder 记录触发该仓位退出的交易所条件单 ID（Item #31 / A3，H2）。
+// 只按真实平仓成交（exit_order_id）定位刚结束的生命周期，避免同一 symbol 的其它仓位串号。
+// 已关闭与已对账（RECONCILED）结束的生命周期都可回填：迟到平仓成交走对账回填路径。
+func (s *PositionStore) UpdateClosedPositionStopOrder(traderID, symbol, side, exitTradeID string, exitTimeMs int64, stopOrderID string) error {
+	if strings.TrimSpace(stopOrderID) == "" {
+		return nil
+	}
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	query := s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status IN ?",
+			traderID, symbol, side, []string{PositionStatusClosed, PositionStatusReconciled})
+	if strings.TrimSpace(exitTradeID) != "" {
+		query = query.Where("(exit_order_id = ? OR (exit_order_id = '' AND exit_time >= ? AND exit_time <= ?))",
+			exitTradeID, exitTimeMs-60_000, exitTimeMs+5000)
+	} else {
+		query = query.Where("exit_time >= ? AND exit_time <= ?", exitTimeMs-60_000, exitTimeMs+5000)
+	}
+	return query.Updates(map[string]interface{}{
+		"stop_order_id":     stopOrderID,
+		"stop_order_source": "exchange_trigger",
+		"updated_at":        time.Now().UTC().UnixMilli(),
+	}).Error
+}
+
+// UpdatePositionFunding 写入按账户流水累计的资金费净收入（Item #31 / A2，H5）。
+// 重算 net_pnl = gross − entry_fee − exit_fee + funding；source=ledger 表示流水可读。
+// 不带完整性说明的旧调用保留 funding_note 不变；新调用用 UpdatePositionFundingWithNote。
+func (s *PositionStore) UpdatePositionFunding(id int64, fundingFee float64, source string, checkedAtMs int64) error {
+	return s.updatePositionFunding(id, fundingFee, source, nil, checkedAtMs)
+}
+
+// UpdatePositionFundingWithNote 写入资金费并附带查询窗口/完整性状态（C2.1 R2）。
+func (s *PositionStore) UpdatePositionFundingWithNote(id int64, fundingFee float64, source, note string, checkedAtMs int64) error {
+	return s.updatePositionFunding(id, fundingFee, source, &note, checkedAtMs)
+}
+
+func (s *PositionStore) updatePositionFunding(id int64, fundingFee float64, source string, note *string, checkedAtMs int64) error {
+	var pos TraderPosition
+	if err := s.db.First(&pos, id).Error; err != nil {
+		return fmt.Errorf("failed to get position for funding update: %w", err)
+	}
+	net := pos.GrossPnL - pos.EntryFee - pos.ExitFee + fundingFee
+	updates := map[string]interface{}{
+		"funding_fee":        fundingFee,
+		"funding_source":     source,
+		"funding_checked_at": checkedAtMs,
+		"net_pnl":            net,
+		"updated_at":         time.Now().UTC().UnixMilli(),
+	}
+	if note != nil {
+		updates["funding_note"] = *note
+	}
+	return s.db.Model(&TraderPosition{}).Where("id = ?", id).Updates(updates).Error
+}
+
+// UpdatePositionFundingCheck 只记录一次未改变资金费金额的查询结果（C2.1 R2）：
+// 读取失败或空结果但窗口完整性无法确认时，保持原 funding_source/funding_fee
+// （空来源显式标 unavailable），写入查询时刻与窗口/分页状态，供下一轮与页面核对。
+func (s *PositionStore) UpdatePositionFundingCheck(id int64, note string, checkedAtMs int64) error {
+	return s.db.Model(&TraderPosition{}).Where("id = ?", id).
+		Updates(map[string]interface{}{
+			"funding_source":     gorm.Expr("CASE WHEN funding_source = '' THEN 'unavailable' ELSE funding_source END"),
+			"funding_checked_at": checkedAtMs,
+			"funding_note":       note,
+			"updated_at":         time.Now().UTC().UnixMilli(),
+		}).Error
+}
+
+// PositionsNeedingFunding 返回需要刷新资金费的生命周期：流水来源为空/不可用且超过重试间隔，
+// 或仍持仓且最近一次查询超过间隔（跨资金费时点的持仓需要继续累计）。
+// 记录 funding_checked_at 后，不可用来源不会每个同步周期都重复请求同一历史窗口（R2）。
+func (s *PositionStore) PositionsNeedingFunding(traderID string, nowMs, staleMs int64) ([]TraderPosition, error) {
+	var positions []TraderPosition
+	err := s.db.Where(
+		"trader_id = ? AND entry_time > 0 AND ((funding_source IN ('', 'unavailable') AND (funding_checked_at = 0 OR funding_checked_at < ?)) OR (status = ? AND funding_checked_at < ?))",
+		traderID, nowMs-staleMs, PositionStatusOpen, nowMs-staleMs,
+	).Find(&positions).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to query positions needing funding: %w", err)
+	}
+	return positions, nil
+}
+
+// UpdatePositionProtectionResultByID 按仓位记录 ID 写入保护结果（含已平仓生命周期）。
+func (s *PositionStore) UpdatePositionProtectionResultByID(id int64, summary string, atMs int64) error {
+	if id == 0 {
+		return nil
+	}
+	return s.db.Model(&TraderPosition{}).Where("id = ?", id).
+		Updates(map[string]interface{}{
+			"last_protection_result": summary,
+			"protection_updated_at":  atMs,
+			"updated_at":             time.Now().UTC().UnixMilli(),
+		}).Error
+}
+
+// UpdateOpenPositionLeverage 写入真实成交杠杆（开仓成交后由 trader 决策路径调用）。
+func (s *PositionStore) UpdateOpenPositionLeverage(traderID, symbol, side string, leverage int) error {
+	if leverage <= 0 {
+		return nil
+	}
+	symbol = canonical.Symbol(symbol)
+	side = canonical.Side(side)
+	return s.db.Model(&TraderPosition{}).
+		Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", traderID, symbol, side, PositionStatusOpen).
+		Updates(map[string]interface{}{
+			"leverage":        leverage,
+			"leverage_source": "decision",
+			"updated_at":      time.Now().UTC().UnixMilli(),
+		}).Error
 }

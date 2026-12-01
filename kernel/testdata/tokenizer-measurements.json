@@ -1,0 +1,13 @@
+{
+  "source": "investigate-nofx-harness-20261129/.nofx-local/investigation-20261129/derived/tokenizer-measurements.json",
+  "source_sha256": "d7fffaf9024c2088c0fb1184f4afc4a484e1285f0da535b5f75764d3f2c461ec-v1-evidence-derived",
+  "method": "official DeepSeek V4 tokenizer content count per message, add_special_tokens=false; excludes provider message template, gateway cache and billing usage",
+  "tokenizer_sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+  "samples": [
+    {"decision_id": 97, "cycle_number": 92, "has_position": true, "system_content_tokens": 4081, "user_content_tokens": 136113, "total_content_tokens": 140194, "response_content_tokens": 619, "runtime_formula_estimate": 148643, "configured_output_budget": 32000, "kline_rows": 2400, "indicator_values": 6456},
+    {"decision_id": 176, "cycle_number": 171, "has_position": true, "system_content_tokens": 4081, "user_content_tokens": 136277, "total_content_tokens": 140358, "response_content_tokens": 703, "runtime_formula_estimate": 148815, "configured_output_budget": 32000, "kline_rows": 2400, "indicator_values": 6456},
+    {"decision_id": 321, "cycle_number": 316, "has_position": false, "system_content_tokens": 4081, "user_content_tokens": 136049, "total_content_tokens": 140130, "response_content_tokens": 977, "runtime_formula_estimate": 148324, "configured_output_budget": 32000, "kline_rows": 2400, "indicator_values": 6456}
+  ],
+  "valid_input_count": 36,
+  "oversized_input_count": 1
+}

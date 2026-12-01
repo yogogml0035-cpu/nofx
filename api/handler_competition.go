@@ -165,31 +165,40 @@ func (s *Server) handleEquityHistory(c *gin.Context) {
 		MarginUsedPct    float64 `json:"margin_used_pct"`   // Margin used percentage
 	}
 
-	// Use the balance of the first record as initial balance to calculate return rate
-	initialBalance := snapshots[0].Balance
+	// 权益基线：以 trader 创建时记录的 initial_balance 为准（Item #31 / A3）。
+	// 缺失时退回首点权益，并在口径里明确标 fallback。
+	initialBalance := trader.InitialBalance
+	basis := "trader_initial_balance"
+	if initialBalance <= 0 {
+		initialBalance = snapshots[0].TotalEquity
+		basis = "first_snapshot_equity_fallback"
+	}
 	if initialBalance == 0 {
 		initialBalance = 1 // Avoid division by zero
 	}
 
 	var history []EquityPoint
 	for _, snap := range snapshots {
-		// Calculate PnL percentage
+		// 账户收益率 = (当前权益 − 初始权益) / 初始权益；不是未实现盈亏 ÷ 余额。
 		totalPnLPct := 0.0
 		if initialBalance > 0 {
-			totalPnLPct = (snap.UnrealizedPnL / initialBalance) * 100
+			totalPnLPct = (snap.TotalEquity - initialBalance) / initialBalance * 100
 		}
 
 		history = append(history, EquityPoint{
-			Timestamp:        snap.Timestamp.Format("2006-01-02 15:04:05"),
+			// RFC3339 带时区：前端按同一实际时刻解析；不得输出无时区字符串
+			// （Item #31 / A3：上海浏览器曾把 UTC 15:38:45 解析成 07:38:45Z）。
+			Timestamp:        snap.Timestamp.UTC().Format(time.RFC3339),
 			TotalEquity:      snap.TotalEquity,
 			AvailableBalance: snap.Balance,
-			TotalPnL:         snap.UnrealizedPnL,
+			TotalPnL:         snap.TotalEquity - initialBalance,
 			TotalPnLPct:      totalPnLPct,
 			PositionCount:    snap.PositionCount,
 			MarginUsedPct:    snap.MarginUsedPct,
 		})
 	}
 
+	c.Header("X-Equity-Baseline", fmt.Sprintf("%s=%v", basis, initialBalance))
 	c.JSON(http.StatusOK, history)
 }
 

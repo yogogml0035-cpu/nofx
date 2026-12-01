@@ -6,6 +6,7 @@ package trader
 // 开仓路径不再使用旧内嵌行情路径（⑮ 已删除）。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"nofx/kernel"
@@ -143,6 +144,7 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 		return err
 	}
 
+	requestedAt := time.Now().UTC()
 	result, err := manager.UpdateProtection(types.ProtectionUpdateRequest{
 		Symbol:         posSymbol,
 		Side:           side,
@@ -151,6 +153,39 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 		Principal:      account.Principal,
 		MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
 	})
+
+	// 每次保护动作都记录请求值、结果、错误、旧/新生效值与确认来源（Item #31 / A4），
+	// 写入决策动作与仓位记录，下一轮 prompt 读取同一份结果。
+	status := result.Status
+	if status == "" {
+		status = "rejected"
+		if err != nil && isUnknownProtectionOutcome(err) {
+			// 传输/超时等结果未知：先标“状态待确认”，回读后才按实态结算（Item #31 / A4 V6）。
+			status = "pending"
+		}
+	}
+	actionRecord.ProtectionStatus = status
+	actionRecord.ProtectionOrderID = result.EffectiveOrderID
+	actionRecord.ProtectionOldPrice = result.OldPrice
+	actionRecord.ProtectionNewPrice = result.NewPrice
+	actionRecord.ProtectionConfirmSource = result.ConfirmSource
+	if err != nil && status != "pending" {
+		status = "rejected"
+		actionRecord.ProtectionStatus = status
+	}
+	summary := fmt.Sprintf("status=%s kind=%s requested_price=%v result=%s gateway_id=%s effective_id=%s old_effective=%v new_effective=%v confirm_source=%s at=%s",
+		status, kind, newPrice, result.Status, result.GatewayOrderID, result.EffectiveOrderID,
+		result.OldPrice, result.NewPrice, result.ConfirmSource, requestedAt.Format(time.RFC3339))
+	if err != nil {
+		summary += fmt.Sprintf(" error=%v", err)
+	}
+	actionRecord.ProtectionResult = summary
+	if at.store != nil {
+		if recErr := at.store.Position().UpdatePositionProtectionResult(at.id, posSymbol, side, summary, requestedAt.UnixMilli()); recErr != nil {
+			at.logWarnf("⚠️ Failed to persist protection result: %v", recErr)
+		}
+	}
+
 	if err != nil {
 		if errors.Is(err, types.ErrPositionUnprotected) {
 			logger.Infof("  🚨 %v", err)
@@ -367,8 +402,8 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 	at.recordAndConfirmOrder(orderResult, decision.Symbol, "open_"+strings.ToLower(side), result.Quantity, result.FillPrice, decision.Leverage, 0)
 
 	// Record position opening time（循环侧的 key 用 GetPositions 的小写方向，保持一致）
-	posKey := decision.Symbol + "_" + strings.ToLower(side)
-	at.positionFirstSeenTime[posKey] = time.Now().UnixMilli()
+	posKey := positionCacheKey(decision.Symbol, side)
+	at.setPositionFirstSeen(posKey, time.Now().UnixMilli())
 
 	// 保护不变量：成交后核对保护单存在；缺失立即平仓并报错
 	if err := opener.VerifyOrderProtection(decision.Symbol, result.OrderID); err != nil {
@@ -400,7 +435,9 @@ func recordOrderID(actionRecord *store.DecisionAction, orderResult map[string]in
 	switch v := raw.(type) {
 	case int64:
 		actionRecord.OrderID = v
+		actionRecord.OrderIDString = strconv.FormatInt(v, 10)
 	case string:
+		actionRecord.OrderIDString = v
 		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
 			actionRecord.OrderID = id
 		}
@@ -589,4 +626,25 @@ func (at *AutoTrader) executePartialCloseWithRecord(decision *kernel.Decision, a
 	logger.Infof("  ✓ Partially closed %s %s: contracts=%s remaining=%s fillPrice=%.6g",
 		strings.ToLower(side), decision.Symbol, result.Contracts, result.Remaining, result.FillPrice)
 	return nil
+}
+
+// isUnknownProtectionOutcome 判断保护写操作的结果是否属于“状态待确认”：
+// 传输中断、超时、连接重置等无法从响应判定成败的情况。显式业务拒绝不算未知。
+func isUnknownProtectionOutcome(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"timeout", "deadline exceeded", "connection reset", "broken pipe",
+		"unexpected eof", "i/o timeout", "temporary failure", "connection refused",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
