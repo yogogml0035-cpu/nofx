@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"sync"
 	"bufio"
 	"bytes"
 	"context"
@@ -76,7 +77,16 @@ type Client struct {
 	// When provider.DeepSeekClient embeds Client, Hooks point to DeepSeekClient
 	// This way methods called in Call() are automatically dispatched to the overridden version
 	Hooks ClientHooks
+
+	// lastResponse 是最近一次解析到的 provider 响应（usage/request ID/finish reason），
+	// 供交易路径持久化用量（Item #31 / A8）。同一 client 由单条 trader 串行使用。
+	lastResponseMu sync.Mutex
+	lastResponse   *LLMResponse
+	// lastAttempts / lastCallError 记录本次逻辑调用的实际尝试次数与最后错误（Item #31 / A8）。
+	lastAttempts  int
+	lastCallError string
 }
+
 
 // New creates default client (backward compatible)
 //
@@ -188,12 +198,14 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 			if attempt > 1 {
 				client.Log.Infof("✓ AI API retry succeeded")
 			}
+			client.setCallOutcome(attempt, "")
 			return result, nil
 		}
 
 		lastErr = err
 		// Check if error is retryable via hooks (supports custom retry strategy)
 		if !client.Hooks.IsRetryableError(err) {
+			client.setCallOutcome(attempt, err.Error())
 			return "", err
 		}
 
@@ -202,13 +214,41 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
 			client.Log.Infof("⏳ Waiting %v before retry...", waitTime)
 			if err := sleepWithContext(context.Background(), waitTime); err != nil {
+				client.setCallOutcome(attempt, err.Error())
 				return "", err
 			}
 		}
 	}
 
-	return "", fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	client.setCallOutcome(maxRetries, finalErr.Error())
+	return "", finalErr
 }
+
+// LastCallAttempts returns how many HTTP attempts the most recent logical call made.
+func (client *Client) LastCallAttempts() int {
+	client.lastResponseMu.Lock()
+	defer client.lastResponseMu.Unlock()
+	return client.lastAttempts
+}
+
+// LastCallError returns the final error of the most recent logical call (empty on success).
+func (client *Client) LastCallError() string {
+	client.lastResponseMu.Lock()
+	defer client.lastResponseMu.Unlock()
+	return client.lastCallError
+}
+
+func (client *Client) setCallOutcome(attempts int, errText string) {
+	client.lastResponseMu.Lock()
+	client.lastAttempts = attempts
+	client.lastCallError = errText
+	client.lastResponseMu.Unlock()
+}
+
+// StoreLastResponse records a parsed provider response for durable usage persistence.
+// Providers with their own parser (Claude) call this too.
+func (client *Client) StoreLastResponse(r *LLMResponse) { client.setLastResponse(r) }
 
 func (client *Client) SetAuthHeader(reqHeader http.Header) {
 	reqHeader.Set("Authorization", fmt.Sprintf("Bearer %s", client.APIKey))
@@ -301,6 +341,7 @@ func ValidateLLMResponse(r *LLMResponse) error {
 // the text content and any tool calls.
 func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 	var result struct {
+		ID      string `json:"id"`
 		Choices []struct {
 			Message struct {
 				Content          string     `json:"content"`
@@ -313,6 +354,12 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 			PromptTokens     int `json:"prompt_tokens"`
 			CompletionTokens int `json:"completion_tokens"`
 			TotalTokens      int `json:"total_tokens"`
+			CompletionDetails struct {
+				ReasoningTokens int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
+			PromptDetails struct {
+				CachedTokens int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
 		} `json:"usage"`
 	}
 
@@ -322,6 +369,22 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 
 	if len(result.Choices) == 0 {
 		return nil, fmt.Errorf("API returned empty response")
+	}
+
+	// usage 只有 provider 实际返回时才标记 Present：缺失时保留“未记录”，不填 0 冒充真实。
+	usage := &UsageDetail{
+		Provider:         client.Provider,
+		Model:            client.Model,
+		PromptTokens:     result.Usage.PromptTokens,
+		CompletionTokens: result.Usage.CompletionTokens,
+		TotalTokens:      result.Usage.TotalTokens,
+		ReasoningTokens:  result.Usage.CompletionDetails.ReasoningTokens,
+		CachedTokens:     result.Usage.PromptDetails.CachedTokens,
+		Present:          result.Usage.TotalTokens > 0 || result.Usage.PromptTokens > 0 || result.Usage.CompletionTokens > 0,
+	}
+	if usage.Present {
+		raw, _ := json.Marshal(result.Usage)
+		usage.RawSummary = string(raw)
 	}
 
 	// Report token usage if callback is set
@@ -341,10 +404,14 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 		ReasoningContent: msg.ReasoningContent,
 		ToolCalls:        msg.ToolCalls,
 		FinishReason:     result.Choices[0].FinishReason,
+		RequestID:        result.ID,
+		Usage:            usage,
 	}
 	if err := ValidateLLMResponse(response); err != nil {
+		client.setLastResponse(nil)
 		return nil, err
 	}
+	client.setLastResponse(response)
 	return response, nil
 }
 
@@ -465,6 +532,25 @@ func (client *Client) String() string {
 // BaseClient returns the underlying *Client (satisfies ClientEmbedder interface).
 func (c *Client) BaseClient() *Client { return c }
 
+// LastResponse returns the most recent parsed provider response (usage/request ID/finish reason)
+// for the current logical call; nil when no response was parsed (failure before parse).
+func (client *Client) LastResponse() *LLMResponse {
+	client.lastResponseMu.Lock()
+	defer client.lastResponseMu.Unlock()
+	return client.lastResponse
+}
+
+func (client *Client) setLastResponse(r *LLMResponse) {
+	client.lastResponseMu.Lock()
+	client.lastResponse = r
+	client.lastResponseMu.Unlock()
+}
+
+// WireOutputBudget returns the max_tokens value this client actually sends on the wire.
+// The base OpenAI-compatible client sends MaxTokens as-is; providers that raise the cap
+// (Claude extended thinking) override this so prompt budgets cover the real value.
+func (c *Client) WireOutputBudget() int { return c.MaxTokens }
+
 // IsRetryableError determines if error is retryable (network errors, timeouts, etc.)
 func (client *Client) IsRetryableError(err error) bool {
 	errStr := err.Error()
@@ -526,7 +612,9 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	client.setCallOutcome(maxRetries, finalErr.Error())
+	return "", finalErr
 }
 
 // CallWithRequestFull calls the AI API and returns both text content and tool calls.

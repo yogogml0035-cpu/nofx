@@ -29,6 +29,7 @@ type Store struct {
 	order          *OrderStore
 	grid           *GridStore
 	aiCharge       *AIChargeStore
+	aiUsage        *AIUsageStore
 	telegramConfig TelegramConfigStore
 
 	mu sync.RWMutex
@@ -161,6 +162,9 @@ func (s *Store) initTables() error {
 	if err := s.TelegramConfig().(*telegramConfigStore).initTables(); err != nil {
 		return fmt.Errorf("failed to initialize telegram config tables: %w", err)
 	}
+	if err := s.AIUsage().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize ai usage tables: %w", err)
+	}
 	if err := s.AICharge().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize AI charge tables: %w", err)
 	}
@@ -285,6 +289,16 @@ func (s *Store) Grid() *GridStore {
 		s.grid = NewGridStore(s.gdb)
 	}
 	return s.grid
+}
+
+// AIUsage gets per-call provider usage storage (Item #31 / A8).
+func (s *Store) AIUsage() *AIUsageStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.aiUsage == nil {
+		s.aiUsage = NewAIUsageStore(s.gdb)
+	}
+	return s.aiUsage
 }
 
 // AICharge gets AI charge storage

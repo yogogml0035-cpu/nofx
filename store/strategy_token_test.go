@@ -86,8 +86,8 @@ func TestEstimateTokens_HighConfig(t *testing.T) {
 }
 
 func TestGetContextLimit(t *testing.T) {
-	if got := GetContextLimit("deepseek"); got != 1_000_000 {
-		t.Errorf("deepseek limit = %d, want 1_000_000 for the V4.1-Flash/V4-Pro generation", got)
+	if got := GetContextLimit("deepseek"); got != 1_048_576 {
+		t.Errorf("deepseek limit = %d, want the official 1,048,576 (Item #31 / A7)", got)
 	}
 	if got := GetContextLimit("unknown_provider"); got != defaultContextLimit {
 		t.Errorf("unknown provider should return default %d, got %d", defaultContextLimit, got)
@@ -105,17 +105,17 @@ func TestGetModelCapabilitiesPrefersModelOverProvider(t *testing.T) {
 		{
 			name:     "DeepSeek V4.1 Flash snapshot",
 			provider: "deepseek", model: "DeepSeek-V4.1-Flash-1017",
-			context: 1_000_000, maxOut: 384_000,
+			context: 1_048_576, maxOut: 393_216,
 		},
 		{
 			name:     "DeepSeek V4 Pro lowercase snapshot",
 			provider: "deepseek", model: "deepseek-v4-pro-0813",
-			context: 1_000_000, maxOut: 384_000,
+			context: 1_048_576, maxOut: 393_216,
 		},
 		{
-			name:     "DeepSeek provider fallback",
+			name:     "Unknown DeepSeek model stays conservative",
 			provider: "deepseek", model: "",
-			context: 1_000_000, maxOut: 0,
+			context: 131_072, maxOut: 0,
 		},
 		{
 			name:     "Unknown provider stays conservative",

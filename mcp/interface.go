@@ -10,6 +10,13 @@ type ClientEmbedder interface {
 	BaseClient() *Client
 }
 
+// OutputBudgetReporter is implemented by clients that know the max_tokens value
+// they actually put on the wire (which can exceed the configured MaxTokens when a
+// provider raises it, e.g. Claude extended thinking).
+type OutputBudgetReporter interface {
+	WireOutputBudget() int
+}
+
 // AIClient public AI client interface (for external use)
 type AIClient interface {
 	SetAPIKey(apiKey string, customURL string, customModel string)

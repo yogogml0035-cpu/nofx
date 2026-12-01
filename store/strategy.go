@@ -741,6 +741,9 @@ type KlineConfig struct {
 	EnableMultiTimeframe bool `json:"enable_multi_timeframe"`
 	// selected timeframe list (new: supports multi-timeframe selection)
 	SelectedTimeframes []string `json:"selected_timeframes,omitempty"`
+	// CompactRendering 选用确定性无损紧凑行情表示（Item #31 / A7）。默认关闭：
+	// 只有逐字段对照通过、正式 tokenizer 计数与最终产品合同确认后才允许作为默认渲染。
+	CompactRendering bool `json:"compact_rendering,omitempty"`
 }
 
 // ExternalDataSource external data source configuration
@@ -1059,7 +1062,9 @@ type ModelLimit struct {
 // DeepSeek V4.1-Flash/V4-Pro publish a 1M window and 384K max output; the
 // retired model ids are served by V4.1-Flash (DeepSeek API docs, 2026-11-27).
 const (
-	contextLimitDeepSeek = 1_000_000 // 1M
+	// DeepSeek V4.1 官方精确值（Models API，2026-12-01）：上下文 1,048,576，最大输出 393,216。
+	// 这只是模型能力信息；配置输出预算（32000）不随它改变（产品最终包 v1.0 第 2 条）。
+	contextLimitDeepSeek = 1_048_576
 	contextLimitOpenAI   = 128_000   // 128K
 	contextLimitClaude   = 200_000   // 200K
 	contextLimitQwen     = 131_072   // 128K
@@ -1101,6 +1106,8 @@ func GetContextLimit(provider string) int {
 type ModelCapability struct {
 	ContextWindow   int
 	MaxOutputTokens int
+	// Source 能力来源：official_deepseek_models_api / provider_default / conservative_unknown。
+	Source string
 }
 
 // modelCapabilities lists model ids whose capacity is known to differ from a
@@ -1110,8 +1117,8 @@ var modelCapabilities = []struct {
 	Prefix     string
 	Capability ModelCapability
 }{
-	{"deepseek-v4.1-flash", ModelCapability{ContextWindow: contextLimitDeepSeek, MaxOutputTokens: 384_000}},
-	{"deepseek-v4-pro", ModelCapability{ContextWindow: contextLimitDeepSeek, MaxOutputTokens: 384_000}},
+	{"deepseek-v4.1-flash", ModelCapability{ContextWindow: contextLimitDeepSeek, MaxOutputTokens: 393_216, Source: "official_deepseek_models_api"}},
+	{"deepseek-v4-pro", ModelCapability{ContextWindow: contextLimitDeepSeek, MaxOutputTokens: 393_216, Source: "official_deepseek_models_api"}},
 }
 
 // GetModelCapabilities resolves the budget for a provider+model pair. A custom
@@ -1125,7 +1132,12 @@ func GetModelCapabilities(provider, model string) ModelCapability {
 			return entry.Capability
 		}
 	}
-	return ModelCapability{ContextWindow: GetContextLimit(provider)}
+	// 未知的 DeepSeek 网关模型（R1/V3/V3.1/V3.2 等）不得沿用 provider 的 1M 默认值：
+	// 网关没有声明容量时必须保守（Item #31 / A7），由研发补齐能力资料后再放开。
+	if strings.EqualFold(strings.TrimSpace(provider), "deepseek") {
+		return ModelCapability{ContextWindow: defaultContextLimit, Source: "conservative_unknown"}
+	}
+	return ModelCapability{ContextWindow: GetContextLimit(provider), Source: "provider_default"}
 }
 
 // EstimateTokens estimates the total token count for a strategy configuration.

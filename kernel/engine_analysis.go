@@ -94,19 +94,27 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		return nil, err
 	}
 	if pct := budget.UsagePercent(); pct >= 80 {
-		logger.Infof("⚠️  AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s",
-			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model)
+		logger.Infof("⚠️  AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, capability=%s)",
+			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
+			budget.OutputBudget, budget.CapabilitySource)
 	} else {
-		logger.Infof("🧮 AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s",
-			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model)
+		logger.Infof("🧮 AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, capability=%s)",
+			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
+			budget.OutputBudget, budget.CapabilitySource)
 	}
 
 	// 5. Call AI API
 	aiCallStart := time.Now()
 	aiResponse, err := mcpClient.CallWithMessages(systemPrompt, userPrompt)
 	aiCallDuration := time.Since(aiCallStart)
+	usage := captureModelUsage(mcpClient, aiCallStart, aiCallDuration)
 	if err != nil {
-		return nil, fmt.Errorf("AI API call failed: %w", err)
+		// 失败也保留 request 留痕（attempt/时间/错误），由交易路径持久化（Item #31 / A8）。
+		return &FullDecision{
+			SystemPrompt: systemPrompt,
+			UserPrompt:   userPrompt,
+			ModelUsage:   usage,
+		}, fmt.Errorf("AI API call failed: %w", err)
 	}
 
 	// 6. Parse AI response. Open notional, protection direction and the loss cap
@@ -126,6 +134,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		decision.UserPrompt = userPrompt
 		decision.AIRequestDurationMs = aiCallDuration.Milliseconds()
 		decision.RawResponse = aiResponse
+		decision.ModelUsage = usage
 	}
 
 	if err != nil {
@@ -289,6 +298,71 @@ func parseFullDecisionResponse(aiResponse string, sizing DecisionSizing) (*FullD
 }
 
 // marketPrices 取本轮提示词里每个标的的现价，供决策校验使用（模型看到的是同一组数据）。
+// closedBarStates 把本轮行情快照里每个周期的最后一根收线状态交去做确定性资格检查。
+// captureModelUsage 读取 client 最近一次响应的 provider usage / request ID / attempt 与错误。
+func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Duration) *ModelUsage {
+	usage := &ModelUsage{
+		StartedAt:  started.UTC(),
+		EndedAt:    time.Now().UTC(),
+		DurationMs: duration.Milliseconds(),
+		UsageSource: "unavailable",
+	}
+	if embedder, ok := client.(mcp.ClientEmbedder); ok {
+		base := embedder.BaseClient()
+		usage.Provider = base.Provider
+		usage.Model = base.Model
+		usage.GatewayURL = base.BaseURL
+	}
+	type outcomeReporter interface {
+		LastResponse() *mcp.LLMResponse
+		LastCallAttempts() int
+		LastCallError() string
+	}
+	if reporter, ok := client.(outcomeReporter); ok {
+		usage.Attempts = reporter.LastCallAttempts()
+		usage.ErrorMessage = reporter.LastCallError()
+		if resp := reporter.LastResponse(); resp != nil {
+			usage.RequestID = resp.RequestID
+			usage.FinishReason = resp.FinishReason
+			if resp.Usage != nil {
+				usage.PromptTokens = resp.Usage.PromptTokens
+				usage.CompletionTokens = resp.Usage.CompletionTokens
+				usage.TotalTokens = resp.Usage.TotalTokens
+				usage.ReasoningTokens = resp.Usage.ReasoningTokens
+				usage.CachedTokens = resp.Usage.CachedTokens
+				usage.UsagePresent = resp.Usage.Present
+				usage.RawUsageSummary = resp.Usage.RawSummary
+				if resp.Usage.Present {
+					usage.UsageSource = "provider"
+				}
+			}
+		}
+	}
+	return usage
+}
+
+func closedBarStates(ctx *Context) map[string]map[string]string {
+	result := make(map[string]map[string]string, len(ctx.MarketDataMap))
+	for symbol, data := range ctx.MarketDataMap {
+		if data == nil {
+			continue
+		}
+		states := make(map[string]string, len(data.TimeframeData))
+		for tf, series := range data.TimeframeData {
+			if series == nil {
+				continue
+			}
+			state := series.LastBarStatus
+			if state == "" {
+				state = "unknown"
+			}
+			states[strings.ToLower(tf)] = state
+		}
+		result[normalizeClosedBarSymbol(symbol)] = states
+	}
+	return result
+}
+
 func marketPrices(ctx *Context) map[string]float64 {
 	prices := make(map[string]float64, len(ctx.MarketDataMap))
 	for symbol, data := range ctx.MarketDataMap {

@@ -10,10 +10,15 @@ import (
 type AICharge struct {
 	ID        int64     `gorm:"primaryKey;autoIncrement" json:"id"`
 	TraderID  string    `gorm:"column:trader_id;not null;index:idx_ai_charges_trader" json:"trader_id"`
+	DecisionID int64    `gorm:"column:decision_id;default:0" json:"decision_id"`
 	Model     string    `gorm:"column:model;not null" json:"model"`
 	Provider  string    `gorm:"column:provider;not null" json:"provider"`
 	CostUSD   float64   `gorm:"column:cost_usd;not null" json:"cost_usd"`
-	CreatedAt time.Time `gorm:"autoCreateTime" json:"created_at"`
+	// Source 费用来源：estimate（固定估价）/ bill / unavailable（Item #31 / A8）。
+	Source string `gorm:"column:source;default:'estimate'" json:"source"`
+	// PricingRule 计价规则说明；实际账单不可得时明确写出估价口径。
+	PricingRule string    `gorm:"column:pricing_rule;default:''" json:"pricing_rule"`
+	CreatedAt   time.Time `gorm:"autoCreateTime" json:"created_at"`
 }
 
 func (AICharge) TableName() string { return "ai_charges" }
@@ -60,14 +65,19 @@ func (s *AIChargeStore) initTables() error {
 	return s.db.AutoMigrate(&AICharge{})
 }
 
-// Record records a new AI charge
-func (s *AIChargeStore) Record(traderID, model, provider string) error {
+// Record records a new AI charge as a fixed per-call estimate.
+// 历史 223 条 0.003 USD 与后续记录同口径：source=estimate，附计价规则；
+// 实际账单不可得时保持 estimate/unavailable，不冒充真实账单（Item #31 / A8）。
+func (s *AIChargeStore) Record(traderID, model, provider string, decisionID int64) error {
 	cost := GetModelPrice(model)
 	charge := &AICharge{
-		TraderID: traderID,
-		Model:    model,
-		Provider: provider,
-		CostUSD:  cost,
+		TraderID:    traderID,
+		DecisionID:  decisionID,
+		Model:       model,
+		Provider:    provider,
+		CostUSD:     cost,
+		Source:      "estimate",
+		PricingRule: "fixed per-call estimate (modelPrices table, version 1); not provider billing",
 	}
 	return s.db.Create(charge).Error
 }
