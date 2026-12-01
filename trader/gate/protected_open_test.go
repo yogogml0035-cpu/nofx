@@ -42,9 +42,14 @@ type gateMock struct {
 	// 条件单（price_orders）：创建/撤销的失败注入与“看似成功但列表不生效”的场景
 	priceOrderBodies      []map[string]interface{} // POST /price_orders 的请求体
 	priceOrderFail        *gateAPIFailure          // 非 nil 时 POST /price_orders 返回这个错误
+	priceOrderFailAtPrice string                     // 非空时仅该触发价的创建请求失败（用于"新单被拒、旧价可恢复"）
+	omitPlacedPriceAtPrice string                    // 非空时仅该触发价的新单不进入列表
 	cancelPriceOrderFail  *gateAPIFailure          // 非 nil 时 DELETE /price_orders/{id} 返回这个错误
 	omitPlacedPriceOrders bool                     // 为 true 时新挂的条件单不进入列表（核对缺失）
 	cancelIneffective     bool                     // 为 true 时撤销返回成功但列表里的单不消失
+	amendPriceOrderFail   *gateAPIFailure          // 非 nil 时 PUT /price_orders/{id} 返回这个错误
+	omitAmendID           bool                     // 为 true 时改单响应不带 ID（按原 ID 收敛）
+	amendIneffective      bool                     // 为 true 时改单返回成功但列表价格不变
 	afterPriceOrderDelete func(m *gateMock)        // 撤销后钩子（构造“保护全部消失”的极端场景）
 	nextTriggerID         int64                    // 条件单 ID 自增（从 700000 起）
 
@@ -279,22 +284,66 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Unlock()
 		writeObj(orders)
-	case r.Method == http.MethodPost && path == "/futures/usdt/price_orders":
+	case r.Method == http.MethodPut && strings.HasPrefix(path, "/futures/usdt/price_orders/amend/"):
+		idText := strings.TrimPrefix(path, "/futures/usdt/price_orders/amend/")
 		var body map[string]interface{}
 		json.NewDecoder(r.Body).Decode(&body)
 		m.mu.Lock()
 		m.priceOrderBodies = append(m.priceOrderBodies, body)
-		if m.priceOrderFail != nil {
-			failure := *m.priceOrderFail
+		if m.amendPriceOrderFail != nil {
+			failure := *m.amendPriceOrderFail
 			m.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(failure.status)
 			fmt.Fprintf(w, `{"label":%q,"message":%q}`, failure.label, failure.message)
 			return
 		}
+		price, _ := body["trigger_price"].(string)
+		if !m.amendIneffective && price != "" {
+			for _, order := range m.priceOrders {
+				if id, _ := order["id"].(int64); strconv.FormatInt(id, 10) == idText {
+					if trigger, ok := order["trigger"].(map[string]interface{}); ok {
+						trigger["price"] = price
+					}
+				}
+			}
+		}
+		resp := map[string]interface{}{}
+		if !m.omitAmendID {
+			if id, err := strconv.ParseInt(idText, 10, 64); err == nil {
+				resp["id"] = id
+				resp["id_string"] = idText
+			}
+		}
+		m.mu.Unlock()
+		writeObj(resp)
+	case r.Method == http.MethodPost && path == "/futures/usdt/price_orders":
+		var body map[string]interface{}
+		json.NewDecoder(r.Body).Decode(&body)
+		m.mu.Lock()
+		m.priceOrderBodies = append(m.priceOrderBodies, body)
+		triggerPrice := ""
+		if trigger, ok := body["trigger"].(map[string]interface{}); ok {
+			triggerPrice, _ = trigger["price"].(string)
+		}
+		fail := m.priceOrderFail
+		if fail == nil && m.priceOrderFailAtPrice != "" && triggerPrice == m.priceOrderFailAtPrice {
+			fail = &gateAPIFailure{status: 400, label: "INVALID_PARAM_VALUE", message: "invalid trigger price"}
+		}
+		if fail != nil {
+			m.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(fail.status)
+			fmt.Fprintf(w, `{"label":%q,"message":%q}`, fail.label, fail.message)
+			return
+		}
 		m.nextTriggerID++
 		id := m.nextTriggerID
-		if !m.omitPlacedPriceOrders {
+		omit := m.omitPlacedPriceOrders
+		if !omit && m.omitPlacedPriceAtPrice != "" && triggerPrice == m.omitPlacedPriceAtPrice {
+			omit = true
+		}
+		if !omit {
 			entry := map[string]interface{}{
 				"id": id, "id_string": strconv.FormatInt(id, 10),
 				"order_type": body["order_type"], "status": "open",

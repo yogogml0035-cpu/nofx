@@ -426,7 +426,9 @@ func (t *GateTrader) AmendProtectiveOrderTrigger(orderID string, newTriggerPrice
 	if resp.Id != 0 {
 		return strconv.FormatInt(resp.Id, 10), nil
 	}
-	return id, nil
+	// 响应没有 ID 时如实返回空：调用方不得仅凭入参认定新单生效，必须回读确认
+	// （Item #31 / A4：空 ID 收敛按原 ID、同侧列表与仓位回读）。
+	return "", nil
 }
 
 // AmendProtectiveOrderSize 修改未触发条件单的委托张数：小数张经 amount 提交（计划文档 F32）。
@@ -447,7 +449,9 @@ func (t *GateTrader) AmendProtectiveOrderSize(orderID, contracts string) (string
 	if resp.Id != 0 {
 		return strconv.FormatInt(resp.Id, 10), nil
 	}
-	return id, nil
+	// 响应没有 ID 时如实返回空：调用方不得仅凭入参认定新单生效，必须回读确认
+	// （Item #31 / A4：空 ID 收敛按原 ID、同侧列表与仓位回读）。
+	return "", nil
 }
 
 // CancelProtectiveOrder 撤销单个未触发条件单
