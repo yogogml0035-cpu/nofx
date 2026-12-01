@@ -617,3 +617,78 @@ func writePrompt171(path string, samples []promptSample) error {
 	sb.WriteString(stored)
 	return os.WriteFile(path, []byte(sb.String()), 0o644)
 }
+
+// checkPositionLifecycleBound 在给定数据库副本上验证 R1：position 8 缺失 DB entry_time 时，
+// 生命周期下界锚定当前仓位自己的 exit_time，回退查询返回自身成交；以 now 为锚点的旧语义
+// 会取到其后 position 14 的退出并返回 0。调用方应先用副本把 position 8 的 entry_time 置 0。
+func checkPositionLifecycleBound(st *store.Store, traderID string, positionID int64) lifecycleBoundCheck {
+	check := lifecycleBoundCheck{PositionID: positionID}
+	var pos store.TraderPosition
+	if err := st.GormDB().Where("trader_id = ? AND id = ?", traderID, positionID).First(&pos).Error; err != nil {
+		return check
+	}
+	check.DBEntryTimeMs = pos.EntryTime
+	check.ExitTimeMs = pos.ExitTime
+	check.CreatedAtMs = pos.CreatedAt
+
+	anchor := pos.ExitTime
+	if anchor <= 0 {
+		anchor = pos.CreatedAt
+	}
+	if anchor <= 0 {
+		anchor = time.Now().UTC().UnixMilli()
+	}
+	check.AnchorMs = anchor
+	check.LowerBoundMs = st.Position().PositionLifecycleLowerBound(traderID, pos.Symbol, pos.ID, anchor)
+
+	upper := pos.ExitTime
+	if upper <= 0 {
+		upper = time.Now().UTC().UnixMilli()
+	}
+	earliest, err := st.Position().GetEarliestEntryFillTime(
+		traderID, pos.Symbol, pos.Side, pos.EntryOrderID, check.LowerBoundMs, upper)
+	if err == nil {
+		check.EarliestFillMs = earliest
+	}
+	check.ExpectedOwnFillMs = ownEntryFillTime(st, traderID, pos.Symbol, pos.EntryOrderID)
+
+	var prior struct {
+		EntryTime int64 `gorm:"column:entry_time"`
+	}
+	st.GormDB().Raw(`
+		SELECT entry_time FROM trader_positions
+		WHERE trader_id = ? AND symbol = ? AND id <> ? AND exit_time > 0 AND exit_time <= ?
+		ORDER BY exit_time DESC LIMIT 1`,
+		traderID, pos.Symbol, pos.ID, anchor).Scan(&prior)
+	check.PriorLifecycleEntryMs = prior.EntryTime
+
+	nowMs := time.Now().UTC().UnixMilli()
+	check.StaleNowLowerBoundMs = st.Position().PositionLifecycleLowerBound(traderID, pos.Symbol, pos.ID, nowMs)
+	staleEarliest, staleErr := st.Position().GetEarliestEntryFillTime(
+		traderID, pos.Symbol, pos.Side, pos.EntryOrderID, check.StaleNowLowerBoundMs, upper)
+	if staleErr == nil {
+		check.StaleNowEarliestMs = staleEarliest
+	}
+
+	check.Verified = check.ExpectedOwnFillMs > 0 &&
+		check.EarliestFillMs == check.ExpectedOwnFillMs &&
+		check.LowerBoundMs != check.StaleNowLowerBoundMs &&
+		check.StaleNowEarliestMs == 0
+	return check
+}
+
+// ownEntryFillTime 按 entry_order_id（存的是 exchange_trade_id）查询该仓位自己的开仓成交。
+func ownEntryFillTime(st *store.Store, traderID, symbol, entryOrderID string) int64 {
+	if entryOrderID == "" {
+		return 0
+	}
+	var earliest int64
+	st.GormDB().Raw(`
+		SELECT COALESCE(MIN(f.created_at), 0)
+		FROM trader_fills f
+		JOIN trader_orders o ON o.id = f.order_id
+		WHERE f.trader_id = ? AND f.symbol = ? AND o.order_action LIKE 'open_%'
+		  AND (f.exchange_trade_id = ? OR o.exchange_order_id = ?)`,
+		traderID, canonical.Symbol(symbol), entryOrderID, entryOrderID).Scan(&earliest)
+	return earliest
+}

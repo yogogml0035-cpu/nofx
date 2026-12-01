@@ -86,6 +86,7 @@ func TestFundingFeeLifecycleSumsSignedLedgerEntries(t *testing.T) {
 		fundingEntry("BTC_USDT", entry+600, "0.001200"),
 		fundingEntry("BTC_USDT", entry+7200, "-0.004000"),
 		fundingEntry("ETH_USDT", entry+900, "9.9"), // 其它合约不计入
+		fundingEntry("", entry+1200, "9.9"),        // 空 contract 无法归属，不计入（C2.1 R2）
 	}
 	gt := newLocalGateTrader(t, mock.handler)
 

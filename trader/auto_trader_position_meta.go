@@ -14,6 +14,71 @@ import (
 // 只用于“尚未成交的平仓费”估算展示，实际费用以真实 fills 为准（Item #31 / A2）。
 const estimatedTakerFeeRate = 0.0005
 
+// positionProtectionSnapshot 是本进程某一轮从交易所实际回读到的有效保护（R5）。
+// 页面只展示这份带采集时刻的只读快照，API 请求不再额外访问交易所。
+type positionProtectionSnapshot struct {
+	StopLoss          float64
+	TakeProfit        float64
+	StopLossOrderID   string
+	TakeProfitOrderID string
+	StopLossStatus    string
+	TakeProfitStatus  string
+	Confirmed         bool // 条件单列表读取成功（StopLoss==0 即确认没有止损）
+	Reason            string
+	CapturedAtMs      int64
+}
+
+func (at *AutoTrader) setPositionFirstSeen(key string, ms int64) {
+	at.positionFirstSeenMutex.Lock()
+	if at.positionFirstSeenTime == nil {
+		at.positionFirstSeenTime = make(map[string]int64)
+	}
+	at.positionFirstSeenTime[key] = ms
+	at.positionFirstSeenMutex.Unlock()
+}
+
+func (at *AutoTrader) getPositionFirstSeen(key string) (int64, bool) {
+	at.positionFirstSeenMutex.RLock()
+	defer at.positionFirstSeenMutex.RUnlock()
+	value, ok := at.positionFirstSeenTime[key]
+	return value, ok
+}
+
+func (at *AutoTrader) setPositionProtectionSnapshot(key string, snap positionProtectionSnapshot) {
+	at.protectionSnapshotMutex.Lock()
+	if at.protectionSnapshots == nil {
+		at.protectionSnapshots = make(map[string]positionProtectionSnapshot)
+	}
+	at.protectionSnapshots[key] = snap
+	at.protectionSnapshotMutex.Unlock()
+}
+
+func (at *AutoTrader) positionProtectionSnapshot(key string) (positionProtectionSnapshot, bool) {
+	at.protectionSnapshotMutex.RLock()
+	defer at.protectionSnapshotMutex.RUnlock()
+	snap, ok := at.protectionSnapshots[key]
+	return snap, ok
+}
+
+// prunePositionState 清理已平仓仓位的进程内状态（首见时间与保护快照），只在循环的
+// currentPositionKeys 快照上执行，避免 API 读到的首见/保护状态串到下一次生命周期。
+func (at *AutoTrader) prunePositionState(currentPositionKeys map[string]bool) {
+	at.positionFirstSeenMutex.Lock()
+	for key := range at.positionFirstSeenTime {
+		if !currentPositionKeys[key] {
+			delete(at.positionFirstSeenTime, key)
+		}
+	}
+	at.positionFirstSeenMutex.Unlock()
+	at.protectionSnapshotMutex.Lock()
+	for key := range at.protectionSnapshots {
+		if !currentPositionKeys[key] {
+			delete(at.protectionSnapshots, key)
+		}
+	}
+	at.protectionSnapshotMutex.Unlock()
+}
+
 // recentBasisRef 把最近已平仓交易的原依据入口格式化为可追溯文本。
 func recentBasisRef(openDecisionID int64) string {
 	if openDecisionID > 0 {
@@ -43,24 +108,63 @@ func (at *AutoTrader) resolvePositionEntryTime(dbPos *store.TraderPosition, exch
 		nowMs := time.Now().UTC().UnixMilli()
 		excludeID := int64(0)
 		entryOrderID := ""
+		firstObserved, _ := at.getPositionFirstSeen(posKey)
 		if dbPos != nil {
 			excludeID = dbPos.ID
 			entryOrderID = dbPos.EntryOrderID
 		}
 		// 生命周期下界：本仓位之前最近一次已结束仓位的退出时刻，防止把上一笔
 		// 仓位的开仓成交当成本仓位入场（position 8 取到 position 7 的成交）。
-		lowerBound := at.store.Position().PositionLifecycleLowerBound(at.id, symbol, excludeID, nowMs)
-		if earliest, err := at.store.Position().GetEarliestEntryFillTime(at.id, symbol, side, entryOrderID, lowerBound, nowMs); err == nil && earliest > 0 {
+		// 锚点必须是本仓位自己的生命周期起点（已平仓记录用自身 exit_time，活动
+		// 记录用 created_at/首见时刻），不能传 now：历史/回放仓位在其后再有其它
+		// 生命周期结束时，now 会排除本仓位自己的成交并返回 0（Item #31 / C2.1，R1）。
+		anchorMs := positionLifecycleAnchorMs(dbPos, firstObserved, nowMs)
+		lowerBound := at.store.Position().PositionLifecycleLowerBound(at.id, symbol, excludeID, anchorMs)
+		// 上界同样限制在当前生命周期内：已平仓记录用自身 exit_time，禁止把之后
+		// 生命周期（position 9–14）的开仓成交当作本仓位入场。
+		upperMs := nowMs
+		if dbPos != nil && dbPos.ExitTime > 0 {
+			upperMs = dbPos.ExitTime
+		}
+		if earliest, err := at.store.Position().GetEarliestEntryFillTime(at.id, symbol, side, entryOrderID, lowerBound, upperMs); err == nil && earliest > 0 {
 			return earliest, "entry_fill"
 		}
 	}
 	if created, ok := exchangePos["createdTime"].(int64); ok && created > 0 {
 		return created, "exchange"
 	}
-	if _, exists := at.positionFirstSeenTime[posKey]; !exists {
-		at.positionFirstSeenTime[posKey] = time.Now().UnixMilli()
+	if _, exists := at.getPositionFirstSeen(posKey); !exists {
+		at.setPositionFirstSeen(posKey, time.Now().UnixMilli())
 	}
-	return at.positionFirstSeenTime[posKey], "first_observed"
+	firstSeen, _ := at.getPositionFirstSeen(posKey)
+	return firstSeen, "first_observed"
+}
+
+// positionLifecycleAnchorMs 返回当前仓位的生命周期锚点（Unix ms），用于计算上一生命周期
+// 的退出下界（Item #31 / C2.1，R1）：
+//   - 已平仓记录（exit_time > 0）：自身 exit_time。同一 symbol 的生命周期不重叠，其它
+//     生命周期中退出 <= 本仓位退出的一定在本仓位之前；不能用 created_at（历史导入记录
+//     的创建时刻可能晚于后续生命周期）。
+//   - 活动记录：created_at（记录创建/最后同步时刻，晚于本仓位开仓且早于下一生命周期）。
+//   - 无 DB 记录：本进程首次观察时刻；仍没有则 now（活动仓位的上一生命周期必然已结束）。
+//
+// 只有确实不知道本仓位任何时间锚点时才返回 0，交给调用方按无下界处理。
+func positionLifecycleAnchorMs(dbPos *store.TraderPosition, firstObservedMs, nowMs int64) int64 {
+	if dbPos != nil {
+		if dbPos.ExitTime > 0 {
+			return dbPos.ExitTime
+		}
+		if dbPos.CreatedAt > 0 {
+			return dbPos.CreatedAt
+		}
+	}
+	if firstObservedMs > 0 {
+		return firstObservedMs
+	}
+	if nowMs > 0 {
+		return nowMs
+	}
+	return time.Now().UTC().UnixMilli()
 }
 
 // applyPositionMetadata 把仓位记录里的 A2/A3/A5 字段带进下一轮 prompt：

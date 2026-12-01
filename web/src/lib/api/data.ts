@@ -6,6 +6,7 @@ import type {
   Statistics,
   CompetitionData,
   PositionHistoryResponse,
+  AIUsageResponse,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
 
@@ -282,6 +283,21 @@ export const dataApi = {
       { silent }
     )
     if (!result.success) throw new Error('Failed to fetch position history')
+    return result.data!
+  },
+
+  /** Item #31 / A8：实际调用用量、逐 attempt 留痕与费用（含来源/未记录状态）。 */
+  async getAIUsage(
+    traderId: string,
+    limit: number = 50,
+    period: string = 'all',
+    silent?: boolean
+  ): Promise<AIUsageResponse> {
+    const result = await httpClient.request<AIUsageResponse>(
+      `${API_BASE}/ai-usage?trader_id=${traderId}&limit=${limit}&period=${period}`,
+      { silent }
+    )
+    if (!result.success) throw new Error('Failed to fetch AI usage')
     return result.data!
   },
 }

@@ -403,7 +403,7 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 
 	// Record position opening time（循环侧的 key 用 GetPositions 的小写方向，保持一致）
 	posKey := positionCacheKey(decision.Symbol, side)
-	at.positionFirstSeenTime[posKey] = time.Now().UnixMilli()
+	at.setPositionFirstSeen(posKey, time.Now().UnixMilli())
 
 	// 保护不变量：成交后核对保护单存在；缺失立即平仓并报错
 	if err := opener.VerifyOrderProtection(decision.Symbol, result.OrderID); err != nil {

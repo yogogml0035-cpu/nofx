@@ -219,6 +219,8 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			"unrealized_pnl_pct":       pnlPct,
 			"liquidation_price":        liquidationPrice,
 			"margin_used":              marginUsed,
+			"margin_basis":             "estimated",
+			"margin_basis_desc":        "(quantity × mark price) / leverage; exchange position margin not returned by adapter",
 			"unrealized_pnl_pct_basis": "margin",
 			"estimated_close_fee":      quantity * markPrice * estimatedTakerFeeRate,
 			"estimated_fee_source":     fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
@@ -244,8 +246,40 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 				}
 				item["last_protection_result"] = dbPos.LastProtectionResult
 				item["open_decision_id"] = dbPos.OpenDecisionID
+				item["funding_source"] = dbPos.FundingSource
+				item["funding_checked_at_ms"] = dbPos.FundingCheckedAt
+				item["funding_note"] = dbPos.FundingNote
+				if dbPos.EntryTimeSource != "" {
+					item["entry_time_source"] = dbPos.EntryTimeSource
+				}
+				// 首见时间：本进程缓存优先，其次用仓位记录的创建时刻（首次同步）。
+				if dbPos.CreatedAt > 0 {
+					item["first_seen_ms"] = dbPos.CreatedAt
+					item["first_seen_source"] = "db_position"
+				}
 			}
 		}
+		// 首见时间（进程内）与有效保护快照：R5 页面字段，均带来源/采集时刻。
+		posKey := positionCacheKey(symbol, side)
+		if first, ok := at.getPositionFirstSeen(posKey); ok {
+			item["first_seen_ms"] = first
+			item["first_seen_source"] = "runtime"
+		}
+		protection := positionProtectionSnapshot{
+			Reason: "protection not captured yet (runtime cycle has not read this position)",
+		}
+		if snapshot, ok := at.positionProtectionSnapshot(posKey); ok {
+			protection = snapshot
+		}
+		item["stop_loss"] = protection.StopLoss
+		item["take_profit"] = protection.TakeProfit
+		item["stop_order_id"] = protection.StopLossOrderID
+		item["take_order_id"] = protection.TakeProfitOrderID
+		item["stop_loss_order_status"] = protection.StopLossStatus
+		item["take_profit_order_status"] = protection.TakeProfitStatus
+		item["protection_confirmed"] = protection.Confirmed
+		item["protection_reason"] = protection.Reason
+		item["protection_captured_at_ms"] = protection.CapturedAtMs
 		result = append(result, item)
 	}
 

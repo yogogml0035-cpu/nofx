@@ -49,10 +49,29 @@ export interface Position {
   entry_fee?: number
   exit_fee?: number
   funding_fee?: number
+  funding_source?: string // ledger / unavailable
+  funding_checked_at_ms?: number
+  funding_note?: string
   estimated_close_fee?: number
   estimated_fee_source?: string
   last_protection_result?: string
   open_decision_id?: number
+  // Item #31 / C2.1 R5：实际有效保护、状态与采集时刻（来自运行时回读快照）
+  stop_loss?: number
+  take_profit?: number
+  stop_order_id?: string
+  take_order_id?: string
+  stop_loss_order_status?: string
+  take_profit_order_status?: string
+  protection_confirmed?: boolean
+  protection_reason?: string
+  protection_captured_at_ms?: number
+  // 保证金口径：estimated = (数量 × 标记价) / 杠杆；交易所未返回真实保证金
+  margin_basis?: string
+  margin_basis_desc?: string
+  // 首见时间：runtime（本进程首次观察）/ db_position（仓位记录创建时刻）
+  first_seen_ms?: number
+  first_seen_source?: string
 }
 
 export interface DecisionAction {
@@ -193,11 +212,17 @@ export interface HistoricalPosition {
   entry_fee?: number
   exit_fee?: number
   funding_fee?: number
+  funding_source?: string
+  funding_checked_at?: number
+  funding_note?: string
   pnl_source?: string
   fee_source?: string
   exit_source?: string
   open_decision_id?: number
   close_decision_id?: number
+  stop_order_id?: string
+  stop_order_source?: string
+  entry_time_source?: string
   run_id?: string
   source?: string
   source_note?: string
@@ -225,6 +250,17 @@ export interface TraderStats {
   avg_win: number
   avg_loss: number
   max_drawdown_pct: number
+  pnl_basis?: string
+  run_id?: string
+  // Item #31 / C2.1 R5：统计范围元数据
+  trader_id?: string
+  scope?: string // all_closed / run
+  window_start_ms?: number
+  window_end_ms?: number
+  initial_balance?: number
+  funding_recorded?: number
+  funding_unavailable?: number
+  funding_basis?: string
 }
 
 // Matches Go SymbolStats struct exactly
@@ -285,4 +321,78 @@ export interface GridRiskInfo {
   // Breakout state
   breakout_level: string
   breakout_direction: string
+}
+
+// ===== Item #31 / A8：模型用量与费用（/api/ai-usage）=====
+
+export interface AIUsageRecord {
+  id: number
+  trader_id: string
+  decision_id?: number
+  cycle_number?: number
+  call_id?: string
+  attempt?: number
+  model?: string
+  provider?: string
+  request_id?: string
+  finish_reason?: string
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
+  reasoning_tokens?: number
+  cached_tokens?: number
+  usage_present?: boolean
+  usage_source?: string // provider / unavailable
+  request_hash?: string
+  response_hash?: string
+  started_at?: string
+  ended_at?: string
+  duration_ms?: number
+  result?: string // success / error / timeout
+  error_message?: string
+}
+
+export interface AIUsageAttempt {
+  id: number
+  call_id?: string
+  trader_id: string
+  decision_id?: number
+  cycle_number?: number
+  attempt?: number
+  model?: string
+  provider?: string
+  request_id?: string
+  total_tokens?: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  usage_present?: boolean
+  usage_source?: string
+  started_at?: string
+  ended_at?: string
+  duration_ms?: number
+  result?: string
+  error_message?: string
+}
+
+export interface AICharge {
+  id: number
+  trader_id: string
+  decision_id?: number
+  model: string
+  provider: string
+  cost_usd: number
+  source?: string // estimate / bill / unavailable
+  pricing_rule?: string
+  created_at?: string
+}
+
+export interface AIUsageResponse {
+  trader_id: string
+  usage_records: AIUsageRecord[]
+  usage_attempts: AIUsageAttempt[]
+  charges: AICharge[]
+  charges_total_usd: number
+  charges_source?: string // estimate / bill / unavailable
+  currency?: string
+  note?: string
 }

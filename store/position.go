@@ -136,9 +136,12 @@ type TraderPosition struct {
 	FundingFee float64 `gorm:"column:funding_fee;default:0" json:"funding_fee"`
 	// FundingSource 资金费来源：ledger（Gate 账户流水按生命周期累计）/ unavailable（历史无流水，
 	// 不把 0 当真实资金费）。FundingCheckedAt 为最近一次流水查询时刻（Unix ms）。
-	FundingSource    string  `gorm:"column:funding_source;default:''" json:"funding_source"`
-	FundingCheckedAt int64   `gorm:"column:funding_checked_at;default:0" json:"funding_checked_at"`
-	NetPnL           float64 `gorm:"column:net_pnl;default:0" json:"net_pnl"`
+	FundingSource    string `gorm:"column:funding_source;default:''" json:"funding_source"`
+	FundingCheckedAt int64  `gorm:"column:funding_checked_at;default:0" json:"funding_checked_at"`
+	// FundingNote 最近一次资金费查询的窗口与完整性状态（R2：分页截断/保留期/读取错误），
+	// 空结果只在窗口完整性可确认时才写 ledger+0。
+	FundingNote string  `gorm:"column:funding_note;default:''" json:"funding_note"`
+	NetPnL      float64 `gorm:"column:net_pnl;default:0" json:"net_pnl"`
 	// PnLSource 毛额来源：exchange_prices（交易所价格重算）/ legacy_stored（历史存储值，仅迁移）/
 	// exchange_fills（逐笔成交累计，新记录）。
 	PnLSource string `gorm:"column:pnl_source;default:''" json:"pnl_source"`
@@ -286,7 +289,7 @@ func (s *PositionStore) InitTables() error {
 // PostgreSQL 既有表跳过 AutoMigrate，缺列会让所有持仓查询失败。
 var item31PositionColumns = []string{
 	"entry_time_source",
-	"gross_pnl", "entry_fee", "exit_fee", "funding_fee", "funding_source", "funding_checked_at", "net_pnl", "pnl_source", "fee_source",
+	"gross_pnl", "entry_fee", "exit_fee", "funding_fee", "funding_source", "funding_checked_at", "funding_note", "net_pnl", "pnl_source", "fee_source",
 	"run_id", "open_decision_id", "close_decision_id", "exit_source", "stop_order_id", "stop_order_source", "source_note", "leverage_source",
 	"entry_reason", "invalidation", "entry_structure", "last_protection_result", "protection_updated_at",
 }
@@ -744,9 +747,13 @@ func (s *PositionStore) GetOpenPositionBySymbol(traderID, symbol, side string) (
 	return nil, err
 }
 
-// PositionLifecycleLowerBound 返回同一 trader/symbol 上、本仓位之前最近一次已结束生命周期的
-// 退出时刻（Unix ms）；没有时返回 0。入场时间回退查询用它作为当前仓位的生命周期下界，
-// 禁止跨仓位取到上一笔仓位的开仓成交（Item #31 / A1，H3）。
+// PositionLifecycleLowerBound 返回同一 trader/symbol 上、**当前仓位生命周期开始之前**
+// 最近一次已结束生命周期的退出时刻（Unix ms）；没有时返回 0。
+//
+// beforeMs 必须是当前仓位自己的生命周期锚点（开仓/首见/记录创建时刻，或已平仓记录的
+// 自身退出时刻），不能传 now：对历史/回放仓位，now 会把本仓位之后才结束的其它生命周期
+// 当成下界，从而排除本仓位自己的开仓成交（Item #31 / C2.1，R1）。调用方见
+// trader.resolvePositionEntryTime 的 positionLifecycleAnchorMs。
 func (s *PositionStore) PositionLifecycleLowerBound(traderID, symbol string, excludeID int64, beforeMs int64) int64 {
 	if traderID == "" || symbol == "" {
 		return 0

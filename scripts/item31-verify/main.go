@@ -65,19 +65,20 @@ type holdingCheck struct {
 }
 
 type report struct {
-	DBPath        string           `json:"db_path"`
-	GeneratedAt   string           `json:"generated_at_utc"`
-	TraderID      string           `json:"trader_id"`
-	Positions     []positionRow    `json:"positions"`
-	WindowTotals  totals           `json:"window_totals"`
-	AllTotals     totals           `json:"all_totals"`
-	EquityFirst   equityPoint      `json:"equity_first"`
-	DecisionCount int              `json:"decision_count"`
-	HoldingSample holdingSample    `json:"holding_sample_171"`
-	HoldingCheck  holdingCheck     `json:"holding_check_83"`
-	Backfill      backfillCheck    `json:"backfill_check"`
-	OpenContext   openContextCheck `json:"open_decision_context_170"`
-	Prompts       promptsReport    `json:"prompts"`
+	DBPath         string              `json:"db_path"`
+	GeneratedAt    string              `json:"generated_at_utc"`
+	TraderID       string              `json:"trader_id"`
+	Positions      []positionRow       `json:"positions"`
+	WindowTotals   totals              `json:"window_totals"`
+	AllTotals      totals              `json:"all_totals"`
+	EquityFirst    equityPoint         `json:"equity_first"`
+	DecisionCount  int                 `json:"decision_count"`
+	HoldingSample  holdingSample       `json:"holding_sample_171"`
+	HoldingCheck   holdingCheck        `json:"holding_check_83"`
+	Backfill       backfillCheck       `json:"backfill_check"`
+	OpenContext    openContextCheck    `json:"open_decision_context_170"`
+	LifecycleBound lifecycleBoundCheck `json:"r1_lifecycle_bound"`
+	Prompts        promptsReport       `json:"prompts"`
 }
 
 // openContextCheck 验证 H1：运行时 FindOpenDecisionContext 在真实 #170 开仓时刻返回 #175 及其
@@ -89,6 +90,23 @@ type openContextCheck struct {
 	OK             bool   `json:"ok"`
 	ReasoningChars int    `json:"reasoning_characters"`
 	Invalidation   string `json:"invalidation"`
+}
+
+// lifecycleBoundCheck 验证 R1：position 8 缺失 DB entry_time 时，生命周期下界锚定在
+// 当前仓位自己的 exit_time，回退查询返回自身成交；同时给出“以 now 为锚点”的旧语义对照。
+type lifecycleBoundCheck struct {
+	PositionID            int64 `json:"position_id"`
+	DBEntryTimeMs         int64 `json:"db_entry_time_ms"`
+	ExitTimeMs            int64 `json:"exit_time_ms"`
+	CreatedAtMs           int64 `json:"created_at_ms"`
+	AnchorMs              int64 `json:"anchor_ms"`
+	LowerBoundMs          int64 `json:"lower_bound_ms"`
+	EarliestFillMs        int64 `json:"earliest_fill_ms"`
+	ExpectedOwnFillMs     int64 `json:"expected_own_fill_ms"`
+	PriorLifecycleEntryMs int64 `json:"prior_lifecycle_entry_ms"`
+	StaleNowLowerBoundMs  int64 `json:"stale_now_lower_bound_ms"`
+	StaleNowEarliestMs    int64 `json:"stale_now_earliest_ms"`
+	Verified              bool  `json:"verified"`
 }
 
 // backfillCheck 汇总 H1/H2/H4/H5 的持久字段覆盖情况（逐仓位明细见 positions）。
@@ -247,6 +265,7 @@ func main() {
 	rep.HoldingCheck = verifyHoldingFixture(st, *holdingPath)
 	rep.Backfill = verifyBackfillFields(rep.Positions, st, traderID)
 	rep.OpenContext = checkOpenDecisionContext(st, traderID)
+	rep.LifecycleBound = checkPositionLifecycleBound(st, traderID, 8)
 
 	if *samplesDir != "" {
 		prompts, samples, err := renderCandidatePrompts(st, traderID, *samplesDir, *renderOut)

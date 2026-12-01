@@ -676,7 +676,11 @@ func (client *Client) IsRetryableError(err error) bool {
 // Builder Pattern API (Advanced Features)
 // ============================================================
 
-// CallWithRequest calls AI API using Request object (supports advanced features)
+// CallWithRequest calls AI API using Request object (supports advanced features).
+//
+// 与 CallWithMessages 一样，每个实际 HTTP attempt 都经 runAttempt 记录到
+// lastAttemptRecords（A8 / C2.1 R4）。CallWithRequestFull 与流式入口仍不产生逐 attempt
+// 留痕，范围说明见修复报告。
 func (client *Client) CallWithRequest(req *Request) (string, error) {
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
@@ -686,6 +690,9 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 	if req.Model == "" {
 		req.Model = client.Model
 	}
+
+	client.resetCallTrace()
+	requestHash := client.requestHash(req)
 
 	// Fixed retry flow
 	var lastErr error
@@ -697,17 +704,24 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 
 		// Call single request
-		result, err := client.callWithRequest(req)
+		var result string
+		err := client.runAttempt(attempt, requestHash, func() error {
+			var callErr error
+			result, callErr = client.callWithRequest(req)
+			return callErr
+		})
 		if err == nil {
 			if attempt > 1 {
 				client.Log.Infof("✓ AI API retry succeeded")
 			}
+			client.setCallOutcome(attempt, "")
 			return result, nil
 		}
 
 		lastErr = err
 		// Check if error is retryable
 		if !client.Hooks.IsRetryableError(err) {
+			client.setCallOutcome(attempt, err.Error())
 			return "", err
 		}
 
@@ -716,6 +730,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
 			client.Log.Infof("⏳ Waiting %v before retry...", waitTime)
 			if err := sleepWithContext(contextFromRequest(req), waitTime); err != nil {
+				client.setCallOutcome(attempt, err.Error())
 				return "", err
 			}
 		}
@@ -724,6 +739,19 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
 	client.setCallOutcome(maxRetries, finalErr.Error())
 	return "", finalErr
+}
+
+// requestHash 是 CallWithRequest 的请求内容 hash（与 CallWithMessages 的 system+user hash
+// 同口径：同一逻辑调用的所有 attempt 共享，重试之间不变）。
+func (client *Client) requestHash(req *Request) string {
+	if req == nil {
+		return ""
+	}
+	body := client.Hooks.BuildRequestBodyFromRequest(req)
+	if data, err := client.Hooks.MarshalRequestBody(body); err == nil {
+		return hashText(string(data))
+	}
+	return hashText(fmt.Sprintf("model=%s messages=%v", req.Model, req.Messages))
 }
 
 // CallWithRequestFull calls the AI API and returns both text content and tool calls.

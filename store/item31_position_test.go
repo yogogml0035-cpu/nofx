@@ -111,7 +111,7 @@ func TestMigratePositionAmountsSplitsFeesFromFills(t *testing.T) {
 		TraderID: "trader-1", ExchangeID: "ex-1", ExchangeType: "gate", Symbol: "BTCUSDT", Side: "LONG",
 		Quantity: 0.0001, EntryQuantity: 0.0001, EntryPrice: 59501.1, ExitPrice: 59528.2,
 		EntryTime: now - 291000, ExitTime: now, RealizedPnL: 0,
-		Fee: 0.002975055 + 0.002976410,
+		Fee:    0.002975055 + 0.002976410,
 		Status: "CLOSED", Source: "sync",
 	}
 	require.NoError(t, st.gdb.Create(pos).Error)
@@ -171,7 +171,7 @@ func TestRecentTradesExposeNetFeesAndTrueLeverage(t *testing.T) {
 		EntryTime: now - 204000, ExitTime: now - 194000,
 		RealizedPnL: 0.00271, GrossPnL: 0.00271,
 		EntryFee: 0.002975055, ExitFee: 0.002976410,
-		NetPnL: 0.00271 - 0.002975055 - 0.002976410,
+		NetPnL:    0.00271 - 0.002975055 - 0.002976410,
 		PnLSource: "exchange_fills", FeeSource: "fills", Leverage: 5,
 		Status: "CLOSED", ExitSource: "model", OpenDecisionID: 175, CloseDecisionID: 176,
 	}).Error)
@@ -188,4 +188,39 @@ func TestRecentTradesExposeNetFeesAndTrueLeverage(t *testing.T) {
 	assert.Equal(t, "model", tr.ExitSource)
 	assert.InDelta(t, tr.NetPnL/(59501.1*0.0001/5)*100, tr.PnLPct, 1e-12)
 	assert.True(t, math.Abs(tr.PnLPct) > 0)
+}
+
+// R5：统计卡的范围元数据必须能说明 trader、窗口起止与资金基线口径。
+func TestFullStatsExposeScopeAndFundingBaseline(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "stats-scope.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	require.NoError(t, st.gdb.Exec(`INSERT INTO traders (id, name, ai_model_id, exchange_id, initial_balance, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, "trader-1", "t", "m", "e", 107.34, time.Now().UTC()).Error)
+
+	base := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC).UnixMilli()
+	positions := []TraderPosition{
+		{TraderID: "trader-1", Symbol: "BTCUSDT", Side: "LONG", Quantity: 0.0001, EntryQuantity: 0.0001,
+			EntryPrice: 60000, ExitPrice: 60010, EntryTime: base, ExitTime: base + 60_000,
+			NetPnL: 0.001, GrossPnL: 0.001, Status: PositionStatusClosed, FundingSource: "ledger"},
+		{TraderID: "trader-1", Symbol: "ETHUSDT", Side: "SHORT", Quantity: 0.01, EntryQuantity: 0.01,
+			EntryPrice: 3000, ExitPrice: 2999, EntryTime: base + 120_000, ExitTime: base + 240_000,
+			NetPnL: -0.001, GrossPnL: -0.001, Status: PositionStatusClosed, FundingSource: "unavailable"},
+	}
+	for i := range positions {
+		require.NoError(t, st.gdb.Create(&positions[i]).Error)
+	}
+
+	stats, err := st.Position().GetFullStats("trader-1")
+	require.NoError(t, err)
+	assert.Equal(t, "trader-1", stats.TraderID)
+	assert.Equal(t, "all_closed", stats.Scope)
+	assert.Equal(t, "net", stats.PnLBasis)
+	assert.Equal(t, base, stats.WindowStartMs)
+	assert.Equal(t, base+240_000, stats.WindowEndMs)
+	assert.InDelta(t, 107.34, stats.InitialBalance, 1e-9)
+	assert.Equal(t, 1, stats.FundingRecorded)
+	assert.Equal(t, 1, stats.FundingUnavailable)
+	assert.Contains(t, stats.FundingBasis, "never written as 0")
 }

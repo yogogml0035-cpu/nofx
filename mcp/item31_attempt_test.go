@@ -78,6 +78,49 @@ func TestCallAttemptsRecordEachRetry(t *testing.T) {
 	assert.Equal(t, records[0].RequestHash, success.RequestHash, "同一逻辑调用各 attempt 的请求内容 hash 相同")
 }
 
+// CallWithRequest 与 CallWithMessages 使用同一 runAttempt：重试的每个真实 HTTP attempt
+// 都独立留痕，成功 attempt 也带 usage/request ID（Item #31 / C2.1 R4）。
+func TestCallWithRequestRecordsEachAttempt(t *testing.T) {
+	var calls int32
+	client := attemptTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n < 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":{"message":"upstream unavailable"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{
+			"id": "chatcmpl-request-2",
+			"choices": [{"message":{"content":"<decision>[]</decision>"},"finish_reason":"stop"}],
+			"usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+		}`)
+	})
+
+	req := &Request{
+		Model:    "deepseek-v4.1-flash",
+		Messages: []Message{NewSystemMessage("system prompt"), NewUserMessage("user prompt")},
+	}
+	content, err := client.CallWithRequest(req)
+	require.NoError(t, err)
+	assert.Contains(t, content, "<decision>")
+
+	records := client.LastCallAttemptRecords()
+	require.Len(t, records, 2, "CallWithRequest 的每个实际 attempt 必须独立留痕")
+	assert.Equal(t, 2, client.LastCallAttempts())
+	assert.Empty(t, client.LastCallError())
+	assert.Equal(t, 1, records[0].Attempt)
+	assert.Equal(t, "error", records[0].Result)
+	assert.NotEmpty(t, records[0].ErrorMessage)
+	assert.NotEmpty(t, records[0].RequestHash)
+	assert.Equal(t, records[0].RequestHash, records[1].RequestHash, "同一逻辑调用的重试请求 hash 相同")
+	assert.Equal(t, "success", records[1].Result)
+	assert.Equal(t, "chatcmpl-request-2", records[1].RequestID)
+	assert.Equal(t, 7, records[1].PromptTokens)
+	assert.Equal(t, 3, records[1].CompletionTokens)
+	assert.Equal(t, "provider", records[1].UsageSource)
+}
+
 func TestCallAttemptsRecordFinalFailure(t *testing.T) {
 	client := attemptTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)

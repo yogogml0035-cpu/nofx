@@ -5,6 +5,11 @@ import { t, type Language } from '../../i18n/translations'
 import { MetricTooltip } from '../common/MetricTooltip'
 import { formatPrice, formatQuantity } from '../../utils/format'
 import { NofxSelect } from '../ui/select'
+import {
+  formatSmallAmount,
+  historicalAssociationView,
+  statsWindowLabel,
+} from './positionDisplay'
 import type {
   HistoricalPosition,
   TraderStats,
@@ -242,7 +247,13 @@ function DirectionStatsCard({ stat, language }: { stat: DirectionStats; language
 }
 
 // Position Row Component
-function PositionRow({ position }: { position: HistoricalPosition }) {
+function PositionRow({
+  position,
+  language,
+}: {
+  position: HistoricalPosition
+  language: Language
+}) {
   const side = position.side || ''
   const isLong = side.toUpperCase() === 'LONG'
   // Profit = net (Item #31 / A2): prefer net_pnl, fall back to realized_pnl (migrated rows).
@@ -254,6 +265,8 @@ function PositionRow({ position }: { position: HistoricalPosition }) {
   const isProfitable = netPnl >= 0
   const sideColor = isLong ? '#0ECB81' : '#F6465D'
   const pnlColor = isProfitable ? '#0ECB81' : '#F6465D'
+  // 可见来源、开/平决策与订单/成交/条件单关联（Item #31 / C2.1 R5）。
+  const association = historicalAssociationView(position, language)
 
   // Calculate real holding time in seconds
   const entryTime = position.entry_time ? new Date(position.entry_time).getTime() : 0
@@ -325,6 +338,9 @@ source: ${position.pnl_source || 'unknown'}; exit: ${position.exit_source || 'un
           {formatAmount(netPnl)}
           <span className="ml-1 text-[10px] font-normal" style={{ color: '#848E9C' }}>net</span>
         </div>
+        <div className="text-[10px] font-mono" style={{ color: '#848E9C' }}>
+          gross {formatSmallAmount(grossPnl)}
+        </div>
         <div className="text-xs" style={{ color: pnlColor }}>
           {pnlPct >= 0 ? '+' : ''}
           {pnlPct.toFixed(2)}%
@@ -332,11 +348,32 @@ source: ${position.pnl_source || 'unknown'}; exit: ${position.exit_source || 'un
         </div>
       </td>
 
-      {/* Fee - show more precision for small fees */}
-      <td className="py-3 px-4 text-right font-mono text-xs" style={{ color: '#848E9C' }}>
-        -{((position.fee || 0) < 0.01 && (position.fee || 0) > 0)
-          ? (position.fee || 0).toFixed(4)
-          : (position.fee || 0).toFixed(2)}
+      {/* Fees: 开/平/资金费逐项可见（R5） */}
+      <td className="py-3 px-1 text-right font-mono text-[10px]" style={{ color: '#848E9C' }}>
+        <div title={t('positionHistory.fee', language)}>
+          {t('currentPositionFields.entryFee', language)} {formatSmallAmount(entryFee)}
+        </div>
+        <div>{t('currentPositionFields.exitFee', language)} {formatSmallAmount(exitFee)}</div>
+        <div>{t('currentPositionFields.fundingFee', language)} {formatSmallAmount(fundingFee)}</div>
+        <div className="text-[9px]" title={position.funding_note || position.funding_source || ''}>
+          {position.funding_source || t('modelUsage.unavailable', language)}
+        </div>
+      </td>
+
+      {/* Source + open/close decision IDs */}
+      <td className="py-3 px-2 text-left text-[10px]" style={{ color: '#EAECEF' }}>
+        <div className="font-semibold">{association.source}</div>
+        <div style={{ color: '#848E9C' }}>{association.decisions}</div>
+        <div style={{ color: '#848E9C' }}>{position.entry_time_source || '—'}</div>
+      </td>
+
+      {/* Order / trade / conditional-order links */}
+      <td className="py-3 px-2 text-left font-mono text-[9px]" style={{ color: '#848E9C' }}>
+        {association.links.length > 0 ? (
+          association.links.map((line) => <div key={line}>{line}</div>)
+        ) : (
+          <div>{t('currentPositionFields.none', language)}</div>
+        )}
       </td>
 
       {/* Duration */}
@@ -536,6 +573,23 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
 
   return (
     <div className="space-y-6">
+      {/* 统计范围：trader / 运行段 / 窗口起止 / 资金基线与资金费口径（R5） */}
+      {stats && (
+        <div
+          className="rounded-lg p-3 text-xs flex flex-wrap items-center gap-x-4 gap-y-1"
+          style={{ background: '#181C21', border: '1px solid #2B3139', color: '#848E9C' }}
+        >
+          <span className="font-mono" data-testid="stats-scope">
+            {statsWindowLabel(stats.trader_id || traderId, stats, language)}
+          </span>
+          <span>
+            {t('currentPositionFields.fundingRecorded', language)}: {stats.funding_recorded || 0} ·{' '}
+            {t('currentPositionFields.fundingUnavailable', language)}: {stats.funding_unavailable || 0}
+          </span>
+          {stats.funding_basis && <span className="opacity-80">{stats.funding_basis}</span>}
+        </div>
+      )}
+
       {/* Overall Stats - Row 1: Core Metrics */}
       {stats && (
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
@@ -807,6 +861,19 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
                   {t('positionHistory.fee', language)}
                 </th>
                 <th
+                  className="py-3 px-2 text-left text-xs font-semibold uppercase tracking-wider"
+                  style={{ color: '#848E9C' }}
+                >
+                  {t('currentPositionFields.source', language)} /{' '}
+                  {t('currentPositionFields.decisionsShort', language)}
+                </th>
+                <th
+                  className="py-3 px-2 text-left text-xs font-semibold uppercase tracking-wider"
+                  style={{ color: '#848E9C' }}
+                >
+                  {t('currentPositionFields.ordersShort', language)}
+                </th>
+                <th
                   className="py-3 px-4 text-center text-xs font-semibold uppercase tracking-wider"
                   style={{ color: '#848E9C' }}
                 >
@@ -822,7 +889,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             </thead>
             <tbody>
               {filteredPositions.map((position) => (
-                <PositionRow key={position.id} position={position} />
+                <PositionRow key={position.id} position={position} language={language} />
               ))}
             </tbody>
           </table>

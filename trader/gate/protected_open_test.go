@@ -312,6 +312,19 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 			}
 			filtered = append(filtered, entry)
 		}
+		// 按 Gate account_book 的 limit/offset 语义分页，供资金费完整性测试模拟截断（R2）。
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if offset > 0 {
+			if offset >= len(filtered) {
+				filtered = make([]map[string]interface{}, 0)
+			} else {
+				filtered = filtered[offset:]
+			}
+		}
+		if limit > 0 && len(filtered) > limit {
+			filtered = filtered[:limit]
+		}
 		writeObj(filtered)
 	case r.Method == http.MethodPut && strings.HasPrefix(path, "/futures/usdt/price_orders/amend/"):
 		idText := strings.TrimPrefix(path, "/futures/usdt/price_orders/amend/")

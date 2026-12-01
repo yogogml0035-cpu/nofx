@@ -25,6 +25,20 @@ type TraderStats struct {
 	PnLBasis string `json:"pnl_basis"`
 	// RunID 统计覆盖的运行段；空表示全部可归属记录。
 	RunID string `json:"run_id,omitempty"`
+	// 统计范围元数据（Item #31 / C2.1 R5）：页面必须能标明 trader、范围、窗口起止与资金基线口径。
+	TraderID string `json:"trader_id,omitempty"`
+	// Scope: all_closed（该 trader 全部已平仓记录）/ run（仅指定运行段）。
+	Scope string `json:"scope,omitempty"`
+	// WindowStartMs / WindowEndMs: 统计窗口的首笔入场与末笔退出（Unix ms，0=无记录）。
+	WindowStartMs int64 `json:"window_start_ms,omitempty"`
+	WindowEndMs   int64 `json:"window_end_ms,omitempty"`
+	// InitialBalance: 该 trader 的资金基线（初始余额，USDT）；0 表示未配置/不可读。
+	InitialBalance float64 `json:"initial_balance,omitempty"`
+	// FundingRecorded / FundingUnavailable: 窗口内资金费来源为 ledger / unavailable 的记录数。
+	FundingRecorded    int `json:"funding_recorded"`
+	FundingUnavailable int `json:"funding_unavailable"`
+	// FundingBasis 说明资金费口径：有流水才计入净额，无法确认的记录单列而不伪造 0。
+	FundingBasis string `json:"funding_basis,omitempty"`
 }
 
 // effectiveNetPnL 返回一条已平仓记录的净额。
@@ -84,7 +98,17 @@ func (s *PositionStore) GetFullStats(traderID string) (*TraderStats, error) {
 
 // GetFullStatsForRun 只统计可归属指定运行段（runID 为空表示该 trader 全部记录）的已平仓记录。
 func (s *PositionStore) GetFullStatsForRun(traderID, runID string) (*TraderStats, error) {
-	stats := &TraderStats{PnLBasis: "net", RunID: runID}
+	stats := &TraderStats{PnLBasis: "net", RunID: runID, TraderID: traderID, Scope: "all_closed",
+		FundingBasis: "funding included only from readable ledger; unavailable lifecycles are counted separately and never written as 0"}
+	if runID != "" {
+		stats.Scope = "run"
+	}
+	var traderBaseline struct {
+		InitialBalance float64 `gorm:"column:initial_balance"`
+	}
+	if err := s.db.Table("traders").Select("initial_balance").Where("id = ?", traderID).Scan(&traderBaseline).Error; err == nil {
+		stats.InitialBalance = traderBaseline.InitialBalance
+	}
 
 	query := s.db.Where("trader_id = ? AND status = ?", traderID, "CLOSED")
 	if runID != "" {
@@ -119,6 +143,18 @@ func (s *PositionStore) GetFullStatsForRun(traderID, runID string) (*TraderStats
 		stats.TotalGross += pos.GrossPnL
 		stats.TotalFee += pos.Fee
 		pnls = append(pnls, net)
+		if pos.EntryTime > 0 && (stats.WindowStartMs == 0 || pos.EntryTime < stats.WindowStartMs) {
+			stats.WindowStartMs = pos.EntryTime
+		}
+		if pos.ExitTime > 0 && pos.ExitTime > stats.WindowEndMs {
+			stats.WindowEndMs = pos.ExitTime
+		}
+		switch pos.FundingSource {
+		case "ledger":
+			stats.FundingRecorded++
+		case "unavailable":
+			stats.FundingUnavailable++
+		}
 
 		if net > 0 {
 			stats.WinTrades++

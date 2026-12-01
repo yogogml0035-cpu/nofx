@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { ChartTabs } from '../components/charts/ChartTabs'
 import { DecisionCard } from '../components/trader/DecisionCard'
 import { PositionHistory } from '../components/trader/PositionHistory'
+import { ModelUsagePanel } from '../components/trader/ModelUsagePanel'
 import { PunkAvatar, getTraderAvatar } from '../components/common/PunkAvatar'
 import { confirmToast, notify } from '../lib/notify'
 import { formatPrice, formatQuantity } from '../utils/format'
@@ -37,6 +38,14 @@ import { LogOut, Loader2, Eye, EyeOff, Copy, Check } from 'lucide-react'
 import { DeepVoidBackground } from '../components/common/DeepVoidBackground'
 import { NofxSelect } from '../components/ui/select'
 import { GridRiskPanel } from '../components/strategy/GridRiskPanel'
+import {
+  entrySourceLabel,
+  feeView,
+  firstSeenLabel,
+  formatMoment,
+  marginBasisLabel,
+  protectionView,
+} from '../components/trader/positionDisplay'
 import type {
   SystemStatus,
   AccountInfo,
@@ -711,6 +720,30 @@ export function TraderDashboardPage({
                             {t('traderDashboard.uPnL', language)}
                           </th>
                           <th
+                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
+                            title={t('currentPositionFields.fees', language)}
+                          >
+                            {t('currentPositionFields.fees', language)}
+                          </th>
+                          <th
+                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center hidden md:table-cell"
+                            title={t('currentPositionFields.protection', language)}
+                          >
+                            {t('currentPositionFields.protection', language)}
+                          </th>
+                          <th
+                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
+                            title={t('currentPositionFields.margin', language)}
+                          >
+                            {t('currentPositionFields.margin', language)}
+                          </th>
+                          <th
+                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
+                            title={t('currentPositionFields.firstSeen', language)}
+                          >
+                            {t('currentPositionFields.firstSeen', language)}
+                          </th>
+                          <th
                             className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center hidden md:table-cell"
                             title="Holding duration since the real entry time"
                           >
@@ -725,7 +758,10 @@ export function TraderDashboardPage({
                         </tr>
                       </thead>
                       <tbody>
-                        {paginatedPositions.map((pos, i) => (
+                        {paginatedPositions.map((pos, i) => {
+                          const fees = feeView(pos, language)
+                          const protection = protectionView(pos, language)
+                          return (
                           <tr
                             key={i}
                             className="border-b border-white/5 last:border-0 transition-all hover:bg-white/5 cursor-pointer group/row"
@@ -783,6 +819,11 @@ export function TraderDashboardPage({
                             </td>
                             <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
                               {formatPrice(pos.mark_price)}
+                              {pos.snapshot_time_ms ? (
+                                <div className="text-[9px] font-normal text-nofx-text-muted">
+                                  @ {formatMoment(pos.snapshot_time_ms, language)}
+                                </div>
+                              ) : null}
                             </td>
                             <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main">
                               {formatQuantity(pos.quantity)}
@@ -806,6 +847,47 @@ export function TraderDashboardPage({
                                 {formatUnrealizedPnl(pos.unrealized_pnl)}
                               </span>
                             </td>
+                            {/* 已付 entry/exit/funding 费用（R5，可见） */}
+                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[10px] text-nofx-text-muted hidden md:table-cell">
+                              <div>{fees.entry}</div>
+                              <div>{fees.exit}</div>
+                              <div title={pos.funding_note || ''}>{fees.funding}</div>
+                              <div className="text-[8px]" title={pos.funding_note || ''}>
+                                {pos.funding_source || t('modelUsage.unavailable', language)}
+                              </div>
+                            </td>
+                            {/* 实际有效 SL/TP、状态与采集时刻 */}
+                            <td className="px-1 py-3 font-mono whitespace-nowrap text-center text-[10px] text-nofx-text-muted hidden md:table-cell">
+                              <div>
+                                {t('currentPositionFields.stopLoss', language)} {protection.stopLoss}
+                              </div>
+                              <div>
+                                {t('currentPositionFields.takeProfit', language)} {protection.takeProfit}
+                              </div>
+                              <div
+                                className={
+                                  pos.protection_confirmed && pos.protection_captured_at_ms
+                                    ? 'text-nofx-green'
+                                    : 'text-nofx-gold'
+                                }
+                                title={pos.protection_reason || ''}
+                              >
+                                {protection.status}
+                              </div>
+                              {pos.protection_captured_at_ms ? (
+                                <div className="text-[8px]">
+                                  {t('currentPositionFields.capturedAt', language)} {protection.capturedAt}
+                                </div>
+                              ) : null}
+                            </td>
+                            {/* 保证金口径（估算） */}
+                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[10px] text-nofx-text-muted hidden md:table-cell">
+                              {marginBasisLabel(pos, language)}
+                            </td>
+                            {/* 首见时间与来源 */}
+                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[9px] text-nofx-text-muted hidden md:table-cell">
+                              {firstSeenLabel(pos, language)}
+                            </td>
                             <td
                               className="px-1 py-3 font-mono whitespace-nowrap text-center text-nofx-text-muted hidden md:table-cell"
                               title={
@@ -814,13 +896,17 @@ export function TraderDashboardPage({
                                   : '入场时间待确认'
                               }
                             >
-                              {pos.entry_time_ms ? formatHoldingDuration(pos.holding_seconds) : '入场时间待确认'}
+                              <div>{pos.entry_time_ms ? formatHoldingDuration(pos.holding_seconds) : '入场时间待确认'}</div>
+                              <div className="text-[9px]">
+                                {t('currentPositionFields.entrySource', language)}: {entrySourceLabel(pos)}
+                              </div>
                             </td>
                             <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-muted hidden md:table-cell">
                               {formatPrice(pos.liquidation_price)}
                             </td>
                           </tr>
-                        ))}
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1030,6 +1116,16 @@ export function TraderDashboardPage({
               </h2>
             </div>
             <PositionHistory traderId={selectedTraderId} />
+          </div>
+        )}
+
+        {/* 模型用量与费用（Item #31 / A8；interaction-spec §1 模型费用路径） */}
+        {selectedTraderId && (
+          <div
+            className="nofx-glass p-6 animate-slide-in"
+            style={{ animationDelay: '0.3s' }}
+          >
+            <ModelUsagePanel traderId={selectedTraderId} />
           </div>
         )}
       </div>

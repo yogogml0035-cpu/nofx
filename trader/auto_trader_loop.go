@@ -677,6 +677,18 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				}
 			}
 		}
+		// 页面展示实际有效保护及其采集时刻（R5）：保存本轮真实回读结果，API 只读这份快照。
+		at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+			StopLoss:          stopLoss,
+			TakeProfit:        takeProfit,
+			StopLossOrderID:   stopOrderID,
+			TakeProfitOrderID: takeOrderID,
+			StopLossStatus:    stopStatus,
+			TakeProfitStatus:  takeStatus,
+			Confirmed:         protectionConfirmed,
+			Reason:            protectionReason,
+			CapturedAtMs:      snapshotMs,
+		})
 
 		holdingSeconds := int64(0)
 		if entryTimeMs > 0 {
@@ -725,12 +737,8 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		positionInfos = append(positionInfos, info)
 	}
 
-	// Clean up closed position records
-	for key := range at.positionFirstSeenTime {
-		if !currentPositionKeys[key] {
-			delete(at.positionFirstSeenTime, key)
-		}
-	}
+	// Clean up closed position records（首见时间与保护快照一并清理）
+	at.prunePositionState(currentPositionKeys)
 	at.forgetClosedSelfOpened(func(key string) bool { return openPositionKeys[key] })
 	// 已平掉的仓位不再带上一笔的峰值：同一个合约同向再开仓时带着旧峰值，可能被回撤监控提前平掉
 	at.peakPnLCacheMutex.Lock()

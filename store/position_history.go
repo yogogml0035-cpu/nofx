@@ -391,28 +391,56 @@ func (s *PositionStore) UpdateClosedPositionStopOrder(traderID, symbol, side, ex
 
 // UpdatePositionFunding 写入按账户流水累计的资金费净收入（Item #31 / A2，H5）。
 // 重算 net_pnl = gross − entry_fee − exit_fee + funding；source=ledger 表示流水可读。
+// 不带完整性说明的旧调用保留 funding_note 不变；新调用用 UpdatePositionFundingWithNote。
 func (s *PositionStore) UpdatePositionFunding(id int64, fundingFee float64, source string, checkedAtMs int64) error {
+	return s.updatePositionFunding(id, fundingFee, source, nil, checkedAtMs)
+}
+
+// UpdatePositionFundingWithNote 写入资金费并附带查询窗口/完整性状态（C2.1 R2）。
+func (s *PositionStore) UpdatePositionFundingWithNote(id int64, fundingFee float64, source, note string, checkedAtMs int64) error {
+	return s.updatePositionFunding(id, fundingFee, source, &note, checkedAtMs)
+}
+
+func (s *PositionStore) updatePositionFunding(id int64, fundingFee float64, source string, note *string, checkedAtMs int64) error {
 	var pos TraderPosition
 	if err := s.db.First(&pos, id).Error; err != nil {
 		return fmt.Errorf("failed to get position for funding update: %w", err)
 	}
 	net := pos.GrossPnL - pos.EntryFee - pos.ExitFee + fundingFee
-	return s.db.Model(&TraderPosition{}).Where("id = ?", id).Updates(map[string]interface{}{
+	updates := map[string]interface{}{
 		"funding_fee":        fundingFee,
 		"funding_source":     source,
 		"funding_checked_at": checkedAtMs,
 		"net_pnl":            net,
 		"updated_at":         time.Now().UTC().UnixMilli(),
-	}).Error
+	}
+	if note != nil {
+		updates["funding_note"] = *note
+	}
+	return s.db.Model(&TraderPosition{}).Where("id = ?", id).Updates(updates).Error
 }
 
-// PositionsNeedingFunding 返回需要刷新资金费的生命周期：流水来源为空/不可用，或仍持仓且
-// 最近一次查询超过间隔（跨资金费时点的持仓需要继续累计）。
+// UpdatePositionFundingCheck 只记录一次未改变资金费金额的查询结果（C2.1 R2）：
+// 读取失败或空结果但窗口完整性无法确认时，保持原 funding_source/funding_fee
+// （空来源显式标 unavailable），写入查询时刻与窗口/分页状态，供下一轮与页面核对。
+func (s *PositionStore) UpdatePositionFundingCheck(id int64, note string, checkedAtMs int64) error {
+	return s.db.Model(&TraderPosition{}).Where("id = ?", id).
+		Updates(map[string]interface{}{
+			"funding_source":     gorm.Expr("CASE WHEN funding_source = '' THEN 'unavailable' ELSE funding_source END"),
+			"funding_checked_at": checkedAtMs,
+			"funding_note":       note,
+			"updated_at":         time.Now().UTC().UnixMilli(),
+		}).Error
+}
+
+// PositionsNeedingFunding 返回需要刷新资金费的生命周期：流水来源为空/不可用且超过重试间隔，
+// 或仍持仓且最近一次查询超过间隔（跨资金费时点的持仓需要继续累计）。
+// 记录 funding_checked_at 后，不可用来源不会每个同步周期都重复请求同一历史窗口（R2）。
 func (s *PositionStore) PositionsNeedingFunding(traderID string, nowMs, staleMs int64) ([]TraderPosition, error) {
 	var positions []TraderPosition
 	err := s.db.Where(
-		"trader_id = ? AND entry_time > 0 AND (funding_source IN ('', 'unavailable') OR (status = ? AND funding_checked_at < ?))",
-		traderID, PositionStatusOpen, nowMs-staleMs,
+		"trader_id = ? AND entry_time > 0 AND ((funding_source IN ('', 'unavailable') AND (funding_checked_at = 0 OR funding_checked_at < ?)) OR (status = ? AND funding_checked_at < ?))",
+		traderID, nowMs-staleMs, PositionStatusOpen, nowMs-staleMs,
 	).Find(&positions).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to query positions needing funding: %w", err)

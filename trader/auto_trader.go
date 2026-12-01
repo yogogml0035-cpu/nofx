@@ -134,33 +134,38 @@ type AutoTraderConfig struct {
 
 // AutoTrader automatic trader
 type AutoTrader struct {
-	id                    string // Trader unique identifier
-	name                  string // Trader display name
-	aiModel               string // AI model name
-	exchange              string // Trading platform type (binance/bybit/etc)
-	exchangeID            string // Exchange account UUID
-	showInCompetition     bool   // Whether to show in competition page
-	config                AutoTraderConfig
-	trader                Trader // Use Trader interface (supports multiple platforms)
-	mcpClient             mcp.AIClient
-	store                 *store.Store           // Data storage (decision records, etc.)
-	strategyEngine        *kernel.StrategyEngine // Strategy engine (uses strategy configuration)
-	cycleNumber           int                    // Current cycle number
-	initialBalance        float64
-	dailyPnL              float64
-	customPrompt          string // Custom trading strategy prompt
-	overrideBasePrompt    bool   // Whether to override base prompt
-	lastResetTime         time.Time
-	stopUntil             time.Time
-	isRunning             bool
-	isRunningMutex        sync.RWMutex       // Mutex to protect isRunning flag
-	startTime             time.Time          // System start time
-	callCount             int                // AI call count
-	positionFirstSeenTime map[string]int64   // Position first seen time (symbol_side -> timestamp in milliseconds)
-	stopMonitorCh         chan struct{}      // Used to stop monitoring goroutine
-	monitorWg             sync.WaitGroup     // Used to wait for monitoring goroutine to finish
-	peakPnLCache          map[string]float64 // Peak profit cache (symbol -> peak P&L percentage)
-	peakPnLCacheMutex     sync.RWMutex       // Cache read-write lock
+	id                     string // Trader unique identifier
+	name                   string // Trader display name
+	aiModel                string // AI model name
+	exchange               string // Trading platform type (binance/bybit/etc)
+	exchangeID             string // Exchange account UUID
+	showInCompetition      bool   // Whether to show in competition page
+	config                 AutoTraderConfig
+	trader                 Trader // Use Trader interface (supports multiple platforms)
+	mcpClient              mcp.AIClient
+	store                  *store.Store           // Data storage (decision records, etc.)
+	strategyEngine         *kernel.StrategyEngine // Strategy engine (uses strategy configuration)
+	cycleNumber            int                    // Current cycle number
+	initialBalance         float64
+	dailyPnL               float64
+	customPrompt           string // Custom trading strategy prompt
+	overrideBasePrompt     bool   // Whether to override base prompt
+	lastResetTime          time.Time
+	stopUntil              time.Time
+	isRunning              bool
+	isRunningMutex         sync.RWMutex     // Mutex to protect isRunning flag
+	startTime              time.Time        // System start time
+	callCount              int              // AI call count
+	positionFirstSeenTime  map[string]int64 // Position first seen time (symbol_side -> timestamp in milliseconds)
+	positionFirstSeenMutex sync.RWMutex     // Protects positionFirstSeenTime (API reads it too)
+	// protectionSnapshots 保存本进程每轮实际回读到的有效保护（Item #31 / C2.1 R5）：
+	// 页面展示真实 SL/TP、状态与采集时刻；不在 API 请求里额外调用交易所。
+	protectionSnapshots     map[string]positionProtectionSnapshot
+	protectionSnapshotMutex sync.RWMutex
+	stopMonitorCh           chan struct{}      // Used to stop monitoring goroutine
+	monitorWg               sync.WaitGroup     // Used to wait for monitoring goroutine to finish
+	peakPnLCache            map[string]float64 // Peak profit cache (symbol -> peak P&L percentage)
+	peakPnLCacheMutex       sync.RWMutex       // Cache read-write lock
 	// selfOpenedPositions 记录本进程刚开出的仓位（归一化 symbol_side），补上「开仓成交 → OrderSync
 	// 把持仓落到 DB」之间的归属空窗（D40：归属不了就不管理，这段时间仓位仍是自己的）
 	selfOpenedPositions map[string]bool
@@ -338,6 +343,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		callCount:             0,
 		isRunning:             false,
 		positionFirstSeenTime: make(map[string]int64),
+		protectionSnapshots:   make(map[string]positionProtectionSnapshot),
 		stopMonitorCh:         make(chan struct{}),
 		monitorWg:             sync.WaitGroup{},
 		peakPnLCache:          make(map[string]float64),
