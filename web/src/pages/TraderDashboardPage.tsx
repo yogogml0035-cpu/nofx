@@ -18,6 +18,20 @@ function formatHoldingDuration(seconds?: number): string {
   const hours = Math.floor(mins / 60)
   return `${hours}h${(mins % 60).toString().padStart(2, '0')}m${secs.toString().padStart(2, '0')}s`
 }
+
+// Real unrealized PnL precision (Item #31 / L1, interaction-spec §1): small non-zero values
+// must stay visible instead of rounding to 0.00.
+function formatUnrealizedPnl(value?: number): string {
+  if (value === undefined || !Number.isFinite(value)) return '-'
+  const sign = value > 0 ? '+' : ''
+  if (value === 0) return '0.00'
+  if (Math.abs(value) < 0.01) {
+    const precise = value.toFixed(4)
+    if (Number(precise) === 0) return value > 0 ? '<0.0001' : '>-0.0001'
+    return precise
+  }
+  return `${sign}${value.toFixed(2)}`
+}
 import { t, type Language } from '../i18n/translations'
 import { LogOut, Loader2, Eye, EyeOff, Copy, Check } from 'lucide-react'
 import { DeepVoidBackground } from '../components/common/DeepVoidBackground'
@@ -789,8 +803,7 @@ export function TraderDashboardPage({
                                       : '0 0 10px rgba(246,70,93,0.3)',
                                 }}
                               >
-                                {pos.unrealized_pnl >= 0 ? '+' : ''}
-                                {pos.unrealized_pnl.toFixed(2)}
+                                {formatUnrealizedPnl(pos.unrealized_pnl)}
                               </span>
                             </td>
                             <td

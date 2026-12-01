@@ -543,7 +543,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             icon="📊"
             title={t('positionHistory.totalTrades', language)}
             value={stats.total_trades || 0}
-            subtitle={t('positionHistory.winLoss', language, { win: stats.win_trades || 0, loss: stats.loss_trades || 0 })}
+            subtitle={`${t('positionHistory.winLoss', language, { win: stats.win_trades || 0, loss: stats.loss_trades || 0 })} · ${t('positionHistory.zeroTrades', language, { count: stats.zero_trades || 0 })}`}
             language={language}
           />
           <StatCard
@@ -630,9 +630,17 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
           <StatCard
             icon="💵"
             title={t('positionHistory.netPnL', language)}
-            value={((stats.total_pnl || 0) - (stats.total_fee || 0) >= 0 ? '+' : '') + formatNumber((stats.total_pnl || 0) - (stats.total_fee || 0))}
-            color={(stats.total_pnl || 0) - (stats.total_fee || 0) >= 0 ? '#0ECB81' : '#F6465D'}
+            value={((stats.total_pnl || 0) >= 0 ? '+' : '') + formatNumber(stats.total_pnl || 0)}
+            color={(stats.total_pnl || 0) >= 0 ? '#0ECB81' : '#F6465D'}
             subtitle={t('positionHistory.netPnLDesc', language)}
+            language={language}
+          />
+          <StatCard
+            icon="🧾"
+            title={t('positionHistory.grossPnL', language)}
+            value={((stats.total_gross || 0) >= 0 ? '+' : '') + formatNumber(stats.total_gross || 0)}
+            color={(stats.total_gross || 0) >= 0 ? '#0ECB81' : '#F6465D'}
+            subtitle={t('positionHistory.grossPnLDesc', language)}
             language={language}
           />
         </div>

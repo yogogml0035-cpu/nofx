@@ -219,7 +219,9 @@ export interface TraderStats {
   profit_factor: number
   sharpe_ratio: number
   total_pnl: number
+  total_gross: number
   total_fee: number
+  zero_trades: number
   avg_win: number
   avg_loss: number
   max_drawdown_pct: number
