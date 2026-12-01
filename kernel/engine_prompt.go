@@ -484,12 +484,20 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 			if holdSeconds > 0 {
 				holdText = FormatHoldingDuration(holdSeconds)
 			}
-			sb.WriteString(fmt.Sprintf("%d. %s %s | Entry %s Exit %s | %s (net): %+.6f USDT (%+.2f%% %s) | gross %+.6f, fees entry %.6f + exit %.6f, funding %+.6f | %s→%s (%s) | exit: %s\n",
+			basisRef := order.BasisRef
+			if basisRef == "" {
+				if order.OpenDecisionID > 0 {
+					basisRef = fmt.Sprintf("decision #%d", order.OpenDecisionID)
+				} else {
+					basisRef = "unavailable"
+				}
+			}
+			sb.WriteString(fmt.Sprintf("%d. %s %s | Entry %s Exit %s | %s (net): %+.6f USDT (%+.2f%% %s) | gross %+.6f, fees entry %.6f + exit %.6f, funding %+.6f | %s→%s (%s) | exit: %s | basis: %s\n",
 				i+1, order.Symbol, strings.ToUpper(order.Side),
 				formatPrice(order.EntryPrice), formatPrice(order.ExitPrice),
 				resultStr, order.NetPnL, order.PnLPct, basis,
 				order.GrossPnL, order.EntryFee, order.ExitFee, order.FundingFee,
-				order.EntryTime, order.ExitTime, holdText, exitSource))
+				order.EntryTime, order.ExitTime, holdText, exitSource, basisRef))
 		}
 		sb.WriteString("\n")
 	}
@@ -694,6 +702,9 @@ func (e *StrategyEngine) formatPositionInfo(index int, pos PositionInfo, ctx *Co
 	}
 	feesLine := fmt.Sprintf("   Fees paid: entry %.6f USDT, exit %.6f USDT, funding %.6f USDT",
 		pos.EntryFee, pos.ExitFee, pos.FundingFee)
+	if pos.EstimatedCloseFee > 0 {
+		feesLine += fmt.Sprintf(" | estimated close fee %.6f USDT (estimate: %s)", pos.EstimatedCloseFee, pos.EstimatedFeeSource)
+	}
 	if !pos.FeesKnown && pos.EntryFee == 0 && pos.ExitFee == 0 {
 		feesLine = "   Fees paid: unknown (not recorded for this position)"
 	}

@@ -49,6 +49,8 @@ export interface Position {
   entry_fee?: number
   exit_fee?: number
   funding_fee?: number
+  estimated_close_fee?: number
+  estimated_fee_source?: string
   last_protection_result?: string
   open_decision_id?: number
 }

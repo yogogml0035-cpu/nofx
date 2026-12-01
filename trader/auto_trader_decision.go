@@ -220,6 +220,8 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			"liquidation_price":  liquidationPrice,
 			"margin_used":        marginUsed,
 			"unrealized_pnl_pct_basis": "margin",
+			"estimated_close_fee":       quantity * markPrice * estimatedTakerFeeRate,
+			"estimated_fee_source":      fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
 			"snapshot_time_ms":   time.Now().UTC().UnixMilli(),
 		}
 		if at.store != nil {

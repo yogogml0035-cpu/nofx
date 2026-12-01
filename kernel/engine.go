@@ -51,6 +51,10 @@ type PositionInfo struct {
 	ExitFee    float64 `json:"exit_fee"`
 	FundingFee float64 `json:"funding_fee"`
 	FeesKnown  bool    `json:"fees_known"`
+	// EstimatedCloseFee / EstimatedFeeSource 尚未成交的平仓费估算（按 taker 费率与快照名义价值），
+	// 明确标估算来源与时刻，实际成交后以真实 fills 结算（Item #31 / A2）。
+	EstimatedCloseFee    float64 `json:"estimated_close_fee"`
+	EstimatedFeeSource   string  `json:"estimated_fee_source,omitempty"`
 	// PositionValue 名义价值 = 数量 × mark price。
 	PositionValue float64 `json:"position_value"`
 
@@ -146,6 +150,8 @@ type RecentOrder struct {
 	Leverage       int     `json:"leverage"`         // 真实成交杠杆
 	ExitSource     string  `json:"exit_source"`      // model / exchange_stop / manual / unknown
 	OpenDecisionID int64   `json:"open_decision_id"` // 开仓决策记录 ID（0 = 未知）
+	// BasisRef 原依据入口：开仓决策 ID 可追溯时给出，否则标 unavailable（Item #31 / A5）。
+	BasisRef       string  `json:"basis_ref"`
 	HoldSeconds    int64   `json:"hold_seconds"`     // 持仓真实秒数
 }
 

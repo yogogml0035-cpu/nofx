@@ -687,6 +687,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			}
 		}
 
+		estimatedCloseFee := quantity * markPrice * estimatedTakerFeeRate
 		info := kernel.PositionInfo{
 			Symbol:                        symbol,
 			Side:                          side,
@@ -707,6 +708,8 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			Contracts:                     contracts,
 			SizeStep:                      sizeStep,
 			PositionValue:                 quantity * markPrice,
+			EstimatedCloseFee:             estimatedCloseFee,
+			EstimatedFeeSource:            fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
 			CanPartialClose:               canPartialClose,
 			PartialCloseUnavailableReason: partialCloseReason,
 			StopLoss:                      stopLoss,
@@ -840,6 +843,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 					HoldSeconds:     trade.HoldSeconds,
 					ExitSource:      trade.ExitSource,
 					OpenDecisionID:  trade.OpenDecisionID,
+					BasisRef:        recentBasisRef(trade.OpenDecisionID),
 				})
 			}
 		}

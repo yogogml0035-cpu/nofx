@@ -33,6 +33,7 @@ func TestPositionPromptCarriesRealTimesAndSeconds(t *testing.T) {
 		EntryStructure: "15M open (last closed 2026-11-28 16:45 UTC)", OpenDecisionID: 175,
 		LastProtectionResult: "status=rejected kind=stop_loss error=AUTO_USER_EXIST_POSITION_ORDER",
 		ProtectionUpdatedAt: snapshotMs - 60000,
+		EstimatedCloseFee: 0.002976, EstimatedFeeSource: "taker 0.05% at snapshot",
 	}
 	row := engine.formatPositionInfo(1, pos, &Context{})
 
@@ -42,6 +43,7 @@ func TestPositionPromptCarriesRealTimesAndSeconds(t *testing.T) {
 		"(entry_time_source db_position)",
 		"Snapshot 2026-11-28 16:55:08 UTC",
 		"Fees paid: entry 0.002975 USDT",
+		"estimated close fee 0.002976 USDT (estimate: taker 0.05% at snapshot)",
 		"SL 59430 (order 2126700339347329024, status open)",
 		"TP 60100 (order 2126700339347329025, status open)",
 		"5m volume breakout",
@@ -83,6 +85,7 @@ func TestRecentTradesPromptShowsNetAndSource(t *testing.T) {
 		"gross +0.002710",
 		"fees entry 0.002975 + exit 0.002976",
 		"exit: model",
+		"basis: unavailable",
 		"4m51s (291s)",
 	} {
 		if !strings.Contains(text, want) {

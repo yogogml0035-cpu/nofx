@@ -9,6 +9,18 @@ import (
 	"time"
 )
 
+// estimatedTakerFeeRate 是 Gate 永续 taker 费率 0.05% 的估算值（调查 16 笔 fee 实测 ~0.05%/边）。
+// 只用于“尚未成交的平仓费”估算展示，实际费用以真实 fills 为准（Item #31 / A2）。
+const estimatedTakerFeeRate = 0.0005
+
+// recentBasisRef 把最近已平仓交易的原依据入口格式化为可追溯文本。
+func recentBasisRef(openDecisionID int64) string {
+	if openDecisionID > 0 {
+		return fmt.Sprintf("decision #%d", openDecisionID)
+	}
+	return "unavailable"
+}
+
 // resolvePositionEntryTime 按真实来源决定持仓入场时间（Item #31 / A1）：
 //  1. 数据库仓位记录的 entry_time（同步层按真实成交时间写入）；
 //  2. 该仓位最早一笔开仓成交的时间（仓位记录缺失/未落库时）；
