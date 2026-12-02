@@ -308,3 +308,25 @@ var errFakeRun = &simpleError{"grid init failed"}
 type simpleError struct{ msg string }
 
 func (e *simpleError) Error() string { return e.msg }
+
+// B3-6: an Agent update with a legacy provider-slug binding resolves to the
+// exact model id and heals the row instead of failing validation.
+func TestAgentUpdateTraderLegacySlugHealsBinding(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	small := store.GetDefaultStrategyConfig("zh")
+	small.CoinSource.StaticCoins = []string{"BTCUSDT"}
+	small.Indicators.Klines.PrimaryCount = 20
+	raw, err := json.Marshal(small)
+	require.NoError(t, err)
+	require.NoError(t, st.Strategy().Update(&store.Strategy{ID: "strategy-1", UserID: "default", Name: "small", Config: string(raw)}))
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	trader.AIModelID = "deepseek"
+	require.NoError(t, st.Trader().Update(trader))
+
+	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","strategy_id":"strategy-1"}`)
+	require.NotContains(t, result, `"error"`, result)
+	updated, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.Equal(t, "model-1", updated.AIModelID, "legacy slug must heal to the exact model id")
+}

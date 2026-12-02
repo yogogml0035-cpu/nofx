@@ -287,3 +287,33 @@ func TestRunStartedTraderPersistsRuntimeError(t *testing.T) {
 	require.Contains(t, stored.LastStopReason, store.TraderStopReasonRuntimeError)
 	require.NotNil(t, stored.LastStoppedAt)
 }
+
+// A3-01 also covers output budget changes: raising reasoning effort can make a
+// running trader's prompt no longer fit even when the window is unchanged.
+func TestModelCapabilityEffortIncreaseCanBlockRunningTrader(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 540K", "deepseek", 1_000_000, 65_536)
+	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
+		UpdateColumns(map[string]any{"context_window": 540_000}).Error)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createRunningLargeTrader(t, s, "trader-effort", "big", "strategy-large")
+
+	body := `{"models":{"big":{"enabled":true,"api_key":"","custom_api_url":"https://relay.example/v1","custom_model_name":"relay-model","reasoning_effort":"max"}}}`
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", body, nil)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
+	model, err := s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.Equal(t, store.ReasoningEffortLow, model.ReasoningEffort, "rejected effort change must not be written")
+
+	forced := `{"models":{"big":{"enabled":true,"api_key":"","custom_api_url":"https://relay.example/v1","custom_model_name":"relay-model","reasoning_effort":"max"}},"force":true}`
+	w = callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", forced, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	model, err = s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.Equal(t, store.ReasoningEffortMax, model.ReasoningEffort)
+	stored, err := s.store.Trader().GetByID("trader-effort")
+	require.NoError(t, err)
+	require.False(t, stored.IsRunning)
+	require.Contains(t, stored.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
+}

@@ -363,3 +363,23 @@ func TestStrategyTokenWarningsExactWindowIsNotAWarning(t *testing.T) {
 		t.Fatal("exact-window config must not be blocked")
 	}
 }
+
+// B3-2: every language must show the actual rendered comparison, not a bare
+// config total that looks like it fits the window.
+func TestStrategyTokenRejectionMessageShowsRenderedBasisInAllLanguages(t *testing.T) {
+	model := &AIModel{ID: "small", Name: "Small 128K", ContextWindow: 128_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"}
+	estimate := (TokenEstimate{Total: 117_341, PromptTotal: 150_809}).WithModelLimits([]*AIModel{model})
+	zh := estimate.StrategyTokenRejectionMessage("zh")
+	require.Contains(t, zh, "策略渲染 prompt 估算 150809")
+	require.Contains(t, zh, "输出预算 10000")
+	require.Contains(t, zh, "所需 160809")
+	require.Contains(t, zh, "窗口 128000")
+	en := estimate.StrategyTokenRejectionMessage("en")
+	require.Contains(t, en, "Rendered prompt estimate 150809")
+	require.Contains(t, en, "output budget 10000")
+	require.Contains(t, en, "required 160809")
+	id := estimate.StrategyTokenRejectionMessage("id")
+	require.Contains(t, id, "Estimasi prompt hasil render 150809")
+	require.Contains(t, id, "anggaran output 10000")
+	require.Contains(t, id, "diperlukan 160809")
+}
