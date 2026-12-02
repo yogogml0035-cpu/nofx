@@ -35,7 +35,9 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 **`dev-offline` 永远不反向合入任何分支，也不得用作切分支的基线。** 测试集成的合并提交和冲突修复只留在 `dev-offline`。生产候选从独立 feature 或父 feature 取得。
 
-日期是需求开始日，使用有效日期。slug 由小写英文字母、数字和单连字符组成，`--` 用于分隔父子 slug，子分支沿用父分支日期。主工作区检出 `main`。项目工作区同级的 `nofx-wt/` 存放长期 `dev-offline` 和各任务的 worktree，目录名将完整分支名中的 `/` 换成 `-`。接手已有任务时用 `git worktree list` 定位原工作区并继续。
+日期是需求开始日，使用有效日期。slug 由小写英文字母、数字和单连字符组成，`--` 用于分隔父子 slug，子分支沿用父分支日期。主工作区 `main` 固定在 `/Users/hsikey/Trading/nofx`。
+
+**所有分支开发都必须创建独立 worktree（分支树），不得在主工作区或其他任务的 worktree 里切换分支开发。** worktree 根目录固定为 `/Users/hsikey/Trading/nofx-wt`，目录名把完整分支名中的 `/` 换成 `-`：`dev-offline` 固定在 `/Users/hsikey/Trading/nofx-wt/dev-offline`，`feat/2026_1202_model-context-window` 对应 `/Users/hsikey/Trading/nofx-wt/feat-2026_1202_model-context-window`。新建 worktree 一律落在该目录，禁止放在 `~/orca/workspaces` 或其他位置；用 Orca 派 worker 时复用该 worktree（`--worktree path:/Users/hsikey/Trading/nofx-wt/<目录>`），不要用 `new-child` 让 Orca 在默认路径另建。接手已有任务时用 `git worktree list` 定位原工作区并继续。
 
 ## 开发与验收
 
