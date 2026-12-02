@@ -8,6 +8,7 @@ import { ExchangeConfigModal } from '../components/trader/ExchangeConfigModal'
 import { TelegramConfigModal } from '../components/trader/TelegramConfigModal'
 import { ModelConfigModal } from '../components/trader/ModelConfigModal'
 import type { Exchange, AIModel, ExchangeAccountState, ReasoningEffort } from '../types'
+import { formatTokenLimit } from '../lib/tokenLimits'
 
 type Tab = 'account' | 'models' | 'exchanges' | 'telegram'
 
@@ -136,7 +137,9 @@ export function SettingsPage() {
     apiKey: string,
     customApiUrl?: string,
     customModelName?: string,
-    reasoningEffort?: ReasoningEffort
+    reasoningEffort?: ReasoningEffort,
+    contextWindow?: number,
+    maxOutputTokens?: number
   ) => {
     try {
       const existingModel = configuredModels.find((m) => m.id === modelId)
@@ -148,7 +151,16 @@ export function SettingsPage() {
       if (existingModel) {
         updatedModels = configuredModels.map((m) =>
           m.id === modelId
-            ? { ...m, apiKey, customApiUrl: customApiUrl || '', customModelName: customModelName || '', reasoningEffort: reasoningEffort || m.reasoningEffort || 'low', enabled: true }
+            ? {
+                ...m,
+                apiKey,
+                customApiUrl: customApiUrl || '',
+                customModelName: customModelName || '',
+                reasoningEffort: reasoningEffort || m.reasoningEffort || 'low',
+                contextWindow: contextWindow ?? m.contextWindow,
+                maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
+                enabled: true,
+              }
             : m
         )
       } else {
@@ -158,6 +170,8 @@ export function SettingsPage() {
           customApiUrl: customApiUrl || '',
           customModelName: customModelName || '',
           reasoningEffort: reasoningEffort || 'low',
+          contextWindow: contextWindow ?? modelToUpdate.contextWindow,
+          maxOutputTokens: maxOutputTokens ?? modelToUpdate.maxOutputTokens,
           enabled: true,
         }]
       }
@@ -170,6 +184,8 @@ export function SettingsPage() {
             custom_api_url: m.customApiUrl || '',
             custom_model_name: m.customModelName || '',
             reasoning_effort: m.reasoningEffort || 'low',
+            context_window: m.contextWindow,
+            max_output_tokens: m.maxOutputTokens,
           }])
         ),
       }
@@ -196,6 +212,8 @@ export function SettingsPage() {
             custom_api_url: m.customApiUrl || '',
             custom_model_name: m.customModelName || '',
             reasoning_effort: m.reasoningEffort || 'low',
+            context_window: m.contextWindow,
+            max_output_tokens: m.maxOutputTokens,
           }])
         ),
       }
@@ -403,6 +421,11 @@ export function SettingsPage() {
                             {model.customModelName ? configBadge('Custom Model', true) : null}
                             {model.customApiUrl ? configBadge('Base URL', true) : null}
                           </div>
+                          {(model.contextWindow || model.maxOutputTokens) && (
+                            <p className="text-[11px] text-zinc-600 mt-1" data-testid="model-capability-summary">
+                              {formatTokenLimit(model.contextWindow)} context · {formatTokenLimit(model.maxOutputTokens)} max output
+                            </p>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">

@@ -6,8 +6,11 @@ import { t, type Language } from '../../i18n/translations'
 const API_BASE = import.meta.env.VITE_API_BASE || ''
 
 interface ModelLimit {
+  id?: string
   name: string
   context_limit: number
+  output_budget: number
+  required: number
   usage_pct: number
   level: string
 }
@@ -16,6 +19,10 @@ interface TokenEstimateResult {
   total: number
   model_limits: ModelLimit[]
   suggestions: string[]
+  // Global fallbacks come from the backend's single default constant; the UI
+  // must not carry a second hardcoded 1M.
+  default_context_limit?: number
+  default_output_budget?: number
 }
 
 interface TokenEstimateBarProps {
@@ -44,9 +51,12 @@ export function TokenEstimateBar({ config, language, onTokenCountChange }: Token
     debounceRef.current = setTimeout(async () => {
       setIsLoading(true)
       try {
+        const token = typeof localStorage !== 'undefined' ? localStorage.getItem('auth_token') : null
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+        if (token) headers.Authorization = `Bearer ${token}`
         const response = await fetch(`${API_BASE}/api/strategies/estimate-tokens`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ config }),
         })
         if (response.ok) {
@@ -81,8 +91,15 @@ export function TokenEstimateBar({ config, language, onTokenCountChange }: Token
 
   if (!estimate) return null
 
-  // Display based on 200K reference
-  const pct = Math.round(estimate.total * 100 / 200000)
+  // The bar represents the strictest available model (highest usage). With no
+  // configured model it uses the backend's default window and output budget.
+  const limits = estimate.model_limits || []
+  const strictest = limits.length
+    ? limits.reduce((worst, limit) => (limit.usage_pct > worst.usage_pct ? limit : worst))
+    : null
+  const referenceLimit = strictest?.context_limit ?? estimate.default_context_limit ?? 0
+  const required = strictest?.required ?? estimate.total + (estimate.default_output_budget ?? 0)
+  const pct = referenceLimit > 0 ? Math.round((required * 100) / referenceLimit) : 0
   const barWidth = Math.min(pct, 100)
 
   let barColor = '#0ECB81' // green
@@ -108,12 +125,14 @@ export function TokenEstimateBar({ config, language, onTokenCountChange }: Token
           />
         </div>
         <span className="text-xs font-mono whitespace-nowrap" style={{ color: textColor }}>
-          {isLoading ? <Loader2 className="w-3 h-3 animate-spin inline" /> : `${pct}%`}
+          {isLoading ? <Loader2 className="w-3 h-3 animate-spin inline" /> : referenceLimit > 0 ? `${pct}%` : ''}
         </span>
         <div className="relative group">
           <Info className="w-3 h-3 text-nofx-text-muted cursor-help" />
           <div className="absolute bottom-full right-0 mb-1.5 px-2.5 py-1.5 rounded-lg text-[10px] whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 bg-nofx-bg-lighter border border-nofx-border text-nofx-text-muted shadow-lg">
-            {tr('tokenTooltip')} (~{estimate.total.toLocaleString()} / 200K)
+            {tr('tokenTooltip')} (~{required.toLocaleString()} /{' '}
+            {referenceLimit > 0 ? referenceLimit.toLocaleString() : estimate.total.toLocaleString()})
+            {strictest ? ` · ${strictest.name}` : ''}
           </div>
         </div>
       </div>

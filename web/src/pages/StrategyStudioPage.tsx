@@ -117,7 +117,6 @@ export function StrategyStudioPage() {
   )
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
-  const [estimatedTokens, setEstimatedTokens] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [hasChanges, setHasChanges] = useState(false)
 
@@ -535,10 +534,6 @@ export function StrategyStudioPage() {
   // Save strategy
   const handleSaveStrategy = async () => {
     if (!token || !selectedStrategy || !editingConfig) return
-    if (estimatedTokens >= 128000 && currentStrategyType === 'ai_trading') {
-      notify.warning(tr('tokenExceedWarning'))
-      // continue with save
-    }
     setIsSaving(true)
     try {
       // Always sync the config language with the current interface language
@@ -1123,7 +1118,6 @@ export function StrategyStudioPage() {
                   <TokenEstimateBar
                     config={editingConfig}
                     language={language}
-                    onTokenCountChange={setEstimatedTokens}
                   />
                 </div>
               )}

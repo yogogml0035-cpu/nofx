@@ -1182,10 +1182,8 @@ export const translations = {
       generatePromptPreview: 'Click to generate prompt preview',
       runAiTestHint: 'Click to run AI test',
       tokenEstimate: 'Token Estimate',
-      tokenExceedWarning:
-        'Token estimate exceeds 128K. AI requests may fail for some models.',
       tokenEstimating: 'Estimating...',
-      tokenTooltip: 'Based on 200K context',
+      tokenTooltip: 'Compared with the model context window in effect',
     },
 
     // Metric Tooltip
@@ -1317,6 +1315,14 @@ export const translations = {
       getApiKey: 'Get API Key',
       testConnection: 'Test Connection',
       testingConnection: 'Testing...',
+      contextWindow: 'Context Window',
+      contextWindowHint:
+        'Model context window in tokens (prompt + completion). Defaults to 1,000,000 (1M); set the actual window for small-context or relay models.',
+      maxOutputTokens: 'Max Output Tokens',
+      maxOutputTokensHint:
+        'Model completion ceiling in tokens. Defaults to 65,536 and must not exceed the context window.',
+      capabilityPositive: 'Context window and max output tokens must be positive integers.',
+      capabilityExceedsWindow: 'Max output tokens cannot exceed the context window.',
     },
 
     // ExchangeConfigModal
@@ -2560,9 +2566,8 @@ export const translations = {
       generatePromptPreview: '点击生成 Prompt 预览',
       runAiTestHint: '点击运行 AI 测试',
       tokenEstimate: 'Token 预估',
-      tokenExceedWarning: 'Token 估算超过 128K，部分模型请求可能失败',
       tokenEstimating: '预估中...',
-      tokenTooltip: '基于 200K 上下文计算',
+      tokenTooltip: '按实际生效的模型上下文窗口计算',
     },
 
     // Metric Tooltip
@@ -2688,6 +2693,14 @@ export const translations = {
       getApiKey: '获取 API Key',
       testConnection: '测试连接',
       testingConnection: '测试中...',
+      contextWindow: '上下文窗口长度',
+      contextWindowHint:
+        '模型可用的上下文 token 数（提示词 + 输出共享）。默认 1,000,000（1M）；小上下文模型或第三方 relay 请按实际能力填写。',
+      maxOutputTokens: '最大输出 Token',
+      maxOutputTokensHint:
+        '模型单次回复的输出上限（token）。默认 65,536，且不能超过上下文窗口长度。',
+      capabilityPositive: '上下文窗口长度和最大输出 Token 必须是正整数。',
+      capabilityExceedsWindow: '最大输出 Token 不能超过上下文窗口长度。',
     },
 
     exchangeConfig: {
@@ -3875,10 +3888,8 @@ export const translations = {
       generatePromptPreview: 'Klik untuk generate pratinjau prompt',
       runAiTestHint: 'Klik untuk menjalankan uji AI',
       tokenEstimate: 'Estimasi Token',
-      tokenExceedWarning:
-        'Estimasi token melebihi 128K. Permintaan AI mungkin gagal untuk beberapa model.',
       tokenEstimating: 'Mengestimasi...',
-      tokenTooltip: 'Berdasarkan konteks 200K',
+      tokenTooltip: 'Dibandingkan dengan jendela konteks model yang berlaku',
     },
 
     // Metric Tooltip
@@ -4006,6 +4017,14 @@ export const translations = {
       getApiKey: 'Dapatkan API Key',
       testConnection: 'Tes Koneksi',
       testingConnection: 'Menguji...',
+      contextWindow: 'Jendela Konteks',
+      contextWindowHint:
+        'Ukuran jendela konteks model dalam token (prompt + completion). Default 1.000.000 (1M); isi sesuai kemampuan model relay atau konteks kecil.',
+      maxOutputTokens: 'Token Output Maksimum',
+      maxOutputTokensHint:
+        'Batas output model dalam token. Default 65.536 dan tidak boleh melebihi jendela konteks.',
+      capabilityPositive: 'Jendela konteks dan token output maksimum harus bilangan bulat positif.',
+      capabilityExceedsWindow: 'Token output maksimum tidak boleh melebihi jendela konteks.',
     },
 
     exchangeConfig: {

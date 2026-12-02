@@ -18,6 +18,8 @@ export interface AIModel {
   customApiUrl?: string
   customModelName?: string
   reasoningEffort?: ReasoningEffort
+  contextWindow?: number
+  maxOutputTokens?: number
 }
 
 export interface TelegramConfig {
@@ -123,6 +125,8 @@ export interface UpdateModelConfigRequest {
       custom_api_url?: string
       custom_model_name?: string
       reasoning_effort?: ReasoningEffort
+      context_window?: number
+      max_output_tokens?: number
     }
   }
 }

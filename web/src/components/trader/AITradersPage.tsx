@@ -423,6 +423,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               custom_api_url: model.customApiUrl || '',
               custom_model_name: model.customModelName || '',
               reasoning_effort: model.reasoningEffort || 'low',
+              context_window: model.contextWindow,
+              max_output_tokens: model.maxOutputTokens,
             },
           ])
         ),
@@ -445,7 +447,9 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     apiKey: string,
     customApiUrl?: string,
     customModelName?: string,
-    reasoningEffort?: ReasoningEffort
+    reasoningEffort?: ReasoningEffort,
+    contextWindow?: number,
+    maxOutputTokens?: number
   ) => {
     try {
       const existingModel = allModels?.find((m) => m.id === modelId)
@@ -468,6 +472,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
                 customApiUrl: customApiUrl || '',
                 customModelName: customModelName || '',
                 reasoningEffort: reasoningEffort || m.reasoningEffort || 'low',
+                contextWindow: contextWindow ?? m.contextWindow,
+                maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
                 enabled: true,
               }
               : m
@@ -479,6 +485,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           customApiUrl: customApiUrl || '',
           customModelName: customModelName || '',
           reasoningEffort: reasoningEffort || 'low',
+          contextWindow: contextWindow ?? modelToUpdate.contextWindow,
+          maxOutputTokens: maxOutputTokens ?? modelToUpdate.maxOutputTokens,
           enabled: true,
         }
         updatedModels = [...(allModels || []), newModel]
@@ -494,6 +502,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               custom_api_url: model.customApiUrl || '',
               custom_model_name: model.customModelName || '',
               reasoning_effort: model.reasoningEffort || 'low',
+              context_window: model.contextWindow,
+              max_output_tokens: model.maxOutputTokens,
             },
           ])
         ),
