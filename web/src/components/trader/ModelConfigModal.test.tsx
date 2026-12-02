@@ -126,6 +126,19 @@ describe('ModelConfigModal capability fields', () => {
     expect(onSave).not.toHaveBeenCalled()
   })
 
+  it('blurs a focused number input on wheel so scrolling cannot change it', async () => {
+    renderModal(vi.fn())
+    const contextInput = await waitFor(() => {
+      const el = input('model-context-window-input')
+      expect(el.value).toBe('1000000')
+      return el
+    })
+    contextInput.focus()
+    expect(document.activeElement).toBe(contextInput)
+    fireEvent.wheel(contextInput)
+    expect(document.activeElement).not.toBe(contextInput)
+  })
+
   it('rejects non-positive capability values', async () => {
     const onSave = vi.fn()
     renderModal(onSave)

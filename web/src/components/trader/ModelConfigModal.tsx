@@ -494,7 +494,8 @@ function StandardProviderConfigForm({
         </div>
       </div>
 
-      {/* Context Window */}
+      {/* Context Window. Number inputs change on wheel while focused; blur on
+          wheel so scrolling the modal to the save button cannot alter the value. */}
       <div className="space-y-2">
         <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
           <Maximize2 className="w-4 h-4" style={{ color: '#A78BFA' }} />
@@ -507,6 +508,7 @@ function StandardProviderConfigForm({
             inputMode="numeric"
             value={contextWindow}
             onChange={(e) => onContextWindowChange(e.target.value)}
+            onWheel={(e) => (e.target as HTMLInputElement).blur()}
             placeholder="1000000"
             aria-label={t('modelConfig.contextWindow', language)}
             data-testid="model-context-window-input"
@@ -535,6 +537,7 @@ function StandardProviderConfigForm({
             inputMode="numeric"
             value={maxOutputTokens}
             onChange={(e) => onMaxOutputTokensChange(e.target.value)}
+            onWheel={(e) => (e.target as HTMLInputElement).blur()}
             placeholder="65536"
             aria-label={t('modelConfig.maxOutputTokens', language)}
             data-testid="model-max-output-input"
