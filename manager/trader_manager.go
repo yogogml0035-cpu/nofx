@@ -421,6 +421,20 @@ func (tm *TraderManager) RemoveTrader(traderID string) {
 	}
 }
 
+// DetachTrader removes a trader from memory and signals it to stop without
+// waiting for in-flight network calls. The DB stopped state must already be
+// persisted by the caller (model-capability force path, A4-04/P3-2).
+func (tm *TraderManager) DetachTrader(traderID string) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+
+	if t, exists := tm.traders[traderID]; exists {
+		t.RequestStop()
+		delete(tm.traders, traderID)
+		logger.Infof("✓ Trader %s detached from memory (non-blocking stop signal)", traderID)
+	}
+}
+
 // markTraderStoppedIfRunning persists a stopped state for a trader that was
 // removed/skipped by the runtime because its model or exchange is unusable.
 func markTraderStoppedIfRunning(st *store.Store, traderCfg *store.Trader, reason string) {

@@ -272,11 +272,21 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         return
       }
 
-      await api.updateTrader(
+      const updated = await api.updateTrader(
         editingTrader.trader_id,
         buildTraderUpdateRequest(data)
       )
-      toast.success(t('aiTradersToast.saved', language))
+      if (updated.start_blocked) {
+        toast.warning(
+          t('modelCapability.startBlocked', language, {
+            reason: updated.last_stop_reason || '',
+          })
+        )
+      } else if (updated.warning) {
+        toast.warning(updated.warning)
+      } else {
+        toast.success(t('aiTradersToast.saved', language))
+      }
       setShowEditModal(false)
       setEditingTrader(null)
       await mutateTraders()

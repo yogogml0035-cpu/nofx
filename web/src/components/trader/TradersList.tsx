@@ -314,6 +314,14 @@ function TraderRow({
               ? t('running', language)
               : t('stopped', language)}
           </div>
+          {!trader.is_running && trader.last_stop_reason && (
+            <p
+              className="text-[10px] text-amber-400/90 mt-1 max-w-[220px] truncate"
+              title={trader.last_stop_reason}
+            >
+              {t('modelCapability.stoppedReason', language)}: {trader.last_stop_reason}
+            </p>
+          )}
         </div>
 
         {/* Actions */}

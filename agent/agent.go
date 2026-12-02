@@ -38,6 +38,10 @@ type Agent struct {
 	stopCh        chan struct{} // signals background goroutines to stop
 	setupStates   sync.Map
 	flowLocks     sync.Map
+	// modelReloadMu serializes asynchronous force-path reloads; modelReloadWg
+	// lets tests wait for the background load to finish.
+	modelReloadMu sync.Mutex
+	modelReloadWg sync.WaitGroup
 	NotifyFunc    func(userID int64, text string) error
 }
 

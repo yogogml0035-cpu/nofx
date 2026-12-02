@@ -383,3 +383,27 @@ func TestStrategyTokenRejectionMessageShowsRenderedBasisInAllLanguages(t *testin
 	require.Contains(t, id, "anggaran output 10000")
 	require.Contains(t, id, "diperlukan 160809")
 }
+
+// A4-06: output-cap and invalid-capability warnings must be localized in
+// Indonesian, matching the zh/en branches.
+func TestStrategyTokenWarningsIndonesian(t *testing.T) {
+	cappedModel := &AIModel{ID: "small", Name: "Small 8K", ContextWindow: 1_000_000, MaxOutputTokens: 8_000, ReasoningEffort: "high"}
+	capped := (TokenEstimate{Total: 10_000}).WithModelLimits([]*AIModel{cappedModel})
+	warnings := capped.StrategyTokenWarnings("id")
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], "Anggaran output")
+	require.Contains(t, warnings[0], "Small 8K")
+
+	invalidModel := &AIModel{ID: "bad", Name: "Bad", ContextWindow: 100_000, MaxOutputTokens: 200_000, ReasoningEffort: "low"}
+	invalid := (TokenEstimate{Total: 10_000}).WithModelLimits([]*AIModel{invalidModel})
+	warnings = invalid.StrategyTokenWarnings("id")
+	require.NotEmpty(t, warnings)
+	found := false
+	for _, warning := range warnings {
+		if strings.Contains(warning, "Konfigurasi output maksimum") {
+			found = true
+			require.Contains(t, warning, "Bad")
+		}
+	}
+	require.True(t, found, "invalid-capability warning missing id translation: %v", warnings)
+}

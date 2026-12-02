@@ -218,6 +218,8 @@ func TestDisableModelPersistsStoppedAndReenableLoadsStopped(t *testing.T) {
 		if item["trader_id"] == "trader-a" {
 			found = true
 			require.Equal(t, false, item["is_running"], "list must match the persisted stopped state")
+			require.Contains(t, item["last_stop_reason"], store.TraderStopReasonModelDisabled,
+				"list must expose why the trader stopped (B4 P3-1)")
 		}
 	}
 	require.True(t, found, "disabled trader must remain listed from the DB")

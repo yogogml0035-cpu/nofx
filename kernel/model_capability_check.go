@@ -153,3 +153,42 @@ func ModelCapabilityImpactMessage(lang, modelName string, impacts []ModelCapabil
 		return fmt.Sprintf("The new capability of model \"%s\" would push %d running trader(s) over their rendered prompt budget: %s. Stop those traders first, or use the explicit force path to stop them and apply the change.", modelName, len(impacts), list)
 	}
 }
+
+// ForcedStopSuccessMessage is the localized success warning after a force
+// model update stopped affected traders and scheduled the async reload.
+func ForcedStopSuccessMessage(lang string, stopped int) string {
+	switch lang {
+	case "en":
+		return fmt.Sprintf("%d affected running trader(s) were stopped (is_running=false, reason model_capability_reduced). The model was updated; runtime hot reload continues in the background.", stopped)
+	case "id":
+		return fmt.Sprintf("%d trader yang berjalan dihentikan (is_running=false, alasan model_capability_reduced). Model diperbarui; hot reload runtime berlanjut di latar belakang.", stopped)
+	default:
+		return fmt.Sprintf("已强制停止 %d 个受影响的运行中机器人（is_running=false，原因 model_capability_reduced）；模型已更新，运行时热加载正在后台执行", stopped)
+	}
+}
+
+// ForcedStopFailureWarning is the localized warning when a forced model write
+// failed after affected traders were already stopped.
+func ForcedStopFailureWarning(lang string, stopped int) string {
+	switch lang {
+	case "en":
+		return fmt.Sprintf("The model write failed; %d affected running trader(s) were already stopped (is_running=false) and must be started manually.", stopped)
+	case "id":
+		return fmt.Sprintf("Penulisan model gagal; %d trader yang berjalan sudah dihentikan (is_running=false) dan harus dijalankan ulang secara manual.", stopped)
+	default:
+		return fmt.Sprintf("模型写入失败；%d 个受影响的运行中机器人已被停止（is_running=false），需要手动启动。", stopped)
+	}
+}
+
+// TraderStartBlockedWarning explains a 200 update whose load-time gate stopped
+// the trader, localized for the UI toast.
+func TraderStartBlockedWarning(lang, reason string) string {
+	switch lang {
+	case "en":
+		return "Trader config saved, but the current configuration was blocked by the start gate and persisted as stopped: " + reason
+	case "id":
+		return "Konfigurasi trader disimpan, tetapi konfigurasi saat ini diblokir oleh gate start dan disimpan sebagai berhenti: " + reason
+	default:
+		return "机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：" + reason
+	}
+}

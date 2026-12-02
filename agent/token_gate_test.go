@@ -279,6 +279,8 @@ func TestAgentModelCapabilityShrinkRequiresForce(t *testing.T) {
 
 	forced := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536,"force":true}`)
 	require.Contains(t, forced, `"forced":true`, forced)
+	require.Contains(t, forced, `"reload_pending":true`, forced)
+	a.modelReloadWg.Wait()
 	model, err = st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)
 	require.Equal(t, 128_000, model.ContextWindow)
@@ -363,6 +365,8 @@ func TestAgentCreateUpsertCapabilityShrinkRequiresForce(t *testing.T) {
 	forced := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536,"force":true}`)
 	require.Contains(t, forced, `"forced":true`, forced)
 	require.Contains(t, forced, `"action":"create"`, forced)
+	require.Contains(t, forced, `"reload_pending":true`, forced)
+	a.modelReloadWg.Wait()
 	model, err = st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)
 	require.Equal(t, 128_000, model.ContextWindow)
@@ -415,4 +419,32 @@ func TestManageModelConfigSchemaExposesForce(t *testing.T) {
 		require.Contains(t, desc, "force")
 	}
 	require.True(t, found, "manage_model_config tool not found")
+}
+
+// A4-05: an Agent force write failure must report that affected traders were
+// already stopped, not just a generic store error.
+func TestAgentForceWriteFailureReportsStoppedTraders(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+	require.NoError(t, st.GormDB().Exec(
+		`CREATE TRIGGER fail_ai_model_update BEFORE UPDATE ON ai_models BEGIN SELECT RAISE(ABORT, 'injected model write failure'); END;`).Error)
+
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	var payload struct {
+		Code           string `json:"code"`
+		StoppedTraders int    `json:"stopped_traders"`
+		Warning        string `json:"warning"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
+	require.Equal(t, "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS", payload.Code)
+	require.Equal(t, 1, payload.StoppedTraders)
+	require.NotEmpty(t, payload.Warning)
+
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, model.ContextWindow)
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+	require.Contains(t, trader.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
 }

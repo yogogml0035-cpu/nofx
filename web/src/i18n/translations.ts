@@ -433,6 +433,18 @@ export const translations = {
     exchangeConfigNotExist:
       'Exchange configuration does not exist or is not enabled',
     updateTraderFailed: 'Failed to update trader',
+    modelCapability: {
+      forceTitle: 'Model change affects running traders',
+      forceMessage:
+        'This model change would exceed the rendered prompt budget of {count} running trader(s): {traders}. Applying it will stop them (is_running=false, reason model_capability_reduced). Continue?',
+      forceOk: 'Force apply and stop traders',
+      forceCancel: 'Cancel',
+      forceSuccess:
+        'Model config saved; {count} affected trader(s) were stopped and must be started manually. Runtime hot reload continues in the background.',
+      startBlocked:
+        'Trader config saved, but the current configuration was blocked by the start gate and persisted as stopped: {reason}',
+      stoppedReason: 'Last stop reason',
+    },
     deleteTraderFailed: 'Failed to delete trader',
     operationFailed: 'Operation failed',
     deleteConfigFailed: 'Failed to delete configuration',
@@ -1838,6 +1850,18 @@ export const translations = {
     modelConfigNotExist: 'AI模型配置不存在或未启用',
     exchangeConfigNotExist: '交易所配置不存在或未启用',
     updateTraderFailed: '更新交易员失败',
+    modelCapability: {
+      forceTitle: '模型变更会影响运行中的机器人',
+      forceMessage:
+        '这次模型变更会使 {count} 个运行中的机器人超出渲染 prompt 预算：{traders}。继续将停止这些机器人（is_running=false，原因 model_capability_reduced），之后需要手动启动。是否继续？',
+      forceOk: '强制应用并停止机器人',
+      forceCancel: '取消',
+      forceSuccess:
+        '模型配置已保存；{count} 个受影响的机器人已被停止，需要手动启动。运行时热加载正在后台继续。',
+      startBlocked:
+        '机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：{reason}',
+      stoppedReason: '最近停止原因',
+    },
     deleteTraderFailed: '删除交易员失败',
     operationFailed: '操作失败',
     deleteConfigFailed: '删除配置失败',
@@ -3228,6 +3252,18 @@ export const translations = {
     modelConfigNotExist: 'Konfigurasi model tidak ada atau tidak diaktifkan',
     exchangeConfigNotExist: 'Konfigurasi bursa tidak ada atau tidak diaktifkan',
     updateTraderFailed: 'Gagal memperbarui trader',
+    modelCapability: {
+      forceTitle: 'Perubahan model memengaruhi trader yang berjalan',
+      forceMessage:
+        'Perubahan model ini akan melebihi anggaran prompt hasil render dari {count} trader yang berjalan: {traders}. Melanjutkan akan menghentikannya (is_running=false, alasan model_capability_reduced). Lanjutkan?',
+      forceOk: 'Terapkan paksa dan hentikan trader',
+      forceCancel: 'Batal',
+      forceSuccess:
+        'Konfigurasi model disimpan; {count} trader terdampak dihentikan dan harus dijalankan ulang secara manual. Hot reload runtime berlanjut di latar belakang.',
+      startBlocked:
+        'Konfigurasi trader disimpan, tetapi konfigurasi saat ini diblokir oleh gate start dan disimpan sebagai berhenti: {reason}',
+      stoppedReason: 'Alasan berhenti terakhir',
+    },
     deleteTraderFailed: 'Gagal menghapus trader',
     operationFailed: 'Operasi gagal',
     deleteConfigFailed: 'Gagal menghapus konfigurasi',

@@ -865,7 +865,7 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	if startBlocked {
 		response["start_blocked"] = true
 		response["last_stop_reason"] = lastStopReason
-		response["warning"] = fmt.Sprintf("机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：%s", lastStopReason)
+		response["warning"] = kernel.TraderStartBlockedWarning(requestLanguage(c), lastStopReason)
 	}
 	c.JSON(http.StatusOK, response)
 }

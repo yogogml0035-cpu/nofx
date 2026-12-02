@@ -6,6 +6,7 @@ import { useLanguage } from '../contexts/LanguageContext'
 import { api } from '../lib/api'
 import { ApiError } from '../lib/httpClient'
 import { confirmToast } from '../lib/notify'
+import { t } from '../i18n/translations'
 import { ExchangeConfigModal } from '../components/trader/ExchangeConfigModal'
 import { TelegramConfigModal } from '../components/trader/TelegramConfigModal'
 import { ModelConfigModal } from '../components/trader/ModelConfigModal'
@@ -207,11 +208,14 @@ export function SettingsPage() {
           .filter(Boolean)
           .join(', ')
         const ok = await confirmToast(
-          `This model change would exceed the rendered prompt budget of ${affected.length} running trader(s): ${names}. Applying it will stop them (is_running=false, reason model_capability_reduced). Continue?`,
+          t('modelCapability.forceMessage', language, {
+            count: affected.length,
+            traders: names,
+          }),
           {
-            title: 'Model change affects running traders',
-            okText: 'Force apply and stop traders',
-            cancelText: 'Cancel',
+            title: t('modelCapability.forceTitle', language),
+            okText: t('modelCapability.forceOk', language),
+            cancelText: t('modelCapability.forceCancel', language),
           }
         )
         if (!ok) {
@@ -221,7 +225,7 @@ export function SettingsPage() {
         try {
           await api.updateModelConfigs({ ...pendingRequest, force: true })
           toast.warning(
-            `Model config saved; ${affected.length} affected trader(s) were stopped and must be started manually.`
+            t('modelCapability.forceSuccess', language, { count: affected.length })
           )
           await refreshModelConfigs()
           setShowModelModal(false)

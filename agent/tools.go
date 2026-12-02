@@ -1783,7 +1783,7 @@ func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, up
 			return nil, string(payload)
 		}
 		if a.traderManager != nil {
-			a.traderManager.RemoveTrader(impact.TraderID)
+			a.traderManager.DetachTrader(impact.TraderID)
 		}
 		stopped[impact.TraderID] = true
 	}
@@ -1812,6 +1812,26 @@ func (a *Agent) modelWriteFailedAfterStoppingJson(action string, affected []kern
 		"warning":          warning,
 	})
 	return string(payload)
+}
+
+// scheduleModelReload runs the full trader load + hot reload off the tool call
+// path so a force response does not block on exchange timeouts (B4 P3-2).
+func (a *Agent) scheduleModelReload(storeUserID string, modelIDs []string) {
+	if a == nil || a.store == nil || a.traderManager == nil {
+		return
+	}
+	a.modelReloadWg.Add(1)
+	go func() {
+		defer a.modelReloadWg.Done()
+		a.modelReloadMu.Lock()
+		defer a.modelReloadMu.Unlock()
+		if err := a.traderManager.LoadUserTradersFromStore(a.store, storeUserID); err != nil {
+			a.logger.Warn("async trader load after forced model update failed", "error", err)
+		}
+		if err := a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, modelIDs); err != nil {
+			a.logger.Warn("async trader hot reload after forced model update failed", "error", err)
+		}
+	}()
 }
 
 func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
@@ -1967,7 +1987,11 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			return fmt.Sprintf(`{"error":"failed to create model config: %s"}`, err)
 		}
 		if a.traderManager != nil && existingByProvider != nil {
-			_ = a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{existingByProvider.ID})
+			if len(capabilityAffected) > 0 {
+				a.scheduleModelReload(storeUserID, []string{existingByProvider.ID})
+			} else {
+				_ = a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{existingByProvider.ID})
+			}
 		}
 		createdID := modelID
 		if modelID == provider {
@@ -1992,6 +2016,9 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 					m["forced"] = true
 					m["affected_traders"] = capabilityAffected
 					m["stopped_traders"] = len(capabilityAffected)
+					m["reload_pending"] = true
+					m["reload_mode"] = "async_full_load"
+					m["warning"] = kernel.ForcedStopSuccessMessage(a.agentLanguage(), len(capabilityAffected))
 				}
 			}
 			result, _ = json.Marshal(stripSensitiveToolFields(payload))
@@ -2107,8 +2134,12 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			return fmt.Sprintf(`{"error":"failed to update model config: %s"}`, err)
 		}
 		var reloadWarning string
+		reloadPending := false
 		if a.traderManager != nil {
-			if reloadErr := a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{existing.ID}); reloadErr != nil {
+			if len(capabilityAffected) > 0 {
+				a.scheduleModelReload(storeUserID, []string{existing.ID})
+				reloadPending = true
+			} else if reloadErr := a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{existing.ID}); reloadErr != nil {
 				a.log().Warn("failed to reload traders after model update", "model_id", existing.ID, "error", reloadErr)
 				reloadWarning = "model config saved but running traders could not be reloaded; restart affected traders to apply the new budget"
 			}
@@ -2129,8 +2160,10 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			modelPayload["forced"] = true
 			modelPayload["affected_traders"] = capabilityAffected
 			modelPayload["stopped_traders"] = len(capabilityAffected)
+			modelPayload["reload_pending"] = reloadPending
+			modelPayload["reload_mode"] = "async_full_load"
 			if reloadWarning == "" {
-				modelPayload["warning"] = fmt.Sprintf("已强制停止 %d 个受影响的运行中机器人（is_running=false，原因 model_capability_reduced）后应用模型能力更新", len(capabilityAffected))
+				modelPayload["warning"] = kernel.ForcedStopSuccessMessage(a.agentLanguage(), len(capabilityAffected))
 			}
 		}
 		result, _ := json.Marshal(modelPayload)

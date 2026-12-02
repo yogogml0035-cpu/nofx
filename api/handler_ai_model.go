@@ -147,6 +147,7 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 // handleUpdateModelConfigs Update AI model configurations (supports both encrypted and plain text based on config)
 func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 	userID := c.GetString("user_id")
+	lang := requestLanguage(c)
 	cfg := config.Get()
 
 	// Read raw request body
@@ -379,7 +380,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			modelName = affected[0].ModelName
 		}
 		c.JSON(http.StatusConflict, gin.H{
-			"error":            kernel.ModelCapabilityImpactMessage("zh", modelName, affected),
+			"error":            kernel.ModelCapabilityImpactMessage(lang, modelName, affected),
 			"code":             "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
 			"model_id":         affected[0].ModelID,
 			"model_name":       modelName,
@@ -395,10 +396,14 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 				continue
 			}
 			if markErr := s.store.Trader().MarkStopped(userID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
-				SafeInternalError(c, fmt.Sprintf("Stop affected trader %s", impact.TraderID), markErr)
+				writeForcedStopFailure(c, lang, http.StatusInternalServerError, "MODEL_STOP_FAILED",
+					fmt.Sprintf("停止受影响 trader %s 失败：%s", impact.TraderID, markErr), affected, len(stopped))
 				return
 			}
-			s.traderManager.RemoveTrader(impact.TraderID)
+			// Signal the loop and remove it without waiting for in-flight
+			// exchange calls; the DB stopped state above is authoritative
+			// (A4-04/P3-2: the force response must not block on network timeouts).
+			s.traderManager.DetachTrader(impact.TraderID)
 			stopped[impact.TraderID] = true
 			logger.Infof("⏹ Stopped trader %s before applying model capability change (reason=%s)",
 				impact.TraderID, store.TraderStopReasonModelCapabilityReduced)
@@ -427,11 +432,21 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			},
 		); err != nil {
 			if errors.Is(err, store.ErrModelCapabilityConflict) {
+				if len(affected) > 0 {
+					writeForcedStopFailure(c, lang, http.StatusConflict, "MODEL_CAPABILITY_CONFLICT",
+						fmt.Sprintf("Model %s capability changed concurrently; reload the model list and retry", modelID), affected, len(affected))
+					return
+				}
 				c.JSON(http.StatusConflict, gin.H{
 					"error": fmt.Sprintf("Model %s capability changed concurrently; reload the model list and retry", modelID),
 					"code":  "MODEL_CAPABILITY_CONFLICT",
 					"retry": true,
 				})
+				return
+			}
+			if len(affected) > 0 {
+				writeForcedStopFailure(c, lang, http.StatusInternalServerError, "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS",
+					fmt.Sprintf("Update model %s failed: %s", modelID, err), affected, len(affected))
 				return
 			}
 			SafeInternalError(c, fmt.Sprintf("Update model %s", modelID), err)
@@ -447,7 +462,15 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		reloadIDs = append(reloadIDs, modelID)
 	}
 	var reloadWarning string
-	if err := s.traderManager.ReloadTradersUsingModels(s.store, userID, reloadIDs); err != nil {
+	reloadPending := false
+	if len(affected) > 0 {
+		// The forced stop already detached the affected traders. Run the full
+		// load (needed to bring legacy-slug/removed traders back as stopped) and
+		// the hot reload in the background so the HTTP request returns without
+		// waiting for per-trader exchange timeouts (B4 P3-2).
+		s.scheduleModelReload(userID, reloadIDs)
+		reloadPending = true
+	} else if err := s.traderManager.ReloadTradersUsingModels(s.store, userID, reloadIDs); err != nil {
 		logger.Infof("⚠️ Failed to reload user traders into memory: %v", err)
 		// The DB write succeeded; surface the stale-runtime risk instead of
 		// pretending the hot update completed.
@@ -463,11 +486,48 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		response["forced"] = true
 		response["affected_traders"] = affected
 		response["stopped_traders"] = len(affected)
+		response["reload_pending"] = reloadPending
+		response["reload_mode"] = "async_full_load"
 		if reloadWarning == "" {
-			response["warning"] = fmt.Sprintf("已强制停止 %d 个受影响的运行中机器人（is_running=false，原因 model_capability_reduced）后应用模型能力更新", len(affected))
+			response["warning"] = kernel.ForcedStopSuccessMessage(lang, len(affected))
 		}
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+// scheduleModelReload performs the full trader load + model hot reload off the
+// request path. Multiple concurrent force requests serialize; a later load
+// still sees the final DB state.
+func (s *Server) scheduleModelReload(userID string, modelIDs []string) {
+	if s == nil || s.store == nil || s.traderManager == nil {
+		return
+	}
+	s.modelReloadWg.Add(1)
+	go func() {
+		defer s.modelReloadWg.Done()
+		s.modelReloadMu.Lock()
+		defer s.modelReloadMu.Unlock()
+		if err := s.traderManager.LoadUserTradersFromStore(s.store, userID); err != nil {
+			logger.Warnf("⚠️ Async trader load after forced model update failed: %v", err)
+		}
+		if err := s.traderManager.ReloadTradersUsingModels(s.store, userID, modelIDs); err != nil {
+			logger.Warnf("⚠️ Async trader hot reload after forced model update failed: %v", err)
+		}
+		logger.Infof("✓ Async trader reload after forced model update completed")
+	}()
+}
+
+// writeForcedStopFailure makes the safety-side outcome explicit when the model
+// write fails after affected running traders were already stopped/detached
+// (A4-05): the user must start them manually.
+func writeForcedStopFailure(c *gin.Context, lang string, status int, code, message string, affected []kernel.ModelCapabilityImpact, stopped int) {
+	c.JSON(status, gin.H{
+		"error":            message,
+		"code":             code,
+		"stopped_traders":  stopped,
+		"affected_traders": affected,
+		"warning":          kernel.ForcedStopFailureWarning(lang, stopped),
+	})
 }
 
 // handleGetSupportedModels Get list of AI models supported by the system

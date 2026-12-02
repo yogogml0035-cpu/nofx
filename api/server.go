@@ -12,6 +12,7 @@ import (
 	"nofx/store"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -30,6 +31,11 @@ type Server struct {
 	port                      int
 	telegramReloadCh          chan<- struct{} // signal Telegram bot to reload
 	authLimiter               *ipRateLimiter  // per-IP throttle for login/register
+	// modelReloadMu serializes asynchronous model hot reloads started by the
+	// force path; the HTTP response returns before the (potentially slow) load.
+	modelReloadMu sync.Mutex
+	// modelReloadWg lets tests wait for the asynchronous force reload to finish.
+	modelReloadWg sync.WaitGroup
 }
 
 // NewServer Creates API server

@@ -1,6 +1,10 @@
 package api
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
 
 // MaskSensitiveString Mask sensitive strings, showing only first 4 and last 4 characters
 // Used to mask API Key, Secret Key, Private Key and other sensitive information
@@ -111,4 +115,27 @@ func MaskEmail(email string) string {
 		return "**@" + domain
 	}
 	return username[:2] + "****@" + domain
+}
+
+// requestLanguage resolves the user-facing language for structured errors:
+// explicit ?lang= wins, then Accept-Language, defaulting to zh. The frontend
+// sends Accept-Language from its selected UI language.
+func requestLanguage(c *gin.Context) string {
+	if c == nil {
+		return "zh"
+	}
+	lang := strings.ToLower(strings.TrimSpace(c.Query("lang")))
+	if lang == "" {
+		lang = strings.ToLower(strings.TrimSpace(c.GetHeader("Accept-Language")))
+	}
+	switch {
+	case strings.HasPrefix(lang, "en"):
+		return "en"
+	case strings.HasPrefix(lang, "id"):
+		return "id"
+	case strings.HasPrefix(lang, "zh"):
+		return "zh"
+	default:
+		return "zh"
+	}
 }

@@ -332,17 +332,25 @@ func (e TokenEstimate) StrategyTokenWarnings(lang string) []string {
 	if capped := e.OutputCappedModelLimits(); len(capped) > 0 {
 		labels := make([]string, 0, len(capped))
 		for _, limit := range capped {
-			if lang == "zh" {
+			switch lang {
+			case "zh":
 				labels = append(labels, fmt.Sprintf("%s（期望 %d，按有效输出上限截断为 %d）", limit.Name, limit.DesiredOutputBudget, limit.OutputBudget))
-			} else {
+			case "id":
+				labels = append(labels, fmt.Sprintf("%s (diminta %d, dibatasi pada output efektif %d)", limit.Name, limit.DesiredOutputBudget, limit.OutputBudget))
+			default:
 				labels = append(labels, fmt.Sprintf("%s (requested %d, capped at effective output %d)", limit.Name, limit.DesiredOutputBudget, limit.OutputBudget))
 			}
 		}
-		if lang == "zh" {
+		switch lang {
+		case "zh":
 			warnings = append(warnings, fmt.Sprintf(
 				"以下模型的输出预算超过有效输出上限（模型最大输出或 AI_MAX_TOKENS），运行时会按上限截断（思考与正文共享该预算）：%s",
 				strings.Join(labels, "、")))
-		} else {
+		case "id":
+			warnings = append(warnings, fmt.Sprintf(
+				"Anggaran output melebihi batas output efektif (output maksimum model atau AI_MAX_TOKENS) untuk: %s; permintaan berjalan pada batas tersebut (thinking dan jawaban berbagi anggaran ini)",
+				strings.Join(labels, ", ")))
+		default:
 			warnings = append(warnings, fmt.Sprintf(
 				"Output budget exceeds the effective output limit (model max output or AI_MAX_TOKENS) for: %s; requests run at the cap (thinking and the reply share this budget)",
 				strings.Join(labels, ", ")))
@@ -353,11 +361,16 @@ func (e TokenEstimate) StrategyTokenWarnings(lang string) []string {
 		for _, limit := range invalid {
 			labels = append(labels, limit.Name)
 		}
-		if lang == "zh" {
+		switch lang {
+		case "zh":
 			warnings = append(warnings, fmt.Sprintf(
 				"以下模型的最大输出配置无效（最大输出大于上下文窗口），运行时按窗口安全截断，请重新保存模型配置：%s",
 				strings.Join(labels, "、")))
-		} else {
+		case "id":
+			warnings = append(warnings, fmt.Sprintf(
+				"Konfigurasi output maksimum tidak valid untuk: %s; runtime membatasinya ke jendela konteks. Simpan ulang konfigurasi model.",
+				strings.Join(labels, ", ")))
+		default:
 			warnings = append(warnings, fmt.Sprintf(
 				"Invalid max-output configuration for: %s; runtime clamps it to the context window. Re-save the model configuration.",
 				strings.Join(labels, ", ")))

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,6 +99,7 @@ func TestModelCapabilityShrinkForceStopsAffectedTrader(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"forced":true`)
 	require.Contains(t, w.Body.String(), "trader-force")
+	s.modelReloadWg.Wait()
 
 	model, err := s.store.AIModel().Get(apiTestUser, "big")
 	require.NoError(t, err)
@@ -155,6 +158,7 @@ func TestModelCapabilityShrinkReportsAllAffectedTraders(t *testing.T) {
 	model, err := s.store.AIModel().Get(apiTestUser, "big")
 	require.NoError(t, err)
 	require.Equal(t, 128_000, model.ContextWindow)
+	s.modelReloadWg.Wait()
 	for _, traderID := range []string{"trader-a", "trader-b"} {
 		stored, err := s.store.Trader().GetByID(traderID)
 		require.NoError(t, err)
@@ -326,6 +330,7 @@ func TestModelCapabilityEffortIncreaseCanBlockRunningTrader(t *testing.T) {
 	model, err = s.store.AIModel().Get(apiTestUser, "big")
 	require.NoError(t, err)
 	require.Equal(t, store.ReasoningEffortMax, model.ReasoningEffort)
+	s.modelReloadWg.Wait()
 	stored, err := s.store.Trader().GetByID("trader-effort")
 	require.NoError(t, err)
 	require.False(t, stored.IsRunning)
@@ -350,4 +355,136 @@ func TestModelCapabilityOnlyUpdatePreservesEnabledAndChecksGate(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, model.Enabled, "omitted enabled must preserve the stored true value")
 	require.Equal(t, 1_000_000, model.ContextWindow, "rejected shrink must not be written")
+}
+
+// A4-04: a legacy provider-slug binding stopped by force must be loaded back
+// into memory as a stopped instance (DB/list stay correct throughout).
+func TestForceShrinkLoadsLegacySlugTraderStopped(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "a_deepseek", "A", "deepseek", 1_000_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createHotTrader(t, s, "trader-legacy", "a_deepseek")
+	record, err := s.store.Trader().GetByID("trader-legacy")
+	require.NoError(t, err)
+	record.AIModelID = "deepseek"
+	record.StrategyID = "strategy-large"
+	require.NoError(t, s.store.Trader().Update(record))
+	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-legacy", true))
+	loadHotTraders(t, s)
+	waitTraderRunning(t, s, "trader-legacy")
+
+	small := 128_000
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayloadForce("a_deepseek", &small, nil, true), nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"reload_pending":true`)
+	s.modelReloadWg.Wait()
+
+	stored, err := s.store.Trader().GetByID("trader-legacy")
+	require.NoError(t, err)
+	require.False(t, stored.IsRunning)
+	require.Contains(t, stored.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
+	instance, err := s.traderManager.GetTrader("trader-legacy")
+	require.NoError(t, err, "legacy-slug trader must be loaded back as stopped")
+	require.False(t, instance.GetStatus()["is_running"].(bool))
+}
+
+// B4 P3-2: force returns before the async full reload; 2 affected traders must
+// not hold the HTTP response for exchange timeouts.
+func TestForceResponseDoesNotWaitForTraderReload(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createRunningLargeTrader(t, s, "trader-a", "big", "strategy-large")
+	createRunningLargeTrader(t, s, "trader-b", "big", "strategy-large")
+
+	small := 128_000
+	start := time.Now()
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayloadForce("big", &small, nil, true), nil)
+	elapsed := time.Since(start)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"reload_pending":true`)
+	require.Less(t, elapsed, 5*time.Second, "force must return before the slow trader reload")
+	s.modelReloadWg.Wait()
+}
+
+// A4-05: if the model write fails after the forced stop, the response must say
+// the affected traders were stopped and need a manual start.
+func TestForceWriteFailureReportsStoppedTraders(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createRunningLargeTrader(t, s, "trader-fail", "big", "strategy-large")
+	require.NoError(t, s.store.GormDB().Exec(
+		`CREATE TRIGGER fail_ai_model_update BEFORE UPDATE ON ai_models BEGIN SELECT RAISE(ABORT, 'injected model write failure'); END;`).Error)
+
+	small := 128_000
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayloadForce("big", &small, nil, true), nil)
+	require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+	var payload struct {
+		Code           string `json:"code"`
+		StoppedTraders int    `json:"stopped_traders"`
+		Warning        string `json:"warning"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload), w.Body.String())
+	require.Equal(t, "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS", payload.Code)
+	require.Equal(t, 1, payload.StoppedTraders)
+	require.NotEmpty(t, payload.Warning)
+
+	model, err := s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, model.ContextWindow, "failed write must keep the old model")
+	stored, err := s.store.Trader().GetByID("trader-fail")
+	require.NoError(t, err)
+	require.False(t, stored.IsRunning, "forced stop remains authoritative on write failure")
+	require.Contains(t, stored.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
+}
+
+func callHandlerWithLanguage(t *testing.T, handler gin.HandlerFunc, method, path, body string, params gin.Params, lang string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(method, path, strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Accept-Language", lang)
+	c.Params = params
+	c.Set("user_id", apiTestUser)
+	handler(c)
+	return w
+}
+
+// A4-06: the model-capability 409 and force warnings follow the request
+// language (zh/en/id), not a fixed Chinese string.
+func TestModelCapabilityMessagesFollowRequestLanguage(t *testing.T) {
+	cases := []struct {
+		lang          string
+		blockedPhrase string
+		successPhrase string
+	}{
+		{"en", "would push", "were stopped"},
+		{"id", "Kapasitas baru", "dihentikan"},
+		{"zh", "会让", "已强制停止"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			s := newHotReloadEnv(t)
+			createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+			largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+			createRunningLargeTrader(t, s, "trader-lang", "big", "strategy-large")
+			small := 128_000
+			w := callHandlerWithLanguage(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+				modelPayloadForce("big", &small, nil, false), nil, tc.lang)
+			require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), tc.blockedPhrase, w.Body.String())
+			require.NotContains(t, w.Body.String(), "这次未能启动机器人")
+
+			w = callHandlerWithLanguage(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+				modelPayloadForce("big", &small, nil, true), nil, tc.lang)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), tc.successPhrase, w.Body.String())
+			s.modelReloadWg.Wait()
+		})
+	}
 }

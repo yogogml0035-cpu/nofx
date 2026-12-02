@@ -711,18 +711,38 @@ func (at *AutoTrader) Run() error {
 }
 
 // Stop stops the automatic trading
-func (at *AutoTrader) Stop() {
+// requestStop publishes the stopped flag and signals the run/monitor
+// goroutines without waiting for in-flight network calls. Returns true when it
+// performed the transition.
+func (at *AutoTrader) requestStop() bool {
 	at.isRunningMutex.Lock()
 	if !at.isRunning {
 		at.isRunningMutex.Unlock()
-		return
+		return false
 	}
 	at.isRunning = false
 	at.isRunningMutex.Unlock()
 
-	close(at.stopMonitorCh) // Notify monitoring goroutine to stop
-	at.monitorWg.Wait()     // Wait for monitoring goroutine to finish
-	logger.Info("⏹ Automatic trading system stopped")
+	if at.stopMonitorCh != nil {
+		close(at.stopMonitorCh) // Notify monitoring goroutine to stop
+	}
+	return true
+}
+
+// Stop stops the automatic trading and waits for the run/monitor goroutines.
+func (at *AutoTrader) Stop() {
+	if at.requestStop() {
+		at.monitorWg.Wait() // Wait for monitoring goroutine to finish
+		logger.Info("⏹ Automatic trading system stopped")
+	}
+}
+
+// RequestStop signals the trader to stop without waiting for an in-flight
+// network call. Used by the model-capability force path so the HTTP request
+// does not block on exchange timeouts; the DB stopped state is already
+// persisted before this is called.
+func (at *AutoTrader) RequestStop() {
+	at.requestStop()
 }
 
 // GetID gets trader ID

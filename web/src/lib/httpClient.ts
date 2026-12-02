@@ -88,6 +88,11 @@ export class HttpClient {
         if (token) {
           config.headers.Authorization = `Bearer ${token}`
         }
+        // Keep structured server errors and warnings in the selected UI language.
+        const lang = localStorage.getItem('language')
+        if (lang) {
+          config.headers['Accept-Language'] = lang
+        }
         return config
       },
       (error) => {
