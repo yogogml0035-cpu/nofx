@@ -111,9 +111,13 @@ required = input + effective
 ### 配置级 → 运行时安全系数
 
 配置级 `EstimateTokens()` 看不到真实行情/渲染后的文本，而运行时用 ASCII 1.7 bytes/token 计。
-实测差异：真实 352K prompt 约 2.8%，合成极端配置 13%–15.6%。保存/启动门禁统一使用
+复验报告实测差异：真实 352K prompt 约 2.8%，合成极端配置 13%–15.6%。保存/启动门禁统一使用
 `ConservativeTotal = Total × 120%`（`store.ConfigEstimateSafetyPercent = 120`）作为比较基准；
-`CheckPromptBudget` 仍用真实渲染文本。这样：
+`CheckPromptBudget` 仍用真实渲染文本。`kernel/config_gate_calibration_test.go` 用生产
+`StrategyEngine` 渲染 9 种配置（300/1457/2000 根 K 线、默认/全指标、中英文、2×3 到 10×4）并对照
+3 个窗口（128K/370K/1M）：配置级 → 渲染值的实际比率为 105%–109%，120% 留有约 10% 余量；
+测试同时断言“门禁放行的组合，渲染 prompt + 输出预算不超过窗口”。固定系统提示词会让极小配置的
+比率偏高（如 20 根 K 线约 143%），但绝对差只有数 K tokens，远小于任何受支持窗口。这样：
 
 - 352K 策略 + 1M 模型：约 42%，不误杀；
 - 370K 窗口 + 352K 策略：保守估算 425K + 输出预算 → 启动即拦截，不再“启动放行、每轮运行时失败”；

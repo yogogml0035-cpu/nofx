@@ -331,7 +331,10 @@ effective = min(desired, cap)
 - 新增 `store.ConfigEstimateSafetyPercent = 120` 与 `ConservativeTokenEstimate`。
   `TokenEstimate.ConservativeTotal` 成为保存告警/启动门禁/硬拒绝的比较基准；
   运行时的 `CheckPromptBudget` 仍使用渲染后的真实文本。
-- 实测标定：真实 352K prompt 约 2.8%，合成极端配置 13%–15.6%；120% 覆盖观测范围。
+- 实测标定：真实 352K prompt 约 2.8%，合成极端配置 13%–15.6%；
+  `kernel/config_gate_calibration_test.go` 用生产 `StrategyEngine` 渲染 9 种配置并对照
+  128K/370K/1M 三个窗口，实测配置级 → 渲染值比率 105%–109%，120% 留约 10% 余量；
+  测试同时证明“门禁放行的组合，渲染 prompt + 输出预算不超过窗口”。
   1M/352K 仍约 42%，不误杀；370K/352K 启动即拦截；128K/485K 仍拦截。
 - reason/UI tooltip 同时展示原始估算、120% 保守值和 effective 输出预算。
 
