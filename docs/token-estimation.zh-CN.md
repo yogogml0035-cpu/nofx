@@ -1,7 +1,7 @@
 # 📊 Token 预算与模型上下文
 
-> 版本：v2.0 | 更新：2026-11-27
-> 适用：策略配置 · 模型选择 · 运行时提示词预算
+> 版本：v3.0 | 更新：2026-12-02
+> 适用：策略配置 · 模型能力配置 · 运行时提示词预算
 
 ---
 
@@ -100,7 +100,7 @@ required = input + client.MaxTokens
 - ASCII 按 1.7 字节/token 计，低于实测的 1.83 字节/token，因此是保守上界。
 - 中文等非 ASCII 字符按 1 个 rune 1 token 计。
 - 如果 `required > ModelCapability.ContextWindow`，在调用点明确失败，不做静默截断。
-- 如果 `client.MaxTokens > ModelCapability.MaxOutputTokens`（已知最大输出时），同样明确失败。
+- 如果 `client.MaxTokens`（或 Claude thinking 抬升后的 wire 预算）超过模型配置的最大输出 token，同样明确失败。
 
 运行时日志会打印本次输入估算、输出预算、上下文上限和使用率，便于直接核对三者关系。
 
@@ -108,23 +108,29 @@ required = input + client.MaxTokens
 
 ## 🤖 模型能力参考
 
-来源：`store/strategy.go` → `ModelContextLimits` / `GetModelCapabilities()`；DeepSeek 的 1M / 384K 来自 <https://api-docs.deepseek.com/quick_start/pricing>（2026-11-27 读取）。
+自 Item 52 起，上下文窗口与最大输出 token 是**模型配置**，不再是代码里的 provider/模型 ID 静态表。
 
-| Provider / 模型匹配 | Context | Max output | 说明 |
+- 数据来源：`ai_models.context_window` / `ai_models.max_output_tokens`。
+- 统一解析：`store/model_capability.go` → `ResolveModelCapability(contextWindow, maxOutputTokens)`；
+  `AIModel.Capability()` 是唯一入口。
+- 默认值（单一来源）：`DefaultContextWindow = 1,000,000`，`DefaultMaxOutputTokens = 65,536`。
+- 有配置用配置；无配置（旧数据或新模型未填）用默认值。最大输出不得大于上下文窗口；
+  非法值在保存时 400，不落库。
+
+| 场景 | Context | Max output | 说明 |
 | --- | ---: | ---: | --- |
-| `deepseek` / `deepseek-v4.1-flash-*` | 1,000,000 | 384,000 | DeepSeek V4.1-Flash，官方文档 2026-09 |
-| `deepseek` / `deepseek-v4-pro-*` | 1,000,000 | 384,000 | DeepSeek V4-Pro，官方文档 2026-09 |
-| `deepseek` provider fallback | 1,000,000 | 0（未知） | 当前代模型；旧模型 ID 由 V4.1-Flash 承载 |
-| `openai` | 128,000 | 0（未知） | provider 默认 |
-| `claude` | 200,000 | 0（未知） | provider 默认 |
-| `qwen` | 131,072 | 0（未知） | provider 默认 |
-| `gemini` / `minimax` | 1,000,000 | 0（未知） | provider 默认 |
-| `grok` / `kimi` | 131,072 | 0（未知） | provider 默认 |
-| 未知 provider / 未知模型 | 131,072 | 0（未知） | 保守兜底 |
+| 未配置（默认） | 1,000,000 | 65,536 | 所有模型统一默认，旧数据无需迁移 |
+| 显式配置 128K 模型 | 128,000 | 例如 65,536 | 第三方 relay / 小窗模型由用户在模型配置里声明 |
+| 显式配置 DeepSeek 官方值 | 1,048,576 | 393,216 | 官方能力可由用户填写，但不再是代码隐式来源 |
+| 最大输出大于上下文 | — | — | 拒绝保存：`0 < max_output <= context_window` |
 
-模型 ID 优先于 provider：自定义 `BaseURL` 可能把某个 provider 名称路由到别的模型，只有模型 ID 未知时才退回 provider 默认值。未知模型不会被“抬”到 1M。
+说明：
 
----
+- 旧代码按 provider 或模型 ID 写死的 128K / 200K / 1M 表已删除；不再存在“未知模型保守 128K”的隐式兜底。
+- 实际请求的 `max_tokens` 仍由 `AI_MAX_TOKENS`（默认 8000）与思考强度 floor（10K–32K，
+  Claude thinking 抬升到 36,864）决定；“最大输出 token”是能力上限，用于校验请求预算，
+  **不会**改变现有请求预算，因此默认 65,536 不降低现有能力。
+- 上下文窗口同时用于 `mcp` 的历史截断阈值（`MaxContext`），告警、启动门禁、运行时预算和截断共用同一解析结果。
 
 ## 📐 典型配置的 token 开销
 
@@ -151,8 +157,15 @@ required = input + client.MaxTokens
 
 ## 🔒 校验点与失败语义
 
-1. **保存策略**：`ExceedsAllModelLimits()` 只在配置估算超过**所有**已知模型时返回 400；否则允许保存并给出警告。警告中的 provider 上限是保守参考，不代表已绑定模型。
-2. **启动 trader**：`strategyTokenBlocker()` 按绑定模型的 `CustomModelName` 解析真实上下文与最大输出，并把客户端 `max_tokens`（由思考强度决定）一起算进预算；未知模型回退到 provider 默认。
-3. **运行时决策**：`GetFullDecisionWithStrategy()` 取数、渲染 system/user prompt 后调用 `kernel.CheckPromptBudget()`；超限在调用点失败，错误中包含真实估算、输出预算和模型上下文。
-4. **AI 试运行**：只提前拒绝所有已知模型都放不下的配置；真正调用前同样经过 `CheckPromptBudget()`。
-5. **不静默截断**：任何一层都不会删除币种、周期、K 线或指标来“塞进”上下文；超限就是超限，由用户调整配置或换模型。
+1. **保存策略**：按该用户**已启用的模型**逐个计算 `配置估算 + 输出预算`；超过某模型窗口时保存成功但返回警告，
+   警告点名模型与各自窗口。只有超过所有可用模型（或没有可用模型时超过全局 1M 默认）才返回 400。
+   未配置/未启用的 provider 家族不会出现在警告里。
+2. **启动 trader**：`strategyTokenBlocker()` 使用绑定模型 `Capability()` 的窗口与最大输出，并把
+   `mcp.OutputTokenBudget(effort)` 一起算进预算；输出预算超过模型最大输出时同样拒绝启动。
+3. **运行时决策**：`GetFullDecisionWithStrategy()` 取数、渲染 system/user prompt 后调用
+   `kernel.CheckPromptBudget()`；窗口与最大输出来自创建客户端时写入的同一解析结果，超限在调用点失败。
+4. **AI 试运行**：选择模型时按该模型能力预检；未选择模型时按全局默认 1M 预检；真正调用前同样经过 `CheckPromptBudget()`。
+5. **上下文截断/压缩**：客户端 `MaxContext` 等于有效上下文窗口，`truncateMessages` 在超过
+   `窗口 - 请求输出预算` 时丢弃最旧的非 system 消息；交易决策只有一条 user prompt，不会被截掉。
+6. **不静默截断策略内容**：任何一层都不会删除币种、周期、K 线或指标来“塞进”上下文；超限就是超限，
+   由用户调整配置、模型上下文窗口或换模型。
