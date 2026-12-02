@@ -144,7 +144,12 @@ func CapabilityClientOptions(effort string, capability ModelCapability) []mcp.Cl
 func (e TokenEstimate) WithModelLimits(models []*AIModel) TokenEstimate {
 	e.DefaultContextLimit = DefaultContextWindow
 	e.DefaultOutputBudget = mcp.EffectiveOutputTokenBudget(DefaultReasoningEffort, DefaultMaxOutputTokens)
-	e.ModelLimits = BuildModelLimits(e.Total, models)
+	basis := e.ConservativeTotal
+	if basis <= 0 {
+		basis = ConservativeTokenEstimate(e.Total)
+		e.ConservativeTotal = basis
+	}
+	e.ModelLimits = BuildModelLimits(basis, models)
 	return e
 }
 
@@ -315,12 +320,12 @@ func (e TokenEstimate) StrategyTokenWarnings(lang string) []string {
 		}
 		if lang == "zh" {
 			warnings = append(warnings, fmt.Sprintf(
-				"当前配置估算 %d tokens（按各模型有效输出预算后），超过以下模型的上下文上限：%s；绑定这些模型运行时会被 token 门禁拦截",
-				e.Total, strings.Join(labels, "、")))
+				"当前配置估算 %d tokens（启动门禁按 %d%% 渲染安全系数计为 %d tokens，再按各模型有效输出预算），超过以下模型的上下文上限：%s；绑定这些模型运行时会被 token 门禁拦截",
+				e.Total, ConfigEstimateSafetyPercent, e.ConservativeTotal, strings.Join(labels, "、")))
 		} else {
 			warnings = append(warnings, fmt.Sprintf(
-				"Estimated %d tokens (with each model's effective output budget) exceeds the context limit of: %s; runs bound to these models will be blocked by the token gate",
-				e.Total, strings.Join(labels, ", ")))
+				"Estimated %d tokens (the start gate applies a %d%% render safety factor: %d tokens, plus each model's effective output budget) exceeds the context limit of: %s; runs bound to these models will be blocked by the token gate",
+				e.Total, ConfigEstimateSafetyPercent, e.ConservativeTotal, strings.Join(labels, ", ")))
 		}
 	}
 	if capped := e.OutputCappedModelLimits(); len(capped) > 0 {
@@ -360,6 +365,16 @@ func (e TokenEstimate) StrategyTokenWarnings(lang string) []string {
 	return warnings
 }
 
+// AllBoundModelsDisabledNotice is the non-blocking message used when a strategy
+// has bound traders but every bound model is disabled. The evaluation falls
+// back to the global default and the save is not blocked.
+func AllBoundModelsDisabledNotice(lang string) string {
+	if lang == "zh" {
+		return "绑定模型均已禁用，按默认 1M 上下文评估，不阻断保存"
+	}
+	return "All bound models are disabled; evaluating with the default 1M window; saving is not blocked"
+}
+
 // StrategyTokenRejectionMessage is the localized 400/agent message when every
 // bound model is too small. It names the models and windows that triggered it.
 func (e TokenEstimate) StrategyTokenRejectionMessage(lang string) string {
@@ -375,6 +390,6 @@ func (e TokenEstimate) StrategyTokenRejectionMessage(lang string) string {
 		return fmt.Sprintf("当前配置估算 %d tokens + 有效输出预算，超过所有绑定模型的上下文窗口：%s。请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口。",
 			e.Total, strings.Join(labels, "、"))
 	}
-	return fmt.Sprintf("Estimated %d tokens plus the effective output budget exceeds every bound model context window: %s. Reduce coins, timeframes, or K-line count, or raise the model context window.",
-		e.Total, strings.Join(labels, ", "))
+	return fmt.Sprintf("Estimated %d tokens (the start gate applies a %d%% render safety factor: %d tokens) plus the effective output budget exceeds every bound model context window: %s. Reduce coins, timeframes, or K-line count, or raise the model context window.",
+		e.Total, ConfigEstimateSafetyPercent, e.ConservativeTotal, strings.Join(labels, ", "))
 }

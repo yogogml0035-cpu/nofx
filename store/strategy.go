@@ -25,19 +25,27 @@ const (
 	// returns at most 2000 points in one query (limit=2001 is rejected with
 	// INVALID_PARAM_VALUE; verified 2026-11-26 across all retained intervals).
 	// Keep in sync with market.gateKlineMaxLimit.
-	MaxKlineCount          = 2000
-	MinLeverage            = 1
-	MaxBTCETHLeverage      = 20
-	MaxAltLeverage         = 20
-	MinPositionPercent     = 1.0
-	MaxPositionPercent     = 20.0
-	DefaultPositionPercent = 10.0
-	MinRiskReward          = 1.0
-	MaxRiskReward          = 10.0
-	MinMarginUsage         = 0.1
-	MaxMarginUsage         = 1.0
-	MinConfidence          = 50
-	MaxConfidence          = 100
+	MaxKlineCount = 2000
+
+	// ConfigEstimateSafetyPercent is the calibrated multiplier applied to the
+	// config-level estimate before the save/start gate compares it with a model
+	// window. Runtime counts the rendered prompt (ASCII ~1.7 bytes/token) while
+	// the config estimate uses per-row heuristics; measured gaps were 2.8% on a
+	// real 352K prompt and 13%-15.6% on synthetic worst cases. 20% covers the
+	// observed range; 1M/352K stays at ~42% and is not falsely rejected.
+	ConfigEstimateSafetyPercent = 120
+	MinLeverage                 = 1
+	MaxBTCETHLeverage           = 20
+	MaxAltLeverage              = 20
+	MinPositionPercent          = 1.0
+	MaxPositionPercent          = 20.0
+	DefaultPositionPercent      = 10.0
+	MinRiskReward               = 1.0
+	MaxRiskReward               = 10.0
+	MinMarginUsage              = 0.1
+	MaxMarginUsage              = 1.0
+	MinConfidence               = 50
+	MaxConfidence               = 100
 )
 
 // ClampLimits enforces product-level limits on strategy config to prevent token overflow.
@@ -1042,6 +1050,14 @@ type TokenEstimate struct {
 	Breakdown   TokenBreakdown `json:"breakdown"`
 	ModelLimits []ModelLimit   `json:"model_limits"`
 	Suggestions []string       `json:"suggestions"`
+	// ConservativeTotal is Total multiplied by ConfigEstimateSafetyPercent and
+	// is the basis for save/start warnings and gates. Runtime still uses the
+	// rendered prompt estimate; this factor closes the config-vs-rendered gap.
+	ConservativeTotal int `json:"conservative_total"`
+	// Notices are non-blocking informational messages (for example "all bound
+	// models are disabled, evaluating with the default"). They never affect the
+	// hard rejection.
+	Notices []string `json:"notices,omitempty"`
 	// DefaultContextLimit and DefaultOutputBudget are the global fallbacks shown
 	// when no per-user model is available. They come from the same constants the
 	// server-side gates use, so the UI never needs a second hardcoded default.
@@ -1166,11 +1182,22 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 
 	return TokenEstimate{
 		Total:               total,
+		ConservativeTotal:   ConservativeTokenEstimate(total),
 		Breakdown:           breakdown,
 		Suggestions:         suggestions,
 		DefaultContextLimit: DefaultContextWindow,
 		DefaultOutputBudget: mcp.EffectiveOutputTokenBudget(DefaultReasoningEffort, DefaultMaxOutputTokens),
 	}
+}
+
+// ConservativeTokenEstimate applies the calibrated config-to-rendered safety
+// factor. Callers that compare a config-level estimate with a model window
+// (save warnings, start gate, hard rejection) must use this value.
+func ConservativeTokenEstimate(total int) int {
+	if total <= 0 {
+		return 0
+	}
+	return total * ConfigEstimateSafetyPercent / 100
 }
 
 // The rendered market data is a dense numeric table, not prose: the real

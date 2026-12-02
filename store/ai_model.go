@@ -312,9 +312,10 @@ func (s *AIModelStore) UpdateWithNameAndCapability(userID, id, name string, enab
 		normalizedEffort = normalized
 	}
 
-	// Validate capability updates against the row they will be applied to so a
-	// partial update (only one of the two fields) cannot create an impossible
-	// pair. No capability field supplied leaves legacy rows untouched.
+	// Validate capability updates for the create path. Existing rows are
+	// validated atomically by applyModelUpdates' conditional UPDATE: a plain
+	// pre-read validation would race with a concurrent partial update and turn
+	// a retryable conflict into an opaque 500.
 	validateUpdate := func(existing *AIModel) error {
 		if capability.ContextWindow == nil && capability.MaxOutputTokens == nil {
 			return nil
@@ -352,9 +353,6 @@ func (s *AIModelStore) UpdateWithNameAndCapability(userID, id, name string, enab
 	var existingModel AIModel
 	err := s.db.Where("user_id = ? AND id = ?", userID, id).First(&existingModel).Error
 	if err == nil {
-		if err := validateUpdate(&existingModel); err != nil {
-			return err
-		}
 		return s.applyModelUpdates(&existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability)
 	}
 
@@ -362,9 +360,6 @@ func (s *AIModelStore) UpdateWithNameAndCapability(userID, id, name string, enab
 	provider := id
 	err = s.db.Where("user_id = ? AND provider = ?", userID, provider).First(&existingModel).Error
 	if err == nil {
-		if err := validateUpdate(&existingModel); err != nil {
-			return err
-		}
 		logger.Warnf("⚠️ Using legacy provider matching to update model: %s -> %s", provider, existingModel.ID)
 		return s.applyModelUpdates(&existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability)
 	}

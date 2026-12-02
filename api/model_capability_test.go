@@ -447,24 +447,44 @@ func TestConcurrentModelUpdatesNeverPersistInvalidPair(t *testing.T) {
 	contextOnly := 100_000
 	const rounds = 40
 	var wg sync.WaitGroup
+	var statusMu sync.Mutex
+	statuses := map[int]int{}
+	record := func(w *httptest.ResponseRecorder) {
+		statusMu.Lock()
+		statuses[w.Code]++
+		statusMu.Unlock()
+	}
 	start := make(chan struct{})
 	for i := 0; i < rounds; i++ {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			<-start
-			callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+			w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
 				modelPayload("default_deepseek", &fullContext, &fullMax), nil)
+			record(w)
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+			w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
 				modelPayload("default_deepseek", &contextOnly, nil), nil)
+			record(w)
 		}()
 	}
 	close(start)
 	wg.Wait()
+
+	statusMu.Lock()
+	defer statusMu.Unlock()
+	require.NotContains(t, statuses, http.StatusInternalServerError,
+		"concurrent capability conflict must be 400/409, never 500: %v", statuses)
+	for code := range statuses {
+		require.Contains(t, []int{http.StatusOK, http.StatusBadRequest, http.StatusConflict}, code,
+			"unexpected status in concurrent PUT: %v", statuses)
+	}
+	require.NotEmpty(t, statuses[http.StatusOK], "at least one concurrent write must succeed")
+	t.Logf("concurrent model PUT statuses: %v", statuses)
 
 	stored, err := s.store.AIModel().Get(apiTestUser, "default_deepseek")
 	require.NoError(t, err)
@@ -527,4 +547,126 @@ func TestUpdateModelConfigsContextOnlyPreservesMaxOutput(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 200_000, stored.ContextWindow)
 	require.Equal(t, 32_000, stored.MaxOutputTokens, "omitted max_output must be preserved")
+}
+
+func TestDisabledBoundModelsAreExcludedAndAllDisabledDoesNotBlock(t *testing.T) {
+	s := newModelCapabilityTestServer(t)
+	createCapabilityModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536, true)
+	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
+	cfg := estimateScenarioConfig()
+	strategyID, warnings := createStrategyViaAPI(t, s, "disabled-bound", cfg)
+	require.Empty(t, warnings)
+	bindTraderToStrategy(t, s, "trader-small", strategyID, "small")
+
+	// Enabled bound 128K: hard rejection because every bound model is too small.
+	w := updateStrategyViaAPI(t, s, strategyID, cfg)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	// Disable the only bound model: it must disappear from the warning set and
+	// the save must fall back to the default without a hard rejection.
+	require.NoError(t, s.store.AIModel().Update(apiTestUser, "small", false, "", "", "", ""))
+	w = updateStrategyViaAPI(t, s, strategyID, cfg)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var updated struct {
+		Warnings []string `json:"warnings"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &updated))
+	require.Len(t, updated.Warnings, 1)
+	require.Contains(t, updated.Warnings[0], "绑定模型均已禁用")
+	require.NotContains(t, updated.Warnings[0], "Small 128K")
+	require.NotContains(t, updated.Warnings[0], "128000")
+
+	// Re-enable: the model is named again.
+	require.NoError(t, s.store.AIModel().Update(apiTestUser, "small", true, "", "", "", ""))
+	w = updateStrategyViaAPI(t, s, strategyID, cfg)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "Small 128K")
+
+	// With a disabled small model plus an enabled 1M model, the disabled model is
+	// not named and the enabled 1M model fits.
+	require.NoError(t, s.store.AIModel().Update(apiTestUser, "small", false, "", "", "", ""))
+	bindTraderToStrategy(t, s, "trader-big", strategyID, "big")
+	w = updateStrategyViaAPI(t, s, strategyID, cfg)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var withBig struct {
+		Warnings []string `json:"warnings"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &withBig))
+	require.Empty(t, withBig.Warnings, "disabled bound model must not be named; enabled 1M fits")
+}
+
+func TestEstimateTokensAllDisabledBoundNotice(t *testing.T) {
+	s := newModelCapabilityTestServer(t)
+	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
+	cfg := estimateScenarioConfig()
+	strategyID, _ := createStrategyViaAPI(t, s, "estimate-disabled", cfg)
+	bindTraderToStrategy(t, s, "trader-small", strategyID, "small")
+	require.NoError(t, s.store.AIModel().Update(apiTestUser, "small", false, "", "", "", ""))
+
+	oldSecret := auth.JWTSecret
+	auth.SetJWTSecret("model-capability-test-secret")
+	t.Cleanup(func() { auth.JWTSecret = oldSecret })
+	token, err := auth.GenerateJWT(apiTestUser, "test@example.com")
+	require.NoError(t, err)
+	body, err := json.Marshal(map[string]any{"config": cfg, "strategy_id": strategyID})
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/strategies/estimate-tokens", strings.NewReader(string(body)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Authorization", "Bearer "+token)
+	s.handleEstimateTokens(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var estimate store.TokenEstimate
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &estimate))
+	require.Empty(t, estimate.ModelLimits, "disabled bound models must not be returned")
+	require.Len(t, estimate.Notices, 1)
+	require.Contains(t, estimate.Notices[0], "绑定模型均已禁用")
+}
+
+func TestStartGateConservativeEstimateCloses370KGap(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	cfg := estimateScenarioConfig()
+	estimate := cfg.EstimateTokens()
+	require.Greater(t, estimate.ConservativeTotal, estimate.Total)
+	// The real 370K case: raw estimate + output fits, but the rendered prompt
+	// did not. The 1.20 conservative gate must reject it.
+	require.LessOrEqual(t, estimate.Total+10_000, 370_000)
+	require.Greater(t, estimate.ConservativeTotal+10_000, 370_000)
+
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	gate370 := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
+		Strategy: &store.Strategy{Config: string(raw)},
+		AIModel: &store.AIModel{
+			Name: "Window 370K", Provider: "deepseek", Enabled: true, ContextWindow: 370_000,
+			MaxOutputTokens: 65_536, ReasoningEffort: "low",
+		},
+	})
+	t.Logf("370K gate=%+v estimate=%d conservative=%d", gate370, estimate.Total, estimate.ConservativeTotal)
+	require.True(t, gate370.Blocked, "370K window must be blocked by the conservative estimate")
+	require.Contains(t, gate370.Reason, "120%")
+	require.Greater(t, gate370.ConservativeEstimate, gate370.EstimateTotal)
+
+	// 1M/352K must remain allowed.
+	gate1M := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
+		Strategy: &store.Strategy{Config: string(raw)},
+		AIModel: &store.AIModel{
+			Name: "1M", Provider: "deepseek", Enabled: true, ContextWindow: 1_000_000,
+			MaxOutputTokens: 65_536, ReasoningEffort: "low",
+		},
+	})
+	require.False(t, gate1M.Blocked)
+
+	// 128K/485K remains blocked.
+	gate128 := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
+		Strategy: &store.Strategy{Config: string(raw)},
+		AIModel: &store.AIModel{
+			Name: "128K", Provider: "deepseek", Enabled: true, ContextWindow: 128_000,
+			MaxOutputTokens: 65_536, ReasoningEffort: "low",
+		},
+	})
+	require.True(t, gate128.Blocked)
 }

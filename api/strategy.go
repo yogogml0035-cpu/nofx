@@ -38,16 +38,16 @@ func strategyRequiresAIPrompt(config *store.StrategyConfig) bool {
 // strategy. An enabled model that no trader uses must not be named. With no
 // strategy id (creating a template) the set is empty and the caller uses the
 // global default reference without blocking the save.
-func (s *Server) strategyWarningModels(userID, strategyID string) []*store.AIModel {
+func (s *Server) strategyWarningModels(userID, strategyID string) (models []*store.AIModel, allDisabled bool) {
 	if s.store == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(strategyID) == "" {
-		return nil
+		return nil, false
 	}
-	models, err := s.store.ModelsBoundToStrategy(userID, strategyID)
+	bound, err := s.store.StrategyBoundModels(userID, strategyID)
 	if err != nil {
 		logger.Warnf("⚠️ Failed to load strategy-bound AI models for token warnings: %v", err)
-		return nil
+		return nil, false
 	}
-	return models
+	return bound.Enabled, bound.Total > 0 && len(bound.Enabled) == 0
 }
 
 // optionalUserIDFromRequest returns the authenticated user when a valid Bearer
@@ -96,8 +96,11 @@ func (s *Server) handleEstimateTokens(c *gin.Context) {
 		return
 	}
 
-	models := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
+	models, allDisabled := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
 	estimate := req.Config.EstimateTokens().WithModelLimits(models)
+	if allDisabled {
+		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(req.Config.Language))
+	}
 	c.JSON(http.StatusOK, estimate)
 }
 
@@ -233,6 +236,7 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, *req.Config, req.Config.Language)...)
 	if strategyRequiresAIPrompt(req.Config) {
 		warnings = append(warnings, strategyTokenWarnings(estimate, req.Config.Language)...)
+		warnings = append(warnings, estimate.Notices...)
 	}
 
 	response := gin.H{
@@ -304,9 +308,14 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	beforeClamp := mergedConfig
 	mergedConfig.ClampLimits()
 
-	// Use exactly the models of traders bound to this strategy. No bindings means
-	// no model warnings and no hard rejection.
-	estimate := mergedConfig.EstimateTokens().WithModelLimits(s.strategyWarningModels(userID, strategyID))
+	// Use exactly the enabled models of traders bound to this strategy. No
+	// bindings means no model warnings and no hard rejection; all-disabled
+	// bindings fall back to the default with an informational notice.
+	boundModels, allDisabled := s.strategyWarningModels(userID, strategyID)
+	estimate := mergedConfig.EstimateTokens().WithModelLimits(boundModels)
+	if allDisabled {
+		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(mergedConfig.Language))
+	}
 
 	// Token overflow check — reject before writing so a 400 never leaves the DB changed.
 	if strategyRequiresAIPrompt(&mergedConfig) {
@@ -354,6 +363,7 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, mergedConfig, mergedConfig.Language)...)
 	if strategyRequiresAIPrompt(&mergedConfig) {
 		warnings = append(warnings, strategyTokenWarnings(estimate, mergedConfig.Language)...)
+		warnings = append(warnings, estimate.Notices...)
 	}
 
 	response := gin.H{"message": "Strategy updated successfully"}
@@ -572,11 +582,15 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 	}
 	if strategyRequiresAIPrompt(&req.Config) {
 		estimate := req.Config.EstimateTokens()
-		if estimate.Total+outputBudget > capability.ContextWindow {
+		basis := estimate.ConservativeTotal
+		if basis <= 0 {
+			basis = store.ConservativeTokenEstimate(estimate.Total)
+		}
+		if basis+outputBudget > capability.ContextWindow {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": fmt.Sprintf(
-					"Estimated %d tokens plus the %d output budget exceeds the context window %d. Reduce coins, timeframes, or K-line count, or raise the model context window.",
-					estimate.Total, outputBudget, capability.ContextWindow),
+					"Estimated %d tokens (start-gate conservative estimate %d after the %d%% render safety factor) plus the %d output budget exceeds the context window %d. Reduce coins, timeframes, or K-line count, or raise the model context window.",
+					estimate.Total, basis, store.ConfigEstimateSafetyPercent, outputBudget, capability.ContextWindow),
 				"token_estimate": estimate,
 			})
 			return

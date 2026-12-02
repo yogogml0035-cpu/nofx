@@ -92,7 +92,7 @@ func TestStrategyTokenBlockerRejectsTraderOverModelLimit(t *testing.T) {
 
 	fullCfg := &store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", ContextWindow: 128_000, MaxOutputTokens: 65_536},
+		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", Enabled: true, ContextWindow: 128_000, MaxOutputTokens: 65_536},
 	}
 	reason, blocked := strategyTokenBlocker(fullCfg)
 	require.True(t, blocked)
@@ -127,16 +127,16 @@ func TestStrategyTokenBlockerReservesOutputBudget(t *testing.T) {
 	cfg.CoinSource.StaticCoins = []string{"BTCUSDT"}
 	cfg.Indicators.Klines.SelectedTimeframes = []string{"5m", "15m", "1h"}
 	cfg.Indicators.Klines.PrimaryTimeframe = "5m"
-	cfg.Indicators.Klines.PrimaryCount = 900
+	cfg.Indicators.Klines.PrimaryCount = 1000
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
 
 	fullCfg := &store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: 128_000, MaxOutputTokens: 65_536},
+		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", Enabled: true, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: 160_000, MaxOutputTokens: 65_536},
 	}
 	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
-		t.Fatalf("default output budget must fit the 128K model, got blocked: %s", reason)
+		t.Fatalf("default output budget must fit the 160K model, got blocked: %s", reason)
 	}
 
 	fullCfg.AIModel.ReasoningEffort = store.ReasoningEffortMax
@@ -159,7 +159,7 @@ func TestStrategyTokenGateClampsOutputBudgetToModelMax(t *testing.T) {
 	fullCfg := &store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw)},
 		AIModel: &store.AIModel{
-			Name: "Small 8K", Provider: "claude", ReasoningEffort: store.ReasoningEffortHigh,
+			Name: "Small 8K", Provider: "claude", Enabled: true, ReasoningEffort: store.ReasoningEffortHigh,
 			ContextWindow: 200_000, MaxOutputTokens: 8_000,
 		},
 	}
@@ -175,7 +175,7 @@ func TestStrategyTokenGateClampsOutputBudgetToModelMax(t *testing.T) {
 	// inside the provider), instead of the old thinking+4096 = 36864 wire value.
 	t.Setenv("AI_MAX_TOKENS", "")
 	fullCfg.AIModel = &store.AIModel{
-		Name: "Claude", Provider: "claude", ReasoningEffort: store.ReasoningEffortMax,
+		Name: "Claude", Provider: "claude", Enabled: true, ReasoningEffort: store.ReasoningEffortMax,
 		ContextWindow: 200_000, MaxOutputTokens: 32_000,
 	}
 	gate = kernel.CheckStrategyTokenGate(fullCfg)

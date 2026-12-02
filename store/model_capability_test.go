@@ -324,7 +324,11 @@ func TestBuildModelLimitsExactWindowIsWarningNotDanger(t *testing.T) {
 	if limits[0].Level != "warning" || limits[0].ContextExceeded || limits[0].UsagePct != 100 {
 		t.Fatalf("exact window = %+v, want warning/not-exceeded/100%%", limits[0])
 	}
-	if len((TokenEstimate{Total: 90_000}).WithModelLimits([]*AIModel{model}).ExceededModelLimits()) != 0 {
+	exact := (TokenEstimate{Total: 75_000}).WithModelLimits([]*AIModel{model})
+	if exact.ConservativeTotal != 90_000 {
+		t.Fatalf("conservative total = %d, want 90000", exact.ConservativeTotal)
+	}
+	if len(exact.ExceededModelLimits()) != 0 {
 		t.Fatal("exact window must not be reported as exceeded")
 	}
 }
@@ -348,7 +352,10 @@ func TestStrategyTokenWarningsIncludeOutputCapWithoutBlocking(t *testing.T) {
 func TestStrategyTokenWarningsExactWindowIsNotAWarning(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "")
 	model := &AIModel{ID: "exact", Name: "Exact", ContextWindow: 100_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"}
-	estimate := (TokenEstimate{Total: 90_000}).WithModelLimits([]*AIModel{model})
+	estimate := (TokenEstimate{Total: 75_000}).WithModelLimits([]*AIModel{model})
+	if estimate.ConservativeTotal != 90_000 {
+		t.Fatalf("conservative total = %d, want 90000", estimate.ConservativeTotal)
+	}
 	if warnings := estimate.StrategyTokenWarnings("zh"); len(warnings) != 0 {
 		t.Fatalf("exact-window config must not warn, got %v", warnings)
 	}

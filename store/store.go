@@ -223,10 +223,43 @@ func (s *Store) Exchange() *ExchangeStore {
 }
 
 // Trader gets trader storage
-// ModelsBoundToStrategy returns the models used by traders actually bound to a
-// strategy. The strategy-save warnings use this set: an enabled model that no
-// trader uses must not be named.
+// StrategyBoundModels is the bound-model summary used by strategy warnings.
+// Enabled only contains models that can actually run; Total counts every bound
+// row (including disabled ones) so callers can distinguish "no binding" from
+// "all bindings are disabled".
+type StrategyBoundModels struct {
+	Enabled []*AIModel
+	Total   int
+}
+
+// StrategyBoundModels resolves strategy -> traders -> ai_model_id -> model.
+// Disabled rows are excluded from Enabled; the store never invents a provider
+// family that no trader is bound to.
+func (s *Store) StrategyBoundModels(userID, strategyID string) (StrategyBoundModels, error) {
+	all, err := s.allModelsBoundToStrategy(userID, strategyID)
+	if err != nil {
+		return StrategyBoundModels{}, err
+	}
+	result := StrategyBoundModels{Total: len(all)}
+	for _, model := range all {
+		if model != nil && model.Enabled {
+			result.Enabled = append(result.Enabled, model)
+		}
+	}
+	return result, nil
+}
+
+// ModelsBoundToStrategy keeps the previous []*AIModel shape for callers that
+// only need the enabled set; it now filters Enabled as the warnings require.
 func (s *Store) ModelsBoundToStrategy(userID, strategyID string) ([]*AIModel, error) {
+	bound, err := s.StrategyBoundModels(userID, strategyID)
+	if err != nil {
+		return nil, err
+	}
+	return bound.Enabled, nil
+}
+
+func (s *Store) allModelsBoundToStrategy(userID, strategyID string) ([]*AIModel, error) {
 	strategyID = strings.TrimSpace(strategyID)
 	if strategyID == "" {
 		return nil, nil
