@@ -186,3 +186,55 @@ func TestDisablingModelRemovesBoundTraderFromMemory(t *testing.T) {
 	_, err = s.traderManager.GetTrader("trader-a")
 	require.Error(t, err, "a trader bound to a disabled model must leave memory")
 }
+
+func TestDisableModelPersistsStoppedAndReenableLoadsStopped(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "a_deepseek", "A", "deepseek", 1_000_000, 65_536)
+	createHotTrader(t, s, "trader-a", "a_deepseek")
+	loadHotTraders(t, s)
+	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-a", true))
+
+	// Disable the bound model: the trader leaves memory and the DB must stop it.
+	disableBody := `{"models":{"a_deepseek":{"enabled":false,"api_key":"","custom_api_url":"","custom_model_name":"","reasoning_effort":"low"}}}`
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", disableBody, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	_, err := s.traderManager.GetTrader("trader-a")
+	require.Error(t, err, "disabled model must remove the trader from memory")
+
+	stored, err := s.store.Trader().GetByID("trader-a")
+	require.NoError(t, err)
+	require.False(t, stored.IsRunning, "disable must persist is_running=false")
+	require.NotNil(t, stored.LastStoppedAt)
+	require.Contains(t, stored.LastStopReason, store.TraderStopReasonModelDisabled)
+
+	// Re-enable: the trader is loaded back in stopped state, not auto-started.
+	enableBody := `{"models":{"a_deepseek":{"enabled":true,"api_key":"","custom_api_url":"","custom_model_name":"","reasoning_effort":"low"}}}`
+	w = callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", enableBody, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	instance, err := s.traderManager.GetTrader("trader-a")
+	require.NoError(t, err, "re-enable must load the bound trader back into memory")
+	require.False(t, instance.GetStatus()["is_running"].(bool) == true, "re-enable must not auto-start")
+	stored, err = s.store.Trader().GetByID("trader-a")
+	require.NoError(t, err)
+	require.False(t, stored.IsRunning, "re-enabled trader stays stopped until manually started")
+}
+
+func TestManagerAutoStartTokenGateBlocksBlockedConfig(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-auto-blocked", "blocked", 2, 3)
+	createHotTrader(t, s, "trader-auto", "small")
+	record, err := s.store.Trader().GetByID("trader-auto")
+	require.NoError(t, err)
+	record.StrategyID = "strategy-auto-blocked"
+	record.IsRunning = true
+	require.NoError(t, s.store.Trader().Update(record))
+	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-auto", true))
+
+	require.NoError(t, s.traderManager.LoadUserTradersFromStore(s.store, apiTestUser))
+	stored, err := s.store.Trader().GetByID("trader-auto")
+	require.NoError(t, err)
+	require.False(t, stored.IsRunning, "auto-start blocked by the token gate must persist is_running=false")
+	require.Contains(t, stored.LastStopReason, store.TraderStopReasonTokenGate)
+}

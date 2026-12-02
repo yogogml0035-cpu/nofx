@@ -1,0 +1,151 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+
+	"nofx/kernel"
+	"nofx/store"
+)
+
+func largeBindingStrategy(t *testing.T, s *Server, id, name string, coins, timeframes int) {
+	t.Helper()
+	cfg := store.GetDefaultStrategyConfig("zh")
+	cfg.CoinSource.StaticCoins = []string{
+		"BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "XRPUSDT", "BNBUSDT",
+		"ADAUSDT", "LTCUSDT", "TRXUSDT", "DOTUSDT",
+	}[:coins]
+	allTimeframes := []string{"5m", "15m", "1h", "4h"}
+	cfg.Indicators.Klines.SelectedTimeframes = allTimeframes[:timeframes]
+	cfg.Indicators.Klines.PrimaryTimeframe = "5m"
+	cfg.Indicators.Klines.PrimaryCount = 2000
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.NoError(t, s.store.Strategy().Create(&store.Strategy{
+		ID: id, UserID: apiTestUser, Name: name, Config: string(raw),
+	}))
+}
+
+func updateTraderBody(name, modelID, exchangeID, strategyID string) string {
+	raw, _ := json.Marshal(map[string]any{
+		"name": name, "ai_model_id": modelID, "exchange_id": exchangeID,
+		"strategy_id": strategyID, "scan_interval_minutes": 3,
+	})
+	return string(raw)
+}
+
+func TestUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createHotModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createHotTrader(t, s, "trader-gate", "big")
+	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-gate", true))
+	loadHotTraders(t, s)
+	before, err := s.traderManager.GetTrader("trader-gate")
+	require.NoError(t, err)
+
+	w := callHandler(t, s.handleUpdateTrader, http.MethodPut, "/api/traders/trader-gate",
+		updateTraderBody("gate", "small", "exchange-hot", "strategy-large"),
+		gin.Params{{Key: "id", Value: "trader-gate"}})
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
+	require.Contains(t, w.Body.String(), "Small 128K")
+
+	stored, err := s.store.Trader().GetByID("trader-gate")
+	require.NoError(t, err)
+	require.Equal(t, "big", stored.AIModelID, "blocked update must keep the original model binding")
+	require.True(t, stored.IsRunning, "blocked update must keep the original running flag")
+
+	after, err := s.traderManager.GetTrader("trader-gate")
+	require.NoError(t, err)
+	require.Same(t, before, after, "blocked update must not rebuild the runtime instance")
+	ctx, _, _ := after.ModelCapability()
+	require.Equal(t, 1_000_000, ctx, "trader must still use the original 1M client")
+}
+
+func TestUpdateTraderBindingGateCoversModelAndStrategyChanges(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createHotModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	largeBindingStrategy(t, s, "strategy-huge", "huge", 10, 4)
+	createHotTrader(t, s, "trader-a", "big")
+	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-a", false))
+
+	cases := []struct {
+		name      string
+		modelID   string
+		strategy  string
+		wantBlock bool
+	}{
+		{"only model", "small", "strategy-large", true},
+		{"only strategy", "big", "strategy-huge", true},
+		{"both", "small", "strategy-huge", true},
+		{"allowed small strategy on 1M", "big", "strategy-hot", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Reset to a known binding before each case.
+			record, err := s.store.Trader().GetByID("trader-a")
+			require.NoError(t, err)
+			record.AIModelID = "big"
+			record.StrategyID = "strategy-hot"
+			require.NoError(t, s.store.Trader().Update(record))
+
+			w := callHandler(t, s.handleUpdateTrader, http.MethodPut, "/api/traders/trader-a",
+				updateTraderBody("a", tc.modelID, "exchange-hot", tc.strategy),
+				gin.Params{{Key: "id", Value: "trader-a"}})
+			if tc.wantBlock {
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+				require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
+				stored, err := s.store.Trader().GetByID("trader-a")
+				require.NoError(t, err)
+				require.Equal(t, "big", stored.AIModelID)
+				require.Equal(t, "strategy-hot", stored.StrategyID)
+				return
+			}
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			stored, err := s.store.Trader().GetByID("trader-a")
+			require.NoError(t, err)
+			require.Equal(t, tc.modelID, stored.AIModelID)
+			require.Equal(t, tc.strategy, stored.StrategyID)
+		})
+	}
+}
+
+func TestStartTraderDisabledModelReturnsModelDisabledNotTokenGate(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createHotTrader(t, s, "trader-disabled", "small")
+	require.NoError(t, s.store.AIModel().Update(apiTestUser, "small", false, "", "", "", ""))
+
+	w := callHandler(t, s.handleStartTrader, http.MethodPost, "/api/traders/trader-disabled/start", "",
+		gin.Params{{Key: "id", Value: "trader-disabled"}})
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "trader.start.model_disabled")
+	require.NotContains(t, w.Body.String(), "trader.start.token_over_limit")
+	require.Contains(t, w.Body.String(), "Small 128K")
+}
+
+func TestGateDoesNotTokenBlockDisabledModel(t *testing.T) {
+	model := &store.AIModel{Name: "Disabled 128K", Provider: "openai", Enabled: false, ContextWindow: 128_000, MaxOutputTokens: 65_536}
+	cfg := store.GetDefaultStrategyConfig("zh")
+	cfg.CoinSource.StaticCoins = []string{"BTCUSDT", "ETHUSDT"}
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"5m", "15m", "1h"}
+	cfg.Indicators.Klines.PrimaryCount = 2000
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	gate := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
+		Strategy: &store.Strategy{Config: string(raw)},
+		AIModel:  model,
+	})
+	require.False(t, gate.Blocked)
+	require.NotEmpty(t, gate.Notices)
+	require.Contains(t, gate.Notices[0], "模型已禁用")
+}

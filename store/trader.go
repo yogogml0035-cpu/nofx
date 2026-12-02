@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -30,10 +31,15 @@ type Trader struct {
 	IsRunning           bool    `gorm:"column:is_running;default:false" json:"is_running"`
 	// 不用 gorm default:true：带 default 的 bool 在 Create/Updates 时会把明确的 false 当零值省略，
 	// 让数据库默认值覆盖用户选择的“隐藏/逐仓”。创建方在缺省时显式传 true。
-	IsCrossMargin     bool      `gorm:"column:is_cross_margin" json:"is_cross_margin"`
-	ShowInCompetition bool      `gorm:"column:show_in_competition" json:"show_in_competition"`
-	CreatedAt         time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
-	UpdatedAt         time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
+	IsCrossMargin     bool `gorm:"column:is_cross_margin" json:"is_cross_margin"`
+	ShowInCompetition bool `gorm:"column:show_in_competition" json:"show_in_competition"`
+	// LastStoppedAt / LastStopReason are persisted whenever the runtime is
+	// explicitly stopped or removed because its model/exchange became unusable,
+	// so a list that only has the DB row cannot show a stale "running" status.
+	LastStoppedAt  *time.Time `gorm:"column:last_stopped_at" json:"last_stopped_at,omitempty"`
+	LastStopReason string     `gorm:"column:last_stop_reason;default:''" json:"last_stop_reason,omitempty"`
+	CreatedAt      time.Time  `gorm:"column:created_at;autoCreateTime" json:"created_at"`
+	UpdatedAt      time.Time  `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
 
 	// Following fields are deprecated, kept for backward compatibility, new traders should use StrategyID
 	BTCETHLeverage       int    `gorm:"column:btc_eth_leverage;default:5" json:"btc_eth_leverage,omitempty"`
@@ -63,6 +69,16 @@ func (s *TraderStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'traders'`).Scan(&tableExists)
 		if tableExists > 0 {
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastStoppedAt") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastStoppedAt"); err != nil {
+					return fmt.Errorf("failed to add traders.last_stopped_at: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastStopReason") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastStopReason"); err != nil {
+					return fmt.Errorf("failed to add traders.last_stop_reason: %w", err)
+				}
+			}
 			return nil
 		}
 	}
@@ -96,6 +112,34 @@ func (s *TraderStore) UpdateStatus(userID, id string, isRunning bool) error {
 		Where("id = ? AND user_id = ?", id, userID).
 		Update("is_running", isRunning).Error
 }
+
+// MarkStopped persists the stopped state together with the time and reason.
+// Use this for explicit stops and for runtime removal because a bound model or
+// exchange is no longer usable; UpdateStatus(true) remains the start path.
+func (s *TraderStore) MarkStopped(userID, id, reason string) error {
+	now := time.Now().UTC()
+	return s.db.Model(&Trader{}).
+		Where("id = ? AND user_id = ?", id, userID).
+		Updates(map[string]interface{}{
+			"is_running":       false,
+			"last_stopped_at":  now,
+			"last_stop_reason": reason,
+			"updated_at":       now,
+		}).Error
+}
+
+// StopReason helpers keep runtime/API/tests from inventing divergent strings.
+const (
+	TraderStopReasonManual           = "manual_stop"
+	TraderStopReasonAgent            = "agent_stop"
+	TraderStopReasonModelDisabled    = "model_disabled"
+	TraderStopReasonModelDeleted     = "model_deleted"
+	TraderStopReasonModelMissing     = "model_missing"
+	TraderStopReasonExchangeDisabled = "exchange_disabled"
+	TraderStopReasonExchangeMissing  = "exchange_missing"
+	TraderStopReasonTokenGate        = "token_gate_blocked"
+	TraderStopReasonRuntimeError     = "runtime_error"
+)
 
 // UpdateShowInCompetition updates trader competition visibility
 func (s *TraderStore) UpdateShowInCompetition(userID, id string, showInCompetition bool) error {
@@ -173,10 +217,35 @@ func (s *TraderStore) GetFullConfig(userID, traderID string) (*TraderFullConfig,
 	if err != nil {
 		return nil, err
 	}
+	return s.loadFullConfig(userID, &trader)
+}
 
+// GetFullConfigWithBindings resolves a prospective trader binding without
+// persisting it. Update paths use this to run the same token gate as start and
+// reject a blocked binding before any row is rewritten.
+func (s *TraderStore) GetFullConfigWithBindings(userID, traderID, aiModelID, strategyID, exchangeID string) (*TraderFullConfig, error) {
+	var trader Trader
+	err := s.db.Where("id = ? AND user_id = ?", traderID, userID).First(&trader).Error
+	if err != nil {
+		return nil, err
+	}
+	candidate := trader
+	if strings.TrimSpace(aiModelID) != "" {
+		candidate.AIModelID = strings.TrimSpace(aiModelID)
+	}
+	if strings.TrimSpace(strategyID) != "" {
+		candidate.StrategyID = strings.TrimSpace(strategyID)
+	}
+	if strings.TrimSpace(exchangeID) != "" {
+		candidate.ExchangeID = strings.TrimSpace(exchangeID)
+	}
+	return s.loadFullConfig(userID, &candidate)
+}
+
+func (s *TraderStore) loadFullConfig(userID string, trader *Trader) (*TraderFullConfig, error) {
 	// Get AI model
 	var aiModel AIModel
-	err = s.db.Where("id = ? AND user_id = ?", trader.AIModelID, userID).First(&aiModel).Error
+	err := s.db.Where("id = ? AND user_id = ?", trader.AIModelID, userID).First(&aiModel).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to get AI model: %w", err)
 	}
@@ -199,7 +268,7 @@ func (s *TraderStore) GetFullConfig(userID, traderID string) (*TraderFullConfig,
 	}
 
 	return &TraderFullConfig{
-		Trader:   &trader,
+		Trader:   trader,
 		AIModel:  &aiModel,
 		Exchange: &exchange,
 		Strategy: strategy,

@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"fmt"
+	"nofx/kernel"
 	"nofx/logger"
 	"nofx/store"
 	"nofx/trader"
@@ -420,6 +421,17 @@ func (tm *TraderManager) RemoveTrader(traderID string) {
 	}
 }
 
+// markTraderStoppedIfRunning persists a stopped state for a trader that was
+// removed/skipped by the runtime because its model or exchange is unusable.
+func markTraderStoppedIfRunning(st *store.Store, traderCfg *store.Trader, reason string) {
+	if st == nil || traderCfg == nil || !traderCfg.IsRunning {
+		return
+	}
+	if err := st.Trader().MarkStopped(traderCfg.UserID, traderCfg.ID, reason); err != nil {
+		logger.Warnf("⚠️ Failed to persist stopped state for trader %s: %v", traderCfg.ID, err)
+	}
+}
+
 // ReloadTradersUsingModels hot-swaps the AI client of every loaded trader bound
 // to one of the given model ids. Running traders are not stopped: the next
 // decision cycle reads the new client. If an in-place swap fails (for example a
@@ -443,6 +455,7 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 	}
 
 	fallback := make(map[string]struct{})
+	needsLoad := false
 	for _, modelID := range modelIDs {
 		model, err := st.AIModel().Get(userID, modelID)
 		traders, listErr := st.Trader().ListByAIModelID(userID, modelID)
@@ -451,14 +464,20 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 		}
 		if err != nil || !model.Enabled {
 			// A deleted/disabled model cannot keep a running trader alive; use the
-			// legacy remove+reload path, which skips disabled models.
+			// legacy remove+reload path, which skips disabled models. Persist the
+			// stopped state so a DB-only list cannot keep showing "running".
+			reason := store.TraderStopReasonModelDisabled
 			if err != nil {
+				reason = store.TraderStopReasonModelDeleted
 				logger.Warnf("⚠️ Cannot reload model %s for in-place AI client swap: %v", modelID, err)
 			} else {
 				logger.Infof("ℹ️ Model %s is disabled; traders bound to it will be removed from memory", modelID)
 			}
 			for _, traderCfg := range traders {
 				if traderCfg != nil {
+					if markErr := st.Trader().MarkStopped(userID, traderCfg.ID, reason); markErr != nil {
+						logger.Warnf("⚠️ Failed to persist stopped state for trader %s: %v", traderCfg.ID, markErr)
+					}
 					fallback[traderCfg.ID] = struct{}{}
 				}
 			}
@@ -472,6 +491,10 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 			instance, loaded := tm.traders[traderCfg.ID]
 			tm.mu.RUnlock()
 			if !loaded || instance == nil {
+				// A bound trader may have been removed while its model was
+				// disabled. Re-enabling the model must load it back in stopped
+				// state; the MarkStopped above already cleared IsRunning.
+				needsLoad = true
 				continue
 			}
 			if err := instance.ReloadAIModel(model); err != nil {
@@ -483,7 +506,7 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 				traderCfg.ID, modelID, model.Capability().ContextWindow, model.Capability().MaxOutputTokens)
 		}
 	}
-	if len(fallback) == 0 {
+	if len(fallback) == 0 && !needsLoad {
 		return nil
 	}
 	for traderID := range fallback {
@@ -546,11 +569,13 @@ func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string
 
 		if aiModelCfg == nil {
 			logger.Infof("⚠️ AI model %s for trader %s does not exist, skipping", traderCfg.AIModelID, traderCfg.Name)
+			markTraderStoppedIfRunning(st, traderCfg, store.TraderStopReasonModelMissing)
 			continue
 		}
 
 		if !aiModelCfg.Enabled {
 			logger.Infof("⚠️ AI model %s for trader %s is not enabled, skipping", traderCfg.AIModelID, traderCfg.Name)
+			markTraderStoppedIfRunning(st, traderCfg, store.TraderStopReasonModelDisabled)
 			continue
 		}
 
@@ -565,11 +590,13 @@ func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string
 
 		if exchangeCfg == nil {
 			logger.Infof("⚠️ Exchange %s for trader %s does not exist, skipping", traderCfg.ExchangeID, traderCfg.Name)
+			markTraderStoppedIfRunning(st, traderCfg, store.TraderStopReasonExchangeMissing)
 			continue
 		}
 
 		if !exchangeCfg.Enabled {
 			logger.Infof("⚠️ Exchange %s for trader %s is not enabled, skipping", traderCfg.ExchangeID, traderCfg.Name)
+			markTraderStoppedIfRunning(st, traderCfg, store.TraderStopReasonExchangeDisabled)
 			continue
 		}
 
@@ -646,11 +673,13 @@ func (tm *TraderManager) LoadTradersFromStore(st *store.Store) error {
 
 		if aiModelCfg == nil {
 			logger.Infof("⚠️  AI model %s for trader %s does not exist, skipping", traderCfg.AIModelID, traderCfg.Name)
+			markTraderStoppedIfRunning(st, traderCfg, store.TraderStopReasonModelMissing)
 			continue
 		}
 
 		if !aiModelCfg.Enabled {
 			logger.Infof("⚠️  AI model %s for trader %s is not enabled, skipping", traderCfg.AIModelID, traderCfg.Name)
+			markTraderStoppedIfRunning(st, traderCfg, store.TraderStopReasonModelDisabled)
 			continue
 		}
 
@@ -671,11 +700,13 @@ func (tm *TraderManager) LoadTradersFromStore(st *store.Store) error {
 
 		if exchangeCfg == nil {
 			logger.Infof("⚠️  Exchange %s for trader %s does not exist, skipping", traderCfg.ExchangeID, traderCfg.Name)
+			markTraderStoppedIfRunning(st, traderCfg, store.TraderStopReasonExchangeMissing)
 			continue
 		}
 
 		if !exchangeCfg.Enabled {
 			logger.Infof("⚠️  Exchange %s for trader %s is not enabled, skipping", traderCfg.ExchangeID, traderCfg.Name)
+			markTraderStoppedIfRunning(st, traderCfg, store.TraderStopReasonExchangeDisabled)
 			continue
 		}
 
@@ -699,6 +730,7 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 
 	// Load strategy config (must have strategy)
 	var strategyConfig *store.StrategyConfig
+	var strategyRow *store.Strategy
 	if traderCfg.StrategyID != "" {
 		strategy, err := st.Strategy().Get(traderCfg.UserID, traderCfg.StrategyID)
 		if err != nil {
@@ -709,6 +741,7 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 		if err != nil {
 			return fmt.Errorf("failed to parse strategy config for trader %s: %w", traderCfg.Name, err)
 		}
+		strategyRow = strategy
 		logger.Infof("✓ Trader %s loaded strategy config: %s", traderCfg.Name, strategy.Name)
 	} else {
 		return fmt.Errorf("trader %s has no strategy configured", traderCfg.Name)
@@ -810,15 +843,30 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	tm.traders[traderCfg.ID] = at
 	logger.Infof("✓ Trader '%s' (%s + %s/%s) loaded to memory", traderCfg.Name, aiModelCfg.Provider, exchangeCfg.ExchangeType, exchangeCfg.AccountName)
 
-	// Auto-start if trader was running before shutdown
+	// Auto-start if trader was running before shutdown. Re-check the start gate:
+	// DB configuration can change while the trader is not in memory, and an
+	// auto-started blocked config would fail every decision cycle.
 	if traderCfg.IsRunning {
+		gate := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
+			Trader:   traderCfg,
+			AIModel:  aiModelCfg,
+			Exchange: exchangeCfg,
+			Strategy: strategyRow,
+		})
+		if gate.Blocked {
+			logger.Warnf("%s ⛔ Auto-start blocked by token gate: %s", traderLogTag(traderCfg.ID, traderCfg.Name), gate.Reason)
+			if st != nil {
+				_ = st.Trader().MarkStopped(traderCfg.UserID, traderCfg.ID, store.TraderStopReasonTokenGate+": "+gate.Reason)
+			}
+			return nil
+		}
 		logger.Infof("%s 🔄 Auto-starting trader (was running before shutdown)...", traderLogTag(traderCfg.ID, traderCfg.Name))
 		go func(trader *trader.AutoTrader, traderName, traderID, userID string) {
 			if err := trader.Run(); err != nil {
 				logger.Warnf("%s trader stopped with error: %v", traderLogTag(traderID, traderName), err)
 				// Update database to reflect stopped state
 				if st != nil {
-					_ = st.Trader().UpdateStatus(userID, traderID, false)
+					_ = st.Trader().MarkStopped(userID, traderID, store.TraderStopReasonRuntimeError+": "+err.Error())
 				}
 			}
 		}(at, traderCfg.Name, traderCfg.ID, traderCfg.UserID)

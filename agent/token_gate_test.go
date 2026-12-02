@@ -36,7 +36,8 @@ func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool)
 
 	require.NoError(t, st.GormDB().Create(&store.Exchange{
 		ID: "exchange-1", UserID: "default", Name: "Gate fake", Type: "cex",
-		ExchangeType: "gate", Enabled: exchangeEnabled, APIKey: "k", SecretKey: "s",
+		ExchangeType: "gate", Enabled: exchangeEnabled,
+		APIKey: "0123456789abcdef0123456789abcdef", SecretKey: "0123456789abcdef0123456789abcdef",
 	}).Error)
 	require.NoError(t, st.Trader().Create(&store.Trader{
 		ID: "trader-1", UserID: "default", Name: "trader-1", AIModelID: "model-1",
@@ -112,10 +113,73 @@ func TestAgentModelDeleteRemovesBoundTraderFromMemory(t *testing.T) {
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	_, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
+	require.NoError(t, st.Trader().UpdateStatus("default", "trader-1", true))
 
 	result := a.toolManageModelConfig("default", `{"action":"delete","model_id":"model-1"}`)
 	require.NotContains(t, string(result), `"error"`, string(result))
 
 	_, err = a.traderManager.GetTrader("trader-1")
 	require.Error(t, err, "a trader bound to a deleted model must leave memory")
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+	require.Contains(t, trader.LastStopReason, store.TraderStopReasonModelDeleted)
+}
+
+func TestAgentUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 128_000, true)
+	// Add a 1M model and start the trader on it, then try to rebound to the small model.
+	require.NoError(t, st.AIModel().Create("default", "big", "Big 1M", "deepseek", true, "sk-big", ""))
+	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
+		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
+	require.NoError(t, st.Trader().Update(&store.Trader{
+		ID: "trader-1", UserID: "default", Name: "trader-1", AIModelID: "big",
+		ExchangeID: "exchange-1", StrategyID: "strategy-1",
+		InitialBalance: 100, ScanIntervalMinutes: 3, IsRunning: false,
+	}))
+	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
+	before, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
+
+	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","ai_model_id":"model-1","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
+	require.Contains(t, result, `"blocked":true`, result)
+	require.Contains(t, result, `"error_key":"trader.start.token_over_limit"`, result)
+
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.Equal(t, "big", trader.AIModelID, "blocked update must keep the original binding")
+
+	after, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
+	require.Same(t, before, after)
+	ctx, _, _ := after.ModelCapability()
+	require.Equal(t, 1_000_000, ctx)
+}
+
+func TestAgentUpdateTraderBindingAllowedAppliesUpdate(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 128_000, true)
+	require.NoError(t, st.AIModel().Create("default", "big", "Big 1M", "deepseek", true, "sk-big", ""))
+	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
+		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
+	require.NoError(t, st.Trader().Update(&store.Trader{
+		ID: "trader-1", UserID: "default", Name: "trader-1", AIModelID: "model-1",
+		ExchangeID: "exchange-1", StrategyID: "strategy-1",
+		InitialBalance: 100, ScanIntervalMinutes: 3, IsRunning: false,
+	}))
+
+	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","ai_model_id":"big","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
+	require.NotContains(t, result, `"blocked":true`, result)
+	require.NotContains(t, result, `"error"`, result)
+
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.Equal(t, "big", trader.AIModelID)
+}
+
+func TestAgentStartTraderDisabledModelReturnsModelDisabled(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 128_000, true)
+	require.NoError(t, st.AIModel().Update("default", "model-1", false, "", "", "", ""))
+	result := a.toolStartTrader("default", "trader-1")
+	require.Contains(t, result, `"error_key":"trader.start.model_disabled"`, result)
+	require.NotContains(t, result, `"error_key":"trader.start.token_over_limit"`, result)
 }

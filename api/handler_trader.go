@@ -342,6 +342,17 @@ func strategyTokenBlocker(fullCfg *store.TraderFullConfig) (string, bool) {
 	return result.Reason, result.Blocked
 }
 
+// writeTraderTokenGateError returns the shared, structured start/update gate
+// rejection: user-facing reason plus the resolved model/window/estimate/budget.
+func writeTraderTokenGateError(c *gin.Context, gate kernel.StrategyTokenGateResult, traderName string) {
+	c.JSON(http.StatusBadRequest, gin.H{
+		"error":        formatTraderStartError(gate.Reason, "请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口后再启动"),
+		"error_key":    "trader.start.token_over_limit",
+		"error_params": mapStringPairs("trader_name", traderName),
+		"token_gate":   gate,
+	})
+}
+
 // handleCreateTrader Create new AI trader
 func (s *Server) handleCreateTrader(c *gin.Context) {
 	userID := c.GetString("user_id")
@@ -665,6 +676,32 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		strategyID = existingTrader.StrategyID
 	}
 
+	// A binding change must pass the same token gate as start before anything is
+	// written. A blocked update keeps the old binding and the old running state.
+	if req.AIModelID != existingTrader.AIModelID || strategyID != existingTrader.StrategyID {
+		prospective, err := s.store.Trader().GetFullConfigWithBindings(userID, traderID, req.AIModelID, strategyID, req.ExchangeID)
+		if err != nil {
+			SafeBadRequestWithDetails(c,
+				formatTraderStartError(fmt.Sprintf("无法读取新的模型/策略绑定：%v", err), "请检查模型、策略和交易所配置后重试"),
+				"trader.update.invalid_binding",
+				mapStringPairs("trader_name", existingTrader.Name),
+			)
+			return
+		}
+		if prospective.AIModel != nil && !prospective.AIModel.Enabled {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":        formatTraderStartError(fmt.Sprintf("AI 模型「%s」目前还没有启用", prospective.AIModel.Name), "请先启用该模型，或改绑已启用的模型"),
+				"error_key":    "trader.update.model_disabled",
+				"error_params": mapStringPairs("trader_name", existingTrader.Name, "model_name", prospective.AIModel.Name),
+			})
+			return
+		}
+		if gate := kernel.CheckStrategyTokenGate(prospective); gate.Blocked {
+			writeTraderTokenGateError(c, gate, existingTrader.Name)
+			return
+		}
+	}
+
 	exchangeChanged := req.ExchangeID != "" && req.ExchangeID != existingTrader.ExchangeID
 	if req.InitialBalance < 0 {
 		SafeBadRequest(c, "initial_balance must be greater than 0")
@@ -741,6 +778,9 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	err = s.traderManager.LoadUserTradersFromStore(s.store, userID)
 	if err != nil {
 		logger.Infof("⚠️ Failed to reload user traders into memory: %v", err)
+		if existingTrader.IsRunning {
+			_ = s.store.Trader().MarkStopped(userID, traderID, store.TraderStopReasonRuntimeError+": reload_failed: "+err.Error())
+		}
 	}
 	s.traderManager.InvalidateCompetitionCache()
 
@@ -812,11 +852,7 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 
 	tokenGate := kernel.CheckStrategyTokenGate(fullCfg)
 	if tokenGate.Blocked {
-		SafeBadRequestWithDetails(c,
-			formatTraderStartError(tokenGate.Reason, "请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口后再启动"),
-			"trader.start.token_over_limit",
-			mapStringPairs("trader_name", traderName),
-		)
+		writeTraderTokenGateError(c, tokenGate, traderName)
 		return
 	}
 
@@ -933,10 +969,9 @@ func (s *Server) handleStopTrader(c *gin.Context) {
 	// Stop trader
 	trader.Stop()
 
-	// Update running status in database
-	err = s.store.Trader().UpdateStatus(userID, traderID, false)
-	if err != nil {
-		logger.Infof("⚠️  Failed to update trader status: %v", err)
+	// Persist stopped state and reason so a DB-only list cannot show stale running.
+	if err := s.store.Trader().MarkStopped(userID, traderID, store.TraderStopReasonManual); err != nil {
+		logger.Infof("⚠️  Failed to persist stopped state: %v", err)
 	}
 
 	logger.Infof("⏹  Trader %s stopped", trader.GetName())
