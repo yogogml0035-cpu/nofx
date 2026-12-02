@@ -293,32 +293,32 @@ type AutoTraderConfig struct {
 
 // AutoTrader automatic trader
 type AutoTrader struct {
-	id                     string // Trader unique identifier
-	name                   string // Trader display name
-	aiModel                string // AI model name
-	exchange               string // Trading platform type (binance/bybit/etc)
-	exchangeID             string // Exchange account UUID
-	showInCompetition      bool   // Whether to show in competition page
-	config                 AutoTraderConfig
-	trader                 Trader // Use Trader interface (supports multiple platforms)
-	mcpClientMu            sync.RWMutex
-	mcpClient              mcp.AIClient
-	effectiveAPIKey        string
-	store                  *store.Store           // Data storage (decision records, etc.)
-	strategyEngine         *kernel.StrategyEngine // Strategy engine (uses strategy configuration)
-	cycleNumber            int                    // Current cycle number
-	initialBalance         float64
-	dailyPnL               float64
-	customPrompt           string // Custom trading strategy prompt
-	overrideBasePrompt     bool   // Whether to override base prompt
-	lastResetTime          time.Time
-	stopUntil              time.Time
-	isRunning              bool
+	id                 string // Trader unique identifier
+	name               string // Trader display name
+	aiModel            string // AI model name
+	exchange           string // Trading platform type (binance/bybit/etc)
+	exchangeID         string // Exchange account UUID
+	showInCompetition  bool   // Whether to show in competition page
+	config             AutoTraderConfig
+	trader             Trader // Use Trader interface (supports multiple platforms)
+	mcpClientMu        sync.RWMutex
+	mcpClient          mcp.AIClient
+	effectiveAPIKey    string
+	store              *store.Store           // Data storage (decision records, etc.)
+	strategyEngine     *kernel.StrategyEngine // Strategy engine (uses strategy configuration)
+	cycleNumber        int                    // Current cycle number
+	initialBalance     float64
+	dailyPnL           float64
+	customPrompt       string // Custom trading strategy prompt
+	overrideBasePrompt bool   // Whether to override base prompt
+	lastResetTime      time.Time
+	stopUntil          time.Time
+	isRunning          bool
+	isRunningMutex     sync.RWMutex // Mutex to protect isRunning flag
 	// stopRequested marks an explicit stop (manual/force detach) so an in-flight
 	// AI decision that has not reached the exchange can be discarded before
 	// submitting an order (A5-09). It is cleared when the trader starts again.
 	stopRequested          bool
-	isRunningMutex         sync.RWMutex     // Mutex to protect isRunning flag
 	statusMu               sync.RWMutex     // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
 	startTime              time.Time        // System start time
 	callCount              int              // AI call count

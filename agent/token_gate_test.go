@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -577,7 +578,6 @@ func TestAgentCreateUpsertKeepsReasoningEffort(t *testing.T) {
 	require.Equal(t, "high", model.ReasoningEffort)
 }
 
-
 // A5-02: the Agent strategy save gate must ignore a persisted observation that
 // was produced by a different (larger) strategy configuration. Without the
 // config binding, a 995K observation on a 1M model permanently blocks the user
@@ -619,6 +619,32 @@ func TestAgentStrategySaveIgnoresObservedFromOldConfig(t *testing.T) {
 	var saved store.StrategyConfig
 	require.NoError(t, json.Unmarshal([]byte(updated.Config), &saved))
 	require.Equal(t, 300, saved.Indicators.Klines.PrimaryCount)
+}
+
+// A5-08: the hard-skill executor cannot collect or apply capability fields or a
+// force confirmation, so the skill definition must not advertise them. The tool
+// schema remains the only path that exposes force (A4-02).
+func TestModelManagementSkillDoesNotAdvertiseUnreachableForce(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("skills", "model_management.json"))
+	require.NoError(t, err)
+	var def struct {
+		FieldConstraints map[string]any `json:"field_constraints"`
+		Actions          map[string]struct {
+			OptionalSlots []string `json:"optional_slots"`
+		} `json:"actions"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &def))
+	_, hasForceField := def.FieldConstraints["force"]
+	require.False(t, hasForceField, "the hard skill must not document an unreachable force field")
+	for _, action := range []string{"create", "update"} {
+		for _, slot := range def.Actions[action].OptionalSlots {
+			require.NotEqual(t, "force", slot, "%s must not advertise force", action)
+		}
+	}
+	for _, slot := range def.Actions["update"].OptionalSlots {
+		require.NotContains(t, []string{"context_window", "max_output_tokens", "reasoning_effort"}, slot,
+			"the hard skill cannot collect capability fields; leave them to the tool path")
+	}
 }
 
 // A4-05: an Agent force write failure must report that affected traders were

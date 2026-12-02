@@ -384,6 +384,20 @@ func TestStrategyTokenRejectionMessageShowsRenderedBasisInAllLanguages(t *testin
 	require.Contains(t, id, "diperlukan 160809")
 }
 
+// A5-18: the per-model over-window label must be localized for Indonesian too,
+// not only the surrounding sentence.
+func TestStrategyTokenWarningsIndonesianExceededLabel(t *testing.T) {
+	small := &AIModel{ID: "small", Name: "Small 128K", ContextWindow: 128_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"}
+	estimate := (TokenEstimate{Total: 117_341, PromptTotal: 150_809}).WithModelLimits([]*AIModel{small})
+	warnings := estimate.StrategyTokenWarnings("id")
+	require.NotEmpty(t, warnings)
+	joined := strings.Join(warnings, "\n")
+	require.Contains(t, joined, "Small 128K (jendela 128000")
+	require.Contains(t, joined, "anggaran output")
+	require.Contains(t, joined, "diperlukan")
+	require.NotContains(t, joined, "(window 128000")
+}
+
 // A4-06: output-cap and invalid-capability warnings must be localized in
 // Indonesian, matching the zh/en branches.
 func TestStrategyTokenWarningsIndonesian(t *testing.T) {

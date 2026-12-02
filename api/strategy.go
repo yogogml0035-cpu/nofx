@@ -103,6 +103,10 @@ type strategyPromptBasis struct {
 	// estimate (0 when the global basis is purely rendered). A5-15 uses it to
 	// label the rejection reason accurately.
 	Observed int
+	// UpperBound marks the no-bound-trader conservative MaxPositions estimate.
+	// The number is valid for the hard gate but is not the current configuration,
+	// so the UI labels it as an upper bound instead of a live estimate (A5-07).
+	UpperBound bool
 }
 
 func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyConfig) strategyPromptBasis {
@@ -116,7 +120,7 @@ func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyC
 	conservative := func() strategyPromptBasis {
 		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
 		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
-		return strategyPromptBasis{Global: estimate.InputTokens, NoLive: noLive, Rendered: estimate.Rendered}
+		return strategyPromptBasis{Global: estimate.InputTokens, NoLive: noLive, Rendered: estimate.Rendered, UpperBound: true}
 	}
 	if s.store == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(strategyID) == "" {
 		return conservative()
@@ -197,7 +201,11 @@ func (s *Server) observedPromptBudget(traderID string) (int, string) {
 func withPromptBasis(estimate store.TokenEstimate, basis strategyPromptBasis, models []*store.AIModel) store.TokenEstimate {
 	if basis.Rendered && basis.Global > 0 {
 		estimate.PromptTotal = basis.Global
-		estimate.PromptBasis = "rendered_prompt_with_live_context"
+		if basis.UpperBound {
+			estimate.PromptBasis = "conservative_upper_bound"
+		} else {
+			estimate.PromptBasis = "rendered_prompt_with_live_context"
+		}
 		estimate.ObservedInputTokens = basis.Observed
 	}
 	return estimate.WithModelLimitsBasis(models, func(model *store.AIModel) int {

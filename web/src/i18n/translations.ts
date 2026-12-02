@@ -441,6 +441,9 @@ export const translations = {
       forceCancel: 'Cancel',
       forceSuccess:
         'Model config saved; {count} affected trader(s) were stopped and must be started manually. Runtime hot reload continues in the background.',
+      writeFailedAfterStop:
+        'Model config was not saved; {count} affected trader(s) were already stopped and must be started manually.',
+      forceApplyFailed: 'Failed to force-apply model config',
       startBlocked:
         'Trader config saved, but the current configuration was blocked by the start gate and persisted as stopped: {reason}',
       stoppedReason: 'Last stop reason',
@@ -1198,6 +1201,8 @@ export const translations = {
       tokenTooltip: 'Compared with the model context window in effect',
       outputCapped: 'output capped at max output',
       renderedPromptNote: 'rendered prompt estimate (conservative tokenizer)',
+      upperBoundNote: 'conservative upper bound: no trader is bound yet (includes max positions)',
+      upperBoundNotice: 'No bound trader: showing the conservative upper bound, not the current live estimate.',
     },
 
     // Metric Tooltip
@@ -1858,6 +1863,9 @@ export const translations = {
       forceCancel: '取消',
       forceSuccess:
         '模型配置已保存；{count} 个受影响的机器人已被停止，需要手动启动。运行时热加载正在后台继续。',
+      writeFailedAfterStop:
+        '模型配置未保存成功；{count} 个受影响的运行中机器人已被停止，需要手动启动。',
+      forceApplyFailed: '强制应用模型配置失败',
       startBlocked:
         '机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：{reason}',
       stoppedReason: '最近停止原因',
@@ -2596,6 +2604,8 @@ export const translations = {
       tokenTooltip: '按实际生效的模型上下文窗口计算',
       outputCapped: '输出按最大输出截断',
       renderedPromptNote: '按渲染 prompt 估算（保守 tokenizer）',
+      upperBoundNote: '保守上界：尚未绑定机器人（按最大持仓数估算）',
+      upperBoundNotice: '尚未绑定机器人：这里显示的是保守上界，不是当前实时估算。',
     },
 
     // Metric Tooltip
@@ -3260,6 +3270,9 @@ export const translations = {
       forceCancel: 'Batal',
       forceSuccess:
         'Konfigurasi model disimpan; {count} trader terdampak dihentikan dan harus dijalankan ulang secara manual. Hot reload runtime berlanjut di latar belakang.',
+      writeFailedAfterStop:
+        'Konfigurasi model gagal disimpan; {count} trader terdampak sudah dihentikan dan harus dijalankan ulang secara manual.',
+      forceApplyFailed: 'Gagal menerapkan konfigurasi model secara paksa',
       startBlocked:
         'Konfigurasi trader disimpan, tetapi konfigurasi saat ini diblokir oleh gate start dan disimpan sebagai berhenti: {reason}',
       stoppedReason: 'Alasan berhenti terakhir',
@@ -3932,6 +3945,8 @@ export const translations = {
       tokenTooltip: 'Dibandingkan dengan jendela konteks model yang berlaku',
       outputCapped: 'output dibatasi pada output maksimum',
       renderedPromptNote: 'estimasi prompt hasil render (tokenizer konservatif)',
+      upperBoundNote: 'batas atas konservatif: belum ada trader terikat (termasuk posisi maksimum)',
+      upperBoundNotice: 'Belum ada trader terikat: angka ini adalah batas atas konservatif, bukan estimasi langsung saat ini.',
     },
 
     // Metric Tooltip

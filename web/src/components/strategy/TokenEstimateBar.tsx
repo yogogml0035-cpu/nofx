@@ -108,6 +108,10 @@ export function TokenEstimateBar({ config, language, strategyId, onTokenCountCha
   const referenceLimit = strictest?.context_limit ?? estimate.default_context_limit ?? 0
   const basis = estimate.prompt_total ?? estimate.total
   const required = strictest?.required ?? basis + (estimate.default_output_budget ?? 0)
+  // A5-07: with no bound trader the backend renders the MaxPositions
+  // conservative upper bound. It is the right hard-gate basis but must be
+  // labeled as an upper bound, not presented as the current live estimate.
+  const upperBound = estimate.prompt_basis === 'conservative_upper_bound'
   const pct = referenceLimit > 0 ? Math.round((required * 100) / referenceLimit) : 0
   const barWidth = Math.min(pct, 100)
 
@@ -146,12 +150,19 @@ export function TokenEstimateBar({ config, language, strategyId, onTokenCountCha
             {referenceLimit > 0 ? referenceLimit.toLocaleString() : estimate.total.toLocaleString()})
             {strictest ? ` · ${strictest.name}` : ''}
             {strictest?.output_capped ? ` · ${tr('outputCapped')}` : ''}
-            {estimate.prompt_total && estimate.prompt_total > 0
-              ? ` · ${tr('renderedPromptNote')}`
-              : ''}
+            {upperBound
+              ? ` · ${tr('upperBoundNote')}`
+              : estimate.prompt_total && estimate.prompt_total > 0
+                ? ` · ${tr('renderedPromptNote')}`
+                : ''}
           </div>
         </div>
       </div>
+      {upperBound && (
+        <div className="text-[10px] text-nofx-text-muted" data-testid="token-estimate-upper-bound">
+          {tr('upperBoundNotice')}
+        </div>
+      )}
       {(estimate.notices || []).length > 0 && (
         <div className="text-[10px] text-nofx-text-muted" data-testid="token-estimate-notice">
           {estimate.notices?.join('；')}

@@ -112,6 +112,25 @@ describe('TokenEstimateBar', () => {
     expect(screen.getByText(/rendered prompt estimate/)).toBeTruthy()
   })
 
+
+  it('labels the no-bound-trader estimate as a conservative upper bound (A5-07)', async () => {
+    mockEstimate({
+      total: 352_469,
+      prompt_total: 932_813,
+      prompt_basis: 'conservative_upper_bound',
+      model_limits: [],
+      suggestions: [],
+      default_context_limit: 1_000_000,
+      default_output_budget: 10_000,
+    })
+
+    render(<TokenEstimateBar config={config} language="en" />)
+
+    const notice = await screen.findByTestId('token-estimate-upper-bound', {}, { timeout: 3000 })
+    expect(notice.textContent).toContain('conservative upper bound')
+    expect(screen.getByText(/conservative upper bound: no trader is bound yet/)).toBeTruthy()
+  })
+
   it('falls back to the backend default window when no model is available', async () => {
     mockEstimate({
       total: 352_469,

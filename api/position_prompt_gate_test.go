@@ -16,7 +16,6 @@ import (
 	"nofx/store"
 )
 
-
 // traderPromptConfigHash computes the A5-02 observation fingerprint for the
 // trader's current strategy and bound model.
 func traderPromptConfigHash(t *testing.T, s *Server, traderID string) string {

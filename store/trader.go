@@ -51,9 +51,9 @@ type Trader struct {
 	// the tokens when the hash no longer matches the configuration being
 	// saved/started, otherwise a stale lower bound would block the user after
 	// they shrink the strategy (A5-02).
-	LastPromptConfigHash string `gorm:"column:last_prompt_config_hash;default:''" json:"-"`
-	CreatedAt              time.Time  `gorm:"column:created_at;autoCreateTime" json:"created_at"`
-	UpdatedAt              time.Time  `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
+	LastPromptConfigHash string    `gorm:"column:last_prompt_config_hash;default:''" json:"-"`
+	CreatedAt            time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
+	UpdatedAt            time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
 
 	// Following fields are deprecated, kept for backward compatibility, new traders should use StrategyID
 	BTCETHLeverage       int    `gorm:"column:btc_eth_leverage;default:5" json:"btc_eth_leverage,omitempty"`

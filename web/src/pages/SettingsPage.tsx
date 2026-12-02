@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { api } from '../lib/api'
 import { ApiError } from '../lib/httpClient'
+import { describeForceWriteFailure } from '../lib/modelConfigErrors'
 import { confirmToast } from '../lib/notify'
 import { t } from '../i18n/translations'
 import { ExchangeConfigModal } from '../components/trader/ExchangeConfigModal'
@@ -231,11 +232,15 @@ export function SettingsPage() {
           setShowModelModal(false)
           setEditingModel(null)
         } catch (forceError) {
-          toast.error(
-            forceError instanceof Error && forceError.message
-              ? forceError.message
-              : 'Failed to force-apply model config'
-          )
+          // A5-05: the backend may have stopped affected traders before the
+          // write failed. Show its warning (already localized) instead of only
+          // the generic error message.
+          const failure = describeForceWriteFailure(forceError, language)
+          if (failure.description) {
+            toast.error(failure.title, { description: failure.description })
+          } else {
+            toast.error(failure.title)
+          }
         }
         return
       }
