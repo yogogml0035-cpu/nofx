@@ -398,6 +398,39 @@ func TestStrategyTokenWarningsIndonesianExceededLabel(t *testing.T) {
 	require.NotContains(t, joined, "(window 128000")
 }
 
+// A5-15: when the observed runtime input dominates, save-time rejection and
+// warning text must say so and must not call the value a configuration render.
+func TestObservedBasisMessagesDoNotCallItRendered(t *testing.T) {
+	small := &AIModel{ID: "small", Name: "Small 128K", ContextWindow: 128_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"}
+	observed := (TokenEstimate{Total: 75_001, PromptTotal: 900_000, ObservedInputTokens: 900_000}).WithModelLimits([]*AIModel{small})
+	cases := []struct {
+		lang      string
+		wantText  string
+		forbidden string
+	}{
+		{"zh", "最近真实运行时观测的 prompt 输入 900000", "策略渲染 prompt 估算"},
+		{"en", "Last observed runtime prompt input 900000", "Rendered prompt estimate"},
+		{"id", "Input prompt nyata terakhir yang diamati runtime 900000", "Estimasi prompt hasil render"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			rejection := observed.StrategyTokenRejectionMessage(tc.lang)
+			require.Contains(t, rejection, tc.wantText)
+			require.NotContains(t, rejection, tc.forbidden)
+
+			warnings := strings.Join(observed.StrategyTokenWarnings(tc.lang), "\n")
+			require.Contains(t, warnings, tc.wantText)
+			require.NotContains(t, warnings, tc.forbidden)
+		})
+	}
+
+	// Control: a rendered-dominated basis keeps the rendered wording.
+	rendered := (TokenEstimate{Total: 75_001, PromptTotal: 150_000}).WithModelLimits([]*AIModel{small})
+	rejection := rendered.StrategyTokenRejectionMessage("en")
+	require.Contains(t, rejection, "Rendered prompt estimate 150000")
+	require.NotContains(t, rejection, "observed runtime")
+}
+
 // A4-06: output-cap and invalid-capability warnings must be localized in
 // Indonesian, matching the zh/en branches.
 func TestStrategyTokenWarningsIndonesian(t *testing.T) {

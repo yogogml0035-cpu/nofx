@@ -1202,6 +1202,8 @@ export const translations = {
       outputCapped: 'output capped at max output',
       renderedPromptNote: 'rendered prompt estimate (conservative tokenizer)',
       upperBoundNote: 'conservative upper bound: no trader is bound yet (includes max positions)',
+      observedPromptNote: 'based on the last real runtime prompt observation',
+      observedPromptNotice: 'Basis: the last real runtime prompt input (larger than the rendered estimate), not a configuration render.',
       upperBoundNotice: 'No bound trader: showing the conservative upper bound, not the current live estimate.',
     },
 
@@ -2605,6 +2607,8 @@ export const translations = {
       outputCapped: '输出按最大输出截断',
       renderedPromptNote: '按渲染 prompt 估算（保守 tokenizer）',
       upperBoundNote: '保守上界：尚未绑定机器人（按最大持仓数估算）',
+      observedPromptNote: '按最近一次真实运行时观测',
+      observedPromptNotice: '当前基数来自最近一次真实运行时 prompt 输入（大于渲染估算），不是按配置渲染的结果。',
       upperBoundNotice: '尚未绑定机器人：这里显示的是保守上界，不是当前实时估算。',
     },
 
@@ -3946,6 +3950,8 @@ export const translations = {
       outputCapped: 'output dibatasi pada output maksimum',
       renderedPromptNote: 'estimasi prompt hasil render (tokenizer konservatif)',
       upperBoundNote: 'batas atas konservatif: belum ada trader terikat (termasuk posisi maksimum)',
+      observedPromptNote: 'berdasarkan observasi prompt runtime nyata terakhir',
+      observedPromptNotice: 'Basis: input prompt nyata terakhir dari runtime (lebih besar dari estimasi render), bukan hasil render konfigurasi.',
       upperBoundNotice: 'Belum ada trader terikat: angka ini adalah batas atas konservatif, bukan estimasi langsung saat ini.',
     },
 

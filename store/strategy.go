@@ -1067,6 +1067,46 @@ type TokenEstimate struct {
 	DefaultOutputBudget int `json:"default_output_budget"`
 }
 
+// Prompt-basis provenance values. They are the single source of truth for the
+// REST/Agent/UI contract: a basis must never claim "rendered from config" when
+// the number is actually a runtime observation (A5-15).
+const (
+	// PromptBasisRendered: production renderer, configured shape, no live
+	// trader context.
+	PromptBasisRendered = "rendered_prompt"
+	// PromptBasisRenderedWithLiveContext: production renderer including a bound
+	// trader's live positions/orders.
+	PromptBasisRenderedWithLiveContext = "rendered_prompt_with_live_context"
+	// PromptBasisObservedRuntime: the last real runtime prompt input was larger
+	// than the rendered estimate and is the gate basis. This is an observation,
+	// not a configuration render.
+	PromptBasisObservedRuntime = "observed_runtime_prompt"
+	// PromptBasisConservativeUpperBound: no trader is bound; the value is the
+	// MaxPositions conservative upper bound (A5-07).
+	PromptBasisConservativeUpperBound = "conservative_upper_bound"
+)
+
+// ApplyPromptBasis records the gate basis and where it came from. Precedence:
+// conservative upper bound (no bound trader) > observed runtime input >
+// rendered estimate. ObservedInputTokens stays separate from PromptTotal so
+// messages and the UI can distinguish the two (A5-15).
+func (e TokenEstimate) ApplyPromptBasis(basis, observed int, rendered, upperBound bool) TokenEstimate {
+	if !rendered || basis <= 0 {
+		return e
+	}
+	e.PromptTotal = basis
+	switch {
+	case upperBound:
+		e.PromptBasis = PromptBasisConservativeUpperBound
+	case observed > 0:
+		e.PromptBasis = PromptBasisObservedRuntime
+	default:
+		e.PromptBasis = PromptBasisRenderedWithLiveContext
+	}
+	e.ObservedInputTokens = observed
+	return e
+}
+
 // TokenBreakdown shows estimated tokens per component
 type TokenBreakdown struct {
 	SystemPrompt  int `json:"system_prompt"`

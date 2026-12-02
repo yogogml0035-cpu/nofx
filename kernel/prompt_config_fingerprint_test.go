@@ -76,6 +76,7 @@ func TestTokenGateReasonDistinguishesObservedFromRendered(t *testing.T) {
 	require.Less(t, gate.PromptEstimate, gate.ObservedInputTokens)
 	require.Contains(t, gate.Reason, "最近真实运行时 prompt 输入 900000 tokens")
 	require.NotContains(t, gate.Reason, "策略渲染 prompt 估算 900000")
+	require.NotContains(t, gate.Reason, "渲染估算", "observed basis must not be labelled as a rendered estimate")
 
 	// Without the observation, the same gate uses the rendered estimate and
 	// keeps the original wording.

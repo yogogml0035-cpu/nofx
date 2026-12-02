@@ -2394,11 +2394,7 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			boundModels, allDisabled := a.boundModelsForStrategy(storeUserID, existing.ID)
 			basis := a.livePromptBasisForStrategy(storeUserID, existing.ID, &merged)
 			estimate := merged.EstimateTokens()
-			if basis.Rendered && basis.Global > 0 {
-				estimate.PromptTotal = basis.Global
-				estimate.PromptBasis = "rendered_prompt_with_live_context"
-				estimate.ObservedInputTokens = basis.Observed
-			}
+			estimate = estimate.ApplyPromptBasis(basis.Global, basis.Observed, basis.Rendered, basis.UpperBound)
 			estimate = estimate.WithModelLimitsBasis(boundModels, func(model *store.AIModel) int {
 				if model == nil {
 					return basis.Global
@@ -2936,6 +2932,8 @@ type agentPromptBasis struct {
 	// Observed is the runtime observation that raised Global above the rendered
 	// estimate (0 when the global basis is purely rendered). A5-15.
 	Observed int
+	// UpperBound marks the no-bound-trader conservative MaxPositions estimate.
+	UpperBound bool
 }
 
 // livePromptBasisForStrategy is the Agent counterpart of the REST save gate: it
@@ -2953,7 +2951,7 @@ func (a *Agent) livePromptBasisForStrategy(storeUserID, strategyID string, cfg *
 	conservative := func() agentPromptBasis {
 		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
 		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
-		return agentPromptBasis{Global: estimate.InputTokens, NoLive: noLive, Rendered: estimate.Rendered}
+		return agentPromptBasis{Global: estimate.InputTokens, NoLive: noLive, Rendered: estimate.Rendered, UpperBound: true}
 	}
 	if strings.TrimSpace(storeUserID) == "" || strings.TrimSpace(strategyID) == "" {
 		return conservative()

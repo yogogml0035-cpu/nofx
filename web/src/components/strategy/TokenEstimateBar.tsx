@@ -112,6 +112,9 @@ export function TokenEstimateBar({ config, language, strategyId, onTokenCountCha
   // conservative upper bound. It is the right hard-gate basis but must be
   // labeled as an upper bound, not presented as the current live estimate.
   const upperBound = estimate.prompt_basis === 'conservative_upper_bound'
+  // A5-15: the gate basis may be the last real runtime prompt input, which is
+  // larger than the rendered estimate. Never label that value as a render.
+  const observedRuntime = estimate.prompt_basis === 'observed_runtime_prompt'
   const pct = referenceLimit > 0 ? Math.round((required * 100) / referenceLimit) : 0
   const barWidth = Math.min(pct, 100)
 
@@ -152,15 +155,22 @@ export function TokenEstimateBar({ config, language, strategyId, onTokenCountCha
             {strictest?.output_capped ? ` · ${tr('outputCapped')}` : ''}
             {upperBound
               ? ` · ${tr('upperBoundNote')}`
-              : estimate.prompt_total && estimate.prompt_total > 0
-                ? ` · ${tr('renderedPromptNote')}`
-                : ''}
+              : observedRuntime
+                ? ` · ${tr('observedPromptNote')}`
+                : estimate.prompt_total && estimate.prompt_total > 0
+                  ? ` · ${tr('renderedPromptNote')}`
+                  : ''}
           </div>
         </div>
       </div>
       {upperBound && (
         <div className="text-[10px] text-nofx-text-muted" data-testid="token-estimate-upper-bound">
           {tr('upperBoundNotice')}
+        </div>
+      )}
+      {observedRuntime && (
+        <div className="text-[10px] text-nofx-text-muted" data-testid="token-estimate-observed">
+          {tr('observedPromptNotice')}
         </div>
       )}
       {(estimate.notices || []).length > 0 && (

@@ -131,6 +131,37 @@ describe('TokenEstimateBar', () => {
     expect(screen.getByText(/conservative upper bound: no trader is bound yet/)).toBeTruthy()
   })
 
+
+  it('labels an observed-dominated estimate as a runtime observation, not a render (A5-15)', async () => {
+    mockEstimate({
+      total: 75_001,
+      prompt_total: 900_000,
+      prompt_basis: 'observed_runtime_prompt',
+      observed_input_tokens: 900_000,
+      model_limits: [
+        {
+          id: 'small',
+          name: 'Small 128K',
+          context_limit: 128_000,
+          output_budget: 10_000,
+          required: 910_000,
+          usage_pct: 711,
+          level: 'danger',
+        },
+      ],
+      suggestions: [],
+      default_context_limit: 1_000_000,
+      default_output_budget: 10_000,
+    })
+
+    render(<TokenEstimateBar config={config} language="en" />)
+
+    const notice = await screen.findByTestId('token-estimate-observed', {}, { timeout: 3000 })
+    expect(notice.textContent).toContain('last real runtime prompt')
+    expect(screen.getByText(/last real runtime prompt observation/)).toBeTruthy()
+    expect(screen.queryByText(/rendered prompt estimate/)).toBeNull()
+  })
+
   it('falls back to the backend default window when no model is available', async () => {
     mockEstimate({
       total: 352_469,

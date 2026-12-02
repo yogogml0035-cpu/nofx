@@ -128,11 +128,11 @@ func CheckStrategyTokenGateWithContext(fullCfg *store.TraderFullConfig, live *Pr
 	if budget.ObservedInputTokens > budget.PromptEstimate {
 		if result.OutputCapped {
 			result.Reason = fmt.Sprintf(
-				"最近真实运行时 prompt 输入 %d tokens（配置渲染估算 %d tokens%s）+ 有效输出预算 %d（期望 %d 已按有效上限截断），超过模型「%s」的上下文窗口 %d",
+				"最近真实运行时 prompt 输入 %d tokens（配置估算 %d tokens%s）+ 有效输出预算 %d（期望 %d 已按有效上限截断），超过模型「%s」的上下文窗口 %d",
 				budget.ObservedInputTokens, budget.PromptEstimate, positionNote, budget.OutputBudget, budget.DesiredOutputBudget, name, budget.ContextWindow)
 		} else {
 			result.Reason = fmt.Sprintf(
-				"最近真实运行时 prompt 输入 %d tokens（配置渲染估算 %d tokens%s）+ 输出预算 %d，超过模型「%s」的上下文窗口 %d",
+				"最近真实运行时 prompt 输入 %d tokens（配置估算 %d tokens%s）+ 输出预算 %d，超过模型「%s」的上下文窗口 %d",
 				budget.ObservedInputTokens, budget.PromptEstimate, positionNote, budget.OutputBudget, name, budget.ContextWindow)
 		}
 		return result

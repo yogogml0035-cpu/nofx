@@ -130,6 +130,9 @@ func TestStrategyEstimateIncludesBoundTraderPositions(t *testing.T) {
 	require.Greater(t, estimate.PromptTotal, 500_000, "3 positions must add market blocks to the save estimate")
 	require.NotEmpty(t, estimate.ModelLimits)
 	require.Greater(t, estimate.ModelLimits[0].Required, 500_000)
+	require.Equal(t, store.PromptBasisRenderedWithLiveContext, estimate.PromptBasis,
+		"a rendered-dominated basis keeps the rendered label")
+	require.Zero(t, estimate.ObservedInputTokens)
 }
 
 // A4-03: start gate counts live positions; 400K/420K block, 1M allows for the

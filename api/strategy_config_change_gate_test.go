@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -35,6 +36,14 @@ func TestStoppedTraderCanSaveAndStartShrunkStrategy(t *testing.T) {
 	require.Contains(t, w.Body.String(), "STRATEGY_TOKEN_OVER_LIMIT")
 	require.Contains(t, w.Body.String(), "最近真实运行时观测的 prompt 输入 900000")
 	require.NotContains(t, w.Body.String(), "策略渲染 prompt 估算 900000")
+	var rejection struct {
+		TokenEstimate store.TokenEstimate `json:"token_estimate"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rejection))
+	require.Equal(t, store.PromptBasisObservedRuntime, rejection.TokenEstimate.PromptBasis,
+		"an observed-dominated basis must not be labelled as rendered")
+	require.Equal(t, 900_000, rejection.TokenEstimate.ObservedInputTokens)
+	require.Equal(t, 900_000, rejection.TokenEstimate.PromptTotal)
 
 	// Shrink the strategy: the new configuration has a different fingerprint, so
 	// the 900K observation from the old config must not block the save.

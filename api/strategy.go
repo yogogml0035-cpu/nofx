@@ -84,7 +84,7 @@ func withRenderedPromptEstimate(estimate store.TokenEstimate, cfg *store.Strateg
 	prompt := kernel.EstimateStrategyPromptTokens(cfg)
 	if prompt.Rendered && prompt.InputTokens > 0 {
 		estimate.PromptTotal = prompt.InputTokens
-		estimate.PromptBasis = "rendered_prompt"
+		estimate.PromptBasis = store.PromptBasisRendered
 	}
 	return estimate
 }
@@ -199,15 +199,7 @@ func (s *Server) observedPromptBudget(traderID string) (int, string) {
 // bases. Models with no mapped trader use the position-free synthetic estimate
 // rather than another trader's position-heavy worst case.
 func withPromptBasis(estimate store.TokenEstimate, basis strategyPromptBasis, models []*store.AIModel) store.TokenEstimate {
-	if basis.Rendered && basis.Global > 0 {
-		estimate.PromptTotal = basis.Global
-		if basis.UpperBound {
-			estimate.PromptBasis = "conservative_upper_bound"
-		} else {
-			estimate.PromptBasis = "rendered_prompt_with_live_context"
-		}
-		estimate.ObservedInputTokens = basis.Observed
-	}
+	estimate = estimate.ApplyPromptBasis(basis.Global, basis.Observed, basis.Rendered, basis.UpperBound)
 	return estimate.WithModelLimitsBasis(models, func(model *store.AIModel) int {
 		if model == nil {
 			return basis.Global

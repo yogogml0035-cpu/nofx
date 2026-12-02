@@ -607,6 +607,15 @@ func TestAgentStrategySaveIgnoresObservedFromOldConfig(t *testing.T) {
 	// Control: the unchanged config still uses the observation and is rejected.
 	control := a.toolManageStrategy("default", `{"action":"update","strategy_id":"strategy-1","config":{"ai_config":{"indicators":{"klines":{"primary_count":1457}}}},"allow_clamped_update":true}`)
 	require.Contains(t, control, "STRATEGY_TOKEN_OVER_LIMIT", control)
+	require.Contains(t, control, "最近真实运行时观测的 prompt 输入 995000", control)
+	require.NotContains(t, control, "策略渲染 prompt 估算", control)
+	var controlPayload struct {
+		TokenEstimate store.TokenEstimate `json:"token_estimate"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(control), &controlPayload), control)
+	require.Equal(t, store.PromptBasisObservedRuntime, controlPayload.TokenEstimate.PromptBasis,
+		"Agent observed-dominated basis must not be labelled as rendered")
+	require.Equal(t, 995_000, controlPayload.TokenEstimate.ObservedInputTokens)
 
 	// Shrinking the strategy changes the fingerprint, so the stale observation
 	// no longer blocks the save.
