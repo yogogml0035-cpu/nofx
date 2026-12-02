@@ -344,6 +344,28 @@ func formatTraderUpdateError(reason, nextStep string) string {
 	return fmt.Sprintf("这次未能更新机器人：%s。%s。", reason, nextStep)
 }
 
+// traderLivePromptContext loads the trader's DB positions/orders for the gate
+// (A4-03) and its last observed runtime prompt size. On a DB read error it
+// falls back to the conservative MaxPositions upper bound rather than silently
+// assuming no positions.
+func (s *Server) traderLivePromptContext(userID, traderID string) (*kernel.PromptLiveContext, int) {
+	live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+	if s.store != nil {
+		if loaded, err := kernel.LoadTraderLivePromptContext(s.store, traderID); err == nil {
+			live = loaded
+		} else {
+			logger.Infof("⚠️ Failed to load live positions for trader %s; using conservative gate upper bound: %v", traderID, err)
+		}
+	}
+	observed := 0
+	if s.traderManager != nil {
+		if instance, err := s.traderManager.GetTrader(traderID); err == nil {
+			observed = instance.LastPromptInputTokens()
+		}
+	}
+	return &live, observed
+}
+
 // strategyTokenBlocker returns the shared start-gate reason. Kept as a small
 // wrapper for existing callers/tests; REST and Agent both use
 // kernel.CheckStrategyTokenGate so their decisions cannot drift.
@@ -734,7 +756,8 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 			})
 			return
 		}
-		if gate := kernel.CheckStrategyTokenGate(prospective); gate.Blocked {
+		live, observed := s.traderLivePromptContext(userID, traderID)
+		if gate := kernel.CheckStrategyTokenGateWithContext(prospective, live, observed); gate.Blocked {
 			writeTraderUpdateTokenGateError(c, gate, existingTrader.Name)
 			return
 		}
@@ -891,7 +914,8 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 		traderName = fullCfg.Trader.Name
 	}
 
-	tokenGate := kernel.CheckStrategyTokenGate(fullCfg)
+	live, observed := s.traderLivePromptContext(userID, traderID)
+	tokenGate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed)
 	if tokenGate.Blocked {
 		writeTraderTokenGateError(c, tokenGate, traderName)
 		return

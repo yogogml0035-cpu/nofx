@@ -82,11 +82,82 @@ func strategyTokenWarnings(estimate store.TokenEstimate, lang string) []string {
 // kept for the breakdown/suggestions; PromptTotal is the gate basis.
 func withRenderedPromptEstimate(estimate store.TokenEstimate, cfg *store.StrategyConfig) store.TokenEstimate {
 	prompt := kernel.EstimateStrategyPromptTokens(cfg)
-	if prompt.Rendered && prompt.InputTokens > 0 {
-		estimate.PromptTotal = prompt.InputTokens
-		estimate.PromptBasis = "rendered_prompt"
+	return withPromptTotal(estimate, prompt.InputTokens, prompt.Rendered)
+}
+
+func withPromptTotal(estimate store.TokenEstimate, promptTotal int, rendered bool) store.TokenEstimate {
+	if rendered && promptTotal > 0 {
+		estimate.PromptTotal = promptTotal
+		estimate.PromptBasis = "rendered_prompt_with_live_context"
 	}
 	return estimate
+}
+
+// livePromptTotal computes the worst production-rendered prompt across the
+// traders actually bound to the strategy, including each trader's DB open
+// positions (each renders its own market block) and recent orders (A4-03).
+// With no bound trader, or when a live context cannot be loaded, it uses the
+// conservative MaxPositions upper bound instead of pretending there are none.
+func (s *Server) livePromptTotal(userID, strategyID string, cfg *store.StrategyConfig) (int, bool) {
+	if cfg == nil || !kernel.IsAITradingStrategy(cfg) {
+		return 0, false
+	}
+	normalized := *cfg
+	normalized.ClampLimits()
+	conservative := func() (int, bool) {
+		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
+		return estimate.InputTokens, estimate.Rendered
+	}
+	if s.store == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(strategyID) == "" {
+		return conservative()
+	}
+	traders, err := s.store.Trader().ListByStrategyID(userID, strategyID)
+	if err != nil {
+		logger.Warnf("⚠️ Failed to load strategy-bound traders for prompt estimate; using conservative upper bound: %v", err)
+		return conservative()
+	}
+	if len(traders) == 0 {
+		return conservative()
+	}
+	worst := 0
+	rendered := false
+	for _, trader := range traders {
+		if trader == nil {
+			continue
+		}
+		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+		if loaded, loadErr := kernel.LoadTraderLivePromptContext(s.store, trader.ID); loadErr == nil {
+			live = loaded
+		} else {
+			logger.Warnf("⚠️ Failed to load live positions for trader %s; using conservative upper bound: %v", trader.ID, loadErr)
+		}
+		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
+		total := estimate.InputTokens
+		if observed := s.observedPromptInput(trader.ID); observed > total {
+			total = observed
+		}
+		if estimate.Rendered {
+			rendered = true
+		}
+		if total > worst {
+			worst = total
+		}
+	}
+	if worst == 0 {
+		return conservative()
+	}
+	return worst, rendered
+}
+
+func (s *Server) observedPromptInput(traderID string) int {
+	if s == nil || s.traderManager == nil {
+		return 0
+	}
+	if instance, err := s.traderManager.GetTrader(traderID); err == nil {
+		return instance.LastPromptInputTokens()
+	}
+	return 0
 }
 
 // strategyTokenRejectionMessage is the localized 400 body when every bound
@@ -109,7 +180,8 @@ func (s *Server) handleEstimateTokens(c *gin.Context) {
 	}
 
 	models, allDisabled := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
-	estimate := withRenderedPromptEstimate(req.Config.EstimateTokens(), &req.Config).WithModelLimits(models)
+	promptTotal, rendered := s.livePromptTotal(optionalUserIDFromRequest(c), req.StrategyID, &req.Config)
+	estimate := withPromptTotal(req.Config.EstimateTokens(), promptTotal, rendered).WithModelLimits(models)
 	if allDisabled {
 		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(req.Config.Language))
 	}
@@ -217,9 +289,10 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	beforeClamp := *req.Config
 	req.Config.ClampLimits()
 
-	// A strategy template has no bound traders yet, so it has no model window
-	// warnings and must never be blocked by a default the user did not bind.
-	estimate := withRenderedPromptEstimate(req.Config.EstimateTokens(), req.Config).WithModelLimits(nil)
+	// A strategy template has no bound traders yet; evaluate with the conservative
+	// MaxPositions upper bound so a later binding cannot silently overflow.
+	promptTotal, rendered := s.livePromptTotal(userID, "", req.Config)
+	estimate := withPromptTotal(req.Config.EstimateTokens(), promptTotal, rendered).WithModelLimits(nil)
 
 	// Serialize configuration
 	configJSON, err := json.Marshal(req.Config)
@@ -324,7 +397,8 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	// bindings means no model warnings and no hard rejection; all-disabled
 	// bindings fall back to the default with an informational notice.
 	boundModels, allDisabled := s.strategyWarningModels(userID, strategyID)
-	estimate := withRenderedPromptEstimate(mergedConfig.EstimateTokens(), &mergedConfig).WithModelLimits(boundModels)
+	promptTotal, rendered := s.livePromptTotal(userID, strategyID, &mergedConfig)
+	estimate := withPromptTotal(mergedConfig.EstimateTokens(), promptTotal, rendered).WithModelLimits(boundModels)
 	if allDisabled {
 		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(mergedConfig.Language))
 	}

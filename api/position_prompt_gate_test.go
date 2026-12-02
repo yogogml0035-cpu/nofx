@@ -1,0 +1,250 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+
+	"nofx/auth"
+	"nofx/store"
+)
+
+func insertOpenPosition(t *testing.T, s *Server, traderID, symbol string, index int) {
+	t.Helper()
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, s.store.GormDB().Create(&store.TraderPosition{
+		TraderID:        traderID,
+		Symbol:          symbol,
+		Side:            "LONG",
+		Quantity:        0.05,
+		EntryQuantity:   0.05,
+		EntryPrice:      65000 + float64(index)*10,
+		EntryTime:       now - 3_600_000,
+		Status:          store.PositionStatusOpen,
+		EntryTimeSource: "db_position",
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}).Error)
+}
+
+func insertClosedOrder(t *testing.T, s *Server, traderID, symbol string, index int) {
+	t.Helper()
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, s.store.GormDB().Create(&store.TraderPosition{
+		TraderID:       traderID,
+		Symbol:         symbol,
+		Side:           "LONG",
+		Quantity:       0.05,
+		EntryQuantity:  0.05,
+		EntryPrice:     64000 + float64(index),
+		ExitPrice:      64500 + float64(index),
+		EntryTime:      now - 7_200_000,
+		ExitTime:       now - 3_600_000,
+		Status:         store.PositionStatusClosed,
+		RealizedPnL:    12.5,
+		GrossPnL:       13.1,
+		NetPnL:         12.5,
+		EntryFee:       0.3,
+		ExitFee:        0.3,
+		Leverage:       5,
+		ExitSource:     "model",
+		OpenDecisionID: 1,
+		PnLSource:      "exchange_prices",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}).Error)
+}
+
+func createStrategy352(t *testing.T, s *Server, id string) {
+	t.Helper()
+	cfg := estimateScenarioConfig()
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.NoError(t, s.store.Strategy().Create(&store.Strategy{
+		ID: id, UserID: apiTestUser, Name: id, Config: string(raw),
+	}))
+}
+
+func bindTraderToStrategy352(t *testing.T, s *Server, traderID, modelID, strategyID string) {
+	t.Helper()
+	createHotTrader(t, s, traderID, modelID)
+	record, err := s.store.Trader().GetByID(traderID)
+	require.NoError(t, err)
+	record.StrategyID = strategyID
+	require.NoError(t, s.store.Trader().Update(record))
+}
+
+func estimateTokensWithJWT(t *testing.T, s *Server, cfg store.StrategyConfig, strategyID string) *httptest.ResponseRecorder {
+	t.Helper()
+	oldSecret := auth.JWTSecret
+	auth.SetJWTSecret("position-gate-test-secret")
+	t.Cleanup(func() { auth.JWTSecret = oldSecret })
+	token, err := auth.GenerateJWT(apiTestUser, "test@example.com")
+	require.NoError(t, err)
+	body, err := json.Marshal(map[string]any{"config": cfg, "strategy_id": strategyID})
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/strategies/estimate-tokens", strings.NewReader(string(body)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Authorization", "Bearer "+token)
+	s.handleEstimateTokens(c)
+	return w
+}
+
+// A4-03: strategy save/estimate must use the bound trader's real positions,
+// including each position's market block.
+func TestStrategyEstimateIncludesBoundTraderPositions(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createStrategy352(t, s, "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-pos", "big", "strategy-352")
+	insertOpenPosition(t, s, "trader-pos", "BTCUSDT", 0)
+	insertOpenPosition(t, s, "trader-pos", "ETHUSDT", 1)
+	insertOpenPosition(t, s, "trader-pos", "BTCUSDT", 2)
+
+	cfg := estimateScenarioConfig()
+	w := estimateTokensWithJWT(t, s, cfg, "strategy-352")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var estimate store.TokenEstimate
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &estimate))
+	require.Greater(t, estimate.PromptTotal, 500_000, "3 positions must add market blocks to the save estimate")
+	require.NotEmpty(t, estimate.ModelLimits)
+	require.Greater(t, estimate.ModelLimits[0].Required, 500_000)
+}
+
+// A4-03: start gate counts live positions; 400K/420K block, 1M allows for the
+// 352K shape with 3 positions.
+func TestStartGateCountsPositionMarketBlocks(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
+	createHotModel(t, s, "big", "Big 1M", "qwen", 1_000_000, 65_536)
+	createStrategy352(t, s, "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-400", "win400", "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-1m", "big", "strategy-352")
+	for _, id := range []string{"trader-400", "trader-1m"} {
+		insertOpenPosition(t, s, id, "BTCUSDT", 0)
+		insertOpenPosition(t, s, id, "ETHUSDT", 1)
+		insertOpenPosition(t, s, id, "BTCUSDT", 2)
+	}
+
+	w := callHandler(t, s.handleStartTrader, http.MethodPost, "/api/traders/trader-400/start", "",
+		gin.Params{{Key: "id", Value: "trader-400"}})
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
+	require.Contains(t, w.Body.String(), `"position_count":3`)
+
+	w = callHandler(t, s.handleStartTrader, http.MethodPost, "/api/traders/trader-1m/start", "",
+		gin.Params{{Key: "id", Value: "trader-1m"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+// A4-03: 10 open positions + recent closed orders exceed 1M for a 352K strategy.
+func TestStartGateBlocksTenPositionsOnOneMillion(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createStrategy352(t, s, "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-ten", "big", "strategy-352")
+	for i := 0; i < 10; i++ {
+		symbol := "BTCUSDT"
+		if i%2 == 1 {
+			symbol = "ETHUSDT"
+		}
+		insertOpenPosition(t, s, "trader-ten", symbol, i)
+	}
+	for i := 0; i < 50; i++ {
+		insertClosedOrder(t, s, "trader-ten", "BTCUSDT", i)
+	}
+
+	w := callHandler(t, s.handleStartTrader, http.MethodPost, "/api/traders/trader-ten/start", "",
+		gin.Params{{Key: "id", Value: "trader-ten"}})
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"position_count":10`)
+	require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
+}
+
+// A4-03 + A3-01: a running trader with 3 positions on a 1M model cannot be
+// shrunk to 400K; the old fourth-round check ignored position blocks.
+func TestModelShrinkCountsRunningTraderPositions(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createStrategy352(t, s, "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-pos", "big", "strategy-352")
+	insertOpenPosition(t, s, "trader-pos", "BTCUSDT", 0)
+	insertOpenPosition(t, s, "trader-pos", "ETHUSDT", 1)
+	insertOpenPosition(t, s, "trader-pos", "BTCUSDT", 2)
+	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-pos", true))
+	loadHotTraders(t, s)
+	waitTraderRunning(t, s, "trader-pos")
+
+	small := 400_000
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayloadForce("big", &small, nil, false), nil)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
+	require.Contains(t, w.Body.String(), `"position_count":3`)
+	model, err := s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, model.ContextWindow)
+	stored, err := s.store.Trader().GetByID("trader-pos")
+	require.NoError(t, err)
+	require.True(t, stored.IsRunning)
+}
+
+// A4-03: no positions keeps the A3-03 400K/420K/1M behavior.
+func TestNoPositionStartGateKeepsA303Windows(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
+	createHotModel(t, s, "win420", "Win 420K", "deepseek", 420_000, 65_536)
+	createStrategy352(t, s, "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-400", "win400", "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-420", "win420", "strategy-352")
+	for _, id := range []string{"trader-400", "trader-420"} {
+		w := callHandler(t, s.handleStartTrader, http.MethodPost, "/api/traders/"+id+"/start", "",
+			gin.Params{{Key: "id", Value: id}})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		// stop again to keep the test isolated
+		require.NoError(t, s.store.Trader().MarkStopped(apiTestUser, id, store.TraderStopReasonManual))
+	}
+}
+
+// A4-03: strategy save uses the bound trader's real positions. 352K + 3
+// positions fits 1M (save 200) but not 400K (save 400 with required >500K).
+func TestStrategySaveUsesBoundTraderPositionBlocks(t *testing.T) {
+	t.Run("1M fits", func(t *testing.T) {
+		s := newHotReloadEnv(t)
+		createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+		createStrategy352(t, s, "strategy-352")
+		bindTraderToStrategy352(t, s, "trader-pos", "big", "strategy-352")
+		for i, symbol := range []string{"BTCUSDT", "ETHUSDT", "BTCUSDT"} {
+			insertOpenPosition(t, s, "trader-pos", symbol, i)
+		}
+		w := updateStrategyViaAPI(t, s, "strategy-352", estimateScenarioConfig())
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	})
+	t.Run("400K blocked", func(t *testing.T) {
+		s := newHotReloadEnv(t)
+		createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
+		createStrategy352(t, s, "strategy-352")
+		bindTraderToStrategy352(t, s, "trader-pos", "win400", "strategy-352")
+		for i, symbol := range []string{"BTCUSDT", "ETHUSDT", "BTCUSDT"} {
+			insertOpenPosition(t, s, "trader-pos", symbol, i)
+		}
+		w := updateStrategyViaAPI(t, s, "strategy-352", estimateScenarioConfig())
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		require.Contains(t, w.Body.String(), "STRATEGY_TOKEN_OVER_LIMIT")
+		var rejection struct {
+			TokenEstimate store.TokenEstimate `json:"token_estimate"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rejection))
+		require.Greater(t, rejection.TokenEstimate.PromptTotal, 500_000)
+		require.NotEmpty(t, rejection.TokenEstimate.ModelLimits)
+		require.Greater(t, rejection.TokenEstimate.ModelLimits[0].Required, 500_000)
+	})
+}

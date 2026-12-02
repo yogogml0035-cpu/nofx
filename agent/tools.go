@@ -2327,10 +2327,11 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
 			boundModels, allDisabled := a.boundModelsForStrategy(storeUserID, existing.ID)
+			promptTotal, rendered := a.livePromptTotalForStrategy(storeUserID, existing.ID, &merged)
 			estimate := merged.EstimateTokens()
-			if prompt := kernel.EstimateStrategyPromptTokens(&merged); prompt.Rendered && prompt.InputTokens > 0 {
-				estimate.PromptTotal = prompt.InputTokens
-				estimate.PromptBasis = "rendered_prompt"
+			if rendered && promptTotal > 0 {
+				estimate.PromptTotal = promptTotal
+				estimate.PromptBasis = "rendered_prompt_with_live_context"
 			}
 			estimate = estimate.WithModelLimits(boundModels)
 			if allDisabled {
@@ -2710,7 +2711,8 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 			})
 			return string(payload)
 		}
-		gate := kernel.CheckStrategyTokenGate(prospective)
+		live, observed := a.traderLivePromptContext(storeUserID, traderID)
+		gate := kernel.CheckStrategyTokenGateWithContext(prospective, live, observed)
 		if gate.Blocked {
 			payload, _ := json.Marshal(map[string]any{
 				"error":      "trader update blocked by the token gate: " + gate.Reason,
@@ -2845,6 +2847,87 @@ func (a *Agent) runStartedTrader(storeUserID, traderID string, run func() error)
 	}
 }
 
+// livePromptTotalForStrategy is the Agent counterpart of the REST save gate: it
+// takes the worst production-rendered prompt across bound traders, including
+// each trader's DB positions/orders, and falls back to the conservative
+// MaxPositions upper bound when no live context is available (A4-03).
+func (a *Agent) livePromptTotalForStrategy(storeUserID, strategyID string, cfg *store.StrategyConfig) (int, bool) {
+	if a == nil || a.store == nil || cfg == nil || !kernel.IsAITradingStrategy(cfg) {
+		return 0, false
+	}
+	normalized := *cfg
+	normalized.ClampLimits()
+	conservative := func() (int, bool) {
+		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
+		return estimate.InputTokens, estimate.Rendered
+	}
+	if strings.TrimSpace(storeUserID) == "" || strings.TrimSpace(strategyID) == "" {
+		return conservative()
+	}
+	traders, err := a.store.Trader().ListByStrategyID(storeUserID, strategyID)
+	if err != nil || len(traders) == 0 {
+		if err != nil {
+			a.logger.Warn("failed to list bound traders for prompt estimate; using conservative upper bound", "error", err)
+		}
+		return conservative()
+	}
+	worst := 0
+	rendered := false
+	for _, trader := range traders {
+		if trader == nil {
+			continue
+		}
+		live, loadErr := kernel.LoadTraderLivePromptContext(a.store, trader.ID)
+		if loadErr != nil {
+			a.logger.Warn("failed to load live positions for prompt estimate; using conservative upper bound",
+				"trader_id", trader.ID, "error", loadErr)
+			live = kernel.ConservativePromptLiveContext(store.MaxPositions)
+		}
+		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
+		total := estimate.InputTokens
+		if a.traderManager != nil {
+			if instance, getErr := a.traderManager.GetTrader(trader.ID); getErr == nil {
+				if observed := instance.LastPromptInputTokens(); observed > total {
+					total = observed
+				}
+			}
+		}
+		if estimate.Rendered {
+			rendered = true
+		}
+		if total > worst {
+			worst = total
+		}
+	}
+	if worst == 0 {
+		return conservative()
+	}
+	return worst, rendered
+}
+
+// traderLivePromptContext loads the trader's DB positions/orders for the gate
+// (A4-03) plus the last observed runtime prompt size. A DB error falls back to
+// the conservative MaxPositions upper bound instead of assuming no positions.
+func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.PromptLiveContext, int) {
+	live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+	if a.store != nil {
+		if loaded, err := kernel.LoadTraderLivePromptContext(a.store, traderID); err == nil {
+			live = loaded
+		} else {
+			a.logger.Warn("failed to load live positions for trader gate; using conservative upper bound",
+				"trader_id", traderID, "error", err)
+		}
+	}
+	observed := 0
+	if a.traderManager != nil {
+		if instance, err := a.traderManager.GetTrader(traderID); err == nil {
+			observed = instance.LastPromptInputTokens()
+		}
+	}
+	return &live, observed
+}
+
 func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	if traderID == "" {
 		return `{"error":"trader_id is required for start"}`
@@ -2871,7 +2954,8 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	}
 	// REST and Agent share the same start gate. A blocked start must not remove,
 	// load, run, or mark the trader as running.
-	gate := kernel.CheckStrategyTokenGate(fullCfg)
+	live, observed := a.traderLivePromptContext(storeUserID, traderID)
+	gate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed)
 	if gate.Blocked {
 		result, _ := json.Marshal(map[string]any{
 			"error":                 "trader start blocked by the token gate: " + gate.Reason,

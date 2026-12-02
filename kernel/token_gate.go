@@ -28,6 +28,10 @@ type StrategyTokenGateResult struct {
 	// the gate basis. EstimateTotal remains the legacy config-only estimate for
 	// diagnostics; the two are intentionally different.
 	PromptEstimate int `json:"prompt_estimate"`
+	// PositionCount / RecentOrderCount record the live context included in the
+	// estimate (A4-03). Each position also renders its own market block.
+	PositionCount    int `json:"position_count,omitempty"`
+	RecentOrderCount int `json:"recent_order_count,omitempty"`
 }
 
 // CheckStrategyTokenGate resolves the strategy against the trader's bound model
@@ -36,6 +40,12 @@ type StrategyTokenGateResult struct {
 // AI_MAX_TOKENS when set) instead of being an independent blocker: a small
 // model runs at its cap rather than becoming permanently unstartable.
 func CheckStrategyTokenGate(fullCfg *store.TraderFullConfig) StrategyTokenGateResult {
+	return CheckStrategyTokenGateWithContext(fullCfg, nil, 0)
+}
+
+// CheckStrategyTokenGateWithContext includes the trader's live positions/orders
+// (and, when available, the last real runtime prompt input) in the gate basis.
+func CheckStrategyTokenGateWithContext(fullCfg *store.TraderFullConfig, live *PromptLiveContext, observedInputTokens int) StrategyTokenGateResult {
 	result := StrategyTokenGateResult{}
 	if fullCfg == nil || fullCfg.Strategy == nil || fullCfg.AIModel == nil {
 		return result
@@ -67,7 +77,7 @@ func CheckStrategyTokenGate(fullCfg *store.TraderFullConfig) StrategyTokenGateRe
 		result.Notices = append(result.Notices, "模型已禁用，无法启动；请先在模型配置中启用")
 		return result
 	}
-	budget := EvaluateStrategyPromptBudget(&cfg, model, 0)
+	budget := EvaluateStrategyPromptBudgetWithContext(&cfg, model, observedInputTokens, live)
 
 	result.ModelID = model.ID
 	result.ModelName = name
@@ -79,6 +89,8 @@ func CheckStrategyTokenGate(fullCfg *store.TraderFullConfig) StrategyTokenGateRe
 	result.OutputCapped = budget.OutputCapped
 	result.EstimateTotal = budget.ConfigEstimate
 	result.PromptEstimate = budget.PromptEstimate
+	result.PositionCount = budget.PositionCount
+	result.RecentOrderCount = budget.RecentOrderCount
 
 	if budget.OutputCapped {
 		result.Notices = append(result.Notices, fmt.Sprintf(
@@ -96,14 +108,18 @@ func CheckStrategyTokenGate(fullCfg *store.TraderFullConfig) StrategyTokenGateRe
 	}
 
 	result.Blocked = true
+	positionNote := ""
+	if budget.PositionCount > 0 {
+		positionNote = fmt.Sprintf("（含 %d 个持仓的行情块）", budget.PositionCount)
+	}
 	if result.OutputCapped {
 		result.Reason = fmt.Sprintf(
-			"策略渲染 prompt 估算 %d tokens + 有效输出预算 %d（期望 %d 已按有效上限截断），超过模型「%s」的上下文窗口 %d",
-			budget.InputTokens, budget.OutputBudget, budget.DesiredOutputBudget, name, budget.ContextWindow)
+			"策略渲染 prompt 估算 %d tokens%s + 有效输出预算 %d（期望 %d 已按有效上限截断），超过模型「%s」的上下文窗口 %d",
+			budget.InputTokens, positionNote, budget.OutputBudget, budget.DesiredOutputBudget, name, budget.ContextWindow)
 	} else {
 		result.Reason = fmt.Sprintf(
-			"策略渲染 prompt 估算 %d tokens + 输出预算 %d，超过模型「%s」的上下文窗口 %d",
-			budget.InputTokens, budget.OutputBudget, name, budget.ContextWindow)
+			"策略渲染 prompt 估算 %d tokens%s + 输出预算 %d，超过模型「%s」的上下文窗口 %d",
+			budget.InputTokens, positionNote, budget.OutputBudget, name, budget.ContextWindow)
 	}
 	return result
 }

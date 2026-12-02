@@ -847,12 +847,24 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	// DB configuration can change while the trader is not in memory, and an
 	// auto-started blocked config would fail every decision cycle.
 	if traderCfg.IsRunning {
-		gate := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
+		// A4-03: include the trader's DB positions/orders (each position renders
+		// its own market block) so a restart gate cannot pass a prompt the first
+		// runtime cycle rejects.
+		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+		if st != nil {
+			if loaded, err := kernel.LoadTraderLivePromptContext(st, traderCfg.ID); err == nil {
+				live = loaded
+			} else {
+				logger.Warnf("%s ⚠️ Failed to load live positions for auto-start gate; using conservative upper bound: %v",
+					traderLogTag(traderCfg.ID, traderCfg.Name), err)
+			}
+		}
+		gate := kernel.CheckStrategyTokenGateWithContext(&store.TraderFullConfig{
 			Trader:   traderCfg,
 			AIModel:  aiModelCfg,
 			Exchange: exchangeCfg,
 			Strategy: strategyRow,
-		})
+		}, &live, 0)
 		if gate.Blocked {
 			logger.Warnf("%s ⛔ Auto-start blocked by token gate: %s", traderLogTag(traderCfg.ID, traderCfg.Name), gate.Reason)
 			if st != nil {

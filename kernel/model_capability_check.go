@@ -23,6 +23,8 @@ type ModelCapabilityImpact struct {
 	PromptEstimate int    `json:"prompt_estimate"`
 	InputTokens    int    `json:"input_tokens"`
 	Required       int    `json:"required"`
+	PositionCount  int    `json:"position_count,omitempty"`
+	RecentOrders   int    `json:"recent_order_count,omitempty"`
 }
 
 // CheckModelCapabilityChange evaluates every running trader bound to the
@@ -66,12 +68,17 @@ func CheckModelCapabilityChange(st *store.Store, userID string, oldModel, update
 		if observedInput != nil {
 			observed = observedInput(trader.ID)
 		}
-		newBudget := EvaluateStrategyPromptBudget(&cfg, updatedModel, observed)
+		live, liveErr := LoadTraderLivePromptContext(st, trader.ID)
+		if liveErr != nil {
+			logger.Warnf("⚠️ Failed to load live positions/orders for trader %s; using conservative upper bound: %v", trader.ID, liveErr)
+			live = ConservativePromptLiveContext(store.MaxPositions)
+		}
+		newBudget := EvaluateStrategyPromptBudgetWithContext(&cfg, updatedModel, observed, &live)
 		if !newBudget.Applicable || !newBudget.Blocked {
 			continue
 		}
 		if oldModel != nil {
-			oldBudget := EvaluateStrategyPromptBudget(&cfg, oldModel, observed)
+			oldBudget := EvaluateStrategyPromptBudgetWithContext(&cfg, oldModel, observed, &live)
 			if oldBudget.Applicable && oldBudget.Blocked {
 				// Already over budget before this update; the change does not
 				// create a new regression (the existing auto-start/start gates
@@ -102,6 +109,8 @@ func CheckModelCapabilityChange(st *store.Store, userID string, oldModel, update
 			PromptEstimate: newBudget.PromptEstimate,
 			InputTokens:    newBudget.InputTokens,
 			Required:       newBudget.Required,
+			PositionCount:  newBudget.PositionCount,
+			RecentOrders:   newBudget.RecentOrderCount,
 		})
 	}
 	return impacts, nil
