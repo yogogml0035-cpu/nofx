@@ -1184,6 +1184,7 @@ export const translations = {
       tokenEstimate: 'Token Estimate',
       tokenEstimating: 'Estimating...',
       tokenTooltip: 'Compared with the model context window in effect',
+      outputCapped: 'output capped at max output',
     },
 
     // Metric Tooltip
@@ -1317,10 +1318,10 @@ export const translations = {
       testingConnection: 'Testing...',
       contextWindow: 'Context Window',
       contextWindowHint:
-        'Model context window in tokens (prompt + completion). Defaults to 1,000,000 (1M); set the actual window for small-context or relay models.',
-      maxOutputTokens: 'Max Output Tokens',
+        'Model context window in tokens (prompt + completion). A new model defaults to 1,000,000 (1M); an existing model keeps its saved value. Set the actual window for small-context or relay models.',
+      maxOutputTokens: 'Max Output Tokens (incl. thinking)',
       maxOutputTokensHint:
-        'Model completion ceiling in tokens. Defaults to 65,536 and must not exceed the context window.',
+        'Per-request output cap in tokens, including hidden thinking. When AI_MAX_TOKENS is set, the request sends the smaller of it and this value; the effort budget is also capped here. Defaults to 65,536; must not exceed the context window.',
       capabilityPositive: 'Context window and max output tokens must be positive integers.',
       capabilityExceedsWindow: 'Max output tokens cannot exceed the context window.',
     },
@@ -2568,6 +2569,7 @@ export const translations = {
       tokenEstimate: 'Token 预估',
       tokenEstimating: '预估中...',
       tokenTooltip: '按实际生效的模型上下文窗口计算',
+      outputCapped: '输出按最大输出截断',
     },
 
     // Metric Tooltip
@@ -2695,10 +2697,10 @@ export const translations = {
       testingConnection: '测试中...',
       contextWindow: '上下文窗口长度',
       contextWindowHint:
-        '模型可用的上下文 token 数（提示词 + 输出共享）。默认 1,000,000（1M）；小上下文模型或第三方 relay 请按实际能力填写。',
-      maxOutputTokens: '最大输出 Token',
+        '模型可用的上下文 token 数（提示词 + 输出共享）。新模型默认 1,000,000（1M），已有模型保留已保存值；小上下文模型或第三方 relay 请按实际能力填写。',
+      maxOutputTokens: '最大输出 Token（含思考）',
       maxOutputTokensHint:
-        '模型单次回复的输出上限（token）。默认 65,536，且不能超过上下文窗口长度。',
+        '单次请求的输出上限（token，含隐藏思考）。设置 AI_MAX_TOKENS 时，请求取它与本值的较小者；思考强度预算也会被本值截断。默认 65,536，且不能超过上下文窗口长度。',
       capabilityPositive: '上下文窗口长度和最大输出 Token 必须是正整数。',
       capabilityExceedsWindow: '最大输出 Token 不能超过上下文窗口长度。',
     },
@@ -3890,6 +3892,7 @@ export const translations = {
       tokenEstimate: 'Estimasi Token',
       tokenEstimating: 'Mengestimasi...',
       tokenTooltip: 'Dibandingkan dengan jendela konteks model yang berlaku',
+      outputCapped: 'output dibatasi pada output maksimum',
     },
 
     // Metric Tooltip
@@ -4019,10 +4022,10 @@ export const translations = {
       testingConnection: 'Menguji...',
       contextWindow: 'Jendela Konteks',
       contextWindowHint:
-        'Ukuran jendela konteks model dalam token (prompt + completion). Default 1.000.000 (1M); isi sesuai kemampuan model relay atau konteks kecil.',
-      maxOutputTokens: 'Token Output Maksimum',
+        'Ukuran jendela konteks model dalam token (prompt + completion). Model baru memakai default 1.000.000 (1M); model yang sudah ada mempertahankan nilainya. Isi sesuai kemampuan model relay atau konteks kecil.',
+      maxOutputTokens: 'Token Output Maksimum (termasuk thinking)',
       maxOutputTokensHint:
-        'Batas output model dalam token. Default 65.536 dan tidak boleh melebihi jendela konteks.',
+        'Batas output per permintaan dalam token, termasuk thinking tersembunyi. Jika AI_MAX_TOKENS diatur, permintaan memakai nilai terkecil di antara keduanya; anggaran effort juga dibatasi di sini. Default 65.536 dan tidak boleh melebihi jendela konteks.',
       capabilityPositive: 'Jendela konteks dan token output maksimum harus bilangan bulat positif.',
       capabilityExceedsWindow: 'Token output maksimum tidak boleh melebihi jendela konteks.',
     },

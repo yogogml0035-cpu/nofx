@@ -9,7 +9,11 @@ interface ModelLimit {
   id?: string
   name: string
   context_limit: number
+  desired_output_budget?: number
   output_budget: number
+  output_capped?: boolean
+  context_exceeded?: boolean
+  invalid_capability?: boolean
   required: number
   usage_pct: number
   level: string
@@ -28,10 +32,11 @@ interface TokenEstimateResult {
 interface TokenEstimateBarProps {
   config: StrategyConfig | null
   language: Language
+  strategyId?: string
   onTokenCountChange?: (total: number) => void
 }
 
-export function TokenEstimateBar({ config, language, onTokenCountChange }: TokenEstimateBarProps) {
+export function TokenEstimateBar({ config, language, strategyId, onTokenCountChange }: TokenEstimateBarProps) {
   const [estimate, setEstimate] = useState<TokenEstimateResult | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -57,7 +62,7 @@ export function TokenEstimateBar({ config, language, onTokenCountChange }: Token
         const response = await fetch(`${API_BASE}/api/strategies/estimate-tokens`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ config }),
+          body: JSON.stringify({ config, strategy_id: strategyId || undefined }),
         })
         if (response.ok) {
           const data = await response.json()
@@ -76,7 +81,7 @@ export function TokenEstimateBar({ config, language, onTokenCountChange }: Token
         clearTimeout(debounceRef.current)
       }
     }
-  }, [config])
+  }, [config, strategyId])
 
   if (!config) return null
 
@@ -104,7 +109,9 @@ export function TokenEstimateBar({ config, language, onTokenCountChange }: Token
 
   let barColor = '#0ECB81' // green
   let textColor = '#848E9C'
-  if (pct >= 100) {
+  // Exactly 100% is allowed by the gate; only an overflow is red. The
+  // save warning uses the same strict ">" comparison.
+  if (pct > 100) {
     barColor = '#F6465D' // red
     textColor = '#F6465D'
   } else if (pct >= 80) {
@@ -121,6 +128,7 @@ export function TokenEstimateBar({ config, language, onTokenCountChange }: Token
         >
           <div
             className="h-full rounded-full transition-all duration-500"
+            data-testid="token-estimate-fill"
             style={{ width: `${barWidth}%`, background: barColor }}
           />
         </div>
@@ -133,6 +141,7 @@ export function TokenEstimateBar({ config, language, onTokenCountChange }: Token
             {tr('tokenTooltip')} (~{required.toLocaleString()} /{' '}
             {referenceLimit > 0 ? referenceLimit.toLocaleString() : estimate.total.toLocaleString()})
             {strictest ? ` · ${strictest.name}` : ''}
+            {strictest?.output_capped ? ` · ${tr('outputCapped')}` : ''}
           </div>
         </div>
       </div>

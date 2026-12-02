@@ -19,6 +19,7 @@ import { DeepVoidBackground } from '../common/DeepVoidBackground'
 import { ExchangeConfigModal } from './ExchangeConfigModal'
 import { TelegramConfigModal } from './TelegramConfigModal'
 import { ModelConfigModal } from './ModelConfigModal'
+import { buildModelConfigPayload } from '../../lib/modelConfigPayload'
 import { ConfigStatusGrid } from './ConfigStatusGrid'
 import { TradersList } from './TradersList'
 import {
@@ -413,22 +414,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         customModelName: '',
         enabled: false,
       }),
-      buildRequest: (models) => ({
-        models: Object.fromEntries(
-          models.map((model) => [
-            model.provider,
-            {
-              enabled: model.enabled,
-              api_key: model.apiKey || '',
-              custom_api_url: model.customApiUrl || '',
-              custom_model_name: model.customModelName || '',
-              reasoning_effort: model.reasoningEffort || 'low',
-              context_window: model.contextWindow,
-              max_output_tokens: model.maxOutputTokens,
-            },
-          ])
-        ),
-      }),
+      buildRequest: (models) => buildModelConfigPayload(models),
       updateApi: api.updateModelConfigs,
       refreshApi: api.getModelConfigs,
       setItems: (items) => {
@@ -492,22 +478,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         updatedModels = [...(allModels || []), newModel]
       }
 
-      const request = {
-        models: Object.fromEntries(
-          updatedModels.map((model) => [
-            model.provider,
-            {
-              enabled: model.enabled,
-              api_key: model.apiKey || '',
-              custom_api_url: model.customApiUrl || '',
-              custom_model_name: model.customModelName || '',
-              reasoning_effort: model.reasoningEffort || 'low',
-              context_window: model.contextWindow,
-              max_output_tokens: model.maxOutputTokens,
-            },
-          ])
-        ),
-      }
+      const request = buildModelConfigPayload(updatedModels)
 
       await api.updateModelConfigs(request)
       toast.success(t('aiTradersToast.modelConfigUpdated', language))

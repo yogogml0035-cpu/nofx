@@ -1118,6 +1118,7 @@ export function StrategyStudioPage() {
                   <TokenEstimateBar
                     config={editingConfig}
                     language={language}
+                    strategyId={selectedStrategy?.id}
                   />
                 </div>
               )}

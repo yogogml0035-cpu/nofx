@@ -19,6 +19,20 @@ describe('TokenEstimateBar', () => {
     vi.unstubAllGlobals()
   })
 
+  it('sends the selected strategy id so warnings use bound models', async () => {
+    const fetchMock = mockEstimate({
+      total: 1_000,
+      model_limits: [],
+      suggestions: [],
+      default_context_limit: 1_000_000,
+      default_output_budget: 10_000,
+    })
+    render(<TokenEstimateBar config={config} language="en" strategyId="strategy-1" />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled(), { timeout: 3000 })
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+    expect(body.strategy_id).toBe('strategy-1')
+  })
+
   it('uses the configured 128K model window instead of a fixed 200K reference', async () => {
     mockEstimate({
       total: 352_469,
@@ -41,6 +55,37 @@ describe('TokenEstimateBar', () => {
     render(<TokenEstimateBar config={config} language="en" />)
 
     await waitFor(() => expect(screen.getByText('283%')).toBeTruthy(), { timeout: 3000 })
+  })
+
+  it('shows exactly 100% as yellow, not red, because the gate allows equality', async () => {
+    mockEstimate({
+      total: 90_000,
+      model_limits: [
+        {
+          id: 'exact',
+          name: 'Exact 100K',
+          context_limit: 100_000,
+          desired_output_budget: 10_000,
+          output_budget: 10_000,
+          output_capped: false,
+          context_exceeded: false,
+          required: 100_000,
+          usage_pct: 100,
+          level: 'warning',
+        },
+      ],
+      suggestions: [],
+      default_context_limit: 1_000_000,
+      default_output_budget: 10_000,
+    })
+
+    render(<TokenEstimateBar config={config} language="en" />)
+
+    await waitFor(() => expect(screen.getByText('100%')).toBeTruthy(), { timeout: 3000 })
+    const fill = screen.getByTestId('token-estimate-fill')
+    const style = fill.getAttribute('style') || ''
+    expect(style).toContain('240, 185, 11')
+    expect(style).not.toContain('246, 70, 93')
   })
 
   it('falls back to the backend default window when no model is available', async () => {

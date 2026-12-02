@@ -9,6 +9,7 @@ import { TelegramConfigModal } from '../components/trader/TelegramConfigModal'
 import { ModelConfigModal } from '../components/trader/ModelConfigModal'
 import type { Exchange, AIModel, ExchangeAccountState, ReasoningEffort } from '../types'
 import { formatTokenLimit } from '../lib/tokenLimits'
+import { buildModelConfigPayload } from '../lib/modelConfigPayload'
 
 type Tab = 'account' | 'models' | 'exchanges' | 'telegram'
 
@@ -176,19 +177,7 @@ export function SettingsPage() {
         }]
       }
 
-      const request = {
-        models: Object.fromEntries(
-          updatedModels.map((m) => [m.provider, {
-            enabled: m.enabled,
-            api_key: m.apiKey || '',
-            custom_api_url: m.customApiUrl || '',
-            custom_model_name: m.customModelName || '',
-            reasoning_effort: m.reasoningEffort || 'low',
-            context_window: m.contextWindow,
-            max_output_tokens: m.maxOutputTokens,
-          }])
-        ),
-      }
+      const request = buildModelConfigPayload(updatedModels)
       await api.updateModelConfigs(request)
       toast.success('Model config saved')
       await refreshModelConfigs()
@@ -204,19 +193,7 @@ export function SettingsPage() {
       const updatedModels = configuredModels.map((m) =>
         m.id === modelId ? { ...m, apiKey: '', customApiUrl: '', customModelName: '', enabled: false } : m
       )
-      const request = {
-        models: Object.fromEntries(
-          updatedModels.map((m) => [m.provider, {
-            enabled: m.enabled,
-            api_key: m.apiKey || '',
-            custom_api_url: m.customApiUrl || '',
-            custom_model_name: m.customModelName || '',
-            reasoning_effort: m.reasoningEffort || 'low',
-            context_window: m.contextWindow,
-            max_output_tokens: m.maxOutputTokens,
-          }])
-        ),
-      }
+      const request = buildModelConfigPayload(updatedModels)
       await api.updateModelConfigs(request)
       await refreshModelConfigs()
       setShowModelModal(false)
