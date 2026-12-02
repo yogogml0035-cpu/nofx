@@ -147,6 +147,20 @@ func TestModelCapabilityShrinkReportsAllAffectedTraders(t *testing.T) {
 		ids[impact.TraderID] = true
 	}
 	require.True(t, ids["trader-a"] && ids["trader-b"])
+
+	// Force with multiple affected traders stops all of them before applying.
+	w = callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayloadForce("big", &small, nil, true), nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	model, err := s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.Equal(t, 128_000, model.ContextWindow)
+	for _, traderID := range []string{"trader-a", "trader-b"} {
+		stored, err := s.store.Trader().GetByID(traderID)
+		require.NoError(t, err)
+		require.False(t, stored.IsRunning)
+		require.Contains(t, stored.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
+	}
 }
 
 func TestModelCapabilityIncreaseAndFittingShrinkAllowed(t *testing.T) {
