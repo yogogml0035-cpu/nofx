@@ -92,17 +92,21 @@ total   = (system + market + fixed) × 1.15
 入口：`kernel/prompt_budget.go` → `CheckPromptBudget()`。
 
 ```
-input    = ASCII 字节数 / 1.7 + 非 ASCII rune 数 + 64（消息框架开销）
-required = input + client.MaxTokens
+desired  = max(AI_MAX_TOKENS（未设置时 8000）, effort floor)
+cap      = min(模型 max_output_tokens, AI_MAX_TOKENS（仅当显式设置）)
+effective= min(desired, cap)
+required = input + effective
 ```
 
-- 只使用 `client.MaxTokens`（即请求真正会发送的 `max_tokens`），不会偷偷调低或省略。
-- ASCII 按 1.7 字节/token 计，低于实测的 1.83 字节/token，因此是保守上界。
-- 中文等非 ASCII 字符按 1 个 rune 1 token 计。
-- 如果 `required > ModelCapability.ContextWindow`，在调用点明确失败，不做静默截断。
-- 如果 `client.MaxTokens`（或 Claude thinking 抬升后的 wire 预算）超过模型配置的最大输出 token，同样明确失败。
+- 只使用 `effective`（即请求真正会发送的 `max_tokens`）；max_output_tokens 是**单次请求输出上限（含思考）**，
+  与 `AI_MAX_TOKENS` 取较小值。
+- effort floor（10K–32K）只用于抬高 `desired`，**不得反向抬高 cap**；floor 超过 cap 时按 cap 运行并在日志/响应中说明。
+- Claude extended thinking 的 thinking budget 被压缩到 `effective - 1024`（至少给正文留 1024），
+  不再把 wire `max_tokens` 抬到 thinking + 4096。
+- ASCII 按 1.7 字节/token 计，低于实测的 1.83 字节/token，因此是保守上界；中文等非 ASCII 按 1 rune 1 token。
+- 如果 `required > ModelCapability.ContextWindow`，在调用点明确失败，不做静默截断；输出预算超限不再报错，只截断。
 
-运行时日志会打印本次输入估算、输出预算、上下文上限和使用率，便于直接核对三者关系。
+运行时日志会打印 input、desired/effective 输出预算、是否被 cap、上下文上限和使用率。
 
 ---
 
@@ -115,22 +119,24 @@ required = input + client.MaxTokens
   `AIModel.Capability()` 是唯一入口。
 - 默认值（单一来源）：`DefaultContextWindow = 1,000,000`，`DefaultMaxOutputTokens = 65,536`。
 - 有配置用配置；无配置（旧数据或新模型未填）用默认值。最大输出不得大于上下文窗口；
-  非法值在保存时 400，不落库。
+  非法值在保存时 400，不落库；并发冲突返回 409 可重试。
+- **max_output_tokens 的实际语义**：单次请求输出上限（含隐藏思考）。实际 `max_tokens` =
+  `min(max(AI_MAX_TOKENS 或 8000, effort floor), max_output_tokens, AI_MAX_TOKENS 显式值)`。
 
-| 场景 | Context | Max output | 说明 |
-| --- | ---: | ---: | --- |
-| 未配置（默认） | 1,000,000 | 65,536 | 所有模型统一默认，旧数据无需迁移 |
-| 显式配置 128K 模型 | 128,000 | 例如 65,536 | 第三方 relay / 小窗模型由用户在模型配置里声明 |
-| 显式配置 DeepSeek 官方值 | 1,048,576 | 393,216 | 官方能力可由用户填写，但不再是代码隐式来源 |
+| 场景 | Context | Max output | 实际请求预算（env 未设置） |
+| --- | ---: | ---: | ---: |
+| 未配置（默认），low effort | 1,000,000 | 65,536 | 10,000 |
+| 未配置，high effort | 1,000,000 | 65,536 | 16,000 |
+| 显式配置 128K 模型 | 128,000 | 65,536 | 10,000/16,000… |
+| 小输出模型，high effort | 1,000,000 | 8,000 | **8,000（按上限运行）** |
+| AI_MAX_TOKENS=4096，high effort | 1,000,000 | 65,536 | **4,096** |
 | 最大输出大于上下文 | — | — | 拒绝保存：`0 < max_output <= context_window` |
 
 说明：
 
 - 旧代码按 provider 或模型 ID 写死的 128K / 200K / 1M 表已删除；不再存在“未知模型保守 128K”的隐式兜底。
-- 实际请求的 `max_tokens` 仍由 `AI_MAX_TOKENS`（默认 8000）与思考强度 floor（10K–32K，
-  Claude thinking 抬升到 36,864）决定；“最大输出 token”是能力上限，用于校验请求预算，
-  **不会**改变现有请求预算，因此默认 65,536 不降低现有能力。
-- 上下文窗口同时用于 `mcp` 的历史截断阈值（`MaxContext`），告警、启动门禁、运行时预算和截断共用同一解析结果。
+- 上下文窗口同时用于 `mcp` 的历史截断阈值（`MaxContext`）；请求级截断按“整轮”删除，保留 assistant tool_call
+  与 tool result 的配对，Claude 与 OpenAI 兼容路径一致。
 
 ## 📐 典型配置的 token 开销
 
@@ -157,15 +163,20 @@ required = input + client.MaxTokens
 
 ## 🔒 校验点与失败语义
 
-1. **保存策略**：按该用户**已启用的模型**逐个计算 `配置估算 + 输出预算`；超过某模型窗口时保存成功但返回警告，
-   警告点名模型与各自窗口。只有超过所有可用模型（或没有可用模型时超过全局 1M 默认）才返回 400。
-   未配置/未启用的 provider 家族不会出现在警告里。
-2. **启动 trader**：`strategyTokenBlocker()` 使用绑定模型 `Capability()` 的窗口与最大输出，并把
-   `mcp.OutputTokenBudget(effort)` 一起算进预算；输出预算超过模型最大输出时同样拒绝启动。
-3. **运行时决策**：`GetFullDecisionWithStrategy()` 取数、渲染 system/user prompt 后调用
-   `kernel.CheckPromptBudget()`；窗口与最大输出来自创建客户端时写入的同一解析结果，超限在调用点失败。
+1. **保存策略**：只按**实际绑定该策略的 trader 所用模型**计算 `配置估算 + effective 输出预算`。
+   - 策略尚无绑定 trader：不点名任何模型、不产生模型窗口告警、不阻断保存。
+   - 绑定模型中某个窗口不足：保存 200，警告点名模型与窗口，绑定该模型的启动门禁会拦截。
+   - 所有绑定模型都窗口不足：400 `STRATEGY_TOKEN_OVER_LIMIT`，结构化返回模型/窗口，不落库。
+   - 输出预算 > 模型最大输出：保存 200，警告说明运行时会按最大输出截断（非阻断）。
+   - 旧行 `max_output > context`：警告说明运行时按窗口安全截断，请重新保存模型配置。
+2. **启动 trader**：REST 与 Agent 共用 `kernel.CheckStrategyTokenGate()`；按绑定模型的 `Capability()` 与
+   `EffectiveOutputTokenBudget()` 计算。输出预算低于 floor 时按上限运行并返回 notices，不再拒绝启动。
+3. **运行时决策**：`GetFullDecisionWithStrategy()` 取数、渲染 prompt 后调用 `CheckPromptBudget()`；
+   窗口、max_output、AI_MAX_TOKENS 与 effort 来自同一解析结果，超窗在调用点失败。
 4. **AI 试运行**：选择模型时按该模型能力预检；未选择模型时按全局默认 1M 预检；真正调用前同样经过 `CheckPromptBudget()`。
-5. **上下文截断/压缩**：客户端 `MaxContext` 等于有效上下文窗口，`truncateMessages` 在超过
-   `窗口 - 请求输出预算` 时丢弃最旧的非 system 消息；交易决策只有一条 user prompt，不会被截掉。
-6. **不静默截断策略内容**：任何一层都不会删除币种、周期、K 线或指标来“塞进”上下文；超限就是超限，
+5. **上下文截断/压缩**：客户端 `MaxContext` 等于有效上下文窗口，`prepareRequestForContext` 在超过
+   `窗口 - effective 输出预算` 时按整轮丢弃最旧消息；交易决策只有一条 user prompt，不会被截掉。
+6. **恰好等于窗口**：门禁放行（`required <= window`），进度条 100% 显示黄色 warning 而非红色；
+   只有 `required > window` 才是 danger/告警。
+7. **不静默截断策略内容**：任何一层都不会删除币种、周期、K 线或指标来“塞进”上下文；超限就是超限，
    由用户调整配置、模型上下文窗口或换模型。

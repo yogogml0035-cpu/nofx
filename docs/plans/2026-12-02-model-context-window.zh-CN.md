@@ -21,7 +21,7 @@
 5. **可迁移**：没有新字段的旧数据按默认值解析，不写坏其他字段。
 6. **UI 可验证**：编辑弹窗可设置、校验、保存、回显；列表/详情可见。
 7. **不引入无关行为变化**：实际请求的 `max_tokens` 预算（AI_MAX_TOKENS + effort floor）保持不变；
-   新的“最大输出 token”是模型能力上限，不是请求预算。
+   新的“最大输出 token”是单次请求输出上限（含思考），并与 AI_MAX_TOKENS 取较小值。
 
 ### 1.3 底层假设逐条判定（代码证据）
 
@@ -72,7 +72,7 @@
   抬升实际 wire 预算；`mcp/client.go:173-177` 应用。
 - `mcp/provider/claude.go:109-119,146-153`：Claude thinking 把 wire `max_tokens` 抬到 budget+4096。
 - `docker-compose.yml:22`、`docker-compose.prod.yml:27`、`docker-compose.stable.yml:19`：`AI_MAX_TOKENS=8000`。
-- `api/handler_trader.go:356-363`：启动门禁用 `mcp.OutputTokenBudget(effort)` 预留输出预算；
+- `api/handler_trader.go:356-363`：启动门禁用 `mcp.OutputTokenBudget(effort)` 预留输出预算（旧语义，Item 53 改为 effective 上限）；
   当前用静态 `MaxOutputTokens`（DeepSeek 393216，其余 0=未知）。
 - `kernel/prompt_budget.go:60-64`：运行时检查 wire 预算是否超过静态 `MaxOutputTokens`。
 
@@ -123,15 +123,15 @@ DB ai_models(provider, custom_model_name, custom_api_url, reasoning_effort)
    - 删除 `ModelContextLimits`、`GetContextLimit`、`modelCapabilities`、`GetModelCapabilities`、
      `defaultContextLimit` 与所有 128K/131072 判断来源。provider 特性（认证、URL、thinking 映射）保留。
 3. **统一消费**：
-   - 告警/拒绝：策略保存时取该用户已启用模型，逐个用 `Capability()` 计算 `估算 + 输出预算`；
+   - 告警/拒绝：策略保存时取实际绑定该策略的 trader 所用模型，逐个用 `Capability()` 与 effective 输出预算计算；
      列出触发模型名与各自窗口；不再遍历静态 provider 表。
    - 启动门禁：`strategyTokenBlocker` 用绑定模型 `Capability()`。
    - 运行时预算：模型能力写入 mcp client（`ContextWindow`/`MaxOutputTokens`），
      `CheckPromptBudget` 只读 client 携带的同一解析结果；兼容无能力值的 client 用同一默认常量。
    - 截断/压缩：`mcp.WithMaxContext(Capability().ContextWindow)` 把同一窗口交给 `truncateMessages`。
 4. **输出预算不改变**：实际 wire `max_tokens` 仍由 `AI_MAX_TOKENS` + effort floor 决定；
-   `最大输出 token` 只作为能力上限参与校验（`wire budget <= MaxOutputTokens`）。默认 65,536 高于现有
-   最大 wire 预算 36,864（Claude max），因此不降低现有能力。
+   `最大输出 token` 是单次请求输出上限（含思考）：实际请求取 `min(max(AI_MAX_TOKENS/8000, effort floor), max_output, AI_MAX_TOKENS 显式值)`；
+   floor 只抬高 desired，不被允许反向抬高上限。
 5. **前端**：模型弹窗新增两个数字字段（单位 tokens、默认值提示、本地校验），中英文案；
    策略页删除 128K 硬编码，估算条按可用模型中最小窗口显示；服务端告警仍为最终事实来源。
 
@@ -164,7 +164,7 @@ DB ai_models(provider, custom_model_name, custom_api_url, reasoning_effort)
 5. 同一策略在 128K 模型上告警点名该模型与 128000，启动门禁拦截；改回 1M 后消失。
 6. 用户只启用 DeepSeek 时，不再点名未配置的 openai/grok/kimi/qwen/claude。
 7. `max_output` 小于当前 effort wire 预算（如 max effort 32000）时启动门禁拒绝。
-8. Claude max effort wire 预算 36,864 在默认 65,536 下不被误拒。
+8. Claude max effort 在 max_output=32,000 时按 32,000 运行（thinking 压缩到 30,976），不再产生 36,864 wire。
 9. 上下文窗口 1M 但 `AI_MAX_TOKENS=8000`：实际请求预算不变。
 10. 截断阈值用同一窗口：`MaxContext` = 有效上下文，而不是 0 或第二套默认。
 
@@ -181,7 +181,7 @@ DB ai_models(provider, custom_model_name, custom_api_url, reasoning_effort)
 为覆盖隐藏反例，使用 1 个只读 Explore 子 Agent 穷举硬编码限额，补充以下位置：
 
 - **输出预算/思考共享**：`mcp/reasoning.go:81-105`（effort floor 10K–32K）、
-  `mcp/client.go:173-177`、`mcp/provider/claude.go:109-119,146-153`（thinking + 4096 → 36,864）。
+  `mcp/client.go:173-177`、`mcp/provider/claude.go:109-119,146-153`（旧实现 thinking + 4096 → 36,864；Item 53 改为按有效上限压缩）。
 - **上下文截断休眠**：`mcp/context_guard.go:33-147`、`mcp/client.go:384-389,898-903`；
   `WithMaxContext` 在生产代码中从未调用（只有定义与测试），因此之前没有任何模型窗口截断。
 - **聊天摘要阈值独立于模型窗口**：`agent/memory.go:18,276-300`（900 tokens 触发摘要）、
@@ -213,7 +213,7 @@ DB ai_models(provider, custom_model_name, custom_api_url, reasoning_effort)
 | 后端解析 | `api/handler_trader.go` | 启动门禁用绑定模型能力与真实 wire 输出预算 |
 | 运行时 | `kernel/prompt_budget.go` | 预算只读客户端携带的解析结果，缺省回退同一默认 |
 | 运行时 | `mcp/config.go`、`mcp/client.go`、`mcp/options.go` | client 携带 `ContextWindow`/`MaxOutputTokens`/`MaxContext` |
-| 运行时 | `mcp/reasoning.go`、`mcp/provider/claude.go` | `WireOutputTokenBudget`（Claude thinking 抬升）供门禁/告警共用 |
+| 运行时 | `mcp/reasoning.go`、`mcp/provider/claude.go` | `EffectiveOutputTokenBudget` 与 Claude thinking 上限压缩供门禁/告警共用 |
 | 客户端 | `trader/auto_trader.go`、`manager/trader_manager.go` | 交易 client 使用模型能力 |
 | 客户端 | `agent/agent.go`、`telegram/bot.go` | NOFXi/Telegram client 使用模型能力 |
 | 前端 | `web/src/components/trader/ModelConfigModal.tsx` | 两个字段、单位、默认、校验、保存/回显 |
@@ -224,8 +224,67 @@ DB ai_models(provider, custom_model_name, custom_api_url, reasoning_effort)
 
 ### 6.1 行为变化说明
 
-- 实际 wire `max_tokens` 不变：仍由 `AI_MAX_TOKENS` + effort floor 决定；新字段是能力上限。
+- 实际 wire `max_tokens` = min(max(AI_MAX_TOKENS/8000, effort floor), 模型 max_output_tokens, AI_MAX_TOKENS 显式值)；
+  max_output_tokens 是请求上限，floor 不能反向抬高它。
 - 未知模型默认从保守 128K 改为 1M（用户明确要求“所有模型标配 1M”）。小窗 relay 必须显式配置窗口，
   否则可能把请求发到上游后才被拒绝；这是本任务的显式产品取舍。
-- 启动门禁与告警现在使用 `WireOutputTokenBudget`（Claude thinking + 4096），与运行时 `CheckPromptBudget`
-  的实际 wire 预算一致。
+- 启动门禁与告警现在使用 `EffectiveOutputTokenBudget`（含模型 max_output / AI_MAX_TOKENS 上限），与运行时
+  `CheckPromptBudget` 的实际 wire 预算一致；Claude thinking 在 provider 内被压缩到同一上限。
+
+## 7. Item 53 两路对抗审查修复（新候选）
+
+以下语义在审查后由 CTO 定性，覆盖第 1.6 节与第 6.1 节中的早期取舍。
+
+### 7.1 输出预算语义（A-F4 / A-F5）
+
+`max_output_tokens` 不再是“只校验、不影响请求”的能力上限，而是**单次请求输出上限（含思考）**：
+
+```
+desired   = max(AI_MAX_TOKENS（未设置时 8000）, effort floor)
+cap       = min(模型 max_output_tokens, AI_MAX_TOKENS（仅当显式设置）)
+effective = min(desired, cap)
+```
+
+- effort floor 只抬高 desired，不能反向抬高 cap；floor 超过 cap 时按 cap 运行并记录 notice，不报错。
+- Claude thinking budget 被压缩到 `effective - 1024`（正文至少 1024），wire `max_tokens` 不再抬到 thinking + 4096。
+- 请求级 `Request.MaxTokens`（如摘要 500/1200）同样只能降低、不能超过 client effective cap；
+  Claude request 路径也遵守该上限。
+- UI/API/文档文案统一为“单次请求输出上限（含思考）”，并说明与 `AI_MAX_TOKENS` 取较小值。
+
+### 7.2 告警集合（A-F9 / B-F1）
+
+策略保存告警只使用 `strategy → traders → ai_model_id → models` 的绑定模型集合：
+
+- 无绑定 trader：不点名任何模型、不产生窗口告警、不阻断保存（模板可先保存）。
+- 有绑定模型：窗口超限警告；所有绑定模型都超限才 400 `STRATEGY_TOKEN_OVER_LIMIT`。
+- 输出预算被模型最大输出截断：保存 200 + 非阻断警告。
+- 旧行 `max_output > context`：非阻断警告，运行时按窗口安全截断。
+- enabled 但未绑定的模型不再被点名。
+
+### 7.3 热更新与模型 ID（A-F1 / A-F6）
+
+- `PUT /api/models` 的 key 使用精确 `model.id`（前端 Settings/AITraders/删除 payload 统一）；
+  旧客户端仍可用 provider slug，但同一 provider 多模型时返回 `AMBIGUOUS_MODEL_PROVIDER`。
+- 更新后按稳定 `ai_model_id` 找到所有绑定 trader，`manager.ReloadTradersUsingModels` 移除并重载；
+  运行中 trader 通过 `IsRunning` 自动重启，下一轮使用新窗口/输出预算。
+- Agent `manage_model_config` 更新同样触发该重载；重载失败在 API/Agent 响应中返回 warning。
+
+### 7.4 Agent 启动门禁（A-F2）
+
+- 抽出 `kernel.CheckStrategyTokenGate()`，REST `handleStartTrader` 与 Agent `toolStartTrader` 共用。
+- Agent 被拦截时返回 `blocked=true`、`error_key=trader.start.token_over_limit`、模型/窗口/估算结构，
+  不 Remove、不 Load、不 Run、不把 `is_running` 置 true。
+
+### 7.5 并发合法性与恰好卡线（B-F2 / A-F7）
+
+- 能力字段的写入改为事务内的**条件 UPDATE**：同时校验“新窗口 vs 当前/新 max_output”，
+  冲突返回 409 `MODEL_CAPABILITY_CONFLICT`，SQLite/PostgreSQL 都不会落非法组合。
+- 恰好等于窗口：门禁放行（`required <= window`），进度条 100% 为黄色 warning；
+  只有 `required > window` 才是红色/告警。
+
+### 7.6 截断与日志（A-F8 / A-F11）
+
+- 请求级截断改为 `prepareRequestForContext` 按“整轮”删除，保留 assistant tool_call 与 tool_result 配对；
+  Claude 与 OpenAI 兼容路径都经过该前置截断（`MaxContext` 不再只对 OpenAI 生效）。
+- 新增日志只包含 provider/model、窗口、desired/effective 预算与模型 ID，不含 API Key/secret；
+  模型配置日志继续经过 `SanitizeModelConfigForLog` 脱敏。
