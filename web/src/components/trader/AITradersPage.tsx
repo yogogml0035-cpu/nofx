@@ -282,7 +282,11 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       await mutateTraders()
     } catch (error) {
       console.error('Failed to update trader:', error)
-      toast.error(t('updateTraderFailed', language))
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : t('updateTraderFailed', language)
+      toast.error(message)
     }
   }
 

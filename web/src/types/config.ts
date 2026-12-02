@@ -118,6 +118,9 @@ export interface CreateTraderRequest {
 }
 
 export interface UpdateModelConfigRequest {
+  // Explicit user/admin opt-in: stop affected running traders before applying a
+  // capability change that would overflow their rendered prompt.
+  force?: boolean
   models: {
     [key: string]: {
       enabled: boolean

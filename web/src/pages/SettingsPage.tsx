@@ -4,6 +4,8 @@ import { User, Cpu, Building2, MessageCircle, Eye, EyeOff, ChevronRight, Plus, P
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { api } from '../lib/api'
+import { ApiError } from '../lib/httpClient'
+import { confirmToast } from '../lib/notify'
 import { ExchangeConfigModal } from '../components/trader/ExchangeConfigModal'
 import { TelegramConfigModal } from '../components/trader/TelegramConfigModal'
 import { ModelConfigModal } from '../components/trader/ModelConfigModal'
@@ -142,6 +144,8 @@ export function SettingsPage() {
     contextWindow?: number,
     maxOutputTokens?: number
   ) => {
+    // Kept outside the try so the capability-conflict catch can retry with force.
+    let pendingRequest: ReturnType<typeof buildModelConfigPayload> | null = null
     try {
       const existingModel = configuredModels.find((m) => m.id === modelId)
       const modelTemplate = supportedModels.find((m) => m.id === modelId)
@@ -178,13 +182,64 @@ export function SettingsPage() {
       }
 
       const request = buildModelConfigPayload(updatedModels)
+      pendingRequest = request
       await api.updateModelConfigs(request)
       toast.success('Model config saved')
       await refreshModelConfigs()
       setShowModelModal(false)
       setEditingModel(null)
-    } catch {
-      toast.error('Failed to save model config')
+    } catch (error) {
+      // A3-01: the backend refuses to shrink a window/max-output that would
+      // overflow a running trader. Show the affected traders and offer the
+      // explicit force path, which stops them before applying the change.
+      if (
+        error instanceof ApiError &&
+        error.statusCode === 409 &&
+        error.details?.code === 'MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS' &&
+        pendingRequest
+      ) {
+        const affected = (error.details.affected_traders || []) as Array<{
+          trader_name?: string
+          trader_id?: string
+        }>
+        const names = affected
+          .map((item) => item.trader_name || item.trader_id || '')
+          .filter(Boolean)
+          .join(', ')
+        const ok = await confirmToast(
+          `This model change would exceed the rendered prompt budget of ${affected.length} running trader(s): ${names}. Applying it will stop them (is_running=false, reason model_capability_reduced). Continue?`,
+          {
+            title: 'Model change affects running traders',
+            okText: 'Force apply and stop traders',
+            cancelText: 'Cancel',
+          }
+        )
+        if (!ok) {
+          toast.error(error.message)
+          return
+        }
+        try {
+          await api.updateModelConfigs({ ...pendingRequest, force: true })
+          toast.warning(
+            `Model config saved; ${affected.length} affected trader(s) were stopped and must be started manually.`
+          )
+          await refreshModelConfigs()
+          setShowModelModal(false)
+          setEditingModel(null)
+        } catch (forceError) {
+          toast.error(
+            forceError instanceof Error && forceError.message
+              ? forceError.message
+              : 'Failed to force-apply model config'
+          )
+        }
+        return
+      }
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to save model config'
+      )
     }
   }
 

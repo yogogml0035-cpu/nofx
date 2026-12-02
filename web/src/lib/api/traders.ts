@@ -10,9 +10,10 @@ function throwApiError(
   message: string,
   errorKey?: string,
   errorParams?: Record<string, string>,
-  statusCode?: number
+  statusCode?: number,
+  details?: any
 ): never {
-  throw new ApiError(message, errorKey, errorParams, statusCode)
+  throw new ApiError(message, errorKey, errorParams, statusCode, details)
 }
 
 export const traderApi = {
@@ -120,7 +121,8 @@ export const traderApi = {
         result.message || 'Failed to update trader',
         result.errorKey,
         result.errorParams,
-        result.statusCode
+        result.statusCode,
+        result.details
       )
     }
     return result.data!

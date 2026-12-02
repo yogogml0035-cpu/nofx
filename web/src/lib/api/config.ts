@@ -7,6 +7,23 @@ import type {
   CreateExchangeRequest,
 } from '../../types'
 import { API_BASE, httpClient, CryptoService } from './helpers'
+import { ApiError } from '../httpClient'
+
+function throwModelUpdateError(result: {
+  message?: string
+  errorKey?: string
+  errorParams?: Record<string, string>
+  statusCode?: number
+  details?: any
+}): never {
+  throw new ApiError(
+    result.message || 'Failed to update model configs',
+    result.errorKey,
+    result.errorParams,
+    result.statusCode,
+    result.details
+  )
+}
 
 export const configApi = {
   async getModelConfigs(): Promise<AIModel[]> {
@@ -40,7 +57,7 @@ export const configApi = {
     if (!config.transport_encryption) {
       // Transport encryption disabled, send plaintext
       const result = await httpClient.put(`${API_BASE}/models`, request)
-      if (!result.success) throw new Error('Failed to update model configs')
+      if (!result.success) throwModelUpdateError(result)
       return
     }
 
@@ -63,7 +80,7 @@ export const configApi = {
 
     // Send encrypted data
     const result = await httpClient.put(`${API_BASE}/models`, encryptedPayload)
-    if (!result.success) throw new Error('Failed to update model configs')
+    if (!result.success) throwModelUpdateError(result)
   },
 
   async getExchangeConfigs(): Promise<Exchange[]> {
