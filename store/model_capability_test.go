@@ -398,6 +398,28 @@ func TestStrategyTokenWarningsIndonesianExceededLabel(t *testing.T) {
 	require.NotContains(t, joined, "(window 128000")
 }
 
+// A5-15: the shared basis helper owns the REST/Agent/UI provenance contract.
+func TestApplyPromptBasisLabelsProvenance(t *testing.T) {
+	var base TokenEstimate
+	observed := base.ApplyPromptBasis(900_000, 900_000, true, false)
+	require.Equal(t, PromptBasisObservedRuntime, observed.PromptBasis)
+	require.Equal(t, 900_000, observed.PromptTotal)
+	require.Equal(t, 900_000, observed.ObservedInputTokens)
+
+	rendered := base.ApplyPromptBasis(150_000, 0, true, false)
+	require.Equal(t, PromptBasisRenderedWithLiveContext, rendered.PromptBasis)
+	require.Equal(t, 150_000, rendered.PromptTotal)
+	require.Zero(t, rendered.ObservedInputTokens)
+
+	upper := base.ApplyPromptBasis(932_813, 0, true, true)
+	require.Equal(t, PromptBasisConservativeUpperBound, upper.PromptBasis)
+
+	// An unrendered basis keeps whatever PromptTotal the caller already had.
+	unchanged := base.ApplyPromptBasis(0, 0, false, false)
+	require.Empty(t, unchanged.PromptBasis)
+	require.Zero(t, unchanged.PromptTotal)
+}
+
 // A5-15: when the observed runtime input dominates, save-time rejection and
 // warning text must say so and must not call the value a configuration render.
 func TestObservedBasisMessagesDoNotCallItRendered(t *testing.T) {

@@ -11,6 +11,29 @@ import (
 	"nofx/store"
 )
 
+// A5-15: the estimate endpoint uses the same provenance contract as the save
+// gate; an observed-dominated basis must be labelled observed_runtime_prompt.
+func TestEstimateEndpointLabelsObservedBasis(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
+	createStrategy352(t, s, "strategy-big")
+	bindTraderToStrategy352(t, s, "trader-observed", "win400", "strategy-big")
+	require.NoError(t, s.store.GormDB().Model(&store.Trader{}).Where("id = ?", "trader-observed").
+		UpdateColumns(map[string]any{
+			"last_prompt_input_tokens":  900_000,
+			"last_prompt_output_budget": 10_000,
+			"last_prompt_config_hash":   traderPromptConfigHash(t, s, "trader-observed"),
+		}).Error)
+
+	w := estimateTokensWithJWT(t, s, estimateScenarioConfig(), "strategy-big")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var estimate store.TokenEstimate
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &estimate))
+	require.Equal(t, store.PromptBasisObservedRuntime, estimate.PromptBasis)
+	require.Equal(t, 900_000, estimate.PromptTotal)
+	require.Equal(t, 900_000, estimate.ObservedInputTokens)
+}
+
 // A5-02: the persisted runtime observation is bound to the configuration that
 // produced it. A stopped trader whose strategy is shrunk to fit a smaller model
 // must be able to save and start; the observation from the old, larger config

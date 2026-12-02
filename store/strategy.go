@@ -1088,8 +1088,9 @@ const (
 
 // ApplyPromptBasis records the gate basis and where it came from. Precedence:
 // conservative upper bound (no bound trader) > observed runtime input >
-// rendered estimate. ObservedInputTokens stays separate from PromptTotal so
-// messages and the UI can distinguish the two (A5-15).
+// rendered estimate. ObservedInputTokens records the observed component so
+// messages and the UI can distinguish provenance even when PromptTotal equals
+// it (A5-15).
 func (e TokenEstimate) ApplyPromptBasis(basis, observed int, rendered, upperBound bool) TokenEstimate {
 	if !rendered || basis <= 0 {
 		return e
