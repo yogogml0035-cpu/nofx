@@ -321,10 +321,14 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     try {
       if (running) {
         await api.stopTrader(traderId)
-      toast.success(t('aiTradersToast.stopped', language))
+        toast.success(t('aiTradersToast.stopped', language))
       } else {
-        await api.startTrader(traderId)
-      toast.success(t('aiTradersToast.started', language))
+        const started = await api.startTrader(traderId)
+        if (started.warnings && started.warnings.length > 0) {
+          toast.warning(started.warnings.join('；'))
+        } else {
+          toast.success(t('aiTradersToast.started', language))
+        }
       }
 
       await mutateTraders()

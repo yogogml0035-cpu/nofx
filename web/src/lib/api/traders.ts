@@ -53,8 +53,8 @@ export const traderApi = {
     if (!result.success) throw new Error('Failed to delete trader')
   },
 
-  async startTrader(traderId: string): Promise<void> {
-    const result = await httpClient.post(
+  async startTrader(traderId: string): Promise<{ message?: string; warnings?: string[] }> {
+    const result = await httpClient.post<{ message?: string; warnings?: string[] }>(
       `${API_BASE}/traders/${traderId}/start`
     )
     if (!result.success) {
@@ -65,6 +65,7 @@ export const traderApi = {
         result.statusCode
       )
     }
+    return result.data || {}
   },
 
   async stopTrader(traderId: string): Promise<void> {
