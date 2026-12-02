@@ -330,3 +330,89 @@ func TestAgentUpdateTraderLegacySlugHealsBinding(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "model-1", updated.AIModelID, "legacy slug must heal to the exact model id")
 }
+
+// A4-01: Agent `create` with an existing provider is an upsert and must run the
+// same running-trader capability gate as `update`.
+func TestAgentCreateUpsertCapabilityShrinkRequiresForce(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+
+	result := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536}`)
+	var blocked struct {
+		Blocked         bool             `json:"blocked"`
+		Code            string           `json:"code"`
+		ErrorKey        string           `json:"error_key"`
+		AffectedTraders []kernelImpactA3 `json:"affected_traders"`
+		RetryWithForce  bool             `json:"retry_with_force"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(result), &blocked), result)
+	require.True(t, blocked.Blocked, result)
+	require.Equal(t, "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS", blocked.Code)
+	require.Equal(t, "model.update.token_over_limit", blocked.ErrorKey)
+	require.True(t, blocked.RetryWithForce)
+	require.Len(t, blocked.AffectedTraders, 1)
+	require.Equal(t, "trader-1", blocked.AffectedTraders[0].TraderID)
+
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, model.ContextWindow, "blocked create-upsert must not write the smaller window")
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.True(t, trader.IsRunning)
+
+	forced := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	require.Contains(t, forced, `"forced":true`, forced)
+	require.Contains(t, forced, `"action":"create"`, forced)
+	model, err = st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 128_000, model.ContextWindow)
+	trader, err = st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+	require.Contains(t, trader.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
+}
+
+// A4-01: a brand-new provider has no running trader bound to it, so no forced
+// confirmation is required.
+func TestAgentCreateNewProviderDoesNotRequireForce(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	result := a.toolManageModelConfig("default", `{"action":"create","provider":"qwen","name":"Qwen","api_key":"sk-test-qwen-123456","custom_model_name":"qwen3-max","context_window":128000,"max_output_tokens":65536}`)
+	require.NotContains(t, result, `"blocked":true`, result)
+	require.NotContains(t, result, `"error"`, result)
+	model, err := st.AIModel().Get("default", "default_qwen")
+	require.NoError(t, err)
+	require.Equal(t, 128_000, model.ContextWindow)
+}
+
+// A4-01: a name/key-only create-upsert must not stop a running trader.
+func TestAgentCreateUpsertNameOnlyDoesNotStopTrader(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+	result := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Renamed Model","api_key":"sk-test","custom_model_name":"deepseek-chat"}`)
+	require.NotContains(t, result, `"blocked":true`, result)
+	require.NotContains(t, result, `"error"`, result)
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.True(t, trader.IsRunning)
+}
+
+// A4-02: the LLM tool schema must expose the force opt-in; otherwise the
+// blocked response's retry_with_force is not actionable from a real chat turn.
+func TestManageModelConfigSchemaExposesForce(t *testing.T) {
+	var found bool
+	for _, tool := range agentTools() {
+		if tool.Function.Name != "manage_model_config" {
+			continue
+		}
+		found = true
+		props, ok := tool.Function.Parameters["properties"].(map[string]any)
+		require.True(t, ok, "manage_model_config properties must be an object")
+		force, ok := props["force"].(map[string]any)
+		require.True(t, ok, "manage_model_config schema must expose force")
+		require.Equal(t, "boolean", force["type"])
+		desc, _ := force["description"].(string)
+		require.Contains(t, desc, "running traders")
+		require.Contains(t, desc, "force")
+	}
+	require.True(t, found, "manage_model_config tool not found")
+}

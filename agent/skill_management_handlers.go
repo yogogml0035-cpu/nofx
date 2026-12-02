@@ -2213,6 +2213,9 @@ func (a *Agent) handleModelCreateSkill(storeUserID string, userID int64, lang, t
 	if value := fieldValue(session, "enabled"); value != "" {
 		args["enabled"] = value == "true"
 	}
+	if fieldValue(session, "force") == "true" {
+		args["force"] = true
+	}
 	raw, _ := json.Marshal(args)
 	resp := a.toolManageModelConfig(storeUserID, string(raw))
 	if errMsg := parseSkillError(resp); strings.Contains(resp, `"error"`) {

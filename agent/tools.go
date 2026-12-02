@@ -600,7 +600,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_model_config",
-				Description: "Create, update, or delete an AI model binding. Use this when the user asks to add/edit/remove a model provider, API key, custom API URL, custom model name, context window, or max output tokens. Prefer passing exact field values instead of vague summaries. Sensitive fields are stored securely and are never returned in full.",
+				Description: "Create, update, or delete an AI model binding. Use this when the user asks to add/edit/remove a model provider, API key, custom API URL, custom model name, context window, or max output tokens. Prefer passing exact field values instead of vague summaries. Sensitive fields are stored securely and are never returned in full. If a window/max-output/reasoning-effort change would overflow a running trader's rendered prompt, the call returns blocked=true with affected_traders; stop those traders first, or retry with force=true only after the user explicitly confirms that they will be stopped.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -618,6 +618,10 @@ func buildAgentTools() []mcp.Tool {
 						"reasoning_effort":  modelConfigFieldsSchema()["reasoning_effort"],
 						"context_window":    modelConfigFieldsSchema()["context_window"],
 						"max_output_tokens": modelConfigFieldsSchema()["max_output_tokens"],
+						"force": map[string]any{
+							"type":        "boolean",
+							"description": "Set true ONLY after the user explicitly confirms stopping affected running traders. Use it when a previous model capability change was blocked with retry_with_force: affected traders are marked stopped (is_running=false, reason model_capability_reduced) before the model is updated; they must be started manually afterwards.",
+						},
 					},
 					"required": []string{"action"},
 				},
@@ -1693,6 +1697,123 @@ func (a *Agent) toolGetModelConfigs(storeUserID string) string {
 	return string(result)
 }
 
+// agentLanguage normalizes the configured agent language for model-capability
+// messages; the Agent supports zh/en/id.
+func (a *Agent) agentLanguage() string {
+	if a == nil || a.config == nil {
+		return "zh"
+	}
+	switch strings.ToLower(strings.TrimSpace(a.config.Language)) {
+	case "en":
+		return "en"
+	case "id":
+		return "id"
+	default:
+		return "zh"
+	}
+}
+
+// checkModelCapabilityBeforeWrite is the single A3-01 guard for Agent model
+// writes (update and create-upsert). It returns the affected list when force
+// stopped them, or a ready-to-return JSON error string when blocked/failed.
+func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, updatedModel *store.AIModel, force bool) ([]kernel.ModelCapabilityImpact, string) {
+	if a == nil || a.store == nil || oldModel == nil || updatedModel == nil {
+		return nil, ""
+	}
+	oldEffort := oldModel.ReasoningEffort
+	if oldEffort == "" {
+		oldEffort = store.DefaultReasoningEffort
+	}
+	newEffort := updatedModel.ReasoningEffort
+	if newEffort == "" {
+		newEffort = store.DefaultReasoningEffort
+	}
+	if oldModel.Capability().ContextWindow == updatedModel.Capability().ContextWindow &&
+		oldModel.Capability().MaxOutputTokens == updatedModel.Capability().MaxOutputTokens &&
+		oldEffort == newEffort {
+		return nil, ""
+	}
+	impacts, checkErr := kernel.CheckModelCapabilityChange(a.store, storeUserID, oldModel, updatedModel, func(traderID string) int {
+		if a.traderManager == nil {
+			return 0
+		}
+		if instance, err := a.traderManager.GetTrader(traderID); err == nil {
+			return instance.LastPromptInputTokens()
+		}
+		return 0
+	})
+	if checkErr != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"error":     "failed to check running traders: " + checkErr.Error(),
+			"error_key": "model.update.capability_check_failed",
+		})
+		return nil, string(payload)
+	}
+	if len(impacts) == 0 {
+		return nil, ""
+	}
+	lang := a.agentLanguage()
+	if !force {
+		payload, _ := json.Marshal(map[string]any{
+			"blocked":                true,
+			"error":                  kernel.ModelCapabilityImpactMessage(lang, updatedModel.Name, impacts),
+			"error_key":              "model.update.token_over_limit",
+			"code":                   "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
+			"model_id":               updatedModel.ID,
+			"model_name":             updatedModel.Name,
+			"affected_traders":       impacts,
+			"retry_with_force":       true,
+			"force_schema_available": true,
+			"force_requires_user_ok": true,
+		})
+		return nil, string(payload)
+	}
+	stopped := make(map[string]bool, len(impacts))
+	for _, impact := range impacts {
+		if stopped[impact.TraderID] {
+			continue
+		}
+		if markErr := a.store.Trader().MarkStopped(storeUserID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
+			payload, _ := json.Marshal(map[string]any{
+				"error":            fmt.Sprintf("failed to stop affected trader %s: %s", impact.TraderID, markErr),
+				"error_key":        "model.update.stop_failed",
+				"affected_traders": impacts,
+				"stopped_traders":  len(stopped),
+			})
+			return nil, string(payload)
+		}
+		if a.traderManager != nil {
+			a.traderManager.RemoveTrader(impact.TraderID)
+		}
+		stopped[impact.TraderID] = true
+	}
+	return impacts, ""
+}
+
+// modelWriteFailedAfterStoppingJson makes the safety-side outcome explicit when
+// a forced model write fails after the affected traders were stopped (A4-05).
+func (a *Agent) modelWriteFailedAfterStoppingJson(action string, affected []kernel.ModelCapabilityImpact, writeErr error) string {
+	lang := a.agentLanguage()
+	var warning string
+	switch lang {
+	case "en":
+		warning = fmt.Sprintf("The model write failed. %d affected running trader(s) were already stopped (is_running=false) and must be started manually.", len(affected))
+	case "id":
+		warning = fmt.Sprintf("Penulisan model gagal. %d trader yang berjalan sudah dihentikan (is_running=false) dan harus dijalankan ulang secara manual.", len(affected))
+	default:
+		warning = fmt.Sprintf("模型写入失败；%d 个受影响的运行中机器人已被停止（is_running=false），需要手动启动。", len(affected))
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"error":            fmt.Sprintf("failed to %s model config after stopping traders: %s", action, writeErr),
+		"error_key":        "model.write_failed_after_stopping_traders",
+		"code":             "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS",
+		"stopped_traders":  len(affected),
+		"affected_traders": affected,
+		"warning":          warning,
+	})
+	return string(payload)
+}
+
 func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 	if a.store == nil {
 		return `{"error":"store unavailable"}`
@@ -1807,6 +1928,25 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"invalid model capability: %s"}`, err)
 			}
 		}
+		// A4-01: create with an existing provider is an upsert. The capability
+		// shrink gate must run here exactly like the update branch, otherwise a
+		// create call can silently shrink a running trader's model.
+		var capabilityAffected []kernel.ModelCapabilityImpact
+		if existingByProvider != nil && enabled {
+			updated := *existingByProvider
+			if args.ContextWindow != nil {
+				updated.ContextWindow = *args.ContextWindow
+			}
+			if args.MaxOutputTokens != nil {
+				updated.MaxOutputTokens = *args.MaxOutputTokens
+			}
+			updated.ReasoningEffort = reasoningEffort
+			affected, blockedJSON := a.checkModelCapabilityBeforeWrite(storeUserID, existingByProvider, &updated, args.Force)
+			if blockedJSON != "" {
+				return blockedJSON
+			}
+			capabilityAffected = affected
+		}
 		if err := a.ensureUniqueModelName(storeUserID, name, excludeID); err != nil {
 			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
@@ -1821,6 +1961,9 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			reasoningEffort,
 			capabilityUpdate,
 		); err != nil {
+			if len(capabilityAffected) > 0 {
+				return a.modelWriteFailedAfterStoppingJson("create", capabilityAffected, err)
+			}
 			return fmt.Sprintf(`{"error":"failed to create model config: %s"}`, err)
 		}
 		if a.traderManager != nil && existingByProvider != nil {
@@ -1844,6 +1987,13 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		})
 		var payload any
 		if err := json.Unmarshal(result, &payload); err == nil {
+			if len(capabilityAffected) > 0 {
+				if m, ok := payload.(map[string]any); ok {
+					m["forced"] = true
+					m["affected_traders"] = capabilityAffected
+					m["stopped_traders"] = len(capabilityAffected)
+				}
+			}
 			result, _ = json.Marshal(stripSensitiveToolFields(payload))
 		}
 		return string(result)
@@ -1934,55 +2084,11 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				updated.MaxOutputTokens = *args.MaxOutputTokens
 			}
 			updated.ReasoningEffort = reasoningEffort
-			oldEffort := existing.ReasoningEffort
-			if oldEffort == "" {
-				oldEffort = store.DefaultReasoningEffort
+			affected, blockedJSON := a.checkModelCapabilityBeforeWrite(storeUserID, existing, &updated, args.Force)
+			if blockedJSON != "" {
+				return blockedJSON
 			}
-			if updated.Capability().ContextWindow != existing.Capability().ContextWindow ||
-				updated.Capability().MaxOutputTokens != existing.Capability().MaxOutputTokens ||
-				oldEffort != reasoningEffort {
-				impacts, checkErr := kernel.CheckModelCapabilityChange(a.store, storeUserID, existing, &updated, func(traderID string) int {
-					if a.traderManager == nil {
-						return 0
-					}
-					if instance, err := a.traderManager.GetTrader(traderID); err == nil {
-						return instance.LastPromptInputTokens()
-					}
-					return 0
-				})
-				if checkErr != nil {
-					return fmt.Sprintf(`{"error":"failed to check running traders: %s"}`, checkErr)
-				}
-				if len(impacts) > 0 {
-					if !args.Force {
-						payload, _ := json.Marshal(map[string]any{
-							"blocked":          true,
-							"error":            kernel.ModelCapabilityImpactMessage("zh", existing.Name, impacts),
-							"error_key":        "model.update.token_over_limit",
-							"code":             "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
-							"model_id":         existing.ID,
-							"model_name":       existing.Name,
-							"affected_traders": impacts,
-							"retry_with_force": true,
-						})
-						return string(payload)
-					}
-					stopped := make(map[string]bool, len(impacts))
-					for _, impact := range impacts {
-						if stopped[impact.TraderID] {
-							continue
-						}
-						if markErr := a.store.Trader().MarkStopped(storeUserID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
-							return fmt.Sprintf(`{"error":"failed to stop affected trader %s: %s"}`, impact.TraderID, markErr)
-						}
-						if a.traderManager != nil {
-							a.traderManager.RemoveTrader(impact.TraderID)
-						}
-						stopped[impact.TraderID] = true
-					}
-					capabilityAffected = impacts
-				}
-			}
+			capabilityAffected = affected
 		}
 		if err := a.store.AIModel().UpdateWithNameAndCapability(
 			storeUserID,
@@ -1995,6 +2101,9 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			reasoningEffort,
 			capabilityUpdate,
 		); err != nil {
+			if len(capabilityAffected) > 0 {
+				return a.modelWriteFailedAfterStoppingJson("update", capabilityAffected, err)
+			}
 			return fmt.Sprintf(`{"error":"failed to update model config: %s"}`, err)
 		}
 		var reloadWarning string

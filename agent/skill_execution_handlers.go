@@ -2055,6 +2055,9 @@ func (a *Agent) executeModelManagementAction(storeUserID string, userID int64, l
 			}
 			return "Tell me what you want to change, for example the model name, endpoint URL, or on or off status."
 		}
+		if fieldValue(session, "force") == "true" {
+			payload["force"] = true
+		}
 		if err := a.validateModelDraft(
 			storeUserID,
 			session.TargetRef.ID,
