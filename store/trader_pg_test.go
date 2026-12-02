@@ -28,12 +28,13 @@ func TestTraderSchemaAddsPromptBudgetColumnsPostgres(t *testing.T) {
 	require.NoError(t, st.GormDB().Exec("ALTER TABLE traders DROP COLUMN IF EXISTS last_prompt_input_tokens").Error)
 	require.NoError(t, st.GormDB().Exec("ALTER TABLE traders DROP COLUMN IF EXISTS last_prompt_output_budget").Error)
 	require.NoError(t, st.GormDB().Exec("ALTER TABLE traders DROP COLUMN IF EXISTS last_prompt_at").Error)
+	require.NoError(t, st.GormDB().Exec("ALTER TABLE traders DROP COLUMN IF EXISTS last_prompt_config_hash").Error)
 	require.NoError(t, st.Close())
 
 	st, err = NewWithConfig(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
-	for _, column := range []string{"last_prompt_input_tokens", "last_prompt_output_budget", "last_prompt_at"} {
+	for _, column := range []string{"last_prompt_input_tokens", "last_prompt_output_budget", "last_prompt_at", "last_prompt_config_hash"} {
 		require.True(t, st.GormDB().Migrator().HasColumn(&Trader{}, column), "missing migrated column %s", column)
 	}
 }

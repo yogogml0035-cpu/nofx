@@ -68,10 +68,12 @@ func CheckModelCapabilityChange(st *store.Store, userID string, oldModel, update
 		if observedInput != nil {
 			observed = observedInput(trader.ID)
 		}
-		// A4-03: fall back to the persisted last real prompt budget when the
-		// in-memory counter is not available (for example right after restart).
-		if observed <= 0 {
-			observed = trader.LastPromptInputTokens
+		// A4-03/A5-02: fall back to the persisted last real prompt budget only
+		// when it was measured against the strategy and current (old) model
+		// capability. A stale observation from a different configuration must not
+		// block a model change; the rendered estimate still covers the shape.
+		if observed <= 0 && oldModel != nil {
+			observed = ObservedPromptInputForConfig(&cfg, oldModel, trader.LastPromptInputTokens, trader.LastPromptConfigHash)
 		}
 		live, liveErr := LoadTraderLivePromptContext(st, trader.ID)
 		if liveErr != nil {

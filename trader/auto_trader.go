@@ -100,28 +100,60 @@ func (at *AutoTrader) RecordPromptBudget(inputTokens, outputBudget int) {
 	if at == nil || inputTokens <= 0 {
 		return
 	}
+	configHash := at.PromptConfigFingerprint()
 	at.statusMu.Lock()
 	at.lastPromptInputTokens = inputTokens
 	at.lastPromptOutputBudget = outputBudget
 	at.lastPromptAt = time.Now().UTC()
+	at.lastPromptConfigHash = configHash
 	at.statusMu.Unlock()
 	if at.store != nil && at.userID != "" {
-		if err := at.store.Trader().RecordPromptBudget(at.userID, at.id, inputTokens, outputBudget); err != nil {
+		if err := at.store.Trader().RecordPromptBudget(at.userID, at.id, inputTokens, outputBudget, configHash); err != nil {
 			at.logWarnf("⚠ Failed to persist last prompt budget: %v", err)
 		}
 	}
 }
 
 // SeedPromptBudget restores the persisted last prompt budget when the trader
-// is loaded from the store, without writing the same value back.
-func (at *AutoTrader) SeedPromptBudget(inputTokens, outputBudget int) {
+// is loaded from the store, without writing the same value back. The hash is
+// restored too so gates can tell whether the observation still belongs to the
+// loaded configuration (A5-02).
+func (at *AutoTrader) SeedPromptBudget(inputTokens, outputBudget int, configHash string) {
 	if at == nil || inputTokens <= 0 {
 		return
 	}
 	at.statusMu.Lock()
 	at.lastPromptInputTokens = inputTokens
 	at.lastPromptOutputBudget = outputBudget
+	at.lastPromptConfigHash = configHash
 	at.statusMu.Unlock()
+}
+
+// PromptConfigFingerprint identifies the configuration whose prompt the
+// runtime is rendering: the strategy engine config plus the bound model's
+// resolved capability. ReloadAIModel mutates config under mcpClientMu.
+func (at *AutoTrader) PromptConfigFingerprint() string {
+	if at == nil {
+		return ""
+	}
+	at.mcpClientMu.RLock()
+	contextWindow := at.config.ContextWindow
+	maxOutputTokens := at.config.MaxOutputTokens
+	reasoningEffort := at.config.ReasoningEffort
+	at.mcpClientMu.RUnlock()
+	return kernel.PromptConfigFingerprint(at.GetStrategyConfig(), contextWindow, maxOutputTokens, reasoningEffort)
+}
+
+// LastPromptObservation returns the last real prompt input and the config hash
+// it was measured against. Callers must ignore the token count when the hash
+// does not match the configuration they are gating (A5-02).
+func (at *AutoTrader) LastPromptObservation() (int, string) {
+	if at == nil {
+		return 0, ""
+	}
+	at.statusMu.RLock()
+	defer at.statusMu.RUnlock()
+	return at.lastPromptInputTokens, at.lastPromptConfigHash
 }
 
 // LastPromptInputTokens returns the last real rendered prompt input size.
@@ -316,6 +348,9 @@ type AutoTrader struct {
 	lastPromptInputTokens  int
 	lastPromptOutputBudget int
 	lastPromptAt           time.Time
+	// lastPromptConfigHash identifies the strategy/model/template configuration
+	// that produced the last real prompt observation (A5-02).
+	lastPromptConfigHash string
 }
 
 // NewAutoTrader creates an automatic trader

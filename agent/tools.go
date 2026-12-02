@@ -2397,6 +2397,7 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			if basis.Rendered && basis.Global > 0 {
 				estimate.PromptTotal = basis.Global
 				estimate.PromptBasis = "rendered_prompt_with_live_context"
+				estimate.ObservedInputTokens = basis.Observed
 			}
 			estimate = estimate.WithModelLimitsBasis(boundModels, func(model *store.AIModel) int {
 				if model == nil {
@@ -2787,8 +2788,8 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 			})
 			return string(payload)
 		}
-		live, observed := a.traderLivePromptContext(storeUserID, traderID)
-		gate := kernel.CheckStrategyTokenGateWithContext(prospective, live, observed)
+		live, observed, observedHash := a.traderLivePromptContext(storeUserID, traderID)
+		gate := kernel.CheckStrategyTokenGateWithContext(prospective, live, observed, observedHash)
 		if gate.Blocked {
 			payload, _ := json.Marshal(map[string]any{
 				"error":      "trader update blocked by the token gate: " + gate.Reason,
@@ -2932,6 +2933,9 @@ type agentPromptBasis struct {
 	ByModel  map[string]int
 	NoLive   int
 	Rendered bool
+	// Observed is the runtime observation that raised Global above the rendered
+	// estimate (0 when the global basis is purely rendered). A5-15.
+	Observed int
 }
 
 // livePromptBasisForStrategy is the Agent counterpart of the REST save gate: it
@@ -2966,9 +2970,11 @@ func (a *Agent) livePromptBasisForStrategy(storeUserID, strategyID string, cfg *
 		if trader == nil {
 			continue
 		}
+		var boundModel *store.AIModel
 		modelID := strings.TrimSpace(trader.AIModelID)
 		if model, resolveErr := a.store.AIModel().ResolveByIDOrProvider(storeUserID, modelID); resolveErr == nil && model != nil {
 			modelID = model.ID
+			boundModel = model
 		}
 		live, loadErr := kernel.LoadTraderLivePromptContext(a.store, trader.ID)
 		if loadErr != nil {
@@ -2978,16 +2984,19 @@ func (a *Agent) livePromptBasisForStrategy(storeUserID, strategyID string, cfg *
 		}
 		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
 		total := estimate.InputTokens
-		observed := 0
+		observed, observedHash := 0, ""
 		if a.traderManager != nil {
 			if instance, getErr := a.traderManager.GetTrader(trader.ID); getErr == nil {
-				observed = instance.LastPromptInputTokens()
+				observed, observedHash = instance.LastPromptObservation()
 			}
 		}
 		if observed <= 0 {
 			// A4-03: persisted last real prompt as a lower bound before reload.
-			observed = trader.LastPromptInputTokens
+			observed, observedHash = trader.LastPromptInputTokens, trader.LastPromptConfigHash
 		}
+		// A5-02: only an observation measured against this exact configuration
+		// is a valid lower bound; a strategy/binding change invalidates it.
+		observed = kernel.ObservedPromptInputForConfig(&normalized, boundModel, observed, observedHash)
 		if observed > total {
 			total = observed
 		}
@@ -2996,6 +3005,11 @@ func (a *Agent) livePromptBasisForStrategy(storeUserID, strategyID string, cfg *
 		}
 		if total > basis.Global {
 			basis.Global = total
+			if observed > estimate.InputTokens {
+				basis.Observed = observed
+			} else {
+				basis.Observed = 0
+			}
 		}
 		if modelID != "" && total > basis.ByModel[modelID] {
 			basis.ByModel[modelID] = total
@@ -3008,9 +3022,10 @@ func (a *Agent) livePromptBasisForStrategy(storeUserID, strategyID string, cfg *
 }
 
 // traderLivePromptContext loads the trader's DB positions/orders for the gate
-// (A4-03) plus the last observed runtime prompt size. A DB error falls back to
-// the conservative MaxPositions upper bound instead of assuming no positions.
-func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.PromptLiveContext, int) {
+// (A4-03) plus the last observed runtime prompt size and the config hash it was
+// measured against (A5-02). A DB error falls back to the conservative
+// MaxPositions upper bound instead of assuming no positions.
+func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.PromptLiveContext, int, string) {
 	live := kernel.ConservativePromptLiveContext(store.MaxPositions)
 	if a.store != nil {
 		if loaded, err := kernel.LoadTraderLivePromptContext(a.store, traderID); err == nil {
@@ -3020,18 +3035,18 @@ func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.P
 				"trader_id", traderID, "error", err)
 		}
 	}
-	observed := 0
+	observed, observedHash := 0, ""
 	if a.traderManager != nil {
 		if instance, err := a.traderManager.GetTrader(traderID); err == nil {
-			observed = instance.LastPromptInputTokens()
+			observed, observedHash = instance.LastPromptObservation()
 		}
 	}
 	if observed <= 0 && a.store != nil {
 		if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
-			observed = row.LastPromptInputTokens
+			observed, observedHash = row.LastPromptInputTokens, row.LastPromptConfigHash
 		}
 	}
-	return &live, observed
+	return &live, observed, observedHash
 }
 
 func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
@@ -3060,8 +3075,8 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	}
 	// REST and Agent share the same start gate. A blocked start must not remove,
 	// load, run, or mark the trader as running.
-	live, observed := a.traderLivePromptContext(storeUserID, traderID)
-	gate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed)
+	live, observed, observedHash := a.traderLivePromptContext(storeUserID, traderID)
+	gate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed, observedHash)
 	if gate.Blocked {
 		result, _ := json.Marshal(map[string]any{
 			"error":                 "trader start blocked by the token gate: " + gate.Reason,

@@ -46,6 +46,12 @@ type Trader struct {
 	LastPromptInputTokens  int        `gorm:"column:last_prompt_input_tokens;default:0" json:"last_prompt_input_tokens,omitempty"`
 	LastPromptOutputBudget int        `gorm:"column:last_prompt_output_budget;default:0" json:"last_prompt_output_budget,omitempty"`
 	LastPromptAt           *time.Time `gorm:"column:last_prompt_at" json:"last_prompt_at,omitempty"`
+	// LastPromptConfigHash binds the persisted observation to the exact
+	// strategy/model/template configuration that produced it. Gates must ignore
+	// the tokens when the hash no longer matches the configuration being
+	// saved/started, otherwise a stale lower bound would block the user after
+	// they shrink the strategy (A5-02).
+	LastPromptConfigHash string `gorm:"column:last_prompt_config_hash;default:''" json:"-"`
 	CreatedAt              time.Time  `gorm:"column:created_at;autoCreateTime" json:"created_at"`
 	UpdatedAt              time.Time  `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
 
@@ -102,6 +108,11 @@ func (s *TraderStore) initTables() error {
 					return fmt.Errorf("failed to add traders.last_prompt_at: %w", err)
 				}
 			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastPromptConfigHash") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastPromptConfigHash"); err != nil {
+					return fmt.Errorf("failed to add traders.last_prompt_config_hash: %w", err)
+				}
+			}
 			return nil
 		}
 	}
@@ -137,9 +148,10 @@ func (s *TraderStore) UpdateStatus(userID, id string, isRunning bool) error {
 }
 
 // RecordPromptBudget persists the latest real rendered prompt budget the
-// runtime observed for a trader (A4-03). The value is a lower bound for gates
-// after a restart; it never replaces the rendered estimate.
-func (s *TraderStore) RecordPromptBudget(userID, id string, inputTokens, outputBudget int) error {
+// runtime observed for a trader (A4-03). The config hash records which
+// strategy/model/template produced the measurement; gates only use the value
+// while that hash still matches (A5-02).
+func (s *TraderStore) RecordPromptBudget(userID, id string, inputTokens, outputBudget int, configHash string) error {
 	if inputTokens <= 0 {
 		return nil
 	}
@@ -150,6 +162,7 @@ func (s *TraderStore) RecordPromptBudget(userID, id string, inputTokens, outputB
 			"last_prompt_input_tokens":  inputTokens,
 			"last_prompt_output_budget": outputBudget,
 			"last_prompt_at":            now,
+			"last_prompt_config_hash":   configHash,
 		}).Error
 }
 

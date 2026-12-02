@@ -105,12 +105,13 @@ func TestRecordPromptBudgetPersistsOnTrader(t *testing.T) {
 	require.NoError(t, st.Trader().Create(&Trader{
 		ID: "trader-budget", UserID: "user-1", Name: "budget", AIModelID: "m", ExchangeID: "e",
 	}))
-	require.NoError(t, st.Trader().RecordPromptBudget("user-1", "trader-budget", 551_364, 10_000))
+	require.NoError(t, st.Trader().RecordPromptBudget("user-1", "trader-budget", 551_364, 10_000, "hash-config-a"))
 	stored, err := st.Trader().GetByID("trader-budget")
 	require.NoError(t, err)
 	require.Equal(t, 551_364, stored.LastPromptInputTokens)
 	require.Equal(t, 10_000, stored.LastPromptOutputBudget)
 	require.NotNil(t, stored.LastPromptAt)
+	require.Equal(t, "hash-config-a", stored.LastPromptConfigHash)
 
 	// A regular trader update must not wipe the persisted budget.
 	record := *stored
@@ -121,7 +122,7 @@ func TestRecordPromptBudgetPersistsOnTrader(t *testing.T) {
 	require.Equal(t, 551_364, stored.LastPromptInputTokens)
 
 	// Zero/negative observations are ignored so a skipped cycle cannot erase it.
-	require.NoError(t, st.Trader().RecordPromptBudget("user-1", "trader-budget", 0, 0))
+	require.NoError(t, st.Trader().RecordPromptBudget("user-1", "trader-budget", 0, 0, ""))
 	stored, err = st.Trader().GetByID("trader-budget")
 	require.NoError(t, err)
 	require.Equal(t, 551_364, stored.LastPromptInputTokens)

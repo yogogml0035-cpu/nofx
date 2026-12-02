@@ -12,8 +12,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/auth"
+	"nofx/kernel"
 	"nofx/store"
 )
+
+
+// traderPromptConfigHash computes the A5-02 observation fingerprint for the
+// trader's current strategy and bound model.
+func traderPromptConfigHash(t *testing.T, s *Server, traderID string) string {
+	t.Helper()
+	full, err := s.store.Trader().GetFullConfig(apiTestUser, traderID)
+	require.NoError(t, err)
+	require.NotNil(t, full.Strategy)
+	var cfg store.StrategyConfig
+	require.NoError(t, json.Unmarshal([]byte(full.Strategy.Config), &cfg))
+	return kernel.PromptConfigFingerprintForModel(&cfg, full.AIModel)
+}
 
 func insertOpenPosition(t *testing.T, s *Server, traderID, symbol string, index int) {
 	t.Helper()
@@ -290,7 +304,7 @@ func TestStartGateUsesPersistedPromptTokens(t *testing.T) {
 	createStrategy352(t, s, "strategy-352")
 	bindTraderToStrategy352(t, s, "trader-observed", "win400", "strategy-352")
 	require.NoError(t, s.store.GormDB().Model(&store.Trader{}).Where("id = ?", "trader-observed").
-		UpdateColumns(map[string]any{"last_prompt_input_tokens": 900_000, "last_prompt_output_budget": 10_000}).Error)
+		UpdateColumns(map[string]any{"last_prompt_input_tokens": 900_000, "last_prompt_output_budget": 10_000, "last_prompt_config_hash": traderPromptConfigHash(t, s, "trader-observed")}).Error)
 
 	w := callHandler(t, s.handleStartTrader, http.MethodPost, "/api/traders/trader-observed/start", "",
 		gin.Params{{Key: "id", Value: "trader-observed"}})
@@ -319,6 +333,7 @@ func TestModelCapabilityCheckUsesPersistedPromptTokens(t *testing.T) {
 			"is_running":                true,
 			"last_prompt_input_tokens":  900_000,
 			"last_prompt_output_budget": 10_000,
+			"last_prompt_config_hash":   traderPromptConfigHash(t, s, "trader-unloaded"),
 		}).Error)
 
 	small := 800_000

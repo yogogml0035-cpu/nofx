@@ -844,7 +844,7 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	}
 	// A4-03: restore the persisted last real prompt budget so a restart gate can
 	// use it as a lower bound even before the first decision renders a prompt.
-	at.SeedPromptBudget(traderCfg.LastPromptInputTokens, traderCfg.LastPromptOutputBudget)
+	at.SeedPromptBudget(traderCfg.LastPromptInputTokens, traderCfg.LastPromptOutputBudget, traderCfg.LastPromptConfigHash)
 
 	// Set custom prompt (if exists)
 	if traderCfg.CustomPrompt != "" {
@@ -881,7 +881,7 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 			AIModel:  aiModelCfg,
 			Exchange: exchangeCfg,
 			Strategy: strategyRow,
-		}, &live, traderCfg.LastPromptInputTokens)
+		}, &live, traderCfg.LastPromptInputTokens, traderCfg.LastPromptConfigHash)
 		if gate.Blocked {
 			logger.Warnf("%s ⛔ Auto-start blocked by token gate: %s", traderLogTag(traderCfg.ID, traderCfg.Name), gate.Reason)
 			if st != nil {

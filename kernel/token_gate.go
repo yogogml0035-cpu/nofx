@@ -32,6 +32,12 @@ type StrategyTokenGateResult struct {
 	// estimate (A4-03). Each position also renders its own market block.
 	PositionCount    int `json:"position_count,omitempty"`
 	RecentOrderCount int `json:"recent_order_count,omitempty"`
+	// ObservedInputTokens is the last real runtime prompt input actually used as
+	// the gate basis (0 when the observation was absent or belonged to a
+	// different configuration). It is kept separate from PromptEstimate so the
+	// reason and the API payload never label an observed runtime value as a
+	// configuration-rendered estimate (A5-15).
+	ObservedInputTokens int `json:"observed_input_tokens,omitempty"`
 }
 
 // CheckStrategyTokenGate resolves the strategy against the trader's bound model
@@ -40,12 +46,15 @@ type StrategyTokenGateResult struct {
 // AI_MAX_TOKENS when set) instead of being an independent blocker: a small
 // model runs at its cap rather than becoming permanently unstartable.
 func CheckStrategyTokenGate(fullCfg *store.TraderFullConfig) StrategyTokenGateResult {
-	return CheckStrategyTokenGateWithContext(fullCfg, nil, 0)
+	return CheckStrategyTokenGateWithContext(fullCfg, nil, 0, "")
 }
 
 // CheckStrategyTokenGateWithContext includes the trader's live positions/orders
 // (and, when available, the last real runtime prompt input) in the gate basis.
-func CheckStrategyTokenGateWithContext(fullCfg *store.TraderFullConfig, live *PromptLiveContext, observedInputTokens int) StrategyTokenGateResult {
+// observedConfigHash binds observedInputTokens to the configuration that
+// produced it: a stale observation from a different strategy/model/template
+// configuration is ignored (A5-02).
+func CheckStrategyTokenGateWithContext(fullCfg *store.TraderFullConfig, live *PromptLiveContext, observedInputTokens int, observedConfigHash string) StrategyTokenGateResult {
 	result := StrategyTokenGateResult{}
 	if fullCfg == nil || fullCfg.Strategy == nil || fullCfg.AIModel == nil {
 		return result
@@ -77,7 +86,8 @@ func CheckStrategyTokenGateWithContext(fullCfg *store.TraderFullConfig, live *Pr
 		result.Notices = append(result.Notices, "模型已禁用，无法启动；请先在模型配置中启用")
 		return result
 	}
-	budget := EvaluateStrategyPromptBudgetWithContext(&cfg, model, observedInputTokens, live)
+	observed := ObservedPromptInputForConfig(&cfg, model, observedInputTokens, observedConfigHash)
+	budget := EvaluateStrategyPromptBudgetWithContext(&cfg, model, observed, live)
 
 	result.ModelID = model.ID
 	result.ModelName = name
@@ -91,6 +101,7 @@ func CheckStrategyTokenGateWithContext(fullCfg *store.TraderFullConfig, live *Pr
 	result.PromptEstimate = budget.PromptEstimate
 	result.PositionCount = budget.PositionCount
 	result.RecentOrderCount = budget.RecentOrderCount
+	result.ObservedInputTokens = budget.ObservedInputTokens
 
 	if budget.OutputCapped {
 		result.Notices = append(result.Notices, fmt.Sprintf(
@@ -111,6 +122,20 @@ func CheckStrategyTokenGateWithContext(fullCfg *store.TraderFullConfig, live *Pr
 	positionNote := ""
 	if budget.PositionCount > 0 {
 		positionNote = fmt.Sprintf("（含 %d 个持仓的行情块）", budget.PositionCount)
+	}
+	// A5-15: when the last real runtime input is the larger (used) basis, say so
+	// explicitly instead of calling it a "rendered from config" estimate.
+	if budget.ObservedInputTokens > budget.PromptEstimate {
+		if result.OutputCapped {
+			result.Reason = fmt.Sprintf(
+				"最近真实运行时 prompt 输入 %d tokens（配置渲染估算 %d tokens%s）+ 有效输出预算 %d（期望 %d 已按有效上限截断），超过模型「%s」的上下文窗口 %d",
+				budget.ObservedInputTokens, budget.PromptEstimate, positionNote, budget.OutputBudget, budget.DesiredOutputBudget, name, budget.ContextWindow)
+		} else {
+			result.Reason = fmt.Sprintf(
+				"最近真实运行时 prompt 输入 %d tokens（配置渲染估算 %d tokens%s）+ 输出预算 %d，超过模型「%s」的上下文窗口 %d",
+				budget.ObservedInputTokens, budget.PromptEstimate, positionNote, budget.OutputBudget, name, budget.ContextWindow)
+		}
+		return result
 	}
 	if result.OutputCapped {
 		result.Reason = fmt.Sprintf(

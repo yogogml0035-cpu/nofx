@@ -99,6 +99,10 @@ type strategyPromptBasis struct {
 	ByModel  map[string]int
 	NoLive   int
 	Rendered bool
+	// Observed is the runtime observation that raised Global above the rendered
+	// estimate (0 when the global basis is purely rendered). A5-15 uses it to
+	// label the rejection reason accurately.
+	Observed int
 }
 
 func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyConfig) strategyPromptBasis {
@@ -130,9 +134,11 @@ func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyC
 		if trader == nil {
 			continue
 		}
+		var boundModel *store.AIModel
 		modelID := strings.TrimSpace(trader.AIModelID)
 		if model, resolveErr := s.store.AIModel().ResolveByIDOrProvider(userID, modelID); resolveErr == nil && model != nil {
 			modelID = model.ID
+			boundModel = model
 		}
 		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
 		if loaded, loadErr := kernel.LoadTraderLivePromptContext(s.store, trader.ID); loadErr == nil {
@@ -142,12 +148,15 @@ func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyC
 		}
 		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
 		total := estimate.InputTokens
-		observed := s.observedPromptInput(trader.ID)
+		observed, observedHash := s.observedPromptBudget(trader.ID)
 		if observed <= 0 {
 			// A4-03: use the persisted last real prompt as a lower bound when
 			// the trader is not loaded in memory (restart/stopped instance).
-			observed = trader.LastPromptInputTokens
+			observed, observedHash = trader.LastPromptInputTokens, trader.LastPromptConfigHash
 		}
+		// A5-02: the observation only describes the exact configuration that
+		// produced it. A proposed config or binding change invalidates it.
+		observed = kernel.ObservedPromptInputForConfig(&normalized, boundModel, observed, observedHash)
 		if observed > total {
 			total = observed
 		}
@@ -156,6 +165,11 @@ func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyC
 		}
 		if total > basis.Global {
 			basis.Global = total
+			if observed > estimate.InputTokens {
+				basis.Observed = observed
+			} else {
+				basis.Observed = 0
+			}
 		}
 		if modelID != "" && total > basis.ByModel[modelID] {
 			basis.ByModel[modelID] = total
@@ -167,14 +181,14 @@ func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyC
 	return basis
 }
 
-func (s *Server) observedPromptInput(traderID string) int {
+func (s *Server) observedPromptBudget(traderID string) (int, string) {
 	if s == nil || s.traderManager == nil {
-		return 0
+		return 0, ""
 	}
 	if instance, err := s.traderManager.GetTrader(traderID); err == nil {
-		return instance.LastPromptInputTokens()
+		return instance.LastPromptObservation()
 	}
-	return 0
+	return 0, ""
 }
 
 // withPromptBasis attaches the live-aware global prompt total and per-model
@@ -184,6 +198,7 @@ func withPromptBasis(estimate store.TokenEstimate, basis strategyPromptBasis, mo
 	if basis.Rendered && basis.Global > 0 {
 		estimate.PromptTotal = basis.Global
 		estimate.PromptBasis = "rendered_prompt_with_live_context"
+		estimate.ObservedInputTokens = basis.Observed
 	}
 	return estimate.WithModelLimitsBasis(models, func(model *store.AIModel) int {
 		if model == nil {

@@ -69,7 +69,7 @@ func testGateForPrompt(t *testing.T, cfg store.StrategyConfig, window int, live 
 			Name: fmt.Sprintf("Window %d", window), Provider: "deepseek", Enabled: true,
 			ContextWindow: window, MaxOutputTokens: 65_536, ReasoningEffort: "low",
 		},
-	}, live, 0)
+	}, live, 0, "")
 }
 
 // A4-03: the gate must include one full market block per position, matching the

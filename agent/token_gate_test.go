@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"nofx/kernel"
 	"nofx/manager"
 	"nofx/mcp"
 	"nofx/store"
@@ -574,6 +575,50 @@ func TestAgentCreateUpsertKeepsReasoningEffort(t *testing.T) {
 	model, err := st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)
 	require.Equal(t, "high", model.ReasoningEffort)
+}
+
+
+// A5-02: the Agent strategy save gate must ignore a persisted observation that
+// was produced by a different (larger) strategy configuration. Without the
+// config binding, a 995K observation on a 1M model permanently blocks the user
+// from shrinking the strategy to fit.
+func TestAgentStrategySaveIgnoresObservedFromOldConfig(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+
+	row, err := st.Strategy().Get("default", "strategy-1")
+	require.NoError(t, err)
+	var cfg store.StrategyConfig
+	require.NoError(t, json.Unmarshal([]byte(row.Config), &cfg))
+	cfg.Indicators.Klines.PrimaryCount = 1457
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.NoError(t, st.Strategy().Update(&store.Strategy{ID: "strategy-1", UserID: "default", Name: "oversized", Config: string(raw)}))
+
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	hash := kernel.PromptConfigFingerprintForModel(&cfg, model)
+	require.NoError(t, st.GormDB().Model(&store.Trader{}).Where("id = ?", "trader-1").
+		UpdateColumns(map[string]any{
+			"last_prompt_input_tokens":  995_000,
+			"last_prompt_output_budget": 8_000,
+			"last_prompt_config_hash":   hash,
+		}).Error)
+
+	// Control: the unchanged config still uses the observation and is rejected.
+	control := a.toolManageStrategy("default", `{"action":"update","strategy_id":"strategy-1","config":{"ai_config":{"indicators":{"klines":{"primary_count":1457}}}},"allow_clamped_update":true}`)
+	require.Contains(t, control, "STRATEGY_TOKEN_OVER_LIMIT", control)
+
+	// Shrinking the strategy changes the fingerprint, so the stale observation
+	// no longer blocks the save.
+	result := a.toolManageStrategy("default", `{"action":"update","strategy_id":"strategy-1","config":{"ai_config":{"indicators":{"klines":{"primary_count":300}}}},"allow_clamped_update":true}`)
+	require.NotContains(t, result, "STRATEGY_TOKEN_OVER_LIMIT", result)
+	require.NotContains(t, result, `"error"`, result)
+
+	updated, err := st.Strategy().Get("default", "strategy-1")
+	require.NoError(t, err)
+	var saved store.StrategyConfig
+	require.NoError(t, json.Unmarshal([]byte(updated.Config), &saved))
+	require.Equal(t, 300, saved.Indicators.Klines.PrimaryCount)
 }
 
 // A4-05: an Agent force write failure must report that affected traders were

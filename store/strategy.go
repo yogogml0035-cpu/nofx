@@ -1051,6 +1051,11 @@ type TokenEstimate struct {
 	// PromptBasis describes how PromptTotal was produced (for example
 	// "rendered_prompt"). It is display/diagnostic metadata only.
 	PromptBasis string `json:"prompt_basis,omitempty"`
+	// ObservedInputTokens is the runtime-observed prompt input chosen as the
+	// gate basis (when it was larger than the rendered estimate). It is kept
+	// separate so rejection messages do not present a real observed value as a
+	// configuration-rendered estimate (A5-15).
+	ObservedInputTokens int `json:"observed_input_tokens,omitempty"`
 	// Notices are non-blocking informational messages (for example "all bound
 	// models are disabled, evaluating with the default"). They never affect the
 	// hard rejection.

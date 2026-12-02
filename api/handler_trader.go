@@ -345,10 +345,11 @@ func formatTraderUpdateError(reason, nextStep string) string {
 }
 
 // traderLivePromptContext loads the trader's DB positions/orders for the gate
-// (A4-03) and its last observed runtime prompt size. On a DB read error it
-// falls back to the conservative MaxPositions upper bound rather than silently
-// assuming no positions.
-func (s *Server) traderLivePromptContext(userID, traderID string) (*kernel.PromptLiveContext, int) {
+// (A4-03) and its last observed runtime prompt size together with the config
+// hash it was measured against (A5-02). On a DB read error it falls back to the
+// conservative MaxPositions upper bound rather than silently assuming no
+// positions.
+func (s *Server) traderLivePromptContext(userID, traderID string) (*kernel.PromptLiveContext, int, string) {
 	live := kernel.ConservativePromptLiveContext(store.MaxPositions)
 	if s.store != nil {
 		if loaded, err := kernel.LoadTraderLivePromptContext(s.store, traderID); err == nil {
@@ -357,18 +358,18 @@ func (s *Server) traderLivePromptContext(userID, traderID string) (*kernel.Promp
 			logger.Infof("⚠️ Failed to load live positions for trader %s; using conservative gate upper bound: %v", traderID, err)
 		}
 	}
-	observed := 0
+	observed, observedHash := 0, ""
 	if s.traderManager != nil {
 		if instance, err := s.traderManager.GetTrader(traderID); err == nil {
-			observed = instance.LastPromptInputTokens()
+			observed, observedHash = instance.LastPromptObservation()
 		}
 	}
 	if observed <= 0 && s.store != nil {
 		if row, err := s.store.Trader().GetByID(traderID); err == nil && row != nil {
-			observed = row.LastPromptInputTokens
+			observed, observedHash = row.LastPromptInputTokens, row.LastPromptConfigHash
 		}
 	}
-	return &live, observed
+	return &live, observed, observedHash
 }
 
 // strategyTokenBlocker returns the shared start-gate reason. Kept as a small
@@ -761,8 +762,8 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 			})
 			return
 		}
-		live, observed := s.traderLivePromptContext(userID, traderID)
-		if gate := kernel.CheckStrategyTokenGateWithContext(prospective, live, observed); gate.Blocked {
+		live, observed, observedHash := s.traderLivePromptContext(userID, traderID)
+		if gate := kernel.CheckStrategyTokenGateWithContext(prospective, live, observed, observedHash); gate.Blocked {
 			writeTraderUpdateTokenGateError(c, gate, existingTrader.Name)
 			return
 		}
@@ -919,8 +920,8 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 		traderName = fullCfg.Trader.Name
 	}
 
-	live, observed := s.traderLivePromptContext(userID, traderID)
-	tokenGate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed)
+	live, observed, observedHash := s.traderLivePromptContext(userID, traderID)
+	tokenGate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed, observedHash)
 	if tokenGate.Blocked {
 		writeTraderTokenGateError(c, tokenGate, traderName)
 		return
