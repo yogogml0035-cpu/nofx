@@ -9,6 +9,7 @@ import (
 
 	"nofx/config"
 	"nofx/crypto"
+	"nofx/kernel"
 	"nofx/logger"
 	"nofx/security"
 	"nofx/store"
@@ -59,6 +60,10 @@ type ModelConfigUpdate struct {
 
 type UpdateModelConfigRequest struct {
 	Models map[string]ModelConfigUpdate `json:"models"`
+	// Force is the explicit opt-in for A3-01: stop affected running traders
+	// (is_running=false, reason model_capability_reduced) and then apply the
+	// capability change. Without it the request is rejected with 409.
+	Force bool `json:"force,omitempty"`
 }
 
 // handleGetModelConfigs Get AI model configurations
@@ -293,6 +298,99 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		resolvedUpdates = append(resolvedUpdates, resolvedModelUpdate{key: key, existing: existing, data: modelData})
 	}
 
+	// A3-01: before writing any capability change, check every running trader
+// bound to the affected model with the same rendered-prompt budget the runtime
+// uses. A change that would push a running trader over its new window is
+// rejected unless the caller explicitly forces it; forcing stops the affected
+// traders first so none of them can slide into a silent safe mode.
+	var affected []kernel.ModelCapabilityImpact
+	for _, update := range resolvedUpdates {
+		if update.existing == nil || !update.data.Enabled {
+			continue
+		}
+		updated := *update.existing
+		changed := false
+		if update.data.ContextWindow != nil && *update.data.ContextWindow != update.existing.ContextWindow {
+			updated.ContextWindow = *update.data.ContextWindow
+			changed = true
+		}
+		if update.data.MaxOutputTokens != nil && *update.data.MaxOutputTokens != update.existing.MaxOutputTokens {
+			updated.MaxOutputTokens = *update.data.MaxOutputTokens
+			changed = true
+		}
+		if update.data.ReasoningEffort != nil {
+			normalized := *update.data.ReasoningEffort
+			current := update.existing.ReasoningEffort
+			if current == "" {
+				current = store.DefaultReasoningEffort
+			}
+			if normalized != current {
+				updated.ReasoningEffort = normalized
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		oldCapability := update.existing.Capability()
+		newCapability := updated.Capability()
+		oldEffort := update.existing.ReasoningEffort
+		if oldEffort == "" {
+			oldEffort = store.DefaultReasoningEffort
+		}
+		newEffort := updated.ReasoningEffort
+		if newEffort == "" {
+			newEffort = store.DefaultReasoningEffort
+		}
+		if oldCapability.ContextWindow == newCapability.ContextWindow &&
+			oldCapability.MaxOutputTokens == newCapability.MaxOutputTokens &&
+			oldEffort == newEffort {
+			continue
+		}
+		impacts, checkErr := kernel.CheckModelCapabilityChange(s.store, userID, update.existing, &updated, func(traderID string) int {
+			if instance, err := s.traderManager.GetTrader(traderID); err == nil {
+				return instance.LastPromptInputTokens()
+			}
+			return 0
+		})
+		if checkErr != nil {
+			SafeInternalError(c, "Check running traders for model capability change", checkErr)
+			return
+		}
+		affected = append(affected, impacts...)
+	}
+	if len(affected) > 0 && !req.Force {
+		modelName := ""
+		if len(affected) > 0 {
+			modelName = affected[0].ModelName
+		}
+		c.JSON(http.StatusConflict, gin.H{
+			"error":            kernel.ModelCapabilityImpactMessage("zh", modelName, affected),
+			"code":             "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
+			"model_id":         affected[0].ModelID,
+			"model_name":       modelName,
+			"affected_traders": affected,
+			"retry_with_force": true,
+		})
+		return
+	}
+	if len(affected) > 0 && req.Force {
+		stopped := make(map[string]bool, len(affected))
+		for _, impact := range affected {
+			if stopped[impact.TraderID] {
+				continue
+			}
+			if markErr := s.store.Trader().MarkStopped(userID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
+				SafeInternalError(c, fmt.Sprintf("Stop affected trader %s", impact.TraderID), markErr)
+				return
+			}
+			s.traderManager.RemoveTrader(impact.TraderID)
+			stopped[impact.TraderID] = true
+			logger.Infof("⏹ Stopped trader %s before applying model capability change (reason=%s)",
+				impact.TraderID, store.TraderStopReasonModelCapabilityReduced)
+		}
+	}
+
 	// Update each model's configuration and track traders by the stable
 	// ai_model_id (never by the payload/provider key).
 	modelIDsToReload := make(map[string]bool)
@@ -346,6 +444,14 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 	response := gin.H{"message": "Model configuration updated"}
 	if reloadWarning != "" {
 		response["warning"] = reloadWarning
+	}
+	if len(affected) > 0 {
+		response["forced"] = true
+		response["affected_traders"] = affected
+		response["stopped_traders"] = len(affected)
+		if reloadWarning == "" {
+			response["warning"] = fmt.Sprintf("已强制停止 %d 个受影响的运行中机器人（is_running=false，原因 model_capability_reduced）后应用模型能力更新", len(affected))
+		}
 	}
 	c.JSON(http.StatusOK, response)
 }

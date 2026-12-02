@@ -155,6 +155,9 @@ func (at *AutoTrader) runCycle() error {
 	// 5. Use strategy engine to call AI for decision
 	at.logInfof("🤖 Requesting AI analysis and decision... [Strategy Engine]")
 	aiDecision, err := requestFullDecision(ctx, at.currentAIClient(), at.strategyEngine, "balanced")
+	if aiDecision != nil && aiDecision.PromptInputTokens > 0 {
+		at.RecordPromptBudget(aiDecision.PromptInputTokens, aiDecision.PromptOutputBudget)
+	}
 
 	if aiDecision != nil && aiDecision.SkippedReason != "" {
 		at.logWarnf("⏭️ AI decision skipped: %s", aiDecision.SkippedReason)
@@ -198,15 +201,22 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	if err != nil {
+		at.statusMu.Lock()
 		at.consecutiveAIFailures++
+		failures := at.consecutiveAIFailures
+		activated := false
+		if failures >= 3 && !at.safeMode {
+			at.safeMode = true
+			at.safeModeReason = fmt.Sprintf("AI failed %d consecutive times: %v", failures, err)
+			activated = true
+		}
+		at.statusMu.Unlock()
 		record.Success = false
 		record.ErrorMessage = fmt.Sprintf("Failed to get AI decision: %v", err)
 
 		// Activate safe mode after 3 consecutive failures
-		if at.consecutiveAIFailures >= 3 && !at.safeMode {
-			at.safeMode = true
-			at.safeModeReason = fmt.Sprintf("AI failed %d consecutive times: %v", at.consecutiveAIFailures, err)
-			at.logErrorf("🛡️ SAFE MODE ACTIVATED — AI failed %d times in a row. No new positions will be opened. Existing positions are protected with current stop-loss settings.", at.consecutiveAIFailures)
+		if activated {
+			at.logErrorf("🛡️ SAFE MODE ACTIVATED — AI failed %d times in a row. No new positions will be opened. Existing positions are protected with current stop-loss settings.", failures)
 			at.logErrorf("🛡️ Reason: %v", err)
 			at.logErrorf("🛡️ Action: Will keep trying AI each cycle. Safe mode auto-deactivates when AI recovers.")
 		}
@@ -237,7 +247,7 @@ func (at *AutoTrader) runCycle() error {
 
 		// In safe mode, don't return error — keep the loop running to retry next cycle
 		at.noteRejectedDecisions(nil)
-		if at.safeMode {
+		if safeMode, _ := at.IsSafeMode(); safeMode {
 			at.logWarnf("🛡️ Safe mode: skipping this cycle, will retry at the next scheduled scan")
 			return nil
 		}
@@ -246,14 +256,20 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	// AI succeeded — reset failure counter and deactivate safe mode
-	if at.consecutiveAIFailures > 0 {
-		at.logInfof("✅ AI recovered after %d consecutive failures", at.consecutiveAIFailures)
-	}
+	at.statusMu.Lock()
+	previousFailures := at.consecutiveAIFailures
+	wasSafeMode := at.safeMode
 	at.consecutiveAIFailures = 0
-	if at.safeMode {
-		at.logInfof("🛡️ SAFE MODE DEACTIVATED — AI is working again. Resuming normal trading.")
+	if wasSafeMode {
 		at.safeMode = false
 		at.safeModeReason = ""
+	}
+	at.statusMu.Unlock()
+	if previousFailures > 0 {
+		at.logInfof("✅ AI recovered after %d consecutive failures", previousFailures)
+	}
+	if wasSafeMode {
+		at.logInfof("🛡️ SAFE MODE DEACTIVATED — AI is working again. Resuming normal trading.")
 	}
 
 	// // 5. Print system prompt
@@ -306,7 +322,7 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	// Safe mode: filter out open positions, only allow close/hold
-	if at.safeMode {
+	if safeMode, _ := at.IsSafeMode(); safeMode {
 		filtered := make([]kernel.Decision, 0)
 		for _, d := range sortedDecisions {
 			if d.Action == "open_long" || d.Action == "open_short" {

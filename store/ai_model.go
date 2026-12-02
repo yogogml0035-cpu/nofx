@@ -195,6 +195,51 @@ func (s *AIModelStore) Get(userID, modelID string) (*AIModel, error) {
 	return nil, gorm.ErrRecordNotFound
 }
 
+// ErrAmbiguousModelProvider means a legacy provider slug matches more than one
+// configured model row; callers must ask for the exact id instead of guessing.
+var ErrAmbiguousModelProvider = errors.New("model provider slug matches multiple configured models")
+
+// ResolveByIDOrProvider resolves a modern exact model id first, then a legacy
+// provider slug when it is unambiguous. Legacy trader rows stored the provider
+// slug in ai_model_id; the update path uses this resolver so a strategy-only
+// edit is not rejected with "invalid binding" (B3-6).
+func (s *AIModelStore) ResolveByIDOrProvider(userID, id string) (*AIModel, error) {
+	id = strings.TrimSpace(id)
+	model, err := s.Get(userID, id)
+	if err == nil {
+		return model, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	models, listErr := s.List(userID)
+	if listErr != nil {
+		return nil, listErr
+	}
+	matches := make([]*AIModel, 0, 1)
+	for _, candidate := range models {
+		if candidate == nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(candidate.Provider), id) {
+			matches = append(matches, candidate)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, err
+	case 1:
+		logger.Infof("🔗 Resolved legacy model provider slug %q to exact id %q", id, matches[0].ID)
+		return matches[0], nil
+	default:
+		ids := make([]string, 0, len(matches))
+		for _, match := range matches {
+			ids = append(ids, match.ID)
+		}
+		return nil, fmt.Errorf("%w: %s; use one of the exact ids: %s", ErrAmbiguousModelProvider, id, strings.Join(ids, ", "))
+	}
+}
+
 // GetByID retrieves an AI model by ID only
 func (s *AIModelStore) GetByID(modelID string) (*AIModel, error) {
 	if modelID == "" {
@@ -496,6 +541,12 @@ func (s *AIModelStore) applyModelUpdates(existing *AIModel, name string, enabled
 		if result.RowsAffected == 0 {
 			var current AIModel
 			if err := tx.Where("user_id = ? AND id = ?", existing.UserID, existing.ID).First(&current).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					// A concurrent delete removed the row between the read and the
+					// conditional UPDATE. Surface a retryable conflict instead of a
+					// 500 (A3-08); no invalid pair was persisted.
+					return ErrModelCapabilityConflict
+				}
 				return err
 			}
 			return ErrModelCapabilityConflict

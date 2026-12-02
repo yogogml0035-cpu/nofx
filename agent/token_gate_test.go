@@ -6,12 +6,25 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"nofx/manager"
 	"nofx/store"
 )
+
+func waitAgentTraderRunning(t *testing.T, a *Agent, traderID string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		instance, err := a.traderManager.GetTrader(traderID)
+		if err != nil {
+			return false
+		}
+		running, _ := instance.GetStatus()["is_running"].(bool)
+		return running
+	}, 3*time.Second, 10*time.Millisecond, "trader %s must enter the running state", traderID)
+}
 
 func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool) (*Agent, *store.Store) {
 	t.Helper()
@@ -141,11 +154,12 @@ func TestAgentUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	before, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
-	// The DB flag is the running precondition; load auto-starts the instance.
+	waitAgentTraderRunning(t, a, "trader-1")
+	require.True(t, before.GetStatus()["is_running"].(bool), "test setup: trader must be running on the 1M model")
 
 	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","ai_model_id":"model-1","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
 	require.Contains(t, result, `"blocked":true`, result)
-	require.Contains(t, result, `"error_key":"trader.start.token_over_limit"`, result)
+	require.Contains(t, result, `"error_key":"trader.update.token_over_limit"`, result)
 
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
@@ -155,6 +169,7 @@ func TestAgentUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	after, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
 	require.Same(t, before, after)
+	require.True(t, after.GetStatus()["is_running"].(bool), "blocked update must not stop the running trader")
 	ctx, _, _ := after.ModelCapability()
 	require.Equal(t, 1_000_000, ctx)
 }
@@ -186,3 +201,110 @@ func TestAgentStartTraderDisabledModelReturnsModelDisabled(t *testing.T) {
 	require.Contains(t, result, `"error_key":"trader.start.model_disabled"`, result)
 	require.NotContains(t, result, `"error_key":"trader.start.token_over_limit"`, result)
 }
+
+func startAgentTestTrader(t *testing.T, a *Agent, st *store.Store) {
+	t.Helper()
+	require.NoError(t, st.Trader().UpdateStatus("default", "trader-1", true))
+	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
+	waitAgentTraderRunning(t, a, "trader-1")
+}
+
+func TestAgentUpdateTraderScanIntervalDoesNotBypassLoadGate(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+
+	// Simulate a capability shrink applied outside A3-01: the running instance
+	// still has the 1M client, the next load must gate on 128K.
+	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").
+		UpdateColumns(map[string]any{"context_window": 128_000}).Error)
+
+	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","scan_interval_minutes":5}`)
+	var payload struct {
+		Trader map[string]any `json:"trader"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
+	require.Equal(t, false, payload.Trader["is_running"], "Agent must report the persisted stopped state: %s", result)
+	require.Contains(t, result, `"start_blocked":true`)
+	require.Contains(t, result, store.TraderStopReasonTokenGate)
+
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+	require.Contains(t, trader.LastStopReason, store.TraderStopReasonTokenGate)
+	instance, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
+	require.False(t, instance.GetStatus()["is_running"].(bool), "load-gate block must not be bypassed by Run()")
+}
+
+func TestAgentUpdateTraderReportsActualRunningState(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+
+	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","scan_interval_minutes":5}`)
+	var payload struct {
+		Trader map[string]any `json:"trader"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
+	require.Equal(t, true, payload.Trader["is_running"], result)
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.True(t, trader.IsRunning)
+	waitAgentTraderRunning(t, a, "trader-1")
+}
+
+func TestAgentModelCapabilityShrinkRequiresForce(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536}`)
+	var payload struct {
+		Blocked         bool             `json:"blocked"`
+		ErrorKey        string           `json:"error_key"`
+		Code            string           `json:"code"`
+		AffectedTraders []kernelImpactA3 `json:"affected_traders"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
+	require.True(t, payload.Blocked, result)
+	require.Equal(t, "model.update.token_over_limit", payload.ErrorKey)
+	require.Equal(t, "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS", payload.Code)
+	require.Len(t, payload.AffectedTraders, 1)
+	require.Equal(t, "trader-1", payload.AffectedTraders[0].TraderID)
+
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, model.ContextWindow)
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.True(t, trader.IsRunning)
+
+	forced := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	require.Contains(t, forced, `"forced":true`, forced)
+	model, err = st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 128_000, model.ContextWindow)
+	trader, err = st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+	require.Contains(t, trader.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
+}
+
+type kernelImpactA3 struct {
+	TraderID string `json:"trader_id"`
+}
+
+func TestAgentRunStartedTraderPersistsRuntimeError(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	require.NoError(t, st.Trader().MarkStarted("default", "trader-1"))
+	a.runStartedTrader("default", "trader-1", func() error { return errFakeRun })
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+	require.Contains(t, trader.LastStopReason, store.TraderStopReasonRuntimeError)
+	require.NotNil(t, trader.LastStoppedAt)
+}
+
+var errFakeRun = &simpleError{"grid init failed"}
+
+type simpleError struct{ msg string }
+
+func (e *simpleError) Error() string { return e.msg }

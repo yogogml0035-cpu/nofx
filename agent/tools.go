@@ -1709,6 +1709,9 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		ReasoningEffort string `json:"reasoning_effort"`
 		ContextWindow   *int   `json:"context_window"`
 		MaxOutputTokens *int   `json:"max_output_tokens"`
+		// Force stops affected running traders (model_capability_reduced) before
+		// applying a capability change that would otherwise overflow them (A3-01).
+		Force bool `json:"force"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
@@ -1919,6 +1922,68 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"invalid model capability: %s"}`, err)
 			}
 		}
+		// A3-01: check running traders bound to this model before applying a
+		// capability/effort change that would overflow their rendered prompt.
+		var capabilityAffected []kernel.ModelCapabilityImpact
+		if enabled {
+			updated := *existing
+			if args.ContextWindow != nil {
+				updated.ContextWindow = *args.ContextWindow
+			}
+			if args.MaxOutputTokens != nil {
+				updated.MaxOutputTokens = *args.MaxOutputTokens
+			}
+			updated.ReasoningEffort = reasoningEffort
+			oldEffort := existing.ReasoningEffort
+			if oldEffort == "" {
+				oldEffort = store.DefaultReasoningEffort
+			}
+			if updated.Capability().ContextWindow != existing.Capability().ContextWindow ||
+				updated.Capability().MaxOutputTokens != existing.Capability().MaxOutputTokens ||
+				oldEffort != reasoningEffort {
+				impacts, checkErr := kernel.CheckModelCapabilityChange(a.store, storeUserID, existing, &updated, func(traderID string) int {
+					if a.traderManager == nil {
+						return 0
+					}
+					if instance, err := a.traderManager.GetTrader(traderID); err == nil {
+						return instance.LastPromptInputTokens()
+					}
+					return 0
+				})
+				if checkErr != nil {
+					return fmt.Sprintf(`{"error":"failed to check running traders: %s"}`, checkErr)
+				}
+				if len(impacts) > 0 {
+					if !args.Force {
+						payload, _ := json.Marshal(map[string]any{
+							"blocked":          true,
+							"error":            kernel.ModelCapabilityImpactMessage("zh", existing.Name, impacts),
+							"error_key":        "model.update.token_over_limit",
+							"code":             "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
+							"model_id":         existing.ID,
+							"model_name":       existing.Name,
+							"affected_traders": impacts,
+							"retry_with_force": true,
+						})
+						return string(payload)
+					}
+					stopped := make(map[string]bool, len(impacts))
+					for _, impact := range impacts {
+						if stopped[impact.TraderID] {
+							continue
+						}
+						if markErr := a.store.Trader().MarkStopped(storeUserID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
+							return fmt.Sprintf(`{"error":"failed to stop affected trader %s: %s"}`, impact.TraderID, markErr)
+						}
+						if a.traderManager != nil {
+							a.traderManager.RemoveTrader(impact.TraderID)
+						}
+						stopped[impact.TraderID] = true
+					}
+					capabilityAffected = impacts
+				}
+			}
+		}
 		if err := a.store.AIModel().UpdateWithNameAndCapability(
 			storeUserID,
 			existing.ID,
@@ -1950,6 +2015,14 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		}
 		if reloadWarning != "" {
 			modelPayload["warning"] = reloadWarning
+		}
+		if len(capabilityAffected) > 0 {
+			modelPayload["forced"] = true
+			modelPayload["affected_traders"] = capabilityAffected
+			modelPayload["stopped_traders"] = len(capabilityAffected)
+			if reloadWarning == "" {
+				modelPayload["warning"] = fmt.Sprintf("已强制停止 %d 个受影响的运行中机器人（is_running=false，原因 model_capability_reduced）后应用模型能力更新", len(capabilityAffected))
+			}
 		}
 		result, _ := json.Marshal(modelPayload)
 		var payload any
@@ -2494,6 +2567,11 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 	if trimmed := strings.TrimSpace(args.StrategyID); trimmed != "" {
 		strategyID = trimmed
 	}
+	// B3-6: resolve a legacy provider-slug binding to the exact model id so a
+	// strategy-only edit is not rejected and the row heals on save.
+	if resolved, err := a.store.AIModel().ResolveByIDOrProvider(storeUserID, aiModelID); err == nil && resolved != nil {
+		aiModelID = resolved.ID
+	}
 	if err := a.validateTraderReferences(storeUserID, aiModelID, exchangeID, strategyID); err != nil {
 		return fmt.Sprintf(`{"error":"%s"}`, err)
 	}
@@ -2529,7 +2607,7 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 				"error":      "trader update blocked by the token gate: " + gate.Reason,
 				"blocked":    true,
 				"action":     "update",
-				"error_key":  "trader.start.token_over_limit",
+				"error_key":  "trader.update.token_over_limit",
 				"reason":     gate.Reason,
 				"token_gate": gate,
 			})
@@ -2581,20 +2659,33 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 			return fmt.Sprintf(`{"error":"failed to reset the trader initial balance after rebinding the exchange: %s"}`, err)
 		}
 	}
+	wasRunning := existing.IsRunning
 	if a.traderManager != nil {
 		a.traderManager.RemoveTrader(record.ID)
-		if loadErr := a.traderManager.LoadUserTradersFromStore(a.store, storeUserID); loadErr != nil && record.IsRunning {
+		if loadErr := a.traderManager.LoadUserTradersFromStore(a.store, storeUserID); loadErr != nil && wasRunning {
 			a.log().Warn("failed to reload trader after update", "trader_id", record.ID, "error", loadErr)
 			_ = a.store.Trader().MarkStopped(storeUserID, record.ID, store.TraderStopReasonRuntimeError+": reload_failed")
 		}
 	}
-	result, _ := json.Marshal(map[string]any{
+	// Report the persisted state, not the pre-update flag: the manager's
+	// auto-start gate may have stopped the trader while loading (A3-02).
+	persisted := record
+	if latest, err := a.store.Trader().GetByID(record.ID); err == nil && latest != nil {
+		persisted = latest
+	}
+	payload := map[string]any{
 		"status": "ok",
 		"action": "update",
-		"trader": safeTraderForTool(record, record.IsRunning),
+		"trader": safeTraderForTool(persisted, persisted.IsRunning),
 		// 换绑交易所时初始余额被重置：技能层据此告诉用户
 		"initial_balance_reset": exchangeRebound,
-	})
+	}
+	if wasRunning && !persisted.IsRunning {
+		payload["start_blocked"] = true
+		payload["last_stop_reason"] = persisted.LastStopReason
+		payload["warning"] = fmt.Sprintf("机器人配置已更新，但当前配置未通过启动门禁，已持久化为停止状态：%s", persisted.LastStopReason)
+	}
+	result, _ := json.Marshal(payload)
 	return string(result)
 }
 
@@ -2631,6 +2722,18 @@ func (a *Agent) toolDeleteTrader(storeUserID, traderID string) string {
 		"trader_id": traderID,
 	})
 	return string(result)
+}
+
+// runStartedTrader runs a started trader and persists runtime_error if Run
+// returns an error (for example a grid initialization failure), so a failed
+// manual start never leaves is_running=true behind (A3-06).
+func (a *Agent) runStartedTrader(storeUserID, traderID string, run func() error) {
+	if err := run(); err != nil {
+		a.logger.Error("agent tool trader runtime error", "trader_id", traderID, "error", err)
+		if markErr := a.store.Trader().MarkStopped(storeUserID, traderID, store.TraderStopReasonRuntimeError+": "+err.Error()); markErr != nil {
+			a.logger.Error("failed to persist runtime stop", "trader_id", traderID, "error", markErr)
+		}
+	}
 }
 
 func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
@@ -2693,12 +2796,15 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 		}
 		return fmt.Sprintf(`{"error":"failed to get trader: %s"}`, err)
 	}
+	// Persist the running state (and clear any previous stop reason, B3-4) before
+	// the goroutine can fail; on failure the goroutine persists runtime_error
+	// instead of leaving a stale is_running=true (A3-06).
+	if err := a.store.Trader().MarkStarted(storeUserID, traderID); err != nil {
+		return fmt.Sprintf(`{"error":"failed to persist running state: %s"}`, err)
+	}
 	safe.GoNamed("agent-trader-start-"+traderID, func() {
-		if runErr := trader.Run(); runErr != nil {
-			a.logger.Error("agent tool trader runtime error", "trader_id", traderID, "error", runErr)
-		}
+		a.runStartedTrader(storeUserID, traderID, trader.Run)
 	})
-	_ = a.store.Trader().UpdateStatus(storeUserID, traderID, true)
 	payload := map[string]any{
 		"status":    "ok",
 		"action":    "start",

@@ -113,13 +113,29 @@ func (s *TraderStore) UpdateStatus(userID, id string, isRunning bool) error {
 		Update("is_running", isRunning).Error
 }
 
-// MarkStopped persists the stopped state together with the time and reason.
-// Use this for explicit stops and for runtime removal because a bound model or
-// exchange is no longer usable; UpdateStatus(true) remains the start path.
-func (s *TraderStore) MarkStopped(userID, id, reason string) error {
+// MarkStarted persists the running state and clears the previous stop
+// lifecycle (B3-4): a successfully started trader must not keep a stale
+// last_stopped_at/last_stop_reason from an earlier run.
+func (s *TraderStore) MarkStarted(userID, id string) error {
 	now := time.Now().UTC()
 	return s.db.Model(&Trader{}).
 		Where("id = ? AND user_id = ?", id, userID).
+		Updates(map[string]interface{}{
+			"is_running":       true,
+			"last_stopped_at":  nil,
+			"last_stop_reason": "",
+			"updated_at":       now,
+		}).Error
+}
+
+// MarkStopped persists the stopped state together with the time and reason.
+// It only rewrites a trader that is currently marked running, so a reload of
+// an already-stopped trader cannot overwrite the user's real stop reason with
+// an incidental model/exchange event (B3-4).
+func (s *TraderStore) MarkStopped(userID, id, reason string) error {
+	now := time.Now().UTC()
+	return s.db.Model(&Trader{}).
+		Where("id = ? AND user_id = ? AND is_running = ?", id, userID, true).
 		Updates(map[string]interface{}{
 			"is_running":       false,
 			"last_stopped_at":  now,
@@ -139,6 +155,10 @@ const (
 	TraderStopReasonExchangeMissing  = "exchange_missing"
 	TraderStopReasonTokenGate        = "token_gate_blocked"
 	TraderStopReasonRuntimeError     = "runtime_error"
+	// TraderStopReasonModelCapabilityReduced is written when a model capability
+	// (window/max output/effort) update would overflow a running trader's
+	// rendered prompt and the user chose the explicit force path.
+	TraderStopReasonModelCapabilityReduced = "model_capability_reduced"
 )
 
 // UpdateShowInCompetition updates trader competition visibility
@@ -243,12 +263,13 @@ func (s *TraderStore) GetFullConfigWithBindings(userID, traderID, aiModelID, str
 }
 
 func (s *TraderStore) loadFullConfig(userID string, trader *Trader) (*TraderFullConfig, error) {
-	// Get AI model
-	var aiModel AIModel
-	err := s.db.Where("id = ? AND user_id = ?", trader.AIModelID, userID).First(&aiModel).Error
+	// Get AI model. Exact ids win; a legacy provider slug is accepted only when
+	// it resolves to one row (B3-6).
+	aiModelPtr, err := NewAIModelStore(s.db).ResolveByIDOrProvider(userID, trader.AIModelID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get AI model: %w", err)
 	}
+	aiModel := *aiModelPtr
 
 	// Get exchange
 	var exchange Exchange

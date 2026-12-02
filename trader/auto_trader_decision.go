@@ -79,6 +79,12 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 	startTime := at.startTime
 	callCount := at.callCount
 	lastResetTime := at.lastResetTime
+	lastPromptInputTokens := at.lastPromptInputTokens
+	lastPromptOutputBudget := at.lastPromptOutputBudget
+	lastPromptAt := at.lastPromptAt
+	safeMode := at.safeMode
+	safeModeReason := at.safeModeReason
+	consecutiveFailures := at.consecutiveAIFailures
 	at.statusMu.RUnlock()
 
 	result := map[string]interface{}{
@@ -95,6 +101,16 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"stop_until":      at.stopUntil.Format(time.RFC3339),
 		"last_reset_time": lastResetTime.Format(time.RFC3339),
 		"ai_provider":     aiProvider,
+		"safe_mode":       safeMode,
+		"safe_mode_reason": safeModeReason,
+		"consecutive_ai_failures": consecutiveFailures,
+	}
+	if lastPromptInputTokens > 0 {
+		result["last_prompt_input_tokens"] = lastPromptInputTokens
+		result["last_prompt_output_budget"] = lastPromptOutputBudget
+		if !lastPromptAt.IsZero() {
+			result["last_prompt_at"] = lastPromptAt.Format(time.RFC3339)
+		}
 	}
 
 	if contextWindow, maxOutputTokens, outputBudget := at.ModelCapability(); contextWindow > 0 {

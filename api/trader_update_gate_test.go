@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,20 @@ import (
 	"nofx/kernel"
 	"nofx/store"
 )
+
+// waitTraderRunning waits for the manager's auto-start goroutine to publish the
+// running state. GetStatus is race-free since statusMu also guards startTime.
+func waitTraderRunning(t *testing.T, s *Server, traderID string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		instance, err := s.traderManager.GetTrader(traderID)
+		if err != nil {
+			return false
+		}
+		running, _ := instance.GetStatus()["is_running"].(bool)
+		return running
+	}, 3*time.Second, 10*time.Millisecond, "trader %s must enter the running state", traderID)
+}
 
 func largeBindingStrategy(t *testing.T, s *Server, id, name string, coins, timeframes int) {
 	t.Helper()
@@ -46,14 +61,16 @@ func TestUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	createHotTrader(t, s, "trader-gate", "big")
 	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-gate", true))
 	loadHotTraders(t, s)
+	waitTraderRunning(t, s, "trader-gate")
 	before, err := s.traderManager.GetTrader("trader-gate")
 	require.NoError(t, err)
+	require.True(t, before.GetStatus()["is_running"].(bool), "test setup: trader must be running")
 
 	w := callHandler(t, s.handleUpdateTrader, http.MethodPut, "/api/traders/trader-gate",
 		updateTraderBody("gate", "small", "exchange-hot", "strategy-large"),
 		gin.Params{{Key: "id", Value: "trader-gate"}})
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
+	require.Contains(t, w.Body.String(), "trader.update.token_over_limit")
 	require.Contains(t, w.Body.String(), "Small 128K")
 	require.Contains(t, w.Body.String(), `"token_gate"`, "blocked update must return the structured gate result")
 	require.Contains(t, w.Body.String(), `"context_window":128000`)
@@ -67,6 +84,7 @@ func TestUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	after, err := s.traderManager.GetTrader("trader-gate")
 	require.NoError(t, err)
 	require.Same(t, before, after, "blocked update must not rebuild the runtime instance")
+	require.True(t, after.GetStatus()["is_running"].(bool), "blocked update must not stop the running trader")
 	ctx, _, _ := after.ModelCapability()
 	require.Equal(t, 1_000_000, ctx, "trader must still use the original 1M client")
 }
@@ -105,7 +123,7 @@ func TestUpdateTraderBindingGateCoversModelAndStrategyChanges(t *testing.T) {
 				gin.Params{{Key: "id", Value: "trader-a"}})
 			if tc.wantBlock {
 				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-				require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
+				require.Contains(t, w.Body.String(), "trader.update.token_over_limit")
 				stored, err := s.store.Trader().GetByID("trader-a")
 				require.NoError(t, err)
 				require.Equal(t, "big", stored.AIModelID)
@@ -128,12 +146,14 @@ func TestUpdateTraderRunningAllowedBindingRestartsWithNewModel(t *testing.T) {
 	createHotTrader(t, s, "trader-run-ok", "big")
 	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-run-ok", true))
 	loadHotTraders(t, s)
+	waitTraderRunning(t, s, "trader-run-ok")
 	before, err := s.traderManager.GetTrader("trader-run-ok")
 	require.NoError(t, err)
 	// The DB flag is the running precondition; load auto-starts the instance.
 	storedBefore, err := s.store.Trader().GetByID("trader-run-ok")
 	require.NoError(t, err)
 	require.True(t, storedBefore.IsRunning)
+	require.True(t, before.GetStatus()["is_running"].(bool), "test setup: trader must be running")
 
 	w := callHandler(t, s.handleUpdateTrader, http.MethodPut, "/api/traders/trader-run-ok",
 		updateTraderBody("run-ok", "big2", "exchange-hot", "strategy-hot"),
@@ -147,7 +167,9 @@ func TestUpdateTraderRunningAllowedBindingRestartsWithNewModel(t *testing.T) {
 
 	after, err := s.traderManager.GetTrader("trader-run-ok")
 	require.NoError(t, err)
+	waitTraderRunning(t, s, "trader-run-ok")
 	require.NotSame(t, before, after, "a binding change reloads the trader with the new client")
+	require.True(t, after.GetStatus()["is_running"].(bool), "a passing update must restart the trader")
 	ctx, _, _ := after.ModelCapability()
 	require.Equal(t, 1_000_000, ctx, "the restarted trader must use the new model client")
 }

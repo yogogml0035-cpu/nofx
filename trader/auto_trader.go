@@ -91,6 +91,40 @@ func (at *AutoTrader) ModelCapability() (contextWindow, maxOutputTokens, outputB
 	return base.ContextWindow, base.MaxOutputTokens, base.MaxTokens
 }
 
+// RecordPromptBudget stores the actual input/output budget of the latest
+// rendered runtime prompt (including live positions/orders). A3-01 consumes it
+// when checking whether a model capability update would overflow this trader.
+func (at *AutoTrader) RecordPromptBudget(inputTokens, outputBudget int) {
+	if at == nil || inputTokens <= 0 {
+		return
+	}
+	at.statusMu.Lock()
+	at.lastPromptInputTokens = inputTokens
+	at.lastPromptOutputBudget = outputBudget
+	at.lastPromptAt = time.Now().UTC()
+	at.statusMu.Unlock()
+}
+
+// LastPromptInputTokens returns the last real rendered prompt input size.
+func (at *AutoTrader) LastPromptInputTokens() int {
+	if at == nil {
+		return 0
+	}
+	at.statusMu.RLock()
+	defer at.statusMu.RUnlock()
+	return at.lastPromptInputTokens
+}
+
+// IsSafeMode reports whether the trader is in AI-failure safe mode and why.
+func (at *AutoTrader) IsSafeMode() (bool, string) {
+	if at == nil {
+		return false, ""
+	}
+	at.statusMu.RLock()
+	defer at.statusMu.RUnlock()
+	return at.safeMode, at.safeModeReason
+}
+
 func (at *AutoTrader) logTag() string {
 	if at == nil {
 		return "[trader_id=unknown]"
@@ -257,6 +291,12 @@ type AutoTrader struct {
 	consecutiveAIFailures int        // Consecutive AI call failures
 	safeMode              bool       // Safe mode: no new positions, protect existing ones
 	safeModeReason        string     // Why safe mode was activated
+	// Last real rendered prompt budget observed by runCycle. A3-01 uses it to
+	// cover live positions/orders that the save-time synthetic estimate cannot
+	// see when a model window/max-output change would shrink a running trader.
+	lastPromptInputTokens  int
+	lastPromptOutputBudget int
+	lastPromptAt           time.Time
 }
 
 // NewAutoTrader creates an automatic trader
@@ -485,13 +525,15 @@ func (at *AutoTrader) Run() error {
 		logger.Infof("⏭ Trader %s is already running; duplicate Run ignored", at.id)
 		return nil
 	}
-	at.isRunning = true
-	at.isRunningMutex.Unlock()
-
 	at.stopMonitorCh = make(chan struct{})
+	// Publish startTime before the isRunning flag is visible to GetStatus (A3-05):
+	// both locks are acquired in the same order (isRunningMutex -> statusMu),
+	// so a status reader cannot observe running with a zero startTime.
 	at.statusMu.Lock()
 	at.startTime = time.Now()
 	at.statusMu.Unlock()
+	at.isRunning = true
+	at.isRunningMutex.Unlock()
 
 	logger.Info("🚀 AI-driven automatic trading system started")
 	at.logInfof("💰 Initial balance: %.2f USDT", at.initialBalance)
