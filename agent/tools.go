@@ -1948,6 +1948,12 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"invalid model capability: %s"}`, err)
 			}
 		}
+		// Validate the target name before the force path can stop any running
+		// trader; a duplicate name must fail without side effects (A4-05 safety
+		// side: never stop traders for a request that cannot be written).
+		if err := a.ensureUniqueModelName(storeUserID, name, excludeID); err != nil {
+			return fmt.Sprintf(`{"error":"%s"}`, err)
+		}
 		// A4-01: create with an existing provider is an upsert. The capability
 		// shrink gate must run here exactly like the update branch, otherwise a
 		// create call can silently shrink a running trader's model.
@@ -1966,9 +1972,6 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				return blockedJSON
 			}
 			capabilityAffected = affected
-		}
-		if err := a.ensureUniqueModelName(storeUserID, name, excludeID); err != nil {
-			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
 		if err := a.store.AIModel().UpdateWithNameAndCapability(
 			storeUserID,

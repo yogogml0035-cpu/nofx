@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/manager"
+	"nofx/mcp"
 	"nofx/store"
 )
 
@@ -419,6 +421,56 @@ func TestManageModelConfigSchemaExposesForce(t *testing.T) {
 		require.Contains(t, desc, "force")
 	}
 	require.True(t, found, "manage_model_config tool not found")
+}
+
+// A4-01/A4-02: exercise the LLM tool dispatch exactly as a model tool call
+// would: the schema-declared manage_model_config call must be blocked by
+// default and force must be usable from the same path.
+func TestAgentCreateUpsertGateThroughToolDispatch(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+
+	call := func(args string) string {
+		return a.handleToolCall(context.Background(), "default", 0, "zh", mcp.ToolCall{
+			ID: "call-1", Type: "function",
+			Function: mcp.ToolCallFunction{Name: "manage_model_config", Arguments: args},
+		})
+	}
+	blocked := call(`{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536}`)
+	require.Contains(t, blocked, `"blocked":true`, blocked)
+	require.Contains(t, blocked, `"force_schema_available":true`, blocked)
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.True(t, trader.IsRunning)
+
+	forced := call(`{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	require.Contains(t, forced, `"forced":true`, forced)
+	require.Contains(t, forced, `"action":"create"`, forced)
+	a.modelReloadWg.Wait()
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 128_000, model.ContextWindow)
+	trader, err = st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+}
+
+// A4-05 safety side: a duplicate name must fail before force can stop any
+// running trader, so an unwritable request has no side effect.
+func TestAgentCreateUpsertForceDuplicateNameDoesNotStopTrader(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+	require.NoError(t, st.AIModel().Create("default", "other-1", "Taken", "qwen", true, "sk-test-qwen-123456", ""))
+
+	result := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Taken","api_key":"sk-test","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	require.Contains(t, result, `"error"`, result)
+	require.NotContains(t, result, `"forced":true`, result)
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.True(t, trader.IsRunning, "a duplicate-name failure must not stop the running trader")
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, model.ContextWindow)
 }
 
 // A4-05: an Agent force write failure must report that affected traders were
