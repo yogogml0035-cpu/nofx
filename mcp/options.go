@@ -88,7 +88,11 @@ func WithRetryWaitBase(waitTime time.Duration) ClientOption {
 //	client := mcp.NewClient(mcp.WithMaxTokens(4000))
 func WithMaxTokens(maxTokens int) ClientOption {
 	return func(c *Config) {
-		c.MaxTokens = maxTokens
+		if maxTokens > 0 {
+			c.MaxTokens = maxTokens
+			c.MaxTokensRequested = maxTokens
+			c.MaxTokensIsCap = true
+		}
 	}
 }
 

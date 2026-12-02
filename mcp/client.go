@@ -177,12 +177,13 @@ func NewClient(opts ...ClientOption) AIClient {
 		client.Model = DefaultDeepSeekModel
 	}
 
-	// 5. Give reasoning room inside the output budget. Reasoning tokens are
-	// billed as completion tokens and share max_tokens with the visible answer,
-	// so the configured effort sets a lower bound on the budget. This is the
-	// same number the start precheck and runtime budget reserve.
-	cfg.MaxTokens = RaiseToEffortFloor(cfg.MaxTokens, cfg.ReasoningEffort)
-	client.MaxTokens = cfg.MaxTokens
+	// 5. Resolve the effective request output budget. Reasoning and answer share
+	// max_tokens, so the effort floor raises the base budget — but only up to the
+	// configured caps: AI_MAX_TOKENS / an explicit WithMaxTokens, and the model's
+	// max_output_tokens. The floor never raises above a cap.
+	effectiveOutput := EffectiveOutputTokenBudgetConfig(cfg, cfg.ReasoningEffort)
+	cfg.MaxTokens = effectiveOutput
+	client.MaxTokens = effectiveOutput
 
 	// 6. Set hooks to point to self
 	client.Hooks = client
@@ -690,6 +691,7 @@ func (client *Client) IsRetryableError(err error) bool {
 // lastAttemptRecords（A8 / C2.1 R4）。CallWithRequestFull 与流式入口仍不产生逐 attempt
 // 留痕，范围说明见修复报告。
 func (client *Client) CallWithRequest(req *Request) (string, error) {
+	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
 	}
@@ -762,8 +764,31 @@ func (client *Client) requestHash(req *Request) string {
 	return hashText(fmt.Sprintf("model=%s messages=%v", req.Model, req.Messages))
 }
 
+// prepareRequestForContext returns a request whose messages fit the configured
+// context window. The input request is not mutated; a shallow clone carries the
+// truncated message slice.
+func (client *Client) prepareRequestForContext(req *Request) *Request {
+	if req == nil || client.Cfg.MaxContext <= 0 {
+		return req
+	}
+	maxOut := client.MaxTokens
+	if req.MaxTokens != nil && *req.MaxTokens > 0 && *req.MaxTokens < maxOut {
+		maxOut = *req.MaxTokens
+	}
+	truncated, removed := truncateRequestMessages(req.Messages, client.Cfg.MaxContext, maxOut)
+	if removed == 0 {
+		return req
+	}
+	client.Log.Warnf("⚠️  [%s] Context guard: truncated %d oldest messages to fit within %d token limit",
+		client.String(), removed, client.Cfg.MaxContext)
+	clone := *req
+	clone.Messages = truncated
+	return &clone
+}
+
 // CallWithRequestFull calls the AI API and returns both text content and tool calls.
 func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
+	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
 		return nil, fmt.Errorf("AI API key not set, please call SetAPIKey first")
 	}
@@ -898,18 +923,11 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 		messages = append(messages, m)
 	}
 
-	// Guard: truncate messages if they would exceed the model's context window
+	// Context truncation happens in prepareRequestForContext before the body is
+	// built, so tool_call/tool_result groups stay paired for every provider.
 	maxOut := client.MaxTokens
-	if req.MaxTokens != nil {
+	if req.MaxTokens != nil && *req.MaxTokens > 0 && *req.MaxTokens < maxOut {
 		maxOut = *req.MaxTokens
-	}
-	if client.Cfg.MaxContext > 0 {
-		truncated, removed := truncateMessagesAny(messages, client.Cfg.MaxContext, maxOut)
-		if removed > 0 {
-			client.Log.Warnf("⚠️  [%s] Context guard: truncated %d oldest messages to fit within %d token limit",
-				client.String(), removed, client.Cfg.MaxContext)
-			messages = truncated
-		}
 	}
 
 	// Build basic request body
@@ -935,12 +953,7 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 	if client.Provider == ProviderOpenAI {
 		tokenKey = "max_completion_tokens"
 	}
-	if req.MaxTokens != nil {
-		requestBody[tokenKey] = *req.MaxTokens
-	} else {
-		// If not set in Request, use Client's MaxTokens
-		requestBody[tokenKey] = client.MaxTokens
-	}
+	requestBody[tokenKey] = maxOut
 	client.applyReasoningEffort(requestBody)
 
 	if req.TopP != nil {
@@ -981,6 +994,7 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 // Idle timeout: if no chunk arrives for 30 seconds the stream is cancelled automatically.
 // This prevents the scanner from blocking indefinitely on a hung or stalled connection.
 func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) (string, error) {
+	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set")
 	}

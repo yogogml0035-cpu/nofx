@@ -102,20 +102,14 @@ func (c *ClaudeClient) BuildMCPRequestBody(systemPrompt, userPrompt string) map[
 			{"role": "user", "content": userPrompt},
 		},
 	}
-	c.applyReasoningEffort(body)
+	c.applyReasoningEffort(body, c.MaxTokens)
 	return body
 }
 
-// WireOutputBudget returns the max_tokens actually sent: extended thinking may
-// raise the configured value to thinking budget + 4096 (36864 for effort=max).
+// WireOutputBudget returns the max_tokens actually sent. Extended thinking no
+// longer raises max_tokens above the configured/effective output budget:
+// thinking and the visible answer share it, so the wire value is c.MaxTokens.
 func (c *ClaudeClient) WireOutputBudget() int {
-	budget := claudeThinkingBudget(c.Cfg.ReasoningEffort)
-	if budget == 0 {
-		return c.MaxTokens
-	}
-	if wire := budget + 4096; wire > c.MaxTokens {
-		return wire
-	}
 	return c.MaxTokens
 }
 
@@ -126,17 +120,19 @@ func claudeThinkingBudget(effort string) int {
 }
 
 // applyReasoningEffort adds Anthropic's thinking block when the caller chose a
-// level. Extended thinking requires temperature=1 and leaves room for the final
-// answer beyond the thinking budget.
-func (c *ClaudeClient) applyReasoningEffort(body map[string]any) {
+// level. Extended thinking requires temperature=1. Thinking and the visible
+// answer share max_tokens, so the thinking budget is clamped to leave at least
+// 1024 tokens for the answer inside maxTokens; when maxTokens is too small for
+// any thinking, thinking is disabled rather than raising max_tokens.
+func (c *ClaudeClient) applyReasoningEffort(body map[string]any, maxTokens int) {
 	budget := claudeThinkingBudget(c.Cfg.ReasoningEffort)
-	if budget == 0 {
+	if budget == 0 || maxTokens < 2048 {
 		return
 	}
-	body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-	if c.MaxTokens < budget+4096 {
-		body["max_tokens"] = budget + 4096
+	if limit := maxTokens - 1024; budget > limit {
+		budget = limit
 	}
+	body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
 	body["temperature"] = 1
 }
 
@@ -168,9 +164,15 @@ func (c *ClaudeClient) BuildRequestBodyFromRequest(req *mcp.Request) map[string]
 	}
 
 	// ── 4. Assemble request body ──────────────────────────────────────────────
+	// A per-request cap (e.g. a small summarization call) may lower the client's
+	// effective budget, never raise it.
+	maxTokens := c.MaxTokens
+	if req.MaxTokens != nil && *req.MaxTokens > 0 && *req.MaxTokens < maxTokens {
+		maxTokens = *req.MaxTokens
+	}
 	body := map[string]any{
 		"model":      req.Model,
-		"max_tokens": c.MaxTokens,
+		"max_tokens": maxTokens,
 		"system":     systemPrompt,
 		"messages":   anthropicMsgs,
 	}
@@ -193,7 +195,7 @@ func (c *ClaudeClient) BuildRequestBodyFromRequest(req *mcp.Request) map[string]
 		body["temperature"] = *req.Temperature
 	}
 
-	c.applyReasoningEffort(body)
+	c.applyReasoningEffort(body, maxTokens)
 
 	return body
 }

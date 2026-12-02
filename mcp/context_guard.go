@@ -145,3 +145,80 @@ func truncateMessagesAny(messages []map[string]any, maxContext, maxTokens int) (
 	result = append(result, otherMsgs...)
 	return result, removed
 }
+
+// estimateRequestMessageTokens bounds the tokens in a Request message slice,
+// including tool-call arguments and reasoning content.
+func estimateRequestMessageTokens(messages []Message) int {
+	total := 0
+	for _, msg := range messages {
+		total += utf8.RuneCountInString(msg.Content)/3 + 10
+		if msg.ReasoningContent != "" {
+			total += utf8.RuneCountInString(msg.ReasoningContent) / 3
+		}
+		for _, call := range msg.ToolCalls {
+			total += utf8.RuneCountInString(call.Function.Name)/3 +
+				utf8.RuneCountInString(call.Function.Arguments)/3 + 10
+		}
+	}
+	return total
+}
+
+// truncateRequestMessages drops the oldest conversation turns to fit a context
+// window. A turn starts at a user message and includes the assistant/tool
+// messages that follow it; removing whole turns keeps assistant tool_calls and
+// their tool results paired. System messages are always kept, and the latest
+// turn is never removed.
+func truncateRequestMessages(messages []Message, maxContext, maxTokens int) ([]Message, int) {
+	if maxContext <= 0 {
+		return messages, 0
+	}
+
+	budget := maxContext - maxTokens
+	if budget <= 0 {
+		budget = maxContext / 2
+	}
+	if estimateRequestMessageTokens(messages) <= budget {
+		return messages, 0
+	}
+
+	var systemMsgs []Message
+	var others []Message
+	for _, msg := range messages {
+		if msg.Role == "system" {
+			systemMsgs = append(systemMsgs, msg)
+		} else {
+			others = append(others, msg)
+		}
+	}
+	remainingBudget := budget - estimateRequestMessageTokens(systemMsgs)
+	if remainingBudget <= 0 {
+		return messages, 0
+	}
+
+	remaining := others
+	removed := 0
+	for estimateRequestMessageTokens(remaining) > remainingBudget {
+		// Find the next turn start (a user message). Messages before it belong to
+		// the oldest turn and must be removed together.
+		cut := 0
+		for cut = 1; cut < len(remaining); cut++ {
+			if remaining[cut].Role == "user" {
+				break
+			}
+		}
+		if cut >= len(remaining) {
+			// Only one turn left: keep it rather than sending an empty conversation.
+			break
+		}
+		remaining = remaining[cut:]
+		removed += cut
+	}
+
+	if removed == 0 {
+		return messages, 0
+	}
+	result := make([]Message, 0, len(systemMsgs)+len(remaining))
+	result = append(result, systemMsgs...)
+	result = append(result, remaining...)
+	return result, removed
+}
