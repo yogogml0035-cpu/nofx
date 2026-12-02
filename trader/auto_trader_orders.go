@@ -116,6 +116,32 @@ func (at *AutoTrader) findOpenPosition(symbol string) (map[string]interface{}, s
 	return nil, "", "", fmt.Errorf("%s has no open position; refusing to modify protection", symbol)
 }
 
+// errTraderStoppedBeforeOrder is returned when a stop lands after the AI
+// decision was produced but before the order is handed to the exchange. The
+// decision is discarded; no order is submitted (A5-09).
+var errTraderStoppedBeforeOrder = errors.New("trader stopped before order submission; decision discarded")
+
+// ensureRunningBeforeOrder re-checks the running flag at the last point before
+// an exchange order is submitted. runCycle already checks between decisions;
+// this closes the window where a force stop detaches the trader while a
+// decision is being prepared. A request that has already reached the exchange
+// cannot be recalled, so this is the latest safe check.
+func (at *AutoTrader) ensureRunningBeforeOrder() error {
+	if at == nil {
+		return errTraderStoppedBeforeOrder
+	}
+	at.isRunningMutex.RLock()
+	defer at.isRunningMutex.RUnlock()
+	// runCycle already refuses to execute decisions while !isRunning; this flag
+	// catches a stop that was requested after that check. It is only set by an
+	// explicit Stop/force detach, so unit tests that build a bare AutoTrader do
+	// not lose their order paths.
+	if at.stopRequested {
+		return errTraderStoppedBeforeOrder
+	}
+	return nil
+}
+
 // executeProtectionUpdateWithRecord 修改止损或止盈：适配器先挂新单并核对，再撤旧单并核对，
 // 失败时恢复原保护。保护已无法确认时立即市价全平并报错（保护不变量：不允许无保护持仓）。
 func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction, kind types.ProtectionKind) error {
@@ -141,6 +167,9 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 
 	account, err := types.ReadAccountBalance(at.trader)
 	if err != nil {
+		return err
+	}
+	if err := at.ensureRunningBeforeOrder(); err != nil {
 		return err
 	}
 
@@ -366,6 +395,9 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 		MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
 	}
 	var result types.ProtectedOpenResult
+	if err := at.ensureRunningBeforeOrder(); err != nil {
+		return err
+	}
 	if side == "SHORT" {
 		result, err = opener.OpenShortProtected(req)
 	} else {
@@ -505,6 +537,12 @@ func (at *AutoTrader) executeCloseLongWithRecord(decision *kernel.Decision, acti
 		logger.Infof("  📊 Using exchange position data: qty=%.8f, entry=%.2f", quantity, entryPrice)
 	}
 
+	// A5-09: a stop landing after the decision was produced must discard it
+	// before the order reaches the exchange.
+	if err := at.ensureRunningBeforeOrder(); err != nil {
+		return err
+	}
+
 	// Close position
 	order, err := at.trader.CloseLong(decision.Symbol, 0) // 0 = close all
 	if err != nil {
@@ -573,6 +611,11 @@ func (at *AutoTrader) executeCloseShortWithRecord(decision *kernel.Decision, act
 		logger.Infof("  📊 Using exchange position data: qty=%.8f, entry=%.2f", quantity, entryPrice)
 	}
 
+	// A5-09: discard a close decision if the trader was stopped in flight.
+	if err := at.ensureRunningBeforeOrder(); err != nil {
+		return err
+	}
+
 	// Close position
 	order, err := at.trader.CloseShort(decision.Symbol, 0) // 0 = close all
 	if err != nil {
@@ -605,6 +648,10 @@ func (at *AutoTrader) executePartialCloseWithRecord(decision *kernel.Decision, a
 		return err
 	}
 
+	// A5-09: discard a partial-close decision if the trader was stopped in flight.
+	if err := at.ensureRunningBeforeOrder(); err != nil {
+		return err
+	}
 	result, err := closer.ClosePartial(types.PartialCloseRequest{
 		Symbol:  decision.Symbol,
 		Side:    side,

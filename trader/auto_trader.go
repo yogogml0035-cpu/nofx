@@ -314,6 +314,10 @@ type AutoTrader struct {
 	lastResetTime          time.Time
 	stopUntil              time.Time
 	isRunning              bool
+	// stopRequested marks an explicit stop (manual/force detach) so an in-flight
+	// AI decision that has not reached the exchange can be discarded before
+	// submitting an order (A5-09). It is cleared when the trader starts again.
+	stopRequested          bool
 	isRunningMutex         sync.RWMutex     // Mutex to protect isRunning flag
 	statusMu               sync.RWMutex     // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
 	startTime              time.Time        // System start time
@@ -587,6 +591,7 @@ func (at *AutoTrader) Run() error {
 	at.startTime = time.Now()
 	at.statusMu.Unlock()
 	at.isRunning = true
+	at.stopRequested = false
 	at.isRunningMutex.Unlock()
 
 	logger.Info("🚀 AI-driven automatic trading system started")
@@ -770,6 +775,7 @@ func (at *AutoTrader) Run() error {
 // performed the transition.
 func (at *AutoTrader) requestStop() bool {
 	at.isRunningMutex.Lock()
+	at.stopRequested = true
 	if !at.isRunning {
 		at.isRunningMutex.Unlock()
 		return false
