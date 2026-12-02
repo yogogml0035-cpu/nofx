@@ -317,3 +317,23 @@ func TestModelCapabilityEffortIncreaseCanBlockRunningTrader(t *testing.T) {
 	require.False(t, stored.IsRunning)
 	require.Contains(t, stored.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
 }
+
+// A capability-only PUT (no "enabled") must preserve the stored enabled state
+// and still run the A3-01 running-trader gate; it must not silently disable the
+// model and bypass the shrink check.
+func TestModelCapabilityOnlyUpdatePreservesEnabledAndChecksGate(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createRunningLargeTrader(t, s, "trader-cap", "big", "strategy-large")
+
+	body := `{"models":{"big":{"context_window":128000}}}`
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", body, nil)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
+
+	model, err := s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.True(t, model.Enabled, "omitted enabled must preserve the stored true value")
+	require.Equal(t, 1_000_000, model.ContextWindow, "rejected shrink must not be written")
+}

@@ -50,9 +50,10 @@ func TestMaskSensitiveString(t *testing.T) {
 }
 
 func TestSanitizeModelConfigForLog(t *testing.T) {
+	enabled := true
 	models := map[string]ModelConfigUpdate{
 		"deepseek": {
-			Enabled:         true,
+			Enabled:         &enabled,
 			APIKey:          "sk-1234567890abcdefghijklmnopqrstuvwxyz",
 			CustomAPIURL:    "https://api.deepseek.com",
 			CustomModelName: "deepseek-chat",

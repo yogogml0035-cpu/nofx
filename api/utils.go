@@ -25,8 +25,12 @@ func SanitizeModelConfigForLog(models map[string]ModelConfigUpdate) map[string]i
 		if cfg.ReasoningEffort != nil {
 			reasoningEffort = *cfg.ReasoningEffort
 		}
+		enabled := false
+		if cfg.Enabled != nil {
+			enabled = *cfg.Enabled
+		}
 		entry := map[string]interface{}{
-			"enabled":           cfg.Enabled,
+			"enabled":           enabled,
 			"api_key":           MaskSensitiveString(cfg.APIKey),
 			"custom_api_url":    cfg.CustomAPIURL,
 			"custom_model_name": cfg.CustomModelName,

@@ -47,7 +47,10 @@ type SafeModelConfig struct {
 // guaranteed to stay in sync with this shape — a mismatch there is what let
 // plaintext credentials reach the logs previously.
 type ModelConfigUpdate struct {
-	Enabled         bool    `json:"enabled"`
+	// Enabled is optional: nil keeps the stored value for existing rows and
+	// defaults to disabled for a new row. A capability-only update must not
+	// silently disable the model (and skip the A3-01 shrink gate).
+	Enabled         *bool   `json:"enabled,omitempty"`
 	APIKey          string  `json:"api_key"`
 	CustomAPIURL    string  `json:"custom_api_url"`
 	CustomModelName string  `json:"custom_model_name"`
@@ -223,6 +226,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		key      string
 		existing *store.AIModel
 		data     ModelConfigUpdate
+		enabled  bool
 		effort   string
 	}
 	resolvedUpdates := make([]resolvedModelUpdate, 0, len(req.Models))
@@ -295,7 +299,17 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 				return
 			}
 		}
-		resolvedUpdates = append(resolvedUpdates, resolvedModelUpdate{key: key, existing: existing, data: modelData})
+		// Resolve the model's running state: an omitted field preserves the stored
+		// value for existing rows; a new row defaults to disabled.
+		enabled := false
+		if existing != nil {
+			enabled = existing.Enabled
+		}
+		if modelData.Enabled != nil {
+			enabled = *modelData.Enabled
+		}
+
+		resolvedUpdates = append(resolvedUpdates, resolvedModelUpdate{key: key, existing: existing, data: modelData, enabled: enabled})
 	}
 
 	// A3-01: before writing any capability change, check every running trader
@@ -305,7 +319,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 	// traders first so none of them can slide into a silent safe mode.
 	var affected []kernel.ModelCapabilityImpact
 	for _, update := range resolvedUpdates {
-		if update.existing == nil || !update.data.Enabled {
+		if update.existing == nil || !update.enabled {
 			continue
 		}
 		updated := *update.existing
@@ -405,7 +419,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			effort = *update.data.ReasoningEffort
 		}
 		if err := s.store.AIModel().UpdateWithNameAndCapability(
-			userID, modelID, "", update.data.Enabled, update.data.APIKey,
+			userID, modelID, "", update.enabled, update.data.APIKey,
 			update.data.CustomAPIURL, update.data.CustomModelName, effort,
 			store.ModelCapabilityUpdate{
 				ContextWindow:   update.data.ContextWindow,
