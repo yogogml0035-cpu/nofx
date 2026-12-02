@@ -230,6 +230,7 @@ type AutoTrader struct {
 	stopUntil              time.Time
 	isRunning              bool
 	isRunningMutex         sync.RWMutex     // Mutex to protect isRunning flag
+	statusMu               sync.RWMutex     // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
 	startTime              time.Time        // System start time
 	callCount              int              // AI call count
 	positionFirstSeenTime  map[string]int64 // Position first seen time (symbol_side -> timestamp in milliseconds)
@@ -488,7 +489,9 @@ func (at *AutoTrader) Run() error {
 	at.isRunningMutex.Unlock()
 
 	at.stopMonitorCh = make(chan struct{})
+	at.statusMu.Lock()
 	at.startTime = time.Now()
+	at.statusMu.Unlock()
 
 	logger.Info("🚀 AI-driven automatic trading system started")
 	at.logInfof("💰 Initial balance: %.2f USDT", at.initialBalance)

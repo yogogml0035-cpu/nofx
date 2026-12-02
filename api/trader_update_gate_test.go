@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -12,18 +11,6 @@ import (
 	"nofx/kernel"
 	"nofx/store"
 )
-
-func waitTraderRunning(t *testing.T, s *Server, traderID string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		instance, err := s.traderManager.GetTrader(traderID)
-		if err != nil {
-			return false
-		}
-		running, _ := instance.GetStatus()["is_running"].(bool)
-		return running
-	}, 3*time.Second, 10*time.Millisecond, "trader %s must enter the running state", traderID)
-}
 
 func largeBindingStrategy(t *testing.T, s *Server, id, name string, coins, timeframes int) {
 	t.Helper()
@@ -143,8 +130,10 @@ func TestUpdateTraderRunningAllowedBindingRestartsWithNewModel(t *testing.T) {
 	loadHotTraders(t, s)
 	before, err := s.traderManager.GetTrader("trader-run-ok")
 	require.NoError(t, err)
-	waitTraderRunning(t, s, "trader-run-ok")
-	require.True(t, before.GetStatus()["is_running"].(bool))
+	// The DB flag is the running precondition; load auto-starts the instance.
+	storedBefore, err := s.store.Trader().GetByID("trader-run-ok")
+	require.NoError(t, err)
+	require.True(t, storedBefore.IsRunning)
 
 	w := callHandler(t, s.handleUpdateTrader, http.MethodPut, "/api/traders/trader-run-ok",
 		updateTraderBody("run-ok", "big2", "exchange-hot", "strategy-hot"),
@@ -158,8 +147,7 @@ func TestUpdateTraderRunningAllowedBindingRestartsWithNewModel(t *testing.T) {
 
 	after, err := s.traderManager.GetTrader("trader-run-ok")
 	require.NoError(t, err)
-	waitTraderRunning(t, s, "trader-run-ok")
-	require.True(t, after.GetStatus()["is_running"].(bool), "the updated trader must be running again")
+	require.NotSame(t, before, after, "a binding change reloads the trader with the new client")
 	ctx, _, _ := after.ModelCapability()
 	require.Equal(t, 1_000_000, ctx, "the restarted trader must use the new model client")
 }

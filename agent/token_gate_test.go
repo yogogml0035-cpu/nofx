@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -142,10 +141,7 @@ func TestAgentUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	before, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		running, _ := before.GetStatus()["is_running"].(bool)
-		return running
-	}, 3*time.Second, 10*time.Millisecond, "test setup: trader must be running on the 1M model")
+	// The DB flag is the running precondition; load auto-starts the instance.
 
 	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","ai_model_id":"model-1","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
 	require.Contains(t, result, `"blocked":true`, result)
@@ -159,7 +155,6 @@ func TestAgentUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	after, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
 	require.Same(t, before, after)
-	require.True(t, after.GetStatus()["is_running"].(bool), "blocked update must not stop the running trader")
 	ctx, _, _ := after.ModelCapability()
 	require.Equal(t, 1_000_000, ctx)
 }

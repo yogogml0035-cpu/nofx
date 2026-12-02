@@ -21,10 +21,13 @@ var (
 
 // runCycle runs one trading cycle (using AI full decision-making)
 func (at *AutoTrader) runCycle() error {
+	at.statusMu.Lock()
 	at.callCount++
+	count := at.callCount
+	at.statusMu.Unlock()
 
 	logger.Info("\n" + strings.Repeat("=", 70) + "\n")
-	logger.Infof("⏰ %s - AI decision cycle #%d", time.Now().Format("2006-01-02 15:04:05"), at.callCount)
+	logger.Infof("⏰ %s - AI decision cycle #%d", time.Now().Format("2006-01-02 15:04:05"), count)
 	logger.Info(strings.Repeat("=", 70))
 
 	// 0. Check if trader is stopped (early exit to prevent trades after Stop() is called)
@@ -32,7 +35,7 @@ func (at *AutoTrader) runCycle() error {
 	running := at.isRunning
 	at.isRunningMutex.RUnlock()
 	if !running {
-		at.logInfof("⏹ Trader is stopped, aborting cycle #%d", at.callCount)
+		at.logInfof("⏹ Trader is stopped, aborting cycle #%d", count)
 		at.noteRejectedDecisions(nil)
 		return nil
 	}
@@ -58,9 +61,14 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	// 2. Reset daily P&L (reset every day)
-	if time.Since(at.lastResetTime) > 24*time.Hour {
+	at.statusMu.RLock()
+	lastResetTime := at.lastResetTime
+	at.statusMu.RUnlock()
+	if time.Since(lastResetTime) > 24*time.Hour {
+		at.statusMu.Lock()
 		at.dailyPnL = 0
 		at.lastResetTime = time.Now()
+		at.statusMu.Unlock()
 		logger.Info("📅 Daily P&L reset")
 	}
 
@@ -293,7 +301,7 @@ func (at *AutoTrader) runCycle() error {
 	running = at.isRunning
 	at.isRunningMutex.RUnlock()
 	if !running {
-		at.logInfof("⏹ Trader stopped before decision execution, aborting cycle #%d", at.callCount)
+		at.logInfof("⏹ Trader stopped before decision execution, aborting cycle #%d", count)
 		return nil
 	}
 
@@ -783,10 +791,14 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	logger.Infof("📋 [%s] Strategy leverage config: BTC/ETH=%dx, Altcoin=%dx", at.name, btcEthLeverage, altcoinLeverage)
 
 	// 6. Build context
+	at.statusMu.RLock()
+	startTime := at.startTime
+	callCount := at.callCount
+	at.statusMu.RUnlock()
 	ctx := &kernel.Context{
 		CurrentTime:     time.UnixMilli(snapshotMs).UTC().Format("2006-01-02 15:04:05 UTC"),
-		RuntimeMinutes:  int(time.Since(at.startTime).Minutes()),
-		CallCount:       at.callCount,
+		RuntimeMinutes:  int(time.Since(startTime).Minutes()),
+		CallCount:       callCount,
 		BTCETHLeverage:  btcEthLeverage,
 		AltcoinLeverage: altcoinLeverage,
 		Account: kernel.AccountInfo{

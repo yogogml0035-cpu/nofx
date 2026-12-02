@@ -73,19 +73,27 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 	isRunning := at.isRunning
 	at.isRunningMutex.RUnlock()
 
+	// Snapshot the loop-mutated status fields under the same lock the run loop
+	// uses; a status request can arrive while runCycle increments the counter.
+	at.statusMu.RLock()
+	startTime := at.startTime
+	callCount := at.callCount
+	lastResetTime := at.lastResetTime
+	at.statusMu.RUnlock()
+
 	result := map[string]interface{}{
 		"trader_id":       at.id,
 		"trader_name":     at.name,
 		"ai_model":        at.aiModel,
 		"exchange":        at.exchange,
 		"is_running":      isRunning,
-		"start_time":      at.startTime.Format(time.RFC3339),
-		"runtime_minutes": int(time.Since(at.startTime).Minutes()),
-		"call_count":      at.callCount,
+		"start_time":      startTime.Format(time.RFC3339),
+		"runtime_minutes": int(time.Since(startTime).Minutes()),
+		"call_count":      callCount,
 		"initial_balance": at.initialBalance,
 		"scan_interval":   at.scanCadence().String(),
 		"stop_until":      at.stopUntil.Format(time.RFC3339),
-		"last_reset_time": at.lastResetTime.Format(time.RFC3339),
+		"last_reset_time": lastResetTime.Format(time.RFC3339),
 		"ai_provider":     aiProvider,
 	}
 
@@ -162,6 +170,10 @@ func (at *AutoTrader) GetAccountInfo() (map[string]interface{}, error) {
 		marginUsedPct = (totalMarginUsed / totalEquity) * 100
 	}
 
+	at.statusMu.RLock()
+	dailyPnL := at.dailyPnL
+	at.statusMu.RUnlock()
+
 	return map[string]interface{}{
 		// Core fields
 		"total_equity":      totalEquity,           // Account equity
@@ -173,7 +185,7 @@ func (at *AutoTrader) GetAccountInfo() (map[string]interface{}, error) {
 		"total_pnl":       totalPnL,          // Total P&L = equity - initial
 		"total_pnl_pct":   totalPnLPct,       // Total P&L percentage
 		"initial_balance": at.initialBalance, // Initial balance
-		"daily_pnl":       at.dailyPnL,       // Daily P&L
+		"daily_pnl":       dailyPnL,          // Daily P&L
 
 		// Position information
 		"position_count":  len(positions),  // Position count
