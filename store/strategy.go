@@ -27,13 +27,6 @@ const (
 	// Keep in sync with market.gateKlineMaxLimit.
 	MaxKlineCount = 2000
 
-	// ConfigEstimateSafetyPercent is the calibrated multiplier applied to the
-	// config-level estimate before the save/start gate compares it with a model
-	// window. Runtime counts the rendered prompt (ASCII ~1.7 bytes/token) while
-	// the config estimate uses per-row heuristics; measured gaps were 2.8% on a
-	// real 352K prompt and 13%-15.6% on synthetic worst cases. 20% covers the
-	// observed range; 1M/352K stays at ~42% and is not falsely rejected.
-	ConfigEstimateSafetyPercent = 120
 	MinLeverage                 = 1
 	MaxBTCETHLeverage           = 20
 	MaxAltLeverage              = 20
@@ -1050,10 +1043,14 @@ type TokenEstimate struct {
 	Breakdown   TokenBreakdown `json:"breakdown"`
 	ModelLimits []ModelLimit   `json:"model_limits"`
 	Suggestions []string       `json:"suggestions"`
-	// ConservativeTotal is Total multiplied by ConfigEstimateSafetyPercent and
-	// is the basis for save/start warnings and gates. Runtime still uses the
-	// rendered prompt estimate; this factor closes the config-vs-rendered gap.
-	ConservativeTotal int `json:"conservative_total"`
+	// PromptTotal is the production-rendered prompt estimate produced by
+	// kernel.EstimateStrategyPromptTokens for the configured market shape. It is
+	// the authoritative save/start gate basis; Total remains the cheap
+	// config-level estimate used for the breakdown/suggestions.
+	PromptTotal int `json:"prompt_total,omitempty"`
+	// PromptBasis describes how PromptTotal was produced (for example
+	// "rendered_prompt"). It is display/diagnostic metadata only.
+	PromptBasis string `json:"prompt_basis,omitempty"`
 	// Notices are non-blocking informational messages (for example "all bound
 	// models are disabled, evaluating with the default"). They never affect the
 	// hard rejection.
@@ -1182,7 +1179,6 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 
 	return TokenEstimate{
 		Total:               total,
-		ConservativeTotal:   ConservativeTokenEstimate(total),
 		Breakdown:           breakdown,
 		Suggestions:         suggestions,
 		DefaultContextLimit: DefaultContextWindow,
@@ -1190,14 +1186,15 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 	}
 }
 
-// ConservativeTokenEstimate applies the calibrated config-to-rendered safety
-// factor. Callers that compare a config-level estimate with a model window
-// (save warnings, start gate, hard rejection) must use this value.
-func ConservativeTokenEstimate(total int) int {
-	if total <= 0 {
-		return 0
+// GateBasis returns the input-token basis a save/start gate must compare with a
+// model window. It prefers the production-rendered prompt estimate; callers
+// that have not rendered (tests, unbound templates) fall back to the config
+// estimate so the result stays deterministic rather than silently zero.
+func (e TokenEstimate) GateBasis() int {
+	if e.PromptTotal > 0 {
+		return e.PromptTotal
 	}
-	return total * ConfigEstimateSafetyPercent / 100
+	return e.Total
 }
 
 // The rendered market data is a dense numeric table, not prose: the real

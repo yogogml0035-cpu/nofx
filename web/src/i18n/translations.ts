@@ -1185,7 +1185,7 @@ export const translations = {
       tokenEstimating: 'Estimating...',
       tokenTooltip: 'Compared with the model context window in effect',
       outputCapped: 'output capped at max output',
-      renderSafetyNote: 'includes a 1.20 render safety factor',
+      renderedPromptNote: 'rendered prompt estimate (conservative tokenizer)',
     },
 
     // Metric Tooltip
@@ -2571,7 +2571,7 @@ export const translations = {
       tokenEstimating: '预估中...',
       tokenTooltip: '按实际生效的模型上下文窗口计算',
       outputCapped: '输出按最大输出截断',
-      renderSafetyNote: '含 1.20 渲染安全系数',
+      renderedPromptNote: '按渲染 prompt 估算（保守 tokenizer）',
     },
 
     // Metric Tooltip
@@ -3895,7 +3895,7 @@ export const translations = {
       tokenEstimating: 'Mengestimasi...',
       tokenTooltip: 'Dibandingkan dengan jendela konteks model yang berlaku',
       outputCapped: 'output dibatasi pada output maksimum',
-      renderSafetyNote: 'termasuk faktor keamanan render 1,20',
+      renderedPromptNote: 'estimasi prompt hasil render (tokenizer konservatif)',
     },
 
     // Metric Tooltip

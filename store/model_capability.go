@@ -144,11 +144,7 @@ func CapabilityClientOptions(effort string, capability ModelCapability) []mcp.Cl
 func (e TokenEstimate) WithModelLimits(models []*AIModel) TokenEstimate {
 	e.DefaultContextLimit = DefaultContextWindow
 	e.DefaultOutputBudget = mcp.EffectiveOutputTokenBudget(DefaultReasoningEffort, DefaultMaxOutputTokens)
-	basis := e.ConservativeTotal
-	if basis <= 0 {
-		basis = ConservativeTokenEstimate(e.Total)
-		e.ConservativeTotal = basis
-	}
+	basis := e.GateBasis()
 	e.ModelLimits = BuildModelLimits(basis, models)
 	return e
 }
@@ -313,19 +309,24 @@ func (e TokenEstimate) StrategyTokenWarnings(lang string) []string {
 		labels := make([]string, 0, len(exceeded))
 		for _, limit := range exceeded {
 			if lang == "zh" {
-				labels = append(labels, fmt.Sprintf("%s（窗口 %d，输出预算 %d）", limit.Name, limit.ContextLimit, limit.OutputBudget))
+				labels = append(labels, fmt.Sprintf("%s（窗口 %d，输出预算 %d，所需 %d）", limit.Name, limit.ContextLimit, limit.OutputBudget, limit.Required))
 			} else {
-				labels = append(labels, fmt.Sprintf("%s (window %d, output budget %d)", limit.Name, limit.ContextLimit, limit.OutputBudget))
+				labels = append(labels, fmt.Sprintf("%s (window %d, output budget %d, required %d)", limit.Name, limit.ContextLimit, limit.OutputBudget, limit.Required))
 			}
 		}
-		if lang == "zh" {
+		switch lang {
+		case "zh":
 			warnings = append(warnings, fmt.Sprintf(
-				"当前配置估算 %d tokens（启动门禁按 %d%% 渲染安全系数计为 %d tokens，再按各模型有效输出预算），超过以下模型的上下文上限：%s；绑定这些模型运行时会被 token 门禁拦截",
-				e.Total, ConfigEstimateSafetyPercent, e.ConservativeTotal, strings.Join(labels, "、")))
-		} else {
+				"策略渲染 prompt 估算 %d tokens（按配置的币种/周期/K 线数量用生产渲染器计算，tokenizer 取保守上界）+ 各模型有效输出预算，超过以下模型的上下文上限：%s；绑定这些模型运行时会被 token 门禁拦截",
+				e.GateBasis(), strings.Join(labels, "、")))
+		case "id":
 			warnings = append(warnings, fmt.Sprintf(
-				"Estimated %d tokens (the start gate applies a %d%% render safety factor: %d tokens, plus each model's effective output budget) exceeds the context limit of: %s; runs bound to these models will be blocked by the token gate",
-				e.Total, ConfigEstimateSafetyPercent, e.ConservativeTotal, strings.Join(labels, ", ")))
+				"Estimasi prompt hasil render %d token (dirender dari bentuk koin/timeframe/K-line yang dikonfigurasi dengan tokenizer konservatif) + anggaran output efektif tiap model melebihi batas konteks: %s; trader yang terikat akan diblokir oleh gate token saat berjalan",
+				e.GateBasis(), strings.Join(labels, ", ")))
+		default:
+			warnings = append(warnings, fmt.Sprintf(
+				"Rendered prompt estimate %d tokens (rendered from the configured coins/timeframes/K-line count with a conservative tokenizer) plus each model's effective output budget exceeds the context limit of: %s; runs bound to these models will be blocked by the token gate",
+				e.GateBasis(), strings.Join(labels, ", ")))
 		}
 	}
 	if capped := e.OutputCappedModelLimits(); len(capped) > 0 {
@@ -369,27 +370,41 @@ func (e TokenEstimate) StrategyTokenWarnings(lang string) []string {
 // has bound traders but every bound model is disabled. The evaluation falls
 // back to the global default and the save is not blocked.
 func AllBoundModelsDisabledNotice(lang string) string {
-	if lang == "zh" {
+	switch lang {
+	case "zh":
 		return "绑定模型均已禁用，按默认 1M 上下文评估，不阻断保存"
+	case "id":
+		return "Semua model yang terikat dinonaktifkan; evaluasi memakai jendela default 1M; penyimpanan tidak diblokir"
+	default:
+		return "All bound models are disabled; evaluating with the default 1M window; saving is not blocked"
 	}
-	return "All bound models are disabled; evaluating with the default 1M window; saving is not blocked"
 }
 
 // StrategyTokenRejectionMessage is the localized 400/agent message when every
-// bound model is too small. It names the models and windows that triggered it.
+// bound model is too small. It names the models, windows, output budgets and
+// the required input+output comparison that actually triggered the rejection.
 func (e TokenEstimate) StrategyTokenRejectionMessage(lang string) string {
+	basis := e.GateBasis()
 	labels := make([]string, 0, len(e.ExceededModelLimits()))
 	for _, limit := range e.ExceededModelLimits() {
-		if lang == "zh" {
-			labels = append(labels, fmt.Sprintf("%s（窗口 %d）", limit.Name, limit.ContextLimit))
-		} else {
-			labels = append(labels, fmt.Sprintf("%s (window %d)", limit.Name, limit.ContextLimit))
+		switch lang {
+		case "zh":
+			labels = append(labels, fmt.Sprintf("%s（窗口 %d，输出预算 %d，所需 %d）", limit.Name, limit.ContextLimit, limit.OutputBudget, limit.Required))
+		case "id":
+			labels = append(labels, fmt.Sprintf("%s (jendela %d, anggaran output %d, diperlukan %d)", limit.Name, limit.ContextLimit, limit.OutputBudget, limit.Required))
+		default:
+			labels = append(labels, fmt.Sprintf("%s (window %d, output budget %d, required %d)", limit.Name, limit.ContextLimit, limit.OutputBudget, limit.Required))
 		}
 	}
-	if lang == "zh" {
-		return fmt.Sprintf("当前配置估算 %d tokens + 有效输出预算，超过所有绑定模型的上下文窗口：%s。请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口。",
-			e.Total, strings.Join(labels, "、"))
+	switch lang {
+	case "zh":
+		return fmt.Sprintf("策略渲染 prompt 估算 %d tokens（按配置的币种/周期/K 线数量用生产渲染器计算，tokenizer 取保守上界）+ 各模型有效输出预算，超过所有绑定模型的上下文窗口：%s。请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口。",
+			basis, strings.Join(labels, "、"))
+	case "id":
+		return fmt.Sprintf("Estimasi prompt hasil render %d token (dirender dari bentuk koin/timeframe/K-line yang dikonfigurasi dengan tokenizer konservatif) + anggaran output efektif melebihi jendela konteks semua model yang terikat: %s. Kurangi koin, timeframe, atau jumlah K-line, atau naikkan jendela konteks model.",
+			basis, strings.Join(labels, ", "))
+	default:
+		return fmt.Sprintf("Rendered prompt estimate %d tokens (rendered from the configured coins/timeframes/K-line count with a conservative tokenizer) plus the effective output budget exceeds every bound model context window: %s. Reduce coins, timeframes, or K-line count, or raise the model context window.",
+			basis, strings.Join(labels, ", "))
 	}
-	return fmt.Sprintf("Estimated %d tokens (the start gate applies a %d%% render safety factor: %d tokens) plus the effective output budget exceeds every bound model context window: %s. Reduce coins, timeframes, or K-line count, or raise the model context window.",
-		e.Total, ConfigEstimateSafetyPercent, e.ConservativeTotal, strings.Join(labels, ", "))
 }

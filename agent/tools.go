@@ -2145,7 +2145,12 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
 			boundModels, allDisabled := a.boundModelsForStrategy(storeUserID, existing.ID)
-			estimate := merged.EstimateTokens().WithModelLimits(boundModels)
+			estimate := merged.EstimateTokens()
+			if prompt := kernel.EstimateStrategyPromptTokens(&merged); prompt.Rendered && prompt.InputTokens > 0 {
+				estimate.PromptTotal = prompt.InputTokens
+				estimate.PromptBasis = "rendered_prompt"
+			}
+			estimate = estimate.WithModelLimits(boundModels)
 			if allDisabled {
 				estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(merged.Language))
 				warnings = append(warnings, estimate.Notices...)

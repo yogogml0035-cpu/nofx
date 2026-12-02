@@ -77,6 +77,18 @@ func strategyTokenWarnings(estimate store.TokenEstimate, lang string) []string {
 	return estimate.StrategyTokenWarnings(lang)
 }
 
+// withRenderedPromptEstimate attaches the production-rendered prompt estimate
+// that save/start gates compare with a model window. The config-level Total is
+// kept for the breakdown/suggestions; PromptTotal is the gate basis.
+func withRenderedPromptEstimate(estimate store.TokenEstimate, cfg *store.StrategyConfig) store.TokenEstimate {
+	prompt := kernel.EstimateStrategyPromptTokens(cfg)
+	if prompt.Rendered && prompt.InputTokens > 0 {
+		estimate.PromptTotal = prompt.InputTokens
+		estimate.PromptBasis = "rendered_prompt"
+	}
+	return estimate
+}
+
 // strategyTokenRejectionMessage is the localized 400 body when every bound
 // model is too small.
 func strategyTokenRejectionMessage(estimate store.TokenEstimate, lang string) string {
@@ -97,7 +109,7 @@ func (s *Server) handleEstimateTokens(c *gin.Context) {
 	}
 
 	models, allDisabled := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
-	estimate := req.Config.EstimateTokens().WithModelLimits(models)
+	estimate := withRenderedPromptEstimate(req.Config.EstimateTokens(), &req.Config).WithModelLimits(models)
 	if allDisabled {
 		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(req.Config.Language))
 	}
@@ -207,7 +219,7 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 
 	// A strategy template has no bound traders yet, so it has no model window
 	// warnings and must never be blocked by a default the user did not bind.
-	estimate := req.Config.EstimateTokens().WithModelLimits(nil)
+	estimate := withRenderedPromptEstimate(req.Config.EstimateTokens(), req.Config).WithModelLimits(nil)
 
 	// Serialize configuration
 	configJSON, err := json.Marshal(req.Config)
@@ -312,7 +324,7 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	// bindings means no model warnings and no hard rejection; all-disabled
 	// bindings fall back to the default with an informational notice.
 	boundModels, allDisabled := s.strategyWarningModels(userID, strategyID)
-	estimate := mergedConfig.EstimateTokens().WithModelLimits(boundModels)
+	estimate := withRenderedPromptEstimate(mergedConfig.EstimateTokens(), &mergedConfig).WithModelLimits(boundModels)
 	if allDisabled {
 		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(mergedConfig.Language))
 	}
@@ -574,23 +586,21 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 			selectedModel = model
 		}
 	}
-	capability := store.ResolveModelCapability(0, 0)
-	outputBudget := mcp.EffectiveOutputTokenBudget(store.DefaultReasoningEffort, capability.MaxOutputTokens)
-	if selectedModel != nil {
-		capability = selectedModel.Capability()
-		outputBudget = mcp.EffectiveOutputTokenBudget(selectedModel.ReasoningEffort, capability.MaxOutputTokens)
-	}
 	if strategyRequiresAIPrompt(&req.Config) {
-		estimate := req.Config.EstimateTokens()
-		basis := estimate.ConservativeTotal
-		if basis <= 0 {
-			basis = store.ConservativeTokenEstimate(estimate.Total)
+		budget := kernel.EvaluateStrategyPromptBudget(&req.Config, selectedModel, 0)
+		if !budget.Applicable {
+			// Defensive: selectedModel nil cannot happen for the default path,
+			// but keep the global default comparison if it does.
+			budget = kernel.EvaluateStrategyPromptBudget(&req.Config, &store.AIModel{
+				ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens,
+			}, 0)
 		}
-		if basis+outputBudget > capability.ContextWindow {
+		if budget.Blocked {
+			estimate := withRenderedPromptEstimate(req.Config.EstimateTokens(), &req.Config)
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": fmt.Sprintf(
-					"Estimated %d tokens (start-gate conservative estimate %d after the %d%% render safety factor) plus the %d output budget exceeds the context window %d. Reduce coins, timeframes, or K-line count, or raise the model context window.",
-					estimate.Total, basis, store.ConfigEstimateSafetyPercent, outputBudget, capability.ContextWindow),
+					"Rendered prompt estimate %d tokens (from the configured coins/timeframes/K-line count with a conservative tokenizer) plus the %d output budget exceeds the context window %d. Reduce coins, timeframes, or K-line count, or raise the model context window.",
+					budget.InputTokens, budget.OutputBudget, budget.ContextWindow),
 				"token_estimate": estimate,
 			})
 			return

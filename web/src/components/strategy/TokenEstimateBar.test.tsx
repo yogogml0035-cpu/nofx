@@ -88,10 +88,11 @@ describe('TokenEstimateBar', () => {
     expect(style).not.toContain('246, 70, 93')
   })
 
-  it('shows the all-disabled notice and conservative factor note', async () => {
+  it('shows the all-disabled notice and rendered prompt basis note', async () => {
     mockEstimate({
       total: 1_000,
-      conservative_total: 1_200,
+      prompt_total: 1_200,
+      prompt_basis: 'rendered_prompt',
       model_limits: [],
       suggestions: [],
       notices: ['All bound models are disabled; evaluating with the default 1M window; saving is not blocked'],
@@ -108,7 +109,7 @@ describe('TokenEstimateBar', () => {
         ),
       { timeout: 3000 }
     )
-    expect(screen.getByText(/1\.20 render safety factor/)).toBeTruthy()
+    expect(screen.getByText(/rendered prompt estimate/)).toBeTruthy()
   })
 
   it('falls back to the backend default window when no model is available', async () => {

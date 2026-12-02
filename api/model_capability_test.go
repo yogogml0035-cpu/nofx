@@ -637,43 +637,50 @@ func TestEstimateTokensAllDisabledBoundNotice(t *testing.T) {
 	require.Contains(t, estimate.Notices[0], "绑定模型均已禁用")
 }
 
-func TestStartGateConservativeEstimateCloses370KGap(t *testing.T) {
+func TestStartGateRenderedEstimateCloses370KGapAndAllows400K(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "")
 	cfg := estimateScenarioConfig()
 	estimate := cfg.EstimateTokens()
-	require.Greater(t, estimate.ConservativeTotal, estimate.Total)
-	// The real 370K case: raw estimate + output fits, but the rendered prompt
-	// did not. The 1.20 conservative gate must reject it.
+	prompt := kernel.EstimateStrategyPromptTokens(&cfg)
+	require.True(t, prompt.Rendered)
+	require.Greater(t, prompt.InputTokens, estimate.Total)
+	// The real 370K case: the raw config estimate + output fit, but the rendered
+	// prompt did not. The rendered gate must reject it.
 	require.LessOrEqual(t, estimate.Total+10_000, 370_000)
-	require.Greater(t, estimate.ConservativeTotal+10_000, 370_000)
+	require.Greater(t, prompt.InputTokens+10_000, 370_000)
+	// The rendered prompt fits 400K/420K, so the new basis must allow them.
+	require.LessOrEqual(t, prompt.InputTokens+10_000, 400_000)
 
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	gate370 := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
-		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel: &store.AIModel{
-			Name: "Window 370K", Provider: "deepseek", Enabled: true, ContextWindow: 370_000,
-			MaxOutputTokens: 65_536, ReasoningEffort: "low",
-		},
-	})
-	t.Logf("370K gate=%+v estimate=%d conservative=%d", gate370, estimate.Total, estimate.ConservativeTotal)
-	require.True(t, gate370.Blocked, "370K window must be blocked by the conservative estimate")
-	require.Contains(t, gate370.Reason, "120%")
-	require.Greater(t, gate370.ConservativeEstimate, gate370.EstimateTotal)
+	gate := func(window int) kernel.StrategyTokenGateResult {
+		return kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
+			Strategy: &store.Strategy{Config: string(raw)},
+			AIModel: &store.AIModel{
+				Name: "Window", Provider: "deepseek", Enabled: true, ContextWindow: window,
+				MaxOutputTokens: 65_536, ReasoningEffort: "low",
+			},
+		})
+	}
+	gate370 := gate(370_000)
+	t.Logf("370K gate=%+v config=%d rendered=%d", gate370, estimate.Total, prompt.InputTokens)
+	require.True(t, gate370.Blocked, "370K window must be blocked by the rendered estimate")
+	require.Contains(t, gate370.Reason, "策略渲染 prompt 估算")
+	require.NotContains(t, gate370.Reason, "120%")
+	require.Equal(t, prompt.InputTokens, gate370.PromptEstimate)
 
-	// 1M/352K must remain allowed.
-	gate1M := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
-		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel: &store.AIModel{
-			Name: "1M", Provider: "deepseek", Enabled: true, ContextWindow: 1_000_000,
-			MaxOutputTokens: 65_536, ReasoningEffort: "low",
-		},
-	})
-	require.False(t, gate1M.Blocked)
+	require.False(t, gate(1_000_000).Blocked, "1M/352K must remain allowed")
+	require.False(t, gate(420_000).Blocked, "420K must be allowed when the rendered prompt fits")
+	require.False(t, gate(400_000).Blocked, "400K must be allowed when the rendered prompt fits")
+	require.True(t, gate(128_000).Blocked, "128K/352K must be blocked")
 
 	// 128K/485K remains blocked.
+	cfg485 := estimateScenarioConfig()
+	cfg485.Indicators.Klines.PrimaryCount = 2000
+	raw485, err := json.Marshal(cfg485)
+	require.NoError(t, err)
 	gate128 := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
-		Strategy: &store.Strategy{Config: string(raw)},
+		Strategy: &store.Strategy{Config: string(raw485)},
 		AIModel: &store.AIModel{
 			Name: "128K", Provider: "deepseek", Enabled: true, ContextWindow: 128_000,
 			MaxOutputTokens: 65_536, ReasoningEffort: "low",

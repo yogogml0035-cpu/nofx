@@ -57,7 +57,7 @@ func TestUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	require.Contains(t, w.Body.String(), "Small 128K")
 	require.Contains(t, w.Body.String(), `"token_gate"`, "blocked update must return the structured gate result")
 	require.Contains(t, w.Body.String(), `"context_window":128000`)
-	require.Contains(t, w.Body.String(), `"conservative_estimate":`)
+	require.Contains(t, w.Body.String(), `"prompt_estimate":`)
 
 	stored, err := s.store.Trader().GetByID("trader-gate")
 	require.NoError(t, err)

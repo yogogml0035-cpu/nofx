@@ -21,7 +21,8 @@ interface ModelLimit {
 
 interface TokenEstimateResult {
   total: number
-  conservative_total?: number
+  prompt_total?: number
+  prompt_basis?: string
   model_limits: ModelLimit[]
   suggestions: string[]
   notices?: string[]
@@ -105,7 +106,7 @@ export function TokenEstimateBar({ config, language, strategyId, onTokenCountCha
     ? limits.reduce((worst, limit) => (limit.usage_pct > worst.usage_pct ? limit : worst))
     : null
   const referenceLimit = strictest?.context_limit ?? estimate.default_context_limit ?? 0
-  const basis = estimate.conservative_total ?? estimate.total
+  const basis = estimate.prompt_total ?? estimate.total
   const required = strictest?.required ?? basis + (estimate.default_output_budget ?? 0)
   const pct = referenceLimit > 0 ? Math.round((required * 100) / referenceLimit) : 0
   const barWidth = Math.min(pct, 100)
@@ -145,8 +146,8 @@ export function TokenEstimateBar({ config, language, strategyId, onTokenCountCha
             {referenceLimit > 0 ? referenceLimit.toLocaleString() : estimate.total.toLocaleString()})
             {strictest ? ` · ${strictest.name}` : ''}
             {strictest?.output_capped ? ` · ${tr('outputCapped')}` : ''}
-            {estimate.conservative_total && estimate.conservative_total > estimate.total
-              ? ` · ${tr('renderSafetyNote')}`
+            {estimate.prompt_total && estimate.prompt_total > 0
+              ? ` · ${tr('renderedPromptNote')}`
               : ''}
           </div>
         </div>

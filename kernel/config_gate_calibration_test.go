@@ -129,12 +129,11 @@ func buildCalibrationContext(cfg store.StrategyConfig) *Context {
 	}
 }
 
-// TestStartGatePassingConfigFitsRenderedPrompt is the P2-3 calibration proof:
-// for every representative configuration and model window, a start gate that
-// passes (conservative estimate + output <= window) must also fit the rendered
-// prompt that CheckPromptBudget measures on the first runtime cycle. The test
-// logs the config-vs-rendered ratio that motivates ConfigEstimateSafetyPercent.
-func TestStartGatePassingConfigFitsRenderedPrompt(t *testing.T) {
+// TestStartGateUsesProductionRenderedPrompt proves the save/start gate basis is
+// the same production prompt renderer the runtime uses: a gate that passes must
+// fit the rendered prompt + output in the window, and the gate's reported
+// estimate must equal the independently rendered estimate.
+func TestStartGateUsesProductionRenderedPrompt(t *testing.T) {
 	cases := []struct {
 		name          string
 		lang          string
@@ -153,7 +152,7 @@ func TestStartGatePassingConfigFitsRenderedPrompt(t *testing.T) {
 		{"single coin single timeframe", "zh", 1, 1, 2000, true},
 		{"tiny config", "zh", 1, 1, 20, false},
 	}
-	windows := []int{128_000, 370_000, 1_000_000}
+	windows := []int{8_192, 14_377, 128_000, 370_000, 400_000, 420_000, 1_000_000}
 	blockedCount, allowedCount := 0, 0
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,14 +166,17 @@ func TestStartGatePassingConfigFitsRenderedPrompt(t *testing.T) {
 			if !strings.Contains(userPrompt, "=== COIN00USDT Market Data ===") {
 				t.Fatalf("calibration context did not render the expected market block")
 			}
+			production := EstimateStrategyPromptTokens(&cfg)
+			if !production.Rendered || production.InputTokens != rendered {
+				t.Fatalf("production rendered estimate %+v must equal the test render %d", production, rendered)
+			}
 			raw, err := cfg.MarshalJSON()
 			if err != nil {
 				t.Fatal(err)
 			}
 			ratioPct := rendered * 100 / estimate.Total
-			t.Logf("config=%d conservative=%d rendered=%d ratio=%d%% (system=%d bytes user=%d bytes)",
-				estimate.Total, estimate.ConservativeTotal, rendered, ratioPct,
-				len(systemPrompt), len(userPrompt))
+			t.Logf("config=%d rendered=%d ratio=%d%% (system=%d bytes user=%d bytes)",
+				estimate.Total, rendered, ratioPct, len(systemPrompt), len(userPrompt))
 			for _, window := range windows {
 				gate := CheckStrategyTokenGate(&store.TraderFullConfig{
 					Strategy: &store.Strategy{Config: string(raw)},
@@ -183,6 +185,9 @@ func TestStartGatePassingConfigFitsRenderedPrompt(t *testing.T) {
 						ContextWindow: window, MaxOutputTokens: 65_536, ReasoningEffort: "low",
 					},
 				})
+				if gate.PromptEstimate != rendered {
+					t.Fatalf("gate prompt estimate %d must equal the rendered prompt %d", gate.PromptEstimate, rendered)
+				}
 				if gate.Blocked {
 					blockedCount++
 					continue
@@ -190,8 +195,8 @@ func TestStartGatePassingConfigFitsRenderedPrompt(t *testing.T) {
 				allowedCount++
 				required := rendered + gate.OutputBudget
 				if required > window {
-					t.Fatalf("start gate passed a %d window but the rendered prompt estimate %d + output %d = %d exceeds it (config %d, ratio %d%%)",
-						window, rendered, gate.OutputBudget, required, estimate.Total, ratioPct)
+					t.Fatalf("start gate passed a %d window but rendered %d + output %d = %d exceeds it",
+						window, rendered, gate.OutputBudget, required)
 				}
 			}
 		})
@@ -202,61 +207,165 @@ func TestStartGatePassingConfigFitsRenderedPrompt(t *testing.T) {
 	t.Logf("gate decisions exercised: blocked=%d allowed=%d", blockedCount, allowedCount)
 }
 
-// TestStartGateBoundaryMatchesRuntimeEstimate closes the loop for the 370K
-// regression: a config whose conservative estimate + output exceeds the window
-// is blocked at start, while one that passes is under the rendered estimate too.
-func TestStartGateBoundaryMatchesRuntimeEstimate(t *testing.T) {
+// TestRenderedGateBoundaryCases covers the CTO-required windows with the real
+// 352K shape: 1M/352K allowed, 400K/420K allowed when the rendered prompt fits,
+// 370K blocked because the rendered prompt itself overflows, 128K/485K blocked.
+func TestRenderedGateBoundaryCases(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "")
 	cfg := buildCalibrationConfig("zh", 2, 3, 1457, false)
-	estimate := cfg.EstimateTokens()
-	ctx := buildCalibrationContext(cfg)
-	engine := NewStrategyEngine(&cfg)
-	rendered := store.EstimatePromptTokens(engine.BuildSystemPrompt(10000, "balanced"), engine.BuildUserPrompt(ctx))
+	rendered := EstimateStrategyPromptTokens(&cfg)
+	if !rendered.Rendered {
+		t.Fatal("production renderer must render the 352K shape")
+	}
 	raw, err := cfg.MarshalJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
 	outputBudget := 10_000
+	if rendered.InputTokens+outputBudget > 400_000 {
+		t.Fatalf("test setup: rendered %d + %d must fit 400K", rendered.InputTokens, outputBudget)
+	}
+	if rendered.InputTokens+outputBudget <= 370_000 {
+		t.Fatalf("test setup: rendered %d + %d must overflow 370K", rendered.InputTokens, outputBudget)
+	}
+	gate := func(window int) StrategyTokenGateResult {
+		return CheckStrategyTokenGate(&store.TraderFullConfig{
+			Strategy: &store.Strategy{Config: string(raw)},
+			AIModel: &store.AIModel{
+				Name: fmt.Sprintf("Window %d", window), Provider: "deepseek", Enabled: true,
+				ContextWindow: window, MaxOutputTokens: 65_536, ReasoningEffort: "low",
+			},
+		})
+	}
+	if gate(1_000_000).Blocked {
+		t.Fatalf("1M/352K must be allowed")
+	}
+	if gate(420_000).Blocked {
+		t.Fatalf("420K must be allowed when rendered %d + 10K fits", rendered.InputTokens)
+	}
+	if gate(400_000).Blocked {
+		t.Fatalf("400K must be allowed when rendered %d + 10K fits", rendered.InputTokens)
+	}
+	if !gate(370_000).Blocked {
+		t.Fatalf("370K must be blocked when rendered %d + 10K overflows", rendered.InputTokens)
+	}
+	if !gate(128_000).Blocked {
+		t.Fatalf("128K must be blocked for the 352K shape")
+	}
 
-	// 370K (the real proxy review case): raw config estimate + output fits, the
-	// rendered prompt + output did not. The gate must now block.
-	if estimate.Total+outputBudget > 370_000 {
-		t.Fatalf("test setup: raw estimate %d should fit 370K", estimate.Total)
-	}
-	if rendered+outputBudget <= 370_000 {
-		t.Fatalf("test setup: rendered estimate %d should exceed 370K", rendered)
-	}
-	blocked := CheckStrategyTokenGate(&store.TraderFullConfig{
-		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel:  &store.AIModel{Name: "Window 370K", Provider: "deepseek", Enabled: true, ContextWindow: 370_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"},
-	})
-	if !blocked.Blocked {
-		t.Fatalf("370K window must be blocked at start; rendered %d + %d > 370000", rendered, outputBudget)
-	}
-
-	// 1M: the gate passes and the rendered prompt is under the window.
-	allowed := CheckStrategyTokenGate(&store.TraderFullConfig{
-		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel:  &store.AIModel{Name: "1M", Provider: "deepseek", Enabled: true, ContextWindow: 1_000_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"},
-	})
-	if allowed.Blocked {
-		t.Fatalf("1M model must pass the gate: %+v", allowed)
-	}
-	if rendered+outputBudget > 1_000_000 {
-		t.Fatalf("rendered prompt %d + output %d must fit 1M", rendered, outputBudget)
-	}
-
-	// 128K/485K: blocked (same config with a 2000-bar shape is larger).
 	cfg485 := buildCalibrationConfig("zh", 2, 3, 2000, false)
 	raw485, err := cfg485.MarshalJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate128 := CheckStrategyTokenGate(&store.TraderFullConfig{
+	gate485 := CheckStrategyTokenGate(&store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw485)},
 		AIModel:  &store.AIModel{Name: "128K", Provider: "deepseek", Enabled: true, ContextWindow: 128_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"},
 	})
-	if !gate128.Blocked {
+	if !gate485.Blocked {
 		t.Fatalf("128K/485K must be blocked")
+	}
+}
+
+// TestTinyConfigsAreBlockedByRenderedPrompt covers A3-04: a tiny strategy used
+// to pass an 8K/14K gate but fail on the first runtime cycle. The rendered
+// basis includes the fixed system prompt, so those windows are now blocked.
+func TestTinyConfigsAreBlockedByRenderedPrompt(t *testing.T) {
+	cfg := buildCalibrationConfig("zh", 1, 1, 20, false)
+	rendered := EstimateStrategyPromptTokens(&cfg)
+	if !rendered.Rendered || rendered.InputTokens < 4_000 {
+		t.Fatalf("tiny config rendered estimate = %+v, want >= 4000", rendered)
+	}
+	raw, err := cfg.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := func(window, maxOutput int) StrategyTokenGateResult {
+		return CheckStrategyTokenGate(&store.TraderFullConfig{
+			Strategy: &store.Strategy{Config: string(raw)},
+			AIModel: &store.AIModel{
+				Name: "tiny", Provider: "deepseek", Enabled: true,
+				ContextWindow: window, MaxOutputTokens: maxOutput, ReasoningEffort: "low",
+			},
+		})
+	}
+	// 8K model with a 4K output cap: rendered + 4096 must overflow 8192.
+	if !gate(8_192, 4_096).Blocked {
+		t.Fatalf("8K/4K tiny config must be blocked (rendered %d)", rendered.InputTokens)
+	}
+	// The old 14,377 window case: rendered + 10K fits there, so it is allowed;
+	// one token below the required amount must block.
+	required := rendered.InputTokens + 10_000
+	if gate(required-1, 65_536).Blocked != true {
+		t.Fatalf("window one token below rendered+output must be blocked")
+	}
+	if gate(required, 65_536).Blocked {
+		t.Fatalf("window exactly rendered+output must pass")
+	}
+}
+
+// TestRenderedHeadroomCoversTypicalPositionsAndOrders covers A3-10 under the
+// rendered basis: 10 positions + 50 recent orders add ~12.7K tokens and still
+// fit the 400K headroom of the 352K shape.
+func TestRenderedHeadroomCoversTypicalPositionsAndOrders(t *testing.T) {
+	cfg := buildCalibrationConfig("zh", 2, 3, 1457, false)
+	ctx := buildCalibrationContext(cfg)
+	engine := NewStrategyEngine(&cfg)
+	base := store.EstimatePromptTokens(engine.BuildSystemPrompt(10000, "balanced"), engine.BuildUserPrompt(ctx))
+
+	baseMs := int64(1_765_000_000_000)
+	for i := 0; i < 10; i++ {
+		ctx.Positions = append(ctx.Positions, PositionInfo{
+			Symbol:            fmt.Sprintf("POS%02dUSDT", i),
+			Side:              "long",
+			EntryPrice:        64000 + float64(i),
+			MarkPrice:         65000 + float64(i),
+			Quantity:          0.05,
+			Leverage:          5,
+			UnrealizedPnL:     12.34,
+			UnrealizedPnLPct:  1.23,
+			PeakPnLPct:        2.34,
+			LiquidationPrice:  52000,
+			MarginUsed:        650,
+			EntryTimeMs:       baseMs,
+			EntryTimeSource:   "db_position",
+			SnapshotTimeMs:    baseMs + 3_600_000,
+			HoldingSeconds:    3600,
+			PositionValue:     3250,
+			CanPartialClose:   true,
+			StopLoss:          63000,
+			TakeProfit:        68000,
+			ProtectionConfirmed: true,
+			FeesKnown:         true,
+			OriginalReason:    "breakout continuation with volume confirmation",
+		})
+	}
+	for i := 0; i < 50; i++ {
+		ctx.RecentOrders = append(ctx.RecentOrders, RecentOrder{
+			Symbol:      fmt.Sprintf("ORD%02dUSDT", i),
+			Side:        "long",
+			EntryPrice:  64000 + float64(i),
+			ExitPrice:   64500 + float64(i),
+			RealizedPnL: 12.5,
+			PnLPct:      1.25,
+			EntryTime:   "2026-12-01 10:00:00 UTC",
+			ExitTime:    "2026-12-01 12:00:00 UTC",
+			HoldDuration: "2h0m0s (7200s)",
+			NetPnL:      11.9,
+			Leverage:    5,
+			ExitSource:  "model",
+			BasisRef:    "decision #1",
+			HoldSeconds: 7200,
+		})
+	}
+	withLive := store.EstimatePromptTokens(engine.BuildSystemPrompt(10000, "balanced"), engine.BuildUserPrompt(ctx))
+	delta := withLive - base
+	t.Logf("rendered base=%d with 10 positions + 50 orders=%d delta=%d", base, withLive, delta)
+	if delta <= 0 {
+		t.Fatalf("positions/orders must add prompt tokens")
+	}
+	required := withLive + 10_000
+	if required > 400_000 {
+		t.Fatalf("10 positions + 50 orders (%d) must fit the 400K headroom: required %d", delta, required)
 	}
 }
