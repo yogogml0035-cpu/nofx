@@ -149,11 +149,27 @@ func (e TokenEstimate) WithModelLimits(models []*AIModel) TokenEstimate {
 	return e
 }
 
+// WithModelLimitsBasis attaches per-model prompt bases. Save-time warnings use
+// the live context of the traders bound to each model (A4-03): a 1M model bound
+// to a position-heavy trader and a 400K model bound to a position-free trader
+// must be evaluated independently, not with one global worst case.
+func (e TokenEstimate) WithModelLimitsBasis(models []*AIModel, basisFor func(*AIModel) int) TokenEstimate {
+	e.DefaultContextLimit = DefaultContextWindow
+	e.DefaultOutputBudget = mcp.EffectiveOutputTokenBudget(DefaultReasoningEffort, DefaultMaxOutputTokens)
+	e.ModelLimits = BuildModelLimitsWithBasis(models, basisFor)
+	return e
+}
+
 // BuildModelLimits computes usage against each supplied model. Models are
 // deduplicated by id so a duplicate row cannot produce duplicate warnings. When
 // no models are supplied the result is empty; callers that need the global
 // default use DefaultModelLimit.
 func BuildModelLimits(total int, models []*AIModel) []ModelLimit {
+	return BuildModelLimitsWithBasis(models, func(*AIModel) int { return total })
+}
+
+// BuildModelLimitsWithBasis is BuildModelLimits with a per-model prompt basis.
+func BuildModelLimitsWithBasis(models []*AIModel, basisFor func(*AIModel) int) []ModelLimit {
 	limits := make([]ModelLimit, 0, len(models))
 	seen := make(map[string]struct{}, len(models))
 	for _, model := range models {
@@ -173,7 +189,14 @@ func BuildModelLimits(total int, models []*AIModel) []ModelLimit {
 		desiredOutput := mcp.DesiredOutputTokenBudget(model.ReasoningEffort)
 		outputBudget := mcp.EffectiveOutputTokenBudget(model.ReasoningEffort, capability.MaxOutputTokens)
 		outputCapped := desiredOutput > outputBudget
-		required := total + outputBudget
+		basis := 0
+		if basisFor != nil {
+			basis = basisFor(model)
+		}
+		if basis < 0 {
+			basis = 0
+		}
+		required := basis + outputBudget
 		pct := required * 100 / capability.ContextWindow
 		contextExceeded := required > capability.ContextWindow
 		invalidCapability := capability.Source == CapabilitySourceClampedToWindow
@@ -196,6 +219,7 @@ func BuildModelLimits(total int, models []*AIModel) []ModelLimit {
 			ContextLimit:        capability.ContextWindow,
 			DesiredOutputBudget: desiredOutput,
 			OutputBudget:        outputBudget,
+			PromptBasis:         basis,
 			OutputCapped:        outputCapped,
 			ContextExceeded:     contextExceeded,
 			InvalidCapability:   invalidCapability,

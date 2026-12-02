@@ -248,3 +248,36 @@ func TestStrategySaveUsesBoundTraderPositionBlocks(t *testing.T) {
 		require.Greater(t, rejection.TokenEstimate.ModelLimits[0].Required, 500_000)
 	})
 }
+
+// A4-03: per-model bases. A position-heavy 1M trader must not block a 400K
+// model whose own trader has no positions; adding positions to the 400K trader
+// must warn only on that model.
+func TestStrategySaveUsesPerModelPositionBasis(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
+	createStrategy352(t, s, "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-1m", "big", "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-400", "win400", "strategy-352")
+	for i, symbol := range []string{"BTCUSDT", "ETHUSDT", "BTCUSDT"} {
+		insertOpenPosition(t, s, "trader-1m", symbol, i)
+	}
+
+	w := updateStrategyViaAPI(t, s, "strategy-352", estimateScenarioConfig())
+	require.Equal(t, http.StatusOK, w.Code, "position-heavy 1M trader must not block the position-free 400K model: %s", w.Body.String())
+	var saved struct {
+		Warnings []string `json:"warnings"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &saved))
+	require.Empty(t, saved.Warnings)
+
+	for i, symbol := range []string{"BTCUSDT", "ETHUSDT", "BTCUSDT"} {
+		insertOpenPosition(t, s, "trader-400", symbol, i)
+	}
+	w = updateStrategyViaAPI(t, s, "strategy-352", estimateScenarioConfig())
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &saved))
+	require.Len(t, saved.Warnings, 1)
+	require.Contains(t, saved.Warnings[0], "Win 400K")
+	require.NotContains(t, saved.Warnings[0], "Big 1M")
+}

@@ -2360,13 +2360,24 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
 			boundModels, allDisabled := a.boundModelsForStrategy(storeUserID, existing.ID)
-			promptTotal, rendered := a.livePromptTotalForStrategy(storeUserID, existing.ID, &merged)
+			basis := a.livePromptBasisForStrategy(storeUserID, existing.ID, &merged)
 			estimate := merged.EstimateTokens()
-			if rendered && promptTotal > 0 {
-				estimate.PromptTotal = promptTotal
+			if basis.Rendered && basis.Global > 0 {
+				estimate.PromptTotal = basis.Global
 				estimate.PromptBasis = "rendered_prompt_with_live_context"
 			}
-			estimate = estimate.WithModelLimits(boundModels)
+			estimate = estimate.WithModelLimitsBasis(boundModels, func(model *store.AIModel) int {
+				if model == nil {
+					return basis.Global
+				}
+				if value := basis.ByModel[model.ID]; value > 0 {
+					return value
+				}
+				if basis.NoLive > 0 {
+					return basis.NoLive
+				}
+				return basis.Global
+			})
 			if allDisabled {
 				estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(merged.Language))
 				warnings = append(warnings, estimate.Notices...)
@@ -2884,16 +2895,29 @@ func (a *Agent) runStartedTrader(storeUserID, traderID string, run func() error)
 // takes the worst production-rendered prompt across bound traders, including
 // each trader's DB positions/orders, and falls back to the conservative
 // MaxPositions upper bound when no live context is available (A4-03).
-func (a *Agent) livePromptTotalForStrategy(storeUserID, strategyID string, cfg *store.StrategyConfig) (int, bool) {
+type agentPromptBasis struct {
+	Global   int
+	ByModel  map[string]int
+	NoLive   int
+	Rendered bool
+}
+
+// livePromptBasisForStrategy is the Agent counterpart of the REST save gate: it
+// computes the global worst prompt plus the worst prompt for the traders bound
+// to each model id (A4-03). A position-heavy trader must not block a model
+// whose own trader has no positions.
+func (a *Agent) livePromptBasisForStrategy(storeUserID, strategyID string, cfg *store.StrategyConfig) agentPromptBasis {
 	if a == nil || a.store == nil || cfg == nil || !kernel.IsAITradingStrategy(cfg) {
-		return 0, false
+		return agentPromptBasis{}
 	}
 	normalized := *cfg
 	normalized.ClampLimits()
-	conservative := func() (int, bool) {
+	noLiveEstimate := kernel.EstimateStrategyPromptTokens(&normalized)
+	noLive := noLiveEstimate.InputTokens
+	conservative := func() agentPromptBasis {
 		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
 		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
-		return estimate.InputTokens, estimate.Rendered
+		return agentPromptBasis{Global: estimate.InputTokens, NoLive: noLive, Rendered: estimate.Rendered}
 	}
 	if strings.TrimSpace(storeUserID) == "" || strings.TrimSpace(strategyID) == "" {
 		return conservative()
@@ -2905,11 +2929,14 @@ func (a *Agent) livePromptTotalForStrategy(storeUserID, strategyID string, cfg *
 		}
 		return conservative()
 	}
-	worst := 0
-	rendered := false
+	basis := agentPromptBasis{ByModel: make(map[string]int), NoLive: noLive, Rendered: noLiveEstimate.Rendered}
 	for _, trader := range traders {
 		if trader == nil {
 			continue
+		}
+		modelID := strings.TrimSpace(trader.AIModelID)
+		if model, resolveErr := a.store.AIModel().ResolveByIDOrProvider(storeUserID, modelID); resolveErr == nil && model != nil {
+			modelID = model.ID
 		}
 		live, loadErr := kernel.LoadTraderLivePromptContext(a.store, trader.ID)
 		if loadErr != nil {
@@ -2927,16 +2954,19 @@ func (a *Agent) livePromptTotalForStrategy(storeUserID, strategyID string, cfg *
 			}
 		}
 		if estimate.Rendered {
-			rendered = true
+			basis.Rendered = true
 		}
-		if total > worst {
-			worst = total
+		if total > basis.Global {
+			basis.Global = total
+		}
+		if modelID != "" && total > basis.ByModel[modelID] {
+			basis.ByModel[modelID] = total
 		}
 	}
-	if worst == 0 {
+	if basis.Global == 0 {
 		return conservative()
 	}
-	return worst, rendered
+	return basis
 }
 
 // traderLivePromptContext loads the trader's DB positions/orders for the gate

@@ -82,32 +82,37 @@ func strategyTokenWarnings(estimate store.TokenEstimate, lang string) []string {
 // kept for the breakdown/suggestions; PromptTotal is the gate basis.
 func withRenderedPromptEstimate(estimate store.TokenEstimate, cfg *store.StrategyConfig) store.TokenEstimate {
 	prompt := kernel.EstimateStrategyPromptTokens(cfg)
-	return withPromptTotal(estimate, prompt.InputTokens, prompt.Rendered)
-}
-
-func withPromptTotal(estimate store.TokenEstimate, promptTotal int, rendered bool) store.TokenEstimate {
-	if rendered && promptTotal > 0 {
-		estimate.PromptTotal = promptTotal
-		estimate.PromptBasis = "rendered_prompt_with_live_context"
+	if prompt.Rendered && prompt.InputTokens > 0 {
+		estimate.PromptTotal = prompt.InputTokens
+		estimate.PromptBasis = "rendered_prompt"
 	}
 	return estimate
 }
 
-// livePromptTotal computes the worst production-rendered prompt across the
-// traders actually bound to the strategy, including each trader's DB open
-// positions (each renders its own market block) and recent orders (A4-03).
-// With no bound trader, or when a live context cannot be loaded, it uses the
-// conservative MaxPositions upper bound instead of pretending there are none.
-func (s *Server) livePromptTotal(userID, strategyID string, cfg *store.StrategyConfig) (int, bool) {
+// strategyPromptBasis is the live-aware save/estimate basis: Global is the
+// worst prompt across all bound traders (display/global gate), ByModel is the
+// worst prompt for the traders bound to each model id (per-model limits), and
+// NoLive is the position-free synthetic estimate used when a bound model has
+// no resolvable trader entry.
+type strategyPromptBasis struct {
+	Global   int
+	ByModel  map[string]int
+	NoLive   int
+	Rendered bool
+}
+
+func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyConfig) strategyPromptBasis {
 	if cfg == nil || !kernel.IsAITradingStrategy(cfg) {
-		return 0, false
+		return strategyPromptBasis{}
 	}
 	normalized := *cfg
 	normalized.ClampLimits()
-	conservative := func() (int, bool) {
+	noLiveEstimate := kernel.EstimateStrategyPromptTokens(&normalized)
+	noLive := noLiveEstimate.InputTokens
+	conservative := func() strategyPromptBasis {
 		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
 		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
-		return estimate.InputTokens, estimate.Rendered
+		return strategyPromptBasis{Global: estimate.InputTokens, NoLive: noLive, Rendered: estimate.Rendered}
 	}
 	if s.store == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(strategyID) == "" {
 		return conservative()
@@ -120,11 +125,14 @@ func (s *Server) livePromptTotal(userID, strategyID string, cfg *store.StrategyC
 	if len(traders) == 0 {
 		return conservative()
 	}
-	worst := 0
-	rendered := false
+	basis := strategyPromptBasis{ByModel: make(map[string]int), NoLive: noLive, Rendered: noLiveEstimate.Rendered}
 	for _, trader := range traders {
 		if trader == nil {
 			continue
+		}
+		modelID := strings.TrimSpace(trader.AIModelID)
+		if model, resolveErr := s.store.AIModel().ResolveByIDOrProvider(userID, modelID); resolveErr == nil && model != nil {
+			modelID = model.ID
 		}
 		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
 		if loaded, loadErr := kernel.LoadTraderLivePromptContext(s.store, trader.ID); loadErr == nil {
@@ -138,16 +146,19 @@ func (s *Server) livePromptTotal(userID, strategyID string, cfg *store.StrategyC
 			total = observed
 		}
 		if estimate.Rendered {
-			rendered = true
+			basis.Rendered = true
 		}
-		if total > worst {
-			worst = total
+		if total > basis.Global {
+			basis.Global = total
+		}
+		if modelID != "" && total > basis.ByModel[modelID] {
+			basis.ByModel[modelID] = total
 		}
 	}
-	if worst == 0 {
+	if basis.Global == 0 {
 		return conservative()
 	}
-	return worst, rendered
+	return basis
 }
 
 func (s *Server) observedPromptInput(traderID string) int {
@@ -158,6 +169,28 @@ func (s *Server) observedPromptInput(traderID string) int {
 		return instance.LastPromptInputTokens()
 	}
 	return 0
+}
+
+// withPromptBasis attaches the live-aware global prompt total and per-model
+// bases. Models with no mapped trader use the position-free synthetic estimate
+// rather than another trader's position-heavy worst case.
+func withPromptBasis(estimate store.TokenEstimate, basis strategyPromptBasis, models []*store.AIModel) store.TokenEstimate {
+	if basis.Rendered && basis.Global > 0 {
+		estimate.PromptTotal = basis.Global
+		estimate.PromptBasis = "rendered_prompt_with_live_context"
+	}
+	return estimate.WithModelLimitsBasis(models, func(model *store.AIModel) int {
+		if model == nil {
+			return basis.Global
+		}
+		if value := basis.ByModel[model.ID]; value > 0 {
+			return value
+		}
+		if basis.NoLive > 0 {
+			return basis.NoLive
+		}
+		return basis.Global
+	})
 }
 
 // strategyTokenRejectionMessage is the localized 400 body when every bound
@@ -180,8 +213,8 @@ func (s *Server) handleEstimateTokens(c *gin.Context) {
 	}
 
 	models, allDisabled := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
-	promptTotal, rendered := s.livePromptTotal(optionalUserIDFromRequest(c), req.StrategyID, &req.Config)
-	estimate := withPromptTotal(req.Config.EstimateTokens(), promptTotal, rendered).WithModelLimits(models)
+	basis := s.livePromptBasis(optionalUserIDFromRequest(c), req.StrategyID, &req.Config)
+	estimate := withPromptBasis(req.Config.EstimateTokens(), basis, models)
 	if allDisabled {
 		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(req.Config.Language))
 	}
@@ -291,8 +324,8 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 
 	// A strategy template has no bound traders yet; evaluate with the conservative
 	// MaxPositions upper bound so a later binding cannot silently overflow.
-	promptTotal, rendered := s.livePromptTotal(userID, "", req.Config)
-	estimate := withPromptTotal(req.Config.EstimateTokens(), promptTotal, rendered).WithModelLimits(nil)
+	basis := s.livePromptBasis(userID, "", req.Config)
+	estimate := withPromptBasis(req.Config.EstimateTokens(), basis, nil)
 
 	// Serialize configuration
 	configJSON, err := json.Marshal(req.Config)
@@ -397,8 +430,8 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	// bindings means no model warnings and no hard rejection; all-disabled
 	// bindings fall back to the default with an informational notice.
 	boundModels, allDisabled := s.strategyWarningModels(userID, strategyID)
-	promptTotal, rendered := s.livePromptTotal(userID, strategyID, &mergedConfig)
-	estimate := withPromptTotal(mergedConfig.EstimateTokens(), promptTotal, rendered).WithModelLimits(boundModels)
+	basis := s.livePromptBasis(userID, strategyID, &mergedConfig)
+	estimate := withPromptBasis(mergedConfig.EstimateTokens(), basis, boundModels)
 	if allDisabled {
 		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(mergedConfig.Language))
 	}
