@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
+
+	"nofx/mcp"
 
 	"gorm.io/gorm"
 )
@@ -1041,6 +1042,11 @@ type TokenEstimate struct {
 	Breakdown   TokenBreakdown `json:"breakdown"`
 	ModelLimits []ModelLimit   `json:"model_limits"`
 	Suggestions []string       `json:"suggestions"`
+	// DefaultContextLimit and DefaultOutputBudget are the global fallbacks shown
+	// when no per-user model is available. They come from the same constants the
+	// server-side gates use, so the UI never needs a second hardcoded default.
+	DefaultContextLimit int `json:"default_context_limit"`
+	DefaultOutputBudget int `json:"default_output_budget"`
 }
 
 // TokenBreakdown shows estimated tokens per component
@@ -1050,94 +1056,15 @@ type TokenBreakdown struct {
 	FixedOverhead int `json:"fixed_overhead"`
 }
 
-// ModelLimit shows token usage against a specific model's context limit
+// ModelLimit shows token usage against a specific configured model's window.
 type ModelLimit struct {
+	ID           string `json:"id,omitempty"`
 	Name         string `json:"name"`
 	ContextLimit int    `json:"context_limit"`
+	OutputBudget int    `json:"output_budget"`
+	Required     int    `json:"required"`
 	UsagePct     int    `json:"usage_pct"`
 	Level        string `json:"level"` // "ok" | "warning" | "danger"
-}
-
-// Context window sizes (tokens) for each provider's current generation.
-// DeepSeek V4.1-Flash/V4-Pro publish a 1M window and 384K max output; the
-// retired model ids are served by V4.1-Flash (DeepSeek API docs, 2026-11-27).
-const (
-	// DeepSeek V4.1 官方精确值（Models API，2026-12-01）：上下文 1,048,576，最大输出 393,216。
-	// 这只是模型能力信息；配置输出预算（32000）不随它改变（产品最终包 v1.0 第 2 条）。
-	contextLimitDeepSeek = 1_048_576
-	contextLimitOpenAI   = 128_000   // 128K
-	contextLimitClaude   = 200_000   // 200K
-	contextLimitQwen     = 131_072   // 128K
-	contextLimitGemini   = 1_000_000 // 1M
-	contextLimitGrok     = 131_072   // 128K
-	contextLimitKimi     = 131_072   // 128K
-	contextLimitMinimax  = 1_000_000 // 1M
-
-	// defaultContextLimit is the conservative fallback for an unknown
-	// provider or a custom endpoint whose model id does not declare a window.
-	defaultContextLimit = 131_072
-)
-
-// ModelContextLimits maps provider names to their default context window.
-// Model-specific capabilities below take precedence when the model id is
-// known; this table remains the fallback for custom endpoints.
-var ModelContextLimits = map[string]int{
-	"deepseek": contextLimitDeepSeek,
-	"openai":   contextLimitOpenAI,
-	"claude":   contextLimitClaude,
-	"qwen":     contextLimitQwen,
-	"gemini":   contextLimitGemini,
-	"grok":     contextLimitGrok,
-	"kimi":     contextLimitKimi,
-	"minimax":  contextLimitMinimax,
-}
-
-// GetContextLimit returns the provider-level fallback context limit.
-func GetContextLimit(provider string) int {
-	if limit, ok := ModelContextLimits[provider]; ok {
-		return limit
-	}
-	return defaultContextLimit
-}
-
-// ModelCapability is the budget the selected model actually enforces. The
-// context window is shared by prompt + completion; MaxOutputTokens is the
-// provider-documented completion ceiling (0 means unknown).
-type ModelCapability struct {
-	ContextWindow   int
-	MaxOutputTokens int
-	// Source 能力来源：official_deepseek_models_api / provider_default / conservative_unknown。
-	Source string
-}
-
-// modelCapabilities lists model ids whose capacity is known to differ from a
-// single provider-wide number. Match by lower-case prefix so dated snapshots
-// such as DeepSeek-V4.1-Flash-1017 resolve to the same generation.
-var modelCapabilities = []struct {
-	Prefix     string
-	Capability ModelCapability
-}{
-	{"deepseek-v4.1-flash", ModelCapability{ContextWindow: contextLimitDeepSeek, MaxOutputTokens: 393_216, Source: "official_deepseek_models_api"}},
-	{"deepseek-v4-pro", ModelCapability{ContextWindow: contextLimitDeepSeek, MaxOutputTokens: 393_216, Source: "official_deepseek_models_api"}},
-}
-
-// GetModelCapabilities resolves the budget for a provider+model pair. A custom
-// BaseURL can route to a different model than the provider id suggests, so the
-// model id is authoritative when it is known and the provider table is only a
-// fallback.
-func GetModelCapabilities(provider, model string) ModelCapability {
-	normalizedModel := strings.ToLower(strings.TrimSpace(model))
-	for _, entry := range modelCapabilities {
-		if normalizedModel == entry.Prefix || strings.HasPrefix(normalizedModel, entry.Prefix+"-") {
-			return entry.Capability
-		}
-	}
-	// 未知的 DeepSeek 网关模型（R1/V3/V3.1/V3.2 等）不得沿用 provider 的 1M 默认值：
-	// 网关没有声明容量时必须保守（Item #31 / A7），由研发补齐能力资料后再放开。
-	if strings.EqualFold(strings.TrimSpace(provider), "deepseek") {
-		return ModelCapability{ContextWindow: defaultContextLimit, Source: "conservative_unknown"}
-	}
-	return ModelCapability{ContextWindow: GetContextLimit(provider), Source: "provider_default"}
 }
 
 // EstimateTokens estimates the total token count for a strategy configuration.
@@ -1212,42 +1139,12 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 	subtotal := breakdown.SystemPrompt + breakdown.MarketData + breakdown.FixedOverhead
 	total := subtotal * 115 / 100
 
-	// --- Model limits ---
-	modelLimits := make([]ModelLimit, 0, len(ModelContextLimits))
-	for name, limit := range ModelContextLimits {
-		pct := total * 100 / limit
-		level := "ok"
-		if pct >= 100 {
-			level = "danger"
-		} else if pct >= 80 {
-			level = "warning"
-		}
-		modelLimits = append(modelLimits, ModelLimit{
-			Name:         name,
-			ContextLimit: limit,
-			UsagePct:     pct,
-			Level:        level,
-		})
-	}
-
-	// Sort by usage_pct desc, then name asc for deterministic order
-	sort.Slice(modelLimits, func(i, j int) bool {
-		if modelLimits[i].UsagePct != modelLimits[j].UsagePct {
-			return modelLimits[i].UsagePct > modelLimits[j].UsagePct
-		}
-		return modelLimits[i].Name < modelLimits[j].Name
-	})
-
 	// --- Suggestions ---
+	// The config-level estimate has no model set; suggestions use the global
+	// default window. Per-model warnings are added by the API layer through
+	// TokenEstimate.WithModelLimits, never by inventing provider families here.
 	var suggestions []string
-	// Find the strictest model (smallest context)
-	minLimit := 0
-	for _, limit := range ModelContextLimits {
-		if minLimit == 0 || limit < minLimit {
-			minLimit = limit
-		}
-	}
-	if minLimit > 0 && total > minLimit {
+	if total > DefaultContextWindow {
 		if numTimeframes > 1 {
 			savedPerTF := numCoins * tokensPerCoinTF * 115 / 100
 			suggestions = append(suggestions, fmt.Sprintf("Reduce 1 timeframe to save ~%d tokens", savedPerTF))
@@ -1258,16 +1155,17 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 		}
 		if klineCount > MinKlineCount {
 			suggestions = append(suggestions, fmt.Sprintf(
-				"Reduce K-line count (currently %d) to fit the strictest model context limit (%d tokens)",
-				klineCount, minLimit))
+				"Reduce K-line count (currently %d) to fit the default model context window (%d tokens)",
+				klineCount, DefaultContextWindow))
 		}
 	}
 
 	return TokenEstimate{
-		Total:       total,
-		Breakdown:   breakdown,
-		ModelLimits: modelLimits,
-		Suggestions: suggestions,
+		Total:               total,
+		Breakdown:           breakdown,
+		Suggestions:         suggestions,
+		DefaultContextLimit: DefaultContextWindow,
+		DefaultOutputBudget: mcp.OutputTokenBudget(DefaultReasoningEffort),
 	}
 }
 
@@ -1299,33 +1197,6 @@ func EstimatePromptTokens(systemPrompt, userPrompt string) int {
 		}
 	}
 	return asciiBytes*asciiBytesPerTokenNumerator/asciiBytesPerTokenDenominator + nonASCII + promptMessageOverheadTokens
-}
-
-// ExceedsAllModelLimits reports whether the estimated prompt exceeds every
-// known model context limit — such a config cannot run on any registered model.
-func (c *StrategyConfig) ExceedsAllModelLimits() (TokenEstimate, bool) {
-	estimate := c.EstimateTokens()
-	if len(estimate.ModelLimits) == 0 {
-		return estimate, false
-	}
-	for _, limit := range estimate.ModelLimits {
-		if limit.UsagePct <= 100 {
-			return estimate, false
-		}
-	}
-	return estimate, true
-}
-
-// ExceededModelNames returns the models whose context limit the estimate exceeds,
-// ordered from the worst overflow to the mildest (same order as ModelLimits).
-func (e TokenEstimate) ExceededModelNames() []string {
-	names := make([]string, 0, len(e.ModelLimits))
-	for _, limit := range e.ModelLimits {
-		if limit.UsagePct > 100 {
-			names = append(names, limit.Name)
-		}
-	}
-	return names
 }
 
 // getEffectiveCoinCount returns the estimated number of coins that will be analyzed.

@@ -55,8 +55,14 @@ type AIModel struct {
 	CustomAPIURL    string                 `gorm:"column:custom_api_url;default:''" json:"customApiUrl"`
 	CustomModelName string                 `gorm:"column:custom_model_name;default:''" json:"customModelName"`
 	ReasoningEffort string                 `gorm:"column:reasoning_effort;not null;default:low" json:"reasoningEffort"`
-	CreatedAt       time.Time              `json:"created_at"`
-	UpdatedAt       time.Time              `json:"updated_at"`
+	// ContextWindow / MaxOutputTokens are the model's capability. A zero value
+	// means "not configured" and resolves to the global defaults through
+	// ResolveModelCapability, so rows created before these columns existed keep
+	// working without a data rewrite.
+	ContextWindow   int       `gorm:"column:context_window;not null;default:1000000" json:"contextWindow"`
+	MaxOutputTokens int       `gorm:"column:max_output_tokens;not null;default:65536" json:"maxOutputTokens"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func (AIModel) TableName() string { return "ai_models" }
@@ -76,6 +82,16 @@ func (s *AIModelStore) initTables() error {
 			if !s.db.Migrator().HasColumn(&AIModel{}, "ReasoningEffort") {
 				if err := s.db.Migrator().AddColumn(&AIModel{}, "ReasoningEffort"); err != nil {
 					return fmt.Errorf("failed to add ai_models.reasoning_effort: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&AIModel{}, "ContextWindow") {
+				if err := s.db.Migrator().AddColumn(&AIModel{}, "ContextWindow"); err != nil {
+					return fmt.Errorf("failed to add ai_models.context_window: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&AIModel{}, "MaxOutputTokens") {
+				if err := s.db.Migrator().AddColumn(&AIModel{}, "MaxOutputTokens"); err != nil {
+					return fmt.Errorf("failed to add ai_models.max_output_tokens: %w", err)
 				}
 			}
 			return s.backfillReasoningEffort()
@@ -105,6 +121,18 @@ func (s *AIModelStore) initDefaultData() error {
 func (s *AIModelStore) List(userID string) ([]*AIModel, error) {
 	var models []*AIModel
 	err := s.db.Where("user_id = ?", userID).Order("id").Find(&models).Error
+	if err != nil {
+		return nil, err
+	}
+	return models, nil
+}
+
+// ListEnabled retrieves the user's enabled AI models. These are the models a
+// trader can actually bind to, so they form the "available model" set used by
+// strategy token warnings.
+func (s *AIModelStore) ListEnabled(userID string) ([]*AIModel, error) {
+	var models []*AIModel
+	err := s.db.Where("user_id = ? AND enabled = ?", userID, true).Order("id").Find(&models).Error
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +253,14 @@ func hasUsableAPIKey(model AIModel) bool {
 	return envKey != "" && strings.TrimSpace(os.Getenv(envKey)) != ""
 }
 
+// ModelCapabilityUpdate carries optional capability fields. A nil pointer means
+// "keep the stored value" (updates) or "use the database default" (creates);
+// an explicit zero/negative value is rejected so a bad form can never persist.
+type ModelCapabilityUpdate struct {
+	ContextWindow   *int
+	MaxOutputTokens *int
+}
+
 // Update updates AI model, creates if not exists
 // IMPORTANT: If apiKey is empty string, the existing API key will be preserved (not overwritten)
 func (s *AIModelStore) Update(userID, id string, enabled bool, apiKey, customAPIURL, customModelName, reasoningEffort string) error {
@@ -232,6 +268,13 @@ func (s *AIModelStore) Update(userID, id string, enabled bool, apiKey, customAPI
 }
 
 func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, apiKey, customAPIURL, customModelName, reasoningEffort string) error {
+	return s.UpdateWithNameAndCapability(userID, id, name, enabled, apiKey, customAPIURL, customModelName, reasoningEffort, ModelCapabilityUpdate{})
+}
+
+// UpdateWithNameAndCapability updates all model fields in one write. Capability
+// values are optional; when at least one is supplied the effective pair is
+// validated (0 < max_output <= context_window) before anything is written.
+func (s *AIModelStore) UpdateWithNameAndCapability(userID, id, name string, enabled bool, apiKey, customAPIURL, customModelName, reasoningEffort string, capability ModelCapabilityUpdate) error {
 	// An empty effort preserves the stored value, mirroring how an empty API
 	// key preserves the existing secret. New rows get the default level.
 	var normalizedEffort string
@@ -243,54 +286,67 @@ func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, api
 		normalizedEffort = normalized
 	}
 
+	// Validate capability updates against the row they will be applied to so a
+	// partial update (only one of the two fields) cannot create an impossible
+	// pair. No capability field supplied leaves legacy rows untouched.
+	validateUpdate := func(existing *AIModel) error {
+		if capability.ContextWindow == nil && capability.MaxOutputTokens == nil {
+			return nil
+		}
+		effectiveContext := 0
+		if capability.ContextWindow != nil {
+			effectiveContext = *capability.ContextWindow
+		} else if existing != nil {
+			effectiveContext = existing.ContextWindow
+		}
+		effectiveMaxOutput := 0
+		if capability.MaxOutputTokens != nil {
+			effectiveMaxOutput = *capability.MaxOutputTokens
+		} else if existing != nil {
+			effectiveMaxOutput = existing.MaxOutputTokens
+		}
+		if capability.ContextWindow != nil && *capability.ContextWindow <= 0 {
+			return fmt.Errorf("context_window must be greater than 0")
+		}
+		if capability.MaxOutputTokens != nil && *capability.MaxOutputTokens <= 0 {
+			return fmt.Errorf("max_output_tokens must be greater than 0")
+		}
+		// Unset means "use the global default"; validate the raw pair so a new
+		// context cannot silently leave a larger stored max output in place.
+		if effectiveContext <= 0 {
+			effectiveContext = DefaultContextWindow
+		}
+		if effectiveMaxOutput <= 0 {
+			effectiveMaxOutput = DefaultMaxOutputTokens
+		}
+		return ValidateModelCapability(effectiveContext, effectiveMaxOutput)
+	}
+
 	// Try exact ID match first
 	var existingModel AIModel
 	err := s.db.Where("user_id = ? AND id = ?", userID, id).First(&existingModel).Error
 	if err == nil {
-		// Update existing model
-		updates := map[string]interface{}{
-			"enabled":           enabled,
-			"custom_api_url":    customAPIURL,
-			"custom_model_name": customModelName,
-			"updated_at":        time.Now().UTC(),
+		if err := validateUpdate(&existingModel); err != nil {
+			return err
 		}
-		if normalizedEffort != "" {
-			updates["reasoning_effort"] = normalizedEffort
-		}
-		if strings.TrimSpace(name) != "" {
-			updates["name"] = strings.TrimSpace(name)
-		}
-		// If apiKey is not empty, update it (encryption handled by crypto.EncryptedString)
-		if apiKey != "" {
-			updates["api_key"] = crypto.EncryptedString(apiKey)
-		}
-		return s.db.Model(&existingModel).Updates(updates).Error
+		return s.applyModelUpdates(&existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability)
 	}
 
 	// Try legacy logic compatibility: use id as provider to search
 	provider := id
 	err = s.db.Where("user_id = ? AND provider = ?", userID, provider).First(&existingModel).Error
 	if err == nil {
+		if err := validateUpdate(&existingModel); err != nil {
+			return err
+		}
 		logger.Warnf("⚠️ Using legacy provider matching to update model: %s -> %s", provider, existingModel.ID)
-		updates := map[string]interface{}{
-			"enabled":           enabled,
-			"custom_api_url":    customAPIURL,
-			"custom_model_name": customModelName,
-			"updated_at":        time.Now().UTC(),
-		}
-		if normalizedEffort != "" {
-			updates["reasoning_effort"] = normalizedEffort
-		}
-		if strings.TrimSpace(name) != "" {
-			updates["name"] = strings.TrimSpace(name)
-		}
-		if apiKey != "" {
-			updates["api_key"] = crypto.EncryptedString(apiKey)
-		}
-		return s.db.Model(&existingModel).Updates(updates).Error
+		return s.applyModelUpdates(&existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability)
 	}
 
 	// Create new record
+	if err := validateUpdate(nil); err != nil {
+		return err
+	}
 	if provider == id && (provider == "deepseek" || provider == "qwen") {
 		provider = id
 	} else {
@@ -341,7 +397,41 @@ func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, api
 		CustomModelName: customModelName,
 		ReasoningEffort: normalizedEffort,
 	}
+	if capability.ContextWindow != nil {
+		newModel.ContextWindow = *capability.ContextWindow
+	}
+	if capability.MaxOutputTokens != nil {
+		newModel.MaxOutputTokens = *capability.MaxOutputTokens
+	}
 	return s.db.Create(newModel).Error
+}
+
+// applyModelUpdates writes the shared field set for an existing row. Capability
+// pointers are added only when supplied so an update that does not mention the
+// capability fields leaves the stored values untouched.
+func (s *AIModelStore) applyModelUpdates(existing *AIModel, name string, enabled bool, apiKey, customAPIURL, customModelName, normalizedEffort string, capability ModelCapabilityUpdate) error {
+	updates := map[string]interface{}{
+		"enabled":           enabled,
+		"custom_api_url":    customAPIURL,
+		"custom_model_name": customModelName,
+		"updated_at":        time.Now().UTC(),
+	}
+	if normalizedEffort != "" {
+		updates["reasoning_effort"] = normalizedEffort
+	}
+	if strings.TrimSpace(name) != "" {
+		updates["name"] = strings.TrimSpace(name)
+	}
+	if apiKey != "" {
+		updates["api_key"] = crypto.EncryptedString(apiKey)
+	}
+	if capability.ContextWindow != nil {
+		updates["context_window"] = *capability.ContextWindow
+	}
+	if capability.MaxOutputTokens != nil {
+		updates["max_output_tokens"] = *capability.MaxOutputTokens
+	}
+	return s.db.Model(existing).Updates(updates).Error
 }
 
 func (s *AIModelStore) Create(userID, id, name, provider string, enabled bool, apiKey, customAPIURL string) error {
