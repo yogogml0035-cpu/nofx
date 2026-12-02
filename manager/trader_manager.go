@@ -7,6 +7,7 @@ import (
 	"nofx/store"
 	"nofx/trader"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -417,6 +418,68 @@ func (tm *TraderManager) RemoveTrader(traderID string) {
 		delete(tm.traders, traderID)
 		logger.Infof("✓ Trader %s removed from memory", traderID)
 	}
+}
+
+// ReloadTradersUsingModels hot-swaps the AI client of every loaded trader bound
+// to one of the given model ids. Running traders are not stopped: the next
+// decision cycle reads the new client. If an in-place swap fails (for example a
+// stale model row), that trader falls back to the legacy remove+reload path.
+func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string, aiModelIDs []string) error {
+	if st == nil || len(aiModelIDs) == 0 {
+		return nil
+	}
+	modelIDs := make([]string, 0, len(aiModelIDs))
+	seenModels := make(map[string]struct{}, len(aiModelIDs))
+	for _, modelID := range aiModelIDs {
+		modelID = strings.TrimSpace(modelID)
+		if modelID == "" {
+			continue
+		}
+		if _, ok := seenModels[modelID]; ok {
+			continue
+		}
+		seenModels[modelID] = struct{}{}
+		modelIDs = append(modelIDs, modelID)
+	}
+
+	fallback := make(map[string]struct{})
+	for _, modelID := range modelIDs {
+		model, err := st.AIModel().Get(userID, modelID)
+		if err != nil {
+			logger.Warnf("⚠️ Cannot reload model %s for in-place AI client swap: %v", modelID, err)
+			continue
+		}
+		traders, err := st.Trader().ListByAIModelID(userID, modelID)
+		if err != nil {
+			return fmt.Errorf("failed to list traders for model %s: %w", modelID, err)
+		}
+		for _, traderCfg := range traders {
+			if traderCfg == nil {
+				continue
+			}
+			tm.mu.RLock()
+			instance, loaded := tm.traders[traderCfg.ID]
+			tm.mu.RUnlock()
+			if !loaded || instance == nil {
+				continue
+			}
+			if err := instance.ReloadAIModel(model); err != nil {
+				logger.Warnf("⚠️ In-place AI client reload failed for trader %s, falling back to restart: %v", traderCfg.ID, err)
+				fallback[traderCfg.ID] = struct{}{}
+				continue
+			}
+			logger.Infof("🔄 Trader %s AI client hot-reloaded for model %s (context=%d, max_output=%d)",
+				traderCfg.ID, modelID, model.Capability().ContextWindow, model.Capability().MaxOutputTokens)
+		}
+	}
+	if len(fallback) == 0 {
+		return nil
+	}
+	for traderID := range fallback {
+		logger.Infof("🔄 Removing trader %s from memory to reload with new AI model config", traderID)
+		tm.RemoveTrader(traderID)
+	}
+	return tm.LoadUserTradersFromStore(st, userID)
 }
 
 // LoadUserTradersFromStore loads traders from store for a specific user to memory

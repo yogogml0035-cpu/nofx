@@ -34,17 +34,17 @@ func strategyRequiresAIPrompt(config *store.StrategyConfig) bool {
 	return config.StrategyType == "" || config.StrategyType == "ai_trading"
 }
 
-// strategyWarningModels returns the models that can actually run this user's
-// strategies: the enabled model bindings. Returning nil when the user has no
-// enabled model keeps the caller on the global 1M default instead of inventing
-// provider families the user never configured.
-func (s *Server) strategyWarningModels(userID string) []*store.AIModel {
-	if s.store == nil || strings.TrimSpace(userID) == "" {
+// strategyWarningModels returns the models used by traders actually bound to the
+// strategy. An enabled model that no trader uses must not be named. With no
+// strategy id (creating a template) the set is empty and the caller uses the
+// global default reference without blocking the save.
+func (s *Server) strategyWarningModels(userID, strategyID string) []*store.AIModel {
+	if s.store == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(strategyID) == "" {
 		return nil
 	}
-	models, err := s.store.AIModel().ListEnabled(userID)
+	models, err := s.store.ModelsBoundToStrategy(userID, strategyID)
 	if err != nil {
-		logger.Warnf("⚠️ Failed to load enabled AI models for strategy token warnings: %v", err)
+		logger.Warnf("⚠️ Failed to load strategy-bound AI models for token warnings: %v", err)
 		return nil
 	}
 	return models
@@ -71,31 +71,16 @@ func optionalUserIDFromRequest(c *gin.Context) string {
 	return claims.UserID
 }
 
-// strategyTokenWarnings returns a warning when the config does not fit one of
-// the user's enabled models. The math matches the start gate: the config-level
-// input estimate plus the output budget the request will reserve. Model names
-// and windows are spelled out so a 128K binding is unambiguous.
+// strategyTokenWarnings delegates to the store's single warning implementation
+// so API, Agent and UI cannot drift.
 func strategyTokenWarnings(estimate store.TokenEstimate, lang string) []string {
-	exceeded := estimate.ExceededModelLimits()
-	if len(exceeded) == 0 {
-		return nil
-	}
-	labels := make([]string, 0, len(exceeded))
-	for _, limit := range exceeded {
-		if lang == "zh" {
-			labels = append(labels, fmt.Sprintf("%s（窗口 %d，输出预算 %d）", limit.Name, limit.ContextLimit, limit.OutputBudget))
-		} else {
-			labels = append(labels, fmt.Sprintf("%s (window %d, output budget %d)", limit.Name, limit.ContextLimit, limit.OutputBudget))
-		}
-	}
-	if lang == "zh" {
-		return []string{fmt.Sprintf(
-			"当前配置估算 %d tokens（按各模型预留输出预算后），超过以下模型的上下文上限：%s；绑定这些模型运行时会被 token 门禁拦截",
-			estimate.Total, strings.Join(labels, "、"))}
-	}
-	return []string{fmt.Sprintf(
-		"Estimated %d tokens (after reserving each model's output budget) exceeds the context limit of: %s; runs bound to these models will be blocked by the token gate",
-		estimate.Total, strings.Join(labels, ", "))}
+	return estimate.StrategyTokenWarnings(lang)
+}
+
+// strategyTokenRejectionMessage is the localized 400 body when every bound
+// model is too small.
+func strategyTokenRejectionMessage(estimate store.TokenEstimate, lang string) string {
+	return estimate.StrategyTokenRejectionMessage(lang)
 }
 
 // handleEstimateTokens estimates token usage for a strategy config. No auth is
@@ -103,14 +88,15 @@ func strategyTokenWarnings(estimate store.TokenEstimate, lang string) []string {
 // carries per-model limits for that user's enabled models.
 func (s *Server) handleEstimateTokens(c *gin.Context) {
 	var req struct {
-		Config store.StrategyConfig `json:"config" binding:"required"`
+		Config     store.StrategyConfig `json:"config" binding:"required"`
+		StrategyID string               `json:"strategy_id,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		SafeBadRequest(c, "Invalid request parameters")
 		return
 	}
 
-	models := s.strategyWarningModels(optionalUserIDFromRequest(c))
+	models := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
 	estimate := req.Config.EstimateTokens().WithModelLimits(models)
 	c.JSON(http.StatusOK, estimate)
 }
@@ -216,21 +202,9 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	beforeClamp := *req.Config
 	req.Config.ClampLimits()
 
-	// Resolve the token estimate against this user's enabled models once and use
-	// the same result for the hard rejection and the save warning. With no
-	// enabled model the estimate falls back to the global 1M default.
-	estimate := req.Config.EstimateTokens().WithModelLimits(s.strategyWarningModels(userID))
-
-	// Reject configs that cannot run on any of the user's models before writing.
-	if strategyRequiresAIPrompt(req.Config) {
-		if estimate.ExceedsAllModelLimits() {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":          fmt.Sprintf("Estimated %d tokens plus the output budget exceeds every available model context window. Reduce coins, timeframes, or K-line count, or raise the model context window.", estimate.Total),
-				"token_estimate": estimate,
-			})
-			return
-		}
-	}
+	// A strategy template has no bound traders yet, so it has no model window
+	// warnings and must never be blocked by a default the user did not bind.
+	estimate := req.Config.EstimateTokens().WithModelLimits(nil)
 
 	// Serialize configuration
 	configJSON, err := json.Marshal(req.Config)
@@ -330,15 +304,16 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	beforeClamp := mergedConfig
 	mergedConfig.ClampLimits()
 
-	// Resolve the token estimate against this user's enabled models once and use
-	// the same result for the hard rejection and the save warning.
-	estimate := mergedConfig.EstimateTokens().WithModelLimits(s.strategyWarningModels(userID))
+	// Use exactly the models of traders bound to this strategy. No bindings means
+	// no model warnings and no hard rejection.
+	estimate := mergedConfig.EstimateTokens().WithModelLimits(s.strategyWarningModels(userID, strategyID))
 
 	// Token overflow check — reject before writing so a 400 never leaves the DB changed.
 	if strategyRequiresAIPrompt(&mergedConfig) {
 		if estimate.ExceedsAllModelLimits() {
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error":          fmt.Sprintf("Estimated %d tokens plus the output budget exceeds every available model context window. Reduce coins, timeframes, or K-line count, or raise the model context window.", estimate.Total),
+				"error":          strategyTokenRejectionMessage(estimate, mergedConfig.Language),
+				"code":           "STRATEGY_TOKEN_OVER_LIMIT",
 				"token_estimate": estimate,
 			})
 			return
@@ -590,22 +565,13 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 		}
 	}
 	capability := store.ResolveModelCapability(0, 0)
-	outputBudget := mcp.OutputTokenBudget(store.DefaultReasoningEffort)
+	outputBudget := mcp.EffectiveOutputTokenBudget(store.DefaultReasoningEffort, capability.MaxOutputTokens)
 	if selectedModel != nil {
 		capability = selectedModel.Capability()
-		outputBudget = mcp.WireOutputTokenBudget(selectedModel.Provider, selectedModel.ReasoningEffort)
+		outputBudget = mcp.EffectiveOutputTokenBudget(selectedModel.ReasoningEffort, capability.MaxOutputTokens)
 	}
 	if strategyRequiresAIPrompt(&req.Config) {
 		estimate := req.Config.EstimateTokens()
-		if selectedModel != nil && outputBudget > capability.MaxOutputTokens {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": fmt.Sprintf(
-					"The %d output budget exceeds the model's max output %d. Lower AI_MAX_TOKENS or the reasoning effort, or raise the model max output tokens.",
-					outputBudget, capability.MaxOutputTokens),
-				"token_estimate": estimate,
-			})
-			return
-		}
 		if estimate.Total+outputBudget > capability.ContextWindow {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": fmt.Sprintf(

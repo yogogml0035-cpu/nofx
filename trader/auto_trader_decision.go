@@ -89,6 +89,12 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"ai_provider":     aiProvider,
 	}
 
+	if contextWindow, maxOutputTokens, outputBudget := at.ModelCapability(); contextWindow > 0 {
+		result["context_window"] = contextWindow
+		result["max_output_tokens"] = maxOutputTokens
+		result["output_budget"] = outputBudget
+	}
+
 	// Add strategy info
 	if at.config.StrategyConfig != nil {
 		result["strategy_type"] = at.config.StrategyConfig.StrategyType

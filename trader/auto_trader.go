@@ -17,9 +17,79 @@ import (
 	"nofx/trader/lighter"
 	"nofx/trader/okx"
 	"nofx/trader/types"
+	"strings"
 	"sync"
 	"time"
 )
+
+// ModelCapability exposes the effective context window and output budget the
+// running client was built with. Used by status/diagnostics and hot-reload tests.
+func (at *AutoTrader) currentAIClient() mcp.AIClient {
+	if at == nil {
+		return nil
+	}
+	at.mcpClientMu.RLock()
+	defer at.mcpClientMu.RUnlock()
+	return at.mcpClient
+}
+
+// ReloadAIModel hot-swaps the AI client with the updated model capability and
+// credentials. The trader keeps running: the next decision cycle reads the new
+// client, so context window / output budget changes apply without stopping the
+// loop or resetting position/protection state.
+func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
+	if at == nil || model == nil {
+		return fmt.Errorf("trader or model is nil")
+	}
+	provider := at.aiModel
+	if strings.TrimSpace(provider) == "" {
+		provider = model.Provider
+	}
+	opts := model.ClientOptions()
+	client := mcp.NewAIClientByProvider(provider, opts...)
+	if client == nil {
+		client = mcp.NewClient(opts...)
+	}
+	apiKey := strings.TrimSpace(string(model.APIKey))
+	at.mcpClientMu.RLock()
+	if apiKey == "" {
+		apiKey = at.effectiveAPIKey
+	}
+	at.mcpClientMu.RUnlock()
+	client.SetAPIKey(apiKey, model.CustomAPIURL, model.CustomModelName)
+
+	at.mcpClientMu.Lock()
+	at.mcpClient = client
+	at.effectiveAPIKey = apiKey
+	at.config.ContextWindow = model.ContextWindow
+	at.config.MaxOutputTokens = model.MaxOutputTokens
+	at.config.ReasoningEffort = model.ReasoningEffort
+	at.config.CustomAPIURL = model.CustomAPIURL
+	at.config.CustomModelName = model.CustomModelName
+	at.mcpClientMu.Unlock()
+
+	capability := model.Capability()
+	effectiveOutput := 0
+	if embedder, ok := client.(mcp.ClientEmbedder); ok {
+		effectiveOutput = embedder.BaseClient().MaxTokens
+	}
+	at.logInfof("🔄 AI client reloaded: model=%s context=%d max_output=%d effective_output=%d",
+		model.Name, capability.ContextWindow, capability.MaxOutputTokens, effectiveOutput)
+	return nil
+}
+
+func (at *AutoTrader) ModelCapability() (contextWindow, maxOutputTokens, outputBudget int) {
+	client := at.currentAIClient()
+	if client == nil {
+		return 0, 0, 0
+	}
+	embedder, ok := client.(mcp.ClientEmbedder)
+	if !ok {
+		return 0, 0, 0
+	}
+	base := embedder.BaseClient()
+	return base.ContextWindow, base.MaxOutputTokens, base.MaxTokens
+}
 
 func (at *AutoTrader) logTag() string {
 	if at == nil {
@@ -146,7 +216,9 @@ type AutoTrader struct {
 	showInCompetition      bool   // Whether to show in competition page
 	config                 AutoTraderConfig
 	trader                 Trader // Use Trader interface (supports multiple platforms)
+	mcpClientMu            sync.RWMutex
 	mcpClient              mcp.AIClient
+	effectiveAPIKey        string
 	store                  *store.Store           // Data storage (decision records, etc.)
 	strategyEngine         *kernel.StrategyEngine // Strategy engine (uses strategy configuration)
 	cycleNumber            int                    // Current cycle number
@@ -341,6 +413,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		config:                config,
 		trader:                trader,
 		mcpClient:             mcpClient,
+		effectiveAPIKey:       apiKey,
 		store:                 st,
 		strategyEngine:        strategyEngine,
 		cycleNumber:           cycleNumber,

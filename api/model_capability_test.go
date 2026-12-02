@@ -7,12 +7,15 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
 	"nofx/auth"
+	"nofx/config"
+	"nofx/kernel"
 	"nofx/manager"
 	"nofx/store"
 )
@@ -23,6 +26,9 @@ func newModelCapabilityTestServer(t *testing.T) *Server {
 	// config.Get() powers the transport-encryption branch of the model handler;
 	// give the test process a valid secret so it initializes instead of nil.
 	t.Setenv("JWT_SECRET", "model-capability-test-secret-0123456789abcdef")
+	// Initialize the process-global config once before any concurrent handler
+	// goroutine; config.Get() lazily initializes and is not concurrency-safe.
+	_ = config.Get()
 	st, err := store.New(filepath.Join(t.TempDir(), "models.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
@@ -172,7 +178,55 @@ func estimateScenarioConfig() store.StrategyConfig {
 	return cfg
 }
 
-func TestStrategyTokenWarningsNameOnlyEnabledModelsAndWindows(t *testing.T) {
+func createCapabilityModel(t *testing.T, s *Server, id, name, provider string, contextWindow, maxOutput int, enabled bool) {
+	t.Helper()
+	apiKey := "sk-test"
+	require.NoError(t, s.store.AIModel().Create(apiTestUser, id, name, provider, enabled, apiKey, ""))
+	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", id).
+		UpdateColumns(map[string]any{"context_window": contextWindow, "max_output_tokens": maxOutput}).Error)
+}
+
+func bindTraderToStrategy(t *testing.T, s *Server, traderID, strategyID, modelID string) {
+	t.Helper()
+	require.NoError(t, s.store.Trader().Create(&store.Trader{
+		ID: traderID, UserID: apiTestUser, Name: traderID,
+		AIModelID: modelID, ExchangeID: "exchange-item52", StrategyID: strategyID,
+		InitialBalance: 100, ScanIntervalMinutes: 3,
+	}))
+}
+
+func updateTraderModel(t *testing.T, s *Server, traderID, modelID string) {
+	t.Helper()
+	record, err := s.store.Trader().GetByID(traderID)
+	require.NoError(t, err)
+	record.AIModelID = modelID
+	require.NoError(t, s.store.Trader().Update(record))
+}
+
+func createStrategyViaAPI(t *testing.T, s *Server, name string, cfg store.StrategyConfig) (string, []string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"name": name, "description": "", "config": cfg})
+	require.NoError(t, err)
+	w := callHandler(t, s.handleCreateStrategy, http.MethodPost, "/api/strategies", string(body), nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var created struct {
+		ID       string   `json:"id"`
+		Warnings []string `json:"warnings"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	require.NotEmpty(t, created.ID)
+	return created.ID, created.Warnings
+}
+
+func updateStrategyViaAPI(t *testing.T, s *Server, strategyID string, cfg store.StrategyConfig) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"name": "bound", "description": "", "config": cfg})
+	require.NoError(t, err)
+	return callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/"+strategyID, string(body),
+		gin.Params{{Key: "id", Value: strategyID}})
+}
+
+func TestStrategyTokenWarningsNameModelsAndWindows(t *testing.T) {
 	cfg := estimateScenarioConfig()
 	estimate := cfg.EstimateTokens()
 	require.Greater(t, estimate.Total, 300_000, "scenario estimate must be in the 352K range")
@@ -205,58 +259,73 @@ func TestStrategyTokenWarningsNameOnlyEnabledModelsAndWindows(t *testing.T) {
 	require.Contains(t, exactWarning[0], "128000")
 }
 
-func TestCreateStrategyTokenWarningsUseEnabledModelsOnly(t *testing.T) {
+func TestStrategyWarningsUseOnlyBoundModels(t *testing.T) {
 	s := newModelCapabilityTestServer(t)
-	require.NoError(t, s.store.AIModel().Create(apiTestUser, "big", "Big 1M", "deepseek", true, "sk-test", ""))
-	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
-		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
+	createCapabilityModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536, true)
+	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
+	createCapabilityModel(t, s, "unbound", "Unbound 128K", "grok", 128_000, 65_536, true)
 
 	cfg := estimateScenarioConfig()
-	body, err := json.Marshal(map[string]any{"name": "scenario", "description": "", "config": cfg})
-	require.NoError(t, err)
+	strategyID, warnings := createStrategyViaAPI(t, s, "bound", cfg)
+	require.Empty(t, warnings, "an unbound strategy must not warn")
 
-	w := callHandler(t, s.handleCreateStrategy, http.MethodPost, "/api/strategies", string(body), nil)
+	// Bind two traders: a 1M model keeps the strategy runnable while the other
+	// trader is switched to the 128K model.
+	bindTraderToStrategy(t, s, "trader-big", strategyID, "big")
+	bindTraderToStrategy(t, s, "trader-small", strategyID, "big")
+	w := updateStrategyViaAPI(t, s, strategyID, cfg)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var created struct {
-		ID       string   `json:"id"`
+	var fitOneMillion struct {
 		Warnings []string `json:"warnings"`
 	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
-	require.NotEmpty(t, created.ID)
-	require.Empty(t, created.Warnings, "a 352K config must not warn for a 1M-only user")
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &fitOneMillion))
+	require.Empty(t, fitOneMillion.Warnings, "352K fits the bound 1M model")
 
-	// A second enabled 128K model makes the same config warn and names it.
-	require.NoError(t, s.store.AIModel().Create(apiTestUser, "small", "Small 128K", "openai", true, "sk-test", ""))
-	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "small").
-		UpdateColumns(map[string]any{"context_window": 128_000, "max_output_tokens": 65_536}).Error)
-
-	body, err = json.Marshal(map[string]any{"name": "scenario-2", "description": "", "config": cfg})
-	require.NoError(t, err)
-	w = callHandler(t, s.handleCreateStrategy, http.MethodPost, "/api/strategies", string(body), nil)
+	// Re-binding the same trader to the 128K model warns only about that model;
+	// the enabled-but-unbound 128K grok model is not named.
+	updateTraderModel(t, s, "trader-small", "small")
+	w = updateStrategyViaAPI(t, s, strategyID, cfg)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
-	require.Len(t, created.Warnings, 1)
-	require.Contains(t, created.Warnings[0], "Small 128K")
-	require.Contains(t, created.Warnings[0], "128000")
+	var rebound struct {
+		Warnings []string `json:"warnings"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rebound))
+	require.Len(t, rebound.Warnings, 1)
+	require.Contains(t, rebound.Warnings[0], "Small 128K")
+	require.Contains(t, rebound.Warnings[0], "128000")
+	require.NotContains(t, rebound.Warnings[0], "Big 1M")
+	require.NotContains(t, rebound.Warnings[0], "Unbound 128K")
 }
 
-func TestCreateStrategyRejectsWhenAllEnabledModelsAreTooSmall(t *testing.T) {
+func TestCreateStrategyWithoutBindingsIsAllowedThenBound128KRejects(t *testing.T) {
 	s := newModelCapabilityTestServer(t)
-	require.NoError(t, s.store.AIModel().Create(apiTestUser, "small", "Small 128K", "openai", true, "sk-test", ""))
-	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "small").
-		UpdateColumns(map[string]any{"context_window": 128_000, "max_output_tokens": 65_536}).Error)
+	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
 
 	cfg := estimateScenarioConfig()
-	body, err := json.Marshal(map[string]any{"name": "blocked", "description": "", "config": cfg})
-	require.NoError(t, err)
-	w := callHandler(t, s.handleCreateStrategy, http.MethodPost, "/api/strategies", string(body), nil)
-	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	strategyID, warnings := createStrategyViaAPI(t, s, "blocked", cfg)
+	require.Empty(t, warnings, "creating an unbound template must not warn or block")
 
-	strategies, err := s.store.Strategy().List(apiTestUser)
+	// Bind a trader to the 128K model: the same config now exceeds every bound
+	// model and must be rejected without overwriting the stored config.
+	bindTraderToStrategy(t, s, "trader-small", strategyID, "small")
+	w := updateStrategyViaAPI(t, s, strategyID, oversizedConfigWithMoreBars())
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "STRATEGY_TOKEN_OVER_LIMIT")
+	require.Contains(t, w.Body.String(), "Small 128K")
+	require.Contains(t, w.Body.String(), "128000")
+
+	stored, err := s.store.Strategy().Get(apiTestUser, strategyID)
 	require.NoError(t, err)
-	for _, strategy := range strategies {
-		require.NotEqual(t, "blocked", strategy.Name, "rejected config must not be stored")
-	}
+	var got store.StrategyConfig
+	require.NoError(t, json.Unmarshal([]byte(stored.Config), &got))
+	require.NotEqual(t, oversizedConfigWithMoreBars().Indicators.Klines.PrimaryCount, got.Indicators.Klines.PrimaryCount,
+		"rejected config must not be stored")
+}
+
+func oversizedConfigWithMoreBars() store.StrategyConfig {
+	cfg := estimateScenarioConfig()
+	cfg.Indicators.Klines.PrimaryCount = 2000
+	return cfg
 }
 
 func TestEstimateTokensWithoutAuthUsesDefaultWindow(t *testing.T) {
@@ -274,17 +343,16 @@ func TestEstimateTokensWithoutAuthUsesDefaultWindow(t *testing.T) {
 	require.Empty(t, estimate.ModelLimits)
 }
 
-func TestEstimateTokensWithAuthReturnsEnabledModelLimits(t *testing.T) {
+func TestEstimateTokensWithAuthReturnsBoundModelLimits(t *testing.T) {
 	s := newModelCapabilityTestServer(t)
-	require.NoError(t, s.store.AIModel().Create(apiTestUser, "big", "Big 1M", "deepseek", true, "sk-test", ""))
-	require.NoError(t, s.store.AIModel().Create(apiTestUser, "small", "Small 128K", "openai", true, "sk-test", ""))
-	require.NoError(t, s.store.AIModel().Create(apiTestUser, "disabled", "Disabled 8K", "grok", false, "sk-test", ""))
-	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
-		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
-	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "small").
-		UpdateColumns(map[string]any{"context_window": 128_000, "max_output_tokens": 65_536}).Error)
-	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "disabled").
-		UpdateColumns(map[string]any{"context_window": 8_000, "max_output_tokens": 4_000}).Error)
+	createCapabilityModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536, true)
+	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
+	createCapabilityModel(t, s, "unbound", "Unbound 8K", "grok", 8_000, 4_000, true)
+
+	cfg := estimateScenarioConfig()
+	strategyID, _ := createStrategyViaAPI(t, s, "estimate-bound", cfg)
+	bindTraderToStrategy(t, s, "trader-big", strategyID, "big")
+	bindTraderToStrategy(t, s, "trader-small", strategyID, "small")
 
 	oldSecret := auth.JWTSecret
 	auth.SetJWTSecret("model-capability-test-secret")
@@ -292,8 +360,7 @@ func TestEstimateTokensWithAuthReturnsEnabledModelLimits(t *testing.T) {
 	token, err := auth.GenerateJWT(apiTestUser, "test@example.com")
 	require.NoError(t, err)
 
-	cfg := estimateScenarioConfig()
-	body, err := json.Marshal(map[string]any{"config": cfg})
+	body, err := json.Marshal(map[string]any{"config": cfg, "strategy_id": strategyID})
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -306,12 +373,11 @@ func TestEstimateTokensWithAuthReturnsEnabledModelLimits(t *testing.T) {
 
 	var estimate store.TokenEstimate
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &estimate))
-	require.Len(t, estimate.ModelLimits, 2, "only enabled models participate")
+	require.Len(t, estimate.ModelLimits, 2, "only bound models participate")
 	names := []string{estimate.ModelLimits[0].Name, estimate.ModelLimits[1].Name}
 	require.Contains(t, names, "Big 1M")
 	require.Contains(t, names, "Small 128K")
-	require.NotContains(t, names, "Disabled 8K")
-	require.Equal(t, "danger", estimate.ModelLimits[0].Level, "the 128K model must be the worst entry")
+	require.NotContains(t, names, "Unbound 8K")
 }
 
 // TestModelCapabilityErrorIsStructuredForUI documents the 400 shape the model
@@ -334,27 +400,24 @@ func TestModelCapabilityErrorIsStructuredForUI(t *testing.T) {
 // warning disappears after that model is widened back to 1M.
 func TestStrategyWarningDisappearsAfterWideningModelTo1M(t *testing.T) {
 	s := newModelCapabilityTestServer(t)
-	// A 1M model makes the strategy runnable; the 128K model triggers the warning.
-	require.NoError(t, s.store.AIModel().Create(apiTestUser, "big", "Big 1M", "deepseek", true, "sk-test", ""))
-	require.NoError(t, s.store.AIModel().Create(apiTestUser, "small", "Small 128K", "openai", true, "sk-test", ""))
-	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
-		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
-	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "small").
-		UpdateColumns(map[string]any{"context_window": 128_000, "max_output_tokens": 65_536}).Error)
+	createCapabilityModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536, true)
+	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
 
 	cfg := estimateScenarioConfig()
-	body, err := json.Marshal(map[string]any{"name": "widening", "description": "", "config": cfg})
-	require.NoError(t, err)
-	w := callHandler(t, s.handleCreateStrategy, http.MethodPost, "/api/strategies", string(body), nil)
+	strategyID, warnings := createStrategyViaAPI(t, s, "widening", cfg)
+	require.Empty(t, warnings)
+	bindTraderToStrategy(t, s, "trader-big", strategyID, "big")
+	bindTraderToStrategy(t, s, "trader-small", strategyID, "small")
+
+	w := updateStrategyViaAPI(t, s, strategyID, cfg)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var created struct {
-		ID       string   `json:"id"`
+	var updated struct {
 		Warnings []string `json:"warnings"`
 	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
-	require.Len(t, created.Warnings, 1)
-	require.Contains(t, created.Warnings[0], "Small 128K")
-	require.Contains(t, created.Warnings[0], "128000")
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &updated))
+	require.Len(t, updated.Warnings, 1)
+	require.Contains(t, updated.Warnings[0], "Small 128K")
+	require.Contains(t, updated.Warnings[0], "128000")
 
 	contextWindow := 1_000_000
 	maxOutput := 65_536
@@ -362,15 +425,106 @@ func TestStrategyWarningDisappearsAfterWideningModelTo1M(t *testing.T) {
 		apiTestUser, "small", "", true, "", "", "", "",
 		store.ModelCapabilityUpdate{ContextWindow: &contextWindow, MaxOutputTokens: &maxOutput},
 	))
-
-	body, err = json.Marshal(map[string]any{"name": "widening", "description": "", "config": cfg})
+	widened, err := s.store.AIModel().Get(apiTestUser, "small")
 	require.NoError(t, err)
-	w = callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/"+created.ID, string(body),
-		gin.Params{{Key: "id", Value: created.ID}})
+	require.Equal(t, 1_000_000, widened.ContextWindow, "test setup: model must be widened")
+
+	w = updateStrategyViaAPI(t, s, strategyID, cfg)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var afterWidening struct {
+		Warnings []string `json:"warnings"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &afterWidening))
+	require.Empty(t, afterWidening.Warnings, "warning must disappear after the model is widened to 1M")
+}
+
+func TestConcurrentModelUpdatesNeverPersistInvalidPair(t *testing.T) {
+	s := newModelCapabilityTestServer(t)
+	require.NoError(t, s.store.AIModel().Update(apiTestUser, "default_deepseek", true, "sk-test", "", "m", "low"))
+
+	fullContext := 1_000_000
+	fullMax := 900_000
+	contextOnly := 100_000
+	const rounds = 40
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < rounds; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+				modelPayload("default_deepseek", &fullContext, &fullMax), nil)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+				modelPayload("default_deepseek", &contextOnly, nil), nil)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	stored, err := s.store.AIModel().Get(apiTestUser, "default_deepseek")
+	require.NoError(t, err)
+	require.Greater(t, stored.ContextWindow, 0)
+	require.Greater(t, stored.MaxOutputTokens, 0)
+	require.LessOrEqual(t, stored.MaxOutputTokens, stored.ContextWindow,
+		"concurrent PUTs must not persist max_output > context (%d/%d)",
+		stored.MaxOutputTokens, stored.ContextWindow)
+}
+
+func TestStrategySaveWarnsWhenOutputBudgetIsCapped(t *testing.T) {
+	s := newModelCapabilityTestServer(t)
+	createCapabilityModel(t, s, "small", "Small 8K", "deepseek", 1_000_000, 8_000, true)
+	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "small").
+		UpdateColumn("reasoning_effort", store.ReasoningEffortHigh).Error)
+
+	cfg := store.GetDefaultStrategyConfig("zh")
+	cfg.CoinSource.StaticCoins = []string{"BTCUSDT"}
+	cfg.Indicators.Klines.PrimaryCount = 20
+	strategyID, warnings := createStrategyViaAPI(t, s, "cap-warning", cfg)
+	require.Empty(t, warnings)
+	bindTraderToStrategy(t, s, "trader-small", strategyID, "small")
+
+	w := updateStrategyViaAPI(t, s, strategyID, cfg)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var updated struct {
 		Warnings []string `json:"warnings"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &updated))
-	require.Empty(t, updated.Warnings, "warning must disappear after the model is widened to 1M")
+	require.Len(t, updated.Warnings, 1)
+	require.Contains(t, updated.Warnings[0], "Small 8K")
+	require.Contains(t, updated.Warnings[0], "16000")
+	require.Contains(t, updated.Warnings[0], "8000")
+
+	// The start gate uses the same effective budget and must not block.
+	strategy, err := s.store.Strategy().Get(apiTestUser, strategyID)
+	require.NoError(t, err)
+	model, err := s.store.AIModel().Get(apiTestUser, "small")
+	require.NoError(t, err)
+	gate := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{Strategy: strategy, AIModel: model})
+	require.False(t, gate.Blocked)
+	require.Equal(t, 8_000, gate.OutputBudget)
+	require.True(t, gate.OutputCapped)
+}
+
+func TestUpdateModelConfigsContextOnlyPreservesMaxOutput(t *testing.T) {
+	s := newModelCapabilityTestServer(t)
+	require.NoError(t, s.store.AIModel().Update(apiTestUser, "default_deepseek", true, "sk-test", "https://relay.example/v1", "relay", "low"))
+	contextWindow := 128_000
+	maxOutput := 32_000
+	require.Equal(t, http.StatusOK, callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayload("deepseek", &contextWindow, &maxOutput), nil).Code)
+
+	widerContext := 200_000
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayload("deepseek", &widerContext, nil), nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	stored, err := s.store.AIModel().Get(apiTestUser, "default_deepseek")
+	require.NoError(t, err)
+	require.Equal(t, 200_000, stored.ContextWindow)
+	require.Equal(t, 32_000, stored.MaxOutputTokens, "omitted max_output must be preserved")
 }

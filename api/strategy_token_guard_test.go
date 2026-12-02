@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"nofx/kernel"
 	"nofx/store"
 )
 
@@ -54,6 +55,13 @@ func TestUpdateStrategyRejectsOversizedConfigWithoutWriting(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.Strategy().Create(&store.Strategy{
 		ID: "strategy-1", UserID: apiTestUser, Name: "s", Config: string(baseJSON),
+	}))
+	require.NoError(t, st.AIModel().Create(apiTestUser, "small", "Small 1M", "deepseek", true, "sk-test", ""))
+	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "small").
+		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "trader-1", UserID: apiTestUser, Name: "t", AIModelID: "small",
+		ExchangeID: "exchange-1", StrategyID: "strategy-1", InitialBalance: 100, ScanIntervalMinutes: 3,
 	}))
 
 	s := &Server{store: st}
@@ -137,9 +145,9 @@ func TestStrategyTokenBlockerReservesOutputBudget(t *testing.T) {
 	require.Contains(t, reason, "输出预算 32000")
 }
 
-// Claude 的思考预算会把 wire max_tokens 抬到 thinking + 4096；启动门禁必须
-// 预留这个真实数字，否则 32000 的能力配置会先放行、运行到 Claude 时每轮失败。
-func TestStrategyTokenBlockerReservesClaudeThinkingWireBudget(t *testing.T) {
+// A-F4/A-F5：模型最大输出是请求上限；effort floor 超过它时按上限运行并给出
+// notice，不再把模型变成永久不可启动。
+func TestStrategyTokenGateClampsOutputBudgetToModelMax(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "8000")
 	cfg := store.GetDefaultStrategyConfig("zh")
 	cfg.CoinSource.StaticCoins = []string{"BTCUSDT"}
@@ -151,17 +159,28 @@ func TestStrategyTokenBlockerReservesClaudeThinkingWireBudget(t *testing.T) {
 	fullCfg := &store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw)},
 		AIModel: &store.AIModel{
-			Name: "Claude", Provider: "claude", ReasoningEffort: store.ReasoningEffortMax,
-			ContextWindow: 200_000, MaxOutputTokens: 32_000,
+			Name: "Small 8K", Provider: "claude", ReasoningEffort: store.ReasoningEffortHigh,
+			ContextWindow: 200_000, MaxOutputTokens: 8_000,
 		},
 	}
-	reason, blocked := strategyTokenBlocker(fullCfg)
-	require.True(t, blocked)
-	require.Contains(t, reason, "输出预算 36864")
-	require.Contains(t, reason, "最大输出 32000")
+	gate := kernel.CheckStrategyTokenGate(fullCfg)
+	require.False(t, gate.Blocked, "a small output model must run at its cap")
+	require.Equal(t, 8_000, gate.OutputBudget)
+	require.Equal(t, 16_000, gate.DesiredOutputBudget)
+	require.True(t, gate.OutputCapped)
+	require.NotEmpty(t, gate.Notices)
+	require.Contains(t, gate.Notices[0], "8000")
 
-	fullCfg.AIModel.MaxOutputTokens = 36_864
-	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
-		t.Fatalf("32K configured output with a 36,864 wire budget must fit 36,864, got: %s", reason)
+	// Claude max effort with a 32000 cap now sends 32000 (thinking is clamped
+	// inside the provider), instead of the old thinking+4096 = 36864 wire value.
+	t.Setenv("AI_MAX_TOKENS", "")
+	fullCfg.AIModel = &store.AIModel{
+		Name: "Claude", Provider: "claude", ReasoningEffort: store.ReasoningEffortMax,
+		ContextWindow: 200_000, MaxOutputTokens: 32_000,
 	}
+	gate = kernel.CheckStrategyTokenGate(fullCfg)
+	require.False(t, gate.Blocked)
+	require.Equal(t, 32_000, gate.OutputBudget)
+	require.Equal(t, 32_000, gate.DesiredOutputBudget)
+	require.False(t, gate.OutputCapped)
 }

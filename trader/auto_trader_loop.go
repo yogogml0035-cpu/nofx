@@ -146,7 +146,7 @@ func (at *AutoTrader) runCycle() error {
 
 	// 5. Use strategy engine to call AI for decision
 	at.logInfof("🤖 Requesting AI analysis and decision... [Strategy Engine]")
-	aiDecision, err := requestFullDecision(ctx, at.mcpClient, at.strategyEngine, "balanced")
+	aiDecision, err := requestFullDecision(ctx, at.currentAIClient(), at.strategyEngine, "balanced")
 
 	if aiDecision != nil && aiDecision.SkippedReason != "" {
 		at.logWarnf("⏭️ AI decision skipped: %s", aiDecision.SkippedReason)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -202,32 +203,61 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		SafeInternalError(c, "Load AI model configs", err)
 		return
 	}
-	existingByKey := make(map[string]*store.AIModel, len(existingModels)*2)
+	existingByID := make(map[string]*store.AIModel, len(existingModels))
+	modelsByProvider := make(map[string][]*store.AIModel, len(existingModels))
 	for _, model := range existingModels {
-		existingByKey[model.ID] = model
-		if _, ok := existingByKey[model.Provider]; !ok {
-			existingByKey[model.Provider] = model
-		}
+		existingByID[model.ID] = model
+		provider := strings.ToLower(strings.TrimSpace(model.Provider))
+		modelsByProvider[provider] = append(modelsByProvider[provider], model)
 	}
 
-	reasoningEfforts := make(map[string]string, len(req.Models))
-	for modelID, modelData := range req.Models {
+	// Resolve every payload key to a stable model row. New UI clients send the
+	// exact model id; the provider fallback keeps old clients working only when
+	// that provider is unambiguous.
+	type resolvedModelUpdate struct {
+		key      string
+		existing *store.AIModel
+		data     ModelConfigUpdate
+		effort   string
+	}
+	resolvedUpdates := make([]resolvedModelUpdate, 0, len(req.Models))
+	for key, modelData := range req.Models {
+		key = strings.TrimSpace(key)
+		existing := existingByID[key]
+		if existing == nil {
+			candidates := modelsByProvider[strings.ToLower(key)]
+			if len(candidates) > 1 {
+				ids := make([]string, 0, len(candidates))
+				for _, candidate := range candidates {
+					ids = append(ids, candidate.ID)
+				}
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": fmt.Sprintf("Model key %q matches multiple configured models (%s); send the exact model id", key, strings.Join(ids, ", ")),
+					"code":  "AMBIGUOUS_MODEL_PROVIDER",
+				})
+				return
+			}
+			if len(candidates) == 1 {
+				existing = candidates[0]
+			}
+		}
+
 		// SSRF protection: validate custom_api_url before storing
 		if modelData.CustomAPIURL != "" {
 			cleanURL := strings.TrimSuffix(modelData.CustomAPIURL, "#")
 			if err := security.ValidateURL(cleanURL); err != nil {
-				logger.Warnf("Invalid custom_api_url for model %s: %v", modelID, err)
-				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid custom_api_url for model %s: URL must be a valid HTTPS endpoint", modelID)})
+				logger.Warnf("Invalid custom_api_url for model %s: %v", key, err)
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid custom_api_url for model %s: URL must be a valid HTTPS endpoint", key)})
 				return
 			}
 		}
 		if modelData.ReasoningEffort != nil {
 			normalized, ok := store.NormalizeReasoningEffort(*modelData.ReasoningEffort)
 			if !ok {
-				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid reasoning_effort for model %s: expected low, medium, high, xhigh or max", modelID)})
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid reasoning_effort for model %s: expected low, medium, high, xhigh or max", key)})
 				return
 			}
-			reasoningEfforts[modelID] = normalized
+			modelData.ReasoningEffort = &normalized
 		}
 
 		// Resolve the effective capability exactly like the runtime does: the
@@ -237,7 +267,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		if modelData.ContextWindow != nil || modelData.MaxOutputTokens != nil {
 			effectiveContext := store.DefaultContextWindow
 			effectiveMaxOutput := store.DefaultMaxOutputTokens
-			if existing := existingByKey[modelID]; existing != nil {
+			if existing != nil {
 				if existing.ContextWindow > 0 {
 					effectiveContext = existing.ContextWindow
 				}
@@ -253,54 +283,71 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			}
 			if err := store.ValidateModelCapability(effectiveContext, effectiveMaxOutput); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{
-					"error": fmt.Sprintf("Invalid model capability for %s: %s", modelID, err),
+					"error": fmt.Sprintf("Invalid model capability for %s: %s", key, err),
 					"code":  "INVALID_MODEL_CAPABILITY",
 					"field": "context_window/max_output_tokens",
 				})
 				return
 			}
 		}
+		resolvedUpdates = append(resolvedUpdates, resolvedModelUpdate{key: key, existing: existing, data: modelData})
 	}
 
-	// Update each model's configuration and track traders that need reload
-	tradersToReload := make(map[string]bool)
-	for modelID, modelData := range req.Models {
-		// Find traders using this AI model BEFORE updating
-		traders, _ := s.store.Trader().ListByAIModelID(userID, modelID)
-		for _, t := range traders {
-			tradersToReload[t.ID] = true
+	// Update each model's configuration and track traders by the stable
+	// ai_model_id (never by the payload/provider key).
+	modelIDsToReload := make(map[string]bool)
+	for _, update := range resolvedUpdates {
+		modelID := update.key
+		if update.existing != nil {
+			modelID = update.existing.ID
 		}
-
-		// An omitted effort preserves the stored value; omitted capability
-		// fields likewise preserve the stored values.
+		modelIDsToReload[modelID] = true
+		effort := ""
+		if update.data.ReasoningEffort != nil {
+			effort = *update.data.ReasoningEffort
+		}
 		if err := s.store.AIModel().UpdateWithNameAndCapability(
-			userID, modelID, "", modelData.Enabled, modelData.APIKey,
-			modelData.CustomAPIURL, modelData.CustomModelName, reasoningEfforts[modelID],
+			userID, modelID, "", update.data.Enabled, update.data.APIKey,
+			update.data.CustomAPIURL, update.data.CustomModelName, effort,
 			store.ModelCapabilityUpdate{
-				ContextWindow:   modelData.ContextWindow,
-				MaxOutputTokens: modelData.MaxOutputTokens,
+				ContextWindow:   update.data.ContextWindow,
+				MaxOutputTokens: update.data.MaxOutputTokens,
 			},
 		); err != nil {
+			if errors.Is(err, store.ErrModelCapabilityConflict) {
+				c.JSON(http.StatusConflict, gin.H{
+					"error": fmt.Sprintf("Model %s capability changed concurrently; reload the model list and retry", modelID),
+					"code":  "MODEL_CAPABILITY_CONFLICT",
+					"retry": true,
+				})
+				return
+			}
 			SafeInternalError(c, fmt.Sprintf("Update model %s", modelID), err)
 			return
 		}
 	}
 
-	// Remove affected traders from memory BEFORE reloading to pick up new config
-	for traderID := range tradersToReload {
-		logger.Infof("🔄 Removing trader %s from memory to reload with new AI model config", traderID)
-		s.traderManager.RemoveTrader(traderID)
+	// Recreate every trader bound to an updated model so the running/loaded
+	// client picks up the new context/output capability immediately. The lookup
+	// is by stable ai_model_id, never by the provider payload key.
+	reloadIDs := make([]string, 0, len(modelIDsToReload))
+	for modelID := range modelIDsToReload {
+		reloadIDs = append(reloadIDs, modelID)
 	}
-
-	// Reload all traders for this user to make new config take effect immediately
-	err = s.traderManager.LoadUserTradersFromStore(s.store, userID)
-	if err != nil {
+	var reloadWarning string
+	if err := s.traderManager.ReloadTradersUsingModels(s.store, userID, reloadIDs); err != nil {
 		logger.Infof("⚠️ Failed to reload user traders into memory: %v", err)
-		// Don't return error here since model config was successfully updated to database
+		// The DB write succeeded; surface the stale-runtime risk instead of
+		// pretending the hot update completed.
+		reloadWarning = "模型配置已保存，但运行中的 trader 重新加载失败；请重启相关 trader 以应用新的上下文/输出预算"
 	}
 
 	logger.Infof("✓ AI model config updated: %+v", SanitizeModelConfigForLog(req.Models))
-	c.JSON(http.StatusOK, gin.H{"message": "Model configuration updated"})
+	response := gin.H{"message": "Model configuration updated"}
+	if reloadWarning != "" {
+		response["warning"] = reloadWarning
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // handleGetSupportedModels Get list of AI models supported by the system

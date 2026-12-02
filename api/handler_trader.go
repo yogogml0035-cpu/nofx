@@ -1,15 +1,14 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	"nofx/kernel"
 	"nofx/logger"
-	"nofx/mcp"
 	"nofx/store"
 	"nofx/trader/types"
 
@@ -335,34 +334,12 @@ func formatTraderStartError(reason, nextStep string) string {
 	return fmt.Sprintf("这次未能启动机器人：%s。%s。", reason, nextStep)
 }
 
-// strategyTokenBlocker returns a user-facing reason when the trader's AI strategy
-// cannot fit the context window of its bound model. The check reserves the output
-// budget the request will actually send, so a config that passes here cannot
-// start and then fail every cycle in the runtime budget check.
+// strategyTokenBlocker returns the shared start-gate reason. Kept as a small
+// wrapper for existing callers/tests; REST and Agent both use
+// kernel.CheckStrategyTokenGate so their decisions cannot drift.
 func strategyTokenBlocker(fullCfg *store.TraderFullConfig) (string, bool) {
-	if fullCfg == nil || fullCfg.Strategy == nil || fullCfg.AIModel == nil {
-		return "", false
-	}
-	var cfg store.StrategyConfig
-	if err := json.Unmarshal([]byte(fullCfg.Strategy.Config), &cfg); err != nil {
-		return "", false
-	}
-	cfg.ClampLimits()
-	if !strategyRequiresAIPrompt(&cfg) {
-		return "", false
-	}
-	estimate := cfg.EstimateTokens()
-	capability := fullCfg.AIModel.Capability()
-	outputBudget := mcp.WireOutputTokenBudget(fullCfg.AIModel.Provider, fullCfg.AIModel.ReasoningEffort)
-	if capability.MaxOutputTokens > 0 && outputBudget > capability.MaxOutputTokens {
-		return fmt.Sprintf("输出预算 %d tokens 超过模型「%s」的最大输出 %d",
-			outputBudget, fullCfg.AIModel.Name, capability.MaxOutputTokens), true
-	}
-	if estimate.Total+outputBudget <= capability.ContextWindow {
-		return "", false
-	}
-	return fmt.Sprintf("策略配置估算 %d tokens + 输出预算 %d，超过模型「%s」的上下文窗口 %d",
-		estimate.Total, outputBudget, fullCfg.AIModel.Name, capability.ContextWindow), true
+	result := kernel.CheckStrategyTokenGate(fullCfg)
+	return result.Reason, result.Blocked
 }
 
 // handleCreateTrader Create new AI trader
@@ -833,9 +810,10 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 		traderName = fullCfg.Trader.Name
 	}
 
-	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
+	tokenGate := kernel.CheckStrategyTokenGate(fullCfg)
+	if tokenGate.Blocked {
 		SafeBadRequestWithDetails(c,
-			formatTraderStartError(reason, "请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口/最大输出后再启动"),
+			formatTraderStartError(tokenGate.Reason, "请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口后再启动"),
 			"trader.start.token_over_limit",
 			mapStringPairs("trader_name", traderName),
 		)
@@ -920,7 +898,11 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 	}
 
 	logger.Infof("✓ Trader %s started", trader.GetName())
-	c.JSON(http.StatusOK, gin.H{"message": "Trader started"})
+	response := gin.H{"message": "Trader started"}
+	if len(tokenGate.Notices) > 0 {
+		response["warnings"] = tokenGate.Notices
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // handleStopTrader Stop trader

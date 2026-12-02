@@ -1,0 +1,108 @@
+package agent
+
+import (
+	"encoding/json"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"nofx/manager"
+	"nofx/store"
+)
+
+func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool) (*Agent, *store.Store) {
+	t.Helper()
+	st, err := store.New(filepath.Join(t.TempDir(), "agent-gate.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	require.NoError(t, st.AIModel().Create("default", "model-1", "Model", "deepseek", true, "sk-test", ""))
+	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").
+		UpdateColumns(map[string]any{"context_window": contextWindow, "max_output_tokens": 65_536}).Error)
+
+	cfg := store.GetDefaultStrategyConfig("zh")
+	cfg.CoinSource.StaticCoins = []string{"BTCUSDT", "ETHUSDT"}
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"5m", "15m", "1h"}
+	cfg.Indicators.Klines.PrimaryTimeframe = "5m"
+	cfg.Indicators.Klines.PrimaryCount = 2000
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.NoError(t, st.Strategy().Create(&store.Strategy{
+		ID: "strategy-1", UserID: "default", Name: "oversized", Config: string(raw),
+	}))
+
+	require.NoError(t, st.GormDB().Create(&store.Exchange{
+		ID: "exchange-1", UserID: "default", Name: "Gate fake", Type: "cex",
+		ExchangeType: "gate", Enabled: exchangeEnabled, APIKey: "k", SecretKey: "s",
+	}).Error)
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "trader-1", UserID: "default", Name: "trader-1", AIModelID: "model-1",
+		ExchangeID: "exchange-1", StrategyID: "strategy-1",
+		InitialBalance: 100, ScanIntervalMinutes: 3,
+	}))
+
+	return New(manager.NewTraderManager(), st, DefaultConfig(), slog.Default()), st
+}
+
+func TestAgentStartTraderReusesTokenGate(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 128_000, true)
+
+	result := a.toolStartTrader("default", "trader-1")
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(result), &payload))
+	require.Equal(t, true, payload["blocked"])
+	require.Equal(t, "trader.start.token_over_limit", payload["error_key"])
+	require.Contains(t, result, "128000")
+	require.Contains(t, result, "model-1")
+	require.NotContains(t, result, "Trader started")
+
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning, "a blocked start must not mark the trader running")
+}
+
+func TestAgentStartTraderGatePassesOnOneMillionContext(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, false)
+
+	result := a.toolStartTrader("default", "trader-1")
+	// The exchange is intentionally disabled, so the manager cannot load a
+	// runtime instance; the point is that the token gate did not block first.
+	require.False(t, strings.Contains(result, "trader.start.token_over_limit"), result)
+	require.False(t, strings.Contains(result, `"blocked":true`), result)
+
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+}
+func TestAgentModelUpdateReloadsBoundTrader(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	// The strategy is intentionally small for this test.
+	small := store.GetDefaultStrategyConfig("zh")
+	small.CoinSource.StaticCoins = []string{"BTCUSDT"}
+	small.Indicators.Klines.PrimaryCount = 20
+	raw, err := json.Marshal(small)
+	require.NoError(t, err)
+	require.NoError(t, st.Strategy().Update(&store.Strategy{ID: "strategy-1", UserID: "default", Name: "oversized", Config: string(raw)}))
+
+	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
+	before, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
+	ctx, _, _ := before.ModelCapability()
+	require.Equal(t, 1_000_000, ctx)
+
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536}`)
+	require.NotContains(t, result, `"error"`, result)
+
+	stored, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 128_000, stored.ContextWindow)
+
+	after, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
+	require.Same(t, before, after, "the trader instance is kept; only its AI client is hot-swapped")
+	ctx, _, _ = after.ModelCapability()
+	require.Equal(t, 128_000, ctx)
+}

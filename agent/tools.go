@@ -424,11 +424,11 @@ func modelConfigFieldsSchema() map[string]any {
 		},
 		"context_window": map[string]any{
 			"type":        "integer",
-			"description": "Model context window in tokens (prompt + completion). Defaults to 1000000 when omitted. Must be greater than 0 and at least max_output_tokens.",
+			"description": "Model context window in tokens (prompt + completion). New models default to 1000000; updates that omit it keep the stored value. Must be greater than 0 and at least max_output_tokens.",
 		},
 		"max_output_tokens": map[string]any{
 			"type":        "integer",
-			"description": "Model completion ceiling in tokens. Defaults to 65536 when omitted. Must be greater than 0 and not exceed context_window.",
+			"description": "Per-request output cap in tokens, including hidden thinking. New models default to 65536; updates that omit it keep the stored value. Requests use the smaller of this and AI_MAX_TOKENS when set, and the effort floor is truncated by it. Must be greater than 0 and not exceed context_window.",
 		},
 	}
 }
@@ -1652,15 +1652,16 @@ func (a *Agent) toolManageExchangeConfig(storeUserID, argsJSON string) string {
 	}
 }
 
-// enabledModelsForTokenWarnings returns the user's enabled model bindings, the
-// same "available model" set the strategy save warnings use. An error yields no
-// models; the estimate then falls back to the global default window.
-func (a *Agent) enabledModelsForTokenWarnings(storeUserID string) []*store.AIModel {
-	if a.store == nil {
+// boundModelsForStrategy returns the models of traders actually bound to the
+// strategy. Create/update responses must not warn about enabled-but-unbound
+// models, matching the REST save warnings.
+func (a *Agent) boundModelsForStrategy(storeUserID, strategyID string) []*store.AIModel {
+	if a.store == nil || strings.TrimSpace(strategyID) == "" {
 		return nil
 	}
-	models, err := a.store.AIModel().ListEnabled(storeUserID)
+	models, err := a.store.ModelsBoundToStrategy(storeUserID, strategyID)
 	if err != nil {
+		a.log().Warn("failed to load strategy-bound models for warnings", "strategy_id", strategyID, "error", err)
 		return nil
 	}
 	return models
@@ -1819,6 +1820,9 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		); err != nil {
 			return fmt.Sprintf(`{"error":"failed to create model config: %s"}`, err)
 		}
+		if a.traderManager != nil && existingByProvider != nil {
+			_ = a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{existingByProvider.ID})
+		}
 		createdID := modelID
 		if modelID == provider {
 			createdID = fmt.Sprintf("%s_%s", storeUserID, provider)
@@ -1928,15 +1932,26 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		); err != nil {
 			return fmt.Sprintf(`{"error":"failed to update model config: %s"}`, err)
 		}
+		var reloadWarning string
+		if a.traderManager != nil {
+			if reloadErr := a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{existing.ID}); reloadErr != nil {
+				a.log().Warn("failed to reload traders after model update", "model_id", existing.ID, "error", reloadErr)
+				reloadWarning = "model config saved but running traders could not be reloaded; restart affected traders to apply the new budget"
+			}
+		}
 		updated, err := a.store.AIModel().Get(storeUserID, existing.ID)
 		if err != nil {
 			return fmt.Sprintf(`{"error":"model updated but failed to reload: %s"}`, err)
 		}
-		result, _ := json.Marshal(map[string]any{
+		modelPayload := map[string]any{
 			"status": "ok",
 			"action": "update",
 			"model":  safeModelForTool(updated),
-		})
+		}
+		if reloadWarning != "" {
+			modelPayload["warning"] = reloadWarning
+		}
+		result, _ := json.Marshal(modelPayload)
 		var payload any
 		if err := json.Unmarshal(result, &payload); err == nil {
 			result, _ = json.Marshal(stripSensitiveToolFields(payload))
@@ -2047,10 +2062,8 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			if len(warnings) > 0 && !args.AllowClamped {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
-			estimate := merged.EstimateTokens().WithModelLimits(a.enabledModelsForTokenWarnings(storeUserID))
-			if estimate.ExceedsAllModelLimits() {
-				return fmt.Sprintf(`{"error":"strategy config estimates %d tokens plus the output budget and exceeds every available model context window; reduce coins, timeframes, or K-line count, or raise the model context window","token_estimate":%d}`, estimate.Total, estimate.Total)
-			}
+			// Creating a strategy template has no bound traders, so there is no
+			// model window to block or warn on yet.
 			cfg = merged
 		}
 		configJSON, err := json.Marshal(cfg)
@@ -2126,10 +2139,16 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			if len(warnings) > 0 && !args.AllowClamped {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
-			estimate := merged.EstimateTokens().WithModelLimits(a.enabledModelsForTokenWarnings(storeUserID))
+			estimate := merged.EstimateTokens().WithModelLimits(a.boundModelsForStrategy(storeUserID, existing.ID))
 			if estimate.ExceedsAllModelLimits() {
-				return fmt.Sprintf(`{"error":"strategy config estimates %d tokens plus the output budget and exceeds every available model context window; reduce coins, timeframes, or K-line count, or raise the model context window","token_estimate":%d}`, estimate.Total, estimate.Total)
+				payload, _ := json.Marshal(map[string]any{
+					"error":          estimate.StrategyTokenRejectionMessage(merged.Language),
+					"code":           "STRATEGY_TOKEN_OVER_LIMIT",
+					"token_estimate": estimate,
+				})
+				return string(payload)
 			}
+			warnings = append(warnings, estimate.StrategyTokenWarnings(merged.Language)...)
 			normalized, err := json.Marshal(merged)
 			if err != nil {
 				return fmt.Sprintf(`{"error":"failed to serialize strategy config: %s"}`, err)
@@ -2564,8 +2583,29 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	if a.traderManager == nil {
 		return `{"error":"trader manager unavailable"}`
 	}
-	if _, err := a.store.Trader().GetFullConfig(storeUserID, traderID); err != nil {
+	fullCfg, err := a.store.Trader().GetFullConfig(storeUserID, traderID)
+	if err != nil {
 		return fmt.Sprintf(`{"error":"trader not found or inaccessible: %s"}`, err)
+	}
+	// REST and Agent share the same start gate. A blocked start must not remove,
+	// load, run, or mark the trader as running.
+	gate := kernel.CheckStrategyTokenGate(fullCfg)
+	if gate.Blocked {
+		result, _ := json.Marshal(map[string]any{
+			"error":                 "trader start blocked by the token gate: " + gate.Reason,
+			"blocked":               true,
+			"reason":                gate.Reason,
+			"error_key":             "trader.start.token_over_limit",
+			"model_id":              gate.ModelID,
+			"model_name":            gate.ModelName,
+			"context_window":        gate.ContextWindow,
+			"max_output_tokens":     gate.MaxOutputTokens,
+			"desired_output_budget": gate.DesiredOutputBudget,
+			"output_budget":         gate.OutputBudget,
+			"output_capped":         gate.OutputCapped,
+			"estimate_total":        gate.EstimateTotal,
+		})
+		return string(result)
 	}
 	if existing, err := a.traderManager.GetTrader(traderID); err == nil {
 		if running, ok := existing.GetStatus()["is_running"].(bool); ok && running {
@@ -2589,12 +2629,16 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 		}
 	})
 	_ = a.store.Trader().UpdateStatus(storeUserID, traderID, true)
-	result, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"status":    "ok",
 		"action":    "start",
 		"trader_id": traderID,
 		"message":   "Trader started",
-	})
+	}
+	if len(gate.Notices) > 0 {
+		payload["warnings"] = gate.Notices
+	}
+	result, _ := json.Marshal(payload)
 	return string(result)
 }
 
