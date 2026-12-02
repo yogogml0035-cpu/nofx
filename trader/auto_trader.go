@@ -110,6 +110,10 @@ type AutoTraderConfig struct {
 	CustomAPIKey    string
 	CustomModelName string
 	ReasoningEffort string
+	// ContextWindow / MaxOutputTokens come from the bound AIModel row. Zero
+	// means "not configured" and resolves to the global defaults.
+	ContextWindow   int
+	MaxOutputTokens int
 
 	// Scan configuration
 	ScanInterval time.Duration // Scan interval (recommended 3 minutes)
@@ -222,14 +226,17 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	}
 
 	// Create client via registry (covers all registered providers).
-	// Reasoning effort comes from the model config; an empty value leaves the
-	// provider default untouched.
+	// Reasoning effort and the resolved context capability come from the bound
+	// model config, so the runtime budget gate and context truncation use the
+	// same numbers as the start precheck.
 	if aiModel == "" {
 		aiModel = "deepseek"
 	}
-	mcpClient = mcp.NewAIClientByProvider(aiModel, mcp.WithReasoningEffort(config.ReasoningEffort))
+	capability := store.ResolveModelCapability(config.ContextWindow, config.MaxOutputTokens)
+	clientOptions := store.CapabilityClientOptions(config.ReasoningEffort, capability)
+	mcpClient = mcp.NewAIClientByProvider(aiModel, clientOptions...)
 	if mcpClient == nil {
-		mcpClient = mcp.NewClient(mcp.WithReasoningEffort(config.ReasoningEffort))
+		mcpClient = mcp.NewClient(clientOptions...)
 	}
 
 	mcpClient.SetAPIKey(apiKey, customURL, config.CustomModelName)

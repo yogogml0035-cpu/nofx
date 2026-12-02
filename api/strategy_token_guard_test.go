@@ -84,14 +84,15 @@ func TestStrategyTokenBlockerRejectsTraderOverModelLimit(t *testing.T) {
 
 	fullCfg := &store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen"},
+		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", ContextWindow: 128_000, MaxOutputTokens: 65_536},
 	}
 	reason, blocked := strategyTokenBlocker(fullCfg)
 	require.True(t, blocked)
-	require.Contains(t, reason, "131072")
+	require.Contains(t, reason, "128000")
+	require.Contains(t, reason, "qwen")
 
-	// 同一配置在真实的 DeepSeek V4.1-Flash 上必须放行：该模型上下文是 1M，
-	// 旧 provider 级 128K 元数据会把一次合法启动误判为永久超限。
+	// 同一配置在未配置（默认 1M）的 DeepSeek 上必须放行：旧 provider 级 128K
+	// 元数据会把一次合法启动误判为永久超限。
 	fullCfg.AIModel = &store.AIModel{
 		Name:            "DeepSeek-V4.1-Flash-1017",
 		Provider:        "deepseek",
@@ -105,7 +106,7 @@ func TestStrategyTokenBlockerRejectsTraderOverModelLimit(t *testing.T) {
 	raw, err = json.Marshal(cfg)
 	require.NoError(t, err)
 	fullCfg.Strategy.Config = string(raw)
-	fullCfg.AIModel = &store.AIModel{Name: "qwen", Provider: "qwen"}
+	fullCfg.AIModel = &store.AIModel{Name: "qwen", Provider: "qwen", ContextWindow: 128_000, MaxOutputTokens: 65_536}
 	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
 		t.Fatalf("200 bars should fit qwen, got blocked: %s", reason)
 	}
@@ -124,14 +125,43 @@ func TestStrategyTokenBlockerReservesOutputBudget(t *testing.T) {
 
 	fullCfg := &store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", ReasoningEffort: store.DefaultReasoningEffort},
+		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: 128_000, MaxOutputTokens: 65_536},
 	}
 	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
-		t.Fatalf("default output budget must fit qwen, got blocked: %s", reason)
+		t.Fatalf("default output budget must fit the 128K model, got blocked: %s", reason)
 	}
 
 	fullCfg.AIModel.ReasoningEffort = store.ReasoningEffortMax
 	reason, blocked := strategyTokenBlocker(fullCfg)
 	require.True(t, blocked, "max effort reserves 32K output and must not start")
 	require.Contains(t, reason, "输出预算 32000")
+}
+
+// Claude 的思考预算会把 wire max_tokens 抬到 thinking + 4096；启动门禁必须
+// 预留这个真实数字，否则 32000 的能力配置会先放行、运行到 Claude 时每轮失败。
+func TestStrategyTokenBlockerReservesClaudeThinkingWireBudget(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "8000")
+	cfg := store.GetDefaultStrategyConfig("zh")
+	cfg.CoinSource.StaticCoins = []string{"BTCUSDT"}
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"5m"}
+	cfg.Indicators.Klines.PrimaryCount = store.MinKlineCount
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+
+	fullCfg := &store.TraderFullConfig{
+		Strategy: &store.Strategy{Config: string(raw)},
+		AIModel: &store.AIModel{
+			Name: "Claude", Provider: "claude", ReasoningEffort: store.ReasoningEffortMax,
+			ContextWindow: 200_000, MaxOutputTokens: 32_000,
+		},
+	}
+	reason, blocked := strategyTokenBlocker(fullCfg)
+	require.True(t, blocked)
+	require.Contains(t, reason, "输出预算 36864")
+	require.Contains(t, reason, "最大输出 32000")
+
+	fullCfg.AIModel.MaxOutputTokens = 36_864
+	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
+		t.Fatalf("32K configured output with a 36,864 wire budget must fit 36,864, got: %s", reason)
+	}
 }

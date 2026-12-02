@@ -71,6 +71,12 @@ type Client struct {
 	UseFullURL bool // Whether to use full URL (without appending /chat/completions)
 	MaxTokens  int  // Maximum tokens for AI response
 
+	// ContextWindow and MaxOutputTokens are the resolved model capability from
+	// the model configuration. 0 means "not supplied"; the budget gate falls
+	// back to the global defaults in that case.
+	ContextWindow   int
+	MaxOutputTokens int
+
 	HTTPClient *http.Client // Exported for sub-packages
 	Log        Logger       // Exported for sub-packages
 	Cfg        *Config      // Exported for sub-packages
@@ -151,15 +157,17 @@ func NewClient(opts ...ClientOption) AIClient {
 
 	// 3. Create client instance
 	client := &Client{
-		Provider:   cfg.Provider,
-		APIKey:     cfg.APIKey,
-		BaseURL:    cfg.BaseURL,
-		Model:      cfg.Model,
-		MaxTokens:  cfg.MaxTokens,
-		UseFullURL: cfg.UseFullURL,
-		HTTPClient: cfg.HTTPClient,
-		Log:        cfg.Logger,
-		Cfg:        cfg,
+		Provider:        cfg.Provider,
+		APIKey:          cfg.APIKey,
+		BaseURL:         cfg.BaseURL,
+		Model:           cfg.Model,
+		MaxTokens:       cfg.MaxTokens,
+		ContextWindow:   cfg.ContextWindow,
+		MaxOutputTokens: cfg.MaxOutputTokens,
+		UseFullURL:      cfg.UseFullURL,
+		HTTPClient:      cfg.HTTPClient,
+		Log:             cfg.Logger,
+		Cfg:             cfg,
 	}
 
 	// 4. Set default Provider (if not set)

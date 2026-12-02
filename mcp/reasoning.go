@@ -104,6 +104,44 @@ func OutputTokenBudget(effort string) int {
 	return RaiseToEffortFloor(getEnvInt("AI_MAX_TOKENS", 8000), effort)
 }
 
+// ClaudeThinkingBudget maps the five-level effort scale to Anthropic's
+// extended-thinking token budget. Anthropic has no reasoning_effort field, so
+// the level has to be expressed as a budget (minimum 1024). Exported so prompt
+// planning can account for the same wire uplift the Claude client applies.
+func ClaudeThinkingBudget(effort string) int {
+	switch NormalizeReasoningEffort(effort) {
+	case ReasoningEffortLow:
+		return 2048
+	case ReasoningEffortMedium:
+		return 4096
+	case ReasoningEffortHigh:
+		return 8192
+	case ReasoningEffortXHigh:
+		return 16384
+	case ReasoningEffortMax:
+		return 32768
+	default:
+		return 0
+	}
+}
+
+// WireOutputTokenBudget returns the max_tokens the provider layer will actually
+// send for this provider/effort pair. Anthropic raises max_tokens to thinking
+// budget + 4096 to leave room for the answer beyond the hidden thinking tokens;
+// every other provider sends OutputTokenBudget as-is. The start gate and the
+// save warnings reserve this number so they agree with kernel.CheckPromptBudget.
+func WireOutputTokenBudget(provider, effort string) int {
+	budget := OutputTokenBudget(effort)
+	if strings.EqualFold(strings.TrimSpace(provider), ProviderClaude) {
+		if thinking := ClaudeThinkingBudget(effort); thinking > 0 {
+			if wire := thinking + 4096; wire > budget {
+				return wire
+			}
+		}
+	}
+	return budget
+}
+
 // RaiseToEffortFloor returns budget unless the effort level requires a larger
 // one. Explicit per-call caps (small summarization requests) stay untouched.
 func RaiseToEffortFloor(budget int, effort string) int {

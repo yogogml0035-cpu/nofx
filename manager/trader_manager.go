@@ -655,6 +655,8 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 		CustomAPIURL:      aiModelCfg.CustomAPIURL,
 		CustomModelName:   aiModelCfg.CustomModelName,
 		ReasoningEffort:   aiModelCfg.ReasoningEffort,
+		ContextWindow:     aiModelCfg.ContextWindow,
+		MaxOutputTokens:   aiModelCfg.MaxOutputTokens,
 		ScanInterval:      time.Duration(traderCfg.ScanIntervalMinutes) * time.Minute,
 		InitialBalance:    traderCfg.InitialBalance,
 		IsCrossMargin:     traderCfg.IsCrossMargin,

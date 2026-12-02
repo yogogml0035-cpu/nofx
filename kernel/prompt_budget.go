@@ -11,14 +11,14 @@ import (
 // InputTokens is a conservative bound for the rendered prompt, OutputBudget is
 // the max_tokens the client will send, and ContextWindow is shared by both.
 type PromptBudgetCheck struct {
-	Provider           string
-	Model              string
-	InputTokens        int
-	OutputBudget       int // 实际 wire max_tokens（含 provider 抬升，如 Claude thinking）
-	ConfiguredOutput   int // 配置输出预算（DeepSeek 目标路径保持 32000）
-	ContextWindow      int
-	MaxOutputTokens    int
-	CapabilitySource   string
+	Provider         string
+	Model            string
+	InputTokens      int
+	OutputBudget     int // 实际 wire max_tokens（含 provider 抬升，如 Claude thinking）
+	ConfiguredOutput int // 配置输出预算（DeepSeek 目标路径保持 32000）
+	ContextWindow    int
+	MaxOutputTokens  int
+	CapabilitySource string
 }
 
 // UsagePercent is the share of the model context this request can occupy.
@@ -34,9 +34,17 @@ func (c PromptBudgetCheck) UsagePercent() int {
 // It fails at the error point instead of truncating content, dropping the
 // output budget, or letting an impossible request reach the provider.
 func CheckPromptBudget(client mcp.AIClient, systemPrompt, userPrompt string) (PromptBudgetCheck, error) {
+	// Clients built for a stored model carry its resolved capability. The
+	// fallback covers clients created without a model row (environment keys,
+	// previews, tests) and uses the same global defaults as every other path.
+	capability := store.ResolveModelCapability(0, 0)
 	check := PromptBudgetCheck{
-		InputTokens:   store.EstimatePromptTokens(systemPrompt, userPrompt),
-		ContextWindow: store.GetContextLimit(""),
+		InputTokens:      store.EstimatePromptTokens(systemPrompt, userPrompt),
+		ContextWindow:    capability.ContextWindow,
+		ConfiguredOutput: 0,
+		OutputBudget:     0,
+		MaxOutputTokens:  capability.MaxOutputTokens,
+		CapabilitySource: capability.Source,
 	}
 	if embedder, ok := client.(mcp.ClientEmbedder); ok {
 		base := embedder.BaseClient()
@@ -44,7 +52,7 @@ func CheckPromptBudget(client mcp.AIClient, systemPrompt, userPrompt string) (Pr
 		check.Model = base.Model
 		check.ConfiguredOutput = base.MaxTokens
 		check.OutputBudget = base.MaxTokens
-		capability := store.GetModelCapabilities(base.Provider, base.Model)
+		capability = store.ResolveModelCapability(base.ContextWindow, base.MaxOutputTokens)
 		check.ContextWindow = capability.ContextWindow
 		check.MaxOutputTokens = capability.MaxOutputTokens
 		check.CapabilitySource = capability.Source

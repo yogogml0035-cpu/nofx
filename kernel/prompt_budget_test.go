@@ -31,8 +31,11 @@ func TestCheckPromptBudgetAcceptsDeepSeekV41Flash(t *testing.T) {
 	if want := store.EstimatePromptTokens("", prompt); got.InputTokens != want {
 		t.Fatalf("InputTokens = %d, want %d", got.InputTokens, want)
 	}
-	if got.ContextWindow != 1_048_576 {
-		t.Fatalf("ContextWindow = %d, want the official 1,048,576", got.ContextWindow)
+	if got.ContextWindow != store.DefaultContextWindow {
+		t.Fatalf("ContextWindow = %d, want the global default %d", got.ContextWindow, store.DefaultContextWindow)
+	}
+	if got.MaxOutputTokens != store.DefaultMaxOutputTokens {
+		t.Fatalf("MaxOutputTokens = %d, want the global default %d", got.MaxOutputTokens, store.DefaultMaxOutputTokens)
 	}
 	if got.OutputBudget != 32000 {
 		t.Fatalf("OutputBudget = %d, want 32000", got.OutputBudget)
@@ -47,13 +50,47 @@ func TestCheckPromptBudgetRejectsRealOverflowOnSmallerModel(t *testing.T) {
 		mcp.WithProvider(mcp.ProviderQwen),
 		mcp.WithModel("qwen-max"),
 		mcp.WithMaxTokens(32000),
+		mcp.WithContextWindow(128_000),
+		mcp.WithMaxOutputTokens(65_536),
 	)
 	_, err := CheckPromptBudget(client, "", realSizePrompt())
 	if err == nil {
-		t.Fatal("expected the 140K prompt to be rejected on a 128K model")
+		t.Fatal("expected the 140K prompt to be rejected on a configured 128K model")
 	}
-	if !strings.Contains(err.Error(), "context window 131072") {
-		t.Fatalf("error must name the real context window, got: %v", err)
+	if !strings.Contains(err.Error(), "context window 128000") {
+		t.Fatalf("error must name the configured context window, got: %v", err)
+	}
+}
+
+func TestCheckPromptBudgetConfiguredWindowBeatsGenericDeepSeekId(t *testing.T) {
+	// A relay can serve a smaller model under a DeepSeek-looking id; the model
+	// configuration must win over any id-based assumption.
+	client := mcp.NewClient(
+		mcp.WithProvider(mcp.ProviderDeepSeek),
+		mcp.WithModel("DeepSeek-V4.1-Flash-1017"),
+		mcp.WithMaxTokens(32000),
+		mcp.WithContextWindow(64_000),
+	)
+	_, err := CheckPromptBudget(client, "", realSizePrompt())
+	if err == nil {
+		t.Fatal("expected the configured 64K window to reject the 140K prompt")
+	}
+	if !strings.Contains(err.Error(), "context window 64000") {
+		t.Fatalf("error must name the configured window, got: %v", err)
+	}
+}
+
+func TestCheckPromptBudgetDefaultsTo65KOutputCeiling(t *testing.T) {
+	client := mcp.NewClient(
+		mcp.WithProvider(mcp.ProviderOpenAI),
+		mcp.WithMaxTokens(70_000),
+	)
+	_, err := CheckPromptBudget(client, "short", "prompt")
+	if err == nil {
+		t.Fatal("expected the default 65,536 output ceiling to reject a 70,000 budget")
+	}
+	if !strings.Contains(err.Error(), "max output 65536") {
+		t.Fatalf("error must name the default max output, got: %v", err)
 	}
 }
 
@@ -62,6 +99,7 @@ func TestCheckPromptBudgetRejectsOutputBudgetAboveModelCap(t *testing.T) {
 		mcp.WithProvider(mcp.ProviderDeepSeek),
 		mcp.WithModel("DeepSeek-V4.1-Flash-1017"),
 		mcp.WithMaxTokens(400000),
+		mcp.WithMaxOutputTokens(393_216),
 	)
 	_, err := CheckPromptBudget(client, "short", "prompt")
 	if err == nil {
@@ -69,5 +107,32 @@ func TestCheckPromptBudgetRejectsOutputBudgetAboveModelCap(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "max output 393216") {
 		t.Fatalf("error must name the documented max output, got: %v", err)
+	}
+}
+
+// Model configuration -> mcp client -> CheckPromptBudget must use the same
+// resolved window. This is the plumbing the trader runtime depends on.
+func TestCheckPromptBudgetUsesModelClientOptions(t *testing.T) {
+	model := &store.AIModel{
+		ContextWindow: 128_000, MaxOutputTokens: 65_536,
+		ReasoningEffort: store.ReasoningEffortLow,
+	}
+	client := mcp.NewClient(model.ClientOptions()...)
+	got, err := CheckPromptBudget(client, "", realSizePrompt())
+	if err == nil {
+		t.Fatalf("140K prompt + output budget must be rejected by the configured 128K window, got %+v", got)
+	}
+	if got.ContextWindow != 128_000 {
+		t.Fatalf("ContextWindow = %d, want the configured 128000", got.ContextWindow)
+	}
+	if !strings.Contains(err.Error(), "context window 128000") {
+		t.Fatalf("error must name the configured window, got: %v", err)
+	}
+
+	// Widening the same model to 1M makes the identical prompt pass.
+	model.ContextWindow = 1_000_000
+	client = mcp.NewClient(model.ClientOptions()...)
+	if _, err := CheckPromptBudget(client, "", realSizePrompt()); err != nil {
+		t.Fatalf("the same prompt must pass after widening the configured window: %v", err)
 	}
 }

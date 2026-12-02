@@ -119,24 +119,10 @@ func (c *ClaudeClient) WireOutputBudget() int {
 	return c.MaxTokens
 }
 
-// claudeThinkingBudget maps our five-level effort scale to Anthropic's
-// extended-thinking token budget. Anthropic has no reasoning_effort field, so
-// the level has to be expressed as a budget (minimum 1024).
+// claudeThinkingBudget delegates to the shared mcp helper so the Claude wire
+// budget and the prompt planner cannot drift apart.
 func claudeThinkingBudget(effort string) int {
-	switch mcp.NormalizeReasoningEffort(effort) {
-	case mcp.ReasoningEffortLow:
-		return 2048
-	case mcp.ReasoningEffortMedium:
-		return 4096
-	case mcp.ReasoningEffortHigh:
-		return 8192
-	case mcp.ReasoningEffortXHigh:
-		return 16384
-	case mcp.ReasoningEffortMax:
-		return 32768
-	default:
-		return 0
-	}
+	return mcp.ClaudeThinkingBudget(effort)
 }
 
 // applyReasoningEffort adds Anthropic's thinking block when the caller chose a

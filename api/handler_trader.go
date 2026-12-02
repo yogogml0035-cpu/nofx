@@ -352,8 +352,8 @@ func strategyTokenBlocker(fullCfg *store.TraderFullConfig) (string, bool) {
 		return "", false
 	}
 	estimate := cfg.EstimateTokens()
-	capability := store.GetModelCapabilities(fullCfg.AIModel.Provider, fullCfg.AIModel.CustomModelName)
-	outputBudget := mcp.OutputTokenBudget(fullCfg.AIModel.ReasoningEffort)
+	capability := fullCfg.AIModel.Capability()
+	outputBudget := mcp.WireOutputTokenBudget(fullCfg.AIModel.Provider, fullCfg.AIModel.ReasoningEffort)
 	if capability.MaxOutputTokens > 0 && outputBudget > capability.MaxOutputTokens {
 		return fmt.Sprintf("输出预算 %d tokens 超过模型「%s」的最大输出 %d",
 			outputBudget, fullCfg.AIModel.Name, capability.MaxOutputTokens), true
@@ -835,7 +835,7 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 
 	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
 		SafeBadRequestWithDetails(c,
-			formatTraderStartError(reason, "请降低 K 线根数、币种数量或时间周期后再启动"),
+			formatTraderStartError(reason, "请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口/最大输出后再启动"),
 			"trader.start.token_over_limit",
 			mapStringPairs("trader_name", traderName),
 		)

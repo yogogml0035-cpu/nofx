@@ -21,6 +21,8 @@ type Config struct {
 	// Behavior configuration
 	MaxTokens       int
 	MaxContext      int // Model's max context window in tokens (0 = no limit)
+	ContextWindow   int // Configured model context window used by the budget gate (0 = unknown)
+	MaxOutputTokens int // Configured model completion ceiling used by the budget gate (0 = unknown)
 	Temperature     float64
 	UseFullURL      bool
 	ReasoningEffort string // Canonical effort: low/medium/high/xhigh/max ("" = provider default)

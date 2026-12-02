@@ -422,6 +422,14 @@ func modelConfigFieldsSchema() map[string]any {
 			"enum":        []string{"low", "medium", "high", "xhigh", "max"},
 			"description": "How long the model may think before answering. Higher levels consume more of the output-token budget.",
 		},
+		"context_window": map[string]any{
+			"type":        "integer",
+			"description": "Model context window in tokens (prompt + completion). Defaults to 1000000 when omitted. Must be greater than 0 and at least max_output_tokens.",
+		},
+		"max_output_tokens": map[string]any{
+			"type":        "integer",
+			"description": "Model completion ceiling in tokens. Defaults to 65536 when omitted. Must be greater than 0 and not exceed context_window.",
+		},
 	}
 }
 
@@ -592,7 +600,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_model_config",
-				Description: "Create, update, or delete an AI model binding. Use this when the user asks to add/edit/remove a model provider, API key, custom API URL, or custom model name. Prefer passing exact field values instead of vague summaries. Sensitive fields are stored securely and are never returned in full.",
+				Description: "Create, update, or delete an AI model binding. Use this when the user asks to add/edit/remove a model provider, API key, custom API URL, custom model name, context window, or max output tokens. Prefer passing exact field values instead of vague summaries. Sensitive fields are stored securely and are never returned in full.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -608,6 +616,8 @@ func buildAgentTools() []mcp.Tool {
 						"custom_api_url":    modelConfigFieldsSchema()["custom_api_url"],
 						"custom_model_name": modelConfigFieldsSchema()["custom_model_name"],
 						"reasoning_effort":  modelConfigFieldsSchema()["reasoning_effort"],
+						"context_window":    modelConfigFieldsSchema()["context_window"],
+						"max_output_tokens": modelConfigFieldsSchema()["max_output_tokens"],
 					},
 					"required": []string{"action"},
 				},
@@ -950,6 +960,8 @@ type safeModelToolConfig struct {
 	CustomAPIURL    string `json:"custom_api_url,omitempty"`
 	CustomModelName string `json:"custom_model_name,omitempty"`
 	ReasoningEffort string `json:"reasoning_effort"`
+	ContextWindow   int    `json:"context_window"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
 }
 
 type safeTraderToolConfig struct {
@@ -1093,6 +1105,7 @@ func safeModelForTool(model *store.AIModel) safeModelToolConfig {
 	if effort == "" {
 		effort = store.DefaultReasoningEffort
 	}
+	capability := model.Capability()
 	return safeModelToolConfig{
 		ID:              model.ID,
 		Name:            model.Name,
@@ -1102,6 +1115,8 @@ func safeModelForTool(model *store.AIModel) safeModelToolConfig {
 		CustomAPIURL:    model.CustomAPIURL,
 		CustomModelName: model.CustomModelName,
 		ReasoningEffort: effort,
+		ContextWindow:   capability.ContextWindow,
+		MaxOutputTokens: capability.MaxOutputTokens,
 	}
 }
 
@@ -1637,6 +1652,20 @@ func (a *Agent) toolManageExchangeConfig(storeUserID, argsJSON string) string {
 	}
 }
 
+// enabledModelsForTokenWarnings returns the user's enabled model bindings, the
+// same "available model" set the strategy save warnings use. An error yields no
+// models; the estimate then falls back to the global default window.
+func (a *Agent) enabledModelsForTokenWarnings(storeUserID string) []*store.AIModel {
+	if a.store == nil {
+		return nil
+	}
+	models, err := a.store.AIModel().ListEnabled(storeUserID)
+	if err != nil {
+		return nil
+	}
+	return models
+}
+
 func (a *Agent) toolGetModelConfigs(storeUserID string) string {
 	if a.store == nil {
 		return `{"error":"store unavailable"}`
@@ -1677,6 +1706,8 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		CustomAPIURL    string `json:"custom_api_url"`
 		CustomModelName string `json:"custom_model_name"`
 		ReasoningEffort string `json:"reasoning_effort"`
+		ContextWindow   *int   `json:"context_window"`
+		MaxOutputTokens *int   `json:"max_output_tokens"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
@@ -1747,10 +1778,35 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			modelID = existingByProvider.ID
 			excludeID = existingByProvider.ID
 		}
+		capabilityUpdate := store.ModelCapabilityUpdate{
+			ContextWindow:   args.ContextWindow,
+			MaxOutputTokens: args.MaxOutputTokens,
+		}
+		if args.ContextWindow != nil || args.MaxOutputTokens != nil {
+			effectiveContext := store.DefaultContextWindow
+			effectiveMaxOutput := store.DefaultMaxOutputTokens
+			if existingByProvider != nil {
+				if existingByProvider.ContextWindow > 0 {
+					effectiveContext = existingByProvider.ContextWindow
+				}
+				if existingByProvider.MaxOutputTokens > 0 {
+					effectiveMaxOutput = existingByProvider.MaxOutputTokens
+				}
+			}
+			if args.ContextWindow != nil {
+				effectiveContext = *args.ContextWindow
+			}
+			if args.MaxOutputTokens != nil {
+				effectiveMaxOutput = *args.MaxOutputTokens
+			}
+			if err := store.ValidateModelCapability(effectiveContext, effectiveMaxOutput); err != nil {
+				return fmt.Sprintf(`{"error":"invalid model capability: %s"}`, err)
+			}
+		}
 		if err := a.ensureUniqueModelName(storeUserID, name, excludeID); err != nil {
 			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
-		if err := a.store.AIModel().UpdateWithName(
+		if err := a.store.AIModel().UpdateWithNameAndCapability(
 			storeUserID,
 			modelID,
 			name,
@@ -1759,6 +1815,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			customAPIURL,
 			customModelName,
 			reasoningEffort,
+			capabilityUpdate,
 		); err != nil {
 			return fmt.Sprintf(`{"error":"failed to create model config: %s"}`, err)
 		}
@@ -1835,7 +1892,30 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"%s"}`, err)
 			}
 		}
-		if err := a.store.AIModel().UpdateWithName(
+		capabilityUpdate := store.ModelCapabilityUpdate{
+			ContextWindow:   args.ContextWindow,
+			MaxOutputTokens: args.MaxOutputTokens,
+		}
+		if args.ContextWindow != nil || args.MaxOutputTokens != nil {
+			effectiveContext := existing.ContextWindow
+			effectiveMaxOutput := existing.MaxOutputTokens
+			if effectiveContext <= 0 {
+				effectiveContext = store.DefaultContextWindow
+			}
+			if effectiveMaxOutput <= 0 {
+				effectiveMaxOutput = store.DefaultMaxOutputTokens
+			}
+			if args.ContextWindow != nil {
+				effectiveContext = *args.ContextWindow
+			}
+			if args.MaxOutputTokens != nil {
+				effectiveMaxOutput = *args.MaxOutputTokens
+			}
+			if err := store.ValidateModelCapability(effectiveContext, effectiveMaxOutput); err != nil {
+				return fmt.Sprintf(`{"error":"invalid model capability: %s"}`, err)
+			}
+		}
+		if err := a.store.AIModel().UpdateWithNameAndCapability(
 			storeUserID,
 			existing.ID,
 			strings.TrimSpace(args.Name),
@@ -1844,6 +1924,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			customAPIURL,
 			customModelName,
 			reasoningEffort,
+			capabilityUpdate,
 		); err != nil {
 			return fmt.Sprintf(`{"error":"failed to update model config: %s"}`, err)
 		}
@@ -1966,8 +2047,9 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			if len(warnings) > 0 && !args.AllowClamped {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
-			if estimate, exceedsAll := merged.ExceedsAllModelLimits(); exceedsAll {
-				return fmt.Sprintf(`{"error":"strategy config estimates %d tokens and exceeds every known model context limit; reduce coins, timeframes, or K-line count","token_estimate":%d}`, estimate.Total, estimate.Total)
+			estimate := merged.EstimateTokens().WithModelLimits(a.enabledModelsForTokenWarnings(storeUserID))
+			if estimate.ExceedsAllModelLimits() {
+				return fmt.Sprintf(`{"error":"strategy config estimates %d tokens plus the output budget and exceeds every available model context window; reduce coins, timeframes, or K-line count, or raise the model context window","token_estimate":%d}`, estimate.Total, estimate.Total)
 			}
 			cfg = merged
 		}
@@ -2044,8 +2126,9 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			if len(warnings) > 0 && !args.AllowClamped {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
-			if estimate, exceedsAll := merged.ExceedsAllModelLimits(); exceedsAll {
-				return fmt.Sprintf(`{"error":"strategy config estimates %d tokens and exceeds every known model context limit; reduce coins, timeframes, or K-line count","token_estimate":%d}`, estimate.Total, estimate.Total)
+			estimate := merged.EstimateTokens().WithModelLimits(a.enabledModelsForTokenWarnings(storeUserID))
+			if estimate.ExceedsAllModelLimits() {
+				return fmt.Sprintf(`{"error":"strategy config estimates %d tokens plus the output budget and exceeds every available model context window; reduce coins, timeframes, or K-line count, or raise the model context window","token_estimate":%d}`, estimate.Total, estimate.Total)
 			}
 			normalized, err := json.Marshal(merged)
 			if err != nil {

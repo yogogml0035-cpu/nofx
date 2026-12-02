@@ -27,7 +27,7 @@ func TestTruncateMessages_NoTruncationNeeded(t *testing.T) {
 		{"role": "system", "content": "Be helpful."},
 		{"role": "user", "content": "Hi"},
 	}
-	result, removed := truncateMessages(msgs, 131072, 2000)
+	result, removed := truncateMessages(msgs, 1_000_000, 2000)
 	if removed != 0 {
 		t.Errorf("expected no truncation, got %d removed", removed)
 	}
@@ -53,7 +53,7 @@ func TestTruncateMessages_TruncatesOldest(t *testing.T) {
 	// Create messages that definitely exceed a small context limit
 	msgs := []map[string]string{
 		{"role": "system", "content": "System prompt"},
-		{"role": "user", "content": strings.Repeat("old message ", 500)},     // ~2000 chars
+		{"role": "user", "content": strings.Repeat("old message ", 500)},      // ~2000 chars
 		{"role": "assistant", "content": strings.Repeat("old reply ", 500)},   // ~2000 chars
 		{"role": "user", "content": strings.Repeat("newer msg ", 500)},        // ~2000 chars
 		{"role": "assistant", "content": strings.Repeat("newer reply ", 500)}, // ~2000 chars

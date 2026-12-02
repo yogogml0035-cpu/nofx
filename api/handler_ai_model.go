@@ -34,6 +34,10 @@ type SafeModelConfig struct {
 	CustomAPIURL    string `json:"customApiUrl"`    // Custom API URL (usually not sensitive)
 	CustomModelName string `json:"customModelName"` // Custom model name (not sensitive)
 	ReasoningEffort string `json:"reasoningEffort"` // low/medium/high/xhigh/max
+	// ContextWindow / MaxOutputTokens are always the effective values: legacy
+	// rows without the columns report the global defaults instead of 0.
+	ContextWindow   int `json:"contextWindow"`
+	MaxOutputTokens int `json:"maxOutputTokens"`
 }
 
 // ModelConfigUpdate is a single model's update payload. It is a named type
@@ -46,6 +50,10 @@ type ModelConfigUpdate struct {
 	CustomAPIURL    string  `json:"custom_api_url"`
 	CustomModelName string  `json:"custom_model_name"`
 	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
+	// Nil keeps the stored value (create uses the global default); an explicit
+	// value is validated as 0 < max_output <= context_window.
+	ContextWindow   *int `json:"context_window,omitempty"`
+	MaxOutputTokens *int `json:"max_output_tokens,omitempty"`
 }
 
 type UpdateModelConfigRequest struct {
@@ -67,14 +75,14 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	if len(models) == 0 {
 		logger.Infof("⚠️ No AI models in database, returning defaults")
 		defaultModels := []SafeModelConfig{
-			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
+			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
 		}
 		c.JSON(http.StatusOK, defaultModels)
 		return
@@ -88,6 +96,7 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 		if !store.IsVisibleAIModel(model) {
 			continue
 		}
+		capability := model.Capability()
 		safeModel := SafeModelConfig{
 			ID:              model.ID,
 			Name:            model.Name,
@@ -97,6 +106,8 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 			CustomAPIURL:    model.CustomAPIURL,
 			CustomModelName: model.CustomModelName,
 			ReasoningEffort: model.ReasoningEffort,
+			ContextWindow:   capability.ContextWindow,
+			MaxOutputTokens: capability.MaxOutputTokens,
 		}
 		if safeModel.ReasoningEffort == "" {
 			safeModel.ReasoningEffort = store.DefaultReasoningEffort
@@ -108,14 +119,14 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	if len(safeModels) == 0 {
 		logger.Infof("⚠️ No visible AI models in database, returning defaults")
 		defaultModels := []SafeModelConfig{
-			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
+			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
 		}
 		c.JSON(http.StatusOK, defaultModels)
 		return
@@ -186,6 +197,19 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 
 	// Validate the whole payload before writing anything, so one bad model
 	// field cannot leave the other models half-updated.
+	existingModels, err := s.store.AIModel().List(userID)
+	if err != nil {
+		SafeInternalError(c, "Load AI model configs", err)
+		return
+	}
+	existingByKey := make(map[string]*store.AIModel, len(existingModels)*2)
+	for _, model := range existingModels {
+		existingByKey[model.ID] = model
+		if _, ok := existingByKey[model.Provider]; !ok {
+			existingByKey[model.Provider] = model
+		}
+	}
+
 	reasoningEfforts := make(map[string]string, len(req.Models))
 	for modelID, modelData := range req.Models {
 		// SSRF protection: validate custom_api_url before storing
@@ -205,6 +229,37 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			}
 			reasoningEfforts[modelID] = normalized
 		}
+
+		// Resolve the effective capability exactly like the runtime does: the
+		// payload value wins, otherwise the stored value, otherwise the global
+		// default. Validate the effective pair so sending only one field cannot
+		// create an impossible model.
+		if modelData.ContextWindow != nil || modelData.MaxOutputTokens != nil {
+			effectiveContext := store.DefaultContextWindow
+			effectiveMaxOutput := store.DefaultMaxOutputTokens
+			if existing := existingByKey[modelID]; existing != nil {
+				if existing.ContextWindow > 0 {
+					effectiveContext = existing.ContextWindow
+				}
+				if existing.MaxOutputTokens > 0 {
+					effectiveMaxOutput = existing.MaxOutputTokens
+				}
+			}
+			if modelData.ContextWindow != nil {
+				effectiveContext = *modelData.ContextWindow
+			}
+			if modelData.MaxOutputTokens != nil {
+				effectiveMaxOutput = *modelData.MaxOutputTokens
+			}
+			if err := store.ValidateModelCapability(effectiveContext, effectiveMaxOutput); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": fmt.Sprintf("Invalid model capability for %s: %s", modelID, err),
+					"code":  "INVALID_MODEL_CAPABILITY",
+					"field": "context_window/max_output_tokens",
+				})
+				return
+			}
+		}
 	}
 
 	// Update each model's configuration and track traders that need reload
@@ -216,8 +271,16 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			tradersToReload[t.ID] = true
 		}
 
-		// An omitted effort preserves the stored value.
-		if err := s.store.AIModel().Update(userID, modelID, modelData.Enabled, modelData.APIKey, modelData.CustomAPIURL, modelData.CustomModelName, reasoningEfforts[modelID]); err != nil {
+		// An omitted effort preserves the stored value; omitted capability
+		// fields likewise preserve the stored values.
+		if err := s.store.AIModel().UpdateWithNameAndCapability(
+			userID, modelID, "", modelData.Enabled, modelData.APIKey,
+			modelData.CustomAPIURL, modelData.CustomModelName, reasoningEfforts[modelID],
+			store.ModelCapabilityUpdate{
+				ContextWindow:   modelData.ContextWindow,
+				MaxOutputTokens: modelData.MaxOutputTokens,
+			},
+		); err != nil {
 			SafeInternalError(c, fmt.Sprintf("Update model %s", modelID), err)
 			return
 		}
@@ -242,7 +305,13 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 
 // handleGetSupportedModels Get list of AI models supported by the system
 func (s *Server) handleGetSupportedModels(c *gin.Context) {
-	// Return static list of supported AI models with default versions
+	// Return static list of supported AI models with default versions. The
+	// capability defaults come from the same server constants the gates use, so
+	// the model editor never needs a second hardcoded 1M/65,536.
+	defaults := map[string]interface{}{
+		"contextWindow":   store.DefaultContextWindow,
+		"maxOutputTokens": store.DefaultMaxOutputTokens,
+	}
 	supportedModels := []map[string]interface{}{
 		{"id": "deepseek", "name": "DeepSeek", "provider": "deepseek", "defaultModel": "deepseek-chat"},
 		{"id": "qwen", "name": "Qwen", "provider": "qwen", "defaultModel": "qwen3-max"},
@@ -252,6 +321,11 @@ func (s *Server) handleGetSupportedModels(c *gin.Context) {
 		{"id": "grok", "name": "Grok (xAI)", "provider": "grok", "defaultModel": "grok-3-latest"},
 		{"id": "kimi", "name": "Kimi (Moonshot)", "provider": "kimi", "defaultModel": "moonshot-v1-auto"},
 		{"id": "minimax", "name": "MiniMax", "provider": "minimax", "defaultModel": "MiniMax-M2.7"},
+	}
+	for _, model := range supportedModels {
+		for key, value := range defaults {
+			model[key] = value
+		}
 	}
 
 	c.JSON(http.StatusOK, supportedModels)

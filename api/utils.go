@@ -25,13 +25,20 @@ func SanitizeModelConfigForLog(models map[string]ModelConfigUpdate) map[string]i
 		if cfg.ReasoningEffort != nil {
 			reasoningEffort = *cfg.ReasoningEffort
 		}
-		safe[modelID] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"enabled":           cfg.Enabled,
 			"api_key":           MaskSensitiveString(cfg.APIKey),
 			"custom_api_url":    cfg.CustomAPIURL,
 			"custom_model_name": cfg.CustomModelName,
 			"reasoning_effort":  reasoningEffort,
 		}
+		if cfg.ContextWindow != nil {
+			entry["context_window"] = *cfg.ContextWindow
+		}
+		if cfg.MaxOutputTokens != nil {
+			entry["max_output_tokens"] = *cfg.MaxOutputTokens
+		}
+		safe[modelID] = entry
 	}
 	return safe
 }
