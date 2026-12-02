@@ -342,17 +342,64 @@ func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, api
 	return s.UpdateWithNameAndCapability(userID, id, name, enabled, apiKey, customAPIURL, customModelName, reasoningEffort, ModelCapabilityUpdate{})
 }
 
+// ResolveUpdateTarget returns the row a write addressed by id would update:
+// an exact id match first, then the legacy provider==id fallback. It returns
+// (nil, nil) when the same write would create a new row. Callers that gate a
+// write (for example the Agent model create-upsert) must use this resolver so
+// the target they validate is exactly the row the store will write (A5-01).
+func (s *AIModelStore) ResolveUpdateTarget(userID, id string) (*AIModel, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, nil
+	}
+	var existingModel AIModel
+	err := s.db.Where("user_id = ? AND id = ?", userID, id).First(&existingModel).Error
+	if err == nil {
+		return &existingModel, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	err = s.db.Where("user_id = ? AND provider = ?", userID, id).First(&existingModel).Error
+	if err == nil {
+		logger.Warnf("⚠️ Using legacy provider matching to update model: %s -> %s", id, existingModel.ID)
+		return &existingModel, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	return nil, nil
+}
+
 // UpdateWithNameAndCapability updates all model fields in one write. Capability
 // values are optional; when at least one is supplied the effective pair is
 // validated (0 < max_output <= context_window) before anything is written.
 func (s *AIModelStore) UpdateWithNameAndCapability(userID, id, name string, enabled bool, apiKey, customAPIURL, customModelName, reasoningEffort string, capability ModelCapabilityUpdate) error {
+	_, err := s.upsertModel(userID, id, "", name, enabled, apiKey, customAPIURL, customModelName, reasoningEffort, capability)
+	return err
+}
+
+// UpsertWithProvider is UpdateWithNameAndCapability with an explicit provider
+// for a newly created row. It resolves and updates an existing row exactly like
+// the generic update (exact id, then provider==id); only the create branch uses
+// the explicit provider instead of guessing one from the id (A5-03). It returns
+// the id of the row that was updated or created.
+func (s *AIModelStore) UpsertWithProvider(userID, id, provider, name string, enabled bool, apiKey, customAPIURL, customModelName, reasoningEffort string, capability ModelCapabilityUpdate) (string, error) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		return "", fmt.Errorf("provider is required")
+	}
+	return s.upsertModel(userID, id, provider, name, enabled, apiKey, customAPIURL, customModelName, reasoningEffort, capability)
+}
+
+func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, enabled bool, apiKey, customAPIURL, customModelName, reasoningEffort string, capability ModelCapabilityUpdate) (string, error) {
 	// An empty effort preserves the stored value, mirroring how an empty API
 	// key preserves the existing secret. New rows get the default level.
 	var normalizedEffort string
 	if strings.TrimSpace(reasoningEffort) != "" {
 		normalized, ok := NormalizeReasoningEffort(reasoningEffort)
 		if !ok {
-			return fmt.Errorf("invalid reasoning_effort %q: expected low, medium, high, xhigh or max", reasoningEffort)
+			return "", fmt.Errorf("invalid reasoning_effort %q: expected low, medium, high, xhigh or max", reasoningEffort)
 		}
 		normalizedEffort = normalized
 	}
@@ -394,33 +441,36 @@ func (s *AIModelStore) UpdateWithNameAndCapability(userID, id, name string, enab
 		return ValidateModelCapability(effectiveContext, effectiveMaxOutput)
 	}
 
-	// Try exact ID match first
-	var existingModel AIModel
-	err := s.db.Where("user_id = ? AND id = ?", userID, id).First(&existingModel).Error
-	if err == nil {
-		return s.applyModelUpdates(&existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability)
+	// Resolve the write target with the same order the legacy implementation
+	// used: exact id first, then provider==id. Both the gate and the write must
+	// agree on the target row (A5-01).
+	existingModel, err := s.ResolveUpdateTarget(userID, id)
+	if err != nil {
+		return "", err
 	}
-
-	// Try legacy logic compatibility: use id as provider to search
-	provider := id
-	err = s.db.Where("user_id = ? AND provider = ?", userID, provider).First(&existingModel).Error
-	if err == nil {
-		logger.Warnf("⚠️ Using legacy provider matching to update model: %s -> %s", provider, existingModel.ID)
-		return s.applyModelUpdates(&existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability)
+	if existingModel != nil {
+		if err := s.applyModelUpdates(existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability); err != nil {
+			return "", err
+		}
+		return existingModel.ID, nil
 	}
 
 	// Create new record
 	if err := validateUpdate(nil); err != nil {
-		return err
+		return "", err
 	}
-	if provider == id && (provider == "deepseek" || provider == "qwen") {
+	provider := explicitProvider
+	if provider == "" {
 		provider = id
-	} else {
-		parts := strings.Split(id, "_")
-		if len(parts) >= 2 {
-			provider = parts[len(parts)-1]
-		} else {
+		if provider == id && (provider == "deepseek" || provider == "qwen") {
 			provider = id
+		} else {
+			parts := strings.Split(id, "_")
+			if len(parts) >= 2 {
+				provider = parts[len(parts)-1]
+			} else {
+				provider = id
+			}
 		}
 	}
 
@@ -469,7 +519,10 @@ func (s *AIModelStore) UpdateWithNameAndCapability(userID, id, name string, enab
 	if capability.MaxOutputTokens != nil {
 		newModel.MaxOutputTokens = *capability.MaxOutputTokens
 	}
-	return s.db.Create(newModel).Error
+	if err := s.db.Create(newModel).Error; err != nil {
+		return "", err
+	}
+	return newModelID, nil
 }
 
 // ErrModelCapabilityConflict means a concurrent update changed the other half of

@@ -478,6 +478,9 @@ func (a *Agent) saveSetupAIModel(storeUserID string, state *SetupState) (string,
 		return "", nil
 	}
 
+	// Empty effort preserves the stored value on an existing row (and uses the
+	// default only for a new row), so onboarding never silently resets a
+	// deliberately configured reasoning level (A5-04 audit).
 	modelID := state.AIProvider
 	if err := a.store.AIModel().Update(
 		storeUserID,
@@ -486,7 +489,7 @@ func (a *Agent) saveSetupAIModel(storeUserID string, state *SetupState) (string,
 		state.AIKey,
 		state.AIBaseURL,
 		state.AIModel,
-		store.DefaultReasoningEffort,
+		"",
 	); err != nil {
 		return "", err
 	}

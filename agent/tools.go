@@ -1882,6 +1882,35 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if modelID == "" {
 			modelID = provider
 		}
+		// A5-01: resolve the row this create would actually write BEFORE the
+		// capability gate. The store updates an exact id match first, then a
+		// legacy provider==id match; the Agent-level upsert-by-provider fallback
+		// is last. A resolved row from another provider is a conflict and must
+		// be rejected rather than silently rewritten.
+		target, err := a.store.AIModel().ResolveUpdateTarget(storeUserID, modelID)
+		if err != nil {
+			return fmt.Sprintf(`{"error":"failed to inspect existing model configs: %s"}`, err)
+		}
+		if target == nil {
+			target, err = a.findModelByProvider(storeUserID, provider)
+			if err != nil {
+				return fmt.Sprintf(`{"error":"failed to inspect existing model configs: %s"}`, err)
+			}
+		}
+		if target != nil {
+			if !strings.EqualFold(strings.TrimSpace(target.Provider), provider) {
+				payload, _ := json.Marshal(map[string]any{
+					"error":              fmt.Sprintf("model_id %q belongs to provider %q, not %q; use action=update for that model or choose a different model_id", modelID, target.Provider, provider),
+					"error_key":          "model.create.provider_mismatch",
+					"code":               "MODEL_PROVIDER_MISMATCH",
+					"model_id":           target.ID,
+					"existing_provider":  target.Provider,
+					"requested_provider": provider,
+				})
+				return string(payload)
+			}
+			modelID = target.ID
+		}
 		// Match the manual settings page: newly created model configs should be
 		// enabled unless the caller explicitly asks to keep them disabled.
 		enabled := true
@@ -1900,9 +1929,17 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if !modelProviderSupportsCustomAPIURL(provider) {
 			customAPIURL = ""
 		}
-		reasoningEffort, ok := store.NormalizeReasoningEffort(args.ReasoningEffort)
-		if !ok {
-			return `{"error":"invalid reasoning_effort: expected low, medium, high, xhigh or max"}`
+		// A5-04: omitting reasoning_effort on an existing row keeps the stored
+		// value; only a genuinely new row gets the default level.
+		reasoningEffort := store.DefaultReasoningEffort
+		if trimmed := strings.TrimSpace(args.ReasoningEffort); trimmed != "" {
+			normalized, ok := store.NormalizeReasoningEffort(trimmed)
+			if !ok {
+				return `{"error":"invalid reasoning_effort: expected low, medium, high, xhigh or max"}`
+			}
+			reasoningEffort = normalized
+		} else if target != nil && strings.TrimSpace(target.ReasoningEffort) != "" {
+			reasoningEffort = target.ReasoningEffort
 		}
 		if err := (modelConfigValidator{
 			provider:        provider,
@@ -1914,14 +1951,9 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		}).Validate(); err != nil {
 			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
-		existingByProvider, err := a.findModelByProvider(storeUserID, provider)
-		if err != nil {
-			return fmt.Sprintf(`{"error":"failed to inspect existing model configs: %s"}`, err)
-		}
 		excludeID := ""
-		if existingByProvider != nil {
-			modelID = existingByProvider.ID
-			excludeID = existingByProvider.ID
+		if target != nil {
+			excludeID = target.ID
 		}
 		capabilityUpdate := store.ModelCapabilityUpdate{
 			ContextWindow:   args.ContextWindow,
@@ -1930,12 +1962,12 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if args.ContextWindow != nil || args.MaxOutputTokens != nil {
 			effectiveContext := store.DefaultContextWindow
 			effectiveMaxOutput := store.DefaultMaxOutputTokens
-			if existingByProvider != nil {
-				if existingByProvider.ContextWindow > 0 {
-					effectiveContext = existingByProvider.ContextWindow
+			if target != nil {
+				if target.ContextWindow > 0 {
+					effectiveContext = target.ContextWindow
 				}
-				if existingByProvider.MaxOutputTokens > 0 {
-					effectiveMaxOutput = existingByProvider.MaxOutputTokens
+				if target.MaxOutputTokens > 0 {
+					effectiveMaxOutput = target.MaxOutputTokens
 				}
 			}
 			if args.ContextWindow != nil {
@@ -1955,11 +1987,11 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
 		// A4-01: create with an existing provider is an upsert. The capability
-		// shrink gate must run here exactly like the update branch, otherwise a
-		// create call can silently shrink a running trader's model.
+		// shrink gate must run here exactly like the update branch, and it must
+		// use the same target row the store will write (A5-01).
 		var capabilityAffected []kernel.ModelCapabilityImpact
-		if existingByProvider != nil && enabled {
-			updated := *existingByProvider
+		if target != nil && enabled {
+			updated := *target
 			if args.ContextWindow != nil {
 				updated.ContextWindow = *args.ContextWindow
 			}
@@ -1967,15 +1999,18 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				updated.MaxOutputTokens = *args.MaxOutputTokens
 			}
 			updated.ReasoningEffort = reasoningEffort
-			affected, blockedJSON := a.checkModelCapabilityBeforeWrite(storeUserID, existingByProvider, &updated, args.Force)
+			affected, blockedJSON := a.checkModelCapabilityBeforeWrite(storeUserID, target, &updated, args.Force)
 			if blockedJSON != "" {
 				return blockedJSON
 			}
 			capabilityAffected = affected
 		}
-		if err := a.store.AIModel().UpdateWithNameAndCapability(
+		// A5-03: new rows use the explicit provider; existing rows are resolved
+		// by the store from the same id the gate just validated.
+		targetID, writeErr := a.store.AIModel().UpsertWithProvider(
 			storeUserID,
 			modelID,
+			provider,
 			name,
 			enabled,
 			strings.TrimSpace(args.APIKey),
@@ -1983,27 +2018,21 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			customModelName,
 			reasoningEffort,
 			capabilityUpdate,
-		); err != nil {
+		)
+		if writeErr != nil {
 			if len(capabilityAffected) > 0 {
-				return a.modelWriteFailedAfterStoppingJson("create", capabilityAffected, err)
+				return a.modelWriteFailedAfterStoppingJson("create", capabilityAffected, writeErr)
 			}
-			return fmt.Sprintf(`{"error":"failed to create model config: %s"}`, err)
+			return fmt.Sprintf(`{"error":"failed to create model config: %s"}`, writeErr)
 		}
-		if a.traderManager != nil && existingByProvider != nil {
+		if a.traderManager != nil && target != nil {
 			if len(capabilityAffected) > 0 {
-				a.scheduleModelReload(storeUserID, []string{existingByProvider.ID})
+				a.scheduleModelReload(storeUserID, []string{targetID})
 			} else {
-				_ = a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{existingByProvider.ID})
+				_ = a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{targetID})
 			}
 		}
-		createdID := modelID
-		if modelID == provider {
-			createdID = fmt.Sprintf("%s_%s", storeUserID, provider)
-		}
-		model, err := a.store.AIModel().Get(storeUserID, createdID)
-		if err != nil {
-			model, err = a.store.AIModel().Get(storeUserID, modelID)
-		}
+		model, err := a.store.AIModel().Get(storeUserID, targetID)
 		if err != nil {
 			return fmt.Sprintf(`{"error":"model created but failed to reload: %s"}`, err)
 		}

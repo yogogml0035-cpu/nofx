@@ -473,6 +473,109 @@ func TestAgentCreateUpsertForceDuplicateNameDoesNotStopTrader(t *testing.T) {
 	require.Equal(t, 1_000_000, model.ContextWindow)
 }
 
+// A5-01: create with a model_id that resolves to another provider's row must
+// be rejected before any write. The store would otherwise update that row while
+// the probe only looked at provider==args.Provider.
+func TestAgentCreateModelIDCrossProviderRejected(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+
+	cases := []struct {
+		name string
+		args string
+	}{
+		{"exact other provider id", `{"action":"create","provider":"qwen","model_id":"model-1","name":"Qwen","api_key":"sk-test-qwen-123456","custom_model_name":"qwen3-max","context_window":128000,"max_output_tokens":65536}`},
+		{"legacy provider slug", `{"action":"create","provider":"qwen","model_id":"deepseek","name":"Qwen","api_key":"sk-test-qwen-123456","custom_model_name":"qwen3-max","context_window":128000,"max_output_tokens":65536}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := a.toolManageModelConfig("default", tc.args)
+			var payload struct {
+				Code              string `json:"code"`
+				ModelID           string `json:"model_id"`
+				ExistingProvider  string `json:"existing_provider"`
+				RequestedProvider string `json:"requested_provider"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
+			require.Equal(t, "MODEL_PROVIDER_MISMATCH", payload.Code, result)
+			require.Equal(t, "model-1", payload.ModelID)
+			require.Equal(t, "deepseek", payload.ExistingProvider)
+			require.Equal(t, "qwen", payload.RequestedProvider)
+
+			model, err := st.AIModel().Get("default", "model-1")
+			require.NoError(t, err)
+			require.Equal(t, 1_000_000, model.ContextWindow, "cross-provider create must not rewrite the row")
+			require.Equal(t, "deepseek", model.Provider)
+			trader, err := st.Trader().GetByID("trader-1")
+			require.NoError(t, err)
+			require.True(t, trader.IsRunning)
+			instance, err := a.traderManager.GetTrader("trader-1")
+			require.NoError(t, err)
+			ctx, _, _ := instance.ModelCapability()
+			require.Equal(t, 1_000_000, ctx, "the running client must keep its window")
+		})
+	}
+}
+
+// A5-01: the same conflict through the real LLM tool dispatch path.
+func TestAgentCreateModelIDCrossProviderRejectedThroughToolDispatch(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+	result := a.handleToolCall(context.Background(), "default", 0, "zh", mcp.ToolCall{
+		ID: "call-1", Type: "function",
+		Function: mcp.ToolCallFunction{Name: "manage_model_config", Arguments: `{"action":"create","provider":"qwen","model_id":"model-1","name":"Qwen","api_key":"sk-test-qwen-123456","custom_model_name":"qwen3-max","context_window":128000,"max_output_tokens":65536}`},
+	})
+	require.Contains(t, result, `"code":"MODEL_PROVIDER_MISMATCH"`, result)
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, model.ContextWindow)
+	require.NotContains(t, result, `"status":"ok"`, result)
+}
+
+// A5-01 X1d: after a rejected cross-provider create, a benign rename must not
+// hot-swap a smaller window into the running trader.
+func TestAgentCreateRejectedThenRenameKeepsRunningWindow(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+
+	_ = a.toolManageModelConfig("default", `{"action":"create","provider":"qwen","model_id":"model-1","name":"Qwen","api_key":"sk-test-qwen-123456","custom_model_name":"qwen3-max","context_window":128000,"max_output_tokens":65536}`)
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","name":"Renamed"}`)
+	require.NotContains(t, result, `"error"`, result)
+
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, model.ContextWindow)
+	instance, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
+	ctx, _, _ := instance.ModelCapability()
+	require.Equal(t, 1_000_000, ctx, "a rename must not apply the rejected smaller window")
+}
+
+// A5-03: a custom model_id on a genuinely new row must use the explicit
+// provider instead of guessing it from the id.
+func TestAgentCreateCustomModelIDUsesExplicitProvider(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	result := a.toolManageModelConfig("default", `{"action":"create","provider":"qwen","model_id":"my-model","name":"My Model","api_key":"sk-test-qwen-123456","custom_model_name":"qwen3-max","context_window":128000,"max_output_tokens":65536}`)
+	require.NotContains(t, result, `"error"`, result)
+	model, err := st.AIModel().Get("default", "my-model")
+	require.NoError(t, err)
+	require.Equal(t, "qwen", model.Provider)
+	require.Equal(t, 128_000, model.ContextWindow)
+}
+
+// A5-04: a name/key-only create-upsert must keep the stored reasoning effort.
+func TestAgentCreateUpsertKeepsReasoningEffort(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, false)
+	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").
+		UpdateColumns(map[string]any{"reasoning_effort": "high"}).Error)
+
+	result := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Renamed","api_key":"sk-test"}`)
+	require.NotContains(t, result, `"error"`, result)
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.Equal(t, "high", model.ReasoningEffort)
+}
+
 // A4-05: an Agent force write failure must report that affected traders were
 // already stopped, not just a generic store error.
 func TestAgentForceWriteFailureReportsStoppedTraders(t *testing.T) {
