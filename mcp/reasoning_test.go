@@ -1,6 +1,10 @@
 package mcp
 
-import "testing"
+import (
+	"os"
+	"strings"
+	"testing"
+)
 
 func TestDesiredOutputTokenBudgetRaisesToFloor(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "")
@@ -51,5 +55,24 @@ func TestEffectiveOutputTokenBudgetIsTheWireBudget(t *testing.T) {
 	}
 	if got := EffectiveOutputTokenBudget(ReasoningEffortMax, 65_536); got != 32_000 {
 		t.Fatalf("generic max effort budget = %d, want 32000", got)
+	}
+}
+
+func TestDefaultComposeDoesNotPinAIMaxTokensBelowEffortFloor(t *testing.T) {
+	for _, file := range []string{"../docker-compose.yml", "../docker-compose.prod.yml", "../docker-compose.stable.yml"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		for lineNo, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "- AI_MAX_TOKENS=") || strings.HasPrefix(trimmed, "AI_MAX_TOKENS=") {
+				t.Fatalf("%s:%d still pins AI_MAX_TOKENS; it must be an optional explicit cap, not a default that suppresses the effort floor: %s",
+					file, lineNo+1, trimmed)
+			}
+		}
 	}
 }
