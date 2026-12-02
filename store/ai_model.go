@@ -139,6 +139,32 @@ func (s *AIModelStore) ListEnabled(userID string) ([]*AIModel, error) {
 	return models, nil
 }
 
+// ListByIDs retrieves the visible model rows matching exact ids. Missing ids are
+// ignored so a stale trader binding cannot break strategy warnings.
+func (s *AIModelStore) ListByIDs(userID string, ids []string) ([]*AIModel, error) {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	var models []*AIModel
+	if err := s.db.Where("user_id = ? AND id IN ?", userID, unique).Find(&models).Error; err != nil {
+		return nil, err
+	}
+	return models, nil
+}
+
 // Get retrieves a single AI model
 func (s *AIModelStore) Get(userID, modelID string) (*AIModel, error) {
 	if modelID == "" {
@@ -406,9 +432,15 @@ func (s *AIModelStore) UpdateWithNameAndCapability(userID, id, name string, enab
 	return s.db.Create(newModel).Error
 }
 
+// ErrModelCapabilityConflict means a concurrent update changed the other half of
+// the capability pair between validation and write. The caller should reload
+// and retry; no invalid pair was persisted.
+var ErrModelCapabilityConflict = errors.New("model capability changed concurrently; reload and retry")
+
 // applyModelUpdates writes the shared field set for an existing row. Capability
-// pointers are added only when supplied so an update that does not mention the
-// capability fields leaves the stored values untouched.
+// fields are applied with one conditional UPDATE so the read-validate-write
+// sequence cannot interleave with another partial update and persist
+// max_output > context_window.
 func (s *AIModelStore) applyModelUpdates(existing *AIModel, name string, enabled bool, apiKey, customAPIURL, customModelName, normalizedEffort string, capability ModelCapabilityUpdate) error {
 	updates := map[string]interface{}{
 		"enabled":           enabled,
@@ -425,13 +457,59 @@ func (s *AIModelStore) applyModelUpdates(existing *AIModel, name string, enabled
 	if apiKey != "" {
 		updates["api_key"] = crypto.EncryptedString(apiKey)
 	}
-	if capability.ContextWindow != nil {
-		updates["context_window"] = *capability.ContextWindow
+
+	if capability.ContextWindow == nil && capability.MaxOutputTokens == nil {
+		return s.db.Model(existing).Updates(updates).Error
 	}
-	if capability.MaxOutputTokens != nil {
-		updates["max_output_tokens"] = *capability.MaxOutputTokens
-	}
-	return s.db.Model(existing).Updates(updates).Error
+
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var result *gorm.DB
+		switch {
+		case capability.ContextWindow != nil && capability.MaxOutputTokens != nil:
+			result = tx.Exec(
+				`UPDATE ai_models SET context_window = CAST(? AS BIGINT), max_output_tokens = CAST(? AS BIGINT)
+				 WHERE user_id = ? AND id = ? AND CAST(? AS BIGINT) > 0 AND CAST(? AS BIGINT) > 0
+				   AND CAST(? AS BIGINT) <= CAST(? AS BIGINT)`,
+				*capability.ContextWindow, *capability.MaxOutputTokens,
+				existing.UserID, existing.ID,
+				*capability.ContextWindow, *capability.MaxOutputTokens,
+				*capability.MaxOutputTokens, *capability.ContextWindow,
+			)
+		case capability.ContextWindow != nil:
+			result = tx.Exec(
+				`UPDATE ai_models SET context_window = CAST(? AS BIGINT)
+				 WHERE user_id = ? AND id = ? AND CAST(? AS BIGINT) > 0
+				   AND (CASE WHEN max_output_tokens > 0 THEN max_output_tokens ELSE CAST(? AS BIGINT) END)
+				       <= CAST(? AS BIGINT)`,
+				*capability.ContextWindow,
+				existing.UserID, existing.ID,
+				*capability.ContextWindow, DefaultMaxOutputTokens, *capability.ContextWindow,
+			)
+		default:
+			result = tx.Exec(
+				`UPDATE ai_models SET max_output_tokens = CAST(? AS BIGINT)
+				 WHERE user_id = ? AND id = ? AND CAST(? AS BIGINT) > 0
+				   AND CAST(? AS BIGINT) <= (CASE WHEN context_window > 0 THEN context_window ELSE CAST(? AS BIGINT) END)`,
+				*capability.MaxOutputTokens,
+				existing.UserID, existing.ID,
+				*capability.MaxOutputTokens, *capability.MaxOutputTokens, DefaultContextWindow,
+			)
+		}
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			var current AIModel
+			if err := tx.Where("user_id = ? AND id = ?", existing.UserID, existing.ID).First(&current).Error; err != nil {
+				return err
+			}
+			return ErrModelCapabilityConflict
+		}
+		if err := tx.Model(&AIModel{}).Where("user_id = ? AND id = ?", existing.UserID, existing.ID).Updates(updates).Error; err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 func (s *AIModelStore) Create(userID, id, name, provider string, enabled bool, apiKey, customAPIURL string) error {

@@ -18,12 +18,12 @@ const (
 	// with a 1M window.
 	DefaultContextWindow = 1_000_000
 
-	// DefaultMaxOutputTokens is the completion ceiling every model gets unless
-	// the model configuration overrides it. It stays above the largest wire
-	// output budget the request layer can send today (Claude max effort
-	// thinking budget + answer = 36,864), so it never lowers an existing
-	// capability.
-	DefaultMaxOutputTokens = 65_536
+	// DefaultMaxOutputTokens is the per-request output ceiling every model gets
+	// unless the model configuration overrides it. The request layer sends the
+	// smaller of this, AI_MAX_TOKENS (when set) and the effort budget; thinking
+	// and the visible answer share it. The canonical constant lives in mcp so
+	// raw clients without a model row use the same value.
+	DefaultMaxOutputTokens = mcp.DefaultMaxOutputTokens
 )
 
 // Capability source labels used in logs and API responses.
@@ -143,7 +143,7 @@ func CapabilityClientOptions(effort string, capability ModelCapability) []mcp.Cl
 // set, so it must never invent provider families the user has not configured.
 func (e TokenEstimate) WithModelLimits(models []*AIModel) TokenEstimate {
 	e.DefaultContextLimit = DefaultContextWindow
-	e.DefaultOutputBudget = mcp.OutputTokenBudget(DefaultReasoningEffort)
+	e.DefaultOutputBudget = mcp.EffectiveOutputTokenBudget(DefaultReasoningEffort, DefaultMaxOutputTokens)
 	e.ModelLimits = BuildModelLimits(e.Total, models)
 	return e
 }
@@ -169,13 +169,17 @@ func BuildModelLimits(total int, models []*AIModel) []ModelLimit {
 		seen[key] = struct{}{}
 
 		capability := model.Capability()
-		outputBudget := mcp.WireOutputTokenBudget(model.Provider, model.ReasoningEffort)
+		desiredOutput := mcp.DesiredOutputTokenBudget(model.ReasoningEffort)
+		outputBudget := mcp.EffectiveOutputTokenBudget(model.ReasoningEffort, capability.MaxOutputTokens)
+		outputCapped := desiredOutput > outputBudget
 		required := total + outputBudget
 		pct := required * 100 / capability.ContextWindow
-		level := "ok"
-		if pct >= 100 {
+		contextExceeded := required > capability.ContextWindow
+		invalidCapability := capability.Source == CapabilitySourceClampedToWindow
+		level := levelForUsage(pct)
+		if contextExceeded {
 			level = "danger"
-		} else if pct >= 80 {
+		} else if (outputCapped || invalidCapability) && level == "ok" {
 			level = "warning"
 		}
 		name := strings.TrimSpace(model.Name)
@@ -186,13 +190,17 @@ func BuildModelLimits(total int, models []*AIModel) []ModelLimit {
 			name = model.ID
 		}
 		limits = append(limits, ModelLimit{
-			ID:           model.ID,
-			Name:         name,
-			ContextLimit: capability.ContextWindow,
-			OutputBudget: outputBudget,
-			Required:     required,
-			UsagePct:     pct,
-			Level:        level,
+			ID:                  model.ID,
+			Name:                name,
+			ContextLimit:        capability.ContextWindow,
+			DesiredOutputBudget: desiredOutput,
+			OutputBudget:        outputBudget,
+			OutputCapped:        outputCapped,
+			ContextExceeded:     contextExceeded,
+			InvalidCapability:   invalidCapability,
+			Required:            required,
+			UsagePct:            pct,
+			Level:               level,
 		})
 	}
 	sort.Slice(limits, func(i, j int) bool {
@@ -207,25 +215,30 @@ func BuildModelLimits(total int, models []*AIModel) []ModelLimit {
 	return limits
 }
 
-// DefaultModelLimit is the pseudo-limit used when a user has no enabled models
-// to compare against. Warnings never name it; it only keeps the hard rejection
-// bound (a config larger than the 1M default is still unrunnable).
+// DefaultModelLimit is the pseudo-limit used as a display reference when no
+// model is bound. It never blocks a save: an unbound strategy is evaluated
+// against the global default only for the UI bar.
 func DefaultModelLimit(total int) ModelLimit {
-	outputBudget := mcp.OutputTokenBudget(DefaultReasoningEffort)
+	desired := mcp.DesiredOutputTokenBudget(DefaultReasoningEffort)
+	outputBudget := mcp.EffectiveOutputTokenBudget(DefaultReasoningEffort, DefaultMaxOutputTokens)
 	required := total + outputBudget
 	return ModelLimit{
-		Name:         "",
-		ContextLimit: DefaultContextWindow,
-		OutputBudget: outputBudget,
-		Required:     required,
-		UsagePct:     required * 100 / DefaultContextWindow,
-		Level:        levelForUsage(required * 100 / DefaultContextWindow),
+		Name:                "",
+		ContextLimit:        DefaultContextWindow,
+		DesiredOutputBudget: desired,
+		OutputBudget:        outputBudget,
+		OutputCapped:        desired > outputBudget,
+		Required:            required,
+		UsagePct:            required * 100 / DefaultContextWindow,
+		Level:               levelForUsage(required * 100 / DefaultContextWindow),
 	}
 }
 
+// levelForUsage treats 100% as "at the limit" (warning), not as an overflow.
+// The gates allow exactly equal to the window; danger starts above it.
 func levelForUsage(pct int) string {
 	switch {
-	case pct >= 100:
+	case pct > 100:
 		return "danger"
 	case pct >= 80:
 		return "warning"
@@ -234,16 +247,16 @@ func levelForUsage(pct int) string {
 	}
 }
 
-// ExceedsAllModelLimits reports whether the estimate plus its output budget does
-// not fit any of the supplied models. With no supplied models it falls back to
-// the global default, so a config beyond 1M is still rejected before it is
-// stored.
+// ExceedsAllModelLimits reports whether the estimate does not fit any model
+// actually bound to the strategy. With no bound models it returns false: an
+// unbound strategy template must not be blocked by a default the user has not
+// bound to a trader yet.
 func (e TokenEstimate) ExceedsAllModelLimits() bool {
 	if len(e.ModelLimits) == 0 {
-		return DefaultModelLimit(e.Total).Required > DefaultContextWindow
+		return false
 	}
 	for _, limit := range e.ModelLimits {
-		if limit.Required <= limit.ContextLimit {
+		if !limit.ContextExceeded {
 			return false
 		}
 	}
@@ -255,9 +268,113 @@ func (e TokenEstimate) ExceedsAllModelLimits() bool {
 func (e TokenEstimate) ExceededModelLimits() []ModelLimit {
 	exceeded := make([]ModelLimit, 0, len(e.ModelLimits))
 	for _, limit := range e.ModelLimits {
-		if limit.Required > limit.ContextLimit {
+		if limit.ContextExceeded {
 			exceeded = append(exceeded, limit)
 		}
 	}
 	return exceeded
+}
+
+// OutputCappedModelLimits returns models whose desired output budget was
+// truncated by the model's max output. It is informational, never a blocker.
+func (e TokenEstimate) OutputCappedModelLimits() []ModelLimit {
+	capped := make([]ModelLimit, 0, len(e.ModelLimits))
+	for _, limit := range e.ModelLimits {
+		if limit.OutputCapped {
+			capped = append(capped, limit)
+		}
+	}
+	return capped
+}
+
+// InvalidModelLimits returns legacy rows whose stored max output exceeded the
+// stored context. Resolution clamps them at runtime; the API surfaces a notice.
+func (e TokenEstimate) InvalidModelLimits() []ModelLimit {
+	invalid := make([]ModelLimit, 0, len(e.ModelLimits))
+	for _, limit := range e.ModelLimits {
+		if limit.InvalidCapability {
+			invalid = append(invalid, limit)
+		}
+	}
+	return invalid
+}
+
+// StrategyTokenWarnings returns the localized save-time warnings for the models
+// actually bound to a strategy: context overflow (blocker), output budget capped
+// by the model max output (informational), and legacy invalid rows.
+func (e TokenEstimate) StrategyTokenWarnings(lang string) []string {
+	var warnings []string
+	if exceeded := e.ExceededModelLimits(); len(exceeded) > 0 {
+		labels := make([]string, 0, len(exceeded))
+		for _, limit := range exceeded {
+			if lang == "zh" {
+				labels = append(labels, fmt.Sprintf("%s（窗口 %d，输出预算 %d）", limit.Name, limit.ContextLimit, limit.OutputBudget))
+			} else {
+				labels = append(labels, fmt.Sprintf("%s (window %d, output budget %d)", limit.Name, limit.ContextLimit, limit.OutputBudget))
+			}
+		}
+		if lang == "zh" {
+			warnings = append(warnings, fmt.Sprintf(
+				"当前配置估算 %d tokens（按各模型有效输出预算后），超过以下模型的上下文上限：%s；绑定这些模型运行时会被 token 门禁拦截",
+				e.Total, strings.Join(labels, "、")))
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"Estimated %d tokens (with each model's effective output budget) exceeds the context limit of: %s; runs bound to these models will be blocked by the token gate",
+				e.Total, strings.Join(labels, ", ")))
+		}
+	}
+	if capped := e.OutputCappedModelLimits(); len(capped) > 0 {
+		labels := make([]string, 0, len(capped))
+		for _, limit := range capped {
+			if lang == "zh" {
+				labels = append(labels, fmt.Sprintf("%s（期望 %d，按有效输出上限截断为 %d）", limit.Name, limit.DesiredOutputBudget, limit.OutputBudget))
+			} else {
+				labels = append(labels, fmt.Sprintf("%s (requested %d, capped at effective output %d)", limit.Name, limit.DesiredOutputBudget, limit.OutputBudget))
+			}
+		}
+		if lang == "zh" {
+			warnings = append(warnings, fmt.Sprintf(
+				"以下模型的输出预算超过有效输出上限（模型最大输出或 AI_MAX_TOKENS），运行时会按上限截断（思考与正文共享该预算）：%s",
+				strings.Join(labels, "、")))
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"Output budget exceeds the effective output limit (model max output or AI_MAX_TOKENS) for: %s; requests run at the cap (thinking and the reply share this budget)",
+				strings.Join(labels, ", ")))
+		}
+	}
+	if invalid := e.InvalidModelLimits(); len(invalid) > 0 {
+		labels := make([]string, 0, len(invalid))
+		for _, limit := range invalid {
+			labels = append(labels, limit.Name)
+		}
+		if lang == "zh" {
+			warnings = append(warnings, fmt.Sprintf(
+				"以下模型的最大输出配置无效（最大输出大于上下文窗口），运行时按窗口安全截断，请重新保存模型配置：%s",
+				strings.Join(labels, "、")))
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"Invalid max-output configuration for: %s; runtime clamps it to the context window. Re-save the model configuration.",
+				strings.Join(labels, ", ")))
+		}
+	}
+	return warnings
+}
+
+// StrategyTokenRejectionMessage is the localized 400/agent message when every
+// bound model is too small. It names the models and windows that triggered it.
+func (e TokenEstimate) StrategyTokenRejectionMessage(lang string) string {
+	labels := make([]string, 0, len(e.ExceededModelLimits()))
+	for _, limit := range e.ExceededModelLimits() {
+		if lang == "zh" {
+			labels = append(labels, fmt.Sprintf("%s（窗口 %d）", limit.Name, limit.ContextLimit))
+		} else {
+			labels = append(labels, fmt.Sprintf("%s (window %d)", limit.Name, limit.ContextLimit))
+		}
+	}
+	if lang == "zh" {
+		return fmt.Sprintf("当前配置估算 %d tokens + 有效输出预算，超过所有绑定模型的上下文窗口：%s。请降低 K 线根数、币种数量或时间周期，或在模型配置中提高上下文窗口。",
+			e.Total, strings.Join(labels, "、"))
+	}
+	return fmt.Sprintf("Estimated %d tokens plus the effective output budget exceeds every bound model context window: %s. Reduce coins, timeframes, or K-line count, or raise the model context window.",
+		e.Total, strings.Join(labels, ", "))
 }

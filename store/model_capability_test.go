@@ -1,7 +1,11 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -78,18 +82,19 @@ func TestBuildModelLimitsDeduplicatesAndSorts(t *testing.T) {
 	}
 }
 
-func TestExceedsAllModelLimitsFallsBackToDefault(t *testing.T) {
-	// With no enabled models, the hard bound is the global 1M default.
-	fits := (TokenEstimate{Total: 990_000}).WithModelLimits(nil)
-	if fits.ExceedsAllModelLimits() {
-		t.Fatal("990K + 10K output must fit the default 1M window")
-	}
-	exceeds := (TokenEstimate{Total: 1_000_000}).WithModelLimits(nil)
-	if !exceeds.ExceedsAllModelLimits() {
-		t.Fatal("1M input + output budget must exceed the default 1M window")
+func TestExceedsAllModelLimitsOnlyBlocksBoundModels(t *testing.T) {
+	// A strategy template with no bound trader must never be blocked, even if a
+	// default 1M reference would overflow.
+	noBindings := (TokenEstimate{Total: 3_000_000}).WithModelLimits(nil)
+	if noBindings.ExceedsAllModelLimits() {
+		t.Fatal("an unbound strategy must not be blocked by the default reference")
 	}
 
-	// A user with a 2M model can store what the default would reject.
+	oneMillion := &AIModel{ID: "m", Name: "1M", ContextWindow: 1_000_000, MaxOutputTokens: 65_536}
+	if !(TokenEstimate{Total: 1_000_000}).WithModelLimits([]*AIModel{oneMillion}).ExceedsAllModelLimits() {
+		t.Fatal("1M input + output budget must exceed a bound 1M model")
+	}
+
 	twoMillion := &AIModel{ID: "big", Name: "2M", ContextWindow: 2_000_000, MaxOutputTokens: 65_536}
 	if (TokenEstimate{Total: 1_500_000}).WithModelLimits([]*AIModel{twoMillion}).ExceedsAllModelLimits() {
 		t.Fatal("1.5M config must fit a configured 2M model")
@@ -230,4 +235,124 @@ func TestLegacyDatabaseSchemaGainsCapabilityColumns(t *testing.T) {
 	require.Equal(t, "sk-legacy", string(model.APIKey))
 	require.Equal(t, DefaultContextWindow, model.Capability().ContextWindow)
 	require.Equal(t, DefaultMaxOutputTokens, model.Capability().MaxOutputTokens)
+}
+
+func TestConcurrentCapabilityUpdatesNeverPersistInvalidPair(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "models.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	require.NoError(t, st.AIModel().UpdateWithName(apiUserForStoreTest(), "default_deepseek", "DeepSeek", true, "sk-test", "", "m", "low"))
+	contextWindow := 1_000_000
+	maxOutput := 65_536
+	require.NoError(t, st.AIModel().UpdateWithNameAndCapability(
+		apiUserForStoreTest(), "default_deepseek", "", true, "", "", "", "",
+		ModelCapabilityUpdate{ContextWindow: &contextWindow, MaxOutputTokens: &maxOutput},
+	))
+
+	const rounds = 80
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	var expectedRejections int32
+	var failures int32
+	for i := 0; i < rounds; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			var update ModelCapabilityUpdate
+			if i%2 == 0 {
+				ctx := 1_000_000
+				max := 900_000
+				update = ModelCapabilityUpdate{ContextWindow: &ctx, MaxOutputTokens: &max}
+			} else {
+				ctx := 100_000
+				update = ModelCapabilityUpdate{ContextWindow: &ctx}
+			}
+			if err := st.AIModel().UpdateWithNameAndCapability(
+				apiUserForStoreTest(), "default_deepseek", "", true, "", "", "", "", update,
+			); err != nil {
+				if errors.Is(err, ErrModelCapabilityConflict) || strings.Contains(err.Error(), "must not exceed") {
+					// A context-only update can legitimately become invalid when the
+					// concurrent full-pair request already raised max_output.
+					atomic.AddInt32(&expectedRejections, 1)
+				} else {
+					atomic.AddInt32(&failures, 1)
+					t.Logf("unexpected update error: %v", err)
+				}
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	stored, err := st.AIModel().Get(apiUserForStoreTest(), "default_deepseek")
+	require.NoError(t, err)
+	require.Greater(t, stored.ContextWindow, 0)
+	require.Greater(t, stored.MaxOutputTokens, 0)
+	require.LessOrEqual(t, stored.MaxOutputTokens, stored.ContextWindow,
+		"concurrent partial updates must not persist max_output > context (%d/%d)",
+		stored.MaxOutputTokens, stored.ContextWindow)
+	t.Logf("concurrent capability rounds=%d expected_rejections=%d other_failures=%d final=%d/%d",
+		rounds, expectedRejections, failures, stored.ContextWindow, stored.MaxOutputTokens)
+}
+
+func TestBuildModelLimitsCapsOutputBudgetAtModelMax(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	models := []*AIModel{{ID: "small", Name: "8K out", ContextWindow: 1_000_000, MaxOutputTokens: 8_000, ReasoningEffort: "high"}}
+	limits := BuildModelLimits(100, models)
+	if len(limits) != 1 {
+		t.Fatalf("limits = %d", len(limits))
+	}
+	limit := limits[0]
+	if limit.DesiredOutputBudget != 16_000 || limit.OutputBudget != 8_000 || !limit.OutputCapped {
+		t.Fatalf("output cap = %+v, want desired 16000 capped to 8000", limit)
+	}
+	if limit.ContextExceeded {
+		t.Fatalf("small prompt must not be context-exceeded: %+v", limit)
+	}
+}
+
+func TestBuildModelLimitsExactWindowIsWarningNotDanger(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	model := &AIModel{ID: "exact", Name: "exact", ContextWindow: 100_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"}
+	// desired=10000, so total 90000 makes required exactly 100000.
+	limits := BuildModelLimits(90_000, []*AIModel{model})
+	if len(limits) != 1 {
+		t.Fatalf("limits = %d", len(limits))
+	}
+	if limits[0].Level != "warning" || limits[0].ContextExceeded || limits[0].UsagePct != 100 {
+		t.Fatalf("exact window = %+v, want warning/not-exceeded/100%%", limits[0])
+	}
+	if len((TokenEstimate{Total: 90_000}).WithModelLimits([]*AIModel{model}).ExceededModelLimits()) != 0 {
+		t.Fatal("exact window must not be reported as exceeded")
+	}
+}
+
+func TestStrategyTokenWarningsIncludeOutputCapWithoutBlocking(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	model := &AIModel{ID: "small", Name: "Small 8K", ContextWindow: 1_000_000, MaxOutputTokens: 8_000, ReasoningEffort: "high"}
+	estimate := (TokenEstimate{Total: 10_000}).WithModelLimits([]*AIModel{model})
+	if estimate.ExceedsAllModelLimits() {
+		t.Fatal("output cap must not block a strategy that fits the context window")
+	}
+	warnings := estimate.StrategyTokenWarnings("zh")
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want one output-cap warning", warnings)
+	}
+	if !strings.Contains(warnings[0], "Small 8K") || !strings.Contains(warnings[0], "8000") || !strings.Contains(warnings[0], "16000") {
+		t.Fatalf("warning must name the model, desired and effective budgets: %q", warnings[0])
+	}
+}
+
+func TestStrategyTokenWarningsExactWindowIsNotAWarning(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	model := &AIModel{ID: "exact", Name: "Exact", ContextWindow: 100_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"}
+	estimate := (TokenEstimate{Total: 90_000}).WithModelLimits([]*AIModel{model})
+	if warnings := estimate.StrategyTokenWarnings("zh"); len(warnings) != 0 {
+		t.Fatalf("exact-window config must not warn, got %v", warnings)
+	}
+	if estimate.ExceedsAllModelLimits() {
+		t.Fatal("exact-window config must not be blocked")
+	}
 }

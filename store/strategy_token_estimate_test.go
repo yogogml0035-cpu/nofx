@@ -76,9 +76,9 @@ func TestExceedsAllModelLimits(t *testing.T) {
 		t.Fatal("expected an exceeded model entry")
 	}
 
-	// With no models configured the same global default is the hard bound.
-	if !cfg.EstimateTokens().ExceedsAllModelLimits() {
-		t.Fatal("no-model estimate beyond 1M must exceed the default bound")
+	// An unbound strategy template is not blocked by the default reference.
+	if cfg.EstimateTokens().ExceedsAllModelLimits() {
+		t.Fatal("an unbound strategy must not be blocked")
 	}
 
 	cfg.Indicators.Klines.PrimaryCount = MinKlineCount

@@ -1058,13 +1058,17 @@ type TokenBreakdown struct {
 
 // ModelLimit shows token usage against a specific configured model's window.
 type ModelLimit struct {
-	ID           string `json:"id,omitempty"`
-	Name         string `json:"name"`
-	ContextLimit int    `json:"context_limit"`
-	OutputBudget int    `json:"output_budget"`
-	Required     int    `json:"required"`
-	UsagePct     int    `json:"usage_pct"`
-	Level        string `json:"level"` // "ok" | "warning" | "danger"
+	ID                  string `json:"id,omitempty"`
+	Name                string `json:"name"`
+	ContextLimit        int    `json:"context_limit"`
+	DesiredOutputBudget int    `json:"desired_output_budget"`
+	OutputBudget        int    `json:"output_budget"` // effective request budget
+	OutputCapped        bool   `json:"output_capped"`
+	ContextExceeded     bool   `json:"context_exceeded"`
+	InvalidCapability   bool   `json:"invalid_capability"`
+	Required            int    `json:"required"`
+	UsagePct            int    `json:"usage_pct"`
+	Level               string `json:"level"` // "ok" | "warning" | "danger"
 }
 
 // EstimateTokens estimates the total token count for a strategy configuration.
@@ -1165,7 +1169,7 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 		Breakdown:           breakdown,
 		Suggestions:         suggestions,
 		DefaultContextLimit: DefaultContextWindow,
-		DefaultOutputBudget: mcp.OutputTokenBudget(DefaultReasoningEffort),
+		DefaultOutputBudget: mcp.EffectiveOutputTokenBudget(DefaultReasoningEffort, DefaultMaxOutputTokens),
 	}
 }
 

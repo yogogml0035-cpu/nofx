@@ -274,3 +274,13 @@ func (s *TraderStore) ListByAIModelID(userID, aiModelID string) ([]*Trader, erro
 	}
 	return traders, nil
 }
+
+// ListByStrategyID gets traders bound to a specific strategy.
+func (s *TraderStore) ListByStrategyID(userID, strategyID string) ([]*Trader, error) {
+	var traders []*Trader
+	err := s.db.Where("user_id = ? AND strategy_id = ?", userID, strategyID).Find(&traders).Error
+	if err != nil {
+		return nil, err
+	}
+	return traders, nil
+}
