@@ -363,3 +363,29 @@ effective = min(desired, cap)
   未设置时 effort floor 生效；显式设置才是运维上限。
 - 增加配置检查测试，防止默认 compose 再次把 high/max floor 压到 8000。
 - `docs/token-estimation.zh-CN.md` 记录该语义与显式 env 的影响。
+
+### 8.8 第五轮修复（候选 56b12821 → 新候选）
+
+- **A4-01**：Agent `manage_model_config create` 命中 existing provider 时实际是 upsert，
+  现与 update 共用 `checkModelCapabilityBeforeWrite`；默认 blocked + affected_traders，
+  force 先 MarkStopped(`model_capability_reduced`)/Detach 再写。名称/key-only 不误停。
+- **A4-02**：`manage_model_config` tool schema 暴露 `force`（boolean，需用户明确确认）；
+  model_management 技能 create/update 增加 force 槽位与说明；blocked 响应带
+  `force_schema_available/force_requires_user_ok`。
+- **A4-03**：门禁用 `PromptLiveContext` 计入每个持仓的完整行情块（候选币同时为持仓时
+  由生产 BuildUserPrompt 跳过；同 symbol 多持仓逐仓重复）；额外 symbol 也生成同形状块。
+  启动/更新/保存/模型缩窗读取 DB 开仓与最近 10 笔平仓订单，并用
+  `last_prompt_input_tokens` 取下界；无绑定/读取失败回退 MaxPositions 保守上界。
+  实测 352K+3 持仓 561,615（真实 551,364）→400K/420K 拦截、1M 放行；10 持仓+50 订单
+  1,870,082→1M 拦截；无持仓 400K/420K 仍放行。
+- **A4-04/P3-2**：force 使用非阻塞 `AutoTrader.RequestStop` + `Manager.DetachTrader`，
+  DB MarkStopped 后立即返回，后台执行全量 Load + Reload（legacy slug 也会加载为
+  stopped 实例）；响应 `reload_pending=true`，2/10 trader 不再等待交易所超时。
+- **A4-05**：force 后写模型失败时 REST/Agent 返回 `stopped_traders`/`affected_traders`/
+  `warning`，明确已停止、需手动启动；文档同步。
+- **A4-06**：REST 409/force 文案按 `?lang`/`Accept-Language` 输出 zh/en/id；前端请求
+  携带 UI 语言；force 确认/成功 toast 三语；store 输出上限/无效能力告警补印尼语。
+- **B4 P3-1**：更新成功但 `start_blocked` 时 UI 显示 warning；`/api/my-traders` 返回
+  `last_stop_reason`，交易员卡片展示停止原因。
+- **B4 P3-4**：策略语言与界面语言约 0.4% 估算差保留为展示精度问题，保存门禁为最终权威；
+  见 token-estimation 文档。
