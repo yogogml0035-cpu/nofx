@@ -88,6 +88,29 @@ describe('TokenEstimateBar', () => {
     expect(style).not.toContain('246, 70, 93')
   })
 
+  it('shows the all-disabled notice and conservative factor note', async () => {
+    mockEstimate({
+      total: 1_000,
+      conservative_total: 1_200,
+      model_limits: [],
+      suggestions: [],
+      notices: ['All bound models are disabled; evaluating with the default 1M window; saving is not blocked'],
+      default_context_limit: 1_000_000,
+      default_output_budget: 10_000,
+    })
+
+    render(<TokenEstimateBar config={config} language="en" />)
+
+    await waitFor(
+      () =>
+        expect(screen.getByTestId('token-estimate-notice').textContent).toContain(
+          'All bound models are disabled'
+        ),
+      { timeout: 3000 }
+    )
+    expect(screen.getByText(/1\.20 render safety factor/)).toBeTruthy()
+  })
+
   it('falls back to the backend default window when no model is available', async () => {
     mockEstimate({
       total: 352_469,
