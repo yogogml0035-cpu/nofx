@@ -158,8 +158,9 @@ describe('TokenEstimateBar', () => {
 
     const notice = await screen.findByTestId('token-estimate-observed', {}, { timeout: 3000 })
     expect(notice.textContent).toContain('last real runtime prompt')
+    expect(notice.textContent).toContain('configuration estimate')
     expect(screen.getByText(/last real runtime prompt observation/)).toBeTruthy()
-    expect(screen.queryByText(/rendered prompt estimate/)).toBeNull()
+    expect(screen.queryByText(/render/i)).toBeNull()
   })
 
   it('falls back to the backend default window when no model is available', async () => {
