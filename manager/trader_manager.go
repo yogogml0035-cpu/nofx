@@ -445,13 +445,24 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 	fallback := make(map[string]struct{})
 	for _, modelID := range modelIDs {
 		model, err := st.AIModel().Get(userID, modelID)
-		if err != nil {
-			logger.Warnf("⚠️ Cannot reload model %s for in-place AI client swap: %v", modelID, err)
-			continue
+		traders, listErr := st.Trader().ListByAIModelID(userID, modelID)
+		if listErr != nil {
+			return fmt.Errorf("failed to list traders for model %s: %w", modelID, listErr)
 		}
-		traders, err := st.Trader().ListByAIModelID(userID, modelID)
-		if err != nil {
-			return fmt.Errorf("failed to list traders for model %s: %w", modelID, err)
+		if err != nil || !model.Enabled {
+			// A deleted/disabled model cannot keep a running trader alive; use the
+			// legacy remove+reload path, which skips disabled models.
+			if err != nil {
+				logger.Warnf("⚠️ Cannot reload model %s for in-place AI client swap: %v", modelID, err)
+			} else {
+				logger.Infof("ℹ️ Model %s is disabled; traders bound to it will be removed from memory", modelID)
+			}
+			for _, traderCfg := range traders {
+				if traderCfg != nil {
+					fallback[traderCfg.ID] = struct{}{}
+				}
+			}
+			continue
 		}
 		for _, traderCfg := range traders {
 			if traderCfg == nil {

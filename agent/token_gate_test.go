@@ -106,3 +106,16 @@ func TestAgentModelUpdateReloadsBoundTrader(t *testing.T) {
 	ctx, _, _ = after.ModelCapability()
 	require.Equal(t, 128_000, ctx)
 }
+
+func TestAgentModelDeleteRemovesBoundTraderFromMemory(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
+	_, err := a.traderManager.GetTrader("trader-1")
+	require.NoError(t, err)
+
+	result := a.toolManageModelConfig("default", `{"action":"delete","model_id":"model-1"}`)
+	require.NotContains(t, string(result), `"error"`, string(result))
+
+	_, err = a.traderManager.GetTrader("trader-1")
+	require.Error(t, err, "a trader bound to a deleted model must leave memory")
+}

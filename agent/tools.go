@@ -1965,6 +1965,11 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if err := a.store.AIModel().Delete(storeUserID, modelID); err != nil {
 			return fmt.Sprintf(`{"error":"failed to delete model config: %s"}`, err)
 		}
+		if a.traderManager != nil {
+			if reloadErr := a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{modelID}); reloadErr != nil {
+				a.log().Warn("failed to reload traders after model delete", "model_id", modelID, "error", reloadErr)
+			}
+		}
 		result, _ := json.Marshal(map[string]any{
 			"status":   "ok",
 			"action":   "delete",

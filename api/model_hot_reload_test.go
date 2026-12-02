@@ -170,3 +170,19 @@ func TestModelUpdateProviderKeyIsCaseInsensitive(t *testing.T) {
 	require.Len(t, models, 1, "case-insensitive provider fallback must not create a duplicate")
 	require.Equal(t, 128_000, models[0].ContextWindow)
 }
+
+func TestDisablingModelRemovesBoundTraderFromMemory(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "a_deepseek", "A", "deepseek", 1_000_000, 65_536)
+	createHotTrader(t, s, "trader-a", "a_deepseek")
+	loadHotTraders(t, s)
+	_, err := s.traderManager.GetTrader("trader-a")
+	require.NoError(t, err)
+
+	body := `{"models":{"a_deepseek":{"enabled":false,"api_key":"","custom_api_url":"","custom_model_name":"","reasoning_effort":"low"}}}`
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", body, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	_, err = s.traderManager.GetTrader("trader-a")
+	require.Error(t, err, "a trader bound to a disabled model must leave memory")
+}
