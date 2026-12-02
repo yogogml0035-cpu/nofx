@@ -93,14 +93,18 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		logger.Errorf("🚫 AI prompt rejected: %v", err)
 		return nil, err
 	}
+	if budget.OutputCapped {
+		logger.Infof("⚠️  AI output budget capped: desired %d -> effective %d (model max %d / AI_MAX_TOKENS); thinking and reply share the effective budget",
+			budget.DesiredOutputBudget, budget.OutputBudget, budget.MaxOutputTokens)
+	}
 	if pct := budget.UsagePercent(); pct >= 80 {
-		logger.Infof("⚠️  AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, capability=%s)",
+		logger.Infof("⚠️  AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, desired=%d, capped=%v, capability=%s)",
 			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
-			budget.OutputBudget, budget.CapabilitySource)
+			budget.OutputBudget, budget.DesiredOutputBudget, budget.OutputCapped, budget.CapabilitySource)
 	} else {
-		logger.Infof("🧮 AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, capability=%s)",
+		logger.Infof("🧮 AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, desired=%d, capped=%v, capability=%s)",
 			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
-			budget.OutputBudget, budget.CapabilitySource)
+			budget.OutputBudget, budget.DesiredOutputBudget, budget.OutputCapped, budget.CapabilitySource)
 	}
 
 	// 5. Call AI API

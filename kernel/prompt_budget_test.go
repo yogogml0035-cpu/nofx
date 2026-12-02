@@ -80,33 +80,66 @@ func TestCheckPromptBudgetConfiguredWindowBeatsGenericDeepSeekId(t *testing.T) {
 	}
 }
 
-func TestCheckPromptBudgetDefaultsTo65KOutputCeiling(t *testing.T) {
+func TestCheckPromptBudgetClampsToDefault65KOutputCeiling(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
 	client := mcp.NewClient(
 		mcp.WithProvider(mcp.ProviderOpenAI),
 		mcp.WithMaxTokens(70_000),
 	)
-	_, err := CheckPromptBudget(client, "short", "prompt")
-	if err == nil {
-		t.Fatal("expected the default 65,536 output ceiling to reject a 70,000 budget")
+	got, err := CheckPromptBudget(client, "short", "prompt")
+	if err != nil {
+		t.Fatalf("a large explicit budget should be clamped, not rejected: %v", err)
 	}
-	if !strings.Contains(err.Error(), "max output 65536") {
-		t.Fatalf("error must name the default max output, got: %v", err)
+	if got.OutputBudget != 65_536 {
+		t.Fatalf("OutputBudget = %d, want the model cap 65536", got.OutputBudget)
+	}
+	if !got.OutputCapped {
+		t.Fatal("clamped output must be marked capped")
 	}
 }
 
-func TestCheckPromptBudgetRejectsOutputBudgetAboveModelCap(t *testing.T) {
+func TestCheckPromptBudgetClampsToConfiguredModelCap(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
 	client := mcp.NewClient(
 		mcp.WithProvider(mcp.ProviderDeepSeek),
 		mcp.WithModel("DeepSeek-V4.1-Flash-1017"),
 		mcp.WithMaxTokens(400000),
-		mcp.WithMaxOutputTokens(393_216),
+		mcp.WithMaxOutputTokens(100_000),
 	)
-	_, err := CheckPromptBudget(client, "short", "prompt")
-	if err == nil {
-		t.Fatal("expected the output budget above 384K to be rejected")
+	got, err := CheckPromptBudget(client, "short", "prompt")
+	if err != nil {
+		t.Fatalf("output budget must be clamped to the model cap, not rejected: %v", err)
 	}
-	if !strings.Contains(err.Error(), "max output 393216") {
-		t.Fatalf("error must name the documented max output, got: %v", err)
+	if got.OutputBudget != 100_000 || !got.OutputCapped {
+		t.Fatalf("budget check = %+v, want effective 100000 and capped", got)
+	}
+}
+
+func TestCheckPromptBudgetSmallModelWithHighEffortRunsAtCap(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	model := &store.AIModel{
+		ContextWindow: 1_000_000, MaxOutputTokens: 8_000,
+		ReasoningEffort: store.ReasoningEffortHigh,
+	}
+	client := mcp.NewClient(model.ClientOptions()...)
+	got, err := CheckPromptBudget(client, "short", "prompt")
+	if err != nil {
+		t.Fatalf("small model with high effort must run at its cap: %v", err)
+	}
+	if got.OutputBudget != 8_000 || !got.OutputCapped || got.DesiredOutputBudget != 16_000 {
+		t.Fatalf("budget check = %+v, want desired 16000 capped to 8000", got)
+	}
+}
+
+func TestCheckPromptBudgetEnvCapTruncatesEffortFloor(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "4096")
+	client := mcp.NewClient(mcp.WithReasoningEffort(mcp.ReasoningEffortHigh))
+	got, err := CheckPromptBudget(client, "short", "prompt")
+	if err != nil {
+		t.Fatalf("AI_MAX_TOKENS=4096 must cap high effort instead of failing: %v", err)
+	}
+	if got.OutputBudget != 4096 || !got.OutputCapped {
+		t.Fatalf("budget check = %+v, want effective 4096 and capped", got)
 	}
 }
 
