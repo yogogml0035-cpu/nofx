@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,18 @@ import (
 	"nofx/kernel"
 	"nofx/store"
 )
+
+func waitTraderRunning(t *testing.T, s *Server, traderID string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		instance, err := s.traderManager.GetTrader(traderID)
+		if err != nil {
+			return false
+		}
+		running, _ := instance.GetStatus()["is_running"].(bool)
+		return running
+	}, 3*time.Second, 10*time.Millisecond, "trader %s must enter the running state", traderID)
+}
 
 func largeBindingStrategy(t *testing.T, s *Server, id, name string, coins, timeframes int) {
 	t.Helper()
@@ -55,6 +68,9 @@ func TestUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
 	require.Contains(t, w.Body.String(), "Small 128K")
+	require.Contains(t, w.Body.String(), `"token_gate"`, "blocked update must return the structured gate result")
+	require.Contains(t, w.Body.String(), `"context_window":128000`)
+	require.Contains(t, w.Body.String(), `"conservative_estimate":`)
 
 	stored, err := s.store.Trader().GetByID("trader-gate")
 	require.NoError(t, err)
@@ -116,6 +132,36 @@ func TestUpdateTraderBindingGateCoversModelAndStrategyChanges(t *testing.T) {
 			require.Equal(t, tc.strategy, stored.StrategyID)
 		})
 	}
+}
+
+func TestUpdateTraderRunningAllowedBindingRestartsWithNewModel(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createHotModel(t, s, "big2", "Big2 1M", "qwen", 1_000_000, 65_536)
+	createHotTrader(t, s, "trader-run-ok", "big")
+	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-run-ok", true))
+	loadHotTraders(t, s)
+	before, err := s.traderManager.GetTrader("trader-run-ok")
+	require.NoError(t, err)
+	waitTraderRunning(t, s, "trader-run-ok")
+	require.True(t, before.GetStatus()["is_running"].(bool))
+
+	w := callHandler(t, s.handleUpdateTrader, http.MethodPut, "/api/traders/trader-run-ok",
+		updateTraderBody("run-ok", "big2", "exchange-hot", "strategy-hot"),
+		gin.Params{{Key: "id", Value: "trader-run-ok"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	stored, err := s.store.Trader().GetByID("trader-run-ok")
+	require.NoError(t, err)
+	require.Equal(t, "big2", stored.AIModelID)
+	require.True(t, stored.IsRunning, "a passing update must keep the running state")
+
+	after, err := s.traderManager.GetTrader("trader-run-ok")
+	require.NoError(t, err)
+	waitTraderRunning(t, s, "trader-run-ok")
+	require.True(t, after.GetStatus()["is_running"].(bool), "the updated trader must be running again")
+	ctx, _, _ := after.ModelCapability()
+	require.Equal(t, 1_000_000, ctx, "the restarted trader must use the new model client")
 }
 
 func TestStartTraderDisabledModelReturnsModelDisabledNotTokenGate(t *testing.T) {

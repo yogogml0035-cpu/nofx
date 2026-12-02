@@ -207,6 +207,21 @@ func TestDisableModelPersistsStoppedAndReenableLoadsStopped(t *testing.T) {
 	require.NotNil(t, stored.LastStoppedAt)
 	require.Contains(t, stored.LastStopReason, store.TraderStopReasonModelDisabled)
 
+	// The trader list must fall back to the persisted row when the trader is no
+	// longer in memory; it must not keep showing a stale "running".
+	listW := callHandler(t, s.handleTraderList, http.MethodGet, "/api/traders", "", nil)
+	require.Equal(t, http.StatusOK, listW.Code, listW.Body.String())
+	var list []map[string]interface{}
+	require.NoError(t, json.Unmarshal(listW.Body.Bytes(), &list))
+	found := false
+	for _, item := range list {
+		if item["trader_id"] == "trader-a" {
+			found = true
+			require.Equal(t, false, item["is_running"], "list must match the persisted stopped state")
+		}
+	}
+	require.True(t, found, "disabled trader must remain listed from the DB")
+
 	// Re-enable: the trader is loaded back in stopped state, not auto-started.
 	enableBody := `{"models":{"a_deepseek":{"enabled":true,"api_key":"","custom_api_url":"","custom_model_name":"","reasoning_effort":"low"}}}`
 	w = callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", enableBody, nil)

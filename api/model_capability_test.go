@@ -593,6 +593,17 @@ func TestDisabledBoundModelsAreExcludedAndAllDisabledDoesNotBlock(t *testing.T) 
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &withBig))
 	require.Empty(t, withBig.Warnings, "disabled bound model must not be named; enabled 1M fits")
+
+	// Deleting a bound model must not leave it in the bound set at all.
+	require.NoError(t, s.store.AIModel().Delete(apiTestUser, "small"))
+	bound, err := s.store.StrategyBoundModels(apiTestUser, strategyID)
+	require.NoError(t, err)
+	require.Equal(t, 1, bound.Total, "deleted model must not be counted as a binding")
+	require.Len(t, bound.Enabled, 1)
+	require.Equal(t, "big", bound.Enabled[0].ID)
+	w = updateStrategyViaAPI(t, s, strategyID, cfg)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NotContains(t, w.Body.String(), "Small 128K", "deleted model must not be named again")
 }
 
 func TestEstimateTokensAllDisabledBoundNotice(t *testing.T) {
