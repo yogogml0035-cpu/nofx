@@ -281,3 +281,50 @@ func TestStrategySaveUsesPerModelPositionBasis(t *testing.T) {
 	require.Contains(t, saved.Warnings[0], "Win 400K")
 	require.NotContains(t, saved.Warnings[0], "Big 1M")
 }
+
+// A4-03: the persisted last real prompt input is a lower bound for the start
+// and restart gates, even when the live synthetic estimate fits.
+func TestStartGateUsesPersistedPromptTokens(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
+	createStrategy352(t, s, "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-observed", "win400", "strategy-352")
+	require.NoError(t, s.store.GormDB().Model(&store.Trader{}).Where("id = ?", "trader-observed").
+		UpdateColumns(map[string]any{"last_prompt_input_tokens": 900_000, "last_prompt_output_budget": 10_000}).Error)
+
+	w := callHandler(t, s.handleStartTrader, http.MethodPost, "/api/traders/trader-observed/start", "",
+		gin.Params{{Key: "id", Value: "trader-observed"}})
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
+	require.Contains(t, w.Body.String(), "900000")
+
+	// The manager auto-start path uses the same persisted lower bound.
+	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-observed", true))
+	loadHotTraders(t, s)
+	stored, err := s.store.Trader().GetByID("trader-observed")
+	require.NoError(t, err)
+	require.False(t, stored.IsRunning)
+	require.Contains(t, stored.LastStopReason, store.TraderStopReasonTokenGate)
+}
+
+// A4-03: a model capability check also sees the persisted prompt lower bound
+// when the running trader is not loaded in memory (restart window).
+func TestModelCapabilityCheckUsesPersistedPromptTokens(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createStrategy352(t, s, "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-unloaded", "big", "strategy-352")
+	require.NoError(t, s.store.GormDB().Model(&store.Trader{}).Where("id = ?", "trader-unloaded").
+		UpdateColumns(map[string]any{
+			"is_running":                true,
+			"last_prompt_input_tokens":  900_000,
+			"last_prompt_output_budget": 10_000,
+		}).Error)
+
+	small := 800_000
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayloadForce("big", &small, nil, false), nil)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"input_tokens":900000`)
+	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
+}

@@ -2949,12 +2949,18 @@ func (a *Agent) livePromptBasisForStrategy(storeUserID, strategyID string, cfg *
 		}
 		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
 		total := estimate.InputTokens
+		observed := 0
 		if a.traderManager != nil {
 			if instance, getErr := a.traderManager.GetTrader(trader.ID); getErr == nil {
-				if observed := instance.LastPromptInputTokens(); observed > total {
-					total = observed
-				}
+				observed = instance.LastPromptInputTokens()
 			}
+		}
+		if observed <= 0 {
+			// A4-03: persisted last real prompt as a lower bound before reload.
+			observed = trader.LastPromptInputTokens
+		}
+		if observed > total {
+			total = observed
 		}
 		if estimate.Rendered {
 			basis.Rendered = true
@@ -2989,6 +2995,11 @@ func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.P
 	if a.traderManager != nil {
 		if instance, err := a.traderManager.GetTrader(traderID); err == nil {
 			observed = instance.LastPromptInputTokens()
+		}
+	}
+	if observed <= 0 && a.store != nil {
+		if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
+			observed = row.LastPromptInputTokens
 		}
 	}
 	return &live, observed

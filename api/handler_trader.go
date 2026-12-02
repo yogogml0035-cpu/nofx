@@ -363,6 +363,11 @@ func (s *Server) traderLivePromptContext(userID, traderID string) (*kernel.Promp
 			observed = instance.LastPromptInputTokens()
 		}
 	}
+	if observed <= 0 && s.store != nil {
+		if row, err := s.store.Trader().GetByID(traderID); err == nil && row != nil {
+			observed = row.LastPromptInputTokens
+		}
+	}
 	return &live, observed
 }
 

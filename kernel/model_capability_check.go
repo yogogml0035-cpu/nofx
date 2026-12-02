@@ -68,6 +68,11 @@ func CheckModelCapabilityChange(st *store.Store, userID string, oldModel, update
 		if observedInput != nil {
 			observed = observedInput(trader.ID)
 		}
+		// A4-03: fall back to the persisted last real prompt budget when the
+		// in-memory counter is not available (for example right after restart).
+		if observed <= 0 {
+			observed = trader.LastPromptInputTokens
+		}
 		live, liveErr := LoadTraderLivePromptContext(st, trader.ID)
 		if liveErr != nil {
 			logger.Warnf("⚠️ Failed to load live positions/orders for trader %s; using conservative upper bound: %v", trader.ID, liveErr)

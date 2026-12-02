@@ -94,3 +94,35 @@ func TestApplyModelUpdatesMissingRowReturnsConflict(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrModelCapabilityConflict, "deleted row must map to a retryable conflict")
 }
+
+// A4-03: the latest real rendered prompt budget must persist on the trader row
+// so gates can use it as a lower bound after a restart.
+func TestRecordPromptBudgetPersistsOnTrader(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "trader-budget.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	require.NoError(t, st.Trader().Create(&Trader{
+		ID: "trader-budget", UserID: "user-1", Name: "budget", AIModelID: "m", ExchangeID: "e",
+	}))
+	require.NoError(t, st.Trader().RecordPromptBudget("user-1", "trader-budget", 551_364, 10_000))
+	stored, err := st.Trader().GetByID("trader-budget")
+	require.NoError(t, err)
+	require.Equal(t, 551_364, stored.LastPromptInputTokens)
+	require.Equal(t, 10_000, stored.LastPromptOutputBudget)
+	require.NotNil(t, stored.LastPromptAt)
+
+	// A regular trader update must not wipe the persisted budget.
+	record := *stored
+	record.Name = "renamed"
+	require.NoError(t, st.Trader().Update(&record))
+	stored, err = st.Trader().GetByID("trader-budget")
+	require.NoError(t, err)
+	require.Equal(t, 551_364, stored.LastPromptInputTokens)
+
+	// Zero/negative observations are ignored so a skipped cycle cannot erase it.
+	require.NoError(t, st.Trader().RecordPromptBudget("user-1", "trader-budget", 0, 0))
+	stored, err = st.Trader().GetByID("trader-budget")
+	require.NoError(t, err)
+	require.Equal(t, 551_364, stored.LastPromptInputTokens)
+}

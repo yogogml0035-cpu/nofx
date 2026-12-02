@@ -38,8 +38,16 @@ type Trader struct {
 	// so a list that only has the DB row cannot show a stale "running" status.
 	LastStoppedAt  *time.Time `gorm:"column:last_stopped_at" json:"last_stopped_at,omitempty"`
 	LastStopReason string     `gorm:"column:last_stop_reason;default:''" json:"last_stop_reason,omitempty"`
-	CreatedAt      time.Time  `gorm:"column:created_at;autoCreateTime" json:"created_at"`
-	UpdatedAt      time.Time  `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
+	// LastPromptInputTokens / LastPromptOutputBudget persist the latest real
+	// rendered prompt budget observed by the runtime (A4-03). Gates can use the
+	// input size as a lower bound after a process restart, when the in-memory
+	// AutoTrader counter is gone but the trader row still knows how large the
+	// last real prompt was.
+	LastPromptInputTokens  int        `gorm:"column:last_prompt_input_tokens;default:0" json:"last_prompt_input_tokens,omitempty"`
+	LastPromptOutputBudget int        `gorm:"column:last_prompt_output_budget;default:0" json:"last_prompt_output_budget,omitempty"`
+	LastPromptAt           *time.Time `gorm:"column:last_prompt_at" json:"last_prompt_at,omitempty"`
+	CreatedAt              time.Time  `gorm:"column:created_at;autoCreateTime" json:"created_at"`
+	UpdatedAt              time.Time  `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
 
 	// Following fields are deprecated, kept for backward compatibility, new traders should use StrategyID
 	BTCETHLeverage       int    `gorm:"column:btc_eth_leverage;default:5" json:"btc_eth_leverage,omitempty"`
@@ -79,6 +87,21 @@ func (s *TraderStore) initTables() error {
 					return fmt.Errorf("failed to add traders.last_stop_reason: %w", err)
 				}
 			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastPromptInputTokens") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastPromptInputTokens"); err != nil {
+					return fmt.Errorf("failed to add traders.last_prompt_input_tokens: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastPromptOutputBudget") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastPromptOutputBudget"); err != nil {
+					return fmt.Errorf("failed to add traders.last_prompt_output_budget: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastPromptAt") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastPromptAt"); err != nil {
+					return fmt.Errorf("failed to add traders.last_prompt_at: %w", err)
+				}
+			}
 			return nil
 		}
 	}
@@ -111,6 +134,23 @@ func (s *TraderStore) UpdateStatus(userID, id string, isRunning bool) error {
 	return s.db.Model(&Trader{}).
 		Where("id = ? AND user_id = ?", id, userID).
 		Update("is_running", isRunning).Error
+}
+
+// RecordPromptBudget persists the latest real rendered prompt budget the
+// runtime observed for a trader (A4-03). The value is a lower bound for gates
+// after a restart; it never replaces the rendered estimate.
+func (s *TraderStore) RecordPromptBudget(userID, id string, inputTokens, outputBudget int) error {
+	if inputTokens <= 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	return s.db.Model(&Trader{}).
+		Where("id = ? AND user_id = ?", id, userID).
+		Updates(map[string]interface{}{
+			"last_prompt_input_tokens":  inputTokens,
+			"last_prompt_output_budget": outputBudget,
+			"last_prompt_at":            now,
+		}).Error
 }
 
 // MarkStarted persists the running state and clears the previous stop

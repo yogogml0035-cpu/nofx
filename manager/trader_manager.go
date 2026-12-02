@@ -842,6 +842,9 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	if err != nil {
 		return fmt.Errorf("failed to create trader: %w", err)
 	}
+	// A4-03: restore the persisted last real prompt budget so a restart gate can
+	// use it as a lower bound even before the first decision renders a prompt.
+	at.SeedPromptBudget(traderCfg.LastPromptInputTokens, traderCfg.LastPromptOutputBudget)
 
 	// Set custom prompt (if exists)
 	if traderCfg.CustomPrompt != "" {
@@ -878,7 +881,7 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 			AIModel:  aiModelCfg,
 			Exchange: exchangeCfg,
 			Strategy: strategyRow,
-		}, &live, 0)
+		}, &live, traderCfg.LastPromptInputTokens)
 		if gate.Blocked {
 			logger.Warnf("%s ⛔ Auto-start blocked by token gate: %s", traderLogTag(traderCfg.ID, traderCfg.Name), gate.Reason)
 			if st != nil {

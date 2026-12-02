@@ -94,6 +94,8 @@ func (at *AutoTrader) ModelCapability() (contextWindow, maxOutputTokens, outputB
 // RecordPromptBudget stores the actual input/output budget of the latest
 // rendered runtime prompt (including live positions/orders). A3-01 consumes it
 // when checking whether a model capability update would overflow this trader.
+// The value is also persisted on the trader row (A4-03) so gates after a
+// process restart can use it as a lower bound.
 func (at *AutoTrader) RecordPromptBudget(inputTokens, outputBudget int) {
 	if at == nil || inputTokens <= 0 {
 		return
@@ -102,6 +104,23 @@ func (at *AutoTrader) RecordPromptBudget(inputTokens, outputBudget int) {
 	at.lastPromptInputTokens = inputTokens
 	at.lastPromptOutputBudget = outputBudget
 	at.lastPromptAt = time.Now().UTC()
+	at.statusMu.Unlock()
+	if at.store != nil && at.userID != "" {
+		if err := at.store.Trader().RecordPromptBudget(at.userID, at.id, inputTokens, outputBudget); err != nil {
+			at.logWarnf("⚠ Failed to persist last prompt budget: %v", err)
+		}
+	}
+}
+
+// SeedPromptBudget restores the persisted last prompt budget when the trader
+// is loaded from the store, without writing the same value back.
+func (at *AutoTrader) SeedPromptBudget(inputTokens, outputBudget int) {
+	if at == nil || inputTokens <= 0 {
+		return
+	}
+	at.statusMu.Lock()
+	at.lastPromptInputTokens = inputTokens
+	at.lastPromptOutputBudget = outputBudget
 	at.statusMu.Unlock()
 }
 

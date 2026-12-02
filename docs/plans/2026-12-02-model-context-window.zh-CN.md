@@ -375,7 +375,9 @@ effective = min(desired, cap)
 - **A4-03**：门禁用 `PromptLiveContext` 计入每个持仓的完整行情块（候选币同时为持仓时
   由生产 BuildUserPrompt 跳过；同 symbol 多持仓逐仓重复）；额外 symbol 也生成同形状块。
   启动/更新/保存/模型缩窗读取 DB 开仓与最近 10 笔平仓订单，并用
-  `last_prompt_input_tokens` 取下界；无绑定/读取失败回退 MaxPositions 保守上界。
+  `last_prompt_input_tokens` 取下界；运行时把最近真实 `prompt_input_tokens` 持久化到
+  `traders.last_prompt_input_tokens`/`last_prompt_output_budget`，重启后门禁仍可用；
+  无绑定/读取失败回退 MaxPositions 保守上界。
   实测 352K+3 持仓 561,615（真实 551,364）→400K/420K 拦截、1M 放行；10 持仓+50 订单
   1,870,082→1M 拦截；无持仓 400K/420K 仍放行。
 - **A4-04/P3-2**：force 使用非阻塞 `AutoTrader.RequestStop` + `Manager.DetachTrader`，

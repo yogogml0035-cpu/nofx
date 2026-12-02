@@ -135,7 +135,9 @@ required = input + effective
   - 10 持仓 + 50 订单 **1,870,082**（真实 1,819,170）：**1M 拦截**；
   - 无持仓：400K/420K/1M 与 A3-03 行为一致（352K 渲染 374,702）。
   - 策略保存/启动/模型缩窗读取绑定 trader 的 DB 持仓/订单；无绑定 trader 或读取失败时使用 `MaxPositions` 保守上界；
-    运行中 trader 的 `last_prompt_input_tokens` 作为下界取 `max`。数千级/极长持仓元数据未标定，运行时 fail-fast 保留。
+    运行中 trader 每次真实决策后把最近 `prompt_input_tokens`/输出预算持久化到
+    `traders.last_prompt_input_tokens`/`last_prompt_output_budget`/`last_prompt_at`，门禁取 `max(渲染估算, 最近真实输入)`
+    作为下界；进程重启后该值仍可用于启动/缩窗门禁。数千级/极长持仓元数据未标定，运行时 fail-fast 保留。
 - 合成行情与真实行情存在约 2–3% 的保守差（352K 真实 364,462 vs 合成 374,702），标定 105%–109% 是“配置级→合成渲染”口径；
   真实持仓块数由 DB 持仓对齐。
 

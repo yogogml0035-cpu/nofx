@@ -142,7 +142,13 @@ func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyC
 		}
 		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
 		total := estimate.InputTokens
-		if observed := s.observedPromptInput(trader.ID); observed > total {
+		observed := s.observedPromptInput(trader.ID)
+		if observed <= 0 {
+			// A4-03: use the persisted last real prompt as a lower bound when
+			// the trader is not loaded in memory (restart/stopped instance).
+			observed = trader.LastPromptInputTokens
+		}
+		if observed > total {
 			total = observed
 		}
 		if estimate.Rendered {
