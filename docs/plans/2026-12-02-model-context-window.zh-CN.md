@@ -197,8 +197,8 @@ DB ai_models(provider, custom_model_name, custom_api_url, reasoning_effort)
 - **测试/文档中的历史值**：`store/strategy_token_test.go:88-136`、`kernel/prompt_budget_test.go`、
   `kernel/item31_budget_test.go`、`api/strategy_token_guard_test.go`、`docs/token-estimation.zh-CN.md`、
   `docs/item-31-change-notes.md`、`scripts/tokenizer-measure.py:204-207`（实测记录，非运行时判断）。
-- **部署默认**：`docker-compose.yml:22`、`docker-compose.prod.yml:27`、`docker-compose.stable.yml:19`
-  的 `AI_MAX_TOKENS=8000` 保持不变（实际请求预算）。
+- **部署默认**：第三轮起 `docker-compose.yml` / `.prod` / `.stable` 不再设置
+  `AI_MAX_TOKENS`（仅保留注释示例）；未设置时 effort floor 生效，显式设置才是运维上限。
 
 ## 6. 实现清单（最终）
 
@@ -265,9 +265,13 @@ effective = min(desired, cap)
 
 - `PUT /api/models` 的 key 使用精确 `model.id`（前端 Settings/AITraders/删除 payload 统一）；
   旧客户端仍可用 provider slug，但同一 provider 多模型时返回 `AMBIGUOUS_MODEL_PROVIDER`。
-- 更新后按稳定 `ai_model_id` 找到所有绑定 trader，`manager.ReloadTradersUsingModels` 移除并重载；
-  运行中 trader 通过 `IsRunning` 自动重启，下一轮使用新窗口/输出预算。
-- Agent `manage_model_config` 更新同样触发该重载；重载失败在 API/Agent 响应中返回 warning。
+- 更新后按稳定 `ai_model_id` 找到所有绑定 trader。**启用的模型**走 `AutoTrader.ReloadAIModel`
+  原位换 client（不 Remove、不重启，运行中 trader 保持同一实例与仓位/保护状态）；
+  **禁用/删除的模型**才走 remove + reload，绑定 trader 停止并持久化 `model_disabled/model_deleted`。
+- Agent `manage_model_config` 更新同样触发热更新；重载失败在 API/Agent 响应中返回 warning。
+- **模型能力缩窗（A3-01，第四轮）**：窗口/最大输出/effort 变化在写入与热更新前，用生产渲染 prompt
+  检查所有运行中且绑定该模型的 trader。默认 409 并列出受影响 trader/模型/窗口/估算；`force=true`
+  先 `MarkStopped(model_capability_reduced)` 并移除内存实例，再应用变更。
 
 ### 7.4 Agent 启动门禁（A-F2）
 
@@ -326,17 +330,32 @@ effective = min(desired, cap)
   auto-start 被门禁拦截、运行错误、reload 失败都写入 stopped 状态与原因。
 - 重新启用模型会重新加载绑定 trader，但保持 `is_running=false`；列表/DB/内存一致。
 
-### 8.5 启动/运行时缝隙（P2-3）
+### 8.5 启动/运行时缝隙（P2-3，第四轮按 A3-03 替换为渲染口径）
 
-- 新增 `store.ConfigEstimateSafetyPercent = 120` 与 `ConservativeTokenEstimate`。
-  `TokenEstimate.ConservativeTotal` 成为保存告警/启动门禁/硬拒绝的比较基准；
-  运行时的 `CheckPromptBudget` 仍使用渲染后的真实文本。
-- 实测标定：真实 352K prompt 约 2.8%，合成极端配置 13%–15.6%；
-  `kernel/config_gate_calibration_test.go` 用生产 `StrategyEngine` 渲染 9 种配置并对照
-  128K/370K/1M 三个窗口，实测配置级 → 渲染值比率 105%–109%，120% 留约 10% 余量；
-  测试同时证明“门禁放行的组合，渲染 prompt + 输出预算不超过窗口”。
-  1M/352K 仍约 42%，不误杀；370K/352K 启动即拦截；128K/485K 仍拦截。
-- reason/UI tooltip 同时展示原始估算、120% 保守值和 effective 输出预算。
+- 第四轮起删除 `store.ConfigEstimateSafetyPercent = 120` 与 `ConservativeTokenEstimate`；
+  `TokenEstimate.PromptTotal`（生产渲染 prompt 估算）成为保存告警/启动门禁/硬拒绝/估算条的基准，
+  与运行时 `CheckPromptBudget` 共用同一渲染器和 `EstimatePromptTokens`。
+- 标定：`kernel/config_gate_calibration_test.go` 用生产 `StrategyEngine` 渲染 9 种配置 ×
+  8K/14K/128K/370K/400K/420K/1M 窗口；配置级 → 渲染值 105%–109%（tiny 143%，绝对差约 1.4K）。
+  352K 渲染 374,702：1M/400K/420K 放行；370K（384,702 > 370K）拦截；128K/485K 拦截；
+  极小配置 + 8K/4K 由渲染值自然拦截。
+- 10 持仓 + 50 订单 +11,669 tokens 仍落在 400K 的 15,298 headroom 内；数千级未标定并记录。
+- reason/UI tooltip 展示渲染估算、effective 输出预算与窗口；tooltip 明示“按渲染 prompt 估算（保守 tokenizer）”。
+
+### 8.7 第四轮修复（候选 9fc99fc5 → 新候选）
+
+- **A3-01**：模型窗口/最大输出/effort 变更前，用渲染估算 + 运行中 trader 最近一次真实输入检查；
+  默认 409 列出受影响 trader/模型/窗口/估算，`force=true` 先 MarkStopped(`model_capability_reduced`)
+  并移除内存实例再应用。REST/Agent 同一检查。
+- **A3-02**：REST 更新删除 `wasRunning` 强制 `Run()`；更新后状态以 manager 门禁/DB 为准，
+  Agent 返回持久化 `is_running` 与 `start_blocked`。
+- **B3-2**：中文/英文/印尼硬拒绝文案统一显示渲染估算 + 窗口 + 输出预算 + 实际所需值。
+- **A3-04/A3-05/A3-06**：极小窗口由渲染估算覆盖；恢复运行态/race 断言并把 startTime 写入放在
+  发布 running 之前；手动启动 `Run()` 失败持久化 `runtime_error`。
+- **A3-08/B3-3/B3-4/B3-6**：并发删除+更新返回 409；前端展示更新结构化原因；
+  `MarkStarted` 清理停止生命周期、`MarkStopped` 只改写运行中 trader；
+  legacy provider slug 在更新时解析为精确 id 并回写。
+- 说明：legacy slug 的 `POST /start` 仍受既有 manager 精确 id 加载限制；本轮只修复更新路径并回写精确 id。
 
 ### 8.6 Compose 默认（P2-4）
 

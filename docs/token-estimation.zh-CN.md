@@ -108,22 +108,31 @@ required = input + effective
 
 运行时日志会打印 input、desired/effective 输出预算、是否被 cap、上下文上限和使用率。
 
-### 配置级 → 运行时安全系数
+### 生产渲染 prompt 估算（第四轮，A3-03）
 
-配置级 `EstimateTokens()` 看不到真实行情/渲染后的文本，而运行时用 ASCII 1.7 bytes/token 计。
-复验报告实测差异：真实 352K prompt 约 2.8%，合成极端配置 13%–15.6%。保存/启动门禁统一使用
-`ConservativeTotal = Total × 120%`（`store.ConfigEstimateSafetyPercent = 120`）作为比较基准；
-`CheckPromptBudget` 仍用真实渲染文本。`kernel/config_gate_calibration_test.go` 用生产
-`StrategyEngine` 渲染 9 种配置（300/1457/2000 根 K 线、默认/全指标、中英文、2×3 到 10×4）并对照
-3 个窗口（128K/370K/1M）：配置级 → 渲染值的实际比率为 105%–109%，120% 留有约 10% 余量；
-测试同时断言“门禁放行的组合，渲染 prompt + 输出预算不超过窗口”。固定系统提示词会让极小配置的
-比率偏高（如 20 根 K 线约 143%），但绝对差只有数 K tokens，远小于任何受支持窗口。这样：
+保存/启动/告警/估算条与运行时使用**同一个生产渲染口径**：
 
-- 352K 策略 + 1M 模型：约 42%，不误杀；
-- 370K 窗口 + 352K 策略：保守估算 425K + 输出预算 → 启动即拦截，不再“启动放行、每轮运行时失败”；
-- 128K + 485K：仍拦截。
+- `kernel.EstimateStrategyPromptTokens()` 按策略配置的币种、周期和 K 线数量构造确定性行情，
+  用生产 `StrategyEngine.BuildSystemPrompt/BuildUserPrompt` 渲染 system+user prompt，再调用运行时
+  同一个 `store.EstimatePromptTokens()`（ASCII 1.7 bytes/token、非 ASCII 1 rune/token、+64）。
+- `kernel.EvaluateStrategyPromptBudget()` 用该渲染值 + `EffectiveOutputTokenBudget()` 与模型窗口比较；
+  启动门禁、策略保存/估算/告警、AI 试运行、模型能力缩窗检查全部使用它。
+- 运行时 `CheckPromptBudget()` 仍用真实取数后的渲染文本；两者共享同一估算函数与模型能力解析。
 
-启动门禁 reason/UI tooltip 会同时显示原始估算、120% 保守值和 effective 输出预算。
+`kernel/config_gate_calibration_test.go` 用生产渲染器覆盖 9 种配置（300/1457/2000 根 K 线、
+默认/全指标、中英文、2×3 到 10×4）× 7 个窗口（8K/14K/128K/370K/400K/420K/1M），实测配置级 →
+渲染值比率 **105%–109%**（tiny 配置因固定系统提示词为 143%，绝对差仅约 1.4K tokens），并断言
+“门禁放行的组合，渲染 prompt + 输出预算不超过窗口”。因此：
+
+- 352K 形状渲染 **374,702** + 10,000 = 384,702：**1M / 400K / 420K 放行**；
+- **370K**：384,702 > 370,000，启动即拦截（渲染本身超窗）；
+- **128K / 485K**：渲染 512,687 + 10,000，拦截；
+- **极小配置 + 8K/4K 窗口**：渲染值含固定系统提示词（约 4.7K），8,192 窗口 + 4,096 输出会拦截；
+- **持仓/订单**：10 持仓 + 50 近期订单实测 +11,669 tokens，400K 窗口仍有 15,298 headroom，覆盖；
+  数千级持仓/订单未标定，文档与运行时 fail-fast 保留该风险。
+
+**不再使用 120% 一刀切系数。** UI tooltip 显示“按渲染 prompt 估算（保守 tokenizer）”，
+不再显示“有效可用窗口 = window/1.2”。
 
 ### Compose 默认输出上限
 
@@ -187,7 +196,7 @@ base 8000 会被 effort floor 抬到 10K/12K/16K/24K/32K；**显式设置 `AI_MA
 
 ## 🔒 校验点与失败语义
 
-1. **保存策略**：只按**实际绑定该策略且已启用的模型**计算 `保守估算 + effective 输出预算`。
+1. **保存策略**：只按**实际绑定该策略且已启用的模型**计算 `渲染 prompt 估算 + effective 输出预算`。
    - 策略尚无绑定 trader：不点名任何模型、不产生模型窗口告警、不阻断保存。
    - 绑定但模型已禁用：不点名、不阻断；全部绑定模型禁用时返回 notice“绑定模型均已禁用，按默认 1M 评估”，
      继续使用默认基准。
@@ -198,8 +207,9 @@ base 8000 会被 effort floor 抬到 10K/12K/16K/24K/32K；**显式设置 `AI_MA
    - 并发能力更新：条件 UPDATE 冲突返回 409 `MODEL_CAPABILITY_CONFLICT`（可重试），其他校验错误 400，
      不返回 500，不落非法终态。
 2. **启动 trader**：REST 与 Agent 共用 `kernel.CheckStrategyTokenGate()`；按绑定模型的 `Capability()` 与
-   `EffectiveOutputTokenBudget()` 计算，配置级估算乘 120% 安全系数。输出预算低于 floor 时按上限运行并返回 notices，
-   不再拒绝启动；绑定模型禁用时返回 `trader.start.model_disabled` 而不是 token 门禁错误。
+   `EffectiveOutputTokenBudget()` 计算，输入侧使用生产渲染 prompt 估算（`prompt_estimate`）。
+   输出预算低于 floor 时按上限运行并返回 notices，不再拒绝启动；绑定模型禁用时返回
+   `trader.start.model_disabled` 而不是 token 门禁错误。
 3. **运行时决策**：`GetFullDecisionWithStrategy()` 取数、渲染 prompt 后调用 `CheckPromptBudget()`；
    窗口、max_output、AI_MAX_TOKENS 与 effort 来自同一解析结果，超窗在调用点失败。
 4. **AI 试运行**：选择模型时按该模型能力预检；未选择模型时按全局默认 1M 预检；真正调用前同样经过 `CheckPromptBudget()`。
@@ -209,9 +219,21 @@ base 8000 会被 effort floor 抬到 10K/12K/16K/24K/32K；**显式设置 `AI_MA
    只有 `required > window` 才是 danger/告警。
 7. **更新 trader 绑定**：REST `PUT /traders/:id` 与 Agent `manage_trader update` 在模型/策略变化时
    先按“候选绑定”调用同一 `CheckStrategyTokenGate`；被拦截时不写新绑定、不 auto-start、不改 `is_running`，
-   返回结构化 `trader.start.token_over_limit` 与 `token_gate` 字段。仅改交易所/杠杆/扫描间隔不触发 token 门禁。
-8. **停止状态持久化**：显式停止、禁用/删除模型导致移除、auto-start 被门禁拦截、运行错误都会写入
+   返回结构化 `trader.update.token_over_limit` 与 `token_gate` 字段。仅改交易所/杠杆/扫描间隔不触发 token 门禁。
+   更新后的重启只由 manager auto-start 决定，handler 不再按旧的 `wasRunning` 强制 `Run()`（A3-02）；
+   响应返回持久化后的真实 `is_running`，被门禁拦截时为 stopped + `start_blocked`。
+   legacy provider-slug 绑定在更新时解析为精确 id 并回写（B3-6）。
+8. **模型能力缩窗（A3-01）**：窗口/最大输出/effort 变更前，对每个运行中且绑定该模型的 trader 用同一
+   渲染估算 + 最近一次真实运行时输入（覆盖持仓/订单）检查新窗口。默认 409
+   `MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS`，列出受影响 trader/模型/窗口/估算，不写模型、不热更新；
+   `force=true` 先停止这些 trader（`is_running=false`、`last_stop_reason=model_capability_reduced`），
+   再应用模型更新。窗口放大或仍可容纳当前渲染值时正常热更新。
+9. **停止状态持久化**：显式停止、禁用/删除模型导致移除、auto-start 被门禁拦截、运行错误都会写入
    `is_running=false`、`last_stopped_at`、`last_stop_reason`；重新启用模型会重新加载 trader 但保持 stopped，
-   需要用户手动启动。列表不再出现“DB 显示运行中但内存无实例”。
-9. **不静默截断策略内容**：任何一层都不会删除币种、周期、K 线或指标来“塞进”上下文；超限就是超限，
-   由用户调整配置、模型上下文窗口或换模型。
+   需要用户手动启动。列表不再出现“DB 显示运行中但内存无实例”。`MarkStarted` 在成功启动时清空
+   `last_stopped_at/last_stop_reason`；`MarkStopped` 只改写运行中的 trader，不覆盖已停止 trader 的原因（B3-4）。
+   手动启动 `Run()` 失败会持久化 `runtime_error`，不再残留 running（A3-06）。
+10. **并发删除 + 能力更新（A3-08）**：条件 UPDATE 0 行且行已被删除时返回可重试 409，不返回 500；
+    无非法终态。
+11. **不静默截断策略内容**：任何一层都不会删除币种、周期、K 线或指标来“塞进”上下文；超限就是超限，
+    由用户调整配置、模型上下文窗口或换模型。

@@ -69,7 +69,8 @@ func TestDefaultComposeDoesNotPinAIMaxTokensBelowEffortFloor(t *testing.T) {
 			if strings.HasPrefix(trimmed, "#") {
 				continue
 			}
-			if strings.HasPrefix(trimmed, "- AI_MAX_TOKENS=") || strings.HasPrefix(trimmed, "AI_MAX_TOKENS=") {
+			keyLine := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
+			if strings.HasPrefix(keyLine, "AI_MAX_TOKENS=") || strings.HasPrefix(keyLine, "AI_MAX_TOKENS:") {
 				t.Fatalf("%s:%d still pins AI_MAX_TOKENS; it must be an optional explicit cap, not a default that suppresses the effort floor: %s",
 					file, lineNo+1, trimmed)
 			}
