@@ -299,10 +299,10 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 	}
 
 	// A3-01: before writing any capability change, check every running trader
-// bound to the affected model with the same rendered-prompt budget the runtime
-// uses. A change that would push a running trader over its new window is
-// rejected unless the caller explicitly forces it; forcing stops the affected
-// traders first so none of them can slide into a silent safe mode.
+	// bound to the affected model with the same rendered-prompt budget the runtime
+	// uses. A change that would push a running trader over its new window is
+	// rejected unless the caller explicitly forces it; forcing stops the affected
+	// traders first so none of them can slide into a silent safe mode.
 	var affected []kernel.ModelCapabilityImpact
 	for _, update := range resolvedUpdates {
 		if update.existing == nil || !update.data.Enabled {

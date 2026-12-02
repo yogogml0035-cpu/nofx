@@ -964,7 +964,8 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 	// launching the loop; if Run fails the goroutine persists runtime_error
 	// instead of leaving a stale is_running=true (A3-06).
 	if err := s.store.Trader().MarkStarted(userID, traderID); err != nil {
-		logger.Infof("⚠️  Failed to persist trader running status: %v", err)
+		SafeInternalError(c, "Persist trader running status", err)
+		return
 	}
 	go s.runStartedTrader(userID, traderID, trader)
 

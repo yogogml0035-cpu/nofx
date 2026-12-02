@@ -27,18 +27,18 @@ const (
 	// Keep in sync with market.gateKlineMaxLimit.
 	MaxKlineCount = 2000
 
-	MinLeverage                 = 1
-	MaxBTCETHLeverage           = 20
-	MaxAltLeverage              = 20
-	MinPositionPercent          = 1.0
-	MaxPositionPercent          = 20.0
-	DefaultPositionPercent      = 10.0
-	MinRiskReward               = 1.0
-	MaxRiskReward               = 10.0
-	MinMarginUsage              = 0.1
-	MaxMarginUsage              = 1.0
-	MinConfidence               = 50
-	MaxConfidence               = 100
+	MinLeverage            = 1
+	MaxBTCETHLeverage      = 20
+	MaxAltLeverage         = 20
+	MinPositionPercent     = 1.0
+	MaxPositionPercent     = 20.0
+	DefaultPositionPercent = 10.0
+	MinRiskReward          = 1.0
+	MaxRiskReward          = 10.0
+	MinMarginUsage         = 0.1
+	MaxMarginUsage         = 1.0
+	MinConfidence          = 50
+	MaxConfidence          = 100
 )
 
 // ClampLimits enforces product-level limits on strategy config to prevent token overflow.
