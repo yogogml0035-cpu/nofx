@@ -288,3 +288,56 @@ effective = min(desired, cap)
   Claude 与 OpenAI 兼容路径都经过该前置截断（`MaxContext` 不再只对 OpenAI 生效）。
 - 新增日志只包含 provider/model、窗口、desired/effective 预算与模型 ID，不含 API Key/secret；
   模型配置日志继续经过 `SanitizeModelConfigForLog` 脱敏。
+
+## 8. 第三轮复验修复（候选 5557f5b7 → 新候选）
+
+### 8.1 更新路径复用启动门禁（B1）
+
+- 新增 `store.TraderStore.GetFullConfigWithBindings`：加载 trader 后覆盖候选
+  `ai_model_id`/`strategy_id`/`exchange_id`，不落库，用于启动前的候选绑定解析。
+- REST `PUT /traders/:id` 与 Agent `manage_trader update` 在模型/策略变化时，
+  写入前调用同一个 `kernel.CheckStrategyTokenGate`；被拦截返回 `trader.start.token_over_limit` +
+  `token_gate` 结构，不写新绑定、不 auto-start、不改 `is_running`。
+- `manager.addTraderFromStore` 的 auto-start（进程重启/重载）也先跑门禁；
+  被拦截则持久化 stopped 状态，不进入每轮失败。
+- 禁用模型作为新绑定时，更新路径返回 `model_disabled`（与启动语义一致）。
+
+### 8.2 禁用但仍绑定的模型（N1）
+
+- `store.StrategyBoundModels` 只把 `Enabled=true` 的绑定模型放进 `Enabled`；
+  `Total` 保留绑定行数，用于区分“无绑定”和“全部禁用”。
+- 全部绑定模型禁用：不点名、不阻断保存，返回 notice“绑定模型均已禁用，按默认 1M 评估”；
+  前端估算条显示 notice。
+- 启动门禁对禁用模型不报 token 错误，返回 `trader.start.model_disabled`（REST/Agent 一致）。
+- 重新启用模型后，`ReloadTradersUsingModels` 发现绑定 trader 未加载会重新加载（stopped 状态），
+  等待用户手动启动。
+
+### 8.3 并发 500（P2-1）
+
+- `UpdateWithNameAndCapability` 对已有行不再做 Go 预校验（会与并发更新竞态），
+  统一由事务内条件 UPDATE 判定；冲突返回 `ErrModelCapabilityConflict` → API 409
+  `MODEL_CAPABILITY_CONFLICT`。非法输入仍由 API/Agent 预校验返回 400。
+- API 并发测试断言状态只允许 200/400/409，终态合法。
+
+### 8.4 停止状态与再启用（P2-2）
+
+- `traders` 新增 `last_stopped_at`、`last_stop_reason`；PostgreSQL 旧表显式补列。
+- 新增 `MarkStopped(userID, id, reason)`；显式停止、Agent 停止、禁用/删除模型移除、
+  auto-start 被门禁拦截、运行错误、reload 失败都写入 stopped 状态与原因。
+- 重新启用模型会重新加载绑定 trader，但保持 `is_running=false`；列表/DB/内存一致。
+
+### 8.5 启动/运行时缝隙（P2-3）
+
+- 新增 `store.ConfigEstimateSafetyPercent = 120` 与 `ConservativeTokenEstimate`。
+  `TokenEstimate.ConservativeTotal` 成为保存告警/启动门禁/硬拒绝的比较基准；
+  运行时的 `CheckPromptBudget` 仍使用渲染后的真实文本。
+- 实测标定：真实 352K prompt 约 2.8%，合成极端配置 13%–15.6%；120% 覆盖观测范围。
+  1M/352K 仍约 42%，不误杀；370K/352K 启动即拦截；128K/485K 仍拦截。
+- reason/UI tooltip 同时展示原始估算、120% 保守值和 effective 输出预算。
+
+### 8.6 Compose 默认（P2-4）
+
+- `docker-compose.yml` / `.prod` / `.stable` 删除默认 `AI_MAX_TOKENS=8000`，改为注释说明：
+  未设置时 effort floor 生效；显式设置才是运维上限。
+- 增加配置检查测试，防止默认 compose 再次把 high/max floor 压到 8000。
+- `docs/token-estimation.zh-CN.md` 记录该语义与显式 env 的影响。
