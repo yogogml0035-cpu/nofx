@@ -8,8 +8,10 @@ import (
 	"time"
 )
 
-// startDrawdownMonitor starts drawdown monitoring
-func (at *AutoTrader) startDrawdownMonitor() {
+// startDrawdownMonitor starts drawdown monitoring. stop is the run's own
+// channel (captured by Run); reading AutoTrader.stopMonitorCh from the
+// goroutine would race with a concurrent restart (N1).
+func (at *AutoTrader) startDrawdownMonitor(stop <-chan struct{}) {
 	at.monitorWg.Add(1)
 	go func() {
 		defer at.monitorWg.Done()
@@ -23,7 +25,7 @@ func (at *AutoTrader) startDrawdownMonitor() {
 			select {
 			case <-ticker.C:
 				at.checkPositionDrawdown()
-			case <-at.stopMonitorCh:
+			case <-stop:
 				logger.Info("⏹ Stopped position drawdown monitoring")
 				return
 			}

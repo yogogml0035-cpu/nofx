@@ -583,7 +583,10 @@ func (at *AutoTrader) Run() error {
 		logger.Infof("⏭ Trader %s is already running; duplicate Run ignored", at.id)
 		return nil
 	}
-	at.stopMonitorCh = make(chan struct{})
+	// N1: requestStop 在同一把锁内读取并关闭该 channel；本循环只持有局部副本，
+	// 避免停止请求与随后的重启在字段上竞争（读到/关闭了属于新循环的 channel）。
+	stopMonitorCh := make(chan struct{})
+	at.stopMonitorCh = stopMonitorCh
 	// Publish startTime before the isRunning flag is visible to GetStatus (A3-05):
 	// both locks are acquired in the same order (isRunningMutex -> statusMu),
 	// so a status reader cannot observe running with a zero startTime.
@@ -611,12 +614,12 @@ func (at *AutoTrader) Run() error {
 	defer at.monitorWg.Done()
 
 	// Start drawdown monitoring
-	at.startDrawdownMonitor()
+	at.startDrawdownMonitor(stopMonitorCh)
 
 	// Start Lighter order sync if using Lighter exchange
 	if at.exchange == "lighter" {
 		if lighterTrader, ok := at.trader.(*lighter.LighterTraderV2); ok && at.store != nil {
-			lighterTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			lighterTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 Lighter order+position sync enabled (every 30s)")
 		}
 	}
@@ -624,7 +627,7 @@ func (at *AutoTrader) Run() error {
 	// Start Bybit order sync if using Bybit exchange
 	if at.exchange == "bybit" {
 		if bybitTrader, ok := at.trader.(*bybit.BybitTrader); ok && at.store != nil {
-			bybitTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			bybitTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 Bybit order+position sync enabled (every 30s)")
 		}
 	}
@@ -632,7 +635,7 @@ func (at *AutoTrader) Run() error {
 	// Start OKX order sync if using OKX exchange
 	if at.exchange == "okx" {
 		if okxTrader, ok := at.trader.(*okx.OKXTrader); ok && at.store != nil {
-			okxTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			okxTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 OKX order+position sync enabled (every 30s)")
 		}
 	}
@@ -640,7 +643,7 @@ func (at *AutoTrader) Run() error {
 	// Start Bitget order sync if using Bitget exchange
 	if at.exchange == "bitget" {
 		if bitgetTrader, ok := at.trader.(*bitget.BitgetTrader); ok && at.store != nil {
-			bitgetTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			bitgetTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 Bitget order+position sync enabled (every 30s)")
 		}
 	}
@@ -648,7 +651,7 @@ func (at *AutoTrader) Run() error {
 	// Start Aster order sync if using Aster exchange
 	if at.exchange == "aster" {
 		if asterTrader, ok := at.trader.(*aster.AsterTrader); ok && at.store != nil {
-			asterTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			asterTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 Aster order+position sync enabled (every 30s)")
 		}
 	}
@@ -656,7 +659,7 @@ func (at *AutoTrader) Run() error {
 	// Start Binance order sync if using Binance exchange
 	if at.exchange == "binance" {
 		if binanceTrader, ok := at.trader.(*binance.FuturesTrader); ok && at.store != nil {
-			binanceTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			binanceTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 Binance order+position sync enabled (every 30s)")
 		}
 	}
@@ -666,7 +669,7 @@ func (at *AutoTrader) Run() error {
 		if gateTrader, ok := at.trader.(*gate.GateTrader); ok && at.store != nil && !at.IsGridStrategy() {
 			// 网格不消费 trader_positions，也不按备注区分下单入口：开启同步会把同一个账户上
 			// AI trader 的成交记到网格名下（污染记录）。网格的仓位归属按网格品种判定（D40）。
-			gateTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			gateTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 Gate order+position sync enabled (every 30s)")
 		}
 	}
@@ -674,7 +677,7 @@ func (at *AutoTrader) Run() error {
 	// Start KuCoin order sync if using KuCoin exchange
 	if at.exchange == "kucoin" {
 		if kucoinTrader, ok := at.trader.(*kucoin.KuCoinTrader); ok && at.store != nil {
-			kucoinTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			kucoinTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 KuCoin order+position sync enabled (every 30s)")
 		}
 	}
@@ -759,7 +762,7 @@ func (at *AutoTrader) Run() error {
 					at.logErrorf("❌ Execution failed: %v", err)
 				}
 			}
-		case <-at.stopMonitorCh:
+		case <-stopMonitorCh:
 			timer.Stop()
 			at.logInfof("⏹ Stop signal received, exiting automatic trading main loop")
 			return nil
@@ -775,16 +778,18 @@ func (at *AutoTrader) Run() error {
 // performed the transition.
 func (at *AutoTrader) requestStop() bool {
 	at.isRunningMutex.Lock()
+	defer at.isRunningMutex.Unlock()
 	at.stopRequested = true
 	if !at.isRunning {
-		at.isRunningMutex.Unlock()
 		return false
 	}
 	at.isRunning = false
-	at.isRunningMutex.Unlock()
-
-	if at.stopMonitorCh != nil {
-		close(at.stopMonitorCh) // Notify monitoring goroutine to stop
+	// N1: 读取、关闭、清空必须与 Run 的赋值在同一把锁内完成。否则并发的重启
+	// 会替换字段，旧信号可能被关到新循环的 channel 上（丢停止）或只关到旧
+	// channel（新循环继续跑）；字段读取本身也存在 DATA RACE。
+	if stopCh := at.stopMonitorCh; stopCh != nil {
+		at.stopMonitorCh = nil
+		close(stopCh) // Notify monitoring goroutine to stop
 	}
 	return true
 }

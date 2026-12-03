@@ -68,9 +68,12 @@ export const traderApi = {
     return result.data || {}
   },
 
-  async stopTrader(traderId: string): Promise<void> {
-    const result = await httpClient.post(`${API_BASE}/traders/${traderId}/stop`)
+  async stopTrader(traderId: string): Promise<{ message?: string; warning?: string }> {
+    const result = await httpClient.post<{ message?: string; warning?: string }>(
+      `${API_BASE}/traders/${traderId}/stop`
+    )
     if (!result.success) throw new Error('Failed to stop trader')
+    return result.data || {}
   },
 
   async toggleCompetition(traderId: string, showInCompetition: boolean): Promise<void> {
