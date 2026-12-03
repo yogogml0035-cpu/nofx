@@ -88,7 +88,11 @@ func WithRetryWaitBase(waitTime time.Duration) ClientOption {
 //	client := mcp.NewClient(mcp.WithMaxTokens(4000))
 func WithMaxTokens(maxTokens int) ClientOption {
 	return func(c *Config) {
-		c.MaxTokens = maxTokens
+		if maxTokens > 0 {
+			c.MaxTokens = maxTokens
+			c.MaxTokensRequested = maxTokens
+			c.MaxTokensIsCap = true
+		}
 	}
 }
 
@@ -109,10 +113,29 @@ func WithReasoningEffort(effort string) ClientOption {
 //
 // Usage example:
 //
-//	client := mcp.NewClient(mcp.WithMaxContext(131072)) // DeepSeek 128K
+//	client := mcp.NewClient(mcp.WithMaxContext(1000000)) // 1M model window
 func WithMaxContext(maxContext int) ClientOption {
 	return func(c *Config) {
 		c.MaxContext = maxContext
+	}
+}
+
+// WithContextWindow records the resolved context window of the configured
+// model. kernel.CheckPromptBudget reads this value so the runtime gate and the
+// start precheck use the same number. A zero value leaves the field unset; the
+// gate then falls back to the global default.
+func WithContextWindow(contextWindow int) ClientOption {
+	return func(c *Config) {
+		c.ContextWindow = contextWindow
+	}
+}
+
+// WithMaxOutputTokens records the resolved completion ceiling of the configured
+// model. A zero value leaves the field unset; the gate then falls back to the
+// global default.
+func WithMaxOutputTokens(maxOutputTokens int) ClientOption {
+	return func(c *Config) {
+		c.MaxOutputTokens = maxOutputTokens
 	}
 }
 

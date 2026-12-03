@@ -435,7 +435,7 @@ func (at *AutoTrader) RunGridCycle() error {
 	}
 
 	// Get AI decisions
-	decision, err := kernel.GetGridDecisions(gridCtx, at.mcpClient, gridConfig, lang)
+	decision, err := kernel.GetGridDecisions(gridCtx, at.currentAIClient(), gridConfig, lang)
 	if err != nil {
 		return fmt.Errorf("failed to get grid decisions: %w", err)
 	}

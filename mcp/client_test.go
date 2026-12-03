@@ -500,14 +500,14 @@ func TestBuildRequestBodyFromRequest_ReasoningEffort(t *testing.T) {
 	}
 }
 
-func TestNewClient_ReasoningEffortRaisesOutputBudget(t *testing.T) {
+func TestNewClient_ReasoningEffortRaisesBudgetWithoutCap(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
 	client := NewClient(
 		WithProvider(ProviderDeepSeek),
-		WithMaxTokens(2000),
 		WithReasoningEffort(ReasoningEffortMax),
 	).(*Client)
 
-	if client.MaxTokens < ReasoningEffortOutputFloor(ReasoningEffortMax) {
+	if client.MaxTokens != ReasoningEffortOutputFloor(ReasoningEffortMax) {
 		t.Fatalf("max effort must raise the output budget, got %d", client.MaxTokens)
 	}
 	if client.Cfg.MaxTokens != client.MaxTokens {
@@ -515,9 +515,45 @@ func TestNewClient_ReasoningEffortRaisesOutputBudget(t *testing.T) {
 	}
 }
 
+func TestNewClient_ExplicitCapTruncatesEffortFloor(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	client := NewClient(
+		WithProvider(ProviderDeepSeek),
+		WithMaxTokens(2000),
+		WithReasoningEffort(ReasoningEffortMax),
+	).(*Client)
+	if client.MaxTokens != 2000 {
+		t.Fatalf("explicit cap must win over the effort floor, got %d", client.MaxTokens)
+	}
+}
+
+func TestNewClient_ModelMaxOutputTruncatesEffortFloor(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	client := NewClient(
+		WithProvider(ProviderDeepSeek),
+		WithMaxOutputTokens(8000),
+		WithReasoningEffort(ReasoningEffortHigh),
+	).(*Client)
+	if client.MaxTokens != 8000 {
+		t.Fatalf("model max output must truncate the effort floor, got %d", client.MaxTokens)
+	}
+}
+
+func TestNewClient_EnvCapTruncatesEffortFloor(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "4096")
+	client := NewClient(
+		WithProvider(ProviderDeepSeek),
+		WithReasoningEffort(ReasoningEffortHigh),
+	).(*Client)
+	if client.MaxTokens != 4096 {
+		t.Fatalf("AI_MAX_TOKENS must cap the effort floor, got %d", client.MaxTokens)
+	}
+}
+
 // OutputTokenBudget is the planning number for the model window split; it must
 // equal what a client built without an explicit cap actually sends.
 func TestOutputTokenBudgetMatchesClientDefault(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
 	for _, effort := range []string{
 		"", ReasoningEffortLow, ReasoningEffortMedium,
 		ReasoningEffortHigh, ReasoningEffortXHigh, ReasoningEffortMax,

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"nofx/auth"
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/market"
@@ -33,35 +34,211 @@ func strategyRequiresAIPrompt(config *store.StrategyConfig) bool {
 	return config.StrategyType == "" || config.StrategyType == "ai_trading"
 }
 
-// strategyTokenWarnings returns a warning when the config fits no registered
-// model, or exceeds some of them, so save responses do not silently imply the
-// config is runnable everywhere.
-func strategyTokenWarnings(estimate store.TokenEstimate, lang string) []string {
-	names := estimate.ExceededModelNames()
-	if len(names) == 0 {
-		return nil
+// strategyWarningModels returns the models used by traders actually bound to the
+// strategy. An enabled model that no trader uses must not be named. With no
+// strategy id (creating a template) the set is empty and the caller uses the
+// global default reference without blocking the save.
+func (s *Server) strategyWarningModels(userID, strategyID string) (models []*store.AIModel, allDisabled bool) {
+	if s.store == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(strategyID) == "" {
+		return nil, false
 	}
-	if lang == "zh" {
-		return []string{fmt.Sprintf(
-			"当前配置估算 %d tokens，超过以下模型的上下文上限：%s；绑定这些模型运行时会被 token 门禁拦截",
-			estimate.Total, strings.Join(names, "、"))}
+	bound, err := s.store.StrategyBoundModels(userID, strategyID)
+	if err != nil {
+		logger.Warnf("⚠️ Failed to load strategy-bound AI models for token warnings: %v", err)
+		return nil, false
 	}
-	return []string{fmt.Sprintf(
-		"Estimated %d tokens exceeds the context limit of: %s; runs bound to these models will be blocked by the token gate",
-		estimate.Total, strings.Join(names, ", "))}
+	return bound.Enabled, bound.Total > 0 && len(bound.Enabled) == 0
 }
 
-// handleEstimateTokens estimates token usage for a strategy config (no auth required, pure computation)
+// optionalUserIDFromRequest returns the authenticated user when a valid Bearer
+// token is present and an empty string otherwise. The token estimate endpoint is
+// public (pure computation), but when the caller is logged in its warnings must
+// use that user's configured models.
+func optionalUserIDFromRequest(c *gin.Context) string {
+	authHeader := c.GetHeader("Authorization")
+	tokenParts := strings.SplitN(strings.TrimSpace(authHeader), " ", 2)
+	if len(tokenParts) != 2 || !strings.EqualFold(tokenParts[0], "Bearer") {
+		return ""
+	}
+	tokenString := strings.TrimSpace(tokenParts[1])
+	if tokenString == "" || auth.IsTokenBlacklisted(tokenString) {
+		return ""
+	}
+	claims, err := auth.ValidateJWT(tokenString)
+	if err != nil {
+		return ""
+	}
+	return claims.UserID
+}
+
+// strategyTokenWarnings delegates to the store's single warning implementation
+// so API, Agent and UI cannot drift.
+func strategyTokenWarnings(estimate store.TokenEstimate, lang string) []string {
+	return estimate.StrategyTokenWarnings(lang)
+}
+
+// withRenderedPromptEstimate attaches the production-rendered prompt estimate
+// that save/start gates compare with a model window. The config-level Total is
+// kept for the breakdown/suggestions; PromptTotal is the gate basis.
+func withRenderedPromptEstimate(estimate store.TokenEstimate, cfg *store.StrategyConfig) store.TokenEstimate {
+	prompt := kernel.EstimateStrategyPromptTokens(cfg)
+	if prompt.Rendered && prompt.InputTokens > 0 {
+		estimate.PromptTotal = prompt.InputTokens
+		estimate.PromptBasis = store.PromptBasisRendered
+	}
+	return estimate
+}
+
+// strategyPromptBasis is the live-aware save/estimate basis: Global is the
+// worst prompt across all bound traders (display/global gate), ByModel is the
+// worst prompt for the traders bound to each model id (per-model limits), and
+// NoLive is the position-free synthetic estimate used when a bound model has
+// no resolvable trader entry.
+type strategyPromptBasis struct {
+	Global   int
+	ByModel  map[string]int
+	NoLive   int
+	Rendered bool
+	// Observed is the runtime observation that raised Global above the rendered
+	// estimate (0 when the global basis is purely rendered). A5-15 uses it to
+	// label the rejection reason accurately.
+	Observed int
+	// UpperBound marks the no-bound-trader conservative MaxPositions estimate.
+	// The number is valid for the hard gate but is not the current configuration,
+	// so the UI labels it as an upper bound instead of a live estimate (A5-07).
+	UpperBound bool
+}
+
+func (s *Server) livePromptBasis(userID, strategyID string, cfg *store.StrategyConfig) strategyPromptBasis {
+	if cfg == nil || !kernel.IsAITradingStrategy(cfg) {
+		return strategyPromptBasis{}
+	}
+	normalized := *cfg
+	normalized.ClampLimits()
+	noLiveEstimate := kernel.EstimateStrategyPromptTokens(&normalized)
+	noLive := noLiveEstimate.InputTokens
+	conservative := func() strategyPromptBasis {
+		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
+		return strategyPromptBasis{Global: estimate.InputTokens, NoLive: noLive, Rendered: estimate.Rendered, UpperBound: true}
+	}
+	if s.store == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(strategyID) == "" {
+		return conservative()
+	}
+	traders, err := s.store.Trader().ListByStrategyID(userID, strategyID)
+	if err != nil {
+		logger.Warnf("⚠️ Failed to load strategy-bound traders for prompt estimate; using conservative upper bound: %v", err)
+		return conservative()
+	}
+	if len(traders) == 0 {
+		return conservative()
+	}
+	basis := strategyPromptBasis{ByModel: make(map[string]int), NoLive: noLive, Rendered: noLiveEstimate.Rendered}
+	for _, trader := range traders {
+		if trader == nil {
+			continue
+		}
+		var boundModel *store.AIModel
+		modelID := strings.TrimSpace(trader.AIModelID)
+		if model, resolveErr := s.store.AIModel().ResolveByIDOrProvider(userID, modelID); resolveErr == nil && model != nil {
+			modelID = model.ID
+			boundModel = model
+		}
+		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+		if loaded, loadErr := kernel.LoadTraderLivePromptContext(s.store, trader.ID); loadErr == nil {
+			live = loaded
+		} else {
+			logger.Warnf("⚠️ Failed to load live positions for trader %s; using conservative upper bound: %v", trader.ID, loadErr)
+		}
+		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
+		total := estimate.InputTokens
+		observed, observedHash := s.observedPromptBudget(trader.ID)
+		if observed <= 0 {
+			// A4-03: use the persisted last real prompt as a lower bound when
+			// the trader is not loaded in memory (restart/stopped instance).
+			observed, observedHash = trader.LastPromptInputTokens, trader.LastPromptConfigHash
+		}
+		// A5-02: the observation only describes the exact configuration that
+		// produced it. A proposed config or binding change invalidates it.
+		observed = kernel.ObservedPromptInputForConfig(&normalized, boundModel, observed, observedHash)
+		if observed > total {
+			total = observed
+		}
+		if estimate.Rendered {
+			basis.Rendered = true
+		}
+		if total > basis.Global {
+			basis.Global = total
+			if observed > estimate.InputTokens {
+				basis.Observed = observed
+			} else {
+				basis.Observed = 0
+			}
+		}
+		if modelID != "" && total > basis.ByModel[modelID] {
+			basis.ByModel[modelID] = total
+		}
+	}
+	if basis.Global == 0 {
+		return conservative()
+	}
+	return basis
+}
+
+func (s *Server) observedPromptBudget(traderID string) (int, string) {
+	if s == nil || s.traderManager == nil {
+		return 0, ""
+	}
+	if instance, err := s.traderManager.GetTrader(traderID); err == nil {
+		return instance.LastPromptObservation()
+	}
+	return 0, ""
+}
+
+// withPromptBasis attaches the live-aware global prompt total and per-model
+// bases. Models with no mapped trader use the position-free synthetic estimate
+// rather than another trader's position-heavy worst case.
+func withPromptBasis(estimate store.TokenEstimate, basis strategyPromptBasis, models []*store.AIModel) store.TokenEstimate {
+	estimate = estimate.ApplyPromptBasis(basis.Global, basis.Observed, basis.Rendered, basis.UpperBound)
+	return estimate.WithModelLimitsBasis(models, func(model *store.AIModel) int {
+		if model == nil {
+			return basis.Global
+		}
+		if value := basis.ByModel[model.ID]; value > 0 {
+			return value
+		}
+		if basis.NoLive > 0 {
+			return basis.NoLive
+		}
+		return basis.Global
+	})
+}
+
+// strategyTokenRejectionMessage is the localized 400 body when every bound
+// model is too small.
+func strategyTokenRejectionMessage(estimate store.TokenEstimate, lang string) string {
+	return estimate.StrategyTokenRejectionMessage(lang)
+}
+
+// handleEstimateTokens estimates token usage for a strategy config. No auth is
+// required (pure computation); when a valid token is present the response also
+// carries per-model limits for that user's enabled models.
 func (s *Server) handleEstimateTokens(c *gin.Context) {
 	var req struct {
-		Config store.StrategyConfig `json:"config" binding:"required"`
+		Config     store.StrategyConfig `json:"config" binding:"required"`
+		StrategyID string               `json:"strategy_id,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		SafeBadRequest(c, "Invalid request parameters")
 		return
 	}
 
-	estimate := req.Config.EstimateTokens()
+	models, allDisabled := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
+	basis := s.livePromptBasis(optionalUserIDFromRequest(c), req.StrategyID, &req.Config)
+	estimate := withPromptBasis(req.Config.EstimateTokens(), basis, models)
+	if allDisabled {
+		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(req.Config.Language))
+	}
 	c.JSON(http.StatusOK, estimate)
 }
 
@@ -166,16 +343,10 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	beforeClamp := *req.Config
 	req.Config.ClampLimits()
 
-	// Reject configs that cannot run on any registered model before writing.
-	if strategyRequiresAIPrompt(req.Config) {
-		if estimate, exceedsAll := req.Config.ExceedsAllModelLimits(); exceedsAll {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":          fmt.Sprintf("Estimated %d tokens exceeds all known model context limits. Reduce coins, timeframes, or K-line count.", estimate.Total),
-				"token_estimate": estimate,
-			})
-			return
-		}
-	}
+	// A strategy template has no bound traders yet; evaluate with the conservative
+	// MaxPositions upper bound so a later binding cannot silently overflow.
+	basis := s.livePromptBasis(userID, "", req.Config)
+	estimate := withPromptBasis(req.Config.EstimateTokens(), basis, nil)
 
 	// Serialize configuration
 	configJSON, err := json.Marshal(req.Config)
@@ -203,7 +374,8 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	warnings := validateStrategyConfig(req.Config)
 	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, *req.Config, req.Config.Language)...)
 	if strategyRequiresAIPrompt(req.Config) {
-		warnings = append(warnings, strategyTokenWarnings(req.Config.EstimateTokens(), req.Config.Language)...)
+		warnings = append(warnings, strategyTokenWarnings(estimate, req.Config.Language)...)
+		warnings = append(warnings, estimate.Notices...)
 	}
 
 	response := gin.H{
@@ -275,11 +447,22 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	beforeClamp := mergedConfig
 	mergedConfig.ClampLimits()
 
+	// Use exactly the enabled models of traders bound to this strategy. No
+	// bindings means no model warnings and no hard rejection; all-disabled
+	// bindings fall back to the default with an informational notice.
+	boundModels, allDisabled := s.strategyWarningModels(userID, strategyID)
+	basis := s.livePromptBasis(userID, strategyID, &mergedConfig)
+	estimate := withPromptBasis(mergedConfig.EstimateTokens(), basis, boundModels)
+	if allDisabled {
+		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(mergedConfig.Language))
+	}
+
 	// Token overflow check — reject before writing so a 400 never leaves the DB changed.
 	if strategyRequiresAIPrompt(&mergedConfig) {
-		if estimate, exceedsAll := mergedConfig.ExceedsAllModelLimits(); exceedsAll {
+		if estimate.ExceedsAllModelLimits() {
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error":          fmt.Sprintf("Estimated %d tokens exceeds all known model context limits. Reduce coins, timeframes, or K-line count.", estimate.Total),
+				"error":          strategyTokenRejectionMessage(estimate, mergedConfig.Language),
+				"code":           "STRATEGY_TOKEN_OVER_LIMIT",
 				"token_estimate": estimate,
 			})
 			return
@@ -319,7 +502,8 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	warnings := validateStrategyConfig(&mergedConfig)
 	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, mergedConfig, mergedConfig.Language)...)
 	if strategyRequiresAIPrompt(&mergedConfig) {
-		warnings = append(warnings, strategyTokenWarnings(mergedConfig.EstimateTokens(), mergedConfig.Language)...)
+		warnings = append(warnings, strategyTokenWarnings(estimate, mergedConfig.Language)...)
+		warnings = append(warnings, estimate.Notices...)
 	}
 
 	response := gin.H{"message": "Strategy updated successfully"}
@@ -520,13 +704,31 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 	// Match the runtime path: clamp the strategy before rendering the prompt.
 	req.Config.ClampLimits()
 
-	// 试运行只提前拒绝所有已知模型都放不下的配置，避免取数和构建注定失败的
+	// 试运行只提前拒绝所选模型放不下的配置，避免取数和构建注定失败的
 	// 超大提示词；绑定模型的精确预算在真正调用前由 kernel.CheckPromptBudget
 	// 按渲染后的提示词校验，不能用配置级估算替代真实请求口径。
+	// 没有选择模型时按全局默认窗口（1M）判断。
+	var selectedModel *store.AIModel
+	if strings.TrimSpace(req.AIModelID) != "" && s.store != nil {
+		if model, err := s.store.AIModel().Get(userID, req.AIModelID); err == nil {
+			selectedModel = model
+		}
+	}
 	if strategyRequiresAIPrompt(&req.Config) {
-		if estimate, exceedsAll := req.Config.ExceedsAllModelLimits(); exceedsAll {
+		budget := kernel.EvaluateStrategyPromptBudget(&req.Config, selectedModel, 0)
+		if !budget.Applicable {
+			// Defensive: selectedModel nil cannot happen for the default path,
+			// but keep the global default comparison if it does.
+			budget = kernel.EvaluateStrategyPromptBudget(&req.Config, &store.AIModel{
+				ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens,
+			}, 0)
+		}
+		if budget.Blocked {
+			estimate := withRenderedPromptEstimate(req.Config.EstimateTokens(), &req.Config)
 			c.JSON(http.StatusBadRequest, gin.H{
-				"error":          fmt.Sprintf("Estimated %d tokens exceeds every known model context limit. Reduce coins, timeframes, or K-line count.", estimate.Total),
+				"error": fmt.Sprintf(
+					"Rendered prompt estimate %d tokens (from the configured coins/timeframes/K-line count with a conservative tokenizer) plus the %d output budget exceeds the context window %d. Reduce coins, timeframes, or K-line count, or raise the model context window.",
+					budget.InputTokens, budget.OutputBudget, budget.ContextWindow),
 				"token_estimate": estimate,
 			})
 			return
@@ -672,9 +874,9 @@ func (s *Server) runRealAITest(userID, modelID, systemPrompt, userPrompt string)
 	provider := model.Provider
 	apiKey := string(model.APIKey)
 
-	aiClient := mcp.NewAIClientByProvider(provider, mcp.WithReasoningEffort(model.ReasoningEffort))
+	aiClient := mcp.NewAIClientByProvider(provider, model.ClientOptions()...)
 	if aiClient == nil {
-		aiClient = mcp.NewClient(mcp.WithReasoningEffort(model.ReasoningEffort))
+		aiClient = mcp.NewClient(model.ClientOptions()...)
 	}
 
 	aiClient.SetAPIKey(apiKey, model.CustomAPIURL, model.CustomModelName)

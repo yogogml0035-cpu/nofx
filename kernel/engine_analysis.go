@@ -91,16 +91,29 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 	budget, err := CheckPromptBudget(mcpClient, systemPrompt, userPrompt)
 	if err != nil {
 		logger.Errorf("🚫 AI prompt rejected: %v", err)
-		return nil, err
+		// Return the rendered prompts and the rejected budget so the trader can
+		// record the real input size; A3-01 uses that observation when a model
+		// capability update would shrink a running trader's window.
+		return &FullDecision{
+			SystemPrompt:        systemPrompt,
+			UserPrompt:          userPrompt,
+			PromptInputTokens:   budget.InputTokens,
+			PromptOutputBudget:  budget.OutputBudget,
+			PromptContextWindow: budget.ContextWindow,
+		}, err
+	}
+	if budget.OutputCapped {
+		logger.Infof("⚠️  AI output budget capped: desired %d -> effective %d (model max %d / AI_MAX_TOKENS); thinking and reply share the effective budget",
+			budget.DesiredOutputBudget, budget.OutputBudget, budget.MaxOutputTokens)
 	}
 	if pct := budget.UsagePercent(); pct >= 80 {
-		logger.Infof("⚠️  AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, capability=%s)",
+		logger.Infof("⚠️  AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, desired=%d, capped=%v, capability=%s)",
 			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
-			budget.OutputBudget, budget.CapabilitySource)
+			budget.OutputBudget, budget.DesiredOutputBudget, budget.OutputCapped, budget.CapabilitySource)
 	} else {
-		logger.Infof("🧮 AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, capability=%s)",
+		logger.Infof("🧮 AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, desired=%d, capped=%v, capability=%s)",
 			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
-			budget.OutputBudget, budget.CapabilitySource)
+			budget.OutputBudget, budget.DesiredOutputBudget, budget.OutputCapped, budget.CapabilitySource)
 	}
 
 	// 5. Call AI API
@@ -138,6 +151,9 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		decision.AIRequestDurationMs = aiCallDuration.Milliseconds()
 		decision.RawResponse = aiResponse
 		decision.ModelUsage = usage
+		decision.PromptInputTokens = budget.InputTokens
+		decision.PromptOutputBudget = budget.OutputBudget
+		decision.PromptContextWindow = budget.ContextWindow
 	}
 
 	if err != nil {

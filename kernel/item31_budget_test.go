@@ -17,14 +17,14 @@ func TestTokenizerMeasurementFixtureMatchesExpectedShape(t *testing.T) {
 	}
 	var fixture struct {
 		Samples []struct {
-			DecisionID              int64 `json:"decision_id"`
-			SystemContentTokens     int   `json:"system_content_tokens"`
-			UserContentTokens       int   `json:"user_content_tokens"`
-			TotalContentTokens      int   `json:"total_content_tokens"`
-			RuntimeFormulaEstimate  int   `json:"runtime_formula_estimate"`
-			ConfiguredOutputBudget  int   `json:"configured_output_budget"`
-			KlineRows               int   `json:"kline_rows"`
-			IndicatorValues         int   `json:"indicator_values"`
+			DecisionID             int64 `json:"decision_id"`
+			SystemContentTokens    int   `json:"system_content_tokens"`
+			UserContentTokens      int   `json:"user_content_tokens"`
+			TotalContentTokens     int   `json:"total_content_tokens"`
+			RuntimeFormulaEstimate int   `json:"runtime_formula_estimate"`
+			ConfiguredOutputBudget int   `json:"configured_output_budget"`
+			KlineRows              int   `json:"kline_rows"`
+			IndicatorValues        int   `json:"indicator_values"`
 		} `json:"samples"`
 		ValidInputCount     int `json:"valid_input_count"`
 		OversizedInputCount int `json:"oversized_input_count"`
@@ -55,24 +55,33 @@ func TestTokenizerMeasurementFixtureMatchesExpectedShape(t *testing.T) {
 	}
 }
 
-// 预算数值与官方能力一致；未知网关模型不得默认 1M；配置输出预算保持 32000。
-func TestModelCapacityAndConfiguredBudget(t *testing.T) {
-	capability := store.GetModelCapabilities("deepseek", "DeepSeek-V4.1-Flash-1017")
-	if capability.ContextWindow != 1_048_576 || capability.MaxOutputTokens != 393_216 {
-		t.Fatalf("official V4.1-Flash capability = %+v", capability)
+// Item 52：上下文能力来自模型配置；未配置时统一使用全局默认 1M / 65,536。
+// 官方 DeepSeek 数值可以通过模型配置显式表达，但不再是代码里的隐式来源。
+func TestModelCapacityComesFromConfigurationOrDefaults(t *testing.T) {
+	defaults := store.ResolveModelCapability(0, 0)
+	if defaults.ContextWindow != store.DefaultContextWindow || defaults.MaxOutputTokens != store.DefaultMaxOutputTokens {
+		t.Fatalf("unconfigured capability = %+v, want 1M/65536", defaults)
 	}
-	if capability.Source != "official_deepseek_models_api" {
-		t.Fatalf("capability source = %q", capability.Source)
+	if defaults.Source != store.CapabilitySourceDefault {
+		t.Fatalf("default capability source = %q", defaults.Source)
 	}
-	unknown := store.GetModelCapabilities("deepseek", "DeepSeek-R3-Gateway")
-	if unknown.ContextWindow == 1_048_576 || unknown.ContextWindow >= 1_000_000 {
-		t.Fatalf("unknown DeepSeek gateway model must not default to 1M: %+v", unknown)
+
+	official := store.ResolveModelCapability(1_048_576, 393_216)
+	if official.ContextWindow != 1_048_576 || official.MaxOutputTokens != 393_216 {
+		t.Fatalf("configured official capability = %+v", official)
 	}
-	if unknown.Source != "conservative_unknown" {
-		t.Fatalf("unknown capability source = %q", unknown.Source)
+	if official.Source != store.CapabilitySourceConfigured {
+		t.Fatalf("configured capability source = %q", official.Source)
 	}
-	// 配置输出预算不随能力信息改变：默认策略仍可解析（运行时 max_tokens 由 AI_MAX_TOKENS 提供，
-	// 目标链路保持 32000；能力值只用于预算校验）。
+
+	// A relay served under a DeepSeek provider id keeps its configured window;
+	// the old conservative 128K fallback is gone by product decision (Item 52).
+	configuredSmall := &store.AIModel{Provider: "deepseek", CustomModelName: "DeepSeek-R3-Gateway", ContextWindow: 128_000, MaxOutputTokens: 65_536}
+	if got := configuredSmall.Capability(); got.ContextWindow != 128_000 {
+		t.Fatalf("configured relay window = %d, want 128000", got.ContextWindow)
+	}
+
+	// 配置输出预算不随能力信息改变：运行时 max_tokens 仍由 AI_MAX_TOKENS/effort 提供。
 	cfg := store.GetDefaultStrategyConfig("en")
 	if cfg.RiskControl.MaxPositions == 0 {
 		t.Fatal("default strategy config not populated")

@@ -10,6 +10,7 @@ import type { AIModel, Exchange, ExchangeAccountState } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
 import { getModelIcon } from '../common/ModelIcons'
+import { formatTokenLimit } from '../../lib/tokenLimits'
 import { getExchangeIcon } from '../common/ExchangeIcons'
 import {
   getShortName,
@@ -138,6 +139,11 @@ export function ConfigStatusGrid({
                     <div className="text-[10px] text-zinc-500 font-mono flex items-center gap-2">
                       {model.customModelName || AI_PROVIDER_CONFIG[model.provider]?.defaultModel || ''}
                     </div>
+                    {(model.contextWindow || model.maxOutputTokens) && (
+                      <div className="text-[10px] text-zinc-600 font-mono mt-0.5" data-testid="model-capability-summary">
+                        {formatTokenLimit(model.contextWindow)} ctx · {formatTokenLimit(model.maxOutputTokens)} out
+                      </div>
+                    )}
                   </div>
                 </div>
 

@@ -22,24 +22,30 @@ export interface ApiResponse<T = any> {
   errorKey?: string
   errorParams?: Record<string, string>
   statusCode?: number
+  // Full server error body for structured business errors (for example the
+  // affected_traders list of a model capability conflict).
+  details?: any
 }
 
 export class ApiError extends Error {
   errorKey?: string
   errorParams?: Record<string, string>
   statusCode?: number
+  details?: any
 
   constructor(
     message: string,
     errorKey?: string,
     errorParams?: Record<string, string>,
-    statusCode?: number
+    statusCode?: number,
+    details?: any
   ) {
     super(message)
     this.name = 'ApiError'
     this.errorKey = errorKey
     this.errorParams = errorParams
     this.statusCode = statusCode
+    this.details = details
   }
 }
 
@@ -81,6 +87,11 @@ export class HttpClient {
         const token = localStorage.getItem('auth_token')
         if (token) {
           config.headers.Authorization = `Bearer ${token}`
+        }
+        // Keep structured server errors and warnings in the selected UI language.
+        const lang = localStorage.getItem('language')
+        if (lang) {
+          config.headers['Accept-Language'] = lang
         }
         return config
       },
@@ -244,6 +255,7 @@ export class HttpClient {
           errorKey: errorData?.error_key,
           errorParams: errorData?.error_params,
           statusCode: error.response.status,
+          details: errorData,
         }
       }
 

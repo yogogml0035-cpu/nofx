@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -30,10 +31,29 @@ type Trader struct {
 	IsRunning           bool    `gorm:"column:is_running;default:false" json:"is_running"`
 	// 不用 gorm default:true：带 default 的 bool 在 Create/Updates 时会把明确的 false 当零值省略，
 	// 让数据库默认值覆盖用户选择的“隐藏/逐仓”。创建方在缺省时显式传 true。
-	IsCrossMargin     bool      `gorm:"column:is_cross_margin" json:"is_cross_margin"`
-	ShowInCompetition bool      `gorm:"column:show_in_competition" json:"show_in_competition"`
-	CreatedAt         time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
-	UpdatedAt         time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
+	IsCrossMargin     bool `gorm:"column:is_cross_margin" json:"is_cross_margin"`
+	ShowInCompetition bool `gorm:"column:show_in_competition" json:"show_in_competition"`
+	// LastStoppedAt / LastStopReason are persisted whenever the runtime is
+	// explicitly stopped or removed because its model/exchange became unusable,
+	// so a list that only has the DB row cannot show a stale "running" status.
+	LastStoppedAt  *time.Time `gorm:"column:last_stopped_at" json:"last_stopped_at,omitempty"`
+	LastStopReason string     `gorm:"column:last_stop_reason;default:''" json:"last_stop_reason,omitempty"`
+	// LastPromptInputTokens / LastPromptOutputBudget persist the latest real
+	// rendered prompt budget observed by the runtime (A4-03). Gates can use the
+	// input size as a lower bound after a process restart, when the in-memory
+	// AutoTrader counter is gone but the trader row still knows how large the
+	// last real prompt was.
+	LastPromptInputTokens  int        `gorm:"column:last_prompt_input_tokens;default:0" json:"last_prompt_input_tokens,omitempty"`
+	LastPromptOutputBudget int        `gorm:"column:last_prompt_output_budget;default:0" json:"last_prompt_output_budget,omitempty"`
+	LastPromptAt           *time.Time `gorm:"column:last_prompt_at" json:"last_prompt_at,omitempty"`
+	// LastPromptConfigHash binds the persisted observation to the exact
+	// strategy/model/template configuration that produced it. Gates must ignore
+	// the tokens when the hash no longer matches the configuration being
+	// saved/started, otherwise a stale lower bound would block the user after
+	// they shrink the strategy (A5-02).
+	LastPromptConfigHash string    `gorm:"column:last_prompt_config_hash;default:''" json:"-"`
+	CreatedAt            time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
+	UpdatedAt            time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
 
 	// Following fields are deprecated, kept for backward compatibility, new traders should use StrategyID
 	BTCETHLeverage       int    `gorm:"column:btc_eth_leverage;default:5" json:"btc_eth_leverage,omitempty"`
@@ -63,6 +83,36 @@ func (s *TraderStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'traders'`).Scan(&tableExists)
 		if tableExists > 0 {
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastStoppedAt") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastStoppedAt"); err != nil {
+					return fmt.Errorf("failed to add traders.last_stopped_at: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastStopReason") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastStopReason"); err != nil {
+					return fmt.Errorf("failed to add traders.last_stop_reason: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastPromptInputTokens") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastPromptInputTokens"); err != nil {
+					return fmt.Errorf("failed to add traders.last_prompt_input_tokens: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastPromptOutputBudget") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastPromptOutputBudget"); err != nil {
+					return fmt.Errorf("failed to add traders.last_prompt_output_budget: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastPromptAt") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastPromptAt"); err != nil {
+					return fmt.Errorf("failed to add traders.last_prompt_at: %w", err)
+				}
+			}
+			if !s.db.Migrator().HasColumn(&Trader{}, "LastPromptConfigHash") {
+				if err := s.db.Migrator().AddColumn(&Trader{}, "LastPromptConfigHash"); err != nil {
+					return fmt.Errorf("failed to add traders.last_prompt_config_hash: %w", err)
+				}
+			}
 			return nil
 		}
 	}
@@ -96,6 +146,73 @@ func (s *TraderStore) UpdateStatus(userID, id string, isRunning bool) error {
 		Where("id = ? AND user_id = ?", id, userID).
 		Update("is_running", isRunning).Error
 }
+
+// RecordPromptBudget persists the latest real rendered prompt budget the
+// runtime observed for a trader (A4-03). The config hash records which
+// strategy/model/template produced the measurement; gates only use the value
+// while that hash still matches (A5-02).
+func (s *TraderStore) RecordPromptBudget(userID, id string, inputTokens, outputBudget int, configHash string) error {
+	if inputTokens <= 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	return s.db.Model(&Trader{}).
+		Where("id = ? AND user_id = ?", id, userID).
+		Updates(map[string]interface{}{
+			"last_prompt_input_tokens":  inputTokens,
+			"last_prompt_output_budget": outputBudget,
+			"last_prompt_at":            now,
+			"last_prompt_config_hash":   configHash,
+		}).Error
+}
+
+// MarkStarted persists the running state and clears the previous stop
+// lifecycle (B3-4): a successfully started trader must not keep a stale
+// last_stopped_at/last_stop_reason from an earlier run.
+func (s *TraderStore) MarkStarted(userID, id string) error {
+	now := time.Now().UTC()
+	return s.db.Model(&Trader{}).
+		Where("id = ? AND user_id = ?", id, userID).
+		Updates(map[string]interface{}{
+			"is_running":       true,
+			"last_stopped_at":  nil,
+			"last_stop_reason": "",
+			"updated_at":       now,
+		}).Error
+}
+
+// MarkStopped persists the stopped state together with the time and reason.
+// It only rewrites a trader that is currently marked running, so a reload of
+// an already-stopped trader cannot overwrite the user's real stop reason with
+// an incidental model/exchange event (B3-4).
+func (s *TraderStore) MarkStopped(userID, id, reason string) error {
+	now := time.Now().UTC()
+	return s.db.Model(&Trader{}).
+		Where("id = ? AND user_id = ? AND is_running = ?", id, userID, true).
+		Updates(map[string]interface{}{
+			"is_running":       false,
+			"last_stopped_at":  now,
+			"last_stop_reason": reason,
+			"updated_at":       now,
+		}).Error
+}
+
+// StopReason helpers keep runtime/API/tests from inventing divergent strings.
+const (
+	TraderStopReasonManual           = "manual_stop"
+	TraderStopReasonAgent            = "agent_stop"
+	TraderStopReasonModelDisabled    = "model_disabled"
+	TraderStopReasonModelDeleted     = "model_deleted"
+	TraderStopReasonModelMissing     = "model_missing"
+	TraderStopReasonExchangeDisabled = "exchange_disabled"
+	TraderStopReasonExchangeMissing  = "exchange_missing"
+	TraderStopReasonTokenGate        = "token_gate_blocked"
+	TraderStopReasonRuntimeError     = "runtime_error"
+	// TraderStopReasonModelCapabilityReduced is written when a model capability
+	// (window/max output/effort) update would overflow a running trader's
+	// rendered prompt and the user chose the explicit force path.
+	TraderStopReasonModelCapabilityReduced = "model_capability_reduced"
+)
 
 // UpdateShowInCompetition updates trader competition visibility
 func (s *TraderStore) UpdateShowInCompetition(userID, id string, showInCompetition bool) error {
@@ -173,13 +290,39 @@ func (s *TraderStore) GetFullConfig(userID, traderID string) (*TraderFullConfig,
 	if err != nil {
 		return nil, err
 	}
+	return s.loadFullConfig(userID, &trader)
+}
 
-	// Get AI model
-	var aiModel AIModel
-	err = s.db.Where("id = ? AND user_id = ?", trader.AIModelID, userID).First(&aiModel).Error
+// GetFullConfigWithBindings resolves a prospective trader binding without
+// persisting it. Update paths use this to run the same token gate as start and
+// reject a blocked binding before any row is rewritten.
+func (s *TraderStore) GetFullConfigWithBindings(userID, traderID, aiModelID, strategyID, exchangeID string) (*TraderFullConfig, error) {
+	var trader Trader
+	err := s.db.Where("id = ? AND user_id = ?", traderID, userID).First(&trader).Error
+	if err != nil {
+		return nil, err
+	}
+	candidate := trader
+	if strings.TrimSpace(aiModelID) != "" {
+		candidate.AIModelID = strings.TrimSpace(aiModelID)
+	}
+	if strings.TrimSpace(strategyID) != "" {
+		candidate.StrategyID = strings.TrimSpace(strategyID)
+	}
+	if strings.TrimSpace(exchangeID) != "" {
+		candidate.ExchangeID = strings.TrimSpace(exchangeID)
+	}
+	return s.loadFullConfig(userID, &candidate)
+}
+
+func (s *TraderStore) loadFullConfig(userID string, trader *Trader) (*TraderFullConfig, error) {
+	// Get AI model. Exact ids win; a legacy provider slug is accepted only when
+	// it resolves to one row (B3-6).
+	aiModelPtr, err := NewAIModelStore(s.db).ResolveByIDOrProvider(userID, trader.AIModelID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get AI model: %w", err)
 	}
+	aiModel := *aiModelPtr
 
 	// Get exchange
 	var exchange Exchange
@@ -199,7 +342,7 @@ func (s *TraderStore) GetFullConfig(userID, traderID string) (*TraderFullConfig,
 	}
 
 	return &TraderFullConfig{
-		Trader:   &trader,
+		Trader:   trader,
 		AIModel:  &aiModel,
 		Exchange: &exchange,
 		Strategy: strategy,
@@ -269,6 +412,16 @@ func (s *TraderStore) ListByExchangeID(userID, exchangeID string) ([]*Trader, er
 func (s *TraderStore) ListByAIModelID(userID, aiModelID string) ([]*Trader, error) {
 	var traders []*Trader
 	err := s.db.Where("user_id = ? AND ai_model_id = ?", userID, aiModelID).Find(&traders).Error
+	if err != nil {
+		return nil, err
+	}
+	return traders, nil
+}
+
+// ListByStrategyID gets traders bound to a specific strategy.
+func (s *TraderStore) ListByStrategyID(userID, strategyID string) ([]*Trader, error) {
+	var traders []*Trader
+	err := s.db.Where("user_id = ? AND strategy_id = ?", userID, strategyID).Find(&traders).Error
 	if err != nil {
 		return nil, err
 	}

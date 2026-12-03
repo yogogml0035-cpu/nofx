@@ -67,16 +67,22 @@ func TestExceedsAllModelLimits(t *testing.T) {
 	cfg.Indicators.Klines.SelectedTimeframes = []string{"5m", "15m", "1h", "4h"}
 	cfg.Indicators.Klines.PrimaryCount = 2000
 
-	estimate, exceedsAll := cfg.ExceedsAllModelLimits()
-	if !exceedsAll {
-		t.Fatalf("expected 10 coins x 4 timeframes x 2000 bars to exceed every model, estimate=%d", estimate.Total)
+	oneMillion := &AIModel{ID: "m", Name: "1M model", ContextWindow: 1_000_000, MaxOutputTokens: 65_536}
+	estimate := cfg.EstimateTokens().WithModelLimits([]*AIModel{oneMillion})
+	if !estimate.ExceedsAllModelLimits() {
+		t.Fatalf("expected 10 coins x 4 timeframes x 2000 bars to exceed a 1M model, estimate=%d", estimate.Total)
 	}
-	if len(estimate.ExceededModelNames()) == 0 {
-		t.Fatal("expected exceeded model names")
+	if len(estimate.ExceededModelLimits()) == 0 {
+		t.Fatal("expected an exceeded model entry")
+	}
+
+	// An unbound strategy template is not blocked by the default reference.
+	if cfg.EstimateTokens().ExceedsAllModelLimits() {
+		t.Fatal("an unbound strategy must not be blocked")
 	}
 
 	cfg.Indicators.Klines.PrimaryCount = MinKlineCount
-	if _, exceedsAll := cfg.ExceedsAllModelLimits(); exceedsAll {
-		t.Fatal("default-sized config must not exceed every model")
+	if cfg.EstimateTokens().WithModelLimits([]*AIModel{oneMillion}).ExceedsAllModelLimits() {
+		t.Fatal("default-sized config must not exceed the 1M model")
 	}
 }

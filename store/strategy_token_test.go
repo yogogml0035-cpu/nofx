@@ -23,16 +23,19 @@ func TestEstimateTokens_DefaultConfig(t *testing.T) {
 		t.Errorf("total %d != breakdown subtotal %d * 1.15 = %d", est.Total, subtotal, expectedTotal)
 	}
 
-	// Should have model limits
-	if len(est.ModelLimits) == 0 {
-		t.Error("expected model limits to be populated")
+	// A bare config estimate carries no model set; it reports the global
+	// default the UI and gates use instead of inventing provider families.
+	if len(est.ModelLimits) != 0 {
+		t.Errorf("config estimate without models must not populate model limits, got %d", len(est.ModelLimits))
 	}
-
-	// Default config should be ok for all models
-	for _, ml := range est.ModelLimits {
-		if ml.Level == "danger" {
-			t.Errorf("default config should not exceed %s limit, got %d%%", ml.Name, ml.UsagePct)
-		}
+	if est.DefaultContextLimit != DefaultContextWindow {
+		t.Errorf("default context limit = %d, want %d", est.DefaultContextLimit, DefaultContextWindow)
+	}
+	if est.DefaultOutputBudget <= 0 {
+		t.Errorf("default output budget = %d, want positive", est.DefaultOutputBudget)
+	}
+	if est.Total+est.DefaultOutputBudget > est.DefaultContextLimit {
+		t.Errorf("default config %d must fit the default 1M window", est.Total)
 	}
 }
 
@@ -71,71 +74,97 @@ func TestEstimateTokens_HighConfig(t *testing.T) {
 		t.Errorf("high config estimate %d should be greater than default %d", est.Total, defaultEst.Total)
 	}
 
-	// Should have some models in warning/danger
-	hasDanger := false
-	for _, ml := range est.ModelLimits {
-		if ml.Level == "danger" || ml.Level == "warning" {
-			hasDanger = true
-			break
-		}
+	// A per-model warning only exists when a model set is supplied.
+	model := &AIModel{ID: "m", Name: "128K model", Provider: "custom", ContextWindow: 128_000, MaxOutputTokens: 65_536}
+	withModel := est.WithModelLimits([]*AIModel{model})
+	if len(withModel.ModelLimits) != 1 {
+		t.Fatalf("model limits = %d, want 1", len(withModel.ModelLimits))
 	}
-	// With 5 coins * 6 timeframes * 100 klines, this should exceed small models
-	if !hasDanger {
-		t.Logf("high config estimate: %d tokens", est.Total)
+	if withModel.ModelLimits[0].Level != "danger" {
+		t.Fatalf("high config must exceed the 128K model, got %+v", withModel.ModelLimits[0])
 	}
 }
 
-func TestGetContextLimit(t *testing.T) {
-	if got := GetContextLimit("deepseek"); got != 1_048_576 {
-		t.Errorf("deepseek limit = %d, want the official 1,048,576 (Item #31 / A7)", got)
-	}
-	if got := GetContextLimit("unknown_provider"); got != defaultContextLimit {
-		t.Errorf("unknown provider should return default %d, got %d", defaultContextLimit, got)
-	}
-}
-
-func TestGetModelCapabilitiesPrefersModelOverProvider(t *testing.T) {
+func TestResolveModelCapabilityUsesConfiguredValuesOrDefaults(t *testing.T) {
 	cases := []struct {
-		name     string
-		provider string
-		model    string
-		context  int
-		maxOut   int
+		name        string
+		context     int
+		maxOut      int
+		wantContext int
+		wantMaxOut  int
+		wantSource  string
 	}{
-		{
-			name:     "DeepSeek V4.1 Flash snapshot",
-			provider: "deepseek", model: "DeepSeek-V4.1-Flash-1017",
-			context: 1_048_576, maxOut: 393_216,
-		},
-		{
-			name:     "DeepSeek V4 Pro lowercase snapshot",
-			provider: "deepseek", model: "deepseek-v4-pro-0813",
-			context: 1_048_576, maxOut: 393_216,
-		},
-		{
-			name:     "Unknown DeepSeek model stays conservative",
-			provider: "deepseek", model: "",
-			context: 131_072, maxOut: 0,
-		},
-		{
-			name:     "Unknown provider stays conservative",
-			provider: "custom", model: "my-private-model",
-			context: defaultContextLimit, maxOut: 0,
-		},
-		{
-			name:     "Qwen model keeps provider window",
-			provider: "qwen", model: "qwen-max",
-			context: 131_072, maxOut: 0,
-		},
+		{"both unset", 0, 0, DefaultContextWindow, DefaultMaxOutputTokens, CapabilitySourceDefault},
+		{"configured pair", 128_000, 32_000, 128_000, 32_000, CapabilitySourceConfigured},
+		{"only context", 1_000_000, 0, 1_000_000, DefaultMaxOutputTokens, CapabilitySourceMixed},
+		{"only max output", 0, 16_000, DefaultContextWindow, 16_000, CapabilitySourceMixed},
+		{"max output clamped to window", 32_000, 65_536, 32_000, 32_000, CapabilitySourceClampedToWindow},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := GetModelCapabilities(tc.provider, tc.model)
-			if got.ContextWindow != tc.context || got.MaxOutputTokens != tc.maxOut {
-				t.Fatalf("GetModelCapabilities(%q, %q) = %+v, want context=%d maxOut=%d",
-					tc.provider, tc.model, got, tc.context, tc.maxOut)
+			got := ResolveModelCapability(tc.context, tc.maxOut)
+			if got.ContextWindow != tc.wantContext || got.MaxOutputTokens != tc.wantMaxOut || got.Source != tc.wantSource {
+				t.Fatalf("ResolveModelCapability(%d, %d) = %+v, want %d/%d/%s",
+					tc.context, tc.maxOut, got, tc.wantContext, tc.wantMaxOut, tc.wantSource)
 			}
 		})
+	}
+}
+
+func TestValidateModelCapabilityBoundaries(t *testing.T) {
+	cases := []struct {
+		name    string
+		context int
+		maxOut  int
+		wantErr bool
+	}{
+		{"valid default pair", 1_000_000, 65_536, false},
+		{"exact equal", 128_000, 128_000, false},
+		{"one token over", 128_000, 128_001, true},
+		{"zero context", 0, 1_000, true},
+		{"zero max output", 1_000_000, 0, true},
+		{"negative max output", 1_000_000, -1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateModelCapability(tc.context, tc.maxOut)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateModelCapability(%d, %d) err = %v, wantErr %v", tc.context, tc.maxOut, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestModelCapabilityDefaultsForLegacyRows(t *testing.T) {
+	var legacy AIModel
+	got := legacy.Capability()
+	if got.ContextWindow != DefaultContextWindow || got.MaxOutputTokens != DefaultMaxOutputTokens {
+		t.Fatalf("legacy row capability = %+v, want the global defaults", got)
+	}
+}
+
+func TestBuildModelLimitsUsesConfiguredWindows(t *testing.T) {
+	models := []*AIModel{
+		{ID: "a", Name: "DeepSeek", Provider: "deepseek", ContextWindow: 1_000_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"},
+		{ID: "b", Name: "OpenAI 128K", Provider: "openai", ContextWindow: 128_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"},
+	}
+	limits := BuildModelLimits(352_469, models)
+	if len(limits) != 2 {
+		t.Fatalf("limits = %d, want 2", len(limits))
+	}
+	// Worst overflow first: the 128K model.
+	if limits[0].Name != "OpenAI 128K" || limits[0].ContextLimit != 128_000 || limits[0].Level != "danger" {
+		t.Fatalf("first limit = %+v", limits[0])
+	}
+	if limits[1].Name != "DeepSeek" || limits[1].Level == "danger" {
+		t.Fatalf("second limit = %+v", limits[1])
+	}
+	estimate := TokenEstimate{Total: 352_469}.WithModelLimits(models)
+	if got := estimate.ExceededModelLimits(); len(got) != 1 || got[0].Name != "OpenAI 128K" {
+		t.Fatalf("exceeded = %+v, want only OpenAI 128K", got)
+	}
+	if estimate.ExceedsAllModelLimits() {
+		t.Fatal("352K config must fit the 1M model")
 	}
 }
 

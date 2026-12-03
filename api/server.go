@@ -12,6 +12,7 @@ import (
 	"nofx/store"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -30,6 +31,11 @@ type Server struct {
 	port                      int
 	telegramReloadCh          chan<- struct{} // signal Telegram bot to reload
 	authLimiter               *ipRateLimiter  // per-IP throttle for login/register
+	// modelReloadMu serializes asynchronous model hot reloads started by the
+	// force path; the HTTP response returns before the (potentially slow) load.
+	modelReloadMu sync.Mutex
+	// modelReloadWg lets tests wait for the asynchronous force reload to finish.
+	modelReloadWg sync.WaitGroup
 }
 
 // NewServer Creates API server
@@ -265,12 +271,14 @@ Body: {"show_in_competition":<bool>}`,
 
 			// AI model configuration
 			s.routeWithSchema(protected, "GET", "/models", "List AI model configs",
-				`Returns: [{"id":"<EXACT id — use this as ai_model_id when creating/updating a trader>","name":"<display name>","provider":"<short provider name — NOT a valid id>","enabled":<bool>}]
+				`Returns: [{"id":"<EXACT id — use this as ai_model_id when creating/updating a trader>","name":"<display name>","provider":"<short provider name — NOT a valid id>","enabled":<bool>,"reasoningEffort":"low|medium|high|xhigh|max","contextWindow":<int>,"maxOutputTokens":<int>}]
 CRITICAL: The "id" field (e.g. "abc123_deepseek") is what you must use for ai_model_id. The "provider" field ("deepseek") is NOT valid as an id.`,
 				s.handleGetModelConfigs)
-			s.routeWithSchema(protected, "PUT", "/models", "Configure an AI model provider",
-				`Body: {"models":{"<model_id>":{"enabled":<bool>,"api_key":"<string>","custom_api_url":"<string, leave empty to use provider default>","custom_model_name":"<string, leave empty to use provider default>"}}}
-model_id values: "openai","deepseek","qwen","kimi","grok","gemini","claude"
+			s.routeWithSchema(protected, "PUT", "/models", "Configure an AI model",
+				`Body: {"models":{"<EXACT model id from GET /api/models>":{"enabled":<bool>,"api_key":"<string>","custom_api_url":"<string, leave empty to use provider default>","custom_model_name":"<string, leave empty to use provider default>","reasoning_effort":"low|medium|high|xhigh|max","context_window":<int, default 1000000>,"max_output_tokens":<int, default 65536, must be <= context_window>}}}
+Use the exact "id" from GET /api/models as the key. A provider slug (e.g. "deepseek") is accepted only as a legacy fallback when exactly one model has that provider; otherwise the API returns AMBIGUOUS_MODEL_PROVIDER.
+context_window is the prompt+completion window. max_output_tokens is the per-request output cap including thinking; requests send the smaller of it and AI_MAX_TOKENS when set, and the effort floor is truncated by it.
+Omitted context_window/max_output_tokens keep the stored value; explicit values must satisfy 0 < max_output_tokens <= context_window or nothing is written. A concurrent capability change returns 409 MODEL_CAPABILITY_CONFLICT; reload and retry.
 Defaults when custom fields empty: openai→api.openai.com/v1, deepseek→api.deepseek.com, qwen→dashscope.aliyuncs.com/compatible-mode/v1, kimi→api.moonshot.ai/v1, grok→api.x.ai/v1, gemini→generativelanguage.googleapis.com/v1beta/openai, claude→api.anthropic.com/v1`,
 				s.handleUpdateModelConfigs)
 

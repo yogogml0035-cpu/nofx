@@ -38,6 +38,10 @@ type Agent struct {
 	stopCh        chan struct{} // signals background goroutines to stop
 	setupStates   sync.Map
 	flowLocks     sync.Map
+	// modelReloadMu serializes asynchronous force-path reloads; modelReloadWg
+	// lets tests wait for the background load to finish.
+	modelReloadMu sync.Mutex
+	modelReloadWg sync.WaitGroup
 	NotifyFunc    func(userID int64, text string) error
 }
 
@@ -159,7 +163,7 @@ func (a *Agent) loadAIClientFromStoreUser(storeUserID string) (mcp.AIClient, str
 
 			// Use the provider registry for providers that have their own
 			// client implementation (custom auth, non-standard endpoints, etc.).
-			if client := mcp.NewAIClientByProvider(provider, mcp.WithReasoningEffort(model.ReasoningEffort)); client != nil {
+			if client := mcp.NewAIClientByProvider(provider, model.ClientOptions()...); client != nil {
 				if modelName == "" {
 					modelName = model.ID
 				}
@@ -182,7 +186,8 @@ func (a *Agent) loadAIClientFromStoreUser(storeUserID string) (mcp.AIClient, str
 			}
 
 			httpClient := &http.Client{Timeout: 60 * time.Second}
-			client := mcp.NewClient(mcp.WithHTTPClient(httpClient), mcp.WithReasoningEffort(model.ReasoningEffort))
+			clientOptions := append(model.ClientOptions(), mcp.WithHTTPClient(httpClient))
+			client := mcp.NewClient(clientOptions...)
 			client.SetAPIKey(apiKey, customAPIURL, modelName)
 			a.log().Info("agent AI client selected", "store_user_id", candidateUserID, "model_id", model.ID, "model", modelName, "reasoning_effort", model.ReasoningEffort)
 			return client, modelName, true

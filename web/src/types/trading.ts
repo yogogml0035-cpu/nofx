@@ -141,6 +141,11 @@ export interface TraderInfo {
   exchange_id?: string
   is_running?: boolean
   startup_warning?: string
+  // A3-02/B4 P3-1: the update succeeded but the load-time start gate stopped
+  // the trader; the UI must surface the reason instead of only "saved".
+  start_blocked?: boolean
+  last_stop_reason?: string
+  warning?: string
   show_in_competition?: boolean
   strategy_id?: string
   strategy_name?: string

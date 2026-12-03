@@ -50,6 +50,8 @@ func (s *Server) handleTraderList(c *gin.Context) {
 			"initial_balance":     trader.InitialBalance,
 			"strategy_id":         trader.StrategyID,
 			"strategy_name":       strategyName,
+			"last_stop_reason":    trader.LastStopReason,
+			"last_stopped_at":     trader.LastStoppedAt,
 		})
 	}
 

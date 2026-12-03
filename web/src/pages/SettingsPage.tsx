@@ -4,10 +4,16 @@ import { User, Cpu, Building2, MessageCircle, Eye, EyeOff, ChevronRight, Plus, P
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { api } from '../lib/api'
+import { ApiError } from '../lib/httpClient'
+import { describeForceWriteFailure } from '../lib/modelConfigErrors'
+import { confirmToast } from '../lib/notify'
+import { t } from '../i18n/translations'
 import { ExchangeConfigModal } from '../components/trader/ExchangeConfigModal'
 import { TelegramConfigModal } from '../components/trader/TelegramConfigModal'
 import { ModelConfigModal } from '../components/trader/ModelConfigModal'
 import type { Exchange, AIModel, ExchangeAccountState, ReasoningEffort } from '../types'
+import { formatTokenLimit } from '../lib/tokenLimits'
+import { buildModelConfigPayload } from '../lib/modelConfigPayload'
 
 type Tab = 'account' | 'models' | 'exchanges' | 'telegram'
 
@@ -136,8 +142,12 @@ export function SettingsPage() {
     apiKey: string,
     customApiUrl?: string,
     customModelName?: string,
-    reasoningEffort?: ReasoningEffort
+    reasoningEffort?: ReasoningEffort,
+    contextWindow?: number,
+    maxOutputTokens?: number
   ) => {
+    // Kept outside the try so the capability-conflict catch can retry with force.
+    let pendingRequest: ReturnType<typeof buildModelConfigPayload> | null = null
     try {
       const existingModel = configuredModels.find((m) => m.id === modelId)
       const modelTemplate = supportedModels.find((m) => m.id === modelId)
@@ -148,7 +158,16 @@ export function SettingsPage() {
       if (existingModel) {
         updatedModels = configuredModels.map((m) =>
           m.id === modelId
-            ? { ...m, apiKey, customApiUrl: customApiUrl || '', customModelName: customModelName || '', reasoningEffort: reasoningEffort || m.reasoningEffort || 'low', enabled: true }
+            ? {
+                ...m,
+                apiKey,
+                customApiUrl: customApiUrl || '',
+                customModelName: customModelName || '',
+                reasoningEffort: reasoningEffort || m.reasoningEffort || 'low',
+                contextWindow: contextWindow ?? m.contextWindow,
+                maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
+                enabled: true,
+              }
             : m
         )
       } else {
@@ -158,28 +177,78 @@ export function SettingsPage() {
           customApiUrl: customApiUrl || '',
           customModelName: customModelName || '',
           reasoningEffort: reasoningEffort || 'low',
+          contextWindow: contextWindow ?? modelToUpdate.contextWindow,
+          maxOutputTokens: maxOutputTokens ?? modelToUpdate.maxOutputTokens,
           enabled: true,
         }]
       }
 
-      const request = {
-        models: Object.fromEntries(
-          updatedModels.map((m) => [m.provider, {
-            enabled: m.enabled,
-            api_key: m.apiKey || '',
-            custom_api_url: m.customApiUrl || '',
-            custom_model_name: m.customModelName || '',
-            reasoning_effort: m.reasoningEffort || 'low',
-          }])
-        ),
-      }
+      const request = buildModelConfigPayload(updatedModels)
+      pendingRequest = request
       await api.updateModelConfigs(request)
       toast.success('Model config saved')
       await refreshModelConfigs()
       setShowModelModal(false)
       setEditingModel(null)
-    } catch {
-      toast.error('Failed to save model config')
+    } catch (error) {
+      // A3-01: the backend refuses to shrink a window/max-output that would
+      // overflow a running trader. Show the affected traders and offer the
+      // explicit force path, which stops them before applying the change.
+      if (
+        error instanceof ApiError &&
+        error.statusCode === 409 &&
+        error.details?.code === 'MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS' &&
+        pendingRequest
+      ) {
+        const affected = (error.details.affected_traders || []) as Array<{
+          trader_name?: string
+          trader_id?: string
+        }>
+        const names = affected
+          .map((item) => item.trader_name || item.trader_id || '')
+          .filter(Boolean)
+          .join(', ')
+        const ok = await confirmToast(
+          t('modelCapability.forceMessage', language, {
+            count: affected.length,
+            traders: names,
+          }),
+          {
+            title: t('modelCapability.forceTitle', language),
+            okText: t('modelCapability.forceOk', language),
+            cancelText: t('modelCapability.forceCancel', language),
+          }
+        )
+        if (!ok) {
+          toast.error(error.message)
+          return
+        }
+        try {
+          await api.updateModelConfigs({ ...pendingRequest, force: true })
+          toast.warning(
+            t('modelCapability.forceSuccess', language, { count: affected.length })
+          )
+          await refreshModelConfigs()
+          setShowModelModal(false)
+          setEditingModel(null)
+        } catch (forceError) {
+          // A5-05: the backend may have stopped affected traders before the
+          // write failed. Show its warning (already localized) instead of only
+          // the generic error message.
+          const failure = describeForceWriteFailure(forceError, language)
+          if (failure.description) {
+            toast.error(failure.title, { description: failure.description })
+          } else {
+            toast.error(failure.title)
+          }
+        }
+        return
+      }
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to save model config'
+      )
     }
   }
 
@@ -188,17 +257,7 @@ export function SettingsPage() {
       const updatedModels = configuredModels.map((m) =>
         m.id === modelId ? { ...m, apiKey: '', customApiUrl: '', customModelName: '', enabled: false } : m
       )
-      const request = {
-        models: Object.fromEntries(
-          updatedModels.map((m) => [m.provider, {
-            enabled: m.enabled,
-            api_key: m.apiKey || '',
-            custom_api_url: m.customApiUrl || '',
-            custom_model_name: m.customModelName || '',
-            reasoning_effort: m.reasoningEffort || 'low',
-          }])
-        ),
-      }
+      const request = buildModelConfigPayload(updatedModels)
       await api.updateModelConfigs(request)
       await refreshModelConfigs()
       setShowModelModal(false)
@@ -403,6 +462,11 @@ export function SettingsPage() {
                             {model.customModelName ? configBadge('Custom Model', true) : null}
                             {model.customApiUrl ? configBadge('Base URL', true) : null}
                           </div>
+                          {(model.contextWindow || model.maxOutputTokens) && (
+                            <p className="text-[11px] text-zinc-600 mt-1" data-testid="model-capability-summary">
+                              {formatTokenLimit(model.contextWindow)} context · {formatTokenLimit(model.maxOutputTokens)} max output
+                            </p>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
