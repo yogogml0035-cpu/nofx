@@ -33,7 +33,7 @@ type ModelCapabilityImpact struct {
 // observed real prompt input (which includes live positions/orders) when
 // available. Only traders that fit the old capability but no longer fit the
 // new one are returned; a trader already over budget is not a new regression.
-func CheckModelCapabilityChange(st *store.Store, userID string, oldModel, updatedModel *store.AIModel, observedInput func(traderID string) int) ([]ModelCapabilityImpact, error) {
+func CheckModelCapabilityChange(st *store.Store, userID string, oldModel, updatedModel *store.AIModel, observedInput func(traderID string) (int, string)) ([]ModelCapabilityImpact, error) {
 	if st == nil || updatedModel == nil {
 		return nil, nil
 	}
@@ -64,16 +64,22 @@ func CheckModelCapabilityChange(st *store.Store, userID string, oldModel, update
 			logger.Warnf("⚠️ Cannot parse strategy %q for running trader %s during capability check: %v", trader.StrategyID, trader.ID, err)
 			continue
 		}
-		observed := 0
+		// A4-03/A5-02/F1: an in-memory or persisted observation is only a valid
+		// lower bound when its config hash matches the strategy and the current
+		// (old) model capability. A stale observation from a different config
+		// must not let the "already over budget before the change" shortcut skip
+		// a trader that the new window would overflow.
+		observed, observedHash := 0, ""
 		if observedInput != nil {
-			observed = observedInput(trader.ID)
+			observed, observedHash = observedInput(trader.ID)
 		}
-		// A4-03/A5-02: fall back to the persisted last real prompt budget only
-		// when it was measured against the strategy and current (old) model
-		// capability. A stale observation from a different configuration must not
-		// block a model change; the rendered estimate still covers the shape.
-		if observed <= 0 && oldModel != nil {
-			observed = ObservedPromptInputForConfig(&cfg, oldModel, trader.LastPromptInputTokens, trader.LastPromptConfigHash)
+		if oldModel != nil {
+			observed = ObservedPromptInputForConfig(&cfg, oldModel, observed, observedHash)
+			if observed <= 0 {
+				observed = ObservedPromptInputForConfig(&cfg, oldModel, trader.LastPromptInputTokens, trader.LastPromptConfigHash)
+			}
+		} else {
+			observed = 0
 		}
 		live, liveErr := LoadTraderLivePromptContext(st, trader.ID)
 		if liveErr != nil {

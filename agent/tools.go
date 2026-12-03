@@ -1733,14 +1733,14 @@ func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, up
 		oldEffort == newEffort {
 		return nil, ""
 	}
-	impacts, checkErr := kernel.CheckModelCapabilityChange(a.store, storeUserID, oldModel, updatedModel, func(traderID string) int {
+	impacts, checkErr := kernel.CheckModelCapabilityChange(a.store, storeUserID, oldModel, updatedModel, func(traderID string) (int, string) {
 		if a.traderManager == nil {
-			return 0
+			return 0, ""
 		}
 		if instance, err := a.traderManager.GetTrader(traderID); err == nil {
-			return instance.LastPromptInputTokens()
+			return instance.LastPromptObservation()
 		}
-		return 0
+		return 0, ""
 	})
 	if checkErr != nil {
 		payload, _ := json.Marshal(map[string]any{

@@ -84,6 +84,7 @@ type kernelImpact struct {
 	ContextWindow  int    `json:"context_window"`
 	OutputBudget   int    `json:"output_budget"`
 	PromptEstimate int    `json:"prompt_estimate"`
+	InputTokens    int    `json:"input_tokens"`
 	Required       int    `json:"required"`
 }
 

@@ -842,9 +842,13 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	if err != nil {
 		return fmt.Errorf("failed to create trader: %w", err)
 	}
-	// A4-03: restore the persisted last real prompt budget so a restart gate can
-	// use it as a lower bound even before the first decision renders a prompt.
-	at.SeedPromptBudget(traderCfg.LastPromptInputTokens, traderCfg.LastPromptOutputBudget, traderCfg.LastPromptConfigHash)
+	// A4-03/A5-02/F1: restore the persisted last real prompt budget only when it
+	// was measured against the exact strategy/model configuration now loaded.
+	// Seeding a stale observation would create a fake lower bound for the new
+	// configuration and could block a legitimate model shrink.
+	if traderCfg.LastPromptConfigHash != "" && traderCfg.LastPromptConfigHash == at.PromptConfigFingerprint() {
+		at.SeedPromptBudget(traderCfg.LastPromptInputTokens, traderCfg.LastPromptOutputBudget, traderCfg.LastPromptConfigHash)
+	}
 
 	// Set custom prompt (if exists)
 	if traderCfg.CustomPrompt != "" {

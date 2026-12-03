@@ -362,11 +362,11 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			oldEffort == newEffort {
 			continue
 		}
-		impacts, checkErr := kernel.CheckModelCapabilityChange(s.store, userID, update.existing, &updated, func(traderID string) int {
+		impacts, checkErr := kernel.CheckModelCapabilityChange(s.store, userID, update.existing, &updated, func(traderID string) (int, string) {
 			if instance, err := s.traderManager.GetTrader(traderID); err == nil {
-				return instance.LastPromptInputTokens()
+				return instance.LastPromptObservation()
 			}
-			return 0
+			return 0, ""
 		})
 		if checkErr != nil {
 			SafeInternalError(c, "Check running traders for model capability change", checkErr)

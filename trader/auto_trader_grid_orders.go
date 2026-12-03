@@ -129,6 +129,15 @@ func (at *AutoTrader) placeGridLimitOrder(d *kernel.Decision, side string) error
 		ClientID:   fmt.Sprintf("grid-%d-%d", d.LevelIndex, time.Now().UnixNano()%1000000),
 	}
 
+	// A5-09/F2: a stop can land after the grid loop's per-decision check while
+	// position limits are read from the exchange. Re-check at the last point
+	// before submitting; this covers both a native GridTrader and the adapter's
+	// conditional-order fallback. Cancels and risk-reducing closes are not
+	// guarded here.
+	if err := at.ensureRunningBeforeOrder(); err != nil {
+		return err
+	}
+
 	result, err := gridTrader.PlaceLimitOrder(req)
 	if err != nil {
 		return fmt.Errorf("failed to place limit order: %w", err)
