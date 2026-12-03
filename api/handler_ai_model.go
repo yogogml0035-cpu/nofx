@@ -318,9 +318,11 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 	// uses. A change that would push a running trader over its new window is
 	// rejected unless the caller explicitly forces it; forcing stops the affected
 	// traders first so none of them can slide into a silent safe mode.
+	// N5: the gate also runs for updates that disable the row; a disable+shrink
+	// write must not skip the check solely because the resulting row is disabled.
 	var affected []kernel.ModelCapabilityImpact
 	for _, update := range resolvedUpdates {
-		if update.existing == nil || !update.enabled {
+		if update.existing == nil {
 			continue
 		}
 		updated := *update.existing

@@ -320,8 +320,14 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   const handleToggleTrader = async (traderId: string, running: boolean) => {
     try {
       if (running) {
-        await api.stopTrader(traderId)
+        // N2: the stop endpoint returns a localized InFlightOrderStopWarning
+        // (zh/en/id) because requests already sent to the exchange cannot be
+        // recalled. Keep the original "Stopped" toast and surface the warning.
+        const stopped = await api.stopTrader(traderId)
         toast.success(t('aiTradersToast.stopped', language))
+        if (stopped?.warning) {
+          toast.warning(stopped.warning)
+        }
       } else {
         const started = await api.startTrader(traderId)
         if (started.warnings && started.warnings.length > 0) {

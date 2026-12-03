@@ -2000,9 +2000,10 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		}
 		// A4-01: create with an existing provider is an upsert. The capability
 		// shrink gate must run here exactly like the update branch, and it must
-		// use the same target row the store will write (A5-01).
+		// use the same target row the store will write (A5-01). N5: run it even
+		// when this upsert would disable the row, matching the update branch.
 		var capabilityAffected []kernel.ModelCapabilityImpact
-		if target != nil && enabled {
+		if target != nil {
 			updated := *target
 			if args.ContextWindow != nil {
 				updated.ContextWindow = *args.ContextWindow
@@ -2143,24 +2144,27 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"invalid model capability: %s"}`, err)
 			}
 		}
-		// A3-01: check running traders bound to this model before applying a
-		// capability/effort change that would overflow their rendered prompt.
+		// A3-01 / N5: check running traders bound to this model before applying a
+		// capability/effort change that would overflow their rendered prompt. The
+		// gate must run for disabled models too: a disable plus shrink in one
+		// write must not skip the check just because the resulting model is
+		// disabled (the normal disable path stops the bound traders, but the
+		// stopped state is written after this check, and a failed reload must not
+		// leave an over-budget trader running silently).
 		var capabilityAffected []kernel.ModelCapabilityImpact
-		if enabled {
-			updated := *existing
-			if args.ContextWindow != nil {
-				updated.ContextWindow = *args.ContextWindow
-			}
-			if args.MaxOutputTokens != nil {
-				updated.MaxOutputTokens = *args.MaxOutputTokens
-			}
-			updated.ReasoningEffort = reasoningEffort
-			affected, blockedJSON := a.checkModelCapabilityBeforeWrite(storeUserID, existing, &updated, args.Force)
-			if blockedJSON != "" {
-				return blockedJSON
-			}
-			capabilityAffected = affected
+		updatedModel := *existing
+		if args.ContextWindow != nil {
+			updatedModel.ContextWindow = *args.ContextWindow
 		}
+		if args.MaxOutputTokens != nil {
+			updatedModel.MaxOutputTokens = *args.MaxOutputTokens
+		}
+		updatedModel.ReasoningEffort = reasoningEffort
+		affected, blockedJSON := a.checkModelCapabilityBeforeWrite(storeUserID, existing, &updatedModel, args.Force)
+		if blockedJSON != "" {
+			return blockedJSON
+		}
+		capabilityAffected = affected
 		if err := a.store.AIModel().UpdateWithNameAndCapability(
 			storeUserID,
 			existing.ID,
