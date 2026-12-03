@@ -480,22 +480,23 @@ func (a *Agent) saveSetupAIModel(storeUserID string, state *SetupState) (string,
 
 	// Empty effort preserves the stored value on an existing row (and uses the
 	// default only for a new row), so onboarding never silently resets a
-	// deliberately configured reasoning level (A5-04 audit).
-	modelID := state.AIProvider
-	if err := a.store.AIModel().Update(
+	// deliberately configured reasoning level (A5-04 audit). The explicit
+	// provider is guarded so onboarding cannot rewrite a row that belongs to a
+	// different provider but happens to use the same id (F3).
+	modelID, err := a.store.AIModel().UpsertWithProvider(
 		storeUserID,
-		modelID,
+		state.AIProvider,
+		state.AIProvider,
+		"",
 		true,
 		state.AIKey,
 		state.AIBaseURL,
 		state.AIModel,
 		"",
-	); err != nil {
+		store.ModelCapabilityUpdate{},
+	)
+	if err != nil {
 		return "", err
-	}
-
-	if modelID == state.AIProvider {
-		modelID = fmt.Sprintf("%s_%s", storeUserID, state.AIProvider)
 	}
 	return modelID, nil
 }

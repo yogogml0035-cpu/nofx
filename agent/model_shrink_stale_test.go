@@ -104,3 +104,32 @@ func TestAgentModelShrinkUsesMatchingObservation(t *testing.T) {
 	require.Contains(t, result, `"blocked":true`, result)
 	require.Contains(t, result, "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS", result)
 }
+
+// F4: the Agent stop response also carries the in-flight request warning.
+func TestAgentStopResponseWarnsInFlightOrders(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+	result := a.toolStopTrader("default", "trader-1")
+	require.Contains(t, result, `"status":"ok"`, result)
+	require.Contains(t, result, "无法撤回", result)
+}
+
+// B P3: provider-only create with multiple same-provider rows must be rejected
+// instead of silently updating the first row.
+func TestAgentCreateProviderOnlyAmbiguityRejected(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, false)
+	require.NoError(t, st.AIModel().Create("default", "deepseek-2", "Second", "deepseek", true, "sk-test2", ""))
+	before, err := st.AIModel().List("default")
+	require.NoError(t, err)
+
+	result := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Third","api_key":"sk-test3"}`)
+	require.Contains(t, result, `"error"`, result)
+	require.Contains(t, result, "matches multiple configured models", result)
+
+	after, err := st.AIModel().List("default")
+	require.NoError(t, err)
+	require.Len(t, after, len(before), "ambiguous create must not write a row")
+	for _, model := range after {
+		require.NotEqual(t, "Third", model.Name)
+	}
+}

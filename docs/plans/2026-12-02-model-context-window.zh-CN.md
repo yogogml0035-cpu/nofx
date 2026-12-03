@@ -391,3 +391,24 @@ effective = min(desired, cap)
   `last_stop_reason`，交易员卡片展示停止原因。
 - **B4 P3-4**：策略语言与界面语言约 0.4% 估算差保留为展示精度问题，保存门禁为最终权威；
   见 token-estimation 文档。
+
+### 8.9 第六/七轮收口（候选 3fbb77e0 → 7 轮候选）
+
+- **A5-15 收口**：`prompt_basis` 统一为 `rendered_prompt` / `rendered_prompt_with_live_context` /
+  `observed_runtime_prompt` / `conservative_upper_bound`；observed 主导时 REST/Agent/estimate/UI/400
+  均明确“最近真实运行时观测”，不再称渲染估算（共享 `TokenEstimate.ApplyPromptBasis`）。
+- **A5-02 缩窗门禁（F1）**：模型能力缩窗同时校验内存与持久化观测的
+  `last_prompt_config_hash`；加载 trader 时只有哈希与当前策略/模型一致才
+  `SeedPromptBudget`。陈旧观测被忽略，避免运行中 trader 被静默热换到必然超窗的模型，
+  也避免有效缩窗被误拦。
+- **A5-09 网格入口（F2）**：`placeGridLimitOrder` 在 `PlaceLimitOrder`（含
+  `GridTraderAdapter` 的条件单回落）前调用 `ensureRunningBeforeOrder`；撤单/风险收敛
+  动作不拦截。手动平仓、Agent 一次性交易为独立显式用户动作，不属于某个 AutoTrader 的
+  停止语义。
+- **技术极限（A5-09/F4）**：停止只能丢弃尚未送达交易所的决策；检查点之后已经发出、
+  正在网络中的订单/请求无法撤回，可能仍会成交。`POST /api/traders/:id/stop` 与 Agent
+  stop 响应带本地化 `warning`；网格停止后不再挂新单，但已送达的请求同理不可撤回。
+- **F3**：onboarding 改用 `UpsertWithProvider`；store 对“显式 provider 与既有行 provider
+  冲突”拒绝写入，避免同 id 异 provider 行被改写凭证。
+- **F6**：空/缺失 `last_prompt_config_hash` 的观测一律不被信任（保守方向）；该列为本
+  item 新增，生产升级不存在历史观测。

@@ -360,15 +360,25 @@ func (s *AIModelStore) ResolveUpdateTarget(userID, id string) (*AIModel, error) 
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	err = s.db.Where("user_id = ? AND provider = ?", userID, id).First(&existingModel).Error
-	if err == nil {
-		logger.Warnf("⚠️ Using legacy provider matching to update model: %s -> %s", id, existingModel.ID)
-		return &existingModel, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	// A legacy provider slug that matches several rows is ambiguous: picking one
+	// arbitrarily can rewrite the wrong model. Require the exact id instead.
+	var candidates []AIModel
+	if err := s.db.Where("user_id = ? AND provider = ?", userID, id).Limit(2).Find(&candidates).Error; err != nil {
 		return nil, err
 	}
-	return nil, nil
+	switch len(candidates) {
+	case 0:
+		return nil, nil
+	case 1:
+		logger.Warnf("⚠️ Using legacy provider matching to update model: %s -> %s", id, candidates[0].ID)
+		return &candidates[0], nil
+	default:
+		ids := make([]string, 0, len(candidates))
+		for _, candidate := range candidates {
+			ids = append(ids, candidate.ID)
+		}
+		return nil, fmt.Errorf("%w: %s; use one of the exact ids: %s", ErrAmbiguousModelProvider, id, strings.Join(ids, ", "))
+	}
 }
 
 // UpdateWithNameAndCapability updates all model fields in one write. Capability
@@ -449,6 +459,12 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 		return "", err
 	}
 	if existingModel != nil {
+		// A5-01/F3: an explicit provider is a statement about which row the
+		// caller intends to write. A resolved row from another provider must be
+		// rejected instead of silently rewriting its credentials/name.
+		if explicitProvider != "" && !strings.EqualFold(strings.TrimSpace(existingModel.Provider), explicitProvider) {
+			return "", fmt.Errorf("model %q belongs to provider %q, not %q", existingModel.ID, existingModel.Provider, explicitProvider)
+		}
 		if err := s.applyModelUpdates(existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability); err != nil {
 			return "", err
 		}

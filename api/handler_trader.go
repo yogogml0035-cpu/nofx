@@ -1059,5 +1059,10 @@ func (s *Server) handleStopTrader(c *gin.Context) {
 	}
 
 	logger.Infof("⏹  Trader %s stopped", trader.GetName())
-	c.JSON(http.StatusOK, gin.H{"message": "Trader stopped"})
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Trader stopped",
+		// A5-09/F4: in-flight requests already sent to the exchange cannot be
+		// recalled; tell the user in the stop response as well as in the docs.
+		"warning": kernel.InFlightOrderStopWarning(requestLanguage(c)),
+	})
 }

@@ -210,15 +210,27 @@ func (a *Agent) findModelByProvider(storeUserID, provider string) (*store.AIMode
 		return nil, err
 	}
 	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
+	var matches []*store.AIModel
 	for _, model := range models {
 		if model == nil {
 			continue
 		}
 		if strings.ToLower(strings.TrimSpace(model.Provider)) == normalizedProvider {
-			return model, nil
+			matches = append(matches, model)
 		}
 	}
-	return nil, nil
+	switch len(matches) {
+	case 0:
+		return nil, nil
+	case 1:
+		return matches[0], nil
+	default:
+		ids := make([]string, 0, len(matches))
+		for _, model := range matches {
+			ids = append(ids, model.ID)
+		}
+		return nil, fmt.Errorf("provider %q matches multiple models (%s); specify model_id", provider, strings.Join(ids, ", "))
+	}
 }
 
 func (a *Agent) ensureUniqueExchangeAccountName(storeUserID, accountName, excludeID string) error {
@@ -3156,6 +3168,7 @@ func (a *Agent) toolStopTrader(storeUserID, traderID string) string {
 		"action":    "stop",
 		"trader_id": traderID,
 		"message":   "Trader stopped",
+		"warning":   kernel.InFlightOrderStopWarning(a.agentLanguage()),
 	})
 	return string(result)
 }
