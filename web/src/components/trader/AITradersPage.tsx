@@ -19,6 +19,7 @@ import { DeepVoidBackground } from '../common/DeepVoidBackground'
 import { ExchangeConfigModal } from './ExchangeConfigModal'
 import { TelegramConfigModal } from './TelegramConfigModal'
 import { ModelConfigModal } from './ModelConfigModal'
+import { buildModelConfigPayload } from '../../lib/modelConfigPayload'
 import { ConfigStatusGrid } from './ConfigStatusGrid'
 import { TradersList } from './TradersList'
 import {
@@ -271,17 +272,31 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         return
       }
 
-      await api.updateTrader(
+      const updated = await api.updateTrader(
         editingTrader.trader_id,
         buildTraderUpdateRequest(data)
       )
-      toast.success(t('aiTradersToast.saved', language))
+      if (updated.start_blocked) {
+        toast.warning(
+          t('modelCapability.startBlocked', language, {
+            reason: updated.last_stop_reason || '',
+          })
+        )
+      } else if (updated.warning) {
+        toast.warning(updated.warning)
+      } else {
+        toast.success(t('aiTradersToast.saved', language))
+      }
       setShowEditModal(false)
       setEditingTrader(null)
       await mutateTraders()
     } catch (error) {
       console.error('Failed to update trader:', error)
-      toast.error(t('updateTraderFailed', language))
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : t('updateTraderFailed', language)
+      toast.error(message)
     }
   }
 
@@ -306,10 +321,14 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     try {
       if (running) {
         await api.stopTrader(traderId)
-      toast.success(t('aiTradersToast.stopped', language))
+        toast.success(t('aiTradersToast.stopped', language))
       } else {
-        await api.startTrader(traderId)
-      toast.success(t('aiTradersToast.started', language))
+        const started = await api.startTrader(traderId)
+        if (started.warnings && started.warnings.length > 0) {
+          toast.warning(started.warnings.join('；'))
+        } else {
+          toast.success(t('aiTradersToast.started', language))
+        }
       }
 
       await mutateTraders()
@@ -413,20 +432,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         customModelName: '',
         enabled: false,
       }),
-      buildRequest: (models) => ({
-        models: Object.fromEntries(
-          models.map((model) => [
-            model.provider,
-            {
-              enabled: model.enabled,
-              api_key: model.apiKey || '',
-              custom_api_url: model.customApiUrl || '',
-              custom_model_name: model.customModelName || '',
-              reasoning_effort: model.reasoningEffort || 'low',
-            },
-          ])
-        ),
-      }),
+      buildRequest: (models) => buildModelConfigPayload(models),
       updateApi: api.updateModelConfigs,
       refreshApi: api.getModelConfigs,
       setItems: (items) => {
@@ -445,7 +451,9 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     apiKey: string,
     customApiUrl?: string,
     customModelName?: string,
-    reasoningEffort?: ReasoningEffort
+    reasoningEffort?: ReasoningEffort,
+    contextWindow?: number,
+    maxOutputTokens?: number
   ) => {
     try {
       const existingModel = allModels?.find((m) => m.id === modelId)
@@ -468,6 +476,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
                 customApiUrl: customApiUrl || '',
                 customModelName: customModelName || '',
                 reasoningEffort: reasoningEffort || m.reasoningEffort || 'low',
+                contextWindow: contextWindow ?? m.contextWindow,
+                maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
                 enabled: true,
               }
               : m
@@ -479,25 +489,14 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           customApiUrl: customApiUrl || '',
           customModelName: customModelName || '',
           reasoningEffort: reasoningEffort || 'low',
+          contextWindow: contextWindow ?? modelToUpdate.contextWindow,
+          maxOutputTokens: maxOutputTokens ?? modelToUpdate.maxOutputTokens,
           enabled: true,
         }
         updatedModels = [...(allModels || []), newModel]
       }
 
-      const request = {
-        models: Object.fromEntries(
-          updatedModels.map((model) => [
-            model.provider,
-            {
-              enabled: model.enabled,
-              api_key: model.apiKey || '',
-              custom_api_url: model.customApiUrl || '',
-              custom_model_name: model.customModelName || '',
-              reasoning_effort: model.reasoningEffort || 'low',
-            },
-          ])
-        ),
-      }
+      const request = buildModelConfigPayload(updatedModels)
 
       await api.updateModelConfigs(request)
       toast.success(t('aiTradersToast.modelConfigUpdated', language))

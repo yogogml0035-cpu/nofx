@@ -236,6 +236,12 @@ type FullDecision struct {
 	// ModelUsage 本次逻辑调用的 provider 用量与请求留痕（Item #31 / A8）；
 	// nil 表示没有发起模型调用。
 	ModelUsage *ModelUsage `json:"model_usage,omitempty"`
+	// PromptBudget 是本次渲染 prompt 与输出预算的实际运行时判定结果。
+	// 即使预算检查失败也会返回，供 trader 记录最近一次真实输入规模，
+	// 模型能力缩窗检查（A3-01）用它覆盖持仓/订单等配置级估算看不到的部分。
+	PromptInputTokens   int `json:"prompt_input_tokens,omitempty"`
+	PromptOutputBudget  int `json:"prompt_output_budget,omitempty"`
+	PromptContextWindow int `json:"prompt_context_window,omitempty"`
 }
 
 // ModelUsage 一次实际模型调用的用量与请求留痕（Item #31 / A8）。

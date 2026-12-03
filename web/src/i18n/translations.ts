@@ -433,6 +433,21 @@ export const translations = {
     exchangeConfigNotExist:
       'Exchange configuration does not exist or is not enabled',
     updateTraderFailed: 'Failed to update trader',
+    modelCapability: {
+      forceTitle: 'Model change affects running traders',
+      forceMessage:
+        'This model change would exceed the rendered prompt budget of {count} running trader(s): {traders}. Applying it will stop them (is_running=false, reason model_capability_reduced). Continue?',
+      forceOk: 'Force apply and stop traders',
+      forceCancel: 'Cancel',
+      forceSuccess:
+        'Model config saved; {count} affected trader(s) were stopped and must be started manually. Runtime hot reload continues in the background.',
+      writeFailedAfterStop:
+        'Model config was not saved; {count} affected trader(s) were already stopped and must be started manually.',
+      forceApplyFailed: 'Failed to force-apply model config',
+      startBlocked:
+        'Trader config saved, but the current configuration was blocked by the start gate and persisted as stopped: {reason}',
+      stoppedReason: 'Last stop reason',
+    },
     deleteTraderFailed: 'Failed to delete trader',
     operationFailed: 'Operation failed',
     deleteConfigFailed: 'Failed to delete configuration',
@@ -1182,10 +1197,14 @@ export const translations = {
       generatePromptPreview: 'Click to generate prompt preview',
       runAiTestHint: 'Click to run AI test',
       tokenEstimate: 'Token Estimate',
-      tokenExceedWarning:
-        'Token estimate exceeds 128K. AI requests may fail for some models.',
       tokenEstimating: 'Estimating...',
-      tokenTooltip: 'Based on 200K context',
+      tokenTooltip: 'Compared with the model context window in effect',
+      outputCapped: 'output capped at max output',
+      renderedPromptNote: 'rendered prompt estimate (conservative tokenizer)',
+      upperBoundNote: 'conservative upper bound: no trader is bound yet (includes max positions)',
+      observedPromptNote: 'based on the last real runtime prompt observation',
+      observedPromptNotice: 'Basis: the last real runtime prompt input, which is larger than the configuration estimate.',
+      upperBoundNotice: 'No bound trader: showing the conservative upper bound, not the current live estimate.',
     },
 
     // Metric Tooltip
@@ -1317,6 +1336,14 @@ export const translations = {
       getApiKey: 'Get API Key',
       testConnection: 'Test Connection',
       testingConnection: 'Testing...',
+      contextWindow: 'Context Window',
+      contextWindowHint:
+        'Model context window in tokens (prompt + completion). A new model defaults to 1,000,000 (1M); an existing model keeps its saved value. Set the actual window for small-context or relay models.',
+      maxOutputTokens: 'Max Output Tokens (incl. thinking)',
+      maxOutputTokensHint:
+        'Per-request output cap in tokens, including hidden thinking. When AI_MAX_TOKENS is set, the request sends the smaller of it and this value; the effort budget is also capped here. Defaults to 65,536; must not exceed the context window.',
+      capabilityPositive: 'Context window and max output tokens must be positive integers.',
+      capabilityExceedsWindow: 'Max output tokens cannot exceed the context window.',
     },
 
     // ExchangeConfigModal
@@ -1830,6 +1857,21 @@ export const translations = {
     modelConfigNotExist: 'AI模型配置不存在或未启用',
     exchangeConfigNotExist: '交易所配置不存在或未启用',
     updateTraderFailed: '更新交易员失败',
+    modelCapability: {
+      forceTitle: '模型变更会影响运行中的机器人',
+      forceMessage:
+        '这次模型变更会使 {count} 个运行中的机器人超出渲染 prompt 预算：{traders}。继续将停止这些机器人（is_running=false，原因 model_capability_reduced），之后需要手动启动。是否继续？',
+      forceOk: '强制应用并停止机器人',
+      forceCancel: '取消',
+      forceSuccess:
+        '模型配置已保存；{count} 个受影响的机器人已被停止，需要手动启动。运行时热加载正在后台继续。',
+      writeFailedAfterStop:
+        '模型配置未保存成功；{count} 个受影响的运行中机器人已被停止，需要手动启动。',
+      forceApplyFailed: '强制应用模型配置失败',
+      startBlocked:
+        '机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：{reason}',
+      stoppedReason: '最近停止原因',
+    },
     deleteTraderFailed: '删除交易员失败',
     operationFailed: '操作失败',
     deleteConfigFailed: '删除配置失败',
@@ -2560,9 +2602,14 @@ export const translations = {
       generatePromptPreview: '点击生成 Prompt 预览',
       runAiTestHint: '点击运行 AI 测试',
       tokenEstimate: 'Token 预估',
-      tokenExceedWarning: 'Token 估算超过 128K，部分模型请求可能失败',
       tokenEstimating: '预估中...',
-      tokenTooltip: '基于 200K 上下文计算',
+      tokenTooltip: '按实际生效的模型上下文窗口计算',
+      outputCapped: '输出按最大输出截断',
+      renderedPromptNote: '按渲染 prompt 估算（保守 tokenizer）',
+      upperBoundNote: '保守上界：尚未绑定机器人（按最大持仓数估算）',
+      observedPromptNote: '按最近一次真实运行时观测',
+      observedPromptNotice: '当前基数来自最近一次真实运行时 prompt 输入，大于配置估算。',
+      upperBoundNotice: '尚未绑定机器人：这里显示的是保守上界，不是当前实时估算。',
     },
 
     // Metric Tooltip
@@ -2688,6 +2735,14 @@ export const translations = {
       getApiKey: '获取 API Key',
       testConnection: '测试连接',
       testingConnection: '测试中...',
+      contextWindow: '上下文窗口长度',
+      contextWindowHint:
+        '模型可用的上下文 token 数（提示词 + 输出共享）。新模型默认 1,000,000（1M），已有模型保留已保存值；小上下文模型或第三方 relay 请按实际能力填写。',
+      maxOutputTokens: '最大输出 Token（含思考）',
+      maxOutputTokensHint:
+        '单次请求的输出上限（token，含隐藏思考）。设置 AI_MAX_TOKENS 时，请求取它与本值的较小者；思考强度预算也会被本值截断。默认 65,536，且不能超过上下文窗口长度。',
+      capabilityPositive: '上下文窗口长度和最大输出 Token 必须是正整数。',
+      capabilityExceedsWindow: '最大输出 Token 不能超过上下文窗口长度。',
     },
 
     exchangeConfig: {
@@ -3211,6 +3266,21 @@ export const translations = {
     modelConfigNotExist: 'Konfigurasi model tidak ada atau tidak diaktifkan',
     exchangeConfigNotExist: 'Konfigurasi bursa tidak ada atau tidak diaktifkan',
     updateTraderFailed: 'Gagal memperbarui trader',
+    modelCapability: {
+      forceTitle: 'Perubahan model memengaruhi trader yang berjalan',
+      forceMessage:
+        'Perubahan model ini akan melebihi anggaran prompt hasil render dari {count} trader yang berjalan: {traders}. Melanjutkan akan menghentikannya (is_running=false, alasan model_capability_reduced). Lanjutkan?',
+      forceOk: 'Terapkan paksa dan hentikan trader',
+      forceCancel: 'Batal',
+      forceSuccess:
+        'Konfigurasi model disimpan; {count} trader terdampak dihentikan dan harus dijalankan ulang secara manual. Hot reload runtime berlanjut di latar belakang.',
+      writeFailedAfterStop:
+        'Konfigurasi model gagal disimpan; {count} trader terdampak sudah dihentikan dan harus dijalankan ulang secara manual.',
+      forceApplyFailed: 'Gagal menerapkan konfigurasi model secara paksa',
+      startBlocked:
+        'Konfigurasi trader disimpan, tetapi konfigurasi saat ini diblokir oleh gate start dan disimpan sebagai berhenti: {reason}',
+      stoppedReason: 'Alasan berhenti terakhir',
+    },
     deleteTraderFailed: 'Gagal menghapus trader',
     operationFailed: 'Operasi gagal',
     deleteConfigFailed: 'Gagal menghapus konfigurasi',
@@ -3875,10 +3945,14 @@ export const translations = {
       generatePromptPreview: 'Klik untuk generate pratinjau prompt',
       runAiTestHint: 'Klik untuk menjalankan uji AI',
       tokenEstimate: 'Estimasi Token',
-      tokenExceedWarning:
-        'Estimasi token melebihi 128K. Permintaan AI mungkin gagal untuk beberapa model.',
       tokenEstimating: 'Mengestimasi...',
-      tokenTooltip: 'Berdasarkan konteks 200K',
+      tokenTooltip: 'Dibandingkan dengan jendela konteks model yang berlaku',
+      outputCapped: 'output dibatasi pada output maksimum',
+      renderedPromptNote: 'estimasi prompt hasil render (tokenizer konservatif)',
+      upperBoundNote: 'batas atas konservatif: belum ada trader terikat (termasuk posisi maksimum)',
+      observedPromptNote: 'berdasarkan observasi prompt runtime nyata terakhir',
+      observedPromptNotice: 'Basis: input prompt nyata terakhir dari runtime, lebih besar dari estimasi konfigurasi.',
+      upperBoundNotice: 'Belum ada trader terikat: angka ini adalah batas atas konservatif, bukan estimasi langsung saat ini.',
     },
 
     // Metric Tooltip
@@ -4006,6 +4080,14 @@ export const translations = {
       getApiKey: 'Dapatkan API Key',
       testConnection: 'Tes Koneksi',
       testingConnection: 'Menguji...',
+      contextWindow: 'Jendela Konteks',
+      contextWindowHint:
+        'Ukuran jendela konteks model dalam token (prompt + completion). Model baru memakai default 1.000.000 (1M); model yang sudah ada mempertahankan nilainya. Isi sesuai kemampuan model relay atau konteks kecil.',
+      maxOutputTokens: 'Token Output Maksimum (termasuk thinking)',
+      maxOutputTokensHint:
+        'Batas output per permintaan dalam token, termasuk thinking tersembunyi. Jika AI_MAX_TOKENS diatur, permintaan memakai nilai terkecil di antara keduanya; anggaran effort juga dibatasi di sini. Default 65.536 dan tidak boleh melebihi jendela konteks.',
+      capabilityPositive: 'Jendela konteks dan token output maksimum harus bilangan bulat positif.',
+      capabilityExceedsWindow: 'Token output maksimum tidak boleh melebihi jendela konteks.',
     },
 
     exchangeConfig: {

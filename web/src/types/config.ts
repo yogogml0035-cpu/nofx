@@ -18,6 +18,8 @@ export interface AIModel {
   customApiUrl?: string
   customModelName?: string
   reasoningEffort?: ReasoningEffort
+  contextWindow?: number
+  maxOutputTokens?: number
 }
 
 export interface TelegramConfig {
@@ -116,6 +118,9 @@ export interface CreateTraderRequest {
 }
 
 export interface UpdateModelConfigRequest {
+  // Explicit user/admin opt-in: stop affected running traders before applying a
+  // capability change that would overflow their rendered prompt.
+  force?: boolean
   models: {
     [key: string]: {
       enabled: boolean
@@ -123,6 +128,8 @@ export interface UpdateModelConfigRequest {
       custom_api_url?: string
       custom_model_name?: string
       reasoning_effort?: ReasoningEffort
+      context_window?: number
+      max_output_tokens?: number
     }
   }
 }

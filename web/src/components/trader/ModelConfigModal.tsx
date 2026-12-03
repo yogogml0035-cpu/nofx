@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Trash2, Brain, ExternalLink } from 'lucide-react'
+import { Trash2, Brain, ExternalLink, Maximize2, Minimize2 } from 'lucide-react'
 import type { AIModel, ReasoningEffort } from '../../types'
 import { REASONING_EFFORTS } from '../../types'
 import type { Language } from '../../i18n/translations'
@@ -29,7 +29,9 @@ interface ModelConfigModalProps {
     apiKey: string,
     baseUrl?: string,
     modelName?: string,
-    reasoningEffort?: ReasoningEffort
+    reasoningEffort?: ReasoningEffort,
+    contextWindow?: number,
+    maxOutputTokens?: number
   ) => void
   onDelete: (modelId: string) => void
   onClose: () => void
@@ -51,6 +53,9 @@ export function ModelConfigModal({
   const [baseUrl, setBaseUrl] = useState('')
   const [modelName, setModelName] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('low')
+  const [contextWindow, setContextWindow] = useState('')
+  const [maxOutputTokens, setMaxOutputTokens] = useState('')
+  const [capabilityError, setCapabilityError] = useState('')
 
   // Always prefer allModels (supportedModels) for provider/id lookup;
   // fall back to configuredModels for edit mode details (apiKey etc.)
@@ -65,17 +70,27 @@ export function ModelConfigModal({
       // allModels is the static provider catalog and carries no per-user
       // settings; read the configured row for the saved effort.
       const configured = configuredModels?.find((m) => m.id === editingModelId)
-      setApiKey(selectedModel?.apiKey || '')
-      setBaseUrl(selectedModel?.customApiUrl || '')
-      setModelName(selectedModel?.customModelName || '')
+      setApiKey(configured?.apiKey || selectedModel?.apiKey || '')
+      setBaseUrl(configured?.customApiUrl ?? selectedModel?.customApiUrl ?? '')
+      setModelName(configured?.customModelName ?? selectedModel?.customModelName ?? '')
       setReasoningEffort(
         configured?.reasoningEffort || selectedModel?.reasoningEffort || 'low'
       )
+      const configuredContext = configured?.contextWindow || selectedModel?.contextWindow
+      const configuredMaxOutput = configured?.maxOutputTokens || selectedModel?.maxOutputTokens
+      setContextWindow(configuredContext ? String(configuredContext) : '')
+      setMaxOutputTokens(configuredMaxOutput ? String(configuredMaxOutput) : '')
     }
   }, [editingModelId, selectedModel, configuredModels])
 
   const handleSelectModel = (modelId: string) => {
     setSelectedModelId(modelId)
+    setCapabilityError('')
+    // New model: start from the provider's server-published defaults instead of
+    // hardcoding 1M/65,536 in a second place.
+    const template = allModels?.find((m) => m.id === modelId)
+    setContextWindow(template?.contextWindow ? String(template.contextWindow) : '')
+    setMaxOutputTokens(template?.maxOutputTokens ? String(template.maxOutputTokens) : '')
     setCurrentStep(1)
   }
 
@@ -91,7 +106,37 @@ export function ModelConfigModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!selectedModelId || (!apiKey.trim() && !hasStoredKey)) return
-    onSave(selectedModelId, apiKey.trim(), baseUrl.trim() || undefined, modelName.trim() || undefined, reasoningEffort)
+
+    const parsePositive = (value: string): number | undefined | null => {
+      const trimmed = value.trim()
+      if (trimmed === '') return undefined
+      const parsed = Number(trimmed)
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+    }
+    const parsedContext = parsePositive(contextWindow)
+    const parsedMaxOutput = parsePositive(maxOutputTokens)
+    if (parsedContext === null || parsedMaxOutput === null) {
+      setCapabilityError(t('modelConfig.capabilityPositive', language))
+      return
+    }
+    const fallbackContext = configuredModel?.contextWindow || selectedModel?.contextWindow
+    const fallbackMaxOutput = configuredModel?.maxOutputTokens || selectedModel?.maxOutputTokens
+    const effectiveContext = parsedContext ?? fallbackContext
+    const effectiveMaxOutput = parsedMaxOutput ?? fallbackMaxOutput
+    if (effectiveContext && effectiveMaxOutput && effectiveMaxOutput > effectiveContext) {
+      setCapabilityError(t('modelConfig.capabilityExceedsWindow', language))
+      return
+    }
+    setCapabilityError('')
+    onSave(
+      selectedModelId,
+      apiKey.trim(),
+      baseUrl.trim() || undefined,
+      modelName.trim() || undefined,
+      reasoningEffort,
+      parsedContext,
+      parsedMaxOutput
+    )
   }
 
   const availableModels = allModels || []
@@ -191,12 +236,17 @@ export function ModelConfigModal({
               baseUrl={baseUrl}
               modelName={modelName}
               reasoningEffort={reasoningEffort}
+              contextWindow={contextWindow}
+              maxOutputTokens={maxOutputTokens}
+              capabilityError={capabilityError}
               hasStoredKey={hasStoredKey}
               editingModelId={editingModelId}
               onApiKeyChange={setApiKey}
               onBaseUrlChange={setBaseUrl}
               onModelNameChange={setModelName}
               onReasoningEffortChange={setReasoningEffort}
+              onContextWindowChange={(value) => { setContextWindow(value); setCapabilityError('') }}
+              onMaxOutputTokensChange={(value) => { setMaxOutputTokens(value); setCapabilityError('') }}
               onBack={handleBack}
               onSubmit={handleSubmit}
               language={language}
@@ -253,12 +303,17 @@ function StandardProviderConfigForm({
   baseUrl,
   modelName,
   reasoningEffort,
+  contextWindow,
+  maxOutputTokens,
+  capabilityError,
   hasStoredKey,
   editingModelId,
   onApiKeyChange,
   onBaseUrlChange,
   onModelNameChange,
   onReasoningEffortChange,
+  onContextWindowChange,
+  onMaxOutputTokensChange,
   onBack,
   onSubmit,
   language,
@@ -268,12 +323,17 @@ function StandardProviderConfigForm({
   baseUrl: string
   modelName: string
   reasoningEffort: ReasoningEffort
+  contextWindow: string
+  maxOutputTokens: string
+  capabilityError: string
   hasStoredKey: boolean
   editingModelId: string | null
   onApiKeyChange: (value: string) => void
   onBaseUrlChange: (value: string) => void
   onModelNameChange: (value: string) => void
   onReasoningEffortChange: (value: ReasoningEffort) => void
+  onContextWindowChange: (value: string) => void
+  onMaxOutputTokensChange: (value: string) => void
   onBack: () => void
   onSubmit: (e: React.FormEvent) => void
   language: Language
@@ -433,6 +493,76 @@ function StandardProviderConfigForm({
           {t('leaveBlankForDefaultModel', language)}
         </div>
       </div>
+
+      {/* Context Window. Number inputs change on wheel while focused; blur on
+          wheel so scrolling the modal to the save button cannot alter the value. */}
+      <div className="space-y-2">
+        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
+          <Maximize2 className="w-4 h-4" style={{ color: '#A78BFA' }} />
+          {t('modelConfig.contextWindow', language)}
+        </label>
+        <div className="relative">
+          <input
+            type="number"
+            step={1}
+            inputMode="numeric"
+            value={contextWindow}
+            onChange={(e) => onContextWindowChange(e.target.value)}
+            onWheel={(e) => (e.target as HTMLInputElement).blur()}
+            placeholder="1000000"
+            aria-label={t('modelConfig.contextWindow', language)}
+            data-testid="model-context-window-input"
+            className="w-full px-4 py-3 pr-20 rounded-xl"
+            style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+          />
+          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs" style={{ color: '#848E9C' }}>
+            tokens
+          </span>
+        </div>
+        <div className="text-xs" style={{ color: '#848E9C' }}>
+          {t('modelConfig.contextWindowHint', language)}
+        </div>
+      </div>
+
+      {/* Max Output Tokens */}
+      <div className="space-y-2">
+        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
+          <Minimize2 className="w-4 h-4" style={{ color: '#A78BFA' }} />
+          {t('modelConfig.maxOutputTokens', language)}
+        </label>
+        <div className="relative">
+          <input
+            type="number"
+            step={1}
+            inputMode="numeric"
+            value={maxOutputTokens}
+            onChange={(e) => onMaxOutputTokensChange(e.target.value)}
+            onWheel={(e) => (e.target as HTMLInputElement).blur()}
+            placeholder="65536"
+            aria-label={t('modelConfig.maxOutputTokens', language)}
+            data-testid="model-max-output-input"
+            className="w-full px-4 py-3 pr-20 rounded-xl"
+            style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+          />
+          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs" style={{ color: '#848E9C' }}>
+            tokens
+          </span>
+        </div>
+        <div className="text-xs" style={{ color: '#848E9C' }}>
+          {t('modelConfig.maxOutputTokensHint', language)}
+        </div>
+      </div>
+
+      {capabilityError && (
+        <div
+          className="p-3 rounded-xl text-xs"
+          style={{ background: 'rgba(246, 70, 93, 0.1)', border: '1px solid rgba(246, 70, 93, 0.3)', color: '#F6465D' }}
+          role="alert"
+          data-testid="model-capability-error"
+        >
+          {capabilityError}
+        </div>
+      )}
 
       {/* Reasoning Effort */}
       <div className="space-y-2">

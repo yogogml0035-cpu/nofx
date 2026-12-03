@@ -2,12 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"nofx/config"
 	"nofx/crypto"
+	"nofx/kernel"
 	"nofx/logger"
 	"nofx/security"
 	"nofx/store"
@@ -34,6 +36,10 @@ type SafeModelConfig struct {
 	CustomAPIURL    string `json:"customApiUrl"`    // Custom API URL (usually not sensitive)
 	CustomModelName string `json:"customModelName"` // Custom model name (not sensitive)
 	ReasoningEffort string `json:"reasoningEffort"` // low/medium/high/xhigh/max
+	// ContextWindow / MaxOutputTokens are always the effective values: legacy
+	// rows without the columns report the global defaults instead of 0.
+	ContextWindow   int `json:"contextWindow"`
+	MaxOutputTokens int `json:"maxOutputTokens"`
 }
 
 // ModelConfigUpdate is a single model's update payload. It is a named type
@@ -41,15 +47,26 @@ type SafeModelConfig struct {
 // guaranteed to stay in sync with this shape — a mismatch there is what let
 // plaintext credentials reach the logs previously.
 type ModelConfigUpdate struct {
-	Enabled         bool    `json:"enabled"`
+	// Enabled is optional: nil keeps the stored value for existing rows and
+	// defaults to disabled for a new row. A capability-only update must not
+	// silently disable the model (and skip the A3-01 shrink gate).
+	Enabled         *bool   `json:"enabled,omitempty"`
 	APIKey          string  `json:"api_key"`
 	CustomAPIURL    string  `json:"custom_api_url"`
 	CustomModelName string  `json:"custom_model_name"`
 	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
+	// Nil keeps the stored value (create uses the global default); an explicit
+	// value is validated as 0 < max_output <= context_window.
+	ContextWindow   *int `json:"context_window,omitempty"`
+	MaxOutputTokens *int `json:"max_output_tokens,omitempty"`
 }
 
 type UpdateModelConfigRequest struct {
 	Models map[string]ModelConfigUpdate `json:"models"`
+	// Force is the explicit opt-in for A3-01: stop affected running traders
+	// (is_running=false, reason model_capability_reduced) and then apply the
+	// capability change. Without it the request is rejected with 409.
+	Force bool `json:"force,omitempty"`
 }
 
 // handleGetModelConfigs Get AI model configurations
@@ -67,14 +84,14 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	if len(models) == 0 {
 		logger.Infof("⚠️ No AI models in database, returning defaults")
 		defaultModels := []SafeModelConfig{
-			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
+			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
 		}
 		c.JSON(http.StatusOK, defaultModels)
 		return
@@ -88,6 +105,7 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 		if !store.IsVisibleAIModel(model) {
 			continue
 		}
+		capability := model.Capability()
 		safeModel := SafeModelConfig{
 			ID:              model.ID,
 			Name:            model.Name,
@@ -97,6 +115,8 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 			CustomAPIURL:    model.CustomAPIURL,
 			CustomModelName: model.CustomModelName,
 			ReasoningEffort: model.ReasoningEffort,
+			ContextWindow:   capability.ContextWindow,
+			MaxOutputTokens: capability.MaxOutputTokens,
 		}
 		if safeModel.ReasoningEffort == "" {
 			safeModel.ReasoningEffort = store.DefaultReasoningEffort
@@ -108,14 +128,14 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	if len(safeModels) == 0 {
 		logger.Infof("⚠️ No visible AI models in database, returning defaults")
 		defaultModels := []SafeModelConfig{
-			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
-			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort},
+			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
+			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
 		}
 		c.JSON(http.StatusOK, defaultModels)
 		return
@@ -127,6 +147,7 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 // handleUpdateModelConfigs Update AI model configurations (supports both encrypted and plain text based on config)
 func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 	userID := c.GetString("user_id")
+	lang := requestLanguage(c)
 	cfg := config.Get()
 
 	// Read raw request body
@@ -186,63 +207,338 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 
 	// Validate the whole payload before writing anything, so one bad model
 	// field cannot leave the other models half-updated.
-	reasoningEfforts := make(map[string]string, len(req.Models))
-	for modelID, modelData := range req.Models {
+	existingModels, err := s.store.AIModel().List(userID)
+	if err != nil {
+		SafeInternalError(c, "Load AI model configs", err)
+		return
+	}
+	existingByID := make(map[string]*store.AIModel, len(existingModels))
+	modelsByProvider := make(map[string][]*store.AIModel, len(existingModels))
+	for _, model := range existingModels {
+		existingByID[model.ID] = model
+		provider := strings.ToLower(strings.TrimSpace(model.Provider))
+		modelsByProvider[provider] = append(modelsByProvider[provider], model)
+	}
+
+	// Resolve every payload key to a stable model row. New UI clients send the
+	// exact model id; the provider fallback keeps old clients working only when
+	// that provider is unambiguous.
+	type resolvedModelUpdate struct {
+		key      string
+		existing *store.AIModel
+		data     ModelConfigUpdate
+		enabled  bool
+		effort   string
+	}
+	resolvedUpdates := make([]resolvedModelUpdate, 0, len(req.Models))
+	for key, modelData := range req.Models {
+		key = strings.TrimSpace(key)
+		existing := existingByID[key]
+		if existing == nil {
+			candidates := modelsByProvider[strings.ToLower(key)]
+			if len(candidates) > 1 {
+				ids := make([]string, 0, len(candidates))
+				for _, candidate := range candidates {
+					ids = append(ids, candidate.ID)
+				}
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": fmt.Sprintf("Model key %q matches multiple configured models (%s); send the exact model id", key, strings.Join(ids, ", ")),
+					"code":  "AMBIGUOUS_MODEL_PROVIDER",
+				})
+				return
+			}
+			if len(candidates) == 1 {
+				existing = candidates[0]
+			}
+		}
+
 		// SSRF protection: validate custom_api_url before storing
 		if modelData.CustomAPIURL != "" {
 			cleanURL := strings.TrimSuffix(modelData.CustomAPIURL, "#")
 			if err := security.ValidateURL(cleanURL); err != nil {
-				logger.Warnf("Invalid custom_api_url for model %s: %v", modelID, err)
-				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid custom_api_url for model %s: URL must be a valid HTTPS endpoint", modelID)})
+				logger.Warnf("Invalid custom_api_url for model %s: %v", key, err)
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid custom_api_url for model %s: URL must be a valid HTTPS endpoint", key)})
 				return
 			}
 		}
 		if modelData.ReasoningEffort != nil {
 			normalized, ok := store.NormalizeReasoningEffort(*modelData.ReasoningEffort)
 			if !ok {
-				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid reasoning_effort for model %s: expected low, medium, high, xhigh or max", modelID)})
+				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid reasoning_effort for model %s: expected low, medium, high, xhigh or max", key)})
 				return
 			}
-			reasoningEfforts[modelID] = normalized
+			modelData.ReasoningEffort = &normalized
+		}
+
+		// Resolve the effective capability exactly like the runtime does: the
+		// payload value wins, otherwise the stored value, otherwise the global
+		// default. Validate the effective pair so sending only one field cannot
+		// create an impossible model.
+		if modelData.ContextWindow != nil || modelData.MaxOutputTokens != nil {
+			effectiveContext := store.DefaultContextWindow
+			effectiveMaxOutput := store.DefaultMaxOutputTokens
+			if existing != nil {
+				if existing.ContextWindow > 0 {
+					effectiveContext = existing.ContextWindow
+				}
+				if existing.MaxOutputTokens > 0 {
+					effectiveMaxOutput = existing.MaxOutputTokens
+				}
+			}
+			if modelData.ContextWindow != nil {
+				effectiveContext = *modelData.ContextWindow
+			}
+			if modelData.MaxOutputTokens != nil {
+				effectiveMaxOutput = *modelData.MaxOutputTokens
+			}
+			if err := store.ValidateModelCapability(effectiveContext, effectiveMaxOutput); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": fmt.Sprintf("Invalid model capability for %s: %s", key, err),
+					"code":  "INVALID_MODEL_CAPABILITY",
+					"field": "context_window/max_output_tokens",
+				})
+				return
+			}
+		}
+		// Resolve the model's running state: an omitted field preserves the stored
+		// value for existing rows; a new row defaults to disabled.
+		enabled := false
+		if existing != nil {
+			enabled = existing.Enabled
+		}
+		if modelData.Enabled != nil {
+			enabled = *modelData.Enabled
+		}
+
+		resolvedUpdates = append(resolvedUpdates, resolvedModelUpdate{key: key, existing: existing, data: modelData, enabled: enabled})
+	}
+
+	// A3-01: before writing any capability change, check every running trader
+	// bound to the affected model with the same rendered-prompt budget the runtime
+	// uses. A change that would push a running trader over its new window is
+	// rejected unless the caller explicitly forces it; forcing stops the affected
+	// traders first so none of them can slide into a silent safe mode.
+	var affected []kernel.ModelCapabilityImpact
+	for _, update := range resolvedUpdates {
+		if update.existing == nil || !update.enabled {
+			continue
+		}
+		updated := *update.existing
+		changed := false
+		if update.data.ContextWindow != nil && *update.data.ContextWindow != update.existing.ContextWindow {
+			updated.ContextWindow = *update.data.ContextWindow
+			changed = true
+		}
+		if update.data.MaxOutputTokens != nil && *update.data.MaxOutputTokens != update.existing.MaxOutputTokens {
+			updated.MaxOutputTokens = *update.data.MaxOutputTokens
+			changed = true
+		}
+		if update.data.ReasoningEffort != nil {
+			normalized := *update.data.ReasoningEffort
+			current := update.existing.ReasoningEffort
+			if current == "" {
+				current = store.DefaultReasoningEffort
+			}
+			if normalized != current {
+				updated.ReasoningEffort = normalized
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		oldCapability := update.existing.Capability()
+		newCapability := updated.Capability()
+		oldEffort := update.existing.ReasoningEffort
+		if oldEffort == "" {
+			oldEffort = store.DefaultReasoningEffort
+		}
+		newEffort := updated.ReasoningEffort
+		if newEffort == "" {
+			newEffort = store.DefaultReasoningEffort
+		}
+		if oldCapability.ContextWindow == newCapability.ContextWindow &&
+			oldCapability.MaxOutputTokens == newCapability.MaxOutputTokens &&
+			oldEffort == newEffort {
+			continue
+		}
+		impacts, checkErr := kernel.CheckModelCapabilityChange(s.store, userID, update.existing, &updated, func(traderID string) (int, string) {
+			if instance, err := s.traderManager.GetTrader(traderID); err == nil {
+				return instance.LastPromptObservation()
+			}
+			return 0, ""
+		})
+		if checkErr != nil {
+			SafeInternalError(c, "Check running traders for model capability change", checkErr)
+			return
+		}
+		affected = append(affected, impacts...)
+	}
+	if len(affected) > 0 && !req.Force {
+		modelName := ""
+		if len(affected) > 0 {
+			modelName = affected[0].ModelName
+		}
+		c.JSON(http.StatusConflict, gin.H{
+			"error":            kernel.ModelCapabilityImpactMessage(lang, modelName, affected),
+			"code":             "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
+			"model_id":         affected[0].ModelID,
+			"model_name":       modelName,
+			"affected_traders": affected,
+			"retry_with_force": true,
+		})
+		return
+	}
+	if len(affected) > 0 && req.Force {
+		stopped := make(map[string]bool, len(affected))
+		for _, impact := range affected {
+			if stopped[impact.TraderID] {
+				continue
+			}
+			if markErr := s.store.Trader().MarkStopped(userID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
+				writeForcedStopFailure(c, lang, http.StatusInternalServerError, "MODEL_STOP_FAILED",
+					fmt.Sprintf("停止受影响 trader %s 失败：%s", impact.TraderID, markErr), affected, len(stopped))
+				return
+			}
+			// Signal the loop and remove it without waiting for in-flight
+			// exchange calls; the DB stopped state above is authoritative
+			// (A4-04/P3-2: the force response must not block on network timeouts).
+			s.traderManager.DetachTrader(impact.TraderID)
+			stopped[impact.TraderID] = true
+			logger.Infof("⏹ Stopped trader %s before applying model capability change (reason=%s)",
+				impact.TraderID, store.TraderStopReasonModelCapabilityReduced)
 		}
 	}
 
-	// Update each model's configuration and track traders that need reload
-	tradersToReload := make(map[string]bool)
-	for modelID, modelData := range req.Models {
-		// Find traders using this AI model BEFORE updating
-		traders, _ := s.store.Trader().ListByAIModelID(userID, modelID)
-		for _, t := range traders {
-			tradersToReload[t.ID] = true
+	// Update each model's configuration and track traders by the stable
+	// ai_model_id (never by the payload/provider key).
+	modelIDsToReload := make(map[string]bool)
+	for _, update := range resolvedUpdates {
+		modelID := update.key
+		if update.existing != nil {
+			modelID = update.existing.ID
 		}
-
-		// An omitted effort preserves the stored value.
-		if err := s.store.AIModel().Update(userID, modelID, modelData.Enabled, modelData.APIKey, modelData.CustomAPIURL, modelData.CustomModelName, reasoningEfforts[modelID]); err != nil {
+		modelIDsToReload[modelID] = true
+		effort := ""
+		if update.data.ReasoningEffort != nil {
+			effort = *update.data.ReasoningEffort
+		}
+		if err := s.store.AIModel().UpdateWithNameAndCapability(
+			userID, modelID, "", update.enabled, update.data.APIKey,
+			update.data.CustomAPIURL, update.data.CustomModelName, effort,
+			store.ModelCapabilityUpdate{
+				ContextWindow:   update.data.ContextWindow,
+				MaxOutputTokens: update.data.MaxOutputTokens,
+			},
+		); err != nil {
+			if errors.Is(err, store.ErrModelCapabilityConflict) {
+				if len(affected) > 0 {
+					writeForcedStopFailure(c, lang, http.StatusConflict, "MODEL_CAPABILITY_CONFLICT",
+						fmt.Sprintf("Model %s capability changed concurrently; reload the model list and retry", modelID), affected, len(affected))
+					return
+				}
+				c.JSON(http.StatusConflict, gin.H{
+					"error": fmt.Sprintf("Model %s capability changed concurrently; reload the model list and retry", modelID),
+					"code":  "MODEL_CAPABILITY_CONFLICT",
+					"retry": true,
+				})
+				return
+			}
+			if len(affected) > 0 {
+				writeForcedStopFailure(c, lang, http.StatusInternalServerError, "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS",
+					fmt.Sprintf("Update model %s failed: %s", modelID, err), affected, len(affected))
+				return
+			}
 			SafeInternalError(c, fmt.Sprintf("Update model %s", modelID), err)
 			return
 		}
 	}
 
-	// Remove affected traders from memory BEFORE reloading to pick up new config
-	for traderID := range tradersToReload {
-		logger.Infof("🔄 Removing trader %s from memory to reload with new AI model config", traderID)
-		s.traderManager.RemoveTrader(traderID)
+	// Recreate every trader bound to an updated model so the running/loaded
+	// client picks up the new context/output capability immediately. The lookup
+	// is by stable ai_model_id, never by the provider payload key.
+	reloadIDs := make([]string, 0, len(modelIDsToReload))
+	for modelID := range modelIDsToReload {
+		reloadIDs = append(reloadIDs, modelID)
 	}
-
-	// Reload all traders for this user to make new config take effect immediately
-	err = s.traderManager.LoadUserTradersFromStore(s.store, userID)
-	if err != nil {
+	var reloadWarning string
+	reloadPending := false
+	if len(affected) > 0 {
+		// The forced stop already detached the affected traders. Run the full
+		// load (needed to bring legacy-slug/removed traders back as stopped) and
+		// the hot reload in the background so the HTTP request returns without
+		// waiting for per-trader exchange timeouts (B4 P3-2).
+		s.scheduleModelReload(userID, reloadIDs)
+		reloadPending = true
+	} else if err := s.traderManager.ReloadTradersUsingModels(s.store, userID, reloadIDs); err != nil {
 		logger.Infof("⚠️ Failed to reload user traders into memory: %v", err)
-		// Don't return error here since model config was successfully updated to database
+		// The DB write succeeded; surface the stale-runtime risk instead of
+		// pretending the hot update completed.
+		reloadWarning = "模型配置已保存，但运行中的 trader 重新加载失败；请重启相关 trader 以应用新的上下文/输出预算"
 	}
 
 	logger.Infof("✓ AI model config updated: %+v", SanitizeModelConfigForLog(req.Models))
-	c.JSON(http.StatusOK, gin.H{"message": "Model configuration updated"})
+	response := gin.H{"message": "Model configuration updated"}
+	if reloadWarning != "" {
+		response["warning"] = reloadWarning
+	}
+	if len(affected) > 0 {
+		response["forced"] = true
+		response["affected_traders"] = affected
+		response["stopped_traders"] = len(affected)
+		response["reload_pending"] = reloadPending
+		response["reload_mode"] = "async_full_load"
+		if reloadWarning == "" {
+			response["warning"] = kernel.ForcedStopSuccessMessage(lang, len(affected))
+		}
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+// scheduleModelReload performs the full trader load + model hot reload off the
+// request path. Multiple concurrent force requests serialize; a later load
+// still sees the final DB state.
+func (s *Server) scheduleModelReload(userID string, modelIDs []string) {
+	if s == nil || s.store == nil || s.traderManager == nil {
+		return
+	}
+	s.modelReloadWg.Add(1)
+	go func() {
+		defer s.modelReloadWg.Done()
+		s.modelReloadMu.Lock()
+		defer s.modelReloadMu.Unlock()
+		if err := s.traderManager.LoadUserTradersFromStore(s.store, userID); err != nil {
+			logger.Warnf("⚠️ Async trader load after forced model update failed: %v", err)
+		}
+		if err := s.traderManager.ReloadTradersUsingModels(s.store, userID, modelIDs); err != nil {
+			logger.Warnf("⚠️ Async trader hot reload after forced model update failed: %v", err)
+		}
+		logger.Infof("✓ Async trader reload after forced model update completed")
+	}()
+}
+
+// writeForcedStopFailure makes the safety-side outcome explicit when the model
+// write fails after affected running traders were already stopped/detached
+// (A4-05): the user must start them manually.
+func writeForcedStopFailure(c *gin.Context, lang string, status int, code, message string, affected []kernel.ModelCapabilityImpact, stopped int) {
+	c.JSON(status, gin.H{
+		"error":            message,
+		"code":             code,
+		"stopped_traders":  stopped,
+		"affected_traders": affected,
+		"warning":          kernel.ForcedStopFailureWarning(lang, stopped),
+	})
 }
 
 // handleGetSupportedModels Get list of AI models supported by the system
 func (s *Server) handleGetSupportedModels(c *gin.Context) {
-	// Return static list of supported AI models with default versions
+	// Return static list of supported AI models with default versions. The
+	// capability defaults come from the same server constants the gates use, so
+	// the model editor never needs a second hardcoded 1M/65,536.
+	defaults := map[string]interface{}{
+		"contextWindow":   store.DefaultContextWindow,
+		"maxOutputTokens": store.DefaultMaxOutputTokens,
+	}
 	supportedModels := []map[string]interface{}{
 		{"id": "deepseek", "name": "DeepSeek", "provider": "deepseek", "defaultModel": "deepseek-chat"},
 		{"id": "qwen", "name": "Qwen", "provider": "qwen", "defaultModel": "qwen3-max"},
@@ -252,6 +548,11 @@ func (s *Server) handleGetSupportedModels(c *gin.Context) {
 		{"id": "grok", "name": "Grok (xAI)", "provider": "grok", "defaultModel": "grok-3-latest"},
 		{"id": "kimi", "name": "Kimi (Moonshot)", "provider": "kimi", "defaultModel": "moonshot-v1-auto"},
 		{"id": "minimax", "name": "MiniMax", "provider": "minimax", "defaultModel": "MiniMax-M2.7"},
+	}
+	for _, model := range supportedModels {
+		for key, value := range defaults {
+			model[key] = value
+		}
 	}
 
 	c.JSON(http.StatusOK, supportedModels)

@@ -210,15 +210,27 @@ func (a *Agent) findModelByProvider(storeUserID, provider string) (*store.AIMode
 		return nil, err
 	}
 	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
+	var matches []*store.AIModel
 	for _, model := range models {
 		if model == nil {
 			continue
 		}
 		if strings.ToLower(strings.TrimSpace(model.Provider)) == normalizedProvider {
-			return model, nil
+			matches = append(matches, model)
 		}
 	}
-	return nil, nil
+	switch len(matches) {
+	case 0:
+		return nil, nil
+	case 1:
+		return matches[0], nil
+	default:
+		ids := make([]string, 0, len(matches))
+		for _, model := range matches {
+			ids = append(ids, model.ID)
+		}
+		return nil, fmt.Errorf("provider %q matches multiple models (%s); specify model_id", provider, strings.Join(ids, ", "))
+	}
 }
 
 func (a *Agent) ensureUniqueExchangeAccountName(storeUserID, accountName, excludeID string) error {
@@ -422,6 +434,14 @@ func modelConfigFieldsSchema() map[string]any {
 			"enum":        []string{"low", "medium", "high", "xhigh", "max"},
 			"description": "How long the model may think before answering. Higher levels consume more of the output-token budget.",
 		},
+		"context_window": map[string]any{
+			"type":        "integer",
+			"description": "Model context window in tokens (prompt + completion). New models default to 1000000; updates that omit it keep the stored value. Must be greater than 0 and at least max_output_tokens.",
+		},
+		"max_output_tokens": map[string]any{
+			"type":        "integer",
+			"description": "Per-request output cap in tokens, including hidden thinking. New models default to 65536; updates that omit it keep the stored value. Requests use the smaller of this and AI_MAX_TOKENS when set, and the effort floor is truncated by it. Must be greater than 0 and not exceed context_window.",
+		},
 	}
 }
 
@@ -592,7 +612,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_model_config",
-				Description: "Create, update, or delete an AI model binding. Use this when the user asks to add/edit/remove a model provider, API key, custom API URL, or custom model name. Prefer passing exact field values instead of vague summaries. Sensitive fields are stored securely and are never returned in full.",
+				Description: "Create, update, or delete an AI model binding. Use this when the user asks to add/edit/remove a model provider, API key, custom API URL, custom model name, context window, or max output tokens. Prefer passing exact field values instead of vague summaries. Sensitive fields are stored securely and are never returned in full. If a window/max-output/reasoning-effort change would overflow a running trader's rendered prompt, the call returns blocked=true with affected_traders; stop those traders first, or retry with force=true only after the user explicitly confirms that they will be stopped.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -608,6 +628,12 @@ func buildAgentTools() []mcp.Tool {
 						"custom_api_url":    modelConfigFieldsSchema()["custom_api_url"],
 						"custom_model_name": modelConfigFieldsSchema()["custom_model_name"],
 						"reasoning_effort":  modelConfigFieldsSchema()["reasoning_effort"],
+						"context_window":    modelConfigFieldsSchema()["context_window"],
+						"max_output_tokens": modelConfigFieldsSchema()["max_output_tokens"],
+						"force": map[string]any{
+							"type":        "boolean",
+							"description": "Set true ONLY after the user explicitly confirms stopping affected running traders. Use it when a previous model capability change was blocked with retry_with_force: affected traders are marked stopped (is_running=false, reason model_capability_reduced) before the model is updated; they must be started manually afterwards.",
+						},
 					},
 					"required": []string{"action"},
 				},
@@ -950,6 +976,8 @@ type safeModelToolConfig struct {
 	CustomAPIURL    string `json:"custom_api_url,omitempty"`
 	CustomModelName string `json:"custom_model_name,omitempty"`
 	ReasoningEffort string `json:"reasoning_effort"`
+	ContextWindow   int    `json:"context_window"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
 }
 
 type safeTraderToolConfig struct {
@@ -1093,6 +1121,7 @@ func safeModelForTool(model *store.AIModel) safeModelToolConfig {
 	if effort == "" {
 		effort = store.DefaultReasoningEffort
 	}
+	capability := model.Capability()
 	return safeModelToolConfig{
 		ID:              model.ID,
 		Name:            model.Name,
@@ -1102,6 +1131,8 @@ func safeModelForTool(model *store.AIModel) safeModelToolConfig {
 		CustomAPIURL:    model.CustomAPIURL,
 		CustomModelName: model.CustomModelName,
 		ReasoningEffort: effort,
+		ContextWindow:   capability.ContextWindow,
+		MaxOutputTokens: capability.MaxOutputTokens,
 	}
 }
 
@@ -1637,6 +1668,21 @@ func (a *Agent) toolManageExchangeConfig(storeUserID, argsJSON string) string {
 	}
 }
 
+// boundModelsForStrategy returns the models of traders actually bound to the
+// strategy. Create/update responses must not warn about enabled-but-unbound
+// models, matching the REST save warnings.
+func (a *Agent) boundModelsForStrategy(storeUserID, strategyID string) (models []*store.AIModel, allDisabled bool) {
+	if a.store == nil || strings.TrimSpace(strategyID) == "" {
+		return nil, false
+	}
+	bound, err := a.store.StrategyBoundModels(storeUserID, strategyID)
+	if err != nil {
+		a.log().Warn("failed to load strategy-bound models for warnings", "strategy_id", strategyID, "error", err)
+		return nil, false
+	}
+	return bound.Enabled, bound.Total > 0 && len(bound.Enabled) == 0
+}
+
 func (a *Agent) toolGetModelConfigs(storeUserID string) string {
 	if a.store == nil {
 		return `{"error":"store unavailable"}`
@@ -1663,6 +1709,143 @@ func (a *Agent) toolGetModelConfigs(storeUserID string) string {
 	return string(result)
 }
 
+// agentLanguage normalizes the configured agent language for model-capability
+// messages; the Agent supports zh/en/id.
+func (a *Agent) agentLanguage() string {
+	if a == nil || a.config == nil {
+		return "zh"
+	}
+	switch strings.ToLower(strings.TrimSpace(a.config.Language)) {
+	case "en":
+		return "en"
+	case "id":
+		return "id"
+	default:
+		return "zh"
+	}
+}
+
+// checkModelCapabilityBeforeWrite is the single A3-01 guard for Agent model
+// writes (update and create-upsert). It returns the affected list when force
+// stopped them, or a ready-to-return JSON error string when blocked/failed.
+func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, updatedModel *store.AIModel, force bool) ([]kernel.ModelCapabilityImpact, string) {
+	if a == nil || a.store == nil || oldModel == nil || updatedModel == nil {
+		return nil, ""
+	}
+	oldEffort := oldModel.ReasoningEffort
+	if oldEffort == "" {
+		oldEffort = store.DefaultReasoningEffort
+	}
+	newEffort := updatedModel.ReasoningEffort
+	if newEffort == "" {
+		newEffort = store.DefaultReasoningEffort
+	}
+	if oldModel.Capability().ContextWindow == updatedModel.Capability().ContextWindow &&
+		oldModel.Capability().MaxOutputTokens == updatedModel.Capability().MaxOutputTokens &&
+		oldEffort == newEffort {
+		return nil, ""
+	}
+	impacts, checkErr := kernel.CheckModelCapabilityChange(a.store, storeUserID, oldModel, updatedModel, func(traderID string) (int, string) {
+		if a.traderManager == nil {
+			return 0, ""
+		}
+		if instance, err := a.traderManager.GetTrader(traderID); err == nil {
+			return instance.LastPromptObservation()
+		}
+		return 0, ""
+	})
+	if checkErr != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"error":     "failed to check running traders: " + checkErr.Error(),
+			"error_key": "model.update.capability_check_failed",
+		})
+		return nil, string(payload)
+	}
+	if len(impacts) == 0 {
+		return nil, ""
+	}
+	lang := a.agentLanguage()
+	if !force {
+		payload, _ := json.Marshal(map[string]any{
+			"blocked":                true,
+			"error":                  kernel.ModelCapabilityImpactMessage(lang, updatedModel.Name, impacts),
+			"error_key":              "model.update.token_over_limit",
+			"code":                   "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
+			"model_id":               updatedModel.ID,
+			"model_name":             updatedModel.Name,
+			"affected_traders":       impacts,
+			"retry_with_force":       true,
+			"force_schema_available": true,
+			"force_requires_user_ok": true,
+		})
+		return nil, string(payload)
+	}
+	stopped := make(map[string]bool, len(impacts))
+	for _, impact := range impacts {
+		if stopped[impact.TraderID] {
+			continue
+		}
+		if markErr := a.store.Trader().MarkStopped(storeUserID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
+			payload, _ := json.Marshal(map[string]any{
+				"error":            fmt.Sprintf("failed to stop affected trader %s: %s", impact.TraderID, markErr),
+				"error_key":        "model.update.stop_failed",
+				"affected_traders": impacts,
+				"stopped_traders":  len(stopped),
+			})
+			return nil, string(payload)
+		}
+		if a.traderManager != nil {
+			a.traderManager.DetachTrader(impact.TraderID)
+		}
+		stopped[impact.TraderID] = true
+	}
+	return impacts, ""
+}
+
+// modelWriteFailedAfterStoppingJson makes the safety-side outcome explicit when
+// a forced model write fails after the affected traders were stopped (A4-05).
+func (a *Agent) modelWriteFailedAfterStoppingJson(action string, affected []kernel.ModelCapabilityImpact, writeErr error) string {
+	lang := a.agentLanguage()
+	var warning string
+	switch lang {
+	case "en":
+		warning = fmt.Sprintf("The model write failed. %d affected running trader(s) were already stopped (is_running=false) and must be started manually.", len(affected))
+	case "id":
+		warning = fmt.Sprintf("Penulisan model gagal. %d trader yang berjalan sudah dihentikan (is_running=false) dan harus dijalankan ulang secara manual.", len(affected))
+	default:
+		warning = fmt.Sprintf("模型写入失败；%d 个受影响的运行中机器人已被停止（is_running=false），需要手动启动。", len(affected))
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"error":            fmt.Sprintf("failed to %s model config after stopping traders: %s", action, writeErr),
+		"error_key":        "model.write_failed_after_stopping_traders",
+		"code":             "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS",
+		"stopped_traders":  len(affected),
+		"affected_traders": affected,
+		"warning":          warning,
+	})
+	return string(payload)
+}
+
+// scheduleModelReload runs the full trader load + hot reload off the tool call
+// path so a force response does not block on exchange timeouts (B4 P3-2).
+func (a *Agent) scheduleModelReload(storeUserID string, modelIDs []string) {
+	if a == nil || a.store == nil || a.traderManager == nil {
+		return
+	}
+	a.modelReloadWg.Add(1)
+	go func() {
+		defer a.modelReloadWg.Done()
+		a.modelReloadMu.Lock()
+		defer a.modelReloadMu.Unlock()
+		if err := a.traderManager.LoadUserTradersFromStore(a.store, storeUserID); err != nil {
+			a.logger.Warn("async trader load after forced model update failed", "error", err)
+		}
+		if err := a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, modelIDs); err != nil {
+			a.logger.Warn("async trader hot reload after forced model update failed", "error", err)
+		}
+	}()
+}
+
 func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 	if a.store == nil {
 		return `{"error":"store unavailable"}`
@@ -1677,6 +1860,11 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		CustomAPIURL    string `json:"custom_api_url"`
 		CustomModelName string `json:"custom_model_name"`
 		ReasoningEffort string `json:"reasoning_effort"`
+		ContextWindow   *int   `json:"context_window"`
+		MaxOutputTokens *int   `json:"max_output_tokens"`
+		// Force stops affected running traders (model_capability_reduced) before
+		// applying a capability change that would otherwise overflow them (A3-01).
+		Force bool `json:"force"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
@@ -1706,6 +1894,35 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if modelID == "" {
 			modelID = provider
 		}
+		// A5-01: resolve the row this create would actually write BEFORE the
+		// capability gate. The store updates an exact id match first, then a
+		// legacy provider==id match; the Agent-level upsert-by-provider fallback
+		// is last. A resolved row from another provider is a conflict and must
+		// be rejected rather than silently rewritten.
+		target, err := a.store.AIModel().ResolveUpdateTarget(storeUserID, modelID)
+		if err != nil {
+			return fmt.Sprintf(`{"error":"failed to inspect existing model configs: %s"}`, err)
+		}
+		if target == nil {
+			target, err = a.findModelByProvider(storeUserID, provider)
+			if err != nil {
+				return fmt.Sprintf(`{"error":"failed to inspect existing model configs: %s"}`, err)
+			}
+		}
+		if target != nil {
+			if !strings.EqualFold(strings.TrimSpace(target.Provider), provider) {
+				payload, _ := json.Marshal(map[string]any{
+					"error":              fmt.Sprintf("model_id %q belongs to provider %q, not %q; use action=update for that model or choose a different model_id", modelID, target.Provider, provider),
+					"error_key":          "model.create.provider_mismatch",
+					"code":               "MODEL_PROVIDER_MISMATCH",
+					"model_id":           target.ID,
+					"existing_provider":  target.Provider,
+					"requested_provider": provider,
+				})
+				return string(payload)
+			}
+			modelID = target.ID
+		}
 		// Match the manual settings page: newly created model configs should be
 		// enabled unless the caller explicitly asks to keep them disabled.
 		enabled := true
@@ -1724,9 +1941,17 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if !modelProviderSupportsCustomAPIURL(provider) {
 			customAPIURL = ""
 		}
-		reasoningEffort, ok := store.NormalizeReasoningEffort(args.ReasoningEffort)
-		if !ok {
-			return `{"error":"invalid reasoning_effort: expected low, medium, high, xhigh or max"}`
+		// A5-04: omitting reasoning_effort on an existing row keeps the stored
+		// value; only a genuinely new row gets the default level.
+		reasoningEffort := store.DefaultReasoningEffort
+		if trimmed := strings.TrimSpace(args.ReasoningEffort); trimmed != "" {
+			normalized, ok := store.NormalizeReasoningEffort(trimmed)
+			if !ok {
+				return `{"error":"invalid reasoning_effort: expected low, medium, high, xhigh or max"}`
+			}
+			reasoningEffort = normalized
+		} else if target != nil && strings.TrimSpace(target.ReasoningEffort) != "" {
+			reasoningEffort = target.ReasoningEffort
 		}
 		if err := (modelConfigValidator{
 			provider:        provider,
@@ -1738,38 +1963,88 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		}).Validate(); err != nil {
 			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
-		existingByProvider, err := a.findModelByProvider(storeUserID, provider)
-		if err != nil {
-			return fmt.Sprintf(`{"error":"failed to inspect existing model configs: %s"}`, err)
-		}
 		excludeID := ""
-		if existingByProvider != nil {
-			modelID = existingByProvider.ID
-			excludeID = existingByProvider.ID
+		if target != nil {
+			excludeID = target.ID
 		}
+		capabilityUpdate := store.ModelCapabilityUpdate{
+			ContextWindow:   args.ContextWindow,
+			MaxOutputTokens: args.MaxOutputTokens,
+		}
+		if args.ContextWindow != nil || args.MaxOutputTokens != nil {
+			effectiveContext := store.DefaultContextWindow
+			effectiveMaxOutput := store.DefaultMaxOutputTokens
+			if target != nil {
+				if target.ContextWindow > 0 {
+					effectiveContext = target.ContextWindow
+				}
+				if target.MaxOutputTokens > 0 {
+					effectiveMaxOutput = target.MaxOutputTokens
+				}
+			}
+			if args.ContextWindow != nil {
+				effectiveContext = *args.ContextWindow
+			}
+			if args.MaxOutputTokens != nil {
+				effectiveMaxOutput = *args.MaxOutputTokens
+			}
+			if err := store.ValidateModelCapability(effectiveContext, effectiveMaxOutput); err != nil {
+				return fmt.Sprintf(`{"error":"invalid model capability: %s"}`, err)
+			}
+		}
+		// Validate the target name before the force path can stop any running
+		// trader; a duplicate name must fail without side effects (A4-05 safety
+		// side: never stop traders for a request that cannot be written).
 		if err := a.ensureUniqueModelName(storeUserID, name, excludeID); err != nil {
 			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
-		if err := a.store.AIModel().UpdateWithName(
+		// A4-01: create with an existing provider is an upsert. The capability
+		// shrink gate must run here exactly like the update branch, and it must
+		// use the same target row the store will write (A5-01).
+		var capabilityAffected []kernel.ModelCapabilityImpact
+		if target != nil && enabled {
+			updated := *target
+			if args.ContextWindow != nil {
+				updated.ContextWindow = *args.ContextWindow
+			}
+			if args.MaxOutputTokens != nil {
+				updated.MaxOutputTokens = *args.MaxOutputTokens
+			}
+			updated.ReasoningEffort = reasoningEffort
+			affected, blockedJSON := a.checkModelCapabilityBeforeWrite(storeUserID, target, &updated, args.Force)
+			if blockedJSON != "" {
+				return blockedJSON
+			}
+			capabilityAffected = affected
+		}
+		// A5-03: new rows use the explicit provider; existing rows are resolved
+		// by the store from the same id the gate just validated.
+		targetID, writeErr := a.store.AIModel().UpsertWithProvider(
 			storeUserID,
 			modelID,
+			provider,
 			name,
 			enabled,
 			strings.TrimSpace(args.APIKey),
 			customAPIURL,
 			customModelName,
 			reasoningEffort,
-		); err != nil {
-			return fmt.Sprintf(`{"error":"failed to create model config: %s"}`, err)
+			capabilityUpdate,
+		)
+		if writeErr != nil {
+			if len(capabilityAffected) > 0 {
+				return a.modelWriteFailedAfterStoppingJson("create", capabilityAffected, writeErr)
+			}
+			return fmt.Sprintf(`{"error":"failed to create model config: %s"}`, writeErr)
 		}
-		createdID := modelID
-		if modelID == provider {
-			createdID = fmt.Sprintf("%s_%s", storeUserID, provider)
+		if a.traderManager != nil && target != nil {
+			if len(capabilityAffected) > 0 {
+				a.scheduleModelReload(storeUserID, []string{targetID})
+			} else {
+				_ = a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{targetID})
+			}
 		}
-		model, err := a.store.AIModel().Get(storeUserID, createdID)
-		if err != nil {
-			model, err = a.store.AIModel().Get(storeUserID, modelID)
-		}
+		model, err := a.store.AIModel().Get(storeUserID, targetID)
 		if err != nil {
 			return fmt.Sprintf(`{"error":"model created but failed to reload: %s"}`, err)
 		}
@@ -1780,6 +2055,16 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		})
 		var payload any
 		if err := json.Unmarshal(result, &payload); err == nil {
+			if len(capabilityAffected) > 0 {
+				if m, ok := payload.(map[string]any); ok {
+					m["forced"] = true
+					m["affected_traders"] = capabilityAffected
+					m["stopped_traders"] = len(capabilityAffected)
+					m["reload_pending"] = true
+					m["reload_mode"] = "async_full_load"
+					m["warning"] = kernel.ForcedStopSuccessMessage(a.agentLanguage(), len(capabilityAffected))
+				}
+			}
 			result, _ = json.Marshal(stripSensitiveToolFields(payload))
 		}
 		return string(result)
@@ -1835,7 +2120,48 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				return fmt.Sprintf(`{"error":"%s"}`, err)
 			}
 		}
-		if err := a.store.AIModel().UpdateWithName(
+		capabilityUpdate := store.ModelCapabilityUpdate{
+			ContextWindow:   args.ContextWindow,
+			MaxOutputTokens: args.MaxOutputTokens,
+		}
+		if args.ContextWindow != nil || args.MaxOutputTokens != nil {
+			effectiveContext := existing.ContextWindow
+			effectiveMaxOutput := existing.MaxOutputTokens
+			if effectiveContext <= 0 {
+				effectiveContext = store.DefaultContextWindow
+			}
+			if effectiveMaxOutput <= 0 {
+				effectiveMaxOutput = store.DefaultMaxOutputTokens
+			}
+			if args.ContextWindow != nil {
+				effectiveContext = *args.ContextWindow
+			}
+			if args.MaxOutputTokens != nil {
+				effectiveMaxOutput = *args.MaxOutputTokens
+			}
+			if err := store.ValidateModelCapability(effectiveContext, effectiveMaxOutput); err != nil {
+				return fmt.Sprintf(`{"error":"invalid model capability: %s"}`, err)
+			}
+		}
+		// A3-01: check running traders bound to this model before applying a
+		// capability/effort change that would overflow their rendered prompt.
+		var capabilityAffected []kernel.ModelCapabilityImpact
+		if enabled {
+			updated := *existing
+			if args.ContextWindow != nil {
+				updated.ContextWindow = *args.ContextWindow
+			}
+			if args.MaxOutputTokens != nil {
+				updated.MaxOutputTokens = *args.MaxOutputTokens
+			}
+			updated.ReasoningEffort = reasoningEffort
+			affected, blockedJSON := a.checkModelCapabilityBeforeWrite(storeUserID, existing, &updated, args.Force)
+			if blockedJSON != "" {
+				return blockedJSON
+			}
+			capabilityAffected = affected
+		}
+		if err := a.store.AIModel().UpdateWithNameAndCapability(
 			storeUserID,
 			existing.ID,
 			strings.TrimSpace(args.Name),
@@ -1844,18 +2170,47 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			customAPIURL,
 			customModelName,
 			reasoningEffort,
+			capabilityUpdate,
 		); err != nil {
+			if len(capabilityAffected) > 0 {
+				return a.modelWriteFailedAfterStoppingJson("update", capabilityAffected, err)
+			}
 			return fmt.Sprintf(`{"error":"failed to update model config: %s"}`, err)
+		}
+		var reloadWarning string
+		reloadPending := false
+		if a.traderManager != nil {
+			if len(capabilityAffected) > 0 {
+				a.scheduleModelReload(storeUserID, []string{existing.ID})
+				reloadPending = true
+			} else if reloadErr := a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{existing.ID}); reloadErr != nil {
+				a.log().Warn("failed to reload traders after model update", "model_id", existing.ID, "error", reloadErr)
+				reloadWarning = "model config saved but running traders could not be reloaded; restart affected traders to apply the new budget"
+			}
 		}
 		updated, err := a.store.AIModel().Get(storeUserID, existing.ID)
 		if err != nil {
 			return fmt.Sprintf(`{"error":"model updated but failed to reload: %s"}`, err)
 		}
-		result, _ := json.Marshal(map[string]any{
+		modelPayload := map[string]any{
 			"status": "ok",
 			"action": "update",
 			"model":  safeModelForTool(updated),
-		})
+		}
+		if reloadWarning != "" {
+			modelPayload["warning"] = reloadWarning
+		}
+		if len(capabilityAffected) > 0 {
+			modelPayload["forced"] = true
+			modelPayload["affected_traders"] = capabilityAffected
+			modelPayload["stopped_traders"] = len(capabilityAffected)
+			modelPayload["reload_pending"] = reloadPending
+			modelPayload["reload_mode"] = "async_full_load"
+			if reloadWarning == "" {
+				modelPayload["warning"] = kernel.ForcedStopSuccessMessage(a.agentLanguage(), len(capabilityAffected))
+			}
+		}
+		result, _ := json.Marshal(modelPayload)
 		var payload any
 		if err := json.Unmarshal(result, &payload); err == nil {
 			result, _ = json.Marshal(stripSensitiveToolFields(payload))
@@ -1868,6 +2223,11 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		}
 		if err := a.store.AIModel().Delete(storeUserID, modelID); err != nil {
 			return fmt.Sprintf(`{"error":"failed to delete model config: %s"}`, err)
+		}
+		if a.traderManager != nil {
+			if reloadErr := a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{modelID}); reloadErr != nil {
+				a.log().Warn("failed to reload traders after model delete", "model_id", modelID, "error", reloadErr)
+			}
 		}
 		result, _ := json.Marshal(map[string]any{
 			"status":   "ok",
@@ -1966,9 +2326,8 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			if len(warnings) > 0 && !args.AllowClamped {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
-			if estimate, exceedsAll := merged.ExceedsAllModelLimits(); exceedsAll {
-				return fmt.Sprintf(`{"error":"strategy config estimates %d tokens and exceeds every known model context limit; reduce coins, timeframes, or K-line count","token_estimate":%d}`, estimate.Total, estimate.Total)
-			}
+			// Creating a strategy template has no bound traders, so there is no
+			// model window to block or warn on yet.
 			cfg = merged
 		}
 		configJSON, err := json.Marshal(cfg)
@@ -2044,9 +2403,35 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			if len(warnings) > 0 && !args.AllowClamped {
 				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
 			}
-			if estimate, exceedsAll := merged.ExceedsAllModelLimits(); exceedsAll {
-				return fmt.Sprintf(`{"error":"strategy config estimates %d tokens and exceeds every known model context limit; reduce coins, timeframes, or K-line count","token_estimate":%d}`, estimate.Total, estimate.Total)
+			boundModels, allDisabled := a.boundModelsForStrategy(storeUserID, existing.ID)
+			basis := a.livePromptBasisForStrategy(storeUserID, existing.ID, &merged)
+			estimate := merged.EstimateTokens()
+			estimate = estimate.ApplyPromptBasis(basis.Global, basis.Observed, basis.Rendered, basis.UpperBound)
+			estimate = estimate.WithModelLimitsBasis(boundModels, func(model *store.AIModel) int {
+				if model == nil {
+					return basis.Global
+				}
+				if value := basis.ByModel[model.ID]; value > 0 {
+					return value
+				}
+				if basis.NoLive > 0 {
+					return basis.NoLive
+				}
+				return basis.Global
+			})
+			if allDisabled {
+				estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(merged.Language))
+				warnings = append(warnings, estimate.Notices...)
 			}
+			if estimate.ExceedsAllModelLimits() {
+				payload, _ := json.Marshal(map[string]any{
+					"error":          estimate.StrategyTokenRejectionMessage(merged.Language),
+					"code":           "STRATEGY_TOKEN_OVER_LIMIT",
+					"token_estimate": estimate,
+				})
+				return string(payload)
+			}
+			warnings = append(warnings, estimate.StrategyTokenWarnings(merged.Language)...)
 			normalized, err := json.Marshal(merged)
 			if err != nil {
 				return fmt.Sprintf(`{"error":"failed to serialize strategy config: %s"}`, err)
@@ -2377,8 +2762,53 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 	if trimmed := strings.TrimSpace(args.StrategyID); trimmed != "" {
 		strategyID = trimmed
 	}
+	// B3-6: resolve a legacy provider-slug binding to the exact model id so a
+	// strategy-only edit is not rejected and the row heals on save.
+	if resolved, err := a.store.AIModel().ResolveByIDOrProvider(storeUserID, aiModelID); err == nil && resolved != nil {
+		aiModelID = resolved.ID
+	}
 	if err := a.validateTraderReferences(storeUserID, aiModelID, exchangeID, strategyID); err != nil {
 		return fmt.Sprintf(`{"error":"%s"}`, err)
+	}
+	// A binding change must pass the same token gate as start before the update
+	// is applied. Blocked updates preserve the old binding and running state.
+	if aiModelID != existing.AIModelID || strategyID != existing.StrategyID {
+		prospective, err := a.store.Trader().GetFullConfigWithBindings(storeUserID, traderID, aiModelID, strategyID, exchangeID)
+		if err != nil {
+			payload, _ := json.Marshal(map[string]any{
+				"error":     "failed to resolve the new trader binding: " + err.Error(),
+				"action":    "update",
+				"error_key": "trader.update.invalid_binding",
+			})
+			return string(payload)
+		}
+		if prospective.AIModel == nil || !prospective.AIModel.Enabled {
+			modelName := ""
+			if prospective.AIModel != nil {
+				modelName = prospective.AIModel.Name
+			}
+			payload, _ := json.Marshal(map[string]any{
+				"error":      "trader update blocked: the bound AI model is disabled",
+				"blocked":    true,
+				"action":     "update",
+				"error_key":  "trader.update.model_disabled",
+				"model_name": modelName,
+			})
+			return string(payload)
+		}
+		live, observed, observedHash := a.traderLivePromptContext(storeUserID, traderID)
+		gate := kernel.CheckStrategyTokenGateWithContext(prospective, live, observed, observedHash)
+		if gate.Blocked {
+			payload, _ := json.Marshal(map[string]any{
+				"error":      "trader update blocked by the token gate: " + gate.Reason,
+				"blocked":    true,
+				"action":     "update",
+				"error_key":  "trader.update.token_over_limit",
+				"reason":     gate.Reason,
+				"token_gate": gate,
+			})
+			return string(payload)
+		}
 	}
 	record := &store.Trader{
 		ID:                   existing.ID,
@@ -2425,17 +2855,33 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 			return fmt.Sprintf(`{"error":"failed to reset the trader initial balance after rebinding the exchange: %s"}`, err)
 		}
 	}
+	wasRunning := existing.IsRunning
 	if a.traderManager != nil {
 		a.traderManager.RemoveTrader(record.ID)
-		_ = a.traderManager.LoadUserTradersFromStore(a.store, storeUserID)
+		if loadErr := a.traderManager.LoadUserTradersFromStore(a.store, storeUserID); loadErr != nil && wasRunning {
+			a.log().Warn("failed to reload trader after update", "trader_id", record.ID, "error", loadErr)
+			_ = a.store.Trader().MarkStopped(storeUserID, record.ID, store.TraderStopReasonRuntimeError+": reload_failed")
+		}
 	}
-	result, _ := json.Marshal(map[string]any{
+	// Report the persisted state, not the pre-update flag: the manager's
+	// auto-start gate may have stopped the trader while loading (A3-02).
+	persisted := record
+	if latest, err := a.store.Trader().GetByID(record.ID); err == nil && latest != nil {
+		persisted = latest
+	}
+	payload := map[string]any{
 		"status": "ok",
 		"action": "update",
-		"trader": safeTraderForTool(record, record.IsRunning),
+		"trader": safeTraderForTool(persisted, persisted.IsRunning),
 		// 换绑交易所时初始余额被重置：技能层据此告诉用户
 		"initial_balance_reset": exchangeRebound,
-	})
+	}
+	if wasRunning && !persisted.IsRunning {
+		payload["start_blocked"] = true
+		payload["last_stop_reason"] = persisted.LastStopReason
+		payload["warning"] = fmt.Sprintf("机器人配置已更新，但当前配置未通过启动门禁，已持久化为停止状态：%s", persisted.LastStopReason)
+	}
+	result, _ := json.Marshal(payload)
 	return string(result)
 }
 
@@ -2474,6 +2920,145 @@ func (a *Agent) toolDeleteTrader(storeUserID, traderID string) string {
 	return string(result)
 }
 
+// runStartedTrader runs a started trader and persists runtime_error if Run
+// returns an error (for example a grid initialization failure), so a failed
+// manual start never leaves is_running=true behind (A3-06).
+func (a *Agent) runStartedTrader(storeUserID, traderID string, run func() error) {
+	if err := run(); err != nil {
+		a.logger.Error("agent tool trader runtime error", "trader_id", traderID, "error", err)
+		if markErr := a.store.Trader().MarkStopped(storeUserID, traderID, store.TraderStopReasonRuntimeError+": "+err.Error()); markErr != nil {
+			a.logger.Error("failed to persist runtime stop", "trader_id", traderID, "error", markErr)
+		}
+	}
+}
+
+// livePromptTotalForStrategy is the Agent counterpart of the REST save gate: it
+// takes the worst production-rendered prompt across bound traders, including
+// each trader's DB positions/orders, and falls back to the conservative
+// MaxPositions upper bound when no live context is available (A4-03).
+type agentPromptBasis struct {
+	Global   int
+	ByModel  map[string]int
+	NoLive   int
+	Rendered bool
+	// Observed is the runtime observation that raised Global above the rendered
+	// estimate (0 when the global basis is purely rendered). A5-15.
+	Observed int
+	// UpperBound marks the no-bound-trader conservative MaxPositions estimate.
+	UpperBound bool
+}
+
+// livePromptBasisForStrategy is the Agent counterpart of the REST save gate: it
+// computes the global worst prompt plus the worst prompt for the traders bound
+// to each model id (A4-03). A position-heavy trader must not block a model
+// whose own trader has no positions.
+func (a *Agent) livePromptBasisForStrategy(storeUserID, strategyID string, cfg *store.StrategyConfig) agentPromptBasis {
+	if a == nil || a.store == nil || cfg == nil || !kernel.IsAITradingStrategy(cfg) {
+		return agentPromptBasis{}
+	}
+	normalized := *cfg
+	normalized.ClampLimits()
+	noLiveEstimate := kernel.EstimateStrategyPromptTokens(&normalized)
+	noLive := noLiveEstimate.InputTokens
+	conservative := func() agentPromptBasis {
+		live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
+		return agentPromptBasis{Global: estimate.InputTokens, NoLive: noLive, Rendered: estimate.Rendered, UpperBound: true}
+	}
+	if strings.TrimSpace(storeUserID) == "" || strings.TrimSpace(strategyID) == "" {
+		return conservative()
+	}
+	traders, err := a.store.Trader().ListByStrategyID(storeUserID, strategyID)
+	if err != nil || len(traders) == 0 {
+		if err != nil {
+			a.logger.Warn("failed to list bound traders for prompt estimate; using conservative upper bound", "error", err)
+		}
+		return conservative()
+	}
+	basis := agentPromptBasis{ByModel: make(map[string]int), NoLive: noLive, Rendered: noLiveEstimate.Rendered}
+	for _, trader := range traders {
+		if trader == nil {
+			continue
+		}
+		var boundModel *store.AIModel
+		modelID := strings.TrimSpace(trader.AIModelID)
+		if model, resolveErr := a.store.AIModel().ResolveByIDOrProvider(storeUserID, modelID); resolveErr == nil && model != nil {
+			modelID = model.ID
+			boundModel = model
+		}
+		live, loadErr := kernel.LoadTraderLivePromptContext(a.store, trader.ID)
+		if loadErr != nil {
+			a.logger.Warn("failed to load live positions for prompt estimate; using conservative upper bound",
+				"trader_id", trader.ID, "error", loadErr)
+			live = kernel.ConservativePromptLiveContext(store.MaxPositions)
+		}
+		estimate := kernel.EstimateStrategyPromptTokensWithContext(&normalized, &live)
+		total := estimate.InputTokens
+		observed, observedHash := 0, ""
+		if a.traderManager != nil {
+			if instance, getErr := a.traderManager.GetTrader(trader.ID); getErr == nil {
+				observed, observedHash = instance.LastPromptObservation()
+			}
+		}
+		if observed <= 0 {
+			// A4-03: persisted last real prompt as a lower bound before reload.
+			observed, observedHash = trader.LastPromptInputTokens, trader.LastPromptConfigHash
+		}
+		// A5-02: only an observation measured against this exact configuration
+		// is a valid lower bound; a strategy/binding change invalidates it.
+		observed = kernel.ObservedPromptInputForConfig(&normalized, boundModel, observed, observedHash)
+		if observed > total {
+			total = observed
+		}
+		if estimate.Rendered {
+			basis.Rendered = true
+		}
+		if total > basis.Global {
+			basis.Global = total
+			if observed > estimate.InputTokens {
+				basis.Observed = observed
+			} else {
+				basis.Observed = 0
+			}
+		}
+		if modelID != "" && total > basis.ByModel[modelID] {
+			basis.ByModel[modelID] = total
+		}
+	}
+	if basis.Global == 0 {
+		return conservative()
+	}
+	return basis
+}
+
+// traderLivePromptContext loads the trader's DB positions/orders for the gate
+// (A4-03) plus the last observed runtime prompt size and the config hash it was
+// measured against (A5-02). A DB error falls back to the conservative
+// MaxPositions upper bound instead of assuming no positions.
+func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.PromptLiveContext, int, string) {
+	live := kernel.ConservativePromptLiveContext(store.MaxPositions)
+	if a.store != nil {
+		if loaded, err := kernel.LoadTraderLivePromptContext(a.store, traderID); err == nil {
+			live = loaded
+		} else {
+			a.logger.Warn("failed to load live positions for trader gate; using conservative upper bound",
+				"trader_id", traderID, "error", err)
+		}
+	}
+	observed, observedHash := 0, ""
+	if a.traderManager != nil {
+		if instance, err := a.traderManager.GetTrader(traderID); err == nil {
+			observed, observedHash = instance.LastPromptObservation()
+		}
+	}
+	if observed <= 0 && a.store != nil {
+		if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
+			observed, observedHash = row.LastPromptInputTokens, row.LastPromptConfigHash
+		}
+	}
+	return &live, observed, observedHash
+}
+
 func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	if traderID == "" {
 		return `{"error":"trader_id is required for start"}`
@@ -2481,8 +3066,43 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	if a.traderManager == nil {
 		return `{"error":"trader manager unavailable"}`
 	}
-	if _, err := a.store.Trader().GetFullConfig(storeUserID, traderID); err != nil {
+	fullCfg, err := a.store.Trader().GetFullConfig(storeUserID, traderID)
+	if err != nil {
 		return fmt.Sprintf(`{"error":"trader not found or inaccessible: %s"}`, err)
+	}
+	if fullCfg.AIModel == nil || !fullCfg.AIModel.Enabled {
+		modelName := ""
+		if fullCfg.AIModel != nil {
+			modelName = fullCfg.AIModel.Name
+		}
+		result, _ := json.Marshal(map[string]any{
+			"error":      "trader start blocked: the bound AI model is disabled",
+			"blocked":    true,
+			"error_key":  "trader.start.model_disabled",
+			"model_name": modelName,
+		})
+		return string(result)
+	}
+	// REST and Agent share the same start gate. A blocked start must not remove,
+	// load, run, or mark the trader as running.
+	live, observed, observedHash := a.traderLivePromptContext(storeUserID, traderID)
+	gate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed, observedHash)
+	if gate.Blocked {
+		result, _ := json.Marshal(map[string]any{
+			"error":                 "trader start blocked by the token gate: " + gate.Reason,
+			"blocked":               true,
+			"reason":                gate.Reason,
+			"error_key":             "trader.start.token_over_limit",
+			"model_id":              gate.ModelID,
+			"model_name":            gate.ModelName,
+			"context_window":        gate.ContextWindow,
+			"max_output_tokens":     gate.MaxOutputTokens,
+			"desired_output_budget": gate.DesiredOutputBudget,
+			"output_budget":         gate.OutputBudget,
+			"output_capped":         gate.OutputCapped,
+			"estimate_total":        gate.EstimateTotal,
+		})
+		return string(result)
 	}
 	if existing, err := a.traderManager.GetTrader(traderID); err == nil {
 		if running, ok := existing.GetStatus()["is_running"].(bool); ok && running {
@@ -2500,18 +3120,25 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 		}
 		return fmt.Sprintf(`{"error":"failed to get trader: %s"}`, err)
 	}
+	// Persist the running state (and clear any previous stop reason, B3-4) before
+	// the goroutine can fail; on failure the goroutine persists runtime_error
+	// instead of leaving a stale is_running=true (A3-06).
+	if err := a.store.Trader().MarkStarted(storeUserID, traderID); err != nil {
+		return fmt.Sprintf(`{"error":"failed to persist running state: %s"}`, err)
+	}
 	safe.GoNamed("agent-trader-start-"+traderID, func() {
-		if runErr := trader.Run(); runErr != nil {
-			a.logger.Error("agent tool trader runtime error", "trader_id", traderID, "error", runErr)
-		}
+		a.runStartedTrader(storeUserID, traderID, trader.Run)
 	})
-	_ = a.store.Trader().UpdateStatus(storeUserID, traderID, true)
-	result, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"status":    "ok",
 		"action":    "start",
 		"trader_id": traderID,
 		"message":   "Trader started",
-	})
+	}
+	if len(gate.Notices) > 0 {
+		payload["warnings"] = gate.Notices
+	}
+	result, _ := json.Marshal(payload)
 	return string(result)
 }
 
@@ -2533,12 +3160,15 @@ func (a *Agent) toolStopTrader(storeUserID, traderID string) string {
 		return `{"error":"trader is already stopped"}`
 	}
 	trader.Stop()
-	_ = a.store.Trader().UpdateStatus(storeUserID, traderID, false)
+	if err := a.store.Trader().MarkStopped(storeUserID, traderID, store.TraderStopReasonAgent); err != nil {
+		a.log().Warn("failed to persist stopped state", "trader_id", traderID, "error", err)
+	}
 	result, _ := json.Marshal(map[string]any{
 		"status":    "ok",
 		"action":    "stop",
 		"trader_id": traderID,
 		"message":   "Trader stopped",
+		"warning":   kernel.InFlightOrderStopWarning(a.agentLanguage()),
 	})
 	return string(result)
 }

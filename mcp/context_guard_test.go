@@ -27,7 +27,7 @@ func TestTruncateMessages_NoTruncationNeeded(t *testing.T) {
 		{"role": "system", "content": "Be helpful."},
 		{"role": "user", "content": "Hi"},
 	}
-	result, removed := truncateMessages(msgs, 131072, 2000)
+	result, removed := truncateMessages(msgs, 1_000_000, 2000)
 	if removed != 0 {
 		t.Errorf("expected no truncation, got %d removed", removed)
 	}
@@ -53,7 +53,7 @@ func TestTruncateMessages_TruncatesOldest(t *testing.T) {
 	// Create messages that definitely exceed a small context limit
 	msgs := []map[string]string{
 		{"role": "system", "content": "System prompt"},
-		{"role": "user", "content": strings.Repeat("old message ", 500)},     // ~2000 chars
+		{"role": "user", "content": strings.Repeat("old message ", 500)},      // ~2000 chars
 		{"role": "assistant", "content": strings.Repeat("old reply ", 500)},   // ~2000 chars
 		{"role": "user", "content": strings.Repeat("newer msg ", 500)},        // ~2000 chars
 		{"role": "assistant", "content": strings.Repeat("newer reply ", 500)}, // ~2000 chars
@@ -121,5 +121,70 @@ func TestTruncateMessages_KeepsAtLeastOneNonSystem(t *testing.T) {
 	}
 	if nonSystem < 1 {
 		t.Error("should keep at least 1 non-system message")
+	}
+}
+
+func TestTruncateRequestMessagesKeepsToolCallAndResultPaired(t *testing.T) {
+	large := strings.Repeat("tool payload ", 200)
+	messages := []Message{
+		{Role: "system", Content: "system"},
+		{Role: "user", Content: large},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call-1", Function: ToolCallFunction{Name: "get_positions", Arguments: large}}}},
+		{Role: "tool", ToolCallID: "call-1", Content: large},
+		{Role: "assistant", Content: large},
+		{Role: "user", Content: "latest question"},
+	}
+	truncated, removed := truncateRequestMessages(messages, 4000, 500)
+	if removed == 0 {
+		t.Fatal("expected old turns to be removed")
+	}
+	if len(truncated) == 0 || truncated[0].Role != "system" {
+		t.Fatalf("system message must be preserved: %#v", truncated)
+	}
+	if truncated[len(truncated)-1].Content != "latest question" {
+		t.Fatalf("latest turn must be preserved: %#v", truncated)
+	}
+	// If the assistant tool call was removed, its tool result must be gone too.
+	haveCall := false
+	for _, msg := range truncated {
+		if len(msg.ToolCalls) > 0 {
+			haveCall = true
+			break
+		}
+	}
+	for _, msg := range truncated {
+		if msg.Role == "tool" && !haveCall {
+			t.Fatalf("orphan tool result after truncation: %#v", truncated)
+		}
+	}
+}
+
+func TestPrepareRequestForContextTruncatesInsteadOfMutatingInput(t *testing.T) {
+	large := strings.Repeat("history ", 500)
+	client := NewClient(
+		WithMaxContext(3000),
+		WithMaxTokens(500),
+	).(*Client)
+	req := &Request{
+		Model: "deepseek-chat",
+		Messages: []Message{
+			NewSystemMessage("system"),
+			NewUserMessage("old user " + large),
+			NewAssistantMessage("old reply " + large),
+			NewUserMessage("latest"),
+		},
+	}
+	prepared := client.prepareRequestForContext(req)
+	if len(prepared.Messages) >= len(req.Messages) {
+		t.Fatalf("request was not truncated: %d -> %d", len(req.Messages), len(prepared.Messages))
+	}
+	if prepared == req {
+		t.Fatal("prepareRequestForContext must clone instead of mutating the caller request")
+	}
+	if len(req.Messages) != 4 {
+		t.Fatalf("caller request was mutated: %d messages", len(req.Messages))
+	}
+	if prepared.Messages[len(prepared.Messages)-1].Content != "latest" {
+		t.Fatalf("latest message must be kept: %#v", prepared.Messages)
 	}
 }

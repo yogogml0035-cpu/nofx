@@ -17,9 +17,164 @@ import (
 	"nofx/trader/lighter"
 	"nofx/trader/okx"
 	"nofx/trader/types"
+	"strings"
 	"sync"
 	"time"
 )
+
+// ModelCapability exposes the effective context window and output budget the
+// running client was built with. Used by status/diagnostics and hot-reload tests.
+func (at *AutoTrader) currentAIClient() mcp.AIClient {
+	if at == nil {
+		return nil
+	}
+	at.mcpClientMu.RLock()
+	defer at.mcpClientMu.RUnlock()
+	return at.mcpClient
+}
+
+// ReloadAIModel hot-swaps the AI client with the updated model capability and
+// credentials. The trader keeps running: the next decision cycle reads the new
+// client, so context window / output budget changes apply without stopping the
+// loop or resetting position/protection state.
+func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
+	if at == nil || model == nil {
+		return fmt.Errorf("trader or model is nil")
+	}
+	provider := at.aiModel
+	if strings.TrimSpace(provider) == "" {
+		provider = model.Provider
+	}
+	opts := model.ClientOptions()
+	client := mcp.NewAIClientByProvider(provider, opts...)
+	if client == nil {
+		client = mcp.NewClient(opts...)
+	}
+	apiKey := strings.TrimSpace(string(model.APIKey))
+	at.mcpClientMu.RLock()
+	if apiKey == "" {
+		apiKey = at.effectiveAPIKey
+	}
+	at.mcpClientMu.RUnlock()
+	client.SetAPIKey(apiKey, model.CustomAPIURL, model.CustomModelName)
+
+	at.mcpClientMu.Lock()
+	at.mcpClient = client
+	at.effectiveAPIKey = apiKey
+	at.config.ContextWindow = model.ContextWindow
+	at.config.MaxOutputTokens = model.MaxOutputTokens
+	at.config.ReasoningEffort = model.ReasoningEffort
+	at.config.CustomAPIURL = model.CustomAPIURL
+	at.config.CustomModelName = model.CustomModelName
+	at.mcpClientMu.Unlock()
+
+	capability := model.Capability()
+	effectiveOutput := 0
+	if embedder, ok := client.(mcp.ClientEmbedder); ok {
+		effectiveOutput = embedder.BaseClient().MaxTokens
+	}
+	at.logInfof("🔄 AI client reloaded: model=%s context=%d max_output=%d effective_output=%d",
+		model.Name, capability.ContextWindow, capability.MaxOutputTokens, effectiveOutput)
+	return nil
+}
+
+func (at *AutoTrader) ModelCapability() (contextWindow, maxOutputTokens, outputBudget int) {
+	client := at.currentAIClient()
+	if client == nil {
+		return 0, 0, 0
+	}
+	embedder, ok := client.(mcp.ClientEmbedder)
+	if !ok {
+		return 0, 0, 0
+	}
+	base := embedder.BaseClient()
+	return base.ContextWindow, base.MaxOutputTokens, base.MaxTokens
+}
+
+// RecordPromptBudget stores the actual input/output budget of the latest
+// rendered runtime prompt (including live positions/orders). A3-01 consumes it
+// when checking whether a model capability update would overflow this trader.
+// The value is also persisted on the trader row (A4-03) so gates after a
+// process restart can use it as a lower bound.
+func (at *AutoTrader) RecordPromptBudget(inputTokens, outputBudget int) {
+	if at == nil || inputTokens <= 0 {
+		return
+	}
+	configHash := at.PromptConfigFingerprint()
+	at.statusMu.Lock()
+	at.lastPromptInputTokens = inputTokens
+	at.lastPromptOutputBudget = outputBudget
+	at.lastPromptAt = time.Now().UTC()
+	at.lastPromptConfigHash = configHash
+	at.statusMu.Unlock()
+	if at.store != nil && at.userID != "" {
+		if err := at.store.Trader().RecordPromptBudget(at.userID, at.id, inputTokens, outputBudget, configHash); err != nil {
+			at.logWarnf("⚠ Failed to persist last prompt budget: %v", err)
+		}
+	}
+}
+
+// SeedPromptBudget restores the persisted last prompt budget when the trader
+// is loaded from the store, without writing the same value back. The hash is
+// restored too so gates can tell whether the observation still belongs to the
+// loaded configuration (A5-02).
+func (at *AutoTrader) SeedPromptBudget(inputTokens, outputBudget int, configHash string) {
+	if at == nil || inputTokens <= 0 {
+		return
+	}
+	at.statusMu.Lock()
+	at.lastPromptInputTokens = inputTokens
+	at.lastPromptOutputBudget = outputBudget
+	at.lastPromptConfigHash = configHash
+	at.statusMu.Unlock()
+}
+
+// PromptConfigFingerprint identifies the configuration whose prompt the
+// runtime is rendering: the strategy engine config plus the bound model's
+// resolved capability. ReloadAIModel mutates config under mcpClientMu.
+func (at *AutoTrader) PromptConfigFingerprint() string {
+	if at == nil {
+		return ""
+	}
+	at.mcpClientMu.RLock()
+	contextWindow := at.config.ContextWindow
+	maxOutputTokens := at.config.MaxOutputTokens
+	reasoningEffort := at.config.ReasoningEffort
+	at.mcpClientMu.RUnlock()
+	return kernel.PromptConfigFingerprint(at.GetStrategyConfig(), contextWindow, maxOutputTokens, reasoningEffort)
+}
+
+// LastPromptObservation returns the last real prompt input and the config hash
+// it was measured against. Callers must ignore the token count when the hash
+// does not match the configuration they are gating (A5-02).
+func (at *AutoTrader) LastPromptObservation() (int, string) {
+	if at == nil {
+		return 0, ""
+	}
+	at.statusMu.RLock()
+	defer at.statusMu.RUnlock()
+	return at.lastPromptInputTokens, at.lastPromptConfigHash
+}
+
+// LastPromptInputTokens returns the last real rendered prompt input size.
+func (at *AutoTrader) LastPromptInputTokens() int {
+	if at == nil {
+		return 0
+	}
+	at.statusMu.RLock()
+	defer at.statusMu.RUnlock()
+	return at.lastPromptInputTokens
+}
+
+// IsSafeMode reports whether the trader is in AI-failure safe mode and why.
+func (at *AutoTrader) IsSafeMode() (bool, string) {
+	if at == nil {
+		return false, ""
+	}
+	at.statusMu.RLock()
+	defer at.statusMu.RUnlock()
+	return at.safeMode, at.safeModeReason
+}
 
 func (at *AutoTrader) logTag() string {
 	if at == nil {
@@ -110,6 +265,10 @@ type AutoTraderConfig struct {
 	CustomAPIKey    string
 	CustomModelName string
 	ReasoningEffort string
+	// ContextWindow / MaxOutputTokens come from the bound AIModel row. Zero
+	// means "not configured" and resolves to the global defaults.
+	ContextWindow   int
+	MaxOutputTokens int
 
 	// Scan configuration
 	ScanInterval time.Duration // Scan interval (recommended 3 minutes)
@@ -134,26 +293,33 @@ type AutoTraderConfig struct {
 
 // AutoTrader automatic trader
 type AutoTrader struct {
-	id                     string // Trader unique identifier
-	name                   string // Trader display name
-	aiModel                string // AI model name
-	exchange               string // Trading platform type (binance/bybit/etc)
-	exchangeID             string // Exchange account UUID
-	showInCompetition      bool   // Whether to show in competition page
-	config                 AutoTraderConfig
-	trader                 Trader // Use Trader interface (supports multiple platforms)
-	mcpClient              mcp.AIClient
-	store                  *store.Store           // Data storage (decision records, etc.)
-	strategyEngine         *kernel.StrategyEngine // Strategy engine (uses strategy configuration)
-	cycleNumber            int                    // Current cycle number
-	initialBalance         float64
-	dailyPnL               float64
-	customPrompt           string // Custom trading strategy prompt
-	overrideBasePrompt     bool   // Whether to override base prompt
-	lastResetTime          time.Time
-	stopUntil              time.Time
-	isRunning              bool
-	isRunningMutex         sync.RWMutex     // Mutex to protect isRunning flag
+	id                 string // Trader unique identifier
+	name               string // Trader display name
+	aiModel            string // AI model name
+	exchange           string // Trading platform type (binance/bybit/etc)
+	exchangeID         string // Exchange account UUID
+	showInCompetition  bool   // Whether to show in competition page
+	config             AutoTraderConfig
+	trader             Trader // Use Trader interface (supports multiple platforms)
+	mcpClientMu        sync.RWMutex
+	mcpClient          mcp.AIClient
+	effectiveAPIKey    string
+	store              *store.Store           // Data storage (decision records, etc.)
+	strategyEngine     *kernel.StrategyEngine // Strategy engine (uses strategy configuration)
+	cycleNumber        int                    // Current cycle number
+	initialBalance     float64
+	dailyPnL           float64
+	customPrompt       string // Custom trading strategy prompt
+	overrideBasePrompt bool   // Whether to override base prompt
+	lastResetTime      time.Time
+	stopUntil          time.Time
+	isRunning          bool
+	isRunningMutex     sync.RWMutex // Mutex to protect isRunning flag
+	// stopRequested marks an explicit stop (manual/force detach) so an in-flight
+	// AI decision that has not reached the exchange can be discarded before
+	// submitting an order (A5-09). It is cleared when the trader starts again.
+	stopRequested          bool
+	statusMu               sync.RWMutex     // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
 	startTime              time.Time        // System start time
 	callCount              int              // AI call count
 	positionFirstSeenTime  map[string]int64 // Position first seen time (symbol_side -> timestamp in milliseconds)
@@ -180,6 +346,15 @@ type AutoTrader struct {
 	consecutiveAIFailures int        // Consecutive AI call failures
 	safeMode              bool       // Safe mode: no new positions, protect existing ones
 	safeModeReason        string     // Why safe mode was activated
+	// Last real rendered prompt budget observed by runCycle. A3-01 uses it to
+	// cover live positions/orders that the save-time synthetic estimate cannot
+	// see when a model window/max-output change would shrink a running trader.
+	lastPromptInputTokens  int
+	lastPromptOutputBudget int
+	lastPromptAt           time.Time
+	// lastPromptConfigHash identifies the strategy/model/template configuration
+	// that produced the last real prompt observation (A5-02).
+	lastPromptConfigHash string
 }
 
 // NewAutoTrader creates an automatic trader
@@ -222,14 +397,17 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	}
 
 	// Create client via registry (covers all registered providers).
-	// Reasoning effort comes from the model config; an empty value leaves the
-	// provider default untouched.
+	// Reasoning effort and the resolved context capability come from the bound
+	// model config, so the runtime budget gate and context truncation use the
+	// same numbers as the start precheck.
 	if aiModel == "" {
 		aiModel = "deepseek"
 	}
-	mcpClient = mcp.NewAIClientByProvider(aiModel, mcp.WithReasoningEffort(config.ReasoningEffort))
+	capability := store.ResolveModelCapability(config.ContextWindow, config.MaxOutputTokens)
+	clientOptions := store.CapabilityClientOptions(config.ReasoningEffort, capability)
+	mcpClient = mcp.NewAIClientByProvider(aiModel, clientOptions...)
 	if mcpClient == nil {
-		mcpClient = mcp.NewClient(mcp.WithReasoningEffort(config.ReasoningEffort))
+		mcpClient = mcp.NewClient(clientOptions...)
 	}
 
 	mcpClient.SetAPIKey(apiKey, customURL, config.CustomModelName)
@@ -334,6 +512,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		config:                config,
 		trader:                trader,
 		mcpClient:             mcpClient,
+		effectiveAPIKey:       apiKey,
 		store:                 st,
 		strategyEngine:        strategyEngine,
 		cycleNumber:           cycleNumber,
@@ -404,11 +583,16 @@ func (at *AutoTrader) Run() error {
 		logger.Infof("⏭ Trader %s is already running; duplicate Run ignored", at.id)
 		return nil
 	}
-	at.isRunning = true
-	at.isRunningMutex.Unlock()
-
 	at.stopMonitorCh = make(chan struct{})
+	// Publish startTime before the isRunning flag is visible to GetStatus (A3-05):
+	// both locks are acquired in the same order (isRunningMutex -> statusMu),
+	// so a status reader cannot observe running with a zero startTime.
+	at.statusMu.Lock()
 	at.startTime = time.Now()
+	at.statusMu.Unlock()
+	at.isRunning = true
+	at.stopRequested = false
+	at.isRunningMutex.Unlock()
 
 	logger.Info("🚀 AI-driven automatic trading system started")
 	at.logInfof("💰 Initial balance: %.2f USDT", at.initialBalance)
@@ -586,18 +770,39 @@ func (at *AutoTrader) Run() error {
 }
 
 // Stop stops the automatic trading
-func (at *AutoTrader) Stop() {
+// requestStop publishes the stopped flag and signals the run/monitor
+// goroutines without waiting for in-flight network calls. Returns true when it
+// performed the transition.
+func (at *AutoTrader) requestStop() bool {
 	at.isRunningMutex.Lock()
+	at.stopRequested = true
 	if !at.isRunning {
 		at.isRunningMutex.Unlock()
-		return
+		return false
 	}
 	at.isRunning = false
 	at.isRunningMutex.Unlock()
 
-	close(at.stopMonitorCh) // Notify monitoring goroutine to stop
-	at.monitorWg.Wait()     // Wait for monitoring goroutine to finish
-	logger.Info("⏹ Automatic trading system stopped")
+	if at.stopMonitorCh != nil {
+		close(at.stopMonitorCh) // Notify monitoring goroutine to stop
+	}
+	return true
+}
+
+// Stop stops the automatic trading and waits for the run/monitor goroutines.
+func (at *AutoTrader) Stop() {
+	if at.requestStop() {
+		at.monitorWg.Wait() // Wait for monitoring goroutine to finish
+		logger.Info("⏹ Automatic trading system stopped")
+	}
+}
+
+// RequestStop signals the trader to stop without waiting for an in-flight
+// network call. Used by the model-capability force path so the HTTP request
+// does not block on exchange timeouts; the DB stopped state is already
+// persisted before this is called.
+func (at *AutoTrader) RequestStop() {
+	at.requestStop()
 }
 
 // GetID gets trader ID

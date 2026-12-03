@@ -21,10 +21,13 @@ var (
 
 // runCycle runs one trading cycle (using AI full decision-making)
 func (at *AutoTrader) runCycle() error {
+	at.statusMu.Lock()
 	at.callCount++
+	count := at.callCount
+	at.statusMu.Unlock()
 
 	logger.Info("\n" + strings.Repeat("=", 70) + "\n")
-	logger.Infof("⏰ %s - AI decision cycle #%d", time.Now().Format("2006-01-02 15:04:05"), at.callCount)
+	logger.Infof("⏰ %s - AI decision cycle #%d", time.Now().Format("2006-01-02 15:04:05"), count)
 	logger.Info(strings.Repeat("=", 70))
 
 	// 0. Check if trader is stopped (early exit to prevent trades after Stop() is called)
@@ -32,7 +35,7 @@ func (at *AutoTrader) runCycle() error {
 	running := at.isRunning
 	at.isRunningMutex.RUnlock()
 	if !running {
-		at.logInfof("⏹ Trader is stopped, aborting cycle #%d", at.callCount)
+		at.logInfof("⏹ Trader is stopped, aborting cycle #%d", count)
 		at.noteRejectedDecisions(nil)
 		return nil
 	}
@@ -58,9 +61,14 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	// 2. Reset daily P&L (reset every day)
-	if time.Since(at.lastResetTime) > 24*time.Hour {
+	at.statusMu.RLock()
+	lastResetTime := at.lastResetTime
+	at.statusMu.RUnlock()
+	if time.Since(lastResetTime) > 24*time.Hour {
+		at.statusMu.Lock()
 		at.dailyPnL = 0
 		at.lastResetTime = time.Now()
+		at.statusMu.Unlock()
 		logger.Info("📅 Daily P&L reset")
 	}
 
@@ -146,7 +154,10 @@ func (at *AutoTrader) runCycle() error {
 
 	// 5. Use strategy engine to call AI for decision
 	at.logInfof("🤖 Requesting AI analysis and decision... [Strategy Engine]")
-	aiDecision, err := requestFullDecision(ctx, at.mcpClient, at.strategyEngine, "balanced")
+	aiDecision, err := requestFullDecision(ctx, at.currentAIClient(), at.strategyEngine, "balanced")
+	if aiDecision != nil && aiDecision.PromptInputTokens > 0 {
+		at.RecordPromptBudget(aiDecision.PromptInputTokens, aiDecision.PromptOutputBudget)
+	}
 
 	if aiDecision != nil && aiDecision.SkippedReason != "" {
 		at.logWarnf("⏭️ AI decision skipped: %s", aiDecision.SkippedReason)
@@ -190,15 +201,22 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	if err != nil {
+		at.statusMu.Lock()
 		at.consecutiveAIFailures++
+		failures := at.consecutiveAIFailures
+		activated := false
+		if failures >= 3 && !at.safeMode {
+			at.safeMode = true
+			at.safeModeReason = fmt.Sprintf("AI failed %d consecutive times: %v", failures, err)
+			activated = true
+		}
+		at.statusMu.Unlock()
 		record.Success = false
 		record.ErrorMessage = fmt.Sprintf("Failed to get AI decision: %v", err)
 
 		// Activate safe mode after 3 consecutive failures
-		if at.consecutiveAIFailures >= 3 && !at.safeMode {
-			at.safeMode = true
-			at.safeModeReason = fmt.Sprintf("AI failed %d consecutive times: %v", at.consecutiveAIFailures, err)
-			at.logErrorf("🛡️ SAFE MODE ACTIVATED — AI failed %d times in a row. No new positions will be opened. Existing positions are protected with current stop-loss settings.", at.consecutiveAIFailures)
+		if activated {
+			at.logErrorf("🛡️ SAFE MODE ACTIVATED — AI failed %d times in a row. No new positions will be opened. Existing positions are protected with current stop-loss settings.", failures)
 			at.logErrorf("🛡️ Reason: %v", err)
 			at.logErrorf("🛡️ Action: Will keep trying AI each cycle. Safe mode auto-deactivates when AI recovers.")
 		}
@@ -229,7 +247,7 @@ func (at *AutoTrader) runCycle() error {
 
 		// In safe mode, don't return error — keep the loop running to retry next cycle
 		at.noteRejectedDecisions(nil)
-		if at.safeMode {
+		if safeMode, _ := at.IsSafeMode(); safeMode {
 			at.logWarnf("🛡️ Safe mode: skipping this cycle, will retry at the next scheduled scan")
 			return nil
 		}
@@ -238,14 +256,20 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	// AI succeeded — reset failure counter and deactivate safe mode
-	if at.consecutiveAIFailures > 0 {
-		at.logInfof("✅ AI recovered after %d consecutive failures", at.consecutiveAIFailures)
-	}
+	at.statusMu.Lock()
+	previousFailures := at.consecutiveAIFailures
+	wasSafeMode := at.safeMode
 	at.consecutiveAIFailures = 0
-	if at.safeMode {
-		at.logInfof("🛡️ SAFE MODE DEACTIVATED — AI is working again. Resuming normal trading.")
+	if wasSafeMode {
 		at.safeMode = false
 		at.safeModeReason = ""
+	}
+	at.statusMu.Unlock()
+	if previousFailures > 0 {
+		at.logInfof("✅ AI recovered after %d consecutive failures", previousFailures)
+	}
+	if wasSafeMode {
+		at.logInfof("🛡️ SAFE MODE DEACTIVATED — AI is working again. Resuming normal trading.")
 	}
 
 	// // 5. Print system prompt
@@ -293,12 +317,12 @@ func (at *AutoTrader) runCycle() error {
 	running = at.isRunning
 	at.isRunningMutex.RUnlock()
 	if !running {
-		at.logInfof("⏹ Trader stopped before decision execution, aborting cycle #%d", at.callCount)
+		at.logInfof("⏹ Trader stopped before decision execution, aborting cycle #%d", count)
 		return nil
 	}
 
 	// Safe mode: filter out open positions, only allow close/hold
-	if at.safeMode {
+	if safeMode, _ := at.IsSafeMode(); safeMode {
 		filtered := make([]kernel.Decision, 0)
 		for _, d := range sortedDecisions {
 			if d.Action == "open_long" || d.Action == "open_short" {
@@ -783,10 +807,14 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	logger.Infof("📋 [%s] Strategy leverage config: BTC/ETH=%dx, Altcoin=%dx", at.name, btcEthLeverage, altcoinLeverage)
 
 	// 6. Build context
+	at.statusMu.RLock()
+	startTime := at.startTime
+	callCount := at.callCount
+	at.statusMu.RUnlock()
 	ctx := &kernel.Context{
 		CurrentTime:     time.UnixMilli(snapshotMs).UTC().Format("2006-01-02 15:04:05 UTC"),
-		RuntimeMinutes:  int(time.Since(at.startTime).Minutes()),
-		CallCount:       at.callCount,
+		RuntimeMinutes:  int(time.Since(startTime).Minutes()),
+		CallCount:       callCount,
 		BTCETHLeverage:  btcEthLeverage,
 		AltcoinLeverage: altcoinLeverage,
 		Account: kernel.AccountInfo{

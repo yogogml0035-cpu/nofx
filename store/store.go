@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"nofx/logger"
+	"strings"
 	"sync"
 
 	"gorm.io/gorm"
@@ -222,6 +223,92 @@ func (s *Store) Exchange() *ExchangeStore {
 }
 
 // Trader gets trader storage
+// StrategyBoundModels is the bound-model summary used by strategy warnings.
+// Enabled only contains models that can actually run; Total counts every bound
+// row (including disabled ones) so callers can distinguish "no binding" from
+// "all bindings are disabled".
+type StrategyBoundModels struct {
+	Enabled []*AIModel
+	Total   int
+}
+
+// StrategyBoundModels resolves strategy -> traders -> ai_model_id -> model.
+// Disabled rows are excluded from Enabled; the store never invents a provider
+// family that no trader is bound to.
+func (s *Store) StrategyBoundModels(userID, strategyID string) (StrategyBoundModels, error) {
+	all, err := s.allModelsBoundToStrategy(userID, strategyID)
+	if err != nil {
+		return StrategyBoundModels{}, err
+	}
+	result := StrategyBoundModels{Total: len(all)}
+	for _, model := range all {
+		if model != nil && model.Enabled {
+			result.Enabled = append(result.Enabled, model)
+		}
+	}
+	return result, nil
+}
+
+// ModelsBoundToStrategy keeps the previous []*AIModel shape for callers that
+// only need the enabled set; it now filters Enabled as the warnings require.
+func (s *Store) ModelsBoundToStrategy(userID, strategyID string) ([]*AIModel, error) {
+	bound, err := s.StrategyBoundModels(userID, strategyID)
+	if err != nil {
+		return nil, err
+	}
+	return bound.Enabled, nil
+}
+
+func (s *Store) allModelsBoundToStrategy(userID, strategyID string) ([]*AIModel, error) {
+	strategyID = strings.TrimSpace(strategyID)
+	if strategyID == "" {
+		return nil, nil
+	}
+	traders, err := s.Trader().ListByStrategyID(userID, strategyID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(traders))
+	for _, trader := range traders {
+		if trader != nil {
+			ids = append(ids, trader.AIModelID)
+		}
+	}
+	models, err := s.AIModel().ListByIDs(userID, ids)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(models))
+	for _, model := range models {
+		seen[model.ID] = struct{}{}
+	}
+	// Legacy traders may store a provider slug instead of a model id. Resolve
+	// those the same way the trader manager does, without duplicating rows.
+	allModels, err := s.AIModel().List(userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		for _, model := range allModels {
+			if strings.EqualFold(strings.TrimSpace(model.Provider), id) {
+				if _, ok := seen[model.ID]; !ok {
+					models = append(models, model)
+					seen[model.ID] = struct{}{}
+				}
+				break
+			}
+		}
+	}
+	return models, nil
+}
+
 func (s *Store) Trader() *TraderStore {
 	s.mu.Lock()
 	defer s.mu.Unlock()
