@@ -298,6 +298,52 @@ type kernelImpactA3 struct {
 	TraderID string `json:"trader_id"`
 }
 
+// N5: updating an already-disabled model must still run the shrink gate when a
+// trader bound to it is running (for example a row disabled outside the normal
+// flow). The check blocks without force and stops the trader with force,
+// matching the REST surface.
+func TestAgentUpdateDisabledModelCapabilityShrinkRequiresForce(t *testing.T) {
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
+	startAgentTestTrader(t, a, st)
+	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").
+		UpdateColumns(map[string]any{"enabled": false}).Error)
+
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536}`)
+	var blocked struct {
+		Blocked         bool             `json:"blocked"`
+		ErrorKey        string           `json:"error_key"`
+		Code            string           `json:"code"`
+		AffectedTraders []kernelImpactA3 `json:"affected_traders"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(result), &blocked), result)
+	require.True(t, blocked.Blocked, result)
+	require.Equal(t, "model.update.token_over_limit", blocked.ErrorKey)
+	require.Equal(t, "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS", blocked.Code)
+	require.Len(t, blocked.AffectedTraders, 1)
+	require.Equal(t, "trader-1", blocked.AffectedTraders[0].TraderID)
+
+	model, err := st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.False(t, model.Enabled, "the disabled state must be preserved")
+	require.Equal(t, 1_000_000, model.ContextWindow, "a blocked disabled-model shrink must not be written")
+	trader, err := st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.True(t, trader.IsRunning, "a blocked shrink must not stop the trader")
+
+	forced := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	require.Contains(t, forced, `"forced":true`, forced)
+	require.Contains(t, forced, `"reload_pending":true`, forced)
+	a.modelReloadWg.Wait()
+	model, err = st.AIModel().Get("default", "model-1")
+	require.NoError(t, err)
+	require.False(t, model.Enabled)
+	require.Equal(t, 128_000, model.ContextWindow, "force must apply the shrink for a disabled model")
+	trader, err = st.Trader().GetByID("trader-1")
+	require.NoError(t, err)
+	require.False(t, trader.IsRunning)
+	require.Contains(t, trader.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
+}
+
 func TestAgentRunStartedTraderPersistsRuntimeError(t *testing.T) {
 	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
 	require.NoError(t, st.Trader().MarkStarted("default", "trader-1"))

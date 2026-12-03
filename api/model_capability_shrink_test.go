@@ -358,6 +358,60 @@ func TestModelCapabilityOnlyUpdatePreservesEnabledAndChecksGate(t *testing.T) {
 	require.Equal(t, 1_000_000, model.ContextWindow, "rejected shrink must not be written")
 }
 
+// disabledModelShrinkPayload omits "enabled", so the stored disabled state is
+// preserved while the window shrinks (N5).
+func disabledModelShrinkPayload(contextWindow int, force bool) string {
+	body := map[string]any{
+		"models": map[string]any{
+			"big": map[string]any{"context_window": contextWindow},
+		},
+		"force": force,
+	}
+	raw, _ := json.Marshal(body)
+	return string(raw)
+}
+
+// N5: the running-trader capability gate must also run when the update is
+// applied to a disabled model row (for example a row disabled outside the
+// normal flow). Agent and REST must agree: block without force, stop with it.
+func TestModelCapabilityShrinkRunsForDisabledModel(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createRunningLargeTrader(t, s, "trader-disabled-shrink", "big", "strategy-large")
+	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
+		UpdateColumns(map[string]any{"enabled": false}).Error)
+
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		disabledModelShrinkPayload(128_000, false), nil)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
+	require.Contains(t, w.Body.String(), "trader-disabled-shrink")
+
+	model, err := s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.False(t, model.Enabled, "a blocked update must preserve the disabled state")
+	require.Equal(t, 1_000_000, model.ContextWindow, "a blocked shrink must not be written")
+	stored, err := s.store.Trader().GetByID("trader-disabled-shrink")
+	require.NoError(t, err)
+	require.True(t, stored.IsRunning, "a blocked shrink must not stop the trader")
+
+	w = callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		disabledModelShrinkPayload(128_000, true), nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"forced":true`)
+	s.modelReloadWg.Wait()
+
+	model, err = s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.False(t, model.Enabled)
+	require.Equal(t, 128_000, model.ContextWindow, "force must apply the shrink for a disabled model")
+	stored, err = s.store.Trader().GetByID("trader-disabled-shrink")
+	require.NoError(t, err)
+	require.False(t, stored.IsRunning)
+	require.Contains(t, stored.LastStopReason, store.TraderStopReasonModelCapabilityReduced)
+}
+
 // A4-04: a legacy provider-slug binding stopped by force must be loaded back
 // into memory as a stopped instance (DB/list stay correct throughout).
 func TestForceShrinkLoadsLegacySlugTraderStopped(t *testing.T) {
