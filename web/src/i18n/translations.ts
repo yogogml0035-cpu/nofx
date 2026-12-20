@@ -1489,6 +1489,13 @@ export const translations = {
       'Copy failed, please copy the obfuscation string manually',
     twoStageToastClipboardUnavailable:
       'This browser does not support automatic copy, please copy manually',
+    // T15: panel labels that used to be hardcoded English in PositionHistory.
+    positionHistoryPanel: {
+      tradesCount: '{count} trades',
+      netSuffix: 'net',
+      grossSuffix: 'gross',
+      marginReturn: 'margin return',
+    },
   },
   zh: {
     // Header
@@ -2492,12 +2499,12 @@ export const translations = {
       model: '模型',
       provider: 'Provider',
       result: '结果',
-      tokens: 'Tokens',
+      tokens: 'Token 数',
       usageSource: '用量来源',
       startedAt: '开始时刻',
       duration: '耗时',
       requestId: '请求 ID',
-      attempt: 'Attempt',
+      attempt: '尝试',
       errorLabel: '错误',
       providerSource: 'provider',
       usageNote:
@@ -2907,6 +2914,12 @@ export const translations = {
     twoStageToastCopied: '已复制混淆字符串到剪贴板',
     twoStageToastCopyFailed: '复制失败，请手动复制混淆字符串',
     twoStageToastClipboardUnavailable: '当前浏览器不支持自动复制，请手动复制',
+    positionHistoryPanel: {
+      tradesCount: '{count} 笔',
+      netSuffix: '净额',
+      grossSuffix: '毛额',
+      marginReturn: '保证金收益',
+    },
   },
 }
 
