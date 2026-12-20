@@ -1497,6 +1497,11 @@ export const translations = {
       close: 'Close',
       delete: 'Delete',
     },
+    dashboardPage: {
+      switchTrader: 'Switch trader',
+      running: 'running',
+      stopped: 'stopped',
+    },
   },
   zh: {
     // Header
@@ -2922,6 +2927,11 @@ export const translations = {
       savedKeyPlaceholder: '已保存，如需更换请重新输入',
       close: '关闭',
       delete: '删除',
+    },
+    dashboardPage: {
+      switchTrader: '切换交易员',
+      running: '运行中',
+      stopped: '已停止',
     },
   },
 }

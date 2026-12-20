@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { mutate } from 'swr'
 import { api } from '../lib/api'
 import { ChartTabs } from '../components/charts/ChartTabs'
@@ -167,6 +168,15 @@ export function TraderDashboardPage({
   const [showWalletAddress, setShowWalletAddress] = useState<boolean>(false)
   const [copiedAddress, setCopiedAddress] = useState<boolean>(false)
 
+  // The shell owns the top bar; the trader switcher and run status render into
+  // its dashboard slot when present, otherwise stay on the page.
+  const [navSlot, setNavSlot] = useState<HTMLElement | null | undefined>(
+    undefined
+  )
+  useEffect(() => {
+    setNavSlot(document.getElementById('dash-header-slot'))
+  }, [])
+
   // Current positions pagination
   const [positionsPageSize, setPositionsPageSize] = useState<number>(20)
   const [positionsCurrentPage, setPositionsCurrentPage] = useState<number>(1)
@@ -261,6 +271,37 @@ export function TraderDashboardPage({
       setClosingPosition(null)
     }
   }
+
+  const traderSwitcher =
+    traders && traders.length > 0 ? (
+      <div
+        role="group"
+        aria-label={t('dashboardPage.switchTrader', language)}
+        className="max-w-[165px] px-2 py-1 rounded-md border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter text-xs font-medium text-nofx-text-main"
+      >
+        <NofxSelect
+          value={selectedTraderId || ''}
+          onChange={(val) => onTraderSelect(val)}
+          options={traders.map((t) => ({
+            value: t.trader_id,
+            label: t.trader_name,
+          }))}
+        />
+      </div>
+    ) : null
+  const runStatus = (
+    <span
+      className={
+        status?.is_running ? 'text-nofx-success' : 'text-nofx-text-muted'
+      }
+    >
+      {status?.is_running ? '● ' : '○ '}
+      {t(
+        status?.is_running ? 'dashboardPage.running' : 'dashboardPage.stopped',
+        language
+      )}
+    </span>
+  )
 
   // If API failed with error, show empty state (likely backend not running)
   if (tradersError) {
@@ -412,20 +453,22 @@ export function TraderDashboardPage({
             </h2>
 
             <div className="flex items-center gap-4">
-              {/* Trader Selector */}
-              {traders && traders.length > 0 && (
-                <div className="flex items-center gap-2 nofx-glass px-1 py-1 rounded-lg border border-white/5">
-                  <NofxSelect
-                    value={selectedTraderId || ''}
-                    onChange={(val) => onTraderSelect(val)}
-                    options={traders.map((t) => ({
-                      value: t.trader_id,
-                      label: t.trader_name,
-                    }))}
-                    className="bg-transparent text-sm font-medium cursor-pointer transition-colors text-nofx-text-main px-2 py-1"
-                  />
-                </div>
-              )}
+              {/* Trader Selector + run status: shell header slot, else inline */}
+              {navSlot !== undefined &&
+                (navSlot ? (
+                  createPortal(
+                    <span className="flex items-center gap-2 text-xs text-nofx-text-muted">
+                      {traderSwitcher}
+                      {runStatus}
+                    </span>,
+                    navSlot
+                  )
+                ) : (
+                  <>
+                    {traderSwitcher}
+                    {runStatus}
+                  </>
+                ))}
 
               {/* Wallet Address Display for Perp-DEX */}
               {exchanges && isPerpDex && (
