@@ -298,13 +298,15 @@ const ACTIONS = {
       await autopilot.click().catch(() => {})
       await page.waitForTimeout(400)
     }
-    const create = page.getByRole('button', { name: /create/i }).first()
+    const create = page
+      .getByRole('button', { name: /create|创建/i })
+      .first()
     if ((await create.count()) && !(await create.isDisabled())) {
       await create.click()
       await page.waitForTimeout(700)
       return null
     }
-    const edit = page.getByRole('button', { name: /^edit$/i }).first()
+    const edit = page.getByRole('button', { name: /^(edit|编辑)$/i }).first()
     if ((await edit.count()) && !(await edit.isDisabled())) {
       await edit.click()
       await page.waitForTimeout(700)
