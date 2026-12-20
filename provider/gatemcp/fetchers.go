@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// 工具调用参数为 research/ 探针定稿：
+// 工具调用参数为 `docs/research/gate/evidence/` 探针定稿：
 // - news 仅传 coin 不传 query（query 任何取值实测全空）
 // - 一次拉满 50（探针实测可用），按请求切片，缓存不按 limit 分键
 const (

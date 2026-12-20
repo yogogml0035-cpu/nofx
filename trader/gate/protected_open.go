@@ -3,7 +3,7 @@ package gate
 // 随单保护开仓：USDT 名义价值换算张数、市价滑点上限、下单请求随单附带止盈止损、
 // 成交后核对保护单存在。保护不变量（计划文档第 5 节）：NOFX 开出的仓位从存在那一刻起
 // 就带有止损与止盈；核对缺失由调用方立即平仓并报错，本层只报错不动仓位。
-// 触发规则与字段语义见子任务 research/gate-price-order-docs.md。
+// 触发规则与字段语义见 docs/research/gate/gate-price-order-docs.md。
 
 import (
 	"errors"

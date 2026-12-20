@@ -121,7 +121,7 @@ totalUnrealizedProfit := account.UnrealizedPnL
 - `Available` - 可用于合约的保证金
 - `Equity` - 适配器直接报告时用它，否则 `Principal + UnrealizedPnL`
 
-各读数的含义见 `docs/pnl.md`，契约见 `.trellis/spec/backend/exchange-adapters.md`。
+各读数的含义见 `docs/pnl.md`，契约见[交换所适配器契约](../engineering/EXCHANGE_ADAPTER_CONTRACTS.md)。
 
 ### 2.2 持仓数据
 

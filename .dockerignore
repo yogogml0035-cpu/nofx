@@ -45,12 +45,12 @@ scratch/
 .env
 data/
 
-# Local tooling / task state
-.trellis/
+# Local tooling / task state (for legacy cleanup, exclude old state)
 .zcode/
 .agents/
 .codex/
 .dsh/
+.trellis/
 
 # Web build artifacts (but include source for multi-stage build)
 web/node_modules/

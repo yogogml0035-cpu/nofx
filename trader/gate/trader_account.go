@@ -91,9 +91,9 @@ func walletPrincipal(total *gateapi.AccountBalance) (float64, error) {
 	return ratFloat(new(big.Rat).Sub(amount, borrowed)), nil
 }
 
-// positionLeverage 从持仓条目读当前杠杆的实际值（计划文档 F12、子任务 6 回撤监控）。
+// positionLeverage 从持仓条目读当前杠杆的实际值（计划文档 F12、回撤监控）。
 // 优先 lever——官方文档写明它「表示仓位当前杠杆，逐仓和全仓都可以该字段表示，逐步替换
-// leverage 与 cross_leverage_limit」（字段原文留档于归档子任务 5 的 research）；读不到再按
+// leverage 与 cross_leverage_limit」（字段原文见 docs/research/gate/gate-leverage-margin-docs.md）；读不到再按
 // 同模式旧字段兜底（逐仓 leverage、全仓 cross_leverage_limit）；都读不到按 0（不可用）计。
 // 持仓列表是展示与监控读数路径，不是下单风险路径：杠杆读不出不让整条查询失败
 // （设置路径的严格互证语义见 marginSettingsFromPosition），监控侧对不可用值按 F12 回落 10 倍。

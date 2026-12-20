@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// 上游字段集以探针实证为准（任务目录 research/ 四份留档）：
+// 上游字段集以探针实证为准（`docs/research/gate/evidence/` 的四份留档）：
 // overview 无板块数据、无逐币 24h 涨跌；news coin-only 走 OpenSearch；
 // announcements 为市场级新闻/公告混合流；sentiment coin 必传。
 // 数值统一 float64 解码（上游指数类字段偶有小数形态）。
