@@ -1594,3 +1594,12 @@ html {
     flex-wrap: wrap;
   }
 }
+
+/* T17 Data board: Gate market boards and sentiment cards on Flow surfaces. */
+.nofx-shell .data-card {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+  padding: 20px;
+}
