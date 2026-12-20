@@ -1469,6 +1469,16 @@ export const translations = {
     candidateCoins: 'Candidate Coins',
     dataNav: 'Data',
     accountSettings: 'Account settings',
+    exchangeSavedReenter: 'Saved. Re-enter to replace.',
+    exchangeCredentialStatus: 'Saved credential status',
+    exchangeCredentialConfigured: 'configured',
+    exchangeCredentialNotConfigured: 'not configured',
+    exchangeDeleteLabel: 'Delete exchange',
+    twoStageToastCopied: 'Obfuscation string copied to clipboard',
+    twoStageToastCopyFailed:
+      'Copy failed, please copy the obfuscation string manually',
+    twoStageToastClipboardUnavailable:
+      'This browser does not support automatic copy, please copy manually',
   },
   zh: {
     // Header
@@ -2869,6 +2879,14 @@ export const translations = {
     },
     dataNav: '数据',
     accountSettings: '账号设置',
+    exchangeSavedReenter: '已保存，如需更换请重新输入',
+    exchangeCredentialStatus: '已保存的凭证状态',
+    exchangeCredentialConfigured: '已配置',
+    exchangeCredentialNotConfigured: '未配置',
+    exchangeDeleteLabel: '删除交易所',
+    twoStageToastCopied: '已复制混淆字符串到剪贴板',
+    twoStageToastCopyFailed: '复制失败，请手动复制混淆字符串',
+    twoStageToastClipboardUnavailable: '当前浏览器不支持自动复制，请手动复制',
   },
 }
 
