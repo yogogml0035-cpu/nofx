@@ -1497,6 +1497,13 @@ export const translations = {
       close: 'Close',
       delete: 'Delete',
     },
+    // T15: panel labels that used to be hardcoded English in PositionHistory.
+    positionHistoryPanel: {
+      tradesCount: '{count} trades',
+      netSuffix: 'net',
+      grossSuffix: 'gross',
+      marginReturn: 'margin return',
+    },
   },
   zh: {
     // Header
@@ -2500,12 +2507,12 @@ export const translations = {
       model: '模型',
       provider: 'Provider',
       result: '结果',
-      tokens: 'Tokens',
+      tokens: 'Token 数',
       usageSource: '用量来源',
       startedAt: '开始时刻',
       duration: '耗时',
       requestId: '请求 ID',
-      attempt: 'Attempt',
+      attempt: '尝试',
       errorLabel: '错误',
       providerSource: 'provider',
       usageNote:
@@ -2922,6 +2929,12 @@ export const translations = {
       savedKeyPlaceholder: '已保存，如需更换请重新输入',
       close: '关闭',
       delete: '删除',
+    },
+    positionHistoryPanel: {
+      tradesCount: '{count} 笔',
+      netSuffix: '净额',
+      grossSuffix: '毛额',
+      marginReturn: '保证金收益',
     },
   },
 }

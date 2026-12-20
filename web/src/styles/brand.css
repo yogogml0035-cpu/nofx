@@ -1621,3 +1621,18 @@ html {
   border-color: #91acf2;
   box-shadow: 0 0 0 3px rgba(41, 91, 232, 0.04);
 }
+
+/* T15: light data tables inside panels. The unlayered th/td rules in index.css
+   outrank Tailwind utilities, so panel tables set their density here. */
+.nofx-shell .nofx-panel-table th {
+  padding: 8px 10px;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: #707e92;
+}
+.nofx-shell .nofx-panel-table td {
+  padding: 8px 10px;
+}
+.nofx-shell .nofx-panel-table tbody tr:hover {
+  background: rgba(41, 91, 232, 0.04);
+}
