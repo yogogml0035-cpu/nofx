@@ -1479,6 +1479,16 @@ export const translations = {
     protectionOrderId: 'Order ID',
     protectionConfirmSource: 'Confirmed by',
     orderTradeId: 'order/trade id',
+    exchangeSavedReenter: 'Saved. Re-enter to replace.',
+    exchangeCredentialStatus: 'Saved credential status',
+    exchangeCredentialConfigured: 'configured',
+    exchangeCredentialNotConfigured: 'not configured',
+    exchangeDeleteLabel: 'Delete exchange',
+    twoStageToastCopied: 'Obfuscation string copied to clipboard',
+    twoStageToastCopyFailed:
+      'Copy failed, please copy the obfuscation string manually',
+    twoStageToastClipboardUnavailable:
+      'This browser does not support automatic copy, please copy manually',
   },
   zh: {
     // Header
@@ -2889,6 +2899,14 @@ export const translations = {
     protectionOrderId: '生效单号',
     protectionConfirmSource: '确认来源',
     orderTradeId: '订单/成交编号',
+    exchangeSavedReenter: '已保存，如需更换请重新输入',
+    exchangeCredentialStatus: '已保存的凭证状态',
+    exchangeCredentialConfigured: '已配置',
+    exchangeCredentialNotConfigured: '未配置',
+    exchangeDeleteLabel: '删除交易所',
+    twoStageToastCopied: '已复制混淆字符串到剪贴板',
+    twoStageToastCopyFailed: '复制失败，请手动复制混淆字符串',
+    twoStageToastClipboardUnavailable: '当前浏览器不支持自动复制，请手动复制',
   },
 }
 
