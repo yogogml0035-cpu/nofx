@@ -1,0 +1,13 @@
+[
+  {
+    "id": "t01-exchange-0001",
+    "exchange_type": "binance",
+    "account_name": "Synthetic Binance",
+    "name": "Binance Futures",
+    "type": "cex",
+    "enabled": true,
+    "has_api_key": true,
+    "has_secret_key": true,
+    "testnet": true
+  }
+]
