@@ -46,7 +46,11 @@ export const ChatMessages = forwardRef<HTMLDivElement, ChatMessagesProps>(
             </div>
 
             {/* Message content */}
-            <div className="min-w-0 max-w-[78%]">
+            <div
+              className={`min-w-0 ${
+                m.role === 'user' ? 'max-w-[78%]' : 'w-full max-w-[78%]'
+              }`}
+            >
               {m.role === 'user' ? (
                 <div className="whitespace-pre-wrap break-words rounded-xl rounded-tr-sm border border-[#dae4ff] bg-[#edf2ff] px-4 py-2.5 text-[13.5px] leading-7 text-[#324b76]">
                   {m.text}
