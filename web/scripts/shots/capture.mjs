@@ -132,7 +132,7 @@ const PAGES = [
 const FIXTURE_ROUTES = [
   ['POST', '/api/login', 'auth/login.json'],
   ['POST', '/api/register', 'auth/register.json'],
-  ['GET', '/api/config', 'config.json'],
+  ['GET', '/api/config', 'system-config.json'],
   ['GET', '/api/crypto/config', 'crypto-config.json'],
   ['GET', '/api/status', 'status.json'],
   ['GET', '/api/account', 'account.json'],
