@@ -107,13 +107,13 @@ export function PromptSectionsEditor({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start gap-2 mb-4">
-        <FileText className="w-5 h-5 mt-0.5" style={{ color: '#a855f7' }} />
+      <div className="mb-4 flex items-start gap-2">
+        <FileText className="mt-0.5 h-5 w-5 text-nofx-gold" />
         <div>
-          <h3 className="font-medium" style={{ color: '#EAECEF' }}>
+          <h3 className="font-medium text-nofx-text">
             {ts(promptSectionsI18n.promptSections, language)}
           </h3>
-          <p className="text-xs mt-1" style={{ color: '#848E9C' }}>
+          <p className="mt-1 text-xs text-nofx-text-muted">
             {ts(promptSectionsI18n.promptSectionsDesc, language)}
           </p>
         </div>
@@ -131,74 +131,49 @@ export function PromptSectionsEditor({
           return (
             <div
               key={key}
-              className="rounded-lg overflow-hidden"
-              style={{ background: '#0B0E11', border: '1px solid #2B3139' }}
+              className="overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper"
             >
               <button
                 onClick={() => toggleSection(key)}
-                className="w-full flex items-center justify-between px-3 py-2.5 hover:bg-white/5 transition-colors text-left"
+                className="flex w-full items-center justify-between px-3 py-2.5 text-left transition-colors hover:bg-nofx-bg-lighter"
               >
                 <div className="flex items-center gap-2">
                   {isExpanded ? (
-                    <ChevronDown
-                      className="w-4 h-4"
-                      style={{ color: '#848E9C' }}
-                    />
+                    <ChevronDown className="h-4 w-4 text-nofx-text-muted" />
                   ) : (
-                    <ChevronRight
-                      className="w-4 h-4"
-                      style={{ color: '#848E9C' }}
-                    />
+                    <ChevronRight className="h-4 w-4 text-nofx-text-muted" />
                   )}
-                  <span
-                    className="text-sm font-medium"
-                    style={{ color: '#EAECEF' }}
-                  >
+                  <span className="text-sm font-medium text-nofx-text">
                     {label}
                   </span>
                   {isModified && (
-                    <span
-                      className="px-1.5 py-0.5 text-[10px] rounded"
-                      style={{
-                        background: 'rgba(168, 85, 247, 0.15)',
-                        color: '#a855f7',
-                      }}
-                    >
+                    <span className="rounded bg-nofx-gold/10 px-1.5 py-0.5 text-[10px] text-nofx-gold">
                       {ts(promptSectionsI18n.modified, language)}
                     </span>
                   )}
                 </div>
-                <span className="text-[10px]" style={{ color: '#848E9C' }}>
+                <span className="text-[10px] text-nofx-text-muted">
                   {value.length} {ts(promptSectionsI18n.chars, language)}
                 </span>
               </button>
 
               {isExpanded && (
                 <div className="px-3 pb-3">
-                  <p className="text-xs mb-2" style={{ color: '#848E9C' }}>
-                    {desc}
-                  </p>
+                  <p className="mb-2 text-xs text-nofx-text-muted">{desc}</p>
                   <textarea
                     value={value}
                     onChange={(e) => updateSection(sectionKey, e.target.value)}
                     disabled={disabled}
                     rows={6}
-                    className="w-full px-3 py-2 rounded-lg resize-y font-mono text-xs"
-                    style={{
-                      background: '#1E2329',
-                      border: '1px solid #2B3139',
-                      color: '#EAECEF',
-                      minHeight: '120px',
-                    }}
+                    className="min-h-[120px] w-full resize-y rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-3 py-2 font-mono text-xs text-nofx-text disabled:cursor-not-allowed disabled:opacity-50"
                   />
-                  <div className="flex justify-end mt-2">
+                  <div className="mt-2 flex justify-end">
                     <button
                       onClick={() => resetSection(sectionKey)}
                       disabled={disabled || !isModified}
-                      className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-white/5 disabled:opacity-30"
-                      style={{ color: '#848E9C' }}
+                      className="flex items-center gap-1 rounded px-2 py-1 text-xs text-nofx-text-muted transition-colors hover:bg-nofx-bg-lighter disabled:opacity-30"
                     >
-                      <RotateCcw className="w-3 h-3" />
+                      <RotateCcw className="h-3 w-3" />
                       {ts(promptSectionsI18n.resetToDefault, language)}
                     </button>
                   </div>

@@ -23,7 +23,7 @@ export function MarketContextEditor({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-sky-400/20 bg-sky-500/5 p-4">
+      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-nofx-text">
@@ -47,10 +47,10 @@ export function MarketContextEditor({
             return (
               <label
                 key={key}
-                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors ${
                   checked
-                    ? 'border-sky-400/50 bg-sky-400/[0.08]'
-                    : 'border-white/10 bg-white/[0.02] hover:border-sky-400/30'
+                    ? 'border-nofx-gold bg-nofx-gold/5'
+                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:border-[rgba(25,36,52,0.28)]'
                 } ${disabled ? 'cursor-not-allowed opacity-60' : ''}`}
               >
                 <input
@@ -60,7 +60,7 @@ export function MarketContextEditor({
                   onChange={(e) =>
                     onChange({ ...config, [key]: e.target.checked })
                   }
-                  className="mt-0.5 h-4 w-4 accent-sky-400"
+                  className="mt-0.5 h-4 w-4 accent-nofx-gold"
                 />
                 <span>
                   <span className="block text-xs font-medium text-nofx-text">
