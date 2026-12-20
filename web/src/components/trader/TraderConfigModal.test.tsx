@@ -1,5 +1,14 @@
+import { useLayoutEffect, useRef } from 'react'
+import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { TraderConfigModal } from './TraderConfigModal'
 import { LanguageProvider } from '../../contexts/LanguageContext'
 import { httpClient } from '../../lib/httpClient'
@@ -66,6 +75,24 @@ async function renderModal(
 
 function saveButton() {
   return screen.getByRole('button', { name: 'Save Changes' })
+}
+
+// 首屏探针：父级 layout effect 在同一次提交的 DOM 变更之后、浏览器绘制之前运行，
+// 每一帧记一次用户能看到的状态。第 0 条就是首屏，能看出「先画旧值再被 effect 改掉」的闪烁。
+function FirstPaintProbe<T>({
+  read,
+  onPaint,
+  children,
+}: {
+  read: (ui: ReturnType<typeof within>) => T
+  onPaint: (paint: T) => void
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (ref.current) onPaint(read(within(ref.current)))
+  })
+  return <div ref={ref}>{children}</div>
 }
 
 // 每个用例都从干净队列开始：clearAllMocks 不会清掉未消费的 mockResolvedValueOnce，
@@ -424,6 +451,28 @@ describe('TraderConfigModal – competition visibility', () => {
       'true'
     )
   })
+
+  it('rebuilds the form from the latest config when it reopens for the same trader', async () => {
+    const { onSave, view } = await renderModal()
+
+    // 改了没保存就关掉
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'renamed' },
+    })
+    view.rerender(modalElement(onSave, { isOpen: false }))
+    // 同一个 trader_id 重新打开，服务端的竞技场开关已经是「隐藏」
+    view.rerender(
+      modalElement(onSave, {
+        traderData: { ...existingTrader, show_in_competition: false },
+      })
+    )
+
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('demo')
+    expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+  })
 })
 
 describe('TraderConfigModal – form resilience', () => {
@@ -523,5 +572,45 @@ describe('TraderConfigModal – create-mode strategy race', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     const saved = onSave.mock.calls[0][0] as CreateTraderRequest
     expect(saved.strategy_id).toBe('')
+  })
+})
+
+describe('TraderConfigModal – first paint', () => {
+  it('shows the saved config on the first paint, before any effect can repaint it', async () => {
+    const paints: {
+      name: string
+      hidePressed: string | null
+      balance: string | undefined
+    }[] = []
+    const onSave = vi.fn().mockResolvedValue(undefined)
+
+    render(
+      <FirstPaintProbe
+        read={(ui) => ({
+          name: (ui.getByRole('textbox') as HTMLInputElement).value,
+          hidePressed: ui
+            .getByRole('button', { name: 'Hide' })
+            .getAttribute('aria-pressed'),
+          balance: (
+            ui.queryByLabelText(
+              'Initial Balance ($)'
+            ) as HTMLInputElement | null
+          )?.value,
+        })}
+        onPaint={(paint) => paints.push(paint)}
+      >
+        {modalElement(onSave, {
+          traderData: { ...existingTrader, show_in_competition: false },
+        })}
+      </FirstPaintProbe>
+    )
+    await act(async () => {})
+
+    // 隐藏中的交易员第一帧就是「隐藏」，不会先闪一下「显示」
+    expect(paints[0]).toEqual({
+      name: 'demo',
+      hidePressed: 'true',
+      balance: '107.5',
+    })
   })
 })
