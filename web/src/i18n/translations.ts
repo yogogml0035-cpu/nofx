@@ -21,11 +21,11 @@ export const translations = {
     view: 'View',
 
     // Navigation
-    realtimeNav: 'Leaderboard',
+    realtimeNav: 'Realtime',
     configNav: 'Config',
     dashboardNav: 'Dashboard',
     strategyNav: 'Strategy',
-    faqNav: 'FAQ',
+    faqNav: 'Help',
 
     // Footer
     footerTitle: 'NOFX - AI Trading System',
@@ -1467,6 +1467,8 @@ export const translations = {
       no: 'No',
     },
     candidateCoins: 'Candidate Coins',
+    dataNav: 'Data',
+    accountSettings: 'Account settings',
   },
   zh: {
     // Header
@@ -1484,11 +1486,11 @@ export const translations = {
     view: '查看',
 
     // Navigation
-    realtimeNav: '排行榜',
+    realtimeNav: '实时',
     configNav: '配置',
     dashboardNav: '看板',
     strategyNav: '策略',
-    faqNav: '常见问题',
+    faqNav: '帮助',
 
     // Footer
     footerTitle: 'NOFX - AI交易系统',
@@ -2865,6 +2867,8 @@ export const translations = {
       yes: '是',
       no: '否',
     },
+    dataNav: '数据',
+    accountSettings: '账号设置',
   },
 }
 

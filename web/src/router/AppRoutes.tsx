@@ -72,15 +72,15 @@ function LoadingScreen() {
   return (
     <div
       className="min-h-screen flex items-center justify-center"
-      style={{ background: '#0B0E11' }}
+      style={{ background: 'var(--canvas)' }}
     >
       <div className="text-center">
         <img
-          src="/icons/nofx.svg"
+          src="/icons/nofx-flow.svg"
           alt="NoFx Logo"
           className="w-16 h-16 mx-auto mb-4 animate-pulse"
         />
-        <p style={{ color: '#EAECEF' }}>{t('loading', language)}</p>
+        <p style={{ color: 'var(--ink)' }}>{t('loading', language)}</p>
       </div>
     </div>
   )
@@ -157,10 +157,7 @@ function AppChrome({
   )
 
   return (
-    <div
-      className="min-h-screen"
-      style={{ background: '#0B0E11', color: '#EAECEF' }}
-    >
+    <div className="nofx-shell min-h-screen" style={{ color: 'var(--ink)' }}>
       <HeaderBar
         isLoggedIn={!!user}
         currentPage={currentPage}
@@ -172,7 +169,7 @@ function AppChrome({
       />
 
       {wrapInMain ? (
-        <main className="min-h-screen pt-16">{content}</main>
+        <main className="min-h-screen pt-[72px]">{content}</main>
       ) : (
         content
       )}
@@ -507,7 +504,14 @@ export function AppRoutes() {
             )
           }
         />
-        <Route path="*" element={<PageNotFound />} />
+        <Route
+          path="*"
+          element={
+            <AppChrome showFooter={false}>
+              <PageNotFound />
+            </AppChrome>
+          }
+        />
       </Routes>
     </>
   )

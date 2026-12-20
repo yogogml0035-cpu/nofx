@@ -1532,3 +1532,65 @@ html {
 .nofx-shell .config-next small {
   color: var(--muted);
 }
+
+/* Header community links and the compact language switch. */
+.nofx-nav-community {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.nofx-nav-community a {
+  font-size: 12px;
+  color: var(--muted);
+}
+.nofx-nav-community a:hover {
+  color: var(--ink);
+}
+.nofx-nav-language {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f7f9fd;
+}
+.nofx-nav-language button {
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nofx-nav-language button[aria-pressed='true'] {
+  background: #fff;
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+}
+.nofx-nav-mobile-community {
+  display: none;
+}
+@media (max-width: 1023px) {
+  .nofx-navigation-actions > .nofx-nav-community {
+    display: none;
+  }
+  .nofx-nav-links.is-open .nofx-nav-mobile-community {
+    display: flex;
+    width: 100%;
+    margin-top: 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 640px) {
+  .nofx-wordmark {
+    display: none;
+  }
+}
+@media (max-width: 768px) {
+  .nofx-site-footer-inner {
+    flex-wrap: wrap;
+  }
+}
