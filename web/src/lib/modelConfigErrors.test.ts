@@ -20,7 +20,7 @@ describe('describeForceWriteFailure', () => {
   })
 
   it('falls back to a localized stopped-traders message when the warning is missing', () => {
-    const languages: Language[] = ['zh', 'en', 'id']
+    const languages: Language[] = ['zh', 'en']
     for (const language of languages) {
       const failure = describeForceWriteFailure(
         new ApiError('write failed', undefined, undefined, 500, {

@@ -210,10 +210,7 @@ describe('TraderConfigModal – initial balance', () => {
     expect(screen.queryByText(/账户净值/)).toBeNull()
   })
 
-  it.each([
-    ['zh', '初始余额必须大于 0'],
-    ['id', 'Saldo awal harus lebih besar dari 0'],
-  ])(
+  it.each([['zh', '初始余额必须大于 0']])(
     'the invalid-value alert is translated in %s',
     async (language, alertText) => {
       window.localStorage.setItem('language', language)
@@ -225,10 +222,9 @@ describe('TraderConfigModal – initial balance', () => {
     }
   )
 
-  it.each([
-    ['zh', '当前本金（不含浮动盈亏）记为初始余额'],
-    ['id', 'Prinsipal akun exchange'],
-  ])('the create hint is translated in %s', async (language, createHint) => {
+  it.each([['zh', '当前本金（不含浮动盈亏）记为初始余额']])(
+    'the create hint is translated in %s',
+    async (language, createHint) => {
     window.localStorage.setItem('language', language)
     await renderModal({ isEditMode: false, traderData: null })
 

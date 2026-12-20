@@ -5,7 +5,7 @@ interface MarketContextEditorProps {
   config: MarketContextConfig
   onChange: (config: MarketContextConfig) => void
   disabled?: boolean
-  language: 'en' | 'zh' | 'id'
+  language: 'en' | 'zh'
 }
 
 // 市场环境上下文勾选组：三勾选，零值全关（决策 prompt 注入对应 Gate 数据段）
@@ -27,10 +27,10 @@ export function MarketContextEditor({
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-nofx-text">
-              {t('marketContext.title', language as 'en' | 'zh' | 'id')}
+              {t('marketContext.title', language)}
             </h3>
             <p className="mt-1 text-xs leading-5 text-nofx-text-muted">
-              {t('marketContext.desc', language as 'en' | 'zh' | 'id')}
+              {t('marketContext.desc', language)}
             </p>
           </div>
         </div>
@@ -57,10 +57,10 @@ export function MarketContextEditor({
                 />
                 <span>
                   <span className="block text-xs font-medium text-nofx-text">
-                    {t(`marketContext.${labelKey}Label`, language as 'en' | 'zh' | 'id')}
+                    {t(`marketContext.${labelKey}Label`, language)}
                   </span>
                   <span className="block text-[11px] text-nofx-text-muted">
-                    {t(`marketContext.${labelKey}Desc`, language as 'en' | 'zh' | 'id')}
+                    {t(`marketContext.${labelKey}Desc`, language)}
                   </span>
                 </span>
               </label>

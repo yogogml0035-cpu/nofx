@@ -1,5 +1,11 @@
-import { createContext, useContext, useState, ReactNode } from 'react'
-import type { Language } from '../i18n/translations'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  ReactNode,
+} from 'react'
+import { normalizeLanguage, type Language } from '../i18n/translations'
 
 interface LanguageContextType {
   language: Language
@@ -13,14 +19,20 @@ const LanguageContext = createContext<LanguageContextType | undefined>(
 export function LanguageProvider({ children }: { children: ReactNode }) {
   // Initialize language from localStorage or default to English
   const [language, setLanguage] = useState<Language>(() => {
-    const saved = localStorage.getItem('language')
-    return saved === 'en' || saved === 'zh' || saved === 'id' ? saved : 'en'
+    const saved = normalizeLanguage(localStorage.getItem('language'))
+    localStorage.setItem('language', saved)
+    return saved
   })
+
+  useEffect(() => {
+    document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en'
+  }, [language])
 
   // Save language to localStorage whenever it changes
   const handleSetLanguage = (lang: Language) => {
-    setLanguage(lang)
-    localStorage.setItem('language', lang)
+    const next = normalizeLanguage(lang)
+    setLanguage(next)
+    localStorage.setItem('language', next)
   }
 
   return (

@@ -76,7 +76,7 @@ export function formatMoment(
 ): string {
   if (!ms || !Number.isFinite(ms)) return '—'
   const locale =
-    language === 'zh' ? 'zh-CN' : language === 'id' ? 'id-ID' : 'en-US'
+    language === 'zh' ? 'zh-CN' : 'en-US'
   return new Date(ms).toLocaleString(locale, {
     month: '2-digit',
     day: '2-digit',

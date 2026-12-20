@@ -17,37 +17,40 @@ const statusStyles: Record<AgentStep['status'], { dot: string; text: string }> =
 // Map raw backend tool names to friendly user-facing labels.
 // Backend emits `step.label` like `tool:get_positions` and we render that as
 // "📊 Checking your positions" instead of hiding it from the user.
-const toolLabels: Record<string, { zh: string; en: string; id: string }> = {
+const toolLabels: Record<string, { zh: string; en: string }> = {
   // Read-only state
-  get_positions: { zh: '📊 检查持仓', en: '📊 Checking positions', id: '📊 Memeriksa posisi' },
-  get_balance: { zh: '💰 查余额', en: '💰 Reading balance', id: '💰 Membaca saldo' },
-  get_trade_history: { zh: '📜 查交易历史', en: '📜 Reading trade history', id: '📜 Membaca riwayat' },
-  get_decisions: { zh: '🤖 查 AI 决策记录', en: '🤖 Reading AI decisions', id: '🤖 Membaca keputusan AI' },
-  get_strategies: { zh: '📋 查策略列表', en: '📋 Listing strategies', id: '📋 Daftar strategi' },
-  get_candidate_coins: { zh: '🎯 查标的池', en: '🎯 Reading candidate pool', id: '🎯 Kandidat' },
-  get_exchange_configs: { zh: '🔌 查交易所配置', en: '🔌 Reading exchanges', id: '🔌 Bursa' },
-  get_model_configs: { zh: '🧠 查 AI 模型', en: '🧠 Reading AI models', id: '🧠 Model AI' },
-  get_preferences: { zh: '⚙️ 查偏好', en: '⚙️ Reading preferences', id: '⚙️ Preferensi' },
-  get_backend_logs: { zh: '🪵 查后台日志', en: '🪵 Reading logs', id: '🪵 Membaca log' },
-  get_watchlist: { zh: '👁 查关注列表', en: '👁 Reading watchlist', id: '👁 Membaca watchlist' },
+  get_positions: { zh: '📊 检查持仓', en: '📊 Checking positions' },
+  get_balance: { zh: '💰 查余额', en: '💰 Reading balance' },
+  get_trade_history: { zh: '📜 查交易历史', en: '📜 Reading trade history' },
+  get_decisions: { zh: '🤖 查 AI 决策记录', en: '🤖 Reading AI decisions' },
+  get_strategies: { zh: '📋 查策略列表', en: '📋 Listing strategies' },
+  get_candidate_coins: { zh: '🎯 查标的池', en: '🎯 Reading candidate pool' },
+  get_exchange_configs: { zh: '🔌 查交易所配置', en: '🔌 Reading exchanges' },
+  get_model_configs: { zh: '🧠 查 AI 模型', en: '🧠 Reading AI models' },
+  get_preferences: { zh: '⚙️ 查偏好', en: '⚙️ Reading preferences' },
+  get_backend_logs: { zh: '🪵 查后台日志', en: '🪵 Reading logs' },
+  get_watchlist: { zh: '👁 查关注列表', en: '👁 Reading watchlist' },
 
   // Market data
-  search_stock: { zh: '🔍 搜索股票', en: '🔍 Searching stocks', id: '🔍 Mencari saham' },
-  get_market_price: { zh: '📈 查实时价格', en: '📈 Fetching price', id: '📈 Mengambil harga' },
-  get_market_snapshot: { zh: '📈 查市场快照', en: '📈 Reading market snapshot', id: '📈 Snapshot pasar' },
-  get_kline: { zh: '📈 查 K 线', en: '📈 Reading candlesticks', id: '📈 Membaca candlestick' },
+  search_stock: { zh: '🔍 搜索股票', en: '🔍 Searching stocks' },
+  get_market_price: { zh: '📈 查实时价格', en: '📈 Fetching price' },
+  get_market_snapshot: {
+    zh: '📈 查市场快照',
+    en: '📈 Reading market snapshot',
+  },
+  get_kline: { zh: '📈 查 K 线', en: '📈 Reading candlesticks' },
 
   // Mutating
-  manage_trader: { zh: '🤖 管理 Trader', en: '🤖 Managing trader', id: '🤖 Mengelola trader' },
-  manage_strategy: { zh: '📋 管理策略', en: '📋 Managing strategy', id: '📋 Mengelola strategi' },
-  manage_exchange_config: { zh: '🔌 管理交易所', en: '🔌 Managing exchange', id: '🔌 Mengelola bursa' },
-  manage_model_config: { zh: '🧠 管理 AI 模型', en: '🧠 Managing AI model', id: '🧠 Mengelola model' },
-  manage_preferences: { zh: '⚙️ 更新偏好', en: '⚙️ Updating preferences', id: '⚙️ Memperbarui preferensi' },
-  manage_watchlist: { zh: '👁 更新关注列表', en: '👁 Updating watchlist', id: '👁 Memperbarui watchlist' },
-  execute_trade: { zh: '⚡ 准备下单', en: '⚡ Preparing trade', id: '⚡ Menyiapkan order' },
+  manage_trader: { zh: '🤖 管理 Trader', en: '🤖 Managing trader' },
+  manage_strategy: { zh: '📋 管理策略', en: '📋 Managing strategy' },
+  manage_exchange_config: { zh: '🔌 管理交易所', en: '🔌 Managing exchange' },
+  manage_model_config: { zh: '🧠 管理 AI 模型', en: '🧠 Managing AI model' },
+  manage_preferences: { zh: '⚙️ 更新偏好', en: '⚙️ Updating preferences' },
+  manage_watchlist: { zh: '👁 更新关注列表', en: '👁 Updating watchlist' },
+  execute_trade: { zh: '⚡ 准备下单', en: '⚡ Preparing trade' },
 }
 
-function friendlyStepLabel(rawLabel: string, lang: 'zh' | 'en' | 'id'): string {
+function friendlyStepLabel(rawLabel: string, lang: 'zh' | 'en'): string {
   const trimmed = rawLabel.trim()
   if (trimmed.toLowerCase().startsWith('tool:')) {
     const toolName = trimmed.slice(5).trim().toLowerCase()
@@ -57,7 +60,6 @@ function friendlyStepLabel(rawLabel: string, lang: 'zh' | 'en' | 'id'): string {
     const generic = {
       zh: `🔧 调用 ${toolName}`,
       en: `🔧 Calling ${toolName}`,
-      id: `🔧 Memanggil ${toolName}`,
     }
     return generic[lang]
   }
@@ -66,10 +68,7 @@ function friendlyStepLabel(rawLabel: string, lang: 'zh' | 'en' | 'id'): string {
 
 export function AgentStepPanel({ steps, visible }: AgentStepPanelProps) {
   const { language } = useLanguage()
-  const lang = (language === 'zh' || language === 'id' ? language : 'en') as
-    | 'zh'
-    | 'en'
-    | 'id'
+  const lang = language === 'zh' ? 'zh' : 'en'
 
   if (!visible || !steps || steps.length === 0) {
     return null
@@ -86,7 +85,7 @@ export function AgentStepPanel({ steps, visible }: AgentStepPanelProps) {
     return null
   }
 
-  const liveRunHeading = lang === 'zh' ? 'AGENT 实时动作' : lang === 'id' ? 'AKSI AGENT' : 'LIVE RUN'
+  const liveRunHeading = lang === 'zh' ? 'AGENT 实时动作' : 'LIVE RUN'
 
   return (
     <div
