@@ -1489,6 +1489,14 @@ export const translations = {
       'Copy failed, please copy the obfuscation string manually',
     twoStageToastClipboardUnavailable:
       'This browser does not support automatic copy, please copy manually',
+    modelConfigModal: {
+      keyStatus: 'Current model key status: ',
+      keyConfigured: 'API Key configured',
+      keyMissing: 'API Key not configured',
+      savedKeyPlaceholder: 'Saved. Re-enter to replace.',
+      close: 'Close',
+      delete: 'Delete',
+    },
   },
   zh: {
     // Header
@@ -2907,6 +2915,14 @@ export const translations = {
     twoStageToastCopied: '已复制混淆字符串到剪贴板',
     twoStageToastCopyFailed: '复制失败，请手动复制混淆字符串',
     twoStageToastClipboardUnavailable: '当前浏览器不支持自动复制，请手动复制',
+    modelConfigModal: {
+      keyStatus: '当前模型密钥状态：',
+      keyConfigured: '已配置 API Key',
+      keyMissing: '未配置 API Key',
+      savedKeyPlaceholder: '已保存，如需更换请重新输入',
+      close: '关闭',
+      delete: '删除',
+    },
   },
 }
 
