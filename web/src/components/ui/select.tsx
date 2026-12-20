@@ -82,17 +82,17 @@ export function NofxSelect({
         createPortal(
           <div
             ref={dropdownRef}
-            className="fixed z-[9999] rounded border border-[#2B3139] bg-[#0B0E11] shadow-xl shadow-black/50 max-h-60 overflow-y-auto"
+            className="fixed z-[9999] max-h-60 overflow-y-auto rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter shadow-lg"
             style={{ top: pos.top, left: pos.left, minWidth: pos.width }}
           >
             {options.map((opt) => (
               <div
                 key={opt.value}
                 className={cn(
-                  'px-3 py-1.5 text-sm cursor-pointer transition-colors whitespace-nowrap',
+                  'cursor-pointer whitespace-nowrap px-3 py-1.5 text-sm transition-colors',
                   String(opt.value) === String(value)
-                    ? 'bg-[#F0B90B]/10 text-[#F0B90B]'
-                    : 'text-[#EAECEF] hover:bg-[#1E2329]'
+                    ? 'bg-nofx-gold/10 text-nofx-gold'
+                    : 'text-nofx-text hover:bg-nofx-bg-deeper'
                 )}
                 onClick={(e) => {
                   e.stopPropagation()

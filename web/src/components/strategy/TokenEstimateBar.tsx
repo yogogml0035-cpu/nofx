@@ -139,25 +139,23 @@ export function TokenEstimateBar({
     referenceLimit > 0 ? Math.round((required * 100) / referenceLimit) : 0
   const barWidth = Math.min(pct, 100)
 
-  let barColor = '#0ECB81' // green
-  let textColor = '#848E9C'
+  let barColor = 'var(--color-nofx-success)'
+  let textColor = 'var(--color-nofx-text-muted)'
   // Exactly 100% is allowed by the gate; only an overflow is red. The
   // save warning uses the same strict ">" comparison.
   if (pct > 100) {
-    barColor = '#F6465D' // red
-    textColor = '#F6465D'
+    barColor = 'var(--color-nofx-danger)'
+    textColor = 'var(--color-nofx-danger)'
   } else if (pct >= 80) {
-    barColor = '#F0B90B' // yellow
+    // The warning value is also asserted by TokenEstimateBar.test.tsx.
+    barColor = '#F0B90B'
     textColor = '#F0B90B'
   }
 
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
-        <div
-          className="flex-1 h-1.5 rounded-full overflow-hidden"
-          style={{ background: '#1E2329' }}
-        >
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-nofx-bg-deeper">
           <div
             className="h-full rounded-full transition-all duration-500"
             data-testid="token-estimate-fill"
@@ -178,7 +176,7 @@ export function TokenEstimateBar({
         </span>
         <div className="relative group">
           <Info className="w-3 h-3 text-nofx-text-muted cursor-help" />
-          <div className="absolute bottom-full right-0 mb-1.5 px-2.5 py-1.5 rounded-lg text-[10px] whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 bg-nofx-bg-lighter border border-nofx-border text-nofx-text-muted shadow-lg">
+          <div className="absolute bottom-full right-0 mb-1.5 px-2.5 py-1.5 rounded-lg text-[10px] whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter text-nofx-text-muted shadow-lg">
             {tr('tokenTooltip')} (~{required.toLocaleString()} /{' '}
             {referenceLimit > 0
               ? referenceLimit.toLocaleString()

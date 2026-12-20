@@ -55,32 +55,37 @@ const groupLabels: Record<string, string> = {
   position: 'Position',
 }
 
+const toneBorder: Record<string, string> = {
+  gold: 'border-nofx-gold/40',
+  purple: 'border-purple-500/40',
+  red: 'border-nofx-danger/40',
+  sky: 'border-sky-500/40',
+  pink: 'border-pink-500/40',
+  emerald: 'border-emerald-600/40',
+  amber: 'border-amber-500/40',
+}
+
+const toneDot: Record<string, string> = {
+  gold: 'bg-nofx-gold',
+  purple: 'bg-purple-500',
+  red: 'bg-nofx-danger',
+  sky: 'bg-sky-600',
+  pink: 'bg-pink-500',
+  emerald: 'bg-emerald-600',
+  amber: 'bg-amber-500',
+}
+
 const indicatorCards = [
-  { key: 'enable_ema', label: 'EMA', hint: '20/50', color: '#F0B90B' },
-  {
-    key: 'enable_macd',
-    label: 'MACD',
-    hint: 'trend momentum',
-    color: '#a855f7',
-  },
+  { key: 'enable_ema', label: 'EMA', hint: '20/50', tone: 'gold' },
+  { key: 'enable_macd', label: 'MACD', hint: 'trend momentum', tone: 'purple' },
   {
     key: 'enable_rsi',
     label: 'RSI',
     hint: 'overbought/oversold',
-    color: '#F6465D',
+    tone: 'red',
   },
-  {
-    key: 'enable_atr',
-    label: 'ATR',
-    hint: 'volatility risk',
-    color: '#60a5fa',
-  },
-  {
-    key: 'enable_boll',
-    label: 'BOLL',
-    hint: 'range / breakout',
-    color: '#ec4899',
-  },
+  { key: 'enable_atr', label: 'ATR', hint: 'volatility risk', tone: 'sky' },
+  { key: 'enable_boll', label: 'BOLL', hint: 'range / breakout', tone: 'pink' },
 ] as const
 
 const marketContextCards = [
@@ -88,19 +93,19 @@ const marketContextCards = [
     key: 'enable_volume',
     label: 'Volume',
     hint: 'from exchange candle volume',
-    color: '#c084fc',
+    tone: 'purple',
   },
   {
     key: 'enable_oi',
     label: 'Open Interest',
     hint: 'native exchange context when available',
-    color: '#34d399',
+    tone: 'emerald',
   },
   {
     key: 'enable_funding_rate',
     label: 'Funding',
     hint: 'perp funding context',
-    color: '#fbbf24',
+    tone: 'amber',
   },
 ] as const
 
@@ -179,9 +184,9 @@ export function IndicatorEditor({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-2xl border border-sky-400/20 bg-sky-500/5 p-4">
+      <div className="rounded-lg border border-nofx-gold/20 bg-nofx-gold/5 p-4">
         <div className="flex items-center gap-2 text-nofx-text">
-          <BarChart2 className="h-5 w-5 text-sky-300" />
+          <BarChart2 className="h-5 w-5 text-nofx-gold" />
           <h3 className="font-semibold">
             {t(language, '真实行情输入', 'Real market inputs')}
           </h3>
@@ -195,13 +200,13 @@ export function IndicatorEditor({
         </p>
       </div>
 
-      <div className="rounded-2xl border border-white/10 bg-nofx-bg-lighter p-4">
+      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-nofx-text">
               <TrendingUp className="h-4 w-4 text-nofx-gold" />
               {t(language, 'K 线数据', 'Candles')}
-              <span className="inline-flex items-center gap-1 rounded-full bg-nofx-gold/15 px-2 py-0.5 text-[10px] text-nofx-gold">
+              <span className="inline-flex items-center gap-1 rounded-full bg-nofx-gold/10 px-2 py-0.5 text-[10px] font-medium text-nofx-gold">
                 <Lock className="h-3 w-3" />
                 {t(language, '必需', 'Required')}
               </span>
@@ -235,7 +240,7 @@ export function IndicatorEditor({
               disabled={disabled}
               onChange={(e) => setPrimaryCountDraft(e.target.value)}
               onBlur={commitPrimaryCount}
-              className="w-20 rounded-lg border border-white/10 bg-nofx-bg px-2 py-1 text-center text-nofx-text"
+              className="w-20 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1 text-center text-nofx-text disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
         </div>
@@ -259,11 +264,11 @@ export function IndicatorEditor({
                         disabled={disabled}
                         onClick={() => toggleTimeframe(tf.value)}
                         onDoubleClick={() => setPrimary(tf.value)}
-                        className={`rounded-lg border px-3 py-1.5 text-xs transition-all ${
+                        className={`rounded-lg border px-3 py-1.5 text-xs transition-colors ${
                           selected
                             ? 'border-nofx-gold bg-nofx-gold/10 text-nofx-gold'
-                            : 'border-white/10 bg-white/[0.02] text-nofx-text-muted hover:text-white'
-                        }`}
+                            : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter text-nofx-text-muted hover:border-[rgba(25,36,52,0.28)] hover:text-nofx-text'
+                        } disabled:cursor-not-allowed disabled:opacity-50`}
                         title={
                           primary
                             ? 'Primary timeframe'
@@ -281,12 +286,12 @@ export function IndicatorEditor({
         </div>
       </div>
 
-      <div className="rounded-2xl border border-white/10 bg-nofx-bg-lighter p-4">
+      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
         <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-nofx-text">
           <Activity className="h-4 w-4 text-nofx-success" />
           {t(language, '可选技术指标', 'Optional technical indicators')}
         </div>
-        <div className="mb-3 flex items-start gap-2 rounded-xl bg-nofx-success/5 p-3 text-xs text-nofx-text-muted">
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-nofx-success/15 bg-nofx-success/5 p-3 text-xs text-nofx-text-muted">
           <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-nofx-success" />
           {t(
             language,
@@ -295,7 +300,7 @@ export function IndicatorEditor({
           )}
         </div>
         <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-          {indicatorCards.map(({ key, label, hint, color }) => {
+          {indicatorCards.map(({ key, label, hint, tone }) => {
             const enabled = Boolean(config[key])
             return (
               <button
@@ -303,16 +308,18 @@ export function IndicatorEditor({
                 type="button"
                 disabled={disabled}
                 onClick={() => toggleBool(key)}
-                className={`rounded-xl border p-3 text-left transition-all ${enabled ? 'bg-white/[0.04]' : 'bg-transparent hover:bg-white/[0.03]'}`}
-                style={{
-                  borderColor: enabled ? `${color}66` : 'rgba(255,255,255,0.1)',
-                }}
+                className={`rounded-lg border p-3 text-left transition-colors ${
+                  enabled
+                    ? `${toneBorder[tone]} bg-nofx-bg-lighter`
+                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:bg-nofx-bg-deeper'
+                } disabled:cursor-not-allowed disabled:opacity-50`}
               >
                 <div className="flex items-center justify-between text-sm font-medium text-nofx-text">
                   <span>{label}</span>
                   <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ background: enabled ? color : '#5E6673' }}
+                    className={`h-2 w-2 rounded-full ${
+                      enabled ? toneDot[tone] : 'bg-nofx-text-muted/40'
+                    }`}
                   />
                 </div>
                 <div className="mt-1 text-[11px] text-nofx-text-muted">
@@ -324,13 +331,13 @@ export function IndicatorEditor({
         </div>
       </div>
 
-      <div className="rounded-2xl border border-white/10 bg-nofx-bg-lighter p-4">
+      <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
         <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-nofx-text">
-          <Clock className="h-4 w-4 text-amber-300" />
+          <Clock className="h-4 w-4 text-nofx-gold" />
           {t(language, '交易所上下文', 'Exchange context')}
         </div>
         <div className="grid gap-2 sm:grid-cols-3">
-          {marketContextCards.map(({ key, label, hint, color }) => {
+          {marketContextCards.map(({ key, label, hint, tone }) => {
             const enabled = Boolean(config[key])
             return (
               <button
@@ -338,13 +345,19 @@ export function IndicatorEditor({
                 type="button"
                 disabled={disabled}
                 onClick={() => toggleBool(key)}
-                className={`rounded-xl border p-3 text-left transition-all ${enabled ? 'bg-white/[0.04]' : 'bg-transparent hover:bg-white/[0.03]'}`}
-                style={{
-                  borderColor: enabled ? `${color}66` : 'rgba(255,255,255,0.1)',
-                }}
+                className={`rounded-lg border p-3 text-left transition-colors ${
+                  enabled
+                    ? `${toneBorder[tone]} bg-nofx-bg-lighter`
+                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:bg-nofx-bg-deeper'
+                } disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                <div className="text-sm font-medium text-nofx-text">
-                  {label}
+                <div className="flex items-center justify-between text-sm font-medium text-nofx-text">
+                  <span>{label}</span>
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      enabled ? toneDot[tone] : 'bg-nofx-text-muted/40'
+                    }`}
+                  />
                 </div>
                 <div className="mt-1 text-[11px] text-nofx-text-muted">
                   {hint}
