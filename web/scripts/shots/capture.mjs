@@ -210,9 +210,9 @@ function resolveFixture(method, apiPath) {
   return null
 }
 
-async function installMock(context, mockDir, network) {
+async function installMock(context, mockDir, network, apiOrigin) {
   await context.route(
-    (url) => url.pathname.startsWith('/api/'),
+    (url) => url.origin === apiOrigin && url.pathname.startsWith('/api/'),
     async (route) => {
       const request = route.request()
       const apiPath = normalizeApiPath(new URL(request.url()).pathname)
@@ -492,6 +492,7 @@ async function main() {
   const userSpecs = specs.filter((page) => page.auth === 'user')
   const network = []
   const captures = []
+  const apiOrigin = new URL(baseUrl).origin
 
   await mkdir(outDir, { recursive: true })
   const browser = await chromium.launch()
@@ -509,22 +510,21 @@ async function main() {
       (lang) => window.localStorage.setItem('language', lang),
       values.lang
     )
-    if (mockDir) await installMock(context, mockDir, network)
+    if (mockDir) await installMock(context, mockDir, network, apiOrigin)
     else {
-      await context.route(
-        (url) => url.pathname.startsWith('/api/'),
-        async (route) => {
-          const request = route.request()
-          const apiPath = normalizeApiPath(new URL(request.url()).pathname)
+      context.on('response', (response) => {
+        const url = new URL(response.url())
+        if (url.origin !== apiOrigin) return
+        const apiPath = normalizeApiPath(url.pathname)
+        if (apiPath.startsWith('/api/')) {
           network.push({
-            method: request.method(),
+            method: response.request().method(),
             path: apiPath,
-            status: 0,
+            status: response.status(),
             fixture: null,
           })
-          await route.continue()
         }
-      )
+      })
     }
     return context
   }
@@ -588,7 +588,8 @@ async function main() {
 
   await browser.close()
 
-  const unmatched = network.filter((entry) => entry.status === 404)
+  const notFound = network.filter((entry) => entry.status === 404)
+  const unmatched = mockDir ? notFound : []
   const manifest = {
     generatedAt: new Date().toISOString(),
     baseUrl,
@@ -599,6 +600,7 @@ async function main() {
     captures,
     network,
     unmatched,
+    notFound,
   }
   await writeFile(
     path.join(outDir, 'manifest.json'),
@@ -620,6 +622,10 @@ async function main() {
     console.warn(`Unmatched mocked API requests: ${unmatched.length}`)
     for (const entry of unmatched)
       console.warn(`- ${entry.method} ${entry.path}`)
+  }
+  if (!mockDir && notFound.length) {
+    console.log(`API 404s: ${notFound.length}`)
+    for (const entry of notFound) console.log(`- ${entry.method} ${entry.path}`)
   }
   if (captures.some((shot) => shot.warnings.length)) process.exitCode = 1
 }
