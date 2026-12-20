@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import { useState, useEffect } from 'react'
 import {
   Check,
   ChevronLeft,
@@ -12,54 +12,15 @@ import { api } from '../../lib/api'
 import type { TelegramConfig, AIModel } from '../../types'
 import { t, type Language } from '../../i18n/translations'
 import { NofxSelect } from '../ui/select'
+import { ModelStepIndicator } from './ModelStepIndicator'
 
-// Step indicator (reused pattern from ExchangeConfigModal)
-function StepIndicator({
-  currentStep,
-  labels,
-}: {
-  currentStep: number
-  labels: string[]
-}) {
-  return (
-    <div className="flex items-center justify-center gap-2 mb-6">
-      {labels.map((label, index) => (
-        <React.Fragment key={index}>
-          <div className="flex items-center gap-2">
-            <div
-              className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold transition-all"
-              style={{
-                background:
-                  index < currentStep
-                    ? '#0ECB81'
-                    : index === currentStep
-                      ? '#2AABEE'
-                      : '#2B3139',
-                color: index <= currentStep ? '#000' : '#848E9C',
-              }}
-            >
-              {index < currentStep ? <Check className="w-4 h-4" /> : index + 1}
-            </div>
-            <span
-              className="text-xs font-medium hidden sm:block"
-              style={{ color: index === currentStep ? '#EAECEF' : '#848E9C' }}
-            >
-              {label}
-            </span>
-          </div>
-          {index < labels.length - 1 && (
-            <div
-              className="w-8 h-0.5 mx-1"
-              style={{
-                background: index < currentStep ? '#0ECB81' : '#2B3139',
-              }}
-            />
-          )}
-        </React.Fragment>
-      ))}
-    </div>
-  )
-}
+const FIELD_BORDER = 'border-[rgba(25,36,52,0.14)]'
+const inputClass = `w-full rounded-xl border ${FIELD_BORDER} bg-nofx-bg px-4 py-3 text-nofx-text`
+const primaryButtonClass =
+  'flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold bg-nofx-gold text-white transition-all hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed'
+const quietButtonClass =
+  'flex-1 px-4 py-3 rounded-xl text-sm font-semibold bg-nofx-bg-deeper text-nofx-text-muted transition-all hover:bg-nofx-bg'
+const cardClass = `rounded-xl border ${FIELD_BORDER} bg-nofx-bg`
 
 interface TelegramConfigModalProps {
   onClose: () => void
@@ -152,18 +113,11 @@ export function TelegramConfigModal({
   // Model selector shared between steps
   const ModelSelector = () => (
     <div className="space-y-2">
-      <label className="text-sm font-semibold" style={{ color: '#EAECEF' }}>
+      <label className="text-sm font-semibold text-nofx-text">
         {t('telegram.selectAiModel', language)}
       </label>
       {models.length === 0 ? (
-        <div
-          className="px-4 py-3 rounded-xl text-xs"
-          style={{
-            background: '#0B0E11',
-            border: '1px solid #2B3139',
-            color: '#848E9C',
-          }}
-        >
+        <div className={`px-4 py-3 text-xs text-nofx-text-muted ${cardClass}`}>
           {t('telegram.noEnabledModels', language)}
         </div>
       ) : (
@@ -177,28 +131,19 @@ export function TelegramConfigModal({
               label: `${m.name} (${m.provider}${m.customModelName ? ` · ${m.customModelName}` : ''})`,
             })),
           ]}
-          className="w-full px-4 py-3 rounded-xl text-sm"
-          style={{
-            background: '#0B0E11',
-            border: '1px solid #2B3139',
-            color: selectedModelId ? '#EAECEF' : '#848E9C',
-          }}
+          className={`w-full px-4 py-3 text-sm ${inputClass}`}
+          style={{ color: selectedModelId ? undefined : 'var(--muted)' }}
         />
       )}
-      <div className="text-xs" style={{ color: '#848E9C' }}>
+      <div className="text-xs text-nofx-text-muted">
         {t('telegram.autoUseEnabled', language)}
       </div>
     </div>
   )
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 overflow-y-auto backdrop-blur-sm">
-      <div
-        className="rounded-2xl w-full max-w-lg relative my-8 shadow-2xl"
-        style={{
-          background: 'linear-gradient(180deg, #1E2329 0%, #181A20 100%)',
-        }}
-      >
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 overflow-y-auto backdrop-blur-xs">
+      <div className="rounded-2xl w-full max-w-lg relative my-8 shadow-2xl bg-nofx-bg-lighter">
         {/* Header */}
         <div className="flex items-center justify-between p-6 pb-2">
           <div className="flex items-center gap-3">
@@ -206,14 +151,15 @@ export function TelegramConfigModal({
               <button
                 type="button"
                 onClick={() => setStep(step - 1)}
-                className="p-2 rounded-lg hover:bg-white/10 transition-colors"
+                aria-label={t('modelConfig.back', language)}
+                className="p-2 rounded-lg text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
               >
-                <ChevronLeft className="w-5 h-5" style={{ color: '#848E9C' }} />
+                <ChevronLeft className="w-5 h-5" />
               </button>
             )}
             <div className="flex items-center gap-2">
-              <MessageCircle className="w-6 h-6" style={{ color: '#2AABEE' }} />
-              <h3 className="text-xl font-bold" style={{ color: '#EAECEF' }}>
+              <MessageCircle className="w-6 h-6 text-nofx-gold" />
+              <h3 className="text-xl font-bold text-nofx-text">
                 {t('telegram.botSetup', language)}
               </h3>
             </div>
@@ -221,8 +167,8 @@ export function TelegramConfigModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg hover:bg-white/10 transition-colors"
-            style={{ color: '#848E9C' }}
+            aria-label={t('modelConfigModal.close', language)}
+            className="p-2 rounded-lg text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
           >
             ✕
           </button>
@@ -230,13 +176,13 @@ export function TelegramConfigModal({
 
         {/* Step Indicator */}
         <div className="px-6 pt-4">
-          <StepIndicator currentStep={step} labels={stepLabels} />
+          <ModelStepIndicator currentStep={step} labels={stepLabels} />
         </div>
 
         {/* Content */}
         <div className="px-6 pb-6 space-y-5">
           {isLoading ? (
-            <div className="text-center py-8 text-zinc-500 text-sm font-mono">
+            <div className="text-center py-8 text-sm font-mono text-nofx-text-muted">
               {t('telegram.loading', language)}
             </div>
           ) : (
@@ -244,33 +190,21 @@ export function TelegramConfigModal({
               {/* Step 0: Create bot via BotFather */}
               {step === 0 && (
                 <div className="space-y-5">
-                  <div
-                    className="p-4 rounded-xl space-y-3"
-                    style={{
-                      background: 'rgba(42, 171, 238, 0.1)',
-                      border: '1px solid rgba(42, 171, 238, 0.3)',
-                    }}
-                  >
+                  <div className="p-4 rounded-xl space-y-3 border border-nofx-gold/20 bg-nofx-gold/8">
                     <div className="flex items-start gap-3">
                       <span className="text-2xl">🤖</span>
                       <div>
-                        <div
-                          className="font-semibold mb-1"
-                          style={{ color: '#2AABEE' }}
-                        >
+                        <div className="font-semibold mb-1 text-nofx-gold">
                           {t('telegram.step1Title', language)}
                         </div>
-                        <div
-                          className="text-xs space-y-1"
-                          style={{ color: '#848E9C' }}
-                        >
+                        <div className="text-xs space-y-1 text-nofx-text-muted">
                           <div>
                             1. {t('telegram.step1Desc1', language)}{' '}
-                            <code className="text-blue-400">@BotFather</code>
+                            <code className="text-nofx-gold">@BotFather</code>
                           </div>
                           <div>
                             2. {t('telegram.step1Desc2', language)}{' '}
-                            <code className="text-blue-400">/newbot</code>{' '}
+                            <code className="text-nofx-gold">/newbot</code>{' '}
                             {t('telegram.step1Desc2Suffix', language)}
                           </div>
                           <div>3. {t('telegram.step1Desc3', language)}</div>
@@ -284,18 +218,14 @@ export function TelegramConfigModal({
                     href="https://t.me/BotFather"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-semibold transition-all hover:scale-[1.02]"
-                    style={{ background: '#2AABEE', color: '#000' }}
+                    className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-semibold bg-nofx-gold text-white transition-all hover:scale-[1.02]"
                   >
                     <ExternalLink className="w-4 h-4" />
                     {t('telegram.openBotFather', language)}
                   </a>
 
                   <div className="space-y-2">
-                    <label
-                      className="text-sm font-semibold"
-                      style={{ color: '#EAECEF' }}
-                    >
+                    <label className="text-sm font-semibold text-nofx-text">
                       {t('telegram.pasteToken', language)}
                     </label>
                     <input
@@ -303,14 +233,9 @@ export function TelegramConfigModal({
                       value={token}
                       onChange={(e) => setToken(e.target.value)}
                       placeholder="123456789:ABCdefGHIjklmNOPQRstuvwxYZ"
-                      className="w-full px-4 py-3 rounded-xl font-mono text-sm"
-                      style={{
-                        background: '#0B0E11',
-                        border: '1px solid #2B3139',
-                        color: '#EAECEF',
-                      }}
+                      className={`${inputClass} font-mono text-sm`}
                     />
-                    <div className="text-xs" style={{ color: '#848E9C' }}>
+                    <div className="text-xs text-nofx-text-muted">
                       {t('telegram.tokenFormat', language)}
                     </div>
                   </div>
@@ -320,8 +245,7 @@ export function TelegramConfigModal({
                   <button
                     onClick={handleSaveToken}
                     disabled={isSaving || !token.trim()}
-                    className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold transition-all hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed"
-                    style={{ background: '#2AABEE', color: '#000' }}
+                    className={`w-full ${primaryButtonClass}`}
                   >
                     {isSaving ? (
                       t('telegram.savingToken', language)
@@ -338,30 +262,18 @@ export function TelegramConfigModal({
               {/* Step 1: Send /start to activate */}
               {step === 1 && (
                 <div className="space-y-5">
-                  <div
-                    className="p-4 rounded-xl space-y-3"
-                    style={{
-                      background: 'rgba(14, 203, 129, 0.1)',
-                      border: '1px solid rgba(14, 203, 129, 0.3)',
-                    }}
-                  >
+                  <div className="p-4 rounded-xl space-y-3 border border-nofx-success/20 bg-nofx-success/8">
                     <div className="flex items-start gap-3">
                       <span className="text-2xl">📱</span>
                       <div>
-                        <div
-                          className="font-semibold mb-1"
-                          style={{ color: '#0ECB81' }}
-                        >
+                        <div className="font-semibold mb-1 text-nofx-success">
                           {t('telegram.step2Title', language)}
                         </div>
-                        <div
-                          className="text-xs space-y-1"
-                          style={{ color: '#848E9C' }}
-                        >
+                        <div className="text-xs space-y-1 text-nofx-text-muted">
                           <div>1. {t('telegram.step2Desc1', language)}</div>
                           <div>
                             2. {t('telegram.step2Desc2', language)}{' '}
-                            <code className="text-green-400">/start</code>
+                            <code className="text-nofx-success">/start</code>
                           </div>
                           <div>3. {t('telegram.step2Desc3', language)}</div>
                         </div>
@@ -371,38 +283,22 @@ export function TelegramConfigModal({
 
                   {config?.token_masked && (
                     <div
-                      className="p-3 rounded-xl flex items-center gap-3"
-                      style={{
-                        background: '#0B0E11',
-                        border: '1px solid #2B3139',
-                      }}
+                      className={`p-3 rounded-xl flex items-center gap-3 ${cardClass}`}
                     >
-                      <div className="w-2 h-2 rounded-full bg-yellow-500 animate-pulse flex-shrink-0" />
+                      <div className="w-2 h-2 rounded-full bg-nofx-gold animate-pulse flex-shrink-0" />
                       <div>
-                        <div
-                          className="text-xs font-mono"
-                          style={{ color: '#848E9C' }}
-                        >
+                        <div className="text-xs font-mono text-nofx-text-muted">
                           {t('telegram.currentToken', language)}
                         </div>
-                        <div
-                          className="text-sm font-mono"
-                          style={{ color: '#EAECEF' }}
-                        >
+                        <div className="text-sm font-mono text-nofx-text">
                           {config.token_masked}
                         </div>
                       </div>
                     </div>
                   )}
 
-                  <div
-                    className="p-3 rounded-xl text-center"
-                    style={{
-                      background: 'rgba(240, 185, 11, 0.08)',
-                      border: '1px solid rgba(240, 185, 11, 0.2)',
-                    }}
-                  >
-                    <div className="text-xs" style={{ color: '#F0B90B' }}>
+                  <div className="p-3 rounded-xl text-center border border-nofx-gold/20 bg-nofx-gold/8">
+                    <div className="text-xs text-nofx-gold">
                       {t('telegram.waitingForStart', language)}
                     </div>
                   </div>
@@ -413,8 +309,7 @@ export function TelegramConfigModal({
                         setStep(0)
                         setToken('')
                       }}
-                      className="flex-1 px-4 py-3 rounded-xl text-sm font-semibold transition-all hover:bg-white/5"
-                      style={{ background: '#2B3139', color: '#848E9C' }}
+                      className={quietButtonClass}
                     >
                       {t('telegram.reconfigureToken', language)}
                     </button>
@@ -433,8 +328,7 @@ export function TelegramConfigModal({
                           toast.error(t('telegram.checkFailed', language))
                         }
                       }}
-                      className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold transition-all hover:scale-[1.02]"
-                      style={{ background: '#0ECB81', color: '#000' }}
+                      className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold bg-nofx-success text-white transition-all hover:scale-[1.02]"
                     >
                       <Check className="w-4 h-4" />
                       {t('telegram.checkStatus', language)}
@@ -446,45 +340,26 @@ export function TelegramConfigModal({
               {/* Step 2: Bound & active */}
               {step === 2 && (
                 <div className="space-y-5">
-                  <div
-                    className="p-5 rounded-xl text-center space-y-3"
-                    style={{
-                      background: 'rgba(14, 203, 129, 0.1)',
-                      border: '1px solid rgba(14, 203, 129, 0.3)',
-                    }}
-                  >
+                  <div className="p-5 rounded-xl text-center space-y-3 border border-nofx-success/20 bg-nofx-success/8">
                     <div className="text-4xl">🎉</div>
-                    <div
-                      className="font-bold text-lg"
-                      style={{ color: '#0ECB81' }}
-                    >
+                    <div className="font-bold text-lg text-nofx-success">
                       {t('telegram.botActive', language)}
                     </div>
-                    <div className="text-xs" style={{ color: '#848E9C' }}>
+                    <div className="text-xs text-nofx-text-muted">
                       {t('telegram.botActiveDesc', language)}
                     </div>
                   </div>
 
                   {config?.token_masked && (
                     <div
-                      className="p-3 rounded-xl flex items-center gap-3"
-                      style={{
-                        background: '#0B0E11',
-                        border: '1px solid #2B3139',
-                      }}
+                      className={`p-3 rounded-xl flex items-center gap-3 ${cardClass}`}
                     >
-                      <div className="w-2 h-2 rounded-full bg-green-500 flex-shrink-0" />
+                      <div className="w-2 h-2 rounded-full bg-nofx-success flex-shrink-0" />
                       <div className="min-w-0">
-                        <div
-                          className="text-xs font-mono"
-                          style={{ color: '#848E9C' }}
-                        >
+                        <div className="text-xs font-mono text-nofx-text-muted">
                           Bot Token
                         </div>
-                        <div
-                          className="text-sm font-mono truncate"
-                          style={{ color: '#EAECEF' }}
-                        >
+                        <div className="text-sm font-mono truncate text-nofx-text">
                           {config.token_masked}
                         </div>
                       </div>
@@ -504,17 +379,8 @@ export function TelegramConfigModal({
                   />
 
                   {/* What you can do */}
-                  <div
-                    className="p-4 rounded-xl space-y-2"
-                    style={{
-                      background: '#0B0E11',
-                      border: '1px solid #2B3139',
-                    }}
-                  >
-                    <div
-                      className="text-xs font-semibold uppercase tracking-wide mb-2"
-                      style={{ color: '#848E9C' }}
-                    >
+                  <div className={`p-4 rounded-xl space-y-2 ${cardClass}`}>
+                    <div className="text-xs font-semibold uppercase tracking-wide mb-2 text-nofx-text-muted">
                       {t('telegram.supportedCommands', language)}
                     </div>
                     {[
@@ -537,13 +403,12 @@ export function TelegramConfigModal({
                       },
                     ].map((item, i) => (
                       <div key={i} className="flex items-start gap-2 text-xs">
-                        <code
-                          className="font-mono px-1.5 py-0.5 rounded flex-shrink-0"
-                          style={{ background: '#1E2329', color: '#2AABEE' }}
-                        >
+                        <code className="font-mono px-1.5 py-0.5 rounded flex-shrink-0 bg-nofx-bg-deeper text-nofx-gold">
                           {item.cmd}
                         </code>
-                        <span style={{ color: '#848E9C' }}>{item.desc}</span>
+                        <span className="text-nofx-text-muted">
+                          {item.desc}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -552,12 +417,7 @@ export function TelegramConfigModal({
                     <button
                       onClick={handleUnbind}
                       disabled={isUnbinding}
-                      className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-semibold transition-all hover:bg-white/5 disabled:opacity-50"
-                      style={{
-                        background: 'rgba(246, 70, 93, 0.1)',
-                        color: '#F6465D',
-                        border: '1px solid rgba(246, 70, 93, 0.2)',
-                      }}
+                      className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-semibold border border-nofx-danger/20 bg-nofx-danger/10 text-nofx-danger transition-all disabled:opacity-50"
                     >
                       <Unlink className="w-4 h-4" />
                       {isUnbinding
@@ -566,8 +426,7 @@ export function TelegramConfigModal({
                     </button>
                     <button
                       onClick={onClose}
-                      className="flex-1 px-4 py-3 rounded-xl text-sm font-bold transition-all hover:scale-[1.02]"
-                      style={{ background: '#2AABEE', color: '#000' }}
+                      className={`flex-1 ${primaryButtonClass}`}
                     >
                       {t('telegram.done', language)}
                     </button>
@@ -621,7 +480,7 @@ function BoundModelSelector({
 
   return (
     <div className="space-y-2">
-      <label className="text-sm font-semibold" style={{ color: '#EAECEF' }}>
+      <label className="text-sm font-semibold text-nofx-text">
         {t('telegram.aiModelLabel', language)}
       </label>
       <div className="flex gap-2">
@@ -635,18 +494,13 @@ function BoundModelSelector({
               label: `${m.name}${m.customModelName ? ` · ${m.customModelName}` : ''}`,
             })),
           ]}
-          className="flex-1 px-3 py-2.5 rounded-xl text-sm"
-          style={{
-            background: '#0B0E11',
-            border: '1px solid #2B3139',
-            color: modelId ? '#EAECEF' : '#848E9C',
-          }}
+          className={`flex-1 px-3 py-2.5 text-sm ${inputClass}`}
+          style={{ color: modelId ? undefined : 'var(--muted)' }}
         />
         <button
           onClick={handleSave}
           disabled={isSaving || modelId === currentModelId}
-          className="px-4 py-2.5 rounded-xl text-sm font-bold transition-all hover:scale-[1.02] disabled:opacity-40 disabled:cursor-not-allowed"
-          style={{ background: '#F0B90B', color: '#000', whiteSpace: 'nowrap' }}
+          className="px-4 py-2.5 rounded-xl text-sm font-bold bg-nofx-gold text-white whitespace-nowrap transition-all hover:scale-[1.02] disabled:opacity-40 disabled:cursor-not-allowed"
         >
           {isSaving ? '...' : t('telegram.save', language)}
         </button>
