@@ -580,8 +580,14 @@ export function AgentChatPage() {
   const quickActions =
     language === 'zh'
       ? [
-          { label: '📈 创建加密Agent', cmd: '创建一个加密货币趋势交易 Agent，默认选择强势标的，严格风控' },
-          { label: '🗣 一句话策略', cmd: '我想做 BTC 强趋势突破，帮我生成策略和Agent' },
+          {
+            label: '📈 创建加密Agent',
+            cmd: '创建一个加密货币趋势交易 Agent，默认选择强势标的，严格风控',
+          },
+          {
+            label: '🗣 一句话策略',
+            cmd: '我想做 BTC 强趋势突破，帮我生成策略和Agent',
+          },
           { label: '💼 持仓', cmd: '/positions' },
           { label: '💰 余额', cmd: '/balance' },
           { label: '📋 Traders', cmd: '/traders' },
@@ -590,8 +596,14 @@ export function AgentChatPage() {
           { label: '❓ 帮助', cmd: '/help' },
         ]
       : [
-          { label: '📈 Create Crypto Agent', cmd: 'Create a crypto trend-following agent with strong symbols and strict risk control' },
-          { label: '🗣 One-line strategy', cmd: 'I want a BTC breakout strategy; build the strategy and agent' },
+          {
+            label: '📈 Create Crypto Agent',
+            cmd: 'Create a crypto trend-following agent with strong symbols and strict risk control',
+          },
+          {
+            label: '🗣 One-line strategy',
+            cmd: 'I want a BTC breakout strategy; build the strategy and agent',
+          },
           { label: '💼 Positions', cmd: '/positions' },
           { label: '💰 Balance', cmd: '/balance' },
           { label: '📋 Traders', cmd: '/traders' },

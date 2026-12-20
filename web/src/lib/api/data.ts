@@ -116,13 +116,17 @@ export const dataApi = {
   },
 
   async getFearGreed(): Promise<FearGreed> {
-    const result = await httpClient.get<FearGreed>(`${API_BASE}/market/fear-greed`)
+    const result = await httpClient.get<FearGreed>(
+      `${API_BASE}/market/fear-greed`
+    )
     if (!result.success || !result.data)
       throw new Error('Failed to fetch fear & greed index')
     return result.data
   },
 
-  async getMarketNews(limit = 20): Promise<{ items: NewsItem[]; count: number }> {
+  async getMarketNews(
+    limit = 20
+  ): Promise<{ items: NewsItem[]; count: number }> {
     const result = await httpClient.get<{ items: NewsItem[]; count: number }>(
       `${API_BASE}/market/news?limit=${limit}`
     )
@@ -178,10 +182,7 @@ export const dataApi = {
     return result.data!
   },
 
-  async getPositions(
-    traderId?: string,
-    silent?: boolean
-  ): Promise<Position[]> {
+  async getPositions(traderId?: string, silent?: boolean): Promise<Position[]> {
     const url = traderId
       ? `${API_BASE}/positions?trader_id=${traderId}`
       : `${API_BASE}/positions`
@@ -230,10 +231,7 @@ export const dataApi = {
     return result.data!
   },
 
-  async getEquityHistory(
-    traderId?: string,
-    silent?: boolean
-  ): Promise<any[]> {
+  async getEquityHistory(traderId?: string, silent?: boolean): Promise<any[]> {
     const url = traderId
       ? `${API_BASE}/equity-history?trader_id=${traderId}`
       : `${API_BASE}/equity-history`
@@ -242,7 +240,10 @@ export const dataApi = {
     return result.data!
   },
 
-  async getEquityHistoryBatch(traderIds: string[], hours?: number): Promise<any> {
+  async getEquityHistoryBatch(
+    traderIds: string[],
+    hours?: number
+  ): Promise<any> {
     const result = await httpClient.post<any>(
       `${API_BASE}/equity-history-batch`,
       { trader_ids: traderIds, hours: hours || 0 }

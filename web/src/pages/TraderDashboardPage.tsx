@@ -11,7 +11,8 @@ import { formatPrice, formatQuantity } from '../utils/format'
 
 // Real holding duration (Item #31 / A1): seconds under a minute, minutes+seconds under an hour.
 function formatHoldingDuration(seconds?: number): string {
-  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return '-'
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0)
+    return '-'
   if (seconds < 60) return `${Math.floor(seconds)}s`
   const mins = Math.floor(seconds / 60)
   const secs = Math.floor(seconds % 60)
@@ -727,7 +728,10 @@ export function TraderDashboardPage({
                           </th>
                           <th
                             className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center hidden md:table-cell"
-                            title={t('currentPositionFields.protection', language)}
+                            title={t(
+                              'currentPositionFields.protection',
+                              language
+                            )}
                           >
                             {t('currentPositionFields.protection', language)}
                           </th>
@@ -739,7 +743,10 @@ export function TraderDashboardPage({
                           </th>
                           <th
                             className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('currentPositionFields.firstSeen', language)}
+                            title={t(
+                              'currentPositionFields.firstSeen',
+                              language
+                            )}
                           >
                             {t('currentPositionFields.firstSeen', language)}
                           </th>
@@ -762,149 +769,180 @@ export function TraderDashboardPage({
                           const fees = feeView(pos, language)
                           const protection = protectionView(pos, language)
                           return (
-                          <tr
-                            key={i}
-                            className="border-b border-white/5 last:border-0 transition-all hover:bg-white/5 cursor-pointer group/row"
-                            onClick={() => {
-                              setSelectedChartSymbol(pos.symbol)
-                              setChartUpdateKey(Date.now())
-                              if (chartSectionRef.current) {
-                                chartSectionRef.current.scrollIntoView({
-                                  behavior: 'smooth',
-                                  block: 'start',
-                                })
-                              }
-                            }}
-                          >
-                            <td className="px-1 py-3 font-mono font-semibold whitespace-nowrap text-left text-nofx-text-main group-hover/row:text-white transition-colors">
-                              {pos.symbol}
-                            </td>
-                            <td className="px-1 py-3 whitespace-nowrap text-center">
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${pos.side === 'long' ? 'bg-nofx-green/10 text-nofx-green shadow-[0_0_8px_rgba(14,203,129,0.2)]' : 'bg-nofx-red/10 text-nofx-red shadow-[0_0_8px_rgba(246,70,93,0.2)]'}`}
-                              >
-                                {t(
-                                  pos.side === 'long' ? 'long' : 'short',
-                                  language
-                                )}
-                              </span>
-                            </td>
-                            <td className="px-1 py-3 whitespace-nowrap text-center">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  handleClosePosition(
-                                    pos.symbol,
-                                    pos.side.toUpperCase()
-                                  )
-                                }}
-                                disabled={closingPosition === pos.symbol}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed mx-auto bg-nofx-red/10 text-nofx-red border border-nofx-red/30 hover:bg-nofx-red/20"
-                                title={t(
-                                  'traderDashboard.closePosition',
-                                  language
-                                )}
-                              >
-                                {closingPosition === pos.symbol ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <LogOut className="w-3 h-3" />
-                                )}
-                                {t('traderDashboard.close', language)}
-                              </button>
-                            </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
-                              {formatPrice(pos.entry_price)}
-                            </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
-                              {formatPrice(pos.mark_price)}
-                              {pos.snapshot_time_ms ? (
-                                <div className="text-[9px] font-normal text-nofx-text-muted">
-                                  @ {formatMoment(pos.snapshot_time_ms, language)}
-                                </div>
-                              ) : null}
-                            </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main">
-                              {formatQuantity(pos.quantity)}
-                            </td>
-                            <td className="px-1 py-3 font-mono font-bold whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
-                              {(pos.quantity * pos.mark_price).toFixed(2)}
-                            </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-center text-nofx-gold hidden md:table-cell">
-                              {pos.leverage}x
-                            </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right">
-                              <span
-                                className={`font-bold ${pos.unrealized_pnl >= 0 ? 'text-nofx-green shadow-nofx-green' : 'text-nofx-red shadow-nofx-red'}`}
-                                style={{
-                                  textShadow:
-                                    pos.unrealized_pnl >= 0
-                                      ? '0 0 10px rgba(14,203,129,0.3)'
-                                      : '0 0 10px rgba(246,70,93,0.3)',
-                                }}
-                              >
-                                {formatUnrealizedPnl(pos.unrealized_pnl)}
-                              </span>
-                            </td>
-                            {/* 已付 entry/exit/funding 费用（R5，可见） */}
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[10px] text-nofx-text-muted hidden md:table-cell">
-                              <div>{fees.entry}</div>
-                              <div>{fees.exit}</div>
-                              <div title={pos.funding_note || ''}>{fees.funding}</div>
-                              <div className="text-[8px]" title={pos.funding_note || ''}>
-                                {pos.funding_source || t('modelUsage.unavailable', language)}
-                              </div>
-                            </td>
-                            {/* 实际有效 SL/TP、状态与采集时刻 */}
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-center text-[10px] text-nofx-text-muted hidden md:table-cell">
-                              <div>
-                                {t('currentPositionFields.stopLoss', language)} {protection.stopLoss}
-                              </div>
-                              <div>
-                                {t('currentPositionFields.takeProfit', language)} {protection.takeProfit}
-                              </div>
-                              <div
-                                className={
-                                  pos.protection_confirmed && pos.protection_captured_at_ms
-                                    ? 'text-nofx-green'
-                                    : 'text-nofx-gold'
+                            <tr
+                              key={i}
+                              className="border-b border-white/5 last:border-0 transition-all hover:bg-white/5 cursor-pointer group/row"
+                              onClick={() => {
+                                setSelectedChartSymbol(pos.symbol)
+                                setChartUpdateKey(Date.now())
+                                if (chartSectionRef.current) {
+                                  chartSectionRef.current.scrollIntoView({
+                                    behavior: 'smooth',
+                                    block: 'start',
+                                  })
                                 }
-                                title={pos.protection_reason || ''}
-                              >
-                                {protection.status}
-                              </div>
-                              {pos.protection_captured_at_ms ? (
-                                <div className="text-[8px]">
-                                  {t('currentPositionFields.capturedAt', language)} {protection.capturedAt}
-                                </div>
-                              ) : null}
-                            </td>
-                            {/* 保证金口径（估算） */}
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[10px] text-nofx-text-muted hidden md:table-cell">
-                              {marginBasisLabel(pos, language)}
-                            </td>
-                            {/* 首见时间与来源 */}
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[9px] text-nofx-text-muted hidden md:table-cell">
-                              {firstSeenLabel(pos, language)}
-                            </td>
-                            <td
-                              className="px-1 py-3 font-mono whitespace-nowrap text-center text-nofx-text-muted hidden md:table-cell"
-                              title={
-                                pos.entry_time_ms
-                                  ? `opened ${new Date(pos.entry_time_ms).toLocaleString()} (${pos.entry_time_source || 'unknown'})`
-                                  : '入场时间待确认'
-                              }
+                              }}
                             >
-                              <div>{pos.entry_time_ms ? formatHoldingDuration(pos.holding_seconds) : '入场时间待确认'}</div>
-                              <div className="text-[9px]">
-                                {t('currentPositionFields.entrySource', language)}: {entrySourceLabel(pos)}
-                              </div>
-                            </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-muted hidden md:table-cell">
-                              {formatPrice(pos.liquidation_price)}
-                            </td>
-                          </tr>
+                              <td className="px-1 py-3 font-mono font-semibold whitespace-nowrap text-left text-nofx-text-main group-hover/row:text-white transition-colors">
+                                {pos.symbol}
+                              </td>
+                              <td className="px-1 py-3 whitespace-nowrap text-center">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${pos.side === 'long' ? 'bg-nofx-green/10 text-nofx-green shadow-[0_0_8px_rgba(14,203,129,0.2)]' : 'bg-nofx-red/10 text-nofx-red shadow-[0_0_8px_rgba(246,70,93,0.2)]'}`}
+                                >
+                                  {t(
+                                    pos.side === 'long' ? 'long' : 'short',
+                                    language
+                                  )}
+                                </span>
+                              </td>
+                              <td className="px-1 py-3 whitespace-nowrap text-center">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    handleClosePosition(
+                                      pos.symbol,
+                                      pos.side.toUpperCase()
+                                    )
+                                  }}
+                                  disabled={closingPosition === pos.symbol}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed mx-auto bg-nofx-red/10 text-nofx-red border border-nofx-red/30 hover:bg-nofx-red/20"
+                                  title={t(
+                                    'traderDashboard.closePosition',
+                                    language
+                                  )}
+                                >
+                                  {closingPosition === pos.symbol ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <LogOut className="w-3 h-3" />
+                                  )}
+                                  {t('traderDashboard.close', language)}
+                                </button>
+                              </td>
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
+                                {formatPrice(pos.entry_price)}
+                              </td>
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
+                                {formatPrice(pos.mark_price)}
+                                {pos.snapshot_time_ms ? (
+                                  <div className="text-[9px] font-normal text-nofx-text-muted">
+                                    @{' '}
+                                    {formatMoment(
+                                      pos.snapshot_time_ms,
+                                      language
+                                    )}
+                                  </div>
+                                ) : null}
+                              </td>
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main">
+                                {formatQuantity(pos.quantity)}
+                              </td>
+                              <td className="px-1 py-3 font-mono font-bold whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
+                                {(pos.quantity * pos.mark_price).toFixed(2)}
+                              </td>
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-center text-nofx-gold hidden md:table-cell">
+                                {pos.leverage}x
+                              </td>
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-right">
+                                <span
+                                  className={`font-bold ${pos.unrealized_pnl >= 0 ? 'text-nofx-green shadow-nofx-green' : 'text-nofx-red shadow-nofx-red'}`}
+                                  style={{
+                                    textShadow:
+                                      pos.unrealized_pnl >= 0
+                                        ? '0 0 10px rgba(14,203,129,0.3)'
+                                        : '0 0 10px rgba(246,70,93,0.3)',
+                                  }}
+                                >
+                                  {formatUnrealizedPnl(pos.unrealized_pnl)}
+                                </span>
+                              </td>
+                              {/* 已付 entry/exit/funding 费用（R5，可见） */}
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[10px] text-nofx-text-muted hidden md:table-cell">
+                                <div>{fees.entry}</div>
+                                <div>{fees.exit}</div>
+                                <div title={pos.funding_note || ''}>
+                                  {fees.funding}
+                                </div>
+                                <div
+                                  className="text-[8px]"
+                                  title={pos.funding_note || ''}
+                                >
+                                  {pos.funding_source ||
+                                    t('modelUsage.unavailable', language)}
+                                </div>
+                              </td>
+                              {/* 实际有效 SL/TP、状态与采集时刻 */}
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-center text-[10px] text-nofx-text-muted hidden md:table-cell">
+                                <div>
+                                  {t(
+                                    'currentPositionFields.stopLoss',
+                                    language
+                                  )}{' '}
+                                  {protection.stopLoss}
+                                </div>
+                                <div>
+                                  {t(
+                                    'currentPositionFields.takeProfit',
+                                    language
+                                  )}{' '}
+                                  {protection.takeProfit}
+                                </div>
+                                <div
+                                  className={
+                                    pos.protection_confirmed &&
+                                    pos.protection_captured_at_ms
+                                      ? 'text-nofx-green'
+                                      : 'text-nofx-gold'
+                                  }
+                                  title={pos.protection_reason || ''}
+                                >
+                                  {protection.status}
+                                </div>
+                                {pos.protection_captured_at_ms ? (
+                                  <div className="text-[8px]">
+                                    {t(
+                                      'currentPositionFields.capturedAt',
+                                      language
+                                    )}{' '}
+                                    {protection.capturedAt}
+                                  </div>
+                                ) : null}
+                              </td>
+                              {/* 保证金口径（估算） */}
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[10px] text-nofx-text-muted hidden md:table-cell">
+                                {marginBasisLabel(pos, language)}
+                              </td>
+                              {/* 首见时间与来源 */}
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[9px] text-nofx-text-muted hidden md:table-cell">
+                                {firstSeenLabel(pos, language)}
+                              </td>
+                              <td
+                                className="px-1 py-3 font-mono whitespace-nowrap text-center text-nofx-text-muted hidden md:table-cell"
+                                title={
+                                  pos.entry_time_ms
+                                    ? `opened ${new Date(pos.entry_time_ms).toLocaleString()} (${pos.entry_time_source || 'unknown'})`
+                                    : '入场时间待确认'
+                                }
+                              >
+                                <div>
+                                  {pos.entry_time_ms
+                                    ? formatHoldingDuration(pos.holding_seconds)
+                                    : '入场时间待确认'}
+                                </div>
+                                <div className="text-[9px]">
+                                  {t(
+                                    'currentPositionFields.entrySource',
+                                    language
+                                  )}
+                                  : {entrySourceLabel(pos)}
+                                </div>
+                              </td>
+                              <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-muted hidden md:table-cell">
+                                {formatPrice(pos.liquidation_price)}
+                              </td>
+                            </tr>
                           )
                         })}
                       </tbody>

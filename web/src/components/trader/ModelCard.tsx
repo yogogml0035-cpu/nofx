@@ -10,7 +10,12 @@ interface ModelCardProps {
   configured?: boolean
 }
 
-export function ModelCard({ model, selected, onClick, configured }: ModelCardProps) {
+export function ModelCard({
+  model,
+  selected,
+  onClick,
+  configured,
+}: ModelCardProps) {
   return (
     <button
       type="button"
@@ -23,8 +28,13 @@ export function ModelCard({ model, selected, onClick, configured }: ModelCardPro
     >
       <div className="relative">
         <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-black border border-white/10">
-          {getModelIcon(model.provider || model.id, { width: 32, height: 32 }) || (
-            <span className="text-lg font-bold" style={{ color: '#A78BFA' }}>{model.name[0]}</span>
+          {getModelIcon(model.provider || model.id, {
+            width: 32,
+            height: 32,
+          }) || (
+            <span className="text-lg font-bold" style={{ color: '#A78BFA' }}>
+              {model.name[0]}
+            </span>
           )}
         </div>
         {selected && (

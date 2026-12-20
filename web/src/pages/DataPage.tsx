@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import useSWR from 'swr'
 import { RefreshCw } from 'lucide-react'
 import { dataApi } from '../lib/api/data'
@@ -45,7 +45,7 @@ export function DataPage() {
   const [refreshKey, setRefreshKey] = useState(0)
 
   // 上次成功时刻：fetcher 成功返回时写入（SWR 2.2.5 类型未暴露 dataUpdatedAt）
-  const lastTimesRef = useRef<LastSuccessTimes>({
+  const [lastTimes, setLastTimes] = useState<LastSuccessTimes>({
     overview: null,
     fearGreed: null,
     news: null,
@@ -62,14 +62,12 @@ export function DataPage() {
     keepPreviousData: true,
   }
 
-  // 包装 fetcher：成功后记录本地时刻并触发一次轻量重渲染以刷新"上次成功"展示
-  const [lastTimesTick, setLastTimesTick] = useState(0)
+  // 包装 fetcher：成功后记录本地时刻，状态更新同时刷新"上次成功"展示
   const trackedFetcher =
     <T,>(key: keyof LastSuccessTimes, fetch: () => Promise<T>) =>
     async () => {
       const result = await fetch()
-      lastTimesRef.current[key] = new Date()
-      setLastTimesTick((v) => v + 1)
+      setLastTimes((prev) => ({ ...prev, [key]: new Date() }))
       return result
     }
 
@@ -108,10 +106,6 @@ export function DataPage() {
     trackedFetcher('symbols', () => dataApi.getSymbols('gate')),
     swrOpts
   )
-
-  // lastTimesTick 参与读取以跟踪 ref 变化（fetcher 成功时已触发重渲染）
-  void lastTimesTick
-  const lastTimes: LastSuccessTimes = lastTimesRef.current
 
   const manualRefresh = () => setRefreshKey((k) => k + 1)
 

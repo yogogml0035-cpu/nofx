@@ -7,10 +7,7 @@ import { t } from '../../i18n/translations'
 import { getModelIcon } from '../common/ModelIcons'
 import { ModelStepIndicator } from './ModelStepIndicator'
 import { ModelCard } from './ModelCard'
-import {
-  AI_PROVIDER_CONFIG,
-  getShortName,
-} from './model-constants'
+import { AI_PROVIDER_CONFIG, getShortName } from './model-constants'
 
 const EFFORT_LABEL_KEYS: Record<ReasoningEffort, string> = {
   low: 'effortLow',
@@ -59,7 +56,9 @@ export function ModelConfigModal({
 
   // Always prefer allModels (supportedModels) for provider/id lookup;
   // fall back to configuredModels for edit mode details (apiKey etc.)
-  const configuredModel = configuredModels?.find((m) => m.id === selectedModelId)
+  const configuredModel = configuredModels?.find(
+    (m) => m.id === selectedModelId
+  )
   const selectedModel =
     allModels?.find((m) => m.id === selectedModelId) || configuredModel
   // An existing model already has a stored key; a blank input means "keep it".
@@ -72,12 +71,16 @@ export function ModelConfigModal({
       const configured = configuredModels?.find((m) => m.id === editingModelId)
       setApiKey(configured?.apiKey || selectedModel?.apiKey || '')
       setBaseUrl(configured?.customApiUrl ?? selectedModel?.customApiUrl ?? '')
-      setModelName(configured?.customModelName ?? selectedModel?.customModelName ?? '')
+      setModelName(
+        configured?.customModelName ?? selectedModel?.customModelName ?? ''
+      )
       setReasoningEffort(
         configured?.reasoningEffort || selectedModel?.reasoningEffort || 'low'
       )
-      const configuredContext = configured?.contextWindow || selectedModel?.contextWindow
-      const configuredMaxOutput = configured?.maxOutputTokens || selectedModel?.maxOutputTokens
+      const configuredContext =
+        configured?.contextWindow || selectedModel?.contextWindow
+      const configuredMaxOutput =
+        configured?.maxOutputTokens || selectedModel?.maxOutputTokens
       setContextWindow(configuredContext ? String(configuredContext) : '')
       setMaxOutputTokens(configuredMaxOutput ? String(configuredMaxOutput) : '')
     }
@@ -89,8 +92,12 @@ export function ModelConfigModal({
     // New model: start from the provider's server-published defaults instead of
     // hardcoding 1M/65,536 in a second place.
     const template = allModels?.find((m) => m.id === modelId)
-    setContextWindow(template?.contextWindow ? String(template.contextWindow) : '')
-    setMaxOutputTokens(template?.maxOutputTokens ? String(template.maxOutputTokens) : '')
+    setContextWindow(
+      template?.contextWindow ? String(template.contextWindow) : ''
+    )
+    setMaxOutputTokens(
+      template?.maxOutputTokens ? String(template.maxOutputTokens) : ''
+    )
     setCurrentStep(1)
   }
 
@@ -119,11 +126,17 @@ export function ModelConfigModal({
       setCapabilityError(t('modelConfig.capabilityPositive', language))
       return
     }
-    const fallbackContext = configuredModel?.contextWindow || selectedModel?.contextWindow
-    const fallbackMaxOutput = configuredModel?.maxOutputTokens || selectedModel?.maxOutputTokens
+    const fallbackContext =
+      configuredModel?.contextWindow || selectedModel?.contextWindow
+    const fallbackMaxOutput =
+      configuredModel?.maxOutputTokens || selectedModel?.maxOutputTokens
     const effectiveContext = parsedContext ?? fallbackContext
     const effectiveMaxOutput = parsedMaxOutput ?? fallbackMaxOutput
-    if (effectiveContext && effectiveMaxOutput && effectiveMaxOutput > effectiveContext) {
+    if (
+      effectiveContext &&
+      effectiveMaxOutput &&
+      effectiveMaxOutput > effectiveContext
+    ) {
       setCapabilityError(t('modelConfig.capabilityExceedsWindow', language))
       return
     }
@@ -140,8 +153,11 @@ export function ModelConfigModal({
   }
 
   const availableModels = allModels || []
-  const configuredIds = new Set(configuredModels?.map(m => m.id) || [])
-  const stepLabels = [t('modelConfig.selectModel', language), t('modelConfig.configureApi', language)]
+  const configuredIds = new Set(configuredModels?.map((m) => m.id) || [])
+  const stepLabels = [
+    t('modelConfig.selectModel', language),
+    t('modelConfig.configureApi', language),
+  ]
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 overflow-y-auto backdrop-blur-sm">
@@ -245,8 +261,14 @@ export function ModelConfigModal({
               onBaseUrlChange={setBaseUrl}
               onModelNameChange={setModelName}
               onReasoningEffortChange={setReasoningEffort}
-              onContextWindowChange={(value) => { setContextWindow(value); setCapabilityError('') }}
-              onMaxOutputTokensChange={(value) => { setMaxOutputTokens(value); setCapabilityError('') }}
+              onContextWindowChange={(value) => {
+                setContextWindow(value)
+                setCapabilityError('')
+              }}
+              onMaxOutputTokensChange={(value) => {
+                setMaxOutputTokens(value)
+                setCapabilityError('')
+              }}
               onBack={handleBack}
               onSubmit={handleSubmit}
               language={language}
@@ -406,9 +428,14 @@ function StandardProviderConfigForm({
       {editingModelId && selectedModel && 'has_api_key' in selectedModel && (
         <div
           className="p-3 rounded-xl text-xs"
-          style={{ background: 'rgba(14, 203, 129, 0.08)', border: '1px solid rgba(14, 203, 129, 0.2)', color: '#9FE8C5' }}
+          style={{
+            background: 'rgba(14, 203, 129, 0.08)',
+            border: '1px solid rgba(14, 203, 129, 0.2)',
+            color: '#9FE8C5',
+          }}
         >
-          当前模型密钥状态：{selectedModel.has_api_key ? '已配置 API Key' : '未配置 API Key'}
+          当前模型密钥状态：
+          {selectedModel.has_api_key ? '已配置 API Key' : '未配置 API Key'}
         </div>
       )}
 
@@ -454,9 +481,23 @@ function StandardProviderConfigForm({
 
       {/* Custom Base URL */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
-          <svg className="w-4 h-4" style={{ color: '#A78BFA' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+        <label
+          className="flex items-center gap-2 text-sm font-semibold"
+          style={{ color: '#EAECEF' }}
+        >
+          <svg
+            className="w-4 h-4"
+            style={{ color: '#A78BFA' }}
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
+            />
           </svg>
           {t('customBaseURL', language)}
         </label>
@@ -466,7 +507,11 @@ function StandardProviderConfigForm({
           onChange={(e) => onBaseUrlChange(e.target.value)}
           placeholder={t('customBaseURLPlaceholder', language)}
           className="w-full px-4 py-3 rounded-xl"
-          style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+          style={{
+            background: '#0B0E11',
+            border: '1px solid #2B3139',
+            color: '#EAECEF',
+          }}
         />
         <div className="text-xs" style={{ color: '#848E9C' }}>
           {t('leaveBlankForDefault', language)}
@@ -475,9 +520,23 @@ function StandardProviderConfigForm({
 
       {/* Custom Model Name */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
-          <svg className="w-4 h-4" style={{ color: '#A78BFA' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
+        <label
+          className="flex items-center gap-2 text-sm font-semibold"
+          style={{ color: '#EAECEF' }}
+        >
+          <svg
+            className="w-4 h-4"
+            style={{ color: '#A78BFA' }}
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"
+            />
           </svg>
           {t('customModelName', language)}
         </label>
@@ -487,7 +546,11 @@ function StandardProviderConfigForm({
           onChange={(e) => onModelNameChange(e.target.value)}
           placeholder={t('customModelNamePlaceholder', language)}
           className="w-full px-4 py-3 rounded-xl"
-          style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+          style={{
+            background: '#0B0E11',
+            border: '1px solid #2B3139',
+            color: '#EAECEF',
+          }}
         />
         <div className="text-xs" style={{ color: '#848E9C' }}>
           {t('leaveBlankForDefaultModel', language)}
@@ -497,7 +560,10 @@ function StandardProviderConfigForm({
       {/* Context Window. Number inputs change on wheel while focused; blur on
           wheel so scrolling the modal to the save button cannot alter the value. */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
+        <label
+          className="flex items-center gap-2 text-sm font-semibold"
+          style={{ color: '#EAECEF' }}
+        >
           <Maximize2 className="w-4 h-4" style={{ color: '#A78BFA' }} />
           {t('modelConfig.contextWindow', language)}
         </label>
@@ -513,9 +579,16 @@ function StandardProviderConfigForm({
             aria-label={t('modelConfig.contextWindow', language)}
             data-testid="model-context-window-input"
             className="w-full px-4 py-3 pr-20 rounded-xl"
-            style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+            style={{
+              background: '#0B0E11',
+              border: '1px solid #2B3139',
+              color: '#EAECEF',
+            }}
           />
-          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs" style={{ color: '#848E9C' }}>
+          <span
+            className="absolute right-4 top-1/2 -translate-y-1/2 text-xs"
+            style={{ color: '#848E9C' }}
+          >
             tokens
           </span>
         </div>
@@ -526,7 +599,10 @@ function StandardProviderConfigForm({
 
       {/* Max Output Tokens */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
+        <label
+          className="flex items-center gap-2 text-sm font-semibold"
+          style={{ color: '#EAECEF' }}
+        >
           <Minimize2 className="w-4 h-4" style={{ color: '#A78BFA' }} />
           {t('modelConfig.maxOutputTokens', language)}
         </label>
@@ -542,9 +618,16 @@ function StandardProviderConfigForm({
             aria-label={t('modelConfig.maxOutputTokens', language)}
             data-testid="model-max-output-input"
             className="w-full px-4 py-3 pr-20 rounded-xl"
-            style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+            style={{
+              background: '#0B0E11',
+              border: '1px solid #2B3139',
+              color: '#EAECEF',
+            }}
           />
-          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs" style={{ color: '#848E9C' }}>
+          <span
+            className="absolute right-4 top-1/2 -translate-y-1/2 text-xs"
+            style={{ color: '#848E9C' }}
+          >
             tokens
           </span>
         </div>
@@ -556,7 +639,11 @@ function StandardProviderConfigForm({
       {capabilityError && (
         <div
           className="p-3 rounded-xl text-xs"
-          style={{ background: 'rgba(246, 70, 93, 0.1)', border: '1px solid rgba(246, 70, 93, 0.3)', color: '#F6465D' }}
+          style={{
+            background: 'rgba(246, 70, 93, 0.1)',
+            border: '1px solid rgba(246, 70, 93, 0.3)',
+            color: '#F6465D',
+          }}
           role="alert"
           data-testid="model-capability-error"
         >
@@ -566,11 +653,18 @@ function StandardProviderConfigForm({
 
       {/* Reasoning Effort */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
+        <label
+          className="flex items-center gap-2 text-sm font-semibold"
+          style={{ color: '#EAECEF' }}
+        >
           <Brain className="w-4 h-4" style={{ color: '#A78BFA' }} />
           {t('reasoningEffort', language)}
         </label>
-        <div className="grid grid-cols-5 gap-2" role="group" aria-label={t('reasoningEffort', language)}>
+        <div
+          className="grid grid-cols-5 gap-2"
+          role="group"
+          aria-label={t('reasoningEffort', language)}
+        >
           {REASONING_EFFORTS.map((effort) => {
             const selected = reasoningEffort === effort
             return (

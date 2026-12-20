@@ -1,7 +1,10 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronRight, RotateCcw, FileText } from 'lucide-react'
 import type { PromptSectionsConfig } from '../../types'
-import { promptSections as promptSectionsI18n, ts } from '../../i18n/strategy-translations'
+import {
+  promptSections as promptSectionsI18n,
+  ts,
+} from '../../i18n/strategy-translations'
 
 interface PromptSectionsEditorProps {
   config: PromptSectionsConfig | undefined
@@ -48,7 +51,9 @@ export function PromptSectionsEditor({
   disabled,
   language,
 }: PromptSectionsEditorProps) {
-  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
+  const [expandedSections, setExpandedSections] = useState<
+    Record<string, boolean>
+  >({
     role_definition: false,
     trading_frequency: false,
     entry_standards: false,
@@ -56,10 +61,26 @@ export function PromptSectionsEditor({
   })
 
   const sections = [
-    { key: 'role_definition', label: ts(promptSectionsI18n.roleDefinition, language), desc: ts(promptSectionsI18n.roleDefinitionDesc, language) },
-    { key: 'trading_frequency', label: ts(promptSectionsI18n.tradingFrequency, language), desc: ts(promptSectionsI18n.tradingFrequencyDesc, language) },
-    { key: 'entry_standards', label: ts(promptSectionsI18n.entryStandards, language), desc: ts(promptSectionsI18n.entryStandardsDesc, language) },
-    { key: 'decision_process', label: ts(promptSectionsI18n.decisionProcess, language), desc: ts(promptSectionsI18n.decisionProcessDesc, language) },
+    {
+      key: 'role_definition',
+      label: ts(promptSectionsI18n.roleDefinition, language),
+      desc: ts(promptSectionsI18n.roleDefinitionDesc, language),
+    },
+    {
+      key: 'trading_frequency',
+      label: ts(promptSectionsI18n.tradingFrequency, language),
+      desc: ts(promptSectionsI18n.tradingFrequencyDesc, language),
+    },
+    {
+      key: 'entry_standards',
+      label: ts(promptSectionsI18n.entryStandards, language),
+      desc: ts(promptSectionsI18n.entryStandardsDesc, language),
+    },
+    {
+      key: 'decision_process',
+      label: ts(promptSectionsI18n.decisionProcess, language),
+      desc: ts(promptSectionsI18n.decisionProcessDesc, language),
+    },
   ]
 
   const currentConfig = config || {}
@@ -103,7 +124,9 @@ export function PromptSectionsEditor({
           const sectionKey = key as keyof PromptSectionsConfig
           const isExpanded = expandedSections[key]
           const value = getValue(sectionKey)
-          const isModified = currentConfig[sectionKey] !== undefined && currentConfig[sectionKey] !== defaultSections[sectionKey]
+          const isModified =
+            currentConfig[sectionKey] !== undefined &&
+            currentConfig[sectionKey] !== defaultSections[sectionKey]
 
           return (
             <div
@@ -117,17 +140,29 @@ export function PromptSectionsEditor({
               >
                 <div className="flex items-center gap-2">
                   {isExpanded ? (
-                    <ChevronDown className="w-4 h-4" style={{ color: '#848E9C' }} />
+                    <ChevronDown
+                      className="w-4 h-4"
+                      style={{ color: '#848E9C' }}
+                    />
                   ) : (
-                    <ChevronRight className="w-4 h-4" style={{ color: '#848E9C' }} />
+                    <ChevronRight
+                      className="w-4 h-4"
+                      style={{ color: '#848E9C' }}
+                    />
                   )}
-                  <span className="text-sm font-medium" style={{ color: '#EAECEF' }}>
+                  <span
+                    className="text-sm font-medium"
+                    style={{ color: '#EAECEF' }}
+                  >
                     {label}
                   </span>
                   {isModified && (
                     <span
                       className="px-1.5 py-0.5 text-[10px] rounded"
-                      style={{ background: 'rgba(168, 85, 247, 0.15)', color: '#a855f7' }}
+                      style={{
+                        background: 'rgba(168, 85, 247, 0.15)',
+                        color: '#a855f7',
+                      }}
                     >
                       {ts(promptSectionsI18n.modified, language)}
                     </span>

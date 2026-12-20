@@ -38,7 +38,12 @@ export function MarketContextEditor({
         <div className="mt-3 space-y-2">
           {toggles.map(({ key }) => {
             const checked = !!config[key]
-            const labelKey = key === 'fear_greed' ? 'fearGreed' : key === 'news_sentiment' ? 'newsSentiment' : 'overview'
+            const labelKey =
+              key === 'fear_greed'
+                ? 'fearGreed'
+                : key === 'news_sentiment'
+                  ? 'newsSentiment'
+                  : 'overview'
             return (
               <label
                 key={key}
@@ -52,7 +57,9 @@ export function MarketContextEditor({
                   type="checkbox"
                   checked={checked}
                   disabled={disabled}
-                  onChange={(e) => onChange({ ...config, [key]: e.target.checked })}
+                  onChange={(e) =>
+                    onChange({ ...config, [key]: e.target.checked })
+                  }
                   className="mt-0.5 h-4 w-4 accent-sky-400"
                 />
                 <span>

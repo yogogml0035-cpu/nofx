@@ -61,20 +61,29 @@ describe('ModelConfigModal capability fields', () => {
 
   it('renders the saved context window and max output tokens', async () => {
     renderModal(vi.fn())
-    await waitFor(() => expect(input('model-context-window-input').value).toBe('1000000'))
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
     expect(input('model-max-output-input').value).toBe('65536')
   })
 
   it('echoes updated server values when reopened', async () => {
     const onSave = vi.fn()
     const view = renderModal(onSave)
-    await waitFor(() => expect(input('model-context-window-input').value).toBe('1000000'))
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
 
     view.rerender(
       <LanguageProvider>
         <ModelConfigModal
           allModels={supportedModels}
-          configuredModels={[configuredModel({ contextWindow: 128_000, maxOutputTokens: 32_000 })]}
+          configuredModels={[
+            configuredModel({
+              contextWindow: 128_000,
+              maxOutputTokens: 32_000,
+            }),
+          ]}
           editingModelId="deepseek"
           onSave={onSave}
           onDelete={() => {}}
@@ -83,17 +92,25 @@ describe('ModelConfigModal capability fields', () => {
         />
       </LanguageProvider>
     )
-    await waitFor(() => expect(input('model-context-window-input').value).toBe('128000'))
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('128000')
+    )
     expect(input('model-max-output-input').value).toBe('32000')
   })
 
   it('saves the configured capability values', async () => {
     const onSave = vi.fn()
     renderModal(onSave)
-    await waitFor(() => expect(input('model-context-window-input').value).toBe('1000000'))
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
 
-    fireEvent.change(input('model-context-window-input'), { target: { value: '128000' } })
-    fireEvent.change(input('model-max-output-input'), { target: { value: '65536' } })
+    fireEvent.change(input('model-context-window-input'), {
+      target: { value: '128000' },
+    })
+    fireEvent.change(input('model-max-output-input'), {
+      target: { value: '65536' },
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }))
 
     await waitFor(() =>
@@ -112,16 +129,22 @@ describe('ModelConfigModal capability fields', () => {
   it('rejects max output larger than the context window without saving', async () => {
     const onSave = vi.fn()
     renderModal(onSave)
-    await waitFor(() => expect(input('model-context-window-input').value).toBe('1000000'))
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
 
-    fireEvent.change(input('model-context-window-input'), { target: { value: '128000' } })
-    fireEvent.change(input('model-max-output-input'), { target: { value: '128001' } })
+    fireEvent.change(input('model-context-window-input'), {
+      target: { value: '128000' },
+    })
+    fireEvent.change(input('model-max-output-input'), {
+      target: { value: '128001' },
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }))
 
     await waitFor(() =>
-      expect(screen.getByTestId('model-capability-error').textContent).toContain(
-        'cannot exceed the context window'
-      )
+      expect(
+        screen.getByTestId('model-capability-error').textContent
+      ).toContain('cannot exceed the context window')
     )
     expect(onSave).not.toHaveBeenCalled()
   })
@@ -142,13 +165,19 @@ describe('ModelConfigModal capability fields', () => {
   it('rejects non-positive capability values', async () => {
     const onSave = vi.fn()
     renderModal(onSave)
-    await waitFor(() => expect(input('model-context-window-input').value).toBe('1000000'))
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
 
-    fireEvent.change(input('model-context-window-input'), { target: { value: '0' } })
+    fireEvent.change(input('model-context-window-input'), {
+      target: { value: '0' },
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }))
 
     await waitFor(() =>
-      expect(screen.getByTestId('model-capability-error').textContent).toContain('positive integers')
+      expect(
+        screen.getByTestId('model-capability-error').textContent
+      ).toContain('positive integers')
     )
     expect(onSave).not.toHaveBeenCalled()
   })

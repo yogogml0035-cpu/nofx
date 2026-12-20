@@ -148,10 +148,13 @@ export const translations = {
     configureAIModels: 'Configure AI Models',
     configureExchanges: 'Configure Exchanges',
     aiScanInterval: 'Scan interval (minutes)',
-    scanIntervalRecommend: 'Decisions run at this interval. When it matches a K-line period (5/15/30/60 minutes), a decision starts 5 seconds after that candle closes; otherwise the next decision waits this interval after the previous round finishes.',
+    scanIntervalRecommend:
+      'Decisions run at this interval. When it matches a K-line period (5/15/30/60 minutes), a decision starts 5 seconds after that candle closes; otherwise the next decision waits this interval after the previous round finishes.',
     scanCadence: 'Effective cadence: 5s after each {timeframe} candle close',
-    scanCadenceUnaligned: 'Effective cadence: {minutes} minutes after each round (not aligned to a candle close)',
-    scanCadenceGridCap: 'Grid cycles, including breakout, drawdown and daily-loss checks, stay capped at 5 minutes; longer intervals do not take effect.',
+    scanCadenceUnaligned:
+      'Effective cadence: {minutes} minutes after each round (not aligned to a candle close)',
+    scanCadenceGridCap:
+      'Grid cycles, including breakout, drawdown and daily-loss checks, stay capped at 5 minutes; longer intervals do not take effect.',
     useTestnet: 'Use Testnet',
     enabled: 'Enabled',
     save: 'Save',
@@ -1031,7 +1034,8 @@ export const translations = {
       loading: 'Loading model usage...',
       error: 'Failed to load model usage',
       empty: 'No model call recorded for this trader yet.',
-      emptyHelp: 'After the next model request, usage, attempts and charges will appear here.',
+      emptyHelp:
+        'After the next model request, usage, attempts and charges will appear here.',
       charges: 'Recorded charges',
       totalCharges: 'Total charges',
       currency: 'Currency',
@@ -1059,7 +1063,8 @@ export const translations = {
       attempt: 'Attempt',
       errorLabel: 'Error',
       providerSource: 'provider',
-      usageNote: 'Charges stay labeled estimate unless a provider bill exists; usage is shown only when the provider returned it.',
+      usageNote:
+        'Charges stay labeled estimate unless a provider bill exists; usage is shown only when the provider returned it.',
     },
 
     // Data Page
@@ -1205,10 +1210,13 @@ export const translations = {
       tokenTooltip: 'Compared with the model context window in effect',
       outputCapped: 'output capped at max output',
       renderedPromptNote: 'rendered prompt estimate (conservative tokenizer)',
-      upperBoundNote: 'conservative upper bound: no trader is bound yet (includes max positions)',
+      upperBoundNote:
+        'conservative upper bound: no trader is bound yet (includes max positions)',
       observedPromptNote: 'based on the last real runtime prompt observation',
-      observedPromptNotice: 'Basis: the last real runtime prompt input, which is larger than the configuration estimate.',
-      upperBoundNotice: 'No bound trader: showing the conservative upper bound, not the current live estimate.',
+      observedPromptNotice:
+        'Basis: the last real runtime prompt input, which is larger than the configuration estimate.',
+      upperBoundNotice:
+        'No bound trader: showing the conservative upper bound, not the current live estimate.',
     },
 
     // Metric Tooltip
@@ -1346,8 +1354,10 @@ export const translations = {
       maxOutputTokens: 'Max Output Tokens (incl. thinking)',
       maxOutputTokensHint:
         'Per-request output cap in tokens, including hidden thinking. When AI_MAX_TOKENS is set, the request sends the smaller of it and this value; the effort budget is also capped here. Defaults to 65,536; must not exceed the context window.',
-      capabilityPositive: 'Context window and max output tokens must be positive integers.',
-      capabilityExceedsWindow: 'Max output tokens cannot exceed the context window.',
+      capabilityPositive:
+        'Context window and max output tokens must be positive integers.',
+      capabilityExceedsWindow:
+        'Max output tokens cannot exceed the context window.',
     },
 
     // ExchangeConfigModal
@@ -1600,10 +1610,13 @@ export const translations = {
     configureAIModels: '配置AI模型',
     configureExchanges: '配置交易所',
     aiScanInterval: '扫描间隔（分钟）',
-    scanIntervalRecommend: '决策按此间隔运行；当间隔正好是 5/15/30/60 分钟时，会在对应 K 线收线后 5 秒触发；其他间隔在上一轮结束后再等待该间隔。',
+    scanIntervalRecommend:
+      '决策按此间隔运行；当间隔正好是 5/15/30/60 分钟时，会在对应 K 线收线后 5 秒触发；其他间隔在上一轮结束后再等待该间隔。',
     scanCadence: '实际节奏：每根 {timeframe} K 线收线后 5 秒',
-    scanCadenceUnaligned: '实际节奏：每轮结束后 {minutes} 分钟（不对齐 K 线收线）',
-    scanCadenceGridCap: '网格循环（含突破、回撤、日亏检查）固定不超过 5 分钟，更长的扫描间隔不会生效。',
+    scanCadenceUnaligned:
+      '实际节奏：每轮结束后 {minutes} 分钟（不对齐 K 线收线）',
+    scanCadenceGridCap:
+      '网格循环（含突破、回撤、日亏检查）固定不超过 5 分钟，更长的扫描间隔不会生效。',
     useTestnet: '使用测试网',
     enabled: '启用',
     save: '保存',
@@ -2465,7 +2478,8 @@ export const translations = {
       attempt: 'Attempt',
       errorLabel: '错误',
       providerSource: 'provider',
-      usageNote: '除非有 provider 账单，费用保持“估价”标签；只有 provider 返回 usage 时才展示真实用量。',
+      usageNote:
+        '除非有 provider 账单，费用保持“估价”标签；只有 provider 返回 usage 时才展示真实用量。',
     },
 
     // Data Page
@@ -2613,8 +2627,10 @@ export const translations = {
       renderedPromptNote: '按渲染 prompt 估算（保守 tokenizer）',
       upperBoundNote: '保守上界：尚未绑定机器人（按最大持仓数估算）',
       observedPromptNote: '按最近一次真实运行时观测',
-      observedPromptNotice: '当前基数来自最近一次真实运行时 prompt 输入，大于配置估算。',
-      upperBoundNotice: '尚未绑定机器人：这里显示的是保守上界，不是当前实时估算。',
+      observedPromptNotice:
+        '当前基数来自最近一次真实运行时 prompt 输入，大于配置估算。',
+      upperBoundNotice:
+        '尚未绑定机器人：这里显示的是保守上界，不是当前实时估算。',
     },
 
     // Metric Tooltip

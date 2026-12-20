@@ -26,7 +26,10 @@ describe('buildModelConfigPayload', () => {
     ]
 
     const payload = buildModelConfigPayload(models)
-    expect(Object.keys(payload.models).sort()).toEqual(['a_deepseek', 'b_deepseek'])
+    expect(Object.keys(payload.models).sort()).toEqual([
+      'a_deepseek',
+      'b_deepseek',
+    ])
     expect(payload.models.a_deepseek.context_window).toBe(1_000_000)
     expect(payload.models.b_deepseek.context_window).toBe(128_000)
     expect(payload.models.a_deepseek.max_output_tokens).toBe(65_536)

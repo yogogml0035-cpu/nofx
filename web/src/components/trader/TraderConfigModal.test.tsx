@@ -225,11 +225,12 @@ describe('TraderConfigModal – initial balance', () => {
   it.each([['zh', '当前本金（不含浮动盈亏）记为初始余额']])(
     'the create hint is translated in %s',
     async (language, createHint) => {
-    window.localStorage.setItem('language', language)
-    await renderModal({ isEditMode: false, traderData: null })
+      window.localStorage.setItem('language', language)
+      await renderModal({ isEditMode: false, traderData: null })
 
-    expect(screen.getByText(new RegExp(createHint))).toBeInTheDocument()
-  })
+      expect(screen.getByText(new RegExp(createHint))).toBeInTheDocument()
+    }
+  )
 })
 
 describe('TraderConfigModal – scan cadence', () => {
@@ -289,7 +290,9 @@ describe('TraderConfigModal – scan cadence', () => {
 
     const input = screen.getByLabelText('Scan interval (minutes)')
     fireEvent.change(input, { target: { value: '60' } })
-    expect(screen.getByTestId('trader-scan-cadence').textContent).toContain('1h')
+    expect(screen.getByTestId('trader-scan-cadence').textContent).toContain(
+      '1h'
+    )
 
     fireEvent.change(input, { target: { value: '7' } })
     expect(screen.getByTestId('trader-scan-cadence').textContent).toContain(

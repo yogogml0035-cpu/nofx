@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Activity, BarChart2, Clock, Info, Lock, TrendingUp } from 'lucide-react'
+import {
+  Activity,
+  BarChart2,
+  Clock,
+  Info,
+  Lock,
+  TrendingUp,
+} from 'lucide-react'
 import type { IndicatorConfig } from '../../types'
 
 interface IndicatorEditorProps {
@@ -9,7 +16,8 @@ interface IndicatorEditorProps {
   language: string
 }
 
-const t = (language: string, zh: string, en: string) => (language === 'zh' ? zh : en)
+const t = (language: string, zh: string, en: string) =>
+  language === 'zh' ? zh : en
 
 // Mirror the backend kline limits (store.MinKlineCount / store.MaxKlineCount).
 // MaxKlineCount is the Gate candlesticks per-query ceiling: 2000 points.
@@ -19,7 +27,10 @@ const DEFAULT_PRIMARY_COUNT = 20
 
 const normalizePrimaryCount = (raw: number): number => {
   if (!Number.isFinite(raw)) return DEFAULT_PRIMARY_COUNT
-  return Math.min(PRIMARY_COUNT_MAX, Math.max(PRIMARY_COUNT_MIN, Math.round(raw)))
+  return Math.min(
+    PRIMARY_COUNT_MAX,
+    Math.max(PRIMARY_COUNT_MIN, Math.round(raw))
+  )
 }
 
 const timeframes = [
@@ -46,22 +57,66 @@ const groupLabels: Record<string, string> = {
 
 const indicatorCards = [
   { key: 'enable_ema', label: 'EMA', hint: '20/50', color: '#F0B90B' },
-  { key: 'enable_macd', label: 'MACD', hint: 'trend momentum', color: '#a855f7' },
-  { key: 'enable_rsi', label: 'RSI', hint: 'overbought/oversold', color: '#F6465D' },
-  { key: 'enable_atr', label: 'ATR', hint: 'volatility risk', color: '#60a5fa' },
-  { key: 'enable_boll', label: 'BOLL', hint: 'range / breakout', color: '#ec4899' },
+  {
+    key: 'enable_macd',
+    label: 'MACD',
+    hint: 'trend momentum',
+    color: '#a855f7',
+  },
+  {
+    key: 'enable_rsi',
+    label: 'RSI',
+    hint: 'overbought/oversold',
+    color: '#F6465D',
+  },
+  {
+    key: 'enable_atr',
+    label: 'ATR',
+    hint: 'volatility risk',
+    color: '#60a5fa',
+  },
+  {
+    key: 'enable_boll',
+    label: 'BOLL',
+    hint: 'range / breakout',
+    color: '#ec4899',
+  },
 ] as const
 
 const marketContextCards = [
-  { key: 'enable_volume', label: 'Volume', hint: 'from exchange candle volume', color: '#c084fc' },
-  { key: 'enable_oi', label: 'Open Interest', hint: 'native exchange context when available', color: '#34d399' },
-  { key: 'enable_funding_rate', label: 'Funding', hint: 'perp funding context', color: '#fbbf24' },
+  {
+    key: 'enable_volume',
+    label: 'Volume',
+    hint: 'from exchange candle volume',
+    color: '#c084fc',
+  },
+  {
+    key: 'enable_oi',
+    label: 'Open Interest',
+    hint: 'native exchange context when available',
+    color: '#34d399',
+  },
+  {
+    key: 'enable_funding_rate',
+    label: 'Funding',
+    hint: 'perp funding context',
+    color: '#fbbf24',
+  },
 ] as const
 
-export function IndicatorEditor({ config, onChange, disabled, language }: IndicatorEditorProps) {
-  const selectedTimeframes = config.klines.selected_timeframes || [config.klines.primary_timeframe || '5m']
+export function IndicatorEditor({
+  config,
+  onChange,
+  disabled,
+  language,
+}: IndicatorEditorProps) {
+  const selectedTimeframes = config.klines.selected_timeframes || [
+    config.klines.primary_timeframe || '5m',
+  ]
   // 输入中的草稿保留原样（允许空串/多位输入），失焦时才归一，避免清空后继续输入被拼成 20xxxx。
-  const [primaryCountDraft, setPrimaryCountDraft] = useState<string | null>(null)
+  const [primaryCountDraft, setPrimaryCountDraft] = useState<string | null>(
+    null
+  )
 
   useEffect(() => {
     setPrimaryCountDraft(null)
@@ -97,8 +152,12 @@ export function IndicatorEditor({ config, onChange, disabled, language }: Indica
     const current = [...selectedTimeframes]
     const exists = current.includes(tf)
     if (exists && current.length === 1) return
-    const next = exists ? current.filter((item) => item !== tf) : [...current, tf].slice(0, 4)
-    const primary = next.includes(config.klines.primary_timeframe) ? config.klines.primary_timeframe : next[0]
+    const next = exists
+      ? current.filter((item) => item !== tf)
+      : [...current, tf].slice(0, 4)
+    const primary = next.includes(config.klines.primary_timeframe)
+      ? config.klines.primary_timeframe
+      : next[0]
     update({
       klines: {
         ...config.klines,
@@ -123,7 +182,9 @@ export function IndicatorEditor({ config, onChange, disabled, language }: Indica
       <div className="rounded-2xl border border-sky-400/20 bg-sky-500/5 p-4">
         <div className="flex items-center gap-2 text-nofx-text">
           <BarChart2 className="h-5 w-5 text-sky-300" />
-          <h3 className="font-semibold">{t(language, '真实行情输入', 'Real market inputs')}</h3>
+          <h3 className="font-semibold">
+            {t(language, '真实行情输入', 'Real market inputs')}
+          </h3>
         </div>
         <p className="mt-1 text-xs leading-5 text-nofx-text-muted">
           {t(
@@ -146,7 +207,11 @@ export function IndicatorEditor({ config, onChange, disabled, language }: Indica
               </span>
             </div>
             <p className="mt-1 text-xs text-nofx-text-muted">
-              {t(language, '来自交易所 K 线数据。最多选择 4 个时间周期。', 'From exchange candle data. Select up to 4 timeframes.')}
+              {t(
+                language,
+                '来自交易所 K 线数据。最多选择 4 个时间周期。',
+                'From exchange candle data. Select up to 4 timeframes.'
+              )}
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs text-nofx-text-muted">
@@ -163,7 +228,10 @@ export function IndicatorEditor({ config, onChange, disabled, language }: Indica
                 '10–2000；2000 是 Gate 单次取数上限，实际可用根数受模型上下文限制',
                 '10-2000; 2000 is the Gate per-query ceiling; usable bars depend on the model context limit'
               )}
-              value={primaryCountDraft ?? String(config.klines.primary_count || DEFAULT_PRIMARY_COUNT)}
+              value={
+                primaryCountDraft ??
+                String(config.klines.primary_count || DEFAULT_PRIMARY_COUNT)
+              }
               disabled={disabled}
               onChange={(e) => setPrimaryCountDraft(e.target.value)}
               onBlur={commitPrimaryCount}
@@ -175,29 +243,38 @@ export function IndicatorEditor({ config, onChange, disabled, language }: Indica
         <div className="space-y-3">
           {['scalp', 'intraday', 'swing', 'position'].map((group) => (
             <div key={group} className="flex items-center gap-3">
-              <span className="w-16 text-[11px] text-nofx-text-muted">{groupLabels[group]}</span>
+              <span className="w-16 text-[11px] text-nofx-text-muted">
+                {groupLabels[group]}
+              </span>
               <div className="flex flex-wrap gap-2">
-                {timeframes.filter((tf) => tf.group === group).map((tf) => {
-                  const selected = selectedTimeframes.includes(tf.value)
-                  const primary = config.klines.primary_timeframe === tf.value
-                  return (
-                    <button
-                      key={tf.value}
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => toggleTimeframe(tf.value)}
-                      onDoubleClick={() => setPrimary(tf.value)}
-                      className={`rounded-lg border px-3 py-1.5 text-xs transition-all ${
-                        selected
-                          ? 'border-nofx-gold bg-nofx-gold/10 text-nofx-gold'
-                          : 'border-white/10 bg-white/[0.02] text-nofx-text-muted hover:text-white'
-                      }`}
-                      title={primary ? 'Primary timeframe' : 'Double click selected item to make primary'}
-                    >
-                      {tf.label}{primary && ' ★'}
-                    </button>
-                  )
-                })}
+                {timeframes
+                  .filter((tf) => tf.group === group)
+                  .map((tf) => {
+                    const selected = selectedTimeframes.includes(tf.value)
+                    const primary = config.klines.primary_timeframe === tf.value
+                    return (
+                      <button
+                        key={tf.value}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => toggleTimeframe(tf.value)}
+                        onDoubleClick={() => setPrimary(tf.value)}
+                        className={`rounded-lg border px-3 py-1.5 text-xs transition-all ${
+                          selected
+                            ? 'border-nofx-gold bg-nofx-gold/10 text-nofx-gold'
+                            : 'border-white/10 bg-white/[0.02] text-nofx-text-muted hover:text-white'
+                        }`}
+                        title={
+                          primary
+                            ? 'Primary timeframe'
+                            : 'Double click selected item to make primary'
+                        }
+                      >
+                        {tf.label}
+                        {primary && ' ★'}
+                      </button>
+                    )
+                  })}
               </div>
             </div>
           ))}
@@ -211,7 +288,11 @@ export function IndicatorEditor({ config, onChange, disabled, language }: Indica
         </div>
         <div className="mb-3 flex items-start gap-2 rounded-xl bg-nofx-success/5 p-3 text-xs text-nofx-text-muted">
           <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-nofx-success" />
-          {t(language, '默认只给原始 K 线，AI 可以自己计算。需要固定指标时再开启。', 'Raw candles are enough by default; enable fixed indicators only when needed.')}
+          {t(
+            language,
+            '默认只给原始 K 线，AI 可以自己计算。需要固定指标时再开启。',
+            'Raw candles are enough by default; enable fixed indicators only when needed.'
+          )}
         </div>
         <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {indicatorCards.map(({ key, label, hint, color }) => {
@@ -223,13 +304,20 @@ export function IndicatorEditor({ config, onChange, disabled, language }: Indica
                 disabled={disabled}
                 onClick={() => toggleBool(key)}
                 className={`rounded-xl border p-3 text-left transition-all ${enabled ? 'bg-white/[0.04]' : 'bg-transparent hover:bg-white/[0.03]'}`}
-                style={{ borderColor: enabled ? `${color}66` : 'rgba(255,255,255,0.1)' }}
+                style={{
+                  borderColor: enabled ? `${color}66` : 'rgba(255,255,255,0.1)',
+                }}
               >
                 <div className="flex items-center justify-between text-sm font-medium text-nofx-text">
                   <span>{label}</span>
-                  <span className="h-2 w-2 rounded-full" style={{ background: enabled ? color : '#5E6673' }} />
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ background: enabled ? color : '#5E6673' }}
+                  />
                 </div>
-                <div className="mt-1 text-[11px] text-nofx-text-muted">{hint}</div>
+                <div className="mt-1 text-[11px] text-nofx-text-muted">
+                  {hint}
+                </div>
               </button>
             )
           })}
@@ -251,10 +339,16 @@ export function IndicatorEditor({ config, onChange, disabled, language }: Indica
                 disabled={disabled}
                 onClick={() => toggleBool(key)}
                 className={`rounded-xl border p-3 text-left transition-all ${enabled ? 'bg-white/[0.04]' : 'bg-transparent hover:bg-white/[0.03]'}`}
-                style={{ borderColor: enabled ? `${color}66` : 'rgba(255,255,255,0.1)' }}
+                style={{
+                  borderColor: enabled ? `${color}66` : 'rgba(255,255,255,0.1)',
+                }}
               >
-                <div className="text-sm font-medium text-nofx-text">{label}</div>
-                <div className="mt-1 text-[11px] text-nofx-text-muted">{hint}</div>
+                <div className="text-sm font-medium text-nofx-text">
+                  {label}
+                </div>
+                <div className="mt-1 text-[11px] text-nofx-text-muted">
+                  {hint}
+                </div>
               </button>
             )
           })}

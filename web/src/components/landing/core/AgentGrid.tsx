@@ -79,7 +79,8 @@ export default function AgentGrid() {
             </h2>
           </div>
           <div className="font-mono text-right text-xs text-zinc-500 max-w-xs">
-            CREATE AGENTS FOR CRYPTO PERPETUAL MARKETS. DESCRIBE THE STRATEGY IN ONE SENTENCE.
+            CREATE AGENTS FOR CRYPTO PERPETUAL MARKETS. DESCRIBE THE STRATEGY IN
+            ONE SENTENCE.
           </div>
         </div>
 

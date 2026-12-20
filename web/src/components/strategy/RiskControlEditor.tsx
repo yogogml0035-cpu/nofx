@@ -148,9 +148,16 @@ export function RiskControlEditor({
               <input
                 type="number"
                 // 旧配置可能存着 0/缺失：运行时会按默认 10% 处理，界面显示同一个值
-                value={config.position_percent && config.position_percent > 0 ? config.position_percent : 10}
+                value={
+                  config.position_percent && config.position_percent > 0
+                    ? config.position_percent
+                    : 10
+                }
                 onChange={(e) =>
-                  updateField('position_percent', parseFloat(e.target.value) || 10)
+                  updateField(
+                    'position_percent',
+                    parseFloat(e.target.value) || 10
+                  )
                 }
                 disabled={disabled}
                 min={1}
@@ -197,7 +204,10 @@ export function RiskControlEditor({
                 type="number"
                 value={config.min_risk_reward_ratio ?? 3}
                 onChange={(e) =>
-                  updateField('min_risk_reward_ratio', parseFloat(e.target.value) || 3)
+                  updateField(
+                    'min_risk_reward_ratio',
+                    parseFloat(e.target.value) || 3
+                  )
                 }
                 disabled={disabled}
                 min={1}
@@ -224,7 +234,10 @@ export function RiskControlEditor({
               {ts(riskControl.maxMarginUsageDesc, language)}
             </p>
             <div className="flex items-center gap-2">
-              <span className="w-12 text-center font-mono" style={{ color: '#0ECB81' }}>
+              <span
+                className="w-12 text-center font-mono"
+                style={{ color: '#0ECB81' }}
+              >
                 {Math.round((config.max_margin_usage ?? 0.9) * 100)}%
               </span>
               <span className="text-xs" style={{ color: '#848E9C' }}>
@@ -267,7 +280,10 @@ export function RiskControlEditor({
                 max={100}
                 className="flex-1 accent-green-500"
               />
-              <span className="w-12 text-center font-mono" style={{ color: '#0ECB81' }}>
+              <span
+                className="w-12 text-center font-mono"
+                style={{ color: '#0ECB81' }}
+              >
                 {config.min_confidence ?? 75}
               </span>
             </div>

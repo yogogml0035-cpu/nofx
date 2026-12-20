@@ -27,7 +27,9 @@ describe('TokenEstimateBar', () => {
       default_context_limit: 1_000_000,
       default_output_budget: 10_000,
     })
-    render(<TokenEstimateBar config={config} language="en" strategyId="strategy-1" />)
+    render(
+      <TokenEstimateBar config={config} language="en" strategyId="strategy-1" />
+    )
     await waitFor(() => expect(fetchMock).toHaveBeenCalled(), { timeout: 3000 })
     const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
     expect(body.strategy_id).toBe('strategy-1')
@@ -54,7 +56,9 @@ describe('TokenEstimateBar', () => {
 
     render(<TokenEstimateBar config={config} language="en" />)
 
-    await waitFor(() => expect(screen.getByText('283%')).toBeTruthy(), { timeout: 3000 })
+    await waitFor(() => expect(screen.getByText('283%')).toBeTruthy(), {
+      timeout: 3000,
+    })
   })
 
   it('shows exactly 100% as yellow, not red, because the gate allows equality', async () => {
@@ -81,7 +85,9 @@ describe('TokenEstimateBar', () => {
 
     render(<TokenEstimateBar config={config} language="en" />)
 
-    await waitFor(() => expect(screen.getByText('100%')).toBeTruthy(), { timeout: 3000 })
+    await waitFor(() => expect(screen.getByText('100%')).toBeTruthy(), {
+      timeout: 3000,
+    })
     const fill = screen.getByTestId('token-estimate-fill')
     const style = fill.getAttribute('style') || ''
     expect(style).toContain('240, 185, 11')
@@ -95,7 +101,9 @@ describe('TokenEstimateBar', () => {
       prompt_basis: 'rendered_prompt',
       model_limits: [],
       suggestions: [],
-      notices: ['All bound models are disabled; evaluating with the default 1M window; saving is not blocked'],
+      notices: [
+        'All bound models are disabled; evaluating with the default 1M window; saving is not blocked',
+      ],
       default_context_limit: 1_000_000,
       default_output_budget: 10_000,
     })
@@ -104,14 +112,13 @@ describe('TokenEstimateBar', () => {
 
     await waitFor(
       () =>
-        expect(screen.getByTestId('token-estimate-notice').textContent).toContain(
-          'All bound models are disabled'
-        ),
+        expect(
+          screen.getByTestId('token-estimate-notice').textContent
+        ).toContain('All bound models are disabled'),
       { timeout: 3000 }
     )
     expect(screen.getByText(/rendered prompt estimate/)).toBeTruthy()
   })
-
 
   it('labels the no-bound-trader estimate as a conservative upper bound (A5-07)', async () => {
     mockEstimate({
@@ -126,11 +133,16 @@ describe('TokenEstimateBar', () => {
 
     render(<TokenEstimateBar config={config} language="en" />)
 
-    const notice = await screen.findByTestId('token-estimate-upper-bound', {}, { timeout: 3000 })
+    const notice = await screen.findByTestId(
+      'token-estimate-upper-bound',
+      {},
+      { timeout: 3000 }
+    )
     expect(notice.textContent).toContain('conservative upper bound')
-    expect(screen.getByText(/conservative upper bound: no trader is bound yet/)).toBeTruthy()
+    expect(
+      screen.getByText(/conservative upper bound: no trader is bound yet/)
+    ).toBeTruthy()
   })
-
 
   it('labels an observed-dominated estimate as a runtime observation, not a render (A5-15)', async () => {
     mockEstimate({
@@ -156,10 +168,16 @@ describe('TokenEstimateBar', () => {
 
     render(<TokenEstimateBar config={config} language="en" />)
 
-    const notice = await screen.findByTestId('token-estimate-observed', {}, { timeout: 3000 })
+    const notice = await screen.findByTestId(
+      'token-estimate-observed',
+      {},
+      { timeout: 3000 }
+    )
     expect(notice.textContent).toContain('last real runtime prompt')
     expect(notice.textContent).toContain('configuration estimate')
-    expect(screen.getByText(/last real runtime prompt observation/)).toBeTruthy()
+    expect(
+      screen.getByText(/last real runtime prompt observation/)
+    ).toBeTruthy()
     expect(screen.queryByText(/render/i)).toBeNull()
   })
 
@@ -175,6 +193,8 @@ describe('TokenEstimateBar', () => {
     render(<TokenEstimateBar config={config} language="en" />)
 
     // (352,469 + 10,000) / 1,000,000 = 36%
-    await waitFor(() => expect(screen.getByText('36%')).toBeTruthy(), { timeout: 3000 })
+    await waitFor(() => expect(screen.getByText('36%')).toBeTruthy(), {
+      timeout: 3000,
+    })
   })
 })

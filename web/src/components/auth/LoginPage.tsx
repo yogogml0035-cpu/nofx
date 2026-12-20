@@ -93,14 +93,16 @@ export function LoginPage() {
             <h2 className="text-4xl xl:text-5xl font-bold tracking-tight text-white leading-[1.05]">
               {language === 'zh' ? (
                 <>
-                  AI 驱动的<br />
+                  AI 驱动的
+                  <br />
                   <span className="bg-gradient-to-r from-nofx-gold to-yellow-300 bg-clip-text text-transparent">
                     多市场交易终端
                   </span>
                 </>
               ) : (
                 <>
-                  AI-Powered<br />
+                  AI-Powered
+                  <br />
                   <span className="bg-gradient-to-r from-nofx-gold to-yellow-300 bg-clip-text text-transparent">
                     Trading Terminal
                   </span>
@@ -118,21 +120,15 @@ export function LoginPage() {
           <div className="relative grid grid-cols-3 gap-8 max-w-md">
             <Stat
               value="10+"
-              label={
-                language === 'zh' ? '交易所' : 'Exchanges'
-              }
+              label={language === 'zh' ? '交易所' : 'Exchanges'}
             />
             <Stat
               value="7"
-              label={
-                language === 'zh' ? 'AI 模型' : 'AI Models'
-              }
+              label={language === 'zh' ? 'AI 模型' : 'AI Models'}
             />
             <Stat
               value="24/7"
-              label={
-                language === 'zh' ? '全天候' : 'Always On'
-              }
+              label={language === 'zh' ? '全天候' : 'Always On'}
             />
           </div>
         </section>
@@ -207,7 +203,9 @@ export function LoginPage() {
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 transition-colors"
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-label={
+                      showPassword ? 'Hide password' : 'Show password'
+                    }
                   >
                     {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>

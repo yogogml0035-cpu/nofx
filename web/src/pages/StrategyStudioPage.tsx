@@ -52,7 +52,6 @@ import { t } from '../i18n/translations'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
 
-
 const strategyPromptTemplates = [
   '只做强势美股',
   '低波动稳健做多',
@@ -216,7 +215,11 @@ export function StrategyStudioPage() {
       selectedStrategyIDRef.current = nextSelected?.id || ''
 
       if (!hasChangesRef.current || !preservedSelection) {
-        setEditingConfig(nextSelected?.config ? normalizeStrategyConfig(nextSelected.config) : null)
+        setEditingConfig(
+          nextSelected?.config
+            ? normalizeStrategyConfig(nextSelected.config)
+            : null
+        )
       }
       if (!nextSelected) {
         setEditingConfig(null)
@@ -818,7 +821,9 @@ export function StrategyStudioPage() {
       content: currentAIConfig && (
         <MarketContextEditor
           config={currentAIConfig.market_context || {}}
-          onChange={(marketContext) => updateAIConfig('market_context', marketContext)}
+          onChange={(marketContext) =>
+            updateAIConfig('market_context', marketContext)
+          }
           disabled={selectedStrategy?.is_default}
           language={language}
         />
@@ -848,7 +853,9 @@ export function StrategyStudioPage() {
       content: currentAIConfig && (
         <RiskControlEditor
           config={currentAIConfig.risk_control}
-          onChange={(riskControl) => updateAIConfig('risk_control', riskControl)}
+          onChange={(riskControl) =>
+            updateAIConfig('risk_control', riskControl)
+          }
           disabled={selectedStrategy?.is_default}
           language={language}
         />
@@ -868,14 +875,21 @@ export function StrategyStudioPage() {
               : 'Strategy writing is simple: click a one-line template or type one trading idea.'}
           </p>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            {(language === 'zh' ? strategyPromptTemplates : strategyPromptTemplatesEn).map((template) => (
+            {(language === 'zh'
+              ? strategyPromptTemplates
+              : strategyPromptTemplatesEn
+            ).map((template) => (
               <button
                 key={template}
                 type="button"
                 disabled={selectedStrategy?.is_default}
                 onClick={() => updateAIConfig('custom_prompt', template)}
                 className="rounded-lg px-2 py-2 text-[11px] font-semibold transition hover:scale-[1.02] disabled:opacity-50"
-                style={{ background: 'rgba(96,165,250,0.12)', border: '1px solid rgba(96,165,250,0.28)', color: '#BFDBFE' }}
+                style={{
+                  background: 'rgba(96,165,250,0.12)',
+                  border: '1px solid rgba(96,165,250,0.28)',
+                  color: '#BFDBFE',
+                }}
               >
                 {template}
               </button>
@@ -885,7 +899,11 @@ export function StrategyStudioPage() {
             value={currentAIConfig.custom_prompt || ''}
             onChange={(e) => updateAIConfig('custom_prompt', e.target.value)}
             disabled={selectedStrategy?.is_default}
-            placeholder={language === 'zh' ? '例如：只做强趋势突破；避开财报/重大新闻；优先选择成交额高、波动清晰的标的。' : 'Example: trade only strong trend breakouts; avoid major news; prefer high-volume clean setups.'}
+            placeholder={
+              language === 'zh'
+                ? '例如：只做强趋势突破；避开财报/重大新闻；优先选择成交额高、波动清晰的标的。'
+                : 'Example: trade only strong trend breakouts; avoid major news; prefer high-volume clean setups.'
+            }
             className="w-full h-36 px-3 py-2 rounded-lg resize-none font-mono text-xs"
             style={{
               background: '#0B0E11',
@@ -896,9 +914,7 @@ export function StrategyStudioPage() {
         </div>
       ),
     },
-  ].filter(
-    (section) => section.forStrategyType === currentStrategyType
-  )
+  ].filter((section) => section.forStrategyType === currentStrategyType)
 
   return (
     <DeepVoidBackground className="h-[calc(100vh-64px)] flex flex-col bg-nofx-bg relative overflow-hidden">

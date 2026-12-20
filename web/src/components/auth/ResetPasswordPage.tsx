@@ -72,10 +72,7 @@ export function ResetPasswordPage() {
               className="flex items-center justify-between gap-3 rounded px-3 py-3 font-mono text-xs"
               style={{ background: '#0B0E11', border: '1px solid #2B3139' }}
             >
-              <code
-                className="break-all"
-                style={{ color: '#F0B90B' }}
-              >
+              <code className="break-all" style={{ color: '#F0B90B' }}>
                 {RESET_PASSWORD_COMMAND}
               </code>
               <button

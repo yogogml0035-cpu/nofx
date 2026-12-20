@@ -1,8 +1,21 @@
 import { useState, useEffect, useRef } from 'react'
-import type { AIModel, Exchange, CreateTraderRequest, Strategy, TraderConfigData } from '../../types'
+import type {
+  AIModel,
+  Exchange,
+  CreateTraderRequest,
+  Strategy,
+  TraderConfigData,
+} from '../../types'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
-import { Pencil, Plus, X as IconX, Sparkles, ExternalLink, UserPlus } from 'lucide-react'
+import {
+  Pencil,
+  Plus,
+  X as IconX,
+  Sparkles,
+  ExternalLink,
+  UserPlus,
+} from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
 import { NofxSelect } from '../ui/select'
 import { parseInitialBalance } from './traderUpdateRequest'
@@ -20,18 +33,22 @@ function getShortName(fullName: string): string {
 }
 
 function getStrategyAIConfig(strategy: Strategy) {
-  return strategy.config.ai_config || (
-    strategy.config.coin_source && strategy.config.risk_control
+  return (
+    strategy.config.ai_config ||
+    (strategy.config.coin_source && strategy.config.risk_control
       ? {
           coin_source: strategy.config.coin_source,
           risk_control: strategy.config.risk_control,
         }
-      : null
+      : null)
   )
 }
 
 // 交易所注册链接配置：仅 Gate 保留推荐位（D4），其余为官方注册页
-const EXCHANGE_REGISTRATION_LINKS: Record<string, { url: string; hasReferral?: boolean }> = {
+const EXCHANGE_REGISTRATION_LINKS: Record<
+  string,
+  { url: string; hasReferral?: boolean }
+> = {
   binance: { url: 'https://www.binance.com/join' },
   okx: { url: 'https://www.okx.com/join' },
   bybit: { url: 'https://www.bybit.com/register' },
@@ -108,7 +125,9 @@ export function TraderConfigModal({
   const [isSaving, setIsSaving] = useState(false)
   const [strategies, setStrategies] = useState<Strategy[]>([])
   // 已用哪个 trader 初始化过表单；首屏由 useState 初始化器完成，effect 只处理切换/重开。
-  const initializedTraderID = useRef<string | null>(traderData?.trader_id ?? null)
+  const initializedTraderID = useRef<string | null>(
+    traderData?.trader_id ?? null
+  )
   // 用户是否亲手选过策略（包括“手动配置”的空选项）。空值与“还没选”必须区分，
   // 否则策略列表请求返回时会把用户明确选择的空策略覆盖成默认激活策略。
   const strategyTouched = useRef(false)
@@ -117,16 +136,19 @@ export function TraderConfigModal({
   useEffect(() => {
     const fetchStrategies = async () => {
       try {
-        const result = await httpClient.get<{ strategies: Strategy[] }>('/api/strategies')
+        const result = await httpClient.get<{ strategies: Strategy[] }>(
+          '/api/strategies'
+        )
         if (result.success && result.data?.strategies) {
           const strategyList = result.data.strategies
           setStrategies(strategyList)
           // 创建模式没有选策略时默认选中激活的策略。用函数式更新并检查当前值：
           // 请求返回前用户已经手动选过策略（包括空选项）时，不能覆盖用户的选择。
           if (!isEditMode) {
-            setFormData(prev => {
+            setFormData((prev) => {
               if (strategyTouched.current || prev.strategy_id) return prev
-              const fallbackStrategy = strategyList.find(s => s.is_active) || strategyList[0]
+              const fallbackStrategy =
+                strategyList.find((s) => s.is_active) || strategyList[0]
               return fallbackStrategy
                 ? { ...prev, strategy_id: fallbackStrategy.id }
                 : prev
@@ -217,17 +239,18 @@ export function TraderConfigModal({
 
       await onSave(saveData)
     } catch (error) {
-       console.error(t('saveFailed', language) + ':', error)
+      console.error(t('saveFailed', language) + ':', error)
     } finally {
       setIsSaving(false)
     }
   }
 
-  const selectedStrategy = strategies.find(s => s.id === formData.strategy_id)
+  const selectedStrategy = strategies.find((s) => s.id === formData.strategy_id)
   // 扫描节奏由扫描间隔决定；只有间隔正好等于某个 K 线周期时才对收线对齐。
   // 主周期只用于分析取数，不再决定多久决策一次（2026-11-27 修订 D17）。
   // 网格策略的循环带着突破/回撤/日亏检查，后端固定封顶 5 分钟，这里显示实际生效的节奏。
-  const isGridStrategy = selectedStrategy?.config.strategy_type === 'grid_trading'
+  const isGridStrategy =
+    selectedStrategy?.config.strategy_type === 'grid_trading'
   const normalizedScanMinutes = normalizeScanIntervalMinutes(
     formData.scan_interval_minutes
   )
@@ -255,10 +278,14 @@ export function TraderConfigModal({
             </div>
             <div>
               <h2 className="text-xl font-bold text-[#EAECEF]">
-                {isEditMode ? t('editTrader', language) : t('createTrader', language)}
+                {isEditMode
+                  ? t('editTrader', language)
+                  : t('createTrader', language)}
               </h2>
               <p className="text-sm text-[#848E9C] mt-1">
-                {isEditMode ? t('editTraderConfig', language) : t('selectStrategyAndConfigParams', language)}
+                {isEditMode
+                  ? t('editTraderConfig', language)
+                  : t('selectStrategyAndConfigParams', language)}
               </p>
             </div>
           </div>
@@ -278,7 +305,8 @@ export function TraderConfigModal({
           {/* Basic Info */}
           <div className="bg-[#0B0E11] border border-[#2B3139] rounded-lg p-5">
             <h3 className="text-lg font-semibold text-[#EAECEF] mb-5 flex items-center gap-2">
-              <span className="text-[#F0B90B]">1</span> {t('basicConfig', language)}
+              <span className="text-[#F0B90B]">1</span>{' '}
+              {t('basicConfig', language)}
             </h3>
             <div className="space-y-4">
               <div>
@@ -292,19 +320,17 @@ export function TraderConfigModal({
                     handleInputChange('trader_name', e.target.value)
                   }
                   className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none"
-                   placeholder={t('enterTraderNamePlaceholder', language)}
+                  placeholder={t('enterTraderNamePlaceholder', language)}
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="text-sm text-[#EAECEF] block mb-2">
-                  {t('aiModelRequired', language)}
+                    {t('aiModelRequired', language)}
                   </label>
                   <NofxSelect
                     value={formData.ai_model}
-                    onChange={(val) =>
-                      handleInputChange('ai_model', val)
-                    }
+                    onChange={(val) => handleInputChange('ai_model', val)}
                     className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF]"
                     options={availableModels.map((model) => ({
                       value: model.id,
@@ -314,7 +340,7 @@ export function TraderConfigModal({
                 </div>
                 <div>
                   <label className="text-sm text-[#EAECEF] block mb-2">
-                  {t('exchangeRequired', language)}
+                    {t('exchangeRequired', language)}
                   </label>
                   <NofxSelect
                     value={formData.exchange_id}
@@ -322,35 +348,44 @@ export function TraderConfigModal({
                     className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF]"
                     options={availableExchanges.map((exchange) => ({
                       value: exchange.id,
-                      label: getShortName(exchange.name || exchange.exchange_type || exchange.id).toUpperCase()
-                        + (exchange.account_name ? ` - ${exchange.account_name}` : ''),
+                      label:
+                        getShortName(
+                          exchange.name || exchange.exchange_type || exchange.id
+                        ).toUpperCase() +
+                        (exchange.account_name
+                          ? ` - ${exchange.account_name}`
+                          : ''),
                     }))}
                   />
                   {/* Exchange Registration Link */}
-                  {formData.exchange_id && (() => {
-                    // Find the selected exchange to get its type
-                    const selectedExchange = availableExchanges.find(e => e.id === formData.exchange_id)
-                    const exchangeType = selectedExchange?.exchange_type?.toLowerCase() || ''
-                    const regLink = EXCHANGE_REGISTRATION_LINKS[exchangeType]
-                    if (!regLink) return null
-                    return (
-                      <a
-                        href={regLink.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-2 inline-flex items-center gap-1.5 text-xs text-[#848E9C] hover:text-[#F0B90B] transition-colors"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>{t('noExchangeAccount', language)}</span>
-                        {regLink.hasReferral && (
-                          <span className="px-1.5 py-0.5 bg-[#F0B90B]/10 text-[#F0B90B] rounded text-[10px]">
-                            {t('discount', language)}
-                          </span>
-                        )}
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )
-                  })()}
+                  {formData.exchange_id &&
+                    (() => {
+                      // Find the selected exchange to get its type
+                      const selectedExchange = availableExchanges.find(
+                        (e) => e.id === formData.exchange_id
+                      )
+                      const exchangeType =
+                        selectedExchange?.exchange_type?.toLowerCase() || ''
+                      const regLink = EXCHANGE_REGISTRATION_LINKS[exchangeType]
+                      if (!regLink) return null
+                      return (
+                        <a
+                          href={regLink.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-2 inline-flex items-center gap-1.5 text-xs text-[#848E9C] hover:text-[#F0B90B] transition-colors"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>{t('noExchangeAccount', language)}</span>
+                          {regLink.hasReferral && (
+                            <span className="px-1.5 py-0.5 bg-[#F0B90B]/10 text-[#F0B90B] rounded text-[10px]">
+                              {t('discount', language)}
+                            </span>
+                          )}
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )
+                    })()}
                 </div>
               </div>
             </div>
@@ -359,7 +394,8 @@ export function TraderConfigModal({
           {/* Strategy Selection */}
           <div className="bg-[#0B0E11] border border-[#2B3139] rounded-lg p-5">
             <h3 className="text-lg font-semibold text-[#EAECEF] mb-5 flex items-center gap-2">
-              <span className="text-[#F0B90B]">2</span> {t('selectTradingStrategy', language)}
+              <span className="text-[#F0B90B]">2</span>{' '}
+              {t('selectTradingStrategy', language)}
               <Sparkles className="w-4 h-4 text-[#F0B90B]" />
             </h3>
             <div className="space-y-4">
@@ -378,13 +414,20 @@ export function TraderConfigModal({
                     { value: '', label: t('noStrategyManual', language) },
                     ...strategies.map((strategy) => ({
                       value: strategy.id,
-                      label: strategy.name + (strategy.is_active ? t('strategyActive', language) : '') + (strategy.is_default ? t('strategyDefault', language) : ''),
+                      label:
+                        strategy.name +
+                        (strategy.is_active
+                          ? t('strategyActive', language)
+                          : '') +
+                        (strategy.is_default
+                          ? t('strategyDefault', language)
+                          : ''),
                     })),
                   ]}
                 />
                 {strategies.length === 0 && (
-                    <p className="text-xs text-[#848E9C] mt-2">
-                      {t('noStrategyHint', language)}
+                  <p className="text-xs text-[#848E9C] mt-2">
+                    {t('noStrategyHint', language)}
                   </p>
                 )}
               </div>
@@ -403,29 +446,50 @@ export function TraderConfigModal({
                     )}
                   </div>
                   <p className="text-sm text-[#848E9C] mb-2">
-                    {selectedStrategy.description || (language === 'zh' ? '无描述' : 'No description')}
+                    {selectedStrategy.description ||
+                      (language === 'zh' ? '无描述' : 'No description')}
                   </p>
-                  {selectedStrategy.config.strategy_type === 'grid_trading' && selectedStrategy.config.grid_config ? (
+                  {selectedStrategy.config.strategy_type === 'grid_trading' &&
+                  selectedStrategy.config.grid_config ? (
                     <div className="grid grid-cols-2 gap-2 text-xs text-[#848E9C]">
-                      <div>{language === 'zh' ? '交易对' : 'Symbol'}: {selectedStrategy.config.grid_config.symbol || '-'}</div>
-                      <div>{language === 'zh' ? '网格数' : 'Grids'}: {selectedStrategy.config.grid_config.grid_count}</div>
-                    </div>
-                  ) : (() => {
-                    const aiConfig = getStrategyAIConfig(selectedStrategy)
-                    if (!aiConfig) return null
-                    return (
-                      <div className="grid grid-cols-2 gap-2 text-xs text-[#848E9C]">
-                        <div>
-                          {t('coinSource', language)}: {(aiConfig.coin_source.static_coins?.length || 0) > 0
-                            ? (language === 'zh' ? `自选 ${aiConfig.coin_source.static_coins!.length} 个标的` : `${aiConfig.coin_source.static_coins!.length} selected symbols`)
-                            : (language === 'zh' ? '自选标的' : 'Selected symbols')}
-                        </div>
-                        <div>
-                          {t('marginLimit', language)}: {((aiConfig.risk_control?.max_margin_usage || 0.9) * 100).toFixed(0)}%
-                        </div>
+                      <div>
+                        {language === 'zh' ? '交易对' : 'Symbol'}:{' '}
+                        {selectedStrategy.config.grid_config.symbol || '-'}
                       </div>
-                    )
-                  })()}
+                      <div>
+                        {language === 'zh' ? '网格数' : 'Grids'}:{' '}
+                        {selectedStrategy.config.grid_config.grid_count}
+                      </div>
+                    </div>
+                  ) : (
+                    (() => {
+                      const aiConfig = getStrategyAIConfig(selectedStrategy)
+                      if (!aiConfig) return null
+                      return (
+                        <div className="grid grid-cols-2 gap-2 text-xs text-[#848E9C]">
+                          <div>
+                            {t('coinSource', language)}:{' '}
+                            {(aiConfig.coin_source.static_coins?.length || 0) >
+                            0
+                              ? language === 'zh'
+                                ? `自选 ${aiConfig.coin_source.static_coins!.length} 个标的`
+                                : `${aiConfig.coin_source.static_coins!.length} selected symbols`
+                              : language === 'zh'
+                                ? '自选标的'
+                                : 'Selected symbols'}
+                          </div>
+                          <div>
+                            {t('marginLimit', language)}:{' '}
+                            {(
+                              (aiConfig.risk_control?.max_margin_usage || 0.9) *
+                              100
+                            ).toFixed(0)}
+                            %
+                          </div>
+                        </div>
+                      )
+                    })()
+                  )}
                 </div>
               )}
             </div>
@@ -434,7 +498,8 @@ export function TraderConfigModal({
           {/* Trading Parameters */}
           <div className="bg-[#0B0E11] border border-[#2B3139] rounded-lg p-5">
             <h3 className="text-lg font-semibold text-[#EAECEF] mb-5 flex items-center gap-2">
-              <span className="text-[#F0B90B]">3</span> {t('tradingParams', language)}
+              <span className="text-[#F0B90B]">3</span>{' '}
+              {t('tradingParams', language)}
             </h3>
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
@@ -495,11 +560,19 @@ export function TraderConfigModal({
                     {t('scanIntervalRecommend', language)}
                   </p>
                   {alignedScanTimeframe ? (
-                    <p className="text-xs text-[#F0B90B] mt-1" data-testid="trader-scan-cadence">
-                      {t('scanCadence', language, { timeframe: alignedScanTimeframe })}
+                    <p
+                      className="text-xs text-[#F0B90B] mt-1"
+                      data-testid="trader-scan-cadence"
+                    >
+                      {t('scanCadence', language, {
+                        timeframe: alignedScanTimeframe,
+                      })}
                     </p>
                   ) : (
-                    <p className="text-xs text-[#848E9C] mt-1" data-testid="trader-scan-cadence">
+                    <p
+                      className="text-xs text-[#848E9C] mt-1"
+                      data-testid="trader-scan-cadence"
+                    >
                       {t('scanCadenceUnaligned', language, {
                         minutes: effectiveScanMinutes,
                       })}
@@ -529,7 +602,9 @@ export function TraderConfigModal({
                   <button
                     type="button"
                     aria-pressed={formData.show_in_competition}
-                    onClick={() => handleInputChange('show_in_competition', true)}
+                    onClick={() =>
+                      handleInputChange('show_in_competition', true)
+                    }
                     className={`flex-1 px-3 py-2 rounded text-sm ${
                       formData.show_in_competition
                         ? 'bg-[#F0B90B] text-black'
@@ -541,7 +616,9 @@ export function TraderConfigModal({
                   <button
                     type="button"
                     aria-pressed={!formData.show_in_competition}
-                    onClick={() => handleInputChange('show_in_competition', false)}
+                    onClick={() =>
+                      handleInputChange('show_in_competition', false)
+                    }
                     className={`flex-1 px-3 py-2 rounded text-sm ${
                       !formData.show_in_competition
                         ? 'bg-[#F0B90B] text-black'
@@ -551,8 +628,8 @@ export function TraderConfigModal({
                     {t('hide', language)}
                   </button>
                 </div>
-                  <p className="text-xs text-[#848E9C] mt-1">
-                    {t('hiddenInCompetition', language)}
+                <p className="text-xs text-[#848E9C] mt-1">
+                  {t('hiddenInCompetition', language)}
                 </p>
               </div>
 
@@ -619,10 +696,8 @@ export function TraderConfigModal({
                   </span>
                 </div>
               )}
-
             </div>
           </div>
-
         </div>
 
         {/* Footer */}
@@ -645,7 +720,11 @@ export function TraderConfigModal({
               }
               className="px-8 py-3 bg-gradient-to-r from-[#F0B90B] to-[#E1A706] text-black rounded-lg hover:from-[#E1A706] hover:to-[#D4951E] transition-all duration-200 disabled:bg-[#848E9C] disabled:cursor-not-allowed font-medium shadow-lg"
             >
-              {isSaving ? t('saving', language) : isEditMode ? t('editTrader', language) : t('createTraderButton', language)}
+              {isSaving
+                ? t('saving', language)
+                : isEditMode
+                  ? t('editTrader', language)
+                  : t('createTraderButton', language)}
             </button>
           )}
         </div>

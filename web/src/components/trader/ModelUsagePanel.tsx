@@ -45,7 +45,6 @@ export function ModelUsagePanel({ traderId }: ModelUsagePanelProps) {
       active = false
     }
     // language only affects labels; data is trader-scoped.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [traderId])
 
   const summary = useMemo(() => {

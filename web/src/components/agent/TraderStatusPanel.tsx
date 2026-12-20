@@ -19,7 +19,8 @@ export function TraderStatusPanel() {
       void mutate()
     }
     window.addEventListener('agent-config-refresh', handleRefresh)
-    return () => window.removeEventListener('agent-config-refresh', handleRefresh)
+    return () =>
+      window.removeEventListener('agent-config-refresh', handleRefresh)
   }, [mutate])
 
   if (!user || !token) {
@@ -88,9 +89,7 @@ export function TraderStatusPanel() {
               )}
             </div>
             <div>
-              <div
-                style={{ fontSize: 13, fontWeight: 600, color: '#eaeaf0' }}
-              >
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#eaeaf0' }}>
                 {trader.trader_name}
               </div>
               <div style={{ fontSize: 10, color: '#5c5c72' }}>

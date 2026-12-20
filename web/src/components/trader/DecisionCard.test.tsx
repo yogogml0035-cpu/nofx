@@ -39,7 +39,7 @@ describe('DecisionCard partial close', () => {
               leverage: 0,
               price: 0.05438,
               close_percent: 50,
-              order_id: 56013526826240751,
+              order_id: 56013526826240752,
               timestamp: '2026-11-25T08:00:00Z',
               success: true,
             },
