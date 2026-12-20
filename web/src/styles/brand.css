@@ -1594,3 +1594,8 @@ html {
     flex-wrap: wrap;
   }
 }
+
+/* T12 landing: keep the nine local exchange names off the viewport edge. */
+.flow-exchanges-local {
+  padding-inline: 48px;
+}
