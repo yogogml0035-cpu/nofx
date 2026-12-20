@@ -82,6 +82,9 @@ Welcome to the NOFX documentation! This page helps you find the right documentat
 |----------|-------------|------|
 | [Architecture Overview (EN)](architecture/README.md) | System architecture, modules, and design | 系统架构、模块和设计 |
 | [Architecture Overview (中文)](architecture/README.zh-CN.md) | 系统架构、模块和设计 | System architecture overview |
+| [Engineering Guidelines](engineering/BACKEND_QUALITY_GUIDELINES.md) | Backend quality standards and exchange adapter contracts | 后端质量规范与适配器契约 |
+| [Engineering Thinking Guides](engineering/ENGINEERING_THINKING_GUIDES.md) | Reuse, cross-layer, review and testing checklists | 复用、跨层、审查与测试清单 |
+| [Gate Research and Evidence](research/gate/) | Gate API research and live-check evidence | Gate 文档调研与实盘验证证据 |
 | API Reference *(coming soon)* | HTTP API documentation | HTTP API 文档 |
 | Database Schema *(coming soon)* | SQLite database structure | SQLite 数据库结构 |
 | Testing Guide *(coming soon)* | How to write tests | 如何编写测试 |

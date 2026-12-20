@@ -1,12 +1,12 @@
 package gate
 
 // 止损止盈管理：每轮读取持仓当前的止损止盈（来源是未触发条件单），按模型给出的新价格
-// 撤旧建新。条件单改单接口不可用（子任务 3 research H.2：新路径 404、旧路径 code 1077），
+// 撤旧建新。条件单改单接口不可用（docs/research/gate/gate-price-order-docs.md H.2：新路径 404、旧路径 code 1077），
 // 改单只能撤销旧单再挂新单；执行顺序是「先挂新单并核对 → 撤旧单 → 核对旧单不存在」，
 // 失败时撤销新单恢复原保护——任何时刻仓位都保留同类型的保护单（保护不变量）。
 // 触发价必须对齐合约价格步长：不对齐的触发价随单 tpsl 会被接受但不创建条件单（F44），
 // 仓位级条件单会被交易所直接拒绝。
-// 文档依据：子任务 3 research/gate-price-order-docs.md；本子任务 probe/ 的真实探针。
+// 文档依据：docs/research/gate/gate-price-order-docs.md。
 
 import (
 	"errors"

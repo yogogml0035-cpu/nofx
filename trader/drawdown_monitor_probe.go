@@ -2,10 +2,10 @@
 
 package trader
 
-// 子任务 drawdown-monitor 的真实验证桥（计划文档 10.2 第 6 行「带仓的只读真实读数」）：
-// 把未导出的回撤监控入口暴露给任务 probe/ 目录下的独立脚本。
+// 回撤监控的真实验证桥（计划文档 10.2 第 6 行「带仓的只读真实读数」）：
+// 把未导出的回撤监控入口暴露给独立验证脚本。
 // 只参与带 livecheck tag 的构建；正常构建、make test、make build 都不编译这个文件
-// （探针代码不进构建产物与单元测试，规格 backend/quality-guidelines.md 的探针分离约定）。
+// （探针代码不进构建产物与单元测试，遵循 docs/engineering/BACKEND_QUALITY_GUIDELINES.md 的探针分离约定）。
 // 真实验证不构造 store（无 sqlite）：归属判定的 DB 子句由单元测试覆盖（临时库 + 真实查询），
 // 这里的归属走网格子句——网格品种上的持仓视为本 trader 开出的。
 

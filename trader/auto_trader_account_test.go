@@ -1,6 +1,6 @@
 package trader
 
-// 账户读数在交易路径上的单元测试（子任务 account-equity）：本金、可用于合约的额度、权益只经
+// 账户读数在交易路径上的单元测试：本金、可用于合约的额度、权益只经
 // types.ParseAccountBalance 得出；初始资金不大于 0 时以当前本金重建并写回，读不到就不加载。
 
 import (

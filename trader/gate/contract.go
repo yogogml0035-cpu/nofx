@@ -33,12 +33,12 @@ type ContractSpec struct {
 	Name             string // 合约名，如 ETH_USDT
 	QuantoMultiplier string // 一张合约对应的标的币数量
 	// 最小下单张数，取作张数的最小步长。这是设计推论：官方资料没有写明张数必须是它的整数倍，
-	// 见任务 design.md 的“文档依据”
+	// 见 docs/research/gate/gate-contract-size-docs.md 的“文档依据”
 	SizeStep           string
 	SizeMax            string // 单笔订单的最大张数（order_size_max）
 	MarketOrderSizeMax string // 市价单的最大张数（market_order_size_max）；交易所未设置为 "0"，此时按 SizeMax 计
 	// PriceTick 触发价的最小价格步长（order_price_round）。条件单的触发价必须是它的整数倍：
-	// 不对齐时交易所会接受随单 tpsl 字段却不创建条件单（子任务 11 真实探针，F44）
+	// 不对齐时交易所会接受随单 tpsl 字段却不创建条件单（F44 真实探针）
 	PriceTick string
 
 	multiplier *big.Rat
@@ -172,7 +172,7 @@ const (
 
 // AlignTriggerPrice 把触发价对齐到合约的最小价格步长，返回与步长同精度的十进制字符串与精确值。
 // 交易所要求触发价是 order_price_round 的整数倍：不对齐时随单 tpsl 会被接受但不创建条件单
-// （子任务 11 真实探针，计划文档 F44），仓位级条件单则直接拒绝。对齐方向由调用方按保护语义
+// （F44 真实探针，计划文档 F44），仓位级条件单则直接拒绝。对齐方向由调用方按保护语义
 // 选择（止损向现价收紧、止盈远离现价），对齐后是否仍在现价正确一侧由调用方复核。
 func (s ContractSpec) AlignTriggerPrice(price float64, direction PriceAlignDirection) (string, *big.Rat, error) {
 	if err := s.check(); err != nil {

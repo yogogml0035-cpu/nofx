@@ -1,6 +1,6 @@
 package market
 
-// Gate 合约公开行情取数（子任务 12）：K 线与 ticker。只走 Gate，不回退其他数据源（D1）。
+// Gate 合约公开行情取数：K 线与 ticker。只走 Gate，不回退其他数据源（D1）。
 // 成交量口径是成交额（sum，USDT），不是合约张数（D6）；周期只用 D25 的保留集合。
 // 公开行情无需认证；接口字段以 Gate 官方 Go SDK v7.2.184 的模型为准（文档站本机不可达）：
 // FuturesCandlestick{t,v,c,h,l,o,sum} 与 FuturesTicker{contract,last,change_percentage,volume_24h_quote}。
