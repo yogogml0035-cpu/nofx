@@ -32,19 +32,6 @@ const labels = {
     setupFailed: 'Setup failed, please try again',
     singleUser: 'Single-user system — this is the only account',
   },
-  id: {
-    welcome: 'Selamat Datang di NOFX',
-    subtitle: 'Buat akun untuk memulai',
-    email: 'Email',
-    emailPlaceholder: 'you@example.com',
-    password: 'Kata Sandi',
-    passwordPlaceholder: 'Minimal 8 karakter',
-    passwordError: 'Kata sandi minimal 8 karakter',
-    submit: 'Mulai',
-    submitting: 'Membuat akun...',
-    setupFailed: 'Gagal membuat akun, coba lagi',
-    singleUser: 'Sistem pengguna tunggal — ini satu-satunya akun',
-  },
 } as const
 
 export function SetupPage() {
@@ -63,7 +50,7 @@ export function SetupPage() {
     localStorage.removeItem('user_id')
   }, [])
 
-  const l = labels[language as keyof typeof labels] || labels.en
+  const l = labels[language]
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()

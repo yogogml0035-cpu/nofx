@@ -8,7 +8,7 @@ import type { TraderInfo } from '../../types'
 // must show it next to (not instead of) the "Stopped" toast.
 
 const h = vi.hoisted(() => ({
-  language: 'zh' as 'zh' | 'en' | 'id',
+  language: 'zh' as 'zh' | 'en',
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   trader: {
@@ -70,16 +70,14 @@ vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'user-1' }, token: 'token-1' }),
 }))
 
-const stoppedLabel: Record<'zh' | 'en' | 'id', string> = {
+const stoppedLabel: Record<'zh' | 'en', string> = {
   zh: '已停止',
   en: 'Stopped',
-  id: 'Dihentikan',
 }
 
-const stopButtonLabel: Record<'zh' | 'en' | 'id', string> = {
+const stopButtonLabel: Record<'zh' | 'en', string> = {
   zh: '停止',
   en: 'Stop',
-  id: 'Berhenti',
 }
 
 beforeEach(() => {
@@ -91,10 +89,7 @@ beforeEach(() => {
   vi.mocked(api.getExchangeAccountState).mockResolvedValue({ states: {} })
 })
 
-async function stopTraderThroughUI(
-  language: 'zh' | 'en' | 'id',
-  warning?: string
-) {
+async function stopTraderThroughUI(language: 'zh' | 'en', warning?: string) {
   h.language = language
   vi.mocked(api.stopTrader).mockResolvedValue(
     warning ? { message: 'Trader stopped', warning } : {}
@@ -121,16 +116,6 @@ describe('AITradersPage stop warning', () => {
     await stopTraderThroughUI('en', warning)
     await waitFor(() =>
       expect(h.toastSuccess).toHaveBeenCalledWith(stoppedLabel.en)
-    )
-    expect(h.toastWarning).toHaveBeenCalledWith(warning)
-  })
-
-  it('shows the localized in-flight warning in id', async () => {
-    const warning =
-      'Dihentikan. Permintaan yang sudah terkirim ke bursa tidak dapat dibatalkan dan mungkin masih tereksekusi.'
-    await stopTraderThroughUI('id', warning)
-    await waitFor(() =>
-      expect(h.toastSuccess).toHaveBeenCalledWith(stoppedLabel.id)
     )
     expect(h.toastWarning).toHaveBeenCalledWith(warning)
   })

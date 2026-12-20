@@ -98,13 +98,6 @@ export function LoginPage() {
                     多市场交易终端
                   </span>
                 </>
-              ) : language === 'id' ? (
-                <>
-                  Terminal Trading<br />
-                  <span className="bg-gradient-to-r from-nofx-gold to-yellow-300 bg-clip-text text-transparent">
-                    Multi-Pasar AI
-                  </span>
-                </>
               ) : (
                 <>
                   AI-Powered<br />
@@ -117,8 +110,6 @@ export function LoginPage() {
             <p className="mt-5 text-zinc-400 text-base leading-relaxed max-w-md">
               {language === 'zh'
                 ? '一键接入 Binance、OKX、Gate 等 9 家交易所与 7 个 LLM 模型, 用自然语言部署 24/7 自动化策略.'
-                : language === 'id'
-                ? 'Hubungkan ke 9 bursa termasuk Binance, OKX, Gate dan 7 model LLM. Terapkan strategi otomatis 24/7 dengan bahasa alami.'
                 : 'Plug into 9 exchanges including Binance, OKX, Gate, and 7 LLM models. Deploy 24/7 automated strategies with natural language.'}
             </p>
           </div>
@@ -128,31 +119,19 @@ export function LoginPage() {
             <Stat
               value="10+"
               label={
-                language === 'zh'
-                  ? '交易所'
-                  : language === 'id'
-                  ? 'Bursa'
-                  : 'Exchanges'
+                language === 'zh' ? '交易所' : 'Exchanges'
               }
             />
             <Stat
               value="7"
               label={
-                language === 'zh'
-                  ? 'AI 模型'
-                  : language === 'id'
-                  ? 'Model AI'
-                  : 'AI Models'
+                language === 'zh' ? 'AI 模型' : 'AI Models'
               }
             />
             <Stat
               value="24/7"
               label={
-                language === 'zh'
-                  ? '全天候'
-                  : language === 'id'
-                  ? 'Sepanjang Waktu'
-                  : 'Always On'
+                language === 'zh' ? '全天候' : 'Always On'
               }
             />
           </div>
@@ -177,8 +156,6 @@ export function LoginPage() {
               <p className="mt-1.5 text-sm text-zinc-500">
                 {language === 'zh'
                   ? '使用您的邮箱继续'
-                  : language === 'id'
-                  ? 'Lanjutkan dengan email Anda'
                   : 'Continue with your email'}
               </p>
             </div>

@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { getSystemConfig, invalidateSystemConfig } from '../lib/config'
 import { reset401Flag, httpClient } from '../lib/httpClient'
+import { normalizeLanguage } from '../i18n/translations'
 import { ROUTES } from '../router/paths'
 import { useLanguage } from './LanguageContext'
 
@@ -195,7 +196,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       password: string
       beta_code?: string
       lang?: string
-    } = { email, password, lang: language }
+    } = { email, password, lang: normalizeLanguage(language) }
     if (betaCode) {
       requestBody.beta_code = betaCode
     }
