@@ -8,11 +8,11 @@ interface AgentStepPanelProps {
 
 const statusStyles: Record<AgentStep['status'], { dot: string; text: string }> =
   {
-    planning: { dot: '#7c3aed', text: '#c4b5fd' },
-    pending: { dot: 'rgba(255,255,255,0.18)', text: '#818198' },
-    running: { dot: '#F0B90B', text: '#f6d67a' },
-    completed: { dot: '#00e5a0', text: '#9cf5d5' },
-    replanned: { dot: '#38bdf8', text: '#9bdcf7' },
+    planning: { dot: '#295be8', text: '#324b76' },
+    pending: { dot: '#c7d2e3', text: '#7b879a' },
+    running: { dot: '#295be8', text: '#204bc4' },
+    completed: { dot: '#2e8b57', text: '#268058' },
+    replanned: { dot: '#0e7490', text: '#0e7490' },
   }
 
 // Map raw backend tool names to friendly user-facing labels.
@@ -89,76 +89,41 @@ export function AgentStepPanel({ steps, visible }: AgentStepPanelProps) {
   const liveRunHeading = lang === 'zh' ? 'AGENT 实时动作' : 'LIVE RUN'
 
   return (
-    <div
-      style={{
-        marginBottom: 12,
-        padding: '10px 12px',
-        borderRadius: 12,
-        background:
-          'linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.015))',
-        border: '1px solid rgba(255,255,255,0.06)',
-      }}
-    >
-      <div
-        style={{
-          fontSize: 11,
-          fontWeight: 700,
-          letterSpacing: '0.08em',
-          textTransform: 'uppercase',
-          color: '#7b7b91',
-          marginBottom: 10,
-        }}
-      >
+    <div className="mb-3 rounded-xl border border-[var(--line)] bg-white px-3 py-2.5">
+      <div className="mb-2.5 text-[11px] font-bold uppercase tracking-[0.08em] text-nofx-text-muted">
         {liveRunHeading}
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="flex flex-col gap-2">
         {visibleSteps.map((step) => {
           const style = statusStyles[step.status]
           const label = friendlyStepLabel(step.label, lang)
           return (
             <div
               key={step.id}
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '14px 1fr',
-                gap: 8,
-                alignItems: 'start',
-              }}
+              className="grid grid-cols-[14px_1fr] items-start gap-2"
             >
               <span
+                className="mt-[5px] h-2 w-2 rounded-full"
                 style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: 999,
-                  marginTop: 5,
                   background: style.dot,
                   boxShadow:
                     step.status === 'running'
-                      ? '0 0 0 4px rgba(240,185,11,0.08)'
+                      ? '0 0 0 4px rgba(41,91,232,0.08)'
                       : 'none',
                 }}
               />
               <div>
                 <div
-                  style={{
-                    fontSize: 12.5,
-                    lineHeight: 1.5,
-                    color: style.text,
-                    fontWeight: step.status === 'running' ? 600 : 500,
-                  }}
+                  className={`text-[12.5px] leading-normal ${
+                    step.status === 'running' ? 'font-semibold' : 'font-medium'
+                  }`}
+                  style={{ color: style.text }}
                 >
                   {label}
                 </div>
                 {step.detail &&
                   step.detail.trim().toLowerCase() !== 'central_brain' && (
-                    <div
-                      style={{
-                        fontSize: 11.5,
-                        lineHeight: 1.45,
-                        color: '#6e6e86',
-                        marginTop: 2,
-                      }}
-                    >
+                    <div className="mt-0.5 text-[11.5px] leading-snug text-nofx-text-muted">
                       {step.detail}
                     </div>
                   )}

@@ -18,22 +18,14 @@ export function renderInline(text: string): (string | JSX.Element)[] {
       result.push(
         <code
           key={i}
-          style={{
-            background: 'rgba(240,185,11,0.08)',
-            padding: '2px 6px',
-            borderRadius: 5,
-            fontSize: '0.88em',
-            fontFamily: '"IBM Plex Mono", monospace',
-            color: '#F0B90B',
-            border: '1px solid rgba(240,185,11,0.12)',
-          }}
+          className="rounded-[5px] border border-[#dae4ff] bg-[#edf2ff] px-1.5 py-0.5 font-mono text-[0.88em] text-[#204bc4]"
         >
           {part.slice(1, -1)}
         </code>
       )
     } else if (part.startsWith('**') && part.endsWith('**')) {
       result.push(
-        <strong key={i} style={{ fontWeight: 600, color: '#f0f0f8' }}>
+        <strong key={i} className="font-semibold">
           {part.slice(2, -2)}
         </strong>
       )
@@ -43,7 +35,7 @@ export function renderInline(text: string): (string | JSX.Element)[] {
       !part.startsWith('**')
     ) {
       result.push(
-        <em key={i} style={{ fontStyle: 'italic', color: '#d0d0e0' }}>
+        <em key={i} className="italic">
           {part.slice(1, -1)}
         </em>
       )
@@ -59,11 +51,7 @@ export function renderInline(text: string): (string | JSX.Element)[] {
             href={safeHref}
             target="_blank"
             rel="noopener noreferrer"
-            style={{
-              color: '#F0B90B',
-              textDecoration: 'underline',
-              textUnderlineOffset: 2,
-            }}
+            className="text-nofx-gold underline underline-offset-2"
           >
             {match[1]}
           </a>
@@ -93,18 +81,7 @@ export function renderMessageContent(text: string) {
         elements.push(
           <pre
             key={`code-${i}`}
-            style={{
-              background: '#0a0a12',
-              border: '1px solid rgba(255,255,255,0.06)',
-              borderRadius: 10,
-              padding: '12px 14px',
-              fontSize: 12,
-              overflowX: 'auto',
-              margin: '8px 0',
-              fontFamily: '"IBM Plex Mono", monospace',
-              color: '#c0c0d0',
-              lineHeight: 1.6,
-            }}
+            className="my-2 overflow-x-auto rounded-[10px] border border-[var(--line)] bg-[#f8faff] px-3.5 py-3 font-mono text-xs leading-relaxed text-nofx-text"
           >
             {codeContent.trim()}
           </pre>
@@ -127,13 +104,7 @@ export function renderMessageContent(text: string) {
       elements.push(
         <div
           key={i}
-          style={{
-            fontSize: 14,
-            fontWeight: 700,
-            color: '#f0f0f8',
-            margin: '12px 0 6px',
-            letterSpacing: '-0.01em',
-          }}
+          className="my-3 text-sm font-bold tracking-tight text-nofx-text"
         >
           {renderInline(line.slice(4))}
         </div>
@@ -144,13 +115,7 @@ export function renderMessageContent(text: string) {
       elements.push(
         <div
           key={i}
-          style={{
-            fontSize: 15,
-            fontWeight: 700,
-            color: '#f0f0f8',
-            margin: '14px 0 6px',
-            letterSpacing: '-0.01em',
-          }}
+          className="mb-1.5 mt-3.5 text-[15px] font-bold tracking-tight text-nofx-text"
         >
           {renderInline(line.slice(3))}
         </div>
@@ -161,13 +126,7 @@ export function renderMessageContent(text: string) {
       elements.push(
         <div
           key={i}
-          style={{
-            fontSize: 16,
-            fontWeight: 700,
-            color: '#f0f0f8',
-            margin: '16px 0 8px',
-            letterSpacing: '-0.02em',
-          }}
+          className="mb-2 mt-4 text-base font-bold tracking-tight text-nofx-text"
         >
           {renderInline(line.slice(2))}
         </div>
@@ -178,25 +137,8 @@ export function renderMessageContent(text: string) {
     // Bullet lists
     if (line.match(/^[-•*]\s/)) {
       elements.push(
-        <div
-          key={i}
-          style={{
-            display: 'flex',
-            gap: 8,
-            padding: '2px 0',
-            lineHeight: 1.65,
-          }}
-        >
-          <span
-            style={{
-              color: '#F0B90B',
-              flexShrink: 0,
-              fontSize: 8,
-              marginTop: 7,
-            }}
-          >
-            ●
-          </span>
+        <div key={i} className="flex gap-2 py-0.5 leading-relaxed">
+          <span className="mt-[7px] shrink-0 text-[8px] text-nofx-gold">●</span>
           <span>{renderInline(line.replace(/^[-•*]\s/, ''))}</span>
         </div>
       )
@@ -207,25 +149,8 @@ export function renderMessageContent(text: string) {
     if (line.match(/^\d+\.\s/)) {
       const num = line.match(/^(\d+)\./)?.[1]
       elements.push(
-        <div
-          key={i}
-          style={{
-            display: 'flex',
-            gap: 8,
-            padding: '2px 0',
-            lineHeight: 1.65,
-          }}
-        >
-          <span
-            style={{
-              color: '#8a8aa0',
-              flexShrink: 0,
-              fontSize: 12,
-              fontWeight: 600,
-              minWidth: 16,
-              fontFamily: '"IBM Plex Mono", monospace',
-            }}
-          >
+        <div key={i} className="flex gap-2 py-0.5 leading-relaxed">
+          <span className="min-w-4 shrink-0 font-mono text-xs font-semibold text-nofx-text-muted">
             {num}.
           </span>
           <span>{renderInline(line.replace(/^\d+\.\s/, ''))}</span>
@@ -237,27 +162,20 @@ export function renderMessageContent(text: string) {
     // Horizontal rule
     if (line.match(/^---+$/)) {
       elements.push(
-        <hr
-          key={i}
-          style={{
-            border: 'none',
-            borderTop: '1px solid rgba(255,255,255,0.06)',
-            margin: '12px 0',
-          }}
-        />
+        <hr key={i} className="my-3 border-t border-[var(--line)]" />
       )
       continue
     }
 
     // Empty line → small gap
     if (line.trim() === '') {
-      elements.push(<div key={i} style={{ height: 6 }} />)
+      elements.push(<div key={i} className="h-1.5" />)
       continue
     }
 
     // Regular paragraph
     elements.push(
-      <div key={i} style={{ lineHeight: 1.7, padding: '1px 0' }}>
+      <div key={i} className="py-px leading-7">
         {renderInline(line)}
       </div>
     )

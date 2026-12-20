@@ -25,15 +25,8 @@ export function TraderStatusPanel() {
 
   if (!user || !token) {
     return (
-      <div
-        style={{
-          padding: '20px 14px',
-          textAlign: 'center',
-          color: '#5c5c72',
-          fontSize: 12,
-        }}
-      >
-        <Bot size={20} style={{ margin: '0 auto 8px', opacity: 0.5 }} />
+      <div className="px-3.5 py-5 text-center text-xs text-nofx-text-muted">
+        <Bot size={20} className="mx-auto mb-2 opacity-50" />
         <div>Login to view traders</div>
       </div>
     )
@@ -41,73 +34,46 @@ export function TraderStatusPanel() {
 
   if (!traders || traders.length === 0) {
     return (
-      <div
-        style={{
-          padding: '16px 14px',
-          textAlign: 'center',
-          color: '#5c5c72',
-          fontSize: 12,
-        }}
-      >
+      <div className="px-3.5 py-4 text-center text-xs text-nofx-text-muted">
         No traders configured
       </div>
     )
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div className="flex flex-col gap-1.5">
       {traders.map((trader) => (
         <div
           key={trader.trader_id}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '10px 12px',
-            background: '#0d0d15',
-            borderRadius: 10,
-            border: '1px solid #1a1a28',
-          }}
+          className="flex items-center justify-between rounded-[10px] border border-[var(--line)] bg-white px-3 py-2.5"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="flex items-center gap-2">
             <div
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 7,
-                background: trader.is_running
-                  ? 'rgba(0,229,160,0.08)'
-                  : 'rgba(92,92,114,0.08)',
-                display: 'grid',
-                placeItems: 'center',
-              }}
+              className={`grid h-7 w-7 place-items-center rounded-lg ${
+                trader.is_running ? 'bg-[rgba(46,139,87,0.1)]' : 'bg-[#f0f3f8]'
+              }`}
             >
               {trader.is_running ? (
-                <Activity size={14} color="#00e5a0" />
+                <Activity size={14} color="#2e8b57" />
               ) : (
-                <CircleOff size={14} color="#5c5c72" />
+                <CircleOff size={14} color="#707e92" />
               )}
             </div>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600, color: '#eaeaf0' }}>
+              <div className="text-[13px] font-semibold text-nofx-text">
                 {trader.trader_name}
               </div>
-              <div style={{ fontSize: 10, color: '#5c5c72' }}>
+              <div className="text-[10px] text-nofx-text-muted">
                 {trader.trader_id.slice(0, 8)}...
               </div>
             </div>
           </div>
           <div
-            style={{
-              fontSize: 10,
-              fontWeight: 600,
-              padding: '3px 8px',
-              borderRadius: 6,
-              background: trader.is_running
-                ? 'rgba(0,229,160,0.12)'
-                : 'rgba(92,92,114,0.12)',
-              color: trader.is_running ? '#00e5a0' : '#5c5c72',
-            }}
+            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+              trader.is_running
+                ? 'bg-[rgba(46,139,87,0.12)] text-[#268058]'
+                : 'bg-[#f0f3f8] text-nofx-text-muted'
+            }`}
           >
             {trader.is_running ? 'RUNNING' : 'STOPPED'}
           </div>

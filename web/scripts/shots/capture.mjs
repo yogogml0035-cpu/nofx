@@ -62,6 +62,7 @@ const PAGES = [
   },
   { key: 'data', path: '/data', auth: 'guest', expected: '/data' },
   { key: 'agent', path: '/agent', auth: 'guest', expected: '/agent' },
+  { key: 'agent-chat', path: '/agent', auth: 'user', expected: '/agent' },
   { key: 'not-found', path: '/t01-page-not-found', auth: 'guest' },
   { key: 'traders', path: '/traders', auth: 'user', expected: '/traders' },
   {

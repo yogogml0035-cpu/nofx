@@ -36,15 +36,8 @@ export function PositionsPanel() {
 
   if (!user || !token) {
     return (
-      <div
-        style={{
-          padding: '20px 14px',
-          textAlign: 'center',
-          color: '#5c5c72',
-          fontSize: 12,
-        }}
-      >
-        <Wallet size={20} style={{ margin: '0 auto 8px', opacity: 0.5 }} />
+      <div className="px-3.5 py-5 text-center text-xs text-nofx-text-muted">
+        <Wallet size={20} className="mx-auto mb-2 opacity-50" />
         <div>Login to view positions</div>
       </div>
     )
@@ -54,25 +47,18 @@ export function PositionsPanel() {
 
   if (openPositions.length === 0) {
     return (
-      <div
-        style={{
-          padding: '16px 14px',
-          textAlign: 'center',
-          color: '#5c5c72',
-          fontSize: 12,
-        }}
-      >
+      <div className="px-3.5 py-4 text-center text-xs text-nofx-text-muted">
         No open positions
       </div>
     )
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div className="flex flex-col gap-1.5">
       {openPositions.map((pos, i) => {
         const pnl = pos.unrealized_pnl
         const isProfit = pnl >= 0
-        const color = isProfit ? '#00e5a0' : '#F6465D'
+        const color = isProfit ? 'text-[#2e8b57]' : 'text-[#d6433a]'
         const side =
           pos.side?.toUpperCase() || (pos.quantity > 0 ? 'LONG' : 'SHORT')
         const rawSymbol = pos.symbol || ''
@@ -85,59 +71,28 @@ export function PositionsPanel() {
         return (
           <div
             key={i}
-            style={{
-              padding: '10px 12px',
-              background: '#0d0d15',
-              borderRadius: 10,
-              border: '1px solid #1a1a28',
-            }}
+            className="rounded-[10px] border border-[var(--line)] bg-white px-3 py-2.5"
           >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                marginBottom: 6,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span
-                  style={{
-                    fontSize: 13,
-                    fontWeight: 600,
-                    color: '#eaeaf0',
-                  }}
-                >
+            <div className="mb-1.5 flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[13px] font-semibold text-nofx-text">
                   {symbol}
                 </span>
                 {isStock && (
-                  <span style={{ fontSize: 10, color: '#8b8ba0' }}>🇺🇸</span>
+                  <span className="text-[10px] text-nofx-text-muted">🇺🇸</span>
                 )}
                 <span
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 600,
-                    padding: '1px 5px',
-                    borderRadius: 4,
-                    background:
-                      side === 'LONG'
-                        ? 'rgba(0,229,160,0.12)'
-                        : 'rgba(246,70,93,0.12)',
-                    color: side === 'LONG' ? '#00e5a0' : '#F6465D',
-                  }}
+                  className={`rounded px-1.5 py-px text-[10px] font-semibold ${
+                    side === 'LONG'
+                      ? 'bg-[rgba(46,139,87,0.12)] text-[#268058]'
+                      : 'bg-[rgba(214,67,58,0.12)] text-[#d6433a]'
+                  }`}
                 >
                   {isStock ? (side === 'LONG' ? 'HOLD' : 'SHORT') : side}
                 </span>
               </div>
               <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  color,
-                  fontSize: 12,
-                  fontWeight: 600,
-                }}
+                className={`flex items-center gap-0.5 text-xs font-semibold ${color}`}
               >
                 {isProfit ? (
                   <ArrowUpRight size={12} />
@@ -149,14 +104,7 @@ export function PositionsPanel() {
                 {pnl.toFixed(2)}
               </div>
             </div>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                fontSize: 11,
-                color: '#5c5c72',
-              }}
-            >
+            <div className="flex justify-between text-[11px] text-nofx-text-muted">
               <span>
                 {isStock ? 'Shares' : 'Qty'}: {pos.quantity}
               </span>

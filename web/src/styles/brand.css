@@ -1608,3 +1608,16 @@ html {
   box-shadow: var(--shadow-sm);
   padding: 20px;
 }
+
+/* Agent chat (T18): local page drawn with the NOFX Flow panel language. */
+.agent-typing-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--brand);
+}
+.agent-chat-input:focus-within {
+  border-color: #91acf2;
+  box-shadow: 0 0 0 3px rgba(41, 91, 232, 0.04);
+}
