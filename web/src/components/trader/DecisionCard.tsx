@@ -14,62 +14,62 @@ const ACTION_CONFIG: Record<
   { color: string; bg: string; icon: string; label: string }
 > = {
   open_long: {
-    color: '#0ECB81',
-    bg: 'rgba(14, 203, 129, 0.15)',
+    color: '#2E8B57',
+    bg: 'rgba(46, 139, 87, 0.15)',
     icon: '📈',
     label: 'LONG',
   },
   open_short: {
-    color: '#F6465D',
-    bg: 'rgba(246, 70, 93, 0.15)',
+    color: '#D6433A',
+    bg: 'rgba(214, 67, 58, 0.15)',
     icon: '📉',
     label: 'SHORT',
   },
   close_long: {
-    color: '#F0B90B',
-    bg: 'rgba(240, 185, 11, 0.15)',
+    color: '#295be8',
+    bg: 'rgba(41,91,232, 0.15)',
     icon: '💰',
     label: 'CLOSE',
   },
   close_short: {
-    color: '#F0B90B',
-    bg: 'rgba(240, 185, 11, 0.15)',
+    color: '#295be8',
+    bg: 'rgba(41,91,232, 0.15)',
     icon: '💰',
     label: 'CLOSE',
   },
   close_long_partial: {
-    color: '#F0B90B',
-    bg: 'rgba(240, 185, 11, 0.15)',
+    color: '#295be8',
+    bg: 'rgba(41,91,232, 0.15)',
     icon: '✂️',
     label: 'PARTIAL',
   },
   close_short_partial: {
-    color: '#F0B90B',
-    bg: 'rgba(240, 185, 11, 0.15)',
+    color: '#295be8',
+    bg: 'rgba(41,91,232, 0.15)',
     icon: '✂️',
     label: 'PARTIAL',
   },
   update_stop_loss: {
-    color: '#F6465D',
-    bg: 'rgba(246, 70, 93, 0.15)',
+    color: '#D6433A',
+    bg: 'rgba(214, 67, 58, 0.15)',
     icon: '🛡️',
     label: 'UPDATE SL',
   },
   update_take_profit: {
-    color: '#0ECB81',
-    bg: 'rgba(14, 203, 129, 0.15)',
+    color: '#2E8B57',
+    bg: 'rgba(46, 139, 87, 0.15)',
     icon: '🎯',
     label: 'UPDATE TP',
   },
   hold: {
-    color: '#848E9C',
-    bg: 'rgba(132, 142, 156, 0.15)',
+    color: '#707e92',
+    bg: 'rgba(112, 126, 146, 0.15)',
     icon: '⏸️',
     label: 'HOLD',
   },
   wait: {
-    color: '#848E9C',
-    bg: 'rgba(132, 142, 156, 0.15)',
+    color: '#707e92',
+    bg: 'rgba(112, 126, 146, 0.15)',
     icon: '⏳',
     label: 'WAIT',
   },
@@ -97,10 +97,10 @@ function calcPctChange(
 
 // Get confidence color
 function getConfidenceColor(confidence: number | undefined): string {
-  if (!confidence) return '#848E9C'
-  if (confidence >= 80) return '#0ECB81'
-  if (confidence >= 60) return '#F0B90B'
-  return '#F6465D'
+  if (!confidence) return '#707e92'
+  if (confidence >= 80) return '#2E8B57'
+  if (confidence >= 60) return '#295be8'
+  return '#D6433A'
 }
 
 // Single Action Card Component
@@ -127,9 +127,8 @@ function ActionCard({
     <div
       className="rounded-lg p-4 transition-all duration-200 hover:scale-[1.01]"
       style={{
-        background: 'linear-gradient(135deg, #1E2329 0%, #181C21 100%)',
+        background: '#ffffff',
         border: `1px solid ${config.color}33`,
-        boxShadow: `0 4px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.03)`,
       }}
     >
       {/* Header Row */}
@@ -138,7 +137,7 @@ function ActionCard({
           <span className="text-xl">{config.icon}</span>
           <span
             className="font-mono font-bold text-lg cursor-pointer transition-all duration-200 hover:scale-110"
-            style={{ color: '#EAECEF' }}
+            style={{ color: '#192434' }}
             onClick={() => onSymbolClick?.(action.symbol)}
             title="Click to view chart"
           >
@@ -157,7 +156,7 @@ function ActionCard({
           {action.action.includes('partial') &&
             action.close_percent !== undefined && (
               <span
-                className="px-2 py-1 rounded text-xs font-semibold"
+                className="px-2 py-1 rounded-sm text-xs font-semibold"
                 style={{ background: `${config.color}22`, color: config.color }}
               >
                 {action.close_percent}%
@@ -169,7 +168,7 @@ function ActionCard({
         <div className="flex items-center gap-2">
           {action.confidence !== undefined && action.confidence > 0 && (
             <div
-              className="px-2 py-1 rounded text-xs font-semibold"
+              className="px-2 py-1 rounded-sm text-xs font-semibold"
               style={{
                 background: `${getConfidenceColor(action.confidence)}22`,
                 color: getConfidenceColor(action.confidence),
@@ -180,7 +179,7 @@ function ActionCard({
           )}
           <div
             className="w-2 h-2 rounded-full"
-            style={{ background: action.success ? '#0ECB81' : '#F6465D' }}
+            style={{ background: action.success ? '#2E8B57' : '#D6433A' }}
           />
         </div>
       </div>
@@ -189,57 +188,63 @@ function ActionCard({
       {isProtectionUpdate && action.protection_result && (
         <div
           className="mt-2 pt-2 text-xs leading-relaxed"
-          style={{ borderTop: '1px solid #2B3139' }}
+          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
         >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span style={{ color: '#848E9C' }}>保护更新结果</span>
+            <span style={{ color: '#707e92' }}>
+              {t('protectionResult', language)}
+            </span>
             <span
-              className="px-2 py-0.5 rounded font-semibold"
+              className="px-2 py-0.5 rounded-sm font-semibold"
               style={{
                 background:
                   action.protection_status === 'applied'
-                    ? 'rgba(14,203,129,0.12)'
+                    ? 'rgba(46,139,87,0.12)'
                     : action.protection_status === 'unchanged'
-                      ? 'rgba(240,185,11,0.12)'
+                      ? 'rgba(41,91,232,0.12)'
                       : action.protection_status === 'pending'
-                        ? 'rgba(240,185,11,0.12)'
-                        : 'rgba(246,70,93,0.12)',
+                        ? 'rgba(41,91,232,0.12)'
+                        : 'rgba(214,67,58,0.12)',
                 color:
                   action.protection_status === 'applied'
-                    ? '#0ECB81'
+                    ? '#2E8B57'
                     : action.protection_status === 'rejected'
-                      ? '#F6465D'
-                      : '#F0B90B',
+                      ? '#D6433A'
+                      : '#295be8',
               }}
             >
-              {action.protection_status === 'applied'
-                ? '已回读确认生效'
-                : action.protection_status === 'unchanged'
-                  ? '无需修改'
-                  : action.protection_status === 'pending'
-                    ? '状态待确认'
-                    : '已拒绝'}
+              {t(
+                action.protection_status === 'applied'
+                  ? 'protectionApplied'
+                  : action.protection_status === 'unchanged'
+                    ? 'protectionUnchanged'
+                    : action.protection_status === 'pending'
+                      ? 'protectionPending'
+                      : 'protectionRejected',
+                language
+              )}
             </span>
             {action.protection_old_price !== undefined &&
               action.protection_new_price !== undefined && (
-                <span className="font-mono" style={{ color: '#EAECEF' }}>
+                <span className="font-mono" style={{ color: '#192434' }}>
                   {formatPrice(action.protection_old_price)} →{' '}
                   {formatPrice(action.protection_new_price)}
                 </span>
               )}
             {action.protection_order_id && (
-              <span className="font-mono" style={{ color: '#848E9C' }}>
-                生效单号 {action.protection_order_id}
+              <span className="font-mono" style={{ color: '#707e92' }}>
+                {t('protectionOrderId', language)} {action.protection_order_id}
               </span>
             )}
             {action.protection_confirm_source && (
-              <span style={{ color: '#848E9C' }}>
-                确认来源 {action.protection_confirm_source}
+              <span style={{ color: '#707e92' }}>
+                {t('protectionConfirmSource', language)}{' '}
+                {action.protection_confirm_source}
               </span>
             )}
           </div>
           {!action.success && action.error && (
-            <div className="mt-1" style={{ color: '#F6465D' }}>
+            <div className="mt-1" style={{ color: '#D6433A' }}>
               {action.error}
             </div>
           )}
@@ -250,9 +255,9 @@ function ActionCard({
       {isProtectionUpdate && (
         <div
           className="mt-2 pt-2 flex items-center gap-2 text-sm"
-          style={{ borderTop: '1px solid #2B3139' }}
+          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
         >
-          <span style={{ color: '#848E9C' }}>
+          <span style={{ color: '#707e92' }}>
             {action.action === 'update_stop_loss'
               ? t('stopLoss', language)
               : t('takeProfit', language)}
@@ -268,8 +273,8 @@ function ActionCard({
 
       {/* Order identity: decimal string to avoid JS precision loss (Item #31 / A3) */}
       {action.order_id_string && (
-        <div className="mt-2 text-xs font-mono" style={{ color: '#848E9C' }}>
-          order/trade id: {action.order_id_string}
+        <div className="mt-2 text-xs font-mono" style={{ color: '#707e92' }}>
+          {t('orderTradeId', language)}: {action.order_id_string}
         </div>
       )}
 
@@ -277,16 +282,16 @@ function ActionCard({
       {isOpen && (
         <div
           className="grid grid-cols-4 gap-3 mt-3 pt-3"
-          style={{ borderTop: '1px solid #2B3139' }}
+          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
         >
           {/* Entry Price */}
           <div className="text-center">
-            <div className="text-xs mb-1" style={{ color: '#848E9C' }}>
+            <div className="text-xs mb-1" style={{ color: '#707e92' }}>
               {t('entryPrice', language)}
             </div>
             <div
               className="font-mono font-semibold"
-              style={{ color: '#EAECEF' }}
+              style={{ color: '#192434' }}
             >
               {formatPrice(action.price)}
             </div>
@@ -294,17 +299,17 @@ function ActionCard({
 
           {/* Stop Loss */}
           <div className="text-center">
-            <div className="text-xs mb-1" style={{ color: '#F6465D' }}>
+            <div className="text-xs mb-1" style={{ color: '#D6433A' }}>
               {t('stopLoss', language)}
             </div>
             <div
               className="font-mono font-semibold"
-              style={{ color: '#F6465D' }}
+              style={{ color: '#D6433A' }}
             >
               {formatPrice(action.stop_loss)}
             </div>
             {action.stop_loss && action.price && (
-              <div className="text-xs mt-0.5" style={{ color: '#848E9C' }}>
+              <div className="text-xs mt-0.5" style={{ color: '#707e92' }}>
                 {calcPctChange(action.price, action.stop_loss, isLong)}
               </div>
             )}
@@ -312,17 +317,17 @@ function ActionCard({
 
           {/* Take Profit */}
           <div className="text-center">
-            <div className="text-xs mb-1" style={{ color: '#0ECB81' }}>
+            <div className="text-xs mb-1" style={{ color: '#2E8B57' }}>
               {t('takeProfit', language)}
             </div>
             <div
               className="font-mono font-semibold"
-              style={{ color: '#0ECB81' }}
+              style={{ color: '#2E8B57' }}
             >
               {formatPrice(action.take_profit)}
             </div>
             {action.take_profit && action.price && (
-              <div className="text-xs mt-0.5" style={{ color: '#848E9C' }}>
+              <div className="text-xs mt-0.5" style={{ color: '#707e92' }}>
                 {calcPctChange(action.price, action.take_profit, isLong)}
               </div>
             )}
@@ -330,12 +335,12 @@ function ActionCard({
 
           {/* Leverage */}
           <div className="text-center">
-            <div className="text-xs mb-1" style={{ color: '#848E9C' }}>
+            <div className="text-xs mb-1" style={{ color: '#707e92' }}>
               {t('leverage', language)}
             </div>
             <div
               className="font-mono font-semibold"
-              style={{ color: '#F0B90B' }}
+              style={{ color: '#295be8' }}
             >
               {action.leverage}x
             </div>
@@ -347,9 +352,9 @@ function ActionCard({
       {isOpen && action.stop_loss && action.take_profit && action.price && (
         <div
           className="mt-3 pt-3 flex items-center justify-between"
-          style={{ borderTop: '1px solid #2B3139' }}
+          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
         >
-          <span className="text-xs" style={{ color: '#848E9C' }}>
+          <span className="text-xs" style={{ color: '#707e92' }}>
             {t('riskReward', language)}
           </span>
           <div className="flex items-center gap-2">
@@ -358,19 +363,19 @@ function ActionCard({
               const tpDist = Math.abs(action.take_profit - action.price)
               const ratio = slDist > 0 ? tpDist / slDist : 0
               const ratioColor =
-                ratio >= 3 ? '#0ECB81' : ratio >= 2 ? '#F0B90B' : '#F6465D'
+                ratio >= 3 ? '#2E8B57' : ratio >= 2 ? '#295be8' : '#D6433A'
               return (
                 <>
                   <div className="flex gap-1">
-                    <span style={{ color: '#F6465D' }}>1</span>
-                    <span style={{ color: '#848E9C' }}>:</span>
-                    <span style={{ color: '#0ECB81' }}>{ratio.toFixed(1)}</span>
+                    <span style={{ color: '#D6433A' }}>1</span>
+                    <span style={{ color: '#707e92' }}>:</span>
+                    <span style={{ color: '#2E8B57' }}>{ratio.toFixed(1)}</span>
                   </div>
                   <div
                     className="h-1.5 rounded-full"
                     style={{
                       width: '60px',
-                      background: '#2B3139',
+                      background: '#edf1f7',
                     }}
                   >
                     <div
@@ -390,8 +395,11 @@ function ActionCard({
 
       {/* Reasoning */}
       {action.reasoning && (
-        <div className="mt-3 pt-3" style={{ borderTop: '1px solid #2B3139' }}>
-          <div className="text-xs line-clamp-2" style={{ color: '#848E9C' }}>
+        <div
+          className="mt-3 pt-3"
+          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
+        >
+          <div className="text-xs line-clamp-2" style={{ color: '#707e92' }}>
             💡 {action.reasoning}
           </div>
         </div>
@@ -400,11 +408,11 @@ function ActionCard({
       {/* Error Message */}
       {action.error && (
         <div
-          className="mt-3 rounded p-2 text-xs"
+          className="mt-3 rounded-sm p-2 text-xs wrap-break-word"
           style={{
-            background: 'rgba(246, 70, 93, 0.1)',
-            border: '1px solid rgba(246, 70, 93, 0.3)',
-            color: '#F6465D',
+            background: 'rgba(214, 67, 58, 0.1)',
+            border: '1px solid rgba(214, 67, 58, 0.3)',
+            color: '#D6433A',
           }}
         >
           ❌ {action.error}
@@ -450,9 +458,8 @@ export function DecisionCard({
     <div
       className="rounded-xl p-5 transition-all duration-300 hover:translate-y-[-2px]"
       style={{
-        border: '1px solid #2B3139',
-        background: 'linear-gradient(180deg, #1E2329 0%, #181C21 100%)',
-        boxShadow: '0 4px 16px rgba(0, 0, 0, 0.3)',
+        border: '1px solid rgba(25,36,52,0.14)',
+        background: '#ffffff',
       }}
     >
       {/* Header */}
@@ -460,15 +467,15 @@ export function DecisionCard({
         <div className="flex items-center gap-3">
           <div
             className="w-10 h-10 rounded-lg flex items-center justify-center"
-            style={{ background: 'rgba(240, 185, 11, 0.15)' }}
+            style={{ background: 'rgba(41,91,232, 0.15)' }}
           >
             <span className="text-xl">🤖</span>
           </div>
           <div>
-            <div className="font-bold" style={{ color: '#EAECEF' }}>
+            <div className="font-bold" style={{ color: '#192434' }}>
               {t('cycle', language)} #{decision.cycle_number}
             </div>
-            <div className="text-xs" style={{ color: '#848E9C' }}>
+            <div className="text-xs" style={{ color: '#707e92' }}>
               {new Date(decision.timestamp).toLocaleString()}
             </div>
           </div>
@@ -478,14 +485,14 @@ export function DecisionCard({
           style={
             decision.success
               ? {
-                  background: 'rgba(14, 203, 129, 0.15)',
-                  color: '#0ECB81',
-                  border: '1px solid rgba(14, 203, 129, 0.3)',
+                  background: 'rgba(46, 139, 87, 0.15)',
+                  color: '#2E8B57',
+                  border: '1px solid rgba(46, 139, 87, 0.3)',
                 }
               : {
-                  background: 'rgba(246, 70, 93, 0.15)',
-                  color: '#F6465D',
-                  border: '1px solid rgba(246, 70, 93, 0.3)',
+                  background: 'rgba(214, 67, 58, 0.15)',
+                  color: '#D6433A',
+                  border: '1px solid rgba(214, 67, 58, 0.3)',
                 }
           }
         >
@@ -514,25 +521,28 @@ export function DecisionCard({
           <div>
             <button
               onClick={() => setShowSystemPrompt(!showSystemPrompt)}
-              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded hover:bg-white/5"
+              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded-sm hover:bg-nofx-gold/10"
             >
               <div className="flex items-center gap-2">
                 <span className="text-base">⚙️</span>
-                <span className="font-semibold" style={{ color: '#a78bfa' }}>
-                  System Prompt
+                <span className="font-semibold" style={{ color: '#295be8' }}>
+                  {t('systemPrompt', language)}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
-                    copyToClipboard(decision.system_prompt, 'System Prompt')
+                    copyToClipboard(
+                      decision.system_prompt,
+                      t('systemPrompt', language)
+                    )
                   }}
-                  className="text-xs px-2.5 py-1 rounded hover:opacity-80 transition-opacity flex items-center gap-1"
+                  className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
                   style={{
-                    background: 'rgba(167, 139, 250, 0.2)',
-                    color: '#a78bfa',
-                    border: '1px solid rgba(167, 139, 250, 0.3)',
+                    background: 'rgba(41,91,232, 0.2)',
+                    color: '#295be8',
+                    border: '1px solid rgba(41,91,232, 0.3)',
                   }}
                   title="Copy to clipboard"
                 >
@@ -546,21 +556,21 @@ export function DecisionCard({
                       `system-prompt-cycle-${decision.cycle_number}.txt`
                     )
                   }}
-                  className="text-xs px-2.5 py-1 rounded hover:opacity-80 transition-opacity flex items-center gap-1"
+                  className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
                   style={{
-                    background: 'rgba(167, 139, 250, 0.2)',
-                    color: '#a78bfa',
-                    border: '1px solid rgba(167, 139, 250, 0.3)',
+                    background: 'rgba(41,91,232, 0.2)',
+                    color: '#295be8',
+                    border: '1px solid rgba(41,91,232, 0.3)',
                   }}
                   title="Download as file"
                 >
                   <span>💾</span>
                 </button>
                 <span
-                  className="text-xs px-2 py-0.5 rounded"
+                  className="text-xs px-2 py-0.5 rounded-sm"
                   style={{
-                    background: 'rgba(167, 139, 250, 0.15)',
-                    color: '#a78bfa',
+                    background: 'rgba(41,91,232, 0.15)',
+                    color: '#295be8',
                   }}
                 >
                   {showSystemPrompt
@@ -573,9 +583,9 @@ export function DecisionCard({
               <div
                 className="mt-2 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap max-h-96 overflow-y-auto"
                 style={{
-                  background: '#0B0E11',
-                  border: '1px solid #2B3139',
-                  color: '#EAECEF',
+                  background: '#edf1f7',
+                  border: '1px solid rgba(25,36,52,0.14)',
+                  color: '#192434',
                 }}
               >
                 {decision.system_prompt}
@@ -589,25 +599,28 @@ export function DecisionCard({
           <div>
             <button
               onClick={() => setShowInputPrompt(!showInputPrompt)}
-              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded hover:bg-white/5"
+              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded-sm hover:bg-nofx-gold/10"
             >
               <div className="flex items-center gap-2">
                 <span className="text-base">📥</span>
-                <span className="font-semibold" style={{ color: '#60a5fa' }}>
-                  User Prompt
+                <span className="font-semibold" style={{ color: '#295be8' }}>
+                  {t('userPrompt', language)}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
-                    copyToClipboard(decision.input_prompt, 'User Prompt')
+                    copyToClipboard(
+                      decision.input_prompt,
+                      t('userPrompt', language)
+                    )
                   }}
-                  className="text-xs px-2.5 py-1 rounded hover:opacity-80 transition-opacity flex items-center gap-1"
+                  className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
                   style={{
-                    background: 'rgba(96, 165, 250, 0.2)',
-                    color: '#60a5fa',
-                    border: '1px solid rgba(96, 165, 250, 0.3)',
+                    background: 'rgba(41,91,232, 0.2)',
+                    color: '#295be8',
+                    border: '1px solid rgba(41,91,232, 0.3)',
                   }}
                   title="Copy to clipboard"
                 >
@@ -621,21 +634,21 @@ export function DecisionCard({
                       `user-prompt-cycle-${decision.cycle_number}.txt`
                     )
                   }}
-                  className="text-xs px-2.5 py-1 rounded hover:opacity-80 transition-opacity flex items-center gap-1"
+                  className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
                   style={{
-                    background: 'rgba(96, 165, 250, 0.2)',
-                    color: '#60a5fa',
-                    border: '1px solid rgba(96, 165, 250, 0.3)',
+                    background: 'rgba(41,91,232, 0.2)',
+                    color: '#295be8',
+                    border: '1px solid rgba(41,91,232, 0.3)',
                   }}
                   title="Download as file"
                 >
                   <span>💾</span>
                 </button>
                 <span
-                  className="text-xs px-2 py-0.5 rounded"
+                  className="text-xs px-2 py-0.5 rounded-sm"
                   style={{
-                    background: 'rgba(96, 165, 250, 0.15)',
-                    color: '#60a5fa',
+                    background: 'rgba(41,91,232, 0.15)',
+                    color: '#295be8',
                   }}
                 >
                   {showInputPrompt
@@ -648,9 +661,9 @@ export function DecisionCard({
               <div
                 className="mt-2 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap max-h-96 overflow-y-auto"
                 style={{
-                  background: '#0B0E11',
-                  border: '1px solid #2B3139',
-                  color: '#EAECEF',
+                  background: '#edf1f7',
+                  border: '1px solid rgba(25,36,52,0.14)',
+                  color: '#192434',
                 }}
               >
                 {decision.input_prompt}
@@ -664,19 +677,19 @@ export function DecisionCard({
           <div>
             <button
               onClick={() => setShowCoT(!showCoT)}
-              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded hover:bg-white/5"
+              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded-sm hover:bg-nofx-gold/10"
             >
               <div className="flex items-center gap-2">
                 <span className="text-base">🧠</span>
-                <span className="font-semibold" style={{ color: '#F0B90B' }}>
+                <span className="font-semibold" style={{ color: '#295be8' }}>
                   {t('aiThinking', language)}
                 </span>
               </div>
               <span
-                className="text-xs px-2 py-0.5 rounded"
+                className="text-xs px-2 py-0.5 rounded-sm"
                 style={{
-                  background: 'rgba(240, 185, 11, 0.15)',
-                  color: '#F0B90B',
+                  background: 'rgba(41,91,232, 0.15)',
+                  color: '#295be8',
                 }}
               >
                 {showCoT ? t('collapse', language) : t('expand', language)}
@@ -686,9 +699,9 @@ export function DecisionCard({
               <div
                 className="mt-2 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap max-h-96 overflow-y-auto"
                 style={{
-                  background: '#0B0E11',
-                  border: '1px solid #2B3139',
-                  color: '#EAECEF',
+                  background: '#edf1f7',
+                  border: '1px solid rgba(25,36,52,0.14)',
+                  color: '#192434',
                 }}
               >
                 {decision.cot_trace}
@@ -702,10 +715,16 @@ export function DecisionCard({
       {decision.execution_log && decision.execution_log.length > 0 && (
         <div
           className="rounded-lg p-3 mt-4 text-xs font-mono space-y-1"
-          style={{ background: '#0B0E11', border: '1px solid #2B3139' }}
+          style={{
+            background: '#edf1f7',
+            border: '1px solid rgba(25,36,52,0.14)',
+          }}
         >
           {decision.execution_log.map((log, index) => (
-            <div key={`${log}-${index}`} style={{ color: '#EAECEF' }}>
+            <div
+              key={`${log}-${index}`}
+              style={{ color: '#192434', overflowWrap: 'anywhere' }}
+            >
               {log}
             </div>
           ))}
@@ -715,11 +734,11 @@ export function DecisionCard({
       {/* Error Message */}
       {decision.error_message && (
         <div
-          className="rounded-lg p-3 mt-4 text-sm"
+          className="rounded-lg p-3 mt-4 text-sm wrap-break-word"
           style={{
-            background: 'rgba(246, 70, 93, 0.1)',
-            border: '1px solid rgba(246, 70, 93, 0.4)',
-            color: '#F6465D',
+            background: 'rgba(214, 67, 58, 0.1)',
+            border: '1px solid rgba(214, 67, 58, 0.4)',
+            color: '#D6433A',
           }}
         >
           ❌ {decision.error_message}

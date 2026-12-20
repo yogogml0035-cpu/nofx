@@ -1469,6 +1469,16 @@ export const translations = {
     candidateCoins: 'Candidate Coins',
     dataNav: 'Data',
     accountSettings: 'Account settings',
+    systemPrompt: 'System Prompt',
+    userPrompt: 'User Prompt',
+    protectionResult: 'Protection update',
+    protectionApplied: 'Applied (read back)',
+    protectionUnchanged: 'No change needed',
+    protectionPending: 'Pending confirmation',
+    protectionRejected: 'Rejected',
+    protectionOrderId: 'Order ID',
+    protectionConfirmSource: 'Confirmed by',
+    orderTradeId: 'order/trade id',
   },
   zh: {
     // Header
@@ -2869,6 +2879,16 @@ export const translations = {
     },
     dataNav: '数据',
     accountSettings: '账号设置',
+    systemPrompt: '系统提示词',
+    userPrompt: '用户提示词',
+    protectionResult: '保护更新结果',
+    protectionApplied: '已回读确认生效',
+    protectionUnchanged: '无需修改',
+    protectionPending: '状态待确认',
+    protectionRejected: '已拒绝',
+    protectionOrderId: '生效单号',
+    protectionConfirmSource: '确认来源',
+    orderTradeId: '订单/成交编号',
   },
 }
 
