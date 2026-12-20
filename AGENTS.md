@@ -960,3 +960,17 @@ management skill 内部必须按 action 级别区分风险，而不是统一处�
 - 对话层：先匹配 skill
 - 执行层：skill 内部复用现有 tool
 - planner 层：只兜底少数复杂情况
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in this repo's GitHub Issues (`yogogml0035-cpu/nofx`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
