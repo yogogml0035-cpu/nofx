@@ -58,63 +58,23 @@ export function WelcomeScreen({ language, onSend }: WelcomeScreenProps) {
         ]
 
   return (
-    <div
-      style={{
-        maxWidth: 640,
-        margin: '0 auto',
-        padding: '0 20px',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        height: '100%',
-        minHeight: 400,
-      }}
-    >
+    <div className="mx-auto flex h-full min-h-[400px] max-w-[640px] flex-col items-center justify-center px-5">
       {/* Logo / greeting */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, ease: 'easeOut' }}
-        style={{ textAlign: 'center', marginBottom: 40 }}
+        className="mb-10 text-center"
       >
-        <div
-          style={{
-            width: 56,
-            height: 56,
-            borderRadius: 16,
-            background:
-              'linear-gradient(135deg, rgba(240,185,11,0.12), rgba(0,229,160,0.06))',
-            border: '1px solid rgba(240,185,11,0.15)',
-            display: 'grid',
-            placeItems: 'center',
-            margin: '0 auto 16px',
-            fontSize: 24,
-          }}
-        >
+        <div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl border border-[#dae4ff] bg-[#edf2ff] text-2xl">
           ⚡
         </div>
-        <h1
-          style={{
-            fontSize: 22,
-            fontWeight: 700,
-            color: '#f0f0f8',
-            margin: '0 0 8px',
-            letterSpacing: '-0.02em',
-          }}
-        >
+        <h1 className="mb-2 text-[22px] font-bold tracking-tight text-nofx-text">
           {language === 'zh'
             ? '快速创建你的交易 Agent'
             : 'Create your trading agent'}
         </h1>
-        <p
-          style={{
-            fontSize: 13.5,
-            color: '#5c5c72',
-            margin: 0,
-            lineHeight: 1.5,
-          }}
-        >
+        <p className="m-0 text-[13.5px] leading-relaxed text-nofx-text-muted">
           {language === 'zh'
             ? '加密货币永续合约 — 用自然语言描述策略即可'
             : 'Crypto perpetual futures — describe the strategy in plain English'}
@@ -126,47 +86,20 @@ export function WelcomeScreen({ language, onSend }: WelcomeScreenProps) {
         initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, delay: 0.1, ease: 'easeOut' }}
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(2, 1fr)',
-          gap: 10,
-          width: '100%',
-          maxWidth: 520,
-        }}
+        className="grid w-full max-w-[520px] grid-cols-2 gap-2.5"
       >
         {suggestions.map((s, i) => (
           <button
             key={i}
             onClick={() => onSend(s.cmd)}
-            className="suggestion-card"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'flex-start',
-              gap: 6,
-              padding: '16px 14px',
-              background: 'rgba(255,255,255,0.02)',
-              border: '1px solid rgba(255,255,255,0.06)',
-              borderRadius: 14,
-              cursor: 'pointer',
-              textAlign: 'left',
-              fontFamily: 'inherit',
-              transition: 'all 0.2s ease',
-            }}
+            className="flex cursor-pointer flex-col items-start gap-1.5 rounded-2xl border border-[var(--line)] bg-white px-3.5 py-4 text-left transition hover:border-[#c9d6f5] hover:bg-[#f8faff]"
           >
-            <div style={{ color: '#F0B90B', opacity: 0.7 }}>{s.icon}</div>
+            <div className="text-nofx-gold opacity-80">{s.icon}</div>
             <div>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: '#d0d0e0',
-                  marginBottom: 2,
-                }}
-              >
+              <div className="mb-0.5 text-[13px] font-semibold text-nofx-text">
                 {s.title}
               </div>
-              <div style={{ fontSize: 11.5, color: '#5c5c72' }}>
+              <div className="text-[11.5px] text-nofx-text-muted">
                 {s.subtitle}
               </div>
             </div>
