@@ -182,3 +182,59 @@ describe('ModelConfigModal capability fields', () => {
     expect(onSave).not.toHaveBeenCalled()
   })
 })
+
+describe('ModelConfigModal new model flow', () => {
+  it('seeds capability fields from the provider template and saves the chosen reasoning effort', async () => {
+    const onSave = vi.fn()
+    render(
+      <LanguageProvider>
+        <ModelConfigModal
+          allModels={supportedModels}
+          configuredModels={[]}
+          editingModelId={null}
+          onSave={onSave}
+          onDelete={() => {}}
+          onClose={() => {}}
+          language="en"
+        />
+      </LanguageProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /deepseek/i }))
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    expect(input('model-max-output-input').value).toBe('65536')
+
+    fireEvent.change(screen.getByPlaceholderText('Enter API Key'), {
+      target: { value: 'sk-test' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'High' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }))
+
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        'deepseek',
+        'sk-test',
+        undefined,
+        undefined,
+        'high',
+        1_000_000,
+        65_536
+      )
+    )
+  })
+
+  it('tells the user a stored key can be left blank', async () => {
+    renderModal(vi.fn())
+    await waitFor(() =>
+      expect(input('model-context-window-input').value).toBe('1000000')
+    )
+    expect(
+      screen.queryByPlaceholderText('Enter API Key')
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByPlaceholderText('Saved. Re-enter to replace.')
+    ).toBeInTheDocument()
+  })
+})

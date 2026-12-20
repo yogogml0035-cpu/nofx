@@ -1469,6 +1469,14 @@ export const translations = {
     candidateCoins: 'Candidate Coins',
     dataNav: 'Data',
     accountSettings: 'Account settings',
+    modelConfigModal: {
+      keyStatus: 'Current model key status: ',
+      keyConfigured: 'API Key configured',
+      keyMissing: 'API Key not configured',
+      savedKeyPlaceholder: 'Saved. Re-enter to replace.',
+      close: 'Close',
+      delete: 'Delete',
+    },
   },
   zh: {
     // Header
@@ -2869,6 +2877,14 @@ export const translations = {
     },
     dataNav: '数据',
     accountSettings: '账号设置',
+    modelConfigModal: {
+      keyStatus: '当前模型密钥状态：',
+      keyConfigured: '已配置 API Key',
+      keyMissing: '未配置 API Key',
+      savedKeyPlaceholder: '已保存，如需更换请重新输入',
+      close: '关闭',
+      delete: '删除',
+    },
   },
 }
 
