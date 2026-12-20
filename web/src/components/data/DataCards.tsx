@@ -8,6 +8,7 @@ import type {
 import { formatCompactNumber, formatIsoTime } from './boardUtils'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
+import { FetchError } from './FetchError'
 import { HelpTip } from './HelpTip'
 
 // ===== 市场总览卡 =====
@@ -25,30 +26,20 @@ export function MarketOverviewCard({
   const { language } = useLanguage()
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-nofx-bg-lighter p-4">
+    <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-sm font-mono tracking-widest uppercase text-nofx-text">
+        <h3 className="text-[15px] font-semibold text-nofx-text">
           {t('dataPage.marketOverview', language)}
         </h3>
-        {error && (
-          <span className="text-[10px] font-mono text-nofx-danger">
-            {t('dataPage.fetchFailed', language)}
-            {lastSuccessAt && (
-              <span className="ml-1 text-nofx-text-muted">
-                ({t('dataPage.lastOk', language)}{' '}
-                {lastSuccessAt.toLocaleTimeString()})
-              </span>
-            )}
-          </span>
-        )}
+        {error && <FetchError lastSuccessAt={lastSuccessAt} />}
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-nofx-text-muted">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
           {error}
         </div>
       ) : data ? (
@@ -109,8 +100,8 @@ function StatCell({
 }) {
   return (
     <div>
-      <div className="text-nofx-text-muted">{label}</div>
-      <div className="mt-0.5 text-base font-semibold font-mono text-nofx-text">
+      <div className="text-xs text-nofx-text-muted">{label}</div>
+      <div className="mt-1 text-[22px] font-semibold tracking-tight text-nofx-text">
         {value}
         {sub && (
           <span
@@ -139,23 +130,13 @@ export function FearGreedCard({
   const { language } = useLanguage()
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-nofx-bg-lighter p-4">
+    <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-sm font-mono tracking-widest uppercase text-nofx-text">
+        <h3 className="text-[15px] font-semibold text-nofx-text">
           {t('dataPage.fearGreed', language)}
         </h3>
         <div className="flex items-center gap-2">
-          {error && (
-            <span className="text-[10px] font-mono text-nofx-danger">
-              {t('dataPage.fetchFailed', language)}
-              {lastSuccessAt && (
-                <span className="ml-1 text-nofx-text-muted">
-                  ({t('dataPage.lastOk', language)}{' '}
-                  {lastSuccessAt.toLocaleTimeString()})
-                </span>
-              )}
-            </span>
-          )}
+          {error && <FetchError lastSuccessAt={lastSuccessAt} />}
           {data && !error && (
             <span className="text-[10px] font-mono text-nofx-text-muted">
               {t('dataPage.updatedAt', language)}{' '}
@@ -166,17 +147,17 @@ export function FearGreedCard({
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-nofx-text-muted">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
           {error}
         </div>
       ) : data ? (
         <div>
           <div className="flex h-[72px] items-center gap-4">
-            <span className="text-5xl font-bold font-mono text-nofx-gold">
+            <span className="text-5xl font-semibold tracking-tight text-nofx-gold">
               {Math.round(data.value)}
             </span>
             <div className="space-y-1">
@@ -189,9 +170,9 @@ export function FearGreedCard({
             </div>
           </div>
           {/* 指针条：0-100，指示点相对轨道双轴居中 */}
-          <div className="relative h-2.5 w-full rounded-full bg-gradient-to-r from-nofx-danger via-nofx-gold to-nofx-success">
+          <div className="relative h-2.5 w-full rounded-full bg-gradient-to-r from-nofx-danger via-nofx-text-muted/40 to-nofx-success">
             <div
-              className="absolute top-1/2 h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-nofx-bg"
+              className="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[var(--line)] bg-white shadow-[var(--shadow-md)]"
               style={{ left: `${Math.min(100, Math.max(0, data.value))}%` }}
             />
           </div>
@@ -225,30 +206,20 @@ export function NewsCard({
   const { language } = useLanguage()
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-nofx-bg-lighter p-4">
+    <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-sm font-mono tracking-widest uppercase text-nofx-text">
+        <h3 className="text-[15px] font-semibold text-nofx-text">
           {t('dataPage.newsAnnouncements', language)}
         </h3>
-        {error && (
-          <span className="text-[10px] font-mono text-nofx-danger">
-            {t('dataPage.fetchFailed', language)}
-            {lastSuccessAt && (
-              <span className="ml-1 text-nofx-text-muted">
-                ({t('dataPage.lastOk', language)}{' '}
-                {lastSuccessAt.toLocaleTimeString()})
-              </span>
-            )}
-          </span>
-        )}
+        {error && <FetchError lastSuccessAt={lastSuccessAt} />}
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-nofx-text-muted">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
           {error}
         </div>
       ) : (
@@ -279,7 +250,7 @@ function NewsList({
   if (items.length === 0) {
     return (
       <div>
-        <div className="mb-1.5 text-xs font-medium text-nofx-text-muted">
+        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-nofx-text-muted">
           {heading}
         </div>
         <div className="py-2 text-sm font-mono text-nofx-text-muted">
@@ -291,7 +262,7 @@ function NewsList({
 
   return (
     <div>
-      <div className="mb-1.5 text-xs font-medium text-nofx-text-muted">
+      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-nofx-text-muted">
         {heading}
       </div>
       <ul className="space-y-2">
@@ -348,39 +319,29 @@ export function SentimentCard({
   const { language } = useLanguage()
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-nofx-bg-lighter p-4">
+    <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="flex items-center text-sm font-mono tracking-widest uppercase text-nofx-text">
+        <h3 className="flex items-center text-[15px] font-semibold text-nofx-text">
           {t('dataPage.socialSentiment', language)}
           <span className="ml-2 text-[10px] font-mono text-nofx-text-muted">
             {data?.coin || 'BTC'}
           </span>
         </h3>
-        {error && (
-          <span className="text-[10px] font-mono text-nofx-danger">
-            {t('dataPage.fetchFailed', language)}
-            {lastSuccessAt && (
-              <span className="ml-1 text-nofx-text-muted">
-                ({t('dataPage.lastOk', language)}{' '}
-                {lastSuccessAt.toLocaleTimeString()})
-              </span>
-            )}
-          </span>
-        )}
+        {error && <FetchError lastSuccessAt={lastSuccessAt} />}
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-nofx-text-muted">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
           {error}
         </div>
       ) : data ? (
         <div>
           <div className="flex h-[72px] items-center gap-3 text-xs">
-            <span className="text-2xl font-bold font-mono text-nofx-text">
+            <span className="text-2xl font-semibold tracking-tight text-nofx-text">
               {data.overall_sentiment.toFixed(2)}
             </span>
             <span className="text-nofx-text-muted">{data.sentiment_label}</span>
@@ -433,10 +394,10 @@ export function LiquidationCard({
   const { language } = useLanguage()
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-nofx-bg-lighter p-4">
+    <div className="data-card">
       <div className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-1.5">
-          <h3 className="text-sm font-mono tracking-widest uppercase text-nofx-text">
+          <h3 className="text-[15px] font-semibold text-nofx-text">
             {t('dataPage.liquidationHotspots', language)}
           </h3>
           <HelpTip label={t('dataPage.liquidationHotspots', language)}>
@@ -444,25 +405,15 @@ export function LiquidationCard({
             <p>{t('dataPage.helpLiquidationSignal', language)}</p>
           </HelpTip>
         </div>
-        {error && (
-          <span className="text-[10px] font-mono text-nofx-danger">
-            {t('dataPage.fetchFailed', language)}
-            {lastSuccessAt && (
-              <span className="ml-1 text-nofx-text-muted">
-                ({t('dataPage.lastOk', language)}{' '}
-                {lastSuccessAt.toLocaleTimeString()})
-              </span>
-            )}
-          </span>
-        )}
+        {error && <FetchError lastSuccessAt={lastSuccessAt} />}
       </div>
 
       {loading ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-text-muted">
+        <div className="py-6 text-center text-xs text-nofx-text-muted">
           {t('dataPage.loading', language)}
         </div>
       ) : error ? (
-        <div className="py-6 text-center text-xs font-mono text-nofx-danger">
+        <div className="py-6 text-center font-mono text-xs text-nofx-danger">
           {error}
         </div>
       ) : data ? (
