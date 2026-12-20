@@ -13,11 +13,11 @@ _Avoid_: 新 UI、上游主题、Flow 皮肤
 _Avoid_: 布局、框架、chrome
 
 **共享页面**:
-上游与本地都有对应路由的页面，如登录、注册、Setup、FAQ、Landing、Settings、Traders、Dashboard、Strategy、Competition。外观以上游同页为像素基准，行为按本地。
+上游与本地在相同状态下可对照的界面，如登录、注册、重置密码、Setup、FAQ、Landing、Settings、登录后的 Traders、Dashboard、Strategy 和 Competition。外观参照上游同一场景，行为按本地。
 _Avoid_: 上游页面、相同页面
 
 **本地独有页面**:
-只有本地提供、上游没有对应路由的页面：Agent 对话、Gate 数据看板、Telegram 配置。没有像素基准，按 **NOFX Flow** 的设计 token 与组件样式重绘。
+上游没有可对照界面的本地页面或组件，包括 Agent 对话、Gate 数据看板、Telegram 配置和 404。两端都有 `/data`，但上游展示外部嵌入页，本地展示 Gate 行情。此类界面按 **NOFX Flow** 的设计 token、组件样式与本地行为验收。
 _Avoid_: 本地页面、自定义页面
 
 **上游专属功能**:
@@ -29,5 +29,5 @@ _Avoid_: 未同步功能、缺失功能
 _Avoid_: 回归清单、功能清单
 
 **视觉基线**:
-在锁定的上游提交上运行上游全栈、逐页截取的截图集合，是**共享页面**外观验收的对照物。
+在锁定的上游提交上运行全栈取得的真实截图。**共享页面**按同一视口和状态对照。上游仅提供英文基线。中英文切换、翻译和本地独有行为在候选版验证。
 _Avoid_: 设计稿、参考图
