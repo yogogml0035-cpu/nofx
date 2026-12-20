@@ -2,9 +2,9 @@ package gate
 
 // 仓位的保证金模式与杠杆：读回与一次性生效（计划文档 D38）。Gate 上两者是一次设置
 // （POST /futures/{settle}/positions/{contract}/set_leverage），分开设置时各缺一半信息。
-// 不显式设置时，首次建仓的合约在本账户下会落到全仓 + 该合约的最大杠杆（子任务 4 的 W2/W3 实测），
+// 不显式设置时，首次建仓的合约在本账户下会落到全仓 + 该合约的最大杠杆（docs/research/gate/gate-leverage-margin-docs.md 的 W2/W3 实测），
 // 所以开仓前必须显式生效并读回，没有读回一致就不继续。
-// 字段语义与接口原文见任务 research/gate-leverage-margin-docs.md。
+// 字段语义与接口原文见 docs/research/gate/gate-leverage-margin-docs.md。
 
 import (
 	"errors"

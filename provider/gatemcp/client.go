@@ -1,5 +1,5 @@
 // Package gatemcp 封装 Gate MCP 免认证只读端点（/mcp/info、/mcp/news）的取数能力。
-// 边界（父任务 D5）：仅免认证只读；不接 /mcp/exchange、/mcp/dex。
+// 边界（D5）：仅免认证只读；不接 /mcp/exchange、/mcp/dex。
 package gatemcp
 
 import (

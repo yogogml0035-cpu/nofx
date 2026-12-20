@@ -15,7 +15,7 @@ MAIN_STACK_SHA ?=
 .PHONY: help test test-backend test-frontend test-coverage clean ci-local up main-stack infra-check
 
 # go 命令：宿主机没有 Go 时经 scripts/go 在 Docker 里执行（golang:1.25-alpine + gcc），
-# 子任务门禁 make test / make build 因此在本机可复现；有 Go 的机器直接用宿主机的 go。
+# 门禁 make test / make build 因此在本机可复现；有 Go 的机器直接用宿主机的 go。
 GO ?= ./scripts/go
 
 # Default target
@@ -316,9 +316,9 @@ infra-check:
 	echo "🔎 [4/5] 构建上下文不含本地文件（标记目录实测）..."; \
 	TMP=$$(mktemp -d); trap 'rm -rf "$$TMP"' EXIT INT TERM; \
 	cp .dockerignore "$$TMP/.dockerignore"; \
-	mkdir -p "$$TMP/.nofx-local" "$$TMP/scratch" "$$TMP/data" "$$TMP/.trellis"; \
-	touch "$$TMP/.env" "$$TMP/.nofx-local/marker" "$$TMP/scratch/marker" "$$TMP/data/marker" "$$TMP/.trellis/marker" "$$TMP/keep.txt"; \
-	printf 'FROM alpine:latest\nCOPY . /ctx\nRUN test -e /ctx/keep.txt && test ! -e /ctx/.nofx-local && test ! -e /ctx/scratch && test ! -e /ctx/.env && test ! -e /ctx/data && test ! -e /ctx/.trellis\n' > "$$TMP/Dockerfile"; \
+	mkdir -p "$$TMP/.nofx-local" "$$TMP/scratch" "$$TMP/data"; \
+	touch "$$TMP/.env" "$$TMP/.nofx-local/marker" "$$TMP/scratch/marker" "$$TMP/data/marker" "$$TMP/keep.txt"; \
+	printf 'FROM alpine:latest\nCOPY . /ctx\nRUN test -e /ctx/keep.txt && test ! -e /ctx/.nofx-local && test ! -e /ctx/scratch && test ! -e /ctx/.env && test ! -e /ctx/data\n' > "$$TMP/Dockerfile"; \
 	docker build -q -f "$$TMP/Dockerfile" -t nofx-context-check:tmp "$$TMP" >/dev/null; \
 	docker rmi -f nofx-context-check:tmp >/dev/null; \
 	echo "🔎 [5/5] Makefile 目标可解析..."; \

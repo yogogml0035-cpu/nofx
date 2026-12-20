@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// 裁剪器以 research/ 探针实证的真实返回做断言（字段名/形态）
+// 裁剪器以 `docs/research/gate/evidence/` 探针实证的真实返回做断言（字段名/形态）
 
 func mustMap(t *testing.T, s string) map[string]any {
 	t.Helper()

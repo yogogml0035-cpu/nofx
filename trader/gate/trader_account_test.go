@@ -12,7 +12,7 @@ import (
 	"nofx/trader/types"
 )
 
-// 本文件的测试服务按 Gate 线上格式回复（2026-11-24 实测的响应形态，见任务 research G 节）。
+// 本文件的测试服务按 Gate 线上格式回复（2026-11-24 实测的响应形态，见 docs/research/gate/gate-leverage-margin-docs.md G 节）。
 
 // requestLog 记录测试服务收到的请求
 type requestLog struct {
@@ -325,7 +325,7 @@ func TestGetBalanceCachesWithinTTL(t *testing.T) {
 	}
 }
 
-// TestGetPositionsLeverageReadsActualValue 子任务 6：持仓列表返回杠杆的实际值（F12 修复）。
+// TestGetPositionsLeverageReadsActualValue：持仓列表返回杠杆的实际值（F12 修复）。
 // lever 是文档钦定的权威字段（逐仓和全仓都适用）；缺失时按同模式旧字段兜底；都读不出按 0
 // （不可用）计，不让整条查询失败。map 里的类型是 float64（trader 包的消费方都按 float64 断言）。
 func TestGetPositionsLeverageReadsActualValue(t *testing.T) {

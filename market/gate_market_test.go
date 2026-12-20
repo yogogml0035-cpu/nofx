@@ -1,6 +1,6 @@
 package market
 
-// Gate 合约行情取数（子任务 12）的单元测试：周期映射、sum 成交量、时间与 OHLC 校验、
+// Gate 合约行情取数的单元测试：周期映射、sum 成交量、时间与 OHLC 校验、
 // ticker 解析与失败闭合。HTTP 服务按 Gate 线上格式返回（数值字段字符串/数字混排）。
 
 import (

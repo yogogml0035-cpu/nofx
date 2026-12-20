@@ -121,7 +121,7 @@ totalUnrealizedProfit := account.UnrealizedPnL
 - `Available` - margin available for futures
 - `Equity` - reported by the adapter when it has it, otherwise `Principal + UnrealizedPnL`
 
-See `docs/pnl.md` for what each reading means and `.trellis/spec/backend/exchange-adapters.md`
+See `docs/pnl.md` for what each reading means and [the exchange adapter contracts](../engineering/EXCHANGE_ADAPTER_CONTRACTS.md)
 for the contract.
 
 ### 2.2 Position Data

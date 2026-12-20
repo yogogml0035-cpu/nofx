@@ -3,7 +3,7 @@ package gate
 // 保护单适配：仓位级止损止盈构造、随单附带止盈止损、条件单查询/挂单/改单/撤销。
 // 随单保护由开仓路径（protected_open.go）提交并在成交后核对；修改止损止盈走
 // protection_management.go 的「挂新→核对→撤旧→核对」。
-// 文档依据见子任务 research/gate-price-order-docs.md。
+// 文档依据见 docs/research/gate/gate-price-order-docs.md。
 
 import (
 	"errors"

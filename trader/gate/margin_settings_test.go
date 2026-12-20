@@ -364,7 +364,7 @@ func TestMarginSettingsFromPosition(t *testing.T) {
 			want:     MarginSettings{Cross: true, Leverage: 10},
 		},
 		{
-			// 两个来源都能读却不一致：自相矛盾的读数，不替交易所挑一个（父任务 design.md 约定 3）
+			// 两个来源都能读却不一致：自相矛盾的读数，不替交易所挑一个（计划文档约定 3）
 			name:     "lever 与同模式的旧字段矛盾（全仓）",
 			position: gateapi.Position{PosMarginMode: "cross", Leverage: "0", CrossLeverageLimit: "75", Lever: "10"},
 			wantErr:  true,

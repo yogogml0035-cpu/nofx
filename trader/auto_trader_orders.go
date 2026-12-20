@@ -37,7 +37,7 @@ const (
 )
 
 // protectedOpener 返回随单保护开仓能力；适配器未实现时开仓被拒绝（fail-closed：
-// 父分支不得出现"能开仓但没有有效止损"的状态）
+// 功能分支不得出现"能开仓但没有有效止损"的状态）
 func (at *AutoTrader) protectedOpener() (types.ProtectedOpener, error) {
 	opener, ok := at.trader.(types.ProtectedOpener)
 	if !ok {

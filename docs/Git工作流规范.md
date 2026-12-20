@@ -1,14 +1,12 @@
 # NOFX Git 工作流
 
-仓库以 `main` 管生产、`dev-offline` 集成测试、`feat/` 交付单一功能。Trellis 与直接开发使用同一套 Git 流程。 [AGENTS.md](../AGENTS.md)
+仓库以 `main` 管生产、`dev-offline` 集成测试、`feat/` 交付单一功能。 [AGENTS.md](../AGENTS.md)
 
 ```mermaid
 flowchart LR
-    Main["main · 生产"] --> Feature["独立 feature 或父 feature"]
+    Main["main · 生产"] --> Feature["feat/... · 功能分支"]
     Main --> Test["dev-offline · 测试"]
-    Feature --> Child["子任务本地分支"]
-    Child -->|验收后合回| Feature
-    Feature -->|默认在本地集成| Test
+    Feature -->|验收通过后在本地集成| Test
     Feature -->|用户测试通过后选定合入| Main
 ```
 
@@ -23,24 +21,17 @@ git worktree add --no-track -b feat/2026_1119_order-history \
   ../nofx-wt/feat-2026_1119_order-history origin/main
 ```
 
-在新 worktree 中核对分支和状态，再实施或写 Trellis 文档。独立 feature 与父 feature 的稳定提交推送到同名远端分支。
+在新 worktree 中核对分支和状态，再开始实施。feature 的稳定提交推送到同名远端分支。
 
 ```bash
 git push -u origin HEAD
 ```
 
-Trellis 父任务在父 worktree 写入并提交需求、子任务顺序及验收。每个子任务实际开始时，确认前置子任务已完整合入父分支，再从父分支当前最新提交创建本地子分支。
-
-```bash
-git worktree add --no-track -b feat/2026_1119_order-history--api \
-  ../nofx-wt/feat-2026_1119_order-history--api feat/2026_1119_order-history
-```
-
-子任务跑完完整门禁，在父 worktree 执行合并和 Trellis 归档，确认父分支包含全部子提交后移除干净的子 worktree，用 `git branch -d` 删除已合并的子分支。这一步只在本地执行。全部子任务合入后，父任务完成多智能体对抗式审查、修正及串联全任务验收，再推送最终候选。 [.trellis/workflow.md](../.trellis/workflow.md)
+功能范围较大时，可按交付边界分阶段实施，但最终都在同一个 feature worktree 内收敛为待验收候选。候选完成后，在 feature worktree 内完成多智能体对抗式审查、修正和完整项目门禁，再推送最终候选。
 
 ## 合入本地 dev-offline
 
-首次设置时，从最新 `origin/main` 初始化 `dev-offline`，之后使用长期的 `nofx-wt/dev-offline` worktree。根 feature 验收后默认在该 worktree 集成。先获取最新引用并核对当前分支和工作区。
+首次设置时，从最新 `origin/main` 初始化 `dev-offline`，之后使用长期的 `nofx-wt/dev-offline` worktree。feature 分支验收后默认在该 worktree 集成。先获取最新引用并核对当前分支和工作区。
 
 ```bash
 git fetch origin &&
@@ -71,8 +62,7 @@ git merge --no-edit origin/main &&
 本地用独立测试配置，在 `dev-offline` worktree 构建并等待服务健康。同一 Docker 主机并行运行时核对宿主端口和 Compose 中的固定容器名，必要时用本地 Compose override 隔离。
 
 ```bash
-docker compose -p nofx-dev-offline up -d --build --wait
-docker compose -p nofx-dev-offline ps
+make up
 ```
 
 GitHub Actions 按分支执行检查和构建镜像。测试与生产环境的 Docker 发布由用户触发。社区向上游仓库提交 PR 时使用上游的贡献指南。 [CONTRIBUTING.md](../CONTRIBUTING.md)
