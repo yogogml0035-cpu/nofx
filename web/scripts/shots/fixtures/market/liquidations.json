@@ -1,0 +1,15 @@
+{
+  "window_seconds": 86400,
+  "window_start": "2026-12-20T00:00:00Z",
+  "hotspots": [
+    {
+      "contract": "BTCUSDT",
+      "value": 125000000,
+      "count": 1200,
+      "long_amount": 70000000,
+      "short_amount": 55000000
+    }
+  ],
+  "count": 1,
+  "updated_at": "2026-12-20T00:00:00Z"
+}

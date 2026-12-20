@@ -1,0 +1,26 @@
+[
+  {
+    "symbol": "BTCUSDT",
+    "lastPrice": "98500.5",
+    "priceChangePercent": "2.4",
+    "highPrice": "99000",
+    "lowPrice": "96000",
+    "volume": "12000"
+  },
+  {
+    "symbol": "ETHUSDT",
+    "lastPrice": "3400.2",
+    "priceChangePercent": "1.6",
+    "highPrice": "3450",
+    "lowPrice": "3320",
+    "volume": "8000"
+  },
+  {
+    "symbol": "SOLUSDT",
+    "lastPrice": "190.4",
+    "priceChangePercent": "-0.8",
+    "highPrice": "194",
+    "lowPrice": "188",
+    "volume": "5000"
+  }
+]

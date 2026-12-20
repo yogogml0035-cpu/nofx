@@ -1,0 +1,17 @@
+{
+  "traders": [
+    {
+      "trader_id": "t01-trader-0001",
+      "trader_name": "T01 Baseline Trader",
+      "ai_model": "T01 Synthetic Model",
+      "exchange": "Binance",
+      "total_equity": 10000,
+      "total_pnl": 0,
+      "total_pnl_pct": 0,
+      "position_count": 1,
+      "margin_used_pct": 0.98,
+      "is_running": false
+    }
+  ],
+  "count": 1
+}

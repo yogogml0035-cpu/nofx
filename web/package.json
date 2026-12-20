@@ -11,7 +11,8 @@
     "format": "prettier --write \"src/**/*.{ts,tsx,css,json}\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css,json}\"",
     "prepare": "husky",
-    "test": "vitest run"
+    "test": "vitest run",
+    "shots": "node scripts/shots/capture.mjs"
   },
   "dependencies": {
     "@radix-ui/react-alert-dialog": "^1.1.15",
@@ -54,6 +55,7 @@
     "husky": "^9.1.7",
     "jsdom": "^25.0.1",
     "lint-staged": "^16.2.6",
+    "playwright": "^1.66.1",
     "postcss": "^8.4.49",
     "prettier": "^3.6.2",
     "tailwindcss": "^4.3.3",

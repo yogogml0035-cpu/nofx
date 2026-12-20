@@ -1,0 +1,11 @@
+{
+  "histories": {
+    "t01-trader-0001": [
+      {
+        "timestamp": "2026-12-20T00:00:00Z",
+        "total_equity": 10000,
+        "total_pnl_pct": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "total_equity": 10000,
+  "wallet_balance": 10000,
+  "unrealized_profit": 0,
+  "available_balance": 10000,
+  "total_pnl": 0,
+  "total_pnl_pct": 0,
+  "initial_balance": 10000,
+  "daily_pnl": 0,
+  "position_count": 1,
+  "margin_used": 98,
+  "margin_used_pct": 0.98
+}
