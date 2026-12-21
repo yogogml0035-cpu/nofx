@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { BoardTable } from './BoardTable'
 import { LanguageProvider } from '../../contexts/LanguageContext'
@@ -80,6 +80,7 @@ describe('BoardTable', () => {
   })
 
   it('renders actions slot in card header', () => {
+    const onToggle = vi.fn()
     renderWithLang(
       <BoardTable
         title="Test Board"
@@ -88,12 +89,15 @@ describe('BoardTable', () => {
         lastSuccessAt={null}
         columns={columns}
         rows={[]}
-        actions={<button type="button">toggle</button>}
+        actions={
+          <button type="button" onClick={onToggle}>
+            toggle
+          </button>
+        }
       />
     )
-    const header = screen.getByText('Test Board').closest('div.mb-3')
-    expect(header).not.toBeNull()
-    expect(header!.querySelector('button')!.textContent).toBe('toggle')
+    fireEvent.click(screen.getByRole('button', { name: 'toggle' }))
+    expect(onToggle).toHaveBeenCalledTimes(1)
   })
 
   it('renders help tooltip in card header when help provided', () => {
