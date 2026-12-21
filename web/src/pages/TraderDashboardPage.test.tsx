@@ -93,7 +93,12 @@ const position: Position = {
   holding_seconds: 600,
   entry_time_source: 'db_position',
 }
-const pendingEntry: Position = { ...position, symbol: 'ETHUSDT' }
+const pendingEntry: Position = {
+  ...position,
+  symbol: 'ETHUSDT',
+  entry_time_ms: undefined,
+  holding_seconds: undefined,
+}
 
 const decision: DecisionRecord = {
   timestamp: '2026-12-20T00:00:00Z',
@@ -199,5 +204,11 @@ describe('TraderDashboardPage', () => {
     }
     expect(screen.getByText('BTCUSDT')).toBeDefined()
     expect(screen.getByText('ETHUSDT')).toBeDefined()
+  })
+
+  it('tells an English reader a position entry time is still pending', () => {
+    renderPage()
+
+    expect(screen.getByText('Entry time pending')).toBeDefined()
   })
 })
