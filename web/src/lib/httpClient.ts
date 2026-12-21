@@ -11,6 +11,7 @@
 
 import axios, { AxiosInstance, AxiosError, AxiosResponse } from 'axios'
 import { toast } from 'sonner'
+import { normalizeLanguage } from '../i18n/translations'
 
 /**
  * Business response format - only business errors reach the caller
@@ -89,10 +90,9 @@ export class HttpClient {
           config.headers.Authorization = `Bearer ${token}`
         }
         // Keep structured server errors and warnings in the selected UI language.
-        const lang = localStorage.getItem('language')
-        if (lang) {
-          config.headers['Accept-Language'] = lang
-        }
+        config.headers['Accept-Language'] = normalizeLanguage(
+          localStorage.getItem('language')
+        )
         return config
       },
       (error) => {
@@ -119,12 +119,14 @@ export class HttpClient {
    */
   private async handleError(error: AxiosError): Promise<any> {
     const isSilent = (error.config as any)?.silentError === true
-    const errorData = error.response?.data as {
-      error?: string
-      message?: string
-      error_key?: string
-      error_params?: Record<string, string>
-    } | undefined
+    const errorData = error.response?.data as
+      | {
+          error?: string
+          message?: string
+          error_key?: string
+          error_params?: Record<string, string>
+        }
+      | undefined
     const serverMessage = errorData?.error || errorData?.message
 
     // Network error (no response from server)

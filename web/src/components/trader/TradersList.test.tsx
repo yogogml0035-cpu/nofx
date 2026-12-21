@@ -5,7 +5,7 @@ import type { TraderInfo } from '../../types'
 
 const noop = vi.fn()
 
-function renderList(trader: TraderInfo, language: 'zh' | 'en' | 'id' = 'zh') {
+function renderList(trader: TraderInfo, language: 'zh' | 'en' = 'zh') {
   return render(
     <TradersList
       traders={[trader]}
@@ -39,8 +39,8 @@ const stoppedTrader: TraderInfo = {
 // B4 P3-1: a 200 update that persisted a stopped state must surface the reason
 // on the trader card, not only show "stopped".
 describe('TradersList stop reason', () => {
-  it('shows last_stop_reason for a stopped trader in zh/en/id', () => {
-    for (const language of ['zh', 'en', 'id'] as const) {
+  it('shows last_stop_reason for a stopped trader in zh/en', () => {
+    for (const language of ['zh', 'en'] as const) {
       const { unmount } = renderList(stoppedTrader, language)
       expect(screen.getByText(/token_gate_blocked/)).toBeTruthy()
       unmount()

@@ -72,132 +72,65 @@ export function MarketTicker() {
 
   if (loading) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="flex flex-col gap-1.5">
         {SYMBOLS.map((sym) => (
           <div
             key={sym}
-            style={{
-              padding: '12px',
-              background: 'rgba(255,255,255,0.02)',
-              borderRadius: 10,
-              border: '1px solid rgba(255,255,255,0.04)',
-              height: 56,
-            }}
+            className="h-14 rounded-[10px] border border-[var(--line)] bg-white p-3"
           >
-            <div
-              style={{
-                width: '60%',
-                height: 10,
-                background: 'rgba(255,255,255,0.04)',
-                borderRadius: 4,
-                animation: 'pulse 1.5s infinite',
-              }}
-            />
+            <div className="h-2.5 w-3/5 animate-pulse rounded bg-nofx-bg-deeper" />
           </div>
         ))}
-        <style>{`
-          @keyframes pulse {
-            0%, 100% { opacity: 0.4; }
-            50% { opacity: 0.8; }
-          }
-        `}</style>
       </div>
     )
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div className="flex flex-col gap-1.5">
       {SYMBOLS.map((sym) => {
         const t = tickers[sym]
         if (!t) return null
         const pct = parseFloat(t.priceChangePercent)
         const isUp = pct > 0
         const isDown = pct < 0
-        const color = isUp ? '#00e5a0' : isDown ? '#F6465D' : '#6c6c82'
-        const bgColor = isUp
-          ? 'rgba(0,229,160,0.06)'
+        const color = isUp
+          ? 'text-[#2e8b57]'
           : isDown
-            ? 'rgba(246,70,93,0.06)'
-            : 'rgba(108,108,130,0.06)'
+            ? 'text-[#d6433a]'
+            : 'text-nofx-text-muted'
+        const iconClass = isUp
+          ? 'bg-[rgba(46,139,87,0.1)] text-[#2e8b57]'
+          : isDown
+            ? 'bg-[rgba(214,67,58,0.1)] text-[#d6433a]'
+            : 'bg-[#f0f3f8] text-nofx-text-muted'
         const label = sym.replace('USDT', '')
         const icon = SYMBOL_ICONS[label] || label[0]
 
         return (
           <div
             key={sym}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '10px 11px',
-              background: 'rgba(255,255,255,0.02)',
-              borderRadius: 10,
-              border: '1px solid rgba(255,255,255,0.04)',
-              transition: 'all 0.15s ease',
-              cursor: 'default',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = 'rgba(255,255,255,0.04)'
-              e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'rgba(255,255,255,0.02)'
-              e.currentTarget.style.borderColor = 'rgba(255,255,255,0.04)'
-            }}
+            className="flex cursor-default items-center justify-between rounded-[10px] border border-[var(--line)] bg-white px-3 py-2.5 transition hover:bg-[#f7f9fe]"
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="flex items-center gap-2">
               <div
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 8,
-                  background: bgColor,
-                  display: 'grid',
-                  placeItems: 'center',
-                  fontSize: 13,
-                  fontWeight: 700,
-                  color: color,
-                  fontFamily: 'system-ui',
-                }}
+                className={`grid h-7 w-7 place-items-center rounded-lg font-sans text-[13px] font-bold ${iconClass}`}
               >
                 {icon}
               </div>
               <div>
-                <div
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: '#e0e0ec',
-                    letterSpacing: '-0.01em',
-                  }}
-                >
+                <div className="text-[12.5px] font-semibold tracking-tight text-nofx-text">
                   {label}
                 </div>
-                <div style={{ fontSize: 10, color: '#4c4c62' }}>
+                <div className="text-[10px] text-nofx-text-muted">
                   Vol(USDT) {formatVolume(t.volume)}
                 </div>
               </div>
             </div>
-            <div style={{ textAlign: 'right' }}>
-              <div
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  color: '#e0e0ec',
-                  fontFamily: '"IBM Plex Mono", monospace',
-                  letterSpacing: '-0.02em',
-                }}
-              >
+            <div className="text-right">
+              <div className="font-mono text-[12.5px] font-semibold tracking-tight text-nofx-text">
                 ${formatPrice(t.lastPrice)}
               </div>
-              <div
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  color,
-                  fontFamily: '"IBM Plex Mono", monospace',
-                }}
-              >
+              <div className={`font-mono text-[10.5px] font-semibold ${color}`}>
                 {isUp ? '+' : ''}
                 {pct.toFixed(2)}%
               </div>

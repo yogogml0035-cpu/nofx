@@ -1,8 +1,38 @@
 import { describe, expect, it } from 'vitest'
-import { t, type Language } from './translations'
+import { translations, t, type Language } from './translations'
+
+function leafKeys(value: unknown, prefix = ''): string[] {
+  if (value === null || typeof value !== 'object') {
+    return [prefix]
+  }
+  return Object.entries(value).flatMap(([key, child]) =>
+    leafKeys(child, prefix ? `${prefix}.${key}` : key)
+  )
+}
+
+describe('translation completeness', () => {
+  const enKeys = leafKeys(translations.en)
+  const zhKeys = leafKeys(translations.zh)
+
+  it('has every English key in Chinese', () => {
+    for (const key of enKeys) {
+      expect(zhKeys).toContain(key)
+    }
+  })
+
+  it('has every Chinese key in English', () => {
+    for (const key of zhKeys) {
+      expect(enKeys).toContain(key)
+    }
+  })
+
+  it('does not ship the removed Indonesian dictionary', () => {
+    expect('id' in translations).toBe(false)
+  })
+})
 
 describe('model capability i18n', () => {
-  const languages: Language[] = ['zh', 'en', 'id']
+  const languages: Language[] = ['zh', 'en']
   const keys = [
     'modelCapability.forceTitle',
     'modelCapability.forceMessage',

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useLanguage } from '../contexts/LanguageContext'
 import { useAuth } from '../contexts/AuthContext'
+import { t } from '../i18n/translations'
 import { MarketTicker } from '../components/agent/MarketTicker'
 import { PositionsPanel } from '../components/agent/PositionsPanel'
 import { TraderStatusPanel } from '../components/agent/TraderStatusPanel'
@@ -580,8 +581,14 @@ export function AgentChatPage() {
   const quickActions =
     language === 'zh'
       ? [
-          { label: '📈 创建加密Agent', cmd: '创建一个加密货币趋势交易 Agent，默认选择强势标的，严格风控' },
-          { label: '🗣 一句话策略', cmd: '我想做 BTC 强趋势突破，帮我生成策略和Agent' },
+          {
+            label: '📈 创建加密Agent',
+            cmd: '创建一个加密货币趋势交易 Agent，默认选择强势标的，严格风控',
+          },
+          {
+            label: '🗣 一句话策略',
+            cmd: '我想做 BTC 强趋势突破，帮我生成策略和Agent',
+          },
           { label: '💼 持仓', cmd: '/positions' },
           { label: '💰 余额', cmd: '/balance' },
           { label: '📋 Traders', cmd: '/traders' },
@@ -590,8 +597,14 @@ export function AgentChatPage() {
           { label: '❓ 帮助', cmd: '/help' },
         ]
       : [
-          { label: '📈 Create Crypto Agent', cmd: 'Create a crypto trend-following agent with strong symbols and strict risk control' },
-          { label: '🗣 One-line strategy', cmd: 'I want a BTC breakout strategy; build the strategy and agent' },
+          {
+            label: '📈 Create Crypto Agent',
+            cmd: 'Create a crypto trend-following agent with strong symbols and strict risk control',
+          },
+          {
+            label: '🗣 One-line strategy',
+            cmd: 'I want a BTC breakout strategy; build the strategy and agent',
+          },
           { label: '💼 Positions', cmd: '/positions' },
           { label: '💰 Balance', cmd: '/balance' },
           { label: '📋 Traders', cmd: '/traders' },
@@ -616,7 +629,7 @@ export function AgentChatPage() {
     {
       key: 'traders' as const,
       icon: <Bot size={14} />,
-      title: 'Traders',
+      title: t('agentChat.traders', language),
       component: <TraderStatusPanel />,
     },
     {
@@ -630,56 +643,16 @@ export function AgentChatPage() {
   const isWelcomeState = messages.length === 0
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        height: 'calc(100dvh - 64px)',
-        background: '#0B0E11',
-        overflow: 'hidden',
-      }}
-    >
+    <div className="flex h-[calc(100dvh-72px)] overflow-hidden bg-nofx-bg">
       {/* ==================== MAIN CHAT AREA ==================== */}
-      <div
-        style={{
-          flex: 1,
-          display: 'flex',
-          flexDirection: 'column',
-          minWidth: 0,
-          position: 'relative',
-        }}
-      >
+      <div className="relative flex min-w-0 flex-1 flex-col">
         {/* Top bar with quick actions */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '8px 16px',
-            borderBottom: '1px solid rgba(255,255,255,0.04)',
-            overflowX: 'auto',
-            flexShrink: 0,
-            backdropFilter: 'blur(12px)',
-            background: 'rgba(11,14,17,0.8)',
-          }}
-          className="hide-scrollbar"
-        >
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--line)] bg-white/80 px-4 py-2 backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {quickActions.map((a, i) => (
             <button
               key={i}
               onClick={() => void send(a.cmd)}
-              className="quick-action-btn"
-              style={{
-                padding: '5px 12px',
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid rgba(255,255,255,0.06)',
-                borderRadius: 20,
-                color: '#6c6c82',
-                fontSize: 12,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                fontFamily: 'inherit',
-                transition: 'all 0.2s ease',
-              }}
+              className="cursor-pointer whitespace-nowrap rounded-lg border border-[var(--line)] bg-white px-3 py-1.5 text-xs text-nofx-text-muted transition hover:border-[#c9d6f5] hover:bg-[#edf2ff] hover:text-nofx-gold"
             >
               {a.label}
             </button>
@@ -687,26 +660,12 @@ export function AgentChatPage() {
 
           <button
             onClick={() => setSidebarOpen(!sidebarOpen)}
-            style={{
-              marginLeft: 'auto',
-              padding: 6,
-              background: 'transparent',
-              border: 'none',
-              color: '#4c4c62',
-              cursor: 'pointer',
-              borderRadius: 8,
-              display: 'flex',
-              alignItems: 'center',
-              flexShrink: 0,
-              transition: 'color 0.2s',
-            }}
-            title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.color = '#8a8aa0'
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.color = '#4c4c62'
-            }}
+            className="ml-auto flex shrink-0 cursor-pointer items-center rounded-lg p-1.5 text-nofx-text-muted transition hover:text-nofx-text"
+            title={
+              sidebarOpen
+                ? t('agentChat.hideSidebar', language)
+                : t('agentChat.showSidebar', language)
+            }
           >
             {sidebarOpen ? (
               <PanelRightClose size={18} />
@@ -717,14 +676,7 @@ export function AgentChatPage() {
         </div>
 
         {/* Messages area or Welcome state */}
-        <div
-          style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: '20px 0',
-          }}
-          className="custom-scrollbar"
-        >
+        <div className="flex-1 overflow-y-auto py-5">
           {isWelcomeState ? (
             <WelcomeScreen language={language} onSend={send} />
           ) : (
@@ -752,79 +704,26 @@ export function AgentChatPage() {
             animate={{ width: 280, opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
             transition={{ duration: 0.2, ease: 'easeInOut' }}
-            style={{
-              borderLeft: '1px solid rgba(255,255,255,0.04)',
-              background: 'rgba(11,11,19,0.6)',
-              backdropFilter: 'blur(12px)',
-              overflowY: 'auto',
-              overflowX: 'hidden',
-              flexShrink: 0,
-            }}
-            className="custom-scrollbar"
+            className="shrink-0 overflow-y-auto overflow-x-hidden border-l border-[var(--line)] bg-white"
           >
-            <div style={{ padding: '12px 10px 20px', width: 280 }}>
+            <div className="w-[280px] px-2.5 pb-5 pt-3">
               {/* Sidebar header */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginBottom: 12,
-                  padding: '4px 6px',
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 700,
-                    color: '#4c4c62',
-                    textTransform: 'uppercase',
-                    letterSpacing: 1.5,
-                  }}
-                >
+              <div className="mb-3 flex items-center justify-between px-1.5 py-1">
+                <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-nofx-text-muted">
                   {language === 'zh' ? '交易面板' : 'Trading Panel'}
                 </span>
               </div>
 
               {/* Sidebar sections */}
               {sidebarSections.map((section) => (
-                <div key={section.key} style={{ marginBottom: 8 }}>
+                <div key={section.key} className="mb-2">
                   <button
                     onClick={() => toggleSection(section.key)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      width: '100%',
-                      padding: '7px 8px',
-                      background: 'transparent',
-                      border: 'none',
-                      color: '#7a7a90',
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      borderRadius: 8,
-                      transition: 'all 0.15s ease',
-                      fontFamily: 'inherit',
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background =
-                        'rgba(255,255,255,0.03)'
-                      e.currentTarget.style.color = '#a0a0b0'
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = 'transparent'
-                      e.currentTarget.style.color = '#7a7a90'
-                    }}
+                    className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 py-[7px] text-xs font-semibold text-nofx-text-muted transition hover:bg-nofx-bg hover:text-nofx-text"
                   >
                     {section.icon}
                     <span>{section.title}</span>
-                    <span
-                      style={{
-                        marginLeft: 'auto',
-                        transition: 'transform 0.2s',
-                      }}
-                    >
+                    <span className="ml-auto transition-transform">
                       {sections[section.key] ? (
                         <ChevronDown size={14} />
                       ) : (
@@ -839,9 +738,9 @@ export function AgentChatPage() {
                         animate={{ height: 'auto', opacity: 1 }}
                         exit={{ height: 0, opacity: 0 }}
                         transition={{ duration: 0.15 }}
-                        style={{ overflow: 'hidden', padding: '0 4px' }}
+                        className="overflow-hidden px-1"
                       >
-                        <div style={{ paddingTop: 4 }}>{section.component}</div>
+                        <div className="pt-1">{section.component}</div>
                       </motion.div>
                     )}
                   </AnimatePresence>
@@ -851,73 +750,6 @@ export function AgentChatPage() {
           </motion.div>
         )}
       </AnimatePresence>
-
-      {/* Animations */}
-      <style>{`
-        @keyframes blink {
-          0%, 50% { opacity: 1; }
-          51%, 100% { opacity: 0; }
-        }
-
-        @keyframes typingBounce {
-          0%, 60%, 100% { transform: translateY(0); opacity: 0.3; }
-          30% { transform: translateY(-4px); opacity: 0.8; }
-        }
-
-        .typing-dot {
-          width: 5px;
-          height: 5px;
-          border-radius: 50%;
-          background: #F0B90B;
-          display: inline-block;
-          animation: typingBounce 1.2s infinite;
-        }
-
-        .suggestion-card:hover {
-          background: rgba(240,185,11,0.04) !important;
-          border-color: rgba(240,185,11,0.15) !important;
-          transform: translateY(-1px);
-        }
-
-        .quick-action-btn:hover {
-          border-color: rgba(240,185,11,0.2) !important;
-          color: #F0B90B !important;
-          background: rgba(240,185,11,0.04) !important;
-        }
-
-        .chat-input-wrapper:focus-within {
-          border-color: rgba(240,185,11,0.25) !important;
-          box-shadow: 0 0 0 1px rgba(240,185,11,0.08);
-        }
-
-        .custom-scrollbar::-webkit-scrollbar {
-          width: 4px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-          background: rgba(255,255,255,0.06);
-          border-radius: 4px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-          background: rgba(255,255,255,0.1);
-        }
-
-        .hide-scrollbar::-webkit-scrollbar {
-          display: none;
-        }
-        .hide-scrollbar {
-          -ms-overflow-style: none;
-          scrollbar-width: none;
-        }
-
-        @media (max-width: 640px) {
-          .suggestion-card {
-            padding: 12px !important;
-          }
-        }
-      `}</style>
     </div>
   )
 }

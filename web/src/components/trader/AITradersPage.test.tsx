@@ -5,10 +5,11 @@ import { api } from '../../lib/api'
 import type { TraderInfo } from '../../types'
 
 // N2: the stop endpoint returns a localized InFlightOrderStopWarning; the page
-// must show it next to (not instead of) the "Stopped" toast.
+// must show it next to (not instead of) the "Stopped" toast. The start endpoint
+// returns `warnings[]` the same way.
 
 const h = vi.hoisted(() => ({
-  language: 'zh' as 'zh' | 'en' | 'id',
+  language: 'zh' as 'zh' | 'en',
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   trader: {
@@ -47,6 +48,7 @@ vi.mock('../../lib/api', () => ({
     createExchangeEncrypted: vi.fn(),
     deleteExchange: vi.fn(),
     updateExchangeConfigsEncrypted: vi.fn(),
+    getTelegramConfig: vi.fn(),
   },
 }))
 
@@ -70,31 +72,30 @@ vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'user-1' }, token: 'token-1' }),
 }))
 
-const stoppedLabel: Record<'zh' | 'en' | 'id', string> = {
+const stoppedLabel: Record<'zh' | 'en', string> = {
   zh: '已停止',
   en: 'Stopped',
-  id: 'Dihentikan',
 }
 
-const stopButtonLabel: Record<'zh' | 'en' | 'id', string> = {
+const runningTrader = h.trader
+
+const stopButtonLabel: Record<'zh' | 'en', string> = {
   zh: '停止',
   en: 'Stop',
-  id: 'Berhenti',
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
   h.language = 'zh'
+  h.trader = runningTrader
   vi.mocked(api.getModelConfigs).mockResolvedValue([])
   vi.mocked(api.getExchangeConfigs).mockResolvedValue([])
   vi.mocked(api.getSupportedModels).mockResolvedValue([])
   vi.mocked(api.getExchangeAccountState).mockResolvedValue({ states: {} })
+  vi.mocked(api.getTelegramConfig).mockResolvedValue(null)
 })
 
-async function stopTraderThroughUI(
-  language: 'zh' | 'en' | 'id',
-  warning?: string
-) {
+async function stopTraderThroughUI(language: 'zh' | 'en', warning?: string) {
   h.language = language
   vi.mocked(api.stopTrader).mockResolvedValue(
     warning ? { message: 'Trader stopped', warning } : {}
@@ -125,21 +126,92 @@ describe('AITradersPage stop warning', () => {
     expect(h.toastWarning).toHaveBeenCalledWith(warning)
   })
 
-  it('shows the localized in-flight warning in id', async () => {
-    const warning =
-      'Dihentikan. Permintaan yang sudah terkirim ke bursa tidak dapat dibatalkan dan mungkin masih tereksekusi.'
-    await stopTraderThroughUI('id', warning)
-    await waitFor(() =>
-      expect(h.toastSuccess).toHaveBeenCalledWith(stoppedLabel.id)
-    )
-    expect(h.toastWarning).toHaveBeenCalledWith(warning)
-  })
-
   it('keeps the plain Stopped toast without a warning', async () => {
     await stopTraderThroughUI('zh')
     await waitFor(() =>
       expect(h.toastSuccess).toHaveBeenCalledWith(stoppedLabel.zh)
     )
     expect(h.toastWarning).not.toHaveBeenCalled()
+  })
+})
+
+async function startTraderThroughUI(warnings?: string[]) {
+  h.trader = { ...runningTrader, is_running: false }
+  vi.mocked(api.startTrader).mockResolvedValue(warnings ? { warnings } : {})
+  render(<AITradersPage />)
+  fireEvent.click(await screen.findByText('启动'))
+  await waitFor(() => expect(api.startTrader).toHaveBeenCalledWith('trader-1'))
+}
+
+describe('AITradersPage start warning', () => {
+  it('shows the server warnings after start instead of the Started toast', async () => {
+    await startTraderThroughUI(['模型上下文不足', '交易所余额偏低'])
+    expect(h.toastWarning).toHaveBeenCalledWith(
+      '模型上下文不足；交易所余额偏低'
+    )
+    expect(h.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps the plain Started toast without start warnings', async () => {
+    await startTraderThroughUI()
+    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('已启动'))
+    expect(h.toastWarning).not.toHaveBeenCalled()
+  })
+})
+
+describe('AITradersPage configuration entries', () => {
+  it('opens the Telegram config from the page entry', async () => {
+    render(<AITradersPage />)
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Telegram 机器人/ })
+    )
+    expect(await screen.findByText('Telegram Bot 配置')).toBeTruthy()
+  })
+
+  it('opens the model and exchange pickers from the page entries', async () => {
+    const { unmount } = render(<AITradersPage />)
+    fireEvent.click(await screen.findByRole('button', { name: '添加模型' }))
+    expect(await screen.findByText('选择 AI 模型提供商')).toBeTruthy()
+    unmount()
+
+    render(<AITradersPage />)
+    fireEvent.click(await screen.findByRole('button', { name: '添加交易所' }))
+    expect(await screen.findByText('选择您的交易所')).toBeTruthy()
+  })
+
+  it('lists configured models and exchanges with their status', async () => {
+    vi.mocked(api.getModelConfigs).mockResolvedValue([
+      {
+        id: 'model-1',
+        name: 'DeepSeek_V4 Chat',
+        provider: 'deepseek',
+        enabled: true,
+        apiKey: 'sk-test',
+      },
+    ])
+    vi.mocked(api.getExchangeConfigs).mockResolvedValue([
+      {
+        id: 'exchange-1',
+        name: 'Binance Futures',
+        exchange_type: 'binance',
+        account_name: '主账户',
+        type: 'cex',
+        enabled: true,
+      },
+    ])
+    vi.mocked(api.getExchangeAccountState).mockResolvedValue({
+      states: {
+        'exchange-1': {
+          exchange_id: 'exchange-1',
+          status: 'ok',
+          display_balance: '10000.00 USDT',
+          checked_at: '2026-12-21T00:00:00Z',
+        },
+      },
+    })
+    render(<AITradersPage />)
+    expect(await screen.findByText('主账户 · CEX')).toBeTruthy()
+    expect(await screen.findByText('10000.00 USDT')).toBeTruthy()
+    expect(screen.getByText('V4 Chat')).toBeTruthy()
   })
 })

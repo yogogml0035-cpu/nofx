@@ -7,10 +7,7 @@ import { t } from '../../i18n/translations'
 import { getModelIcon } from '../common/ModelIcons'
 import { ModelStepIndicator } from './ModelStepIndicator'
 import { ModelCard } from './ModelCard'
-import {
-  AI_PROVIDER_CONFIG,
-  getShortName,
-} from './model-constants'
+import { AI_PROVIDER_CONFIG, getShortName } from './model-constants'
 
 const EFFORT_LABEL_KEYS: Record<ReasoningEffort, string> = {
   low: 'effortLow',
@@ -19,6 +16,12 @@ const EFFORT_LABEL_KEYS: Record<ReasoningEffort, string> = {
   xhigh: 'effortXHigh',
   max: 'effortMax',
 }
+
+const FIELD_BORDER = 'border-[rgba(25,36,52,0.14)]'
+const inputClass = `w-full rounded-xl border ${FIELD_BORDER} bg-nofx-bg px-4 py-3 text-nofx-text`
+const labelClass =
+  'flex items-center gap-2 text-sm font-semibold text-nofx-text'
+const hintClass = 'text-xs text-nofx-text-muted'
 
 interface ModelConfigModalProps {
   allModels: AIModel[]
@@ -59,7 +62,9 @@ export function ModelConfigModal({
 
   // Always prefer allModels (supportedModels) for provider/id lookup;
   // fall back to configuredModels for edit mode details (apiKey etc.)
-  const configuredModel = configuredModels?.find((m) => m.id === selectedModelId)
+  const configuredModel = configuredModels?.find(
+    (m) => m.id === selectedModelId
+  )
   const selectedModel =
     allModels?.find((m) => m.id === selectedModelId) || configuredModel
   // An existing model already has a stored key; a blank input means "keep it".
@@ -72,12 +77,16 @@ export function ModelConfigModal({
       const configured = configuredModels?.find((m) => m.id === editingModelId)
       setApiKey(configured?.apiKey || selectedModel?.apiKey || '')
       setBaseUrl(configured?.customApiUrl ?? selectedModel?.customApiUrl ?? '')
-      setModelName(configured?.customModelName ?? selectedModel?.customModelName ?? '')
+      setModelName(
+        configured?.customModelName ?? selectedModel?.customModelName ?? ''
+      )
       setReasoningEffort(
         configured?.reasoningEffort || selectedModel?.reasoningEffort || 'low'
       )
-      const configuredContext = configured?.contextWindow || selectedModel?.contextWindow
-      const configuredMaxOutput = configured?.maxOutputTokens || selectedModel?.maxOutputTokens
+      const configuredContext =
+        configured?.contextWindow || selectedModel?.contextWindow
+      const configuredMaxOutput =
+        configured?.maxOutputTokens || selectedModel?.maxOutputTokens
       setContextWindow(configuredContext ? String(configuredContext) : '')
       setMaxOutputTokens(configuredMaxOutput ? String(configuredMaxOutput) : '')
     }
@@ -89,8 +98,12 @@ export function ModelConfigModal({
     // New model: start from the provider's server-published defaults instead of
     // hardcoding 1M/65,536 in a second place.
     const template = allModels?.find((m) => m.id === modelId)
-    setContextWindow(template?.contextWindow ? String(template.contextWindow) : '')
-    setMaxOutputTokens(template?.maxOutputTokens ? String(template.maxOutputTokens) : '')
+    setContextWindow(
+      template?.contextWindow ? String(template.contextWindow) : ''
+    )
+    setMaxOutputTokens(
+      template?.maxOutputTokens ? String(template.maxOutputTokens) : ''
+    )
     setCurrentStep(1)
   }
 
@@ -119,11 +132,17 @@ export function ModelConfigModal({
       setCapabilityError(t('modelConfig.capabilityPositive', language))
       return
     }
-    const fallbackContext = configuredModel?.contextWindow || selectedModel?.contextWindow
-    const fallbackMaxOutput = configuredModel?.maxOutputTokens || selectedModel?.maxOutputTokens
+    const fallbackContext =
+      configuredModel?.contextWindow || selectedModel?.contextWindow
+    const fallbackMaxOutput =
+      configuredModel?.maxOutputTokens || selectedModel?.maxOutputTokens
     const effectiveContext = parsedContext ?? fallbackContext
     const effectiveMaxOutput = parsedMaxOutput ?? fallbackMaxOutput
-    if (effectiveContext && effectiveMaxOutput && effectiveMaxOutput > effectiveContext) {
+    if (
+      effectiveContext &&
+      effectiveMaxOutput &&
+      effectiveMaxOutput > effectiveContext
+    ) {
       setCapabilityError(t('modelConfig.capabilityExceedsWindow', language))
       return
     }
@@ -140,17 +159,17 @@ export function ModelConfigModal({
   }
 
   const availableModels = allModels || []
-  const configuredIds = new Set(configuredModels?.map(m => m.id) || [])
-  const stepLabels = [t('modelConfig.selectModel', language), t('modelConfig.configureApi', language)]
+  const configuredIds = new Set(configuredModels?.map((m) => m.id) || [])
+  const stepLabels = [
+    t('modelConfig.selectModel', language),
+    t('modelConfig.configureApi', language),
+  ]
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 overflow-y-auto backdrop-blur-sm">
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 overflow-y-auto backdrop-blur-xs">
       <div
-        className="rounded-2xl w-full max-w-[52rem] relative my-8 shadow-2xl"
-        style={{
-          background: 'linear-gradient(180deg, #1E2329 0%, #181A20 100%)',
-          maxHeight: 'calc(100vh - 4rem)',
-        }}
+        className="rounded-2xl w-full max-w-208 relative my-8 shadow-2xl bg-nofx-bg-lighter"
+        style={{ maxHeight: 'calc(100vh - 4rem)' }}
       >
         {/* Header */}
         <div className="flex items-center justify-between p-6 pb-2">
@@ -159,11 +178,11 @@ export function ModelConfigModal({
               <button
                 type="button"
                 onClick={handleBack}
-                className="p-2 rounded-lg hover:bg-white/10 transition-colors"
+                aria-label={t('modelConfig.back', language)}
+                className="p-2 rounded-lg text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
               >
                 <svg
                   className="w-5 h-5"
-                  style={{ color: '#848E9C' }}
                   fill="none"
                   stroke="currentColor"
                   viewBox="0 0 24 24"
@@ -177,7 +196,7 @@ export function ModelConfigModal({
                 </svg>
               </button>
             )}
-            <h3 className="text-xl font-bold" style={{ color: '#EAECEF' }}>
+            <h3 className="text-xl font-bold text-nofx-text">
               {editingModelId
                 ? t('editAIModel', language)
                 : t('addAIModel', language)}
@@ -188,8 +207,8 @@ export function ModelConfigModal({
               <button
                 type="button"
                 onClick={() => onDelete(editingModelId)}
-                className="p-2 rounded-lg hover:bg-red-500/20 transition-colors"
-                style={{ color: '#F6465D' }}
+                aria-label={t('modelConfigModal.delete', language)}
+                className="p-2 rounded-lg text-nofx-danger hover:bg-nofx-danger/20 transition-colors"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -197,8 +216,8 @@ export function ModelConfigModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-lg hover:bg-white/10 transition-colors"
-              style={{ color: '#848E9C' }}
+              aria-label={t('modelConfigModal.close', language)}
+              className="p-2 rounded-lg text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
             >
               ✕
             </button>
@@ -245,8 +264,14 @@ export function ModelConfigModal({
               onBaseUrlChange={setBaseUrl}
               onModelNameChange={setModelName}
               onReasoningEffortChange={setReasoningEffort}
-              onContextWindowChange={(value) => { setContextWindow(value); setCapabilityError('') }}
-              onMaxOutputTokensChange={(value) => { setMaxOutputTokens(value); setCapabilityError('') }}
+              onContextWindowChange={(value) => {
+                setContextWindow(value)
+                setCapabilityError('')
+              }}
+              onMaxOutputTokensChange={(value) => {
+                setMaxOutputTokens(value)
+                setCapabilityError('')
+              }}
               onBack={handleBack}
               onSubmit={handleSubmit}
               language={language}
@@ -275,7 +300,7 @@ function ModelSelectionStep({
 }) {
   return (
     <div className="space-y-4">
-      <div className="text-sm font-semibold" style={{ color: '#EAECEF' }}>
+      <div className="text-sm font-semibold text-nofx-text">
         {t('modelConfig.chooseProvider', language)}
       </div>
 
@@ -290,7 +315,7 @@ function ModelSelectionStep({
           />
         ))}
       </div>
-      <div className="text-xs text-center pt-2" style={{ color: '#848E9C' }}>
+      <div className="text-xs text-center pt-2 text-nofx-text-muted">
         {t('modelConfig.modelsConfigured', language)}
       </div>
     </div>
@@ -342,24 +367,23 @@ function StandardProviderConfigForm({
     <form onSubmit={onSubmit} className="space-y-5">
       {/* Selected Model Header */}
       <div
-        className="p-4 rounded-xl flex items-center gap-4"
-        style={{ background: '#0B0E11', border: '1px solid #2B3139' }}
+        className={`p-4 rounded-xl flex items-center gap-4 border ${FIELD_BORDER} bg-nofx-bg`}
       >
-        <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-black border border-white/10">
+        <div className="w-12 h-12 rounded-xl flex items-center justify-center bg-nofx-bg-deeper border border-nofx-gold/20">
           {getModelIcon(selectedModel.provider || selectedModel.id, {
             width: 32,
             height: 32,
           }) || (
-            <span className="text-lg font-bold" style={{ color: '#A78BFA' }}>
+            <span className="text-lg font-bold text-nofx-gold">
               {selectedModel.name[0]}
             </span>
           )}
         </div>
         <div className="flex-1">
-          <div className="font-semibold text-lg" style={{ color: '#EAECEF' }}>
+          <div className="font-semibold text-lg text-nofx-text">
             {getShortName(selectedModel.name)}
           </div>
-          <div className="text-xs" style={{ color: '#848E9C' }}>
+          <div className="text-xs text-nofx-text-muted">
             {selectedModel.provider} •{' '}
             {AI_PROVIDER_CONFIG[selectedModel.provider]?.defaultModel ||
               selectedModel.id}
@@ -370,14 +394,10 @@ function StandardProviderConfigForm({
             href={AI_PROVIDER_CONFIG[selectedModel.provider].apiUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-2 px-4 py-2 rounded-lg transition-all hover:scale-105"
-            style={{
-              background: 'rgba(139, 92, 246, 0.1)',
-              border: '1px solid rgba(139, 92, 246, 0.3)',
-            }}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg border border-nofx-gold/30 bg-nofx-gold/10 text-nofx-gold transition-all hover:scale-105"
           >
-            <ExternalLink className="w-4 h-4" style={{ color: '#A78BFA' }} />
-            <span className="text-sm font-medium" style={{ color: '#A78BFA' }}>
+            <ExternalLink className="w-4 h-4" />
+            <span className="text-sm font-medium">
               {t('modelConfig.getApiKey', language)}
             </span>
           </a>
@@ -386,16 +406,10 @@ function StandardProviderConfigForm({
 
       {/* Kimi Warning */}
       {selectedModel.provider === 'kimi' && (
-        <div
-          className="p-4 rounded-xl"
-          style={{
-            background: 'rgba(246, 70, 93, 0.1)',
-            border: '1px solid rgba(246, 70, 93, 0.3)',
-          }}
-        >
+        <div className="p-4 rounded-xl border border-nofx-danger/30 bg-nofx-danger/10">
           <div className="flex items-start gap-2">
             <span style={{ fontSize: '16px' }}>⚠️</span>
-            <div className="text-sm" style={{ color: '#F6465D' }}>
+            <div className="text-sm text-nofx-danger">
               {t('kimiApiNote', language)}
             </div>
           </div>
@@ -404,22 +418,18 @@ function StandardProviderConfigForm({
 
       {/* API Key */}
       {editingModelId && selectedModel && 'has_api_key' in selectedModel && (
-        <div
-          className="p-3 rounded-xl text-xs"
-          style={{ background: 'rgba(14, 203, 129, 0.08)', border: '1px solid rgba(14, 203, 129, 0.2)', color: '#9FE8C5' }}
-        >
-          当前模型密钥状态：{selectedModel.has_api_key ? '已配置 API Key' : '未配置 API Key'}
+        <div className="p-3 rounded-xl text-xs border border-nofx-success/20 bg-nofx-success/8 text-nofx-success">
+          {t('modelConfigModal.keyStatus', language)}
+          {selectedModel.has_api_key
+            ? t('modelConfigModal.keyConfigured', language)
+            : t('modelConfigModal.keyMissing', language)}
         </div>
       )}
 
       <div className="space-y-2">
-        <label
-          className="flex items-center gap-2 text-sm font-semibold"
-          style={{ color: '#EAECEF' }}
-        >
+        <label className={labelClass}>
           <svg
-            className="w-4 h-4"
-            style={{ color: '#A78BFA' }}
+            className="w-4 h-4 text-nofx-gold"
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
@@ -439,24 +449,29 @@ function StandardProviderConfigForm({
           onChange={(e) => onApiKeyChange(e.target.value)}
           placeholder={
             hasStoredKey
-              ? '已保存，如需更换请重新输入'
+              ? t('modelConfigModal.savedKeyPlaceholder', language)
               : t('enterAPIKey', language)
           }
-          className="w-full px-4 py-3 rounded-xl"
-          style={{
-            background: '#0B0E11',
-            border: '1px solid #2B3139',
-            color: '#EAECEF',
-          }}
+          className={inputClass}
           required={!hasStoredKey}
         />
       </div>
 
       {/* Custom Base URL */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
-          <svg className="w-4 h-4" style={{ color: '#A78BFA' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+        <label className={labelClass}>
+          <svg
+            className="w-4 h-4 text-nofx-gold"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"
+            />
           </svg>
           {t('customBaseURL', language)}
         </label>
@@ -465,19 +480,26 @@ function StandardProviderConfigForm({
           value={baseUrl}
           onChange={(e) => onBaseUrlChange(e.target.value)}
           placeholder={t('customBaseURLPlaceholder', language)}
-          className="w-full px-4 py-3 rounded-xl"
-          style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+          className={inputClass}
         />
-        <div className="text-xs" style={{ color: '#848E9C' }}>
-          {t('leaveBlankForDefault', language)}
-        </div>
+        <div className={hintClass}>{t('leaveBlankForDefault', language)}</div>
       </div>
 
       {/* Custom Model Name */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
-          <svg className="w-4 h-4" style={{ color: '#A78BFA' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
+        <label className={labelClass}>
+          <svg
+            className="w-4 h-4 text-nofx-gold"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"
+            />
           </svg>
           {t('customModelName', language)}
         </label>
@@ -486,10 +508,9 @@ function StandardProviderConfigForm({
           value={modelName}
           onChange={(e) => onModelNameChange(e.target.value)}
           placeholder={t('customModelNamePlaceholder', language)}
-          className="w-full px-4 py-3 rounded-xl"
-          style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+          className={inputClass}
         />
-        <div className="text-xs" style={{ color: '#848E9C' }}>
+        <div className={hintClass}>
           {t('leaveBlankForDefaultModel', language)}
         </div>
       </div>
@@ -497,8 +518,8 @@ function StandardProviderConfigForm({
       {/* Context Window. Number inputs change on wheel while focused; blur on
           wheel so scrolling the modal to the save button cannot alter the value. */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
-          <Maximize2 className="w-4 h-4" style={{ color: '#A78BFA' }} />
+        <label className={labelClass}>
+          <Maximize2 className="w-4 h-4 text-nofx-gold" />
           {t('modelConfig.contextWindow', language)}
         </label>
         <div className="relative">
@@ -512,22 +533,21 @@ function StandardProviderConfigForm({
             placeholder="1000000"
             aria-label={t('modelConfig.contextWindow', language)}
             data-testid="model-context-window-input"
-            className="w-full px-4 py-3 pr-20 rounded-xl"
-            style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+            className={`${inputClass} pr-20`}
           />
-          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs" style={{ color: '#848E9C' }}>
+          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-nofx-text-muted">
             tokens
           </span>
         </div>
-        <div className="text-xs" style={{ color: '#848E9C' }}>
+        <div className={hintClass}>
           {t('modelConfig.contextWindowHint', language)}
         </div>
       </div>
 
       {/* Max Output Tokens */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
-          <Minimize2 className="w-4 h-4" style={{ color: '#A78BFA' }} />
+        <label className={labelClass}>
+          <Minimize2 className="w-4 h-4 text-nofx-gold" />
           {t('modelConfig.maxOutputTokens', language)}
         </label>
         <div className="relative">
@@ -541,22 +561,20 @@ function StandardProviderConfigForm({
             placeholder="65536"
             aria-label={t('modelConfig.maxOutputTokens', language)}
             data-testid="model-max-output-input"
-            className="w-full px-4 py-3 pr-20 rounded-xl"
-            style={{ background: '#0B0E11', border: '1px solid #2B3139', color: '#EAECEF' }}
+            className={`${inputClass} pr-20`}
           />
-          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs" style={{ color: '#848E9C' }}>
+          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-nofx-text-muted">
             tokens
           </span>
         </div>
-        <div className="text-xs" style={{ color: '#848E9C' }}>
+        <div className={hintClass}>
           {t('modelConfig.maxOutputTokensHint', language)}
         </div>
       </div>
 
       {capabilityError && (
         <div
-          className="p-3 rounded-xl text-xs"
-          style={{ background: 'rgba(246, 70, 93, 0.1)', border: '1px solid rgba(246, 70, 93, 0.3)', color: '#F6465D' }}
+          className="p-3 rounded-xl text-xs border border-nofx-danger/30 bg-nofx-danger/10 text-nofx-danger"
           role="alert"
           data-testid="model-capability-error"
         >
@@ -566,11 +584,15 @@ function StandardProviderConfigForm({
 
       {/* Reasoning Effort */}
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm font-semibold" style={{ color: '#EAECEF' }}>
-          <Brain className="w-4 h-4" style={{ color: '#A78BFA' }} />
+        <label className={labelClass}>
+          <Brain className="w-4 h-4 text-nofx-gold" />
           {t('reasoningEffort', language)}
         </label>
-        <div className="grid grid-cols-5 gap-2" role="group" aria-label={t('reasoningEffort', language)}>
+        <div
+          className="grid grid-cols-5 gap-2"
+          role="group"
+          aria-label={t('reasoningEffort', language)}
+        >
           {REASONING_EFFORTS.map((effort) => {
             const selected = reasoningEffort === effort
             return (
@@ -579,39 +601,27 @@ function StandardProviderConfigForm({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => onReasoningEffortChange(effort)}
-                className="px-2 py-2 rounded-lg text-xs font-semibold transition-all"
-                style={{
-                  background: selected ? 'rgba(139, 92, 246, 0.18)' : '#0B0E11',
-                  border: `1px solid ${selected ? '#8B5CF6' : '#2B3139'}`,
-                  color: selected ? '#C4B5FD' : '#848E9C',
-                }}
+                className={`px-2 py-2 rounded-lg text-xs font-semibold border transition-all ${
+                  selected
+                    ? 'bg-nofx-gold/15 border-nofx-gold text-nofx-gold'
+                    : `bg-nofx-bg ${FIELD_BORDER} text-nofx-text-muted`
+                }`}
               >
                 {t(EFFORT_LABEL_KEYS[effort], language)}
               </button>
             )
           })}
         </div>
-        <div className="text-xs" style={{ color: '#848E9C' }}>
-          {t('reasoningEffortHint', language)}
-        </div>
+        <div className={hintClass}>{t('reasoningEffortHint', language)}</div>
       </div>
 
       {/* Info Box */}
-      <div
-        className="p-4 rounded-xl"
-        style={{
-          background: 'rgba(139, 92, 246, 0.1)',
-          border: '1px solid rgba(139, 92, 246, 0.2)',
-        }}
-      >
-        <div
-          className="text-sm font-semibold mb-2 flex items-center gap-2"
-          style={{ color: '#A78BFA' }}
-        >
+      <div className="p-4 rounded-xl border border-nofx-gold/20 bg-nofx-gold/8">
+        <div className="text-sm font-semibold mb-2 flex items-center gap-2 text-nofx-gold">
           <Brain className="w-4 h-4" />
           {t('information', language)}
         </div>
-        <div className="text-xs space-y-1" style={{ color: '#848E9C' }}>
+        <div className={`text-xs space-y-1 ${hintClass}`}>
           <div>• {t('modelConfigInfo1', language)}</div>
           <div>• {t('modelConfigInfo2', language)}</div>
           <div>• {t('modelConfigInfo3', language)}</div>
@@ -623,8 +633,7 @@ function StandardProviderConfigForm({
         <button
           type="button"
           onClick={onBack}
-          className="flex-1 px-4 py-3 rounded-xl text-sm font-semibold transition-all hover:bg-white/5"
-          style={{ background: '#2B3139', color: '#848E9C' }}
+          className="flex-1 px-4 py-3 rounded-xl text-sm font-semibold bg-nofx-bg-deeper text-nofx-text-muted transition-all hover:bg-nofx-bg"
         >
           {editingModelId
             ? t('cancel', language)
@@ -633,8 +642,7 @@ function StandardProviderConfigForm({
         <button
           type="submit"
           disabled={!selectedModel || (!apiKey.trim() && !hasStoredKey)}
-          className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold transition-all hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed"
-          style={{ background: '#8B5CF6', color: '#fff' }}
+          className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold bg-nofx-gold text-white transition-all hover:scale-[1.02] disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {t('saveConfig', language)}
           <svg

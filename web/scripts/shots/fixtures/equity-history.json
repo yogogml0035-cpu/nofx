@@ -1,0 +1,842 @@
+[
+  {
+    "timestamp": "2026-12-20T00:00:00Z",
+    "total_equity": 10000.0,
+    "pnl": 0.0,
+    "pnl_pct": 0.0,
+    "cycle_number": 1
+  },
+  {
+    "timestamp": "2026-12-20T00:05:00Z",
+    "total_equity": 10021.66,
+    "pnl": 21.66,
+    "pnl_pct": 0.2166,
+    "cycle_number": 2
+  },
+  {
+    "timestamp": "2026-12-20T00:10:00Z",
+    "total_equity": 10043.07,
+    "pnl": 43.07,
+    "pnl_pct": 0.4307,
+    "cycle_number": 3
+  },
+  {
+    "timestamp": "2026-12-20T00:15:00Z",
+    "total_equity": 10064.0,
+    "pnl": 64.0,
+    "pnl_pct": 0.64,
+    "cycle_number": 4
+  },
+  {
+    "timestamp": "2026-12-20T00:20:00Z",
+    "total_equity": 10084.19,
+    "pnl": 84.19,
+    "pnl_pct": 0.8419,
+    "cycle_number": 5
+  },
+  {
+    "timestamp": "2026-12-20T00:25:00Z",
+    "total_equity": 10103.43,
+    "pnl": 103.43,
+    "pnl_pct": 1.0343,
+    "cycle_number": 6
+  },
+  {
+    "timestamp": "2026-12-20T00:30:00Z",
+    "total_equity": 10121.51,
+    "pnl": 121.51,
+    "pnl_pct": 1.2151,
+    "cycle_number": 7
+  },
+  {
+    "timestamp": "2026-12-20T00:35:00Z",
+    "total_equity": 10138.21,
+    "pnl": 138.21,
+    "pnl_pct": 1.3821,
+    "cycle_number": 8
+  },
+  {
+    "timestamp": "2026-12-20T00:40:00Z",
+    "total_equity": 10153.35,
+    "pnl": 153.35,
+    "pnl_pct": 1.5335,
+    "cycle_number": 9
+  },
+  {
+    "timestamp": "2026-12-20T00:45:00Z",
+    "total_equity": 10166.76,
+    "pnl": 166.76,
+    "pnl_pct": 1.6676,
+    "cycle_number": 10
+  },
+  {
+    "timestamp": "2026-12-20T00:50:00Z",
+    "total_equity": 10178.31,
+    "pnl": 178.31,
+    "pnl_pct": 1.7831,
+    "cycle_number": 11
+  },
+  {
+    "timestamp": "2026-12-20T00:55:00Z",
+    "total_equity": 10187.87,
+    "pnl": 187.87,
+    "pnl_pct": 1.8787,
+    "cycle_number": 12
+  },
+  {
+    "timestamp": "2026-12-20T01:00:00Z",
+    "total_equity": 10195.35,
+    "pnl": 195.35,
+    "pnl_pct": 1.9535,
+    "cycle_number": 13
+  },
+  {
+    "timestamp": "2026-12-20T01:05:00Z",
+    "total_equity": 10200.67,
+    "pnl": 200.67,
+    "pnl_pct": 2.0067,
+    "cycle_number": 14
+  },
+  {
+    "timestamp": "2026-12-20T01:10:00Z",
+    "total_equity": 10203.78,
+    "pnl": 203.78,
+    "pnl_pct": 2.0378,
+    "cycle_number": 15
+  },
+  {
+    "timestamp": "2026-12-20T01:15:00Z",
+    "total_equity": 10204.67,
+    "pnl": 204.67,
+    "pnl_pct": 2.0467,
+    "cycle_number": 16
+  },
+  {
+    "timestamp": "2026-12-20T01:20:00Z",
+    "total_equity": 10203.36,
+    "pnl": 203.36,
+    "pnl_pct": 2.0336,
+    "cycle_number": 17
+  },
+  {
+    "timestamp": "2026-12-20T01:25:00Z",
+    "total_equity": 10199.87,
+    "pnl": 199.87,
+    "pnl_pct": 1.9987,
+    "cycle_number": 18
+  },
+  {
+    "timestamp": "2026-12-20T01:30:00Z",
+    "total_equity": 10194.27,
+    "pnl": 194.27,
+    "pnl_pct": 1.9427,
+    "cycle_number": 19
+  },
+  {
+    "timestamp": "2026-12-20T01:35:00Z",
+    "total_equity": 10186.66,
+    "pnl": 186.66,
+    "pnl_pct": 1.8666,
+    "cycle_number": 20
+  },
+  {
+    "timestamp": "2026-12-20T01:40:00Z",
+    "total_equity": 10177.14,
+    "pnl": 177.14,
+    "pnl_pct": 1.7714,
+    "cycle_number": 21
+  },
+  {
+    "timestamp": "2026-12-20T01:45:00Z",
+    "total_equity": 10165.86,
+    "pnl": 165.86,
+    "pnl_pct": 1.6586,
+    "cycle_number": 22
+  },
+  {
+    "timestamp": "2026-12-20T01:50:00Z",
+    "total_equity": 10152.97,
+    "pnl": 152.97,
+    "pnl_pct": 1.5297,
+    "cycle_number": 23
+  },
+  {
+    "timestamp": "2026-12-20T01:55:00Z",
+    "total_equity": 10138.65,
+    "pnl": 138.65,
+    "pnl_pct": 1.3865,
+    "cycle_number": 24
+  },
+  {
+    "timestamp": "2026-12-20T02:00:00Z",
+    "total_equity": 10123.11,
+    "pnl": 123.11,
+    "pnl_pct": 1.2311,
+    "cycle_number": 25
+  },
+  {
+    "timestamp": "2026-12-20T02:05:00Z",
+    "total_equity": 10106.55,
+    "pnl": 106.55,
+    "pnl_pct": 1.0655,
+    "cycle_number": 26
+  },
+  {
+    "timestamp": "2026-12-20T02:10:00Z",
+    "total_equity": 10089.2,
+    "pnl": 89.2,
+    "pnl_pct": 0.892,
+    "cycle_number": 27
+  },
+  {
+    "timestamp": "2026-12-20T02:15:00Z",
+    "total_equity": 10071.3,
+    "pnl": 71.3,
+    "pnl_pct": 0.713,
+    "cycle_number": 28
+  },
+  {
+    "timestamp": "2026-12-20T02:20:00Z",
+    "total_equity": 10053.09,
+    "pnl": 53.09,
+    "pnl_pct": 0.5309,
+    "cycle_number": 29
+  },
+  {
+    "timestamp": "2026-12-20T02:25:00Z",
+    "total_equity": 10034.8,
+    "pnl": 34.8,
+    "pnl_pct": 0.348,
+    "cycle_number": 30
+  },
+  {
+    "timestamp": "2026-12-20T02:30:00Z",
+    "total_equity": 10016.7,
+    "pnl": 16.7,
+    "pnl_pct": 0.167,
+    "cycle_number": 31
+  },
+  {
+    "timestamp": "2026-12-20T02:35:00Z",
+    "total_equity": 9999.02,
+    "pnl": -0.98,
+    "pnl_pct": -0.0098,
+    "cycle_number": 32
+  },
+  {
+    "timestamp": "2026-12-20T02:40:00Z",
+    "total_equity": 9982.0,
+    "pnl": -18.0,
+    "pnl_pct": -0.18,
+    "cycle_number": 33
+  },
+  {
+    "timestamp": "2026-12-20T02:45:00Z",
+    "total_equity": 9965.87,
+    "pnl": -34.13,
+    "pnl_pct": -0.3413,
+    "cycle_number": 34
+  },
+  {
+    "timestamp": "2026-12-20T02:50:00Z",
+    "total_equity": 9950.86,
+    "pnl": -49.14,
+    "pnl_pct": -0.4914,
+    "cycle_number": 35
+  },
+  {
+    "timestamp": "2026-12-20T02:55:00Z",
+    "total_equity": 9937.16,
+    "pnl": -62.84,
+    "pnl_pct": -0.6284,
+    "cycle_number": 36
+  },
+  {
+    "timestamp": "2026-12-20T03:00:00Z",
+    "total_equity": 9924.98,
+    "pnl": -75.02,
+    "pnl_pct": -0.7502,
+    "cycle_number": 37
+  },
+  {
+    "timestamp": "2026-12-20T03:05:00Z",
+    "total_equity": 9914.47,
+    "pnl": -85.53,
+    "pnl_pct": -0.8553,
+    "cycle_number": 38
+  },
+  {
+    "timestamp": "2026-12-20T03:10:00Z",
+    "total_equity": 9905.79,
+    "pnl": -94.21,
+    "pnl_pct": -0.9421,
+    "cycle_number": 39
+  },
+  {
+    "timestamp": "2026-12-20T03:15:00Z",
+    "total_equity": 9899.08,
+    "pnl": -100.92,
+    "pnl_pct": -1.0092,
+    "cycle_number": 40
+  },
+  {
+    "timestamp": "2026-12-20T03:20:00Z",
+    "total_equity": 9894.42,
+    "pnl": -105.58,
+    "pnl_pct": -1.0558,
+    "cycle_number": 41
+  },
+  {
+    "timestamp": "2026-12-20T03:25:00Z",
+    "total_equity": 9891.91,
+    "pnl": -108.09,
+    "pnl_pct": -1.0809,
+    "cycle_number": 42
+  },
+  {
+    "timestamp": "2026-12-20T03:30:00Z",
+    "total_equity": 9891.59,
+    "pnl": -108.41,
+    "pnl_pct": -1.0841,
+    "cycle_number": 43
+  },
+  {
+    "timestamp": "2026-12-20T03:35:00Z",
+    "total_equity": 9893.48,
+    "pnl": -106.52,
+    "pnl_pct": -1.0652,
+    "cycle_number": 44
+  },
+  {
+    "timestamp": "2026-12-20T03:40:00Z",
+    "total_equity": 9897.6,
+    "pnl": -102.4,
+    "pnl_pct": -1.024,
+    "cycle_number": 45
+  },
+  {
+    "timestamp": "2026-12-20T03:45:00Z",
+    "total_equity": 9903.89,
+    "pnl": -96.11,
+    "pnl_pct": -0.9611,
+    "cycle_number": 46
+  },
+  {
+    "timestamp": "2026-12-20T03:50:00Z",
+    "total_equity": 9912.32,
+    "pnl": -87.68,
+    "pnl_pct": -0.8768,
+    "cycle_number": 47
+  },
+  {
+    "timestamp": "2026-12-20T03:55:00Z",
+    "total_equity": 9922.79,
+    "pnl": -77.21,
+    "pnl_pct": -0.7721,
+    "cycle_number": 48
+  },
+  {
+    "timestamp": "2026-12-20T04:00:00Z",
+    "total_equity": 9935.2,
+    "pnl": -64.8,
+    "pnl_pct": -0.648,
+    "cycle_number": 49
+  },
+  {
+    "timestamp": "2026-12-20T04:05:00Z",
+    "total_equity": 9949.42,
+    "pnl": -50.58,
+    "pnl_pct": -0.5058,
+    "cycle_number": 50
+  },
+  {
+    "timestamp": "2026-12-20T04:10:00Z",
+    "total_equity": 9965.28,
+    "pnl": -34.72,
+    "pnl_pct": -0.3472,
+    "cycle_number": 51
+  },
+  {
+    "timestamp": "2026-12-20T04:15:00Z",
+    "total_equity": 9982.62,
+    "pnl": -17.38,
+    "pnl_pct": -0.1738,
+    "cycle_number": 52
+  },
+  {
+    "timestamp": "2026-12-20T04:20:00Z",
+    "total_equity": 10001.25,
+    "pnl": 1.25,
+    "pnl_pct": 0.0125,
+    "cycle_number": 53
+  },
+  {
+    "timestamp": "2026-12-20T04:25:00Z",
+    "total_equity": 10020.95,
+    "pnl": 20.95,
+    "pnl_pct": 0.2095,
+    "cycle_number": 54
+  },
+  {
+    "timestamp": "2026-12-20T04:30:00Z",
+    "total_equity": 10041.51,
+    "pnl": 41.51,
+    "pnl_pct": 0.4151,
+    "cycle_number": 55
+  },
+  {
+    "timestamp": "2026-12-20T04:35:00Z",
+    "total_equity": 10062.68,
+    "pnl": 62.68,
+    "pnl_pct": 0.6268,
+    "cycle_number": 56
+  },
+  {
+    "timestamp": "2026-12-20T04:40:00Z",
+    "total_equity": 10084.23,
+    "pnl": 84.23,
+    "pnl_pct": 0.8423,
+    "cycle_number": 57
+  },
+  {
+    "timestamp": "2026-12-20T04:45:00Z",
+    "total_equity": 10105.92,
+    "pnl": 105.92,
+    "pnl_pct": 1.0592,
+    "cycle_number": 58
+  },
+  {
+    "timestamp": "2026-12-20T04:50:00Z",
+    "total_equity": 10127.5,
+    "pnl": 127.5,
+    "pnl_pct": 1.275,
+    "cycle_number": 59
+  },
+  {
+    "timestamp": "2026-12-20T04:55:00Z",
+    "total_equity": 10148.72,
+    "pnl": 148.72,
+    "pnl_pct": 1.4872,
+    "cycle_number": 60
+  },
+  {
+    "timestamp": "2026-12-20T05:00:00Z",
+    "total_equity": 10169.35,
+    "pnl": 169.35,
+    "pnl_pct": 1.6935,
+    "cycle_number": 61
+  },
+  {
+    "timestamp": "2026-12-20T05:05:00Z",
+    "total_equity": 10189.14,
+    "pnl": 189.14,
+    "pnl_pct": 1.8914,
+    "cycle_number": 62
+  },
+  {
+    "timestamp": "2026-12-20T05:10:00Z",
+    "total_equity": 10207.88,
+    "pnl": 207.88,
+    "pnl_pct": 2.0788,
+    "cycle_number": 63
+  },
+  {
+    "timestamp": "2026-12-20T05:15:00Z",
+    "total_equity": 10225.36,
+    "pnl": 225.36,
+    "pnl_pct": 2.2536,
+    "cycle_number": 64
+  },
+  {
+    "timestamp": "2026-12-20T05:20:00Z",
+    "total_equity": 10241.38,
+    "pnl": 241.38,
+    "pnl_pct": 2.4138,
+    "cycle_number": 65
+  },
+  {
+    "timestamp": "2026-12-20T05:25:00Z",
+    "total_equity": 10255.76,
+    "pnl": 255.76,
+    "pnl_pct": 2.5576,
+    "cycle_number": 66
+  },
+  {
+    "timestamp": "2026-12-20T05:30:00Z",
+    "total_equity": 10268.35,
+    "pnl": 268.35,
+    "pnl_pct": 2.6835,
+    "cycle_number": 67
+  },
+  {
+    "timestamp": "2026-12-20T05:35:00Z",
+    "total_equity": 10279.01,
+    "pnl": 279.01,
+    "pnl_pct": 2.7901,
+    "cycle_number": 68
+  },
+  {
+    "timestamp": "2026-12-20T05:40:00Z",
+    "total_equity": 10287.64,
+    "pnl": 287.64,
+    "pnl_pct": 2.8764,
+    "cycle_number": 69
+  },
+  {
+    "timestamp": "2026-12-20T05:45:00Z",
+    "total_equity": 10294.15,
+    "pnl": 294.15,
+    "pnl_pct": 2.9415,
+    "cycle_number": 70
+  },
+  {
+    "timestamp": "2026-12-20T05:50:00Z",
+    "total_equity": 10298.48,
+    "pnl": 298.48,
+    "pnl_pct": 2.9848,
+    "cycle_number": 71
+  },
+  {
+    "timestamp": "2026-12-20T05:55:00Z",
+    "total_equity": 10300.59,
+    "pnl": 300.59,
+    "pnl_pct": 3.0059,
+    "cycle_number": 72
+  },
+  {
+    "timestamp": "2026-12-20T06:00:00Z",
+    "total_equity": 10300.48,
+    "pnl": 300.48,
+    "pnl_pct": 3.0048,
+    "cycle_number": 73
+  },
+  {
+    "timestamp": "2026-12-20T06:05:00Z",
+    "total_equity": 10298.18,
+    "pnl": 298.18,
+    "pnl_pct": 2.9818,
+    "cycle_number": 74
+  },
+  {
+    "timestamp": "2026-12-20T06:10:00Z",
+    "total_equity": 10293.73,
+    "pnl": 293.73,
+    "pnl_pct": 2.9373,
+    "cycle_number": 75
+  },
+  {
+    "timestamp": "2026-12-20T06:15:00Z",
+    "total_equity": 10287.21,
+    "pnl": 287.21,
+    "pnl_pct": 2.8721,
+    "cycle_number": 76
+  },
+  {
+    "timestamp": "2026-12-20T06:20:00Z",
+    "total_equity": 10278.72,
+    "pnl": 278.72,
+    "pnl_pct": 2.7872,
+    "cycle_number": 77
+  },
+  {
+    "timestamp": "2026-12-20T06:25:00Z",
+    "total_equity": 10268.39,
+    "pnl": 268.39,
+    "pnl_pct": 2.6839,
+    "cycle_number": 78
+  },
+  {
+    "timestamp": "2026-12-20T06:30:00Z",
+    "total_equity": 10256.36,
+    "pnl": 256.36,
+    "pnl_pct": 2.5636,
+    "cycle_number": 79
+  },
+  {
+    "timestamp": "2026-12-20T06:35:00Z",
+    "total_equity": 10242.8,
+    "pnl": 242.8,
+    "pnl_pct": 2.428,
+    "cycle_number": 80
+  },
+  {
+    "timestamp": "2026-12-20T06:40:00Z",
+    "total_equity": 10227.91,
+    "pnl": 227.91,
+    "pnl_pct": 2.2791,
+    "cycle_number": 81
+  },
+  {
+    "timestamp": "2026-12-20T06:45:00Z",
+    "total_equity": 10211.88,
+    "pnl": 211.88,
+    "pnl_pct": 2.1188,
+    "cycle_number": 82
+  },
+  {
+    "timestamp": "2026-12-20T06:50:00Z",
+    "total_equity": 10194.94,
+    "pnl": 194.94,
+    "pnl_pct": 1.9494,
+    "cycle_number": 83
+  },
+  {
+    "timestamp": "2026-12-20T06:55:00Z",
+    "total_equity": 10177.31,
+    "pnl": 177.31,
+    "pnl_pct": 1.7731,
+    "cycle_number": 84
+  },
+  {
+    "timestamp": "2026-12-20T07:00:00Z",
+    "total_equity": 10159.24,
+    "pnl": 159.24,
+    "pnl_pct": 1.5924,
+    "cycle_number": 85
+  },
+  {
+    "timestamp": "2026-12-20T07:05:00Z",
+    "total_equity": 10140.96,
+    "pnl": 140.96,
+    "pnl_pct": 1.4096,
+    "cycle_number": 86
+  },
+  {
+    "timestamp": "2026-12-20T07:10:00Z",
+    "total_equity": 10122.73,
+    "pnl": 122.73,
+    "pnl_pct": 1.2273,
+    "cycle_number": 87
+  },
+  {
+    "timestamp": "2026-12-20T07:15:00Z",
+    "total_equity": 10104.78,
+    "pnl": 104.78,
+    "pnl_pct": 1.0478,
+    "cycle_number": 88
+  },
+  {
+    "timestamp": "2026-12-20T07:20:00Z",
+    "total_equity": 10087.37,
+    "pnl": 87.37,
+    "pnl_pct": 0.8737,
+    "cycle_number": 89
+  },
+  {
+    "timestamp": "2026-12-20T07:25:00Z",
+    "total_equity": 10070.73,
+    "pnl": 70.73,
+    "pnl_pct": 0.7073,
+    "cycle_number": 90
+  },
+  {
+    "timestamp": "2026-12-20T07:30:00Z",
+    "total_equity": 10055.08,
+    "pnl": 55.08,
+    "pnl_pct": 0.5508,
+    "cycle_number": 91
+  },
+  {
+    "timestamp": "2026-12-20T07:35:00Z",
+    "total_equity": 10040.63,
+    "pnl": 40.63,
+    "pnl_pct": 0.4063,
+    "cycle_number": 92
+  },
+  {
+    "timestamp": "2026-12-20T07:40:00Z",
+    "total_equity": 10027.6,
+    "pnl": 27.6,
+    "pnl_pct": 0.276,
+    "cycle_number": 93
+  },
+  {
+    "timestamp": "2026-12-20T07:45:00Z",
+    "total_equity": 10016.15,
+    "pnl": 16.15,
+    "pnl_pct": 0.1615,
+    "cycle_number": 94
+  },
+  {
+    "timestamp": "2026-12-20T07:50:00Z",
+    "total_equity": 10006.45,
+    "pnl": 6.45,
+    "pnl_pct": 0.0645,
+    "cycle_number": 95
+  },
+  {
+    "timestamp": "2026-12-20T07:55:00Z",
+    "total_equity": 9998.65,
+    "pnl": -1.35,
+    "pnl_pct": -0.0135,
+    "cycle_number": 96
+  },
+  {
+    "timestamp": "2026-12-20T08:00:00Z",
+    "total_equity": 9992.85,
+    "pnl": -7.15,
+    "pnl_pct": -0.0715,
+    "cycle_number": 97
+  },
+  {
+    "timestamp": "2026-12-20T08:05:00Z",
+    "total_equity": 9989.15,
+    "pnl": -10.85,
+    "pnl_pct": -0.1085,
+    "cycle_number": 98
+  },
+  {
+    "timestamp": "2026-12-20T08:10:00Z",
+    "total_equity": 9987.62,
+    "pnl": -12.38,
+    "pnl_pct": -0.1238,
+    "cycle_number": 99
+  },
+  {
+    "timestamp": "2026-12-20T08:15:00Z",
+    "total_equity": 9988.3,
+    "pnl": -11.7,
+    "pnl_pct": -0.117,
+    "cycle_number": 100
+  },
+  {
+    "timestamp": "2026-12-20T08:20:00Z",
+    "total_equity": 9991.2,
+    "pnl": -8.8,
+    "pnl_pct": -0.088,
+    "cycle_number": 101
+  },
+  {
+    "timestamp": "2026-12-20T08:25:00Z",
+    "total_equity": 9996.3,
+    "pnl": -3.7,
+    "pnl_pct": -0.037,
+    "cycle_number": 102
+  },
+  {
+    "timestamp": "2026-12-20T08:30:00Z",
+    "total_equity": 10003.57,
+    "pnl": 3.57,
+    "pnl_pct": 0.0357,
+    "cycle_number": 103
+  },
+  {
+    "timestamp": "2026-12-20T08:35:00Z",
+    "total_equity": 10012.93,
+    "pnl": 12.93,
+    "pnl_pct": 0.1293,
+    "cycle_number": 104
+  },
+  {
+    "timestamp": "2026-12-20T08:40:00Z",
+    "total_equity": 10024.29,
+    "pnl": 24.29,
+    "pnl_pct": 0.2429,
+    "cycle_number": 105
+  },
+  {
+    "timestamp": "2026-12-20T08:45:00Z",
+    "total_equity": 10037.53,
+    "pnl": 37.53,
+    "pnl_pct": 0.3753,
+    "cycle_number": 106
+  },
+  {
+    "timestamp": "2026-12-20T08:50:00Z",
+    "total_equity": 10052.51,
+    "pnl": 52.51,
+    "pnl_pct": 0.5251,
+    "cycle_number": 107
+  },
+  {
+    "timestamp": "2026-12-20T08:55:00Z",
+    "total_equity": 10069.07,
+    "pnl": 69.07,
+    "pnl_pct": 0.6907,
+    "cycle_number": 108
+  },
+  {
+    "timestamp": "2026-12-20T09:00:00Z",
+    "total_equity": 10087.02,
+    "pnl": 87.02,
+    "pnl_pct": 0.8702,
+    "cycle_number": 109
+  },
+  {
+    "timestamp": "2026-12-20T09:05:00Z",
+    "total_equity": 10106.15,
+    "pnl": 106.15,
+    "pnl_pct": 1.0615,
+    "cycle_number": 110
+  },
+  {
+    "timestamp": "2026-12-20T09:10:00Z",
+    "total_equity": 10126.27,
+    "pnl": 126.27,
+    "pnl_pct": 1.2627,
+    "cycle_number": 111
+  },
+  {
+    "timestamp": "2026-12-20T09:15:00Z",
+    "total_equity": 10147.13,
+    "pnl": 147.13,
+    "pnl_pct": 1.4713,
+    "cycle_number": 112
+  },
+  {
+    "timestamp": "2026-12-20T09:20:00Z",
+    "total_equity": 10168.51,
+    "pnl": 168.51,
+    "pnl_pct": 1.6851,
+    "cycle_number": 113
+  },
+  {
+    "timestamp": "2026-12-20T09:25:00Z",
+    "total_equity": 10190.15,
+    "pnl": 190.15,
+    "pnl_pct": 1.9015,
+    "cycle_number": 114
+  },
+  {
+    "timestamp": "2026-12-20T09:30:00Z",
+    "total_equity": 10211.82,
+    "pnl": 211.82,
+    "pnl_pct": 2.1182,
+    "cycle_number": 115
+  },
+  {
+    "timestamp": "2026-12-20T09:35:00Z",
+    "total_equity": 10233.27,
+    "pnl": 233.27,
+    "pnl_pct": 2.3327,
+    "cycle_number": 116
+  },
+  {
+    "timestamp": "2026-12-20T09:40:00Z",
+    "total_equity": 10254.25,
+    "pnl": 254.25,
+    "pnl_pct": 2.5425,
+    "cycle_number": 117
+  },
+  {
+    "timestamp": "2026-12-20T09:45:00Z",
+    "total_equity": 10274.53,
+    "pnl": 274.53,
+    "pnl_pct": 2.7453,
+    "cycle_number": 118
+  },
+  {
+    "timestamp": "2026-12-20T09:50:00Z",
+    "total_equity": 10293.88,
+    "pnl": 293.88,
+    "pnl_pct": 2.9388,
+    "cycle_number": 119
+  },
+  {
+    "timestamp": "2026-12-20T09:55:00Z",
+    "total_equity": 10312.07,
+    "pnl": 312.07,
+    "pnl_pct": 3.1207,
+    "cycle_number": 120
+  }
+]

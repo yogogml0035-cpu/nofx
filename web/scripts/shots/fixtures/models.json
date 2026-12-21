@@ -1,0 +1,12 @@
+[
+  {
+    "id": "t01_model",
+    "name": "T01 Synthetic Model",
+    "provider": "synthetic",
+    "enabled": true,
+    "has_api_key": true,
+    "reasoningEffort": "high",
+    "contextWindow": 200000,
+    "maxOutputTokens": 8192
+  }
+]

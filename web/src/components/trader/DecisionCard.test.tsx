@@ -39,7 +39,7 @@ describe('DecisionCard partial close', () => {
               leverage: 0,
               price: 0.05438,
               close_percent: 50,
-              order_id: 56013526826240751,
+              order_id: 56013526826240752,
               timestamp: '2026-11-25T08:00:00Z',
               success: true,
             },
@@ -134,5 +134,39 @@ describe('DecisionCard protection updates', () => {
     expect(screen.getByText('UPDATE TP')).toBeDefined()
     expect(screen.getByText('0.065000')).toBeDefined()
     expect(screen.queryByText('WAIT')).toBeNull()
+  })
+})
+
+describe('DecisionCard local fields', () => {
+  it('保留大整数单号与保护结果，重绘后不丢本地字段', () => {
+    render(
+      <DecisionCard
+        language="en"
+        decision={{
+          ...baseDecision,
+          decisions: [
+            {
+              action: 'update_stop_loss',
+              symbol: 'DOGEUSDT',
+              quantity: 0,
+              leverage: 0,
+              price: 0,
+              stop_loss: 0.052,
+              order_id: 700003,
+              order_id_string: '56013526826240752',
+              protection_result: 'applied',
+              protection_status: 'applied',
+              protection_old_price: 0.05,
+              protection_new_price: 0.052,
+              timestamp: '2026-11-25T08:00:00Z',
+              success: true,
+            },
+          ],
+        }}
+      />
+    )
+
+    expect(screen.getByText(/56013526826240752/)).toBeDefined()
+    expect(screen.getByText('Applied (read back)')).toBeDefined()
   })
 })

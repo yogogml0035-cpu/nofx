@@ -3,7 +3,9 @@ import type { AIModel, UpdateModelConfigRequest } from '../types'
 // The API keys model updates by the stable ai_model_id. Using provider as the
 // key silently collapses two models of the same provider and makes the backend
 // resolve an arbitrary row; the exact id keeps each row independent.
-export function buildModelConfigPayload(models: AIModel[]): UpdateModelConfigRequest {
+export function buildModelConfigPayload(
+  models: AIModel[]
+): UpdateModelConfigRequest {
   return {
     models: Object.fromEntries(
       models.map((model) => [

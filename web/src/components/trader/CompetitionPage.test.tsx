@@ -1,4 +1,31 @@
-import { describe, it, expect } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { CompetitionPage } from './CompetitionPage'
+import { api } from '../../lib/api'
+import type { CompetitionTraderData } from '../../types'
+
+const h = vi.hoisted(() => ({
+  language: 'en' as 'en' | 'zh',
+  competition: { traders: [] as CompetitionTraderData[], count: 0 },
+}))
+
+vi.mock('../../lib/api', () => ({
+  api: { getCompetition: vi.fn(), getPublicTraderConfig: vi.fn() },
+}))
+
+vi.mock('swr', () => ({
+  default: vi.fn(() => ({ data: h.competition })),
+}))
+
+vi.mock('../../contexts/LanguageContext', () => ({
+  useLanguage: () => ({ language: h.language, setLanguage: vi.fn() }),
+}))
+
+vi.mock('../charts/ComparisonChart', () => ({
+  ComparisonChart: ({ traders }: { traders: { trader_name: string }[] }) => (
+    <div>chart: {traders.map((trader) => trader.trader_name).join(', ')}</div>
+  ),
+}))
 
 /**
  * PR #678 測試: 修復 CompetitionPage 中 NaN 和缺失數據的顯示問題
@@ -325,5 +352,114 @@ describe('CompetitionPage - Data Validation Logic (PR #678)', () => {
 
       expect(hasValidData).toBe(false)
     })
+  })
+})
+
+describe('CompetitionPage', () => {
+  const alpha: CompetitionTraderData = {
+    trader_id: 't20-trader-0001',
+    trader_name: 'T20 Synthetic Alpha',
+    ai_model: 'model-a',
+    exchange: 'binance',
+    total_equity: 12480.5,
+    total_pnl: 2480.5,
+    total_pnl_pct: 24.81,
+    position_count: 3,
+    margin_used_pct: 42.3,
+    is_running: true,
+  }
+  const beta: CompetitionTraderData = {
+    ...alpha,
+    trader_id: 't20-trader-0002',
+    trader_name: 'T20 Synthetic Beta',
+    total_pnl: -880,
+    total_pnl_pct: -8.8,
+    is_running: false,
+  }
+  const gamma: CompetitionTraderData = {
+    ...alpha,
+    trader_id: 't20-trader-0003',
+    trader_name: 'T20 Synthetic Gamma',
+    total_pnl: 125,
+    total_pnl_pct: 1.25,
+    is_running: false,
+  }
+  // Same shape as scripts/shots/fixtures/trader-config.json (the public-config response).
+  const betaConfig = {
+    trader_id: 't20-trader-0002',
+    trader_name: 'T20 Synthetic Beta',
+    ai_model: 'model-a',
+    exchange_id: 'exchange-1',
+    strategy_id: 'strategy-1',
+    strategy_name: 'Synthetic Momentum',
+    is_cross_margin: false,
+    show_in_competition: true,
+    scan_interval_minutes: 15,
+    initial_balance: 10000,
+    is_running: false,
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    h.language = 'en'
+    h.competition = { traders: [beta, gamma, alpha], count: 3 }
+  })
+
+  it('passes traders to the comparison chart sorted by return', () => {
+    render(<CompetitionPage />)
+
+    expect(
+      screen.getByText(
+        'chart: T20 Synthetic Alpha, T20 Synthetic Gamma, T20 Synthetic Beta'
+      )
+    ).toBeInTheDocument()
+  })
+
+  it('shows the head-to-head gap only when exactly two traders compete', () => {
+    render(<CompetitionPage />)
+    expect(screen.queryByText('Head-to-Head Battle')).toBeNull()
+
+    h.competition = { traders: [beta, alpha], count: 2 }
+    render(<CompetitionPage />)
+
+    expect(screen.getByText('Head-to-Head Battle')).toBeInTheDocument()
+    expect(screen.getByText('Leading by 33.61%')).toBeInTheDocument()
+    expect(screen.getByText('Behind by 33.61%')).toBeInTheDocument()
+  })
+
+  it('opens the public configuration of the clicked leaderboard row', async () => {
+    vi.mocked(api.getPublicTraderConfig).mockResolvedValue(betaConfig)
+    render(<CompetitionPage />)
+
+    fireEvent.click(screen.getByText('T20 Synthetic Beta'))
+
+    expect(await screen.findByText('Trader Configuration')).toBeInTheDocument()
+    expect(
+      screen.getByText('T20 Synthetic Beta configuration details')
+    ).toBeInTheDocument()
+    expect(api.getPublicTraderConfig).toHaveBeenCalledWith('t20-trader-0002')
+  })
+
+  it('keeps the page as is when the public configuration cannot be loaded', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(api.getPublicTraderConfig).mockRejectedValue(new Error('403'))
+    render(<CompetitionPage />)
+
+    fireEvent.click(screen.getByText('T20 Synthetic Beta'))
+
+    await waitFor(() =>
+      expect(api.getPublicTraderConfig).toHaveBeenCalledWith('t20-trader-0002')
+    )
+    expect(screen.queryByText('Trader Configuration')).toBeNull()
+  })
+
+  it('shows the empty state when no trader competes', () => {
+    h.competition = { traders: [], count: 0 }
+    render(<CompetitionPage />)
+
+    expect(screen.getByText('No AI Traders')).toBeInTheDocument()
+    expect(
+      screen.getByText('Create your first AI trader to get started')
+    ).toBeInTheDocument()
   })
 })

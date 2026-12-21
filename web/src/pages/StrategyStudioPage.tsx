@@ -47,11 +47,9 @@ import {
   defaultGridConfig,
 } from '../components/strategy/GridConfigEditor'
 import { TokenEstimateBar } from '../components/strategy/TokenEstimateBar'
-import { DeepVoidBackground } from '../components/common/DeepVoidBackground'
 import { t } from '../i18n/translations'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
-
 
 const strategyPromptTemplates = [
   '只做强势美股',
@@ -216,7 +214,11 @@ export function StrategyStudioPage() {
       selectedStrategyIDRef.current = nextSelected?.id || ''
 
       if (!hasChangesRef.current || !preservedSelection) {
-        setEditingConfig(nextSelected?.config ? normalizeStrategyConfig(nextSelected.config) : null)
+        setEditingConfig(
+          nextSelected?.config
+            ? normalizeStrategyConfig(nextSelected.config)
+            : null
+        )
       }
       if (!nextSelected) {
         setEditingConfig(null)
@@ -761,13 +763,8 @@ export function StrategyStudioPage() {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center min-h-[70vh]">
-        <div className="text-center">
-          <div className="relative">
-            <div className="w-16 h-16 rounded-full border-4 border-yellow-500/20 border-t-yellow-500 animate-spin" />
-            <Zap className="w-6 h-6 text-yellow-500 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
-          </div>
-        </div>
+      <div className="flex items-center justify-center py-24">
+        <Loader2 className="h-6 w-6 animate-spin text-nofx-gold" />
       </div>
     )
   }
@@ -781,7 +778,7 @@ export function StrategyStudioPage() {
     {
       key: 'gridConfig' as const,
       icon: Activity,
-      color: '#0ECB81',
+      iconClassName: 'text-nofx-success',
       title: tr('gridConfig'),
       forStrategyType: 'grid_trading' as const,
       content: editingConfig?.grid_config && (
@@ -797,7 +794,7 @@ export function StrategyStudioPage() {
     {
       key: 'coinSource' as const,
       icon: Target,
-      color: '#F0B90B',
+      iconClassName: 'text-nofx-gold',
       title: tr('coinSource'),
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
@@ -812,13 +809,15 @@ export function StrategyStudioPage() {
     {
       key: 'marketContext' as const,
       icon: Globe,
-      color: '#38BDF8',
+      iconClassName: 'text-nofx-gold',
       title: language === 'zh' ? '市场环境上下文' : 'Market Context',
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
         <MarketContextEditor
           config={currentAIConfig.market_context || {}}
-          onChange={(marketContext) => updateAIConfig('market_context', marketContext)}
+          onChange={(marketContext) =>
+            updateAIConfig('market_context', marketContext)
+          }
           disabled={selectedStrategy?.is_default}
           language={language}
         />
@@ -827,7 +826,7 @@ export function StrategyStudioPage() {
     {
       key: 'indicators' as const,
       icon: BarChart3,
-      color: '#0ECB81',
+      iconClassName: 'text-nofx-success',
       title: tr('indicators'),
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
@@ -842,13 +841,15 @@ export function StrategyStudioPage() {
     {
       key: 'riskControl' as const,
       icon: Shield,
-      color: '#F6465D',
+      iconClassName: 'text-nofx-danger',
       title: tr('riskControl'),
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
         <RiskControlEditor
           config={currentAIConfig.risk_control}
-          onChange={(riskControl) => updateAIConfig('risk_control', riskControl)}
+          onChange={(riskControl) =>
+            updateAIConfig('risk_control', riskControl)
+          }
           disabled={selectedStrategy?.is_default}
           language={language}
         />
@@ -857,25 +858,27 @@ export function StrategyStudioPage() {
     {
       key: 'customPrompt' as const,
       icon: Settings,
-      color: '#60a5fa',
+      iconClassName: 'text-nofx-text-muted',
       title: language === 'zh' ? '策略说明' : 'Strategy prompt',
       forStrategyType: 'ai_trading' as const,
       content: currentAIConfig && (
         <div className="space-y-3">
-          <p className="text-xs leading-5" style={{ color: '#848E9C' }}>
+          <p className="text-xs leading-5 text-nofx-text-muted">
             {language === 'zh'
               ? '写策略很简单：点一句话模板，或直接写一句你的交易想法。'
               : 'Strategy writing is simple: click a one-line template or type one trading idea.'}
           </p>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            {(language === 'zh' ? strategyPromptTemplates : strategyPromptTemplatesEn).map((template) => (
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {(language === 'zh'
+              ? strategyPromptTemplates
+              : strategyPromptTemplatesEn
+            ).map((template) => (
               <button
                 key={template}
                 type="button"
                 disabled={selectedStrategy?.is_default}
                 onClick={() => updateAIConfig('custom_prompt', template)}
-                className="rounded-lg px-2 py-2 text-[11px] font-semibold transition hover:scale-[1.02] disabled:opacity-50"
-                style={{ background: 'rgba(96,165,250,0.12)', border: '1px solid rgba(96,165,250,0.28)', color: '#BFDBFE' }}
+                className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper px-2 py-2 text-[11px] font-semibold text-nofx-text-muted transition hover:border-[rgba(25,36,52,0.28)] hover:text-nofx-text disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {template}
               </button>
@@ -885,336 +888,327 @@ export function StrategyStudioPage() {
             value={currentAIConfig.custom_prompt || ''}
             onChange={(e) => updateAIConfig('custom_prompt', e.target.value)}
             disabled={selectedStrategy?.is_default}
-            placeholder={language === 'zh' ? '例如：只做强趋势突破；避开财报/重大新闻；优先选择成交额高、波动清晰的标的。' : 'Example: trade only strong trend breakouts; avoid major news; prefer high-volume clean setups.'}
-            className="w-full h-36 px-3 py-2 rounded-lg resize-none font-mono text-xs"
-            style={{
-              background: '#0B0E11',
-              border: '1px solid #2B3139',
-              color: '#EAECEF',
-            }}
+            placeholder={
+              language === 'zh'
+                ? '例如：只做强趋势突破；避开财报/重大新闻；优先选择成交额高、波动清晰的标的。'
+                : 'Example: trade only strong trend breakouts; avoid major news; prefer high-volume clean setups.'
+            }
+            className="h-36 w-full resize-none rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 font-mono text-xs text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50 disabled:opacity-50"
           />
         </div>
       ),
     },
-  ].filter(
-    (section) => section.forStrategyType === currentStrategyType
-  )
+  ].filter((section) => section.forStrategyType === currentStrategyType)
 
   return (
-    <DeepVoidBackground className="h-[calc(100vh-64px)] flex flex-col bg-nofx-bg relative overflow-hidden">
-      {/* Header */}
-      {/* Header */}
-      <div className="flex-shrink-0 px-4 py-3 border-b border-nofx-gold/20 bg-nofx-bg/60 backdrop-blur-md z-10">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-gradient-to-br from-nofx-gold to-yellow-500">
-              <Sparkles className="w-5 h-5 text-black" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold text-nofx-text">
-                {tr('title')}
-              </h1>
-              <p className="text-xs text-nofx-text-muted">{tr('subtitle')}</p>
-            </div>
-          </div>
-          {error && (
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs bg-nofx-danger/10 text-nofx-danger">
-              {error}
-              <button
-                onClick={() => setError(null)}
-                className="hover:underline"
-              >
-                ×
-              </button>
-            </div>
-          )}
-        </div>
+    <div className="nofx-strategy">
+      <div className="nofx-strategy-heading">
+        <h1 className="text-xl font-semibold text-nofx-text">{tr('title')}</h1>
+        <p className="mt-1 text-sm text-nofx-text-muted">{tr('subtitle')}</p>
       </div>
 
-      {/* Main Content - Three Columns */}
-      <div className="flex-1 flex overflow-hidden">
+      {error && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 px-4 py-2 text-sm text-nofx-danger">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="shrink-0 hover:underline"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      <div className="grid items-start gap-4 lg:grid-cols-[224px_minmax(0,1fr)] xl:grid-cols-[248px_minmax(0,1fr)_400px]">
         {/* Left Column - Strategy List */}
-        <div className="w-48 flex-shrink-0 border-r border-nofx-gold/20 overflow-y-auto bg-nofx-bg/30 backdrop-blur-sm z-10">
-          <div className="p-2">
-            <div className="flex items-center justify-between mb-2 px-2">
-              <span className="text-xs font-medium text-nofx-text-muted">
-                {tr('strategies')}
-              </span>
-              <div className="flex items-center gap-1">
-                {/* Import button with hidden file input */}
-                <label
-                  className="p-1 rounded hover:bg-white/10 transition-colors cursor-pointer text-nofx-text-muted hover:text-white"
-                  title={tr('importStrategy')}
-                >
-                  <Upload className="w-4 h-4" />
-                  <input
-                    type="file"
-                    accept=".json"
-                    onChange={handleImportStrategy}
-                    className="hidden"
-                  />
-                </label>
-                <button
-                  onClick={handleCreateStrategy}
-                  className="p-1 rounded hover:bg-white/10 transition-colors text-nofx-gold"
-                  title={tr('newStrategyTooltip')}
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div className="space-y-2">
-              {strategies.map((strategy) => (
-                <div
-                  key={strategy.id}
-                  onClick={() => {
-                    setSelectedStrategy(strategy)
-                    setEditingConfig(normalizeStrategyConfig(strategy.config))
-                    setHasChanges(false)
-                    setPromptPreview(null)
-                    setAiTestResult(null)
-                  }}
-                  className={`group px-2 py-2 rounded-lg cursor-pointer transition-all ${
-                    selectedStrategy?.id === strategy.id
-                      ? 'ring-1 ring-nofx-gold/50 bg-nofx-gold/10 shadow-[0_0_15px_rgba(240,185,11,0.1)]'
-                      : 'hover:bg-nofx-bg-lighter/60 ring-1 ring-white/10 hover:ring-nofx-gold/20 bg-transparent'
-                  }`}
-                >
-                  <div className="flex items-start justify-between">
-                    <span
-                      className={`line-clamp-2 text-nofx-text ${language === 'zh' ? 'text-sm' : 'text-xs'}`}
-                    >
-                      {strategy.name}
-                    </span>
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          handleExportStrategy(strategy)
-                        }}
-                        className="p-1 rounded hover:bg-white/10 text-nofx-text-muted hover:text-white"
-                        title={tr('export')}
-                      >
-                        <Download className="w-3 h-3" />
-                      </button>
-                      {!strategy.is_default && (
-                        <>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleDuplicateStrategy(strategy.id)
-                            }}
-                            className="p-1 rounded hover:bg-white/10 text-nofx-text-muted hover:text-white"
-                            title={tr('duplicate')}
-                          >
-                            <Copy className="w-3 h-3" />
-                          </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleDeleteStrategy(strategy.id)
-                            }}
-                            disabled={strategy.is_active}
-                            className="p-1 rounded hover:bg-nofx-danger/20 text-nofx-danger disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                            title={
-                              strategy.is_active
-                                ? tr('cannotDeleteActiveStrategy')
-                                : tr('deleteTooltip')
-                            }
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 mt-1 flex-wrap">
-                    {strategy.is_active && (
-                      <span className="px-1.5 py-0.5 text-[10px] rounded bg-nofx-success/15 text-nofx-success">
-                        {tr('active')}
-                      </span>
-                    )}
-                    {strategy.is_default && (
-                      <span className="px-1.5 py-0.5 text-[10px] rounded bg-nofx-gold/15 text-nofx-gold">
-                        {tr('default')}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
+        <aside className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-3">
+          <div className="mb-2 flex items-center justify-between px-1">
+            <span className="text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
+              {tr('strategies')}
+            </span>
+            <div className="flex items-center gap-1">
+              <label
+                className="cursor-pointer rounded-md p-1.5 text-nofx-text-muted transition-colors hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text"
+                title={tr('importStrategy')}
+              >
+                <Upload className="h-4 w-4" />
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={handleImportStrategy}
+                  className="hidden"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={handleCreateStrategy}
+                className="rounded-md p-1.5 text-nofx-gold transition-colors hover:bg-nofx-gold/10"
+                title={tr('newStrategyTooltip')}
+              >
+                <Plus className="h-4 w-4" />
+              </button>
             </div>
           </div>
-        </div>
 
-        {/* Middle Column - Config Editor */}
-        <div className="flex-1 min-w-0 overflow-y-auto border-r border-nofx-gold/20">
-          {selectedStrategy && editingConfig ? (
-            <div className="p-4">
-              {/* Strategy Name & Actions */}
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex-1 min-w-0">
-                  <input
-                    type="text"
-                    value={selectedStrategy.name}
-                    onChange={(e) => {
-                      setSelectedStrategy({
-                        ...selectedStrategy,
-                        name: e.target.value,
-                      })
-                      setHasChanges(true)
-                    }}
-                    disabled={selectedStrategy.is_default}
-                    className="text-lg font-bold bg-transparent border-none outline-none w-full text-nofx-text placeholder-nofx-text-muted"
-                  />
-                  <input
-                    type="text"
-                    value={selectedStrategy.description || ''}
-                    onChange={(e) => {
-                      setSelectedStrategy({
-                        ...selectedStrategy,
-                        description: e.target.value,
-                      })
-                      setHasChanges(true)
-                    }}
-                    disabled={selectedStrategy.is_default}
-                    placeholder={tr('addDescription')}
-                    className="text-xs bg-transparent border-none outline-none w-full text-nofx-text-muted placeholder-nofx-text-muted/50 mt-1"
-                  />
-                  {hasChanges && (
-                    <span className="text-xs text-nofx-gold">
-                      ● {tr('unsaved')}
+          <div className="space-y-2">
+            {strategies.map((strategy) => (
+              <div
+                key={strategy.id}
+                onClick={() => {
+                  setSelectedStrategy(strategy)
+                  setEditingConfig(normalizeStrategyConfig(strategy.config))
+                  setHasChanges(false)
+                  setPromptPreview(null)
+                  setAiTestResult(null)
+                }}
+                className={`group cursor-pointer rounded-lg border px-3 py-2.5 transition ${
+                  selectedStrategy?.id === strategy.id
+                    ? 'border-nofx-gold bg-nofx-gold/10'
+                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:border-[rgba(25,36,52,0.24)]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="line-clamp-2 text-sm font-medium text-nofx-text">
+                    {strategy.name}
+                  </span>
+                  <div className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleExportStrategy(strategy)
+                      }}
+                      className="rounded-md p-1 text-nofx-text-muted transition-colors hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text"
+                      title={tr('export')}
+                    >
+                      <Download className="h-3 w-3" />
+                    </button>
+                    {!strategy.is_default && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleDuplicateStrategy(strategy.id)
+                          }}
+                          className="rounded-md p-1 text-nofx-text-muted transition-colors hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text"
+                          title={tr('duplicate')}
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleDeleteStrategy(strategy.id)
+                          }}
+                          disabled={strategy.is_active}
+                          className="rounded-md p-1 text-nofx-danger transition-colors hover:bg-nofx-danger/10 disabled:cursor-not-allowed disabled:opacity-40"
+                          title={
+                            strategy.is_active
+                              ? tr('cannotDeleteActiveStrategy')
+                              : tr('deleteTooltip')
+                          }
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-1">
+                  {strategy.is_active && (
+                    <span className="rounded-sm bg-nofx-success/15 px-1.5 py-0.5 text-[10px] font-medium text-nofx-success">
+                      {tr('active')}
+                    </span>
+                  )}
+                  {strategy.is_default && (
+                    <span className="rounded-sm bg-nofx-gold/10 px-1.5 py-0.5 text-[10px] font-medium text-nofx-gold">
+                      {tr('default')}
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  {!selectedStrategy.is_active && (
-                    <button
-                      onClick={() =>
-                        handleActivateStrategy(selectedStrategy.id)
-                      }
-                      className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs transition-colors bg-nofx-success/10 border border-nofx-success/30 text-nofx-success hover:bg-nofx-success/20"
-                    >
-                      <Check className="w-3 h-3" />
-                      {tr('activate')}
-                    </button>
-                  )}
-                  {!selectedStrategy.is_default && (
-                    <button
-                      onClick={handleSaveStrategy}
-                      disabled={isSaving || !hasChanges}
-                      className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-50
-                        ${hasChanges ? 'bg-nofx-gold text-black hover:bg-yellow-500' : 'bg-nofx-bg-lighter text-nofx-text-muted cursor-not-allowed'}`}
-                    >
-                      <Save className="w-3 h-3" />
-                      {isSaving ? tr('saving') : tr('save')}
-                    </button>
-                  )}
-                </div>
               </div>
+            ))}
+          </div>
+        </aside>
 
-              {/* Token Estimate Bar */}
+        {/* Middle Column - Config Editor */}
+        <div className="min-w-0 space-y-4">
+          {selectedStrategy && editingConfig ? (
+            <>
+              <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <input
+                      type="text"
+                      value={selectedStrategy.name}
+                      onChange={(e) => {
+                        setSelectedStrategy({
+                          ...selectedStrategy,
+                          name: e.target.value,
+                        })
+                        setHasChanges(true)
+                      }}
+                      disabled={selectedStrategy.is_default}
+                      className="w-full bg-transparent text-lg font-semibold text-nofx-text outline-hidden"
+                    />
+                    <input
+                      type="text"
+                      value={selectedStrategy.description || ''}
+                      onChange={(e) => {
+                        setSelectedStrategy({
+                          ...selectedStrategy,
+                          description: e.target.value,
+                        })
+                        setHasChanges(true)
+                      }}
+                      disabled={selectedStrategy.is_default}
+                      placeholder={tr('addDescription')}
+                      className="mt-1 w-full bg-transparent text-sm text-nofx-text-muted outline-hidden placeholder:text-nofx-text-muted/50"
+                    />
+                    {hasChanges && (
+                      <div className="mt-2 text-xs text-nofx-gold">
+                        ● {tr('unsaved')}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!selectedStrategy.is_active && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleActivateStrategy(selectedStrategy.id)
+                        }
+                        className="inline-flex items-center gap-2 rounded-lg border border-nofx-success/30 bg-nofx-success/10 px-3 py-2 text-sm text-nofx-success hover:bg-nofx-success/15"
+                      >
+                        <Check className="h-4 w-4" />
+                        {tr('activate')}
+                      </button>
+                    )}
+                    {!selectedStrategy.is_default && (
+                      <button
+                        type="button"
+                        onClick={handleSaveStrategy}
+                        disabled={isSaving || !hasChanges}
+                        className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-3 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {isSaving ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Save className="h-4 w-4" />
+                        )}
+                        {isSaving ? tr('saving') : tr('save')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+
               {currentStrategyType === 'ai_trading' && (
-                <div className="mb-4">
+                <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+                  <div className="mb-3 text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
+                    {tr('tokenEstimate')}
+                  </div>
                   <TokenEstimateBar
                     config={editingConfig}
                     language={language}
                     strategyId={selectedStrategy?.id}
                   />
-                </div>
+                </section>
               )}
 
-              {/* Strategy Type Selector */}
               {editingConfig && (
-                <div className="mb-4 p-4 rounded-lg bg-nofx-bg-lighter border border-nofx-gold/20">
-                  <div className="flex items-center gap-2 mb-3">
-                    <Zap className="w-4 h-4" style={{ color: '#F0B90B' }} />
-                    <span className="text-sm font-medium text-nofx-text">
-                      {tr('strategyType')}
-                    </span>
+                <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+                  <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-nofx-text">
+                    <Zap className="h-4 w-4 text-nofx-gold" />
+                    {tr('strategyType')}
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
                     <button
+                      type="button"
                       onClick={() => handleStrategyTypeChange('ai_trading')}
                       disabled={selectedStrategy?.is_default}
-                      className={`p-3 rounded-lg border transition-all ${
+                      className={`rounded-lg border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                         !editingConfig.strategy_type ||
                         editingConfig.strategy_type === 'ai_trading'
                           ? 'border-nofx-gold bg-nofx-gold/10'
-                          : 'border-nofx-border hover:border-nofx-gold/50'
+                          : 'border-[rgba(25,36,52,0.14)] hover:border-[rgba(25,36,52,0.28)]'
                       }`}
                     >
-                      <div className="flex items-center gap-2 mb-1">
-                        <Bot className="w-4 h-4" style={{ color: '#F0B90B' }} />
+                      <div className="mb-1 flex items-center gap-2">
+                        <Bot className="h-4 w-4 text-nofx-gold" />
                         <span className="text-sm font-medium text-nofx-text">
                           {tr('aiTrading')}
                         </span>
                       </div>
-                      <p className="text-xs text-nofx-text-muted text-left">
+                      <p className="text-left text-xs text-nofx-text-muted">
                         {tr('aiTradingDesc')}
                       </p>
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleStrategyTypeChange('grid_trading')}
                       disabled={selectedStrategy?.is_default}
-                      className={`p-3 rounded-lg border transition-all ${
+                      className={`rounded-lg border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                         editingConfig.strategy_type === 'grid_trading'
                           ? 'border-nofx-gold bg-nofx-gold/10'
-                          : 'border-nofx-border hover:border-nofx-gold/50'
+                          : 'border-[rgba(25,36,52,0.14)] hover:border-[rgba(25,36,52,0.28)]'
                       }`}
                     >
-                      <div className="flex items-center gap-2 mb-1">
-                        <Activity
-                          className="w-4 h-4"
-                          style={{ color: '#0ECB81' }}
-                        />
+                      <div className="mb-1 flex items-center gap-2">
+                        <Activity className="h-4 w-4 text-nofx-success" />
                         <span className="text-sm font-medium text-nofx-text">
                           {tr('gridTrading')}
                         </span>
                       </div>
-                      <p className="text-xs text-nofx-text-muted text-left">
+                      <p className="text-left text-xs text-nofx-text-muted">
                         {tr('gridTradingDesc')}
                       </p>
                     </button>
                   </div>
-                </div>
+                </section>
               )}
 
-              {/* Config Sections */}
               <div className="space-y-2">
                 {configSections.map(
-                  ({ key, icon: Icon, color, title, content }) => (
+                  ({ key, icon: Icon, iconClassName, title, content }) => (
                     <div
                       key={key}
-                      className="rounded-lg overflow-hidden bg-nofx-bg-lighter border border-nofx-gold/20"
+                      className="overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter"
                     >
                       <button
+                        type="button"
                         onClick={() => toggleSection(key)}
-                        className="w-full flex items-center justify-between px-3 py-2.5 hover:bg-white/5 transition-colors"
+                        className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-[var(--panel-bg-hover)]"
                       >
                         <div className="flex items-center gap-2">
-                          <Icon className="w-4 h-4" style={{ color }} />
+                          <Icon className={`h-4 w-4 ${iconClassName}`} />
                           <span className="text-sm font-medium text-nofx-text">
                             {title}
                           </span>
                         </div>
                         {expandedSections[key] ? (
-                          <ChevronDown className="w-4 h-4 text-nofx-text-muted" />
+                          <ChevronDown className="h-4 w-4 text-nofx-text-muted" />
                         ) : (
-                          <ChevronRight className="w-4 h-4 text-nofx-text-muted" />
+                          <ChevronRight className="h-4 w-4 text-nofx-text-muted" />
                         )}
                       </button>
                       {expandedSections[key] && (
-                        <div className="px-3 pb-3">{content}</div>
+                        <div className="border-t border-[rgba(25,36,52,0.08)] px-4 py-4">
+                          {content}
+                        </div>
                       )}
                     </div>
                   )
                 )}
               </div>
-            </div>
+            </>
           ) : (
-            <div className="flex items-center justify-center h-full">
+            <div className="flex min-h-[320px] items-center justify-center rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter">
               <div className="text-center">
-                <Activity className="w-12 h-12 mx-auto mb-2 opacity-30 text-nofx-text-muted" />
+                <Activity className="mx-auto mb-2 h-12 w-12 text-nofx-text-muted opacity-30" />
                 <p className="text-sm text-nofx-text-muted">
                   {tr('selectOrCreate')}
                 </p>
@@ -1224,92 +1218,81 @@ export function StrategyStudioPage() {
         </div>
 
         {/* Right Column - Prompt Preview & AI Test */}
-        <div className="w-[420px] flex-shrink-0 flex flex-col overflow-hidden">
-          {/* Tabs */}
-          <div className="flex-shrink-0 flex border-b border-nofx-gold/20">
+        <aside className="overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter lg:col-span-2 xl:col-span-1">
+          <div className="flex border-b border-[rgba(25,36,52,0.14)]">
             <button
+              type="button"
               onClick={() => setActiveRightTab('prompt')}
-              className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+              className={`inline-flex flex-1 items-center justify-center gap-2 px-4 py-3 text-sm font-medium transition-colors ${
                 activeRightTab === 'prompt'
-                  ? 'border-b-2 border-purple-500 text-purple-500'
-                  : 'opacity-60 hover:opacity-100 text-nofx-text-muted'
+                  ? 'bg-nofx-gold/10 text-nofx-gold'
+                  : 'text-nofx-text-muted hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text'
               }`}
             >
-              <Eye className="w-4 h-4" />
+              <Eye className="h-4 w-4" />
               {tr('promptPreview')}
             </button>
             <button
+              type="button"
               onClick={() => setActiveRightTab('test')}
-              className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+              className={`inline-flex flex-1 items-center justify-center gap-2 px-4 py-3 text-sm font-medium transition-colors ${
                 activeRightTab === 'test'
-                  ? 'border-b-2 border-green-500 text-green-500'
-                  : 'opacity-60 hover:opacity-100 text-nofx-text-muted'
+                  ? 'bg-nofx-gold/10 text-nofx-gold'
+                  : 'text-nofx-text-muted hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text'
               }`}
             >
-              <Play className="w-4 h-4" />
+              <Play className="h-4 w-4" />
               {tr('aiTestRun')}
             </button>
           </div>
 
-          {/* Tab Content */}
-          <div className="flex-1 overflow-y-auto">
+          <div className="p-4">
             {activeRightTab === 'prompt' ? (
-              /* Prompt Preview Tab */
-              <div className="p-3 space-y-3">
-                {/* Controls */}
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    onClick={fetchPromptPreview}
-                    disabled={isLoadingPrompt || !editingConfig}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50 bg-purple-600 hover:bg-purple-700 text-white"
-                  >
-                    {isLoadingPrompt ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <RefreshCw className="w-3 h-3" />
-                    )}
-                    {promptPreview ? tr('refreshPrompt') : tr('loadPrompt')}
-                  </button>
-                </div>
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={fetchPromptPreview}
+                  disabled={isLoadingPrompt || !editingConfig}
+                  className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-3 py-2 text-xs font-semibold text-nofx-bg hover:bg-nofx-gold-highlight disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {isLoadingPrompt ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  {promptPreview ? tr('refreshPrompt') : tr('loadPrompt')}
+                </button>
 
                 {promptPreview ? (
-                  <>
-                    {/* System Prompt */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <FileText className="w-3 h-3 text-purple-500" />
-                          <span className="text-xs font-medium text-nofx-text">
-                            {tr('systemPrompt')}
-                          </span>
-                        </div>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-nofx-bg-lighter text-nofx-text-muted">
-                          {promptPreview.system_prompt.length.toLocaleString()}{' '}
-                          chars
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <FileText className="h-3 w-3 text-nofx-gold" />
+                        <span className="text-xs font-medium text-nofx-text">
+                          {tr('systemPrompt')}
                         </span>
                       </div>
-                      <pre
-                        className="p-2 rounded-lg text-[11px] font-mono overflow-auto bg-nofx-bg border border-nofx-gold/20 text-nofx-text"
-                        style={{ maxHeight: '400px' }}
-                      >
-                        {promptPreview.system_prompt}
-                      </pre>
+                      <span className="rounded-sm bg-nofx-bg-deeper px-1.5 py-0.5 text-[10px] text-nofx-text-muted">
+                        {promptPreview.system_prompt.length.toLocaleString()}{' '}
+                        chars
+                      </span>
                     </div>
-                  </>
+                    <pre className="max-h-[400px] overflow-auto rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 font-mono text-[11px] text-nofx-text">
+                      {promptPreview.system_prompt}
+                    </pre>
+                  </div>
                 ) : (
                   <div className="flex flex-col items-center justify-center py-12 text-nofx-text-muted">
-                    <Eye className="w-10 h-10 mb-2 opacity-30" />
+                    <Eye className="mb-2 h-10 w-10 opacity-30" />
                     <p className="text-sm">{tr('generatePromptPreview')}</p>
                   </div>
                 )}
               </div>
             ) : (
-              /* AI Test Tab */
-              <div className="p-3 space-y-3">
-                {/* Controls */}
+              <div className="space-y-3">
                 <div className="space-y-2">
                   <div className="flex items-center gap-2">
-                    <Bot className="w-4 h-4 text-green-500" />
+                    <Bot className="h-4 w-4 text-nofx-success" />
                     <span className="text-xs font-medium text-nofx-text">
                       {tr('selectModel')}
                     </span>
@@ -1318,7 +1301,7 @@ export function StrategyStudioPage() {
                     <select
                       value={selectedModelId}
                       onChange={(e) => setSelectedModelId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg text-sm bg-nofx-bg border border-nofx-gold/20 text-nofx-text"
+                      className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden"
                     >
                       {aiModels.map((model) => (
                         <option key={model.id} value={model.id}>
@@ -1327,42 +1310,40 @@ export function StrategyStudioPage() {
                       ))}
                     </select>
                   ) : (
-                    <div className="px-3 py-2 rounded-lg text-sm bg-nofx-danger/10 text-nofx-danger">
+                    <div className="rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 px-3 py-2 text-sm text-nofx-danger">
                       {tr('noModel')}
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={runAiTest}
-                      disabled={
-                        isRunningAiTest || !editingConfig || !selectedModelId
-                      }
-                      className="flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all disabled:opacity-50 text-white shadow-lg shadow-green-500/20 bg-gradient-to-br from-green-500 to-green-600"
-                    >
-                      {isRunningAiTest ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          {tr('running')}
-                        </>
-                      ) : (
-                        <>
-                          <Send className="w-4 h-4" />
-                          {tr('runTest')}
-                        </>
-                      )}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={runAiTest}
+                    disabled={
+                      isRunningAiTest || !editingConfig || !selectedModelId
+                    }
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-nofx-success px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-success/90 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {isRunningAiTest ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        {tr('running')}
+                      </>
+                    ) : (
+                      <>
+                        <Send className="h-4 w-4" />
+                        {tr('runTest')}
+                      </>
+                    )}
+                  </button>
                   <p className="text-[10px] text-nofx-text-muted">
                     {tr('testNote')}
                   </p>
                 </div>
 
-                {/* Test Results */}
-                {aiTestResult ? (
+                {aiTestResult && (
                   <div className="space-y-3">
                     {aiTestResult.error ? (
-                      <div className="p-3 rounded-lg bg-nofx-danger/10 border border-nofx-danger/30">
+                      <div className="rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 p-3">
                         <p className="text-sm text-nofx-danger">
                           {aiTestResult.error}
                         </p>
@@ -1371,7 +1352,7 @@ export function StrategyStudioPage() {
                       <>
                         {aiTestResult.duration_ms && (
                           <div className="flex items-center gap-2">
-                            <Clock className="w-3 h-3 text-nofx-text-muted" />
+                            <Clock className="h-3 w-3 text-nofx-text-muted" />
                             <span className="text-xs text-nofx-text-muted">
                               {tr('duration')}:{' '}
                               {(aiTestResult.duration_ms / 1000).toFixed(2)}s
@@ -1379,56 +1360,44 @@ export function StrategyStudioPage() {
                           </div>
                         )}
 
-                        {/* User Prompt Input */}
                         {aiTestResult.user_prompt && (
                           <div>
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                              <Terminal className="w-3 h-3 text-blue-400" />
+                            <div className="mb-1.5 flex items-center gap-1.5">
+                              <Terminal className="h-3 w-3 text-nofx-gold" />
                               <span className="text-xs font-medium text-nofx-text">
                                 {tr('userPrompt')} (Input)
                               </span>
                             </div>
-                            <pre
-                              className="p-2 rounded-lg text-[10px] font-mono overflow-auto bg-nofx-bg border border-nofx-gold/20 text-nofx-text"
-                              style={{ maxHeight: '200px' }}
-                            >
+                            <pre className="max-h-[200px] overflow-auto rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 font-mono text-[10px] text-nofx-text">
                               {aiTestResult.user_prompt}
                             </pre>
                           </div>
                         )}
 
-                        {/* AI Reasoning */}
                         {aiTestResult.reasoning && (
                           <div>
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                              <Sparkles className="w-3 h-3 text-nofx-gold" />
+                            <div className="mb-1.5 flex items-center gap-1.5">
+                              <Sparkles className="h-3 w-3 text-nofx-gold" />
                               <span className="text-xs font-medium text-nofx-text">
                                 {tr('reasoning')}
                               </span>
                             </div>
-                            <pre
-                              className="p-2 rounded-lg text-[10px] font-mono overflow-auto whitespace-pre-wrap bg-nofx-bg border border-nofx-gold/30 text-nofx-text"
-                              style={{ maxHeight: '200px' }}
-                            >
+                            <pre className="max-h-[200px] overflow-auto whitespace-pre-wrap rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 font-mono text-[10px] text-nofx-text">
                               {aiTestResult.reasoning}
                             </pre>
                           </div>
                         )}
 
-                        {/* AI Decisions */}
                         {aiTestResult.decisions &&
                           aiTestResult.decisions.length > 0 && (
                             <div>
-                              <div className="flex items-center gap-1.5 mb-1.5">
-                                <Activity className="w-3 h-3 text-green-500" />
+                              <div className="mb-1.5 flex items-center gap-1.5">
+                                <Activity className="h-3 w-3 text-nofx-success" />
                                 <span className="text-xs font-medium text-nofx-text">
                                   {tr('decisions')}
                                 </span>
                               </div>
-                              <pre
-                                className="p-2 rounded-lg text-[10px] font-mono overflow-auto bg-nofx-bg border border-green-500/30 text-nofx-text"
-                                style={{ maxHeight: '200px' }}
-                              >
+                              <pre className="max-h-[200px] overflow-auto rounded-lg border border-nofx-success/25 bg-nofx-bg-deeper p-3 font-mono text-[10px] text-nofx-text">
                                 {JSON.stringify(
                                   aiTestResult.decisions,
                                   null,
@@ -1438,19 +1407,15 @@ export function StrategyStudioPage() {
                             </div>
                           )}
 
-                        {/* Raw AI Response */}
                         {aiTestResult.ai_response && (
                           <div>
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                              <FileText className="w-3 h-3 text-nofx-text-muted" />
+                            <div className="mb-1.5 flex items-center gap-1.5">
+                              <FileText className="h-3 w-3 text-nofx-text-muted" />
                               <span className="text-xs font-medium text-nofx-text">
                                 {tr('aiOutput')} (Raw)
                               </span>
                             </div>
-                            <pre
-                              className="p-2 rounded-lg text-[10px] font-mono overflow-auto whitespace-pre-wrap bg-nofx-bg border border-nofx-gold/20 text-nofx-text"
-                              style={{ maxHeight: '300px' }}
-                            >
+                            <pre className="max-h-[300px] overflow-auto whitespace-pre-wrap rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 font-mono text-[10px] text-nofx-text">
                               {aiTestResult.ai_response}
                             </pre>
                           </div>
@@ -1458,18 +1423,13 @@ export function StrategyStudioPage() {
                       </>
                     )}
                   </div>
-                ) : (
-                  <div className="flex flex-col items-center justify-center py-12 text-nofx-text-muted">
-                    <Play className="w-10 h-10 mb-2 opacity-30" />
-                    <p className="text-sm">{tr('runAiTestHint')}</p>
-                  </div>
                 )}
               </div>
             )}
           </div>
-        </div>
+        </aside>
       </div>
-    </DeepVoidBackground>
+    </div>
   )
 }
 

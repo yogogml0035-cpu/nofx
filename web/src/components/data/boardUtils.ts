@@ -29,11 +29,15 @@ export function sortByVolumeDesc(symbols: SymbolLike[]): SymbolLike[] {
 
 // 正榜 = 费率降序（多头付费最深）；负榜 = 升序；排序在 Gate 原始小数上进行
 export function sortByFundingDesc(symbols: SymbolLike[]): SymbolLike[] {
-  return [...symbols].sort((a, b) => (b.funding_rate ?? 0) - (a.funding_rate ?? 0))
+  return [...symbols].sort(
+    (a, b) => (b.funding_rate ?? 0) - (a.funding_rate ?? 0)
+  )
 }
 
 export function sortByFundingAsc(symbols: SymbolLike[]): SymbolLike[] {
-  return [...symbols].sort((a, b) => (a.funding_rate ?? 0) - (b.funding_rate ?? 0))
+  return [...symbols].sort(
+    (a, b) => (a.funding_rate ?? 0) - (b.funding_rate ?? 0)
+  )
 }
 
 // Gate 原始小数 → 百分比字符串（0.000389 → "0.0389%"），保留 4 位小数

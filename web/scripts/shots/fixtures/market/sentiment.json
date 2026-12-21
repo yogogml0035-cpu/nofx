@@ -1,0 +1,18 @@
+{
+  "coin": "BTC",
+  "overall_sentiment": 72,
+  "sentiment_label": "Bullish",
+  "mention_count": 1200,
+  "positive_ratio": 0.62,
+  "negative_ratio": 0.18,
+  "neutral_ratio": 0.2,
+  "top_tweets": [
+    {
+      "author": "synthetic",
+      "content": "Synthetic tweet used only for screenshots.",
+      "url": "https://example.test/tweet/1",
+      "created_time": "2026-12-20T00:00:00Z",
+      "likes_num": 42
+    }
+  ]
+}

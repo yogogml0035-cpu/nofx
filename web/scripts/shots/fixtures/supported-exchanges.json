@@ -1,0 +1,74 @@
+[
+  {
+    "id": "",
+    "exchange_type": "binance",
+    "name": "Binance Futures",
+    "type": "cex"
+  },
+  {
+    "id": "",
+    "exchange_type": "bybit",
+    "name": "Bybit Futures",
+    "type": "cex"
+  },
+  {
+    "id": "",
+    "exchange_type": "okx",
+    "name": "OKX Futures",
+    "type": "cex"
+  },
+  {
+    "id": "",
+    "exchange_type": "bitget",
+    "name": "Bitget Futures",
+    "type": "cex"
+  },
+  {
+    "id": "",
+    "exchange_type": "gate",
+    "name": "Gate.io Futures",
+    "type": "cex"
+  },
+  {
+    "id": "",
+    "exchange_type": "kucoin",
+    "name": "KuCoin Futures",
+    "type": "cex"
+  },
+  {
+    "id": "",
+    "exchange_type": "indodax",
+    "name": "Indodax",
+    "type": "cex"
+  },
+  {
+    "id": "",
+    "exchange_type": "aster",
+    "name": "Aster DEX",
+    "type": "dex"
+  },
+  {
+    "id": "",
+    "exchange_type": "lighter",
+    "name": "LIGHTER DEX",
+    "type": "dex"
+  },
+  {
+    "id": "",
+    "exchange_type": "alpaca",
+    "name": "Alpaca (US Stocks)",
+    "type": "stock"
+  },
+  {
+    "id": "",
+    "exchange_type": "forex",
+    "name": "Forex (TwelveData)",
+    "type": "forex"
+  },
+  {
+    "id": "",
+    "exchange_type": "metals",
+    "name": "Metals (TwelveData)",
+    "type": "metals"
+  }
+]

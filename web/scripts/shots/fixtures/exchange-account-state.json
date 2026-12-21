@@ -1,0 +1,13 @@
+{
+  "states": {
+    "t01-exchange-0001": {
+      "exchange_id": "t01-exchange-0001",
+      "status": "ok",
+      "display_balance": "10000.00 USDT",
+      "asset": "USDT",
+      "total_equity": 10000,
+      "available_balance": 10000,
+      "checked_at": "2026-12-20T00:00:00Z"
+    }
+  }
+}
