@@ -18,9 +18,8 @@ export function DeepVoidBackground({
       className={`relative w-full min-h-screen bg-nofx-bg text-nofx-text overflow-hidden flex flex-col ${className}`}
       {...props}
     >
-      <div className="relative flex-1 flex flex-col h-full w-full">
-        {children}
-      </div>
+      {/* No inner wrapper: callers pass their own centering classes and expect them to reach their content. */}
+      {children}
     </div>
   )
 }
