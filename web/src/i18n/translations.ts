@@ -272,6 +272,7 @@ export const translations = {
     lighterV2Description:
       'Full Mode - Supports Poseidon2 signing and real trading',
     lighterPrivateKeyImported: 'LIGHTER private key imported',
+    lighterApiKeyImported: 'LIGHTER API key imported',
 
     // Exchange names
     asterExchangeName: 'Aster DEX',
@@ -1927,6 +1928,7 @@ export const translations = {
     lighterV1Description: '基本模式 - 功能受限，僅用於測試框架',
     lighterV2Description: '完整模式 - 支持 Poseidon2 簽名和真實交易',
     lighterPrivateKeyImported: 'LIGHTER 私鑰已導入',
+    lighterApiKeyImported: 'LIGHTER API 密钥已导入',
 
     // Exchange names
     asterExchangeName: 'Aster DEX',

@@ -521,18 +521,6 @@ button:disabled {
   box-shadow: 0 0 15px rgba(246, 70, 93, 0.2);
 }
 
-.btn-outline {
-  background: transparent;
-  color: #848E9C;
-  border: 1px solid #2B3139;
-}
-
-.btn-outline:hover:not(:disabled) {
-  border-color: #F0B90B;
-  color: #F0B90B;
-  background: rgba(240, 185, 11, 0.1);
-}
-
 /* Glass Effect Utility */
 .glass {
   background: rgba(30, 35, 41, 0.6);
@@ -822,22 +810,6 @@ textarea::placeholder {
 .btn-binance:active {
   background: var(--binance-yellow-dark);
   transform: translateY(0);
-}
-
-.btn-outline {
-  background: transparent;
-  color: var(--binance-yellow);
-  border: 1.5px solid var(--binance-yellow);
-  border-radius: 4px;
-  padding: 0.5rem 1rem;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  font-weight: 600;
-}
-
-.btn-outline:hover {
-  background: rgba(240, 185, 11, 0.1);
-  border-color: var(--binance-yellow-light);
 }
 
 /* Table styles - Binance */
