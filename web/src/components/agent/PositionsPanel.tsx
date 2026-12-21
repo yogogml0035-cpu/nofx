@@ -1,12 +1,15 @@
 import useSWR from 'swr'
 import { useEffect } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
+import { useLanguage } from '../../contexts/LanguageContext'
 import { api } from '../../lib/api'
+import { t } from '../../i18n/translations'
 import { ArrowUpRight, ArrowDownRight, Wallet } from 'lucide-react'
 import type { Position, TraderInfo } from '../../types'
 
 export function PositionsPanel() {
   const { user, token } = useAuth()
+  const { language } = useLanguage()
 
   const { data: traders, mutate: mutateTraders } = useSWR<TraderInfo[]>(
     user && token ? 'agent-traders' : null,
@@ -38,7 +41,7 @@ export function PositionsPanel() {
     return (
       <div className="px-3.5 py-5 text-center text-xs text-nofx-text-muted">
         <Wallet size={20} className="mx-auto mb-2 opacity-50" />
-        <div>Login to view positions</div>
+        <div>{t('agentChat.loginToViewPositions', language)}</div>
       </div>
     )
   }
@@ -48,7 +51,7 @@ export function PositionsPanel() {
   if (openPositions.length === 0) {
     return (
       <div className="px-3.5 py-4 text-center text-xs text-nofx-text-muted">
-        No open positions
+        {t('agentChat.noOpenPositions', language)}
       </div>
     )
   }
@@ -88,7 +91,11 @@ export function PositionsPanel() {
                       : 'bg-[rgba(214,67,58,0.12)] text-[#d6433a]'
                   }`}
                 >
-                  {isStock ? (side === 'LONG' ? 'HOLD' : 'SHORT') : side}
+                  {isStock
+                    ? side === 'LONG'
+                      ? t('agentChat.hold', language)
+                      : 'SHORT'
+                    : side}
                 </span>
               </div>
               <div
@@ -106,10 +113,13 @@ export function PositionsPanel() {
             </div>
             <div className="flex justify-between text-[11px] text-nofx-text-muted">
               <span>
-                {isStock ? 'Shares' : 'Qty'}: {pos.quantity}
+                {isStock
+                  ? t('agentChat.shares', language)
+                  : t('agentChat.qty', language)}
+                : {pos.quantity}
               </span>
               <span>
-                Entry: {currencyPrefix}
+                {t('agentChat.entry', language)}: {currencyPrefix}
                 {pos.entry_price.toFixed(2)}
               </span>
             </div>
