@@ -1725,3 +1725,56 @@ html {
     padding: 0 6px 4px;
   }
 }
+
+/* T14 dashboard: terminal panel primitives borrowed from upstream
+   terminal.css (90c7c1ea). The shell block above already sets the --tm-*
+   tokens; `.nofx-dashboard-body` above is the white card they sit in. */
+.nofx-terminal {
+  color: var(--tm-ink);
+  font-variant-numeric: tabular-nums;
+}
+.nofx-terminal .tm-px {
+  font-family: var(--tm-px);
+  letter-spacing: 0.02em;
+}
+.nofx-terminal .tm-sc {
+  font-size: 10px;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--tm-muted);
+}
+.nofx-terminal .tm-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.nofx-terminal .tm-rule {
+  height: 1px;
+  background: var(--tm-rule);
+}
+/* Metric cells share a hairline when the account row is four-up. */
+@media (min-width: 1024px) {
+  .nofx-shell .nofx-dashboard-metrics > div:not(:last-child) {
+    border-right: 1px solid var(--tm-hair);
+  }
+}
+/* Positions table: terminal cell density instead of the global th/td rules. */
+.nofx-terminal .nofx-dashboard-positions th {
+  padding: 8px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  color: var(--tm-muted);
+}
+.nofx-terminal .nofx-dashboard-positions {
+  font-size: 12px;
+}
+.nofx-terminal .nofx-dashboard-positions td {
+  padding: 8px 10px;
+}
+.nofx-terminal .nofx-dashboard-positions tbody tr {
+  border-bottom: 1px solid var(--tm-hair);
+}
+.nofx-terminal .nofx-dashboard-positions tbody tr:hover {
+  background: var(--tm-paper);
+}
