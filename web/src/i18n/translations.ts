@@ -7,9 +7,7 @@ export function normalizeLanguage(value: unknown): Language {
 export const translations = {
   en: {
     // Header
-    appTitle: 'NOFX',
     subtitle: 'Multi-AI Model Trading Platform',
-    aiTraders: 'AI Traders',
     details: 'Details',
     tradingPanel: 'Trading Panel',
     competition: 'Competition',
@@ -469,12 +467,10 @@ export const translations = {
     // Login & Register
     login: 'Sign In',
     register: 'Sign Up',
-    username: 'Username',
     email: 'Email',
     password: 'Password',
     confirmPassword: 'Confirm Password',
     usernamePlaceholder: 'your username',
-    emailPlaceholder: 'your@email.com',
     passwordPlaceholder: 'Enter your password',
     confirmPasswordPlaceholder: 'Re-enter your password',
     passwordRequirements: 'Password requirements',
@@ -538,7 +534,6 @@ export const translations = {
 
     // Landing Page
     features: 'Features',
-    howItWorks: 'How it Works',
     language: 'Language',
     loggedInAs: 'Logged in as',
     exitLogin: 'Sign Out',
@@ -549,23 +544,17 @@ export const translations = {
       'User registration is currently disabled. Please contact the administrator for access.',
 
     // Hero Section
-    githubStarsInDays: '2.5K+ GitHub Stars in 3 days',
-    heroTitle1: 'Read the Market.',
-    heroTitle2: 'Write the Trade.',
     heroDescription:
       'NOFX is the future standard for AI trading — an open, community-driven agentic trading OS. Supporting Binance, Aster DEX and other exchanges, self-hosted, multi-agent competition, let AI automatically make decisions, execute and optimize trades for you.',
-    poweredBy: 'Powered by Aster DEX and Binance.',
 
     // Landing Page CTA
     readyToDefine: 'Ready to define the future of AI trading?',
     startWithCrypto:
       'Starting with crypto markets, expanding to TradFi. NOFX is the infrastructure of AgentFi.',
     getStartedNow: 'Get Started Now',
-    viewSourceCode: 'View Source Code',
 
     // Features Section
     coreFeatures: 'Core Features',
-    whyChooseNofx: 'Why Choose NOFX?',
     openCommunityDriven:
       'Open source, transparent, community-driven AI trading OS',
     openSourceSelfHosted: '100% Open Source & Self-Hosted',
@@ -591,8 +580,6 @@ export const translations = {
     secureFeatures4: 'Trading log auditing',
 
     // About Section
-    aboutNofx: 'About NOFX',
-    whatIsNofx: 'What is NOFX?',
     nofxNotAnotherBot:
       "NOFX is not another trading bot, but the 'Linux' of AI trading —",
     nofxDescription1:
@@ -607,12 +594,8 @@ export const translations = {
       'flywheel (developers get point rewards for PR contributions).',
     youFullControl: 'You 100% Control',
     fullControlDesc: 'Complete control over AI prompts and funds',
-    startupMessages1: 'Starting automated trading system...',
-    startupMessages2: 'API server started on port 8080',
-    startupMessages3: 'Web console http://127.0.0.1:3000',
 
     // How It Works Section
-    howToStart: 'How to Get Started with NOFX',
     fourSimpleSteps:
       'Four simple steps to start your AI automated trading journey',
     step1Title: 'Clone GitHub Repository',
@@ -627,7 +610,6 @@ export const translations = {
     step4Title: 'Optimize & Contribute',
     step4Desc:
       'Monitor trading, submit PRs to improve framework. Join Telegram to share strategies.',
-    importantRiskWarning: 'Important Risk Warning',
     riskWarningText:
       'Dev branch is unstable, do not use funds you cannot afford to lose. NOFX is non-custodial, no official strategies. Trading involves risks, invest carefully.',
 
@@ -1673,9 +1655,7 @@ export const translations = {
   },
   zh: {
     // Header
-    appTitle: 'NOFX',
     subtitle: '多AI模型交易平台',
-    aiTraders: 'AI交易员',
     details: '详情',
     tradingPanel: '交易面板',
     competition: '竞赛',
@@ -2107,12 +2087,10 @@ export const translations = {
     // Login & Register
     login: '登录',
     register: '注册',
-    username: '用户名',
     email: '邮箱',
     password: '密码',
     confirmPassword: '确认密码',
     usernamePlaceholder: '请输入用户名',
-    emailPlaceholder: '请输入邮箱地址',
     passwordPlaceholder: '请输入密码（至少6位）',
     confirmPasswordPlaceholder: '请再次输入密码',
     passwordRequirements: '密码要求',
@@ -2172,7 +2150,6 @@ export const translations = {
 
     // Landing Page
     features: '功能',
-    howItWorks: '如何运作',
     language: '语言',
     loggedInAs: '已登录为',
     exitLogin: '退出登录',
@@ -2183,23 +2160,17 @@ export const translations = {
       '平台当前不开放新用户注册，如需访问请联系管理员获取账号。',
 
     // Hero Section
-    githubStarsInDays: '3 天内 2.5K+ GitHub Stars',
-    heroTitle1: 'Read the Market.',
-    heroTitle2: 'Write the Trade.',
     heroDescription:
       'NOFX 是 AI 交易的未来标准——一个开放、社区驱动的代理式交易操作系统。支持 Binance、Aster DEX 等交易所，自托管、多代理竞争，让 AI 为你自动决策、执行和优化交易。',
-    poweredBy: '由 Aster DEX 和 Binance 提供支持。',
 
     // Landing Page CTA
     readyToDefine: '准备好定义 AI 交易的未来吗？',
     startWithCrypto:
       '从加密市场起步，扩展到 TradFi。NOFX 是 AgentFi 的基础架构。',
     getStartedNow: '立即开始',
-    viewSourceCode: '查看源码',
 
     // Features Section
     coreFeatures: '核心功能',
-    whyChooseNofx: '为什么选择 NOFX？',
     openCommunityDriven: '开源、透明、社区驱动的 AI 交易操作系统',
     openSourceSelfHosted: '100% 开源与自托管',
     openSourceDesc: '你的框架，你的规则。非黑箱，支持自定义提示词和多模型。',
@@ -2221,8 +2192,6 @@ export const translations = {
     secureFeatures4: '交易日志审计',
 
     // About Section
-    aboutNofx: '关于 NOFX',
-    whatIsNofx: '什么是 NOFX？',
     nofxNotAnotherBot: "NOFX 不是另一个交易机器人，而是 AI 交易的 'Linux' ——",
     nofxDescription1: "一个透明、可信任的开源 OS，提供统一的 '决策-风险-执行'",
     nofxDescription2: '层，支持所有资产类别。',
@@ -2233,12 +2202,8 @@ export const translations = {
     nofxDescription5: '贡献获积分奖励）。',
     youFullControl: '你 100% 掌控',
     fullControlDesc: '完全掌控 AI 提示词和资金',
-    startupMessages1: '启动自动交易系统...',
-    startupMessages2: 'API服务器启动在端口 8080',
-    startupMessages3: 'Web 控制台 http://127.0.0.1:3000',
 
     // How It Works Section
-    howToStart: '如何开始使用 NOFX',
     fourSimpleSteps: '四个简单步骤，开启 AI 自动交易之旅',
     step1Title: '拉取 GitHub 仓库',
     step1Desc:
@@ -2251,7 +2216,6 @@ export const translations = {
       '一键 Docker 部署，启动 AI 代理。注意：高风险市场，仅用闲钱测试。',
     step4Title: '优化与贡献',
     step4Desc: '监控交易，提交 PR 改进框架。加入 Telegram 分享策略。',
-    importantRiskWarning: '重要风险提示',
     riskWarningText:
       'dev 分支不稳定，勿用无法承受损失的资金。NOFX 非托管，无官方策略。交易有风险，投资需谨慎。',
 

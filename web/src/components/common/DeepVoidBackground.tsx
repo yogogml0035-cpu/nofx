@@ -3,7 +3,6 @@ import React from 'react'
 interface DeepVoidBackgroundProps extends React.HTMLAttributes<HTMLDivElement> {
   children?: React.ReactNode
   className?: string
-  disableAnimation?: boolean
 }
 
 /**
@@ -14,7 +13,6 @@ interface DeepVoidBackgroundProps extends React.HTMLAttributes<HTMLDivElement> {
 export function DeepVoidBackground({
   children,
   className = '',
-  disableAnimation: _disableAnimation,
   ...props
 }: DeepVoidBackgroundProps) {
   return (

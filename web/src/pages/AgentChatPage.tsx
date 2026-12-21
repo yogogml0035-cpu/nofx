@@ -643,7 +643,7 @@ export function AgentChatPage() {
   const isWelcomeState = messages.length === 0
 
   return (
-    <div className="flex h-[calc(100dvh-64px)] overflow-hidden bg-nofx-bg">
+    <div className="flex h-[calc(100dvh-72px)] overflow-hidden bg-nofx-bg">
       {/* ==================== MAIN CHAT AREA ==================== */}
       <div className="relative flex min-w-0 flex-1 flex-col">
         {/* Top bar with quick actions */}

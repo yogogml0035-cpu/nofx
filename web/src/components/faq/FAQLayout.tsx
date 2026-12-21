@@ -50,7 +50,7 @@ export function FAQLayout({ language }: FAQLayoutProps) {
   }
 
   return (
-    <DeepVoidBackground className="py-8 pt-24" disableAnimation>
+    <DeepVoidBackground className="py-8 pt-24">
       <div className="mx-auto w-full max-w-6xl px-4 md:px-8">
         {/* page header — shared workspace title and search */}
         <div className="mb-8 border-b border-nofx-gold/20 pb-6">

@@ -65,7 +65,7 @@ export function LoginPage() {
   }
 
   return (
-    <DeepVoidBackground className="nofx-auth" disableAnimation>
+    <DeepVoidBackground className="nofx-auth">
       <LanguageSwitcher />
 
       {/* Self-contained centering grid — works regardless of parent flex setup */}

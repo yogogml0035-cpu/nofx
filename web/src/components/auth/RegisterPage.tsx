@@ -124,10 +124,7 @@ export function RegisterPage() {
   }
 
   return (
-    <DeepVoidBackground
-      className="min-h-screen flex items-center justify-center py-12 font-sans nofx-auth"
-      disableAnimation
-    >
+    <DeepVoidBackground className="min-h-screen flex items-center justify-center py-12 font-sans nofx-auth">
       <div className="w-full max-w-lg relative z-10 px-6">
         <div className="flex justify-between items-center mb-8">
           <button

@@ -32,6 +32,10 @@ npm run dev
 npm run build
 ```
 
+## 界面截图（mock 模式）
+
+`npm run shots` 用 Playwright 在 1440x900 下逐页截图，所有 `/api/**` 请求由 `scripts/shots/fixtures/` 下的合成数据应答，不需要后端。参数、页面键与登录方式见 `scripts/shots/fixtures/README.md`。
+
 ## 功能特性
 
 ### 实时监控

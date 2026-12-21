@@ -38,7 +38,6 @@ export function LoginRequiredOverlay({
         >
           <DeepVoidBackground
             className="w-full h-full bg-nofx-bg/95 backdrop-blur-md flex items-center justify-center p-4 text-nofx-text"
-            disableAnimation
             onClick={onClose}
           >
             <motion.div
