@@ -149,8 +149,9 @@ export function TokenEstimateBar({
     textColor = 'var(--color-nofx-danger)'
     level = 'danger'
   } else if (pct >= 80) {
-    barColor = 'var(--color-nofx-gold)'
-    textColor = 'var(--color-nofx-gold)'
+    // The Flow theme maps the "gold" token to the brand blue; warnings stay yellow.
+    barColor = 'var(--color-amber-500)'
+    textColor = 'var(--color-amber-500)'
     level = 'warning'
   }
 

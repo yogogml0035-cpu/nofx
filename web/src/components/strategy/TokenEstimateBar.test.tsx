@@ -90,6 +90,9 @@ describe('TokenEstimateBar', () => {
     })
     const fill = screen.getByTestId('token-estimate-fill')
     expect(fill.getAttribute('data-level')).toBe('warning')
+    // 100% is promised as a yellow warning, not the brand blue or the danger red.
+    expect(fill.getAttribute('style')).toContain('var(--color-amber-500)')
+    expect(fill.getAttribute('style')).not.toContain('var(--color-nofx-gold)')
   })
 
   it('shows the all-disabled notice and rendered prompt basis note', async () => {
