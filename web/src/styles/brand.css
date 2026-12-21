@@ -1640,10 +1640,11 @@ html {
   text-transform: none;
   color: var(--tm-muted);
 }
+.nofx-terminal .nofx-dashboard-positions {
+  font-size: 12px;
+}
 .nofx-terminal .nofx-dashboard-positions td {
   padding: 8px 10px;
-  font-size: 12px;
-  color: var(--tm-ink);
 }
 .nofx-terminal .nofx-dashboard-positions tbody tr {
   border-bottom: 1px solid var(--tm-hair);
