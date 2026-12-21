@@ -320,7 +320,6 @@ export function GridRiskPanel({
             </div>
           </RiskCell>
 
-          {/* Box State */}
           <RiskCell
             icon={Box}
             title={ts(gridRisk.boxState, language)}

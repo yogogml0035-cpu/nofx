@@ -455,12 +455,10 @@ describe('TraderConfigModal – competition visibility', () => {
   it('rebuilds the form from the latest config when it reopens for the same trader', async () => {
     const { onSave, view } = await renderModal()
 
-    // 改了没保存就关掉
     fireEvent.change(screen.getByRole('textbox'), {
       target: { value: 'renamed' },
     })
     view.rerender(modalElement(onSave, { isOpen: false }))
-    // 同一个 trader_id 重新打开，服务端的竞技场开关已经是「隐藏」
     view.rerender(
       modalElement(onSave, {
         traderData: { ...existingTrader, show_in_competition: false },
@@ -606,7 +604,6 @@ describe('TraderConfigModal – first paint', () => {
     )
     await act(async () => {})
 
-    // 隐藏中的交易员第一帧就是「隐藏」，不会先闪一下「显示」
     expect(paints[0]).toEqual({
       name: 'demo',
       hidePressed: 'true',

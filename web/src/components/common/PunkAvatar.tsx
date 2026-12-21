@@ -22,7 +22,6 @@ function getHashValue(hash: number, position: number, max: number): number {
   return ((hash >> (position * 4)) & 0xf) % max
 }
 
-// Color palettes - light NOFX Flow surfaces for the pixel avatars
 const BACKGROUNDS = [
   '#eef2f9',
   '#e8eef8',

@@ -62,7 +62,6 @@ export function DataPage() {
     keepPreviousData: true,
   }
 
-  // 包装 fetcher：成功后记录本地时刻，状态更新同时刷新"上次成功"展示
   const trackedFetcher =
     <T,>(key: keyof LastSuccessTimes, fetch: () => Promise<T>) =>
     async () => {

@@ -6,7 +6,11 @@ interface DeepVoidBackgroundProps extends React.HTMLAttributes<HTMLDivElement> {
   disableAnimation?: boolean
 }
 
-// Retain the shared surface API while keeping workspace backgrounds quiet.
+/**
+ * Retain the shared surface API while keeping workspace backgrounds quiet.
+ * `className` lands on the root node, so callers' centering or layout classes
+ * reach their content directly; do not add an inner wrapper.
+ */
 export function DeepVoidBackground({
   children,
   className = '',
@@ -18,7 +22,6 @@ export function DeepVoidBackground({
       className={`relative w-full min-h-screen bg-nofx-bg text-nofx-text overflow-hidden flex flex-col ${className}`}
       {...props}
     >
-      {/* No inner wrapper: callers pass their own centering classes and expect them to reach their content. */}
       {children}
     </div>
   )

@@ -910,18 +910,18 @@ export function AdvancedChart({
             const isLimit = order.type === 'LIMIT'
 
             // Set price line style
-            let lineColor = '#295be8' // Default
+            let lineColor = '#295be8'
             const lineStyle = 2 // dashed
             let title = ''
 
             if (isStopLoss) {
-              lineColor = '#D6433A' // stop loss
+              lineColor = '#D6433A'
               title = `SL ${order.quantity}`
             } else if (isTakeProfit) {
-              lineColor = '#2E8B57' // take profit
+              lineColor = '#2E8B57'
               title = `TP ${order.quantity}`
             } else if (isLimit) {
-              lineColor = '#295be8' // limit order
+              lineColor = '#295be8'
               title = `Limit ${order.side} ${order.quantity}`
             } else {
               title = `${order.type} ${order.quantity}`
