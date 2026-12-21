@@ -13,7 +13,6 @@ import {
 } from './boardUtils'
 import { BoardTable } from './BoardTable'
 
-// 24h 涨跌：缺失显示 —，其余按正负用语义涨跌色
 function ChangeCell({ pct }: { pct: number | undefined }) {
   if (pct === undefined) return '—'
   return (
@@ -25,7 +24,6 @@ function ChangeCell({ pct }: { pct: number | undefined }) {
   )
 }
 
-// 资金费率：沿用 formatFundingRate 文本，非零按正负着色
 function RateCell({ rate }: { rate: number | undefined }) {
   const text = formatFundingRate(rate)
   if (!rate) return text

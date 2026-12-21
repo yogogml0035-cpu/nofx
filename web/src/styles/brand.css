@@ -1600,7 +1600,6 @@ html {
   padding-inline: 48px;
 }
 
-/* T17 Data board: Gate market boards and sentiment cards on Flow surfaces. */
 .nofx-shell .data-card {
   background: var(--color-nofx-bg-lighter);
   border: 1px solid var(--line);
@@ -1609,7 +1608,6 @@ html {
   padding: 20px;
 }
 
-/* Agent chat (T18): local page drawn with the NOFX Flow panel language. */
 .agent-typing-dot {
   display: inline-block;
   width: 5px;
@@ -1622,7 +1620,7 @@ html {
   box-shadow: 0 0 0 3px rgba(41, 91, 232, 0.04);
 }
 
-/* T15: light data tables inside panels. The unlayered th/td rules in index.css
+/* Light data tables inside panels. The unlayered th/td rules in index.css
    outrank Tailwind utilities, so panel tables set their density here. */
 .nofx-shell .nofx-panel-table th {
   padding: 8px 10px;
@@ -1637,7 +1635,7 @@ html {
   background: rgba(41, 91, 232, 0.04);
 }
 
-/* Traders workbench (T13): sidebar rows are wrapped (see ConfigStatusGrid.tsx),
+/* Traders workbench: sidebar rows are wrapped (see ConfigStatusGrid.tsx),
    so they cannot use the plain `.config-sidebar > button` selector. */
 .nofx-shell .traders-workbench {
   min-height: calc(100dvh - 72px);
@@ -1726,9 +1724,6 @@ html {
   }
 }
 
-/* T14 dashboard: terminal panel primitives borrowed from upstream
-   terminal.css (90c7c1ea). The shell block above already sets the --tm-*
-   tokens; `.nofx-dashboard-body` above is the white card they sit in. */
 .nofx-terminal {
   color: var(--tm-ink);
   font-variant-numeric: tabular-nums;

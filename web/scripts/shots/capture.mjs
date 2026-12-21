@@ -5,9 +5,9 @@
 //
 // npm --prefix web run shots -- \
 //   --base-url http://127.0.0.1:3102 \
-//   --out ../scratch/upstream-uiux-sync/shots/T01/candidate-mock-sample \
+//   --out ../scratch/upstream-uiux-sync/shots/<ticket>/en \
 //   --lang en \
-//   --email trader@example.test --password 'T01-Baseline-Passw0rd!' \
+//   --email trader@example.test --password '<password>' \
 //   --mock scripts/shots/fixtures \
 //   --pages landing,login,traders,dashboard
 
@@ -192,11 +192,6 @@ function parsePages(value) {
   return keys
 }
 
-function normalizeApiPath(pathname) {
-  // StrategyStudioPage has a legacy /api/api/models URL; serve the same fixture.
-  return pathname.startsWith('/api/api/') ? pathname.slice(4) : pathname
-}
-
 function resolveFixture(method, apiPath) {
   for (const [routeMethod, routePath, fixture] of FIXTURE_ROUTES) {
     if (routeMethod !== method) continue
@@ -216,7 +211,7 @@ async function installMock(context, mockDir, network, apiOrigin) {
     (url) => url.origin === apiOrigin && url.pathname.startsWith('/api/'),
     async (route) => {
       const request = route.request()
-      const apiPath = normalizeApiPath(new URL(request.url()).pathname)
+      const apiPath = new URL(request.url()).pathname
       const method = request.method()
       const fixture = resolveFixture(method, apiPath)
       if (!fixture) {
@@ -518,7 +513,7 @@ async function main() {
       context.on('response', (response) => {
         const url = new URL(response.url())
         if (url.origin !== apiOrigin) return
-        const apiPath = normalizeApiPath(url.pathname)
+        const apiPath = url.pathname
         if (apiPath.startsWith('/api/')) {
           network.push({
             method: response.request().method(),

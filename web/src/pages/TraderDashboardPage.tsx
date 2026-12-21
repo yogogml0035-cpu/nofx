@@ -394,7 +394,6 @@ export function TraderDashboardPage({
         )}
       <DashboardHeading language={language} />
       <div className="nofx-dashboard-body">
-        {/* Trader identity strip */}
         <div
           className="tm-mono flex flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-1.5 text-[11px]"
           style={{ color: 'var(--tm-ink-2)' }}
@@ -591,7 +590,6 @@ export function TraderDashboardPage({
           </>
         )}
 
-        {/* Main Content Area: charts + positions | recent decisions */}
         <div className="grid grid-cols-1 lg:grid-cols-2">
           <DashboardSection className="space-y-3 lg:border-r lg:border-[var(--tm-hair)]">
             {/* Chart Tabs (Equity / K-line) */}
@@ -1021,7 +1019,6 @@ export function TraderDashboardPage({
             </div>
           </DashboardSection>
 
-          {/* Recent Decisions */}
           <DashboardSection>
             <div className="mb-3 flex items-center gap-3">
               <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
@@ -1119,7 +1116,6 @@ function DashboardHeading({ language }: { language: Language }) {
   )
 }
 
-// One terminal section cell inside the dashboard card.
 function DashboardSection({
   children,
   className,
@@ -1156,7 +1152,6 @@ function DashboardStateButton({
   )
 }
 
-// Stat Card Component - a metric cell in the account row (terminal metrics)
 function StatCard({
   title,
   value,

@@ -1,7 +1,6 @@
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
 
-// 卡头取数失败提示：徽标 + 最近一次成功时刻（有则显示）
 export function FetchError({ lastSuccessAt }: { lastSuccessAt: Date | null }) {
   const { language } = useLanguage()
   return (

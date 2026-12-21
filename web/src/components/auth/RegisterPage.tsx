@@ -24,8 +24,7 @@ export function RegisterPage() {
   const [betaCode, setBetaCode] = useState('')
   const [betaMode, setBetaMode] = useState(false)
   const [setupToken, setSetupToken] = useState('')
-  // The local server never requires a setup token; older servers do not send
-  // the flag and do not check one.
+  // The local server does not send setup_token_required and register takes no token; the input only appears when a server requires one.
   const [setupTokenRequired, setSetupTokenRequired] = useState(false)
   const [registrationEnabled, setRegistrationEnabled] = useState(true)
   const [error, setError] = useState('')
@@ -75,8 +74,6 @@ export function RegisterPage() {
 
     setLoading(true)
     try {
-      // shortcut: local AuthContext.register has no setup-token parameter and
-      // the local server does not validate one; upgrade if the backend adds it.
       const result = await register(
         email,
         password,

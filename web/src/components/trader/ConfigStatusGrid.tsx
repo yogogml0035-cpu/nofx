@@ -64,7 +64,6 @@ export function ConfigStatusGrid({
         ? '就绪'
         : 'STANDBY'
 
-  // Balance or status text, and whether it is a healthy connection.
   const getExchangeState = (
     state: ExchangeAccountState | undefined
   ): { label: string; tone: 'ok' | 'warn' | 'muted' } => {

@@ -1493,7 +1493,6 @@ export const translations = {
       close: 'Close',
       delete: 'Delete',
     },
-    // T15: panel labels that used to be hardcoded English in PositionHistory.
     positionHistoryPanel: {
       tradesCount: '{count} trades',
       netSuffix: 'net',
@@ -1538,7 +1537,6 @@ export const translations = {
       entryPending: 'Entry time pending',
       entryOpened: 'opened {time} ({source})',
     },
-    // T19: Settings page labels (kept out of other tickets' key ranges).
     settings: {
       title: 'Settings',
       tabAccount: 'Account',
@@ -1595,7 +1593,6 @@ export const translations = {
       configureTelegram: 'Configure Telegram Bot',
     },
 
-    // T11: auth, setup and FAQ pages on the Flow surface.
     loggingIn: 'Signing in...',
     authWorkspaceBadge: 'Your trading workspace',
     authHeadlineTop: 'AI-Powered',
@@ -1651,7 +1648,6 @@ export const translations = {
       'Ask in the community or open an issue — both are answered by the people building NOFX.',
     faqTelegramCommunity: 'Telegram community',
     leadPnL: 'Lead P&L',
-    // T22: DecisionCard and Agent chat strings that used to be hardcoded English.
     decisionCard: {
       copyToClipboard: 'Copy to clipboard',
       downloadAsFile: 'Download as file',
@@ -3138,7 +3134,6 @@ export const translations = {
       entryPending: '入场时间待确认',
       entryOpened: '开仓于 {time}（来源：{source}）',
     },
-    // T19: Settings page labels (kept out of other tickets' key ranges).
     settings: {
       title: '设置',
       tabAccount: '账号',
@@ -3194,7 +3189,6 @@ export const translations = {
       configureTelegram: '配置 Telegram 机器人',
     },
 
-    // T11: 认证、Setup 与 FAQ 页面文案。
     loggingIn: '登录中...',
     authWorkspaceBadge: '您的交易工作区',
     authHeadlineTop: 'AI 驱动的',
@@ -3246,7 +3240,6 @@ export const translations = {
     faqCommunityPrompt: '在社区提问或提交 issue，都会由 NOFX 的开发者回复。',
     faqTelegramCommunity: 'Telegram 社区',
     leadPnL: '领先收益',
-    // T22: DecisionCard 与 Agent 对话页原有英文硬编码。
     decisionCard: {
       copyToClipboard: '复制到剪贴板',
       downloadAsFile: '下载为文件',

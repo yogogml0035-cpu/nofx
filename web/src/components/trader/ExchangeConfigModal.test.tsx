@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ExchangeConfigModal } from './ExchangeConfigModal'
 import type { Exchange } from '../../types'
 
-// 选中 Binance 后会拉取服务器 IP；测试里不发真实请求
 vi.mock('../../lib/api', () => ({
   api: {
     getServerIP: vi

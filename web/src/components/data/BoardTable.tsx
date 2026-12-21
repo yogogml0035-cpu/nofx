@@ -15,7 +15,6 @@ interface BoardTableProps {
   error: string | null
   lastSuccessAt: Date | null
   columns: Array<{ key: string; label: string; align?: 'left' | 'right' }>
-  // 单元格可直接给 ReactNode：涨跌 / 费率按正负着色，其余仍是字符串
   rows: Array<Record<string, ReactNode>>
   emptyText?: string
   actions?: ReactNode
