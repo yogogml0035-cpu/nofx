@@ -62,16 +62,10 @@ export function TradersList({
   onCopyAddress,
 }: TradersListProps) {
   return (
-    <div className="binance-card p-4 md:p-6">
+    <div className="config-card p-4 md:p-6">
       <div className="flex items-center justify-between mb-4 md:mb-5">
-        <h2
-          className="text-lg md:text-xl font-bold flex items-center gap-2"
-          style={{ color: '#EAECEF' }}
-        >
-          <Users
-            className="w-5 h-5 md:w-6 md:h-6"
-            style={{ color: '#F0B90B' }}
-          />
+        <h2 className="text-lg md:text-xl font-bold flex items-center gap-2 text-nofx-text">
+          <Users className="w-5 h-5 md:w-6 md:h-6 text-nofx-gold" />
           {t('currentTraders', language)}
         </h2>
       </div>
@@ -116,8 +110,7 @@ function TradersLoadingSkeleton() {
       {[1, 2, 3].map((i) => (
         <div
           key={i}
-          className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded gap-3 md:gap-4 animate-pulse"
-          style={{ background: '#0B0E11', border: '1px solid #2B3139' }}
+          className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm gap-3 md:gap-4 animate-pulse bg-white border border-[rgba(25,36,52,0.14)]"
         >
           <div className="flex items-center gap-3 md:gap-4">
             <div className="w-10 h-10 md:w-12 md:h-12 rounded-full skeleton"></div>
@@ -147,7 +140,7 @@ function TradersEmptyState({
   language: Language
 }) {
   return (
-    <div className="text-center py-12 md:py-16" style={{ color: '#848E9C' }}>
+    <div className="text-center py-12 md:py-16 text-nofx-text-muted">
       <Bot className="w-16 h-16 md:w-24 md:h-24 mx-auto mb-3 md:mb-4 opacity-50" />
       <div className="text-base md:text-lg font-semibold mb-2">
         {t('noTraders', language)}
@@ -156,7 +149,7 @@ function TradersEmptyState({
         {t('createFirstTrader', language)}
       </div>
       {(configuredModelsCount === 0 || configuredExchangesCount === 0) && (
-        <div className="text-xs md:text-sm text-yellow-500">
+        <div className="text-xs md:text-sm text-amber-700">
           {configuredModelsCount === 0 && configuredExchangesCount === 0
             ? t('configureModelsAndExchangesFirst', language)
             : configuredModelsCount === 0
@@ -207,12 +200,9 @@ function TraderRow({
   const isCopied = copiedId === trader.trader_id
 
   return (
-    <div
-      className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded transition-all hover:translate-y-[-1px] gap-3 md:gap-4"
-      style={{ background: '#0B0E11', border: '1px solid #2B3139' }}
-    >
+    <div className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm transition-all hover:-translate-y-px gap-3 md:gap-4 bg-white border border-[rgba(25,36,52,0.14)]">
       <div className="flex items-center gap-3 md:gap-4">
-        <div className="flex-shrink-0">
+        <div className="shrink-0">
           <PunkAvatar
             seed={getTraderAvatar(trader.trader_id, trader.trader_name)}
             size={48}
@@ -225,20 +215,10 @@ function TraderRow({
           />
         </div>
         <div className="min-w-0">
-          <div
-            className="font-bold text-base md:text-lg truncate"
-            style={{ color: '#EAECEF' }}
-          >
+          <div className="font-bold text-base md:text-lg truncate text-nofx-text">
             {trader.trader_name}
           </div>
-          <div
-            className="text-xs md:text-sm truncate"
-            style={{
-              color: trader.ai_model.includes('deepseek')
-                ? '#60a5fa'
-                : '#c084fc',
-            }}
-          >
+          <div className="text-xs md:text-sm truncate text-nofx-gold">
             {getModelDisplayName(
               trader.ai_model.split('_').pop() || trader.ai_model
             )}{' '}
@@ -250,14 +230,8 @@ function TraderRow({
       <div className="flex items-center gap-3 md:gap-4 flex-wrap md:flex-nowrap">
         {/* Wallet Address for Perp-DEX */}
         {isPerpDex && walletAddr && (
-          <div
-            className="flex items-center gap-1 px-2 py-1 rounded"
-            style={{
-              background: 'rgba(240, 185, 11, 0.08)',
-              border: '1px solid rgba(240, 185, 11, 0.2)',
-            }}
-          >
-            <span className="text-xs font-mono" style={{ color: '#F0B90B' }}>
+          <div className="flex items-center gap-1 px-2 py-1 rounded-sm bg-nofx-gold/10 border border-nofx-gold/30">
+            <span className="text-xs font-mono text-nofx-gold">
               {isVisible ? walletAddr : truncateAddress(walletAddr)}
             </span>
             <button
@@ -266,7 +240,7 @@ function TraderRow({
                 e.stopPropagation()
                 onToggleTraderAddress(trader.trader_id)
               }}
-              className="p-0.5 rounded hover:bg-gray-700 transition-colors"
+              className="p-0.5 rounded-sm text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
               title={
                 isVisible
                   ? language === 'zh'
@@ -278,9 +252,9 @@ function TraderRow({
               }
             >
               {isVisible ? (
-                <EyeOff className="w-3 h-3" style={{ color: '#848E9C' }} />
+                <EyeOff className="w-3 h-3" />
               ) : (
-                <Eye className="w-3 h-3" style={{ color: '#848E9C' }} />
+                <Eye className="w-3 h-3" />
               )}
             </button>
             <button
@@ -289,13 +263,13 @@ function TraderRow({
                 e.stopPropagation()
                 onCopyAddress(trader.trader_id, walletAddr)
               }}
-              className="p-0.5 rounded hover:bg-gray-700 transition-colors"
+              className="p-0.5 rounded-sm text-nofx-text-muted hover:bg-nofx-bg-deeper transition-colors"
               title={language === 'zh' ? '复制' : 'Copy'}
             >
               {isCopied ? (
-                <Check className="w-3 h-3" style={{ color: '#0ECB81' }} />
+                <Check className="w-3 h-3 text-nofx-success" />
               ) : (
-                <Copy className="w-3 h-3" style={{ color: '#848E9C' }} />
+                <Copy className="w-3 h-3" />
               )}
             </button>
           </div>
@@ -305,20 +279,9 @@ function TraderRow({
           <div
             className={`px-2 md:px-3 py-1 rounded text-xs font-bold ${
               trader.is_running
-                ? 'bg-green-100 text-green-800'
-                : 'bg-red-100 text-red-800'
+                ? 'bg-nofx-success/10 text-nofx-success'
+                : 'bg-nofx-danger/10 text-nofx-danger'
             }`}
-            style={
-              trader.is_running
-                ? {
-                    background: 'rgba(14, 203, 129, 0.1)',
-                    color: '#0ECB81',
-                  }
-                : {
-                    background: 'rgba(246, 70, 93, 0.1)',
-                    color: '#F6465D',
-                  }
-            }
           >
             {trader.is_running
               ? t('running', language)
@@ -326,7 +289,7 @@ function TraderRow({
           </div>
           {!trader.is_running && trader.last_stop_reason && (
             <p
-              className="text-[10px] text-amber-400/90 mt-1 max-w-[220px] truncate"
+              className="text-[10px] text-amber-700 mt-1 max-w-[220px] truncate"
               title={trader.last_stop_reason}
             >
               {t('modelCapability.stoppedReason', language)}:{' '}
@@ -346,11 +309,7 @@ function TraderRow({
                 onNavigate(`/dashboard?trader=${encodeURIComponent(slug)}`)
               }
             }}
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded text-xs md:text-sm font-semibold transition-all hover:scale-105 flex items-center gap-1 whitespace-nowrap"
-            style={{
-              background: 'rgba(99, 102, 241, 0.1)',
-              color: '#6366F1',
-            }}
+            className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 flex items-center gap-1 whitespace-nowrap bg-nofx-gold/10 text-nofx-gold"
           >
             <BarChart3 className="w-3 h-3 md:w-4 md:h-4" />
             {t('view', language)}
@@ -359,13 +318,11 @@ function TraderRow({
           <button
             onClick={() => onEditTrader(trader.trader_id)}
             disabled={trader.is_running}
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded text-xs md:text-sm font-semibold transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap flex items-center gap-1"
-            style={{
-              background: trader.is_running
-                ? 'rgba(132, 142, 156, 0.1)'
-                : 'rgba(255, 193, 7, 0.1)',
-              color: trader.is_running ? '#848E9C' : '#FFC107',
-            }}
+            className={`px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap flex items-center gap-1 ${
+              trader.is_running
+                ? 'bg-nofx-text-muted/10 text-nofx-text-muted'
+                : 'bg-nofx-gold/10 text-nofx-gold'
+            }`}
           >
             <Pencil className="w-3 h-3 md:w-4 md:h-4" />
             {t('edit', language)}
@@ -375,18 +332,11 @@ function TraderRow({
             onClick={() =>
               onToggleTrader(trader.trader_id, trader.is_running || false)
             }
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap"
-            style={
+            className={`px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap ${
               trader.is_running
-                ? {
-                    background: 'rgba(246, 70, 93, 0.1)',
-                    color: '#F6465D',
-                  }
-                : {
-                    background: 'rgba(14, 203, 129, 0.1)',
-                    color: '#0ECB81',
-                  }
-            }
+                ? 'bg-nofx-danger/10 text-nofx-danger'
+                : 'bg-nofx-success/10 text-nofx-success'
+            }`}
           >
             {trader.is_running ? t('stop', language) : t('start', language)}
           </button>
@@ -398,18 +348,11 @@ function TraderRow({
                 trader.show_in_competition ?? true
               )
             }
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap flex items-center gap-1"
-            style={
+            className={`px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap flex items-center gap-1 ${
               trader.show_in_competition !== false
-                ? {
-                    background: 'rgba(14, 203, 129, 0.1)',
-                    color: '#0ECB81',
-                  }
-                : {
-                    background: 'rgba(132, 142, 156, 0.1)',
-                    color: '#848E9C',
-                  }
-            }
+                ? 'bg-nofx-success/10 text-nofx-success'
+                : 'bg-nofx-text-muted/10 text-nofx-text-muted'
+            }`}
             title={
               trader.show_in_competition !== false
                 ? '在竞技场显示'
@@ -425,11 +368,7 @@ function TraderRow({
 
           <button
             onClick={() => onDeleteTrader(trader.trader_id)}
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded text-xs md:text-sm font-semibold transition-all hover:scale-105"
-            style={{
-              background: 'rgba(246, 70, 93, 0.1)',
-              color: '#F6465D',
-            }}
+            className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 bg-nofx-danger/10 text-nofx-danger"
           >
             <Trash2 className="w-3 h-3 md:w-4 md:h-4" />
           </button>

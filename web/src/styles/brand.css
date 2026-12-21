@@ -1594,3 +1594,92 @@ html {
     flex-wrap: wrap;
   }
 }
+
+/* Traders workbench (T13): sidebar rows are wrapped (see ConfigStatusGrid.tsx),
+   so they cannot use the plain `.config-sidebar > button` selector. */
+.nofx-shell .traders-workbench {
+  min-height: calc(100dvh - 72px);
+}
+.nofx-shell .traders-workbench .config-layout {
+  grid-template-columns: 264px minmax(0, 1fr);
+}
+.nofx-shell .traders-workbench .config-sidebar {
+  max-height: calc(100dvh - 100px);
+  overflow-y: auto;
+}
+.nofx-shell .traders-workbench-item {
+  margin-bottom: 6px;
+}
+.nofx-shell .traders-workbench-item > button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  border-radius: 10px;
+  padding: 13px;
+  background: transparent;
+  text-align: left;
+  color: #66758d;
+  font: inherit;
+}
+.nofx-shell .traders-workbench-item > button:hover {
+  background: #edf2fb;
+}
+.nofx-shell .traders-workbench-item > button > svg {
+  flex-shrink: 0;
+}
+.nofx-shell .traders-workbench-item > button > span {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 550;
+}
+.nofx-shell .traders-workbench-item > button small {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  color: #7a879c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nofx-shell .traders-workbench-item > button b {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #e0e8f7;
+  color: #59719a;
+  white-space: nowrap;
+}
+@media (max-width: 1200px) {
+  .nofx-shell .traders-workbench .config-layout {
+    grid-template-columns: 230px minmax(0, 1fr);
+  }
+}
+@media (max-width: 700px) {
+  .nofx-shell .traders-workbench .config-layout {
+    grid-template-columns: 1fr;
+  }
+  .nofx-shell .traders-workbench .config-sidebar {
+    max-height: none;
+    overflow: visible;
+  }
+  .nofx-shell .config-sidebar > .traders-workbench-item {
+    width: auto;
+    margin: 0;
+  }
+  .nofx-shell .traders-workbench-item > button {
+    padding: 9px;
+    gap: 7px;
+    font-size: 11px;
+  }
+  .nofx-shell .traders-workbench-item > button small {
+    display: none;
+  }
+  .nofx-shell .traders-workbench-item > div {
+    padding: 0 6px 4px;
+  }
+}
