@@ -423,10 +423,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 pt-3"
         style={{ borderTop: '1px solid rgba(25,36,52, 0.14)' }}
       >
-        <div
-          className="p-2 rounded transition-all hover:bg-opacity-50"
-          style={{ background: 'rgba(41,91,232, 0.05)' }}
-        >
+        <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">
           <div
             className="text-xs mb-1 uppercase tracking-wider"
             style={{ color: '#707e92' }}
@@ -440,10 +437,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
             {initialBalance.toFixed(2)} USDT
           </div>
         </div>
-        <div
-          className="p-2 rounded transition-all hover:bg-opacity-50"
-          style={{ background: 'rgba(41,91,232, 0.05)' }}
-        >
+        <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">
           <div
             className="text-xs mb-1 uppercase tracking-wider"
             style={{ color: '#707e92' }}
@@ -457,10 +451,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
             {currentValue.raw_equity.toFixed(2)} USDT
           </div>
         </div>
-        <div
-          className="p-2 rounded transition-all hover:bg-opacity-50"
-          style={{ background: 'rgba(41,91,232, 0.05)' }}
-        >
+        <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">
           <div
             className="text-xs mb-1 uppercase tracking-wider"
             style={{ color: '#707e92' }}
@@ -474,10 +465,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
             {validHistory.length} {t('cycles', language)}
           </div>
         </div>
-        <div
-          className="p-2 rounded transition-all hover:bg-opacity-50"
-          style={{ background: 'rgba(41,91,232, 0.05)' }}
-        >
+        <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">
           <div
             className="text-xs mb-1 uppercase tracking-wider"
             style={{ color: '#707e92' }}

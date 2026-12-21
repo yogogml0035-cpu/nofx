@@ -22,23 +22,23 @@ function getHashValue(hash: number, position: number, max: number): number {
   return ((hash >> (position * 4)) & 0xf) % max
 }
 
-// Color palettes - Web3/Crypto aesthetic
+// Color palettes - light NOFX Flow surfaces for the pixel avatars
 const BACKGROUNDS = [
-  '#1a1a2e',
-  '#16213e',
-  '#0f3460',
-  '#1b1b2f',
-  '#162447',
-  '#1f1f3d',
-  '#2d132c',
-  '#1e1e3f',
-  '#0d1b2a',
-  '#1b263b',
-  '#252538',
-  '#2a2a4a',
-  '#1e2a3a',
-  '#0f172a',
-  '#1a1f35',
+  '#eef2f9',
+  '#e8eef8',
+  '#e6f0ea',
+  '#f4efe6',
+  '#efeaf6',
+  '#e9f1f5',
+  '#f7ecea',
+  '#eceef5',
+  '#e7edf3',
+  '#f0ede8',
+  '#e4ecf4',
+  '#edf1f7',
+  '#e9eef7',
+  '#eef0f6',
+  '#f2f0ea',
 ]
 
 const SKIN_TONES = [
@@ -78,9 +78,9 @@ const HAIR_COLORS = [
 ]
 
 const ACCESSORY_COLORS = [
-  '#F0B90B',
-  '#0ECB81',
-  '#F6465D',
+  '#d97706',
+  '#059669',
+  '#dc2626',
   '#60a5fa',
   '#a855f7',
   '#ec4899',
@@ -315,28 +315,28 @@ export function PunkAvatar({
               y={4 * px}
               width={10 * px}
               height={1 * px}
-              fill="#F0B90B"
+              fill="#d97706"
             />
             <rect
               x={8 * px}
               y={2 * px}
               width={2 * px}
               height={2 * px}
-              fill="#F0B90B"
+              fill="#d97706"
             />
             <rect
               x={11 * px}
               y={1 * px}
               width={2 * px}
               height={3 * px}
-              fill="#F0B90B"
+              fill="#d97706"
             />
             <rect
               x={14 * px}
               y={2 * px}
               width={2 * px}
               height={2 * px}
-              fill="#F0B90B"
+              fill="#d97706"
             />
           </>
         )
@@ -666,7 +666,7 @@ export function PunkAvatar({
 
     if (hasEarring) {
       elements.push(
-        <circle key="earring" cx={5 * px} cy={12 * px} r={px} fill="#F0B90B" />
+        <circle key="earring" cx={5 * px} cy={12 * px} r={px} fill="#d97706" />
       )
     }
 
@@ -678,7 +678,7 @@ export function PunkAvatar({
             y={13 * px}
             width={10 * px}
             height={4 * px}
-            fill="#1a1a2e"
+            fill="#334155"
           />
           <rect
             x={8 * px}
@@ -706,7 +706,7 @@ export function PunkAvatar({
             y={10 * px}
             width={15 * px}
             height={2 * px}
-            fill="#F6465D"
+            fill="#dc2626"
             opacity={0.8}
           />
           <rect
