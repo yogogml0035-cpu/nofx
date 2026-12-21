@@ -35,10 +35,6 @@ layer(base);
     from 180deg at 50% 50%,
     var(--tw-gradient-stops)
   );
-  --background-image-scanlines: url("data:image/svg+xml,%3Csvg width='4' height='4' viewBox='0 0 4 4' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M0 0H4V2H0V0Z' fill='rgba(0,0,0,0.4)'/%3E%3C/svg%3E");
-  --background-image-grid-pattern:
-    linear-gradient(to right, #1f2937 1px, transparent 1px),
-    linear-gradient(to bottom, #1f2937 1px, transparent 1px);
 
   --animate-pulse-slow: pulse 4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
   --animate-scan: scan 8s linear infinite;
@@ -502,29 +498,6 @@ button:disabled {
 }
 }
 
-/* Button Variants */
-.btn-success {
-  background: rgba(14, 203, 129, 0.1);
-  color: #0ECB81;
-  border: 1px solid rgba(14, 203, 129, 0.3);
-}
-
-.btn-success:hover:not(:disabled) {
-  background: rgba(14, 203, 129, 0.2);
-  box-shadow: 0 0 15px rgba(14, 203, 129, 0.2);
-}
-
-.btn-danger {
-  background: rgba(246, 70, 93, 0.1);
-  color: #F6465D;
-  border: 1px solid rgba(246, 70, 93, 0.3);
-}
-
-.btn-danger:hover:not(:disabled) {
-  background: rgba(246, 70, 93, 0.2);
-  box-shadow: 0 0 15px rgba(246, 70, 93, 0.2);
-}
-
 /* Glass Effect Utility */
 .glass {
   background: rgba(30, 35, 41, 0.6);
@@ -705,14 +678,6 @@ textarea::placeholder {
 
 .dev-toast-controller__actions button:hover:not(:disabled) {
   transform: translateY(-1px);
-}
-
-.dev-custom-toast {
-  padding: 12px 18px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #f0b90b, #df8c0c);
-  color: #0a0a0a;
-  font-weight: 600;
 }
 
 .dev-custom-title {
