@@ -279,11 +279,11 @@ const ACTIONS = {
     return null
   },
   async 'settings-models'(page) {
-    await clickTab(page, /AI Models/i)
+    await clickTab(page, /AI Models|AI 模型/i)
     return null
   },
   async 'settings-exchanges'(page) {
-    await clickTab(page, /Exchanges/i)
+    await clickTab(page, /Exchanges|交易所/i)
     return null
   },
   async 'settings-telegram'(page) {
@@ -316,12 +316,12 @@ const ACTIONS = {
     return 'no enabled create/edit trader button'
   },
   async 'add-model'(page) {
-    await clickTab(page, /AI Models/i)
-    return clickIfEnabled(page, /Add Model/i)
+    await clickTab(page, /AI Models|AI 模型/i)
+    return clickIfEnabled(page, /Add Model|添加模型/i)
   },
   async 'add-exchange'(page) {
-    await clickTab(page, /Exchanges/i)
-    return clickIfEnabled(page, /Add Exchange/i)
+    await clickTab(page, /Exchanges|交易所/i)
+    return clickIfEnabled(page, /Add Exchange|添加交易所/i)
   },
 }
 
