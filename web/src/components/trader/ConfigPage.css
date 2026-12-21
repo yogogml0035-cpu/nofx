@@ -466,38 +466,6 @@
 .config-next button > svg {
   flex-shrink: 0;
 }
-.config-autopilot-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  background: white;
-  padding: 20px;
-  border: 1px solid #e3e7dc;
-  border-radius: 12px;
-  margin-bottom: 18px;
-}
-.config-autopilot-actions > div {
-  flex: 1;
-  min-width: 160px;
-}
-.config-autopilot-actions strong {
-  font-size: 14px;
-  font-weight: 550;
-}
-.config-autopilot-actions p {
-  font-size: 11px;
-  color: #697660;
-  margin: 5px 0 0;
-}
-.config-autopilot-actions > button:not(.config-primary) {
-  background: white;
-  border: 1px solid #e3e7dc;
-  border-radius: 7px;
-  padding: 9px 12px;
-  font-size: 11px;
-  color: #82916f;
-}
 .config-main > #autopilot-launch-panel {
   margin-bottom: 20px;
 }

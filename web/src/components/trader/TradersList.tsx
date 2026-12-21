@@ -9,6 +9,7 @@ import {
   Copy,
   Check,
 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import type { TraderInfo, Exchange } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
@@ -27,6 +28,9 @@ interface TradersListProps {
   allExchanges: Exchange[]
   configuredModelsCount: number
   configuredExchangesCount: number
+  status: string
+  summary?: string
+  action?: ReactNode
   visibleTraderAddresses: Set<string>
   copiedId: string | null
   language: Language
@@ -49,6 +53,9 @@ export function TradersList({
   allExchanges,
   configuredModelsCount,
   configuredExchangesCount,
+  status,
+  summary,
+  action,
   visibleTraderAddresses,
   copiedId,
   language,
@@ -63,11 +70,22 @@ export function TradersList({
 }: TradersListProps) {
   return (
     <div className="config-card p-4 md:p-6">
-      <div className="flex items-center justify-between mb-4 md:mb-5">
-        <h2 className="text-lg md:text-xl font-bold flex items-center gap-2 text-nofx-text">
-          <Users className="w-5 h-5 md:w-6 md:h-6 text-nofx-gold" />
-          {t('currentTraders', language)}
-        </h2>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 md:mb-5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Users className="h-5 w-5 shrink-0 text-nofx-gold" />
+          <div className="min-w-0">
+            <h2 className="truncate font-semibold text-nofx-text">
+              {t('currentTraders', language)}
+            </h2>
+            <p className="mt-0.5 text-xs text-nofx-text-main">
+              {status}
+              {summary ? (
+                <span className="traders-summary"> · {summary}</span>
+              ) : null}
+            </p>
+          </div>
+        </div>
+        {action}
       </div>
 
       {isLoading ? (
@@ -140,12 +158,12 @@ function TradersEmptyState({
   language: Language
 }) {
   return (
-    <div className="text-center py-12 md:py-16 text-nofx-text-muted">
-      <Bot className="w-16 h-16 md:w-24 md:h-24 mx-auto mb-3 md:mb-4 opacity-50" />
-      <div className="text-base md:text-lg font-semibold mb-2">
+    <div className="py-10 text-center text-nofx-text-muted md:py-12">
+      <Bot className="mx-auto mb-3 h-12 w-12 opacity-50 md:h-14 md:w-14" />
+      <div className="mb-1.5 text-sm font-semibold text-nofx-text md:text-base">
         {t('noTraders', language)}
       </div>
-      <div className="text-xs md:text-sm mb-3 md:mb-4">
+      <div className="mb-3 text-xs md:text-sm">
         {t('createFirstTrader', language)}
       </div>
       {(configuredModelsCount === 0 || configuredExchangesCount === 0) && (
@@ -201,7 +219,7 @@ function TraderRow({
 
   return (
     <div className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm transition-all hover:-translate-y-px gap-3 md:gap-4 bg-white border border-[rgba(25,36,52,0.14)]">
-      <div className="flex items-center gap-3 md:gap-4">
+      <div className="flex min-w-0 flex-1 items-center gap-3 md:gap-4">
         <div className="shrink-0">
           <PunkAvatar
             seed={getTraderAvatar(trader.trader_id, trader.trader_name)}
@@ -227,7 +245,7 @@ function TraderRow({
         </div>
       </div>
 
-      <div className="flex items-center gap-3 md:gap-4 flex-wrap md:flex-nowrap">
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-3 md:flex-nowrap md:gap-4">
         {/* Wallet Address for Perp-DEX */}
         {isPerpDex && walletAddr && (
           <div className="flex items-center gap-1 px-2 py-1 rounded-sm bg-nofx-gold/10 border border-nofx-gold/30">
@@ -277,7 +295,7 @@ function TraderRow({
         {/* Status */}
         <div className="text-center">
           <div
-            className={`px-2 md:px-3 py-1 rounded text-xs font-bold ${
+            className={`whitespace-nowrap rounded px-2 py-1 text-xs font-bold md:px-3 ${
               trader.is_running
                 ? 'bg-nofx-success/10 text-nofx-success'
                 : 'bg-nofx-danger/10 text-nofx-danger'
@@ -299,7 +317,7 @@ function TraderRow({
         </div>
 
         {/* Actions */}
-        <div className="flex gap-1.5 md:gap-2 flex-nowrap overflow-x-auto items-center">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:flex-nowrap md:gap-2">
           <button
             onClick={() => {
               if (onTraderSelect) {
