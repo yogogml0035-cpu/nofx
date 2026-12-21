@@ -590,8 +590,8 @@ export function TraderDashboardPage({
           </>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2">
-          <DashboardSection className="space-y-3 lg:border-r lg:border-[var(--tm-hair)]">
+        <div className="grid grid-cols-1 items-start lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
+          <DashboardSection className="space-y-3">
             {/* Chart Tabs (Equity / K-line) */}
             <div ref={chartSectionRef} className="scroll-mt-24">
               <ChartTabs
@@ -601,484 +601,468 @@ export function TraderDashboardPage({
                 strategyId={selectedTrader.strategy_id}
               />
             </div>
-            <div className="tm-rule" />
-
-            {/* Current Positions */}
-            <div>
-              <div className="mb-2 flex items-baseline gap-2.5">
-                <span className="tm-px text-xs">
-                  {t('currentPositions', language)}
-                </span>
-                {positions && positions.length > 0 && (
-                  <span className="tm-sc">
-                    {positions.length} {t('active', language)}
-                  </span>
-                )}
-              </div>
-              {positions && positions.length > 0 ? (
-                <div>
-                  <div className="overflow-x-auto">
-                    <table className="nofx-dashboard-positions w-full">
-                      <thead className="text-left">
-                        <tr>
-                          <th className="whitespace-nowrap text-left">
-                            {t('symbol', language)}
-                          </th>
-                          <th className="whitespace-nowrap text-center">
-                            {t('side', language)}
-                          </th>
-                          <th className="whitespace-nowrap text-center">
-                            {t('traderDashboard.action', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('entryPrice', language)}
-                          >
-                            {t('traderDashboard.entry', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('markPrice', language)}
-                          >
-                            {t('traderDashboard.mark', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right"
-                            title={t('quantity', language)}
-                          >
-                            {t('traderDashboard.qty', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('positionValue', language)}
-                          >
-                            {t('traderDashboard.value', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-center hidden md:table-cell"
-                            title={t('leverage', language)}
-                          >
-                            {t('traderDashboard.lev', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right"
-                            title={t('unrealizedPnL', language)}
-                          >
-                            {t('traderDashboard.uPnL', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('currentPositionFields.fees', language)}
-                          >
-                            {t('currentPositionFields.fees', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-center hidden md:table-cell"
-                            title={t(
-                              'currentPositionFields.protection',
-                              language
-                            )}
-                          >
-                            {t('currentPositionFields.protection', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('currentPositionFields.margin', language)}
-                          >
-                            {t('currentPositionFields.margin', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right hidden md:table-cell"
-                            title={t(
-                              'currentPositionFields.firstSeen',
-                              language
-                            )}
-                          >
-                            {t('currentPositionFields.firstSeen', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-center hidden md:table-cell"
-                            title="Holding duration since the real entry time"
-                          >
-                            {t('positionHistory.duration', language)}
-                          </th>
-                          <th
-                            className="whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('liqPrice', language)}
-                          >
-                            {t('traderDashboard.liq', language)}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {paginatedPositions.map((pos, i) => {
-                          const fees = feeView(pos, language)
-                          const protection = protectionView(pos, language)
-                          return (
-                            <tr
-                              key={i}
-                              className="cursor-pointer"
-                              onClick={() => {
-                                setSelectedChartSymbol(pos.symbol)
-                                setChartUpdateKey(Date.now())
-                                if (chartSectionRef.current) {
-                                  chartSectionRef.current.scrollIntoView({
-                                    behavior: 'smooth',
-                                    block: 'start',
-                                  })
-                                }
-                              }}
-                            >
-                              <td className="whitespace-nowrap text-left font-mono font-semibold text-nofx-text-main">
-                                {pos.symbol}
-                              </td>
-                              <td className="whitespace-nowrap text-center">
-                                <span
-                                  className={`rounded-sm px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                                    pos.side === 'long'
-                                      ? 'bg-nofx-success/10 text-nofx-success'
-                                      : 'bg-nofx-danger/10 text-nofx-danger'
-                                  }`}
-                                >
-                                  {t(
-                                    pos.side === 'long' ? 'long' : 'short',
-                                    language
-                                  )}
-                                </span>
-                              </td>
-                              <td className="whitespace-nowrap text-center">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    handleClosePosition(
-                                      pos.symbol,
-                                      pos.side.toUpperCase()
-                                    )
-                                  }}
-                                  disabled={closingPosition === pos.symbol}
-                                  className="mx-auto inline-flex items-center gap-1 rounded-sm border border-nofx-danger/30 bg-nofx-danger/10 px-2 py-1 text-[10px] font-semibold text-nofx-danger transition-colors hover:bg-nofx-danger/20 disabled:cursor-not-allowed disabled:opacity-50"
-                                  title={t(
-                                    'traderDashboard.closePosition',
-                                    language
-                                  )}
-                                >
-                                  {closingPosition === pos.symbol ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <LogOut className="h-3 w-3" />
-                                  )}
-                                  {t('traderDashboard.close', language)}
-                                </button>
-                              </td>
-                              <td className="whitespace-nowrap text-right font-mono text-nofx-text-main hidden md:table-cell">
-                                {formatPrice(pos.entry_price)}
-                              </td>
-                              <td className="whitespace-nowrap text-right font-mono text-nofx-text-main hidden md:table-cell">
-                                {formatPrice(pos.mark_price)}
-                                {pos.snapshot_time_ms ? (
-                                  <div className="text-[9px] font-normal text-nofx-text-muted">
-                                    @{' '}
-                                    {formatMoment(
-                                      pos.snapshot_time_ms,
-                                      language
-                                    )}
-                                  </div>
-                                ) : null}
-                              </td>
-                              <td className="whitespace-nowrap text-right font-mono text-nofx-text-main">
-                                {formatQuantity(pos.quantity)}
-                              </td>
-                              <td className="whitespace-nowrap text-right font-mono font-semibold text-nofx-text-main hidden md:table-cell">
-                                {(pos.quantity * pos.mark_price).toFixed(2)}
-                              </td>
-                              <td className="whitespace-nowrap text-center font-mono text-nofx-gold hidden md:table-cell">
-                                {pos.leverage}x
-                              </td>
-                              <td className="whitespace-nowrap text-right font-mono">
-                                <span
-                                  className={`font-semibold ${
-                                    pos.unrealized_pnl >= 0
-                                      ? 'text-nofx-success'
-                                      : 'text-nofx-danger'
-                                  }`}
-                                >
-                                  {formatUnrealizedPnl(pos.unrealized_pnl)}
-                                </span>
-                              </td>
-                              {/* 已付 entry/exit/funding 费用（R5，可见） */}
-                              <td className="whitespace-nowrap text-right font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
-                                <div>{fees.entry}</div>
-                                <div>{fees.exit}</div>
-                                <div title={pos.funding_note || ''}>
-                                  {fees.funding}
-                                </div>
-                                <div
-                                  className="text-[8px]"
-                                  title={pos.funding_note || ''}
-                                >
-                                  {pos.funding_source ||
-                                    t('modelUsage.unavailable', language)}
-                                </div>
-                              </td>
-                              {/* 实际有效 SL/TP、状态与采集时刻 */}
-                              <td className="whitespace-nowrap text-center font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
-                                <div>
-                                  {t(
-                                    'currentPositionFields.stopLoss',
-                                    language
-                                  )}{' '}
-                                  {protection.stopLoss}
-                                </div>
-                                <div>
-                                  {t(
-                                    'currentPositionFields.takeProfit',
-                                    language
-                                  )}{' '}
-                                  {protection.takeProfit}
-                                </div>
-                                <div
-                                  className={
-                                    pos.protection_confirmed &&
-                                    pos.protection_captured_at_ms
-                                      ? 'text-nofx-success'
-                                      : 'text-nofx-gold'
-                                  }
-                                  title={pos.protection_reason || ''}
-                                >
-                                  {protection.status}
-                                </div>
-                                {pos.protection_captured_at_ms ? (
-                                  <div className="text-[8px]">
-                                    {t(
-                                      'currentPositionFields.capturedAt',
-                                      language
-                                    )}{' '}
-                                    {protection.capturedAt}
-                                  </div>
-                                ) : null}
-                              </td>
-                              {/* 保证金口径（估算） */}
-                              <td className="whitespace-nowrap text-right font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
-                                {marginBasisLabel(pos, language)}
-                              </td>
-                              {/* 首见时间与来源 */}
-                              <td className="whitespace-nowrap text-right font-mono text-[9px] text-nofx-text-muted hidden md:table-cell">
-                                {firstSeenLabel(pos, language)}
-                              </td>
-                              <td
-                                className="whitespace-nowrap text-center font-mono text-nofx-text-muted hidden md:table-cell"
-                                title={
-                                  pos.entry_time_ms
-                                    ? t('dashboardPage.entryOpened', language, {
-                                        time: new Date(
-                                          pos.entry_time_ms
-                                        ).toLocaleString(),
-                                        source:
-                                          pos.entry_time_source || 'unknown',
-                                      })
-                                    : t('dashboardPage.entryPending', language)
-                                }
-                              >
-                                <div>
-                                  {pos.entry_time_ms
-                                    ? formatHoldingDuration(pos.holding_seconds)
-                                    : t('dashboardPage.entryPending', language)}
-                                </div>
-                                <div className="text-[9px]">
-                                  {t(
-                                    'currentPositionFields.entrySource',
-                                    language
-                                  )}
-                                  : {entrySourceLabel(pos)}
-                                </div>
-                              </td>
-                              <td className="whitespace-nowrap text-right font-mono text-nofx-text-muted hidden md:table-cell">
-                                {formatPrice(pos.liquidation_price)}
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                  {/* Pagination footer */}
-                  {totalPositions > 10 && (
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--tm-hair)] pt-4 text-xs text-nofx-text-muted">
-                      <span>
-                        {t('traderDashboard.showingPositions', language, {
-                          shown: paginatedPositions.length,
-                          total: totalPositions,
-                        })}
-                      </span>
-                      <div className="flex items-center gap-3">
-                        <div className="flex items-center gap-2">
-                          <span>{t('traderDashboard.perPage', language)}:</span>
-                          <NofxSelect
-                            value={positionsPageSize}
-                            onChange={(val) =>
-                              setPositionsPageSize(Number(val))
-                            }
-                            options={[
-                              { value: 20, label: '20' },
-                              { value: 50, label: '50' },
-                              { value: 100, label: '100' },
-                            ]}
-                            className="rounded border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-2 py-1 text-xs text-nofx-text-main"
-                          />
-                        </div>
-                        {totalPositionPages > 1 && (
-                          <div className="flex items-center gap-1">
-                            {[
-                              '«',
-                              '‹',
-                              `${positionsCurrentPage} / ${totalPositionPages}`,
-                              '›',
-                              '»',
-                            ].map((label, idx) => {
-                              const isText = idx === 2
-                              const isFirst = idx === 0
-                              const isPrev = idx === 1
-                              const isNext = idx === 3
-                              const isLast = idx === 4
-                              if (isText)
-                                return (
-                                  <span
-                                    key={idx}
-                                    className="px-3 text-nofx-text-main"
-                                  >
-                                    {label}
-                                  </span>
-                                )
-
-                              let onClick = () => {}
-                              let disabled = false
-
-                              if (isFirst) {
-                                onClick = () => setPositionsCurrentPage(1)
-                                disabled = positionsCurrentPage === 1
-                              }
-                              if (isPrev) {
-                                onClick = () =>
-                                  setPositionsCurrentPage((p) =>
-                                    Math.max(1, p - 1)
-                                  )
-                                disabled = positionsCurrentPage === 1
-                              }
-                              if (isNext) {
-                                onClick = () =>
-                                  setPositionsCurrentPage((p) =>
-                                    Math.min(totalPositionPages, p + 1)
-                                  )
-                                disabled =
-                                  positionsCurrentPage === totalPositionPages
-                              }
-                              if (isLast) {
-                                onClick = () =>
-                                  setPositionsCurrentPage(totalPositionPages)
-                                disabled =
-                                  positionsCurrentPage === totalPositionPages
-                              }
-
-                              return (
-                                <button
-                                  key={idx}
-                                  type="button"
-                                  onClick={onClick}
-                                  disabled={disabled}
-                                  className={`rounded px-2 py-1 transition-colors ${
-                                    disabled
-                                      ? 'cursor-not-allowed opacity-30'
-                                      : 'bg-nofx-bg text-nofx-text-main hover:bg-nofx-bg-deeper'
-                                  }`}
-                                >
-                                  {label}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : positionsFailed ? (
-                <div className="py-10 text-center text-sm text-nofx-text-muted">
-                  {t('traderDashboard.positionsFetchFailed', language)}
-                </div>
-              ) : (
-                <div className="py-10 text-center">
-                  <div className="text-sm font-semibold text-nofx-text-main">
-                    {t('noPositions', language)}
-                  </div>
-                  <div className="text-sm text-nofx-text-muted">
-                    {t('noActivePositions', language)}
-                  </div>
-                </div>
-              )}
-            </div>
           </DashboardSection>
 
-          <DashboardSection>
-            <div className="mb-3 flex items-center gap-3">
-              <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
-                <span className="tm-px text-xs">
-                  {t('recentDecisions', language)}
-                </span>
-                {decisions && decisions.length > 0 && (
-                  <span className="tm-sc">
-                    {t('lastCycles', language, {
-                      count: decisions.length,
-                    })}
+          <DashboardSection className="flex min-h-0 flex-col">
+            <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-3">
+              <div className="mb-3 flex items-center gap-3">
+                <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
+                  <span className="tm-px text-xs">
+                    {t('recentDecisions', language)}
                   </span>
+                  {decisions && decisions.length > 0 && (
+                    <span className="tm-sc">
+                      {t('lastCycles', language, {
+                        count: decisions.length,
+                      })}
+                    </span>
+                  )}
+                </div>
+                <NofxSelect
+                  value={decisionsLimit}
+                  onChange={(val) => onDecisionsLimitChange(Number(val))}
+                  options={[
+                    { value: 5, label: '5' },
+                    { value: 10, label: '10' },
+                    { value: 20, label: '20' },
+                    { value: 50, label: '50' },
+                    { value: 100, label: '100' },
+                  ]}
+                  className="shrink-0 rounded-md border border-[rgba(25,36,52,0.14)] bg-white px-2 py-1 text-xs font-medium text-nofx-text-main"
+                />
+              </div>
+
+              <div
+                className="custom-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto pr-1"
+                style={{ maxHeight: 'calc(100vh - 280px)' }}
+              >
+                {decisions && decisions.length > 0 ? (
+                  decisions.map((decision, i) => (
+                    <DecisionCard
+                      key={i}
+                      decision={decision}
+                      language={language}
+                      onSymbolClick={handleSymbolClick}
+                    />
+                  ))
+                ) : decisionsFailed ? (
+                  <div className="py-10 text-center text-sm text-nofx-text-muted">
+                    {t('traderDashboard.decisionsFetchFailed', language)}
+                  </div>
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center py-10 text-center">
+                    <div className="text-sm font-semibold text-nofx-text-main">
+                      {t('noDecisionsYet', language)}
+                    </div>
+                    <div className="text-sm text-nofx-text-muted">
+                      {t('aiDecisionsWillAppear', language)}
+                    </div>
+                  </div>
                 )}
               </div>
-              {/* Limit Selector */}
-              <NofxSelect
-                value={decisionsLimit}
-                onChange={(val) => onDecisionsLimitChange(Number(val))}
-                options={[
-                  { value: 5, label: '5' },
-                  { value: 10, label: '10' },
-                  { value: 20, label: '20' },
-                  { value: 50, label: '50' },
-                  { value: 100, label: '100' },
-                ]}
-                className="shrink-0 rounded-md border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-2 py-1 text-xs font-medium text-nofx-text-main"
-              />
-            </div>
-
-            {/* Decisions List - Scrollable */}
-            <div
-              className="custom-scrollbar space-y-3 overflow-y-auto pr-1"
-              style={{ maxHeight: 'calc(100vh - 280px)' }}
-            >
-              {decisions && decisions.length > 0 ? (
-                decisions.map((decision, i) => (
-                  <DecisionCard
-                    key={i}
-                    decision={decision}
-                    language={language}
-                    onSymbolClick={handleSymbolClick}
-                  />
-                ))
-              ) : decisionsFailed ? (
-                <div className="py-10 text-center text-sm text-nofx-text-muted">
-                  {t('traderDashboard.decisionsFetchFailed', language)}
-                </div>
-              ) : (
-                <div className="py-10 text-center">
-                  <div className="text-sm font-semibold text-nofx-text-main">
-                    {t('noDecisionsYet', language)}
-                  </div>
-                  <div className="text-sm text-nofx-text-muted">
-                    {t('aiDecisionsWillAppear', language)}
-                  </div>
-                </div>
-              )}
             </div>
           </DashboardSection>
         </div>
+        <div className="tm-rule" />
+        <DashboardSection>
+          <div>
+            <div className="mb-2 flex items-baseline gap-2.5">
+              <span className="tm-px text-xs">
+                {t('currentPositions', language)}
+              </span>
+              {positions && positions.length > 0 && (
+                <span className="tm-sc">
+                  {positions.length} {t('active', language)}
+                </span>
+              )}
+            </div>
+            {positions && positions.length > 0 ? (
+              <div>
+                <div className="overflow-x-auto">
+                  <table className="nofx-dashboard-positions w-full">
+                    <thead className="text-left">
+                      <tr>
+                        <th className="whitespace-nowrap text-left">
+                          {t('symbol', language)}
+                        </th>
+                        <th className="whitespace-nowrap text-center">
+                          {t('side', language)}
+                        </th>
+                        <th className="whitespace-nowrap text-center">
+                          {t('traderDashboard.action', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('entryPrice', language)}
+                        >
+                          {t('traderDashboard.entry', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('markPrice', language)}
+                        >
+                          {t('traderDashboard.mark', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right"
+                          title={t('quantity', language)}
+                        >
+                          {t('traderDashboard.qty', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('positionValue', language)}
+                        >
+                          {t('traderDashboard.value', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-center hidden md:table-cell"
+                          title={t('leverage', language)}
+                        >
+                          {t('traderDashboard.lev', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right"
+                          title={t('unrealizedPnL', language)}
+                        >
+                          {t('traderDashboard.uPnL', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('currentPositionFields.fees', language)}
+                        >
+                          {t('currentPositionFields.fees', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-center hidden md:table-cell"
+                          title={t(
+                            'currentPositionFields.protection',
+                            language
+                          )}
+                        >
+                          {t('currentPositionFields.protection', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('currentPositionFields.margin', language)}
+                        >
+                          {t('currentPositionFields.margin', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('currentPositionFields.firstSeen', language)}
+                        >
+                          {t('currentPositionFields.firstSeen', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-center hidden md:table-cell"
+                          title="Holding duration since the real entry time"
+                        >
+                          {t('positionHistory.duration', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('liqPrice', language)}
+                        >
+                          {t('traderDashboard.liq', language)}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedPositions.map((pos, i) => {
+                        const fees = feeView(pos, language)
+                        const protection = protectionView(pos, language)
+                        return (
+                          <tr
+                            key={i}
+                            className="cursor-pointer"
+                            onClick={() => {
+                              setSelectedChartSymbol(pos.symbol)
+                              setChartUpdateKey(Date.now())
+                              if (chartSectionRef.current) {
+                                chartSectionRef.current.scrollIntoView({
+                                  behavior: 'smooth',
+                                  block: 'start',
+                                })
+                              }
+                            }}
+                          >
+                            <td className="whitespace-nowrap text-left font-mono font-semibold text-nofx-text-main">
+                              {pos.symbol}
+                            </td>
+                            <td className="whitespace-nowrap text-center">
+                              <span
+                                className={`rounded-sm px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                  pos.side === 'long'
+                                    ? 'bg-nofx-success/10 text-nofx-success'
+                                    : 'bg-nofx-danger/10 text-nofx-danger'
+                                }`}
+                              >
+                                {t(
+                                  pos.side === 'long' ? 'long' : 'short',
+                                  language
+                                )}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap text-center">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleClosePosition(
+                                    pos.symbol,
+                                    pos.side.toUpperCase()
+                                  )
+                                }}
+                                disabled={closingPosition === pos.symbol}
+                                className="mx-auto inline-flex items-center gap-1 rounded-sm border border-nofx-danger/30 bg-nofx-danger/10 px-2 py-1 text-[10px] font-semibold text-nofx-danger transition-colors hover:bg-nofx-danger/20 disabled:cursor-not-allowed disabled:opacity-50"
+                                title={t(
+                                  'traderDashboard.closePosition',
+                                  language
+                                )}
+                              >
+                                {closingPosition === pos.symbol ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <LogOut className="h-3 w-3" />
+                                )}
+                                {t('traderDashboard.close', language)}
+                              </button>
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono text-nofx-text-main hidden md:table-cell">
+                              {formatPrice(pos.entry_price)}
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono text-nofx-text-main hidden md:table-cell">
+                              {formatPrice(pos.mark_price)}
+                              {pos.snapshot_time_ms ? (
+                                <div className="text-[9px] font-normal text-nofx-text-muted">
+                                  @{' '}
+                                  {formatMoment(pos.snapshot_time_ms, language)}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono text-nofx-text-main">
+                              {formatQuantity(pos.quantity)}
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono font-semibold text-nofx-text-main hidden md:table-cell">
+                              {(pos.quantity * pos.mark_price).toFixed(2)}
+                            </td>
+                            <td className="whitespace-nowrap text-center font-mono text-nofx-gold hidden md:table-cell">
+                              {pos.leverage}x
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono">
+                              <span
+                                className={`font-semibold ${
+                                  pos.unrealized_pnl >= 0
+                                    ? 'text-nofx-success'
+                                    : 'text-nofx-danger'
+                                }`}
+                              >
+                                {formatUnrealizedPnl(pos.unrealized_pnl)}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
+                              <div>{fees.entry}</div>
+                              <div>{fees.exit}</div>
+                              <div title={pos.funding_note || ''}>
+                                {fees.funding}
+                              </div>
+                              <div
+                                className="text-[8px]"
+                                title={pos.funding_note || ''}
+                              >
+                                {pos.funding_source ||
+                                  t('modelUsage.unavailable', language)}
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap text-center font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
+                              <div>
+                                {t('currentPositionFields.stopLoss', language)}{' '}
+                                {protection.stopLoss}
+                              </div>
+                              <div>
+                                {t(
+                                  'currentPositionFields.takeProfit',
+                                  language
+                                )}{' '}
+                                {protection.takeProfit}
+                              </div>
+                              <div
+                                className={
+                                  pos.protection_confirmed &&
+                                  pos.protection_captured_at_ms
+                                    ? 'text-nofx-success'
+                                    : 'text-nofx-gold'
+                                }
+                                title={pos.protection_reason || ''}
+                              >
+                                {protection.status}
+                              </div>
+                              {pos.protection_captured_at_ms ? (
+                                <div className="text-[8px]">
+                                  {t(
+                                    'currentPositionFields.capturedAt',
+                                    language
+                                  )}{' '}
+                                  {protection.capturedAt}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
+                              {marginBasisLabel(pos, language)}
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono text-[9px] text-nofx-text-muted hidden md:table-cell">
+                              {firstSeenLabel(pos, language)}
+                            </td>
+                            <td
+                              className="whitespace-nowrap text-center font-mono text-nofx-text-muted hidden md:table-cell"
+                              title={
+                                pos.entry_time_ms
+                                  ? t('dashboardPage.entryOpened', language, {
+                                      time: new Date(
+                                        pos.entry_time_ms
+                                      ).toLocaleString(),
+                                      source:
+                                        pos.entry_time_source || 'unknown',
+                                    })
+                                  : t('dashboardPage.entryPending', language)
+                              }
+                            >
+                              <div>
+                                {pos.entry_time_ms
+                                  ? formatHoldingDuration(pos.holding_seconds)
+                                  : t('dashboardPage.entryPending', language)}
+                              </div>
+                              <div className="text-[9px]">
+                                {t(
+                                  'currentPositionFields.entrySource',
+                                  language
+                                )}
+                                : {entrySourceLabel(pos)}
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap text-right font-mono text-nofx-text-muted hidden md:table-cell">
+                              {formatPrice(pos.liquidation_price)}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {totalPositions > 10 && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--tm-hair)] pt-4 text-xs text-nofx-text-muted">
+                    <span>
+                      {t('traderDashboard.showingPositions', language, {
+                        shown: paginatedPositions.length,
+                        total: totalPositions,
+                      })}
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
+                        <span>{t('traderDashboard.perPage', language)}:</span>
+                        <NofxSelect
+                          value={positionsPageSize}
+                          onChange={(val) => setPositionsPageSize(Number(val))}
+                          options={[
+                            { value: 20, label: '20' },
+                            { value: 50, label: '50' },
+                            { value: 100, label: '100' },
+                          ]}
+                          className="rounded border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-2 py-1 text-xs text-nofx-text-main"
+                        />
+                      </div>
+                      {totalPositionPages > 1 && (
+                        <div className="flex items-center gap-1">
+                          {[
+                            '«',
+                            '‹',
+                            `${positionsCurrentPage} / ${totalPositionPages}`,
+                            '›',
+                            '»',
+                          ].map((label, idx) => {
+                            const isText = idx === 2
+                            const isFirst = idx === 0
+                            const isPrev = idx === 1
+                            const isNext = idx === 3
+                            const isLast = idx === 4
+                            if (isText)
+                              return (
+                                <span
+                                  key={idx}
+                                  className="px-3 text-nofx-text-main"
+                                >
+                                  {label}
+                                </span>
+                              )
+
+                            let onClick = () => {}
+                            let disabled = false
+
+                            if (isFirst) {
+                              onClick = () => setPositionsCurrentPage(1)
+                              disabled = positionsCurrentPage === 1
+                            }
+                            if (isPrev) {
+                              onClick = () =>
+                                setPositionsCurrentPage((p) =>
+                                  Math.max(1, p - 1)
+                                )
+                              disabled = positionsCurrentPage === 1
+                            }
+                            if (isNext) {
+                              onClick = () =>
+                                setPositionsCurrentPage((p) =>
+                                  Math.min(totalPositionPages, p + 1)
+                                )
+                              disabled =
+                                positionsCurrentPage === totalPositionPages
+                            }
+                            if (isLast) {
+                              onClick = () =>
+                                setPositionsCurrentPage(totalPositionPages)
+                              disabled =
+                                positionsCurrentPage === totalPositionPages
+                            }
+
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={onClick}
+                                disabled={disabled}
+                                className={`rounded px-2 py-1 transition-colors ${
+                                  disabled
+                                    ? 'cursor-not-allowed opacity-30'
+                                    : 'bg-nofx-bg text-nofx-text-main hover:bg-nofx-bg-deeper'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : positionsFailed ? (
+              <div className="py-10 text-center text-sm text-nofx-text-muted">
+                {t('traderDashboard.positionsFetchFailed', language)}
+              </div>
+            ) : (
+              <div className="py-10 text-center">
+                <div className="text-sm font-semibold text-nofx-text-main">
+                  {t('noPositions', language)}
+                </div>
+                <div className="text-sm text-nofx-text-muted">
+                  {t('noActivePositions', language)}
+                </div>
+              </div>
+            )}
+          </div>
+        </DashboardSection>
         <div className="tm-rule" />
 
         {/* Position History Section */}
@@ -1111,7 +1095,6 @@ function DashboardHeading({ language }: { language: Language }) {
         <h1>{t('dashboardPage.title', language)}</h1>
         <p>{t('dashboardPage.subtitle', language)}</p>
       </div>
-      <span>{t('dashboardPage.liveOverview', language)}</span>
     </div>
   )
 }
