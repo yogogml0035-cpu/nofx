@@ -1598,6 +1598,7 @@ export const translations = {
         'Connect a Telegram bot to receive trading notifications and interact with your traders.',
       configureTelegram: 'Configure Telegram Bot',
     },
+    leadPnL: 'Lead P&L',
   },
   zh: {
     // Header
@@ -3122,6 +3123,7 @@ export const translations = {
       telegramIntro: '连接 Telegram 机器人，接收交易通知并与你的 trader 互动。',
       configureTelegram: '配置 Telegram 机器人',
     },
+    leadPnL: '领先收益',
   },
 }
 
