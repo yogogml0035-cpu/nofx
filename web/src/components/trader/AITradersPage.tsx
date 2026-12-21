@@ -726,29 +726,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
             </button>
           </div>
 
-          <div className="config-autopilot-actions">
-            <div>
-              <strong>{tradersStatus}</strong>
-              <p>
-                {t('tradersWorkbench.connectionsSummary', language, {
-                  models: configuredModels.length,
-                  exchanges: configuredExchanges.length,
-                })}
-              </p>
-            </div>
-            <button
-              type="button"
-              className="config-primary"
-              onClick={() => setShowCreateModal(true)}
-              disabled={
-                configuredModels.length === 0 ||
-                configuredExchanges.length === 0
-              }
-            >
-              <Plus size={14} /> {t('createTrader', language)}
-            </button>
-          </div>
-
           {/* Traders List */}
           <TradersList
             traders={traders}
@@ -756,6 +733,24 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
             allExchanges={allExchanges}
             configuredModelsCount={configuredModels.length}
             configuredExchangesCount={configuredExchanges.length}
+            status={tradersStatus}
+            summary={t('tradersWorkbench.connectionsSummary', language, {
+              models: configuredModels.length,
+              exchanges: configuredExchanges.length,
+            })}
+            action={
+              <button
+                type="button"
+                className="config-primary"
+                onClick={() => setShowCreateModal(true)}
+                disabled={
+                  configuredModels.length === 0 ||
+                  configuredExchanges.length === 0
+                }
+              >
+                <Plus size={14} /> {t('createTrader', language)}
+              </button>
+            }
             visibleTraderAddresses={visibleTraderAddresses}
             copiedId={copiedId}
             language={language}

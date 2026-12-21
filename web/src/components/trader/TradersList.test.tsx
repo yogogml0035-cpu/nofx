@@ -13,6 +13,7 @@ function renderList(trader: TraderInfo, language: 'zh' | 'en' = 'zh') {
       allExchanges={[]}
       configuredModelsCount={1}
       configuredExchangesCount={1}
+      status="1 个交易员运行中"
       visibleTraderAddresses={new Set()}
       copiedId={null}
       language={language}

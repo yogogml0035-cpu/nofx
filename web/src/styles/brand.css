@@ -810,7 +810,7 @@ html {
 .nofx-shell .config-eyebrow {
   color: var(--brand);
   font-size: 10px;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.06em;
 }
 .nofx-shell .config-layout {
   grid-template-columns: 210px minmax(0, 1fr);
@@ -1027,10 +1027,10 @@ html {
   font-family: var(--font-sans);
 }
 .nofx-shell .nofx-dashboard {
-  padding: 34px 28px !important;
+  padding: 40px 32px 56px !important;
 }
 .nofx-dashboard-heading {
-  max-width: 1664px;
+  max-width: 1600px;
   margin: 0 auto 24px;
   display: flex;
   justify-content: space-between;
@@ -1046,12 +1046,9 @@ html {
   font-size: 13px;
   color: var(--muted);
 }
-.nofx-dashboard-heading > span {
-  font-size: 12px;
-  color: #71819a;
-}
 .nofx-shell .nofx-dashboard-body {
-  max-width: 1664px !important;
+  max-width: 1600px !important;
+  margin: 0 auto;
   background: white;
   border: 1px solid var(--line) !important;
   border-radius: 15px;
@@ -1692,6 +1689,9 @@ html {
   background: #e0e8f7;
   color: #59719a;
   white-space: nowrap;
+}
+.nofx-shell .traders-summary {
+  color: var(--muted);
 }
 @media (max-width: 1200px) {
   .nofx-shell .traders-workbench .config-layout {
