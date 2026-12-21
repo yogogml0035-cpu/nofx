@@ -12,3 +12,7 @@ Fixture files are raw backend response bodies. The app's HTTP client adds the
 `traders.json` contains one stopped trader (`is_running: false`). `system-config.json` (named to avoid the repo-wide `config.json` ignore rule)
 reports `initialized: true`, so the mock cannot render the first-run `/setup` page;
 capture that page against a real backend before registration.
+
+`competition.json` lists the `traders.json` trader plus three `T20 Synthetic *` competitors,
+deliberately unsorted so the Competition page's own ranking is visible; the matching
+`equity-history-batch.json` series feed its comparison chart.

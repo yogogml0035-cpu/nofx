@@ -1,6 +1,30 @@
 {
   "traders": [
     {
+      "trader_id": "t20-trader-0001",
+      "trader_name": "T20 Synthetic Alpha",
+      "ai_model": "T20 Synthetic Model",
+      "exchange": "Binance",
+      "total_equity": 12480.5,
+      "total_pnl": 2480.5,
+      "total_pnl_pct": 24.81,
+      "position_count": 3,
+      "margin_used_pct": 42.3,
+      "is_running": true
+    },
+    {
+      "trader_id": "t20-trader-0003",
+      "trader_name": "T20 Synthetic Gamma",
+      "ai_model": "T20 Synthetic Model",
+      "exchange": "Bybit",
+      "total_equity": 10125.0,
+      "total_pnl": 125.0,
+      "total_pnl_pct": 1.25,
+      "position_count": 1,
+      "margin_used_pct": 6.4,
+      "is_running": false
+    },
+    {
       "trader_id": "t01-trader-0001",
       "trader_name": "T01 Baseline Trader",
       "ai_model": "T01 Synthetic Model",
@@ -11,7 +35,19 @@
       "position_count": 1,
       "margin_used_pct": 0.98,
       "is_running": false
+    },
+    {
+      "trader_id": "t20-trader-0002",
+      "trader_name": "T20 Synthetic Beta",
+      "ai_model": "T20 Synthetic Model",
+      "exchange": "OKX",
+      "total_equity": 9120.0,
+      "total_pnl": -880.0,
+      "total_pnl_pct": -8.8,
+      "position_count": 2,
+      "margin_used_pct": 18.9,
+      "is_running": true
     }
   ],
-  "count": 1
+  "count": 4
 }

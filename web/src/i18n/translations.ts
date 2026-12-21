@@ -1654,6 +1654,7 @@ export const translations = {
     faqCommunityPrompt:
       'Ask in the community or open an issue — both are answered by the people building NOFX.',
     faqTelegramCommunity: 'Telegram community',
+    leadPnL: 'Lead P&L',
   },
   zh: {
     // Header
@@ -3230,6 +3231,7 @@ export const translations = {
     faqEntries: '条',
     faqCommunityPrompt: '在社区提问或提交 issue，都会由 NOFX 的开发者回复。',
     faqTelegramCommunity: 'Telegram 社区',
+    leadPnL: '领先收益',
   },
 }
 
