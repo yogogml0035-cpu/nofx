@@ -8,6 +8,7 @@ import {
   Terminal,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { useAuth } from '../../contexts/AuthContext'
 import { OFFICIAL_LINKS } from '../../constants/branding'
 import type { Language } from '../../i18n/translations'
 import { ROUTES } from '../../router/paths'
@@ -20,8 +21,32 @@ const FEATURES = [
   { icon: SlidersHorizontal, to: ROUTES.strategy },
 ]
 
-export default function FlowLanding({ language }: { language: Language }) {
+const PROTECTED_ROUTES = new Set<string>([
+  ROUTES.traders,
+  ROUTES.strategy,
+  ROUTES.dashboard,
+  ROUTES.competition,
+  ROUTES.settings,
+])
+
+export default function FlowLanding({
+  language,
+  onLoginRequired,
+}: {
+  language: Language
+  onLoginRequired?: (featureName: string) => void
+}) {
   const copy = landingCopy[language]
+  const { user } = useAuth()
+  // Guests cannot open workspace routes; the landing page shows its login guide instead.
+  const guard =
+    (to: string, featureName: string) =>
+    (event: { preventDefault: () => void }) => {
+      if (!user && PROTECTED_ROUTES.has(to)) {
+        event.preventDefault()
+        onLoginRequired?.(featureName)
+      }
+    }
 
   return (
     <div className="nofx-flow-landing">
@@ -37,7 +62,11 @@ export default function FlowLanding({ language }: { language: Language }) {
           </h1>
           <p>{copy.lead}</p>
           <div className="flow-hero-actions">
-            <Link to={ROUTES.traders} className="flow-primary">
+            <Link
+              to={ROUTES.traders}
+              className="flow-primary"
+              onClick={guard(ROUTES.traders, copy.openTerminal)}
+            >
               {copy.openTerminal} <ArrowRight size={18} />
             </Link>
             <Link to={ROUTES.login}>
@@ -161,7 +190,10 @@ export default function FlowLanding({ language }: { language: Language }) {
               <Icon size={23} />
               <h3>{feature.title}</h3>
               <p>{feature.body}</p>
-              <Link to={FEATURES[index].to}>
+              <Link
+                to={FEATURES[index].to}
+                onClick={guard(FEATURES[index].to, feature.link)}
+              >
                 {feature.link}
                 <ArrowUpRight size={16} />
               </Link>

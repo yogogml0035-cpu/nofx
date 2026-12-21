@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { OFFICIAL_LINKS } from '../../constants/branding'
 import HeaderBar from './HeaderBar'
 
@@ -14,16 +14,35 @@ const entries = [
   'Help',
 ]
 
-function renderHeader() {
+function renderHeader(onLoginRequired?: (featureName: string) => void) {
   render(
     <MemoryRouter initialEntries={['/']}>
-      <HeaderBar isLoggedIn={false} language="en" />
+      <HeaderBar
+        isLoggedIn={false}
+        language="en"
+        onLoginRequired={onLoginRequired}
+      />
     </MemoryRouter>
   )
   return screen.getByRole('navigation', { name: 'Main navigation' })
 }
 
 describe('HeaderBar', () => {
+  it('closes the mobile menu when a guest picks a protected entry', () => {
+    const onLoginRequired = vi.fn()
+    const nav = renderHeader(onLoginRequired)
+    const toggle = within(nav).getByRole('button', {
+      name: 'Open navigation',
+    })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+    fireEvent.click(within(nav).getByRole('button', { name: 'Config' }))
+
+    expect(onLoginRequired).toHaveBeenCalledWith('Config')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('shows the seven local entries in upstream order', () => {
     const nav = renderHeader()
     const labels = within(nav)

@@ -112,6 +112,7 @@ export default function HeaderBar({
 
   const open = (tab: (typeof tabs)[number]) => {
     if (tab.auth && !isLoggedIn) {
+      setMenuOpen(false)
       onLoginRequired?.(tab.label)
       return
     }

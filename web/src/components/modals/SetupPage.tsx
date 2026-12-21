@@ -46,7 +46,12 @@ export function SetupPage() {
       return
     }
     setLoading(true)
-    const result = await register(email, password)
+    const result = await register(
+      email,
+      password,
+      undefined,
+      setupToken.trim() || undefined
+    )
     setLoading(false)
     if (result.success) {
       invalidateSystemConfig()

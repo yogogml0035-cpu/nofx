@@ -29,7 +29,8 @@ interface AuthContextType {
   register: (
     email: string,
     password: string,
-    betaCode?: string
+    betaCode?: string,
+    setupToken?: string
   ) => Promise<{ success: boolean; message?: string }>
   logout: () => void
   isLoading: boolean
@@ -192,16 +193,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const register = async (
     email: string,
     password: string,
-    betaCode?: string
+    betaCode?: string,
+    setupToken?: string
   ) => {
     const requestBody: {
       email: string
       password: string
       beta_code?: string
+      setup_token?: string
       lang?: string
     } = { email, password, lang: normalizeLanguage(language) }
     if (betaCode) {
       requestBody.beta_code = betaCode
+    }
+    if (setupToken) {
+      requestBody.setup_token = setupToken
     }
 
     try {

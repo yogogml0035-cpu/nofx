@@ -475,6 +475,7 @@ body {
 }
 
 /* Button styles - Binance */
+@layer base {
 button {
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   font-weight: 600;
@@ -482,6 +483,7 @@ button {
 
 button:hover:not(:disabled) {
   filter: brightness(1.1);
+}
 }
 
 /* Soft Glow for Primary Buttons (Yellow) */
@@ -493,9 +495,11 @@ button:hover:not(:disabled) {
   box-shadow: 0 0 20px rgba(252, 213, 53, 0.3);
 }
 
+@layer base {
 button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
 }
 
 /* Button Variants */
@@ -546,7 +550,7 @@ button:disabled {
 }
 
 /* Premium Input Styles */
-/* Premium Input Styles */
+@layer base {
 input,
 select,
 textarea {
@@ -568,6 +572,7 @@ textarea:focus {
 input::placeholder,
 textarea::placeholder {
   color: var(--text-tertiary);
+}
 }
 
 /* Specific Premium Input Utility */
@@ -813,6 +818,7 @@ textarea::placeholder {
 }
 
 /* Table styles - Binance */
+@layer base {
 table {
   width: 100%;
   border-collapse: collapse;
@@ -843,6 +849,7 @@ tr:last-child {
 
 tr:hover {
   background: rgba(240, 185, 11, 0.03);
+}
 }
 
 /* Badge/Chip styles */

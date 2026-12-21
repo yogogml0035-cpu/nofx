@@ -1652,6 +1652,8 @@ export const translations = {
       entry: 'Entry',
       hold: 'HOLD',
     },
+    loadingChartData: 'Loading chart data...',
+    loadingError: 'Failed to load chart data',
   },
   zh: {
     // Header
@@ -3227,6 +3229,8 @@ export const translations = {
       entry: '入场价',
       hold: '持有',
     },
+    loadingChartData: '正在加载图表数据...',
+    loadingError: '图表数据加载失败',
   },
 }
 

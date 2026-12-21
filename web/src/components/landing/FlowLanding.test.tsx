@@ -1,17 +1,39 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import FlowLanding from './FlowLanding'
 
-function renderLanding(language: 'en' | 'zh' = 'en') {
+const h = vi.hoisted(() => ({ user: null as null | { email: string } }))
+
+vi.mock('../../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: h.user }),
+}))
+
+function renderLanding(
+  language: 'en' | 'zh' = 'en',
+  onLoginRequired?: (featureName: string) => void
+) {
   render(
     <MemoryRouter>
-      <FlowLanding language={language} />
+      <FlowLanding language={language} onLoginRequired={onLoginRequired} />
     </MemoryRouter>
   )
 }
 
 describe('FlowLanding', () => {
+  it('opens the login guide instead of navigating when a guest clicks a protected entry', () => {
+    const onLoginRequired = vi.fn()
+    renderLanding('en', onLoginRequired)
+
+    fireEvent.click(screen.getByRole('link', { name: 'Open the terminal' }))
+    fireEvent.click(
+      screen.getByRole('link', { name: /Open the strategy editor/ })
+    )
+
+    expect(onLoginRequired).toHaveBeenCalledWith('Open the terminal')
+    expect(onLoginRequired).toHaveBeenCalledWith('Open the strategy editor')
+  })
+
   it('links the terminal, sign in and register entries to local routes', () => {
     renderLanding()
     const terminalLinks = screen.getAllByRole('link', {

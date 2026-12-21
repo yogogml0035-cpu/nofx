@@ -29,6 +29,19 @@ function RegisterProbe() {
   )
 }
 
+function RegisterProbeWithToken() {
+  const { register } = useAuth()
+  return (
+    <button
+      onClick={() =>
+        register('user@example.test', 'Password1!', undefined, 'invite-token')
+      }
+    >
+      register with token
+    </button>
+  )
+}
+
 describe('AuthContext register language', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -61,6 +74,29 @@ describe('AuthContext register language', () => {
       email: 'user@example.test',
       password: 'Password1!',
       lang: 'en',
+    })
+  })
+
+  it('sends the setup token only when one is provided', async () => {
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <RegisterProbeWithToken />
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    const button = await screen.findByRole('button', {
+      name: 'register with token',
+    })
+    fireEvent.click(button)
+
+    await waitFor(() => expect(h.post).toHaveBeenCalledTimes(1))
+    expect(h.post).toHaveBeenCalledWith('/api/register', {
+      email: 'user@example.test',
+      password: 'Password1!',
+      lang: 'en',
+      setup_token: 'invite-token',
     })
   })
 })

@@ -77,7 +77,8 @@ export function RegisterPage() {
       const result = await register(
         email,
         password,
-        betaCode.trim() || undefined
+        betaCode.trim() || undefined,
+        setupToken.trim() || undefined
       )
 
       const isWhitelistError = (msg: string) => {
