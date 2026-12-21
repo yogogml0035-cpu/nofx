@@ -80,7 +80,7 @@ web/
 │   └── index.css       # 全局样式
 ├── index.html          # HTML模板
 ├── vite.config.ts      # Vite配置
-├── tailwind.config.js  # Tailwind配置
+├── postcss.config.js   # PostCSS配置（Tailwind v4 CSS-first，@theme 在 index.css，无独立 config）
 ├── tsconfig.json       # TypeScript配置
 └── package.json        # 依赖配置
 ```

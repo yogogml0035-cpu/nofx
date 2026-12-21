@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useLanguage } from '../contexts/LanguageContext'
 import { useAuth } from '../contexts/AuthContext'
+import { t } from '../i18n/translations'
 import { MarketTicker } from '../components/agent/MarketTicker'
 import { PositionsPanel } from '../components/agent/PositionsPanel'
 import { TraderStatusPanel } from '../components/agent/TraderStatusPanel'
@@ -628,7 +629,7 @@ export function AgentChatPage() {
     {
       key: 'traders' as const,
       icon: <Bot size={14} />,
-      title: 'Traders',
+      title: t('agentChat.traders', language),
       component: <TraderStatusPanel />,
     },
     {
@@ -660,7 +661,11 @@ export function AgentChatPage() {
           <button
             onClick={() => setSidebarOpen(!sidebarOpen)}
             className="ml-auto flex shrink-0 cursor-pointer items-center rounded-lg p-1.5 text-nofx-text-muted transition hover:text-nofx-text"
-            title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+            title={
+              sidebarOpen
+                ? t('agentChat.hideSidebar', language)
+                : t('agentChat.showSidebar', language)
+            }
           >
             {sidebarOpen ? (
               <PanelRightClose size={18} />

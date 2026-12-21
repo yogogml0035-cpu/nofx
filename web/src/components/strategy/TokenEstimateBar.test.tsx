@@ -61,7 +61,7 @@ describe('TokenEstimateBar', () => {
     })
   })
 
-  it('shows exactly 100% as yellow, not red, because the gate allows equality', async () => {
+  it('shows exactly 100% as warning, not danger, because the gate allows equality', async () => {
     mockEstimate({
       total: 90_000,
       model_limits: [
@@ -89,9 +89,7 @@ describe('TokenEstimateBar', () => {
       timeout: 3000,
     })
     const fill = screen.getByTestId('token-estimate-fill')
-    const style = fill.getAttribute('style') || ''
-    expect(style).toContain('240, 185, 11')
-    expect(style).not.toContain('246, 70, 93')
+    expect(fill.getAttribute('data-level')).toBe('warning')
   })
 
   it('shows the all-disabled notice and rendered prompt basis note', async () => {

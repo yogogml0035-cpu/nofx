@@ -274,11 +274,11 @@ export function MetricTooltip({
     >
       <div
         style={{
-          background: 'linear-gradient(145deg, #1E2329 0%, #2B3139 100%)',
-          border: '1px solid #3B4149',
+          background: '#ffffff',
+          border: '1px solid rgba(25,36,52,0.14)',
           borderRadius: '12px',
           padding: '16px',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+          boxShadow: '0 25px 50px -12px rgba(25,36,52, 0.18)',
         }}
       >
         {/* Header */}
@@ -289,7 +289,7 @@ export function MetricTooltip({
             gap: '8px',
             marginBottom: '12px',
             paddingBottom: '8px',
-            borderBottom: '1px solid #3B4149',
+            borderBottom: '1px solid rgba(25,36,52,0.14)',
           }}
         >
           <div
@@ -297,11 +297,11 @@ export function MetricTooltip({
               width: '8px',
               height: '8px',
               borderRadius: '50%',
-              background: '#F0B90B',
+              background: '#295be8',
             }}
           />
           <span
-            style={{ fontWeight: 'bold', fontSize: '14px', color: '#EAECEF' }}
+            style={{ fontWeight: 'bold', fontSize: '14px', color: '#192434' }}
           >
             {name}
           </span>
@@ -310,14 +310,14 @@ export function MetricTooltip({
         {/* Formula */}
         <div
           style={{
-            background: 'rgba(0,0,0,0.3)',
+            background: '#edf1f7',
             borderRadius: '8px',
             padding: '12px',
             marginBottom: '12px',
           }}
         >
           <div
-            style={{ fontSize: '12px', color: '#848E9C', marginBottom: '8px' }}
+            style={{ fontSize: '12px', color: '#707e92', marginBottom: '8px' }}
           >
             {formulaLabel}
           </div>
@@ -327,7 +327,7 @@ export function MetricTooltip({
               justifyContent: 'center',
               alignItems: 'center',
               padding: '8px 4px',
-              color: '#EAECEF',
+              color: '#192434',
               overflowX: 'auto',
               overflowY: 'hidden',
               maxWidth: '100%',
@@ -343,7 +343,7 @@ export function MetricTooltip({
           style={{
             fontSize: '12px',
             lineHeight: '1.5',
-            color: '#B7BDC6',
+            color: '#707e92',
             margin: 0,
           }}
         >
@@ -367,8 +367,8 @@ export function MetricTooltip({
           }
           setShow(!show)
         }}
-        className={`p-0.5 rounded-full transition-colors hover:bg-white/10 ${className}`}
-        style={{ color: '#848E9C' }}
+        className={`p-0.5 rounded-full transition-colors hover:bg-[rgba(25,36,52,0.06)] ${className}`}
+        style={{ color: '#707e92' }}
         aria-label={`Info about ${name}`}
       >
         <HelpCircle size={size} />

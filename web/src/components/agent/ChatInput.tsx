@@ -7,6 +7,7 @@ import {
   forwardRef,
 } from 'react'
 import { ArrowUp, Square } from 'lucide-react'
+import { t, type Language } from '../../i18n/translations'
 
 export interface ChatInputHandle {
   focus: () => void
@@ -15,7 +16,7 @@ export interface ChatInputHandle {
 }
 
 interface ChatInputProps {
-  language: string
+  language: Language
   loading: boolean
   value: string
   onChange: (value: string) => void
@@ -136,7 +137,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           </button>
         </div>
         <div className="mx-auto mt-1.5 max-w-[720px] text-center text-[10px] text-nofx-text-muted">
-          NOFXi may make mistakes. Always verify trading decisions.
+          {t('agentChat.disclaimer', language)}
         </div>
       </div>
     )

@@ -141,15 +141,17 @@ export function TokenEstimateBar({
 
   let barColor = 'var(--color-nofx-success)'
   let textColor = 'var(--color-nofx-text-muted)'
+  let level = 'ok'
   // Exactly 100% is allowed by the gate; only an overflow is red. The
   // save warning uses the same strict ">" comparison.
   if (pct > 100) {
     barColor = 'var(--color-nofx-danger)'
     textColor = 'var(--color-nofx-danger)'
+    level = 'danger'
   } else if (pct >= 80) {
-    // The warning value is also asserted by TokenEstimateBar.test.tsx.
-    barColor = '#F0B90B'
-    textColor = '#F0B90B'
+    barColor = 'var(--color-nofx-gold)'
+    textColor = 'var(--color-nofx-gold)'
+    level = 'warning'
   }
 
   return (
@@ -159,6 +161,7 @@ export function TokenEstimateBar({
           <div
             className="h-full rounded-full transition-all duration-500"
             data-testid="token-estimate-fill"
+            data-level={level}
             style={{ width: `${barWidth}%`, background: barColor }}
           />
         </div>

@@ -1,12 +1,15 @@
 import useSWR from 'swr'
 import { useEffect } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
+import { useLanguage } from '../../contexts/LanguageContext'
 import { api } from '../../lib/api'
+import { t } from '../../i18n/translations'
 import { Activity, CircleOff, Bot } from 'lucide-react'
 import type { TraderInfo } from '../../types'
 
 export function TraderStatusPanel() {
   const { user, token } = useAuth()
+  const { language } = useLanguage()
 
   const { data: traders, mutate } = useSWR<TraderInfo[]>(
     user && token ? 'agent-sidebar-traders' : null,
@@ -27,7 +30,7 @@ export function TraderStatusPanel() {
     return (
       <div className="px-3.5 py-5 text-center text-xs text-nofx-text-muted">
         <Bot size={20} className="mx-auto mb-2 opacity-50" />
-        <div>Login to view traders</div>
+        <div>{t('agentChat.loginToViewTraders', language)}</div>
       </div>
     )
   }
@@ -35,7 +38,7 @@ export function TraderStatusPanel() {
   if (!traders || traders.length === 0) {
     return (
       <div className="px-3.5 py-4 text-center text-xs text-nofx-text-muted">
-        No traders configured
+        {t('agentChat.noTradersConfigured', language)}
       </div>
     )
   }
@@ -75,7 +78,9 @@ export function TraderStatusPanel() {
                 : 'bg-[#f0f3f8] text-nofx-text-muted'
             }`}
           >
-            {trader.is_running ? 'RUNNING' : 'STOPPED'}
+            {trader.is_running
+              ? t('agentChat.running', language)
+              : t('agentChat.stopped', language)}
           </div>
         </div>
       ))}

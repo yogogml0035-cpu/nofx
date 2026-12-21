@@ -1602,7 +1602,7 @@ html {
 
 /* T17 Data board: Gate market boards and sentiment cards on Flow surfaces. */
 .nofx-shell .data-card {
-  background: #fff;
+  background: var(--color-nofx-bg-lighter);
   border: 1px solid var(--line);
   border-radius: 16px;
   box-shadow: var(--shadow-sm);

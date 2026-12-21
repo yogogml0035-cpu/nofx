@@ -139,7 +139,7 @@ function ActionCard({
             className="font-mono font-bold text-lg cursor-pointer transition-all duration-200 hover:scale-110"
             style={{ color: '#192434' }}
             onClick={() => onSymbolClick?.(action.symbol)}
-            title="Click to view chart"
+            title={t('viewChart', language)}
           >
             {action.symbol.replace('USDT', '')}
           </span>
@@ -435,7 +435,7 @@ export function DecisionCard({
   const copyToClipboard = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text)
-      alert(`${label} copied!`)
+      alert(t('decisionCard.copied', language, { label }))
     } catch (err) {
       console.error('Failed to copy:', err)
     }
@@ -544,7 +544,7 @@ export function DecisionCard({
                     color: '#295be8',
                     border: '1px solid rgba(41,91,232, 0.3)',
                   }}
-                  title="Copy to clipboard"
+                  title={t('decisionCard.copyToClipboard', language)}
                 >
                   <span>📋</span>
                 </button>
@@ -562,7 +562,7 @@ export function DecisionCard({
                     color: '#295be8',
                     border: '1px solid rgba(41,91,232, 0.3)',
                   }}
-                  title="Download as file"
+                  title={t('decisionCard.downloadAsFile', language)}
                 >
                   <span>💾</span>
                 </button>
@@ -622,7 +622,7 @@ export function DecisionCard({
                     color: '#295be8',
                     border: '1px solid rgba(41,91,232, 0.3)',
                   }}
-                  title="Copy to clipboard"
+                  title={t('decisionCard.copyToClipboard', language)}
                 >
                   <span>📋</span>
                 </button>
@@ -640,7 +640,7 @@ export function DecisionCard({
                     color: '#295be8',
                     border: '1px solid rgba(41,91,232, 0.3)',
                   }}
-                  title="Download as file"
+                  title={t('decisionCard.downloadAsFile', language)}
                 >
                   <span>💾</span>
                 </button>

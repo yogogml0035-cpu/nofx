@@ -538,7 +538,6 @@ export const translations = {
     // Landing Page
     features: 'Features',
     howItWorks: 'How it Works',
-    community: 'Community',
     language: 'Language',
     loggedInAs: 'Logged in as',
     exitLogin: 'Sign Out',
@@ -648,10 +647,7 @@ export const translations = {
     registerNewAccount: 'Register New Account',
 
     // FAQ Page
-    faqTitle: 'Frequently Asked Questions',
-    faqSubtitle: 'Find answers to common questions about NOFX',
     faqStillHaveQuestions: 'Still Have Questions?',
-    faqContactUs: 'Join our community or check our GitHub for more help',
 
     // FAQ Categories
     faqCategoryGettingStarted: 'Getting Started',
@@ -1344,7 +1340,7 @@ export const translations = {
       selectAiModel: 'Choose AI Model',
       back: 'Back',
       startTrading: 'Start Trading',
-      modelsConfigured: 'Models with gold badge are already configured',
+      modelsConfigured: 'Models with a blue badge are already configured',
       getApiKey: 'Get API Key',
       testConnection: 'Test Connection',
       testingConnection: 'Testing...',
@@ -1655,6 +1651,28 @@ export const translations = {
       'Ask in the community or open an issue — both are answered by the people building NOFX.',
     faqTelegramCommunity: 'Telegram community',
     leadPnL: 'Lead P&L',
+    // T22: DecisionCard and Agent chat strings that used to be hardcoded English.
+    decisionCard: {
+      copyToClipboard: 'Copy to clipboard',
+      downloadAsFile: 'Download as file',
+      copied: '{label} copied!',
+    },
+    agentChat: {
+      disclaimer: 'NOFXi may make mistakes. Always verify trading decisions.',
+      loginToViewPositions: 'Login to view positions',
+      noOpenPositions: 'No open positions',
+      loginToViewTraders: 'Login to view traders',
+      noTradersConfigured: 'No traders configured',
+      running: 'RUNNING',
+      stopped: 'STOPPED',
+      traders: 'Traders',
+      hideSidebar: 'Hide sidebar',
+      showSidebar: 'Show sidebar',
+      shares: 'Shares',
+      qty: 'Qty',
+      entry: 'Entry',
+      hold: 'HOLD',
+    },
   },
   zh: {
     // Header
@@ -2157,7 +2175,6 @@ export const translations = {
     // Landing Page
     features: '功能',
     howItWorks: '如何运作',
-    community: '社区',
     language: '语言',
     loggedInAs: '已登录为',
     exitLogin: '退出登录',
@@ -2259,10 +2276,7 @@ export const translations = {
     candidateCoins: '候选币种',
 
     // FAQ Page
-    faqTitle: '常见问题',
-    faqSubtitle: '查找关于 NOFX 的常见问题解答',
     faqStillHaveQuestions: '还有其他问题？',
-    faqContactUs: '加入我们的社区或查看 GitHub 获取更多帮助',
 
     // FAQ Categories
     faqCategoryGettingStarted: '入门指南',
@@ -2940,7 +2954,7 @@ export const translations = {
       selectAiModel: '① 选择 AI 模型',
       back: '返回',
       startTrading: '开始交易',
-      modelsConfigured: '带金色标记的模型已配置',
+      modelsConfigured: '带蓝色标记的模型已配置',
       getApiKey: '获取 API Key',
       testConnection: '测试连接',
       testingConnection: '测试中...',
@@ -3232,6 +3246,28 @@ export const translations = {
     faqCommunityPrompt: '在社区提问或提交 issue，都会由 NOFX 的开发者回复。',
     faqTelegramCommunity: 'Telegram 社区',
     leadPnL: '领先收益',
+    // T22: DecisionCard 与 Agent 对话页原有英文硬编码。
+    decisionCard: {
+      copyToClipboard: '复制到剪贴板',
+      downloadAsFile: '下载为文件',
+      copied: '{label} 已复制！',
+    },
+    agentChat: {
+      disclaimer: 'NOFXi 可能会出错，交易决策请务必自行核实。',
+      loginToViewPositions: '登录后查看持仓',
+      noOpenPositions: '暂无持仓',
+      loginToViewTraders: '登录后查看交易员',
+      noTradersConfigured: '尚未配置交易员',
+      running: '运行中',
+      stopped: '已停止',
+      traders: '交易员',
+      hideSidebar: '隐藏侧栏',
+      showSidebar: '显示侧栏',
+      shares: '股数',
+      qty: '数量',
+      entry: '入场价',
+      hold: '持有',
+    },
   },
 }
 
