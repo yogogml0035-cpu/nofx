@@ -1611,6 +1611,10 @@ html {
   border-radius: 999px;
   background: var(--brand);
 }
+.agent-chat-input textarea {
+  outline: none;
+  box-shadow: none;
+}
 .agent-chat-input:focus-within {
   border-color: #91acf2;
   box-shadow: 0 0 0 3px rgba(41, 91, 232, 0.04);
