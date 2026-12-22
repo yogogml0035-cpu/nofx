@@ -302,20 +302,6 @@ export function TraderDashboardPage({
         />
       </div>
     ) : null
-  const runStatus = (
-    <span
-      className={
-        status?.is_running ? 'text-nofx-success' : 'text-nofx-text-muted'
-      }
-    >
-      {status?.is_running ? '● ' : '○ '}
-      {t(
-        status?.is_running ? 'dashboardPage.running' : 'dashboardPage.stopped',
-        language
-      )}
-    </span>
-  )
-
   // If API failed with error, show empty state (likely backend not running)
   if (tradersError) {
     return (
@@ -393,7 +379,6 @@ export function TraderDashboardPage({
         createPortal(
           <div className="flex items-center gap-2 text-xs text-nofx-text-muted">
             {traderSwitcher}
-            {runStatus}
           </div>,
           navSlot
         )}
@@ -424,7 +409,6 @@ export function TraderDashboardPage({
                 {navSlot === null && (
                   <span className="flex items-center gap-2">
                     {traderSwitcher}
-                    {runStatus}
                   </span>
                 )}
               </h2>
@@ -534,12 +518,6 @@ export function TraderDashboardPage({
               )}
             </div>
           </div>
-          {navSlot && (
-            <div className="flex shrink-0 items-center gap-2 text-xs text-nofx-text-muted">
-              {traderSwitcher}
-              {runStatus}
-            </div>
-          )}
         </div>
 
         <div className="nofx-dashboard-status">

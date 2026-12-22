@@ -152,14 +152,14 @@ function renderPage(
 }
 
 describe('TraderDashboardPage', () => {
-  it('puts the trader switcher and run status in the shell header slot', async () => {
+  it('puts the trader switcher in the shell header slot', async () => {
     const slot = document.createElement('div')
     slot.id = 'dash-header-slot'
     document.body.appendChild(slot)
     try {
       const { onTraderSelect } = renderPage()
 
-      await waitFor(() => expect(slot.textContent).toContain('stopped'))
+      await waitFor(() => expect(slot.textContent).toContain('Alpha'))
       const switcher = within(slot).getByRole('group', {
         name: 'Switch trader',
       })
