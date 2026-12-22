@@ -16,7 +16,7 @@ import type {
   TraderInfo,
 } from '../types'
 
-// ChartTabs / PositionHistory / ModelUsagePanel / GridRiskPanel own their data
+// ChartTabs / PositionHistory / GridRiskPanel own their data
 // fetching and are covered elsewhere; stand them in with a visible label so the
 // page test asserts what the dashboard mounts, not their internals.
 vi.mock('../components/charts/ChartTabs', () => ({
@@ -24,9 +24,6 @@ vi.mock('../components/charts/ChartTabs', () => ({
 }))
 vi.mock('../components/trader/PositionHistory', () => ({
   PositionHistory: () => <div>position history</div>,
-}))
-vi.mock('../components/trader/ModelUsagePanel', () => ({
-  ModelUsagePanel: () => <div>model usage</div>,
 }))
 vi.mock('../components/strategy/GridRiskPanel', () => ({
   GridRiskPanel: () => <div>grid risk</div>,
@@ -198,7 +195,6 @@ describe('TraderDashboardPage', () => {
       'chart tabs',
       'grid risk',
       'position history',
-      'model usage',
     ]) {
       expect(screen.getByText(label)).toBeDefined()
     }
