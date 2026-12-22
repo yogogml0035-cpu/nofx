@@ -1050,13 +1050,14 @@ func (s *Server) handleStopTrader(c *gin.Context) {
 		return
 	}
 
-	// Stop trader
-	trader.Stop()
-
-	// Persist stopped state and reason so a DB-only list cannot show stale running.
+	// Persist stopped state before signaling so a crash cannot leave the DB running.
 	if err := s.store.Trader().MarkStopped(userID, traderID, store.TraderStopReasonManual); err != nil {
 		logger.Infof("⚠️  Failed to persist stopped state: %v", err)
 	}
+
+	// RequestStop is non-blocking: an in-flight AI/exchange call may outlive the
+	// HTTP request, while order submission re-checks stopRequested before sending.
+	trader.RequestStop()
 
 	logger.Infof("⏹  Trader %s stopped", trader.GetName())
 	c.JSON(http.StatusOK, gin.H{

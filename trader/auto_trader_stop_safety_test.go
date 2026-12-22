@@ -3,6 +3,7 @@ package trader
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -48,6 +49,41 @@ func TestStoppedTraderDiscardsInFlightDecisionBeforeOrder(t *testing.T) {
 	require.Empty(t, stub.closeShorts)
 	require.Empty(t, stub.partialCloses)
 	require.Empty(t, stub.updates, "no protection order may be submitted after a stop")
+}
+
+func TestRequestStopReturnsBeforeInFlightCycleCompletes(t *testing.T) {
+	at := &AutoTrader{}
+	at.isRunningMutex.Lock()
+	at.isRunning = true
+	at.isRunningMutex.Unlock()
+
+	release := make(chan struct{})
+	at.monitorWg.Add(1)
+	go func() {
+		<-release
+		at.monitorWg.Done()
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		at.RequestStop()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("RequestStop blocked on an in-flight cycle")
+	}
+
+	close(release)
+	at.monitorWg.Wait()
+
+	at.isRunningMutex.RLock()
+	running := at.isRunning
+	at.isRunningMutex.RUnlock()
+	require.False(t, running)
 }
 
 // A5-09 control: a running trader still submits orders normally.
