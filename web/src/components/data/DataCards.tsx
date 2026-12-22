@@ -455,7 +455,7 @@ export function LiquidationCard({
                 return (
                   <div
                     key={h.contract}
-                    className="grid h-11 grid-cols-[minmax(84px,96px)_minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--line)] text-xs last:border-b-0"
+                    className="grid h-12 grid-cols-[minmax(84px,96px)_minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--line)] text-xs last:border-b-0"
                   >
                     <span className="truncate font-mono font-medium text-nofx-text">
                       {h.contract}
