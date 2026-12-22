@@ -40,7 +40,6 @@ describe('model capability i18n', () => {
     'modelCapability.forceCancel',
     'modelCapability.forceSuccess',
     'modelCapability.startBlocked',
-    'modelCapability.stoppedReason',
   ]
 
   for (const language of languages) {

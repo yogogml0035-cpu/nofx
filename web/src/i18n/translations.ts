@@ -453,7 +453,6 @@ export const translations = {
       forceApplyFailed: 'Failed to force-apply model config',
       startBlocked:
         'Trader config saved, but the current configuration was blocked by the start gate and persisted as stopped: {reason}',
-      stoppedReason: 'Last stop reason',
     },
     deleteTraderFailed: 'Failed to delete trader',
     operationFailed: 'Operation failed',
@@ -2042,7 +2041,6 @@ export const translations = {
       forceApplyFailed: '强制应用模型配置失败',
       startBlocked:
         '机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：{reason}',
-      stoppedReason: '最近停止原因',
     },
     deleteTraderFailed: '删除交易员失败',
     operationFailed: '操作失败',
