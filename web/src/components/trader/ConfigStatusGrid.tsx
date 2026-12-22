@@ -111,158 +111,182 @@ export function ConfigStatusGrid({
   }
 
   return (
-    <>
-      <span className="config-nav-label">{t('aiModels', language)}</span>
-      {configuredModels.map((model) => {
-        const inUse = isModelInUse(model.id)
-        const modelId =
-          model.customModelName ||
-          AI_PROVIDER_CONFIG[model.provider]?.defaultModel ||
-          ''
-        return (
-          <div key={model.id} className="traders-workbench-item">
-            <button
-              type="button"
-              onClick={() => onModelClick(model.id)}
-              className={inUse ? 'opacity-80' : undefined}
-              title={model.name}
-            >
-              {getModelIcon(model.provider || model.id, {
-                width: 18,
-                height: 18,
-              }) || <Brain size={18} />}
-              <span>
-                {getShortName(model.name)}
-                {modelId && <small>{modelId}</small>}
-                {(model.contextWindow || model.maxOutputTokens) && (
-                  <small>
-                    {formatTokenLimit(model.contextWindow)} ctx ·{' '}
-                    {formatTokenLimit(model.maxOutputTokens)} out
-                  </small>
-                )}
-              </span>
-              <b>{usageBadge(getModelUsageInfo(model.id))}</b>
-            </button>
+    <div className="config-connections">
+      <section className="config-card" aria-labelledby="config-models-title">
+        <header>
+          <div className="config-section-icon">
+            <Brain size={20} />
           </div>
-        )
-      })}
-      {configuredModels.length === 0 && (
-        <p className="px-3 py-1 text-xs text-nofx-text-muted">
-          {t('noModelsConfigured', language)}
-        </p>
-      )}
-      <button type="button" onClick={onAddModel}>
-        <Plus size={17} />
-        <span>{t('tradersWorkbench.addModel', language)}</span>
-      </button>
-
-      <span className="config-nav-label">{t('exchanges', language)}</span>
-      {configuredExchanges.map((exchange) => {
-        const inUse = isExchangeInUse(exchange.id)
-        const state = exchangeAccountStates?.[exchange.id]
-        const stateMeta = getExchangeState(state)
-        const walletAddr = exchange.asterUser || exchange.lighterWalletAddr
-        const isVisible = visibleExchangeAddresses.has(exchange.id)
-        const isCopied = copiedId === `exchange-${exchange.id}`
-        return (
-          <div key={exchange.id} className="traders-workbench-item">
-            <button
-              type="button"
-              onClick={() => onExchangeClick(exchange.id)}
-              className={inUse ? 'opacity-80' : undefined}
-              title={[exchange.name, exchange.account_name]
-                .filter(Boolean)
-                .join(' ')}
-            >
-              {getExchangeIcon(exchange.exchange_type || exchange.id, {
-                width: 18,
-                height: 18,
-              }) || <Landmark size={18} />}
-              <span>
-                {exchange.exchange_type?.toUpperCase() ||
-                  getShortName(exchange.name)}
-                <small>
-                  {exchange.account_name || 'DEFAULT'} ·{' '}
-                  {exchange.type?.toUpperCase() || 'CEX'}
-                </small>
-                <small>
+          <div>
+            <h2 id="config-models-title">{t('aiModels', language)}</h2>
+          </div>
+          <button type="button" className="config-add" onClick={onAddModel}>
+            <Plus size={14} /> {t('tradersWorkbench.addModel', language)}
+          </button>
+        </header>
+        <div className="config-card-body">
+          {configuredModels.map((model) => {
+            const modelId =
+              model.customModelName ||
+              AI_PROVIDER_CONFIG[model.provider]?.defaultModel ||
+              ''
+            return (
+              <article className="config-connection" key={model.id}>
+                <button
+                  type="button"
+                  className="config-connection-main"
+                  onClick={() => onModelClick(model.id)}
+                  title={model.name}
+                >
+                  <span className="config-provider-icon">
+                    {getModelIcon(model.provider || model.id, {
+                      width: 22,
+                      height: 22,
+                    }) || <Brain size={20} />}
+                  </span>
+                  <span className="config-connection-name">
+                    <strong>{getShortName(model.name)}</strong>
+                    {modelId && <span>{modelId}</span>}
+                    {(model.contextWindow || model.maxOutputTokens) && (
+                      <span>
+                        {formatTokenLimit(model.contextWindow)} ctx ·{' '}
+                        {formatTokenLimit(model.maxOutputTokens)} out
+                      </span>
+                    )}
+                  </span>
                   <span
                     className={
-                      stateMeta.tone === 'ok'
-                        ? 'text-nofx-success'
-                        : stateMeta.tone === 'warn'
-                          ? 'text-nofx-danger'
-                          : undefined
+                      'config-status' +
+                      (isModelInUse(model.id) ? ' positive' : '')
                     }
                   >
-                    {stateMeta.label}
+                    {usageBadge(getModelUsageInfo(model.id))}
                   </span>
-                </small>
-                {state?.status !== 'ok' && state?.error_message ? (
-                  <small>
-                    <span
-                      className="text-nofx-danger"
-                      title={state.error_message}
-                    >
-                      {state.error_message}
-                    </span>
-                  </small>
-                ) : null}
-              </span>
-              <b>{usageBadge(getExchangeUsageInfo(exchange.id))}</b>
-            </button>
-            {exchange.type === 'dex' && walletAddr ? (
-              <div
-                className="flex items-center gap-1 px-3 pb-3"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <code className="text-[11px] font-mono text-nofx-text-muted">
-                  {isVisible ? walletAddr : truncateAddress(walletAddr)}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => onToggleExchangeAddress(exchange.id)}
-                  className="p-0.5 text-nofx-text-muted hover:text-nofx-text"
-                  title={
-                    isVisible
-                      ? language === 'zh'
-                        ? '隐藏'
-                        : 'Hide'
-                      : language === 'zh'
-                        ? '显示'
-                        : 'Show'
-                  }
-                >
-                  {isVisible ? <EyeOff size={11} /> : <Eye size={11} />}
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onCopyAddress(`exchange-${exchange.id}`, walletAddr)
-                  }
-                  className="p-0.5 text-nofx-text-muted hover:text-nofx-text"
-                  title={language === 'zh' ? '复制' : 'Copy'}
-                >
-                  {isCopied ? (
-                    <Check size={11} className="text-nofx-success" />
-                  ) : (
-                    <Copy size={11} />
-                  )}
-                </button>
-              </div>
-            ) : null}
+              </article>
+            )
+          })}
+          {configuredModels.length === 0 && (
+            <div className="config-empty">
+              <Brain size={26} />
+              <h3>{t('noModelsConfigured', language)}</h3>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="config-card" aria-labelledby="config-exchanges-title">
+        <header>
+          <div className="config-section-icon">
+            <Landmark size={20} />
           </div>
-        )
-      })}
-      {configuredExchanges.length === 0 && (
-        <p className="px-3 py-1 text-xs text-nofx-text-muted">
-          {t('noExchangesConfigured', language)}
-        </p>
-      )}
-      <button type="button" onClick={onAddExchange}>
-        <Plus size={17} />
-        <span>{t('addExchange', language)}</span>
-      </button>
-    </>
+          <div>
+            <h2 id="config-exchanges-title">{t('exchanges', language)}</h2>
+          </div>
+          <button type="button" className="config-add" onClick={onAddExchange}>
+            <Plus size={14} /> {t('addExchange', language)}
+          </button>
+        </header>
+        <div className="config-card-body">
+          {configuredExchanges.map((exchange) => {
+            const stateMeta = getExchangeState(
+              exchangeAccountStates?.[exchange.id]
+            )
+            const walletAddr = exchange.asterUser || exchange.lighterWalletAddr
+            const isVisible = visibleExchangeAddresses.has(exchange.id)
+            const isCopied = copiedId === `exchange-${exchange.id}`
+            return (
+              <article className="config-connection" key={exchange.id}>
+                <button
+                  type="button"
+                  className="config-connection-main"
+                  onClick={() => onExchangeClick(exchange.id)}
+                  title={[exchange.name, exchange.account_name]
+                    .filter(Boolean)
+                    .join(' ')}
+                >
+                  <span className="config-provider-icon">
+                    {getExchangeIcon(exchange.exchange_type || exchange.id, {
+                      width: 22,
+                      height: 22,
+                    }) || <Landmark size={20} />}
+                  </span>
+                  <span className="config-connection-name">
+                    <strong>
+                      {exchange.exchange_type?.toUpperCase() ||
+                        getShortName(exchange.name)}
+                    </strong>
+                    <span>
+                      {exchange.account_name || 'DEFAULT'} ·{' '}
+                      {exchange.type?.toUpperCase() || 'CEX'}
+                    </span>
+                    <span
+                      className={
+                        stateMeta.tone === 'ok'
+                          ? 'text-nofx-success'
+                          : stateMeta.tone === 'warn'
+                            ? 'text-nofx-danger'
+                            : undefined
+                      }
+                    >
+                      {stateMeta.label}
+                    </span>
+                  </span>
+                  <span
+                    className={
+                      'config-status' +
+                      (isExchangeInUse(exchange.id) ? ' positive' : '')
+                    }
+                  >
+                    {usageBadge(getExchangeUsageInfo(exchange.id))}
+                  </span>
+                </button>
+                {exchange.type === 'dex' && walletAddr ? (
+                  <div className="config-address">
+                    <code>
+                      {isVisible ? walletAddr : truncateAddress(walletAddr)}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => onToggleExchangeAddress(exchange.id)}
+                      title={
+                        isVisible
+                          ? language === 'zh'
+                            ? '隐藏'
+                            : 'Hide'
+                          : language === 'zh'
+                            ? '显示'
+                            : 'Show'
+                      }
+                    >
+                      {isVisible ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCopyAddress(`exchange-${exchange.id}`, walletAddr)
+                      }
+                      title={language === 'zh' ? '复制' : 'Copy'}
+                    >
+                      {isCopied ? (
+                        <Check size={12} className="text-nofx-success" />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                    </button>
+                  </div>
+                ) : null}
+              </article>
+            )
+          })}
+          {configuredExchanges.length === 0 && (
+            <div className="config-empty">
+              <Landmark size={26} />
+              <h3>{t('noExchangesConfigured', language)}</h3>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
   )
 }

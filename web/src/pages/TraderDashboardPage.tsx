@@ -394,26 +394,25 @@ export function TraderDashboardPage({
         )}
       <DashboardHeading language={language} />
       <div className="nofx-dashboard-body">
-        <div
-          className="tm-mono flex flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-1.5 text-[11px]"
-          style={{ color: 'var(--tm-ink-2)' }}
-        >
-          <span className="font-medium" style={{ color: 'var(--tm-ink)' }}>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-sm text-nofx-text-muted">
+          <span className="font-medium text-nofx-text-main">
             {selectedTrader.trader_name}
           </span>
           <span>
-            <span className="tm-sc">id </span>
+            <span className="opacity-60">id </span>
             {selectedTrader.trader_id.slice(0, 8)}
           </span>
           <span>
-            <span className="tm-sc">{t('dashboardPage.model', language)} </span>
+            <span className="opacity-60">
+              {t('dashboardPage.model', language)}{' '}
+            </span>
             {getModelDisplayName(
               selectedTrader.ai_model.split('_').pop() ||
                 selectedTrader.ai_model
             )}
           </span>
           <span>
-            <span className="tm-sc">
+            <span className="opacity-60">
               {t('dashboardPage.exchange', language)}{' '}
             </span>
             {getExchangeDisplayNameFromList(
@@ -422,7 +421,7 @@ export function TraderDashboardPage({
             )}
           </span>
           <span>
-            <span className="tm-sc">
+            <span className="opacity-60">
               {t('dashboardPage.strategy', language)}{' '}
             </span>
             {selectedTrader.strategy_name ||
@@ -431,13 +430,13 @@ export function TraderDashboardPage({
           {status && (
             <>
               <span>
-                <span className="tm-sc">
+                <span className="opacity-60">
                   {t('dashboardPage.cycles', language)}{' '}
                 </span>
                 {status.call_count}
               </span>
               <span>
-                <span className="tm-sc">
+                <span className="opacity-60">
                   {t('dashboardPage.runtime', language)}{' '}
                 </span>
                 {status.runtime_minutes} {t('dashboardPage.minutes', language)}
@@ -446,7 +445,7 @@ export function TraderDashboardPage({
           )}
           {exchanges && isPerpDex && (
             <span className="flex items-center gap-1">
-              <span className="tm-sc">
+              <span className="opacity-60">
                 {t('dashboardPage.wallet', language)}{' '}
               </span>
               {walletAddress ? (
@@ -501,7 +500,7 @@ export function TraderDashboardPage({
             )}
             {account ? (
               <span>
-                <span className="tm-sc">
+                <span className="opacity-60">
                   {t('dashboardPage.updated', language)}{' '}
                 </span>
                 {lastUpdate}

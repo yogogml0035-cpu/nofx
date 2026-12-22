@@ -812,41 +812,6 @@ html {
   font-size: 10px;
   letter-spacing: 0.06em;
 }
-.nofx-shell .config-layout {
-  grid-template-columns: 210px minmax(0, 1fr);
-  gap: 36px;
-}
-.nofx-shell .config-sidebar {
-  top: 100px;
-}
-.nofx-shell .config-sidebar > button {
-  color: #66758d;
-  padding: 13px;
-  border-radius: 10px;
-}
-.nofx-shell .config-sidebar > button[aria-current='page'] {
-  color: var(--brand);
-  background: var(--brand-soft);
-}
-.nofx-shell .config-sidebar > button:hover {
-  background: #edf2fb;
-}
-.nofx-shell .config-sidebar > button b {
-  background: #e0e8f7;
-  color: #59719a;
-}
-.nofx-shell .config-sidebar > button small,
-.nofx-shell .config-sidebar-note p {
-  color: #7a879c;
-  font-size: 11px;
-}
-.nofx-shell .config-sidebar-note {
-  border-color: var(--line);
-}
-.nofx-shell .config-sidebar-note strong,
-.nofx-shell .config-nav-label {
-  color: #6c7c94;
-}
 .nofx-shell .config-content-heading h2 {
   font-size: 22px;
 }
@@ -1488,8 +1453,9 @@ html {
   border: 0;
 }
 .nofx-shell .nofx-strategy-heading h1 {
-  font-size: 28px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0;
 }
 .nofx-shell .nofx-strategy-heading button {
   min-height: 42px;
@@ -1635,98 +1601,12 @@ html {
   background: rgba(41, 91, 232, 0.04);
 }
 
-/* Traders workbench: sidebar rows are wrapped (see ConfigStatusGrid.tsx),
-   so they cannot use the plain `.config-sidebar > button` selector. */
 .nofx-shell .traders-workbench {
   min-height: calc(100dvh - 72px);
-}
-.nofx-shell .traders-workbench .config-layout {
-  grid-template-columns: 264px minmax(0, 1fr);
-}
-.nofx-shell .traders-workbench .config-sidebar {
-  max-height: calc(100dvh - 100px);
-  overflow-y: auto;
-}
-.nofx-shell .traders-workbench-item {
-  margin-bottom: 6px;
-}
-.nofx-shell .traders-workbench-item > button {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 12px;
-  border: 0;
-  border-radius: 10px;
-  padding: 13px;
-  background: transparent;
-  text-align: left;
-  color: #66758d;
-  font: inherit;
-}
-.nofx-shell .traders-workbench-item > button:hover {
-  background: #edf2fb;
-}
-.nofx-shell .traders-workbench-item > button > svg {
-  flex-shrink: 0;
-}
-.nofx-shell .traders-workbench-item > button > span {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 550;
-}
-.nofx-shell .traders-workbench-item > button small {
-  display: block;
-  margin-top: 3px;
-  font-size: 11px;
-  font-weight: 400;
-  color: #7a879c;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.nofx-shell .traders-workbench-item > button b {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: #e0e8f7;
-  color: #59719a;
-  white-space: nowrap;
 }
 .nofx-shell .traders-summary {
   color: var(--muted);
 }
-@media (max-width: 1200px) {
-  .nofx-shell .traders-workbench .config-layout {
-    grid-template-columns: 230px minmax(0, 1fr);
-  }
-}
-@media (max-width: 700px) {
-  .nofx-shell .traders-workbench .config-layout {
-    grid-template-columns: 1fr;
-  }
-  .nofx-shell .traders-workbench .config-sidebar {
-    max-height: none;
-    overflow: visible;
-  }
-  .nofx-shell .config-sidebar > .traders-workbench-item {
-    width: auto;
-    margin: 0;
-  }
-  .nofx-shell .traders-workbench-item > button {
-    padding: 9px;
-    gap: 7px;
-    font-size: 11px;
-  }
-  .nofx-shell .traders-workbench-item > button small {
-    display: none;
-  }
-  .nofx-shell .traders-workbench-item > div {
-    padding: 0 6px 4px;
-  }
-}
-
 .nofx-terminal {
   color: var(--tm-ink);
   font-variant-numeric: tabular-nums;

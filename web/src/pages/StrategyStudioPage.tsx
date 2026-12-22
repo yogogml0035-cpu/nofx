@@ -903,8 +903,8 @@ export function StrategyStudioPage() {
   return (
     <div className="nofx-strategy">
       <div className="nofx-strategy-heading">
-        <h1 className="text-xl font-semibold text-nofx-text">{tr('title')}</h1>
-        <p className="mt-1 text-sm text-nofx-text-muted">{tr('subtitle')}</p>
+        <h1 className="text-lg font-bold text-nofx-text">{tr('title')}</h1>
+        <p className="mt-1 text-xs text-nofx-text-muted">{tr('subtitle')}</p>
       </div>
 
       {error && (
@@ -969,7 +969,7 @@ export function StrategyStudioPage() {
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="line-clamp-2 text-sm font-medium text-nofx-text">
+                  <span className="line-clamp-2 text-sm text-nofx-text">
                     {strategy.name}
                   </span>
                   <div className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
@@ -1052,10 +1052,9 @@ export function StrategyStudioPage() {
                         setHasChanges(true)
                       }}
                       disabled={selectedStrategy.is_default}
-                      className="w-full bg-transparent text-lg font-semibold text-nofx-text outline-hidden"
+                      className="w-full border-none bg-transparent text-lg font-bold text-nofx-text outline-hidden"
                     />
-                    <input
-                      type="text"
+                    <textarea
                       value={selectedStrategy.description || ''}
                       onChange={(e) => {
                         setSelectedStrategy({
@@ -1066,7 +1065,8 @@ export function StrategyStudioPage() {
                       }}
                       disabled={selectedStrategy.is_default}
                       placeholder={tr('addDescription')}
-                      className="mt-1 w-full bg-transparent text-sm text-nofx-text-muted outline-hidden placeholder:text-nofx-text-muted/50"
+                      rows={1}
+                      className="mt-1 w-full resize-none overflow-hidden border-none bg-transparent text-xs leading-relaxed text-nofx-text-muted outline-hidden placeholder:text-nofx-text-muted/50 [field-sizing:content]"
                     />
                     {hasChanges && (
                       <div className="mt-2 text-xs text-nofx-gold">
@@ -1081,7 +1081,7 @@ export function StrategyStudioPage() {
                         onClick={() =>
                           handleActivateStrategy(selectedStrategy.id)
                         }
-                        className="inline-flex items-center gap-2 rounded-lg border border-nofx-success/30 bg-nofx-success/10 px-3 py-2 text-sm text-nofx-success hover:bg-nofx-success/15"
+                        className="inline-flex items-center gap-1 rounded-lg border border-nofx-success/30 bg-nofx-success/10 px-3 py-1.5 text-xs font-medium text-nofx-success hover:bg-nofx-success/20"
                       >
                         <Check className="h-4 w-4" />
                         {tr('activate')}
@@ -1092,7 +1092,7 @@ export function StrategyStudioPage() {
                         type="button"
                         onClick={handleSaveStrategy}
                         disabled={isSaving || !hasChanges}
-                        className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-3 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight disabled:cursor-not-allowed disabled:opacity-45"
+                        className="inline-flex items-center gap-1 rounded-lg bg-nofx-gold px-3 py-1.5 text-xs font-medium text-nofx-bg hover:bg-nofx-gold-highlight disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         {isSaving ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
@@ -1121,7 +1121,7 @@ export function StrategyStudioPage() {
 
               {editingConfig && (
                 <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
-                  <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-nofx-text">
+                  <div className="mb-3 flex items-center gap-2 text-sm font-medium text-nofx-text">
                     <Zap className="h-4 w-4 text-nofx-gold" />
                     {tr('strategyType')}
                   </div>
