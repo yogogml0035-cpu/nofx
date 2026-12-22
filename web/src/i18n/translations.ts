@@ -1072,7 +1072,7 @@ export const translations = {
       gainers: 'Gainers',
       losers: 'Losers',
       tabBoards: 'Market Boards',
-      tabSentiment: 'Indices & Sentiment',
+      tabSentiment: 'Indices Sentiment',
       helpChangesDesc:
         'Ranked by 24h price change, switchable between top gainers and losers, to locate the most extreme moves in the market at a glance.',
       helpChangesSignal:
@@ -1113,6 +1113,8 @@ export const translations = {
       mentions: 'mentions',
       liquidationHotspots: 'Liquidation Hotspots',
       noLiquidationsInWindow: 'No liquidations in window',
+      longLiquidation: 'Longs',
+      shortLiquidation: 'Shorts',
       ordersSuffix: ' orders',
     },
 
@@ -2672,7 +2674,7 @@ export const translations = {
       noSymbolData: '无标的数据',
       gainers: '涨幅榜',
       tabBoards: '行情榜单',
-      tabSentiment: '指数与情绪',
+      tabSentiment: '指数情绪',
       helpChangesDesc:
         '按 24h 涨跌幅排序，可在涨幅榜与跌幅榜间切换，用于快速定位当前市场最极端的涨跌动向。',
       helpChangesSignal:
@@ -2714,6 +2716,8 @@ export const translations = {
       mentions: '提及',
       liquidationHotspots: '清算热点',
       noLiquidationsInWindow: '窗口内暂无清算',
+      longLiquidation: '多单',
+      shortLiquidation: '空单',
       ordersSuffix: ' 单',
     },
 
