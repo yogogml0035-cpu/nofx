@@ -56,92 +56,16 @@
   font-size: 12px;
   font-weight: 550;
 }
-.config-layout {
-  display: grid;
-  grid-template-columns: 215px minmax(0, 1fr);
-  gap: 36px;
+.config-content {
   max-width: 1600px;
   margin: 0 auto;
-}
-.config-sidebar {
-  position: sticky;
-  top: 90px;
-  align-self: start;
-}
-.config-nav-label {
-  display: block;
-  margin: 4px 12px 10px;
-  color: #697660;
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 1.3px;
-}
-.config-sidebar > button {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  border: 0;
-  padding: 12px;
-  text-align: left;
-  background: transparent;
-  border-radius: 9px;
-  color: #7d8577;
-  margin-bottom: 6px;
-}
-.config-sidebar > button span {
-  flex: 1;
-  font-size: 13px;
-  font-weight: 550;
-}
-.config-sidebar > button small {
-  display: block;
-  font-size: 11px;
-  font-weight: 400;
-  margin-top: 3px;
-  color: #697660;
-}
-.config-sidebar > button b {
-  font-size: 11px;
-  background: #e7ebe2;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-.config-sidebar > button[aria-current='page'] {
-  background: #e9eee4;
-  color: #354d30;
-}
-.config-sidebar > button:hover {
-  background: #edf0e8;
-}
-.config-sidebar > button + .config-nav-label {
-  margin-top: 28px;
-}
-.config-sidebar-note {
-  margin: 30px 12px 0;
-  border-top: 1px solid #e3e7dc;
-  padding-top: 18px;
-}
-.config-sidebar-note strong {
-  font-size: 12px;
-  font-weight: 550;
-  color: #63735a;
-}
-.config-sidebar-note p {
-  font-size: 11px;
-  color: #697660;
-  margin-top: 7px;
-  line-height: 1.65;
-}
-.config-main {
-  min-width: 0;
 }
 .config-content-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin: 0 0 20px;
+  margin: 26px 0 14px;
 }
 .config-content-heading h2 {
   font-size: 19px;
@@ -466,17 +390,7 @@
 .config-next button > svg {
   flex-shrink: 0;
 }
-.config-main > #autopilot-launch-panel {
-  margin-bottom: 20px;
-}
-.config-main .font-mono {
-  font-family: inherit;
-}
 @media (max-width: 1200px) {
-  .config-layout {
-    grid-template-columns: 190px minmax(0, 1fr);
-    gap: 22px;
-  }
   .config-connections {
     grid-template-columns: 1fr;
   }
@@ -501,33 +415,8 @@
     padding: 8px;
     white-space: nowrap;
   }
-  .config-layout {
-    grid-template-columns: 1fr;
-    gap: 20px;
-  }
-  .config-sidebar {
-    position: static;
-    display: flex;
+  .config-content-heading {
     flex-wrap: wrap;
-    gap: 5px;
-  }
-  .config-sidebar > button {
-    width: auto;
-    margin: 0;
-    padding: 9px;
-    font-size: 11px;
-    gap: 7px;
-  }
-  .config-sidebar > button span {
-    font-size: 11px;
-  }
-  .config-sidebar > button small,
-  .config-sidebar-note,
-  .config-nav-label {
-    display: none;
-  }
-  .config-sidebar > button svg {
-    width: 14px;
   }
   .config-content-heading {
     margin-bottom: 14px;

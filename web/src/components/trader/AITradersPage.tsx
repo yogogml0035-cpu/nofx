@@ -674,45 +674,40 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           <p>{t('tradersWorkbench.subtitle', language)}</p>
         </div>
       </header>
-      <div className="config-layout">
-        <aside className="config-sidebar">
-          <ConfigStatusGrid
-            configuredModels={configuredModels}
-            configuredExchanges={configuredExchanges}
-            exchangeAccountStates={exchangeAccountStates}
-            isExchangeAccountStatesLoading={isExchangeAccountStatesLoading}
-            visibleExchangeAddresses={visibleExchangeAddresses}
-            copiedId={copiedId}
-            language={language}
-            isModelInUse={isModelInUse}
-            getModelUsageInfo={getModelUsageInfo}
-            isExchangeInUse={isExchangeInUse}
-            getExchangeUsageInfo={getExchangeUsageInfo}
-            onModelClick={handleModelClick}
-            onExchangeClick={handleExchangeClick}
-            onToggleExchangeAddress={toggleExchangeAddressVisibility}
-            onCopyAddress={handleCopyAddress}
-            onAddModel={handleAddModel}
-            onAddExchange={handleAddExchange}
-          />
-          <span className="config-nav-label">
-            {t('tradersWorkbench.notifications', language)}
-          </span>
-          <button type="button" onClick={() => setShowTelegramModal(true)}>
-            <MessageCircle size={17} />
-            <span>
+      <div className="config-content">
+        <ConfigStatusGrid
+          configuredModels={configuredModels}
+          configuredExchanges={configuredExchanges}
+          exchangeAccountStates={exchangeAccountStates}
+          isExchangeAccountStatesLoading={isExchangeAccountStatesLoading}
+          visibleExchangeAddresses={visibleExchangeAddresses}
+          copiedId={copiedId}
+          language={language}
+          isModelInUse={isModelInUse}
+          getModelUsageInfo={getModelUsageInfo}
+          isExchangeInUse={isExchangeInUse}
+          getExchangeUsageInfo={getExchangeUsageInfo}
+          onModelClick={handleModelClick}
+          onExchangeClick={handleExchangeClick}
+          onToggleExchangeAddress={toggleExchangeAddressVisibility}
+          onCopyAddress={handleCopyAddress}
+          onAddModel={handleAddModel}
+          onAddExchange={handleAddExchange}
+        />
+        <div className="config-content-heading">
+          <div>
+            <h2>{t('tradersWorkbench.yourTraders', language)}</h2>
+            <p>{t('tradersWorkbench.yourTradersHint', language)}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowTelegramModal(true)}
+              className="config-refresh"
+            >
+              <MessageCircle size={14} />{' '}
               {t('tradersWorkbench.telegram', language)}
-              <small>{t('tradersWorkbench.telegramHint', language)}</small>
-            </span>
-          </button>
-        </aside>
-
-        <div className="config-main">
-          <div className="config-content-heading">
-            <div>
-              <h2>{t('tradersWorkbench.yourTraders', language)}</h2>
-              <p>{t('tradersWorkbench.yourTradersHint', language)}</p>
-            </div>
+            </button>
             <button
               type="button"
               className="config-refresh"
@@ -725,45 +720,45 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
                 : t('tradersWorkbench.refresh', language)}
             </button>
           </div>
-
-          {/* Traders List */}
-          <TradersList
-            traders={traders}
-            isLoading={isTradersLoading}
-            allExchanges={allExchanges}
-            configuredModelsCount={configuredModels.length}
-            configuredExchangesCount={configuredExchanges.length}
-            status={tradersStatus}
-            summary={t('tradersWorkbench.connectionsSummary', language, {
-              models: configuredModels.length,
-              exchanges: configuredExchanges.length,
-            })}
-            action={
-              <button
-                type="button"
-                className="config-primary"
-                onClick={() => setShowCreateModal(true)}
-                disabled={
-                  configuredModels.length === 0 ||
-                  configuredExchanges.length === 0
-                }
-              >
-                <Plus size={14} /> {t('createTrader', language)}
-              </button>
-            }
-            visibleTraderAddresses={visibleTraderAddresses}
-            copiedId={copiedId}
-            language={language}
-            onTraderSelect={onTraderSelect}
-            onNavigate={(path) => navigate(path)}
-            onEditTrader={handleEditTrader}
-            onToggleTrader={handleToggleTrader}
-            onToggleCompetition={handleToggleCompetition}
-            onDeleteTrader={handleDeleteTrader}
-            onToggleTraderAddress={toggleTraderAddressVisibility}
-            onCopyAddress={handleCopyAddress}
-          />
         </div>
+
+        {/* Traders List */}
+        <TradersList
+          traders={traders}
+          isLoading={isTradersLoading}
+          allExchanges={allExchanges}
+          configuredModelsCount={configuredModels.length}
+          configuredExchangesCount={configuredExchanges.length}
+          status={tradersStatus}
+          summary={t('tradersWorkbench.connectionsSummary', language, {
+            models: configuredModels.length,
+            exchanges: configuredExchanges.length,
+          })}
+          action={
+            <button
+              type="button"
+              className="config-primary"
+              onClick={() => setShowCreateModal(true)}
+              disabled={
+                configuredModels.length === 0 ||
+                configuredExchanges.length === 0
+              }
+            >
+              <Plus size={14} /> {t('createTrader', language)}
+            </button>
+          }
+          visibleTraderAddresses={visibleTraderAddresses}
+          copiedId={copiedId}
+          language={language}
+          onTraderSelect={onTraderSelect}
+          onNavigate={(path) => navigate(path)}
+          onEditTrader={handleEditTrader}
+          onToggleTrader={handleToggleTrader}
+          onToggleCompetition={handleToggleCompetition}
+          onDeleteTrader={handleDeleteTrader}
+          onToggleTraderAddress={toggleTraderAddressVisibility}
+          onCopyAddress={handleCopyAddress}
+        />
       </div>
 
       {/* Create Trader Modal */}
