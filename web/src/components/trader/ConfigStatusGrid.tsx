@@ -1,11 +1,4 @@
-import {
-  Brain,
-  Landmark,
-  Eye,
-  EyeOff,
-  Copy,
-  Check,
-} from 'lucide-react'
+import { Brain, Landmark, Eye, EyeOff, Copy, Check, Plus } from 'lucide-react'
 import type { AIModel, Exchange, ExchangeAccountState } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
@@ -13,8 +6,8 @@ import { getModelIcon } from '../common/ModelIcons'
 import { formatTokenLimit } from '../../lib/tokenLimits'
 import { getExchangeIcon } from '../common/ExchangeIcons'
 import {
-  getShortName,
   AI_PROVIDER_CONFIG,
+  getShortName,
   truncateAddress,
 } from './model-constants'
 
@@ -39,8 +32,12 @@ interface ConfigStatusGridProps {
   onExchangeClick: (exchangeId: string) => void
   onToggleExchangeAddress: (exchangeId: string) => void
   onCopyAddress: (id: string, address: string) => void
+  onAddModel: () => void
+  onAddExchange: () => void
 }
 
+// Sidebar status rows for the traders workbench. Each row is wrapped: a DEX
+// account adds an address row with its own buttons, which cannot nest in the row button.
 export function ConfigStatusGrid({
   configuredModels,
   configuredExchanges,
@@ -57,231 +54,239 @@ export function ConfigStatusGrid({
   onExchangeClick,
   onToggleExchangeAddress,
   onCopyAddress,
+  onAddModel,
+  onAddExchange,
 }: ConfigStatusGridProps) {
-  const getExchangeStateMeta = (state: ExchangeAccountState | undefined) => {
+  const usageBadge = (usageInfo: UsageInfo) =>
+    usageInfo.totalCount > 0
+      ? `${usageInfo.runningCount}/${usageInfo.totalCount}`
+      : language === 'zh'
+        ? '就绪'
+        : 'STANDBY'
+
+  const getExchangeState = (
+    state: ExchangeAccountState | undefined
+  ): { label: string; tone: 'ok' | 'warn' | 'muted' } => {
     if (!state) {
       return {
-        label: language === 'zh' ? '未检查' : 'NOT CHECKED',
-        className: 'text-zinc-400 border-zinc-700/80 bg-zinc-900/40',
+        label: isExchangeAccountStatesLoading
+          ? language === 'zh'
+            ? '检查中...'
+            : 'CHECKING...'
+          : language === 'zh'
+            ? '未检查'
+            : 'NOT CHECKED',
+        tone: 'muted',
       }
     }
-
     switch (state.status) {
       case 'ok':
-        return {
-          label: state.display_balance || '0',
-          className: 'text-emerald-300 border-emerald-500/20 bg-emerald-500/10',
-        }
+        return { label: state.display_balance || '0', tone: 'ok' }
       case 'disabled':
         return {
           label: language === 'zh' ? '已禁用' : 'DISABLED',
-          className: 'text-zinc-400 border-zinc-700/80 bg-zinc-900/40',
+          tone: 'muted',
         }
       case 'missing_credentials':
         return {
           label: language === 'zh' ? '配置不完整' : 'INCOMPLETE',
-          className: 'text-amber-300 border-amber-500/20 bg-amber-500/10',
+          tone: 'warn',
         }
       case 'invalid_credentials':
         return {
           label: language === 'zh' ? '密钥无效' : 'INVALID KEYS',
-          className: 'text-rose-300 border-rose-500/20 bg-rose-500/10',
+          tone: 'warn',
         }
       case 'permission_denied':
         return {
           label: language === 'zh' ? '无余额权限' : 'NO PERMISSION',
-          className: 'text-orange-300 border-orange-500/20 bg-orange-500/10',
+          tone: 'warn',
         }
       default:
         return {
           label: language === 'zh' ? '暂时无法获取' : 'UNAVAILABLE',
-          className: 'text-zinc-300 border-zinc-600/60 bg-zinc-800/50',
+          tone: 'muted',
         }
     }
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      {/* AI Models Card */}
-      <div className="nofx-glass rounded-lg border border-white/5 overflow-hidden">
-        <div className="px-4 py-3 border-b border-white/5 bg-black/20 flex items-center gap-2 backdrop-blur-sm">
-          <Brain className="w-4 h-4 text-nofx-gold" />
-          <h3 className="text-sm font-mono tracking-widest text-zinc-300 uppercase">
-            {t('aiModels', language)}
-          </h3>
-        </div>
-
-        <div className="p-4 space-y-3">
+    <div className="config-connections">
+      <section className="config-card" aria-labelledby="config-models-title">
+        <header>
+          <div className="config-section-icon">
+            <Brain size={20} />
+          </div>
+          <div>
+            <h2 id="config-models-title">{t('aiModels', language)}</h2>
+          </div>
+          <button type="button" className="config-add" onClick={onAddModel}>
+            <Plus size={14} /> {t('tradersWorkbench.addModel', language)}
+          </button>
+        </header>
+        <div className="config-card-body">
           {configuredModels.map((model) => {
-            const inUse = isModelInUse(model.id)
-            const usageInfo = getModelUsageInfo(model.id)
+            const modelId =
+              model.customModelName ||
+              AI_PROVIDER_CONFIG[model.provider]?.defaultModel ||
+              ''
             return (
-              <div
-                key={model.id}
-                className={`group relative flex items-center justify-between p-3 rounded-md transition-all border border-transparent ${inUse ? 'opacity-80' : 'hover:bg-white/5 hover:border-white/10 cursor-pointer'
-                  } bg-black/20`}
-                onClick={() => onModelClick(model.id)}
-              >
-                <div className="flex items-center gap-4">
-                  <div className="relative">
-                    <div className="absolute inset-0 bg-indigo-500/20 rounded-full blur-sm group-hover:bg-indigo-500/30 transition-all"></div>
-                    <div className="w-10 h-10 rounded-full flex items-center justify-center bg-black border border-white/10 relative z-10">
-                      {getModelIcon(model.provider || model.id, { width: 20, height: 20 }) || (
-                        <span className="text-xs font-bold text-indigo-400">{getShortName(model.name)[0]}</span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="min-w-0">
-                    <div className="font-mono text-sm text-zinc-200 group-hover:text-nofx-gold transition-colors">
-                      {getShortName(model.name)}
-                    </div>
-                    <div className="text-[10px] text-zinc-500 font-mono flex items-center gap-2">
-                      {model.customModelName || AI_PROVIDER_CONFIG[model.provider]?.defaultModel || ''}
-                    </div>
+              <article className="config-connection" key={model.id}>
+                <button
+                  type="button"
+                  className="config-connection-main"
+                  onClick={() => onModelClick(model.id)}
+                  title={model.name}
+                >
+                  <span className="config-provider-icon">
+                    {getModelIcon(model.provider || model.id, {
+                      width: 22,
+                      height: 22,
+                    }) || <Brain size={20} />}
+                  </span>
+                  <span className="config-connection-name">
+                    <strong>{getShortName(model.name)}</strong>
+                    {modelId && <span>{modelId}</span>}
                     {(model.contextWindow || model.maxOutputTokens) && (
-                      <div className="text-[10px] text-zinc-600 font-mono mt-0.5" data-testid="model-capability-summary">
-                        {formatTokenLimit(model.contextWindow)} ctx · {formatTokenLimit(model.maxOutputTokens)} out
-                      </div>
+                      <span>
+                        {formatTokenLimit(model.contextWindow)} ctx ·{' '}
+                        {formatTokenLimit(model.maxOutputTokens)} out
+                      </span>
                     )}
-                  </div>
-                </div>
-
-                <div className="text-right">
-                  {usageInfo.totalCount > 0 ? (
-                    <span className={`text-[10px] font-mono px-2 py-1 rounded border ${usageInfo.runningCount > 0
-                      ? 'bg-green-500/10 border-green-500/30 text-green-400'
-                      : 'bg-yellow-500/10 border-yellow-500/30 text-yellow-400'
-                      }`}>
-                      {usageInfo.runningCount}/{usageInfo.totalCount} ACTIVE
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-mono text-zinc-600 uppercase tracking-wider">
-                      {language === 'zh' ? '就绪' : 'STANDBY'}
-                    </span>
-                  )}
-                </div>
-              </div>
+                  </span>
+                  <span
+                    className={
+                      'config-status' +
+                      (isModelInUse(model.id) ? ' positive' : '')
+                    }
+                  >
+                    {usageBadge(getModelUsageInfo(model.id))}
+                  </span>
+                </button>
+              </article>
             )
           })}
-
           {configuredModels.length === 0 && (
-            <div className="text-center py-10 border border-dashed border-zinc-800 rounded-lg bg-black/20">
-              <Brain className="w-8 h-8 mx-auto mb-3 text-zinc-700" />
-              <div className="text-xs font-mono text-zinc-500 uppercase tracking-widest">{t('noModelsConfigured', language)}</div>
+            <div className="config-empty">
+              <Brain size={26} />
+              <h3>{t('noModelsConfigured', language)}</h3>
             </div>
           )}
         </div>
-      </div>
+      </section>
 
-      {/* Exchanges Card */}
-      <div className="nofx-glass rounded-lg border border-white/5 overflow-hidden">
-        <div className="px-4 py-3 border-b border-white/5 bg-black/20 flex items-center gap-2 backdrop-blur-sm">
-          <Landmark className="w-4 h-4 text-nofx-gold" />
-          <h3 className="text-sm font-mono tracking-widest text-zinc-300 uppercase">
-            {t('exchanges', language)}
-          </h3>
-        </div>
-
-        <div className="p-4 space-y-3">
+      <section className="config-card" aria-labelledby="config-exchanges-title">
+        <header>
+          <div className="config-section-icon">
+            <Landmark size={20} />
+          </div>
+          <div>
+            <h2 id="config-exchanges-title">{t('exchanges', language)}</h2>
+          </div>
+          <button type="button" className="config-add" onClick={onAddExchange}>
+            <Plus size={14} /> {t('addExchange', language)}
+          </button>
+        </header>
+        <div className="config-card-body">
           {configuredExchanges.map((exchange) => {
-            const inUse = isExchangeInUse(exchange.id)
-            const usageInfo = getExchangeUsageInfo(exchange.id)
-            const state = exchangeAccountStates?.[exchange.id]
-            const stateMeta = getExchangeStateMeta(state)
+            const stateMeta = getExchangeState(
+              exchangeAccountStates?.[exchange.id]
+            )
+            const walletAddr = exchange.asterUser || exchange.lighterWalletAddr
+            const isVisible = visibleExchangeAddresses.has(exchange.id)
+            const isCopied = copiedId === `exchange-${exchange.id}`
             return (
-              <div
-                key={exchange.id}
-                className={`group relative flex items-center justify-between p-3 rounded-md transition-all border border-transparent ${inUse ? 'opacity-80' : 'hover:bg-white/5 hover:border-white/10 cursor-pointer'
-                  } bg-black/20`}
-                onClick={() => onExchangeClick(exchange.id)}
-              >
-                <div className="flex items-center gap-4 min-w-0">
-                  <div className="relative">
-                    <div className="absolute inset-0 bg-yellow-500/20 rounded-full blur-sm group-hover:bg-yellow-500/30 transition-all"></div>
-                    <div className="w-10 h-10 rounded-full flex items-center justify-center bg-black border border-white/10 relative z-10">
-                      {getExchangeIcon(exchange.exchange_type || exchange.id, { width: 20, height: 20 })}
-                    </div>
-                  </div>
-
-                  <div className="min-w-0">
-                    <div className="font-mono text-sm text-zinc-200 group-hover:text-nofx-gold transition-colors truncate">
-                      {exchange.exchange_type?.toUpperCase() || getShortName(exchange.name)}
-                      <span className="text-[10px] text-zinc-500 ml-2 border border-zinc-800 px-1 rounded">
-                        {exchange.account_name || 'DEFAULT'}
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-zinc-500 font-mono flex items-center gap-2">
+              <article className="config-connection" key={exchange.id}>
+                <button
+                  type="button"
+                  className="config-connection-main"
+                  onClick={() => onExchangeClick(exchange.id)}
+                  title={[exchange.name, exchange.account_name]
+                    .filter(Boolean)
+                    .join(' ')}
+                >
+                  <span className="config-provider-icon">
+                    {getExchangeIcon(exchange.exchange_type || exchange.id, {
+                      width: 22,
+                      height: 22,
+                    }) || <Landmark size={20} />}
+                  </span>
+                  <span className="config-connection-name">
+                    <strong>
+                      {exchange.exchange_type?.toUpperCase() ||
+                        getShortName(exchange.name)}
+                    </strong>
+                    <span>
+                      {exchange.account_name || 'DEFAULT'} ·{' '}
                       {exchange.type?.toUpperCase() || 'CEX'}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] font-mono">
-                      <span className={`rounded border px-1.5 py-0.5 ${stateMeta.className}`}>
-                        {isExchangeAccountStatesLoading && !state
-                          ? (language === 'zh' ? '检查中...' : 'CHECKING...')
-                          : stateMeta.label}
-                      </span>
-                      {state?.status !== 'ok' && state?.error_message ? (
-                        <span className="text-zinc-500 truncate max-w-[220px]">
-                          {state.error_message}
-                        </span>
-                      ) : null}
-                    </div>
+                    </span>
+                    <span
+                      className={
+                        stateMeta.tone === 'ok'
+                          ? 'text-nofx-success'
+                          : stateMeta.tone === 'warn'
+                            ? 'text-nofx-danger'
+                            : undefined
+                      }
+                    >
+                      {stateMeta.label}
+                    </span>
+                  </span>
+                  <span
+                    className={
+                      'config-status' +
+                      (isExchangeInUse(exchange.id) ? ' positive' : '')
+                    }
+                  >
+                    {usageBadge(getExchangeUsageInfo(exchange.id))}
+                  </span>
+                </button>
+                {exchange.type === 'dex' && walletAddr ? (
+                  <div className="config-address">
+                    <code>
+                      {isVisible ? walletAddr : truncateAddress(walletAddr)}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => onToggleExchangeAddress(exchange.id)}
+                      title={
+                        isVisible
+                          ? language === 'zh'
+                            ? '隐藏'
+                            : 'Hide'
+                          : language === 'zh'
+                            ? '显示'
+                            : 'Show'
+                      }
+                    >
+                      {isVisible ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCopyAddress(`exchange-${exchange.id}`, walletAddr)
+                      }
+                      title={language === 'zh' ? '复制' : 'Copy'}
+                    >
+                      {isCopied ? (
+                        <Check size={12} className="text-nofx-success" />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                    </button>
                   </div>
-                </div>
-
-                <div className="flex flex-col items-end gap-1">
-                  {/* Wallet Address Display Logic */}
-                  {(() => {
-                    const walletAddr = exchange.asterUser || exchange.lighterWalletAddr
-                    if (exchange.type !== 'dex' || !walletAddr) return null
-                    const isVisible = visibleExchangeAddresses.has(exchange.id)
-                    const isCopied = copiedId === `exchange-${exchange.id}`
-
-                    return (
-                      <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                        <span className="text-[10px] font-mono text-zinc-400 bg-black/40 px-1.5 py-0.5 rounded border border-zinc-800">
-                          {isVisible ? walletAddr : truncateAddress(walletAddr)}
-                        </span>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); onToggleExchangeAddress(exchange.id) }}
-                          className="text-zinc-600 hover:text-zinc-300"
-                        >
-                          {isVisible ? <EyeOff size={10} /> : <Eye size={10} />}
-                        </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); onCopyAddress(`exchange-${exchange.id}`, walletAddr) }}
-                          className="text-zinc-600 hover:text-nofx-gold"
-                        >
-                          {isCopied ? <Check size={10} className="text-green-500" /> : <Copy size={10} />}
-                        </button>
-                      </div>
-                    )
-                  })()}
-
-                  {usageInfo.totalCount > 0 ? (
-                    <span className={`text-[10px] font-mono px-2 py-1 rounded border ${usageInfo.runningCount > 0
-                      ? 'bg-green-500/10 border-green-500/30 text-green-400'
-                      : 'bg-yellow-500/10 border-yellow-500/30 text-yellow-400'
-                      }`}>
-                      {usageInfo.runningCount}/{usageInfo.totalCount} ACTIVE
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-mono text-zinc-600 uppercase tracking-wider">
-                      {language === 'zh' ? '就绪' : 'STANDBY'}
-                    </span>
-                  )}
-                </div>
-              </div>
+                ) : null}
+              </article>
             )
           })}
           {configuredExchanges.length === 0 && (
-            <div className="text-center py-10 border border-dashed border-zinc-800 rounded-lg bg-black/20">
-              <Landmark className="w-8 h-8 mx-auto mb-3 text-zinc-700" />
-              <div className="text-xs font-mono text-zinc-500 uppercase tracking-widest">{t('noExchangesConfigured', language)}</div>
+            <div className="config-empty">
+              <Landmark size={26} />
+              <h3>{t('noExchangesConfigured', language)}</h3>
             </div>
           )}
         </div>
-      </div>
+      </section>
     </div>
   )
 }

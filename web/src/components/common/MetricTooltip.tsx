@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { HelpCircle } from 'lucide-react'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
-import { t } from '../../i18n/translations'
+import { t, type Language } from '../../i18n/translations'
 
 export interface MetricDefinition {
   key: string
@@ -20,7 +20,8 @@ export const METRIC_DEFINITIONS: Record<string, MetricDefinition> = {
     key: 'total_return',
     nameEn: 'Total Return',
     nameZh: '总收益率',
-    formula: 'R_{total} = \\frac{V_{end} - V_{start}}{V_{start}} \\times 100\\%',
+    formula:
+      'R_{total} = \\frac{V_{end} - V_{start}}{V_{start}} \\times 100\\%',
     descriptionEn: 'Measures overall portfolio performance from start to end',
     descriptionZh: '衡量投资组合从开始到结束的整体收益表现',
   },
@@ -36,7 +37,8 @@ export const METRIC_DEFINITIONS: Record<string, MetricDefinition> = {
     key: 'max_drawdown',
     nameEn: 'Maximum Drawdown',
     nameZh: '最大回撤',
-    formula: 'MDD = \\max_{t} \\left( \\frac{Peak_t - Trough_t}{Peak_t} \\right)',
+    formula:
+      'MDD = \\max_{t} \\left( \\frac{Peak_t - Trough_t}{Peak_t} \\right)',
     descriptionEn: 'Largest peak-to-trough decline during the period',
     descriptionZh: '期间内从峰值到谷底的最大跌幅',
   },
@@ -45,8 +47,10 @@ export const METRIC_DEFINITIONS: Record<string, MetricDefinition> = {
     nameEn: 'Sharpe Ratio',
     nameZh: '夏普比率',
     formula: 'SR = \\frac{\\bar{r} - r_f}{\\sigma}',
-    descriptionEn: 'Risk-adjusted return per unit of volatility (r̄=avg return, rf=risk-free rate, σ=std dev)',
-    descriptionZh: '单位波动风险下的超额收益（r̄=平均收益，rf=无风险利率，σ=标准差）',
+    descriptionEn:
+      'Risk-adjusted return per unit of volatility (r̄=avg return, rf=risk-free rate, σ=std dev)',
+    descriptionZh:
+      '单位波动风险下的超额收益（r̄=平均收益，rf=无风险利率，σ=标准差）',
   },
   sortino_ratio: {
     key: 'sortino_ratio',
@@ -143,7 +147,10 @@ interface FormulaRendererProps {
   displayMode?: boolean
 }
 
-function FormulaRenderer({ formula, displayMode = true }: FormulaRendererProps) {
+function FormulaRenderer({
+  formula,
+  displayMode = true,
+}: FormulaRendererProps) {
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -184,7 +191,11 @@ export function MetricTooltip({
   className = '',
 }: MetricTooltipProps) {
   const [show, setShow] = useState(false)
-  const [position, setPosition] = useState<TooltipPosition>({ top: 100, left: 100, placement: 'bottom' })
+  const [position, setPosition] = useState<TooltipPosition>({
+    top: 100,
+    left: 100,
+    placement: 'bottom',
+  })
   const buttonRef = useRef<HTMLButtonElement>(null)
   const tooltipWidth = 340
   const tooltipHeight = 220
@@ -203,7 +214,10 @@ export function MetricTooltip({
 
     // Clamp to viewport bounds with padding
     const padding = 16
-    left = Math.max(padding, Math.min(left, viewportWidth - tooltipWidth - padding))
+    left = Math.max(
+      padding,
+      Math.min(left, viewportWidth - tooltipWidth - padding)
+    )
 
     // Decide placement: prefer bottom for reliability
     const spaceBelow = viewportHeight - rect.bottom
@@ -241,8 +255,9 @@ export function MetricTooltip({
   }
 
   const name = language === 'zh' ? metric.nameZh : metric.nameEn
-  const description = language === 'zh' ? metric.descriptionZh : metric.descriptionEn
-  const formulaLabel = t('metricTooltip.formula', language as 'en' | 'zh' | 'id')
+  const description =
+    language === 'zh' ? metric.descriptionZh : metric.descriptionEn
+  const formulaLabel = t('metricTooltip.formula', language as Language)
 
   const tooltipContent = (
     <div
@@ -259,60 +274,79 @@ export function MetricTooltip({
     >
       <div
         style={{
-          background: 'linear-gradient(145deg, #1E2329 0%, #2B3139 100%)',
-          border: '1px solid #3B4149',
+          background: '#ffffff',
+          border: '1px solid rgba(25,36,52,0.14)',
           borderRadius: '12px',
           padding: '16px',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.8)',
+          boxShadow: '0 25px 50px -12px rgba(25,36,52, 0.18)',
         }}
       >
         {/* Header */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          marginBottom: '12px',
-          paddingBottom: '8px',
-          borderBottom: '1px solid #3B4149'
-        }}>
-          <div style={{
-            width: '8px',
-            height: '8px',
-            borderRadius: '50%',
-            background: '#F0B90B'
-          }} />
-          <span style={{ fontWeight: 'bold', fontSize: '14px', color: '#EAECEF' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            marginBottom: '12px',
+            paddingBottom: '8px',
+            borderBottom: '1px solid rgba(25,36,52,0.14)',
+          }}
+        >
+          <div
+            style={{
+              width: '8px',
+              height: '8px',
+              borderRadius: '50%',
+              background: '#295be8',
+            }}
+          />
+          <span
+            style={{ fontWeight: 'bold', fontSize: '14px', color: '#192434' }}
+          >
             {name}
           </span>
         </div>
 
         {/* Formula */}
-        <div style={{
-          background: 'rgba(0,0,0,0.3)',
-          borderRadius: '8px',
-          padding: '12px',
-          marginBottom: '12px'
-        }}>
-          <div style={{ fontSize: '12px', color: '#848E9C', marginBottom: '8px' }}>
+        <div
+          style={{
+            background: '#edf1f7',
+            borderRadius: '8px',
+            padding: '12px',
+            marginBottom: '12px',
+          }}
+        >
+          <div
+            style={{ fontSize: '12px', color: '#707e92', marginBottom: '8px' }}
+          >
             {formulaLabel}
           </div>
-          <div style={{
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            padding: '8px 4px',
-            color: '#EAECEF',
-            overflowX: 'auto',
-            overflowY: 'hidden',
-            maxWidth: '100%',
-            WebkitOverflowScrolling: 'touch',
-          }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: '8px 4px',
+              color: '#192434',
+              overflowX: 'auto',
+              overflowY: 'hidden',
+              maxWidth: '100%',
+              WebkitOverflowScrolling: 'touch',
+            }}
+          >
             <FormulaRenderer formula={metric.formula} displayMode={false} />
           </div>
         </div>
 
         {/* Description */}
-        <p style={{ fontSize: '12px', lineHeight: '1.5', color: '#B7BDC6', margin: 0 }}>
+        <p
+          style={{
+            fontSize: '12px',
+            lineHeight: '1.5',
+            color: '#707e92',
+            margin: 0,
+          }}
+        >
           {description}
         </p>
       </div>
@@ -333,8 +367,8 @@ export function MetricTooltip({
           }
           setShow(!show)
         }}
-        className={`p-0.5 rounded-full transition-colors hover:bg-white/10 ${className}`}
-        style={{ color: '#848E9C' }}
+        className={`p-0.5 rounded-full transition-colors hover:bg-[rgba(25,36,52,0.06)] ${className}`}
+        style={{ color: '#707e92' }}
         aria-label={`Info about ${name}`}
       >
         <HelpCircle size={size} />
@@ -353,9 +387,15 @@ interface MetricLabelProps {
   className?: string
 }
 
-export function MetricLabel({ metricKey, label, language = 'en', className = '' }: MetricLabelProps) {
+export function MetricLabel({
+  metricKey,
+  label,
+  language = 'en',
+  className = '',
+}: MetricLabelProps) {
   const metric = METRIC_DEFINITIONS[metricKey]
-  const displayLabel = label || (language === 'zh' ? metric?.nameZh : metric?.nameEn) || metricKey
+  const displayLabel =
+    label || (language === 'zh' ? metric?.nameZh : metric?.nameEn) || metricKey
 
   return (
     <span className={`inline-flex items-center gap-1 ${className}`}>

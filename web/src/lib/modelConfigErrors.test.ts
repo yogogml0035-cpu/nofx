@@ -8,11 +8,17 @@ describe('describeForceWriteFailure', () => {
     const warning =
       '模型写入失败；1 个受影响的运行中机器人已被停止（is_running=false），需要手动启动。'
     const failure = describeForceWriteFailure(
-      new ApiError('failed to update model config after stopping traders', undefined, undefined, 500, {
-        code: 'MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS',
-        stopped_traders: 1,
-        warning,
-      }),
+      new ApiError(
+        'failed to update model config after stopping traders',
+        undefined,
+        undefined,
+        500,
+        {
+          code: 'MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS',
+          stopped_traders: 1,
+          warning,
+        }
+      ),
       'zh'
     )
     expect(failure.title).toBe(warning)
@@ -20,7 +26,7 @@ describe('describeForceWriteFailure', () => {
   })
 
   it('falls back to a localized stopped-traders message when the warning is missing', () => {
-    const languages: Language[] = ['zh', 'en', 'id']
+    const languages: Language[] = ['zh', 'en']
     for (const language of languages) {
       const failure = describeForceWriteFailure(
         new ApiError('write failed', undefined, undefined, 500, {
@@ -53,6 +59,8 @@ describe('describeForceWriteFailure', () => {
     expect(describeForceWriteFailure(undefined, 'en').title).toBe(
       'Failed to force-apply model config'
     )
-    expect(describeForceWriteFailure(undefined, 'zh').title).toContain('强制应用')
+    expect(describeForceWriteFailure(undefined, 'zh').title).toContain(
+      '强制应用'
+    )
   })
 })

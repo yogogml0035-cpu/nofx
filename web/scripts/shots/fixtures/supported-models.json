@@ -1,0 +1,30 @@
+[
+  {
+    "id": "t01_model",
+    "name": "T01 Synthetic Model",
+    "provider": "synthetic",
+    "enabled": true,
+    "has_api_key": true
+  },
+  {
+    "id": "t01_openai",
+    "name": "Synthetic OpenAI Model",
+    "provider": "openai",
+    "enabled": false,
+    "has_api_key": false
+  },
+  {
+    "id": "t01_deepseek",
+    "name": "Synthetic DeepSeek Model",
+    "provider": "deepseek",
+    "enabled": false,
+    "has_api_key": false
+  },
+  {
+    "id": "t01_claude",
+    "name": "Synthetic Claude Model",
+    "provider": "anthropic",
+    "enabled": false,
+    "has_api_key": false
+  }
+]

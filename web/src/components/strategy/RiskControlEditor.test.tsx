@@ -4,8 +4,12 @@ import { RiskControlEditor } from './RiskControlEditor'
 
 // 风控编辑器的旧数据兜底与服务端一致：position_percent 0/缺失显示默认 10。
 describe('RiskControlEditor', () => {
-  const renderEditor = (config: Parameters<typeof RiskControlEditor>[0]['config']) => {
-    render(<RiskControlEditor config={config} onChange={vi.fn()} language="zh" />)
+  const renderEditor = (
+    config: Parameters<typeof RiskControlEditor>[0]['config']
+  ) => {
+    render(
+      <RiskControlEditor config={config} onChange={vi.fn()} language="zh" />
+    )
     const inputs = document.querySelectorAll('input[type="number"]')
     return Array.from(inputs) as HTMLInputElement[]
   }

@@ -11,9 +11,13 @@ describe('MarketContextEditor', () => {
         language="en"
       />
     )
-    const overview = screen.getByLabelText(/Market Overview/) as HTMLInputElement
+    const overview = screen.getByLabelText(
+      /Market Overview/
+    ) as HTMLInputElement
     const fearGreed = screen.getByLabelText(/Fear & Greed/) as HTMLInputElement
-    const news = screen.getByLabelText(/News & Social Sentiment/) as HTMLInputElement
+    const news = screen.getByLabelText(
+      /News & Social Sentiment/
+    ) as HTMLInputElement
     expect(overview.checked).toBe(true)
     expect(fearGreed.checked).toBe(false)
     expect(news.checked).toBe(false)
@@ -22,11 +26,7 @@ describe('MarketContextEditor', () => {
   it('emits controlled updates on toggle', async () => {
     const onChange = vi.fn()
     render(
-      <MarketContextEditor
-        config={{}}
-        onChange={onChange}
-        language="en"
-      />
+      <MarketContextEditor config={{}} onChange={onChange} language="en" />
     )
     fireEvent.click(screen.getByLabelText(/fear/i))
     expect(onChange).toHaveBeenCalledTimes(1)

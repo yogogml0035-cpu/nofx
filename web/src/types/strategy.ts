@@ -1,167 +1,167 @@
 // Strategy Studio Types
 export interface Strategy {
-  id: string;
-  name: string;
-  description: string;
-  is_active: boolean;
-  is_default: boolean;
-  config: StrategyConfig;
-  created_at: string;
-  updated_at: string;
+  id: string
+  name: string
+  description: string
+  is_active: boolean
+  is_default: boolean
+  config: StrategyConfig
+  created_at: string
+  updated_at: string
 }
 
 // 策略使用统计
 export interface StrategyStats {
-  clone_count: number;          // 被克隆次数
-  active_users: number;         // 当前使用人数
-  top_performers?: StrategyPerformer[];  // 收益排行
+  clone_count: number // 被克隆次数
+  active_users: number // 当前使用人数
+  top_performers?: StrategyPerformer[] // 收益排行
 }
 
 // 策略使用者收益排行
 export interface StrategyPerformer {
-  user_id: string;
-  user_name: string;            // 脱敏后的用户名
-  total_pnl_pct: number;        // 总收益率
-  total_pnl: number;            // 总收益金额
-  win_rate: number;             // 胜率
-  trade_count: number;          // 交易次数
-  using_since: string;          // 使用开始时间
-  rank: number;                 // 排名
+  user_id: string
+  user_name: string // 脱敏后的用户名
+  total_pnl_pct: number // 总收益率
+  total_pnl: number // 总收益金额
+  win_rate: number // 胜率
+  trade_count: number // 交易次数
+  using_since: string // 使用开始时间
+  rank: number // 排名
 }
 
 export interface PromptSectionsConfig {
-  role_definition?: string;
-  trading_frequency?: string;
-  entry_standards?: string;
-  decision_process?: string;
+  role_definition?: string
+  trading_frequency?: string
+  entry_standards?: string
+  decision_process?: string
 }
 
 export interface StrategyConfig {
   // Strategy type: "ai_trading" (default) or "grid_trading"
-  strategy_type?: 'ai_trading' | 'grid_trading';
+  strategy_type?: 'ai_trading' | 'grid_trading'
   // Language setting: "zh" for Chinese, "en" for English
   // Determines the language used for data formatting and prompt generation
-  language?: 'zh' | 'en';
+  language?: 'zh' | 'en'
   // AI trading configuration. Legacy flat fields below are accepted only for
   // old data returned before the schema was split by strategy type.
-  ai_config?: AIStrategyConfig;
-  coin_source?: CoinSourceConfig;
-  indicators?: IndicatorConfig;
-  custom_prompt?: string;
-  risk_control?: RiskControlConfig;
-  prompt_sections?: PromptSectionsConfig;
+  ai_config?: AIStrategyConfig
+  coin_source?: CoinSourceConfig
+  indicators?: IndicatorConfig
+  custom_prompt?: string
+  risk_control?: RiskControlConfig
+  prompt_sections?: PromptSectionsConfig
   // Grid trading configuration (only used when strategy_type is 'grid_trading')
-  grid_config?: GridStrategyConfig | null;
+  grid_config?: GridStrategyConfig | null
 }
 
 export interface AIStrategyConfig {
-  coin_source: CoinSourceConfig;
-  indicators: IndicatorConfig;
-  custom_prompt?: string;
-  risk_control: RiskControlConfig;
-  prompt_sections?: PromptSectionsConfig;
-  market_context?: MarketContextConfig;
+  coin_source: CoinSourceConfig
+  indicators: IndicatorConfig
+  custom_prompt?: string
+  risk_control: RiskControlConfig
+  prompt_sections?: PromptSectionsConfig
+  market_context?: MarketContextConfig
 }
 
 // 市场环境上下文勾选（决策时注入对应 Gate 数据段）；零值 = 全关
 export interface MarketContextConfig {
-  overview?: boolean;
-  fear_greed?: boolean;
-  news_sentiment?: boolean;
+  overview?: boolean
+  fear_greed?: boolean
+  news_sentiment?: boolean
 }
 
 // Grid trading specific configuration
 export interface GridStrategyConfig {
   // Trading pair (e.g., "BTCUSDT")
-  symbol: string;
+  symbol: string
   // Number of grid levels (5-50)
-  grid_count: number;
+  grid_count: number
   // Total investment in USDT
-  total_investment: number;
+  total_investment: number
   // Leverage (1-20)
-  leverage: number;
+  leverage: number
   // Upper price boundary (0 = auto-calculate from ATR)
-  upper_price: number;
+  upper_price: number
   // Lower price boundary (0 = auto-calculate from ATR)
-  lower_price: number;
+  lower_price: number
   // Use ATR to auto-calculate bounds
-  use_atr_bounds: boolean;
+  use_atr_bounds: boolean
   // ATR multiplier for bound calculation (default 2.0)
-  atr_multiplier: number;
+  atr_multiplier: number
   // Position distribution: "uniform" | "gaussian" | "pyramid"
-  distribution: 'uniform' | 'gaussian' | 'pyramid';
+  distribution: 'uniform' | 'gaussian' | 'pyramid'
   // Maximum drawdown percentage before emergency exit
-  max_drawdown_pct: number;
+  max_drawdown_pct: number
   // Stop loss percentage per position
-  stop_loss_pct: number;
+  stop_loss_pct: number
   // Daily loss limit percentage
-  daily_loss_limit_pct: number;
+  daily_loss_limit_pct: number
   // Use maker-only orders for lower fees
-  use_maker_only: boolean;
+  use_maker_only: boolean
   // Enable automatic grid direction adjustment based on box breakouts
-  enable_direction_adjust?: boolean;
+  enable_direction_adjust?: boolean
   // Direction bias ratio for long_bias/short_bias modes (default 0.7 = 70%/30%)
-  direction_bias_ratio?: number;
+  direction_bias_ratio?: number
 }
 
 export interface CoinSourceConfig {
-  static_coins?: string[];
-  excluded_coins?: string[];   // 排除的币种列表
+  static_coins?: string[]
+  excluded_coins?: string[] // 排除的币种列表
 }
 
 export interface IndicatorConfig {
-  klines: KlineConfig;
+  klines: KlineConfig
   // Raw OHLCV kline data - required for AI analysis
-  enable_raw_klines: boolean;
+  enable_raw_klines: boolean
   // Technical indicators (optional)
-  enable_ema: boolean;
-  enable_macd: boolean;
-  enable_rsi: boolean;
-  enable_atr: boolean;
-  enable_boll: boolean;
-  enable_volume: boolean;
-  enable_oi: boolean;
-  enable_funding_rate: boolean;
-  ema_periods?: number[];
-  rsi_periods?: number[];
-  atr_periods?: number[];
-  boll_periods?: number[];
-  external_data_sources?: ExternalDataSource[];
+  enable_ema: boolean
+  enable_macd: boolean
+  enable_rsi: boolean
+  enable_atr: boolean
+  enable_boll: boolean
+  enable_volume: boolean
+  enable_oi: boolean
+  enable_funding_rate: boolean
+  ema_periods?: number[]
+  rsi_periods?: number[]
+  atr_periods?: number[]
+  boll_periods?: number[]
+  external_data_sources?: ExternalDataSource[]
 }
 
 export interface KlineConfig {
-  primary_timeframe: string;
-  primary_count: number;
-  longer_timeframe?: string;
-  longer_count?: number;
-  enable_multi_timeframe: boolean;
+  primary_timeframe: string
+  primary_count: number
+  longer_timeframe?: string
+  longer_count?: number
+  enable_multi_timeframe: boolean
   // 新增：支持选择多个时间周期
-  selected_timeframes?: string[];
+  selected_timeframes?: string[]
 }
 
 export interface ExternalDataSource {
-  name: string;
-  type: 'api' | 'webhook';
-  url: string;
-  method: string;
-  headers?: Record<string, string>;
-  data_path?: string;
-  refresh_secs?: number;
+  name: string
+  type: 'api' | 'webhook'
+  url: string
+  method: string
+  headers?: Record<string, string>
+  data_path?: string
+  refresh_secs?: number
 }
 
 export interface RiskControlConfig {
   // Max number of coins held simultaneously (CODE ENFORCED)
-  max_positions: number;
+  max_positions: number
 
   // Trading Leverage - exchange leverage for opening positions (AI guided)
-  btc_eth_max_leverage: number;    // BTC/ETH max exchange leverage
-  altcoin_max_leverage: number;    // Altcoin max exchange leverage
+  btc_eth_max_leverage: number // BTC/ETH max exchange leverage
+  altcoin_max_leverage: number // Altcoin max exchange leverage
 
   // Open position notional = principal × this percent (1-20, step 0.1, default 10)
-  position_percent: number;
+  position_percent: number
 
   // Risk Parameters
-  max_margin_usage: number;        // Max margin utilization, e.g. 0.9 = 90% (CODE ENFORCED)
-  min_risk_reward_ratio: number;   // Min take_profit / stop_loss ratio (AI guided)
-  min_confidence: number;          // Min AI confidence to open position (AI guided)
+  max_margin_usage: number // Max margin utilization, e.g. 0.9 = 90% (CODE ENFORCED)
+  min_risk_reward_ratio: number // Min take_profit / stop_loss ratio (AI guided)
+  min_confidence: number // Min AI confidence to open position (AI guided)
 }

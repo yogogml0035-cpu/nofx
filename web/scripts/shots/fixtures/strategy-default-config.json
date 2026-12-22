@@ -1,0 +1,70 @@
+{
+  "strategy_type": "ai_trading",
+  "language": "en",
+  "coin_source": {
+    "static_coins": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT"
+    ],
+    "excluded_coins": []
+  },
+  "indicators": {
+    "klines": {
+      "primary_timeframe": "1h",
+      "primary_count": 100,
+      "longer_timeframe": "4h",
+      "longer_count": 100,
+      "enable_multi_timeframe": true,
+      "selected_timeframes": [
+        "1h",
+        "4h"
+      ]
+    },
+    "enable_raw_klines": true,
+    "enable_ema": true,
+    "enable_macd": true,
+    "enable_rsi": true,
+    "enable_atr": true,
+    "enable_boll": true,
+    "enable_volume": true,
+    "enable_oi": false,
+    "enable_funding_rate": true,
+    "ema_periods": [
+      20,
+      50,
+      200
+    ],
+    "rsi_periods": [
+      14
+    ],
+    "atr_periods": [
+      14
+    ],
+    "boll_periods": [
+      20
+    ],
+    "external_data_sources": []
+  },
+  "custom_prompt": "Synthetic prompt used only for screenshots.",
+  "risk_control": {
+    "max_positions": 3,
+    "btc_eth_max_leverage": 10,
+    "altcoin_max_leverage": 5,
+    "position_percent": 10,
+    "max_margin_usage": 0.5,
+    "min_risk_reward_ratio": 2,
+    "min_confidence": 70
+  },
+  "prompt_sections": {
+    "role_definition": "Synthetic role definition.",
+    "trading_frequency": "Synthetic trading frequency.",
+    "entry_standards": "Synthetic entry standards.",
+    "decision_process": "Synthetic decision process."
+  },
+  "market_context": {
+    "overview": true,
+    "fear_greed": true,
+    "news_sentiment": false
+  }
+}

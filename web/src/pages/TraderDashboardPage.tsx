@@ -1,17 +1,17 @@
 import { useEffect, useState, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { mutate } from 'swr'
 import { api } from '../lib/api'
 import { ChartTabs } from '../components/charts/ChartTabs'
 import { DecisionCard } from '../components/trader/DecisionCard'
 import { PositionHistory } from '../components/trader/PositionHistory'
-import { ModelUsagePanel } from '../components/trader/ModelUsagePanel'
-import { PunkAvatar, getTraderAvatar } from '../components/common/PunkAvatar'
 import { confirmToast, notify } from '../lib/notify'
 import { formatPrice, formatQuantity } from '../utils/format'
 
 // Real holding duration (Item #31 / A1): seconds under a minute, minutes+seconds under an hour.
 function formatHoldingDuration(seconds?: number): string {
-  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return '-'
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0)
+    return '-'
   if (seconds < 60) return `${Math.floor(seconds)}s`
   const mins = Math.floor(seconds / 60)
   const secs = Math.floor(seconds % 60)
@@ -34,9 +34,24 @@ function formatUnrealizedPnl(value?: number): string {
   return `${sign}${value.toFixed(2)}`
 }
 import { t, type Language } from '../i18n/translations'
-import { LogOut, Loader2, Eye, EyeOff, Copy, Check } from 'lucide-react'
-import { DeepVoidBackground } from '../components/common/DeepVoidBackground'
+import {
+  LogOut,
+  Loader2,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
+  TriangleAlert,
+  Monitor,
+  Wallet,
+  CreditCard,
+  TrendingUp,
+  BarChart3,
+  Brain,
+  type LucideIcon,
+} from 'lucide-react'
 import { NofxSelect } from '../components/ui/select'
+import { PunkAvatar, getTraderAvatar } from '../components/common/PunkAvatar'
 import { GridRiskPanel } from '../components/strategy/GridRiskPanel'
 import {
   entrySourceLabel,
@@ -166,6 +181,15 @@ export function TraderDashboardPage({
   const [showWalletAddress, setShowWalletAddress] = useState<boolean>(false)
   const [copiedAddress, setCopiedAddress] = useState<boolean>(false)
 
+  // The shell owns the top bar; the trader switcher and run status render into
+  // its dashboard slot when present, otherwise stay on the page.
+  const [navSlot, setNavSlot] = useState<HTMLElement | null | undefined>(
+    undefined
+  )
+  useEffect(() => {
+    setNavSlot(document.getElementById('dash-header-slot'))
+  }, [])
+
   // Current positions pagination
   const [positionsPageSize, setPositionsPageSize] = useState<number>(20)
   const [positionsCurrentPage, setPositionsCurrentPage] = useState<number>(1)
@@ -261,44 +285,38 @@ export function TraderDashboardPage({
     }
   }
 
+  const traderSwitcher =
+    traders && traders.length > 0 ? (
+      <div
+        role="group"
+        aria-label={t('dashboardPage.switchTrader', language)}
+        className="max-w-[165px] px-2 py-1 rounded-md border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter text-xs font-medium text-nofx-text-main"
+      >
+        <NofxSelect
+          value={selectedTraderId || ''}
+          onChange={(val) => onTraderSelect(val)}
+          options={traders.map((t) => ({
+            value: t.trader_id,
+            label: t.trader_name,
+          }))}
+        />
+      </div>
+    ) : null
   // If API failed with error, show empty state (likely backend not running)
   if (tradersError) {
     return (
-      <div className="flex items-center justify-center min-h-[60vh] relative z-10">
-        <div className="text-center max-w-md mx-auto px-6">
-          <div
-            className="w-24 h-24 mx-auto mb-6 rounded-full flex items-center justify-center nofx-glass"
-            style={{
-              background: 'rgba(240, 185, 11, 0.1)',
-              borderColor: 'rgba(240, 185, 11, 0.3)',
-            }}
-          >
-            <svg
-              className="w-12 h-12 text-nofx-gold"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-              />
-            </svg>
-          </div>
-          <h2 className="text-2xl font-bold mb-3 text-nofx-text-main">
+      <div className="flex min-h-[60vh] items-center justify-center">
+        <div className="max-w-md text-center">
+          <DashboardStateIcon icon={TriangleAlert} />
+          <h2 className="mb-2 text-xl font-semibold text-nofx-text-main">
             {t('traderDashboard.connectionFailed', language)}
           </h2>
-          <p className="text-base mb-6 text-nofx-text-muted">
+          <p className="mb-5 text-sm text-nofx-text-muted">
             {t('traderDashboard.connectionFailedDesc', language)}
           </p>
-          <button
-            onClick={() => window.location.reload()}
-            className="px-6 py-3 rounded-lg font-semibold transition-all hover:scale-105 active:scale-95 nofx-glass border border-nofx-gold/30 text-nofx-gold hover:bg-nofx-gold/10"
-          >
+          <DashboardStateButton onClick={() => window.location.reload()}>
             {t('traderDashboard.retry', language)}
-          </button>
+          </DashboardStateButton>
         </div>
       </div>
     )
@@ -307,41 +325,18 @@ export function TraderDashboardPage({
   // If traders is loaded and empty, show empty state
   if (traders && traders.length === 0) {
     return (
-      <div className="flex items-center justify-center min-h-[60vh] relative z-10">
-        <div className="text-center max-w-md mx-auto px-6">
-          <div
-            className="w-24 h-24 mx-auto mb-6 rounded-full flex items-center justify-center nofx-glass"
-            style={{
-              background: 'rgba(240, 185, 11, 0.1)',
-              borderColor: 'rgba(240, 185, 11, 0.3)',
-            }}
-          >
-            <svg
-              className="w-12 h-12 text-nofx-gold"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-              />
-            </svg>
-          </div>
-          <h2 className="text-2xl font-bold mb-3 text-nofx-text-main">
+      <div className="flex min-h-[60vh] items-center justify-center">
+        <div className="max-w-md text-center">
+          <DashboardStateIcon icon={Monitor} />
+          <h2 className="mb-2 text-xl font-semibold text-nofx-text-main">
             {t('dashboardEmptyTitle', language)}
           </h2>
-          <p className="text-base mb-6 text-nofx-text-muted">
+          <p className="mb-5 text-sm text-nofx-text-muted">
             {t('dashboardEmptyDescription', language)}
           </p>
-          <button
-            onClick={onNavigateToTraders}
-            className="px-6 py-3 rounded-lg font-semibold transition-all hover:scale-105 active:scale-95 nofx-glass border border-nofx-gold/30 text-nofx-gold hover:bg-nofx-gold/10"
-          >
+          <DashboardStateButton onClick={onNavigateToTraders}>
             {t('goToTradersPage', language)}
-          </button>
+          </DashboardStateButton>
         </div>
       </div>
     )
@@ -350,88 +345,137 @@ export function TraderDashboardPage({
   // If traders is still loading or selectedTrader is not ready, show skeleton
   if (!selectedTrader) {
     return (
-      <div className="space-y-6 relative z-10">
-        <div className="nofx-glass p-6 animate-pulse">
-          <div className="h-8 w-48 mb-3 bg-nofx-bg/50 rounded"></div>
-          <div className="flex gap-4">
-            <div className="h-4 w-32 bg-nofx-bg/50 rounded"></div>
-            <div className="h-4 w-24 bg-nofx-bg/50 rounded"></div>
-            <div className="h-4 w-28 bg-nofx-bg/50 rounded"></div>
+      <div className="nofx-terminal nofx-dashboard">
+        <DashboardHeading language={language} />
+        <div className="nofx-dashboard-body">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-1.5">
+            {[24, 16, 20, 24].map((w) => (
+              <span
+                key={w}
+                className="inline-block h-3 rounded bg-nofx-bg-deeper animate-pulse"
+                style={{ width: w * 4 }}
+              />
+            ))}
           </div>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="nofx-glass p-5 animate-pulse">
-              <div className="h-4 w-24 mb-3 bg-nofx-bg/50 rounded"></div>
-              <div className="h-8 w-32 bg-nofx-bg/50 rounded"></div>
-            </div>
-          ))}
-        </div>
-        <div className="nofx-glass p-6 animate-pulse">
-          <div className="h-6 w-40 mb-4 bg-nofx-bg/50 rounded"></div>
-          <div className="h-64 w-full bg-nofx-bg/50 rounded"></div>
+          <div className="tm-rule" />
+          <div className="nofx-dashboard-metrics grid grid-cols-2 lg:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i}>
+                <div className="h-3 w-24 rounded bg-nofx-bg-deeper animate-pulse" />
+                <div className="mt-3 h-6 w-32 rounded bg-nofx-bg-deeper animate-pulse" />
+              </div>
+            ))}
+          </div>
+          <div className="tm-rule" />
+          <div className="h-72 animate-pulse bg-nofx-bg" />
         </div>
       </div>
     )
   }
 
   return (
-    <DeepVoidBackground className="min-h-screen pb-12" disableAnimation>
-      <div className="w-full px-4 md:px-8 relative z-10 pt-6">
-        {/* Trader Header */}
-        <div
-          className="mb-6 rounded-lg p-6 animate-scale-in nofx-glass group"
-          style={{
-            background:
-              'linear-gradient(135deg, rgba(15, 23, 42, 0.6) 0%, rgba(15, 23, 42, 0.4) 100%)',
-          }}
-        >
-          <div className="flex items-start justify-between mb-4">
-            <h2 className="text-2xl font-bold flex items-center gap-4 text-nofx-text-main">
-              <div className="relative">
-                <PunkAvatar
-                  seed={getTraderAvatar(
-                    selectedTrader.trader_id,
-                    selectedTrader.trader_name
-                  )}
-                  size={56}
-                  className="rounded-xl border-2 border-nofx-gold/30 shadow-[0_0_15px_rgba(240,185,11,0.2)]"
-                />
-                <div className="absolute -bottom-1 -right-1 w-4 h-4 bg-nofx-green rounded-full border-2 border-[#0B0E11] shadow-[0_0_8px_rgba(14,203,129,0.8)] animate-pulse" />
+    <div className="nofx-terminal nofx-dashboard">
+      {navSlot &&
+        createPortal(
+          <div className="flex items-center gap-2 text-xs text-nofx-text-muted">
+            {traderSwitcher}
+          </div>,
+          navSlot
+        )}
+      <DashboardHeading language={language} />
+      <div className="nofx-dashboard-body">
+        <div className="nofx-dashboard-trader">
+          <div className="flex min-w-0 items-start gap-4">
+            <div className="relative shrink-0">
+              <PunkAvatar
+                seed={getTraderAvatar(
+                  selectedTrader.trader_id,
+                  selectedTrader.trader_name
+                )}
+                size={56}
+                className="rounded-xl"
+              />
+              <span
+                className={`absolute -bottom-1 -right-1 h-4 w-4 rounded-full border-2 border-white ${
+                  selectedTrader.is_running
+                    ? 'bg-nofx-success'
+                    : 'bg-nofx-text-muted'
+                }`}
+              />
+            </div>
+            <div className="min-w-0">
+              <h2 className="flex flex-wrap items-center gap-3 text-2xl font-semibold tracking-tight text-nofx-text-main">
+                {selectedTrader.trader_name}
+                {navSlot === null && (
+                  <span className="flex items-center gap-2">
+                    {traderSwitcher}
+                  </span>
+                )}
+              </h2>
+              <div className="mt-1 flex items-center gap-2 text-xs text-nofx-text-muted">
+                <span className="h-1.5 w-1.5 rounded-full bg-nofx-gold" />
+                ID: {selectedTrader.trader_id.slice(0, 8)}...
               </div>
-              <div className="flex flex-col">
-                <span className="text-3xl tracking-tight text-nofx-text font-semibold">
-                  {selectedTrader.trader_name}
+              <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 pl-2 text-sm text-nofx-text-muted">
+                <span className="flex items-center gap-2">
+                  <span className="opacity-60">
+                    {t('dashboardPage.model', language)}:
+                  </span>
+                  <span className="rounded border border-nofx-gold/25 bg-nofx-gold/10 px-2 py-0.5 text-xs font-medium tracking-wide text-nofx-gold">
+                    {getModelDisplayName(
+                      selectedTrader.ai_model.split('_').pop() ||
+                        selectedTrader.ai_model
+                    )}
+                  </span>
                 </span>
-                <span className="text-xs font-mono text-nofx-text-muted opacity-60 flex items-center gap-2">
-                  <div className="w-1.5 h-1.5 bg-nofx-gold rounded-full" />
-                  ID: {selectedTrader.trader_id.slice(0, 8)}...
+                <span className="flex items-center gap-2">
+                  <span className="opacity-60">
+                    {t('dashboardPage.exchange', language)}:
+                  </span>
+                  <span className="font-medium text-nofx-text-main">
+                    {getExchangeDisplayNameFromList(
+                      selectedTrader.exchange_id,
+                      exchanges
+                    )}
+                  </span>
                 </span>
+                <span className="flex items-center gap-2">
+                  <span className="opacity-60">
+                    {t('dashboardPage.strategy', language)}:
+                  </span>
+                  <span className="font-medium tracking-wide text-nofx-gold">
+                    {selectedTrader.strategy_name ||
+                      t('dashboardPage.noStrategy', language)}
+                  </span>
+                </span>
+                {status && (
+                  <>
+                    <span className="hidden w-px h-3 bg-nofx-gold/15 md:block" />
+                    <span>
+                      {t('dashboardPage.cycles', language)}:{' '}
+                      <span className="text-nofx-text-main">
+                        {status.call_count}
+                      </span>
+                    </span>
+                    <span className="hidden w-px h-3 bg-nofx-gold/15 md:block" />
+                    <span>
+                      {t('dashboardPage.runtime', language)}:{' '}
+                      <span className="text-nofx-text-main">
+                        {status.runtime_minutes}{' '}
+                        {t('dashboardPage.minutes', language)}
+                      </span>
+                    </span>
+                  </>
+                )}
               </div>
-            </h2>
-
-            <div className="flex items-center gap-4">
-              {/* Trader Selector */}
-              {traders && traders.length > 0 && (
-                <div className="flex items-center gap-2 nofx-glass px-1 py-1 rounded-lg border border-white/5">
-                  <NofxSelect
-                    value={selectedTraderId || ''}
-                    onChange={(val) => onTraderSelect(val)}
-                    options={traders.map((t) => ({
-                      value: t.trader_id,
-                      label: t.trader_name,
-                    }))}
-                    className="bg-transparent text-sm font-medium cursor-pointer transition-colors text-nofx-text-main px-2 py-1"
-                  />
-                </div>
-              )}
-
-              {/* Wallet Address Display for Perp-DEX */}
               {exchanges && isPerpDex && (
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg nofx-glass border border-nofx-gold/20">
+                <div className="mt-3 flex items-center gap-2 text-xs text-nofx-text-muted">
+                  <span className="opacity-60">
+                    {t('dashboardPage.wallet', language)}:
+                  </span>
                   {walletAddress ? (
                     <>
-                      <span className="text-xs font-mono text-nofx-gold">
+                      <span className="font-mono text-nofx-text-main">
                         {showWalletAddress
                           ? walletAddress
                           : truncateAddress(walletAddress)}
@@ -439,7 +483,7 @@ export function TraderDashboardPage({
                       <button
                         type="button"
                         onClick={() => setShowWalletAddress(!showWalletAddress)}
-                        className="p-1 rounded hover:bg-white/10 transition-colors"
+                        className="rounded p-1 transition-colors hover:bg-nofx-bg-deeper hover:text-nofx-text-main"
                         title={
                           showWalletAddress
                             ? t('traderDashboard.hideAddress', language)
@@ -447,26 +491,26 @@ export function TraderDashboardPage({
                         }
                       >
                         {showWalletAddress ? (
-                          <EyeOff className="w-3.5 h-3.5 text-nofx-text-muted" />
+                          <EyeOff className="h-3.5 w-3.5" />
                         ) : (
-                          <Eye className="w-3.5 h-3.5 text-nofx-text-muted" />
+                          <Eye className="h-3.5 w-3.5" />
                         )}
                       </button>
                       <button
                         type="button"
                         onClick={handleCopyAddress}
-                        className="p-1 rounded hover:bg-white/10 transition-colors"
+                        className="rounded p-1 transition-colors hover:bg-nofx-bg-deeper hover:text-nofx-text-main"
                         title={t('traderDashboard.copyAddress', language)}
                       >
                         {copiedAddress ? (
-                          <Check className="w-3.5 h-3.5 text-nofx-green" />
+                          <Check className="h-3.5 w-3.5 text-nofx-success" />
                         ) : (
-                          <Copy className="w-3.5 h-3.5 text-nofx-text-muted" />
+                          <Copy className="h-3.5 w-3.5" />
                         )}
                       </button>
                     </>
                   ) : (
-                    <span className="text-xs text-nofx-text-muted">
+                    <span>
                       {t('traderDashboard.noAddressConfigured', language)}
                     </span>
                   )}
@@ -474,91 +518,30 @@ export function TraderDashboardPage({
               )}
             </div>
           </div>
-          <div className="flex items-center gap-6 text-sm flex-wrap text-nofx-text-muted font-mono pl-2">
-            <span className="flex items-center gap-2">
-              <span className="opacity-60">AI Model:</span>
-              <span
-                className="font-bold px-2 py-0.5 rounded text-xs tracking-wide"
-                style={{
-                  background: selectedTrader.ai_model.includes('qwen')
-                    ? 'rgba(192, 132, 252, 0.15)'
-                    : 'rgba(96, 165, 250, 0.15)',
-                  color: selectedTrader.ai_model.includes('qwen')
-                    ? '#c084fc'
-                    : '#60a5fa',
-                  border: `1px solid ${selectedTrader.ai_model.includes('qwen') ? '#c084fc' : '#60a5fa'}40`,
-                }}
-              >
-                {getModelDisplayName(
-                  selectedTrader.ai_model.split('_').pop() ||
-                    selectedTrader.ai_model
-                )}
-              </span>
-            </span>
-            <span className="w-px h-3 bg-white/10 hidden md:block" />
-            <span className="flex items-center gap-2">
-              <span className="opacity-60">Exchange:</span>
-              <span className="text-nofx-text-main font-semibold">
-                {getExchangeDisplayNameFromList(
-                  selectedTrader.exchange_id,
-                  exchanges
-                )}
-              </span>
-            </span>
-            <span className="w-px h-3 bg-white/10 hidden md:block" />
-            <span className="flex items-center gap-2">
-              <span className="opacity-60">Strategy:</span>
-              <span className="text-nofx-gold font-semibold tracking-wide">
-                {selectedTrader.strategy_name || 'No Strategy'}
-              </span>
-            </span>
-            {status && (
-              <div className="hidden md:contents">
-                <span className="w-px h-3 bg-white/10" />
-                <span>
-                  Cycles:{' '}
-                  <span className="text-nofx-text-main">
-                    {status.call_count}
-                  </span>
-                </span>
-                <span className="w-px h-3 bg-white/10" />
-                <span>
-                  Runtime:{' '}
-                  <span className="text-nofx-text-main">
-                    {status.runtime_minutes} min
-                  </span>
-                </span>
-              </div>
-            )}
-          </div>
         </div>
 
-        {/* Debug Info */}
-        <div className="mb-4 px-3 py-1.5 rounded bg-black/40 border border-white/5 text-[10px] font-mono text-nofx-text-muted flex justify-between items-center opacity-60 hover:opacity-100 transition-opacity">
-          <span style={{ color: '#0ECB81' }}>SYSTEM_STATUS::ONLINE</span>
+        <div className="nofx-dashboard-status">
+          <span className="text-nofx-success">SYSTEM_STATUS::ONLINE</span>
           {account ? (
-            <div className="flex gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <span>LAST_UPDATE::{lastUpdate}</span>
               <span>EQ::{account.total_equity?.toFixed(2)}</span>
               <span>PNL::{account.total_pnl?.toFixed(2)}</span>
             </div>
           ) : accountFailed ? (
-            <span style={{ color: '#F6465D' }}>
+            <span className="text-nofx-danger">
               {t('traderDashboard.accountFetchFailed', language)}
             </span>
           ) : (
-            <div className="flex gap-4">
-              <span className="inline-block w-32 h-3 rounded bg-white/5 animate-pulse" />
-              <span className="inline-block w-16 h-3 rounded bg-white/5 animate-pulse" />
-              <span className="inline-block w-16 h-3 rounded bg-white/5 animate-pulse" />
-            </div>
+            <span className="inline-block h-3 w-24 animate-pulse rounded bg-nofx-bg-deeper" />
           )}
         </div>
 
         {/* Account Overview */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+        <div className="nofx-dashboard-metrics grid grid-cols-2 gap-4 lg:grid-cols-4">
           <StatCard
             title={t('totalEquity', language)}
+            icon={Wallet}
             value={
               accountFailed && !account
                 ? '--'
@@ -566,12 +549,12 @@ export function TraderDashboardPage({
             }
             unit="USDT"
             change={account ? account.total_pnl_pct || 0 : undefined}
-            positive={(account?.total_pnl ?? 0) > 0}
-            icon="💰"
+            positive={(account?.total_pnl ?? 0) >= 0}
             loading={!account && !accountFailed}
           />
           <StatCard
             title={t('availableBalance', language)}
+            icon={CreditCard}
             value={
               accountFailed && !account
                 ? '--'
@@ -583,11 +566,11 @@ export function TraderDashboardPage({
                 ? '--'
                 : `${account?.available_balance && account?.total_equity ? ((account.available_balance / account.total_equity) * 100).toFixed(1) : '--'}% ${t('free', language)}`
             }
-            icon="💳"
             loading={!account && !accountFailed}
           />
           <StatCard
             title={t('totalPnL', language)}
+            icon={TrendingUp}
             value={
               accountFailed && !account
                 ? '--'
@@ -596,11 +579,11 @@ export function TraderDashboardPage({
             unit="USDT"
             change={account ? account.total_pnl_pct || 0 : undefined}
             positive={(account?.total_pnl ?? 0) >= 0}
-            icon="📈"
             loading={!account && !accountFailed}
           />
           <StatCard
             title={t('positions', language)}
+            icon={BarChart3}
             value={
               accountFailed && !account
                 ? '--'
@@ -612,35 +595,29 @@ export function TraderDashboardPage({
                 ? `${t('margin', language)}: --`
                 : `${t('margin', language)}: ${account?.margin_used_pct?.toFixed(1) ?? '--'}%`
             }
-            icon="📊"
             loading={!account && !accountFailed}
           />
         </div>
+        <div className="tm-rule" />
 
         {/* Grid Risk Panel - Only show for grid trading strategy */}
         {status?.strategy_type === 'grid_trading' && selectedTraderId && (
-          <div
-            className="mb-8 animate-slide-in"
-            style={{ animationDelay: '0.05s' }}
-          >
-            <GridRiskPanel
-              traderId={selectedTraderId}
-              language={language}
-              refreshInterval={5000}
-            />
-          </div>
+          <>
+            <div className="min-w-0">
+              <GridRiskPanel
+                traderId={selectedTraderId}
+                language={language}
+                refreshInterval={5000}
+              />
+            </div>
+            <div className="tm-rule" />
+          </>
         )}
 
-        {/* Main Content Area */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-          {/* Left Column: Charts + Positions */}
-          <div className="space-y-6">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
+          <DashboardSection className="p-0">
             {/* Chart Tabs (Equity / K-line) */}
-            <div
-              ref={chartSectionRef}
-              className="chart-container animate-slide-in scroll-mt-32 backdrop-blur-sm"
-              style={{ animationDelay: '0.1s' }}
-            >
+            <div ref={chartSectionRef} className="scroll-mt-24">
               <ChartTabs
                 traderId={selectedTrader.trader_id}
                 selectedSymbol={selectedChartSymbol}
@@ -648,123 +625,184 @@ export function TraderDashboardPage({
                 strategyId={selectedTrader.strategy_id}
               />
             </div>
+          </DashboardSection>
 
-            {/* Current Positions */}
-            <div
-              className="nofx-glass p-6 animate-slide-in relative overflow-hidden group"
-              style={{ animationDelay: '0.15s' }}
-            >
-              <div className="absolute top-0 right-0 p-3 opacity-10 group-hover:opacity-20 transition-opacity">
-                <div className="w-24 h-24 rounded-full bg-blue-500 blur-3xl" />
+          <DashboardSection className="nofx-dashboard-card flex min-h-0 flex-col p-0">
+            <div className="flex min-h-0 flex-1 flex-col p-4">
+              <div className="mb-4 flex items-center gap-3 border-b border-[var(--line)] pb-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#eef0ff] text-[#5b5bd6]">
+                  <Brain className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-base font-semibold text-nofx-text-main">
+                    {t('recentDecisions', language)}
+                  </h2>
+                  {decisions && decisions.length > 0 && (
+                    <div className="text-xs text-nofx-text-muted">
+                      {t('lastCycles', language, {
+                        count: decisions.length,
+                      })}
+                    </div>
+                  )}
+                </div>
+                <NofxSelect
+                  value={decisionsLimit}
+                  onChange={(val) => onDecisionsLimitChange(Number(val))}
+                  options={[
+                    { value: 5, label: '5' },
+                    { value: 10, label: '10' },
+                    { value: 20, label: '20' },
+                    { value: 50, label: '50' },
+                    { value: 100, label: '100' },
+                  ]}
+                  className="shrink-0 rounded-md border border-[rgba(25,36,52,0.14)] bg-white px-2 py-1 text-xs font-medium text-nofx-text-main"
+                />
               </div>
-              <div className="flex items-center justify-between mb-5 relative z-10">
-                <h2 className="text-lg font-bold flex items-center gap-2 text-nofx-text-main uppercase tracking-wide">
-                  <span className="text-blue-500">◈</span>{' '}
-                  {t('currentPositions', language)}
-                </h2>
-                {positions && positions.length > 0 && (
-                  <div className="text-xs px-2 py-1 rounded bg-nofx-gold/10 text-nofx-gold border border-nofx-gold/20 font-mono shadow-[0_0_10px_rgba(240,185,11,0.1)]">
-                    {positions.length} {t('active', language)}
+
+              <div
+                className="custom-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto pr-1"
+                style={{ maxHeight: 'calc(100vh - 280px)' }}
+              >
+                {decisions && decisions.length > 0 ? (
+                  decisions.map((decision, i) => (
+                    <DecisionCard
+                      key={i}
+                      decision={decision}
+                      language={language}
+                      onSymbolClick={handleSymbolClick}
+                    />
+                  ))
+                ) : decisionsFailed ? (
+                  <div className="py-10 text-center text-sm text-nofx-text-muted">
+                    {t('traderDashboard.decisionsFetchFailed', language)}
+                  </div>
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center py-10 text-center">
+                    <div className="text-sm font-semibold text-nofx-text-main">
+                      {t('noDecisionsYet', language)}
+                    </div>
+                    <div className="text-sm text-nofx-text-muted">
+                      {t('aiDecisionsWillAppear', language)}
+                    </div>
                   </div>
                 )}
               </div>
-              {positions && positions.length > 0 ? (
-                <div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead className="text-left border-b border-white/5">
-                        <tr>
-                          <th className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-left">
-                            {t('symbol', language)}
-                          </th>
-                          <th className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center">
-                            {t('side', language)}
-                          </th>
-                          <th className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center">
-                            {t('traderDashboard.action', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('entryPrice', language)}
-                          >
-                            {t('traderDashboard.entry', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('markPrice', language)}
-                          >
-                            {t('traderDashboard.mark', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right"
-                            title={t('quantity', language)}
-                          >
-                            {t('traderDashboard.qty', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('positionValue', language)}
-                          >
-                            {t('traderDashboard.value', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center hidden md:table-cell"
-                            title={t('leverage', language)}
-                          >
-                            {t('traderDashboard.lev', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right"
-                            title={t('unrealizedPnL', language)}
-                          >
-                            {t('traderDashboard.uPnL', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('currentPositionFields.fees', language)}
-                          >
-                            {t('currentPositionFields.fees', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center hidden md:table-cell"
-                            title={t('currentPositionFields.protection', language)}
-                          >
-                            {t('currentPositionFields.protection', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('currentPositionFields.margin', language)}
-                          >
-                            {t('currentPositionFields.margin', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('currentPositionFields.firstSeen', language)}
-                          >
-                            {t('currentPositionFields.firstSeen', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-center hidden md:table-cell"
-                            title="Holding duration since the real entry time"
-                          >
-                            {t('positionHistory.duration', language)}
-                          </th>
-                          <th
-                            className="px-1 pb-3 font-semibold text-nofx-text-muted whitespace-nowrap text-right hidden md:table-cell"
-                            title={t('liqPrice', language)}
-                          >
-                            {t('traderDashboard.liq', language)}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {paginatedPositions.map((pos, i) => {
-                          const fees = feeView(pos, language)
-                          const protection = protectionView(pos, language)
-                          return (
+            </div>
+          </DashboardSection>
+        </div>
+        <div className="tm-rule" />
+        <DashboardSection className="nofx-dashboard-card">
+          <div>
+            <div className="mb-2 flex items-baseline gap-2.5">
+              <span className="tm-px text-xs">
+                {t('currentPositions', language)}
+              </span>
+              {positions && positions.length > 0 && (
+                <span className="tm-sc">
+                  {positions.length} {t('active', language)}
+                </span>
+              )}
+            </div>
+            {positions && positions.length > 0 ? (
+              <div>
+                <div className="overflow-x-auto">
+                  <table className="nofx-dashboard-positions w-full">
+                    <thead className="text-left">
+                      <tr>
+                        <th className="whitespace-nowrap text-left">
+                          {t('symbol', language)}
+                        </th>
+                        <th className="whitespace-nowrap text-center">
+                          {t('side', language)}
+                        </th>
+                        <th className="whitespace-nowrap text-center">
+                          {t('traderDashboard.action', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('entryPrice', language)}
+                        >
+                          {t('traderDashboard.entry', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('markPrice', language)}
+                        >
+                          {t('traderDashboard.mark', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right"
+                          title={t('quantity', language)}
+                        >
+                          {t('traderDashboard.qty', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('positionValue', language)}
+                        >
+                          {t('traderDashboard.value', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-center hidden md:table-cell"
+                          title={t('leverage', language)}
+                        >
+                          {t('traderDashboard.lev', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right"
+                          title={t('unrealizedPnL', language)}
+                        >
+                          {t('traderDashboard.uPnL', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('currentPositionFields.fees', language)}
+                        >
+                          {t('currentPositionFields.fees', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-center hidden md:table-cell"
+                          title={t(
+                            'currentPositionFields.protection',
+                            language
+                          )}
+                        >
+                          {t('currentPositionFields.protection', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('currentPositionFields.margin', language)}
+                        >
+                          {t('currentPositionFields.margin', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('currentPositionFields.firstSeen', language)}
+                        >
+                          {t('currentPositionFields.firstSeen', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-center hidden md:table-cell"
+                          title="Holding duration since the real entry time"
+                        >
+                          {t('positionHistory.duration', language)}
+                        </th>
+                        <th
+                          className="whitespace-nowrap text-right hidden md:table-cell"
+                          title={t('liqPrice', language)}
+                        >
+                          {t('traderDashboard.liq', language)}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedPositions.map((pos, i) => {
+                        const fees = feeView(pos, language)
+                        const protection = protectionView(pos, language)
+                        return (
                           <tr
                             key={i}
-                            className="border-b border-white/5 last:border-0 transition-all hover:bg-white/5 cursor-pointer group/row"
+                            className="cursor-pointer"
                             onClick={() => {
                               setSelectedChartSymbol(pos.symbol)
                               setChartUpdateKey(Date.now())
@@ -776,12 +814,16 @@ export function TraderDashboardPage({
                               }
                             }}
                           >
-                            <td className="px-1 py-3 font-mono font-semibold whitespace-nowrap text-left text-nofx-text-main group-hover/row:text-white transition-colors">
+                            <td className="whitespace-nowrap text-left font-mono font-semibold text-nofx-text-main">
                               {pos.symbol}
                             </td>
-                            <td className="px-1 py-3 whitespace-nowrap text-center">
+                            <td className="whitespace-nowrap text-center">
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${pos.side === 'long' ? 'bg-nofx-green/10 text-nofx-green shadow-[0_0_8px_rgba(14,203,129,0.2)]' : 'bg-nofx-red/10 text-nofx-red shadow-[0_0_8px_rgba(246,70,93,0.2)]'}`}
+                                className={`rounded-sm px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                  pos.side === 'long'
+                                    ? 'bg-nofx-success/10 text-nofx-success'
+                                    : 'bg-nofx-danger/10 text-nofx-danger'
+                                }`}
                               >
                                 {t(
                                   pos.side === 'long' ? 'long' : 'short',
@@ -789,7 +831,7 @@ export function TraderDashboardPage({
                                 )}
                               </span>
                             </td>
-                            <td className="px-1 py-3 whitespace-nowrap text-center">
+                            <td className="whitespace-nowrap text-center">
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -800,74 +842,83 @@ export function TraderDashboardPage({
                                   )
                                 }}
                                 disabled={closingPosition === pos.symbol}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed mx-auto bg-nofx-red/10 text-nofx-red border border-nofx-red/30 hover:bg-nofx-red/20"
+                                className="mx-auto inline-flex items-center gap-1 rounded-sm border border-nofx-danger/30 bg-nofx-danger/10 px-2 py-1 text-[10px] font-semibold text-nofx-danger transition-colors hover:bg-nofx-danger/20 disabled:cursor-not-allowed disabled:opacity-50"
                                 title={t(
                                   'traderDashboard.closePosition',
                                   language
                                 )}
                               >
                                 {closingPosition === pos.symbol ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <Loader2 className="h-3 w-3 animate-spin" />
                                 ) : (
-                                  <LogOut className="w-3 h-3" />
+                                  <LogOut className="h-3 w-3" />
                                 )}
                                 {t('traderDashboard.close', language)}
                               </button>
                             </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
+                            <td className="whitespace-nowrap text-right font-mono text-nofx-text-main hidden md:table-cell">
                               {formatPrice(pos.entry_price)}
                             </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
+                            <td className="whitespace-nowrap text-right font-mono text-nofx-text-main hidden md:table-cell">
                               {formatPrice(pos.mark_price)}
                               {pos.snapshot_time_ms ? (
                                 <div className="text-[9px] font-normal text-nofx-text-muted">
-                                  @ {formatMoment(pos.snapshot_time_ms, language)}
+                                  @{' '}
+                                  {formatMoment(pos.snapshot_time_ms, language)}
                                 </div>
                               ) : null}
                             </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-main">
+                            <td className="whitespace-nowrap text-right font-mono text-nofx-text-main">
                               {formatQuantity(pos.quantity)}
                             </td>
-                            <td className="px-1 py-3 font-mono font-bold whitespace-nowrap text-right text-nofx-text-main hidden md:table-cell">
+                            <td className="whitespace-nowrap text-right font-mono font-semibold text-nofx-text-main hidden md:table-cell">
                               {(pos.quantity * pos.mark_price).toFixed(2)}
                             </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-center text-nofx-gold hidden md:table-cell">
+                            <td className="whitespace-nowrap text-center font-mono text-nofx-gold hidden md:table-cell">
                               {pos.leverage}x
                             </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right">
+                            <td className="whitespace-nowrap text-right font-mono">
                               <span
-                                className={`font-bold ${pos.unrealized_pnl >= 0 ? 'text-nofx-green shadow-nofx-green' : 'text-nofx-red shadow-nofx-red'}`}
-                                style={{
-                                  textShadow:
-                                    pos.unrealized_pnl >= 0
-                                      ? '0 0 10px rgba(14,203,129,0.3)'
-                                      : '0 0 10px rgba(246,70,93,0.3)',
-                                }}
+                                className={`font-semibold ${
+                                  pos.unrealized_pnl >= 0
+                                    ? 'text-nofx-success'
+                                    : 'text-nofx-danger'
+                                }`}
                               >
                                 {formatUnrealizedPnl(pos.unrealized_pnl)}
                               </span>
                             </td>
-                            {/* 已付 entry/exit/funding 费用（R5，可见） */}
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[10px] text-nofx-text-muted hidden md:table-cell">
+                            <td className="whitespace-nowrap text-right font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
                               <div>{fees.entry}</div>
                               <div>{fees.exit}</div>
-                              <div title={pos.funding_note || ''}>{fees.funding}</div>
-                              <div className="text-[8px]" title={pos.funding_note || ''}>
-                                {pos.funding_source || t('modelUsage.unavailable', language)}
+                              <div title={pos.funding_note || ''}>
+                                {fees.funding}
+                              </div>
+                              <div
+                                className="text-[8px]"
+                                title={pos.funding_note || ''}
+                              >
+                                {pos.funding_source ||
+                                  t('modelUsage.unavailable', language)}
                               </div>
                             </td>
-                            {/* 实际有效 SL/TP、状态与采集时刻 */}
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-center text-[10px] text-nofx-text-muted hidden md:table-cell">
+                            <td className="whitespace-nowrap text-center font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
                               <div>
-                                {t('currentPositionFields.stopLoss', language)} {protection.stopLoss}
+                                {t('currentPositionFields.stopLoss', language)}{' '}
+                                {protection.stopLoss}
                               </div>
                               <div>
-                                {t('currentPositionFields.takeProfit', language)} {protection.takeProfit}
+                                {t(
+                                  'currentPositionFields.takeProfit',
+                                  language
+                                )}{' '}
+                                {protection.takeProfit}
                               </div>
                               <div
                                 className={
-                                  pos.protection_confirmed && pos.protection_captured_at_ms
-                                    ? 'text-nofx-green'
+                                  pos.protection_confirmed &&
+                                  pos.protection_captured_at_ms
+                                    ? 'text-nofx-success'
                                     : 'text-nofx-gold'
                                 }
                                 title={pos.protection_reason || ''}
@@ -876,264 +927,236 @@ export function TraderDashboardPage({
                               </div>
                               {pos.protection_captured_at_ms ? (
                                 <div className="text-[8px]">
-                                  {t('currentPositionFields.capturedAt', language)} {protection.capturedAt}
+                                  {t(
+                                    'currentPositionFields.capturedAt',
+                                    language
+                                  )}{' '}
+                                  {protection.capturedAt}
                                 </div>
                               ) : null}
                             </td>
-                            {/* 保证金口径（估算） */}
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[10px] text-nofx-text-muted hidden md:table-cell">
+                            <td className="whitespace-nowrap text-right font-mono text-[10px] text-nofx-text-muted hidden md:table-cell">
                               {marginBasisLabel(pos, language)}
                             </td>
-                            {/* 首见时间与来源 */}
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-[9px] text-nofx-text-muted hidden md:table-cell">
+                            <td className="whitespace-nowrap text-right font-mono text-[9px] text-nofx-text-muted hidden md:table-cell">
                               {firstSeenLabel(pos, language)}
                             </td>
                             <td
-                              className="px-1 py-3 font-mono whitespace-nowrap text-center text-nofx-text-muted hidden md:table-cell"
+                              className="whitespace-nowrap text-center font-mono text-nofx-text-muted hidden md:table-cell"
                               title={
                                 pos.entry_time_ms
-                                  ? `opened ${new Date(pos.entry_time_ms).toLocaleString()} (${pos.entry_time_source || 'unknown'})`
-                                  : '入场时间待确认'
+                                  ? t('dashboardPage.entryOpened', language, {
+                                      time: new Date(
+                                        pos.entry_time_ms
+                                      ).toLocaleString(),
+                                      source:
+                                        pos.entry_time_source || 'unknown',
+                                    })
+                                  : t('dashboardPage.entryPending', language)
                               }
                             >
-                              <div>{pos.entry_time_ms ? formatHoldingDuration(pos.holding_seconds) : '入场时间待确认'}</div>
+                              <div>
+                                {pos.entry_time_ms
+                                  ? formatHoldingDuration(pos.holding_seconds)
+                                  : t('dashboardPage.entryPending', language)}
+                              </div>
                               <div className="text-[9px]">
-                                {t('currentPositionFields.entrySource', language)}: {entrySourceLabel(pos)}
+                                {t(
+                                  'currentPositionFields.entrySource',
+                                  language
+                                )}
+                                : {entrySourceLabel(pos)}
                               </div>
                             </td>
-                            <td className="px-1 py-3 font-mono whitespace-nowrap text-right text-nofx-text-muted hidden md:table-cell">
+                            <td className="whitespace-nowrap text-right font-mono text-nofx-text-muted hidden md:table-cell">
                               {formatPrice(pos.liquidation_price)}
                             </td>
                           </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                  {/* Pagination footer */}
-                  {totalPositions > 10 && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-4 mt-4 text-xs border-t border-white/5 text-nofx-text-muted">
-                      <span>
-                        {t('traderDashboard.showingPositions', language, {
-                          shown: paginatedPositions.length,
-                          total: totalPositions,
-                        })}
-                      </span>
-                      <div className="flex items-center gap-3">
-                        <div className="flex items-center gap-2">
-                          <span>{t('traderDashboard.perPage', language)}:</span>
-                          <NofxSelect
-                            value={positionsPageSize}
-                            onChange={(val) =>
-                              setPositionsPageSize(Number(val))
-                            }
-                            options={[
-                              { value: 20, label: '20' },
-                              { value: 50, label: '50' },
-                              { value: 100, label: '100' },
-                            ]}
-                            className="bg-black/40 border border-white/10 rounded px-2 py-1 text-xs text-nofx-text-main transition-colors"
-                          />
-                        </div>
-                        {totalPositionPages > 1 && (
-                          <div className="flex items-center gap-1">
-                            {[
-                              '«',
-                              '‹',
-                              `${positionsCurrentPage} / ${totalPositionPages}`,
-                              '›',
-                              '»',
-                            ].map((label, idx) => {
-                              const isText = idx === 2
-                              const isFirst = idx === 0
-                              const isPrev = idx === 1
-                              const isNext = idx === 3
-                              const isLast = idx === 4
-                              if (isText)
-                                return (
-                                  <span
-                                    key={idx}
-                                    className="px-3 text-nofx-text-main"
-                                  >
-                                    {label}
-                                  </span>
-                                )
-
-                              let onClick = () => {}
-                              let disabled = false
-
-                              if (isFirst) {
-                                onClick = () => setPositionsCurrentPage(1)
-                                disabled = positionsCurrentPage === 1
-                              }
-                              if (isPrev) {
-                                onClick = () =>
-                                  setPositionsCurrentPage((p) =>
-                                    Math.max(1, p - 1)
-                                  )
-                                disabled = positionsCurrentPage === 1
-                              }
-                              if (isNext) {
-                                onClick = () =>
-                                  setPositionsCurrentPage((p) =>
-                                    Math.min(totalPositionPages, p + 1)
-                                  )
-                                disabled =
-                                  positionsCurrentPage === totalPositionPages
-                              }
-                              if (isLast) {
-                                onClick = () =>
-                                  setPositionsCurrentPage(totalPositionPages)
-                                disabled =
-                                  positionsCurrentPage === totalPositionPages
-                              }
-
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {totalPositions > 10 && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--tm-hair)] pt-4 text-xs text-nofx-text-muted">
+                    <span>
+                      {t('traderDashboard.showingPositions', language, {
+                        shown: paginatedPositions.length,
+                        total: totalPositions,
+                      })}
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
+                        <span>{t('traderDashboard.perPage', language)}:</span>
+                        <NofxSelect
+                          value={positionsPageSize}
+                          onChange={(val) => setPositionsPageSize(Number(val))}
+                          options={[
+                            { value: 20, label: '20' },
+                            { value: 50, label: '50' },
+                            { value: 100, label: '100' },
+                          ]}
+                          className="rounded border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-2 py-1 text-xs text-nofx-text-main"
+                        />
+                      </div>
+                      {totalPositionPages > 1 && (
+                        <div className="flex items-center gap-1">
+                          {[
+                            '«',
+                            '‹',
+                            `${positionsCurrentPage} / ${totalPositionPages}`,
+                            '›',
+                            '»',
+                          ].map((label, idx) => {
+                            const isText = idx === 2
+                            const isFirst = idx === 0
+                            const isPrev = idx === 1
+                            const isNext = idx === 3
+                            const isLast = idx === 4
+                            if (isText)
                               return (
-                                <button
+                                <span
                                   key={idx}
-                                  onClick={onClick}
-                                  disabled={disabled}
-                                  className={`px-2 py-1 rounded transition-colors ${disabled ? 'opacity-30 cursor-not-allowed' : 'hover:bg-white/10 text-nofx-text-main bg-white/5'}`}
+                                  className="px-3 text-nofx-text-main"
                                 >
                                   {label}
-                                </button>
+                                </span>
                               )
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : positionsFailed ? (
-                <div className="text-center py-16 text-nofx-text-muted opacity-60">
-                  <div className="text-4xl mb-4">⚠️</div>
-                  <div className="text-lg font-semibold mb-2">
-                    {t('traderDashboard.positionsFetchFailed', language)}
-                  </div>
-                </div>
-              ) : (
-                <div className="text-center py-16 text-nofx-text-muted opacity-60">
-                  <div className="text-6xl mb-4 opacity-50 grayscale">📊</div>
-                  <div className="text-lg font-semibold mb-2">
-                    {t('noPositions', language)}
-                  </div>
-                  <div className="text-sm">
-                    {t('noActivePositions', language)}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
 
-          {/* Right Column: Recent Decisions */}
-          <div
-            className="nofx-glass p-6 animate-slide-in h-fit lg:sticky lg:top-24 lg:max-h-[calc(100vh-120px)] flex flex-col"
-            style={{ animationDelay: '0.2s' }}
-          >
-            {/* Header */}
-            <div className="flex items-center gap-3 mb-5 pb-4 border-b border-white/5 shrink-0">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center text-xl shadow-[0_4px_14px_rgba(99,102,241,0.4)]"
-                style={{
-                  background:
-                    'linear-gradient(135deg, #6366F1 0%, #8B5CF6 100%)',
-                }}
-              >
-                🧠
-              </div>
-              <div className="flex-1">
-                <h2 className="text-xl font-bold text-nofx-text-main">
-                  {t('recentDecisions', language)}
-                </h2>
-                {decisions && decisions.length > 0 && (
-                  <div className="text-xs text-nofx-text-muted">
-                    {t('lastCycles', language, { count: decisions.length })}
+                            let onClick = () => {}
+                            let disabled = false
+
+                            if (isFirst) {
+                              onClick = () => setPositionsCurrentPage(1)
+                              disabled = positionsCurrentPage === 1
+                            }
+                            if (isPrev) {
+                              onClick = () =>
+                                setPositionsCurrentPage((p) =>
+                                  Math.max(1, p - 1)
+                                )
+                              disabled = positionsCurrentPage === 1
+                            }
+                            if (isNext) {
+                              onClick = () =>
+                                setPositionsCurrentPage((p) =>
+                                  Math.min(totalPositionPages, p + 1)
+                                )
+                              disabled =
+                                positionsCurrentPage === totalPositionPages
+                            }
+                            if (isLast) {
+                              onClick = () =>
+                                setPositionsCurrentPage(totalPositionPages)
+                              disabled =
+                                positionsCurrentPage === totalPositionPages
+                            }
+
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={onClick}
+                                disabled={disabled}
+                                className={`rounded px-2 py-1 transition-colors ${
+                                  disabled
+                                    ? 'cursor-not-allowed opacity-30'
+                                    : 'bg-nofx-bg text-nofx-text-main hover:bg-nofx-bg-deeper'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
-              {/* Limit Selector */}
-              <NofxSelect
-                value={decisionsLimit}
-                onChange={(val) => onDecisionsLimitChange(Number(val))}
-                options={[
-                  { value: 5, label: '5' },
-                  { value: 10, label: '10' },
-                  { value: 20, label: '20' },
-                  { value: 50, label: '50' },
-                  { value: 100, label: '100' },
-                ]}
-                className="px-3 py-1.5 rounded-lg text-sm font-medium cursor-pointer transition-all bg-black/40 text-nofx-text-main border border-white/10 hover:border-nofx-accent"
-              />
-            </div>
-
-            {/* Decisions List - Scrollable */}
-            <div
-              className="space-y-4 overflow-y-auto pr-2 custom-scrollbar"
-              style={{ maxHeight: 'calc(100vh - 280px)' }}
-            >
-              {decisions && decisions.length > 0 ? (
-                decisions.map((decision, i) => (
-                  <DecisionCard
-                    key={i}
-                    decision={decision}
-                    language={language}
-                    onSymbolClick={handleSymbolClick}
-                  />
-                ))
-              ) : decisionsFailed ? (
-                <div className="py-16 text-center text-nofx-text-muted opacity-60">
-                  <div className="text-4xl mb-4">⚠️</div>
-                  <div className="text-lg font-semibold mb-2">
-                    {t('traderDashboard.decisionsFetchFailed', language)}
-                  </div>
+            ) : positionsFailed ? (
+              <div className="py-10 text-center text-sm text-nofx-text-muted">
+                {t('traderDashboard.positionsFetchFailed', language)}
+              </div>
+            ) : (
+              <div className="py-10 text-center">
+                <div className="text-sm font-semibold text-nofx-text-main">
+                  {t('noPositions', language)}
                 </div>
-              ) : (
-                <div className="py-16 text-center text-nofx-text-muted opacity-60">
-                  <div className="text-6xl mb-4 opacity-30 grayscale">🧠</div>
-                  <div className="text-lg font-semibold mb-2 text-nofx-text-main">
-                    {t('noDecisionsYet', language)}
-                  </div>
-                  <div className="text-sm">
-                    {t('aiDecisionsWillAppear', language)}
-                  </div>
+                <div className="text-sm text-nofx-text-muted">
+                  {t('noActivePositions', language)}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
-        </div>
+        </DashboardSection>
+        <div className="tm-rule" />
 
         {/* Position History Section */}
         {selectedTraderId && (
-          <div
-            className="nofx-glass p-6 animate-slide-in"
-            style={{ animationDelay: '0.25s' }}
-          >
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="text-xl font-bold flex items-center gap-2 text-nofx-text-main">
-                <span className="text-2xl">📜</span>
-                {t('positionHistory.title', language)}
-              </h2>
-            </div>
-            <PositionHistory traderId={selectedTraderId} />
-          </div>
-        )}
-
-        {/* 模型用量与费用（Item #31 / A8；interaction-spec §1 模型费用路径） */}
-        {selectedTraderId && (
-          <div
-            className="nofx-glass p-6 animate-slide-in"
-            style={{ animationDelay: '0.3s' }}
-          >
-            <ModelUsagePanel traderId={selectedTraderId} />
-          </div>
+          <>
+            <DashboardSection>
+              <div className="mb-3 flex items-baseline gap-2.5">
+                <span className="tm-px text-xs">
+                  {t('positionHistory.title', language)}
+                </span>
+              </div>
+              <PositionHistory traderId={selectedTraderId} />
+            </DashboardSection>
+          </>
         )}
       </div>
-    </DeepVoidBackground>
+    </div>
   )
 }
 
-// Stat Card Component - Deep Void Style
+function DashboardHeading({ language }: { language: Language }) {
+  return (
+    <div className="nofx-dashboard-heading">
+      <div>
+        <h1>{t('dashboardPage.title', language)}</h1>
+        <p>{t('dashboardPage.subtitle', language)}</p>
+      </div>
+    </div>
+  )
+}
+
+function DashboardSection({
+  children,
+  className,
+}: {
+  children: React.ReactNode
+  className?: string
+}) {
+  return <div className={`min-w-0 p-3 px-4 ${className ?? ''}`}>{children}</div>
+}
+
+function DashboardStateIcon({ icon: Icon }: { icon: LucideIcon }) {
+  return (
+    <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-nofx-gold/10 text-nofx-gold">
+      <Icon className="h-6 w-6" />
+    </div>
+  )
+}
+
+function DashboardStateButton({
+  onClick,
+  children,
+}: {
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-nofx-gold-highlight"
+    >
+      {children}
+    </button>
+  )
+}
+
 function StatCard({
   title,
   value,
@@ -1141,7 +1164,7 @@ function StatCard({
   change,
   positive,
   subtitle,
-  icon,
+  icon: Icon,
   loading,
 }: {
   title: string
@@ -1150,51 +1173,45 @@ function StatCard({
   change?: number
   positive?: boolean
   subtitle?: string
-  icon?: string
+  icon?: LucideIcon
   loading?: boolean
 }) {
   return (
-    <div className="group nofx-glass p-5 rounded-lg transition-all duration-300 hover:bg-white/5 hover:translate-y-[-2px] border border-white/5 hover:border-nofx-gold/20 relative overflow-hidden">
-      <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-10 transition-opacity text-4xl grayscale group-hover:grayscale-0">
-        {icon}
-      </div>
-      <div className="text-xs mb-2 font-mono uppercase tracking-wider text-nofx-text-muted flex items-center gap-2">
-        {title}
-      </div>
+    <div className="group relative overflow-hidden">
+      {Icon && (
+        <Icon className="absolute right-4 top-4 h-9 w-9 text-[#dbe3ef] transition-colors group-hover:text-[#c2cfe2]" />
+      )}
+      <div className="tm-sc">{title}</div>
       {loading ? (
-        <div className="space-y-2">
-          <div className="h-7 w-24 rounded bg-white/5 animate-pulse" />
-          <div className="h-3 w-16 rounded bg-white/5 animate-pulse" />
+        <div className="mt-2.5 space-y-2">
+          <div className="h-6 w-24 animate-pulse rounded bg-nofx-bg-deeper" />
+          <div className="h-3 w-16 animate-pulse rounded bg-nofx-bg-deeper" />
         </div>
       ) : (
         <>
-          <div className="flex items-baseline gap-1 mb-1">
-            <div className="text-2xl font-bold font-mono text-nofx-text-main tracking-tight group-hover:text-white transition-colors">
-              {value}
-            </div>
+          <div className="tm-mono mt-2.5 flex items-baseline gap-1.5 text-nofx-text-main">
+            <span>{value}</span>
             {unit && (
-              <span className="text-xs font-mono text-nofx-text-muted opacity-60">
+              <span className="text-xs font-medium text-nofx-text-muted">
                 {unit}
               </span>
             )}
           </div>
           {change !== undefined && (
-            <div className="flex items-center gap-1">
-              <div
-                className={`text-sm mono font-bold flex items-center gap-1 ${positive ? 'text-nofx-green' : 'text-nofx-red'}`}
-              >
-                <span>{positive ? '▲' : '▼'}</span>
-                <span>
-                  {positive ? '+' : ''}
-                  {change.toFixed(2)}%
-                </span>
-              </div>
+            <div
+              className={`mt-1 flex items-center gap-1 text-xs font-semibold ${
+                positive ? 'text-nofx-success' : 'text-nofx-danger'
+              }`}
+            >
+              <span>{positive ? '▲' : '▼'}</span>
+              <span>
+                {positive ? '+' : ''}
+                {change.toFixed(2)}%
+              </span>
             </div>
           )}
           {subtitle && (
-            <div className="text-xs mt-2 mono text-nofx-text-muted opacity-80">
-              {subtitle}
-            </div>
+            <div className="mt-2 text-xs text-nofx-text-muted">{subtitle}</div>
           )}
         </>
       )}

@@ -1,5 +1,6 @@
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
+import { BrandLogo } from './BrandLogo'
 import { Container } from './Container'
 
 interface HeaderProps {
@@ -10,64 +11,27 @@ export function Header({ simple = false }: HeaderProps) {
   const { language, setLanguage } = useLanguage()
 
   return (
-    <header className="glass sticky top-0 z-50 backdrop-blur-xl">
+    <header className="sticky top-0 z-50 border-b border-[var(--line)] bg-white">
       <Container className="py-4">
         <div className="flex items-center justify-between">
-          {/* Left - Logo and Title */}
           <div className="flex items-center gap-3">
-            <div className="flex items-center justify-center">
-              <img src="/icons/nofx.svg" alt="NoFx Logo" className="w-8 h-8" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold" style={{ color: '#EAECEF' }}>
-                {t('appTitle', language)}
-              </h1>
-              {!simple && (
-                <p className="text-xs mono" style={{ color: '#848E9C' }}>
-                  {t('subtitle', language)}
-                </p>
-              )}
-            </div>
+            <BrandLogo />
+            {!simple && (
+              <p className="text-xs mono text-[var(--muted)]">
+                {t('subtitle', language)}
+              </p>
+            )}
           </div>
-
-          {/* Right - Language Toggle (always show) */}
-          <div
-            className="flex gap-1 rounded p-1"
-            style={{ background: '#1E2329' }}
-          >
-            <button
-              onClick={() => setLanguage('zh')}
-              className="px-3 py-1.5 rounded text-xs font-semibold transition-all"
-              style={
-                language === 'zh'
-                  ? { background: '#F0B90B', color: '#000' }
-                  : { background: 'transparent', color: '#848E9C' }
-              }
-            >
-              中文
-            </button>
-            <button
-              onClick={() => setLanguage('en')}
-              className="px-3 py-1.5 rounded text-xs font-semibold transition-all"
-              style={
-                language === 'en'
-                  ? { background: '#F0B90B', color: '#000' }
-                  : { background: 'transparent', color: '#848E9C' }
-              }
-            >
-              EN
-            </button>
-            <button
-              onClick={() => setLanguage('id')}
-              className="px-3 py-1.5 rounded text-xs font-semibold transition-all"
-              style={
-                language === 'id'
-                  ? { background: '#F0B90B', color: '#000' }
-                  : { background: 'transparent', color: '#848E9C' }
-              }
-            >
-              ID
-            </button>
+          <div className="nofx-nav-language" aria-label="Language">
+            {(['zh', 'en'] as const).map((code) => (
+              <button
+                key={code}
+                onClick={() => setLanguage(code)}
+                aria-pressed={language === code}
+              >
+                {code === 'zh' ? '中文' : 'EN'}
+              </button>
+            ))}
           </div>
         </div>
       </Container>

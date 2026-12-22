@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import useSWR from 'swr'
 import { api } from '../../lib/api'
@@ -15,18 +15,14 @@ import { t } from '../../i18n/translations'
 import { useAuth } from '../../contexts/AuthContext'
 import { TraderConfigModal } from './TraderConfigModal'
 import { buildTraderUpdateRequest } from './traderUpdateRequest'
-import { DeepVoidBackground } from '../common/DeepVoidBackground'
 import { ExchangeConfigModal } from './ExchangeConfigModal'
 import { TelegramConfigModal } from './TelegramConfigModal'
 import { ModelConfigModal } from './ModelConfigModal'
 import { buildModelConfigPayload } from '../../lib/modelConfigPayload'
 import { ConfigStatusGrid } from './ConfigStatusGrid'
 import { TradersList } from './TradersList'
-import {
-  Bot,
-  Plus,
-  MessageCircle,
-} from 'lucide-react'
+import { Plus, MessageCircle, RefreshCw } from 'lucide-react'
+import './ConfigPage.css'
 import { confirmToast } from '../../lib/notify'
 import { toast } from 'sonner'
 
@@ -48,12 +44,23 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   const [editingTrader, setEditingTrader] = useState<any>(null)
   const [allModels, setAllModels] = useState<AIModel[]>([])
   const [allExchanges, setAllExchanges] = useState<Exchange[]>([])
-  const [exchangeAccountStates, setExchangeAccountStates] = useState<Record<string, ExchangeAccountState>>({})
-  const [isExchangeAccountStatesLoading, setIsExchangeAccountStatesLoading] = useState(false)
+  const [exchangeAccountStates, setExchangeAccountStates] = useState<
+    Record<string, ExchangeAccountState>
+  >({})
+  const [isExchangeAccountStatesLoading, setIsExchangeAccountStatesLoading] =
+    useState(false)
   const [supportedModels, setSupportedModels] = useState<AIModel[]>([])
-  const [visibleTraderAddresses, setVisibleTraderAddresses] = useState<Set<string>>(new Set())
-  const [visibleExchangeAddresses, setVisibleExchangeAddresses] = useState<Set<string>>(new Set())
+  const [visibleTraderAddresses, setVisibleTraderAddresses] = useState<
+    Set<string>
+  >(new Set())
+  const [visibleExchangeAddresses, setVisibleExchangeAddresses] = useState<
+    Set<string>
+  >(new Set())
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const pendingTraderToggles = useRef(new Set<string>())
+  const [togglingTraderIds, setTogglingTraderIds] = useState<Set<string>>(
+    () => new Set()
+  )
 
   const loadConfigs = async () => {
     if (!user || !token) {
@@ -64,17 +71,13 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
 
     setIsExchangeAccountStatesLoading(true)
     try {
-      const [
-        modelConfigs,
-        exchangeConfigs,
-        models,
-        accountStateResponse,
-      ] = await Promise.all([
-        api.getModelConfigs(),
-        api.getExchangeConfigs(),
-        api.getSupportedModels(),
-        api.getExchangeAccountState().catch(() => ({ states: {} })),
-      ])
+      const [modelConfigs, exchangeConfigs, models, accountStateResponse] =
+        await Promise.all([
+          api.getModelConfigs(),
+          api.getExchangeConfigs(),
+          api.getSupportedModels(),
+          api.getExchangeAccountState().catch(() => ({ states: {} })),
+        ])
       setAllModels(modelConfigs)
       setAllExchanges(exchangeConfigs)
       setExchangeAccountStates(accountStateResponse.states || {})
@@ -86,7 +89,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
 
   // Toggle wallet address visibility for a trader
   const toggleTraderAddressVisibility = (traderId: string) => {
-    setVisibleTraderAddresses(prev => {
+    setVisibleTraderAddresses((prev) => {
       const next = new Set(prev)
       if (next.has(traderId)) {
         next.delete(traderId)
@@ -99,7 +102,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
 
   // Toggle wallet address visibility for an exchange
   const toggleExchangeAddressVisibility = (exchangeId: string) => {
-    setVisibleExchangeAddresses(prev => {
+    setVisibleExchangeAddresses((prev) => {
       const next = new Set(prev)
       if (next.has(exchangeId)) {
         next.delete(exchangeId)
@@ -109,7 +112,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       return next
     })
   }
-
 
   // Copy wallet address to clipboard
   const handleCopyAddress = async (id: string, address: string) => {
@@ -122,17 +124,18 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     }
   }
 
-  const { data: traders, mutate: mutateTraders, isLoading: isTradersLoading } = useSWR<TraderInfo[]>(
-    user && token ? 'traders' : null,
-    api.getTraders,
-    { refreshInterval: 5000 }
-  )
+  const {
+    data: traders,
+    mutate: mutateTraders,
+    isLoading: isTradersLoading,
+  } = useSWR<TraderInfo[]>(user && token ? 'traders' : null, api.getTraders, {
+    refreshInterval: 5000,
+  })
 
   useEffect(() => {
-    loadConfigs()
-      .catch((error) => {
-        console.error('Failed to load configs:', error)
-      })
+    loadConfigs().catch((error) => {
+      console.error('Failed to load configs:', error)
+    })
   }, [user, token])
 
   useEffect(() => {
@@ -142,7 +145,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       })
     }
     window.addEventListener('agent-config-refresh', handleRefresh)
-    return () => window.removeEventListener('agent-config-refresh', handleRefresh)
+    return () =>
+      window.removeEventListener('agent-config-refresh', handleRefresh)
   }, [user, token])
 
   const configuredModels =
@@ -197,7 +201,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   }
 
   const getExchangeUsageInfo = (exchangeId: string) => {
-    const usingTraders = traders?.filter((tr) => tr.exchange_id === exchangeId) || []
+    const usingTraders =
+      traders?.filter((tr) => tr.exchange_id === exchangeId) || []
     const runningCount = usingTraders.filter((tr) => tr.is_running).length
     const totalCount = usingTraders.length
     return { runningCount, totalCount, usingTraders }
@@ -318,6 +323,10 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   }
 
   const handleToggleTrader = async (traderId: string, running: boolean) => {
+    if (pendingTraderToggles.current.has(traderId)) return
+    pendingTraderToggles.current.add(traderId)
+    setTogglingTraderIds(new Set(pendingTraderToggles.current))
+
     try {
       if (running) {
         // N2: the stop endpoint returns a localized InFlightOrderStopWarning
@@ -340,16 +349,29 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       await mutateTraders()
     } catch (error) {
       console.error('Failed to toggle trader:', error)
-      const message = error instanceof Error && error.message ? error.message : t('operationFailed', language)
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : t('operationFailed', language)
       toast.error(message)
+    } finally {
+      pendingTraderToggles.current.delete(traderId)
+      setTogglingTraderIds(new Set(pendingTraderToggles.current))
     }
   }
 
-  const handleToggleCompetition = async (traderId: string, currentShowInCompetition: boolean) => {
+  const handleToggleCompetition = async (
+    traderId: string,
+    currentShowInCompetition: boolean
+  ) => {
     try {
       const newValue = !currentShowInCompetition
       await api.toggleCompetition(traderId, newValue)
-      toast.success(newValue ? t('aiTradersToast.showInCompetition', language) : t('aiTradersToast.hideInCompetition', language))
+      toast.success(
+        newValue
+          ? t('aiTradersToast.showInCompetition', language)
+          : t('aiTradersToast.hideInCompetition', language)
+      )
 
       await mutateTraders()
     } catch (error) {
@@ -359,17 +381,13 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   }
 
   const handleModelClick = (modelId: string) => {
-    if (!isModelInUse(modelId)) {
-      setEditingModel(modelId)
-      setShowModelModal(true)
-    }
+    setEditingModel(modelId)
+    setShowModelModal(true)
   }
 
   const handleExchangeClick = (exchangeId: string) => {
-    if (!isExchangeInUse(exchangeId)) {
-      setEditingExchange(exchangeId)
-      setShowExchangeModal(true)
-    }
+    setEditingExchange(exchangeId)
+    setShowExchangeModal(true)
   }
 
   const handleDeleteConfig = async <T extends { id: string }>(config: {
@@ -477,15 +495,16 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           allModels?.map((m) =>
             m.id === modelId
               ? {
-                ...m,
-                apiKey,
-                customApiUrl: customApiUrl || '',
-                customModelName: customModelName || '',
-                reasoningEffort: reasoningEffort || m.reasoningEffort || 'low',
-                contextWindow: contextWindow ?? m.contextWindow,
-                maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
-                enabled: true,
-              }
+                  ...m,
+                  apiKey,
+                  customApiUrl: customApiUrl || '',
+                  customModelName: customModelName || '',
+                  reasoningEffort:
+                    reasoningEffort || m.reasoningEffort || 'low',
+                  contextWindow: contextWindow ?? m.contextWindow,
+                  maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
+                  enabled: true,
+                }
               : m
           ) || []
       } else {
@@ -589,7 +608,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         }
 
         await api.updateExchangeConfigsEncrypted(request)
-      toast.success(t('aiTradersToast.exchangeConfigUpdated', language))
+        toast.success(t('aiTradersToast.exchangeConfigUpdated', language))
       } else {
         const createRequest = {
           exchange_type: exchangeType,
@@ -609,7 +628,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         }
 
         await api.createExchangeEncrypted(createRequest)
-      toast.success(t('aiTradersToast.exchangeCreated', language))
+        toast.success(t('aiTradersToast.exchangeCreated', language))
       }
 
       const refreshedExchanges = await api.getExchangeConfigs()
@@ -633,78 +652,36 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     setShowExchangeModal(true)
   }
 
+  const handleRefresh = () => {
+    loadConfigs().catch((error) => {
+      console.error('Failed to refresh configs:', error)
+    })
+    void mutateTraders()
+  }
+
+  const runningCount = (traders || []).filter((tr) => tr.is_running).length
+  const tradersStatus = isTradersLoading
+    ? t('tradersWorkbench.checkingTraders', language)
+    : runningCount === 0
+      ? t('tradersWorkbench.noTraderRunning', language)
+      : runningCount === 1
+        ? t('tradersWorkbench.oneTraderRunning', language)
+        : t('tradersWorkbench.tradersRunning', language, {
+            count: runningCount,
+          })
+
   return (
-    <DeepVoidBackground className="py-8" disableAnimation>
-      <div className="w-full px-4 md:px-8 space-y-8 animate-fade-in">
-        {/* Header - Terminal Style */}
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-white/10 pb-6">
-          <div className="flex items-center gap-4">
-            <div className="relative group">
-              <div className="absolute -inset-1 bg-nofx-gold/20 rounded-xl blur opacity-0 group-hover:opacity-100 transition duration-500"></div>
-              <div className="w-12 h-12 md:w-14 md:h-14 rounded-xl flex items-center justify-center bg-black border border-nofx-gold/30 text-nofx-gold relative z-10 shadow-[0_0_15px_rgba(240,185,11,0.1)]">
-                <Bot className="w-6 h-6 md:w-7 md:h-7" />
-              </div>
-            </div>
-            <div>
-              <h1 className="text-2xl md:text-3xl font-bold font-mono tracking-tight text-white flex items-center gap-3 uppercase">
-                {t('aiTraders', language)}
-                <span className="text-xs font-mono font-normal px-2 py-0.5 rounded bg-nofx-gold/10 text-nofx-gold border border-nofx-gold/20 tracking-wider">
-                  {traders?.length || 0} ACTIVE_NODES
-                </span>
-              </h1>
-              <p className="text-xs font-mono text-zinc-500 uppercase tracking-widest mt-1 ml-1 flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
-                SYSTEM_READY
-              </p>
-            </div>
-          </div>
-
-          <div className="flex gap-2 w-full md:w-auto overflow-x-auto pb-1 md:pb-0 hide-scrollbar">
-            <button
-              onClick={handleAddModel}
-              className="px-4 py-2 rounded text-xs font-mono uppercase tracking-wider transition-all border border-zinc-700 bg-black/20 text-zinc-400 hover:text-white hover:border-zinc-500 whitespace-nowrap backdrop-blur-sm"
-            >
-              <div className="flex items-center gap-2">
-                <Plus className="w-3 h-3" />
-                <span>MODELS_CONFIG</span>
-              </div>
-            </button>
-
-            <button
-              onClick={handleAddExchange}
-              className="px-4 py-2 rounded text-xs font-mono uppercase tracking-wider transition-all border border-zinc-700 bg-black/20 text-zinc-400 hover:text-white hover:border-zinc-500 whitespace-nowrap backdrop-blur-sm"
-            >
-              <div className="flex items-center gap-2">
-                <Plus className="w-3 h-3" />
-                <span>EXCHANGE_KEYS</span>
-              </div>
-            </button>
-
-            <button
-              onClick={() => setShowTelegramModal(true)}
-              className="px-4 py-2 rounded text-xs font-mono uppercase tracking-wider transition-all border border-sky-900/50 bg-black/20 text-sky-500 hover:text-sky-300 hover:border-sky-700 whitespace-nowrap backdrop-blur-sm"
-            >
-              <div className="flex items-center gap-2">
-                <MessageCircle className="w-3 h-3" />
-                <span>TELEGRAM_BOT</span>
-              </div>
-            </button>
-
-            <button
-              onClick={() => setShowCreateModal(true)}
-              disabled={configuredModels.length === 0 || configuredExchanges.length === 0}
-              className="group relative px-6 py-2 rounded text-xs font-bold font-mono uppercase tracking-wider transition-all disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap overflow-hidden bg-nofx-gold text-black hover:bg-yellow-400 shadow-[0_0_20px_rgba(240,185,11,0.2)] hover:shadow-[0_0_30px_rgba(240,185,11,0.4)]"
-            >
-              <span className="relative z-10 flex items-center gap-2">
-                <Plus className="w-4 h-4" />
-                {t('createTrader', language)}
-              </span>
-              <div className="absolute inset-0 bg-white/20 translate-y-full group-hover:translate-y-0 transition-transform duration-300"></div>
-            </button>
-          </div>
+    <div className="config-page traders-workbench">
+      <header className="config-page-heading">
+        <div>
+          <span className="config-eyebrow">
+            {t('tradersWorkbench.eyebrow', language)}
+          </span>
+          <h1>{t('tradersWorkbench.title', language)}</h1>
+          <p>{t('tradersWorkbench.subtitle', language)}</p>
         </div>
-
-        {/* Configuration Status Grid */}
+      </header>
+      <div className="config-content">
         <ConfigStatusGrid
           configuredModels={configuredModels}
           configuredExchanges={configuredExchanges}
@@ -721,7 +698,36 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           onExchangeClick={handleExchangeClick}
           onToggleExchangeAddress={toggleExchangeAddressVisibility}
           onCopyAddress={handleCopyAddress}
+          onAddModel={handleAddModel}
+          onAddExchange={handleAddExchange}
         />
+        <div className="config-content-heading">
+          <div>
+            <h2>{t('tradersWorkbench.yourTraders', language)}</h2>
+            <p>{t('tradersWorkbench.yourTradersHint', language)}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowTelegramModal(true)}
+              className="config-refresh"
+            >
+              <MessageCircle size={14} />{' '}
+              {t('tradersWorkbench.telegram', language)}
+            </button>
+            <button
+              type="button"
+              className="config-refresh"
+              disabled={isExchangeAccountStatesLoading}
+              onClick={handleRefresh}
+            >
+              <RefreshCw size={14} />{' '}
+              {isExchangeAccountStatesLoading
+                ? t('tradersWorkbench.refreshing', language)
+                : t('tradersWorkbench.refresh', language)}
+            </button>
+          </div>
+        </div>
 
         {/* Traders List */}
         <TradersList
@@ -730,8 +736,27 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           allExchanges={allExchanges}
           configuredModelsCount={configuredModels.length}
           configuredExchangesCount={configuredExchanges.length}
+          status={tradersStatus}
+          summary={t('tradersWorkbench.connectionsSummary', language, {
+            models: configuredModels.length,
+            exchanges: configuredExchanges.length,
+          })}
+          action={
+            <button
+              type="button"
+              className="config-primary"
+              onClick={() => setShowCreateModal(true)}
+              disabled={
+                configuredModels.length === 0 ||
+                configuredExchanges.length === 0
+              }
+            >
+              <Plus size={14} /> {t('createTrader', language)}
+            </button>
+          }
           visibleTraderAddresses={visibleTraderAddresses}
           copiedId={copiedId}
+          togglingTraderIds={togglingTraderIds}
           language={language}
           onTraderSelect={onTraderSelect}
           onNavigate={(path) => navigate(path)}
@@ -742,76 +767,76 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           onToggleTraderAddress={toggleTraderAddressVisibility}
           onCopyAddress={handleCopyAddress}
         />
-
-        {/* Create Trader Modal */}
-        {showCreateModal && (
-          <TraderConfigModal
-            isOpen={showCreateModal}
-            isEditMode={false}
-            availableModels={enabledModels}
-            availableExchanges={enabledExchanges}
-            onSave={handleCreateTrader}
-            onClose={() => setShowCreateModal(false)}
-          />
-        )}
-
-        {/* Edit Trader Modal */}
-        {showEditModal && editingTrader && (
-          <TraderConfigModal
-            // 换交易员时强制重新挂载，避免同 ID 缺字段或复用实例时沿用上一个表单
-            key={editingTrader.trader_id}
-            isOpen={showEditModal}
-            isEditMode={true}
-            traderData={editingTrader}
-            availableModels={enabledModels}
-            availableExchanges={enabledExchanges}
-            onSave={handleSaveEditTrader}
-            onClose={() => {
-              setShowEditModal(false)
-              setEditingTrader(null)
-            }}
-          />
-        )}
-
-        {/* Model Configuration Modal */}
-        {showModelModal && (
-          <ModelConfigModal
-            allModels={supportedModels}
-            configuredModels={allModels}
-            editingModelId={editingModel}
-            onSave={handleSaveModelConfig}
-            onDelete={handleDeleteModelConfig}
-            onClose={() => {
-              setShowModelModal(false)
-              setEditingModel(null)
-            }}
-            language={language}
-          />
-        )}
-
-        {/* Exchange Configuration Modal */}
-        {showExchangeModal && (
-          <ExchangeConfigModal
-            allExchanges={allExchanges}
-            editingExchangeId={editingExchange}
-            onSave={handleSaveExchangeConfig}
-            onDelete={handleDeleteExchangeConfig}
-            onClose={() => {
-              setShowExchangeModal(false)
-              setEditingExchange(null)
-            }}
-            language={language}
-          />
-        )}
-
-        {/* Telegram Bot Modal */}
-        {showTelegramModal && (
-          <TelegramConfigModal
-            onClose={() => setShowTelegramModal(false)}
-            language={language}
-          />
-        )}
       </div>
-    </DeepVoidBackground>
+
+      {/* Create Trader Modal */}
+      {showCreateModal && (
+        <TraderConfigModal
+          isOpen={showCreateModal}
+          isEditMode={false}
+          availableModels={enabledModels}
+          availableExchanges={enabledExchanges}
+          onSave={handleCreateTrader}
+          onClose={() => setShowCreateModal(false)}
+        />
+      )}
+
+      {/* Edit Trader Modal */}
+      {showEditModal && editingTrader && (
+        <TraderConfigModal
+          // 换交易员时强制重新挂载，避免同 ID 缺字段或复用实例时沿用上一个表单
+          key={editingTrader.trader_id}
+          isOpen={showEditModal}
+          isEditMode={true}
+          traderData={editingTrader}
+          availableModels={enabledModels}
+          availableExchanges={enabledExchanges}
+          onSave={handleSaveEditTrader}
+          onClose={() => {
+            setShowEditModal(false)
+            setEditingTrader(null)
+          }}
+        />
+      )}
+
+      {/* Model Configuration Modal */}
+      {showModelModal && (
+        <ModelConfigModal
+          allModels={supportedModels}
+          configuredModels={allModels}
+          editingModelId={editingModel}
+          onSave={handleSaveModelConfig}
+          onDelete={handleDeleteModelConfig}
+          onClose={() => {
+            setShowModelModal(false)
+            setEditingModel(null)
+          }}
+          language={language}
+        />
+      )}
+
+      {/* Exchange Configuration Modal */}
+      {showExchangeModal && (
+        <ExchangeConfigModal
+          allExchanges={allExchanges}
+          editingExchangeId={editingExchange}
+          onSave={handleSaveExchangeConfig}
+          onDelete={handleDeleteExchangeConfig}
+          onClose={() => {
+            setShowExchangeModal(false)
+            setEditingExchange(null)
+          }}
+          language={language}
+        />
+      )}
+
+      {/* Telegram Bot Modal */}
+      {showTelegramModal && (
+        <TelegramConfigModal
+          onClose={() => setShowTelegramModal(false)}
+          language={language}
+        />
+      )}
+    </div>
   )
 }

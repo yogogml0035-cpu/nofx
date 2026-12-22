@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "title": "Synthetic market news headline for screenshots",
+      "url": "https://example.test/news/1",
+      "source": "Synthetic Wire",
+      "published_at": 1760000000,
+      "sentiment": "positive"
+    }
+  ],
+  "count": 1
+}

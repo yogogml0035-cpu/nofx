@@ -80,15 +80,15 @@ export interface DecisionAction {
   quantity: number
   leverage: number
   price: number
-  close_percent?: number  // Partial-close ratio (close_*_partial actions)
-  stop_loss?: number      // Stop loss price
-  take_profit?: number    // Take profit price
-  confidence?: number     // AI confidence (0-100)
-  reasoning?: string      // Brief reasoning
+  close_percent?: number // Partial-close ratio (close_*_partial actions)
+  stop_loss?: number // Stop loss price
+  take_profit?: number // Take profit price
+  confidence?: number // AI confidence (0-100)
+  reasoning?: string // Brief reasoning
   order_id: number
   // 大整数订单 ID 的十进制字符串（JS number 超过 2^53 会丢精度，Item #31 / A3）
   order_id_string?: string
-  invalidation?: string   // 开仓证伪条件原文（A5）
+  invalidation?: string // 开仓证伪条件原文（A5）
   // 保护动作结果（A4）
   protection_result?: string
   protection_status?: string // applied / unchanged / rejected / pending
@@ -178,10 +178,10 @@ export interface TraderConfigData {
   trader_name: string
   ai_model: string
   exchange_id: string
-  strategy_id?: string  // 策略ID
-  strategy_name?: string  // 策略名称
+  strategy_id?: string // 策略ID
+  strategy_name?: string // 策略名称
   is_cross_margin: boolean
-  show_in_competition: boolean  // 是否在竞技场显示
+  show_in_competition: boolean // 是否在竞技场显示
   scan_interval_minutes: number
   initial_balance: number
   is_running: boolean
@@ -326,78 +326,4 @@ export interface GridRiskInfo {
   // Breakout state
   breakout_level: string
   breakout_direction: string
-}
-
-// ===== Item #31 / A8：模型用量与费用（/api/ai-usage）=====
-
-export interface AIUsageRecord {
-  id: number
-  trader_id: string
-  decision_id?: number
-  cycle_number?: number
-  call_id?: string
-  attempt?: number
-  model?: string
-  provider?: string
-  request_id?: string
-  finish_reason?: string
-  prompt_tokens?: number
-  completion_tokens?: number
-  total_tokens?: number
-  reasoning_tokens?: number
-  cached_tokens?: number
-  usage_present?: boolean
-  usage_source?: string // provider / unavailable
-  request_hash?: string
-  response_hash?: string
-  started_at?: string
-  ended_at?: string
-  duration_ms?: number
-  result?: string // success / error / timeout
-  error_message?: string
-}
-
-export interface AIUsageAttempt {
-  id: number
-  call_id?: string
-  trader_id: string
-  decision_id?: number
-  cycle_number?: number
-  attempt?: number
-  model?: string
-  provider?: string
-  request_id?: string
-  total_tokens?: number
-  prompt_tokens?: number
-  completion_tokens?: number
-  usage_present?: boolean
-  usage_source?: string
-  started_at?: string
-  ended_at?: string
-  duration_ms?: number
-  result?: string
-  error_message?: string
-}
-
-export interface AICharge {
-  id: number
-  trader_id: string
-  decision_id?: number
-  model: string
-  provider: string
-  cost_usd: number
-  source?: string // estimate / bill / unavailable
-  pricing_rule?: string
-  created_at?: string
-}
-
-export interface AIUsageResponse {
-  trader_id: string
-  usage_records: AIUsageRecord[]
-  usage_attempts: AIUsageAttempt[]
-  charges: AICharge[]
-  charges_total_usd: number
-  charges_source?: string // estimate / bill / unavailable
-  currency?: string
-  note?: string
 }

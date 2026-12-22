@@ -13,6 +13,29 @@ import {
 } from './boardUtils'
 import { BoardTable } from './BoardTable'
 
+function ChangeCell({ pct }: { pct: number | undefined }) {
+  if (pct === undefined) return '—'
+  return (
+    <span
+      className={`font-semibold ${pct >= 0 ? 'text-nofx-success' : 'text-nofx-danger'}`}
+    >
+      {`${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`}
+    </span>
+  )
+}
+
+function RateCell({ rate }: { rate: number | undefined }) {
+  const text = formatFundingRate(rate)
+  if (!rate) return text
+  return (
+    <span
+      className={`font-semibold ${rate > 0 ? 'text-nofx-success' : 'text-nofx-danger'}`}
+    >
+      {text}
+    </span>
+  )
+}
+
 export type ChangeBoardMode = 'gainers' | 'losers'
 export type FundingBoardMode = 'positive' | 'negative'
 
@@ -47,10 +70,7 @@ export function ChangeBoard({
     price: s.mark_price
       ? s.mark_price.toLocaleString(undefined, { maximumFractionDigits: 6 })
       : '—',
-    change:
-      s.change_24h_pct === undefined
-        ? '—'
-        : `${s.change_24h_pct >= 0 ? '+' : ''}${s.change_24h_pct.toFixed(2)}%`,
+    change: <ChangeCell pct={s.change_24h_pct} />,
     volume: formatCompactNumber(s.volume_24h),
   }))
 
@@ -113,10 +133,7 @@ export function VolumeBoard({
       ? s.mark_price.toLocaleString(undefined, { maximumFractionDigits: 6 })
       : '—',
     volume: formatCompactNumber(s.volume_24h),
-    change:
-      s.change_24h_pct === undefined
-        ? '—'
-        : `${s.change_24h_pct >= 0 ? '+' : ''}${s.change_24h_pct.toFixed(2)}%`,
+    change: <ChangeCell pct={s.change_24h_pct} />,
   }))
 
   return (
@@ -180,7 +197,7 @@ export function FundingBoard({
 
   const rows = sorted.map((s) => ({
     symbol: s.display || s.symbol,
-    rate: formatFundingRate(s.funding_rate),
+    rate: <RateCell rate={s.funding_rate} />,
     price: s.mark_price
       ? s.mark_price.toLocaleString(undefined, { maximumFractionDigits: 6 })
       : '—',

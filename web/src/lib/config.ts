@@ -1,6 +1,7 @@
 export interface SystemConfig {
   initialized: boolean
   beta_mode?: boolean
+  setup_token_required?: boolean
 }
 
 let configPromise: Promise<SystemConfig> | null = null

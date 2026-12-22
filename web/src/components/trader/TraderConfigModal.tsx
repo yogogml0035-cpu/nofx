@@ -1,8 +1,23 @@
 import { useState, useEffect, useRef } from 'react'
-import type { AIModel, Exchange, CreateTraderRequest, Strategy, TraderConfigData } from '../../types'
+import type {
+  AIModel,
+  Exchange,
+  CreateTraderRequest,
+  Strategy,
+  TraderConfigData,
+} from '../../types'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
-import { Pencil, Plus, X as IconX, Sparkles, ExternalLink, UserPlus } from 'lucide-react'
+import {
+  Pencil,
+  Plus,
+  X as IconX,
+  Sparkles,
+  ExternalLink,
+  UserPlus,
+  Eye,
+  LockKeyhole,
+} from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
 import { NofxSelect } from '../ui/select'
 import { parseInitialBalance } from './traderUpdateRequest'
@@ -20,18 +35,22 @@ function getShortName(fullName: string): string {
 }
 
 function getStrategyAIConfig(strategy: Strategy) {
-  return strategy.config.ai_config || (
-    strategy.config.coin_source && strategy.config.risk_control
+  return (
+    strategy.config.ai_config ||
+    (strategy.config.coin_source && strategy.config.risk_control
       ? {
           coin_source: strategy.config.coin_source,
           risk_control: strategy.config.risk_control,
         }
-      : null
+      : null)
   )
 }
 
 // 交易所注册链接配置：仅 Gate 保留推荐位（D4），其余为官方注册页
-const EXCHANGE_REGISTRATION_LINKS: Record<string, { url: string; hasReferral?: boolean }> = {
+const EXCHANGE_REGISTRATION_LINKS: Record<
+  string,
+  { url: string; hasReferral?: boolean }
+> = {
   binance: { url: 'https://www.binance.com/join' },
   okx: { url: 'https://www.okx.com/join' },
   bybit: { url: 'https://www.bybit.com/register' },
@@ -99,6 +118,7 @@ export function TraderConfigModal({
   onSave,
 }: TraderConfigModalProps) {
   const { language } = useLanguage()
+  const isReadOnly = isEditMode && Boolean(traderData?.is_running)
   // 首屏就按真实配置初始化，避免隐藏中的交易员先闪一下“显示”再被 effect 改成“隐藏”。
   const [formData, setFormData] = useState<FormState>(() =>
     traderData
@@ -108,7 +128,9 @@ export function TraderConfigModal({
   const [isSaving, setIsSaving] = useState(false)
   const [strategies, setStrategies] = useState<Strategy[]>([])
   // 已用哪个 trader 初始化过表单；首屏由 useState 初始化器完成，effect 只处理切换/重开。
-  const initializedTraderID = useRef<string | null>(traderData?.trader_id ?? null)
+  const initializedTraderID = useRef<string | null>(
+    traderData?.trader_id ?? null
+  )
   // 用户是否亲手选过策略（包括“手动配置”的空选项）。空值与“还没选”必须区分，
   // 否则策略列表请求返回时会把用户明确选择的空策略覆盖成默认激活策略。
   const strategyTouched = useRef(false)
@@ -117,16 +139,19 @@ export function TraderConfigModal({
   useEffect(() => {
     const fetchStrategies = async () => {
       try {
-        const result = await httpClient.get<{ strategies: Strategy[] }>('/api/strategies')
+        const result = await httpClient.get<{ strategies: Strategy[] }>(
+          '/api/strategies'
+        )
         if (result.success && result.data?.strategies) {
           const strategyList = result.data.strategies
           setStrategies(strategyList)
           // 创建模式没有选策略时默认选中激活的策略。用函数式更新并检查当前值：
           // 请求返回前用户已经手动选过策略（包括空选项）时，不能覆盖用户的选择。
           if (!isEditMode) {
-            setFormData(prev => {
+            setFormData((prev) => {
               if (strategyTouched.current || prev.strategy_id) return prev
-              const fallbackStrategy = strategyList.find(s => s.is_active) || strategyList[0]
+              const fallbackStrategy =
+                strategyList.find((s) => s.is_active) || strategyList[0]
               return fallbackStrategy
                 ? { ...prev, strategy_id: fallbackStrategy.id }
                 : prev
@@ -177,10 +202,12 @@ export function TraderConfigModal({
   if (!isOpen) return null
 
   const handleInputChange = (field: keyof FormState, value: any) => {
+    if (isReadOnly) return
     setFormData((prev) => ({ ...prev, [field]: value }))
   }
 
   const handleExchangeChange = (exchangeId: string) => {
+    if (isReadOnly) return
     setFormData((prev) => ({ ...prev, exchange_id: exchangeId }))
   }
 
@@ -195,6 +222,7 @@ export function TraderConfigModal({
     parsedInitialBalance !== traderData?.initial_balance
 
   const handleSave = async () => {
+    if (isReadOnly) return
     if (!onSave) return
     // 保存按钮已按同样的条件禁用；这里再拦一次，别的入口触发保存时也绕不过校验
     if (isEditMode && !initialBalanceValid) return
@@ -217,17 +245,18 @@ export function TraderConfigModal({
 
       await onSave(saveData)
     } catch (error) {
-       console.error(t('saveFailed', language) + ':', error)
+      console.error(t('saveFailed', language) + ':', error)
     } finally {
       setIsSaving(false)
     }
   }
 
-  const selectedStrategy = strategies.find(s => s.id === formData.strategy_id)
+  const selectedStrategy = strategies.find((s) => s.id === formData.strategy_id)
   // 扫描节奏由扫描间隔决定；只有间隔正好等于某个 K 线周期时才对收线对齐。
   // 主周期只用于分析取数，不再决定多久决策一次（2026-11-27 修订 D17）。
   // 网格策略的循环带着突破/回撤/日亏检查，后端固定封顶 5 分钟，这里显示实际生效的节奏。
-  const isGridStrategy = selectedStrategy?.config.strategy_type === 'grid_trading'
+  const isGridStrategy =
+    selectedStrategy?.config.strategy_type === 'grid_trading'
   const normalizedScanMinutes = normalizeScanIntervalMinutes(
     formData.scan_interval_minutes
   )
@@ -237,52 +266,76 @@ export function TraderConfigModal({
   const alignedScanTimeframe = scanTimeframeForMinutes(effectiveScanMinutes)
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 backdrop-blur-sm p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 overflow-y-auto">
       <div
-        className="bg-[#1E2329] border border-[#2B3139] rounded-xl shadow-2xl max-w-2xl w-full my-8"
+        className="bg-nofx-bg-lighter border border-nofx-gold/20 rounded-xl shadow-2xl max-w-2xl w-full my-8"
         style={{ maxHeight: 'calc(100vh - 4rem)' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b border-[#2B3139] bg-gradient-to-r from-[#1E2329] to-[#252B35] sticky top-0 z-10 rounded-t-xl">
+        <div className="flex items-center justify-between p-6 border-b border-nofx-gold/20 bg-nofx-bg-lighter sticky top-0 z-10 rounded-t-xl">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-[#F0B90B] to-[#E1A706] flex items-center justify-center text-black">
-              {isEditMode ? (
+            <div className="w-10 h-10 rounded-lg bg-nofx-gold flex items-center justify-center text-white">
+              {isReadOnly ? (
+                <Eye className="w-5 h-5" />
+              ) : isEditMode ? (
                 <Pencil className="w-5 h-5" />
               ) : (
                 <Plus className="w-5 h-5" />
               )}
             </div>
             <div>
-              <h2 className="text-xl font-bold text-[#EAECEF]">
-                {isEditMode ? t('editTrader', language) : t('createTrader', language)}
+              <h2 className="text-xl font-bold text-nofx-text">
+                {isReadOnly
+                  ? t('traderConfigView.traderConfig', language)
+                  : isEditMode
+                    ? t('editTrader', language)
+                    : t('createTrader', language)}
               </h2>
-              <p className="text-sm text-[#848E9C] mt-1">
-                {isEditMode ? t('editTraderConfig', language) : t('selectStrategyAndConfigParams', language)}
+              <p className="text-sm text-nofx-text-muted mt-1">
+                {isReadOnly
+                  ? t('traderConfigView.configInfo', language, {
+                      name: formData.trader_name,
+                    })
+                  : isEditMode
+                    ? t('editTraderConfig', language)
+                    : t('selectStrategyAndConfigParams', language)}
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="w-8 h-8 rounded-lg text-[#848E9C] hover:text-[#EAECEF] hover:bg-[#2B3139] transition-colors flex items-center justify-center"
+            className="w-8 h-8 rounded-lg text-nofx-text-muted hover:text-nofx-text hover:bg-nofx-bg-deeper transition-colors flex items-center justify-center"
           >
             <IconX className="w-4 h-4" />
           </button>
         </div>
 
         {/* Content */}
-        <div
-          className="p-6 space-y-6 overflow-y-auto"
+        <fieldset
+          disabled={isReadOnly}
+          className="m-0 min-w-0 border-0 p-6 space-y-6 overflow-y-auto"
           style={{ maxHeight: 'calc(100vh - 16rem)' }}
         >
+          {isReadOnly && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-sm border border-nofx-gold/25 bg-nofx-gold/10 px-3.5 py-3 text-sm text-nofx-text-main"
+            >
+              <LockKeyhole className="mt-0.5 h-4 w-4 shrink-0 text-nofx-gold" />
+              <span>{t('traderConfigView.runningReadOnly', language)}</span>
+            </div>
+          )}
+
           {/* Basic Info */}
-          <div className="bg-[#0B0E11] border border-[#2B3139] rounded-lg p-5">
-            <h3 className="text-lg font-semibold text-[#EAECEF] mb-5 flex items-center gap-2">
-              <span className="text-[#F0B90B]">1</span> {t('basicConfig', language)}
+          <div className="bg-nofx-bg border border-nofx-gold/20 rounded-lg p-5">
+            <h3 className="text-lg font-semibold text-nofx-text mb-5 flex items-center gap-2">
+              <span className="text-nofx-gold">1</span>{' '}
+              {t('basicConfig', language)}
             </h3>
             <div className="space-y-4">
               <div>
-                <label className="text-sm text-[#EAECEF] block mb-2">
+                <label className="text-sm text-nofx-text block mb-2">
                   {t('traderNameRequired', language)}
                 </label>
                 <input
@@ -291,21 +344,21 @@ export function TraderConfigModal({
                   onChange={(e) =>
                     handleInputChange('trader_name', e.target.value)
                   }
-                  className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none"
-                   placeholder={t('enterTraderNamePlaceholder', language)}
+                  disabled={isReadOnly}
+                  className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
+                  placeholder={t('enterTraderNamePlaceholder', language)}
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="text-sm text-[#EAECEF] block mb-2">
-                  {t('aiModelRequired', language)}
+                  <label className="text-sm text-nofx-text block mb-2">
+                    {t('aiModelRequired', language)}
                   </label>
                   <NofxSelect
                     value={formData.ai_model}
-                    onChange={(val) =>
-                      handleInputChange('ai_model', val)
-                    }
-                    className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF]"
+                    onChange={(val) => handleInputChange('ai_model', val)}
+                    disabled={isReadOnly}
+                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
                     options={availableModels.map((model) => ({
                       value: model.id,
                       label: getShortName(model.name || model.id).toUpperCase(),
@@ -313,58 +366,69 @@ export function TraderConfigModal({
                   />
                 </div>
                 <div>
-                  <label className="text-sm text-[#EAECEF] block mb-2">
-                  {t('exchangeRequired', language)}
+                  <label className="text-sm text-nofx-text block mb-2">
+                    {t('exchangeRequired', language)}
                   </label>
                   <NofxSelect
                     value={formData.exchange_id}
                     onChange={handleExchangeChange}
-                    className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF]"
+                    disabled={isReadOnly}
+                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
                     options={availableExchanges.map((exchange) => ({
                       value: exchange.id,
-                      label: getShortName(exchange.name || exchange.exchange_type || exchange.id).toUpperCase()
-                        + (exchange.account_name ? ` - ${exchange.account_name}` : ''),
+                      label:
+                        getShortName(
+                          exchange.name || exchange.exchange_type || exchange.id
+                        ).toUpperCase() +
+                        (exchange.account_name
+                          ? ` - ${exchange.account_name}`
+                          : ''),
                     }))}
                   />
                   {/* Exchange Registration Link */}
-                  {formData.exchange_id && (() => {
-                    // Find the selected exchange to get its type
-                    const selectedExchange = availableExchanges.find(e => e.id === formData.exchange_id)
-                    const exchangeType = selectedExchange?.exchange_type?.toLowerCase() || ''
-                    const regLink = EXCHANGE_REGISTRATION_LINKS[exchangeType]
-                    if (!regLink) return null
-                    return (
-                      <a
-                        href={regLink.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-2 inline-flex items-center gap-1.5 text-xs text-[#848E9C] hover:text-[#F0B90B] transition-colors"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>{t('noExchangeAccount', language)}</span>
-                        {regLink.hasReferral && (
-                          <span className="px-1.5 py-0.5 bg-[#F0B90B]/10 text-[#F0B90B] rounded text-[10px]">
-                            {t('discount', language)}
-                          </span>
-                        )}
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )
-                  })()}
+                  {formData.exchange_id &&
+                    (() => {
+                      // Find the selected exchange to get its type
+                      const selectedExchange = availableExchanges.find(
+                        (e) => e.id === formData.exchange_id
+                      )
+                      const exchangeType =
+                        selectedExchange?.exchange_type?.toLowerCase() || ''
+                      const regLink = EXCHANGE_REGISTRATION_LINKS[exchangeType]
+                      if (!regLink) return null
+                      return (
+                        <a
+                          href={regLink.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-2 inline-flex items-center gap-1.5 text-xs text-nofx-text-muted hover:text-nofx-gold transition-colors"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>{t('noExchangeAccount', language)}</span>
+                          {regLink.hasReferral && (
+                            <span className="px-1.5 py-0.5 bg-nofx-gold/10 text-nofx-gold rounded-sm text-[10px]">
+                              {t('discount', language)}
+                            </span>
+                          )}
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )
+                    })()}
                 </div>
               </div>
             </div>
           </div>
 
           {/* Strategy Selection */}
-          <div className="bg-[#0B0E11] border border-[#2B3139] rounded-lg p-5">
-            <h3 className="text-lg font-semibold text-[#EAECEF] mb-5 flex items-center gap-2">
-              <span className="text-[#F0B90B]">2</span> {t('selectTradingStrategy', language)}
-              <Sparkles className="w-4 h-4 text-[#F0B90B]" />
+          <div className="bg-nofx-bg border border-nofx-gold/20 rounded-lg p-5">
+            <h3 className="text-lg font-semibold text-nofx-text mb-5 flex items-center gap-2">
+              <span className="text-nofx-gold">2</span>{' '}
+              {t('selectTradingStrategy', language)}
+              <Sparkles className="w-4 h-4 text-nofx-gold" />
             </h3>
             <div className="space-y-4">
               <div>
-                <label className="text-sm text-[#EAECEF] block mb-2">
+                <label className="text-sm text-nofx-text block mb-2">
                   {t('useStrategy', language)}
                 </label>
                 <NofxSelect
@@ -373,83 +437,114 @@ export function TraderConfigModal({
                     strategyTouched.current = true
                     handleInputChange('strategy_id', val)
                   }}
-                  className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF]"
+                  disabled={isReadOnly}
+                  className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
                   options={[
                     { value: '', label: t('noStrategyManual', language) },
                     ...strategies.map((strategy) => ({
                       value: strategy.id,
-                      label: strategy.name + (strategy.is_active ? t('strategyActive', language) : '') + (strategy.is_default ? t('strategyDefault', language) : ''),
+                      label:
+                        strategy.name +
+                        (strategy.is_active
+                          ? t('strategyActive', language)
+                          : '') +
+                        (strategy.is_default
+                          ? t('strategyDefault', language)
+                          : ''),
                     })),
                   ]}
                 />
                 {strategies.length === 0 && (
-                    <p className="text-xs text-[#848E9C] mt-2">
-                      {t('noStrategyHint', language)}
+                  <p className="text-xs text-nofx-text-muted mt-2">
+                    {t('noStrategyHint', language)}
                   </p>
                 )}
               </div>
 
               {/* Strategy Preview */}
               {selectedStrategy && (
-                <div className="mt-3 p-4 bg-[#1E2329] border border-[#2B3139] rounded-lg">
+                <div className="mt-3 p-4 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-lg">
                   <div className="flex items-center gap-2 mb-2">
-                    <span className="text-[#F0B90B] text-sm font-medium">
+                    <span className="text-nofx-gold text-sm font-medium">
                       {t('strategyDetails', language)}
                     </span>
                     {selectedStrategy.is_active && (
-                      <span className="px-2 py-0.5 bg-green-500/20 text-green-400 text-xs rounded">
+                      <span className="px-2 py-0.5 bg-nofx-success/20 text-nofx-success text-xs rounded-sm">
                         {t('activating', language)}
                       </span>
                     )}
                   </div>
-                  <p className="text-sm text-[#848E9C] mb-2">
-                    {selectedStrategy.description || (language === 'zh' ? '无描述' : 'No description')}
+                  <p className="text-sm text-nofx-text-muted mb-2">
+                    {selectedStrategy.description ||
+                      (language === 'zh' ? '无描述' : 'No description')}
                   </p>
-                  {selectedStrategy.config.strategy_type === 'grid_trading' && selectedStrategy.config.grid_config ? (
-                    <div className="grid grid-cols-2 gap-2 text-xs text-[#848E9C]">
-                      <div>{language === 'zh' ? '交易对' : 'Symbol'}: {selectedStrategy.config.grid_config.symbol || '-'}</div>
-                      <div>{language === 'zh' ? '网格数' : 'Grids'}: {selectedStrategy.config.grid_config.grid_count}</div>
-                    </div>
-                  ) : (() => {
-                    const aiConfig = getStrategyAIConfig(selectedStrategy)
-                    if (!aiConfig) return null
-                    return (
-                      <div className="grid grid-cols-2 gap-2 text-xs text-[#848E9C]">
-                        <div>
-                          {t('coinSource', language)}: {(aiConfig.coin_source.static_coins?.length || 0) > 0
-                            ? (language === 'zh' ? `自选 ${aiConfig.coin_source.static_coins!.length} 个标的` : `${aiConfig.coin_source.static_coins!.length} selected symbols`)
-                            : (language === 'zh' ? '自选标的' : 'Selected symbols')}
-                        </div>
-                        <div>
-                          {t('marginLimit', language)}: {((aiConfig.risk_control?.max_margin_usage || 0.9) * 100).toFixed(0)}%
-                        </div>
+                  {selectedStrategy.config.strategy_type === 'grid_trading' &&
+                  selectedStrategy.config.grid_config ? (
+                    <div className="grid grid-cols-2 gap-2 text-xs text-nofx-text-muted">
+                      <div>
+                        {language === 'zh' ? '交易对' : 'Symbol'}:{' '}
+                        {selectedStrategy.config.grid_config.symbol || '-'}
                       </div>
-                    )
-                  })()}
+                      <div>
+                        {language === 'zh' ? '网格数' : 'Grids'}:{' '}
+                        {selectedStrategy.config.grid_config.grid_count}
+                      </div>
+                    </div>
+                  ) : (
+                    (() => {
+                      const aiConfig = getStrategyAIConfig(selectedStrategy)
+                      if (!aiConfig) return null
+                      return (
+                        <div className="grid grid-cols-2 gap-2 text-xs text-nofx-text-muted">
+                          <div>
+                            {t('coinSource', language)}:{' '}
+                            {(aiConfig.coin_source.static_coins?.length || 0) >
+                            0
+                              ? language === 'zh'
+                                ? `自选 ${aiConfig.coin_source.static_coins!.length} 个标的`
+                                : `${aiConfig.coin_source.static_coins!.length} selected symbols`
+                              : language === 'zh'
+                                ? '自选标的'
+                                : 'Selected symbols'}
+                          </div>
+                          <div>
+                            {t('marginLimit', language)}:{' '}
+                            {(
+                              (aiConfig.risk_control?.max_margin_usage || 0.9) *
+                              100
+                            ).toFixed(0)}
+                            %
+                          </div>
+                        </div>
+                      )
+                    })()
+                  )}
                 </div>
               )}
             </div>
           </div>
 
           {/* Trading Parameters */}
-          <div className="bg-[#0B0E11] border border-[#2B3139] rounded-lg p-5">
-            <h3 className="text-lg font-semibold text-[#EAECEF] mb-5 flex items-center gap-2">
-              <span className="text-[#F0B90B]">3</span> {t('tradingParams', language)}
+          <div className="bg-nofx-bg border border-nofx-gold/20 rounded-lg p-5">
+            <h3 className="text-lg font-semibold text-nofx-text mb-5 flex items-center gap-2">
+              <span className="text-nofx-gold">3</span>{' '}
+              {t('tradingParams', language)}
             </h3>
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="text-sm text-[#EAECEF] block mb-2">
+                  <label className="text-sm text-nofx-text block mb-2">
                     {t('marginMode', language)}
                   </label>
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => handleInputChange('is_cross_margin', true)}
-                      className={`flex-1 px-3 py-2 rounded text-sm ${
+                      disabled={isReadOnly}
+                      className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
                         formData.is_cross_margin
-                          ? 'bg-[#F0B90B] text-black'
-                          : 'bg-[#0B0E11] text-[#848E9C] border border-[#2B3139]'
+                          ? 'bg-nofx-gold text-white'
+                          : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
                       }`}
                     >
                       {t('crossMargin', language)}
@@ -459,10 +554,11 @@ export function TraderConfigModal({
                       onClick={() =>
                         handleInputChange('is_cross_margin', false)
                       }
-                      className={`flex-1 px-3 py-2 rounded text-sm ${
+                      disabled={isReadOnly}
+                      className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
                         !formData.is_cross_margin
-                          ? 'bg-[#F0B90B] text-black'
-                          : 'bg-[#0B0E11] text-[#848E9C] border border-[#2B3139]'
+                          ? 'bg-nofx-gold text-white'
+                          : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
                       }`}
                     >
                       {t('isolatedMargin', language)}
@@ -472,7 +568,7 @@ export function TraderConfigModal({
                 <div>
                   <label
                     htmlFor="trader-scan-interval"
-                    className="text-sm text-[#EAECEF] block mb-2"
+                    className="text-sm text-nofx-text block mb-2"
                   >
                     {t('aiScanInterval', language)}
                   </label>
@@ -486,27 +582,36 @@ export function TraderConfigModal({
                         normalizeScanIntervalMinutes(Number(e.target.value))
                       )
                     }}
-                    className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none"
+                    disabled={isReadOnly}
+                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
                     min={MIN_SCAN_INTERVAL_MINUTES}
                     max={MAX_SCAN_INTERVAL_MINUTES}
                     step="1"
                   />
-                  <p className="text-xs text-gray-500 mt-1">
+                  <p className="text-xs text-nofx-text-muted mt-1">
                     {t('scanIntervalRecommend', language)}
                   </p>
                   {alignedScanTimeframe ? (
-                    <p className="text-xs text-[#F0B90B] mt-1" data-testid="trader-scan-cadence">
-                      {t('scanCadence', language, { timeframe: alignedScanTimeframe })}
+                    <p
+                      className="text-xs text-nofx-gold mt-1"
+                      data-testid="trader-scan-cadence"
+                    >
+                      {t('scanCadence', language, {
+                        timeframe: alignedScanTimeframe,
+                      })}
                     </p>
                   ) : (
-                    <p className="text-xs text-[#848E9C] mt-1" data-testid="trader-scan-cadence">
+                    <p
+                      className="text-xs text-nofx-text-muted mt-1"
+                      data-testid="trader-scan-cadence"
+                    >
                       {t('scanCadenceUnaligned', language, {
                         minutes: effectiveScanMinutes,
                       })}
                     </p>
                   )}
                   {isGridStrategy && normalizedScanMinutes > 5 && (
-                    <p className="text-xs text-amber-400 mt-1">
+                    <p className="text-xs text-amber-700 mt-1">
                       {t('scanCadenceGridCap', language)}
                     </p>
                   )}
@@ -517,7 +622,7 @@ export function TraderConfigModal({
               <div>
                 <label
                   id="trader-competition-display-label"
-                  className="text-sm text-[#EAECEF] block mb-2"
+                  className="text-sm text-nofx-text block mb-2"
                 >
                   {t('competitionDisplay', language)}
                 </label>
@@ -529,11 +634,14 @@ export function TraderConfigModal({
                   <button
                     type="button"
                     aria-pressed={formData.show_in_competition}
-                    onClick={() => handleInputChange('show_in_competition', true)}
-                    className={`flex-1 px-3 py-2 rounded text-sm ${
+                    onClick={() =>
+                      handleInputChange('show_in_competition', true)
+                    }
+                    disabled={isReadOnly}
+                    className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
                       formData.show_in_competition
-                        ? 'bg-[#F0B90B] text-black'
-                        : 'bg-[#0B0E11] text-[#848E9C] border border-[#2B3139]'
+                        ? 'bg-nofx-gold text-white'
+                        : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
                     }`}
                   >
                     {t('show', language)}
@@ -541,18 +649,21 @@ export function TraderConfigModal({
                   <button
                     type="button"
                     aria-pressed={!formData.show_in_competition}
-                    onClick={() => handleInputChange('show_in_competition', false)}
-                    className={`flex-1 px-3 py-2 rounded text-sm ${
+                    onClick={() =>
+                      handleInputChange('show_in_competition', false)
+                    }
+                    disabled={isReadOnly}
+                    className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
                       !formData.show_in_competition
-                        ? 'bg-[#F0B90B] text-black'
-                        : 'bg-[#0B0E11] text-[#848E9C] border border-[#2B3139]'
+                        ? 'bg-nofx-gold text-white'
+                        : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
                     }`}
                   >
                     {t('hide', language)}
                   </button>
                 </div>
-                  <p className="text-xs text-[#848E9C] mt-1">
-                    {t('hiddenInCompetition', language)}
+                <p className="text-xs text-nofx-text-muted mt-1">
+                  {t('hiddenInCompetition', language)}
                 </p>
               </div>
 
@@ -561,7 +672,7 @@ export function TraderConfigModal({
                 <div>
                   <label
                     htmlFor="trader-initial-balance"
-                    className="text-sm text-[#EAECEF] block mb-2"
+                    className="text-sm text-nofx-text block mb-2"
                   >
                     {t('initialBalanceLabel', language)}
                   </label>
@@ -572,7 +683,8 @@ export function TraderConfigModal({
                     onChange={(e) =>
                       handleInputChange('initial_balance', e.target.value)
                     }
-                    className="w-full px-3 py-2 bg-[#0B0E11] border border-[#2B3139] rounded text-[#EAECEF] focus:border-[#F0B90B] focus:outline-none"
+                    disabled={isReadOnly}
+                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
                     min="0.01"
                     step="0.01"
                     aria-invalid={!initialBalanceValid}
@@ -584,14 +696,14 @@ export function TraderConfigModal({
                   />
                   <p
                     id="trader-initial-balance-hint"
-                    className="text-xs text-[#848E9C] mt-1"
+                    className="text-xs text-nofx-text-muted mt-1"
                   >
                     {t('balanceUpdateHint', language)}
                   </p>
                   {!initialBalanceValid && (
                     <p
                       id="trader-initial-balance-error"
-                      className="text-xs text-red-400 mt-1"
+                      className="text-xs text-nofx-danger mt-1"
                       role="alert"
                     >
                       {t('initialBalanceInvalid', language)}
@@ -599,10 +711,10 @@ export function TraderConfigModal({
                   )}
                 </div>
               ) : (
-                <div className="p-3 bg-[#1E2329] border border-[#2B3139] rounded flex items-center gap-2">
+                <div className="p-3 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm flex items-center gap-2">
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    className="w-4 h-4 text-[#F0B90B]"
+                    className="w-4 h-4 text-nofx-gold"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
@@ -614,39 +726,52 @@ export function TraderConfigModal({
                     <line x1="12" x2="12" y1="8" y2="12" />
                     <line x1="12" x2="12.01" y1="16" y2="16" />
                   </svg>
-                  <span className="text-sm text-[#848E9C]">
+                  <span className="text-sm text-nofx-text-muted">
                     {t('autoFetchBalanceInfo', language)}
                   </span>
                 </div>
               )}
-
             </div>
           </div>
-
-        </div>
+        </fieldset>
 
         {/* Footer */}
-        <div className="flex justify-end gap-3 p-6 border-t border-[#2B3139] bg-gradient-to-r from-[#1E2329] to-[#252B35] sticky bottom-0 z-10 rounded-b-xl">
-          <button
-            onClick={onClose}
-            className="px-6 py-3 bg-[#2B3139] text-[#EAECEF] rounded-lg hover:bg-[#404750] transition-all duration-200 border border-[#404750]"
-          >
-            {t('cancel', language)}
-          </button>
-          {onSave && (
+        <div className="flex justify-end gap-3 p-6 border-t border-nofx-gold/20 bg-nofx-bg-lighter sticky bottom-0 z-10 rounded-b-xl">
+          {isReadOnly ? (
             <button
-              onClick={handleSave}
-              disabled={
-                isSaving ||
-                !formData.trader_name ||
-                !formData.ai_model ||
-                !formData.exchange_id ||
-                (isEditMode && !initialBalanceValid)
-              }
-              className="px-8 py-3 bg-gradient-to-r from-[#F0B90B] to-[#E1A706] text-black rounded-lg hover:from-[#E1A706] hover:to-[#D4951E] transition-all duration-200 disabled:bg-[#848E9C] disabled:cursor-not-allowed font-medium shadow-lg"
+              onClick={onClose}
+              className="px-6 py-3 bg-nofx-bg-deeper text-nofx-text rounded-lg hover:bg-nofx-bg transition-all duration-200 border border-nofx-gold/20"
             >
-              {isSaving ? t('saving', language) : isEditMode ? t('editTrader', language) : t('createTraderButton', language)}
+              {t('traderConfigView.close', language)}
             </button>
+          ) : (
+            <>
+              <button
+                onClick={onClose}
+                className="px-6 py-3 bg-nofx-bg-deeper text-nofx-text rounded-lg hover:bg-nofx-bg transition-all duration-200 border border-nofx-gold/20"
+              >
+                {t('cancel', language)}
+              </button>
+              {onSave && (
+                <button
+                  onClick={handleSave}
+                  disabled={
+                    isSaving ||
+                    !formData.trader_name ||
+                    !formData.ai_model ||
+                    !formData.exchange_id ||
+                    (isEditMode && !initialBalanceValid)
+                  }
+                  className="px-8 py-3 bg-nofx-gold text-white rounded-lg hover:bg-nofx-gold/90 transition-all duration-200 disabled:bg-nofx-bg-deeper disabled:text-nofx-text-muted disabled:cursor-not-allowed font-medium shadow-lg"
+                >
+                  {isSaving
+                    ? t('saving', language)
+                    : isEditMode
+                      ? t('editTrader', language)
+                      : t('createTraderButton', language)}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

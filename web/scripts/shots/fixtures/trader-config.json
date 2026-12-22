@@ -1,0 +1,13 @@
+{
+  "trader_id": "t01-trader-0001",
+  "trader_name": "T01 Baseline Trader",
+  "ai_model": "T01 Synthetic Model",
+  "exchange_id": "t01-exchange-0001",
+  "strategy_id": "t01-strategy-0001",
+  "strategy_name": "Synthetic Momentum",
+  "is_cross_margin": false,
+  "show_in_competition": true,
+  "scan_interval_minutes": 15,
+  "initial_balance": 10000,
+  "is_running": false
+}

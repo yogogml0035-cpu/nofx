@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { getSystemConfig, invalidateSystemConfig } from '../lib/config'
 import { reset401Flag, httpClient } from '../lib/httpClient'
+import { normalizeLanguage } from '../i18n/translations'
 import { ROUTES } from '../router/paths'
 import { useLanguage } from './LanguageContext'
 
@@ -14,7 +15,10 @@ interface User {
 interface AuthContextType {
   user: User | null
   token: string | null
-  login: (email: string, password: string) => Promise<{
+  login: (
+    email: string,
+    password: string
+  ) => Promise<{
     success: boolean
     message?: string
   }>
@@ -25,7 +29,8 @@ interface AuthContextType {
   register: (
     email: string,
     password: string,
-    betaCode?: string
+    betaCode?: string,
+    setupToken?: string
   ) => Promise<{ success: boolean; message?: string }>
   logout: () => void
   isLoading: boolean
@@ -188,16 +193,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const register = async (
     email: string,
     password: string,
-    betaCode?: string
+    betaCode?: string,
+    setupToken?: string
   ) => {
     const requestBody: {
       email: string
       password: string
       beta_code?: string
+      setup_token?: string
       lang?: string
-    } = { email, password, lang: language }
+    } = { email, password, lang: normalizeLanguage(language) }
     if (betaCode) {
       requestBody.beta_code = betaCode
+    }
+    if (setupToken) {
+      requestBody.setup_token = setupToken
     }
 
     try {
