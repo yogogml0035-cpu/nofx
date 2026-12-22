@@ -41,20 +41,16 @@ const stoppedTrader: TraderInfo = {
   last_stop_reason: 'token_gate_blocked: 策略渲染 prompt 估算 561954 tokens',
 }
 
-// B4 P3-1: a 200 update that persisted a stopped state must surface the reason
-// on the trader card, not only show "stopped".
 describe('TradersList stop reason', () => {
-  it('shows last_stop_reason for a stopped trader in zh/en', () => {
+  it('does not show last_stop_reason on the trader card in zh/en', () => {
     for (const language of ['zh', 'en'] as const) {
       const { unmount } = renderList(stoppedTrader, language)
-      expect(screen.getByText(/token_gate_blocked/)).toBeTruthy()
+      expect(
+        screen.getByText(language === 'zh' ? '已停止' : 'STOPPED')
+      ).toBeTruthy()
+      expect(screen.queryByText(/token_gate_blocked/)).toBeNull()
       unmount()
     }
-  })
-
-  it('does not show a stop reason for a running trader', () => {
-    renderList({ ...stoppedTrader, is_running: true })
-    expect(screen.queryByText(/token_gate_blocked/)).toBeNull()
   })
 })
 
