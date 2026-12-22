@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import useSWR from 'swr'
 import { api } from '../../lib/api'
@@ -57,6 +57,10 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     Set<string>
   >(new Set())
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const pendingTraderToggles = useRef(new Set<string>())
+  const [togglingTraderIds, setTogglingTraderIds] = useState<Set<string>>(
+    () => new Set()
+  )
 
   const loadConfigs = async () => {
     if (!user || !token) {
@@ -319,6 +323,10 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   }
 
   const handleToggleTrader = async (traderId: string, running: boolean) => {
+    if (pendingTraderToggles.current.has(traderId)) return
+    pendingTraderToggles.current.add(traderId)
+    setTogglingTraderIds(new Set(pendingTraderToggles.current))
+
     try {
       if (running) {
         // N2: the stop endpoint returns a localized InFlightOrderStopWarning
@@ -346,6 +354,9 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           ? error.message
           : t('operationFailed', language)
       toast.error(message)
+    } finally {
+      pendingTraderToggles.current.delete(traderId)
+      setTogglingTraderIds(new Set(pendingTraderToggles.current))
     }
   }
 
@@ -745,6 +756,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           }
           visibleTraderAddresses={visibleTraderAddresses}
           copiedId={copiedId}
+          togglingTraderIds={togglingTraderIds}
           language={language}
           onTraderSelect={onTraderSelect}
           onNavigate={(path) => navigate(path)}

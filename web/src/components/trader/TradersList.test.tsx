@@ -20,6 +20,7 @@ function renderList(
       status="1 个交易员运行中"
       visibleTraderAddresses={new Set()}
       copiedId={null}
+      togglingTraderIds={new Set()}
       language={language}
       onNavigate={noop}
       onEditTrader={onEditTrader}

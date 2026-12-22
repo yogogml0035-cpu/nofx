@@ -170,6 +170,53 @@ describe('AITradersPage start warning', () => {
   })
 })
 
+describe('AITradersPage trader toggle feedback', () => {
+  it('flips the action immediately and ignores repeat clicks while stopping', async () => {
+    let resolveStop: (() => void) | undefined
+    vi.mocked(api.stopTrader).mockReturnValue(
+      new Promise((resolve) => {
+        resolveStop = () => resolve({ message: 'Trader stopped' })
+      })
+    )
+    render(<AITradersPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '停止' }))
+
+    const startButton = screen.getByRole('button', { name: '启动' })
+    expect(startButton).toBeDisabled()
+    expect(startButton).toHaveAttribute('aria-busy', 'true')
+
+    fireEvent.click(startButton)
+    expect(api.stopTrader).toHaveBeenCalledTimes(1)
+
+    resolveStop?.()
+    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('已停止'))
+  })
+
+  it('flips the action immediately and ignores repeat clicks while starting', async () => {
+    h.trader = { ...runningTrader, is_running: false }
+    let resolveStart: (() => void) | undefined
+    vi.mocked(api.startTrader).mockReturnValue(
+      new Promise((resolve) => {
+        resolveStart = () => resolve({})
+      })
+    )
+    render(<AITradersPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '启动' }))
+
+    const stopButton = screen.getByRole('button', { name: '停止' })
+    expect(stopButton).toBeDisabled()
+    expect(stopButton).toHaveAttribute('aria-busy', 'true')
+
+    fireEvent.click(stopButton)
+    expect(api.startTrader).toHaveBeenCalledTimes(1)
+
+    resolveStart?.()
+    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('已启动'))
+  })
+})
+
 describe('AITradersPage configuration entries', () => {
   it('opens the Telegram config from the page entry', async () => {
     render(<AITradersPage />)
