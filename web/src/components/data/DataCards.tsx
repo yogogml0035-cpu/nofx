@@ -262,13 +262,8 @@ function NewsList({
 
   return (
     <div className="min-w-0">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wide text-nofx-text-muted">
-          {heading}
-        </span>
-        <span className="text-[11px] font-mono text-nofx-text-muted">
-          {items.length}
-        </span>
+      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-nofx-text-muted">
+        {heading}
       </div>
       <ul className="max-h-[420px] divide-y divide-[var(--line)] overflow-y-auto pr-2">
         {items.map((item, i) => (
