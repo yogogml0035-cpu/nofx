@@ -17,6 +17,7 @@ export const translations = {
     logout: 'Logout',
     switchTrader: 'Switch Trader:',
     view: 'View',
+    viewConfig: 'View Config',
 
     // Navigation
     realtimeNav: 'Realtime',
@@ -1409,6 +1410,8 @@ export const translations = {
       strategyUsed: 'Strategy Used',
       strategyName: 'Strategy Name',
       close: 'Close',
+      runningReadOnly:
+        'This trader is running. Configuration is read-only until it is stopped.',
       yes: 'Yes',
       no: 'No',
     },
@@ -1631,6 +1634,7 @@ export const translations = {
     logout: '退出',
     switchTrader: '切换交易员:',
     view: '查看',
+    viewConfig: '查看配置',
 
     // Navigation
     realtimeNav: '实时',
@@ -2960,6 +2964,7 @@ export const translations = {
       strategyUsed: '使用策略',
       strategyName: '策略名称',
       close: '关闭',
+      runningReadOnly: '该交易员正在运行，配置仅可查看；停止后可修改。',
       yes: '是',
       no: '否',
     },

@@ -15,6 +15,8 @@ import {
   Sparkles,
   ExternalLink,
   UserPlus,
+  Eye,
+  LockKeyhole,
 } from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
 import { NofxSelect } from '../ui/select'
@@ -116,6 +118,7 @@ export function TraderConfigModal({
   onSave,
 }: TraderConfigModalProps) {
   const { language } = useLanguage()
+  const isReadOnly = isEditMode && Boolean(traderData?.is_running)
   // 首屏就按真实配置初始化，避免隐藏中的交易员先闪一下“显示”再被 effect 改成“隐藏”。
   const [formData, setFormData] = useState<FormState>(() =>
     traderData
@@ -199,10 +202,12 @@ export function TraderConfigModal({
   if (!isOpen) return null
 
   const handleInputChange = (field: keyof FormState, value: any) => {
+    if (isReadOnly) return
     setFormData((prev) => ({ ...prev, [field]: value }))
   }
 
   const handleExchangeChange = (exchangeId: string) => {
+    if (isReadOnly) return
     setFormData((prev) => ({ ...prev, exchange_id: exchangeId }))
   }
 
@@ -217,6 +222,7 @@ export function TraderConfigModal({
     parsedInitialBalance !== traderData?.initial_balance
 
   const handleSave = async () => {
+    if (isReadOnly) return
     if (!onSave) return
     // 保存按钮已按同样的条件禁用；这里再拦一次，别的入口触发保存时也绕不过校验
     if (isEditMode && !initialBalanceValid) return
@@ -270,7 +276,9 @@ export function TraderConfigModal({
         <div className="flex items-center justify-between p-6 border-b border-nofx-gold/20 bg-nofx-bg-lighter sticky top-0 z-10 rounded-t-xl">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-nofx-gold flex items-center justify-center text-white">
-              {isEditMode ? (
+              {isReadOnly ? (
+                <Eye className="w-5 h-5" />
+              ) : isEditMode ? (
                 <Pencil className="w-5 h-5" />
               ) : (
                 <Plus className="w-5 h-5" />
@@ -278,14 +286,20 @@ export function TraderConfigModal({
             </div>
             <div>
               <h2 className="text-xl font-bold text-nofx-text">
-                {isEditMode
-                  ? t('editTrader', language)
-                  : t('createTrader', language)}
+                {isReadOnly
+                  ? t('traderConfigView.traderConfig', language)
+                  : isEditMode
+                    ? t('editTrader', language)
+                    : t('createTrader', language)}
               </h2>
               <p className="text-sm text-nofx-text-muted mt-1">
-                {isEditMode
-                  ? t('editTraderConfig', language)
-                  : t('selectStrategyAndConfigParams', language)}
+                {isReadOnly
+                  ? t('traderConfigView.configInfo', language, {
+                      name: formData.trader_name,
+                    })
+                  : isEditMode
+                    ? t('editTraderConfig', language)
+                    : t('selectStrategyAndConfigParams', language)}
               </p>
             </div>
           </div>
@@ -298,10 +312,21 @@ export function TraderConfigModal({
         </div>
 
         {/* Content */}
-        <div
-          className="p-6 space-y-6 overflow-y-auto"
+        <fieldset
+          disabled={isReadOnly}
+          className="m-0 min-w-0 border-0 p-6 space-y-6 overflow-y-auto"
           style={{ maxHeight: 'calc(100vh - 16rem)' }}
         >
+          {isReadOnly && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-sm border border-nofx-gold/25 bg-nofx-gold/10 px-3.5 py-3 text-sm text-nofx-text-main"
+            >
+              <LockKeyhole className="mt-0.5 h-4 w-4 shrink-0 text-nofx-gold" />
+              <span>{t('traderConfigView.runningReadOnly', language)}</span>
+            </div>
+          )}
+
           {/* Basic Info */}
           <div className="bg-nofx-bg border border-nofx-gold/20 rounded-lg p-5">
             <h3 className="text-lg font-semibold text-nofx-text mb-5 flex items-center gap-2">
@@ -319,7 +344,8 @@ export function TraderConfigModal({
                   onChange={(e) =>
                     handleInputChange('trader_name', e.target.value)
                   }
-                  className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden"
+                  disabled={isReadOnly}
+                  className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
                   placeholder={t('enterTraderNamePlaceholder', language)}
                 />
               </div>
@@ -331,6 +357,7 @@ export function TraderConfigModal({
                   <NofxSelect
                     value={formData.ai_model}
                     onChange={(val) => handleInputChange('ai_model', val)}
+                    disabled={isReadOnly}
                     className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
                     options={availableModels.map((model) => ({
                       value: model.id,
@@ -345,6 +372,7 @@ export function TraderConfigModal({
                   <NofxSelect
                     value={formData.exchange_id}
                     onChange={handleExchangeChange}
+                    disabled={isReadOnly}
                     className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
                     options={availableExchanges.map((exchange) => ({
                       value: exchange.id,
@@ -409,6 +437,7 @@ export function TraderConfigModal({
                     strategyTouched.current = true
                     handleInputChange('strategy_id', val)
                   }}
+                  disabled={isReadOnly}
                   className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
                   options={[
                     { value: '', label: t('noStrategyManual', language) },
@@ -511,7 +540,8 @@ export function TraderConfigModal({
                     <button
                       type="button"
                       onClick={() => handleInputChange('is_cross_margin', true)}
-                      className={`flex-1 px-3 py-2 rounded text-sm ${
+                      disabled={isReadOnly}
+                      className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
                         formData.is_cross_margin
                           ? 'bg-nofx-gold text-white'
                           : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
@@ -524,7 +554,8 @@ export function TraderConfigModal({
                       onClick={() =>
                         handleInputChange('is_cross_margin', false)
                       }
-                      className={`flex-1 px-3 py-2 rounded text-sm ${
+                      disabled={isReadOnly}
+                      className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
                         !formData.is_cross_margin
                           ? 'bg-nofx-gold text-white'
                           : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
@@ -551,7 +582,8 @@ export function TraderConfigModal({
                         normalizeScanIntervalMinutes(Number(e.target.value))
                       )
                     }}
-                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden"
+                    disabled={isReadOnly}
+                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
                     min={MIN_SCAN_INTERVAL_MINUTES}
                     max={MAX_SCAN_INTERVAL_MINUTES}
                     step="1"
@@ -605,7 +637,8 @@ export function TraderConfigModal({
                     onClick={() =>
                       handleInputChange('show_in_competition', true)
                     }
-                    className={`flex-1 px-3 py-2 rounded text-sm ${
+                    disabled={isReadOnly}
+                    className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
                       formData.show_in_competition
                         ? 'bg-nofx-gold text-white'
                         : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
@@ -619,7 +652,8 @@ export function TraderConfigModal({
                     onClick={() =>
                       handleInputChange('show_in_competition', false)
                     }
-                    className={`flex-1 px-3 py-2 rounded text-sm ${
+                    disabled={isReadOnly}
+                    className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
                       !formData.show_in_competition
                         ? 'bg-nofx-gold text-white'
                         : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
@@ -649,7 +683,8 @@ export function TraderConfigModal({
                     onChange={(e) =>
                       handleInputChange('initial_balance', e.target.value)
                     }
-                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden"
+                    disabled={isReadOnly}
+                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-70"
                     min="0.01"
                     step="0.01"
                     aria-invalid={!initialBalanceValid}
@@ -698,34 +733,45 @@ export function TraderConfigModal({
               )}
             </div>
           </div>
-        </div>
+        </fieldset>
 
         {/* Footer */}
         <div className="flex justify-end gap-3 p-6 border-t border-nofx-gold/20 bg-nofx-bg-lighter sticky bottom-0 z-10 rounded-b-xl">
-          <button
-            onClick={onClose}
-            className="px-6 py-3 bg-nofx-bg-deeper text-nofx-text rounded-lg hover:bg-nofx-bg transition-all duration-200 border border-nofx-gold/20"
-          >
-            {t('cancel', language)}
-          </button>
-          {onSave && (
+          {isReadOnly ? (
             <button
-              onClick={handleSave}
-              disabled={
-                isSaving ||
-                !formData.trader_name ||
-                !formData.ai_model ||
-                !formData.exchange_id ||
-                (isEditMode && !initialBalanceValid)
-              }
-              className="px-8 py-3 bg-nofx-gold text-white rounded-lg hover:bg-nofx-gold/90 transition-all duration-200 disabled:bg-nofx-bg-deeper disabled:text-nofx-text-muted disabled:cursor-not-allowed font-medium shadow-lg"
+              onClick={onClose}
+              className="px-6 py-3 bg-nofx-bg-deeper text-nofx-text rounded-lg hover:bg-nofx-bg transition-all duration-200 border border-nofx-gold/20"
             >
-              {isSaving
-                ? t('saving', language)
-                : isEditMode
-                  ? t('editTrader', language)
-                  : t('createTraderButton', language)}
+              {t('traderConfigView.close', language)}
             </button>
+          ) : (
+            <>
+              <button
+                onClick={onClose}
+                className="px-6 py-3 bg-nofx-bg-deeper text-nofx-text rounded-lg hover:bg-nofx-bg transition-all duration-200 border border-nofx-gold/20"
+              >
+                {t('cancel', language)}
+              </button>
+              {onSave && (
+                <button
+                  onClick={handleSave}
+                  disabled={
+                    isSaving ||
+                    !formData.trader_name ||
+                    !formData.ai_model ||
+                    !formData.exchange_id ||
+                    (isEditMode && !initialBalanceValid)
+                  }
+                  className="px-8 py-3 bg-nofx-gold text-white rounded-lg hover:bg-nofx-gold/90 transition-all duration-200 disabled:bg-nofx-bg-deeper disabled:text-nofx-text-muted disabled:cursor-not-allowed font-medium shadow-lg"
+                >
+                  {isSaving
+                    ? t('saving', language)
+                    : isEditMode
+                      ? t('editTrader', language)
+                      : t('createTraderButton', language)}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

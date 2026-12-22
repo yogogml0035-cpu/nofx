@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AITradersPage } from './AITradersPage'
 import { api } from '../../lib/api'
+import { httpClient } from '../../lib/httpClient'
 import type { TraderInfo } from '../../types'
 
 // N2: the stop endpoint returns a localized InFlightOrderStopWarning; the page
@@ -52,6 +53,12 @@ vi.mock('../../lib/api', () => ({
   },
 }))
 
+vi.mock('../../lib/httpClient', () => ({
+  httpClient: {
+    get: vi.fn(),
+  },
+}))
+
 vi.mock('swr', () => ({
   default: vi.fn(() => ({
     data: [h.trader],
@@ -93,6 +100,10 @@ beforeEach(() => {
   vi.mocked(api.getSupportedModels).mockResolvedValue([])
   vi.mocked(api.getExchangeAccountState).mockResolvedValue({ states: {} })
   vi.mocked(api.getTelegramConfig).mockResolvedValue(null)
+  vi.mocked(httpClient.get).mockResolvedValue({
+    success: true,
+    data: { strategies: [] },
+  } as never)
 })
 
 async function stopTraderThroughUI(language: 'zh' | 'en', warning?: string) {
@@ -213,5 +224,30 @@ describe('AITradersPage configuration entries', () => {
     expect(await screen.findByText('主账户 · CEX')).toBeTruthy()
     expect(await screen.findByText('10000.00 USDT')).toBeTruthy()
     expect(screen.getByText('V4 Chat')).toBeTruthy()
+  })
+
+  it('opens a running trader configuration in read-only mode', async () => {
+    vi.mocked(api.getTraderConfig).mockResolvedValue({
+      trader_id: 'trader-1',
+      trader_name: 'demo',
+      ai_model: 'model-1',
+      exchange_id: 'exchange-1',
+      is_cross_margin: true,
+      show_in_competition: true,
+      scan_interval_minutes: 3,
+      initial_balance: 100,
+      is_running: true,
+    })
+    render(<AITradersPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看配置' }))
+
+    await waitFor(() =>
+      expect(api.getTraderConfig).toHaveBeenCalledWith('trader-1')
+    )
+    expect(
+      await screen.findByText('该交易员正在运行，配置仅可查看；停止后可修改。')
+    ).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '保存修改' })).toBeNull()
   })
 })
