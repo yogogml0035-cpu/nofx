@@ -1470,8 +1470,6 @@ export const translations = {
     },
     dashboardPage: {
       switchTrader: 'Switch trader',
-      running: 'running',
-      stopped: 'stopped',
       title: 'Dashboard',
       subtitle: 'Performance, positions and your AI’s latest decisions.',
       model: 'model',
@@ -3019,8 +3017,6 @@ export const translations = {
     },
     dashboardPage: {
       switchTrader: '切换交易员',
-      running: '运行中',
-      stopped: '已停止',
       title: '仪表盘',
       subtitle: '表现、持仓与 AI 的最新决策。',
       model: '模型',
