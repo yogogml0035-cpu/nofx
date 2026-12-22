@@ -8,6 +8,7 @@ import {
   EyeOff,
   Copy,
   Check,
+  Loader2,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { TraderInfo, Exchange } from '../../types'
@@ -33,6 +34,7 @@ interface TradersListProps {
   action?: ReactNode
   visibleTraderAddresses: Set<string>
   copiedId: string | null
+  togglingTraderIds: Set<string>
   language: Language
   onTraderSelect?: (traderId: string) => void
   onNavigate: (path: string) => void
@@ -58,6 +60,7 @@ export function TradersList({
   action,
   visibleTraderAddresses,
   copiedId,
+  togglingTraderIds,
   language,
   onTraderSelect,
   onNavigate,
@@ -99,6 +102,7 @@ export function TradersList({
               allExchanges={allExchanges}
               visibleTraderAddresses={visibleTraderAddresses}
               copiedId={copiedId}
+              isTogglePending={togglingTraderIds.has(trader.trader_id)}
               language={language}
               onTraderSelect={onTraderSelect}
               onNavigate={onNavigate}
@@ -184,6 +188,7 @@ function TraderRow({
   allExchanges,
   visibleTraderAddresses,
   copiedId,
+  isTogglePending,
   language,
   onTraderSelect,
   onNavigate,
@@ -198,6 +203,7 @@ function TraderRow({
   allExchanges: Exchange[]
   visibleTraderAddresses: Set<string>
   copiedId: string | null
+  isTogglePending: boolean
   language: Language
   onTraderSelect?: (traderId: string) => void
   onNavigate: (path: string) => void
@@ -216,6 +222,9 @@ function TraderRow({
   const isPerpDex = isPerpDexExchange(exchange?.exchange_type)
   const isVisible = visibleTraderAddresses.has(trader.trader_id)
   const isCopied = copiedId === trader.trader_id
+  const displayedRunning = isTogglePending
+    ? !trader.is_running
+    : trader.is_running
 
   return (
     <div className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm transition-all hover:-translate-y-px gap-3 md:gap-4 bg-white border border-[rgba(25,36,52,0.14)]">
@@ -342,13 +351,18 @@ function TraderRow({
             onClick={() =>
               onToggleTrader(trader.trader_id, trader.is_running || false)
             }
-            className={`px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap ${
-              trader.is_running
+            disabled={isTogglePending}
+            aria-busy={isTogglePending}
+            className={`inline-flex min-w-[4.5rem] items-center justify-center gap-1 px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap disabled:cursor-wait disabled:opacity-70 ${
+              displayedRunning
                 ? 'bg-nofx-danger/10 text-nofx-danger'
                 : 'bg-nofx-success/10 text-nofx-success'
             }`}
           >
-            {trader.is_running ? t('stop', language) : t('start', language)}
+            {isTogglePending && (
+              <Loader2 className="w-3 h-3 md:w-4 md:h-4 animate-spin" />
+            )}
+            {displayedRunning ? t('stop', language) : t('start', language)}
           </button>
 
           <button
