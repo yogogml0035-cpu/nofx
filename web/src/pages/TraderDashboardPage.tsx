@@ -44,9 +44,15 @@ import {
   Check,
   TriangleAlert,
   Monitor,
+  Wallet,
+  CreditCard,
+  TrendingUp,
+  BarChart3,
+  Brain,
   type LucideIcon,
 } from 'lucide-react'
 import { NofxSelect } from '../components/ui/select'
+import { PunkAvatar, getTraderAvatar } from '../components/common/PunkAvatar'
 import { GridRiskPanel } from '../components/strategy/GridRiskPanel'
 import {
   entrySourceLabel,
@@ -394,132 +400,171 @@ export function TraderDashboardPage({
         )}
       <DashboardHeading language={language} />
       <div className="nofx-dashboard-body">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-sm text-nofx-text-muted">
-          <span className="font-medium text-nofx-text-main">
-            {selectedTrader.trader_name}
-          </span>
-          <span>
-            <span className="opacity-60">id </span>
-            {selectedTrader.trader_id.slice(0, 8)}
-          </span>
-          <span>
-            <span className="opacity-60">
-              {t('dashboardPage.model', language)}{' '}
-            </span>
-            {getModelDisplayName(
-              selectedTrader.ai_model.split('_').pop() ||
-                selectedTrader.ai_model
-            )}
-          </span>
-          <span>
-            <span className="opacity-60">
-              {t('dashboardPage.exchange', language)}{' '}
-            </span>
-            {getExchangeDisplayNameFromList(
-              selectedTrader.exchange_id,
-              exchanges
-            )}
-          </span>
-          <span>
-            <span className="opacity-60">
-              {t('dashboardPage.strategy', language)}{' '}
-            </span>
-            {selectedTrader.strategy_name ||
-              t('dashboardPage.noStrategy', language)}
-          </span>
-          {status && (
-            <>
-              <span>
-                <span className="opacity-60">
-                  {t('dashboardPage.cycles', language)}{' '}
-                </span>
-                {status.call_count}
-              </span>
-              <span>
-                <span className="opacity-60">
-                  {t('dashboardPage.runtime', language)}{' '}
-                </span>
-                {status.runtime_minutes} {t('dashboardPage.minutes', language)}
-              </span>
-            </>
-          )}
-          {exchanges && isPerpDex && (
-            <span className="flex items-center gap-1">
-              <span className="opacity-60">
-                {t('dashboardPage.wallet', language)}{' '}
-              </span>
-              {walletAddress ? (
-                <>
-                  <span className="font-mono">
-                    {showWalletAddress
-                      ? walletAddress
-                      : truncateAddress(walletAddress)}
+        <div className="nofx-dashboard-trader">
+          <div className="flex min-w-0 items-start gap-4">
+            <div className="relative shrink-0">
+              <PunkAvatar
+                seed={getTraderAvatar(
+                  selectedTrader.trader_id,
+                  selectedTrader.trader_name
+                )}
+                size={56}
+                className="rounded-xl"
+              />
+              <span
+                className={`absolute -bottom-1 -right-1 h-4 w-4 rounded-full border-2 border-white ${
+                  selectedTrader.is_running
+                    ? 'bg-nofx-success'
+                    : 'bg-nofx-text-muted'
+                }`}
+              />
+            </div>
+            <div className="min-w-0">
+              <h2 className="flex flex-wrap items-center gap-3 text-2xl font-semibold tracking-tight text-nofx-text-main">
+                {selectedTrader.trader_name}
+                {navSlot === null && (
+                  <span className="flex items-center gap-2">
+                    {traderSwitcher}
+                    {runStatus}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowWalletAddress(!showWalletAddress)}
-                    className="rounded p-1 text-nofx-text-muted transition-colors hover:bg-nofx-bg-deeper hover:text-nofx-text-main"
-                    title={
-                      showWalletAddress
-                        ? t('traderDashboard.hideAddress', language)
-                        : t('traderDashboard.showFullAddress', language)
-                    }
-                  >
-                    {showWalletAddress ? (
-                      <EyeOff className="h-3.5 w-3.5" />
-                    ) : (
-                      <Eye className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCopyAddress}
-                    className="rounded p-1 text-nofx-text-muted transition-colors hover:bg-nofx-bg-deeper hover:text-nofx-text-main"
-                    title={t('traderDashboard.copyAddress', language)}
-                  >
-                    {copiedAddress ? (
-                      <Check className="h-3.5 w-3.5 text-nofx-success" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                </>
-              ) : (
-                <span>
-                  {t('traderDashboard.noAddressConfigured', language)}
-                </span>
-              )}
-            </span>
-          )}
-          <div className="ml-auto flex items-center gap-3">
-            {navSlot === null && (
-              <div className="flex items-center gap-2">
-                {traderSwitcher}
-                {runStatus}
+                )}
+              </h2>
+              <div className="mt-1 flex items-center gap-2 text-xs text-nofx-text-muted">
+                <span className="h-1.5 w-1.5 rounded-full bg-nofx-gold" />
+                ID: {selectedTrader.trader_id.slice(0, 8)}...
               </div>
-            )}
-            {account ? (
-              <span>
-                <span className="opacity-60">
-                  {t('dashboardPage.updated', language)}{' '}
+              <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 pl-2 text-sm text-nofx-text-muted">
+                <span className="flex items-center gap-2">
+                  <span className="opacity-60">
+                    {t('dashboardPage.model', language)}:
+                  </span>
+                  <span className="rounded border border-nofx-gold/25 bg-nofx-gold/10 px-2 py-0.5 text-xs font-medium tracking-wide text-nofx-gold">
+                    {getModelDisplayName(
+                      selectedTrader.ai_model.split('_').pop() ||
+                        selectedTrader.ai_model
+                    )}
+                  </span>
                 </span>
-                {lastUpdate}
-              </span>
-            ) : accountFailed ? (
-              <span className="text-nofx-danger">
-                {t('traderDashboard.accountFetchFailed', language)}
-              </span>
-            ) : (
-              <span className="inline-block h-3 w-24 rounded bg-nofx-bg-deeper animate-pulse" />
-            )}
+                <span className="flex items-center gap-2">
+                  <span className="opacity-60">
+                    {t('dashboardPage.exchange', language)}:
+                  </span>
+                  <span className="font-medium text-nofx-text-main">
+                    {getExchangeDisplayNameFromList(
+                      selectedTrader.exchange_id,
+                      exchanges
+                    )}
+                  </span>
+                </span>
+                <span className="flex items-center gap-2">
+                  <span className="opacity-60">
+                    {t('dashboardPage.strategy', language)}:
+                  </span>
+                  <span className="font-medium tracking-wide text-nofx-gold">
+                    {selectedTrader.strategy_name ||
+                      t('dashboardPage.noStrategy', language)}
+                  </span>
+                </span>
+                {status && (
+                  <>
+                    <span className="hidden w-px h-3 bg-nofx-gold/15 md:block" />
+                    <span>
+                      {t('dashboardPage.cycles', language)}:{' '}
+                      <span className="text-nofx-text-main">
+                        {status.call_count}
+                      </span>
+                    </span>
+                    <span className="hidden w-px h-3 bg-nofx-gold/15 md:block" />
+                    <span>
+                      {t('dashboardPage.runtime', language)}:{' '}
+                      <span className="text-nofx-text-main">
+                        {status.runtime_minutes}{' '}
+                        {t('dashboardPage.minutes', language)}
+                      </span>
+                    </span>
+                  </>
+                )}
+              </div>
+              {exchanges && isPerpDex && (
+                <div className="mt-3 flex items-center gap-2 text-xs text-nofx-text-muted">
+                  <span className="opacity-60">
+                    {t('dashboardPage.wallet', language)}:
+                  </span>
+                  {walletAddress ? (
+                    <>
+                      <span className="font-mono text-nofx-text-main">
+                        {showWalletAddress
+                          ? walletAddress
+                          : truncateAddress(walletAddress)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowWalletAddress(!showWalletAddress)}
+                        className="rounded p-1 transition-colors hover:bg-nofx-bg-deeper hover:text-nofx-text-main"
+                        title={
+                          showWalletAddress
+                            ? t('traderDashboard.hideAddress', language)
+                            : t('traderDashboard.showFullAddress', language)
+                        }
+                      >
+                        {showWalletAddress ? (
+                          <EyeOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyAddress}
+                        className="rounded p-1 transition-colors hover:bg-nofx-bg-deeper hover:text-nofx-text-main"
+                        title={t('traderDashboard.copyAddress', language)}
+                      >
+                        {copiedAddress ? (
+                          <Check className="h-3.5 w-3.5 text-nofx-success" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </>
+                  ) : (
+                    <span>
+                      {t('traderDashboard.noAddressConfigured', language)}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+          {navSlot && (
+            <div className="flex shrink-0 items-center gap-2 text-xs text-nofx-text-muted">
+              {traderSwitcher}
+              {runStatus}
+            </div>
+          )}
         </div>
-        <div className="tm-rule" />
+
+        <div className="nofx-dashboard-status">
+          <span className="text-nofx-success">SYSTEM_STATUS::ONLINE</span>
+          {account ? (
+            <div className="flex flex-wrap items-center gap-4">
+              <span>LAST_UPDATE::{lastUpdate}</span>
+              <span>EQ::{account.total_equity?.toFixed(2)}</span>
+              <span>PNL::{account.total_pnl?.toFixed(2)}</span>
+            </div>
+          ) : accountFailed ? (
+            <span className="text-nofx-danger">
+              {t('traderDashboard.accountFetchFailed', language)}
+            </span>
+          ) : (
+            <span className="inline-block h-3 w-24 animate-pulse rounded bg-nofx-bg-deeper" />
+          )}
+        </div>
 
         {/* Account Overview */}
-        <div className="nofx-dashboard-metrics grid grid-cols-2 lg:grid-cols-4">
+        <div className="nofx-dashboard-metrics grid grid-cols-2 gap-4 lg:grid-cols-4">
           <StatCard
             title={t('totalEquity', language)}
+            icon={Wallet}
             value={
               accountFailed && !account
                 ? '--'
@@ -532,6 +577,7 @@ export function TraderDashboardPage({
           />
           <StatCard
             title={t('availableBalance', language)}
+            icon={CreditCard}
             value={
               accountFailed && !account
                 ? '--'
@@ -547,6 +593,7 @@ export function TraderDashboardPage({
           />
           <StatCard
             title={t('totalPnL', language)}
+            icon={TrendingUp}
             value={
               accountFailed && !account
                 ? '--'
@@ -559,6 +606,7 @@ export function TraderDashboardPage({
           />
           <StatCard
             title={t('positions', language)}
+            icon={BarChart3}
             value={
               accountFailed && !account
                 ? '--'
@@ -589,8 +637,8 @@ export function TraderDashboardPage({
           </>
         )}
 
-        <div className="grid grid-cols-1 items-start lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
-          <DashboardSection className="space-y-3">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
+          <DashboardSection className="p-0">
             {/* Chart Tabs (Equity / K-line) */}
             <div ref={chartSectionRef} className="scroll-mt-24">
               <ChartTabs
@@ -602,19 +650,22 @@ export function TraderDashboardPage({
             </div>
           </DashboardSection>
 
-          <DashboardSection className="flex min-h-0 flex-col">
-            <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-3">
-              <div className="mb-3 flex items-center gap-3">
-                <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
-                  <span className="tm-px text-xs">
+          <DashboardSection className="nofx-dashboard-card flex min-h-0 flex-col p-0">
+            <div className="flex min-h-0 flex-1 flex-col p-4">
+              <div className="mb-4 flex items-center gap-3 border-b border-[var(--line)] pb-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#eef0ff] text-[#5b5bd6]">
+                  <Brain className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-base font-semibold text-nofx-text-main">
                     {t('recentDecisions', language)}
-                  </span>
+                  </h2>
                   {decisions && decisions.length > 0 && (
-                    <span className="tm-sc">
+                    <div className="text-xs text-nofx-text-muted">
                       {t('lastCycles', language, {
                         count: decisions.length,
                       })}
-                    </span>
+                    </div>
                   )}
                 </div>
                 <NofxSelect
@@ -663,7 +714,7 @@ export function TraderDashboardPage({
           </DashboardSection>
         </div>
         <div className="tm-rule" />
-        <DashboardSection>
+        <DashboardSection className="nofx-dashboard-card">
           <div>
             <div className="mb-2 flex items-baseline gap-2.5">
               <span className="tm-px text-xs">
@@ -1141,6 +1192,7 @@ function StatCard({
   change,
   positive,
   subtitle,
+  icon: Icon,
   loading,
 }: {
   title: string
@@ -1149,15 +1201,19 @@ function StatCard({
   change?: number
   positive?: boolean
   subtitle?: string
+  icon?: LucideIcon
   loading?: boolean
 }) {
   return (
-    <div className="min-w-0">
+    <div className="group relative overflow-hidden">
+      {Icon && (
+        <Icon className="absolute right-4 top-4 h-9 w-9 text-[#dbe3ef] transition-colors group-hover:text-[#c2cfe2]" />
+      )}
       <div className="tm-sc">{title}</div>
       {loading ? (
         <div className="mt-2.5 space-y-2">
-          <div className="h-6 w-24 rounded bg-nofx-bg-deeper animate-pulse" />
-          <div className="h-3 w-16 rounded bg-nofx-bg-deeper animate-pulse" />
+          <div className="h-6 w-24 animate-pulse rounded bg-nofx-bg-deeper" />
+          <div className="h-3 w-16 animate-pulse rounded bg-nofx-bg-deeper" />
         </div>
       ) : (
         <>

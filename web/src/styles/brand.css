@@ -1014,11 +1014,70 @@ html {
 .nofx-shell .nofx-dashboard-body {
   max-width: 1600px !important;
   margin: 0 auto;
+  background: transparent;
+  border: 0 !important;
+  border-radius: 0;
+  overflow: visible;
+  box-shadow: none;
+  display: grid;
+  gap: 16px;
+}
+.nofx-dashboard-trader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+.nofx-dashboard-card {
+  padding: 16px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
+.nofx-dashboard-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: #f8fafd;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.nofx-shell .nofx-dashboard-metrics > div {
+  padding: 18px 20px !important;
   background: white;
   border: 1px solid var(--line) !important;
-  border-radius: 15px;
-  overflow: hidden;
+  border-radius: 14px;
   box-shadow: var(--shadow-sm);
+}
+.nofx-dashboard-trader > div:first-child {
+  min-width: 0;
+}
+.nofx-dashboard-trader > div:last-child {
+  flex-shrink: 0;
+}
+@media (max-width: 700px) {
+  .nofx-dashboard-trader {
+    flex-direction: column;
+  }
+  .nofx-dashboard-trader > div:last-child {
+    width: 100%;
+    flex-shrink: 1;
+  }
+  .nofx-dashboard-metrics {
+    gap: 12px !important;
+  }
 }
 .nofx-shell .nofx-terminal .tm-sc {
   font-family: var(--font-sans);
@@ -1628,12 +1687,6 @@ html {
 .nofx-terminal .tm-rule {
   height: 1px;
   background: var(--tm-rule);
-}
-/* Metric cells share a hairline when the account row is four-up. */
-@media (min-width: 1024px) {
-  .nofx-shell .nofx-dashboard-metrics > div:not(:last-child) {
-    border-right: 1px solid var(--tm-hair);
-  }
 }
 /* Positions table: terminal cell density instead of the global th/td rules. */
 .nofx-terminal .nofx-dashboard-positions th {
