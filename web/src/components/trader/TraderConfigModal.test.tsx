@@ -611,3 +611,23 @@ describe('TraderConfigModal – first paint', () => {
     })
   })
 })
+
+describe('TraderConfigModal – running trader', () => {
+  it('shows the full configuration as read-only with no save action', async () => {
+    const { onSave } = await renderModal({
+      traderData: { ...existingTrader, is_running: true },
+    })
+
+    expect(
+      screen.getByText(
+        'This trader is running. Configuration is read-only until it is stopped.'
+      )
+    ).toBeTruthy()
+    expect(screen.getByRole('textbox')).toBeDisabled()
+    expect(screen.getByLabelText('Scan interval (minutes)')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cross Margin' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull()
+    expect(onSave).not.toHaveBeenCalled()
+  })
+})

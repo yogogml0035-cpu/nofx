@@ -335,15 +335,16 @@ function TraderRow({
 
           <button
             onClick={() => onEditTrader(trader.trader_id)}
-            disabled={trader.is_running}
-            className={`px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap flex items-center gap-1 ${
-              trader.is_running
-                ? 'bg-nofx-text-muted/10 text-nofx-text-muted'
-                : 'bg-nofx-gold/10 text-nofx-gold'
-            }`}
+            className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap flex items-center gap-1 bg-nofx-gold/10 text-nofx-gold"
           >
-            <Pencil className="w-3 h-3 md:w-4 md:h-4" />
-            {t('edit', language)}
+            {trader.is_running ? (
+              <Eye className="w-3 h-3 md:w-4 md:h-4" />
+            ) : (
+              <Pencil className="w-3 h-3 md:w-4 md:h-4" />
+            )}
+            {trader.is_running
+              ? t('viewConfig', language)
+              : t('edit', language)}
           </button>
 
           <button
