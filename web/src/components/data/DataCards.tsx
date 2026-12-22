@@ -223,7 +223,7 @@ export function NewsCard({
           {error}
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-x-8 gap-y-4 lg:grid-cols-2 lg:divide-x lg:divide-[var(--line)]">
           <NewsList
             heading={t('dataPage.btcNews', language)}
             items={news || []}
@@ -261,37 +261,46 @@ function NewsList({
   }
 
   return (
-    <div>
-      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-nofx-text-muted">
-        {heading}
+    <div className="min-w-0">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wide text-nofx-text-muted">
+          {heading}
+        </span>
+        <span className="text-[11px] font-mono text-nofx-text-muted">
+          {items.length}
+        </span>
       </div>
-      <ul className="space-y-2">
+      <ul className="max-h-[420px] divide-y divide-[var(--line)] overflow-y-auto pr-2">
         {items.map((item, i) => (
-          <li key={i} className="text-sm leading-6">
+          <li key={i} className="py-2">
             <a
               href={item.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-nofx-text hover:text-nofx-gold"
+              className="line-clamp-2 text-[13px] leading-5 text-nofx-text transition-colors hover:text-nofx-gold"
             >
               {item.title}
             </a>
-            <span className="ml-2 text-[11px] font-mono text-nofx-text-muted">
-              {item.source} · {formatUnixTimeSafe(item.published_at)}
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-nofx-text-muted">
+              <span>{item.source}</span>
+              <span aria-hidden>·</span>
+              <span className="font-mono">
+                {formatUnixTimeSafe(item.published_at)}
+              </span>
               {item.sentiment && (
                 <span
-                  className={`ml-1 ${
+                  className={`rounded px-1 py-0.5 text-[10px] font-medium ${
                     item.sentiment === 'pos'
-                      ? 'text-nofx-success'
+                      ? 'bg-nofx-success/10 text-nofx-success'
                       : item.sentiment === 'neg'
-                        ? 'text-nofx-danger'
-                        : 'text-nofx-text-muted'
+                        ? 'bg-nofx-danger/10 text-nofx-danger'
+                        : 'bg-nofx-bg-deeper text-nofx-text-muted'
                   }`}
                 >
-                  [{item.sentiment}]
+                  {item.sentiment}
                 </span>
               )}
-            </span>
+            </div>
           </li>
         ))}
       </ul>
@@ -405,7 +414,23 @@ export function LiquidationCard({
             <p>{t('dataPage.helpLiquidationSignal', language)}</p>
           </HelpTip>
         </div>
-        {error && <FetchError lastSuccessAt={lastSuccessAt} />}
+        <div className="flex items-center gap-3">
+          {data?.updated_at && (
+            <span className="text-[10px] font-mono text-nofx-text-muted">
+              {t('dataPage.updatedAt', language)}{' '}
+              {formatIsoTime(data.updated_at)}
+            </span>
+          )}
+          <span className="flex items-center gap-1 text-[11px] text-nofx-text-muted">
+            <span className="h-1.5 w-3 rounded-full bg-nofx-danger" />
+            {t('dataPage.longLiquidation', language)}
+          </span>
+          <span className="flex items-center gap-1 text-[11px] text-nofx-text-muted">
+            <span className="h-1.5 w-3 rounded-full bg-nofx-success" />
+            {t('dataPage.shortLiquidation', language)}
+          </span>
+          {error && <FetchError lastSuccessAt={lastSuccessAt} />}
+        </div>
       </div>
 
       {loading ? (
@@ -418,33 +443,24 @@ export function LiquidationCard({
         </div>
       ) : data ? (
         <div className="space-y-2">
-          {data.updated_at && (
-            <div className="text-right text-[10px] font-mono text-nofx-text-muted">
-              {t('dataPage.updatedAt', language)}{' '}
-              {formatIsoTime(data.updated_at)}
-            </div>
-          )}
           {data.hotspots.length === 0 ? (
             <div className="py-4 text-center text-xs font-mono text-nofx-text-muted">
               {t('dataPage.noLiquidationsInWindow', language)}
             </div>
           ) : (
-            <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+            <div className="space-y-1.5">
               {data.hotspots.map((h) => {
                 const longPct =
                   h.value > 0 ? (h.long_amount / h.value) * 100 : 0
                 return (
-                  <div key={h.contract} className="text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-medium text-nofx-text">
-                        {h.contract}
-                      </span>
-                      <span className="font-mono text-nofx-text-muted">
-                        {formatCompactNumber(h.value)} · {h.count}
-                        {t('dataPage.ordersSuffix', language)}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex h-1.5 w-full overflow-hidden rounded-full">
+                  <div
+                    key={h.contract}
+                    className="grid grid-cols-[minmax(84px,96px)_minmax(0,1fr)_auto] items-center gap-3 text-xs"
+                  >
+                    <span className="truncate font-mono font-medium text-nofx-text">
+                      {h.contract}
+                    </span>
+                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-nofx-bg-deeper">
                       <div
                         className="bg-nofx-danger"
                         style={{ width: `${longPct}%` }}
@@ -454,6 +470,13 @@ export function LiquidationCard({
                         style={{ width: `${100 - longPct}%` }}
                       />
                     </div>
+                    <span className="shrink-0 text-right font-mono text-nofx-text-muted">
+                      {formatCompactNumber(h.value)}
+                      <span className="ml-1 text-nofx-text-muted/70">
+                        · {h.count}
+                        {t('dataPage.ordersSuffix', language)}
+                      </span>
+                    </span>
                   </div>
                 )
               })}
