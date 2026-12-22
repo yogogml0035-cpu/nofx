@@ -5,7 +5,6 @@ import { api } from '../lib/api'
 import { ChartTabs } from '../components/charts/ChartTabs'
 import { DecisionCard } from '../components/trader/DecisionCard'
 import { PositionHistory } from '../components/trader/PositionHistory'
-import { ModelUsagePanel } from '../components/trader/ModelUsagePanel'
 import { confirmToast, notify } from '../lib/notify'
 import { formatPrice, formatQuantity } from '../utils/format'
 
@@ -1125,11 +1124,6 @@ export function TraderDashboardPage({
                 </span>
               </div>
               <PositionHistory traderId={selectedTraderId} />
-            </DashboardSection>
-            <div className="tm-rule" />
-            {/* 模型用量与费用（Item #31 / A8；interaction-spec §1 模型费用路径） */}
-            <DashboardSection>
-              <ModelUsagePanel traderId={selectedTraderId} />
             </DashboardSection>
           </>
         )}
