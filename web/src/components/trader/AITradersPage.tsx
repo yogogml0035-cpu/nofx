@@ -370,17 +370,13 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   }
 
   const handleModelClick = (modelId: string) => {
-    if (!isModelInUse(modelId)) {
-      setEditingModel(modelId)
-      setShowModelModal(true)
-    }
+    setEditingModel(modelId)
+    setShowModelModal(true)
   }
 
   const handleExchangeClick = (exchangeId: string) => {
-    if (!isExchangeInUse(exchangeId)) {
-      setEditingExchange(exchangeId)
-      setShowExchangeModal(true)
-    }
+    setEditingExchange(exchangeId)
+    setShowExchangeModal(true)
   }
 
   const handleDeleteConfig = async <T extends { id: string }>(config: {
