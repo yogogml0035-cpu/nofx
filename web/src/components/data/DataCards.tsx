@@ -448,19 +448,19 @@ export function LiquidationCard({
               {t('dataPage.noLiquidationsInWindow', language)}
             </div>
           ) : (
-            <div className="custom-scrollbar absolute inset-0 space-y-1.5 overflow-y-auto pr-1">
+            <div className="custom-scrollbar absolute inset-0 overflow-y-auto pr-1">
               {data.hotspots.map((h) => {
                 const longPct =
                   h.value > 0 ? (h.long_amount / h.value) * 100 : 0
                 return (
                   <div
                     key={h.contract}
-                    className="grid grid-cols-[minmax(84px,96px)_minmax(0,1fr)_auto] items-center gap-3 text-xs"
+                    className="grid h-11 grid-cols-[minmax(84px,96px)_minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--line)] text-xs last:border-b-0"
                   >
                     <span className="truncate font-mono font-medium text-nofx-text">
                       {h.contract}
                     </span>
-                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-nofx-bg-deeper">
+                    <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-nofx-bg-deeper">
                       <div
                         className="bg-nofx-danger"
                         style={{ width: `${longPct}%` }}
