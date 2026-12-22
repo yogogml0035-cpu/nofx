@@ -403,8 +403,8 @@ export function LiquidationCard({
   const { language } = useLanguage()
 
   return (
-    <div className="data-card">
-      <div className="mb-3 flex items-center justify-between">
+    <div className="data-card flex flex-col">
+      <div className="mb-3 flex shrink-0 items-center justify-between">
         <div className="flex items-center gap-1.5">
           <h3 className="text-[15px] font-semibold text-nofx-text">
             {t('dataPage.liquidationHotspots', language)}
@@ -442,13 +442,13 @@ export function LiquidationCard({
           {error}
         </div>
       ) : data ? (
-        <div className="space-y-2">
+        <div className="relative min-h-0 flex-1">
           {data.hotspots.length === 0 ? (
             <div className="py-4 text-center text-xs font-mono text-nofx-text-muted">
               {t('dataPage.noLiquidationsInWindow', language)}
             </div>
           ) : (
-            <div className="space-y-1.5">
+            <div className="custom-scrollbar absolute inset-0 space-y-1.5 overflow-y-auto pr-1">
               {data.hotspots.map((h) => {
                 const longPct =
                   h.value > 0 ? (h.long_amount / h.value) * 100 : 0

@@ -148,7 +148,7 @@ export function DataPage() {
 
       {/* 板块一：行情榜单（2×2 全量展示，榜单放开限高） */}
       {section === 'boards' && (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-4 lg:grid-cols-2 lg:items-stretch">
           <ChangeBoard
             {...symbolsBoardProps}
             mode={changeMode}
