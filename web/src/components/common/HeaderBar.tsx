@@ -145,7 +145,6 @@ export default function HeaderBar({
             <CommunityLinks />
           </div>
         </div>
-        <div id="dash-header-slot" />
         <div className="nofx-navigation-actions">
           <CommunityLinks />
           <div className="nofx-nav-language" aria-label="Language">

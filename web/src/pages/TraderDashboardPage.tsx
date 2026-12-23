@@ -1,5 +1,4 @@
 import { useEffect, useState, useRef } from 'react'
-import { createPortal } from 'react-dom'
 import { mutate } from 'swr'
 import { api } from '../lib/api'
 import { ChartTabs } from '../components/charts/ChartTabs'
@@ -180,15 +179,6 @@ export function TraderDashboardPage({
   const chartSectionRef = useRef<HTMLDivElement>(null)
   const [showWalletAddress, setShowWalletAddress] = useState<boolean>(false)
   const [copiedAddress, setCopiedAddress] = useState<boolean>(false)
-
-  // The shell owns the top bar; the trader switcher and run status render into
-  // its dashboard slot when present, otherwise stay on the page.
-  const [navSlot, setNavSlot] = useState<HTMLElement | null | undefined>(
-    undefined
-  )
-  useEffect(() => {
-    setNavSlot(document.getElementById('dash-header-slot'))
-  }, [])
 
   // Current positions pagination
   const [positionsPageSize, setPositionsPageSize] = useState<number>(20)
@@ -375,13 +365,6 @@ export function TraderDashboardPage({
 
   return (
     <div className="nofx-terminal nofx-dashboard">
-      {navSlot &&
-        createPortal(
-          <div className="flex items-center gap-2 text-xs text-nofx-text-muted">
-            {traderSwitcher}
-          </div>,
-          navSlot
-        )}
       <DashboardHeading language={language} />
       <div className="nofx-dashboard-body">
         <div className="nofx-dashboard-trader">
@@ -405,12 +388,10 @@ export function TraderDashboardPage({
             </div>
             <div className="min-w-0">
               <h2 className="flex flex-wrap items-center gap-3 text-2xl font-semibold tracking-tight text-nofx-text-main">
-                {selectedTrader.trader_name}
-                {navSlot === null && (
-                  <span className="flex items-center gap-2">
-                    {traderSwitcher}
-                  </span>
-                )}
+                <span>{selectedTrader.trader_name}</span>
+                <span className="flex items-center gap-2">
+                  {traderSwitcher}
+                </span>
               </h2>
               <div className="mt-1 flex items-center gap-2 text-xs text-nofx-text-muted">
                 <span className="h-1.5 w-1.5 rounded-full bg-nofx-gold" />
@@ -520,13 +501,88 @@ export function TraderDashboardPage({
           </div>
         </div>
 
-        <div className="nofx-dashboard-status">
-          <span className="text-nofx-success">SYSTEM_STATUS::ONLINE</span>
+        <div
+          className="nofx-dashboard-status flex flex-wrap items-center justify-between gap-2"
+          data-testid="dashboard-status-bar"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              className={
+                (status?.is_running ?? selectedTrader.is_running)
+                  ? 'text-nofx-success font-semibold'
+                  : 'text-nofx-text-muted font-semibold'
+              }
+            >
+              {(status?.is_running ?? selectedTrader.is_running)
+                ? language === 'zh'
+                  ? '运行中'
+                  : 'RUNNING'
+                : language === 'zh'
+                  ? '已停止'
+                  : 'STOPPED'}
+            </span>
+            {status?.protection_monitor && (
+              <>
+                <span
+                  className={
+                    status.protection_monitor.open_blocked ||
+                    status.protection_monitor.alert_level === 'critical'
+                      ? 'text-nofx-danger font-semibold'
+                      : status.protection_monitor.state === 'degraded' ||
+                          status.protection_monitor.alert_level === 'warning'
+                        ? 'text-nofx-gold font-semibold'
+                        : status.protection_monitor.state === 'running'
+                          ? 'text-nofx-success'
+                          : 'text-nofx-text-muted'
+                  }
+                  title={
+                    status.protection_monitor.open_block_reason ||
+                    status.protection_monitor.alert_message ||
+                    status.protection_monitor.last_reconcile_error ||
+                    ''
+                  }
+                >
+                  {language === 'zh' ? '保护监控' : 'PROT'}:{' '}
+                  {status.protection_monitor.state}
+                  {status.protection_monitor.ws_state !== 'disabled'
+                    ? ` (WS:${status.protection_monitor.ws_state})`
+                    : ''}
+                </span>
+                {status.protection_monitor.open_blocked && (
+                  <span
+                    className="rounded-sm bg-nofx-danger/15 px-1.5 py-0.5 text-nofx-danger font-semibold"
+                    role="alert"
+                  >
+                    {language === 'zh' ? '新开仓已阻断' : 'OPENS BLOCKED'}
+                    {status.protection_monitor.open_block_reason
+                      ? `: ${status.protection_monitor.open_block_reason}`
+                      : ''}
+                  </span>
+                )}
+                {status.protection_monitor.last_reconcile_at_ms > 0 && (
+                  <span className="text-nofx-text-muted">
+                    {language === 'zh' ? '对账' : 'RECONCILE'}{' '}
+                    {formatMoment(
+                      status.protection_monitor.last_reconcile_at_ms,
+                      language
+                    )}
+                  </span>
+                )}
+              </>
+            )}
+            {status?.safe_mode && (
+              <span className="rounded-sm bg-nofx-gold/15 px-1.5 py-0.5 text-nofx-gold font-semibold">
+                {language === 'zh' ? '安全模式' : 'SAFE MODE'}
+              </span>
+            )}
+          </div>
           {account ? (
             <div className="flex flex-wrap items-center gap-4">
-              <span>LAST_UPDATE::{lastUpdate}</span>
-              <span>EQ::{account.total_equity?.toFixed(2)}</span>
-              <span>PNL::{account.total_pnl?.toFixed(2)}</span>
+              <span>
+                {language === 'zh' ? '更新于' : 'UPDATED'} {lastUpdate}
+              </span>
+              <span>EQ {account.total_equity?.toFixed(2)}</span>
+              <span>PNL {account.total_pnl?.toFixed(2)}</span>
             </div>
           ) : accountFailed ? (
             <span className="text-nofx-danger">
@@ -614,10 +670,19 @@ export function TraderDashboardPage({
           </>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)]">
-          <DashboardSection className="p-0">
+        <div
+          className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] lg:h-[620px] lg:items-stretch"
+          data-testid="dashboard-main-grid"
+        >
+          <DashboardSection
+            className="flex min-h-0 flex-col p-0 lg:h-full"
+            data-testid="dashboard-chart-pane"
+          >
             {/* Chart Tabs (Equity / K-line) */}
-            <div ref={chartSectionRef} className="scroll-mt-24">
+            <div
+              ref={chartSectionRef}
+              className="scroll-mt-24 flex-1 min-h-0 lg:h-full"
+            >
               <ChartTabs
                 traderId={selectedTrader.trader_id}
                 selectedSymbol={selectedChartSymbol}
@@ -627,9 +692,12 @@ export function TraderDashboardPage({
             </div>
           </DashboardSection>
 
-          <DashboardSection className="nofx-dashboard-card flex min-h-0 flex-col p-0">
+          <DashboardSection
+            className="nofx-dashboard-card flex min-h-0 flex-col overflow-hidden p-0 lg:h-full"
+            data-testid="dashboard-decisions-pane"
+          >
             <div className="flex min-h-0 flex-1 flex-col p-4">
-              <div className="mb-4 flex items-center gap-3 border-b border-[var(--line)] pb-3">
+              <div className="mb-3 flex shrink-0 items-center gap-3 border-b border-[var(--line)] pb-3">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#eef0ff] text-[#5b5bd6]">
                   <Brain className="h-4 w-4" />
                 </div>
@@ -659,10 +727,7 @@ export function TraderDashboardPage({
                 />
               </div>
 
-              <div
-                className="custom-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto pr-1"
-                style={{ maxHeight: 'calc(100vh - 280px)' }}
-              >
+              <div className="custom-scrollbar min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-1">
                 {decisions && decisions.length > 0 ? (
                   decisions.map((decision, i) => (
                     <DecisionCard
