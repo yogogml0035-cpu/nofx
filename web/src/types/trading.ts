@@ -81,7 +81,6 @@ export interface Position {
   estimated_fee_source?: string
   last_protection_result?: string
   open_decision_id?: number
-  // T2：有效保护快照契约（前后端同源状态枚举、覆盖核验与过期阈值）
   stop_loss?: number
   take_profit?: number
   stop_order_id?: string

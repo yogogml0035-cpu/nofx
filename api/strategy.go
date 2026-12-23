@@ -810,7 +810,6 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 	// Build System Prompt（模拟账户本金 1000 USDT）
 	systemPrompt := engine.BuildSystemPrompt(1000.0, req.PromptVariant)
 
-	// Build User Prompt (compact Harness projection using real market data)
 	userPrompt := kernel.RenderCompactUserPrompt(testContext, engine.GetConfig(), nil, kernel.DefaultCompactRecentBars)
 
 	// If requesting real AI call

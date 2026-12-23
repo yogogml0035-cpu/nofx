@@ -521,8 +521,6 @@ func (t *GateTrader) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
 		})
 	}
 
-	// Also get trigger orders — never swallow errors silently so callers/charts
-	// explicitly surface unreadable protection state instead of empty overlays.
 	views, err := t.ListTriggerOrders(symbol)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get trigger orders: %w", err)

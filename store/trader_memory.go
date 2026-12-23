@@ -1,9 +1,12 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"nofx/canonical"
 
 	"gorm.io/gorm"
 )
@@ -44,10 +47,6 @@ func (s *TraderMemoryStore) initTables() error {
 	return s.db.AutoMigrate(&TraderMemory{})
 }
 
-func normalizeMemorySymbol(symbol string) string {
-	return strings.ToUpper(strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(symbol, "_", ""), "/", "")))
-}
-
 // Upsert inserts a new active memory or updates an existing record scoped strictly by TraderID.
 func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 	if mem == nil {
@@ -61,7 +60,7 @@ func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 	if mem.Thesis == "" {
 		return fmt.Errorf("thesis is required")
 	}
-	mem.Symbol = normalizeMemorySymbol(mem.Symbol)
+	mem.Symbol = canonical.Symbol(mem.Symbol)
 	if mem.Status == "" {
 		mem.Status = MemoryStatusActive
 	}
@@ -71,8 +70,29 @@ func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 	}
 	mem.UpdatedAtMs = nowMs
 
-	// Keep one active thesis per (trader_id, symbol) when symbol is set so memories stay compact.
-	if mem.ID == 0 && mem.Symbol != "" && mem.Status == MemoryStatusActive {
+	if mem.ID != 0 {
+		res := s.db.Model(&TraderMemory{}).
+			Where("id = ? AND trader_id = ?", mem.ID, mem.TraderID).
+			Updates(map[string]any{
+				"symbol":            mem.Symbol,
+				"thesis":            mem.Thesis,
+				"key_levels":        mem.KeyLevels,
+				"trigger_cond":      mem.TriggerCond,
+				"invalidation_cond": mem.InvalidationCond,
+				"status":            mem.Status,
+				"expires_at_ms":     mem.ExpiresAtMs,
+				"updated_at_ms":     nowMs,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return fmt.Errorf("trader memory %d not found for trader %s", mem.ID, mem.TraderID)
+		}
+		return nil
+	}
+
+	if mem.Symbol != "" && mem.Status == MemoryStatusActive {
 		var existing TraderMemory
 		err := s.db.Where("trader_id = ? AND symbol = ? AND status = ?", mem.TraderID, mem.Symbol, MemoryStatusActive).
 			Order("updated_at_ms DESC").
@@ -90,8 +110,11 @@ func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 			mem.ID = existing.ID
 			return nil
 		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
 	}
-	return s.db.Save(mem).Error
+	return s.db.Create(mem).Error
 }
 
 // ExpireStale marks active memories whose TTL elapsed as expired.
@@ -150,7 +173,7 @@ func (s *TraderMemoryStore) InvalidateSymbol(traderID, symbol, status string, no
 		nowMs = time.Now().UTC().UnixMilli()
 	}
 	q := s.db.Model(&TraderMemory{}).
-		Where("trader_id = ? AND symbol = ? AND status = ?", traderID, normalizeMemorySymbol(symbol), MemoryStatusActive)
+		Where("trader_id = ? AND symbol = ? AND status = ?", traderID, canonical.Symbol(symbol), MemoryStatusActive)
 	res := q.Updates(map[string]any{
 		"status":        status,
 		"updated_at_ms": nowMs,

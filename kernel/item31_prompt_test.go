@@ -128,7 +128,6 @@ func TestOpenDecisionRequiresClosedStructureTimeframe(t *testing.T) {
 		t.Fatalf("expected missing 15m closed-bar rejection, got %v", err)
 	}
 
-	// 已收盘证据存在时允许开仓（无论是否缺省 structure_closed_at）
 	sizing.ClosedStructures["BTCUSDT"]["15m"] = closedEv
 	decision = &Decision{
 		Symbol: "BTCUSDT", Action: "open_long", Leverage: 5,
@@ -149,7 +148,6 @@ func TestOpenDecisionRequiresClosedStructureTimeframe(t *testing.T) {
 		t.Fatalf("close must not be blocked by structure state: %v", err)
 	}
 
-	// 未声明结构周期时按现行策略结构周期 15M 校验：无已收盘证据同样拒绝
 	plain := &Decision{
 		Symbol: "BTCUSDT", Action: "open_long", Leverage: 5,
 		StopLoss: 95000, TakeProfit: 110000, Confidence: 80,
@@ -162,7 +160,6 @@ func TestOpenDecisionRequiresClosedStructureTimeframe(t *testing.T) {
 		t.Fatalf("default 15m closed structure should allow the open: %v", err)
 	}
 
-	// 快照缺该标的 / 该周期状态未知 / 仅形成中占位：明确拒绝，而不是放行
 	missingSymbol := &Decision{Symbol: "SOLUSDT", Action: "open_long", Leverage: 5, StopLoss: 95, TakeProfit: 110, Confidence: 80}
 	if err := validateDecision(missingSymbol, sizing); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
 		t.Fatalf("missing symbol snapshot must be refused, got %v", err)
@@ -232,7 +229,6 @@ func TestProductionDecisionSizingCarriesClosedBars(t *testing.T) {
 	}
 	openJSON := `<decision>[{"symbol":"BTCUSDT","action":"open_long","leverage":5,"stop_loss":98000,"take_profit":110000,"confidence":80,"structure_timeframe":"15m","structure_closed_at":"2026-11-28T17:00:00Z"}]</decision>`
 
-	// 快照只有一根仍在形成中的 K 线（无已收盘 K 线）：生产路径必须拒绝。
 	onlyForming := []market.KlineBar{{Time: closedAt, Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10}}
 	denied, err := GetFullDecisionWithStrategy(newContext("open", onlyForming, 0), &scriptedAIClient{reply: openJSON}, engine, "")
 	if err == nil {
@@ -245,7 +241,6 @@ func TestProductionDecisionSizingCarriesClosedBars(t *testing.T) {
 		t.Fatalf("rejected decision must be reported: %+v", denied)
 	}
 
-	// 收线后 5 秒：数组含已收盘 16:45 柱 + 新开未收盘 17:00 占位柱，必须放行。
 	postCloseBars := []market.KlineBar{
 		{Time: closedAt, Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10},
 		{Time: formingAt, Open: 1.5, High: 1.6, Low: 1.4, Close: 1.55, Volume: 1},
@@ -258,7 +253,6 @@ func TestProductionDecisionSizingCarriesClosedBars(t *testing.T) {
 		t.Fatalf("allowed decisions = %+v", allowedOpenTail)
 	}
 
-	// 末根已收盘：同样允许。
 	allowedClosedTail, err := GetFullDecisionWithStrategy(newContext("closed", onlyForming, closedAt), &scriptedAIClient{reply: openJSON}, engine, "")
 	if err != nil {
 		t.Fatalf("closed 15m structure must be allowed by the production path: %v", err)

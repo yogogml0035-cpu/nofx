@@ -120,7 +120,7 @@ func TestPromptDocumentsPartialClose(t *testing.T) {
 			if !strings.Contains(prompt, tc.wantFull) {
 				t.Fatalf("system prompt does not document the 100%% full-close rule")
 			}
-			if !strings.Contains(prompt, "Partial Close: available") {
+			if !strings.Contains(prompt, "partial_close=available") {
 				t.Fatalf("system prompt does not reference the position partial-close marker")
 			}
 			if !strings.Contains(prompt, "\"close_percent\": 50") {

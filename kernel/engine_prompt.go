@@ -116,7 +116,6 @@ func (e *StrategyEngine) BuildSystemPrompt(principal float64, variant string) st
 		sb.WriteString("3. Write chain of thought first, then output structured JSON\n\n")
 	}
 
-	// 6.5 Bounded read-only tool loop & optional cross-cycle memory contract
 	if zh {
 		sb.WriteString("# 🔎 有界只读取证工具与跨周期记忆\n\n")
 		sb.WriteString("- 首轮仅提供精简已收盘结构摘要与最近 K 线窗口。常规无机会周期请在首轮直接输出 `wait` / `[]` 结束。\n")
@@ -335,9 +334,9 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | hold | wait\n")
 		sb.WriteString(fmt.Sprintf("- `confidence`: 0-100 (开仓建议 ≥ %d)\n", riskControl.MinConfidence))
 		sb.WriteString("- 开仓时必填: leverage, stop_loss, take_profit, confidence\n")
-		sb.WriteString("- 可选: `structure_timeframe` 填入本次开仓依据的已收盘结构周期 (例如 \"15m\", 未填写时默认校验 15m); `structure_closed_at` 填入该周期最新已收盘 K 线的收线时间 (复制该周期标题下的 `closed_at`, 例如 \"2026-12-22T13:15:00Z\", 严禁引用末尾 `<- current` 未收盘 K 线); 当已收盘结构有效存在时即使末尾出现新开占位 K 线也可正常开仓, 若无有效已收盘 K 线或引用未收盘/虚构时间则系统确定性拒绝。`invalidation` 用一句话写证伪条件, 会随仓位带入后续每一轮\n")
+		sb.WriteString("- 可选: `structure_timeframe` 填入本次开仓依据的已收盘结构周期 (例如 \"15m\", 未填写时默认校验 15m); `structure_closed_at` 填入该周期最新已收盘 K 线的收线时间 (复制摘要中的 `closed_at`, 例如 \"2026-12-22T13:15:00Z\", 严禁引用标注为 `tail=last bar OPEN (live, not closed)` 的未收盘尾根); 当已收盘结构有效存在时即使末尾出现新开占位 K 线也可正常开仓, 若无有效已收盘 K 线或引用未收盘/虚构时间则系统确定性拒绝。`invalidation` 用一句话写证伪条件, 会随仓位带入后续每一轮\n")
 		sb.WriteString("- 开仓金额由系统按本金 × 百分比计算, 决策 JSON 不需要也无法指定金额字段\n")
-		sb.WriteString("- 分批平仓: `close_long_partial` / `close_short_partial` 仅用于持仓行标注 `Partial Close: available` 的仓位; `close_percent` 取 0-100 (不含 100), 系统按合约最小步长向下取整换算张数, 过小的比例会被拒绝; 100% 是全平, 请用 `close_long` / `close_short`\n")
+		sb.WriteString("- 分批平仓: `close_long_partial` / `close_short_partial` 仅用于持仓行标注 `partial_close=available` 的仓位; `close_percent` 取 0-100 (不含 100), 系统按合约最小步长向下取整换算张数, 过小的比例会被拒绝; 100% 是全平, 请用 `close_long` / `close_short`\n")
 		sb.WriteString(fmt.Sprintf("- 分批平仓示例: {\"symbol\": \"%s\", \"action\": \"%s\", \"close_percent\": 50} (仅格式示例, 只在持仓标记 available 时使用)\n", partialSymbol, partialAction))
 		sb.WriteString("- 修改止损止盈: `update_stop_loss` / `update_take_profit` 仅用于持仓行显示具体 SL / TP 价格的仓位; 新价格填在 `stop_loss` / `take_profit` (另一字段忽略); 多单止损须低于现价、止盈须高于现价, 空单相反; 到止损价的亏损不得超过本金的 2%, 否则被拒绝; 系统按合约价格步长对齐 (止损只会更紧、止盈不会更近)\n")
 		sb.WriteString(fmt.Sprintf("- 修改止损示例: {\"symbol\": \"%s\", \"action\": \"update_stop_loss\", \"stop_loss\": 0.05} (仅格式示例, 只在持仓显示 SL / TP 时使用)\n", protectionSymbol))
@@ -352,9 +351,9 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | hold | wait\n")
 		sb.WriteString(fmt.Sprintf("- `confidence`: 0-100 (opening recommended ≥ %d)\n", riskControl.MinConfidence))
 		sb.WriteString("- Required when opening: leverage, stop_loss, take_profit, confidence\n")
-		sb.WriteString("- Optional: `structure_timeframe` names the timeframe whose CLOSED structure this entry relies on (e.g. \"15m\", defaults to \"15m\" when omitted); `structure_closed_at` optionally cites the RFC3339 `closed_at` timestamp of that timeframe's latest closed bar (copy `closed_at` from the timeframe header, never the trailing `<- current` forming bar). Opening is allowed when that verified closed bar exists even if a new forming trailing bar has opened, and refused when closed evidence is missing or cites a forming/mismatched timestamp. `invalidation` records the condition that invalidates the idea in one sentence and follows the position into later rounds.\n")
+		sb.WriteString("- Optional: `structure_timeframe` names the timeframe whose CLOSED structure this entry relies on (e.g. \"15m\", defaults to \"15m\" when omitted); `structure_closed_at` optionally cites the RFC3339 `closed_at` timestamp of that timeframe's latest closed bar (copy `closed_at` from the compact summary, never the tail marked `tail=last bar OPEN (live, not closed)`). Opening is allowed when that verified closed bar exists even if a new forming trailing bar has opened, and refused when closed evidence is missing or cites a forming/mismatched timestamp. `invalidation` records the condition that invalidates the idea in one sentence and follows the position into later rounds.\n")
 		sb.WriteString("- The open notional is computed by the system from principal × percent; the decision JSON neither needs nor accepts an amount field\n")
-		sb.WriteString("- Partial close: use `close_long_partial` / `close_short_partial` only for positions marked `Partial Close: available`; `close_percent` is in 0-100 (excluding 100), the system floors the resulting contracts to the contract size step and refuses ratios that round below one step; 100% is a full close, use `close_long` / `close_short`\n")
+		sb.WriteString("- Partial close: use `close_long_partial` / `close_short_partial` only for positions marked `partial_close=available`; `close_percent` is in 0-100 (excluding 100), the system floors the resulting contracts to the contract size step and refuses ratios that round below one step; 100% is a full close, use `close_long` / `close_short`\n")
 		sb.WriteString(fmt.Sprintf("- Partial-close example: {\"symbol\": \"%s\", \"action\": \"%s\", \"close_percent\": 50} (format only; use it only when the position is marked available)\n", partialSymbol, partialAction))
 		sb.WriteString("- Update protection: `update_stop_loss` / `update_take_profit` only for positions that show concrete SL / TP prices; put the new price in `stop_loss` / `take_profit` (the other field is ignored); a long stop must be below the current price and a long take profit above it (short reversed); the loss at the stop must not exceed 2% of the principal or the decision is refused; the system aligns the price to the contract price step (a stop only gets tighter, a take profit never gets closer)\n")
 		sb.WriteString(fmt.Sprintf("- Update-stop-loss example: {\"symbol\": \"%s\", \"action\": \"update_stop_loss\", \"stop_loss\": 0.05} (format only; use it only when the position shows SL / TP)\n", protectionSymbol))

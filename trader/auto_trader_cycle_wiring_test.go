@@ -106,7 +106,6 @@ func TestRunCycleRecordsSkippedDecision(t *testing.T) {
 	assert.Empty(t, stub.openLongs)
 }
 
-// buildTradingContext 把统一保护状态枚举写进持仓信息（兜底的前提）
 func TestBuildTradingContextSetsProtectionStatus(t *testing.T) {
 	stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}}
 	at := newOwnershipTrader(stub)
@@ -117,7 +116,6 @@ func TestBuildTradingContextSetsProtectionStatus(t *testing.T) {
 	assert.Equal(t, string(types.ProtectionStatusBothActive), ctx.Positions[0].ProtectionStatus)
 	assert.True(t, ctx.Positions[0].ProtectionCoverageValid)
 
-	// 适配器没有保护管理能力：状态必须为 not_captured，兜底不得触发
 	at2 := newOwnershipTrader(&ownershipStub{})
 	at2.trader = &partialCloseNoCapabilityStub{}
 	at2.markSelfOpened("DOGE_USDT", "long")

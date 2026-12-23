@@ -212,6 +212,12 @@ func ConvertMessagesToAnthropic(msgs []mcp.Message) []map[string]any {
 		// ── Assistant message carrying tool calls ─────────────────────────────
 		case msg.Role == "assistant" && len(msg.ToolCalls) > 0:
 			var blocks []map[string]any
+			for _, rawBlock := range msg.RawThinkingBlocks {
+				var parsed map[string]any
+				if err := json.Unmarshal(rawBlock, &parsed); err == nil {
+					blocks = append(blocks, parsed)
+				}
+			}
 			for _, tc := range msg.ToolCalls {
 				// Arguments are a JSON string; Claude wants a parsed object.
 				var input map[string]any
@@ -277,13 +283,7 @@ func (c *ClaudeClient) ParseMCPResponse(body []byte) (string, error) {
 func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, error) {
 	var raw struct {
 		ID      string `json:"id"`
-		Content []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text,omitempty"`
-			ID    string          `json:"id,omitempty"`
-			Name  string          `json:"name,omitempty"`
-			Input json.RawMessage `json:"input,omitempty"`
-		} `json:"content"`
+		Content []json.RawMessage `json:"content"`
 		Usage struct {
 			InputTokens              int `json:"input_tokens"`
 			OutputTokens             int `json:"output_tokens"`
@@ -330,8 +330,22 @@ func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, erro
 	}
 	result.Usage = usage
 
-	for _, block := range raw.Content {
+	for _, rawBlock := range raw.Content {
+		var block struct {
+			Type  string          `json:"type"`
+			Text  string          `json:"text,omitempty"`
+			ID    string          `json:"id,omitempty"`
+			Name  string          `json:"name,omitempty"`
+			Input json.RawMessage `json:"input,omitempty"`
+		}
+		if err := json.Unmarshal(rawBlock, &block); err != nil {
+			continue
+		}
 		switch block.Type {
+		case "thinking", "redacted_thinking":
+			copied := make(json.RawMessage, len(rawBlock))
+			copy(copied, rawBlock)
+			result.RawThinkingBlocks = append(result.RawThinkingBlocks, copied)
 		case "text":
 			// Anthropic may return several text blocks around tool_use.
 			// Overwriting would discard earlier text and can turn a non-empty
@@ -361,5 +375,6 @@ func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, erro
 	if err := mcp.ValidateLLMResponse(result); err != nil {
 		return nil, err
 	}
+	c.StoreLastResponse(result)
 	return result, nil
 }

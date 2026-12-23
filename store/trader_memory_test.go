@@ -29,14 +29,12 @@ func TestTraderMemoryLifecycleAndIsolation(t *testing.T) {
 		ExpiresAtMs: now + 60*60*1000, CreatedAtMs: now,
 	}))
 
-	// Multi-trader isolation + symbol normalization.
 	aList, err := ms.ListActive("trader-a", now+1000, 10)
 	require.NoError(t, err)
 	require.Len(t, aList, 1)
 	assert.Equal(t, "BTCUSDT", aList[0].Symbol)
 	assert.Equal(t, "Range breakdown watch", aList[0].Thesis)
 
-	// Upsert same (trader, symbol) updates in place rather than stacking rows.
 	require.NoError(t, ms.Upsert(&TraderMemory{
 		TraderID: "trader-a", Symbol: "BTCUSDT",
 		Thesis: "Updated short watch", ExpiresAtMs: now + 10*60*1000,
@@ -46,7 +44,6 @@ func TestTraderMemoryLifecycleAndIsolation(t *testing.T) {
 	require.Len(t, aList, 1)
 	assert.Equal(t, "Updated short watch", aList[0].Thesis)
 
-	// TTL expiry removes trader-a memory without affecting trader-b.
 	aExpired, err := ms.ListActive("trader-a", now+11*60*1000, 10)
 	require.NoError(t, err)
 	assert.Empty(t, aExpired)
@@ -54,7 +51,6 @@ func TestTraderMemoryLifecycleAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, bStillActive, 1)
 
-	// Position-close invalidation clears trader-b memory deterministically.
 	n, err := ms.InvalidateSymbol("trader-b", "BTC_USDT", MemoryStatusClosed, now+12*60*1000)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), n)

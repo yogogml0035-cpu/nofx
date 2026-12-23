@@ -18,7 +18,7 @@ type protectionMonitorStub struct {
 	mu               sync.Mutex
 	positions        []map[string]interface{}
 	positionsErr     error
-	protections      []types.PositionProtection // consumed sequentially; last sticks
+	protections      []types.PositionProtection
 	protectionErr    error
 	protectionCalls  int
 	closeLongs       []string
@@ -121,9 +121,7 @@ func TestProtectionMonitorWSEventTriggersEmergencyClose(t *testing.T) {
 	stub := &protectionMonitorStub{
 		positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)},
 		protections: []types.PositionProtection{
-			// Initial reconciliation sees healthy pair.
 			{StopLoss: 0.48, TakeProfit: 0.65, Status: types.ProtectionStatusBothActive, CoverageValid: true, Known: true},
-			// After WS cancel event: first and second reads both confirm missing SL -> emergency close.
 			{TakeProfit: 0.65, Status: types.ProtectionStatusTPOnly, Reason: "no open stop-loss"},
 			{TakeProfit: 0.65, Status: types.ProtectionStatusTPOnly, Reason: "no open stop-loss"},
 		},
@@ -131,14 +129,13 @@ func TestProtectionMonitorWSEventTriggersEmergencyClose(t *testing.T) {
 		subscribeStarted: make(chan struct{}, 1),
 	}
 	at := newMonitorTestTrader(stub)
-	at.protectionReconcileInterval = 5 * time.Second // ensure WS event, not periodic tick, drives fast close
+	at.protectionReconcileInterval = 5 * time.Second
 	at.markSelfOpened("DOGE_USDT", "long")
 
 	stop := make(chan struct{})
 	at.startProtectionMonitor(stop)
 	<-stub.subscribeStarted
 
-	// Trigger immediate check from WS event.
 	stub.eventCh <- types.ProtectionMonitorEvent{Symbol: "DOGE_USDT", Channel: "futures.autoorders", Event: "update"}
 
 	require.Eventually(t, func() bool {
@@ -206,11 +203,9 @@ func TestProtectionMonitorSecondReadVetoAndSLOnlyAndReadFailure(t *testing.T) {
 		assert.Equal(t, "critical", h.AlertLevel)
 		assert.True(t, h.OpenBlocked)
 		assert.Equal(t, 1, h.ConsecutiveReadErrors)
-		// New cycle clearing cycle-scoped block must NOT lift the monitor block.
 		at.setCycleOpenBlockReason("")
 		assert.Contains(t, at.effectiveOpenBlockReason(), "protection unreadable")
 
-		// Once reads recover, block clears automatically.
 		stub.mu.Lock()
 		stub.protectionErr = nil
 		stub.protections = []types.PositionProtection{
@@ -261,4 +256,61 @@ func TestProtectionMonitorIgnoresForeignPositions(t *testing.T) {
 	assert.Empty(t, stub.closeLongs, "protection monitor must never touch foreign/manual positions")
 	assert.False(t, at.ProtectionMonitorHealth().OpenBlocked)
 	assert.Zero(t, stub.protectionCalls)
+}
+
+func TestProtectionMonitorInFlightAndOpenBlockPrecedence(t *testing.T) {
+	t.Run("in-flight mutation skips reconciliation", func(t *testing.T) {
+		stub := &protectionMonitorStub{
+			positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)},
+			protections: []types.PositionProtection{
+				{Status: types.ProtectionStatusMissing, Reason: "cancel-before-create"},
+			},
+		}
+		at := newMonitorTestTrader(stub)
+		at.markSelfOpened("DOGE_USDT", "long")
+		at.beginProtectionMutation("DOGE_USDT", "long")
+		at.reconcileProtectionOnce(stub, false)
+		at.endProtectionMutation("DOGE_USDT", "long")
+		assert.Empty(t, stub.closeLongs)
+		assert.Zero(t, stub.protectionCalls)
+		assert.False(t, at.ProtectionMonitorHealth().OpenBlocked)
+	})
+
+	t.Run("reset keeps cycle block and read failure keeps incident block", func(t *testing.T) {
+		stub := &protectionMonitorStub{
+			positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)},
+			protections: []types.PositionProtection{
+				{Status: types.ProtectionStatusTPOnly, TakeProfit: 0.65},
+				{Status: types.ProtectionStatusTPOnly, TakeProfit: 0.65},
+			},
+		}
+		at := newMonitorTestTrader(stub)
+		at.markSelfOpened("DOGE_USDT", "long")
+		at.setCycleOpenBlockReason("cycle safe mode")
+		at.reconcileProtectionOnce(stub, false)
+		assert.Contains(t, at.ProtectionMonitorHealth().OpenBlockReason, "emergency-closed")
+
+		at.recordProtectionReadFailure("timeout")
+		assert.Contains(t, at.ProtectionMonitorHealth().OpenBlockReason, "emergency-closed")
+
+		at.ResetProtectionOpenBlock()
+		assert.True(t, at.ProtectionMonitorHealth().OpenBlocked)
+		assert.Contains(t, at.ProtectionMonitorHealth().OpenBlockReason, "protection unreadable: timeout")
+	})
+
+	t.Run("already closed position does not latch incident block", func(t *testing.T) {
+		stub := &protectionMonitorStub{
+			positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)},
+			protections: []types.PositionProtection{
+				{Status: types.ProtectionStatusTPOnly, TakeProfit: 0.65},
+				{Status: types.ProtectionStatusTPOnly, TakeProfit: 0.65},
+			},
+			closeErr: types.ErrPositionNotFound,
+		}
+		at := newMonitorTestTrader(stub)
+		at.markSelfOpened("DOGE_USDT", "long")
+		at.reconcileProtectionOnce(stub, false)
+		assert.False(t, at.ProtectionMonitorHealth().OpenBlocked)
+		assert.Empty(t, at.monitorIncidentOpenBlock)
+	})
 }

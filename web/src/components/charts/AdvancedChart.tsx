@@ -397,7 +397,6 @@ export function AdvancedChart({
     }
   }
 
-  // Fetch exchange open orders (TP/SL); never swallow failures silently.
   const fetchOpenOrders = async (
     traderID: string,
     symbol: string
@@ -415,7 +414,10 @@ export function AdvancedChart({
         }
       }
       if (!Array.isArray(result.data)) {
-        return { orders: [], error: null }
+        return {
+          orders: [],
+          error: 'malformed open orders response',
+        }
       }
 
       return { orders: result.data as OpenOrder[], error: null }
@@ -881,10 +883,15 @@ export function AdvancedChart({
   useEffect(() => {
     if (!traderID || !candlestickSeriesRef.current) return
 
+    let cancelled = false
+
     // Load open orders and display price lines
     const loadOpenOrders = async () => {
       try {
-        // Clear old price lines first
+        const { orders: fetchedOrders, error: ordersErr } =
+          await fetchOpenOrders(traderID, symbol)
+        if (cancelled) return
+
         priceLinesRef.current.forEach((line) => {
           try {
             candlestickSeriesRef.current?.removePriceLine(line)
@@ -894,14 +901,8 @@ export function AdvancedChart({
         })
         priceLinesRef.current = []
 
-        const { orders: fetchedOrders, error: ordersErr } =
-          await fetchOpenOrders(traderID, symbol)
         setOpenOrders(fetchedOrders)
         setOpenOrdersError(ordersErr)
-        console.log(
-          '[AdvancedChart] Open orders for price lines:',
-          fetchedOrders
-        )
 
         if (
           !ordersErr &&
@@ -952,14 +953,11 @@ export function AdvancedChart({
               priceLinesRef.current.push(priceLine)
             }
           })
-          console.log(
-            '[AdvancedChart] ✅ Created',
-            priceLinesRef.current.length,
-            'price lines for pending orders'
-          )
         }
       } catch (err) {
-        console.error('[AdvancedChart] Error loading open orders:', err)
+        if (!cancelled) {
+          console.error('[AdvancedChart] Error loading open orders:', err)
+        }
       }
     }
 
@@ -970,6 +968,7 @@ export function AdvancedChart({
     const openOrdersInterval = setInterval(loadOpenOrders, 60000)
 
     return () => {
+      cancelled = true
       clearTimeout(initialTimeout)
       clearInterval(openOrdersInterval)
     }
@@ -1199,34 +1198,37 @@ export function AdvancedChart({
         </div>
       </div>
 
-      {/* Protection overlay status: explicitly surface unreadable trigger orders or active SL/TP boundaries */}
-      {traderID && (openOrdersError || openOrders.length > 0) && (
-        <div
-          className="flex flex-wrap items-center gap-2 px-4 py-1.5 text-[11px] font-mono border-b"
-          style={{
-            borderColor: openOrdersError
-              ? 'rgba(214, 67, 58, 0.3)'
-              : 'rgba(25,36,52, 0.1)',
-            background: openOrdersError ? 'rgba(214, 67, 58, 0.08)' : '#f6f8fc',
-            flexShrink: 0,
-          }}
-        >
-          {openOrdersError ? (
-            <span className="font-semibold text-nofx-danger" role="alert">
-              ⚠ {t('advancedChart.protectionUnreadable', language)}:{' '}
-              {openOrdersError}
-            </span>
-          ) : (
-            openOrders
-              .filter(
-                (order) =>
-                  order.stop_price > 0 &&
-                  (order.type.includes('STOP') ||
-                    order.type.includes('SL') ||
-                    order.type.includes('TAKE_PROFIT') ||
-                    order.type.includes('TP'))
-              )
-              .map((order) => {
+      {(() => {
+        if (!traderID) return null
+        const protectionOrders = openOrders.filter(
+          (order) =>
+            order.stop_price > 0 &&
+            (order.type.includes('STOP') ||
+              order.type.includes('SL') ||
+              order.type.includes('TAKE_PROFIT') ||
+              order.type.includes('TP'))
+        )
+        if (!openOrdersError && protectionOrders.length === 0) return null
+        return (
+          <div
+            className="flex flex-wrap items-center gap-2 px-4 py-1.5 text-[11px] font-mono border-b"
+            style={{
+              borderColor: openOrdersError
+                ? 'rgba(214, 67, 58, 0.3)'
+                : 'rgba(25,36,52, 0.1)',
+              background: openOrdersError
+                ? 'rgba(214, 67, 58, 0.08)'
+                : '#f6f8fc',
+              flexShrink: 0,
+            }}
+          >
+            {openOrdersError ? (
+              <span className="font-semibold text-nofx-danger" role="alert">
+                ⚠ {t('advancedChart.protectionUnreadable', language)}:{' '}
+                {openOrdersError}
+              </span>
+            ) : (
+              protectionOrders.map((order) => {
                 const isSL =
                   order.type.includes('STOP') || order.type.includes('SL')
                 return (
@@ -1245,9 +1247,10 @@ export function AdvancedChart({
                   </span>
                 )
               })
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        )
+      })()}
 
       {/* Indicator panel - professional design */}
       {showIndicatorPanel && (

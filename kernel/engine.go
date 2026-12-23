@@ -9,6 +9,7 @@ import (
 	"nofx/market"
 	"nofx/security"
 	"nofx/store"
+	"nofx/trader/types"
 	"strings"
 	"time"
 )
@@ -17,15 +18,13 @@ import (
 // Type Definitions
 // ============================================================================
 
-// Protection status values aligned with trader/types.ProtectionStatus (kept here to avoid
-// a kernel -> trader import cycle).
 const (
-	ProtectionStatusBothActive  = "both_active"
-	ProtectionStatusSLOnly      = "sl_only"
-	ProtectionStatusTPOnly      = "tp_only"
-	ProtectionStatusMissing     = "missing"
-	ProtectionStatusUnreadable  = "unreadable"
-	ProtectionStatusNotCaptured = "not_captured"
+	ProtectionStatusBothActive  = string(types.ProtectionStatusBothActive)
+	ProtectionStatusSLOnly      = string(types.ProtectionStatusSLOnly)
+	ProtectionStatusTPOnly      = string(types.ProtectionStatusTPOnly)
+	ProtectionStatusMissing     = string(types.ProtectionStatusMissing)
+	ProtectionStatusUnreadable  = string(types.ProtectionStatusUnreadable)
+	ProtectionStatusNotCaptured = string(types.ProtectionStatusNotCaptured)
 )
 
 // PositionInfo position information

@@ -50,7 +50,6 @@ func TestResolveStockSymbolUsesGateListWithCryptoTraders(t *testing.T) {
 	}
 }
 
-// 助手开仓确认必须展示随单止损止盈与 t-nofx-manual 归属备注（且不再出现旧“不附带止损止盈”豁免）；平仓不带
 func TestFormatTradeConfirmationProtectedNotice(t *testing.T) {
 	for _, tc := range []struct {
 		lang       string
@@ -104,7 +103,6 @@ func (s *manualTradeTraderBase) CloseShort(string, float64) (map[string]interfac
 }
 func (s *manualTradeTraderBase) GetMarketPrice(string) (float64, error) { return s.price, nil }
 
-// manualTradeSizeCheckingTrader 带 ProtectedOpener + OrderSizeChecker 能力的适配器（如 Gate）
 type manualTradeSizeCheckingTrader struct {
 	manualTradeTraderBase
 	checkErr   error
@@ -113,6 +111,11 @@ type manualTradeSizeCheckingTrader struct {
 	openCalls  int
 	verifyErr  error
 	verifyID   string
+	positions  []map[string]interface{}
+}
+
+func (s *manualTradeSizeCheckingTrader) GetPositions() ([]map[string]interface{}, error) {
+	return s.positions, nil
 }
 
 func (s *manualTradeSizeCheckingTrader) CheckOrderSize(string, float64) error {
@@ -145,7 +148,6 @@ func (manualTradeSelectedTrader) GetAccountInfo() (map[string]interface{}, error
 	return map[string]interface{}{"total_equity": 1000.0}, nil
 }
 
-// 手动下单没有金额下限：名义价值很小的订单只要够合约最小张数且带合法 SL/TP 就通过校验
 func TestValidateTradeActionHasNoAmountFloor(t *testing.T) {
 	trader := &manualTradeSizeCheckingTrader{manualTradeTraderBase: manualTradeTraderBase{price: 59635.2}}
 	trade := &TradeAction{Action: "open_short", Symbol: "BTCUSDT", Quantity: 0.0001, Leverage: 5, StopLoss: 60500, TakeProfit: 58000}
@@ -183,7 +185,6 @@ func TestValidateTradeActionRequiresValidSLTPAndProtectedOpener(t *testing.T) {
 		})
 	}
 
-	// Unsupported adapter (no ProtectedOpener) fails closed even with valid SL/TP.
 	plainOnly := &manualTradeTraderBase{price: 60000}
 	err := validateTradeAction(&TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.001, Leverage: 5, StopLoss: 59000, TakeProfit: 62000}, false, manualTradeSelectedTrader{}, plainOnly)
 	if err == nil || !strings.Contains(err.Error(), "does not support attached stop-loss/take-profit") {
@@ -191,8 +192,6 @@ func TestValidateTradeActionRequiresValidSLTPAndProtectedOpener(t *testing.T) {
 	}
 }
 
-// Verify executeValidatedTrade uses OpenLongProtected with OrderTextManual, leaves Principal/MaxLossPercent zero,
-// calls VerifyOrderProtection, and closes immediately if verification fails.
 func TestParseAndExecuteManualProtectedOpen(t *testing.T) {
 	parsed := parseTradeCommand("做多 BTC 0.01 x5 sl 58000 tp 63000")
 	if parsed == nil || parsed.StopLoss != 58000 || parsed.TakeProfit != 63000 || parsed.Leverage != 5 {
@@ -201,7 +200,7 @@ func TestParseAndExecuteManualProtectedOpen(t *testing.T) {
 
 	stub := &manualTradeSizeCheckingTrader{manualTradeTraderBase: manualTradeTraderBase{price: 60000}}
 	trade := &TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}
-	if err := executeValidatedTrade(trade, false, manualTradeSelectedTrader{}, stub); err != nil {
+	if err := executeValidatedTrade(trade, false, manualTradeSelectedTrader{}, stub, true); err != nil {
 		t.Fatalf("executeValidatedTrade failed: %v", err)
 	}
 	if stub.openCalls != 1 || stub.lastReq.OrderText != types.OrderTextManual {
@@ -217,17 +216,37 @@ func TestParseAndExecuteManualProtectedOpen(t *testing.T) {
 		t.Fatalf("expected VerifyOrderProtection on 12345, got %q", stub.verifyID)
 	}
 
-	// Post-fill verification failure must immediately emergency-close the position.
 	failing := &manualTradeSizeCheckingTrader{
 		manualTradeTraderBase: manualTradeTraderBase{price: 60000},
 		verifyErr:             errors.New("protection missing"),
 	}
-	err := executeValidatedTrade(&TradeAction{Action: "open_short", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 62000, TakeProfit: 57000}, false, manualTradeSelectedTrader{}, failing)
+	err := executeValidatedTrade(&TradeAction{Action: "open_short", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 62000, TakeProfit: 57000}, false, manualTradeSelectedTrader{}, failing, true)
 	if err == nil || !strings.Contains(err.Error(), "closed immediately") {
 		t.Fatalf("expected verification rollback error, got %v", err)
 	}
 	if failing.closedShort != 1 {
 		t.Fatalf("expected 1 emergency CloseShort after failed verification, got %d", failing.closedShort)
+	}
+
+	occupied := &manualTradeSizeCheckingTrader{
+		manualTradeTraderBase: manualTradeTraderBase{price: 60000},
+		positions:             []map[string]interface{}{{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.02}},
+	}
+	err = executeValidatedTrade(&TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}, false, manualTradeSelectedTrader{}, occupied, true)
+	if err == nil || !strings.Contains(err.Error(), "already has an open") {
+		t.Fatalf("expected existing-position collision error, got %v", err)
+	}
+	if occupied.openCalls != 0 {
+		t.Fatalf("must not open when same-symbol position already exists")
+	}
+
+	drift := &manualTradeSizeCheckingTrader{manualTradeTraderBase: manualTradeTraderBase{price: 60000}}
+	err = executeValidatedTrade(&TradeAction{ID: "trade_drift", Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}, false, manualTradeSelectedTrader{}, drift, false)
+	if err == nil || !strings.Contains(err.Error(), "large-order confirmation") {
+		t.Fatalf("expected large-order re-validation block, got %v", err)
+	}
+	if drift.openCalls != 0 {
+		t.Fatalf("must not execute past newly triggered large-order threshold")
 	}
 }
 
@@ -245,7 +264,6 @@ func TestValidateTradeActionRejectsBelowContractStep(t *testing.T) {
 	}
 }
 
-// 适配器没有前置校验能力但支持 ProtectedOpener 时仍通过校验
 func TestValidateTradeActionToleratesTraderWithoutSizeCheck(t *testing.T) {
 	trader := &manualTradeSizeCheckingTrader{manualTradeTraderBase: manualTradeTraderBase{price: 0.56}}
 	trade := &TradeAction{Action: "open_long", Symbol: "DOGEUSDT", Quantity: 5, Leverage: 5, StopLoss: 0.50, TakeProfit: 0.65}

@@ -52,6 +52,10 @@ func (at *AutoTrader) setPositionProtectionSnapshot(key string, snap positionPro
 	if at.protectionSnapshots == nil {
 		at.protectionSnapshots = make(map[string]positionProtectionSnapshot)
 	}
+	if prev, exists := at.protectionSnapshots[key]; exists && snap.CapturedAtMs > 0 && prev.CapturedAtMs > snap.CapturedAtMs {
+		at.protectionSnapshotMutex.Unlock()
+		return
+	}
 	at.protectionSnapshots[key] = snap
 	at.protectionSnapshotMutex.Unlock()
 }
@@ -291,7 +295,6 @@ func (at *AutoTrader) convergePendingProtection(info *kernel.PositionInfo, dbPos
 	if info.ProtectionStatus == "" ||
 		info.ProtectionStatus == string(types.ProtectionStatusUnreadable) ||
 		info.ProtectionStatus == string(types.ProtectionStatusNotCaptured) {
-		// 读不到保护：不能凭猜测结算，保留 pending。
 		return
 	}
 	status := "rejected"

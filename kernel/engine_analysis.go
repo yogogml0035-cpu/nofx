@@ -41,7 +41,6 @@ func GetFullDecision(ctx *Context, mcpClient mcp.AIClient) (*FullDecision, error
 	return GetFullDecisionWithStrategy(ctx, mcpClient, engine, "")
 }
 
-// GetFullDecisionWithStrategy delegates to the single bounded decision loop Harness.
 func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEngine, variant string) (*FullDecision, error) {
 	return RunDecisionHarness(ctx, mcpClient, engine, variant, DefaultHarnessBudget())
 }
@@ -200,7 +199,6 @@ func parseFullDecisionResponse(aiResponse string, sizing DecisionSizing) (*FullD
 }
 
 // marketPrices 取本轮提示词里每个标的的现价，供决策校验使用（模型看到的是同一组数据）。
-// closedBarStructures 把本轮行情快照里每个周期的已收盘结构证据交去做确定性资格检查。
 // captureModelUsage 读取 client 最近一次响应的 provider usage / request ID / attempt 与错误。
 func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Duration) *ModelUsage {
 	usage := &ModelUsage{

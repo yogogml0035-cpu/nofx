@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"nofx/market"
 	"nofx/mcp"
@@ -160,25 +161,13 @@ func (r *ReadOnlyToolRegistry) Execute(parentCtx context.Context, round int, cal
 	ctx, cancel := context.WithTimeout(parentCtx, r.timeout)
 	defer cancel()
 
-	type execRes struct {
-		payload string
-		err     error
-	}
-	done := make(chan execRes, 1)
-	go func() {
-		p, err := r.dispatch(ctx, call.Function.Name, call.Function.Arguments)
-		done <- execRes{payload: p, err: err}
-	}()
-
 	var raw string
 	var err error
-	select {
-	case <-ctx.Done():
+	if ctx.Err() != nil {
 		err = fmt.Errorf("tool %s timed out after %v", call.Function.Name, r.timeout)
 		raw = marshalToolError("tool_timeout", err.Error())
-	case res := <-done:
-		raw = res.payload
-		err = res.err
+	} else {
+		raw, err = r.dispatch(ctx, call.Function.Name, call.Function.Arguments)
 		if err != nil && raw == "" {
 			raw = marshalToolError("tool_error", err.Error())
 		}
@@ -186,16 +175,7 @@ func (r *ReadOnlyToolRegistry) Execute(parentCtx context.Context, round int, cal
 
 	if len(raw) > r.maxBytes {
 		entry.Truncated = true
-		cut := r.maxBytes - 80
-		if cut < 0 {
-			cut = 0
-		}
-		b, _ := json.Marshal(map[string]any{
-			"truncated": true,
-			"max_bytes": r.maxBytes,
-			"excerpt":   raw[:cut],
-		})
-		raw = string(b)
+		raw = truncateToolJSON(raw, r.maxBytes)
 	}
 
 	entry.DurationMs = time.Since(started).Milliseconds()
@@ -436,6 +416,39 @@ func marshalToolError(code, reason string) string {
 	b, _ := json.Marshal(map[string]any{
 		"error":  code,
 		"reason": reason,
+	})
+	return string(b)
+}
+
+func truncateToolJSON(raw string, maxBytes int) string {
+	cut := maxBytes - 80
+	if cut < 0 {
+		cut = 0
+	}
+	if cut > len(raw) {
+		cut = len(raw)
+	}
+	for cut > 0 {
+		for cut > 0 && !utf8.RuneStart(raw[cut]) {
+			cut--
+		}
+		b, _ := json.Marshal(map[string]any{
+			"truncated": true,
+			"max_bytes": maxBytes,
+			"excerpt":   raw[:cut],
+		})
+		if len(b) <= maxBytes {
+			return string(b)
+		}
+		cut -= max(1, (len(b)-maxBytes)/2+1)
+		if cut < 0 {
+			cut = 0
+		}
+	}
+	b, _ := json.Marshal(map[string]any{
+		"truncated": true,
+		"max_bytes": maxBytes,
+		"excerpt":   "",
 	})
 	return string(b)
 }

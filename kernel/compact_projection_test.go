@@ -93,7 +93,6 @@ func TestCompactProjectionReducesSizeAndPreservesClosedEvidence(t *testing.T) {
 	compact := RenderCompactUserPrompt(ctx, &cfg, memories, DefaultCompactRecentBars)
 	require.NotEmpty(t, compact)
 
-	// Measure against legacy raw 300-bar table size (main-stack baseline ~319K chars).
 	assert.Less(t, len(compact), 12000, "compact prompt for 2 symbols x 4 timeframes x 300 bars must be <12K chars (was ~319K chars)")
 	assert.Contains(t, compact, "closed_at=")
 	assert.Contains(t, compact, "ema20=")
@@ -102,7 +101,6 @@ func TestCompactProjectionReducesSizeAndPreservesClosedEvidence(t *testing.T) {
 	assert.Contains(t, compact, "swing60=")
 	assert.Contains(t, compact, "vol_r20=")
 	assert.Contains(t, compact, "15m lower highs watch")
-	// Each of the 8 symbol×timeframe sections emits exactly DefaultCompactRecentBars (8) closed rows.
 	assert.Equal(t, 8, strings.Count(compact, "t,o,h,l,c,v:"))
 	rowCount := 0
 	for _, line := range strings.Split(compact, "\n") {
@@ -113,4 +111,29 @@ func TestCompactProjectionReducesSizeAndPreservesClosedEvidence(t *testing.T) {
 	}
 	assert.Equal(t, 8*DefaultCompactRecentBars, rowCount)
 	t.Logf("compact_chars=%d (vs 319255 baseline, reduction=%.1f%%)", len(compact), (1.0-float64(len(compact))/319255.0)*100)
+}
+
+func TestCompactProjectionRightAlignedIndicatorsAndOpenTail(t *testing.T) {
+	series := syntheticSeries("15m", 15*time.Minute, 60, 100)
+	series.EMA50Values = make([]float64, 11)
+	for i := range series.EMA50Values {
+		series.EMA50Values[i] = 500 + float64(i)
+	}
+	expectedEMA50 := series.EMA50Values[len(series.EMA50Values)-(len(series.Klines)-59)]
+	assert.Equal(t, 509.0, expectedEMA50)
+
+	ctx := &Context{
+		CurrentTime: "2026-12-22 13:15:05 UTC",
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT": {
+				Symbol:        "BTCUSDT",
+				CurrentPrice:  100,
+				TimeframeData: map[string]*market.TimeframeSeriesData{"15m": series},
+			},
+		},
+	}
+	cfg := store.GetDefaultStrategyConfig("zh")
+	compact := RenderCompactUserPrompt(ctx, &cfg, nil, DefaultCompactRecentBars)
+	assert.Contains(t, compact, "ema50=509")
+	assert.Contains(t, compact, "tail=last bar OPEN (live, not closed)")
 }

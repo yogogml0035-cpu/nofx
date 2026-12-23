@@ -169,8 +169,12 @@ func (s *DecisionStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'decision_records'`).Scan(&tableExists)
 		if tableExists > 0 {
-			_ = s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS tool_trace_json TEXT DEFAULT '[]'`).Error
-			_ = s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS harness_summary_json TEXT DEFAULT ''`).Error
+			if err := s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS tool_trace_json TEXT DEFAULT '[]'`).Error; err != nil {
+				return fmt.Errorf("failed to add decision_records.tool_trace_json column: %w", err)
+			}
+			if err := s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS harness_summary_json TEXT DEFAULT ''`).Error; err != nil {
+				return fmt.Errorf("failed to add decision_records.harness_summary_json column: %w", err)
+			}
 			return s.migrateDecisionActionIDs()
 		}
 	}

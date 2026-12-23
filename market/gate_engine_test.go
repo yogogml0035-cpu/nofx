@@ -275,7 +275,6 @@ func TestCalculateTimeframeSeriesClosedEvidence(t *testing.T) {
 	prevNow := marketNow
 	t.Cleanup(func() { marketNow = prevNow })
 
-	// 5 seconds after 13:15 UTC close: 13:00 bar closed at 13:15, 13:15 bar is forming.
 	anchor := time.Date(2026, 12, 22, 13, 15, 5, 0, time.UTC)
 	marketNow = func() time.Time { return anchor }
 
@@ -301,21 +300,18 @@ func TestCalculateTimeframeSeriesClosedEvidence(t *testing.T) {
 		t.Fatalf("ClosedEvidence() open/close = (%d, %d), want (%d, %d)", ev.OpenTimeMs, ev.CloseTimeMs, bar1300, bar1315)
 	}
 
-	// Single forming bar: no closed bar exists yet.
 	single := calculateTimeframeSeries(klines[1:], "15m", 10)
 	singleEv := single.ClosedEvidence()
 	if singleEv.Status != ClosedBarStatusMissing || singleEv.BarIndex != -1 {
 		t.Fatalf("single forming bar ClosedEvidence() = %+v, want missing/-1", singleEv)
 	}
 
-	// Unrecognized timeframe: unknown.
 	unknown := calculateTimeframeSeries(klines, "3m", 10)
 	unknownEv := unknown.ClosedEvidence()
 	if unknownEv.Status != ClosedBarStatusUnknown || unknownEv.BarIndex != -1 {
 		t.Fatalf("unknown timeframe ClosedEvidence() = %+v, want unknown/-1", unknownEv)
 	}
 
-	// Uppercase timeframe normalizes cleanly.
 	upper := calculateTimeframeSeries(klines, "15M", 10)
 	upperEv := upper.ClosedEvidence()
 	if upperEv.Status != ClosedBarStatusClosed || upperEv.Timeframe != "15m" || upperEv.CloseTimeMs != bar1315 {

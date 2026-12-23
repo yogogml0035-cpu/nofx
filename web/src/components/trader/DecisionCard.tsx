@@ -219,36 +219,43 @@ function ActionSummaryRow({
           <span style={{ color: config.color }} className="font-semibold">
             {formatPrice(protectionPrice)}
           </span>
-          {action.protection_result && (
-            <span
-              className="rounded-sm px-1.5 py-0.5 text-[10px] font-semibold"
-              style={{
-                background:
-                  action.protection_status === 'applied'
-                    ? 'rgba(46,139,87,0.12)'
-                    : action.protection_status === 'rejected'
-                      ? 'rgba(214,67,58,0.12)'
-                      : 'rgba(41,91,232,0.12)',
-                color:
-                  action.protection_status === 'applied'
-                    ? '#2E8B57'
-                    : action.protection_status === 'rejected'
-                      ? '#D6433A'
-                      : '#295be8',
-              }}
-            >
-              {t(
-                action.protection_status === 'applied'
-                  ? 'protectionApplied'
-                  : action.protection_status === 'unchanged'
-                    ? 'protectionUnchanged'
-                    : action.protection_status === 'pending'
-                      ? 'protectionPending'
-                      : 'protectionRejected',
-                language
-              )}
-            </span>
-          )}
+          {action.protection_result &&
+            (() => {
+              const protStyleMap = {
+                applied: {
+                  bg: 'rgba(46,139,87,0.12)',
+                  color: '#2E8B57',
+                  key: 'protectionApplied',
+                },
+                unchanged: {
+                  bg: 'rgba(41,91,232,0.12)',
+                  color: '#295be8',
+                  key: 'protectionUnchanged',
+                },
+                pending: {
+                  bg: 'rgba(41,91,232,0.12)',
+                  color: '#295be8',
+                  key: 'protectionPending',
+                },
+                rejected: {
+                  bg: 'rgba(214,67,58,0.12)',
+                  color: '#D6433A',
+                  key: 'protectionRejected',
+                },
+              } as const
+              const style =
+                protStyleMap[
+                  action.protection_status as keyof typeof protStyleMap
+                ] ?? protStyleMap.rejected
+              return (
+                <span
+                  className="rounded-sm px-1.5 py-0.5 text-[10px] font-semibold"
+                  style={{ background: style.bg, color: style.color }}
+                >
+                  {t(style.key, language)}
+                </span>
+              )
+            })()}
           {action.protection_old_price !== undefined &&
             action.protection_new_price !== undefined && (
               <span className="text-nofx-text-muted">
@@ -323,7 +330,7 @@ function DrawerTextBlock({
             className="rounded border border-[rgba(25,36,52,0.14)] px-2 py-0.5 text-[10px] text-nofx-text-muted hover:bg-black/5"
             title={t('decisionCard.copyToClipboard', language)}
           >
-            Copy
+            {t('decisionCard.copy', language)}
           </button>
           <button
             type="button"
@@ -331,7 +338,7 @@ function DrawerTextBlock({
             className="rounded border border-[rgba(25,36,52,0.14)] px-2 py-0.5 text-[10px] text-nofx-text-muted hover:bg-black/5"
             title={t('decisionCard.downloadAsFile', language)}
           >
-            Save
+            {t('decisionCard.save', language)}
           </button>
         </div>
       </div>

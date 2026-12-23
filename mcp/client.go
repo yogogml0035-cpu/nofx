@@ -306,7 +306,13 @@ func (client *Client) runAttempt(attempt int, requestHash string, call func() er
 		resp := client.lastResponse
 		record.RequestID = resp.RequestID
 		record.FinishReason = resp.FinishReason
-		record.ResponseHash = hashText(resp.Content)
+		if resp.Content != "" {
+			record.ResponseHash = hashText(resp.Content)
+		} else if len(resp.ToolCalls) > 0 {
+			if encoded, mErr := json.Marshal(resp.ToolCalls); mErr == nil {
+				record.ResponseHash = hashText(string(encoded))
+			}
+		}
 		if resp.Usage != nil {
 			record.PromptTokens = resp.Usage.PromptTokens
 			record.CompletionTokens = resp.Usage.CompletionTokens

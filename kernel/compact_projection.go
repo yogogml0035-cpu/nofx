@@ -37,7 +37,11 @@ func ClosedBarWindow(series *market.TimeframeSeriesData) ([]market.KlineBar, mar
 	return series.Klines[:ev.BarIndex+1], ev
 }
 
-func lastFloatAt(values []float64, idx int) (float64, bool) {
+func alignedFloatAt(values []float64, klineLen, barIdx int) (float64, bool) {
+	if barIdx < 0 || barIdx >= klineLen || len(values) == 0 {
+		return 0, false
+	}
+	idx := len(values) - (klineLen - barIdx)
 	if idx < 0 || idx >= len(values) {
 		return 0, false
 	}
@@ -260,26 +264,27 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 			metrics = append(metrics, fmt.Sprintf("closed_at=%s", closedAtISO))
 			metrics = append(metrics, fmt.Sprintf("tail=%s", tailLabel))
 			metrics = append(metrics, fmt.Sprintf("close=%.6g", last.Close))
-			if v, ok := lastFloatAt(series.EMA20Values, idx); ok {
+			klineLen := len(series.Klines)
+			if v, ok := alignedFloatAt(series.EMA20Values, klineLen, idx); ok {
 				metrics = append(metrics, fmt.Sprintf("ema20=%.6g", v))
 			}
-			if v, ok := lastFloatAt(series.EMA50Values, idx); ok {
+			if v, ok := alignedFloatAt(series.EMA50Values, klineLen, idx); ok {
 				metrics = append(metrics, fmt.Sprintf("ema50=%.6g", v))
 			}
-			if v, ok := lastFloatAt(series.RSI7Values, idx); ok {
+			if v, ok := alignedFloatAt(series.RSI7Values, klineLen, idx); ok {
 				metrics = append(metrics, fmt.Sprintf("rsi7=%.1f", v))
 			}
-			if v, ok := lastFloatAt(series.RSI14Values, idx); ok {
+			if v, ok := alignedFloatAt(series.RSI14Values, klineLen, idx); ok {
 				metrics = append(metrics, fmt.Sprintf("rsi14=%.1f", v))
 			}
-			if v, ok := lastFloatAt(series.MACDValues, idx); ok {
+			if v, ok := alignedFloatAt(series.MACDValues, klineLen, idx); ok {
 				metrics = append(metrics, fmt.Sprintf("macd=%.4g", v))
 			}
 			if series.ATR14 > 0 {
 				metrics = append(metrics, fmt.Sprintf("atr14=%.6g", series.ATR14))
 			}
-			if u, ok := lastFloatAt(series.BOLLUpper, idx); ok {
-				if l, okL := lastFloatAt(series.BOLLLower, idx); okL {
+			if u, ok := alignedFloatAt(series.BOLLUpper, klineLen, idx); ok {
+				if l, okL := alignedFloatAt(series.BOLLLower, klineLen, idx); okL {
 					metrics = append(metrics, fmt.Sprintf("boll=[%.6g,%.6g]", l, u))
 				}
 			}

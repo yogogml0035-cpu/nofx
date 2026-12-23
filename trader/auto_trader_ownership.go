@@ -107,7 +107,7 @@ func (at *AutoTrader) enforceProtectionInvariant(positions []kernel.PositionInfo
 	manager, hasManager := at.trader.(types.ProtectiveOrderManager)
 	remaining = make([]kernel.PositionInfo, 0, len(positions))
 	for _, position := range positions {
-		if !isMissingStopLossStatus(position.ProtectionStatus) || position.StopLoss > 0 {
+		if !isMissingStopLossStatus(position.ProtectionStatus) || position.StopLoss > 0 || at.isProtectionMutationInFlight(position.Symbol, position.Side) {
 			remaining = append(remaining, position)
 			continue
 		}

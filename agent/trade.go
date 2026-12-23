@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"nofx/canonical"
 	"nofx/store"
 	"nofx/trader/types"
 	"strings"
@@ -153,7 +154,6 @@ func parseTradeCommand(text string) *TradeAction {
 		fmt.Sscanf(words[2], "%f", &quantity)
 	}
 
-	// Parse optional leverage and SL/TP tokens (e.g. "x5" / "5x", "sl 85000" / "sl=85000", "tp 95000" / "tp=95000")
 	for i := 3; i < len(words); i++ {
 		tok := words[i]
 		switch {
@@ -196,11 +196,9 @@ func parseTradeCommand(text string) *TradeAction {
 	}
 }
 
-// executeTrade performs trade execution via TraderManager.
 // Ordinary opens ALWAYS require valid SL/TP and go through ProtectedOpener with
 // OrderTextManual ("t-nofx-manual") so they are strictly isolated from auto-traders (D40).
-// Plain unprotected market opens are removed (fail-closed if adapter lacks ProtectedOpener).
-func (a *Agent) executeTrade(ctx context.Context, trade *TradeAction) error {
+func (a *Agent) executeTrade(ctx context.Context, trade *TradeAction, largeConfirm bool) error {
 	if a.traderManager == nil {
 		return fmt.Errorf("no trader manager available")
 	}
@@ -209,7 +207,30 @@ func (a *Agent) executeTrade(ctx context.Context, trade *TradeAction) error {
 	if err != nil {
 		return err
 	}
-	return executeValidatedTrade(trade, wantStock, selectedTrader, underlyingTrader)
+	return executeValidatedTrade(trade, wantStock, selectedTrader, underlyingTrader, largeConfirm)
+}
+
+func findOpenPositionForSymbol(underlyingTrader tradeUnderlyingTrader, symbol string) (string, bool, error) {
+	reader, ok := underlyingTrader.(interface {
+		GetPositions() ([]map[string]interface{}, error)
+	})
+	if !ok {
+		return "", false, nil
+	}
+	positions, err := reader.GetPositions()
+	if err != nil {
+		return "", false, err
+	}
+	target := canonical.Symbol(symbol)
+	for _, pos := range positions {
+		sym, _ := pos["symbol"].(string)
+		amt := toFloat(pos["positionAmt"])
+		if amt != 0 && canonical.Symbol(sym) == target {
+			side, _ := pos["side"].(string)
+			return side, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func executeValidatedTrade(
@@ -217,9 +238,13 @@ func executeValidatedTrade(
 	wantStock bool,
 	selectedTrader tradeSelectedTrader,
 	underlyingTrader tradeUnderlyingTrader,
+	largeConfirm bool,
 ) error {
 	if err := validateTradeAction(trade, wantStock, selectedTrader, underlyingTrader); err != nil {
 		return err
+	}
+	if trade.RequiresLargeOrderConfirmation && !largeConfirm {
+		return fmt.Errorf("manual order value %.2f USDT now requires large-order confirmation (%s)", trade.EstimatedNotional, fmt.Sprintf(tradeLargeOrderConfirmCommandEN, trade.ID))
 	}
 
 	switch trade.Action {
@@ -243,8 +268,6 @@ func executeValidatedTrade(
 			StopLoss:    trade.StopLoss,
 			TakeProfit:  trade.TakeProfit,
 			OrderText:   types.OrderTextManual,
-			// Manual opens intentionally leave Principal/MaxLossPercent zero so the user's
-			// chosen quantity and large-order confirmation are preserved without auto 2% shrinking.
 		}
 		var res types.ProtectedOpenResult
 		var err error
@@ -254,6 +277,18 @@ func executeValidatedTrade(
 			res, err = opener.OpenShortProtected(req)
 		}
 		if err != nil {
+			if side, exists, readErr := findOpenPositionForSymbol(underlyingTrader, trade.Symbol); readErr == nil && exists {
+				var closeErr error
+				if strings.EqualFold(side, "short") || trade.Action == "open_short" {
+					_, closeErr = underlyingTrader.CloseShort(trade.Symbol, 0)
+				} else {
+					_, closeErr = underlyingTrader.CloseLong(trade.Symbol, 0)
+				}
+				if closeErr != nil {
+					return fmt.Errorf("manual protected open failed (%v) and defensive close FAILED: %w", err, closeErr)
+				}
+				return fmt.Errorf("manual protected open failed (%v); newly opened position was closed immediately", err)
+			}
 			return err
 		}
 		if verifyErr := opener.VerifyOrderProtection(trade.Symbol, res.OrderID); verifyErr != nil {
@@ -393,7 +428,6 @@ func validateTradeAction(
 		trade.RequiresLargeOrderConfirmation = true
 	}
 
-	// Manual opens require finite, positive, properly sided SL and TP, plus ProtectedOpener support.
 	if math.IsNaN(trade.StopLoss) || math.IsInf(trade.StopLoss, 0) || trade.StopLoss <= 0 {
 		return fmt.Errorf("stop_loss is required and must be positive for %s", trade.Action)
 	}
@@ -417,6 +451,11 @@ func validateTradeAction(
 	}
 	if _, ok := underlyingTrader.(types.ProtectedOpener); !ok {
 		return fmt.Errorf("manual open rejected: exchange adapter does not support attached stop-loss/take-profit protection")
+	}
+	if side, exists, posErr := findOpenPositionForSymbol(underlyingTrader, trade.Symbol); posErr != nil {
+		return fmt.Errorf("manual open rejected: failed to check existing positions for %s: %w", trade.Symbol, posErr)
+	} else if exists {
+		return fmt.Errorf("manual open rejected: %s already has an open %s position (refusing to net or mutate margin mode with an existing position)", trade.Symbol, side)
 	}
 
 	if wantStock {
@@ -600,7 +639,7 @@ func (a *Agent) handleTradeConfirmation(ctx context.Context, userID int64, text,
 		slog.Float64("quantity", trade.Quantity),
 	)
 
-	err := a.executeTrade(ctx, trade)
+	err := a.executeTrade(ctx, trade, largeConfirm)
 	if err != nil {
 		trade.Status = "failed"
 		trade.Error = err.Error()

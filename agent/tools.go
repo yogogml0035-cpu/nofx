@@ -715,7 +715,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "execute_trade",
-				Description: "Execute a trade order (crypto or US stocks). Use this only when the user explicitly asks to trade. For stocks (e.g. AAPL, TSLA), use open_long to buy and close_long to sell. Opening positions ALWAYS requires valid stop_loss and take_profit prices (attached protection with order tag t-nofx-manual, isolated from auto-traders). This creates a pending trade first; it does not execute immediately. Large orders require an extra confirmation with 确认大额 trade_xxx / confirm large trade_xxx, and pending trades expire after 5 minutes.",
+				Description: "Execute a trade order (crypto or supported stock adapters). Use this only when the user explicitly asks to trade. Opening positions ALWAYS requires valid stop_loss and take_profit prices (attached protection with order tag t-nofx-manual, isolated from auto-traders; symbols with an existing open position are rejected to avoid netting collisions). This creates a pending trade first; it does not execute immediately. Large orders require an extra confirmation with 确认大额 trade_xxx / confirm large trade_xxx, and pending trades expire after 5 minutes.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -726,7 +726,7 @@ func buildAgentTools() []mcp.Tool {
 						},
 						"symbol": map[string]any{
 							"type":        "string",
-							"description": "Trading symbol. For crypto: BTCUSDT, ETHUSDT. For US stocks: AAPL, TSLA, NVDA (no suffix needed).",
+							"description": "Trading symbol. For crypto: BTCUSDT, ETHUSDT. For US stocks: AAPL, TSLA, NVDA (requires protective-open adapter support).",
 						},
 						"quantity": map[string]any{
 							"type":        "number",
@@ -734,7 +734,7 @@ func buildAgentTools() []mcp.Tool {
 						},
 						"leverage": map[string]any{
 							"type":        "number",
-							"description": "Leverage multiplier (e.g. 5, 10, 20). Optional, defaults to trader's current setting.",
+							"description": "Leverage multiplier (e.g. 5, 10, 20). Required for crypto perpetual opens.",
 						},
 						"stop_loss": map[string]any{
 							"type":        "number",

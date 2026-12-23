@@ -43,7 +43,6 @@ func TestReadOnlyToolRegistryGuardsAndQueries(t *testing.T) {
 		MaxResultBytes: 400,
 	})
 
-	// 1. Valid closed klines slice (small limit -> untruncated).
 	raw, trace := reg.Execute(context.Background(), 1, mcp.ToolCall{
 		ID:       "tc1",
 		Type:     "function",
@@ -53,7 +52,6 @@ func TestReadOnlyToolRegistryGuardsAndQueries(t *testing.T) {
 	assert.Contains(t, raw, `"returned_count":3`)
 	assert.Contains(t, raw, `"total_closed":40`)
 
-	// 2. Out-of-bounds limit rejected.
 	raw, trace = reg.Execute(context.Background(), 1, mcp.ToolCall{
 		ID:       "tc2",
 		Type:     "function",
@@ -62,7 +60,6 @@ func TestReadOnlyToolRegistryGuardsAndQueries(t *testing.T) {
 	require.NotEmpty(t, trace.Error)
 	assert.Contains(t, raw, "invalid_args")
 
-	// 3. Large slice triggers byte truncation cap.
 	raw, trace = truncReg.Execute(context.Background(), 1, mcp.ToolCall{
 		ID:       "tc3",
 		Type:     "function",
@@ -71,7 +68,6 @@ func TestReadOnlyToolRegistryGuardsAndQueries(t *testing.T) {
 	assert.True(t, trace.Truncated)
 	assert.Contains(t, raw, `"truncated":true`)
 
-	// 4. Write-intent and unregistered tools are hard-blocked.
 	for _, forbidden := range []string{"open_long", "open_short", "close_long", "place_order", "cancel_order", "update_stop_loss", "execute_trade"} {
 		raw, trace = reg.Execute(context.Background(), 1, mcp.ToolCall{
 			ID:       "bad-" + forbidden,
@@ -82,7 +78,6 @@ func TestReadOnlyToolRegistryGuardsAndQueries(t *testing.T) {
 		assert.Contains(t, raw, "tool_not_allowed")
 	}
 
-	// 5. Remaining read-only tools work cleanly.
 	raw, trace = reg.Execute(context.Background(), 1, mcp.ToolCall{ID: "tc4", Function: mcp.ToolCallFunction{Name: ToolGetContractMetrics, Arguments: `{"symbol":"BTCUSDT"}`}})
 	assert.Empty(t, trace.Error)
 	assert.Contains(t, raw, `"funding_rate":0.0002`)
@@ -99,7 +94,6 @@ func TestReadOnlyToolRegistryGuardsAndQueries(t *testing.T) {
 	assert.Empty(t, trace.Error)
 	assert.Contains(t, raw, "Breakout watch")
 
-	// 6. Expired context enforces timeout.
 	expiredCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	raw, trace = reg.Execute(expiredCtx, 1, mcp.ToolCall{ID: "tc8", Function: mcp.ToolCallFunction{Name: ToolGetTraderMemory, Arguments: `{}`}})

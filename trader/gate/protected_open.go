@@ -289,12 +289,16 @@ func (t *GateTrader) VerifyOrderProtection(symbol, orderID string) error {
 	var posQty float64
 	var spec *ContractSpec
 	if positionSizeText != "" {
-		if contractSpec, specErr := t.GetContractSpec(symbol); specErr == nil {
-			if sizeRat, parseErr := parseDecimal("position size", positionSizeText); parseErr == nil {
-				posQty = contractSpec.contractQuantity(new(big.Rat).Abs(sizeRat))
-				spec = &contractSpec
-			}
+		contractSpec, specErr := t.GetContractSpec(symbol)
+		if specErr != nil {
+			return fmt.Errorf("protection verification for %s failed to read contract spec: %w", symbol, specErr)
 		}
+		sizeRat, parseErr := parseDecimal("position size", positionSizeText)
+		if parseErr != nil {
+			return fmt.Errorf("protection verification for %s failed to parse position size %q: %w", symbol, positionSizeText, parseErr)
+		}
+		posQty = contractSpec.contractQuantity(new(big.Rat).Abs(sizeRat))
+		spec = &contractSpec
 	}
 
 	var lastErr error

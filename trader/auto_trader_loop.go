@@ -19,12 +19,10 @@ var (
 	decisionSavedHook   func(at *AutoTrader, record *store.DecisionRecord)
 )
 
-// runCycle runs one scheduled trading cycle (serialized per trader via cycleMu).
 func (at *AutoTrader) runCycle() error {
 	return at.runCycleWithReason("scheduled")
 }
 
-// runCycleWithReason serializes scheduled and high-priority event-triggered cycles per trader.
 func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	at.cycleMu.Lock()
 	defer at.cycleMu.Unlock()
@@ -199,7 +197,6 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 			fmt.Sprintf("AI call duration: %d ms", record.AIRequestDurationMs))
 	}
 
-	// Save chain of thought, decisions, tool trace, harness summary, and input prompt even if there's an error
 	if aiDecision != nil {
 		record.SystemPrompt = aiDecision.SystemPrompt // Save system prompt
 		record.InputPrompt = aiDecision.UserPrompt
@@ -450,6 +447,15 @@ func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision) {
 	}
 	nowMs := time.Now().UTC().UnixMilli()
 	for _, m := range aiDecision.MemoryUpdates {
+		if m.Status == store.MemoryStatusInvalidated {
+			if m.Symbol == "" {
+				continue
+			}
+			if _, err := at.store.TraderMemory().InvalidateSymbol(at.id, m.Symbol, store.MemoryStatusInvalidated, nowMs); err != nil {
+				at.logWarnf("⚠️ Failed to invalidate trader memory (%s): %v", m.Symbol, err)
+			}
+			continue
+		}
 		expiresMs := int64(0)
 		if m.TTLMinutes > 0 {
 			expiresMs = nowMs + int64(m.TTLMinutes)*60*1000
@@ -770,7 +776,6 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				}
 			}
 		}
-		// 页面展示实际有效保护及其采集时刻与过期阈值（R5 / T2）：API 只读这份快照。
 		at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
 			StopLoss:          stopLoss,
 			TakeProfit:        takeProfit,
@@ -978,7 +983,6 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			logger.Infof("📈 [%s] Trading stats: %d trades, %.1f%% win rate, PF=%.2f, Sharpe=%.2f, DD=%.1f%%",
 				at.name, stats.TotalTrades, stats.WinRate, stats.ProfitFactor, stats.SharpeRatio, stats.MaxDrawdownPct)
 		}
-		// Get active cross-cycle trader memories scoped strictly to this trader.
 		if activeMems, err := at.store.TraderMemory().ListActive(at.id, snapshotMs, 20); err != nil {
 			at.logWarnf("⚠️ Failed to load active trader memories: %v", err)
 		} else {
@@ -997,7 +1001,6 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				})
 			}
 		}
-		// Get recent decision cycle summaries for read-only forensic tool queries.
 		if latestRecs, err := at.store.Decision().GetLatestRecords(at.id, 10); err != nil {
 			at.logWarnf("⚠️ Failed to load recent decision summaries: %v", err)
 		} else {

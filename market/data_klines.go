@@ -97,9 +97,9 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 	// Calculate ATR14
 	data.ATR14 = calculateATR(klines, 14)
 
-	// 计算该周期的实时尾根状态与最近一根已收盘 K 线证据（保留形成中末根用于实时价展示）。
 	if duration, ok := gateRetainedIntervalDurations[tfKey]; ok {
 		if len(data.Klines) == 0 {
+			data.LastBarStatus = "missing"
 			data.LatestClosedBar = &ClosedBarEvidence{
 				Timeframe: tfKey,
 				Status:    ClosedBarStatusMissing,
@@ -109,7 +109,7 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 			nowMs := now.UnixMilli()
 			lastIdx := len(data.Klines) - 1
 			last := data.Klines[lastIdx]
-			lastCloseAt := last.Time + duration.Milliseconds()
+			lastCloseAt := barCloseTimeMs(data.Klines, lastIdx, tfKey, duration)
 			if nowMs >= lastCloseAt {
 				data.LastBarClosed = true
 				data.LastBarStatus = "closed"
@@ -131,10 +131,7 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 				}
 				for i := lastIdx - 1; i >= 0; i-- {
 					bar := data.Klines[i]
-					closeAt := bar.Time + duration.Milliseconds()
-					if tfKey == "30d" && i+1 < len(data.Klines) {
-						closeAt = data.Klines[i+1].Time
-					}
+					closeAt := barCloseTimeMs(data.Klines, i, tfKey, duration)
 					if nowMs >= closeAt {
 						data.LastClosedBarTime = bar.Time
 						data.LatestClosedBar = &ClosedBarEvidence{
@@ -154,6 +151,13 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 	return data
 }
 
+func barCloseTimeMs(bars []KlineBar, idx int, tfKey string, duration time.Duration) int64 {
+	if tfKey == "30d" && idx+1 < len(bars) {
+		return bars[idx+1].Time
+	}
+	return bars[idx].Time + duration.Milliseconds()
+}
+
 // ClosedEvidence returns the verified latest closed bar evidence for this timeframe series.
 // When LatestClosedBar is not pre-populated (e.g. direct struct construction in tests),
 // it derives the evidence strictly from Klines, LastBarStatus, LastClosedBarTime, and interval duration.
@@ -165,7 +169,7 @@ func (s *TimeframeSeriesData) ClosedEvidence() ClosedBarEvidence {
 		return *s.LatestClosedBar
 	}
 	tfKey := strings.ToLower(strings.TrimSpace(s.Timeframe))
-	if s.LastBarStatus == "unknown" {
+	if s.LastBarStatus != "open" && s.LastBarStatus != "closed" {
 		return ClosedBarEvidence{Timeframe: tfKey, Status: ClosedBarStatusUnknown, BarIndex: -1}
 	}
 	duration, ok := gateRetainedIntervalDurations[tfKey]
@@ -190,10 +194,7 @@ func (s *TimeframeSeriesData) ClosedEvidence() ClosedBarEvidence {
 			if bar.Time != s.LastClosedBarTime {
 				continue
 			}
-			closeAt := bar.Time + duration.Milliseconds()
-			if tfKey == "30d" && i+1 < len(s.Klines) {
-				closeAt = s.Klines[i+1].Time
-			}
+			closeAt := barCloseTimeMs(s.Klines, i, tfKey, duration)
 			return ClosedBarEvidence{
 				Timeframe:   tfKey,
 				Status:      ClosedBarStatusClosed,
@@ -213,7 +214,7 @@ func (s *TimeframeSeriesData) ClosedEvidence() ClosedBarEvidence {
 			Status:      ClosedBarStatusClosed,
 			BarIndex:    lastIdx,
 			OpenTimeMs:  bar.Time,
-			CloseTimeMs: bar.Time + duration.Milliseconds(),
+			CloseTimeMs: barCloseTimeMs(s.Klines, lastIdx, tfKey, duration),
 		}
 	}
 

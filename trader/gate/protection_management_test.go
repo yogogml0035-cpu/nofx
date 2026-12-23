@@ -206,7 +206,6 @@ func TestPositionProtectionCoverageAndWrongSideMatrix(t *testing.T) {
 		mock := newGateMock()
 		mock.mu.Lock()
 		mock.positions = []map[string]interface{}{livePosition("DOGE_USDT", "17", "0.56")}
-		// LONG stop-loss at 0.70 (above market 0.56) is invalid
 		mock.priceOrders = []map[string]interface{}{
 			{
 				"id": 602, "order_type": "close-long-position", "status": "open",

@@ -69,6 +69,7 @@ type MemoryUpdate struct {
 	KeyLevels        string `json:"key_levels,omitempty"`
 	TriggerCond      string `json:"trigger_cond,omitempty"`
 	InvalidationCond string `json:"invalidation_cond,omitempty"`
+	Status           string `json:"status,omitempty"` // active (default) | invalidated
 	TTLMinutes       int    `json:"ttl_minutes,omitempty"`
 }
 
@@ -94,7 +95,20 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 	}
 	out := make([]MemoryUpdate, 0, min(len(parsed), maxMemoryUpdatesPerCycle))
 	for _, item := range parsed {
+		item.Symbol = strings.TrimSpace(item.Symbol)
+		item.Status = strings.ToLower(strings.TrimSpace(item.Status))
 		item.Thesis = strings.TrimSpace(item.Thesis)
+		if item.Status == store.MemoryStatusInvalidated {
+			if item.Symbol == "" {
+				continue
+			}
+			out = append(out, item)
+			if len(out) >= maxMemoryUpdatesPerCycle {
+				break
+			}
+			continue
+		}
+		item.Status = store.MemoryStatusActive
 		if item.Thesis == "" {
 			continue
 		}
@@ -104,7 +118,6 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 		if item.TTLMinutes > maxMemoryTTLMinutes {
 			item.TTLMinutes = maxMemoryTTLMinutes
 		}
-		item.Symbol = strings.TrimSpace(item.Symbol)
 		out = append(out, item)
 		if len(out) >= maxMemoryUpdatesPerCycle {
 			break
@@ -207,9 +220,28 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 	budgetEstimateTokens := 0
 	nextAttemptIdx := 1
 
+	buildBase := func(raw string, durMs int64, decisions []Decision) *FullDecision {
+		return &FullDecision{
+			SystemPrompt:        systemPrompt,
+			UserPrompt:          userPrompt,
+			RawResponse:         raw,
+			Decisions:           decisions,
+			Timestamp:           time.Now(),
+			AIRequestDurationMs: durMs,
+			ModelUsage:          usage,
+			ToolTrace:           toolTrace,
+			HarnessSummary:      summary,
+			PromptInputTokens:   promptBudget.InputTokens,
+			PromptOutputBudget:  promptBudget.OutputBudget,
+			PromptContextWindow: promptBudget.ContextWindow,
+		}
+	}
+
+	wallTimedOut := false
 	for round := 1; round <= budget.MaxRounds; round++ {
 		if wallCtx.Err() != nil {
 			budgetStopReason = "wall_timeout"
+			wallTimedOut = true
 			break
 		}
 		if budgetEstimateTokens >= budget.MaxTotalTokens {
@@ -232,41 +264,31 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		mergeRoundUsage(usage, summary, resp, roundUsage, &nextAttemptIdx)
 
 		if callErr != nil {
-			if wallCtx.Err() != nil {
-				budgetStopReason = "wall_timeout"
-				break
-			}
 			usage.EndedAt = time.Now().UTC()
 			usage.DurationMs = time.Since(loopStart).Milliseconds()
 			usage.ErrorMessage = callErr.Error()
 			summary.DurationMs = usage.DurationMs
-			summary.BudgetStopReason = "model_error"
+			if wallCtx.Err() != nil {
+				summary.BudgetStopReason = "wall_timeout"
+			} else {
+				summary.BudgetStopReason = "model_error"
+			}
 			summary.DecisionKind = "failed"
-			return &FullDecision{
-				SystemPrompt:        systemPrompt,
-				UserPrompt:          userPrompt,
-				RawResponse:         lastRawContent,
-				Decisions:           []Decision{safeWaitDecision("AI API call failed: " + callErr.Error())},
-				Timestamp:           time.Now(),
-				AIRequestDurationMs: usage.DurationMs,
-				ModelUsage:          usage,
-				ToolTrace:           toolTrace,
-				HarnessSummary:      summary,
-				PromptInputTokens:   promptBudget.InputTokens,
-				PromptOutputBudget:  promptBudget.OutputBudget,
-				PromptContextWindow: promptBudget.ContextWindow,
-			}, fmt.Errorf("AI API call failed: %w", callErr)
+			return buildBase(lastRawContent, usage.DurationMs, []Decision{safeWaitDecision("AI API call failed: " + callErr.Error())}),
+				fmt.Errorf("AI API call failed (%s): %w", summary.BudgetStopReason, callErr)
 		}
 
 		if resp == nil {
 			resp = &mcp.LLMResponse{}
 		}
 		if resp.Usage != nil && resp.Usage.Present {
-			budgetEstimateTokens = summary.TotalTokens
+			roundTok := resp.Usage.TotalTokens
+			if roundTok <= 0 {
+				roundTok = resp.Usage.PromptTokens + resp.Usage.CompletionTokens
+			}
+			budgetEstimateTokens += roundTok
 		} else {
-			// Guard token budget conservatively even if provider omits usage fields;
-			// persisted ModelUsage/HarnessSummary keep exact provider values (0 / unavailable).
-			budgetEstimateTokens += store.EstimatePromptTokens(systemPrompt, userPrompt) + len(resp.Content)/4
+			budgetEstimateTokens += estimateMessagesTokens(messages) + len(resp.Content)/4
 		}
 		if resp.Content != "" {
 			lastRawContent = resp.Content
@@ -278,15 +300,17 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		}
 
 		messages = append(messages, mcp.Message{
-			Role:             "assistant",
-			Content:          resp.Content,
-			ReasoningContent: resp.ReasoningContent,
-			ToolCalls:        resp.ToolCalls,
+			Role:              "assistant",
+			Content:           resp.Content,
+			ReasoningContent:  resp.ReasoningContent,
+			RawThinkingBlocks: resp.RawThinkingBlocks,
+			ToolCalls:         resp.ToolCalls,
 		})
 
 		for _, call := range resp.ToolCalls {
 			if wallCtx.Err() != nil {
 				budgetStopReason = "wall_timeout"
+				wallTimedOut = true
 				break
 			}
 			if summary.ToolCalls >= budget.MaxToolCalls {
@@ -327,22 +351,16 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 
 	if budgetStopReason != "" {
 		summary.BudgetStopReason = budgetStopReason
+		if wallTimedOut {
+			summary.DecisionKind = "failed"
+			res := buildBase(lastRawContent, totalDur.Milliseconds(), []Decision{safeWaitDecision("harness budget reached: wall_timeout")})
+			res.CoTTrace = fmt.Sprintf("Harness timed out after %d round(s) and %d tool call(s); no new positions opened.", summary.Rounds, summary.ToolCalls)
+			return res, fmt.Errorf("harness wall timeout after %d round(s)", summary.Rounds)
+		}
 		summary.DecisionKind = "wait"
-		return &FullDecision{
-			SystemPrompt:        systemPrompt,
-			UserPrompt:          userPrompt,
-			CoTTrace:            fmt.Sprintf("Harness stopped safely (%s) after %d round(s) and %d tool call(s); no new positions opened.", budgetStopReason, summary.Rounds, summary.ToolCalls),
-			Decisions:           []Decision{safeWaitDecision("harness budget reached: " + budgetStopReason)},
-			RawResponse:         lastRawContent,
-			Timestamp:           time.Now(),
-			AIRequestDurationMs: totalDur.Milliseconds(),
-			ModelUsage:          usage,
-			ToolTrace:           toolTrace,
-			HarnessSummary:      summary,
-			PromptInputTokens:   promptBudget.InputTokens,
-			PromptOutputBudget:  promptBudget.OutputBudget,
-			PromptContextWindow: promptBudget.ContextWindow,
-		}, nil
+		res := buildBase(lastRawContent, totalDur.Milliseconds(), []Decision{safeWaitDecision("harness budget reached: " + budgetStopReason)})
+		res.CoTTrace = fmt.Sprintf("Harness stopped safely (%s) after %d round(s) and %d tool call(s); no new positions opened.", budgetStopReason, summary.Rounds, summary.ToolCalls)
+		return res, nil
 	}
 
 	decision, parseErr := parseFullDecisionResponse(finalContent, DecisionSizing{
@@ -378,6 +396,17 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		return decision, fmt.Errorf("failed to parse AI response: %w", parseErr)
 	}
 	return decision, nil
+}
+
+func estimateMessagesTokens(messages []mcp.Message) int {
+	totalChars := 0
+	for _, m := range messages {
+		totalChars += len(m.Content) + len(m.ReasoningContent)
+		for _, tc := range m.ToolCalls {
+			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
+		}
+	}
+	return totalChars / 4
 }
 
 func safeWaitDecision(reason string) Decision {
@@ -427,8 +456,6 @@ func mergeRoundUsage(agg *ModelUsage, summary *store.HarnessRunSummary, resp *mc
 			agg.RawUsageSummary = round.RawUsageSummary
 		}
 	}
-	// Fake/scripted clients that return resp.Usage without implementing outcomeReporter
-	// still populate aggregated usage accurately.
 	if (round == nil || !round.UsagePresent) && resp != nil && resp.Usage != nil && resp.Usage.Present {
 		agg.UsagePresent = true
 		agg.UsageSource = "provider"

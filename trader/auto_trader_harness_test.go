@@ -108,7 +108,6 @@ func TestRunCyclePersistsToolTraceSummaryAndMemoriesAndInvalidatesOnClose(t *tes
 	assert.Equal(t, "BTCUSDT", mems[0].Symbol)
 	assert.Equal(t, "watch breakout", mems[0].Thesis)
 
-	// Closing the position deterministically invalidates that symbol's active memory.
 	at.ClearPeakPnLCache("BTC_USDT", "long")
 	afterClose, err := st.TraderMemory().ListActive(at.id, time.Now().UTC().UnixMilli(), 10)
 	require.NoError(t, err)

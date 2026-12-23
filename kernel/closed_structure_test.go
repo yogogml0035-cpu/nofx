@@ -92,7 +92,6 @@ func TestMainStackPostCloseSnapshots(t *testing.T) {
 				{Time: tc.formingOpen.UnixMilli(), Open: tc.currentPrice + 0.2, High: tc.currentPrice + 0.4, Low: tc.currentPrice - 0.1, Close: tc.currentPrice, Volume: 47216.29},
 			}
 
-			// 1. Model cites 15m without explicit timestamp -> verified against latest closed bar.
 			got, err := GetFullDecisionWithStrategy(buildCtx(twoBars, tc.closedOpen.UnixMilli()), &scriptedAIClient{reply: tc.decisionJSON}, engine, "")
 			if err != nil {
 				t.Fatalf("post-close snapshot should allow entry on verified closed 15m bar, got err=%v", err)
@@ -107,31 +106,26 @@ func TestMainStackPostCloseSnapshots(t *testing.T) {
 				t.Fatalf("prompt should publish closed_at=%s for model citation", tc.explicitTimestamp)
 			}
 
-			// 2. Explicit matching structure_closed_at passes.
 			withTimestamp := strings.Replace(tc.decisionJSON, `"structure_timeframe":"15m"`, `"structure_timeframe":"15m","structure_closed_at":"`+tc.explicitTimestamp+`"`, 1)
 			if _, err := GetFullDecisionWithStrategy(buildCtx(twoBars, tc.closedOpen.UnixMilli()), &scriptedAIClient{reply: withTimestamp}, engine, ""); err != nil {
 				t.Fatalf("explicit matching structure_closed_at should pass: %v", err)
 			}
 
-			// 3. Citing the still-forming trailing bar close time must be rejected.
 			withForming := strings.Replace(tc.decisionJSON, `"structure_timeframe":"15m"`, `"structure_timeframe":"15m","structure_closed_at":"`+tc.formingTimestamp+`"`, 1)
 			if _, err := GetFullDecisionWithStrategy(buildCtx(twoBars, tc.closedOpen.UnixMilli()), &scriptedAIClient{reply: withForming}, engine, ""); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
 				t.Fatalf("citing forming bar close time must be rejected, got err=%v", err)
 			}
 
-			// 4. Citing a stale or fabricated close time must be rejected.
 			withWrong := strings.Replace(tc.decisionJSON, `"structure_timeframe":"15m"`, `"structure_timeframe":"15m","structure_closed_at":"`+tc.wrongTimestamp+`"`, 1)
 			if _, err := GetFullDecisionWithStrategy(buildCtx(twoBars, tc.closedOpen.UnixMilli()), &scriptedAIClient{reply: withWrong}, engine, ""); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
 				t.Fatalf("citing mismatched close time must be rejected, got err=%v", err)
 			}
 
-			// 5. Citing an unparseable timestamp must be rejected.
 			withGarbage := strings.Replace(tc.decisionJSON, `"structure_timeframe":"15m"`, `"structure_timeframe":"15m","structure_closed_at":"not-a-timestamp"`, 1)
 			if _, err := GetFullDecisionWithStrategy(buildCtx(twoBars, tc.closedOpen.UnixMilli()), &scriptedAIClient{reply: withGarbage}, engine, ""); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
 				t.Fatalf("citing invalid close time must be rejected, got err=%v", err)
 			}
 
-			// 6. Snapshot with only a forming bar (no closed bar) must still be rejected.
 			if _, err := GetFullDecisionWithStrategy(buildCtx(twoBars[1:], 0), &scriptedAIClient{reply: tc.decisionJSON}, engine, ""); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
 				t.Fatalf("snapshot lacking any closed 15m bar must be rejected, got err=%v", err)
 			}

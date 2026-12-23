@@ -294,8 +294,10 @@ func TestRunDecisionHarnessEnforcesAllFourHardBudgets(t *testing.T) {
 			},
 		}
 		got, err := RunDecisionHarness(ctx, client, engine, "balanced", HarnessBudget{MaxRounds: 4, MaxToolCalls: 6, MaxTotalTokens: 32000, WallTimeout: 30 * time.Millisecond})
-		require.NoError(t, err)
+		require.Error(t, err, "wall_timeout during an AI call must return an error so Safe Mode tracks hung providers")
+		require.NotNil(t, got)
 		assert.Equal(t, "wall_timeout", got.HarnessSummary.BudgetStopReason)
+		assert.Equal(t, "failed", got.HarnessSummary.DecisionKind)
 		assert.Equal(t, "wait", got.Decisions[0].Action)
 	})
 }

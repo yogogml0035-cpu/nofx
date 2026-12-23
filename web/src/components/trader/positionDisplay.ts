@@ -152,30 +152,36 @@ export function protectionView(
   const withReason = (label: string) =>
     pos.protection_reason ? `${label}: ${pos.protection_reason}` : label
 
+  const build = (
+    state: ProtectionDisplayState,
+    tone: ProtectionTone,
+    status: string,
+    opts?: { isFullyProtected?: boolean; isStale?: boolean }
+  ): ProtectionView => ({
+    state,
+    tone,
+    isFullyProtected: opts?.isFullyProtected ?? false,
+    isStale: opts?.isStale ?? false,
+    stopLoss: sl,
+    takeProfit: tp,
+    status,
+    capturedAt,
+  })
+
   if (pos.protection_status === 'unreadable') {
-    return {
-      state: 'unreadable',
-      tone: 'danger',
-      isFullyProtected: false,
-      isStale: false,
-      stopLoss: sl,
-      takeProfit: tp,
-      status: withReason(t('currentPositionFields.unreadable', language)),
-      capturedAt,
-    }
+    return build(
+      'unreadable',
+      'danger',
+      withReason(t('currentPositionFields.unreadable', language))
+    )
   }
 
   if (!capturedAtMs || pos.protection_status === 'not_captured') {
-    return {
-      state: 'not_captured',
-      tone: 'muted',
-      isFullyProtected: false,
-      isStale: false,
-      stopLoss: sl,
-      takeProfit: tp,
-      status: t('currentPositionFields.notCaptured', language),
-      capturedAt,
-    }
+    return build(
+      'not_captured',
+      'muted',
+      t('currentPositionFields.notCaptured', language)
+    )
   }
 
   const staleAfterMs =
@@ -183,85 +189,51 @@ export function protectionView(
       ? pos.protection_stale_after_ms
       : DEFAULT_PROTECTION_STALE_AFTER_MS
   if (nowMs - capturedAtMs > staleAfterMs) {
-    return {
-      state: 'stale',
-      tone: 'warn',
-      isFullyProtected: false,
+    return build('stale', 'warn', t('currentPositionFields.stale', language), {
       isStale: true,
-      stopLoss: sl,
-      takeProfit: tp,
-      status: t('currentPositionFields.stale', language),
-      capturedAt,
-    }
+    })
   }
 
-  const coverageValid = pos.protection_coverage_valid !== false
-  if (
-    pos.protection_status === 'both_active' &&
-    coverageValid &&
-    sl !== '—' &&
-    tp !== '—'
-  ) {
-    return {
-      state: 'both_active',
-      tone: 'ok',
-      isFullyProtected: true,
-      isStale: false,
-      stopLoss: sl,
-      takeProfit: tp,
-      status: t('currentPositionFields.bothActive', language),
-      capturedAt,
-    }
-  }
-
-  if (pos.protection_status === 'sl_only' || (sl !== '—' && tp === '—')) {
-    return {
-      state: 'sl_only',
-      tone: 'warn',
-      isFullyProtected: false,
-      isStale: false,
-      stopLoss: sl,
-      takeProfit: tp,
-      status: withReason(t('currentPositionFields.slOnly', language)),
-      capturedAt,
-    }
-  }
-
-  if (pos.protection_status === 'tp_only' || (sl === '—' && tp !== '—')) {
-    return {
-      state: 'tp_only',
-      tone: 'danger',
-      isFullyProtected: false,
-      isStale: false,
-      stopLoss: sl,
-      takeProfit: tp,
-      status: withReason(t('currentPositionFields.tpOnly', language)),
-      capturedAt,
-    }
-  }
-
-  if (pos.protection_status === 'missing' || (sl === '—' && tp === '—')) {
-    return {
-      state: 'missing',
-      tone: 'danger',
-      isFullyProtected: false,
-      isStale: false,
-      stopLoss: sl,
-      takeProfit: tp,
-      status: withReason(t('currentPositionFields.missing', language)),
-      capturedAt,
-    }
-  }
-
-  return {
-    state: 'unreadable',
-    tone: 'danger',
-    isFullyProtected: false,
-    isStale: false,
-    stopLoss: sl,
-    takeProfit: tp,
-    status: withReason(t('currentPositionFields.unreadable', language)),
-    capturedAt,
+  const coverageValid = pos.protection_coverage_valid === true
+  switch (pos.protection_status) {
+    case 'both_active':
+      if (coverageValid && sl !== '—' && tp !== '—') {
+        return build(
+          'both_active',
+          'ok',
+          t('currentPositionFields.bothActive', language),
+          { isFullyProtected: true }
+        )
+      }
+      return build(
+        'unreadable',
+        'danger',
+        withReason(t('currentPositionFields.unreadable', language))
+      )
+    case 'sl_only':
+      return build(
+        'sl_only',
+        'warn',
+        withReason(t('currentPositionFields.slOnly', language))
+      )
+    case 'tp_only':
+      return build(
+        'tp_only',
+        'danger',
+        withReason(t('currentPositionFields.tpOnly', language))
+      )
+    case 'missing':
+      return build(
+        'missing',
+        'danger',
+        withReason(t('currentPositionFields.missing', language))
+      )
+    default:
+      return build(
+        'unreadable',
+        'danger',
+        withReason(t('currentPositionFields.unreadable', language))
+      )
   }
 }
 

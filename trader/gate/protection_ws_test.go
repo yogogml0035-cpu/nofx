@@ -17,7 +17,6 @@ func TestDecodeProtectionWSEvents(t *testing.T) {
 	assert.Equal(t, "ETH_USDT", events[1].Symbol)
 	assert.Equal(t, int64(1795884995000), events[0].RawTimeMs)
 
-	// Malformed payload still yields a full-account wakeup event so REST reconciles.
 	fallback := decodeProtectionWSEvents("futures.positions", "update", json.RawMessage(`{bad`), 0)
 	require.Len(t, fallback, 1)
 	assert.Equal(t, "", fallback[0].Symbol)

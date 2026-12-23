@@ -174,6 +174,7 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 	}
 
 	requestedAt := time.Now().UTC()
+	at.beginProtectionMutation(posSymbol, side)
 	result, err := manager.UpdateProtection(types.ProtectionUpdateRequest{
 		Symbol:         posSymbol,
 		Side:           side,
@@ -182,6 +183,7 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 		Principal:      account.Principal,
 		MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
 	})
+	at.endProtectionMutation(posSymbol, side)
 
 	// 每次保护动作都记录请求值、结果、错误、旧/新生效值与确认来源（Item #31 / A4），
 	// 写入决策动作与仓位记录，下一轮 prompt 读取同一份结果。
@@ -395,6 +397,8 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 		Principal:      principal,
 		MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
 	}
+	at.beginProtectionMutation(decision.Symbol, strings.ToLower(side))
+	defer at.endProtectionMutation(decision.Symbol, strings.ToLower(side))
 	var result types.ProtectedOpenResult
 	if err := at.ensureRunningBeforeOrder(); err != nil {
 		return err

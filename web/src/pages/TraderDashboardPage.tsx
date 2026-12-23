@@ -514,12 +514,8 @@ export function TraderDashboardPage({
               }
             >
               {(status?.is_running ?? selectedTrader.is_running)
-                ? language === 'zh'
-                  ? '运行中'
-                  : 'RUNNING'
-                : language === 'zh'
-                  ? '已停止'
-                  : 'STOPPED'}
+                ? t('dashboardStatus.running', language)
+                : t('dashboardStatus.stopped', language)}
             </span>
             {status?.protection_monitor && (
               <>
@@ -542,7 +538,7 @@ export function TraderDashboardPage({
                     ''
                   }
                 >
-                  {language === 'zh' ? '保护监控' : 'PROT'}:{' '}
+                  {t('dashboardStatus.protMonitor', language)}:{' '}
                   {status.protection_monitor.state}
                   {status.protection_monitor.ws_state !== 'disabled'
                     ? ` (WS:${status.protection_monitor.ws_state})`
@@ -553,7 +549,7 @@ export function TraderDashboardPage({
                     className="rounded-sm bg-nofx-danger/15 px-1.5 py-0.5 text-nofx-danger font-semibold"
                     role="alert"
                   >
-                    {language === 'zh' ? '新开仓已阻断' : 'OPENS BLOCKED'}
+                    {t('dashboardStatus.opensBlocked', language)}
                     {status.protection_monitor.open_block_reason
                       ? `: ${status.protection_monitor.open_block_reason}`
                       : ''}
@@ -561,7 +557,7 @@ export function TraderDashboardPage({
                 )}
                 {status.protection_monitor.last_reconcile_at_ms > 0 && (
                   <span className="text-nofx-text-muted">
-                    {language === 'zh' ? '对账' : 'RECONCILE'}{' '}
+                    {t('dashboardStatus.reconcile', language)}{' '}
                     {formatMoment(
                       status.protection_monitor.last_reconcile_at_ms,
                       language
@@ -572,14 +568,14 @@ export function TraderDashboardPage({
             )}
             {status?.safe_mode && (
               <span className="rounded-sm bg-nofx-gold/15 px-1.5 py-0.5 text-nofx-gold font-semibold">
-                {language === 'zh' ? '安全模式' : 'SAFE MODE'}
+                {t('dashboardStatus.safeMode', language)}
               </span>
             )}
           </div>
           {account ? (
             <div className="flex flex-wrap items-center gap-4">
               <span>
-                {language === 'zh' ? '更新于' : 'UPDATED'} {lastUpdate}
+                {t('dashboardStatus.updated', language)} {lastUpdate}
               </span>
               <span>EQ {account.total_equity?.toFixed(2)}</span>
               <span>PNL {account.total_pnl?.toFixed(2)}</span>
