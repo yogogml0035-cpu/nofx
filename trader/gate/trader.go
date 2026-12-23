@@ -30,6 +30,8 @@ type GateTrader struct {
 	positionsCacheMutex sync.RWMutex
 	cacheDuration       time.Duration
 	contractSpecs       contractSpecCache
+	cachedUserID        string
+	userIDMu            sync.Mutex
 }
 
 // parseRequiredSize 解析 Gate 必然返回的数量字段（SDK 以字符串给出，小数张合约带小数部分）

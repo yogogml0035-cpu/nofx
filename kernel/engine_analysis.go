@@ -9,6 +9,7 @@ import (
 	"nofx/store"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -83,52 +84,70 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 
 	logger.Infof("📊 Strategy timeframes: %v, Primary: %s, Kline count: %d", timeframes, primaryTimeframe, klineCount)
 
-	// 1. First fetch data for position coins (must fetch)
+	// 1. Collect unique symbols to fetch (position coins first, exempt from OI threshold).
+	type fetchTarget struct {
+		symbol             string
+		isExistingPosition bool
+	}
+	seen := make(map[string]bool)
+	var targets []fetchTarget
 	for _, pos := range ctx.Positions {
-		data, err := market.GetWithTimeframes(pos.Symbol, timeframes, primaryTimeframe, klineCount)
-		if err != nil {
-			logger.Infof("⚠️  Failed to fetch market data for position %s: %v", pos.Symbol, err)
-			continue
+		if !seen[pos.Symbol] {
+			seen[pos.Symbol] = true
+			targets = append(targets, fetchTarget{symbol: pos.Symbol, isExistingPosition: true})
 		}
-		ctx.MarketDataMap[pos.Symbol] = data
+	}
+	for _, coin := range ctx.CandidateCoins {
+		if !seen[coin.Symbol] {
+			seen[coin.Symbol] = true
+			targets = append(targets, fetchTarget{symbol: coin.Symbol, isExistingPosition: false})
+		}
 	}
 
-	// 2. Fetch data for all candidate coins
-	positionSymbols := make(map[string]bool)
-	for _, pos := range ctx.Positions {
-		positionSymbols[pos.Symbol] = true
+	type fetchResult struct {
+		data *market.Data
+		err  error
 	}
+	results := make([]fetchResult, len(targets))
+	const maxParallelFetches = 4
+	sem := make(chan struct{}, maxParallelFetches)
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, sym string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			d, err := market.GetWithTimeframes(sym, timeframes, primaryTimeframe, klineCount)
+			results[idx] = fetchResult{data: d, err: err}
+		}(i, target.symbol)
+	}
+	wg.Wait()
 
 	const minOIThresholdMillions = 15.0 // 15M USD minimum open interest value
-
-	for _, coin := range ctx.CandidateCoins {
-		if _, exists := ctx.MarketDataMap[coin.Symbol]; exists {
+	for i, target := range targets {
+		res := results[i]
+		if res.err != nil {
+			if target.isExistingPosition {
+				logger.Infof("⚠️  Failed to fetch market data for position %s: %v", target.symbol, res.err)
+			} else {
+				logger.Infof("⚠️  Failed to fetch market data for %s: %v", target.symbol, res.err)
+			}
 			continue
 		}
-
-		data, err := market.GetWithTimeframes(coin.Symbol, timeframes, primaryTimeframe, klineCount)
-		if err != nil {
-			logger.Infof("⚠️  Failed to fetch market data for %s: %v", coin.Symbol, err)
-			continue
-		}
-
-		// Liquidity filter (existing positions are exempt from the OI threshold).
-		// OpenInterest 为 USD 口径（Gate contract_stats）；nil 表示流动性无法验证，按未通过处理。
-		isExistingPosition := positionSymbols[coin.Symbol]
-		if !isExistingPosition {
-			if data.OpenInterest == nil {
-				logger.Infof("⚠️  %s OI unavailable, cannot verify liquidity, skipping coin", coin.Symbol)
+		if !target.isExistingPosition {
+			if res.data.OpenInterest == nil {
+				logger.Infof("⚠️  %s OI unavailable, cannot verify liquidity, skipping coin", target.symbol)
 				continue
 			}
-			oiValueInMillions := data.OpenInterest.Latest / 1_000_000
+			oiValueInMillions := res.data.OpenInterest.Latest / 1_000_000
 			if oiValueInMillions < minOIThresholdMillions {
 				logger.Infof("⚠️  %s OI value too low (%.2fM USD < %.1fM), skipping coin",
-					coin.Symbol, oiValueInMillions, minOIThresholdMillions)
+					target.symbol, oiValueInMillions, minOIThresholdMillions)
 				continue
 			}
 		}
-
-		ctx.MarketDataMap[coin.Symbol] = data
+		ctx.MarketDataMap[target.symbol] = res.data
 	}
 
 	logger.Infof("📊 Successfully fetched multi-timeframe market data for %d coins", len(ctx.MarketDataMap))

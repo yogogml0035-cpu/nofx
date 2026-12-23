@@ -187,6 +187,7 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 
 	if len(memories) > 0 {
 		sb.WriteString("\n## Active Cross-Cycle Memories\n")
+		sb.WriteString("Check these prior levels/triggers against the latest closed bars before re-deriving a full thesis from scratch.\n")
 		for _, m := range memories {
 			sym := m.Symbol
 			if sym == "" {
@@ -289,6 +290,13 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 				}
 			}
 			metrics = append(metrics, fmt.Sprintf("swing20=[%.6g,%.6g]", lo20, hi20))
+			if hi20 > lo20 && last.Close > 0 {
+				pos20 := (last.Close - lo20) / (hi20 - lo20)
+				distHi := (hi20 - last.Close) / last.Close * 100
+				distLo := (lo20 - last.Close) / last.Close * 100
+				metrics = append(metrics, fmt.Sprintf("pos20=%.2f", pos20))
+				metrics = append(metrics, fmt.Sprintf("dist20=[%+.2f%%,%+.2f%%]", distLo, distHi))
+			}
 			metrics = append(metrics, fmt.Sprintf("swing60=[%.6g,%.6g]", lo60, hi60))
 			if volRatio > 0 {
 				metrics = append(metrics, fmt.Sprintf("vol_r20=%.2f", volRatio))
