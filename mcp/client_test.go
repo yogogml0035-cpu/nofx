@@ -342,6 +342,21 @@ func TestClient_IsRetryableError(t *testing.T) {
 			expected: true,
 		},
 		{
+			name:     "Go Client.Timeout while awaiting headers",
+			err:      errors.New(`failed to send request: Post "https://example.com/v1/chat/completions": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`),
+			expected: true,
+		},
+		{
+			name:     "status 504 gateway timeout",
+			err:      errors.New("API returned error (status 504): Gateway Timeout"),
+			expected: true,
+		},
+		{
+			name:     "TLS handshake timeout",
+			err:      errors.New("net/http: TLS handshake timeout"),
+			expected: true,
+		},
+		{
 			name:     "connection reset",
 			err:      errors.New("connection reset by peer"),
 			expected: true,

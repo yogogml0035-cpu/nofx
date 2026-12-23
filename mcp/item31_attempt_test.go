@@ -4,6 +4,7 @@ package mcp
 // 请求/响应 hash、provider request ID 与 usage），成功/失败/实际重试均可核对。
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -260,5 +261,75 @@ func TestCallWithRequestFullRecordsEachAttempt(t *testing.T) {
 		records := client.LastCallAttemptRecords()
 		require.Len(t, records, 1)
 		assert.Equal(t, "timeout", records[0].Result)
+	})
+
+	t.Run("client timeout retries and succeeds on next attempt", func(t *testing.T) {
+		var calls int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if atomic.AddInt32(&calls, 1) == 1 {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"id":"req-2","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
+		}))
+		t.Cleanup(server.Close)
+		client := NewClient(
+			WithProvider(ProviderCustom),
+			WithHTTPClient(server.Client()),
+			WithAPIKey("test-key"),
+			WithBaseURL(server.URL),
+			WithModel("deepseek-v4.1-flash"),
+			WithMaxRetries(2),
+			WithRetryWaitBase(0),
+			WithTimeout(80*time.Millisecond),
+		).(*Client)
+		resp, err := client.CallWithRequestFull(&Request{
+			Model:    "deepseek-v4.1-flash",
+			Messages: []Message{NewUserMessage("hi")},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, "ok", resp.Content)
+		assert.Equal(t, 2, client.LastCallAttempts())
+		records := client.LastCallAttemptRecords()
+		require.Len(t, records, 2)
+		assert.Equal(t, "timeout", records[0].Result)
+		assert.Equal(t, "success", records[1].Result)
+	})
+
+	t.Run("caller deadline exceeded does not retry", func(t *testing.T) {
+		var calls int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&calls, 1)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		}))
+		t.Cleanup(server.Close)
+		client := NewClient(
+			WithProvider(ProviderCustom),
+			WithHTTPClient(server.Client()),
+			WithAPIKey("test-key"),
+			WithBaseURL(server.URL),
+			WithModel("deepseek-v4.1-flash"),
+			WithMaxRetries(3),
+			WithRetryWaitBase(0),
+			WithTimeout(5*time.Second),
+		).(*Client)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancel()
+		_, err := client.CallWithRequestFull(&Request{
+			Model:    "deepseek-v4.1-flash",
+			Messages: []Message{NewUserMessage("hi")},
+			Ctx:      ctx,
+		})
+		require.Error(t, err)
+		assert.Equal(t, int32(1), atomic.LoadInt32(&calls))
+		assert.Equal(t, 1, client.LastCallAttempts())
 	})
 }
