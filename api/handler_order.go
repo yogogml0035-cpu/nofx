@@ -6,6 +6,7 @@ import (
 
 	"nofx/logger"
 	"nofx/market"
+	traderpkg "nofx/trader"
 
 	"github.com/gin-gonic/gin"
 )
@@ -174,6 +175,9 @@ func (s *Server) handlePositions(c *gin.Context) {
 	if err != nil {
 		SafeInternalError(c, "Get positions", err)
 		return
+	}
+	if positions == nil {
+		positions = []map[string]interface{}{}
 	}
 
 	c.JSON(http.StatusOK, positions)
@@ -397,6 +401,9 @@ func (s *Server) handleOpenOrders(c *gin.Context) {
 	if err != nil {
 		SafeInternalError(c, "Get open orders", err)
 		return
+	}
+	if openOrders == nil {
+		openOrders = make([]traderpkg.OpenOrder, 0)
 	}
 
 	c.JSON(http.StatusOK, openOrders)

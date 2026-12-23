@@ -493,7 +493,7 @@ func (t *GateTrader) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
 		return nil, fmt.Errorf("failed to get open orders: %w", err)
 	}
 
-	var result []types.OpenOrder
+	result := make([]types.OpenOrder, 0, len(orders))
 	for _, order := range orders {
 		price, _ := strconv.ParseFloat(order.Price, 64)
 

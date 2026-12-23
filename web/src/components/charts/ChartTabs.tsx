@@ -104,14 +104,13 @@ export function ChartTabs({
         Desktop: Standard flex-wrap/nowrap
       */}
       <div
-        className="relative z-20 flex flex-wrap md:flex-nowrap items-center justify-between gap-y-2 px-3 py-2 shrink-0 backdrop-blur-md bg-nofx-bg/80 rounded-t-lg"
+        className="relative z-20 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-3 py-2 shrink-0 backdrop-blur-md bg-nofx-bg/80 rounded-t-lg"
         style={{ borderBottom: '1px solid rgba(25, 36, 52, 0.14)' }}
       >
-        {/* Left: Tab Switcher */}
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-nowrap items-center gap-1 shrink-0">
           <button
             onClick={() => setActiveTab('equity')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-medium transition-all ${
+            className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-md text-[11px] font-medium transition-all ${
               activeTab === 'equity'
                 ? 'bg-nofx-gold/10 text-nofx-gold border border-nofx-gold/20'
                 : 'text-nofx-text-muted hover:text-nofx-text-main hover:bg-black/5'
@@ -126,7 +125,7 @@ export function ChartTabs({
 
           <button
             onClick={() => setActiveTab('kline')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-medium transition-all ${
+            className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-md text-[11px] font-medium transition-all ${
               activeTab === 'kline'
                 ? 'bg-nofx-gold/10 text-nofx-gold border border-nofx-gold/20'
                 : 'text-nofx-text-muted hover:text-nofx-text-main hover:bg-black/5'
@@ -140,10 +139,8 @@ export function ChartTabs({
           </button>
         </div>
 
-        {/* Right: Symbol Select + Interval */}
         {activeTab === 'kline' && (
-          <div className="flex items-center gap-2 md:gap-3 w-full md:w-auto min-w-0">
-            {/* Symbol Selector: 策略自选标的下拉 */}
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <select
               value={chartSymbol}
               onChange={(e) => setChartSymbol(e.target.value)}
@@ -161,8 +158,7 @@ export function ChartTabs({
               ))}
             </select>
 
-            {/* Interval Selector - Allow scrolling if needed */}
-            <div className="flex items-center bg-nofx-bg-deeper rounded border border-[rgba(25,36,52,0.14)] overflow-x-auto no-scrollbar max-w-[200px] md:max-w-none">
+            <div className="flex items-center shrink-0 bg-nofx-bg-deeper rounded border border-[rgba(25,36,52,0.14)] overflow-x-auto no-scrollbar max-w-[200px] md:max-w-none">
               {INTERVALS.map((int) => (
                 <button
                   key={int.value}

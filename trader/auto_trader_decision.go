@@ -87,6 +87,11 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 	consecutiveFailures := at.consecutiveAIFailures
 	at.statusMu.RUnlock()
 
+	runtimeMinutes := 0
+	if isRunning && !startTime.IsZero() {
+		runtimeMinutes = int(time.Since(startTime).Minutes())
+	}
+
 	result := map[string]interface{}{
 		"trader_id":               at.id,
 		"trader_name":             at.name,
@@ -94,7 +99,7 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"exchange":                at.exchange,
 		"is_running":              isRunning,
 		"start_time":              startTime.Format(time.RFC3339),
-		"runtime_minutes":         int(time.Since(startTime).Minutes()),
+		"runtime_minutes":         runtimeMinutes,
 		"call_count":              callCount,
 		"initial_balance":         at.initialBalance,
 		"scan_interval":           at.scanCadence().String(),
