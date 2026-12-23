@@ -135,5 +135,7 @@ func TestCompactProjectionRightAlignedIndicatorsAndOpenTail(t *testing.T) {
 	cfg := store.GetDefaultStrategyConfig("zh")
 	compact := RenderCompactUserPrompt(ctx, &cfg, nil, DefaultCompactRecentBars)
 	assert.Contains(t, compact, "ema50=509")
+	assert.Contains(t, compact, "pos20=")
+	assert.Contains(t, compact, "dist20=[")
 	assert.Contains(t, compact, "tail=last bar OPEN (live, not closed)")
 }

@@ -161,6 +161,13 @@ func (t *GateTrader) SubscribeProtectionEvents(
 }
 
 func (t *GateTrader) resolveAccountUserID(ctx context.Context) (string, error) {
+	t.userIDMu.Lock()
+	cached := t.cachedUserID
+	t.userIDMu.Unlock()
+	if cached != "" {
+		return cached, nil
+	}
+
 	// Gate's SDK requires ContextGateAPIV4 on the call context; a bare context omits KEY/SIGN headers.
 	authCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -168,14 +175,39 @@ func (t *GateTrader) resolveAccountUserID(ctx context.Context) (string, error) {
 		Key:    t.apiKey,
 		Secret: t.secretKey,
 	})
+
+	// Prefer FuturesApi.ListPositions (int64 User) so futures-only API keys connect
+	// without requiring high-privilege Account read permission.
+	var posErr error
+	if positions, _, err := t.client.FuturesApi.ListPositions(authCtx, "usdt", nil); err == nil {
+		for _, pos := range positions {
+			if pos.User > 0 {
+				uid := strconv.FormatInt(pos.User, 10)
+				t.userIDMu.Lock()
+				t.cachedUserID = uid
+				t.userIDMu.Unlock()
+				return uid, nil
+			}
+		}
+	} else {
+		posErr = err
+	}
+
 	accountDetail, _, err := t.client.AccountApi.GetAccountDetail(authCtx)
 	if err != nil {
+		if posErr != nil {
+			return "", fmt.Errorf("failed to resolve gate user_id (positions: %v; account: %w)", posErr, err)
+		}
 		return "", fmt.Errorf("failed to resolve gate user_id for protection WebSocket: %w", err)
 	}
 	if accountDetail.UserId <= 0 {
 		return "", errors.New("gate account detail returned empty user_id for protection WebSocket")
 	}
-	return strconv.FormatInt(accountDetail.UserId, 10), nil
+	uid := strconv.FormatInt(accountDetail.UserId, 10)
+	t.userIDMu.Lock()
+	t.cachedUserID = uid
+	t.userIDMu.Unlock()
+	return uid, nil
 }
 
 func decodeProtectionWSEvents(channel, event string, result json.RawMessage, rawTime int64) []types.ProtectionMonitorEvent {

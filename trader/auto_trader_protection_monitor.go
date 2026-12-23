@@ -240,13 +240,17 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 					if ctx.Err() != nil {
 						return
 					}
+					wait := backoff
 					if err != nil {
 						at.updateProtectionWSState("disconnected")
-						at.logWarnf("⚠️ Protection WS disconnected (%v); retrying in %v (REST reconciliation continues every %v)", err, backoff, interval)
+						if strings.Contains(strings.ToUpper(err.Error()), "FORBIDDEN") && wait < 5*time.Minute {
+							wait = 5 * time.Minute
+						}
+						at.logWarnf("⚠️ Protection WS disconnected (%v); retrying in %v (REST reconciliation continues every %v)", err, wait, interval)
 					} else {
 						at.updateProtectionWSState("reconnecting")
 					}
-					timer := time.NewTimer(backoff)
+					timer := time.NewTimer(wait)
 					select {
 					case <-ctx.Done():
 						timer.Stop()
