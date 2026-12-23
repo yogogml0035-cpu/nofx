@@ -14,7 +14,7 @@
     "execute": {
       "description": "创建一笔待确认交易。不会直接成交，而是先做风险检查，再给用户确认指令。",
       "required_slots": ["action", "symbol", "quantity"],
-      "optional_slots": ["leverage", "trader_id"],
+      "optional_slots": ["leverage", "stop_loss", "take_profit", "trader_id"],
       "needs_confirmation": true,
       "goal": "在真实执行前先做风险检查，并给用户一个可确认的待执行订单。",
       "dynamic_rules": [
@@ -27,9 +27,9 @@
         "单笔名义价值还受账户权益倍数的安全上限约束；策略里的开仓金额百分比只用于 AI 自动开仓，不改变助手手动下单的金额。",
         "数量不足交易所合约的一个最小步长时直接拒绝——下单量的下限只有合约最小张数，没有金额下限；创建待确认订单前就会校验。",
         "创建后的待确认订单默认 5 分钟有效，超时自动失效。",
-        "开仓是普通市价单：不附带止损止盈，不受 AI 自动开仓的本金 2% 亏损上限与开仓金额百分比约束，也不会由任何 trader 管理。向用户展示待确认订单时必须明确说明这一点。"
+        "开仓必须提供合法的止损（stop_loss）与止盈（take_profit）价格并走随单保护与成交后核验；下单备注固定为 t-nofx-manual，不会被自动交易员接管或平仓，且保留用户指定的数量与大额确认机制（不套用自动 2% 缩量）。"
       ],
-      "success_output": "返回 trade_id、估算仓位价值、是否触发大额确认、确认命令和 5 分钟有效期；开仓必须附带「不带止损止盈、不由 trader 管理」的风险说明。",
+      "success_output": "返回 trade_id、止损止盈触发价、t-nofx-manual 归属备注、估算仓位价值、是否触发大额确认、确认命令和 5 分钟有效期。",
       "failure_output": "用简单清楚的话说明是哪条风控挡住了，例如数量过大、数量不足合约最小张数、杠杆过高、超过权益上限。"
     },
     "confirm_large_order": {

@@ -106,6 +106,12 @@ type Trader interface {
 	GetOpenOrders(symbol string) ([]OpenOrder, error)
 }
 
+// Order text markers distinguish who opened a position on a shared exchange account (D40).
+const (
+	OrderTextAITrader = "t-nofx-ai"
+	OrderTextManual   = "t-nofx-manual"
+)
+
 // ProtectedOpenRequest 随单保护开仓的请求：名义价值与保护触发价由调用方（交易路径）决定，
 // 张数换算、取价与提交由适配器完成。
 type ProtectedOpenRequest struct {
@@ -117,6 +123,9 @@ type ProtectedOpenRequest struct {
 	StopLoss      float64 // 止损触发价
 	TakeProfit    float64 // 止盈触发价
 	SlipRatio     float64 // 市价滑点上限（0.01 = 1%）；0 表示用交易所默认
+	// OrderText 显式指定开仓归属备注（t-nofx-ai 或 t-nofx-manual）；空值默认为自动交易员 t-nofx-ai。
+	// 手动开仓必须显式传 t-nofx-manual，禁止复用 t-nofx-ai（D40）。
+	OrderText string
 	// Principal 与 MaxLossPercent 用于提交前的亏损上限复核（D34）：按最坏成交价计算「到止损价的
 	// 亏损 ≤ 本金 × MaxLossPercent%」，超过时等比收缩名义价值。任一为 0 表示不做这项复核。
 	Principal      float64

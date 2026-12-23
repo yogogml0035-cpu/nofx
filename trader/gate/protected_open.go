@@ -95,12 +95,20 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		return types.ProtectedOpenResult{}, err
 	}
 
+	orderText := req.OrderText
+	if orderText == "" {
+		orderText = aiTraderOpenText
+	}
+	if orderText != aiTraderOpenText && orderText != manualOpenText {
+		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protected open order text %q: must be %q or %q", orderText, aiTraderOpenText, manualOpenText)
+	}
+
 	order := gateapi.FuturesOrder{
 		Contract:             symbol,
 		Size:                 signedSize,
 		Price:                "0", // 市价
 		Tif:                  "ioc",
-		Text:                 aiTraderOpenText, // 仓位归属依据：同步只为带这个备注的开仓成交建持仓记录（D40）
+		Text:                 orderText, // 仓位归属依据：同步只为 t-nofx-ai 建自动交易员持仓记录；t-nofx-manual 严格隔离（D40）
 		MarketOrderSlipRatio: slip,
 	}
 	// 保护不变量：随开仓单一并提交止损止盈；两价合法且分居两侧，触发方向由交易所按委托方向推导。

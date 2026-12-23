@@ -43,6 +43,8 @@ type TradeAction struct {
 	Symbol                         string  `json:"symbol"`    // e.g. "BTCUSDT"
 	Quantity                       float64 `json:"quantity"`  // amount
 	Leverage                       int     `json:"leverage"`  // leverage multiplier
+	StopLoss                       float64 `json:"stop_loss,omitempty"`
+	TakeProfit                     float64 `json:"take_profit,omitempty"`
 	TraderID                       string  `json:"trader_id"` // which trader to use
 	Status                         string  `json:"status"`    // "pending", "confirmed", "executed", "failed", "expired"
 	CreatedAt                      int64   `json:"created_at"`
@@ -101,7 +103,7 @@ func parseTradeCommand(text string) *TradeAction {
 	// Also: "平多 BTC" / "平空 ETH" / "close long BTC" / "close short ETH"
 
 	var action, symbol string
-	var quantity float64
+	var quantity, stopLoss, takeProfit float64
 	var leverage int
 
 	words := strings.Fields(upper)
@@ -151,10 +153,30 @@ func parseTradeCommand(text string) *TradeAction {
 		fmt.Sscanf(words[2], "%f", &quantity)
 	}
 
-	// Parse leverage (optional, "x10" or "10x")
-	if len(words) >= 4 {
-		lev := strings.TrimSuffix(strings.TrimPrefix(words[3], "X"), "X")
-		fmt.Sscanf(lev, "%d", &leverage)
+	// Parse optional leverage and SL/TP tokens (e.g. "x5" / "5x", "sl 85000" / "sl=85000", "tp 95000" / "tp=95000")
+	for i := 3; i < len(words); i++ {
+		tok := words[i]
+		switch {
+		case strings.HasPrefix(tok, "SL=") || strings.HasPrefix(tok, "止损="):
+			val := tok[strings.IndexByte(tok, '=')+1:]
+			fmt.Sscanf(val, "%f", &stopLoss)
+		case tok == "SL" || tok == "止损":
+			if i+1 < len(words) {
+				i++
+				fmt.Sscanf(words[i], "%f", &stopLoss)
+			}
+		case strings.HasPrefix(tok, "TP=") || strings.HasPrefix(tok, "止盈="):
+			val := tok[strings.IndexByte(tok, '=')+1:]
+			fmt.Sscanf(val, "%f", &takeProfit)
+		case tok == "TP" || tok == "止盈":
+			if i+1 < len(words) {
+				i++
+				fmt.Sscanf(words[i], "%f", &takeProfit)
+			}
+		case i == 3:
+			lev := strings.TrimSuffix(strings.TrimPrefix(tok, "X"), "X")
+			fmt.Sscanf(lev, "%d", &leverage)
+		}
 	}
 
 	if action == "" || symbol == "" {
@@ -162,17 +184,22 @@ func parseTradeCommand(text string) *TradeAction {
 	}
 
 	return &TradeAction{
-		ID:        fmt.Sprintf("trade_%d", time.Now().UnixNano()),
-		Action:    action,
-		Symbol:    symbol,
-		Quantity:  quantity,
-		Leverage:  leverage,
-		Status:    "pending",
-		CreatedAt: time.Now().Unix(),
+		ID:         fmt.Sprintf("trade_%d", time.Now().UnixNano()),
+		Action:     action,
+		Symbol:     symbol,
+		Quantity:   quantity,
+		Leverage:   leverage,
+		StopLoss:   stopLoss,
+		TakeProfit: takeProfit,
+		Status:     "pending",
+		CreatedAt:  time.Now().Unix(),
 	}
 }
 
-// executeTrade performs the actual trade execution via TraderManager.
+// executeTrade performs trade execution via TraderManager.
+// Ordinary opens ALWAYS require valid SL/TP and go through ProtectedOpener with
+// OrderTextManual ("t-nofx-manual") so they are strictly isolated from auto-traders (D40).
+// Plain unprotected market opens are removed (fail-closed if adapter lacks ProtectedOpener).
 func (a *Agent) executeTrade(ctx context.Context, trade *TradeAction) error {
 	if a.traderManager == nil {
 		return fmt.Errorf("no trader manager available")
@@ -182,23 +209,72 @@ func (a *Agent) executeTrade(ctx context.Context, trade *TradeAction) error {
 	if err != nil {
 		return err
 	}
+	return executeValidatedTrade(trade, wantStock, selectedTrader, underlyingTrader)
+}
+
+func executeValidatedTrade(
+	trade *TradeAction,
+	wantStock bool,
+	selectedTrader tradeSelectedTrader,
+	underlyingTrader tradeUnderlyingTrader,
+) error {
 	if err := validateTradeAction(trade, wantStock, selectedTrader, underlyingTrader); err != nil {
 		return err
 	}
 
 	switch trade.Action {
-	case "open_long":
-		if trade.Quantity <= 0 {
-			return fmt.Errorf("quantity must be > 0")
+	case "open_long", "open_short":
+		opener, ok := underlyingTrader.(types.ProtectedOpener)
+		if !ok {
+			return fmt.Errorf("manual open rejected: exchange adapter does not support attached stop-loss/take-profit protection")
 		}
-		_, err := underlyingTrader.OpenLong(trade.Symbol, trade.Quantity, trade.Leverage)
-		return err
-	case "open_short":
-		if trade.Quantity <= 0 {
-			return fmt.Errorf("quantity must be > 0")
+		price := trade.EstimatedPrice
+		if price <= 0 {
+			var err error
+			price, err = underlyingTrader.GetMarketPrice(trade.Symbol)
+			if err != nil || price <= 0 {
+				return fmt.Errorf("failed to fetch market price for %s: %w", trade.Symbol, err)
+			}
 		}
-		_, err := underlyingTrader.OpenShort(trade.Symbol, trade.Quantity, trade.Leverage)
-		return err
+		req := types.ProtectedOpenRequest{
+			Symbol:      trade.Symbol,
+			NotionalUSD: trade.Quantity * price,
+			Leverage:    trade.Leverage,
+			StopLoss:    trade.StopLoss,
+			TakeProfit:  trade.TakeProfit,
+			OrderText:   types.OrderTextManual,
+			// Manual opens intentionally leave Principal/MaxLossPercent zero so the user's
+			// chosen quantity and large-order confirmation are preserved without auto 2% shrinking.
+		}
+		var res types.ProtectedOpenResult
+		var err error
+		if trade.Action == "open_long" {
+			res, err = opener.OpenLongProtected(req)
+		} else {
+			res, err = opener.OpenShortProtected(req)
+		}
+		if err != nil {
+			return err
+		}
+		if verifyErr := opener.VerifyOrderProtection(trade.Symbol, res.OrderID); verifyErr != nil {
+			var closeErr error
+			if trade.Action == "open_long" {
+				_, closeErr = underlyingTrader.CloseLong(trade.Symbol, 0)
+			} else {
+				_, closeErr = underlyingTrader.CloseShort(trade.Symbol, 0)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("manual protected open failed verification (%v) and emergency close FAILED: %w", verifyErr, closeErr)
+			}
+			return fmt.Errorf("manual protected open failed verification; position was closed immediately: %w", verifyErr)
+		}
+		if res.StopLoss > 0 {
+			trade.StopLoss = res.StopLoss
+		}
+		if res.TakeProfit > 0 {
+			trade.TakeProfit = res.TakeProfit
+		}
+		return nil
 	case "close_long":
 		_, err := underlyingTrader.CloseLong(trade.Symbol, trade.Quantity)
 		return err
@@ -317,6 +393,32 @@ func validateTradeAction(
 		trade.RequiresLargeOrderConfirmation = true
 	}
 
+	// Manual opens require finite, positive, properly sided SL and TP, plus ProtectedOpener support.
+	if math.IsNaN(trade.StopLoss) || math.IsInf(trade.StopLoss, 0) || trade.StopLoss <= 0 {
+		return fmt.Errorf("stop_loss is required and must be positive for %s", trade.Action)
+	}
+	if math.IsNaN(trade.TakeProfit) || math.IsInf(trade.TakeProfit, 0) || trade.TakeProfit <= 0 {
+		return fmt.Errorf("take_profit is required and must be positive for %s", trade.Action)
+	}
+	if trade.Action == "open_long" {
+		if trade.StopLoss >= price {
+			return fmt.Errorf("open_long stop_loss %.8g must be below current price %.8g", trade.StopLoss, price)
+		}
+		if trade.TakeProfit <= price {
+			return fmt.Errorf("open_long take_profit %.8g must be above current price %.8g", trade.TakeProfit, price)
+		}
+	} else {
+		if trade.StopLoss <= price {
+			return fmt.Errorf("open_short stop_loss %.8g must be above current price %.8g", trade.StopLoss, price)
+		}
+		if trade.TakeProfit >= price {
+			return fmt.Errorf("open_short take_profit %.8g must be below current price %.8g", trade.TakeProfit, price)
+		}
+	}
+	if _, ok := underlyingTrader.(types.ProtectedOpener); !ok {
+		return fmt.Errorf("manual open rejected: exchange adapter does not support attached stop-loss/take-profit protection")
+	}
+
 	if wantStock {
 		if trade.Leverage < 0 {
 			return fmt.Errorf("leverage must be >= 0")
@@ -366,16 +468,20 @@ func isMajorTradeSymbol(symbol string) bool {
 	return isBTCETHSymbol(symbol)
 }
 
-// manualTradeRiskNotice 助手手动开仓的风险说明：这是不带保护的普通市价单——没有止损止盈，
-// 不受 AI 自动开仓的本金 2% 亏损上限与开仓金额百分比约束，也不会被任何 trader 管理（计划文档 D40/F48）。
-// 用户必须在下单前看到这一点。
-func manualTradeRiskNotice(lang string) string {
+// manualProtectedTradeNotice 手动随单保护开仓说明：必须附带止损止盈，下单备注为 t-nofx-manual，
+// 保留用户指定数量与大额确认机制，且不会被自动交易员接管或平仓（D40）。
+func manualProtectedTradeNotice(trade *TradeAction, lang string) string {
 	if lang == "zh" {
-		return "\n⚠️ 这是普通市价单：**不附带止损止盈**，不受 AI 自动开仓的亏损上限与开仓金额百分比约束，" +
-			"也不会由任何 trader 管理。仓位需要你自行平仓，或另行下单平仓。\n"
+		return fmt.Sprintf(
+			"\n🛡️ 手动保护开仓（备注 `%s`）：随单附带止损 %.8g / 止盈 %.8g 并成交后核验；"+
+				"保留你指定的数量与大额确认机制（不套用自动 2%% 缩量），且不会被自动交易员接管或平仓。\n",
+			types.OrderTextManual, trade.StopLoss, trade.TakeProfit)
 	}
-	return "\n⚠️ This is a plain market order: **no stop loss or take profit is attached**, the automated " +
-		"loss cap and position percent do not apply, and no trader will manage it. You close it yourself.\n"
+	return fmt.Sprintf(
+		"\n🛡️ Protected manual open (order tag `%s`): attached SL %.8g / TP %.8g verified after fill; "+
+			"your chosen quantity and large-order confirmation are preserved (no auto 2%% resizing), "+
+			"and auto-traders will not take over or close this position.\n",
+		types.OrderTextManual, trade.StopLoss, trade.TakeProfit)
 }
 
 // formatTradeConfirmation creates a confirmation message for a pending trade.
@@ -410,7 +516,7 @@ func formatTradeConfirmation(trade *TradeAction, lang string) string {
 			msg += fmt.Sprintf("估算仓位价值: %.2f USDT\n", trade.EstimatedNotional)
 		}
 		if strings.HasPrefix(trade.Action, "open_") {
-			msg += manualTradeRiskNotice(lang)
+			msg += manualProtectedTradeNotice(trade, lang)
 		}
 		if trade.RequiresLargeOrderConfirmation {
 			msg += fmt.Sprintf("\n⚠️ 该订单已触发大额风控，请发送 `"+tradeLargeOrderConfirmCommandZH+"` 执行交易，或忽略取消。", trade.ID)
@@ -433,7 +539,7 @@ func formatTradeConfirmation(trade *TradeAction, lang string) string {
 		msg += fmt.Sprintf("Estimated notional: %.2f USDT\n", trade.EstimatedNotional)
 	}
 	if strings.HasPrefix(trade.Action, "open_") {
-		msg += manualTradeRiskNotice(lang)
+		msg += manualProtectedTradeNotice(trade, lang)
 	}
 	if trade.RequiresLargeOrderConfirmation {
 		msg += fmt.Sprintf("\n⚠️ This order triggered high-risk protection. Send `"+tradeLargeOrderConfirmCommandEN+"` to execute, or ignore to cancel.", trade.ID)

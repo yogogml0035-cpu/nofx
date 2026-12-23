@@ -390,6 +390,7 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 		StopLoss:      decision.StopLoss,
 		TakeProfit:    decision.TakeProfit,
 		SlipRatio:     marketOrderSlipRatio,
+		OrderText:     types.OrderTextAITrader,
 		// 提交前按最坏成交价复核「到止损价的亏损 ≤ 本金 2%」（D34）：决策校验用的是取数时刻的收盘价
 		Principal:      principal,
 		MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
