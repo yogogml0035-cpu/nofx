@@ -27,19 +27,25 @@ var (
 	MaxRetryTimes = 3
 
 	retryableErrors = []string{
-		"EOF",
+		"eof",
 		"timeout",
+		"client.timeout",
+		"context deadline exceeded",
+		"awaiting headers",
+		"tls handshake timeout",
 		"connection reset",
 		"connection refused",
 		"temporary failure",
 		"no such host",
 		"stream error",   // HTTP/2 stream error
-		"INTERNAL_ERROR", // Server internal error
+		"internal_error", // Server internal error
 		"status 429",     // Rate limit / upstream gateway throttling
 		"rate_limit_error",
 		"upstream_empty_output",
+		"status 500", // Internal Server Error
 		"status 502", // Bad Gateway
 		"status 503", // Service Unavailable
+		"status 504", // Gateway Timeout
 		"status 520", // Cloudflare origin error
 		"status 524", // Cloudflare timeout
 	}
@@ -677,10 +683,12 @@ func (c *Client) WireOutputBudget() int { return c.MaxTokens }
 
 // IsRetryableError determines if error is retryable (network errors, timeouts, etc.)
 func (client *Client) IsRetryableError(err error) bool {
-	errStr := err.Error()
-	// Network errors, timeouts, EOF, etc. can be retried
+	if err == nil {
+		return false
+	}
+	errStr := strings.ToLower(err.Error())
 	for _, retryable := range client.Cfg.RetryableErrors {
-		if strings.Contains(errStr, retryable) {
+		if retryable != "" && strings.Contains(errStr, strings.ToLower(retryable)) {
 			return true
 		}
 	}
@@ -734,6 +742,11 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 
 		lastErr = err
+		reqCtx := contextFromRequest(req)
+		if ctxErr := reqCtx.Err(); ctxErr != nil {
+			client.setCallOutcome(attempt, ctxErr.Error())
+			return "", ctxErr
+		}
 		// Check if error is retryable
 		if !client.Hooks.IsRetryableError(err) {
 			client.setCallOutcome(attempt, err.Error())
@@ -744,7 +757,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		if attempt < maxRetries {
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
 			client.Log.Infof("⏳ Waiting %v before retry...", waitTime)
-			if err := sleepWithContext(contextFromRequest(req), waitTime); err != nil {
+			if err := sleepWithContext(reqCtx, waitTime); err != nil {
 				client.setCallOutcome(attempt, err.Error())
 				return "", err
 			}
@@ -825,13 +838,18 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 			return result, nil
 		}
 		lastErr = err
+		reqCtx := contextFromRequest(req)
+		if ctxErr := reqCtx.Err(); ctxErr != nil {
+			client.setCallOutcome(attempt, ctxErr.Error())
+			return nil, ctxErr
+		}
 		if !client.Hooks.IsRetryableError(err) {
 			client.setCallOutcome(attempt, err.Error())
 			return nil, err
 		}
 		if attempt < maxRetries {
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
-			if err := sleepWithContext(contextFromRequest(req), waitTime); err != nil {
+			if err := sleepWithContext(reqCtx, waitTime); err != nil {
 				client.setCallOutcome(attempt, err.Error())
 				return nil, err
 			}

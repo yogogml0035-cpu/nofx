@@ -320,3 +320,25 @@ func TestRunDecisionHarnessModelErrorConvergesSafe(t *testing.T) {
 	require.Len(t, got.Decisions, 1)
 	assert.Equal(t, "wait", got.Decisions[0].Action)
 }
+
+func TestRunDecisionHarnessClassifiesUpstreamTimeoutAndBudgetAlignment(t *testing.T) {
+	assert.GreaterOrEqual(t, DefaultHarnessWallTimeout, mcp.DefaultTimeout,
+		"Harness wall timeout must not be shorter than default single HTTP timeout")
+
+	ctx, engine, _ := harnessTestFixture()
+	client := &harnessFakeClient{
+		steps: []func(*mcp.Request) (*mcp.LLMResponse, error){
+			func(_ *mcp.Request) (*mcp.LLMResponse, error) {
+				return nil, fmt.Errorf(`still failed after 3 retries: failed to send request: Post "https://example.com/v1/chat/completions": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`)
+			},
+		},
+	}
+	got, err := RunDecisionHarness(ctx, client, engine, "balanced", DefaultHarnessBudget())
+	require.Error(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "upstream_timeout", got.HarnessSummary.BudgetStopReason)
+	assert.Equal(t, "failed", got.HarnessSummary.DecisionKind)
+	assert.Contains(t, err.Error(), "upstream_timeout")
+	assert.Contains(t, err.Error(), "attempt(s)")
+	assert.Equal(t, "wait", got.Decisions[0].Action)
+}

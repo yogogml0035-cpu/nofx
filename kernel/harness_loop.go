@@ -26,7 +26,7 @@ const (
 	DefaultHarnessMaxRounds      = 4
 	DefaultHarnessMaxToolCalls   = 6
 	DefaultHarnessMaxTotalTokens = 32000
-	DefaultHarnessWallTimeout    = 60 * time.Second
+	DefaultHarnessWallTimeout    = 180 * time.Second
 	maxMemoryUpdatesPerCycle     = 5
 	defaultMemoryTTLMinutes      = 240
 	maxMemoryTTLMinutes          = 1440
@@ -268,14 +268,16 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 			usage.DurationMs = time.Since(loopStart).Milliseconds()
 			usage.ErrorMessage = callErr.Error()
 			summary.DurationMs = usage.DurationMs
-			if wallCtx.Err() != nil {
-				summary.BudgetStopReason = "wall_timeout"
-			} else {
-				summary.BudgetStopReason = "model_error"
-			}
+			stopReason := classifyModelCallError(callErr, wallCtx.Err())
+			summary.BudgetStopReason = stopReason
 			summary.DecisionKind = "failed"
-			return buildBase(lastRawContent, usage.DurationMs, []Decision{safeWaitDecision("AI API call failed: " + callErr.Error())}),
-				fmt.Errorf("AI API call failed (%s): %w", summary.BudgetStopReason, callErr)
+			attempts := usage.Attempts
+			if attempts <= 0 {
+				attempts = 1
+			}
+			errSummary := fmt.Sprintf("AI API call failed (%s, after %d attempt(s)): %v", stopReason, attempts, callErr)
+			return buildBase(lastRawContent, usage.DurationMs, []Decision{safeWaitDecision(errSummary)}),
+				fmt.Errorf("AI API call failed (%s, after %d attempt(s)): %w", stopReason, attempts, callErr)
 		}
 
 		if resp == nil {
@@ -407,6 +409,35 @@ func estimateMessagesTokens(messages []mcp.Message) int {
 		}
 	}
 	return totalChars / 4
+}
+
+func classifyModelCallError(callErr, wallErr error) string {
+	if wallErr != nil {
+		return "wall_timeout"
+	}
+	if callErr == nil {
+		return "model_error"
+	}
+	lower := strings.ToLower(callErr.Error())
+	switch {
+	case strings.Contains(lower, "client.timeout"),
+		strings.Contains(lower, "context deadline exceeded"),
+		strings.Contains(lower, "awaiting headers"),
+		strings.Contains(lower, "timeout"):
+		return "upstream_timeout"
+	case strings.Contains(lower, "status 429"),
+		strings.Contains(lower, "rate_limit"):
+		return "rate_limit"
+	case strings.Contains(lower, "status 500"),
+		strings.Contains(lower, "status 502"),
+		strings.Contains(lower, "status 503"),
+		strings.Contains(lower, "status 504"),
+		strings.Contains(lower, "status 520"),
+		strings.Contains(lower, "status 524"):
+		return "upstream_5xx"
+	default:
+		return "model_error"
+	}
 }
 
 func safeWaitDecision(reason string) Decision {
