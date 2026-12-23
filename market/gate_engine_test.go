@@ -270,3 +270,55 @@ func TestGetWithTimeframesRejectsStaleLastBar(t *testing.T) {
 		t.Fatal("a stale last bar must fail the primary timeframe fetch")
 	}
 }
+
+func TestCalculateTimeframeSeriesClosedEvidence(t *testing.T) {
+	prevNow := marketNow
+	t.Cleanup(func() { marketNow = prevNow })
+
+	// 5 seconds after 13:15 UTC close: 13:00 bar closed at 13:15, 13:15 bar is forming.
+	anchor := time.Date(2026, 12, 22, 13, 15, 5, 0, time.UTC)
+	marketNow = func() time.Time { return anchor }
+
+	bar1300 := time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC).UnixMilli()
+	bar1315 := time.Date(2026, 12, 22, 13, 15, 0, 0, time.UTC).UnixMilli()
+	klines := []Kline{
+		{OpenTime: bar1300, Open: 100, High: 102, Low: 99, Close: 101, Volume: 1000},
+		{OpenTime: bar1315, Open: 101, High: 101.5, Low: 100.5, Close: 101.2, Volume: 10},
+	}
+
+	series := calculateTimeframeSeries(klines, "15m", 10)
+	if series.LastBarClosed || series.LastBarStatus != "open" {
+		t.Fatalf("trailing bar should stay marked open for live price, got closed=%v status=%q", series.LastBarClosed, series.LastBarStatus)
+	}
+	ev := series.ClosedEvidence()
+	if ev.Status != ClosedBarStatusClosed {
+		t.Fatalf("ClosedEvidence().Status = %q, want %q", ev.Status, ClosedBarStatusClosed)
+	}
+	if ev.BarIndex != 0 {
+		t.Fatalf("ClosedEvidence().BarIndex = %d, want 0", ev.BarIndex)
+	}
+	if ev.OpenTimeMs != bar1300 || ev.CloseTimeMs != bar1315 {
+		t.Fatalf("ClosedEvidence() open/close = (%d, %d), want (%d, %d)", ev.OpenTimeMs, ev.CloseTimeMs, bar1300, bar1315)
+	}
+
+	// Single forming bar: no closed bar exists yet.
+	single := calculateTimeframeSeries(klines[1:], "15m", 10)
+	singleEv := single.ClosedEvidence()
+	if singleEv.Status != ClosedBarStatusMissing || singleEv.BarIndex != -1 {
+		t.Fatalf("single forming bar ClosedEvidence() = %+v, want missing/-1", singleEv)
+	}
+
+	// Unrecognized timeframe: unknown.
+	unknown := calculateTimeframeSeries(klines, "3m", 10)
+	unknownEv := unknown.ClosedEvidence()
+	if unknownEv.Status != ClosedBarStatusUnknown || unknownEv.BarIndex != -1 {
+		t.Fatalf("unknown timeframe ClosedEvidence() = %+v, want unknown/-1", unknownEv)
+	}
+
+	// Uppercase timeframe normalizes cleanly.
+	upper := calculateTimeframeSeries(klines, "15M", 10)
+	upperEv := upper.ClosedEvidence()
+	if upperEv.Status != ClosedBarStatusClosed || upperEv.Timeframe != "15m" || upperEv.CloseTimeMs != bar1315 {
+		t.Fatalf("uppercase timeframe ClosedEvidence() = %+v, want closed 15m close=%d", upperEv, bar1315)
+	}
+}

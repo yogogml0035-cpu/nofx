@@ -2,6 +2,7 @@ package market
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -11,21 +12,27 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 		count = 10 // default
 	}
 
-	now := time.Now().UTC()
+	now := marketNow().UTC()
+	tfKey := strings.ToLower(strings.TrimSpace(timeframe))
 	data := &TimeframeSeriesData{
 		SnapshotTimeMs: now.UnixMilli(),
-		Timeframe:   timeframe,
-		Klines:      make([]KlineBar, 0, count),
-		MidPrices:   make([]float64, 0, count),
-		EMA20Values: make([]float64, 0, count),
-		EMA50Values: make([]float64, 0, count),
-		MACDValues:  make([]float64, 0, count),
-		RSI7Values:  make([]float64, 0, count),
-		RSI14Values: make([]float64, 0, count),
-		Volume:      make([]float64, 0, count),
-		BOLLUpper:   make([]float64, 0, count),
-		BOLLMiddle:  make([]float64, 0, count),
-		BOLLLower:   make([]float64, 0, count),
+		Timeframe:      timeframe,
+		Klines:         make([]KlineBar, 0, count),
+		MidPrices:      make([]float64, 0, count),
+		EMA20Values:    make([]float64, 0, count),
+		EMA50Values:    make([]float64, 0, count),
+		MACDValues:     make([]float64, 0, count),
+		RSI7Values:     make([]float64, 0, count),
+		RSI14Values:    make([]float64, 0, count),
+		Volume:         make([]float64, 0, count),
+		BOLLUpper:      make([]float64, 0, count),
+		BOLLMiddle:     make([]float64, 0, count),
+		BOLLLower:      make([]float64, 0, count),
+		LatestClosedBar: &ClosedBarEvidence{
+			Timeframe: tfKey,
+			Status:    ClosedBarStatusUnknown,
+			BarIndex:  -1,
+		},
 	}
 	data.LastBarStatus = "unknown"
 
@@ -90,25 +97,127 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 	// Calculate ATR14
 	data.ATR14 = calculateATR(klines, 14)
 
-	// 最后一根是否已收线：以取数时刻与周期时长判定；30d 只能近似，标 unknown 之外仍给出
-	// open/closed（时长按 30 天，月末可能差 1 天，调用方不得用于精确收线判断）。
-	if duration, ok := gateRetainedIntervalDurations[timeframe]; ok && len(data.Klines) > 0 {
-		last := data.Klines[len(data.Klines)-1]
-		closeAt := last.Time + duration.Milliseconds()
-		if now.UnixMilli() >= closeAt {
-			data.LastBarClosed = true
-			data.LastBarStatus = "closed"
-			data.LastClosedBarTime = last.Time
+	// 计算该周期的实时尾根状态与最近一根已收盘 K 线证据（保留形成中末根用于实时价展示）。
+	if duration, ok := gateRetainedIntervalDurations[tfKey]; ok {
+		if len(data.Klines) == 0 {
+			data.LatestClosedBar = &ClosedBarEvidence{
+				Timeframe: tfKey,
+				Status:    ClosedBarStatusMissing,
+				BarIndex:  -1,
+			}
 		} else {
-			data.LastBarClosed = false
-			data.LastBarStatus = "open"
-			if len(data.Klines) >= 2 {
-				data.LastClosedBarTime = data.Klines[len(data.Klines)-2].Time
+			nowMs := now.UnixMilli()
+			lastIdx := len(data.Klines) - 1
+			last := data.Klines[lastIdx]
+			lastCloseAt := last.Time + duration.Milliseconds()
+			if nowMs >= lastCloseAt {
+				data.LastBarClosed = true
+				data.LastBarStatus = "closed"
+				data.LastClosedBarTime = last.Time
+				data.LatestClosedBar = &ClosedBarEvidence{
+					Timeframe:   tfKey,
+					Status:      ClosedBarStatusClosed,
+					BarIndex:    lastIdx,
+					OpenTimeMs:  last.Time,
+					CloseTimeMs: lastCloseAt,
+				}
+			} else {
+				data.LastBarClosed = false
+				data.LastBarStatus = "open"
+				data.LatestClosedBar = &ClosedBarEvidence{
+					Timeframe: tfKey,
+					Status:    ClosedBarStatusMissing,
+					BarIndex:  -1,
+				}
+				for i := lastIdx - 1; i >= 0; i-- {
+					bar := data.Klines[i]
+					closeAt := bar.Time + duration.Milliseconds()
+					if tfKey == "30d" && i+1 < len(data.Klines) {
+						closeAt = data.Klines[i+1].Time
+					}
+					if nowMs >= closeAt {
+						data.LastClosedBarTime = bar.Time
+						data.LatestClosedBar = &ClosedBarEvidence{
+							Timeframe:   tfKey,
+							Status:      ClosedBarStatusClosed,
+							BarIndex:    i,
+							OpenTimeMs:  bar.Time,
+							CloseTimeMs: closeAt,
+						}
+						break
+					}
+				}
 			}
 		}
 	}
 
 	return data
+}
+
+// ClosedEvidence returns the verified latest closed bar evidence for this timeframe series.
+// When LatestClosedBar is not pre-populated (e.g. direct struct construction in tests),
+// it derives the evidence strictly from Klines, LastBarStatus, LastClosedBarTime, and interval duration.
+func (s *TimeframeSeriesData) ClosedEvidence() ClosedBarEvidence {
+	if s == nil {
+		return ClosedBarEvidence{Status: ClosedBarStatusUnknown, BarIndex: -1}
+	}
+	if s.LatestClosedBar != nil {
+		return *s.LatestClosedBar
+	}
+	tfKey := strings.ToLower(strings.TrimSpace(s.Timeframe))
+	if s.LastBarStatus == "unknown" {
+		return ClosedBarEvidence{Timeframe: tfKey, Status: ClosedBarStatusUnknown, BarIndex: -1}
+	}
+	duration, ok := gateRetainedIntervalDurations[tfKey]
+	if !ok {
+		return ClosedBarEvidence{Timeframe: tfKey, Status: ClosedBarStatusUnknown, BarIndex: -1}
+	}
+	if len(s.Klines) == 0 {
+		return ClosedBarEvidence{Timeframe: tfKey, Status: ClosedBarStatusMissing, BarIndex: -1}
+	}
+
+	limit := len(s.Klines)
+	if s.LastBarStatus == "open" {
+		if limit < 2 || s.LastClosedBarTime <= 0 {
+			return ClosedBarEvidence{Timeframe: tfKey, Status: ClosedBarStatusMissing, BarIndex: -1}
+		}
+		limit--
+	}
+
+	if s.LastClosedBarTime > 0 {
+		for i := limit - 1; i >= 0; i-- {
+			bar := s.Klines[i]
+			if bar.Time != s.LastClosedBarTime {
+				continue
+			}
+			closeAt := bar.Time + duration.Milliseconds()
+			if tfKey == "30d" && i+1 < len(s.Klines) {
+				closeAt = s.Klines[i+1].Time
+			}
+			return ClosedBarEvidence{
+				Timeframe:   tfKey,
+				Status:      ClosedBarStatusClosed,
+				BarIndex:    i,
+				OpenTimeMs:  bar.Time,
+				CloseTimeMs: closeAt,
+			}
+		}
+		return ClosedBarEvidence{Timeframe: tfKey, Status: ClosedBarStatusMissing, BarIndex: -1}
+	}
+
+	if s.LastBarStatus == "closed" {
+		lastIdx := len(s.Klines) - 1
+		bar := s.Klines[lastIdx]
+		return ClosedBarEvidence{
+			Timeframe:   tfKey,
+			Status:      ClosedBarStatusClosed,
+			BarIndex:    lastIdx,
+			OpenTimeMs:  bar.Time,
+			CloseTimeMs: bar.Time + duration.Milliseconds(),
+		}
+	}
+
+	return ClosedBarEvidence{Timeframe: tfKey, Status: ClosedBarStatusUnknown, BarIndex: -1}
 }
 
 // calculatePriceChangeByBars 按 Gate 周期时长计算回看根数（秒级口径，10s 等周期也适用）。

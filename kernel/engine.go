@@ -201,9 +201,12 @@ type Decision struct {
 	// model-supplied amount from ever reaching execution.
 	NotionalUSD float64 `json:"-"`
 
-	// StructureTimeframe 开仓所依据的已收线结构周期（例如 "15m"）。可选：给出时
-	// 系统校验该周期最后一根 K 线已收线，未收线则拒绝该开仓（Item #31 / A6）。
+	// StructureTimeframe 开仓所依据的已收线结构周期（例如 "15m"）。可选：缺省按策略默认
+	// 结构周期（15m）核验该周期最新已收盘 K 线有效存在。
 	StructureTimeframe string `json:"structure_timeframe,omitempty"`
+	// StructureClosedAt 开仓所依据的已收盘 K 线收线时间（如 "2026-12-22T13:15:00Z"）。
+	// 可选：提供时必须匹配目标周期最新已收盘 K 线的收线时间。
+	StructureClosedAt string `json:"structure_closed_at,omitempty"`
 	// Invalidation 证伪条件原文（开仓时持久化，进入后续每一轮；Item #31 / A5）。
 	Invalidation string `json:"invalidation,omitempty"`
 

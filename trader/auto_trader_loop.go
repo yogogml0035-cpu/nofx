@@ -351,19 +351,21 @@ func (at *AutoTrader) runCycle() error {
 		}
 
 		actionRecord := store.DecisionAction{
-			Action:       d.Action,
-			Symbol:       d.Symbol,
-			Quantity:     0,
-			Leverage:     d.Leverage,
-			Price:        0,
-			StopLoss:     d.StopLoss,
-			TakeProfit:   d.TakeProfit,
-			ClosePercent: d.ClosePercent,
-			Confidence:   d.Confidence,
-			Reasoning:    d.Reasoning,
-			Invalidation: d.Invalidation,
-			Timestamp:    time.Now().UTC(),
-			Success:      false,
+			Action:             d.Action,
+			Symbol:             d.Symbol,
+			Quantity:           0,
+			Leverage:           d.Leverage,
+			Price:              0,
+			StopLoss:           d.StopLoss,
+			TakeProfit:         d.TakeProfit,
+			ClosePercent:       d.ClosePercent,
+			Confidence:         d.Confidence,
+			Reasoning:          d.Reasoning,
+			Invalidation:       d.Invalidation,
+			StructureTimeframe: d.StructureTimeframe,
+			StructureClosedAt:  d.StructureClosedAt,
+			Timestamp:          time.Now().UTC(),
+			Success:            false,
 		}
 
 		if err := at.executeDecisionWithRecord(&d, &actionRecord); err != nil {

@@ -100,6 +100,9 @@ type DecisionAction struct {
 	OrderIDString string `json:"order_id_string,omitempty"`
 	// Invalidation 开仓时模型给出的证伪条件原文（Item #31 / A5）。
 	Invalidation string `json:"invalidation,omitempty"`
+	// StructureTimeframe / StructureClosedAt 开仓引用的已收盘结构周期与收线时间。
+	StructureTimeframe string `json:"structure_timeframe,omitempty"`
+	StructureClosedAt  string `json:"structure_closed_at,omitempty"`
 	// ProtectionResult 结构化保护动作结果：请求值/结果/错误/旧新生效值/确认来源/时间
 	// （Item #31 / A4）。下一轮 prompt 从仓位记录读取同一份结果。
 	ProtectionResult        string    `json:"protection_result,omitempty"`

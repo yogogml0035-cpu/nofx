@@ -139,9 +139,9 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		AltcoinLeverage: riskConfig.AltcoinMaxLeverage,
 		Prices:          marketPrices(ctx),
 		Positions:       ctx.Positions,
-		// 已收线资格必须来自本轮行情快照本身（Item #31 / A6）：生产构造缺失时
-		// 声明结构的开仓会被错误拒绝、不声明时完全跳过检查，两者都不成立。
-		ClosedBars: closedBarStates(ctx),
+		// 已收盘结构证据必须来自本轮行情快照本身：校验决策显式引用的已收盘结构周期
+		// 与收线时间戳（缺省按 15m 最新已收盘 K 线有效存在），不再以数组末根收线与否作为门禁。
+		ClosedStructures: closedBarStructures(ctx),
 	})
 
 	if decision != nil {
@@ -317,7 +317,7 @@ func parseFullDecisionResponse(aiResponse string, sizing DecisionSizing) (*FullD
 }
 
 // marketPrices 取本轮提示词里每个标的的现价，供决策校验使用（模型看到的是同一组数据）。
-// closedBarStates 把本轮行情快照里每个周期的最后一根收线状态交去做确定性资格检查。
+// closedBarStructures 把本轮行情快照里每个周期的已收盘结构证据交去做确定性资格检查。
 // captureModelUsage 读取 client 最近一次响应的 provider usage / request ID / attempt 与错误。
 func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Duration) *ModelUsage {
 	usage := &ModelUsage{
@@ -381,24 +381,20 @@ func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Dur
 	return usage
 }
 
-func closedBarStates(ctx *Context) map[string]map[string]string {
-	result := make(map[string]map[string]string, len(ctx.MarketDataMap))
+func closedBarStructures(ctx *Context) map[string]map[string]market.ClosedBarEvidence {
+	result := make(map[string]map[string]market.ClosedBarEvidence, len(ctx.MarketDataMap))
 	for symbol, data := range ctx.MarketDataMap {
 		if data == nil {
 			continue
 		}
-		states := make(map[string]string, len(data.TimeframeData))
+		structures := make(map[string]market.ClosedBarEvidence, len(data.TimeframeData))
 		for tf, series := range data.TimeframeData {
 			if series == nil {
 				continue
 			}
-			state := series.LastBarStatus
-			if state == "" {
-				state = "unknown"
-			}
-			states[strings.ToLower(tf)] = state
+			structures[strings.ToLower(tf)] = series.ClosedEvidence()
 		}
-		result[normalizeClosedBarSymbol(symbol)] = states
+		result[normalizeClosedBarSymbol(symbol)] = structures
 	}
 	return result
 }

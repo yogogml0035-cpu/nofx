@@ -95,14 +95,27 @@ func TestRecentTradesPromptShowsNetAndSource(t *testing.T) {
 	}
 }
 
-// Item #31 / A6：开仓声明 15m 结构时，未收线必须被确定性拒绝；已收线允许；平仓不受影响。
+// Item #31 / A6 + T1：开仓校验目标周期存在已收盘结构证据（即使末根为新开占位柱仍放行），
+// 缺失已收盘 K 线、状态未知或引用未收盘/不匹配收线时间均确定性拒绝；平仓不受影响。
 func TestOpenDecisionRequiresClosedStructureTimeframe(t *testing.T) {
+	closedOpen := time.Date(2026, 11, 28, 16, 45, 0, 0, time.UTC).UnixMilli()
+	closedEnd := time.Date(2026, 11, 28, 17, 0, 0, 0, time.UTC).UnixMilli()
+	closedEv := market.ClosedBarEvidence{
+		Timeframe: "15m", Status: market.ClosedBarStatusClosed, BarIndex: 10,
+		OpenTimeMs: closedOpen, CloseTimeMs: closedEnd,
+	}
+	missingEv := market.ClosedBarEvidence{
+		Timeframe: "15m", Status: market.ClosedBarStatusMissing, BarIndex: -1,
+	}
 	sizing := DecisionSizing{
 		Principal: 1000, PositionPercent: 10, BTCETHLeverage: 10, AltcoinLeverage: 5,
 		Prices:    map[string]float64{"BTCUSDT": 100000},
 		Positions: nil,
-		ClosedBars: map[string]map[string]string{
-			"BTCUSDT": {"5m": "closed", "15m": "open"},
+		ClosedStructures: map[string]map[string]market.ClosedBarEvidence{
+			"BTCUSDT": {
+				"5m":  {Timeframe: "5m", Status: market.ClosedBarStatusClosed, BarIndex: 20, OpenTimeMs: closedOpen, CloseTimeMs: closedOpen + 5*60*1000},
+				"15m": missingEv,
+			},
 		},
 	}
 	decision := &Decision{
@@ -112,30 +125,31 @@ func TestOpenDecisionRequiresClosedStructureTimeframe(t *testing.T) {
 	}
 	err := validateDecision(decision, sizing)
 	if err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
-		t.Fatalf("expected unclosed 15m structure rejection, got %v", err)
+		t.Fatalf("expected missing 15m closed-bar rejection, got %v", err)
 	}
 
-	// 已收线场景允许
-	sizing.ClosedBars["BTCUSDT"]["15m"] = "closed"
+	// 已收盘证据存在时允许开仓（无论是否缺省 structure_closed_at）
+	sizing.ClosedStructures["BTCUSDT"]["15m"] = closedEv
 	decision = &Decision{
 		Symbol: "BTCUSDT", Action: "open_long", Leverage: 5,
 		StopLoss: 95000, TakeProfit: 110000, Confidence: 80,
 		StructureTimeframe: "15m",
+		StructureClosedAt:  "2026-11-28T17:00:00Z",
 	}
 	if err := validateDecision(decision, sizing); err != nil {
-		t.Fatalf("closed 15m structure should be allowed: %v", err)
+		t.Fatalf("closed 15m structure evidence should be allowed: %v", err)
 	}
 
 	// #191 场景：平仓不受结构资格检查影响（即时风险退出继续执行）
 	closeDecision := &Decision{
 		Symbol: "BTCUSDT", Action: "close_long", StructureTimeframe: "15m",
 	}
-	sizing.ClosedBars["BTCUSDT"]["15m"] = "open"
+	sizing.ClosedStructures["BTCUSDT"]["15m"] = missingEv
 	if err := validateDecision(closeDecision, sizing); err != nil {
 		t.Fatalf("close must not be blocked by structure state: %v", err)
 	}
 
-	// 未声明结构周期时按现行策略结构周期 15M 校验：未收线同样拒绝（A6 不能退化为跳过）
+	// 未声明结构周期时按现行策略结构周期 15M 校验：无已收盘证据同样拒绝
 	plain := &Decision{
 		Symbol: "BTCUSDT", Action: "open_long", Leverage: 5,
 		StopLoss: 95000, TakeProfit: 110000, Confidence: 80,
@@ -143,23 +157,23 @@ func TestOpenDecisionRequiresClosedStructureTimeframe(t *testing.T) {
 	if err := validateDecision(plain, sizing); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
 		t.Fatalf("open without structure_timeframe must still validate the default 15m structure, got %v", err)
 	}
-	sizing.ClosedBars["BTCUSDT"]["15m"] = "closed"
+	sizing.ClosedStructures["BTCUSDT"]["15m"] = closedEv
 	if err := validateDecision(plain, sizing); err != nil {
 		t.Fatalf("default 15m closed structure should allow the open: %v", err)
 	}
 
-	// 快照缺该标的 / 该周期状态未知 / 缺 symbol：明确拒绝，而不是放行
+	// 快照缺该标的 / 该周期状态未知 / 仅形成中占位：明确拒绝，而不是放行
 	missingSymbol := &Decision{Symbol: "SOLUSDT", Action: "open_long", Leverage: 5, StopLoss: 95, TakeProfit: 110, Confidence: 80}
-	if err := validateDecision(missingSymbol, sizing); err == nil || !strings.Contains(err.Error(), "no verifiable closed-bar state") {
+	if err := validateDecision(missingSymbol, sizing); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
 		t.Fatalf("missing symbol snapshot must be refused, got %v", err)
 	}
-	sizing.ClosedBars["BTCUSDT"]["15m"] = "unknown"
-	if err := validateDecision(plain, sizing); err == nil || !strings.Contains(err.Error(), "no verifiable closed-bar state") {
+	sizing.ClosedStructures["BTCUSDT"]["15m"] = market.ClosedBarEvidence{Timeframe: "15m", Status: market.ClosedBarStatusUnknown, BarIndex: -1}
+	if err := validateDecision(plain, sizing); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
 		t.Fatalf("unknown 15m state must be refused, got %v", err)
 	}
-	sizing.ClosedBars["BTCUSDT"]["15m"] = "open"
+	sizing.ClosedStructures["BTCUSDT"]["15m"] = missingEv
 	if err := validateDecision(plain, sizing); err == nil || !strings.Contains(err.Error(), "unclosed_structure:15m") {
-		t.Fatalf("open 15m state must be refused, got %v", err)
+		t.Fatalf("missing closed 15m bar must be refused, got %v", err)
 	}
 	// 声明了快照里不存在的周期同样拒绝
 	unknownTF := &Decision{
@@ -172,30 +186,41 @@ func TestOpenDecisionRequiresClosedStructureTimeframe(t *testing.T) {
 	}
 }
 
-// closedStructure 构造“15m 最后一根已收线”的快照，供既有校验用例使用：
-// 生产构造现在总会传入 ClosedBars，不声明结构的开仓也按 15M 校验（A6）。
-func closedStructure(symbols ...string) map[string]map[string]string {
-	out := make(map[string]map[string]string, len(symbols))
+// closedStructure 构造“15m 存在已收盘结构证据”的快照，供既有校验用例使用：
+// 生产构造现在总会传入 ClosedStructures，不声明结构的开仓也按 15M 校验（A6 + T1）。
+func closedStructure(symbols ...string) map[string]map[string]market.ClosedBarEvidence {
+	out := make(map[string]map[string]market.ClosedBarEvidence, len(symbols))
+	openMs := time.Date(2026, 11, 28, 16, 45, 0, 0, time.UTC).UnixMilli()
+	closeMs := time.Date(2026, 11, 28, 17, 0, 0, 0, time.UTC).UnixMilli()
 	for _, symbol := range symbols {
-		out[normalizeClosedBarSymbol(symbol)] = map[string]string{"15m": "closed"}
+		out[normalizeClosedBarSymbol(symbol)] = map[string]market.ClosedBarEvidence{
+			"15m": {
+				Timeframe:   "15m",
+				Status:      market.ClosedBarStatusClosed,
+				BarIndex:    0,
+				OpenTimeMs:  openMs,
+				CloseTimeMs: closeMs,
+			},
+		}
 	}
 	return out
 }
 
-// Item #31 / A6：生产构造路径（GetFullDecisionWithStrategy → parseFullDecisionResponse）
-// 必须把本轮行情快照的已收线状态交给决策校验。缺失 ClosedBars 时声明结构的开仓会被
-// 错误拒绝（no verifiable closed-bar state），不声明时又完全跳过——两者都不成立。
+// Item #31 / A6 + T1：生产构造路径（GetFullDecisionWithStrategy → parseFullDecisionResponse）
+// 必须把本轮行情快照的已收盘结构证据交给决策校验；仅有未收盘占位柱时拒绝，
+// 存在上一根已收盘柱（即使末根为 open 占位柱）时放行。
 func TestProductionDecisionSizingCarriesClosedBars(t *testing.T) {
 	cfg := store.GetDefaultStrategyConfig("en")
 	cfg.CoinSource.StaticCoins = []string{"BTCUSDT"}
 	engine := NewStrategyEngine(&cfg)
 
 	closedAt := time.Date(2026, 11, 28, 16, 45, 0, 0, time.UTC).UnixMilli()
-	snapshot := time.Date(2026, 11, 28, 16, 55, 8, 0, time.UTC)
-	newContext := func(status string) *Context {
+	formingAt := closedAt + 15*60*1000
+	snapshot := time.Date(2026, 11, 28, 17, 0, 5, 0, time.UTC)
+	newContext := func(status string, klines []market.KlineBar, lastClosed int64) *Context {
 		series := &market.TimeframeSeriesData{
-			Timeframe: "15m", LastBarStatus: status, LastClosedBarTime: closedAt,
-			Klines: []market.KlineBar{{Time: closedAt, Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10}},
+			Timeframe: "15m", LastBarStatus: status, LastClosedBarTime: lastClosed,
+			Klines: klines,
 		}
 		data := &market.Data{Symbol: "BTCUSDT", CurrentPrice: 100000, TimeframeData: map[string]*market.TimeframeSeriesData{"15m": series}}
 		return &Context{
@@ -205,12 +230,13 @@ func TestProductionDecisionSizingCarriesClosedBars(t *testing.T) {
 			Account:        AccountInfo{Principal: 1000, TotalEquity: 1000, AvailableBalance: 1000},
 		}
 	}
-	openJSON := `<decision>[{"symbol":"BTCUSDT","action":"open_long","leverage":5,"stop_loss":98000,"take_profit":110000,"confidence":80,"structure_timeframe":"15m"}]</decision>`
+	openJSON := `<decision>[{"symbol":"BTCUSDT","action":"open_long","leverage":5,"stop_loss":98000,"take_profit":110000,"confidence":80,"structure_timeframe":"15m","structure_closed_at":"2026-11-28T17:00:00Z"}]</decision>`
 
-	// 未收线：#170 场景，生产路径必须拒绝并给出结构化原因。
-	denied, err := GetFullDecisionWithStrategy(newContext("open"), &scriptedAIClient{reply: openJSON}, engine, "")
+	// 快照只有一根仍在形成中的 K 线（无已收盘 K 线）：生产路径必须拒绝。
+	onlyForming := []market.KlineBar{{Time: closedAt, Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10}}
+	denied, err := GetFullDecisionWithStrategy(newContext("open", onlyForming, 0), &scriptedAIClient{reply: openJSON}, engine, "")
 	if err == nil {
-		t.Fatalf("open on an unclosed 15m bar must be rejected by the production path")
+		t.Fatalf("open without any closed 15m bar must be rejected by the production path")
 	}
 	if !strings.Contains(err.Error(), "unclosed_structure:15m") {
 		t.Fatalf("production rejection reason = %v", err)
@@ -219,13 +245,26 @@ func TestProductionDecisionSizingCarriesClosedBars(t *testing.T) {
 		t.Fatalf("rejected decision must be reported: %+v", denied)
 	}
 
-	// 已收线：同一生产路径必须允许，证明合法开仓没有被错误阻断。
-	allowed, err := GetFullDecisionWithStrategy(newContext("closed"), &scriptedAIClient{reply: openJSON}, engine, "")
+	// 收线后 5 秒：数组含已收盘 16:45 柱 + 新开未收盘 17:00 占位柱，必须放行。
+	postCloseBars := []market.KlineBar{
+		{Time: closedAt, Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10},
+		{Time: formingAt, Open: 1.5, High: 1.6, Low: 1.4, Close: 1.55, Volume: 1},
+	}
+	allowedOpenTail, err := GetFullDecisionWithStrategy(newContext("open", postCloseBars, closedAt), &scriptedAIClient{reply: openJSON}, engine, "")
+	if err != nil {
+		t.Fatalf("post-close snapshot with open trailing bar must allow entry citing closed 16:45 bar: %v", err)
+	}
+	if allowedOpenTail == nil || len(allowedOpenTail.Decisions) != 1 || allowedOpenTail.Decisions[0].Action != "open_long" {
+		t.Fatalf("allowed decisions = %+v", allowedOpenTail)
+	}
+
+	// 末根已收盘：同样允许。
+	allowedClosedTail, err := GetFullDecisionWithStrategy(newContext("closed", onlyForming, closedAt), &scriptedAIClient{reply: openJSON}, engine, "")
 	if err != nil {
 		t.Fatalf("closed 15m structure must be allowed by the production path: %v", err)
 	}
-	if allowed == nil || len(allowed.Decisions) != 1 || allowed.Decisions[0].Action != "open_long" {
-		t.Fatalf("allowed decisions = %+v", allowed)
+	if allowedClosedTail == nil || len(allowedClosedTail.Decisions) != 1 || allowedClosedTail.Decisions[0].Action != "open_long" {
+		t.Fatalf("allowed decisions = %+v", allowedClosedTail)
 	}
 }
 
