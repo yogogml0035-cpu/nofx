@@ -33,10 +33,40 @@ type DecisionRecordDB struct {
 	Success             bool      `gorm:"default:false"`
 	ErrorMessage        string    `gorm:"column:error_message;default:''"`
 	AIRequestDurationMs int64     `gorm:"column:ai_request_duration_ms;default:0"`
+	ToolTraceJSON       string    `gorm:"column:tool_trace_json;default:'[]'"`
+	HarnessSummaryJSON  string    `gorm:"column:harness_summary_json;default:''"`
 	CreatedAt           time.Time `json:"created_at"`
 }
 
 func (DecisionRecordDB) TableName() string { return "decision_records" }
+
+// ToolTraceEntry captures a single bounded read-only tool invocation within a decision cycle.
+type ToolTraceEntry struct {
+	ToolCallID    string `json:"tool_call_id"`
+	Round         int    `json:"round"`
+	ToolName      string `json:"tool_name"`
+	Arguments     string `json:"arguments"`
+	ResultSummary string `json:"result_summary"`
+	Truncated     bool   `json:"truncated,omitempty"`
+	DurationMs    int64  `json:"duration_ms"`
+	Error         string `json:"error,omitempty"`
+	Timestamp     string `json:"timestamp"`
+}
+
+// HarnessRunSummary aggregates multi-round bounded decision loop telemetry for a cycle.
+type HarnessRunSummary struct {
+	Rounds             int    `json:"rounds"`
+	ToolCalls          int    `json:"tool_calls"`
+	PromptTokens       int    `json:"prompt_tokens"`
+	CompletionTokens   int    `json:"completion_tokens"`
+	TotalTokens        int    `json:"total_tokens"`
+	CachedTokens       int    `json:"cached_tokens"`
+	ReasoningTokens    int    `json:"reasoning_tokens"`
+	CompactInputChars  int    `json:"compact_input_chars"`
+	BudgetStopReason   string `json:"budget_stop_reason,omitempty"`
+	DurationMs         int64  `json:"duration_ms"`
+	DecisionKind       string `json:"decision_kind,omitempty"` // wait | acted | partial_failed | failed
+}
 
 // DecisionRecord decision record (external API struct)
 type DecisionRecord struct {
@@ -54,6 +84,8 @@ type DecisionRecord struct {
 	Success             bool               `json:"success"`
 	ErrorMessage        string             `json:"error_message"`
 	AIRequestDurationMs int64              `json:"ai_request_duration_ms"`
+	ToolTrace           []ToolTraceEntry   `json:"tool_trace,omitempty"`
+	HarnessSummary      *HarnessRunSummary `json:"harness_summary,omitempty"`
 	AccountState        AccountSnapshot    `json:"account_state"`
 	Positions           []PositionSnapshot `json:"positions"`
 	Decisions           []DecisionAction   `json:"decisions"`
@@ -137,6 +169,8 @@ func (s *DecisionStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'decision_records'`).Scan(&tableExists)
 		if tableExists > 0 {
+			_ = s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS tool_trace_json TEXT DEFAULT '[]'`).Error
+			_ = s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS harness_summary_json TEXT DEFAULT ''`).Error
 			return s.migrateDecisionActionIDs()
 		}
 	}
@@ -208,6 +242,15 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 	json.Unmarshal([]byte(db.CandidateCoins), &record.CandidateCoins)
 	json.Unmarshal([]byte(db.ExecutionLog), &record.ExecutionLog)
 	json.Unmarshal([]byte(db.Decisions), &record.Decisions)
+	if db.ToolTraceJSON != "" {
+		_ = json.Unmarshal([]byte(db.ToolTraceJSON), &record.ToolTrace)
+	}
+	if db.HarnessSummaryJSON != "" {
+		var summary HarnessRunSummary
+		if err := json.Unmarshal([]byte(db.HarnessSummaryJSON), &summary); err == nil {
+			record.HarnessSummary = &summary
+		}
+	}
 	// 读取路径同样规范化：旧记录即使尚未迁移，API/页面也能拿到十进制字符串（A3/H7）。
 	normalizeDecisionActionIDs(record.Decisions)
 	return record
@@ -227,6 +270,19 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 	normalizeDecisionActionIDs(record.Decisions)
 	decisionsJSON, _ := json.Marshal(record.Decisions)
 
+	toolTraceJSON := "[]"
+	if len(record.ToolTrace) > 0 {
+		if b, err := json.Marshal(record.ToolTrace); err == nil {
+			toolTraceJSON = string(b)
+		}
+	}
+	harnessSummaryJSON := ""
+	if record.HarnessSummary != nil {
+		if b, err := json.Marshal(record.HarnessSummary); err == nil {
+			harnessSummaryJSON = string(b)
+		}
+	}
+
 	dbRecord := &DecisionRecordDB{
 		TraderID:            record.TraderID,
 		CycleNumber:         record.CycleNumber,
@@ -242,6 +298,8 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 		Success:             record.Success,
 		ErrorMessage:        record.ErrorMessage,
 		AIRequestDurationMs: record.AIRequestDurationMs,
+		ToolTraceJSON:       toolTraceJSON,
+		HarnessSummaryJSON:  harnessSummaryJSON,
 	}
 
 	if err := s.db.Create(dbRecord).Error; err != nil {

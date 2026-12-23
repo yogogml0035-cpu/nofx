@@ -31,6 +31,7 @@ type Store struct {
 	grid           *GridStore
 	aiCharge       *AIChargeStore
 	aiUsage        *AIUsageStore
+	traderMemory   *TraderMemoryStore
 	telegramConfig TelegramConfigStore
 
 	mu sync.RWMutex
@@ -169,6 +170,9 @@ func (s *Store) initTables() error {
 	if err := s.AICharge().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize AI charge tables: %w", err)
 	}
+	if err := s.TraderMemory().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize trader memory tables: %w", err)
+	}
 	return nil
 }
 
@@ -190,6 +194,16 @@ func (s *Store) initDefaultData() error {
 		logger.Infof("✅ Migrated %d equity records to new table", migrated)
 	}
 	return nil
+}
+
+// TraderMemory gets per-trader structured cross-cycle memory storage.
+func (s *Store) TraderMemory() *TraderMemoryStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.traderMemory == nil {
+		s.traderMemory = NewTraderMemoryStore(s.gdb)
+	}
+	return s.traderMemory
 }
 
 // User gets user storage

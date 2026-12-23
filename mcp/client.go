@@ -687,9 +687,8 @@ func (client *Client) IsRetryableError(err error) bool {
 
 // CallWithRequest calls AI API using Request object (supports advanced features).
 //
-// 与 CallWithMessages 一样，每个实际 HTTP attempt 都经 runAttempt 记录到
-// lastAttemptRecords（A8 / C2.1 R4）。CallWithRequestFull 与流式入口仍不产生逐 attempt
-// 留痕，范围说明见修复报告。
+// 与 CallWithMessages、CallWithRequestFull 一样，每个实际 HTTP attempt 都经 runAttempt 记录到
+// lastAttemptRecords（A8 / C2.1 R4 / T5）。
 func (client *Client) CallWithRequest(req *Request) (string, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
@@ -786,7 +785,8 @@ func (client *Client) prepareRequestForContext(req *Request) *Request {
 	return &clone
 }
 
-// CallWithRequestFull calls the AI API and returns both text content and tool calls.
+// CallWithRequestFull calls the AI API and returns both text content and tool calls,
+// recording every real HTTP attempt via runAttempt (same audit contract as CallWithRequest).
 func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
@@ -796,28 +796,44 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 		req.Model = client.Model
 	}
 
+	client.resetCallTrace()
+	requestHash := client.requestHash(req)
+
 	var lastErr error
 	maxRetries := client.Cfg.MaxRetries
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		if attempt > 1 {
 			client.Log.Warnf("⚠️  AI API call failed, retrying (%d/%d)...", attempt, maxRetries)
 		}
-		result, err := client.callWithRequestFull(req)
+		var result *LLMResponse
+		err := client.runAttempt(attempt, requestHash, func() error {
+			var callErr error
+			result, callErr = client.callWithRequestFull(req)
+			return callErr
+		})
 		if err == nil {
+			if attempt > 1 {
+				client.Log.Infof("✓ AI API retry succeeded")
+			}
+			client.setCallOutcome(attempt, "")
 			return result, nil
 		}
 		lastErr = err
 		if !client.Hooks.IsRetryableError(err) {
+			client.setCallOutcome(attempt, err.Error())
 			return nil, err
 		}
 		if attempt < maxRetries {
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
 			if err := sleepWithContext(contextFromRequest(req), waitTime); err != nil {
+				client.setCallOutcome(attempt, err.Error())
 				return nil, err
 			}
 		}
 	}
-	return nil, fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	client.setCallOutcome(maxRetries, finalErr.Error())
+	return nil, finalErr
 }
 
 // callWithRequestFull single call that returns LLMResponse (content + tool calls).
