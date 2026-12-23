@@ -109,9 +109,10 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 	currentMACD := calculateMACD(primaryKlines)
 	currentRSI7 := calculateRSI(primaryKlines, 7)
 
-	// Calculate price changes
-	priceChange1h := calculatePriceChangeByBars(primaryKlines, primaryTimeframe, 60)  // 1 hour
-	priceChange4h := calculatePriceChangeByBars(primaryKlines, primaryTimeframe, 240) // 4 hours
+	// Calculate price changes from the best available timeframe covering the target window
+	// so a 4h primary timeframe does not report a 4h return as chg1h.
+	priceChange1h := priceChangeFromTimeframes(timeframeData, primaryKlines, primaryTimeframe, 60)
+	priceChange4h := priceChangeFromTimeframes(timeframeData, primaryKlines, primaryTimeframe, 240)
 
 	// Get OI and funding rate from Gate; failure leaves them nil (= 不可用，不渲染、不参与流动性过滤)
 	oiData, fundingRate, err := getGateOpenInterestAndFunding(symbol)
