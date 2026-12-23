@@ -56,7 +56,7 @@ func updateTraderBody(name, modelID, exchangeID, strategyID string) string {
 func TestUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 	s := newHotReloadEnv(t)
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
-	createHotModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536)
+	createHotModel(t, s, "small", "Small 14K", "openai", 14_000, 12_000)
 	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 	createHotTrader(t, s, "trader-gate", "big")
 	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-gate", true))
@@ -71,9 +71,9 @@ func TestUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 		gin.Params{{Key: "id", Value: "trader-gate"}})
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "trader.update.token_over_limit")
-	require.Contains(t, w.Body.String(), "Small 128K")
+	require.Contains(t, w.Body.String(), "Small 14K")
 	require.Contains(t, w.Body.String(), `"token_gate"`, "blocked update must return the structured gate result")
-	require.Contains(t, w.Body.String(), `"context_window":128000`)
+	require.Contains(t, w.Body.String(), `"context_window":14000`)
 	require.Contains(t, w.Body.String(), `"prompt_estimate":`)
 
 	stored, err := s.store.Trader().GetByID("trader-gate")
@@ -92,7 +92,8 @@ func TestUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 func TestUpdateTraderBindingGateCoversModelAndStrategyChanges(t *testing.T) {
 	s := newHotReloadEnv(t)
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
-	createHotModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536)
+	createHotModel(t, s, "mid", "Mid 18K", "deepseek", 18_000, 12_000)
+	createHotModel(t, s, "small", "Small 14K", "openai", 14_000, 12_000)
 	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 	largeBindingStrategy(t, s, "strategy-huge", "huge", 10, 4)
 	createHotTrader(t, s, "trader-a", "big")
@@ -100,21 +101,21 @@ func TestUpdateTraderBindingGateCoversModelAndStrategyChanges(t *testing.T) {
 
 	cases := []struct {
 		name      string
+		baseModel string
 		modelID   string
 		strategy  string
 		wantBlock bool
 	}{
-		{"only model", "small", "strategy-large", true},
-		{"only strategy", "big", "strategy-huge", true},
-		{"both", "small", "strategy-huge", true},
-		{"allowed small strategy on 1M", "big", "strategy-hot", false},
+		{"only model", "big", "small", "strategy-large", true},
+		{"only strategy", "mid", "mid", "strategy-huge", true},
+		{"both", "big", "small", "strategy-huge", true},
+		{"allowed small strategy on 1M", "big", "big", "strategy-hot", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Reset to a known binding before each case.
 			record, err := s.store.Trader().GetByID("trader-a")
 			require.NoError(t, err)
-			record.AIModelID = "big"
+			record.AIModelID = tc.baseModel
 			record.StrategyID = "strategy-hot"
 			require.NoError(t, s.store.Trader().Update(record))
 
@@ -126,7 +127,7 @@ func TestUpdateTraderBindingGateCoversModelAndStrategyChanges(t *testing.T) {
 				require.Contains(t, w.Body.String(), "trader.update.token_over_limit")
 				stored, err := s.store.Trader().GetByID("trader-a")
 				require.NoError(t, err)
-				require.Equal(t, "big", stored.AIModelID)
+				require.Equal(t, tc.baseModel, stored.AIModelID)
 				require.Equal(t, "strategy-hot", stored.StrategyID)
 				return
 			}

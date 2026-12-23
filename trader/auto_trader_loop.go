@@ -19,8 +19,16 @@ var (
 	decisionSavedHook   func(at *AutoTrader, record *store.DecisionRecord)
 )
 
-// runCycle runs one trading cycle (using AI full decision-making)
+// runCycle runs one scheduled trading cycle (serialized per trader via cycleMu).
 func (at *AutoTrader) runCycle() error {
+	return at.runCycleWithReason("scheduled")
+}
+
+// runCycleWithReason serializes scheduled and high-priority event-triggered cycles per trader.
+func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
+	at.cycleMu.Lock()
+	defer at.cycleMu.Unlock()
+
 	at.statusMu.Lock()
 	at.callCount++
 	count := at.callCount
@@ -83,6 +91,9 @@ func (at *AutoTrader) runCycle() error {
 		}
 		at.noteRejectedDecisions(nil)
 		return fmt.Errorf("failed to build trading context: %w", err)
+	}
+	if strings.TrimSpace(triggerReason) != "" {
+		ctx.TriggerReason = triggerReason
 	}
 
 	// Save equity snapshot independently (decoupled from AI decision, used for drawing profit curve)
@@ -188,12 +199,17 @@ func (at *AutoTrader) runCycle() error {
 			fmt.Sprintf("AI call duration: %d ms", record.AIRequestDurationMs))
 	}
 
-	// Save chain of thought, decisions, and input prompt even if there's an error (for debugging)
+	// Save chain of thought, decisions, tool trace, harness summary, and input prompt even if there's an error
 	if aiDecision != nil {
 		record.SystemPrompt = aiDecision.SystemPrompt // Save system prompt
 		record.InputPrompt = aiDecision.UserPrompt
 		record.CoTTrace = aiDecision.CoTTrace
 		record.RawResponse = aiDecision.RawResponse // Save raw AI response for debugging
+		record.ToolTrace = aiDecision.ToolTrace
+		if aiDecision.HarnessSummary != nil {
+			summaryCopy := *aiDecision.HarnessSummary
+			record.HarnessSummary = &summaryCopy
+		}
 		if len(aiDecision.Decisions) > 0 {
 			decisionJSON, _ := json.MarshalIndent(aiDecision.Decisions, "", "  ")
 			record.DecisionJSON = string(decisionJSON)
@@ -396,6 +412,24 @@ func (at *AutoTrader) runCycle() error {
 		record.Success = false
 		record.ErrorMessage = fmt.Sprintf("%d of %d action(s) failed; see execution log", failedActions, len(record.Decisions))
 	}
+	if record.HarnessSummary != nil {
+		switch {
+		case failedActions > 0 && failedActions < len(record.Decisions):
+			record.HarnessSummary.DecisionKind = "partial_failed"
+		case failedActions > 0:
+			record.HarnessSummary.DecisionKind = "failed"
+		default:
+			kind := "wait"
+			for _, action := range record.Decisions {
+				a := strings.ToLower(strings.TrimSpace(action.Action))
+				if a != "" && a != "wait" && a != "hold" {
+					kind = "acted"
+					break
+				}
+			}
+			record.HarnessSummary.DecisionKind = kind
+		}
+	}
 
 	// 9. Save decision record
 	if err := at.saveDecision(record); err != nil {
@@ -404,9 +438,37 @@ func (at *AutoTrader) runCycle() error {
 		at.persistDecisionAttribution(record, ctx)
 		at.persistModelUsage(record, aiDecision)
 		at.recordAICharge(record.ID)
+		at.persistMemoryUpdates(aiDecision)
 	}
 
 	return nil
+}
+
+func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision) {
+	if at.store == nil || aiDecision == nil || len(aiDecision.MemoryUpdates) == 0 {
+		return
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	for _, m := range aiDecision.MemoryUpdates {
+		expiresMs := int64(0)
+		if m.TTLMinutes > 0 {
+			expiresMs = nowMs + int64(m.TTLMinutes)*60*1000
+		}
+		if err := at.store.TraderMemory().Upsert(&store.TraderMemory{
+			TraderID:         at.id,
+			Symbol:           m.Symbol,
+			Thesis:           m.Thesis,
+			KeyLevels:        m.KeyLevels,
+			TriggerCond:      m.TriggerCond,
+			InvalidationCond: m.InvalidationCond,
+			Status:           store.MemoryStatusActive,
+			ExpiresAtMs:      expiresMs,
+			CreatedAtMs:      nowMs,
+			UpdatedAtMs:      nowMs,
+		}); err != nil {
+			at.logWarnf("⚠️ Failed to persist trader memory update (%s): %v", m.Symbol, err)
+		}
+	}
 }
 
 func normalizeUniverseSymbol(symbol string) string {
@@ -915,6 +977,50 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			}
 			logger.Infof("📈 [%s] Trading stats: %d trades, %.1f%% win rate, PF=%.2f, Sharpe=%.2f, DD=%.1f%%",
 				at.name, stats.TotalTrades, stats.WinRate, stats.ProfitFactor, stats.SharpeRatio, stats.MaxDrawdownPct)
+		}
+		// Get active cross-cycle trader memories scoped strictly to this trader.
+		if activeMems, err := at.store.TraderMemory().ListActive(at.id, snapshotMs, 20); err != nil {
+			at.logWarnf("⚠️ Failed to load active trader memories: %v", err)
+		} else {
+			for _, m := range activeMems {
+				expiresStr := ""
+				if m.ExpiresAtMs > 0 {
+					expiresStr = time.UnixMilli(m.ExpiresAtMs).UTC().Format(time.RFC3339)
+				}
+				ctx.Memories = append(ctx.Memories, kernel.CompactMemory{
+					Symbol:           m.Symbol,
+					Thesis:           m.Thesis,
+					KeyLevels:        m.KeyLevels,
+					TriggerCond:      m.TriggerCond,
+					InvalidationCond: m.InvalidationCond,
+					ExpiresAt:        expiresStr,
+				})
+			}
+		}
+		// Get recent decision cycle summaries for read-only forensic tool queries.
+		if latestRecs, err := at.store.Decision().GetLatestRecords(at.id, 10); err != nil {
+			at.logWarnf("⚠️ Failed to load recent decision summaries: %v", err)
+		} else {
+			for i := len(latestRecs) - 1; i >= 0; i-- {
+				rec := latestRecs[i]
+				summaryText := rec.ErrorMessage
+				if summaryText == "" && rec.HarnessSummary != nil {
+					summaryText = rec.HarnessSummary.DecisionKind
+				}
+				if summaryText == "" && len(rec.Decisions) > 0 {
+					parts := make([]string, 0, len(rec.Decisions))
+					for _, act := range rec.Decisions {
+						parts = append(parts, fmt.Sprintf("%s %s", act.Action, act.Symbol))
+					}
+					summaryText = strings.Join(parts, ", ")
+				}
+				ctx.RecentDecisions = append(ctx.RecentDecisions, kernel.RecentDecisionSummary{
+					CycleNumber: rec.CycleNumber,
+					Timestamp:   rec.Timestamp.UTC().Format(time.RFC3339),
+					Success:     rec.Success,
+					Summary:     summaryText,
+				})
+			}
 		}
 	} else {
 		at.logWarnf("⚠️ Store is nil, cannot get recent trades")

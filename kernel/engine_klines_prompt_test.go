@@ -14,31 +14,30 @@ import (
 
 func TestPromptRendersRetainedPeriodsAndUSDTVolume(t *testing.T) {
 	cfg := store.GetDefaultStrategyConfig("en")
-	engine := NewStrategyEngine(&cfg)
 
 	bar := func(openTime int64, volume float64) market.KlineBar {
 		return market.KlineBar{Time: openTime, Open: 0.05, High: 0.06, Low: 0.04, Close: 0.0543, Volume: volume}
 	}
+	openMs := int64(1700000000000)
 	data := &market.Data{
 		Symbol:       "DOGEUSDT",
 		CurrentPrice: 0.0543,
 		TimeframeData: map[string]*market.TimeframeSeriesData{
-			"10s": {Timeframe: "10s", Klines: []market.KlineBar{bar(1700000000000, 12345.678)}},
-			"7d":  {Timeframe: "7d", Klines: []market.KlineBar{bar(1700000000000, 99999)}},
-			"30d": {Timeframe: "30d", Klines: []market.KlineBar{bar(1700000000000, 88888)}},
-			"5m":  {Timeframe: "5m", Klines: []market.KlineBar{bar(1700000000000, 77777)}},
-			"3m":  {Timeframe: "3m", Klines: []market.KlineBar{bar(1700000000000, 66666)}}, // 非保留周期不渲染
+			"10s": {Timeframe: "10s", LastBarStatus: "closed", LastClosedBarTime: openMs, Klines: []market.KlineBar{bar(openMs, 12345.678)}},
+			"7d":  {Timeframe: "7d", LastBarStatus: "closed", LastClosedBarTime: openMs, Klines: []market.KlineBar{bar(openMs, 99999)}},
+			"30d": {Timeframe: "30d", LastBarStatus: "closed", LastClosedBarTime: openMs, Klines: []market.KlineBar{bar(openMs, 88888)}},
+			"5m":  {Timeframe: "5m", LastBarStatus: "closed", LastClosedBarTime: openMs, Klines: []market.KlineBar{bar(openMs, 77777)}},
+			"3m":  {Timeframe: "3m", LastBarStatus: "closed", LastClosedBarTime: openMs, Klines: []market.KlineBar{bar(openMs, 66666)}}, // 非保留周期不渲染
 		},
 	}
 
-	out := engine.formatMarketData(data)
-	assert.Contains(t, out, "=== 10S Timeframe")
-	assert.Contains(t, out, "=== 7D Timeframe")
-	assert.Contains(t, out, "=== 30D Timeframe")
-	assert.Contains(t, out, "=== 5M Timeframe")
-	assert.NotContains(t, out, "=== 3M Timeframe", "非 D25 周期不进入提示词")
-	assert.Contains(t, out, "Volume(USDT)")
-	assert.Contains(t, out, "12345.68")
+	out := RenderCompactUserPrompt(&Context{MarketDataMap: map[string]*market.Data{"DOGEUSDT": data}}, &cfg, nil, DefaultCompactRecentBars)
+	assert.Contains(t, out, "10S:")
+	assert.Contains(t, out, "7D:")
+	assert.Contains(t, out, "30D:")
+	assert.Contains(t, out, "5M:")
+	assert.NotContains(t, out, "3M:", "非 D25 周期不进入提示词")
+	assert.Contains(t, out, "1.235e+04")
 }
 
 func TestSystemPromptDeclaresUSDTVolume(t *testing.T) {

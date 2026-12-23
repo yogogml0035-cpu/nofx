@@ -155,10 +155,9 @@ func TestWriteMarketEnvTruncatesNews(t *testing.T) {
 	}
 }
 
-// 决策 prompt 集成：勾选策略 BuildUserPrompt 含注入段；未勾选不含
-func TestBuildUserPromptIncludesMarketEnvWhenEnabled(t *testing.T) {
+// 决策 prompt 集成：勾选策略紧凑提示词含注入段；未勾选不含
+func TestCompactPromptIncludesMarketEnvWhenEnabled(t *testing.T) {
 	cfg := enConfig()
-	engine := NewStrategyEngine(&cfg)
 	snap := fullSnapshot()
 	snap.NewsTitles = []string{"BTC ETF inflow hits record"}
 	ctx := &Context{
@@ -166,7 +165,7 @@ func TestBuildUserPromptIncludesMarketEnvWhenEnabled(t *testing.T) {
 		CandidateCoins: []CandidateCoin{{Symbol: "BTCUSDT", Sources: []string{"static"}}},
 	}
 
-	out := engine.BuildUserPrompt(ctx)
+	out := RenderCompactUserPrompt(ctx, &cfg, nil, DefaultCompactRecentBars)
 	if !strings.Contains(out, "## Market Environment Context") {
 		t.Fatalf("prompt must contain market env section")
 	}
@@ -176,8 +175,7 @@ func TestBuildUserPromptIncludesMarketEnvWhenEnabled(t *testing.T) {
 
 	// 未勾选：同快照也不注入
 	cfg.MarketContext = store.MarketContextConfig{}
-	engine2 := NewStrategyEngine(&cfg)
-	out2 := engine2.BuildUserPrompt(ctx)
+	out2 := RenderCompactUserPrompt(ctx, &cfg, nil, DefaultCompactRecentBars)
 	if strings.Contains(out2, "## Market Environment Context") {
 		t.Fatalf("prompt must NOT contain market env section when disabled")
 	}

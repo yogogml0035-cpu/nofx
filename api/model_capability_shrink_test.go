@@ -46,9 +46,9 @@ func TestModelCapabilityShrinkBlocksRunningTraderByDefault(t *testing.T) {
 	before, err := s.traderManager.GetTrader("trader-shrink")
 	require.NoError(t, err)
 
-	small := 128_000
+	small, smallOut := 14_000, 12_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		modelPayloadForce("big", &small, nil, false), nil)
+		modelPayloadForce("big", &small, &smallOut, false), nil)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
 	require.Contains(t, w.Body.String(), "trader-shrink")
@@ -60,8 +60,8 @@ func TestModelCapabilityShrinkBlocksRunningTraderByDefault(t *testing.T) {
 	require.True(t, conflict.RetryWithForce)
 	require.Len(t, conflict.AffectedTraders, 1)
 	require.Equal(t, "trader-shrink", conflict.AffectedTraders[0].TraderID)
-	require.Equal(t, 128_000, conflict.AffectedTraders[0].ContextWindow)
-	require.Greater(t, conflict.AffectedTraders[0].Required, 128_000)
+	require.Equal(t, 14_000, conflict.AffectedTraders[0].ContextWindow)
+	require.Greater(t, conflict.AffectedTraders[0].Required, 14_000)
 
 	model, err := s.store.AIModel().Get(apiTestUser, "big")
 	require.NoError(t, err)
@@ -94,9 +94,9 @@ func TestModelCapabilityShrinkForceStopsAffectedTrader(t *testing.T) {
 	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 	createRunningLargeTrader(t, s, "trader-force", "big", "strategy-large")
 
-	small := 128_000
+	small, smallOut := 14_000, 12_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		modelPayloadForce("big", &small, nil, true), nil)
+		modelPayloadForce("big", &small, &smallOut, true), nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"forced":true`)
 	require.Contains(t, w.Body.String(), "trader-force")
@@ -104,7 +104,7 @@ func TestModelCapabilityShrinkForceStopsAffectedTrader(t *testing.T) {
 
 	model, err := s.store.AIModel().Get(apiTestUser, "big")
 	require.NoError(t, err)
-	require.Equal(t, 128_000, model.ContextWindow, "force must apply the capability change")
+	require.Equal(t, 14_000, model.ContextWindow, "force must apply the capability change")
 
 	stored, err := s.store.Trader().GetByID("trader-force")
 	require.NoError(t, err)
@@ -137,9 +137,9 @@ func TestModelCapabilityShrinkReportsAllAffectedTraders(t *testing.T) {
 	createRunningLargeTrader(t, s, "trader-a", "big", "strategy-large")
 	createRunningLargeTrader(t, s, "trader-b", "big", "strategy-large")
 
-	small := 128_000
+	small, smallOut := 14_000, 12_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		modelPayloadForce("big", &small, nil, false), nil)
+		modelPayloadForce("big", &small, &smallOut, false), nil)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	var conflict struct {
 		AffectedTraders []kernelImpact `json:"affected_traders"`
@@ -154,11 +154,11 @@ func TestModelCapabilityShrinkReportsAllAffectedTraders(t *testing.T) {
 
 	// Force with multiple affected traders stops all of them before applying.
 	w = callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		modelPayloadForce("big", &small, nil, true), nil)
+		modelPayloadForce("big", &small, &smallOut, true), nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	model, err := s.store.AIModel().Get(apiTestUser, "big")
 	require.NoError(t, err)
-	require.Equal(t, 128_000, model.ContextWindow)
+	require.Equal(t, 14_000, model.ContextWindow)
 	s.modelReloadWg.Wait()
 	for _, traderID := range []string{"trader-a", "trader-b"} {
 		stored, err := s.store.Trader().GetByID(traderID)
@@ -213,9 +213,9 @@ func TestUpdateTraderScanIntervalOnlyDoesNotBypassLoadGate(t *testing.T) {
 
 	// Simulate a model window change applied through another path (the direct
 	// DB write bypasses A3-01 on purpose). The running instance still has the
-	// old 1M client; the next load must gate on the new 128K capability.
+	// old 1M client; the next load must gate on the new 14K capability.
 	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
-		UpdateColumns(map[string]any{"context_window": 128_000}).Error)
+		UpdateColumns(map[string]any{"context_window": 14_000, "max_output_tokens": 12_000}).Error)
 
 	w := callHandler(t, s.handleUpdateTrader, http.MethodPut, "/api/traders/trader-gate",
 		updateTraderBody("gate", "big", "exchange-hot", "strategy-large"),
@@ -311,9 +311,9 @@ func TestRunStartedTraderPersistsRuntimeError(t *testing.T) {
 // running trader's prompt no longer fit even when the window is unchanged.
 func TestModelCapabilityEffortIncreaseCanBlockRunningTrader(t *testing.T) {
 	s := newHotReloadEnv(t)
-	createHotModel(t, s, "big", "Big 540K", "deepseek", 1_000_000, 65_536)
+	createHotModel(t, s, "big", "Big 25K", "deepseek", 1_000_000, 65_536)
 	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
-		UpdateColumns(map[string]any{"context_window": 540_000}).Error)
+		UpdateColumns(map[string]any{"context_window": 25_000, "max_output_tokens": 25_000}).Error)
 	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 	createRunningLargeTrader(t, s, "trader-effort", "big", "strategy-large")
 
@@ -343,11 +343,11 @@ func TestModelCapabilityEffortIncreaseCanBlockRunningTrader(t *testing.T) {
 // model and bypass the shrink check.
 func TestModelCapabilityOnlyUpdatePreservesEnabledAndChecksGate(t *testing.T) {
 	s := newHotReloadEnv(t)
-	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 12_000)
 	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 	createRunningLargeTrader(t, s, "trader-cap", "big", "strategy-large")
 
-	body := `{"models":{"big":{"context_window":128000}}}`
+	body := `{"models":{"big":{"context_window":14000}}}`
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", body, nil)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
@@ -376,14 +376,14 @@ func disabledModelShrinkPayload(contextWindow int, force bool) string {
 // normal flow). Agent and REST must agree: block without force, stop with it.
 func TestModelCapabilityShrinkRunsForDisabledModel(t *testing.T) {
 	s := newHotReloadEnv(t)
-	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 12_000)
 	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 	createRunningLargeTrader(t, s, "trader-disabled-shrink", "big", "strategy-large")
 	require.NoError(t, s.store.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
 		UpdateColumns(map[string]any{"enabled": false}).Error)
 
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		disabledModelShrinkPayload(128_000, false), nil)
+		disabledModelShrinkPayload(14_000, false), nil)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
 	require.Contains(t, w.Body.String(), "trader-disabled-shrink")
@@ -397,7 +397,7 @@ func TestModelCapabilityShrinkRunsForDisabledModel(t *testing.T) {
 	require.True(t, stored.IsRunning, "a blocked shrink must not stop the trader")
 
 	w = callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		disabledModelShrinkPayload(128_000, true), nil)
+		disabledModelShrinkPayload(14_000, true), nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"forced":true`)
 	s.modelReloadWg.Wait()
@@ -405,7 +405,7 @@ func TestModelCapabilityShrinkRunsForDisabledModel(t *testing.T) {
 	model, err = s.store.AIModel().Get(apiTestUser, "big")
 	require.NoError(t, err)
 	require.False(t, model.Enabled)
-	require.Equal(t, 128_000, model.ContextWindow, "force must apply the shrink for a disabled model")
+	require.Equal(t, 14_000, model.ContextWindow, "force must apply the shrink for a disabled model")
 	stored, err = s.store.Trader().GetByID("trader-disabled-shrink")
 	require.NoError(t, err)
 	require.False(t, stored.IsRunning)
@@ -428,9 +428,9 @@ func TestForceShrinkLoadsLegacySlugTraderStopped(t *testing.T) {
 	loadHotTraders(t, s)
 	waitTraderRunning(t, s, "trader-legacy")
 
-	small := 128_000
+	small, smallOut := 14_000, 12_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		modelPayloadForce("a_deepseek", &small, nil, true), nil)
+		modelPayloadForce("a_deepseek", &small, &smallOut, true), nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"reload_pending":true`)
 	s.modelReloadWg.Wait()
@@ -453,10 +453,10 @@ func TestForceResponseDoesNotWaitForTraderReload(t *testing.T) {
 	createRunningLargeTrader(t, s, "trader-a", "big", "strategy-large")
 	createRunningLargeTrader(t, s, "trader-b", "big", "strategy-large")
 
-	small := 128_000
+	small, smallOut := 14_000, 12_000
 	start := time.Now()
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		modelPayloadForce("big", &small, nil, true), nil)
+		modelPayloadForce("big", &small, &smallOut, true), nil)
 	elapsed := time.Since(start)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"reload_pending":true`)
@@ -474,9 +474,9 @@ func TestForceWriteFailureReportsStoppedTraders(t *testing.T) {
 	require.NoError(t, s.store.GormDB().Exec(
 		`CREATE TRIGGER fail_ai_model_update BEFORE UPDATE ON ai_models BEGIN SELECT RAISE(ABORT, 'injected model write failure'); END;`).Error)
 
-	small := 128_000
+	small, smallOut := 14_000, 12_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		modelPayloadForce("big", &small, nil, true), nil)
+		modelPayloadForce("big", &small, &smallOut, true), nil)
 	require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
 	var payload struct {
 		Code           string `json:"code"`
@@ -528,15 +528,15 @@ func TestModelCapabilityMessagesFollowRequestLanguage(t *testing.T) {
 			createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
 			largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 			createRunningLargeTrader(t, s, "trader-lang", "big", "strategy-large")
-			small := 128_000
+			small, smallOut := 14_000, 12_000
 			w := callHandlerWithLanguage(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-				modelPayloadForce("big", &small, nil, false), nil, tc.lang)
+				modelPayloadForce("big", &small, &smallOut, false), nil, tc.lang)
 			require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 			require.Contains(t, w.Body.String(), tc.blockedPhrase, w.Body.String())
 			require.NotContains(t, w.Body.String(), "这次未能启动机器人")
 
 			w = callHandlerWithLanguage(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-				modelPayloadForce("big", &small, nil, true), nil, tc.lang)
+				modelPayloadForce("big", &small, &smallOut, true), nil, tc.lang)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			require.Contains(t, w.Body.String(), tc.successPhrase, w.Body.String())
 			s.modelReloadWg.Wait()

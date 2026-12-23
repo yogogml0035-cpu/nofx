@@ -72,7 +72,6 @@ func TestPositionPromptCarriesRealTimesAndSeconds(t *testing.T) {
 // Item #31 / A2/F5：最近交易摘要用净额，毛额与双边费单独给出，退出来源明示。
 func TestRecentTradesPromptShowsNetAndSource(t *testing.T) {
 	cfg := store.GetDefaultStrategyConfig("en")
-	engine := NewStrategyEngine(&cfg)
 	ctx := &Context{RecentOrders: []RecentOrder{{
 		Symbol: "BTCUSDT", Side: "long", EntryPrice: 59501.1, ExitPrice: 59528.2,
 		RealizedPnL: -0.003241465, NetPnL: -0.003241465, GrossPnL: 0.00271,
@@ -80,18 +79,18 @@ func TestRecentTradesPromptShowsNetAndSource(t *testing.T) {
 		PnLPct: -0.54, PnLPctBasis: "margin", EntryTime: "11-28 16:51 UTC", ExitTime: "11-28 16:56 UTC",
 		HoldDuration: "4m51s (291s)", HoldSeconds: 291, ExitSource: "model",
 	}}}
-	text := engine.BuildUserPrompt(ctx)
+	text := RenderCompactUserPrompt(ctx, &cfg, nil, DefaultCompactRecentBars)
 	for _, want := range []string{
-		"Profit is NET (gross − entry fee − exit fee + funding)",
-		"Loss (net): -0.003241 USDT",
-		"gross +0.002710",
-		"fees entry 0.002975 + exit 0.002976",
-		"exit: model",
-		"basis: unavailable",
+		"NET = gross − entry fee − exit fee + funding",
+		"net=-0.003241",
+		"gross=+0.002710",
+		"fees=0.002975/0.002976",
+		"exit=model",
+		"basis=unavailable",
 		"4m51s (291s)",
 	} {
 		if !strings.Contains(text, want) {
-			t.Errorf("recent trades prompt missing %q", want)
+			t.Errorf("recent trades prompt missing %q:\n%s", want, text)
 		}
 	}
 }
@@ -286,7 +285,6 @@ func (c *scriptedAIClient) CallWithRequestFull(*mcp.Request) (*mcp.LLMResponse, 
 }
 func TestMarketDataMarksClosedBars(t *testing.T) {
 	cfg := store.GetDefaultStrategyConfig("en")
-	engine := NewStrategyEngine(&cfg)
 	closedAt := time.Date(2026, 11, 28, 16, 45, 0, 0, time.UTC).UnixMilli()
 	series := &market.TimeframeSeriesData{
 		Timeframe: "15m",
@@ -300,124 +298,21 @@ func TestMarketDataMarksClosedBars(t *testing.T) {
 		Symbol: "BTCUSDT", CurrentPrice: 2.1,
 		TimeframeData: map[string]*market.TimeframeSeriesData{"15m": series},
 	}
-	text := engine.formatMarketData(data)
+	text := RenderCompactUserPrompt(&Context{MarketDataMap: map[string]*market.Data{"BTCUSDT": data}}, &cfg, nil, DefaultCompactRecentBars)
 	for _, want := range []string{
-		"=== 15M Timeframe (oldest → latest) | last bar OPEN (live, not closed) ===",
-		"<- current",
+		"15M: bars=1 closed_at=2026-11-28T17:00:00Z tail=last bar OPEN (live, not closed)",
+		"never forming tail bars",
 	} {
 		if !strings.Contains(text, want) {
-			t.Errorf("market data missing %q:\n%s", want, text)
+			t.Errorf("compact market data missing %q:\n%s", want, text)
 		}
 	}
 
-	// 已收线状态：最后一根是 closed
 	series.LastBarStatus = "closed"
 	series.LastBarClosed = true
-	text = engine.formatMarketData(data)
-	if !strings.Contains(text, "last bar CLOSED at 11-28 16:45 UTC") {
+	series.LastClosedBarTime = closedAt + 15*60*1000
+	text = RenderCompactUserPrompt(&Context{MarketDataMap: map[string]*market.Data{"BTCUSDT": data}}, &cfg, nil, DefaultCompactRecentBars)
+	if !strings.Contains(text, "15M: bars=2 closed_at=2026-11-28T17:15:00Z tail=closed") {
 		t.Errorf("closed state not labelled:\n%s", text)
-	}
-}
-
-// Item #31 / A7：紧凑表示候选与完整表示逐字段等值（同精度、同顺序、同已收/未收线状态），
-// 默认关闭；只有对照通过才允许作为可配置候选，不静默替换。
-func TestCompactRenderingIsFieldByFieldEquivalent(t *testing.T) {
-	cfg := store.GetDefaultStrategyConfig("en")
-	cfg.Indicators.EnableEMA = true
-	cfg.Indicators.EnableMACD = true
-	cfg.Indicators.EnableATR = true
-	cfg.Indicators.EnableRSI = true
-	cfg.Indicators.EnableBOLL = true
-	cfg.Indicators.EnableVolume = true
-	engine := NewStrategyEngine(&cfg)
-
-	const bars = 300
-	klines := make([]market.KlineBar, bars)
-	ema := make([]float64, bars-19)
-	macd := make([]float64, bars-25)
-	rsi7 := make([]float64, bars-7)
-	rsi14 := make([]float64, bars-14)
-	bollUpper := make([]float64, bars-19)
-	bollMiddle := make([]float64, bars-19)
-	bollLower := make([]float64, bars-19)
-	for i := 0; i < bars; i++ {
-		base := 100 + float64(i)*0.01
-		klines[i] = market.KlineBar{
-			Time: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC).Add(time.Duration(i) * 5 * time.Minute).UnixMilli(),
-			Open: base, High: base + 0.5, Low: base - 0.4, Close: base + 0.2, Volume: 1000 + float64(i),
-		}
-	}
-	for i := range ema {
-		ema[i] = 100.1234 + float64(i)*0.001
-	}
-	for i := range macd {
-		macd[i] = -0.5 + float64(i)*0.002
-	}
-	for i := range rsi7 {
-		rsi7[i] = 45 + float64(i)*0.1
-	}
-	for i := range rsi14 {
-		rsi14[i] = 50 + float64(i)*0.05
-	}
-	for i := range bollUpper {
-		bollUpper[i] = 101.5 + float64(i)*0.001
-		bollMiddle[i] = 100.5 + float64(i)*0.001
-		bollLower[i] = 99.5 + float64(i)*0.001
-	}
-	series := &market.TimeframeSeriesData{
-		Timeframe: "5m", Klines: klines, EMA20Values: ema, EMA50Values: ema, MACDValues: macd,
-		RSI7Values: rsi7, RSI14Values: rsi14,
-		BOLLUpper: bollUpper, BOLLMiddle: bollMiddle, BOLLLower: bollLower,
-		ATR14: 1.2345, LastBarStatus: "open", LastBarClosed: false,
-		LastClosedBarTime: klines[bars-2].Time,
-	}
-	data := &market.Data{Symbol: "BTCUSDT", CurrentPrice: 102.99,
-		TimeframeData: map[string]*market.TimeframeSeriesData{"5m": series}}
-
-	comparison := CompareMarketDataRenderings(engine, data)
-	if len(comparison) == 0 {
-		t.Fatal("comparison produced no fields")
-	}
-	for _, field := range comparison {
-		if !field.InFull || !field.InCompact || !field.Equal {
-			t.Fatalf("field %s/%s differs: full=%v compact=%v equal=%v",
-				field.Timeframe, field.Field, field.InFull, field.InCompact, field.Equal)
-		}
-	}
-	covered := map[string]bool{}
-	for _, field := range comparison {
-		covered[field.Field] = true
-	}
-	for _, want := range []string{"RSI7", "RSI14", "BOLL Upper", "BOLL Middle", "BOLL Lower"} {
-		if !covered[want] {
-			t.Fatalf("comparison did not cover %s", want)
-		}
-	}
-	// 300 根 × 6 个值 + 指标数组与 ATR 都已对照
-	if len(comparison) < bars*6 {
-		t.Fatalf("comparison covered only %d fields", len(comparison))
-	}
-	// 无 K 线时 Volume/Mid prices 分支也逐字段对照（L6）。
-	volumeSeries := &market.TimeframeSeriesData{
-		Timeframe: "1h", MidPrices: []float64{100.1, 100.2, 100.3},
-		Volume: []float64{1234.5, 2345.6, 3456.7}, ATR14: 0.5,
-	}
-	volumeData := &market.Data{Symbol: "BTCUSDT", CurrentPrice: 100.3,
-		TimeframeData: map[string]*market.TimeframeSeriesData{"1h": volumeSeries}}
-	volumeComparison := CompareMarketDataRenderings(engine, volumeData)
-	volumeCovered := map[string]bool{}
-	for _, field := range volumeComparison {
-		if !field.InFull || !field.InCompact || !field.Equal {
-			t.Fatalf("volume field %s differs: full=%v compact=%v equal=%v",
-				field.Field, field.InFull, field.InCompact, field.Equal)
-		}
-		volumeCovered[field.Field] = true
-	}
-	if !volumeCovered["Volume (USDT)"] {
-		t.Fatal("comparison did not cover the no-kline Volume branch")
-	}
-	// 默认关闭紧凑表示
-	if cfg.Indicators.Klines.CompactRendering {
-		t.Fatal("compact rendering must stay opt-in by default")
 	}
 }

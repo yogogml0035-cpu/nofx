@@ -104,8 +104,12 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("## Snapshot\nTime: %s | Cycle: #%d | Runtime: %d min\n",
+	sb.WriteString(fmt.Sprintf("## Snapshot\nTime: %s | Cycle: #%d | Runtime: %d min",
 		ctx.CurrentTime, ctx.CallCount, ctx.RuntimeMinutes))
+	if reason := strings.TrimSpace(ctx.TriggerReason); reason != "" {
+		sb.WriteString(fmt.Sprintf(" | Trigger: %s", reason))
+	}
+	sb.WriteByte('\n')
 
 	sb.WriteString(fmt.Sprintf(
 		"Account: principal=%.2f equity=%.2f available=%.2f uPnL=%+.2f margin_used=%.1f%% positions=%d\n",
@@ -119,21 +123,62 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 			if status == "" {
 				status = ProtectionStatusNotCaptured
 			}
+			partial := "unavailable"
+			if pos.CanPartialClose {
+				partial = "available"
+			} else if reason := strings.TrimSpace(pos.PartialCloseUnavailableReason); reason != "" {
+				partial = fmt.Sprintf("unavailable (%s)", reason)
+			}
 			sb.WriteString(fmt.Sprintf(
-				"- %s %s qty=%.6g entry=%.6g mark=%.6g lev=%dx uPnL=%+.4f (%.2f%%) prot=%s coverage=%v SL=%.6g TP=%.6g",
+				"- %s %s qty=%.6g entry=%.6g mark=%.6g lev=%dx uPnL=%+.4f (%.2f%%) prot=%s coverage=%v SL=%.6g TP=%.6g partial_close=%s",
 				pos.Symbol, strings.ToUpper(pos.Side), pos.Quantity, pos.EntryPrice, pos.MarkPrice,
 				pos.Leverage, pos.UnrealizedPnL, pos.UnrealizedPnLPct, status, pos.ProtectionCoverageValid,
-				pos.StopLoss, pos.TakeProfit))
+				pos.StopLoss, pos.TakeProfit, partial))
 			if pos.ProtectionUnavailableReason != "" {
 				sb.WriteString(fmt.Sprintf(" reason=%q", pos.ProtectionUnavailableReason))
+			}
+			if pos.EntryTimeMs > 0 && pos.SnapshotTimeMs > 0 {
+				secs := pos.HoldingSeconds
+				if secs < 0 {
+					secs = 0
+				}
+				sb.WriteString(fmt.Sprintf(" held=%s", FormatHoldingDuration(secs)))
+			}
+			if pos.OpenDecisionID > 0 {
+				sb.WriteString(fmt.Sprintf(" open_decision=#%d", pos.OpenDecisionID))
 			}
 			if pos.Invalidation != "" {
 				sb.WriteString(fmt.Sprintf(" invalidation=%q", pos.Invalidation))
 			}
+			if pos.LastProtectionResult != "" {
+				sb.WriteString(fmt.Sprintf(" last_prot=%q", pos.LastProtectionResult))
+			}
 			sb.WriteByte('\n')
 		}
+		sb.WriteString("Partial close: only positions marked partial_close=available may use close_long_partial / close_short_partial (0 < close_percent < 100).\n")
+		sb.WriteString("Protection update: only positions with active SL/TP may use update_stop_loss / update_take_profit; do not mutate unreadable positions.\n")
 	} else {
 		sb.WriteString("\n## Open Positions\nNone\n")
+	}
+
+	if cfg != nil && ctx.MarketEnv != nil {
+		lang := LangEnglish
+		if cfg.Language == "zh" {
+			lang = LangChinese
+		}
+		sb.WriteByte('\n')
+		WriteMarketEnv(&sb, ctx.MarketEnv, *cfg, lang)
+	}
+
+	if ctx.TradingStats != nil && ctx.TradingStats.TotalTrades > 0 {
+		var winLoss float64
+		if ctx.TradingStats.AvgLoss > 0 {
+			winLoss = ctx.TradingStats.AvgWin / ctx.TradingStats.AvgLoss
+		}
+		sb.WriteString(fmt.Sprintf(
+			"\n## Stats\ntrades=%d pf=%.2f sharpe=%.2f wl=%.2f net_pnl=%+.2f max_dd=%.1f%%\n",
+			ctx.TradingStats.TotalTrades, ctx.TradingStats.ProfitFactor,
+			ctx.TradingStats.SharpeRatio, winLoss, ctx.TradingStats.TotalPnL, ctx.TradingStats.MaxDrawdownPct))
 	}
 
 	if len(memories) > 0 {
@@ -167,9 +212,9 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 	sort.Strings(symbols)
 
 	sb.WriteString("\n## Compact Closed-Bar Market Summary\n")
-	sb.WriteString("Use read-only tools (`get_closed_klines_slice`, `get_contract_metrics`, `get_positions_and_protection`, `get_recent_trades_and_decisions`, `get_trader_memory`) only when deeper evidence is needed.\n")
+	sb.WriteString("Structure and volume rules may cite ONLY CLOSED bars (never forming tail bars). Use read-only tools (`get_closed_klines_slice`, `get_contract_metrics`, `get_positions_and_protection`, `get_recent_trades_and_decisions`, `get_trader_memory`) only when deeper evidence is needed.\n")
 
-	tfOrder := []string{"5m", "15m", "30m", "1h", "4h", "1d"}
+	tfOrder := []string{"10s", "1m", "5m", "15m", "30m", "1h", "4h", "8h", "1d", "7d", "1w", "30d"}
 	for _, sym := range symbols {
 		data := ctx.MarketDataMap[sym]
 		if data == nil {
@@ -185,22 +230,12 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 		}
 		sb.WriteByte('\n')
 
-		seen := make(map[string]bool, len(data.TimeframeData))
 		ordered := make([]string, 0, len(data.TimeframeData))
 		for _, tf := range tfOrder {
 			if _, ok := data.TimeframeData[tf]; ok {
 				ordered = append(ordered, tf)
-				seen[tf] = true
 			}
 		}
-		extra := make([]string, 0)
-		for tf := range data.TimeframeData {
-			if !seen[tf] {
-				extra = append(extra, tf)
-			}
-		}
-		sort.Strings(extra)
-		ordered = append(ordered, extra...)
 
 		for _, tf := range ordered {
 			series := data.TimeframeData[tf]
@@ -216,10 +251,14 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 			hi60, lo60 := swingHighLow(closedBars, 60)
 			volRatio := volumeRatio20(closedBars)
 
+			tailLabel := series.LastBarStatus
+			if series.LastBarStatus == "open" {
+				tailLabel = "last bar OPEN (live, not closed)"
+			}
 			var metrics []string
 			metrics = append(metrics, fmt.Sprintf("bars=%d", len(closedBars)))
 			metrics = append(metrics, fmt.Sprintf("closed_at=%s", closedAtISO))
-			metrics = append(metrics, fmt.Sprintf("tail=%s", series.LastBarStatus))
+			metrics = append(metrics, fmt.Sprintf("tail=%s", tailLabel))
 			metrics = append(metrics, fmt.Sprintf("close=%.6g", last.Close))
 			if v, ok := lastFloatAt(series.EMA20Values, idx); ok {
 				metrics = append(metrics, fmt.Sprintf("ema20=%.6g", v))
@@ -264,15 +303,37 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 		}
 	}
 
-	if cfg != nil && len(ctx.RecentOrders) > 0 {
-		sb.WriteString("\n## Recent Trades\n")
+	if len(ctx.RecentOrders) > 0 {
+		sb.WriteString("\n## Recent Trades (NET = gross − entry fee − exit fee + funding)\n")
 		limit := len(ctx.RecentOrders)
 		if limit > 5 {
 			limit = 5
 		}
 		for _, r := range ctx.RecentOrders[:limit] {
-			sb.WriteString(fmt.Sprintf("- %s %s entry=%.6g exit=%.6g net=%+.4f (%s)\n",
-				r.Symbol, r.Side, r.EntryPrice, r.ExitPrice, r.NetPnL, r.ExitTime))
+			hold := r.HoldDuration
+			if r.HoldSeconds > 0 {
+				hold = FormatHoldingDuration(r.HoldSeconds)
+			}
+			basis := r.PnLPctBasis
+			if basis == "" {
+				basis = "margin"
+			}
+			exitSrc := r.ExitSource
+			if exitSrc == "" {
+				exitSrc = "unknown"
+			}
+			basisRef := r.BasisRef
+			if basisRef == "" {
+				if r.OpenDecisionID > 0 {
+					basisRef = fmt.Sprintf("decision #%d", r.OpenDecisionID)
+				} else {
+					basisRef = "unavailable"
+				}
+			}
+			sb.WriteString(fmt.Sprintf("- %s %s entry=%.6g exit=%.6g net=%+.6f (%+.2f%% %s) gross=%+.6f fees=%.6f/%.6f funding=%+.6f hold=%s exit=%s basis=%s\n",
+				r.Symbol, strings.ToUpper(r.Side), r.EntryPrice, r.ExitPrice,
+				r.NetPnL, r.PnLPct, basis, r.GrossPnL, r.EntryFee, r.ExitFee, r.FundingFee,
+				hold, exitSrc, basisRef))
 		}
 	}
 	return sb.String()

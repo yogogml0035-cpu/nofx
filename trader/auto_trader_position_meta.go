@@ -66,10 +66,24 @@ func (at *AutoTrader) positionProtectionSnapshot(key string) (positionProtection
 // prunePositionState 清理已平仓仓位的进程内状态（首见时间与保护快照），只在循环的
 // currentPositionKeys 快照上执行，避免 API 读到的首见/保护状态串到下一次生命周期。
 func (at *AutoTrader) prunePositionState(currentPositionKeys map[string]bool) {
+	closedSymbols := make([]string, 0)
+	seenClosed := make(map[string]bool)
+	recordClosed := func(key string) {
+		idx := strings.LastIndex(key, "_")
+		if idx <= 0 {
+			return
+		}
+		sym := key[:idx]
+		if !seenClosed[sym] {
+			seenClosed[sym] = true
+			closedSymbols = append(closedSymbols, sym)
+		}
+	}
 	at.positionFirstSeenMutex.Lock()
 	for key := range at.positionFirstSeenTime {
 		if !currentPositionKeys[key] {
 			delete(at.positionFirstSeenTime, key)
+			recordClosed(key)
 		}
 	}
 	at.positionFirstSeenMutex.Unlock()
@@ -77,9 +91,19 @@ func (at *AutoTrader) prunePositionState(currentPositionKeys map[string]bool) {
 	for key := range at.protectionSnapshots {
 		if !currentPositionKeys[key] {
 			delete(at.protectionSnapshots, key)
+			recordClosed(key)
 		}
 	}
 	at.protectionSnapshotMutex.Unlock()
+
+	if at.store != nil && len(closedSymbols) > 0 {
+		nowMs := time.Now().UTC().UnixMilli()
+		for _, sym := range closedSymbols {
+			if _, err := at.store.TraderMemory().InvalidateSymbol(at.id, sym, store.MemoryStatusClosed, nowMs); err != nil {
+				at.logWarnf("⚠️ Failed to invalidate trader memory for externally closed %s: %v", sym, err)
+			}
+		}
+	}
 }
 
 // recentBasisRef 把最近已平仓交易的原依据入口格式化为可追溯文本。

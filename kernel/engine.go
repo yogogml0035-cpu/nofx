@@ -184,6 +184,9 @@ type Context struct {
 	BTCETHLeverage  int                                `json:"-"`
 	AltcoinLeverage int                                `json:"-"`
 	Timeframes      []string                           `json:"-"`
+	Memories        []CompactMemory                    `json:"-"`
+	RecentDecisions []RecentDecisionSummary            `json:"-"`
+	TriggerReason   string                             `json:"trigger_reason,omitempty"`
 }
 
 // Decision AI trading decision
@@ -248,9 +251,15 @@ type FullDecision struct {
 	// SkippedReason is set when the engine returned without calling the model
 	// (for example no market data and no positions to manage).
 	SkippedReason string `json:"skipped_reason,omitempty"`
-	// ModelUsage 本次逻辑调用的 provider 用量与请求留痕（Item #31 / A8）；
+	// ModelUsage 本次逻辑调用（聚合全部轮次）的 provider 用量与请求留痕（Item #31 / A8）；
 	// nil 表示没有发起模型调用。
 	ModelUsage *ModelUsage `json:"model_usage,omitempty"`
+	// ToolTrace records bounded read-only tool calls executed during this decision cycle.
+	ToolTrace []store.ToolTraceEntry `json:"tool_trace,omitempty"`
+	// HarnessSummary aggregates multi-round bounded decision loop telemetry.
+	HarnessSummary *store.HarnessRunSummary `json:"harness_summary,omitempty"`
+	// MemoryUpdates holds optional validated cross-cycle thesis updates emitted by the model.
+	MemoryUpdates []MemoryUpdate `json:"memory_updates,omitempty"`
 	// PromptBudget 是本次渲染 prompt 与输出预算的实际运行时判定结果。
 	// 即使预算检查失败也会返回，供 trader 记录最近一次真实输入规模，
 	// 模型能力缩窗检查（A3-01）用它覆盖持仓/订单等配置级估算看不到的部分。

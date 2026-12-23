@@ -348,6 +348,8 @@ type AutoTrader struct {
 	protectionReconcileInterval  time.Duration
 	protectionWSBackoff          time.Duration
 	onHighPriorityDecisionEvent  func(reason string)
+	cycleMu                      sync.Mutex // Single-flight guard preventing concurrent scheduled & event-triggered cycles
+	highPriorityCooldown         time.Duration
 	lastBalanceSyncTime          time.Time  // Last balance sync time
 	userID                string     // User ID
 	gridState             *GridState // Grid trading state (only used when StrategyType == "grid_trading")
@@ -626,7 +628,21 @@ func (at *AutoTrader) Run() error {
 
 	// Start independent protection monitoring (decoupled from AI decision scan cadence;
 	// grid strategies manage their own order lifecycle).
+	eventTriggerCh := make(chan string, 1)
 	if !at.IsGridStrategy() {
+		at.protectionMonitorMu.Lock()
+		at.onHighPriorityDecisionEvent = func(reason string) {
+			select {
+			case eventTriggerCh <- reason:
+			default:
+			}
+		}
+		at.protectionMonitorMu.Unlock()
+		defer func() {
+			at.protectionMonitorMu.Lock()
+			at.onHighPriorityDecisionEvent = nil
+			at.protectionMonitorMu.Unlock()
+		}()
 		at.startProtectionMonitor(stopMonitorCh)
 	}
 
@@ -762,6 +778,10 @@ func (at *AutoTrader) Run() error {
 		} else {
 			at.logInfof("⏰ Next scan in %v (scan interval)", wait)
 		}
+		cooldown := at.highPriorityCooldown
+		if cooldown <= 0 {
+			cooldown = 30 * time.Second
+		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
@@ -772,9 +792,23 @@ func (at *AutoTrader) Run() error {
 					at.logErrorf("❌ Grid execution failed: %v", err)
 				}
 			} else {
-				if err := at.runCycle(); err != nil {
+				if err := at.runCycleWithReason("scheduled"); err != nil {
 					at.logErrorf("❌ Execution failed: %v", err)
 				}
+			}
+		case reason := <-eventTriggerCh:
+			timer.Stop()
+			if isGridStrategy {
+				continue
+			}
+			if !lastDecisionAt.IsZero() && time.Since(lastDecisionAt) < cooldown {
+				at.logInfof("⏭ Coalesced high-priority event %q (within %v cooldown)", reason, cooldown)
+				continue
+			}
+			at.logInfof("⚡ High-priority event %q triggered bounded decision cycle", reason)
+			lastDecisionAt = time.Now()
+			if err := at.runCycleWithReason(reason); err != nil {
+				at.logErrorf("❌ Event-triggered execution failed (%s): %v", reason, err)
 			}
 		case <-stopMonitorCh:
 			timer.Stop()
