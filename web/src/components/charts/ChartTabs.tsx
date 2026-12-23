@@ -97,7 +97,13 @@ export function ChartTabs({
   }
 
   return (
-    <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter relative z-10 w-full flex flex-col transition-all duration-300 h-[520px] lg:h-full lg:min-h-0">
+    <div
+      className={`rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter relative z-10 w-full flex flex-col transition-all duration-300 ${
+        activeTab === 'kline'
+          ? 'h-[460px] lg:h-full lg:min-h-0'
+          : 'min-h-[460px] lg:h-full lg:min-h-0'
+      }`}
+    >
       {/*
         Premium Professional Toolbar
         Mobile: Single row, horizontal scroll with gradient mask
@@ -207,7 +213,7 @@ export function ChartTabs({
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.2 }}
-              className="h-full w-full absolute inset-0"
+              className="relative w-full lg:h-full lg:absolute lg:inset-0"
             >
               <EquityChart traderId={traderId} embedded />
             </motion.div>

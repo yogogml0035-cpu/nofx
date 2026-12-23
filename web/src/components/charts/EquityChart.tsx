@@ -250,6 +250,10 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
     return null
   }
 
+  const yDomain = calculateYDomain()
+  const yDecimals =
+    displayMode === 'dollar' && yDomain[1] - yDomain[0] <= 6 ? 1 : 0
+
   return (
     <div
       className={
@@ -359,7 +363,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
       <div
         className={
           embedded
-            ? 'my-2 min-h-[220px] flex-1 overflow-hidden rounded-lg relative'
+            ? 'my-2 h-[220px] lg:h-auto lg:min-h-[220px] lg:flex-1 overflow-hidden rounded-lg relative'
             : 'my-2 overflow-hidden rounded-lg relative'
         }
       >
@@ -408,9 +412,11 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
               stroke="#707e92"
               tick={{ fill: '#707e92', fontSize: 12 }}
               tickLine={{ stroke: 'rgba(25,36,52, 0.14)' }}
-              domain={calculateYDomain()}
+              domain={yDomain}
               tickFormatter={(value) =>
-                displayMode === 'dollar' ? `$${value.toFixed(0)}` : `${value}%`
+                displayMode === 'dollar'
+                  ? `$${Number(value).toFixed(yDecimals)}`
+                  : `${value}%`
               }
             />
             <Tooltip content={<CustomTooltip />} />
