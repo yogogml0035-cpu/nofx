@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gate/gateapi-go/v7"
 	gatews "github.com/gateio/gatews/go"
 	"nofx/logger"
 	"nofx/trader/types"
@@ -40,17 +41,13 @@ func (t *GateTrader) SubscribeProtectionEvents(
 		return errors.New("gate credentials are empty; cannot open protection WebSocket")
 	}
 
-	accountDetail, _, err := t.client.AccountApi.GetAccountDetail(ctx)
-	if err != nil || accountDetail.UserId <= 0 {
+	userID, err := t.resolveAccountUserID(ctx)
+	if err != nil {
 		if onState != nil {
 			onState("disconnected")
 		}
-		if err != nil {
-			return fmt.Errorf("failed to resolve gate user_id for protection WebSocket: %w", err)
-		}
-		return errors.New("gate account detail returned empty user_id for protection WebSocket")
+		return err
 	}
-	userID := strconv.FormatInt(accountDetail.UserId, 10)
 
 	wsCtx, wsCancel := context.WithCancel(ctx)
 	defer wsCancel()
@@ -123,6 +120,8 @@ func (t *GateTrader) SubscribeProtectionEvents(
 	if onState != nil {
 		onState(lastState)
 	}
+	logger.Infof("[gatews] Subscribed protection streams (%s, %s, %s)",
+		gatews.ChannelFutureAutoOrders, gatews.ChannelFuturePositions, gatews.ChannelFutureOrder)
 
 	// gatews leaves Status()=="reconnecting" indefinitely once MaxRetryConn is exhausted,
 	// so return an error after a bounded grace period to let the monitor rebuild the client.
@@ -159,6 +158,24 @@ func (t *GateTrader) SubscribeProtectionEvents(
 			}
 		}
 	}
+}
+
+func (t *GateTrader) resolveAccountUserID(ctx context.Context) (string, error) {
+	// Gate's SDK requires ContextGateAPIV4 on the call context; a bare context omits KEY/SIGN headers.
+	authCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	authCtx = context.WithValue(authCtx, gateapi.ContextGateAPIV4, gateapi.GateAPIV4{
+		Key:    t.apiKey,
+		Secret: t.secretKey,
+	})
+	accountDetail, _, err := t.client.AccountApi.GetAccountDetail(authCtx)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve gate user_id for protection WebSocket: %w", err)
+	}
+	if accountDetail.UserId <= 0 {
+		return "", errors.New("gate account detail returned empty user_id for protection WebSocket")
+	}
+	return strconv.FormatInt(accountDetail.UserId, 10), nil
 }
 
 func decodeProtectionWSEvents(channel, event string, result json.RawMessage, rawTime int64) []types.ProtectionMonitorEvent {

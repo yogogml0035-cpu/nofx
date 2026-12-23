@@ -3,8 +3,12 @@ package gate
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/gate/gateapi-go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,4 +35,29 @@ func TestSubscribeProtectionEventsRejectsEmptyCredentials(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Equal(t, "disconnected", lastState)
+}
+
+func TestResolveAccountUserIDSendsGateV4AuthHeaders(t *testing.T) {
+	var gotKey, gotSign, gotTimestamp string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.Header.Get("KEY")
+		gotSign = r.Header.Get("SIGN")
+		gotTimestamp = r.Header.Get("Timestamp")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"user_id":12345678}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	gt := NewGateTrader("test-api-key", "test-secret-key")
+	cfg := gateapi.NewConfiguration()
+	cfg.BasePath = srv.URL
+	cfg.HTTPClient = srv.Client()
+	gt.client = gateapi.NewAPIClient(cfg)
+
+	userID, err := gt.resolveAccountUserID(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "12345678", userID)
+	assert.Equal(t, "test-api-key", gotKey, "Gate V4 KEY header must be sent")
+	assert.NotEmpty(t, gotSign, "Gate V4 SIGN header must be sent")
+	assert.NotEmpty(t, gotTimestamp, "Gate V4 Timestamp header must be sent")
 }
