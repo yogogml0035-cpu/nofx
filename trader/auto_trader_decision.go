@@ -104,6 +104,7 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"safe_mode":               safeMode,
 		"safe_mode_reason":        safeModeReason,
 		"consecutive_ai_failures": consecutiveFailures,
+		"protection_monitor":      at.ProtectionMonitorHealth(),
 	}
 	if lastPromptInputTokens > 0 {
 		result["last_prompt_input_tokens"] = lastPromptInputTokens

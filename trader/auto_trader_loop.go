@@ -45,7 +45,7 @@ func (at *AutoTrader) runCycle() error {
 		ExecutionLog: []string{},
 		Success:      true,
 	}
-	at.openBlockReason = ""
+	at.setCycleOpenBlockReason("")
 
 	// 1. Check if trading needs to be stopped
 	if time.Now().Before(at.stopUntil) {
@@ -100,7 +100,7 @@ func (at *AutoTrader) runCycle() error {
 	}
 	if len(failures) > 0 {
 		// 平不掉的仓位仍留在 ctx.Positions 里交给模型；本轮禁止开仓，其余动作照常
-		at.openBlockReason = "a position lost its stop loss and could not be closed"
+		at.setCycleOpenBlockReason("a position lost its stop loss and could not be closed")
 		for _, failure := range failures {
 			at.logErrorf("🚨 %v", failure)
 			record.ExecutionLog = append(record.ExecutionLog, "PROTECTION LOST: "+failure.Error())

@@ -1,6 +1,7 @@
 package types
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"nofx/logger"
@@ -310,6 +311,36 @@ type ProtectiveOrderManager interface {
 	// UpdateProtection 把止盈或止损改到新价格：先挂新单并核对，再撤销旧单并核对；
 	// 失败时恢复原保护，不留下无保护的持仓。
 	UpdateProtection(req ProtectionUpdateRequest) (ProtectionUpdateResult, error)
+}
+
+// ProtectionMonitorEvent 私有 WebSocket 推送触发的轻量复核事件；REST 仍是唯一权威。
+type ProtectionMonitorEvent struct {
+	Symbol    string
+	Side      string
+	Channel   string
+	Event     string
+	RawTimeMs int64
+}
+
+// ProtectionEventSubscriber 可选的私有事件流能力（如 Gate gatews），用于秒级唤醒保护复核。
+// 实现方在 ctx 取消时必须退出并释放连接；连接失败时调用 onState("disconnected") 并返回错误。
+type ProtectionEventSubscriber interface {
+	SubscribeProtectionEvents(ctx context.Context, onEvent func(ProtectionMonitorEvent), onState func(state string)) error
+}
+
+// ProtectionMonitorHealth 独立保护监控的实时健康状态（暴露至 /api/status）。
+type ProtectionMonitorHealth struct {
+	State                 string `json:"state"`    // running | degraded | stopped | unsupported
+	WSState               string `json:"ws_state"` // connected | reconnecting | disconnected | disabled
+	ReconcileIntervalMs   int64  `json:"reconcile_interval_ms"`
+	LastReconcileAtMs     int64  `json:"last_reconcile_at_ms"`
+	LastReconcileError    string `json:"last_reconcile_error,omitempty"`
+	LastEventAtMs         int64  `json:"last_event_at_ms,omitempty"`
+	ConsecutiveReadErrors int    `json:"consecutive_read_errors"`
+	OpenBlocked           bool   `json:"open_blocked"`
+	OpenBlockReason       string `json:"open_block_reason,omitempty"`
+	AlertLevel            string `json:"alert_level,omitempty"` // "" | warning | critical
+	AlertMessage          string `json:"alert_message,omitempty"`
 }
 
 // ErrPositionNotFound 要平的持仓在交易所上已经不存在（例如刚被止损单平掉）。调用方据此把

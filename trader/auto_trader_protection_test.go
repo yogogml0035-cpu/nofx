@@ -250,7 +250,8 @@ func TestBuildTradingContextReadsProtection(t *testing.T) {
 
 	eth := ctx.Positions[1]
 	assert.Zero(t, eth.StopLoss)
-	assert.Zero(t, eth.TakeProfit)
+	assert.InDelta(t, 3300.0, eth.TakeProfit, 1e-12)
+	assert.Equal(t, string(types.ProtectionStatusTPOnly), eth.ProtectionStatus)
 	assert.Contains(t, eth.ProtectionUnavailableReason, "no open stop-loss order")
 }
 

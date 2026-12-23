@@ -338,9 +338,17 @@ type AutoTrader struct {
 	selfOpenedMutex     sync.RWMutex
 	// consecutiveRejectedRounds 连续出现被校验丢弃的决策的轮数（见 noteRejectedDecisions）
 	consecutiveRejectedRounds int
-	// openBlockReason 非空时本轮禁止开仓（例如有仓位失去止损且没能平掉）；每轮开始时清空
-	openBlockReason       string
-	lastBalanceSyncTime   time.Time  // Last balance sync time
+	// cycleOpenBlockReason 由 runCycle 维护（每轮开始时清空）；
+	// monitorOpenBlockReason 由独立保护监控维护（保护异常/读失败时置位，不被新决策轮清空）。
+	protectionMonitorMu          sync.RWMutex
+	openBlockReason              string // kept for cycle-scoped block (guarded by protectionMonitorMu)
+	monitorOpenBlockReason       string
+	monitorIncidentOpenBlock     string // latched on confirmed missing-SL incident until explicit reset/restart
+	protectionMonitorHealth      types.ProtectionMonitorHealth
+	protectionReconcileInterval  time.Duration
+	protectionWSBackoff          time.Duration
+	onHighPriorityDecisionEvent  func(reason string)
+	lastBalanceSyncTime          time.Time  // Last balance sync time
 	userID                string     // User ID
 	gridState             *GridState // Grid trading state (only used when StrategyType == "grid_trading")
 	consecutiveAIFailures int        // Consecutive AI call failures
@@ -615,6 +623,12 @@ func (at *AutoTrader) Run() error {
 
 	// Start drawdown monitoring
 	at.startDrawdownMonitor(stopMonitorCh)
+
+	// Start independent protection monitoring (decoupled from AI decision scan cadence;
+	// grid strategies manage their own order lifecycle).
+	if !at.IsGridStrategy() {
+		at.startProtectionMonitor(stopMonitorCh)
+	}
 
 	// Start Lighter order sync if using Lighter exchange
 	if at.exchange == "lighter" {
