@@ -207,7 +207,12 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 			subWg.Add(1)
 			go func() {
 				defer subWg.Done()
-				backoff := at.wsRetryWait()
+				baseBackoff := at.wsRetryWait()
+				maxBackoff := 30 * time.Second
+				if baseBackoff > maxBackoff {
+					maxBackoff = baseBackoff
+				}
+				backoff := baseBackoff
 				for {
 					select {
 					case <-ctx.Done():
@@ -227,6 +232,9 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 						},
 						func(state string) {
 							at.updateProtectionWSState(state)
+							if state == "connected" {
+								backoff = baseBackoff
+							}
 						},
 					)
 					if ctx.Err() != nil {
@@ -234,7 +242,7 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 					}
 					if err != nil {
 						at.updateProtectionWSState("disconnected")
-						at.logWarnf("⚠️ Protection WS disconnected (%v); REST reconciliation continues every %v", err, interval)
+						at.logWarnf("⚠️ Protection WS disconnected (%v); retrying in %v (REST reconciliation continues every %v)", err, backoff, interval)
 					} else {
 						at.updateProtectionWSState("reconnecting")
 					}
@@ -244,6 +252,10 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 						timer.Stop()
 						return
 					case <-timer.C:
+					}
+					backoff *= 2
+					if backoff > maxBackoff {
+						backoff = maxBackoff
 					}
 				}
 			}()

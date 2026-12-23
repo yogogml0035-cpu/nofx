@@ -276,6 +276,10 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 				attempts = 1
 			}
 			errSummary := fmt.Sprintf("AI API call failed (%s, after %d attempt(s)): %v", stopReason, attempts, callErr)
+			logger.Infof("🧠 Harness summary: rounds=%d tools=%d attempts=%d in=%d cached=%d out=%d reason=%d chars=%d dur=%dms kind=%s stop=%s",
+				summary.Rounds, summary.ToolCalls, attempts, summary.PromptTokens, summary.CachedTokens,
+				summary.CompletionTokens, summary.ReasoningTokens, summary.CompactInputChars, summary.DurationMs,
+				summary.DecisionKind, summary.BudgetStopReason)
 			return buildBase(lastRawContent, usage.DurationMs, []Decision{safeWaitDecision(errSummary)}),
 				fmt.Errorf("AI API call failed (%s, after %d attempt(s)): %w", stopReason, attempts, callErr)
 		}
@@ -392,6 +396,10 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 			summary.DecisionKind = classifyDecisionKind(decision.Decisions)
 		}
 		decision.HarnessSummary = summary
+		logger.Infof("🧠 Harness summary: rounds=%d tools=%d attempts=%d in=%d cached=%d out=%d reason=%d chars=%d dur=%dms kind=%s stop=%s",
+			summary.Rounds, summary.ToolCalls, usage.Attempts, summary.PromptTokens, summary.CachedTokens,
+			summary.CompletionTokens, summary.ReasoningTokens, summary.CompactInputChars, summary.DurationMs,
+			summary.DecisionKind, summary.BudgetStopReason)
 	}
 
 	if parseErr != nil {
