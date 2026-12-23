@@ -5,6 +5,7 @@ import (
 	"math"
 	"nofx/kernel"
 	"nofx/store"
+	"nofx/trader/types"
 	"strconv"
 	"strings"
 	"time"
@@ -14,8 +15,8 @@ import (
 // 只用于“尚未成交的平仓费”估算展示，实际费用以真实 fills 为准（Item #31 / A2）。
 const estimatedTakerFeeRate = 0.0005
 
-// positionProtectionSnapshot 是本进程某一轮从交易所实际回读到的有效保护（R5）。
-// 页面只展示这份带采集时刻的只读快照，API 请求不再额外访问交易所。
+// positionProtectionSnapshot 是本进程最近一次从交易所实际回读到的有效保护快照（R5 / T2）。
+// 页面只展示这份带采集时刻与过期阈值的只读快照，API 请求不再额外访问交易所。
 type positionProtectionSnapshot struct {
 	StopLoss          float64
 	TakeProfit        float64
@@ -23,9 +24,11 @@ type positionProtectionSnapshot struct {
 	TakeProfitOrderID string
 	StopLossStatus    string
 	TakeProfitStatus  string
-	Confirmed         bool // 条件单列表读取成功（StopLoss==0 即确认没有止损）
+	Status            types.ProtectionStatus
+	CoverageValid     bool
 	Reason            string
 	CapturedAtMs      int64
+	StaleAfterMs      int64
 }
 
 func (at *AutoTrader) setPositionFirstSeen(key string, ms int64) {
@@ -261,8 +264,10 @@ func (at *AutoTrader) convergePendingProtection(info *kernel.PositionInfo, dbPos
 		effective = info.TakeProfit
 		effectiveID = info.TakeProfitOrderID
 	}
-	if effective <= 0 && !info.ProtectionConfirmed {
-		// 读不到保护：不能凭猜测结算，保留 pending 并记录本轮查询时刻之外的原文。
+	if info.ProtectionStatus == "" ||
+		info.ProtectionStatus == string(types.ProtectionStatusUnreadable) ||
+		info.ProtectionStatus == string(types.ProtectionStatusNotCaptured) {
+		// 读不到保护：不能凭猜测结算，保留 pending。
 		return
 	}
 	status := "rejected"

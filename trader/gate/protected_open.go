@@ -254,9 +254,9 @@ func (t *GateTrader) VerifyOrderProtection(symbol, orderID string) error {
 
 	// 成交后持仓读数可能有延迟：连续 3 次都读不到持仓才认定「仓位已不存在」（如已被保护单
 	// 平掉）。读不到就通过会让核对空过，仓位在没有保护的情况下留着。
-	positionSide, positionExists := "", false
+	positionSide, positionSizeText, positionExists := "", "", false
 	for attempt := 1; attempt <= 3; attempt++ {
-		positionSide, positionExists = t.livePositionSide(symbol)
+		positionSide, positionSizeText, positionExists = t.livePositionDetails(symbol)
 		if positionExists {
 			break
 		}
@@ -278,42 +278,36 @@ func (t *GateTrader) VerifyOrderProtection(symbol, orderID string) error {
 		return fmt.Errorf("protection verification for %s is impossible: order history and position direction are both unavailable (order %s)", symbol, orderID)
 	}
 
+	var posQty float64
+	var spec *ContractSpec
+	if positionSizeText != "" {
+		if contractSpec, specErr := t.GetContractSpec(symbol); specErr == nil {
+			if sizeRat, parseErr := parseDecimal("position size", positionSizeText); parseErr == nil {
+				posQty = contractSpec.contractQuantity(new(big.Rat).Abs(sizeRat))
+				spec = &contractSpec
+			}
+		}
+	}
+
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
-		views, err := t.ListTriggerOrders(symbol)
+		views, err := t.listProtectiveViews(symbol, side)
 		if err != nil {
 			lastErr = fmt.Errorf("protection verification for %s failed: %w", symbol, err)
 		} else {
-			slSides := map[string]bool{}
-			tpSides := map[string]bool{}
-			for _, view := range views {
-				if view.Contract != symbol || !view.KindKnown || view.Side == "" {
-					continue
+			if market, marketErr := t.GetMarketPrice(symbol); marketErr == nil {
+				protection := evaluateEffectiveProtection(views, side, market, posQty, spec)
+				if protection.Status == types.ProtectionStatusBothActive && protection.CoverageValid {
+					logger.Infof("  [Gate] Protection verified via trigger orders: %s side=%s status=%s sl=%v tp=%v (qty=%.8g)",
+						symbol, side, protection.Status, protection.StopLoss, protection.TakeProfit, posQty)
+					return nil
 				}
-				if side != "" && view.Side != side {
-					continue
-				}
-				switch view.Kind {
-				case ProtectiveStopLoss:
-					slSides[view.Side] = true
-				case ProtectiveTakeProfit:
-					tpSides[view.Side] = true
-				}
+				lastErr = fmt.Errorf(
+					"protection missing for %s (order %s, side %q, status %s): stop loss present=%v, take profit present=%v (%s); caller must close immediately",
+					symbol, orderID, side, protection.Status, protection.StopLoss > 0, protection.TakeProfit > 0, protection.Reason)
+			} else {
+				lastErr = fmt.Errorf("protection verification for %s failed to read market price: %w", symbol, marketErr)
 			}
-			hasSL, hasTP := false, false
-			for viewSide := range slSides {
-				if tpSides[viewSide] {
-					hasSL, hasTP = true, true
-				}
-			}
-			if hasSL && hasTP {
-				logger.Infof("  [Gate] Protection verified via trigger orders: %s side=%s has %d open trigger orders (SL+TP)",
-					symbol, side, len(views))
-				return nil
-			}
-			lastErr = fmt.Errorf(
-				"protection missing for %s (order %s, side %q): stop loss present=%v, take profit present=%v, open trigger orders=%d; caller must close immediately",
-				symbol, orderID, side, hasSL, hasTP, len(views))
 		}
 		if attempt < 3 {
 			time.Sleep(300 * time.Millisecond)
@@ -322,12 +316,12 @@ func (t *GateTrader) VerifyOrderProtection(symbol, orderID string) error {
 	return lastErr
 }
 
-// livePositionSide 返回该合约当前持仓的方向（"LONG"/"SHORT"）与是否存在持仓。
-// 读取失败按“存在但方向未知”（"", true）处理，让调用方走列表核对而不是跳过保护检查。
-func (t *GateTrader) livePositionSide(symbol string) (string, bool) {
+// livePositionDetails 返回该合约当前持仓的方向（"LONG"/"SHORT"）、原始张数字符串与是否存在持仓。
+// 读取失败按“存在但方向未知”（"", "", true）处理，让调用方走列表核对而不是跳过保护检查。
+func (t *GateTrader) livePositionDetails(symbol string) (string, string, bool) {
 	positions, _, err := t.client.FuturesApi.ListPositions(t.ctx, "usdt", nil)
 	if err != nil {
-		return "", true
+		return "", "", true
 	}
 	for _, pos := range positions {
 		if pos.Contract != symbol {
@@ -338,11 +332,11 @@ func (t *GateTrader) livePositionSide(symbol string) (string, bool) {
 			continue
 		}
 		if size.Sign() < 0 {
-			return "SHORT", true
+			return "SHORT", pos.Size, true
 		}
-		return "LONG", true
+		return "LONG", pos.Size, true
 	}
-	return "", false
+	return "", "", false
 }
 
 // filledContractsOf 订单实际成交的张数（不带符号）= 下单张数 − 未成交的 left。零成交返回错误。

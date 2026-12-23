@@ -685,25 +685,30 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		var stopLoss, takeProfit float64
 		var stopOrderID, takeOrderID, stopStatus, takeStatus string
 		protectionReason := "adapter does not support protective order management"
-		protectionConfirmed := false
+		protectionStatus := types.ProtectionStatusNotCaptured
+		protectionCoverageValid := false
 		if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
 			protectionReason = ""
 			protection, err := manager.PositionProtection(symbol, side)
 			if err != nil {
 				at.logWarnf("⚠️ Protection status unavailable for %s %s: %v", symbol, side, err)
+				protectionStatus = types.ProtectionStatusUnreadable
 				protectionReason = "status unavailable: " + err.Error()
 			} else {
-				// 条件单列表读取成功：此时 StopLoss==0 就是「确认没有止损」（见 enforceProtectionInvariant）
-				protectionConfirmed = true
 				stopLoss, takeProfit = protection.StopLoss, protection.TakeProfit
 				stopOrderID, takeOrderID = protection.StopLossOrderID, protection.TakeProfitOrderID
 				stopStatus, takeStatus = protection.StopLossOrderStatus, protection.TakeProfitOrderStatus
-				if !protection.Known {
+				protectionStatus = protection.Status
+				if protectionStatus == "" {
+					protectionStatus = types.EvaluateProtectionStatus(stopLoss > 0, takeProfit > 0)
+				}
+				protectionCoverageValid = protection.CoverageValid
+				if protectionStatus != types.ProtectionStatusBothActive {
 					protectionReason = protection.Reason
 				}
 			}
 		}
-		// 页面展示实际有效保护及其采集时刻（R5）：保存本轮真实回读结果，API 只读这份快照。
+		// 页面展示实际有效保护及其采集时刻与过期阈值（R5 / T2）：API 只读这份快照。
 		at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
 			StopLoss:          stopLoss,
 			TakeProfit:        takeProfit,
@@ -711,9 +716,11 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			TakeProfitOrderID: takeOrderID,
 			StopLossStatus:    stopStatus,
 			TakeProfitStatus:  takeStatus,
-			Confirmed:         protectionConfirmed,
+			Status:            protectionStatus,
+			CoverageValid:     protectionCoverageValid,
 			Reason:            protectionReason,
 			CapturedAtMs:      snapshotMs,
+			StaleAfterMs:      types.DefaultProtectionStaleAfterMs,
 		})
 
 		holdingSeconds := int64(0)
@@ -756,7 +763,8 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			StopLossOrderStatus:           stopStatus,
 			TakeProfitOrderStatus:         takeStatus,
 			ProtectionUnavailableReason:   protectionReason,
-			ProtectionConfirmed:           protectionConfirmed,
+			ProtectionStatus:              string(protectionStatus),
+			ProtectionCoverageValid:       protectionCoverageValid,
 		}
 		at.applyPositionMetadata(&info, dbPos)
 		at.convergePendingProtection(&info, dbPos)

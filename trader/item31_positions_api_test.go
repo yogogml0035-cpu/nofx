@@ -57,7 +57,7 @@ func TestGetPositionsExposesR5Fields(t *testing.T) {
 		StopLoss: 59430, TakeProfit: 60100,
 		StopLossOrderID: "2126700339347329024", TakeProfitOrderID: "2126700339347329025",
 		StopLossStatus: "open", TakeProfitStatus: "open",
-		Confirmed: true, CapturedAtMs: now - 500,
+		Status: types.ProtectionStatusBothActive, CoverageValid: true, CapturedAtMs: now - 500, StaleAfterMs: types.DefaultProtectionStaleAfterMs,
 	})
 
 	positions, err := at.GetPositions()
@@ -78,7 +78,11 @@ func TestGetPositionsExposesR5Fields(t *testing.T) {
 	assert.InDelta(t, 59430.0, item["stop_loss"], 1e-9)
 	assert.InDelta(t, 60100.0, item["take_profit"], 1e-9)
 	assert.Equal(t, "2126700339347329024", item["stop_order_id"])
-	assert.Equal(t, true, item["protection_confirmed"])
+	assert.Equal(t, "both_active", item["protection_status"])
+	assert.Equal(t, true, item["protection_coverage_valid"])
+	assert.Equal(t, types.DefaultProtectionStaleAfterMs, item["protection_stale_after_ms"])
+	_, hasLegacy := item["protection_confirmed"]
+	assert.False(t, hasLegacy, "legacy protection_confirmed must be removed")
 	assert.Equal(t, int64(now-500), item["protection_captured_at_ms"])
 }
 
@@ -98,7 +102,9 @@ func TestGetPositionsMarksUncapturedProtection(t *testing.T) {
 	positions, err := at.GetPositions()
 	require.NoError(t, err)
 	require.Len(t, positions, 1)
-	assert.Equal(t, false, positions[0]["protection_confirmed"])
+	assert.Equal(t, "not_captured", positions[0]["protection_status"])
+	assert.Equal(t, false, positions[0]["protection_coverage_valid"])
+	assert.Equal(t, types.DefaultProtectionStaleAfterMs, positions[0]["protection_stale_after_ms"])
 	assert.Contains(t, positions[0]["protection_reason"], "not captured yet")
 	assert.Zero(t, positions[0]["protection_captured_at_ms"])
 	assert.Zero(t, positions[0]["stop_loss"])

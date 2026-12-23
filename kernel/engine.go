@@ -17,6 +17,17 @@ import (
 // Type Definitions
 // ============================================================================
 
+// Protection status values aligned with trader/types.ProtectionStatus (kept here to avoid
+// a kernel -> trader import cycle).
+const (
+	ProtectionStatusBothActive  = "both_active"
+	ProtectionStatusSLOnly      = "sl_only"
+	ProtectionStatusTPOnly      = "tp_only"
+	ProtectionStatusMissing     = "missing"
+	ProtectionStatusUnreadable  = "unreadable"
+	ProtectionStatusNotCaptured = "not_captured"
+)
+
 // PositionInfo position information
 type PositionInfo struct {
 	Symbol           string  `json:"symbol"`
@@ -72,11 +83,12 @@ type PositionInfo struct {
 	TakeProfitOrderID     string `json:"take_profit_order_id,omitempty"`
 	StopLossOrderStatus   string `json:"stop_loss_order_status,omitempty"`
 	TakeProfitOrderStatus string `json:"take_profit_order_status,omitempty"`
-	// ProtectionUnavailableReason 当前保护不可读的原因（StopLoss 或 TakeProfit 为 0 时非空）
+	// ProtectionUnavailableReason 当前保护不可读或残缺的原因（非 both_active 时非空）
 	ProtectionUnavailableReason string `json:"protection_unavailable_reason,omitempty"`
-	// ProtectionConfirmed 为 true 表示交易所的条件单列表读取成功：此时 StopLoss==0 就是「确认没有止损」，
-	// 调用方可以做确定性处置（立即平仓）；false 时缺失只是「读不到」，不得据此平仓。
-	ProtectionConfirmed bool `json:"protection_confirmed"`
+	// ProtectionStatus 统一有效保护快照状态枚举：both_active / sl_only / tp_only / missing / unreadable / not_captured。
+	ProtectionStatus string `json:"protection_status"`
+	// ProtectionCoverageValid 保护条件单是否覆盖完整持仓方向与数量。
+	ProtectionCoverageValid bool `json:"protection_coverage_valid"`
 
 	// ---- A5 跨轮状态与依据（Item #31）----
 	// OriginalReason 开仓当轮的原依据摘要；Invalidation 失效条件原文；

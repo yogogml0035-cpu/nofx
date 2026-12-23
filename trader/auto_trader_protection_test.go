@@ -233,8 +233,8 @@ func TestBuildTradingContextReadsProtection(t *testing.T) {
 			},
 		},
 		protections: map[string]types.PositionProtection{
-			"DOGE_USDT_long": {StopLoss: 0.048, TakeProfit: 0.065, Known: true},
-			"ETH_USDT_long":  {Reason: "no open stop-loss order for this side"},
+			"DOGE_USDT_long": {StopLoss: 0.048, TakeProfit: 0.065, Status: types.ProtectionStatusBothActive, CoverageValid: true, Known: true},
+			"ETH_USDT_long":  {TakeProfit: 3300, Status: types.ProtectionStatusTPOnly, Reason: "no open stop-loss order for this side"},
 		},
 	}
 	at := newProtectionAutoTrader(stub)

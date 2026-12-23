@@ -29,6 +29,14 @@ export interface AccountInfo {
   margin_used_pct: number
 }
 
+export type ProtectionStatus =
+  | 'both_active'
+  | 'sl_only'
+  | 'tp_only'
+  | 'missing'
+  | 'unreadable'
+  | 'not_captured'
+
 export interface Position {
   symbol: string
   side: string
@@ -56,16 +64,18 @@ export interface Position {
   estimated_fee_source?: string
   last_protection_result?: string
   open_decision_id?: number
-  // Item #31 / C2.1 R5：实际有效保护、状态与采集时刻（来自运行时回读快照）
+  // T2：有效保护快照契约（前后端同源状态枚举、覆盖核验与过期阈值）
   stop_loss?: number
   take_profit?: number
   stop_order_id?: string
   take_order_id?: string
   stop_loss_order_status?: string
   take_profit_order_status?: string
-  protection_confirmed?: boolean
+  protection_status?: ProtectionStatus
+  protection_coverage_valid?: boolean
   protection_reason?: string
   protection_captured_at_ms?: number
+  protection_stale_after_ms?: number
   // 保证金口径：estimated = (数量 × 标记价) / 杠杆；交易所未返回真实保证金
   margin_basis?: string
   margin_basis_desc?: string

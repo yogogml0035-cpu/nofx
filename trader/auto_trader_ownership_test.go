@@ -82,7 +82,7 @@ func (s *ownershipStub) PositionProtection(symbol, side string) (types.PositionP
 	if s.protection != nil {
 		return *s.protection, nil
 	}
-	return types.PositionProtection{StopLoss: 0.04, TakeProfit: 0.07, Known: true}, nil
+	return types.PositionProtection{StopLoss: 0.04, TakeProfit: 0.07, Status: types.ProtectionStatusBothActive, CoverageValid: true, Known: true}, nil
 }
 
 func (s *ownershipStub) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
@@ -237,14 +237,14 @@ func TestPrepareOpenOwnershipRules(t *testing.T) {
 // 平仓前会再读一次保护（破坏性动作不靠单次读数）。
 func TestEnforceProtectionInvariant(t *testing.T) {
 	unprotected := func() *types.PositionProtection {
-		return &types.PositionProtection{Known: false, Reason: "no open stop-loss order for this side"}
+		return &types.PositionProtection{Status: types.ProtectionStatusTPOnly, TakeProfit: 0.07, Known: false, Reason: "no open stop-loss order for this side"}
 	}
 	t.Run("confirmed missing stop loss is closed", func(t *testing.T) {
 		stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}, protection: unprotected()}
 		at := newOwnershipTrader(stub)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
-			{Symbol: "DOGE_USDT", Side: "long", ProtectionConfirmed: true},
-			{Symbol: "ETH_USDT", Side: "short", StopLoss: 2000, ProtectionConfirmed: true},
+			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusTPOnly), TakeProfit: 0.07},
+			{Symbol: "ETH_USDT", Side: "short", StopLoss: 2000, ProtectionStatus: string(types.ProtectionStatusBothActive), ProtectionCoverageValid: true},
 		})
 		require.Empty(t, failures)
 		assert.Equal(t, 1, closed)
@@ -256,7 +256,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 		stub := &ownershipStub{}
 		at := newOwnershipTrader(stub)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
-			{Symbol: "DOGE_USDT", Side: "long", ProtectionUnavailableReason: "status unavailable: timeout"},
+			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusUnreadable), ProtectionUnavailableReason: "status unavailable: timeout"},
 		})
 		require.Empty(t, failures)
 		assert.Zero(t, closed)
@@ -268,7 +268,18 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 		stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}}
 		at := newOwnershipTrader(stub)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
-			{Symbol: "DOGE_USDT", Side: "long", ProtectionConfirmed: true},
+			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing)},
+		})
+		require.Empty(t, failures)
+		assert.Zero(t, closed)
+		require.Len(t, remaining, 1)
+		assert.Empty(t, stub.closeLongs)
+	})
+	t.Run("sl_only is left alone", func(t *testing.T) {
+		stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}, protection: &types.PositionProtection{StopLoss: 0.04, Status: types.ProtectionStatusSLOnly, Reason: "no open take-profit order"}}
+		at := newOwnershipTrader(stub)
+		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
+			{Symbol: "DOGE_USDT", Side: "long", StopLoss: 0.04, ProtectionStatus: string(types.ProtectionStatusSLOnly)},
 		})
 		require.Empty(t, failures)
 		assert.Zero(t, closed)
@@ -280,7 +291,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 			protectionErr: errors.New("gate timeout")}
 		at := newOwnershipTrader(stub)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
-			{Symbol: "DOGE_USDT", Side: "long", ProtectionConfirmed: true},
+			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing)},
 		})
 		require.Empty(t, failures)
 		assert.Zero(t, closed)
@@ -293,7 +304,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 			protection: unprotected()}
 		at := newOwnershipTrader(stub)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
-			{Symbol: "DOGE_USDT", Side: "long", ProtectionConfirmed: true},
+			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing)},
 		})
 		require.Empty(t, failures)
 		assert.Equal(t, 1, closed)
@@ -303,8 +314,8 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 		stub := &ownershipStub{closeErr: errors.New("exchange down"), protection: unprotected()}
 		at := newOwnershipTrader(stub)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
-			{Symbol: "DOGE_USDT", Side: "long", ProtectionConfirmed: true},
-			{Symbol: "ETH_USDT", Side: "short", StopLoss: 2000, ProtectionConfirmed: true},
+			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing)},
+			{Symbol: "ETH_USDT", Side: "short", StopLoss: 2000, ProtectionStatus: string(types.ProtectionStatusBothActive), ProtectionCoverageValid: true},
 		})
 		require.Len(t, failures, 1)
 		assert.Contains(t, failures[0].Error(), "emergency close FAILED")

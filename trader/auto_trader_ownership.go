@@ -90,22 +90,24 @@ func (at *AutoTrader) findOpenPositionOwned(symbol string) (string, string, erro
 	return posSymbol, side, nil
 }
 
+// isMissingStopLossStatus reports whether an evaluated protection snapshot confirms
+// the position has no valid stop loss (tp_only or missing), excluding unreadable/not_captured.
+func isMissingStopLossStatus(status string) bool {
+	return status == string(types.ProtectionStatusTPOnly) || status == string(types.ProtectionStatusMissing)
+}
+
 // enforceProtectionInvariant 保护不变量的每轮兜底：本 trader 的持仓在交易所上确认没有止损
-// → 立即市价全平。保护丢失可能来自用户在交易所手动撤单、止损触发后市价单没有成交完，
-// 或同账户的其他操作撤掉了条件单；改保护路径此时会拒绝修改（止损读不到），补挂路径也不存在，
-// 所以这里必须确定性地处置，而不是靠模型自愿平仓。
+// （状态为 tp_only 或 missing）→ 立即市价全平。保护丢失可能来自用户在交易所手动撤单、
+// 止损触发后市价单没有成交完，或同账户的其他操作撤掉了条件单。
 //
-// 只处理 ProtectionConfirmed 的仓位：保护读不到（接口失败）时缺失只是「不知道」，不得据此平仓。
-// 平仓是破坏性动作，不靠单次读数：平仓前再读一次，第二次读到了止损或读失败就不平。
-// 平仓失败不中止本轮（其余仓位照常交给模型管理），但本轮禁止开仓（openBlockReason）；
-// 平仓时发现持仓已不存在（刚被止损/止盈单平掉）按已解决处理。
-//
-// 返回剩余仓位、本轮平掉的仓位数与失败的处置。
+// 只处理已成功回读且确认缺少止损的仓位：unreadable / not_captured 不得据此平仓；
+// sl_only 仅缺止盈时只告警不平仓。平仓前再读一次，第二次读到了止损或读失败就不平。
+// 平仓失败不中止本轮，但本轮禁止开仓（openBlockReason）。
 func (at *AutoTrader) enforceProtectionInvariant(positions []kernel.PositionInfo) (remaining []kernel.PositionInfo, closed int, failures []error) {
 	manager, hasManager := at.trader.(types.ProtectiveOrderManager)
 	remaining = make([]kernel.PositionInfo, 0, len(positions))
 	for _, position := range positions {
-		if !position.ProtectionConfirmed || position.StopLoss > 0 {
+		if !isMissingStopLossStatus(position.ProtectionStatus) || position.StopLoss > 0 {
 			remaining = append(remaining, position)
 			continue
 		}
@@ -113,7 +115,11 @@ func (at *AutoTrader) enforceProtectionInvariant(positions []kernel.PositionInfo
 		if hasManager {
 			confirmed = false
 			if protection, err := manager.PositionProtection(position.Symbol, position.Side); err == nil {
-				confirmed = protection.StopLoss <= 0
+				status := protection.Status
+				if status == "" {
+					status = types.EvaluateProtectionStatus(protection.StopLoss > 0, protection.TakeProfit > 0)
+				}
+				confirmed = isMissingStopLossStatus(string(status)) && protection.StopLoss <= 0
 			}
 		}
 		if !confirmed {

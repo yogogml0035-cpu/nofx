@@ -300,10 +300,18 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			item["first_seen_source"] = "runtime"
 		}
 		protection := positionProtectionSnapshot{
-			Reason: "protection not captured yet (runtime cycle has not read this position)",
+			Status:       types.ProtectionStatusNotCaptured,
+			StaleAfterMs: types.DefaultProtectionStaleAfterMs,
+			Reason:       "protection not captured yet (runtime cycle has not read this position)",
 		}
 		if snapshot, ok := at.positionProtectionSnapshot(posKey); ok {
 			protection = snapshot
+			if protection.Status == "" {
+				protection.Status = types.ProtectionStatusNotCaptured
+			}
+			if protection.StaleAfterMs <= 0 {
+				protection.StaleAfterMs = types.DefaultProtectionStaleAfterMs
+			}
 		}
 		item["stop_loss"] = protection.StopLoss
 		item["take_profit"] = protection.TakeProfit
@@ -311,7 +319,9 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 		item["take_order_id"] = protection.TakeProfitOrderID
 		item["stop_loss_order_status"] = protection.StopLossStatus
 		item["take_profit_order_status"] = protection.TakeProfitStatus
-		item["protection_confirmed"] = protection.Confirmed
+		item["protection_status"] = string(protection.Status)
+		item["protection_coverage_valid"] = protection.CoverageValid
+		item["protection_stale_after_ms"] = protection.StaleAfterMs
 		item["protection_reason"] = protection.Reason
 		item["protection_captured_at_ms"] = protection.CapturedAtMs
 		result = append(result, item)

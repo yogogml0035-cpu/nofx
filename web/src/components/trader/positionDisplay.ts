@@ -110,18 +110,36 @@ export function feeView(pos: Position, language: Language): FeeView {
   }
 }
 
+export const DEFAULT_PROTECTION_STALE_AFTER_MS = 90_000
+
+export type ProtectionDisplayState =
+  | 'both_active'
+  | 'sl_only'
+  | 'tp_only'
+  | 'missing'
+  | 'unreadable'
+  | 'not_captured'
+  | 'stale'
+
+export type ProtectionTone = 'ok' | 'warn' | 'danger' | 'muted'
+
 export interface ProtectionView {
+  state: ProtectionDisplayState
+  tone: ProtectionTone
+  isFullyProtected: boolean
+  isStale: boolean
   stopLoss: string
   takeProfit: string
   status: string
   capturedAt: string
 }
 
-// protectionView 只使用运行时真实回读的快照；未采集/不可读/缺失分别显示，
-// 不把 0 当成“没有止损”的猜测。
+// protectionView 只消费后端有效保护快照枚举与采集时效；
+// 严禁把“接口读取成功”冒充为“双边有效”：仅止损、仅止盈、缺失、不可读、未采集与快照过期均单独呈现。
 export function protectionView(
   pos: Position,
-  language: Language
+  language: Language,
+  nowMs: number = Date.now()
 ): ProtectionView {
   const price = (value?: number) =>
     value !== undefined && Number.isFinite(value) && value > 0
@@ -129,23 +147,121 @@ export function protectionView(
       : '—'
   const sl = price(pos.stop_loss)
   const tp = price(pos.take_profit)
-  let status: string
-  if (!pos.protection_captured_at_ms) {
-    status = t('currentPositionFields.notCaptured', language)
-  } else if (!pos.protection_confirmed) {
-    status = `${t('currentPositionFields.unreadable', language)}${
-      pos.protection_reason ? `: ${pos.protection_reason}` : ''
-    }`
-  } else if (sl === '—' && tp === '—') {
-    status = t('currentPositionFields.missing', language)
-  } else {
-    status = t('currentPositionFields.effective', language)
+  const capturedAtMs = pos.protection_captured_at_ms
+  const capturedAt = formatMoment(capturedAtMs, language)
+  const withReason = (label: string) =>
+    pos.protection_reason ? `${label}: ${pos.protection_reason}` : label
+
+  if (pos.protection_status === 'unreadable') {
+    return {
+      state: 'unreadable',
+      tone: 'danger',
+      isFullyProtected: false,
+      isStale: false,
+      stopLoss: sl,
+      takeProfit: tp,
+      status: withReason(t('currentPositionFields.unreadable', language)),
+      capturedAt,
+    }
   }
+
+  if (!capturedAtMs || pos.protection_status === 'not_captured') {
+    return {
+      state: 'not_captured',
+      tone: 'muted',
+      isFullyProtected: false,
+      isStale: false,
+      stopLoss: sl,
+      takeProfit: tp,
+      status: t('currentPositionFields.notCaptured', language),
+      capturedAt,
+    }
+  }
+
+  const staleAfterMs =
+    pos.protection_stale_after_ms && pos.protection_stale_after_ms > 0
+      ? pos.protection_stale_after_ms
+      : DEFAULT_PROTECTION_STALE_AFTER_MS
+  if (nowMs - capturedAtMs > staleAfterMs) {
+    return {
+      state: 'stale',
+      tone: 'warn',
+      isFullyProtected: false,
+      isStale: true,
+      stopLoss: sl,
+      takeProfit: tp,
+      status: t('currentPositionFields.stale', language),
+      capturedAt,
+    }
+  }
+
+  const coverageValid = pos.protection_coverage_valid !== false
+  if (
+    pos.protection_status === 'both_active' &&
+    coverageValid &&
+    sl !== '—' &&
+    tp !== '—'
+  ) {
+    return {
+      state: 'both_active',
+      tone: 'ok',
+      isFullyProtected: true,
+      isStale: false,
+      stopLoss: sl,
+      takeProfit: tp,
+      status: t('currentPositionFields.bothActive', language),
+      capturedAt,
+    }
+  }
+
+  if (pos.protection_status === 'sl_only' || (sl !== '—' && tp === '—')) {
+    return {
+      state: 'sl_only',
+      tone: 'warn',
+      isFullyProtected: false,
+      isStale: false,
+      stopLoss: sl,
+      takeProfit: tp,
+      status: withReason(t('currentPositionFields.slOnly', language)),
+      capturedAt,
+    }
+  }
+
+  if (pos.protection_status === 'tp_only' || (sl === '—' && tp !== '—')) {
+    return {
+      state: 'tp_only',
+      tone: 'danger',
+      isFullyProtected: false,
+      isStale: false,
+      stopLoss: sl,
+      takeProfit: tp,
+      status: withReason(t('currentPositionFields.tpOnly', language)),
+      capturedAt,
+    }
+  }
+
+  if (pos.protection_status === 'missing' || (sl === '—' && tp === '—')) {
+    return {
+      state: 'missing',
+      tone: 'danger',
+      isFullyProtected: false,
+      isStale: false,
+      stopLoss: sl,
+      takeProfit: tp,
+      status: withReason(t('currentPositionFields.missing', language)),
+      capturedAt,
+    }
+  }
+
   return {
+    state: 'unreadable',
+    tone: 'danger',
+    isFullyProtected: false,
+    isStale: false,
     stopLoss: sl,
     takeProfit: tp,
-    status,
-    capturedAt: formatMoment(pos.protection_captured_at_ms, language),
+    status: withReason(t('currentPositionFields.unreadable', language)),
+    capturedAt,
   }
 }
 

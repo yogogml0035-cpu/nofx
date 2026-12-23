@@ -916,10 +916,13 @@ export function TraderDashboardPage({
                               </div>
                               <div
                                 className={
-                                  pos.protection_confirmed &&
-                                  pos.protection_captured_at_ms
-                                    ? 'text-nofx-success'
-                                    : 'text-nofx-gold'
+                                  protection.tone === 'ok'
+                                    ? 'text-nofx-success font-semibold'
+                                    : protection.tone === 'danger'
+                                      ? 'text-nofx-danger font-semibold'
+                                      : protection.tone === 'warn'
+                                        ? 'text-nofx-gold font-semibold'
+                                        : 'text-nofx-text-muted'
                                 }
                                 title={pos.protection_reason || ''}
                               >

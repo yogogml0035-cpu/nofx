@@ -979,8 +979,11 @@ export const translations = {
       takeProfit: 'TP',
       status: 'Status',
       capturedAt: 'captured',
-      effective: 'effective',
-      missing: 'absent',
+      bothActive: 'both active',
+      slOnly: 'SL only (no TP)',
+      tpOnly: 'TP only (no SL)',
+      stale: 'stale snapshot',
+      missing: 'missing',
       unreadable: 'unreadable',
       notCaptured: 'not captured yet',
       margin: 'Margin',
@@ -1194,6 +1197,10 @@ export const translations = {
       orderMarkers: 'Order Markers',
       technicalIndicators: 'Technical Indicators',
       clickToToggle: 'Click to toggle indicators',
+      protectionUnreadable:
+        'Protection orders unreadable (overlay may be incomplete)',
+      slShort: 'SL',
+      tpShort: 'TP',
     },
 
     // Comparison Chart
@@ -2548,8 +2555,11 @@ export const translations = {
       takeProfit: '止盈',
       status: '状态',
       capturedAt: '采集于',
-      effective: '有效',
-      missing: '缺失',
+      bothActive: '双边有效',
+      slOnly: '仅止损（缺止盈）',
+      tpOnly: '仅止盈（缺止损）',
+      stale: '快照已过期',
+      missing: '保护缺失',
       unreadable: '不可读',
       notCaptured: '尚未采集',
       margin: '保证金',
@@ -2761,6 +2771,9 @@ export const translations = {
       orderMarkers: '订单标记',
       technicalIndicators: '技术指标',
       clickToToggle: '点击选择需要显示的指标',
+      protectionUnreadable: '保护单不可读，图中止盈止损线可能不完整',
+      slShort: '止损',
+      tpShort: '止盈',
     },
 
     // Comparison Chart

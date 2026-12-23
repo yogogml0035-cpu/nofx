@@ -96,6 +96,8 @@ export function AdvancedChart({
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [openOrders, setOpenOrders] = useState<OpenOrder[]>([])
+  const [openOrdersError, setOpenOrdersError] = useState<string | null>(null)
   const [showIndicatorPanel, setShowIndicatorPanel] = useState(false)
   const [showOrderMarkers, setShowOrderMarkers] = useState(true) // Order marker toggle, default on
   const isInitialLoadRef = useRef(true) // Track if this is initial load
@@ -395,34 +397,34 @@ export function AdvancedChart({
     }
   }
 
-  // Fetch exchange open orders (TP/SL)
+  // Fetch exchange open orders (TP/SL); never swallow failures silently.
   const fetchOpenOrders = async (
     traderID: string,
     symbol: string
-  ): Promise<OpenOrder[]> => {
+  ): Promise<{ orders: OpenOrder[]; error: string | null }> => {
     try {
-      console.log(
-        '[AdvancedChart] Fetching open orders for trader:',
-        traderID,
-        'symbol:',
-        symbol
-      )
       const result = await httpClient.request(
-        `/api/open-orders?trader_id=${traderID}&symbol=${symbol}`,
+        `/api/open-orders?trader_id=${encodeURIComponent(traderID)}&symbol=${encodeURIComponent(symbol)}`,
         { silent: true }
       )
 
-      console.log('[AdvancedChart] Open orders API response:', result)
-
-      if (!result.success || !result.data) {
-        console.warn('[AdvancedChart] No open orders found')
-        return []
+      if (!result.success) {
+        return {
+          orders: [],
+          error: result.message || 'failed to read open orders',
+        }
+      }
+      if (!Array.isArray(result.data)) {
+        return { orders: [], error: null }
       }
 
-      return result.data as OpenOrder[]
+      return { orders: result.data as OpenOrder[], error: null }
     } catch (err) {
-      console.error('[AdvancedChart] Error fetching open orders:', err)
-      return []
+      return {
+        orders: [],
+        error:
+          err instanceof Error ? err.message : 'failed to read open orders',
+      }
     }
   }
 
@@ -892,11 +894,21 @@ export function AdvancedChart({
         })
         priceLinesRef.current = []
 
-        const openOrders = await fetchOpenOrders(traderID, symbol)
-        console.log('[AdvancedChart] Open orders for price lines:', openOrders)
+        const { orders: fetchedOrders, error: ordersErr } =
+          await fetchOpenOrders(traderID, symbol)
+        setOpenOrders(fetchedOrders)
+        setOpenOrdersError(ordersErr)
+        console.log(
+          '[AdvancedChart] Open orders for price lines:',
+          fetchedOrders
+        )
 
-        if (openOrders.length > 0 && candlestickSeriesRef.current) {
-          openOrders.forEach((order) => {
+        if (
+          !ordersErr &&
+          fetchedOrders.length > 0 &&
+          candlestickSeriesRef.current
+        ) {
+          fetchedOrders.forEach((order) => {
             // Get trigger price (SL/TP use stop_price, limit orders use price)
             const linePrice =
               order.stop_price > 0 ? order.stop_price : order.price
@@ -1186,6 +1198,56 @@ export function AdvancedChart({
           </button>
         </div>
       </div>
+
+      {/* Protection overlay status: explicitly surface unreadable trigger orders or active SL/TP boundaries */}
+      {traderID && (openOrdersError || openOrders.length > 0) && (
+        <div
+          className="flex flex-wrap items-center gap-2 px-4 py-1.5 text-[11px] font-mono border-b"
+          style={{
+            borderColor: openOrdersError
+              ? 'rgba(214, 67, 58, 0.3)'
+              : 'rgba(25,36,52, 0.1)',
+            background: openOrdersError ? 'rgba(214, 67, 58, 0.08)' : '#f6f8fc',
+            flexShrink: 0,
+          }}
+        >
+          {openOrdersError ? (
+            <span className="font-semibold text-nofx-danger" role="alert">
+              ⚠ {t('advancedChart.protectionUnreadable', language)}:{' '}
+              {openOrdersError}
+            </span>
+          ) : (
+            openOrders
+              .filter(
+                (order) =>
+                  order.stop_price > 0 &&
+                  (order.type.includes('STOP') ||
+                    order.type.includes('SL') ||
+                    order.type.includes('TAKE_PROFIT') ||
+                    order.type.includes('TP'))
+              )
+              .map((order) => {
+                const isSL =
+                  order.type.includes('STOP') || order.type.includes('SL')
+                return (
+                  <span
+                    key={order.order_id}
+                    className={`rounded-sm px-1.5 py-0.5 font-semibold ${
+                      isSL
+                        ? 'bg-nofx-danger/10 text-nofx-danger'
+                        : 'bg-nofx-success/10 text-nofx-success'
+                    }`}
+                  >
+                    {isSL
+                      ? t('advancedChart.slShort', language)
+                      : t('advancedChart.tpShort', language)}{' '}
+                    {order.stop_price} ({order.quantity})
+                  </span>
+                )
+              })
+          )}
+        </div>
+      )}
 
       {/* Indicator panel - professional design */}
       {showIndicatorPanel && (

@@ -212,12 +212,43 @@ const (
 	ProtectionTakeProfit ProtectionKind = "take_profit"
 )
 
+// ProtectionStatus 有效保护快照状态枚举（前后端同源，不把“接口读取成功”误作保护有效）。
+type ProtectionStatus string
+
+const (
+	ProtectionStatusBothActive  ProtectionStatus = "both_active"
+	ProtectionStatusSLOnly      ProtectionStatus = "sl_only"
+	ProtectionStatusTPOnly      ProtectionStatus = "tp_only"
+	ProtectionStatusMissing     ProtectionStatus = "missing"
+	ProtectionStatusUnreadable  ProtectionStatus = "unreadable"
+	ProtectionStatusNotCaptured ProtectionStatus = "not_captured"
+)
+
+// DefaultProtectionStaleAfterMs 有效保护快照默认过期阈值（90s，对应 3×30s REST 权威对账周期）。
+const DefaultProtectionStaleAfterMs int64 = 90_000
+
+// EvaluateProtectionStatus 由有效止损/止盈是否存在推导统一保护状态。
+func EvaluateProtectionStatus(hasSL, hasTP bool) ProtectionStatus {
+	switch {
+	case hasSL && hasTP:
+		return ProtectionStatusBothActive
+	case hasSL:
+		return ProtectionStatusSLOnly
+	case hasTP:
+		return ProtectionStatusTPOnly
+	default:
+		return ProtectionStatusMissing
+	}
+}
+
 // PositionProtection 当前持仓的止损止盈读取结果。来源是交易所上该合约未触发的条件单：
-// 同类多条并存时取距现价最近（最先触发）的一条作为有效值，计数给出实际条数。
-// 止损与止盈都可读时 Known 为 true；否则模型不得修改该持仓的保护（旧保护无法保证被替换）。
+// 核验同方向、有效触发价（位于现价正确一侧）及持仓数量覆盖。同类多条并存时取距现价最近
+// （最先触发）的一条作为有效值，计数给出实际条数。
+// Status 区分 both_active / sl_only / tp_only / missing / unreadable / not_captured。
+// Known 为 true 当且仅当双边有效（both_active），避免改单在残缺保护上误执行。
 type PositionProtection struct {
-	StopLoss         float64 // 有效止损触发价；0 = 无
-	TakeProfit       float64 // 有效止盈触发价；0 = 无
+	StopLoss         float64 // 有效止损触发价；0 = 无或失效
+	TakeProfit       float64 // 有效止盈触发价；0 = 无或失效
 	StopLossOrders   int     // 同侧止损条件单条数
 	TakeProfitOrders int     // 同侧止盈条件单条数
 	// StopLossOrderID / TakeProfitOrderID 当前有效保护的条件单 ID（距现价最近的一笔），
@@ -226,8 +257,15 @@ type PositionProtection struct {
 	TakeProfitOrderID     string
 	StopLossOrderStatus   string
 	TakeProfitOrderStatus string
-	Known            bool    // 止损与止盈都可读
-	Reason           string  // Known=false 的原因（英文，给日志与提示词）
+	// Status 统一有效保护快照状态枚举。
+	Status ProtectionStatus
+	// CoverageValid 当前有效保护单是否覆盖完整持仓数量与方向。
+	CoverageValid             bool
+	PositionQuantity          float64
+	StopLossCoveredQuantity   float64
+	TakeProfitCoveredQuantity float64
+	Known                     bool   // 双边保护均有效（Status == both_active）
+	Reason                    string // 非 both_active 时的原因（英文，给日志与提示词）
 }
 
 // ProtectionUpdateRequest 修改止损或止盈的请求。新价格由模型给出，适配器负责对齐价格步长、

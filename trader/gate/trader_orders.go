@@ -521,10 +521,11 @@ func (t *GateTrader) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
 		})
 	}
 
-	// Also get trigger orders
+	// Also get trigger orders — never swallow errors silently so callers/charts
+	// explicitly surface unreadable protection state instead of empty overlays.
 	views, err := t.ListTriggerOrders(symbol)
 	if err != nil {
-		return result, nil
+		return nil, fmt.Errorf("failed to get trigger orders: %w", err)
 	}
 	for _, view := range views {
 		// 小数张条件单的初始委托在 amount（字符串），整数张在 size（F32）；

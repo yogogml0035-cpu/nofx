@@ -35,8 +35,10 @@ const currentPosition: Position = {
   stop_loss: 59430,
   take_profit: 60100,
   stop_order_id: '2126700339347329024',
-  protection_confirmed: true,
+  protection_status: 'both_active',
+  protection_coverage_valid: true,
   protection_captured_at_ms: 1795884995000,
+  protection_stale_after_ms: 90000,
   margin_basis: 'estimated',
   first_seen_ms: 1795884711845,
   first_seen_source: 'runtime',
@@ -124,20 +126,80 @@ describe('current position fields', () => {
     expect(fees.funding).toBe('F 0')
   })
 
-  it('有效保护带状态与采集时刻；未采集/不可读不冒充有效', () => {
-    const view = protectionView(currentPosition, 'en')
-    expect(view.stopLoss).toBe('59430')
-    expect(view.takeProfit).toBe('60100')
-    expect(view.status).toBe('effective')
+  it('保护状态严格区分全部 6 种状态与快照过期，绝不误报有效', () => {
+    const freshNow = 1795884995000 + 10_000
+
+    const both = protectionView(currentPosition, 'en', freshNow)
+    expect(both.state).toBe('both_active')
+    expect(both.tone).toBe('ok')
+    expect(both.isFullyProtected).toBe(true)
+    expect(both.stopLoss).toBe('59430')
+    expect(both.takeProfit).toBe('60100')
+    expect(both.status).toBe('both active')
+
+    const slOnly = protectionView(
+      {
+        ...currentPosition,
+        take_profit: 0,
+        protection_status: 'sl_only',
+        protection_coverage_valid: false,
+        protection_reason: 'no open take-profit order for this side',
+      },
+      'en',
+      freshNow
+    )
+    expect(slOnly.state).toBe('sl_only')
+    expect(slOnly.tone).toBe('warn')
+    expect(slOnly.isFullyProtected).toBe(false)
+    expect(slOnly.status).toContain('SL only')
+    expect(slOnly.status).not.toContain('both active')
+
+    const tpOnly = protectionView(
+      {
+        ...currentPosition,
+        stop_loss: 0,
+        protection_status: 'tp_only',
+        protection_coverage_valid: false,
+        protection_reason: 'no open stop-loss order for this side',
+      },
+      'en',
+      freshNow
+    )
+    expect(tpOnly.state).toBe('tp_only')
+    expect(tpOnly.tone).toBe('danger')
+    expect(tpOnly.isFullyProtected).toBe(false)
+    expect(tpOnly.status).toContain('TP only')
+    expect(tpOnly.status).not.toContain('both active')
+
+    const missing = protectionView(
+      {
+        ...currentPosition,
+        stop_loss: 0,
+        take_profit: 0,
+        protection_status: 'missing',
+        protection_coverage_valid: false,
+      },
+      'en',
+      freshNow
+    )
+    expect(missing.state).toBe('missing')
+    expect(missing.tone).toBe('danger')
+    expect(missing.isFullyProtected).toBe(false)
+    expect(missing.status).toContain('missing')
 
     const unread = protectionView(
       {
         ...currentPosition,
-        protection_confirmed: false,
+        protection_status: 'unreadable',
+        protection_coverage_valid: false,
         protection_reason: 'status unavailable',
       },
-      'en'
+      'en',
+      freshNow
     )
+    expect(unread.state).toBe('unreadable')
+    expect(unread.tone).toBe('danger')
+    expect(unread.isFullyProtected).toBe(false)
     expect(unread.status).toContain('unreadable')
     expect(unread.status).toContain('status unavailable')
 
@@ -145,11 +207,35 @@ describe('current position fields', () => {
       {
         ...currentPosition,
         protection_captured_at_ms: undefined,
-        protection_confirmed: false,
+        protection_status: 'not_captured',
+        protection_coverage_valid: false,
       },
-      'en'
+      'en',
+      freshNow
     )
+    expect(notCaptured.state).toBe('not_captured')
+    expect(notCaptured.tone).toBe('muted')
+    expect(notCaptured.isFullyProtected).toBe(false)
     expect(notCaptured.status).toBe('not captured yet')
+
+    const stale = protectionView(currentPosition, 'zh', 1795884995000 + 95_000)
+    expect(stale.state).toBe('stale')
+    expect(stale.tone).toBe('warn')
+    expect(stale.isStale).toBe(true)
+    expect(stale.isFullyProtected).toBe(false)
+    expect(stale.status).toBe('快照已过期')
+
+    const coverageInvalid = protectionView(
+      {
+        ...currentPosition,
+        protection_status: 'both_active',
+        protection_coverage_valid: false,
+      },
+      'en',
+      freshNow
+    )
+    expect(coverageInvalid.isFullyProtected).toBe(false)
+    expect(coverageInvalid.tone).toBe('danger')
   })
 
   it('保证金口径显示估算、首见时间与入场来源可见', () => {
