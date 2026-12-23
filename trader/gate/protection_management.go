@@ -22,6 +22,57 @@ import (
 	"github.com/gate/gateapi-go/v7"
 )
 
+// amendUnsupportedCacheTTL 线上改单接口返回 404 或 APIOrderNotSupportUpdateTouchOrder 时，
+// 在该 TTL 内跳过 doomed 的 amend 请求直接走受控撤旧建新，减少每次移动保护单的往返延迟。
+const amendUnsupportedCacheTTL = 10 * time.Minute
+
+func (t *GateTrader) isAmendUnsupported() bool {
+	t.amendUnsupportedMu.Lock()
+	defer t.amendUnsupportedMu.Unlock()
+	return !t.amendUnsupportedAt.IsZero() && time.Since(t.amendUnsupportedAt) < amendUnsupportedCacheTTL
+}
+
+func (t *GateTrader) markAmendUnsupported() {
+	t.amendUnsupportedMu.Lock()
+	t.amendUnsupportedAt = time.Now()
+	t.amendUnsupportedMu.Unlock()
+}
+
+// isAmendRouteUnsupported inspects structured Gate SDK errors rather than raw err.Error()
+// so order IDs containing "404"/"1077" or ORDER_NOT_FOUND races can never poison the cache.
+func isAmendRouteUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	var gateErr gateapi.GateAPIError
+	if errors.As(err, &gateErr) {
+		label := strings.ToUpper(strings.TrimSpace(gateErr.Label))
+		switch label {
+		case "APIORDERNOTSUPPORTUPDATETOUCHORDER":
+			return true
+		case "NOT_FOUND", "METHOD_NOT_ALLOWED":
+			return true
+		case "ORDER_NOT_FOUND", "AUTO_ORDER_NOT_FOUND":
+			return false
+		}
+		if strings.Contains(strings.ToLower(gateErr.Message), "not support update touch order") {
+			return true
+		}
+	}
+	var openErr gateapi.GenericOpenAPIError
+	if errors.As(err, &openErr) {
+		errText := strings.ToLower(openErr.Error())
+		bodyText := strings.ToLower(string(openErr.Body()))
+		if strings.Contains(bodyText, "order_not_found") || strings.Contains(bodyText, "auto_order_not_found") {
+			return false
+		}
+		if strings.Contains(errText, "404") || strings.Contains(bodyText, "apiordernotsupportupdatetouchorder") {
+			return true
+		}
+	}
+	return false
+}
+
 // protectiveKindLabel 错误信息里的类型名（英文，包内错误沿用英文）
 func protectiveKindLabel(kind ProtectiveKind) string {
 	switch kind {
@@ -34,14 +85,20 @@ func protectiveKindLabel(kind ProtectiveKind) string {
 }
 
 // triggerCoversFullPosition reports whether a trigger order closes the entire position
-// regardless of contract count (position-level close=true or size=0 close-*-position).
+// regardless of contract count (position-level close=true or size=0/amount=0 close-*-position).
+// On live Gate APIv4 with X-Gate-Size-Decimal: 1, `close` is write-only (read back as false)
+// and full-close position orders return `size: 0, amount: "0"`.
 func triggerCoversFullPosition(view TriggerOrderView) bool {
 	if view.InitialClose {
 		return true
 	}
-	if (view.OrderType == "close-long-position" || view.OrderType == "close-short-position") &&
-		view.InitialSize == 0 && strings.TrimSpace(view.InitialAmount) == "" {
-		return true
+	if view.OrderType == "close-long-position" || view.OrderType == "close-short-position" {
+		if view.InitialSize == 0 {
+			amtRat, err := parseOptionalRat("trigger order amount", view.InitialAmount)
+			if err == nil && amtRat.Sign() == 0 {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -468,7 +525,8 @@ func (t *GateTrader) verifyProtectiveOrder(symbol, side string, kind ProtectiveK
 	return lastErr
 }
 
-// restoreReplacement 撤销新单并确认仓位仍有同类保护；没有时尝试按原价重建。
+// restoreReplacement 撤销新单并确认仓位仍有同类保护；没有时尝试按原价重建（带有限重试与幂等回读，
+// 避免瞬时网络抖动导致健康持仓被误判无保护而紧急平仓）。
 // 原有效价不再生效（多条旧单只剩另一价）时如实报错但不判为无保护；完全无法确认保护时
 // 返回包装了 types.ErrPositionUnprotected 的错误（调用方必须立即平仓）。
 func (t *GateTrader) restoreReplacement(symbol, side string, kind ProtectiveKind, newOrderID string, oldPrice, market float64) error {
@@ -477,7 +535,19 @@ func (t *GateTrader) restoreReplacement(symbol, side string, kind ProtectiveKind
 			logger.Warnf("  [Gate] Failed to cancel replacement %s order %s: %v", protectiveKindLabel(kind), newOrderID, err)
 		}
 	}
-	views, err := t.listProtectiveViews(symbol, side)
+	var (
+		views []TriggerOrderView
+		err   error
+	)
+	for attempt := 1; attempt <= 2; attempt++ {
+		views, err = t.listProtectiveViews(symbol, side)
+		if err == nil {
+			break
+		}
+		if attempt < 2 {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("cannot confirm %s protection after failed replacement: %w (%w)",
 			protectiveKindLabel(kind), err, types.ErrPositionUnprotected)
@@ -501,15 +571,36 @@ func (t *GateTrader) restoreReplacement(symbol, side string, kind ProtectiveKind
 	if err != nil {
 		return fmt.Errorf("restore %s protection at %v failed: %w (%w)", protectiveKindLabel(kind), oldPrice, err, types.ErrPositionUnprotected)
 	}
-	restoredID, err := t.PlaceProtectiveOrder(order)
-	if err != nil {
-		return fmt.Errorf("restore %s protection at %v failed: %w (%w)", protectiveKindLabel(kind), oldPrice, err, types.ErrPositionUnprotected)
+
+	retryBackoffs := []time.Duration{200 * time.Millisecond, 400 * time.Millisecond}
+	var lastRestoreErr error
+	for attempt := 0; attempt <= len(retryBackoffs); attempt++ {
+		if attempt > 0 {
+			// 先等待退避窗再幂等回读列表，让上一轮可能刚落单的条件单有时间进入列表，避免重复挂单。
+			time.Sleep(retryBackoffs[attempt-1])
+			if checkViews, checkErr := t.listProtectiveViews(symbol, side); checkErr == nil {
+				if existing := protectiveKindViews(checkViews, kind); len(existing) > 0 {
+					effective := closestKindPrice(existing, kind, market)
+					if samePrice(effective, oldPrice) {
+						logger.Infof("  [Gate] Confirmed %s protection already restored at %v on retry check", protectiveKindLabel(kind), oldPrice)
+						return nil
+					}
+				}
+			}
+		}
+		restoredID, placeErr := t.PlaceProtectiveOrder(order)
+		if placeErr != nil {
+			lastRestoreErr = fmt.Errorf("restore %s protection at %v failed: %w", protectiveKindLabel(kind), oldPrice, placeErr)
+			continue
+		}
+		if verifyErr := t.verifyProtectiveOrder(symbol, side, kind, restoredID, oldPrice); verifyErr != nil {
+			lastRestoreErr = fmt.Errorf("restored %s order %s not verified: %w", protectiveKindLabel(kind), restoredID, verifyErr)
+			continue
+		}
+		logger.Infof("  [Gate] Restored %s protection at %v (id=%s) after failed replacement", protectiveKindLabel(kind), oldPrice, restoredID)
+		return nil
 	}
-	if err := t.verifyProtectiveOrder(symbol, side, kind, restoredID, oldPrice); err != nil {
-		return fmt.Errorf("restored %s order %s not verified: %w (%w)", protectiveKindLabel(kind), restoredID, err, types.ErrPositionUnprotected)
-	}
-	logger.Infof("  [Gate] Restored %s protection at %v (id=%s) after failed replacement", protectiveKindLabel(kind), oldPrice, restoredID)
-	return nil
+	return fmt.Errorf("%w (%w)", lastRestoreErr, types.ErrPositionUnprotected)
 }
 
 // validateMonotonicProtection 校验更新后的价格不放大风险（Item #31 / A4）：
@@ -684,17 +775,25 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 	}
 
 	// 1) 优先 amend 同一保护单：同 ID 恢复不得撤掉实际有效单。
-	amendResult, amendErr := t.amendProtection(symbol, normalized, gateKind, oldID, oldPrice, newPrice, market)
-	if amendErr == nil {
-		amendResult.RequestedOrderID = oldID
-		amendResult.Kind = req.Kind
-		amendResult.OldPrice = oldPrice
-		amendResult.NewPrice = newPrice
-		logger.Infof("  [Gate] Protection amended in place: %s %s %v %v -> %v (id=%s)",
-			normalized, symbol, gateKind, oldPrice, alignedText, amendResult.EffectiveOrderID)
-		return amendResult, nil
+	// 若本实例在 TTL 内已观察到交易所不支持 amend（404 / 1077），直接走受控撤旧建新。
+	if !t.isAmendUnsupported() {
+		amendResult, amendErr := t.amendProtection(symbol, normalized, gateKind, oldID, oldPrice, newPrice, market)
+		if amendErr == nil {
+			amendResult.RequestedOrderID = oldID
+			amendResult.Kind = req.Kind
+			amendResult.OldPrice = oldPrice
+			amendResult.NewPrice = newPrice
+			logger.Infof("  [Gate] Protection amended in place: %s %s %v %v -> %v (id=%s)",
+				normalized, symbol, gateKind, oldPrice, alignedText, amendResult.EffectiveOrderID)
+			return amendResult, nil
+		}
+		if isAmendRouteUnsupported(amendErr) {
+			t.markAmendUnsupported()
+		}
+		logger.Infof("  [Gate] Amend unavailable for %s %s (%v); using controlled cancel-then-create", normalized, symbol, amendErr)
+	} else {
+		logger.Debugf("  [Gate] Skipping amend for %s %s (cached unsupported); using controlled cancel-then-create", normalized, symbol)
 	}
-	logger.Infof("  [Gate] Amend unavailable for %s %s (%v); using controlled cancel-then-create", normalized, symbol, amendErr)
 
 	// 2) 受控撤旧建新：撤旧确认 -> 建新 -> 回读确认。
 	result, ok, err := t.replaceProtectionCancelFirst(symbol, normalized, gateKind, oldOrders, oldPrice, newPrice)
@@ -794,13 +893,28 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 	}
 	result.ReplacedOrderIDs = replaced
 
-	// 确认旧单已不存在：否则不能继续建新（可能重复创建被拒）
-	after, err := t.listProtectiveViews(symbol, side)
-	if err != nil {
-		return result, false, errors.Join(fmt.Errorf("cannot verify old %s cancellation: %w", protectiveKindLabel(kind), err),
-			t.restoreReplacement(symbol, side, kind, "", oldPrice, market))
+	// 确认旧单已不存在：否则不能继续建新（可能重复创建被拒）。
+	// 最多核对 3 次（间隔 150ms）吸收 Gate 撤单事件到列表的短暂传播延迟。
+	var remaining []TriggerOrderView
+	for attempt := 1; attempt <= 3; attempt++ {
+		after, listErr := t.listProtectiveViews(symbol, side)
+		if listErr != nil {
+			if attempt < 3 {
+				time.Sleep(150 * time.Millisecond)
+				continue
+			}
+			return result, false, errors.Join(fmt.Errorf("cannot verify old %s cancellation: %w", protectiveKindLabel(kind), listErr),
+				t.restoreReplacement(symbol, side, kind, "", oldPrice, market))
+		}
+		remaining = protectiveKindViews(after, kind)
+		if len(remaining) == 0 {
+			break
+		}
+		if attempt < 3 {
+			time.Sleep(150 * time.Millisecond)
+		}
 	}
-	if remaining := protectiveKindViews(after, kind); len(remaining) > 0 {
+	if len(remaining) > 0 {
 		if cancelErr, reportedGone := goneReported[remaining[0].OrderID()]; reportedGone {
 			return result, false, errors.Join(
 				fmt.Errorf("failed to cancel old %s order %s: %w", protectiveKindLabel(kind), remaining[0].OrderID(), cancelErr),

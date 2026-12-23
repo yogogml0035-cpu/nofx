@@ -2,10 +2,21 @@ package kernel
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"nofx/store"
 )
+
+// maxSaneMarketUSD guards against corrupt upstream scale anomalies (e.g. $87 quadrillion).
+const maxSaneMarketUSD = 1e14
+
+func formatMarketUSDField(v float64) string {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) || v > maxSaneMarketUSD {
+		return "[n/a]"
+	}
+	return fmt.Sprintf("$%.0f", v)
+}
 
 // MarketEnvSnapshot 市场环境上下文快照：决策循环按策略勾选拉取并组装，
 // 注入 User Prompt 的「市场环境上下文」节。数据缺失/取数失败以 Unavailable 标记，
@@ -63,10 +74,10 @@ func WriteMarketEnv(sb *strings.Builder, snap *MarketEnvSnapshot, cfg store.Stra
 		} else {
 			section.WriteString(fmt.Sprintf(
 				label(
-					"- Market Overview: cap $%.0f (%+.1f%% 24h) | vol $%.0f | BTC $%.0f (dom %.1f%%) | ETH dom %.1f%% | altcoin season %.0f\n",
-					"- 市场总览: 总市值 $%.0f（24h %+.1f%%）| 成交 $%.0f | BTC $%.0f（占比 %.1f%%）| ETH 占比 %.1f%% | 山寨季指数 %.0f\n",
+					"- Market Overview: cap %s (%+.1f%% 24h) | vol %s | BTC $%.0f (dom %.1f%%) | ETH dom %.1f%% | altcoin season %.0f\n",
+					"- 市场总览: 总市值 %s（24h %+.1f%%）| 成交 %s | BTC $%.0f（占比 %.1f%%）| ETH 占比 %.1f%% | 山寨季指数 %.0f\n",
 				),
-				snap.TotalMarketCap, snap.MarketCapChange24h, snap.TotalVolume24h,
+				formatMarketUSDField(snap.TotalMarketCap), snap.MarketCapChange24h, formatMarketUSDField(snap.TotalVolume24h),
 				snap.BTCPrice, snap.BTCDominance, snap.ETHDominance, snap.AltcoinSeasonIndex,
 			))
 		}

@@ -15,6 +15,7 @@ import (
 	"nofx/trader/types"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/antihax/optional"
 	"github.com/gate/gateapi-go/v7"
@@ -37,6 +38,9 @@ func (t *GateTrader) openMarket(symbol string, quantity float64, leverage int, s
 	spec, err := t.GetContractSpec(symbol)
 	if err != nil {
 		return nil, err
+	}
+	if err := spec.ValidateTradableForOpen(); err != nil {
+		return nil, fmt.Errorf("refusing to open %s %s: %w", side, symbol, err)
 	}
 	contracts, err := spec.ContractsFromQuantityFloor(quantity)
 	if err != nil {
@@ -68,7 +72,7 @@ func (t *GateTrader) openMarket(symbol string, quantity float64, leverage int, s
 
 	logger.Infof("  [Gate] Open%s: symbol=%s, size=%s, leverage=%d", side, symbol, size, leverage)
 
-	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, nil)
+	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, orderExpTimeOpts(30*time.Second))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open %s position: %w", side, err)
 	}
@@ -201,7 +205,13 @@ func (t *GateTrader) closePosition(symbol string, quantity float64, side string)
 		logger.Infof("  [Gate] Close%s: symbol=%s, size=%s (reduce_only)", side, symbol, size)
 	}
 
-	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, nil)
+	// Full closes (including emergency close when protection is lost) omit x-gate-exptime
+	// so host/Docker clock drift or transit lag can never cause Gate to reject a close order.
+	var closeOpts *gateapi.CreateFuturesOrderOpts
+	if quantity > 0 {
+		closeOpts = orderExpTimeOpts(30 * time.Second)
+	}
+	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, closeOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to close %s position: %w", side, err)
 	}

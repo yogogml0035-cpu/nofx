@@ -435,13 +435,13 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 		at.persistDecisionAttribution(record, ctx)
 		at.persistModelUsage(record, aiDecision)
 		at.recordAICharge(record.ID)
-		at.persistMemoryUpdates(aiDecision)
+		at.persistMemoryUpdates(aiDecision, ctx)
 	}
 
 	return nil
 }
 
-func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision) {
+func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision, ctx *kernel.Context) {
 	if at.store == nil || aiDecision == nil || len(aiDecision.MemoryUpdates) == 0 {
 		return
 	}
@@ -460,18 +460,45 @@ func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision) {
 		if m.TTLMinutes > 0 {
 			expiresMs = nowMs + int64(m.TTLMinutes)*60*1000
 		}
-		if err := at.store.TraderMemory().Upsert(&store.TraderMemory{
+		mem := &store.TraderMemory{
 			TraderID:         at.id,
 			Symbol:           m.Symbol,
 			Thesis:           m.Thesis,
 			KeyLevels:        m.KeyLevels,
 			TriggerCond:      m.TriggerCond,
 			InvalidationCond: m.InvalidationCond,
+			Bias:             m.Bias,
+			SetupType:        m.SetupType,
+			WatchAbove:       m.WatchAbove,
+			WatchBelow:       m.WatchBelow,
+			WatchZoneLow:     m.WatchZoneLow,
+			WatchZoneHigh:    m.WatchZoneHigh,
 			Status:           store.MemoryStatusActive,
 			ExpiresAtMs:      expiresMs,
 			CreatedAtMs:      nowMs,
 			UpdatedAtMs:      nowMs,
-		}); err != nil {
+		}
+		// Never arm predictive entry watchpoints on a symbol this trader already holds (including one opened this cycle).
+		if m.Symbol != "" && (at.isOwnPosition(m.Symbol, "long") || at.isOwnPosition(m.Symbol, "short")) {
+			mem.WatchAbove = 0
+			mem.WatchBelow = 0
+			mem.WatchZoneLow = 0
+			mem.WatchZoneHigh = 0
+		}
+		// If a newly persisted watchpoint is already satisfied at the snapshot price, seed its cooldown
+		// so the 10s watchpoint monitor does not immediately fire a redundant back-to-back cycle.
+		if mem.HasWatchpoint() && ctx != nil && m.Symbol != "" {
+			normSym := normalizeUniverseSymbol(m.Symbol)
+			for sym, data := range ctx.MarketDataMap {
+				if data != nil && data.CurrentPrice > 0 && normalizeUniverseSymbol(sym) == normSym {
+					if _, alreadyHit := evaluateWatchpointTrigger(mem, data.CurrentPrice); alreadyHit {
+						mem.LastTriggeredAtMs = nowMs
+					}
+					break
+				}
+			}
+		}
+		if err := at.store.TraderMemory().Upsert(mem); err != nil {
 			at.logWarnf("⚠️ Failed to persist trader memory update (%s): %v", m.Symbol, err)
 		}
 	}
@@ -997,6 +1024,12 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 					KeyLevels:        m.KeyLevels,
 					TriggerCond:      m.TriggerCond,
 					InvalidationCond: m.InvalidationCond,
+					Bias:             m.Bias,
+					SetupType:        m.SetupType,
+					WatchAbove:       m.WatchAbove,
+					WatchBelow:       m.WatchBelow,
+					WatchZoneLow:     m.WatchZoneLow,
+					WatchZoneHigh:    m.WatchZoneHigh,
 					ExpiresAt:        expiresStr,
 				})
 			}
@@ -1006,17 +1039,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		} else {
 			for i := len(latestRecs) - 1; i >= 0; i-- {
 				rec := latestRecs[i]
-				summaryText := rec.ErrorMessage
-				if summaryText == "" && rec.HarnessSummary != nil {
-					summaryText = rec.HarnessSummary.DecisionKind
-				}
-				if summaryText == "" && len(rec.Decisions) > 0 {
-					parts := make([]string, 0, len(rec.Decisions))
-					for _, act := range rec.Decisions {
-						parts = append(parts, fmt.Sprintf("%s %s", act.Action, act.Symbol))
-					}
-					summaryText = strings.Join(parts, ", ")
-				}
+				summaryText := buildRecentDecisionDigest(rec)
 				ctx.RecentDecisions = append(ctx.RecentDecisions, kernel.RecentDecisionSummary{
 					CycleNumber: rec.CycleNumber,
 					Timestamp:   rec.Timestamp.UTC().Format(time.RFC3339),
@@ -1069,4 +1092,39 @@ func sortDecisionsByPriority(decisions []kernel.Decision) []kernel.Decision {
 	}
 
 	return sorted
+}
+
+func buildRecentDecisionDigest(rec *store.DecisionRecord) string {
+	if rec == nil {
+		return ""
+	}
+	if strings.TrimSpace(rec.ErrorMessage) != "" {
+		return "error: " + strings.TrimSpace(rec.ErrorMessage)
+	}
+	if len(rec.Decisions) > 0 {
+		parts := make([]string, 0, len(rec.Decisions))
+		for _, act := range rec.Decisions {
+			item := strings.TrimSpace(act.Action)
+			if sym := strings.TrimSpace(act.Symbol); sym != "" && sym != "ALL" {
+				item += " " + sym
+			}
+			if act.Confidence > 0 {
+				item += fmt.Sprintf("(conf=%d)", act.Confidence)
+			}
+			if !act.Success && act.Error != "" {
+				item += "[failed]"
+			}
+			parts = append(parts, item)
+		}
+		return strings.Join(parts, ", ")
+	}
+	for _, line := range rec.ExecutionLog {
+		if strings.HasPrefix(line, "REJECTED decision") {
+			return line
+		}
+	}
+	if rec.HarnessSummary != nil && strings.TrimSpace(rec.HarnessSummary.DecisionKind) != "" {
+		return rec.HarnessSummary.DecisionKind
+	}
+	return "wait"
 }

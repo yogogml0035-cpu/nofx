@@ -17,12 +17,18 @@ const DefaultCompactRecentBars = 8
 
 // CompactMemory is the read-only view of an active cross-cycle trader memory passed into prompts.
 type CompactMemory struct {
-	Symbol           string `json:"symbol,omitempty"`
-	Thesis           string `json:"thesis"`
-	KeyLevels        string `json:"key_levels,omitempty"`
-	TriggerCond      string `json:"trigger_cond,omitempty"`
-	InvalidationCond string `json:"invalidation_cond,omitempty"`
-	ExpiresAt        string `json:"expires_at,omitempty"`
+	Symbol           string  `json:"symbol,omitempty"`
+	Thesis           string  `json:"thesis"`
+	KeyLevels        string  `json:"key_levels,omitempty"`
+	TriggerCond      string  `json:"trigger_cond,omitempty"`
+	InvalidationCond string  `json:"invalidation_cond,omitempty"`
+	Bias             string  `json:"bias,omitempty"`
+	SetupType        string  `json:"setup_type,omitempty"`
+	WatchAbove       float64 `json:"watch_above,omitempty"`
+	WatchBelow       float64 `json:"watch_below,omitempty"`
+	WatchZoneLow     float64 `json:"watch_zone_low,omitempty"`
+	WatchZoneHigh    float64 `json:"watch_zone_high,omitempty"`
+	ExpiresAt        string  `json:"expires_at,omitempty"`
 }
 
 // ClosedBarWindow extracts all verified closed bars (excluding any trailing forming bar).
@@ -95,10 +101,24 @@ func volumeRatio20(bars []market.KlineBar) float64 {
 	return last / (sum / float64(count))
 }
 
+func formatCompactUSD(v float64) string {
+	abs := math.Abs(v)
+	switch {
+	case abs >= 1e9:
+		return fmt.Sprintf("%.2fB", v/1e9)
+	case abs >= 1e6:
+		return fmt.Sprintf("%.2fM", v/1e6)
+	case abs >= 1e3:
+		return fmt.Sprintf("%.1fK", v/1e3)
+	default:
+		return fmt.Sprintf("%.0f", v)
+	}
+}
+
 // RenderCompactUserPrompt builds the default bounded-harness input prompt:
-// compact multi-timeframe closed-bar structural summaries + recent window +
-// account/positions/effective protection snapshot + active cross-cycle memories.
-// Full raw historical kline slices remain available via read-only forensic tools.
+// compact multi-timeframe closed-bar structural summaries + regime + derivatives +
+// recent window + account/risk budget/positions/effective protection snapshot +
+// active cross-cycle memories & watchpoints + recent trades/cycles digest.
 func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories []CompactMemory, recentBars int) string {
 	if ctx == nil {
 		return ""
@@ -120,6 +140,21 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 		ctx.Account.Principal, ctx.Account.TotalEquity, ctx.Account.AvailableBalance,
 		ctx.Account.UnrealizedPnL, ctx.Account.MarginUsedPct, ctx.Account.PositionCount))
 
+	if cfg != nil && ctx.Account.Principal > 0 {
+		posPct := cfg.RiskControl.PositionPercent
+		if posPct <= 0 {
+			posPct = store.DefaultPositionPercent
+		}
+		if notional, err := openNotional(ctx.Account.Principal, posPct); err == nil && notional > 0 {
+			maxLoss := ctx.Account.Principal * MaxLossPercentOfPrincipal / 100
+			maxSLDistPct := maxLoss / notional * 100
+			sb.WriteString(fmt.Sprintf(
+				"Risk: notional=%.2f max_sl=%.2f(%.0f%%,<=%.2f%%) lev<=%dx/%dx max_pos=%d\n",
+				notional, maxLoss, MaxLossPercentOfPrincipal, maxSLDistPct,
+				cfg.RiskControl.BTCETHMaxLeverage, cfg.RiskControl.AltcoinMaxLeverage, cfg.RiskControl.MaxPositions))
+		}
+	}
+
 	if len(ctx.Positions) > 0 {
 		sb.WriteString("\n## Open Positions & Effective Protection\n")
 		for _, pos := range ctx.Positions {
@@ -134,10 +169,35 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 				partial = fmt.Sprintf("unavailable (%s)", reason)
 			}
 			sb.WriteString(fmt.Sprintf(
-				"- %s %s qty=%.6g entry=%.6g mark=%.6g lev=%dx uPnL=%+.4f (%.2f%%) prot=%s coverage=%v SL=%.6g TP=%.6g partial_close=%s",
+				"- %s %s qty=%.6g entry=%.6g mark=%.6g lev=%dx uPnL=%+.4f (%.2f%% peak=%.1f%%) prot=%s coverage=%v SL=%.6g TP=%.6g partial_close=%s",
 				pos.Symbol, strings.ToUpper(pos.Side), pos.Quantity, pos.EntryPrice, pos.MarkPrice,
-				pos.Leverage, pos.UnrealizedPnL, pos.UnrealizedPnLPct, status, pos.ProtectionCoverageValid,
+				pos.Leverage, pos.UnrealizedPnL, pos.UnrealizedPnLPct, pos.PeakPnLPct, status, pos.ProtectionCoverageValid,
 				pos.StopLoss, pos.TakeProfit, partial))
+			if pos.EntryPrice > 0 && pos.MarkPrice > 0 {
+				isShort := strings.EqualFold(pos.Side, "short")
+				// Approximate breakeven after 0.10% round-trip Gate taker fee.
+				be := pos.EntryPrice * 1.001
+				if isShort {
+					be = pos.EntryPrice * 0.999
+				}
+				sb.WriteString(fmt.Sprintf(" be=%.6g", be))
+				if pos.StopLoss > 0 {
+					riskDist := math.Abs(pos.EntryPrice - pos.StopLoss)
+					if riskDist > 0 {
+						pnlDist := pos.MarkPrice - pos.EntryPrice
+						if isShort {
+							pnlDist = pos.EntryPrice - pos.MarkPrice
+						}
+						sb.WriteString(fmt.Sprintf(" R=%+.2f", pnlDist/riskDist))
+					}
+					distSL := math.Abs(pos.MarkPrice-pos.StopLoss) / pos.MarkPrice * 100
+					sb.WriteString(fmt.Sprintf(" dist_sl=%.2f%%", distSL))
+				}
+				if pos.TakeProfit > 0 {
+					distTP := math.Abs(pos.TakeProfit-pos.MarkPrice) / pos.MarkPrice * 100
+					sb.WriteString(fmt.Sprintf(" dist_tp=%.2f%%", distTP))
+				}
+			}
 			if pos.ProtectionUnavailableReason != "" {
 				sb.WriteString(fmt.Sprintf(" reason=%q", pos.ProtectionUnavailableReason))
 			}
@@ -187,21 +247,36 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 
 	if len(memories) > 0 {
 		sb.WriteString("\n## Active Cross-Cycle Memories\n")
-		sb.WriteString("Check these prior levels/triggers against the latest closed bars before re-deriving a full thesis from scratch.\n")
+		sb.WriteString("Check these prior levels/watchpoints against the latest closed bars before re-deriving a thesis.\n")
 		for _, m := range memories {
 			sym := m.Symbol
 			if sym == "" {
 				sym = "GLOBAL"
 			}
 			sb.WriteString(fmt.Sprintf("- [%s] thesis=%q", sym, m.Thesis))
+			if m.Bias != "" {
+				sb.WriteString(fmt.Sprintf(" bias=%s", m.Bias))
+			}
+			if m.SetupType != "" {
+				sb.WriteString(fmt.Sprintf(" setup_type=%s", m.SetupType))
+			}
 			if m.KeyLevels != "" {
-				sb.WriteString(fmt.Sprintf(" levels=%s", m.KeyLevels))
+				sb.WriteString(fmt.Sprintf(" key_levels=%s", m.KeyLevels))
+			}
+			if m.WatchZoneLow > 0 && m.WatchZoneHigh > 0 {
+				sb.WriteString(fmt.Sprintf(" watch_zone=[%.6g,%.6g]", m.WatchZoneLow, m.WatchZoneHigh))
+			}
+			if m.WatchAbove > 0 {
+				sb.WriteString(fmt.Sprintf(" watch_above=%.6g", m.WatchAbove))
+			}
+			if m.WatchBelow > 0 {
+				sb.WriteString(fmt.Sprintf(" watch_below=%.6g", m.WatchBelow))
 			}
 			if m.TriggerCond != "" {
-				sb.WriteString(fmt.Sprintf(" trigger=%q", m.TriggerCond))
+				sb.WriteString(fmt.Sprintf(" trigger_cond=%q", m.TriggerCond))
 			}
 			if m.InvalidationCond != "" {
-				sb.WriteString(fmt.Sprintf(" invalidation=%q", m.InvalidationCond))
+				sb.WriteString(fmt.Sprintf(" invalidation_cond=%q", m.InvalidationCond))
 			}
 			if m.ExpiresAt != "" {
 				sb.WriteString(fmt.Sprintf(" expires=%s", m.ExpiresAt))
@@ -217,7 +292,7 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 	sort.Strings(symbols)
 
 	sb.WriteString("\n## Compact Closed-Bar Market Summary\n")
-	sb.WriteString(fmt.Sprintf("Structure and volume rules may cite ONLY CLOSED bars (never forming tail bars). Each timeframe below already includes the latest %d closed bars plus price, chg1h/chg4h, funding, oi_usd, oi_avg, pos20/dist20, swing20/60, and indicators. Call read-only tools ONLY for data NOT already shown (e.g. offset >= %d older closed bars, full trade history, or detailed position protection metadata).\n", recentBars, recentBars))
+	sb.WriteString(fmt.Sprintf("Use ONLY CLOSED bars (never forming tail bars); each TF shows latest %d closed bars + regime/indicators. Call tools only for offset>=%d bars, L2 book, `simulate_trade_plan`, or coin intel.\n", recentBars, recentBars))
 
 	tfOrder := []string{"10s", "1m", "5m", "15m", "30m", "1h", "4h", "8h", "1d", "7d", "1w", "30d"}
 	for _, sym := range symbols {
@@ -237,7 +312,39 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 				sb.WriteString(fmt.Sprintf(" oi_avg=%.0f oi_vs_avg=%+.1f%%", data.OpenInterest.Average, oiDelta))
 			}
 		}
+		if data.Ticker != nil {
+			if data.Ticker.BasisBps != 0 || data.Ticker.SpreadBps > 0 {
+				sb.WriteString(fmt.Sprintf(" | basis=%+.1fbps spread=%.1fbps", data.Ticker.BasisBps, data.Ticker.SpreadBps))
+			}
+		}
+		if d := data.Derivatives; d != nil {
+			var derivParts []string
+			takerLSR := d.TakerLSR5m
+			if takerLSR <= 0 {
+				takerLSR = d.TakerLSR1h
+			}
+			if takerLSR > 0 {
+				derivParts = append(derivParts, fmt.Sprintf("taker_lsr=%.2f", takerLSR))
+			}
+			if d.TopLSRSize > 0 {
+				derivParts = append(derivParts, fmt.Sprintf("top_lsr=%.2f", d.TopLSRSize))
+			}
+			if d.OIChange1hPct != 0 {
+				derivParts = append(derivParts, fmt.Sprintf("oi1h=%+.2f%%", d.OIChange1hPct))
+			}
+			if d.LiqLong1hUSD > 0 || d.LiqShort1hUSD > 0 {
+				derivParts = append(derivParts, fmt.Sprintf("liq1h=L$%s/S$%s", formatCompactUSD(d.LiqLong1hUSD), formatCompactUSD(d.LiqShort1hUSD)))
+			}
+			if len(derivParts) > 0 {
+				sb.WriteString(" | " + strings.Join(derivParts, " "))
+			}
+		}
 		sb.WriteByte('\n')
+
+		regime := SummarizeCoinRegime(data)
+		if len(regime.Timeframes) > 0 {
+			sb.WriteString("  Regime: " + FormatCompactRegimeLine(regime) + "\n")
+		}
 
 		ordered := make([]string, 0, len(data.TimeframeData))
 		for _, tf := range tfOrder {
@@ -285,8 +392,8 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 			if v, ok := alignedFloatAt(series.MACDValues, klineLen, idx); ok {
 				metrics = append(metrics, fmt.Sprintf("macd=%.4g", v))
 			}
-			if series.ATR14 > 0 {
-				metrics = append(metrics, fmt.Sprintf("atr14=%.6g", series.ATR14))
+			if atr := closedBarATR14(series, closedBars, ev); atr > 0 {
+				metrics = append(metrics, fmt.Sprintf("atr14=%.6g", atr))
 			}
 			if u, ok := alignedFloatAt(series.BOLLUpper, klineLen, idx); ok {
 				if l, okL := alignedFloatAt(series.BOLLLower, klineLen, idx); okL {
@@ -352,6 +459,26 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 				r.NetPnL, r.PnLPct, basis, r.GrossPnL, r.EntryFee, r.ExitFee, r.FundingFee,
 				hold, exitSrc, basisRef))
 		}
+	} else {
+		// Emit explicit 0-trade line + last 3 cycle digests so the model does not waste a
+		// whole round calling get_recent_trades_and_decisions just to confirm no prior stop-outs.
+		sb.WriteString("\n## Recent\nclosed_trades=0")
+		if len(ctx.RecentDecisions) > 0 {
+			limit := len(ctx.RecentDecisions)
+			if limit > 3 {
+				limit = 3
+			}
+			parts := make([]string, 0, limit)
+			for _, d := range ctx.RecentDecisions[:limit] {
+				sum := strings.TrimSpace(d.Summary)
+				if sum == "" {
+					sum = "wait"
+				}
+				parts = append(parts, fmt.Sprintf("#%d=%s", d.CycleNumber, sum))
+			}
+			sb.WriteString(" cycles=[" + strings.Join(parts, ", ") + "]")
+		}
+		sb.WriteByte('\n')
 	}
 	return sb.String()
 }

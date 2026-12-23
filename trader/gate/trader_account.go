@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"nofx/trader/types"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/antihax/optional"
@@ -13,6 +14,28 @@ import (
 
 // balanceCurrency 本金与可用于合约额度的计价币种（钱包总额接口的换算目标、合约的结算币种）
 const balanceCurrency = "USDT"
+
+func cloneMap(src map[string]interface{}) map[string]interface{} {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]interface{}, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func clonePositionMaps(src []map[string]interface{}) []map[string]interface{} {
+	if src == nil {
+		return nil
+	}
+	dst := make([]map[string]interface{}, len(src))
+	for i, m := range src {
+		dst[i] = cloneMap(m)
+	}
+	return dst
+}
 
 // GetBalance 按统一账户的口径取数（计划文档第 5 节）：
 //
@@ -26,21 +49,37 @@ func (t *GateTrader) GetBalance() (map[string]interface{}, error) {
 	// Check cache
 	t.balanceCacheMutex.RLock()
 	if t.cachedBalance != nil && time.Since(t.balanceCacheTime) < t.cacheDuration {
-		cached := t.cachedBalance
+		cached := cloneMap(t.cachedBalance)
 		t.balanceCacheMutex.RUnlock()
 		return cached, nil
 	}
 	t.balanceCacheMutex.RUnlock()
 
-	wallet, _, err := t.client.WalletApi.GetTotalBalance(t.ctx, &gateapi.GetTotalBalanceOpts{
-		Currency: optional.NewString(balanceCurrency),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to get wallet total balance: %w", err)
+	var (
+		wallet      gateapi.TotalBalance
+		walletErr   error
+		accounts    gateapi.FuturesAccount
+		accountsErr error
+		wg          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		wallet, _, walletErr = t.client.WalletApi.GetTotalBalance(t.ctx, &gateapi.GetTotalBalanceOpts{
+			Currency: optional.NewString(balanceCurrency),
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		accounts, _, accountsErr = t.client.FuturesApi.ListFuturesAccounts(t.ctx, "usdt")
+	}()
+	wg.Wait()
+
+	if walletErr != nil {
+		return nil, fmt.Errorf("failed to get wallet total balance: %w", walletErr)
 	}
-	accounts, _, err := t.client.FuturesApi.ListFuturesAccounts(t.ctx, "usdt")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get futures account: %w", err)
+	if accountsErr != nil {
+		return nil, fmt.Errorf("failed to get futures account: %w", accountsErr)
 	}
 
 	principal, err := walletPrincipal(&wallet.Total)
@@ -64,7 +103,7 @@ func (t *GateTrader) GetBalance() (map[string]interface{}, error) {
 
 	// Update cache
 	t.balanceCacheMutex.Lock()
-	t.cachedBalance = result
+	t.cachedBalance = cloneMap(result)
 	t.balanceCacheTime = time.Now()
 	t.balanceCacheMutex.Unlock()
 
@@ -116,7 +155,7 @@ func (t *GateTrader) GetPositions() ([]map[string]interface{}, error) {
 	// Check cache
 	t.positionsCacheMutex.RLock()
 	if t.cachedPositions != nil && time.Since(t.positionsCacheTime) < t.cacheDuration {
-		cached := t.cachedPositions
+		cached := clonePositionMaps(t.cachedPositions)
 		t.positionsCacheMutex.RUnlock()
 		return cached, nil
 	}
@@ -191,7 +230,7 @@ func (t *GateTrader) GetPositions() ([]map[string]interface{}, error) {
 
 	// Update cache
 	t.positionsCacheMutex.Lock()
-	t.cachedPositions = result
+	t.cachedPositions = clonePositionMaps(result)
 	t.positionsCacheTime = time.Now()
 	t.positionsCacheMutex.Unlock()
 

@@ -11,10 +11,48 @@ type Data struct {
 	CurrentEMA20  float64
 	CurrentMACD   float64
 	CurrentRSI7   float64
-	OpenInterest  *OIData  // USD 计价持仓量；nil = 不可用
-	FundingRate   *float64 // 最近已结算资金费率；nil = 不可用
+	OpenInterest  *OIData             // USD 计价持仓量；nil = 不可用
+	FundingRate   *float64            // 最近已结算资金费率；nil = 不可用
+	Derivatives   *DerivativesMetrics // 衍生品微观结构（来自 Gate contract_stats，零额外请求）
+	Ticker        *TickerMetrics      // 实时盘口 BBO、基差与 24h 指标（来自 Gate tickers）
 	// Multi-timeframe data (new)
 	TimeframeData map[string]*TimeframeSeriesData `json:"timeframe_data,omitempty"`
+}
+
+// DerivativesMetrics captures Gate futures derivatives microstructure parsed from
+// the already-fetched 5m×12 contract_stats window (zero extra API requests).
+type DerivativesMetrics struct {
+	OIChange1hPct   float64 `json:"oi_change_1h_pct"`
+	TakerLSR5m      float64 `json:"taker_lsr_5m,omitempty"`
+	TakerLSR1h      float64 `json:"taker_lsr_1h,omitempty"`
+	AccountLSR      float64 `json:"account_lsr,omitempty"`
+	TopLSRAccount   float64 `json:"top_lsr_account,omitempty"`
+	TopLSRSize      float64 `json:"top_lsr_size,omitempty"`
+	LiqLong1hUSD    float64 `json:"liq_long_1h_usd,omitempty"`
+	LiqShort1hUSD   float64 `json:"liq_short_1h_usd,omitempty"`
+	MarkPrice       float64 `json:"mark_price,omitempty"`
+	LongUsers       int64   `json:"long_users,omitempty"`
+	ShortUsers      int64   `json:"short_users,omitempty"`
+	WindowSamples   int     `json:"window_samples,omitempty"`
+}
+
+// TickerMetrics captures live BBO, basis, mark/last spread, and 24h stats from Gate tickers.
+type TickerMetrics struct {
+	Last             float64 `json:"last"`
+	MarkPrice        float64 `json:"mark_price,omitempty"`
+	IndexPrice       float64 `json:"index_price,omitempty"`
+	BasisBps         float64 `json:"basis_bps,omitempty"`     // (last - index) / index * 10000
+	MarkDiffBps      float64 `json:"mark_diff_bps,omitempty"` // (last - mark) / mark * 10000
+	HighestBid       float64 `json:"highest_bid,omitempty"`
+	HighestBidSize   float64 `json:"highest_bid_size,omitempty"`
+	LowestAsk        float64 `json:"lowest_ask,omitempty"`
+	LowestAskSize    float64 `json:"lowest_ask_size,omitempty"`
+	SpreadBps        float64 `json:"spread_bps,omitempty"` // (ask - bid) / mid * 10000
+	High24h          float64 `json:"high_24h,omitempty"`
+	Low24h           float64 `json:"low_24h,omitempty"`
+	ChangePercent24h float64 `json:"change_percent_24h,omitempty"`
+	QuoteVolume24h   float64 `json:"quote_volume_24h,omitempty"`
+	FundingRate      float64 `json:"funding_rate,omitempty"`
 }
 
 // KlineBar single kline bar with OHLCV data

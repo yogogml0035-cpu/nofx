@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,16 @@ type ContractSpec struct {
 	// PriceTick 触发价的最小价格步长（order_price_round）。条件单的触发价必须是它的整数倍：
 	// 不对齐时交易所会接受随单 tpsl 字段却不创建条件单（F44 真实探针）
 	PriceTick string
+
+	// 可选的合约状态与风控元数据（由 contractSpecFromGate 从 Gate Contract 填充；
+	// 最小测试 mock 未提供时保持零值，不做阻断）。
+	Status            string  // trading / prelaunch / delisting / delisted / circuit_breaker
+	InDelisting       bool    // 下架过渡或已下架标记
+	LeverageMin       int     // 合约最小杠杆（0 表示未知）
+	LeverageMax       int     // 合约最大杠杆（0 表示未知）
+	OrderPriceDeviate float64 // 下单价相对标记价允许的最大偏离比例（0 表示未知）
+	TakerFeeRate      float64 // Taker 手续费率（0 表示未知）
+	MakerFeeRate      float64 // Maker 手续费率（0 表示未知）
 
 	multiplier *big.Rat
 	step       *big.Rat
@@ -133,11 +144,80 @@ func NewContractSpec(name, quantoMultiplier, orderSizeMin, orderSizeMax, marketO
 	}, nil
 }
 
-// contractSpecFromGate 把 SDK 返回的合约信息转换为 ContractSpec
+// contractSpecFromGate 把 SDK 返回的合约信息转换为 ContractSpec。
+// 可选数值字段非空时严格解析（fail-closed，不静默回落 0）。
 func contractSpecFromGate(contract *gateapi.Contract) (ContractSpec, error) {
-	return NewContractSpec(
+	spec, err := NewContractSpec(
 		contract.Name, contract.QuantoMultiplier, contract.OrderSizeMin, contract.OrderSizeMax,
 		contract.MarketOrderSizeMax, contract.OrderPriceRound, contract.EnableDecimal)
+	if err != nil {
+		return ContractSpec{}, err
+	}
+	spec.Status = strings.ToLower(strings.TrimSpace(contract.Status))
+	spec.InDelisting = contract.InDelisting
+	if raw := strings.TrimSpace(contract.LeverageMin); raw != "" {
+		v, err := positiveIntField("leverage_min", raw)
+		if err != nil {
+			return ContractSpec{}, fmt.Errorf("contract %s: %w", contract.Name, err)
+		}
+		spec.LeverageMin = v
+	}
+	if raw := strings.TrimSpace(contract.LeverageMax); raw != "" {
+		v, err := positiveIntField("leverage_max", raw)
+		if err != nil {
+			return ContractSpec{}, fmt.Errorf("contract %s: %w", contract.Name, err)
+		}
+		spec.LeverageMax = v
+	}
+	if raw := strings.TrimSpace(contract.OrderPriceDeviate); raw != "" {
+		r, err := parseDecimal("order_price_deviate", raw)
+		if err != nil || r.Sign() <= 0 {
+			return ContractSpec{}, fmt.Errorf("contract %s: invalid order_price_deviate %q", contract.Name, raw)
+		}
+		spec.OrderPriceDeviate = ratFloat(r)
+	}
+	if raw := strings.TrimSpace(contract.TakerFeeRate); raw != "" {
+		r, err := parseDecimal("taker_fee_rate", raw)
+		if err != nil {
+			return ContractSpec{}, fmt.Errorf("contract %s: %w", contract.Name, err)
+		}
+		spec.TakerFeeRate = ratFloat(r)
+	}
+	if raw := strings.TrimSpace(contract.MakerFeeRate); raw != "" {
+		r, err := parseDecimal("maker_fee_rate", raw)
+		if err != nil {
+			return ContractSpec{}, fmt.Errorf("contract %s: %w", contract.Name, err)
+		}
+		spec.MakerFeeRate = ratFloat(r)
+	}
+	return spec, nil
+}
+
+// ValidateTradableForOpen 拒绝在下架、预上线或熔断合约上开新仓（fail-closed）。
+func (s ContractSpec) ValidateTradableForOpen() error {
+	if s.InDelisting {
+		return fmt.Errorf("contract %s is in delisting and cannot accept new positions", s.Name)
+	}
+	switch s.Status {
+	case "", "trading":
+		return nil
+	default:
+		return fmt.Errorf("contract %s status is %q (not trading); refusing to open", s.Name, s.Status)
+	}
+}
+
+// ValidateLeverage 在合约已声明杠杆区间时提前校验杠杆，避免无效请求触达交易所。
+func (s ContractSpec) ValidateLeverage(leverage int) error {
+	if leverage < 1 {
+		return nil
+	}
+	if s.LeverageMin > 0 && leverage < s.LeverageMin {
+		return fmt.Errorf("contract %s leverage %dx is below contract minimum %dx", s.Name, leverage, s.LeverageMin)
+	}
+	if s.LeverageMax > 0 && leverage > s.LeverageMax {
+		return fmt.Errorf("contract %s leverage %dx exceeds contract maximum %dx", s.Name, leverage, s.LeverageMax)
+	}
+	return nil
 }
 
 // check 确认元数据经过构造函数；零值的 ContractSpec 不能参与换算

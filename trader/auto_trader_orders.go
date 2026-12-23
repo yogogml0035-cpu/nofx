@@ -416,6 +416,12 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 
 	// 成交即登记归属：Gate 的持仓记录要等 OrderSync 落库，这段时间模型仍必须看得到、管得了这个仓位
 	at.markSelfOpened(decision.Symbol, strings.ToLower(side))
+	// Disarm numeric watchpoints on this symbol now that a position is open (preserve thesis until close).
+	if at.store != nil {
+		if err := at.store.TraderMemory().ClearWatchpoint(at.id, decision.Symbol); err != nil {
+			at.logWarnf("⚠️ Failed to clear watchpoint after open (%s): %v", decision.Symbol, err)
+		}
+	}
 
 	actionRecord.OrderID, err = strconv.ParseInt(result.OrderID, 10, 64)
 	if err != nil {

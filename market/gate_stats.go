@@ -13,12 +13,24 @@ import (
 var gateFuturesBaseURL = "https://api.gateio.ws/api/v4"
 
 // gateContractStat GET /futures/usdt/contract_stats 单期统计。
-// open_interest_usd 为 USD 计价的持仓量价值；last_funding_rate 为该期时点最近一次已结算资金费率。
 // 数值字段用 json.Number：Gate 不带 X-Gate-Size-Decimal 头时返回 JSON number，带 `:1` 时返回字符串。
 type gateContractStat struct {
 	Time            int64       `json:"time"`
 	OpenInterestUSD json.Number `json:"open_interest_usd"`
 	LastFundingRate json.Number `json:"last_funding_rate"`
+	LsrTaker        json.Number `json:"lsr_taker"`
+	LsrAccount      json.Number `json:"lsr_account"`
+	TopLsrAccount   json.Number `json:"top_lsr_account"`
+	TopLsrSize      json.Number `json:"top_lsr_size"`
+	LongTakerSize   json.Number `json:"long_taker_size"`
+	ShortTakerSize  json.Number `json:"short_taker_size"`
+	LongLiqUsd      json.Number `json:"long_liq_usd"`
+	LongLiqUsdNew   json.Number `json:"long_liq_usd_new"`
+	ShortLiqUsd     json.Number `json:"short_liq_usd"`
+	ShortLiqUsdNew  json.Number `json:"short_liq_usd_new"`
+	MarkPrice       json.Number `json:"mark_price"`
+	LongUsers       json.Number `json:"long_users"`
+	ShortUsers      json.Number `json:"short_users"`
 }
 
 // toGateContractSymbol 把内部符号（BTCUSDT / BTC_USDT / BTC-USDTSWAP）转成 Gate 合约名（BTC_USDT）。
@@ -91,16 +103,107 @@ func statsOpenInterest(stats []gateContractStat, contract string) (*OIData, erro
 	return &OIData{Latest: latestOI, Average: sum / float64(count)}, nil
 }
 
-// getGateOpenInterestAndFunding 从 Gate USDT 永续合约统计接口获取持仓量与资金费率。
-// 任一环节失败即返回 error，调用方据此把 OI 与资金费率置为不可用（nil）。
-func getGateOpenInterestAndFunding(symbol string) (*OIData, *float64, error) {
+func optionalStatFloat(n json.Number) float64 {
+	if string(n) == "" {
+		return 0
+	}
+	v, err := n.Float64()
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func optionalStatInt64(n json.Number) int64 {
+	if string(n) == "" {
+		return 0
+	}
+	if v, err := n.Int64(); err == nil {
+		return v
+	}
+	if f, err := n.Float64(); err == nil {
+		return int64(f)
+	}
+	return 0
+}
+
+// buildDerivativesMetrics extracts 1h orderflow, whale positioning, liquidation cascade,
+// and OI velocity from the already-fetched 5m×12 Gate contract_stats payload.
+func buildDerivativesMetrics(stats []gateContractStat) *DerivativesMetrics {
+	if len(stats) == 0 {
+		return nil
+	}
+	earliest := stats[0]
+	latest := stats[0]
+	var longTakerSum, shortTakerSum float64
+	var longLiqSum, shortLiqSum float64
+	for _, s := range stats {
+		if s.Time > latest.Time {
+			latest = s
+		}
+		if s.Time < earliest.Time {
+			earliest = s
+		}
+		if v := optionalStatFloat(s.LongTakerSize); v > 0 {
+			longTakerSum += v
+		}
+		if v := optionalStatFloat(s.ShortTakerSize); v > 0 {
+			shortTakerSum += v
+		}
+		ll := optionalStatFloat(s.LongLiqUsdNew)
+		if ll <= 0 {
+			ll = optionalStatFloat(s.LongLiqUsd)
+		}
+		if ll > 0 {
+			longLiqSum += ll
+		}
+		sl := optionalStatFloat(s.ShortLiqUsdNew)
+		if sl <= 0 {
+			sl = optionalStatFloat(s.ShortLiqUsd)
+		}
+		if sl > 0 {
+			shortLiqSum += sl
+		}
+	}
+
+	m := &DerivativesMetrics{
+		TakerLSR5m:    optionalStatFloat(latest.LsrTaker),
+		AccountLSR:    optionalStatFloat(latest.LsrAccount),
+		TopLSRAccount: optionalStatFloat(latest.TopLsrAccount),
+		TopLSRSize:    optionalStatFloat(latest.TopLsrSize),
+		LiqLong1hUSD:  longLiqSum,
+		LiqShort1hUSD: shortLiqSum,
+		MarkPrice:     optionalStatFloat(latest.MarkPrice),
+		LongUsers:     optionalStatInt64(latest.LongUsers),
+		ShortUsers:    optionalStatInt64(latest.ShortUsers),
+		WindowSamples: len(stats),
+	}
+	if shortTakerSum > 0 && longTakerSum > 0 {
+		m.TakerLSR1h = longTakerSum / shortTakerSum
+	}
+	if earliestOI := optionalStatFloat(earliest.OpenInterestUSD); earliestOI > 0 {
+		if latestOI := optionalStatFloat(latest.OpenInterestUSD); latestOI > 0 {
+			m.OIChange1hPct = (latestOI - earliestOI) / earliestOI * 100
+		}
+	}
+	if m.TakerLSR5m == 0 && m.TakerLSR1h == 0 && m.AccountLSR == 0 &&
+		m.TopLSRAccount == 0 && m.TopLSRSize == 0 &&
+		m.LiqLong1hUSD == 0 && m.LiqShort1hUSD == 0 && m.OIChange1hPct == 0 && m.MarkPrice == 0 {
+		return nil
+	}
+	return m
+}
+
+// getGateOpenInterestAndFundingWithDerivatives 从 Gate USDT 永续合约统计接口获取持仓量、
+// 资金费率以及同响应内的衍生品微观结构（零额外 HTTP 请求）。
+func getGateOpenInterestAndFundingWithDerivatives(symbol string) (*OIData, *float64, *DerivativesMetrics, error) {
 	stats, contract, err := fetchGateContractStats(symbol)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	oi, err := statsOpenInterest(stats, contract)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	latest := stats[0]
 	for _, s := range stats {
@@ -110,9 +213,16 @@ func getGateOpenInterestAndFunding(symbol string) (*OIData, *float64, error) {
 	}
 	rate, err := latest.LastFundingRate.Float64()
 	if err != nil {
-		return nil, nil, fmt.Errorf("gate contract_stats last_funding_rate invalid for %s: %w", contract, err)
+		return nil, nil, nil, fmt.Errorf("gate contract_stats last_funding_rate invalid for %s: %w", contract, err)
 	}
-	return oi, &rate, nil
+	return oi, &rate, buildDerivativesMetrics(stats), nil
+}
+
+// getGateOpenInterestAndFunding 从 Gate USDT 永续合约统计接口获取持仓量与资金费率。
+// 任一环节失败即返回 error，调用方据此把 OI 与资金费率置为不可用（nil）。
+func getGateOpenInterestAndFunding(symbol string) (*OIData, *float64, error) {
+	oi, rate, _, err := getGateOpenInterestAndFundingWithDerivatives(symbol)
+	return oi, rate, err
 }
 
 // errorBodySnippet 截取响应体片段用于错误信息，避免把整页 5xx HTML 写进日志。

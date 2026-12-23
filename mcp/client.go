@@ -1014,10 +1014,9 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 
 	if len(req.Tools) > 0 {
 		requestBody["tools"] = req.Tools
-	}
-
-	if req.ToolChoice != "" {
-		requestBody["tool_choice"] = req.ToolChoice
+		if req.ToolChoice != "" {
+			requestBody["tool_choice"] = req.ToolChoice
+		}
 	}
 
 	if req.Stream {

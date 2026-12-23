@@ -117,15 +117,15 @@ func (e *StrategyEngine) BuildSystemPrompt(principal float64, variant string) st
 	}
 
 	if zh {
-		sb.WriteString("# 🔎 有界只读取证工具与跨周期记忆\n\n")
-		sb.WriteString("- 首轮仅提供精简已收盘结构摘要与最近 K 线窗口。常规无机会周期请在首轮直接输出 `wait` / `[]` 结束。\n")
-		sb.WriteString("- 仅当需要更多历史已收盘证据时，调用只读工具（`get_closed_klines_slice`、`get_contract_metrics`、`get_positions_and_protection`、`get_recent_trades_and_decisions`、`get_trader_memory`）；严禁请求或假设存在下单/改风控工具。\n")
-		sb.WriteString("- 可选在最终回复末尾追加 `<memory>[{\"symbol\":\"BTCUSDT\",\"thesis\":\"...\",\"key_levels\":\"...\",\"trigger_cond\":\"...\",\"invalidation_cond\":\"...\",\"ttl_minutes\":240}]</memory>` 保存有过期时间的结构化观察；不得写入密钥或无依据猜测。\n\n")
+		sb.WriteString("# 🔎 只读工具与预警记忆\n\n")
+		sb.WriteString("- 首轮已含已收盘结构、`Regime`、衍生品、`Risk` 与成交摘要；无机会首轮直接 `wait`（附 `reasoning`）。\n")
+		sb.WriteString("- 开仓前优先并行调 `simulate_trade_plan` 与 `get_order_book_and_flow`；其余只读工具按需调用。\n")
+		sb.WriteString("- 按 `Regime` 选已收盘 `structure_timeframe`（`5m`/`15m`/`1h`/`4h`）并复制 `closed_at`；等点位可追加 `<memory>[{\"symbol\",\"bias\",\"setup_type\",\"thesis\",\"watch_zone_low\",\"watch_zone_high\",\"watch_above\",\"watch_below\",\"trigger_cond\",\"invalidation_cond\",\"ttl_minutes\"}]</memory>`（10s 哨兵触及唤醒）。\n\n")
 	} else {
-		sb.WriteString("# 🔎 Bounded Read-Only Tools & Cross-Cycle Memory\n\n")
-		sb.WriteString("- The initial prompt supplies a compact closed-bar summary and recent closed window. On routine no-opportunity cycles, exit in round 1 with structured `wait` / `[]`.\n")
-		sb.WriteString("- Call read-only tools (`get_closed_klines_slice`, `get_contract_metrics`, `get_positions_and_protection`, `get_recent_trades_and_decisions`, `get_trader_memory`) only when deeper closed evidence is needed; no write or order tools exist.\n")
-		sb.WriteString("- Optionally append `<memory>[{\"symbol\":\"BTCUSDT\",\"thesis\":\"...\",\"key_levels\":\"...\",\"trigger_cond\":\"...\",\"invalidation_cond\":\"...\",\"ttl_minutes\":240}]</memory>` to persist time-bounded structured hypotheses (never credentials or speculation).\n\n")
+		sb.WriteString("# 🔎 Read-Only Tools & Watchpoints\n\n")
+		sb.WriteString("- Prompt includes closed structure, `Regime`, derivatives, `Risk`, and trades digest; exit round 1 with `wait` + `reasoning` when no edge.\n")
+		sb.WriteString("- Before opening, prefer `simulate_trade_plan` + `get_order_book_and_flow`; call other read-only tools only if needed.\n")
+		sb.WriteString("- Pick any closed `structure_timeframe` (`5m`/`15m`/`1h`/`4h`) + `closed_at`. To wait for a zone/level, append `<memory>[{\"symbol\",\"bias\",\"setup_type\",\"thesis\",\"watch_zone_low\",\"watch_zone_high\",\"watch_above\",\"watch_below\",\"trigger_cond\",\"invalidation_cond\",\"ttl_minutes\"}]</memory>` (10s monitor wakes on hit).\n\n")
 	}
 
 	// 7. Output format — schema spec stays in English (this is a parser
@@ -307,12 +307,12 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 		if riskControl.BTCETHMaxLeverage > lev {
 			lev = riskControl.BTCETHMaxLeverage
 		}
-		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"open_long\", \"leverage\": %d, \"stop_loss\": 0, \"take_profit\": 0, \"confidence\": 85},\n", primarySymbol, lev))
-		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"wait\"}\n", primarySymbol))
+		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"open_long\", \"leverage\": %d, \"stop_loss\": 0, \"take_profit\": 0, \"confidence\": 85, \"reasoning\": \"...\"},\n", primarySymbol, lev))
+		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"wait\", \"reasoning\": \"...\"}\n", primarySymbol))
 	} else {
-		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"BTCUSDT\", \"action\": \"open_short\", \"leverage\": %d, \"stop_loss\": 97000, \"take_profit\": 91000, \"confidence\": 85},\n",
+		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"BTCUSDT\", \"action\": \"open_short\", \"leverage\": %d, \"stop_loss\": 97000, \"take_profit\": 91000, \"confidence\": 85, \"reasoning\": \"...\"},\n",
 			riskControl.BTCETHMaxLeverage))
-		sb.WriteString("  {\"symbol\": \"ETHUSDT\", \"action\": \"close_long\"}\n")
+		sb.WriteString("  {\"symbol\": \"ETHUSDT\", \"action\": \"close_long\", \"reasoning\": \"...\"}\n")
 	}
 	sb.WriteString("]\n```\n")
 	sb.WriteString("</decision>\n\n")

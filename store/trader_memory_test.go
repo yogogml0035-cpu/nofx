@@ -57,4 +57,32 @@ func TestTraderMemoryLifecycleAndIsolation(t *testing.T) {
 	bAfterClose, err := ms.ListActive("trader-b", now+12*60*1000, 10)
 	require.NoError(t, err)
 	assert.Empty(t, bAfterClose)
+
+	// Watchpoint fields persist, normalize inverted zone, track LastTriggeredAtMs, and clear cleanly.
+	require.NoError(t, ms.Upsert(&TraderMemory{
+		TraderID: "trader-c", Symbol: "ETH_USDT", Thesis: "Pullback short zone",
+		Bias: "short", SetupType: "pullback", WatchZoneLow: 2150, WatchZoneHigh: 2120,
+		WatchAbove: 2200, ExpiresAtMs: now + 60*60*1000, CreatedAtMs: now,
+	}))
+	cList, err := ms.ListActive("trader-c", now+1000, 10)
+	require.NoError(t, err)
+	require.Len(t, cList, 1)
+	assert.True(t, cList[0].HasWatchpoint())
+	assert.Equal(t, "short", cList[0].Bias)
+	assert.Equal(t, "pullback", cList[0].SetupType)
+	assert.Equal(t, 2120.0, cList[0].WatchZoneLow)
+	assert.Equal(t, 2150.0, cList[0].WatchZoneHigh)
+	assert.Equal(t, 2200.0, cList[0].WatchAbove)
+
+	require.NoError(t, ms.MarkTriggered("trader-c", cList[0].ID, now+5000))
+	cList, err = ms.ListActive("trader-c", now+6000, 10)
+	require.NoError(t, err)
+	assert.Equal(t, now+5000, cList[0].LastTriggeredAtMs)
+
+	require.NoError(t, ms.ClearWatchpoint("trader-c", "ETHUSDT"))
+	cList, err = ms.ListActive("trader-c", now+7000, 10)
+	require.NoError(t, err)
+	require.Len(t, cList, 1)
+	assert.False(t, cList[0].HasWatchpoint())
+	assert.Equal(t, "Pullback short zone", cList[0].Thesis)
 }

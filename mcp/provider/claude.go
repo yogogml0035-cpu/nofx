@@ -182,13 +182,15 @@ func (c *ClaudeClient) BuildRequestBodyFromRequest(req *mcp.Request) map[string]
 	}
 
 	// tool_choice: Anthropic uses an object, not a string.
-	switch req.ToolChoice {
-	case "auto":
-		body["tool_choice"] = map[string]any{"type": "auto"}
-	case "any":
-		body["tool_choice"] = map[string]any{"type": "any"}
-	case "none", "":
-		// omit — no tool_choice sent
+	if len(anthropicTools) > 0 {
+		switch req.ToolChoice {
+		case "auto":
+			body["tool_choice"] = map[string]any{"type": "auto"}
+		case "any":
+			body["tool_choice"] = map[string]any{"type": "any"}
+		case "none":
+			body["tool_choice"] = map[string]any{"type": "none"}
+		}
 	}
 
 	if req.Temperature != nil {

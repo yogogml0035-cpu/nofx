@@ -3,6 +3,7 @@ package gate
 import (
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -113,11 +114,40 @@ func TestGetBalanceReadsUnifiedAccount(t *testing.T) {
 		t.Errorf("GetBalance returned %d keys (%v), want exactly the three canonical keys", len(raw), raw)
 	}
 	wantRequests := []string{
-		"/api/v4/wallet/total_balance?currency=USDT",
 		"/api/v4/futures/usdt/accounts",
+		"/api/v4/wallet/total_balance?currency=USDT",
 	}
-	if got := log.snapshot(); strings.Join(got, ",") != strings.Join(wantRequests, ",") {
+	got := log.snapshot()
+	sort.Strings(got)
+	if strings.Join(got, ",") != strings.Join(wantRequests, ",") {
 		t.Errorf("requests = %v, want %v", got, wantRequests)
+	}
+}
+
+func TestGetBalanceAndPositionsReturnIsolatedCopies(t *testing.T) {
+	gt := newLocalGateTrader(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v4/wallet/total_balance":
+			writeJSON(w, walletTotalBody("200.0", "0", "1.5", "USDT"))
+		case "/api/v4/futures/usdt/accounts":
+			writeJSON(w, futuresAccountBody("0", "1.5", "190.0"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	first, err := gt.GetBalance()
+	if err != nil {
+		t.Fatalf("GetBalance error: %v", err)
+	}
+	first[types.BalanceKeyPrincipal] = -999.0 // mutate caller's map
+
+	second, err := gt.GetBalance()
+	if err != nil {
+		t.Fatalf("cached GetBalance error: %v", err)
+	}
+	if second[types.BalanceKeyPrincipal] != 200.0 {
+		t.Fatalf("cache was mutated by caller: got %v, want 200.0", second[types.BalanceKeyPrincipal])
 	}
 }
 

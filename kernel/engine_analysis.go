@@ -24,6 +24,8 @@ var (
 	reArrayHead      = regexp.MustCompile(`^\[\s*\{`)
 	reArrayOpenSpace = regexp.MustCompile(`^\[\s+\{`)
 	reInvisibleRunes = regexp.MustCompile("[\u200B\u200C\u200D\uFEFF]")
+	reTrailingComma  = regexp.MustCompile(`,\s*([\]\}])`)
+	reBareJSONObject = regexp.MustCompile(`(?is)\{\s*"[^"]+"\s*:.*\}`)
 
 	// XML tag extraction (supports any characters in reasoning chain)
 	reReasoningTag = regexp.MustCompile(`(?s)<reasoning>(.*?)</reasoning>`)
@@ -315,8 +317,10 @@ func extractCoTTrace(response string) string {
 		return strings.TrimSpace(match[1])
 	}
 
-	if decisionIdx := strings.Index(response, "<decision>"); decisionIdx > 0 {
-		logger.Infof("✓ Extracted content before <decision> tag as reasoning chain")
+	if decisionIdx := strings.Index(response, "<decision>"); decisionIdx >= 0 {
+		if decisionIdx > 0 {
+			logger.Infof("✓ Extracted content before <decision> tag as reasoning chain")
+		}
 		return strings.TrimSpace(response[:decisionIdx])
 	}
 
@@ -347,6 +351,8 @@ func extractDecisions(response string) ([]Decision, error) {
 		tagFound = true
 		jsonPart = strings.TrimSpace(match[1])
 		logger.Infof("✓ Extracted JSON using <decision> tag")
+	} else if strings.Contains(strings.ToLower(s), "<decision>") {
+		return nil, fmt.Errorf("AI response opened <decision> without closing </decision> (likely truncated)")
 	} else {
 		jsonPart = s
 		logger.Infof("⚠️  <decision> tag not found, searching JSON in full text")
@@ -355,7 +361,7 @@ func extractDecisions(response string) ([]Decision, error) {
 	jsonPart = fixMissingQuotes(jsonPart)
 
 	if m := reJSONFence.FindStringSubmatch(jsonPart); m != nil && len(m) > 1 {
-		jsonContent := strings.TrimSpace(m[1])
+		jsonContent := sanitizeDecisionJSON(m[1])
 		jsonContent = compactArrayOpen(jsonContent)
 		jsonContent = fixMissingQuotes(jsonContent)
 		if err := validateJSONFormat(jsonContent); err != nil {
@@ -375,6 +381,18 @@ func extractDecisions(response string) ([]Decision, error) {
 	}
 
 	jsonContent := strings.TrimSpace(reJSONArray.FindString(jsonPart))
+	if jsonContent == "" && tagFound {
+		// Deterministic recovery: if <decision> contains a single bare JSON object {...},
+		// wrap it into a 1-element array instead of failing the cycle.
+		if obj := strings.TrimSpace(reBareJSONObject.FindString(jsonPart)); obj != "" {
+			candidate := "[" + sanitizeDecisionJSON(obj) + "]"
+			var wrapped []Decision
+			if err := json.Unmarshal([]byte(candidate), &wrapped); err == nil && len(wrapped) == 1 && wrapped[0].Action != "" {
+				logger.Infof("✓ Recovered single JSON decision object inside <decision> into array")
+				return wrapped, nil
+			}
+		}
+	}
 	if jsonContent == "" {
 		// A <decision> tag without a complete array means the model started
 		// structured output but it was cut off or malformed. That is a failed
@@ -398,6 +416,7 @@ func extractDecisions(response string) ([]Decision, error) {
 		return []Decision{fallbackDecision}, nil
 	}
 
+	jsonContent = sanitizeDecisionJSON(jsonContent)
 	jsonContent = compactArrayOpen(jsonContent)
 	jsonContent = fixMissingQuotes(jsonContent)
 
@@ -473,6 +492,12 @@ func min(a, b int) int {
 
 func removeInvisibleRunes(s string) string {
 	return reInvisibleRunes.ReplaceAllString(s, "")
+}
+
+func sanitizeDecisionJSON(s string) string {
+	cleaned := strings.TrimSpace(s)
+	cleaned = reTrailingComma.ReplaceAllString(cleaned, "$1")
+	return cleaned
 }
 
 func compactArrayOpen(s string) string {

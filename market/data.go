@@ -6,6 +6,7 @@ import (
 	"nofx/canonical"
 	"nofx/logger"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -54,42 +55,79 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 		timeframes = append([]string{primaryTimeframe}, timeframes...)
 	}
 
-	// Store data for all timeframes
-	timeframeData := make(map[string]*TimeframeSeriesData)
+	// Store data for all timeframes (fetch all timeframes + stats + ticker in parallel
+	// per symbol via gateCached singleflight to cut per-cycle market latency 3-4x).
+	timeframeData := make(map[string]*TimeframeSeriesData, len(timeframes))
 	var primaryKlines []Kline
 	fetchBars := klineFetchBars(count)
 
-	// Get K-line data for each timeframe
-	for _, tf := range timeframes {
-		var klines []Kline
-		var err error
+	type tfFetchResult struct {
+		tf     string
+		klines []Kline
+		series *TimeframeSeriesData
+		ok     bool
+	}
+	tfResults := make([]tfFetchResult, len(timeframes))
+	var oiData *OIData
+	var fundingRate *float64
+	var derivatives *DerivativesMetrics
+	var statsErr error
+	var tickerMetrics *TickerMetrics
 
-		// 决策 K 线只走 Gate（D1/D6）：成交量是 USDT 成交额，周期为 D25 保留集合
-		klines, err = GetGateKlines(symbol, tf, fetchBars)
-		if err != nil {
-			logger.Infof("⚠️ Failed to get %s %s K-line from Gate: %v", symbol, tf, err)
+	var wg sync.WaitGroup
+	for idx, tf := range timeframes {
+		wg.Add(1)
+		go func(i int, interval string) {
+			defer wg.Done()
+			// 决策 K 线只走 Gate（D1/D6）：成交量是 USDT 成交额，周期为 D25 保留集合
+			klines, err := GetGateKlines(symbol, interval, fetchBars)
+			if err != nil {
+				logger.Infof("⚠️ Failed to get %s %s K-line from Gate: %v", symbol, interval, err)
+				return
+			}
+			if len(klines) == 0 {
+				logger.Infof("⚠️ %s %s K-line data is empty", symbol, interval)
+				return
+			}
+			// 末根必须新鲜：最后一根的开盘时间距今不超过两个周期。行情源滞后或返回了旧快照时，
+			// 决策会基于收线前的数据（模型把刚收的 K 线当成未收线）。
+			if err := klinesFresh(klines, interval); err != nil {
+				logger.Infof("⚠️ %s %s K-line data is not fresh: %v", symbol, interval, err)
+				return
+			}
+			tfResults[i] = tfFetchResult{
+				tf:     interval,
+				klines: klines,
+				series: calculateTimeframeSeries(klines, interval, count),
+				ok:     true,
+			}
+		}(idx, tf)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		oiData, fundingRate, derivatives, statsErr = getGateOpenInterestAndFundingWithDerivatives(symbol)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if tk, err := GetGateTicker(symbol); err == nil && tk.Last > 0 {
+			tickerMetrics = tk.ToTickerMetrics()
+		}
+	}()
+
+	wg.Wait()
+
+	for _, res := range tfResults {
+		if !res.ok {
 			continue
 		}
-
-		if len(klines) == 0 {
-			logger.Infof("⚠️ %s %s K-line data is empty", symbol, tf)
-			continue
+		if res.tf == primaryTimeframe {
+			primaryKlines = res.klines
 		}
-		// 末根必须新鲜：最后一根的开盘时间距今不超过两个周期。行情源滞后或返回了旧快照时，
-		// 决策会基于收线前的数据（模型把刚收的 K 线当成未收线）。
-		if err := klinesFresh(klines, tf); err != nil {
-			logger.Infof("⚠️ %s %s K-line data is not fresh: %v", symbol, tf, err)
-			continue
-		}
-
-		// Save primary timeframe K-lines for calculating base indicators
-		if tf == primaryTimeframe {
-			primaryKlines = klines
-		}
-
-		// Calculate series data for this timeframe (use count from config)
-		seriesData := calculateTimeframeSeries(klines, tf, count)
-		timeframeData[tf] = seriesData
+		timeframeData[res.tf] = res.series
 	}
 
 	// If primary timeframe data is empty, return error
@@ -105,6 +143,9 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 
 	// Calculate current indicators (based on primary timeframe latest data)
 	currentPrice := primaryKlines[len(primaryKlines)-1].Close
+	if tickerMetrics != nil && tickerMetrics.Last > 0 {
+		currentPrice = tickerMetrics.Last
+	}
 	currentEMA20 := calculateEMA(primaryKlines, 20)
 	currentMACD := calculateMACD(primaryKlines)
 	currentRSI7 := calculateRSI(primaryKlines, 7)
@@ -115,10 +156,9 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 	priceChange4h := priceChangeFromTimeframes(timeframeData, primaryKlines, primaryTimeframe, 240)
 
 	// Get OI and funding rate from Gate; failure leaves them nil (= 不可用，不渲染、不参与流动性过滤)
-	oiData, fundingRate, err := getGateOpenInterestAndFunding(symbol)
-	if err != nil {
-		logger.Infof("⚠️ Gate OI/funding rate unavailable for %s: %v", symbol, err)
-		oiData, fundingRate = nil, nil
+	if statsErr != nil {
+		logger.Infof("⚠️ Gate OI/funding rate unavailable for %s: %v", symbol, statsErr)
+		oiData, fundingRate, derivatives = nil, nil, nil
 	}
 
 	return &Data{
@@ -131,6 +171,8 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 		CurrentRSI7:   currentRSI7,
 		OpenInterest:  oiData,
 		FundingRate:   fundingRate,
+		Derivatives:   derivatives,
+		Ticker:        tickerMetrics,
 		TimeframeData: timeframeData,
 	}, nil
 }
