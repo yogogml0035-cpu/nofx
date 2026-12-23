@@ -247,6 +247,20 @@ func TestExtractDecisionsSanitizesTrailingCommasAndBareObject(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, decs, 1)
 	assert.Equal(t, "wait", decs[0].Action)
+
+	// Chinese prose inside string values (pause commas between digits, tildes, curly quotes) must NOT trigger false JSON errors.
+	chineseProse := "<decision>```json\n[{\"symbol\":\"ETHUSDT\",\"action\":\"wait\",\"reasoning\":\"盘口ask失衡-0.63、1508.57挂“21.2万U卖墙”，区间1501~1511观望\"}]\n```</decision>"
+	decs, err = extractDecisions(chineseProse)
+	require.NoError(t, err)
+	require.Len(t, decs, 1)
+	assert.Contains(t, decs[0].Reasoning, "“21.2万U卖墙”")
+	assert.Contains(t, decs[0].Reasoning, "1501~1511")
+
+	// Unquoted thousand separator in an actual numeric field must still fail clearly.
+	badNum := `<decision>[{"symbol":"BTCUSDT","action":"open_long","stop_loss":46,500,"take_profit":48000}]</decision>`
+	_, err = extractDecisions(badNum)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "thousand separator")
 }
 
 func TestRunDecisionHarnessDeduplicatesToolsAndRepairsMalformedJSON(t *testing.T) {

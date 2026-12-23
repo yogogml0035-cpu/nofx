@@ -19,6 +19,7 @@ import (
 	"nofx/trader/types"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -354,8 +355,9 @@ type AutoTrader struct {
 	watchpointLastFired           map[string]int64
 	onHighPriorityDecisionEvent   func(reason string)
 	inFlightProtectionOps         map[string]int
-	cycleMu                      sync.Mutex
-	highPriorityCooldown         time.Duration
+	cycleMu                       sync.Mutex
+	cycleInFlight                 atomic.Bool
+	highPriorityCooldown          time.Duration
 	lastBalanceSyncTime          time.Time
 	userID                string     // User ID
 	gridState             *GridState // Grid trading state (only used when StrategyType == "grid_trading")

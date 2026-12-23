@@ -329,6 +329,9 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 			if d.TopLSRSize > 0 {
 				derivParts = append(derivParts, fmt.Sprintf("top_lsr=%.2f", d.TopLSRSize))
 			}
+			if d.AccountLSR > 0 {
+				derivParts = append(derivParts, fmt.Sprintf("acct_lsr=%.2f", d.AccountLSR))
+			}
 			if d.OIChange1hPct != 0 {
 				derivParts = append(derivParts, fmt.Sprintf("oi1h=%+.2f%%", d.OIChange1hPct))
 			}

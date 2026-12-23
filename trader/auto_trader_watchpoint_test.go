@@ -35,6 +35,24 @@ func TestEvaluateWatchpointTrigger(t *testing.T) {
 
 	_, hit = evaluateWatchpointTrigger(mem, 46600)
 	assert.False(t, hit)
+
+	// Self-enclosing watch_zone wrapping [watch_below, watch_above] must NOT false-trigger inside chop range,
+	// while real break_above and break_below still trigger cleanly.
+	corridor := &store.TraderMemory{
+		Symbol:        "BTCUSDT",
+		WatchBelow:    46700,
+		WatchAbove:    46940,
+		WatchZoneLow:  46700,
+		WatchZoneHigh: 46960,
+	}
+	_, hit = evaluateWatchpointTrigger(corridor, 46868.2)
+	assert.False(t, hit, "self-enclosing corridor watch_zone must not false-trigger in middle of chop")
+	kind, hit = evaluateWatchpointTrigger(corridor, 46945)
+	assert.True(t, hit)
+	assert.Equal(t, "break_above", kind)
+	kind, hit = evaluateWatchpointTrigger(corridor, 46690)
+	assert.True(t, hit)
+	assert.Equal(t, "break_below", kind)
 }
 
 func TestWatchpointMonitorWakesHarnessWithCooldownAndSkipsHeldPositions(t *testing.T) {
