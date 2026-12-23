@@ -41,126 +41,8 @@ func GetFullDecision(ctx *Context, mcpClient mcp.AIClient) (*FullDecision, error
 	return GetFullDecisionWithStrategy(ctx, mcpClient, engine, "")
 }
 
-// GetFullDecisionWithStrategy uses StrategyEngine to get AI decision (unified prompt generation)
 func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEngine, variant string) (*FullDecision, error) {
-	if ctx == nil {
-		return nil, fmt.Errorf("context is nil")
-	}
-	if engine == nil {
-		defaultConfig := store.GetDefaultStrategyConfig("en")
-		engine = NewStrategyEngine(&defaultConfig)
-	}
-
-	// Clamp strategy limits to prevent token overflow
-	engineConfig := engine.GetConfig()
-	engineConfig.ClampLimits()
-
-	// 1. Fetch market data using strategy config
-	if len(ctx.MarketDataMap) == 0 {
-		if err := fetchMarketDataForDecision(ctx, engine); err != nil {
-			return nil, fmt.Errorf("failed to fetch market data: %w", err)
-		}
-	}
-	pruneCandidateCoinsWithoutMarketData(ctx)
-
-	// 没有任何可决策的数据（行情源不可用、限频，或流动性全部不达标）且没有仓位要管：不调用模型。
-	// 以前会带着空数据调用，模型只能凭空输出 wait/hold——白付一次调用，限频时还加重上游压力。
-	// 有仓位时仍然调用：平仓与改保护不依赖候选币的行情。
-	if decisionSkippable(ctx) {
-		logger.Warnf("⚠️ No market data and no positions to manage; skipping the AI call this cycle")
-		return &FullDecision{
-			Decisions:     []Decision{},
-			Timestamp:     time.Now(),
-			SkippedReason: "no market data and no positions to manage",
-		}, nil
-	}
-
-	// 2. Build System Prompt using strategy engine.
-	//    The notional shown in the prompt is principal × position_percent — the
-	//    same code-enforced amount the decisions are sized with below.
-	riskConfig := engine.GetRiskControlConfig()
-	systemPrompt := engine.BuildSystemPrompt(ctx.Account.Principal, variant)
-
-	// 3. Build User Prompt using strategy engine
-	userPrompt := engine.BuildUserPrompt(ctx)
-
-	// 4. Enforce the model budget against the prompt that will actually be sent.
-	//    The config-level estimate used at save/start cannot see the fetched
-	//    candles or the rendered indicator arrays; checking the rendered text is
-	//    the only way to tell a real overflow from a stale provider default.
-	budget, err := CheckPromptBudget(mcpClient, systemPrompt, userPrompt)
-	if err != nil {
-		logger.Errorf("🚫 AI prompt rejected: %v", err)
-		// Return the rendered prompts and the rejected budget so the trader can
-		// record the real input size; A3-01 uses that observation when a model
-		// capability update would shrink a running trader's window.
-		return &FullDecision{
-			SystemPrompt:        systemPrompt,
-			UserPrompt:          userPrompt,
-			PromptInputTokens:   budget.InputTokens,
-			PromptOutputBudget:  budget.OutputBudget,
-			PromptContextWindow: budget.ContextWindow,
-		}, err
-	}
-	if budget.OutputCapped {
-		logger.Infof("⚠️  AI output budget capped: desired %d -> effective %d (model max %d / AI_MAX_TOKENS); thinking and reply share the effective budget",
-			budget.DesiredOutputBudget, budget.OutputBudget, budget.MaxOutputTokens)
-	}
-	if pct := budget.UsagePercent(); pct >= 80 {
-		logger.Infof("⚠️  AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, desired=%d, capped=%v, capability=%s)",
-			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
-			budget.OutputBudget, budget.DesiredOutputBudget, budget.OutputCapped, budget.CapabilitySource)
-	} else {
-		logger.Infof("🧮 AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, desired=%d, capped=%v, capability=%s)",
-			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
-			budget.OutputBudget, budget.DesiredOutputBudget, budget.OutputCapped, budget.CapabilitySource)
-	}
-
-	// 5. Call AI API
-	aiCallStart := time.Now()
-	aiResponse, err := mcpClient.CallWithMessages(systemPrompt, userPrompt)
-	aiCallDuration := time.Since(aiCallStart)
-	usage := captureModelUsage(mcpClient, aiCallStart, aiCallDuration)
-	if err != nil {
-		// 失败也保留 request 留痕（attempt/时间/错误），由交易路径持久化（Item #31 / A8）。
-		return &FullDecision{
-			SystemPrompt: systemPrompt,
-			UserPrompt:   userPrompt,
-			ModelUsage:   usage,
-		}, fmt.Errorf("AI API call failed: %w", err)
-	}
-
-	// 6. Parse AI response. Open notional, protection direction and the loss cap
-	//    are validated and filled in here; the model does not supply an amount.
-	decision, err := parseFullDecisionResponse(aiResponse, DecisionSizing{
-		Principal:       ctx.Account.Principal,
-		PositionPercent: riskConfig.PositionPercent,
-		BTCETHLeverage:  riskConfig.BTCETHMaxLeverage,
-		AltcoinLeverage: riskConfig.AltcoinMaxLeverage,
-		Prices:          marketPrices(ctx),
-		Positions:       ctx.Positions,
-		// 已收线资格必须来自本轮行情快照本身（Item #31 / A6）：生产构造缺失时
-		// 声明结构的开仓会被错误拒绝、不声明时完全跳过检查，两者都不成立。
-		ClosedBars: closedBarStates(ctx),
-	})
-
-	if decision != nil {
-		decision.Timestamp = time.Now()
-		decision.SystemPrompt = systemPrompt
-		decision.UserPrompt = userPrompt
-		decision.AIRequestDurationMs = aiCallDuration.Milliseconds()
-		decision.RawResponse = aiResponse
-		decision.ModelUsage = usage
-		decision.PromptInputTokens = budget.InputTokens
-		decision.PromptOutputBudget = budget.OutputBudget
-		decision.PromptContextWindow = budget.ContextWindow
-	}
-
-	if err != nil {
-		return decision, fmt.Errorf("failed to parse AI response: %w", err)
-	}
-
-	return decision, nil
+	return RunDecisionHarness(ctx, mcpClient, engine, variant, DefaultHarnessBudget())
 }
 
 // fetchMarketDataForDecision 决策前的行情取数（测试缝：接线用例替换它，不访问网络）
@@ -317,7 +199,6 @@ func parseFullDecisionResponse(aiResponse string, sizing DecisionSizing) (*FullD
 }
 
 // marketPrices 取本轮提示词里每个标的的现价，供决策校验使用（模型看到的是同一组数据）。
-// closedBarStates 把本轮行情快照里每个周期的最后一根收线状态交去做确定性资格检查。
 // captureModelUsage 读取 client 最近一次响应的 provider usage / request ID / attempt 与错误。
 func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Duration) *ModelUsage {
 	usage := &ModelUsage{
@@ -381,24 +262,20 @@ func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Dur
 	return usage
 }
 
-func closedBarStates(ctx *Context) map[string]map[string]string {
-	result := make(map[string]map[string]string, len(ctx.MarketDataMap))
+func closedBarStructures(ctx *Context) map[string]map[string]market.ClosedBarEvidence {
+	result := make(map[string]map[string]market.ClosedBarEvidence, len(ctx.MarketDataMap))
 	for symbol, data := range ctx.MarketDataMap {
 		if data == nil {
 			continue
 		}
-		states := make(map[string]string, len(data.TimeframeData))
+		structures := make(map[string]market.ClosedBarEvidence, len(data.TimeframeData))
 		for tf, series := range data.TimeframeData {
 			if series == nil {
 				continue
 			}
-			state := series.LastBarStatus
-			if state == "" {
-				state = "unknown"
-			}
-			states[strings.ToLower(tf)] = state
+			structures[strings.ToLower(tf)] = series.ClosedEvidence()
 		}
-		result[normalizeClosedBarSymbol(symbol)] = states
+		result[normalizeClosedBarSymbol(symbol)] = structures
 	}
 	return result
 }

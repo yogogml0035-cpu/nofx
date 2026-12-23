@@ -27,17 +27,38 @@ type KlineBar struct {
 	Volume float64 `json:"volume"` // Volume
 }
 
+// ClosedBarStatus describes whether a timeframe snapshot contains a verified closed kline bar.
+type ClosedBarStatus string
+
+const (
+	ClosedBarStatusClosed  ClosedBarStatus = "closed"
+	ClosedBarStatusMissing ClosedBarStatus = "missing"
+	ClosedBarStatusUnknown ClosedBarStatus = "unknown"
+)
+
+// ClosedBarEvidence identifies the latest verified closed kline bar in a
+// timeframe snapshot, independent of any trailing still-forming bar.
+type ClosedBarEvidence struct {
+	Timeframe   string          `json:"timeframe"`
+	Status      ClosedBarStatus `json:"status"`
+	BarIndex    int             `json:"bar_index"`
+	OpenTimeMs  int64           `json:"open_time_ms"`
+	CloseTimeMs int64           `json:"close_time_ms"`
+}
+
 // TimeframeSeriesData series data for a single timeframe
 type TimeframeSeriesData struct {
 	Timeframe   string     `json:"timeframe"`    // Timeframe identifier, e.g. "5m", "15m", "1h"
 	Klines      []KlineBar `json:"klines"`       // Full OHLCV kline data
 	// LastBarClosed 最后一根 K 线在最近一次取数时刻是否已收线（Item #31 / A6）。
-	// 结构/量能只允许引用已收线数据；未收线 K 线保留实时状态标记。
+	// 仅用于标注末根实时未收盘状态，不再作为开仓收线门禁。
 	LastBarClosed     bool   `json:"last_bar_closed"`
 	// LastBarStatus closed / open / unknown（周期无法识别时不得猜测）。
 	LastBarStatus     string `json:"last_bar_status"`
 	// LastClosedBarTime 最近一根已收线 K 线的开盘时间（ms UTC）；无则 0。
 	LastClosedBarTime int64  `json:"last_closed_bar_time"`
+	// LatestClosedBar 最近一根已收盘 K 线的索引、开/收盘时间与状态证据。
+	LatestClosedBar   *ClosedBarEvidence `json:"latest_closed_bar,omitempty"`
 	// SnapshotTimeMs 该序列的采集/计算时刻（ms UTC）。
 	SnapshotTimeMs    int64  `json:"snapshot_time_ms"`
 	MidPrices   []float64  `json:"mid_prices"`   // Price series (deprecated, kept for compatibility)

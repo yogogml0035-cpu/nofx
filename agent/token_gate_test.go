@@ -37,8 +37,12 @@ func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool)
 	t.Cleanup(func() { _ = st.Close() })
 
 	require.NoError(t, st.AIModel().Create("default", "model-1", "Model", "deepseek", true, "sk-test", ""))
+	maxOut := 65_536
+	if contextWindow > 0 && contextWindow <= 65_536 {
+		maxOut = 12_000
+	}
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").
-		UpdateColumns(map[string]any{"context_window": contextWindow, "max_output_tokens": 65_536}).Error)
+		UpdateColumns(map[string]any{"context_window": contextWindow, "max_output_tokens": maxOut}).Error)
 
 	cfg := store.GetDefaultStrategyConfig("zh")
 	cfg.CoinSource.StaticCoins = []string{"BTCUSDT", "ETHUSDT"}
@@ -66,14 +70,14 @@ func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool)
 }
 
 func TestAgentStartTraderReusesTokenGate(t *testing.T) {
-	a, st := newAgentTokenGateEnv(t, 128_000, true)
+	a, st := newAgentTokenGateEnv(t, 14_000, true)
 
 	result := a.toolStartTrader("default", "trader-1")
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal([]byte(result), &payload))
 	require.Equal(t, true, payload["blocked"])
 	require.Equal(t, "trader.start.token_over_limit", payload["error_key"])
-	require.Contains(t, result, "128000")
+	require.Contains(t, result, "14000")
 	require.Contains(t, result, "model-1")
 	require.NotContains(t, result, "Trader started")
 
@@ -144,7 +148,7 @@ func TestAgentModelDeleteRemovesBoundTraderFromMemory(t *testing.T) {
 }
 
 func TestAgentUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
-	a, st := newAgentTokenGateEnv(t, 128_000, true)
+	a, st := newAgentTokenGateEnv(t, 14_000, true)
 	// Add a 1M model and start the trader on it, then try to rebound to the small model.
 	require.NoError(t, st.AIModel().Create("default", "big", "Big 1M", "deepseek", true, "sk-big", ""))
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "big").
@@ -218,9 +222,9 @@ func TestAgentUpdateTraderScanIntervalDoesNotBypassLoadGate(t *testing.T) {
 	startAgentTestTrader(t, a, st)
 
 	// Simulate a capability shrink applied outside A3-01: the running instance
-	// still has the 1M client, the next load must gate on 128K.
+	// still has the 1M client, the next load must gate on 14K.
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").
-		UpdateColumns(map[string]any{"context_window": 128_000}).Error)
+		UpdateColumns(map[string]any{"context_window": 14_000, "max_output_tokens": 12_000}).Error)
 
 	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","scan_interval_minutes":5}`)
 	var payload struct {
@@ -260,7 +264,7 @@ func TestAgentModelCapabilityShrinkRequiresForce(t *testing.T) {
 	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
 	startAgentTestTrader(t, a, st)
 
-	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536}`)
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":12000}`)
 	var payload struct {
 		Blocked         bool             `json:"blocked"`
 		ErrorKey        string           `json:"error_key"`
@@ -281,13 +285,13 @@ func TestAgentModelCapabilityShrinkRequiresForce(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, trader.IsRunning)
 
-	forced := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	forced := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":12000,"force":true}`)
 	require.Contains(t, forced, `"forced":true`, forced)
 	require.Contains(t, forced, `"reload_pending":true`, forced)
 	a.modelReloadWg.Wait()
 	model, err = st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)
-	require.Equal(t, 128_000, model.ContextWindow)
+	require.Equal(t, 14_000, model.ContextWindow)
 	trader, err = st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
 	require.False(t, trader.IsRunning)
@@ -308,7 +312,7 @@ func TestAgentUpdateDisabledModelCapabilityShrinkRequiresForce(t *testing.T) {
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").
 		UpdateColumns(map[string]any{"enabled": false}).Error)
 
-	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536}`)
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":12000}`)
 	var blocked struct {
 		Blocked         bool             `json:"blocked"`
 		ErrorKey        string           `json:"error_key"`
@@ -330,14 +334,14 @@ func TestAgentUpdateDisabledModelCapabilityShrinkRequiresForce(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, trader.IsRunning, "a blocked shrink must not stop the trader")
 
-	forced := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	forced := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":12000,"force":true}`)
 	require.Contains(t, forced, `"forced":true`, forced)
 	require.Contains(t, forced, `"reload_pending":true`, forced)
 	a.modelReloadWg.Wait()
 	model, err = st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)
 	require.False(t, model.Enabled)
-	require.Equal(t, 128_000, model.ContextWindow, "force must apply the shrink for a disabled model")
+	require.Equal(t, 14_000, model.ContextWindow, "force must apply the shrink for a disabled model")
 	trader, err = st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
 	require.False(t, trader.IsRunning)
@@ -389,7 +393,7 @@ func TestAgentCreateUpsertCapabilityShrinkRequiresForce(t *testing.T) {
 	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
 	startAgentTestTrader(t, a, st)
 
-	result := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536}`)
+	result := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":14000,"max_output_tokens":12000}`)
 	var blocked struct {
 		Blocked         bool             `json:"blocked"`
 		Code            string           `json:"code"`
@@ -412,14 +416,14 @@ func TestAgentCreateUpsertCapabilityShrinkRequiresForce(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, trader.IsRunning)
 
-	forced := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	forced := a.toolManageModelConfig("default", `{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":14000,"max_output_tokens":12000,"force":true}`)
 	require.Contains(t, forced, `"forced":true`, forced)
 	require.Contains(t, forced, `"action":"create"`, forced)
 	require.Contains(t, forced, `"reload_pending":true`, forced)
 	a.modelReloadWg.Wait()
 	model, err = st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)
-	require.Equal(t, 128_000, model.ContextWindow)
+	require.Equal(t, 14_000, model.ContextWindow)
 	trader, err = st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
 	require.False(t, trader.IsRunning)
@@ -484,20 +488,20 @@ func TestAgentCreateUpsertGateThroughToolDispatch(t *testing.T) {
 			Function: mcp.ToolCallFunction{Name: "manage_model_config", Arguments: args},
 		})
 	}
-	blocked := call(`{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536}`)
+	blocked := call(`{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":14000,"max_output_tokens":12000}`)
 	require.Contains(t, blocked, `"blocked":true`, blocked)
 	require.Contains(t, blocked, `"force_schema_available":true`, blocked)
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
 	require.True(t, trader.IsRunning)
 
-	forced := call(`{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	forced := call(`{"action":"create","provider":"deepseek","name":"Model","api_key":"sk-test","context_window":14000,"max_output_tokens":12000,"force":true}`)
 	require.Contains(t, forced, `"forced":true`, forced)
 	require.Contains(t, forced, `"action":"create"`, forced)
 	a.modelReloadWg.Wait()
 	model, err := st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)
-	require.Equal(t, 128_000, model.ContextWindow)
+	require.Equal(t, 14_000, model.ContextWindow)
 	trader, err = st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
 	require.False(t, trader.IsRunning)
@@ -710,7 +714,7 @@ func TestAgentForceWriteFailureReportsStoppedTraders(t *testing.T) {
 	require.NoError(t, st.GormDB().Exec(
 		`CREATE TRIGGER fail_ai_model_update BEFORE UPDATE ON ai_models BEGIN SELECT RAISE(ABORT, 'injected model write failure'); END;`).Error)
 
-	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":128000,"max_output_tokens":65536,"force":true}`)
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":12000,"force":true}`)
 	var payload struct {
 		Code           string `json:"code"`
 		StoppedTraders int    `json:"stopped_traders"`

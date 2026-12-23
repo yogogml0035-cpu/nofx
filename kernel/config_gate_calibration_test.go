@@ -161,10 +161,10 @@ func TestStartGateUsesProductionRenderedPrompt(t *testing.T) {
 			ctx := buildCalibrationContext(cfg)
 			engine := NewStrategyEngine(&cfg)
 			systemPrompt := engine.BuildSystemPrompt(10000, "balanced")
-			userPrompt := engine.BuildUserPrompt(ctx)
+			userPrompt := RenderCompactUserPrompt(ctx, &cfg, nil, DefaultCompactRecentBars)
 			rendered := store.EstimatePromptTokens(systemPrompt, userPrompt)
-			if !strings.Contains(userPrompt, "=== COIN00USDT Market Data ===") {
-				t.Fatalf("calibration context did not render the expected market block")
+			if !strings.Contains(userPrompt, "### COIN00USDT |") {
+				t.Fatalf("calibration context did not render the expected compact market block")
 			}
 			production := EstimateStrategyPromptTokens(&cfg)
 			if !production.Rendered || production.InputTokens != rendered {
@@ -207,26 +207,23 @@ func TestStartGateUsesProductionRenderedPrompt(t *testing.T) {
 	t.Logf("gate decisions exercised: blocked=%d allowed=%d", blockedCount, allowedCount)
 }
 
-// TestRenderedGateBoundaryCases covers the CTO-required windows with the real
-// 352K shape: 1M/352K allowed, 400K/420K allowed when the rendered prompt fits,
-// 370K blocked because the rendered prompt itself overflows, 128K/485K blocked.
+// TestRenderedGateBoundaryCases verifies that the compact Harness projection keeps
+// large historical kline counts far below 128K while still enforcing the exact window
+// boundary at rendered + output_budget.
 func TestRenderedGateBoundaryCases(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "")
 	cfg := buildCalibrationConfig("zh", 2, 3, 1457, false)
 	rendered := EstimateStrategyPromptTokens(&cfg)
 	if !rendered.Rendered {
-		t.Fatal("production renderer must render the 352K shape")
+		t.Fatal("production renderer must render the compact 1457-bar shape")
+	}
+	outputBudget := 10_000
+	if rendered.InputTokens+outputBudget >= 128_000 {
+		t.Fatalf("compact projection must stay well below 128K, got input=%d output=%d", rendered.InputTokens, outputBudget)
 	}
 	raw, err := cfg.MarshalJSON()
 	if err != nil {
 		t.Fatal(err)
-	}
-	outputBudget := 10_000
-	if rendered.InputTokens+outputBudget > 400_000 {
-		t.Fatalf("test setup: rendered %d + %d must fit 400K", rendered.InputTokens, outputBudget)
-	}
-	if rendered.InputTokens+outputBudget <= 370_000 {
-		t.Fatalf("test setup: rendered %d + %d must overflow 370K", rendered.InputTokens, outputBudget)
 	}
 	gate := func(window int) StrategyTokenGateResult {
 		return CheckStrategyTokenGate(&store.TraderFullConfig{
@@ -237,20 +234,15 @@ func TestRenderedGateBoundaryCases(t *testing.T) {
 			},
 		})
 	}
-	if gate(1_000_000).Blocked {
-		t.Fatalf("1M/352K must be allowed")
+	if gate(128_000).Blocked {
+		t.Fatalf("128K must pass for compact projection (rendered %d + %d)", rendered.InputTokens, outputBudget)
 	}
-	if gate(420_000).Blocked {
-		t.Fatalf("420K must be allowed when rendered %d + 10K fits", rendered.InputTokens)
+	required := rendered.InputTokens + outputBudget
+	if !gate(required - 1).Blocked {
+		t.Fatalf("window one token below required (%d) must be blocked", required)
 	}
-	if gate(400_000).Blocked {
-		t.Fatalf("400K must be allowed when rendered %d + 10K fits", rendered.InputTokens)
-	}
-	if !gate(370_000).Blocked {
-		t.Fatalf("370K must be blocked when rendered %d + 10K overflows", rendered.InputTokens)
-	}
-	if !gate(128_000).Blocked {
-		t.Fatalf("128K must be blocked for the 352K shape")
+	if gate(required).Blocked {
+		t.Fatalf("window equal to required (%d) must pass", required)
 	}
 
 	cfg485 := buildCalibrationConfig("zh", 2, 3, 2000, false)
@@ -262,8 +254,8 @@ func TestRenderedGateBoundaryCases(t *testing.T) {
 		Strategy: &store.Strategy{Config: string(raw485)},
 		AIModel:  &store.AIModel{Name: "128K", Provider: "deepseek", Enabled: true, ContextWindow: 128_000, MaxOutputTokens: 65_536, ReasoningEffort: "low"},
 	})
-	if !gate485.Blocked {
-		t.Fatalf("128K/485K must be blocked")
+	if gate485.Blocked {
+		t.Fatalf("128K must pass for compact 2000-bar projection")
 	}
 }
 

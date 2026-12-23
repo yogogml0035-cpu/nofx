@@ -33,16 +33,101 @@ func protectiveKindLabel(kind ProtectiveKind) string {
 	return fmt.Sprintf("protective kind %d", int(kind))
 }
 
-// effectiveProtection 从同侧条件单中取每类距现价最近（最先触发）的一条；
-// 多条并存时计数如实给出，改单会替换掉该类型的全部旧单。
-func effectiveProtection(views []TriggerOrderView, market float64) types.PositionProtection {
-	protection := types.PositionProtection{}
+// triggerCoversFullPosition reports whether a trigger order closes the entire position
+// regardless of contract count (position-level close=true or size=0 close-*-position).
+func triggerCoversFullPosition(view TriggerOrderView) bool {
+	if view.InitialClose {
+		return true
+	}
+	if (view.OrderType == "close-long-position" || view.OrderType == "close-short-position") &&
+		view.InitialSize == 0 && strings.TrimSpace(view.InitialAmount) == "" {
+		return true
+	}
+	return false
+}
+
+func triggerOrderQuantity(view TriggerOrderView, spec *ContractSpec) (float64, error) {
+	if spec == nil {
+		return 0, nil
+	}
+	qtyRat, err := parseOptionalRat("trigger order amount", view.InitialAmount)
+	if err != nil {
+		return 0, err
+	}
+	if qtyRat.Sign() == 0 && strings.TrimSpace(view.InitialAmount) == "" {
+		qtyRat.SetInt64(view.InitialSize)
+	}
+	return spec.contractQuantity(new(big.Rat).Abs(qtyRat)), nil
+}
+
+func isTriggerOnValidMarketSide(side string, kind ProtectiveKind, triggerPrice, market float64) bool {
+	if triggerPrice <= 0 || math.IsNaN(triggerPrice) || math.IsInf(triggerPrice, 0) {
+		return false
+	}
+	if market <= 0 || math.IsNaN(market) || math.IsInf(market, 0) {
+		return true
+	}
+	switch strings.ToUpper(strings.TrimSpace(side)) {
+	case "LONG":
+		if kind == ProtectiveStopLoss {
+			return triggerPrice < market
+		}
+		if kind == ProtectiveTakeProfit {
+			return triggerPrice > market
+		}
+	case "SHORT":
+		if kind == ProtectiveStopLoss {
+			return triggerPrice > market
+		}
+		if kind == ProtectiveTakeProfit {
+			return triggerPrice < market
+		}
+	}
+	return false
+}
+
+func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, posQty float64, spec *ContractSpec) types.PositionProtection {
+	protection := types.PositionProtection{
+		PositionQuantity: posQty,
+	}
 	var slDist, tpDist float64
+	var slFullClose, tpFullClose bool
+	var slWrongSide, tpWrongSide bool
+	var unreadableQty bool
+	var reasons []string
+
 	for _, view := range views {
+		if view.Kind != ProtectiveStopLoss && view.Kind != ProtectiveTakeProfit {
+			continue
+		}
+		if !isTriggerOnValidMarketSide(side, view.Kind, view.TriggerPrice, market) {
+			if view.Kind == ProtectiveStopLoss {
+				slWrongSide = true
+			} else {
+				tpWrongSide = true
+			}
+			continue
+		}
+		fullClose := triggerCoversFullPosition(view)
+		var coveredQty float64
+		if !fullClose && posQty > 0 && spec != nil {
+			qty, err := triggerOrderQuantity(view, spec)
+			if err != nil {
+				unreadableQty = true
+				reasons = append(reasons, fmt.Sprintf("unreadable %s trigger order %s quantity: %v", protectiveKindLabel(view.Kind), view.OrderID(), err))
+				continue
+			}
+			coveredQty = qty
+		}
 		distance := math.Abs(view.TriggerPrice - market)
 		switch view.Kind {
 		case ProtectiveStopLoss:
 			protection.StopLossOrders++
+			if fullClose {
+				slFullClose = true
+			} else {
+				protection.StopLossCoveredQuantity += coveredQty
+			}
 			if protection.StopLoss == 0 || distance < slDist {
 				protection.StopLoss, slDist = view.TriggerPrice, distance
 				protection.StopLossOrderID = view.OrderID()
@@ -50,6 +135,11 @@ func effectiveProtection(views []TriggerOrderView, market float64) types.Positio
 			}
 		case ProtectiveTakeProfit:
 			protection.TakeProfitOrders++
+			if fullClose {
+				tpFullClose = true
+			} else {
+				protection.TakeProfitCoveredQuantity += coveredQty
+			}
 			if protection.TakeProfit == 0 || distance < tpDist {
 				protection.TakeProfit, tpDist = view.TriggerPrice, distance
 				protection.TakeProfitOrderID = view.OrderID()
@@ -57,17 +147,71 @@ func effectiveProtection(views []TriggerOrderView, market float64) types.Positio
 			}
 		}
 	}
-	protection.Known = protection.StopLoss > 0 && protection.TakeProfit > 0
-	if !protection.Known {
-		switch {
-		case protection.StopLoss == 0 && protection.TakeProfit == 0:
-			protection.Reason = "no open stop-loss or take-profit orders for this side"
-		case protection.StopLoss == 0:
-			protection.Reason = "no open stop-loss order for this side"
-		default:
-			protection.Reason = "no open take-profit order for this side"
+
+	if slFullClose && posQty > 0 {
+		protection.StopLossCoveredQuantity = posQty
+	}
+	if tpFullClose && posQty > 0 {
+		protection.TakeProfitCoveredQuantity = posQty
+	}
+
+	const qtyTolerance = 1 - 1e-6
+	hasSL := protection.StopLoss > 0
+	if hasSL && posQty > 0 && !slFullClose && protection.StopLossCoveredQuantity < posQty*qtyTolerance {
+		reasons = append(reasons, fmt.Sprintf("stop-loss quantity coverage %.8g is below position %.8g", protection.StopLossCoveredQuantity, posQty))
+		hasSL = false
+		protection.StopLoss = 0
+		protection.StopLossOrderID = ""
+		protection.StopLossOrderStatus = ""
+	}
+	hasTP := protection.TakeProfit > 0
+	if hasTP && posQty > 0 && !tpFullClose && protection.TakeProfitCoveredQuantity < posQty*qtyTolerance {
+		reasons = append(reasons, fmt.Sprintf("take-profit quantity coverage %.8g is below position %.8g", protection.TakeProfitCoveredQuantity, posQty))
+		hasTP = false
+		protection.TakeProfit = 0
+		protection.TakeProfitOrderID = ""
+		protection.TakeProfitOrderStatus = ""
+	}
+
+	if !hasSL && slWrongSide {
+		reasons = append(reasons, "stop-loss trigger price is on the wrong side of market price")
+	}
+	if !hasTP && tpWrongSide {
+		reasons = append(reasons, "take-profit trigger price is on the wrong side of market price")
+	}
+
+	if unreadableQty && (!hasSL || !hasTP) {
+		protection.Status = types.ProtectionStatusUnreadable
+		protection.CoverageValid = false
+		protection.Known = false
+		protection.Reason = strings.Join(reasons, "; ")
+		return protection
+	}
+
+	protection.Status = types.EvaluateProtectionStatus(hasSL, hasTP)
+	protection.CoverageValid = hasSL && hasTP
+	protection.Known = protection.Status == types.ProtectionStatusBothActive
+
+	if len(reasons) == 0 && !protection.Known {
+		switch protection.Status {
+		case types.ProtectionStatusMissing:
+			reasons = append(reasons, "no open stop-loss or take-profit orders for this side")
+		case types.ProtectionStatusTPOnly:
+			reasons = append(reasons, "no open stop-loss order for this side")
+		case types.ProtectionStatusSLOnly:
+			reasons = append(reasons, "no open take-profit order for this side")
+		}
+	} else if !protection.Known {
+		switch protection.Status {
+		case types.ProtectionStatusTPOnly:
+			reasons = append([]string{"no valid stop-loss order for this side"}, reasons...)
+		case types.ProtectionStatusSLOnly:
+			reasons = append([]string{"no valid take-profit order for this side"}, reasons...)
+		case types.ProtectionStatusMissing:
+			reasons = append([]string{"no valid stop-loss or take-profit orders for this side"}, reasons...)
 		}
 	}
+	protection.Reason = strings.Join(reasons, "; ")
 	return protection
 }
 
@@ -92,11 +236,34 @@ func (t *GateTrader) listProtectiveViews(symbol, side string) ([]TriggerOrderVie
 	return filtered, nil
 }
 
-// PositionProtection 读取该持仓当前的止损止盈：取同侧条件单中每类距现价最近的一条作为
-// 有效触发价。读取失败返回错误，由调用方标为不可读；不做猜测。
+func (t *GateTrader) livePositionQtyAndSpec(symbol, normalized string) (float64, *ContractSpec, bool, error) {
+	pos, posErr := t.findPosition(symbol, normalized)
+	if posErr != nil {
+		if errors.Is(posErr, types.ErrPositionNotFound) {
+			return 0, nil, false, nil
+		}
+		return 0, nil, false, posErr
+	}
+	contractSpec, specErr := t.GetContractSpec(symbol)
+	if specErr != nil {
+		return 0, nil, true, specErr
+	}
+	sizeRat, parseErr := parseDecimal("position size", pos.Size)
+	if parseErr != nil {
+		return 0, nil, true, parseErr
+	}
+	return contractSpec.contractQuantity(new(big.Rat).Abs(sizeRat)), &contractSpec, true, nil
+}
+
+// PositionProtection 读取该持仓当前的有效保护快照：取同侧、触发价方向合法且覆盖持仓数量的条件单，
+// 每类距现价最近的一条作为有效触发价。读取失败返回错误，由调用方标为 unreadable；不做猜测。
 func (t *GateTrader) PositionProtection(symbol, side string) (types.PositionProtection, error) {
+	normalized, err := normalizeSide(side)
+	if err != nil {
+		return types.PositionProtection{}, err
+	}
 	symbol = t.convertSymbol(symbol)
-	views, err := t.listProtectiveViews(symbol, side)
+	views, err := t.listProtectiveViews(symbol, normalized)
 	if err != nil {
 		return types.PositionProtection{}, err
 	}
@@ -104,7 +271,11 @@ func (t *GateTrader) PositionProtection(symbol, side string) (types.PositionProt
 	if err != nil {
 		return types.PositionProtection{}, err
 	}
-	return effectiveProtection(views, market), nil
+	posQty, spec, _, err := t.livePositionQtyAndSpec(symbol, normalized)
+	if err != nil {
+		return types.PositionProtection{}, err
+	}
+	return evaluateEffectiveProtection(views, normalized, market, posQty, spec), nil
 }
 
 // gateProtectiveKind 把能力层的保护类型映射到 Gate 条件单类型
@@ -231,13 +402,17 @@ func samePrice(a, b float64) bool {
 // 同侧可能残留多张同类条件单：只核对被改的 ID/价格不够——另一张更近的单仍是有效保护时，
 // 不能把动作记为 applied（Item #31 / A4，H8）。最多核对 3 次（列表有延迟）。
 func (t *GateTrader) verifyEffectiveProtection(symbol, side string, kind ProtectiveKind, market, wantPrice float64) error {
+	posQty, spec, _, err := t.livePositionQtyAndSpec(symbol, side)
+	if err != nil {
+		return err
+	}
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		views, err := t.listProtectiveViews(symbol, side)
 		if err != nil {
 			lastErr = err
 		} else {
-			current := effectiveProtection(views, market)
+			current := evaluateEffectiveProtection(views, side, market, posQty, spec)
 			effective := current.StopLoss
 			if kind == ProtectiveTakeProfit {
 				effective = current.TakeProfit
@@ -418,15 +593,23 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 	}
 	newPrice := ratFloat(alignedValue)
 
-	// 当前保护必须可读：旧单无法枚举时不能保证它被替换
+	posSizeRat, parseErr := parseDecimal("position size", position.Size)
+	if parseErr != nil {
+		return types.ProtectionUpdateResult{}, parseErr
+	}
+	posQty := spec.contractQuantity(new(big.Rat).Abs(posSizeRat))
 	views, err := t.listProtectiveViews(symbol, normalized)
 	if err != nil {
 		return types.ProtectionUpdateResult{}, err
 	}
-	current := effectiveProtection(views, market)
-	if !current.Known {
+	current := evaluateEffectiveProtection(views, normalized, market, posQty, &spec)
+	if current.Status == types.ProtectionStatusUnreadable || current.Status == types.ProtectionStatusNotCaptured {
 		return types.ProtectionUpdateResult{}, fmt.Errorf(
 			"current protection for %s %s is not readable (%s); refusing to modify", normalized, symbol, current.Reason)
+	}
+	if current.Status == types.ProtectionStatusMissing {
+		return types.ProtectionUpdateResult{}, fmt.Errorf(
+			"current protection for %s %s is missing (%s); refusing to modify", normalized, symbol, current.Reason)
 	}
 	oldOrders := protectiveKindViews(views, gateKind)
 	if len(oldOrders) == 0 {

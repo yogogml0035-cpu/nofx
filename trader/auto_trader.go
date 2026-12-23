@@ -338,9 +338,18 @@ type AutoTrader struct {
 	selfOpenedMutex     sync.RWMutex
 	// consecutiveRejectedRounds 连续出现被校验丢弃的决策的轮数（见 noteRejectedDecisions）
 	consecutiveRejectedRounds int
-	// openBlockReason 非空时本轮禁止开仓（例如有仓位失去止损且没能平掉）；每轮开始时清空
-	openBlockReason       string
-	lastBalanceSyncTime   time.Time  // Last balance sync time
+	protectionMonitorMu          sync.RWMutex
+	openBlockReason              string
+	monitorOpenBlockReason       string
+	monitorIncidentOpenBlock     string
+	protectionMonitorHealth      types.ProtectionMonitorHealth
+	protectionReconcileInterval  time.Duration
+	protectionWSBackoff          time.Duration
+	onHighPriorityDecisionEvent  func(reason string)
+	inFlightProtectionOps        map[string]int
+	cycleMu                      sync.Mutex
+	highPriorityCooldown         time.Duration
+	lastBalanceSyncTime          time.Time
 	userID                string     // User ID
 	gridState             *GridState // Grid trading state (only used when StrategyType == "grid_trading")
 	consecutiveAIFailures int        // Consecutive AI call failures
@@ -616,6 +625,24 @@ func (at *AutoTrader) Run() error {
 	// Start drawdown monitoring
 	at.startDrawdownMonitor(stopMonitorCh)
 
+	eventTriggerCh := make(chan string, 1)
+	if !at.IsGridStrategy() {
+		at.protectionMonitorMu.Lock()
+		at.onHighPriorityDecisionEvent = func(reason string) {
+			select {
+			case eventTriggerCh <- reason:
+			default:
+			}
+		}
+		at.protectionMonitorMu.Unlock()
+		defer func() {
+			at.protectionMonitorMu.Lock()
+			at.onHighPriorityDecisionEvent = nil
+			at.protectionMonitorMu.Unlock()
+		}()
+		at.startProtectionMonitor(stopMonitorCh)
+	}
+
 	// Start Lighter order sync if using Lighter exchange
 	if at.exchange == "lighter" {
 		if lighterTrader, ok := at.trader.(*lighter.LighterTraderV2); ok && at.store != nil {
@@ -718,6 +745,22 @@ func (at *AutoTrader) Run() error {
 
 	// 启动后的第一次对齐等待需要防抖（跳过离立即决策太近的边界）；之后按边界推进
 	firstWait := true
+	cooldown := at.highPriorityCooldown
+	if cooldown <= 0 {
+		cooldown = 30 * time.Second
+	}
+	var pendingEventReason string
+	var deferredTimer *time.Timer
+	var deferredC <-chan time.Time
+	stopDeferred := func() {
+		if deferredTimer != nil {
+			deferredTimer.Stop()
+			deferredTimer = nil
+			deferredC = nil
+		}
+	}
+	defer stopDeferred()
+
 	for {
 		at.isRunningMutex.RLock()
 		running := at.isRunning
@@ -752,15 +795,55 @@ func (at *AutoTrader) Run() error {
 		select {
 		case <-timer.C:
 			firstWait = false
+			stopDeferred()
+			pendingEventReason = ""
 			lastDecisionAt = time.Now()
 			if isGridStrategy {
 				if err := at.RunGridCycle(); err != nil {
 					at.logErrorf("❌ Grid execution failed: %v", err)
 				}
 			} else {
-				if err := at.runCycle(); err != nil {
+				if err := at.runCycleWithReason("scheduled"); err != nil {
 					at.logErrorf("❌ Execution failed: %v", err)
 				}
+			}
+		case reason := <-eventTriggerCh:
+			timer.Stop()
+			if isGridStrategy {
+				continue
+			}
+			if !lastDecisionAt.IsZero() && time.Since(lastDecisionAt) < cooldown {
+				pendingEventReason = reason
+				if deferredTimer == nil {
+					remain := cooldown - time.Since(lastDecisionAt)
+					if remain < 0 {
+						remain = 0
+					}
+					deferredTimer = time.NewTimer(remain)
+					deferredC = deferredTimer.C
+				}
+				at.logInfof("⏭ Deferred high-priority event %q until cooldown expires", reason)
+				continue
+			}
+			stopDeferred()
+			pendingEventReason = ""
+			at.logInfof("⚡ High-priority event %q triggered bounded decision cycle", reason)
+			lastDecisionAt = time.Now()
+			if err := at.runCycleWithReason(reason); err != nil {
+				at.logErrorf("❌ Event-triggered execution failed (%s): %v", reason, err)
+			}
+		case <-deferredC:
+			timer.Stop()
+			reason := pendingEventReason
+			pendingEventReason = ""
+			stopDeferred()
+			if isGridStrategy || reason == "" {
+				continue
+			}
+			at.logInfof("⚡ Running deferred high-priority event %q after cooldown", reason)
+			lastDecisionAt = time.Now()
+			if err := at.runCycleWithReason(reason); err != nil {
+				at.logErrorf("❌ Deferred event-triggered execution failed (%s): %v", reason, err)
 			}
 		case <-stopMonitorCh:
 			timer.Stop()

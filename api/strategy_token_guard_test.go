@@ -30,8 +30,15 @@ func oversizedAIConfig() store.StrategyConfig {
 
 func TestStrategyTestRunRejectsOversizedPrompt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	s := &Server{}
-	body, err := json.Marshal(map[string]any{"config": oversizedAIConfig()})
+	st, err := store.New(filepath.Join(t.TempDir(), "testrun.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.AIModel().Create(apiTestUser, "tiny", "Tiny 14K", "deepseek", true, "sk-test", ""))
+	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "tiny").
+		UpdateColumns(map[string]any{"context_window": 14_000, "max_output_tokens": 12_000}).Error)
+
+	s := &Server{store: st}
+	body, err := json.Marshal(map[string]any{"config": oversizedAIConfig(), "ai_model_id": "tiny"})
 	require.NoError(t, err)
 
 	w := callHandler(t, s.handleStrategyTestRun, http.MethodPost, "/api/strategies/test-run", string(body), nil)
@@ -56,9 +63,9 @@ func TestUpdateStrategyRejectsOversizedConfigWithoutWriting(t *testing.T) {
 	require.NoError(t, st.Strategy().Create(&store.Strategy{
 		ID: "strategy-1", UserID: apiTestUser, Name: "s", Config: string(baseJSON),
 	}))
-	require.NoError(t, st.AIModel().Create(apiTestUser, "small", "Small 1M", "deepseek", true, "sk-test", ""))
+	require.NoError(t, st.AIModel().Create(apiTestUser, "small", "Small 14K", "deepseek", true, "sk-test", ""))
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "small").
-		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
+		UpdateColumns(map[string]any{"context_window": 14_000, "max_output_tokens": 12_000}).Error)
 	require.NoError(t, st.Trader().Create(&store.Trader{
 		ID: "trader-1", UserID: apiTestUser, Name: "t", AIModelID: "small",
 		ExchangeID: "exchange-1", StrategyID: "strategy-1", InitialBalance: 100, ScanIntervalMinutes: 3,
@@ -92,22 +99,23 @@ func TestStrategyTokenBlockerRejectsTraderOverModelLimit(t *testing.T) {
 
 	fullCfg := &store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", Enabled: true, ContextWindow: 128_000, MaxOutputTokens: 65_536},
+		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", Enabled: true, ContextWindow: 12_000, MaxOutputTokens: 10_000},
 	}
 	reason, blocked := strategyTokenBlocker(fullCfg)
 	require.True(t, blocked)
-	require.Contains(t, reason, "128000")
+	require.Contains(t, reason, "12000")
 	require.Contains(t, reason, "qwen")
 
-	// 同一配置在未配置（默认 1M）的 DeepSeek 上必须放行：旧 provider 级 128K
-	// 元数据会把一次合法启动误判为永久超限。
+	// Under the compact Harness projection, a 128K model comfortably fits even 2000 bars.
 	fullCfg.AIModel = &store.AIModel{
 		Name:            "DeepSeek-V4.1-Flash-1017",
 		Provider:        "deepseek",
 		CustomModelName: "DeepSeek-V4.1-Flash-1017",
+		ContextWindow:   128_000,
+		MaxOutputTokens: 65_536,
 	}
 	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
-		t.Fatalf("DeepSeek V4.1-Flash must allow the 1M-context config, got blocked: %s", reason)
+		t.Fatalf("compact Harness projection must fit 128K, got blocked: %s", reason)
 	}
 
 	cfg.Indicators.Klines.PrimaryCount = 200
@@ -133,16 +141,16 @@ func TestStrategyTokenBlockerReservesOutputBudget(t *testing.T) {
 
 	fullCfg := &store.TraderFullConfig{
 		Strategy: &store.Strategy{Config: string(raw)},
-		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", Enabled: true, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: 160_000, MaxOutputTokens: 65_536},
+		AIModel:  &store.AIModel{Name: "qwen", Provider: "qwen", Enabled: true, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: 25_000, MaxOutputTokens: 32_000},
 	}
 	if reason, blocked := strategyTokenBlocker(fullCfg); blocked {
-		t.Fatalf("default output budget must fit the 160K model, got blocked: %s", reason)
+		t.Fatalf("default output budget must fit the 25K model under compact Harness, got blocked: %s", reason)
 	}
 
 	fullCfg.AIModel.ReasoningEffort = store.ReasoningEffortMax
 	reason, blocked := strategyTokenBlocker(fullCfg)
-	require.True(t, blocked, "max effort reserves 32K output and must not start")
-	require.Contains(t, reason, "输出预算 32000")
+	require.True(t, blocked, "max effort reserves effective output capped by context and must not start")
+	require.Contains(t, reason, "期望 32000")
 }
 
 // A-F4/A-F5：模型最大输出是请求上限；effort floor 超过它时按上限运行并给出

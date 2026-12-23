@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"nofx/logger"
 	"nofx/market"
+	"nofx/store"
 	"strings"
 	"time"
 )
@@ -203,11 +204,9 @@ func (at *AutoTrader) UpdatePeakPnL(symbol, side string, currentPnLPct float64) 
 	}
 }
 
-// ClearPeakPnLCache clears peak cache for specified position
+// ClearPeakPnLCache clears peak cache for specified position and invalidates active memories for that symbol.
 func (at *AutoTrader) ClearPeakPnLCache(symbol, side string) {
 	at.peakPnLCacheMutex.Lock()
-	defer at.peakPnLCacheMutex.Unlock()
-
 	side = strings.ToLower(strings.TrimSpace(side))
 	delete(at.peakPnLCache, positionCacheKey(symbol, side))
 	// 缓存键由交易所持仓的原始符号构成（如 DOGE_USDT_long），而决策里的 symbol 可能是
@@ -220,6 +219,13 @@ func (at *AutoTrader) ClearPeakPnLCache(symbol, side string) {
 		}
 		if positionSymbolKey(key[:idx]) == target {
 			delete(at.peakPnLCache, key)
+		}
+	}
+	at.peakPnLCacheMutex.Unlock()
+
+	if at.store != nil && strings.TrimSpace(symbol) != "" {
+		if _, err := at.store.TraderMemory().InvalidateSymbol(at.id, symbol, store.MemoryStatusClosed, time.Now().UTC().UnixMilli()); err != nil {
+			at.logWarnf("⚠️ Failed to invalidate trader memory for closed %s: %v", symbol, err)
 		}
 	}
 }

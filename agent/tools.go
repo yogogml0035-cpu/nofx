@@ -715,7 +715,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "execute_trade",
-				Description: "Execute a trade order (crypto or US stocks). Use this only when the user explicitly asks to trade. For stocks (e.g. AAPL, TSLA), use open_long to buy and close_long to sell. This creates a pending trade first; it does not execute immediately. Large orders require an extra confirmation with 确认大额 trade_xxx / confirm large trade_xxx, and pending trades expire after 5 minutes.",
+				Description: "Execute a trade order (crypto or supported stock adapters). Use this only when the user explicitly asks to trade. Opening positions ALWAYS requires valid stop_loss and take_profit prices (attached protection with order tag t-nofx-manual, isolated from auto-traders; symbols with an existing open position are rejected to avoid netting collisions). This creates a pending trade first; it does not execute immediately. Large orders require an extra confirmation with 确认大额 trade_xxx / confirm large trade_xxx, and pending trades expire after 5 minutes.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -726,7 +726,7 @@ func buildAgentTools() []mcp.Tool {
 						},
 						"symbol": map[string]any{
 							"type":        "string",
-							"description": "Trading symbol. For crypto: BTCUSDT, ETHUSDT. For US stocks: AAPL, TSLA, NVDA (no suffix needed).",
+							"description": "Trading symbol. For crypto: BTCUSDT, ETHUSDT. For US stocks: AAPL, TSLA, NVDA (requires protective-open adapter support).",
 						},
 						"quantity": map[string]any{
 							"type":        "number",
@@ -734,7 +734,15 @@ func buildAgentTools() []mcp.Tool {
 						},
 						"leverage": map[string]any{
 							"type":        "number",
-							"description": "Leverage multiplier (e.g. 5, 10, 20). Optional, defaults to trader's current setting.",
+							"description": "Leverage multiplier (e.g. 5, 10, 20). Required for crypto perpetual opens.",
+						},
+						"stop_loss": map[string]any{
+							"type":        "number",
+							"description": "Stop-loss trigger price. Required for open_long (below current price) and open_short (above current price).",
+						},
+						"take_profit": map[string]any{
+							"type":        "number",
+							"description": "Take-profit trigger price. Required for open_long (above current price) and open_short (below current price).",
 						},
 					},
 					"required": []string{"action", "symbol", "quantity"},
@@ -3302,10 +3310,12 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, userID int64, lang, argsJS
 	}
 
 	var args struct {
-		Action   string  `json:"action"`
-		Symbol   string  `json:"symbol"`
-		Quantity float64 `json:"quantity"`
-		Leverage int     `json:"leverage"`
+		Action     string  `json:"action"`
+		Symbol     string  `json:"symbol"`
+		Quantity   float64 `json:"quantity"`
+		Leverage   int     `json:"leverage"`
+		StopLoss   float64 `json:"stop_loss"`
+		TakeProfit float64 `json:"take_profit"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error": "invalid arguments: %s"}`, err)
@@ -3357,13 +3367,15 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, userID int64, lang, argsJS
 
 	// Create pending trade — requires user confirmation
 	trade := &TradeAction{
-		ID:        fmt.Sprintf("trade_%d", time.Now().UnixNano()),
-		Action:    args.Action,
-		Symbol:    sym,
-		Quantity:  args.Quantity,
-		Leverage:  args.Leverage,
-		Status:    "pending_confirmation",
-		CreatedAt: time.Now().Unix(),
+		ID:         fmt.Sprintf("trade_%d", time.Now().UnixNano()),
+		Action:     args.Action,
+		Symbol:     sym,
+		Quantity:   args.Quantity,
+		Leverage:   args.Leverage,
+		StopLoss:   args.StopLoss,
+		TakeProfit: args.TakeProfit,
+		Status:     "pending_confirmation",
+		CreatedAt:  time.Now().Unix(),
 	}
 	if _, selectedTrader, underlyingTrader, err := a.resolveTradeExecutionContext(trade); err != nil {
 		return fmt.Sprintf(`{"error": %q}`, err.Error())
@@ -3387,6 +3399,9 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, userID int64, lang, argsJS
 		"symbol":                            trade.Symbol,
 		"quantity":                          trade.Quantity,
 		"leverage":                          trade.Leverage,
+		"stop_loss":                         trade.StopLoss,
+		"take_profit":                       trade.TakeProfit,
+		"order_tag":                         types.OrderTextManual,
 		"estimated_price":                   trade.EstimatedPrice,
 		"estimated_notional":                trade.EstimatedNotional,
 		"requires_large_order_confirmation": trade.RequiresLargeOrderConfirmation,

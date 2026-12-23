@@ -165,3 +165,100 @@ func TestCallAttemptsRecordTimeout(t *testing.T) {
 	assert.NotEmpty(t, records[0].RequestHash)
 	assert.False(t, records[0].UsagePresent)
 }
+
+func TestCallWithRequestFullRecordsEachAttempt(t *testing.T) {
+	t.Run("retry succeeds with tool calls and usage", func(t *testing.T) {
+		var calls int32
+		client := attemptTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			n := atomic.AddInt32(&calls, 1)
+			if n == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprint(w, `{"error":{"message":"transient 503"}}`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{
+				"id": "chatcmpl-full-2",
+				"choices": [{
+					"message": {
+						"role": "assistant",
+						"content": "",
+						"tool_calls": [{"id":"call_1","type":"function","function":{"name":"get_closed_klines_slice","arguments":"{\"symbol\":\"BTCUSDT\",\"timeframe\":\"15m\"}"}}]
+					},
+					"finish_reason": "tool_calls"
+				}],
+				"usage": {
+					"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30,
+					"prompt_tokens_details": {"cached_tokens": 5},
+					"completion_tokens_details": {"reasoning_tokens": 4}
+				}
+			}`)
+		})
+
+		resp, err := client.CallWithRequestFull(&Request{
+			Model:    "deepseek-v4.1-flash",
+			Messages: []Message{NewSystemMessage("sys"), NewUserMessage("usr")},
+		})
+		require.NoError(t, err)
+		require.Len(t, resp.ToolCalls, 1)
+		assert.Equal(t, "get_closed_klines_slice", resp.ToolCalls[0].Function.Name)
+
+		records := client.LastCallAttemptRecords()
+		require.Len(t, records, 2)
+		assert.Equal(t, "error", records[0].Result)
+		assert.Equal(t, "success", records[1].Result)
+		assert.Equal(t, "chatcmpl-full-2", records[1].RequestID)
+		assert.Equal(t, "tool_calls", records[1].FinishReason)
+		assert.Equal(t, 21, records[1].PromptTokens)
+		assert.Equal(t, 9, records[1].CompletionTokens)
+		assert.Equal(t, 5, records[1].CachedTokens)
+		assert.Equal(t, 4, records[1].ReasoningTokens)
+		assert.True(t, records[1].UsagePresent)
+		assert.Equal(t, records[0].RequestHash, records[1].RequestHash)
+	})
+
+	t.Run("terminal 400 failure records single attempt", func(t *testing.T) {
+		client := attemptTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"invalid tool schema"}}`)
+		})
+		_, err := client.CallWithRequestFull(&Request{
+			Model:    "deepseek-v4.1-flash",
+			Messages: []Message{NewUserMessage("hi")},
+		})
+		require.Error(t, err)
+		records := client.LastCallAttemptRecords()
+		require.Len(t, records, 1)
+		assert.Equal(t, "error", records[0].Result)
+		assert.Contains(t, records[0].ErrorMessage, "400")
+		assert.False(t, records[0].UsagePresent)
+	})
+
+	t.Run("timeout records timeout result", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		}))
+		t.Cleanup(server.Close)
+		client := NewClient(
+			WithProvider(ProviderCustom),
+			WithHTTPClient(server.Client()),
+			WithAPIKey("test-key"),
+			WithBaseURL(server.URL),
+			WithModel("deepseek-v4.1-flash"),
+			WithMaxRetries(1),
+			WithRetryWaitBase(0),
+			WithTimeout(80*time.Millisecond),
+		).(*Client)
+		_, err := client.CallWithRequestFull(&Request{
+			Model:    "deepseek-v4.1-flash",
+			Messages: []Message{NewUserMessage("hi")},
+		})
+		require.Error(t, err)
+		records := client.LastCallAttemptRecords()
+		require.Len(t, records, 1)
+		assert.Equal(t, "timeout", records[0].Result)
+	})
+}

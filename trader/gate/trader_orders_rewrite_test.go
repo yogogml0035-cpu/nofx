@@ -188,3 +188,15 @@ func TestContractsFromQuantityFloor(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "0.1", contracts)
 }
+
+func TestGetOpenOrdersSurfacesTriggerListFailure(t *testing.T) {
+	mock := newGateMock()
+	mock.mu.Lock()
+	mock.priceOrderListFail = &gateAPIFailure{status: 500, label: "SERVER_ERROR", message: "trigger api down"}
+	mock.mu.Unlock()
+	gt := newLocalGateTrader(t, mock.handler)
+
+	_, err := gt.GetOpenOrders("DOGE_USDT")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to get trigger orders")
+}

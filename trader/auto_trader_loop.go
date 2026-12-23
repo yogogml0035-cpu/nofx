@@ -19,8 +19,14 @@ var (
 	decisionSavedHook   func(at *AutoTrader, record *store.DecisionRecord)
 )
 
-// runCycle runs one trading cycle (using AI full decision-making)
 func (at *AutoTrader) runCycle() error {
+	return at.runCycleWithReason("scheduled")
+}
+
+func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
+	at.cycleMu.Lock()
+	defer at.cycleMu.Unlock()
+
 	at.statusMu.Lock()
 	at.callCount++
 	count := at.callCount
@@ -45,7 +51,7 @@ func (at *AutoTrader) runCycle() error {
 		ExecutionLog: []string{},
 		Success:      true,
 	}
-	at.openBlockReason = ""
+	at.setCycleOpenBlockReason("")
 
 	// 1. Check if trading needs to be stopped
 	if time.Now().Before(at.stopUntil) {
@@ -84,6 +90,9 @@ func (at *AutoTrader) runCycle() error {
 		at.noteRejectedDecisions(nil)
 		return fmt.Errorf("failed to build trading context: %w", err)
 	}
+	if strings.TrimSpace(triggerReason) != "" {
+		ctx.TriggerReason = triggerReason
+	}
 
 	// Save equity snapshot independently (decoupled from AI decision, used for drawing profit curve)
 	// NOTE: Must be called BEFORE candidate coins check to ensure equity is always recorded
@@ -100,7 +109,7 @@ func (at *AutoTrader) runCycle() error {
 	}
 	if len(failures) > 0 {
 		// 平不掉的仓位仍留在 ctx.Positions 里交给模型；本轮禁止开仓，其余动作照常
-		at.openBlockReason = "a position lost its stop loss and could not be closed"
+		at.setCycleOpenBlockReason("a position lost its stop loss and could not be closed")
 		for _, failure := range failures {
 			at.logErrorf("🚨 %v", failure)
 			record.ExecutionLog = append(record.ExecutionLog, "PROTECTION LOST: "+failure.Error())
@@ -188,12 +197,16 @@ func (at *AutoTrader) runCycle() error {
 			fmt.Sprintf("AI call duration: %d ms", record.AIRequestDurationMs))
 	}
 
-	// Save chain of thought, decisions, and input prompt even if there's an error (for debugging)
 	if aiDecision != nil {
 		record.SystemPrompt = aiDecision.SystemPrompt // Save system prompt
 		record.InputPrompt = aiDecision.UserPrompt
 		record.CoTTrace = aiDecision.CoTTrace
 		record.RawResponse = aiDecision.RawResponse // Save raw AI response for debugging
+		record.ToolTrace = aiDecision.ToolTrace
+		if aiDecision.HarnessSummary != nil {
+			summaryCopy := *aiDecision.HarnessSummary
+			record.HarnessSummary = &summaryCopy
+		}
 		if len(aiDecision.Decisions) > 0 {
 			decisionJSON, _ := json.MarshalIndent(aiDecision.Decisions, "", "  ")
 			record.DecisionJSON = string(decisionJSON)
@@ -351,19 +364,21 @@ func (at *AutoTrader) runCycle() error {
 		}
 
 		actionRecord := store.DecisionAction{
-			Action:       d.Action,
-			Symbol:       d.Symbol,
-			Quantity:     0,
-			Leverage:     d.Leverage,
-			Price:        0,
-			StopLoss:     d.StopLoss,
-			TakeProfit:   d.TakeProfit,
-			ClosePercent: d.ClosePercent,
-			Confidence:   d.Confidence,
-			Reasoning:    d.Reasoning,
-			Invalidation: d.Invalidation,
-			Timestamp:    time.Now().UTC(),
-			Success:      false,
+			Action:             d.Action,
+			Symbol:             d.Symbol,
+			Quantity:           0,
+			Leverage:           d.Leverage,
+			Price:              0,
+			StopLoss:           d.StopLoss,
+			TakeProfit:         d.TakeProfit,
+			ClosePercent:       d.ClosePercent,
+			Confidence:         d.Confidence,
+			Reasoning:          d.Reasoning,
+			Invalidation:       d.Invalidation,
+			StructureTimeframe: d.StructureTimeframe,
+			StructureClosedAt:  d.StructureClosedAt,
+			Timestamp:          time.Now().UTC(),
+			Success:            false,
 		}
 
 		if err := at.executeDecisionWithRecord(&d, &actionRecord); err != nil {
@@ -394,6 +409,24 @@ func (at *AutoTrader) runCycle() error {
 		record.Success = false
 		record.ErrorMessage = fmt.Sprintf("%d of %d action(s) failed; see execution log", failedActions, len(record.Decisions))
 	}
+	if record.HarnessSummary != nil {
+		switch {
+		case failedActions > 0 && failedActions < len(record.Decisions):
+			record.HarnessSummary.DecisionKind = "partial_failed"
+		case failedActions > 0:
+			record.HarnessSummary.DecisionKind = "failed"
+		default:
+			kind := "wait"
+			for _, action := range record.Decisions {
+				a := strings.ToLower(strings.TrimSpace(action.Action))
+				if a != "" && a != "wait" && a != "hold" {
+					kind = "acted"
+					break
+				}
+			}
+			record.HarnessSummary.DecisionKind = kind
+		}
+	}
 
 	// 9. Save decision record
 	if err := at.saveDecision(record); err != nil {
@@ -402,9 +435,46 @@ func (at *AutoTrader) runCycle() error {
 		at.persistDecisionAttribution(record, ctx)
 		at.persistModelUsage(record, aiDecision)
 		at.recordAICharge(record.ID)
+		at.persistMemoryUpdates(aiDecision)
 	}
 
 	return nil
+}
+
+func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision) {
+	if at.store == nil || aiDecision == nil || len(aiDecision.MemoryUpdates) == 0 {
+		return
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	for _, m := range aiDecision.MemoryUpdates {
+		if m.Status == store.MemoryStatusInvalidated {
+			if m.Symbol == "" {
+				continue
+			}
+			if _, err := at.store.TraderMemory().InvalidateSymbol(at.id, m.Symbol, store.MemoryStatusInvalidated, nowMs); err != nil {
+				at.logWarnf("⚠️ Failed to invalidate trader memory (%s): %v", m.Symbol, err)
+			}
+			continue
+		}
+		expiresMs := int64(0)
+		if m.TTLMinutes > 0 {
+			expiresMs = nowMs + int64(m.TTLMinutes)*60*1000
+		}
+		if err := at.store.TraderMemory().Upsert(&store.TraderMemory{
+			TraderID:         at.id,
+			Symbol:           m.Symbol,
+			Thesis:           m.Thesis,
+			KeyLevels:        m.KeyLevels,
+			TriggerCond:      m.TriggerCond,
+			InvalidationCond: m.InvalidationCond,
+			Status:           store.MemoryStatusActive,
+			ExpiresAtMs:      expiresMs,
+			CreatedAtMs:      nowMs,
+			UpdatedAtMs:      nowMs,
+		}); err != nil {
+			at.logWarnf("⚠️ Failed to persist trader memory update (%s): %v", m.Symbol, err)
+		}
+	}
 }
 
 func normalizeUniverseSymbol(symbol string) string {
@@ -683,25 +753,29 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		var stopLoss, takeProfit float64
 		var stopOrderID, takeOrderID, stopStatus, takeStatus string
 		protectionReason := "adapter does not support protective order management"
-		protectionConfirmed := false
+		protectionStatus := types.ProtectionStatusNotCaptured
+		protectionCoverageValid := false
 		if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
 			protectionReason = ""
 			protection, err := manager.PositionProtection(symbol, side)
 			if err != nil {
 				at.logWarnf("⚠️ Protection status unavailable for %s %s: %v", symbol, side, err)
+				protectionStatus = types.ProtectionStatusUnreadable
 				protectionReason = "status unavailable: " + err.Error()
 			} else {
-				// 条件单列表读取成功：此时 StopLoss==0 就是「确认没有止损」（见 enforceProtectionInvariant）
-				protectionConfirmed = true
 				stopLoss, takeProfit = protection.StopLoss, protection.TakeProfit
 				stopOrderID, takeOrderID = protection.StopLossOrderID, protection.TakeProfitOrderID
 				stopStatus, takeStatus = protection.StopLossOrderStatus, protection.TakeProfitOrderStatus
-				if !protection.Known {
+				protectionStatus = protection.Status
+				if protectionStatus == "" {
+					protectionStatus = types.EvaluateProtectionStatus(stopLoss > 0, takeProfit > 0)
+				}
+				protectionCoverageValid = protection.CoverageValid
+				if protectionStatus != types.ProtectionStatusBothActive {
 					protectionReason = protection.Reason
 				}
 			}
 		}
-		// 页面展示实际有效保护及其采集时刻（R5）：保存本轮真实回读结果，API 只读这份快照。
 		at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
 			StopLoss:          stopLoss,
 			TakeProfit:        takeProfit,
@@ -709,9 +783,11 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			TakeProfitOrderID: takeOrderID,
 			StopLossStatus:    stopStatus,
 			TakeProfitStatus:  takeStatus,
-			Confirmed:         protectionConfirmed,
+			Status:            protectionStatus,
+			CoverageValid:     protectionCoverageValid,
 			Reason:            protectionReason,
 			CapturedAtMs:      snapshotMs,
+			StaleAfterMs:      types.DefaultProtectionStaleAfterMs,
 		})
 
 		holdingSeconds := int64(0)
@@ -754,7 +830,8 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			StopLossOrderStatus:           stopStatus,
 			TakeProfitOrderStatus:         takeStatus,
 			ProtectionUnavailableReason:   protectionReason,
-			ProtectionConfirmed:           protectionConfirmed,
+			ProtectionStatus:              string(protectionStatus),
+			ProtectionCoverageValid:       protectionCoverageValid,
 		}
 		at.applyPositionMetadata(&info, dbPos)
 		at.convergePendingProtection(&info, dbPos)
@@ -905,6 +982,48 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			}
 			logger.Infof("📈 [%s] Trading stats: %d trades, %.1f%% win rate, PF=%.2f, Sharpe=%.2f, DD=%.1f%%",
 				at.name, stats.TotalTrades, stats.WinRate, stats.ProfitFactor, stats.SharpeRatio, stats.MaxDrawdownPct)
+		}
+		if activeMems, err := at.store.TraderMemory().ListActive(at.id, snapshotMs, 20); err != nil {
+			at.logWarnf("⚠️ Failed to load active trader memories: %v", err)
+		} else {
+			for _, m := range activeMems {
+				expiresStr := ""
+				if m.ExpiresAtMs > 0 {
+					expiresStr = time.UnixMilli(m.ExpiresAtMs).UTC().Format(time.RFC3339)
+				}
+				ctx.Memories = append(ctx.Memories, kernel.CompactMemory{
+					Symbol:           m.Symbol,
+					Thesis:           m.Thesis,
+					KeyLevels:        m.KeyLevels,
+					TriggerCond:      m.TriggerCond,
+					InvalidationCond: m.InvalidationCond,
+					ExpiresAt:        expiresStr,
+				})
+			}
+		}
+		if latestRecs, err := at.store.Decision().GetLatestRecords(at.id, 10); err != nil {
+			at.logWarnf("⚠️ Failed to load recent decision summaries: %v", err)
+		} else {
+			for i := len(latestRecs) - 1; i >= 0; i-- {
+				rec := latestRecs[i]
+				summaryText := rec.ErrorMessage
+				if summaryText == "" && rec.HarnessSummary != nil {
+					summaryText = rec.HarnessSummary.DecisionKind
+				}
+				if summaryText == "" && len(rec.Decisions) > 0 {
+					parts := make([]string, 0, len(rec.Decisions))
+					for _, act := range rec.Decisions {
+						parts = append(parts, fmt.Sprintf("%s %s", act.Action, act.Symbol))
+					}
+					summaryText = strings.Join(parts, ", ")
+				}
+				ctx.RecentDecisions = append(ctx.RecentDecisions, kernel.RecentDecisionSummary{
+					CycleNumber: rec.CycleNumber,
+					Timestamp:   rec.Timestamp.UTC().Format(time.RFC3339),
+					Success:     rec.Success,
+					Summary:     summaryText,
+				})
+			}
 		}
 	} else {
 		at.logWarnf("⚠️ Store is nil, cannot get recent trades")

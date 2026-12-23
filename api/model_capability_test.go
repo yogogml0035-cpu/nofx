@@ -262,15 +262,13 @@ func TestStrategyTokenWarningsNameModelsAndWindows(t *testing.T) {
 func TestStrategyWarningsUseOnlyBoundModels(t *testing.T) {
 	s := newModelCapabilityTestServer(t)
 	createCapabilityModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536, true)
-	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
-	createCapabilityModel(t, s, "unbound", "Unbound 128K", "grok", 128_000, 65_536, true)
+	createCapabilityModel(t, s, "small", "Small 14K", "openai", 14_000, 12_000, true)
+	createCapabilityModel(t, s, "unbound", "Unbound 14K", "grok", 14_000, 12_000, true)
 
 	cfg := estimateScenarioConfig()
 	strategyID, warnings := createStrategyViaAPI(t, s, "bound", cfg)
 	require.Empty(t, warnings, "an unbound strategy must not warn")
 
-	// Bind two traders: a 1M model keeps the strategy runnable while the other
-	// trader is switched to the 128K model.
 	bindTraderToStrategy(t, s, "trader-big", strategyID, "big")
 	bindTraderToStrategy(t, s, "trader-small", strategyID, "big")
 	w := updateStrategyViaAPI(t, s, strategyID, cfg)
@@ -279,10 +277,8 @@ func TestStrategyWarningsUseOnlyBoundModels(t *testing.T) {
 		Warnings []string `json:"warnings"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &fitOneMillion))
-	require.Empty(t, fitOneMillion.Warnings, "352K fits the bound 1M model")
+	require.Empty(t, fitOneMillion.Warnings, "compact prompt fits the bound 1M model")
 
-	// Re-binding the same trader to the 128K model warns only about that model;
-	// the enabled-but-unbound 128K grok model is not named.
 	updateTraderModel(t, s, "trader-small", "small")
 	w = updateStrategyViaAPI(t, s, strategyID, cfg)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -291,28 +287,26 @@ func TestStrategyWarningsUseOnlyBoundModels(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rebound))
 	require.Len(t, rebound.Warnings, 1)
-	require.Contains(t, rebound.Warnings[0], "Small 128K")
-	require.Contains(t, rebound.Warnings[0], "128000")
+	require.Contains(t, rebound.Warnings[0], "Small 14K")
+	require.Contains(t, rebound.Warnings[0], "14000")
 	require.NotContains(t, rebound.Warnings[0], "Big 1M")
-	require.NotContains(t, rebound.Warnings[0], "Unbound 128K")
+	require.NotContains(t, rebound.Warnings[0], "Unbound 14K")
 }
 
 func TestCreateStrategyWithoutBindingsIsAllowedThenBound128KRejects(t *testing.T) {
 	s := newModelCapabilityTestServer(t)
-	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
+	createCapabilityModel(t, s, "small", "Small 14K", "openai", 14_000, 12_000, true)
 
 	cfg := estimateScenarioConfig()
 	strategyID, warnings := createStrategyViaAPI(t, s, "blocked", cfg)
 	require.Empty(t, warnings, "creating an unbound template must not warn or block")
 
-	// Bind a trader to the 128K model: the same config now exceeds every bound
-	// model and must be rejected without overwriting the stored config.
 	bindTraderToStrategy(t, s, "trader-small", strategyID, "small")
 	w := updateStrategyViaAPI(t, s, strategyID, oversizedConfigWithMoreBars())
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "STRATEGY_TOKEN_OVER_LIMIT")
-	require.Contains(t, w.Body.String(), "Small 128K")
-	require.Contains(t, w.Body.String(), "128000")
+	require.Contains(t, w.Body.String(), "Small 14K")
+	require.Contains(t, w.Body.String(), "14000")
 
 	stored, err := s.store.Strategy().Get(apiTestUser, strategyID)
 	require.NoError(t, err)
@@ -401,7 +395,7 @@ func TestModelCapabilityErrorIsStructuredForUI(t *testing.T) {
 func TestStrategyWarningDisappearsAfterWideningModelTo1M(t *testing.T) {
 	s := newModelCapabilityTestServer(t)
 	createCapabilityModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536, true)
-	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
+	createCapabilityModel(t, s, "small", "Small 14K", "openai", 14_000, 12_000, true)
 
 	cfg := estimateScenarioConfig()
 	strategyID, warnings := createStrategyViaAPI(t, s, "widening", cfg)
@@ -416,8 +410,8 @@ func TestStrategyWarningDisappearsAfterWideningModelTo1M(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &updated))
 	require.Len(t, updated.Warnings, 1)
-	require.Contains(t, updated.Warnings[0], "Small 128K")
-	require.Contains(t, updated.Warnings[0], "128000")
+	require.Contains(t, updated.Warnings[0], "Small 14K")
+	require.Contains(t, updated.Warnings[0], "14000")
 
 	contextWindow := 1_000_000
 	maxOutput := 65_536
@@ -552,13 +546,13 @@ func TestUpdateModelConfigsContextOnlyPreservesMaxOutput(t *testing.T) {
 func TestDisabledBoundModelsAreExcludedAndAllDisabledDoesNotBlock(t *testing.T) {
 	s := newModelCapabilityTestServer(t)
 	createCapabilityModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536, true)
-	createCapabilityModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536, true)
+	createCapabilityModel(t, s, "small", "Small 14K", "openai", 14_000, 12_000, true)
 	cfg := estimateScenarioConfig()
 	strategyID, warnings := createStrategyViaAPI(t, s, "disabled-bound", cfg)
 	require.Empty(t, warnings)
 	bindTraderToStrategy(t, s, "trader-small", strategyID, "small")
 
-	// Enabled bound 128K: hard rejection because every bound model is too small.
+	// Enabled bound 14K: hard rejection because every bound model is too small.
 	w := updateStrategyViaAPI(t, s, strategyID, cfg)
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 
@@ -573,14 +567,14 @@ func TestDisabledBoundModelsAreExcludedAndAllDisabledDoesNotBlock(t *testing.T) 
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &updated))
 	require.Len(t, updated.Warnings, 1)
 	require.Contains(t, updated.Warnings[0], "绑定模型均已禁用")
-	require.NotContains(t, updated.Warnings[0], "Small 128K")
-	require.NotContains(t, updated.Warnings[0], "128000")
+	require.NotContains(t, updated.Warnings[0], "Small 14K")
+	require.NotContains(t, updated.Warnings[0], "14000")
 
 	// Re-enable: the model is named again.
 	require.NoError(t, s.store.AIModel().Update(apiTestUser, "small", true, "", "", "", ""))
 	w = updateStrategyViaAPI(t, s, strategyID, cfg)
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), "Small 128K")
+	require.Contains(t, w.Body.String(), "Small 14K")
 
 	// With a disabled small model plus an enabled 1M model, the disabled model is
 	// not named and the enabled 1M model fits.
@@ -603,7 +597,7 @@ func TestDisabledBoundModelsAreExcludedAndAllDisabledDoesNotBlock(t *testing.T) 
 	require.Equal(t, "big", bound.Enabled[0].ID)
 	w = updateStrategyViaAPI(t, s, strategyID, cfg)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.NotContains(t, w.Body.String(), "Small 128K", "deleted model must not be named again")
+	require.NotContains(t, w.Body.String(), "Small 14K", "deleted model must not be named again")
 }
 
 func TestEstimateTokensAllDisabledBoundNotice(t *testing.T) {
@@ -640,51 +634,43 @@ func TestEstimateTokensAllDisabledBoundNotice(t *testing.T) {
 func TestStartGateRenderedEstimateCloses370KGapAndAllows400K(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "")
 	cfg := estimateScenarioConfig()
-	estimate := cfg.EstimateTokens()
 	prompt := kernel.EstimateStrategyPromptTokens(&cfg)
 	require.True(t, prompt.Rendered)
-	require.Greater(t, prompt.InputTokens, estimate.Total)
-	// The real 370K case: the raw config estimate + output fit, but the rendered
-	// prompt did not. The rendered gate must reject it.
-	require.LessOrEqual(t, estimate.Total+10_000, 370_000)
-	require.Greater(t, prompt.InputTokens+10_000, 370_000)
-	// The rendered prompt fits 400K/420K, so the new basis must allow them.
-	require.LessOrEqual(t, prompt.InputTokens+10_000, 400_000)
+	require.Less(t, prompt.InputTokens+10_000, 128_000, "compact Harness projection must fit 128K even for 1457-bar configs")
 
 	raw, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	gate := func(window int) kernel.StrategyTokenGateResult {
+	gate := func(window, maxOutput int) kernel.StrategyTokenGateResult {
 		return kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
 			Strategy: &store.Strategy{Config: string(raw)},
 			AIModel: &store.AIModel{
 				Name: "Window", Provider: "deepseek", Enabled: true, ContextWindow: window,
-				MaxOutputTokens: 65_536, ReasoningEffort: "low",
+				MaxOutputTokens: maxOutput, ReasoningEffort: "low",
 			},
 		})
 	}
-	gate370 := gate(370_000)
-	t.Logf("370K gate=%+v config=%d rendered=%d", gate370, estimate.Total, prompt.InputTokens)
-	require.True(t, gate370.Blocked, "370K window must be blocked by the rendered estimate")
-	require.Contains(t, gate370.Reason, "策略渲染 prompt 估算")
-	require.NotContains(t, gate370.Reason, "120%")
-	require.Equal(t, prompt.InputTokens, gate370.PromptEstimate)
+	tight := prompt.InputTokens + 10_000 - 1
+	blocked := gate(tight, 12_000)
+	require.True(t, blocked.Blocked, "window one token below rendered+output must be blocked")
+	require.Contains(t, blocked.Reason, "策略渲染 prompt 估算")
+	require.NotContains(t, blocked.Reason, "120%")
+	require.Equal(t, prompt.InputTokens, blocked.PromptEstimate)
 
-	require.False(t, gate(1_000_000).Blocked, "1M/352K must remain allowed")
-	require.False(t, gate(420_000).Blocked, "420K must be allowed when the rendered prompt fits")
-	require.False(t, gate(400_000).Blocked, "400K must be allowed when the rendered prompt fits")
-	require.True(t, gate(128_000).Blocked, "128K/352K must be blocked")
+	require.False(t, gate(tight+1, 12_000).Blocked, "exact rendered+output window must pass")
+	require.False(t, gate(128_000, 65_536).Blocked, "128K must pass under compact Harness")
+	require.False(t, gate(400_000, 65_536).Blocked, "400K must pass under compact Harness")
+	require.False(t, gate(1_000_000, 65_536).Blocked, "1M must pass under compact Harness")
 
-	// 128K/485K remains blocked.
-	cfg485 := estimateScenarioConfig()
-	cfg485.Indicators.Klines.PrimaryCount = 2000
-	raw485, err := json.Marshal(cfg485)
+	cfg2000 := estimateScenarioConfig()
+	cfg2000.Indicators.Klines.PrimaryCount = 2000
+	raw2000, err := json.Marshal(cfg2000)
 	require.NoError(t, err)
 	gate128 := kernel.CheckStrategyTokenGate(&store.TraderFullConfig{
-		Strategy: &store.Strategy{Config: string(raw485)},
+		Strategy: &store.Strategy{Config: string(raw2000)},
 		AIModel: &store.AIModel{
 			Name: "128K", Provider: "deepseek", Enabled: true, ContextWindow: 128_000,
 			MaxOutputTokens: 65_536, ReasoningEffort: "low",
 		},
 	})
-	require.True(t, gate128.Blocked)
+	require.False(t, gate128.Blocked, "compact 2000-bar projection must fit 128K")
 }

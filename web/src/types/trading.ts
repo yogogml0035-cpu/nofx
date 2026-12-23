@@ -1,3 +1,17 @@
+export interface ProtectionMonitorHealth {
+  state: 'running' | 'degraded' | 'stopped' | 'unsupported'
+  ws_state: 'connected' | 'reconnecting' | 'disconnected' | 'disabled'
+  reconcile_interval_ms: number
+  last_reconcile_at_ms: number
+  last_reconcile_error?: string
+  last_event_at_ms?: number
+  consecutive_read_errors: number
+  open_blocked: boolean
+  open_block_reason?: string
+  alert_level?: '' | 'warning' | 'critical'
+  alert_message?: string
+}
+
 export interface SystemStatus {
   trader_id: string
   trader_name: string
@@ -13,6 +27,9 @@ export interface SystemStatus {
   ai_provider: string
   strategy_type?: 'ai_trading' | 'grid_trading'
   grid_symbol?: string
+  safe_mode?: boolean
+  safe_mode_reason?: string
+  protection_monitor?: ProtectionMonitorHealth
 }
 
 export interface AccountInfo {
@@ -28,6 +45,14 @@ export interface AccountInfo {
   margin_used: number
   margin_used_pct: number
 }
+
+export type ProtectionStatus =
+  | 'both_active'
+  | 'sl_only'
+  | 'tp_only'
+  | 'missing'
+  | 'unreadable'
+  | 'not_captured'
 
 export interface Position {
   symbol: string
@@ -56,16 +81,17 @@ export interface Position {
   estimated_fee_source?: string
   last_protection_result?: string
   open_decision_id?: number
-  // Item #31 / C2.1 R5：实际有效保护、状态与采集时刻（来自运行时回读快照）
   stop_loss?: number
   take_profit?: number
   stop_order_id?: string
   take_order_id?: string
   stop_loss_order_status?: string
   take_profit_order_status?: string
-  protection_confirmed?: boolean
+  protection_status?: ProtectionStatus
+  protection_coverage_valid?: boolean
   protection_reason?: string
   protection_captured_at_ms?: number
+  protection_stale_after_ms?: number
   // 保证金口径：estimated = (数量 × 标记价) / 杠杆；交易所未返回真实保证金
   margin_basis?: string
   margin_basis_desc?: string
@@ -109,6 +135,32 @@ export interface AccountSnapshot {
   margin_used_pct: number
 }
 
+export interface ToolTraceEntry {
+  tool_call_id: string
+  round: number
+  tool_name: string
+  arguments: string
+  result_summary: string
+  truncated?: boolean
+  duration_ms: number
+  error?: string
+  timestamp: string
+}
+
+export interface HarnessRunSummary {
+  rounds: number
+  tool_calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  cached_tokens: number
+  reasoning_tokens: number
+  compact_input_chars: number
+  budget_stop_reason?: string
+  duration_ms: number
+  decision_kind?: 'wait' | 'acted' | 'partial_failed' | 'failed'
+}
+
 export interface DecisionRecord {
   timestamp: string
   cycle_number: number
@@ -116,11 +168,14 @@ export interface DecisionRecord {
   input_prompt: string
   cot_trace: string
   decision_json: string
+  raw_response?: string
   account_state: AccountSnapshot
   positions: any[]
   candidate_coins: string[]
   decisions: DecisionAction[]
   execution_log: string[]
+  tool_trace?: ToolTraceEntry[]
+  harness_summary?: HarnessRunSummary
   success: boolean
   error_message?: string
 }

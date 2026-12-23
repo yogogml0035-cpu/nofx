@@ -5,6 +5,7 @@ import (
 	"math"
 	"nofx/kernel"
 	"nofx/store"
+	"nofx/trader/types"
 	"strconv"
 	"strings"
 	"time"
@@ -14,8 +15,8 @@ import (
 // 只用于“尚未成交的平仓费”估算展示，实际费用以真实 fills 为准（Item #31 / A2）。
 const estimatedTakerFeeRate = 0.0005
 
-// positionProtectionSnapshot 是本进程某一轮从交易所实际回读到的有效保护（R5）。
-// 页面只展示这份带采集时刻的只读快照，API 请求不再额外访问交易所。
+// positionProtectionSnapshot 是本进程最近一次从交易所实际回读到的有效保护快照（R5 / T2）。
+// 页面只展示这份带采集时刻与过期阈值的只读快照，API 请求不再额外访问交易所。
 type positionProtectionSnapshot struct {
 	StopLoss          float64
 	TakeProfit        float64
@@ -23,9 +24,11 @@ type positionProtectionSnapshot struct {
 	TakeProfitOrderID string
 	StopLossStatus    string
 	TakeProfitStatus  string
-	Confirmed         bool // 条件单列表读取成功（StopLoss==0 即确认没有止损）
+	Status            types.ProtectionStatus
+	CoverageValid     bool
 	Reason            string
 	CapturedAtMs      int64
+	StaleAfterMs      int64
 }
 
 func (at *AutoTrader) setPositionFirstSeen(key string, ms int64) {
@@ -49,6 +52,10 @@ func (at *AutoTrader) setPositionProtectionSnapshot(key string, snap positionPro
 	if at.protectionSnapshots == nil {
 		at.protectionSnapshots = make(map[string]positionProtectionSnapshot)
 	}
+	if prev, exists := at.protectionSnapshots[key]; exists && snap.CapturedAtMs > 0 && prev.CapturedAtMs > snap.CapturedAtMs {
+		at.protectionSnapshotMutex.Unlock()
+		return
+	}
 	at.protectionSnapshots[key] = snap
 	at.protectionSnapshotMutex.Unlock()
 }
@@ -63,10 +70,24 @@ func (at *AutoTrader) positionProtectionSnapshot(key string) (positionProtection
 // prunePositionState 清理已平仓仓位的进程内状态（首见时间与保护快照），只在循环的
 // currentPositionKeys 快照上执行，避免 API 读到的首见/保护状态串到下一次生命周期。
 func (at *AutoTrader) prunePositionState(currentPositionKeys map[string]bool) {
+	closedSymbols := make([]string, 0)
+	seenClosed := make(map[string]bool)
+	recordClosed := func(key string) {
+		idx := strings.LastIndex(key, "_")
+		if idx <= 0 {
+			return
+		}
+		sym := key[:idx]
+		if !seenClosed[sym] {
+			seenClosed[sym] = true
+			closedSymbols = append(closedSymbols, sym)
+		}
+	}
 	at.positionFirstSeenMutex.Lock()
 	for key := range at.positionFirstSeenTime {
 		if !currentPositionKeys[key] {
 			delete(at.positionFirstSeenTime, key)
+			recordClosed(key)
 		}
 	}
 	at.positionFirstSeenMutex.Unlock()
@@ -74,9 +95,19 @@ func (at *AutoTrader) prunePositionState(currentPositionKeys map[string]bool) {
 	for key := range at.protectionSnapshots {
 		if !currentPositionKeys[key] {
 			delete(at.protectionSnapshots, key)
+			recordClosed(key)
 		}
 	}
 	at.protectionSnapshotMutex.Unlock()
+
+	if at.store != nil && len(closedSymbols) > 0 {
+		nowMs := time.Now().UTC().UnixMilli()
+		for _, sym := range closedSymbols {
+			if _, err := at.store.TraderMemory().InvalidateSymbol(at.id, sym, store.MemoryStatusClosed, nowMs); err != nil {
+				at.logWarnf("⚠️ Failed to invalidate trader memory for externally closed %s: %v", sym, err)
+			}
+		}
+	}
 }
 
 // recentBasisRef 把最近已平仓交易的原依据入口格式化为可追溯文本。
@@ -261,8 +292,9 @@ func (at *AutoTrader) convergePendingProtection(info *kernel.PositionInfo, dbPos
 		effective = info.TakeProfit
 		effectiveID = info.TakeProfitOrderID
 	}
-	if effective <= 0 && !info.ProtectionConfirmed {
-		// 读不到保护：不能凭猜测结算，保留 pending 并记录本轮查询时刻之外的原文。
+	if info.ProtectionStatus == "" ||
+		info.ProtectionStatus == string(types.ProtectionStatusUnreadable) ||
+		info.ProtectionStatus == string(types.ProtectionStatusNotCaptured) {
 		return
 	}
 	status := "rejected"

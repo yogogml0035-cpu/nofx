@@ -97,13 +97,7 @@ export function ChartTabs({
   }
 
   return (
-    <div
-      className={`rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter relative z-10 w-full flex flex-col transition-all duration-300 ${
-        typeof window !== 'undefined' && window.innerWidth < 768
-          ? 'h-[500px]'
-          : 'h-[600px]'
-      }`}
-    >
+    <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter relative z-10 w-full flex flex-col transition-all duration-300 h-[460px] lg:h-full lg:min-h-0">
       {/*
         Premium Professional Toolbar
         Mobile: Single row, horizontal scroll with gradient mask

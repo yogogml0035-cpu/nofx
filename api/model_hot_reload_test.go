@@ -239,7 +239,7 @@ func TestDisableModelPersistsStoppedAndReenableLoadsStopped(t *testing.T) {
 
 func TestManagerAutoStartTokenGateBlocksBlockedConfig(t *testing.T) {
 	s := newHotReloadEnv(t)
-	createHotModel(t, s, "small", "Small 128K", "openai", 128_000, 65_536)
+	createHotModel(t, s, "small", "Small 14K", "openai", 14_000, 12_000)
 	largeBindingStrategy(t, s, "strategy-auto-blocked", "blocked", 2, 3)
 	createHotTrader(t, s, "trader-auto", "small")
 	record, err := s.store.Trader().GetByID("trader-auto")

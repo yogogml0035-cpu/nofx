@@ -294,9 +294,20 @@ func TestOpenProtectedCarriesAITraderText(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "t-nofx-ai", mock.lastOrderBody(t)["text"])
 
+	manualReq := longRequest(95.5)
+	manualReq.OrderText = types.OrderTextManual
+	_, err = gt.OpenLongProtected(manualReq)
+	require.NoError(t, err)
+	assert.Equal(t, "t-nofx-manual", mock.lastOrderBody(t)["text"], "manual protected open must use t-nofx-manual, never t-nofx-ai")
+
+	invalidReq := longRequest(95.5)
+	invalidReq.OrderText = "evil-tag"
+	_, err = gt.OpenLongProtected(invalidReq)
+	require.Error(t, err)
+
 	_, err = gt.OpenLong("DOGE_USDT", 170, 10)
 	require.NoError(t, err)
-	assert.Equal(t, "t-nofx", mock.lastOrderBody(t)["text"], "the assistant/grid primitive keeps its own text")
+	assert.Equal(t, "t-nofx", mock.lastOrderBody(t)["text"], "the grid primitive keeps its own text")
 }
 
 // 请求报错时持仓缓存必须已清：调用方「读持仓→有仓位就平掉」的兜底才能读到最新值

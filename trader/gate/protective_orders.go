@@ -237,6 +237,7 @@ type TriggerOrderView struct {
 	TriggerPrice  float64
 	InitialSize   int64
 	InitialAmount string // 小数张经此字段提交与返回（计划文档 F32）
+	InitialClose  bool   // close=true 表示全平仓位级条件单，覆盖当前全部持仓
 	Status        string
 	// TradeID 触发后创建的普通委托 ID（Gate FuturesPriceTriggeredOrder.trade_id）。
 	// 已完结条件单由此与真实成交/普通订单关联（Item #31 / A3，H2）。
@@ -304,6 +305,7 @@ func parseTriggerOrder(order gateapi.FuturesPriceTriggeredOrder) (TriggerOrderVi
 		TriggerPrice:  ratFloat(price),
 		InitialSize:   order.Initial.Size,
 		InitialAmount: order.Initial.Amount,
+		InitialClose:  order.Initial.Close,
 		Status:        order.Status,
 		TradeID:       strconv.FormatInt(order.TradeId, 10),
 		FinishAs:      order.FinishAs,

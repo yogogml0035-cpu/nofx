@@ -743,9 +743,6 @@ type KlineConfig struct {
 	EnableMultiTimeframe bool `json:"enable_multi_timeframe"`
 	// selected timeframe list (new: supports multi-timeframe selection)
 	SelectedTimeframes []string `json:"selected_timeframes,omitempty"`
-	// CompactRendering 选用确定性无损紧凑行情表示（Item #31 / A7）。默认关闭：
-	// 只有逐字段对照通过、正式 tokenizer 计数与最终产品合同确认后才允许作为默认渲染。
-	CompactRendering bool `json:"compact_rendering,omitempty"`
 }
 
 // ExternalDataSource external data source configuration

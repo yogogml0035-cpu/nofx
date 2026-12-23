@@ -1,5 +1,7 @@
-import { useState } from 'react'
-import type { DecisionRecord, DecisionAction } from '../../types'
+import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { X } from 'lucide-react'
+import type { DecisionAction, DecisionRecord } from '../../types'
 import { t, type Language } from '../../i18n/translations'
 
 interface DecisionCardProps {
@@ -8,74 +10,120 @@ interface DecisionCardProps {
   onSymbolClick?: (symbol: string) => void
 }
 
-// Action type configuration
+type DecisionCycleKind = 'wait' | 'acted' | 'partial_failed' | 'failed'
+
+function classifyDecisionCycle(decision: DecisionRecord): DecisionCycleKind {
+  const fromSummary = decision.harness_summary?.decision_kind
+  if (fromSummary) return fromSummary
+  if (!decision.success) return 'failed'
+  const actions = decision.decisions || []
+  if (actions.length === 0) return 'wait'
+  const failedCount = actions.filter((a) => !a.success).length
+  const succeededCount = actions.filter((a) => a.success).length
+  if (failedCount > 0 && succeededCount > 0) return 'partial_failed'
+  if (failedCount > 0) return 'failed'
+  const hasRealAction = actions.some(
+    (a) => a.action !== 'wait' && a.action !== 'hold'
+  )
+  return hasRealAction ? 'acted' : 'wait'
+}
+
+const CYCLE_BADGE_STYLES: Record<
+  DecisionCycleKind,
+  { color: string; bg: string; border: string; key: string }
+> = {
+  wait: {
+    color: '#475569',
+    bg: 'rgba(100, 116, 139, 0.12)',
+    border: 'rgba(100, 116, 139, 0.28)',
+    key: 'decisionCard.waitDone',
+  },
+  acted: {
+    color: '#2E8B57',
+    bg: 'rgba(46, 139, 87, 0.12)',
+    border: 'rgba(46, 139, 87, 0.3)',
+    key: 'decisionCard.executed',
+  },
+  partial_failed: {
+    color: '#B45309',
+    bg: 'rgba(217, 119, 6, 0.12)',
+    border: 'rgba(217, 119, 6, 0.3)',
+    key: 'decisionCard.partialFailed',
+  },
+  failed: {
+    color: '#D6433A',
+    bg: 'rgba(214, 67, 58, 0.12)',
+    border: 'rgba(214, 67, 58, 0.3)',
+    key: 'decisionCard.failed',
+  },
+}
+
 const ACTION_CONFIG: Record<
   string,
   { color: string; bg: string; icon: string; label: string }
 > = {
   open_long: {
     color: '#2E8B57',
-    bg: 'rgba(46, 139, 87, 0.15)',
+    bg: 'rgba(46, 139, 87, 0.12)',
     icon: '📈',
     label: 'LONG',
   },
   open_short: {
     color: '#D6433A',
-    bg: 'rgba(214, 67, 58, 0.15)',
+    bg: 'rgba(214, 67, 58, 0.12)',
     icon: '📉',
     label: 'SHORT',
   },
   close_long: {
     color: '#295be8',
-    bg: 'rgba(41,91,232, 0.15)',
+    bg: 'rgba(41,91,232, 0.12)',
     icon: '💰',
     label: 'CLOSE',
   },
   close_short: {
     color: '#295be8',
-    bg: 'rgba(41,91,232, 0.15)',
+    bg: 'rgba(41,91,232, 0.12)',
     icon: '💰',
     label: 'CLOSE',
   },
   close_long_partial: {
     color: '#295be8',
-    bg: 'rgba(41,91,232, 0.15)',
+    bg: 'rgba(41,91,232, 0.12)',
     icon: '✂️',
     label: 'PARTIAL',
   },
   close_short_partial: {
     color: '#295be8',
-    bg: 'rgba(41,91,232, 0.15)',
+    bg: 'rgba(41,91,232, 0.12)',
     icon: '✂️',
     label: 'PARTIAL',
   },
   update_stop_loss: {
     color: '#D6433A',
-    bg: 'rgba(214, 67, 58, 0.15)',
+    bg: 'rgba(214, 67, 58, 0.12)',
     icon: '🛡️',
     label: 'UPDATE SL',
   },
   update_take_profit: {
     color: '#2E8B57',
-    bg: 'rgba(46, 139, 87, 0.15)',
+    bg: 'rgba(46, 139, 87, 0.12)',
     icon: '🎯',
     label: 'UPDATE TP',
   },
   hold: {
-    color: '#707e92',
-    bg: 'rgba(112, 126, 146, 0.15)',
+    color: '#64748b',
+    bg: 'rgba(100, 116, 139, 0.12)',
     icon: '⏸️',
     label: 'HOLD',
   },
   wait: {
-    color: '#707e92',
-    bg: 'rgba(112, 126, 146, 0.15)',
+    color: '#64748b',
+    bg: 'rgba(100, 116, 139, 0.12)',
     icon: '⏳',
     label: 'WAIT',
   },
 }
 
-// Format price with proper decimals
 function formatPrice(price: number | undefined): string {
   if (!price || price === 0) return '-'
   if (price >= 1000) return price.toFixed(2)
@@ -83,28 +131,7 @@ function formatPrice(price: number | undefined): string {
   return price.toFixed(6)
 }
 
-// Calculate percentage change
-function calcPctChange(
-  entry: number | undefined,
-  target: number | undefined,
-  isLong: boolean
-): string {
-  if (!entry || !target || entry === 0) return '-'
-  const pct = ((target - entry) / entry) * 100
-  const adjustedPct = isLong ? pct : -pct
-  return `${adjustedPct >= 0 ? '+' : ''}${adjustedPct.toFixed(2)}%`
-}
-
-// Get confidence color
-function getConfidenceColor(confidence: number | undefined): string {
-  if (!confidence) return '#707e92'
-  if (confidence >= 80) return '#2E8B57'
-  if (confidence >= 60) return '#295be8'
-  return '#D6433A'
-}
-
-// Single Action Card Component
-function ActionCard({
+function ActionSummaryRow({
   action,
   language,
   onSymbolClick,
@@ -114,9 +141,7 @@ function ActionCard({
   onSymbolClick?: (symbol: string) => void
 }) {
   const config = ACTION_CONFIG[action.action] || ACTION_CONFIG.wait
-  const isLong = action.action.includes('long')
   const isOpen = action.action.includes('open')
-  // 修改止损/止盈只展示新价格；开仓才展示入场价与风险回报比
   const isProtectionUpdate =
     action.action === 'update_stop_loss' ||
     action.action === 'update_take_profit'
@@ -125,30 +150,28 @@ function ActionCard({
 
   return (
     <div
-      className="rounded-lg p-4 transition-all duration-200 hover:scale-[1.01]"
+      className="rounded-md p-2.5 text-xs"
       style={{
-        background: '#ffffff',
+        background: '#f8fafc',
         border: `1px solid ${config.color}33`,
       }}
     >
-      {/* Header Row */}
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-3">
-          <span className="text-xl">{config.icon}</span>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span>{config.icon}</span>
           <span
-            className="font-mono font-bold text-lg cursor-pointer transition-all duration-200 hover:scale-110"
-            style={{ color: '#192434' }}
+            className="cursor-pointer font-mono font-semibold text-nofx-text-main hover:underline"
             onClick={() => onSymbolClick?.(action.symbol)}
             title={t('viewChart', language)}
           >
             {action.symbol.replace('USDT', '')}
           </span>
           <span
-            className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider"
+            className="rounded-sm px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider"
             style={{
               background: config.bg,
               color: config.color,
-              border: `1px solid ${config.color}55`,
+              border: `1px solid ${config.color}44`,
             }}
           >
             {config.label}
@@ -156,293 +179,133 @@ function ActionCard({
           {action.action.includes('partial') &&
             action.close_percent !== undefined && (
               <span
-                className="px-2 py-1 rounded-sm text-xs font-semibold"
+                className="rounded-sm px-1.5 py-0.5 text-[10px] font-semibold"
                 style={{ background: `${config.color}22`, color: config.color }}
               >
                 {action.close_percent}%
               </span>
             )}
         </div>
-
-        {/* Status Badge */}
-        <div className="flex items-center gap-2">
-          {action.confidence !== undefined && action.confidence > 0 && (
-            <div
-              className="px-2 py-1 rounded-sm text-xs font-semibold"
-              style={{
-                background: `${getConfidenceColor(action.confidence)}22`,
-                color: getConfidenceColor(action.confidence),
-              }}
-            >
-              {action.confidence.toFixed(0)}%
-            </div>
-          )}
-          <div
-            className="w-2 h-2 rounded-full"
-            style={{ background: action.success ? '#2E8B57' : '#D6433A' }}
-          />
-        </div>
+        <span
+          className="h-2 w-2 shrink-0 rounded-full"
+          style={{ background: action.success ? '#2E8B57' : '#D6433A' }}
+        />
       </div>
 
-      {/* Protection result (Item #31 / A4): requested vs confirmed identity/price, status and reason */}
-      {isProtectionUpdate && action.protection_result && (
-        <div
-          className="mt-2 pt-2 text-xs leading-relaxed"
-          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
-        >
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span style={{ color: '#707e92' }}>
-              {t('protectionResult', language)}
-            </span>
-            <span
-              className="px-2 py-0.5 rounded-sm font-semibold"
-              style={{
-                background:
-                  action.protection_status === 'applied'
-                    ? 'rgba(46,139,87,0.12)'
-                    : action.protection_status === 'unchanged'
-                      ? 'rgba(41,91,232,0.12)'
-                      : action.protection_status === 'pending'
-                        ? 'rgba(41,91,232,0.12)'
-                        : 'rgba(214,67,58,0.12)',
-                color:
-                  action.protection_status === 'applied'
-                    ? '#2E8B57'
-                    : action.protection_status === 'rejected'
-                      ? '#D6433A'
-                      : '#295be8',
-              }}
-            >
-              {t(
-                action.protection_status === 'applied'
-                  ? 'protectionApplied'
-                  : action.protection_status === 'unchanged'
-                    ? 'protectionUnchanged'
-                    : action.protection_status === 'pending'
-                      ? 'protectionPending'
-                      : 'protectionRejected',
-                language
-              )}
-            </span>
-            {action.protection_old_price !== undefined &&
-              action.protection_new_price !== undefined && (
-                <span className="font-mono" style={{ color: '#192434' }}>
-                  {formatPrice(action.protection_old_price)} →{' '}
-                  {formatPrice(action.protection_new_price)}
-                </span>
-              )}
-            {action.protection_order_id && (
-              <span className="font-mono" style={{ color: '#707e92' }}>
-                {t('protectionOrderId', language)} {action.protection_order_id}
-              </span>
-            )}
-            {action.protection_confirm_source && (
-              <span style={{ color: '#707e92' }}>
-                {t('protectionConfirmSource', language)}{' '}
-                {action.protection_confirm_source}
-              </span>
-            )}
-          </div>
-          {!action.success && action.error && (
-            <div className="mt-1" style={{ color: '#D6433A' }}>
-              {action.error}
-            </div>
+      {isOpen && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px]">
+          <span className="text-nofx-text-muted">
+            {t('entryPrice', language)} {formatPrice(action.price)}
+          </span>
+          <span style={{ color: '#D6433A' }}>
+            {t('stopLoss', language)} {formatPrice(action.stop_loss)}
+          </span>
+          <span style={{ color: '#2E8B57' }}>
+            {t('takeProfit', language)} {formatPrice(action.take_profit)}
+          </span>
+          {action.leverage > 0 && (
+            <span className="text-nofx-gold">{action.leverage}x</span>
           )}
         </div>
       )}
 
-      {/* Protection update: the new trigger price */}
       {isProtectionUpdate && (
-        <div
-          className="mt-2 pt-2 flex items-center gap-2 text-sm"
-          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
-        >
-          <span style={{ color: '#707e92' }}>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px]">
+          <span className="text-nofx-text-muted">
             {action.action === 'update_stop_loss'
               ? t('stopLoss', language)
               : t('takeProfit', language)}
           </span>
-          <span
-            className="font-mono font-semibold"
-            style={{ color: config.color }}
-          >
+          <span style={{ color: config.color }} className="font-semibold">
             {formatPrice(protectionPrice)}
           </span>
+          {action.protection_result &&
+            (() => {
+              const protStyleMap = {
+                applied: {
+                  bg: 'rgba(46,139,87,0.12)',
+                  color: '#2E8B57',
+                  key: 'protectionApplied',
+                },
+                unchanged: {
+                  bg: 'rgba(41,91,232,0.12)',
+                  color: '#295be8',
+                  key: 'protectionUnchanged',
+                },
+                pending: {
+                  bg: 'rgba(41,91,232,0.12)',
+                  color: '#295be8',
+                  key: 'protectionPending',
+                },
+                rejected: {
+                  bg: 'rgba(214,67,58,0.12)',
+                  color: '#D6433A',
+                  key: 'protectionRejected',
+                },
+              } as const
+              const style =
+                protStyleMap[
+                  action.protection_status as keyof typeof protStyleMap
+                ] ?? protStyleMap.rejected
+              return (
+                <span
+                  className="rounded-sm px-1.5 py-0.5 text-[10px] font-semibold"
+                  style={{ background: style.bg, color: style.color }}
+                >
+                  {t(style.key, language)}
+                </span>
+              )
+            })()}
+          {action.protection_old_price !== undefined &&
+            action.protection_new_price !== undefined && (
+              <span className="text-nofx-text-muted">
+                {formatPrice(action.protection_old_price)} →{' '}
+                {formatPrice(action.protection_new_price)}
+              </span>
+            )}
         </div>
       )}
 
-      {/* Order identity: decimal string to avoid JS precision loss (Item #31 / A3) */}
       {action.order_id_string && (
-        <div className="mt-2 text-xs font-mono" style={{ color: '#707e92' }}>
+        <div className="mt-1 font-mono text-[10px] text-nofx-text-muted">
           {t('orderTradeId', language)}: {action.order_id_string}
         </div>
       )}
 
-      {/* Trading Details Grid */}
-      {isOpen && (
-        <div
-          className="grid grid-cols-4 gap-3 mt-3 pt-3"
-          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
-        >
-          {/* Entry Price */}
-          <div className="text-center">
-            <div className="text-xs mb-1" style={{ color: '#707e92' }}>
-              {t('entryPrice', language)}
-            </div>
-            <div
-              className="font-mono font-semibold"
-              style={{ color: '#192434' }}
-            >
-              {formatPrice(action.price)}
-            </div>
-          </div>
-
-          {/* Stop Loss */}
-          <div className="text-center">
-            <div className="text-xs mb-1" style={{ color: '#D6433A' }}>
-              {t('stopLoss', language)}
-            </div>
-            <div
-              className="font-mono font-semibold"
-              style={{ color: '#D6433A' }}
-            >
-              {formatPrice(action.stop_loss)}
-            </div>
-            {action.stop_loss && action.price && (
-              <div className="text-xs mt-0.5" style={{ color: '#707e92' }}>
-                {calcPctChange(action.price, action.stop_loss, isLong)}
-              </div>
-            )}
-          </div>
-
-          {/* Take Profit */}
-          <div className="text-center">
-            <div className="text-xs mb-1" style={{ color: '#2E8B57' }}>
-              {t('takeProfit', language)}
-            </div>
-            <div
-              className="font-mono font-semibold"
-              style={{ color: '#2E8B57' }}
-            >
-              {formatPrice(action.take_profit)}
-            </div>
-            {action.take_profit && action.price && (
-              <div className="text-xs mt-0.5" style={{ color: '#707e92' }}>
-                {calcPctChange(action.price, action.take_profit, isLong)}
-              </div>
-            )}
-          </div>
-
-          {/* Leverage */}
-          <div className="text-center">
-            <div className="text-xs mb-1" style={{ color: '#707e92' }}>
-              {t('leverage', language)}
-            </div>
-            <div
-              className="font-mono font-semibold"
-              style={{ color: '#295be8' }}
-            >
-              {action.leverage}x
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Risk/Reward Ratio for open positions */}
-      {isOpen && action.stop_loss && action.take_profit && action.price && (
-        <div
-          className="mt-3 pt-3 flex items-center justify-between"
-          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
-        >
-          <span className="text-xs" style={{ color: '#707e92' }}>
-            {t('riskReward', language)}
-          </span>
-          <div className="flex items-center gap-2">
-            {(() => {
-              const slDist = Math.abs(action.price - action.stop_loss)
-              const tpDist = Math.abs(action.take_profit - action.price)
-              const ratio = slDist > 0 ? tpDist / slDist : 0
-              const ratioColor =
-                ratio >= 3 ? '#2E8B57' : ratio >= 2 ? '#295be8' : '#D6433A'
-              return (
-                <>
-                  <div className="flex gap-1">
-                    <span style={{ color: '#D6433A' }}>1</span>
-                    <span style={{ color: '#707e92' }}>:</span>
-                    <span style={{ color: '#2E8B57' }}>{ratio.toFixed(1)}</span>
-                  </div>
-                  <div
-                    className="h-1.5 rounded-full"
-                    style={{
-                      width: '60px',
-                      background: '#edf1f7',
-                    }}
-                  >
-                    <div
-                      className="h-full rounded-full transition-all duration-300"
-                      style={{
-                        width: `${Math.min((ratio / 5) * 100, 100)}%`,
-                        background: ratioColor,
-                      }}
-                    />
-                  </div>
-                </>
-              )
-            })()}
-          </div>
-        </div>
-      )}
-
-      {/* Reasoning */}
       {action.reasoning && (
-        <div
-          className="mt-3 pt-3"
-          style={{ borderTop: '1px solid rgba(25,36,52,0.14)' }}
-        >
-          <div className="text-xs line-clamp-2" style={{ color: '#707e92' }}>
-            💡 {action.reasoning}
-          </div>
+        <div className="mt-1 line-clamp-2 text-[11px] text-nofx-text-muted">
+          {action.reasoning}
         </div>
       )}
 
-      {/* Error Message */}
       {action.error && (
-        <div
-          className="mt-3 rounded-sm p-2 text-xs wrap-break-word"
-          style={{
-            background: 'rgba(214, 67, 58, 0.1)',
-            border: '1px solid rgba(214, 67, 58, 0.3)',
-            color: '#D6433A',
-          }}
-        >
-          ❌ {action.error}
+        <div className="mt-1 wrap-break-word text-[11px] text-nofx-danger">
+          {action.error}
         </div>
       )}
     </div>
   )
 }
 
-export function DecisionCard({
-  decision,
+function DrawerTextBlock({
+  title,
+  text,
+  filename,
   language,
-  onSymbolClick,
-}: DecisionCardProps) {
-  const [showSystemPrompt, setShowSystemPrompt] = useState(false)
-  const [showInputPrompt, setShowInputPrompt] = useState(false)
-  const [showCoT, setShowCoT] = useState(false)
-
-  // Copy text to clipboard
-  const copyToClipboard = async (text: string, label: string) => {
+}: {
+  title: string
+  text: string
+  filename: string
+  language: Language
+}) {
+  const copy = async () => {
     try {
       await navigator.clipboard.writeText(text)
-      alert(t('decisionCard.copied', language, { label }))
     } catch (err) {
       console.error('Failed to copy:', err)
     }
   }
-
-  // Download text as file
-  const downloadAsFile = (text: string, filename: string) => {
+  const download = () => {
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -455,56 +318,112 @@ export function DecisionCard({
   }
 
   return (
-    <div
-      className="rounded-xl p-5 transition-all duration-300 hover:translate-y-[-2px]"
-      style={{
-        border: '1px solid rgba(25,36,52,0.14)',
-        background: '#ffffff',
-      }}
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex items-center gap-3">
-          <div
-            className="w-10 h-10 rounded-lg flex items-center justify-center"
-            style={{ background: 'rgba(41,91,232, 0.15)' }}
+    <section className="space-y-1.5">
+      <div className="flex items-center justify-between">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-nofx-text-main">
+          {title}
+        </h4>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={copy}
+            className="rounded border border-[rgba(25,36,52,0.14)] px-2 py-0.5 text-[10px] text-nofx-text-muted hover:bg-black/5"
+            title={t('decisionCard.copyToClipboard', language)}
           >
-            <span className="text-xl">🤖</span>
-          </div>
-          <div>
-            <div className="font-bold" style={{ color: '#192434' }}>
-              {t('cycle', language)} #{decision.cycle_number}
-            </div>
-            <div className="text-xs" style={{ color: '#707e92' }}>
-              {new Date(decision.timestamp).toLocaleString()}
-            </div>
-          </div>
-        </div>
-        <div
-          className="px-4 py-1.5 rounded-full text-xs font-bold tracking-wider"
-          style={
-            decision.success
-              ? {
-                  background: 'rgba(46, 139, 87, 0.15)',
-                  color: '#2E8B57',
-                  border: '1px solid rgba(46, 139, 87, 0.3)',
-                }
-              : {
-                  background: 'rgba(214, 67, 58, 0.15)',
-                  color: '#D6433A',
-                  border: '1px solid rgba(214, 67, 58, 0.3)',
-                }
-          }
-        >
-          {t(decision.success ? 'success' : 'failed', language)}
+            {t('decisionCard.copy', language)}
+          </button>
+          <button
+            type="button"
+            onClick={download}
+            className="rounded border border-[rgba(25,36,52,0.14)] px-2 py-0.5 text-[10px] text-nofx-text-muted hover:bg-black/5"
+            title={t('decisionCard.downloadAsFile', language)}
+          >
+            {t('decisionCard.save', language)}
+          </button>
         </div>
       </div>
+      <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-[rgba(25,36,52,0.12)] bg-[#edf1f7] p-3 font-mono text-[11px] text-nofx-text-main">
+        {text}
+      </pre>
+    </section>
+  )
+}
 
-      {/* Decision Actions - Beautiful Grid */}
+export function DecisionCard({
+  decision,
+  language,
+  onSymbolClick,
+}: DecisionCardProps) {
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const kind = classifyDecisionCycle(decision)
+  const badge = CYCLE_BADGE_STYLES[kind]
+  const summary = decision.harness_summary
+  const toolTrace = decision.tool_trace || []
+  const hasAuditDetail = Boolean(
+    decision.system_prompt ||
+    decision.input_prompt ||
+    decision.cot_trace ||
+    decision.raw_response ||
+    decision.decision_json ||
+    toolTrace.length > 0 ||
+    (decision.execution_log && decision.execution_log.length > 0)
+  )
+
+  useEffect(() => {
+    if (!drawerOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [drawerOpen])
+
+  const rawOutput = decision.raw_response || decision.decision_json || ''
+
+  return (
+    <div
+      className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-white p-3 transition-colors hover:border-[rgba(41,91,232,0.3)]"
+      data-decision-kind={kind}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs font-bold text-nofx-text-main">
+              {t('cycle', language)} #{decision.cycle_number}
+            </span>
+            <span
+              className="rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wide"
+              style={{
+                background: badge.bg,
+                color: badge.color,
+                border: `1px solid ${badge.border}`,
+              }}
+            >
+              {t(badge.key, language)}
+            </span>
+          </div>
+          <div className="mt-0.5 text-[10px] text-nofx-text-muted">
+            {new Date(decision.timestamp).toLocaleString()}
+            {summary
+              ? ` · ${summary.rounds}r/${summary.tool_calls}t · ${summary.total_tokens} tok`
+              : ''}
+          </div>
+        </div>
+        {hasAuditDetail && (
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="shrink-0 rounded border border-[rgba(41,91,232,0.28)] bg-[#f4f7ff] px-2 py-1 text-[10px] font-semibold text-[#295be8] hover:bg-[#e8eeff]"
+          >
+            {t('decisionCard.details', language)}
+          </button>
+        )}
+      </div>
+
       {decision.decisions && decision.decisions.length > 0 && (
-        <div className="space-y-3 mb-4">
+        <div className="mt-2.5 space-y-2">
           {decision.decisions.map((action, index) => (
-            <ActionCard
+            <ActionSummaryRow
               key={`${action.symbol}-${index}`}
               action={action}
               language={language}
@@ -514,236 +433,169 @@ export function DecisionCard({
         </div>
       )}
 
-      {/* Collapsible Sections */}
-      <div className="space-y-2">
-        {/* System Prompt */}
-        {decision.system_prompt && (
-          <div>
-            <button
-              onClick={() => setShowSystemPrompt(!showSystemPrompt)}
-              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded-sm hover:bg-nofx-gold/10"
-            >
-              <div className="flex items-center gap-2">
-                <span className="text-base">⚙️</span>
-                <span className="font-semibold" style={{ color: '#295be8' }}>
-                  {t('systemPrompt', language)}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    copyToClipboard(
-                      decision.system_prompt,
-                      t('systemPrompt', language)
-                    )
-                  }}
-                  className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
-                  style={{
-                    background: 'rgba(41,91,232, 0.2)',
-                    color: '#295be8',
-                    border: '1px solid rgba(41,91,232, 0.3)',
-                  }}
-                  title={t('decisionCard.copyToClipboard', language)}
-                >
-                  <span>📋</span>
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    downloadAsFile(
-                      decision.system_prompt,
-                      `system-prompt-cycle-${decision.cycle_number}.txt`
-                    )
-                  }}
-                  className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
-                  style={{
-                    background: 'rgba(41,91,232, 0.2)',
-                    color: '#295be8',
-                    border: '1px solid rgba(41,91,232, 0.3)',
-                  }}
-                  title={t('decisionCard.downloadAsFile', language)}
-                >
-                  <span>💾</span>
-                </button>
-                <span
-                  className="text-xs px-2 py-0.5 rounded-sm"
-                  style={{
-                    background: 'rgba(41,91,232, 0.15)',
-                    color: '#295be8',
-                  }}
-                >
-                  {showSystemPrompt
-                    ? t('collapse', language)
-                    : t('expand', language)}
-                </span>
-              </div>
-            </button>
-            {showSystemPrompt && (
-              <div
-                className="mt-2 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap max-h-96 overflow-y-auto"
-                style={{
-                  background: '#edf1f7',
-                  border: '1px solid rgba(25,36,52,0.14)',
-                  color: '#192434',
-                }}
-              >
-                {decision.system_prompt}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* User/Input Prompt */}
-        {decision.input_prompt && (
-          <div>
-            <button
-              onClick={() => setShowInputPrompt(!showInputPrompt)}
-              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded-sm hover:bg-nofx-gold/10"
-            >
-              <div className="flex items-center gap-2">
-                <span className="text-base">📥</span>
-                <span className="font-semibold" style={{ color: '#295be8' }}>
-                  {t('userPrompt', language)}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    copyToClipboard(
-                      decision.input_prompt,
-                      t('userPrompt', language)
-                    )
-                  }}
-                  className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
-                  style={{
-                    background: 'rgba(41,91,232, 0.2)',
-                    color: '#295be8',
-                    border: '1px solid rgba(41,91,232, 0.3)',
-                  }}
-                  title={t('decisionCard.copyToClipboard', language)}
-                >
-                  <span>📋</span>
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    downloadAsFile(
-                      decision.input_prompt,
-                      `user-prompt-cycle-${decision.cycle_number}.txt`
-                    )
-                  }}
-                  className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
-                  style={{
-                    background: 'rgba(41,91,232, 0.2)',
-                    color: '#295be8',
-                    border: '1px solid rgba(41,91,232, 0.3)',
-                  }}
-                  title={t('decisionCard.downloadAsFile', language)}
-                >
-                  <span>💾</span>
-                </button>
-                <span
-                  className="text-xs px-2 py-0.5 rounded-sm"
-                  style={{
-                    background: 'rgba(41,91,232, 0.15)',
-                    color: '#295be8',
-                  }}
-                >
-                  {showInputPrompt
-                    ? t('collapse', language)
-                    : t('expand', language)}
-                </span>
-              </div>
-            </button>
-            {showInputPrompt && (
-              <div
-                className="mt-2 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap max-h-96 overflow-y-auto"
-                style={{
-                  background: '#edf1f7',
-                  border: '1px solid rgba(25,36,52,0.14)',
-                  color: '#192434',
-                }}
-              >
-                {decision.input_prompt}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* AI Thinking */}
-        {decision.cot_trace && (
-          <div>
-            <button
-              onClick={() => setShowCoT(!showCoT)}
-              className="flex items-center gap-2 text-sm transition-colors w-full justify-between p-2 rounded-sm hover:bg-nofx-gold/10"
-            >
-              <div className="flex items-center gap-2">
-                <span className="text-base">🧠</span>
-                <span className="font-semibold" style={{ color: '#295be8' }}>
-                  {t('aiThinking', language)}
-                </span>
-              </div>
-              <span
-                className="text-xs px-2 py-0.5 rounded-sm"
-                style={{
-                  background: 'rgba(41,91,232, 0.15)',
-                  color: '#295be8',
-                }}
-              >
-                {showCoT ? t('collapse', language) : t('expand', language)}
-              </span>
-            </button>
-            {showCoT && (
-              <div
-                className="mt-2 rounded-lg p-4 text-sm font-mono whitespace-pre-wrap max-h-96 overflow-y-auto"
-                style={{
-                  background: '#edf1f7',
-                  border: '1px solid rgba(25,36,52,0.14)',
-                  color: '#192434',
-                }}
-              >
-                {decision.cot_trace}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Execution Log */}
-      {decision.execution_log && decision.execution_log.length > 0 && (
-        <div
-          className="rounded-lg p-3 mt-4 text-xs font-mono space-y-1"
-          style={{
-            background: '#edf1f7',
-            border: '1px solid rgba(25,36,52,0.14)',
-          }}
-        >
-          {decision.execution_log.map((log, index) => (
-            <div
-              key={`${log}-${index}`}
-              style={{ color: '#192434', overflowWrap: 'anywhere' }}
-            >
-              {log}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Error Message */}
       {decision.error_message && (
-        <div
-          className="rounded-lg p-3 mt-4 text-sm wrap-break-word"
-          style={{
-            background: 'rgba(214, 67, 58, 0.1)',
-            border: '1px solid rgba(214, 67, 58, 0.4)',
-            color: '#D6433A',
-          }}
-        >
-          ❌ {decision.error_message}
+        <div className="mt-2 wrap-break-word rounded-md border border-nofx-danger/30 bg-nofx-danger/10 p-2 text-[11px] text-nofx-danger">
+          {decision.error_message}
         </div>
       )}
+
+      {drawerOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex justify-end bg-black/30"
+            onClick={() => setDrawerOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`${t('cycle', language)} #${decision.cycle_number}`}
+              className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-[rgba(25,36,52,0.14)] px-5 py-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-nofx-text-main">
+                      {t('cycle', language)} #{decision.cycle_number}
+                    </h3>
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                      style={{
+                        background: badge.bg,
+                        color: badge.color,
+                        border: `1px solid ${badge.border}`,
+                      }}
+                    >
+                      {t(badge.key, language)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-nofx-text-muted">
+                    {new Date(decision.timestamp).toLocaleString()}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label={t('decisionCard.closeDrawer', language)}
+                  className="rounded p-1 text-nofx-text-muted hover:bg-black/5 hover:text-nofx-text-main"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-5 overflow-y-auto p-5">
+                {summary && (
+                  <section className="rounded-md border border-[rgba(25,36,52,0.12)] bg-[#f8fafc] p-3 font-mono text-[11px] text-nofx-text-main">
+                    <div className="mb-1 text-[10px] font-bold uppercase text-nofx-text-muted">
+                      {t('decisionCard.harnessSummary', language)}
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>rounds={summary.rounds}</span>
+                      <span>tools={summary.tool_calls}</span>
+                      <span>in={summary.prompt_tokens}</span>
+                      <span>out={summary.completion_tokens}</span>
+                      <span>cached={summary.cached_tokens}</span>
+                      <span>chars={summary.compact_input_chars}</span>
+                      <span>{summary.duration_ms}ms</span>
+                      {summary.budget_stop_reason && (
+                        <span className="text-nofx-gold">
+                          stop={summary.budget_stop_reason}
+                        </span>
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {toolTrace.length > 0 && (
+                  <section className="space-y-2">
+                    <h4 className="text-xs font-semibold uppercase tracking-wide text-nofx-text-main">
+                      {t('decisionCard.toolTrace', language)} (
+                      {toolTrace.length})
+                    </h4>
+                    <div className="space-y-2">
+                      {toolTrace.map((trace, i) => (
+                        <div
+                          key={`${trace.tool_call_id}-${i}`}
+                          className="rounded-md border border-[rgba(25,36,52,0.12)] bg-[#f8fafc] p-2.5 font-mono text-[11px]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#295be8]">
+                              r{trace.round} · {trace.tool_name}
+                            </span>
+                            <span className="text-[10px] text-nofx-text-muted">
+                              {trace.duration_ms}ms
+                              {trace.truncated ? ' · truncated' : ''}
+                            </span>
+                          </div>
+                          {trace.arguments && (
+                            <div className="mt-1 break-all text-[10px] text-nofx-text-muted">
+                              args: {trace.arguments}
+                            </div>
+                          )}
+                          <div className="mt-1 whitespace-pre-wrap break-words text-[10px] text-nofx-text-main">
+                            {trace.result_summary}
+                          </div>
+                          {trace.error && (
+                            <div className="mt-1 text-[10px] text-nofx-danger">
+                              error: {trace.error}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {decision.system_prompt && (
+                  <DrawerTextBlock
+                    title={t('systemPrompt', language)}
+                    text={decision.system_prompt}
+                    filename={`system-prompt-cycle-${decision.cycle_number}.txt`}
+                    language={language}
+                  />
+                )}
+
+                {decision.input_prompt && (
+                  <DrawerTextBlock
+                    title={t('userPrompt', language)}
+                    text={decision.input_prompt}
+                    filename={`user-prompt-cycle-${decision.cycle_number}.txt`}
+                    language={language}
+                  />
+                )}
+
+                {decision.cot_trace && (
+                  <DrawerTextBlock
+                    title={t('aiThinking', language)}
+                    text={decision.cot_trace}
+                    filename={`cot-cycle-${decision.cycle_number}.txt`}
+                    language={language}
+                  />
+                )}
+
+                {rawOutput && (
+                  <DrawerTextBlock
+                    title={t('decisionCard.rawResponse', language)}
+                    text={rawOutput}
+                    filename={`raw-response-cycle-${decision.cycle_number}.txt`}
+                    language={language}
+                  />
+                )}
+
+                {decision.execution_log &&
+                  decision.execution_log.length > 0 && (
+                    <DrawerTextBlock
+                      title={t('decisionCard.executionLog', language)}
+                      text={decision.execution_log.join('\n')}
+                      filename={`execution-log-cycle-${decision.cycle_number}.txt`}
+                      language={language}
+                    />
+                  )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   )
 }

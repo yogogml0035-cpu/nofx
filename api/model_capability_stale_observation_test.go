@@ -39,8 +39,8 @@ func staleObservedHash(t *testing.T, s *Server, modelID string, klineCount int) 
 // F1: a stale in-memory observation (hash from the old, larger config) must not
 // make the "already over budget before the change" shortcut skip the trader.
 // The stale 995K makes the old 1M window look already-blocked, but the current
-// 300-bar config renders ~81K, so shrinking to 20K is a new regression and must
-// be rejected without writing or hot-reloading.
+// compact 300-bar config renders ~6.1K (+10K output = ~16.1K), so shrinking to
+// 14K is a new regression and must be rejected without writing or hot-reloading.
 func TestModelShrinkIgnoresStaleMemoryObservation(t *testing.T) {
 	s := newHotReloadEnv(t)
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
@@ -51,7 +51,7 @@ func TestModelShrinkIgnoresStaleMemoryObservation(t *testing.T) {
 	require.NoError(t, err)
 	instance.SeedPromptBudget(995_000, 10_000, staleObservedHash(t, s, "big", 1457))
 
-	contextWindow := 20_000
+	contextWindow := 14_000
 	maxOutput := 10_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
 		modelPayloadForce("big", &contextWindow, &maxOutput, false), nil)
