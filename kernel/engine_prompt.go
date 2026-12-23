@@ -117,15 +117,15 @@ func (e *StrategyEngine) BuildSystemPrompt(principal float64, variant string) st
 	}
 
 	if zh {
-		sb.WriteString("# 🔎 只读工具与预警记忆\n\n")
-		sb.WriteString("- 首轮已含已收盘结构、`Regime`、衍生品、`Risk` 与成交摘要；无机会首轮直接 `wait`（附 `reasoning`）。\n")
-		sb.WriteString("- 开仓前优先并行调 `simulate_trade_plan` 与 `get_order_book_and_flow`；其余只读工具按需调用。\n")
-		sb.WriteString("- 按 `Regime` 选已收盘 `structure_timeframe`（`5m`/`15m`/`1h`/`4h`）并复制 `closed_at`；等点位可追加 `<memory>[{\"symbol\",\"bias\",\"setup_type\",\"thesis\",\"watch_zone_low\",\"watch_zone_high\",\"watch_above\",\"watch_below\",\"trigger_cond\",\"invalidation_cond\",\"ttl_minutes\"}]</memory>`（10s 哨兵触及唤醒）。\n\n")
+		sb.WriteString("# 🔎 工具与预警\n\n")
+		sb.WriteString("- 首轮已含收盘结构/`Regime`/衍生品/`Risk`/成交摘要；`wait` 轮不调多余工具，直接输出 `reasoning`。\n")
+		sb.WriteString("- 拟开仓时再调 `simulate_trade_plan` 与 `get_order_book_and_flow`。\n")
+		sb.WriteString("- 按 `Regime` 选收盘 `structure_timeframe` + `closed_at`；等点位可附 `<memory>`（`watch_zone` 仅填现价外回踩带，突破只填 `watch_above`/`watch_below`）。\n\n")
 	} else {
-		sb.WriteString("# 🔎 Read-Only Tools & Watchpoints\n\n")
-		sb.WriteString("- Prompt includes closed structure, `Regime`, derivatives, `Risk`, and trades digest; exit round 1 with `wait` + `reasoning` when no edge.\n")
-		sb.WriteString("- Before opening, prefer `simulate_trade_plan` + `get_order_book_and_flow`; call other read-only tools only if needed.\n")
-		sb.WriteString("- Pick any closed `structure_timeframe` (`5m`/`15m`/`1h`/`4h`) + `closed_at`. To wait for a zone/level, append `<memory>[{\"symbol\",\"bias\",\"setup_type\",\"thesis\",\"watch_zone_low\",\"watch_zone_high\",\"watch_above\",\"watch_below\",\"trigger_cond\",\"invalidation_cond\",\"ttl_minutes\"}]</memory>` (10s monitor wakes on hit).\n\n")
+		sb.WriteString("# 🔎 Tools & Watchpoints\n\n")
+		sb.WriteString("- Prompt already includes closed structure, `Regime`, derivatives, `Risk`, and digest; exit WAIT rounds directly without extra tools.\n")
+		sb.WriteString("- Call `simulate_trade_plan` + `get_order_book_and_flow` only when preparing an actionable open.\n")
+		sb.WriteString("- Pick closed `structure_timeframe` + `closed_at`. Optional `<memory>` arms watchpoints (`watch_zone` only for distant pullback bands; breakout waits use `watch_above`/`watch_below`).\n\n")
 	}
 
 	// 7. Output format — schema spec stays in English (this is a parser

@@ -25,7 +25,11 @@ func (at *AutoTrader) runCycle() error {
 
 func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	at.cycleMu.Lock()
-	defer at.cycleMu.Unlock()
+	at.cycleInFlight.Store(true)
+	defer func() {
+		at.cycleInFlight.Store(false)
+		at.cycleMu.Unlock()
+	}()
 
 	at.statusMu.Lock()
 	at.callCount++
@@ -485,14 +489,31 @@ func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision, ctx 
 			mem.WatchZoneLow = 0
 			mem.WatchZoneHigh = 0
 		}
-		// If a newly persisted watchpoint is already satisfied at the snapshot price, seed its cooldown
-		// so the 10s watchpoint monitor does not immediately fire a redundant back-to-back cycle.
+		// Prune any individual watchpoint bound that is already satisfied at the snapshot price
+		// (e.g. a watch_zone wrapping the current chop range), while keeping genuinely future
+		// breakout/breakdown bounds armed with zero artificial delay.
 		if mem.HasWatchpoint() && ctx != nil && m.Symbol != "" {
 			normSym := normalizeUniverseSymbol(m.Symbol)
 			for sym, data := range ctx.MarketDataMap {
 				if data != nil && data.CurrentPrice > 0 && normalizeUniverseSymbol(sym) == normSym {
-					if _, alreadyHit := evaluateWatchpointTrigger(mem, data.CurrentPrice); alreadyHit {
-						mem.LastTriggeredAtMs = nowMs
+					p := data.CurrentPrice
+					if mem.WatchZoneLow > 0 && mem.WatchZoneHigh > 0 {
+						enclosesCorridor := mem.WatchAbove > 0 && mem.WatchBelow > 0 &&
+							mem.WatchZoneLow <= mem.WatchBelow && mem.WatchZoneHigh >= mem.WatchAbove
+						if enclosesCorridor || (p >= mem.WatchZoneLow && p <= mem.WatchZoneHigh) {
+							at.logInfof("🎯 Pruned self-enclosing watch_zone [%.6g, %.6g] for %s (current price %.6g)",
+								mem.WatchZoneLow, mem.WatchZoneHigh, normSym, p)
+							mem.WatchZoneLow = 0
+							mem.WatchZoneHigh = 0
+						}
+					}
+					if mem.WatchAbove > 0 && p >= mem.WatchAbove {
+						at.logInfof("🎯 Pruned already-satisfied watch_above %.6g for %s (current price %.6g)", mem.WatchAbove, normSym, p)
+						mem.WatchAbove = 0
+					}
+					if mem.WatchBelow > 0 && p <= mem.WatchBelow {
+						at.logInfof("🎯 Pruned already-satisfied watch_below %.6g for %s (current price %.6g)", mem.WatchBelow, normSym, p)
+						mem.WatchBelow = 0
 					}
 					break
 				}

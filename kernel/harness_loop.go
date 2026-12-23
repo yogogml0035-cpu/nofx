@@ -604,6 +604,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		ClosedStructures: closedBarStructures(ctx),
 	}
 	decision, parseErr := parseFullDecisionResponse(finalContent, sizing)
+	preRepairContent := finalContent
 
 	// One bounded format-repair turn when <decision> JSON syntax was malformed/truncated
 	// and wall/token/round budget remains (never retries semantic risk rejections).
@@ -663,6 +664,9 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		decision.ModelUsage = usage
 		decision.ToolTrace = toolTrace
 		decision.MemoryUpdates = extractMemoryUpdates(finalContent)
+		if len(decision.MemoryUpdates) == 0 && preRepairContent != finalContent {
+			decision.MemoryUpdates = extractMemoryUpdates(preRepairContent)
+		}
 		decision.PromptInputTokens = promptBudget.InputTokens
 		decision.PromptOutputBudget = promptBudget.OutputBudget
 		decision.PromptContextWindow = promptBudget.ContextWindow

@@ -23,7 +23,11 @@ func evaluateWatchpointTrigger(m *store.TraderMemory, price float64) (string, bo
 		return "", false
 	}
 	if m.WatchZoneLow > 0 && m.WatchZoneHigh > 0 && m.WatchZoneLow <= m.WatchZoneHigh {
-		if price >= m.WatchZoneLow && price <= m.WatchZoneHigh {
+		// Ignore a watch_zone that wraps the entire [watch_below, watch_above] breakout corridor,
+		// which would otherwise fire false zone_hit wakeups while price chops inside the wait range.
+		enclosesCorridor := m.WatchAbove > 0 && m.WatchBelow > 0 &&
+			m.WatchZoneLow <= m.WatchBelow && m.WatchZoneHigh >= m.WatchAbove
+		if !enclosesCorridor && price >= m.WatchZoneLow && price <= m.WatchZoneHigh {
 			return "zone_hit", true
 		}
 	}
@@ -122,6 +126,10 @@ func (at *AutoTrader) evaluateWatchpointsOnce(stop <-chan struct{}) bool {
 			return false
 		default:
 		}
+	}
+	// Skip while a decision cycle is already in progress evaluating all candidate symbols.
+	if at.cycleInFlight.Load() {
+		return false
 	}
 	// Do not wake for new entries while opening is blocked, paused, in safe mode, or at MaxPositions.
 	if at.effectiveOpenBlockReason() != "" {

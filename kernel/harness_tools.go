@@ -120,7 +120,7 @@ func NewReadOnlyToolRegistry(deps ReadOnlyToolDeps) *ReadOnlyToolRegistry {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        ToolGetContractMetrics,
-				Description: "Read full precision contract snapshot: price, funding, OI, Gate derivatives (taker LSR, top trader LSR, 1h liquidations, OI change), live ticker basis/spread, and multi-TF regime summary.",
+				Description: "Read full-precision contract snapshot (note: price, funding, OI, basis/spread, taker_lsr, top_lsr, acct_lsr, oi1h, liq1h, and Regime are ALREADY in the initial prompt — skip on routine WAIT cycles; call only for exact numeric TimeframeStructure fields or contract_spec).",
 				Parameters: map[string]any{
 					"type":       "object",
 					"properties": map[string]any{"symbol": map[string]any{"type": "string"}},
@@ -168,7 +168,7 @@ func NewReadOnlyToolRegistry(deps ReadOnlyToolDeps) *ReadOnlyToolRegistry {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        ToolGetOrderBookAndFlow,
-				Description: "Read live Gate Futures L2 order book depth, spread bps, top-5 & total bid/ask imbalance, major liquidity walls, estimated market-order slippage bps, recent liquidations, and funding rate trend. Call before opening a position to verify execution quality and nearby liquidity walls.",
+				Description: "Read live Gate Futures L2 order book depth, spread bps, bid/ask imbalance, liquidity walls, market-order slippage bps, recent liquidations, and funding trend. Skip on routine WAIT cycles; call only when a candidate is near an actionable entry/exit setup.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{

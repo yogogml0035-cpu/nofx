@@ -336,7 +336,6 @@ func extractCoTTrace(response string) string {
 func extractDecisions(response string) ([]Decision, error) {
 	s := removeInvisibleRunes(response)
 	s = strings.TrimSpace(s)
-	s = fixMissingQuotes(s)
 
 	// An empty reply is a failed AI call, not a model that forgot the JSON
 	// format. Returning SafeFallback here would hide the transport/budget error
@@ -358,20 +357,8 @@ func extractDecisions(response string) ([]Decision, error) {
 		logger.Infof("⚠️  <decision> tag not found, searching JSON in full text")
 	}
 
-	jsonPart = fixMissingQuotes(jsonPart)
-
 	if m := reJSONFence.FindStringSubmatch(jsonPart); m != nil && len(m) > 1 {
-		jsonContent := sanitizeDecisionJSON(m[1])
-		jsonContent = compactArrayOpen(jsonContent)
-		jsonContent = fixMissingQuotes(jsonContent)
-		if err := validateJSONFormat(jsonContent); err != nil {
-			return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, jsonContent, response)
-		}
-		var decisions []Decision
-		if err := json.Unmarshal([]byte(jsonContent), &decisions); err != nil {
-			return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, jsonContent)
-		}
-		return decisions, nil
+		return parseDecisionArray(m[1], response)
 	}
 
 	// An empty decision array is a valid "do nothing" answer, not a fallback.
@@ -381,6 +368,15 @@ func extractDecisions(response string) ([]Decision, error) {
 	}
 
 	jsonContent := strings.TrimSpace(reJSONArray.FindString(jsonPart))
+	if jsonContent == "" {
+		// Retry bracket scan after normalizing fullwidth delimiters outside tags (e.g. ［...］).
+		normalizedPart := fixMissingQuotes(jsonPart)
+		if strings.TrimSpace(normalizedPart) == "[]" {
+			logger.Infof("✓ AI returned an empty decision array")
+			return []Decision{}, nil
+		}
+		jsonContent = strings.TrimSpace(reJSONArray.FindString(normalizedPart))
+	}
 	if jsonContent == "" && tagFound {
 		// Deterministic recovery: if <decision> contains a single bare JSON object {...},
 		// wrap it into a 1-element array instead of failing the cycle.
@@ -416,20 +412,71 @@ func extractDecisions(response string) ([]Decision, error) {
 		return []Decision{fallbackDecision}, nil
 	}
 
-	jsonContent = sanitizeDecisionJSON(jsonContent)
-	jsonContent = compactArrayOpen(jsonContent)
-	jsonContent = fixMissingQuotes(jsonContent)
+	return parseDecisionArray(jsonContent, response)
+}
 
-	if err := validateJSONFormat(jsonContent); err != nil {
-		return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, jsonContent, response)
+func parseDecisionArray(raw, fullResponse string) ([]Decision, error) {
+	cleaned := sanitizeDecisionJSON(raw)
+	cleaned = compactArrayOpen(cleaned)
+	if strings.TrimSpace(cleaned) == "[]" {
+		return []Decision{}, nil
+	}
+	// Fast path: if the JSON is already strictly valid (e.g. contains Chinese quotes,
+	// pause commas, or tildes inside string values like "reasoning"), accept it directly
+	// without rewriting string contents or running raw-text regexes over prose.
+	if strings.HasPrefix(strings.TrimSpace(cleaned), "[") {
+		var decisions []Decision
+		if err := json.Unmarshal([]byte(cleaned), &decisions); err == nil {
+			return decisions, nil
+		}
 	}
 
+	fixed := fixMissingQuotes(cleaned)
+	fixed = compactArrayOpen(fixed)
+	if err := validateJSONFormat(fixed); err != nil {
+		return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, fixed, fullResponse)
+	}
 	var decisions []Decision
-	if err := json.Unmarshal([]byte(jsonContent), &decisions); err != nil {
-		return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, jsonContent)
+	if err := json.Unmarshal([]byte(fixed), &decisions); err != nil {
+		return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, fixed)
 	}
-
 	return decisions, nil
+}
+
+// stripJSONStringLiterals replaces contents inside double-quoted JSON strings with spaces
+// so format checks (~, thousand-separator commas) inspect only structural/numeric tokens.
+func stripJSONStringLiterals(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inStr := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if escaped {
+				escaped = false
+				b.WriteByte(' ')
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				b.WriteByte(' ')
+				continue
+			}
+			if c == '"' {
+				inStr = false
+				b.WriteByte('"')
+				continue
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		if c == '"' {
+			inStr = true
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func fixMissingQuotes(jsonStr string) string {
@@ -466,17 +513,18 @@ func validateJSONFormat(jsonStr string) error {
 		return fmt.Errorf("JSON must start with [{ (whitespace allowed), actual: %s", trimmed[:min(20, len(trimmed))])
 	}
 
-	if strings.Contains(jsonStr, "~") {
+	nonString := stripJSONStringLiterals(jsonStr)
+	if strings.Contains(nonString, "~") {
 		return fmt.Errorf("JSON cannot contain range symbol ~, all numbers must be precise single values")
 	}
 
-	for i := 0; i < len(jsonStr)-4; i++ {
-		if jsonStr[i] >= '0' && jsonStr[i] <= '9' &&
-			jsonStr[i+1] == ',' &&
-			jsonStr[i+2] >= '0' && jsonStr[i+2] <= '9' &&
-			jsonStr[i+3] >= '0' && jsonStr[i+3] <= '9' &&
-			jsonStr[i+4] >= '0' && jsonStr[i+4] <= '9' {
-			return fmt.Errorf("JSON numbers cannot contain thousand separator comma, found: %s", jsonStr[i:min(i+10, len(jsonStr))])
+	for i := 0; i < len(nonString)-4; i++ {
+		if nonString[i] >= '0' && nonString[i] <= '9' &&
+			nonString[i+1] == ',' &&
+			nonString[i+2] >= '0' && nonString[i+2] <= '9' &&
+			nonString[i+3] >= '0' && nonString[i+3] <= '9' &&
+			nonString[i+4] >= '0' && nonString[i+4] <= '9' {
+			return fmt.Errorf("JSON numbers cannot contain thousand separator comma, found: %s", nonString[i:min(i+10, len(nonString))])
 		}
 	}
 
