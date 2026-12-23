@@ -338,15 +338,22 @@ type AutoTrader struct {
 	selfOpenedMutex     sync.RWMutex
 	// consecutiveRejectedRounds 连续出现被校验丢弃的决策的轮数（见 noteRejectedDecisions）
 	consecutiveRejectedRounds int
-	protectionMonitorMu          sync.RWMutex
-	openBlockReason              string
-	monitorOpenBlockReason       string
-	monitorIncidentOpenBlock     string
-	protectionMonitorHealth      types.ProtectionMonitorHealth
-	protectionReconcileInterval  time.Duration
-	protectionWSBackoff          time.Duration
-	onHighPriorityDecisionEvent  func(reason string)
-	inFlightProtectionOps        map[string]int
+	protectionMonitorMu           sync.RWMutex
+	openBlockReason               string
+	monitorOpenBlockReason        string
+	monitorIncidentOpenBlock      string
+	protectionMonitorHealth       types.ProtectionMonitorHealth
+	protectionReconcileInterval   time.Duration
+	protectionWSBackoff           time.Duration
+	lastProtectionAnomalyNotifyAt time.Time
+	protectionAnomalyActive       bool
+	watchpointPollInterval        time.Duration
+	watchpointCooldownMs          int64
+	watchpointPriceFn             func(symbol string) (float64, error)
+	watchpointFiredMu             sync.Mutex
+	watchpointLastFired           map[string]int64
+	onHighPriorityDecisionEvent   func(reason string)
+	inFlightProtectionOps         map[string]int
 	cycleMu                      sync.Mutex
 	highPriorityCooldown         time.Duration
 	lastBalanceSyncTime          time.Time
@@ -625,12 +632,28 @@ func (at *AutoTrader) Run() error {
 	// Start drawdown monitoring
 	at.startDrawdownMonitor(stopMonitorCh)
 
-	eventTriggerCh := make(chan string, 1)
+	var (
+		eventMu       sync.Mutex
+		queuedEvent   string
+		eventNotifyCh = make(chan struct{}, 1)
+	)
+	preferHighPriorityReason := func(current, incoming string) string {
+		if current == "" {
+			return incoming
+		}
+		if strings.HasPrefix(current, "watchpoint_hit:") || !strings.HasPrefix(incoming, "watchpoint_hit:") {
+			return incoming
+		}
+		return current
+	}
 	if !at.IsGridStrategy() {
 		at.protectionMonitorMu.Lock()
 		at.onHighPriorityDecisionEvent = func(reason string) {
+			eventMu.Lock()
+			queuedEvent = preferHighPriorityReason(queuedEvent, reason)
+			eventMu.Unlock()
 			select {
-			case eventTriggerCh <- reason:
+			case eventNotifyCh <- struct{}{}:
 			default:
 			}
 		}
@@ -641,6 +664,7 @@ func (at *AutoTrader) Run() error {
 			at.protectionMonitorMu.Unlock()
 		}()
 		at.startProtectionMonitor(stopMonitorCh)
+		at.startWatchpointMonitor(stopMonitorCh)
 	}
 
 	// Start Lighter order sync if using Lighter exchange
@@ -715,9 +739,9 @@ func (at *AutoTrader) Run() error {
 		at.logInfof("🔲 Grid trading strategy detected, initializing grid...")
 		if err := at.InitializeGrid(); err != nil {
 			at.logErrorf("❌ Failed to initialize grid: %v", err)
-			// 已经启动的监控/同步 goroutine 要收掉，isRunning 也要复位；否则 Run 的幂等保护
-			// 会让用户之后的启动请求被当成“已在运行”直接忽略。
-			at.Stop()
+			// 已经启动的监控/同步 goroutine 要收掉，isRunning 也要复位；注意这里不能调 at.Stop()，
+			// 因为本函数已 Add(1) 并在 defer 里 Done()，调用 monitorWg.Wait() 会自锁死。
+			at.requestStop()
 			return fmt.Errorf("grid initialization failed: %w", err)
 		}
 	}
@@ -725,9 +749,11 @@ func (at *AutoTrader) Run() error {
 	// 启动立即跑一轮；但保存配置/进程重启会重建 AutoTrader，如果 1 分钟内已经落过决策，
 	// 这一轮会重复调用模型（甚至重复下单）。最近决策记录能跨进程看到上一轮，所以据此跳过。
 	lastDecisionAt := time.Now()
+	lastDecisionCompletedAt := lastDecisionAt
 	skipImmediate := false
 	if recent := at.latestDecisionAt(); !recent.IsZero() && time.Since(recent) < scanStartupGuard {
 		lastDecisionAt = recent
+		lastDecisionCompletedAt = recent
 		skipImmediate = true
 		at.logInfof("⏭ Skip immediate cycle: last decision was recorded %v ago (startup guard %v)", time.Since(recent).Round(time.Second), scanStartupGuard)
 	}
@@ -741,6 +767,7 @@ func (at *AutoTrader) Run() error {
 				at.logErrorf("❌ Execution failed: %v", err)
 			}
 		}
+		lastDecisionCompletedAt = time.Now()
 	}
 
 	// 启动后的第一次对齐等待需要防抖（跳过离立即决策太近的边界）；之后按边界推进
@@ -807,22 +834,27 @@ func (at *AutoTrader) Run() error {
 					at.logErrorf("❌ Execution failed: %v", err)
 				}
 			}
-		case reason := <-eventTriggerCh:
+			lastDecisionCompletedAt = time.Now()
+		case <-eventNotifyCh:
 			timer.Stop()
-			if isGridStrategy {
+			eventMu.Lock()
+			reason := queuedEvent
+			queuedEvent = ""
+			eventMu.Unlock()
+			if isGridStrategy || reason == "" {
 				continue
 			}
-			if !lastDecisionAt.IsZero() && time.Since(lastDecisionAt) < cooldown {
-				pendingEventReason = reason
+			if !lastDecisionCompletedAt.IsZero() && time.Since(lastDecisionCompletedAt) < cooldown {
+				pendingEventReason = preferHighPriorityReason(pendingEventReason, reason)
 				if deferredTimer == nil {
-					remain := cooldown - time.Since(lastDecisionAt)
+					remain := cooldown - time.Since(lastDecisionCompletedAt)
 					if remain < 0 {
 						remain = 0
 					}
 					deferredTimer = time.NewTimer(remain)
 					deferredC = deferredTimer.C
 				}
-				at.logInfof("⏭ Deferred high-priority event %q until cooldown expires", reason)
+				at.logInfof("⏭ Deferred high-priority event %q until cooldown expires (queued=%q)", reason, pendingEventReason)
 				continue
 			}
 			stopDeferred()
@@ -832,6 +864,7 @@ func (at *AutoTrader) Run() error {
 			if err := at.runCycleWithReason(reason); err != nil {
 				at.logErrorf("❌ Event-triggered execution failed (%s): %v", reason, err)
 			}
+			lastDecisionCompletedAt = time.Now()
 		case <-deferredC:
 			timer.Stop()
 			reason := pendingEventReason
@@ -845,6 +878,7 @@ func (at *AutoTrader) Run() error {
 			if err := at.runCycleWithReason(reason); err != nil {
 				at.logErrorf("❌ Deferred event-triggered execution failed (%s): %v", reason, err)
 			}
+			lastDecisionCompletedAt = time.Now()
 		case <-stopMonitorCh:
 			timer.Stop()
 			at.logInfof("⏹ Stop signal received, exiting automatic trading main loop")

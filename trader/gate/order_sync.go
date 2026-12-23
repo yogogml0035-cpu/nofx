@@ -52,7 +52,7 @@ func (t *GateTrader) GetTrades(startTime time.Time, limit int) ([]GateTrade, err
 		return nil, fmt.Errorf("failed to get trade history: %w", err)
 	}
 
-	logger.Infof("📥 Received %d trades from Gate", len(trades))
+	logger.Debugf("📥 Received %d raw trades from Gate", len(trades))
 
 	result := make([]GateTrade, 0, len(trades))
 
@@ -76,49 +76,20 @@ func (t *GateTrader) GetTrades(startTime time.Time, limit int) ([]GateTrade, err
 			return nil, fmt.Errorf("failed to get contract info for %s: %w", trade.Contract, err)
 		}
 
-		// Convert contract size to actual quantity
-		size, err := parseRequiredSize("trade size", trade.Size)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse trade %d: %w", trade.Id, err)
-		}
-		closeSize, err := parseOptionalSize("trade close_size", trade.CloseSize)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse trade %d: %w", trade.Id, err)
-		}
+		// Convert contract size to actual quantity using exact rational math.
 		sizeRat, err := parseDecimal("trade size", trade.Size)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse trade %d: %w", trade.Id, err)
 		}
-		fillQty := spec.contractQuantity(new(big.Rat).Abs(sizeRat))
-
-		// Determine side and order action based on size and close_size
-		// Gate close_size field determines if trade is opening or closing:
-		// close_size=0 && size>0: Open long
-		// close_size=0 && size<0: Open short
-		// close_size>0 && size>0: Close short (and possibly open long if size > close_size)
-		// close_size<0 && size<0: Close long (and possibly open short if |size| > |close_size|)
-		side := "BUY"
-		orderAction := "open_long"
-
-		if size > 0 {
-			side = "BUY"
-			if closeSize > 0 {
-				// Closing short position
-				orderAction = "close_short"
-			} else {
-				// Opening long position
-				orderAction = "open_long"
-			}
-		} else if size < 0 {
-			side = "SELL"
-			if closeSize < 0 {
-				// Closing long position
-				orderAction = "close_long"
-			} else {
-				// Opening short position
-				orderAction = "open_short"
-			}
+		if sizeRat.Sign() == 0 {
+			continue
 		}
+		closeSizeRat, err := parseOptionalRat("trade close_size", trade.CloseSize)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse trade %d: %w", trade.Id, err)
+		}
+		absSize := new(big.Rat).Abs(sizeRat)
+		absClose := new(big.Rat).Abs(closeSizeRat)
 
 		// Calculate fee (Gate returns fee as negative value)
 		fee, _ := strconv.ParseFloat(trade.Fee, 64)
@@ -126,30 +97,92 @@ func (t *GateTrader) GetTrades(startTime time.Time, limit int) ([]GateTrade, err
 			fee = -fee
 		}
 
-		// For closed positions, estimate PnL (Gate doesn't directly provide it in trade record)
-		pnl := 0.0
-		if strings.Contains(orderAction, "close") {
-			// PnL would need to be calculated from position history
-			// For now, we leave it as 0 and let position builder handle it
+		side := "BUY"
+		closeAction := "close_short"
+		openAction := "open_long"
+		if sizeRat.Sign() < 0 {
+			side = "SELL"
+			closeAction = "close_long"
+			openAction = "open_short"
 		}
 
-		gateTrade := GateTrade{
+		execTime := time.Unix(createTime, 0).UTC()
+		baseID := fmt.Sprintf("%d", trade.Id)
+
+		// Gate close_size semantics:
+		//   close_size == 0: pure open
+		//   0 < |close_size| < |size| (same sign): flip trade (closes existing position and opens opposite!)
+		//   |close_size| == |size| (same sign): pure close
+		// Contradictory shapes (opposite signs or |close_size| > |size|) fail closed.
+		if closeSizeRat.Sign() != 0 {
+			if (closeSizeRat.Sign() > 0) != (sizeRat.Sign() > 0) {
+				return nil, fmt.Errorf("failed to parse trade %d: contradictory signs size=%q close_size=%q", trade.Id, trade.Size, trade.CloseSize)
+			}
+			if absClose.Cmp(absSize) > 0 {
+				return nil, fmt.Errorf("failed to parse trade %d: |close_size| %q exceeds |size| %q", trade.Id, trade.CloseSize, trade.Size)
+			}
+		}
+		sameSignClose := closeSizeRat.Sign() != 0
+		if sameSignClose && absClose.Cmp(absSize) < 0 {
+			openPart := new(big.Rat).Sub(absSize, absClose)
+			closeRatio := ratFloat(new(big.Rat).Quo(absClose, absSize))
+			closeFee := fee * closeRatio
+			openFee := fee - closeFee
+
+			result = append(result,
+				GateTrade{
+					Symbol:      trade.Contract,
+					TradeID:     baseID,
+					OrderID:     trade.OrderId,
+					Side:        side,
+					FillPrice:   fillPrice,
+					FillQty:     spec.contractQuantity(absClose),
+					Fee:         closeFee,
+					FeeAsset:    "USDT",
+					ExecTime:    execTime,
+					ProfitLoss:  0,
+					OrderType:   "MARKET",
+					OrderAction: closeAction,
+					OrderText:   trade.Text,
+				},
+				GateTrade{
+					Symbol:      trade.Contract,
+					TradeID:     baseID + "-open",
+					OrderID:     trade.OrderId,
+					Side:        side,
+					FillPrice:   fillPrice,
+					FillQty:     spec.contractQuantity(openPart),
+					Fee:         openFee,
+					FeeAsset:    "USDT",
+					ExecTime:    execTime.Add(time.Millisecond),
+					ProfitLoss:  0,
+					OrderType:   "MARKET",
+					OrderAction: openAction,
+					OrderText:   trade.Text,
+				},
+			)
+			continue
+		}
+
+		orderAction := openAction
+		if sameSignClose {
+			orderAction = closeAction
+		}
+		result = append(result, GateTrade{
 			Symbol:      trade.Contract,
-			TradeID:     fmt.Sprintf("%d", trade.Id),
+			TradeID:     baseID,
 			OrderID:     trade.OrderId,
 			Side:        side,
 			FillPrice:   fillPrice,
-			FillQty:     fillQty,
+			FillQty:     spec.contractQuantity(absSize),
 			Fee:         fee,
 			FeeAsset:    "USDT",
-			ExecTime:    time.Unix(createTime, 0).UTC(),
-			ProfitLoss:  pnl,
+			ExecTime:    execTime,
+			ProfitLoss:  0,
 			OrderType:   "MARKET",
 			OrderAction: orderAction,
 			OrderText:   trade.Text,
-		}
-
-		result = append(result, gateTrade)
+		})
 	}
 
 	return result, nil
@@ -167,7 +200,7 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 	// Get recent trades (last 24 hours)
 	startTime := time.Now().Add(-24 * time.Hour)
 
-	logger.Infof("🔄 Syncing Gate trades from: %s", startTime.Format(time.RFC3339))
+	logger.Debugf("🔄 Syncing Gate trades from: %s", startTime.Format(time.RFC3339))
 
 	// Use GetTrades method to fetch trade records
 	trades, err := t.GetTrades(startTime, 100)
@@ -175,7 +208,7 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 		return fmt.Errorf("failed to get trades: %w", err)
 	}
 
-	logger.Infof("📥 Received %d trades from Gate", len(trades))
+	logger.Debugf("📥 Filtered %d recent trades from Gate", len(trades))
 
 	// 已完结条件单按合约缓存：用于把交易所止损触发与触发后的普通委托/成交关联
 	//（Item #31 / A3，H2）。读取失败不影响成交同步，只是条件单 ID 保持 unavailable。
@@ -411,7 +444,11 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 		logger.Infof("  ⚠️ Funding sync skipped: %v", err)
 	}
 
-	logger.Infof("✅ Gate order sync completed: %d new trades synced", syncedCount)
+	if syncedCount > 0 {
+		logger.Infof("✅ Gate order sync completed: %d new trades synced", syncedCount)
+	} else {
+		logger.Debugf("✅ Gate order sync completed: 0 new trades synced")
+	}
 	return nil
 }
 

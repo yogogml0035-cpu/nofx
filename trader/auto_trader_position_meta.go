@@ -70,22 +70,51 @@ func (at *AutoTrader) positionProtectionSnapshot(key string) (positionProtection
 // prunePositionState 清理已平仓仓位的进程内状态（首见时间与保护快照），只在循环的
 // currentPositionKeys 快照上执行，避免 API 读到的首见/保护状态串到下一次生命周期。
 func (at *AutoTrader) prunePositionState(currentPositionKeys map[string]bool) {
+	splitCacheKey := func(key string) (string, string, bool) {
+		idx := strings.LastIndex(key, "_")
+		if idx <= 0 || idx+1 >= len(key) {
+			return "", "", false
+		}
+		return key[:idx], key[idx+1:], true
+	}
+	normalizedOpen := make(map[string]bool, len(currentPositionKeys))
+	openSymbols := make(map[string]bool, len(currentPositionKeys))
+	for key, ok := range currentPositionKeys {
+		if !ok {
+			continue
+		}
+		if sym, side, valid := splitCacheKey(key); valid {
+			normalizedOpen[ownPositionKey(sym, side)] = true
+			openSymbols[positionSymbolKey(sym)] = true
+		}
+	}
+	isKeyOpen := func(key string) bool {
+		if currentPositionKeys[key] {
+			return true
+		}
+		if sym, side, valid := splitCacheKey(key); valid {
+			return normalizedOpen[ownPositionKey(sym, side)]
+		}
+		return false
+	}
+
 	closedSymbols := make([]string, 0)
 	seenClosed := make(map[string]bool)
 	recordClosed := func(key string) {
-		idx := strings.LastIndex(key, "_")
-		if idx <= 0 {
+		sym, _, valid := splitCacheKey(key)
+		if !valid {
 			return
 		}
-		sym := key[:idx]
-		if !seenClosed[sym] {
-			seenClosed[sym] = true
-			closedSymbols = append(closedSymbols, sym)
+		normSym := positionSymbolKey(sym)
+		if openSymbols[normSym] || seenClosed[normSym] {
+			return
 		}
+		seenClosed[normSym] = true
+		closedSymbols = append(closedSymbols, sym)
 	}
 	at.positionFirstSeenMutex.Lock()
 	for key := range at.positionFirstSeenTime {
-		if !currentPositionKeys[key] {
+		if !isKeyOpen(key) {
 			delete(at.positionFirstSeenTime, key)
 			recordClosed(key)
 		}
@@ -93,7 +122,7 @@ func (at *AutoTrader) prunePositionState(currentPositionKeys map[string]bool) {
 	at.positionFirstSeenMutex.Unlock()
 	at.protectionSnapshotMutex.Lock()
 	for key := range at.protectionSnapshots {
-		if !currentPositionKeys[key] {
+		if !isKeyOpen(key) {
 			delete(at.protectionSnapshots, key)
 			recordClosed(key)
 		}

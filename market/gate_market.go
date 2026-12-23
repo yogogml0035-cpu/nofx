@@ -7,6 +7,7 @@ package market
 // 引擎、图表、助手与调度都只从这里取 K 线与 ticker；取数经 gate_cache.go 的短 TTL 缓存与并发合并。
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -238,6 +239,14 @@ type GateTicker struct {
 	Low24h  float64
 	// QuoteVolume24h 24h 成交额（USDT）
 	QuoteVolume24h float64
+	// Optional microstructure fields from Gate FuturesTicker (0 when omitted)
+	MarkPrice      float64
+	IndexPrice     float64
+	FundingRate    float64
+	HighestBid     float64
+	HighestBidSize float64
+	LowestAsk      float64
+	LowestAskSize  float64
 }
 
 // gateTickerGate tickers 的线上格式；数值字段可能是字符串或数字。
@@ -249,6 +258,13 @@ type gateTickerGate struct {
 	High24h          json.Number `json:"high_24h"`
 	Low24h           json.Number `json:"low_24h"`
 	Volume24hQuote   json.Number `json:"volume_24h_quote"`
+	MarkPrice        json.Number `json:"mark_price"`
+	IndexPrice       json.Number `json:"index_price"`
+	FundingRate      json.Number `json:"funding_rate"`
+	HighestBid       json.Number `json:"highest_bid"`
+	HighestSize      json.Number `json:"highest_size"`
+	LowestAsk        json.Number `json:"lowest_ask"`
+	LowestSize       json.Number `json:"lowest_size"`
 }
 
 // gateOptionalNumber 解析可选数值字段：缺省或为空返回 0，非数字仍报错。
@@ -288,6 +304,34 @@ func parseGateTicker(row gateTickerGate) (GateTicker, error) {
 	if err != nil {
 		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
 	}
+	markPrice, err := gateOptionalNumber("mark_price", row.MarkPrice)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
+	indexPrice, err := gateOptionalNumber("index_price", row.IndexPrice)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
+	fundingRate, err := gateOptionalNumber("funding_rate", row.FundingRate)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
+	highestBid, err := gateOptionalNumber("highest_bid", row.HighestBid)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
+	highestSize, err := gateOptionalNumber("highest_size", row.HighestSize)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
+	lowestAsk, err := gateOptionalNumber("lowest_ask", row.LowestAsk)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
+	lowestSize, err := gateOptionalNumber("lowest_size", row.LowestSize)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
 	return GateTicker{
 		Contract:         row.Contract,
 		Symbol:           Normalize(row.Contract),
@@ -297,7 +341,45 @@ func parseGateTicker(row gateTickerGate) (GateTicker, error) {
 		High24h:          high24h,
 		Low24h:           low24h,
 		QuoteVolume24h:   quoteVolume,
+		MarkPrice:        markPrice,
+		IndexPrice:       indexPrice,
+		FundingRate:      fundingRate,
+		HighestBid:       highestBid,
+		HighestBidSize:   highestSize,
+		LowestAsk:        lowestAsk,
+		LowestAskSize:    lowestSize,
 	}, nil
+}
+
+// ToTickerMetrics derives live BBO spread, basis, and mark/last divergence from a GateTicker.
+func (t GateTicker) ToTickerMetrics() *TickerMetrics {
+	m := &TickerMetrics{
+		Last:             t.Last,
+		MarkPrice:        t.MarkPrice,
+		IndexPrice:       t.IndexPrice,
+		HighestBid:       t.HighestBid,
+		HighestBidSize:   t.HighestBidSize,
+		LowestAsk:        t.LowestAsk,
+		LowestAskSize:    t.LowestAskSize,
+		High24h:          t.High24h,
+		Low24h:           t.Low24h,
+		ChangePercent24h: t.ChangePercent24h,
+		QuoteVolume24h:   t.QuoteVolume24h,
+		FundingRate:      t.FundingRate,
+	}
+	if t.Last > 0 && t.IndexPrice > 0 {
+		m.BasisBps = (t.Last - t.IndexPrice) / t.IndexPrice * 10000
+	}
+	if t.Last > 0 && t.MarkPrice > 0 {
+		m.MarkDiffBps = (t.Last - t.MarkPrice) / t.MarkPrice * 10000
+	}
+	if t.HighestBid > 0 && t.LowestAsk > 0 && t.LowestAsk >= t.HighestBid {
+		mid := (t.HighestBid + t.LowestAsk) / 2
+		if mid > 0 {
+			m.SpreadBps = (t.LowestAsk - t.HighestBid) / mid * 10000
+		}
+	}
+	return m
 }
 
 // GateContractMetrics 合约级指标：标记价/指数价/资金费率/下次结算时间（毫秒）与持仓量（USD）。
@@ -453,9 +535,23 @@ func fetchGateTickers() ([]GateTicker, error) {
 }
 
 // getGateJSON 发出公开行情 GET 并解析 JSON；非 200、读体失败与解析失败都返回错误。
+// 统一携带 X-Gate-Size-Decimal: 1（Gate APIv4 v4.106 规范），确保小数张合约不被截断为 0。
 func getGateJSON(url string, out interface{}) error {
+	return getGateJSONContext(context.Background(), url, out)
+}
+
+func getGateJSONContext(ctx context.Context, url string, out interface{}) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	apiClient := NewAPIClient()
-	resp, err := apiClient.client.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("create request failed: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Gate-Size-Decimal", "1")
+	resp, err := apiClient.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}

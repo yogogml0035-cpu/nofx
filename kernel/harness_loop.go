@@ -1,11 +1,14 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"nofx/logger"
@@ -24,8 +27,8 @@ type HarnessBudget struct {
 
 const (
 	DefaultHarnessMaxRounds      = 4
-	DefaultHarnessMaxToolCalls   = 6
-	DefaultHarnessMaxTotalTokens = 32000
+	DefaultHarnessMaxToolCalls   = 8
+	DefaultHarnessMaxTotalTokens = 96000
 	DefaultHarnessWallTimeout    = 180 * time.Second
 	maxMemoryUpdatesPerCycle     = 5
 	defaultMemoryTTLMinutes      = 240
@@ -63,14 +66,120 @@ func (b HarnessBudget) normalized() HarnessBudget {
 }
 
 // MemoryUpdate is a validated optional cross-cycle hypothesis emitted inside <memory>...</memory>.
+// Supports both canonical field names (trigger_cond, invalidation_cond) and common model aliases
+// (trigger, invalidation) plus optional predictive watchpoint bounds.
 type MemoryUpdate struct {
-	Symbol           string `json:"symbol,omitempty"`
-	Thesis           string `json:"thesis"`
-	KeyLevels        string `json:"key_levels,omitempty"`
-	TriggerCond      string `json:"trigger_cond,omitempty"`
-	InvalidationCond string `json:"invalidation_cond,omitempty"`
-	Status           string `json:"status,omitempty"` // active (default) | invalidated
-	TTLMinutes       int    `json:"ttl_minutes,omitempty"`
+	Symbol           string  `json:"symbol,omitempty"`
+	Thesis           string  `json:"thesis"`
+	KeyLevels        string  `json:"key_levels,omitempty"`
+	TriggerCond      string  `json:"trigger_cond,omitempty"`
+	InvalidationCond string  `json:"invalidation_cond,omitempty"`
+	Bias             string  `json:"bias,omitempty"`       // long | short | neutral
+	SetupType        string  `json:"setup_type,omitempty"` // pullback | breakout | breakdown | sweep_reversal | range_fade
+	WatchAbove       float64 `json:"watch_above,omitempty"`
+	WatchBelow       float64 `json:"watch_below,omitempty"`
+	WatchZoneLow     float64 `json:"watch_zone_low,omitempty"`
+	WatchZoneHigh    float64 `json:"watch_zone_high,omitempty"`
+	Status           string  `json:"status,omitempty"` // active (default) | invalidated
+	TTLMinutes       int     `json:"ttl_minutes,omitempty"`
+}
+
+func (m *MemoryUpdate) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Symbol           string          `json:"symbol"`
+		Thesis           string          `json:"thesis"`
+		KeyLevels        json.RawMessage `json:"key_levels"`
+		TriggerCond      string          `json:"trigger_cond"`
+		TriggerAlias     string          `json:"trigger"`
+		InvalidationCond string          `json:"invalidation_cond"`
+		InvalidAlias     string          `json:"invalidation"`
+		Bias             string          `json:"bias"`
+		SetupType        string          `json:"setup_type"`
+		WatchAbove       float64         `json:"watch_above"`
+		WatchBelow       float64         `json:"watch_below"`
+		WatchZoneLow     float64         `json:"watch_zone_low"`
+		WatchZoneHigh    float64         `json:"watch_zone_high"`
+		Status           string          `json:"status"`
+		TTLMinutes       int             `json:"ttl_minutes"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	m.Symbol = raw.Symbol
+	m.Thesis = raw.Thesis
+	m.KeyLevels = parseFlexibleKeyLevels(raw.KeyLevels)
+	m.TriggerCond = strings.TrimSpace(raw.TriggerCond)
+	if m.TriggerCond == "" {
+		m.TriggerCond = strings.TrimSpace(raw.TriggerAlias)
+	}
+	m.InvalidationCond = strings.TrimSpace(raw.InvalidationCond)
+	if m.InvalidationCond == "" {
+		m.InvalidationCond = strings.TrimSpace(raw.InvalidAlias)
+	}
+	switch strings.ToLower(strings.TrimSpace(raw.Bias)) {
+	case "long", "bull", "bullish":
+		m.Bias = "long"
+	case "short", "bear", "bearish":
+		m.Bias = "short"
+	case "neutral":
+		m.Bias = "neutral"
+	}
+	m.SetupType = strings.ToLower(strings.TrimSpace(raw.SetupType))
+	m.WatchAbove = sanitizeWatchPrice(raw.WatchAbove)
+	m.WatchBelow = sanitizeWatchPrice(raw.WatchBelow)
+	m.WatchZoneLow = sanitizeWatchPrice(raw.WatchZoneLow)
+	m.WatchZoneHigh = sanitizeWatchPrice(raw.WatchZoneHigh)
+	if m.WatchZoneLow > 0 && m.WatchZoneHigh > 0 && m.WatchZoneLow > m.WatchZoneHigh {
+		m.WatchZoneLow, m.WatchZoneHigh = m.WatchZoneHigh, m.WatchZoneLow
+	}
+	m.Status = raw.Status
+	m.TTLMinutes = raw.TTLMinutes
+	return nil
+}
+
+func sanitizeWatchPrice(v float64) float64 {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func parseFlexibleKeyLevels(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var asStr string
+	if err := json.Unmarshal(raw, &asStr); err == nil {
+		return strings.TrimSpace(asStr)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var asSlice []any
+	if err := dec.Decode(&asSlice); err == nil {
+		parts := make([]string, 0, len(asSlice))
+		for _, item := range asSlice {
+			if num, ok := item.(json.Number); ok {
+				parts = append(parts, num.String())
+			} else {
+				parts = append(parts, fmt.Sprintf("%v", item))
+			}
+		}
+		return strings.Join(parts, ",")
+	}
+	return strings.Trim(trimmed, `"`)
+}
+
+func capRunes(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return string(runes[:maxLen])
 }
 
 var reMemoryTag = regexp.MustCompile(`(?s)<memory>(.*?)</memory>`)
@@ -87,6 +196,10 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "[]" {
 		return nil
+	}
+	raw = sanitizeDecisionJSON(raw)
+	if strings.HasPrefix(raw, "{") && strings.HasSuffix(raw, "}") {
+		raw = "[" + raw + "]"
 	}
 	var parsed []MemoryUpdate
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
@@ -112,6 +225,11 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 		if item.Thesis == "" {
 			continue
 		}
+		item.Thesis = capRunes(item.Thesis, 240)
+		item.KeyLevels = capRunes(item.KeyLevels, 240)
+		item.TriggerCond = capRunes(item.TriggerCond, 240)
+		item.InvalidationCond = capRunes(item.InvalidationCond, 240)
+		item.SetupType = capRunes(item.SetupType, 48)
 		if item.TTLMinutes <= 0 {
 			item.TTLMinutes = defaultMemoryTTLMinutes
 		}
@@ -126,10 +244,25 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 	return out
 }
 
+func canonicalToolCacheKey(name, argsJSON string) string {
+	trimmed := strings.TrimSpace(argsJSON)
+	if trimmed == "" {
+		return name + ":{}"
+	}
+	var obj any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
+		if norm, err := json.Marshal(obj); err == nil {
+			return name + ":" + string(norm)
+		}
+	}
+	return name + ":" + trimmed
+}
+
 // RunDecisionHarness executes the single bounded trading-agent decision loop.
 // Routine cycles exit in 1 round with structured WAIT; complex setups may call
-// closed-set read-only forensic tools before emitting proposals. Any budget stop
-// converges safely to conservative wait (no new opens) with complete telemetry.
+// closed-set read-only forensic tools (in parallel per round with per-cycle deduplication)
+// before emitting proposals. Any budget stop converges safely to conservative wait
+// (no new opens) with complete telemetry.
 func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEngine, variant string, budget HarnessBudget) (*FullDecision, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("context is nil")
@@ -186,6 +319,10 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		Context:         ctx,
 		Memories:        ctx.Memories,
 		RecentDecisions: ctx.RecentDecisions,
+		Principal:       ctx.Account.Principal,
+		PositionPercent: riskConfig.PositionPercent,
+		BTCETHLeverage:  riskConfig.BTCETHMaxLeverage,
+		AltcoinLeverage: riskConfig.AltcoinMaxLeverage,
 	})
 	toolDefs := registry.Definitions()
 
@@ -219,6 +356,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 	budgetStopReason := ""
 	budgetEstimateTokens := 0
 	nextAttemptIdx := 1
+	toolResultCache := make(map[string]string)
 
 	buildBase := func(raw string, durMs int64, decisions []Decision) *FullDecision {
 		return &FullDecision{
@@ -237,6 +375,14 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		}
 	}
 
+	effectiveMaxTotalTokens := budget.MaxTotalTokens
+	if promptBudget.ContextWindow > 0 {
+		windowCap := promptBudget.ContextWindow * budget.MaxRounds
+		if windowCap > 0 && effectiveMaxTotalTokens > windowCap {
+			effectiveMaxTotalTokens = windowCap
+		}
+	}
+
 	wallTimedOut := false
 	for round := 1; round <= budget.MaxRounds; round++ {
 		if wallCtx.Err() != nil {
@@ -244,7 +390,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 			wallTimedOut = true
 			break
 		}
-		if budgetEstimateTokens >= budget.MaxTotalTokens {
+		if budgetEstimateTokens >= effectiveMaxTotalTokens {
 			budgetStopReason = "max_total_tokens"
 			break
 		}
@@ -313,36 +459,115 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 			ToolCalls:         resp.ToolCalls,
 		})
 
-		for _, call := range resp.ToolCalls {
-			if wallCtx.Err() != nil {
-				budgetStopReason = "wall_timeout"
-				wallTimedOut = true
-				break
+		// Determine which calls fit within budget.MaxToolCalls in original order,
+		// then execute eligible non-cached calls in parallel and reassemble strictly in order.
+		remainingBudget := budget.MaxToolCalls - summary.ToolCalls
+		eligibleCount := len(resp.ToolCalls)
+		hitToolCap := false
+		if eligibleCount > remainingBudget {
+			eligibleCount = remainingBudget
+			hitToolCap = true
+		}
+
+		type toolExecResult struct {
+			payload string
+			entry   store.ToolTraceEntry
+			key     string
+			cached  bool
+			dupOf   int
+		}
+		execResults := make([]toolExecResult, eligibleCount)
+		firstIndexInRound := make(map[string]int, eligibleCount)
+		var wg sync.WaitGroup
+		for i := 0; i < eligibleCount; i++ {
+			call := resp.ToolCalls[i]
+			key := canonicalToolCacheKey(call.Function.Name, call.Function.Arguments)
+			if cachedPayload, ok := toolResultCache[key]; ok {
+				execResults[i] = toolExecResult{
+					payload: cachedPayload,
+					entry: store.ToolTraceEntry{
+						ToolCallID:    call.ID,
+						Round:         round,
+						ToolName:      call.Function.Name,
+						Arguments:     call.Function.Arguments,
+						ResultSummary: "[cached] " + summarizeToolOutput(cachedPayload, 220),
+						DurationMs:    0,
+						Timestamp:     time.Now().UTC().Format(time.RFC3339),
+					},
+					key:    key,
+					cached: true,
+					dupOf:  -1,
+				}
+				continue
 			}
-			if summary.ToolCalls >= budget.MaxToolCalls {
-				budgetStopReason = "max_tool_calls"
-				toolTrace = append(toolTrace, store.ToolTraceEntry{
-					ToolCallID:    call.ID,
+			if prevIdx, exists := firstIndexInRound[key]; exists {
+				execResults[i] = toolExecResult{
+					key:    key,
+					cached: true,
+					dupOf:  prevIdx,
+				}
+				continue
+			}
+			firstIndexInRound[key] = i
+			execResults[i].dupOf = -1
+			wg.Add(1)
+			go func(idx int, tc mcp.ToolCall, cacheKey string) {
+				defer wg.Done()
+				payload, entry := registry.Execute(wallCtx, round, tc)
+				execResults[idx] = toolExecResult{
+					payload: payload,
+					entry:   entry,
+					key:     cacheKey,
+					dupOf:   -1,
+				}
+			}(i, call, key)
+		}
+		wg.Wait()
+
+		for i := 0; i < eligibleCount; i++ {
+			res := execResults[i]
+			if res.dupOf >= 0 {
+				orig := execResults[res.dupOf]
+				res.payload = orig.payload
+				res.entry = store.ToolTraceEntry{
+					ToolCallID:    resp.ToolCalls[i].ID,
 					Round:         round,
-					ToolName:      call.Function.Name,
-					Arguments:     call.Function.Arguments,
-					ResultSummary: "blocked: max_tool_calls budget exceeded",
-					Error:         "budget_exceeded:max_tool_calls",
+					ToolName:      resp.ToolCalls[i].Function.Name,
+					Arguments:     resp.ToolCalls[i].Function.Arguments,
+					ResultSummary: "[dedup] " + summarizeToolOutput(orig.payload, 220),
+					Error:         orig.entry.Error,
+					DurationMs:    0,
 					Timestamp:     time.Now().UTC().Format(time.RFC3339),
-				})
-				break
+				}
+			} else if !res.cached && res.entry.Error == "" {
+				toolResultCache[res.key] = res.payload
 			}
-			payload, entry := registry.Execute(wallCtx, round, call)
-			toolTrace = append(toolTrace, entry)
+			toolTrace = append(toolTrace, res.entry)
 			summary.ToolCalls++
 			messages = append(messages, mcp.Message{
 				Role:       "tool",
-				ToolCallID: call.ID,
-				Content:    payload,
+				ToolCallID: resp.ToolCalls[i].ID,
+				Content:    res.payload,
 			})
 		}
 
-		if budgetStopReason != "" {
+		if wallCtx.Err() != nil {
+			budgetStopReason = "wall_timeout"
+			wallTimedOut = true
+			break
+		}
+		if hitToolCap {
+			budgetStopReason = "max_tool_calls"
+			blockedCall := resp.ToolCalls[eligibleCount]
+			toolTrace = append(toolTrace, store.ToolTraceEntry{
+				ToolCallID:    blockedCall.ID,
+				Round:         round,
+				ToolName:      blockedCall.Function.Name,
+				Arguments:     blockedCall.Function.Arguments,
+				ResultSummary: "blocked: max_tool_calls budget exceeded",
+				Error:         "budget_exceeded:max_tool_calls",
+				Timestamp:     time.Now().UTC().Format(time.RFC3339),
+			})
 			break
 		}
 		if round == budget.MaxRounds {
@@ -369,15 +594,66 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		return res, nil
 	}
 
-	decision, parseErr := parseFullDecisionResponse(finalContent, DecisionSizing{
-		Principal:       ctx.Account.Principal,
-		PositionPercent: riskConfig.PositionPercent,
-		BTCETHLeverage:  riskConfig.BTCETHMaxLeverage,
-		AltcoinLeverage: riskConfig.AltcoinMaxLeverage,
-		Prices:          marketPrices(ctx),
-		Positions:       ctx.Positions,
+	sizing := DecisionSizing{
+		Principal:        ctx.Account.Principal,
+		PositionPercent:  riskConfig.PositionPercent,
+		BTCETHLeverage:   riskConfig.BTCETHMaxLeverage,
+		AltcoinLeverage:  riskConfig.AltcoinMaxLeverage,
+		Prices:           marketPrices(ctx),
+		Positions:        ctx.Positions,
 		ClosedStructures: closedBarStructures(ctx),
-	})
+	}
+	decision, parseErr := parseFullDecisionResponse(finalContent, sizing)
+
+	// One bounded format-repair turn when <decision> JSON syntax was malformed/truncated
+	// and wall/token/round budget remains (never retries semantic risk rejections).
+	if parseErr != nil && strings.Contains(parseErr.Error(), "failed to extract decisions") &&
+		strings.TrimSpace(finalContent) != "" &&
+		summary.Rounds < budget.MaxRounds &&
+		budgetEstimateTokens < effectiveMaxTotalTokens &&
+		wallCtx.Err() == nil &&
+		time.Until(loopStart.Add(budget.WallTimeout)) > 10*time.Second {
+		logger.Warnf("⚠️ Decision JSON malformed (%v); issuing 1 bounded format-repair turn", parseErr)
+		repairMessages := append(messages,
+			mcp.Message{Role: "assistant", Content: finalContent},
+			mcp.NewUserMessage("Your previous <decision> block was malformed or incomplete JSON ("+parseErr.Error()+"). Re-output ONLY valid `<decision>[...]</decision>` (and optional `<memory>[...]</memory>`) using pure JSON numbers without expressions or trailing commas. Do NOT call any tools."),
+		)
+		repairStart := time.Now()
+		repairResp, repairErr := mcpClient.CallWithRequestFull(&mcp.Request{
+			Messages:   repairMessages,
+			Tools:      toolDefs,
+			ToolChoice: "none",
+			Ctx:        wallCtx,
+		})
+		summary.Rounds++
+		mergeRoundUsage(usage, summary, repairResp, captureModelUsage(mcpClient, repairStart, time.Since(repairStart)), &nextAttemptIdx)
+		if repairErr == nil && repairResp != nil && strings.TrimSpace(repairResp.Content) != "" {
+			repairedDecision, repairedErr := parseFullDecisionResponse(repairResp.Content, sizing)
+			if repairedErr == nil && repairedDecision != nil {
+				if repairedDecision.CoTTrace == "" && decision != nil {
+					repairedDecision.CoTTrace = decision.CoTTrace
+				}
+				finalContent = repairResp.Content
+				decision = repairedDecision
+				parseErr = nil
+				logger.Infof("✓ Bounded format-repair turn succeeded")
+			} else if repairedDecision != nil && repairedErr != nil && !strings.Contains(repairedErr.Error(), "failed to extract decisions") {
+				// JSON syntax was repaired, and semantic validation rejected the decisions — surface the true rejection trace.
+				if repairedDecision.CoTTrace == "" && decision != nil {
+					repairedDecision.CoTTrace = decision.CoTTrace
+				}
+				finalContent = repairResp.Content
+				decision = repairedDecision
+				parseErr = repairedErr
+				logger.Infof("✓ Bounded format-repair turn fixed JSON syntax (semantic validation returned: %v)", repairedErr)
+			}
+		}
+		totalDur = time.Since(loopStart)
+		usage.EndedAt = time.Now().UTC()
+		usage.DurationMs = totalDur.Milliseconds()
+		summary.DurationMs = totalDur.Milliseconds()
+	}
+
 	if decision != nil {
 		decision.Timestamp = time.Now()
 		decision.SystemPrompt = systemPrompt

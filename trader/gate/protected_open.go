@@ -15,6 +15,7 @@ import (
 	"nofx/logger"
 	"nofx/trader/types"
 
+	"github.com/antihax/optional"
 	"github.com/gate/gateapi-go/v7"
 )
 
@@ -71,6 +72,9 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	spec, err := t.GetContractSpec(symbol)
 	if err != nil {
 		return types.ProtectedOpenResult{}, err
+	}
+	if err := spec.ValidateTradableForOpen(); err != nil {
+		return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
 	}
 
 	// 开仓取价的唯一来源：Gate 最新价（D8）。名义价值换算与成交值都基于它。
@@ -151,6 +155,9 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		}
 	}
 
+	if err := spec.ValidateLeverage(req.Leverage); err != nil {
+		return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+	}
 	// 保证金模式与杠杆按 trader 的设置一并生效并读回，失败不开仓（D38）。
 	// 不显式设置时首次建仓的合约会落到全仓最大杠杆（W2/W3 实测），设置没有生效就不能开仓。
 	if err := t.ApplyMarginSettings(symbol, req.IsCrossMargin, req.Leverage); err != nil {
@@ -160,7 +167,8 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	logger.Infof("  [Gate] OpenProtected: side=%s, contract=%s, size=%s, sl=%s, tp=%s, slip=%s",
 		side, symbol, order.Size, slText, tpText, slipDisplay(slip))
 
-	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, nil)
+	orderOpts := orderExpTimeOpts(30 * time.Second)
+	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, orderOpts)
 	if err != nil {
 		// 请求可能超时但订单已成交：清掉持仓缓存，调用方随后「读持仓→有仓位就平掉」的兜底必须读到最新值
 		t.clearCache()
@@ -213,9 +221,31 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		StopLoss:   ratFloat(slValue),
 		TakeProfit: ratFloat(tpValue),
 	}
-	logger.Infof("  [Gate] Opened %s position with attached TP/SL: orderId=%s, contracts=%s, fillPrice=%.6f, sl=%s, tp=%s",
-		side, res.OrderID, res.Contracts, res.FillPrice, slText, tpText)
+	adverseSlipBps := 0.0
+	if price > 0 {
+		if side == "LONG" {
+			adverseSlipBps = (fillPrice - price) / price * 10000
+		} else {
+			adverseSlipBps = (price - fillPrice) / price * 10000
+		}
+	}
+	actualRiskUSD := 0.0
+	if fillRat, err := decimalFromFloat("fill price", fillPrice); err == nil {
+		if riskRat, err := worstCaseLossAtStop(spec, side, filledContracts, fillRat, slValue); err == nil {
+			actualRiskUSD = ratFloat(riskRat)
+		}
+	}
+	logger.Infof("  [Gate] Opened %s position with attached TP/SL: orderId=%s, contracts=%s, refPrice=%.6f, fillPrice=%.6f (slip=%+.1fbps), sl=%s, tp=%s, riskAtStop=%.4f USDT",
+		side, res.OrderID, res.Contracts, price, res.FillPrice, adverseSlipBps, slText, tpText, actualRiskUSD)
 	return res, nil
+}
+
+// orderExpTimeOpts builds Gate's x-gate-exptime header (epoch ms) so orders stalled
+// in transit are rejected by the matching engine instead of filling at a stale price.
+func orderExpTimeOpts(ttl time.Duration) *gateapi.CreateFuturesOrderOpts {
+	return &gateapi.CreateFuturesOrderOpts{
+		XGateExptime: optional.NewString(strconv.FormatInt(time.Now().Add(ttl).UnixMilli(), 10)),
+	}
 }
 
 // OpenLongProtected 实现随单保护开多
@@ -302,7 +332,8 @@ func (t *GateTrader) VerifyOrderProtection(symbol, orderID string) error {
 	}
 
 	var lastErr error
-	for attempt := 1; attempt <= 3; attempt++ {
+	verifyDelays := []time.Duration{200 * time.Millisecond, 300 * time.Millisecond, 500 * time.Millisecond}
+	for attempt := 0; attempt <= len(verifyDelays); attempt++ {
 		views, err := t.listProtectiveViews(symbol, side)
 		if err != nil {
 			lastErr = fmt.Errorf("protection verification for %s failed: %w", symbol, err)
@@ -321,8 +352,8 @@ func (t *GateTrader) VerifyOrderProtection(symbol, orderID string) error {
 				lastErr = fmt.Errorf("protection verification for %s failed to read market price: %w", symbol, marketErr)
 			}
 		}
-		if attempt < 3 {
-			time.Sleep(300 * time.Millisecond)
+		if attempt < len(verifyDelays) {
+			time.Sleep(verifyDelays[attempt])
 		}
 	}
 	return lastErr

@@ -155,35 +155,58 @@ func (c *Client) Close() {
 	}
 }
 
-// session 取懒初始化的会话（ClientSession 并发安全，调用不持锁）
-func (c *Client) session(kind string) (*mcp.ClientSession, error) {
+// session 取懒初始化的会话（ClientSession 并发安全；网络握手不持锁并受调用方 ctx 约束）
+func (c *Client) session(ctx context.Context, kind string) (*mcp.ClientSession, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	var existing *mcp.ClientSession
 	if kind == kindInfo {
-		if c.infoSession != nil {
-			return c.infoSession, nil
-		}
-		s, err := c.connect(c.endpoint + infoPath)
-		if err != nil {
-			return nil, err
-		}
-		c.infoSession = s
-		return s, nil
+		existing = c.infoSession
+	} else {
+		existing = c.newsSession
 	}
-	if c.newsSession != nil {
-		return c.newsSession, nil
+	c.mu.Unlock()
+	if existing != nil {
+		return existing, nil
 	}
-	s, err := c.connect(c.endpoint + newsPath)
+
+	endpoint := c.endpoint + newsPath
+	if kind == kindInfo {
+		endpoint = c.endpoint + infoPath
+	}
+	s, err := c.connect(ctx, endpoint)
 	if err != nil {
 		return nil, err
 	}
+
+	c.mu.Lock()
+	if kind == kindInfo {
+		if c.infoSession != nil {
+			installed := c.infoSession
+			c.mu.Unlock()
+			_ = s.Close()
+			return installed, nil
+		}
+		c.infoSession = s
+		c.mu.Unlock()
+		return s, nil
+	}
+	if c.newsSession != nil {
+		installed := c.newsSession
+		c.mu.Unlock()
+		_ = s.Close()
+		return installed, nil
+	}
 	c.newsSession = s
+	c.mu.Unlock()
 	return s, nil
 }
 
 // connect 建立会话；SDK 会话生命周期独立于本 ctx（仅约束 initialize 握手）
-func (c *Client) connect(endpoint string) (*mcp.ClientSession, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+func (c *Client) connect(parentCtx context.Context, endpoint string) (*mcp.ClientSession, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, connectTimeout)
 	defer cancel()
 	// transport 专用 client 不设 Timeout：SDK 建会话后会保持 standalone SSE GET
 	// 长连接，client 级 Timeout 会周期性切断该流导致每分钟重连；
@@ -217,7 +240,7 @@ func (c *Client) invalidate(kind string, s *mcp.ClientSession) {
 // callTool 调用指定 server 上的工具，返回 structuredContent。
 // 协议/网络错误丢弃会话并归类返回；isError 是工具级错误（会话仍健康，仅归类）。
 func (c *Client) callTool(ctx context.Context, kind, tool string, args map[string]any) (map[string]any, error) {
-	s, err := c.session(kind)
+	s, err := c.session(ctx, kind)
 	if err != nil {
 		return nil, err
 	}

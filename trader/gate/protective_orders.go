@@ -132,7 +132,7 @@ func BuildPositionProtectiveOrder(contract, side string, kind ProtectiveKind, tr
 			Contract: contract,
 			Price:    "0", // 市价出场
 			Tif:      "ioc",
-			Close:    true,
+			Close:    true, // 单仓全平（size=0 + close=true）；Gate 线上自动标记 is_reduce_only=true（livecheck-2026-11-25 实证）
 			Text:     "t-nofx",
 		},
 		Trigger: gateapi.FuturesPriceTrigger{

@@ -14,12 +14,13 @@ import (
 
 const (
 	// DefaultProtectionReconcileInterval 是独立于模型决策周期的 REST 权威对账周期（15–30s 区间内取 20s）。
-	DefaultProtectionReconcileInterval = 20 * time.Second
-	defaultProtectionWSRetryWait       = 5 * time.Second
+	DefaultProtectionReconcileInterval   = 20 * time.Second
+	defaultProtectionWSRetryWait         = 5 * time.Second
+	protectionAnomalyNotifyThrottle      = 5 * time.Minute
 )
 
 func (at *AutoTrader) beginProtectionMutation(symbol, side string) {
-	key := positionCacheKey(symbol, side)
+	key := ownPositionKey(symbol, side)
 	at.protectionMonitorMu.Lock()
 	if at.inFlightProtectionOps == nil {
 		at.inFlightProtectionOps = make(map[string]int)
@@ -29,7 +30,7 @@ func (at *AutoTrader) beginProtectionMutation(symbol, side string) {
 }
 
 func (at *AutoTrader) endProtectionMutation(symbol, side string) {
-	key := positionCacheKey(symbol, side)
+	key := ownPositionKey(symbol, side)
 	at.protectionMonitorMu.Lock()
 	if count := at.inFlightProtectionOps[key]; count <= 1 {
 		delete(at.inFlightProtectionOps, key)
@@ -40,7 +41,7 @@ func (at *AutoTrader) endProtectionMutation(symbol, side string) {
 }
 
 func (at *AutoTrader) isProtectionMutationInFlight(symbol, side string) bool {
-	key := positionCacheKey(symbol, side)
+	key := ownPositionKey(symbol, side)
 	at.protectionMonitorMu.RLock()
 	active := at.inFlightProtectionOps[key] > 0
 	at.protectionMonitorMu.RUnlock()
@@ -266,12 +267,11 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 		}
 
 		logger.Infof("🛡️ [%s] Started independent protection monitor (REST reconcile=%v, ws=%v)", at.name, interval, hasWS)
-		at.reconcileProtectionOnce(manager, hasWS)
+		prevPositions := at.reconcileProtectionOnce(manager, hasWS)
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
-		var prevPositions map[string]bool
 		for {
 			select {
 			case <-stop:
@@ -329,6 +329,9 @@ func (at *AutoTrader) reconcileProtectionOnce(manager types.ProtectiveOrderManag
 		staleAfterMs = candidate
 	}
 
+	if refresher, ok := at.trader.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
 	positions, err := at.trader.GetPositions()
 	if err != nil {
 		at.recordProtectionReadFailure(fmt.Sprintf("position read failed: %v", err))
@@ -467,6 +470,31 @@ func (at *AutoTrader) reconcileProtectionOnce(manager types.ProtectiveOrderManag
 				continue
 			}
 
+			// Confirm the position itself still exists live on exchange before firing an emergency close,
+			// so a stop-loss fill that already closed the position between reads never latches an incident block.
+			if refresher, ok := at.trader.(interface{ ClearPositionsCache() }); ok {
+				refresher.ClearPositionsCache()
+			}
+			if freshPositions, posErr := at.trader.GetPositions(); posErr == nil {
+				targetKey := ownPositionKey(symbol, side)
+				stillOpen := false
+				for _, fp := range freshPositions {
+					fSym, _ := fp["symbol"].(string)
+					fSide, _ := fp["side"].(string)
+					fQty, _ := fp["positionAmt"].(float64)
+					if fQty != 0 && ownPositionKey(fSym, fSide) == targetKey {
+						stillOpen = true
+						break
+					}
+				}
+				if !stillOpen {
+					at.logInfof("  ✅ [%s] %s %s already closed on exchange before emergency close", at.name, strings.ToUpper(side), symbol)
+					at.ClearPeakPnLCache(symbol, side)
+					delete(ownKeys, posKey)
+					continue
+				}
+			}
+
 			at.logErrorf("🚨 [%s] Protection monitor confirmed %s %s missing stop loss (status=%s); executing emergency close and blocking new opens",
 				at.name, strings.ToUpper(side), symbol, secondStatus)
 			if closeErr := at.emergencyClosePosition(symbol, side); closeErr != nil {
@@ -505,6 +533,8 @@ func (at *AutoTrader) reconcileProtectionOnce(manager types.ProtectiveOrderManag
 		}
 	}
 
+	notifyAnomaly := false
+	now := time.Now()
 	at.protectionMonitorMu.Lock()
 	h := at.protectionMonitorHealth
 	h.ReconcileIntervalMs = at.reconcileInterval().Milliseconds()
@@ -550,17 +580,32 @@ func (at *AutoTrader) reconcileProtectionOnce(manager types.ProtectiveOrderManag
 			}
 		}
 	}
+	if incidentTriggered {
+		at.protectionAnomalyActive = true
+		at.lastProtectionAnomalyNotifyAt = now
+		notifyAnomaly = true
+	} else if len(readErrors) > 0 {
+		if !at.protectionAnomalyActive || now.Sub(at.lastProtectionAnomalyNotifyAt) >= protectionAnomalyNotifyThrottle {
+			at.protectionAnomalyActive = true
+			at.lastProtectionAnomalyNotifyAt = now
+			notifyAnomaly = true
+		}
+	} else {
+		at.protectionAnomalyActive = false
+	}
 	at.protectionMonitorHealth = h
 	at.syncOpenBlockLocked()
 	at.protectionMonitorMu.Unlock()
 
-	if len(readErrors) > 0 || incidentTriggered {
+	if notifyAnomaly {
 		at.notifyHighPriorityDecisionEvent("protection_anomaly")
 	}
 	return ownKeys
 }
 
 func (at *AutoTrader) recordProtectionReadFailure(msg string) {
+	now := time.Now()
+	notify := false
 	at.protectionMonitorMu.Lock()
 	h := at.protectionMonitorHealth
 	h.ConsecutiveReadErrors++
@@ -571,7 +616,14 @@ func (at *AutoTrader) recordProtectionReadFailure(msg string) {
 	at.monitorOpenBlockReason = "protection unreadable: " + msg
 	at.protectionMonitorHealth = h
 	at.syncOpenBlockLocked()
+	if !at.protectionAnomalyActive || now.Sub(at.lastProtectionAnomalyNotifyAt) >= protectionAnomalyNotifyThrottle {
+		at.protectionAnomalyActive = true
+		at.lastProtectionAnomalyNotifyAt = now
+		notify = true
+	}
 	at.protectionMonitorMu.Unlock()
 	at.logErrorf("🚨 [%s] Protection monitor read failure: %s (blocking new opens, NOT closing positions)", at.name, msg)
-	at.notifyHighPriorityDecisionEvent("protection_unreadable")
+	if notify {
+		at.notifyHighPriorityDecisionEvent("protection_unreadable")
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"time"
 
 	"nofx/logger"
 	"nofx/trader/types"
@@ -118,7 +119,7 @@ func (t *GateTrader) ClosePartial(req types.PartialCloseRequest) (types.PartialC
 	logger.Infof("  [Gate] PartialClose%s: symbol=%s, size=%s, percent=%v, remaining=%s",
 		normalized, symbol, size, req.Percent, quote.Remaining)
 
-	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, nil)
+	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, orderExpTimeOpts(30*time.Second))
 	if err != nil {
 		return types.PartialCloseResult{}, fmt.Errorf("failed to partially close %s position: %w", normalized, err)
 	}
