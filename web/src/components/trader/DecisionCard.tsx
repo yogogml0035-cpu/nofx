@@ -484,6 +484,12 @@ export function DecisionCard({
               </div>
 
               <div className="flex-1 space-y-5 overflow-y-auto p-5">
+                {decision.error_message && (
+                  <div className="rounded-md border border-nofx-danger/30 bg-nofx-danger/10 p-3 text-xs text-nofx-danger">
+                    {decision.error_message}
+                  </div>
+                )}
+
                 {summary && (
                   <section className="rounded-md border border-[rgba(25,36,52,0.12)] bg-[#f8fafc] p-3 font-mono text-[11px] text-nofx-text-main">
                     <div className="mb-1 text-[10px] font-bold uppercase text-nofx-text-muted">
