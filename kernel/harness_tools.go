@@ -69,7 +69,7 @@ func NewReadOnlyToolRegistry(deps ReadOnlyToolDeps) *ReadOnlyToolRegistry {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        ToolGetClosedKlinesSlice,
-				Description: "Read a slice of verified CLOSED kline bars from the current snapshot (never forming bars).",
+				Description: "Read older verified CLOSED kline bars from the current snapshot (never forming bars). The initial prompt already contains the latest 8 closed bars (offset 0-7); call this only for offset >= 8 or a deeper slice.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -86,7 +86,7 @@ func NewReadOnlyToolRegistry(deps ReadOnlyToolDeps) *ReadOnlyToolRegistry {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        ToolGetContractMetrics,
-				Description: "Read current price, funding rate, open interest, and volatility/volume stats for a symbol.",
+				Description: "Read raw-precision price, funding, OI average, and primary-timeframe ema20/macd/rsi7. Price, funding, oi_usd, oi_avg, and oi_vs_avg are already in the initial prompt header; call only if raw precision is needed.",
 				Parameters: map[string]any{
 					"type":       "object",
 					"properties": map[string]any{"symbol": map[string]any{"type": "string"}},

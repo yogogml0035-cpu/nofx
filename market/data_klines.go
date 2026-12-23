@@ -222,6 +222,44 @@ func (s *TimeframeSeriesData) ClosedEvidence() ClosedBarEvidence {
 }
 
 // calculatePriceChangeByBars 按 Gate 周期时长计算回看根数（秒级口径，10s 等周期也适用）。
+func priceChangeFromTimeframes(timeframeData map[string]*TimeframeSeriesData, primaryKlines []Kline, primaryTimeframe string, targetMinutes int) float64 {
+	targetDur := time.Duration(targetMinutes) * time.Minute
+	var bestTF string
+	var bestBars []KlineBar
+	var bestDur time.Duration
+
+	for tf, series := range timeframeData {
+		if series == nil || len(series.Klines) < 2 {
+			continue
+		}
+		dur, err := GateIntervalDuration(tf)
+		if err != nil || dur <= 0 || dur > targetDur {
+			continue
+		}
+		// Require at least one bar spanning targetDur; prefer the coarsest timeframe <= targetDur (e.g. 1h for 60m, 4h for 240m).
+		neededBars := int(targetDur / dur)
+		if neededBars < 1 {
+			neededBars = 1
+		}
+		if len(series.Klines) <= neededBars {
+			continue
+		}
+		if bestTF == "" || dur > bestDur {
+			bestTF = tf
+			bestBars = series.Klines
+			bestDur = dur
+		}
+	}
+	if bestTF != "" {
+		bars := make([]Kline, len(bestBars))
+		for i, b := range bestBars {
+			bars[i] = Kline{OpenTime: b.Time, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
+		}
+		return calculatePriceChangeByBars(bars, bestTF, targetMinutes)
+	}
+	return calculatePriceChangeByBars(primaryKlines, primaryTimeframe, targetMinutes)
+}
+
 func calculatePriceChangeByBars(klines []Kline, timeframe string, targetMinutes int) float64 {
 	if len(klines) < 2 {
 		return 0

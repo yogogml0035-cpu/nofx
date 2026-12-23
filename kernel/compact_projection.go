@@ -217,7 +217,7 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 	sort.Strings(symbols)
 
 	sb.WriteString("\n## Compact Closed-Bar Market Summary\n")
-	sb.WriteString("Structure and volume rules may cite ONLY CLOSED bars (never forming tail bars). Use read-only tools (`get_closed_klines_slice`, `get_contract_metrics`, `get_positions_and_protection`, `get_recent_trades_and_decisions`, `get_trader_memory`) only when deeper evidence is needed.\n")
+	sb.WriteString(fmt.Sprintf("Structure and volume rules may cite ONLY CLOSED bars (never forming tail bars). Each timeframe below already includes the latest %d closed bars plus price, chg1h/chg4h, funding, oi_usd, oi_avg, pos20/dist20, swing20/60, and indicators. Call read-only tools ONLY for data NOT already shown (e.g. offset >= %d older closed bars, full trade history, or detailed position protection metadata).\n", recentBars, recentBars))
 
 	tfOrder := []string{"10s", "1m", "5m", "15m", "30m", "1h", "4h", "8h", "1d", "7d", "1w", "30d"}
 	for _, sym := range symbols {
@@ -232,6 +232,10 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 		}
 		if data.OpenInterest != nil && data.OpenInterest.Latest > 0 {
 			sb.WriteString(fmt.Sprintf(" | oi_usd=%.0f", data.OpenInterest.Latest))
+			if data.OpenInterest.Average > 0 {
+				oiDelta := (data.OpenInterest.Latest - data.OpenInterest.Average) / data.OpenInterest.Average * 100
+				sb.WriteString(fmt.Sprintf(" oi_avg=%.0f oi_vs_avg=%+.1f%%", data.OpenInterest.Average, oiDelta))
+			}
 		}
 		sb.WriteByte('\n')
 

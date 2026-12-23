@@ -318,3 +318,31 @@ func TestCalculateTimeframeSeriesClosedEvidence(t *testing.T) {
 		t.Fatalf("uppercase timeframe ClosedEvidence() = %+v, want closed 15m close=%d", upperEv, bar1315)
 	}
 }
+
+func TestPriceChangeFromTimeframesPrefersMatchingWindow(t *testing.T) {
+	tf1h := &TimeframeSeriesData{
+		Timeframe: "1h",
+		Klines: []KlineBar{
+			{Time: 1, Close: 100},
+			{Time: 2, Close: 101}, // +1.0% over 1h
+		},
+	}
+	tf4h := &TimeframeSeriesData{
+		Timeframe: "4h",
+		Klines: []KlineBar{
+			{Time: 1, Close: 100},
+			{Time: 2, Close: 105}, // +5.0% over 4h
+		},
+	}
+	data := map[string]*TimeframeSeriesData{"1h": tf1h, "4h": tf4h}
+	primary := []Kline{{OpenTime: 1, Close: 100}, {OpenTime: 2, Close: 105}}
+
+	chg1h := priceChangeFromTimeframes(data, primary, "4h", 60)
+	chg4h := priceChangeFromTimeframes(data, primary, "4h", 240)
+	if chg1h != 1.0 {
+		t.Fatalf("chg1h = %v, want 1.0 (must not fall back to 4h primary bar)", chg1h)
+	}
+	if chg4h != 5.0 {
+		t.Fatalf("chg4h = %v, want 5.0", chg4h)
+	}
+}
