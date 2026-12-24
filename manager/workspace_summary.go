@@ -49,19 +49,23 @@ type WorkspaceTraderSummary struct {
 
 // WorkspacePositionSummary represents one open position aggregated across owned traders.
 type WorkspacePositionSummary struct {
-	TraderID         string  `json:"trader_id"`
-	TraderName       string  `json:"trader_name"`
-	Symbol           string  `json:"symbol"`
-	Side             string  `json:"side"`
-	Quantity         float64 `json:"quantity"`
-	EntryPrice       float64 `json:"entry_price"`
-	Leverage         int     `json:"leverage"`
-	EntryTime        int64   `json:"entry_time"`
-	ProtectionStatus string  `json:"protection_status"`
-	StopLoss         float64 `json:"stop_loss"`
-	TakeProfit       float64 `json:"take_profit"`
-	EntryReason      string  `json:"entry_reason,omitempty"`
-	Invalidation     string  `json:"invalidation,omitempty"`
+	TraderID                string  `json:"trader_id"`
+	TraderName              string  `json:"trader_name"`
+	Symbol                  string  `json:"symbol"`
+	Side                    string  `json:"side"`
+	Quantity                float64 `json:"quantity"`
+	EntryPrice              float64 `json:"entry_price"`
+	Leverage                int     `json:"leverage"`
+	EntryTime               int64   `json:"entry_time"`
+	ProtectionStatus        string  `json:"protection_status"`
+	ProtectionCoverageValid bool    `json:"protection_coverage_valid"`
+	ProtectionCapturedAtMs  int64   `json:"protection_captured_at_ms,omitempty"`
+	ProtectionStaleAfterMs  int64   `json:"protection_stale_after_ms,omitempty"`
+	ProtectionReason        string  `json:"protection_reason,omitempty"`
+	StopLoss                float64 `json:"stop_loss"`
+	TakeProfit              float64 `json:"take_profit"`
+	EntryReason             string  `json:"entry_reason,omitempty"`
+	Invalidation            string  `json:"invalidation,omitempty"`
 }
 
 // WorkspaceSummary is the user-scoped, zero-REST overview shared by HTTP API and NOFXi.
@@ -86,7 +90,9 @@ func (tm *TraderManager) SetWorkspaceRuntimeLookup(fn func(traderID string) (Wor
 	tm.mu.Unlock()
 }
 
-func (tm *TraderManager) lookupWorkspaceRuntime(traderID string) (WorkspaceTraderRuntime, bool) {
+// LookupWorkspaceRuntime resolves a trader's zero-REST runtime surface, honoring
+// any test lookup override before falling back to loaded AutoTrader instances.
+func (tm *TraderManager) LookupWorkspaceRuntime(traderID string) (WorkspaceTraderRuntime, bool) {
 	if tm == nil {
 		return nil, false
 	}
@@ -157,7 +163,7 @@ func BuildWorkspaceSummary(st *store.Store, tm *TraderManager, userID string) (*
 		}
 
 		var protSnapshots map[string]types.EffectiveProtectionSnapshot
-		if rt, ok := tm.lookupWorkspaceRuntime(t.ID); ok {
+		if rt, ok := tm.LookupWorkspaceRuntime(t.ID); ok {
 			if status := rt.GetStatus(); status != nil {
 				if running, ok := status["is_running"].(bool); ok {
 					item.IsRunning = running
@@ -190,7 +196,13 @@ func BuildWorkspaceSummary(st *store.Store, tm *TraderManager, userID string) (*
 			symbol := canonical.Symbol(pos.Symbol)
 			side := strings.ToLower(strings.TrimSpace(pos.Side))
 			protStatus := string(types.ProtectionStatusNotCaptured)
-			var stopLoss, takeProfit float64
+			var (
+				stopLoss, takeProfit float64
+				coverageValid        bool
+				capturedAtMs         int64
+				staleAfterMs         int64
+				protReason           string
+			)
 			if len(protSnapshots) > 0 {
 				if snap, ok := protSnapshots[symbol+"_"+side]; ok {
 					if snap.Status != "" {
@@ -198,22 +210,30 @@ func BuildWorkspaceSummary(st *store.Store, tm *TraderManager, userID string) (*
 					}
 					stopLoss = snap.StopLoss
 					takeProfit = snap.TakeProfit
+					coverageValid = snap.CoverageValid
+					capturedAtMs = snap.CapturedAtMs
+					staleAfterMs = snap.StaleAfterMs
+					protReason = snap.Reason
 				}
 			}
 			summary.Positions = append(summary.Positions, WorkspacePositionSummary{
-				TraderID:         t.ID,
-				TraderName:       t.Name,
-				Symbol:           symbol,
-				Side:             side,
-				Quantity:         pos.Quantity,
-				EntryPrice:       pos.EntryPrice,
-				Leverage:         pos.Leverage,
-				EntryTime:        pos.EntryTime,
-				ProtectionStatus: protStatus,
-				StopLoss:         stopLoss,
-				TakeProfit:       takeProfit,
-				EntryReason:      pos.EntryReason,
-				Invalidation:     pos.Invalidation,
+				TraderID:                t.ID,
+				TraderName:              t.Name,
+				Symbol:                  symbol,
+				Side:                    side,
+				Quantity:                pos.Quantity,
+				EntryPrice:              pos.EntryPrice,
+				Leverage:                pos.Leverage,
+				EntryTime:               pos.EntryTime,
+				ProtectionStatus:        protStatus,
+				ProtectionCoverageValid: coverageValid,
+				ProtectionCapturedAtMs:  capturedAtMs,
+				ProtectionStaleAfterMs:  staleAfterMs,
+				ProtectionReason:        protReason,
+				StopLoss:                stopLoss,
+				TakeProfit:              takeProfit,
+				EntryReason:             pos.EntryReason,
+				Invalidation:            pos.Invalidation,
 			})
 		}
 

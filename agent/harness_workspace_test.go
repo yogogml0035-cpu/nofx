@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -188,8 +190,8 @@ func TestToolGetTraderProtectionStatusHealthSnapshotsFocusFallbackAndOwnership(t
 	assert.Contains(t, toolNamesForTest(agentTools()), "get_trader_protection_status")
 	assert.True(t, isReadOnlyAgentTool("get_trader_protection_status"))
 
-	a := New(manager.NewTraderManager(), st, DefaultConfig(), slog.Default())
-	a.traderRuntimeLookup = func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
+	tm := manager.NewTraderManager()
+	tm.SetWorkspaceRuntimeLookup(func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
 		if traderID == "trader-a1" {
 			return &stubAgentWorkspaceRuntime{
 				isRunning:      true,
@@ -224,7 +226,8 @@ func TestToolGetTraderProtectionStatusHealthSnapshotsFocusFallbackAndOwnership(t
 			}, true
 		}
 		return nil, false
-	}
+	})
+	a := New(tm, st, DefaultConfig(), slog.Default())
 
 	t.Run("focus fallback returns running protection health, safe_mode, open_blocked, and snapshots", func(t *testing.T) {
 		ctx := ensureSanitizedWorkspaceContext(
@@ -658,8 +661,8 @@ func TestAgenticLoopDiagnosticGuardsDedupTimeoutAndTruncation(t *testing.T) {
 
 	t.Run("same-round duplicate read-only diagnostic calls deduplicate via canonicalAgentToolKey", func(t *testing.T) {
 		var runtimeCalls atomic.Int32
-		a := New(manager.NewTraderManager(), st, DefaultConfig(), slog.Default())
-		a.traderRuntimeLookup = func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
+		tm := manager.NewTraderManager()
+		tm.SetWorkspaceRuntimeLookup(func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
 			if traderID == "trader-a1" {
 				return &stubAgentWorkspaceRuntime{
 					isRunning: true,
@@ -671,7 +674,8 @@ func TestAgenticLoopDiagnosticGuardsDedupTimeoutAndTruncation(t *testing.T) {
 				}, true
 			}
 			return nil, false
-		}
+		})
+		a := New(tm, st, DefaultConfig(), slog.Default())
 		client := &scriptedAIClient{
 			fullResponses: []*mcp.LLMResponse{
 				{
@@ -700,11 +704,12 @@ func TestAgenticLoopDiagnosticGuardsDedupTimeoutAndTruncation(t *testing.T) {
 		unblock := make(chan struct{})
 		t.Cleanup(func() { close(unblock) })
 
-		a := New(manager.NewTraderManager(), st, DefaultConfig(), slog.Default())
-		a.traderRuntimeLookup = func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
+		tm := manager.NewTraderManager()
+		tm.SetWorkspaceRuntimeLookup(func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
 			<-unblock
 			return nil, false
-		}
+		})
+		a := New(tm, st, DefaultConfig(), slog.Default())
 		client := &scriptedAIClient{
 			fullResponses: []*mcp.LLMResponse{
 				{ToolCalls: []mcp.ToolCall{toolCall("slow-1", "get_trader_protection_status", `{"trader_id":"trader-a1"}`)}},
@@ -770,6 +775,104 @@ func TestAgenticLoopDiagnosticGuardsDedupTimeoutAndTruncation(t *testing.T) {
 		assert.Equal(t, true, parsed["truncated"])
 		assert.Equal(t, float64(agenticMaxToolBytes), parsed["max_bytes"])
 	})
+
+	t.Run("panic inside bounded read-only tool is recovered into valid JSON error", func(t *testing.T) {
+		tm := manager.NewTraderManager()
+		tm.SetWorkspaceRuntimeLookup(func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
+			panic("simulated runtime boom")
+		})
+		a := New(tm, st, DefaultConfig(), slog.Default())
+		client := &scriptedAIClient{
+			fullResponses: []*mcp.LLMResponse{
+				{ToolCalls: []mcp.ToolCall{toolCall("panic-1", "get_trader_protection_status", `{"trader_id":"trader-a1"}`)}},
+				{Content: "recovered cleanly"},
+			},
+		}
+		a.SetAIClient(client)
+
+		reply, handled, err := a.runAgenticTurn(context.Background(), "user-a", 304, "zh", "触发 panic 恢复测试", nil)
+		require.NoError(t, err)
+		assert.True(t, handled)
+		assert.Equal(t, "recovered cleanly", reply)
+		require.Len(t, client.fullRequests, 2)
+
+		var toolOutput string
+		for _, m := range client.fullRequests[1].Messages {
+			if m.Role == "tool" && m.ToolCallID == "panic-1" {
+				toolOutput = m.Content
+			}
+		}
+		require.True(t, json.Valid([]byte(toolOutput)), "recovered panic must return valid JSON: %s", toolOutput)
+		assert.Contains(t, toolOutput, `"error"`)
+		assert.Contains(t, toolOutput, "simulated runtime boom")
+	})
+}
+
+func TestToolGetBackendLogsUsesWorkspaceFocusAndEnforcesOwnership(t *testing.T) {
+	st := newWorkspaceTestStore(t)
+	seedWorkspaceUsersAndResources(t, st)
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "trader-a2", UserID: "user-a", Name: "Beta Runner",
+		AIModelID: "model-a1", ExchangeID: "ex-a1", StrategyID: "strat-a1",
+		InitialBalance: 500, ScanIntervalMinutes: 5,
+	}))
+
+	tmpDir := t.TempDir()
+	dataDir := filepath.Join(tmpDir, "data")
+	require.NoError(t, os.MkdirAll(dataDir, 0o755))
+	logContent := strings.Join([]string{
+		"2026-12-24 10:00:01 [ERRO] [trader_id=trader-a1 trader_name=Alpha Runner] gate request failed: timeout",
+		"2026-12-24 10:00:02 [ERRO] [trader_id=trader-b1 trader_name=User B Runner] secret cross-user error",
+		"2026-12-24 10:00:03 [ERRO] [trader_id=trader-a2 trader_name=Beta Runner] second trader error",
+	}, "\n") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "nofx_20261224.log"), []byte(logContent), 0o600))
+
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(tmpDir))
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	a := New(nil, st, DefaultConfig(), slog.Default())
+
+	t.Run("omitted trader_id resolves from verified workspace focus", func(t *testing.T) {
+		focusCtx := ensureSanitizedWorkspaceContext(
+			WithWorkspaceContext(context.Background(), &WorkspaceContext{
+				ViewMode: "trader",
+				TraderID: "trader-a1",
+			}),
+			st,
+			"user-a",
+		)
+		raw := a.handleToolCall(focusCtx, "user-a", 1, "zh", toolCall("log-1", "get_backend_logs", `{}`))
+		require.True(t, json.Valid([]byte(raw)), raw)
+
+		var resp struct {
+			TraderID   string   `json:"trader_id"`
+			TraderName string   `json:"trader_name"`
+			Entries    []string `json:"entries"`
+			Count      int      `json:"count"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &resp))
+		assert.Equal(t, "trader-a1", resp.TraderID)
+		assert.Equal(t, "Alpha Runner", resp.TraderName)
+		require.Equal(t, 1, resp.Count)
+		assert.Contains(t, resp.Entries[0], "gate request failed: timeout")
+		assert.NotContains(t, raw, "secret cross-user error")
+	})
+
+	t.Run("unauthorized cross-user trader_id is rejected with zero leak", func(t *testing.T) {
+		raw := a.handleToolCall(context.Background(), "user-a", 1, "zh", toolCall("log-2", "get_backend_logs", `{"trader_id":"trader-b1"}`))
+		require.True(t, json.Valid([]byte(raw)), raw)
+		assert.Contains(t, raw, `"error"`)
+		assert.NotContains(t, raw, "secret cross-user error")
+	})
+
+	t.Run("multiple traders without focus or explicit id returns clear error", func(t *testing.T) {
+		raw := a.handleToolCall(context.Background(), "user-a", 1, "zh", toolCall("log-3", "get_backend_logs", `{}`))
+		require.True(t, json.Valid([]byte(raw)), raw)
+		assert.Contains(t, raw, `"error"`)
+		assert.Contains(t, raw, "multiple traders exist")
+	})
 }
 
 func TestAgenticLoopMultiStepDiagnosticFromFocusContextOnly(t *testing.T) {
@@ -807,8 +910,8 @@ func TestAgenticLoopMultiStepDiagnosticFromFocusContextOnly(t *testing.T) {
 		},
 	}))
 
-	a := New(manager.NewTraderManager(), st, DefaultConfig(), slog.Default())
-	a.traderRuntimeLookup = func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
+	tm := manager.NewTraderManager()
+	tm.SetWorkspaceRuntimeLookup(func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
 		if traderID == "trader-a1" {
 			return &stubAgentWorkspaceRuntime{
 				isRunning: true,
@@ -832,7 +935,8 @@ func TestAgenticLoopMultiStepDiagnosticFromFocusContextOnly(t *testing.T) {
 			}, true
 		}
 		return nil, false
-	}
+	})
+	a := New(tm, st, DefaultConfig(), slog.Default())
 
 	client := &scriptedAIClient{
 		fullResponses: []*mcp.LLMResponse{

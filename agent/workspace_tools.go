@@ -20,17 +20,10 @@ func marshalToolError(msg string) string {
 }
 
 func (a *Agent) lookupTraderRuntime(traderID string) (manager.WorkspaceTraderRuntime, bool) {
-	if a != nil && a.traderRuntimeLookup != nil {
-		if rt, ok := a.traderRuntimeLookup(traderID); ok && rt != nil {
-			return rt, true
-		}
+	if a == nil || a.traderManager == nil {
+		return nil, false
 	}
-	if a != nil && a.traderManager != nil {
-		if at, err := a.traderManager.GetTrader(traderID); err == nil && at != nil {
-			return at, true
-		}
-	}
-	return nil, false
+	return a.traderManager.LookupWorkspaceRuntime(traderID)
 }
 
 // resolveDiagnosticTrader resolves a single user-owned trader for read-only

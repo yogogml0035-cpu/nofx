@@ -111,6 +111,11 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 		Leverage: 3, EntryTime: now.Add(-time.Hour).UnixMilli(),
 	}))
 	require.NoError(t, st.Position().CreateOpenPosition(&store.TraderPosition{
+		TraderID: "t-a-running", ExchangeID: "ex2", ExchangeType: "gate",
+		Symbol: "DOGEUSDT", Side: "LONG", Quantity: 1000, EntryPrice: 0.2,
+		Leverage: 2, EntryTime: now.Add(-30 * time.Minute).UnixMilli(),
+	}))
+	require.NoError(t, st.Position().CreateOpenPosition(&store.TraderPosition{
 		TraderID: "t-b-other", ExchangeID: "exb", ExchangeType: "gate",
 		Symbol: "SOLUSDT", Side: "LONG", Quantity: 10, EntryPrice: 150,
 		Leverage: 2, EntryTime: now.UnixMilli(),
@@ -132,11 +137,23 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 				},
 				snapshots: map[string]types.EffectiveProtectionSnapshot{
 					"BTCUSDT_long": {
-						Symbol:     "BTCUSDT",
-						Side:       "long",
-						StopLoss:   59000,
-						TakeProfit: 63000,
-						Status:     types.ProtectionStatusBothActive,
+						Symbol:        "BTCUSDT",
+						Side:          "long",
+						StopLoss:      59000,
+						TakeProfit:    63000,
+						Status:        types.ProtectionStatusBothActive,
+						CoverageValid: true,
+						CapturedAtMs:  now.UnixMilli(),
+						StaleAfterMs:  types.DefaultProtectionStaleAfterMs,
+					},
+					"ETHUSDT_short": {
+						Symbol:        "ETHUSDT",
+						Side:          "short",
+						Status:        types.ProtectionStatusUnreadable,
+						CoverageValid: false,
+						Reason:        "exchange trigger-order read timeout",
+						CapturedAtMs:  now.Add(-2 * time.Minute).UnixMilli(),
+						StaleAfterMs:  types.DefaultProtectionStaleAfterMs,
 					},
 				},
 			}, true
@@ -151,7 +168,7 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	// User isolation & aggregates
 	require.Len(t, summary.Traders, 3)
 	assert.Equal(t, 1, summary.RunningCount)
-	assert.Equal(t, 2, summary.TotalPositions)
+	assert.Equal(t, 3, summary.TotalPositions)
 	assert.Equal(t, 1, summary.AlertCount)
 	assert.InDelta(t, 1650.0, summary.TotalEquity, 1e-9) // 1200 + 450 (cold start excluded)
 	assert.InDelta(t, 150.0, summary.TotalPnL, 1e-9)     // (1200-1000) + (450-500) = 200 - 50
@@ -176,7 +193,7 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	assert.InDelta(t, 25.0, *run.MarginUsedPct, 1e-9)
 	require.NotNil(t, run.LastUpdatedAt)
 	assert.True(t, run.LastUpdatedAt.Equal(now))
-	assert.Equal(t, 2, run.PositionCount)
+	assert.Equal(t, 3, run.PositionCount)
 	assert.True(t, run.SafeMode)
 	assert.Equal(t, "AI failed 3 consecutive times", run.SafeModeReason)
 	assert.Equal(t, "critical", run.ProtectionAlertLevel)
@@ -204,7 +221,7 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	assert.Equal(t, 0, cold.PositionCount)
 
 	// Positions enriched with EffectiveProtectionSnapshots and default not_captured
-	require.Len(t, summary.Positions, 2)
+	require.Len(t, summary.Positions, 3)
 	bySym := map[string]WorkspacePositionSummary{}
 	for _, p := range summary.Positions {
 		bySym[p.Symbol] = p
@@ -214,6 +231,10 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	assert.Equal(t, "Zeta Running", btc.TraderName)
 	assert.Equal(t, "long", btc.Side)
 	assert.Equal(t, string(types.ProtectionStatusBothActive), btc.ProtectionStatus)
+	assert.True(t, btc.ProtectionCoverageValid)
+	assert.Equal(t, now.UnixMilli(), btc.ProtectionCapturedAtMs)
+	assert.Equal(t, types.DefaultProtectionStaleAfterMs, btc.ProtectionStaleAfterMs)
+	assert.Empty(t, btc.ProtectionReason)
 	assert.InDelta(t, 59000.0, btc.StopLoss, 1e-9)
 	assert.InDelta(t, 63000.0, btc.TakeProfit, 1e-9)
 	assert.Equal(t, "breakout 1h", btc.EntryReason)
@@ -221,9 +242,23 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 
 	eth := bySym["ETHUSDT"]
 	assert.Equal(t, "short", eth.Side)
-	assert.Equal(t, string(types.ProtectionStatusNotCaptured), eth.ProtectionStatus)
+	assert.Equal(t, string(types.ProtectionStatusUnreadable), eth.ProtectionStatus)
+	assert.False(t, eth.ProtectionCoverageValid)
+	assert.Equal(t, now.Add(-2*time.Minute).UnixMilli(), eth.ProtectionCapturedAtMs)
+	assert.Equal(t, types.DefaultProtectionStaleAfterMs, eth.ProtectionStaleAfterMs)
+	assert.Equal(t, "exchange trigger-order read timeout", eth.ProtectionReason)
 	assert.Zero(t, eth.StopLoss)
 	assert.Zero(t, eth.TakeProfit)
+
+	doge := bySym["DOGEUSDT"]
+	assert.Equal(t, "long", doge.Side)
+	assert.Equal(t, string(types.ProtectionStatusNotCaptured), doge.ProtectionStatus)
+	assert.False(t, doge.ProtectionCoverageValid)
+	assert.Zero(t, doge.ProtectionCapturedAtMs)
+	assert.Zero(t, doge.ProtectionStaleAfterMs)
+	assert.Empty(t, doge.ProtectionReason)
+	assert.Zero(t, doge.StopLoss)
+	assert.Zero(t, doge.TakeProfit)
 }
 
 func TestBuildWorkspaceSummary_EmptyUserReturnsEmptySlices(t *testing.T) {

@@ -18,14 +18,15 @@ const (
 )
 
 type skillOutcome struct {
-	Skill        string         `json:"skill"`
-	Action       string         `json:"action"`
-	Status       string         `json:"status"`
-	GoalAchieved bool           `json:"goal_achieved"`
-	UserMessage  string         `json:"user_message,omitempty"`
-	ErrorCode    string         `json:"error_code,omitempty"`
-	Error        string         `json:"error,omitempty"`
-	Data         map[string]any `json:"data,omitempty"`
+	Skill           string         `json:"skill"`
+	Action          string         `json:"action"`
+	Status          string         `json:"status"`
+	GoalAchieved    bool           `json:"goal_achieved"`
+	PendingProposal bool           `json:"pending_proposal,omitempty"`
+	UserMessage     string         `json:"user_message,omitempty"`
+	ErrorCode       string         `json:"error_code,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	Data            map[string]any `json:"data,omitempty"`
 }
 
 type taskReviewDecision struct {

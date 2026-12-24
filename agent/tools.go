@@ -536,7 +536,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "get_backend_logs",
-				Description: "Get recent backend log lines for a trader diagnosis. Prefer this when the user asks why a specific trader failed, stopped, or behaved unexpectedly. Returns recent matching log lines for the authenticated user's trader. You can identify the trader by name or id — name is preferred when the user provides it.",
+				Description: "Get recent backend log lines for a trader diagnosis. Prefer this when the user asks why a specific trader failed, stopped, or behaved unexpectedly. Returns recent matching log lines for the authenticated user's trader. Defaults to the current workspace focus trader when trader_id and trader_name are omitted.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1097,7 +1097,7 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 	case "manage_preferences":
 		return a.toolManagePreferences(userID, tc.Function.Arguments)
 	case "get_backend_logs":
-		return a.toolGetBackendLogs(storeUserID, tc.Function.Arguments)
+		return a.toolGetBackendLogs(ctx, storeUserID, tc.Function.Arguments)
 	case "get_workspace_summary":
 		return a.toolGetWorkspaceSummary(ctx, storeUserID, tc.Function.Arguments)
 	case "get_trader_protection_status":
@@ -1540,7 +1540,12 @@ func (a *Agent) resolveTraderForTool(storeUserID, traderID, traderName string) (
 	return nil, fmt.Errorf("trader %q not found", traderName)
 }
 
-func (a *Agent) toolGetBackendLogs(storeUserID, argsJSON string) string {
+func (a *Agent) toolGetBackendLogs(ctx context.Context, storeUserID, argsJSON string) string {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return marshalToolError("tool cancelled: " + err.Error())
+		}
+	}
 	var args struct {
 		TraderID   string `json:"trader_id"`
 		TraderName string `json:"trader_name"`
@@ -1549,23 +1554,23 @@ func (a *Agent) toolGetBackendLogs(storeUserID, argsJSON string) string {
 	}
 	if strings.TrimSpace(argsJSON) != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
+			return marshalToolError("invalid arguments: " + err.Error())
 		}
 	}
 	if a.store == nil {
-		return `{"error":"store unavailable"}`
+		return marshalToolError("store unavailable")
 	}
 	errorsOnly := true
 	if args.ErrorsOnly != nil {
 		errorsOnly = *args.ErrorsOnly
 	}
-	traderCfg, err := a.resolveTraderForTool(storeUserID, args.TraderID, args.TraderName)
+	traderCfg, err := a.resolveDiagnosticTrader(ctx, storeUserID, args.TraderID, args.TraderName)
 	if err != nil {
-		return fmt.Sprintf(`{"error":"%s"}`, err)
+		return marshalToolError(err.Error())
 	}
 	path, entries, err := readBackendLogEntries(args.Limit, "", errorsOnly)
 	if err != nil {
-		return fmt.Sprintf(`{"error":"failed to read backend logs: %s"}`, err)
+		return marshalToolError("failed to read backend logs: " + err.Error())
 	}
 	entries = filterBackendLogEntriesAny(entries, traderCfg.ID, traderCfg.Name)
 	if args.Limit <= 0 {
@@ -2540,31 +2545,28 @@ func (a *Agent) toolGetStrategies(storeUserID string) string {
 
 func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 	if a.store == nil {
-		return `{"error":"store unavailable"}`
+		return marshalToolError("store unavailable")
 	}
-	var args struct {
-		Action       string         `json:"action"`
-		StrategyID   string         `json:"strategy_id"`
-		Name         string         `json:"name"`
-		Description  string         `json:"description"`
-		Lang         string         `json:"lang"`
-		AllowClamped bool           `json:"allow_clamped_update"`
-		Confirmed    bool           `json:"confirmed"`
-		Config       map[string]any `json:"config"`
-	}
+	var args manageStrategyArgs
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
+		return marshalToolError("invalid arguments: " + err.Error())
 	}
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang := strings.TrimSpace(args.Lang)
+	if lang == "" {
+		lang = a.agentLanguage()
+	}
+	lang = normalizeProposalLang(lang)
 
 	switch strings.TrimSpace(args.Action) {
 	case "list":
-		return a.toolGetStrategies(storeUserID)
+		return a.toolGetStrategies(uid)
 	case "get_default_config":
-		lang := strings.TrimSpace(args.Lang)
-		if lang != "zh" {
-			lang = "en"
+		defaultLang := strings.TrimSpace(args.Lang)
+		if defaultLang != "zh" {
+			defaultLang = "en"
 		}
-		cfg := store.GetDefaultStrategyConfig(lang)
+		cfg := store.GetDefaultStrategyConfig(defaultLang)
 		payload, _ := json.Marshal(map[string]any{
 			"status": "ok",
 			"action": "get_default_config",
@@ -2574,19 +2576,19 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 	case "create":
 		name := strings.TrimSpace(args.Name)
 		if name == "" {
-			return `{"error":"name is required for create"}`
+			return marshalToolError("name is required for create")
 		}
 		if !args.Confirmed {
 			return `{"error":"strategy create requires explicit chat confirmation before execution. Present the strategy config summary to the user and ask them to reply 确认创建; do not claim the strategy was created.","requires_confirmation":true}`
 		}
 		if lockedField, ok := strategyConfigContainsLockedField(args.Config); ok {
-			return fmt.Sprintf(`{"error":"%s"}`, strategyLockedFieldError("zh", lockedField))
+			return marshalToolError(strategyLockedFieldError(lang, lockedField))
 		}
 		if errPayload := strategyConfigUnknownFieldError(args.Config); errPayload != "" {
 			return errPayload
 		}
-		if err := a.ensureUniqueStrategyName(storeUserID, name, ""); err != nil {
-			return fmt.Sprintf(`{"error":"%s"}`, err)
+		if err := a.ensureUniqueStrategyName(uid, name, ""); err != nil {
+			return marshalToolError(err.Error())
 		}
 		defaultConfig := store.GetDefaultStrategyConfig(strings.TrimSpace(args.Lang))
 		var cfg any = defaultConfig
@@ -2594,32 +2596,34 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 		if len(args.Config) > 0 {
 			merged, err := store.MergeStrategyConfig(defaultConfig, args.Config)
 			if err != nil {
-				return fmt.Sprintf(`{"error":"invalid strategy config: %s"}`, err)
+				return marshalToolError("invalid strategy config: " + err.Error())
 			}
 			before := merged
 			merged.ClampLimits()
-			warnings = store.StrategyClampWarnings(before, merged, merged.Language)
-			if len(warnings) > 0 && !args.AllowClamped {
-				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
+			cfgLang := strings.TrimSpace(merged.Language)
+			if cfgLang == "" {
+				cfgLang = lang
 			}
-			// Creating a strategy template has no bound traders, so there is no
-			// model window to block or warn on yet.
+			warnings = store.StrategyClampWarnings(before, merged, cfgLang)
+			if len(warnings) > 0 && !args.AllowClamped {
+				return marshalToolError(formatRiskControlRefusalPrompt(cfgLang, warnings, riskControlConfirmPhrase(cfgLang)))
+			}
 			cfg = merged
 		}
 		configJSON, err := json.Marshal(cfg)
 		if err != nil {
-			return fmt.Sprintf(`{"error":"failed to serialize strategy config: %s"}`, err)
+			return marshalToolError("failed to serialize strategy config: " + err.Error())
 		}
 		record := &store.Strategy{
 			ID:          fmt.Sprintf("strategy_%d", time.Now().UnixNano()),
-			UserID:      storeUserID,
+			UserID:      uid,
 			Name:        name,
 			Description: strings.TrimSpace(args.Description),
 			IsDefault:   false,
 			Config:      string(configJSON),
 		}
 		if err := a.store.Strategy().Create(record); err != nil {
-			return fmt.Sprintf(`{"error":"failed to create strategy: %s"}`, err)
+			return marshalToolError("failed to create strategy: " + err.Error())
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"status":   "ok",
@@ -2629,118 +2633,38 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 		})
 		return string(payload)
 	case "update":
-		strategyID := strings.TrimSpace(args.StrategyID)
-		if strategyID == "" {
-			return `{"error":"strategy_id is required for update"}`
-		}
-		if lockedField, ok := strategyConfigContainsLockedField(args.Config); ok {
-			return fmt.Sprintf(`{"error":"%s"}`, strategyLockedFieldError("zh", lockedField))
-		}
-		if errPayload := strategyConfigUnknownFieldError(args.Config); errPayload != "" {
+		prep, errPayload := a.prepareStrategyUpdate(uid, lang, args)
+		if errPayload != "" {
 			return errPayload
 		}
-		existing, err := a.store.Strategy().Get(storeUserID, strategyID)
-		if err != nil {
-			return fmt.Sprintf(`{"error":"failed to load strategy: %s"}`, err)
-		}
-		if existing.IsDefault {
-			return `{"error":"cannot modify system default strategy"}`
-		}
-		name := existing.Name
-		if trimmed := strings.TrimSpace(args.Name); trimmed != "" {
-			name = trimmed
-		}
-		if !sameEntityName(name, existing.Name) {
-			if err := a.ensureUniqueStrategyName(storeUserID, name, existing.ID); err != nil {
-				return fmt.Sprintf(`{"error":"%s"}`, err)
-			}
-		}
-		description := existing.Description
-		if trimmed := strings.TrimSpace(args.Description); trimmed != "" {
-			description = trimmed
-		}
-		configJSON := existing.Config
-		var warnings []string
-		if len(args.Config) > 0 {
-			var existingConfig store.StrategyConfig
-			if strings.TrimSpace(existing.Config) != "" {
-				if err := json.Unmarshal([]byte(existing.Config), &existingConfig); err != nil {
-					return fmt.Sprintf(`{"error":"failed to load existing strategy config: %s"}`, err)
-				}
-			}
-			merged, err := store.MergeStrategyConfig(existingConfig, args.Config)
-			if err != nil {
-				return fmt.Sprintf(`{"error":"invalid strategy config: %s"}`, err)
-			}
-			before := merged
-			merged.ClampLimits()
-			warnings = store.StrategyClampWarnings(before, merged, merged.Language)
-			if len(warnings) > 0 && !args.AllowClamped {
-				return fmt.Sprintf(`{"error":"%s"}`, formatRiskControlRefusalPrompt(merged.Language, warnings, "确认应用"))
-			}
-			boundModels, allDisabled := a.boundModelsForStrategy(storeUserID, existing.ID)
-			basis := a.livePromptBasisForStrategy(storeUserID, existing.ID, &merged)
-			estimate := merged.EstimateTokens()
-			estimate = estimate.ApplyPromptBasis(basis.Global, basis.Observed, basis.Rendered, basis.UpperBound)
-			estimate = estimate.WithModelLimitsBasis(boundModels, func(model *store.AIModel) int {
-				if model == nil {
-					return basis.Global
-				}
-				if value := basis.ByModel[model.ID]; value > 0 {
-					return value
-				}
-				if basis.NoLive > 0 {
-					return basis.NoLive
-				}
-				return basis.Global
-			})
-			if allDisabled {
-				estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(merged.Language))
-				warnings = append(warnings, estimate.Notices...)
-			}
-			if estimate.ExceedsAllModelLimits() {
-				payload, _ := json.Marshal(map[string]any{
-					"error":          estimate.StrategyTokenRejectionMessage(merged.Language),
-					"code":           "STRATEGY_TOKEN_OVER_LIMIT",
-					"token_estimate": estimate,
-				})
-				return string(payload)
-			}
-			warnings = append(warnings, estimate.StrategyTokenWarnings(merged.Language)...)
-			normalized, err := json.Marshal(merged)
-			if err != nil {
-				return fmt.Sprintf(`{"error":"failed to serialize strategy config: %s"}`, err)
-			}
-			configJSON = string(normalized)
-		}
 		record := &store.Strategy{
-			ID:          existing.ID,
-			UserID:      storeUserID,
-			Name:        name,
-			Description: description,
-			Config:      configJSON,
+			ID:          prep.existing.ID,
+			UserID:      uid,
+			Name:        prep.name,
+			Description: prep.description,
+			Config:      prep.configJSON,
 		}
 		if err := a.store.Strategy().Update(record); err != nil {
-			return fmt.Sprintf(`{"error":"failed to update strategy: %s"}`, err)
+			return marshalToolError("failed to update strategy: " + err.Error())
 		}
-		updated, err := a.store.Strategy().Get(storeUserID, existing.ID)
+		updated, err := a.store.Strategy().Get(uid, prep.existing.ID)
 		if err != nil {
-			return fmt.Sprintf(`{"error":"strategy updated but failed to reload: %s"}`, err)
+			return marshalToolError("strategy updated but failed to reload: " + err.Error())
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"status":   "ok",
 			"action":   "update",
 			"strategy": safeStrategyForTool(updated),
-			"warnings": warnings,
+			"warnings": prep.warnings,
 		})
 		return string(payload)
 	case "delete":
 		strategyID := strings.TrimSpace(args.StrategyID)
 		if strategyID == "" {
-			return `{"error":"strategy_id is required for delete"}`
+			return marshalToolError("strategy_id is required for delete")
 		}
-		if err := a.store.Strategy().Delete(storeUserID, strategyID); err != nil {
-			return fmt.Sprintf(`{"error":"failed to delete strategy: %s"}`, err)
+		if err := a.store.Strategy().Delete(uid, strategyID); err != nil {
+			return marshalToolError("failed to delete strategy: " + err.Error())
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"status":      "ok",
@@ -2752,21 +2676,21 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 		sourceID := strings.TrimSpace(args.StrategyID)
 		name := strings.TrimSpace(args.Name)
 		if sourceID == "" {
-			return `{"error":"strategy_id is required for duplicate"}`
+			return marshalToolError("strategy_id is required for duplicate")
 		}
 		if name == "" {
-			return `{"error":"name is required for duplicate"}`
+			return marshalToolError("name is required for duplicate")
 		}
-		if err := a.ensureUniqueStrategyName(storeUserID, name, ""); err != nil {
-			return fmt.Sprintf(`{"error":"%s"}`, err)
+		if err := a.ensureUniqueStrategyName(uid, name, ""); err != nil {
+			return marshalToolError(err.Error())
 		}
 		newID := fmt.Sprintf("strategy_%d", time.Now().UnixNano())
-		if err := a.store.Strategy().Duplicate(storeUserID, sourceID, newID, name); err != nil {
-			return fmt.Sprintf(`{"error":"failed to duplicate strategy: %s"}`, err)
+		if err := a.store.Strategy().Duplicate(uid, sourceID, newID, name); err != nil {
+			return marshalToolError("failed to duplicate strategy: " + err.Error())
 		}
-		created, err := a.store.Strategy().Get(storeUserID, newID)
+		created, err := a.store.Strategy().Get(uid, newID)
 		if err != nil {
-			return fmt.Sprintf(`{"error":"strategy duplicated but failed to reload: %s"}`, err)
+			return marshalToolError("strategy duplicated but failed to reload: " + err.Error())
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"status":   "ok",
@@ -2775,7 +2699,7 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 		})
 		return string(payload)
 	default:
-		return `{"error":"invalid action"}`
+		return marshalToolError("invalid action")
 	}
 }
 
@@ -2935,98 +2859,23 @@ func (a *Agent) toolCreateTrader(storeUserID string, args manageTraderArgs) stri
 }
 
 func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) string {
-	traderID := strings.TrimSpace(args.TraderID)
-	if traderID == "" {
-		return `{"error":"trader_id is required for update"}`
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	prep, errPayload := a.prepareTraderUpdate(uid, args)
+	if errPayload != "" {
+		return errPayload
 	}
-	traders, err := a.store.Trader().List(storeUserID)
-	if err != nil {
-		return fmt.Sprintf(`{"error":"failed to load traders: %s"}`, err)
-	}
-	var existing *store.Trader
-	for _, item := range traders {
-		if item.ID == traderID {
-			existing = item
-			break
-		}
-	}
-	if existing == nil {
-		return `{"error":"trader not found"}`
-	}
-	if trimmed := strings.TrimSpace(args.Name); trimmed != "" && !sameEntityName(trimmed, existing.Name) {
-		return `{"error":"trader rename is not supported here; only bindings, scan interval, and margin mode can be edited"}`
-	}
-	aiModelID := existing.AIModelID
-	if trimmed := strings.TrimSpace(args.AIModelID); trimmed != "" {
-		aiModelID = trimmed
-	}
-	exchangeID := existing.ExchangeID
-	if trimmed := strings.TrimSpace(args.ExchangeID); trimmed != "" {
-		exchangeID = trimmed
-	}
-	strategyID := existing.StrategyID
-	if trimmed := strings.TrimSpace(args.StrategyID); trimmed != "" {
-		strategyID = trimmed
-	}
-	// B3-6: resolve a legacy provider-slug binding to the exact model id so a
-	// strategy-only edit is not rejected and the row heals on save.
-	if resolved, err := a.store.AIModel().ResolveByIDOrProvider(storeUserID, aiModelID); err == nil && resolved != nil {
-		aiModelID = resolved.ID
-	}
-	if err := a.validateTraderReferences(storeUserID, aiModelID, exchangeID, strategyID); err != nil {
-		return fmt.Sprintf(`{"error":"%s"}`, err)
-	}
-	// A binding change must pass the same token gate as start before the update
-	// is applied. Blocked updates preserve the old binding and running state.
-	if aiModelID != existing.AIModelID || strategyID != existing.StrategyID {
-		prospective, err := a.store.Trader().GetFullConfigWithBindings(storeUserID, traderID, aiModelID, strategyID, exchangeID)
-		if err != nil {
-			payload, _ := json.Marshal(map[string]any{
-				"error":     "failed to resolve the new trader binding: " + err.Error(),
-				"action":    "update",
-				"error_key": "trader.update.invalid_binding",
-			})
-			return string(payload)
-		}
-		if prospective.AIModel == nil || !prospective.AIModel.Enabled {
-			modelName := ""
-			if prospective.AIModel != nil {
-				modelName = prospective.AIModel.Name
-			}
-			payload, _ := json.Marshal(map[string]any{
-				"error":      "trader update blocked: the bound AI model is disabled",
-				"blocked":    true,
-				"action":     "update",
-				"error_key":  "trader.update.model_disabled",
-				"model_name": modelName,
-			})
-			return string(payload)
-		}
-		live, observed, observedHash := a.traderLivePromptContext(storeUserID, traderID)
-		gate := kernel.CheckStrategyTokenGateWithContext(prospective, live, observed, observedHash)
-		if gate.Blocked {
-			payload, _ := json.Marshal(map[string]any{
-				"error":      "trader update blocked by the token gate: " + gate.Reason,
-				"blocked":    true,
-				"action":     "update",
-				"error_key":  "trader.update.token_over_limit",
-				"reason":     gate.Reason,
-				"token_gate": gate,
-			})
-			return string(payload)
-		}
-	}
+	existing := prep.existing
 	record := &store.Trader{
 		ID:                   existing.ID,
-		UserID:               storeUserID,
+		UserID:               uid,
 		Name:                 existing.Name,
-		AIModelID:            aiModelID,
-		ExchangeID:           exchangeID,
-		StrategyID:           strategyID,
+		AIModelID:            prep.aiModelID,
+		ExchangeID:           prep.exchangeID,
+		StrategyID:           prep.strategyID,
 		InitialBalance:       existing.InitialBalance,
-		ScanIntervalMinutes:  existing.ScanIntervalMinutes,
+		ScanIntervalMinutes:  prep.scanIntervalMinutes,
 		IsRunning:            existing.IsRunning,
-		IsCrossMargin:        existing.IsCrossMargin,
+		IsCrossMargin:        prep.isCrossMargin,
 		ShowInCompetition:    existing.ShowInCompetition,
 		BTCETHLeverage:       existing.BTCETHLeverage,
 		AltcoinLeverage:      existing.AltcoinLeverage,
@@ -3035,48 +2884,32 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 		OverrideBasePrompt:   existing.OverrideBasePrompt,
 		SystemPromptTemplate: existing.SystemPromptTemplate,
 	}
-	if args.ScanIntervalMinutes != nil && *args.ScanIntervalMinutes > 0 {
-		record.ScanIntervalMinutes = *args.ScanIntervalMinutes
-		if record.ScanIntervalMinutes < manualTraderScanIntervalMin {
-			record.ScanIntervalMinutes = manualTraderScanIntervalMin
-		}
-		if record.ScanIntervalMinutes > manualTraderScanIntervalMax {
-			record.ScanIntervalMinutes = manualTraderScanIntervalMax
-		}
-	}
-	if args.IsCrossMargin != nil {
-		record.IsCrossMargin = *args.IsCrossMargin
-	}
 	if err := a.store.Trader().Update(record); err != nil {
-		return fmt.Sprintf(`{"error":"failed to update trader: %s"}`, err)
+		return marshalToolError("failed to update trader: " + err.Error())
 	}
-	exchangeRebound := exchangeID != existing.ExchangeID
+	exchangeRebound := prep.exchangeID != existing.ExchangeID
 	if exchangeRebound {
-		// 换绑交易所：旧初始余额属于原来那个账户。与页面编辑一致，重置后在加载时以新账户的本金重建
 		record.InitialBalance = 0
-		if err := a.store.Trader().UpdateInitialBalance(storeUserID, record.ID, 0); err != nil {
-			return fmt.Sprintf(`{"error":"failed to reset the trader initial balance after rebinding the exchange: %s"}`, err)
+		if err := a.store.Trader().UpdateInitialBalance(uid, record.ID, 0); err != nil {
+			return marshalToolError("failed to reset the trader initial balance after rebinding the exchange: " + err.Error())
 		}
 	}
 	wasRunning := existing.IsRunning
 	if a.traderManager != nil {
 		a.traderManager.RemoveTrader(record.ID)
-		if loadErr := a.traderManager.LoadUserTradersFromStore(a.store, storeUserID); loadErr != nil && wasRunning {
+		if loadErr := a.traderManager.LoadUserTradersFromStore(a.store, uid); loadErr != nil && wasRunning {
 			a.log().Warn("failed to reload trader after update", "trader_id", record.ID, "error", loadErr)
-			_ = a.store.Trader().MarkStopped(storeUserID, record.ID, store.TraderStopReasonRuntimeError+": reload_failed")
+			_ = a.store.Trader().MarkStopped(uid, record.ID, store.TraderStopReasonRuntimeError+": reload_failed")
 		}
 	}
-	// Report the persisted state, not the pre-update flag: the manager's
-	// auto-start gate may have stopped the trader while loading (A3-02).
 	persisted := record
 	if latest, err := a.store.Trader().GetByID(record.ID); err == nil && latest != nil {
 		persisted = latest
 	}
 	payload := map[string]any{
-		"status": "ok",
-		"action": "update",
-		"trader": safeTraderForTool(persisted, persisted.IsRunning),
-		// 换绑交易所时初始余额被重置：技能层据此告诉用户
+		"status":                "ok",
+		"action":                "update",
+		"trader":                safeTraderForTool(persisted, persisted.IsRunning),
 		"initial_balance_reset": exchangeRebound,
 	}
 	if wasRunning && !persisted.IsRunning {
@@ -3089,28 +2922,12 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 }
 
 func (a *Agent) toolDeleteTrader(storeUserID, traderID string) string {
-	if traderID == "" {
-		return `{"error":"trader_id is required for delete"}`
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	if _, errPayload := a.prepareTraderDelete(uid, traderID); errPayload != "" {
+		return errPayload
 	}
-	if a.traderManager != nil {
-		if trader, err := a.traderManager.GetTrader(traderID); err == nil {
-			if running, ok := trader.GetStatus()["is_running"].(bool); ok && running {
-				return `{"error":"trader is running; stop it before deleting"}`
-			}
-		}
-	}
-	if record, err := a.store.Trader().GetFullConfig(storeUserID, traderID); err == nil && record != nil && record.Trader != nil && record.Trader.IsRunning {
-		return `{"error":"trader is running; stop it before deleting"}`
-	}
-	if traders, err := a.store.Trader().List(storeUserID); err == nil {
-		for _, trader := range traders {
-			if trader != nil && trader.ID == traderID && trader.IsRunning {
-				return `{"error":"trader is running; stop it before deleting"}`
-			}
-		}
-	}
-	if err := a.store.Trader().Delete(storeUserID, traderID); err != nil {
-		return fmt.Sprintf(`{"error":"failed to delete trader: %s"}`, err)
+	if err := a.store.Trader().Delete(uid, traderID); err != nil {
+		return marshalToolError("failed to delete trader: " + err.Error())
 	}
 	if a.traderManager != nil {
 		a.traderManager.RemoveTrader(traderID)
@@ -3263,74 +3080,29 @@ func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.P
 }
 
 func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
-	if traderID == "" {
-		return `{"error":"trader_id is required for start"}`
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	prep, errPayload := a.prepareTraderStart(uid, traderID)
+	if errPayload != "" {
+		return errPayload
 	}
-	if a.traderManager == nil {
-		return `{"error":"trader manager unavailable"}`
-	}
-	fullCfg, err := a.store.Trader().GetFullConfig(storeUserID, traderID)
-	if err != nil {
-		return fmt.Sprintf(`{"error":"trader not found or inaccessible: %s"}`, err)
-	}
-	if fullCfg.AIModel == nil || !fullCfg.AIModel.Enabled {
-		modelName := ""
-		if fullCfg.AIModel != nil {
-			modelName = fullCfg.AIModel.Name
-		}
-		result, _ := json.Marshal(map[string]any{
-			"error":      "trader start blocked: the bound AI model is disabled",
-			"blocked":    true,
-			"error_key":  "trader.start.model_disabled",
-			"model_name": modelName,
-		})
-		return string(result)
-	}
-	// REST and Agent share the same start gate. A blocked start must not remove,
-	// load, run, or mark the trader as running.
-	live, observed, observedHash := a.traderLivePromptContext(storeUserID, traderID)
-	gate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed, observedHash)
-	if gate.Blocked {
-		result, _ := json.Marshal(map[string]any{
-			"error":                 "trader start blocked by the token gate: " + gate.Reason,
-			"blocked":               true,
-			"reason":                gate.Reason,
-			"error_key":             "trader.start.token_over_limit",
-			"model_id":              gate.ModelID,
-			"model_name":            gate.ModelName,
-			"context_window":        gate.ContextWindow,
-			"max_output_tokens":     gate.MaxOutputTokens,
-			"desired_output_budget": gate.DesiredOutputBudget,
-			"output_budget":         gate.OutputBudget,
-			"output_capped":         gate.OutputCapped,
-			"estimate_total":        gate.EstimateTotal,
-		})
-		return string(result)
-	}
-	if existing, err := a.traderManager.GetTrader(traderID); err == nil {
-		if running, ok := existing.GetStatus()["is_running"].(bool); ok && running {
-			return `{"error":"trader is already running"}`
-		}
+	if _, err := a.traderManager.GetTrader(traderID); err == nil {
 		a.traderManager.RemoveTrader(traderID)
 	}
-	if err := a.traderManager.LoadUserTradersFromStore(a.store, storeUserID); err != nil {
-		return fmt.Sprintf(`{"error":"failed to load trader config: %s"}`, err)
+	if err := a.traderManager.LoadUserTradersFromStore(a.store, uid); err != nil {
+		return marshalToolError("failed to load trader config: " + err.Error())
 	}
-	trader, err := a.traderManager.GetTrader(traderID)
+	tr, err := a.traderManager.GetTrader(traderID)
 	if err != nil {
 		if loadErr := a.traderManager.GetLoadError(traderID); loadErr != nil {
-			return fmt.Sprintf(`{"error":"failed to load trader: %s"}`, loadErr)
+			return marshalToolError("failed to load trader: " + loadErr.Error())
 		}
-		return fmt.Sprintf(`{"error":"failed to get trader: %s"}`, err)
+		return marshalToolError("failed to get trader: " + err.Error())
 	}
-	// Persist the running state (and clear any previous stop reason, B3-4) before
-	// the goroutine can fail; on failure the goroutine persists runtime_error
-	// instead of leaving a stale is_running=true (A3-06).
-	if err := a.store.Trader().MarkStarted(storeUserID, traderID); err != nil {
-		return fmt.Sprintf(`{"error":"failed to persist running state: %s"}`, err)
+	if err := a.store.Trader().MarkStarted(uid, traderID); err != nil {
+		return marshalToolError("failed to persist running state: " + err.Error())
 	}
 	safe.GoNamed("agent-trader-start-"+traderID, func() {
-		a.runStartedTrader(storeUserID, traderID, trader.Run)
+		a.runStartedTrader(uid, traderID, tr.Run)
 	})
 	payload := map[string]any{
 		"status":    "ok",
@@ -3338,32 +3110,21 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 		"trader_id": traderID,
 		"message":   "Trader started",
 	}
-	if len(gate.Notices) > 0 {
-		payload["warnings"] = gate.Notices
+	if len(prep.gate.Notices) > 0 {
+		payload["warnings"] = prep.gate.Notices
 	}
 	result, _ := json.Marshal(payload)
 	return string(result)
 }
 
 func (a *Agent) toolStopTrader(storeUserID, traderID string) string {
-	if traderID == "" {
-		return `{"error":"trader_id is required for stop"}`
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	prep, errPayload := a.prepareTraderStop(uid, traderID)
+	if errPayload != "" {
+		return errPayload
 	}
-	if a.traderManager == nil {
-		return `{"error":"trader manager unavailable"}`
-	}
-	if _, err := a.store.Trader().GetFullConfig(storeUserID, traderID); err != nil {
-		return fmt.Sprintf(`{"error":"trader not found or inaccessible: %s"}`, err)
-	}
-	trader, err := a.traderManager.GetTrader(traderID)
-	if err != nil {
-		return fmt.Sprintf(`{"error":"trader not loaded: %s"}`, err)
-	}
-	if running, ok := trader.GetStatus()["is_running"].(bool); ok && !running {
-		return `{"error":"trader is already stopped"}`
-	}
-	trader.Stop()
-	if err := a.store.Trader().MarkStopped(storeUserID, traderID, store.TraderStopReasonAgent); err != nil {
+	prep.runtime.Stop()
+	if err := a.store.Trader().MarkStopped(uid, traderID, store.TraderStopReasonAgent); err != nil {
 		a.log().Warn("failed to persist stopped state", "trader_id", traderID, "error", err)
 	}
 	result, _ := json.Marshal(map[string]any{

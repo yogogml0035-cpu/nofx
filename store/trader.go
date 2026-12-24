@@ -214,13 +214,6 @@ const (
 	TraderStopReasonModelCapabilityReduced = "model_capability_reduced"
 )
 
-// UpdateShowInCompetition updates trader competition visibility
-func (s *TraderStore) UpdateShowInCompetition(userID, id string, showInCompetition bool) error {
-	return s.db.Model(&Trader{}).
-		Where("id = ? AND user_id = ?", id, userID).
-		Update("show_in_competition", showInCompetition).Error
-}
-
 // Update updates trader configuration
 func (s *TraderStore) Update(trader *Trader) error {
 	fmt.Printf("📝 TraderStore.Update: ID=%s, Name=%s, AIModelID=%s, StrategyID=%s\n",

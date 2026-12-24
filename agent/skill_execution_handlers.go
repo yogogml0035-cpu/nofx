@@ -1289,6 +1289,37 @@ func strategyFieldExplicitlyMentioned(text, field string) bool {
 	return containsAny(strings.ToLower(text), keywords)
 }
 
+func (a *Agent) tryRouteCoveredLegacyWrite(storeUserID string, userID int64, lang, toolName string, payload any) (string, bool) {
+	gateCtx, gated := a.activeLegacyProposalContext(userID)
+	if !gated {
+		return "", false
+	}
+	rawArgs, err := json.Marshal(payload)
+	if err != nil {
+		return marshalToolError("failed to encode arguments: " + err.Error()), true
+	}
+	resp := a.handleToolCall(gateCtx, storeUserID, userID, lang, mcp.ToolCall{
+		ID:   "legacy_gate_" + toolName,
+		Type: "function",
+		Function: mcp.ToolCallFunction{
+			Name:      toolName,
+			Arguments: string(rawArgs),
+		},
+	})
+	a.clearSkillSession(userID)
+	if isPendingProposalToolResult(resp) {
+		a.markActiveTurnProposalEmitted(userID)
+		return formatPendingProposalReply(resp, lang), true
+	}
+	if errMsg := parseSkillError(resp); strings.Contains(resp, `"error"`) {
+		if lang == "zh" {
+			return "执行失败：" + errMsg, true
+		}
+		return "Action failed: " + errMsg, true
+	}
+	return resp, true
+}
+
 func (a *Agent) executeTraderManagementAction(storeUserID string, userID int64, lang, text string, session skillSession) string {
 	if session.Action == "query_strategy_binding" || session.Action == "query_exchange_binding" || session.Action == "query_model_binding" {
 		if detail, ok := a.describeTrader(storeUserID, lang, session.TargetRef); ok {
@@ -1316,6 +1347,12 @@ func (a *Agent) executeTraderManagementAction(storeUserID string, userID int64, 
 		}
 		if session.Action == "delete" && fieldValue(session, "bulk_scope") == "all" {
 			return a.executeBulkTraderDelete(storeUserID, userID, lang, text, session)
+		}
+		if reply, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_trader", map[string]any{
+			"action":    session.Action,
+			"trader_id": session.TargetRef.ID,
+		}); handled {
+			return reply
 		}
 		if msg, waiting := a.beginConfirmationIfNeeded(userID, lang, &session, defaultIfEmpty(session.TargetRef.Name, session.TargetRef.ID)); waiting {
 			a.saveSkillSession(userID, session)
@@ -1515,6 +1552,9 @@ func (a *Agent) executeTraderManagementAction(storeUserID string, userID int64, 
 				}
 			}
 			setSkillDAGStep(&session, "execute_update")
+			if reply, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_trader", args); handled {
+				return reply
+			}
 			resp := a.toolUpdateTrader(storeUserID, args)
 			a.clearSkillSession(userID)
 			if errMsg := parseSkillError(resp); strings.Contains(resp, `"error"`) {
@@ -1576,6 +1616,9 @@ func (a *Agent) executeTraderManagementAction(storeUserID string, userID int64, 
 				IsCrossMargin:       normalizedArgs.IsCrossMargin,
 			}
 			setSkillDAGStep(&session, "execute_update")
+			if reply, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_trader", args); handled {
+				return reply
+			}
 			resp := a.toolUpdateTrader(storeUserID, args)
 			a.clearSkillSession(userID)
 			if errMsg := parseSkillError(resp); strings.Contains(resp, `"error"`) {
@@ -1674,6 +1717,22 @@ func (a *Agent) executeBulkTraderDelete(storeUserID string, userID int64, lang, 
 			return "当前所有交易员都还在运行中，删除前需要先停止：" + strings.Join(runningNames, "、")
 		}
 		return "All traders are still running. Stop them before deleting: " + strings.Join(runningNames, ", ")
+	}
+
+	if _, gated := a.activeLegacyProposalContext(userID); gated {
+		proposed := 0
+		for _, trader := range deletable {
+			if _, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_trader", map[string]any{
+				"action":    "delete",
+				"trader_id": trader.ID,
+			}); handled {
+				proposed++
+			}
+		}
+		if lang == "zh" {
+			return fmt.Sprintf("已为 %d 个已停止的交易员生成删除确认卡片，请在卡片上确认后再执行。", proposed)
+		}
+		return fmt.Sprintf("Created deletion confirmation proposals for %d stopped trader(s). Please confirm on each card to proceed.", proposed)
 	}
 
 	targetLabel := fmt.Sprintf("全部已停止交易员（共 %d 个）", len(deletable))
@@ -2162,6 +2221,22 @@ func (a *Agent) executeStrategyManagementAction(storeUserID string, userID int64
 				return "There are no user-created strategies to delete."
 			}
 
+			if _, gated := a.activeLegacyProposalContext(userID); gated {
+				proposed := 0
+				for _, strategy := range deletable {
+					if _, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_strategy", map[string]any{
+						"action":      "delete",
+						"strategy_id": strategy.ID,
+					}); handled {
+						proposed++
+					}
+				}
+				if lang == "zh" {
+					return fmt.Sprintf("已为 %d 个自定义策略生成删除确认卡片，请在卡片上确认后再执行。", proposed)
+				}
+				return fmt.Sprintf("Created deletion confirmation proposals for %d custom strategy(ies). Please confirm on each card to proceed.", proposed)
+			}
+
 			targetLabel := fmt.Sprintf("全部自定义策略（共 %d 个）", len(deletable))
 			if msg, waiting := a.beginConfirmationIfNeeded(userID, lang, &session, targetLabel); waiting {
 				a.saveSkillSession(userID, session)
@@ -2212,6 +2287,12 @@ func (a *Agent) executeStrategyManagementAction(storeUserID string, userID int64
 			}
 			return strings.Join(parts, "\n")
 		}
+		if reply, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_strategy", map[string]any{
+			"action":      "delete",
+			"strategy_id": session.TargetRef.ID,
+		}); handled {
+			return reply
+		}
 		if msg, waiting := a.beginConfirmationIfNeeded(userID, lang, &session, defaultIfEmpty(session.TargetRef.Name, session.TargetRef.ID)); waiting {
 			a.saveSkillSession(userID, session)
 			return msg
@@ -2257,6 +2338,13 @@ func (a *Agent) executeStrategyManagementAction(storeUserID string, userID int64
 			return "For now, this step supports renaming the strategy. Just send me the new name."
 		}
 		setSkillDAGStep(&session, "execute_update")
+		if reply, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_strategy", map[string]any{
+			"action":      "update",
+			"strategy_id": session.TargetRef.ID,
+			"name":        newName,
+		}); handled {
+			return reply
+		}
 		raw, _ := json.Marshal(map[string]any{"action": "update", "strategy_id": session.TargetRef.ID, "name": newName})
 		resp := a.toolManageStrategy(storeUserID, string(raw))
 		a.clearSkillSession(userID)
@@ -2390,6 +2478,13 @@ func (a *Agent) executeStrategyConfigUpdate(storeUserID string, userID int64, la
 			}
 			return "The strategy config patch is not valid JSON: " + err.Error()
 		}
+		if reply, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_strategy", map[string]any{
+			"action":      "update",
+			"strategy_id": strategy.ID,
+			"config":      patch,
+		}); handled {
+			return reply
+		}
 		merged, err := store.MergeStrategyConfig(cfg, patch)
 		if err != nil {
 			setSkillDAGStep(&session, "collect_config_patch")
@@ -2494,6 +2589,15 @@ func (a *Agent) persistStrategyConfigUpdate(storeUserID string, userID int64, la
 			return "我这边整理这份策略配置时出了点问题：" + err.Error()
 		}
 		return "I ran into a problem while preparing that strategy config: " + err.Error()
+	}
+	if reply, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_strategy", map[string]any{
+		"action":      "update",
+		"strategy_id": strategy.ID,
+		"name":        strategy.Name,
+		"description": strategy.Description,
+		"config":      json.RawMessage(rawConfig),
+	}); handled {
+		return reply
 	}
 	raw, _ := json.Marshal(map[string]any{
 		"action":      "update",
@@ -2696,7 +2800,7 @@ func (a *Agent) collectTraderDiagnosisEvidence(storeUserID, traderID, traderName
 		decisionArgs, _ := json.Marshal(map[string]any{"trader_id": ev.TraderConfig.ID, "limit": 5})
 		_ = json.Unmarshal([]byte(a.toolGetDecisions(storeUserID, string(decisionArgs))), &ev.Decisions)
 		logArgs, _ := json.Marshal(map[string]any{"trader_id": ev.TraderConfig.ID, "limit": 30, "errors_only": false})
-		_ = json.Unmarshal([]byte(a.toolGetBackendLogs(storeUserID, string(logArgs))), &ev.Logs)
+		_ = json.Unmarshal([]byte(a.toolGetBackendLogs(context.Background(), storeUserID, string(logArgs))), &ev.Logs)
 	}
 	return ev
 }
