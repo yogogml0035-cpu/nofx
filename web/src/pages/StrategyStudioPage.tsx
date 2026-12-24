@@ -47,6 +47,7 @@ import {
   defaultGridConfig,
 } from '../components/strategy/GridConfigEditor'
 import { TokenEstimateBar } from '../components/strategy/TokenEstimateBar'
+import { NofxSelect } from '../components/ui/select'
 import { t } from '../i18n/translations'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
@@ -1293,22 +1294,26 @@ export function StrategyStudioPage() {
                 <div className="space-y-2">
                   <div className="flex items-center gap-2">
                     <Bot className="h-4 w-4 text-nofx-success" />
-                    <span className="text-xs font-medium text-nofx-text">
+                    <label
+                      htmlFor="strategy-test-model-select"
+                      className="text-xs font-medium text-nofx-text"
+                    >
                       {tr('selectModel')}
-                    </span>
+                    </label>
                   </div>
                   {aiModels.length > 0 ? (
-                    <select
+                    <NofxSelect
+                      id="strategy-test-model-select"
                       value={selectedModelId}
-                      onChange={(e) => setSelectedModelId(e.target.value)}
-                      className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden"
-                    >
-                      {aiModels.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.name} ({model.provider})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setSelectedModelId}
+                      disabled={isRunningAiTest}
+                      aria-label={tr('selectModel')}
+                      className="w-full bg-nofx-bg"
+                      options={aiModels.map((model) => ({
+                        value: model.id,
+                        label: `${model.name} (${model.provider})`,
+                      }))}
+                    />
                   ) : (
                     <div className="rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 px-3 py-2 text-sm text-nofx-danger">
                       {tr('noModel')}

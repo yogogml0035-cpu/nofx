@@ -42,7 +42,7 @@ a {
     color 0.15s,
     box-shadow 0.15s;
 }
-button:focus-visible,
+button:not([role='combobox']):focus-visible,
 a:focus-visible,
 summary:focus-visible {
   outline: 3px solid #a8bffc;
@@ -1513,8 +1513,7 @@ html {
   border-radius: 14px;
   border-color: var(--line);
 }
-.nofx-shell .nofx-strategy input,
-.nofx-shell .nofx-strategy select {
+.nofx-shell .nofx-strategy input {
   border-radius: 8px;
 }
 

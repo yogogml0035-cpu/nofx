@@ -4,6 +4,7 @@ import { AdvancedChart } from './AdvancedChart'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
 import { strategyApi } from '../../lib/api/strategies'
+import { NofxSelect } from '../ui/select'
 import { BarChart3, CandlestickChart } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 
@@ -147,22 +148,14 @@ export function ChartTabs({
 
         {activeTab === 'kline' && (
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-            <select
+            <NofxSelect
               value={chartSymbol}
-              onChange={(e) => setChartSymbol(e.target.value)}
+              onChange={(val) => setChartSymbol(val)}
+              options={symbolOptions.map((s) => ({ value: s, label: s }))}
+              size="sm"
               aria-label={t('symbol', language)}
-              className="shrink-0 max-w-[140px] px-2 py-1 bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] rounded text-[11px] font-bold text-nofx-text-main font-mono focus:outline-hidden focus:border-nofx-gold/50 cursor-pointer"
-            >
-              {symbolOptions.map((s) => (
-                <option
-                  key={s}
-                  value={s}
-                  className="bg-nofx-bg-lighter text-nofx-text-main"
-                >
-                  {s}
-                </option>
-              ))}
-            </select>
+              className="shrink-0 max-w-[140px] bg-nofx-bg-deeper px-2 py-1 text-[11px] font-bold text-nofx-text-main font-mono"
+            />
 
             <div className="flex items-center shrink-0 bg-nofx-bg-deeper rounded border border-[rgba(25,36,52,0.14)] overflow-x-auto no-scrollbar max-w-[200px] md:max-w-none">
               {INTERVALS.map((int) => (
