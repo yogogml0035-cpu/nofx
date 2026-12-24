@@ -13,7 +13,6 @@ import {
 } from 'recharts'
 import useSWR from 'swr'
 import { api } from '../../lib/api'
-import type { CompetitionTraderData } from '../../types'
 import { getTraderColor } from '../../utils/traderColors'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
@@ -29,7 +28,7 @@ const TIME_PERIODS = [
 ] as const
 
 interface ComparisonChartProps {
-  traders: CompetitionTraderData[]
+  traders: Array<{ trader_id: string; trader_name: string }>
 }
 
 export function ComparisonChart({ traders }: ComparisonChartProps) {
@@ -53,7 +52,7 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
     async () => {
       console.log('Fetching equity history with hours:', selectedHours)
       const traderIds = traders.map((trader) => trader.trader_id)
-      const batchData = await api.getEquityHistoryBatch(
+      const batchData = await api.getWorkspaceEquityHistoryBatch(
         traderIds,
         selectedHours
       )

@@ -42,17 +42,16 @@ func (s *Server) handleTraderList(c *gin.Context) {
 		// Return complete AIModelID (e.g. "admin_deepseek"), don't truncate
 		// Frontend needs complete ID to verify model exists (consistent with handleGetTraderConfig)
 		result = append(result, map[string]interface{}{
-			"trader_id":           trader.ID,
-			"trader_name":         trader.Name,
-			"ai_model":            trader.AIModelID, // Use complete ID
-			"exchange_id":         trader.ExchangeID,
-			"is_running":          isRunning,
-			"show_in_competition": trader.ShowInCompetition,
-			"initial_balance":     trader.InitialBalance,
-			"strategy_id":         trader.StrategyID,
-			"strategy_name":       strategyName,
-			"last_stop_reason":    trader.LastStopReason,
-			"last_stopped_at":     trader.LastStoppedAt,
+			"trader_id":        trader.ID,
+			"trader_name":      trader.Name,
+			"ai_model":         trader.AIModelID, // Use complete ID
+			"exchange_id":      trader.ExchangeID,
+			"is_running":       isRunning,
+			"initial_balance":  trader.InitialBalance,
+			"strategy_id":      trader.StrategyID,
+			"strategy_name":    strategyName,
+			"last_stop_reason": trader.LastStopReason,
+			"last_stopped_at":  trader.LastStoppedAt,
 		})
 	}
 
@@ -102,7 +101,6 @@ func (s *Server) handleGetTraderConfig(c *gin.Context) {
 		"custom_prompt":         traderConfig.CustomPrompt,
 		"override_base_prompt":  traderConfig.OverrideBasePrompt,
 		"is_cross_margin":       traderConfig.IsCrossMargin,
-		"show_in_competition":   traderConfig.ShowInCompetition,
 		"is_running":            isRunning,
 	}
 

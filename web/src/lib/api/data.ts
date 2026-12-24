@@ -239,24 +239,6 @@ export const dataApi = {
     return result.data!
   },
 
-  async getEquityHistoryBatch(
-    traderIds: string[],
-    hours?: number
-  ): Promise<any> {
-    const result = await httpClient.post<any>(
-      `${API_BASE}/equity-history-batch`,
-      { trader_ids: traderIds, hours: hours || 0 }
-    )
-    if (!result.success) throw new Error('Failed to fetch batch equity history')
-    return result.data!
-  },
-
-  async getTopTraders(): Promise<any[]> {
-    const result = await httpClient.get<any[]>(`${API_BASE}/top-traders`)
-    if (!result.success) throw new Error('Failed to fetch top traders')
-    return result.data!
-  },
-
   async getPublicTraderConfig(traderId: string): Promise<any> {
     const result = await httpClient.get<any>(
       `${API_BASE}/traders/${traderId}/public-config`

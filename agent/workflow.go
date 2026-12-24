@@ -475,7 +475,7 @@ func looksLikeCompoundTraderIntent(text string) bool {
 		return false
 	}
 	hasCreate := containsAny(lower, []string{"创建", "新建", "创一个", "创个", "create", "new"})
-	hasBindingsOrConfig := containsAny(lower, []string{"修改", "更新", "换模型", "换交易所", "换策略", "切换模型", "切换交易所", "切换策略", "扫描间隔", "全仓", "逐仓", "竞技场"})
+	hasBindingsOrConfig := containsAny(lower, []string{"修改", "更新", "换模型", "换交易所", "换策略", "切换模型", "切换交易所", "切换策略", "扫描间隔", "全仓", "逐仓"})
 	hasLifecycle := containsAny(lower, []string{"启动", "开始", "start", "停止", "stop"})
 	return (hasCreate && (hasBindingsOrConfig || hasLifecycle)) ||
 		(hasBindingsOrConfig && hasLifecycle)
@@ -677,7 +677,7 @@ func classifyContextualStrategyWorkflowTasks(text string) []WorkflowTask {
 
 func classifyContextualTraderWorkflowTasks(text string) []WorkflowTask {
 	lower := strings.ToLower(strings.TrimSpace(text))
-	hasUpdate := containsAny(lower, []string{"修改", "更新", "换模型", "换交易所", "换策略", "切换模型", "切换交易所", "切换策略", "扫描间隔", "全仓", "逐仓", "竞技场"})
+	hasUpdate := containsAny(lower, []string{"修改", "更新", "换模型", "换交易所", "换策略", "切换模型", "切换交易所", "切换策略", "扫描间隔", "全仓", "逐仓"})
 	hasStart := containsAny(lower, []string{"启动", "开始", "run", "start"})
 	hasStop := containsAny(lower, []string{"停止", "停掉", "stop", "pause"})
 	if !hasUpdate && !hasStart && !hasStop {
@@ -755,7 +755,7 @@ func classifyCompoundTraderWorkflowTasks(text string) []WorkflowTask {
 	}
 	lower := strings.ToLower(strings.TrimSpace(text))
 	hasCreate := containsAny(lower, []string{"创建", "新建", "创一个", "创个", "create", "new"})
-	hasUpdate := containsAny(lower, []string{"修改", "更新", "换模型", "换交易所", "换策略", "切换模型", "切换交易所", "切换策略", "扫描间隔", "全仓", "逐仓", "竞技场"})
+	hasUpdate := containsAny(lower, []string{"修改", "更新", "换模型", "换交易所", "换策略", "切换模型", "切换交易所", "切换策略", "扫描间隔", "全仓", "逐仓"})
 	hasStart := containsAny(lower, []string{"启动", "开始", "run", "start"})
 	hasStop := containsAny(lower, []string{"停止", "停掉", "stop", "pause"})
 
@@ -868,7 +868,7 @@ func classifyWorkflowTask(text string) (WorkflowTask, bool) {
 			action = "stop"
 		case containsAny(lower, []string{"删除", "删了", "删掉", "delete"}):
 			action = "delete"
-		case containsAny(lower, []string{"换模型", "换交易所", "换策略", "切换模型", "切换交易所", "切换策略", "扫描间隔", "全仓", "逐仓", "竞技场"}):
+		case containsAny(lower, []string{"换模型", "换交易所", "换策略", "切换模型", "切换交易所", "切换策略", "扫描间隔", "全仓", "逐仓"}):
 			action = "update_bindings"
 		case containsAny(lower, []string{"修改", "更新", "改"}):
 			action = "update_bindings"

@@ -92,7 +92,6 @@ interface FormState {
   exchange_id: string
   strategy_id: string
   is_cross_margin: boolean
-  show_in_competition: boolean
   scan_interval_minutes: number
   // 初始余额按输入的原文保存，输入过程中不被强制改写；保存时再解析
   initial_balance: string
@@ -108,13 +107,11 @@ interface TraderConfigModalProps {
   onSave?: (data: CreateTraderRequest) => Promise<void>
 }
 
-// formStateFromTrader 用配置接口的返回值初始化表单。存量/旧接口可能缺字段：
-// 竞技场的默认值与后端一致为 true，扫描间隔默认 3 分钟。
+// formStateFromTrader 用配置接口的返回值初始化表单，扫描间隔默认 3 分钟。
 function formStateFromTrader(traderData: TraderConfigData): FormState {
   return {
     ...traderData,
     strategy_id: traderData.strategy_id || '',
-    show_in_competition: traderData.show_in_competition ?? true,
     scan_interval_minutes: normalizeScanIntervalMinutes(
       traderData.scan_interval_minutes
     ),
@@ -129,7 +126,6 @@ function createFormState(models: AIModel[], exchanges: Exchange[]): FormState {
     exchange_id: exchanges[0]?.id || '',
     strategy_id: '',
     is_cross_margin: true,
-    show_in_competition: true,
     scan_interval_minutes: MIN_SCAN_INTERVAL_MINUTES,
     initial_balance: '',
   }
@@ -261,8 +257,6 @@ export function TraderConfigModal({
         exchange_id: formData.exchange_id,
         strategy_id: formData.strategy_id,
         is_cross_margin: formData.is_cross_margin,
-        // 显式归一成布尔值：undefined 会在 JSON.stringify 时被丢掉，后端只能保持旧值
-        show_in_competition: formData.show_in_competition !== false,
         scan_interval_minutes: formData.scan_interval_minutes,
       }
       if (initialBalanceChanged) {
@@ -639,55 +633,6 @@ export function TraderConfigModal({
                     </p>
                   )}
                 </div>
-              </div>
-
-              {/* Competition visibility */}
-              <div>
-                <label
-                  id="trader-competition-display-label"
-                  className="text-sm text-nofx-text block mb-2"
-                >
-                  {t('competitionDisplay', language)}
-                </label>
-                <div
-                  role="group"
-                  aria-labelledby="trader-competition-display-label"
-                  className="flex gap-2"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={formData.show_in_competition}
-                    onClick={() =>
-                      handleInputChange('show_in_competition', true)
-                    }
-                    disabled={isReadOnly}
-                    className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
-                      formData.show_in_competition
-                        ? 'bg-nofx-gold text-white'
-                        : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
-                    }`}
-                  >
-                    {t('show', language)}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={!formData.show_in_competition}
-                    onClick={() =>
-                      handleInputChange('show_in_competition', false)
-                    }
-                    disabled={isReadOnly}
-                    className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
-                      !formData.show_in_competition
-                        ? 'bg-nofx-gold text-white'
-                        : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
-                    }`}
-                  >
-                    {t('hide', language)}
-                  </button>
-                </div>
-                <p className="text-xs text-nofx-text-muted mt-1">
-                  {t('hiddenInCompetition', language)}
-                </p>
               </div>
 
               {/* 初始余额：创建时由后端取交易所账户的当前本金（只提示）；编辑时可改，必须大于 0 */}

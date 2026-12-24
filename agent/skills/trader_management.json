@@ -2,7 +2,7 @@
   "name": "trader_management",
   "kind": "management",
   "domain": "trader",
-  "description": "当用户想创建、查看、修改、删除、启动或停止交易员时调用。交易员是装配层；创建交易员时需要名称以及绑定的交易所、模型、策略。编辑交易员只允许修改手动面板可改的 6 项：绑定交易所、绑定模型、绑定策略、扫描间隔、保证金模式、是否展示到竞技场；不修改这些依赖对象的内部配置，也不在这里改名。若用户要改策略参数、模型配置或交易所凭证，应切到各自的 management skill。创建交易员时交易所、模型、策略既可以直接选择用户已有可用资源，也可以在当前主流程里先新建/启用对应资源，再继续完成交易员创建。不用于排查交易员启动失败、未下单、收益异常、仓位异常等诊断问题。",
+  "description": "当用户想创建、查看、修改、删除、启动或停止交易员时调用。交易员是装配层；创建交易员时需要名称以及绑定的交易所、模型、策略。编辑交易员只允许修改手动面板可改的 5 项：绑定交易所、绑定模型、绑定策略、扫描间隔、保证金模式；不修改这些依赖对象的内部配置，也不在这里改名。若用户要改策略参数、模型配置或交易所凭证，应切到各自的 management skill。创建交易员时交易所、模型、策略既可以直接选择用户已有可用资源，也可以在当前主流程里先新建/启用对应资源，再继续完成交易员创建。不用于排查交易员启动失败、未下单、收益异常、仓位异常等诊断问题。",
   "intents": [
     "创建交易员",
     "修改交易员",
@@ -45,11 +45,6 @@
       "default": true,
       "description": "保证金模式。true = 全仓（cross margin），false = 逐仓（isolated margin）。"
     },
-    "show_in_competition": {
-      "type": "bool",
-      "default": true,
-      "description": "是否在竞技场中显示该交易员的成绩。"
-    },
     "auto_start": {
       "type": "bool",
       "default": false,
@@ -73,7 +68,7 @@
     "create": {
       "description": "创建新的交易员。若缺少交易所、模型或策略，可在当前流程内先选择已有资源，或切去对应 skill 新建/启用后自动回流继续。",
       "required_slots": ["name", "exchange", "model", "strategy"],
-      "optional_slots": ["auto_start", "scan_interval_minutes", "is_cross_margin", "show_in_competition"],
+      "optional_slots": ["auto_start", "scan_interval_minutes", "is_cross_margin"],
       "goal": "创建并初始化一个交易员。",
       "dynamic_rules": [
         "若用户提到的交易所、模型或策略已经存在且可用，应优先直接补入对应槽位，不要重新创建。",
@@ -89,9 +84,9 @@
       "failure_output": "用人话指出缺失依赖项，或说明当前正在进入哪个依赖子任务。"
     },
     "update": {
-      "description": "更新已有交易员，但只处理手动面板允许的字段：换绑策略、交易所、模型，或修改扫描间隔、保证金模式、竞技场显示。",
+      "description": "更新已有交易员，但只处理手动面板允许的字段：换绑策略、交易所、模型，或修改扫描间隔、保证金模式。",
       "required_slots": ["target_ref"],
-      "optional_slots": ["exchange_id", "ai_model_id", "strategy_id", "scan_interval_minutes", "is_cross_margin", "show_in_competition"],
+      "optional_slots": ["exchange_id", "ai_model_id", "strategy_id", "scan_interval_minutes", "is_cross_margin"],
       "goal": "更新一个已有交易员的手动面板字段，但不改动策略、模型、交易所内部配置。",
       "dynamic_rules": [
         "只更新用户明确提到的字段，不要覆盖未提及的字段。",
@@ -104,9 +99,9 @@
       "failure_output": "明确指出目标交易员不存在、依赖资源不可用，或哪一个字段值仍需用户补充/修正。"
     },
     "update_bindings": {
-      "description": "修改交易员手动面板可编辑的字段，可同时修改绑定关系、扫描间隔、保证金模式、竞技场显示。",
+      "description": "修改交易员手动面板可编辑的字段，可同时修改绑定关系、扫描间隔、保证金模式。",
       "required_slots": ["target_ref"],
-      "optional_slots": ["exchange_id", "ai_model_id", "strategy_id", "scan_interval_minutes", "is_cross_margin", "show_in_competition"],
+      "optional_slots": ["exchange_id", "ai_model_id", "strategy_id", "scan_interval_minutes", "is_cross_margin"],
       "goal": "调整交易员手动面板可编辑的字段，而不改动无关配置。",
       "dynamic_rules": [
         "新绑定的资源必须已存在且已启用，否则提示用户先启用或新建。",

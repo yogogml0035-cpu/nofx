@@ -28,7 +28,6 @@ const existingTrader: TraderConfigData = {
   exchange_id: 'exchange-1',
   strategy_id: 'strategy-1',
   is_cross_margin: true,
-  show_in_competition: true,
   scan_interval_minutes: 3,
   initial_balance: 107.5,
   is_running: false,
@@ -370,83 +369,42 @@ describe('TraderConfigModal – scan cadence', () => {
   })
 })
 
-describe('TraderConfigModal – competition visibility', () => {
+describe('TraderConfigModal – competition toggle removed & form reload', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('keeps the user choice when the parent re-renders with new option arrays', async () => {
-    const { onSave, view } = await renderModal()
-
-    expect(screen.getByRole('button', { name: 'Show' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
-    expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-
-    // 模拟页面 5 秒轮询：traderData 内容不变但对象/选项数组都是新引用
-    view.rerender(
-      modalElement(onSave, {
-        traderData: { ...existingTrader },
-        availableModels: [...availableModels],
-        availableExchanges: [...availableExchanges],
-      })
-    )
-
-    expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    expect(screen.getByRole('button', { name: 'Show' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    )
-  })
-
-  it('sends the chosen visibility on save', async () => {
+  it('does not render competition visibility controls or send show_in_competition on save', async () => {
     const { onSave } = await renderModal()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+    expect(screen.queryByText('Show in Competition')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show' })).toBeNull()
+
     fireEvent.click(saveButton())
 
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     const saved = onSave.mock.calls[0][0] as CreateTraderRequest
-    expect(saved.show_in_competition).toBe(false)
-  })
-
-  it('defaults a legacy config without the flag to shown', async () => {
-    const legacy: TraderConfigData = { ...existingTrader }
-    delete (legacy as Partial<TraderConfigData>).show_in_competition
-
-    await renderModal({ traderData: legacy })
-
-    expect(screen.getByRole('button', { name: 'Show' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
+    expect(saved).not.toHaveProperty('show_in_competition')
   })
 
   it('reloads the form when the modal switches to another trader', async () => {
     const { onSave, view } = await renderModal()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Isolated Margin' }))
     view.rerender(
       modalElement(onSave, {
         traderData: {
           ...existingTrader,
           trader_id: 'trader-2',
-          show_in_competition: true,
+          trader_name: 'second',
+          is_cross_margin: true,
         },
       })
     )
 
-    expect(screen.getByRole('button', { name: 'Show' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe(
+      'second'
     )
   })
 
@@ -459,15 +417,11 @@ describe('TraderConfigModal – competition visibility', () => {
     view.rerender(modalElement(onSave, { isOpen: false }))
     view.rerender(
       modalElement(onSave, {
-        traderData: { ...existingTrader, show_in_competition: false },
+        traderData: { ...existingTrader, is_cross_margin: false },
       })
     )
 
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('demo')
-    expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
   })
 })
 
@@ -731,7 +685,6 @@ describe('TraderConfigModal – first paint', () => {
   it('shows the saved config on the first paint, before any effect can repaint it', async () => {
     const paints: {
       name: string
-      hidePressed: string | null
       balance: string | undefined
     }[] = []
     const onSave = vi.fn().mockResolvedValue(undefined)
@@ -740,9 +693,6 @@ describe('TraderConfigModal – first paint', () => {
       <FirstPaintProbe
         read={(ui) => ({
           name: (ui.getByRole('textbox') as HTMLInputElement).value,
-          hidePressed: ui
-            .getByRole('button', { name: 'Hide' })
-            .getAttribute('aria-pressed'),
           balance: (
             ui.queryByLabelText(
               'Initial Balance ($)'
@@ -752,7 +702,7 @@ describe('TraderConfigModal – first paint', () => {
         onPaint={(paint) => paints.push(paint)}
       >
         {modalElement(onSave, {
-          traderData: { ...existingTrader, show_in_competition: false },
+          traderData: { ...existingTrader, is_cross_margin: false },
         })}
       </FirstPaintProbe>
     )
@@ -760,7 +710,6 @@ describe('TraderConfigModal – first paint', () => {
 
     expect(paints[0]).toEqual({
       name: 'demo',
-      hidePressed: 'true',
       balance: '107.5',
     })
   })

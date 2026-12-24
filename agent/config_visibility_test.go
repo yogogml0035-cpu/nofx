@@ -523,14 +523,37 @@ func TestSkillVisibleFieldSummaryForTraderMatchesManualPanelFields(t *testing.T)
 	a := New(nil, st, DefaultConfig(), slog.Default())
 
 	summary := a.skillVisibleFieldSummary("default", "zh", "trader_management", "update")
-	for _, expected := range []string{"交易所", "模型", "策略", "扫描间隔", "全仓模式", "竞技场显示"} {
+	for _, expected := range []string{"交易所", "模型", "策略", "扫描间隔", "全仓模式"} {
 		if !strings.Contains(summary, expected) {
 			t.Fatalf("expected trader field label %q in summary, got: %s", expected, summary)
 		}
 	}
-	for _, unexpected := range []string{"名称", "初始资金", "初始余额", "杠杆", "交易对", "Prompt"} {
+	for _, unexpected := range []string{"名称", "初始资金", "初始余额", "杠杆", "交易对", "Prompt", "竞技场显示", "show_in_competition"} {
 		if strings.Contains(summary, unexpected) {
 			t.Fatalf("trader field summary should stay within manual panel fields, got: %s", summary)
+		}
+	}
+}
+
+func TestManageTraderSchemaAndCatalogHideShowInCompetition(t *testing.T) {
+	for _, field := range traderFieldCatalog {
+		if field.Key == "show_in_competition" {
+			t.Fatalf("traderFieldCatalog must not expose show_in_competition")
+		}
+	}
+	if _, ok := traderConfigFieldsSchema()["show_in_competition"]; ok {
+		t.Fatalf("traderConfigFieldsSchema must not expose show_in_competition")
+	}
+	for _, tool := range buildAgentTools() {
+		if tool.Function.Name != "manage_trader" {
+			continue
+		}
+		props, _ := tool.Function.Parameters["properties"].(map[string]any)
+		if _, ok := props["show_in_competition"]; ok {
+			t.Fatalf("manage_trader tool schema must not expose show_in_competition")
+		}
+		if strings.Contains(strings.ToLower(tool.Function.Description), "competition") {
+			t.Fatalf("manage_trader description must not mention competition: %s", tool.Function.Description)
 		}
 	}
 }
@@ -627,7 +650,7 @@ func TestToolCreateTraderResponseHidesLegacyTraderTuningFields(t *testing.T) {
 	if strings.Contains(resp, `"error"`) {
 		t.Fatalf("expected trader create to succeed, got: %s", resp)
 	}
-	for _, blocked := range []string{"btc_eth_leverage", "altcoin_leverage", "trading_symbols", "custom_prompt", "system_prompt_template"} {
+	for _, blocked := range []string{"btc_eth_leverage", "altcoin_leverage", "trading_symbols", "custom_prompt", "system_prompt_template", "show_in_competition"} {
 		if strings.Contains(resp, blocked) {
 			t.Fatalf("expected trader create response to hide legacy tuning field %q, got: %s", blocked, resp)
 		}

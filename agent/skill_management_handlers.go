@@ -1425,10 +1425,6 @@ func formatTraderCreateDraftSummary(lang string, session skillSession) string {
 	if args.IsCrossMargin != nil {
 		isCrossMargin = *args.IsCrossMargin
 	}
-	showInCompetition := true
-	if args.ShowInCompetition != nil {
-		showInCompetition = *args.ShowInCompetition
-	}
 	autoStart := fieldValue(session, "auto_start") == "true"
 	name := defaultIfEmpty(fieldValue(session, "name"), "未命名交易员")
 	if lang != "zh" {
@@ -1444,7 +1440,6 @@ func formatTraderCreateDraftSummary(lang string, session skillSession) string {
 			fmt.Sprintf("- 扫描间隔：%d 分钟（未指定时默认 3）", scanInterval),
 			"- 初始余额：创建时由系统自动读取绑定交易所账户的本金（不含浮动盈亏）",
 			fmt.Sprintf("- 全仓模式：%t（未指定时默认 true）", isCrossMargin),
-			fmt.Sprintf("- 竞技场显示：%t（未指定时默认 true）", showInCompetition),
 		}
 		if autoStart {
 			lines = append(lines, "- 创建后立即启动：true")
@@ -1475,7 +1470,6 @@ func formatTraderCreateDraftSummary(lang string, session skillSession) string {
 		fmt.Sprintf("- Scan interval: %d minutes (defaults to 3)", scanInterval),
 		"- Initial balance: recorded at creation from the bound exchange account's principal (balance excluding unrealized P&L)",
 		fmt.Sprintf("- Cross margin: %t (defaults to true)", isCrossMargin),
-		fmt.Sprintf("- Show in competition: %t (defaults to true)", showInCompetition),
 	}
 	if autoStart {
 		lines = append(lines, "- Start immediately after creation: true")

@@ -29,10 +29,11 @@ type CompetitionCache struct {
 
 // TraderManager manages multiple trader instances
 type TraderManager struct {
-	traders          map[string]*trader.AutoTrader // key: trader ID
-	loadErrors       map[string]error              // key: trader ID, stores last load error
-	competitionCache *CompetitionCache
-	mu               sync.RWMutex
+	traders                map[string]*trader.AutoTrader // key: trader ID
+	loadErrors             map[string]error              // key: trader ID, stores last load error
+	competitionCache       *CompetitionCache
+	workspaceRuntimeLookup func(traderID string) (WorkspaceTraderRuntime, bool)
+	mu                     sync.RWMutex
 }
 
 // NewTraderManager creates a trader manager

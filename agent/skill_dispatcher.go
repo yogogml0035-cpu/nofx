@@ -625,7 +625,6 @@ func (a *Agent) executeCreateTraderSkill(storeUserID string, userID int64, lang 
 		StrategyID:          fieldValue(session, "strategy_id"),
 		ScanIntervalMinutes: normalizedArgs.ScanIntervalMinutes,
 		IsCrossMargin:       normalizedArgs.IsCrossMargin,
-		ShowInCompetition:   normalizedArgs.ShowInCompetition,
 	}
 	createRaw := a.toolCreateTrader(storeUserID, args)
 	if errMsg := parseSkillError(createRaw); errMsg != "" && strings.Contains(createRaw, `"error"`) {
