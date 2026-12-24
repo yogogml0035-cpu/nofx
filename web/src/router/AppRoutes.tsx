@@ -16,55 +16,27 @@ import { LoginPage } from '../components/auth/LoginPage'
 import { RegisterPage } from '../components/auth/RegisterPage'
 import { ResetPasswordPage } from '../components/auth/ResetPasswordPage'
 import { SetupPage } from '../components/modals/SetupPage'
-import { CompetitionPage } from '../components/trader/CompetitionPage'
 import { AITradersPage } from '../components/trader/AITradersPage'
 import { FAQPage } from '../pages/FAQPage'
 import { LandingPage } from '../pages/LandingPage'
 import { DataPage } from '../pages/DataPage'
-import { AgentChatPage } from '../pages/AgentChatPage'
 import { SettingsPage } from '../pages/SettingsPage'
 import { PageNotFound } from '../pages/PageNotFound'
 import { StrategyStudioPage } from '../pages/StrategyStudioPage'
-import { TraderDashboardPage } from '../pages/TraderDashboardPage'
+import { WorkspacePage } from '../pages/WorkspacePage'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { useSystemConfig } from '../hooks/useSystemConfig'
 import { t } from '../i18n/translations'
 import { api } from '../lib/api'
-import type {
-  AccountInfo,
-  DecisionRecord,
-  Exchange,
-  Position,
-  Statistics,
-  SystemStatus,
-  TraderInfo,
-} from '../types'
+import type { TraderInfo } from '../types'
 import {
-  buildDashboardPath,
+  buildWorkspacePath,
+  getTraderSlug,
   LEGACY_HASH_ROUTES,
   ROUTES,
   type Page,
 } from './paths'
-
-function getTraderSlug(trader: TraderInfo) {
-  const idPrefix = trader.trader_id.slice(0, 4)
-  return `${trader.trader_name}-${idPrefix}`
-}
-
-function findTraderBySlug(slug: string, traderList: TraderInfo[]) {
-  const lastDashIndex = slug.lastIndexOf('-')
-  if (lastDashIndex === -1) {
-    return traderList.find((trader) => trader.trader_name === slug)
-  }
-
-  const name = slug.slice(0, lastDashIndex)
-  const idPrefix = slug.slice(lastDashIndex + 1)
-  return traderList.find(
-    (trader) =>
-      trader.trader_name === name && trader.trader_id.startsWith(idPrefix)
-  )
-}
 
 function LoadingScreen() {
   const { language } = useLanguage()
@@ -86,30 +58,57 @@ function LoadingScreen() {
   )
 }
 
+function resolveLegacyHashTarget(hash: string, search: string) {
+  const hashRoute = LEGACY_HASH_ROUTES[hash.slice(1)]
+  if (!hashRoute) return null
+  const [pathname, targetQuery] = hashRoute.split('?')
+  return {
+    pathname,
+    search: search || (targetQuery ? `?${targetQuery}` : ''),
+  }
+}
+
 function LegacyHashRedirect() {
   const location = useLocation()
   const navigate = useNavigate()
 
   useEffect(() => {
-    const hashRoute = LEGACY_HASH_ROUTES[location.hash.slice(1)]
-    if (!hashRoute) {
+    const target = resolveLegacyHashTarget(location.hash, location.search)
+    if (!target) {
       return
     }
 
-    if (hashRoute === location.pathname && location.hash === '') {
+    if (
+      target.pathname === location.pathname &&
+      target.search === location.search &&
+      location.hash === ''
+    ) {
       return
     }
 
-    navigate(
-      {
-        pathname: hashRoute,
-        search: location.search,
-      },
-      { replace: true }
-    )
+    navigate(target, { replace: true })
   }, [location.hash, location.pathname, location.search, navigate])
 
   return null
+}
+
+function HomeRoute({ isAuthenticated }: { isAuthenticated: boolean }) {
+  const location = useLocation()
+  const legacyTarget = resolveLegacyHashTarget(location.hash, location.search)
+  if (legacyTarget) {
+    return <Navigate to={legacyTarget} replace />
+  }
+  return isAuthenticated ? (
+    <Navigate to={ROUTES.workspace} replace />
+  ) : (
+    <LandingPage />
+  )
+}
+
+function DashboardRedirect() {
+  const [searchParams] = useSearchParams()
+  const traderSlug = searchParams.get('trader') || undefined
+  return <Navigate to={buildWorkspacePath({ traderSlug })} replace />
 }
 
 interface AppChromeProps {
@@ -131,7 +130,8 @@ function AppChrome({
 }: AppChromeProps) {
   const location = useLocation()
   const { language, setLanguage } = useLanguage()
-  const { user, logout } = useAuth()
+  const { user, token, logout } = useAuth()
+  const isAuthenticated = !!user && !!token
   const [loginOverlayOpen, setLoginOverlayOpen] = useState(false)
   const [loginOverlayFeature, setLoginOverlayFeature] = useState('')
 
@@ -159,7 +159,7 @@ function AppChrome({
   return (
     <div className="nofx-shell min-h-screen" style={{ color: 'var(--ink)' }}>
       <HeaderBar
-        isLoggedIn={!!user}
+        isLoggedIn={isAuthenticated}
         currentPage={currentPage}
         language={language}
         onLanguageChange={setLanguage}
@@ -205,7 +205,9 @@ function TradersRoute() {
         onTraderSelect={(traderId) => {
           const trader = traders?.find((item) => item.trader_id === traderId)
           navigate(
-            buildDashboardPath(trader ? getTraderSlug(trader) : undefined)
+            buildWorkspacePath({
+              traderSlug: trader ? getTraderSlug(trader) : undefined,
+            })
           )
         }}
       />
@@ -213,192 +215,10 @@ function TradersRoute() {
   )
 }
 
-function DashboardRoute() {
-  const { language } = useLanguage()
-  const { user, token } = useAuth()
-  const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
-  const selectedTraderSlug = searchParams.get('trader') || undefined
-  const [selectedTraderId, setSelectedTraderId] = useState<string | undefined>()
-  const [lastUpdate, setLastUpdate] = useState<string>('--:--:--')
-  const [decisionsLimit, setDecisionsLimit] = useState(5)
-  const [accountPollOff, setAccountPollOff] = useState(false)
-  const [positionsPollOff, setPositionsPollOff] = useState(false)
-  const [decisionsPollOff, setDecisionsPollOff] = useState(false)
-
-  useEffect(() => {
-    setAccountPollOff(false)
-    setPositionsPollOff(false)
-    setDecisionsPollOff(false)
-  }, [selectedTraderId])
-
-  const { data: traders, error: tradersError } = useSWR<TraderInfo[]>(
-    user && token ? 'traders-dashboard' : null,
-    () => api.getTraders(true),
-    {
-      refreshInterval: 10000,
-      shouldRetryOnError: false,
-    }
-  )
-
-  const { data: exchanges } = useSWR<Exchange[]>(
-    user && token ? 'exchanges-dashboard' : null,
-    api.getExchangeConfigs,
-    {
-      refreshInterval: 60000,
-      shouldRetryOnError: false,
-    }
-  )
-
-  useEffect(() => {
-    if (!traders || traders.length === 0) {
-      return
-    }
-
-    if (selectedTraderSlug) {
-      const trader = findTraderBySlug(selectedTraderSlug, traders)
-      const nextTraderId = trader?.trader_id || traders[0].trader_id
-      if (nextTraderId !== selectedTraderId) {
-        setSelectedTraderId(nextTraderId)
-      }
-      return
-    }
-
-    if (!selectedTraderId) {
-      setSelectedTraderId(traders[0].trader_id)
-    }
-  }, [selectedTraderId, selectedTraderSlug, traders])
-
-  const { data: status } = useSWR<SystemStatus>(
-    selectedTraderId ? `status-${selectedTraderId}` : null,
-    () => api.getStatus(selectedTraderId, true),
-    {
-      refreshInterval: 15000,
-      revalidateOnFocus: false,
-      dedupingInterval: 10000,
-    }
-  )
-
-  const { data: account } = useSWR<AccountInfo>(
-    selectedTraderId ? `account-${selectedTraderId}` : null,
-    () => api.getAccount(selectedTraderId, true),
-    {
-      refreshInterval: accountPollOff ? 0 : 15000,
-      revalidateOnFocus: false,
-      dedupingInterval: 10000,
-      onErrorRetry: (_err, _key, _config, revalidate, { retryCount }) => {
-        if (retryCount >= 2) {
-          setAccountPollOff(true)
-          return
-        }
-        setTimeout(() => revalidate({ retryCount }), 500)
-      },
-      onSuccess: () => {
-        if (accountPollOff) {
-          setAccountPollOff(false)
-        }
-      },
-    }
-  )
-
-  const { data: positions } = useSWR<Position[]>(
-    selectedTraderId ? `positions-${selectedTraderId}` : null,
-    () => api.getPositions(selectedTraderId, true),
-    {
-      refreshInterval: positionsPollOff ? 0 : 15000,
-      revalidateOnFocus: false,
-      dedupingInterval: 10000,
-      onErrorRetry: (_err, _key, _config, revalidate, { retryCount }) => {
-        if (retryCount >= 2) {
-          setPositionsPollOff(true)
-          return
-        }
-        setTimeout(() => revalidate({ retryCount }), 500)
-      },
-      onSuccess: () => {
-        if (positionsPollOff) {
-          setPositionsPollOff(false)
-        }
-      },
-    }
-  )
-
-  const { data: decisions } = useSWR<DecisionRecord[]>(
-    selectedTraderId
-      ? `decisions/latest-${selectedTraderId}-${decisionsLimit}`
-      : null,
-    () => api.getLatestDecisions(selectedTraderId, decisionsLimit, true),
-    {
-      refreshInterval: decisionsPollOff ? 0 : 30000,
-      revalidateOnFocus: false,
-      dedupingInterval: 20000,
-      onErrorRetry: (_err, _key, _config, revalidate, { retryCount }) => {
-        if (retryCount >= 2) {
-          setDecisionsPollOff(true)
-          return
-        }
-        setTimeout(() => revalidate({ retryCount }), 500)
-      },
-      onSuccess: () => {
-        if (decisionsPollOff) {
-          setDecisionsPollOff(false)
-        }
-      },
-    }
-  )
-
-  const { data: stats } = useSWR<Statistics>(
-    selectedTraderId ? `statistics-${selectedTraderId}` : null,
-    () => api.getStatistics(selectedTraderId, true),
-    {
-      refreshInterval: 30000,
-      revalidateOnFocus: false,
-      dedupingInterval: 20000,
-    }
-  )
-
-  useEffect(() => {
-    if (account) {
-      setLastUpdate(new Date().toLocaleTimeString())
-    }
-  }, [account])
-
-  const selectedTrader = traders?.find(
-    (trader) => trader.trader_id === selectedTraderId
-  )
-
+function WorkspaceRoute() {
   return (
-    <AppChrome currentPage="trader" animateContent>
-      <TraderDashboardPage
-        selectedTrader={selectedTrader}
-        status={status}
-        account={account}
-        accountFailed={accountPollOff}
-        positions={positions}
-        positionsFailed={positionsPollOff}
-        decisions={decisions}
-        decisionsFailed={decisionsPollOff}
-        decisionsLimit={decisionsLimit}
-        onDecisionsLimitChange={setDecisionsLimit}
-        stats={stats}
-        lastUpdate={lastUpdate}
-        language={language}
-        traders={traders}
-        tradersError={tradersError}
-        selectedTraderId={selectedTraderId}
-        onTraderSelect={(traderId) => {
-          setSelectedTraderId(traderId)
-          const trader = traders?.find((item) => item.trader_id === traderId)
-          navigate(
-            buildDashboardPath(trader ? getTraderSlug(trader) : undefined),
-            {
-              replace: true,
-            }
-          )
-        }}
-        onNavigateToTraders={() => navigate(ROUTES.traders)}
-        exchanges={exchanges}
-      />
+    <AppChrome currentPage="workspace" showFooter={false}>
+      <WorkspacePage />
     </AppChrome>
   )
 }
@@ -420,7 +240,14 @@ export function AppRoutes() {
     <>
       <LegacyHashRedirect />
       <Routes>
-        <Route path={ROUTES.home} element={<LandingPage />} />
+        <Route
+          path={ROUTES.home}
+          element={<HomeRoute isAuthenticated={isAuthenticated} />}
+        />
+        <Route
+          path={ROUTES.workspace}
+          element={isAuthenticated ? <WorkspaceRoute /> : <LandingPage />}
+        />
         <Route path={ROUTES.login} element={<LoginPage />} />
         <Route path={ROUTES.register} element={<RegisterPage />} />
         <Route path={ROUTES.resetPassword} element={<ResetPasswordPage />} />
@@ -428,7 +255,7 @@ export function AppRoutes() {
           path={ROUTES.setup}
           element={
             user ? (
-              <Navigate to={ROUTES.traders} replace />
+              <Navigate to={ROUTES.workspace} replace />
             ) : systemConfig?.initialized ? (
               <Navigate to={ROUTES.login} replace />
             ) : (
@@ -446,11 +273,7 @@ export function AppRoutes() {
         />
         <Route
           path={ROUTES.agent}
-          element={
-            <AppChrome currentPage="agent" showFooter={false}>
-              <AgentChatPage />
-            </AppChrome>
-          }
+          element={<Navigate to={ROUTES.workspace} replace />}
         />
         <Route
           path={ROUTES.data}
@@ -475,23 +298,14 @@ export function AppRoutes() {
         <Route
           path={ROUTES.competition}
           element={
-            isAuthenticated ? (
-              <AppChrome currentPage="competition" animateContent>
-                <CompetitionPage />
-              </AppChrome>
-            ) : (
-              <LandingPage />
-            )
+            <Navigate to={buildWorkspacePath({ view: 'overview' })} replace />
           }
         />
         <Route
           path={ROUTES.traders}
           element={isAuthenticated ? <TradersRoute /> : <LandingPage />}
         />
-        <Route
-          path={ROUTES.dashboard}
-          element={isAuthenticated ? <DashboardRoute /> : <LandingPage />}
-        />
+        <Route path={ROUTES.dashboard} element={<DashboardRedirect />} />
         <Route
           path={ROUTES.strategy}
           element={

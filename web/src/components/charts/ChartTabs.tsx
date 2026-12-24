@@ -13,6 +13,7 @@ interface ChartTabsProps {
   selectedSymbol?: string // Externally selected symbol
   updateKey?: number // Force update key
   strategyId?: string // 当前 trader 绑定策略，用于行情标的下拉选项
+  onSymbolChange?: (symbol: string) => void
 }
 
 type ChartTab = 'equity' | 'kline'
@@ -33,6 +34,7 @@ export function ChartTabs({
   selectedSymbol,
   updateKey,
   strategyId,
+  onSymbolChange,
 }: ChartTabsProps) {
   const { language } = useLanguage()
   const [activeTab, setActiveTab] = useState<ChartTab>('equity')
@@ -78,13 +80,22 @@ export function ChartTabs({
   // 下拉选项：当前图表符号恒在首位（受控值必须可选），策略标的去重追加
   const symbolOptions = Array.from(new Set([chartSymbol, ...strategySymbols]))
 
+  const updateChartSymbol = (nextSymbol: string) => {
+    const normalized = nextSymbol.trim().toUpperCase().replace(/_/g, '')
+    if (!normalized) return
+    setChartSymbol(normalized)
+    onSymbolChange?.(normalized)
+  }
+
   // Auto-switch to kline chart when symbol selected externally（统一紧凑形态）
   useEffect(() => {
     if (selectedSymbol) {
-      setChartSymbol(selectedSymbol.trim().toUpperCase().replace(/_/g, ''))
+      const normalized = selectedSymbol.trim().toUpperCase().replace(/_/g, '')
+      setChartSymbol(normalized)
+      onSymbolChange?.(normalized)
       setActiveTab('kline')
     }
-  }, [selectedSymbol, updateKey])
+  }, [selectedSymbol, updateKey, onSymbolChange])
 
   // Handle manual symbol input
   const handleSymbolSubmit = (e: React.FormEvent) => {
@@ -92,7 +103,7 @@ export function ChartTabs({
     const symbol = symbolInput.trim().toUpperCase()
     if (symbol) {
       // 加密合约统一 USDT 计价，缺后缀自动补全
-      setChartSymbol(symbol.endsWith('USDT') ? symbol : symbol + 'USDT')
+      updateChartSymbol(symbol.endsWith('USDT') ? symbol : symbol + 'USDT')
       setSymbolInput('')
     }
   }
@@ -150,7 +161,7 @@ export function ChartTabs({
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <NofxSelect
               value={chartSymbol}
-              onChange={(val) => setChartSymbol(val)}
+              onChange={(val) => updateChartSymbol(val)}
               options={symbolOptions.map((s) => ({ value: s, label: s }))}
               size="sm"
               aria-label={t('symbol', language)}
@@ -224,7 +235,7 @@ export function ChartTabs({
                 interval={interval}
                 traderID={traderId}
                 // Dynamic auto-sizing via ResizeObserver
-                onSymbolChange={setChartSymbol}
+                onSymbolChange={updateChartSymbol}
               />
             </motion.div>
           )}

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './AuthContext'
 
 const h = vi.hoisted(() => ({
@@ -19,6 +19,16 @@ vi.mock('../lib/httpClient', () => ({
 vi.mock('./LanguageContext', () => ({
   useLanguage: () => ({ language: h.language, setLanguage: vi.fn() }),
 }))
+
+function LocationProbe() {
+  const location = useLocation()
+  return (
+    <div data-testid="auth-location">
+      {location.pathname}
+      {location.search}
+    </div>
+  )
+}
 
 function RegisterProbe() {
   const { register } = useAuth()
@@ -42,9 +52,16 @@ function RegisterProbeWithToken() {
   )
 }
 
-describe('AuthContext register language', () => {
+function AdminLoginProbe() {
+  const { loginAdmin } = useAuth()
+  return <button onClick={() => loginAdmin('secret')}>admin login</button>
+}
+
+describe('AuthContext register language and post-auth routing', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
+    sessionStorage.clear()
     h.language = 'id'
     h.post.mockResolvedValue({
       success: true,
@@ -57,11 +74,12 @@ describe('AuthContext register language', () => {
     })
   })
 
-  it('sends English to the server when the language preference is the removed Indonesian value', async () => {
+  it('sends English to the server when the language preference is the removed Indonesian value and navigates to /workspace', async () => {
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/register']}>
         <AuthProvider>
           <RegisterProbe />
+          <LocationProbe />
         </AuthProvider>
       </MemoryRouter>
     )
@@ -75,6 +93,11 @@ describe('AuthContext register language', () => {
       password: 'Password1!',
       lang: 'en',
     })
+    await waitFor(() =>
+      expect(screen.getByTestId('auth-location')).toHaveTextContent(
+        '/workspace'
+      )
+    )
   })
 
   it('sends the setup token only when one is provided', async () => {
@@ -98,5 +121,49 @@ describe('AuthContext register language', () => {
       lang: 'en',
       setup_token: 'invite-token',
     })
+  })
+
+  it('redirects admin login to /workspace by default and respects returnUrl when set', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        token: 'admin-token',
+        user_id: 'admin',
+        email: 'admin@localhost',
+      }),
+    } as Response)
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AuthProvider>
+          <AdminLoginProbe />
+          <LocationProbe />
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'admin login' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('auth-location')).toHaveTextContent(
+        '/workspace'
+      )
+    )
+    unmount()
+
+    sessionStorage.setItem('returnUrl', '/strategy')
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AuthProvider>
+          <AdminLoginProbe />
+          <LocationProbe />
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'admin login' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('auth-location')).toHaveTextContent('/strategy')
+    )
+    fetchMock.mockRestore()
   })
 })

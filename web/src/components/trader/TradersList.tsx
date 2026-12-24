@@ -15,6 +15,7 @@ import type { TraderInfo, Exchange } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
 import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
+import { buildWorkspacePath, getTraderSlug } from '../../router/paths'
 import {
   getModelDisplayName,
   getExchangeDisplayName,
@@ -312,8 +313,9 @@ function TraderRow({
               if (onTraderSelect) {
                 onTraderSelect(trader.trader_id)
               } else {
-                const slug = `${trader.trader_name}-${trader.trader_id.slice(0, 4)}`
-                onNavigate(`/dashboard?trader=${encodeURIComponent(slug)}`)
+                onNavigate(
+                  buildWorkspacePath({ traderSlug: getTraderSlug(trader) })
+                )
               }
             }}
             className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 flex items-center gap-1 whitespace-nowrap bg-nofx-gold/10 text-nofx-gold"

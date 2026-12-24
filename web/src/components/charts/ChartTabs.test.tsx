@@ -83,4 +83,32 @@ describe('ChartTabs kline symbol selector', () => {
       )
     )
   })
+
+  it('notifies onSymbolChange when switching symbols via selector or quick input', async () => {
+    const onSymbolChange = vi.fn()
+    render(
+      <LanguageProvider>
+        <ChartTabs
+          traderId="trader-1"
+          strategyId="strat-1"
+          onSymbolChange={onSymbolChange}
+        />
+      </LanguageProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Market Chart/i }))
+    await waitFor(() =>
+      expect(strategyApi.getStrategy).toHaveBeenCalledWith('strat-1', true)
+    )
+
+    const symbolTrigger = screen.getByRole('combobox', { name: 'Symbol' })
+    fireEvent.click(symbolTrigger)
+    fireEvent.click(await screen.findByRole('option', { name: 'SOLUSDT' }))
+    expect(onSymbolChange).toHaveBeenCalledWith('SOLUSDT')
+
+    const input = screen.getByPlaceholderText('Sym')
+    fireEvent.change(input, { target: { value: 'doge' } })
+    fireEvent.submit(input.closest('form')!)
+    expect(onSymbolChange).toHaveBeenCalledWith('DOGEUSDT')
+  })
 })

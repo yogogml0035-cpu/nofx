@@ -11,9 +11,9 @@ export function LandingPage() {
   const [showLoginModal, setShowLoginModal] = useState(false)
   const [loginOverlayOpen, setLoginOverlayOpen] = useState(false)
   const [loginOverlayFeature, setLoginOverlayFeature] = useState('')
-  const { user, logout } = useAuth()
+  const { user, token, logout } = useAuth()
   const { language, setLanguage } = useLanguage()
-  const isLoggedIn = !!user
+  const isLoggedIn = !!user && !!token
 
   const handleLoginRequired = (featureName: string) => {
     setLoginOverlayFeature(featureName)

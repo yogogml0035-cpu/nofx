@@ -1,0 +1,829 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { SWRConfig } from 'swr'
+import { ConfirmDialogProvider } from '../components/common/ConfirmDialog'
+import { WorkspacePage } from './WorkspacePage'
+import { api } from '../lib/api'
+import type {
+  AccountInfo,
+  DecisionRecord,
+  Exchange,
+  Position,
+  SystemStatus,
+  TraderInfo,
+  WorkspaceCopilotSlotProps,
+  WorkspaceSummary,
+} from '../types'
+
+const h = vi.hoisted(() => ({
+  language: 'en' as 'en' | 'zh',
+  toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
+  toastError: vi.fn(),
+  comparisonTraders: [] as Array<{ trader_id: string; trader_name: string }>,
+}))
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: (...args: unknown[]) => h.toastSuccess(...args),
+    warning: (...args: unknown[]) => h.toastWarning(...args),
+    error: (...args: unknown[]) => h.toastError(...args),
+    info: vi.fn(),
+  },
+}))
+
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: () => ({
+    user: { id: 'u-1', email: 'trader@example.com' },
+    token: 'jwt-token',
+    isLoading: false,
+    logout: vi.fn(),
+  }),
+}))
+
+vi.mock('../contexts/LanguageContext', () => ({
+  useLanguage: () => ({ language: h.language, setLanguage: vi.fn() }),
+}))
+
+vi.mock('../lib/api', () => ({
+  api: {
+    getWorkspaceSummary: vi.fn(),
+    getTraders: vi.fn(),
+    getExchangeConfigs: vi.fn(),
+    getModelConfigs: vi.fn(),
+    getStatus: vi.fn(),
+    getAccount: vi.fn(),
+    getPositions: vi.fn(),
+    getLatestDecisions: vi.fn(),
+    startTrader: vi.fn(),
+    stopTrader: vi.fn(),
+    closePosition: vi.fn(),
+    getTraderConfig: vi.fn(),
+    createTrader: vi.fn(),
+    updateTrader: vi.fn(),
+  },
+}))
+
+vi.mock('../components/charts/ChartTabs', () => ({
+  ChartTabs: ({
+    traderId,
+    selectedSymbol,
+    onSymbolChange,
+  }: {
+    traderId: string
+    selectedSymbol?: string
+    onSymbolChange?: (symbol: string) => void
+  }) => (
+    <div data-testid="chart-tabs">
+      <span>chart:{traderId}</span>
+      {selectedSymbol && <span>symbol:{selectedSymbol}</span>}
+      <button type="button" onClick={() => onSymbolChange?.('ETHUSDT')}>
+        mock-switch-eth
+      </button>
+    </div>
+  ),
+}))
+
+vi.mock('../components/charts/ComparisonChart', () => ({
+  ComparisonChart: ({
+    traders,
+  }: {
+    traders: Array<{ trader_id: string; trader_name: string }>
+  }) => {
+    h.comparisonTraders = traders
+    return (
+      <div data-testid="comparison-chart">
+        Comparison ({traders.map((tr) => tr.trader_name).join(', ')})
+      </div>
+    )
+  },
+}))
+
+vi.mock('../components/trader/PositionHistory', () => ({
+  PositionHistory: ({ traderId }: { traderId: string }) => (
+    <div data-testid="position-history">PositionHistory:{traderId}</div>
+  ),
+}))
+
+vi.mock('../components/strategy/GridRiskPanel', () => ({
+  GridRiskPanel: ({ traderId }: { traderId: string }) => (
+    <div data-testid="grid-risk-panel">GridRisk:{traderId}</div>
+  ),
+}))
+
+vi.mock('../components/trader/TraderConfigModal', () => ({
+  TraderConfigModal: ({
+    isOpen,
+    isEditMode,
+    traderData,
+    onClose,
+  }: {
+    isOpen: boolean
+    isEditMode?: boolean
+    traderData?: { trader_name?: string; is_running?: boolean } | null
+    onClose: () => void
+  }) =>
+    isOpen ? (
+      <div data-testid="trader-config-modal">
+        <span>{isEditMode ? 'edit-trader-modal' : 'create-trader-modal'}</span>
+        {traderData?.trader_name && <span>{traderData.trader_name}</span>}
+        {traderData?.is_running && <span>readonly-running</span>}
+        <button type="button" onClick={onClose}>
+          close-modal
+        </button>
+      </div>
+    ) : null,
+}))
+
+const sampleSummary: WorkspaceSummary = {
+  traders: [
+    {
+      trader_id: 'stopped-1111',
+      trader_name: 'Beta',
+      is_running: false,
+      ai_model: 'qwen',
+      exchange_id: 'ex-1',
+      strategy_id: 'strat-2',
+      strategy_name: 'MeanRev',
+      total_equity: null,
+      total_pnl: null,
+      total_pnl_pct: null,
+      position_count: 0,
+      margin_used_pct: null,
+      safe_mode: false,
+      protection_alert_level: 'warning',
+      protection_alert_message: 'stale snapshot',
+      open_blocked: false,
+      snapshot_available: false,
+      last_updated_at: null,
+    },
+    {
+      trader_id: 'running-2222',
+      trader_name: 'Alpha',
+      is_running: true,
+      ai_model: 'deepseek',
+      exchange_id: 'ex-1',
+      strategy_id: 'strat-1',
+      strategy_name: 'Momentum',
+      total_equity: 12450.5,
+      total_pnl: 450.5,
+      total_pnl_pct: 3.75,
+      position_count: 2,
+      margin_used_pct: 18.5,
+      safe_mode: false,
+      protection_alert_level: 'critical',
+      protection_alert_message: 'SL missing',
+      open_blocked: true,
+      open_block_reason: 'protection unreadable',
+      snapshot_available: true,
+      last_updated_at: '2026-12-24T10:00:00Z',
+    },
+  ],
+  total_equity: 12450.5,
+  total_pnl: 450.5,
+  running_count: 1,
+  total_positions: 2,
+  alert_count: 2,
+  positions: [
+    {
+      trader_id: 'running-2222',
+      trader_name: 'Alpha',
+      symbol: 'BTCUSDT',
+      side: 'long',
+      quantity: 0.05,
+      entry_price: 96000,
+      leverage: 10,
+      entry_time: 1760000000000,
+      protection_status: 'both_active',
+      stop_loss: 94000,
+      take_profit: 101000,
+    },
+  ],
+}
+
+const sampleTraders: TraderInfo[] = [
+  {
+    trader_id: 'running-2222',
+    trader_name: 'Alpha',
+    ai_model: 'deepseek',
+    exchange_id: 'ex-1',
+    is_running: true,
+    strategy_id: 'strat-1',
+    strategy_name: 'Momentum',
+  },
+  {
+    trader_id: 'stopped-1111',
+    trader_name: 'Beta',
+    ai_model: 'qwen',
+    exchange_id: 'ex-1',
+    is_running: false,
+    strategy_id: 'strat-2',
+    strategy_name: 'MeanRev',
+  },
+]
+
+const sampleExchanges: Exchange[] = [
+  {
+    id: 'ex-1',
+    name: 'Binance',
+    exchange_type: 'binance',
+    account_name: 'Main',
+    enabled: true,
+  } as Exchange,
+]
+
+const sampleStatus: SystemStatus = {
+  trader_id: 'running-2222',
+  trader_name: 'Alpha',
+  ai_model: 'deepseek',
+  is_running: true,
+  start_time: '2026-12-24T09:00:00Z',
+  runtime_minutes: 60,
+  call_count: 14,
+  initial_balance: 12000,
+  scan_interval: '5m',
+  stop_until: '',
+  last_reset_time: '',
+  ai_provider: 'deepseek',
+  safe_mode: false,
+  protection_monitor: {
+    state: 'running',
+    ws_state: 'connected',
+    reconcile_interval_ms: 20000,
+    last_reconcile_at_ms: 1760000000000,
+    consecutive_read_errors: 0,
+    open_blocked: false,
+  },
+}
+
+const sampleAccount: AccountInfo = {
+  total_equity: 12450.5,
+  wallet_balance: 12400,
+  unrealized_profit: 50.5,
+  available_balance: 10100,
+  total_pnl: 450.5,
+  total_pnl_pct: 3.75,
+  initial_balance: 12000,
+  daily_pnl: 120,
+  position_count: 1,
+  margin_used: 2300,
+  margin_used_pct: 18.5,
+}
+
+const samplePositions: Position[] = [
+  {
+    symbol: 'BTCUSDT',
+    side: 'long',
+    entry_price: 96000,
+    mark_price: 97010,
+    quantity: 0.05,
+    leverage: 10,
+    unrealized_pnl: 50.5,
+    unrealized_pnl_pct: 1.05,
+    liquidation_price: 87000,
+    margin_used: 480,
+    entry_time_ms: 1760000000000,
+    holding_seconds: 1200,
+    entry_time_source: 'db_position',
+    protection_status: 'both_active',
+    protection_coverage_valid: true,
+    protection_captured_at_ms: Date.now(),
+    stop_loss: 94000,
+    take_profit: 101000,
+  },
+]
+
+const sampleDecisions: DecisionRecord[] = [
+  {
+    timestamp: '2026-12-24T10:00:00Z',
+    cycle_number: 14,
+    system_prompt: '',
+    input_prompt: '',
+    cot_trace: '',
+    decision_json: '',
+    account_state: {
+      total_balance: 12450.5,
+      available_balance: 10100,
+      total_unrealized_profit: 50.5,
+      position_count: 1,
+      margin_used_pct: 18.5,
+    },
+    positions: [],
+    candidate_coins: ['BTCUSDT'],
+    decisions: [
+      {
+        action: 'open_long',
+        symbol: 'BTCUSDT',
+        quantity: 0.05,
+        leverage: 10,
+        price: 96000,
+        stop_loss: 94000,
+        take_profit: 101000,
+        order_id: 1,
+        timestamp: '2026-12-24T10:00:00Z',
+        success: true,
+      },
+    ],
+    execution_log: [],
+    success: true,
+  },
+]
+
+function LocationProbe() {
+  const location = useLocation()
+  return (
+    <div data-testid="workspace-location">
+      {location.pathname}
+      {location.search}
+    </div>
+  )
+}
+
+function renderWorkspace(options?: {
+  initialPath?: string
+  renderCopilot?: (props: WorkspaceCopilotSlotProps) => React.ReactNode
+}) {
+  const { initialPath = '/workspace', renderCopilot } = options ?? {}
+  return render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <MemoryRouter initialEntries={[initialPath]}>
+        <ConfirmDialogProvider>
+          <WorkspacePage renderCopilot={renderCopilot} />
+          <LocationProbe />
+        </ConfirmDialogProvider>
+      </MemoryRouter>
+    </SWRConfig>
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  h.language = 'en'
+  h.comparisonTraders = []
+  Object.defineProperty(window, 'innerWidth', {
+    writable: true,
+    configurable: true,
+    value: 1440,
+  })
+  vi.mocked(api.getWorkspaceSummary).mockResolvedValue(sampleSummary)
+  vi.mocked(api.getTraders).mockResolvedValue(sampleTraders)
+  vi.mocked(api.getExchangeConfigs).mockResolvedValue(sampleExchanges)
+  vi.mocked(api.getModelConfigs).mockResolvedValue([])
+  vi.mocked(api.getStatus).mockResolvedValue(sampleStatus)
+  vi.mocked(api.getAccount).mockResolvedValue(sampleAccount)
+  vi.mocked(api.getPositions).mockResolvedValue(samplePositions)
+  vi.mocked(api.getLatestDecisions).mockResolvedValue(sampleDecisions)
+})
+
+describe('WorkspacePage strip, overview, and empty state', () => {
+  it('renders top overview strip running-first with PnL/fallback, positions, alerts, and quick create', async () => {
+    renderWorkspace()
+
+    const strip = await screen.findByTestId('workspace-overview-strip')
+    const capsules = within(strip).getAllByTestId('workspace-trader-capsule')
+    expect(capsules).toHaveLength(2)
+
+    // Running trader Alpha comes before stopped trader Beta
+    expect(capsules[0]).toHaveTextContent('Alpha')
+    expect(capsules[0]).toHaveTextContent('+3.75%')
+    expect(capsules[0]).toHaveTextContent('2')
+    expect(
+      within(capsules[0]).getByTestId('capsule-alert-critical')
+    ).toBeInTheDocument()
+
+    expect(capsules[1]).toHaveTextContent('Beta')
+    expect(capsules[1]).toHaveTextContent('--')
+    expect(
+      within(capsules[1]).getByTestId('capsule-alert-warning')
+    ).toBeInTheDocument()
+
+    fireEvent.click(
+      within(strip).getByRole('button', { name: /Create trader/i })
+    )
+    expect(await screen.findByTestId('trader-config-modal')).toHaveTextContent(
+      'create-trader-modal'
+    )
+  })
+
+  it('switches to All Overview, renders comparison chart + tables, and enters single trader on row click', async () => {
+    renderWorkspace()
+
+    const strip = await screen.findByTestId('workspace-overview-strip')
+    fireEvent.click(
+      within(strip).getByRole('button', { name: /All Overview/i })
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-location')).toHaveTextContent(
+        '/workspace?view=overview'
+      )
+    )
+
+    expect(await screen.findByTestId('comparison-chart')).toHaveTextContent(
+      'Alpha'
+    )
+    expect(h.comparisonTraders.map((tr) => tr.trader_id)).toEqual([
+      'running-2222',
+      'stopped-1111',
+    ])
+
+    const tradersTable = screen.getByTestId('overview-traders-table')
+    expect(within(tradersTable).getByText('Momentum')).toBeInTheDocument()
+    expect(within(tradersTable).getByText('MeanRev')).toBeInTheDocument()
+
+    const positionsTable = screen.getByTestId('overview-positions-table')
+    expect(within(positionsTable).getByText('BTCUSDT')).toBeInTheDocument()
+
+    // Clicking a trader row navigates directly into single-trader view
+    fireEvent.click(within(tradersTable).getByText('Beta'))
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-location')).toHaveTextContent(
+        '/workspace?trader=Beta-stop'
+      )
+    )
+  })
+
+  it('renders guided empty state when user has zero traders and opens copilot on Ask NOFXi', async () => {
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      traders: [],
+      total_equity: 0,
+      total_pnl: 0,
+      running_count: 0,
+      total_positions: 0,
+      alert_count: 0,
+      positions: [],
+    })
+    vi.mocked(api.getTraders).mockResolvedValue([])
+
+    const copilotSpy = vi.fn((props: WorkspaceCopilotSlotProps) => (
+      <div data-testid="custom-copilot">
+        {props.open ? 'open' : 'closed'} | {props.pendingAsk?.prompt ?? 'none'}
+      </div>
+    ))
+
+    renderWorkspace({ renderCopilot: copilotSpy })
+
+    expect(
+      await screen.findByRole('heading', { name: /Create your first trader/i })
+    ).toBeInTheDocument()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Create first trader/i })
+    )
+    expect(await screen.findByTestId('trader-config-modal')).toHaveTextContent(
+      'create-trader-modal'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'close-modal' }))
+
+    fireEvent.click(screen.getByRole('button', { name: /Ask NOFXi/i }))
+    await waitFor(() =>
+      expect(screen.getByTestId('custom-copilot')).toHaveTextContent(
+        /Help me set up my first trader/i
+      )
+    )
+  })
+})
+
+describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge', () => {
+  it('renders identity header, operational alerts, 4 metrics, full-width ChartTabs, GridRiskPanel, and opens read-only config for running trader', async () => {
+    vi.mocked(api.getStatus).mockResolvedValue({
+      ...sampleStatus,
+      strategy_type: 'grid_trading',
+      grid_symbol: 'BTCUSDT',
+      safe_mode: true,
+      safe_mode_reason: 'exchange read error',
+      protection_monitor: {
+        state: 'degraded',
+        ws_state: 'reconnecting',
+        reconcile_interval_ms: 20000,
+        last_reconcile_at_ms: 1760000000000,
+        consecutive_read_errors: 2,
+        open_blocked: true,
+        open_block_reason: 'protection unreadable',
+        alert_level: 'critical',
+      },
+    })
+    vi.mocked(api.getTraderConfig).mockResolvedValue({
+      trader_id: 'running-2222',
+      trader_name: 'Alpha',
+      ai_model: 'deepseek',
+      exchange_id: 'ex-1',
+      is_cross_margin: true,
+      scan_interval_minutes: 5,
+      initial_balance: 12000,
+      is_running: true,
+    })
+
+    const observedFocus: Array<WorkspaceCopilotSlotProps['focusContext']> = []
+    renderWorkspace({
+      renderCopilot: (props) => {
+        observedFocus.push(props.focusContext)
+        return (
+          <div data-testid="focus-probe">
+            {props.focusContext.trader_name}|{props.focusContext.strategy_name}|
+            {props.focusContext.active_symbol ?? 'none'}
+          </div>
+        )
+      },
+    })
+
+    expect(
+      await screen.findByRole('heading', { name: /Alpha/ })
+    ).toBeInTheDocument()
+
+    const statusBar = screen.getByTestId('workspace-status-bar')
+    expect(statusBar).toHaveTextContent('SAFE MODE')
+    expect(statusBar).toHaveTextContent('exchange read error')
+    expect(statusBar).toHaveTextContent('PROT: degraded (WS:reconnecting)')
+    expect(statusBar).toHaveTextContent('OPENS BLOCKED: protection unreadable')
+
+    for (const label of [
+      'Total Equity',
+      'Available Balance',
+      'Total P&L',
+      'Positions',
+    ]) {
+      expect(screen.getByText(label)).toBeInTheDocument()
+    }
+
+    expect(screen.getByTestId('chart-tabs')).toHaveTextContent(
+      'chart:running-2222'
+    )
+    expect(screen.getByTestId('grid-risk-panel')).toHaveTextContent(
+      'GridRisk:running-2222'
+    )
+
+    // Chart symbol change syncs active_symbol into copilot focusContext
+    fireEvent.click(screen.getByRole('button', { name: 'mock-switch-eth' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+        'Alpha|Momentum|ETHUSDT'
+      )
+    )
+
+    // Edit shortcut opens TraderConfigModal in read-only mode for running trader
+    fireEvent.click(screen.getByRole('button', { name: /View Config/i }))
+    await waitFor(() =>
+      expect(api.getTraderConfig).toHaveBeenCalledWith('running-2222')
+    )
+    const modal = await screen.findByTestId('trader-config-modal')
+    expect(modal).toHaveTextContent('edit-trader-modal')
+    expect(modal).toHaveTextContent('readonly-running')
+  })
+
+  it('switches bottom 3 tabs and triggers Ask NOFXi from position row and decision card with context', async () => {
+    const receivedAsks: Array<{
+      prompt: string
+      active_symbol?: string
+    }> = []
+
+    renderWorkspace({
+      renderCopilot: (props) => {
+        if (props.pendingAsk) {
+          receivedAsks.push({
+            prompt: props.pendingAsk.prompt,
+            active_symbol:
+              props.pendingAsk.focus?.active_symbol ??
+              props.focusContext.active_symbol,
+          })
+        }
+        return (
+          <div data-testid="copilot-slot">
+            <span>{props.open ? 'open' : 'closed'}</span>
+            <span>{props.focusContext.active_symbol ?? ''}</span>
+            <span>{props.pendingAsk?.prompt ?? ''}</span>
+          </div>
+        )
+      },
+    })
+
+    // Close copilot first so we verify Ask NOFXi opens it
+    fireEvent.click(screen.getByRole('button', { name: /Close NOFXi/i }))
+    expect(screen.queryByTestId('copilot-slot')).toBeNull()
+
+    // Tab 1: Current Positions
+    const positionsTab = await screen.findByRole('tab', {
+      name: /Current Positions \(1\)/i,
+    })
+    expect(positionsTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('BTCUSDT')).toBeInTheDocument()
+
+    // Click Ask NOFXi on position row -> opens copilot with prompt + BTCUSDT
+    const askButtons = screen.getAllByRole('button', { name: /Ask NOFXi/i })
+    fireEvent.click(askButtons[0])
+
+    const copilot = await screen.findByTestId('copilot-slot')
+    expect(copilot).toHaveTextContent('BTCUSDT')
+    expect(receivedAsks.at(-1)?.active_symbol).toBe('BTCUSDT')
+
+    // Close copilot again before testing decision card Ask NOFXi
+    fireEvent.click(screen.getByRole('button', { name: /Close NOFXi/i }))
+    expect(screen.queryByTestId('copilot-slot')).toBeNull()
+
+    // Tab 2: Recent Decisions
+    fireEvent.click(screen.getByRole('tab', { name: /Recent Decisions/i }))
+    expect(await screen.findByText(/Cycle #14/i)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Ask NOFXi/i }))
+    const copilotAfterDecision = await screen.findByTestId('copilot-slot')
+    expect(copilotAfterDecision).toHaveTextContent('#14')
+    expect(receivedAsks.at(-1)?.active_symbol).toBe('BTCUSDT')
+
+    // Tab 3: Position History
+    fireEvent.click(screen.getByRole('tab', { name: /Position History/i }))
+    expect(await screen.findByTestId('position-history')).toHaveTextContent(
+      'PositionHistory:running-2222'
+    )
+  })
+
+  it('toggles copilot panel via Cmd/Ctrl+K and closes narrow drawer on Escape', async () => {
+    renderWorkspace()
+    expect(await screen.findByTestId('workspace-copilot-panel')).toBeVisible()
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    expect(await screen.findByTestId('workspace-copilot-panel')).toBeVisible()
+
+    // Switch to narrow viewport: Escape closes drawer
+    Object.defineProperty(window, 'innerWidth', {
+      writable: true,
+      configurable: true,
+      value: 900,
+    })
+    fireEvent(window, new Event('resize'))
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+    )
+  })
+
+  it('exposes onRefreshScopes that revalidates targeted SWR scopes', async () => {
+    let refreshFn: WorkspaceCopilotSlotProps['onRefreshScopes'] | undefined
+    renderWorkspace({
+      renderCopilot: (props) => {
+        refreshFn = props.onRefreshScopes
+        return <div data-testid="refresh-slot" />
+      },
+    })
+
+    await screen.findByRole('heading', { name: /Alpha/ })
+    const summaryBefore = vi.mocked(api.getWorkspaceSummary).mock.calls.length
+    const statusBefore = vi.mocked(api.getStatus).mock.calls.length
+    const positionsBefore = vi.mocked(api.getPositions).mock.calls.length
+
+    await refreshFn?.(['workspace_summary', 'status', 'positions'])
+
+    await waitFor(() => {
+      expect(
+        vi.mocked(api.getWorkspaceSummary).mock.calls.length
+      ).toBeGreaterThan(summaryBefore)
+      expect(vi.mocked(api.getStatus).mock.calls.length).toBeGreaterThan(
+        statusBefore
+      )
+      expect(vi.mocked(api.getPositions).mock.calls.length).toBeGreaterThan(
+        positionsBefore
+      )
+    })
+  })
+})
+
+describe('WorkspacePage safe start/stop controls', () => {
+  it('requires confirmation before stopping a running trader and shows InFlightOrderStopWarning', async () => {
+    const inFlightWarning =
+      'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.'
+    vi.mocked(api.stopTrader).mockResolvedValue({
+      message: 'Trader stopped',
+      warning: inFlightWarning,
+    })
+
+    renderWorkspace()
+    const stopBtn = await screen.findByRole('button', { name: /^Stop$/i })
+
+    // First click opens confirm dialog; stopTrader is not called yet
+    fireEvent.click(stopBtn)
+    expect(
+      await screen.findByText(/Stop running trader\?/i)
+    ).toBeInTheDocument()
+    expect(api.stopTrader).not.toHaveBeenCalled()
+
+    // Cancelling leaves trader untouched
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }))
+    await waitFor(() =>
+      expect(screen.queryByText(/Stop running trader\?/i)).toBeNull()
+    )
+    expect(api.stopTrader).not.toHaveBeenCalled()
+
+    // Confirming executes stopTrader, shows Stopped + warning toasts, and refreshes
+    const summaryCallsBefore = vi.mocked(api.getWorkspaceSummary).mock.calls
+      .length
+    fireEvent.click(stopBtn)
+    fireEvent.click(
+      await screen.findByRole('button', { name: /^Stop Trader$/i })
+    )
+
+    await waitFor(() =>
+      expect(api.stopTrader).toHaveBeenCalledWith('running-2222')
+    )
+    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('Stopped'))
+    expect(h.toastWarning).toHaveBeenCalledWith(inFlightWarning)
+    await waitFor(() =>
+      expect(
+        vi.mocked(api.getWorkspaceSummary).mock.calls.length
+      ).toBeGreaterThan(summaryCallsBefore)
+    )
+  })
+
+  it('starts a stopped trader, surfaces warnings via toast.warning, and blocks rapid double-click via re-entrancy lock', async () => {
+    let resolveStart: (() => void) | undefined
+    vi.mocked(api.startTrader).mockReturnValue(
+      new Promise((resolve) => {
+        resolveStart = () =>
+          resolve({ warnings: ['Context tight', 'Low balance'] })
+      })
+    )
+    vi.mocked(api.getStatus).mockResolvedValue({
+      ...sampleStatus,
+      trader_id: 'stopped-1111',
+      trader_name: 'Beta',
+      is_running: false,
+    })
+
+    renderWorkspace({ initialPath: '/workspace?trader=Beta-stop' })
+    const startBtn = await screen.findByRole('button', { name: /^Start$/i })
+
+    // Rapid double click
+    fireEvent.click(startBtn)
+    fireEvent.click(startBtn)
+
+    expect(api.startTrader).toHaveBeenCalledTimes(1)
+    expect(api.startTrader).toHaveBeenCalledWith('stopped-1111')
+
+    resolveStart?.()
+    await waitFor(() =>
+      expect(h.toastWarning).toHaveBeenCalledWith('Context tight；Low balance')
+    )
+    expect(h.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('shows plain Started toast when starting succeeds with no warnings and supports manual close confirmation', async () => {
+    vi.mocked(api.startTrader).mockResolvedValue({ message: 'started' })
+    vi.mocked(api.getStatus).mockResolvedValue({
+      ...sampleStatus,
+      trader_id: 'stopped-1111',
+      trader_name: 'Beta',
+      is_running: false,
+    })
+
+    const { unmount } = renderWorkspace({
+      initialPath: '/workspace?trader=Beta-stop',
+    })
+    fireEvent.click(await screen.findByRole('button', { name: /^Start$/i }))
+    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('Started'))
+    expect(h.toastWarning).not.toHaveBeenCalled()
+    unmount()
+
+    vi.mocked(api.getStatus).mockResolvedValue(sampleStatus)
+    vi.mocked(api.closePosition).mockResolvedValue({ message: 'closed' })
+
+    const { container } = renderWorkspace()
+    expect(container.querySelectorAll('select')).toHaveLength(0)
+
+    const closeBtn = await screen.findByRole('button', { name: /^Close$/i })
+    fireEvent.click(closeBtn)
+    expect(api.closePosition).not.toHaveBeenCalled()
+
+    fireEvent.click(await screen.findByRole('button', { name: /^Confirm$/i }))
+    await waitFor(() =>
+      expect(api.closePosition).toHaveBeenCalledWith(
+        'running-2222',
+        'BTCUSDT',
+        'LONG'
+      )
+    )
+  })
+
+  it('displays queued Ask NOFXi prompt and focus badges inside the default WorkspaceCopilotShell', async () => {
+    renderWorkspace()
+
+    const askBtn = await screen.findByRole('button', { name: /Ask NOFXi/i })
+    fireEvent.click(askBtn)
+
+    const focusBox = await screen.findByTestId('copilot-focus-summary')
+    expect(focusBox).toHaveTextContent('Alpha')
+    expect(focusBox).toHaveTextContent('Momentum')
+    expect(focusBox).toHaveTextContent('BTCUSDT')
+
+    const promptBox = await screen.findByTestId('copilot-queued-prompt')
+    expect(promptBox).toHaveTextContent('BTCUSDT')
+  })
+})

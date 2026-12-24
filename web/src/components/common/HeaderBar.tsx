@@ -72,22 +72,15 @@ export default function HeaderBar({
 
   const tabs: { page: Page; path: string; label: string; auth: boolean }[] = [
     {
-      page: 'data',
-      path: ROUTES.data,
-      label: t('dataNav', language),
-      auth: false,
+      page: 'workspace',
+      path: ROUTES.workspace,
+      label: t('workspaceNav', language),
+      auth: true,
     },
     {
       page: 'traders',
       path: ROUTES.traders,
       label: t('configNav', language),
-      auth: true,
-    },
-    { page: 'agent', path: ROUTES.agent, label: 'Agent (Beta)', auth: false },
-    {
-      page: 'trader',
-      path: ROUTES.dashboard,
-      label: t('dashboardNav', language),
       auth: true,
     },
     {
@@ -97,10 +90,10 @@ export default function HeaderBar({
       auth: true,
     },
     {
-      page: 'competition',
-      path: ROUTES.competition,
-      label: t('realtimeNav', language),
-      auth: true,
+      page: 'data',
+      path: ROUTES.data,
+      label: t('dataNav', language),
+      auth: false,
     },
     {
       page: 'faq',
@@ -125,7 +118,7 @@ export default function HeaderBar({
       <div className="nofx-navigation-inner">
         <button
           className="nofx-home"
-          onClick={() => navigate(ROUTES.home)}
+          onClick={() => navigate(isLoggedIn ? ROUTES.workspace : ROUTES.home)}
           aria-label="NOFX home"
         >
           <BrandLogo />
