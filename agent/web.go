@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -183,12 +184,136 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 	writeSSE(rw, flusher, "done", resp)
 }
 
-// writeSSE writes a single SSE event.
+// writeSSE writes a single SSE event. Structured JSON events such as
+// action_proposal are emitted as compact single-line JSON objects so clients
+// decode them with a single JSON.parse(rawData).
 func writeSSE(w http.ResponseWriter, flusher http.Flusher, event, data string) {
-	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, sseEscape(data))
+	payload := sseEscape(data)
+	if event == StreamEventActionProposal && json.Valid([]byte(data)) {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(data)); err == nil {
+			payload = compact.String()
+		}
+	}
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload)
 	if flusher != nil {
 		flusher.Flush()
 	}
+}
+
+func extractProposalIDFromPath(path, suffix string) string {
+	const prefix = "/api/agent/proposals/"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+		return ""
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
+	id = strings.TrimSpace(id)
+	if id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	return id
+}
+
+func writeProposalError(rw http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrProposalNotFound):
+		writeJSON(rw, http.StatusNotFound, map[string]string{
+			"error": "action proposal not found",
+			"code":  "PROPOSAL_NOT_FOUND",
+		})
+	case errors.Is(err, ErrProposalForbidden):
+		writeJSON(rw, http.StatusForbidden, map[string]string{
+			"error": "action proposal does not belong to current user",
+			"code":  "PROPOSAL_FORBIDDEN",
+		})
+	case errors.Is(err, ErrProposalExpired):
+		writeJSON(rw, http.StatusGone, map[string]string{
+			"error": "action proposal has expired",
+			"code":  "PROPOSAL_EXPIRED",
+		})
+	case errors.Is(err, ErrProposalAlreadyResolved):
+		writeJSON(rw, http.StatusConflict, map[string]string{
+			"error": "action proposal has already been resolved",
+			"code":  "PROPOSAL_ALREADY_RESOLVED",
+		})
+	case errors.Is(err, ErrProposalInvalidOption):
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+			"code":  "PROPOSAL_INVALID_OPTION",
+		})
+	case errors.Is(err, ErrProposalValidation):
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+			"code":  "PROPOSAL_VALIDATION_FAILED",
+		})
+	default:
+		writeJSON(rw, http.StatusInternalServerError, map[string]string{
+			"error": "failed to process action proposal",
+			"code":  "PROPOSAL_INTERNAL_ERROR",
+		})
+	}
+}
+
+// HandleConfirmProposal handles POST /api/agent/proposals/:id/confirm.
+func (w *WebHandler) HandleConfirmProposal(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	proposalID := extractProposalIDFromPath(r.URL.Path, "/confirm")
+	if proposalID == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "proposal id required"})
+		return
+	}
+
+	var req struct {
+		Option         string `json:"option"`
+		TargetTraderID string `json:"target_trader_id"`
+		Lang           string `json:"lang"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+			return
+		}
+	}
+
+	res, err := w.agent.ConfirmProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Option, req.TargetTraderID, req.Lang)
+	if err != nil {
+		writeProposalError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, res)
+}
+
+// HandleCancelProposal handles POST /api/agent/proposals/:id/cancel.
+func (w *WebHandler) HandleCancelProposal(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	proposalID := extractProposalIDFromPath(r.URL.Path, "/cancel")
+	if proposalID == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "proposal id required"})
+		return
+	}
+
+	var req struct {
+		Lang string `json:"lang"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+			return
+		}
+	}
+
+	res, err := w.agent.CancelProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Lang)
+	if err != nil {
+		writeProposalError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, res)
 }
 
 // sseEscape escapes newlines in SSE data (each line needs a "data: " prefix).

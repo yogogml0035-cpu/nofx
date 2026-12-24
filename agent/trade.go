@@ -1097,7 +1097,7 @@ func (a *Agent) handleTradeConfirmation(ctx context.Context, userID int64, text,
 		}
 	}
 
-	if tradeID == "" {
+	if tradeID == "" || strings.HasPrefix(strings.ToLower(tradeID), "prop_") {
 		return "", false
 	}
 

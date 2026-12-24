@@ -37,6 +37,7 @@ type Agent struct {
 	logger              *slog.Logger
 	history             *chatHistory
 	pending             *pendingTrades
+	proposals           *actionProposalStore
 	stopCh              chan struct{} // signals background goroutines to stop
 	setupStates         sync.Map
 	flowLocks           sync.Map
@@ -73,7 +74,7 @@ func New(tm *manager.TraderManager, st *store.Store, cfg *Config, logger *slog.L
 	if cfg == nil {
 		cfg = DefaultConfig()
 	}
-	return &Agent{traderManager: tm, store: st, config: cfg, logger: logger, history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(), stopCh: make(chan struct{})}
+	return &Agent{traderManager: tm, store: st, config: cfg, logger: logger, history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(), proposals: newActionProposalStore(), stopCh: make(chan struct{})}
 }
 
 func (a *Agent) SetAIClient(c mcp.AIClient) {
@@ -385,6 +386,9 @@ func (a *Agent) handleMessageForStoreUser(ctx context.Context, storeUserID strin
 	if reply, handled := a.handleTradeConfirmation(ctx, userID, text, lang); handled {
 		return reply, nil
 	}
+	if reply, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
+		return reply, nil
+	}
 
 	// Everything else goes through the planner and tool system.
 	return a.thinkAndAct(ctx, storeUserID, userID, lang, text)
@@ -433,6 +437,12 @@ func (a *Agent) handleMessageStreamForStoreUser(ctx context.Context, storeUserID
 		}
 		return reply, nil
 	}
+	if reply, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
+		if onEvent != nil {
+			emitStreamText(onEvent, reply)
+		}
+		return reply, nil
+	}
 	return a.thinkAndActStream(ctx, storeUserID, userID, lang, text, onEvent)
 }
 
@@ -447,6 +457,9 @@ func (a *Agent) clearConversationState(userID int64) {
 	a.clearSkillSession(userID)
 	a.clearActiveSkillSession(userID)
 	a.clearPendingProposalSession(userID)
+	if a.proposals != nil {
+		a.proposals.CancelBySessionUser(userID)
+	}
 	a.clearWorkflowSession(userID)
 	a.clearExecutionState(userID)
 	a.clearReferenceMemory(userID)
@@ -461,8 +474,9 @@ const (
 	StreamEventStepStart    = "step_start"
 	StreamEventStepComplete = "step_complete"
 	StreamEventReplan       = "replan"
-	StreamEventTool         = "tool"  // Tool is being called (shows status to user)
-	StreamEventDelta        = "delta" // Text chunk from LLM streaming
+	StreamEventTool           = "tool"            // Tool is being called (shows status to user)
+	StreamEventActionProposal = "action_proposal" // Structured pending write-action confirmation proposal
+	StreamEventDelta          = "delta"           // Text chunk from LLM streaming
 	StreamEventDone         = "done"  // Stream complete
 	StreamEventError        = "error" // Error occurred
 )
@@ -549,6 +563,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - 当用户要求配置交易所、绑定 API Key、修改交易所账户时，优先使用 manage_exchange_config
 - 当用户要求配置大模型、设置 API Key、切换模型、修改模型地址时，优先使用 manage_model_config
 - 当用户要求创建、修改、删除、启动、停止交易员时，优先使用 manage_trader
+- **写操作两阶段确认**：manage_strategy（update/delete）与 manage_trader（update/start/stop/delete）受后端硬门禁保护，调用后返回 pending_confirmation 并向前端推送确认卡片；绝不可在用户确认前宣称修改、删除或启停已生效
 - **缺字段时优先用合理默认值，不要逐项追问** — 创建策略/交易员时，凡是有行业常识默认值的字段（杠杆、周期、风控比例、名称等）直接预填，调用工具，然后把"我帮你默认了 X、Y、Z"放进回复让用户确认或修改。只有无法合理默认的字段（如 API Key、交易所选择）才需要追问，且一次问完所有缺失项，不要一轮问一个。
 - **在这些工具存在时，不要说“系统没有这个能力”**
 - 对敏感信息（API Key、Secret、Private Key）只保存，不要在最终回复中完整回显
@@ -651,6 +666,7 @@ You can call these tools to take action:
 - When the user wants to bind or edit an exchange account, prefer manage_exchange_config
 - When the user wants to bind or edit an AI model, prefer manage_model_config
 - When the user wants to create, edit, delete, start, or stop a trader, prefer manage_trader
+- **Two-phase write confirmation**: manage_strategy (update/delete) and manage_trader (update/start/stop/delete) are protected by a backend hard gate that returns pending_confirmation and pushes a confirmation card; NEVER claim the change, deletion, or start/stop has taken effect before the user confirms
 - When the user wants to add, remove, or inspect monitored coins, prefer get_watchlist / manage_watchlist
 - **Prefer sensible defaults over field-by-field interrogation** — when creating strategies/traders, prefill any field with an industry-standard default (leverage, timeframes, risk ratios, names), call the tool, then list "I defaulted X, Y, Z" in the reply for the user to confirm or adjust. Only ask for fields that cannot be reasonably defaulted (API keys, exchange choice), and ask for ALL missing ones in a single question — never one per turn.
 - **Do not claim the system lacks these capabilities when the tools exist**

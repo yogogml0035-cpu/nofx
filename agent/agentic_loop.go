@@ -160,6 +160,7 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 	}
 
 	ctx = ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
+	ctx = withProposalEventEmitter(ctx, onEvent)
 
 	messages := []mcp.Message{mcp.NewSystemMessage(a.buildSystemPromptForStoreUser(lang, storeUserID))}
 	if wcPrompt := formatWorkspaceContextForPrompt(lang, WorkspaceContextFromContext(ctx)); wcPrompt != "" {
