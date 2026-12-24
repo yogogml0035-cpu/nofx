@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { DecisionCard } from './DecisionCard'
 import type { DecisionRecord } from '../../types'
@@ -294,5 +294,23 @@ describe('DecisionCard semantic status and details drawer', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close details' }))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('invokes onAskNofxi when provided and omits the button otherwise', () => {
+    const { rerender } = render(
+      <DecisionCard language="en" decision={baseDecision} />
+    )
+    expect(screen.queryByRole('button', { name: /Ask NOFXi/i })).toBeNull()
+
+    const onAskNofxi = vi.fn()
+    rerender(
+      <DecisionCard
+        language="en"
+        decision={baseDecision}
+        onAskNofxi={onAskNofxi}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Ask NOFXi/i }))
+    expect(onAskNofxi).toHaveBeenCalledWith(baseDecision)
   })
 })

@@ -15,6 +15,7 @@ import type { TraderInfo, Exchange } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
 import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
+import { buildWorkspacePath, getTraderSlug } from '../../router/paths'
 import {
   getModelDisplayName,
   getExchangeDisplayName,
@@ -40,10 +41,6 @@ interface TradersListProps {
   onNavigate: (path: string) => void
   onEditTrader: (traderId: string) => void
   onToggleTrader: (traderId: string, running: boolean) => void
-  onToggleCompetition: (
-    traderId: string,
-    currentShowInCompetition: boolean
-  ) => void
   onDeleteTrader: (traderId: string) => void
   onToggleTraderAddress: (traderId: string) => void
   onCopyAddress: (id: string, address: string) => void
@@ -66,7 +63,6 @@ export function TradersList({
   onNavigate,
   onEditTrader,
   onToggleTrader,
-  onToggleCompetition,
   onDeleteTrader,
   onToggleTraderAddress,
   onCopyAddress,
@@ -108,7 +104,6 @@ export function TradersList({
               onNavigate={onNavigate}
               onEditTrader={onEditTrader}
               onToggleTrader={onToggleTrader}
-              onToggleCompetition={onToggleCompetition}
               onDeleteTrader={onDeleteTrader}
               onToggleTraderAddress={onToggleTraderAddress}
               onCopyAddress={onCopyAddress}
@@ -194,7 +189,6 @@ function TraderRow({
   onNavigate,
   onEditTrader,
   onToggleTrader,
-  onToggleCompetition,
   onDeleteTrader,
   onToggleTraderAddress,
   onCopyAddress,
@@ -209,10 +203,6 @@ function TraderRow({
   onNavigate: (path: string) => void
   onEditTrader: (traderId: string) => void
   onToggleTrader: (traderId: string, running: boolean) => void
-  onToggleCompetition: (
-    traderId: string,
-    currentShowInCompetition: boolean
-  ) => void
   onDeleteTrader: (traderId: string) => void
   onToggleTraderAddress: (traderId: string) => void
   onCopyAddress: (id: string, address: string) => void
@@ -323,8 +313,9 @@ function TraderRow({
               if (onTraderSelect) {
                 onTraderSelect(trader.trader_id)
               } else {
-                const slug = `${trader.trader_name}-${trader.trader_id.slice(0, 4)}`
-                onNavigate(`/dashboard?trader=${encodeURIComponent(slug)}`)
+                onNavigate(
+                  buildWorkspacePath({ traderSlug: getTraderSlug(trader) })
+                )
               }
             }}
             className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 flex items-center gap-1 whitespace-nowrap bg-nofx-gold/10 text-nofx-gold"
@@ -363,31 +354,6 @@ function TraderRow({
               <Loader2 className="w-3 h-3 md:w-4 md:h-4 animate-spin" />
             )}
             {displayedRunning ? t('stop', language) : t('start', language)}
-          </button>
-
-          <button
-            onClick={() =>
-              onToggleCompetition(
-                trader.trader_id,
-                trader.show_in_competition ?? true
-              )
-            }
-            className={`px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap flex items-center gap-1 ${
-              trader.show_in_competition !== false
-                ? 'bg-nofx-success/10 text-nofx-success'
-                : 'bg-nofx-text-muted/10 text-nofx-text-muted'
-            }`}
-            title={
-              trader.show_in_competition !== false
-                ? '在竞技场显示'
-                : '在竞技场隐藏'
-            }
-          >
-            {trader.show_in_competition !== false ? (
-              <Eye className="w-3 h-3 md:w-4 md:h-4" />
-            ) : (
-              <EyeOff className="w-3 h-3 md:w-4 md:h-4" />
-            )}
           </button>
 
           <button

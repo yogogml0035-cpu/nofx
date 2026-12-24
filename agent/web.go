@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,10 +74,11 @@ func (w *WebHandler) HandleChat(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Message string `json:"message"`
-		UserID  int64  `json:"user_id"`
-		UserKey string `json:"user_key"`
-		Lang    string `json:"lang"`
+		Message          string            `json:"message"`
+		UserID           int64             `json:"user_id"`
+		UserKey          string            `json:"user_key"`
+		Lang             string            `json:"lang"`
+		WorkspaceContext *WorkspaceContext `json:"workspace_context,omitempty"`
 	}
 	// Limit request body to 64KB to prevent abuse
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
@@ -97,6 +99,9 @@ func (w *WebHandler) HandleChat(rw http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 	defer cancel()
+	if req.WorkspaceContext != nil {
+		ctx = WithWorkspaceContext(ctx, req.WorkspaceContext)
+	}
 
 	resp, err := w.agent.HandleMessageForStoreUser(ctx, storeUserIDFromContext(r.Context()), req.UserID, msg)
 	if err != nil {
@@ -116,10 +121,11 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Message string `json:"message"`
-		UserID  int64  `json:"user_id"`
-		UserKey string `json:"user_key"`
-		Lang    string `json:"lang"`
+		Message          string            `json:"message"`
+		UserID           int64             `json:"user_id"`
+		UserKey          string            `json:"user_key"`
+		Lang             string            `json:"lang"`
+		WorkspaceContext *WorkspaceContext `json:"workspace_context,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSON(rw, 400, map[string]string{"error": "invalid request"})
@@ -152,6 +158,9 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
+	if req.WorkspaceContext != nil {
+		ctx = WithWorkspaceContext(ctx, req.WorkspaceContext)
+	}
 
 	resp, err := w.agent.HandleMessageStreamForStoreUser(ctx, storeUserIDFromContext(r.Context()), req.UserID, msg, func(event, data string) {
 		if ctx.Err() != nil {
@@ -175,12 +184,158 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 	writeSSE(rw, flusher, "done", resp)
 }
 
-// writeSSE writes a single SSE event.
-func writeSSE(w http.ResponseWriter, flusher http.Flusher, event, data string) {
-	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, sseEscape(data))
+func isRawJSONSSEEvent(event string) bool {
+	switch event {
+	case StreamEventActionProposal, StreamEventActionProposalResolved:
+		return true
+	default:
+		return false
+	}
+}
+
+func writeSSEFrame(w http.ResponseWriter, flusher http.Flusher, event, payload string) {
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload)
 	if flusher != nil {
 		flusher.Flush()
 	}
+}
+
+func writeSSEText(w http.ResponseWriter, flusher http.Flusher, event, text string) {
+	writeSSEFrame(w, flusher, event, sseEscape(text))
+}
+
+func writeSSEJSON(w http.ResponseWriter, flusher http.Flusher, event, rawJSON string) {
+	if json.Valid([]byte(rawJSON)) {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(rawJSON)); err == nil {
+			writeSSEFrame(w, flusher, event, compact.String())
+			return
+		}
+	}
+	writeSSEText(w, flusher, event, rawJSON)
+}
+
+func writeSSE(w http.ResponseWriter, flusher http.Flusher, event, data string) {
+	if isRawJSONSSEEvent(event) {
+		writeSSEJSON(w, flusher, event, data)
+		return
+	}
+	writeSSEText(w, flusher, event, data)
+}
+
+func extractProposalIDFromPath(path, suffix string) string {
+	const prefix = "/api/agent/proposals/"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+		return ""
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
+	id = strings.TrimSpace(id)
+	if id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	return id
+}
+
+func writeProposalError(rw http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrProposalNotFound):
+		writeJSON(rw, http.StatusNotFound, map[string]string{
+			"error": "action proposal not found",
+			"code":  "PROPOSAL_NOT_FOUND",
+		})
+	case errors.Is(err, ErrProposalForbidden):
+		writeJSON(rw, http.StatusForbidden, map[string]string{
+			"error": "action proposal does not belong to current user",
+			"code":  "PROPOSAL_FORBIDDEN",
+		})
+	case errors.Is(err, ErrProposalExpired):
+		writeJSON(rw, http.StatusGone, map[string]string{
+			"error": "action proposal has expired",
+			"code":  "PROPOSAL_EXPIRED",
+		})
+	case errors.Is(err, ErrProposalAlreadyResolved):
+		writeJSON(rw, http.StatusConflict, map[string]string{
+			"error": "action proposal has already been resolved",
+			"code":  "PROPOSAL_ALREADY_RESOLVED",
+		})
+	case errors.Is(err, ErrProposalInvalidOption):
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+			"code":  "PROPOSAL_INVALID_OPTION",
+		})
+	case errors.Is(err, ErrProposalValidation):
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+			"code":  "PROPOSAL_VALIDATION_FAILED",
+		})
+	default:
+		writeJSON(rw, http.StatusInternalServerError, map[string]string{
+			"error": "failed to process action proposal",
+			"code":  "PROPOSAL_INTERNAL_ERROR",
+		})
+	}
+}
+
+// HandleConfirmProposal handles POST /api/agent/proposals/:id/confirm.
+func (w *WebHandler) HandleConfirmProposal(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	proposalID := extractProposalIDFromPath(r.URL.Path, "/confirm")
+	if proposalID == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "proposal id required"})
+		return
+	}
+
+	var req struct {
+		Option         string `json:"option"`
+		TargetTraderID string `json:"target_trader_id"`
+		Lang           string `json:"lang"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+			return
+		}
+	}
+
+	res, err := w.agent.ConfirmProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Option, req.TargetTraderID, req.Lang)
+	if err != nil {
+		writeProposalError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, res)
+}
+
+// HandleCancelProposal handles POST /api/agent/proposals/:id/cancel.
+func (w *WebHandler) HandleCancelProposal(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	proposalID := extractProposalIDFromPath(r.URL.Path, "/cancel")
+	if proposalID == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "proposal id required"})
+		return
+	}
+
+	var req struct {
+		Lang string `json:"lang"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+			return
+		}
+	}
+
+	res, err := w.agent.CancelProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Lang)
+	if err != nil {
+		writeProposalError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, res)
 }
 
 // sseEscape escapes newlines in SSE data (each line needs a "data: " prefix).

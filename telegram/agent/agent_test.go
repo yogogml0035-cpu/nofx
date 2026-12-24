@@ -437,3 +437,29 @@ func TestToolCallIDPropagated(t *testing.T) {
 		t.Fatalf("tool result with ToolCallID='call-xyz-123' not found in messages: %+v", llm.lastMsgs)
 	}
 }
+
+func TestBotAPIAllowlistExcludesRetiredCompetitionRoutes(t *testing.T) {
+	disallowed := [][2]string{
+		{"GET", "/api/traders"},
+		{"GET", "/api/competition"},
+		{"GET", "/api/top-traders"},
+		{"GET", "/api/traders/abc/public-config"},
+		{"PUT", "/api/traders/abc/competition"},
+	}
+	for _, tc := range disallowed {
+		if isPathAllowed(tc[0], tc[1]) {
+			t.Errorf("retired competition route %s %s must not be in botAPIAllowlist", tc[0], tc[1])
+		}
+	}
+
+	allowed := [][2]string{
+		{"GET", "/api/workspace/summary"},
+		{"POST", "/api/workspace/equity-history-batch"},
+		{"GET", "/api/equity-history"},
+	}
+	for _, tc := range allowed {
+		if !isPathAllowed(tc[0], tc[1]) {
+			t.Errorf("authenticated workspace route %s %s should be in botAPIAllowlist", tc[0], tc[1])
+		}
+	}
+}

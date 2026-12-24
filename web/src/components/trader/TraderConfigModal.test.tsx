@@ -28,7 +28,6 @@ const existingTrader: TraderConfigData = {
   exchange_id: 'exchange-1',
   strategy_id: 'strategy-1',
   is_cross_margin: true,
-  show_in_competition: true,
   scan_interval_minutes: 3,
   initial_balance: 107.5,
   is_running: false,
@@ -265,7 +264,6 @@ describe('TraderConfigModal – scan cadence', () => {
     id: 'strategy-1',
     name: 'cadence strategy',
     description: '',
-    is_active: true,
     is_default: false,
     created_at: '',
     updated_at: '',
@@ -336,7 +334,6 @@ describe('TraderConfigModal – scan cadence', () => {
             id: 'strategy-1',
             name: 'grid',
             description: '',
-            is_active: true,
             is_default: false,
             created_at: '',
             updated_at: '',
@@ -372,83 +369,42 @@ describe('TraderConfigModal – scan cadence', () => {
   })
 })
 
-describe('TraderConfigModal – competition visibility', () => {
+describe('TraderConfigModal – competition toggle removed & form reload', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('keeps the user choice when the parent re-renders with new option arrays', async () => {
-    const { onSave, view } = await renderModal()
-
-    expect(screen.getByRole('button', { name: 'Show' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
-    expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-
-    // 模拟页面 5 秒轮询：traderData 内容不变但对象/选项数组都是新引用
-    view.rerender(
-      modalElement(onSave, {
-        traderData: { ...existingTrader },
-        availableModels: [...availableModels],
-        availableExchanges: [...availableExchanges],
-      })
-    )
-
-    expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    expect(screen.getByRole('button', { name: 'Show' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    )
-  })
-
-  it('sends the chosen visibility on save', async () => {
+  it('does not render competition visibility controls or send show_in_competition on save', async () => {
     const { onSave } = await renderModal()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+    expect(screen.queryByText('Show in Competition')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show' })).toBeNull()
+
     fireEvent.click(saveButton())
 
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     const saved = onSave.mock.calls[0][0] as CreateTraderRequest
-    expect(saved.show_in_competition).toBe(false)
-  })
-
-  it('defaults a legacy config without the flag to shown', async () => {
-    const legacy: TraderConfigData = { ...existingTrader }
-    delete (legacy as Partial<TraderConfigData>).show_in_competition
-
-    await renderModal({ traderData: legacy })
-
-    expect(screen.getByRole('button', { name: 'Show' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
+    expect(saved).not.toHaveProperty('show_in_competition')
   })
 
   it('reloads the form when the modal switches to another trader', async () => {
     const { onSave, view } = await renderModal()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Isolated Margin' }))
     view.rerender(
       modalElement(onSave, {
         traderData: {
           ...existingTrader,
           trader_id: 'trader-2',
-          show_in_competition: true,
+          trader_name: 'second',
+          is_cross_margin: true,
         },
       })
     )
 
-    expect(screen.getByRole('button', { name: 'Show' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe(
+      'second'
     )
   })
 
@@ -461,15 +417,11 @@ describe('TraderConfigModal – competition visibility', () => {
     view.rerender(modalElement(onSave, { isOpen: false }))
     view.rerender(
       modalElement(onSave, {
-        traderData: { ...existingTrader, show_in_competition: false },
+        traderData: { ...existingTrader, is_cross_margin: false },
       })
     )
 
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('demo')
-    expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
   })
 })
 
@@ -519,7 +471,164 @@ describe('TraderConfigModal – form resilience', () => {
   })
 })
 
-describe('TraderConfigModal – create-mode strategy race', () => {
+describe('TraderConfigModal – create-mode default strategy selection', () => {
+  const aiStrategyConfig = {
+    strategy_type: 'ai_trading',
+    ai_config: {
+      coin_source: { static_coins: ['BTCUSDT'] },
+      risk_control: { max_margin_usage: 0.9 },
+    },
+  }
+
+  it('defaults to the most recently updated user strategy and ignores built-in templates', async () => {
+    vi.mocked(httpClient.get).mockResolvedValueOnce({
+      success: true,
+      data: {
+        strategies: [
+          {
+            id: 'strat-default',
+            name: 'System Template',
+            description: 'Built-in',
+            is_default: true,
+            created_at: '2026-12-24T12:00:00Z',
+            updated_at: '2026-12-24T12:00:00Z',
+            config: aiStrategyConfig,
+          },
+          {
+            id: 'strat-older',
+            name: 'Older User Strategy',
+            description: '',
+            is_default: false,
+            created_at: '2026-12-20T00:00:00Z',
+            updated_at: '2026-12-21T00:00:00Z',
+            config: aiStrategyConfig,
+          },
+          {
+            id: 'strat-latest-updated',
+            name: 'Latest Updated Strategy',
+            description: 'Most recently edited',
+            is_default: false,
+            created_at: '2026-12-19T00:00:00Z',
+            updated_at: '2026-12-23T08:00:00Z',
+            config: aiStrategyConfig,
+          },
+          {
+            id: 'strat-created-only',
+            name: 'Created Only Strategy',
+            description: '',
+            is_default: false,
+            created_at: '2026-12-22T00:00:00Z',
+            updated_at: '',
+            config: aiStrategyConfig,
+          },
+        ],
+      },
+    } as never)
+
+    const { onSave } = await renderModal({
+      isEditMode: false,
+      traderData: null,
+    })
+
+    expect(screen.queryByText(/Active|Activating|当前激活|激活中/)).toBeNull()
+
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'latest trader' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Create Trader/i }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    const saved = onSave.mock.calls[0][0] as CreateTraderRequest
+    expect(saved.strategy_id).toBe('strat-latest-updated')
+  })
+
+  it('falls back to created_at when updated_at is missing', async () => {
+    vi.mocked(httpClient.get).mockResolvedValueOnce({
+      success: true,
+      data: {
+        strategies: [
+          {
+            id: 'strat-default',
+            name: 'System Template',
+            description: '',
+            is_default: true,
+            created_at: '2026-12-24T12:00:00Z',
+            updated_at: '',
+            config: aiStrategyConfig,
+          },
+          {
+            id: 'strat-old',
+            name: 'Old',
+            description: '',
+            is_default: false,
+            created_at: '2026-12-20T00:00:00Z',
+            updated_at: '',
+            config: aiStrategyConfig,
+          },
+          {
+            id: 'strat-new',
+            name: 'Newest Created',
+            description: '',
+            is_default: false,
+            created_at: '2026-12-23T00:00:00Z',
+            updated_at: '',
+            config: aiStrategyConfig,
+          },
+        ],
+      },
+    } as never)
+
+    const { onSave } = await renderModal({
+      isEditMode: false,
+      traderData: null,
+    })
+
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'created fallback trader' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Create Trader/i }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    const saved = onSave.mock.calls[0][0] as CreateTraderRequest
+    expect(saved.strategy_id).toBe('strat-new')
+  })
+
+  it('falls back to the system built-in template when no user strategy exists', async () => {
+    vi.mocked(httpClient.get).mockResolvedValueOnce({
+      success: true,
+      data: {
+        strategies: [
+          {
+            id: 'strat-default',
+            name: 'System Template',
+            description: 'Default read-only template',
+            is_default: true,
+            created_at: '2026-12-20T00:00:00Z',
+            updated_at: '2026-12-20T00:00:00Z',
+            config: aiStrategyConfig,
+          },
+        ],
+      },
+    } as never)
+
+    const { onSave } = await renderModal({
+      isEditMode: false,
+      traderData: null,
+    })
+
+    expect(screen.getByText('Built-in Template')).toBeInTheDocument()
+    expect(screen.queryByText(/Activating/)).toBeNull()
+
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'default template trader' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Create Trader/i }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    const saved = onSave.mock.calls[0][0] as CreateTraderRequest
+    expect(saved.strategy_id).toBe('strat-default')
+  })
+
   it('keeps an explicit manual choice when the strategy list arrives late', async () => {
     let resolveStrategies: ((value: unknown) => void) | undefined
     const pending = new Promise((resolve) => {
@@ -541,20 +650,18 @@ describe('TraderConfigModal – create-mode strategy race', () => {
     )
     fireEvent.click(options[options.length - 1])
 
-    // 请求此刻才返回，列表里有一个激活策略
     await act(async () => {
       resolveStrategies?.({
         success: true,
         data: {
           strategies: [
             {
-              id: 'strategy-active',
-              name: 'Active',
+              id: 'strategy-user',
+              name: 'Recent Strategy',
               description: '',
-              is_active: true,
               is_default: false,
-              created_at: '',
-              updated_at: '',
+              created_at: '2026-12-23T00:00:00Z',
+              updated_at: '2026-12-24T00:00:00Z',
               config: { strategy_type: 'ai_trading', ai_config: {} },
             },
           ],
@@ -577,7 +684,6 @@ describe('TraderConfigModal – first paint', () => {
   it('shows the saved config on the first paint, before any effect can repaint it', async () => {
     const paints: {
       name: string
-      hidePressed: string | null
       balance: string | undefined
     }[] = []
     const onSave = vi.fn().mockResolvedValue(undefined)
@@ -586,9 +692,6 @@ describe('TraderConfigModal – first paint', () => {
       <FirstPaintProbe
         read={(ui) => ({
           name: (ui.getByRole('textbox') as HTMLInputElement).value,
-          hidePressed: ui
-            .getByRole('button', { name: 'Hide' })
-            .getAttribute('aria-pressed'),
           balance: (
             ui.queryByLabelText(
               'Initial Balance ($)'
@@ -598,7 +701,7 @@ describe('TraderConfigModal – first paint', () => {
         onPaint={(paint) => paints.push(paint)}
       >
         {modalElement(onSave, {
-          traderData: { ...existingTrader, show_in_competition: false },
+          traderData: { ...existingTrader, is_cross_margin: false },
         })}
       </FirstPaintProbe>
     )
@@ -606,7 +709,6 @@ describe('TraderConfigModal – first paint', () => {
 
     expect(paints[0]).toEqual({
       name: 'demo',
-      hidePressed: 'true',
       balance: '107.5',
     })
   })

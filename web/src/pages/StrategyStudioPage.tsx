@@ -5,7 +5,6 @@ import {
   Plus,
   Copy,
   Trash2,
-  Check,
   ChevronDown,
   ChevronRight,
   Settings,
@@ -47,6 +46,7 @@ import {
   defaultGridConfig,
 } from '../components/strategy/GridConfigEditor'
 import { TokenEstimateBar } from '../components/strategy/TokenEstimateBar'
+import { NofxSelect } from '../components/ui/select'
 import { t } from '../i18n/translations'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
@@ -206,9 +206,9 @@ export function StrategyStudioPage() {
       const preservedSelection = selectedStrategyIDRef.current
         ? nextStrategies.find((s) => s.id === selectedStrategyIDRef.current)
         : null
-      const active = nextStrategies.find((s) => s.is_active)
+      const firstUserStrategy = nextStrategies.find((s) => !s.is_default)
       const nextSelected =
-        preservedSelection || active || nextStrategies[0] || null
+        preservedSelection || firstUserStrategy || nextStrategies[0] || null
 
       setSelectedStrategy(nextSelected)
       selectedStrategyIDRef.current = nextSelected?.id || ''
@@ -354,7 +354,6 @@ export function StrategyStudioPage() {
           id: result.id,
           name: tr('newStrategyName'),
           description: '',
-          is_active: false,
           is_default: false,
           config: defaultConfig,
           created_at: now,
@@ -372,12 +371,6 @@ export function StrategyStudioPage() {
   // Delete strategy
   const handleDeleteStrategy = async (id: string) => {
     if (!token) return
-    const strategy = strategies.find((item) => item.id === id)
-
-    if (strategy?.is_active) {
-      notify.error(tr('cannotDeleteActiveStrategy'))
-      return
-    }
 
     // Check if strategy is in use by any trader before showing dialog
     try {
@@ -444,24 +437,6 @@ export function StrategyStudioPage() {
         }
       )
       if (!response.ok) throw new Error('Failed to duplicate strategy')
-      await fetchStrategies()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error')
-    }
-  }
-
-  // Activate strategy
-  const handleActivateStrategy = async (id: string) => {
-    if (!token) return
-    try {
-      const response = await fetch(
-        `${API_BASE}/api/strategies/${id}/activate`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        }
-      )
-      if (!response.ok) throw new Error('Failed to activate strategy')
       await fetchStrategies()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error')
@@ -1003,13 +978,8 @@ export function StrategyStudioPage() {
                             e.stopPropagation()
                             handleDeleteStrategy(strategy.id)
                           }}
-                          disabled={strategy.is_active}
-                          className="rounded-md p-1 text-nofx-danger transition-colors hover:bg-nofx-danger/10 disabled:cursor-not-allowed disabled:opacity-40"
-                          title={
-                            strategy.is_active
-                              ? tr('cannotDeleteActiveStrategy')
-                              : tr('deleteTooltip')
-                          }
+                          className="rounded-md p-1 text-nofx-danger transition-colors hover:bg-nofx-danger/10"
+                          title={tr('deleteTooltip')}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1017,18 +987,13 @@ export function StrategyStudioPage() {
                     )}
                   </div>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-1">
-                  {strategy.is_active && (
-                    <span className="rounded-sm bg-nofx-success/15 px-1.5 py-0.5 text-[10px] font-medium text-nofx-success">
-                      {tr('active')}
-                    </span>
-                  )}
-                  {strategy.is_default && (
+                {strategy.is_default && (
+                  <div className="mt-1 flex flex-wrap items-center gap-1">
                     <span className="rounded-sm bg-nofx-gold/10 px-1.5 py-0.5 text-[10px] font-medium text-nofx-gold">
                       {tr('default')}
                     </span>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -1075,18 +1040,6 @@ export function StrategyStudioPage() {
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {!selectedStrategy.is_active && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleActivateStrategy(selectedStrategy.id)
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg border border-nofx-success/30 bg-nofx-success/10 px-3 py-1.5 text-xs font-medium text-nofx-success hover:bg-nofx-success/20"
-                      >
-                        <Check className="h-4 w-4" />
-                        {tr('activate')}
-                      </button>
-                    )}
                     {!selectedStrategy.is_default && (
                       <button
                         type="button"
@@ -1293,22 +1246,26 @@ export function StrategyStudioPage() {
                 <div className="space-y-2">
                   <div className="flex items-center gap-2">
                     <Bot className="h-4 w-4 text-nofx-success" />
-                    <span className="text-xs font-medium text-nofx-text">
+                    <label
+                      htmlFor="strategy-test-model-select"
+                      className="text-xs font-medium text-nofx-text"
+                    >
                       {tr('selectModel')}
-                    </span>
+                    </label>
                   </div>
                   {aiModels.length > 0 ? (
-                    <select
+                    <NofxSelect
+                      id="strategy-test-model-select"
                       value={selectedModelId}
-                      onChange={(e) => setSelectedModelId(e.target.value)}
-                      className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden"
-                    >
-                      {aiModels.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.name} ({model.provider})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setSelectedModelId}
+                      disabled={isRunningAiTest}
+                      aria-label={tr('selectModel')}
+                      className="w-full bg-nofx-bg"
+                      options={aiModels.map((model) => ({
+                        value: model.id,
+                        label: `${model.name} (${model.provider})`,
+                      }))}
+                    />
                   ) : (
                     <div className="rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 px-3 py-2 text-sm text-nofx-danger">
                       {tr('noModel')}

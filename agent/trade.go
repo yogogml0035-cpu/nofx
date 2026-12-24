@@ -1080,6 +1080,10 @@ func formatTradeConfirmation(trade *TradeAction, lang string) string {
 
 // handleTradeConfirmation processes a trade confirmation message.
 func (a *Agent) handleTradeConfirmation(ctx context.Context, userID int64, text, lang string) (string, bool) {
+	if _, isProposal := parseProposalTextIntent(text); isProposal {
+		return "", false
+	}
+
 	upper := strings.ToUpper(strings.TrimSpace(text))
 
 	var tradeID string

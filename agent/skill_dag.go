@@ -145,14 +145,6 @@ func buildSkillDAGRegistry() map[string]SkillDAG {
 		},
 		{
 			SkillName: "strategy_management",
-			Action:    "activate",
-			Steps: []SkillDAGStep{
-				{ID: "resolve_target", Kind: "resolve_target", RequiredFields: []string{"target_ref"}, Next: []string{"execute_activate"}},
-				{ID: "execute_activate", Kind: "execute", RequiredFields: []string{"target_ref"}, Terminal: true},
-			},
-		},
-		{
-			SkillName: "strategy_management",
 			Action:    "delete",
 			Steps: []SkillDAGStep{
 				{ID: "resolve_target", Kind: "resolve_target", RequiredFields: []string{"target_ref"}, Next: []string{"await_confirmation"}},

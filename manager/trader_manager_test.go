@@ -45,15 +45,6 @@ func TestNewTraderManager(t *testing.T) {
 	if len(tm.loadErrors) != 0 {
 		t.Errorf("loadErrors map should be empty, got %d entries", len(tm.loadErrors))
 	}
-	if tm.competitionCache == nil {
-		t.Fatal("competitionCache should be initialized, got nil")
-	}
-	if tm.competitionCache.data == nil {
-		t.Error("competitionCache.data should be initialized, got nil")
-	}
-	if !tm.competitionCache.timestamp.IsZero() {
-		t.Errorf("competitionCache.timestamp should be zero, got %v", tm.competitionCache.timestamp)
-	}
 }
 
 func TestGetTrader(t *testing.T) {
@@ -241,63 +232,6 @@ func TestTraderLogTag(t *testing.T) {
 				t.Errorf("traderLogTag(%q, %q) = %q, want %q", tt.traderID, tt.traderName, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestGetCompetitionDataEmptyAndCache(t *testing.T) {
-	tm := NewTraderManager()
-
-	first, err := tm.GetCompetitionData()
-	if err != nil {
-		t.Fatalf("GetCompetitionData unexpected error: %v", err)
-	}
-	if got := first["count"]; got != 0 {
-		t.Errorf("count = %v, want 0", got)
-	}
-	if got := first["total_count"]; got != 0 {
-		t.Errorf("total_count = %v, want 0", got)
-	}
-
-	tm.competitionCache.mu.RLock()
-	cachedTimestamp := tm.competitionCache.timestamp
-	tm.competitionCache.mu.RUnlock()
-	if cachedTimestamp.IsZero() {
-		t.Error("competition cache timestamp should be set after first call")
-	}
-
-	// Second call within 30s must be served from the cache.
-	second, err := tm.GetCompetitionData()
-	if err != nil {
-		t.Fatalf("GetCompetitionData (cached) unexpected error: %v", err)
-	}
-	if got := second["count"]; got != 0 {
-		t.Errorf("cached count = %v, want 0", got)
-	}
-
-	tm.competitionCache.mu.RLock()
-	timestampAfterSecond := tm.competitionCache.timestamp
-	tm.competitionCache.mu.RUnlock()
-	if !timestampAfterSecond.Equal(cachedTimestamp) {
-		t.Error("cached call should not refresh the cache timestamp")
-	}
-}
-
-func TestGetTopTradersDataEmpty(t *testing.T) {
-	tm := NewTraderManager()
-
-	result, err := tm.GetTopTradersData()
-	if err != nil {
-		t.Fatalf("GetTopTradersData unexpected error: %v", err)
-	}
-	if got := result["count"]; got != 0 {
-		t.Errorf("count = %v, want 0", got)
-	}
-	traders, ok := result["traders"].([]map[string]interface{})
-	if !ok {
-		t.Fatalf("traders has type %T, want []map[string]interface{}", result["traders"])
-	}
-	if len(traders) != 0 {
-		t.Errorf("traders length = %d, want 0", len(traders))
 	}
 }
 

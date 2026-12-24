@@ -4,6 +4,7 @@ import { AdvancedChart } from './AdvancedChart'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
 import { strategyApi } from '../../lib/api/strategies'
+import { NofxSelect } from '../ui/select'
 import { BarChart3, CandlestickChart } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 
@@ -12,6 +13,7 @@ interface ChartTabsProps {
   selectedSymbol?: string // Externally selected symbol
   updateKey?: number // Force update key
   strategyId?: string // 当前 trader 绑定策略，用于行情标的下拉选项
+  onSymbolChange?: (symbol: string) => void
 }
 
 type ChartTab = 'equity' | 'kline'
@@ -32,6 +34,7 @@ export function ChartTabs({
   selectedSymbol,
   updateKey,
   strategyId,
+  onSymbolChange,
 }: ChartTabsProps) {
   const { language } = useLanguage()
   const [activeTab, setActiveTab] = useState<ChartTab>('equity')
@@ -77,13 +80,22 @@ export function ChartTabs({
   // 下拉选项：当前图表符号恒在首位（受控值必须可选），策略标的去重追加
   const symbolOptions = Array.from(new Set([chartSymbol, ...strategySymbols]))
 
+  const updateChartSymbol = (nextSymbol: string) => {
+    const normalized = nextSymbol.trim().toUpperCase().replace(/_/g, '')
+    if (!normalized) return
+    setChartSymbol(normalized)
+    onSymbolChange?.(normalized)
+  }
+
   // Auto-switch to kline chart when symbol selected externally（统一紧凑形态）
   useEffect(() => {
     if (selectedSymbol) {
-      setChartSymbol(selectedSymbol.trim().toUpperCase().replace(/_/g, ''))
+      const normalized = selectedSymbol.trim().toUpperCase().replace(/_/g, '')
+      setChartSymbol(normalized)
+      onSymbolChange?.(normalized)
       setActiveTab('kline')
     }
-  }, [selectedSymbol, updateKey])
+  }, [selectedSymbol, updateKey, onSymbolChange])
 
   // Handle manual symbol input
   const handleSymbolSubmit = (e: React.FormEvent) => {
@@ -91,7 +103,7 @@ export function ChartTabs({
     const symbol = symbolInput.trim().toUpperCase()
     if (symbol) {
       // 加密合约统一 USDT 计价，缺后缀自动补全
-      setChartSymbol(symbol.endsWith('USDT') ? symbol : symbol + 'USDT')
+      updateChartSymbol(symbol.endsWith('USDT') ? symbol : symbol + 'USDT')
       setSymbolInput('')
     }
   }
@@ -130,7 +142,10 @@ export function ChartTabs({
           </button>
 
           <button
-            onClick={() => setActiveTab('kline')}
+            onClick={() => {
+              setActiveTab('kline')
+              onSymbolChange?.(chartSymbol)
+            }}
             className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-md text-[11px] font-medium transition-all ${
               activeTab === 'kline'
                 ? 'bg-nofx-gold/10 text-nofx-gold border border-nofx-gold/20'
@@ -147,22 +162,14 @@ export function ChartTabs({
 
         {activeTab === 'kline' && (
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-            <select
+            <NofxSelect
               value={chartSymbol}
-              onChange={(e) => setChartSymbol(e.target.value)}
+              onChange={(val) => updateChartSymbol(val)}
+              options={symbolOptions.map((s) => ({ value: s, label: s }))}
+              size="sm"
               aria-label={t('symbol', language)}
-              className="shrink-0 max-w-[140px] px-2 py-1 bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] rounded text-[11px] font-bold text-nofx-text-main font-mono focus:outline-hidden focus:border-nofx-gold/50 cursor-pointer"
-            >
-              {symbolOptions.map((s) => (
-                <option
-                  key={s}
-                  value={s}
-                  className="bg-nofx-bg-lighter text-nofx-text-main"
-                >
-                  {s}
-                </option>
-              ))}
-            </select>
+              className="shrink-0 max-w-[140px] bg-nofx-bg-deeper px-2 py-1 text-[11px] font-bold text-nofx-text-main font-mono"
+            />
 
             <div className="flex items-center shrink-0 bg-nofx-bg-deeper rounded border border-[rgba(25,36,52,0.14)] overflow-x-auto no-scrollbar max-w-[200px] md:max-w-none">
               {INTERVALS.map((int) => (
@@ -231,7 +238,7 @@ export function ChartTabs({
                 interval={interval}
                 traderID={traderId}
                 // Dynamic auto-sizing via ResizeObserver
-                onSymbolChange={setChartSymbol}
+                onSymbolChange={updateChartSymbol}
               />
             </motion.div>
           )}

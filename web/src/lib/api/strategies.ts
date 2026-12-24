@@ -21,14 +21,6 @@ export const strategyApi = {
     return result.data!
   },
 
-  async getActiveStrategy(): Promise<Strategy> {
-    const result = await httpClient.get<Strategy>(
-      `${API_BASE}/strategies/active`
-    )
-    if (!result.success) throw new Error('Failed to fetch active strategy')
-    return result.data!
-  },
-
   async getDefaultStrategyConfig(): Promise<StrategyConfig> {
     const result = await httpClient.get<StrategyConfig>(
       `${API_BASE}/strategies/default-config`
@@ -72,14 +64,6 @@ export const strategyApi = {
       `${API_BASE}/strategies/${strategyId}`
     )
     if (!result.success) throw new Error('Failed to delete strategy')
-  },
-
-  async activateStrategy(strategyId: string): Promise<Strategy> {
-    const result = await httpClient.post<Strategy>(
-      `${API_BASE}/strategies/${strategyId}/activate`
-    )
-    if (!result.success) throw new Error('Failed to activate strategy')
-    return result.data!
   },
 
   async duplicateStrategy(strategyId: string): Promise<Strategy> {

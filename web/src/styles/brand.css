@@ -42,7 +42,7 @@ a {
     color 0.15s,
     box-shadow 0.15s;
 }
-button:focus-visible,
+button:not([role='combobox']):focus-visible,
 a:focus-visible,
 summary:focus-visible {
   outline: 3px solid #a8bffc;
@@ -1513,8 +1513,7 @@ html {
   border-radius: 14px;
   border-color: var(--line);
 }
-.nofx-shell .nofx-strategy input,
-.nofx-shell .nofx-strategy select {
+.nofx-shell .nofx-strategy input {
   border-radius: 8px;
 }
 
@@ -1597,6 +1596,30 @@ html {
 
 .flow-exchanges-local {
   padding-inline: 48px;
+}
+
+/* Unified Workspace: NOFX Flow card surface and clean panel separation. */
+.nofx-workspace-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  box-shadow: var(--shadow-sm);
+}
+
+.nofx-workspace-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: #f8fafd;
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
 
 .nofx-shell .data-card {

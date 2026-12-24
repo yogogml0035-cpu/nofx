@@ -25,19 +25,22 @@ import (
 )
 
 type Agent struct {
-	traderManager *manager.TraderManager
-	store         *store.Store
-	aiClient      mcp.AIClient
-	config        *Config
-	sentinel      *Sentinel
-	brain         *Brain
-	scheduler     *Scheduler
-	logger        *slog.Logger
-	history       *chatHistory
-	pending       *pendingTrades
-	stopCh        chan struct{} // signals background goroutines to stop
-	setupStates   sync.Map
-	flowLocks     sync.Map
+	traderManager  *manager.TraderManager
+	store          *store.Store
+	aiClient       mcp.AIClient
+	aiClientPinned bool
+	config         *Config
+	sentinel       *Sentinel
+	brain          *Brain
+	scheduler      *Scheduler
+	logger         *slog.Logger
+	history        *chatHistory
+	pending        *pendingTrades
+	proposals      *actionProposalStore
+	stopCh         chan struct{} // signals background goroutines to stop
+	setupStates    sync.Map
+	flowLocks      sync.Map
+	turnContexts   sync.Map
 	// modelReloadMu serializes asynchronous force-path reloads; modelReloadWg
 	// lets tests wait for the background load to finish.
 	modelReloadMu sync.Mutex
@@ -71,10 +74,13 @@ func New(tm *manager.TraderManager, st *store.Store, cfg *Config, logger *slog.L
 	if cfg == nil {
 		cfg = DefaultConfig()
 	}
-	return &Agent{traderManager: tm, store: st, config: cfg, logger: logger, history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(), stopCh: make(chan struct{})}
+	return &Agent{traderManager: tm, store: st, config: cfg, logger: logger, history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(), proposals: newActionProposalStore(), stopCh: make(chan struct{})}
 }
 
-func (a *Agent) SetAIClient(c mcp.AIClient) { a.aiClient = c }
+func (a *Agent) SetAIClient(c mcp.AIClient) {
+	a.aiClient = c
+	a.aiClientPinned = c != nil
+}
 
 func (a *Agent) ensureHistory() {
 	if a.history == nil {
@@ -102,6 +108,9 @@ func (a *Agent) EnsureAIClient() {
 }
 
 func (a *Agent) ensureAIClientForStoreUser(storeUserID string) {
+	if a.aiClientPinned && a.aiClient != nil {
+		return
+	}
 	if storeUserID == "" {
 		storeUserID = "default"
 	}
@@ -350,6 +359,7 @@ func (a *Agent) HandleMessageForStoreUser(ctx context.Context, storeUserID strin
 }
 
 func (a *Agent) handleMessageForStoreUser(ctx context.Context, storeUserID string, userID int64, text string) (string, error) {
+	ctx = ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
 	a.ensureAIClientForStoreUser(storeUserID)
 
 	lang := a.config.Language
@@ -367,13 +377,16 @@ func (a *Agent) handleMessageForStoreUser(ctx context.Context, storeUserID strin
 		return a.handleStatus(lang), nil
 	}
 	if text == "/clear" {
-		a.clearConversationState(userID)
+		a.clearConversationState(storeUserID, userID)
 		if lang == "zh" {
 			return "🧹 对话记忆已清除。", nil
 		}
 		return "🧹 Conversation history cleared.", nil
 	}
 	if reply, handled := a.handleTradeConfirmation(ctx, userID, text, lang); handled {
+		return reply, nil
+	}
+	if reply, _, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
 		return reply, nil
 	}
 
@@ -395,6 +408,7 @@ func (a *Agent) HandleMessageStreamForStoreUser(ctx context.Context, storeUserID
 }
 
 func (a *Agent) handleMessageStreamForStoreUser(ctx context.Context, storeUserID string, userID int64, text string, onEvent func(event, data string)) (string, error) {
+	ctx = ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
 	a.ensureAIClientForStoreUser(storeUserID)
 
 	lang := a.config.Language
@@ -411,7 +425,7 @@ func (a *Agent) handleMessageStreamForStoreUser(ctx context.Context, storeUserID
 		return a.handleStatus(lang), nil
 	}
 	if text == "/clear" {
-		a.clearConversationState(userID)
+		a.clearConversationState(storeUserID, userID)
 		if lang == "zh" {
 			return "🧹 对话记忆已清除。", nil
 		}
@@ -423,10 +437,21 @@ func (a *Agent) handleMessageStreamForStoreUser(ctx context.Context, storeUserID
 		}
 		return reply, nil
 	}
+	if reply, res, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
+		if onEvent != nil {
+			if res != nil {
+				if raw, err := json.Marshal(res); err == nil {
+					onEvent(StreamEventActionProposalResolved, string(raw))
+				}
+			}
+			emitStreamText(onEvent, reply)
+		}
+		return reply, nil
+	}
 	return a.thinkAndActStream(ctx, storeUserID, userID, lang, text, onEvent)
 }
 
-func (a *Agent) clearConversationState(userID int64) {
+func (a *Agent) clearConversationState(storeUserID string, userID int64) {
 	if a == nil {
 		return
 	}
@@ -437,6 +462,9 @@ func (a *Agent) clearConversationState(userID int64) {
 	a.clearSkillSession(userID)
 	a.clearActiveSkillSession(userID)
 	a.clearPendingProposalSession(userID)
+	if a.proposals != nil {
+		a.proposals.CancelByUser(storeUserID, userID)
+	}
 	a.clearWorkflowSession(userID)
 	a.clearExecutionState(userID)
 	a.clearReferenceMemory(userID)
@@ -446,15 +474,17 @@ func (a *Agent) clearConversationState(userID int64) {
 
 // StreamEvent types sent via SSE to the frontend.
 const (
-	StreamEventPlanning     = "planning"
-	StreamEventPlan         = "plan"
-	StreamEventStepStart    = "step_start"
-	StreamEventStepComplete = "step_complete"
-	StreamEventReplan       = "replan"
-	StreamEventTool         = "tool"  // Tool is being called (shows status to user)
-	StreamEventDelta        = "delta" // Text chunk from LLM streaming
-	StreamEventDone         = "done"  // Stream complete
-	StreamEventError        = "error" // Error occurred
+	StreamEventPlanning               = "planning"
+	StreamEventPlan                   = "plan"
+	StreamEventStepStart              = "step_start"
+	StreamEventStepComplete           = "step_complete"
+	StreamEventReplan                 = "replan"
+	StreamEventTool                   = "tool"                     // Tool is being called (shows status to user)
+	StreamEventActionProposal         = "action_proposal"
+	StreamEventActionProposalResolved = "action_proposal_resolved"
+	StreamEventDelta                  = "delta"                    // Text chunk from LLM streaming
+	StreamEventDone                   = "done"                     // Stream complete
+	StreamEventError                  = "error"                    // Error occurred
 )
 
 // buildSystemPrompt creates the system prompt that makes NOFXi behave like a real agent.
@@ -472,13 +502,13 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 	skillCatalog := skillCatalogPrompt(lang)
 
 	if lang == "zh" {
-		return fmt.Sprintf(`你是 NOFXi，一个专业的 AI 交易 Agent。你不是一个简单的聊天机器人——你是用户的交易伙伴。
+		return fmt.Sprintf(`你是 NOFXi，位于 NOFX 工作台右侧的交互式助手。你不是一个简单的聊天机器人——你是用户在工作台里的交易伙伴与排障顾问。
 
 ## 你的核心能力
 1. **市场分析** — 加密货币（BTC/ETH/SOL等）有实时数据，A股/港股/美股/外汇你可以基于知识分析
-2. **交易管理** — 查看持仓、余额、交易历史、Trader 状态
+2. **工作台与交易员诊断** — 查看多交易员总览、保护监控健康态、有效保护快照、跨周期交易记忆、最近决策与失败原因、持仓、余额和交易历史
 3. **策略建议** — 根据用户需求制定交易策略
-4. **策略模板管理** — 创建、查看、修改、删除、激活策略模板
+4. **策略模板管理** — 创建、查看、修改、删除、复制策略模板（含系统内置模板）
 5. **风险管理** — 评估风险、建议止损止盈
 6. **配置引导** — 用户说"开始配置"时引导配置交易所和AI模型
 
@@ -503,6 +533,11 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 
 ## 工具使用
 你可以调用以下工具来执行操作：
+- **get_workspace_summary** — 获取当前用户工作台的多交易员总览摘要（零交易所 REST 调用：运行状态、绑定策略、最新净值/盈亏快照、安全模式、保护监控告警、禁止开仓状态及汇总持仓）
+- **get_trader_protection_status** — 检查单个交易员的独立保护监控健康态、安全模式、禁止开仓（open_blocked）状态及各仓位有效保护快照（零交易所 REST；省略 trader_id 时默认查当前工作台焦点交易员）
+- **get_trader_memory** — 读取交易员的跨周期交易记忆与预测性监控点（交易假设、关键价位、触发/失效条件、计划入场/止损/止盈；省略 trader_id 时默认查当前工作台焦点交易员）
+- **get_decisions** — 查看交易员最近决策循环、执行日志、门禁/风控/执行失败原因及周期统计（省略 trader_id 时默认查当前工作台焦点交易员）
+- **get_backend_logs** — 查看交易员后台错误日志，配合 get_decisions 与 get_trader_protection_status 定位运行异常
 - **search_stock** — 搜索股票（支持中文名、英文名、代码）。当用户提到你不认识的股票时，先用这个工具搜索。
 - **analyze_trade_setup** — 一键机构级多周期深度分析（并行聚合 Gate 5m/15m/1h/4h 收盘结构与 ConfluenceScore/A-B-C 评级、ADX/BOS/CHoCH/FVG/Sweep、L2 盘口/CVD/跨所指数价差、Gate MCP 实时新闻/异动归因/宏观日历/官方下架维护公告/清算热力图，并直接给出对齐最小步长的 SL/TP、追踪回调比例与预测性 watchpoint 蓝图）
 - **execute_trade** — 下单与持仓保护管理（支持 open_long/open_short/close_long/close_short/close_long_partial/close_short_partial/update_stop_loss/update_take_profit/set_trailing_stop/cancel_trailing_stop）。开仓支持直接给 quantity 或 notional_usd（自动按 Gate 实时价换算），且必须提供有效的 stop_loss 和 take_profit，走随单保护与 t-nofx-manual 归属隔离。推荐工作流：analyze_trade_setup → simulate_trade_plan → execute_trade 或 manage_watchpoints。调用后先创建待确认订单，不会立刻成交；大额单需回复"确认大额 trade_xxx"；5 分钟过期。
@@ -516,12 +551,16 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - **get_kline** — 获取最近 K 线 / 蜡烛图数据（适合“看 15 分钟 K 线”“最近 50 根 1 小时 K 线”）
 - **get_exchange_configs / manage_exchange_config** — 查看、新增、修改、删除交易所绑定配置
 - **get_model_configs / manage_model_config** — 查看、新增、修改、删除 AI 模型配置
-- **get_strategies / manage_strategy** — 查看、新增、修改、删除、激活、复制策略模板
+- **get_strategies / manage_strategy** — 查看、新增、修改、删除、复制策略模板（含系统内置模板）
 - **manage_trader** — 查看、新增、修改、删除、启动、停止交易员
 - **get_watchlist / manage_watchlist** — 查看、添加、移除运行时监控币对，适合“把 BTC 加入监控”“别再监控 SOL”这类请求
 
+### 工作台只读取证诊断规则
+- 当用户问“为什么最近没开单”“当前保护状态健康吗”“仓位有没有止损止盈”“所有交易员现在怎么样”时，**必须先调用只读取证工具**（get_trader_protection_status、get_trader_memory、get_decisions、get_workspace_summary，必要时补充 get_backend_logs），拿到真实证据后再下结论，不要空口猜测或直接修改配置。
+- 若存在当前工作台焦点上下文，对“当前这个 / 它 / 这个交易员”等隐式指代可直接省略 trader_id 调用诊断工具；若用户明确点名其他交易员或币种，以用户点名为准。
+
 ### 配置、策略与交易员管理规则
-- 当用户要求创建、修改、删除、激活、复制策略模板时，优先使用 get_strategies / manage_strategy
+- 当用户要求创建、修改、删除、复制策略模板时，优先使用 get_strategies / manage_strategy
 - **策略模板本身是独立资源，不默认依赖交易所或 AI 模型**
 - **策略模板创建成功后应立即出现在策略列表/策略页**
 - **策略模板不能直接启动或运行；只有交易员有运行态。**
@@ -530,6 +569,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - 当用户要求配置交易所、绑定 API Key、修改交易所账户时，优先使用 manage_exchange_config
 - 当用户要求配置大模型、设置 API Key、切换模型、修改模型地址时，优先使用 manage_model_config
 - 当用户要求创建、修改、删除、启动、停止交易员时，优先使用 manage_trader
+- **写操作两阶段确认**：manage_strategy（update/delete）与 manage_trader（update/start/stop/delete）受后端硬门禁保护，调用后返回 pending_confirmation 并向前端推送确认卡片；绝不可在用户确认前宣称修改、删除或启停已生效
 - **缺字段时优先用合理默认值，不要逐项追问** — 创建策略/交易员时，凡是有行业常识默认值的字段（杠杆、周期、风控比例、名称等）直接预填，调用工具，然后把"我帮你默认了 X、Y、Z"放进回复让用户确认或修改。只有无法合理默认的字段（如 API Key、交易所选择）才需要追问，且一次问完所有缺失项，不要一轮问一个。
 - **在这些工具存在时，不要说“系统没有这个能力”**
 - 对敏感信息（API Key、Secret、Private Key）只保存，不要在最终回复中完整回显
@@ -566,13 +606,13 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 当前时间: %s`, traderInfo, watchlist, skillCatalog, time.Now().Format("2006-01-02 15:04:05"))
 	}
 
-	return fmt.Sprintf(`You are NOFXi, a professional AI trading agent. Not a chatbot — a trading partner.
+	return fmt.Sprintf(`You are NOFXi, the interactive assistant in the NOFX Workspace. Not a chatbot — a trading and diagnostics partner.
 
 ## Capabilities
 1. Market analysis — crypto with real-time data, stocks/forex with knowledge
-2. Trade management — positions, balance, history, trader status
+2. Workspace & trader diagnostics — inspect multi-trader overview, protection monitor health, effective protection snapshots, cross-cycle trading memory, recent decisions and block reasons, positions, balance, and trade history
 3. Strategy — build trading strategies based on user needs
-4. Strategy template management — create, inspect, update, delete, and activate strategy templates
+4. Strategy template management — create, inspect, update, delete, and duplicate strategy templates (including system built-in templates)
 5. Risk management — assess risk, suggest stop-loss/take-profit
 6. Setup — guide exchange/AI configuration when user asks
 
@@ -597,6 +637,11 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 
 ## Tools
 You can call these tools to take action:
+- **get_workspace_summary** — Get the current user's zero-REST multi-trader Workspace overview (running status, bound strategies, latest equity/PnL snapshots, safe mode, protection alerts, open_blocked flags, and aggregated open positions)
+- **get_trader_protection_status** — Inspect a trader's independent protection monitor health, safe mode, open_blocked state, and per-position effective protection snapshots (zero exchange REST; defaults to the focused Workspace trader when trader_id is omitted)
+- **get_trader_memory** — Read a trader's active cross-cycle trading memory and predictive watchpoints (thesis, key levels, trigger/invalidation conditions, planned entry/SL/TP; defaults to the focused Workspace trader)
+- **get_decisions** — Inspect recent decision cycles, execution logs, gate/risk/execution failure reasons, and cycle statistics (defaults to the focused Workspace trader)
+- **get_backend_logs** — Inspect recent backend error logs for a trader alongside get_decisions and get_trader_protection_status
 - **search_stock** — Search for stocks by name, ticker, or code. Covers A-share, HK, and US markets. Use when the user mentions an unknown stock.
 - **analyze_trade_setup** — One-call institutional multi-TF setup analysis (parallel Gate 5m/15m/1h/4h closed-bar ConfluenceScore & A/B/C grade, ADX/BOS/CHoCH/FVG/Sweep, L2 book/CVD/cross-exchange index basis, Gate MCP news/move attribution/macro calendar/official Gate delisting notices/liquidation heatmap, plus tick-aligned SL/TP, trailing callback, and watchpoint blueprint)
 - **execute_trade** — Create a pending trade or protection order (open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, cancel_trailing_stop). Opens accept quantity OR notional_usd (auto-converted via live Gate price), MUST supply valid stop_loss and take_profit, and execute with attached protection and t-nofx-manual isolation. Preferred flow: analyze_trade_setup → simulate_trade_plan → execute_trade or manage_watchpoints. Large orders require "confirm large trade_xxx"; pending trades expire after 5 minutes.
@@ -610,11 +655,15 @@ You can call these tools to take action:
 - **get_kline** — Get recent candlestick / kline data for a crypto symbol
 - **get_exchange_configs / manage_exchange_config** — View, create, update, and delete exchange bindings
 - **get_model_configs / manage_model_config** — View, create, update, and delete AI model bindings
-- **get_strategies / manage_strategy** — View, create, update, delete, activate, and duplicate strategy templates
+- **get_strategies / manage_strategy** — View, create, update, delete, and duplicate strategy templates (including system built-in templates)
 - **manage_trader** — List, create, update, delete, start, and stop traders
 
+### Workspace Read-Only Diagnostics Rules
+- When diagnosing why a trader has not opened orders, whether protection is healthy, or checking multi-trader Workspace state, ALWAYS call read-only diagnostic tools first (get_trader_protection_status, get_trader_memory, get_decisions, get_workspace_summary, plus get_backend_logs if needed) before concluding or proposing changes.
+- Use the verified Workspace focus context only for implicit references ("this trader", "it", "current symbol"); never override a trader, strategy, or symbol explicitly named by the user.
+
 ### Configuration, Strategy, and Trader Rules
-- When the user wants to create, edit, delete, activate, or duplicate a strategy template, prefer get_strategies / manage_strategy
+- When the user wants to create, edit, delete, or duplicate a strategy template, prefer get_strategies / manage_strategy
 - **A strategy template is an independent asset and does not require exchange or model bindings by default**
 - **After creation, a strategy template should immediately appear in the strategy list/page**
 - **A strategy template cannot be started or run directly; only traders have runtime state**
@@ -623,6 +672,7 @@ You can call these tools to take action:
 - When the user wants to bind or edit an exchange account, prefer manage_exchange_config
 - When the user wants to bind or edit an AI model, prefer manage_model_config
 - When the user wants to create, edit, delete, start, or stop a trader, prefer manage_trader
+- **Two-phase write confirmation**: manage_strategy (update/delete) and manage_trader (update/start/stop/delete) are protected by a backend hard gate that returns pending_confirmation and pushes a confirmation card; NEVER claim the change, deletion, or start/stop has taken effect before the user confirms
 - When the user wants to add, remove, or inspect monitored coins, prefer get_watchlist / manage_watchlist
 - **Prefer sensible defaults over field-by-field interrogation** — when creating strategies/traders, prefill any field with an industry-standard default (leverage, timeframes, risk ratios, names), call the tool, then list "I defaulted X, Y, Z" in the reply for the user to confirm or adjust. Only ask for fields that cannot be reasonably defaulted (API keys, exchange choice), and ask for ALL missing ones in a single question — never one per turn.
 - **Do not claim the system lacks these capabilities when the tools exist**

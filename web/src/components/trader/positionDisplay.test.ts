@@ -4,6 +4,7 @@ import {
   entrySourceLabel,
   feeView,
   firstSeenLabel,
+  formatHoldingDuration,
   historicalAssociationView,
   marginBasisLabel,
   positionSourceCategory,
@@ -243,6 +244,15 @@ describe('current position fields', () => {
     expect(marginBasisLabel(currentPosition, 'zh')).toContain('估算')
     expect(firstSeenLabel(currentPosition, 'en')).toContain('runtime')
     expect(entrySourceLabel(currentPosition)).toBe('entry_fill')
+  })
+
+  it('formatHoldingDuration formats seconds, minutes, hours, and guards invalid inputs', () => {
+    expect(formatHoldingDuration(undefined)).toBe('-')
+    expect(formatHoldingDuration(-1)).toBe('-')
+    expect(formatHoldingDuration(Number.NaN)).toBe('-')
+    expect(formatHoldingDuration(42)).toBe('42s')
+    expect(formatHoldingDuration(204)).toBe('3m24s')
+    expect(formatHoldingDuration(3665)).toBe('1h01m05s')
   })
 })
 

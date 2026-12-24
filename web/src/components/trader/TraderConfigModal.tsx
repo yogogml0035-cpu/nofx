@@ -46,6 +46,33 @@ function getStrategyAIConfig(strategy: Strategy) {
   )
 }
 
+function strategyTimestamp(strategy: Strategy): number {
+  const raw = strategy.updated_at || strategy.created_at
+  if (!raw) return Number.NEGATIVE_INFINITY
+  const parsed = Date.parse(raw)
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
+}
+
+function pickDefaultCreateStrategy(
+  strategies: Strategy[]
+): Strategy | undefined {
+  const userStrategies = strategies.filter((s) => !s.is_default)
+  if (userStrategies.length > 0) {
+    let latest = userStrategies[0]
+    let latestTime = strategyTimestamp(latest)
+    for (let i = 1; i < userStrategies.length; i++) {
+      const candidate = userStrategies[i]
+      const candidateTime = strategyTimestamp(candidate)
+      if (candidateTime > latestTime) {
+        latest = candidate
+        latestTime = candidateTime
+      }
+    }
+    return latest
+  }
+  return strategies.find((s) => s.is_default) || strategies[0]
+}
+
 // 交易所注册链接配置：仅 Gate 保留推荐位（D4），其余为官方注册页
 const EXCHANGE_REGISTRATION_LINKS: Record<
   string,
@@ -65,7 +92,6 @@ interface FormState {
   exchange_id: string
   strategy_id: string
   is_cross_margin: boolean
-  show_in_competition: boolean
   scan_interval_minutes: number
   // 初始余额按输入的原文保存，输入过程中不被强制改写；保存时再解析
   initial_balance: string
@@ -81,13 +107,10 @@ interface TraderConfigModalProps {
   onSave?: (data: CreateTraderRequest) => Promise<void>
 }
 
-// formStateFromTrader 用配置接口的返回值初始化表单。存量/旧接口可能缺字段：
-// 竞技场的默认值与后端一致为 true，扫描间隔默认 3 分钟。
 function formStateFromTrader(traderData: TraderConfigData): FormState {
   return {
     ...traderData,
     strategy_id: traderData.strategy_id || '',
-    show_in_competition: traderData.show_in_competition ?? true,
     scan_interval_minutes: normalizeScanIntervalMinutes(
       traderData.scan_interval_minutes
     ),
@@ -102,7 +125,6 @@ function createFormState(models: AIModel[], exchanges: Exchange[]): FormState {
     exchange_id: exchanges[0]?.id || '',
     strategy_id: '',
     is_cross_margin: true,
-    show_in_competition: true,
     scan_interval_minutes: MIN_SCAN_INTERVAL_MINUTES,
     initial_balance: '',
   }
@@ -131,8 +153,6 @@ export function TraderConfigModal({
   const initializedTraderID = useRef<string | null>(
     traderData?.trader_id ?? null
   )
-  // 用户是否亲手选过策略（包括“手动配置”的空选项）。空值与“还没选”必须区分，
-  // 否则策略列表请求返回时会把用户明确选择的空策略覆盖成默认激活策略。
   const strategyTouched = useRef(false)
 
   // 获取用户的策略列表
@@ -145,13 +165,10 @@ export function TraderConfigModal({
         if (result.success && result.data?.strategies) {
           const strategyList = result.data.strategies
           setStrategies(strategyList)
-          // 创建模式没有选策略时默认选中激活的策略。用函数式更新并检查当前值：
-          // 请求返回前用户已经手动选过策略（包括空选项）时，不能覆盖用户的选择。
           if (!isEditMode) {
             setFormData((prev) => {
               if (strategyTouched.current || prev.strategy_id) return prev
-              const fallbackStrategy =
-                strategyList.find((s) => s.is_active) || strategyList[0]
+              const fallbackStrategy = pickDefaultCreateStrategy(strategyList)
               return fallbackStrategy
                 ? { ...prev, strategy_id: fallbackStrategy.id }
                 : prev
@@ -235,8 +252,6 @@ export function TraderConfigModal({
         exchange_id: formData.exchange_id,
         strategy_id: formData.strategy_id,
         is_cross_margin: formData.is_cross_margin,
-        // 显式归一成布尔值：undefined 会在 JSON.stringify 时被丢掉，后端只能保持旧值
-        show_in_competition: formData.show_in_competition !== false,
         scan_interval_minutes: formData.scan_interval_minutes,
       }
       if (initialBalanceChanged) {
@@ -445,9 +460,6 @@ export function TraderConfigModal({
                       value: strategy.id,
                       label:
                         strategy.name +
-                        (strategy.is_active
-                          ? t('strategyActive', language)
-                          : '') +
                         (strategy.is_default
                           ? t('strategyDefault', language)
                           : ''),
@@ -468,9 +480,9 @@ export function TraderConfigModal({
                     <span className="text-nofx-gold text-sm font-medium">
                       {t('strategyDetails', language)}
                     </span>
-                    {selectedStrategy.is_active && (
-                      <span className="px-2 py-0.5 bg-nofx-success/20 text-nofx-success text-xs rounded-sm">
-                        {t('activating', language)}
+                    {selectedStrategy.is_default && (
+                      <span className="px-2 py-0.5 bg-nofx-gold/10 text-nofx-gold text-xs rounded-sm">
+                        {t('strategyStudio.default', language)}
                       </span>
                     )}
                   </div>
@@ -616,55 +628,6 @@ export function TraderConfigModal({
                     </p>
                   )}
                 </div>
-              </div>
-
-              {/* Competition visibility */}
-              <div>
-                <label
-                  id="trader-competition-display-label"
-                  className="text-sm text-nofx-text block mb-2"
-                >
-                  {t('competitionDisplay', language)}
-                </label>
-                <div
-                  role="group"
-                  aria-labelledby="trader-competition-display-label"
-                  className="flex gap-2"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={formData.show_in_competition}
-                    onClick={() =>
-                      handleInputChange('show_in_competition', true)
-                    }
-                    disabled={isReadOnly}
-                    className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
-                      formData.show_in_competition
-                        ? 'bg-nofx-gold text-white'
-                        : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
-                    }`}
-                  >
-                    {t('show', language)}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={!formData.show_in_competition}
-                    onClick={() =>
-                      handleInputChange('show_in_competition', false)
-                    }
-                    disabled={isReadOnly}
-                    className={`flex-1 px-3 py-2 rounded text-sm disabled:cursor-not-allowed disabled:opacity-70 ${
-                      !formData.show_in_competition
-                        ? 'bg-nofx-gold text-white'
-                        : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
-                    }`}
-                  >
-                    {t('hide', language)}
-                  </button>
-                </div>
-                <p className="text-xs text-nofx-text-muted mt-1">
-                  {t('hiddenInCompetition', language)}
-                </p>
               </div>
 
               {/* 初始余额：创建时由后端取交易所账户的当前本金（只提示）；编辑时可改，必须大于 0 */}

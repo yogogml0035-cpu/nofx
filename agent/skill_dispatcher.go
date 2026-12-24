@@ -625,7 +625,6 @@ func (a *Agent) executeCreateTraderSkill(storeUserID string, userID int64, lang 
 		StrategyID:          fieldValue(session, "strategy_id"),
 		ScanIntervalMinutes: normalizedArgs.ScanIntervalMinutes,
 		IsCrossMargin:       normalizedArgs.IsCrossMargin,
-		ShowInCompetition:   normalizedArgs.ShowInCompetition,
 	}
 	createRaw := a.toolCreateTrader(storeUserID, args)
 	if errMsg := parseSkillError(createRaw); errMsg != "" && strings.Contains(createRaw, `"error"`) {
@@ -678,6 +677,15 @@ func (a *Agent) executeCreateTraderSkill(storeUserID string, userID int64, lang 
 	}
 
 	setSkillDAGStep(&session, "execute_create_and_start")
+	if reply, handled := a.tryRouteCoveredLegacyWrite(storeUserID, userID, lang, "manage_trader", map[string]any{
+		"action":    "start",
+		"trader_id": created.Trader.ID,
+	}); handled {
+		if lang == "zh" {
+			return fmt.Sprintf("已创建交易员“%s”。\n%s", created.Trader.Name, reply)
+		}
+		return fmt.Sprintf("Created trader %q.\n%s", created.Trader.Name, reply)
+	}
 	startRaw := a.toolStartTrader(storeUserID, created.Trader.ID)
 	if errMsg := parseSkillError(startRaw); errMsg != "" && strings.Contains(startRaw, `"error"`) {
 		a.clearSkillSession(userID)

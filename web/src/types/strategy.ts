@@ -3,7 +3,6 @@ export interface Strategy {
   id: string
   name: string
   description: string
-  is_active: boolean
   is_default: boolean
   config: StrategyConfig
   created_at: string
