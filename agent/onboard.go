@@ -523,11 +523,11 @@ func containsAny(s string, words []string) bool {
 
 var setupMessages = map[string]map[string]string{
 	"welcome": {
-		"zh": "👋 你好！我是 *NOFXi*，你的 AI 交易 Agent。\n\n" +
+		"zh": "👋 你好！我是 *NOFXi*，你的工作台交互式助手。\n\n" +
 			"我发现你还没有配置交易所，让我帮你搞定吧！\n\n" +
 			"发送 *开始配置* 或 *setup* 开始\n" +
 			"发送 *取消* 随时退出",
-		"en": "👋 Hi! I'm *NOFXi*, your AI trading agent.\n\n" +
+		"en": "👋 Hi! I'm *NOFXi*, your Workspace interactive assistant.\n\n" +
 			"I see you haven't configured an exchange yet. Let me help!\n\n" +
 			"Send *setup* to begin\n" +
 			"Send *cancel* to exit anytime",

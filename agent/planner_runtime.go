@@ -574,7 +574,7 @@ func (a *Agent) executeReadFastPath(storeUserID string, _ int64, req *readFastPa
 	case "get_positions":
 		return a.toolGetPositions(storeUserID)
 	case "get_trade_history":
-		return a.toolGetTradeHistory(req.ArgsJSON)
+		return a.toolGetTradeHistory(context.Background(), storeUserID, req.ArgsJSON)
 	case "get_strategies":
 		return a.toolGetStrategies(storeUserID)
 	case "list_traders":
@@ -2862,7 +2862,7 @@ func (a *Agent) refreshStateForDynamicRequests(storeUserID, userText string, sta
 		case "current_positions":
 			appendSnapshot(kind, a.toolGetPositions(storeUserID))
 		case "recent_trade_history":
-			appendSnapshot(kind, a.toolGetTradeHistory(`{"limit":10}`))
+			appendSnapshot(kind, a.toolGetTradeHistory(context.Background(), storeUserID, `{"limit":10}`))
 		}
 	}
 	state.DynamicSnapshots = fresh

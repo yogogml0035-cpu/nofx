@@ -73,10 +73,11 @@ func (w *WebHandler) HandleChat(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Message string `json:"message"`
-		UserID  int64  `json:"user_id"`
-		UserKey string `json:"user_key"`
-		Lang    string `json:"lang"`
+		Message          string            `json:"message"`
+		UserID           int64             `json:"user_id"`
+		UserKey          string            `json:"user_key"`
+		Lang             string            `json:"lang"`
+		WorkspaceContext *WorkspaceContext `json:"workspace_context,omitempty"`
 	}
 	// Limit request body to 64KB to prevent abuse
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
@@ -97,6 +98,9 @@ func (w *WebHandler) HandleChat(rw http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 	defer cancel()
+	if req.WorkspaceContext != nil {
+		ctx = WithWorkspaceContext(ctx, req.WorkspaceContext)
+	}
 
 	resp, err := w.agent.HandleMessageForStoreUser(ctx, storeUserIDFromContext(r.Context()), req.UserID, msg)
 	if err != nil {
@@ -116,10 +120,11 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Message string `json:"message"`
-		UserID  int64  `json:"user_id"`
-		UserKey string `json:"user_key"`
-		Lang    string `json:"lang"`
+		Message          string            `json:"message"`
+		UserID           int64             `json:"user_id"`
+		UserKey          string            `json:"user_key"`
+		Lang             string            `json:"lang"`
+		WorkspaceContext *WorkspaceContext `json:"workspace_context,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSON(rw, 400, map[string]string{"error": "invalid request"})
@@ -152,6 +157,9 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
+	if req.WorkspaceContext != nil {
+		ctx = WithWorkspaceContext(ctx, req.WorkspaceContext)
+	}
 
 	resp, err := w.agent.HandleMessageStreamForStoreUser(ctx, storeUserIDFromContext(r.Context()), req.UserID, msg, func(event, data string) {
 		if ctx.Err() != nil {
