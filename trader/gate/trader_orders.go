@@ -419,6 +419,13 @@ func (t *GateTrader) CancelAllOrders(symbol string) error {
 		}
 	}
 
+	// Best-effort cleanup of NOFX-managed trailing stop orders for this contract.
+	if cancelled, trailErr := t.CancelTrailingStop(symbol, ""); trailErr != nil {
+		logger.Debugf("  [Gate] Trailing stop cleanup skipped during CancelAllOrders(%s): %v", symbol, trailErr)
+	} else if len(cancelled) > 0 {
+		logger.Infof("  [Gate] Cancelled %d trailing stop order(s) during CancelAllOrders(%s)", len(cancelled), symbol)
+	}
+
 	return nil
 }
 

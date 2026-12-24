@@ -504,10 +504,11 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 ## 工具使用
 你可以调用以下工具来执行操作：
 - **search_stock** — 搜索股票（支持中文名、英文名、代码）。当用户提到你不认识的股票时，先用这个工具搜索。
-- **execute_trade** — 下单与持仓保护管理（支持 open_long/open_short/close_long/close_short/close_long_partial/close_short_partial/update_stop_loss/update_take_profit）。手动开仓必须提供有效的 stop_loss 和 take_profit，通过随单保护流程下单并附带 t-nofx-manual 归属隔离标记（不与自动交易员混用，同币已有持仓时拒单防串仓）。建议开仓前先调用 simulate_trade_plan 预检张数、强平距离、手续费和净盈亏比。调用后先创建待确认订单，不会立刻成交；大额单需回复"确认大额 trade_xxx"；5 分钟过期。
-- **simulate_trade_plan** — Gate 永续开仓干跑预检：精确换算合约张数、对齐最小价格步长、计算 1%% 滑点最坏亏损、往返手续费、净盈亏比、逐仓强平价安全校验（止损必须在强平价之前）、ADL 与临近资金费率预警
-- **get_order_book_and_flow** — Gate L2 盘口深度/挂单墙/滑点、主动买卖成交流 CVD、1h 爆仓、资金费率历史、溢价指数基差趋势与 ADL 风险状态
-- **get_market_intelligence** — Gate MCP 市场情报：币种专属新闻、社交情绪、官方公告、多周期技术分析与压缩清算热力图簇（可选全局总览与恐惧贪婪指数）
+- **analyze_trade_setup** — 一键机构级多周期深度分析（并行聚合 Gate 5m/15m/1h/4h 收盘结构与 ConfluenceScore/A-B-C 评级、ADX/BOS/CHoCH/FVG/Sweep、L2 盘口/CVD/跨所指数价差、Gate MCP 实时新闻/异动归因/宏观日历/官方下架维护公告/清算热力图，并直接给出对齐最小步长的 SL/TP、追踪回调比例与预测性 watchpoint 蓝图）
+- **execute_trade** — 下单与持仓保护管理（支持 open_long/open_short/close_long/close_short/close_long_partial/close_short_partial/update_stop_loss/update_take_profit/set_trailing_stop/cancel_trailing_stop）。开仓支持直接给 quantity 或 notional_usd（自动按 Gate 实时价换算），且必须提供有效的 stop_loss 和 take_profit，走随单保护与 t-nofx-manual 归属隔离。推荐工作流：analyze_trade_setup → simulate_trade_plan → execute_trade 或 manage_watchpoints。调用后先创建待确认订单，不会立刻成交；大额单需回复"确认大额 trade_xxx"；5 分钟过期。
+- **simulate_trade_plan** — Gate 永续干跑预检（支持开仓、调止损/止盈、挂原生追踪止损）：精确换算合约张数、对齐最小价格步长、分级风险限额 MMR/最大杠杆、L2 实盘滑点、1%% 最坏亏损、往返手续费、净盈亏比、逐仓强平价安全校验、ADL 与临近资金费率预警
+- **get_order_book_and_flow** — Gate L2 盘口深度/挂单墙/滑点、主动买卖成交流 CVD、1h 爆仓、资金费率历史、溢价指数基差趋势、跨交易所指数成分价差与 ADL 风险状态
+- **get_market_intelligence** — Gate MCP + Gate 官方 REST 情报：按时间排序的高分新闻、4h 社交热点话题、24h 提及爆发、15m 异动归因报告、Gate 官方下架/维护/上币公告、美国宏观日历（CPI/FOMC/NFP）、BTC/ETH 机构 ETF/CFTC 流向、Gate 储备流向、多周期 TA 与压缩清算热力图簇
 - **manage_watchpoints** — 查看、挂单预警（含 confirm_timeframe 收线确认、自动失效边界 invalidate_above/below、预设入场/止损/止盈蓝图）或撤销交易员的预测性监控记忆（零 LLM 成本由 Gate WS/REST 实时监控唤醒）
 - **get_positions** — 查看当前所有持仓与实时止损止盈/保护状态/盈亏比/强平距离（加密货币 + 股票）
 - **get_balance** — 查看账户余额
@@ -597,10 +598,11 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 ## Tools
 You can call these tools to take action:
 - **search_stock** — Search for stocks by name, ticker, or code. Covers A-share, HK, and US markets. Use when the user mentions an unknown stock.
-- **execute_trade** — Create a pending trade or protection order (open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit). Manual opens MUST supply valid stop_loss and take_profit, execute with attached protection and t-nofx-manual isolation, and refuse symbols with an existing open position. Prefer calling simulate_trade_plan before opening. Large orders require "confirm large trade_xxx"; pending trades expire after 5 minutes.
-- **simulate_trade_plan** — Dry-run a Gate perpetual entry: exact contracts, tick-aligned SL/TP, 1%% slippage loss, round-trip fees, net R:R, isolated liquidation vs SL safety, ADL & funding warnings
-- **get_order_book_and_flow** — Gate L2 order book depth/walls/slippage, aggressive CVD trade flow, 1h liquidations, funding history, premium index basis trend, and ADL risk state
-- **get_market_intelligence** — Gate MCP coin-specific news, social sentiment, announcements, multi-TF TA summary, compressed liquidation heatmap clusters, and optional macro overview / fear & greed
+- **analyze_trade_setup** — One-call institutional multi-TF setup analysis (parallel Gate 5m/15m/1h/4h closed-bar ConfluenceScore & A/B/C grade, ADX/BOS/CHoCH/FVG/Sweep, L2 book/CVD/cross-exchange index basis, Gate MCP news/move attribution/macro calendar/official Gate delisting notices/liquidation heatmap, plus tick-aligned SL/TP, trailing callback, and watchpoint blueprint)
+- **execute_trade** — Create a pending trade or protection order (open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, cancel_trailing_stop). Opens accept quantity OR notional_usd (auto-converted via live Gate price), MUST supply valid stop_loss and take_profit, and execute with attached protection and t-nofx-manual isolation. Preferred flow: analyze_trade_setup → simulate_trade_plan → execute_trade or manage_watchpoints. Large orders require "confirm large trade_xxx"; pending trades expire after 5 minutes.
+- **simulate_trade_plan** — Dry-run a Gate perpetual open, SL/TP update, or trailing stop: exact contracts, tick-aligned SL/TP, tiered risk-limit MMR/max leverage, live L2 slippage, 1%% slippage loss, round-trip fees, net R:R, isolated liquidation vs SL safety, ADL & funding warnings
+- **get_order_book_and_flow** — Gate L2 order book depth/walls/slippage, aggressive CVD trade flow, 1h liquidations, funding history, premium index basis trend, cross-exchange index constituents lead-lag, and ADL risk state
+- **get_market_intelligence** — Gate MCP + official Gate REST intelligence: time-sorted scored news, 4h hot social topics, 24h mention burst, 15m price-move attribution, official Gate delisting/maintenance/listing notices, US macro calendar (CPI/FOMC/NFP), BTC/ETH institutional ETF/CFTC flows, Gate reserve flows, multi-TF TA, and liquidation heatmap clusters
 - **manage_watchpoints** — List, arm/update (with optional closed-bar confirm_timeframe, auto-invalidation bounds, and entry/SL/TP blueprint), or invalidate AutoTrader predictive watchpoints monitored at zero LLM cost
 - **get_positions** — View all current open positions with live SL/TP, protection status, R-multiple, and distance to SL/TP/liquidation
 - **get_balance** — View account balance and equity

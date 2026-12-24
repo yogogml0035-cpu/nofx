@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -11,18 +12,32 @@ import (
 // - news 仅传 coin 不传 query（query 任何取值实测全空）
 // - 一次拉满 50（探针实测可用），按请求切片，缓存不按 limit 分键
 const (
-	overviewTTL     = 5 * time.Minute
-	newsTTL         = 15 * time.Minute
-	coinNewsTTL     = 10 * time.Minute
-	techAnalysisTTL = 5 * time.Minute
-	liqHeatmapTTL   = 5 * time.Minute
+	overviewTTL       = 5 * time.Minute
+	newsTTL           = 15 * time.Minute
+	coinNewsTTL       = 10 * time.Minute
+	gateAnncsTTL      = 10 * time.Minute
+	techAnalysisTTL   = 5 * time.Minute
+	liqHeatmapTTL     = 5 * time.Minute
+	hotTopicsTTL      = 5 * time.Minute
+	mentionBurstTTL   = 5 * time.Minute
+	moveReportsTTL    = 5 * time.Minute
+	macroTTL          = 30 * time.Minute
+	institutionalTTL  = 30 * time.Minute
+	reservesTTL       = 15 * time.Minute
 
 	newsTool          = "news_feed_search_news"
 	announcementsTool = "news_feed_get_exchange_announcements"
 	sentimentTool     = "news_feed_get_social_sentiment"
+	hotTopicsTool     = "news_feed_get_hot_topics"
+	mentionBurstTool  = "news_feed_get_mention_burst"
+	moveReportsTool   = "news_events_list_market_move_reports"
 	overviewTool      = "info_marketsnapshot_get_market_overview"
 	techAnalysisTool  = "info_markettrend_get_technical_analysis"
 	liqHeatmapTool    = "info_platformmetrics_get_liquidation_heatmap"
+	macroSummaryTool  = "info_macro_get_macro_summary"
+	econCalendarTool  = "info_macro_get_economic_calendar"
+	institutionalTool = "info_marketsnapshot_get_institutional_metrics"
+	exchReservesTool  = "info_platformmetrics_get_exchange_reserves"
 
 	fetchNewsLimit = 50
 	fetchAnnLimit  = 50
@@ -58,8 +73,9 @@ func (c *Client) fetchOverview(ctx context.Context) (MarketOverview, error) {
 
 func (c *Client) fetchNews(ctx context.Context) ([]NewsItem, error) {
 	m, err := c.callTool(ctx, kindNews, newsTool, map[string]any{
-		"coin":  defaultNewsCoin,
-		"limit": fetchNewsLimit,
+		"coin":    defaultNewsCoin,
+		"sort_by": "time",
+		"limit":   fetchNewsLimit,
 	})
 	if err != nil {
 		return nil, err
@@ -69,6 +85,49 @@ func (c *Client) fetchNews(ctx context.Context) ([]NewsItem, error) {
 		return nil, upstreamErr(err)
 	}
 	return items, nil
+}
+
+func (c *Client) fetchGateAnnouncements(ctx context.Context) ([]NewsItem, error) {
+	m, err := c.callTool(ctx, kindNews, announcementsTool, map[string]any{
+		"exchange": "gate",
+		"limit":    20,
+	})
+	if err != nil {
+		return nil, err
+	}
+	items, err := trimAnnouncements(m)
+	if err != nil {
+		return nil, upstreamErr(err)
+	}
+	return items, nil
+}
+
+func (c *Client) fetchMacroContext(ctx context.Context) (MacroContext, error) {
+	var (
+		sumMap map[string]any
+		sumErr error
+		calMap map[string]any
+		calErr error
+		wg     sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sumMap, sumErr = c.callTool(ctx, kindInfo, macroSummaryTool, map[string]any{})
+	}()
+	go func() {
+		defer wg.Done()
+		calMap, calErr = c.callTool(ctx, kindInfo, econCalendarTool, map[string]any{"size": 8})
+	}()
+	wg.Wait()
+	if sumErr != nil && calErr != nil {
+		return MacroContext{}, sumErr
+	}
+	mc, err := trimMacroContext(sumMap, calMap, time.Now().UTC())
+	if err != nil {
+		return MacroContext{}, upstreamErr(err)
+	}
+	return mc, nil
 }
 
 func (c *Client) fetchAnnouncements(ctx context.Context) ([]NewsItem, error) {
@@ -180,8 +239,9 @@ func (c *Client) newCoinNewsEntry(coin string) *cacheEntry[[]NewsItem] {
 		ttl:  coinNewsTTL,
 		fetch: func(ctx context.Context) ([]NewsItem, error) {
 			m, err := c.callTool(ctx, kindNews, newsTool, map[string]any{
-				"coin":  coin,
-				"limit": 10,
+				"coin":    coin,
+				"sort_by": "time",
+				"limit":   10,
 			})
 			if err != nil {
 				return nil, err
@@ -191,6 +251,119 @@ func (c *Client) newCoinNewsEntry(coin string) *cacheEntry[[]NewsItem] {
 				return nil, upstreamErr(err)
 			}
 			return items, nil
+		},
+	}
+}
+
+func (c *Client) newHotTopicsEntry(coin string) *cacheEntry[[]HotTopic] {
+	return &cacheEntry[[]HotTopic]{
+		name: "hot_topics:" + coin,
+		ttl:  hotTopicsTTL,
+		fetch: func(ctx context.Context) ([]HotTopic, error) {
+			m, err := c.callTool(ctx, kindNews, hotTopicsTool, map[string]any{
+				"coin":  coin,
+				"limit": 4,
+			})
+			if err != nil {
+				return nil, err
+			}
+			items, err := trimHotTopics(m)
+			if err != nil {
+				return nil, upstreamErr(err)
+			}
+			return items, nil
+		},
+	}
+}
+
+func (c *Client) newMentionBurstEntry(coin string) *cacheEntry[MentionBurst] {
+	return &cacheEntry[MentionBurst]{
+		name: "mention_burst:" + coin,
+		ttl:  mentionBurstTTL,
+		fetch: func(ctx context.Context) (MentionBurst, error) {
+			m, err := c.callTool(ctx, kindNews, mentionBurstTool, map[string]any{
+				"coin": coin,
+			})
+			if err != nil {
+				return MentionBurst{}, err
+			}
+			b, err := trimMentionBurst(m)
+			if err != nil {
+				return MentionBurst{}, upstreamErr(err)
+			}
+			return b, nil
+		},
+	}
+}
+
+func (c *Client) newMoveReportsEntry(coin string) *cacheEntry[[]MarketMoveReport] {
+	return &cacheEntry[[]MarketMoveReport]{
+		name: "move_reports:" + coin,
+		ttl:  moveReportsTTL,
+		fetch: func(ctx context.Context) ([]MarketMoveReport, error) {
+			now := time.Now().UTC()
+			start := now.Add(-48 * time.Hour).Format(time.RFC3339)
+			end := now.Format(time.RFC3339)
+			m, err := c.callTool(ctx, kindNews, moveReportsTool, map[string]any{
+				"symbol":     coin,
+				"start_time": start,
+				"end_time":   end,
+				"limit":      3,
+			})
+			if err != nil {
+				return nil, err
+			}
+			items, err := trimMarketMoveReports(m)
+			if err != nil {
+				return nil, upstreamErr(err)
+			}
+			return items, nil
+		},
+	}
+}
+
+func (c *Client) newInstitutionalMetricsEntry(coin string) *cacheEntry[InstitutionalMetrics] {
+	return &cacheEntry[InstitutionalMetrics]{
+		name: "institutional:" + coin,
+		ttl:  institutionalTTL,
+		fetch: func(ctx context.Context) (InstitutionalMetrics, error) {
+			m, err := c.callTool(ctx, kindInfo, institutionalTool, map[string]any{
+				"asset":   coin,
+				"channel": "all",
+				"limit":   3,
+			})
+			if err != nil {
+				return InstitutionalMetrics{}, err
+			}
+			im, err := trimInstitutionalMetrics(m)
+			if err != nil {
+				return InstitutionalMetrics{}, upstreamErr(err)
+			}
+			return im, nil
+		},
+	}
+}
+
+func (c *Client) newExchangeReservesEntry(coin string) *cacheEntry[ExchangeReserves] {
+	return &cacheEntry[ExchangeReserves]{
+		name: "reserves:" + coin,
+		ttl:  reservesTTL,
+		fetch: func(ctx context.Context) (ExchangeReserves, error) {
+			m, err := c.callTool(ctx, kindInfo, exchReservesTool, map[string]any{
+				"exchange":      "gate",
+				"asset":         coin,
+				"scope":         "full",
+				"include_flows": true,
+				"limit":         1,
+			})
+			if err != nil {
+				return ExchangeReserves{}, err
+			}
+			er, err := trimExchangeReserves(m)
+			if err != nil {
+				return ExchangeReserves{}, upstreamErr(err)
+			}
+			return er, nil
 		},
 	}
 }
@@ -274,4 +447,97 @@ func (c *Client) LiquidationHeatmap(ctx context.Context, coin string, currentPri
 		return nil, err
 	}
 	return SummarizeLiquidationHeatmap(v, currentPrice), nil
+}
+
+// GateAnnouncements returns official Gate exchange announcements (listings, delistings, maintenance).
+func (c *Client) GateAnnouncements(ctx context.Context, limit int) ([]NewsItem, error) {
+	v, _, err := c.gateAnncs.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > len(v) {
+		limit = len(v)
+	}
+	return v[:limit], nil
+}
+
+// HotTopics returns the top 4h synthesized social discussion themes for coin (direction, influence, sentiment).
+func (c *Client) HotTopics(ctx context.Context, coin string, limit int) ([]HotTopic, error) {
+	coin = NormalizeCoin(coin)
+	v, _, err := c.hotTopics.entry(coin).get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > len(v) {
+		limit = len(v)
+	}
+	return v[:limit], nil
+}
+
+// MentionBurst returns 24h multi-platform social mention surge metrics for coin.
+func (c *Client) MentionBurst(ctx context.Context, coin string) (*MentionBurst, error) {
+	coin = NormalizeCoin(coin)
+	v, _, err := c.mentionBurst.entry(coin).get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := v
+	return &out, nil
+}
+
+// MarketMoveReports returns recent 15m/short-window price-move attribution reports explaining why price moved.
+func (c *Client) MarketMoveReports(ctx context.Context, coin string, limit int) ([]MarketMoveReport, error) {
+	coin = NormalizeCoin(coin)
+	v, _, err := c.moveReports.entry(coin).get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > len(v) {
+		limit = len(v)
+	}
+	return v[:limit], nil
+}
+
+// MacroContext returns key US macro indicators and upcoming high-impact release calendar (CPI/PPI/FOMC/NFP).
+func (c *Client) MacroContext(ctx context.Context) (*MacroContext, error) {
+	v, _, err := c.macro.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := v
+	return &out, nil
+}
+
+// InstitutionalMetrics returns BTC/ETH ETF and CFTC institutional flow metrics (only valid for BTC/ETH).
+func (c *Client) InstitutionalMetrics(ctx context.Context, coin string) (*InstitutionalMetrics, error) {
+	coin = NormalizeCoin(coin)
+	if coin != "BTC" && coin != "ETH" {
+		return nil, nil
+	}
+	v, _, err := c.instMetrics.entry(coin).get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if v.Asset == "" && v.ETFValueTradedUSD == 0 && v.ETFTotalAssetsUSD == 0 && v.CFTCOIWeeklyUSD == 0 {
+		return nil, nil
+	}
+	out := v
+	return &out, nil
+}
+
+// ExchangeReserves returns Gate's reserve balance and 24h/7d/30d inflow/outflow trends for an asset.
+func (c *Client) ExchangeReserves(ctx context.Context, coin string) (*ExchangeReserves, error) {
+	coin = NormalizeCoin(coin)
+	v, _, err := c.exchReserves.entry(coin).get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if v.Asset == "" && v.ReserveAmount == 0 && v.Change24h == 0 {
+		return nil, nil
+	}
+	out := v
+	return &out, nil
 }

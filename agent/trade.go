@@ -42,15 +42,19 @@ type tradeUnderlyingTrader interface {
 // TradeAction represents a parsed trade intent from the LLM or user.
 type TradeAction struct {
 	ID                             string  `json:"id"`
-	Action                         string  `json:"action"` // "open_long", "open_short", "close_long", "close_short", "close_long_partial", "close_short_partial", "update_stop_loss", "update_take_profit"
+	Action                         string  `json:"action"` // "open_long", "open_short", "close_long", "close_short", "close_long_partial", "close_short_partial", "update_stop_loss", "update_take_profit", "set_trailing_stop", "cancel_trailing_stop"
 	Symbol                         string  `json:"symbol"` // e.g. "BTCUSDT"
 	Quantity                       float64 `json:"quantity"`
+	NotionalUSD                    float64 `json:"notional_usd,omitempty"`
 	ClosePercent                   float64 `json:"close_percent,omitempty"`
 	Leverage                       int     `json:"leverage"`
 	IsCrossMargin                  *bool   `json:"is_cross_margin,omitempty"`
 	SlipRatio                      float64 `json:"slip_ratio,omitempty"`
 	StopLoss                       float64 `json:"stop_loss,omitempty"`
 	TakeProfit                     float64 `json:"take_profit,omitempty"`
+	TrailingOffsetPct              float64 `json:"trailing_offset_pct,omitempty"`
+	TrailingActivationPrice        float64 `json:"trailing_activation_price,omitempty"`
+	TrailingPriceType              string  `json:"trailing_price_type,omitempty"`
 	TraderID                       string  `json:"trader_id"` // which trader to use
 	PositionSide                   string  `json:"position_side,omitempty"`
 	Status                         string  `json:"status"` // "pending", "confirmed", "executed", "failed", "expired"
@@ -434,6 +438,52 @@ func executeValidatedTrade(
 			}
 		}
 		return nil
+	case "set_trailing_stop":
+		tm, ok := underlyingTrader.(types.TrailingStopManager)
+		if !ok {
+			return fmt.Errorf("trailing stop rejected: exchange adapter does not support native trailing stops")
+		}
+		side := strings.ToLower(strings.TrimSpace(trade.PositionSide))
+		if side == "" {
+			foundSide, exists, err := findOpenPositionForSymbol(underlyingTrader, trade.Symbol)
+			if err != nil {
+				return fmt.Errorf("failed to inspect open position for %s: %w", trade.Symbol, err)
+			}
+			if !exists {
+				return fmt.Errorf("no open position found for %s", trade.Symbol)
+			}
+			side = strings.ToLower(strings.TrimSpace(foundSide))
+		}
+		res, err := tm.SetTrailingStop(types.TrailingStopRequest{
+			Symbol:          trade.Symbol,
+			Side:            side,
+			CallbackPercent: trade.TrailingOffsetPct,
+			ActivationPrice: trade.TrailingActivationPrice,
+			PriceType:       trade.TrailingPriceType,
+		})
+		if err != nil {
+			return err
+		}
+		if res.ActivationPrice > 0 {
+			trade.TrailingActivationPrice = res.ActivationPrice
+		}
+		if res.Contracts != "" {
+			trade.Contracts = res.Contracts
+		}
+		return nil
+	case "cancel_trailing_stop":
+		tm, ok := underlyingTrader.(types.TrailingStopManager)
+		if !ok {
+			return fmt.Errorf("cancel trailing stop rejected: exchange adapter does not support native trailing stops")
+		}
+		side := strings.ToLower(strings.TrimSpace(trade.PositionSide))
+		if side == "" {
+			if foundSide, exists, err := findOpenPositionForSymbol(underlyingTrader, trade.Symbol); err == nil && exists {
+				side = strings.ToLower(strings.TrimSpace(foundSide))
+			}
+		}
+		_, err := tm.CancelTrailingStop(trade.Symbol, side)
+		return err
 	default:
 		return fmt.Errorf("unknown action: %s", trade.Action)
 	}
@@ -595,8 +645,93 @@ func validateTradeAction(
 			if !prot.Known && !allowSLOnlyRestore {
 				return fmt.Errorf("current protection for %s %s is %s (%s); refusing blind protection update", trade.Symbol, side, prot.Status, prot.Reason)
 			}
+			// Pre-validate monotonic tightening before asking the user to confirm (matching Gate adapter):
+			// SL may only move tighter; TP may only stay or move further (unless healing missing TP).
+			if trade.Action == "update_stop_loss" && prot.StopLoss > 0 {
+				tol := 1e-9 * math.Max(1, math.Abs(prot.StopLoss))
+				if side != "short" && targetPrice < prot.StopLoss-tol {
+					return fmt.Errorf("long stop_loss %.8g would loosen current stop %.8g (long stop may only move up)", targetPrice, prot.StopLoss)
+				}
+				if side == "short" && targetPrice > prot.StopLoss+tol {
+					return fmt.Errorf("short stop_loss %.8g would loosen current stop %.8g (short stop may only move down)", targetPrice, prot.StopLoss)
+				}
+			}
+			if trade.Action == "update_take_profit" && prot.TakeProfit > 0 {
+				tol := 1e-9 * math.Max(1, math.Abs(prot.TakeProfit))
+				if side != "short" && targetPrice < prot.TakeProfit-tol {
+					return fmt.Errorf("long take_profit %.8g would move closer than current %.8g (long take profit may only stay or move up)", targetPrice, prot.TakeProfit)
+				}
+				if side == "short" && targetPrice > prot.TakeProfit+tol {
+					return fmt.Errorf("short take_profit %.8g would move closer than current %.8g (short take profit may only stay or move down)", targetPrice, prot.TakeProfit)
+				}
+			}
+		case "set_trailing_stop":
+			if _, ok := underlyingTrader.(types.TrailingStopManager); !ok {
+				return fmt.Errorf("trailing stop rejected: exchange adapter does not support native trailing stops")
+			}
+			if math.IsNaN(trade.TrailingOffsetPct) || math.IsInf(trade.TrailingOffsetPct, 0) ||
+				trade.TrailingOffsetPct < 0.2 || trade.TrailingOffsetPct > 10.0 {
+				return fmt.Errorf("trailing_offset_pct must be in [0.2, 10.0], got %v", trade.TrailingOffsetPct)
+			}
+			if math.IsNaN(trade.TrailingActivationPrice) || math.IsInf(trade.TrailingActivationPrice, 0) || trade.TrailingActivationPrice < 0 {
+				return fmt.Errorf("trailing_activation_price must be 0 or a positive number, got %v", trade.TrailingActivationPrice)
+			}
+			switch strings.ToLower(strings.TrimSpace(trade.TrailingPriceType)) {
+			case "", "mark", "last", "index":
+			default:
+				return fmt.Errorf("invalid trailing_price_type %q: must be mark, last, or index", trade.TrailingPriceType)
+			}
+			side, exists, err := findOpenPositionForSymbol(underlyingTrader, trade.Symbol)
+			if err != nil {
+				return fmt.Errorf("failed to check open position for %s: %w", trade.Symbol, err)
+			}
+			if !exists {
+				return fmt.Errorf("no open position found for %s", trade.Symbol)
+			}
+			side = strings.ToLower(strings.TrimSpace(side))
+			trade.PositionSide = side
+			// Safety invariant: hard SL MUST be verified active before arming a trailing stop overlay.
+			if mgr, ok := underlyingTrader.(types.ProtectiveOrderManager); ok {
+				prot, err := mgr.PositionProtection(trade.Symbol, side)
+				if err != nil {
+					return fmt.Errorf("failed to verify hard stop loss before setting trailing stop on %s %s: %w", trade.Symbol, side, err)
+				}
+				if prot.StopLoss <= 0 {
+					return fmt.Errorf("cannot arm trailing stop on %s %s without verified active hard stop loss (status=%s)", trade.Symbol, side, prot.Status)
+				}
+				if trade.TrailingActivationPrice > 0 {
+					if side != "short" && trade.TrailingActivationPrice <= prot.StopLoss {
+						return fmt.Errorf("long trailing_activation_price %.8g must be above active hard stop loss %.8g", trade.TrailingActivationPrice, prot.StopLoss)
+					}
+					if side == "short" && trade.TrailingActivationPrice >= prot.StopLoss {
+						return fmt.Errorf("short trailing_activation_price %.8g must be below active hard stop loss %.8g", trade.TrailingActivationPrice, prot.StopLoss)
+					}
+				}
+			}
+		case "cancel_trailing_stop":
+			if _, ok := underlyingTrader.(types.TrailingStopManager); !ok {
+				return fmt.Errorf("cancel trailing stop rejected: exchange adapter does not support native trailing stops")
+			}
+			side, exists, err := findOpenPositionForSymbol(underlyingTrader, trade.Symbol)
+			if err != nil {
+				return fmt.Errorf("failed to check open position for %s: %w", trade.Symbol, err)
+			}
+			if !exists {
+				return fmt.Errorf("no open position found for %s", trade.Symbol)
+			}
+			trade.PositionSide = strings.ToLower(strings.TrimSpace(side))
 		}
 		return nil
+	}
+	if trade.Quantity <= 0 && trade.NotionalUSD > 0 {
+		if math.IsNaN(trade.NotionalUSD) || math.IsInf(trade.NotionalUSD, 0) {
+			return fmt.Errorf("notional_usd must be a finite number")
+		}
+		px, err := underlyingTrader.GetMarketPrice(trade.Symbol)
+		if err != nil || px <= 0 {
+			return fmt.Errorf("failed to resolve live price to convert notional_usd for %s: %w", trade.Symbol, err)
+		}
+		trade.Quantity = trade.NotionalUSD / px
 	}
 	if trade.Quantity <= 0 {
 		return fmt.Errorf("quantity must be > 0")
@@ -815,14 +950,16 @@ func manualProtectedTradeNotice(trade *TradeAction, lang string) string {
 // formatTradeConfirmation creates a confirmation message for a pending trade.
 func formatTradeConfirmation(trade *TradeAction, lang string) string {
 	actionNames := map[string]string{
-		"open_long":           "做多 (Long)",
-		"open_short":          "做空 (Short)",
-		"close_long":          "平多 (Close Long)",
-		"close_short":         "平空 (Close Short)",
-		"close_long_partial":  "分批平多 (Partial Close Long)",
-		"close_short_partial": "分批平空 (Partial Close Short)",
-		"update_stop_loss":    "调整止损 (Update Stop Loss)",
-		"update_take_profit":  "调整止盈 (Update Take Profit)",
+		"open_long":            "做多 (Long)",
+		"open_short":           "做空 (Short)",
+		"close_long":           "平多 (Close Long)",
+		"close_short":          "平空 (Close Short)",
+		"close_long_partial":   "分批平多 (Partial Close Long)",
+		"close_short_partial":  "分批平空 (Partial Close Short)",
+		"update_stop_loss":     "调整止损 (Update Stop Loss)",
+		"update_take_profit":   "调整止盈 (Update Take Profit)",
+		"set_trailing_stop":    "设置原生追踪止损 (Set Trailing Stop)",
+		"cancel_trailing_stop": "取消追踪止损 (Cancel Trailing Stop)",
 	}
 
 	symbol := trade.Symbol
@@ -858,6 +995,17 @@ func formatTradeConfirmation(trade *TradeAction, lang string) string {
 		}
 		if trade.Action == "update_take_profit" && trade.TakeProfit > 0 {
 			msg += fmt.Sprintf("目标止盈价: %.8g\n", trade.TakeProfit)
+		}
+		if trade.Action == "set_trailing_stop" {
+			act := "立即激活"
+			if trade.TrailingActivationPrice > 0 {
+				act = fmt.Sprintf("%.8g", trade.TrailingActivationPrice)
+			}
+			pt := trade.TrailingPriceType
+			if pt == "" {
+				pt = "mark"
+			}
+			msg += fmt.Sprintf("追踪回调: %.2f%% | 激活价: %s | 触发价类型: %s（保留原有硬止损/止盈）\n", trade.TrailingOffsetPct, act, pt)
 		}
 		if trade.MaxLossAtStopUSD > 0 {
 			msg += fmt.Sprintf("止损最大亏损: %.2f USDT | 估算往返手续费: %.2f USDT | 净盈亏比: %.2fR\n",
@@ -900,6 +1048,17 @@ func formatTradeConfirmation(trade *TradeAction, lang string) string {
 	}
 	if trade.Action == "update_take_profit" && trade.TakeProfit > 0 {
 		msg += fmt.Sprintf("Target take-profit: %.8g\n", trade.TakeProfit)
+	}
+	if trade.Action == "set_trailing_stop" {
+		act := "immediate"
+		if trade.TrailingActivationPrice > 0 {
+			act = fmt.Sprintf("%.8g", trade.TrailingActivationPrice)
+		}
+		pt := trade.TrailingPriceType
+		if pt == "" {
+			pt = "mark"
+		}
+		msg += fmt.Sprintf("Trailing callback: %.2f%% | Activation: %s | Price type: %s (hard SL/TP preserved)\n", trade.TrailingOffsetPct, act, pt)
 	}
 	if trade.MaxLossAtStopUSD > 0 {
 		msg += fmt.Sprintf("Max loss at stop: %.2f USDT | Est round-trip fee: %.2f USDT | Net R:R: %.2fR\n",

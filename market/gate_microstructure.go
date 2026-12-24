@@ -11,11 +11,15 @@ package market
 //   - GET /futures/usdt/adl_risk_states
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -988,4 +992,257 @@ func RiskLimitTierForNotional(tiers []GateRiskLimitTier, notionalUSD float64) (G
 		}
 	}
 	return tiers[len(tiers)-1], true
+}
+
+// GateIndexConstituent captures one external exchange spot/index price inside Gate's index basket.
+type GateIndexConstituent struct {
+	Exchange string  `json:"exchange"`
+	Price    float64 `json:"price"`
+	Weight   float64 `json:"weight"`
+}
+
+// GateIndexConstituentsSummary summarizes cross-exchange price alignment from GET /futures/usdt/index_constituents/{index}.
+type GateIndexConstituentsSummary struct {
+	Contract          string                 `json:"contract"`
+	TimestampMs       int64                  `json:"timestamp_ms,omitempty"`
+	GatePrice         float64                `json:"gate_price,omitempty"`
+	GlobalMedianPrice float64                `json:"global_median_price,omitempty"`
+	GateVsGlobalBps   float64                `json:"gate_vs_global_bps,omitempty"`
+	MaxSpreadBps      float64                `json:"max_venue_spread_bps,omitempty"`
+	Constituents      []GateIndexConstituent `json:"constituents,omitempty"`
+}
+
+type gateIndexConstituentsRaw struct {
+	Index        string `json:"index"`
+	Time         int64  `json:"time"`
+	Constituents []struct {
+		Exchange string      `json:"exchange"`
+		Price    json.Number `json:"price"`
+		Weight   json.Number `json:"weight"`
+	} `json:"constituents"`
+}
+
+// GetGateIndexConstituentsContext fetches Gate's cross-exchange index constituents (cached 10s)
+// so trading decisions can spot Gate vs Binance/OKX/Bybit lead-lag or basis dislocations.
+func GetGateIndexConstituentsContext(ctx context.Context, symbol string) (*GateIndexConstituentsSummary, error) {
+	if strings.TrimSpace(symbol) == "" {
+		return nil, fmt.Errorf("gate index_constituents symbol is empty")
+	}
+	contract := toGateContractSymbol(symbol)
+	cached, err := gateCached("index_constituents|"+contract, 10*time.Second, func() (any, error) {
+		url := fmt.Sprintf("%s/futures/usdt/index_constituents/%s", gateFuturesBaseURL, contract)
+		var raw gateIndexConstituentsRaw
+		if err := getGateJSONContext(ctx, url, &raw); err != nil {
+			return nil, fmt.Errorf("gate index_constituents %s: %w", contract, err)
+		}
+		if len(raw.Constituents) == 0 {
+			return nil, fmt.Errorf("gate index_constituents %s returned empty list", contract)
+		}
+		out := GateIndexConstituentsSummary{
+			Contract:    contract,
+			TimestampMs: raw.Time,
+		}
+		prices := make([]float64, 0, len(raw.Constituents))
+		for _, c := range raw.Constituents {
+			px, errP := gatePositive("price", c.Price)
+			wt, errW := gateOptionalNumber("weight", c.Weight)
+			if errP != nil || errW != nil {
+				continue
+			}
+			ex := strings.TrimSpace(c.Exchange)
+			out.Constituents = append(out.Constituents, GateIndexConstituent{
+				Exchange: ex,
+				Price:    px,
+				Weight:   wt,
+			})
+			prices = append(prices, px)
+			if strings.EqualFold(ex, "gate") {
+				out.GatePrice = px
+			}
+		}
+		if len(prices) == 0 {
+			return nil, fmt.Errorf("gate index_constituents %s had no valid prices", contract)
+		}
+		sort.Float64s(prices)
+		mid := len(prices) / 2
+		if len(prices)%2 == 1 {
+			out.GlobalMedianPrice = prices[mid]
+		} else {
+			out.GlobalMedianPrice = (prices[mid-1] + prices[mid]) / 2
+		}
+		if out.GlobalMedianPrice > 0 {
+			out.MaxSpreadBps = math.Round((prices[len(prices)-1]-prices[0])/out.GlobalMedianPrice*10000*100) / 100
+			if out.GatePrice > 0 {
+				out.GateVsGlobalBps = math.Round((out.GatePrice-out.GlobalMedianPrice)/out.GlobalMedianPrice*10000*100) / 100
+			}
+		}
+		return out, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	val := cached.(GateIndexConstituentsSummary)
+	return &val, nil
+}
+
+// GateOfficialAnnouncement represents a first-party announcement from Gate API v4 POST /api/v4/ann/list_article (public, zero auth).
+type GateOfficialAnnouncement struct {
+	ID          int64  `json:"id"`
+	Title       string `json:"title"`
+	Brief       string `json:"brief,omitempty"`
+	Category    string `json:"category"` // delisting | maintenance | listing | futures | general
+	ReleaseTime string `json:"release_time,omitempty"`
+	PublishedAt int64  `json:"published_at,omitempty"`
+	URL         string `json:"url,omitempty"`
+}
+
+func classifyGateAnnouncement(title, brief string) string {
+	lower := strings.ToLower(title + " " + brief)
+	switch {
+	case strings.Contains(lower, "delist") || strings.Contains(lower, "下架") || strings.Contains(lower, "下线"):
+		return "delisting"
+	case strings.Contains(lower, "maintenance") || strings.Contains(lower, "upgrade") || strings.Contains(lower, "suspend") || strings.Contains(lower, "维护") || strings.Contains(lower, "暂停"):
+		return "maintenance"
+	case strings.Contains(lower, "will list") || strings.Contains(lower, "listing") || strings.Contains(lower, "initial listing") || strings.Contains(lower, "上线") || strings.Contains(lower, "首发"):
+		return "listing"
+	case strings.Contains(lower, "perpetual") || strings.Contains(lower, "futures") || strings.Contains(lower, "leverage") || strings.Contains(lower, "risk limit") || strings.Contains(lower, "永续合约") || strings.Contains(lower, "杠杆"):
+		return "futures"
+	default:
+		return "general"
+	}
+}
+
+// GetGateOfficialAnnouncementsContext queries Gate API v4 public POST /api/v4/ann/list_article (cached 10m).
+func GetGateOfficialAnnouncementsContext(ctx context.Context, lang string, limit int) ([]GateOfficialAnnouncement, error) {
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if lang != "cn" && lang != "en" {
+		lang = "en"
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	key := fmt.Sprintf("gate_official_ann|%s|%d", lang, limit)
+	cached, err := gateCached(key, 10*time.Minute, func() (any, error) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		reqBody, _ := json.Marshal(map[string]any{
+			"page":                 "1",
+			"size":                 strconv.Itoa(limit),
+			"lang":                 lang,
+			"filter_empty_content": 1,
+		})
+		endpoint := strings.TrimRight(gateFuturesBaseURL, "/") + "/ann/list_article"
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
+		if err != nil {
+			return nil, fmt.Errorf("create gate ann request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		resp, err := NewAPIClient().client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("gate ann request failed: %w", err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		if err != nil {
+			return nil, fmt.Errorf("gate ann read body: %w", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, classifyGateError(resp.StatusCode, resp.Header, body)
+		}
+		var env struct {
+			Code int `json:"code"`
+			Data struct {
+				List []struct {
+					ID               int64       `json:"id"`
+					Title            string      `json:"title"`
+					Brief            string      `json:"brief"`
+					ReleaseTime      string      `json:"release_time"`
+					ReleaseTimestamp json.Number `json:"release_timestamp"`
+					URL              string      `json:"url"`
+				} `json:"list"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &env); err != nil {
+			return nil, fmt.Errorf("gate ann decode: %w", err)
+		}
+		out := make([]GateOfficialAnnouncement, 0, len(env.Data.List))
+		for _, it := range env.Data.List {
+			title := strings.TrimSpace(it.Title)
+			if title == "" {
+				continue
+			}
+			ts, _ := strconv.ParseInt(strings.TrimSpace(string(it.ReleaseTimestamp)), 10, 64)
+			urlPath := strings.TrimSpace(it.URL)
+			if strings.HasPrefix(urlPath, "/") {
+				urlPath = "https://www.gate.com" + urlPath
+			}
+			brief := strings.TrimSpace(it.Brief)
+			if r := []rune(brief); len(r) > 160 {
+				brief = strings.TrimSpace(string(r[:160])) + "…"
+			}
+			out = append(out, GateOfficialAnnouncement{
+				ID:          it.ID,
+				Title:       title,
+				Brief:       brief,
+				Category:    classifyGateAnnouncement(title, brief),
+				ReleaseTime: strings.TrimSpace(it.ReleaseTime),
+				PublishedAt: ts,
+				URL:         urlPath,
+			})
+		}
+		return out, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	src := cached.([]GateOfficialAnnouncement)
+	out := make([]GateOfficialAnnouncement, len(src))
+	copy(out, src)
+	return out, nil
+}
+
+// MatchGateAnnouncementsForCoin returns official announcements that mention coin or carry urgent delisting/maintenance notices.
+func MatchGateAnnouncementsForCoin(items []GateOfficialAnnouncement, coin string) []GateOfficialAnnouncement {
+	base := strings.ToUpper(strings.TrimSpace(BaseSymbol(coin)))
+	if base == "" {
+		return nil
+	}
+	var matched []GateOfficialAnnouncement
+	for _, it := range items {
+		upper := strings.ToUpper(it.Title + " " + it.Brief)
+		if containsWholeToken(upper, base) {
+			matched = append(matched, it)
+		}
+	}
+	return matched
+}
+
+func containsWholeToken(haystack, token string) bool {
+	if token == "" || haystack == "" {
+		return false
+	}
+	idx := 0
+	for {
+		pos := strings.Index(haystack[idx:], token)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		end := start + len(token)
+		leftOK := start == 0 || !isAlphaNumByte(haystack[start-1])
+		rightOK := end == len(haystack) || !isAlphaNumByte(haystack[end])
+		if leftOK && rightOK {
+			return true
+		}
+		idx = start + 1
+	}
+}
+
+func isAlphaNumByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }

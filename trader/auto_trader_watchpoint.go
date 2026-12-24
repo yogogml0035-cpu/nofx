@@ -13,8 +13,9 @@ import (
 
 const (
 	defaultWatchpointPollInterval   = 5 * time.Second
-	defaultWatchpointCooldownMs     = int64(3 * 60 * 1000) // 3m base cooldown per symbol after a watchpoint wakeup
-	maxUnmodifiedWatchpointTriggers = 2                    // cap repeat wakeups on an unchanged watchpoint to prevent spam loops
+	defaultWatchpointCooldownMs     = int64(3 * 60 * 1000)  // 3m base cooldown per symbol after a watchpoint wakeup
+	defaultMilestoneCooldownMs      = int64(10 * 60 * 1000) // 10m per-position-per-stage cooldown for profit/risk milestone wakeups
+	maxUnmodifiedWatchpointTriggers = 2                     // cap repeat wakeups on an unchanged watchpoint to prevent spam loops
 )
 
 // evaluateWatchpointInvalidation checks whether livePrice has breached an armed auto-invalidation bound.
@@ -88,6 +89,65 @@ func (at *AutoTrader) watchpointCooldownDurationMs() int64 {
 		return at.watchpointCooldownMs
 	}
 	return defaultWatchpointCooldownMs
+}
+
+func (at *AutoTrader) milestoneCooldownDurationMs() int64 {
+	if at.milestoneCooldownMs > 0 {
+		return at.milestoneCooldownMs
+	}
+	return defaultMilestoneCooldownMs
+}
+
+// evaluatePositionMilestone checks whether an open position hit a high-value profit/risk milestone
+// (zero LLM cost):
+//  1. profit_1.2r_move_sl_be: position reached >= +1.2R (or >= +2.5% favorable move) while SL is still worse than breakeven.
+//  2. near_tp: position reached >= 85% of the entry->TP distance (consider partial close / trailing stop / SL lock).
+func evaluatePositionMilestone(side string, entry, live, stopLoss, takeProfit float64) (stage string, detail string, hit bool) {
+	if entry <= 0 || live <= 0 || math.IsNaN(live) || math.IsInf(live, 0) {
+		return "", "", false
+	}
+	isShort := strings.EqualFold(strings.TrimSpace(side), "short")
+	favMove := live - entry
+	if isShort {
+		favMove = entry - live
+	}
+	if favMove <= 0 {
+		return "", "", false
+	}
+
+	// Milestone 1: >= 85% of entry -> TP distance (still before TP trigger).
+	if takeProfit > 0 {
+		tpDist := takeProfit - entry
+		if isShort {
+			tpDist = entry - takeProfit
+		}
+		if tpDist > 0 && favMove/tpDist >= 0.85 && favMove < tpDist {
+			pct := favMove / tpDist * 100
+			return "near_tp", fmt.Sprintf("pct=%.0f%%,tp=%.6g", pct, takeProfit), true
+		}
+	}
+
+	// Milestone 2: >= +1.2R (or >= +2.5% move) while SL is still worse than fee-adjusted breakeven.
+	if stopLoss > 0 {
+		be := entry * 1.001
+		slWorseThanBE := stopLoss < be
+		if isShort {
+			be = entry * 0.999
+			slWorseThanBE = stopLoss > be
+		}
+		if slWorseThanBE {
+			riskDist := math.Abs(entry - stopLoss)
+			rMult := 0.0
+			if riskDist > 0 {
+				rMult = favMove / riskDist
+			}
+			movePct := favMove / entry * 100
+			if rMult >= 1.2 || movePct >= 2.5 {
+				return "profit_1.2r_move_sl_be", fmt.Sprintf("R=+%.2f,sl=%.6g,be=%.6g", rMult, stopLoss, be), true
+			}
+		}
+	}
+	return "", "", false
 }
 
 func (at *AutoTrader) fetchWatchpointPrice(symbol string) (float64, error) {
@@ -262,31 +322,109 @@ func (at *AutoTrader) evaluateWatchpointsWithTracker(stop <-chan struct{}, wsTra
 	if at.cycleInFlight.Load() {
 		return false
 	}
-	// Do not wake for new entries while opening is blocked, paused, in safe mode, or at MaxPositions.
-	if at.effectiveOpenBlockReason() != "" {
-		return false
-	}
 	if safe, _ := at.IsSafeMode(); safe {
 		return false
 	}
 	if !at.stopUntil.IsZero() && time.Now().Before(at.stopUntil) {
 		return false
 	}
+
+	nowMs := time.Now().UTC().UnixMilli()
+	wantTickers := make(map[string]bool)
+	wantCandles := make(map[string]bool)
+	priceCache := make(map[string]float64)
+	getPrice := func(normSym string) (float64, bool) {
+		if p, ok := priceCache[normSym]; ok {
+			return p, true
+		}
+		fetched, err := at.fetchWatchpointPrice(normSym)
+		if err != nil || fetched <= 0 {
+			return 0, false
+		}
+		priceCache[normSym] = fetched
+		return fetched, true
+	}
+
+	// Pass 0: Zero-LLM-cost open-position profit/risk milestone wakeups (runs even when at MaxPositions
+	// or open-blocked, reusing the same shared Gate public WS connection — zero extra sockets).
+	if openRows, err := at.store.Position().GetOpenPositions(at.id); err == nil && len(openRows) > 0 {
+		milestoneCD := at.milestoneCooldownDurationMs()
+		for _, row := range openRows {
+			if row == nil || row.Quantity == 0 || row.EntryPrice <= 0 {
+				continue
+			}
+			normSym := normalizeUniverseSymbol(row.Symbol)
+			if normSym == "" {
+				continue
+			}
+			wantTickers[normSym] = true
+			posKey := positionCacheKey(row.Symbol, row.Side)
+			snap, okSnap := at.positionProtectionSnapshot(posKey)
+			if !okSnap {
+				snap, okSnap = at.positionProtectionSnapshot(positionCacheKey(normSym, row.Side))
+			}
+			if !okSnap || (snap.StopLoss <= 0 && snap.TakeProfit <= 0) {
+				continue
+			}
+			live, okPx := getPrice(normSym)
+			if !okPx {
+				continue
+			}
+			stage, detail, hit := evaluatePositionMilestone(row.Side, row.EntryPrice, live, snap.StopLoss, snap.TakeProfit)
+			if !hit {
+				continue
+			}
+			mKey := normSym + "|" + strings.ToLower(strings.TrimSpace(row.Side)) + "|" + stage
+			at.watchpointFiredMu.Lock()
+			lastFired := at.milestoneLastFired[mKey]
+			if lastFired > 0 && nowMs-lastFired < milestoneCD {
+				at.watchpointFiredMu.Unlock()
+				continue
+			}
+			if at.milestoneLastFired == nil {
+				at.milestoneLastFired = make(map[string]int64)
+			}
+			if len(at.milestoneLastFired) > 64 {
+				for k, ts := range at.milestoneLastFired {
+					if nowMs-ts >= milestoneCD {
+						delete(at.milestoneLastFired, k)
+					}
+				}
+			}
+			at.milestoneLastFired[mKey] = nowMs
+			at.watchpointFiredMu.Unlock()
+
+			if wsTracker != nil {
+				wsTracker.sync(wantTickers, wantCandles)
+			}
+			reason := fmt.Sprintf("position_milestone:%s:%s@%.6g(%s)", normSym, stage, live, detail)
+			at.logInfof("🏆 Open-position milestone HIT: %s", reason)
+			at.notifyHighPriorityDecisionEvent(reason)
+			return true
+		}
+	}
+
+	// Do not wake for new entries while opening is blocked or at MaxPositions.
+	if at.effectiveOpenBlockReason() != "" {
+		if wsTracker != nil {
+			wsTracker.sync(wantTickers, wantCandles)
+		}
+		return false
+	}
 	if at.strategyEngine != nil {
 		maxPos := at.strategyEngine.GetRiskControlConfig().MaxPositions
 		if maxPos > 0 && at.ownOpenPositionCount() >= maxPos {
 			if wsTracker != nil {
-				wsTracker.sync(nil, nil)
+				wsTracker.sync(wantTickers, wantCandles)
 			}
 			return false
 		}
 	}
 
-	nowMs := time.Now().UTC().UnixMilli()
 	memories, err := at.store.TraderMemory().ListActive(at.id, nowMs, 20)
 	if err != nil || len(memories) == 0 {
 		if wsTracker != nil {
-			wsTracker.sync(nil, nil)
+			wsTracker.sync(wantTickers, wantCandles)
 		}
 		return false
 	}
@@ -297,7 +435,7 @@ func (at *AutoTrader) evaluateWatchpointsWithTracker(stop <-chan struct{}, wsTra
 		candidates, err := at.strategyEngine.GetCandidateCoins()
 		if err != nil || len(candidates) == 0 {
 			if wsTracker != nil {
-				wsTracker.sync(nil, nil)
+				wsTracker.sync(wantTickers, wantCandles)
 			}
 			return false
 		}
@@ -309,8 +447,6 @@ func (at *AutoTrader) evaluateWatchpointsWithTracker(stop <-chan struct{}, wsTra
 
 	cooldownMs := at.watchpointCooldownDurationMs()
 	var watchable []*store.TraderMemory
-	wantTickers := make(map[string]bool)
-	wantCandles := make(map[string]bool)
 	for _, m := range memories {
 		if m == nil || m.Symbol == "" || (!m.HasWatchpoint() && !m.HasInvalidation()) {
 			continue
@@ -336,19 +472,6 @@ func (at *AutoTrader) evaluateWatchpointsWithTracker(stop <-chan struct{}, wsTra
 	}
 	if len(watchable) == 0 {
 		return false
-	}
-
-	priceCache := make(map[string]float64, len(watchable))
-	getPrice := func(normSym string) (float64, bool) {
-		if p, ok := priceCache[normSym]; ok {
-			return p, true
-		}
-		fetched, err := at.fetchWatchpointPrice(normSym)
-		if err != nil || fetched <= 0 {
-			return 0, false
-		}
-		priceCache[normSym] = fetched
-		return fetched, true
 	}
 
 	// Pass 1: Auto-invalidate any thesis whose invalidation price was breached (zero LLM cost).

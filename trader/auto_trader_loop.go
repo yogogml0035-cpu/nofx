@@ -583,7 +583,7 @@ func decisionHasNoInstrument(action string) bool {
 func decisionManagesPosition(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "close_long", "close_short", "close_long_partial", "close_short_partial",
-		"update_stop_loss", "update_take_profit":
+		"update_stop_loss", "update_take_profit", "set_trailing_stop", "cancel_trailing_stop":
 		return true
 	}
 	return false
@@ -867,7 +867,24 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			}
 		}
 
-		estimatedCloseFee := quantity * markPrice * estimatedTakerFeeRate
+		feeRate := at.effectiveTakerFeeRate(symbol)
+		estimatedCloseFee := quantity * markPrice * feeRate
+		var trailID, trailOffset, trailPriceType string
+		var trailActivation, trailTrigger float64
+		if tm, ok := at.trader.(types.TrailingStopManager); ok {
+			if trails, err := tm.ListTrailingStops(symbol); err == nil {
+				for _, tr := range trails {
+					if strings.EqualFold(tr.Side, side) {
+						trailID = tr.OrderID
+						trailOffset = tr.PriceOffset
+						trailActivation = tr.ActivationPrice
+						trailTrigger = tr.TriggerPrice
+						trailPriceType = tr.PriceType
+						break
+					}
+				}
+			}
+		}
 		info := kernel.PositionInfo{
 			Symbol:                        symbol,
 			Side:                          side,
@@ -889,7 +906,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			SizeStep:                      sizeStep,
 			PositionValue:                 quantity * markPrice,
 			EstimatedCloseFee:             estimatedCloseFee,
-			EstimatedFeeSource:            fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
+			EstimatedFeeSource:            fmt.Sprintf("taker %.3f%% at snapshot", feeRate*100),
 			CanPartialClose:               canPartialClose,
 			PartialCloseUnavailableReason: partialCloseReason,
 			StopLoss:                      stopLoss,
@@ -898,6 +915,11 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			TakeProfitOrderID:             takeOrderID,
 			StopLossOrderStatus:           stopStatus,
 			TakeProfitOrderStatus:         takeStatus,
+			TrailingStopOrderID:           trailID,
+			TrailingStopOffset:            trailOffset,
+			TrailingStopActivation:        trailActivation,
+			TrailingStopTrigger:           trailTrigger,
+			TrailingStopPriceType:         trailPriceType,
 			ProtectionUnavailableReason:   protectionReason,
 			ProtectionStatus:              string(protectionStatus),
 			ProtectionCoverageValid:       protectionCoverageValid,
@@ -1118,8 +1140,8 @@ func sortDecisionsByPriority(decisions []kernel.Decision) []kernel.Decision {
 		switch action {
 		case "close_long", "close_short", "close_long_partial", "close_short_partial":
 			return 1 // Highest priority: close positions first
-		case "update_stop_loss", "update_take_profit":
-			return 2 // Adjust protection on existing positions before opening new ones
+		case "update_stop_loss", "update_take_profit", "set_trailing_stop", "cancel_trailing_stop":
+			return 2 // Adjust protection / trailing overlay on existing positions before opening new ones
 		case "open_long", "open_short":
 			return 3 // Open positions after closes and protection updates
 		case "hold", "wait":

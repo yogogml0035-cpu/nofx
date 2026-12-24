@@ -245,3 +245,72 @@ func TestGateTradeFlowPremiumIndexADLRiskAndTiers(t *testing.T) {
 		t.Fatalf("expected tier 2 for $2M notional, got %+v ok=%v", tier, ok)
 	}
 }
+
+func TestGateIndexConstituentsAndOfficialAnnouncements(t *testing.T) {
+	FlushGateCache()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/futures/usdt/index_constituents/BTC_USDT":
+			fmt.Fprint(w, `{
+				"index":"BTC_USDT","time":1798000000000,
+				"constituents":[
+					{"exchange":"binance","price":"100000","weight":"0.25"},
+					{"exchange":"okx","price":"100010","weight":"0.25"},
+					{"exchange":"bybit","price":"99990","weight":"0.25"},
+					{"exchange":"gate","price":"100060","weight":"0.25"}
+				]
+			}`)
+		case "/ann/list_article":
+			if r.Method != http.MethodPost {
+				t.Errorf("expected POST /ann/list_article, got %s", r.Method)
+			}
+			fmt.Fprint(w, `{
+				"code":0,
+				"data":{"list":[
+					{"id":101,"title":"Gate Will Delist ABCUSDT Perpetual Contract","brief":"ABC contract settlement soon","release_time":"2026-12-24 08:00:00","release_timestamp":"1798099200","url":"/announcements/article/101"},
+					{"id":102,"title":"Gate 将下线 XYZ 永续合约维护通知","brief":"系统维护暂停","release_time":"2026-12-24 07:00:00","release_timestamp":"1798095600","url":"/announcements/article/102"},
+					{"id":103,"title":"Gate Initial Listing for SOLV Perpetual","brief":"New SOLV/USDT market","release_time":"2026-12-24 06:00:00","release_timestamp":"1798092000","url":"https://www.gate.com/announcements/article/103"}
+				]}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	overrideGateBaseURL(t, srv)
+
+	idx, err := GetGateIndexConstituentsContext(t.Context(), "BTCUSDT")
+	if err != nil {
+		t.Fatalf("GetGateIndexConstituentsContext: %v", err)
+	}
+	// Sorted prices: [99990, 100000, 100010, 100060] -> median = 100005, gate = 100060 -> +5.50 bps, max spread = 7.00 bps.
+	if math.Abs(idx.GlobalMedianPrice-100005) > 1e-6 || math.Abs(idx.GatePrice-100060) > 1e-6 {
+		t.Fatalf("unexpected index constituent prices: %+v", idx)
+	}
+	if idx.GateVsGlobalBps < 5.4 || idx.GateVsGlobalBps > 5.6 || idx.MaxSpreadBps < 6.9 || idx.MaxSpreadBps > 7.1 {
+		t.Fatalf("unexpected constituent bps: %+v", idx)
+	}
+
+	anns, err := GetGateOfficialAnnouncementsContext(t.Context(), "en", 10)
+	if err != nil || len(anns) != 3 {
+		t.Fatalf("GetGateOfficialAnnouncementsContext: %+v err=%v", anns, err)
+	}
+	if anns[0].Category != "delisting" || anns[0].URL != "https://www.gate.com/announcements/article/101" {
+		t.Fatalf("unexpected delisting announcement: %+v", anns[0])
+	}
+	if anns[1].Category != "delisting" {
+		t.Fatalf("expected ZH 下线 classified as delisting, got %+v", anns[1])
+	}
+	if anns[2].Category != "listing" {
+		t.Fatalf("expected listing category, got %+v", anns[2])
+	}
+
+	// Whole-token matching: SOL must NOT match SOLV, ABC must match ABC.
+	if got := MatchGateAnnouncementsForCoin(anns, "SOLUSDT"); len(got) != 0 {
+		t.Fatalf("SOL must not falsely match SOLV: %+v", got)
+	}
+	if got := MatchGateAnnouncementsForCoin(anns, "ABCUSDT"); len(got) != 1 || got[0].ID != 101 {
+		t.Fatalf("expected ABCUSDT to match announcement 101, got %+v", got)
+	}
+}

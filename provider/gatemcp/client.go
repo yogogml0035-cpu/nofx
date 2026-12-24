@@ -85,10 +85,17 @@ type Client struct {
 	overview     *cacheEntry[MarketOverview]
 	news         *cacheEntry[[]NewsItem]
 	anncs        *cacheEntry[[]NewsItem]
+	gateAnncs    *cacheEntry[[]NewsItem]
+	macro        *cacheEntry[MacroContext]
 	sentiment    *sentimentCache
 	coinNews     *coinCache[[]NewsItem]
 	techAnalysis *coinCache[TechnicalAnalysis]
 	liqHeatmap   *coinCache[LiquidationHeatmapRaw]
+	hotTopics    *coinCache[[]HotTopic]
+	mentionBurst *coinCache[MentionBurst]
+	moveReports  *coinCache[[]MarketMoveReport]
+	instMetrics  *coinCache[InstitutionalMetrics]
+	exchReserves *coinCache[ExchangeReserves]
 	fgHistory    *fearGreedHistory
 }
 
@@ -134,10 +141,25 @@ func New(endpoint string) *Client {
 		ttl:   newsTTL,
 		fetch: c.fetchAnnouncements,
 	}
+	c.gateAnncs = &cacheEntry[[]NewsItem]{
+		name:  "gate_announcements",
+		ttl:   gateAnncsTTL,
+		fetch: c.fetchGateAnnouncements,
+	}
+	c.macro = &cacheEntry[MacroContext]{
+		name:  "macro_context",
+		ttl:   macroTTL,
+		fetch: c.fetchMacroContext,
+	}
 	c.sentiment = newSentimentCache(c.newSentimentEntry)
 	c.coinNews = newCoinCache(c.newCoinNewsEntry)
 	c.techAnalysis = newCoinCache(c.newTechnicalAnalysisEntry)
 	c.liqHeatmap = newCoinCache(c.newLiquidationHeatmapEntry)
+	c.hotTopics = newCoinCache(c.newHotTopicsEntry)
+	c.mentionBurst = newCoinCache(c.newMentionBurstEntry)
+	c.moveReports = newCoinCache(c.newMoveReportsEntry)
+	c.instMetrics = newCoinCache(c.newInstitutionalMetricsEntry)
+	c.exchReserves = newCoinCache(c.newExchangeReservesEntry)
 	return c
 }
 

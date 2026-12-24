@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTrimTechnicalAnalysisAndLiquidationHeatmap(t *testing.T) {
@@ -200,5 +201,120 @@ func TestFlexInt64(t *testing.T) {
 		if got != want {
 			t.Fatalf("flexInt64(%s) = %d, want %d", in, got, want)
 		}
+	}
+}
+
+func TestTrimEnrichedNewsAndNewIntelligenceViews(t *testing.T) {
+	news, err := trimNewsItems(mustMap(t, `{
+		"items": [{
+			"create_time": 1798000000,
+			"metadata": {
+				"title": "FOMC holds rates steady; BTC surges",
+				"url": "https://example.com/1",
+				"platform": "blockbeats",
+				"total_score": 92.5,
+				"labels": {
+					"sentiment": "pos",
+					"impact_level": 5,
+					"tickers": ["BTC", "ETH"]
+				}
+			},
+			"text": "Federal Reserve held benchmark rates unchanged and signaled liquidity support for risk assets."
+		}]
+	}`))
+	if err != nil || len(news) != 1 {
+		t.Fatalf("trimNewsItems enriched: %+v err=%v", news, err)
+	}
+	if news[0].ImpactLevel != 5 || news[0].TotalScore != 92.5 || len(news[0].Tickers) != 2 || news[0].Summary == "" {
+		t.Fatalf("enriched news fields missing: %+v", news[0])
+	}
+
+	topics, err := trimHotTopics(mustMap(t, `{
+		"topics": [
+			{"topic_key":"low_inf","direction":"down","summary":"Low influence item","topic_influence_score":10.1,"sentiment_score":-0.3,"post_count":3},
+			{"topic_key":"etf_inflow","direction":"UP","summary":"Spot ETF inflows accelerate","topic_influence_score":88.456,"sentiment_score":0.7421,"post_count":45,"engagement_sum":5200,"platforms":["x","reddit"]}
+		]
+	}`))
+	if err != nil || len(topics) != 2 {
+		t.Fatalf("trimHotTopics: %+v err=%v", topics, err)
+	}
+	if topics[0].TopicKey != "etf_inflow" || topics[0].Direction != "up" || topics[0].InfluenceScore != 88.46 {
+		t.Fatalf("expected highest influence topic first: %+v", topics)
+	}
+
+	burst, err := trimMentionBurst(mustMap(t, `{
+		"coin":"sol","window":"24h","is_burst":true,
+		"current_mention_count":1240,"previous_mention_count":310,"growth_rate":3.0,
+		"sentiment_direction":"BULLISH",
+		"platform_breakdown":[{"platform":"x","current_mention_count":900,"growth_rate":3.5,"sentiment_score":0.62}]
+	}`))
+	if err != nil {
+		t.Fatalf("trimMentionBurst: %v", err)
+	}
+	if burst.Coin != "SOL" || !burst.IsBurst || burst.SentimentDirection != "bullish" || len(burst.Platforms) != 1 {
+		t.Fatalf("unexpected MentionBurst: %+v", burst)
+	}
+
+	reports, err := trimMarketMoveReports(mustMap(t, `{
+		"reports": [{
+			"report_id":"r1","symbol":"btc","direction":"DOWN",
+			"event_time":"2026-12-23T12:00:00Z","price_change_pct":-2.4567,"z_price":-3.1415,
+			"trigger_label":"liquidation_cascade","title":"BTC drops 2.4% on perp flush",
+			"summary":"Long liquidation sweep triggered cascading stop runs."
+		}]
+	}`))
+	if err != nil || len(reports) != 1 {
+		t.Fatalf("trimMarketMoveReports: %+v err=%v", reports, err)
+	}
+	if reports[0].Symbol != "BTC" || reports[0].Direction != "down" || reports[0].ZPrice != -3.14 {
+		t.Fatalf("unexpected MarketMoveReport: %+v", reports[0])
+	}
+
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	macro, err := trimMacroContext(
+		mustMap(t, `{
+			"snapshot_time":"2026-12-24T00:00:00Z",
+			"indicators":{"federal_funds_rate":{"value":4.25,"unit":"%","reference":"2026-12"}},
+			"next_events":[
+				{"event_name":"Past Release","event_type":"CPI","event_date":"2026-12-20"},
+				{"event_name":"US CPI YoY","event_type":"CPI","event_date":"2026-12-25T13:30:00Z","status":"scheduled"}
+			]
+		}`),
+		mustMap(t, `{
+			"items":[
+				{"event_name":"US CPI YoY","event_type":"CPI","event_date":"2026-12-25"},
+				{"event_name":"FOMC Rate Decision","event_type":"FOMC","event_date":"2026-12-30"}
+			]
+		}`),
+		now,
+	)
+	if err != nil {
+		t.Fatalf("trimMacroContext: %v", err)
+	}
+	if macro.FedFundsRate == nil || macro.FedFundsRate.Value != 4.25 || !macro.HasImminentEvent {
+		t.Fatalf("unexpected MacroContext scalars: %+v", macro)
+	}
+	if len(macro.UpcomingEvents) != 2 || macro.UpcomingEvents[0].EventName != "US CPI YoY" || !macro.UpcomingEvents[0].Imminent || macro.UpcomingEvents[1].Imminent {
+		t.Fatalf("unexpected UpcomingEvents (dedup/past-filter/imminent): %+v", macro.UpcomingEvents)
+	}
+
+	inst, err := trimInstitutionalMetrics(mustMap(t, `{
+		"asset":"btc",
+		"assets":[{"asset":"BTC","latest":{
+			"part_date":"2026-12-23","etf_net_inflow_usd":412500000,"etf_value_traded_usd":3100000000,
+			"etf_total_assets_usd":98000000000,"cftc_oi_weekly_underlying_amount":15000000000,
+			"institutional_channel_signal":"inflow","data_status":"fresh"
+		}}]
+	}`))
+	if err != nil || inst.ETFNetInflowUSD == nil || *inst.ETFNetInflowUSD != 412500000 || inst.Signal != "inflow" {
+		t.Fatalf("unexpected InstitutionalMetrics: %+v err=%v", inst, err)
+	}
+
+	res, err := trimExchangeReserves(mustMap(t, `{
+		"exchange":"gate","asset":"btc",
+		"items":[{"exchange_name":"Gate","asset":"BTC","reserve_amount":12000,"change_24h":-350.5,"change_24h_pct":-2.85,"change_7d_pct":-4.1,"por":{"reserve_ratio":115.2}}]
+	}`))
+	if err != nil || res.FlowBias != "outflow_accumulation" || res.ReserveRatio != 115.2 {
+		t.Fatalf("unexpected ExchangeReserves: %+v err=%v", res, err)
 	}
 }

@@ -637,15 +637,17 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 	}
 	decision, parseErr := parseFullDecisionResponse(finalContent, sizing)
 	preRepairContent := finalContent
+	repairUsed := false
 
 	// One bounded format-repair turn when <decision> JSON syntax was malformed/truncated
-	// and wall/token/round budget remains (never retries semantic risk rejections).
+	// and wall/token/round budget remains.
 	if parseErr != nil && strings.Contains(parseErr.Error(), "failed to extract decisions") &&
 		strings.TrimSpace(finalContent) != "" &&
 		summary.Rounds < budget.MaxRounds &&
 		budgetEstimateTokens < effectiveMaxTotalTokens &&
 		wallCtx.Err() == nil &&
 		time.Until(loopStart.Add(budget.WallTimeout)) > 10*time.Second {
+		repairUsed = true
 		logger.Warnf("⚠️ Decision JSON malformed (%v); issuing 1 bounded format-repair turn", parseErr)
 		repairMessages := append(messages,
 			mcp.Message{Role: "assistant", Content: finalContent},
@@ -687,6 +689,49 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		summary.DurationMs = totalDur.Milliseconds()
 	}
 
+	// One bounded semantic self-correction turn when ALL proposed decisions were rejected by deterministic
+	// risk/structure validation (e.g., SL slightly exceeding 2% cap or wrong closed_at timestamp) and budget remains.
+	// The repaired output MUST still pass the exact same parseFullDecisionResponse validation — zero guard relaxation.
+	if !repairUsed && parseErr != nil && strings.Contains(parseErr.Error(), "decision validation failed") &&
+		decision != nil && len(decision.Rejected) > 0 &&
+		strings.TrimSpace(finalContent) != "" &&
+		summary.Rounds < budget.MaxRounds &&
+		budgetEstimateTokens < effectiveMaxTotalTokens &&
+		wallCtx.Err() == nil &&
+		time.Until(loopStart.Add(budget.WallTimeout)) > 10*time.Second {
+		hint := buildSemanticRepairPrompt(decision.Rejected, sizing)
+		logger.Warnf("⚠️ All %d decision(s) failed deterministic validation; issuing 1 bounded semantic self-correction turn", len(decision.Rejected))
+		repairMessages := append(messages,
+			mcp.Message{Role: "assistant", Content: finalContent},
+			mcp.NewUserMessage(hint),
+		)
+		repairStart := time.Now()
+		repairResp, repairErr := mcpClient.CallWithRequestFull(&mcp.Request{
+			Messages:   repairMessages,
+			Tools:      toolDefs,
+			ToolChoice: "none",
+			Ctx:        wallCtx,
+		})
+		summary.Rounds++
+		mergeRoundUsage(usage, summary, repairResp, captureModelUsage(mcpClient, repairStart, time.Since(repairStart)), &nextAttemptIdx)
+		if repairErr == nil && repairResp != nil && strings.TrimSpace(repairResp.Content) != "" {
+			repairedDecision, repairedErr := parseFullDecisionResponse(repairResp.Content, sizing)
+			if repairedErr == nil && repairedDecision != nil {
+				if repairedDecision.CoTTrace == "" {
+					repairedDecision.CoTTrace = decision.CoTTrace
+				}
+				finalContent = repairResp.Content
+				decision = repairedDecision
+				parseErr = nil
+				logger.Infof("✓ Bounded semantic self-correction turn succeeded (%d valid decision(s))", len(decision.Decisions))
+			}
+		}
+		totalDur = time.Since(loopStart)
+		usage.EndedAt = time.Now().UTC()
+		usage.DurationMs = totalDur.Milliseconds()
+		summary.DurationMs = totalDur.Milliseconds()
+	}
+
 	if decision != nil {
 		decision.Timestamp = time.Now()
 		decision.SystemPrompt = systemPrompt
@@ -718,6 +763,33 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		return decision, fmt.Errorf("failed to parse AI response: %w", parseErr)
 	}
 	return decision, nil
+}
+
+func buildSemanticRepairPrompt(rejected []RejectedDecision, sizing DecisionSizing) string {
+	var sb strings.Builder
+	sb.WriteString("Your previous <decision> failed deterministic validation and was rejected:\n")
+	notional, _ := openNotional(sizing.Principal, sizing.PositionPercent)
+	maxLoss := sizing.Principal * MaxLossPercentOfPrincipal / 100
+	for _, r := range rejected {
+		sb.WriteString(fmt.Sprintf("- [%s %s] %s", r.Symbol, r.Action, r.Reason))
+		sym := normalizeClosedBarSymbol(r.Symbol)
+		if px, ok := currentPrice(sizing.Prices, sym); ok && notional > 0 && maxLoss > 0 {
+			maxSLDist := maxLoss / notional
+			if r.Action == "open_long" {
+				sb.WriteString(fmt.Sprintf(" (hint: current=%.6g, safe_sl>=%.6g)", px, px*(1-maxSLDist*0.95)))
+			} else if r.Action == "open_short" {
+				sb.WriteString(fmt.Sprintf(" (hint: current=%.6g, safe_sl<=%.6g)", px, px*(1+maxSLDist*0.95)))
+			}
+		}
+		if tfs, ok := sizing.ClosedStructures[sym]; ok {
+			if ev, ok15 := tfs[DefaultStructureTimeframe]; ok15 && ev.CloseTimeMs > 0 {
+				sb.WriteString(fmt.Sprintf(" (verified_15m_closed_at=%s)", time.UnixMilli(ev.CloseTimeMs).UTC().Format(time.RFC3339)))
+			}
+		}
+		sb.WriteByte('\n')
+	}
+	sb.WriteString("Re-output ONLY valid `<decision>[...]</decision>` (and optional `<memory>[...]</memory>`): either adjust the rejected parameters strictly inside the deterministic bounds above if the setup still has strong R:R, OR emit `{\"symbol\":\"ALL\",\"action\":\"wait\",\"reasoning\":\"...\"}`. Do NOT call any tools.")
+	return sb.String()
 }
 
 func estimateMessagesTokens(messages []mcp.Message) int {

@@ -41,6 +41,16 @@ type MarketEnvSnapshot struct {
 	OverallSentiment float64
 	SentimentLabel   string
 
+	// 宏观、热度、异动与 Gate 官方公告增强上下文（可选，fail-soft）
+	MacroFedRate         string
+	MacroNextEvent       string
+	MacroImminent        bool
+	GateBTCReserve24hPct *float64
+	GateBTCReserveBias   string
+	HotTopics            []string
+	MentionBurstNote     string
+	GateAlerts           []string
+
 	// 各数据源不可用标记（key: overview / fear_greed / news_sentiment）
 	Unavailable map[string]bool
 }
@@ -81,6 +91,28 @@ func WriteMarketEnv(sb *strings.Builder, snap *MarketEnvSnapshot, cfg store.Stra
 				snap.BTCPrice, snap.BTCDominance, snap.ETHDominance, snap.AltcoinSeasonIndex,
 			))
 		}
+		if snap.MacroFedRate != "" || snap.MacroNextEvent != "" || snap.GateBTCReserve24hPct != nil {
+			var extras []string
+			if snap.MacroFedRate != "" {
+				extras = append(extras, "Fed="+snap.MacroFedRate)
+			}
+			if snap.MacroNextEvent != "" {
+				tag := "NextMacro=" + snap.MacroNextEvent
+				if snap.MacroImminent {
+					tag += " [IMMINENT]"
+				}
+				extras = append(extras, tag)
+			}
+			if snap.GateBTCReserve24hPct != nil {
+				extras = append(extras, fmt.Sprintf("GateBTCRes24h=%+.2f%%(%s)", *snap.GateBTCReserve24hPct, snap.GateBTCReserveBias))
+			}
+			if len(extras) > 0 {
+				section.WriteString(label(
+					"- Macro & Gate Reserves: "+strings.Join(extras, " | ")+"\n",
+					"- 宏观与 Gate 储备: "+strings.Join(extras, " | ")+"\n",
+				))
+			}
+		}
 	}
 
 	if cfg.MarketContext.FearGreed {
@@ -120,6 +152,18 @@ func WriteMarketEnv(sb *strings.Builder, snap *MarketEnvSnapshot, cfg store.Stra
 					fmt.Sprintf("  * %s\n", title),
 					fmt.Sprintf("  * %s\n", title),
 				))
+			}
+			if snap.MentionBurstNote != "" {
+				section.WriteString(label(
+					fmt.Sprintf("- Social Burst: %s\n", snap.MentionBurstNote),
+					fmt.Sprintf("- 社交异动爆发: %s\n", snap.MentionBurstNote),
+				))
+			}
+			for _, ht := range snap.HotTopics {
+				section.WriteString(fmt.Sprintf("  * [HotTopic] %s\n", ht))
+			}
+			for _, al := range snap.GateAlerts {
+				section.WriteString(fmt.Sprintf("  * [GateNotice] %s\n", al))
 			}
 		}
 	}

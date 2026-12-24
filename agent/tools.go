@@ -107,7 +107,7 @@ func plannerToolNamesForDomain(domain string) []string {
 		"get_watchlist", "manage_watchlist",
 		"manage_watchpoints",
 		// Trade execution & simulation
-		"simulate_trade_plan", "execute_trade",
+		"analyze_trade_setup", "simulate_trade_plan", "execute_trade",
 		// Market data, microstructure & intelligence
 		"get_market_snapshot", "get_market_price", "get_kline", "get_order_book_and_flow", "get_market_intelligence", "search_stock",
 	}
@@ -115,7 +115,7 @@ func plannerToolNamesForDomain(domain string) []string {
 	case "__all__", "":
 		return all
 	case "market":
-		return []string{"get_market_snapshot", "get_market_price", "get_kline", "get_order_book_and_flow", "get_market_intelligence", "simulate_trade_plan", "search_stock"}
+		return []string{"analyze_trade_setup", "get_market_snapshot", "get_market_price", "get_kline", "get_order_book_and_flow", "get_market_intelligence", "simulate_trade_plan", "search_stock"}
 	case "account":
 		return []string{"get_balance", "get_positions", "get_trade_history", "get_exchange_configs", "manage_watchpoints"}
 	case "trader":
@@ -718,14 +718,14 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "execute_trade",
-				Description: "Create a pending manual trade or protection order (crypto or supported stock adapters) that requires user confirmation before execution. Supports open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, and update_take_profit. Opening positions ALWAYS requires valid stop_loss and take_profit (attached protection with order tag t-nofx-manual, isolated from auto-traders; symbols with an existing open position are rejected). Prefer calling simulate_trade_plan first when planning a new entry. Large orders require '确认大额 trade_xxx' / 'confirm large trade_xxx', and pending trades expire after 5 minutes.",
+				Description: "Create a pending manual trade or protection order (crypto or supported stock adapters) that requires user confirmation before execution. Supports open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, and cancel_trailing_stop. Opening positions accepts quantity OR notional_usd (auto-converted via live Gate price), ALWAYS requires valid stop_loss and take_profit (attached protection with tag t-nofx-manual, isolated from auto-traders). Prefer analyze_trade_setup + simulate_trade_plan before opening. Large orders require '确认大额 trade_xxx' / 'confirm large trade_xxx'; pending trades expire after 5 minutes.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"action": map[string]any{
 							"type":        "string",
-							"enum":        []string{"open_long", "open_short", "close_long", "close_short", "close_long_partial", "close_short_partial", "update_stop_loss", "update_take_profit"},
-							"description": "Trade or protection action.",
+							"enum":        []string{"open_long", "open_short", "close_long", "close_short", "close_long_partial", "close_short_partial", "update_stop_loss", "update_take_profit", "set_trailing_stop", "cancel_trailing_stop"},
+							"description": "Trade, protection, or trailing-stop action.",
 						},
 						"symbol": map[string]any{
 							"type":        "string",
@@ -733,7 +733,11 @@ func buildAgentTools() []mcp.Tool {
 						},
 						"quantity": map[string]any{
 							"type":        "number",
-							"description": "Trade quantity/amount. Required (> 0) for open_long/open_short. Use 0 to close entire position for close_long/close_short.",
+							"description": "Trade quantity in base coin. Required (> 0) for opens unless notional_usd is provided. Use 0 to close entire position for close_long/close_short.",
+						},
+						"notional_usd": map[string]any{
+							"type":        "number",
+							"description": "Optional order notional in USDT for open_long/open_short (auto-converted to quantity using live Gate price so you never need mental division).",
 						},
 						"close_percent": map[string]any{
 							"type":        "number",
@@ -750,6 +754,19 @@ func buildAgentTools() []mcp.Tool {
 						"take_profit": map[string]any{
 							"type":        "number",
 							"description": "Take-profit trigger price. Required for open_long/open_short and update_take_profit.",
+						},
+						"trailing_offset_pct": map[string]any{
+							"type":        "number",
+							"description": "Callback percentage in [0.2, 10.0] for set_trailing_stop (e.g. 0.8 for 0.8%). Additive overlay; hard SL/TP stay active.",
+						},
+						"trailing_activation_price": map[string]any{
+							"type":        "number",
+							"description": "Optional activation trigger price for set_trailing_stop (0 = activate immediately).",
+						},
+						"trailing_price_type": map[string]any{
+							"type":        "string",
+							"enum":        []string{"mark", "last", "index"},
+							"description": "Trigger price type for set_trailing_stop (default 'mark' to resist flash wicks).",
 						},
 						"is_cross_margin": map[string]any{
 							"type":        "boolean",
@@ -771,8 +788,24 @@ func buildAgentTools() []mcp.Tool {
 		{
 			Type: "function",
 			Function: mcp.FunctionDef{
+				Name:        "analyze_trade_setup",
+				Description: "One-call institutional multi-timeframe setup analysis for a Gate perpetual symbol: runs 5m/15m/1h/4h closed-bar quant structure (ConfluenceScore, SetupGrade A/B/C/NO_TRADE, ADX14, BOS/CHoCH, FVG, 20-bar liquidity sweep, whale-vs-retail divergence, relative strength vs BTC), L2 order book & CVD flow, cross-exchange index basis, contract/risk tiers, Gate MCP news/move attribution/macro calendar/official Gate notices/liquidation heatmap, and outputs a tick-aligned SL/TP, trailing callback, and watchpoint blueprint.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"symbol":       map[string]any{"type": "string", "description": "Crypto symbol, e.g. BTC, ETH, SOL, BTCUSDT."},
+						"timeframes":   stringArraySchema("Optional timeframes (default ['5m','15m','1h','4h'], max 4)."),
+						"notional_usd": map[string]any{"type": "number", "description": "Optional planned order notional in USDT for L2 slippage & risk-tier evaluation (default 100)."},
+					},
+					"required": []string{"symbol"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: mcp.FunctionDef{
 				Name:        "get_order_book_and_flow",
-				Description: "Inspect real-time Gate futures L2 order book depth/walls/slippage, aggressive buy/sell trade flow & CVD, recent 1h liquidations, funding history, premium index basis trend, and ADL risk state for a crypto symbol.",
+				Description: "Inspect real-time Gate futures L2 order book depth/walls/slippage, aggressive buy/sell trade flow & CVD, recent 1h liquidations, funding history, premium index basis trend, cross-exchange index constituents lead-lag, and ADL risk state for a crypto symbol.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -788,22 +821,26 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "simulate_trade_plan",
-				Description: "Dry-run a Gate perpetual trade plan before proposing or executing a trade: computes exact Gate contract count, tick-aligned SL/TP, BBO executable price check, 1% slippage loss, round-trip fees, net R:R, isolated liquidation vs SL safety, ADL/funding warnings, and large-order confirmation requirements.",
+				Description: "Dry-run a Gate perpetual trade plan (open_long, open_short, update_stop_loss, update_take_profit, or set_trailing_stop) before proposing or executing: computes exact Gate contracts, tick-aligned SL/TP, tiered risk-limit MMR/max leverage, live L2 slippage, 1% slippage loss, round-trip fees, net R:R, isolated liquidation vs SL safety, ADL/funding warnings, and large-order confirmation requirements.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"symbol":          map[string]any{"type": "string", "description": "Crypto symbol, e.g. BTC, ETH, BTCUSDT."},
-						"side":            map[string]any{"type": "string", "enum": []string{"long", "short"}, "description": "Planned direction."},
-						"quantity":        map[string]any{"type": "number", "description": "Optional coin quantity (alternative to notional_usd)."},
-						"notional_usd":    map[string]any{"type": "number", "description": "Optional notional value in USDT (alternative to quantity)."},
-						"leverage":        map[string]any{"type": "number", "description": "Planned leverage multiplier (>= 1)."},
-						"stop_loss":       map[string]any{"type": "number", "description": "Planned stop-loss trigger price."},
-						"take_profit":     map[string]any{"type": "number", "description": "Planned take-profit trigger price."},
-						"is_cross_margin": map[string]any{"type": "boolean", "description": "Optional margin mode override."},
-						"slip_ratio":      map[string]any{"type": "number", "description": "Optional slippage ratio (default 0.01)."},
-						"trader_id":       map[string]any{"type": "string", "description": "Optional trader id for account equity and leverage-cap checks."},
+						"action":                    map[string]any{"type": "string", "enum": []string{"open_long", "open_short", "update_stop_loss", "update_take_profit", "set_trailing_stop"}, "description": "Optional action (defaults to open_<side>)."},
+						"symbol":                    map[string]any{"type": "string", "description": "Crypto symbol, e.g. BTC, ETH, BTCUSDT."},
+						"side":                      map[string]any{"type": "string", "enum": []string{"long", "short"}, "description": "Planned direction (for opens)."},
+						"quantity":                  map[string]any{"type": "number", "description": "Optional coin quantity (alternative to notional_usd)."},
+						"notional_usd":              map[string]any{"type": "number", "description": "Optional notional value in USDT (alternative to quantity)."},
+						"leverage":                  map[string]any{"type": "number", "description": "Planned leverage multiplier (>= 1, for opens)."},
+						"stop_loss":                 map[string]any{"type": "number", "description": "Planned stop-loss trigger price."},
+						"take_profit":               map[string]any{"type": "number", "description": "Planned take-profit trigger price."},
+						"trailing_offset_pct":       map[string]any{"type": "number", "description": "Callback % in [0.2, 10.0] when simulating set_trailing_stop."},
+						"trailing_activation_price": map[string]any{"type": "number", "description": "Optional activation price for set_trailing_stop (0 = immediate)."},
+						"trailing_price_type":       map[string]any{"type": "string", "enum": []string{"mark", "last", "index"}},
+						"is_cross_margin":           map[string]any{"type": "boolean", "description": "Optional margin mode override."},
+						"slip_ratio":                map[string]any{"type": "number", "description": "Optional slippage ratio (default 0.01)."},
+						"trader_id":                 map[string]any{"type": "string", "description": "Optional trader id for account equity and leverage-cap checks."},
 					},
-					"required": []string{"symbol", "side", "leverage", "stop_loss", "take_profit"},
+					"required": []string{"symbol"},
 				},
 			},
 		},
@@ -811,7 +848,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "get_market_intelligence",
-				Description: "Get Gate MCP market intelligence for a coin: social sentiment, coin-specific news headlines, exchange announcements, multi-timeframe technical analysis summary, compressed liquidation heatmap clusters near price, and optional macro market overview + fear/greed index.",
+				Description: "Get Gate MCP + official Gate REST market intelligence for a coin: time-sorted scored news, 4h hot social topics, 24h viral mention burst, 15m price-move attribution reports, official Gate delisting/maintenance/listing notices, US macro economic calendar (CPI/FOMC/NFP), BTC/ETH institutional ETF/CFTC flows, Gate reserve flows, multi-timeframe TA summary, compressed liquidation heatmap clusters near price, and optional macro market overview + fear/greed index.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1036,6 +1073,8 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 		return a.toolSearchStock(tc.Function.Arguments)
 	case "execute_trade":
 		return a.toolExecuteTrade(ctx, storeUserID, userID, lang, tc.Function.Arguments)
+	case "analyze_trade_setup":
+		return a.toolAnalyzeTradeSetup(ctx, tc.Function.Arguments)
 	case "get_order_book_and_flow":
 		return a.toolGetOrderBookAndFlow(ctx, tc.Function.Arguments)
 	case "simulate_trade_plan":
@@ -3444,16 +3483,20 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, storeUserID string, userID
 	}
 
 	var args struct {
-		Action        string  `json:"action"`
-		Symbol        string  `json:"symbol"`
-		Quantity      float64 `json:"quantity"`
-		ClosePercent  float64 `json:"close_percent"`
-		Leverage      int     `json:"leverage"`
-		IsCrossMargin *bool   `json:"is_cross_margin"`
-		SlipRatio     float64 `json:"slip_ratio"`
-		StopLoss      float64 `json:"stop_loss"`
-		TakeProfit    float64 `json:"take_profit"`
-		TraderID      string  `json:"trader_id"`
+		Action                  string  `json:"action"`
+		Symbol                  string  `json:"symbol"`
+		Quantity                float64 `json:"quantity"`
+		NotionalUSD             float64 `json:"notional_usd"`
+		ClosePercent            float64 `json:"close_percent"`
+		Leverage                int     `json:"leverage"`
+		IsCrossMargin           *bool   `json:"is_cross_margin"`
+		SlipRatio               float64 `json:"slip_ratio"`
+		StopLoss                float64 `json:"stop_loss"`
+		TakeProfit              float64 `json:"take_profit"`
+		TrailingOffsetPct       float64 `json:"trailing_offset_pct"`
+		TrailingActivationPrice float64 `json:"trailing_activation_price"`
+		TrailingPriceType       string  `json:"trailing_price_type"`
+		TraderID                string  `json:"trader_id"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error": "invalid arguments: %s"}`, err)
@@ -3479,14 +3522,15 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, storeUserID string, userID
 		"close_long": true, "close_short": true,
 		"close_long_partial": true, "close_short_partial": true,
 		"update_stop_loss": true, "update_take_profit": true,
+		"set_trailing_stop": true, "cancel_trailing_stop": true,
 	}
 	if !validActions[args.Action] {
 		return fmt.Sprintf(`{"error": "invalid action: %s"}`, args.Action)
 	}
 
-	// For open actions, quantity must be > 0
-	if (args.Action == "open_long" || args.Action == "open_short") && args.Quantity <= 0 {
-		return `{"error": "quantity must be > 0 for opening positions"}`
+	// For open actions, require either quantity > 0 or notional_usd > 0.
+	if (args.Action == "open_long" || args.Action == "open_short") && args.Quantity <= 0 && args.NotionalUSD <= 0 {
+		return `{"error": "quantity or notional_usd must be > 0 for opening positions"}`
 	}
 
 	// For stock symbols, check market hours and warn if closed
@@ -3514,19 +3558,23 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, storeUserID string, userID
 
 	// Create pending trade — requires user confirmation
 	trade := &TradeAction{
-		ID:            fmt.Sprintf("trade_%d", time.Now().UnixNano()),
-		Action:        args.Action,
-		Symbol:        sym,
-		Quantity:      args.Quantity,
-		ClosePercent:  args.ClosePercent,
-		Leverage:      args.Leverage,
-		IsCrossMargin: args.IsCrossMargin,
-		SlipRatio:     args.SlipRatio,
-		StopLoss:      args.StopLoss,
-		TakeProfit:    args.TakeProfit,
-		TraderID:      strings.TrimSpace(args.TraderID),
-		Status:        "pending_confirmation",
-		CreatedAt:     time.Now().Unix(),
+		ID:                      fmt.Sprintf("trade_%d", time.Now().UnixNano()),
+		Action:                  args.Action,
+		Symbol:                  sym,
+		Quantity:                args.Quantity,
+		NotionalUSD:             args.NotionalUSD,
+		ClosePercent:            args.ClosePercent,
+		Leverage:                args.Leverage,
+		IsCrossMargin:           args.IsCrossMargin,
+		SlipRatio:               args.SlipRatio,
+		StopLoss:                args.StopLoss,
+		TakeProfit:              args.TakeProfit,
+		TrailingOffsetPct:       args.TrailingOffsetPct,
+		TrailingActivationPrice: args.TrailingActivationPrice,
+		TrailingPriceType:       args.TrailingPriceType,
+		TraderID:                strings.TrimSpace(args.TraderID),
+		Status:                  "pending_confirmation",
+		CreatedAt:               time.Now().Unix(),
 	}
 	wantStock, selectedTrader, underlyingTrader, err := a.resolveTradeExecutionContext(trade)
 	if err != nil {
@@ -3564,6 +3612,15 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, storeUserID string, userID
 	}
 	if trade.ClosePercent > 0 {
 		resultMap["close_percent"] = trade.ClosePercent
+	}
+	if trade.TrailingOffsetPct > 0 {
+		resultMap["trailing_offset_pct"] = trade.TrailingOffsetPct
+		resultMap["trailing_activation_price"] = trade.TrailingActivationPrice
+		if trade.TrailingPriceType != "" {
+			resultMap["trailing_price_type"] = trade.TrailingPriceType
+		} else {
+			resultMap["trailing_price_type"] = "mark"
+		}
 	}
 	if trade.Contracts != "" {
 		resultMap["contracts"] = trade.Contracts
@@ -3650,6 +3707,13 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 			}
 			if pf.LastProtectionResult != "" {
 				item["last_protection_result"] = pf.LastProtectionResult
+			}
+			if pf.TrailingStopOrderID != "" {
+				item["trailing_stop_order_id"] = pf.TrailingStopOrderID
+				item["trailing_stop_offset"] = pf.TrailingStopOffset
+				item["trailing_stop_activation"] = pf.TrailingStopActivation
+				item["trailing_stop_trigger"] = pf.TrailingStopTrigger
+				item["trailing_stop_price_type"] = pf.TrailingStopPriceType
 			}
 			if pf.EntryPrice > 0 && pf.MarkPrice > 0 {
 				isShort := strings.EqualFold(pf.Side, "short")

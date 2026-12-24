@@ -8,23 +8,28 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"nofx/kernel"
 	"nofx/market"
 )
 
 var (
-	assistantGetTicker         = market.GetGateTicker
-	assistantListTickers       = market.ListGateTickers
-	assistantGetKlines         = market.GetGateKlines
-	assistantGetMetrics        = market.GetGateContractMetrics
-	assistantGetContractDetail = market.GetGateContractDetailContext
-	assistantGetOrderBook      = market.GetGateOrderBookSummaryContext
-	assistantGetTradeFlow      = market.GetGateRecentTradeFlowContext
-	assistantGetLiquidations   = market.GetGateRecentLiquidationsContext
-	assistantGetFundingHistory = market.GetGateFundingHistoryContext
-	assistantGetPremiumIndex   = market.GetGatePremiumIndexContext
-	assistantGetADLRisk        = market.GetGateADLRiskStateContext
+	assistantGetTicker                = market.GetGateTicker
+	assistantListTickers              = market.ListGateTickers
+	assistantGetKlines                = market.GetGateKlines
+	assistantGetMetrics               = market.GetGateContractMetrics
+	assistantGetContractDetail        = market.GetGateContractDetailContext
+	assistantGetRiskLimitTiers        = market.GetGateRiskLimitTiersContext
+	assistantGetOrderBook             = market.GetGateOrderBookSummaryContext
+	assistantGetTradeFlow             = market.GetGateRecentTradeFlowContext
+	assistantGetLiquidations          = market.GetGateRecentLiquidationsContext
+	assistantGetFundingHistory        = market.GetGateFundingHistoryContext
+	assistantGetPremiumIndex          = market.GetGatePremiumIndexContext
+	assistantGetIndexConstituents     = market.GetGateIndexConstituentsContext
+	assistantGetADLRisk               = market.GetGateADLRiskStateContext
+	assistantGetOfficialAnnouncements = market.GetGateOfficialAnnouncementsContext
+	assistantGetMultiTFData           = market.GetWithTimeframes
 )
 
 // assistantCryptoSymbol 把模型/用户给的币种写法归一为内部符号：BTC → BTCUSDT，
@@ -129,31 +134,16 @@ func buildMarketSnapshot(symbol, interval string, ticker market.GateTicker, metr
 		perpMap["basis_bps"] = math.Round((metrics.MarkPrice-metrics.IndexPrice)/metrics.IndexPrice*10000*100) / 100
 	}
 
-	// Compute deterministic closed-bar quant structure (trend, VWAP, pivots, ATR, candle sweep)
+	// Compute deterministic closed-bar quant structure (full EMA20/50, RSI7/14, MACD, BOLL,
+	// ATR14, ADX14, BOS/CHoCH, FVG, liquidity sweep, VWAP, pivots) strictly over verified closed bars
 	// directly from the already-fetched klines with zero extra HTTP calls.
 	if len(klines) >= 5 {
-		bars := make([]market.KlineBar, 0, len(klines))
-		for _, k := range klines {
-			bars = append(bars, market.KlineBar{
-				Time:   k.OpenTime,
-				Open:   k.Open,
-				High:   k.High,
-				Low:    k.Low,
-				Close:  k.Close,
-				Volume: k.Volume,
-			})
-		}
-		lastIdx := len(bars) - 1
-		series := &market.TimeframeSeriesData{
-			Timeframe: interval,
-			Klines:    bars,
-			LatestClosedBar: &market.ClosedBarEvidence{
-				Timeframe:   interval,
-				Status:      market.ClosedBarStatusClosed,
-				BarIndex:    lastIdx,
-				OpenTimeMs:  klines[lastIdx].OpenTime,
-				CloseTimeMs: klines[lastIdx].CloseTime,
-			},
+		series := market.BuildTimeframeSeries(klines, interval, len(klines))
+		if ksnap, ok := outMap["kline_snapshot"].(map[string]any); ok && series != nil {
+			ksnap["last_bar_status"] = series.LastBarStatus
+			if ev := series.ClosedEvidence(); ev.Status == market.ClosedBarStatusClosed && ev.CloseTimeMs > 0 {
+				ksnap["latest_closed_at"] = time.UnixMilli(ev.CloseTimeMs).UTC().Format(time.RFC3339)
+			}
 		}
 		if st, ok := kernel.AnalyzeTimeframeStructure(series); ok {
 			outMap["structure"] = st

@@ -268,3 +268,65 @@ func TestWatchpointTriggerCapAndEscalatingCooldown(t *testing.T) {
 	assert.False(t, at.evaluateWatchpointsOnce(nil))
 	assert.Equal(t, 2, wakeups)
 }
+
+func TestOpenPositionMilestoneWakeupsProfit12RAndNearTP(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "milestone.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	stub := &ownershipStub{}
+	at := newOwnershipTrader(stub)
+	at.store = st
+	at.milestoneCooldownMs = 60_000
+
+	var reasons []string
+	at.onHighPriorityDecisionEvent = func(r string) { reasons = append(reasons, r) }
+
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, st.Position().Create(&store.TraderPosition{
+		TraderID:   at.id,
+		Symbol:     "BTCUSDT",
+		Side:       "LONG",
+		Quantity:   0.01,
+		EntryPrice: 100000,
+		Status:     "OPEN",
+		EntryTime:  now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}))
+	// Hard SL=99000 (risk=1000), TP=104000 (reward=4000).
+	at.setPositionProtectionSnapshot(positionCacheKey("BTCUSDT", "LONG"), positionProtectionSnapshot{
+		StopLoss:   99000,
+		TakeProfit: 104000,
+	})
+
+	livePrice := 100800.0 // +0.8R: below 1.2R threshold -> no wakeup.
+	at.watchpointPriceFn = func(string) (float64, error) { return livePrice, nil }
+	assert.False(t, at.evaluateWatchpointsOnce(nil))
+	assert.Empty(t, reasons)
+
+	// Hit +1.3R (101300) while SL (99000) is still below breakeven (100100) -> fires profit_1.2r_move_sl_be!
+	livePrice = 101300.0
+	assert.True(t, at.evaluateWatchpointsOnce(nil))
+	require.Len(t, reasons, 1)
+	assert.Contains(t, reasons[0], "position_milestone:BTCUSDT:profit_1.2r_move_sl_be@101300")
+
+	// Immediate re-evaluation respects cooldown for the same stage.
+	assert.False(t, at.evaluateWatchpointsOnce(nil))
+
+	// Move SL to breakeven (100200) and price reaches 88% of TP distance (103520) -> fires near_tp!
+	at.setPositionProtectionSnapshot(positionCacheKey("BTCUSDT", "LONG"), positionProtectionSnapshot{
+		StopLoss:   100200,
+		TakeProfit: 104000,
+	})
+	livePrice = 103520.0
+	assert.True(t, at.evaluateWatchpointsOnce(nil))
+	require.Len(t, reasons, 2)
+	assert.Contains(t, reasons[1], "position_milestone:BTCUSDT:near_tp@103520")
+
+	// Already at breakeven & below 85% TP -> zero wakeups even after cooldown resets.
+	at.milestoneCooldownMs = 1
+	time.Sleep(5 * time.Millisecond)
+	livePrice = 102000.0
+	assert.False(t, at.evaluateWatchpointsOnce(nil))
+}

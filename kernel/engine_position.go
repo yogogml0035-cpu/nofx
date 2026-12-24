@@ -53,16 +53,18 @@ func normalizeClosedBarSymbol(symbol string) string {
 // 目标持仓必须存在且当前保护可读。
 func validateDecision(d *Decision, sizing DecisionSizing) error {
 	validActions := map[string]bool{
-		"open_long":           true,
-		"open_short":          true,
-		"close_long":          true,
-		"close_short":         true,
-		"close_long_partial":  true,
-		"close_short_partial": true,
-		"update_stop_loss":    true,
-		"update_take_profit":  true,
-		"hold":                true,
-		"wait":                true,
+		"open_long":            true,
+		"open_short":           true,
+		"close_long":           true,
+		"close_short":          true,
+		"close_long_partial":   true,
+		"close_short_partial":  true,
+		"update_stop_loss":     true,
+		"update_take_profit":   true,
+		"set_trailing_stop":    true,
+		"cancel_trailing_stop": true,
+		"hold":                 true,
+		"wait":                 true,
 	}
 
 	if !validActions[d.Action] {
@@ -86,6 +88,10 @@ func validateDecision(d *Decision, sizing DecisionSizing) error {
 
 	if d.Action == "update_stop_loss" || d.Action == "update_take_profit" {
 		return validateProtectionUpdate(d, sizing)
+	}
+
+	if d.Action == "set_trailing_stop" || d.Action == "cancel_trailing_stop" {
+		return validateTrailingStop(d, sizing)
 	}
 
 	if d.Action != "open_long" && d.Action != "open_short" {
@@ -373,6 +379,44 @@ func validateProtectionUpdate(d *Decision, sizing DecisionSizing) error {
 		}
 		if !short && newPrice <= market {
 			return fmt.Errorf("%s long take profit %v must be above current price %v", d.Symbol, newPrice, market)
+		}
+	}
+	return nil
+}
+
+// validateTrailingStop 校验原生服务端追踪止损决策：目标持仓必须存在；
+// set_trailing_stop 要求持仓已具备有效硬止损（安全不变量：追踪止损绝不替代硬止损），
+// 回调比例在 [0.2, 10.0]%，激活价（若提供）位于硬止损的盈利一侧。
+func validateTrailingStop(d *Decision, sizing DecisionSizing) error {
+	pos, ok := positionForSymbol(sizing.Positions, d.Symbol)
+	if !ok {
+		return fmt.Errorf("%s has no open position; cannot %s", d.Symbol, d.Action)
+	}
+	if d.Action == "cancel_trailing_stop" {
+		return nil
+	}
+	if !finitePositive(pos.StopLoss) {
+		return fmt.Errorf("cannot arm trailing stop on %s without verified active hard stop loss", d.Symbol)
+	}
+	if math.IsNaN(d.TrailingOffsetPct) || math.IsInf(d.TrailingOffsetPct, 0) ||
+		d.TrailingOffsetPct < 0.2 || d.TrailingOffsetPct > 10.0 {
+		return fmt.Errorf("trailing_offset_pct must be in [0.2, 10.0], got %v", d.TrailingOffsetPct)
+	}
+	switch strings.ToLower(strings.TrimSpace(d.TrailingPriceType)) {
+	case "", "mark", "last", "index":
+	default:
+		return fmt.Errorf("invalid trailing_price_type %q: must be mark, last, or index", d.TrailingPriceType)
+	}
+	if d.TrailingActivationPrice != 0 {
+		if !finitePositive(d.TrailingActivationPrice) {
+			return fmt.Errorf("trailing_activation_price must be positive or 0, got %v", d.TrailingActivationPrice)
+		}
+		short := strings.EqualFold(pos.Side, "short")
+		if !short && d.TrailingActivationPrice <= pos.StopLoss {
+			return fmt.Errorf("%s long trailing_activation_price %v must be above active hard stop loss %v", d.Symbol, d.TrailingActivationPrice, pos.StopLoss)
+		}
+		if short && d.TrailingActivationPrice >= pos.StopLoss {
+			return fmt.Errorf("%s short trailing_activation_price %v must be below active hard stop loss %v", d.Symbol, d.TrailingActivationPrice, pos.StopLoss)
 		}
 	}
 	return nil

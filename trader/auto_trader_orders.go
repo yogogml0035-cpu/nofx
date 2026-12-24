@@ -72,6 +72,33 @@ func (at *AutoTrader) protectiveOrderManager() (types.ProtectiveOrderManager, er
 	return manager, nil
 }
 
+// trailingStopManager 返回原生服务端追踪止损能力；适配器未实现时拒绝（fail-closed）。
+func (at *AutoTrader) trailingStopManager() (types.TrailingStopManager, error) {
+	manager, ok := at.trader.(types.TrailingStopManager)
+	if !ok {
+		return nil, fmt.Errorf(
+			"exchange adapter %s does not support native trailing stops",
+			at.exchange)
+	}
+	return manager, nil
+}
+
+// effectiveTakerFeeRate resolves the real account/contract taker fee rate via FeeRateProvider
+// (e.g., Gate GET /futures/usdt/fee, cached 10m), falling back cleanly to exchange defaults.
+func (at *AutoTrader) effectiveTakerFeeRate(symbol string) float64 {
+	if at != nil && at.trader != nil {
+		if fp, ok := at.trader.(types.FeeRateProvider); ok {
+			if taker, _, err := fp.GetContractFee(symbol); err == nil && taker > 0 && taker < 0.05 {
+				return taker
+			}
+		}
+		if strings.EqualFold(at.exchange, "gate") {
+			return estimatedTakerFeeRate
+		}
+	}
+	return takerFeeRate
+}
+
 // positionSymbolKey 把交易对归一成比较键：大写、去掉 "_"、"-"、"/" 分隔符。
 // 交易所原生格式（Gate "DOGE_USDT"）与模型写法（"DOGEUSDT"、"DOGE/USDT"）得到同一个键。
 func positionSymbolKey(symbol string) string {
@@ -243,8 +270,103 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 		actionRecord.TakeProfit = result.NewPrice
 	}
 
+	// Immediately refresh the in-memory protection snapshot so GetPositions() and any rapid
+	// follow-up cycle observe the newly verified SL/TP without waiting for the next 20s monitor tick.
+	posKey := positionCacheKey(posSymbol, side)
+	nowMs := time.Now().UTC().UnixMilli()
+	if freshProt, protErr := manager.PositionProtection(posSymbol, side); protErr == nil {
+		freshStatus := freshProt.Status
+		if freshStatus == "" {
+			freshStatus = types.EvaluateProtectionStatus(freshProt.StopLoss > 0, freshProt.TakeProfit > 0)
+		}
+		at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+			StopLoss:          freshProt.StopLoss,
+			TakeProfit:        freshProt.TakeProfit,
+			StopLossOrderID:   freshProt.StopLossOrderID,
+			TakeProfitOrderID: freshProt.TakeProfitOrderID,
+			StopLossStatus:    freshProt.StopLossOrderStatus,
+			TakeProfitStatus:  freshProt.TakeProfitOrderStatus,
+			Status:            freshStatus,
+			CoverageValid:     freshProt.CoverageValid,
+			Reason:            freshProt.Reason,
+			CapturedAtMs:      nowMs,
+			StaleAfterMs:      types.DefaultProtectionStaleAfterMs,
+		})
+	} else if prev, ok := at.positionProtectionSnapshot(posKey); ok {
+		if kind == types.ProtectionStopLoss {
+			prev.StopLoss = result.NewPrice
+			prev.StopLossOrderID = result.EffectiveOrderID
+		} else {
+			prev.TakeProfit = result.NewPrice
+			prev.TakeProfitOrderID = result.EffectiveOrderID
+		}
+		prev.Status = types.EvaluateProtectionStatus(prev.StopLoss > 0, prev.TakeProfit > 0)
+		prev.CoverageValid = prev.Status == types.ProtectionStatusBothActive
+		prev.CapturedAtMs = nowMs
+		at.setPositionProtectionSnapshot(posKey, prev)
+	}
+
 	logger.Infof("  ✓ Protection updated: %v %v -> %v, new order %s, replaced %v",
 		kind, result.OldPrice, result.NewPrice, result.OrderID, result.ReplacedOrderIDs)
+	return nil
+}
+
+// executeSetTrailingStopWithRecord arms (or replaces) a native server-side trailing stop
+// on an owned open position as an additive profit-locking overlay. Hard SL/TP stay intact.
+func (at *AutoTrader) executeSetTrailingStopWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
+	logger.Infof("  🎯 Set trailing stop: %s offset=%.2f%% act=%v", decision.Symbol, decision.TrailingOffsetPct, decision.TrailingActivationPrice)
+
+	manager, err := at.trailingStopManager()
+	if err != nil {
+		return err
+	}
+	posSymbol, side, err := at.findOpenPositionOwned(decision.Symbol)
+	if err != nil {
+		return err
+	}
+	if err := at.ensureRunningBeforeOrder(); err != nil {
+		return err
+	}
+	res, err := manager.SetTrailingStop(types.TrailingStopRequest{
+		Symbol:          posSymbol,
+		Side:            side,
+		CallbackPercent: decision.TrailingOffsetPct,
+		ActivationPrice: decision.TrailingActivationPrice,
+		PriceType:       decision.TrailingPriceType,
+	})
+	if err != nil {
+		return err
+	}
+	recordOrderID(actionRecord, map[string]interface{}{"orderId": res.OrderID})
+	actionRecord.Price = res.ActivationPrice
+	logger.Infof("  ✓ Trailing stop armed: %s %s id=%s offset=%s activation=%v price_type=%s replaced=%v",
+		strings.ToUpper(side), posSymbol, res.OrderID, res.CallbackText, res.ActivationPrice, res.PriceType, res.ReplacedIDs)
+	return nil
+}
+
+// executeCancelTrailingStopWithRecord cancels NOFX-managed native trailing stops on an owned open position.
+func (at *AutoTrader) executeCancelTrailingStopWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
+	logger.Infof("  🧹 Cancel trailing stop: %s", decision.Symbol)
+
+	manager, err := at.trailingStopManager()
+	if err != nil {
+		return err
+	}
+	posSymbol, side, err := at.findOpenPositionOwned(decision.Symbol)
+	if err != nil {
+		return err
+	}
+	if err := at.ensureRunningBeforeOrder(); err != nil {
+		return err
+	}
+	cancelled, err := manager.CancelTrailingStop(posSymbol, side)
+	if err != nil {
+		return err
+	}
+	if len(cancelled) > 0 {
+		recordOrderID(actionRecord, map[string]interface{}{"orderId": cancelled[0]})
+	}
+	logger.Infof("  ✓ Cancelled %d trailing stop(s) on %s %s: %v", len(cancelled), strings.ToUpper(side), posSymbol, cancelled)
 	return nil
 }
 
@@ -267,6 +389,10 @@ func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actio
 		return at.executeProtectionUpdateWithRecord(decision, actionRecord, types.ProtectionStopLoss)
 	case "update_take_profit":
 		return at.executeProtectionUpdateWithRecord(decision, actionRecord, types.ProtectionTakeProfit)
+	case "set_trailing_stop":
+		return at.executeSetTrailingStopWithRecord(decision, actionRecord)
+	case "cancel_trailing_stop":
+		return at.executeCancelTrailingStopWithRecord(decision, actionRecord)
 	case "hold", "wait":
 		// No execution needed, just record
 		return nil
@@ -345,8 +471,9 @@ func (at *AutoTrader) prepareOpen(decision *kernel.Decision) (float64, float64, 
 		return 0, 0, fmt.Errorf("decision for %s has no code-computed open notional", decision.Symbol)
 	}
 
-	// ⚠️ Auto-adjust position size if insufficient margin
-	marginFactor := marginOverheadFactor/float64(decision.Leverage) + takerFeeRate
+	// ⚠️ Auto-adjust position size if insufficient margin (uses real account/contract taker fee rate)
+	feeRate := at.effectiveTakerFeeRate(decision.Symbol)
+	marginFactor := marginOverheadFactor/float64(decision.Leverage) + feeRate
 	maxAffordablePositionSize := availableBalance / marginFactor
 
 	if positionSize > maxAffordablePositionSize {

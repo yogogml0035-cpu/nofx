@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"nofx/canonical"
+	"nofx/kernel"
 	"nofx/market"
 	"nofx/provider/gatemcp"
 	"nofx/store"
@@ -21,18 +22,27 @@ import (
 var assistantFetchMarketIntel = defaultAssistantFetchMarketIntel
 
 type assistantMarketIntel struct {
-	Coin              string                             `json:"coin"`
-	OverallSentiment  *float64                           `json:"overall_sentiment,omitempty"`
-	SentimentLabel    string                             `json:"sentiment_label,omitempty"`
-	PositiveRatio     float64                            `json:"positive_ratio,omitempty"`
-	NegativeRatio     float64                            `json:"negative_ratio,omitempty"`
-	CoinNews          []string                           `json:"coin_news_headlines,omitempty"`
-	Announcements     []string                           `json:"announcements,omitempty"`
-	TechnicalAnalysis *gatemcp.TechnicalAnalysis         `json:"technical_analysis,omitempty"`
-	LiquidationMap    *gatemcp.LiquidationHeatmapSummary `json:"liquidation_heatmap,omitempty"`
-	MarketOverview    *gatemcp.MarketOverview            `json:"market_overview,omitempty"`
-	FearGreed         *gatemcp.FearGreed                 `json:"fear_greed,omitempty"`
-	Warnings          []string                           `json:"warnings,omitempty"`
+	Coin                 string                             `json:"coin"`
+	OverallSentiment     *float64                           `json:"overall_sentiment,omitempty"`
+	SentimentLabel       string                             `json:"sentiment_label,omitempty"`
+	PositiveRatio        float64                            `json:"positive_ratio,omitempty"`
+	NegativeRatio        float64                            `json:"negative_ratio,omitempty"`
+	CoinNews             []string                           `json:"coin_news_headlines,omitempty"`
+	CoinNewsDetailed     []gatemcp.NewsItem                 `json:"coin_news_detailed,omitempty"`
+	Announcements        []string                           `json:"announcements,omitempty"`
+	GateAnnouncements    []string                           `json:"gate_announcements,omitempty"`
+	OfficialGateNotices  []market.GateOfficialAnnouncement  `json:"official_gate_notices,omitempty"`
+	HotTopics            []gatemcp.HotTopic                 `json:"hot_topics,omitempty"`
+	MentionBurst         *gatemcp.MentionBurst              `json:"mention_burst,omitempty"`
+	MarketMoveReports    []gatemcp.MarketMoveReport         `json:"market_move_reports,omitempty"`
+	MacroContext         *gatemcp.MacroContext              `json:"macro_context,omitempty"`
+	InstitutionalMetrics *gatemcp.InstitutionalMetrics      `json:"institutional_metrics,omitempty"`
+	ExchangeReserves     *gatemcp.ExchangeReserves          `json:"exchange_reserves,omitempty"`
+	TechnicalAnalysis    *gatemcp.TechnicalAnalysis         `json:"technical_analysis,omitempty"`
+	LiquidationMap       *gatemcp.LiquidationHeatmapSummary `json:"liquidation_heatmap,omitempty"`
+	MarketOverview       *gatemcp.MarketOverview            `json:"market_overview,omitempty"`
+	FearGreed            *gatemcp.FearGreed                 `json:"fear_greed,omitempty"`
+	Warnings             []string                           `json:"warnings,omitempty"`
 }
 
 func defaultAssistantFetchMarketIntel(ctx context.Context, coin string, refPrice float64, includeOverview bool) (*assistantMarketIntel, error) {
@@ -40,18 +50,26 @@ func defaultAssistantFetchMarketIntel(ctx context.Context, coin string, refPrice
 	res := &assistantMarketIntel{Coin: coin}
 
 	var (
-		sent     *gatemcp.Sentiment
-		sentErr  error
-		coinNews []gatemcp.NewsItem
-		newsErr  error
-		anncs    []gatemcp.NewsItem
-		ta       *gatemcp.TechnicalAnalysis
-		heatmap  *gatemcp.LiquidationHeatmapSummary
-		overview *gatemcp.MarketOverview
-		fg       *gatemcp.FearGreed
-		wg       sync.WaitGroup
+		sent          *gatemcp.Sentiment
+		sentErr       error
+		coinNews      []gatemcp.NewsItem
+		newsErr       error
+		anncs         []gatemcp.NewsItem
+		gateAnncs     []gatemcp.NewsItem
+		officialAnncs []market.GateOfficialAnnouncement
+		hotTopics     []gatemcp.HotTopic
+		mentionBurst  *gatemcp.MentionBurst
+		moveReports   []gatemcp.MarketMoveReport
+		macroCtx      *gatemcp.MacroContext
+		instMetrics   *gatemcp.InstitutionalMetrics
+		exchReserves  *gatemcp.ExchangeReserves
+		ta            *gatemcp.TechnicalAnalysis
+		heatmap       *gatemcp.LiquidationHeatmapSummary
+		overview      *gatemcp.MarketOverview
+		fg            *gatemcp.FearGreed
+		wg            sync.WaitGroup
 	)
-	wg.Add(5)
+	wg.Add(12)
 	go func() {
 		defer wg.Done()
 		sent, sentErr = client.SocialSentiment(ctx, coin)
@@ -71,10 +89,41 @@ func defaultAssistantFetchMarketIntel(ctx context.Context, coin string, refPrice
 	}()
 	go func() {
 		defer wg.Done()
-		ta, _ = client.TechnicalAnalysis(ctx, coin)
+		gateAnncs, _ = client.GateAnnouncements(ctx, 4)
 	}()
 	go func() {
 		defer wg.Done()
+		officialAnncs, _ = assistantGetOfficialAnnouncements(ctx, "en", 10)
+	}()
+	go func() {
+		defer wg.Done()
+		hotTopics, _ = client.HotTopics(ctx, coin, 3)
+	}()
+	go func() {
+		defer wg.Done()
+		mentionBurst, _ = client.MentionBurst(ctx, coin)
+	}()
+	go func() {
+		defer wg.Done()
+		moveReports, _ = client.MarketMoveReports(ctx, coin, 2)
+	}()
+	go func() {
+		defer wg.Done()
+		macroCtx, _ = client.MacroContext(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		if coin == "BTC" || coin == "ETH" {
+			instMetrics, _ = client.InstitutionalMetrics(ctx, coin)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		exchReserves, _ = client.ExchangeReserves(ctx, coin)
+	}()
+	go func() {
+		defer wg.Done()
+		ta, _ = client.TechnicalAnalysis(ctx, coin)
 		heatmap, _ = client.LiquidationHeatmap(ctx, coin, refPrice)
 	}()
 	if includeOverview {
@@ -103,6 +152,7 @@ func defaultAssistantFetchMarketIntel(ctx context.Context, coin string, refPrice
 		for _, item := range coinNews {
 			if title := strings.TrimSpace(item.Title); title != "" {
 				res.CoinNews = append(res.CoinNews, title)
+				res.CoinNewsDetailed = append(res.CoinNewsDetailed, item)
 			}
 		}
 	} else {
@@ -112,6 +162,46 @@ func defaultAssistantFetchMarketIntel(ctx context.Context, coin string, refPrice
 		if title := strings.TrimSpace(item.Title); title != "" {
 			res.Announcements = append(res.Announcements, title)
 		}
+	}
+	for _, item := range gateAnncs {
+		if title := strings.TrimSpace(item.Title); title != "" {
+			res.GateAnnouncements = append(res.GateAnnouncements, title)
+		}
+	}
+	if len(officialAnncs) > 0 {
+		matched := market.MatchGateAnnouncementsForCoin(officialAnncs, coin)
+		seenID := make(map[int64]bool, len(matched))
+		for _, m := range matched {
+			seenID[m.ID] = true
+			res.OfficialGateNotices = append(res.OfficialGateNotices, m)
+		}
+		for _, it := range officialAnncs {
+			if len(res.OfficialGateNotices) >= 4 {
+				break
+			}
+			if !seenID[it.ID] && (it.Category == "delisting" || it.Category == "maintenance") {
+				seenID[it.ID] = true
+				res.OfficialGateNotices = append(res.OfficialGateNotices, it)
+			}
+		}
+	}
+	if len(hotTopics) > 0 {
+		res.HotTopics = hotTopics
+	}
+	if mentionBurst != nil && (mentionBurst.IsBurst || mentionBurst.CurrentMentions > 0) {
+		res.MentionBurst = mentionBurst
+	}
+	if len(moveReports) > 0 {
+		res.MarketMoveReports = moveReports
+	}
+	if macroCtx != nil && (macroCtx.FedFundsRate != nil || len(macroCtx.UpcomingEvents) > 0) {
+		res.MacroContext = macroCtx
+	}
+	if instMetrics != nil {
+		res.InstitutionalMetrics = instMetrics
+	}
+	if exchReserves != nil {
+		res.ExchangeReserves = exchReserves
 	}
 	if ta != nil && (ta.Signal != "" || len(ta.Timeframes) > 0) {
 		res.TechnicalAnalysis = ta
@@ -151,6 +241,11 @@ type positionFields struct {
 	TakeOrderID             string
 	ProtectionReason        string
 	LastProtectionResult    string
+	TrailingStopOrderID     string
+	TrailingStopOffset      string
+	TrailingStopActivation  float64
+	TrailingStopTrigger     float64
+	TrailingStopPriceType   string
 }
 
 func mapFirstPositiveFloat(m map[string]any, keys ...string) float64 {
@@ -186,6 +281,9 @@ func extractPositionFields(p map[string]any) positionFields {
 	lastProt, _ := p["last_protection_result"].(string)
 	covValid, _ := p["protection_coverage_valid"].(bool)
 	holdSec := int64(mapFirstPositiveFloat(p, "holding_seconds"))
+	trailID, _ := p["trailing_stop_order_id"].(string)
+	trailOffset, _ := p["trailing_stop_offset"].(string)
+	trailPriceType, _ := p["trailing_stop_price_type"].(string)
 
 	return positionFields{
 		Symbol:                  sym,
@@ -207,6 +305,11 @@ func extractPositionFields(p map[string]any) positionFields {
 		TakeOrderID:             takeID,
 		ProtectionReason:        protReason,
 		LastProtectionResult:    lastProt,
+		TrailingStopOrderID:     trailID,
+		TrailingStopOffset:      trailOffset,
+		TrailingStopActivation:  mapFirstPositiveFloat(p, "trailing_stop_activation"),
+		TrailingStopTrigger:     mapFirstPositiveFloat(p, "trailing_stop_trigger"),
+		TrailingStopPriceType:   trailPriceType,
 	}
 }
 
@@ -242,10 +345,11 @@ func (a *Agent) toolGetOrderBookAndFlow(ctx context.Context, argsJSON string) st
 		liqErr    error
 		history   []market.GateFundingPoint
 		premIdx   *market.GatePremiumIndexSummary
+		idxConst  *market.GateIndexConstituentsSummary
 		adlState  *market.GateADLRiskState
 		wg        sync.WaitGroup
 	)
-	wg.Add(6)
+	wg.Add(7)
 	go func() {
 		defer wg.Done()
 		ob, obErr = assistantGetOrderBook(ctx, sym, args.Depth, args.NotionalUSD)
@@ -265,6 +369,12 @@ func (a *Agent) toolGetOrderBookAndFlow(ctx context.Context, argsJSON string) st
 	go func() {
 		defer wg.Done()
 		premIdx, _ = assistantGetPremiumIndex(ctx, sym, "5m", 12)
+	}()
+	go func() {
+		defer wg.Done()
+		idxCtx, idxCancel := context.WithTimeout(ctx, 2*time.Second)
+		idxConst, _ = assistantGetIndexConstituents(idxCtx, sym)
+		idxCancel()
 	}()
 	go func() {
 		defer wg.Done()
@@ -297,6 +407,9 @@ func (a *Agent) toolGetOrderBookAndFlow(ctx context.Context, argsJSON string) st
 	if premIdx != nil {
 		payload["premium_index"] = premIdx
 	}
+	if idxConst != nil {
+		payload["index_constituents"] = idxConst
+	}
 	if adlState != nil && adlState.State != "" {
 		payload["adl_risk_state"] = adlState.State
 	}
@@ -313,16 +426,20 @@ func (a *Agent) toolGetOrderBookAndFlow(ctx context.Context, argsJSON string) st
 
 func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON string) string {
 	var args struct {
-		Symbol        string  `json:"symbol"`
-		Side          string  `json:"side"`
-		Quantity      float64 `json:"quantity"`
-		NotionalUSD   float64 `json:"notional_usd"`
-		Leverage      int     `json:"leverage"`
-		StopLoss      float64 `json:"stop_loss"`
-		TakeProfit    float64 `json:"take_profit"`
-		IsCrossMargin *bool   `json:"is_cross_margin"`
-		SlipRatio     float64 `json:"slip_ratio"`
-		TraderID      string  `json:"trader_id"`
+		Action                  string  `json:"action"`
+		Symbol                  string  `json:"symbol"`
+		Side                    string  `json:"side"`
+		Quantity                float64 `json:"quantity"`
+		NotionalUSD             float64 `json:"notional_usd"`
+		Leverage                int     `json:"leverage"`
+		StopLoss                float64 `json:"stop_loss"`
+		TakeProfit              float64 `json:"take_profit"`
+		TrailingOffsetPct       float64 `json:"trailing_offset_pct"`
+		TrailingActivationPrice float64 `json:"trailing_activation_price"`
+		TrailingPriceType       string  `json:"trailing_price_type"`
+		IsCrossMargin           *bool   `json:"is_cross_margin"`
+		SlipRatio               float64 `json:"slip_ratio"`
+		TraderID                string  `json:"trader_id"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
@@ -332,7 +449,18 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		return `{"error":"symbol is required"}`
 	}
 	sym := assistantCryptoSymbol(raw)
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if action == "update_stop_loss" || action == "update_take_profit" || action == "set_trailing_stop" {
+		return a.simulateAgentPositionAction(ctx, storeUserID, action, sym, args.TraderID, args.StopLoss, args.TakeProfit, args.TrailingOffsetPct, args.TrailingActivationPrice, args.TrailingPriceType)
+	}
 	side := strings.ToLower(strings.TrimSpace(args.Side))
+	if side == "" {
+		if action == "open_long" {
+			side = "long"
+		} else if action == "open_short" {
+			side = "short"
+		}
+	}
 	switch side {
 	case "open_long", "buy":
 		side = "long"
@@ -358,10 +486,11 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		tickerErr error
 		detail    *market.GateContractDetail
 		detailErr error
+		tiers     []market.GateRiskLimitTier
 		adlState  *market.GateADLRiskState
 		wg        sync.WaitGroup
 	)
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		ticker, tickerErr = assistantGetTicker(sym)
@@ -369,6 +498,12 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 	go func() {
 		defer wg.Done()
 		detail, detailErr = assistantGetContractDetail(ctx, sym)
+	}()
+	go func() {
+		defer wg.Done()
+		tCtx, tCancel := context.WithTimeout(ctx, 2*time.Second)
+		tiers, _ = assistantGetRiskLimitTiers(tCtx, sym)
+		tCancel()
 	}()
 	go func() {
 		defer wg.Done()
@@ -547,12 +682,52 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		warnings = append(warnings, fmt.Sprintf("margin required %.2f USDT exceeds available balance %.2f USDT", marginReq, available))
 	}
 
-	// Liquidation vs SL safety check.
+	// Risk-limit tier MMR / max leverage and live L2 slippage check.
+	var riskTier *market.GateRiskLimitTier
+	if len(tiers) > 0 && effectiveNotional > 0 {
+		if t, okTier := market.RiskLimitTierForNotional(tiers, effectiveNotional); okTier {
+			riskTier = &t
+			if t.LeverageMax > 0 && float64(args.Leverage) > t.LeverageMax {
+				blocking = append(blocking, fmt.Sprintf("leverage %dx exceeds Gate risk-limit tier %d max %.0fx for notional %.2f USDT", args.Leverage, t.Tier, t.LeverageMax, effectiveNotional))
+			}
+		}
+	}
+	var liveSpreadBps, estL2SlipBps float64
+	if effectiveNotional > 0 {
+		obCtx, obCancel := context.WithTimeout(ctx, 2*time.Second)
+		ob, obErr := assistantGetOrderBook(obCtx, sym, 20, effectiveNotional)
+		obCancel()
+		if obErr == nil && ob != nil {
+			liveSpreadBps = ob.SpreadBps
+			if side == "long" {
+				estL2SlipBps = ob.EstBuySlippageBps
+			} else {
+				estL2SlipBps = ob.EstSellSlipBps
+			}
+			if liveSpreadBps > 100 {
+				blocking = append(blocking, fmt.Sprintf("toxic bid-ask spread %.1f bps (>100 bps); Gate execution guard will reject market open", liveSpreadBps))
+			} else if liveSpreadBps > 25 {
+				warnings = append(warnings, fmt.Sprintf("wide bid-ask spread %.1f bps", liveSpreadBps))
+			}
+			if estL2SlipBps > 35 {
+				warnings = append(warnings, fmt.Sprintf("high L2 market impact %.1f bps for %.0f USDT", estL2SlipBps, effectiveNotional))
+			}
+		}
+	}
+
+	// Liquidation vs SL safety check (using tiered MMR when available).
+	effectiveMMR := 0.0
+	if detail != nil && detail.MaintenanceRate > 0 {
+		effectiveMMR = detail.MaintenanceRate
+	}
+	if riskTier != nil && riskTier.MaintenanceRate > effectiveMMR {
+		effectiveMMR = riskTier.MaintenanceRate
+	}
 	estLiqPrice := 0.0
 	distToLiqPct := 0.0
 	slBeforeLiq := true
-	if detail != nil && detail.MaintenanceRate > 0 && args.Leverage > 0 {
-		buf := 1.0/float64(args.Leverage) - detail.MaintenanceRate - takerFee
+	if effectiveMMR > 0 && args.Leverage > 0 {
+		buf := 1.0/float64(args.Leverage) - effectiveMMR - takerFee
 		if buf > 0 {
 			if side == "long" {
 				estLiqPrice = worstEntry * (1 - buf)
@@ -569,12 +744,29 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 				distToLiqPct = math.Abs(execPrice-estLiqPrice) / execPrice * 100
 			}
 			if !slBeforeLiq {
-				msg := fmt.Sprintf("stop_loss %.6g is at/beyond estimated %dx liquidation %.6g (mmr=%.4f)", alignedSL, args.Leverage, estLiqPrice, detail.MaintenanceRate)
+				msg := fmt.Sprintf("stop_loss %.6g is at/beyond estimated %dx liquidation %.6g (mmr=%.4f)", alignedSL, args.Leverage, estLiqPrice, effectiveMMR)
 				if !isCross {
 					blocking = append(blocking, "isolated "+msg)
 				} else {
 					warnings = append(warnings, "cross-margin "+msg)
 				}
+			}
+		}
+	}
+
+	recommendedMaxLev := maxLev
+	if detail != nil && detail.LeverageMax > 0 && int(detail.LeverageMax) < recommendedMaxLev {
+		recommendedMaxLev = int(detail.LeverageMax)
+	}
+	if riskTier != nil && riskTier.LeverageMax > 0 && int(riskTier.LeverageMax) < recommendedMaxLev {
+		recommendedMaxLev = int(riskTier.LeverageMax)
+	}
+	if !isCross && effectiveMMR > 0 && worstEntry > 0 && alignedSL > 0 {
+		slFrac := math.Abs(worstEntry-alignedSL) / worstEntry
+		denom := slFrac + effectiveMMR + takerFee + 0.0025
+		if denom > 0 {
+			if safeIso := int(math.Floor(1.0 / denom)); safeIso >= 1 && safeIso < recommendedMaxLev {
+				recommendedMaxLev = safeIso
 			}
 		}
 	}
@@ -619,6 +811,7 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		"current_price":                     price,
 		"executable_price":                  execPrice,
 		"leverage":                          args.Leverage,
+		"recommended_max_leverage":          recommendedMaxLev,
 		"contracts":                         contractsStr,
 		"quantity":                          roundAgentFloat(qty, 6),
 		"effective_notional_usd":            roundAgentFloat(effectiveNotional, 4),
@@ -636,6 +829,14 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		"sl_before_liquidation":             slBeforeLiq,
 		"requires_large_order_confirmation": requiresLargeConfirm,
 	}
+	if riskTier != nil {
+		resp["risk_limit_tier"] = riskTier.Tier
+		resp["effective_mmr"] = effectiveMMR
+	}
+	if liveSpreadBps > 0 {
+		resp["live_spread_bps"] = roundAgentFloat(liveSpreadBps, 2)
+		resp["est_l2_slippage_bps"] = roundAgentFloat(estL2SlipBps, 2)
+	}
 	if estLiqPrice > 0 {
 		resp["est_liq_price"] = roundAgentFloat(estLiqPrice, 6)
 		resp["dist_to_liq_pct"] = roundAgentFloat(distToLiqPct, 3)
@@ -648,6 +849,313 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		resp["available_balance_usd"] = roundAgentFloat(available, 2)
 	}
 	out, _ := json.Marshal(resp)
+	return string(out)
+}
+
+func (a *Agent) simulateAgentPositionAction(
+	ctx context.Context,
+	storeUserID, action, sym, traderID string,
+	stopLoss, takeProfit, trailOffsetPct, trailActivation float64,
+	trailPriceType string,
+) string {
+	trade := &TradeAction{
+		Action:                  action,
+		Symbol:                  sym,
+		StopLoss:                stopLoss,
+		TakeProfit:              takeProfit,
+		TrailingOffsetPct:       trailOffsetPct,
+		TrailingActivationPrice: trailActivation,
+		TrailingPriceType:       trailPriceType,
+		TraderID:                strings.TrimSpace(traderID),
+	}
+	if tid := strings.TrimSpace(traderID); tid != "" && a.store != nil && strings.TrimSpace(storeUserID) != "" {
+		if _, err := a.resolveTraderForTool(storeUserID, tid, ""); err != nil {
+			out, _ := json.Marshal(map[string]any{"symbol": sym, "action": action, "passes_all_gates": false, "blocking_reasons": []string{err.Error()}})
+			return string(out)
+		}
+	}
+	wantStock, selectedTrader, underlyingTrader, err := a.resolveTradeExecutionContext(trade)
+	if err != nil {
+		out, _ := json.Marshal(map[string]any{"symbol": sym, "action": action, "passes_all_gates": false, "blocking_reasons": []string{err.Error()}})
+		return string(out)
+	}
+	var blocking []string
+	if valErr := validateTradeAction(trade, wantStock, selectedTrader, underlyingTrader); valErr != nil {
+		blocking = append(blocking, valErr.Error())
+	}
+	resp := map[string]any{
+		"symbol":           sym,
+		"action":           action,
+		"position_side":    trade.PositionSide,
+		"current_price":    trade.EstimatedPrice,
+		"passes_all_gates": len(blocking) == 0,
+		"blocking_reasons": blocking,
+	}
+	if action == "set_trailing_stop" {
+		pt := strings.ToLower(strings.TrimSpace(trailPriceType))
+		if pt == "" {
+			pt = "mark"
+		}
+		resp["trailing_offset_pct"] = roundAgentFloat(trailOffsetPct, 2)
+		resp["trailing_activation_price"] = trailActivation
+		resp["trailing_price_type"] = pt
+	}
+	out, _ := json.Marshal(resp)
+	return string(out)
+}
+
+// toolAnalyzeTradeSetup runs a one-call institutional multi-timeframe quant + Gate microstructure +
+// Gate MCP intelligence analysis and produces a deterministic actionable trade/watchpoint blueprint.
+func (a *Agent) toolAnalyzeTradeSetup(ctx context.Context, argsJSON string) string {
+	var args struct {
+		Symbol      string   `json:"symbol"`
+		Timeframes  []string `json:"timeframes"`
+		NotionalUSD float64  `json:"notional_usd"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
+	}
+	raw := strings.ToUpper(strings.TrimSpace(args.Symbol))
+	if raw == "" {
+		return `{"error":"symbol is required"}`
+	}
+	sym := assistantCryptoSymbol(raw)
+	coin := gatemcp.NormalizeCoin(strings.TrimSuffix(sym, "USDT"))
+	tfs := args.Timeframes
+	if len(tfs) == 0 {
+		tfs = []string{"5m", "15m", "1h", "4h"}
+	}
+	if len(tfs) > 4 {
+		tfs = tfs[:4]
+	}
+	notional := args.NotionalUSD
+	if notional <= 0 {
+		notional = 100
+	}
+
+	var (
+		mtfData  *market.Data
+		mtfErr   error
+		btcData  *market.Data
+		ob       *market.GateOrderBookSummary
+		flow     *market.GateTradeFlowSummary
+		idxConst *market.GateIndexConstituentsSummary
+		adlState *market.GateADLRiskState
+		detail   *market.GateContractDetail
+		tiers    []market.GateRiskLimitTier
+		intel    *assistantMarketIntel
+		wg       sync.WaitGroup
+	)
+	wg.Add(8)
+	go func() {
+		defer wg.Done()
+		mtfData, mtfErr = assistantGetMultiTFData(sym, tfs, "15m", 60)
+	}()
+	go func() {
+		defer wg.Done()
+		if coin != "BTC" {
+			btcData, _ = assistantGetMultiTFData("BTCUSDT", []string{"15m", "1h"}, "15m", 20)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		c, cancel := context.WithTimeout(ctx, 4*time.Second)
+		ob, _ = assistantGetOrderBook(c, sym, 20, notional)
+		cancel()
+	}()
+	go func() {
+		defer wg.Done()
+		c, cancel := context.WithTimeout(ctx, 4*time.Second)
+		flow, _ = assistantGetTradeFlow(c, sym, 100)
+		cancel()
+	}()
+	go func() {
+		defer wg.Done()
+		c, cancel := context.WithTimeout(ctx, 3*time.Second)
+		idxConst, _ = assistantGetIndexConstituents(c, sym)
+		cancel()
+	}()
+	go func() {
+		defer wg.Done()
+		c, cancel := context.WithTimeout(ctx, 3*time.Second)
+		adlState, _ = assistantGetADLRisk(c, sym)
+		cancel()
+	}()
+	go func() {
+		defer wg.Done()
+		c, cancel := context.WithTimeout(ctx, 4*time.Second)
+		detail, _ = assistantGetContractDetail(c, sym)
+		tiers, _ = assistantGetRiskLimitTiers(c, sym)
+		cancel()
+	}()
+	go func() {
+		defer wg.Done()
+		c, cancel := context.WithTimeout(ctx, 6*time.Second)
+		intel, _ = assistantFetchMarketIntel(c, coin, 0, false)
+		cancel()
+	}()
+	wg.Wait()
+
+	if mtfErr != nil && mtfData == nil {
+		return fmt.Sprintf(`{"error":"failed to fetch multi-timeframe Gate data for %s: %s"}`, sym, mtfErr)
+	}
+	price := 0.0
+	if mtfData != nil {
+		price = mtfData.CurrentPrice
+	}
+	if price <= 0 && detail != nil {
+		price = detail.LastPrice
+	}
+
+	regime := kernel.SummarizeCoinRegimeWithBTC(mtfData, btcData)
+	closedAtByTF := make(map[string]string)
+	if mtfData != nil {
+		for tf, series := range mtfData.TimeframeData {
+			if series == nil {
+				continue
+			}
+			if ev := series.ClosedEvidence(); ev.Status == market.ClosedBarStatusClosed && ev.CloseTimeMs > 0 {
+				closedAtByTF[strings.ToLower(tf)] = time.UnixMilli(ev.CloseTimeMs).UTC().Format(time.RFC3339)
+			}
+		}
+	}
+
+	// Synthesize deterministic ATR-based trade / watchpoint blueprint.
+	var riskWarnings []string
+	if detail != nil && (detail.InDelisting || (detail.Status != "" && detail.Status != "trading")) {
+		riskWarnings = append(riskWarnings, fmt.Sprintf("contract_not_tradable:%s(in_delisting=%v)", detail.Status, detail.InDelisting))
+	}
+	if ob != nil && ob.SpreadBps > 25 {
+		riskWarnings = append(riskWarnings, fmt.Sprintf("wide_spread:%.1fbps", ob.SpreadBps))
+	}
+	if adlState != nil && (adlState.State == "warning" || adlState.State == "adl_risk") {
+		riskWarnings = append(riskWarnings, "adl_risk:"+adlState.State)
+	}
+	if intel != nil {
+		if intel.MacroContext != nil && intel.MacroContext.HasImminentEvent {
+			riskWarnings = append(riskWarnings, "imminent_macro_release")
+		}
+		for _, n := range intel.OfficialGateNotices {
+			if n.Category == "delisting" || n.Category == "maintenance" {
+				riskWarnings = append(riskWarnings, fmt.Sprintf("gate_official_%s:%s", n.Category, n.Title))
+			}
+		}
+	}
+
+	bias := "neutral"
+	if regime.ConfluenceScore >= 18 {
+		bias = "long"
+	} else if regime.ConfluenceScore <= -18 {
+		bias = "short"
+	}
+	blueprint := map[string]any{
+		"bias":             bias,
+		"setup_grade":      regime.SetupGrade,
+		"confluence_score": regime.ConfluenceScore,
+		"regime":           regime.Regime,
+	}
+	if price > 0 {
+		atrPct := 0.8
+		if st15, ok := regime.Timeframes["15m"]; ok && st15.ATRPercent > 0 {
+			atrPct = st15.ATRPercent
+		} else if st1h, ok := regime.Timeframes["1h"]; ok && st1h.ATRPercent > 0 {
+			atrPct = st1h.ATRPercent * 0.6
+		}
+		slDist := price * math.Max(0.006, math.Min(0.035, (atrPct/100)*1.5))
+		tpDist := slDist * 2.2
+		tick := 0.0
+		if detail != nil {
+			tick = detail.OrderPriceRound
+		}
+		trailPct := math.Max(0.5, math.Min(3.0, atrPct*1.2))
+		blueprint["recommended_trailing_offset_pct"] = roundAgentFloat(trailPct, 2)
+		if bias == "long" {
+			sl := price - slDist
+			if regime.NearestSupport > 0 && regime.NearestSupport < price && (price-regime.NearestSupport) <= slDist*1.35 {
+				sl = regime.NearestSupport * 0.9985
+			}
+			tp := price + tpDist
+			if tick > 0 {
+				sl = alignAgentDecimalStep(sl, tick, true)
+				tp = alignAgentDecimalStep(tp, tick, true)
+			}
+			blueprint["suggested_sl"] = roundAgentFloat(sl, 6)
+			blueprint["suggested_tp"] = roundAgentFloat(tp, 6)
+			if regime.NearestResist > price {
+				blueprint["watch_breakout_above"] = roundAgentFloat(regime.NearestResist, 6)
+			}
+			if regime.NearestSupport > 0 && regime.NearestSupport < price {
+				zoneHi := math.Min(regime.NearestSupport+slDist*0.35, price*0.999)
+				if zoneHi > regime.NearestSupport {
+					blueprint["watch_pullback_zone"] = []float64{roundAgentFloat(regime.NearestSupport, 6), roundAgentFloat(zoneHi, 6)}
+				}
+			}
+		} else if bias == "short" {
+			sl := price + slDist
+			if regime.NearestResist > price && (regime.NearestResist-price) <= slDist*1.35 {
+				sl = regime.NearestResist * 1.0015
+			}
+			tp := price - tpDist
+			if tick > 0 {
+				sl = alignAgentDecimalStep(sl, tick, false)
+				tp = alignAgentDecimalStep(tp, tick, false)
+			}
+			blueprint["suggested_sl"] = roundAgentFloat(sl, 6)
+			blueprint["suggested_tp"] = roundAgentFloat(tp, 6)
+			if regime.NearestSupport > 0 && regime.NearestSupport < price {
+				blueprint["watch_breakdown_below"] = roundAgentFloat(regime.NearestSupport, 6)
+			}
+			if regime.NearestResist > price {
+				zoneLo := math.Max(regime.NearestResist-slDist*0.35, price*1.001)
+				if zoneLo < regime.NearestResist {
+					blueprint["watch_rally_zone"] = []float64{roundAgentFloat(zoneLo, 6), roundAgentFloat(regime.NearestResist, 6)}
+				}
+			}
+		} else {
+			if regime.NearestResist > price {
+				blueprint["watch_breakout_above"] = roundAgentFloat(regime.NearestResist, 6)
+			}
+			if regime.NearestSupport > 0 && regime.NearestSupport < price {
+				blueprint["watch_breakdown_below"] = roundAgentFloat(regime.NearestSupport, 6)
+			}
+		}
+	}
+
+	payload := map[string]any{
+		"symbol":              sym,
+		"current_price":       price,
+		"regime":              regime,
+		"compact_regime_line": kernel.FormatCompactRegimeLine(regime),
+		"closed_at_by_tf":     closedAtByTF,
+		"suggested_blueprint": blueprint,
+	}
+	if len(riskWarnings) > 0 {
+		payload["risk_warnings"] = riskWarnings
+	}
+	if ob != nil {
+		payload["order_book"] = ob
+	}
+	if flow != nil {
+		payload["recent_trade_flow"] = flow
+	}
+	if idxConst != nil {
+		payload["index_constituents"] = idxConst
+	}
+	if adlState != nil && adlState.State != "" {
+		payload["adl_risk_state"] = adlState.State
+	}
+	if detail != nil {
+		payload["contract_spec"] = detail
+	}
+	if len(tiers) > 0 {
+		if tier, ok := market.RiskLimitTierForNotional(tiers, notional); ok {
+			payload["applicable_risk_tier"] = tier
+		}
+	}
+	if intel != nil {
+		payload["market_intelligence"] = intel
+	}
+	out, _ := json.Marshal(payload)
 	return string(out)
 }
 

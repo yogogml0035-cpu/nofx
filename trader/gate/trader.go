@@ -34,7 +34,16 @@ type GateTrader struct {
 	userIDMu            sync.Mutex
 	amendUnsupportedAt  time.Time
 	amendUnsupportedMu  sync.Mutex
+	feeCache            map[string]cachedContractFee
+	feeCacheMu          sync.RWMutex
 	wsURL               string // optional override for tests; defaults to Gate Futures USDT WS v4
+}
+
+type cachedContractFee struct {
+	taker     float64
+	maker     float64
+	fetchedAt time.Time
+	ttl       time.Duration
 }
 
 // parseRequiredSize 解析 Gate 必然返回的数量字段（SDK 以字符串给出，小数张合约带小数部分）
@@ -131,3 +140,5 @@ var _ types.Trader = (*GateTrader)(nil)
 
 // 能力接口漂移必须在编译期暴露，不能静默退化为“不可分批”
 var _ types.PartialCloser = (*GateTrader)(nil)
+var _ types.FeeRateProvider = (*GateTrader)(nil)
+var _ types.TrailingStopManager = (*GateTrader)(nil)

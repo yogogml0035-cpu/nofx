@@ -350,10 +350,12 @@ type AutoTrader struct {
 	protectionAnomalyActive       bool
 	watchpointPollInterval        time.Duration
 	watchpointCooldownMs          int64
+	milestoneCooldownMs           int64
 	watchpointPriceFn             func(symbol string) (float64, error)
 	watchpointClosedPriceFn       func(symbol, timeframe string) (float64, int64, error)
 	watchpointFiredMu             sync.Mutex
 	watchpointLastFired           map[string]int64
+	milestoneLastFired            map[string]int64
 	onHighPriorityDecisionEvent   func(reason string)
 	inFlightProtectionOps         map[string]int
 	cycleMu                       sync.Mutex

@@ -118,14 +118,14 @@ func (e *StrategyEngine) BuildSystemPrompt(principal float64, variant string) st
 
 	if zh {
 		sb.WriteString("# 🔎 工具与预警\n\n")
-		sb.WriteString("- 首轮已含收盘结构/`Regime`/衍生品/`Risk`/成交摘要；`wait` 轮不调多余工具，直接输出 `reasoning`。\n")
-		sb.WriteString("- 拟开仓时先并行调用 `simulate_trade_plan` 与 `get_order_book_and_flow`（必要时加 `get_market_intelligence` 查清算热力图与事件）。\n")
-		sb.WriteString("- 按 `Regime` 选收盘 `structure_timeframe` + `closed_at`；等点位可附 `<memory>`（`watch_zone` 仅填现价外回踩带；突破填 `watch_above`/`watch_below` 并可设 `confirm_timeframe` 防假插针、`invalidate_above`/`invalidate_below` 自动作废、`planned_sl`/`planned_tp`/`planned_leverage` 预案）。\n\n")
+		sb.WriteString("- 首轮含收盘结构/`Regime`/`Rank`/衍生品/`Risk`/连胜摘要；`wait`直接输出`reasoning`。\n")
+		sb.WriteString("- 拟开仓并行调`simulate_trade_plan`+`get_order_book_and_flow`（必要时`get_market_intelligence`）。\n")
+		sb.WriteString("- 等点位可附`<memory>`(`watch_zone`/`watch_above`/`watch_below`/`confirm_timeframe`/`invalidate_*`/`planned_*`)。\n\n")
 	} else {
 		sb.WriteString("# 🔎 Tools & Watchpoints\n\n")
-		sb.WriteString("- Prompt already includes closed structure, `Regime`, derivatives, `Risk`, and digest; exit WAIT rounds directly without extra tools.\n")
-		sb.WriteString("- Call `simulate_trade_plan` + `get_order_book_and_flow` in parallel before an actionable open (add `get_market_intelligence` for liq heatmap/catalysts when relevant).\n")
-		sb.WriteString("- Pick closed `structure_timeframe` + `closed_at`. Optional `<memory>` arms watchpoints (`watch_zone` for distant pullback bands; `watch_above`/`watch_below` + optional `confirm_timeframe` for closed-bar breakout confirmation, `invalidate_above`/`invalidate_below` for zero-cost auto-invalidation, and `planned_sl`/`planned_tp`/`planned_leverage`).\n\n")
+		sb.WriteString("- Prompt includes closed structure, `Regime`, `Rank`, derivatives, `Risk`, and streak; exit WAIT without extra tools.\n")
+		sb.WriteString("- Before opening, call `simulate_trade_plan` + `get_order_book_and_flow` (add `get_market_intelligence` when relevant).\n")
+		sb.WriteString("- Optional `<memory>` arms watchpoints (`watch_zone`/`watch_above`/`watch_below`/`confirm_timeframe`/`invalidate_*`/`planned_*`).\n\n")
 	}
 
 	// 7. Output format — schema spec stays in English (this is a parser
@@ -331,15 +331,16 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 
 	if zh {
 		sb.WriteString("## 字段说明\n\n")
-		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | hold | wait\n")
+		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | set_trailing_stop | cancel_trailing_stop | hold | wait\n")
 		sb.WriteString(fmt.Sprintf("- `confidence`: 0-100 (开仓建议 ≥ %d)\n", riskControl.MinConfidence))
 		sb.WriteString("- 开仓时必填: leverage, stop_loss, take_profit, confidence\n")
-		sb.WriteString("- 可选: `structure_timeframe` 填入本次开仓依据的已收盘结构周期 (例如 \"15m\", 未填写时默认校验 15m); `structure_closed_at` 填入该周期最新已收盘 K 线的收线时间 (复制摘要中的 `closed_at`, 例如 \"2026-12-22T13:15:00Z\", 严禁引用标注为 `tail=last bar OPEN (live, not closed)` 的未收盘尾根); 当已收盘结构有效存在时即使末尾出现新开占位 K 线也可正常开仓, 若无有效已收盘 K 线或引用未收盘/虚构时间则系统确定性拒绝。`invalidation` 用一句话写证伪条件, 会随仓位带入后续每一轮\n")
+		sb.WriteString("- 可选: `structure_timeframe`(默认\"15m\") 与 `structure_closed_at`(复制摘要`closed_at`, 严禁引用未收盘尾根, 错配即拒绝); `invalidation`写一句证伪条件随仓位延续\n")
 		sb.WriteString("- 开仓金额由系统按本金 × 百分比计算, 决策 JSON 不需要也无法指定金额字段\n")
 		sb.WriteString("- 分批平仓: `close_long_partial` / `close_short_partial` 仅用于持仓行标注 `partial_close=available` 的仓位; `close_percent` 取 0-100 (不含 100), 系统按合约最小步长向下取整换算张数, 过小的比例会被拒绝; 100% 是全平, 请用 `close_long` / `close_short`\n")
 		sb.WriteString(fmt.Sprintf("- 分批平仓示例: {\"symbol\": \"%s\", \"action\": \"%s\", \"close_percent\": 50} (仅格式示例, 只在持仓标记 available 时使用)\n", partialSymbol, partialAction))
 		sb.WriteString("- 修改止损止盈: `update_stop_loss` / `update_take_profit` 仅用于持仓行显示具体 SL / TP 价格的仓位; 新价格填在 `stop_loss` / `take_profit` (另一字段忽略); 多单止损须低于现价、止盈须高于现价, 空单相反; 到止损价的亏损不得超过本金的 2%, 否则被拒绝; 系统按合约价格步长对齐 (止损只会更紧、止盈不会更近)\n")
 		sb.WriteString(fmt.Sprintf("- 修改止损示例: {\"symbol\": \"%s\", \"action\": \"update_stop_loss\", \"stop_loss\": 0.05} (仅格式示例, 只在持仓显示 SL / TP 时使用)\n", protectionSymbol))
+		sb.WriteString("- 追踪止损: `set_trailing_stop` 填 `trailing_offset_pct`([0.2,10]), 可选 `trailing_activation_price`/`trailing_price_type`(mark/last/index), 须已有硬SL; 取消用 `cancel_trailing_stop`\n")
 		sb.WriteString("- 示例里的 stop_loss / take_profit 数值只是占位, 必须替换为本轮行情的真实价格 (0 会被系统拒绝)\n")
 		sb.WriteString("- **重要**: 所有数值必须是算好的数字, 不能是公式/表达式 (例如写 `27.76`, 不要写 `3000 * 0.01`)\n")
 		if singleSymbol {
@@ -348,15 +349,16 @@ func writeOutputFormat(sb *strings.Builder, riskControl store.RiskControlConfig,
 		sb.WriteString("\n")
 	} else {
 		sb.WriteString("## Field Description\n\n")
-		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | hold | wait\n")
+		sb.WriteString("- `action`: open_long | open_short | close_long | close_short | close_long_partial | close_short_partial | update_stop_loss | update_take_profit | set_trailing_stop | cancel_trailing_stop | hold | wait\n")
 		sb.WriteString(fmt.Sprintf("- `confidence`: 0-100 (opening recommended ≥ %d)\n", riskControl.MinConfidence))
 		sb.WriteString("- Required when opening: leverage, stop_loss, take_profit, confidence\n")
-		sb.WriteString("- Optional: `structure_timeframe` names the timeframe whose CLOSED structure this entry relies on (e.g. \"15m\", defaults to \"15m\" when omitted); `structure_closed_at` optionally cites the RFC3339 `closed_at` timestamp of that timeframe's latest closed bar (copy `closed_at` from the compact summary, never the tail marked `tail=last bar OPEN (live, not closed)`). Opening is allowed when that verified closed bar exists even if a new forming trailing bar has opened, and refused when closed evidence is missing or cites a forming/mismatched timestamp. `invalidation` records the condition that invalidates the idea in one sentence and follows the position into later rounds.\n")
+		sb.WriteString("- Optional: `structure_timeframe` (default \"15m\") and `structure_closed_at` (copy `closed_at` from summary, never forming tail bars; mismatched/missing closed bar is refused); `invalidation` records a one-line invalidation condition carried with the position.\n")
 		sb.WriteString("- The open notional is computed by the system from principal × percent; the decision JSON neither needs nor accepts an amount field\n")
 		sb.WriteString("- Partial close: use `close_long_partial` / `close_short_partial` only for positions marked `partial_close=available`; `close_percent` is in 0-100 (excluding 100), the system floors the resulting contracts to the contract size step and refuses ratios that round below one step; 100% is a full close, use `close_long` / `close_short`\n")
 		sb.WriteString(fmt.Sprintf("- Partial-close example: {\"symbol\": \"%s\", \"action\": \"%s\", \"close_percent\": 50} (format only; use it only when the position is marked available)\n", partialSymbol, partialAction))
 		sb.WriteString("- Update protection: `update_stop_loss` / `update_take_profit` only for positions that show concrete SL / TP prices; put the new price in `stop_loss` / `take_profit` (the other field is ignored); a long stop must be below the current price and a long take profit above it (short reversed); the loss at the stop must not exceed 2% of the principal or the decision is refused; the system aligns the price to the contract price step (a stop only gets tighter, a take profit never gets closer)\n")
 		sb.WriteString(fmt.Sprintf("- Update-stop-loss example: {\"symbol\": \"%s\", \"action\": \"update_stop_loss\", \"stop_loss\": 0.05} (format only; use it only when the position shows SL / TP)\n", protectionSymbol))
+		sb.WriteString("- Trailing stop: `set_trailing_stop` requires `trailing_offset_pct` ([0.2,10]), optional `trailing_activation_price`/`trailing_price_type` (mark/last/index), requires active hard SL; cancel via `cancel_trailing_stop`.\n")
 		sb.WriteString("- The stop_loss / take_profit values in the example are placeholders; replace them with real prices from this cycle (0 is refused by the system)\n")
 		sb.WriteString("- **IMPORTANT**: all numeric values must be calculated numbers, NOT formulas/expressions (e.g. use `27.76`, not `3000 * 0.01`)\n")
 		if singleSymbol {

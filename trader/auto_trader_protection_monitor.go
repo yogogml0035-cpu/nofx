@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"nofx/logger"
+	"nofx/store"
 	"nofx/trader/types"
 )
 
@@ -157,6 +158,21 @@ func (at *AutoTrader) updateProtectionWSState(wsState string) {
 	at.protectionMonitorMu.Unlock()
 }
 
+func (at *AutoTrader) syncOrdersNowIfSupported() {
+	if at == nil || at.store == nil || at.trader == nil {
+		return
+	}
+	syncer, ok := at.trader.(interface {
+		SyncOrdersFromGate(traderID, exchangeID, exchangeType string, st *store.Store) error
+	})
+	if !ok {
+		return
+	}
+	if err := syncer.SyncOrdersFromGate(at.id, at.exchangeID, at.exchange, at.store); err != nil {
+		at.logWarnf("⚠️ [%s] Immediate Gate order sync after position change failed: %v", at.name, err)
+	}
+}
+
 func (at *AutoTrader) notifyHighPriorityDecisionEvent(reason string) {
 	at.protectionMonitorMu.RLock()
 	cb := at.onHighPriorityDecisionEvent
@@ -289,6 +305,7 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 				at.logInfof("⚡ [%s] Protection event trigger (%s %s %s); running immediate REST reconciliation", at.name, ev.Channel, ev.Event, ev.Symbol)
 				changed := at.reconcileProtectionOnce(manager, hasWS)
 				if changed != nil && prevPositions != nil && !sameBoolMap(prevPositions, changed) {
+					at.syncOrdersNowIfSupported()
 					at.notifyHighPriorityDecisionEvent("position_changed")
 				}
 				if changed != nil {
@@ -297,6 +314,7 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 			case <-ticker.C:
 				nextPositions := at.reconcileProtectionOnce(manager, hasWS)
 				if nextPositions != nil && prevPositions != nil && !sameBoolMap(prevPositions, nextPositions) {
+					at.syncOrdersNowIfSupported()
 					at.notifyHighPriorityDecisionEvent("position_changed")
 				}
 				if nextPositions != nil {

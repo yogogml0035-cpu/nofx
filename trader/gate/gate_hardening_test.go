@@ -321,3 +321,63 @@ func TestGetOpenOrdersClassifiesFullClosePositionTriggerSides(t *testing.T) {
 	assert.Equal(t, "SHORT", orders[1].PositionSide)
 	assert.Equal(t, "TAKE_PROFIT_MARKET", orders[1].Type)
 }
+
+func TestOpenProtectedRejectsToxicSpreadAndMarkDislocation(t *testing.T) {
+	t.Run("toxic bid-ask spread > 100 bps refused before order", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/futures/usdt/contracts/DOGE_USDT":
+				_, _ = fmt.Fprint(w, `{"name":"DOGE_USDT","quanto_multiplier":"10","order_size_min":"1","order_size_max":"1000000","order_price_round":"0.00001","status":"trading"}`)
+			case "/futures/usdt/tickers":
+				// 200 bps spread (0.55 vs 0.561), SL=0.48, TP=0.65 are both valid-sided.
+				_, _ = fmt.Fprint(w, `[{"contract":"DOGE_USDT","last":"0.555","highest_bid":"0.550","lowest_ask":"0.561","mark_price":"0.555"}]`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		gt := NewGateTrader("k", "s")
+		cfg := gateapi.NewConfiguration()
+		cfg.BasePath = srv.URL
+		cfg.HTTPClient = srv.Client()
+		gt.client = gateapi.NewAPIClient(cfg)
+
+		req := longRequest(95.5)
+		req.StopLoss = 0.48
+		req.TakeProfit = 0.65
+		_, err := gt.OpenLongProtected(req)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "toxic bid-ask spread")
+	})
+
+	t.Run("extreme mark-vs-last dislocation > 2% refused before order", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/futures/usdt/contracts/DOGE_USDT":
+				_, _ = fmt.Fprint(w, `{"name":"DOGE_USDT","quanto_multiplier":"10","order_size_min":"1","order_size_max":"1000000","order_price_round":"0.00001","status":"trading"}`)
+			case "/futures/usdt/tickers":
+				// Tight spread, but last (0.58) is +3.57% above mark (0.56).
+				_, _ = fmt.Fprint(w, `[{"contract":"DOGE_USDT","last":"0.58","highest_bid":"0.5799","lowest_ask":"0.5801","mark_price":"0.56"}]`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		gt := NewGateTrader("k", "s")
+		cfg := gateapi.NewConfiguration()
+		cfg.BasePath = srv.URL
+		cfg.HTTPClient = srv.Client()
+		gt.client = gateapi.NewAPIClient(cfg)
+
+		req := longRequest(95.5)
+		req.StopLoss = 0.50
+		req.TakeProfit = 0.68
+		_, err := gt.OpenLongProtected(req)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "last-vs-mark dislocation")
+	})
+}
