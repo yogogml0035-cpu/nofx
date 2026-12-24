@@ -39,7 +39,6 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	return execResult, nil
 }
 
-// CancelProposal transitions a pending ActionProposal to cancelled.
 func (a *Agent) CancelProposal(ctx context.Context, storeUserID, proposalID, lang string) (*ProposalExecutionResult, error) {
 	if a == nil {
 		return nil, ErrProposalNotFound
@@ -319,7 +318,6 @@ func (a *Agent) executeForkStrategyForTrader(storeUserID string, rec *storedActi
 		Config:      string(normalizedJSON),
 	}
 
-	// Validate token gate and model state for the target trader before writing anything.
 	targetFullCfg, err := a.store.Trader().GetFullConfig(storeUserID, targetTrader.ID)
 	if err != nil || targetFullCfg == nil {
 		return nil, fmt.Errorf("%w: failed to load target trader config: %v", ErrProposalValidation, err)

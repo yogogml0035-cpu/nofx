@@ -97,7 +97,6 @@ func TestWorkspaceContextRoundTripAndSanitization(t *testing.T) {
 			ActiveSymbol: " btcusdt ",
 		}
 		ctx := WithWorkspaceContext(context.Background(), raw)
-		// Mutating raw after attaching must not mutate context value.
 		raw.TraderID = "mutated"
 
 		gotRaw := WorkspaceContextFromContext(ctx)
@@ -124,10 +123,8 @@ func TestWorkspaceContextRoundTripAndSanitization(t *testing.T) {
 		assert.Contains(t, sysText, "Alpha Trend")
 		assert.Contains(t, sysText, "BTCUSDT")
 		assert.Contains(t, sysText, "trader")
-		// Must include explicit disambiguation rule against overriding explicit user targets.
 		assert.Contains(t, sysText, "覆盖")
 
-		// Context passed to LLM / tools must contain sanitized canonical values.
 		sanitized := WorkspaceContextFromContext(client.fullRequests[0].Ctx)
 		require.NotNil(t, sanitized)
 		assert.Equal(t, "trader", sanitized.ViewMode)

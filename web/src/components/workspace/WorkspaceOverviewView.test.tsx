@@ -115,23 +115,19 @@ describe('WorkspaceOverviewView aggregated position protection status', () => {
     const rows = within(table).getAllByRole('row').slice(1)
     expect(rows).toHaveLength(4)
 
-    // Row 0: fresh + valid coverage -> green both active
     const freshBadge = within(rows[0]).getByText('both active')
     expect(freshBadge.className).toContain('text-nofx-success')
 
-    // Row 1: stale snapshot -> NOT both active, rendered as stale warning
     expect(within(rows[1]).queryByText('both active')).toBeNull()
     const staleBadge = within(rows[1]).getByText('stale snapshot')
     expect(staleBadge.className).toContain('text-amber-700')
     expect(staleBadge.className).not.toContain('text-nofx-success')
 
-    // Row 2: protection_coverage_valid === false -> NOT both active, rendered as unreadable danger
     expect(within(rows[2]).queryByText('both active')).toBeNull()
     const invalidBadge = within(rows[2]).getByText(/unreadable/i)
     expect(invalidBadge.className).toContain('text-nofx-danger')
     expect(invalidBadge.className).not.toContain('text-nofx-success')
 
-    // Row 3: missing protection_captured_at_ms -> NOT both active, rendered as not captured
     expect(within(rows[3]).queryByText('both active')).toBeNull()
     expect(within(rows[3]).getByText('not captured yet')).toBeInTheDocument()
   })

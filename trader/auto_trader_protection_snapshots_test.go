@@ -89,7 +89,6 @@ func TestEffectiveProtectionSnapshots_ZeroRESTCopyAndNormalization(t *testing.T)
 	assert.Equal(t, types.DefaultProtectionStaleAfterMs, eth.StaleAfterMs)
 	assert.Equal(t, "missing take profit", eth.Reason)
 
-	// Mutating the returned map must not mutate AutoTrader internal state.
 	delete(snaps, "BTCUSDT_long")
 	snaps["ETHUSDT_short"] = types.EffectiveProtectionSnapshot{StopLoss: 1}
 
@@ -98,7 +97,6 @@ func TestEffectiveProtectionSnapshots_ZeroRESTCopyAndNormalization(t *testing.T)
 	assert.Equal(t, 59430.0, again["BTCUSDT_long"].StopLoss)
 	assert.Equal(t, 3100.0, again["ETHUSDT_short"].StopLoss)
 
-	// Verify the other workspace runtime getters also make zero exchange calls and report live state.
 	at.statusMu.Lock()
 	at.isRunning = true
 	at.safeMode = true

@@ -184,21 +184,43 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 	writeSSE(rw, flusher, "done", resp)
 }
 
-// writeSSE writes a single SSE event. Structured JSON events such as
-// action_proposal and action_proposal_resolved are emitted as compact
-// single-line JSON objects so clients decode them with a single JSON.parse.
-func writeSSE(w http.ResponseWriter, flusher http.Flusher, event, data string) {
-	payload := sseEscape(data)
-	if (event == StreamEventActionProposal || event == StreamEventActionProposalResolved) && json.Valid([]byte(data)) {
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, []byte(data)); err == nil {
-			payload = compact.String()
-		}
+func isRawJSONSSEEvent(event string) bool {
+	switch event {
+	case StreamEventActionProposal, StreamEventActionProposalResolved:
+		return true
+	default:
+		return false
 	}
+}
+
+func writeSSEFrame(w http.ResponseWriter, flusher http.Flusher, event, payload string) {
 	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload)
 	if flusher != nil {
 		flusher.Flush()
 	}
+}
+
+func writeSSEText(w http.ResponseWriter, flusher http.Flusher, event, text string) {
+	writeSSEFrame(w, flusher, event, sseEscape(text))
+}
+
+func writeSSEJSON(w http.ResponseWriter, flusher http.Flusher, event, rawJSON string) {
+	if json.Valid([]byte(rawJSON)) {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(rawJSON)); err == nil {
+			writeSSEFrame(w, flusher, event, compact.String())
+			return
+		}
+	}
+	writeSSEText(w, flusher, event, rawJSON)
+}
+
+func writeSSE(w http.ResponseWriter, flusher http.Flusher, event, data string) {
+	if isRawJSONSSEEvent(event) {
+		writeSSEJSON(w, flusher, event, data)
+		return
+	}
+	writeSSEText(w, flusher, event, data)
 }
 
 func extractProposalIDFromPath(path, suffix string) string {

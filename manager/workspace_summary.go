@@ -23,7 +23,6 @@ type WorkspaceTraderRuntime interface {
 
 var _ WorkspaceTraderRuntime = (*trader.AutoTrader)(nil)
 
-// WorkspaceTraderSummary represents one owned trader in the workspace overview.
 type WorkspaceTraderSummary struct {
 	TraderID               string     `json:"trader_id"`
 	TraderName             string     `json:"trader_name"`
@@ -47,7 +46,6 @@ type WorkspaceTraderSummary struct {
 	LastUpdatedAt          *time.Time `json:"last_updated_at"`
 }
 
-// WorkspacePositionSummary represents one open position aggregated across owned traders.
 type WorkspacePositionSummary struct {
 	TraderID                string  `json:"trader_id"`
 	TraderName              string  `json:"trader_name"`
@@ -68,7 +66,6 @@ type WorkspacePositionSummary struct {
 	Invalidation            string  `json:"invalidation,omitempty"`
 }
 
-// WorkspaceSummary is the user-scoped, zero-REST overview shared by HTTP API and NOFXi.
 type WorkspaceSummary struct {
 	Traders        []WorkspaceTraderSummary   `json:"traders"`
 	TotalEquity    float64                    `json:"total_equity"`
@@ -79,8 +76,6 @@ type WorkspaceSummary struct {
 	Positions      []WorkspacePositionSummary `json:"positions"`
 }
 
-// SetWorkspaceRuntimeLookup registers a runtime lookup override used by tests to
-// inject deterministic zero-REST runtime state without dialing exchanges.
 func (tm *TraderManager) SetWorkspaceRuntimeLookup(fn func(traderID string) (WorkspaceTraderRuntime, bool)) {
 	if tm == nil {
 		return
@@ -90,8 +85,6 @@ func (tm *TraderManager) SetWorkspaceRuntimeLookup(fn func(traderID string) (Wor
 	tm.mu.Unlock()
 }
 
-// LookupWorkspaceRuntime resolves a trader's zero-REST runtime surface, honoring
-// any test lookup override before falling back to loaded AutoTrader instances.
 func (tm *TraderManager) LookupWorkspaceRuntime(traderID string) (WorkspaceTraderRuntime, bool) {
 	if tm == nil {
 		return nil, false

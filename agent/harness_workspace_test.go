@@ -85,7 +85,6 @@ func TestToolGetWorkspaceSummaryZeroRESTAndUserIsolation(t *testing.T) {
 		Leverage: 3, EntryTime: now.UnixMilli(),
 	}))
 
-	// Guarantee zero live exchange REST calls: fail if assistantGetTicker is ever touched.
 	prevTicker := assistantGetTicker
 	t.Cleanup(func() { assistantGetTicker = prevTicker })
 	var restCalls atomic.Int32
@@ -143,12 +142,10 @@ func TestToolGetWorkspaceSummaryZeroRESTAndUserIsolation(t *testing.T) {
 	assert.True(t, summary.Traders[0].SafeMode)
 	assert.Equal(t, "trader-a2", summary.Traders[1].TraderID)
 
-	// User B's trader and position must never appear.
 	assert.NotContains(t, raw, "trader-b1")
 	assert.NotContains(t, raw, "User B Secret Trader")
 	assert.NotContains(t, raw, "DOGEUSDT")
 
-	// Also verify invalid JSON args are rejected cleanly.
 	errRaw := a.handleToolCall(context.Background(), "user-a", 1, "zh", toolCall("c-bad", "get_workspace_summary", `{bad`))
 	assert.Contains(t, errRaw, `"error"`)
 }
@@ -372,7 +369,6 @@ func TestToolGetTraderMemoryActiveWatchpointsFilteringValidationAndOwnership(t *
 		Status:      store.MemoryStatusActive,
 		ExpiresAtMs: nowMs + 3_600_000,
 	}))
-	// Expired memory must be excluded.
 	require.NoError(t, st.TraderMemory().Upsert(&store.TraderMemory{
 		TraderID:    "trader-a1",
 		Symbol:      "SOLUSDT",
@@ -380,7 +376,6 @@ func TestToolGetTraderMemoryActiveWatchpointsFilteringValidationAndOwnership(t *
 		Status:      store.MemoryStatusActive,
 		ExpiresAtMs: nowMs - 10_000,
 	}))
-	// User B's memory must never leak to User A.
 	require.NoError(t, st.TraderMemory().Upsert(&store.TraderMemory{
 		TraderID:    "trader-b1",
 		Symbol:      "BTCUSDT",
@@ -739,7 +734,7 @@ func TestAgenticLoopDiagnosticGuardsDedupTimeoutAndTruncation(t *testing.T) {
 
 	t.Run("oversized read-only tool output is truncated to agenticMaxToolBytes by capAgentToolResult", func(t *testing.T) {
 		nowMs := time.Now().UTC().UnixMilli()
-		hugeThesis := strings.Repeat("breakout-resistance-evidence-", 700) // ~20KB > 12288 bytes
+		hugeThesis := strings.Repeat("breakout-resistance-evidence-", 700)
 		require.NoError(t, st.TraderMemory().Upsert(&store.TraderMemory{
 			TraderID:    "trader-a1",
 			Symbol:      "BTCUSDT",
@@ -958,7 +953,6 @@ func TestAgenticLoopMultiStepDiagnosticFromFocusContextOnly(t *testing.T) {
 	}
 	a.SetAIClient(client)
 
-	// User prompt intentionally contains NO trader ID or name; only workspace_context provides focus.
 	ctx := WithWorkspaceContext(context.Background(), &WorkspaceContext{
 		ViewMode:     "trader",
 		TraderID:     "trader-a1",
@@ -983,7 +977,6 @@ func TestAgenticLoopMultiStepDiagnosticFromFocusContextOnly(t *testing.T) {
 	}
 
 	require.Len(t, client.fullRequests, 3)
-	// Verify every chained diagnostic tool returned real evidence for focus trader-a1.
 	toolContents := map[string]string{}
 	for _, m := range client.fullRequests[2].Messages {
 		if m.Role == "tool" {

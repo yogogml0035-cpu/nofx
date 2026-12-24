@@ -75,7 +75,6 @@ func newAgentProposalAPITestEnv(t *testing.T) (*Server, *agent.Agent, string, st
 	t.Setenv("NOFX_AGENT_V2", "1")
 	srv, tokenA, tokenB := newWorkspaceAPITestEnv(t)
 
-	// Seed a second strategy and valid-format exchange/model capabilities for user-a.
 	require.NoError(t, srv.store.GormDB().Model(&store.Exchange{}).Where("id = ?", "ex-user-a").
 		UpdateColumns(map[string]any{
 			"api_key":    "0123456789abcdef0123456789abcdef",
@@ -145,7 +144,6 @@ func triggerProposalViaStream(t *testing.T, srv *Server, ag *agent.Agent, token,
 func TestAgentProposalEndpoints_AuthIsolationLifecycleAndSSEWireContract(t *testing.T) {
 	srv, ag, tokenA, tokenB := newAgentProposalAPITestEnv(t)
 
-	// 1. Stream emits valid single-parse JSON action_proposal frame without mutating DB.
 	prop := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"btc_eth_max_leverage":12}}}`)
 	assert.NotEmpty(t, prop.ProposalID)
@@ -153,30 +151,25 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndSSEWireContract(t *test
 	assert.Equal(t, agent.ProposalStatusPending, prop.Status)
 	assert.NotEmpty(t, prop.Diff)
 
-	// DB still untouched before confirm.
 	stBefore, err := srv.store.Strategy().Get("user-a", "strat-user-a")
 	require.NoError(t, err)
 	cfgBefore, err := stBefore.ParseConfig()
 	require.NoError(t, err)
 	assert.Equal(t, 5, cfgBefore.RiskControl.BTCETHMaxLeverage)
 
-	// 2. Unauthenticated confirm & cancel -> 401.
 	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", "", `{}`)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/cancel", "", `{}`)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-	// 3. Another user's JWT -> 403 Forbidden with zero side effects.
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenB, `{"option":"confirm"}`)
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/cancel", tokenB, `{}`)
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 
-	// 4. Unknown proposal ID -> 404 Not Found.
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/prop_does_not_exist/confirm", tokenA, `{}`)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 
-	// 5. Valid owner confirm -> 200 OK with ProposalExecutionResult + refresh_scopes, and DB updated.
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm","lang":"zh"}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var execRes agent.ProposalExecutionResult
@@ -192,11 +185,9 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndSSEWireContract(t *test
 	require.NoError(t, err)
 	assert.Equal(t, 12, cfgAfter.RiskControl.BTCETHMaxLeverage)
 
-	// 6. Replay confirm -> 409 Conflict.
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 
-	// 7. Cancel endpoint -> 200 OK, then confirm -> 409 Conflict.
 	propCancel := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
 		`{"action":"delete","strategy_id":"strat-user-a-unused"}`)
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propCancel.ProposalID+"/cancel", tokenA, `{}`)
@@ -208,7 +199,6 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndSSEWireContract(t *test
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propCancel.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 
-	// 8. Expired proposal -> 410 Gone.
 	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
 	ag.SetProposalClock(func() time.Time { return now })
 	propExp := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
@@ -223,7 +213,6 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndSSEWireContract(t *test
 func TestAgentProposalEndpoints_SharedStrategyForkOverHTTP(t *testing.T) {
 	srv, ag, tokenA, _ := newAgentProposalAPITestEnv(t)
 
-	// Bind a second trader to strat-user-a so updating strat-user-a triggers the shared-strategy fork branch.
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "trader-a2", UserID: "user-a", Name: "Trader A2",
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
@@ -234,11 +223,9 @@ func TestAgentProposalEndpoints_SharedStrategyForkOverHTTP(t *testing.T) {
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"position_percent":16}}}`)
 	require.Len(t, prop.AffectedTraders, 2)
 
-	// Invalid option -> 400 Bad Request, proposal remains pending.
 	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"bogus"}`)
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 
-	// Confirm fork_for_trader targeting trader-a1 explicitly -> 200 OK.
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA,
 		`{"option":"fork_for_trader","target_trader_id":"trader-a1","lang":"zh"}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -250,7 +237,6 @@ func TestAgentProposalEndpoints_SharedStrategyForkOverHTTP(t *testing.T) {
 	assert.Contains(t, res.RefreshScopes, "trader:trader-a1")
 	assert.Contains(t, res.RefreshScopes, "strategies")
 
-	// Original shared strategy & trader-a2 stay untouched; trader-a1 points to new forked strategy.
 	orig, err := srv.store.Strategy().Get("user-a", "strat-user-a")
 	require.NoError(t, err)
 	origCfg, err := orig.ParseConfig()
@@ -274,7 +260,6 @@ func TestAgentProposalEndpoints_SharedStrategyForkOverHTTP(t *testing.T) {
 func TestAgentProposalTextConfirmAndCancelEmitSSEActionProposalResolved(t *testing.T) {
 	srv, ag, tokenA, _ := newAgentProposalAPITestEnv(t)
 
-	// 1. Text "确认" emits compact single-line JSON event: action_proposal_resolved.
 	prop := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"btc_eth_max_leverage":11}}}`)
 
@@ -298,7 +283,6 @@ func TestAgentProposalTextConfirmAndCancelEmitSSEActionProposalResolved(t *testi
 	assert.Contains(t, resolved.RefreshScopes, "strategies")
 	assert.Contains(t, resolved.RefreshScopes, "trader:trader-a1")
 
-	// 2. English "confirm fork" on shared strategy emits action_proposal_resolved with fork_for_trader.
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "trader-a2", UserID: "user-a", Name: "Trader A2",
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",

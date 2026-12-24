@@ -28,8 +28,6 @@ const (
 	agenticMaxToolBytes = 12288
 )
 
-// agenticPerToolTimeout bounds each individual read-only tool invocation so
-// a slow upstream cannot stall an entire conversational turn.
 var agenticPerToolTimeout = 20 * time.Second
 
 func isReadOnlyAgentTool(name string) bool {

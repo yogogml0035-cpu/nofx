@@ -502,7 +502,6 @@ func (a *Agent) ensureProposals() *actionProposalStore {
 	return a.proposals
 }
 
-// SetProposalClock injects a custom clock for deterministic proposal TTL tests.
 func (a *Agent) SetProposalClock(now func() time.Time) {
 	st := a.ensureProposals()
 	st.mu.Lock()

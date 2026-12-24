@@ -50,7 +50,6 @@ func newProposalTestEnv(t *testing.T) *proposalTestEnv {
 		}).Error)
 	}
 
-	// Second model for user-a so trader update can switch models cleanly.
 	require.NoError(t, st.AIModel().Create("user-a", "model-user-a-2", "Model A2", "qwen", true, "sk-test-a2", ""))
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-user-a-2").
 		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
@@ -326,7 +325,6 @@ func TestActionProposalValidationRejectsBeforeCreatingProposal(t *testing.T) {
 		assert.Empty(t, proposals)
 		assert.Contains(t, toolResult, `"error"`)
 
-		// With allow_clamped_update=true, proposal is created with clamped value and warning.
 		proposals, _, _ = runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 205, "zh",
 			"manage_strategy", `{"action":"update","strategy_id":"strat-a1","allow_clamped_update":true,"config":{"risk_control":{"btc_eth_max_leverage":100}}}`)
 		require.Len(t, proposals, 1)
@@ -413,11 +411,9 @@ func TestSharedStrategyProposalImpactAndForkBranch(t *testing.T) {
 		require.Contains(t, optByKey, ProposalOptionCancel)
 		assert.Equal(t, "trader-a-stopped", optByKey[ProposalOptionForkForTrader].TargetTraderID)
 
-		// Empty option must not silently mutate a shared strategy.
 		_, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, "", "", "zh")
 		require.ErrorIs(t, err, ErrProposalInvalidOption)
 
-		// Confirm fork_for_trader (uses default focused target trader-a-stopped).
 		res, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionForkForTrader, "", "zh")
 		require.NoError(t, err)
 		assert.Equal(t, ProposalStatusConfirmed, res.Status)
@@ -429,19 +425,16 @@ func TestSharedStrategyProposalImpactAndForkBranch(t *testing.T) {
 		assert.Contains(t, res.RefreshScopes, "status")
 		assert.Contains(t, res.RefreshScopes, "decisions")
 
-		// Original shared strategy must remain untouched.
 		origStrat, err := env.store.Strategy().Get("user-a", "strat-a1")
 		require.NoError(t, err)
 		origCfg, err := origStrat.ParseConfig()
 		require.NoError(t, err)
 		assert.Equal(t, 5, origCfg.RiskControl.BTCETHMaxLeverage)
 
-		// Running sibling trader must stay on the original shared strategy.
 		sibling, err := env.store.Trader().GetByID("trader-a-running")
 		require.NoError(t, err)
 		assert.Equal(t, "strat-a1", sibling.StrategyID)
 
-		// Focused trader must now be bound to a brand-new strategy carrying leverage=12.
 		rebound, err := env.store.Trader().GetByID("trader-a-stopped")
 		require.NoError(t, err)
 		assert.NotEqual(t, "strat-a1", rebound.StrategyID)
@@ -459,15 +452,12 @@ func TestSharedStrategyProposalImpactAndForkBranch(t *testing.T) {
 		require.Len(t, proposals, 1)
 		p := proposals[0]
 
-		// Omitted target_trader_id fails validation without resolving the proposal.
 		_, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionForkForTrader, "", "zh")
 		require.ErrorIs(t, err, ErrProposalValidation)
 
-		// Cross-user target_trader_id fails without mutating anything.
 		_, err = env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionForkForTrader, "trader-b1", "zh")
 		require.Error(t, err)
 
-		// Explicit valid target_trader_id succeeds on the still-pending proposal.
 		res, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionForkForTrader, "trader-a-stopped", "zh")
 		require.NoError(t, err)
 		assert.Equal(t, ProposalStatusConfirmed, res.Status)
@@ -504,7 +494,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 	t.Run("confirm executes all actions and surfaces stop warning", func(t *testing.T) {
 		env := newProposalTestEnv(t)
 
-		// 1. trader.update
 		props, _, _ := runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 401, "zh",
 			"manage_trader", `{"action":"update","trader_id":"trader-a-stopped","scan_interval_minutes":15,"is_cross_margin":false}`)
 		require.Len(t, props, 1)
@@ -517,7 +506,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		assert.Equal(t, 15, tr.ScanIntervalMinutes)
 		assert.False(t, tr.IsCrossMargin)
 
-		// 2. trader.stop -> includes InFlightOrderStopWarning
 		props, _, _ = runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 401, "en",
 			"manage_trader", `{"action":"stop","trader_id":"trader-a-running"}`)
 		require.Len(t, props, 1)
@@ -528,7 +516,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		require.NoError(t, err)
 		assert.False(t, trRun.IsRunning)
 
-		// 3. trader.start
 		props, _, _ = runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 401, "zh",
 			"manage_trader", `{"action":"start","trader_id":"trader-a-stopped"}`)
 		require.Len(t, props, 1)
@@ -537,7 +524,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		assert.Equal(t, ProposalStatusConfirmed, res.Status)
 		waitAgentTraderRunning(t, env.agent, "trader-a-stopped")
 
-		// 4. trader.delete (on now-stopped trader-a-running)
 		props, _, _ = runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 401, "zh",
 			"manage_trader", `{"action":"delete","trader_id":"trader-a-running"}`)
 		require.Len(t, props, 1)
@@ -547,7 +533,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		_, err = env.store.Trader().GetByID("trader-a-running")
 		require.Error(t, err)
 
-		// 5. strategy.delete
 		props, _, _ = runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 401, "zh",
 			"manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
 		require.Len(t, props, 1)
@@ -571,7 +556,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		_, err = env.agent.ConfirmProposal(context.Background(), "user-a", props[0].ProposalID, ProposalOptionConfirm, "", "zh")
 		require.ErrorIs(t, err, ErrProposalAlreadyResolved)
 
-		// Strategy still intact.
 		_, err = env.store.Strategy().Get("user-a", "strat-a-unused")
 		require.NoError(t, err)
 	})
@@ -626,7 +610,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		assert.Equal(t, 1, okCount)
 		assert.Equal(t, workers-1, alreadyCount)
 
-		// Sequential replay also fails with ErrProposalAlreadyResolved.
 		_, err := env.agent.ConfirmProposal(context.Background(), "user-a", props[0].ProposalID, ProposalOptionConfirm, "", "zh")
 		require.ErrorIs(t, err, ErrProposalAlreadyResolved)
 	})
@@ -643,7 +626,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		_, err = env.agent.CancelProposal(context.Background(), "user-b", props[0].ProposalID, "zh")
 		require.ErrorIs(t, err, ErrProposalForbidden)
 
-		// Proposal remains pending and strategy remains intact for user-a.
 		stored, ok := env.agent.ensureProposals().Get(props[0].ProposalID)
 		require.True(t, ok)
 		assert.Equal(t, ProposalStatusPending, stored.Status)
@@ -654,7 +636,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 	t.Run("text fallback confirms cancels and preserves trade confirmation and /clear", func(t *testing.T) {
 		env := newProposalTestEnv(t)
 
-		// Bare "确认" executes latest pending single-option proposal.
 		props, _, _ := runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 406, "zh",
 			"manage_trader", `{"action":"update","trader_id":"trader-a-stopped","scan_interval_minutes":20}`)
 		require.Len(t, props, 1)
@@ -666,7 +647,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		require.NoError(t, err)
 		assert.Equal(t, 20, tr.ScanIntervalMinutes)
 
-		// Explicit "确认 <proposal_id>" works and is NOT swallowed by handleTradeConfirmation.
 		props, _, _ = runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 406, "zh",
 			"manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
 		require.Len(t, props, 1)
@@ -676,12 +656,10 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		_, err = env.store.Strategy().Get("user-a", "strat-a-unused")
 		require.Error(t, err)
 
-		// "确认 trade_xxx" still goes through handleTradeConfirmation.
 		tradeReply, err := env.agent.HandleMessageForStoreUser(context.Background(), "user-a", 406, "确认 trade_missing_999")
 		require.NoError(t, err)
 		assert.Contains(t, tradeReply, "交易已过期或不存在")
 
-		// Shared strategy text fallback: "确认独立" forks for focused trader; "取消" cancels.
 		focusCtx := WithWorkspaceContext(context.Background(), &WorkspaceContext{
 			ViewMode: "trader",
 			TraderID: "trader-a-stopped",
@@ -690,13 +668,11 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 			"manage_strategy", `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"position_percent":14}}}`)
 		require.Len(t, props, 1)
 
-		// Bare "确认" on shared strategy asks user to choose shared vs fork instead of mutating.
 		ambigReply, err := env.agent.HandleMessageForStoreUser(focusCtx, "user-a", 407, "确认")
 		require.NoError(t, err)
 		assert.Contains(t, ambigReply, "确认共用")
 		assert.Contains(t, ambigReply, "确认独立")
 
-		// Streamed "取消" cancels the pending proposal cleanly.
 		var streamed string
 		cancelReply, err := env.agent.HandleMessageStreamForStoreUser(focusCtx, "user-a", 407, "取消", func(event, data string) {
 			if event == StreamEventDelta {
@@ -710,7 +686,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		require.True(t, ok)
 		assert.Equal(t, ProposalStatusCancelled, stored.Status)
 
-		// "确认共用" updates the shared strategy directly via text fallback.
 		props, _, _ = runScriptedToolTurn(t, env.agent, focusCtx, "user-a", 407, "zh",
 			"manage_strategy", `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"position_percent":14}}}`)
 		require.Len(t, props, 1)
@@ -723,7 +698,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		require.NoError(t, err)
 		assert.Equal(t, 14.0, cfgShared.RiskControl.PositionPercent)
 
-		// "确认独立" forks an independent strategy for the focused trader via text fallback.
 		props, _, _ = runScriptedToolTurn(t, env.agent, focusCtx, "user-a", 407, "zh",
 			"manage_strategy", `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"position_percent":18}}}`)
 		require.Len(t, props, 1)
@@ -739,7 +713,6 @@ func TestActionProposalLifecycleSecurityConcurrencyAndTextFallback(t *testing.T)
 		require.NoError(t, err)
 		assert.Equal(t, 14.0, cfgStillOrig.RiskControl.PositionPercent)
 
-		// /clear cancels pending proposals for that user.
 		props, _, _ = runScriptedToolTurn(t, env.agent, focusCtx, "user-a", 408, "zh",
 			"manage_trader", `{"action":"update","trader_id":"trader-a-stopped","scan_interval_minutes":30}`)
 		require.Len(t, props, 1)
@@ -792,7 +765,6 @@ func TestActionProposalTextConfirmSharedAndForkNotInterceptedByTradeConfirm(t *t
 			TraderID: "trader-a-stopped",
 		})
 
-		// English "confirm shared" via HandleMessageForStoreUser
 		props, _, _ := runScriptedToolTurn(t, env.agent, focusCtx, "user-a", 501, "en",
 			"manage_strategy", `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"btc_eth_max_leverage":11}}}`)
 		require.Len(t, props, 1)
@@ -807,7 +779,6 @@ func TestActionProposalTextConfirmSharedAndForkNotInterceptedByTradeConfirm(t *t
 		require.NoError(t, err)
 		assert.Equal(t, 11, cfgShared.RiskControl.BTCETHMaxLeverage)
 
-		// English "confirm fork" via HandleMessageStreamForStoreUser
 		props, _, _ = runScriptedToolTurn(t, env.agent, focusCtx, "user-a", 501, "en",
 			"manage_strategy", `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"btc_eth_max_leverage":13}}}`)
 		require.Len(t, props, 1)
@@ -825,7 +796,6 @@ func TestActionProposalTextConfirmSharedAndForkNotInterceptedByTradeConfirm(t *t
 		require.NoError(t, err)
 		assert.Equal(t, 11, cfgOrig.RiskControl.BTCETHMaxLeverage)
 
-		// Trade confirmation with trade_ ID still routes to handleTradeConfirmation.
 		tradeReply, err := env.agent.HandleMessageForStoreUser(context.Background(), "user-a", 501, "[lang:en] confirm trade_missing_123")
 		require.NoError(t, err)
 		assert.Contains(t, tradeReply, "Trade expired or not found")
@@ -871,7 +841,6 @@ func TestActionProposalTextStreamEmitsActionProposalResolved(t *testing.T) {
 		TraderID: "trader-a-stopped",
 	})
 
-	// 1. Single-option "确认" emits action_proposal_resolved with confirmed result + refresh_scopes.
 	props, _, _ := runScriptedToolTurn(t, env.agent, focusCtx, "user-a", 503, "zh",
 		"manage_trader", `{"action":"update","trader_id":"trader-a-stopped","scan_interval_minutes":12}`)
 	require.Len(t, props, 1)
@@ -892,7 +861,6 @@ func TestActionProposalTextStreamEmitsActionProposalResolved(t *testing.T) {
 	assert.Equal(t, ProposalOptionConfirm, resolved[0].Option)
 	assert.Contains(t, resolved[0].RefreshScopes, "trader:trader-a-stopped")
 
-	// 2. Ambiguous "确认" on shared strategy does NOT emit action_proposal_resolved.
 	props, _, _ = runScriptedToolTurn(t, env.agent, focusCtx, "user-a", 503, "en",
 		"manage_strategy", `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"position_percent":16}}}`)
 	require.Len(t, props, 1)
@@ -908,7 +876,6 @@ func TestActionProposalTextStreamEmitsActionProposalResolved(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, resolved)
 
-	// 3. "confirm fork" emits action_proposal_resolved with option=fork_for_trader and refresh_scopes.
 	_, err = env.agent.HandleMessageStreamForStoreUser(focusCtx, "user-a", 503, "[lang:en] confirm fork", func(event, data string) {
 		if event == StreamEventActionProposalResolved {
 			var r ProposalExecutionResult
@@ -924,7 +891,6 @@ func TestActionProposalTextStreamEmitsActionProposalResolved(t *testing.T) {
 	assert.Contains(t, resolved[0].RefreshScopes, "strategies")
 	assert.Contains(t, resolved[0].RefreshScopes, "trader:trader-a-stopped")
 
-	// 4. "取消" emits action_proposal_resolved with status=cancelled.
 	props, _, _ = runScriptedToolTurn(t, env.agent, focusCtx, "user-a", 503, "zh",
 		"manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
 	require.Len(t, props, 1)
@@ -956,7 +922,6 @@ func TestProposalRiskClampRefusalProducesValidJSONInEnglishAndChinese(t *testing
 		ID: "strat-a-en", UserID: "user-a", Name: "English Strategy", Config: string(enRaw),
 	}))
 
-	// Chinese risk-clamp refusal -> valid JSON containing "确认应用".
 	props, toolResultZh, _ := runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 504, "zh",
 		"manage_strategy", `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"btc_eth_max_leverage":100}}}`)
 	assert.Empty(t, props)
@@ -965,7 +930,6 @@ func TestProposalRiskClampRefusalProducesValidJSONInEnglishAndChinese(t *testing
 	require.NoError(t, json.Unmarshal([]byte(toolResultZh), &zhParsed))
 	assert.Contains(t, zhParsed["error"], "确认应用")
 
-	// English risk-clamp refusal -> valid JSON containing "confirm apply" and no hardcoded Chinese.
 	props, toolResultEn, _ := runScriptedToolTurn(t, env.agent, context.Background(), "user-a", 504, "en",
 		"manage_strategy", `{"action":"update","strategy_id":"strat-a-en","config":{"risk_control":{"btc_eth_max_leverage":100}}}`)
 	assert.Empty(t, props)
@@ -975,7 +939,6 @@ func TestProposalRiskClampRefusalProducesValidJSONInEnglishAndChinese(t *testing
 	assert.Contains(t, enParsed["error"], "confirm apply")
 	assert.NotContains(t, enParsed["error"], "确认应用")
 
-	// Direct toolManageStrategy update also returns valid JSON in both languages.
 	directEn := env.agent.toolManageStrategy("user-a", `{"action":"update","strategy_id":"strat-a-en","config":{"risk_control":{"btc_eth_max_leverage":100}}}`)
 	require.True(t, json.Valid([]byte(directEn)), "direct en refusal must be valid JSON, got: %s", directEn)
 	assert.Contains(t, directEn, "confirm apply")
@@ -989,7 +952,6 @@ func TestClearDoesNotCancelOtherUsersPendingProposals(t *testing.T) {
 		"manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
 	require.Len(t, props, 1)
 
-	// Attacker user-b sends /clear reusing victim's sessionUserID=777.
 	_, err := env.agent.HandleMessageForStoreUser(context.Background(), "user-b", 777, "/clear")
 	require.NoError(t, err)
 	_, err = env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-b", 777, "/clear", nil)
@@ -999,7 +961,6 @@ func TestClearDoesNotCancelOtherUsersPendingProposals(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, ProposalStatusPending, stored.Status, "other user's /clear must not cancel victim's pending proposal")
 
-	// Victim user-a sending /clear cancels their own pending proposal.
 	_, err = env.agent.HandleMessageForStoreUser(context.Background(), "user-a", 777, "/clear")
 	require.NoError(t, err)
 	stored, ok = env.agent.ensureProposals().Get(props[0].ProposalID)
@@ -1031,12 +992,10 @@ func TestAgenticLoopRoundZeroFallbackDoesNotBypassProposalGate(t *testing.T) {
 		require.Len(t, proposals, 1, "fallback write must emit an action_proposal")
 		assert.Equal(t, ProposalActionTraderStop, proposals[0].ActionKind)
 
-		// Trader must still be running until explicitly confirmed.
 		tr, err := env.store.Trader().GetByID("trader-a-running")
 		require.NoError(t, err)
 		assert.True(t, tr.IsRunning, "trader must NOT be stopped during fallback before confirmation")
 
-		// Confirming the emitted proposal executes the stop.
 		res, err := env.agent.ConfirmProposal(context.Background(), "user-a", proposals[0].ProposalID, ProposalOptionConfirm, "", "zh")
 		require.NoError(t, err)
 		assert.Equal(t, ProposalStatusConfirmed, res.Status)

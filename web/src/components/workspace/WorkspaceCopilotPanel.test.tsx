@@ -150,7 +150,6 @@ describe('WorkspaceCopilotPanel', () => {
       workspace_context: traderAFocus,
     })
 
-    // Detach focus -> next message omits workspace_context
     fireEvent.click(
       within(focusBar).getByRole('button', { name: /Detach focus/i })
     )
@@ -172,7 +171,6 @@ describe('WorkspaceCopilotPanel', () => {
     })
     expect('workspace_context' in secondBody).toBe(false)
 
-    // Switch to Trader B -> automatically re-attaches focus AND preserves prior chat history
     rerender(
       <WorkspaceCopilotPanel
         open={true}
@@ -237,7 +235,6 @@ describe('WorkspaceCopilotPanel', () => {
       />
     )
 
-    // pendingAsk populates input and calls onConsumePendingAsk immediately
     const input = screen.getByPlaceholderText(
       /Ask NOFXi anything/i
     ) as HTMLTextAreaElement
@@ -246,7 +243,6 @@ describe('WorkspaceCopilotPanel', () => {
     )
     expect(onConsumePendingAsk).toHaveBeenCalledTimes(1)
 
-    // Single-trader quick prompts are displayed
     expect(
       screen.getByRole('button', { name: /Why no entries\?/i })
     ).toBeInTheDocument()
@@ -254,13 +250,11 @@ describe('WorkspaceCopilotPanel', () => {
       screen.getByRole('button', { name: /Check protection/i })
     ).toBeInTheDocument()
 
-    // Clicking a quick prompt sends it
     fireEvent.click(screen.getByRole('button', { name: /Analyze setup/i }))
     await waitFor(() =>
       expect(screen.getByText('Checked setup.')).toBeInTheDocument()
     )
 
-    // Overview focus switches quick prompts to portfolio-level ones
     rerender(
       <WorkspaceCopilotPanel
         open={true}
@@ -279,13 +273,11 @@ describe('WorkspaceCopilotPanel', () => {
       screen.getByRole('button', { name: /Check all alerts/i })
     ).toBeInTheDocument()
 
-    // Preferences button opens UserPreferencesPanel popover
     fireEvent.click(screen.getByRole('button', { name: /Preferences/i }))
     expect(
       await screen.findByText(/Persistent Preferences/i)
     ).toBeInTheDocument()
 
-    // Clear chat clears visible thread, localStorage, and calls backend /clear
     fireEvent.click(screen.getByRole('button', { name: /Clear chat/i }))
     await waitFor(() => expect(screen.queryByText('Checked setup.')).toBeNull())
     expect(localStorage.getItem('nofxi-agent-chat:u-1')).toBeNull()
@@ -367,7 +359,6 @@ describe('WorkspaceCopilotPanel', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
-    // ToolTraceBar starts collapsed with summary count, expands on click
     const traceToggle = await screen.findByRole('button', {
       name: /2 checks completed/i,
     })
@@ -385,7 +376,6 @@ describe('WorkspaceCopilotPanel', () => {
       within(tracePanel).getByText('get_trader_protection_status')
     ).toBeInTheDocument()
 
-    // ActionProposalCard displays diff, affected traders, warnings, and buttons
     const card = await screen.findByTestId('action-proposal-card-prop_stop_1')
     expect(card).toHaveTextContent('Confirm stop trader: Alpha')
     expect(card).toHaveTextContent('Run Status')
@@ -393,7 +383,6 @@ describe('WorkspaceCopilotPanel', () => {
     expect(card).toHaveTextContent('Stopped')
     expect(card).toHaveTextContent('Open positions remain on the exchange.')
 
-    // Rapid double-click on Confirm submits only once
     const confirmBtn = within(card).getByRole('button', { name: /^Confirm$/i })
     fireEvent.click(confirmBtn)
     fireEvent.click(confirmBtn)
@@ -671,7 +660,6 @@ describe('WorkspaceCopilotPanel', () => {
     })
     expect(forkBtn).toBeInTheDocument()
 
-    // Target selector defaults to focused trader Alpha, and switches to Beta via NofxSelect
     const selectTrigger = screen.getByTestId(
       'proposal-fork-target-prop_shared_1'
     )
@@ -876,7 +864,6 @@ describe('WorkspaceCopilotPanel', () => {
       />
     )
 
-    // User 1 starts a stream
     const input = screen.getByPlaceholderText(/Ask NOFXi anything/i)
     fireEvent.change(input, { target: { value: 'User 1 secret question' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -884,7 +871,6 @@ describe('WorkspaceCopilotPanel', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
     expect(user1Signal?.aborted).toBe(false)
 
-    // Switch account to User 2 while User 1 stream is in flight
     h.user = { id: 'u-2', email: 'other@example.com' }
     rerender(
       <WorkspaceCopilotPanel
@@ -902,7 +888,6 @@ describe('WorkspaceCopilotPanel', () => {
     expect(useAgentChatStore.getState().activeUserId).toBe('u-2')
     expect(useAgentChatStore.getState().loading).toBe(false)
 
-    // User 2 starts their own stream
     fireEvent.change(screen.getByPlaceholderText(/Ask NOFXi anything/i), {
       target: { value: 'User 2 live question' },
     })
@@ -910,7 +895,6 @@ describe('WorkspaceCopilotPanel', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     expect(useAgentChatStore.getState().loading).toBe(true)
 
-    // User 1's late stream finally settles with a chunk -> must NOT touch User 2 loading or leak into User 1 storage
     resolveUser1Fetch?.(
       new Response(
         createSSEBody([
@@ -934,7 +918,6 @@ describe('WorkspaceCopilotPanel', () => {
       'Late reply for user 1.'
     )
 
-    // Finish User 2's stream cleanly
     resolveUser2Fetch?.(
       new Response(
         createSSEBody([
@@ -987,7 +970,6 @@ describe('WorkspaceCopilotPanel', () => {
       within(quickPrompts).queryByRole('button', { name: /Compare traders/i })
     ).toBeNull()
 
-    // Receive pendingAsk with BTCUSDT, then focusContext changes to ETHUSDT -> ETHUSDT must not be shadowed!
     rerender(
       <WorkspaceCopilotPanel
         open={true}

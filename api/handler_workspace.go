@@ -21,7 +21,6 @@ const (
 	workspaceEquityAllLimit     = 500
 )
 
-// WorkspaceEquityPoint represents a single point on an authenticated trader equity curve.
 type WorkspaceEquityPoint struct {
 	Timestamp   string  `json:"timestamp"`
 	TotalEquity float64 `json:"total_equity"`
@@ -30,7 +29,6 @@ type WorkspaceEquityPoint struct {
 	Balance     float64 `json:"balance"`
 }
 
-// WorkspaceEquityHistoryBatchResponse is the payload of POST /api/workspace/equity-history-batch.
 type WorkspaceEquityHistoryBatchResponse struct {
 	Histories map[string][]WorkspaceEquityPoint `json:"histories"`
 	Count     int                               `json:"count"`
@@ -38,7 +36,6 @@ type WorkspaceEquityHistoryBatchResponse struct {
 	Errors    map[string]string                 `json:"errors,omitempty"`
 }
 
-// handleWorkspaceSummary returns the zero-REST workspace overview for the current user.
 func (s *Server) handleWorkspaceSummary(c *gin.Context) {
 	userID := c.GetString("user_id")
 	summary, err := manager.BuildWorkspaceSummary(s.store, s.traderManager, userID)
@@ -49,7 +46,6 @@ func (s *Server) handleWorkspaceSummary(c *gin.Context) {
 	c.JSON(http.StatusOK, summary)
 }
 
-// handleWorkspaceEquityHistoryBatch returns DB-backed equity curves for the current user's traders.
 func (s *Server) handleWorkspaceEquityHistoryBatch(c *gin.Context) {
 	userID := c.GetString("user_id")
 
@@ -162,7 +158,6 @@ func (s *Server) handleWorkspaceEquityHistoryBatch(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-// handleEquityHistory returns authenticated equity history for an owned trader.
 func (s *Server) handleEquityHistory(c *gin.Context) {
 	_, traderID, err := s.getTraderFromQuery(c)
 	if err != nil {

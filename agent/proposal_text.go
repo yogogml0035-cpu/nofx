@@ -7,8 +7,15 @@ import (
 	"strings"
 )
 
+type proposalTextAction string
+
+const (
+	proposalTextConfirm proposalTextAction = "confirm"
+	proposalTextCancel  proposalTextAction = "cancel"
+)
+
 type parsedProposalTextIntent struct {
-	action     string // "confirm" | "cancel"
+	action     proposalTextAction
 	proposalID string
 	option     string
 }
@@ -34,38 +41,37 @@ func parseProposalTextIntent(text string) (parsedProposalTextIntent, bool) {
 		return parsedProposalTextIntent{}, false
 	}
 
-	// Explicit proposal ID commands (e.g. "确认 prop_xxx", "cancel prop_xxx", "confirm prop_xxx fork").
 	if len(fields) >= 2 && strings.HasPrefix(strings.ToLower(fields[1]), "prop_") {
 		cmd := strings.ToLower(fields[0])
 		id := fields[1]
 		switch cmd {
 		case "取消", "cancel":
-			return parsedProposalTextIntent{action: "cancel", proposalID: id}, true
+			return parsedProposalTextIntent{action: proposalTextCancel, proposalID: id}, true
 		case "确认", "confirm", "确认修改", "确认执行":
 			opt := ""
 			if len(fields) >= 3 {
 				opt = parseProposalOptionToken(fields[2])
 			}
-			return parsedProposalTextIntent{action: "confirm", proposalID: id, option: opt}, true
+			return parsedProposalTextIntent{action: proposalTextConfirm, proposalID: id, option: opt}, true
 		case "确认共用":
-			return parsedProposalTextIntent{action: "confirm", proposalID: id, option: ProposalOptionApplyShared}, true
+			return parsedProposalTextIntent{action: proposalTextConfirm, proposalID: id, option: ProposalOptionApplyShared}, true
 		case "确认独立":
-			return parsedProposalTextIntent{action: "confirm", proposalID: id, option: ProposalOptionForkForTrader}, true
+			return parsedProposalTextIntent{action: proposalTextConfirm, proposalID: id, option: ProposalOptionForkForTrader}, true
 		}
 	}
 
 	normalized := strings.ToLower(strings.Join(fields, " "))
 	switch normalized {
 	case "取消", "取消修改", "取消操作", "cancel":
-		return parsedProposalTextIntent{action: "cancel"}, true
+		return parsedProposalTextIntent{action: proposalTextCancel}, true
 	case "确认", "确认修改", "确认执行", "确认删除", "确认启动", "确认停止", "confirm":
-		return parsedProposalTextIntent{action: "confirm"}, true
+		return parsedProposalTextIntent{action: proposalTextConfirm}, true
 	case "确认共用", "确认 共用", "确认全部修改", "确认 全部", "确认 " + ProposalOptionApplyShared,
 		"confirm shared", "confirm " + ProposalOptionApplyShared, ProposalOptionApplyShared:
-		return parsedProposalTextIntent{action: "confirm", option: ProposalOptionApplyShared}, true
+		return parsedProposalTextIntent{action: proposalTextConfirm, option: ProposalOptionApplyShared}, true
 	case "确认独立", "确认 独立", "确认复制独立", "确认 复制", "确认 " + ProposalOptionForkForTrader,
 		"confirm fork", "confirm " + ProposalOptionForkForTrader, ProposalOptionForkForTrader:
-		return parsedProposalTextIntent{action: "confirm", option: ProposalOptionForkForTrader}, true
+		return parsedProposalTextIntent{action: proposalTextConfirm, option: ProposalOptionForkForTrader}, true
 	default:
 		return parsedProposalTextIntent{}, false
 	}
@@ -95,7 +101,7 @@ func (a *Agent) handleActionProposalText(ctx context.Context, storeUserID string
 		res *ProposalExecutionResult
 		err error
 	)
-	if intent.action == "cancel" {
+	if intent.action == proposalTextCancel {
 		res, err = a.CancelProposal(ctx, uid, proposalID, effLang)
 	} else {
 		targetTraderID := ""

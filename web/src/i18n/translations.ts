@@ -1205,7 +1205,6 @@ export const translations = {
       all: 'All',
     },
 
-    // Trader Dashboard
     traderDashboard: {
       connectionFailed: 'Connection Failed',
       connectionFailedDesc: 'Please check if the backend service is running.',
@@ -1388,7 +1387,6 @@ export const translations = {
       loading: 'Loading...',
     },
 
-    // Trader Config View
     traderConfigView: {
       traderConfig: 'Trader Configuration',
       configInfo: '{name} configuration details',

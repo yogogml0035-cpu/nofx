@@ -38,11 +38,9 @@ describe('refreshWorkspaceScopes', () => {
 
     const { exactKeys, matchers } = collectMutateCalls(mutateSpy)
 
-    // No duplicate exact keys
     expect(exactKeys).toEqual(Array.from(new Set(exactKeys)))
     expect(exactKeys.filter((k) => k === 'workspace-summary')).toHaveLength(1)
 
-    // Active keys present
     expect(exactKeys).toContain('workspace-summary')
     expect(exactKeys).toContain('traders')
     expect(exactKeys).toContain('traders-route')
@@ -53,12 +51,10 @@ describe('refreshWorkspaceScopes', () => {
     expect(exactKeys).toContain('positions-tr-1')
     expect(exactKeys).toContain('equity-history-tr-1')
 
-    // Dead keys absent
     expect(exactKeys).not.toContain('traders-workspace')
     expect(exactKeys).not.toContain('statistics-tr-1')
     expect(exactKeys).not.toContain('strategies')
 
-    // Prefix matchers deduplicated: equity-histories- and decisions/latest-tr-1- each once
     expect(matchers).toHaveLength(2)
     expect(
       matchers.filter((fn) => fn('equity-histories-tr-1-24'))
@@ -80,7 +76,6 @@ describe('refreshWorkspaceScopes', () => {
 
     const { exactKeys, matchers } = collectMutateCalls(mutateSpy)
 
-    // Exact keys covered by broader prefixes are not mutated twice
     expect(exactKeys).not.toContain('status-tr-9')
     expect(exactKeys).not.toContain('account-tr-9')
     expect(exactKeys).not.toContain('positions-tr-9')

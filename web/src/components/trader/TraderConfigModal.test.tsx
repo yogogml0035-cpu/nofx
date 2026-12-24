@@ -650,7 +650,6 @@ describe('TraderConfigModal – create-mode default strategy selection', () => {
     )
     fireEvent.click(options[options.length - 1])
 
-    // 请求此刻才返回，列表里有一个用户策略
     await act(async () => {
       resolveStrategies?.({
         success: true,

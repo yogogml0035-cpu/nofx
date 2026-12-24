@@ -26,9 +26,6 @@ func (a *Agent) lookupTraderRuntime(traderID string) (manager.WorkspaceTraderRun
 	return a.traderManager.LookupWorkspaceRuntime(traderID)
 }
 
-// resolveDiagnosticTrader resolves a single user-owned trader for read-only
-// diagnostic tools: explicit args win, then verified workspace focus TraderID,
-// then single-trader auto-fallback, otherwise a clear validation error.
 func (a *Agent) resolveDiagnosticTrader(ctx context.Context, storeUserID, traderID, traderName string) (*store.Trader, error) {
 	if a.store == nil {
 		return nil, fmt.Errorf("store unavailable")

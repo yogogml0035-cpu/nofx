@@ -55,32 +55,27 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 		ID: "strat-b1", UserID: "user-b", Name: "Secret B", Config: "{}",
 	}))
 
-	// User A: stopped trader with snapshot (should sort after running trader)
 	require.NoError(t, st.Trader().Create(&store.Trader{
 		ID: "t-a-stopped", UserID: "user-a", Name: "Alpha Stopped",
 		AIModelID: "m1", ExchangeID: "ex1", StrategyID: "strat-a1",
 		InitialBalance: 0, ScanIntervalMinutes: 5, IsRunning: false,
 	}))
-	// User A: running trader with snapshot, safe mode, protection alert, and open positions
 	require.NoError(t, st.Trader().Create(&store.Trader{
 		ID: "t-a-running", UserID: "user-a", Name: "Zeta Running",
 		AIModelID: "m2", ExchangeID: "ex2", StrategyID: "strat-a1",
 		InitialBalance: 1000, ScanIntervalMinutes: 3, IsRunning: true, ShowInCompetition: false,
 	}))
-	// User A: cold-start trader with NO equity snapshot yet
 	require.NoError(t, st.Trader().Create(&store.Trader{
 		ID: "t-a-cold", UserID: "user-a", Name: "Beta Cold",
 		AIModelID: "m1", ExchangeID: "ex1", StrategyID: "",
 		InitialBalance: 500, ScanIntervalMinutes: 3, IsRunning: false,
 	}))
-	// User B: must never appear in User A's summary
 	require.NoError(t, st.Trader().Create(&store.Trader{
 		ID: "t-b-other", UserID: "user-b", Name: "User B Trader",
 		AIModelID: "mb", ExchangeID: "exb", StrategyID: "strat-b1",
 		InitialBalance: 9000, ScanIntervalMinutes: 3, IsRunning: true,
 	}))
 
-	// Equity snapshots (using InitialBalance for t-a-running, falling back to Balance for t-a-stopped)
 	require.NoError(t, st.Equity().Save(&store.EquitySnapshot{
 		TraderID: "t-a-running", Timestamp: now.Add(-10 * time.Minute),
 		TotalEquity: 1050, Balance: 1000, UnrealizedPnL: 50, PositionCount: 1, MarginUsedPct: 12.5,
@@ -98,7 +93,6 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 		TotalEquity: 99999, Balance: 9000, UnrealizedPnL: 90999, PositionCount: 1, MarginUsedPct: 50,
 	}))
 
-	// Open positions for User A and User B
 	require.NoError(t, st.Position().CreateOpenPosition(&store.TraderPosition{
 		TraderID: "t-a-running", ExchangeID: "ex2", ExchangeType: "gate",
 		Symbol: "BTCUSDT", Side: "LONG", Quantity: 0.05, EntryPrice: 60000,
@@ -165,20 +159,17 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	require.NoError(t, err)
 	require.NotNil(t, summary)
 
-	// User isolation & aggregates
 	require.Len(t, summary.Traders, 3)
 	assert.Equal(t, 1, summary.RunningCount)
 	assert.Equal(t, 3, summary.TotalPositions)
 	assert.Equal(t, 1, summary.AlertCount)
-	assert.InDelta(t, 1650.0, summary.TotalEquity, 1e-9) // 1200 + 450 (cold start excluded)
-	assert.InDelta(t, 150.0, summary.TotalPnL, 1e-9)     // (1200-1000) + (450-500) = 200 - 50
+	assert.InDelta(t, 1650.0, summary.TotalEquity, 1e-9)
+	assert.InDelta(t, 150.0, summary.TotalPnL, 1e-9)
 
-	// Ordering: running first, then stopped sorted by name ("Alpha Stopped" before "Beta Cold")
 	assert.Equal(t, "t-a-running", summary.Traders[0].TraderID)
 	assert.Equal(t, "t-a-stopped", summary.Traders[1].TraderID)
 	assert.Equal(t, "t-a-cold", summary.Traders[2].TraderID)
 
-	// Running trader details
 	run := summary.Traders[0]
 	assert.True(t, run.IsRunning)
 	assert.Equal(t, "Trend Alpha", run.StrategyName)
@@ -201,7 +192,6 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	assert.True(t, run.OpenBlocked)
 	assert.Equal(t, "protection monitor blocked", run.OpenBlockReason)
 
-	// Stopped trader fallback to eq.Balance when InitialBalance == 0
 	stopped := summary.Traders[1]
 	assert.False(t, stopped.IsRunning)
 	assert.True(t, stopped.SnapshotAvailable)
@@ -210,7 +200,6 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	require.NotNil(t, stopped.TotalPnLPct)
 	assert.InDelta(t, -10.0, *stopped.TotalPnLPct, 1e-9)
 
-	// Cold-start trader has nullable snapshot fields
 	cold := summary.Traders[2]
 	assert.False(t, cold.SnapshotAvailable)
 	assert.Nil(t, cold.TotalEquity)
@@ -220,7 +209,6 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	assert.Nil(t, cold.LastUpdatedAt)
 	assert.Equal(t, 0, cold.PositionCount)
 
-	// Positions enriched with EffectiveProtectionSnapshots and default not_captured
 	require.Len(t, summary.Positions, 3)
 	bySym := map[string]WorkspacePositionSummary{}
 	for _, p := range summary.Positions {

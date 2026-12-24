@@ -25,7 +25,6 @@ func (s *Server) RegisterAgentHandler(h *agent.WebHandler) {
 		}
 	}
 
-	// Chat & proposal actions require auth — can trigger writes/trades and access account data
 	s.router.POST("/api/agent/chat", s.authMiddleware(), wrapAuthed(h.HandleChat))
 	s.router.POST("/api/agent/chat/stream", s.authMiddleware(), wrapAuthed(h.HandleChatStream))
 	s.router.POST("/api/agent/proposals/:id/confirm", s.authMiddleware(), wrapAuthed(h.HandleConfirmProposal))

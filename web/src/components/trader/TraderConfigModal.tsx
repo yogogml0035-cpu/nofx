@@ -107,7 +107,6 @@ interface TraderConfigModalProps {
   onSave?: (data: CreateTraderRequest) => Promise<void>
 }
 
-// formStateFromTrader 用配置接口的返回值初始化表单，扫描间隔默认 3 分钟。
 function formStateFromTrader(traderData: TraderConfigData): FormState {
   return {
     ...traderData,
@@ -154,8 +153,6 @@ export function TraderConfigModal({
   const initializedTraderID = useRef<string | null>(
     traderData?.trader_id ?? null
   )
-  // 用户是否亲手选过策略（包括“手动配置”的空选项）。空值与“还没选”必须区分，
-  // 否则策略列表请求返回时会把用户明确选择的空策略覆盖成默认策略。
   const strategyTouched = useRef(false)
 
   // 获取用户的策略列表
@@ -168,8 +165,6 @@ export function TraderConfigModal({
         if (result.success && result.data?.strategies) {
           const strategyList = result.data.strategies
           setStrategies(strategyList)
-          // 创建模式没有选策略时默认选中最近更新/创建的用户策略，无则回退系统内置模板。
-          // 用函数式更新并检查当前值：请求返回前用户已经手动选过策略（包括空选项）时，不能覆盖用户的选择。
           if (!isEditMode) {
             setFormData((prev) => {
               if (strategyTouched.current || prev.strategy_id) return prev

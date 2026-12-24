@@ -411,7 +411,6 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     const capsules = within(strip).getAllByTestId('workspace-trader-capsule')
     expect(capsules).toHaveLength(2)
 
-    // Running trader Alpha comes before stopped trader Beta
     expect(capsules[0]).toHaveTextContent('Alpha')
     expect(within(capsules[0]).getByTestId('capsule-equity')).toHaveTextContent(
       '$12.5k'
@@ -429,7 +428,6 @@ describe('WorkspacePage strip, overview, and empty state', () => {
       within(capsules[1]).getByTestId('capsule-alert-warning')
     ).toBeInTheDocument()
 
-    // Redundant 15s /api/my-traders polling is removed in favor of workspace-summary
     expect(api.getTraders).not.toHaveBeenCalled()
 
     fireEvent.click(
@@ -469,7 +467,6 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     const positionsTable = screen.getByTestId('overview-positions-table')
     expect(within(positionsTable).getByText('BTCUSDT')).toBeInTheDocument()
 
-    // Clicking a trader row navigates directly into single-trader view
     fireEvent.click(within(tradersTable).getByText('Beta'))
     await waitFor(() =>
       expect(screen.getByTestId('workspace-location')).toHaveTextContent(
@@ -592,7 +589,6 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
       'GridRisk:running-2222'
     )
 
-    // Chart symbol change syncs active_symbol into copilot focusContext
     fireEvent.click(screen.getByRole('button', { name: 'mock-switch-eth' }))
     await waitFor(() =>
       expect(screen.getByTestId('focus-probe')).toHaveTextContent(
@@ -600,7 +596,6 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
       )
     )
 
-    // Edit shortcut opens TraderConfigModal in read-only mode for running trader
     fireEvent.click(screen.getByRole('button', { name: /View Config/i }))
     await waitFor(() =>
       expect(api.getTraderConfig).toHaveBeenCalledWith('running-2222')
@@ -636,18 +631,15 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
       },
     })
 
-    // Close copilot first so we verify Ask NOFXi opens it
     fireEvent.click(screen.getByRole('button', { name: /Close NOFXi/i }))
     expect(screen.queryByTestId('copilot-slot')).toBeNull()
 
-    // Tab 1: Current Positions
     const positionsTab = await screen.findByRole('tab', {
       name: /Current Positions \(1\)/i,
     })
     expect(positionsTab).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('BTCUSDT')).toBeInTheDocument()
 
-    // Click Ask NOFXi on position row -> opens copilot with prompt + BTCUSDT
     const askButtons = screen.getAllByRole('button', { name: /Ask NOFXi/i })
     fireEvent.click(askButtons[0])
 
@@ -655,11 +647,9 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     expect(copilot).toHaveTextContent('BTCUSDT')
     expect(receivedAsks.at(-1)?.active_symbol).toBe('BTCUSDT')
 
-    // Close copilot again before testing decision card Ask NOFXi
     fireEvent.click(screen.getByRole('button', { name: /Close NOFXi/i }))
     expect(screen.queryByTestId('copilot-slot')).toBeNull()
 
-    // Tab 2: Recent Decisions
     fireEvent.click(screen.getByRole('tab', { name: /Recent Decisions/i }))
     expect(await screen.findByText(/Cycle #14/i)).toBeInTheDocument()
 
@@ -668,7 +658,6 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     expect(copilotAfterDecision).toHaveTextContent('#14')
     expect(receivedAsks.at(-1)?.active_symbol).toBe('BTCUSDT')
 
-    // Tab 3: Position History
     fireEvent.click(screen.getByRole('tab', { name: /Position History/i }))
     expect(await screen.findByTestId('position-history')).toHaveTextContent(
       'PositionHistory:running-2222'
@@ -685,7 +674,6 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     expect(await screen.findByTestId('workspace-copilot-panel')).toBeVisible()
 
-    // Switch to narrow viewport: default-prevented Escape (e.g. NofxSelect) must NOT close drawer
     Object.defineProperty(window, 'innerWidth', {
       writable: true,
       configurable: true,
@@ -702,7 +690,6 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     fireEvent(window, preventedEscape)
     expect(screen.getByTestId('workspace-copilot-panel')).toBeVisible()
 
-    // Plain Escape still closes narrow drawer
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() =>
       expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
@@ -774,21 +761,18 @@ describe('WorkspacePage safe start/stop controls', () => {
     renderWorkspace()
     const stopBtn = await screen.findByRole('button', { name: /^Stop$/i })
 
-    // First click opens confirm dialog; stopTrader is not called yet
     fireEvent.click(stopBtn)
     expect(
       await screen.findByText(/Stop running trader\?/i)
     ).toBeInTheDocument()
     expect(api.stopTrader).not.toHaveBeenCalled()
 
-    // Cancelling leaves trader untouched
     fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }))
     await waitFor(() =>
       expect(screen.queryByText(/Stop running trader\?/i)).toBeNull()
     )
     expect(api.stopTrader).not.toHaveBeenCalled()
 
-    // Confirming executes stopTrader, shows Stopped + warning toasts, and refreshes
     const summaryCallsBefore = vi.mocked(api.getWorkspaceSummary).mock.calls
       .length
     fireEvent.click(stopBtn)
@@ -826,7 +810,6 @@ describe('WorkspacePage safe start/stop controls', () => {
     renderWorkspace({ initialPath: '/workspace?trader=Beta-stop' })
     const startBtn = await screen.findByRole('button', { name: /^Start$/i })
 
-    // Rapid double click
     fireEvent.click(startBtn)
     fireEvent.click(startBtn)
 
@@ -926,7 +909,6 @@ describe('WorkspacePage safe start/stop controls', () => {
     renderWorkspace()
     await screen.findByRole('heading', { name: /Alpha/ })
 
-    // Close copilot first, then verify Ask NOFXi on position row opens real panel with focus + prefilled prompt
     const strip = screen.getByTestId('workspace-overview-strip')
     fireEvent.click(within(strip).getByRole('button', { name: /Close NOFXi/i }))
     expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
@@ -948,7 +930,6 @@ describe('WorkspacePage safe start/stop controls', () => {
     ) as HTMLTextAreaElement
     await waitFor(() => expect(input.value).toContain('BTCUSDT'))
 
-    // Send prompt -> receives proposal card -> clicking Confirm triggers SWR revalidation
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     const card = await screen.findByTestId('action-proposal-card-prop_ws_1')

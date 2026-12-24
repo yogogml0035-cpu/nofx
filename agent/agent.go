@@ -480,8 +480,8 @@ const (
 	StreamEventStepComplete           = "step_complete"
 	StreamEventReplan                 = "replan"
 	StreamEventTool                   = "tool"                     // Tool is being called (shows status to user)
-	StreamEventActionProposal         = "action_proposal"          // Structured pending write-action confirmation proposal
-	StreamEventActionProposalResolved = "action_proposal_resolved" // Structured proposal confirmation/cancellation result
+	StreamEventActionProposal         = "action_proposal"
+	StreamEventActionProposalResolved = "action_proposal_resolved"
 	StreamEventDelta                  = "delta"                    // Text chunk from LLM streaming
 	StreamEventDone                   = "done"                     // Stream complete
 	StreamEventError                  = "error"                    // Error occurred

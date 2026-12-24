@@ -18,10 +18,8 @@ type workspaceContextValue struct {
 
 var validWorkspaceSymbolRe = regexp.MustCompile(`^[A-Z0-9_-]{1,32}$`)
 
-// WorkspaceContext carries the active workspace viewport focus into NOFXi.
-// Client-supplied values are untrusted until validated by sanitizeWorkspaceContext.
 type WorkspaceContext struct {
-	ViewMode     string `json:"view_mode,omitempty"` // "overview" | "trader"
+	ViewMode     string `json:"view_mode,omitempty"`
 	TraderID     string `json:"trader_id,omitempty"`
 	TraderName   string `json:"trader_name,omitempty"`
 	StrategyID   string `json:"strategy_id,omitempty"`

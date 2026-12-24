@@ -211,7 +211,6 @@ func (s *Server) setupRoutes() {
 			// Server IP query (requires authentication, for whitelist configuration)
 			s.route(protected, "GET", "/server-ip", "Get server public IP (for exchange whitelist)", s.handleGetServerIP)
 
-			// Workspace aggregation (authenticated, user-scoped, zero live exchange REST)
 			s.routeWithSchema(protected, "GET", "/workspace/summary", "Get authenticated workspace overview across user's traders and open positions",
 				`Returns: {"traders":[...],"total_equity":<float>,"total_pnl":<float>,"running_count":<int>,"total_positions":<int>,"alert_count":<int>,"positions":[...]}`,
 				s.handleWorkspaceSummary)

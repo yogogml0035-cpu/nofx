@@ -329,7 +329,6 @@ func (s *TraderStore) loadFullConfig(userID string, trader *Trader) (*TraderFull
 	if trader.StrategyID != "" {
 		strategy, _ = s.getStrategyByID(userID, trader.StrategyID)
 	}
-	// If no associated strategy, fall back to the system built-in default template.
 	if strategy == nil {
 		strategy, _ = NewStrategyStore(s.db).GetDefault()
 	}

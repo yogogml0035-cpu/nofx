@@ -27,7 +27,6 @@ func TestStrategyDeleteAllowsLegacyActiveStrategy(t *testing.T) {
 	}
 	require.NoError(t, st.Strategy().Create(strategy))
 
-	// Simulate a legacy DB row with is_active = 1.
 	require.NoError(t, st.GormDB().Exec("UPDATE strategies SET is_active = 1 WHERE id = ?", strategy.ID).Error)
 
 	loaded, err := st.Strategy().Get("user-1", strategy.ID)

@@ -65,7 +65,6 @@ func newWorkspaceAPITestEnv(t *testing.T) (*Server, string, string) {
 	tokenB, err := auth.GenerateJWT("user-b", "b@example.com")
 	require.NoError(t, err)
 
-	// Seed basic resources for user-a and user-b
 	for _, u := range []string{"user-a", "user-b"} {
 		require.NoError(t, st.GormDB().Create(&store.Exchange{
 			ID: "ex-" + u, UserID: u, Name: "Gate " + u, Type: "cex",
@@ -140,7 +139,6 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 		InitialBalance: 5000, ScanIntervalMinutes: 3, IsRunning: true, ShowInCompetition: true,
 	}))
 
-	// Load real AutoTrader instances into TraderManager (proves no live exchange REST call is made on them).
 	require.NoError(t, srv.traderManager.LoadUserTradersFromStore(srv.store, "user-a"))
 	require.NoError(t, srv.traderManager.LoadUserTradersFromStore(srv.store, "user-b"))
 
@@ -195,7 +193,6 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 	w := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary", tokenA, "")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
-	// Inspect raw JSON to confirm nullable cold-start fields serialize as explicit null.
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
 	rawTraders, ok := raw["traders"].([]any)
@@ -259,7 +256,6 @@ func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
 		InitialBalance: 5000, ScanIntervalMinutes: 3, ShowInCompetition: true,
 	}))
 
-	// 48h old point + 2h old point for a-hidden; 1h old point for a-shown & b-other
 	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
 		TraderID: "a-hidden", Timestamp: now.Add(-48 * time.Hour), TotalEquity: 1050, Balance: 1000,
 	}))
@@ -273,16 +269,13 @@ func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
 		TraderID: "b-other", Timestamp: now.Add(-time.Hour), TotalEquity: 9999, Balance: 5000,
 	}))
 
-	// 1. Unauthenticated -> 401
 	w := performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", "", `{}`)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-	// 2. Requesting another user's trader_id -> 403
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", tokenA,
 		`{"trader_ids":["a-hidden","b-other"],"hours":24}`)
 	assert.Equal(t, http.StatusForbidden, w.Code)
 
-	// 3. Omitted trader_ids & hours -> all owned traders (including show_in_competition=false), default 24h
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", tokenA, `{}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
@@ -297,7 +290,6 @@ func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
 	require.Len(t, defaultResp.Histories["a-shown"], 1)
 	assert.InDelta(t, 10.0, defaultResp.Histories["a-shown"][0].TotalPnLPct, 1e-9)
 
-	// 4. Explicit trader_ids + hours=0 -> returns full history including 48h point
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", tokenA,
 		`{"trader_ids":["a-hidden"],"hours":0}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -350,15 +342,12 @@ func TestEquityHistory_RequiresAuthAndIgnoresShowInCompetition(t *testing.T) {
 		TraderID: "a-private", Timestamp: time.Now().UTC(), TotalEquity: 1250, Balance: 1100,
 	}))
 
-	// Unauthenticated -> 401
 	w := performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", "", "")
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-	// Other user -> rejected (no leak)
 	w = performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", tokenB, "")
 	assert.NotEqual(t, http.StatusOK, w.Code)
 
-	// Owner -> 200 even with show_in_competition = false
 	w = performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", tokenA, "")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
@@ -416,7 +405,6 @@ func TestCreateAndUpdateTraderIgnoreLegacyShowInCompetition(t *testing.T) {
 	w = performWorkspaceRequest(srv, http.MethodPut, "/api/traders/"+created.TraderID, tokenA, updateBody)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
-	// Neither /api/my-traders nor /api/traders/:id/config exposes show_in_competition.
 	wList := performWorkspaceRequest(srv, http.MethodGet, "/api/my-traders", tokenA, "")
 	require.Equal(t, http.StatusOK, wList.Code)
 	var list []map[string]any

@@ -266,7 +266,6 @@ func (a *Agent) prepareTraderUpdate(storeUserID string, args manageTraderArgs) (
 	if trimmed := strings.TrimSpace(args.StrategyID); trimmed != "" {
 		strategyID = trimmed
 	}
-	// Resolve legacy provider-slug bindings to the exact model id so a strategy-only edit heals on save.
 	if resolved, err := a.store.AIModel().ResolveByIDOrProvider(uid, aiModelID); err == nil && resolved != nil {
 		aiModelID = resolved.ID
 	}
