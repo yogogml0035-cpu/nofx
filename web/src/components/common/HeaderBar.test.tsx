@@ -60,7 +60,7 @@ describe('HeaderBar', () => {
     expect(within(nav).queryByText(/wallet/i)).toBeNull()
   })
 
-  it('keeps the GitHub and Telegram community links', () => {
+  it('keeps the GitHub and Telegram community links and removes the trader header slot', () => {
     const nav = renderHeader()
     for (const link of within(nav).getAllByRole('link', { name: 'GitHub' })) {
       expect(link).toHaveAttribute('href', OFFICIAL_LINKS.github)
@@ -68,5 +68,6 @@ describe('HeaderBar', () => {
     for (const link of within(nav).getAllByRole('link', { name: 'Telegram' })) {
       expect(link).toHaveAttribute('href', OFFICIAL_LINKS.telegram)
     }
+    expect(document.getElementById('dash-header-slot')).toBeNull()
   })
 })

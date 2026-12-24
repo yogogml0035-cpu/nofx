@@ -11,10 +11,50 @@ type Data struct {
 	CurrentEMA20  float64
 	CurrentMACD   float64
 	CurrentRSI7   float64
-	OpenInterest  *OIData  // USD 计价持仓量；nil = 不可用
-	FundingRate   *float64 // 最近已结算资金费率；nil = 不可用
+	OpenInterest  *OIData             // USD 计价持仓量；nil = 不可用
+	FundingRate   *float64            // 最近已结算资金费率；nil = 不可用
+	Derivatives   *DerivativesMetrics // 衍生品微观结构（来自 Gate contract_stats，零额外请求）
+	Ticker        *TickerMetrics      // 实时盘口 BBO、基差与 24h 指标（来自 Gate tickers）
 	// Multi-timeframe data (new)
 	TimeframeData map[string]*TimeframeSeriesData `json:"timeframe_data,omitempty"`
+}
+
+// DerivativesMetrics captures Gate futures derivatives microstructure parsed from
+// the already-fetched 5m×12 contract_stats window (zero extra API requests).
+type DerivativesMetrics struct {
+	OIChange1hPct float64 `json:"oi_change_1h_pct"`
+	TakerLSR5m    float64 `json:"taker_lsr_5m,omitempty"`
+	TakerLSR1h    float64 `json:"taker_lsr_1h,omitempty"`
+	AccountLSR    float64 `json:"account_lsr,omitempty"`
+	TopLSRAccount float64 `json:"top_lsr_account,omitempty"`
+	TopLSRSize    float64 `json:"top_lsr_size,omitempty"`
+	LiqLong1hUSD  float64 `json:"liq_long_1h_usd,omitempty"`
+	LiqShort1hUSD float64 `json:"liq_short_1h_usd,omitempty"`
+	MarkPrice     float64 `json:"mark_price,omitempty"`
+	LongUsers     int64   `json:"long_users,omitempty"`
+	ShortUsers    int64   `json:"short_users,omitempty"`
+	WindowSamples int     `json:"window_samples,omitempty"`
+}
+
+// TickerMetrics captures live BBO, basis, mark/last spread, and 24h stats from Gate tickers.
+type TickerMetrics struct {
+	Last                  float64 `json:"last"`
+	MarkPrice             float64 `json:"mark_price,omitempty"`
+	IndexPrice            float64 `json:"index_price,omitempty"`
+	BasisBps              float64 `json:"basis_bps,omitempty"`     // (last - index) / index * 10000
+	MarkDiffBps           float64 `json:"mark_diff_bps,omitempty"` // (last - mark) / mark * 10000
+	HighestBid            float64 `json:"highest_bid,omitempty"`
+	HighestBidSize        float64 `json:"highest_bid_size,omitempty"`
+	LowestAsk             float64 `json:"lowest_ask,omitempty"`
+	LowestAskSize         float64 `json:"lowest_ask_size,omitempty"`
+	SpreadBps             float64 `json:"spread_bps,omitempty"` // (ask - bid) / mid * 10000
+	High24h               float64 `json:"high_24h,omitempty"`
+	Low24h                float64 `json:"low_24h,omitempty"`
+	ChangePercent24h      float64 `json:"change_percent_24h,omitempty"`
+	QuoteVolume24h        float64 `json:"quote_volume_24h,omitempty"`
+	FundingRate           float64 `json:"funding_rate,omitempty"`
+	FundingRateIndicative float64 `json:"funding_rate_indicative,omitempty"`
+	TotalSize             float64 `json:"total_size,omitempty"`
 }
 
 // KlineBar single kline bar with OHLCV data
@@ -27,27 +67,48 @@ type KlineBar struct {
 	Volume float64 `json:"volume"` // Volume
 }
 
+// ClosedBarStatus describes whether a timeframe snapshot contains a verified closed kline bar.
+type ClosedBarStatus string
+
+const (
+	ClosedBarStatusClosed  ClosedBarStatus = "closed"
+	ClosedBarStatusMissing ClosedBarStatus = "missing"
+	ClosedBarStatusUnknown ClosedBarStatus = "unknown"
+)
+
+// ClosedBarEvidence identifies the latest verified closed kline bar in a
+// timeframe snapshot, independent of any trailing still-forming bar.
+type ClosedBarEvidence struct {
+	Timeframe   string          `json:"timeframe"`
+	Status      ClosedBarStatus `json:"status"`
+	BarIndex    int             `json:"bar_index"`
+	OpenTimeMs  int64           `json:"open_time_ms"`
+	CloseTimeMs int64           `json:"close_time_ms"`
+}
+
 // TimeframeSeriesData series data for a single timeframe
 type TimeframeSeriesData struct {
-	Timeframe   string     `json:"timeframe"`    // Timeframe identifier, e.g. "5m", "15m", "1h"
-	Klines      []KlineBar `json:"klines"`       // Full OHLCV kline data
+	Timeframe string     `json:"timeframe"` // Timeframe identifier, e.g. "5m", "15m", "1h"
+	Klines    []KlineBar `json:"klines"`    // Full OHLCV kline data
 	// LastBarClosed 最后一根 K 线在最近一次取数时刻是否已收线（Item #31 / A6）。
-	// 结构/量能只允许引用已收线数据；未收线 K 线保留实时状态标记。
-	LastBarClosed     bool   `json:"last_bar_closed"`
+	// 仅用于标注末根实时未收盘状态，不再作为开仓收线门禁。
+	LastBarClosed bool `json:"last_bar_closed"`
 	// LastBarStatus closed / open / unknown（周期无法识别时不得猜测）。
-	LastBarStatus     string `json:"last_bar_status"`
+	LastBarStatus string `json:"last_bar_status"`
 	// LastClosedBarTime 最近一根已收线 K 线的开盘时间（ms UTC）；无则 0。
-	LastClosedBarTime int64  `json:"last_closed_bar_time"`
+	LastClosedBarTime int64 `json:"last_closed_bar_time"`
+	// LatestClosedBar 最近一根已收盘 K 线的索引、开/收盘时间与状态证据。
+	LatestClosedBar *ClosedBarEvidence `json:"latest_closed_bar,omitempty"`
 	// SnapshotTimeMs 该序列的采集/计算时刻（ms UTC）。
-	SnapshotTimeMs    int64  `json:"snapshot_time_ms"`
-	MidPrices   []float64  `json:"mid_prices"`   // Price series (deprecated, kept for compatibility)
-	EMA20Values []float64  `json:"ema20_values"` // EMA20 series
-	EMA50Values []float64  `json:"ema50_values"` // EMA50 series
-	MACDValues  []float64  `json:"macd_values"`  // MACD series
-	RSI7Values  []float64  `json:"rsi7_values"`  // RSI7 series
-	RSI14Values []float64  `json:"rsi14_values"` // RSI14 series
-	Volume      []float64  `json:"volume"`       // Volume series (deprecated, use Klines)
-	ATR14       float64    `json:"atr14"`        // ATR14
+	SnapshotTimeMs int64     `json:"snapshot_time_ms"`
+	MidPrices      []float64 `json:"mid_prices"`   // Price series (deprecated, kept for compatibility)
+	EMA20Values    []float64 `json:"ema20_values"` // EMA20 series
+	EMA50Values    []float64 `json:"ema50_values"` // EMA50 series
+	MACDValues     []float64 `json:"macd_values"`  // MACD series
+	RSI7Values     []float64 `json:"rsi7_values"`  // RSI7 series
+	RSI14Values    []float64 `json:"rsi14_values"` // RSI14 series
+	Volume         []float64 `json:"volume"`       // Volume series (deprecated, use Klines)
+	ATR14          float64   `json:"atr14"`        // ATR14
 	// Bollinger Bands (period 20, std dev multiplier 2)
 	BOLLUpper  []float64 `json:"boll_upper"`  // Upper band
 	BOLLMiddle []float64 `json:"boll_middle"` // Middle band (SMA)

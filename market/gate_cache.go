@@ -118,16 +118,23 @@ func gateCached(key string, ttl time.Duration, fetch func() (any, error)) (any, 
 	gateInflight[key] = call
 	gateCacheMu.Unlock()
 
-	call.value, call.err = fetch()
+	completed := false
+	defer func() {
+		if !completed {
+			call.err = fmt.Errorf("gate cache fetch panicked for key %s", key)
+		}
+		gateCacheMu.Lock()
+		if completed && call.err == nil {
+			gateSweepLocked()
+			gateCache[key] = gateCacheEntry{value: call.value, expires: gateNow().Add(ttl)}
+		}
+		delete(gateInflight, key)
+		gateCacheMu.Unlock()
+		close(call.done)
+	}()
 
-	gateCacheMu.Lock()
-	if call.err == nil {
-		gateSweepLocked()
-		gateCache[key] = gateCacheEntry{value: call.value, expires: gateNow().Add(ttl)}
-	}
-	delete(gateInflight, key)
-	gateCacheMu.Unlock()
-	close(call.done)
+	call.value, call.err = fetch()
+	completed = true
 	return call.value, call.err
 }
 

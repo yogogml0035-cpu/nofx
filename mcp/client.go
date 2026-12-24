@@ -27,19 +27,25 @@ var (
 	MaxRetryTimes = 3
 
 	retryableErrors = []string{
-		"EOF",
+		"eof",
 		"timeout",
+		"client.timeout",
+		"context deadline exceeded",
+		"awaiting headers",
+		"tls handshake timeout",
 		"connection reset",
 		"connection refused",
 		"temporary failure",
 		"no such host",
 		"stream error",   // HTTP/2 stream error
-		"INTERNAL_ERROR", // Server internal error
+		"internal_error", // Server internal error
 		"status 429",     // Rate limit / upstream gateway throttling
 		"rate_limit_error",
 		"upstream_empty_output",
+		"status 500", // Internal Server Error
 		"status 502", // Bad Gateway
 		"status 503", // Service Unavailable
+		"status 504", // Gateway Timeout
 		"status 520", // Cloudflare origin error
 		"status 524", // Cloudflare timeout
 	}
@@ -306,7 +312,13 @@ func (client *Client) runAttempt(attempt int, requestHash string, call func() er
 		resp := client.lastResponse
 		record.RequestID = resp.RequestID
 		record.FinishReason = resp.FinishReason
-		record.ResponseHash = hashText(resp.Content)
+		if resp.Content != "" {
+			record.ResponseHash = hashText(resp.Content)
+		} else if len(resp.ToolCalls) > 0 {
+			if encoded, mErr := json.Marshal(resp.ToolCalls); mErr == nil {
+				record.ResponseHash = hashText(string(encoded))
+			}
+		}
 		if resp.Usage != nil {
 			record.PromptTokens = resp.Usage.PromptTokens
 			record.CompletionTokens = resp.Usage.CompletionTokens
@@ -671,10 +683,12 @@ func (c *Client) WireOutputBudget() int { return c.MaxTokens }
 
 // IsRetryableError determines if error is retryable (network errors, timeouts, etc.)
 func (client *Client) IsRetryableError(err error) bool {
-	errStr := err.Error()
-	// Network errors, timeouts, EOF, etc. can be retried
+	if err == nil {
+		return false
+	}
+	errStr := strings.ToLower(err.Error())
 	for _, retryable := range client.Cfg.RetryableErrors {
-		if strings.Contains(errStr, retryable) {
+		if retryable != "" && strings.Contains(errStr, strings.ToLower(retryable)) {
 			return true
 		}
 	}
@@ -687,9 +701,8 @@ func (client *Client) IsRetryableError(err error) bool {
 
 // CallWithRequest calls AI API using Request object (supports advanced features).
 //
-// 与 CallWithMessages 一样，每个实际 HTTP attempt 都经 runAttempt 记录到
-// lastAttemptRecords（A8 / C2.1 R4）。CallWithRequestFull 与流式入口仍不产生逐 attempt
-// 留痕，范围说明见修复报告。
+// 与 CallWithMessages、CallWithRequestFull 一样，每个实际 HTTP attempt 都经 runAttempt 记录到
+// lastAttemptRecords（A8 / C2.1 R4 / T5）。
 func (client *Client) CallWithRequest(req *Request) (string, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
@@ -729,6 +742,11 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 
 		lastErr = err
+		reqCtx := contextFromRequest(req)
+		if ctxErr := reqCtx.Err(); ctxErr != nil {
+			client.setCallOutcome(attempt, ctxErr.Error())
+			return "", ctxErr
+		}
 		// Check if error is retryable
 		if !client.Hooks.IsRetryableError(err) {
 			client.setCallOutcome(attempt, err.Error())
@@ -739,7 +757,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		if attempt < maxRetries {
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
 			client.Log.Infof("⏳ Waiting %v before retry...", waitTime)
-			if err := sleepWithContext(contextFromRequest(req), waitTime); err != nil {
+			if err := sleepWithContext(reqCtx, waitTime); err != nil {
 				client.setCallOutcome(attempt, err.Error())
 				return "", err
 			}
@@ -786,7 +804,8 @@ func (client *Client) prepareRequestForContext(req *Request) *Request {
 	return &clone
 }
 
-// CallWithRequestFull calls the AI API and returns both text content and tool calls.
+// CallWithRequestFull calls the AI API and returns both text content and tool calls,
+// recording every real HTTP attempt via runAttempt (same audit contract as CallWithRequest).
 func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
@@ -796,28 +815,49 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 		req.Model = client.Model
 	}
 
+	client.resetCallTrace()
+	requestHash := client.requestHash(req)
+
 	var lastErr error
 	maxRetries := client.Cfg.MaxRetries
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		if attempt > 1 {
 			client.Log.Warnf("⚠️  AI API call failed, retrying (%d/%d)...", attempt, maxRetries)
 		}
-		result, err := client.callWithRequestFull(req)
+		var result *LLMResponse
+		err := client.runAttempt(attempt, requestHash, func() error {
+			var callErr error
+			result, callErr = client.callWithRequestFull(req)
+			return callErr
+		})
 		if err == nil {
+			if attempt > 1 {
+				client.Log.Infof("✓ AI API retry succeeded")
+			}
+			client.setCallOutcome(attempt, "")
 			return result, nil
 		}
 		lastErr = err
+		reqCtx := contextFromRequest(req)
+		if ctxErr := reqCtx.Err(); ctxErr != nil {
+			client.setCallOutcome(attempt, ctxErr.Error())
+			return nil, ctxErr
+		}
 		if !client.Hooks.IsRetryableError(err) {
+			client.setCallOutcome(attempt, err.Error())
 			return nil, err
 		}
 		if attempt < maxRetries {
 			waitTime := client.Cfg.RetryWaitBase * time.Duration(attempt)
-			if err := sleepWithContext(contextFromRequest(req), waitTime); err != nil {
+			if err := sleepWithContext(reqCtx, waitTime); err != nil {
+				client.setCallOutcome(attempt, err.Error())
 				return nil, err
 			}
 		}
 	}
-	return nil, fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	client.setCallOutcome(maxRetries, finalErr.Error())
+	return nil, finalErr
 }
 
 // callWithRequestFull single call that returns LLMResponse (content + tool calls).
@@ -974,10 +1014,9 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 
 	if len(req.Tools) > 0 {
 		requestBody["tools"] = req.Tools
-	}
-
-	if req.ToolChoice != "" {
-		requestBody["tool_choice"] = req.ToolChoice
+		if req.ToolChoice != "" {
+			requestBody["tool_choice"] = req.ToolChoice
+		}
 	}
 
 	if req.Stream {

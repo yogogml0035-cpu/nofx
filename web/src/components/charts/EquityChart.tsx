@@ -68,7 +68,11 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
   // Loading state - show skeleton
   if (isLoading) {
     return (
-      <div className={embedded ? 'p-6' : 'binance-card p-6'}>
+      <div
+        className={
+          embedded ? 'flex h-full min-h-0 flex-col p-6' : 'binance-card p-6'
+        }
+      >
         {!embedded && (
           <h3
             className="text-lg font-semibold mb-6"
@@ -77,8 +81,18 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
             {t('accountEquityCurve', language)}
           </h3>
         )}
-        <div className="animate-pulse">
-          <div className="skeleton h-64 w-full rounded"></div>
+        <div
+          className={
+            embedded ? 'animate-pulse flex-1 min-h-0' : 'animate-pulse'
+          }
+        >
+          <div
+            className={
+              embedded
+                ? 'skeleton h-full min-h-64 w-full rounded'
+                : 'skeleton h-64 w-full rounded'
+            }
+          ></div>
         </div>
       </div>
     )
@@ -86,7 +100,13 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
 
   if (error) {
     return (
-      <div className={embedded ? 'p-6' : 'binance-card p-6'}>
+      <div
+        className={
+          embedded
+            ? 'flex h-full min-h-0 items-center justify-center p-6'
+            : 'binance-card p-6'
+        }
+      >
         <div
           className="flex items-center gap-3 p-4 rounded"
           style={{
@@ -113,7 +133,13 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
 
   if (!validHistory || validHistory.length === 0) {
     return (
-      <div className={embedded ? 'p-6' : 'binance-card p-6'}>
+      <div
+        className={
+          embedded
+            ? 'flex h-full min-h-0 flex-col items-center justify-center p-6'
+            : 'binance-card p-6'
+        }
+      >
         {!embedded && (
           <h3
             className="text-lg font-semibold mb-6"
@@ -224,14 +250,20 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
     return null
   }
 
+  const yDomain = calculateYDomain()
+  const yDecimals =
+    displayMode === 'dollar' && yDomain[1] - yDomain[0] <= 6 ? 1 : 0
+
   return (
     <div
       className={
-        embedded ? 'p-3 sm:p-5' : 'binance-card p-3 sm:p-5 animate-fade-in'
+        embedded
+          ? 'flex h-full min-h-0 flex-col p-3 sm:p-5'
+          : 'binance-card p-3 sm:p-5 animate-fade-in'
       }
     >
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
+      <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
         <div className="flex-1">
           {!embedded && (
             <h3
@@ -329,12 +361,11 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
 
       {/* Chart */}
       <div
-        className="my-2"
-        style={{
-          borderRadius: '8px',
-          overflow: 'hidden',
-          position: 'relative',
-        }}
+        className={
+          embedded
+            ? 'my-2 h-[220px] lg:h-auto lg:min-h-[220px] lg:flex-1 overflow-hidden rounded-lg relative'
+            : 'my-2 overflow-hidden rounded-lg relative'
+        }
       >
         {/* NOFX Watermark */}
         <div
@@ -352,7 +383,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         >
           NOFX
         </div>
-        <ResponsiveContainer width="100%" height={280}>
+        <ResponsiveContainer width="100%" height={embedded ? '100%' : 280}>
           <LineChart
             data={chartData}
             margin={{ top: 10, right: 20, left: 5, bottom: 30 }}
@@ -381,9 +412,11 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
               stroke="#707e92"
               tick={{ fill: '#707e92', fontSize: 12 }}
               tickLine={{ stroke: 'rgba(25,36,52, 0.14)' }}
-              domain={calculateYDomain()}
+              domain={yDomain}
               tickFormatter={(value) =>
-                displayMode === 'dollar' ? `$${value.toFixed(0)}` : `${value}%`
+                displayMode === 'dollar'
+                  ? `$${Number(value).toFixed(yDecimals)}`
+                  : `${value}%`
               }
             />
             <Tooltip content={<CustomTooltip />} />
@@ -396,6 +429,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
                   displayMode === 'dollar'
                     ? t('initialBalance', language).split(' ')[0]
                     : '0%',
+                position: 'insideTopRight',
                 fill: '#707e92',
                 fontSize: 12,
               }}
@@ -420,7 +454,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
 
       {/* Footer Stats */}
       <div
-        className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 pt-3"
+        className="mt-3 shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 pt-3"
         style={{ borderTop: '1px solid rgba(25,36,52, 0.14)' }}
       >
         <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">

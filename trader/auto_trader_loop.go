@@ -19,8 +19,18 @@ var (
 	decisionSavedHook   func(at *AutoTrader, record *store.DecisionRecord)
 )
 
-// runCycle runs one trading cycle (using AI full decision-making)
 func (at *AutoTrader) runCycle() error {
+	return at.runCycleWithReason("scheduled")
+}
+
+func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
+	at.cycleMu.Lock()
+	at.cycleInFlight.Store(true)
+	defer func() {
+		at.cycleInFlight.Store(false)
+		at.cycleMu.Unlock()
+	}()
+
 	at.statusMu.Lock()
 	at.callCount++
 	count := at.callCount
@@ -45,7 +55,7 @@ func (at *AutoTrader) runCycle() error {
 		ExecutionLog: []string{},
 		Success:      true,
 	}
-	at.openBlockReason = ""
+	at.setCycleOpenBlockReason("")
 
 	// 1. Check if trading needs to be stopped
 	if time.Now().Before(at.stopUntil) {
@@ -84,6 +94,9 @@ func (at *AutoTrader) runCycle() error {
 		at.noteRejectedDecisions(nil)
 		return fmt.Errorf("failed to build trading context: %w", err)
 	}
+	if strings.TrimSpace(triggerReason) != "" {
+		ctx.TriggerReason = triggerReason
+	}
 
 	// Save equity snapshot independently (decoupled from AI decision, used for drawing profit curve)
 	// NOTE: Must be called BEFORE candidate coins check to ensure equity is always recorded
@@ -100,7 +113,7 @@ func (at *AutoTrader) runCycle() error {
 	}
 	if len(failures) > 0 {
 		// 平不掉的仓位仍留在 ctx.Positions 里交给模型；本轮禁止开仓，其余动作照常
-		at.openBlockReason = "a position lost its stop loss and could not be closed"
+		at.setCycleOpenBlockReason("a position lost its stop loss and could not be closed")
 		for _, failure := range failures {
 			at.logErrorf("🚨 %v", failure)
 			record.ExecutionLog = append(record.ExecutionLog, "PROTECTION LOST: "+failure.Error())
@@ -188,12 +201,16 @@ func (at *AutoTrader) runCycle() error {
 			fmt.Sprintf("AI call duration: %d ms", record.AIRequestDurationMs))
 	}
 
-	// Save chain of thought, decisions, and input prompt even if there's an error (for debugging)
 	if aiDecision != nil {
 		record.SystemPrompt = aiDecision.SystemPrompt // Save system prompt
 		record.InputPrompt = aiDecision.UserPrompt
 		record.CoTTrace = aiDecision.CoTTrace
 		record.RawResponse = aiDecision.RawResponse // Save raw AI response for debugging
+		record.ToolTrace = aiDecision.ToolTrace
+		if aiDecision.HarnessSummary != nil {
+			summaryCopy := *aiDecision.HarnessSummary
+			record.HarnessSummary = &summaryCopy
+		}
 		if len(aiDecision.Decisions) > 0 {
 			decisionJSON, _ := json.MarshalIndent(aiDecision.Decisions, "", "  ")
 			record.DecisionJSON = string(decisionJSON)
@@ -351,19 +368,21 @@ func (at *AutoTrader) runCycle() error {
 		}
 
 		actionRecord := store.DecisionAction{
-			Action:       d.Action,
-			Symbol:       d.Symbol,
-			Quantity:     0,
-			Leverage:     d.Leverage,
-			Price:        0,
-			StopLoss:     d.StopLoss,
-			TakeProfit:   d.TakeProfit,
-			ClosePercent: d.ClosePercent,
-			Confidence:   d.Confidence,
-			Reasoning:    d.Reasoning,
-			Invalidation: d.Invalidation,
-			Timestamp:    time.Now().UTC(),
-			Success:      false,
+			Action:             d.Action,
+			Symbol:             d.Symbol,
+			Quantity:           0,
+			Leverage:           d.Leverage,
+			Price:              0,
+			StopLoss:           d.StopLoss,
+			TakeProfit:         d.TakeProfit,
+			ClosePercent:       d.ClosePercent,
+			Confidence:         d.Confidence,
+			Reasoning:          d.Reasoning,
+			Invalidation:       d.Invalidation,
+			StructureTimeframe: d.StructureTimeframe,
+			StructureClosedAt:  d.StructureClosedAt,
+			Timestamp:          time.Now().UTC(),
+			Success:            false,
 		}
 
 		if err := at.executeDecisionWithRecord(&d, &actionRecord); err != nil {
@@ -394,6 +413,24 @@ func (at *AutoTrader) runCycle() error {
 		record.Success = false
 		record.ErrorMessage = fmt.Sprintf("%d of %d action(s) failed; see execution log", failedActions, len(record.Decisions))
 	}
+	if record.HarnessSummary != nil {
+		switch {
+		case failedActions > 0 && failedActions < len(record.Decisions):
+			record.HarnessSummary.DecisionKind = "partial_failed"
+		case failedActions > 0:
+			record.HarnessSummary.DecisionKind = "failed"
+		default:
+			kind := "wait"
+			for _, action := range record.Decisions {
+				a := strings.ToLower(strings.TrimSpace(action.Action))
+				if a != "" && a != "wait" && a != "hold" {
+					kind = "acted"
+					break
+				}
+			}
+			record.HarnessSummary.DecisionKind = kind
+		}
+	}
 
 	// 9. Save decision record
 	if err := at.saveDecision(record); err != nil {
@@ -402,9 +439,111 @@ func (at *AutoTrader) runCycle() error {
 		at.persistDecisionAttribution(record, ctx)
 		at.persistModelUsage(record, aiDecision)
 		at.recordAICharge(record.ID)
+		at.persistMemoryUpdates(aiDecision, ctx)
 	}
 
 	return nil
+}
+
+func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision, ctx *kernel.Context) {
+	if at.store == nil || aiDecision == nil || len(aiDecision.MemoryUpdates) == 0 {
+		return
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	for _, m := range aiDecision.MemoryUpdates {
+		if m.Status == store.MemoryStatusInvalidated {
+			if m.Symbol == "" {
+				continue
+			}
+			if _, err := at.store.TraderMemory().InvalidateSymbol(at.id, m.Symbol, store.MemoryStatusInvalidated, nowMs); err != nil {
+				at.logWarnf("⚠️ Failed to invalidate trader memory (%s): %v", m.Symbol, err)
+			}
+			continue
+		}
+		expiresMs := int64(0)
+		if m.TTLMinutes > 0 {
+			expiresMs = nowMs + int64(m.TTLMinutes)*60*1000
+		}
+		mem := &store.TraderMemory{
+			TraderID:         at.id,
+			Symbol:           m.Symbol,
+			Thesis:           m.Thesis,
+			KeyLevels:        m.KeyLevels,
+			TriggerCond:      m.TriggerCond,
+			InvalidationCond: m.InvalidationCond,
+			Bias:             m.Bias,
+			SetupType:        m.SetupType,
+			WatchAbove:       m.WatchAbove,
+			WatchBelow:       m.WatchBelow,
+			WatchZoneLow:     m.WatchZoneLow,
+			WatchZoneHigh:    m.WatchZoneHigh,
+			ConfirmTimeframe: m.ConfirmTimeframe,
+			InvalidateAbove:  m.InvalidateAbove,
+			InvalidateBelow:  m.InvalidateBelow,
+			PlannedEntry:     m.PlannedEntry,
+			PlannedSL:        m.PlannedSL,
+			PlannedTP:        m.PlannedTP,
+			PlannedLeverage:  m.PlannedLeverage,
+			Status:           store.MemoryStatusActive,
+			ExpiresAtMs:      expiresMs,
+			CreatedAtMs:      nowMs,
+			UpdatedAtMs:      nowMs,
+		}
+		// Never arm predictive entry watchpoints on a symbol this trader already holds (including one opened this cycle).
+		if m.Symbol != "" && (at.isOwnPosition(m.Symbol, "long") || at.isOwnPosition(m.Symbol, "short")) {
+			mem.WatchAbove = 0
+			mem.WatchBelow = 0
+			mem.WatchZoneLow = 0
+			mem.WatchZoneHigh = 0
+			mem.ConfirmTimeframe = ""
+			mem.InvalidateAbove = 0
+			mem.InvalidateBelow = 0
+		}
+		// Prune any individual watchpoint bound that is already satisfied at the snapshot price
+		// (e.g. a watch_zone wrapping the current chop range), while preserving ConfirmTimeframe
+		// breakout bounds (which wait for closed-bar confirmation rather than live tick) and
+		// keeping genuinely future breakout/breakdown bounds armed with zero artificial delay.
+		if (mem.HasWatchpoint() || mem.HasInvalidation()) && ctx != nil && m.Symbol != "" {
+			normSym := normalizeUniverseSymbol(m.Symbol)
+			for sym, data := range ctx.MarketDataMap {
+				if data != nil && data.CurrentPrice > 0 && normalizeUniverseSymbol(sym) == normSym {
+					p := data.CurrentPrice
+					if mem.WatchZoneLow > 0 && mem.WatchZoneHigh > 0 {
+						enclosesCorridor := mem.WatchAbove > 0 && mem.WatchBelow > 0 &&
+							mem.WatchZoneLow <= mem.WatchBelow && mem.WatchZoneHigh >= mem.WatchAbove
+						if enclosesCorridor || (p >= mem.WatchZoneLow && p <= mem.WatchZoneHigh) {
+							at.logInfof("🎯 Pruned self-enclosing watch_zone [%.6g, %.6g] for %s (current price %.6g)",
+								mem.WatchZoneLow, mem.WatchZoneHigh, normSym, p)
+							mem.WatchZoneLow = 0
+							mem.WatchZoneHigh = 0
+						}
+					}
+					if mem.ConfirmTimeframe == "" {
+						if mem.WatchAbove > 0 && p >= mem.WatchAbove {
+							at.logInfof("🎯 Pruned already-satisfied watch_above %.6g for %s (current price %.6g)", mem.WatchAbove, normSym, p)
+							mem.WatchAbove = 0
+						}
+						if mem.WatchBelow > 0 && p <= mem.WatchBelow {
+							at.logInfof("🎯 Pruned already-satisfied watch_below %.6g for %s (current price %.6g)", mem.WatchBelow, normSym, p)
+							mem.WatchBelow = 0
+						}
+					}
+					if mem.InvalidateAbove > 0 && p >= mem.InvalidateAbove {
+						at.logInfof("🎯 Pruned already-breached invalidate_above %.6g for %s (current price %.6g)", mem.InvalidateAbove, normSym, p)
+						mem.InvalidateAbove = 0
+					}
+					if mem.InvalidateBelow > 0 && p <= mem.InvalidateBelow {
+						at.logInfof("🎯 Pruned already-breached invalidate_below %.6g for %s (current price %.6g)", mem.InvalidateBelow, normSym, p)
+						mem.InvalidateBelow = 0
+					}
+					break
+				}
+			}
+		}
+		if err := at.store.TraderMemory().Upsert(mem); err != nil {
+			at.logWarnf("⚠️ Failed to persist trader memory update (%s): %v", m.Symbol, err)
+		}
+	}
 }
 
 func normalizeUniverseSymbol(symbol string) string {
@@ -444,7 +583,7 @@ func decisionHasNoInstrument(action string) bool {
 func decisionManagesPosition(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "close_long", "close_short", "close_long_partial", "close_short_partial",
-		"update_stop_loss", "update_take_profit":
+		"update_stop_loss", "update_take_profit", "set_trailing_stop", "cancel_trailing_stop":
 		return true
 	}
 	return false
@@ -683,25 +822,29 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		var stopLoss, takeProfit float64
 		var stopOrderID, takeOrderID, stopStatus, takeStatus string
 		protectionReason := "adapter does not support protective order management"
-		protectionConfirmed := false
+		protectionStatus := types.ProtectionStatusNotCaptured
+		protectionCoverageValid := false
 		if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
 			protectionReason = ""
 			protection, err := manager.PositionProtection(symbol, side)
 			if err != nil {
 				at.logWarnf("⚠️ Protection status unavailable for %s %s: %v", symbol, side, err)
+				protectionStatus = types.ProtectionStatusUnreadable
 				protectionReason = "status unavailable: " + err.Error()
 			} else {
-				// 条件单列表读取成功：此时 StopLoss==0 就是「确认没有止损」（见 enforceProtectionInvariant）
-				protectionConfirmed = true
 				stopLoss, takeProfit = protection.StopLoss, protection.TakeProfit
 				stopOrderID, takeOrderID = protection.StopLossOrderID, protection.TakeProfitOrderID
 				stopStatus, takeStatus = protection.StopLossOrderStatus, protection.TakeProfitOrderStatus
-				if !protection.Known {
+				protectionStatus = protection.Status
+				if protectionStatus == "" {
+					protectionStatus = types.EvaluateProtectionStatus(stopLoss > 0, takeProfit > 0)
+				}
+				protectionCoverageValid = protection.CoverageValid
+				if protectionStatus != types.ProtectionStatusBothActive {
 					protectionReason = protection.Reason
 				}
 			}
 		}
-		// 页面展示实际有效保护及其采集时刻（R5）：保存本轮真实回读结果，API 只读这份快照。
 		at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
 			StopLoss:          stopLoss,
 			TakeProfit:        takeProfit,
@@ -709,9 +852,11 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			TakeProfitOrderID: takeOrderID,
 			StopLossStatus:    stopStatus,
 			TakeProfitStatus:  takeStatus,
-			Confirmed:         protectionConfirmed,
+			Status:            protectionStatus,
+			CoverageValid:     protectionCoverageValid,
 			Reason:            protectionReason,
 			CapturedAtMs:      snapshotMs,
+			StaleAfterMs:      types.DefaultProtectionStaleAfterMs,
 		})
 
 		holdingSeconds := int64(0)
@@ -722,7 +867,24 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			}
 		}
 
-		estimatedCloseFee := quantity * markPrice * estimatedTakerFeeRate
+		feeRate := at.effectiveTakerFeeRate(symbol)
+		estimatedCloseFee := quantity * markPrice * feeRate
+		var trailID, trailOffset, trailPriceType string
+		var trailActivation, trailTrigger float64
+		if tm, ok := at.trader.(types.TrailingStopManager); ok {
+			if trails, err := tm.ListTrailingStops(symbol); err == nil {
+				for _, tr := range trails {
+					if strings.EqualFold(tr.Side, side) {
+						trailID = tr.OrderID
+						trailOffset = tr.PriceOffset
+						trailActivation = tr.ActivationPrice
+						trailTrigger = tr.TriggerPrice
+						trailPriceType = tr.PriceType
+						break
+					}
+				}
+			}
+		}
 		info := kernel.PositionInfo{
 			Symbol:                        symbol,
 			Side:                          side,
@@ -744,7 +906,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			SizeStep:                      sizeStep,
 			PositionValue:                 quantity * markPrice,
 			EstimatedCloseFee:             estimatedCloseFee,
-			EstimatedFeeSource:            fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
+			EstimatedFeeSource:            fmt.Sprintf("taker %.3f%% at snapshot", feeRate*100),
 			CanPartialClose:               canPartialClose,
 			PartialCloseUnavailableReason: partialCloseReason,
 			StopLoss:                      stopLoss,
@@ -753,8 +915,14 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			TakeProfitOrderID:             takeOrderID,
 			StopLossOrderStatus:           stopStatus,
 			TakeProfitOrderStatus:         takeStatus,
+			TrailingStopOrderID:           trailID,
+			TrailingStopOffset:            trailOffset,
+			TrailingStopActivation:        trailActivation,
+			TrailingStopTrigger:           trailTrigger,
+			TrailingStopPriceType:         trailPriceType,
 			ProtectionUnavailableReason:   protectionReason,
-			ProtectionConfirmed:           protectionConfirmed,
+			ProtectionStatus:              string(protectionStatus),
+			ProtectionCoverageValid:       protectionCoverageValid,
 		}
 		at.applyPositionMetadata(&info, dbPos)
 		at.convergePendingProtection(&info, dbPos)
@@ -817,6 +985,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		CallCount:       callCount,
 		BTCETHLeverage:  btcEthLeverage,
 		AltcoinLeverage: altcoinLeverage,
+		IsCrossMargin:   at.config.IsCrossMargin,
 		Account: kernel.AccountInfo{
 			Principal:        principal,
 			TotalEquity:      totalEquity,
@@ -890,7 +1059,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		} else if stats == nil {
 			at.logWarnf("⚠️ GetFullStats returned nil")
 		} else if stats.TotalTrades == 0 {
-			at.logWarnf("⚠️ GetFullStats returned 0 trades")
+			logger.Infof("📊 [%s] GetFullStats returned 0 trades (no closed trades yet)", at.name)
 		} else {
 			ctx.TradingStats = &kernel.TradingStats{
 				TotalTrades:    stats.TotalTrades,
@@ -905,6 +1074,52 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			}
 			logger.Infof("📈 [%s] Trading stats: %d trades, %.1f%% win rate, PF=%.2f, Sharpe=%.2f, DD=%.1f%%",
 				at.name, stats.TotalTrades, stats.WinRate, stats.ProfitFactor, stats.SharpeRatio, stats.MaxDrawdownPct)
+		}
+		if activeMems, err := at.store.TraderMemory().ListActive(at.id, snapshotMs, 20); err != nil {
+			at.logWarnf("⚠️ Failed to load active trader memories: %v", err)
+		} else {
+			for _, m := range activeMems {
+				expiresStr := ""
+				if m.ExpiresAtMs > 0 {
+					expiresStr = time.UnixMilli(m.ExpiresAtMs).UTC().Format(time.RFC3339)
+				}
+				ctx.Memories = append(ctx.Memories, kernel.CompactMemory{
+					Symbol:           m.Symbol,
+					Thesis:           m.Thesis,
+					KeyLevels:        m.KeyLevels,
+					TriggerCond:      m.TriggerCond,
+					InvalidationCond: m.InvalidationCond,
+					Bias:             m.Bias,
+					SetupType:        m.SetupType,
+					WatchAbove:       m.WatchAbove,
+					WatchBelow:       m.WatchBelow,
+					WatchZoneLow:     m.WatchZoneLow,
+					WatchZoneHigh:    m.WatchZoneHigh,
+					ConfirmTimeframe: m.ConfirmTimeframe,
+					InvalidateAbove:  m.InvalidateAbove,
+					InvalidateBelow:  m.InvalidateBelow,
+					PlannedEntry:     m.PlannedEntry,
+					PlannedSL:        m.PlannedSL,
+					PlannedTP:        m.PlannedTP,
+					PlannedLeverage:  m.PlannedLeverage,
+					TriggerCount:     m.TriggerCount,
+					ExpiresAt:        expiresStr,
+				})
+			}
+		}
+		if latestRecs, err := at.store.Decision().GetLatestRecords(at.id, 10); err != nil {
+			at.logWarnf("⚠️ Failed to load recent decision summaries: %v", err)
+		} else {
+			for i := len(latestRecs) - 1; i >= 0; i-- {
+				rec := latestRecs[i]
+				summaryText := buildRecentDecisionDigest(rec)
+				ctx.RecentDecisions = append(ctx.RecentDecisions, kernel.RecentDecisionSummary{
+					CycleNumber: rec.CycleNumber,
+					Timestamp:   rec.Timestamp.UTC().Format(time.RFC3339),
+					Success:     rec.Success,
+					Summary:     summaryText,
+				})
+			}
 		}
 	} else {
 		at.logWarnf("⚠️ Store is nil, cannot get recent trades")
@@ -925,8 +1140,8 @@ func sortDecisionsByPriority(decisions []kernel.Decision) []kernel.Decision {
 		switch action {
 		case "close_long", "close_short", "close_long_partial", "close_short_partial":
 			return 1 // Highest priority: close positions first
-		case "update_stop_loss", "update_take_profit":
-			return 2 // Adjust protection on existing positions before opening new ones
+		case "update_stop_loss", "update_take_profit", "set_trailing_stop", "cancel_trailing_stop":
+			return 2 // Adjust protection / trailing overlay on existing positions before opening new ones
 		case "open_long", "open_short":
 			return 3 // Open positions after closes and protection updates
 		case "hold", "wait":
@@ -950,4 +1165,39 @@ func sortDecisionsByPriority(decisions []kernel.Decision) []kernel.Decision {
 	}
 
 	return sorted
+}
+
+func buildRecentDecisionDigest(rec *store.DecisionRecord) string {
+	if rec == nil {
+		return ""
+	}
+	if strings.TrimSpace(rec.ErrorMessage) != "" {
+		return "error: " + strings.TrimSpace(rec.ErrorMessage)
+	}
+	if len(rec.Decisions) > 0 {
+		parts := make([]string, 0, len(rec.Decisions))
+		for _, act := range rec.Decisions {
+			item := strings.TrimSpace(act.Action)
+			if sym := strings.TrimSpace(act.Symbol); sym != "" && sym != "ALL" {
+				item += " " + sym
+			}
+			if act.Confidence > 0 {
+				item += fmt.Sprintf("(conf=%d)", act.Confidence)
+			}
+			if !act.Success && act.Error != "" {
+				item += "[failed]"
+			}
+			parts = append(parts, item)
+		}
+		return strings.Join(parts, ", ")
+	}
+	for _, line := range rec.ExecutionLog {
+		if strings.HasPrefix(line, "REJECTED decision") {
+			return line
+		}
+	}
+	if rec.HarnessSummary != nil && strings.TrimSpace(rec.HarnessSummary.DecisionKind) != "" {
+		return rec.HarnessSummary.DecisionKind
+	}
+	return "wait"
 }

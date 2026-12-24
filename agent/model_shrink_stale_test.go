@@ -56,7 +56,7 @@ func TestAgentModelShrinkIgnoresStaleMemoryObservation(t *testing.T) {
 	require.NoError(t, err)
 	instance.SeedPromptBudget(995_000, 10_000, agentStaleObservationHash(t, st, 1457))
 
-	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":20000,"max_output_tokens":10000}`)
+	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":10000}`)
 	require.Contains(t, result, `"blocked":true`, result)
 	require.Contains(t, result, "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS", result)
 

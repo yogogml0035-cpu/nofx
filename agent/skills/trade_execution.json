@@ -12,14 +12,14 @@
   ],
   "actions": {
     "execute": {
-      "description": "创建一笔待确认交易。不会直接成交，而是先做风险检查，再给用户确认指令。",
-      "required_slots": ["action", "symbol", "quantity"],
-      "optional_slots": ["leverage", "trader_id"],
+      "description": "创建一笔待确认交易或保护单调整（支持开多/开空/全平/分批平仓/调止损/调止盈/挂原生追踪止损/撤追踪止损）。不会直接成交，而是先做风险检查，再给用户确认指令。",
+      "required_slots": ["action", "symbol"],
+      "optional_slots": ["quantity", "notional_usd", "close_percent", "leverage", "stop_loss", "take_profit", "trailing_offset_pct", "trailing_activation_price", "trailing_price_type", "is_cross_margin", "slip_ratio", "trader_id"],
       "needs_confirmation": true,
       "goal": "在真实执行前先做风险检查，并给用户一个可确认的待执行订单。",
       "dynamic_rules": [
-        "只有当用户明确要求交易时才允许进入本动作；分析、建议、解释行情都不应触发下单。",
-        "开仓数量必须大于 0，单笔数量硬上限为 1000000，超过时直接拒绝。",
+        "只有当用户明确要求交易时才允许进入本动作；分析、建议、解释行情都不应触发下单（分析行情优先用 analyze_trade_setup）。",
+        "开仓支持直接给 quantity（币数量）或 notional_usd（USDT 名义价值，系统按 Gate 实时价自动换算），单笔数量硬上限为 1000000，超过时直接拒绝。",
         "会先按实时价格估算名义价值；单笔名义价值硬上限为 100000 USDT，超过时直接拒绝。",
         "若单笔名义价值达到 5000 USDT，或达到账户权益的 25%，必须标记为大额订单，要求用户发送“确认大额 trade_xxx”后才执行。",
         "若单笔名义价值超过账户权益的 100%，直接拒绝，不允许创建待确认订单。",
@@ -27,9 +27,11 @@
         "单笔名义价值还受账户权益倍数的安全上限约束；策略里的开仓金额百分比只用于 AI 自动开仓，不改变助手手动下单的金额。",
         "数量不足交易所合约的一个最小步长时直接拒绝——下单量的下限只有合约最小张数，没有金额下限；创建待确认订单前就会校验。",
         "创建后的待确认订单默认 5 分钟有效，超时自动失效。",
-        "开仓是普通市价单：不附带止损止盈，不受 AI 自动开仓的本金 2% 亏损上限与开仓金额百分比约束，也不会由任何 trader 管理。向用户展示待确认订单时必须明确说明这一点。"
+        "开仓必须提供合法的止损（stop_loss）与止盈（take_profit）价格并走随单保护与成交后核验；下单备注固定为 t-nofx-manual，不会被自动交易员接管或平仓，且保留用户指定的数量与大额确认机制（不套用自动 2% 缩量）。",
+        "update_stop_loss 只允许收紧止损、update_take_profit 只允许保持或推远止盈（缺失止盈的 sl_only 状态允许恢复止盈）。",
+        "set_trailing_stop 为交易所原生服务端追踪止损（利润锁定附加层，不替代硬 SL/TP），要求持仓已有有效硬止损且 trailing_offset_pct 在 [0.2, 10.0]%。"
       ],
-      "success_output": "返回 trade_id、估算仓位价值、是否触发大额确认、确认命令和 5 分钟有效期；开仓必须附带「不带止损止盈、不由 trader 管理」的风险说明。",
+      "success_output": "返回 trade_id、止损止盈触发价、t-nofx-manual 归属备注、估算仓位价值、是否触发大额确认、确认命令和 5 分钟有效期。",
       "failure_output": "用简单清楚的话说明是哪条风控挡住了，例如数量过大、数量不足合约最小张数、杠杆过高、超过权益上限。"
     },
     "confirm_large_order": {

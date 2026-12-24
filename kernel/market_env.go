@@ -2,10 +2,21 @@ package kernel
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"nofx/store"
 )
+
+// maxSaneMarketUSD guards against corrupt upstream scale anomalies (e.g. $87 quadrillion).
+const maxSaneMarketUSD = 1e14
+
+func formatMarketUSDField(v float64) string {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) || v > maxSaneMarketUSD {
+		return "[n/a]"
+	}
+	return fmt.Sprintf("$%.0f", v)
+}
 
 // MarketEnvSnapshot 市场环境上下文快照：决策循环按策略勾选拉取并组装，
 // 注入 User Prompt 的「市场环境上下文」节。数据缺失/取数失败以 Unavailable 标记，
@@ -29,6 +40,16 @@ type MarketEnvSnapshot struct {
 	NewsTitles       []string
 	OverallSentiment float64
 	SentimentLabel   string
+
+	// 宏观、热度、异动与 Gate 官方公告增强上下文（可选，fail-soft）
+	MacroFedRate         string
+	MacroNextEvent       string
+	MacroImminent        bool
+	GateBTCReserve24hPct *float64
+	GateBTCReserveBias   string
+	HotTopics            []string
+	MentionBurstNote     string
+	GateAlerts           []string
 
 	// 各数据源不可用标记（key: overview / fear_greed / news_sentiment）
 	Unavailable map[string]bool
@@ -63,12 +84,34 @@ func WriteMarketEnv(sb *strings.Builder, snap *MarketEnvSnapshot, cfg store.Stra
 		} else {
 			section.WriteString(fmt.Sprintf(
 				label(
-					"- Market Overview: cap $%.0f (%+.1f%% 24h) | vol $%.0f | BTC $%.0f (dom %.1f%%) | ETH dom %.1f%% | altcoin season %.0f\n",
-					"- 市场总览: 总市值 $%.0f（24h %+.1f%%）| 成交 $%.0f | BTC $%.0f（占比 %.1f%%）| ETH 占比 %.1f%% | 山寨季指数 %.0f\n",
+					"- Market Overview: cap %s (%+.1f%% 24h) | vol %s | BTC $%.0f (dom %.1f%%) | ETH dom %.1f%% | altcoin season %.0f\n",
+					"- 市场总览: 总市值 %s（24h %+.1f%%）| 成交 %s | BTC $%.0f（占比 %.1f%%）| ETH 占比 %.1f%% | 山寨季指数 %.0f\n",
 				),
-				snap.TotalMarketCap, snap.MarketCapChange24h, snap.TotalVolume24h,
+				formatMarketUSDField(snap.TotalMarketCap), snap.MarketCapChange24h, formatMarketUSDField(snap.TotalVolume24h),
 				snap.BTCPrice, snap.BTCDominance, snap.ETHDominance, snap.AltcoinSeasonIndex,
 			))
+		}
+		if snap.MacroFedRate != "" || snap.MacroNextEvent != "" || snap.GateBTCReserve24hPct != nil {
+			var extras []string
+			if snap.MacroFedRate != "" {
+				extras = append(extras, "Fed="+snap.MacroFedRate)
+			}
+			if snap.MacroNextEvent != "" {
+				tag := "NextMacro=" + snap.MacroNextEvent
+				if snap.MacroImminent {
+					tag += " [IMMINENT]"
+				}
+				extras = append(extras, tag)
+			}
+			if snap.GateBTCReserve24hPct != nil {
+				extras = append(extras, fmt.Sprintf("GateBTCRes24h=%+.2f%%(%s)", *snap.GateBTCReserve24hPct, snap.GateBTCReserveBias))
+			}
+			if len(extras) > 0 {
+				section.WriteString(label(
+					"- Macro & Gate Reserves: "+strings.Join(extras, " | ")+"\n",
+					"- 宏观与 Gate 储备: "+strings.Join(extras, " | ")+"\n",
+				))
+			}
 		}
 	}
 
@@ -109,6 +152,18 @@ func WriteMarketEnv(sb *strings.Builder, snap *MarketEnvSnapshot, cfg store.Stra
 					fmt.Sprintf("  * %s\n", title),
 					fmt.Sprintf("  * %s\n", title),
 				))
+			}
+			if snap.MentionBurstNote != "" {
+				section.WriteString(label(
+					fmt.Sprintf("- Social Burst: %s\n", snap.MentionBurstNote),
+					fmt.Sprintf("- 社交异动爆发: %s\n", snap.MentionBurstNote),
+				))
+			}
+			for _, ht := range snap.HotTopics {
+				section.WriteString(fmt.Sprintf("  * [HotTopic] %s\n", ht))
+			}
+			for _, al := range snap.GateAlerts {
+				section.WriteString(fmt.Sprintf("  * [GateNotice] %s\n", al))
 			}
 		}
 	}

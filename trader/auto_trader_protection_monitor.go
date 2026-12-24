@@ -1,0 +1,647 @@
+package trader
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"nofx/logger"
+	"nofx/store"
+	"nofx/trader/types"
+)
+
+const (
+	// DefaultProtectionReconcileInterval 是独立于模型决策周期的 REST 权威对账周期（15–30s 区间内取 20s）。
+	DefaultProtectionReconcileInterval   = 20 * time.Second
+	defaultProtectionWSRetryWait         = 5 * time.Second
+	protectionAnomalyNotifyThrottle      = 5 * time.Minute
+)
+
+func (at *AutoTrader) beginProtectionMutation(symbol, side string) {
+	key := ownPositionKey(symbol, side)
+	at.protectionMonitorMu.Lock()
+	if at.inFlightProtectionOps == nil {
+		at.inFlightProtectionOps = make(map[string]int)
+	}
+	at.inFlightProtectionOps[key]++
+	at.protectionMonitorMu.Unlock()
+}
+
+func (at *AutoTrader) endProtectionMutation(symbol, side string) {
+	key := ownPositionKey(symbol, side)
+	at.protectionMonitorMu.Lock()
+	if count := at.inFlightProtectionOps[key]; count <= 1 {
+		delete(at.inFlightProtectionOps, key)
+	} else {
+		at.inFlightProtectionOps[key] = count - 1
+	}
+	at.protectionMonitorMu.Unlock()
+}
+
+func (at *AutoTrader) isProtectionMutationInFlight(symbol, side string) bool {
+	key := ownPositionKey(symbol, side)
+	at.protectionMonitorMu.RLock()
+	active := at.inFlightProtectionOps[key] > 0
+	at.protectionMonitorMu.RUnlock()
+	return active
+}
+
+func (at *AutoTrader) syncOpenBlockLocked() string {
+	reason := ""
+	switch {
+	case at.monitorIncidentOpenBlock != "":
+		reason = at.monitorIncidentOpenBlock
+	case at.monitorOpenBlockReason != "":
+		reason = at.monitorOpenBlockReason
+	case at.openBlockReason != "":
+		reason = at.openBlockReason
+	}
+	at.protectionMonitorHealth.OpenBlocked = reason != ""
+	at.protectionMonitorHealth.OpenBlockReason = reason
+	return reason
+}
+
+func (at *AutoTrader) setCycleOpenBlockReason(reason string) {
+	at.protectionMonitorMu.Lock()
+	at.openBlockReason = reason
+	at.syncOpenBlockLocked()
+	at.protectionMonitorMu.Unlock()
+}
+
+func (at *AutoTrader) effectiveOpenBlockReason() string {
+	at.protectionMonitorMu.RLock()
+	defer at.protectionMonitorMu.RUnlock()
+	switch {
+	case at.monitorIncidentOpenBlock != "":
+		return at.monitorIncidentOpenBlock
+	case at.monitorOpenBlockReason != "":
+		return at.monitorOpenBlockReason
+	default:
+		return at.openBlockReason
+	}
+}
+
+// ResetProtectionOpenBlock clears a latched missing-SL incident open block (used on restart/manual reset).
+func (at *AutoTrader) ResetProtectionOpenBlock() {
+	at.protectionMonitorMu.Lock()
+	at.monitorIncidentOpenBlock = ""
+	at.syncOpenBlockLocked()
+	at.protectionMonitorMu.Unlock()
+}
+
+// ProtectionMonitorHealth returns a consistent snapshot of the independent protection monitor state.
+func (at *AutoTrader) ProtectionMonitorHealth() types.ProtectionMonitorHealth {
+	if at == nil {
+		return types.ProtectionMonitorHealth{State: "stopped", WSState: "disabled"}
+	}
+	at.protectionMonitorMu.RLock()
+	defer at.protectionMonitorMu.RUnlock()
+	h := at.protectionMonitorHealth
+	if h.State == "" {
+		if _, ok := at.trader.(types.ProtectiveOrderManager); !ok {
+			h.State = "unsupported"
+		} else {
+			h.State = "stopped"
+		}
+	}
+	if h.WSState == "" {
+		if _, ok := at.trader.(types.ProtectionEventSubscriber); ok {
+			h.WSState = "disconnected"
+		} else {
+			h.WSState = "disabled"
+		}
+	}
+	if h.ReconcileIntervalMs <= 0 {
+		h.ReconcileIntervalMs = at.reconcileInterval().Milliseconds()
+	}
+	if at.monitorIncidentOpenBlock != "" {
+		h.OpenBlocked = true
+		h.OpenBlockReason = at.monitorIncidentOpenBlock
+	} else if at.monitorOpenBlockReason != "" {
+		h.OpenBlocked = true
+		h.OpenBlockReason = at.monitorOpenBlockReason
+	} else if at.openBlockReason != "" {
+		h.OpenBlocked = true
+		h.OpenBlockReason = at.openBlockReason
+	}
+	return h
+}
+
+func (at *AutoTrader) reconcileInterval() time.Duration {
+	if at.protectionReconcileInterval > 0 {
+		return at.protectionReconcileInterval
+	}
+	return DefaultProtectionReconcileInterval
+}
+
+func (at *AutoTrader) wsRetryWait() time.Duration {
+	if at.protectionWSBackoff > 0 {
+		return at.protectionWSBackoff
+	}
+	return defaultProtectionWSRetryWait
+}
+
+func (at *AutoTrader) updateProtectionWSState(wsState string) {
+	at.protectionMonitorMu.Lock()
+	at.protectionMonitorHealth.WSState = wsState
+	if wsState != "connected" && at.protectionMonitorHealth.State == "running" {
+		at.protectionMonitorHealth.State = "degraded"
+	} else if wsState == "connected" &&
+		at.protectionMonitorHealth.ConsecutiveReadErrors == 0 &&
+		at.protectionMonitorHealth.AlertLevel != "critical" &&
+		at.protectionMonitorHealth.State == "degraded" {
+		at.protectionMonitorHealth.State = "running"
+	}
+	at.protectionMonitorMu.Unlock()
+}
+
+func (at *AutoTrader) syncOrdersNowIfSupported() {
+	if at == nil || at.store == nil || at.trader == nil {
+		return
+	}
+	syncer, ok := at.trader.(interface {
+		SyncOrdersFromGate(traderID, exchangeID, exchangeType string, st *store.Store) error
+	})
+	if !ok {
+		return
+	}
+	if err := syncer.SyncOrdersFromGate(at.id, at.exchangeID, at.exchange, at.store); err != nil {
+		at.logWarnf("⚠️ [%s] Immediate Gate order sync after position change failed: %v", at.name, err)
+	}
+}
+
+func (at *AutoTrader) notifyHighPriorityDecisionEvent(reason string) {
+	at.protectionMonitorMu.RLock()
+	cb := at.onHighPriorityDecisionEvent
+	at.protectionMonitorMu.RUnlock()
+	if cb != nil {
+		cb(reason)
+	}
+}
+
+func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
+	manager, hasManager := at.trader.(types.ProtectiveOrderManager)
+	if !hasManager {
+		at.protectionMonitorMu.Lock()
+		at.protectionMonitorHealth = types.ProtectionMonitorHealth{
+			State:               "unsupported",
+			WSState:             "disabled",
+			ReconcileIntervalMs: at.reconcileInterval().Milliseconds(),
+		}
+		at.protectionMonitorMu.Unlock()
+		return
+	}
+
+	interval := at.reconcileInterval()
+	subscriber, hasWS := at.trader.(types.ProtectionEventSubscriber)
+	initialWS := "disabled"
+	if hasWS {
+		initialWS = "reconnecting"
+	}
+	at.protectionMonitorMu.Lock()
+	at.monitorIncidentOpenBlock = ""
+	at.monitorOpenBlockReason = ""
+	at.protectionMonitorHealth = types.ProtectionMonitorHealth{
+		State:               "running",
+		WSState:             initialWS,
+		ReconcileIntervalMs: interval.Milliseconds(),
+	}
+	at.protectionMonitorMu.Unlock()
+
+	eventCh := make(chan types.ProtectionMonitorEvent, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	at.monitorWg.Add(1)
+	go func() {
+		defer at.monitorWg.Done()
+		defer cancel()
+
+		var subWg sync.WaitGroup
+		if hasWS {
+			subWg.Add(1)
+			go func() {
+				defer subWg.Done()
+				baseBackoff := at.wsRetryWait()
+				maxBackoff := 30 * time.Second
+				if baseBackoff > maxBackoff {
+					maxBackoff = baseBackoff
+				}
+				backoff := baseBackoff
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					default:
+					}
+					err := subscriber.SubscribeProtectionEvents(
+						ctx,
+						func(ev types.ProtectionMonitorEvent) {
+							at.protectionMonitorMu.Lock()
+							at.protectionMonitorHealth.LastEventAtMs = time.Now().UTC().UnixMilli()
+							at.protectionMonitorMu.Unlock()
+							select {
+							case eventCh <- ev:
+							default:
+							}
+						},
+						func(state string) {
+							at.updateProtectionWSState(state)
+							if state == "connected" {
+								backoff = baseBackoff
+							}
+						},
+					)
+					if ctx.Err() != nil {
+						return
+					}
+					wait := backoff
+					if err != nil {
+						at.updateProtectionWSState("disconnected")
+						if strings.Contains(strings.ToUpper(err.Error()), "FORBIDDEN") && wait < 5*time.Minute {
+							wait = 5 * time.Minute
+						}
+						at.logWarnf("⚠️ Protection WS disconnected (%v); retrying in %v (REST reconciliation continues every %v)", err, wait, interval)
+					} else {
+						at.updateProtectionWSState("reconnecting")
+					}
+					timer := time.NewTimer(wait)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+					backoff *= 2
+					if backoff > maxBackoff {
+						backoff = maxBackoff
+					}
+				}
+			}()
+		}
+
+		logger.Infof("🛡️ [%s] Started independent protection monitor (REST reconcile=%v, ws=%v)", at.name, interval, hasWS)
+		prevPositions := at.reconcileProtectionOnce(manager, hasWS)
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-stop:
+				cancel()
+				subWg.Wait()
+				at.protectionMonitorMu.Lock()
+				at.protectionMonitorHealth.State = "stopped"
+				if hasWS {
+					at.protectionMonitorHealth.WSState = "disconnected"
+				}
+				at.protectionMonitorMu.Unlock()
+				logger.Infof("⏹ [%s] Stopped independent protection monitor", at.name)
+				return
+			case ev := <-eventCh:
+				at.logInfof("⚡ [%s] Protection event trigger (%s %s %s); running immediate REST reconciliation", at.name, ev.Channel, ev.Event, ev.Symbol)
+				changed := at.reconcileProtectionOnce(manager, hasWS)
+				if changed != nil && prevPositions != nil && !sameBoolMap(prevPositions, changed) {
+					at.syncOrdersNowIfSupported()
+					at.notifyHighPriorityDecisionEvent("position_changed")
+				}
+				if changed != nil {
+					prevPositions = changed
+				}
+			case <-ticker.C:
+				nextPositions := at.reconcileProtectionOnce(manager, hasWS)
+				if nextPositions != nil && prevPositions != nil && !sameBoolMap(prevPositions, nextPositions) {
+					at.syncOrdersNowIfSupported()
+					at.notifyHighPriorityDecisionEvent("position_changed")
+				}
+				if nextPositions != nil {
+					prevPositions = nextPositions
+				}
+			}
+		}
+	}()
+}
+
+func sameBoolMap(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// reconcileProtectionOnce executes a single authoritative REST reconciliation pass across
+// this trader's own open positions (D40), enforcing the deterministic 3-tier policy.
+// Returns the observed own-position key set when GetPositions succeeded, or nil on read failure.
+func (at *AutoTrader) reconcileProtectionOnce(manager types.ProtectiveOrderManager, hasWS bool) map[string]bool {
+	nowMs := time.Now().UTC().UnixMilli()
+	staleAfterMs := int64(types.DefaultProtectionStaleAfterMs)
+	if candidate := at.reconcileInterval().Milliseconds() * 3; candidate > staleAfterMs {
+		staleAfterMs = candidate
+	}
+
+	if refresher, ok := at.trader.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
+	positions, err := at.trader.GetPositions()
+	if err != nil {
+		at.recordProtectionReadFailure(fmt.Sprintf("position read failed: %v", err))
+		return nil
+	}
+
+	ownKeys := make(map[string]bool)
+	var readErrors []string
+	var warningMessages []string
+	var criticalMessages []string
+	incidentTriggered := false
+
+	for _, pos := range positions {
+		symbol, _ := pos["symbol"].(string)
+		side, _ := pos["side"].(string)
+		qty, _ := pos["positionAmt"].(float64)
+		if qty == 0 || !at.isOwnPosition(symbol, side) {
+			continue
+		}
+		posKey := positionCacheKey(symbol, side)
+		ownKeys[posKey] = true
+
+		// Skip positions actively being opened or having their SL/TP replaced so we never
+		// race against trigger propagation or replaceProtectionCancelFirst's cancel-before-create gap.
+		if at.isProtectionMutationInFlight(symbol, side) {
+			at.logInfof("⏭ [%s] Skipping protection reconciliation for %s %s while open/update is in flight",
+				at.name, strings.ToUpper(side), symbol)
+			continue
+		}
+
+		protection, err := manager.PositionProtection(symbol, side)
+		if err != nil {
+			reason := fmt.Sprintf("status unavailable: %v", err)
+			at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+				Status:        types.ProtectionStatusUnreadable,
+				CoverageValid: false,
+				Reason:        reason,
+				CapturedAtMs:  nowMs,
+				StaleAfterMs:  staleAfterMs,
+			})
+			readErrors = append(readErrors, fmt.Sprintf("%s %s: %v", strings.ToUpper(side), symbol, err))
+			continue
+		}
+
+		status := protection.Status
+		if status == "" {
+			status = types.EvaluateProtectionStatus(protection.StopLoss > 0, protection.TakeProfit > 0)
+		}
+
+		switch status {
+		case types.ProtectionStatusBothActive:
+			at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+				StopLoss:          protection.StopLoss,
+				TakeProfit:        protection.TakeProfit,
+				StopLossOrderID:   protection.StopLossOrderID,
+				TakeProfitOrderID: protection.TakeProfitOrderID,
+				StopLossStatus:    protection.StopLossOrderStatus,
+				TakeProfitStatus:  protection.TakeProfitOrderStatus,
+				Status:            types.ProtectionStatusBothActive,
+				CoverageValid:     protection.CoverageValid,
+				Reason:            "",
+				CapturedAtMs:      nowMs,
+				StaleAfterMs:      staleAfterMs,
+			})
+
+		case types.ProtectionStatusSLOnly:
+			at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+				StopLoss:          protection.StopLoss,
+				TakeProfit:        protection.TakeProfit,
+				StopLossOrderID:   protection.StopLossOrderID,
+				TakeProfitOrderID: protection.TakeProfitOrderID,
+				StopLossStatus:    protection.StopLossOrderStatus,
+				TakeProfitStatus:  protection.TakeProfitOrderStatus,
+				Status:            types.ProtectionStatusSLOnly,
+				CoverageValid:     false,
+				Reason:            protection.Reason,
+				CapturedAtMs:      nowMs,
+				StaleAfterMs:      staleAfterMs,
+			})
+			msg := fmt.Sprintf("%s %s missing take profit (stop loss active at %v)", strings.ToUpper(side), symbol, protection.StopLoss)
+			warningMessages = append(warningMessages, msg)
+			at.logWarnf("⚠️ [%s] Protection monitor warning: %s", at.name, msg)
+
+		case types.ProtectionStatusTPOnly, types.ProtectionStatusMissing:
+			second, secondErr := manager.PositionProtection(symbol, side)
+			if secondErr != nil {
+				reason := fmt.Sprintf("second protection read failed: %v", secondErr)
+				at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+					Status:        types.ProtectionStatusUnreadable,
+					CoverageValid: false,
+					Reason:        reason,
+					CapturedAtMs:  nowMs,
+					StaleAfterMs:  staleAfterMs,
+				})
+				readErrors = append(readErrors, fmt.Sprintf("%s %s: %s", strings.ToUpper(side), symbol, reason))
+				continue
+			}
+			secondStatus := second.Status
+			if secondStatus == "" {
+				secondStatus = types.EvaluateProtectionStatus(second.StopLoss > 0, second.TakeProfit > 0)
+			}
+			if secondStatus == types.ProtectionStatusUnreadable || secondStatus == types.ProtectionStatusNotCaptured {
+				reason := second.Reason
+				if reason == "" {
+					reason = fmt.Sprintf("second protection read returned %s", secondStatus)
+				}
+				at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+					Status:        types.ProtectionStatusUnreadable,
+					CoverageValid: false,
+					Reason:        reason,
+					CapturedAtMs:  nowMs,
+					StaleAfterMs:  staleAfterMs,
+				})
+				readErrors = append(readErrors, fmt.Sprintf("%s %s: %s", strings.ToUpper(side), symbol, reason))
+				continue
+			}
+			if !isMissingStopLossStatus(string(secondStatus)) || second.StopLoss > 0 {
+				at.logWarnf("⚠️ [%s] %s %s looked missing SL but second read returned %s (sl=%v); leaving open",
+					at.name, strings.ToUpper(side), symbol, secondStatus, second.StopLoss)
+				at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+					StopLoss:          second.StopLoss,
+					TakeProfit:        second.TakeProfit,
+					StopLossOrderID:   second.StopLossOrderID,
+					TakeProfitOrderID: second.TakeProfitOrderID,
+					StopLossStatus:    second.StopLossOrderStatus,
+					TakeProfitStatus:  second.TakeProfitOrderStatus,
+					Status:            secondStatus,
+					CoverageValid:     second.CoverageValid,
+					Reason:            second.Reason,
+					CapturedAtMs:      nowMs,
+					StaleAfterMs:      staleAfterMs,
+				})
+				if secondStatus == types.ProtectionStatusSLOnly {
+					warningMessages = append(warningMessages, fmt.Sprintf("%s %s missing take profit (stop loss active at %v)", strings.ToUpper(side), symbol, second.StopLoss))
+				}
+				continue
+			}
+
+			// Confirm the position itself still exists live on exchange before firing an emergency close,
+			// so a stop-loss fill that already closed the position between reads never latches an incident block.
+			if refresher, ok := at.trader.(interface{ ClearPositionsCache() }); ok {
+				refresher.ClearPositionsCache()
+			}
+			if freshPositions, posErr := at.trader.GetPositions(); posErr == nil {
+				targetKey := ownPositionKey(symbol, side)
+				stillOpen := false
+				for _, fp := range freshPositions {
+					fSym, _ := fp["symbol"].(string)
+					fSide, _ := fp["side"].(string)
+					fQty, _ := fp["positionAmt"].(float64)
+					if fQty != 0 && ownPositionKey(fSym, fSide) == targetKey {
+						stillOpen = true
+						break
+					}
+				}
+				if !stillOpen {
+					at.logInfof("  ✅ [%s] %s %s already closed on exchange before emergency close", at.name, strings.ToUpper(side), symbol)
+					at.ClearPeakPnLCache(symbol, side)
+					delete(ownKeys, posKey)
+					continue
+				}
+			}
+
+			at.logErrorf("🚨 [%s] Protection monitor confirmed %s %s missing stop loss (status=%s); executing emergency close and blocking new opens",
+				at.name, strings.ToUpper(side), symbol, secondStatus)
+			if closeErr := at.emergencyClosePosition(symbol, side); closeErr != nil {
+				if errors.Is(closeErr, types.ErrPositionNotFound) {
+					at.logInfof("  ✅ [%s] %s %s was already closed on exchange", at.name, strings.ToUpper(side), symbol)
+					at.ClearPeakPnLCache(symbol, side)
+					delete(ownKeys, posKey)
+					continue
+				}
+				incidentTriggered = true
+				msg := fmt.Sprintf("%s %s lost stop loss and emergency close FAILED: %v", strings.ToUpper(side), symbol, closeErr)
+				criticalMessages = append(criticalMessages, msg)
+				at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+					Status:        secondStatus,
+					CoverageValid: false,
+					Reason:        msg,
+					CapturedAtMs:  nowMs,
+					StaleAfterMs:  staleAfterMs,
+				})
+			} else {
+				incidentTriggered = true
+				at.ClearPeakPnLCache(symbol, side)
+				delete(ownKeys, posKey)
+				criticalMessages = append(criticalMessages, fmt.Sprintf("%s %s lost stop loss and was emergency-closed", strings.ToUpper(side), symbol))
+			}
+
+		default:
+			at.setPositionProtectionSnapshot(posKey, positionProtectionSnapshot{
+				Status:        types.ProtectionStatusUnreadable,
+				CoverageValid: false,
+				Reason:        protection.Reason,
+				CapturedAtMs:  nowMs,
+				StaleAfterMs:  staleAfterMs,
+			})
+			readErrors = append(readErrors, fmt.Sprintf("%s %s: unexpected status %q", strings.ToUpper(side), symbol, status))
+		}
+	}
+
+	notifyAnomaly := false
+	now := time.Now()
+	at.protectionMonitorMu.Lock()
+	h := at.protectionMonitorHealth
+	h.ReconcileIntervalMs = at.reconcileInterval().Milliseconds()
+	if incidentTriggered && len(criticalMessages) > 0 {
+		at.monitorIncidentOpenBlock = strings.Join(criticalMessages, "; ")
+	}
+	if len(readErrors) > 0 {
+		h.ConsecutiveReadErrors++
+		h.LastReconcileError = strings.Join(readErrors, "; ")
+		h.State = "degraded"
+		h.AlertLevel = "critical"
+		h.AlertMessage = h.LastReconcileError
+		at.monitorOpenBlockReason = "protection unreadable: " + h.LastReconcileError
+	} else {
+		h.ConsecutiveReadErrors = 0
+		h.LastReconcileAtMs = nowMs
+		h.LastReconcileError = ""
+		at.monitorOpenBlockReason = ""
+		switch {
+		case len(criticalMessages) > 0 || at.monitorIncidentOpenBlock != "":
+			h.State = "degraded"
+			h.AlertLevel = "critical"
+			if len(criticalMessages) > 0 {
+				h.AlertMessage = strings.Join(criticalMessages, "; ")
+			} else {
+				h.AlertMessage = at.monitorIncidentOpenBlock
+			}
+		case len(warningMessages) > 0:
+			h.AlertLevel = "warning"
+			h.AlertMessage = strings.Join(warningMessages, "; ")
+			if hasWS && h.WSState != "connected" {
+				h.State = "degraded"
+			} else {
+				h.State = "running"
+			}
+		default:
+			h.AlertLevel = ""
+			h.AlertMessage = ""
+			if hasWS && h.WSState != "connected" {
+				h.State = "degraded"
+			} else {
+				h.State = "running"
+			}
+		}
+	}
+	if incidentTriggered {
+		at.protectionAnomalyActive = true
+		at.lastProtectionAnomalyNotifyAt = now
+		notifyAnomaly = true
+	} else if len(readErrors) > 0 {
+		if !at.protectionAnomalyActive || now.Sub(at.lastProtectionAnomalyNotifyAt) >= protectionAnomalyNotifyThrottle {
+			at.protectionAnomalyActive = true
+			at.lastProtectionAnomalyNotifyAt = now
+			notifyAnomaly = true
+		}
+	} else {
+		at.protectionAnomalyActive = false
+	}
+	at.protectionMonitorHealth = h
+	at.syncOpenBlockLocked()
+	at.protectionMonitorMu.Unlock()
+
+	if notifyAnomaly {
+		at.notifyHighPriorityDecisionEvent("protection_anomaly")
+	}
+	return ownKeys
+}
+
+func (at *AutoTrader) recordProtectionReadFailure(msg string) {
+	now := time.Now()
+	notify := false
+	at.protectionMonitorMu.Lock()
+	h := at.protectionMonitorHealth
+	h.ConsecutiveReadErrors++
+	h.LastReconcileError = msg
+	h.State = "degraded"
+	h.AlertLevel = "critical"
+	h.AlertMessage = msg
+	at.monitorOpenBlockReason = "protection unreadable: " + msg
+	at.protectionMonitorHealth = h
+	at.syncOpenBlockLocked()
+	if !at.protectionAnomalyActive || now.Sub(at.lastProtectionAnomalyNotifyAt) >= protectionAnomalyNotifyThrottle {
+		at.protectionAnomalyActive = true
+		at.lastProtectionAnomalyNotifyAt = now
+		notify = true
+	}
+	at.protectionMonitorMu.Unlock()
+	at.logErrorf("🚨 [%s] Protection monitor read failure: %s (blocking new opens, NOT closing positions)", at.name, msg)
+	if notify {
+		at.notifyHighPriorityDecisionEvent("protection_unreadable")
+	}
+}

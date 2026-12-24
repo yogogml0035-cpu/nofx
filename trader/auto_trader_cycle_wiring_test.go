@@ -106,24 +106,24 @@ func TestRunCycleRecordsSkippedDecision(t *testing.T) {
 	assert.Empty(t, stub.openLongs)
 }
 
-// buildTradingContext 把「条件单列表读取成功」写进持仓信息（兜底的前提）
-func TestBuildTradingContextSetsProtectionConfirmed(t *testing.T) {
+func TestBuildTradingContextSetsProtectionStatus(t *testing.T) {
 	stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}}
 	at := newOwnershipTrader(stub)
 	at.markSelfOpened("DOGE_USDT", "long")
 	ctx, err := at.buildTradingContext()
 	require.NoError(t, err)
 	require.Len(t, ctx.Positions, 1)
-	assert.True(t, ctx.Positions[0].ProtectionConfirmed)
+	assert.Equal(t, string(types.ProtectionStatusBothActive), ctx.Positions[0].ProtectionStatus)
+	assert.True(t, ctx.Positions[0].ProtectionCoverageValid)
 
-	// 适配器没有保护管理能力：不能声称「确认没有止损」，兜底不得触发
 	at2 := newOwnershipTrader(&ownershipStub{})
 	at2.trader = &partialCloseNoCapabilityStub{}
 	at2.markSelfOpened("DOGE_USDT", "long")
 	ctx2, err := at2.buildTradingContext()
 	require.NoError(t, err)
 	require.Len(t, ctx2.Positions, 1)
-	assert.False(t, ctx2.Positions[0].ProtectionConfirmed)
+	assert.Equal(t, string(types.ProtectionStatusNotCaptured), ctx2.Positions[0].ProtectionStatus)
+	assert.False(t, ctx2.Positions[0].ProtectionCoverageValid)
 }
 
 // 开仓成功后登记自开仓位；仓位消失后清登记

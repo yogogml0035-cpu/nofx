@@ -87,14 +87,20 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 	consecutiveFailures := at.consecutiveAIFailures
 	at.statusMu.RUnlock()
 
+	runtimeMinutes := 0
+	if isRunning && !startTime.IsZero() {
+		runtimeMinutes = int(time.Since(startTime).Minutes())
+	}
+
 	result := map[string]interface{}{
 		"trader_id":               at.id,
 		"trader_name":             at.name,
 		"ai_model":                at.aiModel,
 		"exchange":                at.exchange,
 		"is_running":              isRunning,
+		"is_cross_margin":         at.config.IsCrossMargin,
 		"start_time":              startTime.Format(time.RFC3339),
-		"runtime_minutes":         int(time.Since(startTime).Minutes()),
+		"runtime_minutes":         runtimeMinutes,
 		"call_count":              callCount,
 		"initial_balance":         at.initialBalance,
 		"scan_interval":           at.scanCadence().String(),
@@ -104,6 +110,7 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"safe_mode":               safeMode,
 		"safe_mode_reason":        safeModeReason,
 		"consecutive_ai_failures": consecutiveFailures,
+		"protection_monitor":      at.ProtectionMonitorHealth(),
 	}
 	if lastPromptInputTokens > 0 {
 		result["last_prompt_input_tokens"] = lastPromptInputTokens
@@ -242,6 +249,7 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 		pnlPct := calculatePnLPercentage(unrealizedPnl, marginUsed)
 
 		// 真实入场时刻、持仓秒数与已付费用：页面与模型使用同一来源（Item #31 / A1）。
+		feeRate := at.effectiveTakerFeeRate(symbol)
 		item := map[string]interface{}{
 			"symbol":                   symbol,
 			"side":                     side,
@@ -256,8 +264,8 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			"margin_basis":             "estimated",
 			"margin_basis_desc":        "(quantity × mark price) / leverage; exchange position margin not returned by adapter",
 			"unrealized_pnl_pct_basis": "margin",
-			"estimated_close_fee":      quantity * markPrice * estimatedTakerFeeRate,
-			"estimated_fee_source":     fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
+			"estimated_close_fee":      quantity * markPrice * feeRate,
+			"estimated_fee_source":     fmt.Sprintf("taker %.3f%% at snapshot", feeRate*100),
 			"snapshot_time_ms":         time.Now().UTC().UnixMilli(),
 		}
 		if at.store != nil {
@@ -300,10 +308,18 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			item["first_seen_source"] = "runtime"
 		}
 		protection := positionProtectionSnapshot{
-			Reason: "protection not captured yet (runtime cycle has not read this position)",
+			Status:       types.ProtectionStatusNotCaptured,
+			StaleAfterMs: types.DefaultProtectionStaleAfterMs,
+			Reason:       "protection not captured yet (runtime cycle has not read this position)",
 		}
 		if snapshot, ok := at.positionProtectionSnapshot(posKey); ok {
 			protection = snapshot
+			if protection.Status == "" {
+				protection.Status = types.ProtectionStatusNotCaptured
+			}
+			if protection.StaleAfterMs <= 0 {
+				protection.StaleAfterMs = types.DefaultProtectionStaleAfterMs
+			}
 		}
 		item["stop_loss"] = protection.StopLoss
 		item["take_profit"] = protection.TakeProfit
@@ -311,9 +327,25 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 		item["take_order_id"] = protection.TakeProfitOrderID
 		item["stop_loss_order_status"] = protection.StopLossStatus
 		item["take_profit_order_status"] = protection.TakeProfitStatus
-		item["protection_confirmed"] = protection.Confirmed
+		item["protection_status"] = string(protection.Status)
+		item["protection_coverage_valid"] = protection.CoverageValid
+		item["protection_stale_after_ms"] = protection.StaleAfterMs
 		item["protection_reason"] = protection.Reason
 		item["protection_captured_at_ms"] = protection.CapturedAtMs
+		if tm, ok := at.trader.(types.TrailingStopManager); ok {
+			if trails, err := tm.ListTrailingStops(symbol); err == nil {
+				for _, tr := range trails {
+					if strings.EqualFold(tr.Side, side) {
+						item["trailing_stop_order_id"] = tr.OrderID
+						item["trailing_stop_offset"] = tr.PriceOffset
+						item["trailing_stop_activation"] = tr.ActivationPrice
+						item["trailing_stop_trigger"] = tr.TriggerPrice
+						item["trailing_stop_price_type"] = tr.PriceType
+						break
+					}
+				}
+			}
+		}
 		result = append(result, item)
 	}
 

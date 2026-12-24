@@ -2,12 +2,14 @@ package trader
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 
 	"nofx/kernel"
 	"nofx/logger"
-	"nofx/store"
 	"nofx/provider/gatemcp"
+	"nofx/store"
 )
 
 // fetchMarketEnvSnapshot 按策略勾选拉取市场环境数据（走 C1 TTL 缓存，各源并行），
@@ -40,6 +42,26 @@ func (at *AutoTrader) fetchMarketEnvSnapshot(ctx context.Context, mc store.Marke
 			snap.ETHDominance = ov.ETHDominance
 			snap.AltcoinSeasonIndex = ov.AltcoinSeasonIndex
 		}()
+		// Fail-soft enrichment: US macro calendar & Gate BTC reserve flow (never fails overview).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if macro, err := client.MacroContext(ctx); err == nil && macro != nil {
+				if macro.FedFundsRate != nil && macro.FedFundsRate.Value > 0 {
+					snap.MacroFedRate = fmt.Sprintf("%.2f%%", macro.FedFundsRate.Value)
+				}
+				if len(macro.UpcomingEvents) > 0 {
+					ev := macro.UpcomingEvents[0]
+					snap.MacroNextEvent = fmt.Sprintf("%s %s (%.1fd)", ev.EventName, ev.EventDate, ev.DaysAway)
+					snap.MacroImminent = ev.Imminent
+				}
+			}
+			if res, err := client.ExchangeReserves(ctx, "BTC"); err == nil && res != nil && (res.ReserveAmount > 0 || res.Change24hPct != 0) {
+				v := res.Change24hPct
+				snap.GateBTCReserve24hPct = &v
+				snap.GateBTCReserveBias = res.FlowBias
+			}
+		}()
 	}
 
 	if mc.FearGreed {
@@ -70,7 +92,14 @@ func (at *AutoTrader) fetchMarketEnvSnapshot(ctx context.Context, mc store.Marke
 				failed = true
 			} else {
 				for _, item := range news {
-					snap.NewsTitles = append(snap.NewsTitles, item.Title)
+					title := strings.TrimSpace(item.Title)
+					if title == "" {
+						continue
+					}
+					if item.ImpactLevel >= 4 || item.TotalScore >= 85 {
+						title = "[HIGH] " + title
+					}
+					snap.NewsTitles = append(snap.NewsTitles, title)
 				}
 			}
 
@@ -81,6 +110,47 @@ func (at *AutoTrader) fetchMarketEnvSnapshot(ctx context.Context, mc store.Marke
 			} else {
 				snap.OverallSentiment = sentiment.OverallSentiment
 				snap.SentimentLabel = sentiment.SentimentLabel
+			}
+
+			// Fail-soft enrichment: BTC hot topics, mention burst, and Gate announcements.
+			if !failed {
+				var subWg sync.WaitGroup
+				var topics []gatemcp.HotTopic
+				var burst *gatemcp.MentionBurst
+				var gateAnncs []gatemcp.NewsItem
+				subWg.Add(3)
+				go func() {
+					defer subWg.Done()
+					topics, _ = client.HotTopics(ctx, "BTC", 2)
+				}()
+				go func() {
+					defer subWg.Done()
+					burst, _ = client.MentionBurst(ctx, "BTC")
+				}()
+				go func() {
+					defer subWg.Done()
+					gateAnncs, _ = client.GateAnnouncements(ctx, 3)
+				}()
+				subWg.Wait()
+
+				for _, t := range topics {
+					if strings.TrimSpace(t.Summary) != "" {
+						dir := t.Direction
+						if dir == "" {
+							dir = "neu"
+						}
+						snap.HotTopics = append(snap.HotTopics, fmt.Sprintf("[%s] %s", dir, t.Summary))
+					}
+				}
+				if burst != nil && burst.IsBurst {
+					snap.MentionBurstNote = fmt.Sprintf("BTC mentions %+d%% (%d vs %d, dir=%s)",
+						int(burst.GrowthRate*100), burst.CurrentMentions, burst.PreviousMentions, burst.SentimentDirection)
+				}
+				for _, a := range gateAnncs {
+					if title := strings.TrimSpace(a.Title); title != "" {
+						snap.GateAlerts = append(snap.GateAlerts, title)
+					}
+				}
 			}
 
 			newsFailed = failed

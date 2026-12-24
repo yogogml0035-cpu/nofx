@@ -284,3 +284,111 @@ func TestClientNewsSlice(t *testing.T) {
 		t.Fatalf("News(0) = %d items err=%v", len(got), err)
 	}
 }
+
+func TestClientExtendedIntelligenceFetchers(t *testing.T) {
+	var sawSortByTime bool
+	f := &fakeMCPServer{toolResults: map[string]func(args map[string]any) (map[string]any, bool){
+		newsTool: func(args map[string]any) (map[string]any, bool) {
+			if args["sort_by"] == "time" {
+				sawSortByTime = true
+			}
+			return map[string]any{"items": []map[string]any{{
+				"create_time": 1798000000.0,
+				"metadata": map[string]any{
+					"title": "ETH breaks out", "platform": "gate", "total_score": 85.0,
+					"labels": map[string]any{"sentiment": "pos", "impact_level": 4, "tickers": []string{"ETH"}},
+				},
+				"text": "ETH rallied after upgrade news.",
+			}}}, false
+		},
+		announcementsTool: func(args map[string]any) (map[string]any, bool) {
+			if args["exchange"] != "gate" {
+				return nil, true
+			}
+			return map[string]any{"items": []map[string]any{{
+				"title": "Gate Will List NEWCOIN", "platform": "gate", "publish_time": "1798000100",
+			}}}, false
+		},
+		hotTopicsTool: func(args map[string]any) (map[string]any, bool) {
+			return map[string]any{"topics": []map[string]any{{
+				"topic_key": "btc_rally", "direction": "up", "summary": "BTC demand spikes", "topic_influence_score": 77.5,
+			}}}, false
+		},
+		mentionBurstTool: func(args map[string]any) (map[string]any, bool) {
+			return map[string]any{
+				"coin": args["coin"], "window": "24h", "is_burst": true,
+				"current_mention_count": 500, "previous_mention_count": 100, "growth_rate": 4.0,
+				"sentiment_direction": "bullish",
+			}, false
+		},
+		moveReportsTool: func(args map[string]any) (map[string]any, bool) {
+			if args["start_time"] == "" || args["end_time"] == "" {
+				return nil, true
+			}
+			return map[string]any{"reports": []map[string]any{{
+				"report_id": "m1", "symbol": "BTC", "direction": "up", "price_change_pct": 1.8, "title": "Short squeeze",
+			}}}, false
+		},
+		macroSummaryTool: func(args map[string]any) (map[string]any, bool) {
+			return map[string]any{
+				"indicators": map[string]any{"federal_funds_rate": map[string]any{"value": 4.5, "unit": "%"}},
+				"next_events": []map[string]any{{"event_name": "CPI", "event_date": "2099-01-02"}},
+			}, false
+		},
+		econCalendarTool: func(args map[string]any) (map[string]any, bool) {
+			return map[string]any{"items": []map[string]any{{"event_name": "FOMC", "event_date": "2099-01-05"}}}, false
+		},
+		institutionalTool: func(args map[string]any) (map[string]any, bool) {
+			return map[string]any{
+				"asset": args["asset"],
+				"assets": []map[string]any{{"asset": args["asset"], "latest": map[string]any{
+					"etf_net_inflow_usd": 120000000.0, "etf_total_assets_usd": 50000000000.0, "institutional_channel_signal": "inflow",
+				}}},
+			}, false
+		},
+		exchReservesTool: func(args map[string]any) (map[string]any, bool) {
+			return map[string]any{
+				"exchange": "gate", "asset": args["asset"],
+				"items": []map[string]any{{"exchange_name": "Gate", "asset": args["asset"], "reserve_amount": 5000.0, "change_24h_pct": 2.2}},
+			}, false
+		},
+	}}
+	c := newFakeClient(t, f)
+	ctx := context.Background()
+
+	coinNews, err := c.NewsByCoin(ctx, "ETH", 5)
+	if err != nil || len(coinNews) != 1 || !sawSortByTime || coinNews[0].ImpactLevel != 4 {
+		t.Fatalf("NewsByCoin: %+v sawSortByTime=%v err=%v", coinNews, sawSortByTime, err)
+	}
+	ann, err := c.GateAnnouncements(ctx, 5)
+	if err != nil || len(ann) != 1 || ann[0].Source != "gate" {
+		t.Fatalf("GateAnnouncements: %+v err=%v", ann, err)
+	}
+	ht, err := c.HotTopics(ctx, "BTC", 2)
+	if err != nil || len(ht) != 1 || ht[0].TopicKey != "btc_rally" {
+		t.Fatalf("HotTopics: %+v err=%v", ht, err)
+	}
+	mb, err := c.MentionBurst(ctx, "BTC")
+	if err != nil || !mb.IsBurst || mb.GrowthRate != 4.0 {
+		t.Fatalf("MentionBurst: %+v err=%v", mb, err)
+	}
+	mr, err := c.MarketMoveReports(ctx, "BTC", 2)
+	if err != nil || len(mr) != 1 || mr[0].Title != "Short squeeze" {
+		t.Fatalf("MarketMoveReports: %+v err=%v", mr, err)
+	}
+	mc, err := c.MacroContext(ctx)
+	if err != nil || mc.FedFundsRate == nil || len(mc.UpcomingEvents) != 2 {
+		t.Fatalf("MacroContext: %+v err=%v", mc, err)
+	}
+	inst, err := c.InstitutionalMetrics(ctx, "BTC")
+	if err != nil || inst == nil || inst.Signal != "inflow" {
+		t.Fatalf("InstitutionalMetrics(BTC): %+v err=%v", inst, err)
+	}
+	if nonMajor, err := c.InstitutionalMetrics(ctx, "DOGE"); err != nil || nonMajor != nil {
+		t.Fatalf("InstitutionalMetrics(DOGE) must be nil,nil: %+v err=%v", nonMajor, err)
+	}
+	res, err := c.ExchangeReserves(ctx, "BTC")
+	if err != nil || res == nil || res.FlowBias != "inflow_pressure" {
+		t.Fatalf("ExchangeReserves: %+v err=%v", res, err)
+	}
+}

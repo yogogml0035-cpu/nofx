@@ -110,18 +110,36 @@ export function feeView(pos: Position, language: Language): FeeView {
   }
 }
 
+export const DEFAULT_PROTECTION_STALE_AFTER_MS = 90_000
+
+export type ProtectionDisplayState =
+  | 'both_active'
+  | 'sl_only'
+  | 'tp_only'
+  | 'missing'
+  | 'unreadable'
+  | 'not_captured'
+  | 'stale'
+
+export type ProtectionTone = 'ok' | 'warn' | 'danger' | 'muted'
+
 export interface ProtectionView {
+  state: ProtectionDisplayState
+  tone: ProtectionTone
+  isFullyProtected: boolean
+  isStale: boolean
   stopLoss: string
   takeProfit: string
   status: string
   capturedAt: string
 }
 
-// protectionView 只使用运行时真实回读的快照；未采集/不可读/缺失分别显示，
-// 不把 0 当成“没有止损”的猜测。
+// protectionView 只消费后端有效保护快照枚举与采集时效；
+// 严禁把“接口读取成功”冒充为“双边有效”：仅止损、仅止盈、缺失、不可读、未采集与快照过期均单独呈现。
 export function protectionView(
   pos: Position,
-  language: Language
+  language: Language,
+  nowMs: number = Date.now()
 ): ProtectionView {
   const price = (value?: number) =>
     value !== undefined && Number.isFinite(value) && value > 0
@@ -129,23 +147,93 @@ export function protectionView(
       : '—'
   const sl = price(pos.stop_loss)
   const tp = price(pos.take_profit)
-  let status: string
-  if (!pos.protection_captured_at_ms) {
-    status = t('currentPositionFields.notCaptured', language)
-  } else if (!pos.protection_confirmed) {
-    status = `${t('currentPositionFields.unreadable', language)}${
-      pos.protection_reason ? `: ${pos.protection_reason}` : ''
-    }`
-  } else if (sl === '—' && tp === '—') {
-    status = t('currentPositionFields.missing', language)
-  } else {
-    status = t('currentPositionFields.effective', language)
-  }
-  return {
+  const capturedAtMs = pos.protection_captured_at_ms
+  const capturedAt = formatMoment(capturedAtMs, language)
+  const withReason = (label: string) =>
+    pos.protection_reason ? `${label}: ${pos.protection_reason}` : label
+
+  const build = (
+    state: ProtectionDisplayState,
+    tone: ProtectionTone,
+    status: string,
+    opts?: { isFullyProtected?: boolean; isStale?: boolean }
+  ): ProtectionView => ({
+    state,
+    tone,
+    isFullyProtected: opts?.isFullyProtected ?? false,
+    isStale: opts?.isStale ?? false,
     stopLoss: sl,
     takeProfit: tp,
     status,
-    capturedAt: formatMoment(pos.protection_captured_at_ms, language),
+    capturedAt,
+  })
+
+  if (pos.protection_status === 'unreadable') {
+    return build(
+      'unreadable',
+      'danger',
+      withReason(t('currentPositionFields.unreadable', language))
+    )
+  }
+
+  if (!capturedAtMs || pos.protection_status === 'not_captured') {
+    return build(
+      'not_captured',
+      'muted',
+      t('currentPositionFields.notCaptured', language)
+    )
+  }
+
+  const staleAfterMs =
+    pos.protection_stale_after_ms && pos.protection_stale_after_ms > 0
+      ? pos.protection_stale_after_ms
+      : DEFAULT_PROTECTION_STALE_AFTER_MS
+  if (nowMs - capturedAtMs > staleAfterMs) {
+    return build('stale', 'warn', t('currentPositionFields.stale', language), {
+      isStale: true,
+    })
+  }
+
+  const coverageValid = pos.protection_coverage_valid === true
+  switch (pos.protection_status) {
+    case 'both_active':
+      if (coverageValid && sl !== '—' && tp !== '—') {
+        return build(
+          'both_active',
+          'ok',
+          t('currentPositionFields.bothActive', language),
+          { isFullyProtected: true }
+        )
+      }
+      return build(
+        'unreadable',
+        'danger',
+        withReason(t('currentPositionFields.unreadable', language))
+      )
+    case 'sl_only':
+      return build(
+        'sl_only',
+        'warn',
+        withReason(t('currentPositionFields.slOnly', language))
+      )
+    case 'tp_only':
+      return build(
+        'tp_only',
+        'danger',
+        withReason(t('currentPositionFields.tpOnly', language))
+      )
+    case 'missing':
+      return build(
+        'missing',
+        'danger',
+        withReason(t('currentPositionFields.missing', language))
+      )
+    default:
+      return build(
+        'unreadable',
+        'danger',
+        withReason(t('currentPositionFields.unreadable', language))
+      )
   }
 }
 

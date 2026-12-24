@@ -9,6 +9,7 @@ import (
 	"nofx/market"
 	"nofx/security"
 	"nofx/store"
+	"nofx/trader/types"
 	"strings"
 	"time"
 )
@@ -16,6 +17,15 @@ import (
 // ============================================================================
 // Type Definitions
 // ============================================================================
+
+const (
+	ProtectionStatusBothActive  = string(types.ProtectionStatusBothActive)
+	ProtectionStatusSLOnly      = string(types.ProtectionStatusSLOnly)
+	ProtectionStatusTPOnly      = string(types.ProtectionStatusTPOnly)
+	ProtectionStatusMissing     = string(types.ProtectionStatusMissing)
+	ProtectionStatusUnreadable  = string(types.ProtectionStatusUnreadable)
+	ProtectionStatusNotCaptured = string(types.ProtectionStatusNotCaptured)
+)
 
 // PositionInfo position information
 type PositionInfo struct {
@@ -72,11 +82,18 @@ type PositionInfo struct {
 	TakeProfitOrderID     string `json:"take_profit_order_id,omitempty"`
 	StopLossOrderStatus   string `json:"stop_loss_order_status,omitempty"`
 	TakeProfitOrderStatus string `json:"take_profit_order_status,omitempty"`
-	// ProtectionUnavailableReason 当前保护不可读的原因（StopLoss 或 TakeProfit 为 0 时非空）
+	// ProtectionUnavailableReason 当前保护不可读或残缺的原因（非 both_active 时非空）
 	ProtectionUnavailableReason string `json:"protection_unavailable_reason,omitempty"`
-	// ProtectionConfirmed 为 true 表示交易所的条件单列表读取成功：此时 StopLoss==0 就是「确认没有止损」，
-	// 调用方可以做确定性处置（立即平仓）；false 时缺失只是「读不到」，不得据此平仓。
-	ProtectionConfirmed bool `json:"protection_confirmed"`
+	// ProtectionStatus 统一有效保护快照状态枚举：both_active / sl_only / tp_only / missing / unreadable / not_captured。
+	ProtectionStatus string `json:"protection_status"`
+	// ProtectionCoverageValid 保护条件单是否覆盖完整持仓方向与数量。
+	ProtectionCoverageValid bool `json:"protection_coverage_valid"`
+	// TrailingStop* 当前生效的交易所原生服务端追踪止损（利润锁定附加层，不替代硬 SL/TP）。
+	TrailingStopOrderID    string  `json:"trailing_stop_order_id,omitempty"`
+	TrailingStopOffset     string  `json:"trailing_stop_offset,omitempty"`
+	TrailingStopActivation float64 `json:"trailing_stop_activation,omitempty"`
+	TrailingStopTrigger    float64 `json:"trailing_stop_trigger,omitempty"`
+	TrailingStopPriceType  string  `json:"trailing_stop_price_type,omitempty"`
 
 	// ---- A5 跨轮状态与依据（Item #31）----
 	// OriginalReason 开仓当轮的原依据摘要；Invalidation 失效条件原文；
@@ -171,7 +188,11 @@ type Context struct {
 	MarketEnv       *MarketEnvSnapshot                 `json:"-"`
 	BTCETHLeverage  int                                `json:"-"`
 	AltcoinLeverage int                                `json:"-"`
+	IsCrossMargin   bool                               `json:"is_cross_margin,omitempty"`
 	Timeframes      []string                           `json:"-"`
+	Memories        []CompactMemory                    `json:"-"`
+	RecentDecisions []RecentDecisionSummary            `json:"-"`
+	TriggerReason   string                             `json:"trigger_reason,omitempty"`
 }
 
 // Decision AI trading decision
@@ -179,7 +200,7 @@ type Decision struct {
 	Symbol string `json:"symbol"`
 	// Standard: "open_long", "open_short", "close_long", "close_short",
 	// "close_long_partial", "close_short_partial", "update_stop_loss",
-	// "update_take_profit", "hold", "wait"
+	// "update_take_profit", "set_trailing_stop", "cancel_trailing_stop", "hold", "wait"
 	Action string `json:"action"`
 	// Grid actions: "place_buy_limit", "place_sell_limit", "cancel_order", "cancel_all_orders", "pause_grid", "resume_grid", "adjust_grid"
 
@@ -187,6 +208,12 @@ type Decision struct {
 	// close_long_partial / close_short_partial. 100% is a full close and must use
 	// close_long / close_short.
 	ClosePercent float64 `json:"close_percent,omitempty"`
+
+	// Native server-side trailing stop parameters (read only for set_trailing_stop).
+	// Strictly an additive profit-locking layer alongside verified hard SL/TP.
+	TrailingOffsetPct       float64 `json:"trailing_offset_pct,omitempty"`
+	TrailingActivationPrice float64 `json:"trailing_activation_price,omitempty"`
+	TrailingPriceType       string  `json:"trailing_price_type,omitempty"` // "mark" (default) | "last" | "index"
 
 	// Opening position parameters. The notional is computed by the engine from
 	// principal × position_percent (D22/D24); the model supplies only direction,
@@ -201,9 +228,12 @@ type Decision struct {
 	// model-supplied amount from ever reaching execution.
 	NotionalUSD float64 `json:"-"`
 
-	// StructureTimeframe 开仓所依据的已收线结构周期（例如 "15m"）。可选：给出时
-	// 系统校验该周期最后一根 K 线已收线，未收线则拒绝该开仓（Item #31 / A6）。
+	// StructureTimeframe 开仓所依据的已收线结构周期（例如 "15m"）。可选：缺省按策略默认
+	// 结构周期（15m）核验该周期最新已收盘 K 线有效存在。
 	StructureTimeframe string `json:"structure_timeframe,omitempty"`
+	// StructureClosedAt 开仓所依据的已收盘 K 线收线时间（如 "2026-12-22T13:15:00Z"）。
+	// 可选：提供时必须匹配目标周期最新已收盘 K 线的收线时间。
+	StructureClosedAt string `json:"structure_closed_at,omitempty"`
 	// Invalidation 证伪条件原文（开仓时持久化，进入后续每一轮；Item #31 / A5）。
 	Invalidation string `json:"invalidation,omitempty"`
 
@@ -233,9 +263,15 @@ type FullDecision struct {
 	// SkippedReason is set when the engine returned without calling the model
 	// (for example no market data and no positions to manage).
 	SkippedReason string `json:"skipped_reason,omitempty"`
-	// ModelUsage 本次逻辑调用的 provider 用量与请求留痕（Item #31 / A8）；
+	// ModelUsage 本次逻辑调用（聚合全部轮次）的 provider 用量与请求留痕（Item #31 / A8）；
 	// nil 表示没有发起模型调用。
 	ModelUsage *ModelUsage `json:"model_usage,omitempty"`
+	// ToolTrace records bounded read-only tool calls executed during this decision cycle.
+	ToolTrace []store.ToolTraceEntry `json:"tool_trace,omitempty"`
+	// HarnessSummary aggregates multi-round bounded decision loop telemetry.
+	HarnessSummary *store.HarnessRunSummary `json:"harness_summary,omitempty"`
+	// MemoryUpdates holds optional validated cross-cycle thesis updates emitted by the model.
+	MemoryUpdates []MemoryUpdate `json:"memory_updates,omitempty"`
 	// PromptBudget 是本次渲染 prompt 与输出预算的实际运行时判定结果。
 	// 即使预算检查失败也会返回，供 trader 记录最近一次真实输入规模，
 	// 模型能力缩窗检查（A3-01）用它覆盖持仓/订单等配置级估算看不到的部分。

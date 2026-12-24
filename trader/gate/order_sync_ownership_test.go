@@ -66,14 +66,15 @@ func openPositionCount(t *testing.T, st *store.Store, traderID, symbol, side str
 func TestSyncAttributesOnlyAITraderOpens(t *testing.T) {
 	gt, st, _ := syncHarness(t,
 		myTrade(1, "DOGE_USDT", "t-nofx-ai", "17", "0"),             // 本 trader 的随单保护开仓
-		myTrade(2, "ETH_USDT", "t-nofx", "0.1", "0"),                // 助手手动下单
+		myTrade(2, "ETH_USDT", "t-nofx", "0.1", "0"),                // 旧助手/网格下单
 		myTrade(3, "SOL_USDT", "app", "1", "0"),                     // 用户在 App 里手动开仓
 		myTrade(4, "XRP_USDT", "ao-2125517580666933248", "10", "0"), // 其他工具的自动跟踪单
+		myTrade(5, "BTC_USDT", "t-nofx-manual", "0.01", "0"),        // 交互式助手手动保护开仓（严禁认领）
 	)
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
 
 	assert.Equal(t, 1, openPositionCount(t, st, "trader-1", "DOGEUSDT", "LONG"), "AI trader 的开仓建立持仓记录")
-	for _, symbol := range []string{"ETHUSDT", "SOLUSDT", "XRPUSDT"} {
+	for _, symbol := range []string{"ETHUSDT", "SOLUSDT", "XRPUSDT", "BTCUSDT"} {
 		assert.Equal(t, 0, openPositionCount(t, st, "trader-1", symbol, "LONG"),
 			"%s 不是本 trader 开出的仓位，不能记到它名下", symbol)
 		orders, err := st.Order().GetTraderOrders("trader-1", 50)

@@ -85,7 +85,7 @@ func EstimateStrategyPromptTokensWithContext(cfg *store.StrategyConfig, live *Pr
 	}
 	engine := NewStrategyEngine(&normalized)
 	systemPrompt := engine.BuildSystemPrompt(10000, "balanced")
-	userPrompt := engine.BuildUserPrompt(ctx)
+	userPrompt := RenderCompactUserPrompt(ctx, &normalized, nil, DefaultCompactRecentBars)
 	inputTokens := store.EstimatePromptTokens(systemPrompt, userPrompt)
 	return StrategyPromptEstimate{
 		InputTokens: inputTokens,
@@ -211,11 +211,10 @@ func buildSyntheticStrategyContext(cfg *store.StrategyConfig, live *PromptLiveCo
 		ctx.MarketEnv = syntheticMarketEnvSnapshot()
 	}
 
-	// A4-03: the runtime fetches position symbols and renders a full market
-	// block for EACH position. Candidates that are also positions are skipped by
-	// BuildUserPrompt, so the block count follows the positions list. Build a
-	// block for every extra position symbol and let the production renderer
-	// handle the skip/duplicate semantics.
+	// A4-03: the runtime fetches position symbols and renders a compact market
+	// summary for EACH symbol in MarketDataMap (deduplicated by map key). Build a
+	// block for every extra position symbol so live positions outside the
+	// candidate set are counted accurately.
 	if live != nil && len(live.Positions) > 0 {
 		for i, position := range live.Positions {
 			symbol := market.Normalize(position.Symbol)
@@ -505,7 +504,8 @@ func positionInfoFromStore(pos *store.TraderPosition, nowMs int64) PositionInfo 
 		StopLoss:                      0,
 		TakeProfit:                    0,
 		ProtectionUnavailableReason:   "gate estimate: live protection not queried",
-		ProtectionConfirmed:           false,
+		ProtectionStatus:              ProtectionStatusNotCaptured,
+		ProtectionCoverageValid:       false,
 		OriginalReason:                pos.EntryReason,
 		Invalidation:                  pos.Invalidation,
 		EntryStructure:                pos.EntryStructure,

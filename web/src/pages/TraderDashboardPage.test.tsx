@@ -152,34 +152,52 @@ function renderPage(
 }
 
 describe('TraderDashboardPage', () => {
-  it('puts the trader switcher in the shell header slot', async () => {
-    const slot = document.createElement('div')
-    slot.id = 'dash-header-slot'
-    document.body.appendChild(slot)
-    try {
-      const { onTraderSelect } = renderPage()
-
-      await waitFor(() => expect(slot.textContent).toContain('Alpha'))
-      const switcher = within(slot).getByRole('group', {
-        name: 'Switch trader',
-      })
-      fireEvent.click(within(switcher).getByText('Alpha'))
-      fireEvent.click(await screen.findByText('Beta'))
-
-      expect(onTraderSelect).toHaveBeenCalledWith('t2')
-    } finally {
-      slot.remove()
-    }
-  })
-
-  it('keeps the trader switcher on the page when the shell has no header slot', async () => {
+  it('renders the trader switcher inline beside the trader name and never uses a header portal slot', async () => {
     const { onTraderSelect } = renderPage()
 
-    const switcher = screen.getByRole('group', { name: 'Switch trader' })
+    const heading = screen.getByRole('heading', { level: 2, name: /Alpha/ })
+    const switcher = within(heading).getByRole('group', {
+      name: 'Switch trader',
+    })
     fireEvent.click(within(switcher).getByText('Alpha'))
     fireEvent.click(await screen.findByText('Beta'))
 
     expect(onTraderSelect).toHaveBeenCalledWith('t2')
+    expect(document.getElementById('dash-header-slot')).toBeNull()
+  })
+
+  it('shows real runtime and protection monitor state instead of static online text', () => {
+    renderPage({
+      status: {
+        ...status,
+        is_running: true,
+        protection_monitor: {
+          state: 'degraded',
+          ws_state: 'disconnected',
+          reconcile_interval_ms: 20000,
+          last_reconcile_at_ms: 1760000000000,
+          consecutive_read_errors: 2,
+          open_blocked: true,
+          open_block_reason: 'protection unreadable',
+          alert_level: 'critical',
+        },
+      },
+    })
+
+    const bar = screen.getByTestId('dashboard-status-bar')
+    expect(bar.textContent).not.toContain('SYSTEM_STATUS::ONLINE')
+    expect(bar.textContent).toContain('RUNNING')
+    expect(bar.textContent).toContain('PROT: degraded (WS:disconnected)')
+    expect(bar.textContent).toContain('OPENS BLOCKED: protection unreadable')
+  })
+
+  it('uses an equal-height 65/35 main workspace grid on desktop', () => {
+    renderPage()
+    const grid = screen.getByTestId('dashboard-main-grid')
+    expect(grid.className).toContain(
+      'lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)]'
+    )
+    expect(grid.className).toContain('lg:h-[620px]')
   })
 
   it('keeps the local panels and the four account metrics', () => {

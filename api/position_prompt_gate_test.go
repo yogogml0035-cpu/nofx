@@ -127,22 +127,22 @@ func TestStrategyEstimateIncludesBoundTraderPositions(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var estimate store.TokenEstimate
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &estimate))
-	require.Greater(t, estimate.PromptTotal, 500_000, "3 positions must add market blocks to the save estimate")
+	noPosEstimate := kernel.EstimateStrategyPromptTokens(&cfg)
+	require.Greater(t, estimate.PromptTotal, noPosEstimate.InputTokens, "3 positions must increase compact prompt estimate")
 	require.NotEmpty(t, estimate.ModelLimits)
-	require.Greater(t, estimate.ModelLimits[0].Required, 500_000)
+	require.Greater(t, estimate.ModelLimits[0].Required, noPosEstimate.InputTokens+10_000)
 	require.Equal(t, store.PromptBasisRenderedWithLiveContext, estimate.PromptBasis,
 		"a rendered-dominated basis keeps the rendered label")
 	require.Zero(t, estimate.ObservedInputTokens)
 }
 
-// A4-03: start gate counts live positions; 400K/420K block, 1M allows for the
-// 352K shape with 3 positions.
+// A4-03: start gate counts live positions; tight 16.5K blocks 3 positions while 128K allows.
 func TestStartGateCountsPositionMarketBlocks(t *testing.T) {
 	s := newHotReloadEnv(t)
-	createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
-	createHotModel(t, s, "big", "Big 1M", "qwen", 1_000_000, 65_536)
+	createHotModel(t, s, "winTight", "Win 16.5K", "deepseek", 16_500, 12_000)
+	createHotModel(t, s, "big", "Big 128K", "qwen", 128_000, 65_536)
 	createStrategy352(t, s, "strategy-352")
-	bindTraderToStrategy352(t, s, "trader-400", "win400", "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-400", "winTight", "strategy-352")
 	bindTraderToStrategy352(t, s, "trader-1m", "big", "strategy-352")
 	for _, id := range []string{"trader-400", "trader-1m"} {
 		insertOpenPosition(t, s, id, "BTCUSDT", 0)
@@ -161,12 +161,12 @@ func TestStartGateCountsPositionMarketBlocks(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
-// A4-03: 10 open positions + recent closed orders exceed 1M for a 352K strategy.
+// A4-03: 10 open positions + 50 closed orders exceed a tight 17.5K window while fitting 128K.
 func TestStartGateBlocksTenPositionsOnOneMillion(t *testing.T) {
 	s := newHotReloadEnv(t)
-	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	createHotModel(t, s, "tight", "Tight 17.5K", "deepseek", 17_500, 12_000)
 	createStrategy352(t, s, "strategy-352")
-	bindTraderToStrategy352(t, s, "trader-ten", "big", "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-ten", "tight", "strategy-352")
 	for i := 0; i < 10; i++ {
 		symbol := "BTCUSDT"
 		if i%2 == 1 {
@@ -185,8 +185,7 @@ func TestStartGateBlocksTenPositionsOnOneMillion(t *testing.T) {
 	require.Contains(t, w.Body.String(), "trader.start.token_over_limit")
 }
 
-// A4-03 + A3-01: a running trader with 3 positions on a 1M model cannot be
-// shrunk to 400K; the old fourth-round check ignored position blocks.
+// A4-03 + A3-01: a running trader with 3 positions cannot be shrunk to a window that only fits no positions.
 func TestModelShrinkCountsRunningTraderPositions(t *testing.T) {
 	s := newHotReloadEnv(t)
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
@@ -199,9 +198,9 @@ func TestModelShrinkCountsRunningTraderPositions(t *testing.T) {
 	loadHotTraders(t, s)
 	waitTraderRunning(t, s, "trader-pos")
 
-	small := 400_000
+	small, smallOut := 16_500, 12_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
-		modelPayloadForce("big", &small, nil, false), nil)
+		modelPayloadForce("big", &small, &smallOut, false), nil)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
 	require.Contains(t, w.Body.String(), `"position_count":3`)
@@ -246,9 +245,9 @@ func TestStrategySaveUsesBoundTraderPositionBlocks(t *testing.T) {
 	})
 	t.Run("400K blocked", func(t *testing.T) {
 		s := newHotReloadEnv(t)
-		createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
+		createHotModel(t, s, "winTight", "Win 16.5K", "deepseek", 16_500, 12_000)
 		createStrategy352(t, s, "strategy-352")
-		bindTraderToStrategy352(t, s, "trader-pos", "win400", "strategy-352")
+		bindTraderToStrategy352(t, s, "trader-pos", "winTight", "strategy-352")
 		for i, symbol := range []string{"BTCUSDT", "ETHUSDT", "BTCUSDT"} {
 			insertOpenPosition(t, s, "trader-pos", symbol, i)
 		}
@@ -259,28 +258,28 @@ func TestStrategySaveUsesBoundTraderPositionBlocks(t *testing.T) {
 			TokenEstimate store.TokenEstimate `json:"token_estimate"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rejection))
-		require.Greater(t, rejection.TokenEstimate.PromptTotal, 500_000)
+		require.Greater(t, rejection.TokenEstimate.PromptTotal, 6_500)
 		require.NotEmpty(t, rejection.TokenEstimate.ModelLimits)
-		require.Greater(t, rejection.TokenEstimate.ModelLimits[0].Required, 500_000)
+		require.Greater(t, rejection.TokenEstimate.ModelLimits[0].Required, 16_500)
 	})
 }
 
-// A4-03: per-model bases. A position-heavy 1M trader must not block a 400K
-// model whose own trader has no positions; adding positions to the 400K trader
+// A4-03: per-model bases. A position-heavy 1M trader must not block a tight
+// model whose own trader has no positions; adding positions to that trader
 // must warn only on that model.
 func TestStrategySaveUsesPerModelPositionBasis(t *testing.T) {
 	s := newHotReloadEnv(t)
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
-	createHotModel(t, s, "win400", "Win 400K", "deepseek", 400_000, 65_536)
+	createHotModel(t, s, "winTight", "Win 16.5K", "deepseek", 16_500, 12_000)
 	createStrategy352(t, s, "strategy-352")
 	bindTraderToStrategy352(t, s, "trader-1m", "big", "strategy-352")
-	bindTraderToStrategy352(t, s, "trader-400", "win400", "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-400", "winTight", "strategy-352")
 	for i, symbol := range []string{"BTCUSDT", "ETHUSDT", "BTCUSDT"} {
 		insertOpenPosition(t, s, "trader-1m", symbol, i)
 	}
 
 	w := updateStrategyViaAPI(t, s, "strategy-352", estimateScenarioConfig())
-	require.Equal(t, http.StatusOK, w.Code, "position-heavy 1M trader must not block the position-free 400K model: %s", w.Body.String())
+	require.Equal(t, http.StatusOK, w.Code, "position-heavy 1M trader must not block the position-free 16.5K model: %s", w.Body.String())
 	var saved struct {
 		Warnings []string `json:"warnings"`
 	}
@@ -294,7 +293,7 @@ func TestStrategySaveUsesPerModelPositionBasis(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &saved))
 	require.Len(t, saved.Warnings, 1)
-	require.Contains(t, saved.Warnings[0], "Win 400K")
+	require.Contains(t, saved.Warnings[0], "Win 16.5K")
 	require.NotContains(t, saved.Warnings[0], "Big 1M")
 }
 

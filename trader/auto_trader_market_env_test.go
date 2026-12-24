@@ -40,13 +40,12 @@ func TestUnavailableSnapshotRendersPlaceholder(t *testing.T) {
 
 	snap := at.fetchMarketEnvSnapshot(ctx, cfg)
 
-	engine := kernel.NewStrategyEngine(&store.StrategyConfig{
+	decisionCtx := &kernel.Context{MarketEnv: snap}
+	out := kernel.RenderCompactUserPrompt(decisionCtx, &store.StrategyConfig{
 		StrategyType:  "ai_trading",
 		Language:      "zh",
 		MarketContext: cfg,
-	})
-	decisionCtx := &kernel.Context{MarketEnv: snap}
-	out := engine.BuildUserPrompt(decisionCtx)
+	}, nil, kernel.DefaultCompactRecentBars)
 
 	if !strings.Contains(out, "[数据暂不可用]") {
 		t.Fatalf("prompt must contain unavailable placeholder, got: %s", out)

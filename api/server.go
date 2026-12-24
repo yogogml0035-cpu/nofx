@@ -597,12 +597,9 @@ func (s *Server) getTraderFromQuery(c *gin.Context) (*manager.TraderManager, str
 	userID := c.GetString("user_id")
 	traderID := c.Query("trader_id")
 
-	// Ensure user's traders are loaded into memory.
-	if err := s.traderManager.LoadUserTradersFromStore(s.store, userID); err != nil {
-		logger.Infof("⚠️ Failed to load traders for user %s: %v", userID, err)
-	}
-
-	// Resolve strictly from the caller's own trader list.
+	// Resolve strictly from the caller's own trader list first so ownership is
+	// always enforced without scanning AI models/exchanges or taking the manager
+	// write lock on hot read paths when the trader is already loaded in memory.
 	userTraders, err := s.store.Trader().List(userID)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to load traders for this account: %w", err)
@@ -611,18 +608,27 @@ func (s *Server) getTraderFromQuery(c *gin.Context) (*manager.TraderManager, str
 		return nil, "", fmt.Errorf("No available traders")
 	}
 
+	resolvedID := ""
 	if traderID == "" {
-		// No trader_id specified — default to the caller's first trader.
-		return s.traderManager, userTraders[0].ID, nil
-	}
-
-	// A trader_id was supplied — it must belong to the caller.
-	for _, t := range userTraders {
-		if t.ID == traderID {
-			return s.traderManager, traderID, nil
+		resolvedID = userTraders[0].ID
+	} else {
+		for _, t := range userTraders {
+			if t.ID == traderID {
+				resolvedID = traderID
+				break
+			}
 		}
 	}
-	return nil, "", fmt.Errorf("trader not found for this account")
+	if resolvedID == "" {
+		return nil, "", fmt.Errorf("trader not found for this account")
+	}
+
+	if _, err := s.traderManager.GetTrader(resolvedID); err != nil {
+		if loadErr := s.traderManager.LoadUserTradersFromStore(s.store, userID); loadErr != nil {
+			logger.Infof("⚠️ Failed to load traders for user %s: %v", userID, loadErr)
+		}
+	}
+	return s.traderManager, resolvedID, nil
 }
 
 // authMiddleware JWT authentication middleware

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { DecisionCard } from './DecisionCard'
 import type { DecisionRecord } from '../../types'
 
@@ -168,5 +168,131 @@ describe('DecisionCard local fields', () => {
 
     expect(screen.getByText(/56013526826240752/)).toBeDefined()
     expect(screen.getByText('Applied (read back)')).toBeDefined()
+  })
+})
+
+describe('DecisionCard semantic status and details drawer', () => {
+  it('distinguishes wait, executed, partial_failed, and failed cycles', () => {
+    const { rerender } = render(
+      <DecisionCard
+        language="en"
+        decision={{
+          ...baseDecision,
+          decisions: [
+            {
+              action: 'wait',
+              symbol: 'BTCUSDT',
+              quantity: 0,
+              leverage: 0,
+              price: 0,
+              order_id: 0,
+              timestamp: '2026-11-25T08:00:00Z',
+              success: true,
+            },
+          ],
+        }}
+      />
+    )
+    expect(screen.getByText('Wait')).toBeDefined()
+    expect(screen.queryByText('Executed')).toBeNull()
+
+    rerender(
+      <DecisionCard
+        language="en"
+        decision={{
+          ...baseDecision,
+          decisions: [
+            {
+              action: 'open_long',
+              symbol: 'BTCUSDT',
+              quantity: 0.01,
+              leverage: 5,
+              price: 95000,
+              stop_loss: 93000,
+              take_profit: 99000,
+              order_id: 1,
+              timestamp: '2026-11-25T08:00:00Z',
+              success: true,
+            },
+            {
+              action: 'open_short',
+              symbol: 'ETHUSDT',
+              quantity: 0.1,
+              leverage: 5,
+              price: 3500,
+              order_id: 2,
+              timestamp: '2026-11-25T08:00:00Z',
+              success: false,
+              error: 'rejected',
+            },
+          ],
+        }}
+      />
+    )
+    expect(screen.getByText('Partial failure')).toBeDefined()
+
+    rerender(
+      <DecisionCard
+        language="en"
+        decision={{
+          ...baseDecision,
+          success: false,
+          error_message: 'timeout',
+        }}
+      />
+    )
+    expect(screen.getByText('Failed')).toBeDefined()
+  })
+
+  it('keeps long prompts and tool traces inside the on-demand drawer', () => {
+    render(
+      <DecisionCard
+        language="en"
+        decision={{
+          ...baseDecision,
+          system_prompt: 'LONG_SYSTEM_PROMPT_BODY',
+          input_prompt: 'COMPACT_INPUT_BODY',
+          cot_trace: 'THINKING_BODY',
+          raw_response: 'RAW_RESPONSE_BODY',
+          tool_trace: [
+            {
+              tool_call_id: 'tc1',
+              round: 1,
+              tool_name: 'get_closed_klines_slice',
+              arguments: '{"symbol":"BTCUSDT","timeframe":"15m"}',
+              result_summary: '{"returned_count":10}',
+              duration_ms: 12,
+              timestamp: '2026-12-23T09:00:00Z',
+            },
+          ],
+          harness_summary: {
+            rounds: 2,
+            tool_calls: 1,
+            prompt_tokens: 1200,
+            completion_tokens: 180,
+            total_tokens: 1380,
+            cached_tokens: 400,
+            reasoning_tokens: 50,
+            compact_input_chars: 5100,
+            duration_ms: 2100,
+            decision_kind: 'wait',
+          },
+        }}
+      />
+    )
+
+    expect(screen.queryByText('LONG_SYSTEM_PROMPT_BODY')).toBeNull()
+    expect(screen.queryByText('get_closed_klines_slice')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
+    expect(screen.getByRole('dialog')).toBeDefined()
+    expect(screen.getByText('LONG_SYSTEM_PROMPT_BODY')).toBeDefined()
+    expect(screen.getByText('COMPACT_INPUT_BODY')).toBeDefined()
+    expect(screen.getByText('THINKING_BODY')).toBeDefined()
+    expect(screen.getByText('RAW_RESPONSE_BODY')).toBeDefined()
+    expect(screen.getByText(/get_closed_klines_slice/)).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close details' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

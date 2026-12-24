@@ -120,7 +120,7 @@ func TestPromptDocumentsPartialClose(t *testing.T) {
 			if !strings.Contains(prompt, tc.wantFull) {
 				t.Fatalf("system prompt does not document the 100%% full-close rule")
 			}
-			if !strings.Contains(prompt, "Partial Close: available") {
+			if !strings.Contains(prompt, "partial_close=available") {
 				t.Fatalf("system prompt does not reference the position partial-close marker")
 			}
 			if !strings.Contains(prompt, "\"close_percent\": 50") {
@@ -132,7 +132,6 @@ func TestPromptDocumentsPartialClose(t *testing.T) {
 
 func TestUserPromptMarksPartialCloseAvailability(t *testing.T) {
 	cfg := store.GetDefaultStrategyConfig("en")
-	engine := NewStrategyEngine(&cfg)
 	ctx := &Context{
 		CurrentTime: "2026-11-25 12:00",
 		Account: AccountInfo{
@@ -154,11 +153,11 @@ func TestUserPromptMarksPartialCloseAvailability(t *testing.T) {
 		},
 	}
 
-	prompt := engine.BuildUserPrompt(ctx)
-	if !strings.Contains(prompt, "Partial Close: available") {
+	prompt := RenderCompactUserPrompt(ctx, &cfg, nil, DefaultCompactRecentBars)
+	if !strings.Contains(prompt, "partial_close=available") {
 		t.Fatalf("DOGE position is not marked available:\n%s", prompt)
 	}
-	if !strings.Contains(prompt, "Partial Close: unavailable (position is a single size step)") {
+	if !strings.Contains(prompt, "partial_close=unavailable (position is a single size step)") {
 		t.Fatalf("ETH position is not marked unavailable with the reason:\n%s", prompt)
 	}
 	if !strings.Contains(prompt, "close_long_partial / close_short_partial") {

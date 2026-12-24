@@ -44,6 +44,7 @@ type gateMock struct {
 
 	// 条件单（price_orders）：创建/撤销的失败注入与“看似成功但列表不生效”的场景
 	priceOrderBodies       []map[string]interface{} // POST /price_orders 的请求体
+	priceOrderListFail     *gateAPIFailure          // 非 nil 时 GET /price_orders 返回这个错误
 	priceOrderFail         *gateAPIFailure          // 非 nil 时 POST /price_orders 返回这个错误
 	priceOrderFailAtPrice  string                   // 非空时仅该触发价的创建请求失败（用于"新单被拒、旧价可恢复"）
 	omitPlacedPriceAtPrice string                   // 非空时仅该触发价的新单不进入列表
@@ -152,6 +153,13 @@ func positionLevelTriggerOrder(id int64, contract, side, kind string) map[string
 	price := "0.48"
 	if kind == "TP" {
 		price = "0.65"
+	}
+	if side == "SHORT" {
+		if kind == "TP" {
+			price = "0.48"
+		} else {
+			price = "0.65"
+		}
 	}
 	return map[string]interface{}{
 		"id": id, "order_type": orderType, "status": "open",
@@ -268,6 +276,8 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Unlock()
 		writeObj(resp)
+	case r.Method == http.MethodGet && path == "/futures/usdt/orders":
+		writeObj([]map[string]interface{}{})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/futures/usdt/orders/"):
 		id := strings.TrimPrefix(path, "/futures/usdt/orders/")
 		if order, ok := m.orderByID[id]; ok {
@@ -279,6 +289,7 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 		contract := r.URL.Query().Get("contract")
 		status := r.URL.Query().Get("status")
 		m.mu.Lock()
+		listFail := m.priceOrderListFail
 		source := m.priceOrders
 		if status == "finished" {
 			source = m.finishedPriceOrders
@@ -292,6 +303,12 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 			orders = append(orders, order)
 		}
 		m.mu.Unlock()
+		if listFail != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(listFail.status)
+			fmt.Fprintf(w, `{"label":%q,"message":%q}`, listFail.label, listFail.message)
+			return
+		}
 		writeObj(orders)
 	case r.Method == http.MethodGet && path == "/futures/usdt/account_book":
 		contract := r.URL.Query().Get("contract")

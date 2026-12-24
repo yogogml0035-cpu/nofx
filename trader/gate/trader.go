@@ -30,6 +30,20 @@ type GateTrader struct {
 	positionsCacheMutex sync.RWMutex
 	cacheDuration       time.Duration
 	contractSpecs       contractSpecCache
+	cachedUserID        string
+	userIDMu            sync.Mutex
+	amendUnsupportedAt  time.Time
+	amendUnsupportedMu  sync.Mutex
+	feeCache            map[string]cachedContractFee
+	feeCacheMu          sync.RWMutex
+	wsURL               string // optional override for tests; defaults to Gate Futures USDT WS v4
+}
+
+type cachedContractFee struct {
+	taker     float64
+	maker     float64
+	fetchedAt time.Time
+	ttl       time.Duration
 }
 
 // parseRequiredSize 解析 Gate 必然返回的数量字段（SDK 以字符串给出，小数张合约带小数部分）
@@ -61,9 +75,17 @@ func parseOptionalRat(field, raw string) (*big.Rat, error) {
 func NewGateTrader(apiKey, secretKey string) *GateTrader {
 	config := gateapi.NewConfiguration()
 	config.AddDefaultHeader("X-Gate-Channel-Id", "nofx")
+	config.AddDefaultHeader("X-Gate-Size-Decimal", "1")
 	// The SDK default HTTP client has no timeout — a hung connection would
-	// stall the trading loop indefinitely.
-	config.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+	// stall the trading loop indefinitely. Pool idle connections across cycles.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 32
+	transport.MaxIdleConnsPerHost = 16
+	transport.IdleConnTimeout = 90 * time.Second
+	config.HTTPClient = &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: transport,
+	}
 	client := gateapi.NewAPIClient(config)
 
 	ctx := context.WithValue(context.Background(),
@@ -118,3 +140,5 @@ var _ types.Trader = (*GateTrader)(nil)
 
 // 能力接口漂移必须在编译期暴露，不能静默退化为“不可分批”
 var _ types.PartialCloser = (*GateTrader)(nil)
+var _ types.FeeRateProvider = (*GateTrader)(nil)
+var _ types.TrailingStopManager = (*GateTrader)(nil)

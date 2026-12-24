@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"time"
 
 	"nofx/logger"
 	"nofx/market"
@@ -21,8 +22,7 @@ import (
 const MaxLossPercentOfPrincipal = 2.0
 
 // DefaultStructureTimeframe 是现行短线策略判断结构所用的周期（15M，见业务合同 A6）。
-// 模型未声明 structure_timeframe 时按该周期校验最后一根必须已收线，不能退化为“不检查”；
-// 声明了其他周期则以声明值为准。
+// 模型未声明 structure_timeframe 时按该周期核验该周期最新已收盘 K 线有效存在。
 const DefaultStructureTimeframe = "15m"
 
 // DecisionSizing 一次决策的金额与价格输入。
@@ -36,9 +36,9 @@ type DecisionSizing struct {
 	AltcoinLeverage int
 	Prices          map[string]float64 // symbol → 当前价
 	Positions       []PositionInfo     // 本轮持仓快照
-	// ClosedBars symbol → 周期（小写）→ 最后一根状态（closed/open/unknown）。
-	// 开仓声明 structure_timeframe 时用它做确定性已收线资格检查（Item #31 / A6）。
-	ClosedBars map[string]map[string]string
+	// ClosedStructures symbol → 周期（小写）→ 已收盘结构证据（market.ClosedBarEvidence）。
+	// 开仓时校验目标周期存在有效已收盘 K 线及（如提供）匹配的收线时间戳。
+	ClosedStructures map[string]map[string]market.ClosedBarEvidence
 }
 
 // normalizeClosedBarSymbol 与 MarketDataMap 的键一致（大写、去分隔符、补 USDT）。
@@ -53,16 +53,18 @@ func normalizeClosedBarSymbol(symbol string) string {
 // 目标持仓必须存在且当前保护可读。
 func validateDecision(d *Decision, sizing DecisionSizing) error {
 	validActions := map[string]bool{
-		"open_long":           true,
-		"open_short":          true,
-		"close_long":          true,
-		"close_short":         true,
-		"close_long_partial":  true,
-		"close_short_partial": true,
-		"update_stop_loss":    true,
-		"update_take_profit":  true,
-		"hold":                true,
-		"wait":                true,
+		"open_long":            true,
+		"open_short":           true,
+		"close_long":           true,
+		"close_short":          true,
+		"close_long_partial":   true,
+		"close_short_partial":  true,
+		"update_stop_loss":     true,
+		"update_take_profit":   true,
+		"set_trailing_stop":    true,
+		"cancel_trailing_stop": true,
+		"hold":                 true,
+		"wait":                 true,
 	}
 
 	if !validActions[d.Action] {
@@ -88,26 +90,16 @@ func validateDecision(d *Decision, sizing DecisionSizing) error {
 		return validateProtectionUpdate(d, sizing)
 	}
 
+	if d.Action == "set_trailing_stop" || d.Action == "cancel_trailing_stop" {
+		return validateTrailingStop(d, sizing)
+	}
+
 	if d.Action != "open_long" && d.Action != "open_short" {
 		return nil
 	}
 
-	// 已收线资格（Item #31 / A6）：开仓声明所依据的结构周期时，该周期最后一根必须已收线；
-	// 未收线（将成未成）按现行规则等待，拒绝进入交易所。模型未声明时按现行策略结构周期
-	// 15M 校验——「不声明即跳过」会让 A6 的确定性资格门在生产路径失效。
-	tf := strings.ToLower(strings.TrimSpace(d.StructureTimeframe))
-	if tf == "" {
-		tf = DefaultStructureTimeframe
-	}
-	states := sizing.ClosedBars[normalizeClosedBarSymbol(d.Symbol)]
-	state, ok := states[tf]
-	if !ok || state == "" || state == "unknown" {
-		return fmt.Errorf("unclosed_structure:%s: %s has no verifiable closed-bar state for timeframe %s in this snapshot; waiting for a confirmed closed structure",
-			tf, d.Symbol, tf)
-	}
-	if state != "closed" {
-		return fmt.Errorf("unclosed_structure:%s: %s last bar of %s is %s, not closed; the current strategy waits for the right-side confirmation instead of entering on a forming bar",
-			tf, d.Symbol, tf, state)
+	if err := validateOpenStructureEvidence(d, sizing); err != nil {
+		return err
 	}
 
 	// Asset tiering for the leverage limit:
@@ -345,7 +337,12 @@ func validateProtectionUpdate(d *Decision, sizing DecisionSizing) error {
 	if !ok {
 		return fmt.Errorf("%s has no open position; cannot %s", d.Symbol, d.Action)
 	}
-	if !finitePositive(pos.StopLoss) || !finitePositive(pos.TakeProfit) {
+	// Allow update_take_profit specifically when protection is confirmed sl_only
+	// (SL active & covering position, only TP missing) so the model can heal back to both_active.
+	allowSLOnlyTPRestore := d.Action == "update_take_profit" &&
+		pos.ProtectionStatus == ProtectionStatusSLOnly &&
+		finitePositive(pos.StopLoss)
+	if !allowSLOnlyTPRestore && (!finitePositive(pos.StopLoss) || !finitePositive(pos.TakeProfit)) {
 		reason := strings.TrimSpace(pos.ProtectionUnavailableReason)
 		if reason == "" {
 			reason = "stop loss or take profit is not readable"
@@ -387,6 +384,44 @@ func validateProtectionUpdate(d *Decision, sizing DecisionSizing) error {
 	return nil
 }
 
+// validateTrailingStop 校验原生服务端追踪止损决策：目标持仓必须存在；
+// set_trailing_stop 要求持仓已具备有效硬止损（安全不变量：追踪止损绝不替代硬止损），
+// 回调比例在 [0.2, 10.0]%，激活价（若提供）位于硬止损的盈利一侧。
+func validateTrailingStop(d *Decision, sizing DecisionSizing) error {
+	pos, ok := positionForSymbol(sizing.Positions, d.Symbol)
+	if !ok {
+		return fmt.Errorf("%s has no open position; cannot %s", d.Symbol, d.Action)
+	}
+	if d.Action == "cancel_trailing_stop" {
+		return nil
+	}
+	if !finitePositive(pos.StopLoss) {
+		return fmt.Errorf("cannot arm trailing stop on %s without verified active hard stop loss", d.Symbol)
+	}
+	if math.IsNaN(d.TrailingOffsetPct) || math.IsInf(d.TrailingOffsetPct, 0) ||
+		d.TrailingOffsetPct < 0.2 || d.TrailingOffsetPct > 10.0 {
+		return fmt.Errorf("trailing_offset_pct must be in [0.2, 10.0], got %v", d.TrailingOffsetPct)
+	}
+	switch strings.ToLower(strings.TrimSpace(d.TrailingPriceType)) {
+	case "", "mark", "last", "index":
+	default:
+		return fmt.Errorf("invalid trailing_price_type %q: must be mark, last, or index", d.TrailingPriceType)
+	}
+	if d.TrailingActivationPrice != 0 {
+		if !finitePositive(d.TrailingActivationPrice) {
+			return fmt.Errorf("trailing_activation_price must be positive or 0, got %v", d.TrailingActivationPrice)
+		}
+		short := strings.EqualFold(pos.Side, "short")
+		if !short && d.TrailingActivationPrice <= pos.StopLoss {
+			return fmt.Errorf("%s long trailing_activation_price %v must be above active hard stop loss %v", d.Symbol, d.TrailingActivationPrice, pos.StopLoss)
+		}
+		if short && d.TrailingActivationPrice >= pos.StopLoss {
+			return fmt.Errorf("%s short trailing_activation_price %v must be below active hard stop loss %v", d.Symbol, d.TrailingActivationPrice, pos.StopLoss)
+		}
+	}
+	return nil
+}
+
 // currentPrice 在 Prices 中找到决策标的的现价。模型偶尔把候选写成 "BTC"、
 // "BTC-USDT"、"BTC/USDT" 或小写；交易路径的 filterDecisionsToStrategyUniverse
 // 会把它们重写成候选里的规范符号后执行。校验用同一口径取价，否则一个变体就会让
@@ -413,4 +448,72 @@ func currentPrice(prices map[string]float64, symbol string) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+func validateOpenStructureEvidence(d *Decision, sizing DecisionSizing) error {
+	tf := strings.ToLower(strings.TrimSpace(d.StructureTimeframe))
+	if tf == "" {
+		tf = DefaultStructureTimeframe
+	}
+	evidence, ok := sizing.ClosedStructures[normalizeClosedBarSymbol(d.Symbol)][tf]
+	if !ok || evidence.Status != market.ClosedBarStatusClosed || evidence.CloseTimeMs <= 0 {
+		state := string(evidence.Status)
+		if !ok || state == "" {
+			state = "unavailable"
+		}
+		return fmt.Errorf(
+			"unclosed_structure:%s: %s has no verifiable closed bar for timeframe %s in this snapshot (status=%s); waiting for a confirmed closed structure",
+			tf, d.Symbol, tf, state)
+	}
+
+	rawClosedAt := strings.TrimSpace(d.StructureClosedAt)
+	if rawClosedAt == "" {
+		return nil
+	}
+
+	citedMs, err := parseStructureTimestamp(rawClosedAt)
+	if err != nil {
+		return fmt.Errorf(
+			"unclosed_structure:%s: %s invalid structure_closed_at %q (%v); must cite verified closed bar close time %s",
+			tf, d.Symbol, rawClosedAt, err, time.UnixMilli(evidence.CloseTimeMs).UTC().Format(time.RFC3339))
+	}
+	wantISO := time.UnixMilli(evidence.CloseTimeMs).UTC().Format(time.RFC3339)
+	citedISO := time.UnixMilli(citedMs).UTC().Format(time.RFC3339)
+	if citedMs > evidence.CloseTimeMs {
+		return fmt.Errorf(
+			"unclosed_structure:%s: %s structure_closed_at %s references an unclosed/forming bar after latest closed bar close time %s",
+			tf, d.Symbol, citedISO, wantISO)
+	}
+	if citedMs != evidence.CloseTimeMs {
+		return fmt.Errorf(
+			"unclosed_structure:%s: %s structure_closed_at %s does not match latest closed bar close time %s",
+			tf, d.Symbol, citedISO, wantISO)
+	}
+	return nil
+}
+
+func parseStructureTimestamp(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("empty timestamp")
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+		if n < 1_000_000_000_000 {
+			return n * 1000, nil
+		}
+		return n, nil
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05 UTC",
+		"2006-01-02 15:04 UTC",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+	} {
+		if parsed, err := time.Parse(layout, s); err == nil {
+			return parsed.UTC().UnixMilli(), nil
+		}
+	}
+	return 0, fmt.Errorf("unrecognized timestamp %q", raw)
 }

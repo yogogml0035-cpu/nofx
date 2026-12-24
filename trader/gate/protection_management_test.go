@@ -138,8 +138,108 @@ func TestPositionProtectionShortSide(t *testing.T) {
 	protection, err := gt.PositionProtection("DOGE_USDT", "SHORT")
 	require.NoError(t, err)
 	assert.True(t, protection.Known)
+	assert.Equal(t, types.ProtectionStatusBothActive, protection.Status)
+	assert.True(t, protection.CoverageValid)
 	assert.InDelta(t, 0.65, protection.StopLoss, 1e-9, "空头止损在上")
 	assert.InDelta(t, 0.48, protection.TakeProfit, 1e-9, "空头止盈在下")
+}
+
+func TestPositionProtectionCoverageAndWrongSideMatrix(t *testing.T) {
+	t.Run("tp_only missing stop loss", func(t *testing.T) {
+		mock := newGateMock()
+		mock.mu.Lock()
+		mock.positions = []map[string]interface{}{livePosition("DOGE_USDT", "17", "0.56")}
+		mock.priceOrders = []map[string]interface{}{positionLevelTriggerOrder(552, "DOGE_USDT", "LONG", "TP")}
+		mock.mu.Unlock()
+		gt := newLocalGateTrader(t, mock.handler)
+
+		p, err := gt.PositionProtection("DOGE_USDT", "LONG")
+		require.NoError(t, err)
+		assert.Equal(t, types.ProtectionStatusTPOnly, p.Status)
+		assert.False(t, p.Known)
+		assert.False(t, p.CoverageValid)
+		assert.Zero(t, p.StopLoss)
+		assert.InDelta(t, 0.65, p.TakeProfit, 1e-9)
+	})
+
+	t.Run("sl_only missing take profit", func(t *testing.T) {
+		mock := newGateMock()
+		mock.mu.Lock()
+		mock.positions = []map[string]interface{}{livePosition("DOGE_USDT", "17", "0.56")}
+		mock.priceOrders = []map[string]interface{}{positionLevelTriggerOrder(551, "DOGE_USDT", "LONG", "SL")}
+		mock.mu.Unlock()
+		gt := newLocalGateTrader(t, mock.handler)
+
+		p, err := gt.PositionProtection("DOGE_USDT", "LONG")
+		require.NoError(t, err)
+		assert.Equal(t, types.ProtectionStatusSLOnly, p.Status)
+		assert.False(t, p.Known)
+		assert.False(t, p.CoverageValid)
+		assert.InDelta(t, 0.48, p.StopLoss, 1e-9)
+		assert.Zero(t, p.TakeProfit)
+	})
+
+	t.Run("insufficient stop-loss quantity coverage yields tp_only", func(t *testing.T) {
+		mock := newGateMock()
+		mock.mu.Lock()
+		mock.positions = []map[string]interface{}{livePosition("DOGE_USDT", "17", "0.56")}
+		mock.priceOrders = []map[string]interface{}{
+			{
+				"id": 601, "order_type": "close-long-order", "status": "open",
+				"initial": map[string]interface{}{"contract": "DOGE_USDT", "size": -5, "price": "0", "tif": "ioc"},
+				"trigger": map[string]interface{}{"strategy_type": 0, "price_type": 0, "price": "0.48", "rule": PriceRuleLE},
+			},
+			positionLevelTriggerOrder(552, "DOGE_USDT", "LONG", "TP"),
+		}
+		mock.mu.Unlock()
+		gt := newLocalGateTrader(t, mock.handler)
+
+		p, err := gt.PositionProtection("DOGE_USDT", "LONG")
+		require.NoError(t, err)
+		assert.Equal(t, types.ProtectionStatusTPOnly, p.Status)
+		assert.False(t, p.CoverageValid)
+		assert.Contains(t, p.Reason, "stop-loss quantity coverage")
+		assert.Zero(t, p.StopLoss)
+	})
+
+	t.Run("wrong-side trigger price is excluded", func(t *testing.T) {
+		mock := newGateMock()
+		mock.mu.Lock()
+		mock.positions = []map[string]interface{}{livePosition("DOGE_USDT", "17", "0.56")}
+		mock.priceOrders = []map[string]interface{}{
+			{
+				"id": 602, "order_type": "close-long-position", "status": "open",
+				"initial": map[string]interface{}{"contract": "DOGE_USDT", "size": 0, "price": "0", "close": true, "tif": "ioc"},
+				"trigger": map[string]interface{}{"strategy_type": 0, "price_type": 0, "price": "0.70", "rule": PriceRuleLE},
+			},
+			positionLevelTriggerOrder(552, "DOGE_USDT", "LONG", "TP"),
+		}
+		mock.mu.Unlock()
+		gt := newLocalGateTrader(t, mock.handler)
+
+		p, err := gt.PositionProtection("DOGE_USDT", "LONG")
+		require.NoError(t, err)
+		assert.Equal(t, types.ProtectionStatusTPOnly, p.Status)
+		assert.Contains(t, p.Reason, "wrong side of market price")
+		assert.Zero(t, p.StopLoss)
+	})
+
+	t.Run("opposite-direction orders do not satisfy coverage", func(t *testing.T) {
+		mock := newGateMock()
+		mock.mu.Lock()
+		mock.positions = []map[string]interface{}{livePosition("DOGE_USDT", "17", "0.56")}
+		mock.priceOrders = []map[string]interface{}{
+			positionLevelTriggerOrder(701, "DOGE_USDT", "SHORT", "SL"),
+			positionLevelTriggerOrder(702, "DOGE_USDT", "SHORT", "TP"),
+		}
+		mock.mu.Unlock()
+		gt := newLocalGateTrader(t, mock.handler)
+
+		p, err := gt.PositionProtection("DOGE_USDT", "LONG")
+		require.NoError(t, err)
+		assert.Equal(t, types.ProtectionStatusMissing, p.Status)
+		assert.False(t, p.CoverageValid)
+	})
 }
 
 func TestUpdateProtectionStopLoss(t *testing.T) {

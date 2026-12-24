@@ -8,6 +8,7 @@ package gate
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"nofx/logger"
 	"nofx/trader/types"
 
+	"github.com/antihax/optional"
 	"github.com/gate/gateapi-go/v7"
 )
 
@@ -72,12 +74,16 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	if err != nil {
 		return types.ProtectedOpenResult{}, err
 	}
+	if err := spec.ValidateTradableForOpen(); err != nil {
+		return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+	}
 
-	// 开仓取价的唯一来源：Gate 最新价（D8）。名义价值换算与成交值都基于它。
-	price, err := t.GetMarketPrice(symbol)
+	// 开仓取价的唯一来源：Gate 最新价（D8），并在同一次 ticker 请求中顺带读取 BBO/标记价（零额外 HTTP）。
+	quotePx, err := t.getMarketQuote(symbol)
 	if err != nil {
 		return types.ProtectedOpenResult{}, err
 	}
+	price := quotePx.Last
 
 	quote, err := spec.SizeForNotional(price, req.NotionalUSD)
 	if err != nil {
@@ -95,12 +101,20 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		return types.ProtectedOpenResult{}, err
 	}
 
+	orderText := req.OrderText
+	if orderText == "" {
+		orderText = aiTraderOpenText
+	}
+	if orderText != aiTraderOpenText && orderText != manualOpenText {
+		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protected open order text %q: must be %q or %q", orderText, aiTraderOpenText, manualOpenText)
+	}
+
 	order := gateapi.FuturesOrder{
 		Contract:             symbol,
 		Size:                 signedSize,
 		Price:                "0", // 市价
 		Tif:                  "ioc",
-		Text:                 aiTraderOpenText, // 仓位归属依据：同步只为带这个备注的开仓成交建持仓记录（D40）
+		Text:                 orderText, // 仓位归属依据：同步只为 t-nofx-ai 建自动交易员持仓记录；t-nofx-manual 严格隔离（D40）
 		MarketOrderSlipRatio: slip,
 	}
 	// 保护不变量：随开仓单一并提交止损止盈；两价合法且分居两侧，触发方向由交易所按委托方向推导。
@@ -121,9 +135,54 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	if err := validateProtectionSides(side, price, slValue, tpValue); err != nil {
 		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
 	}
+	// BBO executable-price side guard (zero extra HTTP): prevents market IOC opens across a wide spread
+	// from filling already past their own attached SL or TP.
+	if side == "LONG" && quotePx.LowestAsk > 0 && quotePx.LowestAsk != price {
+		if err := validateProtectionSides(side, quotePx.LowestAsk, slValue, tpValue); err != nil {
+			return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection against live ask %v for %s: %w", quotePx.LowestAsk, symbol, err)
+		}
+	}
+	if side == "SHORT" && quotePx.HighestBid > 0 && quotePx.HighestBid != price {
+		if err := validateProtectionSides(side, quotePx.HighestBid, slValue, tpValue); err != nil {
+			return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection against live bid %v for %s: %w", quotePx.HighestBid, symbol, err)
+		}
+	}
+	// Pre-execution microstructure toxicity guards (zero extra HTTP — reuses same ticker quote):
+	// refuse market IOC opens into broken liquidity (>100 bps spread) or extreme mark/last dislocation (>2%).
+	// Never applied to closes or emergency exits.
+	if quotePx.HighestBid > 0 && quotePx.LowestAsk > quotePx.HighestBid {
+		spreadBps := (quotePx.LowestAsk - quotePx.HighestBid) / quotePx.HighestBid * 10000
+		if spreadBps > 100 {
+			return types.ProtectedOpenResult{}, fmt.Errorf(
+				"refusing to open %s: toxic bid-ask spread %.1f bps (bid=%v ask=%v, limit 100 bps)",
+				symbol, spreadBps, quotePx.HighestBid, quotePx.LowestAsk)
+		}
+	}
+	if quotePx.MarkPrice > 0 {
+		dislocationPct := math.Abs(price-quotePx.MarkPrice) / quotePx.MarkPrice * 100
+		if dislocationPct > 2.0 {
+			return types.ProtectedOpenResult{}, fmt.Errorf(
+				"refusing to open %s: extreme last-vs-mark dislocation %.2f%% (last=%v mark=%v, limit 2.0%%)",
+				symbol, dislocationPct, price, quotePx.MarkPrice)
+		}
+	}
 	// 校验放在任何有副作用的调用之前：无效保护直接拒绝开仓。
 	if err := ApplyAttachedTPSL(&order, side, slText, tpText); err != nil {
 		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
+	}
+
+	// Isolated-margin liquidation guard: ensure the stop loss triggers strictly BEFORE
+	// estimated forced liquidation under worst-case fill price (when contract maintenance_rate is present).
+	if req.Leverage >= 1 {
+		if worstEntry, wErr := worstCaseEntryPrice(price, side, slip); wErr == nil {
+			if !req.IsCrossMargin {
+				if err := spec.ValidateIsolatedLiquidationSafety(side, worstEntry, slValue, req.Leverage); err != nil {
+					return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+				}
+			} else if liqErr := spec.ValidateIsolatedLiquidationSafety(side, worstEntry, slValue, req.Leverage); liqErr != nil {
+				logger.Warnf("  [Gate] Cross-margin leverage warning for %s: %v", symbol, liqErr)
+			}
+		}
 	}
 
 	// 提交前按最坏成交价复核亏损上限（D34）：决策校验用的是取数时刻的 K 线收盘价，模型调用
@@ -143,6 +202,9 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		}
 	}
 
+	if err := spec.ValidateLeverage(req.Leverage); err != nil {
+		return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+	}
 	// 保证金模式与杠杆按 trader 的设置一并生效并读回，失败不开仓（D38）。
 	// 不显式设置时首次建仓的合约会落到全仓最大杠杆（W2/W3 实测），设置没有生效就不能开仓。
 	if err := t.ApplyMarginSettings(symbol, req.IsCrossMargin, req.Leverage); err != nil {
@@ -152,7 +214,8 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	logger.Infof("  [Gate] OpenProtected: side=%s, contract=%s, size=%s, sl=%s, tp=%s, slip=%s",
 		side, symbol, order.Size, slText, tpText, slipDisplay(slip))
 
-	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, nil)
+	orderOpts := orderExpTimeOpts(15 * time.Second)
+	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, orderOpts)
 	if err != nil {
 		// 请求可能超时但订单已成交：清掉持仓缓存，调用方随后「读持仓→有仓位就平掉」的兜底必须读到最新值
 		t.clearCache()
@@ -205,9 +268,33 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		StopLoss:   ratFloat(slValue),
 		TakeProfit: ratFloat(tpValue),
 	}
-	logger.Infof("  [Gate] Opened %s position with attached TP/SL: orderId=%s, contracts=%s, fillPrice=%.6f, sl=%s, tp=%s",
-		side, res.OrderID, res.Contracts, res.FillPrice, slText, tpText)
+	adverseSlipBps := 0.0
+	if price > 0 {
+		if side == "LONG" {
+			adverseSlipBps = (fillPrice - price) / price * 10000
+		} else {
+			adverseSlipBps = (price - fillPrice) / price * 10000
+		}
+	}
+	actualRiskUSD := 0.0
+	if fillRat, err := decimalFromFloat("fill price", fillPrice); err == nil {
+		if riskRat, err := worstCaseLossAtStop(spec, side, filledContracts, fillRat, slValue); err == nil {
+			actualRiskUSD = ratFloat(riskRat)
+		}
+	}
+	res.AdverseSlipBps = math.Round(adverseSlipBps*100) / 100
+	res.ActualRiskUSD = math.Round(actualRiskUSD*10000) / 10000
+	logger.Infof("  [Gate] Opened %s position with attached TP/SL: orderId=%s, contracts=%s, refPrice=%.6f, fillPrice=%.6f (slip=%+.1fbps), sl=%s, tp=%s, riskAtStop=%.4f USDT",
+		side, res.OrderID, res.Contracts, price, res.FillPrice, adverseSlipBps, slText, tpText, actualRiskUSD)
 	return res, nil
+}
+
+// orderExpTimeOpts builds Gate's x-gate-exptime header (epoch ms) so orders stalled
+// in transit are rejected by the matching engine instead of filling at a stale price.
+func orderExpTimeOpts(ttl time.Duration) *gateapi.CreateFuturesOrderOpts {
+	return &gateapi.CreateFuturesOrderOpts{
+		XGateExptime: optional.NewString(strconv.FormatInt(time.Now().Add(ttl).UnixMilli(), 10)),
+	}
 }
 
 // OpenLongProtected 实现随单保护开多
@@ -254,9 +341,9 @@ func (t *GateTrader) VerifyOrderProtection(symbol, orderID string) error {
 
 	// 成交后持仓读数可能有延迟：连续 3 次都读不到持仓才认定「仓位已不存在」（如已被保护单
 	// 平掉）。读不到就通过会让核对空过，仓位在没有保护的情况下留着。
-	positionSide, positionExists := "", false
+	positionSide, positionSizeText, positionExists := "", "", false
 	for attempt := 1; attempt <= 3; attempt++ {
-		positionSide, positionExists = t.livePositionSide(symbol)
+		positionSide, positionSizeText, positionExists = t.livePositionDetails(symbol)
 		if positionExists {
 			break
 		}
@@ -278,56 +365,55 @@ func (t *GateTrader) VerifyOrderProtection(symbol, orderID string) error {
 		return fmt.Errorf("protection verification for %s is impossible: order history and position direction are both unavailable (order %s)", symbol, orderID)
 	}
 
+	var posQty float64
+	var spec *ContractSpec
+	if positionSizeText != "" {
+		contractSpec, specErr := t.GetContractSpec(symbol)
+		if specErr != nil {
+			return fmt.Errorf("protection verification for %s failed to read contract spec: %w", symbol, specErr)
+		}
+		sizeRat, parseErr := parseDecimal("position size", positionSizeText)
+		if parseErr != nil {
+			return fmt.Errorf("protection verification for %s failed to parse position size %q: %w", symbol, positionSizeText, parseErr)
+		}
+		posQty = contractSpec.contractQuantity(new(big.Rat).Abs(sizeRat))
+		spec = &contractSpec
+	}
+
 	var lastErr error
-	for attempt := 1; attempt <= 3; attempt++ {
-		views, err := t.ListTriggerOrders(symbol)
+	verifyDelays := []time.Duration{200 * time.Millisecond, 300 * time.Millisecond, 500 * time.Millisecond}
+	for attempt := 0; attempt <= len(verifyDelays); attempt++ {
+		views, err := t.listProtectiveViews(symbol, side)
 		if err != nil {
 			lastErr = fmt.Errorf("protection verification for %s failed: %w", symbol, err)
 		} else {
-			slSides := map[string]bool{}
-			tpSides := map[string]bool{}
-			for _, view := range views {
-				if view.Contract != symbol || !view.KindKnown || view.Side == "" {
-					continue
+			if market, marketErr := t.GetMarketPrice(symbol); marketErr == nil {
+				protection := evaluateEffectiveProtection(views, side, market, posQty, spec)
+				if protection.Status == types.ProtectionStatusBothActive && protection.CoverageValid {
+					logger.Infof("  [Gate] Protection verified via trigger orders: %s side=%s status=%s sl=%v tp=%v (qty=%.8g)",
+						symbol, side, protection.Status, protection.StopLoss, protection.TakeProfit, posQty)
+					return nil
 				}
-				if side != "" && view.Side != side {
-					continue
-				}
-				switch view.Kind {
-				case ProtectiveStopLoss:
-					slSides[view.Side] = true
-				case ProtectiveTakeProfit:
-					tpSides[view.Side] = true
-				}
+				lastErr = fmt.Errorf(
+					"protection missing for %s (order %s, side %q, status %s): stop loss present=%v, take profit present=%v (%s); caller must close immediately",
+					symbol, orderID, side, protection.Status, protection.StopLoss > 0, protection.TakeProfit > 0, protection.Reason)
+			} else {
+				lastErr = fmt.Errorf("protection verification for %s failed to read market price: %w", symbol, marketErr)
 			}
-			hasSL, hasTP := false, false
-			for viewSide := range slSides {
-				if tpSides[viewSide] {
-					hasSL, hasTP = true, true
-				}
-			}
-			if hasSL && hasTP {
-				logger.Infof("  [Gate] Protection verified via trigger orders: %s side=%s has %d open trigger orders (SL+TP)",
-					symbol, side, len(views))
-				return nil
-			}
-			lastErr = fmt.Errorf(
-				"protection missing for %s (order %s, side %q): stop loss present=%v, take profit present=%v, open trigger orders=%d; caller must close immediately",
-				symbol, orderID, side, hasSL, hasTP, len(views))
 		}
-		if attempt < 3 {
-			time.Sleep(300 * time.Millisecond)
+		if attempt < len(verifyDelays) {
+			time.Sleep(verifyDelays[attempt])
 		}
 	}
 	return lastErr
 }
 
-// livePositionSide 返回该合约当前持仓的方向（"LONG"/"SHORT"）与是否存在持仓。
-// 读取失败按“存在但方向未知”（"", true）处理，让调用方走列表核对而不是跳过保护检查。
-func (t *GateTrader) livePositionSide(symbol string) (string, bool) {
+// livePositionDetails 返回该合约当前持仓的方向（"LONG"/"SHORT"）、原始张数字符串与是否存在持仓。
+// 读取失败按“存在但方向未知”（"", "", true）处理，让调用方走列表核对而不是跳过保护检查。
+func (t *GateTrader) livePositionDetails(symbol string) (string, string, bool) {
 	positions, _, err := t.client.FuturesApi.ListPositions(t.ctx, "usdt", nil)
 	if err != nil {
-		return "", true
+		return "", "", true
 	}
 	for _, pos := range positions {
 		if pos.Contract != symbol {
@@ -338,11 +424,11 @@ func (t *GateTrader) livePositionSide(symbol string) (string, bool) {
 			continue
 		}
 		if size.Sign() < 0 {
-			return "SHORT", true
+			return "SHORT", pos.Size, true
 		}
-		return "LONG", true
+		return "LONG", pos.Size, true
 	}
-	return "", false
+	return "", "", false
 }
 
 // filledContractsOf 订单实际成交的张数（不带符号）= 下单张数 − 未成交的 left。零成交返回错误。

@@ -1,6 +1,7 @@
 package types
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"nofx/logger"
@@ -105,6 +106,13 @@ type Trader interface {
 	GetOpenOrders(symbol string) ([]OpenOrder, error)
 }
 
+// Order text markers distinguish who opened a position on a shared exchange account (D40).
+const (
+	OrderTextAITrader = "t-nofx-ai"
+	OrderTextManual   = "t-nofx-manual"
+	OrderTextTrail    = "t-nofx-trail"
+)
+
 // ProtectedOpenRequest 随单保护开仓的请求：名义价值与保护触发价由调用方（交易路径）决定，
 // 张数换算、取价与提交由适配器完成。
 type ProtectedOpenRequest struct {
@@ -116,6 +124,9 @@ type ProtectedOpenRequest struct {
 	StopLoss      float64 // 止损触发价
 	TakeProfit    float64 // 止盈触发价
 	SlipRatio     float64 // 市价滑点上限（0.01 = 1%）；0 表示用交易所默认
+	// OrderText 显式指定开仓归属备注（t-nofx-ai 或 t-nofx-manual）；空值默认为自动交易员 t-nofx-ai。
+	// 手动开仓必须显式传 t-nofx-manual，禁止复用 t-nofx-ai（D40）。
+	OrderText string
 	// Principal 与 MaxLossPercent 用于提交前的亏损上限复核（D34）：按最坏成交价计算「到止损价的
 	// 亏损 ≤ 本金 × MaxLossPercent%」，超过时等比收缩名义价值。任一为 0 表示不做这项复核。
 	Principal      float64
@@ -130,8 +141,61 @@ type ProtectedOpenResult struct {
 	FillPrice float64
 	Quantity  float64 // 币数量（张数 × 每张币数量，展示与记账用）
 	// StopLoss / TakeProfit 对齐到合约价格步长后的实际触发价（交易所接受的值）
-	StopLoss   float64
-	TakeProfit float64
+	StopLoss       float64
+	TakeProfit     float64
+	AdverseSlipBps float64 // 成交价相对下单参考价的不利滑点（bps；负值表示价格改善）
+	ActualRiskUSD  float64 // 按实际成交价和实际张数计算的到止损最大亏损（USDT）
+}
+
+// FeeRateProvider 可选的实时费率查询能力（如 Gate GET /futures/usdt/fee，适配器侧带缓存），
+// 让保证金计算、滑点与成本估算使用账户实际 VIP 费率而非硬编码估值。
+type FeeRateProvider interface {
+	GetContractFee(symbol string) (takerFee, makerFee float64, err error)
+}
+
+// TrailingStopRequest 原生服务端追踪止损请求（附加利润锁定层，绝不替代硬止损与硬止盈）。
+type TrailingStopRequest struct {
+	Symbol          string  // 交易对（如 BTCUSDT 或 BTC_USDT）
+	Side            string  // 持仓方向 "long" / "short"
+	CallbackPercent float64 // 回调比例百分点（[0.2, 10.0]，例如 0.8 -> "0.8%"）；与 PriceOffset 二选一
+	PriceOffset     float64 // 绝对价格回调距离（>0）；仅当 CallbackPercent == 0 时生效
+	ActivationPrice float64 // 激活触发价；0 表示立即开始追踪
+	PriceType       string  // "mark"（默认，抗插针）、"last" 或 "index"
+}
+
+// TrailingStopResult 原生服务端追踪止损创建结果。
+type TrailingStopResult struct {
+	OrderID         string
+	Contract        string
+	Side            string // "long" | "short"
+	Contracts       string // 平仓委托张数（绝对值字符串）
+	CallbackText    string // 实际提交给交易所的 price_offset（如 "0.8%"）
+	ActivationPrice float64
+	PriceType       string
+	ReplacedIDs     []string
+}
+
+// TrailingStopView 交易所当前生效的追踪止损视图。
+type TrailingStopView struct {
+	OrderID         string  `json:"order_id"`
+	Symbol          string  `json:"symbol"`
+	Side            string  `json:"side"` // "long" | "short"
+	Amount          string  `json:"amount"`
+	PriceOffset     string  `json:"price_offset"`
+	ActivationPrice float64 `json:"activation_price,omitempty"`
+	TriggerPrice    float64 `json:"trigger_price,omitempty"`
+	ExtremumPrice   float64 `json:"extremum_price,omitempty"`
+	PriceType       string  `json:"price_type,omitempty"`
+	Status          string  `json:"status,omitempty"`
+	Text            string  `json:"text,omitempty"`
+}
+
+// TrailingStopManager 原生服务端追踪止损管理能力（如 Gate /futures/usdt/autoorder/v1/trail/*）。
+// 安全不变量：追踪止损仅作利润锁定附加层，创建前必须核验持仓已有有效硬止损，且绝不撤改硬 SL/TP。
+type TrailingStopManager interface {
+	SetTrailingStop(req TrailingStopRequest) (TrailingStopResult, error)
+	CancelTrailingStop(symbol, side string) ([]string, error)
+	ListTrailingStops(symbol string) ([]TrailingStopView, error)
 }
 
 // MarginSettingsApplier 按 trader 的设置一次性生效仓位的保证金模式与杠杆。
@@ -212,12 +276,43 @@ const (
 	ProtectionTakeProfit ProtectionKind = "take_profit"
 )
 
+// ProtectionStatus 有效保护快照状态枚举（前后端同源，不把“接口读取成功”误作保护有效）。
+type ProtectionStatus string
+
+const (
+	ProtectionStatusBothActive  ProtectionStatus = "both_active"
+	ProtectionStatusSLOnly      ProtectionStatus = "sl_only"
+	ProtectionStatusTPOnly      ProtectionStatus = "tp_only"
+	ProtectionStatusMissing     ProtectionStatus = "missing"
+	ProtectionStatusUnreadable  ProtectionStatus = "unreadable"
+	ProtectionStatusNotCaptured ProtectionStatus = "not_captured"
+)
+
+// DefaultProtectionStaleAfterMs 有效保护快照默认过期阈值（90s，对应 3×30s REST 权威对账周期）。
+const DefaultProtectionStaleAfterMs int64 = 90_000
+
+// EvaluateProtectionStatus 由有效止损/止盈是否存在推导统一保护状态。
+func EvaluateProtectionStatus(hasSL, hasTP bool) ProtectionStatus {
+	switch {
+	case hasSL && hasTP:
+		return ProtectionStatusBothActive
+	case hasSL:
+		return ProtectionStatusSLOnly
+	case hasTP:
+		return ProtectionStatusTPOnly
+	default:
+		return ProtectionStatusMissing
+	}
+}
+
 // PositionProtection 当前持仓的止损止盈读取结果。来源是交易所上该合约未触发的条件单：
-// 同类多条并存时取距现价最近（最先触发）的一条作为有效值，计数给出实际条数。
-// 止损与止盈都可读时 Known 为 true；否则模型不得修改该持仓的保护（旧保护无法保证被替换）。
+// 核验同方向、有效触发价（位于现价正确一侧）及持仓数量覆盖。同类多条并存时取距现价最近
+// （最先触发）的一条作为有效值，计数给出实际条数。
+// Status 区分 both_active / sl_only / tp_only / missing / unreadable / not_captured。
+// Known 为 true 当且仅当双边有效（both_active），避免改单在残缺保护上误执行。
 type PositionProtection struct {
-	StopLoss         float64 // 有效止损触发价；0 = 无
-	TakeProfit       float64 // 有效止盈触发价；0 = 无
+	StopLoss         float64 // 有效止损触发价；0 = 无或失效
+	TakeProfit       float64 // 有效止盈触发价；0 = 无或失效
 	StopLossOrders   int     // 同侧止损条件单条数
 	TakeProfitOrders int     // 同侧止盈条件单条数
 	// StopLossOrderID / TakeProfitOrderID 当前有效保护的条件单 ID（距现价最近的一笔），
@@ -226,8 +321,15 @@ type PositionProtection struct {
 	TakeProfitOrderID     string
 	StopLossOrderStatus   string
 	TakeProfitOrderStatus string
-	Known            bool    // 止损与止盈都可读
-	Reason           string  // Known=false 的原因（英文，给日志与提示词）
+	// Status 统一有效保护快照状态枚举。
+	Status ProtectionStatus
+	// CoverageValid 当前有效保护单是否覆盖完整持仓数量与方向。
+	CoverageValid             bool
+	PositionQuantity          float64
+	StopLossCoveredQuantity   float64
+	TakeProfitCoveredQuantity float64
+	Known                     bool   // 双边保护均有效（Status == both_active）
+	Reason                    string // 非 both_active 时的原因（英文，给日志与提示词）
 }
 
 // ProtectionUpdateRequest 修改止损或止盈的请求。新价格由模型给出，适配器负责对齐价格步长、
@@ -272,6 +374,36 @@ type ProtectiveOrderManager interface {
 	// UpdateProtection 把止盈或止损改到新价格：先挂新单并核对，再撤销旧单并核对；
 	// 失败时恢复原保护，不留下无保护的持仓。
 	UpdateProtection(req ProtectionUpdateRequest) (ProtectionUpdateResult, error)
+}
+
+// ProtectionMonitorEvent 私有 WebSocket 推送触发的轻量复核事件；REST 仍是唯一权威。
+type ProtectionMonitorEvent struct {
+	Symbol    string
+	Side      string
+	Channel   string
+	Event     string
+	RawTimeMs int64
+}
+
+// ProtectionEventSubscriber 可选的私有事件流能力（如 Gate gatews），用于秒级唤醒保护复核。
+// 实现方在 ctx 取消时必须退出并释放连接；连接失败时调用 onState("disconnected") 并返回错误。
+type ProtectionEventSubscriber interface {
+	SubscribeProtectionEvents(ctx context.Context, onEvent func(ProtectionMonitorEvent), onState func(state string)) error
+}
+
+// ProtectionMonitorHealth 独立保护监控的实时健康状态（暴露至 /api/status）。
+type ProtectionMonitorHealth struct {
+	State                 string `json:"state"`    // running | degraded | stopped | unsupported
+	WSState               string `json:"ws_state"` // connected | reconnecting | disconnected | disabled
+	ReconcileIntervalMs   int64  `json:"reconcile_interval_ms"`
+	LastReconcileAtMs     int64  `json:"last_reconcile_at_ms"`
+	LastReconcileError    string `json:"last_reconcile_error,omitempty"`
+	LastEventAtMs         int64  `json:"last_event_at_ms,omitempty"`
+	ConsecutiveReadErrors int    `json:"consecutive_read_errors"`
+	OpenBlocked           bool   `json:"open_blocked"`
+	OpenBlockReason       string `json:"open_block_reason,omitempty"`
+	AlertLevel            string `json:"alert_level,omitempty"` // "" | warning | critical
+	AlertMessage          string `json:"alert_message,omitempty"`
 }
 
 // ErrPositionNotFound 要平的持仓在交易所上已经不存在（例如刚被止损单平掉）。调用方据此把

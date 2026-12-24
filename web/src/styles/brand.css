@@ -281,28 +281,6 @@ html {
   border: 0;
   background: transparent;
 }
-#dash-header-slot {
-  min-width: 0;
-  margin-left: auto;
-}
-#dash-header-slot:empty {
-  display: none;
-}
-#dash-header-slot .nofx-terminal {
-  gap: 8px !important;
-  margin-left: 0 !important;
-  padding-left: 0 !important;
-  border: 0 !important;
-}
-#dash-header-slot .tm-sc,
-#dash-header-slot .tm-px {
-  display: none;
-}
-#dash-header-slot select {
-  max-width: 165px;
-  border-radius: 7px !important;
-  padding: 6px 8px !important;
-}
 @media (max-width: 1450px) {
   .nofx-navigation-inner {
     gap: 22px;

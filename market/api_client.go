@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"nofx/hook"
+	"sync"
 	"time"
 )
 
@@ -12,13 +13,30 @@ type APIClient struct {
 	client *http.Client
 }
 
+var (
+	sharedHTTPClientOnce sync.Once
+	sharedHTTPClient     *http.Client
+)
+
+func defaultMarketHTTPClient() *http.Client {
+	sharedHTTPClientOnce.Do(func() {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.MaxIdleConns = 64
+		transport.MaxIdleConnsPerHost = 16
+		transport.IdleConnTimeout = 90 * time.Second
+		sharedHTTPClient = &http.Client{
+			Timeout:   20 * time.Second,
+			Transport: transport,
+		}
+	})
+	return sharedHTTPClient
+}
+
 func NewAPIClient() *APIClient {
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-	}
+	client := defaultMarketHTTPClient()
 
 	hookRes := hook.HookExec[hook.SetHttpClientResult](hook.SET_HTTP_CLIENT, client)
-	if hookRes != nil && hookRes.Error() == nil {
+	if hookRes != nil && hookRes.Error() == nil && hookRes.GetResult() != nil {
 		log.Printf("Using HTTP client set by Hook")
 		client = hookRes.GetResult()
 	}

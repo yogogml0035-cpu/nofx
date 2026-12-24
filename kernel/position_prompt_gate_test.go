@@ -72,9 +72,8 @@ func testGateForPrompt(t *testing.T, cfg store.StrategyConfig, window int, live 
 	}, live, 0, "")
 }
 
-// A4-03: the gate must include one full market block per position, matching the
-// runtime prompt builder. 352K + 3 positions (BTC/ETH/BTC) renders ~551K:
-// 1M fits, 400K/420K must be blocked.
+// A4-03: the gate must include live position summaries and any extra position
+// symbol's compact market block, matching the runtime compact renderer.
 func TestPositionBlocksCloseThreePositionGateGap(t *testing.T) {
 	cfg := buildCalibrationConfig("zh", 2, 3, 1457, false)
 	noPos := EstimateStrategyPromptTokens(&cfg)
@@ -84,45 +83,41 @@ func TestPositionBlocksCloseThreePositionGateGap(t *testing.T) {
 		t.Fatal("rendered estimate missing")
 	}
 	t.Logf("no positions=%d, 3 positions=%d (delta=%d)", noPos.InputTokens, withThree.InputTokens, withThree.InputTokens-noPos.InputTokens)
-	if withThree.InputTokens <= noPos.InputTokens+150_000 {
-		t.Fatalf("3 positions must add at least one full market block: noPos=%d withThree=%d", noPos.InputTokens, withThree.InputTokens)
+	if withThree.InputTokens <= noPos.InputTokens {
+		t.Fatalf("3 positions must increase compact prompt tokens: noPos=%d withThree=%d", noPos.InputTokens, withThree.InputTokens)
 	}
-	if withThree.InputTokens+10_000 <= 420_000 || withThree.InputTokens+10_000 > 1_000_000 {
-		t.Fatalf("3-position rendered estimate %d must fit 1M but not 420K", withThree.InputTokens)
+	tightWindow := withThree.InputTokens + 10_000 - 1
+	if gate := testGateForPrompt(t, cfg, tightWindow, three); !gate.Blocked || gate.PositionCount != 3 {
+		t.Fatalf("tight window %d with 3 positions must be blocked with position_count=3: %+v", tightWindow, gate)
 	}
-	if gate := testGateForPrompt(t, cfg, 400_000, three); !gate.Blocked || gate.PositionCount != 3 {
-		t.Fatalf("400K/3 positions must be blocked with position_count=3: %+v", gate)
+	if gate := testGateForPrompt(t, cfg, tightWindow+1, three); gate.Blocked {
+		t.Fatalf("window %d equal to required must pass: %+v", tightWindow+1, gate)
 	}
-	if gate := testGateForPrompt(t, cfg, 420_000, three); !gate.Blocked {
-		t.Fatalf("420K/3 positions must be blocked")
-	}
-	if gate := testGateForPrompt(t, cfg, 1_000_000, three); gate.Blocked {
-		t.Fatalf("1M/3 positions must be allowed: %+v", gate)
-	}
-	if gate := testGateForPrompt(t, cfg, 400_000, nil); gate.Blocked {
-		t.Fatalf("400K/no positions must be allowed: %+v", gate)
+	if gate := testGateForPrompt(t, cfg, noPos.InputTokens+10_000, nil); gate.Blocked {
+		t.Fatalf("no-position exact required window must pass: %+v", gate)
 	}
 }
 
-// A4-03: one extra position symbol adds its own market block: ~550K blocks
-// 400K/420K while 1M still fits.
+// A4-03: one extra position symbol adds its own compact market summary block.
 func TestExtraPositionSymbolBlocks400K(t *testing.T) {
 	cfg := buildCalibrationConfig("zh", 2, 3, 1457, false)
+	noPos := EstimateStrategyPromptTokens(&cfg)
 	oneExtra := testLiveContext(t, []string{"COIN02USDT"}, 0)
 	estimate := EstimateStrategyPromptTokensWithContext(&cfg, oneExtra)
-	t.Logf("1 extra position symbol=%d", estimate.InputTokens)
-	if estimate.InputTokens+10_000 <= 420_000 {
-		t.Fatalf("extra position block must exceed 420K: %d", estimate.InputTokens)
+	t.Logf("noPos=%d 1 extra position symbol=%d", noPos.InputTokens, estimate.InputTokens)
+	if estimate.InputTokens <= noPos.InputTokens {
+		t.Fatalf("extra position symbol must increase compact prompt tokens: noPos=%d extra=%d", noPos.InputTokens, estimate.InputTokens)
 	}
-	if gate := testGateForPrompt(t, cfg, 400_000, oneExtra); !gate.Blocked {
-		t.Fatalf("400K/extra position must be blocked: %+v", gate)
+	tightWindow := noPos.InputTokens + 10_000
+	if gate := testGateForPrompt(t, cfg, tightWindow, oneExtra); !gate.Blocked {
+		t.Fatalf("no-position window %d must block extra position symbol: %+v", tightWindow, gate)
 	}
-	if gate := testGateForPrompt(t, cfg, 1_000_000, oneExtra); gate.Blocked {
-		t.Fatalf("1M/extra position must be allowed: %+v", gate)
+	if gate := testGateForPrompt(t, cfg, estimate.InputTokens+10_000, oneExtra); gate.Blocked {
+		t.Fatalf("exact window for extra position symbol must pass: %+v", gate)
 	}
 }
 
-// A4-03: 10 positions on the two candidate symbols + 50 orders exceed 1M.
+// A4-03: 10 positions + 50 orders add compact summary rows and block tight windows while fitting 128K.
 func TestTenPositionsAndFiftyOrdersBlockOneMillion(t *testing.T) {
 	cfg := buildCalibrationConfig("zh", 2, 3, 1457, false)
 	symbols := make([]string, 0, 10)
@@ -136,23 +131,29 @@ func TestTenPositionsAndFiftyOrdersBlockOneMillion(t *testing.T) {
 	live := testLiveContext(t, symbols, 50)
 	estimate := EstimateStrategyPromptTokensWithContext(&cfg, live)
 	t.Logf("10 positions + 50 orders=%d", estimate.InputTokens)
-	if estimate.InputTokens+10_000 <= 1_000_000 {
-		t.Fatalf("10 positions + 50 orders must exceed 1M: %d", estimate.InputTokens)
+	if estimate.InputTokens+10_000 >= 128_000 {
+		t.Fatalf("compact projection with 10 positions + 50 orders must fit 128K: %d", estimate.InputTokens)
 	}
-	if gate := testGateForPrompt(t, cfg, 1_000_000, live); !gate.Blocked || gate.PositionCount != 10 || gate.RecentOrderCount != 50 {
-		t.Fatalf("1M/10 positions must be blocked: %+v", gate)
+	tightWindow := estimate.InputTokens + 10_000 - 1
+	if gate := testGateForPrompt(t, cfg, tightWindow, live); !gate.Blocked || gate.PositionCount != 10 || gate.RecentOrderCount != 50 {
+		t.Fatalf("tight window must block 10 positions + 50 orders: %+v", gate)
+	}
+	if gate := testGateForPrompt(t, cfg, 128_000, live); gate.Blocked {
+		t.Fatalf("128K must allow compact 10 positions + 50 orders: %+v", gate)
 	}
 }
 
-// A4-03: no positions must keep the documented 400K/420K/1M behavior.
+// A4-03: no positions fits 128K/400K/420K/1M under compact Harness projection,
+// and blocks one token below rendered + output_budget.
 func TestNoPositionsKeepsA303Windows(t *testing.T) {
 	cfg := buildCalibrationConfig("zh", 2, 3, 1457, false)
-	for _, window := range []int{400_000, 420_000, 1_000_000} {
+	noPos := EstimateStrategyPromptTokens(&cfg)
+	for _, window := range []int{128_000, 400_000, 420_000, 1_000_000} {
 		if gate := testGateForPrompt(t, cfg, window, nil); gate.Blocked {
-			t.Fatalf("no-position gate must allow %d: %+v", window, gate)
+			t.Fatalf("no-position compact gate must allow %d: %+v", window, gate)
 		}
 	}
-	if gate := testGateForPrompt(t, cfg, 370_000, nil); !gate.Blocked {
-		t.Fatalf("no-position 370K must still be blocked")
+	if gate := testGateForPrompt(t, cfg, noPos.InputTokens+10_000-1, nil); !gate.Blocked {
+		t.Fatalf("window one token below rendered+output must be blocked")
 	}
 }

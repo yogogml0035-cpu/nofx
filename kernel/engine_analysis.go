@@ -9,6 +9,7 @@ import (
 	"nofx/store"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,6 +24,8 @@ var (
 	reArrayHead      = regexp.MustCompile(`^\[\s*\{`)
 	reArrayOpenSpace = regexp.MustCompile(`^\[\s+\{`)
 	reInvisibleRunes = regexp.MustCompile("[\u200B\u200C\u200D\uFEFF]")
+	reTrailingComma  = regexp.MustCompile(`,\s*([\]\}])`)
+	reBareJSONObject = regexp.MustCompile(`(?is)\{\s*"[^"]+"\s*:.*\}`)
 
 	// XML tag extraction (supports any characters in reasoning chain)
 	reReasoningTag = regexp.MustCompile(`(?s)<reasoning>(.*?)</reasoning>`)
@@ -41,126 +44,8 @@ func GetFullDecision(ctx *Context, mcpClient mcp.AIClient) (*FullDecision, error
 	return GetFullDecisionWithStrategy(ctx, mcpClient, engine, "")
 }
 
-// GetFullDecisionWithStrategy uses StrategyEngine to get AI decision (unified prompt generation)
 func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEngine, variant string) (*FullDecision, error) {
-	if ctx == nil {
-		return nil, fmt.Errorf("context is nil")
-	}
-	if engine == nil {
-		defaultConfig := store.GetDefaultStrategyConfig("en")
-		engine = NewStrategyEngine(&defaultConfig)
-	}
-
-	// Clamp strategy limits to prevent token overflow
-	engineConfig := engine.GetConfig()
-	engineConfig.ClampLimits()
-
-	// 1. Fetch market data using strategy config
-	if len(ctx.MarketDataMap) == 0 {
-		if err := fetchMarketDataForDecision(ctx, engine); err != nil {
-			return nil, fmt.Errorf("failed to fetch market data: %w", err)
-		}
-	}
-	pruneCandidateCoinsWithoutMarketData(ctx)
-
-	// 没有任何可决策的数据（行情源不可用、限频，或流动性全部不达标）且没有仓位要管：不调用模型。
-	// 以前会带着空数据调用，模型只能凭空输出 wait/hold——白付一次调用，限频时还加重上游压力。
-	// 有仓位时仍然调用：平仓与改保护不依赖候选币的行情。
-	if decisionSkippable(ctx) {
-		logger.Warnf("⚠️ No market data and no positions to manage; skipping the AI call this cycle")
-		return &FullDecision{
-			Decisions:     []Decision{},
-			Timestamp:     time.Now(),
-			SkippedReason: "no market data and no positions to manage",
-		}, nil
-	}
-
-	// 2. Build System Prompt using strategy engine.
-	//    The notional shown in the prompt is principal × position_percent — the
-	//    same code-enforced amount the decisions are sized with below.
-	riskConfig := engine.GetRiskControlConfig()
-	systemPrompt := engine.BuildSystemPrompt(ctx.Account.Principal, variant)
-
-	// 3. Build User Prompt using strategy engine
-	userPrompt := engine.BuildUserPrompt(ctx)
-
-	// 4. Enforce the model budget against the prompt that will actually be sent.
-	//    The config-level estimate used at save/start cannot see the fetched
-	//    candles or the rendered indicator arrays; checking the rendered text is
-	//    the only way to tell a real overflow from a stale provider default.
-	budget, err := CheckPromptBudget(mcpClient, systemPrompt, userPrompt)
-	if err != nil {
-		logger.Errorf("🚫 AI prompt rejected: %v", err)
-		// Return the rendered prompts and the rejected budget so the trader can
-		// record the real input size; A3-01 uses that observation when a model
-		// capability update would shrink a running trader's window.
-		return &FullDecision{
-			SystemPrompt:        systemPrompt,
-			UserPrompt:          userPrompt,
-			PromptInputTokens:   budget.InputTokens,
-			PromptOutputBudget:  budget.OutputBudget,
-			PromptContextWindow: budget.ContextWindow,
-		}, err
-	}
-	if budget.OutputCapped {
-		logger.Infof("⚠️  AI output budget capped: desired %d -> effective %d (model max %d / AI_MAX_TOKENS); thinking and reply share the effective budget",
-			budget.DesiredOutputBudget, budget.OutputBudget, budget.MaxOutputTokens)
-	}
-	if pct := budget.UsagePercent(); pct >= 80 {
-		logger.Infof("⚠️  AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, desired=%d, capped=%v, capability=%s)",
-			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
-			budget.OutputBudget, budget.DesiredOutputBudget, budget.OutputCapped, budget.CapabilitySource)
-	} else {
-		logger.Infof("🧮 AI prompt budget: %d input + %d output / %d context (%d%%) — %s/%s (wire=%d, desired=%d, capped=%v, capability=%s)",
-			budget.InputTokens, budget.OutputBudget, budget.ContextWindow, pct, budget.Provider, budget.Model,
-			budget.OutputBudget, budget.DesiredOutputBudget, budget.OutputCapped, budget.CapabilitySource)
-	}
-
-	// 5. Call AI API
-	aiCallStart := time.Now()
-	aiResponse, err := mcpClient.CallWithMessages(systemPrompt, userPrompt)
-	aiCallDuration := time.Since(aiCallStart)
-	usage := captureModelUsage(mcpClient, aiCallStart, aiCallDuration)
-	if err != nil {
-		// 失败也保留 request 留痕（attempt/时间/错误），由交易路径持久化（Item #31 / A8）。
-		return &FullDecision{
-			SystemPrompt: systemPrompt,
-			UserPrompt:   userPrompt,
-			ModelUsage:   usage,
-		}, fmt.Errorf("AI API call failed: %w", err)
-	}
-
-	// 6. Parse AI response. Open notional, protection direction and the loss cap
-	//    are validated and filled in here; the model does not supply an amount.
-	decision, err := parseFullDecisionResponse(aiResponse, DecisionSizing{
-		Principal:       ctx.Account.Principal,
-		PositionPercent: riskConfig.PositionPercent,
-		BTCETHLeverage:  riskConfig.BTCETHMaxLeverage,
-		AltcoinLeverage: riskConfig.AltcoinMaxLeverage,
-		Prices:          marketPrices(ctx),
-		Positions:       ctx.Positions,
-		// 已收线资格必须来自本轮行情快照本身（Item #31 / A6）：生产构造缺失时
-		// 声明结构的开仓会被错误拒绝、不声明时完全跳过检查，两者都不成立。
-		ClosedBars: closedBarStates(ctx),
-	})
-
-	if decision != nil {
-		decision.Timestamp = time.Now()
-		decision.SystemPrompt = systemPrompt
-		decision.UserPrompt = userPrompt
-		decision.AIRequestDurationMs = aiCallDuration.Milliseconds()
-		decision.RawResponse = aiResponse
-		decision.ModelUsage = usage
-		decision.PromptInputTokens = budget.InputTokens
-		decision.PromptOutputBudget = budget.OutputBudget
-		decision.PromptContextWindow = budget.ContextWindow
-	}
-
-	if err != nil {
-		return decision, fmt.Errorf("failed to parse AI response: %w", err)
-	}
-
-	return decision, nil
+	return RunDecisionHarness(ctx, mcpClient, engine, variant, DefaultHarnessBudget())
 }
 
 // fetchMarketDataForDecision 决策前的行情取数（测试缝：接线用例替换它，不访问网络）
@@ -201,52 +86,70 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 
 	logger.Infof("📊 Strategy timeframes: %v, Primary: %s, Kline count: %d", timeframes, primaryTimeframe, klineCount)
 
-	// 1. First fetch data for position coins (must fetch)
+	// 1. Collect unique symbols to fetch (position coins first, exempt from OI threshold).
+	type fetchTarget struct {
+		symbol             string
+		isExistingPosition bool
+	}
+	seen := make(map[string]bool)
+	var targets []fetchTarget
 	for _, pos := range ctx.Positions {
-		data, err := market.GetWithTimeframes(pos.Symbol, timeframes, primaryTimeframe, klineCount)
-		if err != nil {
-			logger.Infof("⚠️  Failed to fetch market data for position %s: %v", pos.Symbol, err)
-			continue
+		if !seen[pos.Symbol] {
+			seen[pos.Symbol] = true
+			targets = append(targets, fetchTarget{symbol: pos.Symbol, isExistingPosition: true})
 		}
-		ctx.MarketDataMap[pos.Symbol] = data
+	}
+	for _, coin := range ctx.CandidateCoins {
+		if !seen[coin.Symbol] {
+			seen[coin.Symbol] = true
+			targets = append(targets, fetchTarget{symbol: coin.Symbol, isExistingPosition: false})
+		}
 	}
 
-	// 2. Fetch data for all candidate coins
-	positionSymbols := make(map[string]bool)
-	for _, pos := range ctx.Positions {
-		positionSymbols[pos.Symbol] = true
+	type fetchResult struct {
+		data *market.Data
+		err  error
 	}
+	results := make([]fetchResult, len(targets))
+	const maxParallelFetches = 4
+	sem := make(chan struct{}, maxParallelFetches)
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, sym string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			d, err := market.GetWithTimeframes(sym, timeframes, primaryTimeframe, klineCount)
+			results[idx] = fetchResult{data: d, err: err}
+		}(i, target.symbol)
+	}
+	wg.Wait()
 
 	const minOIThresholdMillions = 15.0 // 15M USD minimum open interest value
-
-	for _, coin := range ctx.CandidateCoins {
-		if _, exists := ctx.MarketDataMap[coin.Symbol]; exists {
+	for i, target := range targets {
+		res := results[i]
+		if res.err != nil {
+			if target.isExistingPosition {
+				logger.Infof("⚠️  Failed to fetch market data for position %s: %v", target.symbol, res.err)
+			} else {
+				logger.Infof("⚠️  Failed to fetch market data for %s: %v", target.symbol, res.err)
+			}
 			continue
 		}
-
-		data, err := market.GetWithTimeframes(coin.Symbol, timeframes, primaryTimeframe, klineCount)
-		if err != nil {
-			logger.Infof("⚠️  Failed to fetch market data for %s: %v", coin.Symbol, err)
-			continue
-		}
-
-		// Liquidity filter (existing positions are exempt from the OI threshold).
-		// OpenInterest 为 USD 口径（Gate contract_stats）；nil 表示流动性无法验证，按未通过处理。
-		isExistingPosition := positionSymbols[coin.Symbol]
-		if !isExistingPosition {
-			if data.OpenInterest == nil {
-				logger.Infof("⚠️  %s OI unavailable, cannot verify liquidity, skipping coin", coin.Symbol)
+		if !target.isExistingPosition {
+			if res.data.OpenInterest == nil {
+				logger.Infof("⚠️  %s OI unavailable, cannot verify liquidity, skipping coin", target.symbol)
 				continue
 			}
-			oiValueInMillions := data.OpenInterest.Latest / 1_000_000
+			oiValueInMillions := res.data.OpenInterest.Latest / 1_000_000
 			if oiValueInMillions < minOIThresholdMillions {
 				logger.Infof("⚠️  %s OI value too low (%.2fM USD < %.1fM), skipping coin",
-					coin.Symbol, oiValueInMillions, minOIThresholdMillions)
+					target.symbol, oiValueInMillions, minOIThresholdMillions)
 				continue
 			}
 		}
-
-		ctx.MarketDataMap[coin.Symbol] = data
+		ctx.MarketDataMap[target.symbol] = res.data
 	}
 
 	logger.Infof("📊 Successfully fetched multi-timeframe market data for %d coins", len(ctx.MarketDataMap))
@@ -317,7 +220,6 @@ func parseFullDecisionResponse(aiResponse string, sizing DecisionSizing) (*FullD
 }
 
 // marketPrices 取本轮提示词里每个标的的现价，供决策校验使用（模型看到的是同一组数据）。
-// closedBarStates 把本轮行情快照里每个周期的最后一根收线状态交去做确定性资格检查。
 // captureModelUsage 读取 client 最近一次响应的 provider usage / request ID / attempt 与错误。
 func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Duration) *ModelUsage {
 	usage := &ModelUsage{
@@ -381,24 +283,20 @@ func captureModelUsage(client mcp.AIClient, started time.Time, duration time.Dur
 	return usage
 }
 
-func closedBarStates(ctx *Context) map[string]map[string]string {
-	result := make(map[string]map[string]string, len(ctx.MarketDataMap))
+func closedBarStructures(ctx *Context) map[string]map[string]market.ClosedBarEvidence {
+	result := make(map[string]map[string]market.ClosedBarEvidence, len(ctx.MarketDataMap))
 	for symbol, data := range ctx.MarketDataMap {
 		if data == nil {
 			continue
 		}
-		states := make(map[string]string, len(data.TimeframeData))
+		structures := make(map[string]market.ClosedBarEvidence, len(data.TimeframeData))
 		for tf, series := range data.TimeframeData {
 			if series == nil {
 				continue
 			}
-			state := series.LastBarStatus
-			if state == "" {
-				state = "unknown"
-			}
-			states[strings.ToLower(tf)] = state
+			structures[strings.ToLower(tf)] = series.ClosedEvidence()
 		}
-		result[normalizeClosedBarSymbol(symbol)] = states
+		result[normalizeClosedBarSymbol(symbol)] = structures
 	}
 	return result
 }
@@ -419,8 +317,10 @@ func extractCoTTrace(response string) string {
 		return strings.TrimSpace(match[1])
 	}
 
-	if decisionIdx := strings.Index(response, "<decision>"); decisionIdx > 0 {
-		logger.Infof("✓ Extracted content before <decision> tag as reasoning chain")
+	if decisionIdx := strings.Index(response, "<decision>"); decisionIdx >= 0 {
+		if decisionIdx > 0 {
+			logger.Infof("✓ Extracted content before <decision> tag as reasoning chain")
+		}
 		return strings.TrimSpace(response[:decisionIdx])
 	}
 
@@ -436,7 +336,6 @@ func extractCoTTrace(response string) string {
 func extractDecisions(response string) ([]Decision, error) {
 	s := removeInvisibleRunes(response)
 	s = strings.TrimSpace(s)
-	s = fixMissingQuotes(s)
 
 	// An empty reply is a failed AI call, not a model that forgot the JSON
 	// format. Returning SafeFallback here would hide the transport/budget error
@@ -451,25 +350,15 @@ func extractDecisions(response string) ([]Decision, error) {
 		tagFound = true
 		jsonPart = strings.TrimSpace(match[1])
 		logger.Infof("✓ Extracted JSON using <decision> tag")
+	} else if strings.Contains(strings.ToLower(s), "<decision>") {
+		return nil, fmt.Errorf("AI response opened <decision> without closing </decision> (likely truncated)")
 	} else {
 		jsonPart = s
 		logger.Infof("⚠️  <decision> tag not found, searching JSON in full text")
 	}
 
-	jsonPart = fixMissingQuotes(jsonPart)
-
 	if m := reJSONFence.FindStringSubmatch(jsonPart); m != nil && len(m) > 1 {
-		jsonContent := strings.TrimSpace(m[1])
-		jsonContent = compactArrayOpen(jsonContent)
-		jsonContent = fixMissingQuotes(jsonContent)
-		if err := validateJSONFormat(jsonContent); err != nil {
-			return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, jsonContent, response)
-		}
-		var decisions []Decision
-		if err := json.Unmarshal([]byte(jsonContent), &decisions); err != nil {
-			return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, jsonContent)
-		}
-		return decisions, nil
+		return parseDecisionArray(m[1], response)
 	}
 
 	// An empty decision array is a valid "do nothing" answer, not a fallback.
@@ -479,6 +368,27 @@ func extractDecisions(response string) ([]Decision, error) {
 	}
 
 	jsonContent := strings.TrimSpace(reJSONArray.FindString(jsonPart))
+	if jsonContent == "" {
+		// Retry bracket scan after normalizing fullwidth delimiters outside tags (e.g. ［...］).
+		normalizedPart := fixMissingQuotes(jsonPart)
+		if strings.TrimSpace(normalizedPart) == "[]" {
+			logger.Infof("✓ AI returned an empty decision array")
+			return []Decision{}, nil
+		}
+		jsonContent = strings.TrimSpace(reJSONArray.FindString(normalizedPart))
+	}
+	if jsonContent == "" && tagFound {
+		// Deterministic recovery: if <decision> contains a single bare JSON object {...},
+		// wrap it into a 1-element array instead of failing the cycle.
+		if obj := strings.TrimSpace(reBareJSONObject.FindString(jsonPart)); obj != "" {
+			candidate := "[" + sanitizeDecisionJSON(obj) + "]"
+			var wrapped []Decision
+			if err := json.Unmarshal([]byte(candidate), &wrapped); err == nil && len(wrapped) == 1 && wrapped[0].Action != "" {
+				logger.Infof("✓ Recovered single JSON decision object inside <decision> into array")
+				return wrapped, nil
+			}
+		}
+	}
 	if jsonContent == "" {
 		// A <decision> tag without a complete array means the model started
 		// structured output but it was cut off or malformed. That is a failed
@@ -502,19 +412,71 @@ func extractDecisions(response string) ([]Decision, error) {
 		return []Decision{fallbackDecision}, nil
 	}
 
-	jsonContent = compactArrayOpen(jsonContent)
-	jsonContent = fixMissingQuotes(jsonContent)
+	return parseDecisionArray(jsonContent, response)
+}
 
-	if err := validateJSONFormat(jsonContent); err != nil {
-		return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, jsonContent, response)
+func parseDecisionArray(raw, fullResponse string) ([]Decision, error) {
+	cleaned := sanitizeDecisionJSON(raw)
+	cleaned = compactArrayOpen(cleaned)
+	if strings.TrimSpace(cleaned) == "[]" {
+		return []Decision{}, nil
+	}
+	// Fast path: if the JSON is already strictly valid (e.g. contains Chinese quotes,
+	// pause commas, or tildes inside string values like "reasoning"), accept it directly
+	// without rewriting string contents or running raw-text regexes over prose.
+	if strings.HasPrefix(strings.TrimSpace(cleaned), "[") {
+		var decisions []Decision
+		if err := json.Unmarshal([]byte(cleaned), &decisions); err == nil {
+			return decisions, nil
+		}
 	}
 
+	fixed := fixMissingQuotes(cleaned)
+	fixed = compactArrayOpen(fixed)
+	if err := validateJSONFormat(fixed); err != nil {
+		return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, fixed, fullResponse)
+	}
 	var decisions []Decision
-	if err := json.Unmarshal([]byte(jsonContent), &decisions); err != nil {
-		return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, jsonContent)
+	if err := json.Unmarshal([]byte(fixed), &decisions); err != nil {
+		return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, fixed)
 	}
-
 	return decisions, nil
+}
+
+// stripJSONStringLiterals replaces contents inside double-quoted JSON strings with spaces
+// so format checks (~, thousand-separator commas) inspect only structural/numeric tokens.
+func stripJSONStringLiterals(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inStr := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if escaped {
+				escaped = false
+				b.WriteByte(' ')
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				b.WriteByte(' ')
+				continue
+			}
+			if c == '"' {
+				inStr = false
+				b.WriteByte('"')
+				continue
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		if c == '"' {
+			inStr = true
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func fixMissingQuotes(jsonStr string) string {
@@ -551,17 +513,18 @@ func validateJSONFormat(jsonStr string) error {
 		return fmt.Errorf("JSON must start with [{ (whitespace allowed), actual: %s", trimmed[:min(20, len(trimmed))])
 	}
 
-	if strings.Contains(jsonStr, "~") {
+	nonString := stripJSONStringLiterals(jsonStr)
+	if strings.Contains(nonString, "~") {
 		return fmt.Errorf("JSON cannot contain range symbol ~, all numbers must be precise single values")
 	}
 
-	for i := 0; i < len(jsonStr)-4; i++ {
-		if jsonStr[i] >= '0' && jsonStr[i] <= '9' &&
-			jsonStr[i+1] == ',' &&
-			jsonStr[i+2] >= '0' && jsonStr[i+2] <= '9' &&
-			jsonStr[i+3] >= '0' && jsonStr[i+3] <= '9' &&
-			jsonStr[i+4] >= '0' && jsonStr[i+4] <= '9' {
-			return fmt.Errorf("JSON numbers cannot contain thousand separator comma, found: %s", jsonStr[i:min(i+10, len(jsonStr))])
+	for i := 0; i < len(nonString)-4; i++ {
+		if nonString[i] >= '0' && nonString[i] <= '9' &&
+			nonString[i+1] == ',' &&
+			nonString[i+2] >= '0' && nonString[i+2] <= '9' &&
+			nonString[i+3] >= '0' && nonString[i+3] <= '9' &&
+			nonString[i+4] >= '0' && nonString[i+4] <= '9' {
+			return fmt.Errorf("JSON numbers cannot contain thousand separator comma, found: %s", nonString[i:min(i+10, len(nonString))])
 		}
 	}
 
@@ -577,6 +540,12 @@ func min(a, b int) int {
 
 func removeInvisibleRunes(s string) string {
 	return reInvisibleRunes.ReplaceAllString(s, "")
+}
+
+func sanitizeDecisionJSON(s string) string {
+	cleaned := strings.TrimSpace(s)
+	cleaned = reTrailingComma.ReplaceAllString(cleaned, "$1")
+	return cleaned
 }
 
 func compactArrayOpen(s string) string {

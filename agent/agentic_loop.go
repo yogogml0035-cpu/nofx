@@ -2,9 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
 
 	"nofx/mcp"
 )
@@ -19,7 +23,91 @@ const (
 	// agenticHistoryMessages is the number of recent history messages replayed
 	// to the LLM as real conversation turns.
 	agenticHistoryMessages = 12
+
+	// agenticPerToolTimeout bounds each individual read-only tool invocation so
+	// a slow upstream cannot stall an entire conversational turn.
+	agenticPerToolTimeout = 20 * time.Second
+
+	// agenticMaxToolBytes caps oversized JSON tool outputs to protect the context window.
+	agenticMaxToolBytes = 12288
 )
+
+func isReadOnlyAgentTool(name string) bool {
+	switch name {
+	case "get_preferences",
+		"get_backend_logs",
+		"get_decisions",
+		"get_exchange_configs",
+		"get_model_configs",
+		"get_strategies",
+		"search_stock",
+		"get_positions",
+		"get_balance",
+		"get_market_price",
+		"get_market_snapshot",
+		"get_kline",
+		"get_trade_history",
+		"get_candidate_coins",
+		"get_watchlist",
+		"get_order_book_and_flow",
+		"simulate_trade_plan",
+		"get_market_intelligence",
+		"analyze_trade_setup":
+		return true
+	default:
+		return false
+	}
+}
+
+func canonicalAgentToolKey(name, argsJSON string) string {
+	trimmed := strings.TrimSpace(argsJSON)
+	if trimmed == "" {
+		return name + "|{}"
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+		if norm, err := json.Marshal(parsed); err == nil {
+			return name + "|" + string(norm)
+		}
+	}
+	return name + "|" + trimmed
+}
+
+func capAgentToolResult(raw string, maxBytes int) string {
+	if maxBytes <= 0 || len(raw) <= maxBytes {
+		return raw
+	}
+	cut := maxBytes - 96
+	if cut < 0 {
+		cut = 0
+	}
+	if cut > len(raw) {
+		cut = len(raw)
+	}
+	for cut > 0 {
+		for cut > 0 && !utf8.RuneStart(raw[cut]) {
+			cut--
+		}
+		b, _ := json.Marshal(map[string]any{
+			"truncated": true,
+			"max_bytes": maxBytes,
+			"excerpt":   raw[:cut],
+		})
+		if len(b) <= maxBytes {
+			return string(b)
+		}
+		cut -= max(1, (len(b)-maxBytes)/2+1)
+		if cut < 0 {
+			cut = 0
+		}
+	}
+	b, _ := json.Marshal(map[string]any{
+		"truncated": true,
+		"max_bytes": maxBytes,
+		"excerpt":   "",
+	})
+	return string(b)
+}
 
 // agentV2Enabled reports whether the native function-calling loop is the
 // primary brain. Enabled by default; set NOFX_AGENT_V2=0/false/off/disabled
@@ -80,6 +168,7 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 
 	tools := agentTools()
 	var executedTools []string
+	turnReadCache := make(map[string]string)
 
 	for round := 0; round < agenticMaxToolRounds; round++ {
 		resp, err := a.aiClient.CallWithRequestFull(&mcp.Request{
@@ -109,7 +198,11 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 			return a.finishAgenticTurn(userID, lang, text, reply, onEvent), true, nil
 		}
 
-		assistantMsg := mcp.Message{Role: "assistant", ToolCalls: resp.ToolCalls}
+		assistantMsg := mcp.Message{
+			Role:              "assistant",
+			ToolCalls:         resp.ToolCalls,
+			RawThinkingBlocks: resp.RawThinkingBlocks,
+		}
 		if resp.Content != "" {
 			assistantMsg.Content = resp.Content
 		}
@@ -118,15 +211,95 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 		}
 		messages = append(messages, assistantMsg)
 
+		// Emit tool-progress events sequentially first so callbacks never race.
 		for _, tc := range resp.ToolCalls {
 			if onEvent != nil {
 				onEvent(StreamEventTool, tc.Function.Name)
 			}
 			executedTools = append(executedTools, tc.Function.Name)
-			result := a.handleToolCall(ctx, storeUserID, userID, lang, tc)
+		}
+
+		// Execute read-only tool calls in parallel (with per-turn dedup & bounded timeout)
+		// when multiple read-only calls appear in the same round, while keeping mutating
+		// tools strictly sequential and invalidating the turn cache after any mutation.
+		results := make([]string, len(resp.ToolCalls))
+		readOnlyCount := 0
+		for _, tc := range resp.ToolCalls {
+			if isReadOnlyAgentTool(tc.Function.Name) {
+				readOnlyCount++
+			}
+		}
+
+		if readOnlyCount == len(resp.ToolCalls) && readOnlyCount > 1 {
+			var (
+				wg       sync.WaitGroup
+				cacheMu  sync.Mutex
+				inflight = make(map[string]chan struct{})
+			)
+			for i, tc := range resp.ToolCalls {
+				key := canonicalAgentToolKey(tc.Function.Name, tc.Function.Arguments)
+				cacheMu.Lock()
+				if cached, ok := turnReadCache[key]; ok {
+					cacheMu.Unlock()
+					results[i] = cached
+					continue
+				}
+				if waitCh, pending := inflight[key]; pending {
+					cacheMu.Unlock()
+					wg.Add(1)
+					go func(idx int, k string, ch chan struct{}) {
+						defer wg.Done()
+						<-ch
+						cacheMu.Lock()
+						results[idx] = turnReadCache[k]
+						cacheMu.Unlock()
+					}(i, key, waitCh)
+					continue
+				}
+				doneCh := make(chan struct{})
+				inflight[key] = doneCh
+				cacheMu.Unlock()
+
+				wg.Add(1)
+				go func(idx int, call mcp.ToolCall, k string, ch chan struct{}) {
+					defer wg.Done()
+					defer close(ch)
+					toolCtx, cancel := context.WithTimeout(ctx, agenticPerToolTimeout)
+					defer cancel()
+					res := capAgentToolResult(a.handleToolCall(toolCtx, storeUserID, userID, lang, call), agenticMaxToolBytes)
+					cacheMu.Lock()
+					turnReadCache[k] = res
+					cacheMu.Unlock()
+					results[idx] = res
+				}(i, tc, key, doneCh)
+			}
+			wg.Wait()
+		} else {
+			for i, tc := range resp.ToolCalls {
+				if isReadOnlyAgentTool(tc.Function.Name) {
+					key := canonicalAgentToolKey(tc.Function.Name, tc.Function.Arguments)
+					if cached, ok := turnReadCache[key]; ok {
+						results[i] = cached
+						continue
+					}
+					toolCtx, cancel := context.WithTimeout(ctx, agenticPerToolTimeout)
+					res := capAgentToolResult(a.handleToolCall(toolCtx, storeUserID, userID, lang, tc), agenticMaxToolBytes)
+					cancel()
+					turnReadCache[key] = res
+					results[i] = res
+				} else {
+					res := capAgentToolResult(a.handleToolCall(ctx, storeUserID, userID, lang, tc), agenticMaxToolBytes)
+					results[i] = res
+					// Clear read-only cache after any mutating tool so subsequent reads see fresh state.
+					clear(turnReadCache)
+				}
+			}
+		}
+
+		for i, tc := range resp.ToolCalls {
 			messages = append(messages, mcp.Message{
 				Role:       "tool",
-				Content:    result,
+				Content:    results[i],
 				ToolCallID: tc.ID,
 			})
 		}
