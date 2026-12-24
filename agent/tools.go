@@ -97,6 +97,7 @@ func plannerToolNamesForDomain(domain string) []string {
 	all := []string{
 		// Account / lifecycle state
 		"get_preferences", "manage_preferences",
+		"get_workspace_summary", "get_trader_protection_status", "get_trader_memory",
 		"get_decisions", "get_backend_logs",
 		"get_exchange_configs", "manage_exchange_config",
 		"get_model_configs", "manage_model_config",
@@ -117,9 +118,9 @@ func plannerToolNamesForDomain(domain string) []string {
 	case "market":
 		return []string{"analyze_trade_setup", "get_market_snapshot", "get_market_price", "get_kline", "get_order_book_and_flow", "get_market_intelligence", "simulate_trade_plan", "search_stock"}
 	case "account":
-		return []string{"get_balance", "get_positions", "get_trade_history", "get_exchange_configs", "manage_watchpoints"}
+		return []string{"get_workspace_summary", "get_trader_protection_status", "get_trader_memory", "get_balance", "get_positions", "get_trade_history", "get_exchange_configs", "manage_watchpoints"}
 	case "trader":
-		return []string{"get_model_configs", "get_exchange_configs", "get_strategies", "manage_trader", "manage_watchpoints"}
+		return []string{"get_workspace_summary", "get_trader_protection_status", "get_trader_memory", "get_model_configs", "get_exchange_configs", "get_strategies", "manage_trader", "manage_watchpoints"}
 	case "model":
 		return []string{"get_model_configs", "manage_model_config"}
 	case "exchange":
@@ -127,7 +128,7 @@ func plannerToolNamesForDomain(domain string) []string {
 	case "strategy":
 		return []string{"get_strategies", "manage_strategy"}
 	case "diagnosis":
-		return []string{"get_decisions", "get_backend_logs", "get_model_configs", "get_exchange_configs", "get_strategies", "manage_trader"}
+		return []string{"get_workspace_summary", "get_trader_protection_status", "get_trader_memory", "get_decisions", "get_backend_logs", "get_model_configs", "get_exchange_configs", "get_strategies", "manage_trader"}
 	default:
 		return all
 	}
@@ -550,14 +551,52 @@ func buildAgentTools() []mcp.Tool {
 		{
 			Type: "function",
 			Function: mcp.FunctionDef{
-				Name:        "get_decisions",
-				Description: "Get recent AI decision records for a trader diagnosis. Use this before concluding why a trader is not opening orders: it shows candidate coins, wait/hold/open decisions, validation errors, execution logs, and AI call duration.",
+				Name:        "get_workspace_summary",
+				Description: "Get a zero-REST multi-trader workspace summary for the current user, including owned traders' running state, bound strategies, latest equity/PnL snapshots, safe-mode state, protection alerts, open_blocked flags, and open positions with effective protection status.",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+		},
+		{
+			Type: "function",
+			Function: mcp.FunctionDef{
+				Name:        "get_trader_protection_status",
+				Description: "Inspect a trader's independent protection monitor health, safe-mode status, open_blocked state, and per-position effective protection snapshots without issuing live exchange REST calls. Defaults to the current workspace focus trader when trader_id and trader_name are omitted.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"trader_id":   map[string]any{"type": "string", "description": "Trader id to diagnose."},
-						"trader_name": map[string]any{"type": "string", "description": "Trader name to diagnose. Used to look up the trader when id is not known."},
-						"limit":       map[string]any{"type": "number", "description": "Maximum number of recent decision records to return. Default 5, max 20."},
+						"trader_id":   map[string]any{"type": "string", "description": "Optional trader id. Defaults to the current workspace focus trader if omitted."},
+						"trader_name": map[string]any{"type": "string", "description": "Optional trader name when trader_id is not provided."},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: mcp.FunctionDef{
+				Name:        "get_trader_memory",
+				Description: "Read a trader's active cross-cycle trading memories and predictive watchpoints (thesis, key levels, trigger and invalidation conditions, watch zones, confirmation timeframe, and planned entry/SL/TP blueprint). Defaults to the current workspace focus trader when trader_id and trader_name are omitted.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"trader_id":   map[string]any{"type": "string", "description": "Optional trader id. Defaults to the current workspace focus trader if omitted."},
+						"trader_name": map[string]any{"type": "string", "description": "Optional trader name when trader_id is not provided."},
+						"symbol":      map[string]any{"type": "string", "description": "Optional symbol filter, e.g. BTC or BTCUSDT."},
+						"limit":       map[string]any{"type": "number", "description": "Maximum number of active memories to return (1..50, default 20)."},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: mcp.FunctionDef{
+				Name:        "get_decisions",
+				Description: "Get recent AI decision cycles, execution logs, gate/risk/execution failure reasons, harness telemetry, and cycle statistics for a trader. Defaults to the current workspace focus trader when trader_id and trader_name are omitted. Use this before concluding why a trader is not opening orders.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"trader_id":   map[string]any{"type": "string", "description": "Optional trader id. Defaults to the current workspace focus trader if omitted."},
+						"trader_name": map[string]any{"type": "string", "description": "Optional trader name when trader_id is not provided."},
+						"limit":       map[string]any{"type": "number", "description": "Maximum number of recent decision records to return (1..20, default 5)."},
 					},
 				},
 			},
@@ -645,7 +684,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "get_strategies",
-				Description: "Get the user's current strategy templates, including system default strategies available to that user.",
+				Description: "Get the user's current strategy templates, including read-only system built-in templates (is_default = true) available to that user.",
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 			},
 		},
@@ -977,13 +1016,21 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "get_trade_history",
-				Description: "Get recent closed trade history with PnL. Use when user asks about past trades, performance, or trade results. Returns the most recent closed positions.",
+				Description: "Get recent closed trade history with PnL scoped to the current user's traders. Use when the user asks about past trades, performance, or trade results.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
+						"trader_id": map[string]any{
+							"type":        "string",
+							"description": "Optional trader id to filter closed trade history.",
+						},
+						"trader_name": map[string]any{
+							"type":        "string",
+							"description": "Optional trader name to filter closed trade history.",
+						},
 						"limit": map[string]any{
 							"type":        "number",
-							"description": "Number of recent trades to return (default 10, max 50)",
+							"description": "Number of recent trades to return (1..50, default 10).",
 						},
 					},
 				},
@@ -1051,8 +1098,14 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 		return a.toolManagePreferences(userID, tc.Function.Arguments)
 	case "get_backend_logs":
 		return a.toolGetBackendLogs(storeUserID, tc.Function.Arguments)
+	case "get_workspace_summary":
+		return a.toolGetWorkspaceSummary(ctx, storeUserID, tc.Function.Arguments)
+	case "get_trader_protection_status":
+		return a.toolGetTraderProtectionStatus(ctx, storeUserID, tc.Function.Arguments)
+	case "get_trader_memory":
+		return a.toolGetTraderMemory(ctx, storeUserID, tc.Function.Arguments)
 	case "get_decisions":
-		return a.toolGetDecisions(storeUserID, tc.Function.Arguments)
+		return a.toolGetDecisionsWithContext(ctx, storeUserID, tc.Function.Arguments)
 	case "get_exchange_configs":
 		return a.toolGetExchangeConfigs(storeUserID)
 	case "manage_exchange_config":
@@ -1092,7 +1145,7 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 	case "get_kline":
 		return a.toolGetKline(tc.Function.Arguments)
 	case "get_trade_history":
-		return a.toolGetTradeHistory(tc.Function.Arguments)
+		return a.toolGetTradeHistory(ctx, storeUserID, tc.Function.Arguments)
 	case "get_candidate_coins":
 		return a.toolGetCandidateCoins(storeUserID, userID, tc.Function.Arguments)
 	case "get_watchlist":
@@ -1523,33 +1576,40 @@ func (a *Agent) toolGetBackendLogs(storeUserID, argsJSON string) string {
 }
 
 func (a *Agent) toolGetDecisions(storeUserID, argsJSON string) string {
+	return a.toolGetDecisionsWithContext(context.Background(), storeUserID, argsJSON)
+}
+
+func (a *Agent) toolGetDecisionsWithContext(ctx context.Context, storeUserID, argsJSON string) string {
+	if err := ctx.Err(); err != nil {
+		return marshalToolError("tool cancelled: " + err.Error())
+	}
 	var args struct {
 		TraderID   string `json:"trader_id"`
 		TraderName string `json:"trader_name"`
-		Limit      int    `json:"limit"`
+		Limit      *int   `json:"limit"`
 	}
 	if strings.TrimSpace(argsJSON) != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
+			return marshalToolError(fmt.Sprintf("invalid arguments: %s", err))
 		}
 	}
 	if a.store == nil {
-		return `{"error":"store unavailable"}`
+		return marshalToolError("store unavailable")
 	}
-	traderCfg, err := a.resolveTraderForTool(storeUserID, args.TraderID, args.TraderName)
+	limit := 5
+	if args.Limit != nil {
+		if *args.Limit < 1 || *args.Limit > 20 {
+			return marshalToolError("limit must be between 1 and 20")
+		}
+		limit = *args.Limit
+	}
+	traderCfg, err := a.resolveDiagnosticTrader(ctx, storeUserID, args.TraderID, args.TraderName)
 	if err != nil {
-		return fmt.Sprintf(`{"error":"%s"}`, err)
-	}
-	limit := args.Limit
-	if limit <= 0 {
-		limit = 5
-	}
-	if limit > 20 {
-		limit = 20
+		return marshalToolError(err.Error())
 	}
 	records, err := a.store.Decision().GetLatestRecords(traderCfg.ID, limit)
 	if err != nil {
-		return fmt.Sprintf(`{"error":"failed to get decision records: %s"}`, err)
+		return marshalToolError(fmt.Sprintf("failed to get decision records: %s", err))
 	}
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {
@@ -1564,6 +1624,30 @@ func (a *Agent) toolGetDecisions(storeUserID, argsJSON string) string {
 			"execution_log":          record.ExecutionLog,
 			"decisions":              record.Decisions,
 			"decision_json":          record.DecisionJSON,
+		}
+		var failureReasons []string
+		seenFailure := make(map[string]bool)
+		addFailure := func(reason string) {
+			reason = strings.TrimSpace(reason)
+			if reason == "" || seenFailure[reason] {
+				return
+			}
+			seenFailure[reason] = true
+			failureReasons = append(failureReasons, reason)
+		}
+		addFailure(record.ErrorMessage)
+		for _, d := range record.Decisions {
+			if strings.TrimSpace(d.Error) != "" {
+				prefix := strings.TrimSpace(strings.Join([]string{d.Symbol, d.Action}, " "))
+				if prefix != "" {
+					addFailure(prefix + ": " + strings.TrimSpace(d.Error))
+				} else {
+					addFailure(d.Error)
+				}
+			}
+		}
+		if len(failureReasons) > 0 {
+			item["failure_reasons"] = failureReasons
 		}
 		if record.HarnessSummary != nil {
 			item["harness_summary"] = record.HarnessSummary
@@ -1588,12 +1672,16 @@ func (a *Agent) toolGetDecisions(storeUserID, argsJSON string) string {
 		}
 		items = append(items, item)
 	}
-	result, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"trader_id":   traderCfg.ID,
 		"trader_name": traderCfg.Name,
 		"count":       len(items),
 		"records":     items,
-	})
+	}
+	if stats, err := a.store.Decision().GetStatistics(traderCfg.ID); err == nil && stats != nil {
+		payload["statistics"] = stats
+	}
+	result, _ := json.Marshal(payload)
 	return string(result)
 }
 
@@ -4033,50 +4121,71 @@ func (a *Agent) toolGetKline(argsJSON string) string {
 	return string(out)
 }
 
-func (a *Agent) toolGetTradeHistory(argsJSON string) string {
+func (a *Agent) toolGetTradeHistory(ctx context.Context, storeUserID, argsJSON string) string {
+	if err := ctx.Err(); err != nil {
+		return marshalToolError("tool cancelled: " + err.Error())
+	}
 	if a.store == nil {
-		return `{"error": "store not available"}`
+		return marshalToolError("store not available")
 	}
 
 	var args struct {
-		Limit int `json:"limit"`
+		TraderID   string `json:"trader_id"`
+		TraderName string `json:"trader_name"`
+		Limit      *int   `json:"limit"`
 	}
-	if argsJSON != "" {
-		_ = json.Unmarshal([]byte(argsJSON), &args)
+	if strings.TrimSpace(argsJSON) != "" {
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+			return marshalToolError(fmt.Sprintf("invalid arguments: %s", err))
+		}
 	}
-	if args.Limit <= 0 {
-		args.Limit = 10
-	}
-	if args.Limit > 50 {
-		args.Limit = 50
+	limit := 10
+	if args.Limit != nil {
+		if *args.Limit < 1 || *args.Limit > 50 {
+			return marshalToolError("limit must be between 1 and 50")
+		}
+		limit = *args.Limit
 	}
 
-	if a.traderManager == nil {
-		return `{"error": "no trader manager configured"}`
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	var targetTraders []*store.Trader
+	if strings.TrimSpace(args.TraderID) != "" || strings.TrimSpace(args.TraderName) != "" {
+		tc, err := a.resolveTraderForTool(uid, args.TraderID, args.TraderName)
+		if err != nil {
+			return marshalToolError(err.Error())
+		}
+		targetTraders = []*store.Trader{tc}
+	} else {
+		list, err := a.store.Trader().List(uid)
+		if err != nil {
+			return marshalToolError(fmt.Sprintf("failed to list traders: %s", err))
+		}
+		targetTraders = list
 	}
 
-	var trades []map[string]any
-	var totalPnL float64
-	var wins, losses int
+	type closedTradeEntry struct {
+		exitTimeMs int64
+		pnl        float64
+		row        map[string]any
+	}
+	var entries []closedTradeEntry
 
-	for id, t := range a.traderManager.GetAllTraders() {
-		positions, err := a.store.Position().GetClosedPositions(id, args.Limit)
+	for _, traderCfg := range targetTraders {
+		if traderCfg == nil || strings.TrimSpace(traderCfg.ID) == "" {
+			continue
+		}
+		positions, err := a.store.Position().GetClosedPositions(traderCfg.ID, limit)
 		if err != nil {
 			continue
 		}
-		tid := id
+		tid := traderCfg.ID
 		if len(tid) > 8 {
 			tid = tid[:8]
 		}
 		for _, pos := range positions {
-			pnl := pos.RealizedPnL
-			totalPnL += pnl
-			if pnl >= 0 {
-				wins++
-			} else {
-				losses++
+			if pos == nil {
+				continue
 			}
-
 			entryTime := ""
 			if pos.EntryTime > 0 {
 				entryTime = time.Unix(pos.EntryTime/1000, 0).Format("2006-01-02 15:04")
@@ -4086,36 +4195,48 @@ func (a *Agent) toolGetTradeHistory(argsJSON string) string {
 				exitTime = time.Unix(pos.ExitTime/1000, 0).Format("2006-01-02 15:04")
 			}
 
-			trades = append(trades, map[string]any{
-				"trader":      t.GetName(),
-				"trader_id":   tid,
-				"symbol":      pos.Symbol,
-				"side":        pos.Side,
-				"entry_price": pos.EntryPrice,
-				"exit_price":  pos.ExitPrice,
-				"quantity":    pos.Quantity,
-				"leverage":    pos.Leverage,
-				"pnl":         pnl,
-				"entry_time":  entryTime,
-				"exit_time":   exitTime,
+			entries = append(entries, closedTradeEntry{
+				exitTimeMs: pos.ExitTime,
+				pnl:        pos.RealizedPnL,
+				row: map[string]any{
+					"trader":      traderCfg.Name,
+					"trader_id":   tid,
+					"symbol":      pos.Symbol,
+					"side":        pos.Side,
+					"entry_price": pos.EntryPrice,
+					"exit_price":  pos.ExitPrice,
+					"quantity":    pos.Quantity,
+					"leverage":    pos.Leverage,
+					"pnl":         pos.RealizedPnL,
+					"entry_time":  entryTime,
+					"exit_time":   exitTime,
+				},
 			})
 		}
 	}
 
-	if len(trades) == 0 {
+	if len(entries) == 0 {
 		return `{"trades": [], "message": "no closed trades found"}`
 	}
 
-	// Sort trades by exit time (most recent first) for consistent ordering across traders
-	sort.Slice(trades, func(i, j int) bool {
-		ti, _ := trades[i]["exit_time"].(string)
-		tj, _ := trades[j]["exit_time"].(string)
-		return ti > tj // reverse chronological
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].exitTimeMs > entries[j].exitTimeMs
 	})
+	if len(entries) > limit {
+		entries = entries[:limit]
+	}
 
-	// Only return up to the limit
-	if len(trades) > args.Limit {
-		trades = trades[:args.Limit]
+	trades := make([]map[string]any, 0, len(entries))
+	var totalPnL float64
+	var wins, losses int
+	for _, e := range entries {
+		trades = append(trades, e.row)
+		totalPnL += e.pnl
+		if e.pnl >= 0 {
+			wins++
+		} else {
+			losses++
+		}
 	}
 
 	winRate := 0.0

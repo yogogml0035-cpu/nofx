@@ -24,17 +24,20 @@ const (
 	// to the LLM as real conversation turns.
 	agenticHistoryMessages = 12
 
-	// agenticPerToolTimeout bounds each individual read-only tool invocation so
-	// a slow upstream cannot stall an entire conversational turn.
-	agenticPerToolTimeout = 20 * time.Second
-
 	// agenticMaxToolBytes caps oversized JSON tool outputs to protect the context window.
 	agenticMaxToolBytes = 12288
 )
 
+// agenticPerToolTimeout bounds each individual read-only tool invocation so
+// a slow upstream cannot stall an entire conversational turn.
+var agenticPerToolTimeout = 20 * time.Second
+
 func isReadOnlyAgentTool(name string) bool {
 	switch name {
 	case "get_preferences",
+		"get_workspace_summary",
+		"get_trader_protection_status",
+		"get_trader_memory",
 		"get_backend_logs",
 		"get_decisions",
 		"get_exchange_configs",
@@ -156,7 +159,12 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 		return "", false, nil
 	}
 
+	ctx = ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
+
 	messages := []mcp.Message{mcp.NewSystemMessage(a.buildSystemPromptForStoreUser(lang, storeUserID))}
+	if wcPrompt := formatWorkspaceContextForPrompt(lang, WorkspaceContextFromContext(ctx)); wcPrompt != "" {
+		messages = append(messages, mcp.NewSystemMessage(wcPrompt))
+	}
 	if prefs := a.buildPersistentPreferencesContext(userID); prefs != "" {
 		messages = append(messages, mcp.NewSystemMessage(prefs))
 	}
@@ -264,9 +272,7 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 				go func(idx int, call mcp.ToolCall, k string, ch chan struct{}) {
 					defer wg.Done()
 					defer close(ch)
-					toolCtx, cancel := context.WithTimeout(ctx, agenticPerToolTimeout)
-					defer cancel()
-					res := capAgentToolResult(a.handleToolCall(toolCtx, storeUserID, userID, lang, call), agenticMaxToolBytes)
+					res := a.runBoundedReadOnlyTool(ctx, storeUserID, userID, lang, call)
 					cacheMu.Lock()
 					turnReadCache[k] = res
 					cacheMu.Unlock()
@@ -282,9 +288,7 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 						results[i] = cached
 						continue
 					}
-					toolCtx, cancel := context.WithTimeout(ctx, agenticPerToolTimeout)
-					res := capAgentToolResult(a.handleToolCall(toolCtx, storeUserID, userID, lang, tc), agenticMaxToolBytes)
-					cancel()
+					res := a.runBoundedReadOnlyTool(ctx, storeUserID, userID, lang, tc)
 					turnReadCache[key] = res
 					results[i] = res
 				} else {
@@ -316,6 +320,24 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 		final = agenticInterruptedReply(lang, executedTools)
 	}
 	return a.finishAgenticTurn(userID, lang, text, final, onEvent), true, nil
+}
+
+func (a *Agent) runBoundedReadOnlyTool(ctx context.Context, storeUserID string, userID int64, lang string, tc mcp.ToolCall) string {
+	toolCtx, cancel := context.WithTimeout(ctx, agenticPerToolTimeout)
+	defer cancel()
+	if err := toolCtx.Err(); err != nil {
+		return marshalToolError("tool timed out: " + err.Error())
+	}
+	resCh := make(chan string, 1)
+	go func() {
+		resCh <- a.handleToolCall(toolCtx, storeUserID, userID, lang, tc)
+	}()
+	select {
+	case res := <-resCh:
+		return capAgentToolResult(res, agenticMaxToolBytes)
+	case <-toolCtx.Done():
+		return marshalToolError("tool timed out: " + toolCtx.Err().Error())
+	}
 }
 
 // finishAgenticTurn applies final-reply guards, records the turn in history,
