@@ -79,9 +79,17 @@ describe('agentChatStorage', () => {
     expect(storage.getItem(LEGACY_AGENT_CHAT_STORAGE_KEY)).toBeNull()
   })
 
-  it('persists streaming messages as non-streaming snapshots', () => {
+  it('persists streaming messages as non-streaming snapshots and completes running tool calls', () => {
     const messages = [
-      { id: '1', text: 'hello', streaming: true, steps: [{ id: 's1' }] },
+      {
+        id: '1',
+        text: 'hello',
+        streaming: true,
+        steps: [{ id: 's1' }],
+        toolCalls: [
+          { name: 'get_workspace_summary', status: 'running' as const },
+        ],
+      },
       { id: '2', text: 'done', streaming: false },
     ]
 
@@ -91,6 +99,7 @@ describe('agentChatStorage', () => {
         text: 'hello',
         streaming: false,
         steps: [{ id: 's1' }],
+        toolCalls: [{ name: 'get_workspace_summary', status: 'completed' }],
         time: '',
       },
       { id: '2', text: 'done', streaming: false },

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   fireEvent,
   render,
@@ -11,8 +11,10 @@ import { SWRConfig } from 'swr'
 import { ConfirmDialogProvider } from '../components/common/ConfirmDialog'
 import { WorkspacePage } from './WorkspacePage'
 import { api } from '../lib/api'
+import { useAgentChatStore } from '../stores/agentChatStore'
 import type {
   AccountInfo,
+  ActionProposal,
   DecisionRecord,
   Exchange,
   Position,
@@ -68,6 +70,10 @@ vi.mock('../lib/api', () => ({
     getTraderConfig: vi.fn(),
     createTrader: vi.fn(),
     updateTrader: vi.fn(),
+    streamAgentChat: vi.fn(),
+    confirmAgentProposal: vi.fn(),
+    cancelAgentProposal: vi.fn(),
+    clearAgentSession: vi.fn(),
   },
 }))
 
@@ -363,8 +369,20 @@ function renderWorkspace(options?: {
   )
 }
 
+beforeAll(() => {
+  window.HTMLElement.prototype.scrollIntoView = vi.fn()
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
+  useAgentChatStore.setState({
+    activeUserId: undefined,
+    messages: [],
+    draftText: '',
+    loading: false,
+    hydrated: false,
+  })
   h.language = 'en'
   h.comparisonTraders = []
   Object.defineProperty(window, 'innerWidth', {
@@ -812,18 +830,102 @@ describe('WorkspacePage safe start/stop controls', () => {
     )
   })
 
-  it('displays queued Ask NOFXi prompt and focus badges inside the default WorkspaceCopilotShell', async () => {
+  it('opens real WorkspaceCopilotPanel on Ask NOFXi with focus context and revalidates workspace SWR on proposal confirm', async () => {
+    const proposal: ActionProposal = {
+      proposal_id: 'prop_ws_1',
+      action_kind: 'trader.stop',
+      title: 'Confirm stop trader: Alpha',
+      summary: 'Stop Alpha.',
+      diff: [
+        {
+          field: 'is_running',
+          label: 'Run Status',
+          before: 'Running',
+          after: 'Stopped',
+        },
+      ],
+      affected_traders: [
+        { trader_id: 'running-2222', trader_name: 'Alpha', is_running: true },
+      ],
+      options: [
+        { key: 'confirm', label: 'Confirm', style: 'danger' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+      expires_at: '2099-01-01T12:05:00Z',
+      status: 'pending',
+    }
+
+    vi.mocked(api.streamAgentChat).mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: 'tool', name: 'get_trader_protection_status' })
+      onEvent({ type: 'action_proposal', proposal })
+      onEvent({ type: 'delta', text: 'Please confirm to stop Alpha.' })
+      onEvent({ type: 'done', text: 'Please confirm to stop Alpha.' })
+    })
+    vi.mocked(api.confirmAgentProposal).mockResolvedValue({
+      proposal_id: 'prop_ws_1',
+      status: 'confirmed',
+      action_kind: 'trader.stop',
+      option: 'confirm',
+      message: 'Trader stopped.',
+      refresh_scopes: [
+        'workspace_summary',
+        'traders',
+        'status',
+        'positions',
+        'trader:running-2222',
+      ],
+    })
+
     renderWorkspace()
+    await screen.findByRole('heading', { name: /Alpha/ })
+
+    // Close copilot first, then verify Ask NOFXi on position row opens real panel with focus + prefilled prompt
+    const strip = screen.getByTestId('workspace-overview-strip')
+    fireEvent.click(within(strip).getByRole('button', { name: /Close NOFXi/i }))
+    expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
 
     const askBtn = await screen.findByRole('button', { name: /Ask NOFXi/i })
     fireEvent.click(askBtn)
 
-    const focusBox = await screen.findByTestId('copilot-focus-summary')
-    expect(focusBox).toHaveTextContent('Alpha')
-    expect(focusBox).toHaveTextContent('Momentum')
-    expect(focusBox).toHaveTextContent('BTCUSDT')
+    const focusBar = await screen.findByTestId('copilot-focus-bar')
+    expect(focusBar).toHaveTextContent('Alpha')
+    expect(focusBar).toHaveTextContent('Momentum')
+    expect(focusBar).toHaveTextContent('BTCUSDT')
 
-    const promptBox = await screen.findByTestId('copilot-queued-prompt')
-    expect(promptBox).toHaveTextContent('BTCUSDT')
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toContain('BTCUSDT'))
+
+    // Send prompt -> receives proposal card -> clicking Confirm triggers SWR revalidation
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    const card = await screen.findByTestId('action-proposal-card-prop_ws_1')
+    const summaryBefore = vi.mocked(api.getWorkspaceSummary).mock.calls.length
+    const statusBefore = vi.mocked(api.getStatus).mock.calls.length
+    const positionsBefore = vi.mocked(api.getPositions).mock.calls.length
+
+    fireEvent.click(within(card).getByRole('button', { name: /^Confirm$/i }))
+
+    await waitFor(() =>
+      expect(api.confirmAgentProposal).toHaveBeenCalledWith(
+        'prop_ws_1',
+        { option: 'confirm', target_trader_id: undefined, lang: 'en' },
+        { token: 'jwt-token' }
+      )
+    )
+    await waitFor(() => expect(card).toHaveTextContent('Trader stopped.'))
+
+    await waitFor(() => {
+      expect(
+        vi.mocked(api.getWorkspaceSummary).mock.calls.length
+      ).toBeGreaterThan(summaryBefore)
+      expect(vi.mocked(api.getStatus).mock.calls.length).toBeGreaterThan(
+        statusBefore
+      )
+      expect(vi.mocked(api.getPositions).mock.calls.length).toBeGreaterThan(
+        positionsBefore
+      )
+    })
   })
 })

@@ -99,19 +99,34 @@ export function prepareAgentMessagesForPersistence<
     streaming?: boolean
     text?: string
     steps?: unknown[]
+    toolCalls?: Array<{
+      name: string
+      status: 'running' | 'completed'
+      count?: number
+    }>
     time?: string
   },
 >(messages: T[]): T[] {
   return messages.map((message) => {
-    if (!message.streaming) {
+    const hasRunningTool = message.toolCalls?.some(
+      (call) => call.status === 'running'
+    )
+    if (!message.streaming && !hasRunningTool) {
       return message
     }
     return {
       ...message,
-      // Persist the latest visible snapshot, but don't restore it as an
-      // actively streaming message after the user leaves and comes back.
       streaming: false,
       time: message.time || '',
+      ...(message.toolCalls
+        ? {
+            toolCalls: message.toolCalls.map((call) =>
+              call.status === 'running'
+                ? { ...call, status: 'completed' as const }
+                : call
+            ),
+          }
+        : {}),
     }
   })
 }

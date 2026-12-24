@@ -87,3 +87,73 @@ export interface WorkspaceCopilotSlotProps {
   onConsumePendingAsk: () => void
   onRefreshScopes: (scopes: string[]) => Promise<void> | void
 }
+
+export type ProposalStatus = 'pending' | 'confirmed' | 'cancelled' | 'expired'
+
+export type ProposalOptionStyle = 'primary' | 'danger' | 'secondary'
+
+export interface ProposalDiffItem {
+  field: string
+  label: string
+  before: string
+  after: string
+}
+
+export interface ProposalAffectedTrader {
+  trader_id: string
+  trader_name: string
+  is_running: boolean
+}
+
+export interface ProposalOption {
+  key: 'confirm' | 'apply_shared' | 'fork_for_trader' | 'cancel' | string
+  label: string
+  description?: string
+  style?: ProposalOptionStyle
+  target_trader_id?: string
+}
+
+export interface ActionProposal {
+  proposal_id: string
+  action_kind:
+    | 'strategy.update'
+    | 'strategy.delete'
+    | 'trader.update'
+    | 'trader.start'
+    | 'trader.stop'
+    | 'trader.delete'
+    | string
+  title: string
+  summary: string
+  diff: ProposalDiffItem[]
+  affected_traders: ProposalAffectedTrader[]
+  warnings?: string[]
+  options: ProposalOption[]
+  expires_at: string
+  status: ProposalStatus
+}
+
+export interface ProposalExecutionResult {
+  proposal_id: string
+  status: ProposalStatus
+  action_kind: string
+  option?: string
+  message: string
+  warnings?: string[]
+  result?: Record<string, unknown>
+  refresh_scopes?: string[]
+}
+
+export interface AgentToolCallTrace {
+  name: string
+  status: 'running' | 'completed'
+  count?: number
+}
+
+export interface MessageActionProposal extends ActionProposal {
+  resolutionMessage?: string
+  resolutionWarnings?: string[]
+  resolvedOption?: string
+  errorMessage?: string
+  alreadyResolved?: boolean
+}
