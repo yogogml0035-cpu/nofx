@@ -63,3 +63,27 @@ export interface WorkspaceEquityHistoryBatchResponse {
   hours: number
   errors?: Record<string, string>
 }
+
+export interface WorkspaceFocusContext {
+  view_mode: 'overview' | 'trader'
+  trader_id?: string
+  trader_name?: string
+  strategy_id?: string
+  strategy_name?: string
+  active_symbol?: string
+}
+
+export interface AskNofxiPayload {
+  prompt: string
+  focus?: Partial<WorkspaceFocusContext>
+  autoSend?: boolean
+}
+
+export interface WorkspaceCopilotSlotProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  focusContext: WorkspaceFocusContext
+  pendingAsk: AskNofxiPayload | null
+  onConsumePendingAsk: () => void
+  onRefreshScopes: (scopes: string[]) => Promise<void> | void
+}

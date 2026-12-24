@@ -1,12 +1,17 @@
 import { render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from './AppRoutes'
+
+const h = vi.hoisted(() => ({
+  user: null as null | { id: string; email: string },
+  token: null as null | string,
+}))
 
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
-    user: null,
-    token: null,
+    user: h.user,
+    token: h.token,
     isLoading: false,
     logout: vi.fn(),
   }),
@@ -27,17 +32,22 @@ vi.mock('../pages/LandingPage', () => ({
 }))
 vi.mock('../pages/FAQPage', () => ({ FAQPage: () => <div>FAQ page</div> }))
 vi.mock('../pages/DataPage', () => ({ DataPage: () => <div>Data page</div> }))
-vi.mock('../pages/AgentChatPage', () => ({
-  AgentChatPage: () => <div>Agent page</div>,
-}))
 vi.mock('../pages/SettingsPage', () => ({
   SettingsPage: () => <div>Settings page</div>,
 }))
 vi.mock('../pages/StrategyStudioPage', () => ({
   StrategyStudioPage: () => <div>Strategy page</div>,
 }))
-vi.mock('../pages/TraderDashboardPage', () => ({
-  TraderDashboardPage: () => <div>Dashboard page</div>,
+vi.mock('../pages/WorkspacePage', () => ({
+  WorkspacePage: () => {
+    const location = useLocation()
+    return (
+      <div data-testid="workspace-page">
+        Workspace page {location.pathname}
+        {location.search}
+      </div>
+    )
+  },
 }))
 vi.mock('../components/auth/LoginPage', () => ({
   LoginPage: () => <div>Login page</div>,
@@ -51,26 +61,81 @@ vi.mock('../components/auth/ResetPasswordPage', () => ({
 vi.mock('../components/modals/SetupPage', () => ({
   SetupPage: () => <div>Setup page</div>,
 }))
-vi.mock('../components/trader/CompetitionPage', () => ({
-  CompetitionPage: () => <div>Competition page</div>,
-}))
 vi.mock('../components/trader/AITradersPage', () => ({
   AITradersPage: () => <div>Traders page</div>,
 }))
+
+function LocationProbe() {
+  const location = useLocation()
+  return (
+    <div data-testid="route-location">
+      {location.pathname}
+      {location.search}
+    </div>
+  )
+}
 
 function renderAt(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <AppRoutes />
+      <LocationProbe />
     </MemoryRouter>
   )
 }
 
-describe('AppRoutes shell and local route behavior', () => {
-  it('sends an unauthenticated /traders visit to the landing page', () => {
+describe('AppRoutes shell and unified workspace route behavior', () => {
+  beforeEach(() => {
+    h.user = null
+    h.token = null
+  })
+
+  it('renders LandingPage on unauthenticated / and gates /workspace and /traders', () => {
+    const { unmount } = renderAt('/')
+    expect(screen.getByText('Landing page')).toBeInTheDocument()
+    unmount()
+
+    const { unmount: unmountWorkspace } = renderAt('/workspace')
+    expect(screen.getByText('Landing page')).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-page')).toBeNull()
+    unmountWorkspace()
+
     renderAt('/traders')
     expect(screen.getByText('Landing page')).toBeInTheDocument()
     expect(screen.queryByText('Traders page')).toBeNull()
+  })
+
+  it('redirects authenticated / and /setup directly to /workspace', () => {
+    h.user = { id: 'u1', email: 'u@example.com' }
+    h.token = 'jwt-token'
+
+    const { unmount } = renderAt('/')
+    expect(screen.getByTestId('workspace-page')).toBeInTheDocument()
+    expect(screen.getByTestId('route-location')).toHaveTextContent('/workspace')
+    unmount()
+
+    renderAt('/setup')
+    expect(screen.getByTestId('workspace-page')).toBeInTheDocument()
+    expect(screen.getByTestId('route-location')).toHaveTextContent('/workspace')
+  })
+
+  it('preserves semantics across /agent, /dashboard?trader=..., /competition, and #competition redirects', () => {
+    h.user = { id: 'u1', email: 'u@example.com' }
+    h.token = 'jwt-token'
+
+    const cases: Array<[string, string]> = [
+      ['/agent', '/workspace'],
+      ['/dashboard?trader=alpha-1234', '/workspace?trader=alpha-1234'],
+      ['/competition', '/workspace?view=overview'],
+      ['/#competition', '/workspace?view=overview'],
+    ]
+
+    for (const [from, expected] of cases) {
+      const { unmount } = renderAt(from)
+      expect(screen.getByTestId('workspace-page')).toBeInTheDocument()
+      expect(screen.getByTestId('route-location')).toHaveTextContent(expected)
+      unmount()
+    }
   })
 
   it('keeps the local 404 page inside the new shell', () => {

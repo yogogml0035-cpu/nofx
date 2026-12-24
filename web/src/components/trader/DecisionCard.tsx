@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
+import { MessageSquareText, X } from 'lucide-react'
 import type { DecisionAction, DecisionRecord } from '../../types'
 import { t, type Language } from '../../i18n/translations'
 
@@ -8,6 +8,7 @@ interface DecisionCardProps {
   decision: DecisionRecord
   language: Language
   onSymbolClick?: (symbol: string) => void
+  onAskNofxi?: (decision: DecisionRecord) => void
 }
 
 type DecisionCycleKind = 'wait' | 'acted' | 'partial_failed' | 'failed'
@@ -353,6 +354,7 @@ export function DecisionCard({
   decision,
   language,
   onSymbolClick,
+  onAskNofxi,
 }: DecisionCardProps) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const kind = classifyDecisionCycle(decision)
@@ -409,15 +411,27 @@ export function DecisionCard({
               : ''}
           </div>
         </div>
-        {hasAuditDetail && (
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            className="shrink-0 rounded border border-[rgba(41,91,232,0.28)] bg-[#f4f7ff] px-2 py-1 text-[10px] font-semibold text-[#295be8] hover:bg-[#e8eeff]"
-          >
-            {t('decisionCard.details', language)}
-          </button>
-        )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onAskNofxi && (
+            <button
+              type="button"
+              onClick={() => onAskNofxi(decision)}
+              className="inline-flex items-center gap-1 rounded border border-[rgba(25,36,52,0.14)] bg-white px-2 py-1 text-[10px] font-semibold text-nofx-text-muted transition-colors hover:border-[#295be8]/40 hover:bg-[#f4f7ff] hover:text-[#295be8]"
+            >
+              <MessageSquareText className="h-3 w-3" />
+              {t('workspace.askNofxi', language)}
+            </button>
+          )}
+          {hasAuditDetail && (
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="shrink-0 rounded border border-[rgba(41,91,232,0.28)] bg-[#f4f7ff] px-2 py-1 text-[10px] font-semibold text-[#295be8] hover:bg-[#e8eeff]"
+            >
+              {t('decisionCard.details', language)}
+            </button>
+          )}
+        </div>
       </div>
 
       {decision.decisions && decision.decisions.length > 0 && (
