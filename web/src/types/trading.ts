@@ -207,25 +207,6 @@ export interface TraderInfo {
   system_prompt_template?: string
 }
 
-// Competition related types
-export interface CompetitionTraderData {
-  trader_id: string
-  trader_name: string
-  ai_model: string
-  exchange: string
-  total_equity: number
-  total_pnl: number
-  total_pnl_pct: number
-  position_count: number
-  margin_used_pct: number
-  is_running: boolean
-}
-
-export interface CompetitionData {
-  traders: CompetitionTraderData[]
-  count: number
-}
-
 // Trader Configuration Data for View Modal
 export interface TraderConfigData {
   trader_id?: string

@@ -15,6 +15,7 @@ import { t } from '../../i18n/translations'
 import { useAuth } from '../../contexts/AuthContext'
 import { TraderConfigModal } from './TraderConfigModal'
 import { buildTraderUpdateRequest } from './traderUpdateRequest'
+import { filterEnabledExchanges } from './exchangeFilters'
 import { ExchangeConfigModal } from './ExchangeConfigModal'
 import { TelegramConfigModal } from './TelegramConfigModal'
 import { ModelConfigModal } from './ModelConfigModal'
@@ -169,19 +170,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     [allModels]
   )
   const enabledExchanges = useMemo(
-    () =>
-      allExchanges?.filter((e) => {
-        if (!e.enabled) return false
-        if (e.id === 'aster') {
-          return (
-            e.asterUser &&
-            e.asterUser.trim() !== '' &&
-            e.asterSigner &&
-            e.asterSigner.trim() !== ''
-          )
-        }
-        return true
-      }) || [],
+    () => filterEnabledExchanges(allExchanges),
     [allExchanges]
   )
 

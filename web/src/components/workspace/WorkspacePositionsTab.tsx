@@ -11,22 +11,12 @@ import {
   entrySourceLabel,
   feeView,
   firstSeenLabel,
+  formatHoldingDuration,
   formatMoment,
   marginBasisLabel,
   protectionView,
 } from '../trader/positionDisplay'
 import type { AskNofxiPayload, Position } from '../../types'
-
-function formatHoldingDuration(seconds?: number): string {
-  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0)
-    return '-'
-  if (seconds < 60) return `${Math.floor(seconds)}s`
-  const mins = Math.floor(seconds / 60)
-  const secs = Math.floor(seconds % 60)
-  if (mins < 60) return `${mins}m${secs.toString().padStart(2, '0')}s`
-  const hours = Math.floor(mins / 60)
-  return `${hours}h${(mins % 60).toString().padStart(2, '0')}m${secs.toString().padStart(2, '0')}s`
-}
 
 function formatUnrealizedPnl(value?: number): string {
   if (value === undefined || !Number.isFinite(value)) return '-'

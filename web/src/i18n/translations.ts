@@ -1731,6 +1731,15 @@ export const translations = {
       quickPromptOptimizeLabel: 'Optimize setup',
       quickPromptOptimizePrompt:
         'Review current models, exchanges, strategies, and traders to flag risks or optimization opportunities.',
+      quickPromptOnboardSetupLabel: 'Set up first trader',
+      quickPromptOnboardSetupPrompt:
+        'Help me set up my first trader: choose an exchange, AI model, and strategy.',
+      quickPromptOnboardConfigLabel: 'Check exchanges & models',
+      quickPromptOnboardConfigPrompt:
+        'Check which exchange accounts and AI models are configured and ready to use.',
+      quickPromptOnboardStrategyLabel: 'Pick a strategy',
+      quickPromptOnboardStrategyPrompt:
+        'Review my available strategies and recommend one suitable for getting started.',
       toolTraceRunning: 'Checking ({count})...',
       toolTraceDone: '{count} checks completed',
       toolTraceOneDone: '1 check completed',
@@ -3413,6 +3422,15 @@ export const translations = {
       quickPromptOptimizeLabel: '优化当前配置',
       quickPromptOptimizePrompt:
         '检查现有模型、交易所、策略与交易员配置，指出可优化项或风险点。',
+      quickPromptOnboardSetupLabel: '创建首个交易员',
+      quickPromptOnboardSetupPrompt:
+        '帮我配置第一个交易员：选择合适的交易所、AI 模型和策略。',
+      quickPromptOnboardConfigLabel: '检查交易所与模型',
+      quickPromptOnboardConfigPrompt:
+        '检查当前已配置的交易所账户和 AI 模型是否可用，指出还缺哪一项。',
+      quickPromptOnboardStrategyLabel: '推荐入门策略',
+      quickPromptOnboardStrategyPrompt:
+        '查看当前可用策略，推荐一个适合新手起步的策略并说明关键风控参数。',
       toolTraceRunning: '正在取证（{count} 步）...',
       toolTraceDone: '已取证 {count} 步',
       toolTraceOneDone: '已取证 1 步',

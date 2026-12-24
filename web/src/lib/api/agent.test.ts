@@ -112,6 +112,54 @@ describe('agent API client', () => {
     ])
   })
 
+  it('parses action_proposal_resolved SSE event across chunks and invokes onProposalResolved', async () => {
+    const resolvedPayload = {
+      proposal_id: 'prop_resolved_sse',
+      status: 'confirmed',
+      action_kind: 'trader.stop',
+      option: 'confirm',
+      message: 'Trader stopped via chat confirmation.',
+      warnings: ['Open positions remain on the exchange.'],
+      result: { trader_id: 'tr-1' },
+      refresh_scopes: ['workspace_summary', 'traders', 'trader:tr-1'],
+    }
+    const rawJson = JSON.stringify(resolvedPayload)
+    localStorage.setItem('auth_token', 'stored-jwt')
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          makeChunkedStream([
+            'event: action_proposal_resolved\ndata: ' + rawJson.slice(0, 35),
+            rawJson.slice(35) + '\n\n',
+            'event: done\ndata: "Done."\n\n',
+          ]),
+          { status: 200 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const events: AgentStreamEvent[] = []
+    const onProposalResolved = vi.fn()
+    await streamAgentChat({
+      message: 'Confirm',
+      lang: 'en',
+      onEvent: (event) => events.push(event),
+      onProposalResolved,
+    })
+
+    const [, init] = fetchMock.mock.calls[0]
+    expect(init.headers.Authorization).toBe('Bearer stored-jwt')
+    expect(init.headers['Accept-Language']).toBe('en')
+    expect(onProposalResolved).toHaveBeenCalledTimes(1)
+    expect(onProposalResolved).toHaveBeenCalledWith(resolvedPayload)
+    expect(events).toEqual([
+      { type: 'action_proposal_resolved', result: resolvedPayload },
+      { type: 'done', text: 'Done.' },
+    ])
+  })
+
   it('omits workspace_context from stream request when undefined', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(makeChunkedStream(['event: done\ndata: "ok"\n\n']), {

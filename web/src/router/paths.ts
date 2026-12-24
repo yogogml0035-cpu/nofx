@@ -87,10 +87,6 @@ export function buildWorkspacePath(options?: {
   return ROUTES.workspace
 }
 
-export function buildDashboardPath(traderSlug?: string): string {
-  return buildWorkspacePath({ traderSlug })
-}
-
 export function getTraderSlug(trader: {
   trader_id: string
   trader_name: string

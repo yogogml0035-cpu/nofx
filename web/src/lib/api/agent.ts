@@ -7,7 +7,7 @@ import type {
   ProposalStatus,
   WorkspaceFocusContext,
 } from '../../types'
-import { API_BASE } from './helpers'
+import { API_BASE, getAuthHeaders } from './helpers'
 
 export interface ConfirmAgentProposalPayload {
   option?: string
@@ -28,6 +28,7 @@ export type AgentStreamEvent =
   | { type: 'tool'; name: string }
   | { type: 'delta'; text: string }
   | { type: 'action_proposal'; proposal: ActionProposal }
+  | { type: 'action_proposal_resolved'; result: ProposalExecutionResult }
   | { type: 'plan'; text: string }
   | { type: 'step_start'; text: string }
   | { type: 'step_complete'; text: string }
@@ -42,6 +43,7 @@ export interface StreamAgentChatParams {
   workspaceContext?: WorkspaceFocusContext
   signal?: AbortSignal
   onEvent: (event: AgentStreamEvent) => void
+  onProposalResolved?: (res: ProposalExecutionResult) => void
 }
 
 export class AgentProposalError extends Error {
@@ -162,7 +164,7 @@ function parseExecutionResult(raw: unknown): ProposalExecutionResult {
     throw new AgentProposalError('Invalid proposal response', 500)
   }
   const result: ProposalExecutionResult = {
-    proposal_id: readString(raw.proposal_id),
+    proposal_id: readString(raw.proposal_id).trim(),
     status: parseProposalStatus(raw.status),
     action_kind: readString(raw.action_kind),
     message: readString(raw.message),
@@ -177,28 +179,18 @@ function parseExecutionResult(raw: unknown): ProposalExecutionResult {
   return result
 }
 
-function resolveBearerToken(token?: string | null): string | null {
-  if (token !== undefined) {
-    return token && token.trim() ? token.trim() : null
-  }
-  try {
-    const stored = window.localStorage.getItem('auth_token')
-    return stored && stored.trim() ? stored.trim() : null
-  } catch {
-    return null
-  }
-}
-
-function buildAgentHeaders(
+function getAgentRequestHeaders(
   token?: string | null,
   lang?: 'zh' | 'en'
 ): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  }
-  const bearer = resolveBearerToken(token)
-  if (bearer) {
-    headers.Authorization = `Bearer ${bearer}`
+  const headers = getAuthHeaders()
+  if (token !== undefined) {
+    const trimmed = token?.trim()
+    if (trimmed) {
+      headers.Authorization = `Bearer ${trimmed}`
+    } else {
+      delete headers.Authorization
+    }
   }
   if (lang) {
     headers['Accept-Language'] = lang
@@ -232,7 +224,8 @@ function parseStringPayload(rawData: string): string | null {
 function dispatchSSEEvent(
   eventType: string,
   rawData: string,
-  onEvent: (event: AgentStreamEvent) => void
+  onEvent: (event: AgentStreamEvent) => void,
+  onProposalResolved?: (res: ProposalExecutionResult) => void
 ) {
   if (eventType === 'action_proposal') {
     try {
@@ -240,6 +233,20 @@ function dispatchSSEEvent(
       const proposal = parseActionProposal(parsed)
       if (proposal) {
         onEvent({ type: 'action_proposal', proposal })
+      }
+    } catch {
+      return
+    }
+    return
+  }
+
+  if (eventType === 'action_proposal_resolved') {
+    try {
+      const parsed: unknown = JSON.parse(rawData)
+      const result = parseExecutionResult(parsed)
+      if (result.proposal_id) {
+        onEvent({ type: 'action_proposal_resolved', result })
+        onProposalResolved?.(result)
       }
     } catch {
       return
@@ -283,7 +290,15 @@ function dispatchSSEEvent(
 export async function streamAgentChat(
   params: StreamAgentChatParams
 ): Promise<void> {
-  const { message, lang, token, workspaceContext, signal, onEvent } = params
+  const {
+    message,
+    lang,
+    token,
+    workspaceContext,
+    signal,
+    onEvent,
+    onProposalResolved,
+  } = params
   const body: {
     message: string
     lang: 'zh' | 'en'
@@ -297,7 +312,7 @@ export async function streamAgentChat(
 
   const res = await fetch(`${API_BASE}/agent/chat/stream`, {
     method: 'POST',
-    headers: buildAgentHeaders(token, lang),
+    headers: getAgentRequestHeaders(token, lang),
     body: JSON.stringify(body),
     signal,
   })
@@ -342,7 +357,7 @@ export async function streamAgentChat(
     }
     if (line.startsWith('data:') && currentEvent) {
       const rawData = line.slice(5).trimStart()
-      dispatchSSEEvent(currentEvent, rawData, onEvent)
+      dispatchSSEEvent(currentEvent, rawData, onEvent, onProposalResolved)
       currentEvent = ''
     }
   }
@@ -388,7 +403,7 @@ async function postProposalAction(
     `${API_BASE}/agent/proposals/${encodeURIComponent(proposalId)}/${action}`,
     {
       method: 'POST',
-      headers: buildAgentHeaders(options?.token, lang),
+      headers: getAgentRequestHeaders(options?.token, lang),
       body: JSON.stringify(payload),
       signal: options?.signal,
     }
@@ -445,7 +460,7 @@ export async function clearAgentSession(
 ): Promise<void> {
   await fetch(`${API_BASE}/agent/chat`, {
     method: 'POST',
-    headers: buildAgentHeaders(options?.token, lang),
+    headers: getAgentRequestHeaders(options?.token, lang),
     body: JSON.stringify({ message: '/clear', lang }),
     signal: options?.signal,
   })

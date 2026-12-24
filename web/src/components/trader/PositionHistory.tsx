@@ -6,6 +6,7 @@ import { MetricTooltip } from '../common/MetricTooltip'
 import { formatPrice, formatQuantity } from '../../utils/format'
 import { NofxSelect } from '../ui/select'
 import {
+  formatHoldingDuration,
   formatSmallAmount,
   historicalAssociationView,
   statsWindowLabel,
@@ -30,18 +31,6 @@ function formatNumber(value: number, decimals: number = 2): string {
     return (value / 1000).toFixed(2) + 'K'
   }
   return value.toFixed(decimals)
-}
-
-// Format real holding duration from seconds (Item #31 / A1): <60s shows seconds,
-// <1h shows minutes+seconds, otherwise hours+minutes+seconds. No integer-minute truncation.
-function formatHoldingDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '-'
-  if (seconds < 60) return `${Math.floor(seconds)}s`
-  const mins = Math.floor(seconds / 60)
-  const secs = Math.floor(seconds % 60)
-  if (mins < 60) return `${mins}m${secs.toString().padStart(2, '0')}s`
-  const hours = Math.floor(mins / 60)
-  return `${hours}h${(mins % 60).toString().padStart(2, '0')}m${secs.toString().padStart(2, '0')}s`
 }
 
 // Display a small non-zero amount without hiding it as 0.00.

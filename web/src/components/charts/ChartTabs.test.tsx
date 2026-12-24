@@ -84,7 +84,7 @@ describe('ChartTabs kline symbol selector', () => {
     )
   })
 
-  it('notifies onSymbolChange when switching symbols via selector or quick input', async () => {
+  it('notifies onSymbolChange immediately with default BTCUSDT when clicking Market Chart tab, and on subsequent switches', async () => {
     const onSymbolChange = vi.fn()
     render(
       <LanguageProvider>
@@ -97,6 +97,7 @@ describe('ChartTabs kline symbol selector', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: /Market Chart/i }))
+    expect(onSymbolChange).toHaveBeenCalledWith('BTCUSDT')
     await waitFor(() =>
       expect(strategyApi.getStrategy).toHaveBeenCalledWith('strat-1', true)
     )
