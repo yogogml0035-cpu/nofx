@@ -30,19 +30,20 @@ import type {
   Position,
   SystemStatus,
   TraderConfigData,
-  TraderInfo,
   WorkspaceCopilotSlotProps,
   WorkspaceFocusContext,
   WorkspaceSummary,
 } from '../types'
 import { useConfirmDialog } from '../components/common/ConfirmDialog'
 import { TraderConfigModal } from '../components/trader/TraderConfigModal'
+import { filterEnabledExchanges } from '../components/trader/exchangeFilters'
 import { buildTraderUpdateRequest } from '../components/trader/traderUpdateRequest'
 import { WorkspaceCopilotPanel } from '../components/workspace/WorkspaceCopilotPanel'
 import { WorkspaceEmptyState } from '../components/workspace/WorkspaceEmptyState'
 import { WorkspaceOverviewStrip } from '../components/workspace/WorkspaceOverviewStrip'
 import { WorkspaceOverviewView } from '../components/workspace/WorkspaceOverviewView'
 import { WorkspaceTraderView } from '../components/workspace/WorkspaceTraderView'
+import { usePollingSWR } from '../components/workspace/usePollingSWR'
 import {
   refreshWorkspaceScopes,
   sortTradersRunningFirst,
@@ -83,9 +84,6 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   )
   const [decisionsLimit, setDecisionsLimit] = useState(10)
   const [lastUpdate, setLastUpdate] = useState('--:--:--')
-  const [accountPollOff, setAccountPollOff] = useState(false)
-  const [positionsPollOff, setPositionsPollOff] = useState(false)
-  const [decisionsPollOff, setDecisionsPollOff] = useState(false)
 
   const pendingTraderToggles = useRef(new Set<string>())
   const [togglingTraderIds, setTogglingTraderIds] = useState<Set<string>>(
@@ -102,6 +100,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setCopilotOpen((prev) => !prev)
@@ -118,16 +117,6 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   const { data: summary, error: summaryError } = useSWR<WorkspaceSummary>(
     isAuthenticated ? 'workspace-summary' : null,
     () => api.getWorkspaceSummary(true),
-    {
-      refreshInterval: 15000,
-      revalidateOnFocus: false,
-      shouldRetryOnError: false,
-    }
-  )
-
-  const { data: traders } = useSWR<TraderInfo[]>(
-    isAuthenticated ? 'traders-workspace' : null,
-    () => api.getTraders(true),
     {
       refreshInterval: 15000,
       revalidateOnFocus: false,
@@ -166,19 +155,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   )
 
   const enabledExchanges = useMemo(
-    () =>
-      (exchanges ?? []).filter((e) => {
-        if (!e.enabled) return false
-        if (e.id === 'aster') {
-          return Boolean(
-            e.asterUser &&
-            e.asterUser.trim() !== '' &&
-            e.asterSigner &&
-            e.asterSigner.trim() !== ''
-          )
-        }
-        return true
-      }),
+    () => filterEnabledExchanges(exchanges),
     [exchanges]
   )
 
@@ -201,22 +178,9 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   }, [orderedSummaryTraders, traderSlugParam, viewMode])
 
   const selectedTraderId =
-    viewMode === 'trader'
-      ? (selectedTraderSummary?.trader_id ??
-        (traderSlugParam && traders
-          ? findTraderBySlug(traderSlugParam, traders)?.trader_id
-          : traders?.[0]?.trader_id))
-      : undefined
-
-  const selectedTraderInfo = useMemo(
-    () => traders?.find((item) => item.trader_id === selectedTraderId),
-    [selectedTraderId, traders]
-  )
+    viewMode === 'trader' ? selectedTraderSummary?.trader_id : undefined
 
   useEffect(() => {
-    setAccountPollOff(false)
-    setPositionsPollOff(false)
-    setDecisionsPollOff(false)
     setActiveSymbol(undefined)
   }, [selectedTraderId])
 
@@ -230,65 +194,39 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     }
   )
 
-  const { data: account } = useSWR<AccountInfo>(
+  const { data: account, pollOff: accountPollOff } = usePollingSWR<AccountInfo>(
     selectedTraderId ? `account-${selectedTraderId}` : null,
     () => api.getAccount(selectedTraderId, true),
     {
-      refreshInterval: accountPollOff ? 0 : 15000,
-      revalidateOnFocus: false,
+      refreshInterval: 15000,
       dedupingInterval: 10000,
-      onErrorRetry: (_err, _key, _config, revalidate, { retryCount }) => {
-        if (retryCount >= 2) {
-          setAccountPollOff(true)
-          return
-        }
-        setTimeout(() => revalidate({ retryCount }), 500)
-      },
-      onSuccess: () => {
-        if (accountPollOff) setAccountPollOff(false)
-      },
+      resetKey: selectedTraderId,
     }
   )
 
-  const { data: positions } = useSWR<Position[]>(
+  const { data: positions, pollOff: positionsPollOff } = usePollingSWR<
+    Position[]
+  >(
     selectedTraderId ? `positions-${selectedTraderId}` : null,
     () => api.getPositions(selectedTraderId, true),
     {
-      refreshInterval: positionsPollOff ? 0 : 15000,
-      revalidateOnFocus: false,
+      refreshInterval: 15000,
       dedupingInterval: 10000,
-      onErrorRetry: (_err, _key, _config, revalidate, { retryCount }) => {
-        if (retryCount >= 2) {
-          setPositionsPollOff(true)
-          return
-        }
-        setTimeout(() => revalidate({ retryCount }), 500)
-      },
-      onSuccess: () => {
-        if (positionsPollOff) setPositionsPollOff(false)
-      },
+      resetKey: selectedTraderId,
     }
   )
 
-  const { data: decisions } = useSWR<DecisionRecord[]>(
+  const { data: decisions, pollOff: decisionsPollOff } = usePollingSWR<
+    DecisionRecord[]
+  >(
     selectedTraderId
       ? `decisions/latest-${selectedTraderId}-${decisionsLimit}`
       : null,
     () => api.getLatestDecisions(selectedTraderId, decisionsLimit, true),
     {
-      refreshInterval: decisionsPollOff ? 0 : 30000,
-      revalidateOnFocus: false,
+      refreshInterval: 30000,
       dedupingInterval: 20000,
-      onErrorRetry: (_err, _key, _config, revalidate, { retryCount }) => {
-        if (retryCount >= 2) {
-          setDecisionsPollOff(true)
-          return
-        }
-        setTimeout(() => revalidate({ retryCount }), 500)
-      },
-      onSuccess: () => {
-        if (decisionsPollOff) setDecisionsPollOff(false)
-      },
+      resetKey: selectedTraderId,
     }
   )
 
@@ -304,16 +242,16 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
 
   const handleSelectTrader = useCallback(
     (traderId: string) => {
-      const target =
-        orderedSummaryTraders.find((item) => item.trader_id === traderId) ??
-        traders?.find((item) => item.trader_id === traderId)
+      const target = orderedSummaryTraders.find(
+        (item) => item.trader_id === traderId
+      )
       navigate(
         buildWorkspacePath({
           traderSlug: target ? getTraderSlug(target) : undefined,
         })
       )
     },
-    [navigate, orderedSummaryTraders, traders]
+    [navigate, orderedSummaryTraders]
   )
 
   const handleAskNofxi = useCallback((payload: AskNofxiPayload) => {
@@ -333,6 +271,20 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
       refreshWorkspaceScopes(scopes, selectedTraderId, mutate),
     [mutate, selectedTraderId]
   )
+
+  useEffect(() => {
+    const onConfigRefresh = () => {
+      void handleRefreshScopes([
+        'workspace_summary',
+        'traders',
+        'exchanges',
+        'models',
+      ])
+    }
+    window.addEventListener('agent-config-refresh', onConfigRefresh)
+    return () =>
+      window.removeEventListener('agent-config-refresh', onConfigRefresh)
+  }, [handleRefreshScopes])
 
   const handleToggleTrader = useCallback(
     async (traderId: string, running: boolean, traderName: string) => {
@@ -369,7 +321,6 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
 
         await Promise.all([
           mutate('workspace-summary'),
-          mutate('traders-workspace'),
           mutate(`status-${traderId}`),
         ])
       } catch (error) {
@@ -397,10 +348,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
         const created = await api.createTrader(data)
         toast.success(t('aiTradersToast.created', language))
         setShowCreateModal(false)
-        await Promise.all([
-          mutate('workspace-summary'),
-          mutate('traders-workspace'),
-        ])
+        await mutate('workspace-summary')
         if (created?.trader_id) {
           navigate(
             buildWorkspacePath({
@@ -456,7 +404,6 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
         setEditingTrader(null)
         await Promise.all([
           mutate('workspace-summary'),
-          mutate('traders-workspace'),
           mutate(`status-${editedId}`),
         ])
       } catch (error) {
@@ -471,31 +418,25 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     [editingTrader, language, mutate]
   )
 
+  const isSummaryLoaded = summary !== undefined
+  const hasZeroTraders = isSummaryLoaded && summary.traders.length === 0
+
   const focusContext = useMemo<WorkspaceFocusContext>(() => {
-    if (viewMode === 'overview') {
+    if (viewMode === 'overview' || hasZeroTraders || !selectedTraderId) {
       return { view_mode: 'overview' }
     }
     return {
       view_mode: 'trader',
       trader_id: selectedTraderId,
-      trader_name:
-        selectedTraderSummary?.trader_name ?? selectedTraderInfo?.trader_name,
-      strategy_id:
-        selectedTraderSummary?.strategy_id ||
-        selectedTraderInfo?.strategy_id ||
-        undefined,
-      strategy_name:
-        selectedTraderSummary?.strategy_name ||
-        selectedTraderInfo?.strategy_name ||
-        undefined,
+      trader_name: selectedTraderSummary?.trader_name,
+      strategy_id: selectedTraderSummary?.strategy_id || undefined,
+      strategy_name: selectedTraderSummary?.strategy_name || undefined,
       active_symbol: activeSymbol,
     }
   }, [
     activeSymbol,
+    hasZeroTraders,
     selectedTraderId,
-    selectedTraderInfo?.strategy_id,
-    selectedTraderInfo?.strategy_name,
-    selectedTraderInfo?.trader_name,
     selectedTraderSummary?.strategy_id,
     selectedTraderSummary?.strategy_name,
     selectedTraderSummary?.trader_name,
@@ -506,13 +447,11 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     open: copilotOpen,
     onOpenChange: setCopilotOpen,
     focusContext,
+    hasTraders: !hasZeroTraders,
     pendingAsk,
     onConsumePendingAsk: handleConsumePendingAsk,
     onRefreshScopes: handleRefreshScopes,
   }
-
-  const isSummaryLoaded = summary !== undefined
-  const hasZeroTraders = isSummaryLoaded && summary.traders.length === 0
 
   return (
     <div
@@ -590,7 +529,6 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
             <WorkspaceTraderView
               traderId={selectedTraderId}
               traderSummary={selectedTraderSummary}
-              traderInfo={selectedTraderInfo}
               status={status}
               account={account}
               accountFailed={accountPollOff}

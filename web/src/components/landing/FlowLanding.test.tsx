@@ -42,7 +42,7 @@ describe('FlowLanding', () => {
     expect(terminalLinks).toHaveLength(1)
     expect(terminalLinks[0]).toHaveAttribute('href', '/workspace')
     expect(
-      screen.getByRole('link', { name: /Open Agent chat/ })
+      screen.getByRole('link', { name: /Open Workspace & NOFXi/ })
     ).toHaveAttribute('href', '/workspace')
     expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
       'href',
@@ -88,6 +88,9 @@ describe('FlowLanding', () => {
     const terminalLinks = screen.getAllByRole('link', { name: '进入终端' })
     expect(terminalLinks).toHaveLength(1)
     expect(terminalLinks[0]).toHaveAttribute('href', '/workspace')
+    expect(
+      screen.getByRole('link', { name: /打开工作台与 NOFXi/ })
+    ).toHaveAttribute('href', '/workspace')
     expect(screen.getByRole('link', { name: '登录' })).toHaveAttribute(
       'href',
       '/login'

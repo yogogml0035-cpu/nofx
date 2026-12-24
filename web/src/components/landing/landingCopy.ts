@@ -18,7 +18,7 @@ export const landingCopy = {
     previewLast: 'Last',
     previewLow: '24h low',
     modules: [
-      { title: 'Agent chat', body: 'Ask NOFXi' },
+      { title: 'Workspace & NOFXi', body: 'Ask NOFXi' },
       { title: 'Gate data', body: 'Read the board' },
       { title: 'Strategy', body: 'Edit visually' },
       { title: 'Telegram', body: 'Get alerts' },
@@ -46,7 +46,7 @@ export const landingCopy = {
       {
         title: 'Talk to NOFXi.',
         body: 'Ask about positions, market context or your setup. The assistant answers from your live configuration.',
-        link: 'Open Agent chat',
+        link: 'Open Workspace & NOFXi',
       },
       {
         title: 'Read the Gate board.',
@@ -85,7 +85,7 @@ export const landingCopy = {
     previewLast: '最新价',
     previewLow: '24h 低',
     modules: [
-      { title: 'Agent 对话', body: '问 NOFXi' },
+      { title: '工作台与 NOFXi', body: '问 NOFXi' },
       { title: 'Gate 数据', body: '看行情' },
       { title: '策略', body: '可视化编辑' },
       { title: 'Telegram', body: '收提醒' },
@@ -113,7 +113,7 @@ export const landingCopy = {
       {
         title: '与 NOFXi 对话。',
         body: '询问持仓、市场背景或你的配置。助手基于你当前的配置作答。',
-        link: '打开 Agent 对话',
+        link: '打开工作台与 NOFXi',
       },
       {
         title: '查看 Gate 看板。',

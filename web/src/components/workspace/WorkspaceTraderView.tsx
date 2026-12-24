@@ -22,7 +22,6 @@ import type {
   Exchange,
   Position,
   SystemStatus,
-  TraderInfo,
   WorkspaceTraderSummary,
 } from '../../types'
 import { ChartTabs } from '../charts/ChartTabs'
@@ -46,7 +45,6 @@ type DetailTab = 'positions' | 'decisions' | 'history'
 interface WorkspaceTraderViewProps {
   traderId: string
   traderSummary?: WorkspaceTraderSummary
-  traderInfo?: TraderInfo
   status?: SystemStatus
   account?: AccountInfo
   accountFailed?: boolean
@@ -129,7 +127,6 @@ function MetricCard({
 export function WorkspaceTraderView({
   traderId,
   traderSummary,
-  traderInfo,
   status,
   account,
   accountFailed,
@@ -157,18 +154,13 @@ export function WorkspaceTraderView({
   const [copiedAddress, setCopiedAddress] = useState(false)
   const chartSectionRef = useRef<HTMLDivElement>(null)
 
-  const traderName =
-    traderSummary?.trader_name ?? traderInfo?.trader_name ?? traderId
-  const isRunning =
-    status?.is_running ??
-    traderSummary?.is_running ??
-    traderInfo?.is_running ??
-    false
+  const traderName = traderSummary?.trader_name ?? traderId
+  const isRunning = status?.is_running ?? traderSummary?.is_running ?? false
   const displayedRunning = isToggling ? !isRunning : isRunning
-  const aiModel = traderSummary?.ai_model ?? traderInfo?.ai_model ?? ''
-  const exchangeId = traderSummary?.exchange_id ?? traderInfo?.exchange_id
-  const strategyId = traderSummary?.strategy_id ?? traderInfo?.strategy_id
-  const strategyName = traderSummary?.strategy_name ?? traderInfo?.strategy_name
+  const aiModel = traderSummary?.ai_model ?? ''
+  const exchangeId = traderSummary?.exchange_id
+  const strategyId = traderSummary?.strategy_id
+  const strategyName = traderSummary?.strategy_name
 
   const currentExchange = exchanges?.find((e) => e.id === exchangeId)
   const walletAddress = getWalletAddress(currentExchange)

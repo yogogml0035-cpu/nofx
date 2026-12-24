@@ -33,6 +33,10 @@ export interface WorkspacePositionSummary {
   leverage: number
   entry_time: number
   protection_status: ProtectionStatus
+  protection_coverage_valid?: boolean
+  protection_captured_at_ms?: number
+  protection_stale_after_ms?: number
+  protection_reason?: string
   stop_loss: number
   take_profit: number
   entry_reason?: string
@@ -83,6 +87,7 @@ export interface WorkspaceCopilotSlotProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   focusContext: WorkspaceFocusContext
+  hasTraders?: boolean
   pendingAsk: AskNofxiPayload | null
   onConsumePendingAsk: () => void
   onRefreshScopes: (scopes: string[]) => Promise<void> | void

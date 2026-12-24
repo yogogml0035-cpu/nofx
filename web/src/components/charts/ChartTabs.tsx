@@ -142,7 +142,10 @@ export function ChartTabs({
           </button>
 
           <button
-            onClick={() => setActiveTab('kline')}
+            onClick={() => {
+              setActiveTab('kline')
+              onSymbolChange?.(chartSymbol)
+            }}
             className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-md text-[11px] font-medium transition-all ${
               activeTab === 'kline'
                 ? 'bg-nofx-gold/10 text-nofx-gold border border-nofx-gold/20'

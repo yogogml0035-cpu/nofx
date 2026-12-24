@@ -44,76 +44,93 @@ export async function refreshWorkspaceScopes(
   const uniqueScopes = Array.from(new Set(scopes.filter(Boolean)))
   if (uniqueScopes.length === 0) return
 
-  const tasks: Promise<unknown>[] = []
-  const mutatePrefix = (prefix: string) => {
-    tasks.push(
-      mutate((key) => typeof key === 'string' && key.startsWith(prefix))
-    )
-  }
+  const exactKeys = new Set<string>()
+  const keyPrefixes = new Set<string>()
 
   for (const scope of uniqueScopes) {
     if (scope.startsWith('trader:')) {
       const targetId = scope.slice('trader:'.length).trim()
       if (!targetId) continue
-      tasks.push(mutate('workspace-summary'))
-      tasks.push(mutate('traders-workspace'))
-      tasks.push(mutate(`status-${targetId}`))
-      tasks.push(mutate(`account-${targetId}`))
-      tasks.push(mutate(`positions-${targetId}`))
-      tasks.push(mutate(`statistics-${targetId}`))
-      mutatePrefix(`decisions/latest-${targetId}-`)
-      mutatePrefix('equity-histories-')
+      exactKeys.add('workspace-summary')
+      exactKeys.add(`status-${targetId}`)
+      exactKeys.add(`account-${targetId}`)
+      exactKeys.add(`positions-${targetId}`)
+      exactKeys.add(`equity-history-${targetId}`)
+      keyPrefixes.add(`decisions/latest-${targetId}-`)
+      keyPrefixes.add('equity-histories-')
       continue
     }
 
     switch (scope) {
       case 'workspace_summary':
-        tasks.push(mutate('workspace-summary'))
-        mutatePrefix('equity-histories-')
+        exactKeys.add('workspace-summary')
+        keyPrefixes.add('equity-histories-')
         break
       case 'traders':
-        tasks.push(mutate('workspace-summary'))
-        tasks.push(mutate('traders-workspace'))
-        tasks.push(mutate('traders'))
-        tasks.push(mutate('traders-route'))
-        mutatePrefix('equity-histories-')
+        exactKeys.add('workspace-summary')
+        exactKeys.add('traders')
+        exactKeys.add('traders-route')
+        keyPrefixes.add('equity-histories-')
         break
       case 'strategies':
-        tasks.push(mutate('strategies'))
-        mutatePrefix('strategies')
+        exactKeys.add('workspace-summary')
+        break
+      case 'exchanges':
+        exactKeys.add('exchanges-workspace')
+        break
+      case 'models':
+        exactKeys.add('models-workspace')
         break
       case 'status':
         if (selectedTraderId) {
-          tasks.push(mutate(`status-${selectedTraderId}`))
+          exactKeys.add(`status-${selectedTraderId}`)
         } else {
-          mutatePrefix('status-')
+          keyPrefixes.add('status-')
         }
         break
       case 'account':
         if (selectedTraderId) {
-          tasks.push(mutate(`account-${selectedTraderId}`))
+          exactKeys.add(`account-${selectedTraderId}`)
         } else {
-          mutatePrefix('account-')
+          keyPrefixes.add('account-')
         }
         break
       case 'positions':
         if (selectedTraderId) {
-          tasks.push(mutate(`positions-${selectedTraderId}`))
+          exactKeys.add(`positions-${selectedTraderId}`)
         } else {
-          mutatePrefix('positions-')
+          keyPrefixes.add('positions-')
         }
         break
       case 'decisions':
         if (selectedTraderId) {
-          mutatePrefix(`decisions/latest-${selectedTraderId}-`)
+          keyPrefixes.add(`decisions/latest-${selectedTraderId}-`)
         } else {
-          mutatePrefix('decisions/latest-')
+          keyPrefixes.add('decisions/latest-')
         }
         break
       default:
-        tasks.push(mutate(scope))
+        exactKeys.add(scope)
         break
     }
+  }
+
+  const normalizedPrefixes = Array.from(keyPrefixes).filter(
+    (prefix, _, all) =>
+      !all.some((other) => other !== prefix && prefix.startsWith(other))
+  )
+
+  const tasks: Promise<unknown>[] = []
+  for (const key of exactKeys) {
+    if (normalizedPrefixes.some((prefix) => key.startsWith(prefix))) {
+      continue
+    }
+    tasks.push(mutate(key))
+  }
+  for (const prefix of normalizedPrefixes) {
+    tasks.push(
+      mutate((key) => typeof key === 'string' && key.startsWith(prefix))
+    )
   }
 
   await Promise.all(tasks)

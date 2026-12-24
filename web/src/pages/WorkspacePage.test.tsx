@@ -208,6 +208,9 @@ const sampleSummary: WorkspaceSummary = {
       leverage: 10,
       entry_time: 1760000000000,
       protection_status: 'both_active',
+      protection_coverage_valid: true,
+      protection_captured_at_ms: Date.now(),
+      protection_stale_after_ms: 90000,
       stop_loss: 94000,
       take_profit: 101000,
     },
@@ -410,6 +413,9 @@ describe('WorkspacePage strip, overview, and empty state', () => {
 
     // Running trader Alpha comes before stopped trader Beta
     expect(capsules[0]).toHaveTextContent('Alpha')
+    expect(within(capsules[0]).getByTestId('capsule-equity')).toHaveTextContent(
+      '$12.5k'
+    )
     expect(capsules[0]).toHaveTextContent('+3.75%')
     expect(capsules[0]).toHaveTextContent('2')
     expect(
@@ -417,10 +423,14 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     ).toBeInTheDocument()
 
     expect(capsules[1]).toHaveTextContent('Beta')
+    expect(within(capsules[1]).queryByTestId('capsule-equity')).toBeNull()
     expect(capsules[1]).toHaveTextContent('--')
     expect(
       within(capsules[1]).getByTestId('capsule-alert-warning')
     ).toBeInTheDocument()
+
+    // Redundant 15s /api/my-traders polling is removed in favor of workspace-summary
+    expect(api.getTraders).not.toHaveBeenCalled()
 
     fireEvent.click(
       within(strip).getByRole('button', { name: /Create trader/i })
@@ -482,7 +492,8 @@ describe('WorkspacePage strip, overview, and empty state', () => {
 
     const copilotSpy = vi.fn((props: WorkspaceCopilotSlotProps) => (
       <div data-testid="custom-copilot">
-        {props.open ? 'open' : 'closed'} | {props.pendingAsk?.prompt ?? 'none'}
+        {props.open ? 'open' : 'closed'} | {props.focusContext.view_mode} |{' '}
+        {String(props.hasTraders)} | {props.pendingAsk?.prompt ?? 'none'}
       </div>
     ))
 
@@ -491,6 +502,9 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     expect(
       await screen.findByRole('heading', { name: /Create your first trader/i })
     ).toBeInTheDocument()
+    expect(screen.getByTestId('custom-copilot')).toHaveTextContent(
+      'open | overview | false | none'
+    )
 
     fireEvent.click(
       screen.getByRole('button', { name: /Create first trader/i })
@@ -671,7 +685,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     expect(await screen.findByTestId('workspace-copilot-panel')).toBeVisible()
 
-    // Switch to narrow viewport: Escape closes drawer
+    // Switch to narrow viewport: default-prevented Escape (e.g. NofxSelect) must NOT close drawer
     Object.defineProperty(window, 'innerWidth', {
       writable: true,
       configurable: true,
@@ -679,10 +693,43 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     })
     fireEvent(window, new Event('resize'))
 
+    const preventedEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    preventedEscape.preventDefault()
+    fireEvent(window, preventedEscape)
+    expect(screen.getByTestId('workspace-copilot-panel')).toBeVisible()
+
+    // Plain Escape still closes narrow drawer
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() =>
       expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
     )
+  })
+
+  it('hot-refreshes workspace summary, exchanges, and models when agent-config-refresh fires', async () => {
+    renderWorkspace()
+    await screen.findByRole('heading', { name: /Alpha/ })
+
+    const summaryBefore = vi.mocked(api.getWorkspaceSummary).mock.calls.length
+    const exchangesBefore = vi.mocked(api.getExchangeConfigs).mock.calls.length
+    const modelsBefore = vi.mocked(api.getModelConfigs).mock.calls.length
+
+    window.dispatchEvent(new CustomEvent('agent-config-refresh'))
+
+    await waitFor(() => {
+      expect(
+        vi.mocked(api.getWorkspaceSummary).mock.calls.length
+      ).toBeGreaterThan(summaryBefore)
+      expect(
+        vi.mocked(api.getExchangeConfigs).mock.calls.length
+      ).toBeGreaterThan(exchangesBefore)
+      expect(vi.mocked(api.getModelConfigs).mock.calls.length).toBeGreaterThan(
+        modelsBefore
+      )
+    })
   })
 
   it('exposes onRefreshScopes that revalidates targeted SWR scopes', async () => {
@@ -891,6 +938,10 @@ describe('WorkspacePage safe start/stop controls', () => {
     expect(focusBar).toHaveTextContent('Alpha')
     expect(focusBar).toHaveTextContent('Momentum')
     expect(focusBar).toHaveTextContent('BTCUSDT')
+
+    fireEvent.click(screen.getByRole('button', { name: 'mock-switch-eth' }))
+    expect(focusBar).toHaveTextContent('ETHUSDT')
+    expect(focusBar).not.toHaveTextContent('BTCUSDT')
 
     const input = screen.getByPlaceholderText(
       /Ask NOFXi anything/i

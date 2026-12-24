@@ -66,6 +66,8 @@ beforeAll(() => {
 beforeEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
+  h.user = { id: 'u-1', email: 'trader@example.com' }
+  h.token = 'jwt-token'
   vi.spyOn(httpClient, 'get').mockResolvedValue({
     success: true,
     data: { preferences: [] },
@@ -702,5 +704,328 @@ describe('WorkspaceCopilotPanel', () => {
       'strategies',
       'trader:tr-beta',
     ])
+  })
+
+  it('updates proposal card and refreshes scopes immediately when action_proposal_resolved SSE event arrives', async () => {
+    const pendingProposal: ActionProposal = {
+      proposal_id: 'prop_text_1',
+      action_kind: 'trader.stop',
+      title: 'Confirm stop trader: Alpha',
+      summary: 'Stop Alpha.',
+      diff: [],
+      affected_traders: [
+        { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: true },
+      ],
+      options: [
+        { key: 'confirm', label: 'Confirm', style: 'danger' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+      expires_at: '2099-01-01T12:05:00Z',
+      status: 'pending',
+    }
+
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'bot-pending',
+          role: 'bot',
+          text: 'Confirm stopping Alpha?',
+          time: '12:00',
+          proposals: [pendingProposal],
+        },
+      ],
+    })
+
+    const resolvedPayload = {
+      proposal_id: 'prop_text_1',
+      status: 'confirmed',
+      action_kind: 'trader.stop',
+      option: 'confirm',
+      message: 'Stopped Alpha via chat confirmation.',
+      warnings: ['Open positions remain on the exchange.'],
+      refresh_scopes: ['workspace_summary', 'traders', 'trader:tr-alpha'],
+    }
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          createSSEBody([
+            `event: action_proposal_resolved\ndata: ${JSON.stringify(resolvedPayload)}\n\n`,
+            'event: delta\ndata: "Alpha has been stopped."\n\n',
+            'event: done\ndata: "Alpha has been stopped."\n\n',
+          ]),
+          { status: 200 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onRefreshScopes = vi.fn()
+    render(
+      <WorkspaceCopilotPanel
+        open={true}
+        onOpenChange={vi.fn()}
+        focusContext={traderAFocus}
+        pendingAsk={null}
+        onConsumePendingAsk={vi.fn()}
+        onRefreshScopes={onRefreshScopes}
+        language="en"
+      />
+    )
+
+    fireEvent.change(screen.getByPlaceholderText(/Ask NOFXi anything/i), {
+      target: { value: 'Yes, confirm' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    const card = screen.getByTestId('action-proposal-card-prop_text_1')
+    await waitFor(() =>
+      expect(card).toHaveTextContent('Stopped Alpha via chat confirmation.')
+    )
+    expect(card).toHaveTextContent('Open positions remain on the exchange.')
+    expect(
+      within(card).queryByRole('button', { name: /^Confirm$/i })
+    ).toBeNull()
+    expect(onRefreshScopes).toHaveBeenCalledWith([
+      'workspace_summary',
+      'traders',
+      'trader:tr-alpha',
+    ])
+  })
+
+  it('triggers workspace hot refresh on stream end when a mutating tool ran', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          createSSEBody([
+            'event: tool\ndata: "manage_trader"\n\n',
+            'event: delta\ndata: "Created trader Gamma."\n\n',
+            'event: done\ndata: "Created trader Gamma."\n\n',
+          ]),
+          { status: 200 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onRefreshScopes = vi.fn()
+    render(
+      <WorkspaceCopilotPanel
+        open={true}
+        onOpenChange={vi.fn()}
+        focusContext={{ view_mode: 'overview' }}
+        pendingAsk={null}
+        onConsumePendingAsk={vi.fn()}
+        onRefreshScopes={onRefreshScopes}
+        language="en"
+      />
+    )
+
+    fireEvent.change(screen.getByPlaceholderText(/Ask NOFXi anything/i), {
+      target: { value: 'Create trader Gamma' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('Created trader Gamma.')).toBeInTheDocument()
+    )
+    expect(onRefreshScopes).toHaveBeenCalledWith([
+      'workspace_summary',
+      'traders',
+      'strategies',
+      'exchanges',
+      'models',
+      'status',
+      'account',
+      'positions',
+      'decisions',
+    ])
+  })
+
+  it('aborts in-flight stream on account switch without contaminating storage or flipping new user loading', async () => {
+    let user1Signal: AbortSignal | undefined
+    let resolveUser1Fetch: ((res: Response) => void) | undefined
+    let resolveUser2Fetch: ((res: Response) => void) | undefined
+
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        user1Signal = init?.signal ?? undefined
+        return new Promise<Response>((resolve) => {
+          resolveUser1Fetch = resolve
+        })
+      })
+      .mockImplementationOnce(() => {
+        return new Promise<Response>((resolve) => {
+          resolveUser2Fetch = resolve
+        })
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { rerender } = render(
+      <WorkspaceCopilotPanel
+        open={true}
+        onOpenChange={vi.fn()}
+        focusContext={traderAFocus}
+        pendingAsk={null}
+        onConsumePendingAsk={vi.fn()}
+        onRefreshScopes={vi.fn()}
+        language="en"
+      />
+    )
+
+    // User 1 starts a stream
+    const input = screen.getByPlaceholderText(/Ask NOFXi anything/i)
+    fireEvent.change(input, { target: { value: 'User 1 secret question' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(user1Signal?.aborted).toBe(false)
+
+    // Switch account to User 2 while User 1 stream is in flight
+    h.user = { id: 'u-2', email: 'other@example.com' }
+    rerender(
+      <WorkspaceCopilotPanel
+        open={true}
+        onOpenChange={vi.fn()}
+        focusContext={traderAFocus}
+        pendingAsk={null}
+        onConsumePendingAsk={vi.fn()}
+        onRefreshScopes={vi.fn()}
+        language="en"
+      />
+    )
+
+    await waitFor(() => expect(user1Signal?.aborted).toBe(true))
+    expect(useAgentChatStore.getState().activeUserId).toBe('u-2')
+    expect(useAgentChatStore.getState().loading).toBe(false)
+
+    // User 2 starts their own stream
+    fireEvent.change(screen.getByPlaceholderText(/Ask NOFXi anything/i), {
+      target: { value: 'User 2 live question' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(useAgentChatStore.getState().loading).toBe(true)
+
+    // User 1's late stream finally settles with a chunk -> must NOT touch User 2 loading or leak into User 1 storage
+    resolveUser1Fetch?.(
+      new Response(
+        createSSEBody([
+          'event: delta\ndata: "Late reply for user 1."\n\n',
+          'event: done\ndata: "Late reply for user 1."\n\n',
+        ]),
+        { status: 200 }
+      )
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(useAgentChatStore.getState().loading).toBe(true)
+    expect(screen.queryByText('Late reply for user 1.')).toBeNull()
+    expect(localStorage.getItem('nofxi-agent-chat:u-1') ?? '').not.toContain(
+      'User 2 live question'
+    )
+    expect(localStorage.getItem('nofxi-agent-chat:u-2') ?? '').not.toContain(
+      'User 1 secret question'
+    )
+    expect(localStorage.getItem('nofxi-agent-chat:u-2') ?? '').not.toContain(
+      'Late reply for user 1.'
+    )
+
+    // Finish User 2's stream cleanly
+    resolveUser2Fetch?.(
+      new Response(
+        createSSEBody([
+          'event: delta\ndata: "User 2 reply."\n\n',
+          'event: done\ndata: "User 2 reply."\n\n',
+        ]),
+        { status: 200 }
+      )
+    )
+    await waitFor(() =>
+      expect(screen.getByText('User 2 reply.')).toBeInTheDocument()
+    )
+    expect(useAgentChatStore.getState().loading).toBe(false)
+  })
+
+  it('wraps quick-prompt chips, shows onboarding prompts when hasTraders is false, and never shadows focusContext.active_symbol after pendingAsk', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          createSSEBody([
+            'event: delta\ndata: "Checked ETH."\n\n',
+            'event: done\ndata: "Checked ETH."\n\n',
+          ]),
+          { status: 200 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { rerender } = render(
+      <WorkspaceCopilotPanel
+        open={true}
+        onOpenChange={vi.fn()}
+        focusContext={{ view_mode: 'overview' }}
+        hasTraders={false}
+        pendingAsk={null}
+        onConsumePendingAsk={vi.fn()}
+        onRefreshScopes={vi.fn()}
+        language="en"
+      />
+    )
+
+    const quickPrompts = screen.getByTestId('copilot-quick-prompts')
+    expect(quickPrompts.className).toContain('flex-wrap')
+    expect(quickPrompts.className).not.toContain('overflow-x-auto')
+    expect(
+      within(quickPrompts).getByRole('button', { name: /Set up first trader/i })
+    ).toBeInTheDocument()
+    expect(
+      within(quickPrompts).queryByRole('button', { name: /Compare traders/i })
+    ).toBeNull()
+
+    // Receive pendingAsk with BTCUSDT, then focusContext changes to ETHUSDT -> ETHUSDT must not be shadowed!
+    rerender(
+      <WorkspaceCopilotPanel
+        open={true}
+        onOpenChange={vi.fn()}
+        focusContext={traderAFocus}
+        hasTraders={true}
+        pendingAsk={{
+          prompt: 'Analyze BTCUSDT',
+          focus: { active_symbol: 'BTCUSDT' },
+        }}
+        onConsumePendingAsk={vi.fn()}
+        onRefreshScopes={vi.fn()}
+        language="en"
+      />
+    )
+
+    rerender(
+      <WorkspaceCopilotPanel
+        open={true}
+        onOpenChange={vi.fn()}
+        focusContext={{ ...traderAFocus, active_symbol: 'ETHUSDT' }}
+        hasTraders={true}
+        pendingAsk={null}
+        onConsumePendingAsk={vi.fn()}
+        onRefreshScopes={vi.fn()}
+        language="en"
+      />
+    )
+
+    const focusBar = screen.getByTestId('copilot-focus-bar')
+    expect(focusBar).toHaveTextContent('ETHUSDT')
+    expect(focusBar).not.toHaveTextContent('BTCUSDT')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(screen.getByText('Checked ETH.')).toBeInTheDocument()
+    )
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0][1].body))
+    expect(sentBody.workspace_context.active_symbol).toBe('ETHUSDT')
   })
 })

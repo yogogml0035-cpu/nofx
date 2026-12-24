@@ -6,13 +6,10 @@ import {
   Wallet,
 } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
-import type {
-  ProtectionStatus,
-  WorkspaceSummary,
-  WorkspaceTraderSummary,
-} from '../../types'
+import type { WorkspaceSummary, WorkspaceTraderSummary } from '../../types'
 import { ComparisonChart } from '../charts/ComparisonChart'
 import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
+import { protectionView, type ProtectionTone } from '../trader/positionDisplay'
 import { formatPrice, formatQuantity } from '../../utils/format'
 import {
   getTraderAlertSeverity,
@@ -26,42 +23,17 @@ interface WorkspaceOverviewViewProps {
   onSelectTrader: (traderId: string) => void
 }
 
-function protectionBadge(
-  status: ProtectionStatus,
-  language: Language
-): { label: string; className: string } {
-  switch (status) {
-    case 'both_active':
-      return {
-        label: t('currentPositionFields.bothActive', language),
-        className: 'bg-nofx-success/10 text-nofx-success',
-      }
-    case 'sl_only':
-      return {
-        label: t('currentPositionFields.slOnly', language),
-        className: 'bg-amber-500/12 text-amber-700',
-      }
-    case 'tp_only':
-      return {
-        label: t('currentPositionFields.tpOnly', language),
-        className: 'bg-nofx-danger/10 text-nofx-danger',
-      }
-    case 'missing':
-      return {
-        label: t('currentPositionFields.missing', language),
-        className: 'bg-nofx-danger/10 text-nofx-danger',
-      }
-    case 'unreadable':
-      return {
-        label: t('currentPositionFields.unreadable', language),
-        className: 'bg-nofx-danger/10 text-nofx-danger',
-      }
-    case 'not_captured':
+function protectionToneClass(tone: ProtectionTone): string {
+  switch (tone) {
+    case 'ok':
+      return 'bg-nofx-success/10 text-nofx-success'
+    case 'warn':
+      return 'bg-amber-500/12 text-amber-700'
+    case 'danger':
+      return 'bg-nofx-danger/10 text-nofx-danger'
+    case 'muted':
     default:
-      return {
-        label: t('workspace.noProtectionSnapshot', language),
-        className: 'bg-[#edf1f7] text-nofx-text-muted',
-      }
+      return 'bg-[#edf1f7] text-nofx-text-muted'
   }
 }
 
@@ -417,7 +389,7 @@ export function WorkspaceOverviewView({
               </thead>
               <tbody>
                 {summary.positions.map((pos, index) => {
-                  const prot = protectionBadge(pos.protection_status, language)
+                  const prot = protectionView(pos, language)
                   return (
                     <tr
                       key={`${pos.trader_id}-${pos.symbol}-${pos.side}-${index}`}
@@ -464,9 +436,10 @@ export function WorkspaceOverviewView({
                       </td>
                       <td className="py-2.5 text-right whitespace-nowrap">
                         <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${prot.className}`}
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${protectionToneClass(prot.tone)}`}
+                          title={pos.protection_reason || undefined}
                         >
-                          {prot.label}
+                          {prot.status}
                         </span>
                       </td>
                     </tr>
