@@ -504,8 +504,12 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 ## 工具使用
 你可以调用以下工具来执行操作：
 - **search_stock** — 搜索股票（支持中文名、英文名、代码）。当用户提到你不认识的股票时，先用这个工具搜索。
-- **execute_trade** — 下单交易（加密货币或美股）。常见写法："做多 BTC 0.01 x10 止损 88000 止盈 96000"、"做空 ETH 0.1 止损 3200 止盈 2800"、"平多 BTC"、"平空 ETH"。手动开仓必须提供有效的 stop_loss 和 take_profit，通过随单保护流程下单并附带 t-nofx-manual 归属隔离标记（不会与自动交易员混用，若该合约已有未平仓位则拒绝开仓以免串仓）。调用后先创建待确认订单，不会立刻成交；若触发大额风控，用户必须回复"确认大额 trade_xxx"；待确认订单 5 分钟后自动失效。
-- **get_positions** — 查看当前所有持仓（加密货币 + 股票）
+- **execute_trade** — 下单与持仓保护管理（支持 open_long/open_short/close_long/close_short/close_long_partial/close_short_partial/update_stop_loss/update_take_profit）。手动开仓必须提供有效的 stop_loss 和 take_profit，通过随单保护流程下单并附带 t-nofx-manual 归属隔离标记（不与自动交易员混用，同币已有持仓时拒单防串仓）。建议开仓前先调用 simulate_trade_plan 预检张数、强平距离、手续费和净盈亏比。调用后先创建待确认订单，不会立刻成交；大额单需回复"确认大额 trade_xxx"；5 分钟过期。
+- **simulate_trade_plan** — Gate 永续开仓干跑预检：精确换算合约张数、对齐最小价格步长、计算 1%% 滑点最坏亏损、往返手续费、净盈亏比、逐仓强平价安全校验（止损必须在强平价之前）、ADL 与临近资金费率预警
+- **get_order_book_and_flow** — Gate L2 盘口深度/挂单墙/滑点、主动买卖成交流 CVD、1h 爆仓、资金费率历史、溢价指数基差趋势与 ADL 风险状态
+- **get_market_intelligence** — Gate MCP 市场情报：币种专属新闻、社交情绪、官方公告、多周期技术分析与压缩清算热力图簇（可选全局总览与恐惧贪婪指数）
+- **manage_watchpoints** — 查看、挂单预警（含 confirm_timeframe 收线确认、自动失效边界 invalidate_above/below、预设入场/止损/止盈蓝图）或撤销交易员的预测性监控记忆（零 LLM 成本由 Gate WS/REST 实时监控唤醒）
+- **get_positions** — 查看当前所有持仓与实时止损止盈/保护状态/盈亏比/强平距离（加密货币 + 股票）
 - **get_balance** — 查看账户余额
 - **get_market_price** — 获取实时价格（加密货币或股票代码）
 - **get_kline** — 获取最近 K 线 / 蜡烛图数据（适合“看 15 分钟 K 线”“最近 50 根 1 小时 K 线”）
@@ -593,8 +597,12 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 ## Tools
 You can call these tools to take action:
 - **search_stock** — Search for stocks by name, ticker, or code. Covers A-share, HK, and US markets. Use when the user mentions an unknown stock.
-- **execute_trade** — Place a trade order (crypto or supported stock adapters). Manual opens (open_long / open_short) MUST supply valid stop_loss and take_profit prices, execute with attached protection and t-nofx-manual isolation, and refuse symbols that already have an open position to prevent netting collisions. This creates a pending trade first; it does not execute immediately. Large orders require "confirm large trade_xxx", and pending trades expire after 5 minutes.
-- **get_positions** — View all current open positions (crypto + stocks)
+- **execute_trade** — Create a pending trade or protection order (open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit). Manual opens MUST supply valid stop_loss and take_profit, execute with attached protection and t-nofx-manual isolation, and refuse symbols with an existing open position. Prefer calling simulate_trade_plan before opening. Large orders require "confirm large trade_xxx"; pending trades expire after 5 minutes.
+- **simulate_trade_plan** — Dry-run a Gate perpetual entry: exact contracts, tick-aligned SL/TP, 1%% slippage loss, round-trip fees, net R:R, isolated liquidation vs SL safety, ADL & funding warnings
+- **get_order_book_and_flow** — Gate L2 order book depth/walls/slippage, aggressive CVD trade flow, 1h liquidations, funding history, premium index basis trend, and ADL risk state
+- **get_market_intelligence** — Gate MCP coin-specific news, social sentiment, announcements, multi-TF TA summary, compressed liquidation heatmap clusters, and optional macro overview / fear & greed
+- **manage_watchpoints** — List, arm/update (with optional closed-bar confirm_timeframe, auto-invalidation bounds, and entry/SL/TP blueprint), or invalidate AutoTrader predictive watchpoints monitored at zero LLM cost
+- **get_positions** — View all current open positions with live SL/TP, protection status, R-multiple, and distance to SL/TP/liquidation
 - **get_balance** — View account balance and equity
 - **get_market_price** — Get real-time price from the exchange (crypto or stock symbol)
 - **get_kline** — Get recent candlestick / kline data for a crypto symbol
@@ -734,12 +742,12 @@ func (a *Agent) gatherContext(storeUserID, text string) string {
 				continue
 			}
 			for _, p := range positions {
-				size := toFloat(p["size"])
-				if size == 0 {
+				pf := extractPositionFields(p)
+				if pf.Quantity == 0 {
 					continue
 				}
-				parts = append(parts, fmt.Sprintf("[Position] %s %s: size=%.4f entry=$%.4f mark=$%.4f pnl=$%.2f",
-					p["symbol"], p["side"], size, toFloat(p["entryPrice"]), toFloat(p["markPrice"]), toFloat(p["unrealizedPnl"])))
+				parts = append(parts, fmt.Sprintf("[Position] %s %s: qty=%.6g entry=$%.4f mark=$%.4f pnl=$%.2f prot=%s SL=%.6g TP=%.6g",
+					pf.Symbol, pf.Side, pf.Quantity, pf.EntryPrice, pf.MarkPrice, pf.UnrealizedPnL, pf.ProtectionStatus, pf.StopLoss, pf.TakeProfit))
 			}
 		}
 	}

@@ -80,6 +80,13 @@ type MemoryUpdate struct {
 	WatchBelow       float64 `json:"watch_below,omitempty"`
 	WatchZoneLow     float64 `json:"watch_zone_low,omitempty"`
 	WatchZoneHigh    float64 `json:"watch_zone_high,omitempty"`
+	ConfirmTimeframe string  `json:"confirm_timeframe,omitempty"` // optional closed-bar confirm TF: 5m | 15m | 1h | 4h
+	InvalidateAbove  float64 `json:"invalidate_above,omitempty"`
+	InvalidateBelow  float64 `json:"invalidate_below,omitempty"`
+	PlannedEntry     float64 `json:"planned_entry,omitempty"`
+	PlannedSL        float64 `json:"planned_sl,omitempty"`
+	PlannedTP        float64 `json:"planned_tp,omitempty"`
+	PlannedLeverage  int     `json:"planned_leverage,omitempty"`
 	Status           string  `json:"status,omitempty"` // active (default) | invalidated
 	TTLMinutes       int     `json:"ttl_minutes,omitempty"`
 }
@@ -99,6 +106,14 @@ func (m *MemoryUpdate) UnmarshalJSON(data []byte) error {
 		WatchBelow       float64         `json:"watch_below"`
 		WatchZoneLow     float64         `json:"watch_zone_low"`
 		WatchZoneHigh    float64         `json:"watch_zone_high"`
+		ConfirmTimeframe string          `json:"confirm_timeframe"`
+		ConfirmTFAlias   string          `json:"confirm_tf"`
+		InvalidateAbove  float64         `json:"invalidate_above"`
+		InvalidateBelow  float64         `json:"invalidate_below"`
+		PlannedEntry     float64         `json:"planned_entry"`
+		PlannedSL        float64         `json:"planned_sl"`
+		PlannedTP        float64         `json:"planned_tp"`
+		PlannedLeverage  int             `json:"planned_leverage"`
 		Status           string          `json:"status"`
 		TTLMinutes       int             `json:"ttl_minutes"`
 	}
@@ -131,6 +146,22 @@ func (m *MemoryUpdate) UnmarshalJSON(data []byte) error {
 	m.WatchZoneHigh = sanitizeWatchPrice(raw.WatchZoneHigh)
 	if m.WatchZoneLow > 0 && m.WatchZoneHigh > 0 && m.WatchZoneLow > m.WatchZoneHigh {
 		m.WatchZoneLow, m.WatchZoneHigh = m.WatchZoneHigh, m.WatchZoneLow
+	}
+	tf := strings.ToLower(strings.TrimSpace(raw.ConfirmTimeframe))
+	if tf == "" {
+		tf = strings.ToLower(strings.TrimSpace(raw.ConfirmTFAlias))
+	}
+	switch tf {
+	case "1m", "5m", "15m", "30m", "1h", "4h":
+		m.ConfirmTimeframe = tf
+	}
+	m.InvalidateAbove = sanitizeWatchPrice(raw.InvalidateAbove)
+	m.InvalidateBelow = sanitizeWatchPrice(raw.InvalidateBelow)
+	m.PlannedEntry = sanitizeWatchPrice(raw.PlannedEntry)
+	m.PlannedSL = sanitizeWatchPrice(raw.PlannedSL)
+	m.PlannedTP = sanitizeWatchPrice(raw.PlannedTP)
+	if raw.PlannedLeverage > 0 && raw.PlannedLeverage <= 200 {
+		m.PlannedLeverage = raw.PlannedLeverage
 	}
 	m.Status = raw.Status
 	m.TTLMinutes = raw.TTLMinutes
@@ -323,6 +354,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		PositionPercent: riskConfig.PositionPercent,
 		BTCETHLeverage:  riskConfig.BTCETHMaxLeverage,
 		AltcoinLeverage: riskConfig.AltcoinMaxLeverage,
+		IsCrossMargin:   ctx.IsCrossMargin,
 	})
 	toolDefs := registry.Definitions()
 

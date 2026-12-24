@@ -48,16 +48,20 @@ type RecentDecisionSummary struct {
 	Summary     string `json:"summary"`
 }
 
-// MarketIntelligenceResult is a read-only digest of coin sentiment plus broad crypto news and exchange announcements.
+// MarketIntelligenceResult is a read-only digest of coin sentiment, coin-specific news,
+// exchange announcements, Gate multi-TF technical analysis, and compressed liquidation magnets.
 type MarketIntelligenceResult struct {
-	Coin                   string   `json:"coin"`
-	OverallSentiment       *float64 `json:"overall_sentiment,omitempty"`
-	SentimentLabel         string   `json:"sentiment_label,omitempty"`
-	PositiveRatio          float64  `json:"positive_ratio,omitempty"`
-	NegativeRatio          float64  `json:"negative_ratio,omitempty"`
-	MarketBTCNewsHeadlines []string `json:"market_btc_news_headlines,omitempty"`
-	Announcements          []string `json:"announcements,omitempty"`
-	Warnings               []string `json:"warnings,omitempty"`
+	Coin                   string                             `json:"coin"`
+	OverallSentiment       *float64                           `json:"overall_sentiment,omitempty"`
+	SentimentLabel         string                             `json:"sentiment_label,omitempty"`
+	PositiveRatio          float64                            `json:"positive_ratio,omitempty"`
+	NegativeRatio          float64                            `json:"negative_ratio,omitempty"`
+	CoinNewsHeadlines      []string                           `json:"coin_news_headlines,omitempty"`
+	MarketBTCNewsHeadlines []string                           `json:"market_btc_news_headlines,omitempty"`
+	Announcements          []string                           `json:"announcements,omitempty"`
+	TechnicalAnalysis      *gatemcp.TechnicalAnalysis         `json:"technical_analysis,omitempty"`
+	LiquidationHeatmap     *gatemcp.LiquidationHeatmapSummary `json:"liquidation_heatmap,omitempty"`
+	Warnings               []string                           `json:"warnings,omitempty"`
 }
 
 // ReadOnlyToolDeps supplies read-only data sources to the closed-set forensic tool registry.
@@ -69,14 +73,18 @@ type ReadOnlyToolDeps struct {
 	PositionPercent float64
 	BTCETHLeverage  int
 	AltcoinLeverage int
+	IsCrossMargin   bool
 	ToolTimeout     time.Duration
 	MaxResultBytes  int
 
 	// Optional read-only provider seams (nil uses live cached Gate APIv4 / Gate MCP defaults).
 	ContractDetailFn func(symbol string) (*market.GateContractDetail, error)
 	OrderBookFn      func(symbol string, limit int, notionalUSD float64) (*market.GateOrderBookSummary, error)
+	TradeFlowFn      func(symbol string, limit int) (*market.GateTradeFlowSummary, error)
 	LiquidationsFn   func(symbol string, limit int) (*market.GateLiquidationSummary, error)
 	FundingHistFn    func(symbol string, limit int) ([]market.GateFundingPoint, error)
+	PremiumIndexFn   func(symbol string) (*market.GatePremiumIndexSummary, error)
+	ADLRiskFn        func(symbol string) (*market.GateADLRiskState, error)
 	MarketIntelFn    func(ctx context.Context, coin string) (*MarketIntelligenceResult, error)
 }
 
@@ -168,7 +176,7 @@ func NewReadOnlyToolRegistry(deps ReadOnlyToolDeps) *ReadOnlyToolRegistry {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        ToolGetOrderBookAndFlow,
-				Description: "Read live Gate Futures L2 order book depth, spread bps, bid/ask imbalance, liquidity walls, market-order slippage bps, recent liquidations, and funding trend. Skip on routine WAIT cycles; call only when a candidate is near an actionable entry/exit setup.",
+				Description: "Read live Gate Futures L2 order book depth, spread bps, bid/ask walls, slippage bps, aggressive taker CVD trade flow, recent 1h liquidations, premium basis trend, ADL risk state, and funding history. Skip on routine WAIT cycles; call only when near an actionable entry/exit setup.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -183,19 +191,20 @@ func NewReadOnlyToolRegistry(deps ReadOnlyToolDeps) *ReadOnlyToolRegistry {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        ToolSimulateTradePlan,
-				Description: "Deterministically simulate a planned Gate Futures open_long / open_short before committing: checks closed-bar structure evidence, tick-aligned SL/TP, exact Gate contract sizing, 1% worst-case slippage against the 2% principal loss cap, margin sufficiency, round-trip taker fees, and gross/net R:R. Recommended before every open decision.",
+				Description: "Deterministically simulate a planned Gate Futures open_long / open_short (or protection update_stop_loss / update_take_profit) before committing: checks closed-bar structure evidence, tick-aligned SL/TP, exact Gate contract sizing, 1% worst-case slippage against the 2% principal loss cap, isolated liquidation safety (SL before liq), ADL/funding warnings, margin sufficiency, fees, and gross/net R:R. Recommended before every open decision.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
+						"action":              map[string]any{"type": "string", "description": "Optional: open_long, open_short, update_stop_loss, update_take_profit (defaults to open_<side>)."},
 						"symbol":              map[string]any{"type": "string"},
-						"side":                map[string]any{"type": "string", "description": "long or short"},
+						"side":                map[string]any{"type": "string", "description": "long or short (required for opens)."},
 						"leverage":            map[string]any{"type": "integer"},
 						"stop_loss":           map[string]any{"type": "number"},
 						"take_profit":         map[string]any{"type": "number"},
 						"structure_timeframe": map[string]any{"type": "string", "description": "Optional closed timeframe (e.g. 5m, 15m, 1h, 4h; default 15m)."},
 						"structure_closed_at": map[string]any{"type": "string", "description": "Optional RFC3339 closed_at timestamp to verify."},
 					},
-					"required": []string{"symbol", "side", "leverage", "stop_loss", "take_profit"},
+					"required": []string{"symbol"},
 				},
 			},
 		},
@@ -203,7 +212,7 @@ func NewReadOnlyToolRegistry(deps ReadOnlyToolDeps) *ReadOnlyToolRegistry {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        ToolGetMarketIntelligence,
-				Description: "Read on-demand Gate MCP coin news headlines, social sentiment score/ratios, and recent exchange announcements for a coin (e.g. BTC, ETH). Call when catalyst or macro headline risk matters.",
+				Description: "Read on-demand Gate MCP coin-specific news, social sentiment, exchange announcements, Gate multi-TF technical analysis (ADX/CCI/WR/SAR), and top liquidation heatmap magnets above/below price. Call when catalyst or liquidation magnet placement matters.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -591,20 +600,32 @@ func (r *ReadOnlyToolRegistry) getOrderBookAndFlow(ctx context.Context, argsJSON
 	}
 
 	var (
-		ob      *market.GateOrderBookSummary
-		obErr   error
-		liqSum  *market.GateLiquidationSummary
-		liqErr  error
-		history []market.GateFundingPoint
-		wg      sync.WaitGroup
+		ob        *market.GateOrderBookSummary
+		obErr     error
+		tradeFlow *market.GateTradeFlowSummary
+		liqSum    *market.GateLiquidationSummary
+		liqErr    error
+		history   []market.GateFundingPoint
+		premIdx   *market.GatePremiumIndexSummary
+		adlState  *market.GateADLRiskState
+		wg        sync.WaitGroup
 	)
-	wg.Add(3)
+	wg.Add(6)
 	go func() {
 		defer wg.Done()
 		if r.deps.OrderBookFn != nil {
 			ob, obErr = r.deps.OrderBookFn(sym, args.Depth, notional)
 		} else {
 			ob, obErr = market.GetGateOrderBookSummaryContext(ctx, sym, args.Depth, notional)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if r.deps.TradeFlowFn != nil {
+			tradeFlow, _ = r.deps.TradeFlowFn(sym, 100)
+		} else if r.deps.OrderBookFn == nil {
+			// Live Gate path (avoid external network calls in pure unit tests that stub OrderBookFn).
+			tradeFlow, _ = market.GetGateRecentTradeFlowContext(ctx, sym, 100)
 		}
 	}()
 	go func() {
@@ -623,6 +644,22 @@ func (r *ReadOnlyToolRegistry) getOrderBookAndFlow(ctx context.Context, argsJSON
 			history, _ = market.GetGateFundingHistoryContext(ctx, sym, 6)
 		}
 	}()
+	go func() {
+		defer wg.Done()
+		if r.deps.PremiumIndexFn != nil {
+			premIdx, _ = r.deps.PremiumIndexFn(sym)
+		} else if r.deps.OrderBookFn == nil {
+			premIdx, _ = market.GetGatePremiumIndexContext(ctx, sym, "5m", 12)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if r.deps.ADLRiskFn != nil {
+			adlState, _ = r.deps.ADLRiskFn(sym)
+		} else if r.deps.OrderBookFn == nil {
+			adlState, _ = market.GetGateADLRiskStateContext(ctx, sym)
+		}
+	}()
 	wg.Wait()
 
 	payload := map[string]any{"symbol": sym, "simulated_notional_usd": roundTo(notional, 2)}
@@ -633,6 +670,9 @@ func (r *ReadOnlyToolRegistry) getOrderBookAndFlow(ctx context.Context, argsJSON
 	} else if ob != nil {
 		payload["order_book"] = ob
 	}
+	if tradeFlow != nil {
+		payload["recent_trade_flow"] = tradeFlow
+	}
 
 	if liqErr == nil && liqSum != nil {
 		payload["recent_liquidations_1h"] = liqSum
@@ -642,6 +682,12 @@ func (r *ReadOnlyToolRegistry) getOrderBookAndFlow(ctx context.Context, argsJSON
 
 	if len(history) > 0 {
 		payload["funding_history"] = history
+	}
+	if premIdx != nil {
+		payload["premium_index"] = premIdx
+	}
+	if adlState != nil && adlState.State != "" {
+		payload["adl_risk_state"] = adlState.State
 	}
 	if len(warnings) > 0 {
 		payload["warnings"] = warnings
@@ -655,6 +701,7 @@ func (r *ReadOnlyToolRegistry) getOrderBookAndFlow(ctx context.Context, argsJSON
 
 func (r *ReadOnlyToolRegistry) simulateTradePlan(ctx context.Context, argsJSON string) (string, error) {
 	var args struct {
+		Action             string  `json:"action"`
 		Symbol             string  `json:"symbol"`
 		Side               string  `json:"side"`
 		Leverage           int     `json:"leverage"`
@@ -666,8 +713,18 @@ func (r *ReadOnlyToolRegistry) simulateTradePlan(ctx context.Context, argsJSON s
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return marshalToolError("invalid_args", err.Error()), err
 	}
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if action == "update_stop_loss" || action == "update_take_profit" {
+		return r.simulateProtectionUpdatePlan(ctx, action, args.Symbol, args.StopLoss, args.TakeProfit)
+	}
 	side := strings.ToLower(strings.TrimSpace(args.Side))
-	if side == "open_long" {
+	if side == "" {
+		if action == "open_long" {
+			side = "long"
+		} else if action == "open_short" {
+			side = "short"
+		}
+	} else if side == "open_long" {
 		side = "long"
 	} else if side == "open_short" {
 		side = "short"
@@ -907,14 +964,81 @@ func (r *ReadOnlyToolRegistry) simulateTradePlan(ctx context.Context, argsJSON s
 		}
 	}
 
-	// 6. Margin, fees, gross & net R:R.
+	// 6. Margin, liquidation safety, funding/ADL warnings, fees, gross & net R:R.
 	marginRequired := 0.0
 	if effectiveNotional > 0 && effLev > 0 {
-		marginRequired = effectiveNotional*(1.01/float64(effLev)+takerFee)
+		marginRequired = effectiveNotional * (1.01/float64(effLev) + takerFee)
 		if available > 0 && marginRequired > available {
 			warnings = append(warnings, fmt.Sprintf("margin required %.2f USDT exceeds available %.2f USDT; size will be auto-reduced", marginRequired, available))
 		}
 	}
+	isCross := r.deps.IsCrossMargin
+	if r.deps.Context != nil && r.deps.Context.IsCrossMargin {
+		isCross = true
+	}
+	estLiqPrice := 0.0
+	distToLiqPct := 0.0
+	slBeforeLiq := true
+	if detail != nil && detail.MaintenanceRate > 0 && effLev > 0 && worstEntry > 0 {
+		buf := 1.0/float64(effLev) - detail.MaintenanceRate - takerFee
+		if buf > 0 {
+			if side == "long" {
+				estLiqPrice = worstEntry * (1 - buf)
+				if estLiqPrice > 0 && alignedSL <= estLiqPrice {
+					slBeforeLiq = false
+				}
+			} else {
+				estLiqPrice = worstEntry * (1 + buf)
+				if alignedSL >= estLiqPrice {
+					slBeforeLiq = false
+				}
+			}
+			if estLiqPrice > 0 && price > 0 {
+				distToLiqPct = math.Abs(price-estLiqPrice) / price * 100
+			}
+			if !slBeforeLiq {
+				msg := fmt.Sprintf("stop_loss %.6g is at/beyond estimated %dx liquidation price %.6g (mmr=%.4f); tighten SL or lower leverage", alignedSL, effLev, estLiqPrice, detail.MaintenanceRate)
+				if !isCross {
+					blocking = append(blocking, "isolated "+msg)
+				} else {
+					warnings = append(warnings, "cross-margin "+msg)
+				}
+			}
+		}
+	}
+	var fundingNextMin float64
+	var indicFunding float64
+	if detail != nil {
+		indicFunding = detail.FundingRateIndicative
+		if detail.FundingNextApplyMs > 0 {
+			rem := time.Until(time.UnixMilli(detail.FundingNextApplyMs)).Minutes()
+			if rem > 0 {
+				fundingNextMin = roundTo(rem, 1)
+				fr := detail.FundingRateIndicative
+				if fr == 0 {
+					fr = detail.FundingRate
+				}
+				paying := (side == "long" && fr > 0.0003) || (side == "short" && fr < -0.0003)
+				if rem <= 30 && paying {
+					warnings = append(warnings, fmt.Sprintf("imminent funding settlement in %.0fm at %.4f%% against %s side", rem, fr*100, side))
+				}
+			}
+		}
+	}
+	adlRisk := ""
+	if r.deps.ADLRiskFn != nil {
+		if st, err := r.deps.ADLRiskFn(sym); err == nil && st != nil {
+			adlRisk = st.State
+		}
+	} else if r.deps.ContractDetailFn == nil {
+		if st, err := market.GetGateADLRiskStateContext(ctx, sym); err == nil && st != nil {
+			adlRisk = st.State
+		}
+	}
+	if adlRisk == "warning" || adlRisk == "adl_risk" {
+		warnings = append(warnings, fmt.Sprintf("Gate ADL risk state for %s is %q", sym, adlRisk))
+	}
+
 	roundTripFee := effectiveNotional * takerFee * 2
 	grossRisk := math.Abs(price - alignedSL)
 	grossReward := math.Abs(alignedTP - price)
@@ -929,38 +1053,152 @@ func (r *ReadOnlyToolRegistry) simulateTradePlan(ctx context.Context, argsJSON s
 		}
 	}
 	maxSafeSLDistPct := 0.0
+	maxSafeSLPrice := 0.0
 	if effectiveNotional > 0 && maxLossCap > 0 {
 		maxSafeSLDistPct = maxLossCap / effectiveNotional * 100
+		if side == "long" {
+			maxSafeSLPrice = price * (1 - maxSafeSLDistPct/100)
+		} else {
+			maxSafeSLPrice = price * (1 + maxSafeSLDistPct/100)
+		}
+	}
+
+	respMap := map[string]any{
+		"symbol":                 sym,
+		"side":                   side,
+		"margin_mode":            map[bool]string{true: "cross", false: "isolated"}[isCross],
+		"passes_all_gates":       len(blocking) == 0,
+		"blocking_reasons":       blocking,
+		"warnings":               warnings,
+		"contract_spec_source":   contractSource,
+		"current_price":          price,
+		"effective_leverage":     effLev,
+		"planned_notional_usd":   roundTo(plannedNotional, 4),
+		"effective_notional_usd": roundTo(effectiveNotional, 4),
+		"contracts":              contractsStr,
+		"capped_contracts_1pct":  cappedContractsStr,
+		"aligned_stop_loss":      alignedSL,
+		"aligned_take_profit":    alignedTP,
+		"sl_distance_pct":        roundTo(grossRisk/price*100, 3),
+		"tp_distance_pct":        roundTo(grossReward/price*100, 3),
+		"max_safe_sl_dist_pct":   roundTo(maxSafeSLDistPct, 3),
+		"max_safe_sl_price":      roundTo(maxSafeSLPrice, 6),
+		"loss_at_stop_usd":       roundTo(lossAtCurrent, 4),
+		"worst_case_1pct_sl_usd": roundTo(worstCaseLoss, 4),
+		"max_loss_cap_usd":       roundTo(maxLossCap, 4),
+		"margin_required_usd":    roundTo(marginRequired, 4),
+		"available_balance_usd":  roundTo(available, 4),
+		"round_trip_fee_usd":     roundTo(roundTripFee, 4),
+		"gross_rr":               roundTo(grossRR, 2),
+		"net_rr":                 roundTo(netRR, 2),
+		"sl_before_liquidation":  slBeforeLiq,
+		"structure_timeframe":    tf,
+		"verified_closed_at":     verifiedClosedAt,
+	}
+	if estLiqPrice > 0 {
+		respMap["est_liq_price"] = roundTo(estLiqPrice, 6)
+		respMap["dist_to_liq_pct"] = roundTo(distToLiqPct, 3)
+	}
+	if fundingNextMin > 0 {
+		respMap["funding_next_apply_in_min"] = fundingNextMin
+	}
+	if indicFunding != 0 {
+		respMap["indicative_funding_rate"] = indicFunding
+	}
+	if adlRisk != "" {
+		respMap["adl_risk_state"] = adlRisk
+	}
+	out, _ := json.Marshal(respMap)
+	return string(out), nil
+}
+
+func (r *ReadOnlyToolRegistry) simulateProtectionUpdatePlan(ctx context.Context, action, symbol string, stopLoss, takeProfit float64) (string, error) {
+	if strings.TrimSpace(symbol) == "" {
+		err := fmt.Errorf("symbol is required")
+		return marshalToolError("invalid_args", err.Error()), err
+	}
+	data, sym, ok := r.findMarketData(symbol)
+	if !ok || data.CurrentPrice <= 0 {
+		err := fmt.Errorf("symbol %q not found or has no valid current price in snapshot", symbol)
+		return marshalToolError("not_found", err.Error()), err
+	}
+	principal := r.deps.Principal
+	if principal <= 0 && r.deps.Context != nil {
+		principal = r.deps.Context.Account.Principal
+	}
+	var positions []PositionInfo
+	if r.deps.Context != nil {
+		positions = r.deps.Context.Positions
+	}
+	pos, hasPos := positionForSymbol(positions, sym)
+	if !hasPos {
+		out, _ := json.Marshal(map[string]any{
+			"symbol":           sym,
+			"action":           action,
+			"passes_all_gates": false,
+			"blocking_reasons": []string{fmt.Sprintf("%s has no open position", sym)},
+		})
+		return string(out), nil
+	}
+
+	var detail *market.GateContractDetail
+	if r.deps.ContractDetailFn != nil {
+		detail, _ = r.deps.ContractDetailFn(sym)
+	} else {
+		detail, _ = market.GetGateContractDetailContext(ctx, sym)
+	}
+	reqPrice := takeProfit
+	if action == "update_stop_loss" {
+		reqPrice = stopLoss
+	}
+	aligned := reqPrice
+	isShort := strings.EqualFold(pos.Side, "short")
+	if detail != nil && detail.OrderPriceRound > 0 && finitePositive(reqPrice) {
+		aligned = alignDecimalStep(reqPrice, detail.OrderPriceRound, !isShort)
+	}
+
+	simDec := &Decision{Symbol: sym, Action: action}
+	if action == "update_stop_loss" {
+		simDec.StopLoss = aligned
+	} else {
+		simDec.TakeProfit = aligned
+	}
+	var blocking []string
+	if err := validateProtectionUpdate(simDec, DecisionSizing{
+		Principal: principal,
+		Prices:    map[string]float64{sym: data.CurrentPrice},
+		Positions: positions,
+	}); err != nil {
+		blocking = append(blocking, err.Error())
+	}
+	// Monotonic check matching Gate adapter (SL only tightens; TP only stays or moves further unless restoring missing TP).
+	if action == "update_stop_loss" && pos.StopLoss > 0 {
+		if !isShort && aligned < pos.StopLoss {
+			blocking = append(blocking, fmt.Sprintf("long stop_loss %.6g would loosen current stop %.6g", aligned, pos.StopLoss))
+		}
+		if isShort && aligned > pos.StopLoss {
+			blocking = append(blocking, fmt.Sprintf("short stop_loss %.6g would loosen current stop %.6g", aligned, pos.StopLoss))
+		}
+	}
+	if action == "update_take_profit" && pos.TakeProfit > 0 {
+		if !isShort && aligned < pos.TakeProfit {
+			blocking = append(blocking, fmt.Sprintf("long take_profit %.6g would move closer than current %.6g", aligned, pos.TakeProfit))
+		}
+		if isShort && aligned > pos.TakeProfit {
+			blocking = append(blocking, fmt.Sprintf("short take_profit %.6g would move closer than current %.6g", aligned, pos.TakeProfit))
+		}
 	}
 
 	out, _ := json.Marshal(map[string]any{
-		"symbol":                  sym,
-		"side":                    side,
-		"passes_all_gates":        len(blocking) == 0,
-		"blocking_reasons":        blocking,
-		"warnings":                warnings,
-		"contract_spec_source":    contractSource,
-		"current_price":           price,
-		"effective_leverage":      effLev,
-		"planned_notional_usd":    roundTo(plannedNotional, 4),
-		"effective_notional_usd":  roundTo(effectiveNotional, 4),
-		"contracts":               contractsStr,
-		"capped_contracts_1pct":   cappedContractsStr,
-		"aligned_stop_loss":       alignedSL,
-		"aligned_take_profit":     alignedTP,
-		"sl_distance_pct":         roundTo(grossRisk/price*100, 3),
-		"tp_distance_pct":         roundTo(grossReward/price*100, 3),
-		"max_safe_sl_dist_pct":    roundTo(maxSafeSLDistPct, 3),
-		"loss_at_stop_usd":        roundTo(lossAtCurrent, 4),
-		"worst_case_1pct_sl_usd":  roundTo(worstCaseLoss, 4),
-		"max_loss_cap_usd":        roundTo(maxLossCap, 4),
-		"margin_required_usd":     roundTo(marginRequired, 4),
-		"available_balance_usd":   roundTo(available, 4),
-		"round_trip_fee_usd":      roundTo(roundTripFee, 4),
-		"gross_rr":                roundTo(grossRR, 2),
-		"net_rr":                  roundTo(netRR, 2),
-		"structure_timeframe":     tf,
-		"verified_closed_at":      verifiedClosedAt,
+		"symbol":           sym,
+		"action":           action,
+		"position_side":    pos.Side,
+		"current_price":    data.CurrentPrice,
+		"old_stop_loss":    pos.StopLoss,
+		"old_take_profit":  pos.TakeProfit,
+		"aligned_price":    aligned,
+		"passes_all_gates": len(blocking) == 0,
+		"blocking_reasons": blocking,
 	})
 	return string(out), nil
 }
@@ -1076,26 +1314,45 @@ func (r *ReadOnlyToolRegistry) getMarketIntelligence(ctx context.Context, argsJS
 
 	client := gatemcp.Shared()
 	res := &MarketIntelligenceResult{Coin: coin}
+	refPrice := 0.0
+	if data, _, ok := r.findMarketData(args.Symbol); ok && data != nil {
+		refPrice = data.CurrentPrice
+	}
 	var (
-		sent    *gatemcp.Sentiment
-		sentErr error
-		news    []gatemcp.NewsItem
-		newsErr error
-		anncs   []gatemcp.NewsItem
-		wg      sync.WaitGroup
+		sent     *gatemcp.Sentiment
+		sentErr  error
+		coinNews []gatemcp.NewsItem
+		newsErr  error
+		anncs    []gatemcp.NewsItem
+		ta       *gatemcp.TechnicalAnalysis
+		heatmap  *gatemcp.LiquidationHeatmapSummary
+		wg       sync.WaitGroup
 	)
-	wg.Add(3)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		sent, sentErr = client.SocialSentiment(ctx, coin)
 	}()
 	go func() {
 		defer wg.Done()
-		news, newsErr = client.News(ctx, 5)
+		coinNews, newsErr = client.NewsByCoin(ctx, coin, 5)
+		if (newsErr != nil || len(coinNews) == 0) && coin != "BTC" {
+			if btcNews, bErr := client.News(ctx, 5); bErr == nil && len(btcNews) > 0 {
+				coinNews, newsErr = btcNews, nil
+			}
+		}
 	}()
 	go func() {
 		defer wg.Done()
 		anncs, _ = client.Announcements(ctx, 3)
+	}()
+	go func() {
+		defer wg.Done()
+		ta, _ = client.TechnicalAnalysis(ctx, coin)
+	}()
+	go func() {
+		defer wg.Done()
+		heatmap, _ = client.LiquidationHeatmap(ctx, coin, refPrice)
 	}()
 	wg.Wait()
 
@@ -1109,9 +1366,13 @@ func (r *ReadOnlyToolRegistry) getMarketIntelligence(ctx context.Context, argsJS
 		res.Warnings = append(res.Warnings, "sentiment unavailable: "+sentErr.Error())
 	}
 	if newsErr == nil {
-		for _, item := range news {
+		for _, item := range coinNews {
 			if strings.TrimSpace(item.Title) != "" {
-				res.MarketBTCNewsHeadlines = append(res.MarketBTCNewsHeadlines, item.Title)
+				if coin == "BTC" {
+					res.MarketBTCNewsHeadlines = append(res.MarketBTCNewsHeadlines, item.Title)
+				} else {
+					res.CoinNewsHeadlines = append(res.CoinNewsHeadlines, item.Title)
+				}
 			}
 		}
 	} else {
@@ -1121,6 +1382,12 @@ func (r *ReadOnlyToolRegistry) getMarketIntelligence(ctx context.Context, argsJS
 		if strings.TrimSpace(item.Title) != "" {
 			res.Announcements = append(res.Announcements, item.Title)
 		}
+	}
+	if ta != nil && (ta.Signal != "" || len(ta.Timeframes) > 0) {
+		res.TechnicalAnalysis = ta
+	}
+	if heatmap != nil {
+		res.LiquidationHeatmap = heatmap
 	}
 	out, _ := json.Marshal(res)
 	return string(out), nil

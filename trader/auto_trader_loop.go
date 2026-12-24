@@ -477,6 +477,13 @@ func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision, ctx 
 			WatchBelow:       m.WatchBelow,
 			WatchZoneLow:     m.WatchZoneLow,
 			WatchZoneHigh:    m.WatchZoneHigh,
+			ConfirmTimeframe: m.ConfirmTimeframe,
+			InvalidateAbove:  m.InvalidateAbove,
+			InvalidateBelow:  m.InvalidateBelow,
+			PlannedEntry:     m.PlannedEntry,
+			PlannedSL:        m.PlannedSL,
+			PlannedTP:        m.PlannedTP,
+			PlannedLeverage:  m.PlannedLeverage,
 			Status:           store.MemoryStatusActive,
 			ExpiresAtMs:      expiresMs,
 			CreatedAtMs:      nowMs,
@@ -488,11 +495,15 @@ func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision, ctx 
 			mem.WatchBelow = 0
 			mem.WatchZoneLow = 0
 			mem.WatchZoneHigh = 0
+			mem.ConfirmTimeframe = ""
+			mem.InvalidateAbove = 0
+			mem.InvalidateBelow = 0
 		}
 		// Prune any individual watchpoint bound that is already satisfied at the snapshot price
-		// (e.g. a watch_zone wrapping the current chop range), while keeping genuinely future
-		// breakout/breakdown bounds armed with zero artificial delay.
-		if mem.HasWatchpoint() && ctx != nil && m.Symbol != "" {
+		// (e.g. a watch_zone wrapping the current chop range), while preserving ConfirmTimeframe
+		// breakout bounds (which wait for closed-bar confirmation rather than live tick) and
+		// keeping genuinely future breakout/breakdown bounds armed with zero artificial delay.
+		if (mem.HasWatchpoint() || mem.HasInvalidation()) && ctx != nil && m.Symbol != "" {
 			normSym := normalizeUniverseSymbol(m.Symbol)
 			for sym, data := range ctx.MarketDataMap {
 				if data != nil && data.CurrentPrice > 0 && normalizeUniverseSymbol(sym) == normSym {
@@ -507,13 +518,23 @@ func (at *AutoTrader) persistMemoryUpdates(aiDecision *kernel.FullDecision, ctx 
 							mem.WatchZoneHigh = 0
 						}
 					}
-					if mem.WatchAbove > 0 && p >= mem.WatchAbove {
-						at.logInfof("🎯 Pruned already-satisfied watch_above %.6g for %s (current price %.6g)", mem.WatchAbove, normSym, p)
-						mem.WatchAbove = 0
+					if mem.ConfirmTimeframe == "" {
+						if mem.WatchAbove > 0 && p >= mem.WatchAbove {
+							at.logInfof("🎯 Pruned already-satisfied watch_above %.6g for %s (current price %.6g)", mem.WatchAbove, normSym, p)
+							mem.WatchAbove = 0
+						}
+						if mem.WatchBelow > 0 && p <= mem.WatchBelow {
+							at.logInfof("🎯 Pruned already-satisfied watch_below %.6g for %s (current price %.6g)", mem.WatchBelow, normSym, p)
+							mem.WatchBelow = 0
+						}
 					}
-					if mem.WatchBelow > 0 && p <= mem.WatchBelow {
-						at.logInfof("🎯 Pruned already-satisfied watch_below %.6g for %s (current price %.6g)", mem.WatchBelow, normSym, p)
-						mem.WatchBelow = 0
+					if mem.InvalidateAbove > 0 && p >= mem.InvalidateAbove {
+						at.logInfof("🎯 Pruned already-breached invalidate_above %.6g for %s (current price %.6g)", mem.InvalidateAbove, normSym, p)
+						mem.InvalidateAbove = 0
+					}
+					if mem.InvalidateBelow > 0 && p <= mem.InvalidateBelow {
+						at.logInfof("🎯 Pruned already-breached invalidate_below %.6g for %s (current price %.6g)", mem.InvalidateBelow, normSym, p)
+						mem.InvalidateBelow = 0
 					}
 					break
 				}
@@ -942,6 +963,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		CallCount:       callCount,
 		BTCETHLeverage:  btcEthLeverage,
 		AltcoinLeverage: altcoinLeverage,
+		IsCrossMargin:   at.config.IsCrossMargin,
 		Account: kernel.AccountInfo{
 			Principal:        principal,
 			TotalEquity:      totalEquity,
@@ -1051,6 +1073,14 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 					WatchBelow:       m.WatchBelow,
 					WatchZoneLow:     m.WatchZoneLow,
 					WatchZoneHigh:    m.WatchZoneHigh,
+					ConfirmTimeframe: m.ConfirmTimeframe,
+					InvalidateAbove:  m.InvalidateAbove,
+					InvalidateBelow:  m.InvalidateBelow,
+					PlannedEntry:     m.PlannedEntry,
+					PlannedSL:        m.PlannedSL,
+					PlannedTP:        m.PlannedTP,
+					PlannedLeverage:  m.PlannedLeverage,
+					TriggerCount:     m.TriggerCount,
 					ExpiresAt:        expiresStr,
 				})
 			}

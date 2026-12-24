@@ -1,16 +1,22 @@
 package agent
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"nofx/provider/gatemcp"
 	"nofx/safe"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// brainFetchNews is a package-level seam defaulting to official Gate MCP news feed.
+var brainFetchNews = func(ctx context.Context, limit int) ([]gatemcp.NewsItem, error) {
+	return gatemcp.Shared().News(ctx, limit)
+}
 
 // Brain handles proactive intelligence: signals, news, market briefs.
 type Brain struct {
@@ -89,77 +95,80 @@ func (b *Brain) StartNewsScan(interval time.Duration) {
 }
 
 func (b *Brain) scanNews(seen map[string]bool, seenOrder *[]string) {
-	resp, err := b.http.Get("https://min-api.cryptocompare.com/data/v2/news/?lang=EN&sortOrder=latest")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	items, err := brainFetchNews(ctx, 20)
 	if err != nil {
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b.logger.Debug("news API non-200", "status", resp.StatusCode)
-		return
-	}
-	body, err := safe.ReadAllLimited(resp.Body, 1024*1024) // 1MB limit
-	if err != nil {
-		return
-	}
-
-	var result struct {
-		Data []struct {
-			Title       string `json:"title"`
-			Source      string `json:"source"`
-			URL         string `json:"url"`
-			Body        string `json:"body"`
-			Categories  string `json:"categories"`
-			PublishedOn int64  `json:"published_on"`
-		} `json:"Data"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
+		b.logger.Debug("gate mcp news fetch failed", "error", err)
 		return
 	}
 
 	bullish := []string{"surge", "rally", "bullish", "breakout", "ath", "pump", "adoption"}
 	bearish := []string{"crash", "dump", "bearish", "sell-off", "plunge", "hack", "ban", "fraud"}
 
-	for _, d := range result.Data {
-		if seen[d.URL] {
+	for _, d := range items {
+		key := strings.TrimSpace(d.URL)
+		if key == "" {
+			key = strings.TrimSpace(d.Title)
+		}
+		if key == "" || seen[key] {
 			continue
 		}
-		seen[d.URL] = true
-		*seenOrder = append(*seenOrder, d.URL)
-		if time.Since(time.Unix(d.PublishedOn, 0)) > 10*time.Minute {
-			continue
-		}
+		seen[key] = true
+		*seenOrder = append(*seenOrder, key)
 
-		lower := strings.ToLower(d.Title + " " + d.Body)
-		bc, brc := 0, 0
-		for _, w := range bullish {
-			if strings.Contains(lower, w) {
-				bc++
+		if d.PublishedAt > 0 {
+			pubTime := time.Unix(d.PublishedAt, 0)
+			if d.PublishedAt > 1e12 {
+				pubTime = time.UnixMilli(d.PublishedAt)
+			}
+			if time.Since(pubTime) > 15*time.Minute {
+				continue
 			}
 		}
-		for _, w := range bearish {
-			if strings.Contains(lower, w) {
-				brc++
-			}
-		}
 
-		if bc == 0 && brc == 0 {
-			continue
-		}
-
+		sentiment := strings.ToUpper(strings.TrimSpace(d.Sentiment))
 		emoji := "📰"
-		sentiment := "NEUTRAL"
-		if bc > brc {
-			emoji = "🟢"
+		switch {
+		case strings.Contains(sentiment, "BULL") || strings.Contains(sentiment, "POS"):
 			sentiment = "BULLISH"
-		}
-		if brc > bc {
-			emoji = "🔴"
+			emoji = "🟢"
+		case strings.Contains(sentiment, "BEAR") || strings.Contains(sentiment, "NEG"):
 			sentiment = "BEARISH"
+			emoji = "🔴"
+		default:
+			lower := strings.ToLower(d.Title)
+			bc, brc := 0, 0
+			for _, w := range bullish {
+				if strings.Contains(lower, w) {
+					bc++
+				}
+			}
+			for _, w := range bearish {
+				if strings.Contains(lower, w) {
+					brc++
+				}
+			}
+			if bc == 0 && brc == 0 {
+				continue
+			}
+			if bc > brc {
+				emoji = "🟢"
+				sentiment = "BULLISH"
+			} else if brc > bc {
+				emoji = "🔴"
+				sentiment = "BEARISH"
+			} else {
+				sentiment = "NEUTRAL"
+			}
 		}
 
+		source := strings.TrimSpace(d.Source)
+		if source == "" {
+			source = "Gate News"
+		}
 		b.agent.notifyAll(fmt.Sprintf("%s *News*\n\n%s\n\n• Source: %s\n• Sentiment: %s",
-			emoji, d.Title, d.Source, sentiment))
+			emoji, d.Title, source, sentiment))
 	}
 
 	// Evict the oldest half when seen grows large so recent URLs stay deduped deterministically.

@@ -182,6 +182,7 @@ type Context struct {
 	MarketEnv       *MarketEnvSnapshot                 `json:"-"`
 	BTCETHLeverage  int                                `json:"-"`
 	AltcoinLeverage int                                `json:"-"`
+	IsCrossMargin   bool                               `json:"is_cross_margin,omitempty"`
 	Timeframes      []string                           `json:"-"`
 	Memories        []CompactMemory                    `json:"-"`
 	RecentDecisions []RecentDecisionSummary            `json:"-"`

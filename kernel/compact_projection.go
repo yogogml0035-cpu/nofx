@@ -28,6 +28,14 @@ type CompactMemory struct {
 	WatchBelow       float64 `json:"watch_below,omitempty"`
 	WatchZoneLow     float64 `json:"watch_zone_low,omitempty"`
 	WatchZoneHigh    float64 `json:"watch_zone_high,omitempty"`
+	ConfirmTimeframe string  `json:"confirm_timeframe,omitempty"`
+	InvalidateAbove  float64 `json:"invalidate_above,omitempty"`
+	InvalidateBelow  float64 `json:"invalidate_below,omitempty"`
+	PlannedEntry     float64 `json:"planned_entry,omitempty"`
+	PlannedSL        float64 `json:"planned_sl,omitempty"`
+	PlannedTP        float64 `json:"planned_tp,omitempty"`
+	PlannedLeverage  int     `json:"planned_leverage,omitempty"`
+	TriggerCount     int     `json:"trigger_count,omitempty"`
 	ExpiresAt        string  `json:"expires_at,omitempty"`
 }
 
@@ -135,10 +143,20 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 	}
 	sb.WriteByte('\n')
 
+	marginModeLabel := "isolated"
+	if ctx.IsCrossMargin {
+		marginModeLabel = "cross"
+	}
 	sb.WriteString(fmt.Sprintf(
-		"Account: principal=%.2f equity=%.2f available=%.2f uPnL=%+.2f margin_used=%.1f%% positions=%d\n",
+		"Account: principal=%.2f equity=%.2f available=%.2f uPnL=%+.2f margin_used=%.1f%% mode=%s positions=%d\n",
 		ctx.Account.Principal, ctx.Account.TotalEquity, ctx.Account.AvailableBalance,
-		ctx.Account.UnrealizedPnL, ctx.Account.MarginUsedPct, ctx.Account.PositionCount))
+		ctx.Account.UnrealizedPnL, ctx.Account.MarginUsedPct, marginModeLabel, ctx.Account.PositionCount))
+
+	if strings.HasPrefix(strings.TrimSpace(ctx.TriggerReason), "watchpoint_hit:") {
+		sb.WriteString(fmt.Sprintf(
+			"WatchpointWakeup: %s — evaluate the armed setup against latest closed bars + L2 book/flow (`simulate_trade_plan` + `get_order_book_and_flow`), then either execute, update `<memory>` with new levels, or invalidate it.\n",
+			strings.TrimSpace(ctx.TriggerReason)))
+	}
 
 	if cfg != nil && ctx.Account.Principal > 0 {
 		posPct := cfg.RiskControl.PositionPercent
@@ -197,6 +215,13 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 					distTP := math.Abs(pos.TakeProfit-pos.MarkPrice) / pos.MarkPrice * 100
 					sb.WriteString(fmt.Sprintf(" dist_tp=%.2f%%", distTP))
 				}
+				if pos.LiquidationPrice > 0 {
+					distLiq := math.Abs(pos.MarkPrice-pos.LiquidationPrice) / pos.MarkPrice * 100
+					sb.WriteString(fmt.Sprintf(" dist_liq=%.2f%%", distLiq))
+				}
+			}
+			if status == ProtectionStatusSLOnly && pos.StopLoss > 0 {
+				sb.WriteString(" [TP_MISSING: call update_take_profit to restore]")
 			}
 			if pos.ProtectionUnavailableReason != "" {
 				sb.WriteString(fmt.Sprintf(" reason=%q", pos.ProtectionUnavailableReason))
@@ -220,7 +245,7 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 			sb.WriteByte('\n')
 		}
 		sb.WriteString("Partial close: only positions marked partial_close=available may use close_long_partial / close_short_partial (0 < close_percent < 100).\n")
-		sb.WriteString("Protection update: only positions with active SL/TP may use update_stop_loss / update_take_profit; do not mutate unreadable positions.\n")
+		sb.WriteString("Protection update: positions with both_active SL/TP may use update_stop_loss / update_take_profit; positions marked sl_only may use update_take_profit to restore TP; never mutate unreadable positions.\n")
 	} else {
 		sb.WriteString("\n## Open Positions\nNone\n")
 	}
@@ -272,6 +297,21 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 			if m.WatchBelow > 0 {
 				sb.WriteString(fmt.Sprintf(" watch_below=%.6g", m.WatchBelow))
 			}
+			if m.ConfirmTimeframe != "" {
+				sb.WriteString(fmt.Sprintf(" confirm_tf=%s", m.ConfirmTimeframe))
+			}
+			if m.InvalidateAbove > 0 {
+				sb.WriteString(fmt.Sprintf(" inv_above=%.6g", m.InvalidateAbove))
+			}
+			if m.InvalidateBelow > 0 {
+				sb.WriteString(fmt.Sprintf(" inv_below=%.6g", m.InvalidateBelow))
+			}
+			if m.PlannedSL > 0 || m.PlannedTP > 0 {
+				sb.WriteString(fmt.Sprintf(" plan=[entry=%.6g,sl=%.6g,tp=%.6g,lev=%dx]", m.PlannedEntry, m.PlannedSL, m.PlannedTP, m.PlannedLeverage))
+			}
+			if m.TriggerCount > 0 {
+				sb.WriteString(fmt.Sprintf(" triggered=%dx", m.TriggerCount))
+			}
 			if m.TriggerCond != "" {
 				sb.WriteString(fmt.Sprintf(" trigger_cond=%q", m.TriggerCond))
 			}
@@ -315,6 +355,9 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 		if data.Ticker != nil {
 			if data.Ticker.BasisBps != 0 || data.Ticker.SpreadBps > 0 {
 				sb.WriteString(fmt.Sprintf(" | basis=%+.1fbps spread=%.1fbps", data.Ticker.BasisBps, data.Ticker.SpreadBps))
+			}
+			if data.Ticker.FundingRateIndicative != 0 && (data.FundingRate == nil || math.Abs(data.Ticker.FundingRateIndicative-*data.FundingRate) >= 0.0001) {
+				sb.WriteString(fmt.Sprintf(" indic_fr=%.6f", data.Ticker.FundingRateIndicative))
 			}
 		}
 		if d := data.Derivatives; d != nil {

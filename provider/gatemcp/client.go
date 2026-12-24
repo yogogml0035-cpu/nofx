@@ -82,11 +82,14 @@ type Client struct {
 	infoSession *mcp.ClientSession
 	newsSession *mcp.ClientSession
 
-	overview  *cacheEntry[MarketOverview]
-	news      *cacheEntry[[]NewsItem]
-	anncs     *cacheEntry[[]NewsItem]
-	sentiment *sentimentCache
-	fgHistory *fearGreedHistory
+	overview     *cacheEntry[MarketOverview]
+	news         *cacheEntry[[]NewsItem]
+	anncs        *cacheEntry[[]NewsItem]
+	sentiment    *sentimentCache
+	coinNews     *coinCache[[]NewsItem]
+	techAnalysis *coinCache[TechnicalAnalysis]
+	liqHeatmap   *coinCache[LiquidationHeatmapRaw]
+	fgHistory    *fearGreedHistory
 }
 
 var (
@@ -132,6 +135,9 @@ func New(endpoint string) *Client {
 		fetch: c.fetchAnnouncements,
 	}
 	c.sentiment = newSentimentCache(c.newSentimentEntry)
+	c.coinNews = newCoinCache(c.newCoinNewsEntry)
+	c.techAnalysis = newCoinCache(c.newTechnicalAnalysisEntry)
+	c.liqHeatmap = newCoinCache(c.newLiquidationHeatmapEntry)
 	return c
 }
 

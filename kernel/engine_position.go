@@ -331,7 +331,12 @@ func validateProtectionUpdate(d *Decision, sizing DecisionSizing) error {
 	if !ok {
 		return fmt.Errorf("%s has no open position; cannot %s", d.Symbol, d.Action)
 	}
-	if !finitePositive(pos.StopLoss) || !finitePositive(pos.TakeProfit) {
+	// Allow update_take_profit specifically when protection is confirmed sl_only
+	// (SL active & covering position, only TP missing) so the model can heal back to both_active.
+	allowSLOnlyTPRestore := d.Action == "update_take_profit" &&
+		pos.ProtectionStatus == ProtectionStatusSLOnly &&
+		finitePositive(pos.StopLoss)
+	if !allowSLOnlyTPRestore && (!finitePositive(pos.StopLoss) || !finitePositive(pos.TakeProfit)) {
 		reason := strings.TrimSpace(pos.ProtectionUnavailableReason)
 		if reason == "" {
 			reason = "stop loss or take profit is not readable"

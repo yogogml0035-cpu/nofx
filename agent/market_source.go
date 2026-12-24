@@ -6,16 +6,25 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
+	"nofx/kernel"
 	"nofx/market"
 )
 
 var (
-	assistantGetTicker   = market.GetGateTicker
-	assistantListTickers = market.ListGateTickers
-	assistantGetKlines   = market.GetGateKlines
-	assistantGetMetrics  = market.GetGateContractMetrics
+	assistantGetTicker         = market.GetGateTicker
+	assistantListTickers       = market.ListGateTickers
+	assistantGetKlines         = market.GetGateKlines
+	assistantGetMetrics        = market.GetGateContractMetrics
+	assistantGetContractDetail = market.GetGateContractDetailContext
+	assistantGetOrderBook      = market.GetGateOrderBookSummaryContext
+	assistantGetTradeFlow      = market.GetGateRecentTradeFlowContext
+	assistantGetLiquidations   = market.GetGateRecentLiquidationsContext
+	assistantGetFundingHistory = market.GetGateFundingHistoryContext
+	assistantGetPremiumIndex   = market.GetGatePremiumIndexContext
+	assistantGetADLRisk        = market.GetGateADLRiskStateContext
 )
 
 // assistantCryptoSymbol 把模型/用户给的币种写法归一为内部符号：BTC → BTCUSDT，
@@ -72,7 +81,7 @@ func buildMarketSnapshot(symbol, interval string, ticker market.GateTicker, metr
 		averageVolume = totalVolume / float64(len(klines))
 	}
 
-	out, _ := json.Marshal(map[string]any{
+	outMap := map[string]any{
 		"symbol": symbol,
 		"price":  ticker.Last,
 		"ticker_24h": map[string]any{
@@ -102,7 +111,56 @@ func buildMarketSnapshot(symbol, interval string, ticker market.GateTicker, metr
 			"volume_unit":           "USDT",
 			"recent_klines":         candles,
 		},
-	})
+	}
+
+	// Enrich perp_metrics with zero-extra-HTTP microstructure fields when available on ticker/metrics.
+	perpMap := outMap["perp_metrics"].(map[string]any)
+	if ticker.FundingRateIndicative != 0 {
+		perpMap["funding_rate_indicative"] = ticker.FundingRateIndicative
+	}
+	if ticker.HighestBid > 0 && ticker.LowestAsk > 0 {
+		perpMap["best_bid"] = ticker.HighestBid
+		perpMap["best_ask"] = ticker.LowestAsk
+		if mid := (ticker.HighestBid + ticker.LowestAsk) / 2; mid > 0 {
+			perpMap["spread_bps"] = math.Round((ticker.LowestAsk-ticker.HighestBid)/mid*10000*100) / 100
+		}
+	}
+	if metrics.MarkPrice > 0 && metrics.IndexPrice > 0 {
+		perpMap["basis_bps"] = math.Round((metrics.MarkPrice-metrics.IndexPrice)/metrics.IndexPrice*10000*100) / 100
+	}
+
+	// Compute deterministic closed-bar quant structure (trend, VWAP, pivots, ATR, candle sweep)
+	// directly from the already-fetched klines with zero extra HTTP calls.
+	if len(klines) >= 5 {
+		bars := make([]market.KlineBar, 0, len(klines))
+		for _, k := range klines {
+			bars = append(bars, market.KlineBar{
+				Time:   k.OpenTime,
+				Open:   k.Open,
+				High:   k.High,
+				Low:    k.Low,
+				Close:  k.Close,
+				Volume: k.Volume,
+			})
+		}
+		lastIdx := len(bars) - 1
+		series := &market.TimeframeSeriesData{
+			Timeframe: interval,
+			Klines:    bars,
+			LatestClosedBar: &market.ClosedBarEvidence{
+				Timeframe:   interval,
+				Status:      market.ClosedBarStatusClosed,
+				BarIndex:    lastIdx,
+				OpenTimeMs:  klines[lastIdx].OpenTime,
+				CloseTimeMs: klines[lastIdx].CloseTime,
+			},
+		}
+		if st, ok := kernel.AnalyzeTimeframeStructure(series); ok {
+			outMap["structure"] = st
+		}
+	}
+
+	out, _ := json.Marshal(outMap)
 	return string(out)
 }
 

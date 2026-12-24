@@ -3,6 +3,8 @@ package gatemcp
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -220,4 +222,201 @@ func trimSentiment(m map[string]any) (Sentiment, error) {
 		NeutralRatio:     raw.SentimentDistribution.NeutralRatio,
 		TopTweets:        tweets,
 	}, nil
+}
+
+// TimeframeTA captures Gate MCP technical analysis metrics for one timeframe.
+type TimeframeTA struct {
+	RSIZone     string  `json:"rsi_zone,omitempty"`
+	MACDSignal  string  `json:"macd_signal,omitempty"`
+	MAAlignment string  `json:"ma_alignment,omitempty"`
+	Close       float64 `json:"close,omitempty"`
+	ADX         float64 `json:"adx,omitempty"`
+	CCI         float64 `json:"cci,omitempty"`
+	WR          float64 `json:"wr,omitempty"`
+	SAR         float64 `json:"sar,omitempty"`
+}
+
+// TechnicalAnalysis is the trimmed Gate MCP info_markettrend_get_technical_analysis view.
+type TechnicalAnalysis struct {
+	Symbol     string                 `json:"symbol"`
+	Period     string                 `json:"period,omitempty"`
+	Signal     string                 `json:"signal,omitempty"`
+	Timeframes map[string]TimeframeTA `json:"timeframes,omitempty"`
+}
+
+func trimTechnicalAnalysis(m map[string]any) (TechnicalAnalysis, error) {
+	var ta TechnicalAnalysis
+	if err := decodeStruct(m, &ta); err != nil {
+		return TechnicalAnalysis{}, err
+	}
+	return ta, nil
+}
+
+// LiquidationCluster represents a concentrated forced-liquidation liquidity magnet at a price level.
+type LiquidationCluster struct {
+	Price   float64 `json:"price"`
+	USD     float64 `json:"usd"`
+	DistPct float64 `json:"dist_pct,omitempty"`
+}
+
+// LiquidationHeatmapRaw stores the parsed latest-slice liquidation intensity by price level
+// (compresses Gate's ~472KB raw heatmap payload into ~1KB in cache).
+type LiquidationHeatmapRaw struct {
+	Symbol      string               `json:"symbol"`
+	Range       string               `json:"range,omitempty"`
+	RefPrice    float64              `json:"ref_price,omitempty"`
+	LatestSlice []LiquidationCluster `json:"latest_slice,omitempty"`
+}
+
+// LiquidationHeatmapSummary surfaces the top short-liquidation magnets above price
+// and top long-liquidation magnets below price for surgical TP/SL and watchpoint placement.
+type LiquidationHeatmapSummary struct {
+	Symbol        string               `json:"symbol"`
+	Range         string               `json:"range,omitempty"`
+	RefPrice      float64              `json:"ref_price,omitempty"`
+	ShortLiqAbove []LiquidationCluster `json:"short_liq_above,omitempty"`
+	LongLiqBelow  []LiquidationCluster `json:"long_liq_below,omitempty"`
+}
+
+func trimLiquidationHeatmap(m map[string]any) (LiquidationHeatmapRaw, error) {
+	var env struct {
+		Symbol string `json:"symbol"`
+		Range  string `json:"range"`
+		Items  []struct {
+			Range             string `json:"range"`
+			PriceLevel        string `json:"price_level"`
+			LiqAmountUSD      string `json:"liq_amount_usd"`
+			PriceCandlesticks string `json:"price_candlesticks"`
+		} `json:"items"`
+	}
+	if err := decodeStruct(m, &env); err != nil {
+		return LiquidationHeatmapRaw{}, err
+	}
+	out := LiquidationHeatmapRaw{
+		Symbol: strings.ToUpper(strings.TrimSpace(env.Symbol)),
+		Range:  env.Range,
+	}
+	if len(env.Items) == 0 {
+		return out, nil
+	}
+	item := env.Items[0]
+	if out.Range == "" {
+		out.Range = item.Range
+	}
+	var priceLevels []float64
+	if strings.TrimSpace(item.PriceLevel) != "" {
+		if err := json.Unmarshal([]byte(item.PriceLevel), &priceLevels); err != nil {
+			return out, nil
+		}
+	}
+	if len(priceLevels) == 0 || strings.TrimSpace(item.LiqAmountUSD) == "" {
+		return out, nil
+	}
+
+	// Parse reference price from the last candlestick close if present: [[ts,o,h,l,c,v], ...]
+	if strings.TrimSpace(item.PriceCandlesticks) != "" {
+		var candles [][]json.RawMessage
+		if err := json.Unmarshal([]byte(item.PriceCandlesticks), &candles); err == nil && len(candles) > 0 {
+			last := candles[len(candles)-1]
+			if len(last) >= 5 {
+				var closeStr string
+				if err := json.Unmarshal(last[4], &closeStr); err == nil {
+					if v, err := strconv.ParseFloat(closeStr, 64); err == nil && v > 0 {
+						out.RefPrice = v
+					}
+				} else {
+					var v float64
+					if err := json.Unmarshal(last[4], &v); err == nil && v > 0 {
+						out.RefPrice = v
+					}
+				}
+			}
+		}
+	}
+
+	// liq_amount_usd is JSON string of [[time_idx, price_idx, usd], ...].
+	// Keep ONLY the highest time_idx slice so we never retain stale history.
+	var triplets [][]float64
+	if err := json.Unmarshal([]byte(item.LiqAmountUSD), &triplets); err != nil || len(triplets) == 0 {
+		return out, nil
+	}
+	maxTimeIdx := -1
+	for _, tr := range triplets {
+		if len(tr) >= 3 && int(tr[0]) > maxTimeIdx {
+			maxTimeIdx = int(tr[0])
+		}
+	}
+	if maxTimeIdx < 0 {
+		return out, nil
+	}
+	byPriceIdx := make(map[int]float64)
+	for _, tr := range triplets {
+		if len(tr) < 3 || int(tr[0]) != maxTimeIdx {
+			continue
+		}
+		pIdx := int(tr[1])
+		usd := tr[2]
+		if pIdx >= 0 && pIdx < len(priceLevels) && usd > 0 && !math.IsNaN(usd) && !math.IsInf(usd, 0) {
+			byPriceIdx[pIdx] += usd
+		}
+	}
+	clusters := make([]LiquidationCluster, 0, len(byPriceIdx))
+	for pIdx, usd := range byPriceIdx {
+		clusters = append(clusters, LiquidationCluster{
+			Price: priceLevels[pIdx],
+			USD:   math.Round(usd*100) / 100,
+		})
+	}
+	sort.Slice(clusters, func(i, j int) bool { return clusters[i].USD > clusters[j].USD })
+	if len(clusters) > 40 {
+		clusters = clusters[:40]
+	}
+	out.LatestSlice = clusters
+	return out, nil
+}
+
+// SummarizeLiquidationHeatmap splits cached liquidation clusters around currentPrice
+// into the top 3 short-liquidation magnets above and top 3 long-liquidation magnets below.
+func SummarizeLiquidationHeatmap(raw LiquidationHeatmapRaw, currentPrice float64) *LiquidationHeatmapSummary {
+	ref := currentPrice
+	if ref <= 0 {
+		ref = raw.RefPrice
+	}
+	if ref <= 0 || len(raw.LatestSlice) == 0 {
+		return nil
+	}
+	var above, below []LiquidationCluster
+	for _, cl := range raw.LatestSlice {
+		if cl.Price <= 0 || cl.USD <= 0 {
+			continue
+		}
+		distPct := math.Round((cl.Price-ref)/ref*100*100) / 100
+		if math.Abs(distPct) > 15 {
+			continue // focus on actionable clusters within ±15% of current price
+		}
+		item := LiquidationCluster{Price: cl.Price, USD: cl.USD, DistPct: distPct}
+		if cl.Price > ref {
+			above = append(above, item)
+		} else if cl.Price < ref {
+			below = append(below, item)
+		}
+	}
+	sort.Slice(above, func(i, j int) bool { return above[i].USD > above[j].USD })
+	sort.Slice(below, func(i, j int) bool { return below[i].USD > below[j].USD })
+	if len(above) > 3 {
+		above = above[:3]
+	}
+	if len(below) > 3 {
+		below = below[:3]
+	}
+	if len(above) == 0 && len(below) == 0 {
+		return nil
+	}
+	return &LiquidationHeatmapSummary{
+		Symbol:        raw.Symbol,
+		Range:         raw.Range,
+		RefPrice:      ref,
+		ShortLiqAbove: above,
+		LongLiqBelow:  below,
+	}
 }

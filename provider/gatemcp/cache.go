@@ -77,33 +77,40 @@ func (e *cacheEntry[T]) annotate(err error) error {
 	return err
 }
 
-// sentimentCache 按 coin 分键的情绪缓存；条目数有上限防内存无界
-type sentimentCache struct {
+// coinCache 按 coin 分键的泛型 TTL 缓存；条目数有上限防内存无界。
+type coinCache[T any] struct {
 	mu       sync.Mutex
-	byCoin   map[string]*cacheEntry[Sentiment]
+	byCoin   map[string]*cacheEntry[T]
 	maxN     int
-	newEntry func(coin string) *cacheEntry[Sentiment]
+	newEntry func(coin string) *cacheEntry[T]
 }
 
-func newSentimentCache(newEntry func(coin string) *cacheEntry[Sentiment]) *sentimentCache {
-	return &sentimentCache{
-		byCoin:   make(map[string]*cacheEntry[Sentiment]),
+func newCoinCache[T any](newEntry func(coin string) *cacheEntry[T]) *coinCache[T] {
+	return &coinCache[T]{
+		byCoin:   make(map[string]*cacheEntry[T]),
 		maxN:     64,
 		newEntry: newEntry,
 	}
 }
 
-// entry 返回 coin 对应的缓存条目；已达上限时返回一次性条目（fetch 但不驻留）
-func (sc *sentimentCache) entry(coin string) *cacheEntry[Sentiment] {
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
-	if e, ok := sc.byCoin[coin]; ok {
+// entry 返回 coin 对应的缓存条目；已达上限时返回一次性条目（fetch 但不驻留）。
+func (cc *coinCache[T]) entry(coin string) *cacheEntry[T] {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if e, ok := cc.byCoin[coin]; ok {
 		return e
 	}
-	e := sc.newEntry(coin)
-	if len(sc.byCoin) >= sc.maxN {
+	e := cc.newEntry(coin)
+	if len(cc.byCoin) >= cc.maxN {
 		return e
 	}
-	sc.byCoin[coin] = e
+	cc.byCoin[coin] = e
 	return e
+}
+
+// sentimentCache 兼容原名
+type sentimentCache = coinCache[Sentiment]
+
+func newSentimentCache(newEntry func(coin string) *cacheEntry[Sentiment]) *sentimentCache {
+	return newCoinCache(newEntry)
 }

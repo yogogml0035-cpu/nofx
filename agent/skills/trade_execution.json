@@ -12,9 +12,9 @@
   ],
   "actions": {
     "execute": {
-      "description": "创建一笔待确认交易。不会直接成交，而是先做风险检查，再给用户确认指令。",
-      "required_slots": ["action", "symbol", "quantity"],
-      "optional_slots": ["leverage", "stop_loss", "take_profit", "trader_id"],
+      "description": "创建一笔待确认交易或保护单调整（支持开多/开空/全平/分批平仓/调止损/调止盈）。不会直接成交，而是先做风险检查，再给用户确认指令。",
+      "required_slots": ["action", "symbol"],
+      "optional_slots": ["quantity", "close_percent", "leverage", "stop_loss", "take_profit", "is_cross_margin", "slip_ratio", "trader_id"],
       "needs_confirmation": true,
       "goal": "在真实执行前先做风险检查，并给用户一个可确认的待执行订单。",
       "dynamic_rules": [

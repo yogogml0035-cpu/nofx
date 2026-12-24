@@ -11,13 +11,18 @@ import (
 // - news 仅传 coin 不传 query（query 任何取值实测全空）
 // - 一次拉满 50（探针实测可用），按请求切片，缓存不按 limit 分键
 const (
-	overviewTTL = 5 * time.Minute
-	newsTTL     = 15 * time.Minute
+	overviewTTL     = 5 * time.Minute
+	newsTTL         = 15 * time.Minute
+	coinNewsTTL     = 10 * time.Minute
+	techAnalysisTTL = 5 * time.Minute
+	liqHeatmapTTL   = 5 * time.Minute
 
 	newsTool          = "news_feed_search_news"
 	announcementsTool = "news_feed_get_exchange_announcements"
 	sentimentTool     = "news_feed_get_social_sentiment"
 	overviewTool      = "info_marketsnapshot_get_market_overview"
+	techAnalysisTool  = "info_markettrend_get_technical_analysis"
+	liqHeatmapTool    = "info_platformmetrics_get_liquidation_heatmap"
 
 	fetchNewsLimit = 50
 	fetchAnnLimit  = 50
@@ -167,4 +172,106 @@ func (c *Client) SocialSentiment(ctx context.Context, coin string) (*Sentiment, 
 	}
 	s := v
 	return &s, nil
+}
+
+func (c *Client) newCoinNewsEntry(coin string) *cacheEntry[[]NewsItem] {
+	return &cacheEntry[[]NewsItem]{
+		name: "news:" + coin,
+		ttl:  coinNewsTTL,
+		fetch: func(ctx context.Context) ([]NewsItem, error) {
+			m, err := c.callTool(ctx, kindNews, newsTool, map[string]any{
+				"coin":  coin,
+				"limit": 10,
+			})
+			if err != nil {
+				return nil, err
+			}
+			items, err := trimNewsItems(m)
+			if err != nil {
+				return nil, upstreamErr(err)
+			}
+			return items, nil
+		},
+	}
+}
+
+func (c *Client) newTechnicalAnalysisEntry(coin string) *cacheEntry[TechnicalAnalysis] {
+	return &cacheEntry[TechnicalAnalysis]{
+		name: "ta:" + coin,
+		ttl:  techAnalysisTTL,
+		fetch: func(ctx context.Context) (TechnicalAnalysis, error) {
+			m, err := c.callTool(ctx, kindInfo, techAnalysisTool, map[string]any{
+				"symbol": coin,
+			})
+			if err != nil {
+				return TechnicalAnalysis{}, err
+			}
+			ta, err := trimTechnicalAnalysis(m)
+			if err != nil {
+				return TechnicalAnalysis{}, upstreamErr(err)
+			}
+			return ta, nil
+		},
+	}
+}
+
+func (c *Client) newLiquidationHeatmapEntry(coin string) *cacheEntry[LiquidationHeatmapRaw] {
+	return &cacheEntry[LiquidationHeatmapRaw]{
+		name: "liq_heatmap:" + coin,
+		ttl:  liqHeatmapTTL,
+		fetch: func(ctx context.Context) (LiquidationHeatmapRaw, error) {
+			m, err := c.callTool(ctx, kindInfo, liqHeatmapTool, map[string]any{
+				"symbol": coin,
+			})
+			if err != nil {
+				return LiquidationHeatmapRaw{}, err
+			}
+			hm, err := trimLiquidationHeatmap(m)
+			if err != nil {
+				return LiquidationHeatmapRaw{}, upstreamErr(err)
+			}
+			return hm, nil
+		},
+	}
+}
+
+// NewsByCoin returns coin-specific news headlines from Gate MCP (/mcp/news, cached 10m per coin).
+// For BTC it reuses the shared News cache (zero extra upstream calls).
+func (c *Client) NewsByCoin(ctx context.Context, coin string, limit int) ([]NewsItem, error) {
+	coin = NormalizeCoin(coin)
+	if coin == "" || coin == defaultNewsCoin {
+		return c.News(ctx, limit)
+	}
+	v, _, err := c.coinNews.entry(coin).get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > len(v) {
+		limit = len(v)
+	}
+	return v[:limit], nil
+}
+
+// TechnicalAnalysis fetches multi-timeframe TA ratings (ADX, CCI, WR, SAR, MA/MACD/RSI zones) from /mcp/info.
+func (c *Client) TechnicalAnalysis(ctx context.Context, coin string) (*TechnicalAnalysis, error) {
+	coin = NormalizeCoin(coin)
+	v, _, err := c.techAnalysis.entry(coin).get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := v
+	return &out, nil
+}
+
+// LiquidationHeatmap fetches and compresses Gate's liquidation heatmap around currentPrice.
+func (c *Client) LiquidationHeatmap(ctx context.Context, coin string, currentPrice float64) (*LiquidationHeatmapSummary, error) {
+	coin = NormalizeCoin(coin)
+	v, _, err := c.liqHeatmap.entry(coin).get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return SummarizeLiquidationHeatmap(v, currentPrice), nil
 }

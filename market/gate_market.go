@@ -240,31 +240,35 @@ type GateTicker struct {
 	// QuoteVolume24h 24h 成交额（USDT）
 	QuoteVolume24h float64
 	// Optional microstructure fields from Gate FuturesTicker (0 when omitted)
-	MarkPrice      float64
-	IndexPrice     float64
-	FundingRate    float64
-	HighestBid     float64
-	HighestBidSize float64
-	LowestAsk      float64
-	LowestAskSize  float64
+	MarkPrice             float64
+	IndexPrice            float64
+	FundingRate           float64
+	FundingRateIndicative float64
+	TotalSize             float64
+	HighestBid            float64
+	HighestBidSize        float64
+	LowestAsk             float64
+	LowestAskSize         float64
 }
 
 // gateTickerGate tickers 的线上格式；数值字段可能是字符串或数字。
 type gateTickerGate struct {
-	Contract         string      `json:"contract"`
-	Last             json.Number `json:"last"`
-	ChangePercentage json.Number `json:"change_percentage"`
-	ChangePrice      json.Number `json:"change_price"`
-	High24h          json.Number `json:"high_24h"`
-	Low24h           json.Number `json:"low_24h"`
-	Volume24hQuote   json.Number `json:"volume_24h_quote"`
-	MarkPrice        json.Number `json:"mark_price"`
-	IndexPrice       json.Number `json:"index_price"`
-	FundingRate      json.Number `json:"funding_rate"`
-	HighestBid       json.Number `json:"highest_bid"`
-	HighestSize      json.Number `json:"highest_size"`
-	LowestAsk        json.Number `json:"lowest_ask"`
-	LowestSize       json.Number `json:"lowest_size"`
+	Contract              string      `json:"contract"`
+	Last                  json.Number `json:"last"`
+	ChangePercentage      json.Number `json:"change_percentage"`
+	ChangePrice           json.Number `json:"change_price"`
+	High24h               json.Number `json:"high_24h"`
+	Low24h                json.Number `json:"low_24h"`
+	Volume24hQuote        json.Number `json:"volume_24h_quote"`
+	MarkPrice             json.Number `json:"mark_price"`
+	IndexPrice            json.Number `json:"index_price"`
+	FundingRate           json.Number `json:"funding_rate"`
+	FundingRateIndicative json.Number `json:"funding_rate_indicative"`
+	TotalSize             json.Number `json:"total_size"`
+	HighestBid            json.Number `json:"highest_bid"`
+	HighestSize           json.Number `json:"highest_size"`
+	LowestAsk             json.Number `json:"lowest_ask"`
+	LowestSize            json.Number `json:"lowest_size"`
 }
 
 // gateOptionalNumber 解析可选数值字段：缺省或为空返回 0，非数字仍报错。
@@ -316,6 +320,14 @@ func parseGateTicker(row gateTickerGate) (GateTicker, error) {
 	if err != nil {
 		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
 	}
+	fundingRateIndicative, err := gateOptionalNumber("funding_rate_indicative", row.FundingRateIndicative)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
+	totalSize, err := gateOptionalNumber("total_size", row.TotalSize)
+	if err != nil {
+		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
+	}
 	highestBid, err := gateOptionalNumber("highest_bid", row.HighestBid)
 	if err != nil {
 		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
@@ -333,39 +345,43 @@ func parseGateTicker(row gateTickerGate) (GateTicker, error) {
 		return GateTicker{}, fmt.Errorf("gate ticker %s: %w", row.Contract, err)
 	}
 	return GateTicker{
-		Contract:         row.Contract,
-		Symbol:           Normalize(row.Contract),
-		Last:             last,
-		ChangePercent24h: change,
-		Change24h:        changePrice,
-		High24h:          high24h,
-		Low24h:           low24h,
-		QuoteVolume24h:   quoteVolume,
-		MarkPrice:        markPrice,
-		IndexPrice:       indexPrice,
-		FundingRate:      fundingRate,
-		HighestBid:       highestBid,
-		HighestBidSize:   highestSize,
-		LowestAsk:        lowestAsk,
-		LowestAskSize:    lowestSize,
+		Contract:              row.Contract,
+		Symbol:                Normalize(row.Contract),
+		Last:                  last,
+		ChangePercent24h:      change,
+		Change24h:             changePrice,
+		High24h:               high24h,
+		Low24h:                low24h,
+		QuoteVolume24h:        quoteVolume,
+		MarkPrice:             markPrice,
+		IndexPrice:            indexPrice,
+		FundingRate:           fundingRate,
+		FundingRateIndicative: fundingRateIndicative,
+		TotalSize:             totalSize,
+		HighestBid:            highestBid,
+		HighestBidSize:        highestSize,
+		LowestAsk:             lowestAsk,
+		LowestAskSize:         lowestSize,
 	}, nil
 }
 
 // ToTickerMetrics derives live BBO spread, basis, and mark/last divergence from a GateTicker.
 func (t GateTicker) ToTickerMetrics() *TickerMetrics {
 	m := &TickerMetrics{
-		Last:             t.Last,
-		MarkPrice:        t.MarkPrice,
-		IndexPrice:       t.IndexPrice,
-		HighestBid:       t.HighestBid,
-		HighestBidSize:   t.HighestBidSize,
-		LowestAsk:        t.LowestAsk,
-		LowestAskSize:    t.LowestAskSize,
-		High24h:          t.High24h,
-		Low24h:           t.Low24h,
-		ChangePercent24h: t.ChangePercent24h,
-		QuoteVolume24h:   t.QuoteVolume24h,
-		FundingRate:      t.FundingRate,
+		Last:                  t.Last,
+		MarkPrice:             t.MarkPrice,
+		IndexPrice:            t.IndexPrice,
+		HighestBid:            t.HighestBid,
+		HighestBidSize:        t.HighestBidSize,
+		LowestAsk:             t.LowestAsk,
+		LowestAskSize:         t.LowestAskSize,
+		High24h:               t.High24h,
+		Low24h:                t.Low24h,
+		ChangePercent24h:      t.ChangePercent24h,
+		QuoteVolume24h:        t.QuoteVolume24h,
+		FundingRate:           t.FundingRate,
+		FundingRateIndicative: t.FundingRateIndicative,
+		TotalSize:             t.TotalSize,
 	}
 	if t.Last > 0 && t.IndexPrice > 0 {
 		m.BasisBps = (t.Last - t.IndexPrice) / t.IndexPrice * 10000

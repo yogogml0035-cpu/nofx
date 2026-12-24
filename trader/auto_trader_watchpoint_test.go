@@ -127,3 +127,144 @@ func TestWatchpointMonitorWakesHarnessWithCooldownAndSkipsHeldPositions(t *testi
 	at.markSelfOpened("BTCUSDT", "short")
 	assert.False(t, at.evaluateWatchpointsOnce(nil))
 }
+
+func TestWatchpointAutoInvalidationZeroLLMCost(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "watchpoint_inv.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	stub := &ownershipStub{}
+	at := newOwnershipTrader(stub)
+	at.store = st
+
+	wakeups := 0
+	at.onHighPriorityDecisionEvent = func(string) { wakeups++ }
+	livePrice := 44800.0
+	at.watchpointPriceFn = func(string) (float64, error) { return livePrice, nil }
+
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, st.TraderMemory().Upsert(&store.TraderMemory{
+		TraderID:        at.id,
+		Symbol:          "BTCUSDT",
+		Thesis:          "Long pullback above 45000 support",
+		Bias:            "long",
+		WatchZoneLow:    45100,
+		WatchZoneHigh:   45300,
+		InvalidateBelow: 44900,
+		ExpiresAtMs:     now + 60*60*1000,
+		CreatedAtMs:     now,
+	}))
+
+	// Price breached InvalidateBelow -> auto-invalidated with ZERO LLM wakeups.
+	assert.False(t, at.evaluateWatchpointsOnce(nil))
+	assert.Equal(t, 0, wakeups)
+
+	active, err := st.TraderMemory().ListActive(at.id, now+1000, 10)
+	require.NoError(t, err)
+	assert.Empty(t, active, "breached thesis must be auto-invalidated out of active memories")
+}
+
+func TestWatchpointClosedBarConfirmationSuppressesIntrabarWick(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "watchpoint_confirm.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	stub := &ownershipStub{}
+	at := newOwnershipTrader(stub)
+	at.store = st
+	at.watchpointCooldownMs = 10
+
+	var reasons []string
+	at.onHighPriorityDecisionEvent = func(r string) { reasons = append(reasons, r) }
+
+	livePrice := 47100.0   // Intrabar wick above WatchAbove (47000)
+	closedPrice := 46920.0 // Latest closed 15m candle is STILL below 47000
+	at.watchpointPriceFn = func(string) (float64, error) { return livePrice, nil }
+	at.watchpointClosedPriceFn = func(string, string) (float64, int64, error) {
+		return closedPrice, time.Now().UTC().UnixMilli(), nil
+	}
+
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, st.TraderMemory().Upsert(&store.TraderMemory{
+		TraderID:         at.id,
+		Symbol:           "BTCUSDT",
+		Thesis:           "Wait for 15m close above 47000",
+		Bias:             "long",
+		SetupType:        "breakout",
+		WatchAbove:       47000,
+		WatchZoneLow:     46200,
+		WatchZoneHigh:    46350,
+		ConfirmTimeframe: "15m",
+		PlannedSL:        46500,
+		PlannedTP:        48200,
+		ExpiresAtMs:      now + 60*60*1000,
+		CreatedAtMs:      now,
+	}))
+
+	// Intrabar wick alone must NOT wake the Harness when ConfirmTimeframe is set.
+	assert.False(t, at.evaluateWatchpointsOnce(nil))
+	assert.Empty(t, reasons)
+
+	// Once the 15m closed candle confirms above 47000, it wakes with close_above_15m and plan metadata.
+	closedPrice = 47050.0
+	assert.True(t, at.evaluateWatchpointsOnce(nil))
+	require.Len(t, reasons, 1)
+	assert.Contains(t, reasons[0], "watchpoint_hit:BTCUSDT:close_above_15m@47050")
+	assert.Contains(t, reasons[0], "plan=46500/48200")
+
+	// Zone hit still fires immediately on live tick even when ConfirmTimeframe is set.
+	mem := &store.TraderMemory{
+		Symbol:           "BTCUSDT",
+		WatchAbove:       47000,
+		WatchZoneLow:     46200,
+		WatchZoneHigh:    46350,
+		ConfirmTimeframe: "15m",
+	}
+	kind, hit := evaluateWatchpointTriggerWithClosed(mem, 46280, 46500)
+	assert.True(t, hit)
+	assert.Equal(t, "zone_hit", kind)
+}
+
+func TestWatchpointTriggerCapAndEscalatingCooldown(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "watchpoint_cap.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	stub := &ownershipStub{}
+	at := newOwnershipTrader(stub)
+	at.store = st
+	at.watchpointCooldownMs = 20 // 20ms base -> 40ms after 1st trigger
+
+	wakeups := 0
+	at.onHighPriorityDecisionEvent = func(string) { wakeups++ }
+	at.watchpointPriceFn = func(string) (float64, error) { return 47050, nil }
+
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, st.TraderMemory().Upsert(&store.TraderMemory{
+		TraderID:    at.id,
+		Symbol:      "BTCUSDT",
+		Thesis:      "Breakout watch",
+		WatchAbove:  47000,
+		ExpiresAtMs: now + 60*60*1000,
+		CreatedAtMs: now,
+	}))
+
+	// 1st trigger fires immediately.
+	assert.True(t, at.evaluateWatchpointsOnce(nil))
+	assert.Equal(t, 1, wakeups)
+
+	// After 25ms (> 20ms base cooldown, but < 40ms escalated 2x cooldown), must STILL be throttled.
+	time.Sleep(25 * time.Millisecond)
+	assert.False(t, at.evaluateWatchpointsOnce(nil))
+	assert.Equal(t, 1, wakeups)
+
+	// After waiting past 40ms escalated cooldown, 2nd trigger fires (hitting maxUnmodifiedWatchpointTriggers = 2).
+	time.Sleep(25 * time.Millisecond)
+	assert.True(t, at.evaluateWatchpointsOnce(nil))
+	assert.Equal(t, 2, wakeups)
+
+	// Even after waiting far past cooldown, unmodified watchpoint is capped at 2 triggers (no spam loop).
+	time.Sleep(120 * time.Millisecond)
+	assert.False(t, at.evaluateWatchpointsOnce(nil))
+	assert.Equal(t, 2, wakeups)
+}

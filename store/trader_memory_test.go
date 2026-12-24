@@ -86,3 +86,83 @@ func TestTraderMemoryLifecycleAndIsolation(t *testing.T) {
 	assert.False(t, cList[0].HasWatchpoint())
 	assert.Equal(t, "Pullback short zone", cList[0].Thesis)
 }
+
+func TestTraderMemoryPredictiveBlueprintAndTriggerCount(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "memory_blueprint.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	now := time.Date(2026, 12, 24, 2, 0, 0, 0, time.UTC).UnixMilli()
+	ms := st.TraderMemory()
+
+	require.NoError(t, ms.Upsert(&TraderMemory{
+		TraderID:         "trader-p",
+		Symbol:           "SOL_USDT",
+		Thesis:           "15m breakout above range high with pullback blueprint",
+		Bias:             "long",
+		SetupType:        "breakout",
+		WatchAbove:       150.5,
+		ConfirmTimeframe: "15M",
+		InvalidateBelow:  142.0,
+		PlannedEntry:     150.6,
+		PlannedSL:        147.2,
+		PlannedTP:        158.0,
+		PlannedLeverage:  5,
+		ExpiresAtMs:      now + 2*60*60*1000,
+		CreatedAtMs:      now,
+	}))
+
+	list, err := ms.ListActive("trader-p", now+1000, 10)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	m := list[0]
+	assert.Equal(t, "SOLUSDT", m.Symbol)
+	assert.Equal(t, "15m", m.ConfirmTimeframe)
+	assert.Equal(t, 142.0, m.InvalidateBelow)
+	assert.True(t, m.HasInvalidation())
+	assert.Equal(t, 150.6, m.PlannedEntry)
+	assert.Equal(t, 147.2, m.PlannedSL)
+	assert.Equal(t, 158.0, m.PlannedTP)
+	assert.Equal(t, 5, m.PlannedLeverage)
+	assert.Equal(t, 0, m.TriggerCount)
+
+	// MarkTriggered increments TriggerCount deterministically.
+	require.NoError(t, ms.MarkTriggered("trader-p", m.ID, now+5000))
+	require.NoError(t, ms.MarkTriggered("trader-p", m.ID, now+10000))
+	list, err = ms.ListActive("trader-p", now+11000, 10)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, 2, list[0].TriggerCount)
+	assert.Equal(t, now+10000, list[0].LastTriggeredAtMs)
+
+	// Updating watchpoint levels resets TriggerCount and LastTriggeredAtMs.
+	require.NoError(t, ms.Upsert(&TraderMemory{
+		TraderID:         "trader-p",
+		Symbol:           "SOLUSDT",
+		Thesis:           "Raised breakout trigger",
+		Bias:             "long",
+		SetupType:        "breakout",
+		WatchAbove:       152.0,
+		ConfirmTimeframe: "15m",
+		InvalidateBelow:  144.0,
+		PlannedSL:        148.5,
+		PlannedTP:        160.0,
+		ExpiresAtMs:      now + 2*60*60*1000,
+	}))
+	list, err = ms.ListActive("trader-p", now+12000, 10)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, 152.0, list[0].WatchAbove)
+	assert.Equal(t, 0, list[0].TriggerCount)
+	assert.Equal(t, int64(0), list[0].LastTriggeredAtMs)
+
+	// ClearWatchpoint disarms confirm timeframe, invalidation bounds, and trigger counters.
+	require.NoError(t, ms.ClearWatchpoint("trader-p", "SOL_USDT"))
+	list, err = ms.ListActive("trader-p", now+13000, 10)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.False(t, list[0].HasWatchpoint())
+	assert.False(t, list[0].HasInvalidation())
+	assert.Empty(t, list[0].ConfirmTimeframe)
+	assert.Equal(t, 0, list[0].TriggerCount)
+}

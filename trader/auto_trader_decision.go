@@ -98,6 +98,7 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"ai_model":                at.aiModel,
 		"exchange":                at.exchange,
 		"is_running":              isRunning,
+		"is_cross_margin":         at.config.IsCrossMargin,
 		"start_time":              startTime.Format(time.RFC3339),
 		"runtime_minutes":         runtimeMinutes,
 		"call_count":              callCount,

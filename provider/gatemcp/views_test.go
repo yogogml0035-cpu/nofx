@@ -6,6 +6,52 @@ import (
 	"testing"
 )
 
+func TestTrimTechnicalAnalysisAndLiquidationHeatmap(t *testing.T) {
+	ta, err := trimTechnicalAnalysis(map[string]any{
+		"symbol": "BTC",
+		"period": "3d",
+		"signal": "bearish",
+		"timeframes": map[string]any{
+			"15m": map[string]any{"rsi_zone": "neutral", "macd_signal": "none", "ma_alignment": "bearish", "close": 47000.0, "adx": 22.5, "cci": -40.0, "wr": -60.0, "sar": 47300.0},
+			"1h":  map[string]any{"rsi_zone": "oversold", "macd_signal": "bearish_cross", "ma_alignment": "bearish", "close": 47000.0, "adx": 31.2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("trimTechnicalAnalysis: %v", err)
+	}
+	if ta.Signal != "bearish" || ta.Timeframes["15m"].ADX != 22.5 || ta.Timeframes["1h"].RSIZone != "oversold" {
+		t.Fatalf("unexpected TA: %+v", ta)
+	}
+
+	hmRaw, err := trimLiquidationHeatmap(map[string]any{
+		"symbol": "BTC",
+		"range":  "3d",
+		"items": []any{
+			map[string]any{
+				"range":              "3d",
+				"price_level":        `[45000,46000,47500,48000,49000,60000]`,
+				"price_candlesticks": `[[1797801300,"46900","47100","46800","47000","1000000"]]`,
+				// Older slice (time_idx=0) must be ignored in favor of latest slice (time_idx=2).
+				"liq_amount_usd": `[[0,0,999999999],[2,0,5000000],[2,1,12000000],[2,2,8000000],[2,3,25000000],[2,4,3000000],[2,5,90000000]]`,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("trimLiquidationHeatmap: %v", err)
+	}
+	summary := SummarizeLiquidationHeatmap(hmRaw, 47000)
+	if summary == nil {
+		t.Fatalf("expected non-nil liquidation heatmap summary")
+	}
+	// Price 60000 (+27.6%) is outside ±15% actionable band so 48000 ($25M) must rank #1 above.
+	if len(summary.ShortLiqAbove) != 3 || summary.ShortLiqAbove[0].Price != 48000 || summary.ShortLiqAbove[0].USD != 25000000 {
+		t.Fatalf("unexpected ShortLiqAbove: %+v", summary.ShortLiqAbove)
+	}
+	if len(summary.LongLiqBelow) != 2 || summary.LongLiqBelow[0].Price != 46000 || summary.LongLiqBelow[0].USD != 12000000 {
+		t.Fatalf("unexpected LongLiqBelow: %+v", summary.LongLiqBelow)
+	}
+}
+
 // 裁剪器以 `docs/research/gate/evidence/` 探针实证的真实返回做断言（字段名/形态）
 
 func mustMap(t *testing.T, s string) map[string]any {

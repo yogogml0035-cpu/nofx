@@ -1,0 +1,469 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"nofx/market"
+	"nofx/mcp"
+	"nofx/provider/gatemcp"
+	"nofx/store"
+	"nofx/trader/types"
+)
+
+func TestExtractPositionFieldsReadsCanonicalSnakeCaseAndProtection(t *testing.T) {
+	// Exact shape returned by AutoTrader.GetPositions().
+	raw := map[string]any{
+		"symbol":                    "BTCUSDT",
+		"side":                      "long",
+		"quantity":                  0.02,
+		"entry_price":               60000.0,
+		"mark_price":                61200.0,
+		"unrealized_pnl":            24.0,
+		"unrealized_pnl_pct":        10.0,
+		"liquidation_price":         54500.0,
+		"margin_used":               240.0,
+		"leverage":                  5,
+		"holding_seconds":           3600,
+		"stop_loss":                 59000.0,
+		"take_profit":               63000.0,
+		"protection_status":         "both_active",
+		"protection_coverage_valid": true,
+		"stop_order_id":             "sl-101",
+		"take_order_id":             "tp-102",
+	}
+	pf := extractPositionFields(raw)
+	assert.Equal(t, "BTCUSDT", pf.Symbol)
+	assert.Equal(t, "long", pf.Side)
+	assert.Equal(t, 0.02, pf.Quantity)
+	assert.Equal(t, 60000.0, pf.EntryPrice)
+	assert.Equal(t, 61200.0, pf.MarkPrice)
+	assert.Equal(t, 24.0, pf.UnrealizedPnL)
+	assert.Equal(t, 54500.0, pf.LiquidationPrice)
+	assert.Equal(t, 240.0, pf.MarginUsed)
+	assert.Equal(t, int64(3600), pf.HoldingSeconds)
+	assert.Equal(t, 59000.0, pf.StopLoss)
+	assert.Equal(t, 63000.0, pf.TakeProfit)
+	assert.Equal(t, "both_active", pf.ProtectionStatus)
+	assert.True(t, pf.ProtectionCoverageValid)
+	assert.Equal(t, "sl-101", pf.StopOrderID)
+	assert.Equal(t, "tp-102", pf.TakeOrderID)
+
+	// Legacy camelCase fallback still works too.
+	legacy := map[string]any{
+		"symbol":           "ETHUSDT",
+		"side":             "short",
+		"positionAmt":      -0.5,
+		"entryPrice":       3000.0,
+		"markPrice":        2950.0,
+		"unRealizedProfit": 25.0,
+	}
+	lf := extractPositionFields(legacy)
+	assert.Equal(t, 0.5, lf.Quantity)
+	assert.Equal(t, 3000.0, lf.EntryPrice)
+	assert.Equal(t, 2950.0, lf.MarkPrice)
+	assert.Equal(t, 25.0, lf.UnrealizedPnL)
+}
+
+func TestToolGetDecisionsIncludesHarnessSummaryAndToolTrace(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "decision-harness.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	a := New(nil, st, DefaultConfig(), slog.Default())
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID:                  "trader-h",
+		UserID:              "default",
+		Name:                "harness-bot",
+		AIModelID:           "model-1",
+		ExchangeID:          "exchange-1",
+		InitialBalance:      500,
+		ScanIntervalMinutes: 5,
+		IsRunning:           true,
+	}))
+	require.NoError(t, st.Decision().LogDecision(&store.DecisionRecord{
+		TraderID:            "trader-h",
+		CycleNumber:         7,
+		Timestamp:           time.Now(),
+		Success:             true,
+		AIRequestDurationMs: 1800,
+		CandidateCoins:      []string{"BTCUSDT"},
+		HarnessSummary: &store.HarnessRunSummary{
+			Rounds:       2,
+			ToolCalls:    3,
+			TotalTokens:  4200,
+			DecisionKind: "wait",
+		},
+		ToolTrace: []store.ToolTraceEntry{
+			{Round: 1, ToolName: "get_order_book_and_flow", DurationMs: 95},
+		},
+	}))
+
+	raw := a.toolGetDecisions("default", `{"trader_name":"harness-bot","limit":1}`)
+	assert.Contains(t, raw, `"harness_summary"`)
+	assert.Contains(t, raw, `"tool_calls":3`)
+	assert.Contains(t, raw, `"tool_trace"`)
+	assert.Contains(t, raw, `"get_order_book_and_flow"`)
+}
+
+func TestToolGetMarketPriceFallsBackToGatePublicTicker(t *testing.T) {
+	prevTicker := assistantGetTicker
+	t.Cleanup(func() { assistantGetTicker = prevTicker })
+
+	assistantGetTicker = func(symbol string) (market.GateTicker, error) {
+		assert.Equal(t, "BTCUSDT", symbol)
+		return market.GateTicker{
+			Symbol:           "BTCUSDT",
+			Last:             67890.5,
+			MarkPrice:        67892.0,
+			HighestBid:       67890.0,
+			LowestAsk:        67891.0,
+			ChangePercent24h: 2.35,
+		}, nil
+	}
+
+	a := New(nil, nil, DefaultConfig(), slog.Default())
+	raw := a.toolGetMarketPrice(`{"symbol":"BTC"}`)
+	assert.Contains(t, raw, `"price":67890.5`)
+	assert.Contains(t, raw, `"source":"gate_public"`)
+	assert.Contains(t, raw, `"bid":67890`)
+	assert.Contains(t, raw, `"ask":67891`)
+}
+
+func TestAgenticLoopPreservesThinkingBlocksAndDedupsParallelReadOnly(t *testing.T) {
+	prevTicker := assistantGetTicker
+	t.Cleanup(func() { assistantGetTicker = prevTicker })
+
+	var tickerCalls atomic.Int32
+	assistantGetTicker = func(symbol string) (market.GateTicker, error) {
+		tickerCalls.Add(1)
+		time.Sleep(15 * time.Millisecond)
+		return market.GateTicker{Symbol: symbol, Last: 64200.0}, nil
+	}
+
+	st, err := store.New(filepath.Join(t.TempDir(), "agentic-dedup.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "t1", UserID: "default", Name: "gate-bot",
+		AIModelID: "m1", ExchangeID: "e1", InitialBalance: 1000, ScanIntervalMinutes: 5, IsRunning: true,
+	}))
+
+	thinking := []json.RawMessage{json.RawMessage(`{"type":"thinking","thinking":"check btc first","signature":"sig123"}`)}
+	client := &scriptedAIClient{
+		fullResponses: []*mcp.LLMResponse{
+			{
+				// Round 1: two identical read-only calls in parallel -> should dedup to 1 upstream call.
+				RawThinkingBlocks: thinking,
+				ToolCalls: []mcp.ToolCall{
+					toolCall("c1", "get_market_price", `{"symbol":"BTC"}`),
+					toolCall("c2", "get_market_price", `{"symbol": "BTC"}`),
+				},
+			},
+			{
+				// Round 2: mutating call clears turn read cache.
+				ToolCalls: []mcp.ToolCall{
+					toolCall("c3", "manage_watchpoints", `{"action":"upsert","trader_id":"t1","symbol":"BTC","thesis":"Breakout watch","watch_above":70000}`),
+				},
+			},
+			{
+				// Round 3: read-only call after mutation must NOT serve stale cache -> fetches fresh.
+				ToolCalls: []mcp.ToolCall{
+					toolCall("c4", "get_market_price", `{"symbol":"BTC"}`),
+				},
+			},
+			{Content: "all checked"},
+		},
+	}
+
+	a := New(nil, st, DefaultConfig(), slog.Default())
+	a.SetAIClient(client)
+
+	reply, handled, err := a.runAgenticTurn(context.Background(), "default", 42, "en", "check btc and set watchpoint", nil)
+	require.NoError(t, err)
+	assert.True(t, handled)
+	assert.Equal(t, "all checked", reply)
+	// Round 1 deduped (1 call) + upsert live-price check (1 call) + Round 3 post-mutation fresh fetch (1 call) = 3.
+	assert.Equal(t, int32(3), tickerCalls.Load(), "duplicate parallel read-only calls must dedup, while mutation must invalidate cache")
+
+	// Verify RawThinkingBlocks was preserved in round 2 request messages.
+	require.GreaterOrEqual(t, len(client.fullRequests), 2)
+	var sawThinking bool
+	for _, m := range client.fullRequests[1].Messages {
+		if m.Role == "assistant" && len(m.RawThinkingBlocks) == 1 && string(m.RawThinkingBlocks[0]) == string(thinking[0]) {
+			sawThinking = true
+		}
+	}
+	assert.True(t, sawThinking, "RawThinkingBlocks must be preserved across multi-turn tool calls")
+}
+
+type advancedGateStub struct {
+	manualTradeSizeCheckingTrader
+	partialStatus types.PartialCloseStatus
+	partialReq    types.PartialCloseRequest
+	partialCalls  int
+	protSnapshot  types.PositionProtection
+	updateReq     types.ProtectionUpdateRequest
+	updateErr     error
+	updateCalls   int
+}
+
+func (s *advancedGateStub) PartialCloseStatus(string, string) (types.PartialCloseStatus, error) {
+	return s.partialStatus, nil
+}
+
+func (s *advancedGateStub) ClosePartial(req types.PartialCloseRequest) (types.PartialCloseResult, error) {
+	s.partialCalls++
+	s.partialReq = req
+	return types.PartialCloseResult{OrderID: "pc-1", Contracts: "5", Remaining: "5", Quantity: 0.005, FillPrice: s.price}, nil
+}
+
+func (s *advancedGateStub) PositionProtection(string, string) (types.PositionProtection, error) {
+	return s.protSnapshot, nil
+}
+
+func (s *advancedGateStub) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	s.updateCalls++
+	s.updateReq = req
+	if s.updateErr != nil {
+		return types.ProtectionUpdateResult{}, s.updateErr
+	}
+	return types.ProtectionUpdateResult{OrderID: "prot-1", Kind: req.Kind, NewPrice: req.Price, Status: "applied"}, nil
+}
+
+type gateSelectedTraderStub struct {
+	isCross bool
+}
+
+func (g gateSelectedTraderStub) GetStrategyConfig() *store.StrategyConfig {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.RiskControl.BTCETHMaxLeverage = 20
+	return &cfg
+}
+func (g gateSelectedTraderStub) GetAccountInfo() (map[string]interface{}, error) {
+	return map[string]interface{}{"total_equity": 2000.0}, nil
+}
+func (g gateSelectedTraderStub) GetExchange() string { return "gate" }
+func (g gateSelectedTraderStub) GetStatus() map[string]interface{} {
+	return map[string]interface{}{"is_running": true, "is_cross_margin": g.isCross}
+}
+
+func TestExecuteValidatedTradePartialCloseProtectionUpdateAndGatePreview(t *testing.T) {
+	prevDetail := assistantGetContractDetail
+	t.Cleanup(func() { assistantGetContractDetail = prevDetail })
+
+	assistantGetContractDetail = func(context.Context, string) (*market.GateContractDetail, error) {
+		return &market.GateContractDetail{
+			Contract:         "BTC_USDT",
+			Symbol:           "BTCUSDT",
+			Status:           "trading",
+			QuantoMultiplier: 0.0001,
+			OrderSizeMin:     1,
+			OrderPriceRound:  0.1,
+			LeverageMin:      1,
+			LeverageMax:      100,
+			MaintenanceRate:  0.005,
+			TakerFeeRate:     0.0005,
+		}, nil
+	}
+
+	// 1. Gate open inherits IsCrossMargin=true from trader status, applies default 1% SlipRatio, and populates preview metrics.
+	stub := &advancedGateStub{
+		manualTradeSizeCheckingTrader: manualTradeSizeCheckingTrader{
+			manualTradeTraderBase: manualTradeTraderBase{price: 60000},
+		},
+	}
+	openTrade := &TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.005, Leverage: 10, StopLoss: 58500, TakeProfit: 63000}
+	require.NoError(t, executeValidatedTrade(openTrade, false, gateSelectedTraderStub{isCross: true}, stub, true))
+	assert.True(t, stub.lastReq.IsCrossMargin, "must inherit trader is_cross_margin=true")
+	assert.Equal(t, 0.01, stub.lastReq.SlipRatio, "must default SlipRatio to 0.01 on crypto opens")
+	assert.Equal(t, types.OrderTextManual, stub.lastReq.OrderText)
+	assert.Equal(t, "1", openTrade.Contracts)
+	assert.Greater(t, openTrade.MaxLossAtStopUSD, 0.0)
+	assert.Greater(t, openTrade.NetRR, 1.0)
+
+	// 2. Isolated 20x open with SL below estimated liquidation MUST be blocked before confirmation.
+	isoTrade := &TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.005, Leverage: 20, StopLoss: 54000, TakeProfit: 64000}
+	err := validateTradeAction(isoTrade, false, gateSelectedTraderStub{isCross: false}, stub)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "estimated liquidation price")
+
+	// 3. Partial close validates PartialCloseStatus and calls ClosePartial.
+	stub.partialStatus = types.PartialCloseStatus{Supported: true, Contracts: "10", SizeStep: "1"}
+	pcTrade := &TradeAction{Action: "close_long_partial", Symbol: "BTCUSDT", ClosePercent: 50}
+	require.NoError(t, executeValidatedTrade(pcTrade, false, gateSelectedTraderStub{}, stub, false))
+	assert.Equal(t, 1, stub.partialCalls)
+	assert.Equal(t, 50.0, stub.partialReq.Percent)
+	assert.Equal(t, "long", stub.partialReq.Side)
+
+	// 4. Update TP heals sl_only position; ErrPositionUnprotected triggers immediate emergency close!
+	stub.positions = []map[string]interface{}{{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.01}}
+	stub.protSnapshot = types.PositionProtection{Status: types.ProtectionStatusSLOnly, StopLoss: 58500, Known: false}
+	tpTrade := &TradeAction{Action: "update_take_profit", Symbol: "BTCUSDT", TakeProfit: 64000}
+	require.NoError(t, executeValidatedTrade(tpTrade, false, gateSelectedTraderStub{}, stub, false))
+	assert.Equal(t, 1, stub.updateCalls)
+	assert.Equal(t, types.ProtectionTakeProfit, stub.updateReq.Kind)
+
+	stub.updateErr = types.ErrPositionUnprotected
+	stub.protSnapshot = types.PositionProtection{Status: types.ProtectionStatusBothActive, StopLoss: 58500, TakeProfit: 64000, Known: true}
+	slFailTrade := &TradeAction{Action: "update_stop_loss", Symbol: "BTCUSDT", StopLoss: 59000}
+	err = executeValidatedTrade(slFailTrade, false, gateSelectedTraderStub{}, stub, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "closed immediately")
+	assert.Equal(t, 1, stub.closedLong)
+}
+
+func TestNewAgentHarnessToolsOrderBookSimulateIntelAndWatchpoints(t *testing.T) {
+	prevOB, prevTF, prevLiq, prevFH, prevPI, prevADL := assistantGetOrderBook, assistantGetTradeFlow, assistantGetLiquidations, assistantGetFundingHistory, assistantGetPremiumIndex, assistantGetADLRisk
+	prevTicker, prevDetail, prevIntel := assistantGetTicker, assistantGetContractDetail, assistantFetchMarketIntel
+	t.Cleanup(func() {
+		assistantGetOrderBook, assistantGetTradeFlow, assistantGetLiquidations = prevOB, prevTF, prevLiq
+		assistantGetFundingHistory, assistantGetPremiumIndex, assistantGetADLRisk = prevFH, prevPI, prevADL
+		assistantGetTicker, assistantGetContractDetail, assistantFetchMarketIntel = prevTicker, prevDetail, prevIntel
+	})
+
+	assistantGetOrderBook = func(context.Context, string, int, float64) (*market.GateOrderBookSummary, error) {
+		return &market.GateOrderBookSummary{Contract: "ETH_USDT", BestBid: 3000, BestAsk: 3000.5, SpreadBps: 1.67, ImbalanceTop5: 0.42}, nil
+	}
+	assistantGetTradeFlow = func(context.Context, string, int) (*market.GateTradeFlowSummary, error) {
+		return &market.GateTradeFlowSummary{Contract: "ETH_USDT", BuyVolumeUSD: 400000, SellVolumeUSD: 150000, NetDeltaUSD: 250000, FlowSignal: "aggressive_buying"}, nil
+	}
+	assistantGetLiquidations = func(context.Context, string, int) (*market.GateLiquidationSummary, error) {
+		return &market.GateLiquidationSummary{Contract: "ETH_USDT", ShortLiqUSD: 80000, DominantSide: "shorts_liquidated"}, nil
+	}
+	assistantGetFundingHistory = func(context.Context, string, int) ([]market.GateFundingPoint, error) {
+		return []market.GateFundingPoint{{TimeSec: 1700000000, Rate: 0.0001}}, nil
+	}
+	assistantGetPremiumIndex = func(context.Context, string, string, int) (*market.GatePremiumIndexSummary, error) {
+		return &market.GatePremiumIndexSummary{Contract: "ETH_USDT", LatestBasisBps: 3.1, BasisTrend: "premium_expanding"}, nil
+	}
+	assistantGetADLRisk = func(context.Context, string) (*market.GateADLRiskState, error) {
+		return &market.GateADLRiskState{Contract: "ETH_USDT", State: "warning"}, nil
+	}
+	assistantGetTicker = func(symbol string) (market.GateTicker, error) {
+		return market.GateTicker{Symbol: symbol, Last: 3000, HighestBid: 2999.8, LowestAsk: 3000.2}, nil
+	}
+	assistantGetContractDetail = func(context.Context, string) (*market.GateContractDetail, error) {
+		return &market.GateContractDetail{
+			Contract: "ETH_USDT", Symbol: "ETHUSDT", Status: "trading",
+			QuantoMultiplier: 0.01, OrderSizeMin: 1, OrderPriceRound: 0.05,
+			LeverageMin: 1, LeverageMax: 100, MaintenanceRate: 0.005, TakerFeeRate: 0.0005,
+		}, nil
+	}
+	assistantFetchMarketIntel = func(_ context.Context, coin string, refPrice float64, includeOverview bool) (*assistantMarketIntel, error) {
+		score := 0.72
+		return &assistantMarketIntel{
+			Coin:             coin,
+			OverallSentiment: &score,
+			SentimentLabel:   "bullish",
+			CoinNews:         []string{"ETH L2 TVL hits record"},
+			TechnicalAnalysis: &gatemcp.TechnicalAnalysis{
+				Symbol: coin,
+				Signal: "buy",
+			},
+			LiquidationMap: &gatemcp.LiquidationHeatmapSummary{
+				Symbol:   coin,
+				RefPrice: refPrice,
+			},
+		}, nil
+	}
+
+	st, err := store.New(filepath.Join(t.TempDir(), "agent-harness-tools.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "trader-a", UserID: "user-a", Name: "alpha",
+		AIModelID: "m1", ExchangeID: "e1", InitialBalance: 1000, ScanIntervalMinutes: 5, IsRunning: true,
+	}))
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "trader-b", UserID: "user-b", Name: "beta",
+		AIModelID: "m1", ExchangeID: "e1", InitialBalance: 1000, ScanIntervalMinutes: 5, IsRunning: true,
+	}))
+
+	a := New(nil, st, DefaultConfig(), slog.Default())
+
+	// 1. get_order_book_and_flow
+	obRaw := a.toolGetOrderBookAndFlow(context.Background(), `{"symbol":"ETH","depth":20,"notional_usd":500}`)
+	assert.Contains(t, obRaw, `"aggressive_buying"`)
+	assert.Contains(t, obRaw, `"premium_expanding"`)
+	assert.Contains(t, obRaw, `"adl_risk_state":"warning"`)
+
+	// 2. simulate_trade_plan (valid + isolated liq block + large order flag)
+	simOK := a.toolSimulateTradePlan(context.Background(), "user-a", `{"symbol":"ETH","side":"long","notional_usd":6000,"leverage":5,"stop_loss":2900.01,"take_profit":3250.02}`)
+	assert.Contains(t, simOK, `"passes_all_gates":true`)
+	assert.Contains(t, simOK, `"aligned_stop_loss":2900.05`)
+	assert.Contains(t, simOK, `"requires_large_order_confirmation":true`)
+	assert.Contains(t, simOK, `"contracts":"200"`)
+
+	simLiqBlock := a.toolSimulateTradePlan(context.Background(), "user-a", `{"symbol":"ETH","side":"long","notional_usd":300,"leverage":20,"stop_loss":2700,"take_profit":3300}`)
+	assert.Contains(t, simLiqBlock, `"passes_all_gates":false`)
+	assert.Contains(t, simLiqBlock, `"sl_before_liquidation":false`)
+
+	// 3. get_market_intelligence
+	intelRaw := a.toolGetMarketIntelligence(context.Background(), `{"symbol":"ETH","include_overview":true}`)
+	assert.Contains(t, intelRaw, `"ETH L2 TVL hits record"`)
+	assert.Contains(t, intelRaw, `"signal":"buy"`)
+	assert.Contains(t, intelRaw, `"ref_price":3000`)
+
+	// 4. manage_watchpoints: upsert prunes already-breached non-confirmed watch_below while preserving confirm_timeframe breakouts,
+	//    lists properly, invalidates cleanly, and blocks cross-user access!
+	upRaw := a.toolManageWatchpoints("user-a", `{"action":"upsert","symbol":"ETH","thesis":"15m breakout above 3050","bias":"long","setup_type":"breakout","watch_above":2990,"confirm_timeframe":"15m","invalidate_below":3010,"planned_sl":2950,"planned_tp":3200,"planned_leverage":5}`)
+	assert.Contains(t, upRaw, `"status":"ok"`)
+	assert.Contains(t, upRaw, `"confirm_timeframe":"15m"`)
+	assert.Contains(t, upRaw, "pruned invalidate_below") // 3010 >= live 3000 was pruned!
+
+	listA := a.toolManageWatchpoints("user-a", `{"action":"list"}`)
+	assert.Contains(t, listA, `"ETHUSDT"`)
+	assert.Contains(t, listA, `"planned_tp":3200`)
+
+	// User B cannot see or mutate user A's trader watchpoints!
+	listB := a.toolManageWatchpoints("user-b", `{"action":"list"}`)
+	assert.Contains(t, listB, `"count":0`)
+	crossErr := a.toolManageWatchpoints("user-b", `{"action":"invalidate","trader_id":"trader-a","symbol":"ETH"}`)
+	assert.Contains(t, crossErr, "not found for current user")
+
+	invRaw := a.toolManageWatchpoints("user-a", `{"action":"invalidate","symbol":"ETH"}`)
+	assert.Contains(t, invRaw, `"invalidated":1`)
+}
+
+func TestBrainScanNewsUsesGateMCPAndDedups(t *testing.T) {
+	prevFetch := brainFetchNews
+	t.Cleanup(func() { brainFetchNews = prevFetch })
+
+	nowSec := time.Now().Unix()
+	brainFetchNews = func(context.Context, int) ([]gatemcp.NewsItem, error) {
+		return []gatemcp.NewsItem{
+			{Title: "BTC breakout rally accelerates", URL: "https://gate.example/news/1", Source: "Gate", PublishedAt: nowSec, Sentiment: "bullish"},
+			{Title: "Old news item", URL: "https://gate.example/news/2", Source: "Gate", PublishedAt: nowSec - 3600, Sentiment: "bearish"},
+		}, nil
+	}
+
+	a := New(nil, nil, DefaultConfig(), slog.Default())
+	brain := NewBrain(a, slog.Default())
+	seen := make(map[string]bool)
+	var seenOrder []string
+	brain.scanNews(seen, &seenOrder)
+	assert.True(t, seen["https://gate.example/news/1"])
+	assert.True(t, seen["https://gate.example/news/2"])
+	assert.Len(t, seenOrder, 2)
+}
+
+func TestAgentToolsIncludeNewHarnessCapabilities(t *testing.T) {
+	names := toolNamesForTest(agentTools())
+	for _, want := range []string{
+		"get_order_book_and_flow",
+		"simulate_trade_plan",
+		"get_market_intelligence",
+		"manage_watchpoints",
+	} {
+		assert.Contains(t, names, want)
+	}
+}

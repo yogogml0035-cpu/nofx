@@ -77,11 +77,12 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
 	}
 
-	// 开仓取价的唯一来源：Gate 最新价（D8）。名义价值换算与成交值都基于它。
-	price, err := t.GetMarketPrice(symbol)
+	// 开仓取价的唯一来源：Gate 最新价（D8），并在同一次 ticker 请求中顺带读取 BBO/标记价（零额外 HTTP）。
+	quotePx, err := t.getMarketQuote(symbol)
 	if err != nil {
 		return types.ProtectedOpenResult{}, err
 	}
+	price := quotePx.Last
 
 	quote, err := spec.SizeForNotional(price, req.NotionalUSD)
 	if err != nil {
@@ -133,9 +134,35 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	if err := validateProtectionSides(side, price, slValue, tpValue); err != nil {
 		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
 	}
+	// BBO executable-price side guard (zero extra HTTP): prevents market IOC opens across a wide spread
+	// from filling already past their own attached SL or TP.
+	if side == "LONG" && quotePx.LowestAsk > 0 && quotePx.LowestAsk != price {
+		if err := validateProtectionSides(side, quotePx.LowestAsk, slValue, tpValue); err != nil {
+			return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection against live ask %v for %s: %w", quotePx.LowestAsk, symbol, err)
+		}
+	}
+	if side == "SHORT" && quotePx.HighestBid > 0 && quotePx.HighestBid != price {
+		if err := validateProtectionSides(side, quotePx.HighestBid, slValue, tpValue); err != nil {
+			return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection against live bid %v for %s: %w", quotePx.HighestBid, symbol, err)
+		}
+	}
 	// 校验放在任何有副作用的调用之前：无效保护直接拒绝开仓。
 	if err := ApplyAttachedTPSL(&order, side, slText, tpText); err != nil {
 		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
+	}
+
+	// Isolated-margin liquidation guard: ensure the stop loss triggers strictly BEFORE
+	// estimated forced liquidation under worst-case fill price (when contract maintenance_rate is present).
+	if req.Leverage >= 1 {
+		if worstEntry, wErr := worstCaseEntryPrice(price, side, slip); wErr == nil {
+			if !req.IsCrossMargin {
+				if err := spec.ValidateIsolatedLiquidationSafety(side, worstEntry, slValue, req.Leverage); err != nil {
+					return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+				}
+			} else if liqErr := spec.ValidateIsolatedLiquidationSafety(side, worstEntry, slValue, req.Leverage); liqErr != nil {
+				logger.Warnf("  [Gate] Cross-margin leverage warning for %s: %v", symbol, liqErr)
+			}
+		}
 	}
 
 	// 提交前按最坏成交价复核亏损上限（D34）：决策校验用的是取数时刻的 K 线收盘价，模型调用

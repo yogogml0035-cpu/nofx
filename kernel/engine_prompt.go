@@ -119,13 +119,13 @@ func (e *StrategyEngine) BuildSystemPrompt(principal float64, variant string) st
 	if zh {
 		sb.WriteString("# 🔎 工具与预警\n\n")
 		sb.WriteString("- 首轮已含收盘结构/`Regime`/衍生品/`Risk`/成交摘要；`wait` 轮不调多余工具，直接输出 `reasoning`。\n")
-		sb.WriteString("- 拟开仓时再调 `simulate_trade_plan` 与 `get_order_book_and_flow`。\n")
-		sb.WriteString("- 按 `Regime` 选收盘 `structure_timeframe` + `closed_at`；等点位可附 `<memory>`（`watch_zone` 仅填现价外回踩带，突破只填 `watch_above`/`watch_below`）。\n\n")
+		sb.WriteString("- 拟开仓时先并行调用 `simulate_trade_plan` 与 `get_order_book_and_flow`（必要时加 `get_market_intelligence` 查清算热力图与事件）。\n")
+		sb.WriteString("- 按 `Regime` 选收盘 `structure_timeframe` + `closed_at`；等点位可附 `<memory>`（`watch_zone` 仅填现价外回踩带；突破填 `watch_above`/`watch_below` 并可设 `confirm_timeframe` 防假插针、`invalidate_above`/`invalidate_below` 自动作废、`planned_sl`/`planned_tp`/`planned_leverage` 预案）。\n\n")
 	} else {
 		sb.WriteString("# 🔎 Tools & Watchpoints\n\n")
 		sb.WriteString("- Prompt already includes closed structure, `Regime`, derivatives, `Risk`, and digest; exit WAIT rounds directly without extra tools.\n")
-		sb.WriteString("- Call `simulate_trade_plan` + `get_order_book_and_flow` only when preparing an actionable open.\n")
-		sb.WriteString("- Pick closed `structure_timeframe` + `closed_at`. Optional `<memory>` arms watchpoints (`watch_zone` only for distant pullback bands; breakout waits use `watch_above`/`watch_below`).\n\n")
+		sb.WriteString("- Call `simulate_trade_plan` + `get_order_book_and_flow` in parallel before an actionable open (add `get_market_intelligence` for liq heatmap/catalysts when relevant).\n")
+		sb.WriteString("- Pick closed `structure_timeframe` + `closed_at`. Optional `<memory>` arms watchpoints (`watch_zone` for distant pullback bands; `watch_above`/`watch_below` + optional `confirm_timeframe` for closed-bar breakout confirmation, `invalidate_above`/`invalidate_below` for zero-cost auto-invalidation, and `planned_sl`/`planned_tp`/`planned_leverage`).\n\n")
 	}
 
 	// 7. Output format — schema spec stays in English (this is a parser

@@ -9,7 +9,8 @@ import (
 )
 
 // TimeframeStructure captures deterministic closed-bar market structure, trend,
-// volatility state, momentum turn, and nearest pivot levels for a single timeframe.
+// volatility state, momentum turn, VWAP, RSI divergence, candle sweep/rejection,
+// and nearest pivot levels for a single timeframe.
 type TimeframeStructure struct {
 	Timeframe       string  `json:"timeframe"`
 	TrendStructure  string  `json:"trend_structure"`  // HH_HL | LH_LL | HH_LL | LH_HL | range
@@ -18,11 +19,15 @@ type TimeframeStructure struct {
 	VolState        string  `json:"vol_state"`        // squeeze | normal | expanded
 	BBWidthPct      float64 `json:"bb_width_pct"`     // (upper - lower) / mid * 100
 	Momentum        string  `json:"momentum"`         // rising | falling | bull_turn | bear_turn | flat
-	PivotSupport    float64 `json:"pivot_support"`    // nearest closed swing low <= close
-	PivotResistance float64 `json:"pivot_resistance"` // nearest closed swing high >= close
-	DistSupportATR  float64 `json:"dist_support_atr"` // (close - support) / ATR14
-	DistResistATR   float64 `json:"dist_resist_atr"`  // (resistance - close) / ATR14
-	ATRPercent      float64 `json:"atr_percent"`      // ATR14 / close * 100
+	VWAP20          float64 `json:"vwap20,omitempty"` // 20-bar closed VWAP
+	DistVWAPATR     float64 `json:"dist_vwap_atr,omitempty"`
+	RSIDivergence   string  `json:"rsi_divergence,omitempty"` // bull_div | bear_div
+	CandleSignal    string  `json:"candle_signal,omitempty"`  // bull_sweep | bear_sweep | strong_bull | strong_bear
+	PivotSupport    float64 `json:"pivot_support"`            // nearest closed swing low <= close
+	PivotResistance float64 `json:"pivot_resistance"`         // nearest closed swing high >= close
+	DistSupportATR  float64 `json:"dist_support_atr"`         // (close - support) / ATR14
+	DistResistATR   float64 `json:"dist_resist_atr"`          // (resistance - close) / ATR14
+	ATRPercent      float64 `json:"atr_percent"`              // ATR14 / close * 100
 }
 
 // CoinRegime synthesizes multi-timeframe alignment, nearest key structure,
@@ -39,6 +44,8 @@ type CoinRegime struct {
 	NearestResist    float64                       `json:"nearest_resist,omitempty"`
 	NearestSupDistAT float64                       `json:"nearest_sup_dist_atr,omitempty"`
 	NearestResDistAT float64                       `json:"nearest_res_dist_atr,omitempty"`
+	VWAPDistATR      float64                       `json:"vwap_dist_atr,omitempty"`
+	EdgeSignals      []string                      `json:"edge_signals,omitempty"`
 	Timeframes       map[string]TimeframeStructure `json:"timeframes"`
 }
 
@@ -65,18 +72,23 @@ func AnalyzeTimeframeStructure(series *market.TimeframeSeriesData) (TimeframeStr
 
 	// 1. Fractal pivot highs & lows (3-bar local extrema over last 40 closed bars).
 	window := bars
+	windowOffset := 0
 	if len(window) > 40 {
-		window = window[len(window)-40:]
+		windowOffset = len(window) - 40
+		window = window[windowOffset:]
 	}
 	var pivotHighs, pivotLows []float64
+	var pivotHighIdx, pivotLowIdx []int
 	for i := 1; i < len(window)-1; i++ {
 		if window[i].High >= window[i-1].High && window[i].High >= window[i+1].High &&
 			(window[i].High > window[i-1].High || window[i].High > window[i+1].High) {
 			pivotHighs = append(pivotHighs, window[i].High)
+			pivotHighIdx = append(pivotHighIdx, windowOffset+i)
 		}
 		if window[i].Low <= window[i-1].Low && window[i].Low <= window[i+1].Low &&
 			(window[i].Low < window[i-1].Low || window[i].Low < window[i+1].Low) {
 			pivotLows = append(pivotLows, window[i].Low)
+			pivotLowIdx = append(pivotLowIdx, windowOffset+i)
 		}
 	}
 	if len(pivotHighs) >= 2 && len(pivotLows) >= 2 {
@@ -189,6 +201,67 @@ func AnalyzeTimeframeStructure(series *market.TimeframeSeriesData) (TimeframeStr
 			case d1 < 0:
 				st.Momentum = "falling"
 			}
+		}
+	}
+
+	// 5. Closed-bar 20-bar VWAP & distance in ATR.
+	vwapStart := len(bars) - 20
+	if vwapStart < 0 {
+		vwapStart = 0
+	}
+	var pvSum, volSum float64
+	for _, b := range bars[vwapStart:] {
+		if b.Volume > 0 {
+			typ := (b.High + b.Low + b.Close) / 3
+			pvSum += typ * b.Volume
+			volSum += b.Volume
+		}
+	}
+	if volSum > 0 {
+		st.VWAP20 = pvSum / volSum
+		if atr > 0 {
+			st.DistVWAPATR = (last.Close - st.VWAP20) / atr
+		}
+	}
+
+	// 6. Closed-bar RSI14 divergence across the last 2 fractal swing pivots (recent within 15 bars).
+	if len(pivotLows) >= 2 && idx-pivotLowIdx[len(pivotLowIdx)-1] <= 12 {
+		i1, i2 := pivotLowIdx[len(pivotLowIdx)-2], pivotLowIdx[len(pivotLowIdx)-1]
+		if pivotLows[len(pivotLows)-1] < pivotLows[len(pivotLows)-2] {
+			r1, ok1 := alignedFloatAt(series.RSI14Values, klineLen, i1)
+			r2, ok2 := alignedFloatAt(series.RSI14Values, klineLen, i2)
+			if ok1 && ok2 && r2 > r1+2.5 && r1 <= 42 {
+				st.RSIDivergence = "bull_div"
+			}
+		}
+	}
+	if st.RSIDivergence == "" && len(pivotHighs) >= 2 && idx-pivotHighIdx[len(pivotHighIdx)-1] <= 12 {
+		i1, i2 := pivotHighIdx[len(pivotHighIdx)-2], pivotHighIdx[len(pivotHighIdx)-1]
+		if pivotHighs[len(pivotHighs)-1] > pivotHighs[len(pivotHighs)-2] {
+			r1, ok1 := alignedFloatAt(series.RSI14Values, klineLen, i1)
+			r2, ok2 := alignedFloatAt(series.RSI14Values, klineLen, i2)
+			if ok1 && ok2 && r2 < r1-2.5 && r1 >= 58 {
+				st.RSIDivergence = "bear_div"
+			}
+		}
+	}
+
+	// 7. Latest closed bar candle geometry + volume confirmation (liquidity sweep / impulse close).
+	barRange := last.High - last.Low
+	if barRange > 0 && (atr <= 0 || barRange >= atr*0.45) {
+		body := math.Abs(last.Close - last.Open)
+		upperWick := last.High - math.Max(last.Open, last.Close)
+		lowerWick := math.Min(last.Open, last.Close) - last.Low
+		volRatio := volumeRatio20(bars)
+		switch {
+		case lowerWick/barRange >= 0.55 && last.Close >= last.Open-barRange*0.15 && (volRatio == 0 || volRatio >= 1.15):
+			st.CandleSignal = "bull_sweep"
+		case upperWick/barRange >= 0.55 && last.Close <= last.Open+barRange*0.15 && (volRatio == 0 || volRatio >= 1.15):
+			st.CandleSignal = "bear_sweep"
+		case body/barRange >= 0.68 && last.Close > last.Open && volRatio >= 1.35:
+			st.CandleSignal = "strong_bull"
+		case body/barRange >= 0.68 && last.Close < last.Open && volRatio >= 1.35:
+			st.CandleSignal = "strong_bear"
 		}
 	}
 
@@ -339,6 +412,7 @@ func SummarizeCoinRegime(data *market.Data) CoinRegime {
 			out.NearestResist = st.PivotResistance
 			out.NearestSupDistAT = st.DistSupportATR
 			out.NearestResDistAT = st.DistResistATR
+			out.VWAPDistATR = st.DistVWAPATR
 			if series := data.TimeframeData[tf]; series != nil && series.LastBarStatus == "open" && data.CurrentPrice > 0 {
 				if closedBars, _ := ClosedBarWindow(series); len(closedBars) > 0 {
 					lastClose := closedBars[len(closedBars)-1].Close
@@ -388,6 +462,28 @@ func SummarizeCoinRegime(data *market.Data) CoinRegime {
 		}
 	}
 
+	// Collect concise closed-bar confluence edge tags (only when genuine structural signals appear).
+	for _, tf := range []string{"15m", "1h", "5m"} {
+		st, ok := out.Timeframes[tf]
+		if !ok {
+			continue
+		}
+		if st.RSIDivergence != "" {
+			out.EdgeSignals = append(out.EdgeSignals, tf+":"+st.RSIDivergence)
+		}
+		if st.CandleSignal != "" {
+			out.EdgeSignals = append(out.EdgeSignals, tf+":"+st.CandleSignal)
+		}
+		if len(out.EdgeSignals) >= 3 {
+			break
+		}
+	}
+	if out.Regime == "aligned_bull" && out.OIPriceQuadrant == "long_build" && (out.OrderflowBias == "bull_flow" || out.OrderflowBias == "taker_buy_tilt") {
+		out.EdgeSignals = append(out.EdgeSignals, "oi_flow_confirms_bull")
+	} else if out.Regime == "aligned_bear" && out.OIPriceQuadrant == "short_build" && (out.OrderflowBias == "bear_flow" || out.OrderflowBias == "taker_sell_tilt") {
+		out.EdgeSignals = append(out.EdgeSignals, "oi_flow_confirms_bear")
+	}
+
 	return out
 }
 
@@ -418,11 +514,17 @@ func FormatCompactRegimeLine(r CoinRegime) string {
 		parts = append(parts, fmt.Sprintf("piv=[S:%.6g(%.1fA),R:%.6g(%.1fA)]",
 			r.NearestSupport, r.NearestSupDistAT, r.NearestResist, r.NearestResDistAT))
 	}
+	if math.Abs(r.VWAPDistATR) >= 0.2 {
+		parts = append(parts, fmt.Sprintf("vwap=%+.1fA", r.VWAPDistATR))
+	}
 	if r.OIPriceQuadrant != "" {
 		parts = append(parts, "oi_flow="+r.OIPriceQuadrant)
 	}
 	if r.OrderflowBias != "" {
 		parts = append(parts, "flow="+r.OrderflowBias)
+	}
+	if len(r.EdgeSignals) > 0 {
+		parts = append(parts, "edge=["+strings.Join(r.EdgeSignals, ",")+"]")
 	}
 	if math.Abs(r.LiveVsClosedPct) >= 0.05 {
 		parts = append(parts, fmt.Sprintf("forming=%+.2f%%(live)", r.LiveVsClosedPct))
