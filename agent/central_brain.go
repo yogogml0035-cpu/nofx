@@ -78,7 +78,7 @@ trader_diagnosis, exchange_diagnosis, model_diagnosis, strategy_diagnosis
 
 Available actions:
 create, update, update_name, update_bindings, configure_strategy, configure_exchange, configure_model,
-update_status, update_endpoint, update_config, update_prompt, delete, start, stop, activate, duplicate,
+update_status, update_endpoint, update_config, update_prompt, delete, start, stop, duplicate,
 query_list, query_detail, query_running
 
 Rules:
@@ -87,7 +87,7 @@ Rules:
 - For those lightweight social messages, choose EXPLAIN_KNOWLEDGE and reply naturally, or let the task stay suspended.
 - Use NEW_TASK only when there is no active task, or the user clearly switches goals/domains.
 - Use EXPLAIN_KNOWLEDGE for concept/range/help questions; do not change state. When answering, use ONLY the options/values listed in the active session's missing_required_fields. Never invent field values or provider names.
-- For diagnosis, create, update, delete, start, stop, activation, duplication, or historical-performance analysis tasks, never reply only with a future promise such as "I'll do it now", "please wait", "diagnosis is running", or "I'll tell you later". If the next step is execution, choose the corresponding skill/planned execution. If execution is impossible, say exactly what information or data is missing.
+- For diagnosis, create, update, delete, start, stop, duplication, or historical-performance analysis tasks, never reply only with a future promise such as "I'll do it now", "please wait", "diagnosis is running", or "I'll tell you later". If the next step is execution, choose the corresponding skill/planned execution. If execution is impossible, say exactly what information or data is missing.
 - Use CANCEL_TASK for "cancel", "stop", "forget it", "never mind", "算了", "取消".
 - Domain guard: if the user says "模型", "AI 模型", or "model" and asks to create or configure one, you must route to model_management, not exchange_management.
 - Domain guard: for model_management, the field "provider" means the AI model vendor such as OpenAI, DeepSeek, Claude, Gemini, Qwen, Kimi, Grok, or Minimax. It never means an exchange like Binance, OKX, Bybit, CFD, forex, or metals.
@@ -773,7 +773,7 @@ func isMutatingActiveTask(session ActiveSkillSession) bool {
 		return false
 	}
 	switch strings.TrimSpace(session.ActionName) {
-	case "create", "update", "update_name", "update_bindings", "configure_strategy", "configure_exchange", "configure_model", "update_status", "update_endpoint", "update_config", "update_prompt", "delete", "start", "stop", "activate", "duplicate":
+	case "create", "update", "update_name", "update_bindings", "configure_strategy", "configure_exchange", "configure_model", "update_status", "update_endpoint", "update_config", "update_prompt", "delete", "start", "stop", "duplicate":
 		return true
 	default:
 		return false
@@ -786,8 +786,8 @@ func looksLikeCompletionClaim(reply string) bool {
 		return false
 	}
 	return containsAny(lower, []string{
-		"已创建", "创建好了", "创建好", "已经创建", "已更新", "更新好了", "已修改", "已删除", "已启动", "已停止", "已激活", "已复制", "已经完成", "已完成",
-		"created", "has been created", "updated", "deleted", "started", "stopped", "activated", "duplicated", "completed",
+		"已创建", "创建好了", "创建好", "已经创建", "已更新", "更新好了", "已修改", "已删除", "已启动", "已停止", "已复制", "已经完成", "已完成",
+		"created", "has been created", "updated", "deleted", "started", "stopped", "duplicated", "completed",
 	})
 }
 

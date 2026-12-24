@@ -186,7 +186,7 @@ func buildManagementDomainPrimer(lang string) string {
 			"- 模型/API Key/provider：model_management。",
 			"- 交易所账户/API 凭证：exchange_management。",
 			"- 交易员创建、启动、停止、绑定策略/模型/交易所：trader_management。",
-			"- 策略模板创建、查看、修改、删除、激活、复制：strategy_management。",
+			"- 策略模板创建、查看、修改、删除、复制：strategy_management。",
 			"- 这里只用于路由；具体字段和模板只在进入对应 skill 后注入。",
 		}, "\n")
 	}
@@ -195,7 +195,7 @@ func buildManagementDomainPrimer(lang string) string {
 		"- Model/API key/provider: model_management.",
 		"- Exchange account/API credentials: exchange_management.",
 		"- Trader create/start/stop/bind strategy/model/exchange: trader_management.",
-		"- Strategy template create/query/update/delete/activate/duplicate: strategy_management.",
+		"- Strategy template create/query/update/delete/duplicate: strategy_management.",
 		"- This is only for routing; detailed fields/templates are injected after entering the selected skill.",
 	}, "\n")
 }

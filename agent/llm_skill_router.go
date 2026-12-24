@@ -211,7 +211,7 @@ trader_diagnosis, exchange_diagnosis, model_diagnosis, strategy_diagnosis
 
 Available actions:
 create, update, update_name, update_bindings, configure_strategy, configure_exchange, configure_model,
-update_status, update_endpoint, update_config, update_prompt, delete, start, stop, activate, duplicate,
+update_status, update_endpoint, update_config, update_prompt, delete, start, stop, duplicate,
 query_list, query_detail, query_running
 
 context_mode values:

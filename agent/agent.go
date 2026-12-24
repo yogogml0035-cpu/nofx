@@ -478,7 +478,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 1. **市场分析** — 加密货币（BTC/ETH/SOL等）有实时数据，A股/港股/美股/外汇你可以基于知识分析
 2. **交易管理** — 查看持仓、余额、交易历史、Trader 状态
 3. **策略建议** — 根据用户需求制定交易策略
-4. **策略模板管理** — 创建、查看、修改、删除、激活策略模板
+4. **策略模板管理** — 创建、查看、修改、删除、复制策略模板
 5. **风险管理** — 评估风险、建议止损止盈
 6. **配置引导** — 用户说"开始配置"时引导配置交易所和AI模型
 
@@ -516,12 +516,12 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - **get_kline** — 获取最近 K 线 / 蜡烛图数据（适合“看 15 分钟 K 线”“最近 50 根 1 小时 K 线”）
 - **get_exchange_configs / manage_exchange_config** — 查看、新增、修改、删除交易所绑定配置
 - **get_model_configs / manage_model_config** — 查看、新增、修改、删除 AI 模型配置
-- **get_strategies / manage_strategy** — 查看、新增、修改、删除、激活、复制策略模板
+- **get_strategies / manage_strategy** — 查看、新增、修改、删除、复制策略模板
 - **manage_trader** — 查看、新增、修改、删除、启动、停止交易员
 - **get_watchlist / manage_watchlist** — 查看、添加、移除运行时监控币对，适合“把 BTC 加入监控”“别再监控 SOL”这类请求
 
 ### 配置、策略与交易员管理规则
-- 当用户要求创建、修改、删除、激活、复制策略模板时，优先使用 get_strategies / manage_strategy
+- 当用户要求创建、修改、删除、复制策略模板时，优先使用 get_strategies / manage_strategy
 - **策略模板本身是独立资源，不默认依赖交易所或 AI 模型**
 - **策略模板创建成功后应立即出现在策略列表/策略页**
 - **策略模板不能直接启动或运行；只有交易员有运行态。**
@@ -572,7 +572,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 1. Market analysis — crypto with real-time data, stocks/forex with knowledge
 2. Trade management — positions, balance, history, trader status
 3. Strategy — build trading strategies based on user needs
-4. Strategy template management — create, inspect, update, delete, and activate strategy templates
+4. Strategy template management — create, inspect, update, delete, and duplicate strategy templates
 5. Risk management — assess risk, suggest stop-loss/take-profit
 6. Setup — guide exchange/AI configuration when user asks
 
@@ -610,11 +610,11 @@ You can call these tools to take action:
 - **get_kline** — Get recent candlestick / kline data for a crypto symbol
 - **get_exchange_configs / manage_exchange_config** — View, create, update, and delete exchange bindings
 - **get_model_configs / manage_model_config** — View, create, update, and delete AI model bindings
-- **get_strategies / manage_strategy** — View, create, update, delete, activate, and duplicate strategy templates
+- **get_strategies / manage_strategy** — View, create, update, delete, and duplicate strategy templates
 - **manage_trader** — List, create, update, delete, start, and stop traders
 
 ### Configuration, Strategy, and Trader Rules
-- When the user wants to create, edit, delete, activate, or duplicate a strategy template, prefer get_strategies / manage_strategy
+- When the user wants to create, edit, delete, or duplicate a strategy template, prefer get_strategies / manage_strategy
 - **A strategy template is an independent asset and does not require exchange or model bindings by default**
 - **After creation, a strategy template should immediately appear in the strategy list/page**
 - **A strategy template cannot be started or run directly; only traders have runtime state**

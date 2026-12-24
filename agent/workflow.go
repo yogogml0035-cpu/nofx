@@ -463,7 +463,7 @@ func looksLikeCompoundStrategyIntent(text string) bool {
 	}
 	hasCreate := containsAny(lower, []string{"创建", "新建", "创一个", "创个", "加一个", "create", "new"})
 	hasConfigUpdate := containsAny(lower, []string{"修改", "更新", "参数", "配置", "prompt", "提示词", "改成", "改为"})
-	hasLifecycle := containsAny(lower, []string{"激活", "activate", "复制", "duplicate", "删除", "删了", "删掉", "delete"})
+	hasLifecycle := containsAny(lower, []string{"复制", "duplicate", "删除", "删了", "删掉", "delete"})
 	hasMetaUpdate := containsAny(lower, []string{"发布", "公开", "可见", "描述", "改成", "改为"})
 	return (hasCreate && (hasConfigUpdate || hasLifecycle || hasMetaUpdate)) ||
 		(hasConfigUpdate && hasLifecycle)
@@ -518,7 +518,7 @@ Each task must include:
 - request
 - depends_on (array, may be empty)
 Rules:
-- Prefer atomic actions such as create, update_bindings, configure_strategy, configure_exchange, configure_model, update_status, update_endpoint, update_config, update_prompt, activate, duplicate, start, stop, delete, query_list, query_detail.
+- Prefer atomic actions such as create, update_bindings, configure_strategy, configure_exchange, configure_model, update_status, update_endpoint, update_config, update_prompt, duplicate, start, stop, delete, query_list, query_detail.
 - If one request contains create plus follow-up edits in the same skill, split them into multiple tasks.
 - If later tasks need an entity created earlier, make the dependency explicit in depends_on.
 - Keep each request user-readable and self-contained enough for a single skill handler to execute.
@@ -654,9 +654,8 @@ func classifyCompoundWorkflowTasks(text string) []WorkflowTask {
 func classifyContextualStrategyWorkflowTasks(text string) []WorkflowTask {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	hasConfig := containsAny(lower, []string{"修改", "更新", "参数", "配置", "prompt", "提示词", "改成", "改为"})
-	hasActivate := containsAny(lower, []string{"激活", "activate"})
 	hasDuplicate := containsAny(lower, []string{"复制", "duplicate"})
-	if !hasConfig && !hasActivate && !hasDuplicate {
+	if !hasConfig && !hasDuplicate {
 		return nil
 	}
 	var tasks []WorkflowTask
@@ -666,9 +665,6 @@ func classifyContextualStrategyWorkflowTasks(text string) []WorkflowTask {
 			action = "update_prompt"
 		}
 		tasks = append(tasks, WorkflowTask{Skill: "strategy_management", Action: action, Request: text})
-	}
-	if hasActivate {
-		tasks = append(tasks, WorkflowTask{Skill: "strategy_management", Action: "activate", Request: text})
 	}
 	if hasDuplicate {
 		tasks = append(tasks, WorkflowTask{Skill: "strategy_management", Action: "duplicate", Request: text})
@@ -727,10 +723,9 @@ func classifyCompoundStrategyWorkflowTasks(text string) []WorkflowTask {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	hasCreate := containsAny(lower, []string{"创建", "新建", "创一个", "创个", "加一个", "create", "new"})
 	hasConfig := containsAny(lower, []string{"修改", "更新", "参数", "配置", "prompt", "提示词", "改成", "改为"})
-	hasActivate := containsAny(lower, []string{"激活", "activate"})
 	hasDuplicate := containsAny(lower, []string{"复制", "duplicate"})
 
-	if !hasCreate && !hasConfig && !hasActivate && !hasDuplicate {
+	if !hasCreate && !hasConfig && !hasDuplicate {
 		return nil
 	}
 
@@ -744,9 +739,6 @@ func classifyCompoundStrategyWorkflowTasks(text string) []WorkflowTask {
 			action = "update_prompt"
 		}
 		tasks = append(tasks, WorkflowTask{Skill: "strategy_management", Action: action, Request: text})
-	}
-	if hasActivate {
-		tasks = append(tasks, WorkflowTask{Skill: "strategy_management", Action: "activate", Request: text})
 	}
 	if hasDuplicate {
 		tasks = append(tasks, WorkflowTask{Skill: "strategy_management", Action: "duplicate", Request: text})
@@ -933,8 +925,6 @@ func classifyWorkflowTask(text string) (WorkflowTask, bool) {
 		switch {
 		case containsAny(lower, []string{"创建", "新建", "创一个", "创个", "create", "new"}):
 			action = "create"
-		case containsAny(lower, []string{"激活", "activate"}):
-			action = "activate"
 		case containsAny(lower, []string{"复制", "duplicate"}):
 			action = "duplicate"
 		case containsAny(lower, []string{"删除", "删了", "删掉", "delete"}):

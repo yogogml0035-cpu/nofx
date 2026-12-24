@@ -325,12 +325,9 @@ Both fields are required. After saving, the user must send /start in Telegram to
 
 			// Strategy management
 			s.routeWithSchema(protected, "GET", "/strategies", "List user's strategies",
-				`Returns: [{"id":"<EXACT id — use as strategy_id when creating/updating a trader>","name":"<string>","is_active":<bool>,"is_default":<bool>}]
+				`Returns: [{"id":"<EXACT id — use as strategy_id when creating/updating a trader>","name":"<string>","is_default":<bool>}]
 CRITICAL: Always use the "id" field for strategy_id.`,
 				s.handleGetStrategies)
-			s.routeWithSchema(protected, "GET", "/strategies/active", "Get the currently active strategy",
-				`Returns the strategy marked is_active=true for this user, or the system default. Use this to find which strategy is currently in use.`,
-				s.handleGetActiveStrategy)
 			s.routeWithSchema(protected, "GET", "/strategies/default-config", "Get default strategy config with all fields and sensible values — use as reference for building configs",
 				`No parameters needed. Returns a complete StrategyConfig object with all fields populated with recommended defaults. Read this before building a custom config.`,
 				s.handleGetDefaultStrategyConfig)
@@ -380,13 +377,8 @@ IMPORTANT: config is merged with existing values server-side, but always send th
 After updating, always GET /api/strategies/:id to verify and show the user actual saved values.`,
 				s.handleUpdateStrategy)
 			s.routeWithSchema(protected, "DELETE", "/strategies/:id", "Delete strategy",
-				`:id = EXACT id from GET /api/strategies. Cannot delete a strategy that is currently assigned to a running trader.`,
+				`:id = EXACT id from GET /api/strategies. Cannot delete a strategy that is currently assigned to a trader.`,
 				s.handleDeleteStrategy)
-			s.routeWithSchema(protected, "POST", "/strategies/:id/activate", "Mark a strategy as the active strategy for this user",
-				`:id = EXACT id from GET /api/strategies.
-No request body needed. Sets this strategy as is_active=true (and deactivates the previous active strategy).
-After activating, create or update a trader with this strategy_id to apply it.`,
-				s.handleActivateStrategy)
 			s.routeWithSchema(protected, "POST", "/strategies/:id/duplicate", "Duplicate an existing strategy",
 				`:id = EXACT id from GET /api/strategies. Creates a copy with " (copy)" appended to the name.`,
 				s.handleDuplicateStrategy)

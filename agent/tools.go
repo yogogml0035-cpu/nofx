@@ -161,16 +161,16 @@ func toolsByName(names []string, compactStrategy bool) []mcp.Tool {
 }
 
 func compactManageStrategyTool(tool mcp.Tool) mcp.Tool {
-	tool.Function.Description = "List, query, delete, activate, duplicate, create, or update strategy templates. Planning schema is compact; use action plus strategy_id/name/description/lang, and include config only when the user explicitly provides strategy config fields."
+	tool.Function.Description = "List, query, delete, duplicate, create, or update strategy templates. Planning schema is compact; use action plus strategy_id/name/description/lang, and include config only when the user explicitly provides strategy config fields."
 	tool.Function.Parameters = map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action":      map[string]any{"type": "string", "enum": []string{"list", "create", "update", "delete", "activate", "duplicate", "get_default_config"}},
+			"action":      map[string]any{"type": "string", "enum": []string{"list", "create", "update", "delete", "duplicate", "get_default_config"}},
 			"strategy_id": map[string]any{"type": "string"},
 			"name":        map[string]any{"type": "string"},
 			"description": map[string]any{"type": "string"},
 			"lang":        map[string]any{"type": "string", "enum": []string{"zh", "en"}},
-			"config":      map[string]any{"type": "object", "description": "Strategy config patch. Use precise field paths/objects from the user request; omit when listing/querying/deleting/activating/duplicating."},
+			"config":      map[string]any{"type": "object", "description": "Strategy config patch. Use precise field paths/objects from the user request; omit when listing/querying/deleting/duplicating."},
 		},
 		"required": []string{"action"},
 	}
@@ -654,13 +654,13 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_strategy",
-				Description: "List, create, update, delete, activate, duplicate strategies, or get the default strategy config template. Use this when the user asks to create or edit a strategy template. Prefer passing precise field-level config patches in `config` instead of vague natural-language summaries. IMPORTANT: create only requires `name` — every omitted config field is automatically filled from the default template, so do NOT interrogate the user field by field. Flow: build the config from what the user said, present a one-shot summary (including which values were defaulted), and once the user agrees, call create with confirmed=true.",
+				Description: "List, create, update, delete, duplicate strategies, or get the default strategy config template. Use this when the user asks to create or edit a strategy template. Prefer passing precise field-level config patches in `config` instead of vague natural-language summaries. IMPORTANT: create only requires `name` — every omitted config field is automatically filled from the default template, so do NOT interrogate the user field by field. Flow: build the config from what the user said, present a one-shot summary (including which values were defaulted), and once the user agrees, call create with confirmed=true.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"action": map[string]any{
 							"type": "string",
-							"enum": []string{"list", "create", "update", "delete", "activate", "duplicate", "get_default_config"},
+							"enum": []string{"list", "create", "update", "delete", "duplicate", "get_default_config"},
 						},
 						"strategy_id": map[string]any{"type": "string"},
 						"name":        map[string]any{"type": "string"},
@@ -1156,7 +1156,6 @@ type safeStrategyToolConfig struct {
 	ID          string         `json:"id"`
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
-	IsActive    bool           `json:"is_active"`
 	IsDefault   bool           `json:"is_default"`
 	Config      map[string]any `json:"config,omitempty"`
 	HasConfig   bool           `json:"has_config"`
@@ -1323,7 +1322,6 @@ func safeStrategyForTool(strategy *store.Strategy) safeStrategyToolConfig {
 		ID:          strategy.ID,
 		Name:        strategy.Name,
 		Description: strategy.Description,
-		IsActive:    strategy.IsActive,
 		IsDefault:   strategy.IsDefault,
 		HasConfig:   strings.TrimSpace(strategy.Config) != "",
 	}
@@ -2524,7 +2522,6 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			UserID:      storeUserID,
 			Name:        name,
 			Description: strings.TrimSpace(args.Description),
-			IsActive:    false,
 			IsDefault:   false,
 			Config:      string(configJSON),
 		}
@@ -2650,77 +2647,12 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			return `{"error":"strategy_id is required for delete"}`
 		}
 		if err := a.store.Strategy().Delete(storeUserID, strategyID); err != nil {
-			if strings.Contains(err.Error(), "cannot delete active strategy") {
-				strategies, listErr := a.store.Strategy().List(storeUserID)
-				if listErr != nil {
-					return fmt.Sprintf(`{"error":"failed to prepare active strategy deletion: %s"}`, listErr)
-				}
-
-				var fallbackID string
-				for _, strategy := range strategies {
-					if strategy == nil || strategy.ID == strategyID {
-						continue
-					}
-					if strategy.IsDefault {
-						fallbackID = strategy.ID
-						break
-					}
-					if fallbackID == "" {
-						fallbackID = strategy.ID
-					}
-				}
-				if fallbackID == "" {
-					defaultConfig := store.GetDefaultStrategyConfig("zh")
-					defaultConfig.ClampLimits()
-					configJSON, marshalErr := json.Marshal(defaultConfig)
-					if marshalErr != nil {
-						return fmt.Sprintf(`{"error":"failed to create fallback strategy config: %s"}`, marshalErr)
-					}
-
-					fallbackID = fmt.Sprintf("strategy_%d", time.Now().UnixNano())
-					fallbackStrategy := &store.Strategy{
-						ID:          fallbackID,
-						UserID:      storeUserID,
-						Name:        "默认策略",
-						Description: "Agent-generated fallback strategy",
-						Config:      string(configJSON),
-					}
-					if createErr := a.store.Strategy().Create(fallbackStrategy); createErr != nil {
-						return fmt.Sprintf(`{"error":"failed to create fallback strategy before deletion: %s"}`, createErr)
-					}
-				}
-				if activateErr := a.store.Strategy().SetActive(storeUserID, fallbackID); activateErr != nil {
-					return fmt.Sprintf(`{"error":"failed to switch active strategy before deletion: %s"}`, activateErr)
-				}
-				if retryErr := a.store.Strategy().Delete(storeUserID, strategyID); retryErr != nil {
-					return fmt.Sprintf(`{"error":"failed to delete strategy: %s"}`, retryErr)
-				}
-			} else {
-				return fmt.Sprintf(`{"error":"failed to delete strategy: %s"}`, err)
-			}
+			return fmt.Sprintf(`{"error":"failed to delete strategy: %s"}`, err)
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"status":      "ok",
 			"action":      "delete",
 			"strategy_id": strategyID,
-		})
-		return string(payload)
-	case "activate":
-		strategyID := strings.TrimSpace(args.StrategyID)
-		if strategyID == "" {
-			return `{"error":"strategy_id is required for activate"}`
-		}
-		if err := a.store.Strategy().SetActive(storeUserID, strategyID); err != nil {
-			return fmt.Sprintf(`{"error":"failed to activate strategy: %s"}`, err)
-		}
-		updated, err := a.store.Strategy().Get(storeUserID, strategyID)
-		if err != nil {
-			return fmt.Sprintf(`{"error":"strategy activated but failed to reload: %s"}`, err)
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"status":   "ok",
-			"action":   "activate",
-			"strategy": safeStrategyForTool(updated),
 		})
 		return string(payload)
 	case "duplicate":

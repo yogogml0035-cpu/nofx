@@ -174,7 +174,7 @@ func isSimpleEntityMutationAction(action string) bool {
 	switch strings.TrimSpace(action) {
 	case "update", "update_name", "update_status", "update_endpoint", "update_bindings",
 		"configure_strategy", "configure_exchange", "configure_model",
-		"update_prompt", "update_config", "activate", "duplicate":
+		"update_prompt", "update_config", "duplicate":
 		return true
 	default:
 		return false

@@ -619,10 +619,7 @@ func formatReadFastPathResponse(lang, kind, raw string) string {
 			if name == "" {
 				name = asString(entry["id"])
 			}
-			meta := make([]string, 0, 2)
-			if active, _ := entry["is_active"].(bool); active {
-				meta = append(meta, "active")
-			}
+			meta := make([]string, 0, 1)
 			if isDefault, _ := entry["is_default"].(bool); isDefault {
 				meta = append(meta, "default")
 			}
@@ -3259,7 +3256,6 @@ func isCompletionOnlyRespondStep(step PlanStep) bool {
 		"created",
 		"updated",
 		"deleted",
-		"activated",
 		"duplicated",
 		"completed",
 		"confirm",
@@ -3563,7 +3559,7 @@ func hasPendingWorkAfterStep(steps []PlanStep) bool {
 func toolActionMayChangePlan(args map[string]any) bool {
 	action, _ := args["action"].(string)
 	switch strings.TrimSpace(action) {
-	case "create", "update", "delete", "start", "stop", "activate", "duplicate":
+	case "create", "update", "delete", "start", "stop", "duplicate":
 		return true
 	default:
 		return false

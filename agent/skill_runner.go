@@ -105,8 +105,6 @@ func formatAwaitConfirmationMessage(lang, action, targetLabel string) string {
 			actionLabel = "停止"
 		case "delete":
 			actionLabel = "删除"
-		case "activate":
-			actionLabel = "激活"
 		default:
 			actionLabel = action
 		}
