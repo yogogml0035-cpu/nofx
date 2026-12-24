@@ -2116,20 +2116,6 @@ func (a *Agent) executeStrategyManagementAction(storeUserID string, userID int64
 			return detail
 		}
 		return formatReadFastPathResponse(lang, "get_strategies", a.toolGetStrategies(storeUserID))
-	case "activate":
-		raw, _ := json.Marshal(map[string]any{"action": "activate", "strategy_id": session.TargetRef.ID})
-		resp := a.toolManageStrategy(storeUserID, string(raw))
-		a.clearSkillSession(userID)
-		if errMsg := parseSkillError(resp); strings.Contains(resp, `"error"`) {
-			if lang == "zh" {
-				return "这次没激活成功：" + errMsg
-			}
-			return "That activation did not go through: " + errMsg
-		}
-		if lang == "zh" {
-			return "已激活策略。"
-		}
-		return "Activated strategy."
 	case "duplicate":
 		if fieldValue(session, skillDAGStepField) == "" {
 			setSkillDAGStep(&session, "collect_name")

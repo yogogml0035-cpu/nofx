@@ -62,7 +62,6 @@ var botAPIAllowlist = []allowedRoute{
 	{"GET", regexp.MustCompile(`^/api/exchanges$`)},
 	{"GET", regexp.MustCompile(`^/api/exchanges/account-state$`)},
 	{"GET", regexp.MustCompile(`^/api/strategies(/[^/]+)?$`)},
-	{"GET", regexp.MustCompile(`^/api/strategies/active$`)},
 	{"GET", regexp.MustCompile(`^/api/strategies/default-config$`)},
 	{"GET", regexp.MustCompile(`^/api/my-traders$`)},
 	{"GET", regexp.MustCompile(`^/api/traders$`)},
@@ -107,7 +106,6 @@ var botAPIAllowlist = []allowedRoute{
 	{"POST", regexp.MustCompile(`^/api/strategies$`)},
 	{"PUT", regexp.MustCompile(`^/api/strategies/[^/]+$`)},
 	{"DELETE", regexp.MustCompile(`^/api/strategies/[^/]+$`)},
-	{"POST", regexp.MustCompile(`^/api/strategies/[^/]+/activate$`)},
 	{"POST", regexp.MustCompile(`^/api/strategies/[^/]+/duplicate$`)},
 }
 

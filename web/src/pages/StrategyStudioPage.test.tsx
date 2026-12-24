@@ -1,42 +1,90 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { LanguageProvider } from '../contexts/LanguageContext'
 import { StrategyStudioPage } from './StrategyStudioPage'
+import { ConfirmDialogProvider } from '../components/common/ConfirmDialog'
+
+const h = vi.hoisted(() => ({
+  language: 'en' as 'en' | 'zh',
+}))
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+  },
+}))
 
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
     token: 'test-token',
-    user: { id: 'u-1', email: 'trader@example.com' },
+    user: { id: 'u-1', email: 'owner@example.test' },
     isLoading: false,
   }),
 }))
 
-const sampleStrategy = {
-  id: 'strat-1',
-  name: 'Momentum',
-  description: 'Trend following',
-  is_active: false,
-  is_default: false,
-  created_at: '2026-12-20T00:00:00Z',
-  updated_at: '2026-12-20T00:00:00Z',
-  config: {
-    strategy_type: 'ai_trading',
-    language: 'en',
-    ai_config: {
-      coin_source: { source_type: 'static', static_coins: ['BTCUSDT'] },
-      indicators: {
-        klines: {
-          primary_timeframe: '5m',
-          primary_count: 30,
-          longer_timeframe: '1h',
-          longer_count: 20,
-          enable_multi_timeframe: false,
-          selected_timeframes: ['5m'],
-        },
+vi.mock('../contexts/LanguageContext', () => ({
+  useLanguage: () => ({ language: h.language }),
+}))
+
+vi.mock('../components/strategy/TokenEstimateBar', () => ({
+  TokenEstimateBar: () => null,
+}))
+
+const baseConfig = {
+  strategy_type: 'ai_trading' as const,
+  language: 'en' as const,
+  ai_config: {
+    coin_source: { static_coins: ['BTCUSDT'], excluded_coins: [] },
+    indicators: {
+      klines: {
+        primary_timeframe: '15m',
+        primary_count: 50,
+        enable_multi_timeframe: false,
+        selected_timeframes: ['15m'],
       },
-      risk_control: { max_margin_usage: 0.8 },
+      enable_raw_klines: true,
+      enable_ema: false,
+      enable_macd: false,
+      enable_rsi: false,
+      enable_atr: false,
+      enable_boll: false,
+      enable_volume: true,
+      enable_oi: true,
+      enable_funding_rate: true,
+    },
+    risk_control: {
+      max_positions: 3,
+      btc_eth_max_leverage: 5,
+      altcoin_max_leverage: 5,
+      position_percent: 10,
+      max_margin_usage: 0.9,
+      min_risk_reward_ratio: 3,
+      min_confidence: 75,
     },
   },
+}
+
+const builtInStrategy = {
+  id: 'strat-default',
+  name: 'System Built-in',
+  description: 'Read-only built-in template',
+  is_default: true,
+  config: baseConfig,
+  created_at: '2026-12-20T00:00:00Z',
+  updated_at: '2026-12-20T00:00:00Z',
+}
+
+const userStrategy = {
+  id: 'strat-user-1',
+  name: 'My Custom Strategy',
+  description: 'Custom user strategy',
+  is_active: true,
+  is_default: false,
+  config: baseConfig,
+  created_at: '2026-12-22T00:00:00Z',
+  updated_at: '2026-12-23T00:00:00Z',
 }
 
 const sampleModels = [
@@ -46,50 +94,80 @@ const sampleModels = [
 ]
 
 function jsonResponse(body: unknown) {
-  return {
-    ok: true,
-    json: async () => body,
-  } as Response
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
 }
 
+function mockFetchHandlers(options?: {
+  strategies?: unknown[]
+  models?: unknown[]
+  traders?: unknown[]
+  onDelete?: (url: string) => void
+  onTestRun?: (url: string, init?: RequestInit) => Promise<Response>
+}) {
+  let strategies = [...(options?.strategies ?? [builtInStrategy, userStrategy])]
+  const models = options?.models ?? []
+  const traders = options?.traders ?? []
+
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = (init?.method || 'GET').toUpperCase()
+
+    if (url.endsWith('/api/strategies') && method === 'GET') {
+      return jsonResponse({ strategies })
+    }
+    if (url.endsWith('/api/models') && method === 'GET') {
+      return jsonResponse(models)
+    }
+    if (url.endsWith('/api/my-traders') && method === 'GET') {
+      return jsonResponse(traders)
+    }
+    if (url.endsWith('/api/strategies/test-run') && options?.onTestRun) {
+      return options.onTestRun(url, init)
+    }
+    if (url.includes('/api/strategies/') && method === 'DELETE') {
+      options?.onDelete?.(url)
+      const id = url.split('/api/strategies/')[1]
+      strategies = strategies.filter((s: { id?: string }) => s.id !== id)
+      return jsonResponse({ message: 'Strategy deleted' })
+    }
+    return new Response(JSON.stringify({}), { status: 404 })
+  })
+}
+
+function renderPage() {
+  return render(
+    <ConfirmDialogProvider>
+      <StrategyStudioPage />
+    </ConfirmDialogProvider>
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  h.language = 'en'
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
 describe('StrategyStudioPage AI test model selector', () => {
-  const fetchMock = vi.fn()
-
-  beforeEach(() => {
-    vi.clearAllMocks()
-    window.localStorage.setItem('language', 'en')
-    vi.stubGlobal('fetch', fetchMock)
-  })
-
-  afterEach(() => {
-    vi.unstubAllGlobals()
-  })
-
   it('uses NofxSelect for the AI test model selector with zero native select elements, submits the chosen model, and disables during test run', async () => {
     let resolveTestRun: ((res: Response) => void) | undefined
-    fetchMock.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.endsWith('/api/strategies')) {
-        return Promise.resolve(jsonResponse({ strategies: [sampleStrategy] }))
-      }
-      if (url.endsWith('/api/models')) {
-        return Promise.resolve(jsonResponse(sampleModels))
-      }
-      if (url.endsWith('/api/strategies/test-run')) {
-        return new Promise<Response>((resolve) => {
+    const fetchMock = mockFetchHandlers({
+      strategies: [userStrategy],
+      models: sampleModels,
+      onTestRun: () =>
+        new Promise<Response>((resolve) => {
           resolveTestRun = resolve
-        })
-      }
-      return Promise.resolve(
-        jsonResponse({ total: 100, model_limits: [], suggestions: [] })
-      )
+        }),
     })
+    vi.stubGlobal('fetch', fetchMock)
 
-    const { container } = render(
-      <LanguageProvider>
-        <StrategyStudioPage />
-      </LanguageProvider>
-    )
+    const { container } = renderPage()
 
     fireEvent.click(await screen.findByRole('button', { name: /AI Test/i }))
 
@@ -125,24 +203,12 @@ describe('StrategyStudioPage AI test model selector', () => {
   })
 
   it('shows the empty-models warning when no enabled models exist', async () => {
-    fetchMock.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.endsWith('/api/strategies')) {
-        return Promise.resolve(jsonResponse({ strategies: [sampleStrategy] }))
-      }
-      if (url.endsWith('/api/models')) {
-        return Promise.resolve(jsonResponse([]))
-      }
-      return Promise.resolve(
-        jsonResponse({ total: 100, model_limits: [], suggestions: [] })
-      )
-    })
-
-    const { container } = render(
-      <LanguageProvider>
-        <StrategyStudioPage />
-      </LanguageProvider>
+    vi.stubGlobal(
+      'fetch',
+      mockFetchHandlers({ strategies: [userStrategy], models: [] })
     )
+
+    const { container } = renderPage()
 
     fireEvent.click(await screen.findByRole('button', { name: /AI Test/i }))
 
@@ -153,5 +219,75 @@ describe('StrategyStudioPage AI test model selector', () => {
     expect(
       screen.queryByRole('combobox', { name: 'Select AI Model' })
     ).toBeNull()
+  })
+})
+
+describe('StrategyStudioPage global is_active removal', () => {
+  it('renders no Activate button or Active badge and labels built-in templates clearly', async () => {
+    vi.stubGlobal('fetch', mockFetchHandlers())
+
+    renderPage()
+
+    await waitFor(() => {
+      expect(screen.getByText('My Custom Strategy')).toBeInTheDocument()
+    })
+
+    expect(
+      (screen.getByDisplayValue('My Custom Strategy') as HTMLInputElement).value
+    ).toBe('My Custom Strategy')
+
+    expect(screen.queryByRole('button', { name: /Activate/i })).toBeNull()
+    expect(screen.queryByText('Active')).toBeNull()
+    expect(screen.getByText('Built-in Template')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('System Built-in'))
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('System Built-in')).toBeDisabled()
+    })
+    expect(screen.queryByRole('button', { name: /Activate/i })).toBeNull()
+  })
+
+  it('shows Chinese 系统内置模板 badge and no 激活 UI', async () => {
+    h.language = 'zh'
+    vi.stubGlobal('fetch', mockFetchHandlers())
+
+    renderPage()
+
+    await waitFor(() => {
+      expect(screen.getByText('系统内置模板')).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('button', { name: /激活/ })).toBeNull()
+    expect(screen.queryByText('激活中')).toBeNull()
+  })
+
+  it('allows deleting a non-default unreferenced strategy without active restriction', async () => {
+    const deletedUrls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      mockFetchHandlers({
+        onDelete: (url) => deletedUrls.push(url),
+      })
+    )
+
+    renderPage()
+
+    await waitFor(() => {
+      expect(screen.getByText('My Custom Strategy')).toBeInTheDocument()
+    })
+
+    const deleteButtons = screen.getAllByTitle('Delete')
+    expect(deleteButtons).toHaveLength(1)
+    expect(deleteButtons[0]).not.toBeDisabled()
+
+    fireEvent.click(deleteButtons[0])
+
+    await waitFor(() => {
+      expect(screen.getByText('Confirm Delete')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => {
+      expect(deletedUrls).toContain('/api/strategies/strat-user-1')
+    })
   })
 })
