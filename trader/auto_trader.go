@@ -338,7 +338,7 @@ type AutoTrader struct {
 	selfOpenedPositions map[string]bool
 	selfOpenedMutex     sync.RWMutex
 	// consecutiveRejectedRounds 连续出现被校验丢弃的决策的轮数（见 noteRejectedDecisions）
-	consecutiveRejectedRounds int
+	consecutiveRejectedRounds     int
 	protectionMonitorMu           sync.RWMutex
 	openBlockReason               string
 	monitorOpenBlockReason        string
@@ -350,20 +350,23 @@ type AutoTrader struct {
 	protectionAnomalyActive       bool
 	watchpointPollInterval        time.Duration
 	watchpointCooldownMs          int64
+	milestoneCooldownMs           int64
 	watchpointPriceFn             func(symbol string) (float64, error)
+	watchpointClosedPriceFn       func(symbol, timeframe string) (float64, int64, error)
 	watchpointFiredMu             sync.Mutex
 	watchpointLastFired           map[string]int64
+	milestoneLastFired            map[string]int64
 	onHighPriorityDecisionEvent   func(reason string)
 	inFlightProtectionOps         map[string]int
 	cycleMu                       sync.Mutex
 	cycleInFlight                 atomic.Bool
 	highPriorityCooldown          time.Duration
-	lastBalanceSyncTime          time.Time
-	userID                string     // User ID
-	gridState             *GridState // Grid trading state (only used when StrategyType == "grid_trading")
-	consecutiveAIFailures int        // Consecutive AI call failures
-	safeMode              bool       // Safe mode: no new positions, protect existing ones
-	safeModeReason        string     // Why safe mode was activated
+	lastBalanceSyncTime           time.Time
+	userID                        string     // User ID
+	gridState                     *GridState // Grid trading state (only used when StrategyType == "grid_trading")
+	consecutiveAIFailures         int        // Consecutive AI call failures
+	safeMode                      bool       // Safe mode: no new positions, protect existing ones
+	safeModeReason                string     // Why safe mode was activated
 	// Last real rendered prompt budget observed by runCycle. A3-01 uses it to
 	// cover live positions/orders that the save-time synthetic estimate cannot
 	// see when a model window/max-output change would shrink a running trader.

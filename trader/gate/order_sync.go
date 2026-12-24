@@ -31,6 +31,7 @@ type GateTrade struct {
 	OrderType   string
 	OrderAction string // open_long, open_short, close_long, close_short
 	OrderText   string // 订单备注原样带回（下单入口的区分依据，见 order_texts.go）
+	Role        string // maker / taker
 }
 
 // GetTrades retrieves trade/fill records from Gate
@@ -144,6 +145,7 @@ func (t *GateTrader) GetTrades(startTime time.Time, limit int) ([]GateTrade, err
 					OrderType:   "MARKET",
 					OrderAction: closeAction,
 					OrderText:   trade.Text,
+					Role:        trade.Role,
 				},
 				GateTrade{
 					Symbol:      trade.Contract,
@@ -159,6 +161,7 @@ func (t *GateTrader) GetTrades(startTime time.Time, limit int) ([]GateTrade, err
 					OrderType:   "MARKET",
 					OrderAction: openAction,
 					OrderText:   trade.Text,
+					Role:        trade.Role,
 				},
 			)
 			continue
@@ -182,6 +185,7 @@ func (t *GateTrader) GetTrades(startTime time.Time, limit int) ([]GateTrade, err
 			OrderType:   "MARKET",
 			OrderAction: orderAction,
 			OrderText:   trade.Text,
+			Role:        trade.Role,
 		})
 	}
 
@@ -365,7 +369,7 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 			Commission:      trade.Fee,
 			CommissionAsset: trade.FeeAsset,
 			RealizedPnL:     trade.ProfitLoss,
-			IsMaker:         false,
+			IsMaker:         strings.EqualFold(strings.TrimSpace(trade.Role), "maker"),
 			CreatedAt:       execTimeMs,
 		}
 

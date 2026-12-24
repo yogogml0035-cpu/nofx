@@ -273,3 +273,80 @@ func (t *GateTrader) GetClosedPnL(startTime time.Time, limit int) ([]types.Close
 
 	return records, nil
 }
+
+const (
+	contractFeeCacheTTL         = 10 * time.Minute
+	contractFeeFallbackCacheTTL = 2 * time.Minute
+	defaultGateTakerFeeRate     = 0.0005
+	defaultGateMakerFeeRate     = 0.0002
+)
+
+// GetContractFee returns the account's live futures taker/maker fee rates from
+// Gate API v4 GET /futures/usdt/fee (cached 10m per contract), gracefully falling
+// back to ContractSpec.TakerFeeRate / VIP0 defaults when the fee endpoint is unavailable.
+func (t *GateTrader) GetContractFee(symbol string) (float64, float64, error) {
+	contract := t.convertSymbol(symbol)
+	if contract == "" {
+		return defaultGateTakerFeeRate, defaultGateMakerFeeRate, nil
+	}
+
+	t.feeCacheMu.RLock()
+	if entry, ok := t.feeCache[contract]; ok && time.Since(entry.fetchedAt) < entry.ttl {
+		t.feeCacheMu.RUnlock()
+		return entry.taker, entry.maker, nil
+	}
+	t.feeCacheMu.RUnlock()
+
+	var taker, maker float64
+	ttl := contractFeeCacheTTL
+	fees, _, err := t.client.FuturesApi.GetFuturesFee(t.ctx, "usdt", &gateapi.GetFuturesFeeOpts{
+		Contract: optional.NewString(contract),
+	})
+	if err == nil && len(fees) > 0 {
+		feeEntry, ok := fees[contract]
+		if !ok {
+			for _, v := range fees {
+				feeEntry = v
+				ok = true
+				break
+			}
+		}
+		if ok {
+			if v, parseErr := strconv.ParseFloat(feeEntry.TakerFee, 64); parseErr == nil && v >= 0 && v < 0.05 {
+				taker = v
+			}
+			if v, parseErr := strconv.ParseFloat(feeEntry.MakerFee, 64); parseErr == nil && v >= -0.01 && v < 0.05 {
+				maker = v
+			}
+		}
+	}
+
+	if taker <= 0 {
+		ttl = contractFeeFallbackCacheTTL
+		if spec, specErr := t.GetContractSpec(contract); specErr == nil && spec.TakerFeeRate > 0 {
+			taker = spec.TakerFeeRate
+			if maker == 0 && spec.MakerFeeRate != 0 {
+				maker = spec.MakerFeeRate
+			}
+		}
+	}
+	if taker <= 0 {
+		taker = defaultGateTakerFeeRate
+	}
+	if maker == 0 {
+		maker = defaultGateMakerFeeRate
+	}
+
+	t.feeCacheMu.Lock()
+	if t.feeCache == nil {
+		t.feeCache = make(map[string]cachedContractFee)
+	}
+	t.feeCache[contract] = cachedContractFee{
+		taker:     taker,
+		maker:     maker,
+		fetchedAt: time.Now(),
+		ttl:       ttl,
+	}
+	t.feeCacheMu.Unlock()
+	return taker, maker, nil
+}

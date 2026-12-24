@@ -98,6 +98,7 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"ai_model":                at.aiModel,
 		"exchange":                at.exchange,
 		"is_running":              isRunning,
+		"is_cross_margin":         at.config.IsCrossMargin,
 		"start_time":              startTime.Format(time.RFC3339),
 		"runtime_minutes":         runtimeMinutes,
 		"call_count":              callCount,
@@ -248,6 +249,7 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 		pnlPct := calculatePnLPercentage(unrealizedPnl, marginUsed)
 
 		// 真实入场时刻、持仓秒数与已付费用：页面与模型使用同一来源（Item #31 / A1）。
+		feeRate := at.effectiveTakerFeeRate(symbol)
 		item := map[string]interface{}{
 			"symbol":                   symbol,
 			"side":                     side,
@@ -262,8 +264,8 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			"margin_basis":             "estimated",
 			"margin_basis_desc":        "(quantity × mark price) / leverage; exchange position margin not returned by adapter",
 			"unrealized_pnl_pct_basis": "margin",
-			"estimated_close_fee":      quantity * markPrice * estimatedTakerFeeRate,
-			"estimated_fee_source":     fmt.Sprintf("taker %.2f%% at snapshot", estimatedTakerFeeRate*100),
+			"estimated_close_fee":      quantity * markPrice * feeRate,
+			"estimated_fee_source":     fmt.Sprintf("taker %.3f%% at snapshot", feeRate*100),
 			"snapshot_time_ms":         time.Now().UTC().UnixMilli(),
 		}
 		if at.store != nil {
@@ -330,6 +332,20 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 		item["protection_stale_after_ms"] = protection.StaleAfterMs
 		item["protection_reason"] = protection.Reason
 		item["protection_captured_at_ms"] = protection.CapturedAtMs
+		if tm, ok := at.trader.(types.TrailingStopManager); ok {
+			if trails, err := tm.ListTrailingStops(symbol); err == nil {
+				for _, tr := range trails {
+					if strings.EqualFold(tr.Side, side) {
+						item["trailing_stop_order_id"] = tr.OrderID
+						item["trailing_stop_offset"] = tr.PriceOffset
+						item["trailing_stop_activation"] = tr.ActivationPrice
+						item["trailing_stop_trigger"] = tr.TriggerPrice
+						item["trailing_stop_price_type"] = tr.PriceType
+						break
+					}
+				}
+			}
+		}
 		result = append(result, item)
 	}
 

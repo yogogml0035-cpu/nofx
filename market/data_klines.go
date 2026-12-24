@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+// BuildTimeframeSeries computes full indicators (EMA20/50, MACD, RSI7/14, BOLL, ATR14)
+// and verified ClosedBarEvidence (excluding any still-forming tail bar) from raw klines.
+func BuildTimeframeSeries(klines []Kline, timeframe string, count int) *TimeframeSeriesData {
+	return calculateTimeframeSeries(klines, timeframe, count)
+}
+
 // calculateTimeframeSeries calculates series data for a single timeframe
 func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *TimeframeSeriesData {
 	if count <= 0 {

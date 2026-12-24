@@ -14,6 +14,7 @@ import (
 	"math"
 	"math/big"
 	"strings"
+	"sync"
 	"time"
 
 	"nofx/logger"
@@ -313,24 +314,48 @@ func (t *GateTrader) livePositionQtyAndSpec(symbol, normalized string) (float64,
 }
 
 // PositionProtection 读取该持仓当前的有效保护快照：取同侧、触发价方向合法且覆盖持仓数量的条件单，
-// 每类距现价最近的一条作为有效触发价。读取失败返回错误，由调用方标为 unreadable；不做猜测。
+// 每类距现价最近的一条作为有效触发价。三项独立只读查询并行执行以降低对账与核验延迟；
+// 任一读取失败返回错误，由调用方标为 unreadable；不做猜测。
 func (t *GateTrader) PositionProtection(symbol, side string) (types.PositionProtection, error) {
 	normalized, err := normalizeSide(side)
 	if err != nil {
 		return types.PositionProtection{}, err
 	}
 	symbol = t.convertSymbol(symbol)
-	views, err := t.listProtectiveViews(symbol, normalized)
-	if err != nil {
-		return types.PositionProtection{}, err
+
+	var (
+		views     []TriggerOrderView
+		viewsErr  error
+		market    float64
+		marketErr error
+		posQty    float64
+		spec      *ContractSpec
+		posErr    error
+		wg        sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		views, viewsErr = t.listProtectiveViews(symbol, normalized)
+	}()
+	go func() {
+		defer wg.Done()
+		market, marketErr = t.GetMarketPrice(symbol)
+	}()
+	go func() {
+		defer wg.Done()
+		posQty, spec, _, posErr = t.livePositionQtyAndSpec(symbol, normalized)
+	}()
+	wg.Wait()
+
+	if viewsErr != nil {
+		return types.PositionProtection{}, viewsErr
 	}
-	market, err := t.GetMarketPrice(symbol)
-	if err != nil {
-		return types.PositionProtection{}, err
+	if marketErr != nil {
+		return types.PositionProtection{}, marketErr
 	}
-	posQty, spec, _, err := t.livePositionQtyAndSpec(symbol, normalized)
-	if err != nil {
-		return types.PositionProtection{}, err
+	if posErr != nil {
+		return types.PositionProtection{}, posErr
 	}
 	return evaluateEffectiveProtection(views, normalized, market, posQty, spec), nil
 }
@@ -704,6 +729,40 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 	}
 	oldOrders := protectiveKindViews(views, gateKind)
 	if len(oldOrders) == 0 {
+		// Recovery path for sl_only: when stop-loss is verified active & covering the position,
+		// allow update_take_profit to cleanly restore the missing take-profit order (healing back to both_active).
+		if gateKind == ProtectiveTakeProfit && current.Status == types.ProtectionStatusSLOnly && current.StopLoss > 0 {
+			order, buildErr := BuildPositionProtectiveOrder(symbol, normalized, ProtectiveTakeProfit, newPrice)
+			if buildErr != nil {
+				return types.ProtectionUpdateResult{}, buildErr
+			}
+			newOrderID, placeErr := t.PlaceProtectiveOrder(order)
+			if placeErr != nil {
+				return types.ProtectionUpdateResult{}, placeErr
+			}
+			if verifyErr := t.verifyProtectiveOrder(symbol, normalized, ProtectiveTakeProfit, newOrderID, newPrice); verifyErr != nil {
+				_ = t.CancelProtectiveOrder(newOrderID)
+				return types.ProtectionUpdateResult{}, fmt.Errorf("restored take profit order %s did not appear in trigger order list: %w", newOrderID, verifyErr)
+			}
+			if effErr := t.verifyEffectiveProtection(symbol, normalized, ProtectiveTakeProfit, market, newPrice); effErr != nil {
+				return types.ProtectionUpdateResult{}, effErr
+			}
+			if _, posCheckErr := t.findPosition(symbol, normalized); posCheckErr != nil {
+				return types.ProtectionUpdateResult{}, fmt.Errorf("cannot confirm position after restoring take profit %s: %w", newOrderID, posCheckErr)
+			}
+			logger.Infof("  [Gate] Restored missing take profit on sl_only position: %s %s tp=%s (id=%s)",
+				normalized, symbol, alignedText, newOrderID)
+			return types.ProtectionUpdateResult{
+				GatewayOrderID:   newOrderID,
+				EffectiveOrderID: newOrderID,
+				OrderID:          newOrderID,
+				Kind:             req.Kind,
+				OldPrice:         0,
+				NewPrice:         newPrice,
+				ConfirmSource:    "trigger_list+position",
+				Status:           "applied",
+			}, nil
+		}
 		return types.ProtectionUpdateResult{}, fmt.Errorf(
 			"no open %s orders for %s %s; refusing to modify", protectiveKindLabel(gateKind), normalized, symbol)
 	}

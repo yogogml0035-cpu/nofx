@@ -16,4 +16,6 @@ const (
 	closeText = "t-nofx-close"
 	// partialCloseText 分批平仓
 	partialCloseText = "t-nofx-partial-close"
+	// trailStopText 原生服务端追踪止损（利润锁定附加层，不干扰手动追踪单）
+	trailStopText = types.OrderTextTrail
 )

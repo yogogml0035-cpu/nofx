@@ -88,6 +88,12 @@ type PositionInfo struct {
 	ProtectionStatus string `json:"protection_status"`
 	// ProtectionCoverageValid 保护条件单是否覆盖完整持仓方向与数量。
 	ProtectionCoverageValid bool `json:"protection_coverage_valid"`
+	// TrailingStop* 当前生效的交易所原生服务端追踪止损（利润锁定附加层，不替代硬 SL/TP）。
+	TrailingStopOrderID    string  `json:"trailing_stop_order_id,omitempty"`
+	TrailingStopOffset     string  `json:"trailing_stop_offset,omitempty"`
+	TrailingStopActivation float64 `json:"trailing_stop_activation,omitempty"`
+	TrailingStopTrigger    float64 `json:"trailing_stop_trigger,omitempty"`
+	TrailingStopPriceType  string  `json:"trailing_stop_price_type,omitempty"`
 
 	// ---- A5 跨轮状态与依据（Item #31）----
 	// OriginalReason 开仓当轮的原依据摘要；Invalidation 失效条件原文；
@@ -182,6 +188,7 @@ type Context struct {
 	MarketEnv       *MarketEnvSnapshot                 `json:"-"`
 	BTCETHLeverage  int                                `json:"-"`
 	AltcoinLeverage int                                `json:"-"`
+	IsCrossMargin   bool                               `json:"is_cross_margin,omitempty"`
 	Timeframes      []string                           `json:"-"`
 	Memories        []CompactMemory                    `json:"-"`
 	RecentDecisions []RecentDecisionSummary            `json:"-"`
@@ -193,7 +200,7 @@ type Decision struct {
 	Symbol string `json:"symbol"`
 	// Standard: "open_long", "open_short", "close_long", "close_short",
 	// "close_long_partial", "close_short_partial", "update_stop_loss",
-	// "update_take_profit", "hold", "wait"
+	// "update_take_profit", "set_trailing_stop", "cancel_trailing_stop", "hold", "wait"
 	Action string `json:"action"`
 	// Grid actions: "place_buy_limit", "place_sell_limit", "cancel_order", "cancel_all_orders", "pause_grid", "resume_grid", "adjust_grid"
 
@@ -201,6 +208,12 @@ type Decision struct {
 	// close_long_partial / close_short_partial. 100% is a full close and must use
 	// close_long / close_short.
 	ClosePercent float64 `json:"close_percent,omitempty"`
+
+	// Native server-side trailing stop parameters (read only for set_trailing_stop).
+	// Strictly an additive profit-locking layer alongside verified hard SL/TP.
+	TrailingOffsetPct       float64 `json:"trailing_offset_pct,omitempty"`
+	TrailingActivationPrice float64 `json:"trailing_activation_price,omitempty"`
+	TrailingPriceType       string  `json:"trailing_price_type,omitempty"` // "mark" (default) | "last" | "index"
 
 	// Opening position parameters. The notional is computed by the engine from
 	// principal × position_percent (D22/D24); the model supplies only direction,

@@ -80,6 +80,13 @@ type MemoryUpdate struct {
 	WatchBelow       float64 `json:"watch_below,omitempty"`
 	WatchZoneLow     float64 `json:"watch_zone_low,omitempty"`
 	WatchZoneHigh    float64 `json:"watch_zone_high,omitempty"`
+	ConfirmTimeframe string  `json:"confirm_timeframe,omitempty"` // optional closed-bar confirm TF: 5m | 15m | 1h | 4h
+	InvalidateAbove  float64 `json:"invalidate_above,omitempty"`
+	InvalidateBelow  float64 `json:"invalidate_below,omitempty"`
+	PlannedEntry     float64 `json:"planned_entry,omitempty"`
+	PlannedSL        float64 `json:"planned_sl,omitempty"`
+	PlannedTP        float64 `json:"planned_tp,omitempty"`
+	PlannedLeverage  int     `json:"planned_leverage,omitempty"`
 	Status           string  `json:"status,omitempty"` // active (default) | invalidated
 	TTLMinutes       int     `json:"ttl_minutes,omitempty"`
 }
@@ -99,6 +106,14 @@ func (m *MemoryUpdate) UnmarshalJSON(data []byte) error {
 		WatchBelow       float64         `json:"watch_below"`
 		WatchZoneLow     float64         `json:"watch_zone_low"`
 		WatchZoneHigh    float64         `json:"watch_zone_high"`
+		ConfirmTimeframe string          `json:"confirm_timeframe"`
+		ConfirmTFAlias   string          `json:"confirm_tf"`
+		InvalidateAbove  float64         `json:"invalidate_above"`
+		InvalidateBelow  float64         `json:"invalidate_below"`
+		PlannedEntry     float64         `json:"planned_entry"`
+		PlannedSL        float64         `json:"planned_sl"`
+		PlannedTP        float64         `json:"planned_tp"`
+		PlannedLeverage  int             `json:"planned_leverage"`
 		Status           string          `json:"status"`
 		TTLMinutes       int             `json:"ttl_minutes"`
 	}
@@ -131,6 +146,22 @@ func (m *MemoryUpdate) UnmarshalJSON(data []byte) error {
 	m.WatchZoneHigh = sanitizeWatchPrice(raw.WatchZoneHigh)
 	if m.WatchZoneLow > 0 && m.WatchZoneHigh > 0 && m.WatchZoneLow > m.WatchZoneHigh {
 		m.WatchZoneLow, m.WatchZoneHigh = m.WatchZoneHigh, m.WatchZoneLow
+	}
+	tf := strings.ToLower(strings.TrimSpace(raw.ConfirmTimeframe))
+	if tf == "" {
+		tf = strings.ToLower(strings.TrimSpace(raw.ConfirmTFAlias))
+	}
+	switch tf {
+	case "1m", "5m", "15m", "30m", "1h", "4h":
+		m.ConfirmTimeframe = tf
+	}
+	m.InvalidateAbove = sanitizeWatchPrice(raw.InvalidateAbove)
+	m.InvalidateBelow = sanitizeWatchPrice(raw.InvalidateBelow)
+	m.PlannedEntry = sanitizeWatchPrice(raw.PlannedEntry)
+	m.PlannedSL = sanitizeWatchPrice(raw.PlannedSL)
+	m.PlannedTP = sanitizeWatchPrice(raw.PlannedTP)
+	if raw.PlannedLeverage > 0 && raw.PlannedLeverage <= 200 {
+		m.PlannedLeverage = raw.PlannedLeverage
 	}
 	m.Status = raw.Status
 	m.TTLMinutes = raw.TTLMinutes
@@ -323,6 +354,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		PositionPercent: riskConfig.PositionPercent,
 		BTCETHLeverage:  riskConfig.BTCETHMaxLeverage,
 		AltcoinLeverage: riskConfig.AltcoinMaxLeverage,
+		IsCrossMargin:   ctx.IsCrossMargin,
 	})
 	toolDefs := registry.Definitions()
 
@@ -605,15 +637,17 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 	}
 	decision, parseErr := parseFullDecisionResponse(finalContent, sizing)
 	preRepairContent := finalContent
+	repairUsed := false
 
 	// One bounded format-repair turn when <decision> JSON syntax was malformed/truncated
-	// and wall/token/round budget remains (never retries semantic risk rejections).
+	// and wall/token/round budget remains.
 	if parseErr != nil && strings.Contains(parseErr.Error(), "failed to extract decisions") &&
 		strings.TrimSpace(finalContent) != "" &&
 		summary.Rounds < budget.MaxRounds &&
 		budgetEstimateTokens < effectiveMaxTotalTokens &&
 		wallCtx.Err() == nil &&
 		time.Until(loopStart.Add(budget.WallTimeout)) > 10*time.Second {
+		repairUsed = true
 		logger.Warnf("⚠️ Decision JSON malformed (%v); issuing 1 bounded format-repair turn", parseErr)
 		repairMessages := append(messages,
 			mcp.Message{Role: "assistant", Content: finalContent},
@@ -655,6 +689,49 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		summary.DurationMs = totalDur.Milliseconds()
 	}
 
+	// One bounded semantic self-correction turn when ALL proposed decisions were rejected by deterministic
+	// risk/structure validation (e.g., SL slightly exceeding 2% cap or wrong closed_at timestamp) and budget remains.
+	// The repaired output MUST still pass the exact same parseFullDecisionResponse validation — zero guard relaxation.
+	if !repairUsed && parseErr != nil && strings.Contains(parseErr.Error(), "decision validation failed") &&
+		decision != nil && len(decision.Rejected) > 0 &&
+		strings.TrimSpace(finalContent) != "" &&
+		summary.Rounds < budget.MaxRounds &&
+		budgetEstimateTokens < effectiveMaxTotalTokens &&
+		wallCtx.Err() == nil &&
+		time.Until(loopStart.Add(budget.WallTimeout)) > 10*time.Second {
+		hint := buildSemanticRepairPrompt(decision.Rejected, sizing)
+		logger.Warnf("⚠️ All %d decision(s) failed deterministic validation; issuing 1 bounded semantic self-correction turn", len(decision.Rejected))
+		repairMessages := append(messages,
+			mcp.Message{Role: "assistant", Content: finalContent},
+			mcp.NewUserMessage(hint),
+		)
+		repairStart := time.Now()
+		repairResp, repairErr := mcpClient.CallWithRequestFull(&mcp.Request{
+			Messages:   repairMessages,
+			Tools:      toolDefs,
+			ToolChoice: "none",
+			Ctx:        wallCtx,
+		})
+		summary.Rounds++
+		mergeRoundUsage(usage, summary, repairResp, captureModelUsage(mcpClient, repairStart, time.Since(repairStart)), &nextAttemptIdx)
+		if repairErr == nil && repairResp != nil && strings.TrimSpace(repairResp.Content) != "" {
+			repairedDecision, repairedErr := parseFullDecisionResponse(repairResp.Content, sizing)
+			if repairedErr == nil && repairedDecision != nil {
+				if repairedDecision.CoTTrace == "" {
+					repairedDecision.CoTTrace = decision.CoTTrace
+				}
+				finalContent = repairResp.Content
+				decision = repairedDecision
+				parseErr = nil
+				logger.Infof("✓ Bounded semantic self-correction turn succeeded (%d valid decision(s))", len(decision.Decisions))
+			}
+		}
+		totalDur = time.Since(loopStart)
+		usage.EndedAt = time.Now().UTC()
+		usage.DurationMs = totalDur.Milliseconds()
+		summary.DurationMs = totalDur.Milliseconds()
+	}
+
 	if decision != nil {
 		decision.Timestamp = time.Now()
 		decision.SystemPrompt = systemPrompt
@@ -686,6 +763,33 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		return decision, fmt.Errorf("failed to parse AI response: %w", parseErr)
 	}
 	return decision, nil
+}
+
+func buildSemanticRepairPrompt(rejected []RejectedDecision, sizing DecisionSizing) string {
+	var sb strings.Builder
+	sb.WriteString("Your previous <decision> failed deterministic validation and was rejected:\n")
+	notional, _ := openNotional(sizing.Principal, sizing.PositionPercent)
+	maxLoss := sizing.Principal * MaxLossPercentOfPrincipal / 100
+	for _, r := range rejected {
+		sb.WriteString(fmt.Sprintf("- [%s %s] %s", r.Symbol, r.Action, r.Reason))
+		sym := normalizeClosedBarSymbol(r.Symbol)
+		if px, ok := currentPrice(sizing.Prices, sym); ok && notional > 0 && maxLoss > 0 {
+			maxSLDist := maxLoss / notional
+			if r.Action == "open_long" {
+				sb.WriteString(fmt.Sprintf(" (hint: current=%.6g, safe_sl>=%.6g)", px, px*(1-maxSLDist*0.95)))
+			} else if r.Action == "open_short" {
+				sb.WriteString(fmt.Sprintf(" (hint: current=%.6g, safe_sl<=%.6g)", px, px*(1+maxSLDist*0.95)))
+			}
+		}
+		if tfs, ok := sizing.ClosedStructures[sym]; ok {
+			if ev, ok15 := tfs[DefaultStructureTimeframe]; ok15 && ev.CloseTimeMs > 0 {
+				sb.WriteString(fmt.Sprintf(" (verified_15m_closed_at=%s)", time.UnixMilli(ev.CloseTimeMs).UTC().Format(time.RFC3339)))
+			}
+		}
+		sb.WriteByte('\n')
+	}
+	sb.WriteString("Re-output ONLY valid `<decision>[...]</decision>` (and optional `<memory>[...]</memory>`): either adjust the rejected parameters strictly inside the deterministic bounds above if the setup still has strong R:R, OR emit `{\"symbol\":\"ALL\",\"action\":\"wait\",\"reasoning\":\"...\"}`. Do NOT call any tools.")
+	return sb.String()
 }
 
 func estimateMessagesTokens(messages []mcp.Message) int {

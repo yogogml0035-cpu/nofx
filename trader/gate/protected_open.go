@@ -8,6 +8,7 @@ package gate
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"time"
@@ -77,11 +78,12 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
 	}
 
-	// 开仓取价的唯一来源：Gate 最新价（D8）。名义价值换算与成交值都基于它。
-	price, err := t.GetMarketPrice(symbol)
+	// 开仓取价的唯一来源：Gate 最新价（D8），并在同一次 ticker 请求中顺带读取 BBO/标记价（零额外 HTTP）。
+	quotePx, err := t.getMarketQuote(symbol)
 	if err != nil {
 		return types.ProtectedOpenResult{}, err
 	}
+	price := quotePx.Last
 
 	quote, err := spec.SizeForNotional(price, req.NotionalUSD)
 	if err != nil {
@@ -133,9 +135,54 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	if err := validateProtectionSides(side, price, slValue, tpValue); err != nil {
 		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
 	}
+	// BBO executable-price side guard (zero extra HTTP): prevents market IOC opens across a wide spread
+	// from filling already past their own attached SL or TP.
+	if side == "LONG" && quotePx.LowestAsk > 0 && quotePx.LowestAsk != price {
+		if err := validateProtectionSides(side, quotePx.LowestAsk, slValue, tpValue); err != nil {
+			return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection against live ask %v for %s: %w", quotePx.LowestAsk, symbol, err)
+		}
+	}
+	if side == "SHORT" && quotePx.HighestBid > 0 && quotePx.HighestBid != price {
+		if err := validateProtectionSides(side, quotePx.HighestBid, slValue, tpValue); err != nil {
+			return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection against live bid %v for %s: %w", quotePx.HighestBid, symbol, err)
+		}
+	}
+	// Pre-execution microstructure toxicity guards (zero extra HTTP — reuses same ticker quote):
+	// refuse market IOC opens into broken liquidity (>100 bps spread) or extreme mark/last dislocation (>2%).
+	// Never applied to closes or emergency exits.
+	if quotePx.HighestBid > 0 && quotePx.LowestAsk > quotePx.HighestBid {
+		spreadBps := (quotePx.LowestAsk - quotePx.HighestBid) / quotePx.HighestBid * 10000
+		if spreadBps > 100 {
+			return types.ProtectedOpenResult{}, fmt.Errorf(
+				"refusing to open %s: toxic bid-ask spread %.1f bps (bid=%v ask=%v, limit 100 bps)",
+				symbol, spreadBps, quotePx.HighestBid, quotePx.LowestAsk)
+		}
+	}
+	if quotePx.MarkPrice > 0 {
+		dislocationPct := math.Abs(price-quotePx.MarkPrice) / quotePx.MarkPrice * 100
+		if dislocationPct > 2.0 {
+			return types.ProtectedOpenResult{}, fmt.Errorf(
+				"refusing to open %s: extreme last-vs-mark dislocation %.2f%% (last=%v mark=%v, limit 2.0%%)",
+				symbol, dislocationPct, price, quotePx.MarkPrice)
+		}
+	}
 	// 校验放在任何有副作用的调用之前：无效保护直接拒绝开仓。
 	if err := ApplyAttachedTPSL(&order, side, slText, tpText); err != nil {
 		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
+	}
+
+	// Isolated-margin liquidation guard: ensure the stop loss triggers strictly BEFORE
+	// estimated forced liquidation under worst-case fill price (when contract maintenance_rate is present).
+	if req.Leverage >= 1 {
+		if worstEntry, wErr := worstCaseEntryPrice(price, side, slip); wErr == nil {
+			if !req.IsCrossMargin {
+				if err := spec.ValidateIsolatedLiquidationSafety(side, worstEntry, slValue, req.Leverage); err != nil {
+					return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+				}
+			} else if liqErr := spec.ValidateIsolatedLiquidationSafety(side, worstEntry, slValue, req.Leverage); liqErr != nil {
+				logger.Warnf("  [Gate] Cross-margin leverage warning for %s: %v", symbol, liqErr)
+			}
+		}
 	}
 
 	// 提交前按最坏成交价复核亏损上限（D34）：决策校验用的是取数时刻的 K 线收盘价，模型调用
@@ -167,7 +214,7 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	logger.Infof("  [Gate] OpenProtected: side=%s, contract=%s, size=%s, sl=%s, tp=%s, slip=%s",
 		side, symbol, order.Size, slText, tpText, slipDisplay(slip))
 
-	orderOpts := orderExpTimeOpts(30 * time.Second)
+	orderOpts := orderExpTimeOpts(15 * time.Second)
 	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, orderOpts)
 	if err != nil {
 		// 请求可能超时但订单已成交：清掉持仓缓存，调用方随后「读持仓→有仓位就平掉」的兜底必须读到最新值
@@ -235,6 +282,8 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 			actualRiskUSD = ratFloat(riskRat)
 		}
 	}
+	res.AdverseSlipBps = math.Round(adverseSlipBps*100) / 100
+	res.ActualRiskUSD = math.Round(actualRiskUSD*10000) / 10000
 	logger.Infof("  [Gate] Opened %s position with attached TP/SL: orderId=%s, contracts=%s, refPrice=%.6f, fillPrice=%.6f (slip=%+.1fbps), sl=%s, tp=%s, riskAtStop=%.4f USDT",
 		side, res.OrderID, res.Contracts, price, res.FillPrice, adverseSlipBps, slText, tpText, actualRiskUSD)
 	return res, nil

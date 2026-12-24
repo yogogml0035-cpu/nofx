@@ -309,8 +309,15 @@ func (t *GateTrader) CloseShort(symbol string, quantity float64) (map[string]int
 	return t.closePosition(symbol, quantity, "SHORT")
 }
 
-// GetMarketPrice gets the current market price
-func (t *GateTrader) GetMarketPrice(symbol string) (float64, error) {
+// marketQuote captures last price plus optional BBO/mark prices from a single Gate ticker call.
+type marketQuote struct {
+	Last       float64
+	HighestBid float64
+	LowestAsk  float64
+	MarkPrice  float64
+}
+
+func (t *GateTrader) getMarketQuote(symbol string) (marketQuote, error) {
 	symbol = t.convertSymbol(symbol)
 
 	opts := &gateapi.ListFuturesTickersOpts{
@@ -319,19 +326,38 @@ func (t *GateTrader) GetMarketPrice(symbol string) (float64, error) {
 
 	tickers, _, err := t.client.FuturesApi.ListFuturesTickers(t.ctx, "usdt", opts)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get market price: %w", err)
+		return marketQuote{}, fmt.Errorf("failed to get market price: %w", err)
 	}
 
 	if len(tickers) == 0 {
-		return 0, fmt.Errorf("no ticker data for %s", symbol)
+		return marketQuote{}, fmt.Errorf("no ticker data for %s", symbol)
 	}
 
 	// 开/平仓取价的唯一来源：脏数据直接报错（带字段名与原始值），不回落 0
 	price, err := strconv.ParseFloat(tickers[0].Last, 64)
 	if err != nil || price <= 0 {
-		return 0, fmt.Errorf("invalid last price for %s: %q", symbol, tickers[0].Last)
+		return marketQuote{}, fmt.Errorf("invalid last price for %s: %q", symbol, tickers[0].Last)
 	}
-	return price, nil
+	q := marketQuote{Last: price}
+	if v, err := strconv.ParseFloat(tickers[0].HighestBid, 64); err == nil && v > 0 {
+		q.HighestBid = v
+	}
+	if v, err := strconv.ParseFloat(tickers[0].LowestAsk, 64); err == nil && v > 0 {
+		q.LowestAsk = v
+	}
+	if v, err := strconv.ParseFloat(tickers[0].MarkPrice, 64); err == nil && v > 0 {
+		q.MarkPrice = v
+	}
+	return q, nil
+}
+
+// GetMarketPrice gets the current market price
+func (t *GateTrader) GetMarketPrice(symbol string) (float64, error) {
+	q, err := t.getMarketQuote(symbol)
+	if err != nil {
+		return 0, err
+	}
+	return q.Last, nil
 }
 
 // errStandaloneProtective 独立止损止盈委托在 Gate 上不再支持：AI 开仓的止损止盈随开仓单
@@ -391,6 +417,13 @@ func (t *GateTrader) CancelAllOrders(symbol string) error {
 		if err := t.CancelProtectiveOrder(view.OrderID()); err != nil {
 			logger.Warnf("  [Gate] Failed to cancel trigger order %s: %v", view.OrderID(), err)
 		}
+	}
+
+	// Best-effort cleanup of NOFX-managed trailing stop orders for this contract.
+	if cancelled, trailErr := t.CancelTrailingStop(symbol, ""); trailErr != nil {
+		logger.Debugf("  [Gate] Trailing stop cleanup skipped during CancelAllOrders(%s): %v", symbol, trailErr)
+	} else if len(cancelled) > 0 {
+		logger.Infof("  [Gate] Cancelled %d trailing stop order(s) during CancelAllOrders(%s)", len(cancelled), symbol)
 	}
 
 	return nil
@@ -547,7 +580,16 @@ func (t *GateTrader) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
 		}
 
 		side := "BUY"
-		if quantityRat.Sign() < 0 {
+		posSide := ""
+		switch {
+		case view.Side == "LONG":
+			// Closing a long position is ALWAYS a SELL order (even when size=0 for close-long-position).
+			side = "SELL"
+			posSide = "LONG"
+		case view.Side == "SHORT":
+			side = "BUY"
+			posSide = "SHORT"
+		case quantityRat.Sign() < 0:
 			side = "SELL"
 		}
 
@@ -563,13 +605,14 @@ func (t *GateTrader) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
 		quantity := spec.contractQuantity(new(big.Rat).Abs(quantityRat))
 
 		result = append(result, types.OpenOrder{
-			OrderID:   view.OrderID(),
-			Symbol:    t.revertSymbol(view.Contract),
-			Side:      side,
-			Type:      orderType,
-			StopPrice: view.TriggerPrice,
-			Quantity:  quantity,
-			Status:    "NEW",
+			OrderID:      view.OrderID(),
+			Symbol:       t.revertSymbol(view.Contract),
+			Side:         side,
+			PositionSide: posSide,
+			Type:         orderType,
+			StopPrice:    view.TriggerPrice,
+			Quantity:     quantity,
+			Status:       "NEW",
 		})
 	}
 

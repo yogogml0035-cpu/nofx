@@ -36,7 +36,15 @@ type TraderMemory struct {
 	WatchBelow        float64 `gorm:"column:watch_below;not null;default:0" json:"watch_below,omitempty"`
 	WatchZoneLow      float64 `gorm:"column:watch_zone_low;not null;default:0" json:"watch_zone_low,omitempty"`
 	WatchZoneHigh     float64 `gorm:"column:watch_zone_high;not null;default:0" json:"watch_zone_high,omitempty"`
+	ConfirmTimeframe  string  `gorm:"column:confirm_timeframe;not null;default:''" json:"confirm_timeframe,omitempty"`
+	InvalidateAbove   float64 `gorm:"column:invalidate_above;not null;default:0" json:"invalidate_above,omitempty"`
+	InvalidateBelow   float64 `gorm:"column:invalidate_below;not null;default:0" json:"invalidate_below,omitempty"`
+	PlannedEntry      float64 `gorm:"column:planned_entry;not null;default:0" json:"planned_entry,omitempty"`
+	PlannedSL         float64 `gorm:"column:planned_sl;not null;default:0" json:"planned_sl,omitempty"`
+	PlannedTP         float64 `gorm:"column:planned_tp;not null;default:0" json:"planned_tp,omitempty"`
+	PlannedLeverage   int     `gorm:"column:planned_leverage;not null;default:0" json:"planned_leverage,omitempty"`
 	LastTriggeredAtMs int64   `gorm:"column:last_triggered_at_ms;not null;default:0" json:"last_triggered_at_ms,omitempty"`
+	TriggerCount      int     `gorm:"column:trigger_count;not null;default:0" json:"trigger_count,omitempty"`
 	Status            string  `gorm:"column:status;not null;default:'active';index:idx_trader_memory_lookup" json:"status"`
 	ExpiresAtMs       int64   `gorm:"column:expires_at_ms;not null;default:0" json:"expires_at_ms"`
 	CreatedAtMs       int64   `gorm:"column:created_at_ms;not null" json:"created_at_ms"`
@@ -49,6 +57,14 @@ func (m *TraderMemory) HasWatchpoint() bool {
 		return false
 	}
 	return m.WatchAbove > 0 || m.WatchBelow > 0 || (m.WatchZoneLow > 0 && m.WatchZoneHigh > 0 && m.WatchZoneLow <= m.WatchZoneHigh)
+}
+
+// HasInvalidation reports whether this memory carries an automatic price invalidation bound.
+func (m *TraderMemory) HasInvalidation() bool {
+	if m == nil {
+		return false
+	}
+	return m.InvalidateAbove > 0 || m.InvalidateBelow > 0
 }
 
 func (TraderMemory) TableName() string { return "trader_memories" }
@@ -106,6 +122,13 @@ func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 				"watch_below":       mem.WatchBelow,
 				"watch_zone_low":    mem.WatchZoneLow,
 				"watch_zone_high":   mem.WatchZoneHigh,
+				"confirm_timeframe": strings.ToLower(strings.TrimSpace(mem.ConfirmTimeframe)),
+				"invalidate_above":  mem.InvalidateAbove,
+				"invalidate_below":  mem.InvalidateBelow,
+				"planned_entry":     mem.PlannedEntry,
+				"planned_sl":        mem.PlannedSL,
+				"planned_tp":        mem.PlannedTP,
+				"planned_leverage":  mem.PlannedLeverage,
 				"status":            mem.Status,
 				"expires_at_ms":     mem.ExpiresAtMs,
 				"updated_at_ms":     nowMs,
@@ -119,6 +142,7 @@ func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 		return nil
 	}
 
+	mem.ConfirmTimeframe = strings.ToLower(strings.TrimSpace(mem.ConfirmTimeframe))
 	if mem.Symbol != "" && mem.Status == MemoryStatusActive {
 		var existing TraderMemory
 		err := s.db.Where("trader_id = ? AND symbol = ? AND status = ?", mem.TraderID, mem.Symbol, MemoryStatusActive).
@@ -128,7 +152,8 @@ func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 			watchChanged := existing.WatchAbove != mem.WatchAbove ||
 				existing.WatchBelow != mem.WatchBelow ||
 				existing.WatchZoneLow != mem.WatchZoneLow ||
-				existing.WatchZoneHigh != mem.WatchZoneHigh
+				existing.WatchZoneHigh != mem.WatchZoneHigh ||
+				existing.ConfirmTimeframe != mem.ConfirmTimeframe
 			existing.Thesis = mem.Thesis
 			existing.KeyLevels = mem.KeyLevels
 			existing.TriggerCond = mem.TriggerCond
@@ -139,10 +164,18 @@ func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 			existing.WatchBelow = mem.WatchBelow
 			existing.WatchZoneLow = mem.WatchZoneLow
 			existing.WatchZoneHigh = mem.WatchZoneHigh
+			existing.ConfirmTimeframe = mem.ConfirmTimeframe
+			existing.InvalidateAbove = mem.InvalidateAbove
+			existing.InvalidateBelow = mem.InvalidateBelow
+			existing.PlannedEntry = mem.PlannedEntry
+			existing.PlannedSL = mem.PlannedSL
+			existing.PlannedTP = mem.PlannedTP
+			existing.PlannedLeverage = mem.PlannedLeverage
 			if mem.LastTriggeredAtMs > 0 {
 				existing.LastTriggeredAtMs = mem.LastTriggeredAtMs
 			} else if watchChanged {
 				existing.LastTriggeredAtMs = 0
+				existing.TriggerCount = 0
 			}
 			existing.ExpiresAtMs = mem.ExpiresAtMs
 			existing.UpdatedAtMs = nowMs
@@ -159,7 +192,7 @@ func (s *TraderMemoryStore) Upsert(mem *TraderMemory) error {
 	return s.db.Create(mem).Error
 }
 
-// MarkTriggered records the last time a predictive watchpoint woke the decision Harness.
+// MarkTriggered records the last time a predictive watchpoint woke the decision Harness and increments TriggerCount.
 func (s *TraderMemoryStore) MarkTriggered(traderID string, id int64, nowMs int64) error {
 	traderID = strings.TrimSpace(traderID)
 	if traderID == "" || id <= 0 {
@@ -172,6 +205,7 @@ func (s *TraderMemoryStore) MarkTriggered(traderID string, id int64, nowMs int64
 		Where("id = ? AND trader_id = ?", id, traderID).
 		Updates(map[string]any{
 			"last_triggered_at_ms": nowMs,
+			"trigger_count":        gorm.Expr("trigger_count + 1"),
 			"updated_at_ms":        nowMs,
 		}).Error
 }
@@ -189,7 +223,11 @@ func (s *TraderMemoryStore) ClearWatchpoint(traderID, symbol string) error {
 			"watch_below":          0,
 			"watch_zone_low":       0,
 			"watch_zone_high":      0,
+			"confirm_timeframe":    "",
+			"invalidate_above":     0,
+			"invalidate_below":     0,
 			"last_triggered_at_ms": 0,
+			"trigger_count":        0,
 			"updated_at_ms":        time.Now().UTC().UnixMilli(),
 		}).Error
 }

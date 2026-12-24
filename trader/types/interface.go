@@ -110,6 +110,7 @@ type Trader interface {
 const (
 	OrderTextAITrader = "t-nofx-ai"
 	OrderTextManual   = "t-nofx-manual"
+	OrderTextTrail    = "t-nofx-trail"
 )
 
 // ProtectedOpenRequest 随单保护开仓的请求：名义价值与保护触发价由调用方（交易路径）决定，
@@ -140,8 +141,61 @@ type ProtectedOpenResult struct {
 	FillPrice float64
 	Quantity  float64 // 币数量（张数 × 每张币数量，展示与记账用）
 	// StopLoss / TakeProfit 对齐到合约价格步长后的实际触发价（交易所接受的值）
-	StopLoss   float64
-	TakeProfit float64
+	StopLoss       float64
+	TakeProfit     float64
+	AdverseSlipBps float64 // 成交价相对下单参考价的不利滑点（bps；负值表示价格改善）
+	ActualRiskUSD  float64 // 按实际成交价和实际张数计算的到止损最大亏损（USDT）
+}
+
+// FeeRateProvider 可选的实时费率查询能力（如 Gate GET /futures/usdt/fee，适配器侧带缓存），
+// 让保证金计算、滑点与成本估算使用账户实际 VIP 费率而非硬编码估值。
+type FeeRateProvider interface {
+	GetContractFee(symbol string) (takerFee, makerFee float64, err error)
+}
+
+// TrailingStopRequest 原生服务端追踪止损请求（附加利润锁定层，绝不替代硬止损与硬止盈）。
+type TrailingStopRequest struct {
+	Symbol          string  // 交易对（如 BTCUSDT 或 BTC_USDT）
+	Side            string  // 持仓方向 "long" / "short"
+	CallbackPercent float64 // 回调比例百分点（[0.2, 10.0]，例如 0.8 -> "0.8%"）；与 PriceOffset 二选一
+	PriceOffset     float64 // 绝对价格回调距离（>0）；仅当 CallbackPercent == 0 时生效
+	ActivationPrice float64 // 激活触发价；0 表示立即开始追踪
+	PriceType       string  // "mark"（默认，抗插针）、"last" 或 "index"
+}
+
+// TrailingStopResult 原生服务端追踪止损创建结果。
+type TrailingStopResult struct {
+	OrderID         string
+	Contract        string
+	Side            string // "long" | "short"
+	Contracts       string // 平仓委托张数（绝对值字符串）
+	CallbackText    string // 实际提交给交易所的 price_offset（如 "0.8%"）
+	ActivationPrice float64
+	PriceType       string
+	ReplacedIDs     []string
+}
+
+// TrailingStopView 交易所当前生效的追踪止损视图。
+type TrailingStopView struct {
+	OrderID         string  `json:"order_id"`
+	Symbol          string  `json:"symbol"`
+	Side            string  `json:"side"` // "long" | "short"
+	Amount          string  `json:"amount"`
+	PriceOffset     string  `json:"price_offset"`
+	ActivationPrice float64 `json:"activation_price,omitempty"`
+	TriggerPrice    float64 `json:"trigger_price,omitempty"`
+	ExtremumPrice   float64 `json:"extremum_price,omitempty"`
+	PriceType       string  `json:"price_type,omitempty"`
+	Status          string  `json:"status,omitempty"`
+	Text            string  `json:"text,omitempty"`
+}
+
+// TrailingStopManager 原生服务端追踪止损管理能力（如 Gate /futures/usdt/autoorder/v1/trail/*）。
+// 安全不变量：追踪止损仅作利润锁定附加层，创建前必须核验持仓已有有效硬止损，且绝不撤改硬 SL/TP。
+type TrailingStopManager interface {
+	SetTrailingStop(req TrailingStopRequest) (TrailingStopResult, error)
+	CancelTrailingStop(symbol, side string) ([]string, error)
+	ListTrailingStops(symbol string) ([]TrailingStopView, error)
 }
 
 // MarginSettingsApplier 按 trader 的设置一次性生效仓位的保证金模式与杠杆。
