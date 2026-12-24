@@ -1117,8 +1117,18 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 	case "get_strategies":
 		return a.toolGetStrategies(storeUserID)
 	case "manage_strategy":
+		if !hasApprovedProposalToken(ctx) {
+			if gated, handled := a.maybeGateStrategyWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
+				return gated
+			}
+		}
 		return a.toolManageStrategy(storeUserID, tc.Function.Arguments)
 	case "manage_trader":
+		if !hasApprovedProposalToken(ctx) {
+			if gated, handled := a.maybeGateTraderWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
+				return gated
+			}
+		}
 		return a.toolManageTrader(storeUserID, tc.Function.Arguments)
 	case "search_stock":
 		return a.toolSearchStock(tc.Function.Arguments)
