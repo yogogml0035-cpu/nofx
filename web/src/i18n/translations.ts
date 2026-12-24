@@ -1205,7 +1205,7 @@ export const translations = {
       all: 'All',
     },
 
-    // TraderDashboardPage
+    // Trader Dashboard
     traderDashboard: {
       connectionFailed: 'Connection Failed',
       connectionFailedDesc: 'Please check if the backend service is running.',
@@ -1388,7 +1388,7 @@ export const translations = {
       loading: 'Loading...',
     },
 
-    // TraderConfigViewModal
+    // Trader Config View
     traderConfigView: {
       traderConfig: 'Trader Configuration',
       configInfo: '{name} configuration details',
@@ -1696,6 +1696,67 @@ export const translations = {
         'Stopping "{name}" halts new decision cycles. Existing positions and exchange orders remain open, and in-flight orders already sent to the exchange cannot be recalled.',
       confirmStopOk: 'Stop Trader',
       noProtectionSnapshot: 'Not captured',
+      copilotPreferences: 'Preferences',
+      copilotClearChat: 'Clear chat',
+      copilotEmptyTitle: 'Ask NOFXi about this workspace',
+      copilotEmptyDesc:
+        'Reads your current focus, inspects live protection & decisions, and asks confirmation before any write.',
+      copilotDetachFocus: 'Detach focus',
+      copilotFocusDetached: 'Global scope (no focus bound)',
+      copilotRestoreFocus: 'Restore focus',
+      copilotStopped: 'Stopped the current response.',
+      copilotNoResponse: 'No response received.',
+      copilotClosePreferences: 'Close preferences',
+      quickPromptAnalyzeLabel: 'Analyze setup',
+      quickPromptAnalyzePrompt:
+        "Analyze this trader's current status, open positions, and latest decisions.",
+      quickPromptWhyNoOrderLabel: 'Why no entries?',
+      quickPromptWhyNoOrderPrompt:
+        'Inspect recent decisions, protection gates, and trader memory to explain why no orders were opened recently.',
+      quickPromptProtectionLabel: 'Check protection',
+      quickPromptProtectionPrompt:
+        "Check this trader's open positions, effective protection snapshots, and protection monitor health.",
+      quickPromptTuneStrategyLabel: 'Tune strategy / risk',
+      quickPromptTuneStrategyPrompt:
+        'Review the bound strategy configuration and recent results, and suggest parameter or risk adjustments.',
+      quickPromptCompareLabel: 'Compare traders',
+      quickPromptComparePrompt:
+        'Summarize and compare equity, PnL, runtime status, and strategy performance across all traders.',
+      quickPromptAlertsLabel: 'Check all alerts',
+      quickPromptAlertsPrompt:
+        'Check safe mode, open-block reasons, and protection alerts across all traders and prioritize fixes.',
+      quickPromptExposureLabel: 'Portfolio exposure',
+      quickPromptExposurePrompt:
+        'Summarize total open exposure, leverage, and stop-loss/take-profit protection coverage across all positions.',
+      quickPromptOptimizeLabel: 'Optimize setup',
+      quickPromptOptimizePrompt:
+        'Review current models, exchanges, strategies, and traders to flag risks or optimization opportunities.',
+      toolTraceRunning: 'Checking ({count})...',
+      toolTraceDone: '{count} checks completed',
+      toolTraceOneDone: '1 check completed',
+      toolTraceToggle: 'Toggle tool trace',
+      proposalStatusPending: 'Pending confirmation',
+      proposalStatusConfirmed: 'Confirmed',
+      proposalStatusCancelled: 'Cancelled',
+      proposalStatusExpired: 'Expired',
+      proposalStatusResolved: 'Resolved',
+      proposalDiffTitle: 'Proposed changes',
+      proposalAffectedTraders: 'Affected traders',
+      proposalExpiresAt: 'Expires at {time}',
+      proposalForkTargetLabel: 'Target trader to fork for',
+      proposalForkTargetPlaceholder: 'Select trader',
+      proposalSubmitting: 'Applying...',
+      proposalExpiredError:
+        'This confirmation proposal has expired. Ask NOFXi again to create a new one.',
+      proposalAlreadyResolvedError:
+        'This confirmation proposal has already been resolved.',
+      proposalForbiddenError:
+        'You do not have permission to act on this proposal.',
+      proposalNotFoundError:
+        'This confirmation proposal was not found or has expired.',
+      proposalConfirmedFallback: 'Change applied.',
+      proposalCancelledFallback: 'Action cancelled.',
+      proposalEmptyBefore: 'None',
     },
     loadingChartData: 'Loading chart data...',
     loadingError: 'Failed to load chart data',
@@ -3317,6 +3378,63 @@ export const translations = {
         '停止「{name}」将终止后续决策周期。已有持仓与交易所挂单不会自动平仓，且已发往交易所的在途订单无法撤回。',
       confirmStopOk: '确认停止',
       noProtectionSnapshot: '未采集',
+      copilotPreferences: '长期偏好',
+      copilotClearChat: '清空对话',
+      copilotEmptyTitle: '围绕当前工作台向 NOFXi 提问',
+      copilotEmptyDesc:
+        '自动读取当前焦点，排查持仓、保护与决策问题，所有写操作均先生成确认卡片。',
+      copilotDetachFocus: '解除焦点绑定',
+      copilotFocusDetached: '全局视角（未绑定焦点）',
+      copilotRestoreFocus: '恢复焦点',
+      copilotStopped: '已中止当前回复。',
+      copilotNoResponse: '未收到回复。',
+      copilotClosePreferences: '关闭偏好面板',
+      quickPromptAnalyzeLabel: '分析当前局势',
+      quickPromptAnalyzePrompt:
+        '结合当前交易员的状态、持仓与最新决策，分析当前局势并给出建议。',
+      quickPromptWhyNoOrderLabel: '为什么最近没开单',
+      quickPromptWhyNoOrderPrompt:
+        '检查当前交易员最近决策日志、保护门禁与交易记忆，分析为什么最近没有开单。',
+      quickPromptProtectionLabel: '检查持仓与保护',
+      quickPromptProtectionPrompt:
+        '检查当前交易员的持仓、有效保护快照与保护监控状态，确认止盈止损是否完整。',
+      quickPromptTuneStrategyLabel: '调整策略/风控',
+      quickPromptTuneStrategyPrompt:
+        '结合当前策略配置与近期表现，提出可调整的风控或策略参数建议。',
+      quickPromptCompareLabel: '对比交易员表现',
+      quickPromptComparePrompt:
+        '汇总并对比名下所有交易员的净值、盈亏、运行状态与策略表现。',
+      quickPromptAlertsLabel: '检查全部告警',
+      quickPromptAlertsPrompt:
+        '检查所有交易员的安全模式、禁开仓原因与保护监控告警，列出优先处理项。',
+      quickPromptExposureLabel: '汇总敞口与风控',
+      quickPromptExposurePrompt:
+        '汇总当前所有活跃持仓的敞口分布、杠杆与止盈止损保护覆盖情况。',
+      quickPromptOptimizeLabel: '优化当前配置',
+      quickPromptOptimizePrompt:
+        '检查现有模型、交易所、策略与交易员配置，指出可优化项或风险点。',
+      toolTraceRunning: '正在取证（{count} 步）...',
+      toolTraceDone: '已取证 {count} 步',
+      toolTraceOneDone: '已取证 1 步',
+      toolTraceToggle: '展开或收起取证步骤',
+      proposalStatusPending: '待确认',
+      proposalStatusConfirmed: '已执行',
+      proposalStatusCancelled: '已取消',
+      proposalStatusExpired: '已过期',
+      proposalStatusResolved: '已处理',
+      proposalDiffTitle: '变更明细',
+      proposalAffectedTraders: '受影响交易员',
+      proposalExpiresAt: '有效期至 {time}',
+      proposalForkTargetLabel: '选择要独立复制的目标交易员',
+      proposalForkTargetPlaceholder: '选择交易员',
+      proposalSubmitting: '执行中...',
+      proposalExpiredError: '该确认提案已过期，请重新向 NOFXi 发起修改请求。',
+      proposalAlreadyResolvedError: '该确认提案已处理，无需重复操作。',
+      proposalForbiddenError: '无权操作该确认提案。',
+      proposalNotFoundError: '未找到该确认提案或已过期。',
+      proposalConfirmedFallback: '操作已生效。',
+      proposalCancelledFallback: '已取消该操作。',
+      proposalEmptyBefore: '无',
     },
     loadingChartData: '正在加载图表数据...',
     loadingError: '图表数据加载失败',

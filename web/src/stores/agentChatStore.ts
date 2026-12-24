@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { AgentMessage } from '../types/agent'
+import type { MessageActionProposal } from '../types/workspace'
 
 interface AgentChatStoreState {
   activeUserId?: string
@@ -12,6 +13,10 @@ interface AgentChatStoreState {
   setDraftText: (draftText: string) => void
   updateMessages: (
     updater: (messages: AgentMessage[]) => AgentMessage[]
+  ) => void
+  updateProposalState: (
+    proposalId: string,
+    patch: Partial<MessageActionProposal>
   ) => void
   setLoading: (loading: boolean) => void
   setHydrated: (hydrated: boolean) => void
@@ -29,6 +34,21 @@ export const useAgentChatStore = create<AgentChatStoreState>((set) => ({
   setDraftText: (draftText) => set({ draftText }),
   updateMessages: (updater) =>
     set((state) => ({ messages: updater(state.messages) })),
+  updateProposalState: (proposalId, patch) =>
+    set((state) => ({
+      messages: state.messages.map((message) => {
+        if (!message.proposals || message.proposals.length === 0) {
+          return message
+        }
+        let changed = false
+        const nextProposals = message.proposals.map((proposal) => {
+          if (proposal.proposal_id !== proposalId) return proposal
+          changed = true
+          return { ...proposal, ...patch }
+        })
+        return changed ? { ...message, proposals: nextProposals } : message
+      }),
+    })),
   setLoading: (loading) => set({ loading }),
   setHydrated: (hydrated) => set({ hydrated }),
   resetForUser: (userId, messages = []) =>

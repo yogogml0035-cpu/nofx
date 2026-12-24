@@ -38,7 +38,7 @@ import type {
 import { useConfirmDialog } from '../components/common/ConfirmDialog'
 import { TraderConfigModal } from '../components/trader/TraderConfigModal'
 import { buildTraderUpdateRequest } from '../components/trader/traderUpdateRequest'
-import { WorkspaceCopilotShell } from '../components/workspace/WorkspaceCopilotShell'
+import { WorkspaceCopilotPanel } from '../components/workspace/WorkspaceCopilotPanel'
 import { WorkspaceEmptyState } from '../components/workspace/WorkspaceEmptyState'
 import { WorkspaceOverviewStrip } from '../components/workspace/WorkspaceOverviewStrip'
 import { WorkspaceOverviewView } from '../components/workspace/WorkspaceOverviewView'
@@ -628,7 +628,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
               {renderCopilot ? (
                 renderCopilot(copilotProps)
               ) : (
-                <WorkspaceCopilotShell {...copilotProps} language={language} />
+                <WorkspaceCopilotPanel {...copilotProps} language={language} />
               )}
             </aside>
           </>

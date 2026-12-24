@@ -1,0 +1,252 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  AgentProposalError,
+  cancelAgentProposal,
+  clearAgentSession,
+  confirmAgentProposal,
+  streamAgentChat,
+  type AgentStreamEvent,
+} from './agent'
+
+function makeChunkedStream(chunks: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder()
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk))
+      }
+      controller.close()
+    },
+  })
+}
+
+describe('agent API client', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  it('streams SSE events across split chunks, sends workspace_context, and parses action_proposal as raw JSON', async () => {
+    const proposalPayload = {
+      proposal_id: 'prop_abc123',
+      action_kind: 'strategy.update',
+      title: 'Confirm strategy update: Momentum',
+      summary: 'Update 1 field on Momentum.',
+      diff: [
+        {
+          field: 'risk_control.max_positions',
+          label: 'Max Positions',
+          before: '3',
+          after: '5',
+        },
+      ],
+      affected_traders: [
+        { trader_id: 'tr-1', trader_name: 'Alpha', is_running: true },
+      ],
+      warnings: ['Trader Alpha is currently running.'],
+      options: [
+        { key: 'confirm', label: 'Confirm', style: 'primary' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+      expires_at: '2099-01-01T00:05:00Z',
+      status: 'pending',
+    }
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          makeChunkedStream([
+            'event: tool\n',
+            'data: "get_trader_protection_status"\n\n',
+            'event: action_proposal\ndata: ' +
+              JSON.stringify(proposalPayload).slice(0, 40),
+            JSON.stringify(proposalPayload).slice(40) + '\n\n',
+            'event: delta\ndata: "Review the card."\n\n',
+            'event: done\ndata: "Review the card."\n\n',
+          ]),
+          { status: 200 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const events: AgentStreamEvent[] = []
+    await streamAgentChat({
+      message: 'Raise max positions to 5',
+      lang: 'en',
+      token: 'jwt-1',
+      workspaceContext: {
+        view_mode: 'trader',
+        trader_id: 'tr-1',
+        trader_name: 'Alpha',
+        strategy_id: 'st-1',
+        strategy_name: 'Momentum',
+        active_symbol: 'BTCUSDT',
+      },
+      onEvent: (event) => events.push(event),
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/agent/chat/stream')
+    expect(init.method).toBe('POST')
+    expect(init.headers.Authorization).toBe('Bearer jwt-1')
+    expect(JSON.parse(init.body)).toEqual({
+      message: 'Raise max positions to 5',
+      lang: 'en',
+      workspace_context: {
+        view_mode: 'trader',
+        trader_id: 'tr-1',
+        trader_name: 'Alpha',
+        strategy_id: 'st-1',
+        strategy_name: 'Momentum',
+        active_symbol: 'BTCUSDT',
+      },
+    })
+
+    expect(events).toEqual([
+      { type: 'tool', name: 'get_trader_protection_status' },
+      { type: 'action_proposal', proposal: proposalPayload },
+      { type: 'delta', text: 'Review the card.' },
+      { type: 'done', text: 'Review the card.' },
+    ])
+  })
+
+  it('omits workspace_context from stream request when undefined', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(makeChunkedStream(['event: done\ndata: "ok"\n\n']), {
+        status: 200,
+      })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await streamAgentChat({
+      message: 'Summarize all traders',
+      lang: 'zh',
+      token: 'jwt-1',
+      onEvent: () => {},
+    })
+
+    const [, init] = fetchMock.mock.calls[0]
+    const body = JSON.parse(init.body)
+    expect(body).toEqual({ message: 'Summarize all traders', lang: 'zh' })
+    expect('workspace_context' in body).toBe(false)
+  })
+
+  it('confirms a proposal with option and target_trader_id and returns execution result', async () => {
+    const result = {
+      proposal_id: 'prop_1',
+      status: 'confirmed',
+      action_kind: 'strategy.update',
+      option: 'fork_for_trader',
+      message: 'Forked strategy.',
+      refresh_scopes: ['workspace_summary', 'traders', 'strategies'],
+    }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify(result), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const out = await confirmAgentProposal(
+      'prop_1',
+      {
+        option: 'fork_for_trader',
+        target_trader_id: 'tr-2',
+        lang: 'en',
+      },
+      { token: 'jwt-2' }
+    )
+
+    expect(out).toEqual(result)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/agent/proposals/prop_1/confirm')
+    expect(init.headers.Authorization).toBe('Bearer jwt-2')
+    expect(JSON.parse(init.body)).toEqual({
+      option: 'fork_for_trader',
+      target_trader_id: 'tr-2',
+      lang: 'en',
+    })
+  })
+
+  it('throws typed AgentProposalError with status and code on 409 / 410 / 403', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: 'action proposal has expired',
+            code: 'PROPOSAL_EXPIRED',
+          }),
+          { status: 410 }
+        )
+      )
+    )
+
+    await expect(
+      confirmAgentProposal('prop_expired', { option: 'confirm', lang: 'en' })
+    ).rejects.toMatchObject({
+      name: 'AgentProposalError',
+      status: 410,
+      code: 'PROPOSAL_EXPIRED',
+      message: 'action proposal has expired',
+    })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: 'action proposal has already been resolved',
+            code: 'PROPOSAL_ALREADY_RESOLVED',
+          }),
+          { status: 409 }
+        )
+      )
+    )
+
+    let caught: unknown
+    try {
+      await cancelAgentProposal('prop_done', { lang: 'en' })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(AgentProposalError)
+    expect((caught as AgentProposalError).status).toBe(409)
+    expect((caught as AgentProposalError).code).toBe(
+      'PROPOSAL_ALREADY_RESOLVED'
+    )
+  })
+
+  it('cancels a proposal and clears backend agent session cleanly', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            proposal_id: 'prop_cancel',
+            status: 'cancelled',
+            action_kind: 'trader.stop',
+            option: 'cancel',
+            message: 'Action proposal cancelled.',
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ response: 'cleared' }), { status: 200 })
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const cancelled = await cancelAgentProposal(
+      'prop_cancel',
+      { lang: 'en' },
+      { token: 'jwt-3' }
+    )
+    expect(cancelled.status).toBe('cancelled')
+
+    await clearAgentSession('zh', { token: 'jwt-3' })
+    const [url, init] = fetchMock.mock.calls[1]
+    expect(url).toBe('/api/agent/chat')
+    expect(JSON.parse(init.body)).toEqual({ message: '/clear', lang: 'zh' })
+  })
+})
