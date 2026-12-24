@@ -201,7 +201,6 @@ export interface TraderInfo {
   start_blocked?: boolean
   last_stop_reason?: string
   warning?: string
-  show_in_competition?: boolean
   strategy_id?: string
   strategy_name?: string
   custom_prompt?: string
@@ -236,7 +235,6 @@ export interface TraderConfigData {
   strategy_id?: string // 策略ID
   strategy_name?: string // 策略名称
   is_cross_margin: boolean
-  show_in_competition: boolean // 是否在竞技场显示
   scan_interval_minutes: number
   initial_balance: number
   is_running: boolean

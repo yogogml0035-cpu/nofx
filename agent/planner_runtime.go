@@ -1143,7 +1143,7 @@ func traderCreateFieldsFromExecutionExtraction(result executionFlowExtractionRes
 			fields["strategy_id"] = value
 		case "strategy_name":
 			fields["strategy_name"] = value
-		case "auto_start", "scan_interval_minutes", "is_cross_margin", "show_in_competition":
+		case "auto_start", "scan_interval_minutes", "is_cross_margin":
 			fields[key] = value
 		}
 	}

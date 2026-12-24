@@ -78,7 +78,7 @@ func plannerToolDomainForText(text string) string {
 	if hasExplicitManagementDomainCue(text, "strategy") || containsAny(lower, []string{"策略", "strategy", "选币", "止盈", "止损", "杠杆", "风控", "risk control"}) {
 		return "strategy"
 	}
-	if hasExplicitManagementDomainCue(text, "trader") || containsAny(lower, []string{"交易员", "trader", "启动", "停止交易员", "扫描间隔", "竞技场"}) {
+	if hasExplicitManagementDomainCue(text, "trader") || containsAny(lower, []string{"交易员", "trader", "启动", "停止交易员", "扫描间隔"}) {
 		return "trader"
 	}
 	if containsAny(lower, []string{"余额", "资产", "仓位", "持仓", "订单", "成交", "交易历史", "balance", "position", "positions", "trade history", "account", "钱包", "wallet"}) {
@@ -492,7 +492,6 @@ func traderConfigFieldsSchema() map[string]any {
 		"strategy_id":           map[string]any{"type": "string", "description": "Bound strategy id."},
 		"scan_interval_minutes": map[string]any{"type": "number", "description": "Decision scan interval in minutes (3-60). Decisions run at this interval; when it matches a K-line period (5/15/30/60 minutes), a decision starts 5 seconds after that candle closes. The strategy primary timeframe is analysis input only and does not throttle the cadence. Grid cycles are capped at 5 minutes."},
 		"is_cross_margin":       map[string]any{"type": "boolean", "description": "Whether cross margin is enabled."},
-		"show_in_competition":   map[string]any{"type": "boolean", "description": "Whether to show this trader in competition views."},
 	}
 }
 
@@ -676,7 +675,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_trader",
-				Description: "List, create, update, delete, start, or stop traders. Trader edits are limited to exchange/model/strategy bindings, scan interval, margin mode, and competition visibility so they match the manual trader panel. If the user wants to modify the internal config of a strategy, model, or exchange, use the corresponding management tool instead. When creating, resolve bindings yourself: call get_exchange_configs / get_model_configs / get_strategies to find matching IDs instead of asking the user for IDs; only ask when a required binding is missing or genuinely ambiguous, and ask for all missing items in one question.",
+				Description: "List, create, update, delete, start, or stop traders. Trader edits are limited to exchange/model/strategy bindings, scan interval, and margin mode so they match the manual trader panel. If the user wants to modify the internal config of a strategy, model, or exchange, use the corresponding management tool instead. When creating, resolve bindings yourself: call get_exchange_configs / get_model_configs / get_strategies to find matching IDs instead of asking the user for IDs; only ask when a required binding is missing or genuinely ambiguous, and ask for all missing items in one question.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -691,7 +690,6 @@ func buildAgentTools() []mcp.Tool {
 						"strategy_id":           traderConfigFieldsSchema()["strategy_id"],
 						"scan_interval_minutes": traderConfigFieldsSchema()["scan_interval_minutes"],
 						"is_cross_margin":       traderConfigFieldsSchema()["is_cross_margin"],
-						"show_in_competition":   traderConfigFieldsSchema()["show_in_competition"],
 					},
 					"required": []string{"action"},
 				},
@@ -1149,7 +1147,6 @@ type safeTraderToolConfig struct {
 	ScanIntervalMinutes int     `json:"scan_interval_minutes"`
 	IsRunning           bool    `json:"is_running"`
 	IsCrossMargin       bool    `json:"is_cross_margin"`
-	ShowInCompetition   bool    `json:"show_in_competition"`
 }
 
 type safeStrategyToolConfig struct {
@@ -1202,7 +1199,6 @@ type manageTraderArgs struct {
 	StrategyID          string `json:"strategy_id"`
 	ScanIntervalMinutes *int   `json:"scan_interval_minutes"`
 	IsCrossMargin       *bool  `json:"is_cross_margin"`
-	ShowInCompetition   *bool  `json:"show_in_competition"`
 }
 
 func safeExchangeForTool(ex *store.Exchange) safeExchangeToolConfig {
@@ -1314,7 +1310,6 @@ func safeTraderForTool(trader *store.Trader, isRunning bool) safeTraderToolConfi
 		ScanIntervalMinutes: trader.ScanIntervalMinutes,
 		IsRunning:           isRunning,
 		IsCrossMargin:       trader.IsCrossMargin,
-		ShowInCompetition:   trader.ShowInCompetition,
 	}
 }
 
@@ -2867,10 +2862,6 @@ func (a *Agent) toolCreateTrader(storeUserID string, args manageTraderArgs) stri
 	if args.IsCrossMargin != nil {
 		isCrossMargin = *args.IsCrossMargin
 	}
-	showInCompetition := true
-	if args.ShowInCompetition != nil {
-		showInCompetition = *args.ShowInCompetition
-	}
 	btcEthLeverage := 10
 	altcoinLeverage := 5
 	overrideBasePrompt := false
@@ -2891,7 +2882,7 @@ func (a *Agent) toolCreateTrader(storeUserID string, args manageTraderArgs) stri
 		ScanIntervalMinutes:  scanInterval,
 		IsRunning:            false,
 		IsCrossMargin:        isCrossMargin,
-		ShowInCompetition:    showInCompetition,
+		ShowInCompetition:    true,
 		BTCETHLeverage:       btcEthLeverage,
 		AltcoinLeverage:      altcoinLeverage,
 		TradingSymbols:       "",
@@ -2933,7 +2924,7 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 		return `{"error":"trader not found"}`
 	}
 	if trimmed := strings.TrimSpace(args.Name); trimmed != "" && !sameEntityName(trimmed, existing.Name) {
-		return `{"error":"trader rename is not supported here; only bindings, scan interval, margin mode, and competition visibility can be edited"}`
+		return `{"error":"trader rename is not supported here; only bindings, scan interval, and margin mode can be edited"}`
 	}
 	aiModelID := existing.AIModelID
 	if trimmed := strings.TrimSpace(args.AIModelID); trimmed != "" {
@@ -3025,9 +3016,6 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 	}
 	if args.IsCrossMargin != nil {
 		record.IsCrossMargin = *args.IsCrossMargin
-	}
-	if args.ShowInCompetition != nil {
-		record.ShowInCompetition = *args.ShowInCompetition
 	}
 	if err := a.store.Trader().Update(record); err != nil {
 		return fmt.Sprintf(`{"error":"failed to update trader: %s"}`, err)

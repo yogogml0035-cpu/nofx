@@ -360,26 +360,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     }
   }
 
-  const handleToggleCompetition = async (
-    traderId: string,
-    currentShowInCompetition: boolean
-  ) => {
-    try {
-      const newValue = !currentShowInCompetition
-      await api.toggleCompetition(traderId, newValue)
-      toast.success(
-        newValue
-          ? t('aiTradersToast.showInCompetition', language)
-          : t('aiTradersToast.hideInCompetition', language)
-      )
-
-      await mutateTraders()
-    } catch (error) {
-      console.error('Failed to toggle competition visibility:', error)
-      toast.error(t('operationFailed', language))
-    }
-  }
-
   const handleModelClick = (modelId: string) => {
     setEditingModel(modelId)
     setShowModelModal(true)
@@ -762,7 +742,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           onNavigate={(path) => navigate(path)}
           onEditTrader={handleEditTrader}
           onToggleTrader={handleToggleTrader}
-          onToggleCompetition={handleToggleCompetition}
           onDeleteTrader={handleDeleteTrader}
           onToggleTraderAddress={toggleTraderAddressVisibility}
           onCopyAddress={handleCopyAddress}

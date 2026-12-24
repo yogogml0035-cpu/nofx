@@ -1,0 +1,65 @@
+import type { ProtectionStatus } from './trading'
+
+export interface WorkspaceTraderSummary {
+  trader_id: string
+  trader_name: string
+  is_running: boolean
+  ai_model: string
+  exchange_id: string
+  strategy_id: string
+  strategy_name: string
+  total_equity: number | null
+  total_pnl: number | null
+  total_pnl_pct: number | null
+  position_count: number
+  margin_used_pct: number | null
+  safe_mode: boolean
+  safe_mode_reason?: string
+  protection_alert_level?: string
+  protection_alert_message?: string
+  open_blocked: boolean
+  open_block_reason?: string
+  snapshot_available: boolean
+  last_updated_at: string | null
+}
+
+export interface WorkspacePositionSummary {
+  trader_id: string
+  trader_name: string
+  symbol: string
+  side: string
+  quantity: number
+  entry_price: number
+  leverage: number
+  entry_time: number
+  protection_status: ProtectionStatus
+  stop_loss: number
+  take_profit: number
+  entry_reason?: string
+  invalidation?: string
+}
+
+export interface WorkspaceSummary {
+  traders: WorkspaceTraderSummary[]
+  total_equity: number
+  total_pnl: number
+  running_count: number
+  total_positions: number
+  alert_count: number
+  positions: WorkspacePositionSummary[]
+}
+
+export interface WorkspaceEquityPoint {
+  timestamp: string
+  total_equity: number
+  total_pnl: number
+  total_pnl_pct: number
+  balance: number
+}
+
+export interface WorkspaceEquityHistoryBatchResponse {
+  histories: Record<string, WorkspaceEquityPoint[]>
+  count: number
+  hours: number
+  errors?: Record<string, string>
+}

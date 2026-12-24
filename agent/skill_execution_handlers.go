@@ -110,11 +110,6 @@ func displayCatalogFieldName(field, lang string) string {
 			return "全仓模式"
 		}
 		return "cross margin"
-	case "show_in_competition":
-		if lang == "zh" {
-			return "竞技场显示"
-		}
-		return "show in competition"
 	case "enabled":
 		if lang == "zh" {
 			return "启用状态"
@@ -232,12 +227,11 @@ type traderUpdateArgs struct {
 	StrategyID          string
 	ScanIntervalMinutes *int
 	IsCrossMargin       *bool
-	ShowInCompetition   *bool
 }
 
 func (a traderUpdateArgs) hasAny() bool {
 	return a.AIModelID != "" || a.ExchangeID != "" || a.StrategyID != "" ||
-		a.ScanIntervalMinutes != nil || a.IsCrossMargin != nil || a.ShowInCompetition != nil
+		a.ScanIntervalMinutes != nil || a.IsCrossMargin != nil
 }
 
 func parseStandaloneTraderUpdateArgs(text string) traderUpdateArgs {
@@ -260,9 +254,6 @@ func mergeTraderUpdateArgs(base, patch traderUpdateArgs) traderUpdateArgs {
 	if patch.IsCrossMargin != nil {
 		base.IsCrossMargin = patch.IsCrossMargin
 	}
-	if patch.ShowInCompetition != nil {
-		base.ShowInCompetition = patch.ShowInCompetition
-	}
 	return base
 }
 
@@ -282,9 +273,6 @@ func applyTraderUpdateArgsToSession(session *skillSession, args traderUpdateArgs
 	if args.IsCrossMargin != nil {
 		setField(session, "is_cross_margin", strconv.FormatBool(*args.IsCrossMargin))
 	}
-	if args.ShowInCompetition != nil {
-		setField(session, "show_in_competition", strconv.FormatBool(*args.ShowInCompetition))
-	}
 }
 
 func buildTraderUpdateArgsFromSession(session skillSession) traderUpdateArgs {
@@ -300,10 +288,6 @@ func buildTraderUpdateArgsFromSession(session skillSession) traderUpdateArgs {
 	if value := fieldValue(session, "is_cross_margin"); value != "" {
 		parsed := value == "true"
 		args.IsCrossMargin = &parsed
-	}
-	if value := fieldValue(session, "show_in_competition"); value != "" {
-		parsed := value == "true"
-		args.ShowInCompetition = &parsed
 	}
 	return args
 }
@@ -1399,7 +1383,7 @@ func (a *Agent) executeTraderManagementAction(storeUserID string, userID int64, 
 						selectedField = detectCatalogField(text, traderFieldCatalog)
 					}
 				}
-				if selectedField == "name" || selectedField == "scan_interval_minutes" || selectedField == "is_cross_margin" || selectedField == "show_in_competition" {
+				if selectedField == "name" || selectedField == "scan_interval_minutes" || selectedField == "is_cross_margin" {
 					selectedField = ""
 				}
 				if selectedField != "" {
@@ -1590,7 +1574,6 @@ func (a *Agent) executeTraderManagementAction(storeUserID string, userID int64, 
 				StrategyID:          normalizedArgs.StrategyID,
 				ScanIntervalMinutes: normalizedArgs.ScanIntervalMinutes,
 				IsCrossMargin:       normalizedArgs.IsCrossMargin,
-				ShowInCompetition:   normalizedArgs.ShowInCompetition,
 			}
 			setSkillDAGStep(&session, "execute_update")
 			resp := a.toolUpdateTrader(storeUserID, args)
@@ -1628,7 +1611,7 @@ func (a *Agent) executeTraderManagementAction(storeUserID string, userID int64, 
 				}
 				return fmt.Sprintf("还差一步：请告诉我新的%s。", displayCatalogFieldName(selectedField, lang))
 			}
-			return "你可以直接告诉我想改哪一项，比如绑定的模型、交易所、策略，或者扫描间隔、保证金模式、是否展示到竞技场。若你要改策略参数、模型配置或交易所凭证，我会切到对应配置流程。"
+			return "你可以直接告诉我想改哪一项，比如绑定的模型、交易所、策略，或者扫描间隔、保证金模式。若你要改策略参数、模型配置或交易所凭证，我会切到对应配置流程。"
 		}
 		if selectedField != "" {
 			if selectedField == "ai_model_id" || selectedField == "exchange_id" || selectedField == "strategy_id" {
@@ -1636,7 +1619,7 @@ func (a *Agent) executeTraderManagementAction(storeUserID string, userID int64, 
 			}
 			return fmt.Sprintf("One more thing: tell me the new %s.", displayCatalogFieldName(selectedField, lang))
 		}
-		return "Tell me what you want to change first, for example the linked model, exchange, strategy, scan interval, margin mode, or competition visibility. If you want to edit the internals of a strategy, model, or exchange, I'll switch to the right config flow."
+		return "Tell me what you want to change first, for example the linked model, exchange, strategy, scan interval, or margin mode. If you want to edit the internals of a strategy, model, or exchange, I'll switch to the right config flow."
 	default:
 		return ""
 	}

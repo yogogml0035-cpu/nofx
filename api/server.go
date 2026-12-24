@@ -164,14 +164,6 @@ func (s *Server) setupRoutes() {
 		api.GET("/crypto/config", s.cryptoHandler.HandleGetCryptoConfig)
 		api.GET("/crypto/public-key", s.cryptoHandler.HandleGetPublicKey)
 
-		// Public competition data (no authentication required)
-		s.route(api, "GET", "/traders", "Public trader list", s.handlePublicTraderList)
-		s.route(api, "GET", "/competition", "Public competition data", s.handlePublicCompetition)
-		s.route(api, "GET", "/top-traders", "Top traders leaderboard", s.handleTopTraders)
-		s.route(api, "GET", "/equity-history", "Equity history for a trader", s.handleEquityHistory)
-		s.route(api, "POST", "/equity-history-batch", "Batch equity history for multiple traders", s.handleEquityHistoryBatch)
-		s.route(api, "GET", "/traders/:id/public-config", "Public trader configuration", s.handleGetPublicTraderConfig)
-
 		// Market data (no authentication required)
 		s.route(api, "GET", "/klines", "Candlestick data (?symbol=&interval=&limit=)", s.handleKlines)
 		s.route(api, "GET", "/symbols", "Available trading symbols", s.handleSymbols)
@@ -219,6 +211,17 @@ func (s *Server) setupRoutes() {
 			// Server IP query (requires authentication, for whitelist configuration)
 			s.route(protected, "GET", "/server-ip", "Get server public IP (for exchange whitelist)", s.handleGetServerIP)
 
+			// Workspace aggregation (authenticated, user-scoped, zero live exchange REST)
+			s.routeWithSchema(protected, "GET", "/workspace/summary", "Get authenticated workspace overview across user's traders and open positions",
+				`Returns: {"traders":[...],"total_equity":<float>,"total_pnl":<float>,"running_count":<int>,"total_positions":<int>,"alert_count":<int>,"positions":[...]}`,
+				s.handleWorkspaceSummary)
+			s.routeWithSchema(protected, "POST", "/workspace/equity-history-batch", "Batch get equity curves for the current user's traders",
+				`Body: {"trader_ids":["<optional trader_id list; omit for all owned traders>"],"hours":<int, optional; default 24, 0 for all>}`,
+				s.handleWorkspaceEquityHistoryBatch)
+			s.routeWithSchema(protected, "GET", "/equity-history", "Equity history for an owned trader",
+				`Query: ?trader_id=<EXACT trader_id from GET /api/my-traders>`,
+				s.handleEquityHistory)
+
 			// AI trader management
 			s.routeWithSchema(protected, "GET", "/my-traders", "List user's traders with status",
 				`Returns: [{"trader_id":"<EXACT id — use this as trader_id in all ?trader_id= queries and POST /traders/:id/start|stop>","trader_name":"<string>","is_running":<bool>}]
@@ -234,7 +237,7 @@ The initial balance is not part of the body: it is recorded from the exchange ac
 				s.handleCreateTrader)
 			s.routeWithSchema(protected, "PUT", "/traders/:id", "Update trader configuration",
 				`:id = trader_id from GET /api/my-traders
-Body: {"name":"<string>","ai_model_id":"<EXACT id from GET /api/models>","exchange_id":"<EXACT id from GET /api/exchanges>","strategy_id":"<EXACT id from GET /api/strategies>","scan_interval_minutes":<int, 3-60 — decision cadence; 5/15/30/60 align to that candle close +5s, other values use a fixed timer; grid cycles are capped at 5m>,"is_cross_margin":<bool>,"show_in_competition":<bool, optional; omit to keep the current visibility>,"initial_balance":<number, must be above 0; omit or send 0 to keep the current value. When exchange_id changes to another account, the initial balance is reset and rebuilt from the new account's principal when the trader loads, unless a new value is sent in the same request>}
+Body: {"name":"<string>","ai_model_id":"<EXACT id from GET /api/models>","exchange_id":"<EXACT id from GET /api/exchanges>","strategy_id":"<EXACT id from GET /api/strategies>","scan_interval_minutes":<int, 3-60 — decision cadence; 5/15/30/60 align to that candle close +5s, other values use a fixed timer; grid cycles are capped at 5m>,"is_cross_margin":<bool>,"initial_balance":<number, must be above 0; omit or send 0 to keep the current value. When exchange_id changes to another account, the initial balance is reset and rebuilt from the new account's principal when the trader loads, unless a new value is sent in the same request>}
 name, ai_model_id and exchange_id are required: send their current values when you only change other fields.`,
 				s.handleUpdateTrader)
 			s.routeWithSchema(protected, "DELETE", "/traders/:id", "Delete trader",
@@ -256,10 +259,6 @@ name, ai_model_id and exchange_id are required: send their current values when y
 				`:id = trader_id from GET /api/my-traders.
 Body: {"symbol":"<string, e.g. BTCUSDT — must match an open position symbol from GET /api/positions>"}`,
 				s.handleClosePosition)
-			s.routeWithSchema(protected, "PUT", "/traders/:id/competition", "Toggle competition leaderboard visibility",
-				`:id = trader_id from GET /api/my-traders.
-Body: {"show_in_competition":<bool>}`,
-				s.handleToggleCompetition)
 			s.routeWithSchema(protected, "GET", "/traders/:id/grid-risk", "Get grid trading risk info",
 				`:id = trader_id from GET /api/my-traders.`,
 				s.handleGetGridRiskInfo)
@@ -680,12 +679,9 @@ func (s *Server) Start() error {
 	logger.Infof("🌐 API server starting at http://localhost%s", addr)
 	logger.Infof("📊 API Documentation:")
 	logger.Infof("  • GET  /api/health           - Health check")
-	logger.Infof("  • GET  /api/traders          - Public AI trader leaderboard top 50 (no auth required)")
-	logger.Infof("  • GET  /api/competition      - Public competition data (no auth required)")
-	logger.Infof("  • GET  /api/top-traders      - Top 5 trader data (no auth required, for performance comparison)")
-	logger.Infof("  • GET  /api/equity-history?trader_id=xxx - Public return rate historical data (no auth required, for competition)")
-	logger.Infof("  • GET  /api/equity-history-batch?trader_ids=a,b,c - Batch get historical data (no auth required, performance comparison optimization)")
-	logger.Infof("  • GET  /api/traders/:id/public-config - Public trader config (no auth required, no sensitive info)")
+	logger.Infof("  • GET  /api/workspace/summary - Authenticated workspace overview (zero live exchange REST)")
+	logger.Infof("  • POST /api/workspace/equity-history-batch - Authenticated batch equity history")
+	logger.Infof("  • GET  /api/equity-history?trader_id=xxx - Authenticated return rate historical data")
 	logger.Infof("  • POST /api/traders          - Create new AI trader")
 	logger.Infof("  • DELETE /api/traders/:id    - Delete AI trader")
 	logger.Infof("  • POST /api/traders/:id/start - Start AI trader")

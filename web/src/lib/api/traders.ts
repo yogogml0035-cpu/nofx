@@ -26,12 +26,6 @@ export const traderApi = {
     return Array.isArray(result.data) ? result.data : []
   },
 
-  async getPublicTraders(): Promise<any[]> {
-    const result = await httpClient.get<any[]>(`${API_BASE}/traders`)
-    if (!result.success) throw new Error('Failed to fetch public trader list')
-    return result.data!
-  },
-
   async createTrader(request: CreateTraderRequest): Promise<TraderInfo> {
     const result = await httpClient.post<TraderInfo>(
       `${API_BASE}/traders`,
@@ -80,18 +74,6 @@ export const traderApi = {
     }>(`${API_BASE}/traders/${traderId}/stop`)
     if (!result.success) throw new Error('Failed to stop trader')
     return result.data || {}
-  },
-
-  async toggleCompetition(
-    traderId: string,
-    showInCompetition: boolean
-  ): Promise<void> {
-    const result = await httpClient.put(
-      `${API_BASE}/traders/${traderId}/competition`,
-      { show_in_competition: showInCompetition }
-    )
-    if (!result.success)
-      throw new Error('Failed to update competition visibility')
   },
 
   async closePosition(

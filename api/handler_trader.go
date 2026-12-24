@@ -33,8 +33,7 @@ type CreateTraderRequest struct {
 	// The initial balance is not a request field: it is recorded from the exchange account's
 	// principal at creation and edited afterwards through the update endpoint
 	ScanIntervalMinutes int   `json:"scan_interval_minutes"`
-	IsCrossMargin       *bool `json:"is_cross_margin"`     // Pointer type, nil means use default value true
-	ShowInCompetition   *bool `json:"show_in_competition"` // Pointer type, nil means use default value true
+	IsCrossMargin       *bool `json:"is_cross_margin"` // Pointer type, nil means use default value true
 	// The following fields are kept for backward compatibility, new version uses strategy config
 	BTCETHLeverage       int    `json:"btc_eth_leverage"`
 	AltcoinLeverage      int    `json:"altcoin_leverage"`
@@ -53,7 +52,6 @@ type UpdateTraderRequest struct {
 	InitialBalance      float64 `json:"initial_balance"`
 	ScanIntervalMinutes int     `json:"scan_interval_minutes"`
 	IsCrossMargin       *bool   `json:"is_cross_margin"`
-	ShowInCompetition   *bool   `json:"show_in_competition"`
 	// The following fields are kept for backward compatibility, new version uses strategy config
 	BTCETHLeverage       int    `json:"btc_eth_leverage"`
 	AltcoinLeverage      int    `json:"altcoin_leverage"`
@@ -492,11 +490,6 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		isCrossMargin = *req.IsCrossMargin
 	}
 
-	showInCompetition := true // Default to show in competition
-	if req.ShowInCompetition != nil {
-		showInCompetition = *req.ShowInCompetition
-	}
-
 	// Set leverage default values
 	btcEthLeverage := 10 // Default value
 	altcoinLeverage := 5 // Default value
@@ -589,7 +582,7 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		OverrideBasePrompt:   req.OverrideBasePrompt,
 		SystemPromptTemplate: systemPromptTemplate,
 		IsCrossMargin:        isCrossMargin,
-		ShowInCompetition:    showInCompetition,
+		ShowInCompetition:    true,
 		ScanIntervalMinutes:  scanIntervalMinutes,
 		IsRunning:            false,
 	}
@@ -685,11 +678,6 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	isCrossMargin := existingTrader.IsCrossMargin // Keep original value
 	if req.IsCrossMargin != nil {
 		isCrossMargin = *req.IsCrossMargin
-	}
-
-	showInCompetition := existingTrader.ShowInCompetition // Keep original value
-	if req.ShowInCompetition != nil {
-		showInCompetition = *req.ShowInCompetition
 	}
 
 	// Set leverage default values
@@ -805,7 +793,7 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		OverrideBasePrompt:   req.OverrideBasePrompt,
 		SystemPromptTemplate: systemPromptTemplate,
 		IsCrossMargin:        isCrossMargin,
-		ShowInCompetition:    showInCompetition,
+		ShowInCompetition:    existingTrader.ShowInCompetition,
 		ScanIntervalMinutes:  scanIntervalMinutes,
 		IsRunning:            existingTrader.IsRunning, // Keep original value
 	}

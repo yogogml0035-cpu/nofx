@@ -393,7 +393,6 @@ describe('CompetitionPage', () => {
     strategy_id: 'strategy-1',
     strategy_name: 'Synthetic Momentum',
     is_cross_margin: false,
-    show_in_competition: true,
     scan_interval_minutes: 15,
     initial_balance: 10000,
     is_running: false,

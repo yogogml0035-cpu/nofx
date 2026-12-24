@@ -1,8 +1,5 @@
 package api
 
-// 编辑弹窗的初值来自 GET /traders/:id/config。前端类型把 show_in_competition 声明为必填，
-// 这里的测试锁住该契约：漏字段会让弹窗把“显示”误判成“隐藏”，并且保存时把 undefined 丢掉。
-
 import (
 	"encoding/json"
 	"fmt"
@@ -16,14 +13,14 @@ import (
 	"nofx/trader/types"
 )
 
-func TestCreateTraderPersistsExplicitFalseBooleans(t *testing.T) {
+func TestCreateTraderPersistsExplicitFalseMarginAndIgnoresLegacyCompetitionFlag(t *testing.T) {
 	s := newInitialBalanceAPITestEnv(t)
 	stubExchangeProbe(t, &apiBalanceStub{balance: map[string]interface{}{
 		types.BalanceKeyPrincipal: 100.0,
 	}})
 
 	body := fmt.Sprintf(
-		`{"name":"hidden isolated","ai_model_id":%q,"exchange_id":%q,"strategy_id":%q,"show_in_competition":false,"is_cross_margin":false}`,
+		`{"name":"isolated legacy","ai_model_id":%q,"exchange_id":%q,"strategy_id":%q,"show_in_competition":false,"is_cross_margin":false}`,
 		apiTestAIModel, apiTestExchange, apiTestStrategy,
 	)
 	w := callHandler(t, s.handleCreateTrader, http.MethodPost, "/api/traders", body, nil)
@@ -37,7 +34,6 @@ func TestCreateTraderPersistsExplicitFalseBooleans(t *testing.T) {
 
 	record, err := s.store.Trader().GetByID(created.TraderID)
 	require.NoError(t, err)
-	assert.False(t, record.ShowInCompetition, "the create path must keep an explicit hide choice")
 	assert.False(t, record.IsCrossMargin, "the create path must keep an explicit isolated choice")
 }
 
@@ -73,44 +69,16 @@ func TestUpdateTraderClampsScanIntervalToManualRange(t *testing.T) {
 	}
 }
 
-func TestToggleCompetitionRequiresExplicitValue(t *testing.T) {
+func TestGetTraderConfigOmitsCompetitionVisibility(t *testing.T) {
 	s := newInitialBalanceAPITestEnv(t)
 	createStoredTrader(t, s, 100)
-	require.NoError(t, s.store.GormDB().Model(&store.Trader{}).
-		Where("id = ? AND user_id = ?", apiTestTraderID, apiTestUser).
-		Update("show_in_competition", true).Error)
 
-	// 空 body 不能被当成 false，否则会静默隐藏交易员
-	w := callHandler(t, s.handleToggleCompetition, http.MethodPut,
-		"/api/traders/"+apiTestTraderID+"/competition", `{}`, traderPathParams)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.True(t, storedTrader(t, s).ShowInCompetition)
+	w := callHandler(t, s.handleGetTraderConfig, http.MethodGet,
+		"/api/traders/"+apiTestTraderID+"/config", "", traderPathParams)
+	require.Equal(t, http.StatusOK, w.Code)
 
-	w = callHandler(t, s.handleToggleCompetition, http.MethodPut,
-		"/api/traders/"+apiTestTraderID+"/competition",
-		`{"show_in_competition":false}`, traderPathParams)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.False(t, storedTrader(t, s).ShowInCompetition)
-}
-
-func TestGetTraderConfigReturnsCompetitionVisibility(t *testing.T) {
-	for _, visible := range []bool{true, false} {
-		t.Run(map[bool]string{true: "shown", false: "hidden"}[visible], func(t *testing.T) {
-			s := newInitialBalanceAPITestEnv(t)
-			createStoredTrader(t, s, 100)
-			require.NoError(t, s.store.GormDB().Model(&store.Trader{}).
-				Where("id = ? AND user_id = ?", apiTestTraderID, apiTestUser).
-				Update("show_in_competition", visible).Error)
-
-			w := callHandler(t, s.handleGetTraderConfig, http.MethodGet,
-				"/api/traders/"+apiTestTraderID+"/config", "", traderPathParams)
-			require.Equal(t, http.StatusOK, w.Code)
-
-			var body map[string]any
-			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-			value, ok := body["show_in_competition"]
-			require.True(t, ok, "GET trader config must include show_in_competition")
-			assert.Equal(t, visible, value)
-		})
-	}
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	_, hasFlag := body["show_in_competition"]
+	assert.False(t, hasFlag, "GET trader config must not expose show_in_competition")
 }

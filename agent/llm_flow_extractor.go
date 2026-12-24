@@ -248,7 +248,6 @@ func allowedFieldSpecsForSkillSession(session skillSession, lang string) []llmFl
 		add(&out, "auto_start", "auto_start", false)
 		add(&out, "scan_interval_minutes", displayCatalogFieldName("scan_interval_minutes", lang), false)
 		add(&out, "is_cross_margin", displayCatalogFieldName("is_cross_margin", lang), false)
-		add(&out, "show_in_competition", displayCatalogFieldName("show_in_competition", lang), false)
 	case "strategy_management":
 		if session.Action == "create" || session.Action == "update_config" {
 			if session.Action == "create" {
@@ -534,7 +533,7 @@ func (a *Agent) applyLLMExtractionToSkillSession(storeUserID string, session *sk
 				setField(session, key, value)
 			case "name", "exchange_id", "exchange_name", "model_id", "ai_model_id", "model_name", "strategy_id", "strategy_name", "auto_start":
 				setField(session, key, value)
-			case "scan_interval_minutes", "is_cross_margin", "show_in_competition":
+			case "scan_interval_minutes", "is_cross_margin":
 				setField(session, key, value)
 			}
 		case "strategy_management":

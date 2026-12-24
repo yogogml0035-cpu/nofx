@@ -25,7 +25,6 @@ function renderList(
       onNavigate={noop}
       onEditTrader={onEditTrader}
       onToggleTrader={noop}
-      onToggleCompetition={noop}
       onDeleteTrader={noop}
       onToggleTraderAddress={noop}
       onCopyAddress={noop}
@@ -68,9 +67,11 @@ describe('TradersList trader configuration', () => {
     expect(onEditTrader).toHaveBeenCalledWith('trader-1')
   })
 
-  it('keeps the edit entry for a stopped trader', () => {
+  it('keeps the edit entry for a stopped trader and hides competition toggle', () => {
     renderList(stoppedTrader)
     expect(screen.getByRole('button', { name: '编辑' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: '查看配置' })).toBeNull()
+    expect(screen.queryByTitle('在竞技场显示')).toBeNull()
+    expect(screen.queryByTitle('在竞技场隐藏')).toBeNull()
   })
 })

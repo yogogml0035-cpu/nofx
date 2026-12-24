@@ -291,6 +291,23 @@ const (
 // DefaultProtectionStaleAfterMs 有效保护快照默认过期阈值（90s，对应 3×30s REST 权威对账周期）。
 const DefaultProtectionStaleAfterMs int64 = 90_000
 
+// EffectiveProtectionSnapshot 进程内最近一次回读到的单仓位有效保护快照（零交易所 REST）。
+type EffectiveProtectionSnapshot struct {
+	Symbol            string           `json:"symbol"`
+	Side              string           `json:"side"`
+	StopLoss          float64          `json:"stop_loss"`
+	TakeProfit        float64          `json:"take_profit"`
+	StopLossOrderID   string           `json:"stop_loss_order_id,omitempty"`
+	TakeProfitOrderID string           `json:"take_profit_order_id,omitempty"`
+	StopLossStatus    string           `json:"stop_loss_status,omitempty"`
+	TakeProfitStatus  string           `json:"take_profit_status,omitempty"`
+	Status            ProtectionStatus `json:"status"`
+	CoverageValid     bool             `json:"coverage_valid"`
+	Reason            string           `json:"reason,omitempty"`
+	CapturedAtMs      int64            `json:"captured_at_ms"`
+	StaleAfterMs      int64            `json:"stale_after_ms"`
+}
+
 // EvaluateProtectionStatus 由有效止损/止盈是否存在推导统一保护状态。
 func EvaluateProtectionStatus(hasSL, hasTP bool) ProtectionStatus {
 	switch {
