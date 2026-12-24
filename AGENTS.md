@@ -101,7 +101,7 @@ NOFXi 负责以下任务：
 
 ### 4. 写操作两阶段确定性确认门禁
 
-`agent/action_proposal.go` 对高风险写操作实施后端硬门禁：
+`agent/proposal_store.go`、`agent/proposal_builders.go`、`agent/proposal_executor.go` 与 `agent/proposal_text.go` 对高风险写操作实施后端硬门禁：
 
 - 纳入提案门禁的动作：`manage_strategy`（`update`、`delete`）与 `manage_trader`（`update`、`start`、`stop`、`delete`）
 - 模型调用上述工具时，后端校验权限、字段合法性、风控夹紧与 Token 上限后，生成 5 分钟有效期的 `ActionProposal` 并通过 SSE `action_proposal` 事件推送给前端，同时向模型返回 `pending_confirmation` 观测，不提前落库或启停
