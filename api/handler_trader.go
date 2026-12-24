@@ -610,7 +610,6 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		logger.Infof("⚠️ Failed to load user traders into memory: %v", err)
 		startupWarning = describeTraderCreationWarning(req.Name, err)
 	}
-	s.traderManager.InvalidateCompetitionCache()
 	logger.Infof("🔧 DEBUG: LoadUserTraders completed")
 
 	if startupWarning == "" {
@@ -831,7 +830,6 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 			_ = s.store.Trader().MarkStopped(userID, traderID, store.TraderStopReasonRuntimeError+": reload_failed: "+err.Error())
 		}
 	}
-	s.traderManager.InvalidateCompetitionCache()
 
 	// Report the real persisted state instead of a stale pre-update flag.
 	updatedTrader, stateErr := s.store.Trader().GetByID(traderID)

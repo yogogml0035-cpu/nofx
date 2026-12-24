@@ -185,11 +185,11 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 }
 
 // writeSSE writes a single SSE event. Structured JSON events such as
-// action_proposal are emitted as compact single-line JSON objects so clients
-// decode them with a single JSON.parse(rawData).
+// action_proposal and action_proposal_resolved are emitted as compact
+// single-line JSON objects so clients decode them with a single JSON.parse.
 func writeSSE(w http.ResponseWriter, flusher http.Flusher, event, data string) {
 	payload := sseEscape(data)
-	if event == StreamEventActionProposal && json.Valid([]byte(data)) {
+	if (event == StreamEventActionProposal || event == StreamEventActionProposalResolved) && json.Valid([]byte(data)) {
 		var compact bytes.Buffer
 		if err := json.Compact(&compact, []byte(data)); err == nil {
 			payload = compact.String()

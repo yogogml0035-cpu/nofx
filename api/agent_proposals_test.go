@@ -270,3 +270,61 @@ func TestAgentProposalEndpoints_SharedStrategyForkOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 16.0, forkedCfg.RiskControl.PositionPercent)
 }
+
+func TestAgentProposalTextConfirmAndCancelEmitSSEActionProposalResolved(t *testing.T) {
+	srv, ag, tokenA, _ := newAgentProposalAPITestEnv(t)
+
+	// 1. Text "确认" emits compact single-line JSON event: action_proposal_resolved.
+	prop := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
+		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"btc_eth_max_leverage":11}}}`)
+
+	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/chat/stream", tokenA, `{"message":"确认","lang":"zh"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	frames := parseSSEFrames(w.Body.String())
+	var resolved *agent.ProposalExecutionResult
+	for _, f := range frames {
+		if f.Event == agent.StreamEventActionProposalResolved {
+			var res agent.ProposalExecutionResult
+			require.NoError(t, json.Unmarshal([]byte(f.Data), &res), "action_proposal_resolved must decode with a single JSON.parse: %s", f.Data)
+			resolved = &res
+		}
+	}
+	require.NotNil(t, resolved, "expected event: action_proposal_resolved in SSE stream:\n%s", w.Body.String())
+	assert.Equal(t, prop.ProposalID, resolved.ProposalID)
+	assert.Equal(t, agent.ProposalStatusConfirmed, resolved.Status)
+	assert.Equal(t, agent.ProposalActionStrategyUpdate, resolved.ActionKind)
+	assert.Equal(t, agent.ProposalOptionConfirm, resolved.Option)
+	assert.Contains(t, resolved.RefreshScopes, "strategies")
+	assert.Contains(t, resolved.RefreshScopes, "trader:trader-a1")
+
+	// 2. English "confirm fork" on shared strategy emits action_proposal_resolved with fork_for_trader.
+	require.NoError(t, srv.store.Trader().Create(&store.Trader{
+		ID: "trader-a2", UserID: "user-a", Name: "Trader A2",
+		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
+		InitialBalance: 2000, ScanIntervalMinutes: 5, IsRunning: false,
+	}))
+	sharedProp := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
+		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"position_percent":17}}}`)
+	require.Len(t, sharedProp.AffectedTraders, 2)
+
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/chat/stream", tokenA,
+		`{"message":"confirm fork","lang":"en","workspace_context":{"view_mode":"trader","trader_id":"trader-a1"}}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	frames = parseSSEFrames(w.Body.String())
+	resolved = nil
+	for _, f := range frames {
+		if f.Event == agent.StreamEventActionProposalResolved {
+			var res agent.ProposalExecutionResult
+			require.NoError(t, json.Unmarshal([]byte(f.Data), &res), "action_proposal_resolved must decode with a single JSON.parse: %s", f.Data)
+			resolved = &res
+		}
+	}
+	require.NotNil(t, resolved, "expected event: action_proposal_resolved for confirm fork:\n%s", w.Body.String())
+	assert.Equal(t, sharedProp.ProposalID, resolved.ProposalID)
+	assert.Equal(t, agent.ProposalStatusConfirmed, resolved.Status)
+	assert.Equal(t, agent.ProposalOptionForkForTrader, resolved.Option)
+	assert.Contains(t, resolved.RefreshScopes, "trader:trader-a1")
+	assert.Contains(t, resolved.RefreshScopes, "strategies")
+}

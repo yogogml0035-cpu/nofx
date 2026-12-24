@@ -25,22 +25,22 @@ import (
 )
 
 type Agent struct {
-	traderManager       *manager.TraderManager
-	store               *store.Store
-	aiClient            mcp.AIClient
-	aiClientPinned      bool
-	traderRuntimeLookup func(traderID string) (manager.WorkspaceTraderRuntime, bool)
-	config              *Config
-	sentinel            *Sentinel
-	brain               *Brain
-	scheduler           *Scheduler
-	logger              *slog.Logger
-	history             *chatHistory
-	pending             *pendingTrades
-	proposals           *actionProposalStore
-	stopCh              chan struct{} // signals background goroutines to stop
-	setupStates         sync.Map
-	flowLocks           sync.Map
+	traderManager  *manager.TraderManager
+	store          *store.Store
+	aiClient       mcp.AIClient
+	aiClientPinned bool
+	config         *Config
+	sentinel       *Sentinel
+	brain          *Brain
+	scheduler      *Scheduler
+	logger         *slog.Logger
+	history        *chatHistory
+	pending        *pendingTrades
+	proposals      *actionProposalStore
+	stopCh         chan struct{} // signals background goroutines to stop
+	setupStates    sync.Map
+	flowLocks      sync.Map
+	turnContexts   sync.Map
 	// modelReloadMu serializes asynchronous force-path reloads; modelReloadWg
 	// lets tests wait for the background load to finish.
 	modelReloadMu sync.Mutex
@@ -377,7 +377,7 @@ func (a *Agent) handleMessageForStoreUser(ctx context.Context, storeUserID strin
 		return a.handleStatus(lang), nil
 	}
 	if text == "/clear" {
-		a.clearConversationState(userID)
+		a.clearConversationState(storeUserID, userID)
 		if lang == "zh" {
 			return "🧹 对话记忆已清除。", nil
 		}
@@ -386,7 +386,7 @@ func (a *Agent) handleMessageForStoreUser(ctx context.Context, storeUserID strin
 	if reply, handled := a.handleTradeConfirmation(ctx, userID, text, lang); handled {
 		return reply, nil
 	}
-	if reply, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
+	if reply, _, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
 		return reply, nil
 	}
 
@@ -425,7 +425,7 @@ func (a *Agent) handleMessageStreamForStoreUser(ctx context.Context, storeUserID
 		return a.handleStatus(lang), nil
 	}
 	if text == "/clear" {
-		a.clearConversationState(userID)
+		a.clearConversationState(storeUserID, userID)
 		if lang == "zh" {
 			return "🧹 对话记忆已清除。", nil
 		}
@@ -437,8 +437,13 @@ func (a *Agent) handleMessageStreamForStoreUser(ctx context.Context, storeUserID
 		}
 		return reply, nil
 	}
-	if reply, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
+	if reply, res, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
 		if onEvent != nil {
+			if res != nil {
+				if raw, err := json.Marshal(res); err == nil {
+					onEvent(StreamEventActionProposalResolved, string(raw))
+				}
+			}
 			emitStreamText(onEvent, reply)
 		}
 		return reply, nil
@@ -446,7 +451,7 @@ func (a *Agent) handleMessageStreamForStoreUser(ctx context.Context, storeUserID
 	return a.thinkAndActStream(ctx, storeUserID, userID, lang, text, onEvent)
 }
 
-func (a *Agent) clearConversationState(userID int64) {
+func (a *Agent) clearConversationState(storeUserID string, userID int64) {
 	if a == nil {
 		return
 	}
@@ -458,7 +463,7 @@ func (a *Agent) clearConversationState(userID int64) {
 	a.clearActiveSkillSession(userID)
 	a.clearPendingProposalSession(userID)
 	if a.proposals != nil {
-		a.proposals.CancelBySessionUser(userID)
+		a.proposals.CancelByUser(storeUserID, userID)
 	}
 	a.clearWorkflowSession(userID)
 	a.clearExecutionState(userID)
@@ -469,16 +474,17 @@ func (a *Agent) clearConversationState(userID int64) {
 
 // StreamEvent types sent via SSE to the frontend.
 const (
-	StreamEventPlanning     = "planning"
-	StreamEventPlan         = "plan"
-	StreamEventStepStart    = "step_start"
-	StreamEventStepComplete = "step_complete"
-	StreamEventReplan       = "replan"
-	StreamEventTool           = "tool"            // Tool is being called (shows status to user)
-	StreamEventActionProposal = "action_proposal" // Structured pending write-action confirmation proposal
-	StreamEventDelta          = "delta"           // Text chunk from LLM streaming
-	StreamEventDone         = "done"  // Stream complete
-	StreamEventError        = "error" // Error occurred
+	StreamEventPlanning               = "planning"
+	StreamEventPlan                   = "plan"
+	StreamEventStepStart              = "step_start"
+	StreamEventStepComplete           = "step_complete"
+	StreamEventReplan                 = "replan"
+	StreamEventTool                   = "tool"                     // Tool is being called (shows status to user)
+	StreamEventActionProposal         = "action_proposal"          // Structured pending write-action confirmation proposal
+	StreamEventActionProposalResolved = "action_proposal_resolved" // Structured proposal confirmation/cancellation result
+	StreamEventDelta                  = "delta"                    // Text chunk from LLM streaming
+	StreamEventDone                   = "done"                     // Stream complete
+	StreamEventError                  = "error"                    // Error occurred
 )
 
 // buildSystemPrompt creates the system prompt that makes NOFXi behave like a real agent.

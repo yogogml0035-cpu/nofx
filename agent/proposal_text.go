@@ -1,0 +1,156 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+type parsedProposalTextIntent struct {
+	action     string // "confirm" | "cancel"
+	proposalID string
+	option     string
+}
+
+func parseProposalOptionToken(token string) string {
+	switch strings.ToLower(strings.TrimSpace(token)) {
+	case "共用", "全部", "shared", ProposalOptionApplyShared:
+		return ProposalOptionApplyShared
+	case "独立", "复制", "fork", ProposalOptionForkForTrader:
+		return ProposalOptionForkForTrader
+	default:
+		return ""
+	}
+}
+
+func parseProposalTextIntent(text string) (parsedProposalTextIntent, bool) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return parsedProposalTextIntent{}, false
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return parsedProposalTextIntent{}, false
+	}
+
+	// Explicit proposal ID commands (e.g. "确认 prop_xxx", "cancel prop_xxx", "confirm prop_xxx fork").
+	if len(fields) >= 2 && strings.HasPrefix(strings.ToLower(fields[1]), "prop_") {
+		cmd := strings.ToLower(fields[0])
+		id := fields[1]
+		switch cmd {
+		case "取消", "cancel":
+			return parsedProposalTextIntent{action: "cancel", proposalID: id}, true
+		case "确认", "confirm", "确认修改", "确认执行":
+			opt := ""
+			if len(fields) >= 3 {
+				opt = parseProposalOptionToken(fields[2])
+			}
+			return parsedProposalTextIntent{action: "confirm", proposalID: id, option: opt}, true
+		case "确认共用":
+			return parsedProposalTextIntent{action: "confirm", proposalID: id, option: ProposalOptionApplyShared}, true
+		case "确认独立":
+			return parsedProposalTextIntent{action: "confirm", proposalID: id, option: ProposalOptionForkForTrader}, true
+		}
+	}
+
+	normalized := strings.ToLower(strings.Join(fields, " "))
+	switch normalized {
+	case "取消", "取消修改", "取消操作", "cancel":
+		return parsedProposalTextIntent{action: "cancel"}, true
+	case "确认", "确认修改", "确认执行", "确认删除", "确认启动", "确认停止", "confirm":
+		return parsedProposalTextIntent{action: "confirm"}, true
+	case "确认共用", "确认 共用", "确认全部修改", "确认 全部", "确认 " + ProposalOptionApplyShared,
+		"confirm shared", "confirm " + ProposalOptionApplyShared, ProposalOptionApplyShared:
+		return parsedProposalTextIntent{action: "confirm", option: ProposalOptionApplyShared}, true
+	case "确认独立", "确认 独立", "确认复制独立", "确认 复制", "确认 " + ProposalOptionForkForTrader,
+		"confirm fork", "confirm " + ProposalOptionForkForTrader, ProposalOptionForkForTrader:
+		return parsedProposalTextIntent{action: "confirm", option: ProposalOptionForkForTrader}, true
+	default:
+		return parsedProposalTextIntent{}, false
+	}
+}
+
+func (a *Agent) handleActionProposalText(ctx context.Context, storeUserID string, userID int64, text, lang string) (string, *ProposalExecutionResult, bool) {
+	if a == nil || a.proposals == nil {
+		return "", nil, false
+	}
+	intent, ok := parseProposalTextIntent(text)
+	if !ok {
+		return "", nil, false
+	}
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	effLang := normalizeProposalLang(lang)
+
+	proposalID := intent.proposalID
+	if proposalID == "" {
+		latest, hasPending := a.proposals.LatestPendingForUser(uid, userID)
+		if !hasPending {
+			return "", nil, false
+		}
+		proposalID = latest.ProposalID
+	}
+
+	var (
+		res *ProposalExecutionResult
+		err error
+	)
+	if intent.action == "cancel" {
+		res, err = a.CancelProposal(ctx, uid, proposalID, effLang)
+	} else {
+		targetTraderID := ""
+		if wc := WorkspaceContextFromContext(ctx); wc != nil {
+			targetTraderID = wc.TraderID
+		}
+		res, err = a.ConfirmProposal(ctx, uid, proposalID, intent.option, targetTraderID, effLang)
+	}
+
+	reply := formatProposalTextOutcome(res, err, effLang)
+	if a.history != nil {
+		a.history.Add(userID, "user", text)
+		a.history.Add(userID, "assistant", reply)
+	}
+	if err != nil {
+		return reply, nil, true
+	}
+	return reply, res, true
+}
+
+func formatProposalTextOutcome(res *ProposalExecutionResult, err error, lang string) string {
+	if err == nil && res != nil {
+		if len(res.Warnings) == 0 {
+			return res.Message
+		}
+		return res.Message + "\n\n⚠️ " + strings.Join(res.Warnings, "\n⚠️ ")
+	}
+	if lang == "en" {
+		switch {
+		case errors.Is(err, ErrProposalNotFound):
+			return "This confirmation proposal was not found."
+		case errors.Is(err, ErrProposalForbidden):
+			return "You do not have permission to act on this confirmation proposal."
+		case errors.Is(err, ErrProposalExpired):
+			return "This confirmation proposal has expired. Please request the change again."
+		case errors.Is(err, ErrProposalAlreadyResolved):
+			return "This confirmation proposal has already been processed."
+		case errors.Is(err, ErrProposalInvalidOption):
+			return "This strategy is shared by multiple traders. Please reply \"confirm shared\" (apply to all) or \"confirm fork\" (fork for one trader), or click an option on the confirmation card."
+		default:
+			return fmt.Sprintf("Failed to execute the confirmed action: %s", err.Error())
+		}
+	}
+	switch {
+	case errors.Is(err, ErrProposalNotFound):
+		return "未找到该待确认操作。"
+	case errors.Is(err, ErrProposalForbidden):
+		return "无权操作该待确认提案。"
+	case errors.Is(err, ErrProposalExpired):
+		return "该确认提案已过期，请重新发起修改请求。"
+	case errors.Is(err, ErrProposalAlreadyResolved):
+		return "该确认提案已处理，无需重复操作。"
+	case errors.Is(err, ErrProposalInvalidOption):
+		return "该策略被多个交易员共用，请明确回复「确认共用」（影响全部绑定交易员）或「确认独立」（复制独立策略仅改当前交易员），或直接点击卡片按钮。"
+	default:
+		return fmt.Sprintf("确认执行失败：%s", err.Error())
+	}
+}

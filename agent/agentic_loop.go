@@ -331,6 +331,12 @@ func (a *Agent) runBoundedReadOnlyTool(ctx context.Context, storeUserID string, 
 	}
 	resCh := make(chan string, 1)
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				a.log().Error("read-only tool panicked", "tool", tc.Function.Name, "panic", r)
+				resCh <- marshalToolError(fmt.Sprintf("tool internal error: %v", r))
+			}
+		}()
 		resCh <- a.handleToolCall(toolCtx, storeUserID, userID, lang, tc)
 	}()
 	select {

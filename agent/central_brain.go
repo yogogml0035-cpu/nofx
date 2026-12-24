@@ -391,6 +391,13 @@ func (a *Agent) driveActiveSession(ctx context.Context, storeUserID string, user
 		if !ok {
 			return "", false, nil
 		}
+		if outcome.PendingProposal {
+			a.clearActiveSkillSession(userID)
+			reply := strings.TrimSpace(outcome.UserMessage)
+			emitBrainReply(onEvent, reply)
+			a.recordSkillInteraction(userID, text, reply)
+			return reply, true, nil
+		}
 		if pending {
 			reply := strings.TrimSpace(outcome.UserMessage)
 			if reply == "" {
@@ -930,6 +937,11 @@ func (a *Agent) executeActiveSkillSession(storeUserID string, userID int64, lang
 	updatedLegacy := a.getSkillSession(userID)
 	a.clearSkillSession(userID)
 	outcome := inferSkillOutcome(session.SkillName, session.ActionName, answer, updatedLegacy, skillDataForAction(storeUserID, session.SkillName, session.ActionName, a))
+	if a.consumeActiveTurnProposalEmitted(userID) {
+		outcome.PendingProposal = true
+		outcome.GoalAchieved = false
+		return outcome, ActiveSkillSession{}, false, true
+	}
 	if updatedLegacy.Name != "" {
 		nextSession := activeSessionFromLegacy(session, updatedLegacy)
 		return outcome, nextSession, true, true

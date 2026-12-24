@@ -814,40 +814,56 @@ func formatReadFastPathResponse(lang, kind, raw string) string {
 	}
 }
 
+func (a *Agent) prepareTurnContext(ctx context.Context, storeUserID string, onEvent func(event, data string)) context.Context {
+	turnCtx := ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
+	if onEvent != nil {
+		turnCtx = withProposalEventEmitter(turnCtx, onEvent)
+	}
+	if agentV2Enabled() {
+		turnCtx = withEnforcedProposalGate(turnCtx)
+	}
+	return turnCtx
+}
+
 func (a *Agent) thinkAndAct(ctx context.Context, storeUserID string, userID int64, lang, text string) (string, error) {
 	lock := a.flowLock(userID)
 	lock.Lock()
 	defer lock.Unlock()
+
+	turnCtx := a.prepareTurnContext(ctx, storeUserID, nil)
+	a.setActiveTurnContext(userID, turnCtx)
+	defer a.clearActiveTurnContext(userID)
+
 	if a.shouldUseAgenticTurn(userID) {
-		if answer, ok, err := a.runAgenticTurn(ctx, storeUserID, userID, lang, text, nil); ok || err != nil {
+		if answer, ok, err := a.runAgenticTurn(turnCtx, storeUserID, userID, lang, text, nil); ok || err != nil {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 		}
 		// Not handled — fall through to the legacy routing stack.
 	}
 	if a.aiClient != nil {
-		if answer, ok, err := a.tryLLMIntentRoute(ctx, storeUserID, userID, lang, text, nil); ok || err != nil {
+		if answer, ok, err := a.tryLLMIntentRoute(turnCtx, storeUserID, userID, lang, text, nil); ok || err != nil {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 		}
 	} else if a.hasAnyActiveContext(userID) {
-		if answer, ok, err := a.tryStatePriorityPath(ctx, storeUserID, userID, lang, text, nil); ok || err != nil {
+		if answer, ok, err := a.tryStatePriorityPath(turnCtx, storeUserID, userID, lang, text, nil); ok || err != nil {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 		}
 	}
 	if a.aiClient == nil {
 		if !a.hasAnyActiveContext(userID) {
-			if answer, ok, err := a.tryStatePriorityPath(ctx, storeUserID, userID, lang, text, nil); ok || err != nil {
+			if answer, ok, err := a.tryStatePriorityPath(turnCtx, storeUserID, userID, lang, text, nil); ok || err != nil {
 				return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 			}
 		}
-		if answer, ok := a.tryDirectAnswer(ctx, userID, lang, text, nil); ok {
+		if answer, ok := a.tryDirectAnswer(turnCtx, userID, lang, text, nil); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
 		}
-		if answer, ok := a.tryHardSkill(ctx, storeUserID, userID, lang, text, nil); ok {
+		if answer, ok := a.tryHardSkill(turnCtx, storeUserID, userID, lang, text, nil); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
 		}
 		return a.noAIFallback(storeUserID, lang, text)
 	}
-	answer, err := a.runPlannedAgent(ctx, storeUserID, userID, lang, text, nil)
+	answer, err := a.runPlannedAgent(turnCtx, storeUserID, userID, lang, text, nil)
 	return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 }
 
@@ -855,40 +871,45 @@ func (a *Agent) thinkAndActStream(ctx context.Context, storeUserID string, userI
 	lock := a.flowLock(userID)
 	lock.Lock()
 	defer lock.Unlock()
+
+	turnCtx := a.prepareTurnContext(ctx, storeUserID, onEvent)
+	a.setActiveTurnContext(userID, turnCtx)
+	defer a.clearActiveTurnContext(userID)
+
 	if a.shouldUseAgenticTurn(userID) {
-		if answer, ok, err := a.runAgenticTurn(ctx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
+		if answer, ok, err := a.runAgenticTurn(turnCtx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 		}
 		// Not handled — fall through to the legacy routing stack.
 	}
 	if a.aiClient != nil {
-		if answer, ok, err := a.tryLLMIntentRoute(ctx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
+		if answer, ok, err := a.tryLLMIntentRoute(turnCtx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
 			answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
 			return answer, err
 		}
 	} else if a.hasAnyActiveContext(userID) {
-		if answer, ok, err := a.tryStatePriorityPath(ctx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
+		if answer, ok, err := a.tryStatePriorityPath(turnCtx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
 			answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
 			return answer, err
 		}
 	}
 	if a.aiClient == nil {
 		if !a.hasAnyActiveContext(userID) {
-			if answer, ok, err := a.tryStatePriorityPath(ctx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
+			if answer, ok, err := a.tryStatePriorityPath(turnCtx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
 				answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
 				return answer, err
 			}
 		}
-		if answer, ok := a.tryDirectAnswer(ctx, userID, lang, text, onEvent); ok {
+		if answer, ok := a.tryDirectAnswer(turnCtx, userID, lang, text, onEvent); ok {
 			answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
 			return answer, nil
 		}
-		if answer, ok := a.tryHardSkill(ctx, storeUserID, userID, lang, text, onEvent); ok {
+		if answer, ok := a.tryHardSkill(turnCtx, storeUserID, userID, lang, text, onEvent); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
 		}
 		return a.noAIFallback(storeUserID, lang, text)
 	}
-	answer, err := a.runPlannedAgent(ctx, storeUserID, userID, lang, text, onEvent)
+	answer, err := a.runPlannedAgent(turnCtx, storeUserID, userID, lang, text, onEvent)
 	return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 }
 
