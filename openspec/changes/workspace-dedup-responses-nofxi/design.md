@@ -54,7 +54,7 @@
 - **方案**：
   - `instructions`：合并请求中的 `role == "system"` 消息内容。
   - `input`：按顺序映射 `user` / `assistant` 文本消息、assistant `tool_calls`（转为 `{type: "function_call", call_id, name, arguments}`）、`role == "tool"`（转为 `{type: "function_call_output", call_id, output}`）。
-  - `tools` & `tool_choice`：将 `mcp.Tool` 扁平化为 `{type: "function", name, description, parameters}`；`tool_choice` 原样支持 `"auto"` / `"none"` / `"required"` 及指定函数对象，保障 Harness 修复轮 `tool_choice: "none"` 兼容。勘误：`tool_choice` 仅支持字符串 `"auto"` / `"none"` / `"required"`，指定函数的 `tool_choice` 对象不在本次变更范围内。
+  - `tools` & `tool_choice`：将 `mcp.Tool` 扁平化为 `{type: "function", name, description, parameters}`；`tool_choice` 原样支持 `"auto"` / `"none"` / `"required"`，保障 Harness 修复轮 `tool_choice: "none"` 兼容。勘误：`tool_choice` 仅支持字符串 `"auto"` / `"none"` / `"required"`，指定函数的 `tool_choice` 对象不在本次变更范围内。
   - 响应与错误：`output[]` 中聚合 `message.content[].output_text` 与 `function_call`；`status == "incomplete"` 且 `incomplete_details.reason == "max_output_tokens"` 映射为 `FinishReason = "max_output_tokens"` 以便复用 `ValidateLLMResponse` 的截断诊断；`usage` 映射 `input_tokens -> PromptTokens`、`output_tokens -> CompletionTokens`、`total_tokens -> TotalTokens`、`output_tokens_details.reasoning_tokens -> ReasoningTokens`、`input_tokens_details.cached_tokens -> CachedTokens`。
   - SSE 流式解析：抽离协议感知的流解析函数，Responses 模式监听 `response.output_text.delta` 与 `response.completed`，并将 `bufio.Scanner` 缓冲上限调大至至少 2MB 以防止大 payload 的 `response.completed` 事件触发 `token too long`。
 
