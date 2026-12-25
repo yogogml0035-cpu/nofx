@@ -68,3 +68,22 @@ describe('model capability i18n', () => {
     })
   }
 })
+
+describe('model protocol i18n', () => {
+  const keys = [
+    'settings.modelApiProtocol',
+    'settings.modelProtocolResponses',
+    'settings.modelProtocolChatCompletions',
+  ]
+
+  it.each<Language>(['en', 'zh'])(
+    'has every model protocol key in %s',
+    (language) => {
+      for (const key of keys) {
+        const text = t(key, language)
+        expect(text).not.toBe(key)
+        expect(text.length).toBeGreaterThan(0)
+      }
+    }
+  )
+})

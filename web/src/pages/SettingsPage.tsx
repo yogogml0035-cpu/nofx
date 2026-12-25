@@ -25,6 +25,7 @@ import { ModelConfigModal } from '../components/trader/ModelConfigModal'
 import type {
   Exchange,
   AIModel,
+  APIProtocol,
   ExchangeAccountState,
   ReasoningEffort,
 } from '../types'
@@ -177,7 +178,8 @@ export function SettingsPage() {
     customModelName?: string,
     reasoningEffort?: ReasoningEffort,
     contextWindow?: number,
-    maxOutputTokens?: number
+    maxOutputTokens?: number,
+    apiProtocol?: APIProtocol
   ) => {
     // Kept outside the try so the capability-conflict catch can retry with force.
     let pendingRequest: ReturnType<typeof buildModelConfigPayload> | null = null
@@ -202,6 +204,7 @@ export function SettingsPage() {
                 reasoningEffort: reasoningEffort || m.reasoningEffort || 'low',
                 contextWindow: contextWindow ?? m.contextWindow,
                 maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
+                api_protocol: apiProtocol ?? m.api_protocol,
                 enabled: true,
               }
             : m
@@ -217,6 +220,7 @@ export function SettingsPage() {
             reasoningEffort: reasoningEffort || 'low',
             contextWindow: contextWindow ?? modelToUpdate.contextWindow,
             maxOutputTokens: maxOutputTokens ?? modelToUpdate.maxOutputTokens,
+            api_protocol: apiProtocol,
             enabled: true,
           },
         ]
