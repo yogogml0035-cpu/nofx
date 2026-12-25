@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { SettingsPage } from './SettingsPage'
 import { api } from '../lib/api'
 import { ApiError } from '../lib/httpClient'
@@ -93,6 +99,93 @@ describe('settings tabs', () => {
       })
     }
   )
+})
+
+describe('model list protocol and availability', () => {
+  const models: AIModel[] = [
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      provider: 'openai',
+      enabled: true,
+      has_api_key: true,
+      api_protocol: 'openai_responses',
+      usable: true,
+    },
+    {
+      id: 'deepseek',
+      name: 'DeepSeek',
+      provider: 'deepseek',
+      enabled: false,
+      has_api_key: true,
+      api_protocol: 'openai_chat_completions',
+      usable: false,
+    },
+    {
+      id: 'claude',
+      name: 'Claude',
+      provider: 'claude',
+      enabled: true,
+      has_api_key: false,
+      api_protocol: 'anthropic_messages',
+      usable: false,
+    },
+  ]
+
+  function row(name: string): HTMLElement {
+    return screen.getByText(name).closest('button') as HTMLElement
+  }
+
+  it.each([
+    ['en', 'Missing credentials'],
+    ['zh', '缺少凭证'],
+  ] as const)(
+    'badges the protocol and the credential gap in %s',
+    async (language, label) => {
+      h.language = language
+      vi.mocked(api.getModelConfigs).mockResolvedValue(models)
+      render(<SettingsPage />)
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: language === 'zh' ? 'AI 模型' : 'AI Models',
+        })
+      )
+
+      await screen.findByText('OpenAI')
+      expect(within(row('OpenAI')).getByText('Responses')).toBeInTheDocument()
+      expect(
+        within(row('DeepSeek')).getByText('Chat Completions')
+      ).toBeInTheDocument()
+      expect(within(row('Claude')).getByText('Messages')).toBeInTheDocument()
+
+      const missing = within(row('Claude')).getByText(label)
+      expect(missing.className).not.toContain('bg-nofx-success')
+      expect(
+        within(row('Claude')).queryByText(
+          language === 'zh' ? '已启用' : 'Active'
+        )
+      ).not.toBeInTheDocument()
+      expect(
+        within(row('OpenAI')).getByText(language === 'zh' ? '已启用' : 'Active')
+      ).toBeInTheDocument()
+      expect(within(row('DeepSeek')).queryByText(label)).not.toBeInTheDocument()
+    }
+  )
+
+  it('treats a missing usable flag as not usable', async () => {
+    h.language = 'en'
+    vi.mocked(api.getModelConfigs).mockResolvedValue([
+      { ...models[0], usable: undefined },
+    ])
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'AI Models' }))
+
+    await screen.findByText('OpenAI')
+    expect(
+      within(row('OpenAI')).getByText('Missing credentials')
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Active')).not.toBeInTheDocument()
+  })
 })
 
 describe('model capability conflict', () => {

@@ -54,6 +54,18 @@ function configBadge(label: string, active: boolean) {
   )
 }
 
+const PROTOCOL_BADGE_KEYS: Record<APIProtocol, string> = {
+  openai_responses: 'settings.modelProtocolBadgeResponses',
+  openai_chat_completions: 'settings.modelProtocolBadgeChatCompletions',
+  anthropic_messages: 'settings.modelProtocolBadgeMessages',
+}
+
+// Same verdict as NOFXi: an absent usable flag is not usable, so an enabled
+// row never reads as available on its own.
+function missingCredentials(model: AIModel): boolean {
+  return model.enabled && model.usable !== true
+}
+
 export function SettingsPage() {
   const { user } = useAuth()
   const { language } = useLanguage()
@@ -562,6 +574,14 @@ export function SettingsPage() {
                             <p className="text-xs text-nofx-text-muted">
                               {model.provider}
                             </p>
+                            {model.api_protocol &&
+                              configBadge(
+                                t(
+                                  PROTOCOL_BADGE_KEYS[model.api_protocol],
+                                  language
+                                ),
+                                false
+                              )}
                             {configBadge(
                               t('settings.badgeApiKey', language),
                               !!model.has_api_key
@@ -594,11 +614,19 @@ export function SettingsPage() {
                       </div>
                       <div className="flex items-center gap-2">
                         <span
-                          className={`text-xs px-2 py-0.5 rounded-full ${model.enabled ? 'bg-nofx-success/10 text-nofx-success' : 'bg-nofx-bg-deeper text-nofx-text-muted'}`}
+                          className={`text-xs px-2 py-0.5 rounded-full ${
+                            missingCredentials(model)
+                              ? 'bg-nofx-gold/10 text-nofx-gold'
+                              : model.enabled
+                                ? 'bg-nofx-success/10 text-nofx-success'
+                                : 'bg-nofx-bg-deeper text-nofx-text-muted'
+                          }`}
                         >
-                          {model.enabled
-                            ? t('settings.active', language)
-                            : t('settings.inactive', language)}
+                          {missingCredentials(model)
+                            ? t('settings.modelMissingCredentials', language)
+                            : model.enabled
+                              ? t('settings.active', language)
+                              : t('settings.inactive', language)}
                         </span>
                         <Pencil
                           size={14}

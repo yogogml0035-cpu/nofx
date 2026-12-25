@@ -74,6 +74,10 @@ describe('model protocol i18n', () => {
     'settings.modelApiProtocol',
     'settings.modelProtocolResponses',
     'settings.modelProtocolChatCompletions',
+    'settings.modelProtocolBadgeResponses',
+    'settings.modelProtocolBadgeChatCompletions',
+    'settings.modelProtocolBadgeMessages',
+    'settings.modelMissingCredentials',
   ]
 
   it.each<Language>(['en', 'zh'])(
@@ -86,4 +90,9 @@ describe('model protocol i18n', () => {
       }
     }
   )
+
+  it('names the credential gap the way the ticket does', () => {
+    expect(t('settings.modelMissingCredentials', 'zh')).toBe('缺少凭证')
+    expect(t('settings.modelMissingCredentials', 'en')).not.toBe('缺少凭证')
+  })
 })
