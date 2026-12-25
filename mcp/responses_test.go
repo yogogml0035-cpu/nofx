@@ -350,3 +350,100 @@ func TestResponsesRejectsBrokenToolConversationsBeforeTheWire(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesBudgetTruncationIsDiagnosed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"resp_trunc","status":"incomplete",
+			"incomplete_details":{"reason":"max_output_tokens"},
+			"output":[],
+			"usage":{"input_tokens":100,"output_tokens":2000,"total_tokens":2100,
+				"output_tokens_details":{"reasoning_tokens":2000}}}`)
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	_, err := client.CallWithRequestFull(&Request{
+		Model:    "gpt-test",
+		Messages: []Message{NewUserMessage("think hard")},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "truncated before any content")
+	assert.NotContains(t, err.Error(), "AI returned empty content")
+	assert.Contains(t, err.Error(), "max_output_tokens")
+}
+
+func TestValidateLLMResponseAcceptsMaxOutputTokensTruncation(t *testing.T) {
+	err := ValidateLLMResponse(&LLMResponse{FinishReason: "max_output_tokens"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "truncated before any content")
+	assert.NotContains(t, err.Error(), "AI returned empty content")
+
+	// A reply that still carries text or tool calls stays usable even when the
+	// upstream stopped at the output budget.
+	assert.NoError(t, ValidateLLMResponse(&LLMResponse{
+		Content:      "partial answer",
+		FinishReason: "max_output_tokens",
+	}))
+	assert.NoError(t, ValidateLLMResponse(&LLMResponse{
+		ToolCalls:    []ToolCall{{ID: "c1", Type: "function", Function: ToolCallFunction{Name: "f", Arguments: "{}"}}},
+		FinishReason: "max_output_tokens",
+	}))
+}
+
+func TestResponsesOtherIncompleteAndFailedBodiesAreExplicit(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "incomplete for another reason",
+			body: `{"id":"r1","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]}`,
+			want: "content_filter",
+		},
+		{
+			name: "failed status",
+			body: `{"id":"r2","status":"failed","error":{"code":"server_error","message":"upstream exploded"},"output":[]}`,
+			want: "upstream exploded",
+		},
+		{
+			name: "top-level error object",
+			body: `{"error":{"type":"invalid_request_error","code":"unsupported_effort","message":"max is not supported"}}`,
+			want: "max is not supported",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+			_, err := client.CallWithRequestFull(&Request{
+				Model:    "gpt-test",
+				Messages: []Message{NewUserMessage("hi")},
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.NotContains(t, err.Error(), "AI returned empty content")
+		})
+	}
+}
+
+func TestResponsesRequestIDFallsBackToTheResponseHeader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-request-id", "hdr_req_42")
+		_, _ = io.WriteString(w, `{"status":"completed","output":[{"type":"message","role":"assistant",
+			"content":[{"type":"output_text","text":"ok"}]}]}`)
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	resp, err := client.CallWithRequestFull(&Request{
+		Model:    "gpt-test",
+		Messages: []Message{NewUserMessage("hi")},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "hdr_req_42", resp.RequestID)
+}

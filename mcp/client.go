@@ -463,8 +463,11 @@ func ValidateLLMResponse(r *LLMResponse) error {
 	if strings.TrimSpace(r.Content) != "" || len(r.ToolCalls) > 0 {
 		return nil
 	}
-	// OpenAI-compatible gateways report "length"; Anthropic reports "max_tokens".
-	if strings.EqualFold(r.FinishReason, "length") || strings.EqualFold(r.FinishReason, "max_tokens") {
+	// OpenAI-compatible gateways report "length"; Anthropic reports "max_tokens";
+	// the Responses API reports "max_output_tokens".
+	if strings.EqualFold(r.FinishReason, "length") ||
+		strings.EqualFold(r.FinishReason, "max_tokens") ||
+		strings.EqualFold(r.FinishReason, "max_output_tokens") {
 		return fmt.Errorf("AI response truncated before any content (finish_reason=%s); increase the output token budget",
 			r.FinishReason)
 	}
@@ -716,12 +719,13 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	}
 
 	// Step 8: Parse response (via hooks for dynamic dispatch)
-	result, err := client.Hooks.ParseMCPResponse(body)
+	result, err := client.Hooks.ParseMCPResponseFull(body)
 	if err != nil {
 		return "", fmt.Errorf("fail to parse AI server response: %w", err)
 	}
+	client.fillRequestID(result, resp.Header)
 
-	return result, nil
+	return result.Content, nil
 }
 
 func (client *Client) String() string {
@@ -744,6 +748,16 @@ func (client *Client) setLastResponse(r *LLMResponse) {
 	client.lastResponseMu.Lock()
 	client.lastResponse = r
 	client.lastResponseMu.Unlock()
+}
+
+// fillRequestID falls back to the gateway's x-request-id header when the
+// provider body carries no id, and keeps the stored response in sync.
+func (client *Client) fillRequestID(result *LLMResponse, header http.Header) {
+	if result == nil || result.RequestID != "" {
+		return
+	}
+	result.RequestID = header.Get("x-request-id")
+	client.setLastResponse(result)
 }
 
 // WireOutputBudget returns the max_tokens value this client actually sends on the wire.
@@ -972,7 +986,12 @@ func (client *Client) callWithRequestFull(req *Request) (*LLMResponse, error) {
 		return nil, fmt.Errorf("API returned error (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	return client.Hooks.ParseMCPResponseFull(body)
+	result, err := client.Hooks.ParseMCPResponseFull(body)
+	if err != nil {
+		return nil, err
+	}
+	client.fillRequestID(result, resp.Header)
+	return result, nil
 }
 
 // callWithRequest single AI API call (using Request object)
@@ -1011,12 +1030,13 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 		return "", fmt.Errorf("API returned error (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	result, err := client.Hooks.ParseMCPResponse(body)
+	result, err := client.Hooks.ParseMCPResponseFull(body)
 	if err != nil {
 		return "", fmt.Errorf("fail to parse AI server response: %w", err)
 	}
+	client.fillRequestID(result, resp.Header)
 
-	return result, nil
+	return result.Content, nil
 }
 
 // BuildRequestBodyFromRequest builds request body from Request object
