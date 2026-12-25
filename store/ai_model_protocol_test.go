@@ -11,6 +11,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"nofx/crypto"
 	"nofx/logger"
 	"nofx/mcp"
 )
@@ -288,4 +289,80 @@ func TestApplyModelUpdatesIsOwnerScoped(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "M1", stored.Name)
 	assert.Equal(t, DefaultContextWindow, stored.ContextWindow)
+}
+
+func TestAIModelUsableRequiresEnabledAndValidCredential(t *testing.T) {
+	for _, key := range []string{"OPENAI_API_KEY", "DEEPSEEK_API_KEY"} {
+		t.Setenv(key, "")
+	}
+	var nilModel *AIModel
+	assert.False(t, nilModel.Usable())
+
+	row := func(enabled bool, provider, key, protocol string) *AIModel {
+		return &AIModel{Enabled: enabled, Provider: provider, APIKey: crypto.EncryptedString(key), APIProtocol: protocol}
+	}
+	assert.True(t, row(true, "openai", "sk-x", string(mcp.APIProtocolOpenAIResponses)).Usable())
+	assert.False(t, row(false, "openai", "sk-x", string(mcp.APIProtocolOpenAIResponses)).Usable(), "disabled row")
+	assert.False(t, row(true, "openai", "", string(mcp.APIProtocolOpenAIResponses)).Usable(), "no credential")
+	assert.False(t, row(true, "openai", "   ", string(mcp.APIProtocolOpenAIResponses)).Usable(), "blank credential")
+
+	// A provider environment variable is a valid credential, same as hasUsableAPIKey.
+	t.Setenv("DEEPSEEK_API_KEY", "sk-from-env")
+	assert.True(t, row(true, "deepseek", "", string(mcp.APIProtocolOpenAIChatCompletions)).Usable())
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	assert.False(t, row(true, "deepseek", "", string(mcp.APIProtocolOpenAIChatCompletions)).Usable())
+}
+
+func TestAIModelUsableFailsClosedOnMissingOrUnknownProtocol(t *testing.T) {
+	// A row with a key but no persisted protocol is unusable: nothing guesses
+	// a protocol from the provider name at runtime.
+	assert.False(t, (&AIModel{Enabled: true, Provider: "openai", APIKey: "sk", APIProtocol: ""}).Usable(), "empty protocol")
+	assert.False(t, (&AIModel{Enabled: true, Provider: "openai", APIKey: "sk", APIProtocol: "openai_legacy"}).Usable(), "unknown protocol")
+	assert.False(t, (&AIModel{Enabled: true, Provider: "openai", APIKey: "sk", APIProtocol: string(mcp.APIProtocolAnthropicMessages)}).Usable(), "cross-family protocol")
+}
+
+func TestAIModelUsableNeverBorrowsTheDefaultUserCredential(t *testing.T) {
+	st := newProtocolStore(t)
+	t.Setenv("OPENAI_API_KEY", "")
+	require.NoError(t, st.AIModel().Create("default", "rich", "Rich", "openai", true, "sk-default", ""))
+	require.NoError(t, st.AIModel().Create("user-1", "poor", "Poor", "openai", true, "", ""))
+	stored, err := st.AIModel().GetOwned("user-1", "poor")
+	require.NoError(t, err)
+	assert.False(t, stored.Usable(), "the default user's key must not make another user's row usable")
+}
+
+func TestFirstEnabledUsableDelegatesToUsable(t *testing.T) {
+	st := newProtocolStore(t)
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	require.NoError(t, st.AIModel().Create("user-1", "env-only", "Env", "deepseek", true, "", ""))
+	require.NoError(t, st.AIModel().Create("user-1", "disabled", "Off", "openai", true, "sk-off", ""))
+	require.NoError(t, st.AIModel().Update("user-1", "disabled", false, "", "", "", ""))
+
+	// Without the env credential nothing is usable, and GetDefault's "default"
+	// user fallback has nothing to offer either.
+	_, err := st.AIModel().GetDefault("user-1")
+	require.Error(t, err)
+
+	// The env-var credential makes the row usable through the shared predicate.
+	t.Setenv("DEEPSEEK_API_KEY", "sk-env")
+	got, err := st.AIModel().GetDefault("user-1")
+	require.NoError(t, err)
+	assert.Equal(t, "env-only", got.ID)
+}
+
+func TestAIModelClientOptionsCarryProtocol(t *testing.T) {
+	model := &AIModel{Provider: "openai", APIProtocol: string(mcp.APIProtocolOpenAIResponses)}
+	cfg := &mcp.Config{}
+	for _, opt := range model.ClientOptions() {
+		opt(cfg)
+	}
+	assert.Equal(t, mcp.APIProtocolOpenAIResponses, cfg.Protocol)
+
+	// Passthrough is literal: an empty stored value reaches the client empty
+	// and is never replaced by a provider-based guess.
+	cfg = &mcp.Config{}
+	for _, opt := range (&AIModel{Provider: "openai"}).ClientOptions() {
+		opt(cfg)
+	}
+	assert.Equal(t, mcp.APIProtocol(""), cfg.Protocol)
 }

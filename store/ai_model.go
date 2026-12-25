@@ -330,14 +330,14 @@ func (s *AIModelStore) GetDefault(userID string) (*AIModel, error) {
 
 func (s *AIModelStore) firstEnabledUsable(userID string) (*AIModel, error) {
 	var models []AIModel
-	err := s.db.Where("user_id = ? AND enabled = ? AND api_key != ''", userID, true).
+	err := s.db.Where("user_id = ? AND enabled = ?", userID, true).
 		Order("updated_at DESC, id ASC").
 		Find(&models).Error
 	if err != nil {
 		return nil, err
 	}
 	for i := range models {
-		if hasUsableAPIKey(models[i]) {
+		if models[i].Usable() {
 			return &models[i], nil
 		}
 	}
@@ -355,11 +355,27 @@ func (s *AIModelStore) GetAnyEnabled() (*AIModel, error) {
 		return nil, err
 	}
 	for i := range models {
-		if hasUsableAPIKey(models[i]) {
+		if models[i].Usable() {
 			return &models[i], nil
 		}
 	}
 	return nil, gorm.ErrRecordNotFound
+}
+
+// Usable is the single model-availability predicate. Every consumer (the
+// /api/models usable flag, the NOFXi gate, agent tools, firstEnabledUsable)
+// asks this method instead of re-deriving the rule. It reads only this row:
+// no cross-user "default" fallback, no protocol guessed from the provider.
+func (m *AIModel) Usable() bool {
+	if m == nil || !m.Enabled {
+		return false
+	}
+	// Fail closed: a row that never received a valid protocol must not reach a
+	// client, where it would be sent with an empty protocol.
+	if err := mcp.ValidateAPIProtocol(m.Provider, mcp.APIProtocol(m.APIProtocol)); err != nil {
+		return false
+	}
+	return hasUsableAPIKey(*m)
 }
 
 func hasUsableAPIKey(model AIModel) bool {
