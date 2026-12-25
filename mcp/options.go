@@ -182,6 +182,15 @@ func WithProvider(provider string) ClientOption {
 	}
 }
 
+// WithAPIProtocol sets the wire protocol the client speaks. An empty value is
+// kept as-is so a stored model row without a protocol fails closed instead of
+// being repaired with the raw default.
+func WithAPIProtocol(p APIProtocol) ClientOption {
+	return func(c *Config) {
+		c.Protocol = p
+	}
+}
+
 // WithUseFullURL sets whether to use full URL
 func WithUseFullURL(useFullURL bool) ClientOption {
 	return func(c *Config) {
