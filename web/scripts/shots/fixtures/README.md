@@ -9,6 +9,10 @@ screenshots; they are not accounts, credentials, or market data. The shapes foll
 Fixture files are raw backend response bodies. The app's HTTP client adds the
 `{ success, data }` envelope itself.
 
+`models.json` carries the `api_protocol` / `usable` pair of `GET /api/models`
+(Claude is enabled without a key, so `usable: false`), and `supported-models.json`
+mirrors `GET /api/supported-models`, including each provider's `default_api_protocol`.
+
 `traders.json` contains one stopped trader (`is_running: false`). `system-config.json` (named to avoid the repo-wide `config.json` ignore rule)
 reports `initialized: true`, so the mock cannot render the first-run `/setup` page;
 capture that page against a real backend before registration.

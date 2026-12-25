@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* global URL, console, localStorage, process, window */
-// Capture full-page NOFX screenshots at 1440x900.
+// Capture full-page NOFX screenshots at 1440x900 (--viewport WxH overrides).
 // Mock mode intercepts **/api/** and serves JSON fixtures; no backend is needed.
 //
 // npm --prefix web run shots -- \
@@ -16,7 +16,14 @@ import { parseArgs } from 'node:util'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-const VIEWPORT = { width: 1440, height: 900 }
+const DEFAULT_VIEWPORT = { width: 1440, height: 900 }
+
+function parseViewport(value) {
+  if (!value) return DEFAULT_VIEWPORT
+  const match = /^(\d+)x(\d+)$/.exec(value)
+  if (!match) throw new Error(`--viewport must look like 1440x900, got ${value}`)
+  return { width: Number(match[1]), height: Number(match[2]) }
+}
 
 const PAGES = [
   { key: 'setup', path: '/setup', auth: 'guest', expected: '/setup' },
@@ -470,6 +477,7 @@ async function main() {
       'setup-token': { type: 'string' },
       mock: { type: 'string' },
       pages: { type: 'string' },
+      viewport: { type: 'string' },
     },
   })
 
@@ -484,6 +492,7 @@ async function main() {
   const baseUrl = values['base-url'].replace(/\/$/, '')
   const outDir = path.resolve(values.out)
   const mockDir = values.mock ? path.resolve(values.mock) : null
+  const viewport = parseViewport(values.viewport)
   const selected = parsePages(values.pages)
   const specs = PAGES.filter((page) => selected.includes(page.key))
   const guestSpecs = specs.filter((page) => page.auth === 'guest')
@@ -495,7 +504,7 @@ async function main() {
   await mkdir(outDir, { recursive: true })
   const browser = await chromium.launch()
   const contextOptions = {
-    viewport: VIEWPORT,
+    viewport,
     deviceScaleFactor: 1,
     locale: values.lang === 'zh' ? 'zh-CN' : 'en-US',
     extraHTTPHeaders: {
@@ -593,7 +602,7 @@ async function main() {
     baseUrl,
     lang: values.lang,
     mock: mockDir,
-    viewport: { ...VIEWPORT, deviceScaleFactor: 1 },
+    viewport: { ...viewport, deviceScaleFactor: 1 },
     authNote,
     captures,
     network,
