@@ -123,10 +123,12 @@ func (s *AIModelStore) initTables() error {
 // carries a value is never touched, so a user's protocol switch survives
 // restarts. openai rows behind a custom relay are counted first: the default
 // sends them to /responses, which the relay may not serve.
+// LOWER(provider) matches mcp.DefaultAPIProtocol: Create never lowercased the
+// provider, so legacy rows can be mixed case.
 func (s *AIModelStore) backfillAPIProtocol() error {
 	var openAIRelayRows int64
 	if err := s.db.Model(&AIModel{}).
-		Where("provider = ? AND custom_api_url <> ''", mcp.ProviderOpenAI).
+		Where("LOWER(provider) = ? AND custom_api_url <> ''", mcp.ProviderOpenAI).
 		Count(&openAIRelayRows).Error; err != nil {
 		return err
 	}
@@ -135,8 +137,8 @@ func (s *AIModelStore) backfillAPIProtocol() error {
 			openAIRelayRows, mcp.APIProtocolOpenAIResponses, mcp.APIProtocolOpenAIChatCompletions)
 	}
 	return s.db.Exec(`UPDATE ai_models SET api_protocol = CASE
-			WHEN provider = ? THEN ?
-			WHEN provider = ? THEN ?
+			WHEN LOWER(provider) = ? THEN ?
+			WHEN LOWER(provider) = ? THEN ?
 			ELSE ?
 		END
 		WHERE api_protocol IS NULL OR api_protocol = ''`,

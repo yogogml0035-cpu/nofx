@@ -31,9 +31,10 @@ func TestAIModelSchemaAddsProtocolColumnPostgres(t *testing.T) {
 	}
 
 	legacy := map[string]mcp.APIProtocol{
-		"pg_legacy_openai":   mcp.APIProtocolOpenAIResponses,
-		"pg_legacy_claude":   mcp.APIProtocolAnthropicMessages,
-		"pg_legacy_deepseek": mcp.APIProtocolOpenAIChatCompletions,
+		"pg_legacy_openai":    mcp.APIProtocolOpenAIResponses,
+		"pg_legacy_mixedcase": mcp.APIProtocolOpenAIResponses,
+		"pg_legacy_claude":    mcp.APIProtocolAnthropicMessages,
+		"pg_legacy_deepseek":  mcp.APIProtocolOpenAIChatCompletions,
 	}
 
 	// First open makes sure the table exists, then the test rewinds it to the
@@ -41,10 +42,11 @@ func TestAIModelSchemaAddsProtocolColumnPostgres(t *testing.T) {
 	st, err := NewWithConfig(cfg)
 	require.NoError(t, err)
 	db := st.GormDB()
-	require.NoError(t, db.Exec(`DELETE FROM ai_models WHERE id IN ('pg_legacy_openai', 'pg_legacy_claude', 'pg_legacy_deepseek', 'pg_legacy_keep', 'pg_legacy_qwen')`).Error)
+	require.NoError(t, db.Exec(`DELETE FROM ai_models WHERE id IN ('pg_legacy_openai', 'pg_legacy_mixedcase', 'pg_legacy_claude', 'pg_legacy_deepseek', 'pg_legacy_keep', 'pg_legacy_qwen')`).Error)
 	require.NoError(t, db.Exec(`ALTER TABLE ai_models DROP COLUMN IF EXISTS api_protocol`).Error)
 	require.NoError(t, db.Exec(`INSERT INTO ai_models (id, user_id, name, provider, enabled, api_key, custom_api_url, custom_model_name) VALUES
 		('pg_legacy_openai', 'default', 'PG Relay GPT', 'openai', true, 'sk-openai', 'https://relay.example/v1', 'gpt-4o'),
+		('pg_legacy_mixedcase', 'default', 'PG Mixed Case GPT', 'OpenAI', true, 'sk-openai-2', '', 'gpt-4o'),
 		('pg_legacy_claude', 'default', 'PG Claude', 'claude', true, 'sk-claude', '', 'claude-sonnet'),
 		('pg_legacy_deepseek', 'default', 'PG DeepSeek', 'deepseek', true, 'sk-deepseek', '', 'deepseek-chat')`).Error)
 	require.NoError(t, st.Close())

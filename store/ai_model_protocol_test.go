@@ -43,7 +43,9 @@ func createLegacyAIModelDB(t *testing.T, path string) {
 	VALUES
 		('legacy_openai_relay', 'default', 'Relay GPT', 'openai', 1, 'sk-openai', 'https://relay.example/v1', 'gpt-4o'),
 		('legacy_openai_plain', 'default', 'OpenAI', 'openai', 1, 'sk-openai-2', '', 'gpt-4o-mini'),
+		('legacy_openai_mixedcase', 'default', 'Mixed Case GPT', 'OpenAI', 1, 'sk-openai-3', '', 'gpt-4o'),
 		('legacy_claude', 'default', 'Claude', 'claude', 1, 'sk-claude', '', 'claude-sonnet'),
+		('legacy_claude_mixedcase', 'default', 'Mixed Case Claude', 'Claude', 1, 'sk-claude-2', '', 'claude-sonnet'),
 		('legacy_deepseek', 'default', 'DeepSeek', 'deepseek', 1, 'sk-deepseek', 'https://api.deepseek.com', 'deepseek-chat')`).Error)
 	sqlDB, err := legacy.DB()
 	require.NoError(t, err)
@@ -89,8 +91,12 @@ func TestAIModelProtocolMigrationBackfillsLegacyRows(t *testing.T) {
 	want := map[string]mcp.APIProtocol{
 		"legacy_openai_relay": mcp.APIProtocolOpenAIResponses,
 		"legacy_openai_plain": mcp.APIProtocolOpenAIResponses,
-		"legacy_claude":       mcp.APIProtocolAnthropicMessages,
-		"legacy_deepseek":     mcp.APIProtocolOpenAIChatCompletions,
+		// Create never lowercased the provider, so legacy rows can be mixed
+		// case; the backfill must resolve them like mcp.DefaultAPIProtocol does.
+		"legacy_openai_mixedcase": mcp.APIProtocolOpenAIResponses,
+		"legacy_claude":           mcp.APIProtocolAnthropicMessages,
+		"legacy_claude_mixedcase": mcp.APIProtocolAnthropicMessages,
+		"legacy_deepseek":         mcp.APIProtocolOpenAIChatCompletions,
 	}
 	for id, protocol := range want {
 		model, err := st.AIModel().Get("default", id)
