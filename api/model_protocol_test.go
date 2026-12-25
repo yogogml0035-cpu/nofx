@@ -145,3 +145,41 @@ func TestUpdateModelConfigsCreatesRowWithExplicitOrDefaultProtocol(t *testing.T)
 	require.Equal(t, "claude", created.Provider)
 	require.Equal(t, "anthropic_messages", created.APIProtocol)
 }
+
+func TestModelProtocolOnlyUpdateHotReloadsWithoutCapabilityGate(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
+	createRunningLargeTrader(t, s, "trader-protocol", "big", "strategy-large")
+	before, err := s.traderManager.GetTrader("trader-protocol")
+	require.NoError(t, err)
+	require.Equal(t, mcp.APIProtocolOpenAIChatCompletions, before.AIProtocol())
+
+	// Prove the shrink gate is armed for this trader: a real capability shrink
+	// is still rejected.
+	small, smallOut := 14_000, 12_000
+	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayloadForce("big", &small, &smallOut, false), nil)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS")
+
+	// A protocol-only save: every other field keeps its stored value and
+	// enabled is omitted, so the update must not flip it.
+	body := `{"models":{"big":{"api_key":"","custom_api_url":"","custom_model_name":"","reasoning_effort":"low","context_window":1000000,"max_output_tokens":65536,"api_protocol":"openai_responses"}}}`
+	w = callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models", body, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NotContains(t, w.Body.String(), "forced")
+
+	after, err := s.traderManager.GetTrader("trader-protocol")
+	require.NoError(t, err)
+	require.Same(t, before, after, "a protocol-only update must hot-swap the client in place")
+	require.Equal(t, mcp.APIProtocolOpenAIResponses, after.AIProtocol())
+	require.True(t, after.GetStatus()["is_running"].(bool), "a protocol-only update must not stop the trader")
+
+	stored, err := s.store.AIModel().Get(apiTestUser, "big")
+	require.NoError(t, err)
+	require.Equal(t, "openai_responses", stored.APIProtocol)
+	require.True(t, stored.Enabled, "omitting enabled must keep the stored value")
+	require.Equal(t, 1_000_000, stored.ContextWindow)
+	require.Equal(t, 65_536, stored.MaxOutputTokens)
+}
