@@ -299,6 +299,39 @@ describe('useCopilotChat send gate', () => {
       text: expect.stringContaining('no usable AI model is configured'),
     })
   })
+
+  it('clears the guide once the rejected model is dropped and the selection falls back', async () => {
+    vi.mocked(api.streamAgentChat).mockRejectedValueOnce(
+      new AgentApiError('model alpha is unavailable', 400, 'MODEL_UNAVAILABLE')
+    )
+    const { result, rerender } = renderChat()
+
+    await act(async () => {
+      await result.current.sendMessage('hello')
+    })
+    expect(result.current.showModelGuide).toBe(true)
+
+    rerender({ models: [zeta] })
+
+    expect(result.current.selectedModelId).toBe('zeta')
+    expect(result.current.showModelGuide).toBe(false)
+  })
+
+  it('clears the guide once the user selects another model', async () => {
+    vi.mocked(api.streamAgentChat).mockRejectedValueOnce(
+      new AgentApiError('model alpha is unavailable', 400, 'MODEL_UNAVAILABLE')
+    )
+    const { result } = renderChat()
+
+    await act(async () => {
+      await result.current.sendMessage('hello')
+    })
+    expect(result.current.showModelGuide).toBe(true)
+
+    act(() => result.current.selectModel('zeta'))
+
+    expect(result.current.showModelGuide).toBe(false)
+  })
 })
 
 describe('useCopilotChat clear', () => {
@@ -326,6 +359,21 @@ describe('useCopilotChat clear', () => {
     })
 
     expect(api.clearAgentSession).toHaveBeenCalledTimes(2)
+    expect(result.current.clearError).toBeUndefined()
+  })
+
+  it('drops a failed-clear error when the account changes', async () => {
+    vi.mocked(api.clearAgentSession).mockRejectedValueOnce(
+      new Error('server down')
+    )
+    const { result, rerender } = renderChat()
+
+    act(() => result.current.handleClearChat())
+    await waitFor(() => expect(result.current.clearError).toBe('server down'))
+
+    h.user = { id: 'u-2', email: 'other@example.com' }
+    rerender({})
+
     expect(result.current.clearError).toBeUndefined()
   })
 })

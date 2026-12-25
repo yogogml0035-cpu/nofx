@@ -153,11 +153,15 @@ func responsesInput(messages []Message) []any {
 				input = append(input, responsesTextItem("assistant", msg.Content))
 			}
 			for _, call := range msg.ToolCalls {
+				arguments := call.Function.Arguments
+				if strings.TrimSpace(arguments) == "" {
+					arguments = "{}"
+				}
 				input = append(input, map[string]any{
 					"type":      "function_call",
 					"call_id":   call.ID,
 					"name":      call.Function.Name,
-					"arguments": call.Function.Arguments,
+					"arguments": arguments,
 				})
 			}
 		case "tool":
@@ -190,7 +194,7 @@ func validateResponsesRequest(req *Request) error {
 		case "system", "user":
 		case "assistant":
 			for _, call := range msg.ToolCalls {
-				if !json.Valid([]byte(call.Function.Arguments)) {
+				if args := strings.TrimSpace(call.Function.Arguments); args != "" && !json.Valid([]byte(args)) {
 					return fmt.Errorf("message %d: function_call %q arguments are not valid JSON: %q",
 						i, call.ID, call.Function.Arguments)
 				}
@@ -303,10 +307,16 @@ func aggregateResponsesOutput(output []responsesOutputItem) (string, []ToolCall)
 				text += part.Text
 			}
 		case "function_call":
+			// Lax gateways send "" for a no-argument call; the next turn needs
+			// a JSON object to replay and validate.
+			arguments := item.Arguments
+			if strings.TrimSpace(arguments) == "" {
+				arguments = "{}"
+			}
 			calls = append(calls, ToolCall{
 				ID:       item.CallID,
 				Type:     "function",
-				Function: ToolCallFunction{Name: item.Name, Arguments: item.Arguments},
+				Function: ToolCallFunction{Name: item.Name, Arguments: arguments},
 			})
 		}
 	}
