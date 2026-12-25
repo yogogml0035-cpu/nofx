@@ -254,7 +254,7 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 	fallback := make(map[string]struct{})
 	needsLoad := false
 	for _, modelID := range modelIDs {
-		model, err := st.AIModel().Get(userID, modelID)
+		model, err := st.AIModel().GetOwned(userID, modelID)
 		traders, listErr := st.Trader().ListByAIModelID(userID, modelID)
 		if listErr != nil {
 			return fmt.Errorf("failed to list traders for model %s: %w", modelID, listErr)
