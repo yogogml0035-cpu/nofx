@@ -150,3 +150,203 @@ func TestResponsesFailsClosedWithoutAProtocol(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesCallWithRequestFullMapsToolsAndText(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &gotBody))
+		w.Header().Set("x-request-id", "hdr_req")
+		_, _ = io.WriteString(w, `{"id":"resp_tools","status":"completed","output":[
+			{"type":"function_call","call_id":"call_1","name":"get_price","arguments":"{\"symbol\":\"BTCUSDT\"}"},
+			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}
+		],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,
+			"input_tokens_details":{"cached_tokens":3},
+			"output_tokens_details":{"reasoning_tokens":4}}}`)
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	resp, err := client.CallWithRequestFull(&Request{
+		Model:    "gpt-test",
+		Messages: []Message{NewUserMessage("check")},
+		Tools: []Tool{{
+			Type: "function",
+			Function: FunctionDef{
+				Name:        "get_price",
+				Description: "Get price",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"symbol": map[string]any{"type": "string"},
+					},
+				},
+			},
+		}},
+		ToolChoice: "auto",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "done", resp.Content)
+	require.Len(t, resp.ToolCalls, 1)
+	assert.Equal(t, "call_1", resp.ToolCalls[0].ID)
+	assert.Equal(t, "get_price", resp.ToolCalls[0].Function.Name)
+	assert.JSONEq(t, `{"symbol":"BTCUSDT"}`, resp.ToolCalls[0].Function.Arguments)
+	assert.Equal(t, "completed", resp.FinishReason)
+
+	require.NotNil(t, resp.Usage)
+	assert.True(t, resp.Usage.Present)
+	assert.Equal(t, 10, resp.Usage.PromptTokens)
+	assert.Equal(t, 5, resp.Usage.CompletionTokens)
+	assert.Equal(t, 15, resp.Usage.TotalTokens)
+	assert.Equal(t, 4, resp.Usage.ReasoningTokens)
+	assert.Equal(t, 3, resp.Usage.CachedTokens)
+
+	tools, ok := gotBody["tools"].([]any)
+	require.True(t, ok, "tools must be an array: %#v", gotBody["tools"])
+	require.Len(t, tools, 1)
+	flat, ok := tools[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "function", flat["type"])
+	assert.Equal(t, "get_price", flat["name"])
+	assert.Equal(t, "Get price", flat["description"])
+	assert.Equal(t, map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"symbol": map[string]any{"type": "string"},
+		},
+	}, flat["parameters"])
+	assert.NotContains(t, flat, "function", "tools must be flattened, not nested")
+	assert.Equal(t, "auto", gotBody["tool_choice"])
+}
+
+func TestResponsesMultiTurnToolConversationKeepsCallPairing(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &gotBody))
+		_, _ = io.WriteString(w, responsesTextBody("final answer", "resp_turn"))
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	_, err := client.CallWithRequest(&Request{
+		Model: "gpt-test",
+		Messages: []Message{
+			NewSystemMessage("sys"),
+			NewUserMessage("question"),
+			{Role: "assistant", ToolCalls: []ToolCall{{
+				ID:       "call_9",
+				Type:     "function",
+				Function: ToolCallFunction{Name: "lookup", Arguments: `{"k":"v"}`},
+			}}},
+			{Role: "tool", ToolCallID: "call_9", Content: `{"result":42}`},
+		},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "sys", gotBody["instructions"])
+	input, ok := gotBody["input"].([]any)
+	require.True(t, ok, "input must be an array: %#v", gotBody["input"])
+	require.Len(t, input, 3)
+	assert.Equal(t, map[string]any{
+		"role": "user",
+		"content": []any{map[string]any{
+			"type": "input_text",
+			"text": "question",
+		}},
+	}, input[0])
+	assert.Equal(t, map[string]any{
+		"type":      "function_call",
+		"call_id":   "call_9",
+		"name":      "lookup",
+		"arguments": `{"k":"v"}`,
+	}, input[1])
+	assert.Equal(t, map[string]any{
+		"type":    "function_call_output",
+		"call_id": "call_9",
+		"output":  `{"result":42}`,
+	}, input[2])
+}
+
+func TestResponsesToolChoiceStringsPassThrough(t *testing.T) {
+	for _, choice := range []string{"auto", "none", "required"} {
+		t.Run(choice, func(t *testing.T) {
+			var gotChoice any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				raw, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.NoError(t, json.Unmarshal(raw, &body))
+				gotChoice = body["tool_choice"]
+				_, _ = io.WriteString(w, responsesTextBody("ok", "resp_choice"))
+			}))
+			defer srv.Close()
+
+			client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+			_, err := client.CallWithRequest(&Request{
+				Model:      "gpt-test",
+				Messages:   []Message{NewUserMessage("hi")},
+				Tools:      []Tool{{Type: "function", Function: FunctionDef{Name: "f"}}},
+				ToolChoice: choice,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, choice, gotChoice)
+		})
+	}
+}
+
+func TestResponsesRejectsBrokenToolConversationsBeforeTheWire(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, responsesTextBody("should not be reached", "resp_bad"))
+	}))
+	defer srv.Close()
+
+	cases := []struct {
+		name string
+		req  *Request
+		want string
+	}{
+		{
+			name: "orphan function_call_output",
+			req:  &Request{Messages: []Message{{Role: "tool", ToolCallID: "call_missing", Content: "x"}}},
+			want: "no matching function_call",
+		},
+		{
+			name: "tool result without call_id",
+			req:  &Request{Messages: []Message{{Role: "tool", Content: "x"}}},
+			want: "missing call_id",
+		},
+		{
+			name: "invalid arguments json",
+			req: &Request{Messages: []Message{{Role: "assistant", ToolCalls: []ToolCall{{
+				ID:       "c1",
+				Type:     "function",
+				Function: ToolCallFunction{Name: "f", Arguments: "{oops"},
+			}}}}},
+			want: "not valid JSON",
+		},
+		{
+			name: "function-specific tool_choice object",
+			req: &Request{
+				Messages:   []Message{NewUserMessage("hi")},
+				Tools:      []Tool{{Type: "function", Function: FunctionDef{Name: "f"}}},
+				ToolChoice: `{"type":"function","name":"f"}`,
+			},
+			want: "unsupported tool_choice",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls.Store(0)
+			client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+			_, err := client.CallWithRequestFull(tc.req)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.Zero(t, calls.Load(), "an invalid conversation must not reach the wire")
+		})
+	}
+}
