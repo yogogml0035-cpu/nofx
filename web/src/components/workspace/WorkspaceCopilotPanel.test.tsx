@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import {
   WorkspaceCopilotPanel,
   type WorkspaceCopilotPanelProps,
@@ -71,21 +72,34 @@ const usableModel: AIModel = {
   usable: true,
 }
 
+function LocationProbe() {
+  const location = useLocation()
+  return (
+    <div data-testid="panel-location">
+      {location.pathname}
+      {location.search}
+    </div>
+  )
+}
+
 function panelElement(props: Partial<WorkspaceCopilotPanelProps> = {}) {
   return (
-    <WorkspaceCopilotPanel
-      open={true}
-      onOpenChange={vi.fn()}
-      focusContext={traderAFocus}
-      pendingAsk={null}
-      onConsumePendingAsk={vi.fn()}
-      onRefreshScopes={vi.fn()}
-      language="en"
-      models={[usableModel]}
-      modelsState="loaded"
-      onRetryModels={vi.fn()}
-      {...props}
-    />
+    <MemoryRouter>
+      <WorkspaceCopilotPanel
+        open={true}
+        onOpenChange={vi.fn()}
+        focusContext={traderAFocus}
+        pendingAsk={null}
+        onConsumePendingAsk={vi.fn()}
+        onRefreshScopes={vi.fn()}
+        language="en"
+        models={[usableModel]}
+        modelsState="loaded"
+        onRetryModels={vi.fn()}
+        {...props}
+      />
+      <LocationProbe />
+    </MemoryRouter>
   )
 }
 
@@ -267,11 +281,14 @@ describe('WorkspaceCopilotPanel', () => {
 
     rerender(panelElement({ focusContext: { view_mode: 'overview' } }))
     expect(
-      screen.getByRole('button', { name: /Compare traders/i })
-    ).toBeInTheDocument()
-    expect(
-      screen.getByRole('button', { name: /Check all alerts/i })
-    ).toBeInTheDocument()
+      screen.queryByRole('button', { name: /Compare traders/i })
+    ).toBeNull()
+    expect(screen.queryByTestId('copilot-quick-prompts')).toBeNull()
+    expect(screen.getByTestId('copilot-focus-bar')).toHaveAttribute(
+      'aria-label',
+      'All Overview'
+    )
+    expect(screen.getByText('Checked setup.')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Preferences/i }))
     expect(
@@ -866,7 +883,7 @@ describe('WorkspaceCopilotPanel', () => {
     expect(useAgentChatStore.getState().loading).toBe(false)
   })
 
-  it('wraps quick-prompt chips, shows onboarding prompts when hasTraders is false, and never shadows focusContext.active_symbol after pendingAsk', async () => {
+  it('shows centered quick prompts only in the empty state, adapts them to focus, and drops them after the first message', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(
@@ -887,6 +904,7 @@ describe('WorkspaceCopilotPanel', () => {
 
     const quickPrompts = screen.getByTestId('copilot-quick-prompts')
     expect(quickPrompts.className).toContain('flex-wrap')
+    expect(quickPrompts.className).toContain('justify-center')
     expect(quickPrompts.className).not.toContain('overflow-x-auto')
     expect(
       within(quickPrompts).getByRole('button', { name: /Set up first trader/i })
@@ -915,12 +933,247 @@ describe('WorkspaceCopilotPanel', () => {
     const focusBar = screen.getByTestId('copilot-focus-bar')
     expect(focusBar).toHaveTextContent('ETHUSDT')
     expect(focusBar).not.toHaveTextContent('BTCUSDT')
+    expect(focusBar).toHaveAttribute('aria-label', 'Alpha · Momentum · ETHUSDT')
+    expect(
+      within(screen.getByTestId('copilot-quick-prompts')).getByRole('button', {
+        name: /Analyze setup/i,
+      })
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Compare traders/i })
+    ).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
       expect(screen.getByText('Checked ETH.')).toBeInTheDocument()
     )
+    expect(screen.queryByTestId('copilot-quick-prompts')).toBeNull()
     const sentBody = JSON.parse(String(fetchMock.mock.calls[0][1].body))
     expect(sentBody.workspace_context.active_symbol).toBe('ETHUSDT')
+    expect(sentBody.model_id).toBe('openai')
+  })
+
+  it('locks input, quick prompts and send with zero usable models, offers Check again, and links to the models settings tab', () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const onRetryModels = vi.fn()
+    renderPanel({
+      focusContext: { view_mode: 'overview' },
+      models: [
+        {
+          id: 'no-key',
+          name: 'No Key',
+          provider: 'qwen',
+          enabled: true,
+          usable: false,
+        },
+      ],
+      modelsState: 'loaded',
+      onRetryModels,
+    })
+
+    expect(screen.getByRole('textbox')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'No usable model configured' })
+    ).toBeDisabled()
+    const chips = within(
+      screen.getByTestId('copilot-quick-prompts')
+    ).getAllByRole('button')
+    expect(chips.length).toBeGreaterThan(0)
+    for (const chip of chips) expect(chip).toBeDisabled()
+
+    const guide = screen.getByTestId('copilot-model-guide')
+    expect(guide).toHaveTextContent(
+      'NOFXi is locked until you enable a model with valid credentials.'
+    )
+    fireEvent.click(within(guide).getByRole('button', { name: 'Check again' }))
+    expect(onRetryModels).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    fireEvent.click(
+      within(guide).getByRole('button', { name: 'Configure models' })
+    )
+    expect(screen.getByTestId('panel-location')).toHaveTextContent(
+      '/settings?tab=models'
+    )
+  })
+
+  it('offers Retry and Configure models when the list fails to load, and no configure action while loading', () => {
+    const onRetryModels = vi.fn()
+    const { rerender } = renderPanel({
+      models: [],
+      modelsState: 'error',
+      onRetryModels,
+    })
+
+    const guide = screen.getByTestId('copilot-model-guide')
+    expect(guide).toHaveTextContent("The model list didn't load")
+    fireEvent.click(within(guide).getByRole('button', { name: 'Retry' }))
+    expect(onRetryModels).toHaveBeenCalledTimes(1)
+    expect(
+      within(guide).getByRole('button', { name: 'Configure models' })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('textbox')).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    rerender(
+      panelElement({ models: [], modelsState: 'loading', onRetryModels })
+    )
+
+    expect(screen.queryByTestId('copilot-model-guide')).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: /Configure models/i })
+    ).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Loading models...' })
+    ).toBeDisabled()
+    expect(screen.getByRole('textbox')).toBeEnabled()
+  })
+
+  it('switches the model mid-conversation without clearing the thread or the focus context', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          createSSEBody([
+            'event: delta\ndata: "Reply."\n\n',
+            'event: done\ndata: "Reply."\n\n',
+          ]),
+          { status: 200 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    renderPanel({
+      models: [
+        usableModel,
+        {
+          id: 'deepseek',
+          name: 'DeepSeek',
+          provider: 'deepseek',
+          enabled: true,
+          usable: true,
+        },
+        {
+          id: 'no-key',
+          name: 'No Key',
+          provider: 'qwen',
+          enabled: true,
+          usable: false,
+        },
+      ],
+    })
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'first' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getAllByText('Reply.')).toHaveLength(1))
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toMatchObject({
+      message: 'first',
+      model_id: 'deepseek',
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek' }))
+    const options = within(screen.getByRole('listbox')).getAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual([
+      'DeepSeek',
+      'OpenAI',
+    ])
+    fireEvent.click(options[1])
+    expect(screen.getByRole('button', { name: 'OpenAI' })).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: 'second' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    const [firstBody, secondBody] = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse(String(init.body))
+    )
+    expect(firstBody.model_id).toBe('deepseek')
+    expect(secondBody.model_id).toBe('openai')
+    expect(secondBody.workspace_context).toEqual(firstBody.workspace_context)
+    expect(secondBody.workspace_context).toEqual(traderAFocus)
+    expect(screen.getByText('first')).toBeInTheDocument()
+    expect(screen.getByText('second')).toBeInTheDocument()
+    expect(localStorage.getItem('nofxi:selectedModel:u-1')).toBe('openai')
+  })
+
+  it('disables the model picker while a reply streams and re-enables it for the next turn', async () => {
+    let resolveStream: ((res: Response) => void) | undefined
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveStream = resolve
+        })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    renderPanel()
+
+    const trigger = screen.getByRole('button', { name: 'OpenAI' })
+    expect(trigger).toBeEnabled()
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'streaming turn' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => expect(trigger).toBeDisabled())
+    fireEvent.click(trigger)
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    resolveStream?.(
+      new Response(
+        createSSEBody([
+          'event: delta\ndata: "Done streaming."\n\n',
+          'event: done\ndata: "Done streaming."\n\n',
+        ]),
+        { status: 200 }
+      )
+    )
+
+    await waitFor(() => expect(trigger).toBeEnabled())
+    expect(screen.getByText('Done streaming.')).toBeInTheDocument()
+  })
+
+  it('surfaces a failed backend clear with a Retry that posts /clear again', async () => {
+    localStorage.setItem(
+      'nofxi-agent-chat:u-1',
+      JSON.stringify([
+        { id: 'old-1', role: 'user', text: 'old question', time: '12:00' },
+      ])
+    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'server down' }), { status: 500 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ response: 'cleared' }), { status: 200 })
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    renderPanel()
+    expect(await screen.findByText('old question')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear chat' }))
+
+    expect(screen.queryByText('old question')).toBeNull()
+    expect(localStorage.getItem('nofxi-agent-chat:u-1')).toBeNull()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      "Couldn't clear the conversation on the server: server down"
+    )
+
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    const clearBodies = fetchMock.mock.calls
+      .filter(([url]) => url === '/api/agent/chat')
+      .map(([, init]) => JSON.parse(String(init.body)))
+    expect(clearBodies).toEqual([
+      { message: '/clear', lang: 'en' },
+      { message: '/clear', lang: 'en' },
+    ])
   })
 })

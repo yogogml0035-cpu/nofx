@@ -1,7 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
-import { Bookmark, Sparkles, Trash2, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  Bookmark,
+  Loader2,
+  Sparkles,
+  Trash2,
+  TriangleAlert,
+  X,
+} from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
-import type { AIModel, WorkspaceCopilotSlotProps } from '../../types'
+import { ROUTES } from '../../router/paths'
+import type {
+  AIModel,
+  WorkspaceCopilotSlotProps,
+  WorkspaceFocusContext,
+} from '../../types'
 import { ChatInput, type ChatInputHandle } from '../agent/ChatInput'
 import { renderMessageContent } from '../agent/MessageRenderer'
 import { UserPreferencesPanel } from '../agent/UserPreferencesPanel'
@@ -17,6 +30,149 @@ export interface WorkspaceCopilotPanelProps extends WorkspaceCopilotSlotProps {
   onRetryModels: () => void
 }
 
+interface QuickPromptItem {
+  label: string
+  prompt: string
+}
+
+function quickPromptMode(
+  hasTraders: boolean,
+  focusDetached: boolean,
+  focusContext: WorkspaceFocusContext
+): 'onboarding' | 'trader' | 'overview' {
+  if (!hasTraders) return 'onboarding'
+  if (
+    !focusDetached &&
+    focusContext.view_mode === 'trader' &&
+    Boolean(focusContext.trader_id)
+  ) {
+    return 'trader'
+  }
+  return 'overview'
+}
+
+function getQuickPrompts(
+  mode: 'onboarding' | 'trader' | 'overview',
+  language: Language
+): QuickPromptItem[] {
+  if (mode === 'onboarding') {
+    return [
+      {
+        label: t('workspace.quickPromptOnboardSetupLabel', language),
+        prompt: t('workspace.quickPromptOnboardSetupPrompt', language),
+      },
+      {
+        label: t('workspace.quickPromptOnboardConfigLabel', language),
+        prompt: t('workspace.quickPromptOnboardConfigPrompt', language),
+      },
+      {
+        label: t('workspace.quickPromptOnboardStrategyLabel', language),
+        prompt: t('workspace.quickPromptOnboardStrategyPrompt', language),
+      },
+    ]
+  }
+  if (mode === 'trader') {
+    return [
+      {
+        label: t('workspace.quickPromptAnalyzeLabel', language),
+        prompt: t('workspace.quickPromptAnalyzePrompt', language),
+      },
+      {
+        label: t('workspace.quickPromptWhyNoOrderLabel', language),
+        prompt: t('workspace.quickPromptWhyNoOrderPrompt', language),
+      },
+      {
+        label: t('workspace.quickPromptProtectionLabel', language),
+        prompt: t('workspace.quickPromptProtectionPrompt', language),
+      },
+      {
+        label: t('workspace.quickPromptTuneStrategyLabel', language),
+        prompt: t('workspace.quickPromptTuneStrategyPrompt', language),
+      },
+    ]
+  }
+  return [
+    {
+      label: t('workspace.quickPromptCompareLabel', language),
+      prompt: t('workspace.quickPromptComparePrompt', language),
+    },
+    {
+      label: t('workspace.quickPromptAlertsLabel', language),
+      prompt: t('workspace.quickPromptAlertsPrompt', language),
+    },
+    {
+      label: t('workspace.quickPromptExposureLabel', language),
+      prompt: t('workspace.quickPromptExposurePrompt', language),
+    },
+    {
+      label: t('workspace.quickPromptOptimizeLabel', language),
+      prompt: t('workspace.quickPromptOptimizePrompt', language),
+    },
+  ]
+}
+
+function ModelGuide({
+  state,
+  locked,
+  language,
+  onRetry,
+}: {
+  state: ModelsState
+  locked: boolean
+  language: Language
+  onRetry: () => void
+}) {
+  const navigate = useNavigate()
+  if (state === 'loading') {
+    return (
+      <div
+        data-testid="copilot-model-guide"
+        role="status"
+        className="flex items-center gap-2 border-b border-[#e3eaf6] px-3 py-2 text-xs text-nofx-text-muted"
+      >
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#295be8]" />
+        {t('workspace.copilotModelsLoading', language)}
+      </div>
+    )
+  }
+  const hint =
+    state === 'error'
+      ? t('workspace.copilotModelsErrorHint', language)
+      : locked
+        ? t('workspace.copilotModelLockHint', language)
+        : t('workspace.copilotModelUnavailableHint', language)
+  return (
+    <div
+      data-testid="copilot-model-guide"
+      role="status"
+      className="flex items-start gap-2 border-b border-[#f1dfb8] bg-[#fffaf0] px-3 py-2 text-xs text-[#7a4f0a]"
+    >
+      <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#b7791f]" />
+      <div className="min-w-0 flex-1">
+        <p>{hint}</p>
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => navigate(`${ROUTES.settings}?tab=models`)}
+            className="rounded-md bg-[#295be8] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#204bc4]"
+          >
+            {t('workspace.copilotGoConfigureModels', language)}
+          </button>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-md border border-[var(--line)] bg-white px-2.5 py-1 text-[11px] font-semibold text-nofx-text-main hover:bg-[#f4f7fc]"
+          >
+            {state === 'error'
+              ? t('workspace.copilotRetry', language)
+              : t('workspace.copilotRecheckModels', language)}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function WorkspaceCopilotPanel({
   open,
   onOpenChange,
@@ -28,6 +184,7 @@ export function WorkspaceCopilotPanel({
   language,
   models,
   modelsState,
+  onRetryModels,
 }: WorkspaceCopilotPanelProps) {
   const [preferencesOpen, setPreferencesOpen] = useState(false)
 
@@ -45,9 +202,16 @@ export function WorkspaceCopilotPanel({
     focusDetached,
     setFocusDetached,
     setDraftText,
+    usableModels,
+    selectedModelId,
+    selectModel,
+    locked,
+    showModelGuide,
     sendMessage,
     handleStopStream,
     handleClearChat,
+    clearError,
+    retryClear,
     handleResolveProposal,
   } = useCopilotChat({
     focusContext,
@@ -59,6 +223,19 @@ export function WorkspaceCopilotPanel({
     modelsState,
     onFocusInput: () => chatInputRef.current?.focus(),
   })
+
+  const quickPrompts = useMemo(
+    () =>
+      getQuickPrompts(
+        quickPromptMode(hasTraders, focusDetached, focusContext),
+        language
+      ),
+    [focusContext, focusDetached, hasTraders, language]
+  )
+  const canSend = selectedModelId !== undefined
+  const clearFailure = clearError
+    ? t('workspace.copilotClearFailed', language, { message: clearError })
+    : undefined
 
   useEffect(() => {
     if (open && !prevOpenRef.current) {
@@ -155,6 +332,25 @@ export function WorkspaceCopilotPanel({
         </div>
       </div>
 
+      {clearFailure && (
+        <div
+          role="alert"
+          data-testid="copilot-clear-error"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[#f3d3cf] bg-[#fdf1f0] px-3.5 py-1.5 text-[11px] text-[#a53128]"
+        >
+          <span className="min-w-0 truncate" title={clearFailure}>
+            {clearFailure}
+          </span>
+          <button
+            type="button"
+            onClick={retryClear}
+            className="shrink-0 rounded px-1.5 py-0.5 font-semibold hover:bg-[#f8dcd9]"
+          >
+            {t('workspace.copilotRetry', language)}
+          </button>
+        </div>
+      )}
+
       {preferencesOpen && (
         <div
           ref={preferencesPopoverRef}
@@ -190,6 +386,22 @@ export function WorkspaceCopilotPanel({
             <p className="mt-1 max-w-[280px] text-xs leading-relaxed text-nofx-text-muted">
               {t('workspace.copilotEmptyDesc', language)}
             </p>
+            <div
+              data-testid="copilot-quick-prompts"
+              className="mt-4 flex flex-wrap items-center justify-center gap-1.5"
+            >
+              {quickPrompts.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  disabled={loading || !canSend}
+                  onClick={() => void sendMessage(item.prompt)}
+                  className="rounded-lg border border-[var(--line)] bg-white px-2.5 py-1 text-[11px] font-medium text-nofx-text-main transition-colors hover:border-[#c8d7fc] hover:bg-[#edf2ff] hover:text-[#295be8] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           <div className="space-y-4">
@@ -255,17 +467,6 @@ export function WorkspaceCopilotPanel({
         )}
       </div>
 
-      <CopilotFocusBar
-        focusContext={focusContext}
-        focusDetached={focusDetached}
-        hasTraders={hasTraders}
-        loading={loading}
-        language={language}
-        onDetachFocus={() => setFocusDetached(true)}
-        onRestoreFocus={() => setFocusDetached(false)}
-        onSelectPrompt={(prompt) => void sendMessage(prompt)}
-      />
-
       <ChatInput
         ref={chatInputRef}
         language={language}
@@ -274,6 +475,33 @@ export function WorkspaceCopilotPanel({
         onChange={setDraftText}
         onSend={(msg) => void sendMessage(msg)}
         onStop={handleStopStream}
+        locked={locked}
+        canSend={canSend}
+        header={
+          <CopilotFocusBar
+            focusContext={focusContext}
+            focusDetached={focusDetached}
+            language={language}
+            onDetachFocus={() => setFocusDetached(true)}
+            onRestoreFocus={() => setFocusDetached(false)}
+          />
+        }
+        notice={
+          showModelGuide ? (
+            <ModelGuide
+              state={modelsState}
+              locked={locked}
+              language={language}
+              onRetry={onRetryModels}
+            />
+          ) : undefined
+        }
+        modelPicker={{
+          models: usableModels,
+          selectedModelId,
+          onSelect: selectModel,
+          state: modelsState,
+        }}
       />
     </div>
   )

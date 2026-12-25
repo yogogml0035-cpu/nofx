@@ -749,7 +749,8 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
 
     expect(api.getModelConfigs).toHaveBeenCalled()
     expect(api.streamAgentChat).not.toHaveBeenCalled()
-    expect(screen.queryByText('Hello NOFXi')).toBeNull()
+    expect(useAgentChatStore.getState().messages).toEqual([])
+    expect(input).toHaveValue('Hello NOFXi')
   })
 
   it('exposes onRefreshScopes that revalidates targeted SWR scopes', async () => {
