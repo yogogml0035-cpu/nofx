@@ -26,7 +26,8 @@ func TestConcurrentCapabilityUpdatesPostgres(t *testing.T) {
 	}
 	port, _ := strconv.Atoi(os.Getenv("NOFX_TEST_PG_PORT"))
 	if port == 0 {
-		port = 5432
+		// Same disposable instance as TestTraderSchemaAddsPromptBudgetColumnsPostgres.
+		port = 15437
 	}
 	st, err := NewWithConfig(DBConfig{
 		Type:     DBTypePostgres,
