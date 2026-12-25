@@ -167,10 +167,11 @@ func (a *Agent) activeTurnContext(userID int64) context.Context {
 // writes the final user-facing reply itself.
 //
 // Once a turn client is bound the turn never falls back to the legacy routing
-// stack: a first-round model failure is returned as an error and an empty
-// first-round reply gets the interrupted reply, so a bound model can never be
-// swapped for the keyword fallback. handled=false is reserved for a missing
-// turn client.
+// stack: a first-round model or protocol failure is returned as an error and
+// an empty first-round reply gets the interrupted reply, so the failure
+// reaches the user (who can switch protocol or model) instead of being
+// retried without tools through the legacy router. handled=false is reserved
+// for a missing turn client.
 func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID int64, lang, text string, onEvent func(event, data string)) (string, bool, error) {
 	client, err := a.turnAIClient(ctx)
 	if err != nil {
