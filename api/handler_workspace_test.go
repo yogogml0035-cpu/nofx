@@ -16,6 +16,7 @@ import (
 
 	"nofx/auth"
 	"nofx/manager"
+	"nofx/mcp"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/types"
@@ -73,6 +74,7 @@ func newWorkspaceAPITestEnv(t *testing.T) (*Server, string, string) {
 		require.NoError(t, st.GormDB().Create(&store.AIModel{
 			ID: "model-" + u, UserID: u, Name: "Model " + u, Provider: "deepseek",
 			Enabled: true, APIKey: "sk-test", CustomModelName: "deepseek-chat",
+			APIProtocol: string(mcp.DefaultAPIProtocol("deepseek")),
 		}).Error)
 		cfg := store.GetDefaultStrategyConfig("zh")
 		cfg.CoinSource.StaticCoins = []string{"BTCUSDT"}
