@@ -1716,6 +1716,21 @@ export const translations = {
       copilotStopped: 'Stopped the current response.',
       copilotNoResponse: 'No response received.',
       copilotClosePreferences: 'Close preferences',
+      copilotNoUsableModel: 'No usable model configured',
+      copilotModelsLoading: 'Loading models...',
+      copilotModelsLoadFailed: "Couldn't load models",
+      copilotModelLockHint:
+        'NOFXi is locked until you enable a model with valid credentials.',
+      copilotModelUnavailableHint:
+        'The backend rejected the selected model. Check the list again or configure another model.',
+      copilotModelsErrorHint:
+        "The model list didn't load, so NOFXi can't send yet.",
+      copilotGoConfigureModels: 'Configure models',
+      copilotRecheckModels: 'Check again',
+      copilotRetry: 'Retry',
+      copilotClearFailed:
+        "Couldn't clear the conversation on the server: {message}",
+      copilotModelList: 'Available models',
       quickPromptAnalyzeLabel: 'Analyze setup',
       quickPromptAnalyzePrompt:
         "Analyze this trader's current status, open positions, and latest decisions.",
@@ -3418,6 +3433,19 @@ export const translations = {
       copilotStopped: '已中止当前回复。',
       copilotNoResponse: '未收到回复。',
       copilotClosePreferences: '关闭偏好面板',
+      copilotNoUsableModel: '未配置可用模型',
+      copilotModelsLoading: '正在加载模型...',
+      copilotModelsLoadFailed: '模型列表加载失败',
+      copilotModelLockHint:
+        '未配置可用模型，NOFXi 已锁定。请先启用一个带有效凭证的模型。',
+      copilotModelUnavailableHint:
+        '后端拒绝了当前选中的模型，请重新检查列表或配置其他模型。',
+      copilotModelsErrorHint: '模型列表加载失败，暂时无法发起对话。',
+      copilotGoConfigureModels: '去配置模型',
+      copilotRecheckModels: '重新检查',
+      copilotRetry: '重试',
+      copilotClearFailed: '清空对话失败：{message}',
+      copilotModelList: '可用模型',
       quickPromptAnalyzeLabel: '分析当前局势',
       quickPromptAnalyzePrompt:
         '结合当前交易员的状态、持仓与最新决策，分析当前局势并给出建议。',
