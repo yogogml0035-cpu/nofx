@@ -28,8 +28,7 @@ import (
 type Agent struct {
 	traderManager  *manager.TraderManager
 	store          *store.Store
-	aiClient       mcp.AIClient
-	aiClientPinned bool
+	pinnedAIClient mcp.AIClient // test-only pin; production binds the client per turn in ctx
 	turnHTTPClient *http.Client // transport for per-turn model requests; nil keeps mcp's default
 	config         *Config
 	sentinel       *Sentinel
@@ -80,8 +79,7 @@ func New(tm *manager.TraderManager, st *store.Store, cfg *Config, logger *slog.L
 }
 
 func (a *Agent) SetAIClient(c mcp.AIClient) {
-	a.aiClient = c
-	a.aiClientPinned = c != nil
+	a.pinnedAIClient = c
 }
 
 // SetTurnHTTPClient overrides the transport used for per-turn model requests.
@@ -102,15 +100,15 @@ func WithTurnAIClient(ctx context.Context, c mcp.AIClient) context.Context {
 }
 
 // turnAIClient resolves the client for this turn: the request-scoped value
-// first, then the test-only pin written by SetAIClient.
+// first, then the test-only pin.
 func (a *Agent) turnAIClient(ctx context.Context) (mcp.AIClient, error) {
 	if ctx != nil {
 		if c, ok := ctx.Value(turnAIClientContextKey{}).(mcp.AIClient); ok && c != nil {
 			return c, nil
 		}
 	}
-	if a != nil && a.aiClientPinned && a.aiClient != nil {
-		return a.aiClient, nil
+	if a != nil && a.pinnedAIClient != nil {
+		return a.pinnedAIClient, nil
 	}
 	return nil, errNoTurnAIClient
 }
@@ -223,9 +221,9 @@ func (a *Agent) PrepareTurn(ctx context.Context, storeUserID string, req *ChatRe
 	}
 
 	turn.Kind = TurnConversational
-	// shortcut: the SetAIClient pin skips the store gate for legacy tests only, 05b removes the pin with the legacy readers.
-	if a.aiClientPinned && a.aiClient != nil {
-		turn.AIClient = a.aiClient
+	// shortcut: a pinned test client skips the store gate; production never pins.
+	if a.pinnedAIClient != nil {
+		turn.AIClient = a.pinnedAIClient
 		return turn, nil
 	}
 	client, err := a.resolveTurnAIClient(turn.StoreUserID, turn.ModelID)
