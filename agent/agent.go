@@ -336,20 +336,10 @@ func newModelAIClient(model *store.AIModel, httpClient *http.Client) mcp.AIClien
 	return client
 }
 
-// providerEnvAPIKey mirrors the env fallback inside store's Usable() so a model
-// that is usable only through its provider env var still gets a credential.
+// providerEnvAPIKey reads the env fallback through store's single source so a
+// model that is usable only through its provider env var still gets a credential.
 func providerEnvAPIKey(provider string) string {
-	envKeyByProvider := map[string]string{
-		"deepseek": "DEEPSEEK_API_KEY",
-		"openai":   "OPENAI_API_KEY",
-		"claude":   "ANTHROPIC_API_KEY",
-		"gemini":   "GEMINI_API_KEY",
-		"grok":     "XAI_API_KEY",
-		"kimi":     "MOONSHOT_API_KEY",
-		"minimax":  "MINIMAX_API_KEY",
-		"qwen":     "DASHSCOPE_API_KEY",
-	}
-	if envKey, ok := envKeyByProvider[provider]; ok {
+	if envKey := store.ProviderAPIKeyEnvVar(provider); envKey != "" {
 		return strings.TrimSpace(os.Getenv(envKey))
 	}
 	return ""
