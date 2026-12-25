@@ -237,6 +237,20 @@ func (s *AIModelStore) Get(userID, modelID string) (*AIModel, error) {
 	return nil, gorm.ErrRecordNotFound
 }
 
+// GetOwned retrieves a model strictly owned by userID. Unlike Get it never
+// falls back to the "default" user, so ownership gates cannot be satisfied by
+// another user's row.
+func (s *AIModelStore) GetOwned(userID, modelID string) (*AIModel, error) {
+	if modelID == "" {
+		return nil, fmt.Errorf("model ID cannot be empty")
+	}
+	var model AIModel
+	if err := s.db.Where("user_id = ? AND id = ?", userID, modelID).First(&model).Error; err != nil {
+		return nil, err
+	}
+	return &model, nil
+}
+
 // ErrAmbiguousModelProvider means a legacy provider slug matches more than one
 // configured model row; callers must ask for the exact id instead of guessing.
 var ErrAmbiguousModelProvider = errors.New("model provider slug matches multiple configured models")
@@ -366,12 +380,14 @@ func hasUsableAPIKey(model AIModel) bool {
 	return envKey != "" && strings.TrimSpace(os.Getenv(envKey)) != ""
 }
 
-// ModelCapabilityUpdate carries optional capability fields. A nil pointer means
-// "keep the stored value" (updates) or "use the database default" (creates);
-// an explicit zero/negative value is rejected so a bad form can never persist.
+// ModelCapabilityUpdate carries optional model fields: the capability pair and
+// the wire protocol. A nil pointer means "keep the stored value" (updates) or
+// "use the default" (creates); an explicit zero/negative capability value or
+// an invalid protocol is rejected so a bad form can never persist.
 type ModelCapabilityUpdate struct {
 	ContextWindow   *int
 	MaxOutputTokens *int
+	APIProtocol     *string
 }
 
 // Update updates AI model, creates if not exists
@@ -455,6 +471,20 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 		}
 		normalizedEffort = normalized
 	}
+	// The same contract holds for the protocol: omitted keeps the stored value
+	// on an existing row and takes the provider default on a new one. An
+	// explicit value is validated against the row's provider before anything
+	// is written.
+	protocol := ""
+	if capability.APIProtocol != nil {
+		protocol = strings.TrimSpace(*capability.APIProtocol)
+	}
+	validateProtocol := func(provider string) error {
+		if capability.APIProtocol == nil {
+			return nil
+		}
+		return mcp.ValidateAPIProtocol(provider, mcp.APIProtocol(protocol))
+	}
 
 	// Validate capability updates for the create path. Existing rows are
 	// validated atomically by applyModelUpdates' conditional UPDATE: a plain
@@ -507,6 +537,9 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 		if explicitProvider != "" && !strings.EqualFold(strings.TrimSpace(existingModel.Provider), explicitProvider) {
 			return "", fmt.Errorf("model %q belongs to provider %q, not %q", existingModel.ID, existingModel.Provider, explicitProvider)
 		}
+		if err := validateProtocol(existingModel.Provider); err != nil {
+			return "", err
+		}
 		if err := s.applyModelUpdates(existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability); err != nil {
 			return "", err
 		}
@@ -530,6 +563,12 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 				provider = id
 			}
 		}
+	}
+	if err := validateProtocol(provider); err != nil {
+		return "", err
+	}
+	if capability.APIProtocol == nil {
+		protocol = string(mcp.DefaultAPIProtocol(provider))
 	}
 
 	// Try to get a sensible default name from an existing model with the same provider.
@@ -570,6 +609,7 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 		CustomAPIURL:    customAPIURL,
 		CustomModelName: customModelName,
 		ReasoningEffort: normalizedEffort,
+		APIProtocol:     protocol,
 	}
 	if capability.ContextWindow != nil {
 		newModel.ContextWindow = *capability.ContextWindow
@@ -608,9 +648,12 @@ func (s *AIModelStore) applyModelUpdates(existing *AIModel, name string, enabled
 	if apiKey != "" {
 		updates["api_key"] = crypto.EncryptedString(apiKey)
 	}
+	if capability.APIProtocol != nil {
+		updates["api_protocol"] = strings.TrimSpace(*capability.APIProtocol)
+	}
 
 	if capability.ContextWindow == nil && capability.MaxOutputTokens == nil {
-		return s.db.Model(existing).Updates(updates).Error
+		return s.db.Model(&AIModel{}).Where("user_id = ? AND id = ?", existing.UserID, existing.ID).Updates(updates).Error
 	}
 
 	return s.db.Transaction(func(tx *gorm.DB) error {
@@ -679,6 +722,7 @@ func (s *AIModelStore) Create(userID, id, name, provider string, enabled bool, a
 		APIKey:          crypto.EncryptedString(apiKey),
 		CustomAPIURL:    customAPIURL,
 		ReasoningEffort: DefaultReasoningEffort,
+		APIProtocol:     string(mcp.DefaultAPIProtocol(provider)),
 	}
 	// Use FirstOrCreate to ignore if already exists
 	return s.db.Where("id = ?", id).FirstOrCreate(model).Error

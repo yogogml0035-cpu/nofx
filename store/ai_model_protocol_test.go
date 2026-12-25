@@ -142,3 +142,150 @@ func TestAIModelProtocolMigrationBackfillsLegacyRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(mcp.APIProtocolOpenAIChatCompletions), inserted.APIProtocol)
 }
+
+func newProtocolStore(t *testing.T) *Store {
+	t.Helper()
+	st, err := New(filepath.Join(t.TempDir(), "protocol.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func TestAIModelProtocolCreateDefaultsByProvider(t *testing.T) {
+	st := newProtocolStore(t)
+	cases := []struct {
+		id, provider string
+		want         mcp.APIProtocol
+	}{
+		{"openai", "openai", mcp.APIProtocolOpenAIResponses},
+		{"claude", "claude", mcp.APIProtocolAnthropicMessages},
+		{"deepseek", "deepseek", mcp.APIProtocolOpenAIChatCompletions},
+	}
+	for _, tc := range cases {
+		id, err := st.AIModel().UpsertWithProvider("user-1", tc.id, tc.provider, tc.provider, true, "sk-"+tc.id, "", "m", "", ModelCapabilityUpdate{})
+		require.NoError(t, err)
+		stored, err := st.AIModel().GetOwned("user-1", id)
+		require.NoError(t, err)
+		assert.Equal(t, string(tc.want), stored.APIProtocol, tc.provider)
+	}
+
+	// The plain Create path writes the same default.
+	require.NoError(t, st.AIModel().Create("user-1", "qwen-row", "Qwen", "qwen", true, "sk-qwen", ""))
+	stored, err := st.AIModel().GetOwned("user-1", "qwen-row")
+	require.NoError(t, err)
+	assert.Equal(t, string(mcp.APIProtocolOpenAIChatCompletions), stored.APIProtocol)
+}
+
+func TestAIModelProtocolUpdateKeepsStoredWhenOmitted(t *testing.T) {
+	st := newProtocolStore(t)
+	explicit := string(mcp.APIProtocolOpenAIChatCompletions)
+	_, err := st.AIModel().UpsertWithProvider("user-1", "openai", "openai", "OpenAI", true, "sk", "", "gpt", "", ModelCapabilityUpdate{APIProtocol: &explicit})
+	require.NoError(t, err)
+
+	// Omitted through every update entry point: the stored protocol stays.
+	require.NoError(t, st.AIModel().Update("user-1", "user-1_openai", false, "", "", "", ""))
+	require.NoError(t, st.AIModel().UpdateWithName("user-1", "user-1_openai", "", true, "", "", "", ""))
+	require.NoError(t, st.AIModel().UpdateWithNameAndCapability("user-1", "user-1_openai", "", true, "", "", "", "", ModelCapabilityUpdate{}))
+	stored, err := st.AIModel().GetOwned("user-1", "user-1_openai")
+	require.NoError(t, err)
+	assert.Equal(t, explicit, stored.APIProtocol)
+
+	// An explicit value replaces it.
+	switched := string(mcp.APIProtocolOpenAIResponses)
+	require.NoError(t, st.AIModel().UpdateWithNameAndCapability("user-1", "user-1_openai", "", true, "", "", "", "", ModelCapabilityUpdate{APIProtocol: &switched}))
+	stored, err = st.AIModel().GetOwned("user-1", "user-1_openai")
+	require.NoError(t, err)
+	assert.Equal(t, switched, stored.APIProtocol)
+}
+
+func TestAIModelProtocolRejectsInvalidWithoutWriting(t *testing.T) {
+	st := newProtocolStore(t)
+	_, err := st.AIModel().UpsertWithProvider("user-1", "openai", "openai", "OpenAI", true, "sk-openai", "", "gpt", "", ModelCapabilityUpdate{})
+	require.NoError(t, err)
+	_, err = st.AIModel().UpsertWithProvider("user-1", "claude", "claude", "Claude", true, "sk-claude", "", "opus", "", ModelCapabilityUpdate{})
+	require.NoError(t, err)
+	openaiBefore, err := st.AIModel().GetOwned("user-1", "user-1_openai")
+	require.NoError(t, err)
+	claudeBefore, err := st.AIModel().GetOwned("user-1", "user-1_claude")
+	require.NoError(t, err)
+
+	cases := []struct {
+		name, id, provider, protocol string
+	}{
+		{"empty", "user-1_openai", "openai", ""},
+		{"unknown", "user-1_openai", "openai", "openai_legacy"},
+		{"anthropic on openai", "user-1_openai", "openai", string(mcp.APIProtocolAnthropicMessages)},
+		{"responses on claude", "user-1_claude", "claude", string(mcp.APIProtocolOpenAIResponses)},
+		{"chat on claude", "user-1_claude", "claude", string(mcp.APIProtocolOpenAIChatCompletions)},
+		{"anthropic on a new deepseek row", "deepseek", "deepseek", string(mcp.APIProtocolAnthropicMessages)},
+		{"unknown on a new deepseek row", "deepseek", "deepseek", "grpc"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			protocol := tc.protocol
+			_, err := st.AIModel().UpsertWithProvider("user-1", tc.id, tc.provider, "", true, "sk-changed", "", "m-changed", "",
+				ModelCapabilityUpdate{APIProtocol: &protocol})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "api_protocol")
+		})
+	}
+
+	// Existing rows keep every field; a rejected create leaves no row.
+	openaiAfter, err := st.AIModel().GetOwned("user-1", "user-1_openai")
+	require.NoError(t, err)
+	assert.Equal(t, openaiBefore.APIProtocol, openaiAfter.APIProtocol)
+	assert.Equal(t, openaiBefore.APIKey, openaiAfter.APIKey)
+	assert.Equal(t, openaiBefore.CustomModelName, openaiAfter.CustomModelName)
+	claudeAfter, err := st.AIModel().GetOwned("user-1", "user-1_claude")
+	require.NoError(t, err)
+	assert.Equal(t, claudeBefore.APIProtocol, claudeAfter.APIProtocol)
+	assert.Equal(t, claudeBefore.APIKey, claudeAfter.APIKey)
+	_, err = st.AIModel().GetOwned("user-1", "user-1_deepseek")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestGetOwnedNeverFallsBackToDefaultUser(t *testing.T) {
+	st := newProtocolStore(t)
+	require.NoError(t, st.AIModel().Create("default", "shared", "Shared", "openai", true, "sk", ""))
+
+	// Get keeps its documented cross-user fallback for existing callers.
+	viaGet, err := st.AIModel().Get("user-1", "shared")
+	require.NoError(t, err)
+	assert.Equal(t, "default", viaGet.UserID)
+
+	// GetOwned is strictly owner-scoped.
+	_, err = st.AIModel().GetOwned("user-1", "shared")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	owned, err := st.AIModel().GetOwned("default", "shared")
+	require.NoError(t, err)
+	assert.Equal(t, "shared", owned.ID)
+	_, err = st.AIModel().GetOwned("default", "")
+	require.Error(t, err)
+
+	// Delete is owner-scoped too: another user cannot remove the row.
+	require.Error(t, st.AIModel().Delete("user-1", "shared"))
+	_, err = st.AIModel().GetOwned("default", "shared")
+	require.NoError(t, err)
+}
+
+// applyModelUpdates is only reachable with a target resolved under the same
+// user, so the user_id predicate is defense in depth. This guards it with a
+// forged target through the package-private seam.
+func TestApplyModelUpdatesIsOwnerScoped(t *testing.T) {
+	st := newProtocolStore(t)
+	require.NoError(t, st.AIModel().Create("default", "m1", "M1", "openai", true, "sk", ""))
+
+	require.NoError(t, st.AIModel().applyModelUpdates(&AIModel{ID: "m1", UserID: "user-1"}, "Hijacked", false, "", "", "", "", ModelCapabilityUpdate{}))
+	stored, err := st.AIModel().GetOwned("default", "m1")
+	require.NoError(t, err)
+	assert.Equal(t, "M1", stored.Name)
+	assert.True(t, stored.Enabled)
+
+	contextWindow := 200_000
+	err = st.AIModel().applyModelUpdates(&AIModel{ID: "m1", UserID: "user-1"}, "Hijacked", false, "", "", "", "", ModelCapabilityUpdate{ContextWindow: &contextWindow})
+	require.ErrorIs(t, err, ErrModelCapabilityConflict)
+	stored, err = st.AIModel().GetOwned("default", "m1")
+	require.NoError(t, err)
+	assert.Equal(t, "M1", stored.Name)
+	assert.Equal(t, DefaultContextWindow, stored.ContextWindow)
+}
