@@ -28,8 +28,7 @@ import (
 type Agent struct {
 	traderManager  *manager.TraderManager
 	store          *store.Store
-	aiClient       mcp.AIClient
-	aiClientPinned bool
+	pinnedAIClient mcp.AIClient // test-only pin; production binds the client per turn in ctx
 	turnHTTPClient *http.Client // transport for per-turn model requests; nil keeps mcp's default
 	config         *Config
 	sentinel       *Sentinel
@@ -80,8 +79,7 @@ func New(tm *manager.TraderManager, st *store.Store, cfg *Config, logger *slog.L
 }
 
 func (a *Agent) SetAIClient(c mcp.AIClient) {
-	a.aiClient = c
-	a.aiClientPinned = c != nil
+	a.pinnedAIClient = c
 }
 
 // SetTurnHTTPClient overrides the transport used for per-turn model requests.
@@ -102,15 +100,15 @@ func WithTurnAIClient(ctx context.Context, c mcp.AIClient) context.Context {
 }
 
 // turnAIClient resolves the client for this turn: the request-scoped value
-// first, then the test-only pin written by SetAIClient.
+// first, then the test-only pin.
 func (a *Agent) turnAIClient(ctx context.Context) (mcp.AIClient, error) {
 	if ctx != nil {
 		if c, ok := ctx.Value(turnAIClientContextKey{}).(mcp.AIClient); ok && c != nil {
 			return c, nil
 		}
 	}
-	if a != nil && a.aiClientPinned && a.aiClient != nil {
-		return a.aiClient, nil
+	if a != nil && a.pinnedAIClient != nil {
+		return a.pinnedAIClient, nil
 	}
 	return nil, errNoTurnAIClient
 }
@@ -223,9 +221,9 @@ func (a *Agent) PrepareTurn(ctx context.Context, storeUserID string, req *ChatRe
 	}
 
 	turn.Kind = TurnConversational
-	// shortcut: the SetAIClient pin skips the store gate for legacy tests only, 05b removes the pin with the legacy readers.
-	if a.aiClientPinned && a.aiClient != nil {
-		turn.AIClient = a.aiClient
+	// shortcut: a pinned test client skips the store gate; production never pins.
+	if a.pinnedAIClient != nil {
+		turn.AIClient = a.pinnedAIClient
 		return turn, nil
 	}
 	client, err := a.resolveTurnAIClient(turn.StoreUserID, turn.ModelID)
@@ -909,34 +907,6 @@ func (a *Agent) handleStatus(storeUserID, L string) string {
 	return fmt.Sprintf(a.msg(L, "status"), rc, tc, wc, ai, time.Now().Format("2006-01-02 15:04:05"))
 }
 
-// noAIFallback — when no AI is available, still try to be useful.
-func (a *Agent) noAIFallback(storeUserID, lang, text string) (string, error) {
-	upper := strings.ToUpper(text)
-
-	// Try to provide market data directly
-	for _, sym := range []string{"BTC", "ETH", "SOL", "BNB", "XRP", "DOGE"} {
-		if strings.Contains(upper, sym) {
-			md, err := market.GetWithTimeframes(sym+"USDT", []string{"5m", "4h"}, "5m", 20)
-			if err == nil {
-				return fmt.Sprintf("📊 *%s/USDT*\n\n%s\n\n💡 配置 AI 模型后我能给你更深度的分析。发送 *开始配置* 开始。", sym, assistantMarketSummary(md)), nil
-			}
-		}
-	}
-
-	// Check if asking about positions/balance
-	if strings.Contains(text, "持仓") || strings.Contains(upper, "POSITION") {
-		return a.queryPositionsDirect(storeUserID, lang)
-	}
-	if strings.Contains(text, "余额") || strings.Contains(upper, "BALANCE") {
-		return a.queryBalancesDirect(storeUserID, lang)
-	}
-
-	if lang == "zh" {
-		return "🤖 我是 NOFXi。配置 AI 模型后我就能理解你的任何问题——分析股票、制定策略、管理交易。\n\n现在可用：\n• 加密货币实时行情（试试「BTC」）\n• `/status` 查看系统状态\n• `/clear` 清空当前对话记忆\n\n发送 *开始配置* 配置 AI 模型。", nil
-	}
-	return "🤖 I'm NOFXi. Configure an AI model and I can understand anything — analyze stocks, build strategies, manage trades.\n\nAvailable now:\n• Crypto real-time data (try 'BTC')\n• `/status` to check system status\n• `/clear` to clear the current conversation memory\n\nSend *setup* to configure AI.", nil
-}
-
 func (a *Agent) aiServiceFailure(lang string, err error) (string, error) {
 	reason := "unknown error"
 	if err != nil {
@@ -1011,90 +981,6 @@ func aiServiceFailureGuidance(lang, reason string) string {
 		return "This is not a missing-model issue. The active model provider more likely hit rate limiting or gateway throttling. Check the provider quota, rate-limit policy, and gateway status, then retry."
 	}
 	return "This is not a missing-model issue. The active model provider more likely returned an API error, authentication failure, timeout, or insufficient-balance response. Please check the active model API and try again."
-}
-
-func (a *Agent) queryPositionsDirect(storeUserID, L string) (string, error) {
-	if a.traderManager == nil {
-		return a.msg(L, "no_traders"), nil
-	}
-	if a.store == nil {
-		return a.msg(L, "no_traders"), nil
-	}
-	traderConfigs, err := a.store.Trader().List(storeUserID)
-	if err != nil {
-		return a.msg(L, "no_traders"), nil
-	}
-	var sb strings.Builder
-	sb.WriteString("📊 *Positions*\n\n")
-	hasAny := false
-	for _, traderCfg := range traderConfigs {
-		if strings.TrimSpace(traderCfg.ID) == "" {
-			continue
-		}
-		t, err := a.traderManager.GetTrader(traderCfg.ID)
-		if err != nil {
-			continue
-		}
-		positions, err := t.GetPositions()
-		if err != nil {
-			continue
-		}
-		for _, p := range positions {
-			size := toFloat(p["size"])
-			if size == 0 {
-				continue
-			}
-			hasAny = true
-			pnl := toFloat(p["unrealizedPnl"])
-			e := "🟢"
-			if pnl < 0 {
-				e = "🔴"
-			}
-			tid := traderCfg.ID
-			if len(tid) > 8 {
-				tid = tid[:8]
-			}
-			sb.WriteString(fmt.Sprintf("%s *%s* %s — $%.2f | Trader: %s\n", e, p["symbol"], p["side"], pnl, tid))
-		}
-	}
-	if !hasAny {
-		return a.msg(L, "no_positions"), nil
-	}
-	return sb.String(), nil
-}
-
-func (a *Agent) queryBalancesDirect(storeUserID, L string) (string, error) {
-	if a.traderManager == nil {
-		return a.msg(L, "no_traders"), nil
-	}
-	if a.store == nil {
-		return a.msg(L, "no_traders"), nil
-	}
-	traderConfigs, err := a.store.Trader().List(storeUserID)
-	if err != nil {
-		return a.msg(L, "no_traders"), nil
-	}
-	var sb strings.Builder
-	sb.WriteString("💰 *Balance*\n\n")
-	for _, traderCfg := range traderConfigs {
-		if strings.TrimSpace(traderCfg.ID) == "" {
-			continue
-		}
-		t, err := a.traderManager.GetTrader(traderCfg.ID)
-		if err != nil {
-			continue
-		}
-		info, err := t.GetAccountInfo()
-		if err != nil {
-			continue
-		}
-		tid := traderCfg.ID
-		if len(tid) > 8 {
-			tid = tid[:8]
-		}
-		sb.WriteString(fmt.Sprintf("*%s* (%s): $%.2f\n", t.GetName(), tid, toFloat(info["total_equity"])))
-	}
-	return sb.String(), nil
 }
 
 func (a *Agent) handleSignal(sig Signal) {

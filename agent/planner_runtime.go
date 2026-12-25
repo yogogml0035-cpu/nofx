@@ -840,7 +840,8 @@ func (a *Agent) thinkAndAct(ctx context.Context, storeUserID string, userID int6
 		}
 		// Not handled — fall through to the legacy routing stack.
 	}
-	if a.aiClient != nil {
+	_, clientErr := a.turnAIClient(turnCtx)
+	if clientErr == nil {
 		if answer, ok, err := a.tryLLMIntentRoute(turnCtx, storeUserID, userID, lang, text, nil); ok || err != nil {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 		}
@@ -849,19 +850,16 @@ func (a *Agent) thinkAndAct(ctx context.Context, storeUserID string, userID int6
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 		}
 	}
-	if a.aiClient == nil {
+	if clientErr != nil {
 		if !a.hasAnyActiveContext(userID) {
 			if answer, ok, err := a.tryStatePriorityPath(turnCtx, storeUserID, userID, lang, text, nil); ok || err != nil {
 				return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 			}
 		}
-		if answer, ok := a.tryDirectAnswer(turnCtx, userID, lang, text, nil); ok {
-			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
-		}
 		if answer, ok := a.tryHardSkill(turnCtx, storeUserID, userID, lang, text, nil); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
 		}
-		return a.noAIFallback(storeUserID, lang, text)
+		return "", clientErr
 	}
 	answer, err := a.runPlannedAgent(turnCtx, storeUserID, userID, lang, text, nil)
 	return a.maybeAppendResumePrompt(userID, lang, text, answer), err
@@ -882,7 +880,8 @@ func (a *Agent) thinkAndActStream(ctx context.Context, storeUserID string, userI
 		}
 		// Not handled — fall through to the legacy routing stack.
 	}
-	if a.aiClient != nil {
+	_, clientErr := a.turnAIClient(turnCtx)
+	if clientErr == nil {
 		if answer, ok, err := a.tryLLMIntentRoute(turnCtx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
 			answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
 			return answer, err
@@ -893,21 +892,17 @@ func (a *Agent) thinkAndActStream(ctx context.Context, storeUserID string, userI
 			return answer, err
 		}
 	}
-	if a.aiClient == nil {
+	if clientErr != nil {
 		if !a.hasAnyActiveContext(userID) {
 			if answer, ok, err := a.tryStatePriorityPath(turnCtx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
 				answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
 				return answer, err
 			}
 		}
-		if answer, ok := a.tryDirectAnswer(turnCtx, userID, lang, text, onEvent); ok {
-			answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
-			return answer, nil
-		}
 		if answer, ok := a.tryHardSkill(turnCtx, storeUserID, userID, lang, text, onEvent); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
 		}
-		return a.noAIFallback(storeUserID, lang, text)
+		return "", clientErr
 	}
 	answer, err := a.runPlannedAgent(turnCtx, storeUserID, userID, lang, text, onEvent)
 	return a.maybeAppendResumePrompt(userID, lang, text, answer), err
@@ -1294,7 +1289,7 @@ func (a *Agent) resolveExecutionStateTurn(ctx context.Context, userID int64, lan
 	if isInstantDirectReplyText(text) {
 		return unifiedFlowDecision{Intent: "instant_reply"}, executionFlowExtractionResult{Intent: "instant_reply"}
 	}
-	if a.aiClient != nil {
+	if _, err := a.turnAIClient(ctx); err == nil {
 		result := a.extractExecutionStateContinuationWithLLM(ctx, userID, lang, state, text)
 		if decision := unifiedFlowDecisionFromIntent(result.Intent, result.TargetSnapshotID); decision.Intent != "" {
 			return decision, result
@@ -1325,7 +1320,7 @@ func unifiedFlowDecisionFromIntent(intent, targetSnapshotID string) unifiedFlowD
 
 func (a *Agent) replyToActiveFlowInstantReply(ctx context.Context, userID int64, lang, text string, onEvent func(event, data string)) string {
 	a.suspendActiveContexts(userID, lang)
-	if a.aiClient != nil {
+	if _, err := a.turnAIClient(ctx); err == nil {
 		if answer, ok := a.tryDirectAnswer(ctx, userID, lang, text, onEvent); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer)
 		}
@@ -1337,8 +1332,9 @@ func (a *Agent) replyToActiveFlowInstantReply(ctx context.Context, userID int64,
 }
 
 func (a *Agent) handoffFromActiveFlow(ctx context.Context, storeUserID string, userID int64, lang, text, targetSnapshotID string, onEvent func(event, data string)) (string, bool, error) {
+	_, clientErr := a.turnAIClient(ctx)
 	if a.suspendAndTryRestoreSuspendedTask(userID, lang, text, targetSnapshotID) {
-		if a.aiClient != nil {
+		if clientErr == nil {
 			return a.tryMinimalBrain(ctx, storeUserID, userID, lang, text, onEvent)
 		}
 		return a.tryStatePriorityPath(ctx, storeUserID, userID, lang, text, onEvent)
@@ -1349,7 +1345,7 @@ func (a *Agent) handoffFromActiveFlow(ctx context.Context, storeUserID string, u
 	if answer, ok := a.tryDirectAnswer(ctx, userID, lang, text, onEvent); ok {
 		return a.maybeAppendResumePrompt(userID, lang, text, answer), true, nil
 	}
-	if a.aiClient == nil {
+	if clientErr != nil {
 		if a.tryRestoreSuspendedTaskAfterSwitch(userID, text, "") {
 			if answer, ok := a.tryHardSkill(ctx, storeUserID, userID, lang, text, onEvent); ok {
 				return answer, true, nil
@@ -1358,15 +1354,15 @@ func (a *Agent) handoffFromActiveFlow(ctx context.Context, storeUserID string, u
 		if answer, ok := a.tryHardSkill(ctx, storeUserID, userID, lang, text, onEvent); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), true, nil
 		}
-		answer, err := a.noAIFallback(storeUserID, lang, text)
-		return a.maybeAppendResumePrompt(userID, lang, text, answer), true, err
+		return "", true, clientErr
 	}
 	answer, err := a.runPlannedAgent(ctx, storeUserID, userID, lang, text, onEvent)
 	return a.maybeAppendResumePrompt(userID, lang, text, answer), true, err
 }
 
 func (a *Agent) extractExecutionStateContinuationWithLLM(ctx context.Context, userID int64, lang string, state ExecutionState, text string) executionFlowExtractionResult {
-	if a == nil || a.aiClient == nil || strings.TrimSpace(text) == "" {
+	client, err := a.turnAIClient(ctx)
+	if err != nil || strings.TrimSpace(text) == "" {
 		return executionFlowExtractionResult{}
 	}
 	recentConversationCtx := a.buildRecentConversationContext(userID, text)
@@ -1403,7 +1399,7 @@ Return JSON with this exact shape:
 {"intent":"continue|switch|cancel|instant_reply","target_snapshot_id":"","fields":{},"reason":""}`
 	stageCtx, cancel := withPlannerStageTimeout(ctx, directReplyTimeout)
 	defer cancel()
-	raw, err := a.aiClient.CallWithRequest(&mcp.Request{
+	raw, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),
@@ -1514,7 +1510,7 @@ func (a *Agent) classifySkillSessionInput(ctx context.Context, userID int64, lan
 			}
 		}
 	}
-	if a != nil && a.aiClient != nil {
+	if _, err := a.turnAIClient(ctx); err == nil {
 		if decision := a.classifySkillSessionIntentWithLLM(ctx, userID, lang, session, text); decision != "" {
 			return decision
 		}
@@ -1672,7 +1668,8 @@ func shouldInterruptSkillSessionByExplicitDomainMention(session skillSession, te
 }
 
 func (a *Agent) classifySkillSessionIntentWithLLM(ctx context.Context, userID int64, lang string, session skillSession, text string) string {
-	if a == nil || a.aiClient == nil {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
 		return ""
 	}
 	if !shouldUseLLMSkillSessionClassifier(session, text) {
@@ -1703,7 +1700,7 @@ func (a *Agent) classifySkillSessionIntentWithLLM(ctx context.Context, userID in
 	)
 	stageCtx, cancel := withPlannerStageTimeout(ctx, directReplyTimeout)
 	defer cancel()
-	raw, err := a.aiClient.CallWithRequest(&mcp.Request{
+	raw, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),
@@ -1717,7 +1714,8 @@ func (a *Agent) classifySkillSessionIntentWithLLM(ctx context.Context, userID in
 }
 
 func (a *Agent) classifyExecutionStateIntentWithLLM(ctx context.Context, userID int64, lang string, state ExecutionState, text string) string {
-	if a == nil || a.aiClient == nil {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
 		return ""
 	}
 	if strings.TrimSpace(text) == "" || isExplicitFlowAbort(text) || isYesReply(text) || isNoReply(text) || shouldResetExecutionStateForNewAttempt(text, state) {
@@ -1741,7 +1739,7 @@ func (a *Agent) classifyExecutionStateIntentWithLLM(ctx context.Context, userID 
 	)
 	stageCtx, cancel := withPlannerStageTimeout(ctx, directReplyTimeout)
 	defer cancel()
-	raw, err := a.aiClient.CallWithRequest(&mcp.Request{
+	raw, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),
@@ -1846,7 +1844,7 @@ func (a *Agent) classifyExecutionStateInput(ctx context.Context, userID int64, l
 	if isYesReply(text) || isNoReply(text) || shouldResetExecutionStateForNewAttempt(text, state) {
 		return "continue"
 	}
-	if a != nil && a.aiClient != nil {
+	if _, err := a.turnAIClient(ctx); err == nil {
 		if decision := a.classifyExecutionStateIntentWithLLM(ctx, userID, lang, state, text); decision != "" {
 			return decision
 		}
@@ -2131,7 +2129,8 @@ func (a *Agent) tryResumeSuspendedTask(userID int64, lang, text string) (string,
 }
 
 func (a *Agent) tryRestoreSuspendedTaskWithLLM(ctx context.Context, userID int64, lang, text string) bool {
-	if a == nil || a.aiClient == nil || strings.TrimSpace(text) == "" {
+	client, err := a.turnAIClient(ctx)
+	if err != nil || strings.TrimSpace(text) == "" {
 		return false
 	}
 	snapshots := a.SnapshotManager(userID).List()
@@ -2155,7 +2154,7 @@ Return JSON with this exact shape:
 
 	stageCtx, cancel := withPlannerStageTimeout(ctx, directReplyTimeout)
 	defer cancel()
-	raw, err := a.aiClient.CallWithRequest(&mcp.Request{
+	raw, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),
@@ -2340,7 +2339,8 @@ func looksLikeNewTopLevelIntent(text string) bool {
 }
 
 func (a *Agent) tryDirectAnswer(ctx context.Context, userID int64, lang, text string, onEvent func(event, data string)) (string, bool) {
-	if a.aiClient == nil {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
 		return "", false
 	}
 
@@ -2389,7 +2389,7 @@ Return JSON with this exact shape:
 	stageCtx, cancel := withPlannerStageTimeout(ctx, directReplyTimeout)
 	defer cancel()
 
-	raw, err := a.aiClient.CallWithRequest(&mcp.Request{
+	raw, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),
@@ -2738,6 +2738,10 @@ type nextStepDecision struct {
 }
 
 func (a *Agent) decideNextStep(ctx context.Context, userID int64, lang string, state ExecutionState) (nextStepDecision, error) {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
+		return nextStepDecision{}, err
+	}
 	toolDefs, _ := json.Marshal(plannerToolsForText(state.Goal))
 	obsJSON, _ := json.Marshal(buildObservationContext(state))
 	recentlyFetchedJSON, _ := json.Marshal(buildRecentlyFetchedData(state, time.Now().UTC()))
@@ -2794,7 +2798,7 @@ Return JSON with this exact shape:
 	defer cancel()
 
 	startedAt := time.Now()
-	raw, err := a.aiClient.CallWithRequest(&mcp.Request{
+	raw, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),
@@ -2931,6 +2935,10 @@ func (a *Agent) buildRecentConversationContext(userID int64, currentUserText str
 }
 
 func (a *Agent) createExecutionPlan(ctx context.Context, userID int64, lang, userText string, state ExecutionState) (executionPlan, error) {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
+		return executionPlan{}, err
+	}
 	toolDefs, _ := json.Marshal(plannerToolsForText(userText))
 	currentTurnCtx := a.buildCurrentTurnContext(userID, lang, userText)
 	activeTaskCtx := a.buildActiveTaskStateContext(userID, lang)
@@ -3001,7 +3009,7 @@ Rules:
 	defer cancel()
 
 	startedAt := time.Now()
-	resp, err := a.aiClient.CallWithRequest(&mcp.Request{
+	resp, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),
@@ -3420,6 +3428,10 @@ func parseRFC3339(value string) time.Time {
 }
 
 func (a *Agent) replanAfterStep(ctx context.Context, userID int64, lang string, state ExecutionState, completedStep PlanStep) (replannerDecision, error) {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
+		return replannerDecision{}, err
+	}
 	obsJSON, _ := json.Marshal(buildObservationContext(state))
 	stepsJSON, _ := json.Marshal(state.Steps)
 	systemPrompt := prependNOFXiAdvisorPreamble(`You are the replanning module for NOFXi.
@@ -3447,7 +3459,7 @@ Rules:
 	defer cancel()
 
 	startedAt := time.Now()
-	raw, err := a.aiClient.CallWithRequest(&mcp.Request{
+	raw, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),
@@ -3738,12 +3750,16 @@ func (a *Agent) redirectPlannerStrategyCreateStep(storeUserID string, userID int
 }
 
 func (a *Agent) executeReasonStep(ctx context.Context, userID int64, lang, goal string, state ExecutionState, step PlanStep) (string, error) {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
+		return "", err
+	}
 	obsJSON, _ := json.Marshal(buildObservationContext(state))
 	stageCtx, cancel := withPlannerStageTimeout(ctx, plannerReasonTimeout)
 	defer cancel()
 
 	startedAt := time.Now()
-	resp, err := a.aiClient.CallWithRequest(&mcp.Request{
+	resp, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage("You are the reasoning module for NOFXi. Return one short paragraph only. No markdown, no bullet list."),
 			mcp.NewUserMessage(fmt.Sprintf("Language: %s\nGoal: %s\nReasoning task: %s\nObservations JSON: %s\nPersistent preferences: %s\nTask state: %s", lang, goal, step.Instruction, string(obsJSON), a.buildPersistentPreferencesContext(userID), buildTaskStateContext(a.getTaskState(userID)))),
@@ -3758,6 +3774,10 @@ func (a *Agent) executeReasonStep(ctx context.Context, userID int64, lang, goal 
 }
 
 func (a *Agent) generateFinalPlanResponse(ctx context.Context, storeUserID string, userID int64, lang string, state ExecutionState, instruction string) (string, error) {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
+		return "", err
+	}
 	if instruction == "" {
 		instruction = "Provide the best possible final response to the user based on the finished execution."
 	}
@@ -3767,7 +3787,7 @@ func (a *Agent) generateFinalPlanResponse(ctx context.Context, storeUserID strin
 	stageCtx, cancel := withPlannerStageTimeout(ctx, plannerFinalTimeout)
 	defer cancel()
 	startedAt := time.Now()
-	resp, err := a.aiClient.CallWithRequest(&mcp.Request{
+	resp, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(finalPlanResponseSystemPrompt(lang)),
 			mcp.NewUserMessage(fmt.Sprintf("Goal: %s\nInstruction: %s\nRecent conversation:\n%s\nTool results:\n%s\nPreferences:\n%s", state.Goal, instruction, defaultIfEmpty(conversationCtx, "(first message)"), obsSummary, a.buildPersistentPreferencesContext(userID))),
@@ -3986,6 +4006,10 @@ func (a *Agent) thinkAndActLegacy(ctx context.Context, userID int64, lang, text 
 }
 
 func (a *Agent) thinkAndActLegacyWithStore(ctx context.Context, storeUserID string, userID int64, lang, text string, onEvent func(event, data string)) (string, error) {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
+		return "", err
+	}
 	systemPrompt := a.buildSystemPromptForStoreUser(lang, storeUserID)
 	enrichment := a.gatherContext(storeUserID, text)
 	preferencesCtx := a.buildPersistentPreferencesContext(userID)
@@ -4033,10 +4057,10 @@ func (a *Agent) thinkAndActLegacyWithStore(ctx context.Context, storeUserID stri
 			Ctx:        ctx,
 		}
 
-		resp, err := a.aiClient.CallWithRequestFull(req)
+		resp, err := client.CallWithRequestFull(req)
 		if err != nil {
 			if round == 0 {
-				plainResp, plainErr := a.aiClient.CallWithRequest(&mcp.Request{Messages: messages, Ctx: ctx})
+				plainResp, plainErr := client.CallWithRequest(&mcp.Request{Messages: messages, Ctx: ctx})
 				if plainErr != nil {
 					a.logger.Warn("legacy AI plain fallback failed", "error", plainErr, "user_id", userID)
 					if answer, ok, fallbackErr := a.tryDeterministicFallbackAfterAIServiceFailure(ctx, userID, lang, text, onEvent); ok || fallbackErr != nil {
@@ -4119,7 +4143,7 @@ func (a *Agent) thinkAndActLegacyWithStore(ctx context.Context, storeUserID stri
 		}
 	}
 
-	finalResp, err := a.aiClient.CallWithRequest(&mcp.Request{Messages: messages, Ctx: ctx})
+	finalResp, err := client.CallWithRequest(&mcp.Request{Messages: messages, Ctx: ctx})
 	if err != nil {
 		a.logger.Warn("legacy AI final response failed", "error", err, "user_id", userID)
 		if answer, ok, fallbackErr := a.tryDeterministicFallbackAfterAIServiceFailure(ctx, userID, lang, text, onEvent); ok || fallbackErr != nil {

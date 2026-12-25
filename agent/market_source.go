@@ -5,7 +5,6 @@ package agent
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -154,32 +153,3 @@ func buildMarketSnapshot(symbol, interval string, ticker market.GateTicker, metr
 	return string(out)
 }
 
-// assistantMarketSummary 无 AI 兜底时的简洁行情摘要（数据来自 Gate 多周期取数）。
-func assistantMarketSummary(data *market.Data) string {
-	if data == nil {
-		return ""
-	}
-	funding := "n/a"
-	if data.FundingRate != nil {
-		funding = fmt.Sprintf("%.4f%%", *data.FundingRate*100)
-	}
-	return fmt.Sprintf(
-		"Price: $%s | 1h: %+.2f%% | 4h: %+.2f%% | RSI7: %.1f | EMA20: %s | MACD: %.6f | Funding: %s",
-		formatAssistantPrice(data.CurrentPrice), data.PriceChange1h, data.PriceChange4h, data.CurrentRSI7,
-		formatAssistantPrice(data.CurrentEMA20), data.CurrentMACD, funding)
-}
-
-// formatAssistantPrice 按价格量级选择小数位（旧 market.Format 的动态精度）：
-// <0.0001 用 8 位、<0.01 用 6 位、<1 用 4 位，其余 2 位。
-func formatAssistantPrice(price float64) string {
-	switch {
-	case price > 0 && price < 0.0001:
-		return fmt.Sprintf("%.8f", price)
-	case price > 0 && price < 0.01:
-		return fmt.Sprintf("%.6f", price)
-	case price > 0 && price < 1:
-		return fmt.Sprintf("%.4f", price)
-	default:
-		return fmt.Sprintf("%.2f", price)
-	}
-}
