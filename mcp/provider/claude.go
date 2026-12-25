@@ -71,7 +71,7 @@ func (c *ClaudeClient) SetAPIKey(apiKey, customURL, customModel string) {
 		c.Log.Infof("🔧 [MCP] Claude API Key: %s...%s", apiKey[:4], apiKey[len(apiKey)-4:])
 	}
 	if customURL != "" {
-		c.BaseURL = customURL
+		c.SetBaseURL(customURL)
 		c.Log.Infof("🔧 [MCP] Claude BaseURL: %s", customURL)
 	}
 	if customModel != "" {
@@ -88,6 +88,9 @@ func (c *ClaudeClient) SetAuthHeader(h http.Header) {
 
 // BuildUrl targets /messages instead of /chat/completions.
 func (c *ClaudeClient) BuildUrl() string {
+	if c.UseFullURL {
+		return c.BaseURL
+	}
 	return fmt.Sprintf("%s/messages", c.BaseURL)
 }
 
@@ -284,9 +287,9 @@ func (c *ClaudeClient) ParseMCPResponse(body []byte) (string, error) {
 // response envelope.
 func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, error) {
 	var raw struct {
-		ID      string `json:"id"`
+		ID      string            `json:"id"`
 		Content []json.RawMessage `json:"content"`
-		Usage struct {
+		Usage   struct {
 			InputTokens              int `json:"input_tokens"`
 			OutputTokens             int `json:"output_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`

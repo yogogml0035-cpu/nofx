@@ -54,7 +54,7 @@ func (c *MiniMaxClient) SetAPIKey(apiKey string, customURL string, customModel s
 		c.Log.Infof("🔧 [MCP] MiniMax API Key: %s...%s", apiKey[:4], apiKey[len(apiKey)-4:])
 	}
 	if customURL != "" {
-		c.BaseURL = customURL
+		c.SetBaseURL(customURL)
 		c.Log.Infof("🔧 [MCP] MiniMax using custom BaseURL: %s", customURL)
 	} else {
 		c.Log.Infof("🔧 [MCP] MiniMax using default BaseURL: %s", c.BaseURL)

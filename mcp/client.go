@@ -201,17 +201,16 @@ func NewClient(opts ...ClientOption) AIClient {
 func (client *Client) SetAPIKey(apiKey, apiURL, customModel string) {
 	client.Provider = ProviderCustom
 	client.APIKey = apiKey
-
-	// Check if URL ends with #, if so use full URL (without appending /chat/completions)
-	if strings.HasSuffix(apiURL, "#") {
-		client.BaseURL = strings.TrimSuffix(apiURL, "#")
-		client.UseFullURL = true
-	} else {
-		client.BaseURL = apiURL
-		client.UseFullURL = false
-	}
-
+	client.SetBaseURL(apiURL)
 	client.Model = customModel
+}
+
+// SetBaseURL stores the endpoint and applies the shared "#" rule: a trailing
+// "#" marks a complete URL, so BuildUrl returns it verbatim instead of
+// appending the protocol path. Every provider's SetAPIKey goes through here.
+func (client *Client) SetBaseURL(apiURL string) {
+	client.BaseURL = strings.TrimSuffix(apiURL, "#")
+	client.UseFullURL = strings.HasSuffix(apiURL, "#")
 }
 
 func (client *Client) SetTimeout(timeout time.Duration) {
