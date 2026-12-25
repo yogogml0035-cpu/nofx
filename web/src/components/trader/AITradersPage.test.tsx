@@ -131,9 +131,13 @@ describe('AITradersPage model protocol', () => {
     ])
     render(<AITradersPage />)
 
-    const [modelButton] = await screen.findAllByRole('button', { name: /OpenAI/ })
+    const [modelButton] = await screen.findAllByRole('button', {
+      name: /OpenAI/,
+    })
     fireEvent.click(modelButton)
-    fireEvent.click(await screen.findByRole('button', { name: 'Responses API' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Responses API' })
+    )
     fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
 
     await waitFor(() => expect(api.updateModelConfigs).toHaveBeenCalledTimes(1))
