@@ -8,6 +8,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -80,6 +81,30 @@ func New(tm *manager.TraderManager, st *store.Store, cfg *Config, logger *slog.L
 func (a *Agent) SetAIClient(c mcp.AIClient) {
 	a.aiClient = c
 	a.aiClientPinned = c != nil
+}
+
+type turnAIClientContextKey struct{}
+
+var errNoTurnAIClient = errors.New("no AI client is bound to this turn")
+
+// WithTurnAIClient binds the client that serves exactly one turn. The client is
+// built per request and never shared across requests.
+func WithTurnAIClient(ctx context.Context, c mcp.AIClient) context.Context {
+	return context.WithValue(ctx, turnAIClientContextKey{}, c)
+}
+
+// turnAIClient resolves the client for this turn: the request-scoped value
+// first, then the test-only pin written by SetAIClient.
+func (a *Agent) turnAIClient(ctx context.Context) (mcp.AIClient, error) {
+	if ctx != nil {
+		if c, ok := ctx.Value(turnAIClientContextKey{}).(mcp.AIClient); ok && c != nil {
+			return c, nil
+		}
+	}
+	if a != nil && a.aiClientPinned && a.aiClient != nil {
+		return a.aiClient, nil
+	}
+	return nil, errNoTurnAIClient
 }
 
 func (a *Agent) ensureHistory() {
