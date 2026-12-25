@@ -151,6 +151,7 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/statistics', 'statistics.json'],
   ['GET', '/api/my-traders', 'traders.json'],
   ['GET', '/api/traders', 'traders.json'],
+  ['GET', '/api/workspace/summary', 'workspace/summary.json'],
   ['GET', /^\/api\/traders\/[^/]+\/config$/, 'trader-config.json'],
   ['GET', /^\/api\/traders\/[^/]+\/public-config$/, 'trader-config.json'],
   ['GET', /^\/api\/traders\/[^/]+\/grid-risk$/, 'grid-risk.json'],
