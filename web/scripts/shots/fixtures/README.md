@@ -9,9 +9,12 @@ screenshots; they are not accounts, credentials, or market data. The shapes foll
 Fixture files are raw backend response bodies. The app's HTTP client adds the
 `{ success, data }` envelope itself.
 
-`models.json` carries the `api_protocol` / `usable` pair of `GET /api/models`
-(Claude is enabled without a key, so `usable: false`), and `supported-models.json`
+`models.json` carries the `api_protocol` / `usable` pair of `GET /api/models`.
+OpenAI and the long-named DeepSeek row are `usable: true`; Claude and T01 Synthetic
+Model are enabled without a key, so `usable: false`. `supported-models.json`
 mirrors `GET /api/supported-models`, including each provider's `default_api_protocol`.
+`../fixtures-no-model/` holds a `models.json` where every row is unusable; a probe
+overlays it on this directory for the no-model state.
 
 `traders.json` contains one stopped trader (`is_running: false`). `system-config.json` (named to avoid the repo-wide `config.json` ignore rule)
 reports `initialized: true`, so the mock cannot render the first-run `/setup` page;

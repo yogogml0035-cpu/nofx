@@ -2,6 +2,8 @@
 /* global URL, console, localStorage, process, window */
 // Capture full-page NOFX screenshots at 1440x900 (--viewport WxH overrides).
 // Mock mode intercepts **/api/** and serves JSON fixtures; no backend is needed.
+// Each capture records console.error and pageerror entries in manifest.json
+// and manifest.md; any entry is a warning and fails the run.
 //
 // npm --prefix web run shots -- \
 //   --base-url http://127.0.0.1:3102 \
@@ -377,6 +379,15 @@ async function registerUser(page, baseUrl, email, password, setupToken) {
 }
 
 async function capture(page, spec, baseUrl, outDir, lang) {
+  const consoleErrors = []
+  const pageErrors = []
+  const onConsole = (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text())
+  }
+  const onPageError = (error) => pageErrors.push(String(error))
+  page.on('console', onConsole)
+  page.on('pageerror', onPageError)
+
   await page.goto(`${baseUrl}${spec.path}`, {
     waitUntil: 'domcontentloaded',
     timeout: 30000,
@@ -424,6 +435,10 @@ async function capture(page, spec, baseUrl, outDir, lang) {
     warnings.push('heading looks like a loading state')
   if (finalPath === '/login' && spec.expected !== '/login')
     warnings.push('landed on login page')
+  page.off('console', onConsole)
+  page.off('pageerror', onPageError)
+  if (consoleErrors.length) warnings.push(`${consoleErrors.length} console.error`)
+  if (pageErrors.length) warnings.push(`${pageErrors.length} pageerror`)
 
   return {
     key: spec.key,
@@ -437,6 +452,8 @@ async function capture(page, spec, baseUrl, outDir, lang) {
     file,
     expectedFinalPath: spec.expected ?? null,
     warnings,
+    consoleErrors,
+    pageErrors,
   }
 }
 
@@ -463,7 +480,22 @@ function writeMarkdown(manifest) {
       `- ${entry.method} ${entry.path} -> ${entry.status}${entry.fixture ? ` (${entry.fixture})` : ''}`
     )
   }
+  lines.push('', '## Console errors and page errors', '')
+  const noisy = manifest.captures.filter(
+    (shot) => shot.consoleErrors.length || shot.pageErrors.length
+  )
+  if (noisy.length === 0) lines.push('- none')
+  for (const shot of noisy) {
+    for (const text of shot.consoleErrors)
+      lines.push(`- ${shot.key}: console.error ${firstLine(text)}`)
+    for (const text of shot.pageErrors)
+      lines.push(`- ${shot.key}: pageerror ${firstLine(text)}`)
+  }
   return `${lines.join('\n')}\n`
+}
+
+function firstLine(text) {
+  return String(text).split('\n')[0].replaceAll('|', '/')
 }
 
 async function main() {
@@ -609,6 +641,14 @@ async function main() {
     network,
     unmatched,
     notFound,
+    consoleErrorCount: captures.reduce(
+      (sum, shot) => sum + shot.consoleErrors.length,
+      0
+    ),
+    pageErrorCount: captures.reduce(
+      (sum, shot) => sum + shot.pageErrors.length,
+      0
+    ),
   }
   await writeFile(
     path.join(outDir, 'manifest.json'),
