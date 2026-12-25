@@ -212,7 +212,7 @@ func (s *Server) setupRoutes() {
 			s.route(protected, "GET", "/server-ip", "Get server public IP (for exchange whitelist)", s.handleGetServerIP)
 
 			s.routeWithSchema(protected, "GET", "/workspace/summary", "Get authenticated workspace overview across user's traders and open positions",
-				`Returns: {"traders":[...],"total_equity":<float>,"total_pnl":<float>,"running_count":<int>,"total_positions":<int>,"alert_count":<int>,"positions":[...]}`,
+				`Returns: {"traders":[{"trader_id":"<string>","exchange_id":"<string>","exchange_name":"<display name>","shared_account":<bool>,...}],"total_equity":<float, each exchange account counted once>,"total_pnl":<float, each exchange account counted once>,"equity_available":<bool, false when no account has a snapshot>,"account_count":<int, accounts with a snapshot; bound accounts when none has one>,"running_count":<int>,"total_positions":<int>,"alert_count":<int>,"positions":[...]}`,
 				s.handleWorkspaceSummary)
 			s.routeWithSchema(protected, "POST", "/workspace/equity-history-batch", "Batch get equity curves for the current user's traders",
 				`Body: {"trader_ids":["<optional trader_id list; omit for all owned traders>"],"hours":<int, optional; default 24, 0 for all>}`,
