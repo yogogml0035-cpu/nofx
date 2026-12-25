@@ -272,6 +272,61 @@ func TestResponsesMultiTurnToolConversationKeepsCallPairing(t *testing.T) {
 	}, input[2])
 }
 
+func TestResponsesBlankUpstreamArgumentsBecomeEmptyObject(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"resp_blank","status":"completed","output":[
+			{"type":"function_call","call_id":"call_blank","name":"get_time","arguments":""}
+		]}`)
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	resp, err := client.CallWithRequestFull(&Request{
+		Model:    "gpt-test",
+		Messages: []Message{NewUserMessage("what time is it")},
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.ToolCalls, 1)
+	assert.Equal(t, "call_blank", resp.ToolCalls[0].ID)
+	assert.Equal(t, "{}", resp.ToolCalls[0].Function.Arguments)
+}
+
+func TestResponsesBlankStoredArgumentsReachTheWireAsEmptyObject(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &gotBody))
+		_, _ = io.WriteString(w, responsesTextBody("final answer", "resp_blank_in"))
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	_, err := client.CallWithRequest(&Request{
+		Model: "gpt-test",
+		Messages: []Message{
+			NewUserMessage("what time is it"),
+			{Role: "assistant", ToolCalls: []ToolCall{{
+				ID:       "call_blank",
+				Type:     "function",
+				Function: ToolCallFunction{Name: "get_time", Arguments: ""},
+			}}},
+			{Role: "tool", ToolCallID: "call_blank", Content: `{"time":"12:00"}`},
+		},
+	})
+	require.NoError(t, err)
+
+	input, ok := gotBody["input"].([]any)
+	require.True(t, ok, "input must be an array: %#v", gotBody["input"])
+	require.Len(t, input, 3)
+	assert.Equal(t, map[string]any{
+		"type":      "function_call",
+		"call_id":   "call_blank",
+		"name":      "get_time",
+		"arguments": "{}",
+	}, input[1])
+}
+
 func TestResponsesToolChoiceStringsPassThrough(t *testing.T) {
 	for _, choice := range []string{"auto", "none", "required"} {
 		t.Run(choice, func(t *testing.T) {
