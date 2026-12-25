@@ -411,6 +411,10 @@ func (client *Client) BuildMCPRequestBody(systemPrompt, userPrompt string) map[s
 		}
 	}
 
+	if client.Cfg.Protocol == APIProtocolOpenAIResponses {
+		return client.responsesBodyFromSimpleMessages(messages)
+	}
+
 	// Build request body
 	requestBody := map[string]interface{}{
 		"model":    client.Model,
@@ -467,9 +471,26 @@ func ValidateLLMResponse(r *LLMResponse) error {
 	return fmt.Errorf("AI returned empty content (finish_reason=%s)", r.FinishReason)
 }
 
-// ParseMCPResponseFull parses the OpenAI-format response body and returns both
-// the text content and any tool calls.
+// ParseMCPResponseFull parses the response body with the configured protocol
+// and returns both the text content and any tool calls. An undeclared protocol
+// fails closed instead of being parsed as chat completions.
 func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
+	switch client.Cfg.Protocol {
+	case APIProtocolOpenAIResponses:
+		return client.parseResponsesResponse(body)
+	case APIProtocolOpenAIChatCompletions:
+		return client.parseChatCompletionsResponse(body)
+	case APIProtocolAnthropicMessages:
+		return nil, fmt.Errorf("api_protocol %q requires the Anthropic client", APIProtocolAnthropicMessages)
+	case "":
+		return nil, fmt.Errorf("api_protocol is empty: the model must declare openai_responses, openai_chat_completions or anthropic_messages")
+	default:
+		return nil, fmt.Errorf("unknown api_protocol %q", client.Cfg.Protocol)
+	}
+}
+
+// parseChatCompletionsResponse parses the OpenAI chat-completions envelope.
+func (client *Client) parseChatCompletionsResponse(body []byte) (*LLMResponse, error) {
 	var result struct {
 		ID      string `json:"id"`
 		Choices []struct {
@@ -549,7 +570,52 @@ func (client *Client) BuildUrl() string {
 	if client.UseFullURL {
 		return client.BaseURL
 	}
+	if client.Cfg.Protocol == APIProtocolOpenAIResponses {
+		return client.BaseURL + "/responses"
+	}
 	return fmt.Sprintf("%s/chat/completions", client.BaseURL)
+}
+
+// requireProtocol fails closed when the model row did not declare a wire
+// protocol. The provider name is never used to guess one: an empty or unknown
+// value is a configuration error, not a chat-completions default.
+func (client *Client) requireProtocol() error {
+	switch client.Cfg.Protocol {
+	case APIProtocolOpenAIResponses, APIProtocolOpenAIChatCompletions:
+		return nil
+	case APIProtocolAnthropicMessages:
+		// Only the Anthropic client speaks this protocol; the OpenAI-compatible
+		// base client must not silently fall back to chat completions.
+		if client.Hooks == client {
+			return fmt.Errorf("api_protocol %q requires the Anthropic client, not the OpenAI-compatible base client",
+				APIProtocolAnthropicMessages)
+		}
+		return nil
+	case "":
+		return fmt.Errorf("api_protocol is empty: the model must declare openai_responses, openai_chat_completions or anthropic_messages")
+	default:
+		return fmt.Errorf("unknown api_protocol %q", client.Cfg.Protocol)
+	}
+}
+
+// validateWireRequest rejects request shapes the configured protocol cannot
+// serialize. It runs before any HTTP attempt so a bad conversation never
+// reaches the wire.
+func (client *Client) validateWireRequest(req *Request) error {
+	if client.Cfg.Protocol == APIProtocolOpenAIResponses {
+		return validateResponsesRequest(req)
+	}
+	return nil
+}
+
+// requestOutputBudget is the per-request output cap: a Request may lower the
+// client's effective budget, never raise it.
+func (client *Client) requestOutputBudget(req *Request) int {
+	maxOut := client.MaxTokens
+	if req.MaxTokens != nil && *req.MaxTokens > 0 && *req.MaxTokens < maxOut {
+		maxOut = *req.MaxTokens
+	}
+	return maxOut
 }
 
 func (client *Client) BuildRequest(url string, jsonData []byte) (*http.Request, error) {
@@ -601,6 +667,10 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 
 // Call single AI API call (fixed flow, cannot be overridden)
 func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
+	if err := client.requireProtocol(); err != nil {
+		return "", err
+	}
+
 	// Print current AI configuration
 	client.Log.Infof("📡 [%s] Request AI Server: BaseURL: %s", client.String(), client.BaseURL)
 	client.Log.Debugf("[%s] UseFullURL: %v", client.String(), client.UseFullURL)
@@ -708,6 +778,12 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
 	}
+	if err := client.requireProtocol(); err != nil {
+		return "", err
+	}
+	if err := client.validateWireRequest(req); err != nil {
+		return "", err
+	}
 
 	// If Model is not set in Request, use Client's Model
 	if req.Model == "" {
@@ -810,6 +886,12 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
 		return nil, fmt.Errorf("AI API key not set, please call SetAPIKey first")
+	}
+	if err := client.requireProtocol(); err != nil {
+		return nil, err
+	}
+	if err := client.validateWireRequest(req); err != nil {
+		return nil, err
 	}
 	if req.Model == "" {
 		req.Model = client.Model
@@ -939,6 +1021,16 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 
 // BuildRequestBodyFromRequest builds request body from Request object
 func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
+	if client.Cfg.Protocol == APIProtocolOpenAIResponses {
+		body, err := client.responsesRequestBody(req)
+		if err != nil {
+			// The public call paths validate before building, so this is only
+			// reachable by a direct caller; never emit a malformed wire body.
+			return map[string]any{}
+		}
+		return body
+	}
+
 	// Convert Message to API format — must use map[string]any to support
 	// tool-call messages (tool_calls, tool_call_id fields).
 	messages := make([]map[string]any, 0, len(req.Messages))
@@ -965,10 +1057,7 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 
 	// Context truncation happens in prepareRequestForContext before the body is
 	// built, so tool_call/tool_result groups stay paired for every provider.
-	maxOut := client.MaxTokens
-	if req.MaxTokens != nil && *req.MaxTokens > 0 && *req.MaxTokens < maxOut {
-		maxOut = *req.MaxTokens
-	}
+	maxOut := client.requestOutputBudget(req)
 
 	// Build basic request body
 	requestBody := map[string]interface{}{
@@ -1036,6 +1125,12 @@ func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) 
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set")
+	}
+	if err := client.requireProtocol(); err != nil {
+		return "", err
+	}
+	if err := client.validateWireRequest(req); err != nil {
+		return "", err
 	}
 	if req.Model == "" {
 		req.Model = client.Model
