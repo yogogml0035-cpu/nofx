@@ -56,7 +56,7 @@ func (qwenClient *QwenClient) SetAPIKey(apiKey string, customURL string, customM
 		qwenClient.Log.Infof("🔧 [MCP] Qwen API Key: %s...%s", apiKey[:4], apiKey[len(apiKey)-4:])
 	}
 	if customURL != "" {
-		qwenClient.BaseURL = customURL
+		qwenClient.SetBaseURL(customURL)
 		qwenClient.Log.Infof("🔧 [MCP] Qwen using custom BaseURL: %s", customURL)
 	} else {
 		qwenClient.Log.Infof("🔧 [MCP] Qwen using default BaseURL: %s", qwenClient.BaseURL)

@@ -8,9 +8,9 @@ import "strings"
 //	low < medium < high < xhigh < max
 //
 // The value is provider-neutral on purpose. Each provider speaks its own
-// dialect: DeepSeek accepts the full scale (medium/xhigh collapse to high on
-// their side), OpenAI-compatible gateways stop at high, and Anthropic has no
-// reasoning_effort field at all and needs a thinking budget instead.
+// dialect: the OpenAI protocols send the level verbatim and Anthropic maps it
+// to a thinking budget. No level is silently capped or rewritten; a gateway
+// that rejects one returns the error to the caller.
 const (
 	// DefaultMaxOutputTokens is the completion/request cap used when a client
 	// has no explicit model max_output_tokens (raw clients, previews, tests).
@@ -35,45 +35,6 @@ func NormalizeReasoningEffort(value string) string {
 		return normalized
 	default:
 		return ""
-	}
-}
-
-// reasoningEffortFields returns the provider-native request fields for one
-// level. Providers that document only low/medium/high get deeper levels
-// collapsed to high so a valid UI choice never turns into a 400.
-func reasoningEffortFields(provider, effort string) map[string]any {
-	normalized := NormalizeReasoningEffort(effort)
-	if normalized == "" || provider == ProviderClaude {
-		return nil
-	}
-	if provider != ProviderDeepSeek && provider != ProviderCustom {
-		normalized = clampReasoningEffort(normalized, ReasoningEffortHigh)
-	}
-	return map[string]any{"reasoning_effort": normalized}
-}
-
-// clampReasoningEffort caps an effort level at ceiling while preserving order.
-func clampReasoningEffort(effort, ceiling string) string {
-	if reasoningEffortRank(effort) > reasoningEffortRank(ceiling) {
-		return ceiling
-	}
-	return effort
-}
-
-func reasoningEffortRank(effort string) int {
-	switch effort {
-	case ReasoningEffortLow:
-		return 1
-	case ReasoningEffortMedium:
-		return 2
-	case ReasoningEffortHigh:
-		return 3
-	case ReasoningEffortXHigh:
-		return 4
-	case ReasoningEffortMax:
-		return 5
-	default:
-		return 0
 	}
 }
 
@@ -187,10 +148,11 @@ func RaiseToEffortFloor(budget int, effort string) int {
 	return budget
 }
 
-// applyReasoningEffort writes the provider-native fields into an
-// OpenAI-compatible request body. Anthropic overrides this in its own client.
+// applyReasoningEffort writes the configured level verbatim into an
+// OpenAI-compatible chat-completions body. Anthropic overrides this with a
+// thinking budget in its own client.
 func (client *Client) applyReasoningEffort(body map[string]any) {
-	for key, value := range reasoningEffortFields(client.Provider, client.Cfg.ReasoningEffort) {
-		body[key] = value
+	if effort := NormalizeReasoningEffort(client.Cfg.ReasoningEffort); effort != "" {
+		body["reasoning_effort"] = effort
 	}
 }
