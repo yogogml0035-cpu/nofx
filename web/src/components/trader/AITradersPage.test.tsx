@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AITradersPage } from './AITradersPage'
 import { api } from '../../lib/api'
 import { httpClient } from '../../lib/httpClient'
-import type { TraderInfo } from '../../types'
+import type { AIModel, TraderInfo } from '../../types'
 
 // N2: the stop endpoint returns a localized InFlightOrderStopWarning; the page
 // must show it next to (not instead of) the "Stopped" toast. The start endpoint
@@ -103,6 +103,43 @@ beforeEach(() => {
     success: true,
     data: { strategies: [] },
   } as never)
+})
+
+describe('AITradersPage model protocol', () => {
+  it('forwards the switched api_protocol to the model update', async () => {
+    vi.mocked(api.getModelConfigs).mockResolvedValue([
+      {
+        id: 'openai_main',
+        name: 'OpenAI',
+        provider: 'openai',
+        enabled: true,
+        apiKey: 'sk-test',
+        api_protocol: 'openai_chat_completions',
+        usable: true,
+        reasoningEffort: 'low',
+        contextWindow: 128000,
+        maxOutputTokens: 8000,
+      } as AIModel,
+    ])
+    vi.mocked(api.getSupportedModels).mockResolvedValue([
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        provider: 'openai',
+        default_api_protocol: 'openai_responses',
+      } as never,
+    ])
+    render(<AITradersPage />)
+
+    const [modelButton] = await screen.findAllByRole('button', { name: /OpenAI/ })
+    fireEvent.click(modelButton)
+    fireEvent.click(await screen.findByRole('button', { name: 'Responses API' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
+
+    await waitFor(() => expect(api.updateModelConfigs).toHaveBeenCalledTimes(1))
+    const payload = vi.mocked(api.updateModelConfigs).mock.calls[0][0]
+    expect(payload.models.openai_main.api_protocol).toBe('openai_responses')
+  })
 })
 
 async function stopTraderThroughUI(language: 'zh' | 'en', warning?: string) {

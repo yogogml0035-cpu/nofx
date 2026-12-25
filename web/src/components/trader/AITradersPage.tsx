@@ -9,6 +9,7 @@ import type {
   Exchange,
   ExchangeAccountState,
   ReasoningEffort,
+  APIProtocol,
 } from '../../types'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
@@ -446,7 +447,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     customModelName?: string,
     reasoningEffort?: ReasoningEffort,
     contextWindow?: number,
-    maxOutputTokens?: number
+    maxOutputTokens?: number,
+    apiProtocol?: APIProtocol
   ) => {
     try {
       const existingModel = allModels?.find((m) => m.id === modelId)
@@ -472,6 +474,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
                     reasoningEffort || m.reasoningEffort || 'low',
                   contextWindow: contextWindow ?? m.contextWindow,
                   maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
+                  api_protocol: apiProtocol ?? m.api_protocol,
                   enabled: true,
                 }
               : m
@@ -485,6 +488,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           reasoningEffort: reasoningEffort || 'low',
           contextWindow: contextWindow ?? modelToUpdate.contextWindow,
           maxOutputTokens: maxOutputTokens ?? modelToUpdate.maxOutputTokens,
+          api_protocol: apiProtocol,
           enabled: true,
         }
         updatedModels = [...(allModels || []), newModel]
