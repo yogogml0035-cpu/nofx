@@ -149,6 +149,7 @@ export function useCopilotChat({
 
   useEffect(() => {
     setChosenModelId(readStoredModelId(effectiveUserId))
+    setClearError(undefined)
   }, [effectiveUserId])
 
   const selectedModelId = useMemo(

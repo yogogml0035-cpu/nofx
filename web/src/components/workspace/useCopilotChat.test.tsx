@@ -361,4 +361,19 @@ describe('useCopilotChat clear', () => {
     expect(api.clearAgentSession).toHaveBeenCalledTimes(2)
     expect(result.current.clearError).toBeUndefined()
   })
+
+  it('drops a failed-clear error when the account changes', async () => {
+    vi.mocked(api.clearAgentSession).mockRejectedValueOnce(
+      new Error('server down')
+    )
+    const { result, rerender } = renderChat()
+
+    act(() => result.current.handleClearChat())
+    await waitFor(() => expect(result.current.clearError).toBe('server down'))
+
+    h.user = { id: 'u-2', email: 'other@example.com' }
+    rerender({})
+
+    expect(result.current.clearError).toBeUndefined()
+  })
 })
