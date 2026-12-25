@@ -24,7 +24,7 @@
 
 ## 5. 集成门禁与端到端验收
 
-- [ ] 5.1 运行完整项目门禁与 OpenSpec 严格校验，确认前后端单测、构建、静态检查全部通过；验证：`openspec validate workspace-dedup-responses-nofxi --strict && make ci-local`。
+- [x] 5.1 运行完整项目门禁与 OpenSpec 严格校验，确认前后端单测、构建、静态检查全部通过；验证：`openspec validate workspace-dedup-responses-nofxi --strict && make ci-local`。
 - [ ] 5.2 在真实浏览器中完成四项用户场景的端到端视觉与行为验收（工作台总览同账户净值/盈亏去重与共享标识、OpenAI Responses API 恢复执行与 `max` 思考强度透传、NOFXi 一体化 Composer UI 与空态快捷提问收起、NOFXi 模型热切换与无可用模型锁定直达 `/settings?tab=models`）并留存截图证据；验证：记录可访问地址、测试步骤与截图结果。
 
 ## Workflow follow-up
