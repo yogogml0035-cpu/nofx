@@ -23,7 +23,7 @@
 - **NOFXi 显式模型绑定、对话热切换与无模型硬门禁**：
   - `GET /api/models` 统一暴露与后端一致的可用性判定（`usable`），前端 NOFXi 仅列出当前用户已启用且带可用凭证的模型，按用户 ID 在 `localStorage` 记忆上次选择，失效自动回落或进入禁用态。
   - `POST /api/agent/chat` 与 `POST /api/agent/chat/stream` 新增必填 `model_id`（`/clear` 除外），后端严格校验归属当前用户、已启用且凭证可用，按每次请求构造独立 `mcp.AIClient` 经 `context.Context` 注入调用链，支持对话中途随时切换模型且保留上下文历史。
-  - **BREAKING**：彻底删除 `Agent` 生产路径上全局共享可变 `a.aiClient` 自动盲选（`EnsureAIClient` / `ensureAIClientForStoreUser` / `loadAIClientFromStoreUser`）、跨用户回退 `"default"` 模型以及无可用模型时的旧关键词兜底回复（`handleFallback`）；缺失或不可用 `model_id` 直接返回明确错误码（`MODEL_NOT_CONFIGURED` / `MODEL_UNAVAILABLE`）。
+  - **BREAKING**：彻底删除 `Agent` 生产路径上全局共享可变 `a.aiClient` 自动盲选（`EnsureAIClient` / `ensureAIClientForStoreUser` / `loadAIClientFromStoreUser`）、跨用户回退 `"default"` 模型以及无可用模型时的旧关键词兜底回复（`noAIFallback`）；缺失或不可用 `model_id` 直接返回明确错误码（`MODEL_NOT_CONFIGURED` / `MODEL_UNAVAILABLE`）。
 - **NOFXi 底部统一 Composer UI/UX 重构与直达模型配置**：
   - 移除旧版灰底三段白底拼贴 `CopilotFocusBar` 与常驻底部的两行快捷提问按钮。
   - 重构为一体化 Composer 容器：顶部单行细焦点上下文条（含交易员、策略/币种与轻量解绑/恢复）+ 输入区 + 内嵌底部工具栏（左下角向上展开的紧凑模型选择器，右下角发送/停止按钮）。

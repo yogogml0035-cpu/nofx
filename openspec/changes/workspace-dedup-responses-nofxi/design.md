@@ -61,7 +61,7 @@
 ### 4. NOFXi 请求级模型隔离、同源可用性判定与无模型硬门禁
 - **方案**：
   - 在 `store` 层统一导出 `AIModel.Usable()`（判定 `Enabled && strings.TrimSpace(string(APIKey)) != ""` 或等价有效凭证，明确**不再跨用户回退 `"default"`**；同时统一 `GET /api/models` 返回 `usable: bool`，前后端共用同一事实源）。
-  - 删除 `Agent.EnsureAIClient`、`ensureAIClientForStoreUser`、`loadAIClientFromStoreUser`、`rankAgentModelCandidates` 与 `handleFallback` 无模型关键词兜底分支。
+  - 删除 `Agent.EnsureAIClient`、`ensureAIClientForStoreUser`、`loadAIClientFromStoreUser`、`rankAgentModelCandidates` 与 `noAIFallback` 无模型关键词兜底分支。
   - 在 `agent/web.go` 的 `HandleChat` / `HandleChatStream` 解析请求体 `model_id`：
     - 若消息为 `/clear`（以及已有的确定性确认/取消路径不需要 LLM 时），直接走确定性处理，不因无模型阻塞清理动作；
     - 其余对话请求必须携带非空 `model_id`，后端调用 `a.resolveTurnAIClient(storeUserID, req.ModelID)` 严格校验该模型归属 `storeUserID` 且 `Usable()`：未配置任何可用模型返回 `422` + `code: "MODEL_NOT_CONFIGURED"`，指定 `model_id` 缺失/越权/停用/缺凭证返回 `400` + `code: "MODEL_UNAVAILABLE"`（SSE 端点在写 200 头之前完成该校验，保证 HTTP 状态码与结构化 JSON 错误准确送达前端）。
