@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: NOFXi 模型列表与可用性判定前后端同源
-系统 SHALL 在 `GET /api/models` 响应中为每条模型配置返回与后端执行门禁完全一致的可用性状态（`usable`：属于当前用户、已启用且具备有效凭证）；NOFXi 前端模型选择器 MUST 仅展示当前用户 `usable == true` 的模型，且按用户 ID 将上次选中的 `model_id` 持久化于浏览器本地存储。
+系统 SHALL 在 `GET /api/models` 响应中为每条模型配置返回与后端执行门禁完全一致的可用性状态（`usable`：属于当前用户、已启用、具备有效凭证且声明了合法的 `api_protocol`）；NOFXi 前端模型选择器 MUST 仅展示当前用户 `usable == true` 的模型，且按用户 ID 将上次选中的 `model_id` 持久化于浏览器本地存储。
 
 #### Scenario: 仅列出已启用且带可用凭证的模型并记忆上次选择
 - **WHEN** 当前用户配置了 2 个 `usable == true` 模型（DeepSeek、OpenAI）和 1 个未启用模型（Claude），用户在 NOFXi 中选择 OpenAI 后刷新页面
