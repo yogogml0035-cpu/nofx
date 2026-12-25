@@ -2,6 +2,31 @@
 
 以下规则适用于功能、修复和文档开发。操作命令见 [Git 工作流规范](docs/Git工作流规范.md)。
 
+## OpenSpec 规格驱动开发
+
+**新功能、缺陷修复、接口变更、数据结构变更、架构改动，在 `openspec/changes/<变更名>/` 下有对应变更之前，不得修改任何代码。**
+
+用户说"开个分支做 X""开始做""实现一下""修一下"时，先检查有没有对应的变更；没有就先建，再写代码。
+
+| 步骤 | 做什么 | 命令（Claude Code） |
+| --- | --- | --- |
+| 0 | 需求不清楚时先探索，不写代码 | `/opsx:explore` |
+| 1 | 生成变更：proposal、specs、design、tasks | `/opsx:propose` |
+| 2 | 方案调整时修改变更，保持各产物一致 | `/opsx:update` |
+| 3 | 按 tasks.md 逐项实现并勾选 | `/opsx:apply` |
+| 4 | 完成后归档，规格增量合入 `openspec/specs/` | `/opsx:archive` |
+
+其他 agent（Codex、Antigravity 等）没有斜杠命令时，读取 `.claude/skills/openspec-*/SKILL.md` 按其中步骤执行，或直接使用 `openspec` CLI。
+
+**变更要求**
+- 缺陷修复同样要建变更，并在 `specs/` 下修正或补充原有规格；只有不改变任何可观察行为的内部重构，才在 `.openspec.yaml` 中设置 `skip_specs: true`。
+- 生成产物时的其余约束写在 `openspec/config.yaml`，由 OpenSpec 自动注入。
+- 归档时机跟随「集成、人工测试与生产合并」的节奏：用户明确要求开正式 PR 或合入 `main` 时，在源 feature 上归档并随同一次交付提交；送测和验收通过都不触发。
+
+**可以不建变更**：文案、注释、纯文档修改，配置值调整，依赖小版本升级。拿不准时先问用户。
+
+OpenSpec CLI：`npm i -g @fission-ai/openspec@latest`（项目技能由 1.16.0 生成，CLI 版本不强制统一）。
+
 ## 分支、worktree 与环境
 
 | 分支 | 起点 | 用途 |

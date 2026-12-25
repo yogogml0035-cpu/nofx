@@ -1,0 +1,30 @@
+schema: spec-driven
+
+# context：每个产物和 apply / archive 都会注入。只放读代码推断不出、每一步都要知道的项目事实
+context: |
+  所有产物用简体中文撰写；规格关键字 SHALL / MUST / WHEN / THEN 保持英文。
+  本仓库 nofx 是 NOFXi 交易智能助手：Go 后端在仓库根（go.mod、main.go），Web 前端在 web/。术语以 GLOSSARY.md 为准，架构决策见 docs/adr/。
+  分支、worktree、送测与生产合并一律按 AGENTS.md「分支、worktree 与环境」「集成、人工测试与生产合并」执行：feature 从最新 origin/main 开出并在独立 worktree 开发；dev-offline 只用于送测，永不反向合入；合入 main 与发布由用户操作。
+  项目门禁：make test（完整）、make test-backend、make test-frontend、make ci-local，以 Makefile 实际定义为准。
+
+# rules：只在生成对应产物时注入
+rules:
+  proposal:
+    - 开头写明需求来源（Issue 链接、工单或用户原话）
+    - 写明本次不在范围内的内容
+    - 写明影响面：Go 后端、web 前端，或两者
+  design:
+    - 涉及配置项、环境变量或 docker compose 变更时，写明落在哪个文件，是否需要同步 .env.example
+  tasks:
+    - 每个任务写明验证方式：对应的 make 目标、go test 包路径或 web 测试命令
+
+# operations：只在 apply / archive 时注入
+operations:
+  apply:
+    guidance:
+      - 分支、worktree、送测、合并按 AGENTS.md 执行；创建 PR、合入 main、推送 dev-offline 须用户明确确认
+      - 勾选单个任务不要求跑完整门禁
+  archive:
+    guidance:
+      - 归档前 make test 必须通过，不通过不得归档
+      - 归档前核对 tasks.md 中每个任务的验证结果已记录

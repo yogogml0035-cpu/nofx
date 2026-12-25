@@ -3,9 +3,10 @@
 *.iml
 *.xml
 
-# AI 工具
-.claude/
-CLAUDE.md
+# AI 工具：Claude Code 本地设置不提交；团队共享的 skills、commands 与 CLAUDE.md 随仓库提交
+.claude/*
+!.claude/skills/
+!.claude/commands/
 
 # 编译产物
 nofx-auto
