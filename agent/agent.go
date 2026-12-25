@@ -909,34 +909,6 @@ func (a *Agent) handleStatus(storeUserID, L string) string {
 	return fmt.Sprintf(a.msg(L, "status"), rc, tc, wc, ai, time.Now().Format("2006-01-02 15:04:05"))
 }
 
-// noAIFallback — when no AI is available, still try to be useful.
-func (a *Agent) noAIFallback(storeUserID, lang, text string) (string, error) {
-	upper := strings.ToUpper(text)
-
-	// Try to provide market data directly
-	for _, sym := range []string{"BTC", "ETH", "SOL", "BNB", "XRP", "DOGE"} {
-		if strings.Contains(upper, sym) {
-			md, err := market.GetWithTimeframes(sym+"USDT", []string{"5m", "4h"}, "5m", 20)
-			if err == nil {
-				return fmt.Sprintf("📊 *%s/USDT*\n\n%s\n\n💡 配置 AI 模型后我能给你更深度的分析。发送 *开始配置* 开始。", sym, assistantMarketSummary(md)), nil
-			}
-		}
-	}
-
-	// Check if asking about positions/balance
-	if strings.Contains(text, "持仓") || strings.Contains(upper, "POSITION") {
-		return a.queryPositionsDirect(storeUserID, lang)
-	}
-	if strings.Contains(text, "余额") || strings.Contains(upper, "BALANCE") {
-		return a.queryBalancesDirect(storeUserID, lang)
-	}
-
-	if lang == "zh" {
-		return "🤖 我是 NOFXi。配置 AI 模型后我就能理解你的任何问题——分析股票、制定策略、管理交易。\n\n现在可用：\n• 加密货币实时行情（试试「BTC」）\n• `/status` 查看系统状态\n• `/clear` 清空当前对话记忆\n\n发送 *开始配置* 配置 AI 模型。", nil
-	}
-	return "🤖 I'm NOFXi. Configure an AI model and I can understand anything — analyze stocks, build strategies, manage trades.\n\nAvailable now:\n• Crypto real-time data (try 'BTC')\n• `/status` to check system status\n• `/clear` to clear the current conversation memory\n\nSend *setup* to configure AI.", nil
-}
-
 func (a *Agent) aiServiceFailure(lang string, err error) (string, error) {
 	reason := "unknown error"
 	if err != nil {

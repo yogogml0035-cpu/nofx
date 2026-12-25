@@ -840,7 +840,8 @@ func (a *Agent) thinkAndAct(ctx context.Context, storeUserID string, userID int6
 		}
 		// Not handled — fall through to the legacy routing stack.
 	}
-	if a.aiClient != nil {
+	_, clientErr := a.turnAIClient(turnCtx)
+	if clientErr == nil {
 		if answer, ok, err := a.tryLLMIntentRoute(turnCtx, storeUserID, userID, lang, text, nil); ok || err != nil {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 		}
@@ -849,19 +850,16 @@ func (a *Agent) thinkAndAct(ctx context.Context, storeUserID string, userID int6
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 		}
 	}
-	if a.aiClient == nil {
+	if clientErr != nil {
 		if !a.hasAnyActiveContext(userID) {
 			if answer, ok, err := a.tryStatePriorityPath(turnCtx, storeUserID, userID, lang, text, nil); ok || err != nil {
 				return a.maybeAppendResumePrompt(userID, lang, text, answer), err
 			}
 		}
-		if answer, ok := a.tryDirectAnswer(turnCtx, userID, lang, text, nil); ok {
-			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
-		}
 		if answer, ok := a.tryHardSkill(turnCtx, storeUserID, userID, lang, text, nil); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
 		}
-		return a.noAIFallback(storeUserID, lang, text)
+		return "", clientErr
 	}
 	answer, err := a.runPlannedAgent(turnCtx, storeUserID, userID, lang, text, nil)
 	return a.maybeAppendResumePrompt(userID, lang, text, answer), err
@@ -882,7 +880,8 @@ func (a *Agent) thinkAndActStream(ctx context.Context, storeUserID string, userI
 		}
 		// Not handled — fall through to the legacy routing stack.
 	}
-	if a.aiClient != nil {
+	_, clientErr := a.turnAIClient(turnCtx)
+	if clientErr == nil {
 		if answer, ok, err := a.tryLLMIntentRoute(turnCtx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
 			answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
 			return answer, err
@@ -893,21 +892,17 @@ func (a *Agent) thinkAndActStream(ctx context.Context, storeUserID string, userI
 			return answer, err
 		}
 	}
-	if a.aiClient == nil {
+	if clientErr != nil {
 		if !a.hasAnyActiveContext(userID) {
 			if answer, ok, err := a.tryStatePriorityPath(turnCtx, storeUserID, userID, lang, text, onEvent); ok || err != nil {
 				answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
 				return answer, err
 			}
 		}
-		if answer, ok := a.tryDirectAnswer(turnCtx, userID, lang, text, onEvent); ok {
-			answer = a.maybeAppendResumePrompt(userID, lang, text, answer)
-			return answer, nil
-		}
 		if answer, ok := a.tryHardSkill(turnCtx, storeUserID, userID, lang, text, onEvent); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), nil
 		}
-		return a.noAIFallback(storeUserID, lang, text)
+		return "", clientErr
 	}
 	answer, err := a.runPlannedAgent(turnCtx, storeUserID, userID, lang, text, onEvent)
 	return a.maybeAppendResumePrompt(userID, lang, text, answer), err
@@ -1337,8 +1332,9 @@ func (a *Agent) replyToActiveFlowInstantReply(ctx context.Context, userID int64,
 }
 
 func (a *Agent) handoffFromActiveFlow(ctx context.Context, storeUserID string, userID int64, lang, text, targetSnapshotID string, onEvent func(event, data string)) (string, bool, error) {
+	_, clientErr := a.turnAIClient(ctx)
 	if a.suspendAndTryRestoreSuspendedTask(userID, lang, text, targetSnapshotID) {
-		if a.aiClient != nil {
+		if clientErr == nil {
 			return a.tryMinimalBrain(ctx, storeUserID, userID, lang, text, onEvent)
 		}
 		return a.tryStatePriorityPath(ctx, storeUserID, userID, lang, text, onEvent)
@@ -1349,7 +1345,7 @@ func (a *Agent) handoffFromActiveFlow(ctx context.Context, storeUserID string, u
 	if answer, ok := a.tryDirectAnswer(ctx, userID, lang, text, onEvent); ok {
 		return a.maybeAppendResumePrompt(userID, lang, text, answer), true, nil
 	}
-	if a.aiClient == nil {
+	if clientErr != nil {
 		if a.tryRestoreSuspendedTaskAfterSwitch(userID, text, "") {
 			if answer, ok := a.tryHardSkill(ctx, storeUserID, userID, lang, text, onEvent); ok {
 				return answer, true, nil
@@ -1358,8 +1354,7 @@ func (a *Agent) handoffFromActiveFlow(ctx context.Context, storeUserID string, u
 		if answer, ok := a.tryHardSkill(ctx, storeUserID, userID, lang, text, onEvent); ok {
 			return a.maybeAppendResumePrompt(userID, lang, text, answer), true, nil
 		}
-		answer, err := a.noAIFallback(storeUserID, lang, text)
-		return a.maybeAppendResumePrompt(userID, lang, text, answer), true, err
+		return "", true, clientErr
 	}
 	answer, err := a.runPlannedAgent(ctx, storeUserID, userID, lang, text, onEvent)
 	return a.maybeAppendResumePrompt(userID, lang, text, answer), true, err
