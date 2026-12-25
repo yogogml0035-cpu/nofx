@@ -169,7 +169,7 @@ export function useCopilotChat({
 
   useEffect(() => {
     if (!noUsableModel) setGuideRequested(false)
-  }, [noUsableModel])
+  }, [noUsableModel, selectedModelId])
 
   useEffect(() => {
     if (activeUserId === effectiveUserId && historyHydrated) return
