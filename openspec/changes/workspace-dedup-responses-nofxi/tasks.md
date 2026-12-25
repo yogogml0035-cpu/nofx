@@ -2,7 +2,7 @@
 
 ## 1. 领域文档与架构决策同步
 
-- [ ] 1.1 更新 `GLOSSARY.md`（新增「模型通信协议」术语，补充「工作台」账户去重汇总与「NOFXi」显式模型绑定语义），新增 `docs/adr/0004-explicit-model-protocol-account-dedup-and-nofxi-model-selection.md` 记录三项架构决策；验证：核对两份文档符合项目术语与 ADR 格式且无实现细节污染术语表。
+- [x] 1.1 更新 `GLOSSARY.md`（新增「模型通信协议」术语，补充「工作台」账户去重汇总与「NOFXi」显式模型绑定语义），新增 `docs/adr/0004-explicit-model-protocol-account-dedup-and-nofxi-model-selection.md` 记录三项架构决策；验证：核对两份文档符合项目术语与 ADR 格式且无实现细节污染术语表。
 
 ## 2. 工作台总览按交易所账户去重汇总
 
