@@ -1,5 +1,10 @@
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
+export type APIProtocol =
+  | 'openai_responses'
+  | 'openai_chat_completions'
+  | 'anthropic_messages'
+
 export const REASONING_EFFORTS: ReasoningEffort[] = [
   'low',
   'medium',
@@ -20,6 +25,12 @@ export interface AIModel {
   reasoningEffort?: ReasoningEffort
   contextWindow?: number
   maxOutputTokens?: number
+  api_protocol?: APIProtocol
+  // Same verdict as every backend gate; absent means false (fail closed).
+  usable?: boolean
+  // Provider template rows from /api/supported-models publish the protocol a
+  // new row of that provider would get.
+  default_api_protocol?: APIProtocol
 }
 
 export interface TelegramConfig {
@@ -129,6 +140,9 @@ export interface UpdateModelConfigRequest {
       reasoning_effort?: ReasoningEffort
       context_window?: number
       max_output_tokens?: number
+      // Omitted keeps the stored protocol on update and applies the provider
+      // default on create.
+      api_protocol?: APIProtocol
     }
   }
 }
