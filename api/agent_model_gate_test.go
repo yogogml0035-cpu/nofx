@@ -32,12 +32,16 @@ type recordedUpstream struct {
 	mu      sync.Mutex
 	bodies  []string
 	replies []string
+	delay   time.Duration
 }
 
 func newRecordedUpstream(t *testing.T, path string, replies ...string) *recordedUpstream {
 	t.Helper()
 	up := &recordedUpstream{replies: replies}
 	up.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if up.delay > 0 {
+			time.Sleep(up.delay)
+		}
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read upstream body: %v", err)
@@ -270,4 +274,62 @@ func TestAgentModelGateIgnoresForgedBodyUserID(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	require.Contains(t, w.Body.String(), "event: action_proposal_resolved")
 	require.Contains(t, w.Body.String(), pending)
+}
+
+// Two different users are not serialised by the per-user flowLock, so their
+// turns overlap in time. Each must still reach only its own model.
+func TestAgentModelGateConcurrentUsersEachHitTheirOwnModel(t *testing.T) {
+	srv, ag, tokenA, tokenB := newAgentGateAPITestEnv(t)
+	ag.SetTurnHTTPClient(&http.Client{Timeout: 10 * time.Second})
+
+	modelA := newRecordedUpstream(t, "/v1/chat/completions", strings.ReplaceAll(chatCompletionsReply, "ANSWER", "answer for A"))
+	modelA.delay = 80 * time.Millisecond
+	modelB := newRecordedUpstream(t, "/v1/responses", strings.ReplaceAll(responsesReply, "ANSWER", "answer for B"))
+	modelB.delay = 120 * time.Millisecond
+	createGateModel(t, srv, "user-a", "model-a-chat", "deepseek", true, "sk-a", modelA.server.URL+"/v1")
+	createGateModel(t, srv, "user-b", "model-b-responses", "openai", true, "sk-b", modelB.server.URL+"/v1")
+
+	const rounds = 4
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	statuses := make([]int, rounds*2)
+	for i := 0; i < rounds; i++ {
+		for j, tc := range []struct {
+			token, modelID, text string
+		}{
+			{tokenA, "model-a-chat", "A 并发提问"},
+			{tokenB, "model-b-responses", "B 并发提问"},
+		} {
+			wg.Add(1)
+			go func(idx int, token, modelID, text string) {
+				defer wg.Done()
+				<-start
+				raw, err := json.Marshal(map[string]any{"message": text, "lang": "zh", "model_id": modelID})
+				if err != nil {
+					t.Errorf("marshal: %v", err)
+					return
+				}
+				w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/chat", token, string(raw))
+				statuses[idx] = w.Code
+			}(i*2+j, tc.token, tc.modelID, tc.text)
+		}
+	}
+	close(start)
+	wg.Wait()
+
+	for i, status := range statuses {
+		require.Equal(t, http.StatusOK, status, "request %d", i)
+	}
+	aRequests := modelA.requests()
+	bRequests := modelB.requests()
+	require.Len(t, aRequests, rounds, "every A turn must hit model A exactly once")
+	require.Len(t, bRequests, rounds, "every B turn must hit model B exactly once")
+	for _, body := range aRequests {
+		require.Contains(t, body, "A 并发提问")
+		require.NotContains(t, body, "B 并发提问", "B's turn leaked into A's model request")
+	}
+	for _, body := range bRequests {
+		require.Contains(t, body, "B 并发提问")
+		require.NotContains(t, body, "A 并发提问", "A's turn leaked into B's model request")
+	}
 }
