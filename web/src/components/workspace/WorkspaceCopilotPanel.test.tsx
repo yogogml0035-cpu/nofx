@@ -6,12 +6,16 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
-import { WorkspaceCopilotPanel } from './WorkspaceCopilotPanel'
+import {
+  WorkspaceCopilotPanel,
+  type WorkspaceCopilotPanelProps,
+} from './WorkspaceCopilotPanel'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import { httpClient } from '../../lib/httpClient'
 import type {
   ActionProposal,
   AskNofxiPayload,
+  AIModel,
   WorkspaceFocusContext,
 } from '../../types'
 
@@ -57,6 +61,36 @@ const traderBFocus: WorkspaceFocusContext = {
   strategy_id: 'strat-2',
   strategy_name: 'MeanRev',
   active_symbol: 'ETHUSDT',
+}
+
+const usableModel: AIModel = {
+  id: 'openai',
+  name: 'OpenAI',
+  provider: 'openai',
+  enabled: true,
+  usable: true,
+}
+
+function panelElement(props: Partial<WorkspaceCopilotPanelProps> = {}) {
+  return (
+    <WorkspaceCopilotPanel
+      open={true}
+      onOpenChange={vi.fn()}
+      focusContext={traderAFocus}
+      pendingAsk={null}
+      onConsumePendingAsk={vi.fn()}
+      onRefreshScopes={vi.fn()}
+      language="en"
+      models={[usableModel]}
+      modelsState="loaded"
+      onRetryModels={vi.fn()}
+      {...props}
+    />
+  )
+}
+
+function renderPanel(props: Partial<WorkspaceCopilotPanelProps> = {}) {
+  return render(panelElement(props))
 }
 
 beforeAll(() => {
@@ -118,17 +152,11 @@ describe('WorkspaceCopilotPanel', () => {
     const onConsumePendingAsk = vi.fn()
     const onRefreshScopes = vi.fn()
 
-    const { rerender } = render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={onOpenChange}
-        focusContext={traderAFocus}
-        pendingAsk={null}
-        onConsumePendingAsk={onConsumePendingAsk}
-        onRefreshScopes={onRefreshScopes}
-        language="en"
-      />
-    )
+    const { rerender } = renderPanel({
+      onOpenChange,
+      onConsumePendingAsk,
+      onRefreshScopes,
+    })
 
     const focusBar = screen.getByTestId('copilot-focus-bar')
     expect(focusBar).toHaveTextContent('Alpha')
@@ -147,6 +175,7 @@ describe('WorkspaceCopilotPanel', () => {
     expect(firstBody).toEqual({
       message: 'Check Alpha status',
       lang: 'en',
+      model_id: 'openai',
       workspace_context: traderAFocus,
     })
 
@@ -168,20 +197,11 @@ describe('WorkspaceCopilotPanel', () => {
     expect(secondBody).toEqual({
       message: 'Compare everything',
       lang: 'en',
+      model_id: 'openai',
     })
     expect('workspace_context' in secondBody).toBe(false)
 
-    rerender(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={onOpenChange}
-        focusContext={traderBFocus}
-        pendingAsk={null}
-        onConsumePendingAsk={onConsumePendingAsk}
-        onRefreshScopes={onRefreshScopes}
-        language="en"
-      />
-    )
+    rerender(panelElement({ focusContext: traderBFocus }))
 
     expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent('Beta')
     expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent('MeanRev')
@@ -223,17 +243,7 @@ describe('WorkspaceCopilotPanel', () => {
       focus: { active_symbol: 'BTCUSDT' },
     }
 
-    const { rerender } = render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={traderAFocus}
-        pendingAsk={pendingAsk}
-        onConsumePendingAsk={onConsumePendingAsk}
-        onRefreshScopes={vi.fn()}
-        language="en"
-      />
-    )
+    const { rerender } = renderPanel({ pendingAsk, onConsumePendingAsk })
 
     const input = screen.getByPlaceholderText(
       /Ask NOFXi anything/i
@@ -255,17 +265,7 @@ describe('WorkspaceCopilotPanel', () => {
       expect(screen.getByText('Checked setup.')).toBeInTheDocument()
     )
 
-    rerender(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={{ view_mode: 'overview' }}
-        pendingAsk={null}
-        onConsumePendingAsk={onConsumePendingAsk}
-        onRefreshScopes={vi.fn()}
-        language="en"
-      />
-    )
+    rerender(panelElement({ focusContext: { view_mode: 'overview' } }))
     expect(
       screen.getByRole('button', { name: /Compare traders/i })
     ).toBeInTheDocument()
@@ -342,17 +342,7 @@ describe('WorkspaceCopilotPanel', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const onRefreshScopes = vi.fn()
-    render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={traderAFocus}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={onRefreshScopes}
-        language="en"
-      />
-    )
+    renderPanel({ onRefreshScopes })
 
     fireEvent.change(screen.getByPlaceholderText(/Ask NOFXi anything/i), {
       target: { value: 'Stop Alpha' },
@@ -517,17 +507,7 @@ describe('WorkspaceCopilotPanel', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const onRefreshScopes = vi.fn()
-    render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={traderAFocus}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={onRefreshScopes}
-        language="en"
-      />
-    )
+    renderPanel({ onRefreshScopes })
 
     const cancelCard = screen.getByTestId('action-proposal-card-prop_cancel_1')
     fireEvent.click(
@@ -637,17 +617,7 @@ describe('WorkspaceCopilotPanel', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const onRefreshScopes = vi.fn()
-    const { container } = render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={traderAFocus}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={onRefreshScopes}
-        language="en"
-      />
-    )
+    const { container } = renderPanel({ onRefreshScopes })
 
     expect(container.querySelectorAll('select')).toHaveLength(0)
 
@@ -751,17 +721,7 @@ describe('WorkspaceCopilotPanel', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const onRefreshScopes = vi.fn()
-    render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={traderAFocus}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={onRefreshScopes}
-        language="en"
-      />
-    )
+    renderPanel({ onRefreshScopes })
 
     fireEvent.change(screen.getByPlaceholderText(/Ask NOFXi anything/i), {
       target: { value: 'Yes, confirm' },
@@ -799,17 +759,10 @@ describe('WorkspaceCopilotPanel', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const onRefreshScopes = vi.fn()
-    render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={{ view_mode: 'overview' }}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={onRefreshScopes}
-        language="en"
-      />
-    )
+    renderPanel({
+      focusContext: { view_mode: 'overview' },
+      onRefreshScopes,
+    })
 
     fireEvent.change(screen.getByPlaceholderText(/Ask NOFXi anything/i), {
       target: { value: 'Create trader Gamma' },
@@ -852,17 +805,7 @@ describe('WorkspaceCopilotPanel', () => {
       })
     vi.stubGlobal('fetch', fetchMock)
 
-    const { rerender } = render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={traderAFocus}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={vi.fn()}
-        language="en"
-      />
-    )
+    const { rerender } = renderPanel()
 
     const input = screen.getByPlaceholderText(/Ask NOFXi anything/i)
     fireEvent.change(input, { target: { value: 'User 1 secret question' } })
@@ -872,17 +815,7 @@ describe('WorkspaceCopilotPanel', () => {
     expect(user1Signal?.aborted).toBe(false)
 
     h.user = { id: 'u-2', email: 'other@example.com' }
-    rerender(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={traderAFocus}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={vi.fn()}
-        language="en"
-      />
-    )
+    rerender(panelElement())
 
     await waitFor(() => expect(user1Signal?.aborted).toBe(true))
     expect(useAgentChatStore.getState().activeUserId).toBe('u-2')
@@ -947,18 +880,10 @@ describe('WorkspaceCopilotPanel', () => {
       )
     vi.stubGlobal('fetch', fetchMock)
 
-    const { rerender } = render(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={{ view_mode: 'overview' }}
-        hasTraders={false}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={vi.fn()}
-        language="en"
-      />
-    )
+    const { rerender } = renderPanel({
+      focusContext: { view_mode: 'overview' },
+      hasTraders: false,
+    })
 
     const quickPrompts = screen.getByTestId('copilot-quick-prompts')
     expect(quickPrompts.className).toContain('flex-wrap')
@@ -971,32 +896,20 @@ describe('WorkspaceCopilotPanel', () => {
     ).toBeNull()
 
     rerender(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={traderAFocus}
-        hasTraders={true}
-        pendingAsk={{
+      panelElement({
+        hasTraders: true,
+        pendingAsk: {
           prompt: 'Analyze BTCUSDT',
           focus: { active_symbol: 'BTCUSDT' },
-        }}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={vi.fn()}
-        language="en"
-      />
+        },
+      })
     )
 
     rerender(
-      <WorkspaceCopilotPanel
-        open={true}
-        onOpenChange={vi.fn()}
-        focusContext={{ ...traderAFocus, active_symbol: 'ETHUSDT' }}
-        hasTraders={true}
-        pendingAsk={null}
-        onConsumePendingAsk={vi.fn()}
-        onRefreshScopes={vi.fn()}
-        language="en"
-      />
+      panelElement({
+        focusContext: { ...traderAFocus, active_symbol: 'ETHUSDT' },
+        hasTraders: true,
+      })
     )
 
     const focusBar = screen.getByTestId('copilot-focus-bar')

@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { Bookmark, Sparkles, Trash2, X } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
-import type { WorkspaceCopilotSlotProps } from '../../types'
+import type { AIModel, WorkspaceCopilotSlotProps } from '../../types'
 import { ChatInput, type ChatInputHandle } from '../agent/ChatInput'
 import { renderMessageContent } from '../agent/MessageRenderer'
 import { UserPreferencesPanel } from '../agent/UserPreferencesPanel'
 import { ActionProposalCard } from './ActionProposalCard'
 import { CopilotFocusBar } from './CopilotFocusBar'
 import { ToolTraceBar } from './ToolTraceBar'
-import { useCopilotChat } from './useCopilotChat'
+import { useCopilotChat, type ModelsState } from './useCopilotChat'
 
 export interface WorkspaceCopilotPanelProps extends WorkspaceCopilotSlotProps {
   language: Language
+  models: AIModel[]
+  modelsState: ModelsState
+  onRetryModels: () => void
 }
 
 export function WorkspaceCopilotPanel({
@@ -23,6 +26,8 @@ export function WorkspaceCopilotPanel({
   onConsumePendingAsk,
   onRefreshScopes,
   language,
+  models,
+  modelsState,
 }: WorkspaceCopilotPanelProps) {
   const [preferencesOpen, setPreferencesOpen] = useState(false)
 
@@ -50,6 +55,8 @@ export function WorkspaceCopilotPanel({
     onConsumePendingAsk,
     onRefreshScopes,
     language,
+    models,
+    modelsState,
     onFocusInput: () => chatInputRef.current?.focus(),
   })
 
