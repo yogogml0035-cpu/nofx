@@ -147,4 +147,4 @@ NOFXi 负责以下任务：
 - 清空对话按钮同步清理本地会话缓存与后端对话记忆及待确认提案
 - API Key、Secret、Passphrase 等敏感凭证默认脱敏，不在对话中复述完整明文
 - 排障回答先给出事实证据，再给原因判断与可执行下一步；行情与策略建议采用条件化表述，不作绝对方向承诺
-- 详细诊断项见 `docs/agent-skills/diagnostic-skills.zh-CN.md`，核心术语与架构决策见 `GLOSSARY.md`、`docs/adr/0002-deterministic-execution-engine-and-bounded-trading-harness.md` 与 `docs/adr/0003-unified-workspace-and-remove-global-active-strategy.md`
+- 详细诊断项见 `docs/agent-skills/diagnostic-skills.zh-CN.md`，核心术语与架构决策见 `GLOSSARY.md`、`docs/adr/0002-deterministic-execution-engine-and-bounded-trading-harness.md`、`docs/adr/0003-unified-workspace-and-remove-global-active-strategy.md` 与 `docs/adr/0004-explicit-model-protocol-account-dedup-and-nofxi-model-selection.md`
