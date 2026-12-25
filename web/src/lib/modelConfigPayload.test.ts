@@ -43,4 +43,22 @@ describe('buildModelConfigPayload', () => {
     expect(payload.models.legacy.context_window).toBeUndefined()
     expect(payload.models.legacy.max_output_tokens).toBeUndefined()
   })
+
+  it('passes api_protocol through and leaves it off the wire when unset', () => {
+    const payload = buildModelConfigPayload([
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        provider: 'openai',
+        enabled: true,
+        api_protocol: 'openai_responses',
+      },
+      { id: 'legacy', name: 'legacy', provider: 'deepseek', enabled: true },
+    ])
+    expect(payload.models.openai.api_protocol).toBe('openai_responses')
+
+    // An omitted key means "keep the stored protocol" to the backend.
+    const wire = JSON.parse(JSON.stringify(payload))
+    expect(wire.models.legacy).not.toHaveProperty('api_protocol')
+  })
 })

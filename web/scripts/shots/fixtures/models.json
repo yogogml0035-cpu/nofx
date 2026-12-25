@@ -1,10 +1,49 @@
 [
   {
+    "id": "openai",
+    "name": "OpenAI",
+    "provider": "openai",
+    "enabled": true,
+    "has_api_key": true,
+    "api_protocol": "openai_responses",
+    "usable": true,
+    "reasoningEffort": "high",
+    "contextWindow": 1000000,
+    "maxOutputTokens": 65536
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek AI (DeepSeek-V4-Preview-Extended-Context-Reasoning-Model-For-The-Narrow-Layout-Check)",
+    "provider": "deepseek",
+    "enabled": true,
+    "has_api_key": true,
+    "customModelName": "deepseek-chat",
+    "api_protocol": "openai_chat_completions",
+    "usable": true,
+    "reasoningEffort": "low",
+    "contextWindow": 1000000,
+    "maxOutputTokens": 65536
+  },
+  {
+    "id": "claude",
+    "name": "Claude AI",
+    "provider": "claude",
+    "enabled": true,
+    "has_api_key": false,
+    "api_protocol": "anthropic_messages",
+    "usable": false,
+    "reasoningEffort": "low",
+    "contextWindow": 200000,
+    "maxOutputTokens": 32000
+  },
+  {
     "id": "t01_model",
     "name": "T01 Synthetic Model",
     "provider": "synthetic",
     "enabled": true,
     "has_api_key": true,
+    "api_protocol": "openai_chat_completions",
+    "usable": true,
     "reasoningEffort": "high",
     "contextWindow": 200000,
     "maxOutputTokens": 8192
