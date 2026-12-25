@@ -2,6 +2,7 @@ package manager
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -258,4 +259,209 @@ func TestBuildWorkspaceSummary_EmptyUserReturnsEmptySlices(t *testing.T) {
 	assert.NotNil(t, summary.Positions)
 	assert.Empty(t, summary.Traders)
 	assert.Empty(t, summary.Positions)
+}
+
+func createWorkspaceExchange(t *testing.T, st *store.Store, id, name, accountName string) {
+	t.Helper()
+	require.NoError(t, st.GormDB().Create(&store.Exchange{
+		ID: id, UserID: "user-a", Name: name, AccountName: accountName, Type: "cex",
+		ExchangeType: "gate", Enabled: true, APIKey: "k", SecretKey: "s",
+	}).Error)
+}
+
+func TestBuildWorkspaceSummary_SharedAccountCountsOnceWithStableBaseline(t *testing.T) {
+	st := newWorkspaceSummaryTestStore(t)
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+
+	createWorkspaceExchange(t, st, "ex-shared", "Gate", "sub-alpha")
+	createWorkspaceExchange(t, st, "ex-second", "Bybit", "")
+
+	// The earlier trader carries the lower initial balance that anchors the account baseline.
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "t-early", UserID: "user-a", Name: "Early",
+		AIModelID: "m1", ExchangeID: "ex-shared", InitialBalance: 107.27,
+		ScanIntervalMinutes: 5, CreatedAt: now.Add(-2 * time.Hour),
+	}))
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "t-late", UserID: "user-a", Name: "Late",
+		AIModelID: "m1", ExchangeID: "ex-shared", InitialBalance: 107.49,
+		ScanIntervalMinutes: 5, CreatedAt: now.Add(-time.Hour),
+	}))
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "t-other", UserID: "user-a", Name: "Other",
+		AIModelID: "m1", ExchangeID: "ex-second", InitialBalance: 500,
+		ScanIntervalMinutes: 5, CreatedAt: now,
+	}))
+
+	require.NoError(t, st.Equity().Save(&store.EquitySnapshot{
+		TraderID: "t-early", Timestamp: now.Add(-time.Minute), TotalEquity: 107.49, Balance: 107.40,
+	}))
+	require.NoError(t, st.Equity().Save(&store.EquitySnapshot{
+		TraderID: "t-late", Timestamp: now, TotalEquity: 107.51, Balance: 107.42,
+	}))
+	require.NoError(t, st.Equity().Save(&store.EquitySnapshot{
+		TraderID: "t-other", Timestamp: now, TotalEquity: 500, Balance: 500,
+	}))
+
+	// Only the early trader holds a position; a shared account must not duplicate it.
+	require.NoError(t, st.Position().CreateOpenPosition(&store.TraderPosition{
+		TraderID: "t-early", ExchangeID: "ex-shared", ExchangeType: "gate",
+		Symbol: "BTCUSDT", Side: "LONG", Quantity: 0.01, EntryPrice: 60000, Leverage: 5,
+		EntryTime: now.Add(-time.Hour).UnixMilli(),
+	}))
+
+	summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+	require.NoError(t, err)
+	require.NotNil(t, summary)
+
+	assert.InDelta(t, 607.51, summary.TotalEquity, 1e-9, "shared account equity counted once plus the second account")
+	assert.InDelta(t, 0.24, summary.TotalPnL, 1e-9, "shared account pnl = 107.51-107.27; second account is flat")
+	assert.True(t, summary.EquityAvailable)
+	assert.Equal(t, 2, summary.AccountCount)
+	assert.Equal(t, 1, summary.TotalPositions)
+	require.Len(t, summary.Positions, 1)
+	assert.Equal(t, "t-early", summary.Positions[0].TraderID)
+
+	byID := map[string]WorkspaceTraderSummary{}
+	for _, tr := range summary.Traders {
+		byID[tr.TraderID] = tr
+	}
+	assert.Equal(t, "Gate（sub-alpha）", byID["t-early"].ExchangeName)
+	assert.Equal(t, "Gate（sub-alpha）", byID["t-late"].ExchangeName)
+	assert.True(t, byID["t-early"].SharedAccount)
+	assert.True(t, byID["t-late"].SharedAccount)
+	assert.Equal(t, "Bybit", byID["t-other"].ExchangeName)
+	assert.False(t, byID["t-other"].SharedAccount)
+}
+
+func createWorkspaceTrader(t *testing.T, st *store.Store, id, exchangeID string, initial float64, createdAt time.Time) {
+	t.Helper()
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: id, UserID: "user-a", Name: strings.ToUpper(id), AIModelID: "m1", ExchangeID: exchangeID,
+		InitialBalance: initial, ScanIntervalMinutes: 5, CreatedAt: createdAt,
+	}))
+}
+
+func saveWorkspaceEquity(t *testing.T, st *store.Store, traderID string, at time.Time, equity, balance float64) {
+	t.Helper()
+	require.NoError(t, st.Equity().Save(&store.EquitySnapshot{
+		TraderID: traderID, Timestamp: at, TotalEquity: equity, Balance: balance,
+	}))
+}
+
+func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *testing.T) {
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+
+	t.Run("stopped earliest trader anchors the baseline without a snapshot", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		createWorkspaceTrader(t, st, "t-stopped", "ex-a", 200, now.Add(-2*time.Hour))
+		createWorkspaceTrader(t, st, "t-live", "ex-a", 150, now.Add(-time.Hour))
+		saveWorkspaceEquity(t, st, "t-live", now, 210, 205)
+		createWorkspaceTrader(t, st, "t-anchor", "ex-b", 107.27, now.Add(-2*time.Hour))
+		createWorkspaceTrader(t, st, "t-newer", "ex-b", 107.49, now.Add(-time.Hour))
+		saveWorkspaceEquity(t, st, "t-newer", now, 107.51, 107.42)
+
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.True(t, summary.EquityAvailable)
+		assert.Equal(t, 2, summary.AccountCount)
+		assert.InDelta(t, 317.51, summary.TotalEquity, 1e-9)
+		assert.InDelta(t, 10.24, summary.TotalPnL, 1e-9, "210-200 plus 107.51-107.27, not the snapshot owner's own balance")
+	})
+
+	t.Run("non-positive initial balances fall back to the earliest snapshot balance", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		createWorkspaceTrader(t, st, "t-zero", "ex-fallback", 0, now.Add(-2*time.Hour))
+		createWorkspaceTrader(t, st, "t-negative", "ex-fallback", -5, now.Add(-time.Hour))
+		saveWorkspaceEquity(t, st, "t-zero", now.Add(-time.Minute), 300, 290)
+		saveWorkspaceEquity(t, st, "t-negative", now, 330, 320)
+
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.Equal(t, 1, summary.AccountCount)
+		assert.InDelta(t, 330, summary.TotalEquity, 1e-9)
+		assert.InDelta(t, 40, summary.TotalPnL, 1e-9, "330 minus the earliest snapshot balance 290")
+	})
+
+	t.Run("tied timestamps resolve by trader id and stay stable across calls", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		createWorkspaceTrader(t, st, "t-a", "ex-tie", 0, now.Add(-2*time.Hour))
+		createWorkspaceTrader(t, st, "t-b", "ex-tie", 0, now.Add(-time.Hour))
+		saveWorkspaceEquity(t, st, "t-a", now, 100, 90)
+		saveWorkspaceEquity(t, st, "t-b", now, 130, 120)
+
+		for i := 0; i < 3; i++ {
+			summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+			require.NoError(t, err)
+			assert.Equal(t, 1, summary.AccountCount)
+			assert.InDelta(t, 130, summary.TotalEquity, 1e-9, "latest tie goes to the higher trader id")
+			assert.InDelta(t, 40, summary.TotalPnL, 1e-9, "earliest tie goes to the lower trader id: 130-90")
+		}
+	})
+
+	t.Run("all-cold user reports no equity and counts bound accounts", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		createWorkspaceTrader(t, st, "t-1", "ex-1", 100, now)
+		createWorkspaceTrader(t, st, "t-2", "ex-1", 100, now)
+		createWorkspaceTrader(t, st, "t-3", "ex-2", 100, now)
+
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.False(t, summary.EquityAvailable)
+		assert.Zero(t, summary.TotalEquity)
+		assert.Zero(t, summary.TotalPnL)
+		assert.Equal(t, 2, summary.AccountCount, "falls back to the number of bound accounts")
+	})
+
+	t.Run("partial cold start counts only snapshotted accounts", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		createWorkspaceTrader(t, st, "t-live", "ex-1", 1000, now.Add(-3*time.Hour))
+		saveWorkspaceEquity(t, st, "t-live", now, 1000, 1000)
+		createWorkspaceTrader(t, st, "t-cold", "ex-2", 500, now.Add(-2*time.Hour))
+		createWorkspaceTrader(t, st, "t-cold-shared-1", "ex-3", 500, now.Add(-time.Hour))
+		createWorkspaceTrader(t, st, "t-cold-shared-2", "ex-3", 500, now)
+
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.True(t, summary.EquityAvailable)
+		assert.Equal(t, 1, summary.AccountCount)
+		assert.InDelta(t, 1000, summary.TotalEquity, 1e-9)
+		assert.Zero(t, summary.TotalPnL)
+	})
+
+	t.Run("traders without an exchange id keep separate buckets", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		createWorkspaceTrader(t, st, "t-x", "", 0, now.Add(-2*time.Hour))
+		createWorkspaceTrader(t, st, "t-y", "", 0, now.Add(-time.Hour))
+		saveWorkspaceEquity(t, st, "t-x", now, 100, 100)
+		saveWorkspaceEquity(t, st, "t-y", now, 50, 50)
+
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.Equal(t, 2, summary.AccountCount)
+		assert.InDelta(t, 150, summary.TotalEquity, 1e-9, "two exchange-less traders are never merged")
+		for _, tr := range summary.Traders {
+			assert.Equal(t, "未知账户", tr.ExchangeName)
+			assert.False(t, tr.SharedAccount)
+		}
+	})
+
+	t.Run("missing or unnamed exchange rows fall back to the exchange id", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		createWorkspaceExchange(t, st, "ex-blank", "", "")
+		createWorkspaceTrader(t, st, "t-blank", "ex-blank", 0, now)
+		createWorkspaceTrader(t, st, "t-gone", "ex-gone", 0, now)
+		saveWorkspaceEquity(t, st, "t-blank", now, 10, 10)
+		saveWorkspaceEquity(t, st, "t-gone", now, 20, 20)
+
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		byID := map[string]WorkspaceTraderSummary{}
+		for _, tr := range summary.Traders {
+			byID[tr.TraderID] = tr
+		}
+		assert.Equal(t, "ex-blank", byID["t-blank"].ExchangeName)
+		assert.Equal(t, "ex-gone", byID["t-gone"].ExchangeName)
+		assert.False(t, byID["t-gone"].SharedAccount)
+	})
 }
