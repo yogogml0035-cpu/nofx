@@ -34,13 +34,16 @@ describe('FlowLanding', () => {
     expect(onLoginRequired).toHaveBeenCalledWith('Open the strategy editor')
   })
 
-  it('links the terminal, sign in and register entries to local routes', () => {
+  it('links the terminal, NOFXi card, sign in and register entries to local routes', () => {
     renderLanding()
     const terminalLinks = screen.getAllByRole('link', {
       name: 'Open the terminal',
     })
     expect(terminalLinks).toHaveLength(1)
-    expect(terminalLinks[0]).toHaveAttribute('href', '/traders')
+    expect(terminalLinks[0]).toHaveAttribute('href', '/workspace')
+    expect(
+      screen.getByRole('link', { name: /Open Workspace & NOFXi/ })
+    ).toHaveAttribute('href', '/workspace')
     expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
       'href',
       '/login'
@@ -84,7 +87,10 @@ describe('FlowLanding', () => {
     expect(screen.getByText(/你的工作区。/)).toBeInTheDocument()
     const terminalLinks = screen.getAllByRole('link', { name: '进入终端' })
     expect(terminalLinks).toHaveLength(1)
-    expect(terminalLinks[0]).toHaveAttribute('href', '/traders')
+    expect(terminalLinks[0]).toHaveAttribute('href', '/workspace')
+    expect(
+      screen.getByRole('link', { name: /打开工作台与 NOFXi/ })
+    ).toHaveAttribute('href', '/workspace')
     expect(screen.getByRole('link', { name: '登录' })).toHaveAttribute(
       'href',
       '/login'

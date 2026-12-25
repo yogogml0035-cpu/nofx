@@ -2,7 +2,7 @@
   "name": "strategy_management",
   "kind": "management",
   "domain": "strategy",
-  "description": "当用户想创建、查看、修改、删除、激活或复制策略模板时调用。",
+  "description": "当用户想创建、查看、修改、删除或复制策略模板时调用。",
   "field_constraints": {
     "name": {
       "type": "string",
@@ -233,7 +233,7 @@
     }
   },
   "validation_rules": [
-    "本 skill 只负责策略模板创建、查看、修改、删除、激活和复制。",
+    "本 skill 只负责策略模板创建、查看、修改、删除和复制。",
     "字段选项和范围来自 field_constraints；产品行为规则由 active session prompt 负责。"
   ],
   "actions": {
@@ -294,13 +294,6 @@
       "success_output": "返回 strategy_id，并明确告知已修改的配置字段及其最终值。",
       "failure_output": "明确指出目标策略不存在、配置字段非法，或值仍需用户澄清。"
     },
-    "activate": {
-      "description": "将策略模板设为默认模板（激活）。",
-      "required_slots": ["target_ref"],
-      "goal": "将某个策略模板设为默认模板。",
-      "success_output": "返回 strategy_id，并明确告知该策略已被设为默认模板。",
-      "failure_output": "明确指出目标策略不存在，或激活失败原因。"
-    },
     "duplicate": {
       "description": "复制策略模板，生成一个新的同配置模板。",
       "required_slots": ["target_ref", "name"],
@@ -349,7 +342,6 @@
     "update_name": "manage_strategy:update",
     "update_prompt": "manage_strategy:update",
     "update_config": "manage_strategy:update",
-    "activate": "manage_strategy:activate",
     "duplicate": "manage_strategy:duplicate",
     "delete": "manage_strategy:delete",
     "query_list": "get_strategies",

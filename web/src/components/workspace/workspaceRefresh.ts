@@ -1,0 +1,137 @@
+import { mutate as globalMutate, type ScopedMutator } from 'swr'
+import type { WorkspaceTraderSummary } from '../../types'
+
+export function sortTradersRunningFirst(
+  traders: WorkspaceTraderSummary[]
+): WorkspaceTraderSummary[] {
+  return [...traders].sort(
+    (a, b) => Number(b.is_running) - Number(a.is_running)
+  )
+}
+
+export function getTraderAlertSeverity(
+  trader: WorkspaceTraderSummary
+): 'critical' | 'warning' | null {
+  if (
+    trader.protection_alert_level === 'critical' ||
+    trader.open_blocked ||
+    trader.safe_mode
+  ) {
+    return 'critical'
+  }
+  if (trader.protection_alert_level === 'warning') {
+    return 'warning'
+  }
+  return null
+}
+
+export function getTraderAlertTooltip(
+  trader: WorkspaceTraderSummary
+): string | undefined {
+  return (
+    trader.open_block_reason ||
+    trader.protection_alert_message ||
+    trader.safe_mode_reason ||
+    undefined
+  )
+}
+
+export async function refreshWorkspaceScopes(
+  scopes: string[],
+  selectedTraderId?: string,
+  mutate: ScopedMutator = globalMutate
+): Promise<void> {
+  const uniqueScopes = Array.from(new Set(scopes.filter(Boolean)))
+  if (uniqueScopes.length === 0) return
+
+  const exactKeys = new Set<string>()
+  const keyPrefixes = new Set<string>()
+
+  for (const scope of uniqueScopes) {
+    if (scope.startsWith('trader:')) {
+      const targetId = scope.slice('trader:'.length).trim()
+      if (!targetId) continue
+      exactKeys.add('workspace-summary')
+      exactKeys.add(`status-${targetId}`)
+      exactKeys.add(`account-${targetId}`)
+      exactKeys.add(`positions-${targetId}`)
+      exactKeys.add(`equity-history-${targetId}`)
+      keyPrefixes.add(`decisions/latest-${targetId}-`)
+      keyPrefixes.add('equity-histories-')
+      continue
+    }
+
+    switch (scope) {
+      case 'workspace_summary':
+        exactKeys.add('workspace-summary')
+        keyPrefixes.add('equity-histories-')
+        break
+      case 'traders':
+        exactKeys.add('workspace-summary')
+        exactKeys.add('traders')
+        exactKeys.add('traders-route')
+        keyPrefixes.add('equity-histories-')
+        break
+      case 'strategies':
+        exactKeys.add('workspace-summary')
+        break
+      case 'exchanges':
+        exactKeys.add('exchanges-workspace')
+        break
+      case 'models':
+        exactKeys.add('models-workspace')
+        break
+      case 'status':
+        if (selectedTraderId) {
+          exactKeys.add(`status-${selectedTraderId}`)
+        } else {
+          keyPrefixes.add('status-')
+        }
+        break
+      case 'account':
+        if (selectedTraderId) {
+          exactKeys.add(`account-${selectedTraderId}`)
+        } else {
+          keyPrefixes.add('account-')
+        }
+        break
+      case 'positions':
+        if (selectedTraderId) {
+          exactKeys.add(`positions-${selectedTraderId}`)
+        } else {
+          keyPrefixes.add('positions-')
+        }
+        break
+      case 'decisions':
+        if (selectedTraderId) {
+          keyPrefixes.add(`decisions/latest-${selectedTraderId}-`)
+        } else {
+          keyPrefixes.add('decisions/latest-')
+        }
+        break
+      default:
+        exactKeys.add(scope)
+        break
+    }
+  }
+
+  const normalizedPrefixes = Array.from(keyPrefixes).filter(
+    (prefix, _, all) =>
+      !all.some((other) => other !== prefix && prefix.startsWith(other))
+  )
+
+  const tasks: Promise<unknown>[] = []
+  for (const key of exactKeys) {
+    if (normalizedPrefixes.some((prefix) => key.startsWith(prefix))) {
+      continue
+    }
+    tasks.push(mutate(key))
+  }
+  for (const prefix of normalizedPrefixes) {
+    tasks.push(
+      mutate((key) => typeof key === 'string' && key.startsWith(prefix))
+    )
+  }
+
+  await Promise.all(tasks)
+}

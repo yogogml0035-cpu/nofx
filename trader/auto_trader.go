@@ -285,9 +285,6 @@ type AutoTraderConfig struct {
 	// Position mode
 	IsCrossMargin bool // true=cross margin mode, false=isolated margin mode
 
-	// Competition visibility
-	ShowInCompetition bool // Whether to show in competition page
-
 	// Strategy configuration (use complete strategy config)
 	StrategyConfig *store.StrategyConfig // Strategy configuration (includes coin sources, indicators, risk control, prompts, etc.)
 }
@@ -299,7 +296,6 @@ type AutoTrader struct {
 	aiModel            string // AI model name
 	exchange           string // Trading platform type (binance/bybit/etc)
 	exchangeID         string // Exchange account UUID
-	showInCompetition  bool   // Whether to show in competition page
 	config             AutoTraderConfig
 	trader             Trader // Use Trader interface (supports multiple platforms)
 	mcpClientMu        sync.RWMutex
@@ -529,7 +525,6 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		aiModel:               config.AIModel,
 		exchange:              config.Exchange,
 		exchangeID:            config.ExchangeID,
-		showInCompetition:     config.ShowInCompetition,
 		config:                config,
 		trader:                trader,
 		mcpClient:             mcpClient,
@@ -956,16 +951,6 @@ func (at *AutoTrader) GetAIModel() string {
 // GetExchange gets exchange
 func (at *AutoTrader) GetExchange() string {
 	return at.exchange
-}
-
-// GetShowInCompetition returns whether trader should be shown in competition
-func (at *AutoTrader) GetShowInCompetition() bool {
-	return at.showInCompetition
-}
-
-// SetShowInCompetition sets whether trader should be shown in competition
-func (at *AutoTrader) SetShowInCompetition(show bool) {
-	at.showInCompetition = show
 }
 
 // SetCustomPrompt sets custom trading strategy prompt

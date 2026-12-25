@@ -16,16 +16,15 @@ import { BrandLogo } from '../common/BrandLogo'
 import { landingCopy } from './landingCopy'
 
 const FEATURES = [
-  { icon: MessageSquareText, to: ROUTES.agent },
+  { icon: MessageSquareText, to: ROUTES.workspace },
   { icon: LineChart, to: ROUTES.data },
   { icon: SlidersHorizontal, to: ROUTES.strategy },
 ]
 
 const PROTECTED_ROUTES = new Set<string>([
+  ROUTES.workspace,
   ROUTES.traders,
   ROUTES.strategy,
-  ROUTES.dashboard,
-  ROUTES.competition,
   ROUTES.settings,
 ])
 
@@ -63,9 +62,9 @@ export default function FlowLanding({
           <p>{copy.lead}</p>
           <div className="flow-hero-actions">
             <Link
-              to={ROUTES.traders}
+              to={ROUTES.workspace}
               className="flow-primary"
-              onClick={guard(ROUTES.traders, copy.openTerminal)}
+              onClick={guard(ROUTES.workspace, copy.openTerminal)}
             >
               {copy.openTerminal} <ArrowRight size={18} />
             </Link>

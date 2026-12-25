@@ -70,6 +70,17 @@ export function formatSmallAmount(value?: number): string {
   return value.toFixed(6)
 }
 
+export function formatHoldingDuration(seconds?: number): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0)
+    return '-'
+  if (seconds < 60) return `${Math.floor(seconds)}s`
+  const mins = Math.floor(seconds / 60)
+  const secs = Math.floor(seconds % 60)
+  if (mins < 60) return `${mins}m${secs.toString().padStart(2, '0')}s`
+  const hours = Math.floor(mins / 60)
+  return `${hours}h${(mins % 60).toString().padStart(2, '0')}m${secs.toString().padStart(2, '0')}s`
+}
+
 export function formatMoment(
   ms: number | undefined,
   language: Language
@@ -134,10 +145,21 @@ export interface ProtectionView {
   capturedAt: string
 }
 
+export type ProtectionSnapshotInput = Pick<
+  Position,
+  | 'stop_loss'
+  | 'take_profit'
+  | 'protection_status'
+  | 'protection_coverage_valid'
+  | 'protection_reason'
+  | 'protection_captured_at_ms'
+  | 'protection_stale_after_ms'
+>
+
 // protectionView 只消费后端有效保护快照枚举与采集时效；
 // 严禁把“接口读取成功”冒充为“双边有效”：仅止损、仅止盈、缺失、不可读、未采集与快照过期均单独呈现。
 export function protectionView(
-  pos: Position,
+  pos: ProtectionSnapshotInput,
   language: Language,
   nowMs: number = Date.now()
 ): ProtectionView {

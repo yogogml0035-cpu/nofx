@@ -266,7 +266,6 @@ func (s *Server) handleGetStrategies(c *gin.Context) {
 			"id":          st.ID,
 			"name":        st.Name,
 			"description": st.Description,
-			"is_active":   st.IsActive,
 			"is_default":  st.IsDefault,
 			"config":      config,
 			"created_at":  st.CreatedAt,
@@ -302,7 +301,6 @@ func (s *Server) handleGetStrategy(c *gin.Context) {
 		"id":          strategy.ID,
 		"name":        strategy.Name,
 		"description": strategy.Description,
-		"is_active":   strategy.IsActive,
 		"is_default":  strategy.IsDefault,
 		"config":      config,
 		"created_at":  strategy.CreatedAt,
@@ -360,7 +358,6 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 		UserID:      userID,
 		Name:        req.Name,
 		Description: req.Description,
-		IsActive:    false,
 		IsDefault:   false,
 		Config:      string(configJSON),
 	}
@@ -532,24 +529,6 @@ func (s *Server) handleDeleteStrategy(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Strategy deleted successfully"})
 }
 
-// handleActivateStrategy Activate strategy
-func (s *Server) handleActivateStrategy(c *gin.Context) {
-	userID := c.GetString("user_id")
-	strategyID := c.Param("id")
-
-	if userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	if err := s.store.Strategy().SetActive(userID, strategyID); err != nil {
-		SafeInternalError(c, "Failed to activate strategy", err)
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "Strategy activated successfully"})
-}
-
 // handleDuplicateStrategy Duplicate strategy
 func (s *Server) handleDuplicateStrategy(c *gin.Context) {
 	userID := c.GetString("user_id")
@@ -578,36 +557,6 @@ func (s *Server) handleDuplicateStrategy(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"id":      newID,
 		"message": "Strategy duplicated successfully",
-	})
-}
-
-// handleGetActiveStrategy Get currently active strategy
-func (s *Server) handleGetActiveStrategy(c *gin.Context) {
-	userID := c.GetString("user_id")
-
-	if userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	strategy, err := s.store.Strategy().GetActive(userID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "No active strategy"})
-		return
-	}
-
-	var config store.StrategyConfig
-	json.Unmarshal([]byte(strategy.Config), &config)
-
-	c.JSON(http.StatusOK, gin.H{
-		"id":          strategy.ID,
-		"name":        strategy.Name,
-		"description": strategy.Description,
-		"is_active":   strategy.IsActive,
-		"is_default":  strategy.IsDefault,
-		"config":      config,
-		"created_at":  strategy.CreatedAt,
-		"updated_at":  strategy.UpdatedAt,
 	})
 }
 

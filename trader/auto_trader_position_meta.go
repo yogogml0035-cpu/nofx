@@ -3,6 +3,7 @@ package trader
 import (
 	"fmt"
 	"math"
+	"nofx/canonical"
 	"nofx/kernel"
 	"nofx/store"
 	"nofx/trader/types"
@@ -65,6 +66,59 @@ func (at *AutoTrader) positionProtectionSnapshot(key string) (positionProtection
 	defer at.protectionSnapshotMutex.RUnlock()
 	snap, ok := at.protectionSnapshots[key]
 	return snap, ok
+}
+
+// EffectiveProtectionSnapshots returns a copy of in-memory effective protection
+// snapshots without issuing any exchange REST requests.
+func (at *AutoTrader) EffectiveProtectionSnapshots() map[string]types.EffectiveProtectionSnapshot {
+	if at == nil {
+		return map[string]types.EffectiveProtectionSnapshot{}
+	}
+	at.protectionSnapshotMutex.RLock()
+	defer at.protectionSnapshotMutex.RUnlock()
+
+	out := make(map[string]types.EffectiveProtectionSnapshot, len(at.protectionSnapshots))
+	for key, snap := range at.protectionSnapshots {
+		rawSymbol := key
+		rawSide := ""
+		if idx := strings.LastIndex(key, "_"); idx > 0 && idx+1 < len(key) {
+			rawSymbol = key[:idx]
+			rawSide = key[idx+1:]
+		}
+		symbol := canonical.Symbol(rawSymbol)
+		side := strings.ToLower(strings.TrimSpace(rawSide))
+		mapKey := key
+		if symbol != "" && side != "" {
+			mapKey = symbol + "_" + side
+		}
+		if prev, exists := out[mapKey]; exists && prev.CapturedAtMs > snap.CapturedAtMs {
+			continue
+		}
+		staleAfterMs := snap.StaleAfterMs
+		if staleAfterMs <= 0 {
+			staleAfterMs = types.DefaultProtectionStaleAfterMs
+		}
+		status := snap.Status
+		if status == "" {
+			status = types.ProtectionStatusNotCaptured
+		}
+		out[mapKey] = types.EffectiveProtectionSnapshot{
+			Symbol:            symbol,
+			Side:              side,
+			StopLoss:          snap.StopLoss,
+			TakeProfit:        snap.TakeProfit,
+			StopLossOrderID:   snap.StopLossOrderID,
+			TakeProfitOrderID: snap.TakeProfitOrderID,
+			StopLossStatus:    snap.StopLossStatus,
+			TakeProfitStatus:  snap.TakeProfitStatus,
+			Status:            status,
+			CoverageValid:     snap.CoverageValid,
+			Reason:            snap.Reason,
+			CapturedAtMs:      snap.CapturedAtMs,
+			StaleAfterMs:      staleAfterMs,
+		}
+	}
+	return out
 }
 
 // prunePositionState 清理已平仓仓位的进程内状态（首见时间与保护快照），只在循环的

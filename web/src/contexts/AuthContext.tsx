@@ -105,7 +105,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })
 
     const returnUrl = sessionStorage.getItem('returnUrl')
-    const nextPath = returnUrl || ROUTES.traders
+    const nextPath = returnUrl || ROUTES.workspace
     if (returnUrl) {
       sessionStorage.removeItem('returnUrl')
     }
@@ -178,8 +178,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           sessionStorage.removeItem('returnUrl')
           navigate(returnUrl)
         } else {
-          // Redirect to dashboard
-          navigate(ROUTES.dashboard)
+          navigate(ROUTES.workspace)
         }
         return { success: true }
       } else {

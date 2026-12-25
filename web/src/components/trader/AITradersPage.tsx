@@ -15,6 +15,7 @@ import { t } from '../../i18n/translations'
 import { useAuth } from '../../contexts/AuthContext'
 import { TraderConfigModal } from './TraderConfigModal'
 import { buildTraderUpdateRequest } from './traderUpdateRequest'
+import { filterEnabledExchanges } from './exchangeFilters'
 import { ExchangeConfigModal } from './ExchangeConfigModal'
 import { TelegramConfigModal } from './TelegramConfigModal'
 import { ModelConfigModal } from './ModelConfigModal'
@@ -169,19 +170,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     [allModels]
   )
   const enabledExchanges = useMemo(
-    () =>
-      allExchanges?.filter((e) => {
-        if (!e.enabled) return false
-        if (e.id === 'aster') {
-          return (
-            e.asterUser &&
-            e.asterUser.trim() !== '' &&
-            e.asterSigner &&
-            e.asterSigner.trim() !== ''
-          )
-        }
-        return true
-      }) || [],
+    () => filterEnabledExchanges(allExchanges),
     [allExchanges]
   )
 
@@ -357,26 +346,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     } finally {
       pendingTraderToggles.current.delete(traderId)
       setTogglingTraderIds(new Set(pendingTraderToggles.current))
-    }
-  }
-
-  const handleToggleCompetition = async (
-    traderId: string,
-    currentShowInCompetition: boolean
-  ) => {
-    try {
-      const newValue = !currentShowInCompetition
-      await api.toggleCompetition(traderId, newValue)
-      toast.success(
-        newValue
-          ? t('aiTradersToast.showInCompetition', language)
-          : t('aiTradersToast.hideInCompetition', language)
-      )
-
-      await mutateTraders()
-    } catch (error) {
-      console.error('Failed to toggle competition visibility:', error)
-      toast.error(t('operationFailed', language))
     }
   }
 
@@ -762,7 +731,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           onNavigate={(path) => navigate(path)}
           onEditTrader={handleEditTrader}
           onToggleTrader={handleToggleTrader}
-          onToggleCompetition={handleToggleCompetition}
           onDeleteTrader={handleDeleteTrader}
           onToggleTraderAddress={toggleTraderAddressVisibility}
           onCopyAddress={handleCopyAddress}

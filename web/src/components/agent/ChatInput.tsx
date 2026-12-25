@@ -72,23 +72,18 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       resizeInput()
     }, [resizeInput, value])
 
-    // Keyboard shortcut: Cmd+K to focus
-    useEffect(() => {
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-          e.preventDefault()
-          inputRef.current?.focus()
-        }
-      }
-      window.addEventListener('keydown', handleKeyDown)
-      return () => window.removeEventListener('keydown', handleKeyDown)
-    }, [])
-
     const sendDisabled = !loading && !value.trim()
+    const actionLabel = loading
+      ? language === 'zh'
+        ? '停止当前回复'
+        : 'Stop current response'
+      : language === 'zh'
+        ? '发送'
+        : 'Send'
 
     return (
-      <div className="border-t border-[var(--line)] bg-white px-4 pb-5 pt-3">
-        <div className="agent-chat-input mx-auto flex max-w-[720px] items-end gap-2 rounded-xl border border-[#dce4f1] bg-[#f8faff] py-1 pl-4 pr-1 transition">
+      <div className="shrink-0 border-t border-[var(--line)] bg-white px-3 pb-3 pt-2.5">
+        <div className="agent-chat-input flex items-end gap-1.5 rounded-xl border border-[#dce4f1] bg-[#f8faff] py-1 pl-3 pr-1 transition">
           <textarea
             ref={inputRef}
             value={value}
@@ -107,21 +102,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 : 'Ask NOFXi anything...  ⌘K'
             }
             rows={1}
-            className="max-h-[150px] flex-1 resize-none border-none bg-transparent py-2.5 text-[13.5px] leading-normal text-nofx-text outline-none"
+            className="max-h-[120px] min-w-0 flex-1 resize-none border-none bg-transparent py-2 text-[13px] leading-normal text-nofx-text outline-none"
           />
           <button
+            type="button"
             onClick={loading ? onStop : handleSend}
             disabled={sendDisabled}
-            title={
-              loading
-                ? language === 'zh'
-                  ? '停止当前回复'
-                  : 'Stop current response'
-                : language === 'zh'
-                  ? '发送'
-                  : 'Send'
-            }
-            className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition ${
+            aria-label={actionLabel}
+            title={actionLabel}
+            className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg transition ${
               loading
                 ? 'bg-[rgba(214,67,58,0.12)] text-[#d6433a] hover:bg-[rgba(214,67,58,0.18)]'
                 : sendDisabled
@@ -130,13 +119,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             } ${sendDisabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
           >
             {loading ? (
-              <Square size={13} strokeWidth={2.6} fill="currentColor" />
+              <Square size={12} strokeWidth={2.6} fill="currentColor" />
             ) : (
-              <ArrowUp size={16} strokeWidth={2.5} />
+              <ArrowUp size={15} strokeWidth={2.5} />
             )}
           </button>
         </div>
-        <div className="mx-auto mt-1.5 max-w-[720px] text-center text-[10px] text-nofx-text-muted">
+        <div className="mt-1.5 text-center text-[10px] text-nofx-text-muted">
           {t('agentChat.disclaimer', language)}
         </div>
       </div>

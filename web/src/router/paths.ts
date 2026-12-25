@@ -1,4 +1,5 @@
 export type Page =
+  | 'workspace'
   | 'agent'
   | 'competition'
   | 'traders'
@@ -11,6 +12,7 @@ export type Page =
 
 export const ROUTES = {
   home: '/',
+  workspace: '/workspace',
   agent: '/agent',
   login: '/login',
   register: '/register',
@@ -26,10 +28,11 @@ export const ROUTES = {
 } as const
 
 export const PAGE_PATHS: Record<Page, string> = {
-  agent: ROUTES.agent,
-  competition: ROUTES.competition,
+  workspace: ROUTES.workspace,
+  agent: ROUTES.workspace,
+  competition: `${ROUTES.workspace}?view=overview`,
   traders: ROUTES.traders,
-  trader: ROUTES.dashboard,
+  trader: ROUTES.workspace,
   strategy: ROUTES.strategy,
   data: ROUTES.data,
   faq: ROUTES.faq,
@@ -38,23 +41,24 @@ export const PAGE_PATHS: Record<Page, string> = {
 }
 
 export const LEGACY_HASH_ROUTES: Record<string, string> = {
-  agent: ROUTES.agent,
-  competition: ROUTES.competition,
+  agent: ROUTES.workspace,
+  competition: `${ROUTES.workspace}?view=overview`,
   traders: ROUTES.traders,
-  trader: ROUTES.dashboard,
-  details: ROUTES.dashboard,
+  trader: ROUTES.workspace,
+  details: ROUTES.workspace,
   strategy: ROUTES.strategy,
   data: ROUTES.data,
 }
 
 export function getCurrentPageForPath(pathname: string): Page | undefined {
   switch (pathname) {
+    case ROUTES.workspace:
     case ROUTES.agent:
-      return 'agent'
+    case ROUTES.dashboard:
+    case ROUTES.competition:
+      return 'workspace'
     case ROUTES.traders:
       return 'traders'
-    case ROUTES.dashboard:
-      return 'trader'
     case ROUTES.strategy:
       return 'strategy'
     case ROUTES.data:
@@ -65,17 +69,44 @@ export function getCurrentPageForPath(pathname: string): Page | undefined {
       return 'login'
     case ROUTES.register:
       return 'register'
-    case ROUTES.competition:
-      return 'competition'
     default:
       return undefined
   }
 }
 
-export function buildDashboardPath(traderSlug?: string): string {
-  if (!traderSlug) {
-    return ROUTES.dashboard
+export function buildWorkspacePath(options?: {
+  view?: 'overview' | 'trader'
+  traderSlug?: string
+}): string {
+  if (options?.view === 'overview') {
+    return `${ROUTES.workspace}?view=overview`
+  }
+  if (options?.traderSlug) {
+    return `${ROUTES.workspace}?trader=${encodeURIComponent(options.traderSlug)}`
+  }
+  return ROUTES.workspace
+}
+
+export function getTraderSlug(trader: {
+  trader_id: string
+  trader_name: string
+}): string {
+  const idPrefix = trader.trader_id.slice(0, 4)
+  return `${trader.trader_name}-${idPrefix}`
+}
+
+export function findTraderBySlug<
+  T extends { trader_id: string; trader_name: string },
+>(slug: string, traderList: T[]): T | undefined {
+  const lastDashIndex = slug.lastIndexOf('-')
+  if (lastDashIndex === -1) {
+    return traderList.find((trader) => trader.trader_name === slug)
   }
 
-  return `${ROUTES.dashboard}?trader=${encodeURIComponent(traderSlug)}`
+  const name = slug.slice(0, lastDashIndex)
+  const idPrefix = slug.slice(lastDashIndex + 1)
+  return traderList.find(
+    (trader) =>
+      trader.trader_name === name && trader.trader_id.startsWith(idPrefix)
+  )
 }

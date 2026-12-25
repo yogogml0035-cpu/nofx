@@ -1,0 +1,273 @@
+import { useEffect, useRef, useState } from 'react'
+import { Bookmark, Sparkles, Trash2, X } from 'lucide-react'
+import { t, type Language } from '../../i18n/translations'
+import type { WorkspaceCopilotSlotProps } from '../../types'
+import { ChatInput, type ChatInputHandle } from '../agent/ChatInput'
+import { renderMessageContent } from '../agent/MessageRenderer'
+import { UserPreferencesPanel } from '../agent/UserPreferencesPanel'
+import { ActionProposalCard } from './ActionProposalCard'
+import { CopilotFocusBar } from './CopilotFocusBar'
+import { ToolTraceBar } from './ToolTraceBar'
+import { useCopilotChat } from './useCopilotChat'
+
+export interface WorkspaceCopilotPanelProps extends WorkspaceCopilotSlotProps {
+  language: Language
+}
+
+export function WorkspaceCopilotPanel({
+  open,
+  onOpenChange,
+  focusContext,
+  hasTraders = true,
+  pendingAsk,
+  onConsumePendingAsk,
+  onRefreshScopes,
+  language,
+}: WorkspaceCopilotPanelProps) {
+  const [preferencesOpen, setPreferencesOpen] = useState(false)
+
+  const messagesEndRef = useRef<HTMLDivElement>(null)
+  const chatInputRef = useRef<ChatInputHandle>(null)
+  const preferencesPopoverRef = useRef<HTMLDivElement>(null)
+  const preferencesBtnRef = useRef<HTMLButtonElement>(null)
+  const prevOpenRef = useRef(open)
+
+  const {
+    token,
+    messages,
+    draftText,
+    loading,
+    focusDetached,
+    setFocusDetached,
+    setDraftText,
+    sendMessage,
+    handleStopStream,
+    handleClearChat,
+    handleResolveProposal,
+  } = useCopilotChat({
+    focusContext,
+    pendingAsk,
+    onConsumePendingAsk,
+    onRefreshScopes,
+    language,
+    onFocusInput: () => chatInputRef.current?.focus(),
+  })
+
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      chatInputRef.current?.focus()
+    }
+    prevOpenRef.current = open
+  }, [open])
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages])
+
+  useEffect(() => {
+    if (!preferencesOpen) return
+    const handleMouseDown = (event: MouseEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (
+        preferencesPopoverRef.current?.contains(target) ||
+        preferencesBtnRef.current?.contains(target)
+      ) {
+        return
+      }
+      setPreferencesOpen(false)
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setPreferencesOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleMouseDown)
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown)
+      window.removeEventListener('keydown', handleKeyDown, true)
+    }
+  }, [preferencesOpen])
+
+  return (
+    <div
+      data-testid="workspace-copilot-inner"
+      className="relative flex h-full min-h-0 flex-col bg-white"
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--line)] px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#edf2ff] text-[#295be8]">
+            <Sparkles className="h-3.5 w-3.5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-semibold leading-tight text-nofx-text-main">
+              {t('workspace.copilotTitle', language)}
+            </div>
+            <div className="truncate text-[11px] text-nofx-text-muted">
+              {t('workspace.copilotSubtitle', language)}
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            ref={preferencesBtnRef}
+            type="button"
+            onClick={() => setPreferencesOpen((prev) => !prev)}
+            aria-expanded={preferencesOpen}
+            aria-label={t('workspace.copilotPreferences', language)}
+            title={t('workspace.copilotPreferences', language)}
+            className={`rounded-md p-1.5 transition-colors ${
+              preferencesOpen
+                ? 'bg-[#edf2ff] text-[#295be8]'
+                : 'text-nofx-text-muted hover:bg-[#f4f7fc] hover:text-nofx-text-main'
+            }`}
+          >
+            <Bookmark className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleClearChat}
+            aria-label={t('workspace.copilotClearChat', language)}
+            title={t('workspace.copilotClearChat', language)}
+            className="rounded-md p-1.5 text-nofx-text-muted transition-colors hover:bg-[#f4f7fc] hover:text-nofx-danger"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            aria-label={t('workspace.closeCopilot', language)}
+            title={t('workspace.closeCopilot', language)}
+            className="rounded-md p-1.5 text-nofx-text-muted transition-colors hover:bg-[#f4f7fc] hover:text-nofx-text-main"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {preferencesOpen && (
+        <div
+          ref={preferencesPopoverRef}
+          data-testid="copilot-preferences-popover"
+          className="absolute inset-x-3 top-[54px] z-20 max-h-[calc(100%-70px)] overflow-y-auto rounded-xl border border-[var(--line)] bg-white p-2 shadow-lg"
+        >
+          <div className="mb-1.5 flex items-center justify-between px-1">
+            <span className="text-xs font-semibold text-nofx-text-main">
+              {t('workspace.copilotPreferences', language)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreferencesOpen(false)}
+              aria-label={t('workspace.copilotClosePreferences', language)}
+              className="rounded p-0.5 text-nofx-text-muted hover:bg-[#f4f7fc] hover:text-nofx-text-main"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <UserPreferencesPanel token={token} language={language} />
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
+        {messages.length === 0 ? (
+          <div className="flex h-full min-h-[180px] flex-col items-center justify-center px-2 text-center">
+            <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl border border-[#dae4ff] bg-[#edf2ff] text-[#295be8]">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <div className="text-sm font-semibold text-nofx-text-main">
+              {t('workspace.copilotEmptyTitle', language)}
+            </div>
+            <p className="mt-1 max-w-[280px] text-xs leading-relaxed text-nofx-text-muted">
+              {t('workspace.copilotEmptyDesc', language)}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {messages.map((m) => (
+              <div
+                key={m.id}
+                className={`flex flex-col ${
+                  m.role === 'user' ? 'items-end' : 'items-start'
+                }`}
+              >
+                {m.role === 'user' ? (
+                  <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-xl rounded-tr-sm border border-[#dae4ff] bg-[#edf2ff] px-3 py-2 text-[13px] leading-relaxed text-[#192434]">
+                    {m.text}
+                  </div>
+                ) : (
+                  <div className="w-full min-w-0 text-[13px] leading-relaxed text-nofx-text-main">
+                    <ToolTraceBar
+                      toolCalls={m.toolCalls}
+                      steps={m.steps}
+                      streaming={m.streaming}
+                      language={language}
+                    />
+                    {m.text && renderMessageContent(m.text)}
+                    {m.streaming &&
+                      m.text === '' &&
+                      !(m.proposals && m.proposals.length > 0) && (
+                        <div className="flex gap-1 py-1.5">
+                          <span className="agent-typing-dot animate-bounce" />
+                          <span
+                            className="agent-typing-dot animate-bounce"
+                            style={{ animationDelay: '150ms' }}
+                          />
+                          <span
+                            className="agent-typing-dot animate-bounce"
+                            style={{ animationDelay: '300ms' }}
+                          />
+                        </div>
+                      )}
+                    {m.streaming && m.text !== '' && (
+                      <span className="ml-px inline-block h-[14px] w-0.5 animate-pulse rounded-sm bg-nofx-gold align-text-bottom" />
+                    )}
+                    {m.proposals &&
+                      m.proposals.map((proposal) => (
+                        <ActionProposalCard
+                          key={proposal.proposal_id}
+                          proposal={proposal}
+                          focusContext={focusContext}
+                          language={language}
+                          onResolve={handleResolveProposal}
+                        />
+                      ))}
+                  </div>
+                )}
+                {m.time && !m.streaming && (
+                  <div className="mt-1 text-[10px] text-nofx-text-muted">
+                    {m.role === 'bot' ? `NOFXi · ${m.time}` : m.time}
+                  </div>
+                )}
+              </div>
+            ))}
+            <div ref={messagesEndRef} />
+          </div>
+        )}
+      </div>
+
+      <CopilotFocusBar
+        focusContext={focusContext}
+        focusDetached={focusDetached}
+        hasTraders={hasTraders}
+        loading={loading}
+        language={language}
+        onDetachFocus={() => setFocusDetached(true)}
+        onRestoreFocus={() => setFocusDetached(false)}
+        onSelectPrompt={(prompt) => void sendMessage(prompt)}
+      />
+
+      <ChatInput
+        ref={chatInputRef}
+        language={language}
+        loading={loading}
+        value={draftText}
+        onChange={setDraftText}
+        onSend={(msg) => void sendMessage(msg)}
+        onStop={handleStopStream}
+      />
+    </div>
+  )
+}

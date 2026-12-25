@@ -1,3 +1,5 @@
+import type { AgentToolCallTrace, MessageActionProposal } from './workspace'
+
 export interface AgentStep {
   id: string
   label: string
@@ -12,4 +14,6 @@ export interface AgentMessage {
   time: string
   streaming?: boolean
   steps?: AgentStep[]
+  toolCalls?: AgentToolCallTrace[]
+  proposals?: MessageActionProposal[]
 }
