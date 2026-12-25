@@ -6,6 +6,8 @@ export interface WorkspaceTraderSummary {
   is_running: boolean
   ai_model: string
   exchange_id: string
+  exchange_name: string
+  shared_account: boolean
   strategy_id: string
   strategy_name: string
   total_equity: number | null
@@ -47,6 +49,8 @@ export interface WorkspaceSummary {
   traders: WorkspaceTraderSummary[]
   total_equity: number
   total_pnl: number
+  equity_available: boolean
+  account_count: number
   running_count: number
   total_positions: number
   alert_count: number

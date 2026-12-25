@@ -1663,6 +1663,10 @@ export const translations = {
       overviewTitle: 'Portfolio Overview',
       overviewSubtitle:
         'Live equity comparison, trader health, and open positions across your account.',
+      overviewAccounts: 'Based on {accounts} accounts · {traders} traders',
+      overviewAccountsPartial:
+        'Based on {accounts} accounts with data ({total} total) · {traders} traders',
+      overviewSharedAccount: 'Shared account',
       activePositionsCard: 'Active Positions',
       runningSummary: '{running} / {total} running',
       alertingTradersCard: 'Alerts',
@@ -3354,6 +3358,10 @@ export const translations = {
       goToConfig: '去配置模型与交易所',
       overviewTitle: '多交易员总览',
       overviewSubtitle: '查看名下交易员的净值对比、运行告警与汇总持仓。',
+      overviewAccounts: '基于 {accounts} 个账户 · {traders} 个交易员',
+      overviewAccountsPartial:
+        '基于 {accounts} 个有数据账户（共 {total} 个账户）· {traders} 个交易员',
+      overviewSharedAccount: '共用账户',
       activePositionsCard: '当前持仓数',
       runningSummary: '{running} / {total} 运行中',
       alertingTradersCard: '运行告警',
