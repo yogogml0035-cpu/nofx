@@ -55,6 +55,10 @@ type AIModel struct {
 	CustomAPIURL    string                 `gorm:"column:custom_api_url;default:''" json:"customApiUrl"`
 	CustomModelName string                 `gorm:"column:custom_model_name;default:''" json:"customModelName"`
 	ReasoningEffort string                 `gorm:"column:reasoning_effort;not null;default:low" json:"reasoningEffort"`
+	// APIProtocol is the wire protocol this row speaks (mcp.APIProtocol*). It is
+	// explicit per row and never inferred from Provider at runtime; empty means
+	// a row that bypassed the write API and has not been backfilled yet.
+	APIProtocol string `gorm:"column:api_protocol;not null;default:''" json:"api_protocol"`
 	// ContextWindow / MaxOutputTokens are the model's capability. A zero value
 	// means "not configured" and resolves to the global defaults through
 	// ResolveModelCapability, so rows created before these columns existed keep
@@ -94,13 +98,51 @@ func (s *AIModelStore) initTables() error {
 					return fmt.Errorf("failed to add ai_models.max_output_tokens: %w", err)
 				}
 			}
+			if !s.db.Migrator().HasColumn(&AIModel{}, "APIProtocol") {
+				if err := s.db.Migrator().AddColumn(&AIModel{}, "APIProtocol"); err != nil {
+					return fmt.Errorf("failed to add ai_models.api_protocol: %w", err)
+				}
+			}
+			if err := s.backfillAPIProtocol(); err != nil {
+				return err
+			}
 			return s.backfillReasoningEffort()
 		}
 	}
 	if err := s.db.AutoMigrate(&AIModel{}); err != nil {
 		return err
 	}
+	if err := s.backfillAPIProtocol(); err != nil {
+		return err
+	}
 	return s.backfillReasoningEffort()
+}
+
+// backfillAPIProtocol gives rows created before the column existed (or by an
+// old binary that omits it) the provider default, once. A row that already
+// carries a value is never touched, so a user's protocol switch survives
+// restarts. openai rows behind a custom relay are counted first: the default
+// sends them to /responses, which the relay may not serve.
+func (s *AIModelStore) backfillAPIProtocol() error {
+	var openAIRelayRows int64
+	if err := s.db.Model(&AIModel{}).
+		Where("provider = ? AND custom_api_url <> ''", mcp.ProviderOpenAI).
+		Count(&openAIRelayRows).Error; err != nil {
+		return err
+	}
+	if openAIRelayRows > 0 {
+		logger.Warnf("⚠️ ai_models.api_protocol backfill: count=%d openai rows with custom_api_url will be set to %s; confirm each relay serves /responses or switch them to %s",
+			openAIRelayRows, mcp.APIProtocolOpenAIResponses, mcp.APIProtocolOpenAIChatCompletions)
+	}
+	return s.db.Exec(`UPDATE ai_models SET api_protocol = CASE
+			WHEN provider = ? THEN ?
+			WHEN provider = ? THEN ?
+			ELSE ?
+		END
+		WHERE api_protocol IS NULL OR api_protocol = ''`,
+		mcp.ProviderOpenAI, mcp.APIProtocolOpenAIResponses,
+		mcp.ProviderClaude, mcp.APIProtocolAnthropicMessages,
+		mcp.APIProtocolOpenAIChatCompletions).Error
 }
 
 // backfillReasoningEffort gives legacy rows the same default as new rows. The
