@@ -661,4 +661,5 @@ func TestChatCompletionsStreamStillAccumulatesDeltas(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Hi there", got)
 	assert.Equal(t, []string{"Hi", "Hi there"}, chunks)
+	assert.Nil(t, client.LastResponse(), "the plain stream must keep its current semantics and not record a response")
 }

@@ -723,6 +723,7 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 		return "", fmt.Errorf("fail to parse AI server response: %w", err)
 	}
 	client.fillRequestID(result, resp.Header)
+	client.setLastResponse(result)
 
 	return result.Content, nil
 }
@@ -750,13 +751,13 @@ func (client *Client) setLastResponse(r *LLMResponse) {
 }
 
 // fillRequestID falls back to the gateway's x-request-id header when the
-// provider body carries no id, and keeps the stored response in sync.
+// provider body carries no id. It does not record the response; the caller
+// decides whether this call owns the client's last response.
 func (client *Client) fillRequestID(result *LLMResponse, header http.Header) {
 	if result == nil || result.RequestID != "" {
 		return
 	}
 	result.RequestID = header.Get("x-request-id")
-	client.setLastResponse(result)
 }
 
 // WireOutputBudget returns the max_tokens value this client actually sends on the wire.
@@ -990,6 +991,7 @@ func (client *Client) callWithRequestFull(req *Request) (*LLMResponse, error) {
 		return nil, err
 	}
 	client.fillRequestID(result, resp.Header)
+	client.setLastResponse(result)
 	return result, nil
 }
 
@@ -1034,6 +1036,7 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 		return "", fmt.Errorf("fail to parse AI server response: %w", err)
 	}
 	client.fillRequestID(result, resp.Header)
+	client.setLastResponse(result)
 
 	return result.Content, nil
 }
