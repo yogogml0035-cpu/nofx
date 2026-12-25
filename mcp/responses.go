@@ -412,6 +412,11 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 			if args == "" {
 				args = argsByItem[item.ID]
 			}
+			if strings.TrimSpace(args) == "" {
+				// Same normalisation as the non-streaming parser: the executor
+				// unmarshals the arguments, and a lax gateway sends "".
+				args = "{}"
+			}
 			upsertCall(ToolCall{
 				ID:       item.CallID,
 				Type:     "function",

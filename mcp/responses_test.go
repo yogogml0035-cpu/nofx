@@ -621,6 +621,26 @@ func TestResponsesStreamRecoversTextAndToolsFromCompletedWithoutDeltas(t *testin
 	assert.Equal(t, "resp_recover", resp.RequestID)
 }
 
+func TestResponsesStreamBlankItemArgumentsBecomeEmptyObject(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w,
+			`data: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_blank","call_id":"call_blank","name":"ping","arguments":""}}`+"\n\n"+
+				`data: {"type":"response.completed","response":{"id":"resp_blank","status":"completed","output":[]}}`+"\n\n")
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	resp, err := client.CallWithRequestStreamFull(context.Background(), &Request{
+		Model:    "gpt-test",
+		Messages: []Message{NewUserMessage("hi")},
+	}, func(string) {})
+	require.NoError(t, err)
+	require.Len(t, resp.ToolCalls, 1)
+	assert.Equal(t, "{}", resp.ToolCalls[0].Function.Arguments,
+		"a blank streamed function_call must reach the executor as an empty JSON object")
+}
+
 func TestResponsesStreamFailureEventsAreExplicit(t *testing.T) {
 	cases := []struct {
 		name string
