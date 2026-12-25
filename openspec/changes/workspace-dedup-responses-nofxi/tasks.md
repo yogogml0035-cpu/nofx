@@ -6,8 +6,8 @@
 
 ## 2. 工作台总览按交易所账户去重汇总
 
-- [ ] 2.1 重构 `manager/workspace_summary.go` 的 `BuildWorkspaceSummary`：加载用户交易所列表，删除按交易员直接累加 `TotalEquity`/`TotalPnL` 的旧逻辑，实现按 `exchange_id` 去重汇总（当前净值取最新时间戳快照、基准本金取最早创建交易员有效 `initial_balance` 或回退最早快照余额），并输出 `account_count`、`exchange_name`、`shared_account`；补齐 `manager/workspace_summary_test.go` 与 `api/handler_workspace_test.go`（覆盖共享账户去重、跨创建时间基准稳定、冷启动与持仓归属不双计）；验证：`./scripts/go test -v ./manager ./api -run 'TestWorkspaceSummary|TestBuildWorkspaceSummary'`。
-- [ ] 2.2 更新前端 `web/src/types/workspace.ts`、`web/src/components/workspace/WorkspaceOverviewView.tsx` 与 `web/src/i18n/translations.ts`：总净值卡片展示账户口径副标，「全部交易员状态」表格展示所属账户与共用标识，并补充 `WorkspaceOverviewView.test.tsx` 与 `WorkspacePage.test.tsx` 断言；验证：`cd web && npm run test -- WorkspaceOverviewView.test.tsx WorkspacePage.test.tsx`。
+- [x] 2.1 重构 `manager/workspace_summary.go` 的 `BuildWorkspaceSummary`：加载用户交易所列表，删除按交易员直接累加 `TotalEquity`/`TotalPnL` 的旧逻辑，实现按 `exchange_id` 去重汇总（当前净值取最新时间戳快照、基准本金取最早创建交易员有效 `initial_balance` 或回退最早快照余额），并输出 `account_count`、`exchange_name`、`shared_account`；补齐 `manager/workspace_summary_test.go` 与 `api/handler_workspace_test.go`（覆盖共享账户去重、跨创建时间基准稳定、冷启动与持仓归属不双计）；验证：`./scripts/go test -v ./manager ./api -run 'TestWorkspaceSummary|TestBuildWorkspaceSummary'`。
+- [x] 2.2 更新前端 `web/src/types/workspace.ts`、`web/src/components/workspace/WorkspaceOverviewView.tsx` 与 `web/src/i18n/translations.ts`：总净值卡片展示账户口径副标，「全部交易员状态」表格展示所属账户与共用标识，并补充 `WorkspaceOverviewView.test.tsx` 与 `WorkspacePage.test.tsx` 断言；验证：`cd web && npm run test -- WorkspaceOverviewView.test.tsx WorkspacePage.test.tsx`。
 
 ## 3. 模型通信协议（api_protocol）、无状态 OpenAI Responses API 与零降级思考强度
 
