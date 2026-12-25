@@ -152,4 +152,3 @@ func buildMarketSnapshot(symbol, interval string, ticker market.GateTicker, metr
 	out, _ := json.Marshal(outMap)
 	return string(out)
 }
-
