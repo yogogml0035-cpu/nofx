@@ -1139,18 +1139,52 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 // onChunk is called with the full accumulated text so far after each received chunk.
 // Returns the complete final text when the stream ends.
 //
-// Idle timeout: if no chunk arrives for 30 seconds the stream is cancelled automatically.
+// Idle timeout: if no chunk arrives for 60 seconds the stream is cancelled automatically.
 // This prevents the scanner from blocking indefinitely on a hung or stalled connection.
+//
+// CallWithRequestStream has no production caller; it exists for protocol-level
+// verification. Callers that need the full UsageDetail use CallWithRequestStreamFull.
 func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) (string, error) {
+	resp, err := client.streamWithRequest(req, onChunk)
+	if err != nil {
+		return "", err
+	}
+	client.reportStreamUsage(resp)
+	return resp.Content, nil
+}
+
+// CallWithRequestStreamFull streams like CallWithRequestStream and also records
+// the final response (usage, request ID, finish reason) via setLastResponse, so
+// callers that persist the audit trail get the same UsageDetail as the
+// non-streaming paths.
+func (client *Client) CallWithRequestStreamFull(ctx context.Context, req *Request, onChunk func(string)) (*LLMResponse, error) {
+	if ctx != nil {
+		clone := *req
+		clone.Ctx = ctx
+		req = &clone
+	}
+	resp, err := client.streamWithRequest(req, onChunk)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateLLMResponse(resp); err != nil {
+		return nil, err
+	}
+	client.setLastResponse(resp)
+	client.reportStreamUsage(resp)
+	return resp, nil
+}
+
+func (client *Client) streamWithRequest(req *Request, onChunk func(string)) (*LLMResponse, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
-		return "", fmt.Errorf("AI API key not set")
+		return nil, fmt.Errorf("AI API key not set")
 	}
 	if err := client.requireProtocol(); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := client.validateWireRequest(req); err != nil {
-		return "", err
+		return nil, err
 	}
 	if req.Model == "" {
 		req.Model = client.Model
@@ -1160,13 +1194,13 @@ func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) 
 	requestBody := client.Hooks.BuildRequestBodyFromRequest(req)
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	url := client.Hooks.BuildUrl()
 	httpReq, err := client.buildHTTPRequestWithContext(contextFromRequest(req), url, jsonData)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	// Idle-timeout watchdog: cancel the request if no SSE line arrives for 60 seconds.
@@ -1201,23 +1235,68 @@ func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) 
 	httpReq = httpReq.WithContext(ctx)
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("streaming request failed: %w", err)
+		return nil, fmt.Errorf("streaming request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	text, usage, err := ParseSSEStream(resp.Body, onChunk, func() {
+	idleReset := func() {
 		select {
 		case resetCh <- struct{}{}:
 		default:
 		}
-	})
-	ReportStreamUsage(usage, client.Provider, client.Model)
-	return text, err
+	}
+	if client.Cfg.Protocol == APIProtocolOpenAIResponses {
+		result, err := client.parseResponsesSSE(resp.Body, onChunk, idleReset)
+		if err != nil {
+			return nil, err
+		}
+		client.fillRequestID(result, resp.Header)
+		return result, nil
+	}
+
+	result, err := client.parseChatCompletionsSSE(resp.Body, onChunk, idleReset)
+	if err != nil {
+		return nil, err
+	}
+	client.fillRequestID(result, resp.Header)
+	return result, nil
+}
+
+// parseChatCompletionsSSE keeps the existing chat-completions stream shape and
+// wraps it in the shared response model for the Full variant.
+func (client *Client) parseChatCompletionsSSE(body io.Reader, onChunk func(string), onLine func()) (*LLMResponse, error) {
+	text, usage, err := ParseSSEStream(body, onChunk, onLine)
+	if err != nil {
+		return nil, err
+	}
+	result := &LLMResponse{Content: text}
+	if usage != nil {
+		result.Usage = &UsageDetail{
+			Provider:         client.Provider,
+			Model:            client.Model,
+			PromptTokens:     usage.PromptTokens,
+			CompletionTokens: usage.CompletionTokens,
+			TotalTokens:      usage.TotalTokens,
+			Present:          usage.TotalTokens > 0,
+		}
+	}
+	return result, nil
+}
+
+func (client *Client) reportStreamUsage(resp *LLMResponse) {
+	if resp == nil || resp.Usage == nil {
+		return
+	}
+	ReportStreamUsage(&TokenUsage{
+		PromptTokens:     resp.Usage.PromptTokens,
+		CompletionTokens: resp.Usage.CompletionTokens,
+		TotalTokens:      resp.Usage.TotalTokens,
+	}, client.Provider, client.Model)
 }
 
 // ParseSSEStream reads an SSE response body, accumulates text deltas,
@@ -1229,6 +1308,9 @@ func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string
 	var accumulated strings.Builder
 	var usage *TokenUsage
 	scanner := bufio.NewScanner(body)
+	// A single SSE event can carry a full response payload; the default 64KB
+	// token limit would fail with "token too long" on large completions.
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 
 	for scanner.Scan() {
 		if onLine != nil {

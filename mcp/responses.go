@@ -1,8 +1,10 @@
 package mcp
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -50,6 +52,7 @@ func (e *responsesError) text() string {
 
 type responsesOutputItem struct {
 	Type      string             `json:"type"`
+	ID        string             `json:"id"`
 	Role      string             `json:"role"`
 	CallID    string             `json:"call_id"`
 	Name      string             `json:"name"`
@@ -281,6 +284,184 @@ func responsesIncompleteReason(env *responsesEnvelope) string {
 	return "unknown reason"
 }
 
+// aggregateResponsesOutput folds output[] into assistant text and tool calls,
+// preserving item order. It is shared by the non-streaming parser and the
+// response.completed recovery path so both produce the same reply.
+func aggregateResponsesOutput(output []responsesOutputItem) (string, []ToolCall) {
+	var text string
+	var calls []ToolCall
+	for _, item := range output {
+		switch item.Type {
+		case "message":
+			for _, part := range item.Content {
+				if part.Type != "output_text" || part.Text == "" {
+					continue
+				}
+				if text != "" {
+					text += "\n"
+				}
+				text += part.Text
+			}
+		case "function_call":
+			calls = append(calls, ToolCall{
+				ID:       item.CallID,
+				Type:     "function",
+				Function: ToolCallFunction{Name: item.Name, Arguments: item.Arguments},
+			})
+		}
+	}
+	return text, calls
+}
+
+// responsesStreamEvent is one SSE data payload. The Responses API sends a
+// different subset of fields per event type, so one struct covers them all.
+type responsesStreamEvent struct {
+	Type      string          `json:"type"`
+	Delta     string          `json:"delta"`
+	ItemID    string          `json:"item_id"`
+	Arguments string          `json:"arguments"`
+	Item      json.RawMessage `json:"item"`
+	Response  json.RawMessage `json:"response"`
+	Code      string          `json:"code"`
+	Message   string          `json:"message"`
+	Error     *responsesError `json:"error"`
+}
+
+func (e responsesStreamEvent) errorText() string {
+	if e.Error != nil {
+		return e.Error.text()
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Code != "" {
+		return e.Code
+	}
+	return "unknown upstream error"
+}
+
+// parseResponsesSSE reads a Responses API event stream. Text deltas are pushed
+// to onChunk as accumulated text, tool-call arguments are assembled per item,
+// and response.completed supplies the final usage plus a full-text recovery
+// when no text delta was seen. The scanner accepts events up to 2MB.
+func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), onLine func()) (*LLMResponse, error) {
+	var content strings.Builder
+	var toolCalls []ToolCall
+	argsByItem := make(map[string]string)
+	indexByCall := make(map[string]int)
+	sawTextDelta := false
+	var requestID, finishReason string
+	var usage *UsageDetail
+
+	upsertCall := func(call ToolCall) {
+		if idx, ok := indexByCall[call.ID]; ok {
+			toolCalls[idx] = call
+			return
+		}
+		indexByCall[call.ID] = len(toolCalls)
+		toolCalls = append(toolCalls, call)
+	}
+
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	for scanner.Scan() {
+		if onLine != nil {
+			onLine()
+		}
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+
+		var event responsesStreamEvent
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			continue
+		}
+
+		switch event.Type {
+		case "response.output_text.delta":
+			sawTextDelta = true
+			content.WriteString(event.Delta)
+			if onChunk != nil {
+				onChunk(content.String())
+			}
+		case "response.function_call_arguments.delta":
+			argsByItem[event.ItemID] += event.Delta
+		case "response.function_call_arguments.done":
+			argsByItem[event.ItemID] = event.Arguments
+		case "response.output_item.done":
+			var item responsesOutputItem
+			if err := json.Unmarshal(event.Item, &item); err != nil || item.Type != "function_call" {
+				continue
+			}
+			args := item.Arguments
+			if args == "" {
+				args = argsByItem[item.ID]
+			}
+			upsertCall(ToolCall{
+				ID:       item.CallID,
+				Type:     "function",
+				Function: ToolCallFunction{Name: item.Name, Arguments: args},
+			})
+		case "response.completed":
+			var env responsesEnvelope
+			if err := json.Unmarshal(event.Response, &env); err != nil {
+				return nil, fmt.Errorf("failed to parse response.completed: %w", err)
+			}
+			requestID = env.ID
+			finishReason = env.Status
+			usage = client.responsesUsageDetail(env.Usage)
+			if !sawTextDelta {
+				content.Reset()
+				recovered, _ := aggregateResponsesOutput(env.Output)
+				content.WriteString(recovered)
+			}
+			if len(toolCalls) == 0 {
+				_, calls := aggregateResponsesOutput(env.Output)
+				for _, call := range calls {
+					upsertCall(call)
+				}
+			}
+		case "response.failed":
+			return nil, fmt.Errorf("Responses API stream failed: %s", responsesStreamEnvelopeError(event))
+		case "response.incomplete":
+			return nil, fmt.Errorf("Responses API stream incomplete: %s", responsesStreamEnvelopeIncomplete(event))
+		case "error":
+			return nil, fmt.Errorf("Responses API stream error: %s", event.errorText())
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("stream interrupted: %w", err)
+	}
+	return &LLMResponse{
+		Content:      content.String(),
+		ToolCalls:    toolCalls,
+		RequestID:    requestID,
+		FinishReason: finishReason,
+		Usage:        usage,
+	}, nil
+}
+
+func responsesStreamEnvelopeError(event responsesStreamEvent) string {
+	var env responsesEnvelope
+	if len(event.Response) > 0 && json.Unmarshal(event.Response, &env) == nil && env.Error != nil {
+		return env.Error.text()
+	}
+	return event.errorText()
+}
+
+func responsesStreamEnvelopeIncomplete(event responsesStreamEvent) string {
+	var env responsesEnvelope
+	if len(event.Response) > 0 && json.Unmarshal(event.Response, &env) == nil {
+		return responsesIncompleteReason(&env)
+	}
+	return event.errorText()
+}
+
 // parseResponsesResponse aggregates output[] into the shared LLMResponse. A
 // budget truncation with no visible output keeps the max_output_tokens finish
 // reason so ValidateLLMResponse reports the truncation, not an empty reply.
@@ -305,26 +486,7 @@ func (client *Client) parseResponsesResponse(body []byte) (*LLMResponse, error) 
 	if env.IncompleteDetails != nil {
 		resp.FinishReason = env.IncompleteDetails.Reason
 	}
-	for _, item := range env.Output {
-		switch item.Type {
-		case "message":
-			for _, part := range item.Content {
-				if part.Type != "output_text" || part.Text == "" {
-					continue
-				}
-				if resp.Content != "" {
-					resp.Content += "\n"
-				}
-				resp.Content += part.Text
-			}
-		case "function_call":
-			resp.ToolCalls = append(resp.ToolCalls, ToolCall{
-				ID:       item.CallID,
-				Type:     "function",
-				Function: ToolCallFunction{Name: item.Name, Arguments: item.Arguments},
-			})
-		}
-	}
+	resp.Content, resp.ToolCalls = aggregateResponsesOutput(env.Output)
 	resp.Usage = client.responsesUsageDetail(env.Usage)
 	if resp.Usage.Present && TokenUsageCallback != nil && resp.Usage.TotalTokens > 0 {
 		TokenUsageCallback(TokenUsage{

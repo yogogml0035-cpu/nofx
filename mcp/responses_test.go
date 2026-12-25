@@ -1,10 +1,12 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -446,4 +448,217 @@ func TestResponsesRequestIDFallsBackToTheResponseHeader(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "hdr_req_42", resp.RequestID)
+}
+
+func responsesSSEEvent(t *testing.T, payload any) string {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err)
+	return "data: " + string(raw) + "\n\n"
+}
+
+func TestResponsesStreamParsesDeltasAndLargeCompletedEvent(t *testing.T) {
+	completed := map[string]any{
+		"id":     "resp_stream",
+		"status": "completed",
+		"output": []any{
+			map[string]any{"type": "message", "role": "assistant", "content": []any{
+				map[string]any{"type": "output_text", "text": "Hello world"},
+			}},
+			map[string]any{"type": "function_call", "call_id": "call_1", "name": "get_price", "arguments": `{"symbol":"BTCUSDT"}`},
+		},
+		"usage": map[string]any{
+			"input_tokens": 7, "output_tokens": 3, "total_tokens": 10,
+			"input_tokens_details":  map[string]any{"cached_tokens": 2},
+			"output_tokens_details": map[string]any{"reasoning_tokens": 1},
+		},
+		"padding": strings.Repeat("x", 300*1024),
+	}
+	completedJSON, err := json.Marshal(completed)
+	require.NoError(t, err)
+	require.Greater(t, len(completedJSON), 256*1024, "the completed event must exceed the default 64KB scanner buffer")
+
+	var sse strings.Builder
+	sse.WriteString("event: response.output_text.delta\n")
+	sse.WriteString(responsesSSEEvent(t, map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "delta": "Hello"}))
+	sse.WriteString(responsesSSEEvent(t, map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "delta": " world"}))
+	sse.WriteString(responsesSSEEvent(t, map[string]any{"type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": `{"sym`}))
+	sse.WriteString(responsesSSEEvent(t, map[string]any{"type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": `bol":"BTCUSDT"}`}))
+	sse.WriteString(responsesSSEEvent(t, map[string]any{"type": "response.function_call_arguments.done", "item_id": "fc_1", "arguments": `{"symbol":"BTCUSDT"}`}))
+	sse.WriteString(responsesSSEEvent(t, map[string]any{
+		"type": "response.output_item.done",
+		"item": map[string]any{
+			"id": "fc_1", "type": "function_call", "call_id": "call_1",
+			"name": "get_price", "arguments": `{"symbol":"BTCUSDT"}`,
+		},
+	}))
+	sse.WriteString("data: {\"type\":\"response.completed\",\"response\":" + string(completedJSON) + "}\n\n")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, sse.String())
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	var chunks []string
+	resp, err := client.CallWithRequestStreamFull(context.Background(), &Request{
+		Model:    "gpt-test",
+		Messages: []Message{NewUserMessage("hi")},
+	}, func(accumulated string) {
+		chunks = append(chunks, accumulated)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Hello", "Hello world"}, chunks)
+	assert.Equal(t, "Hello world", resp.Content)
+	require.Len(t, resp.ToolCalls, 1)
+	assert.Equal(t, "call_1", resp.ToolCalls[0].ID)
+	assert.Equal(t, "get_price", resp.ToolCalls[0].Function.Name)
+	assert.JSONEq(t, `{"symbol":"BTCUSDT"}`, resp.ToolCalls[0].Function.Arguments)
+	assert.Equal(t, "resp_stream", resp.RequestID)
+	assert.Equal(t, "completed", resp.FinishReason)
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, 7, resp.Usage.PromptTokens)
+	assert.Equal(t, 3, resp.Usage.CompletionTokens)
+	assert.Equal(t, 10, resp.Usage.TotalTokens)
+	assert.Equal(t, 1, resp.Usage.ReasoningTokens)
+	assert.Equal(t, 2, resp.Usage.CachedTokens)
+
+	recorded := client.LastResponse()
+	require.NotNil(t, recorded, "CallWithRequestStreamFull must record the response for usage persistence")
+	assert.Equal(t, "resp_stream", recorded.RequestID)
+}
+
+func TestResponsesStreamRecoversTextAndToolsFromCompletedWithoutDeltas(t *testing.T) {
+	completed := map[string]any{
+		"id":     "resp_recover",
+		"status": "completed",
+		"output": []any{
+			map[string]any{"type": "message", "role": "assistant", "content": []any{
+				map[string]any{"type": "output_text", "text": "recovered text"},
+			}},
+			map[string]any{"type": "function_call", "call_id": "call_r", "name": "lookup", "arguments": `{"k":"v"}`},
+		},
+		"usage": map[string]any{"input_tokens": 4, "output_tokens": 2, "total_tokens": 6},
+	}
+	completedJSON, err := json.Marshal(completed)
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":"+string(completedJSON)+"}\n\n")
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	chunkCalls := 0
+	resp, err := client.CallWithRequestStreamFull(context.Background(), &Request{
+		Model:    "gpt-test",
+		Messages: []Message{NewUserMessage("hi")},
+	}, func(string) {
+		chunkCalls++
+	})
+	require.NoError(t, err)
+	assert.Zero(t, chunkCalls, "no delta event was sent, so no incremental callback is expected")
+	assert.Equal(t, "recovered text", resp.Content)
+	require.Len(t, resp.ToolCalls, 1)
+	assert.Equal(t, "call_r", resp.ToolCalls[0].ID)
+	assert.Equal(t, "lookup", resp.ToolCalls[0].Function.Name)
+	assert.Equal(t, "resp_recover", resp.RequestID)
+}
+
+func TestResponsesStreamFailureEventsAreExplicit(t *testing.T) {
+	cases := []struct {
+		name string
+		sse  string
+		want string
+	}{
+		{
+			name: "response.failed",
+			sse:  "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream exploded\"}}}\n\n",
+			want: "upstream exploded",
+		},
+		{
+			name: "response.incomplete",
+			sse:  "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\n",
+			want: "content_filter",
+		},
+		{
+			name: "error event",
+			sse:  "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}\n\n",
+			want: "slow down",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.sse)
+			}))
+			defer srv.Close()
+
+			client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+			_, err := client.CallWithRequestStreamFull(context.Background(), &Request{
+				Model:    "gpt-test",
+				Messages: []Message{NewUserMessage("hi")},
+			}, nil)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestResponsesStreamRequestIDFallsBackToHeader(t *testing.T) {
+	completed := map[string]any{
+		"status": "completed",
+		"output": []any{map[string]any{"type": "message", "role": "assistant", "content": []any{
+			map[string]any{"type": "output_text", "text": "ok"},
+		}}},
+	}
+	completedJSON, err := json.Marshal(completed)
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("x-request-id", "stream_hdr_7")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":"+string(completedJSON)+"}\n\n")
+	}))
+	defer srv.Close()
+
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+	resp, err := client.CallWithRequestStreamFull(context.Background(), &Request{
+		Model:    "gpt-test",
+		Messages: []Message{NewUserMessage("hi")},
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "stream_hdr_7", resp.RequestID)
+}
+
+func TestChatCompletionsStreamStillAccumulatesDeltas(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w,
+			"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"+
+				"data: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n\n"+
+				"data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	client := NewClient(
+		WithProvider(ProviderDeepSeek),
+		WithModel("deepseek-chat"),
+		WithAPIKey("test-key"),
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithLogger(NewNoopLogger()),
+		WithAPIProtocol(APIProtocolOpenAIChatCompletions),
+	).(*Client)
+	var chunks []string
+	got, err := client.CallWithRequestStream(&Request{
+		Model:    "deepseek-chat",
+		Messages: []Message{NewUserMessage("hi")},
+	}, func(accumulated string) {
+		chunks = append(chunks, accumulated)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Hi there", got)
+	assert.Equal(t, []string{"Hi", "Hi there"}, chunks)
 }
