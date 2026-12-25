@@ -6,6 +6,12 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
+import {
+  BrowserRouter,
+  MemoryRouter,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom'
 import { SettingsPage } from './SettingsPage'
 import { api } from '../lib/api'
 import { ApiError } from '../lib/httpClient'
@@ -63,6 +69,7 @@ vi.mock('../components/trader/TelegramConfigModal', () => ({
 const copy = {
   en: {
     tabs: ['Account', 'AI Models', 'Exchanges', 'Telegram'],
+    keys: ['account', 'models', 'exchanges', 'telegram'],
     panels: [
       'Change Password',
       'Add Model',
@@ -72,9 +79,29 @@ const copy = {
   },
   zh: {
     tabs: ['账号', 'AI 模型', '交易所', 'Telegram'],
+    keys: ['account', 'models', 'exchanges', 'telegram'],
     panels: ['修改密码', '添加模型', '添加交易所', '配置 Telegram 机器人'],
   },
 } as const
+
+function LocationProbe() {
+  const location = useLocation()
+  return <output data-testid="location">{location.search}</output>
+}
+
+function JumpTo({ to }: { to: string }) {
+  const navigate = useNavigate()
+  return <button onClick={() => navigate(to)}>jump</button>
+}
+
+function renderPage(url = '/settings') {
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <SettingsPage />
+      <LocationProbe />
+    </MemoryRouter>
+  )
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -90,15 +117,71 @@ describe('settings tabs', () => {
     'opens all four tabs in %s',
     async (language) => {
       h.language = language
-      render(<SettingsPage />)
-      copy[language].tabs.forEach((tab, index) => {
-        fireEvent.click(screen.getByRole('button', { name: tab }))
+      renderPage()
+      for (const [index, tab] of copy[language].tabs.entries()) {
+        const button = screen.getByRole('tab', { name: tab })
+        expect(button).toHaveAttribute('aria-label', tab)
+        fireEvent.click(button)
+        expect(button).toHaveAttribute('aria-selected', 'true')
         expect(
           screen.getByText(copy[language].panels[index])
         ).toBeInTheDocument()
-      })
+        expect(screen.getByTestId('location')).toHaveTextContent(
+          `?tab=${copy[language].keys[index]}`
+        )
+      }
     }
   )
+
+  it.each([
+    ['/settings?tab=models', 'AI Models'],
+    ['/settings?tab=exchanges', 'Exchanges'],
+    ['/settings?tab=unknown', 'Account'],
+    ['/settings', 'Account'],
+  ])('opens %s on the %s tab', async (url, selected) => {
+    renderPage(url)
+
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs).toHaveLength(4)
+    expect(
+      tabs.filter((tab) => tab.getAttribute('aria-selected') === 'true')
+    ).toEqual([screen.getByRole('tab', { name: selected })])
+  })
+
+  it('writes ?tab= with replace so Back leaves the settings page', () => {
+    window.history.replaceState({}, '', '/settings')
+    const historyLength = window.history.length
+    render(
+      <BrowserRouter>
+        <SettingsPage />
+      </BrowserRouter>
+    )
+
+    fireEvent.click(screen.getByRole('tab', { name: 'AI Models' }))
+
+    expect(window.location.search).toBe('?tab=models')
+    expect(window.history.length).toBe(historyLength)
+  })
+
+  it('follows an external URL change', async () => {
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=models']}>
+        <SettingsPage />
+        <JumpTo to="/settings?tab=exchanges" />
+      </MemoryRouter>
+    )
+    await screen.findByText('Add Model')
+
+    fireEvent.click(screen.getByRole('button', { name: 'jump' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Add Exchange' })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Exchanges' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+  })
 })
 
 describe('model list protocol and availability', () => {
@@ -144,9 +227,9 @@ describe('model list protocol and availability', () => {
     async (language, label) => {
       h.language = language
       vi.mocked(api.getModelConfigs).mockResolvedValue(models)
-      render(<SettingsPage />)
+      renderPage()
       fireEvent.click(
-        screen.getByRole('button', {
+        screen.getByRole('tab', {
           name: language === 'zh' ? 'AI 模型' : 'AI Models',
         })
       )
@@ -177,8 +260,8 @@ describe('model list protocol and availability', () => {
     vi.mocked(api.getModelConfigs).mockResolvedValue([
       { ...models[0], usable: undefined },
     ])
-    render(<SettingsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'AI Models' }))
+    renderPage()
+    fireEvent.click(screen.getByRole('tab', { name: 'AI Models' }))
 
     await screen.findByText('OpenAI')
     expect(
@@ -211,10 +294,12 @@ describe('model capability conflict', () => {
 
     render(
       <ConfirmDialogProvider>
-        <SettingsPage />
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>
       </ConfirmDialogProvider>
     )
-    fireEvent.click(screen.getByRole('button', { name: 'AI Models' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'AI Models' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Add Model' }))
     fireEvent.click(screen.getByRole('button', { name: 'save model' }))
 

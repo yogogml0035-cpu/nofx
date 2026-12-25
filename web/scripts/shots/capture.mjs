@@ -252,7 +252,7 @@ async function installMock(context, mockDir, network, apiOrigin) {
 }
 
 async function clickTab(page, name) {
-  await page.getByRole('button', { name }).first().click()
+  await page.getByRole('tab', { name }).first().click()
   await page.waitForTimeout(500)
 }
 
@@ -282,7 +282,7 @@ const ACTIONS = {
     return null
   },
   async 'settings-telegram'(page) {
-    if ((await page.getByRole('button', { name: /Telegram/i }).count()) === 0) {
+    if ((await page.getByRole('tab', { name: /Telegram/i }).count()) === 0) {
       return 'Telegram tab not present'
     }
     await clickTab(page, /Telegram/i)

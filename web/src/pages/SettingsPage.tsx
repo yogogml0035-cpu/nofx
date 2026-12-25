@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   User,
@@ -32,7 +33,14 @@ import type {
 import { formatTokenLimit } from '../lib/tokenLimits'
 import { buildModelConfigPayload } from '../lib/modelConfigPayload'
 
-type Tab = 'account' | 'models' | 'exchanges' | 'telegram'
+const TAB_KEYS = ['account', 'models', 'exchanges', 'telegram'] as const
+type Tab = (typeof TAB_KEYS)[number]
+
+// The URL is the single source of truth so /settings?tab=models and browser
+// navigation land on the same tab; anything unknown opens Account.
+function tabFromParam(value: string | null): Tab {
+  return TAB_KEYS.find((tab) => tab === value) ?? 'account'
+}
 
 // Keep the modals inside the app shell for its typography, but outside
 // `.nofx-settings`, whose `> div` max-width would clip the fixed overlay.
@@ -69,7 +77,16 @@ function missingCredentials(model: AIModel): boolean {
 export function SettingsPage() {
   const { user } = useAuth()
   const { language } = useLanguage()
-  const [activeTab, setActiveTab] = useState<Tab>('account')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = tabFromParam(searchParams.get('tab'))
+  const selectTab = (tab: Tab) =>
+    setSearchParams(
+      (prev) => {
+        prev.set('tab', tab)
+        return prev
+      },
+      { replace: true }
+    )
 
   // Account state
   const [newPassword, setNewPassword] = useState('')
@@ -442,11 +459,18 @@ export function SettingsPage() {
         </h1>
 
         {/* Tabs */}
-        <div className="flex gap-1 mb-6 bg-nofx-bg-lighter border border-[rgba(25,36,52,0.14)] rounded-xl p-1">
+        <div
+          role="tablist"
+          className="flex gap-1 mb-6 bg-nofx-bg-lighter border border-[rgba(25,36,52,0.14)] rounded-xl p-1"
+        >
           {tabs.map((tab) => (
             <button
               key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.key}
+              aria-label={tab.label}
+              onClick={() => selectTab(tab.key)}
               className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all
                 ${
                   activeTab === tab.key
