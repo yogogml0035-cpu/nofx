@@ -126,7 +126,12 @@ func agentV2Enabled() bool {
 // execution states, pending proposals) stay on the legacy stack so they finish
 // with the state machine that started them.
 func (a *Agent) shouldUseAgenticTurn(userID int64) bool {
-	if a.aiClient == nil || !agentV2Enabled() {
+	if !agentV2Enabled() {
+		return false
+	}
+	// thinkAndAct installs the turn's context (carrying this turn's client)
+	// for the user right before routing; direct callers fall back to the pin.
+	if _, err := a.turnAIClient(a.activeTurnContext(userID)); err != nil {
 		return false
 	}
 	if a.hasAnyActiveContext(userID) {
@@ -143,18 +148,33 @@ func (a *Agent) shouldUseAgenticTurn(userID int64) bool {
 	return true
 }
 
+// activeTurnContext returns the context thinkAndAct installed for the user's
+// in-flight turn, or Background when no turn is active.
+func (a *Agent) activeTurnContext(userID int64) context.Context {
+	if a != nil {
+		if raw, ok := a.turnContexts.Load(userID); ok {
+			if state, ok := raw.(*activeTurnState); ok && state != nil && state.ctx != nil {
+				return state.ctx
+			}
+		}
+	}
+	return context.Background()
+}
+
 // runAgenticTurn drives one user turn through a native function-calling loop:
 // the LLM sees the full toolset plus recent conversation, decides which tools
 // to call, receives every tool result (including errors) as observations, and
 // writes the final user-facing reply itself.
 //
-// Returns handled=false when nothing user-visible happened and the caller
-// should fall back to the legacy routing stack (e.g. the very first LLM call
-// failed). Once any tool has executed, the turn is always handled so side
-// effects are never silently repeated by a fallback path.
+// Once a turn client is bound the turn never falls back to the legacy routing
+// stack: a first-round model failure is returned as an error and an empty
+// first-round reply gets the interrupted reply, so a bound model can never be
+// swapped for the keyword fallback. handled=false is reserved for a missing
+// turn client.
 func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID int64, lang, text string, onEvent func(event, data string)) (string, bool, error) {
-	if a.aiClient == nil {
-		return "", false, nil
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
+		return "", false, err
 	}
 
 	ctx = ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
@@ -178,7 +198,7 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 	turnReadCache := make(map[string]string)
 
 	for round := 0; round < agenticMaxToolRounds; round++ {
-		resp, err := a.aiClient.CallWithRequestFull(&mcp.Request{
+		resp, err := client.CallWithRequestFull(&mcp.Request{
 			Messages:   messages,
 			Tools:      tools,
 			ToolChoice: "auto",
@@ -187,8 +207,7 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 		if err != nil {
 			a.logger.Warn("agentic turn LLM call failed", "error", err, "user_id", userID, "round", round)
 			if len(executedTools) == 0 {
-				// Nothing happened yet — safe to let the legacy stack retry.
-				return "", false, nil
+				return "", true, err
 			}
 			reply := agenticInterruptedReply(lang, executedTools)
 			return a.finishAgenticTurn(userID, lang, text, reply, onEvent), true, nil
@@ -197,9 +216,6 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 		if len(resp.ToolCalls) == 0 {
 			reply := strings.TrimSpace(resp.Content)
 			if reply == "" {
-				if len(executedTools) == 0 {
-					return "", false, nil
-				}
 				reply = agenticInterruptedReply(lang, executedTools)
 			}
 			return a.finishAgenticTurn(userID, lang, text, reply, onEvent), true, nil
@@ -311,7 +327,7 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 	// Round budget exhausted: ask the LLM to wrap up with what it has, without
 	// offering further tools.
 	messages = append(messages, mcp.NewSystemMessage(agenticWrapUpInstruction(lang)))
-	final, err := a.aiClient.CallWithRequest(&mcp.Request{Messages: messages, Ctx: ctx})
+	final, err := client.CallWithRequest(&mcp.Request{Messages: messages, Ctx: ctx})
 	if err != nil || strings.TrimSpace(final) == "" {
 		if err != nil {
 			a.logger.Warn("agentic wrap-up call failed", "error", err, "user_id", userID)

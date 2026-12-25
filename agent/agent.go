@@ -8,6 +8,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,7 @@ type Agent struct {
 	store          *store.Store
 	aiClient       mcp.AIClient
 	aiClientPinned bool
+	turnHTTPClient *http.Client // transport for per-turn model requests; nil keeps mcp's default
 	config         *Config
 	sentinel       *Sentinel
 	brain          *Brain
@@ -82,6 +84,37 @@ func (a *Agent) SetAIClient(c mcp.AIClient) {
 	a.aiClientPinned = c != nil
 }
 
+// SetTurnHTTPClient overrides the transport used for per-turn model requests.
+// Production leaves it nil (mcp's SSRF-safe default); tests pin an httptest
+// client because that default refuses loopback.
+func (a *Agent) SetTurnHTTPClient(c *http.Client) {
+	a.turnHTTPClient = c
+}
+
+type turnAIClientContextKey struct{}
+
+var errNoTurnAIClient = errors.New("no AI client is bound to this turn")
+
+// WithTurnAIClient binds the client that serves exactly one turn. The client is
+// built per request and never shared across requests.
+func WithTurnAIClient(ctx context.Context, c mcp.AIClient) context.Context {
+	return context.WithValue(ctx, turnAIClientContextKey{}, c)
+}
+
+// turnAIClient resolves the client for this turn: the request-scoped value
+// first, then the test-only pin written by SetAIClient.
+func (a *Agent) turnAIClient(ctx context.Context) (mcp.AIClient, error) {
+	if ctx != nil {
+		if c, ok := ctx.Value(turnAIClientContextKey{}).(mcp.AIClient); ok && c != nil {
+			return c, nil
+		}
+	}
+	if a != nil && a.aiClientPinned && a.aiClient != nil {
+		return a.aiClient, nil
+	}
+	return nil, errNoTurnAIClient
+}
+
 func (a *Agent) ensureHistory() {
 	if a.history == nil {
 		a.history = newChatHistory(100)
@@ -103,170 +136,242 @@ func (a *Agent) flowLock(userID int64) *sync.Mutex {
 	return lock.(*sync.Mutex)
 }
 
-func (a *Agent) EnsureAIClient() {
-	a.ensureAIClientForStoreUser("default")
+// ChatRequest is one NOFXi turn as submitted to HandleChat / HandleChatStream
+// or built in-process. UserID comes from the authenticated session: the JSON
+// tag keeps a forged body user_id from ever reaching PrepareTurn.
+type ChatRequest struct {
+	Message          string            `json:"message"`
+	UserID           int64             `json:"-"`
+	Lang             string            `json:"lang"`
+	ModelID          string            `json:"model_id"`
+	WorkspaceContext *WorkspaceContext `json:"workspace_context,omitempty"`
 }
 
-func (a *Agent) ensureAIClientForStoreUser(storeUserID string) {
+// TurnKind separates commands that never need a model from conversation.
+type TurnKind int
+
+const (
+	TurnConversational TurnKind = iota
+	TurnStatus
+	TurnClear
+	TurnTradeConfirm
+	TurnProposalText
+)
+
+// PreparedTurn is the classified, gated half of a turn. PrepareTurn builds it
+// before the caller writes any response byte; ExecutePreparedTurn runs it.
+type PreparedTurn struct {
+	StoreUserID      string
+	UserID           int64
+	Lang             string
+	Text             string
+	Kind             TurnKind
+	ModelID          string
+	AIClient         mcp.AIClient
+	WorkspaceContext *WorkspaceContext
+}
+
+var (
+	// ErrModelNotConfigured means the user owns no Usable() model at all.
+	ErrModelNotConfigured = errors.New("no usable AI model is configured for this account")
+	// ErrModelUnavailable means the requested model_id is missing, unknown,
+	// foreign, disabled or credential-less.
+	ErrModelUnavailable = errors.New("the requested AI model is not available for this account")
+)
+
+// PrepareTurn strips the "[lang:xx] " prefix, classifies the message, and for a
+// conversational turn resolves the owner-scoped model. Deterministic commands
+// skip the model gate so /clear, /status and confirmations work with zero models.
+func (a *Agent) PrepareTurn(ctx context.Context, storeUserID string, req *ChatRequest) (*PreparedTurn, error) {
+	if req == nil {
+		return nil, errors.New("chat request is required")
+	}
+	turn := &PreparedTurn{
+		StoreUserID:      normalizeWorkspaceStoreUserID(storeUserID),
+		UserID:           req.UserID,
+		Lang:             req.Lang,
+		Text:             req.Message,
+		ModelID:          strings.TrimSpace(req.ModelID),
+		WorkspaceContext: req.WorkspaceContext,
+	}
+	if turn.Lang == "" {
+		turn.Lang = a.config.Language
+	}
+	turn.Lang, turn.Text = splitLangPrefix(turn.Text, turn.Lang)
+	if turn.UserID == 0 {
+		turn.UserID = SessionUserIDFromKey(turn.StoreUserID)
+	}
+
+	switch turn.Text {
+	case "/status":
+		turn.Kind = TurnStatus
+		return turn, nil
+	case "/clear":
+		turn.Kind = TurnClear
+		return turn, nil
+	}
+	intent, isProposal := parseProposalTextIntent(turn.Text)
+	if isProposal && a.proposals != nil {
+		if _, pending := a.proposals.LatestPendingForUser(turn.StoreUserID, turn.UserID); intent.proposalID != "" || pending {
+			turn.Kind = TurnProposalText
+			return turn, nil
+		}
+	}
+	if !isProposal && a.pending != nil && parseTradeConfirmationID(turn.Text) != "" {
+		turn.Kind = TurnTradeConfirm
+		return turn, nil
+	}
+
+	turn.Kind = TurnConversational
+	// shortcut: the SetAIClient pin skips the store gate for legacy tests only, 05b removes the pin with the legacy readers.
 	if a.aiClientPinned && a.aiClient != nil {
-		return
+		turn.AIClient = a.aiClient
+		return turn, nil
 	}
-	if storeUserID == "" {
-		storeUserID = "default"
+	client, err := a.resolveTurnAIClient(turn.StoreUserID, turn.ModelID)
+	if err != nil {
+		return nil, err
 	}
-	if a.store != nil {
-		if client, modelName, ok := a.loadAIClientFromStoreUser(storeUserID); ok {
-			a.aiClient = client
-			a.log().Info("agent AI client ready", "store_user_id", storeUserID, "model", modelName)
-			return
-		}
-	}
-	if a.aiClient != nil {
-		a.log().Warn("clearing stale AI client for store user", "store_user_id", storeUserID)
-		a.aiClient = nil
-	}
-	a.log().Warn("no AI client — agent will have limited capabilities", "store_user_id", storeUserID)
+	turn.AIClient = client
+	return turn, nil
 }
 
-func (a *Agent) loadAIClientFromStoreUser(storeUserID string) (mcp.AIClient, string, bool) {
-	if a.store == nil {
-		a.log().Warn("cannot load AI client: store unavailable", "store_user_id", storeUserID)
-		return nil, "", false
+// ExecutePreparedTurn runs a prepared turn. A conversational turn carries its
+// own client through ctx; nothing on the Agent is read or written for it.
+func (a *Agent) ExecutePreparedTurn(ctx context.Context, turn *PreparedTurn, onEvent func(event, data string)) (string, error) {
+	if turn == nil {
+		return "", errors.New("prepared turn is required")
 	}
+	ctx = WithWorkspaceContext(ctx, turn.WorkspaceContext)
+	ctx = ensureSanitizedWorkspaceContext(ctx, a.store, turn.StoreUserID)
+	a.logger.Info("message", "user_id", turn.UserID, "text", turn.Text)
 
-	if storeUserID == "" {
-		storeUserID = "default"
-	}
-	candidateUserIDs := []string{storeUserID}
-	if storeUserID != "default" {
-		candidateUserIDs = append(candidateUserIDs, "default")
-	}
-	for _, candidateUserID := range candidateUserIDs {
-		models, err := a.store.AIModel().List(candidateUserID)
-		if err != nil {
-			a.log().Warn("failed to list AI models for store user", "store_user_id", candidateUserID, "error", err)
-			continue
+	switch turn.Kind {
+	case TurnStatus:
+		return a.handleStatus(turn.StoreUserID, turn.Lang), nil
+	case TurnClear:
+		a.clearConversationState(turn.StoreUserID, turn.UserID)
+		if turn.Lang == "zh" {
+			return "🧹 对话记忆已清除。", nil
 		}
-		candidates := rankAgentModelCandidates(models)
-		for _, candidate := range candidates {
-			model := candidate.model
-			if model == nil || !model.Enabled || !agentModelHasUsableAPIKey(model) {
-				continue
-			}
-
-			a.log().Info(
-				"agent evaluating AI model config",
-				"store_user_id", candidateUserID,
-				"model_id", model.ID,
-				"provider", model.Provider,
-				"enabled", model.Enabled,
-				"has_api_key", len(model.APIKey) > 0,
-				"custom_api_url", strings.TrimSpace(model.CustomAPIURL),
-				"custom_model_name", strings.TrimSpace(model.CustomModelName),
-			)
-
-			apiKey := strings.TrimSpace(string(model.APIKey))
-			customAPIURL := strings.TrimSpace(model.CustomAPIURL)
-			modelName := strings.TrimSpace(model.CustomModelName)
-			provider := strings.ToLower(strings.TrimSpace(model.Provider))
-
-			// Use the provider registry for providers that have their own
-			// client implementation (custom auth, non-standard endpoints, etc.).
-			if client := mcp.NewAIClientByProvider(provider, model.ClientOptions()...); client != nil {
-				if modelName == "" {
-					modelName = model.ID
+		return "🧹 Conversation history cleared.", nil
+	case TurnTradeConfirm:
+		reply, _ := a.handleTradeConfirmation(ctx, turn.UserID, turn.Text, turn.Lang)
+		emitStreamText(onEvent, reply)
+		return reply, nil
+	case TurnProposalText:
+		reply, res, _ := a.handleActionProposalText(ctx, turn.StoreUserID, turn.UserID, turn.Text, turn.Lang)
+		if onEvent != nil {
+			if res != nil {
+				if raw, err := json.Marshal(res); err == nil {
+					onEvent(StreamEventActionProposalResolved, string(raw))
 				}
-				client.SetAPIKey(apiKey, customAPIURL, modelName)
-				a.log().Info("agent AI client selected (provider registry)", "store_user_id", candidateUserID, "model_id", model.ID, "provider", provider, "model", modelName, "reasoning_effort", model.ReasoningEffort)
-				return client, modelName, true
 			}
-
-			customAPIURL, modelName = resolveModelRuntimeConfig(provider, customAPIURL, modelName, model.ID)
-			if apiKey == "" || customAPIURL == "" {
-				a.log().Warn(
-					"skipping incomplete enabled AI model",
-					"store_user_id", candidateUserID,
-					"model_id", model.ID,
-					"provider", provider,
-					"has_api_key", apiKey != "",
-					"has_custom_api_url", customAPIURL != "",
-				)
-				continue
-			}
-
-			httpClient := &http.Client{Timeout: 60 * time.Second}
-			clientOptions := append(model.ClientOptions(), mcp.WithHTTPClient(httpClient))
-			client := mcp.NewClient(clientOptions...)
-			client.SetAPIKey(apiKey, customAPIURL, modelName)
-			a.log().Info("agent AI client selected", "store_user_id", candidateUserID, "model_id", model.ID, "model", modelName, "reasoning_effort", model.ReasoningEffort)
-			return client, modelName, true
+			emitStreamText(onEvent, reply)
 		}
+		return reply, nil
 	}
 
-	a.log().Warn("no enabled AI model found for store user", "store_user_id", storeUserID)
-	return nil, "", false
+	return a.thinkAndActStream(WithTurnAIClient(ctx, turn.AIClient), turn.StoreUserID, turn.UserID, turn.Lang, turn.Text, onEvent)
 }
 
-type agentModelCandidate struct {
-	model *store.AIModel
+// resolveTurnAIClient is the model gate. Owning no usable model is a
+// configuration problem (422); anything wrong with the requested id is an
+// availability problem (400). Ownership is strict: no "default" user fallback.
+func (a *Agent) resolveTurnAIClient(storeUserID, modelID string) (mcp.AIClient, error) {
+	usable, err := a.anyUsableModel(storeUserID)
+	if err != nil {
+		return nil, fmt.Errorf("list AI models for %q: %w", storeUserID, err)
+	}
+	if !usable {
+		return nil, ErrModelNotConfigured
+	}
+	model, err := a.store.AIModel().GetOwned(storeUserID, modelID)
+	if err != nil {
+		a.log().Warn("requested AI model not found for store user", "store_user_id", storeUserID, "model_id", modelID, "error", err)
+		return nil, ErrModelUnavailable
+	}
+	if !model.Usable() {
+		return nil, ErrModelUnavailable
+	}
+	return newModelAIClient(model, a.turnHTTPClient), nil
 }
 
-func rankAgentModelCandidates(models []*store.AIModel) []agentModelCandidate {
-	candidates := make([]agentModelCandidate, 0, len(models))
+// anyUsableModel reports whether the user owns at least one Usable() model.
+func (a *Agent) anyUsableModel(storeUserID string) (bool, error) {
+	if a.store == nil {
+		return false, nil
+	}
+	models, err := a.store.AIModel().List(storeUserID)
+	if err != nil {
+		return false, err
+	}
 	for _, model := range models {
-		if model == nil {
-			continue
+		if model.Usable() {
+			return true, nil
 		}
-		candidates = append(candidates, agentModelCandidate{model: model})
 	}
-
-	sort.SliceStable(candidates, func(i, j int) bool {
-		left := candidates[i]
-		right := candidates[j]
-		leftUpdatedAt := time.Time{}
-		rightUpdatedAt := time.Time{}
-		if left.model != nil {
-			leftUpdatedAt = left.model.UpdatedAt
-		}
-		if right.model != nil {
-			rightUpdatedAt = right.model.UpdatedAt
-		}
-		if !leftUpdatedAt.Equal(rightUpdatedAt) {
-			return leftUpdatedAt.After(rightUpdatedAt)
-		}
-		leftID := ""
-		rightID := ""
-		if left.model != nil {
-			leftID = left.model.ID
-		}
-		if right.model != nil {
-			rightID = right.model.ID
-		}
-		return leftID < rightID
-	})
-
-	return candidates
+	return false, nil
 }
 
-func agentModelHasUsableAPIKey(model *store.AIModel) bool {
-	if model == nil {
-		return false
+// newModelAIClient builds the client that serves one turn from a stored model
+// row. httpClient is nil in production, which keeps mcp's SSRF-safe default.
+func newModelAIClient(model *store.AIModel, httpClient *http.Client) mcp.AIClient {
+	provider := strings.ToLower(strings.TrimSpace(model.Provider))
+	apiKey := strings.TrimSpace(string(model.APIKey))
+	if apiKey == "" {
+		apiKey = providerEnvAPIKey(provider)
 	}
-	if strings.TrimSpace(string(model.APIKey)) != "" {
-		return true
+	customAPIURL, modelName := resolveModelRuntimeConfig(provider, model.CustomAPIURL, model.CustomModelName, model.ID)
+
+	opts := model.ClientOptions()
+	if httpClient != nil {
+		opts = append(opts, mcp.WithHTTPClient(httpClient))
 	}
-	envKeyByProvider := map[string]string{
-		"deepseek": "DEEPSEEK_API_KEY",
-		"openai":   "OPENAI_API_KEY",
-		"claude":   "ANTHROPIC_API_KEY",
-		"gemini":   "GEMINI_API_KEY",
-		"grok":     "XAI_API_KEY",
-		"kimi":     "MOONSHOT_API_KEY",
-		"minimax":  "MINIMAX_API_KEY",
-		"qwen":     "DASHSCOPE_API_KEY",
+	client := mcp.NewAIClientByProvider(provider, opts...)
+	if client == nil {
+		client = mcp.NewClient(opts...)
 	}
-	envKey := envKeyByProvider[strings.ToLower(strings.TrimSpace(model.Provider))]
-	return envKey != "" && strings.TrimSpace(os.Getenv(envKey)) != ""
+	client.SetAPIKey(apiKey, customAPIURL, modelName)
+	return client
+}
+
+// providerEnvAPIKey reads the env fallback through store's single source so a
+// model that is usable only through its provider env var still gets a credential.
+func providerEnvAPIKey(provider string) string {
+	if envKey := store.ProviderAPIKeyEnvVar(provider); envKey != "" {
+		return strings.TrimSpace(os.Getenv(envKey))
+	}
+	return ""
+}
+
+// splitLangPrefix strips an optional "[lang:xx] " prefix, keeping def otherwise.
+func splitLangPrefix(text, def string) (lang, body string) {
+	lang, body = def, text
+	if strings.HasPrefix(body, "[lang:") {
+		if end := strings.Index(body, "] "); end > 0 {
+			lang, body = body[6:end], body[end+2:]
+		}
+	}
+	return lang, body
+}
+
+// parseTradeConfirmationID mirrors the command parsing in handleTradeConfirmation
+// so PrepareTurn can classify a confirmation without executing it.
+func parseTradeConfirmationID(text string) string {
+	upper := strings.ToUpper(strings.TrimSpace(text))
+	var tradeID string
+	switch {
+	case strings.HasPrefix(upper, "确认大额 "), strings.HasPrefix(upper, "CONFIRM LARGE "):
+		if parts := strings.Fields(text); len(parts) >= 2 {
+			tradeID = parts[len(parts)-1]
+		}
+	case strings.HasPrefix(upper, "确认 "), strings.HasPrefix(upper, "CONFIRM "):
+		if parts := strings.Fields(text); len(parts) >= 2 {
+			tradeID = parts[1]
+		}
+	}
+	return tradeID
 }
 
 func resolveModelRuntimeConfig(provider, customAPIURL, customModelName, fallbackModelID string) (string, string) {
@@ -308,7 +413,6 @@ func resolveModelRuntimeConfig(provider, customAPIURL, customModelName, fallback
 
 func (a *Agent) Start() {
 	a.logger.Info("starting NOFXi agent...")
-	a.EnsureAIClient()
 
 	if a.config.EnableSentinel {
 		a.sentinel = NewSentinel(a.config.WatchSymbols, a.handleSignal, a.logger)
@@ -348,107 +452,33 @@ func (a *Agent) Stop() {
 
 // HandleMessage — the core. Everything goes through the LLM.
 func (a *Agent) HandleMessage(ctx context.Context, userID int64, text string) (string, error) {
-	a.EnsureAIClient()
-	return a.handleMessageForStoreUser(ctx, "default", userID, text)
+	return a.HandleMessageForStoreUser(ctx, "default", userID, text)
 }
 
 // HandleMessageForStoreUser is like HandleMessage but stores setup artifacts
 // (exchange/model) under the provided authenticated store user ID.
 func (a *Agent) HandleMessageForStoreUser(ctx context.Context, storeUserID string, userID int64, text string) (string, error) {
-	return a.handleMessageForStoreUser(ctx, storeUserID, userID, text)
-}
-
-func (a *Agent) handleMessageForStoreUser(ctx context.Context, storeUserID string, userID int64, text string) (string, error) {
-	ctx = ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
-	a.ensureAIClientForStoreUser(storeUserID)
-
-	lang := a.config.Language
-	if strings.HasPrefix(text, "[lang:") {
-		if end := strings.Index(text, "] "); end > 0 {
-			lang = text[6:end]
-			text = text[end+2:]
-		}
-	}
-
-	a.logger.Info("message", "user_id", userID, "text", text)
-
-	// Only keep a tiny command surface outside the planner.
-	if text == "/status" {
-		return a.handleStatus(lang), nil
-	}
-	if text == "/clear" {
-		a.clearConversationState(storeUserID, userID)
-		if lang == "zh" {
-			return "🧹 对话记忆已清除。", nil
-		}
-		return "🧹 Conversation history cleared.", nil
-	}
-	if reply, handled := a.handleTradeConfirmation(ctx, userID, text, lang); handled {
-		return reply, nil
-	}
-	if reply, _, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
-		return reply, nil
-	}
-
-	// Everything else goes through the planner and tool system.
-	return a.thinkAndAct(ctx, storeUserID, userID, lang, text)
+	return a.runTurn(ctx, storeUserID, userID, text, nil)
 }
 
 // HandleMessageStream is like HandleMessage but streams the final LLM response via SSE.
 // onEvent is called with (eventType, data) — see StreamEvent* constants.
 // Non-streamable responses (commands, trade confirmations) return immediately without events.
 func (a *Agent) HandleMessageStream(ctx context.Context, userID int64, text string, onEvent func(event, data string)) (string, error) {
-	a.EnsureAIClient()
-	return a.handleMessageStreamForStoreUser(ctx, "default", userID, text, onEvent)
+	return a.HandleMessageStreamForStoreUser(ctx, "default", userID, text, onEvent)
 }
 
 // HandleMessageStreamForStoreUser mirrors HandleMessageForStoreUser for SSE responses.
 func (a *Agent) HandleMessageStreamForStoreUser(ctx context.Context, storeUserID string, userID int64, text string, onEvent func(event, data string)) (string, error) {
-	return a.handleMessageStreamForStoreUser(ctx, storeUserID, userID, text, onEvent)
+	return a.runTurn(ctx, storeUserID, userID, text, onEvent)
 }
 
-func (a *Agent) handleMessageStreamForStoreUser(ctx context.Context, storeUserID string, userID int64, text string, onEvent func(event, data string)) (string, error) {
-	ctx = ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
-	a.ensureAIClientForStoreUser(storeUserID)
-
-	lang := a.config.Language
-	if strings.HasPrefix(text, "[lang:") {
-		if end := strings.Index(text, "] "); end > 0 {
-			lang = text[6:end]
-			text = text[end+2:]
-		}
+func (a *Agent) runTurn(ctx context.Context, storeUserID string, userID int64, text string, onEvent func(event, data string)) (string, error) {
+	turn, err := a.PrepareTurn(ctx, storeUserID, &ChatRequest{Message: text, UserID: userID})
+	if err != nil {
+		return "", err
 	}
-
-	a.logger.Info("message (stream)", "user_id", userID, "text", text)
-
-	if text == "/status" {
-		return a.handleStatus(lang), nil
-	}
-	if text == "/clear" {
-		a.clearConversationState(storeUserID, userID)
-		if lang == "zh" {
-			return "🧹 对话记忆已清除。", nil
-		}
-		return "🧹 Conversation history cleared.", nil
-	}
-	if reply, handled := a.handleTradeConfirmation(ctx, userID, text, lang); handled {
-		if onEvent != nil {
-			emitStreamText(onEvent, reply)
-		}
-		return reply, nil
-	}
-	if reply, res, handled := a.handleActionProposalText(ctx, storeUserID, userID, text, lang); handled {
-		if onEvent != nil {
-			if res != nil {
-				if raw, err := json.Marshal(res); err == nil {
-					onEvent(StreamEventActionProposalResolved, string(raw))
-				}
-			}
-			emitStreamText(onEvent, reply)
-		}
-		return reply, nil
-	}
-	return a.thinkAndActStream(ctx, storeUserID, userID, lang, text, onEvent)
+	return a.ExecutePreparedTurn(ctx, turn, onEvent)
 }
 
 func (a *Agent) clearConversationState(storeUserID string, userID int64) {
@@ -479,12 +509,12 @@ const (
 	StreamEventStepStart              = "step_start"
 	StreamEventStepComplete           = "step_complete"
 	StreamEventReplan                 = "replan"
-	StreamEventTool                   = "tool"                     // Tool is being called (shows status to user)
+	StreamEventTool                   = "tool" // Tool is being called (shows status to user)
 	StreamEventActionProposal         = "action_proposal"
 	StreamEventActionProposalResolved = "action_proposal_resolved"
-	StreamEventDelta                  = "delta"                    // Text chunk from LLM streaming
-	StreamEventDone                   = "done"                     // Stream complete
-	StreamEventError                  = "error"                    // Error occurred
+	StreamEventDelta                  = "delta" // Text chunk from LLM streaming
+	StreamEventDone                   = "done"  // Stream complete
+	StreamEventError                  = "error" // Error occurred
 )
 
 // buildSystemPrompt creates the system prompt that makes NOFXi behave like a real agent.
@@ -857,7 +887,7 @@ func (a *Agent) getTradersSummaryForStoreUser(storeUserID string) string {
 	return "Traders:\n" + strings.Join(lines, "\n")
 }
 
-func (a *Agent) handleStatus(L string) string {
+func (a *Agent) handleStatus(storeUserID, L string) string {
 	tc, rc := 0, 0
 	if a.traderManager != nil {
 		all := a.traderManager.GetAllTraders()
@@ -873,7 +903,7 @@ func (a *Agent) handleStatus(L string) string {
 		wc = a.sentinel.SymbolCount()
 	}
 	ai := "❌"
-	if a.aiClient != nil {
+	if usable, _ := a.anyUsableModel(storeUserID); usable {
 		ai = "✅"
 	}
 	return fmt.Sprintf(a.msg(L, "status"), rc, tc, wc, ai, time.Now().Format("2006-01-02 15:04:05"))

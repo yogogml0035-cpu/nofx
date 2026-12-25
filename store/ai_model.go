@@ -380,21 +380,32 @@ func (m *AIModel) Usable() bool {
 	return hasUsableAPIKey(*m)
 }
 
+// providerAPIKeyEnvVar maps a provider to the environment variable that may
+// supply its API key when the model row stores none. It is the single source
+// for both the Usable() predicate and every client built for a turn.
+var providerAPIKeyEnvVar = map[string]string{
+	"deepseek": "DEEPSEEK_API_KEY",
+	"openai":   "OPENAI_API_KEY",
+	"claude":   "ANTHROPIC_API_KEY",
+	"gemini":   "GEMINI_API_KEY",
+	"grok":     "XAI_API_KEY",
+	"kimi":     "MOONSHOT_API_KEY",
+	"minimax":  "MINIMAX_API_KEY",
+	"qwen":     "DASHSCOPE_API_KEY",
+}
+
+// ProviderAPIKeyEnvVar returns the environment variable that can supply an API
+// key for provider, or "" when the provider has none. Provider is matched
+// case-insensitively.
+func ProviderAPIKeyEnvVar(provider string) string {
+	return providerAPIKeyEnvVar[strings.ToLower(strings.TrimSpace(provider))]
+}
+
 func hasUsableAPIKey(model AIModel) bool {
 	if strings.TrimSpace(string(model.APIKey)) != "" {
 		return true
 	}
-	envKeyByProvider := map[string]string{
-		"deepseek": "DEEPSEEK_API_KEY",
-		"openai":   "OPENAI_API_KEY",
-		"claude":   "ANTHROPIC_API_KEY",
-		"gemini":   "GEMINI_API_KEY",
-		"grok":     "XAI_API_KEY",
-		"kimi":     "MOONSHOT_API_KEY",
-		"minimax":  "MINIMAX_API_KEY",
-		"qwen":     "DASHSCOPE_API_KEY",
-	}
-	envKey := envKeyByProvider[strings.ToLower(strings.TrimSpace(model.Provider))]
+	envKey := ProviderAPIKeyEnvVar(model.Provider)
 	return envKey != "" && strings.TrimSpace(os.Getenv(envKey)) != ""
 }
 
