@@ -183,6 +183,7 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/telegram', 'telegram.json'],
   ['GET', '/api/prompt-templates', 'prompt-templates.json'],
   ['GET', '/api/equity-history', 'equity-history.json'],
+  ['POST', '/api/workspace/equity-history-batch', 'equity-history-batch.json'],
   ['GET', '/api/klines', 'klines.json'],
   ['GET', '/api/server-ip', 'server-ip.json'],
   ['POST', '/api/strategies/estimate-tokens', 'strategy-estimate-tokens.json'],
