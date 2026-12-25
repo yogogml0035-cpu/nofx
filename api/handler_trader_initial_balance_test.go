@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/manager"
+	"nofx/mcp"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/types"
@@ -75,7 +76,7 @@ func newInitialBalanceAPITestEnv(t *testing.T) *Server {
 	}
 	require.NoError(t, db.Create(&store.AIModel{
 		ID: apiTestAIModel, UserID: apiTestUser, Name: "model", Provider: "openai", Enabled: true, APIKey: "key",
-		CustomModelName: "gpt",
+		CustomModelName: "gpt", APIProtocol: string(mcp.DefaultAPIProtocol("openai")),
 	}).Error)
 	require.NoError(t, db.Create(&store.Strategy{
 		ID: apiTestStrategy, UserID: apiTestUser, Name: "strategy", Config: "not a json config",

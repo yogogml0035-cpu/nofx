@@ -446,6 +446,11 @@ func modelConfigFieldsSchema() map[string]any {
 			"type":        "integer",
 			"description": "Per-request output cap in tokens, including hidden thinking. New models default to 65536; updates that omit it keep the stored value. Requests use the smaller of this and AI_MAX_TOKENS when set, and the effort floor is truncated by it. Must be greater than 0 and not exceed context_window.",
 		},
+		"api_protocol": map[string]any{
+			"type":        "string",
+			"enum":        []string{"openai_responses", "openai_chat_completions", "anthropic_messages"},
+			"description": "Wire protocol for the model. openai defaults to openai_responses, claude only accepts anthropic_messages, and every other provider defaults to openai_chat_completions. Omit it to keep the stored value on update or take the provider default on create.",
+		},
 	}
 }
 
@@ -671,6 +676,7 @@ func buildAgentTools() []mcp.Tool {
 						"reasoning_effort":  modelConfigFieldsSchema()["reasoning_effort"],
 						"context_window":    modelConfigFieldsSchema()["context_window"],
 						"max_output_tokens": modelConfigFieldsSchema()["max_output_tokens"],
+						"api_protocol":      modelConfigFieldsSchema()["api_protocol"],
 						"force": map[string]any{
 							"type":        "boolean",
 							"description": "Set true ONLY after the user explicitly confirms stopping affected running traders. Use it when a previous model capability change was blocked with retry_with_force: affected traders are marked stopped (is_running=false, reason model_capability_reduced) before the model is updated; they must be started manually afterwards.",
@@ -1198,6 +1204,8 @@ type safeModelToolConfig struct {
 	ReasoningEffort string `json:"reasoning_effort"`
 	ContextWindow   int    `json:"context_window"`
 	MaxOutputTokens int    `json:"max_output_tokens"`
+	APIProtocol     string `json:"api_protocol"`
+	Usable          bool   `json:"usable"`
 }
 
 type safeTraderToolConfig struct {
@@ -1350,15 +1358,19 @@ func safeModelForTool(model *store.AIModel) safeModelToolConfig {
 		ReasoningEffort: effort,
 		ContextWindow:   capability.ContextWindow,
 		MaxOutputTokens: capability.MaxOutputTokens,
+		APIProtocol:     model.APIProtocol,
+		Usable:          model.Usable(),
 	}
 }
 
-func modelConfigUsable(provider, modelID, apiKey, customAPIURL, customModelName string) bool {
-	if strings.TrimSpace(apiKey) == "" {
-		return false
+// optionalAPIProtocol turns an omitted form value into a nil update so the
+// store keeps the stored protocol; an explicit value is written as given.
+func optionalAPIProtocol(value string) *string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
 	}
-	resolvedURL, resolvedModel := resolveModelRuntimeConfig(provider, customAPIURL, customModelName, modelID)
-	return strings.TrimSpace(resolvedURL) != "" && strings.TrimSpace(resolvedModel) != ""
+	return &value
 }
 
 func safeTraderForTool(trader *store.Trader, isRunning bool) safeTraderToolConfig {
@@ -2139,6 +2151,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		ReasoningEffort string `json:"reasoning_effort"`
 		ContextWindow   *int   `json:"context_window"`
 		MaxOutputTokens *int   `json:"max_output_tokens"`
+		APIProtocol     string `json:"api_protocol"`
 		// Force stops affected running traders (model_capability_reduced) before
 		// applying a capability change that would otherwise overflow them (A3-01).
 		Force bool `json:"force"`
@@ -2230,6 +2243,18 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		} else if target != nil && strings.TrimSpace(target.ReasoningEffort) != "" {
 			reasoningEffort = target.ReasoningEffort
 		}
+		// The protocol is validated against the provider this create writes
+		// before the capability gate or force path can stop any trader.
+		apiProtocol := strings.TrimSpace(args.APIProtocol)
+		if apiProtocol == "" {
+			if target != nil {
+				apiProtocol = target.APIProtocol
+			} else {
+				apiProtocol = string(mcp.DefaultAPIProtocol(provider))
+			}
+		} else if err := mcp.ValidateAPIProtocol(provider, mcp.APIProtocol(apiProtocol)); err != nil {
+			return fmt.Sprintf(`{"error":"invalid api_protocol: %s"}`, err)
+		}
 		if err := (modelConfigValidator{
 			provider:        provider,
 			enabled:         enabled,
@@ -2237,6 +2262,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			customAPIURL:    customAPIURL,
 			customModelName: customModelName,
 			modelID:         modelID,
+			apiProtocol:     apiProtocol,
 		}).Validate(); err != nil {
 			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
@@ -2247,6 +2273,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		capabilityUpdate := store.ModelCapabilityUpdate{
 			ContextWindow:   args.ContextWindow,
 			MaxOutputTokens: args.MaxOutputTokens,
+			APIProtocol:     optionalAPIProtocol(args.APIProtocol),
 		}
 		if args.ContextWindow != nil || args.MaxOutputTokens != nil {
 			effectiveContext := store.DefaultContextWindow
@@ -2322,7 +2349,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				_ = a.traderManager.ReloadTradersUsingModels(a.store, storeUserID, []string{targetID})
 			}
 		}
-		model, err := a.store.AIModel().Get(storeUserID, targetID)
+		model, err := a.store.AIModel().GetOwned(storeUserID, targetID)
 		if err != nil {
 			return fmt.Sprintf(`{"error":"model created but failed to reload: %s"}`, err)
 		}
@@ -2351,7 +2378,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if modelID == "" {
 			return `{"error":"model_id is required for update"}`
 		}
-		existing, err := a.store.AIModel().Get(storeUserID, modelID)
+		existing, err := a.store.AIModel().GetOwned(storeUserID, modelID)
 		if err != nil {
 			return fmt.Sprintf(`{"error":"failed to load model config: %s"}`, err)
 		}
@@ -2383,6 +2410,12 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if apiKey != "" {
 			effectiveAPIKey = apiKey
 		}
+		apiProtocol := strings.TrimSpace(args.APIProtocol)
+		if apiProtocol == "" {
+			apiProtocol = existing.APIProtocol
+		} else if err := mcp.ValidateAPIProtocol(existing.Provider, mcp.APIProtocol(apiProtocol)); err != nil {
+			return fmt.Sprintf(`{"error":"invalid api_protocol: %s"}`, err)
+		}
 		if err := (modelConfigValidator{
 			provider:        existing.Provider,
 			enabled:         enabled,
@@ -2390,6 +2423,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			customAPIURL:    customAPIURL,
 			customModelName: customModelName,
 			modelID:         existing.ID,
+			apiProtocol:     apiProtocol,
 		}).Validate(); err != nil {
 			return fmt.Sprintf(`{"error":"%s"}`, err)
 		}
@@ -2401,6 +2435,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		capabilityUpdate := store.ModelCapabilityUpdate{
 			ContextWindow:   args.ContextWindow,
 			MaxOutputTokens: args.MaxOutputTokens,
+			APIProtocol:     optionalAPIProtocol(args.APIProtocol),
 		}
 		if args.ContextWindow != nil || args.MaxOutputTokens != nil {
 			effectiveContext := existing.ContextWindow
@@ -2469,7 +2504,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 				reloadWarning = "model config saved but running traders could not be reloaded; restart affected traders to apply the new budget"
 			}
 		}
-		updated, err := a.store.AIModel().Get(storeUserID, existing.ID)
+		updated, err := a.store.AIModel().GetOwned(storeUserID, existing.ID)
 		if err != nil {
 			return fmt.Sprintf(`{"error":"model updated but failed to reload: %s"}`, err)
 		}
@@ -2501,6 +2536,9 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		modelID := strings.TrimSpace(args.ModelID)
 		if modelID == "" {
 			return `{"error":"model_id is required for delete"}`
+		}
+		if _, err := a.store.AIModel().GetOwned(storeUserID, modelID); err != nil {
+			return fmt.Sprintf(`{"error":"failed to load model config: %s"}`, err)
 		}
 		if err := a.store.AIModel().Delete(storeUserID, modelID); err != nil {
 			return fmt.Sprintf(`{"error":"failed to delete model config: %s"}`, err)
