@@ -580,6 +580,7 @@ export function SettingsPage() {
                   {configuredModels.map((model) => (
                     <button
                       key={model.id}
+                      data-testid="model-config-row"
                       onClick={() => {
                         setEditingModel(model.id)
                         setShowModelModal(true)
@@ -636,9 +637,9 @@ export function SettingsPage() {
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className={`text-xs px-2 py-0.5 rounded-full ${
+                          className={`whitespace-nowrap text-xs px-2 py-0.5 rounded-full ${
                             missingCredentials(model)
                               ? 'bg-nofx-gold/10 text-nofx-gold'
                               : model.enabled
