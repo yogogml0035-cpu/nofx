@@ -2648,7 +2648,14 @@ func (a *Agent) runPlannedAgentWithContextMode(ctx context.Context, storeUserID 
 }
 
 func (a *Agent) runPostResponseMaintenanceAsync(userID int64) {
-	if a == nil || a.aiClient == nil || a.history == nil {
+	if a == nil || a.history == nil {
+		return
+	}
+	// Capture this turn's client before the goroutine starts. The request
+	// context is cancelled once the handler returns, so the client rides on a
+	// fresh child context instead of being re-read from shared state.
+	client, err := a.turnAIClient(a.activeTurnContext(userID))
+	if err != nil {
 		return
 	}
 	go func() {
@@ -2659,6 +2666,7 @@ func (a *Agent) runPostResponseMaintenanceAsync(userID int64) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		ctx = WithTurnAIClient(ctx, client)
 		// Respect agent shutdown: abort early if stopCh is closed.
 		select {
 		case <-a.stopCh:
