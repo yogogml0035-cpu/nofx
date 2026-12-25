@@ -183,3 +183,34 @@ func TestModelProtocolOnlyUpdateHotReloadsWithoutCapabilityGate(t *testing.T) {
 	require.Equal(t, 1_000_000, stored.ContextWindow)
 	require.Equal(t, 65_536, stored.MaxOutputTokens)
 }
+
+// The same contract over the registered router and auth middleware, not a
+// bare handler call.
+func TestModelProtocolContractOverTheRealRouter(t *testing.T) {
+	// The model handlers read the process config; give it a valid secret so the
+	// first PUT in an isolated run initializes instead of panicking.
+	t.Setenv("JWT_SECRET", "model-protocol-router-test-secret-0123456789")
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+
+	w := performWorkspaceRequest(srv, http.MethodGet, "/api/models", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var models []SafeModelConfig
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &models))
+	require.NotEmpty(t, models)
+	require.Equal(t, "openai_chat_completions", models[0].APIProtocol)
+	require.True(t, models[0].Usable)
+
+	w = performWorkspaceRequest(srv, http.MethodPut, "/api/models", tokenA,
+		`{"models":{"model-user-a":{"enabled":true,"api_key":"","custom_api_url":"","custom_model_name":"deepseek-chat","reasoning_effort":"low","api_protocol":"openai_responses"}}}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	w = performWorkspaceRequest(srv, http.MethodGet, "/api/models", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &models))
+	require.Equal(t, "openai_responses", models[0].APIProtocol)
+
+	w = performWorkspaceRequest(srv, http.MethodPut, "/api/models", tokenA,
+		`{"models":{"model-user-a":{"api_protocol":"anthropic_messages"}}}`)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "INVALID_API_PROTOCOL")
+}
