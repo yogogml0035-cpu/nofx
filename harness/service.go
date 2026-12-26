@@ -6,19 +6,25 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"nofx/mcp"
 )
 
 // ServiceConfig wires the durable Harness core.
 type ServiceConfig struct {
-	Store *Store
-	Clock func() time.Time
+	Store           *Store
+	Clock           func() time.Time
+	Caller          ModelCaller
+	MaxStepAttempts int
 }
 
 // Service is the Harness kernel: acceptance, progress, cancel and terminal
 // commit. It never opens the business database.
 type Service struct {
-	store *Store
-	now   func() time.Time
+	store           *Store
+	now             func() time.Time
+	caller          ModelCaller
+	maxStepAttempts int
 }
 
 // NewService builds a Service from its explicit dependencies.
@@ -30,7 +36,11 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{store: cfg.Store, now: now}, nil
+	maxAttempts := cfg.MaxStepAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 2
+	}
+	return &Service{store: cfg.Store, now: now, caller: cfg.Caller, maxStepAttempts: maxAttempts}, nil
 }
 
 // Accept idempotently accepts a task. The same task ID and digest returns the
@@ -121,4 +131,194 @@ func (s *Service) PendingEvents(ctx context.Context, taskID string, attempt int,
 // AckEvents marks a checkpoint delivered.
 func (s *Service) AckEvents(ctx context.Context, taskID string, attempt int, seqs []int64) (int64, error) {
 	return s.store.AckEvents(ctx, taskID, attempt, seqs)
+}
+
+// RunStep executes one bounded model step with a durable dispatch marker.
+func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, error) {
+	if s.caller == nil {
+		return StepResult{}, stepErrorf("model caller is required")
+	}
+	if req.Request == nil {
+		return StepResult{}, stepErrorf("request is required")
+	}
+	if req.TaskID == "" || req.Attempt <= 0 || req.StepNo <= 0 {
+		return StepResult{}, stepErrorf("task_id, attempt and step_no are required")
+	}
+	task, err := s.store.GetTask(ctx, req.TaskID)
+	if err != nil {
+		return StepResult{}, err
+	}
+	if task.Attempt != req.Attempt {
+		return StepResult{}, ErrStepConflict
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() {
+		return StepResult{}, ErrActionNotExecutable
+	}
+	if task.CancelRequested || task.Cleared {
+		return StepResult{}, ErrActionNotExecutable
+	}
+	now := s.now().UTC()
+	if !task.Deadline.After(now) {
+		return StepResult{}, ErrActionNotExecutable
+	}
+	if err := task.Budget.CheckModelStep(BudgetUsage{
+		Rounds: task.RoundsUsed, ToolCalls: task.ToolsUsed, Tokens: task.TokensUsed, StartedAt: task.CreatedAt,
+	}, now); err != nil {
+		return StepResult{}, err
+	}
+
+	step, start, err := s.store.BeginStep(ctx, Step{
+		TaskID: req.TaskID, Attempt: req.Attempt, StepNo: req.StepNo, Kind: req.Kind,
+		RequestDigest: hashRequest(req.Request),
+	})
+	if err != nil {
+		return StepResult{}, err
+	}
+	switch start {
+	case StepStartReplay:
+		return StepResult{Step: step, Response: step.Result, Replay: true}, nil
+	case StepStartUnknown:
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventStepUnknown,
+			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "state": string(step.State)}),
+		})
+		return StepResult{Step: step}, fmt.Errorf("%w: step %d is %s", ErrAcceptanceUnknown, req.StepNo, step.State)
+	}
+
+	for {
+		callCtx, cancel := s.callContext(ctx, task)
+		clone := *req.Request
+		clone.Ctx = callCtx
+		var resp *mcp.LLMResponse
+		var callErr error
+		if req.Kind == StepStream {
+			streamCaller, ok := s.caller.(StreamModelCaller)
+			if !ok {
+				cancel()
+				return StepResult{Step: step}, stepErrorf("model caller does not support streaming")
+			}
+			resp, callErr = streamCaller.CallWithRequestStreamFull(callCtx, &clone, req.OnChunk)
+		} else {
+			resp, callErr = s.caller.CallWithRequestFull(&clone)
+		}
+		cancel()
+
+		if callErr == nil {
+			step.State = StepCompleted
+			step.Result = resp
+			step.ErrorText = ""
+			step.NotAccepted = false
+			step.UpdatedAt = s.now().UTC()
+			if err := s.store.UpdateStep(ctx, step); err != nil {
+				return StepResult{Step: step}, err
+			}
+			rounds, tools := task.RoundsUsed, task.ToolsUsed
+			if req.Kind == StepTool {
+				tools++
+			} else {
+				rounds++
+			}
+			if err := s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, rounds, tools,
+				task.TokensUsed+responseTokens(resp, req.Request), TaskRunning); err != nil {
+				return StepResult{Step: step}, err
+			}
+			_, _ = s.store.AppendEvent(ctx, Event{
+				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepCompleted,
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "kind": string(step.Kind), "attempts": step.Attempts}),
+			})
+			return StepResult{Step: step, Response: resp}, nil
+		}
+
+		classified := ClassifyCallError(callErr)
+		canRetry := classified != nil && !classified.Accepted && !classified.Unknown && step.Attempts < s.maxStepAttempts
+		if canRetry {
+			step.State = StepRetrying
+			step.NotAccepted = true
+			step.ErrorText = callErr.Error()
+			step.UpdatedAt = s.now().UTC()
+			if err := s.store.UpdateStep(ctx, step); err != nil {
+				return StepResult{Step: step}, err
+			}
+			_, _ = s.store.AppendEvent(ctx, Event{
+				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepRetry,
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+			})
+			step.Attempts++
+			step.MarkerAt = s.now().UTC()
+			step.State = StepDispatching
+			step.NotAccepted = false
+			if err := s.store.UpdateStep(ctx, step); err != nil {
+				return StepResult{Step: step}, err
+			}
+			continue
+		}
+
+		if classified != nil && (classified.Unknown || classified.Accepted) {
+			step.State = StepUnknown
+			step.ErrorText = callErr.Error()
+			step.UpdatedAt = s.now().UTC()
+			_ = s.store.UpdateStep(ctx, step)
+			_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+			_, _ = s.store.AppendEvent(ctx, Event{
+				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepUnknown,
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+			})
+			return StepResult{Step: step}, fmt.Errorf("%w: %v", ErrAcceptanceUnknown, callErr)
+		}
+
+		step.State = StepFailed
+		step.ErrorText = callErr.Error()
+		step.UpdatedAt = s.now().UTC()
+		_ = s.store.UpdateStep(ctx, step)
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
+			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+		})
+		return StepResult{Step: step}, callErr
+	}
+}
+
+func (s *Service) callContext(ctx context.Context, task Task) (context.Context, context.CancelFunc) {
+	deadline := task.Deadline
+	if task.Budget.WallTimeout > 0 {
+		if wall := task.CreatedAt.Add(task.Budget.WallTimeout); wall.Before(deadline) {
+			deadline = wall
+		}
+	}
+	if !deadline.After(s.now()) {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+func responseTokens(resp *mcp.LLMResponse, req *mcp.Request) int {
+	if resp != nil && resp.Usage != nil && resp.Usage.Present {
+		if resp.Usage.TotalTokens > 0 {
+			return resp.Usage.TotalTokens
+		}
+		return resp.Usage.PromptTokens + resp.Usage.CompletionTokens
+	}
+	total := 0
+	if req != nil {
+		for _, msg := range req.Messages {
+			total += len(msg.Content) + len(msg.ReasoningContent)
+			for _, call := range msg.ToolCalls {
+				total += len(call.Function.Name) + len(call.Function.Arguments)
+			}
+		}
+	}
+	if resp != nil {
+		total += len(resp.Content)
+	}
+	return total / 4
+}
+
+func mustJSON(v any) json.RawMessage {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return data
 }

@@ -24,7 +24,7 @@ const (
 // Terminal reports whether no further action may execute for the task.
 func (s TaskStatus) Terminal() bool {
 	switch s {
-	case TaskCompleted, TaskFailed, TaskInterrupted, TaskCancelled, TaskCleared:
+	case TaskCompleted, TaskFailed, TaskCancelled, TaskCleared:
 		return true
 	default:
 		return false
@@ -89,5 +89,6 @@ type ProtocolReject struct {
 var (
 	ErrTaskNotFound   = errors.New("harness: task not found")
 	ErrTaskConflict   = errors.New("harness: task digest conflict")
+	ErrStepNotFound   = errors.New("harness: step not found")
 	ErrNotImplemented = errors.New("harness: not implemented")
 )

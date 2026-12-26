@@ -9,6 +9,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"nofx/mcp"
 )
 
 // Store is the Harness-owned SQLite store. It never opens the business DB.
@@ -60,6 +62,21 @@ CREATE TABLE IF NOT EXISTS events (
   PRIMARY KEY (task_id, attempt, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_events_pending ON events(task_id, attempt, delivered, seq);
+CREATE TABLE IF NOT EXISTS steps (
+  task_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  step_no INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  state TEXT NOT NULL,
+  request_digest TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  marker_at TEXT,
+  result_json TEXT,
+  error_text TEXT NOT NULL DEFAULT '',
+  not_accepted INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, attempt, step_no)
+);
 `
 
 // OpenStore opens (and creates) the Harness SQLite database.
@@ -343,6 +360,169 @@ func (s *Store) AckEvents(ctx context.Context, taskID string, attempt int, seqs 
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// BeginStep persists the dispatch marker before the upstream call.
+func (s *Store) BeginStep(ctx context.Context, step Step) (Step, StepStart, error) {
+	if step.TaskID == "" {
+		return Step{}, StepStartUnknown, errors.New("harness: step task_id is required")
+	}
+	if step.Attempt <= 0 || step.StepNo <= 0 {
+		return Step{}, StepStartUnknown, errors.New("harness: step attempt and step_no must be positive")
+	}
+	if step.Kind == "" {
+		step.Kind = StepNormal
+	}
+	now := s.now().UTC()
+	step.State = StepDispatching
+	step.MarkerAt = now
+	step.Attempts = 1
+	step.UpdatedAt = now
+	res, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO steps
+		(task_id, attempt, step_no, kind, state, request_digest, attempts, marker_at,
+		 result_json, error_text, not_accepted, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		step.TaskID, step.Attempt, step.StepNo, string(step.Kind), string(step.State), step.RequestDigest,
+		step.Attempts, step.MarkerAt.Format(time.RFC3339Nano), nil, "", false,
+		step.UpdatedAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return Step{}, StepStartUnknown, err
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return Step{}, StepStartUnknown, err
+	}
+	if inserted == 1 {
+		return step, StepStartNew, nil
+	}
+	existing, err := s.GetStep(ctx, step.TaskID, step.Attempt, step.StepNo)
+	if err != nil {
+		return Step{}, StepStartUnknown, err
+	}
+	switch existing.State {
+	case StepCompleted:
+		return existing, StepStartReplay, nil
+	case StepFailed:
+		if !existing.NotAccepted {
+			return existing, StepStartUnknown, nil
+		}
+		existing.State = StepDispatching
+		existing.MarkerAt = now
+		existing.Attempts++
+		existing.NotAccepted = false
+		existing.ErrorText = ""
+		existing.UpdatedAt = now
+		if err := s.UpdateStep(ctx, existing); err != nil {
+			return Step{}, StepStartUnknown, err
+		}
+		return existing, StepStartRetry, nil
+	default:
+		return existing, StepStartUnknown, nil
+	}
+}
+
+// UpdateStep persists the step outcome.
+func (s *Store) UpdateStep(ctx context.Context, step Step) error {
+	var resultJSON any
+	if step.Result != nil {
+		data, err := json.Marshal(step.Result)
+		if err != nil {
+			return err
+		}
+		resultJSON = string(data)
+	}
+	var marker any
+	if !step.MarkerAt.IsZero() {
+		marker = step.MarkerAt.UTC().Format(time.RFC3339Nano)
+	}
+	if step.UpdatedAt.IsZero() {
+		step.UpdatedAt = s.now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO steps
+		(task_id, attempt, step_no, kind, state, request_digest, attempts, marker_at,
+		 result_json, error_text, not_accepted, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(task_id, attempt, step_no) DO UPDATE SET
+		  kind = excluded.kind,
+		  state = excluded.state,
+		  request_digest = excluded.request_digest,
+		  attempts = excluded.attempts,
+		  marker_at = excluded.marker_at,
+		  result_json = excluded.result_json,
+		  error_text = excluded.error_text,
+		  not_accepted = excluded.not_accepted,
+		  updated_at = excluded.updated_at`,
+		step.TaskID, step.Attempt, step.StepNo, string(step.Kind), string(step.State), step.RequestDigest,
+		step.Attempts, marker, resultJSON, step.ErrorText, step.NotAccepted,
+		step.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+// GetStep loads a step row.
+func (s *Store) GetStep(ctx context.Context, taskID string, attempt, stepNo int) (Step, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT task_id, attempt, step_no, kind, state, request_digest, attempts, marker_at,
+		       result_json, error_text, not_accepted, updated_at
+		FROM steps WHERE task_id = ? AND attempt = ? AND step_no = ?`, taskID, attempt, stepNo)
+	var step Step
+	var kind, state string
+	var marker, result, updatedAt sql.NullString
+	var notAccepted int
+	if err := row.Scan(&step.TaskID, &step.Attempt, &step.StepNo, &kind, &state, &step.RequestDigest,
+		&step.Attempts, &marker, &result, &step.ErrorText, &notAccepted, &updatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Step{}, ErrStepNotFound
+		}
+		return Step{}, err
+	}
+	step.Kind = StepKind(kind)
+	step.State = StepState(state)
+	step.NotAccepted = notAccepted != 0
+	if marker.Valid {
+		parsed, err := time.Parse(time.RFC3339Nano, marker.String)
+		if err != nil {
+			return Step{}, err
+		}
+		step.MarkerAt = parsed
+	}
+	if result.Valid && result.String != "" {
+		var resp mcp.LLMResponse
+		if err := json.Unmarshal([]byte(result.String), &resp); err != nil {
+			return Step{}, err
+		}
+		step.Result = &resp
+	}
+	parsedUpdated, err := time.Parse(time.RFC3339Nano, updatedAt.String)
+	if err != nil {
+		return Step{}, err
+	}
+	step.UpdatedAt = parsedUpdated
+	return step, nil
+}
+
+// UpdateTaskProgress persists consumed budget and the task status.
+func (s *Store) UpdateTaskProgress(ctx context.Context, taskID string, attempt, rounds, tools, tokens int, status TaskStatus) error {
+	if status == "" {
+		status = TaskRunning
+	}
+	now := s.now().UTC()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE tasks SET rounds_used = ?, tools_used = ?, tokens_used = ?, status = ?, updated_at = ?
+		WHERE task_id = ? AND attempt = ? AND terminal_state IS NULL`,
+		rounds, tools, tokens, string(status), now.Format(time.RFC3339Nano), taskID, attempt)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrTaskNotFound
+	}
+	return nil
 }
 
 func joinPlaceholders(parts []string) string {

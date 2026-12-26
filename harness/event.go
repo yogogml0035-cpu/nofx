@@ -23,6 +23,7 @@ const (
 	EventStepCompleted   = "step_completed"
 	EventStepRetry       = "step_retry"
 	EventStepUnknown     = "step_unknown"
+	EventStepFailed      = "step_failed"
 	EventToolGranted     = "tool_granted"
 	EventToolResult      = "tool_result"
 	EventCancelRequested = "cancel_requested"
