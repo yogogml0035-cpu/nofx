@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -90,4 +91,72 @@ func TestStepMarkerPrecedesUpstreamAndUnknownAcceptanceNeverRedoesPaidCall(t *te
 	require.NoError(t, err)
 	assert.Equal(t, StepUnknown, step.State)
 	assert.Equal(t, 1, step.Attempts)
+}
+
+type kindCountingCaller struct {
+	accepts map[StepKind]int
+	calls   int
+}
+
+func requestStepKind(req *mcp.Request) StepKind {
+	for _, msg := range req.Messages {
+		switch {
+		case strings.Contains(msg.Content, "step-normal"):
+			return StepNormal
+		case strings.Contains(msg.Content, "step-stream"):
+			return StepStream
+		case strings.Contains(msg.Content, "step-non_stream"):
+			return StepNonStream
+		case strings.Contains(msg.Content, "step-repair"):
+			return StepRepair
+		}
+	}
+	return StepNormal
+}
+
+func (c *kindCountingCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
+	c.calls++
+	c.accepts[requestStepKind(req)]++
+	return nil, &CallError{Err: errors.New("response lost after accept"), Unknown: true}
+}
+
+func (c *kindCountingCaller) CallWithRequestStreamFull(ctx context.Context, req *mcp.Request, onChunk func(string)) (*mcp.LLMResponse, error) {
+	return c.CallWithRequestFull(req)
+}
+
+func TestEachStepKindAcceptsAtMostApprovedCount(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "harness.db"))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &kindCountingCaller{accepts: map[StepKind]int{}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+
+	kinds := []StepKind{StepNormal, StepStream, StepNonStream, StepRepair}
+	run := func(stepNo int, kind StepKind) error {
+		_, err := svc.RunStep(ctx, StepRequest{
+			TaskID: "task-1", Attempt: 1, StepNo: stepNo, Kind: kind,
+			Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("step-" + string(kind))}},
+		})
+		return err
+	}
+	for i, kind := range kinds {
+		require.ErrorIs(t, run(i+1, kind), ErrAcceptanceUnknown)
+	}
+	for _, kind := range kinds {
+		assert.Equal(t, 1, caller.accepts[kind], "step %s must have at most one accepted upstream call", kind)
+	}
+	assert.Equal(t, 4, caller.calls)
+
+	// Retrying each step must not add accepts.
+	for i, kind := range kinds {
+		require.ErrorIs(t, run(i+1, kind), ErrAcceptanceUnknown)
+	}
+	for _, kind := range kinds {
+		assert.Equal(t, 1, caller.accepts[kind], "step %s must not be re-sent", kind)
+	}
+	assert.Equal(t, 4, caller.calls)
 }
