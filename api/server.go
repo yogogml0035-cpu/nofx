@@ -140,6 +140,8 @@ func (s *Server) setupRoutes() {
 
 	// API route group
 	api := s.router.Group("/api")
+	// Harness internal protocol (mTLS only; no user JWT).
+	s.registerHarnessInternalRoutes()
 	{
 		// Health check
 		api.Any("/health", s.handleHealth)
