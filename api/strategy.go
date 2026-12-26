@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"nofx/auth"
@@ -220,24 +221,49 @@ func strategyTokenRejectionMessage(estimate store.TokenEstimate, lang string) st
 	return estimate.StrategyTokenRejectionMessage(lang)
 }
 
+// writeStrategyConfigError returns the stable v2 validation contract. The web
+// client surfaces error_key/error_params instead of a generic failure.
+func writeStrategyConfigError(c *gin.Context, err error) {
+	var configErr *store.StrategyConfigError
+	if !errors.As(err, &configErr) {
+		SafeBadRequestWithDetails(c, "Invalid strategy config", "STRATEGY_CONFIG_INVALID", nil)
+		return
+	}
+	params := map[string]string{"reason": configErr.Reason}
+	if configErr.Field != "" {
+		params["field"] = configErr.Field
+	}
+	c.JSON(http.StatusBadRequest, gin.H{
+		"error":        configErr.Error(),
+		"code":         "STRATEGY_CONFIG_INVALID",
+		"error_key":    "STRATEGY_CONFIG_INVALID",
+		"error_params": params,
+	})
+}
+
 // handleEstimateTokens estimates token usage for a strategy config. No auth is
 // required (pure computation); when a valid token is present the response also
 // carries per-model limits for that user's enabled models.
 func (s *Server) handleEstimateTokens(c *gin.Context) {
 	var req struct {
-		Config     store.StrategyConfig `json:"config" binding:"required"`
-		StrategyID string               `json:"strategy_id,omitempty"`
+		Config     json.RawMessage `json:"config" binding:"required"`
+		StrategyID string          `json:"strategy_id,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		SafeBadRequest(c, "Invalid request parameters")
 		return
 	}
+	config, err := store.ParseStrategyConfigV2(req.Config)
+	if err != nil {
+		writeStrategyConfigError(c, err)
+		return
+	}
 
 	models, allDisabled := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
-	basis := s.livePromptBasis(optionalUserIDFromRequest(c), req.StrategyID, &req.Config)
-	estimate := withPromptBasis(req.Config.EstimateTokens(), basis, models)
+	basis := s.livePromptBasis(optionalUserIDFromRequest(c), req.StrategyID, config)
+	estimate := withPromptBasis(config.EstimateTokens(), basis, models)
 	if allDisabled {
-		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(req.Config.Language))
+		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(config.Language))
 	}
 	c.JSON(http.StatusOK, estimate)
 }
@@ -259,8 +285,15 @@ func (s *Server) handleGetStrategies(c *gin.Context) {
 	// Convert to frontend format
 	result := make([]gin.H, 0, len(strategies))
 	for _, st := range strategies {
-		var config store.StrategyConfig
-		json.Unmarshal([]byte(st.Config), &config)
+		config, err := store.ParseStrategyConfigV2([]byte(st.Config))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error":     fmt.Sprintf("strategy %s has an invalid config", st.ID),
+				"code":      "STRATEGY_CONFIG_INVALID",
+				"error_key": "STRATEGY_CONFIG_INVALID",
+			})
+			return
+		}
 
 		result = append(result, gin.H{
 			"id":          st.ID,
@@ -294,8 +327,15 @@ func (s *Server) handleGetStrategy(c *gin.Context) {
 		return
 	}
 
-	var config store.StrategyConfig
-	json.Unmarshal([]byte(strategy.Config), &config)
+	config, err := store.ParseStrategyConfigV2([]byte(strategy.Config))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":     fmt.Sprintf("strategy %s has an invalid config", strategy.ID),
+			"code":      "STRATEGY_CONFIG_INVALID",
+			"error_key": "STRATEGY_CONFIG_INVALID",
+		})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"id":          strategy.ID,
@@ -318,10 +358,10 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string                `json:"name" binding:"required"`
-		Description string                `json:"description"`
-		Lang        string                `json:"lang"`   // "zh" or "en", used when config is omitted
-		Config      *store.StrategyConfig `json:"config"` // optional — uses default if omitted
+		Name        string          `json:"name" binding:"required"`
+		Description string          `json:"description"`
+		Lang        string          `json:"lang"`   // "zh" or "en", used when config is omitted
+		Config      json.RawMessage `json:"config"` // optional — uses default if omitted
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -329,25 +369,34 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 		return
 	}
 
-	// Use default config when none provided
-	if req.Config == nil {
+	// An omitted config uses the v2 default. An explicit null, {} or old file
+	// is validated and rejected instead of being upgraded in place.
+	var reqConfig *store.StrategyConfig
+	if len(req.Config) == 0 {
 		lang := req.Lang
 		if lang == "" {
 			lang = "zh"
 		}
 		defaultCfg := store.GetDefaultStrategyConfig(lang)
-		req.Config = &defaultCfg
+		reqConfig = &defaultCfg
+	} else {
+		parsed, err := store.ParseStrategyConfigV2(req.Config)
+		if err != nil {
+			writeStrategyConfigError(c, err)
+			return
+		}
+		reqConfig = parsed
 	}
-	beforeClamp := *req.Config
-	req.Config.ClampLimits()
+	beforeClamp := *reqConfig
+	reqConfig.ClampLimits()
 
 	// A strategy template has no bound traders yet; evaluate with the conservative
 	// MaxPositions upper bound so a later binding cannot silently overflow.
-	basis := s.livePromptBasis(userID, "", req.Config)
-	estimate := withPromptBasis(req.Config.EstimateTokens(), basis, nil)
+	basis := s.livePromptBasis(userID, "", reqConfig)
+	estimate := withPromptBasis(reqConfig.EstimateTokens(), basis, nil)
 
 	// Serialize configuration
-	configJSON, err := json.Marshal(req.Config)
+	configJSON, err := json.Marshal(reqConfig)
 	if err != nil {
 		SafeInternalError(c, "Serialize configuration", err)
 		return
@@ -368,10 +417,10 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	}
 
 	// Validate configuration and collect warnings
-	warnings := validateStrategyConfig(req.Config)
-	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, *req.Config, req.Config.Language)...)
-	if strategyRequiresAIPrompt(req.Config) {
-		warnings = append(warnings, strategyTokenWarnings(estimate, req.Config.Language)...)
+	warnings := validateStrategyConfig(reqConfig)
+	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, *reqConfig, reqConfig.Language)...)
+	if strategyRequiresAIPrompt(reqConfig) {
+		warnings = append(warnings, strategyTokenWarnings(estimate, reqConfig.Language)...)
 		warnings = append(warnings, estimate.Notices...)
 	}
 
@@ -428,8 +477,13 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		mergedConfig = store.StrategyConfig{}
 	}
 
-	// Apply incoming config on top while preserving nested fields that were not sent.
-	if len(req.Config) > 0 && string(req.Config) != "null" {
+	// Apply the incoming v2 config on top while preserving fields that were not
+	// sent. Explicit null, {} and old shapes are rejected before any merge.
+	if len(req.Config) > 0 {
+		if _, err := store.ParseStrategyConfigV2(req.Config); err != nil {
+			writeStrategyConfigError(c, err)
+			return
+		}
 		var patch map[string]any
 		if err := json.Unmarshal(req.Config, &patch); err != nil {
 			SafeBadRequest(c, "Invalid config JSON")
@@ -550,6 +604,11 @@ func (s *Server) handleDuplicateStrategy(c *gin.Context) {
 
 	newID := uuid.New().String()
 	if err := s.store.Strategy().Duplicate(userID, sourceID, newID, req.Name); err != nil {
+		var configErr *store.StrategyConfigError
+		if errors.As(err, &configErr) {
+			writeStrategyConfigError(c, err)
+			return
+		}
 		SafeInternalError(c, "Failed to duplicate strategy", err)
 		return
 	}
