@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"nofx/mcp"
@@ -20,6 +21,7 @@ type ServiceConfig struct {
 	Credentials     CredentialProvider
 	Backend         BackendClient
 	AllowedRoles    map[TaskRole]bool
+	NewCaller       func(Credential) (ModelCaller, error)
 }
 
 // Service is the Harness kernel: acceptance, progress, cancel and terminal
@@ -34,6 +36,9 @@ type Service struct {
 	credCache       *CredentialCache
 	backend         BackendClient
 	allowedRoles    map[TaskRole]bool
+	newCaller       func(Credential) (ModelCaller, error)
+	callersMu       sync.Mutex
+	callers         map[string]ModelCaller
 }
 
 // NewService builds a Service from its explicit dependencies.
@@ -54,6 +59,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		maxStepAttempts: maxAttempts, budgetPolicy: cfg.BudgetPolicy,
 		credentials: cfg.Credentials, credCache: NewCredentialCache(),
 		backend: cfg.Backend, allowedRoles: cfg.AllowedRoles,
+		newCaller: cfg.NewCaller, callers: map[string]ModelCaller{},
 	}, nil
 }
 
@@ -184,6 +190,7 @@ func (s *Service) Cancel(ctx context.Context, req CancelRequest) (CancelResult, 
 	}
 	if marked {
 		s.credCache.Delete(req.TaskID)
+		s.deleteCaller(req.TaskID)
 		_, _ = s.store.AppendEvent(ctx, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventCancelRequested,
 			Payload: mustJSON(map[string]any{"task_id": task.ID, "attempt": task.Attempt}),
@@ -214,6 +221,7 @@ func (s *Service) Clear(ctx context.Context, req CancelRequest) (CancelResult, e
 	}
 	if marked {
 		s.credCache.Delete(req.TaskID)
+		s.deleteCaller(req.TaskID)
 		_, _ = s.store.AppendEvent(ctx, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventCleared,
 			Payload: mustJSON(map[string]any{"task_id": task.ID, "attempt": task.Attempt}),
@@ -238,6 +246,7 @@ func (s *Service) CommitTerminal(ctx context.Context, taskID string, attempt int
 	}
 	if committed {
 		s.credCache.Delete(taskID)
+		s.deleteCaller(taskID)
 		_, _ = s.store.AppendEvent(ctx, Event{
 			TaskID: taskID, Attempt: attempt, Type: EventTerminal,
 			Payload: mustJSON(map[string]any{"task_id": taskID, "attempt": attempt, "state": string(state)}),
@@ -395,9 +404,6 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 
 // RunStep executes one bounded model step with a durable dispatch marker.
 func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, error) {
-	if s.caller == nil {
-		return StepResult{}, stepErrorf("model caller is required")
-	}
 	if req.Request == nil {
 		return StepResult{}, stepErrorf("request is required")
 	}
@@ -429,6 +435,10 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}, now); err != nil {
 		return StepResult{}, err
 	}
+	caller, err := s.callerFor(ctx, req.TaskID, req.Attempt)
+	if err != nil {
+		return StepResult{}, err
+	}
 
 	step, start, err := s.store.BeginStep(ctx, Step{
 		TaskID: req.TaskID, Attempt: req.Attempt, StepNo: req.StepNo, Kind: req.Kind,
@@ -456,14 +466,14 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		var resp *mcp.LLMResponse
 		var callErr error
 		if req.Kind == StepStream {
-			streamCaller, ok := s.caller.(StreamModelCaller)
+			streamCaller, ok := caller.(StreamModelCaller)
 			if !ok {
 				cancel()
 				return StepResult{Step: step}, stepErrorf("model caller does not support streaming")
 			}
 			resp, callErr = streamCaller.CallWithRequestStreamFull(callCtx, &clone, req.OnChunk)
 		} else {
-			resp, callErr = s.caller.CallWithRequestFull(&clone)
+			resp, callErr = caller.CallWithRequestFull(&clone)
 		}
 		cancel()
 
@@ -541,6 +551,39 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		})
 		return StepResult{Step: step}, callErr
 	}
+}
+
+func (s *Service) callerFor(ctx context.Context, taskID string, attempt int) (ModelCaller, error) {
+	if s.caller != nil {
+		return s.caller, nil
+	}
+	s.callersMu.Lock()
+	caller, ok := s.callers[taskID]
+	s.callersMu.Unlock()
+	if ok {
+		return caller, nil
+	}
+	if s.newCaller == nil {
+		return nil, stepErrorf("model caller is required")
+	}
+	cred, err := s.Credential(ctx, taskID, attempt)
+	if err != nil {
+		return nil, err
+	}
+	caller, err = s.newCaller(cred)
+	if err != nil {
+		return nil, err
+	}
+	s.callersMu.Lock()
+	s.callers[taskID] = caller
+	s.callersMu.Unlock()
+	return caller, nil
+}
+
+func (s *Service) deleteCaller(taskID string) {
+	s.callersMu.Lock()
+	delete(s.callers, taskID)
+	s.callersMu.Unlock()
 }
 
 func (s *Service) callContext(ctx context.Context, task Task) (context.Context, context.CancelFunc) {
