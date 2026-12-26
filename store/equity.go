@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -92,25 +93,44 @@ func (s *EquityStore) GetByTimeRange(traderID string, start, end time.Time) ([]*
 	return snapshots, nil
 }
 
-// GetAllTradersLatest gets latest equity for all traders (for leaderboards)
-func (s *EquityStore) GetAllTradersLatest() (map[string]*EquitySnapshot, error) {
-	// Use raw SQL for this complex query with subquery
+// GetLatestByTraderIDs returns the newest snapshot of each given trader, keyed by
+// trader ID. Rows tied on timestamp resolve to the highest ID so repeated calls agree.
+func (s *EquityStore) GetLatestByTraderIDs(traderIDs []string) (map[string]*EquitySnapshot, error) {
+	return s.edgeSnapshotByTraderIDs(traderIDs, "DESC")
+}
+
+// GetEarliestByTraderIDs returns the oldest snapshot of each given trader, keyed by
+// trader ID. Rows tied on timestamp resolve to the lowest ID.
+func (s *EquityStore) GetEarliestByTraderIDs(traderIDs []string) (map[string]*EquitySnapshot, error) {
+	return s.edgeSnapshotByTraderIDs(traderIDs, "ASC")
+}
+
+// edgeSnapshotByTraderIDs loads one edge snapshot per trader. The query is scoped to
+// traderIDs so a caller never reads another user's rows; order is the constant
+// "ASC" or "DESC" passed by the two callers above.
+func (s *EquityStore) edgeSnapshotByTraderIDs(traderIDs []string, order string) (map[string]*EquitySnapshot, error) {
+	result := make(map[string]*EquitySnapshot, len(traderIDs))
+	if len(traderIDs) == 0 {
+		return result, nil
+	}
+
 	var snapshots []*EquitySnapshot
 	err := s.db.Raw(`
 		SELECT e.id, e.trader_id, e.timestamp, e.total_equity, e.balance,
 		       e.unrealized_pnl, e.position_count, e.margin_used_pct, e.created_at
 		FROM trader_equity_snapshots e
-		INNER JOIN (
-			SELECT trader_id, MAX(timestamp) as max_ts
-			FROM trader_equity_snapshots
-			GROUP BY trader_id
-		) latest ON e.trader_id = latest.trader_id AND e.timestamp = latest.max_ts
-	`).Scan(&snapshots).Error
+		WHERE e.trader_id IN ?
+		  AND e.id = (
+			SELECT x.id FROM trader_equity_snapshots x
+			WHERE x.trader_id = e.trader_id
+			ORDER BY x.timestamp `+order+`, x.id `+order+`
+			LIMIT 1
+		  )
+	`, traderIDs).Scan(&snapshots).Error
 	if err != nil {
-		return nil, fmt.Errorf("failed to query latest equity: %w", err)
+		return nil, fmt.Errorf("failed to query %s equity snapshots: %w", strings.ToLower(order), err)
 	}
 
-	result := make(map[string]*EquitySnapshot)
 	for _, snap := range snapshots {
 		result[snap.TraderID] = snap
 	}

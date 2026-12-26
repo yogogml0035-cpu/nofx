@@ -88,7 +88,7 @@ NOFXi 负责以下任务：
 - 出现写工具时转为串行执行，并清空本轮只读缓存以保证后续读取拿到最新状态
 - 轮次预算耗尽后禁止继续调用工具，强制基于已获取的取证结果收口回复
 
-旧版 skill dispatcher、DAG 与 planner 仅作兼容回退保留，在以下场景触发：显式设置 `NOFX_AGENT_V2=0/false/off/disabled`、首轮模型调用失败且尚未执行任何工具、或继续处理存量未结束的旧会话。新增能力不再扩展旧路由层。
+旧版 skill dispatcher、DAG 与 planner 仅作兼容回退保留，在以下场景触发：显式设置 `NOFX_AGENT_V2=0/false/off/disabled` 或继续处理存量未结束的旧会话；绑定模型后的首轮模型/协议失败直接作为错误返回，不再回退到旧路由层。新增能力不再扩展旧路由层。
 
 ### 2. 工作台焦点上下文与后端校验
 
@@ -147,4 +147,4 @@ NOFXi 负责以下任务：
 - 清空对话按钮同步清理本地会话缓存与后端对话记忆及待确认提案
 - API Key、Secret、Passphrase 等敏感凭证默认脱敏，不在对话中复述完整明文
 - 排障回答先给出事实证据，再给原因判断与可执行下一步；行情与策略建议采用条件化表述，不作绝对方向承诺
-- 详细诊断项见 `docs/agent-skills/diagnostic-skills.zh-CN.md`，核心术语与架构决策见 `GLOSSARY.md`、`docs/adr/0002-deterministic-execution-engine-and-bounded-trading-harness.md` 与 `docs/adr/0003-unified-workspace-and-remove-global-active-strategy.md`
+- 详细诊断项见 `docs/agent-skills/diagnostic-skills.zh-CN.md`，核心术语与架构决策见 `GLOSSARY.md`、`docs/adr/0002-deterministic-execution-engine-and-bounded-trading-harness.md`、`docs/adr/0003-unified-workspace-and-remove-global-active-strategy.md` 与 `docs/adr/0004-explicit-model-protocol-account-dedup-and-nofxi-model-selection.md`

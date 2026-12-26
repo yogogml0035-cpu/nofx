@@ -1,18 +1,30 @@
 import {
-  useRef,
-  useState,
+  forwardRef,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
-  forwardRef,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
 } from 'react'
-import { ArrowUp, Square } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, Loader2, Square } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
+import type { AIModel } from '../../types'
+import type { ModelsState } from '../workspace/useCopilotChat'
 
 export interface ChatInputHandle {
   focus: () => void
   clear: () => void
   getValue: () => string
+}
+
+export interface ChatInputModelPickerProps {
+  models: AIModel[]
+  selectedModelId?: string
+  onSelect: (modelId: string) => void
+  state: ModelsState
 }
 
 interface ChatInputProps {
@@ -22,11 +34,207 @@ interface ChatInputProps {
   onChange: (value: string) => void
   onSend: (text: string) => void
   onStop: () => void
+  // No usable model: the textarea is disabled.
+  locked?: boolean
+  // False until a usable model is selected; the draft stays editable.
+  canSend?: boolean
+  header?: ReactNode
+  notice?: ReactNode
+  modelPicker: ChatInputModelPickerProps
+}
+
+function modelLabel(model: AIModel): string {
+  return model.customModelName
+    ? `${model.name} · ${model.customModelName}`
+    : model.name
+}
+
+function pickerStateLabel(state: ModelsState, language: Language): string {
+  switch (state) {
+    case 'loading':
+      return t('workspace.copilotModelsLoading', language)
+    case 'error':
+      return t('workspace.copilotModelsLoadFailed', language)
+    default:
+      return t('workspace.copilotNoUsableModel', language)
+  }
+}
+
+function ModelSwitcher({
+  models,
+  selectedModelId,
+  onSelect,
+  state,
+  disabled,
+  language,
+}: ChatInputModelPickerProps & { disabled?: boolean; language: Language }) {
+  const [open, setOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const listId = useId()
+  const selected = models.find((model) => model.id === selectedModelId)
+  const label = selected
+    ? modelLabel(selected)
+    : pickerStateLabel(state, language)
+
+  useEffect(() => {
+    if (!open) return
+    setActiveIndex(
+      Math.max(
+        0,
+        models.findIndex((m) => m.id === selectedModelId)
+      )
+    )
+    listRef.current?.focus()
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    document
+      .getElementById(`${listId}-${activeIndex}`)
+      ?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeIndex, listId, open])
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (
+        listRef.current?.contains(target) ||
+        triggerRef.current?.contains(target)
+      ) {
+        return
+      }
+      setOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    return () => document.removeEventListener('mousedown', onPointerDown)
+  }, [open])
+
+  const close = (restoreFocus: boolean) => {
+    setOpen(false)
+    if (restoreFocus) triggerRef.current?.focus()
+  }
+
+  const choose = (model: AIModel) => {
+    onSelect(model.id)
+    close(true)
+  }
+
+  const handleListKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
+    const last = models.length - 1
+    switch (event.key) {
+      case 'ArrowDown':
+        event.preventDefault()
+        setActiveIndex((index) => (index >= last ? 0 : index + 1))
+        break
+      case 'ArrowUp':
+        event.preventDefault()
+        setActiveIndex((index) => (index <= 0 ? last : index - 1))
+        break
+      case 'Home':
+        event.preventDefault()
+        setActiveIndex(0)
+        break
+      case 'End':
+        event.preventDefault()
+        setActiveIndex(last)
+        break
+      case 'Enter':
+      case ' ':
+        event.preventDefault()
+        if (models[activeIndex]) choose(models[activeIndex])
+        break
+      case 'Escape':
+        // The sidebar also listens for Escape; keep it open.
+        event.preventDefault()
+        event.stopPropagation()
+        close(true)
+        break
+      case 'Tab':
+        close(false)
+        break
+      default:
+        break
+    }
+  }
+
+  return (
+    <div className="relative min-w-0 flex-1">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        title={label}
+        disabled={disabled || !selected}
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-nofx-text-main transition-colors hover:bg-[#edf2ff] disabled:cursor-not-allowed disabled:text-nofx-text-muted disabled:hover:bg-transparent"
+      >
+        {!selected && state === 'loading' ? (
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#295be8]" />
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-nofx-text-muted" />
+        )}
+        <span className="min-w-0 truncate">{label}</span>
+      </button>
+
+      {open && (
+        <ul
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          tabIndex={-1}
+          aria-label={t('workspace.copilotModelList', language)}
+          aria-activedescendant={`${listId}-${activeIndex}`}
+          onKeyDown={handleListKeyDown}
+          className="absolute bottom-full left-0 z-30 mb-1.5 max-h-60 w-full overflow-y-auto rounded-lg border border-[var(--line)] bg-white py-1 shadow-lg outline-none"
+        >
+          {models.map((model, index) => (
+            <li
+              key={model.id}
+              id={`${listId}-${index}`}
+              role="option"
+              aria-selected={model.id === selectedModelId}
+              title={modelLabel(model)}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(model)}
+              className={`flex cursor-pointer items-center gap-2 px-2.5 py-1.5 text-xs text-nofx-text-main ${
+                index === activeIndex ? 'bg-[#edf2ff]' : ''
+              }`}
+            >
+              <span className="min-w-0 flex-1 truncate">
+                {modelLabel(model)}
+              </span>
+              {model.id === selectedModelId && (
+                <Check className="h-3.5 w-3.5 shrink-0 text-[#295be8]" />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   function ChatInput(
-    { language, loading, value, onChange, onSend, onStop },
+    {
+      language,
+      loading,
+      value,
+      onChange,
+      onSend,
+      onStop,
+      locked = false,
+      canSend = true,
+      header,
+      notice,
+      modelPicker,
+    },
     ref
   ) {
     const [composing, setComposing] = useState(false)
@@ -61,7 +269,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     const handleSend = () => {
       const msg = value.trim()
-      if (!msg || loading) return
+      if (!msg || loading || !canSend) return
       onChange('')
       if (inputRef.current) inputRef.current.style.height = 'auto'
       onSend(msg)
@@ -72,7 +280,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       resizeInput()
     }, [resizeInput, value])
 
-    const sendDisabled = !loading && !value.trim()
+    const sendDisabled = !loading && (!value.trim() || !canSend)
     const actionLabel = loading
       ? language === 'zh'
         ? '停止当前回复'
@@ -82,11 +290,17 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         : 'Send'
 
     return (
-      <div className="shrink-0 border-t border-[var(--line)] bg-white px-3 pb-3 pt-2.5">
-        <div className="agent-chat-input flex items-end gap-1.5 rounded-xl border border-[#dce4f1] bg-[#f8faff] py-1 pl-3 pr-1 transition">
+      <div className="shrink-0 px-3 pb-3 pt-1">
+        <div
+          data-testid="copilot-composer"
+          className="agent-chat-input relative rounded-xl border border-[#dce4f1] bg-[#f8faff] transition"
+        >
+          {header}
+          {notice}
           <textarea
             ref={inputRef}
             value={value}
+            disabled={locked}
             onChange={handleInputChange}
             onCompositionStart={() => setComposing(true)}
             onCompositionEnd={() => setComposing(false)}
@@ -102,28 +316,38 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 : 'Ask NOFXi anything...  ⌘K'
             }
             rows={1}
-            className="max-h-[120px] min-w-0 flex-1 resize-none border-none bg-transparent py-2 text-[13px] leading-normal text-nofx-text outline-none"
+            className="block max-h-[120px] min-h-[44px] w-full resize-none bg-transparent px-3 pb-1 pt-2.5 text-[13px] leading-normal text-nofx-text outline-none disabled:cursor-not-allowed disabled:text-nofx-text-muted"
           />
-          <button
-            type="button"
-            onClick={loading ? onStop : handleSend}
-            disabled={sendDisabled}
-            aria-label={actionLabel}
-            title={actionLabel}
-            className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg transition ${
-              loading
-                ? 'bg-[rgba(214,67,58,0.12)] text-[#d6433a] hover:bg-[rgba(214,67,58,0.18)]'
-                : sendDisabled
-                  ? 'bg-nofx-bg-deeper text-[#a3adbd]'
-                  : 'bg-nofx-gold text-white hover:bg-[#204bc4]'
-            } ${sendDisabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
-          >
-            {loading ? (
-              <Square size={12} strokeWidth={2.6} fill="currentColor" />
-            ) : (
-              <ArrowUp size={15} strokeWidth={2.5} />
-            )}
-          </button>
+          <div className="flex items-center justify-between gap-2 pb-1.5 pl-1.5 pr-1.5">
+            <ModelSwitcher
+              models={modelPicker.models}
+              selectedModelId={modelPicker.selectedModelId}
+              onSelect={modelPicker.onSelect}
+              state={modelPicker.state}
+              disabled={loading}
+              language={language}
+            />
+            <button
+              type="button"
+              onClick={loading ? onStop : handleSend}
+              disabled={sendDisabled}
+              aria-label={actionLabel}
+              title={actionLabel}
+              className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg transition ${
+                loading
+                  ? 'bg-[rgba(214,67,58,0.12)] text-[#d6433a] hover:bg-[rgba(214,67,58,0.18)]'
+                  : sendDisabled
+                    ? 'bg-nofx-bg-deeper text-[#a3adbd]'
+                    : 'bg-nofx-gold text-white hover:bg-[#204bc4]'
+              } ${sendDisabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+            >
+              {loading ? (
+                <Square size={12} strokeWidth={2.6} fill="currentColor" />
+              ) : (
+                <ArrowUp size={15} strokeWidth={2.5} />
+              )}
+            </button>
+          </div>
         </div>
         <div className="mt-1.5 text-center text-[10px] text-nofx-text-muted">
           {t('agentChat.disclaimer', language)}

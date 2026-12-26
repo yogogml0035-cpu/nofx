@@ -11,6 +11,7 @@ import (
 	"nofx/crypto"
 	"nofx/kernel"
 	"nofx/logger"
+	"nofx/mcp"
 	"nofx/security"
 	"nofx/store"
 
@@ -40,6 +41,11 @@ type SafeModelConfig struct {
 	// rows without the columns report the global defaults instead of 0.
 	ContextWindow   int `json:"contextWindow"`
 	MaxOutputTokens int `json:"maxOutputTokens"`
+	// APIProtocol is the persisted wire protocol. Usable comes from
+	// store.AIModel.Usable() so the list and every execution gate share one
+	// verdict; an empty protocol on a legacy row fails closed.
+	APIProtocol string `json:"api_protocol"`
+	Usable      bool   `json:"usable"`
 }
 
 // ModelConfigUpdate is a single model's update payload. It is a named type
@@ -59,6 +65,10 @@ type ModelConfigUpdate struct {
 	// value is validated as 0 < max_output <= context_window.
 	ContextWindow   *int `json:"context_window,omitempty"`
 	MaxOutputTokens *int `json:"max_output_tokens,omitempty"`
+	// Empty means omitted: an existing row keeps its stored protocol and a new
+	// row takes the provider default. Any other value is validated against the
+	// row's provider before anything is written.
+	APIProtocol string `json:"api_protocol,omitempty"`
 }
 
 type UpdateModelConfigRequest struct {
@@ -83,17 +93,7 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	// If no models in database, return default models
 	if len(models) == 0 {
 		logger.Infof("⚠️ No AI models in database, returning defaults")
-		defaultModels := []SafeModelConfig{
-			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-		}
-		c.JSON(http.StatusOK, defaultModels)
+		c.JSON(http.StatusOK, defaultModelConfigs())
 		return
 	}
 
@@ -117,6 +117,8 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 			ReasoningEffort: model.ReasoningEffort,
 			ContextWindow:   capability.ContextWindow,
 			MaxOutputTokens: capability.MaxOutputTokens,
+			APIProtocol:     model.APIProtocol,
+			Usable:          model.Usable(),
 		}
 		if safeModel.ReasoningEffort == "" {
 			safeModel.ReasoningEffort = store.DefaultReasoningEffort
@@ -127,21 +129,50 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 
 	if len(safeModels) == 0 {
 		logger.Infof("⚠️ No visible AI models in database, returning defaults")
-		defaultModels := []SafeModelConfig{
-			{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "qwen", Name: "Qwen AI", Provider: "qwen", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "openai", Name: "OpenAI", Provider: "openai", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "claude", Name: "Claude AI", Provider: "claude", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "gemini", Name: "Gemini AI", Provider: "gemini", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "grok", Name: "Grok AI", Provider: "grok", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "kimi", Name: "Kimi AI", Provider: "kimi", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-			{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", Enabled: false, HasAPIKey: false, ReasoningEffort: store.DefaultReasoningEffort, ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens},
-		}
-		c.JSON(http.StatusOK, defaultModels)
+		c.JSON(http.StatusOK, defaultModelConfigs())
 		return
 	}
 
 	c.JSON(http.StatusOK, safeModels)
+}
+
+// defaultModelConfigs is the placeholder list an empty library returns. Each
+// entry carries the protocol a new row of that provider would get, and is
+// never usable because no credential is configured yet.
+func defaultModelConfigs() []SafeModelConfig {
+	providers := []struct{ id, name, provider string }{
+		{"deepseek", "DeepSeek AI", "deepseek"},
+		{"qwen", "Qwen AI", "qwen"},
+		{"openai", "OpenAI", "openai"},
+		{"claude", "Claude AI", "claude"},
+		{"gemini", "Gemini AI", "gemini"},
+		{"grok", "Grok AI", "grok"},
+		{"kimi", "Kimi AI", "kimi"},
+		{"minimax", "MiniMax AI", "minimax"},
+	}
+	defaults := make([]SafeModelConfig, 0, len(providers))
+	for _, entry := range providers {
+		defaults = append(defaults, SafeModelConfig{
+			ID:              entry.id,
+			Name:            entry.name,
+			Provider:        entry.provider,
+			APIProtocol:     string(mcp.DefaultAPIProtocol(entry.provider)),
+			ReasoningEffort: store.DefaultReasoningEffort,
+			ContextWindow:   store.DefaultContextWindow,
+			MaxOutputTokens: store.DefaultMaxOutputTokens,
+		})
+	}
+	return defaults
+}
+
+// newModelProviderFromKey mirrors the provider the store derives for a row
+// created under this id (store.AIModelStore.upsertModel): the last
+// underscore-separated segment, or the whole id.
+func newModelProviderFromKey(id string) string {
+	if i := strings.LastIndex(id, "_"); i >= 0 && i+1 < len(id) {
+		return strings.ToLower(id[i+1:])
+	}
+	return strings.ToLower(id)
 }
 
 // handleUpdateModelConfigs Update AI model configurations (supports both encrypted and plain text based on config)
@@ -249,6 +280,26 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			}
 			if len(candidates) == 1 {
 				existing = candidates[0]
+			}
+		}
+
+		// Validate the wire protocol against the provider this write will
+		// actually use before anything is written: one invalid entry must not
+		// leave the rest of the batch applied.
+		if modelData.APIProtocol != "" {
+			provider := ""
+			if existing != nil {
+				provider = existing.Provider
+			} else {
+				provider = newModelProviderFromKey(key)
+			}
+			if err := mcp.ValidateAPIProtocol(provider, mcp.APIProtocol(modelData.APIProtocol)); err != nil {
+				logger.Warnf("Invalid api_protocol for model %s: %v", key, err)
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": fmt.Sprintf("Invalid api_protocol for model %s: %s", key, err),
+					"code":  "INVALID_API_PROTOCOL",
+				})
+				return
 			}
 		}
 
@@ -425,12 +476,18 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		if update.data.ReasoningEffort != nil {
 			effort = *update.data.ReasoningEffort
 		}
+		var apiProtocol *string
+		if update.data.APIProtocol != "" {
+			protocol := update.data.APIProtocol
+			apiProtocol = &protocol
+		}
 		if err := s.store.AIModel().UpdateWithNameAndCapability(
 			userID, modelID, "", update.enabled, update.data.APIKey,
 			update.data.CustomAPIURL, update.data.CustomModelName, effort,
 			store.ModelCapabilityUpdate{
 				ContextWindow:   update.data.ContextWindow,
 				MaxOutputTokens: update.data.MaxOutputTokens,
+				APIProtocol:     apiProtocol,
 			},
 		); err != nil {
 			if errors.Is(err, store.ErrModelCapabilityConflict) {
@@ -552,6 +609,8 @@ func (s *Server) handleGetSupportedModels(c *gin.Context) {
 		{"id": "minimax", "name": "MiniMax", "provider": "minimax", "defaultModel": "MiniMax-M2.7"},
 	}
 	for _, model := range supportedModels {
+		provider, _ := model["provider"].(string)
+		model["default_api_protocol"] = string(mcp.DefaultAPIProtocol(provider))
 		for key, value := range defaults {
 			model[key] = value
 		}

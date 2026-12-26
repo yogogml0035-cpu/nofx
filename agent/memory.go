@@ -274,7 +274,8 @@ func formatChatMessagesForSummary(msgs []chatMessage) string {
 }
 
 func (a *Agent) maybeCompressHistory(ctx context.Context, userID int64) {
-	if a.aiClient == nil || a.history == nil {
+	client, err := a.turnAIClient(ctx)
+	if err != nil || a.history == nil {
 		return
 	}
 
@@ -294,7 +295,7 @@ func (a *Agent) maybeCompressHistory(ctx context.Context, userID int64) {
 	oldPart := msgs[:splitAt]
 	recentPart := msgs[splitAt:]
 	existingState := a.getTaskState(userID)
-	updatedState, err := a.summarizeConversationToTaskState(ctx, userID, existingState, oldPart)
+	updatedState, err := a.summarizeConversationToTaskState(ctx, client, userID, existingState, oldPart)
 	if err != nil {
 		a.logger.Warn("failed to compress chat history", "error", err, "user_id", userID)
 		return
@@ -307,7 +308,8 @@ func (a *Agent) maybeCompressHistory(ctx context.Context, userID int64) {
 }
 
 func (a *Agent) maybeUpdateTaskStateIncrementally(ctx context.Context, userID int64) {
-	if a.aiClient == nil || a.history == nil {
+	client, err := a.turnAIClient(ctx)
+	if err != nil || a.history == nil {
 		return
 	}
 
@@ -322,7 +324,7 @@ func (a *Agent) maybeUpdateTaskStateIncrementally(ctx context.Context, userID in
 	}
 
 	existingState := a.getTaskState(userID)
-	updatedState, err := a.summarizeRecentConversationToTaskState(ctx, userID, existingState, window)
+	updatedState, err := a.summarizeRecentConversationToTaskState(ctx, client, userID, existingState, window)
 	if err != nil {
 		a.log().Warn("failed to incrementally update task state", "error", err, "user_id", userID)
 		return
@@ -332,7 +334,7 @@ func (a *Agent) maybeUpdateTaskStateIncrementally(ctx context.Context, userID in
 	}
 }
 
-func (a *Agent) summarizeConversationToTaskState(ctx context.Context, userID int64, existing TaskState, oldPart []chatMessage) (TaskState, error) {
+func (a *Agent) summarizeConversationToTaskState(ctx context.Context, client mcp.AIClient, userID int64, existing TaskState, oldPart []chatMessage) (TaskState, error) {
 	transcript := formatChatMessagesForSummary(oldPart)
 	if transcript == "" {
 		return normalizeTaskState(existing), nil
@@ -374,7 +376,7 @@ Rules:
 		MaxTokens: intPtr(taskStateSummaryTokenLimit),
 	}
 
-	resp, err := a.aiClient.CallWithRequest(req)
+	resp, err := client.CallWithRequest(req)
 	if err != nil {
 		return TaskState{}, err
 	}
@@ -388,7 +390,7 @@ Rules:
 	return state, nil
 }
 
-func (a *Agent) summarizeRecentConversationToTaskState(ctx context.Context, userID int64, existing TaskState, recentPart []chatMessage) (TaskState, error) {
+func (a *Agent) summarizeRecentConversationToTaskState(ctx context.Context, client mcp.AIClient, userID int64, existing TaskState, recentPart []chatMessage) (TaskState, error) {
 	transcript := formatChatMessagesForSummary(recentPart)
 	if transcript == "" {
 		return normalizeTaskState(existing), nil
@@ -427,7 +429,7 @@ Rules:
 		MaxTokens: intPtr(incrementalTaskStateTokenLimit),
 	}
 
-	resp, err := a.aiClient.CallWithRequest(req)
+	resp, err := client.CallWithRequest(req)
 	if err != nil {
 		return TaskState{}, err
 	}

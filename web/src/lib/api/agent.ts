@@ -39,6 +39,8 @@ export type AgentStreamEvent =
 export interface StreamAgentChatParams {
   message: string
   lang: 'zh' | 'en'
+  // Required for every conversational turn; /clear may omit it.
+  modelId?: string
   token?: string | null
   workspaceContext?: WorkspaceFocusContext
   signal?: AbortSignal
@@ -46,20 +48,27 @@ export interface StreamAgentChatParams {
   onProposalResolved?: (res: ProposalExecutionResult) => void
 }
 
-export class AgentProposalError extends Error {
+export class AgentApiError extends Error {
   readonly status: number
   readonly code?: string
 
   constructor(message: string, status: number, code?: string) {
     super(message)
-    this.name = 'AgentProposalError'
+    this.name = 'AgentApiError'
     this.status = status
     this.code = code
   }
 }
 
-export function isAgentProposalError(err: unknown): err is AgentProposalError {
-  return err instanceof AgentProposalError
+export function isAgentApiError(err: unknown): err is AgentApiError {
+  return err instanceof AgentApiError
+}
+
+export function isModelGateError(err: unknown): boolean {
+  return (
+    isAgentApiError(err) &&
+    (err.code === 'MODEL_NOT_CONFIGURED' || err.code === 'MODEL_UNAVAILABLE')
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -161,7 +170,7 @@ export function parseActionProposal(raw: unknown): ActionProposal | null {
 
 function parseExecutionResult(raw: unknown): ProposalExecutionResult {
   if (!isRecord(raw)) {
-    throw new AgentProposalError('Invalid proposal response', 500)
+    throw new AgentApiError('Invalid proposal response', 500)
   }
   const result: ProposalExecutionResult = {
     proposal_id: readString(raw.proposal_id).trim(),
@@ -219,6 +228,24 @@ function parseStringPayload(rawData: string): string | null {
   } catch {
     return null
   }
+}
+
+async function readAgentError(res: Response): Promise<AgentApiError> {
+  let record: Record<string, unknown> | null = null
+  try {
+    const parsed: unknown = await res.json()
+    record = isRecord(parsed) ? parsed : null
+  } catch {
+    record = null
+  }
+  const message =
+    (record && (readString(record.error) || readString(record.message))) ||
+    `Request failed (${res.status})`
+  return new AgentApiError(
+    message,
+    res.status,
+    record ? readString(record.code) || undefined : undefined
+  )
 }
 
 function dispatchSSEEvent(
@@ -293,6 +320,7 @@ export async function streamAgentChat(
   const {
     message,
     lang,
+    modelId,
     token,
     workspaceContext,
     signal,
@@ -302,8 +330,12 @@ export async function streamAgentChat(
   const body: {
     message: string
     lang: 'zh' | 'en'
+    model_id?: string
     workspace_context?: WorkspaceFocusContext
   } = { message, lang }
+  if (modelId) {
+    body.model_id = modelId
+  }
 
   const cleanedContext = cleanWorkspaceContext(workspaceContext)
   if (cleanedContext) {
@@ -318,17 +350,7 @@ export async function streamAgentChat(
   })
 
   if (!res.ok) {
-    let errorMessage = `Server error (${res.status})`
-    try {
-      const parsed: unknown = await res.json()
-      if (isRecord(parsed)) {
-        errorMessage =
-          readString(parsed.error) || readString(parsed.message) || errorMessage
-      }
-    } catch {
-      errorMessage = `Server error (${res.status})`
-    }
-    throw new Error(errorMessage)
+    throw await readAgentError(res)
   }
 
   const reader = res.body?.getReader()
@@ -409,27 +431,11 @@ async function postProposalAction(
     }
   )
 
-  const text = await res.text()
-  let parsed: unknown = null
-  if (text) {
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      parsed = null
-    }
-  }
-
   if (!res.ok) {
-    const record = isRecord(parsed) ? parsed : null
-    const message =
-      (record && (readString(record.error) || readString(record.message))) ||
-      text ||
-      `Request failed (${res.status})`
-    const code = record ? readString(record.code) || undefined : undefined
-    throw new AgentProposalError(message, res.status, code)
+    throw await readAgentError(res)
   }
 
-  return parseExecutionResult(parsed)
+  return parseExecutionResult(await res.json().catch(() => null))
 }
 
 export async function confirmAgentProposal(
@@ -458,12 +464,15 @@ export async function clearAgentSession(
   lang: 'zh' | 'en',
   options?: AgentRequestOptions
 ): Promise<void> {
-  await fetch(`${API_BASE}/agent/chat`, {
+  const res = await fetch(`${API_BASE}/agent/chat`, {
     method: 'POST',
     headers: getAgentRequestHeaders(options?.token, lang),
     body: JSON.stringify({ message: '/clear', lang }),
     signal: options?.signal,
   })
+  if (!res.ok) {
+    throw await readAgentError(res)
+  }
 }
 
 export const agentApi = {

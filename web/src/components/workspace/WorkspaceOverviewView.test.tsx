@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { WorkspaceOverviewView } from './WorkspaceOverviewView'
-import type { WorkspaceSummary } from '../../types'
+import type { WorkspaceSummary, WorkspaceTraderSummary } from '../../types'
 
 vi.mock('../charts/ComparisonChart', () => ({
   ComparisonChart: () => <div data-testid="comparison-chart" />,
@@ -132,3 +132,207 @@ describe('WorkspaceOverviewView aggregated position protection status', () => {
     expect(within(rows[3]).getByText('not captured yet')).toBeInTheDocument()
   })
 })
+
+function overviewTrader(
+  overrides: Partial<WorkspaceTraderSummary> = {}
+): WorkspaceTraderSummary {
+  return {
+    trader_id: 'tr-1',
+    trader_name: 'Alpha',
+    is_running: false,
+    ai_model: 'deepseek',
+    exchange_id: 'ex-shared',
+    exchange_name: 'Gate（sub）',
+    shared_account: true,
+    strategy_id: 's-1',
+    strategy_name: 'Momentum',
+    total_equity: 1200,
+    total_pnl: 200,
+    total_pnl_pct: 20,
+    position_count: 0,
+    margin_used_pct: 10,
+    safe_mode: false,
+    open_blocked: false,
+    snapshot_available: true,
+    last_updated_at: null,
+    ...overrides,
+  }
+}
+
+function overviewSummary(
+  traders: WorkspaceTraderSummary[],
+  overrides: Partial<WorkspaceSummary> = {}
+): WorkspaceSummary {
+  return {
+    traders,
+    total_equity: traders.reduce(
+      (sum, trader) => sum + (trader.total_equity ?? 0),
+      0
+    ),
+    total_pnl: traders.reduce(
+      (sum, trader) => sum + (trader.total_pnl ?? 0),
+      0
+    ),
+    account_count: 2,
+    equity_available: true,
+    running_count: traders.filter((trader) => trader.is_running).length,
+    total_positions: traders.reduce(
+      (sum, trader) => sum + trader.position_count,
+      0
+    ),
+    alert_count: 0,
+    positions: [],
+    ...overrides,
+  }
+}
+
+describe('WorkspaceOverviewView account scope', () => {
+  it('labels both equity cards with the accounts that have data when some bound accounts are cold', () => {
+    render(
+      <WorkspaceOverviewView
+        summary={overviewSummary(
+          [
+            overviewTrader(),
+            overviewTrader({
+              trader_id: 'tr-2',
+              trader_name: 'Beta',
+              exchange_id: 'ex-shared',
+            }),
+            overviewTrader({
+              trader_id: 'tr-3',
+              trader_name: 'Cold',
+              exchange_id: 'ex-cold',
+              exchange_name: 'Bybit',
+              shared_account: false,
+              total_equity: null,
+              total_pnl: null,
+              total_pnl_pct: null,
+              snapshot_available: false,
+            }),
+          ],
+          { account_count: 1 }
+        )}
+        language="en"
+        onSelectTrader={vi.fn()}
+      />
+    )
+
+    expect(
+      screen.getAllByText('Based on 1 accounts with data (2 total) · 3 traders')
+    ).toHaveLength(2)
+  })
+
+  it('uses the short subtitle when every bound account has data', () => {
+    render(
+      <WorkspaceOverviewView
+        summary={overviewSummary(
+          [
+            overviewTrader(),
+            overviewTrader({
+              trader_id: 'tr-2',
+              trader_name: 'Solo',
+              exchange_id: 'ex-solo',
+              exchange_name: 'Bybit',
+              shared_account: false,
+            }),
+          ],
+          { account_count: 2 }
+        )}
+        language="zh"
+        onSelectTrader={vi.fn()}
+      />
+    )
+
+    expect(screen.getAllByText('基于 2 个账户 · 2 个交易员')).toHaveLength(2)
+    expect(screen.queryByText(/有数据账户/)).toBeNull()
+  })
+
+  it('shows the account name and shared marker under the trader name without adding a column', () => {
+    render(
+      <WorkspaceOverviewView
+        summary={overviewSummary([
+          overviewTrader(),
+          overviewTrader({
+            trader_id: 'tr-2',
+            trader_name: 'Solo',
+            exchange_id: 'ex-solo',
+            exchange_name: 'Bybit',
+            shared_account: false,
+            total_pnl: -50,
+            total_pnl_pct: -5,
+          }),
+        ])}
+        language="en"
+        onSelectTrader={vi.fn()}
+      />
+    )
+
+    const table = screen.getByTestId('overview-traders-table')
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(8)
+
+    const sharedRow = within(table).getByText('Alpha').closest('tr')
+    requireElement(sharedRow)
+    const accountLine = within(sharedRow).getByText(
+      'Gate（sub） · Shared account'
+    )
+    expect(accountLine.className).toContain('truncate')
+    expect(accountLine).toHaveAttribute('title', 'Gate（sub） · Shared account')
+    expect(within(sharedRow).getByText('+200.00 (+20.00%)')).toBeInTheDocument()
+
+    const soloRow = within(table).getByText('Solo').closest('tr')
+    requireElement(soloRow)
+    expect(within(soloRow).getByText('Bybit')).not.toHaveTextContent(
+      'Shared account'
+    )
+    expect(within(soloRow).getByText('-50.00 (-5.00%)')).toBeInTheDocument()
+  })
+
+  it('renders -- without sign colour when no account has a snapshot', () => {
+    render(
+      <WorkspaceOverviewView
+        summary={overviewSummary(
+          [
+            overviewTrader({
+              total_equity: null,
+              total_pnl: null,
+              total_pnl_pct: null,
+              snapshot_available: false,
+            }),
+            overviewTrader({ trader_id: 'tr-2', trader_name: 'Beta' }),
+          ],
+          {
+            total_equity: 0,
+            total_pnl: 0,
+            account_count: 1,
+            equity_available: false,
+          }
+        )}
+        language="en"
+        onSelectTrader={vi.fn()}
+      />
+    )
+
+    const equityCard = screen
+      .getByText('Total Equity')
+      .closest('.nofx-workspace-card')
+    requireElement(equityCard)
+    expect(within(equityCard).getByText('--')).toBeInTheDocument()
+    expect(within(equityCard).queryByText('USDT')).toBeNull()
+
+    const pnlCard = screen
+      .getByText('Total P&L')
+      .closest('.nofx-workspace-card')
+    requireElement(pnlCard)
+    const placeholder = within(pnlCard).getByText('--')
+    expect(placeholder.className).not.toContain('text-nofx-success')
+    expect(placeholder.className).not.toContain('text-nofx-danger')
+
+    expect(
+      screen.getAllByText('Based on 0 accounts with data (1 total) · 2 traders')
+    ).toHaveLength(2)
+  })
+})
+
+function requireElement(node: Element | null): asserts node is HTMLElement {
+  if (!node) throw new Error('expected an element')
+}

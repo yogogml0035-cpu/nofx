@@ -54,7 +54,7 @@ func (c *OpenAIClient) SetAPIKey(apiKey string, customURL string, customModel st
 		c.Log.Infof("🔧 [MCP] OpenAI API Key: %s...%s", apiKey[:4], apiKey[len(apiKey)-4:])
 	}
 	if customURL != "" {
-		c.BaseURL = customURL
+		c.SetBaseURL(customURL)
 		c.Log.Infof("🔧 [MCP] OpenAI using custom BaseURL: %s", customURL)
 	} else {
 		c.Log.Infof("🔧 [MCP] OpenAI using default BaseURL: %s", c.BaseURL)

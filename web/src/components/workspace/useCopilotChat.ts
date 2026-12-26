@@ -13,10 +13,11 @@ import {
   prepareAgentMessagesForPersistence,
 } from '../../lib/agentChatStorage'
 import { api } from '../../lib/api'
-import { isAgentProposalError } from '../../lib/api/agent'
+import { isAgentApiError, isModelGateError } from '../../lib/api/agent'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import type { AgentMessage } from '../../types/agent'
 import type {
+  AIModel,
   AskNofxiPayload,
   MessageActionProposal,
   ProposalExecutionResult,
@@ -35,6 +36,30 @@ import {
   nowTimeLabel,
   WRITE_TOOL_REFRESH_SCOPES,
 } from './copilotStream'
+
+export type ModelsState = 'loading' | 'error' | 'loaded'
+
+const SELECTED_MODEL_STORAGE_PREFIX = 'nofxi:selectedModel:'
+
+function readStoredModelId(userId?: string): string | undefined {
+  if (!userId) return undefined
+  try {
+    return (
+      window.localStorage.getItem(
+        `${SELECTED_MODEL_STORAGE_PREFIX}${userId}`
+      ) || undefined
+    )
+  } catch {
+    return undefined
+  }
+}
+
+// Plain code-unit order keeps the fallback identical across browser locales.
+function compareModels(a: AIModel, b: AIModel): number {
+  if (a.name !== b.name) return a.name < b.name ? -1 : 1
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1
+  return 0
+}
 
 function persistSnapshot(userId?: string) {
   const { activeUserId, hydrated, messages } = useAgentChatStore.getState()
@@ -67,6 +92,8 @@ export interface UseCopilotChatParams {
   onRefreshScopes: (scopes: string[]) => Promise<void> | void
   language: Language
   onFocusInput?: () => void
+  models: AIModel[]
+  modelsState: ModelsState
 }
 
 export function useCopilotChat({
@@ -76,6 +103,8 @@ export function useCopilotChat({
   onRefreshScopes,
   language,
   onFocusInput,
+  models,
+  modelsState,
 }: UseCopilotChatParams) {
   const { token, user } = useAuth()
   const [storageUserId, setStorageUserId] = useState<string | undefined>(() =>
@@ -92,6 +121,8 @@ export function useCopilotChat({
   const setDraftText = useAgentChatStore((state) => state.setDraftText)
 
   const [focusDetached, setFocusDetached] = useState(false)
+  const [guideRequested, setGuideRequested] = useState(false)
+  const [clearError, setClearError] = useState<string | undefined>()
   const focusIdentity = `${focusContext.view_mode}:${focusContext.trader_id ?? ''}`
   const prevFocusIdentityRef = useRef(focusIdentity)
   const lastConsumedAskRef = useRef<AskNofxiPayload | null>(null)
@@ -106,6 +137,40 @@ export function useCopilotChat({
     if (!user?.id) return
     migrateAgentMessages(window.localStorage, user.id)
   }, [user?.id])
+
+  // usable is absent on older payloads: fail closed, exactly like the backend gate.
+  const usableModels = useMemo(
+    () => models.filter((m) => m.usable === true).sort(compareModels),
+    [models]
+  )
+  const [chosenModelId, setChosenModelId] = useState<string | undefined>(() =>
+    readStoredModelId(effectiveUserId)
+  )
+
+  useEffect(() => {
+    setChosenModelId(readStoredModelId(effectiveUserId))
+    setClearError(undefined)
+  }, [effectiveUserId])
+
+  const selectedModelId = useMemo(
+    () =>
+      chosenModelId && usableModels.some((m) => m.id === chosenModelId)
+        ? chosenModelId
+        : usableModels[0]?.id,
+    [chosenModelId, usableModels]
+  )
+  // sendMessage reads this at call time so a stale callback still sends the current choice.
+  const selectedModelIdRef = useRef(selectedModelId)
+  selectedModelIdRef.current = selectedModelId
+
+  const noUsableModel = usableModels.length === 0
+  const locked = modelsState === 'loaded' && noUsableModel
+  const showModelGuide =
+    locked || guideRequested || (noUsableModel && modelsState === 'error')
+
+  useEffect(() => {
+    if (!noUsableModel) setGuideRequested(false)
+  }, [noUsableModel, selectedModelId])
 
   useEffect(() => {
     if (activeUserId === effectiveUserId && historyHydrated) return
@@ -157,11 +222,32 @@ export function useCopilotChat({
     [focusContext, focusDetached]
   )
 
+  const selectModel = useCallback(
+    (modelId: string) => {
+      setChosenModelId(modelId)
+      if (!effectiveUserId) return
+      try {
+        window.localStorage.setItem(
+          `${SELECTED_MODEL_STORAGE_PREFIX}${effectiveUserId}`,
+          modelId
+        )
+      } catch {
+        void 0
+      }
+    },
+    [effectiveUserId]
+  )
+
   const sendMessage = useCallback(
     async (rawText: string, overrideFocus?: WorkspaceFocusContext) => {
       const text = rawText.trim()
       const store = useAgentChatStore.getState()
       if (!text || store.loading) return
+      const modelId = selectedModelIdRef.current
+      if (text !== '/clear' && !modelId) {
+        setGuideRequested(true)
+        return
+      }
 
       const streamUserId = effectiveUserId
       const userMsg: AgentMessage = {
@@ -223,6 +309,7 @@ export function useCopilotChat({
         await api.streamAgentChat({
           message: text,
           lang: language,
+          modelId,
           token,
           workspaceContext:
             overrideFocus !== undefined ? overrideFocus : activeFocus,
@@ -283,6 +370,10 @@ export function useCopilotChat({
             streamUserId
           )
         } else {
+          if (isModelGateError(err)) {
+            setGuideRequested(true)
+            window.dispatchEvent(new CustomEvent('agent-config-refresh'))
+          }
           const message =
             err instanceof Error && err.message
               ? err.message
@@ -317,6 +408,19 @@ export function useCopilotChat({
     onFocusInputRef.current?.()
   }, [effectiveUserId, language])
 
+  const clearBackendSession = useCallback(async () => {
+    setClearError(undefined)
+    try {
+      await api.clearAgentSession(language, { token })
+    } catch (err) {
+      setClearError(
+        err instanceof Error && err.message
+          ? err.message
+          : t('operationFailed', language)
+      )
+    }
+  }, [language, token])
+
   const handleClearChat = useCallback(() => {
     const store = useAgentChatStore.getState()
     store.abortActiveStream()
@@ -328,9 +432,9 @@ export function useCopilotChat({
     } catch {
       void 0
     }
-    void api.clearAgentSession(language, { token }).catch(() => undefined)
+    void clearBackendSession()
     onFocusInputRef.current?.()
-  }, [effectiveUserId, language, setDraftText, token])
+  }, [clearBackendSession, effectiveUserId, setDraftText])
 
   const handleResolveProposal = useCallback(
     async (
@@ -385,7 +489,7 @@ export function useCopilotChat({
         }
         window.dispatchEvent(new CustomEvent('agent-config-refresh'))
       } catch (err) {
-        if (isAgentProposalError(err)) {
+        if (isAgentApiError(err)) {
           if (err.status === 410 || err.code === 'PROPOSAL_EXPIRED') {
             applyProposalPatch({
               status: 'expired',
@@ -439,7 +543,7 @@ export function useCopilotChat({
     lastConsumedAskRef.current = pendingAsk
     setFocusDetached(false)
     onConsumePendingAsk()
-    if (pendingAsk.autoSend) {
+    if (pendingAsk.autoSend && selectedModelIdRef.current) {
       void sendMessage(pendingAsk.prompt, focusContext)
       return
     }
@@ -462,9 +566,18 @@ export function useCopilotChat({
     focusDetached,
     setFocusDetached,
     setDraftText,
+    usableModels,
+    selectedModelId,
+    selectModel,
+    locked,
+    showModelGuide,
     sendMessage,
     handleStopStream,
     handleClearChat,
+    clearError,
+    retryClear: () => {
+      void clearBackendSession()
+    },
     handleResolveProposal,
   }
 }

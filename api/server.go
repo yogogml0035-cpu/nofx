@@ -212,7 +212,7 @@ func (s *Server) setupRoutes() {
 			s.route(protected, "GET", "/server-ip", "Get server public IP (for exchange whitelist)", s.handleGetServerIP)
 
 			s.routeWithSchema(protected, "GET", "/workspace/summary", "Get authenticated workspace overview across user's traders and open positions",
-				`Returns: {"traders":[...],"total_equity":<float>,"total_pnl":<float>,"running_count":<int>,"total_positions":<int>,"alert_count":<int>,"positions":[...]}`,
+				`Returns: {"traders":[{"trader_id":"<string>","exchange_id":"<string>","exchange_name":"<display name>","shared_account":<bool>,...}],"total_equity":<float, each exchange account counted once>,"total_pnl":<float, each exchange account counted once>,"equity_available":<bool, false when no account has a snapshot>,"account_count":<int, accounts with a snapshot; bound accounts when none has one>,"running_count":<int>,"total_positions":<int>,"alert_count":<int>,"positions":[...]}`,
 				s.handleWorkspaceSummary)
 			s.routeWithSchema(protected, "POST", "/workspace/equity-history-batch", "Batch get equity curves for the current user's traders",
 				`Body: {"trader_ids":["<optional trader_id list; omit for all owned traders>"],"hours":<int, optional; default 24, 0 for all>}`,
@@ -269,14 +269,15 @@ Body: {"symbol":"<string, e.g. BTCUSDT — must match an open position symbol fr
 
 			// AI model configuration
 			s.routeWithSchema(protected, "GET", "/models", "List AI model configs",
-				`Returns: [{"id":"<EXACT id — use this as ai_model_id when creating/updating a trader>","name":"<display name>","provider":"<short provider name — NOT a valid id>","enabled":<bool>,"reasoningEffort":"low|medium|high|xhigh|max","contextWindow":<int>,"maxOutputTokens":<int>}]
+				`Returns: [{"id":"<EXACT id — use this as ai_model_id when creating/updating a trader>","name":"<display name>","provider":"<short provider name — NOT a valid id>","enabled":<bool>,"reasoningEffort":"low|medium|high|xhigh|max","contextWindow":<int>,"maxOutputTokens":<int>,"api_protocol":"openai_responses|openai_chat_completions|anthropic_messages","usable":<bool — same verdict as the runtime gate>}]
 CRITICAL: The "id" field (e.g. "abc123_deepseek") is what you must use for ai_model_id. The "provider" field ("deepseek") is NOT valid as an id.`,
 				s.handleGetModelConfigs)
 			s.routeWithSchema(protected, "PUT", "/models", "Configure an AI model",
-				`Body: {"models":{"<EXACT model id from GET /api/models>":{"enabled":<bool>,"api_key":"<string>","custom_api_url":"<string, leave empty to use provider default>","custom_model_name":"<string, leave empty to use provider default>","reasoning_effort":"low|medium|high|xhigh|max","context_window":<int, default 1000000>,"max_output_tokens":<int, default 65536, must be <= context_window>}}}
+				`Body: {"models":{"<EXACT model id from GET /api/models>":{"enabled":<bool>,"api_key":"<string>","custom_api_url":"<string, leave empty to use provider default>","custom_model_name":"<string, leave empty to use provider default>","reasoning_effort":"low|medium|high|xhigh|max","context_window":<int, default 1000000>,"max_output_tokens":<int, default 65536, must be <= context_window>,"api_protocol":"<string, optional: openai_responses|openai_chat_completions|anthropic_messages; omitted keeps the stored value, claude only accepts anthropic_messages>"}}}
 Use the exact "id" from GET /api/models as the key. A provider slug (e.g. "deepseek") is accepted only as a legacy fallback when exactly one model has that provider; otherwise the API returns AMBIGUOUS_MODEL_PROVIDER.
 context_window is the prompt+completion window. max_output_tokens is the per-request output cap including thinking; requests send the smaller of it and AI_MAX_TOKENS when set, and the effort floor is truncated by it.
 Omitted context_window/max_output_tokens keep the stored value; explicit values must satisfy 0 < max_output_tokens <= context_window or nothing is written. A concurrent capability change returns 409 MODEL_CAPABILITY_CONFLICT; reload and retry.
+api_protocol is validated against the row's provider before anything is written; an invalid value returns 400 INVALID_API_PROTOCOL and the whole batch is rejected.
 Defaults when custom fields empty: openai→api.openai.com/v1, deepseek→api.deepseek.com, qwen→dashscope.aliyuncs.com/compatible-mode/v1, kimi→api.moonshot.ai/v1, grok→api.x.ai/v1, gemini→generativelanguage.googleapis.com/v1beta/openai, claude→api.anthropic.com/v1`,
 				s.handleUpdateModelConfigs)
 

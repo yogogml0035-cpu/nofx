@@ -1,0 +1,32 @@
+{
+  "traders": [
+    {
+      "trader_id": "t01-trader-0001",
+      "trader_name": "T01 Baseline Trader",
+      "is_running": false,
+      "ai_model": "T01 Synthetic Model",
+      "exchange_id": "t01-exchange-0001",
+      "exchange_name": "T01 Synthetic Exchange",
+      "shared_account": false,
+      "strategy_id": "t01-strategy-0001",
+      "strategy_name": "Synthetic Momentum",
+      "total_equity": null,
+      "total_pnl": null,
+      "total_pnl_pct": null,
+      "position_count": 0,
+      "margin_used_pct": null,
+      "safe_mode": false,
+      "open_blocked": false,
+      "snapshot_available": false,
+      "last_updated_at": null
+    }
+  ],
+  "total_equity": 0,
+  "total_pnl": 0,
+  "equity_available": false,
+  "account_count": 1,
+  "running_count": 0,
+  "total_positions": 0,
+  "alert_count": 0,
+  "positions": []
+}

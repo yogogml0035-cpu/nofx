@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  AgentProposalError,
+  AgentApiError,
   cancelAgentProposal,
   clearAgentSession,
   confirmAgentProposal,
   streamAgentChat,
   type AgentStreamEvent,
+  isAgentApiError,
+  isModelGateError,
 } from './agent'
 
 function makeChunkedStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -75,6 +77,7 @@ describe('agent API client', () => {
       message: 'Raise max positions to 5',
       lang: 'en',
       token: 'jwt-1',
+      modelId: 'openai',
       workspaceContext: {
         view_mode: 'trader',
         trader_id: 'tr-1',
@@ -94,6 +97,7 @@ describe('agent API client', () => {
     expect(JSON.parse(init.body)).toEqual({
       message: 'Raise max positions to 5',
       lang: 'en',
+      model_id: 'openai',
       workspace_context: {
         view_mode: 'trader',
         trader_id: 'tr-1',
@@ -179,6 +183,93 @@ describe('agent API client', () => {
     const body = JSON.parse(init.body)
     expect(body).toEqual({ message: 'Summarize all traders', lang: 'zh' })
     expect('workspace_context' in body).toBe(false)
+    expect('model_id' in body).toBe(false)
+  })
+
+  it('throws AgentApiError carrying the JSON code for model gate rejections and never infers it from message text', async () => {
+    const gateCases = [
+      {
+        status: 422,
+        body: {
+          error: 'no usable AI model is configured',
+          code: 'MODEL_NOT_CONFIGURED',
+        },
+      },
+      {
+        status: 400,
+        body: { error: 'model is not available', code: 'MODEL_UNAVAILABLE' },
+      },
+    ]
+    for (const gate of gateCases) {
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValue(
+            new Response(JSON.stringify(gate.body), { status: gate.status })
+          )
+      )
+
+      const events: AgentStreamEvent[] = []
+      let caught: unknown
+      try {
+        await streamAgentChat({
+          message: 'Hello',
+          lang: 'en',
+          modelId: 'gone',
+          onEvent: (event) => events.push(event),
+        })
+      } catch (err) {
+        caught = err
+      }
+
+      expect(caught).toBeInstanceOf(AgentApiError)
+      expect(isAgentApiError(caught)).toBe(true)
+      expect((caught as AgentApiError).status).toBe(gate.status)
+      expect((caught as AgentApiError).code).toBe(gate.body.code)
+      expect((caught as AgentApiError).message).toBe(gate.body.error)
+      expect(isModelGateError(caught)).toBe(true)
+      expect(events).toEqual([])
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: 'MODEL_NOT_CONFIGURED appears in this message only',
+            code: 'SOMETHING_ELSE',
+          }),
+          { status: 409 }
+        )
+      )
+    )
+    const notGate = await streamAgentChat({
+      message: 'Hello',
+      lang: 'en',
+      modelId: 'openai',
+      onEvent: () => {},
+    }).catch((err: unknown) => err)
+    expect(isModelGateError(notGate)).toBe(false)
+
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response('<html>bad gateway</html>', { status: 502 })
+        )
+    )
+    const unreadable = await streamAgentChat({
+      message: 'Hello',
+      lang: 'en',
+      modelId: 'openai',
+      onEvent: () => {},
+    }).catch((err: unknown) => err)
+    expect(caughtStatus(unreadable)).toBe(502)
+    expect((unreadable as AgentApiError).code).toBeUndefined()
+    expect((unreadable as AgentApiError).message).not.toContain('<html>')
+    expect(isModelGateError(unreadable)).toBe(false)
   })
 
   it('confirms a proposal with option and target_trader_id and returns execution result', async () => {
@@ -216,7 +307,7 @@ describe('agent API client', () => {
     })
   })
 
-  it('throws typed AgentProposalError with status and code on 409 / 410 / 403', async () => {
+  it('throws typed AgentApiError with status and code on 409 / 410 / 403', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(
@@ -233,7 +324,7 @@ describe('agent API client', () => {
     await expect(
       confirmAgentProposal('prop_expired', { option: 'confirm', lang: 'en' })
     ).rejects.toMatchObject({
-      name: 'AgentProposalError',
+      name: 'AgentApiError',
       status: 410,
       code: 'PROPOSAL_EXPIRED',
       message: 'action proposal has expired',
@@ -258,11 +349,9 @@ describe('agent API client', () => {
     } catch (err) {
       caught = err
     }
-    expect(caught).toBeInstanceOf(AgentProposalError)
-    expect((caught as AgentProposalError).status).toBe(409)
-    expect((caught as AgentProposalError).code).toBe(
-      'PROPOSAL_ALREADY_RESOLVED'
-    )
+    expect(caught).toBeInstanceOf(AgentApiError)
+    expect((caught as AgentApiError).status).toBe(409)
+    expect((caught as AgentApiError).code).toBe('PROPOSAL_ALREADY_RESOLVED')
   })
 
   it('cancels a proposal and clears backend agent session cleanly', async () => {
@@ -297,4 +386,25 @@ describe('agent API client', () => {
     expect(url).toBe('/api/agent/chat')
     expect(JSON.parse(init.body)).toEqual({ message: '/clear', lang: 'zh' })
   })
+
+  it('surfaces a failed clearAgentSession as AgentApiError instead of resolving', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
+        )
+    )
+
+    const caught = await clearAgentSession('en').catch((err: unknown) => err)
+
+    expect(caught).toBeInstanceOf(AgentApiError)
+    expect((caught as AgentApiError).status).toBe(500)
+    expect((caught as AgentApiError).message).toBe('boom')
+  })
 })
+
+function caughtStatus(err: unknown): number | undefined {
+  return isAgentApiError(err) ? err.status : undefined
+}
