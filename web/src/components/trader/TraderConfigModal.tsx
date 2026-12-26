@@ -35,15 +35,7 @@ function getShortName(fullName: string): string {
 }
 
 function getStrategyAIConfig(strategy: Strategy) {
-  return (
-    strategy.config.ai_config ||
-    (strategy.config.coin_source && strategy.config.risk_control
-      ? {
-          coin_source: strategy.config.coin_source,
-          risk_control: strategy.config.risk_control,
-        }
-      : null)
-  )
+  return strategy.config.ai_config || null
 }
 
 function strategyTimestamp(strategy: Strategy): number {

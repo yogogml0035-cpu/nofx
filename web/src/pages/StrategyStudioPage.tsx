@@ -26,7 +26,6 @@ import {
   Send,
   Download,
   Upload,
-  Globe,
 } from 'lucide-react'
 import type {
   Strategy,
@@ -37,7 +36,6 @@ import type {
 } from '../types'
 import { confirmToast, notify } from '../lib/notify'
 import { CoinSourceEditor } from '../components/strategy/CoinSourceEditor'
-import { MarketContextEditor } from '../components/strategy/MarketContextEditor'
 import { IndicatorEditor } from '../components/strategy/IndicatorEditor'
 import { RiskControlEditor } from '../components/strategy/RiskControlEditor'
 
@@ -79,15 +77,6 @@ const strategyPromptTemplatesEn = [
 
 const getAIConfig = (config: StrategyConfig): AIStrategyConfig | null => {
   if (config.ai_config) return config.ai_config
-  if (config.coin_source && config.indicators && config.risk_control) {
-    return {
-      coin_source: config.coin_source,
-      indicators: config.indicators,
-      risk_control: config.risk_control,
-      prompt_sections: config.prompt_sections,
-      custom_prompt: config.custom_prompt,
-    }
-  }
   return null
 }
 
@@ -95,8 +84,10 @@ const normalizeStrategyConfig = (config: StrategyConfig): StrategyConfig => {
   const aiConfig = getAIConfig(config)
   const strategyType = config.strategy_type || 'ai_trading'
   return {
+    schema_version: config.schema_version,
     strategy_type: strategyType,
     language: config.language,
+    market_reference: config.market_reference,
     ai_config: aiConfig || undefined,
     grid_config: config.grid_config,
   }
@@ -126,7 +117,6 @@ export function StrategyStudioPage() {
   const [expandedSections, setExpandedSections] = useState({
     gridConfig: true,
     coinSource: false,
-    marketContext: false,
     indicators: false,
     riskControl: false,
     promptSections: false,
@@ -776,23 +766,6 @@ export function StrategyStudioPage() {
         <CoinSourceEditor
           config={currentAIConfig.coin_source}
           onChange={(coinSource) => updateAIConfig('coin_source', coinSource)}
-          disabled={selectedStrategy?.is_default}
-          language={language}
-        />
-      ),
-    },
-    {
-      key: 'marketContext' as const,
-      icon: Globe,
-      iconClassName: 'text-nofx-gold',
-      title: language === 'zh' ? '市场环境上下文' : 'Market Context',
-      forStrategyType: 'ai_trading' as const,
-      content: currentAIConfig && (
-        <MarketContextEditor
-          config={currentAIConfig.market_context || {}}
-          onChange={(marketContext) =>
-            updateAIConfig('market_context', marketContext)
-          }
           disabled={selectedStrategy?.is_default}
           language={language}
         />

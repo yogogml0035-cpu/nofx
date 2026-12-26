@@ -74,7 +74,7 @@ func TestOpenRefusedWithoutProtectedOpener(t *testing.T) {
 func TestProtectedOpenPassesSmallNotionalToAdapter(t *testing.T) {
 	var strategyCfg store.StrategyConfig
 	require.NoError(t, json.Unmarshal(
-		[]byte(`{"ai_config":{"risk_control":{"position_percent":10,"min_position_size":12}}}`), &strategyCfg))
+		[]byte(`{"schema_version":2,"market_reference":[],"ai_config":{"risk_control":{"position_percent":10,"min_position_size":12}}}`), &strategyCfg))
 
 	stub := &protectedCaptureStub{}
 	at := &AutoTrader{

@@ -177,7 +177,10 @@ func (s *Server) setupRoutes() {
 		s.route(api, "GET", "/market/liquidations", "Liquidation hotspots (30min rolling window, top 20)", s.handleMarketLiquidations)
 
 		// Strategy config utilities (no authentication required)
-		s.route(api, "POST", "/strategies/estimate-tokens", "Estimate token usage for a strategy config", s.handleEstimateTokens)
+		s.routeWithSchema(api, "POST", "/strategies/estimate-tokens", "Estimate token usage for a strategy config",
+			`Body: {"config":<StrategyConfig v2 object, required — must contain "schema_version":2 and a top-level "market_reference" array>,"strategy_id":"<optional, EXACT id from GET /api/strategies>"}
+Rejects config null, {}, unknown or duplicate market_reference items and schema_version != 2 with 400 STRATEGY_CONFIG_INVALID.`,
+			s.handleEstimateTokens)
 
 		// Authentication related routes (no authentication required).
 		// These are throttled per-IP to blunt online password brute-force; see
@@ -337,42 +340,31 @@ CRITICAL: Always use the "id" field for strategy_id.`,
 				`Body: {"name":"<string, required>","description":"<string, optional>","lang":"zh|en","config":<StrategyConfig object, OPTIONAL — if omitted the system applies complete working defaults automatically (static Gate perpetual coin list, all standard indicators, standard risk control)>}
 IMPORTANT: For most use cases just POST {"name":"<name>"} — the backend fills everything in. Only include "config" when the user explicitly requests custom settings (specific coins, custom leverage, custom timeframes).
 
-StrategyConfig fields:
-  coin_source.static_coins: ["BTCUSDT","ETHUSDT"] — hand-picked Gate USDT perpetual symbols (the only coin source)
-  coin_source.excluded_coins: coins to filter out from the candidate list
-  indicators.klines.primary_timeframe: "10s"|"1m"|"5m"|"15m"|"30m"|"1h"|"4h"|"8h"|"1d"|"7d"|"1w"|"30d" (Gate candlestick intervals; D25) — scalping→"5m", trend/swing→"1h"/"4h"
-  indicators.klines.primary_count: number of candles (10-2000, Gate per-query ceiling)
-  indicators.klines.enable_multi_timeframe: true for trend/swing analysis
-  indicators.klines.selected_timeframes: e.g. ["5m","15m","1h","4h"]
-  indicators.enable_raw_klines: ALWAYS true (raw OHLCV required)
-  indicators.enable_ema: true for trend-following (EMA crossover signals)
-  indicators.enable_macd: true for trend + momentum confirmation
-  indicators.enable_rsi: true for overbought/oversold, divergence detection
-  indicators.enable_boll: true for volatility, range trading, breakout strategies
-  indicators.enable_atr: true for volatility measurement and stop-loss sizing
-  indicators.enable_volume: ALWAYS true
-  indicators.enable_oi: ALWAYS true (open interest data)
-  indicators.enable_funding_rate: ALWAYS true
-  indicators.ema_periods: [20,50] default, [9,21] for faster signals
-  indicators.rsi_periods: [7,14] default
-  indicators.atr_periods: [14] default
-  indicators.boll_periods: [20] default
-  risk_control.max_positions: max simultaneous positions (1=single coin, 3=diversified, 5=wide)
-  risk_control.btc_eth_max_leverage: BTC/ETH leverage (conservative:3-5, moderate:5-10, aggressive:10-20)
-  risk_control.altcoin_max_leverage: altcoin leverage (usually lower than BTC leverage)
-  risk_control.position_percent: open notional = principal × percent, computed and enforced by the backend (1-20, step 0.1, default 10); the AI decision JSON has no amount field
-  risk_control.max_margin_usage: 0.5-0.95 (default 0.9 = use up to 90% margin)
-  risk_control.min_risk_reward_ratio: minimum profit/loss ratio (default 3 = 3:1; AI prompt guidance only, not code-enforced)
-  risk_control.min_confidence: minimum AI confidence to open position (default 75, range 60-90)
-  prompt_sections.role_definition: describe the AI's trading persona and goal
-  prompt_sections.trading_frequency: guidelines on how often to trade
-  prompt_sections.entry_standards: conditions that must align before entering a position
-  prompt_sections.decision_process: step-by-step decision-making framework
-  ai_config.market_context: {"overview":bool,"fear_greed":bool,"news_sentiment":bool} — all default false; checked sections inject Gate market environment (overview / fear & greed / BTC news & sentiment) into the AI decision prompt. These keys live INSIDE ai_config; flat top-level market_context is also accepted and normalized into ai_config.`,
+StrategyConfig v2 (config must contain "schema_version":2 and a top-level "market_reference" array; empty array = all off):
+  schema_version: 2 (required)
+  market_reference: subset of ["gainers","losers","turnover","funding_positive","funding_negative","liquidations","overview","fear_greed","btc_social","btc_news","market_announcements","gate_announcements"]
+  ai_config.coin_source.static_coins: ["BTCUSDT","ETHUSDT"] — hand-picked Gate USDT perpetual symbols (the only coin source)
+  ai_config.coin_source.excluded_coins: coins to filter out from the candidate list
+  ai_config.indicators.klines.primary_timeframe: "10s"|"1m"|"5m"|"15m"|"30m"|"1h"|"4h"|"8h"|"1d"|"7d"|"1w"|"30d" (Gate candlestick intervals; D25)
+  ai_config.indicators.klines.primary_count: number of candles (10-2000, Gate per-query ceiling)
+  ai_config.indicators.klines.enable_multi_timeframe: true for trend/swing analysis
+  ai_config.indicators.klines.selected_timeframes: e.g. ["5m","15m","1h","4h"]
+  ai_config.indicators.enable_raw_klines: ALWAYS true (raw OHLCV required)
+  ai_config.indicators.enable_ema / enable_macd / enable_rsi / enable_boll / enable_atr / enable_volume / enable_oi / enable_funding_rate: indicator switches
+  ai_config.indicators.ema_periods / rsi_periods / atr_periods / boll_periods: indicator periods
+  ai_config.risk_control.max_positions: max simultaneous positions (1=single coin, 3=diversified, 5=wide)
+  ai_config.risk_control.btc_eth_max_leverage / altcoin_max_leverage: leverage caps
+  ai_config.risk_control.position_percent: open notional = principal × percent (1-20, step 0.1, default 10)
+  ai_config.risk_control.max_margin_usage: 0.5-0.95 (default 0.9)
+  ai_config.risk_control.min_risk_reward_ratio: minimum profit/loss ratio (default 3)
+  ai_config.risk_control.min_confidence: minimum AI confidence to open position (default 75)
+  ai_config.prompt_sections.role_definition / trading_frequency / entry_standards / decision_process: editable system prompt sections
+  ai_config.custom_prompt: extra free-form instruction
+Rejected with 400 STRATEGY_CONFIG_INVALID: config null, {}, schema_version != 2, unknown or duplicate market_reference items, legacy top-level AI fields and ai_config.market_context.`,
 				s.handleCreateStrategy)
 			s.routeWithSchema(protected, "PUT", "/strategies/:id", "Update an existing strategy — WORKFLOW: 1) GET /api/strategies/:id first to read current config 2) Merge your changes into the full config 3) PUT with complete merged config 4) GET again to verify saved values",
-				`Body: {"name":"<string>","description":"<string>","config":<complete StrategyConfig — same structure as POST /api/strategies>}
-IMPORTANT: config is merged with existing values server-side, but always send the complete section you are modifying.
+				`Body: {"name":"<string>","description":"<string>","config":<complete StrategyConfig v2 — must contain "schema_version":2; omitted market_reference keeps the current selection, a submitted array replaces it>}
+IMPORTANT: config is merged with existing values server-side, but always send the complete section you are modifying. config null, {}, old fields and invalid market_reference are rejected with 400 STRATEGY_CONFIG_INVALID.
 After updating, always GET /api/strategies/:id to verify and show the user actual saved values.`,
 				s.handleUpdateStrategy)
 			s.routeWithSchema(protected, "DELETE", "/strategies/:id", "Delete strategy",

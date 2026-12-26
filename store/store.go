@@ -173,6 +173,9 @@ func (s *Store) initTables() error {
 	if err := s.TraderMemory().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize trader memory tables: %w", err)
 	}
+	if err := s.RunMigrations(); err != nil {
+		return fmt.Errorf("failed to run database migrations: %w", err)
+	}
 	return nil
 }
 

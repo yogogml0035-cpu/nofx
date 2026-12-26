@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
-	_ "github.com/lib/pq"      // PostgreSQL driver
-	_ "modernc.org/sqlite"     // SQLite driver
+	_ "github.com/lib/pq"  // PostgreSQL driver
+	_ "modernc.org/sqlite" // SQLite driver
+
+	"gorm.io/gorm"
 )
 
 // DBType represents database type
@@ -166,6 +170,101 @@ func (d *DBDriver) TableExists(tableName string) (bool, error) {
 // Both use the same syntax in modern versions
 func (d *DBDriver) UpsertSyntax() string {
 	return "ON CONFLICT"
+}
+
+// Migration is a one-shot schema or data migration. Backup runs outside the
+// conversion transaction so the original rows survive a failed or interrupted
+// conversion. Run executes inside a transaction and returns the number of rows
+// it changed; the runner records that count with the completion marker.
+type Migration struct {
+	ID     string
+	Backup func(db *gorm.DB) error
+	Run    func(tx *gorm.DB) (int64, error)
+}
+
+var (
+	migrationRegistryMu sync.Mutex
+	migrationRegistry   []Migration
+)
+
+// RegisterMigration adds a migration to the one-shot runner. Later tickets only
+// add a migration file that calls this from init; the runner itself is not
+// modified.
+func RegisterMigration(m Migration) {
+	if m.ID == "" || m.Run == nil {
+		panic("store: migration requires ID and Run")
+	}
+	migrationRegistryMu.Lock()
+	defer migrationRegistryMu.Unlock()
+	for _, existing := range migrationRegistry {
+		if existing.ID == m.ID {
+			panic("store: duplicate migration id " + m.ID)
+		}
+	}
+	migrationRegistry = append(migrationRegistry, m)
+}
+
+// RunMigrations applies every registered migration that has no completion
+// marker. Each migration runs in its own transaction; a failure rolls back that
+// migration and leaves the marker absent so a later run can retry.
+func (s *Store) RunMigrations() error {
+	if s == nil || s.gdb == nil {
+		return fmt.Errorf("store: database is not initialized")
+	}
+	if err := s.gdb.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		id TEXT PRIMARY KEY,
+		rows_affected BIGINT NOT NULL DEFAULT 0,
+		applied_at TIMESTAMP NOT NULL
+	)`).Error; err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	migrationRegistryMu.Lock()
+	queued := append([]Migration(nil), migrationRegistry...)
+	migrationRegistryMu.Unlock()
+
+	for _, migration := range queued {
+		applied, err := migrationApplied(s.gdb, migration.ID)
+		if err != nil {
+			return err
+		}
+		if applied {
+			continue
+		}
+		if err := applyMigration(s.gdb, migration); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrationApplied(db *gorm.DB, id string) (bool, error) {
+	var count int64
+	if err := db.Table("schema_migrations").Where("id = ?", id).Count(&count).Error; err != nil {
+		return false, fmt.Errorf("check migration %s: %w", id, err)
+	}
+	return count > 0, nil
+}
+
+func applyMigration(db *gorm.DB, migration Migration) error {
+	if migration.Backup != nil {
+		if err := migration.Backup(db); err != nil {
+			return fmt.Errorf("migration %s backup failed: %w", migration.ID, err)
+		}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		rows, err := migration.Run(tx)
+		if err != nil {
+			return fmt.Errorf("migration %s failed: %w", migration.ID, err)
+		}
+		if err := tx.Exec(
+			`INSERT INTO schema_migrations (id, rows_affected, applied_at) VALUES (?, ?, ?)`,
+			migration.ID, rows, time.Now().UTC(),
+		).Error; err != nil {
+			return fmt.Errorf("record migration %s: %w", migration.ID, err)
+		}
+		return nil
+	})
 }
 
 // openSQLite opens SQLite database
