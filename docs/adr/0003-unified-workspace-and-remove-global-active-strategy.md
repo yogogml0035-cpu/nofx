@@ -18,3 +18,8 @@
 - **NOFXi** 以现有 `agent/agentic_loop.go` 的原生 function-calling loop 为底座（不重写 2 万行历史路由层），本期落地四项能力：① 透传结构化 `workspace_context`（视图、选中交易员、绑定策略、当前图表币种）；② 补齐只读诊断工具（保护监控健康态、有效保护快照、跨周期交易记忆/watchpoints、最近决策及失败原因、多交易员摘要）；③ 给 `manage_strategy:update/delete` 与 `manage_trader:update/start/stop/delete` 补齐后端确定性两阶段提案-确认硬门禁，返回结构化 `pending_action`（含变更 diff、受影响交易员列表，以及共用策略时的“全部修改 / 复制独立策略仅改当前交易员”分叉），前端在对话流内渲染一键确认/取消卡片，确认执行后精准刷新左侧看板 SWR；④ 在右栏展示可折叠的工具取证步骤，保持推理过程可审计。
 - 原 `Dashboard` 与 `Competition` 从“上游共享页面”转为本地独有的**工作台**架构，继续沿用 **NOFX Flow** 视觉语言与设计 token（承接 `ADR 0001`）；全站统一升级 `NofxSelect`（样式、键盘导航与无障碍属性）并替换策略页 AI 测试模型与图表币种两处仅存的原生 `<select>`。
 - 应用层全链路移除全局 `is_active`（前端 UI、API 端点、Store 方法、Agent Skill 动作），仅保留数据库物理列不删表以维持零停机兼容；新建交易员默认选最近创建/更新的用户策略，无则回退至**系统内置模板**。
+
+## 取代说明
+
+- 2026-12-27，变更 `unified-harness-trader-attribution`：后果中「顶栏导航收口为 5 项」的 `数据`（`/data`）入口被本次撤除。独立数据页、旧路由与哈希入口一并移除，顶栏只保留 `工作台`、`配置`、`策略` 和 `帮助`；仍被使用的只读行情能力保留。
+- 统一**工作台**底座、**NOFXi** 右栏、下线「实时」与移除全局 `is_active` 的决策不变。
