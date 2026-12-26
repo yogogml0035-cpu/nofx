@@ -18,6 +18,7 @@ type ServiceConfig struct {
 	MaxStepAttempts int
 	BudgetPolicy    BudgetPolicy
 	Credentials     CredentialProvider
+	Backend         BackendClient
 }
 
 // Service is the Harness kernel: acceptance, progress, cancel and terminal
@@ -30,6 +31,7 @@ type Service struct {
 	budgetPolicy    BudgetPolicy
 	credentials     CredentialProvider
 	credCache       *CredentialCache
+	backend         BackendClient
 }
 
 // NewService builds a Service from its explicit dependencies.
@@ -49,6 +51,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		store: cfg.Store, now: now, caller: cfg.Caller,
 		maxStepAttempts: maxAttempts, budgetPolicy: cfg.BudgetPolicy,
 		credentials: cfg.Credentials, credCache: NewCredentialCache(),
+		backend: cfg.Backend,
 	}, nil
 }
 
@@ -194,6 +197,104 @@ func (s *Service) Credential(ctx context.Context, taskID string, attempt int) (C
 	}
 	s.credCache.Set(taskID, cred)
 	return cred, nil
+}
+
+// ExecuteTool grants one tool call and returns its proven result. The same
+// call ID never receives a second write grant.
+func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult, bool, error) {
+	if req.TaskID == "" || req.Attempt <= 0 || req.CallID == "" || req.Name == "" {
+		return ToolResult{}, false, errors.New("harness: task_id, attempt, call_id and tool name are required")
+	}
+	var params map[string]any
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return ToolResult{}, false, fmt.Errorf("harness: tool params must be a JSON object: %w", err)
+	}
+	if scan := ScanCredentials(string(req.Params)); scan.Detected {
+		return ToolResult{}, false, &CredentialDetectedError{Kinds: scan.Kinds}
+	}
+	task, err := s.store.GetTask(ctx, req.TaskID)
+	if err != nil {
+		return ToolResult{}, false, err
+	}
+	if task.Attempt != req.Attempt {
+		return ToolResult{}, false, ErrStepConflict
+	}
+	if task.TerminalState.Terminal() || task.CancelRequested || task.Cleared {
+		return ToolResult{}, false, ErrActionNotExecutable
+	}
+	if !task.Deadline.After(s.now().UTC()) {
+		return ToolResult{}, false, ErrActionNotExecutable
+	}
+
+	existing, err := s.store.GetToolCall(ctx, req.TaskID, req.Attempt, req.CallID)
+	if err == nil {
+		if existing.Name != req.Name || existing.Args != string(req.Params) {
+			return ToolResult{}, false, ErrToolCallConflict
+		}
+		if existing.State == ToolCallCompleted {
+			if existing.Result != nil {
+				return *existing.Result, true, nil
+			}
+			return ToolResult{CallID: req.CallID, OK: false, Error: "stored tool result missing"}, true, nil
+		}
+		return ToolResult{}, false, ErrAcceptanceUnknown
+	}
+	if !errors.Is(err, ErrToolCallNotFound) {
+		return ToolResult{}, false, err
+	}
+
+	now := s.now().UTC()
+	if err := task.Budget.CheckToolStep(BudgetUsage{
+		Rounds: task.RoundsUsed, ToolCalls: task.ToolsUsed, Tokens: task.TokensUsed, StartedAt: task.CreatedAt,
+	}, now); err != nil {
+		return ToolResult{}, false, err
+	}
+	if s.backend == nil {
+		return ToolResult{}, false, errors.New("harness: backend client is required")
+	}
+	call, created, err := s.store.BeginToolCall(ctx, ToolCall{
+		TaskID: req.TaskID, Attempt: req.Attempt, CallID: req.CallID, Name: req.Name,
+		Args: string(req.Params), State: ToolCallDispatching, GrantedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		return ToolResult{}, false, err
+	}
+	if !created {
+		if call.State == ToolCallCompleted && call.Result != nil {
+			return *call.Result, true, nil
+		}
+		return ToolResult{}, false, ErrAcceptanceUnknown
+	}
+	result, err := s.backend.ExecuteTool(ctx, req)
+	if err != nil {
+		call.State = ToolCallUnknown
+		call.Error = err.Error()
+		call.UpdatedAt = s.now().UTC()
+		_ = s.store.UpdateToolCall(ctx, call)
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
+			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": err.Error()}),
+		})
+		return ToolResult{}, false, fmt.Errorf("%w: %v", ErrAcceptanceUnknown, err)
+	}
+	if result.CallID == "" {
+		result.CallID = req.CallID
+	}
+	call.State = ToolCallCompleted
+	call.Result = &result
+	call.UpdatedAt = s.now().UTC()
+	if err := s.store.UpdateToolCall(ctx, call); err != nil {
+		return ToolResult{}, false, err
+	}
+	if err := s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed+1, task.TokensUsed, TaskRunning); err != nil {
+		return ToolResult{}, false, err
+	}
+	_, _ = s.store.AppendEvent(ctx, Event{
+		TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
+		Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallCompleted), "ok": result.OK}),
+	})
+	return result, false, nil
 }
 
 // RunStep executes one bounded model step with a durable dispatch marker.

@@ -16,6 +16,7 @@ func TestCredentialDetectorCatchesPlainAndSplitFragments(t *testing.T) {
 		kind  CredentialKind
 	}{
 		{"plain api key", "api_key=abcd efgh", CredentialKindAPIKey},
+		{"json api key", `{"api_key":"abcd efgh"}`, CredentialKindAPIKey},
 		{"plain secret", "secret: my-secret-value", CredentialKindSecret},
 		{"plain passphrase", "passphrase: correct horse battery", CredentialKindPassphrase},
 		{"split label and value", "api\nkey:\nabcd\nefgh", CredentialKindAPIKey},

@@ -77,6 +77,19 @@ CREATE TABLE IF NOT EXISTS steps (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (task_id, attempt, step_no)
 );
+CREATE TABLE IF NOT EXISTS tool_calls (
+  task_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  call_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  args_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  result_json TEXT,
+  error_text TEXT NOT NULL DEFAULT '',
+  granted_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, attempt, call_id)
+);
 `
 
 // OpenStore opens (and creates) the Harness SQLite database.
@@ -523,6 +536,104 @@ func (s *Store) UpdateTaskProgress(ctx context.Context, taskID string, attempt, 
 		return ErrTaskNotFound
 	}
 	return nil
+}
+
+// BeginToolCall persists a tool grant before the backend call.
+func (s *Store) BeginToolCall(ctx context.Context, call ToolCall) (ToolCall, bool, error) {
+	if call.TaskID == "" || call.Attempt <= 0 || call.CallID == "" || call.Name == "" {
+		return ToolCall{}, false, errors.New("harness: tool task_id, attempt, call_id and name are required")
+	}
+	now := s.now().UTC()
+	call.State = ToolCallDispatching
+	call.GrantedAt = now
+	call.UpdatedAt = now
+	res, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO tool_calls
+		(task_id, attempt, call_id, name, args_json, state, result_json, error_text, granted_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+		call.TaskID, call.Attempt, call.CallID, call.Name, call.Args, string(call.State), nil,
+		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	if err != nil {
+		return ToolCall{}, false, err
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return ToolCall{}, false, err
+	}
+	if inserted == 1 {
+		return call, true, nil
+	}
+	existing, err := s.GetToolCall(ctx, call.TaskID, call.Attempt, call.CallID)
+	return existing, false, err
+}
+
+// GetToolCall loads a tool grant by task, attempt and call ID.
+func (s *Store) GetToolCall(ctx context.Context, taskID string, attempt int, callID string) (ToolCall, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT task_id, attempt, call_id, name, args_json, state, result_json, error_text, granted_at, updated_at
+		FROM tool_calls WHERE task_id = ? AND attempt = ? AND call_id = ?`, taskID, attempt, callID)
+	var call ToolCall
+	var state, args string
+	var result sql.NullString
+	var grantedAt, updatedAt string
+	if err := row.Scan(&call.TaskID, &call.Attempt, &call.CallID, &call.Name, &args, &state,
+		&result, &call.Error, &grantedAt, &updatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ToolCall{}, ErrToolCallNotFound
+		}
+		return ToolCall{}, err
+	}
+	call.Args = args
+	call.State = ToolCallState(state)
+	if result.Valid && result.String != "" {
+		var toolResult ToolResult
+		if err := json.Unmarshal([]byte(result.String), &toolResult); err != nil {
+			return ToolCall{}, err
+		}
+		call.Result = &toolResult
+	}
+	parsedGranted, err := time.Parse(time.RFC3339Nano, grantedAt)
+	if err != nil {
+		return ToolCall{}, err
+	}
+	call.GrantedAt = parsedGranted
+	parsedUpdated, err := time.Parse(time.RFC3339Nano, updatedAt)
+	if err != nil {
+		return ToolCall{}, err
+	}
+	call.UpdatedAt = parsedUpdated
+	return call, nil
+}
+
+// UpdateToolCall persists the tool grant outcome.
+func (s *Store) UpdateToolCall(ctx context.Context, call ToolCall) error {
+	var resultJSON any
+	if call.Result != nil {
+		data, err := json.Marshal(call.Result)
+		if err != nil {
+			return err
+		}
+		resultJSON = string(data)
+	}
+	if call.UpdatedAt.IsZero() {
+		call.UpdatedAt = s.now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO tool_calls
+		(task_id, attempt, call_id, name, args_json, state, result_json, error_text, granted_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(task_id, attempt, call_id) DO UPDATE SET
+		  name = excluded.name,
+		  args_json = excluded.args_json,
+		  state = excluded.state,
+		  result_json = excluded.result_json,
+		  error_text = excluded.error_text,
+		  granted_at = excluded.granted_at,
+		  updated_at = excluded.updated_at`,
+		call.TaskID, call.Attempt, call.CallID, call.Name, call.Args, string(call.State),
+		resultJSON, call.Error, call.GrantedAt.UTC().Format(time.RFC3339Nano),
+		call.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	return err
 }
 
 func joinPlaceholders(parts []string) string {
