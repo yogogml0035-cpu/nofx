@@ -17,6 +17,7 @@ type ServiceConfig struct {
 	Caller          ModelCaller
 	MaxStepAttempts int
 	BudgetPolicy    BudgetPolicy
+	Credentials     CredentialProvider
 }
 
 // Service is the Harness kernel: acceptance, progress, cancel and terminal
@@ -27,6 +28,8 @@ type Service struct {
 	caller          ModelCaller
 	maxStepAttempts int
 	budgetPolicy    BudgetPolicy
+	credentials     CredentialProvider
+	credCache       *CredentialCache
 }
 
 // NewService builds a Service from its explicit dependencies.
@@ -45,6 +48,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	return &Service{
 		store: cfg.Store, now: now, caller: cfg.Caller,
 		maxStepAttempts: maxAttempts, budgetPolicy: cfg.BudgetPolicy,
+		credentials: cfg.Credentials, credCache: NewCredentialCache(),
 	}, nil
 }
 
@@ -81,6 +85,9 @@ func (s *Service) Accept(ctx context.Context, req AcceptRequest) (Acceptance, er
 	}
 	if len(req.Input) == 0 {
 		return Acceptance{}, errors.New("harness: input is required")
+	}
+	if scan := ScanCredentials(string(req.Input)); scan.Detected {
+		return Acceptance{}, &CredentialDetectedError{Kinds: scan.Kinds}
 	}
 	if err := req.Budget.ValidateForTask(); err != nil {
 		return Acceptance{}, err
@@ -151,6 +158,42 @@ func (s *Service) RecordProtocolReject(ctx context.Context, r ProtocolReject) er
 // Cancel marks a task cancelled before any further action executes.
 func (s *Service) Cancel(ctx context.Context, req CancelRequest) (CancelResult, error) {
 	return CancelResult{}, ErrNotImplemented
+}
+
+// Credential returns the task's model credential, fetching and validating it
+// from the backend on a cache miss.
+func (s *Service) Credential(ctx context.Context, taskID string, attempt int) (Credential, error) {
+	if taskID == "" || attempt <= 0 {
+		return Credential{}, errors.New("harness: task_id and attempt are required")
+	}
+	task, err := s.store.GetTask(ctx, taskID)
+	if err != nil {
+		return Credential{}, err
+	}
+	if task.Attempt != attempt {
+		return Credential{}, ErrStepConflict
+	}
+	if task.TerminalState.Terminal() || task.CancelRequested || task.Cleared {
+		return Credential{}, ErrActionNotExecutable
+	}
+	if !task.Deadline.After(s.now().UTC()) {
+		return Credential{}, ErrActionNotExecutable
+	}
+	if cred, ok := s.credCache.Get(taskID); ok {
+		return cred, nil
+	}
+	if s.credentials == nil {
+		return Credential{}, errors.New("harness: credential provider is required")
+	}
+	cred, err := s.credentials.IssueCredential(ctx, CredentialRequest{TaskID: taskID, Attempt: attempt})
+	if err != nil {
+		return Credential{}, err
+	}
+	if err := ValidateCredential(cred); err != nil {
+		return Credential{}, err
+	}
+	s.credCache.Set(taskID, cred)
+	return cred, nil
 }
 
 // RunStep executes one bounded model step with a durable dispatch marker.
