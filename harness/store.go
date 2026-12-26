@@ -92,7 +92,7 @@ func (s *Store) AcceptTask(ctx context.Context, task Task) (Task, bool, error) {
 	if err != nil {
 		return Task{}, false, err
 	}
-	_, err = s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO tasks
 		(task_id, attempt, digest, role, input_json, budget_json, deadline_at, status,
 		 cancel_requested, cleared, terminal_state, terminal_committed_at,
@@ -107,7 +107,20 @@ func (s *Store) AcceptTask(ctx context.Context, task Task) (Task, bool, error) {
 		return Task{}, false, err
 	}
 	got, err := s.GetTask(ctx, task.ID)
-	return got, false, err
+	if err != nil {
+		return Task{}, false, err
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return Task{}, false, err
+	}
+	if inserted == 1 {
+		return got, false, nil
+	}
+	if got.Digest != task.Digest {
+		return Task{}, false, ErrTaskConflict
+	}
+	return got, true, nil
 }
 
 // GetTask loads a task by ID.
