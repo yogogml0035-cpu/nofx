@@ -49,6 +49,17 @@ CREATE TABLE IF NOT EXISTS protocol_rejects (
   recoverable INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS events (
+  task_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  delivered INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, attempt, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_events_pending ON events(task_id, attempt, delivered, seq);
 `
 
 // OpenStore opens (and creates) the Harness SQLite database.
@@ -223,6 +234,126 @@ func (s *Store) ListProtocolRejects(ctx context.Context) ([]ProtocolReject, erro
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// AppendEvent adds one pending event for a task attempt.
+func (s *Store) AppendEvent(ctx context.Context, event Event) (Event, error) {
+	if event.TaskID == "" {
+		return Event{}, errors.New("harness: event task_id is required")
+	}
+	if event.Attempt <= 0 {
+		return Event{}, errors.New("harness: event attempt must be positive")
+	}
+	if event.Type == "" {
+		return Event{}, errors.New("harness: event type is required")
+	}
+	if len(event.Payload) == 0 {
+		event.Payload = json.RawMessage(`{}`)
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = s.now().UTC()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Event{}, err
+	}
+	defer tx.Rollback()
+	if event.Seq <= 0 {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE task_id = ? AND attempt = ?`,
+			event.TaskID, event.Attempt).Scan(&event.Seq); err != nil {
+			return Event{}, err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO events (task_id, attempt, seq, type, payload, delivered, created_at)
+		VALUES (?, ?, ?, ?, ?, 0, ?)`,
+		event.TaskID, event.Attempt, event.Seq, event.Type, string(event.Payload),
+		event.CreatedAt.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return Event{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Event{}, err
+	}
+	return event, nil
+}
+
+// PendingEvents returns undelivered events after the checkpoint.
+func (s *Store) PendingEvents(ctx context.Context, taskID string, attempt int, afterSeq int64) ([]Event, error) {
+	if taskID == "" {
+		return nil, errors.New("harness: event task_id is required")
+	}
+	if attempt <= 0 {
+		return nil, errors.New("harness: event attempt must be positive")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT task_id, attempt, seq, type, payload, delivered, created_at
+		FROM events
+		WHERE task_id = ? AND attempt = ? AND delivered = 0 AND seq > ?
+		ORDER BY seq ASC`, taskID, attempt, afterSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var event Event
+		var payload, createdAt string
+		var delivered int
+		if err := rows.Scan(&event.TaskID, &event.Attempt, &event.Seq, &event.Type, &payload,
+			&delivered, &createdAt); err != nil {
+			return nil, err
+		}
+		event.Payload = json.RawMessage(payload)
+		event.Delivered = delivered != 0
+		parsed, err := time.Parse(time.RFC3339Nano, createdAt)
+		if err != nil {
+			return nil, err
+		}
+		event.CreatedAt = parsed
+		out = append(out, event)
+	}
+	return out, rows.Err()
+}
+
+// AckEvents marks events delivered.
+func (s *Store) AckEvents(ctx context.Context, taskID string, attempt int, seqs []int64) (int64, error) {
+	if taskID == "" {
+		return 0, errors.New("harness: event task_id is required")
+	}
+	if attempt <= 0 {
+		return 0, errors.New("harness: event attempt must be positive")
+	}
+	if len(seqs) == 0 {
+		return 0, nil
+	}
+	placeholders := make([]string, len(seqs))
+	args := make([]any, 0, len(seqs)+2)
+	args = append(args, taskID, attempt)
+	for i, seq := range seqs {
+		placeholders[i] = "?"
+		args = append(args, seq)
+	}
+	res, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE events SET delivered = 1
+		WHERE task_id = ? AND attempt = ? AND delivered = 0 AND seq IN (%s)`,
+		joinPlaceholders(placeholders)), args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func joinPlaceholders(parts []string) string {
+	out := ""
+	for i, part := range parts {
+		if i > 0 {
+			out += ","
+		}
+		out += part
+	}
+	return out
 }
 
 func boolInt(b bool) int {

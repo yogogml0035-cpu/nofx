@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -81,6 +82,19 @@ func (s *Service) Accept(ctx context.Context, req AcceptRequest) (Acceptance, er
 	if err != nil {
 		return Acceptance{}, err
 	}
+	if !duplicate {
+		payload, _ := json.Marshal(map[string]any{
+			"task_id": task.ID,
+			"attempt": task.Attempt,
+			"status":  string(task.Status),
+		})
+		if _, err := s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventTaskAccepted,
+			Payload: payload, CreatedAt: now,
+		}); err != nil {
+			return Acceptance{}, err
+		}
+	}
 	return Acceptance{Task: task, Duplicate: duplicate}, nil
 }
 
@@ -91,4 +105,20 @@ func (s *Service) Status(ctx context.Context, taskID string) (Task, error) {
 		return Task{}, errors.New("harness: task_id is required")
 	}
 	return s.store.GetTask(ctx, taskID)
+}
+
+// AppendEvent records a durable event for later return.
+func (s *Service) AppendEvent(ctx context.Context, event Event) (Event, error) {
+	return s.store.AppendEvent(ctx, event)
+}
+
+// PendingEvents returns undelivered events after a checkpoint. It is read-only:
+// replaying never re-executes a tool or a paid model call.
+func (s *Service) PendingEvents(ctx context.Context, taskID string, attempt int, afterSeq int64) ([]Event, error) {
+	return s.store.PendingEvents(ctx, taskID, attempt, afterSeq)
+}
+
+// AckEvents marks a checkpoint delivered.
+func (s *Service) AckEvents(ctx context.Context, taskID string, attempt int, seqs []int64) (int64, error) {
+	return s.store.AckEvents(ctx, taskID, attempt, seqs)
 }
