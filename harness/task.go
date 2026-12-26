@@ -71,6 +71,27 @@ type Acceptance struct {
 	Duplicate bool
 }
 
+// CancelRequest asks the Harness to mark a task cancelled before any further
+// action executes.
+type CancelRequest struct {
+	TaskID  string
+	Attempt int
+}
+
+// CancelResult reports whether the cancel mark was newly applied.
+type CancelResult struct {
+	TaskID  string
+	Attempt int
+	Marked  bool
+	Status  TaskStatus
+}
+
+// AckRequest acknowledges a delivered event checkpoint.
+type AckRequest struct {
+	Attempt int
+	Seqs    []int64
+}
+
 // ProtocolReject is the recoverable record kept when a peer speaks an
 // incompatible protocol version.
 type ProtocolReject struct {

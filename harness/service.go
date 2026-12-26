@@ -143,6 +143,16 @@ func (s *Service) AckEvents(ctx context.Context, taskID string, attempt int, seq
 	return s.store.AckEvents(ctx, taskID, attempt, seqs)
 }
 
+// RecordProtocolReject persists a recoverable protocol rejection.
+func (s *Service) RecordProtocolReject(ctx context.Context, r ProtocolReject) error {
+	return s.store.RecordProtocolReject(ctx, r)
+}
+
+// Cancel marks a task cancelled before any further action executes.
+func (s *Service) Cancel(ctx context.Context, req CancelRequest) (CancelResult, error) {
+	return CancelResult{}, ErrNotImplemented
+}
+
 // RunStep executes one bounded model step with a durable dispatch marker.
 func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, error) {
 	if s.caller == nil {

@@ -174,16 +174,13 @@ func (e Envelope) Validate(dir Direction) error {
 // mTLS peer, so a valid certificate cannot impersonate another service in the
 // payload.
 func (e Envelope) ValidatePeer(dir Direction, peer Identity) error {
-	if err := e.Validate(dir); err != nil {
-		return err
-	}
 	if peer.Service == "" {
 		return &ProtocolError{Code: "UNAUTHENTICATED", Message: ErrUnauthenticated.Error(), Recoverable: true, Err: ErrUnauthenticated}
 	}
 	if peer.Service != e.From {
 		return &ProtocolError{Code: "SPOOFED_IDENTITY", Message: ErrSpoofedIdentity.Error(), Recoverable: true, Err: ErrSpoofedIdentity}
 	}
-	return nil
+	return e.Validate(dir)
 }
 
 func knownMessageType(t MessageType) bool {
