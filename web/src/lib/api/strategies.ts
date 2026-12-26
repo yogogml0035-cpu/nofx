@@ -1,5 +1,25 @@
 import type { Strategy, StrategyConfig } from '../../types'
 import { API_BASE, httpClient } from './helpers'
+import { ApiError } from '../httpClient'
+
+function throwStrategyApiError(
+  result: {
+    message?: string
+    errorKey?: string
+    errorParams?: Record<string, string>
+    statusCode?: number
+    details?: any
+  },
+  fallback: string
+): never {
+  throw new ApiError(
+    result.message || fallback,
+    result.errorKey,
+    result.errorParams,
+    result.statusCode,
+    result.details
+  )
+}
 
 export const strategyApi = {
   async getStrategies(): Promise<Strategy[]> {
@@ -39,7 +59,9 @@ export const strategyApi = {
       `${API_BASE}/strategies`,
       data
     )
-    if (!result.success) throw new Error('Failed to create strategy')
+    if (!result.success) {
+      throwStrategyApiError(result, 'Failed to create strategy')
+    }
     return result.data!
   },
 
@@ -55,7 +77,9 @@ export const strategyApi = {
       `${API_BASE}/strategies/${strategyId}`,
       data
     )
-    if (!result.success) throw new Error('Failed to update strategy')
+    if (!result.success) {
+      throwStrategyApiError(result, 'Failed to update strategy')
+    }
     return result.data!
   },
 
@@ -70,7 +94,9 @@ export const strategyApi = {
     const result = await httpClient.post<Strategy>(
       `${API_BASE}/strategies/${strategyId}/duplicate`
     )
-    if (!result.success) throw new Error('Failed to duplicate strategy')
+    if (!result.success) {
+      throwStrategyApiError(result, 'Failed to duplicate strategy')
+    }
     return result.data!
   },
 }

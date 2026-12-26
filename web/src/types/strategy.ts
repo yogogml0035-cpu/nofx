@@ -35,20 +35,47 @@ export interface PromptSectionsConfig {
   decision_process?: string
 }
 
+export const MARKET_REFERENCE_KEYS = [
+  'gainers',
+  'losers',
+  'turnover',
+  'funding_positive',
+  'funding_negative',
+  'liquidations',
+  'overview',
+  'fear_greed',
+  'btc_social',
+  'btc_news',
+  'market_announcements',
+  'gate_announcements',
+] as const
+
+export type MarketReferenceKey = (typeof MARKET_REFERENCE_KEYS)[number]
+
+export const STRATEGY_CONFIG_INVALID = 'STRATEGY_CONFIG_INVALID' as const
+
+export interface StrategyConfigErrorBody {
+  error: string
+  code: typeof STRATEGY_CONFIG_INVALID
+  error_key: typeof STRATEGY_CONFIG_INVALID
+  error_params: {
+    field?: string
+    reason: string
+  }
+}
+
 export interface StrategyConfig {
+  // v2 is the only accepted schema; the web never adds this to an old file.
+  schema_version: 2
   // Strategy type: "ai_trading" (default) or "grid_trading"
   strategy_type?: 'ai_trading' | 'grid_trading'
   // Language setting: "zh" for Chinese, "en" for English
   // Determines the language used for data formatting and prompt generation
   language?: 'zh' | 'en'
-  // AI trading configuration. Legacy flat fields below are accepted only for
-  // old data returned before the schema was split by strategy type.
+  // Top-level market reference selection; empty array means all off.
+  market_reference: MarketReferenceKey[]
+  // AI trading configuration (nested under ai_config).
   ai_config?: AIStrategyConfig
-  coin_source?: CoinSourceConfig
-  indicators?: IndicatorConfig
-  custom_prompt?: string
-  risk_control?: RiskControlConfig
-  prompt_sections?: PromptSectionsConfig
   // Grid trading configuration (only used when strategy_type is 'grid_trading')
   grid_config?: GridStrategyConfig | null
 }
@@ -59,10 +86,9 @@ export interface AIStrategyConfig {
   custom_prompt?: string
   risk_control: RiskControlConfig
   prompt_sections?: PromptSectionsConfig
-  market_context?: MarketContextConfig
 }
 
-// 市场环境上下文勾选（决策时注入对应 Gate 数据段）；零值 = 全关
+// v1 三开关。v2 只用顶层 market_reference；此类型仅为 07 删除旧编辑器前保留。
 export interface MarketContextConfig {
   overview?: boolean
   fear_greed?: boolean
