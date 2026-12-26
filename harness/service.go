@@ -16,6 +16,7 @@ type ServiceConfig struct {
 	Clock           func() time.Time
 	Caller          ModelCaller
 	MaxStepAttempts int
+	BudgetPolicy    BudgetPolicy
 }
 
 // Service is the Harness kernel: acceptance, progress, cancel and terminal
@@ -25,6 +26,7 @@ type Service struct {
 	now             func() time.Time
 	caller          ModelCaller
 	maxStepAttempts int
+	budgetPolicy    BudgetPolicy
 }
 
 // NewService builds a Service from its explicit dependencies.
@@ -40,7 +42,10 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if maxAttempts <= 0 {
 		maxAttempts = 2
 	}
-	return &Service{store: cfg.Store, now: now, caller: cfg.Caller, maxStepAttempts: maxAttempts}, nil
+	return &Service{
+		store: cfg.Store, now: now, caller: cfg.Caller,
+		maxStepAttempts: maxAttempts, budgetPolicy: cfg.BudgetPolicy,
+	}, nil
 }
 
 // Accept idempotently accepts a task. The same task ID and digest returns the
@@ -79,6 +84,11 @@ func (s *Service) Accept(ctx context.Context, req AcceptRequest) (Acceptance, er
 	}
 	if err := req.Budget.ValidateForTask(); err != nil {
 		return Acceptance{}, err
+	}
+	if s.budgetPolicy != nil {
+		if err := s.budgetPolicy.ValidateBudget(req.Role, req.Budget); err != nil {
+			return Acceptance{}, err
+		}
 	}
 	now := s.now().UTC()
 	if !req.Deadline.After(now) {

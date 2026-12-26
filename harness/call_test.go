@@ -16,6 +16,7 @@ type countingCaller struct {
 	accepts int
 	calls   int
 	err     error
+	resp    *mcp.LLMResponse
 	onCall  func()
 }
 
@@ -27,6 +28,9 @@ func (c *countingCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse
 	}
 	if c.err != nil {
 		return nil, c.err
+	}
+	if c.resp != nil {
+		return c.resp, nil
 	}
 	return &mcp.LLMResponse{Content: "ok", FinishReason: "stop"}, nil
 }
