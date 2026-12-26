@@ -27,5 +27,6 @@ const (
 	EventToolGranted     = "tool_granted"
 	EventToolResult      = "tool_result"
 	EventCancelRequested = "cancel_requested"
+	EventCleared         = "cleared"
 	EventTerminal        = "terminal"
 )

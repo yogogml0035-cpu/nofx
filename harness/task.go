@@ -108,8 +108,9 @@ type ProtocolReject struct {
 }
 
 var (
-	ErrTaskNotFound   = errors.New("harness: task not found")
-	ErrTaskConflict   = errors.New("harness: task digest conflict")
-	ErrStepNotFound   = errors.New("harness: step not found")
-	ErrNotImplemented = errors.New("harness: not implemented")
+	ErrTaskNotFound     = errors.New("harness: task not found")
+	ErrTaskConflict     = errors.New("harness: task digest conflict")
+	ErrStepNotFound     = errors.New("harness: step not found")
+	ErrUnauthorizedRole = errors.New("harness: task role not authorized")
+	ErrNotImplemented   = errors.New("harness: not implemented")
 )

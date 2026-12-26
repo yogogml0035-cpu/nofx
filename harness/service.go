@@ -19,6 +19,7 @@ type ServiceConfig struct {
 	BudgetPolicy    BudgetPolicy
 	Credentials     CredentialProvider
 	Backend         BackendClient
+	AllowedRoles    map[TaskRole]bool
 }
 
 // Service is the Harness kernel: acceptance, progress, cancel and terminal
@@ -32,6 +33,7 @@ type Service struct {
 	credentials     CredentialProvider
 	credCache       *CredentialCache
 	backend         BackendClient
+	allowedRoles    map[TaskRole]bool
 }
 
 // NewService builds a Service from its explicit dependencies.
@@ -51,7 +53,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		store: cfg.Store, now: now, caller: cfg.Caller,
 		maxStepAttempts: maxAttempts, budgetPolicy: cfg.BudgetPolicy,
 		credentials: cfg.Credentials, credCache: NewCredentialCache(),
-		backend: cfg.Backend,
+		backend: cfg.Backend, allowedRoles: cfg.AllowedRoles,
 	}, nil
 }
 
@@ -85,6 +87,9 @@ func (s *Service) Accept(ctx context.Context, req AcceptRequest) (Acceptance, er
 	}
 	if !validTaskRole(req.Role) {
 		return Acceptance{}, fmt.Errorf("harness: invalid task role %q", req.Role)
+	}
+	if !s.roleAllowed(req.Role) {
+		return Acceptance{}, ErrUnauthorizedRole
 	}
 	if len(req.Input) == 0 {
 		return Acceptance{}, errors.New("harness: input is required")
@@ -160,7 +165,92 @@ func (s *Service) RecordProtocolReject(ctx context.Context, r ProtocolReject) er
 
 // Cancel marks a task cancelled before any further action executes.
 func (s *Service) Cancel(ctx context.Context, req CancelRequest) (CancelResult, error) {
-	return CancelResult{}, ErrNotImplemented
+	if req.TaskID == "" || req.Attempt <= 0 {
+		return CancelResult{}, errors.New("harness: task_id and attempt are required")
+	}
+	task, err := s.store.GetTask(ctx, req.TaskID)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if task.Attempt != req.Attempt {
+		return CancelResult{}, ErrStepConflict
+	}
+	if task.TerminalState.Terminal() || task.Cleared {
+		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
+	}
+	marked, err := s.store.RequestCancel(ctx, req.TaskID)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if marked {
+		s.credCache.Delete(req.TaskID)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventCancelRequested,
+			Payload: mustJSON(map[string]any{"task_id": task.ID, "attempt": task.Attempt}),
+		})
+		task.CancelRequested = true
+	}
+	return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: marked, Status: task.Status}, nil
+}
+
+// Clear marks a task cleared before any further action.
+func (s *Service) Clear(ctx context.Context, req CancelRequest) (CancelResult, error) {
+	if req.TaskID == "" || req.Attempt <= 0 {
+		return CancelResult{}, errors.New("harness: task_id and attempt are required")
+	}
+	task, err := s.store.GetTask(ctx, req.TaskID)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if task.Attempt != req.Attempt {
+		return CancelResult{}, ErrStepConflict
+	}
+	if task.TerminalState.Terminal() {
+		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
+	}
+	marked, err := s.store.RequestClear(ctx, req.TaskID)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if marked {
+		s.credCache.Delete(req.TaskID)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventCleared,
+			Payload: mustJSON(map[string]any{"task_id": task.ID, "attempt": task.Attempt}),
+		})
+		task.Cleared = true
+		task.Status = TaskCleared
+	}
+	return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: marked, Status: task.Status}, nil
+}
+
+// CommitTerminal commits a terminal state exactly once.
+func (s *Service) CommitTerminal(ctx context.Context, taskID string, attempt int, state TaskStatus) (bool, error) {
+	if taskID == "" || attempt <= 0 {
+		return false, errors.New("harness: task_id and attempt are required")
+	}
+	if !state.Terminal() {
+		return false, errors.New("harness: terminal state must be terminal")
+	}
+	committed, err := s.store.CommitTerminal(ctx, taskID, attempt, state)
+	if err != nil {
+		return false, err
+	}
+	if committed {
+		s.credCache.Delete(taskID)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: taskID, Attempt: attempt, Type: EventTerminal,
+			Payload: mustJSON(map[string]any{"task_id": taskID, "attempt": attempt, "state": string(state)}),
+		})
+	}
+	return committed, nil
+}
+
+func (s *Service) roleAllowed(role TaskRole) bool {
+	if len(s.allowedRoles) == 0 {
+		return true
+	}
+	return s.allowedRoles[role]
 }
 
 // Credential returns the task's model credential, fetching and validating it
@@ -176,7 +266,10 @@ func (s *Service) Credential(ctx context.Context, taskID string, attempt int) (C
 	if task.Attempt != attempt {
 		return Credential{}, ErrStepConflict
 	}
-	if task.TerminalState.Terminal() || task.CancelRequested || task.Cleared {
+	if !s.roleAllowed(task.Role) {
+		return Credential{}, ErrActionNotExecutable
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
 		return Credential{}, ErrActionNotExecutable
 	}
 	if !task.Deadline.After(s.now().UTC()) {
@@ -219,7 +312,10 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	if task.Attempt != req.Attempt {
 		return ToolResult{}, false, ErrStepConflict
 	}
-	if task.TerminalState.Terminal() || task.CancelRequested || task.Cleared {
+	if !s.roleAllowed(task.Role) {
+		return ToolResult{}, false, ErrActionNotExecutable
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
 		return ToolResult{}, false, ErrActionNotExecutable
 	}
 	if !task.Deadline.After(s.now().UTC()) {
@@ -314,6 +410,9 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}
 	if task.Attempt != req.Attempt {
 		return StepResult{}, ErrStepConflict
+	}
+	if !s.roleAllowed(task.Role) {
+		return StepResult{}, ErrActionNotExecutable
 	}
 	if task.TerminalState.Terminal() || task.Status.Terminal() {
 		return StepResult{}, ErrActionNotExecutable

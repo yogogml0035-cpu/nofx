@@ -636,6 +636,59 @@ func (s *Store) UpdateToolCall(ctx context.Context, call ToolCall) error {
 	return err
 }
 
+// RequestCancel marks a task cancelled before any further action.
+func (s *Store) RequestCancel(ctx context.Context, taskID string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE tasks SET cancel_requested = 1, updated_at = ?
+		WHERE task_id = ? AND terminal_state IS NULL AND cancel_requested = 0 AND cleared = 0`,
+		s.now().UTC().Format(time.RFC3339Nano), taskID)
+	if err != nil {
+		return false, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows == 1, nil
+}
+
+// RequestClear marks a task cleared before any further action.
+func (s *Store) RequestClear(ctx context.Context, taskID string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE tasks SET cleared = 1, status = ?, updated_at = ?
+		WHERE task_id = ? AND terminal_state IS NULL AND cleared = 0`,
+		string(TaskCleared), s.now().UTC().Format(time.RFC3339Nano), taskID)
+	if err != nil {
+		return false, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows == 1, nil
+}
+
+// CommitTerminal commits a terminal state exactly once.
+func (s *Store) CommitTerminal(ctx context.Context, taskID string, attempt int, state TaskStatus) (bool, error) {
+	if !state.Terminal() {
+		return false, errors.New("harness: terminal state must be terminal")
+	}
+	now := s.now().UTC()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE tasks SET terminal_state = ?, terminal_committed_at = ?, status = ?, updated_at = ?
+		WHERE task_id = ? AND attempt = ? AND terminal_state IS NULL`,
+		string(state), now.Format(time.RFC3339Nano), string(state), now.Format(time.RFC3339Nano),
+		taskID, attempt)
+	if err != nil {
+		return false, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows == 1, nil
+}
+
 func joinPlaceholders(parts []string) string {
 	out := ""
 	for i, part := range parts {
