@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 
 	"nofx/crypto"
 	"nofx/manager"
@@ -92,6 +94,10 @@ func runAccountAuthorityHelper(t *testing.T, mode string) {
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
 	result.Code = body.Code
+	result.Error = ""
+	// Publish the handler's outcome first: the result file is the parent's
+	// signal that the start call returned, before the running wait below.
+	writeResult()
 	if instance, err := s.traderManager.GetTrader(traderID); err == nil {
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
@@ -102,7 +108,6 @@ func runAccountAuthorityHelper(t *testing.T, mode string) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	result.Error = ""
 	writeResult()
 	if mode == "hold" {
 		_ = writeFileAtomic(filepath.Join(dir, helperReady), []byte("ready"))
@@ -240,8 +245,18 @@ func (h *helperProcess) waitResult(timeout time.Duration) helperResult {
 	h.t.Helper()
 	path := filepath.Join(h.dir, helperResultFile)
 	require.Eventually(h.t, func() bool {
-		_, err := os.Stat(path)
-		return err == nil
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		var result helperResult
+		if json.Unmarshal(raw, &result) != nil {
+			return false
+		}
+		if result.Error != "" || result.Status != 200 {
+			return true
+		}
+		return result.Running
 	}, timeout, 20*time.Millisecond, "helper must report its start result")
 	raw, err := os.ReadFile(path)
 	require.NoError(h.t, err)
@@ -401,12 +416,26 @@ func TestCrashReleaseTakesOverOnlyAfterStateCheck(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the taker must reach the account state check")
 	}
-	require.Never(t, func() bool {
-		if _, err := os.Stat(filepath.Join(taker.dir, helperResultFile)); err == nil {
-			return true
+	// Poll the helper's result file and row count through a bare connection:
+	// store.New would run migrations and take a write lock, holding up the
+	// very grant under test.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var granted int64
+		if db, err := gorm.Open(sqlite.Open(filepath.Join(taker.dir, "helper.db")), &gorm.Config{}); err == nil {
+			_ = db.Model(&store.AccountExecution{}).Count(&granted).Error
+			if sqlDB, err := db.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
 		}
-		return len(executionRowsIn(t, filepath.Join(taker.dir, "helper.db"))) > 0
-	}, 1500*time.Millisecond, 100*time.Millisecond, "nothing is granted while the state check is pending")
+		if granted > 0 {
+			t.Fatal("the taker was granted while the account state check was still pending")
+		}
+		if _, err := os.Stat(filepath.Join(taker.dir, helperResultFile)); err == nil {
+			t.Fatal("the taker was granted while the account state check was still pending")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	assert.Zero(t, fake.WriteCount("key-b"))
 
 	release()
