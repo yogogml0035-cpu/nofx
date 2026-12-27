@@ -199,11 +199,11 @@ deploy-build:
 # 本地完整门禁：回归 + 构建 + 镜像构建（候选 push 前必须全绿）
 ci-local:
 	@echo "🧪 [1/6] Backend tests (docker golang:1.25-alpine)..."
-	docker run --rm -v "$$PWD":/app -v nofx-gocache:/go -w /app golang:1.25-alpine sh -c "apk add --no-cache gcc musl-dev >/dev/null 2>&1 && CGO_ENABLED=1 GOPROXY=https://goproxy.cn,direct go test -count=1 ./..."
+	$(GO) test -count=1 ./...
 	@echo "🧪 [2/6] Frontend tests..."
 	cd web && npm run test
 	@echo "🔨 [3/6] Backend build..."
-	docker run --rm -v "$$PWD":/app -v nofx-gocache:/go -w /app golang:1.25-alpine sh -c "apk add --no-cache gcc musl-dev >/dev/null 2>&1 && CGO_ENABLED=1 GOPROXY=https://goproxy.cn,direct go build -o nofx ."
+	$(GO) build -o nofx .
 	@echo "🔨 [4/6] Frontend build (tsc + vite)..."
 	cd web && npm run build
 	@echo "🔎 [5/6] Infra check (dockerignore / compose / healthcheck / build context)..."
