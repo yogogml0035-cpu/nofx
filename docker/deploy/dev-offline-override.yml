@@ -1,0 +1,54 @@
+# Rendered by scripts/deploy from docker/deploy/dev-offline-override.yml.
+# Target: <main>/.nofx-local/dev-offline/compose.override.yml, applied on top of
+# the repository docker-compose.yml. Do not edit the rendered file by hand.
+services:
+  nofx:
+    container_name: nofx-dev-offline-backend
+    image: {{.BackendImage}}
+    ports: !override []
+    env_file: !override
+      - {{.DevEnvFile}}
+    environment: !override
+      TZ: {{.Timezone}}
+      NOFX_DEPLOYMENT_ID: {{.DevDeploymentID}}
+      NOFX_EXECUTION_VOLUME: /execution
+      NOFX_HARNESS_TLS_LISTEN_ADDR: 0.0.0.0:8788
+      NOFX_HARNESS_CERT_FILE: /certs/backend.crt
+      NOFX_HARNESS_KEY_FILE: /certs/backend.key
+      NOFX_HARNESS_CA_FILE: /certs/ca.crt
+    volumes: !override
+      - {{.DevEnvFile}}:/app/.env:ro
+      - {{.DevDataVolume}}:/app/data
+      - {{.DevCertDir}}:/certs:ro
+      - {{.LockVolume}}:/execution
+
+  nofx-frontend:
+    container_name: nofx-dev-offline
+    image: {{.FrontendImage}}
+    ports: !override
+      - "127.0.0.1:{{.DevPort}}:80"
+
+  nofx-harness:
+    container_name: nofx-dev-offline-harness
+    image: {{.HarnessImage}}
+    entrypoint: ["/app/harness"]
+    ports: !override []
+    environment: !override
+      HARNESS_LISTEN_ADDR: 0.0.0.0:8787
+      HARNESS_DB_PATH: /data/harness.db
+      HARNESS_CERT_FILE: /certs/harness.crt
+      HARNESS_KEY_FILE: /certs/harness.key
+      HARNESS_CA_FILE: /certs/ca.crt
+      HARNESS_SERVER_NAME: nofx
+      HARNESS_BACKEND_URL: https://nofx:8788
+    volumes: !override
+      - {{.DevHarnessDataVolume}}:/data
+      - {{.DevCertDir}}:/certs:ro
+
+volumes:
+  {{.DevDataVolume}}:
+    external: true
+  {{.DevHarnessDataVolume}}:
+    external: true
+  {{.LockVolume}}:
+    external: true

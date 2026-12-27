@@ -13,6 +13,11 @@ ARG TA_LIB_VERSION=0.4.0
 ARG GOPROXY=https://proxy.golang.org,direct
 # 隔离演练台用 test 标签编译故障注入钩子；生产构建留空。
 ARG GO_BUILD_TAGS=""
+# 三服务制品的来源与兼容性标签：Harness 协议版本、存储 schema 与构建提交。
+# 单服务更新用它们判断能否独立替换，不兼容时要求协调更新。
+ARG HARNESS_PROTOCOL_VERSION=1
+ARG NOFX_STORAGE_SCHEMA=1
+ARG BUILD_SHA=unknown
 
 # ──────────────────────────────────────────────────────────────
 # TA-Lib Build Stage (shared across builds)
@@ -57,19 +62,32 @@ COPY . .
 RUN CGO_ENABLED=1 GOOS=linux \
     CGO_CFLAGS="-D_LARGEFILE64_SOURCE" \
     go build -trimpath -ldflags="-s -w" ${GO_BUILD_TAGS:+-tags ${GO_BUILD_TAGS}} -o nofx .
+RUN CGO_ENABLED=1 GOOS=linux \
+    go build -trimpath -ldflags="-s -w" ${GO_BUILD_TAGS:+-tags ${GO_BUILD_TAGS}} -o harness ./cmd/harness
 
 # ──────────────────────────────────────────────────────────────
 # Runtime Stage (Minimal Executable Environment)
 # ──────────────────────────────────────────────────────────────
 FROM alpine:${ALPINE_VERSION}
+ARG HARNESS_PROTOCOL_VERSION
+ARG NOFX_STORAGE_SCHEMA
+ARG BUILD_SHA
 
-RUN apk update && apk add --no-cache ca-certificates tzdata sqlite
+# One image carries both service binaries. The labels are the artifact
+# contract: a two-service image has neither the harness binary nor these labels.
+LABEL io.nofx.image.binaries="nofx,harness" \
+      io.nofx.harness.protocol="${HARNESS_PROTOCOL_VERSION}" \
+      io.nofx.storage.schema="${NOFX_STORAGE_SCHEMA}" \
+      org.opencontainers.image.revision="${BUILD_SHA}"
+
+RUN apk update && apk add --no-cache ca-certificates tzdata sqlite curl
 
 COPY --from=ta-lib-builder /usr/local /usr/local
 WORKDIR /app
 COPY --from=backend-builder /app/nofx .
+COPY --from=backend-builder /app/harness .
 
-EXPOSE 8080
+EXPOSE 8080 8787
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://localhost:8080/api/health || exit 1

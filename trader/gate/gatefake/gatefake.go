@@ -246,6 +246,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"name":"BTC_USDT","type":"direct","quanto_multiplier":"0.0001","leverage_min":"1","leverage_max":"100","maintenance_rate":"0.005","order_price_round":"0.1","order_size_min":"1","order_size_max":"1000000","market_order_size_max":"100000","enable_decimal":true,"mark_price":"50000","last_price":"50000","maker_fee_rate":"-0.0001","taker_fee_rate":"0.0005"}`)
 	case strings.HasPrefix(r.URL.Path, "/api/v4/futures/usdt/tickers"):
 		_, _ = fmt.Fprint(w, `[{"contract":"BTC_USDT","last":"50000","mark_price":"50000","index_price":"50000","bid_1":"50000","ask_1":"50000"}]`)
+	case strings.HasPrefix(r.URL.Path, "/api/v4/futures/usdt/contract_stats"):
+		// Public market data for the offline rig: one 5m stat with a valid
+		// open interest so the derivatives snapshot renders from a controlled
+		// source instead of failing on blocked public egress.
+		_, _ = fmt.Fprint(w, `[{"time":1700000000,"open_interest_usd":"123456.5","last_funding_rate":"0.0001","lsr_taker":"1.2","lsr_account":"1.1","top_lsr_account":"2.0","top_lsr_size":"3.0","long_taker_size":"100","short_taker_size":"80","long_liq_usd":"10","long_liq_usd_new":"10","short_liq_usd":"5","short_liq_usd_new":"5","mark_price":"50000","long_users":"100","short_users":"90"}]`)
+	case strings.HasPrefix(r.URL.Path, "/api/v4/futures/usdt/liq_orders"):
+		_, _ = fmt.Fprint(w, `[]`)
 	case strings.HasPrefix(r.URL.Path, "/api/v4/futures/usdt/fee"):
 		_, _ = fmt.Fprint(w, `{"BTC_USDT":{"taker_fee":"0.0005","maker_fee":"0.0002"}}`)
 	default:
