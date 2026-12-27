@@ -239,7 +239,25 @@ run `clean.sh --purge` (or `certs.sh <ticket> --force`) and restart.
 | `POST /admin/delay` | `{"ms":1000}` delay |
 | `POST /admin/status` | `{"code":503,"times":1}` inject an error |
 | `POST /admin/model/text` | `{"text":"..."}` set the canned reply |
+| `POST /admin/model/script` | `{"protocol":"...","events":[...],"hold_after":1}` arm a scripted response |
+| `POST /admin/model/release` | release a held stream tail |
+| `POST /admin/model/clear` | drop the armed script |
 | `POST /admin/gate/account` | `{"key":"...","uid":123}` map a Gate key |
+
+### Scripted model responses
+
+A script replays an exact SSE sequence with controllable chunk timing, so a
+test can observe the first segment before the tail is released. `protocol`
+matches the model endpoint (`openai_chat_completions`, `openai_responses` or
+`anthropic_messages`). Each entry in `events` is one SSE event: `event` is the
+SSE event name the Anthropic protocol uses, `data` is the JSON payload, and
+`raw` replaces `data` for markers such as `[DONE]`. `hold_after` is the number
+of events written before the tail is held until `/admin/model/release`; a held
+stream times out after 60 seconds. `status` plus `body` answer with a plain
+HTTP response instead of SSE, which is how a test models an endpoint that does
+not support streaming. A script without `once` stays armed for the next
+matching request; `once` consumes it on the first one. With no script armed the
+fake keeps its default canned reply.
 
 Keying: the model side records `Authorization: Bearer` / `x-api-key` as a
 SHA-256 fingerprint, plus `X-NOFX-Task-ID`, `X-NOFX-Step-No` and
