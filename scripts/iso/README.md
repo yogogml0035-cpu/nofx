@@ -1,0 +1,243 @@
+# Isolated three-service rehearsal rig
+
+Runs frontend, Go backend, Harness, PostgreSQL and a fake model/exchange
+upstream beside the standing stacks. Each ticket gets its own Compose project,
+container names, port block, database, network, volumes and worktree-local
+data/certificate directories. Nothing here reads `.nofx-local/` or the standing
+stacks' volumes.
+
+## Start
+
+```sh
+./scripts/iso/up.sh 06 18880
+```
+
+`06` is the ticket and `18880` is the port block base. `up.sh` generates test
+certificates and secrets into `scratch/iso/06/` (gitignored), builds the four
+images, starts the stack and waits for health. The backend image is a **test
+build** (`-tags test`) so the E18 hooks exist; never deploy it.
+
+URLs for the 06 block:
+
+| Service | Address |
+| --- | --- |
+| frontend | `http://127.0.0.1:18888` |
+| backend HTTP | `http://127.0.0.1:18880` |
+| backend mTLS | `https://127.0.0.1:18883` |
+| Harness mTLS | `https://127.0.0.1:18884` |
+| fake upstream | `http://127.0.0.1:18881` |
+| PostgreSQL | `127.0.0.1:18882`, db `nofx_uhta_06`, test db `nofx_uhta_06_test` |
+
+To seed a browser user, set `NOFX_ISO_EMAIL` and `NOFX_ISO_PASSWORD` before
+`up.sh`, or run `scripts/iso/seed.sh` after it. `seed.sh` writes the login
+token to `scratch/iso/06/token` (0600) without printing it.
+
+## Replace one service
+
+```sh
+./scripts/iso/replace.sh frontend   # or api | harness | all
+```
+
+`replace.sh` records every service's container ID, rebuilds and recreates only
+the target, waits for health, and fails if any other ID changed. `all` is the
+full-stack path. Evidence is written to `scratch/iso/<ticket>/evidence/`.
+
+Known gap for 16: nginx resolves `nofx` at startup. After `replace.sh api` the
+frontend may keep the old backend IP until 16's resolver change lands; the
+container IDs still prove single-service replacement.
+
+## Inject faults
+
+```sh
+./scripts/iso/inject.sh e18-before-cancel
+./scripts/iso/inject.sh e18-after-cancel
+./scripts/iso/inject.sh e18-after-new
+./scripts/iso/inject.sh none
+./scripts/iso/inject.sh api-stop | api-start | harness-stop | harness-start | frontend-stop | frontend-start
+./scripts/iso/inject.sh upstream-delay 1000
+./scripts/iso/inject.sh upstream-status 503 1
+./scripts/iso/inject.sh reset-upstream
+```
+
+E18 env contract for ticket 15:
+
+| Exit point | Env value | Hook 15 calls |
+| --- | --- | --- |
+| before the old cancel | `before_cancel` | `faultinject.BeforeCancelOld()` |
+| after old cancel, before new order | `after_cancel_before_new` | `faultinject.AfterCancelOldBeforeNew()` |
+| after the new order takes effect | `after_new_active` | `faultinject.AfterNewActive()` |
+
+The variable is `NOFX_FAULT_INJECT`; a matching hook writes
+`faultinject: exit <point>` to stderr and exits with code `77`. The real hooks
+live behind `//go:build test`; production builds get no-op stubs and
+`go tool nm` finds no injection symbols. `config` refuses any non-empty
+`NOFX_FAULT_INJECT` in a production build and logs the attempt.
+
+`go test -tags test ./faultinject` runs the stand-in replacement driver and
+proves each exit stops exactly there while the other two stay reachable.
+
+## Capture evidence
+
+```sh
+./scripts/iso/capture.sh
+export NOFX_ISO_TOKEN="$(cat scratch/iso/06/token)"   # optional: recovery response
+```
+
+Writes `scratch/iso/06/evidence/capture-<utc>/`:
+
+| File | Contents |
+| --- | --- |
+| `containers.json` | service, container ID, image, status, health, ports, networks, mounts |
+| `connections.json` | Harness `tasks` rows; 04 has no `connection_id` yet, so this is keyed by `task_id`/`attempt` until 09/16 |
+| `offline-seq.json` | Harness `events` rows with `seq`, `type`, `delivered`, `created_at` |
+| `upstream-counts.json` | fake `/counts`: total, per-kind, per-key, every accept with timestamp |
+| `upstream-requests.json` | last 200 request records with bodies |
+| `probe.json` | one live model probe and one live Gate read, with HTTP codes |
+| `recovery.json` | `GET /api/workspace/recovery` response (404 until 31) |
+| `logs.txt`, `secret-scan.txt` | all service logs; capture fails if `PRIVATE KEY` appears |
+| `summary.txt` | project, URLs, IDs, health, upstream total, networks, volumes, images |
+
+## Clean
+
+```sh
+./scripts/iso/clean.sh          # containers, network, volumes, project images
+./scripts/iso/clean.sh --purge   # also data, harness DB, certs, generated env files
+```
+
+`clean.sh` refuses any project not named `nofx-iso-*`, removes each resource by
+the `com.docker.compose.project` label, verifies nothing with that label
+remains, and fails if any standing `nofx-*` container ID changed. Evidence is
+kept.
+
+## Port range and slots
+
+The rig uses `18880-18999`; never `8888`, `1188` or `8787`. A block is ten
+ports:
+
+| Offset | Service |
+| --- | --- |
+| `+0` | backend HTTP |
+| `+1` | fake upstream |
+| `+2` | PostgreSQL |
+| `+3` | backend mTLS |
+| `+4` | Harness mTLS |
+| `+8` | frontend |
+
+`up.sh` checks every port is free and fails if one is occupied. A later ticket
+requests a slot by choosing an unused base and running:
+
+```sh
+./scripts/iso/up.sh <ticket> <port-base>
+```
+
+Suggested allocation: 06 `18880`, 20 `18890`, 31 `18900`, 32 `18910`,
+34 `18920`, 35 `18930`. Keep the allocation in the ticket's evidence.
+
+## Resource registry
+
+| Resource | 06 value | Later ticket rule |
+| --- | --- | --- |
+| Compose project | `nofx-iso-06` | `nofx-iso-<ticket>` |
+| Containers | `nofx-iso-06-{nofx,frontend,harness,fake,postgres}` | project-prefixed |
+| Network | `nofx-iso-06-net` | project-prefixed |
+| Volume | `nofx-iso-06_pgdata` | project-prefixed |
+| Images | `nofx-iso-06-{backend,frontend,harness,fake}:dev` | project-prefixed |
+| Database | `nofx_uhta_06` / `nofx_uhta_06_test` | `nofx_uhta_<ticket>` |
+| Data/certs | `scratch/iso/06/{data,harness,logs,certs}` | `scratch/iso/<ticket>/...` |
+
+## Environment contract
+
+`up.sh` writes `backend.env` and `harness.env`; neither is committed.
+
+Backend (`nofx` service):
+
+| Variable | Value |
+| --- | --- |
+| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | PostgreSQL service, `nofx_uhta_<ticket>` |
+| `JWT_SECRET`, `DATA_ENCRYPTION_KEY`, `RSA_PRIVATE_KEY` | generated once in `secrets.env` |
+| `GATE_API_BASE_PATH` | `http://fake:8090/api/v4` (redirects all signed Gate traffic) |
+| `GATE_WS_URL` | `ws://fake:8090/v4/ws/usdt` (redirects the protection WS) |
+| `NOFX_HARNESS_TLS_LISTEN_ADDR` | `0.0.0.0:8788` (backend mTLS listener) |
+| `NOFX_HARNESS_CERT_FILE`, `NOFX_HARNESS_KEY_FILE`, `NOFX_HARNESS_CA_FILE` | `/certs/backend.crt`, `/certs/backend.key`, `/certs/ca.crt` |
+| `NOFX_FAULT_INJECT` | empty by default; `inject.sh` sets one E18 point |
+| `HTTPS_PROXY` / `NO_PROXY` | `http://fake:8090` / `fake,nofx,harness,postgres,localhost,127.0.0.1` |
+
+Harness:
+
+| Variable | Value |
+| --- | --- |
+| `HARNESS_LISTEN_ADDR` | `0.0.0.0:8787` |
+| `HARNESS_DB_PATH` | `/data/harness.db` |
+| `HARNESS_CERT_FILE`, `HARNESS_KEY_FILE`, `HARNESS_CA_FILE` | `/certs/harness.crt`, `/certs/harness.key`, `/certs/ca.crt` |
+| `HARNESS_SERVER_NAME` | `nofx` (backend cert SAN) |
+| `HARNESS_BACKEND_URL` | `https://nofx:8788` |
+
+Fake upstream:
+
+| Variable | Value |
+| --- | --- |
+| `LISTEN_ADDR` | `:8090` |
+| `FAKE_GATE_KEYS` | `iso-gate-key` (comma-separated; each gets `FAKE_GATE_UID`) |
+| `FAKE_GATE_UID` | `9001` |
+| `FAKE_MODEL_TEXT` | `ok` |
+
+`HTTPS_PROXY` routes unexpected external HTTPS calls into the fake's CONNECT
+sink, which records `egress_blocked` and returns 502. The backend's public
+Gate liquidation poll therefore fails closed instead of reaching Gate. Signed
+Gate traffic uses `GATE_API_BASE_PATH` and bypasses the proxy via `NO_PROXY`.
+
+## Certificates
+
+`scripts/iso/certs.sh` writes to `scratch/iso/<ticket>/certs`:
+
+| File | Role |
+| --- | --- |
+| `ca.crt`, `ca.key` | test CA, `CN=nofx-iso-ca` |
+| `backend.crt`, `backend.key` | `CN=backend`, SAN `DNS:backend,DNS:nofx` |
+| `harness.crt`, `harness.key` | `CN=harness`, SAN `DNS:harness` |
+
+Private keys are 0600, never printed, committed, baked into an image or
+written to logs. The certificate directories are mounted read-only. To rotate,
+run `clean.sh --purge` (or `certs.sh <ticket> --force`) and restart.
+
+## Fake upstream endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /v1/chat/completions` | OpenAI chat completions, streaming and non-streaming |
+| `POST /v1/responses` | OpenAI Responses, streaming and non-streaming |
+| `POST /v1/messages` | Anthropic Messages, streaming and non-streaming |
+| `GET /api/v4/...` | Gate APIv4 proxy backed by `trader/gate/gatefake` |
+| `WS /v4/ws/...` | Gate WebSocket proxy backed by `gatefake` |
+| `GET /counts` | export every accept: timestamp, kind, protocol, path, model, task/step, key fingerprint, status |
+| `GET /requests?limit=200` | last request bodies |
+| `POST /admin/reset` | clear counts |
+| `POST /admin/delay` | `{"ms":1000}` delay |
+| `POST /admin/status` | `{"code":503,"times":1}` inject an error |
+| `POST /admin/model/text` | `{"text":"..."}` set the canned reply |
+| `POST /admin/gate/account` | `{"key":"...","uid":123}` map a Gate key |
+
+Keying: the model side records `Authorization: Bearer` / `x-api-key` as a
+SHA-256 fingerprint, plus `X-NOFX-Task-ID`, `X-NOFX-Step-No` and
+`X-NOFX-Attempt` when present. Today the Harness and backend do not send
+task/step IDs to the model upstream, so the fingerprint is the only per-task
+proxy; 09/18 must add the IDs if they need exact attribution. The Gate side
+records the `KEY` fingerprint, method and path; the exchange key is per
+trader/account, not per task.
+
+## Handoffs and known limits
+
+- The backend mTLS listener is env-gated in `api/harness_internal_routes.go`
+  and starts during route registration. 20 should move it into the server
+  lifecycle and wire shutdown for production.
+- Public market data still has no base-URL override. The rig's `HTTPS_PROXY`
+  sink blocks it; 20 should add a real override if a fully offline rig is
+  required.
+- 09/16 must add `connection_id` to the Harness store; `connections.json`
+  currently keys by `task_id`/`attempt`.
+- 09/18 must add task/step IDs to model requests if exact upstream attribution
+  is required; the fake records them when present.
+- 31 adds `GET /api/workspace/recovery`; `capture.sh` records the current 404.
+- 15 inserts the three hook calls at the protection-replacement boundaries.
+  Until then, `inject.sh e18-*` proves the env reaches the test-build backend;
+  the exit behaviour is proven by `go test -tags test ./faultinject`.

@@ -1,0 +1,140 @@
+name: ${NOFX_ISO_PROJECT:-nofx-iso-06}
+
+# Isolated three-service rehearsal rig. Every project gets its own container
+# names, network, port block, database and worktree-local data/certificate
+# directories. Nothing here reads the standing stacks' compose or volumes.
+x-runtime-proxy: &runtime-proxy
+  # Route any unexpected external HTTPS call into the fake's egress sink.
+  HTTPS_PROXY: http://fake:8090
+  NO_PROXY: fake,nofx,harness,postgres,localhost,127.0.0.1
+  no_proxy: fake,nofx,harness,postgres,localhost,127.0.0.1
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ${NOFX_ISO_PROJECT:-nofx-iso-06}-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${NOFX_ISO_PG_USER:-nofx}
+      POSTGRES_PASSWORD: ${NOFX_ISO_PG_PASSWORD:-iso-postgres-password}
+      POSTGRES_DB: ${NOFX_ISO_PG_DB:-nofx_uhta_06}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/postgres-init.sql:/docker-entrypoint-initdb.d/10-iso.sql:ro
+    ports:
+      - "127.0.0.1:${NOFX_ISO_PG_PORT:-18882}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${NOFX_ISO_PG_USER:-nofx} -d ${NOFX_ISO_PG_DB:-nofx_uhta_06}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - default
+
+  fake:
+    build:
+      context: .
+      dockerfile: ./scripts/iso/fake-upstream/Dockerfile
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    image: ${NOFX_ISO_PROJECT:-nofx-iso-06}-fake:${NOFX_ISO_IMAGE_TAG:-dev}
+    container_name: ${NOFX_ISO_PROJECT:-nofx-iso-06}-fake
+    restart: unless-stopped
+    environment:
+      LISTEN_ADDR: ":8090"
+      FAKE_GATE_KEYS: ${NOFX_ISO_GATE_KEY:-iso-gate-key}
+      FAKE_GATE_UID: ${NOFX_ISO_GATE_UID:-9001}
+      FAKE_MODEL_TEXT: ${NOFX_ISO_MODEL_TEXT:-ok}
+    ports:
+      - "127.0.0.1:${NOFX_ISO_FAKE_PORT:-18881}:8090"
+    networks:
+      - default
+
+  nofx:
+    build:
+      context: .
+      dockerfile: ./docker/Dockerfile.backend
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+        GO_BUILD_TAGS: test
+    image: ${NOFX_ISO_PROJECT:-nofx-iso-06}-backend:${NOFX_ISO_IMAGE_TAG:-dev}
+    container_name: ${NOFX_ISO_PROJECT:-nofx-iso-06}-nofx
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file:
+      - path: ./scratch/iso/${NOFX_ISO_TICKET:-06}/backend.env
+        required: false
+    environment:
+      <<: *runtime-proxy
+      TZ: ${TZ:-Asia/Shanghai}
+      NOFX_HARNESS_TLS_LISTEN_ADDR: 0.0.0.0:8788
+      NOFX_HARNESS_CERT_FILE: /certs/backend.crt
+      NOFX_HARNESS_KEY_FILE: /certs/backend.key
+      NOFX_HARNESS_CA_FILE: /certs/ca.crt
+      NOFX_FAULT_INJECT: ${NOFX_FAULT_INJECT:-}
+    volumes:
+      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/data:/app/data
+      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/certs:/certs:ro
+    ports:
+      - "127.0.0.1:${NOFX_ISO_BACKEND_PORT:-18880}:8080"
+      - "127.0.0.1:${NOFX_ISO_BACKEND_TLS_PORT:-18883}:8788"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fake:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks:
+      - default
+
+  frontend:
+    build:
+      context: .
+      dockerfile: ./docker/Dockerfile.frontend
+    image: ${NOFX_ISO_PROJECT:-nofx-iso-06}-frontend:${NOFX_ISO_IMAGE_TAG:-dev}
+    container_name: ${NOFX_ISO_PROJECT:-nofx-iso-06}-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${NOFX_ISO_FRONTEND_PORT:-18888}:80"
+    depends_on:
+      nofx:
+        condition: service_healthy
+    networks:
+      - default
+
+  harness:
+    build:
+      context: .
+      dockerfile: ./docker/Dockerfile.harness
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    image: ${NOFX_ISO_PROJECT:-nofx-iso-06}-harness:${NOFX_ISO_IMAGE_TAG:-dev}
+    container_name: ${NOFX_ISO_PROJECT:-nofx-iso-06}-harness
+    restart: unless-stopped
+    env_file:
+      - path: ./scratch/iso/${NOFX_ISO_TICKET:-06}/harness.env
+        required: false
+    environment:
+      <<: *runtime-proxy
+    volumes:
+      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/harness:/data
+      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/certs:/certs:ro
+    ports:
+      - "127.0.0.1:${NOFX_ISO_HARNESS_PORT:-18884}:8787"
+    depends_on:
+      nofx:
+        condition: service_healthy
+    networks:
+      - default
+
+networks:
+  default:
+    name: ${NOFX_ISO_PROJECT:-nofx-iso-06}-net
+
+volumes:
+  pgdata:
