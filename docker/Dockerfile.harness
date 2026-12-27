@@ -1,0 +1,34 @@
+# docker/harness/Dockerfile
+
+# Isolated rehearsal image for cmd/harness. It is intentionally separate from
+# Dockerfile.backend until ticket 20 makes one image carry both binaries.
+ARG GO_VERSION=1.25-alpine
+ARG ALPINE_VERSION=3.20
+ARG GOPROXY=https://proxy.golang.org,direct
+
+FROM golang:${GO_VERSION} AS harness-builder
+ARG GOPROXY
+ENV GOPROXY=${GOPROXY}
+
+RUN apk add --no-cache git
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o harness ./cmd/harness
+
+FROM alpine:${ALPINE_VERSION}
+RUN apk add --no-cache ca-certificates curl
+WORKDIR /app
+COPY --from=harness-builder /app/harness .
+
+EXPOSE 8787
+
+# The Harness serves mutual TLS, so the health probe must present a client
+# certificate the server trusts. The rig mounts the whole cert directory.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+  CMD curl --fail --silent --cert /certs/backend.crt --key /certs/backend.key \
+      --cacert /certs/ca.crt https://harness:8787/healthz || exit 1
+
+ENTRYPOINT ["/app/harness"]
