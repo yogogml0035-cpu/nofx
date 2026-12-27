@@ -183,6 +183,11 @@ func (s *Server) handleTaskEvents(w http.ResponseWriter, r *http.Request, taskID
 		return
 	}
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	task, err := s.service.Status(r.Context(), taskID)
+	if err != nil {
+		s.writeError(w, statusForError(err), err)
+		return
+	}
 	events, err := s.service.PendingEvents(r.Context(), taskID, attempt, after)
 	if err != nil {
 		s.writeError(w, statusForError(err), err)
@@ -191,7 +196,7 @@ func (s *Server) handleTaskEvents(w http.ResponseWriter, r *http.Request, taskID
 	payload, _ := json.Marshal(map[string]any{"attempt": attempt, "after": after, "events": events})
 	s.writeEnvelope(w, http.StatusOK, Envelope{
 		Version: ProtocolVersion, Type: MsgProgress,
-		TaskID: taskID, Attempt: attempt,
+		TaskID: taskID, Attempt: attempt, Role: task.Role,
 		From: ServiceHarness, To: ServiceBackend,
 		Payload: payload, Timestamp: time.Now().UTC(),
 	})
@@ -216,13 +221,28 @@ func (s *Server) handleEventAck(w http.ResponseWriter, r *http.Request, taskID s
 		s.writeError(w, statusForError(err), err)
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{"attempt": req.Attempt, "acked": acked})
+	pruned, err := s.service.PruneAckedEvents(r.Context(), taskID, req.Attempt, maxSeq(req.Seqs))
+	if err != nil {
+		s.writeError(w, statusForError(err), err)
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"attempt": req.Attempt, "acked": acked, "pruned": pruned})
 	s.writeEnvelope(w, http.StatusOK, Envelope{
 		Version: ProtocolVersion, Type: MsgEventAck,
-		TaskID: taskID, Attempt: req.Attempt,
+		TaskID: taskID, Attempt: req.Attempt, Role: env.Role,
 		From: ServiceHarness, To: ServiceBackend,
 		Payload: payload, Timestamp: time.Now().UTC(),
 	})
+}
+
+func maxSeq(seqs []int64) int64 {
+	var max int64
+	for _, seq := range seqs {
+		if seq > max {
+			max = seq
+		}
+	}
+	return max
 }
 
 func (s *Server) readEnvelope(w http.ResponseWriter, r *http.Request, dir Direction) (Envelope, Identity, bool) {
