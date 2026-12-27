@@ -10,6 +10,7 @@ import (
 	"nofx/trader"
 	"nofx/trader/types"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -20,6 +21,7 @@ const (
 	ExecutionLockUnavailable     = "ACCOUNT_LOCK_UNAVAILABLE"
 	ExecutionStateUnavailable    = "ACCOUNT_STATE_UNAVAILABLE"
 	ExecutionBusy                = "ACCOUNT_BUSY"
+	ExecutionHandoffRequired     = "ACCOUNT_HANDOFF_REQUIRED"
 )
 
 // Reasons an account is left restricted.
@@ -152,7 +154,8 @@ func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, 
 	tm.execMu.Lock()
 	defer tm.execMu.Unlock()
 
-	if _, err := acquireAccountLock(key); err != nil {
+	hold, err := acquireAccountLock(key)
+	if err != nil {
 		logger.Errorf("⛔ account %s: execution lock unavailable, nothing granted: %v", key, err)
 		if errors.Is(err, accountlock.ErrBusy) {
 			// The holder is another process; its occupant cannot be verified from here.
@@ -160,17 +163,30 @@ func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, 
 		}
 		return nil, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
 	}
+	if err := hold.checkEnvironmentOwner(); err != nil {
+		hold.release()
+		logger.Warnf("⛔ account %s: environment handoff required, nothing granted to trader %s: %v", key, cfg.ID, err)
+		return nil, err
+	}
 
 	openPositions, err := checkAccountState(adapter)
 	if err != nil {
 		checked := time.Now().UTC()
 		_ = st.AccountExecution().Restrict(key, RestrictedStateCheckFailed, &checked, 0)
 		logger.Errorf("⛔ account %s: state check failed, nothing granted to trader %s: %v", key, cfg.ID, err)
+		hold.release()
 		return nil, &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
 	}
 	grant, err := tm.grantUnderLock(st, cfg, key, openPositions)
 	if err != nil {
+		hold.release()
 		return nil, err
+	}
+	if err := hold.recordOwner(cfg.UserID, cfg.ID, grant.Epoch); err != nil {
+		_ = tm.RevokeAuthority(st.AccountExecution().Authority(grant), cfg.ID, "environment_record_failed")
+		hold.release()
+		logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not granted: %v", key, cfg.ID, err)
+		return nil, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
 	}
 	authority := st.AccountExecution().Authority(grant)
 	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
@@ -220,7 +236,11 @@ func (tm *TraderManager) RevokeAuthority(authority *store.ExecutionAuthority, tr
 		delete(tm.authorities, traderID)
 	}
 	tm.mu.Unlock()
-	return authority.Revoke(reason)
+	err := authority.Revoke(reason)
+	// A stopped writer releases the kernel lock but keeps the environment
+	// assignment: only an explicit handoff may move the account elsewhere.
+	releaseAccountLock(authority.AccountKey())
+	return err
 }
 
 // RevokeExecution ends the live grant of a trader (user stop).
@@ -250,14 +270,84 @@ func (tm *TraderManager) isLive(traderID string) bool {
 	return authority.Valid()
 }
 
-func acquireAccountLock(accountKey string) (*accountlock.Lock, error) {
+// accountHold is this process's hold on one real account and, when a shared
+// execution volume is configured, the domain that owns its ownership record.
+type accountHold struct {
+	domain  *accountlock.Domain
+	dir     string
+	key     string
+	created bool
+}
+
+func acquireAccountLock(accountKey string) (*accountHold, error) {
 	dir, configured := accountlock.Dir()
 	if !configured {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, fmt.Errorf("%w: cannot create %s: %v", accountlock.ErrDirUnavailable, dir, err)
 		}
 	}
-	return accountlock.Acquire(dir, accountKey)
+	hold := &accountHold{dir: dir, key: accountKey}
+	if volume, ok := accountlock.SharedVolume(); ok {
+		domain, err := accountlock.Open(volume, strings.TrimSpace(os.Getenv("NOFX_DEPLOYMENT_ID")))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", accountlock.ErrDirUnavailable, err)
+		}
+		hold.domain = domain
+	}
+	_, created, err := accountlock.AcquireExclusive(dir, accountKey)
+	if err != nil {
+		return nil, err
+	}
+	hold.created = created
+	return hold, nil
+}
+
+// checkEnvironmentOwner refuses an account still assigned to another
+// deployment. The kernel lock only proves that process is gone; an explicit
+// handoff proves its responsibilities and pending work were checked.
+func (h *accountHold) checkEnvironmentOwner() error {
+	if h.domain == nil {
+		return nil
+	}
+	if err := h.domain.CheckOwner(h.key); err != nil {
+		if errors.Is(err, accountlock.ErrHandoffRequired) {
+			return &ExecutionError{Code: ExecutionHandoffRequired, Err: err}
+		}
+		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
+	return nil
+}
+
+// recordOwner persists the environment assignment before the holder may write.
+func (h *accountHold) recordOwner(userID, traderID string, epoch int64) error {
+	if h.domain == nil {
+		return nil
+	}
+	return h.domain.RecordOwner(accountlock.Owner{
+		AccountKey: h.key, DeploymentID: h.domain.DeploymentID,
+		HolderUserID: userID, HolderTraderID: traderID, Epoch: epoch,
+		State: accountlock.OwnerAssigned, GrantedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// release drops this process's hold. A shared hold that another live trader in
+// this process still needs is left alone.
+func (h *accountHold) release() {
+	if h == nil || !h.created {
+		return
+	}
+	_ = accountlock.ReleaseHeld(h.dir, h.key)
+	h.created = false
+}
+
+// releaseAccountLock drops a stopped trader's hold without changing the
+// environment ownership record.
+func releaseAccountLock(accountKey string) {
+	if accountKey == "" {
+		return
+	}
+	dir, _ := accountlock.Dir()
+	_ = accountlock.ReleaseHeld(dir, accountKey)
 }
 
 // checkAccountState reads the account as it is now, under the account lock and
@@ -332,12 +422,23 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 	tm.execMu.Lock()
 	defer tm.execMu.Unlock()
 
-	if _, err := acquireAccountLock(key); err != nil {
+	hold, err := acquireAccountLock(key)
+	if err != nil {
 		logger.Errorf("⛔ account %s: execution lock unavailable, trader %s not restored: %v", key, cfg.ID, err)
 		if errors.Is(err, accountlock.ErrBusy) {
 			return &ExecutionError{Code: ExecutionBusy, Err: err}
 		}
 		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			hold.release()
+		}
+	}()
+	if err := hold.checkEnvironmentOwner(); err != nil {
+		logger.Warnf("⛔ account %s: environment handoff required, trader %s not restored: %v", key, cfg.ID, err)
+		return err
 	}
 	adapter := at.GetUnderlyingTrader()
 	openPositions, err := checkAccountState(adapter)
@@ -379,6 +480,11 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		_ = authority.Revoke("restore_persist_failed")
 		return err
 	}
+	if err := hold.recordOwner(cfg.UserID, cfg.ID, grant.Epoch); err != nil {
+		_ = authority.Revoke("environment_record_failed")
+		logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not restored: %v", key, cfg.ID, err)
+		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
 	if row, err := st.Trader().GetByID(cfg.ID); err == nil && row != nil {
 		at.SetRunBatch(row.RunID)
 	}
@@ -387,6 +493,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 	}
 	tm.setAuthority(cfg.ID, authority)
 	logger.Infof("%s 🔄 Auto-restored with account epoch %d", traderLogTag(cfg.ID, cfg.Name), grant.Epoch)
+	keep = true
 	go tm.runGranted(st, cfg, at, authority)
 	return nil
 }
