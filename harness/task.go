@@ -31,6 +31,15 @@ func (s TaskStatus) Terminal() bool {
 	}
 }
 
+// committableTerminal reports whether a status may be committed as the task's
+// terminal state. Interrupted is committable (09's backend accepts it as a
+// terminal event state) even though Terminal() stays false, so a step marker
+// can still answer a replayed step with ErrAcceptanceUnknown instead of a
+// generic not-executable.
+func committableTerminal(s TaskStatus) bool {
+	return s.Terminal() || s == TaskInterrupted
+}
+
 // Task is the durable unit of work accepted by the Harness. Credentials are
 // deliberately absent: they live only in memory and are re-fetched per task.
 type Task struct {
@@ -51,6 +60,14 @@ type Task struct {
 	TokensUsed        int
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+}
+
+// closed reports whether the task accepts no further model step or tool
+// grant. A committed terminal state closes the task even when the status is
+// only interrupted; a status alone (09's progress bookkeeping) does not, so a
+// replayed step still reaches its durable marker.
+func (t Task) closed() bool {
+	return t.TerminalState != "" || t.Status.Terminal()
 }
 
 // AcceptRequest is the backend-supplied task envelope payload.

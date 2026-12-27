@@ -73,6 +73,16 @@ func (c *MCPModelCaller) CallWithRequestStreamFull(ctx context.Context, req *mcp
 	return resp, nil
 }
 
+// CallWithRequestStreamEvents performs one streaming model call and forwards
+// every raw protocol delta to onEvent.
+func (c *MCPModelCaller) CallWithRequestStreamEvents(ctx context.Context, req *mcp.Request, onChunk func(string), onEvent mcp.StreamObserver) (*mcp.LLMResponse, error) {
+	resp, err := c.Client.CallWithRequestStreamEvents(ctx, req, onChunk, onEvent)
+	if err != nil {
+		return nil, ClassifyCallError(err)
+	}
+	return resp, nil
+}
+
 // WireOutputBudget reports the output token cap the underlying client sends.
 func (c *MCPModelCaller) WireOutputBudget() int {
 	if c.Client == nil {

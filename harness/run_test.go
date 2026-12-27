@@ -1,0 +1,465 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"nofx/mcp"
+)
+
+type scriptedResponse struct {
+	resp   *mcp.LLMResponse
+	events []mcp.StreamEvent
+}
+
+// scriptedCaller is a controllable model caller. It always implements the
+// event-stream surface; a caller without it exercises the non-streaming path.
+type scriptedCaller struct {
+	mu        sync.Mutex
+	responses []scriptedResponse
+	err       error
+	calls     int
+}
+
+func (c *scriptedCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	if c.err != nil {
+		return nil, c.err
+	}
+	if len(c.responses) == 0 {
+		return &mcp.LLMResponse{Content: "done", FinishReason: "stop"}, nil
+	}
+	next := c.responses[0]
+	c.responses = c.responses[1:]
+	return next.resp, nil
+}
+
+func (c *scriptedCaller) CallWithRequestStreamEvents(ctx context.Context, req *mcp.Request, onChunk func(string), onEvent mcp.StreamObserver) (*mcp.LLMResponse, error) {
+	c.mu.Lock()
+	c.calls++
+	if c.err != nil {
+		c.mu.Unlock()
+		return nil, c.err
+	}
+	if len(c.responses) == 0 {
+		c.mu.Unlock()
+		return &mcp.LLMResponse{Content: "done", FinishReason: "stop"}, nil
+	}
+	next := c.responses[0]
+	c.responses = c.responses[1:]
+	c.mu.Unlock()
+
+	accumulated := ""
+	for _, event := range next.events {
+		onEvent(event)
+		if event.Type == mcp.StreamTextDelta {
+			accumulated += event.Text
+			if onChunk != nil {
+				onChunk(accumulated)
+			}
+		}
+	}
+	return next.resp, nil
+}
+
+func (c *scriptedCaller) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func runService(t *testing.T, caller *scriptedCaller, backend *fakeBackend) (*Service, *Store) {
+	t.Helper()
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	if backend != nil {
+		svc.backend = backend
+	}
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+	return svc, st
+}
+
+func eventTypes(t *testing.T, st *Store) []string {
+	t.Helper()
+	events, err := st.PendingEvents(context.Background(), "task-1", 1, 0)
+	require.NoError(t, err)
+	var out []string
+	for _, event := range events {
+		out = append(out, event.Type)
+	}
+	return out
+}
+
+func eventPayloads(t *testing.T, st *Store, eventType string) []map[string]any {
+	t.Helper()
+	events, err := st.PendingEvents(context.Background(), "task-1", 1, 0)
+	require.NoError(t, err)
+	var out []map[string]any
+	for _, event := range events {
+		if event.Type != eventType {
+			continue
+		}
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(event.Payload, &payload))
+		out = append(out, payload)
+	}
+	return out
+}
+
+func TestRunTaskStreamsTextAndCommitsCompleted(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{Content: "Hello world", FinishReason: "stop", StreamTerminal: true, RequestID: "req_1"},
+		events: []mcp.StreamEvent{
+			{Type: mcp.StreamTextDelta, Text: "Hello "},
+			{Type: mcp.StreamTextDelta, Text: "world"},
+		},
+	}}}
+	svc, st := runService(t, caller, nil)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskCompleted, task.TerminalState)
+	assert.Equal(t, 1, caller.callCount())
+	assert.Equal(t, []string{
+		EventTaskAccepted, EventStepStarted, "delta", "delta", EventStepCompleted, EventTerminal,
+	}, eventTypes(t, st))
+
+	var text strings.Builder
+	for _, payload := range eventPayloads(t, st, "delta") {
+		text.WriteString(payload["text"].(string))
+	}
+	assert.Equal(t, "Hello world", text.String())
+}
+
+func TestRunTaskPublishesTheFinalResultWithoutStreamDeltas(t *testing.T) {
+	// A Responses completed event can carry the whole answer with no text
+	// delta; the final result must still reach the subscriber.
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{Content: "recovered answer", FinishReason: "completed", StreamTerminal: true},
+	}}}
+	svc, st := runService(t, caller, nil)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	published := eventPayloads(t, st, "delta")
+	require.Len(t, published, 1)
+	assert.Equal(t, "recovered answer", published[0]["text"])
+	assert.Contains(t, eventTypes(t, st), EventTerminal)
+}
+
+func TestRunTaskNonStreamingCallerShowsWaitingAndFinalResultOnly(t *testing.T) {
+	// countingCaller has no event-stream surface, so the step is non-streaming:
+	// exactly one paid call, no mid-stream deltas, one final result.
+	caller := &countingCaller{resp: &mcp.LLMResponse{Content: "final answer", FinishReason: "stop"}}
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+
+	require.NoError(t, svc.RunTask(ctx, "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	assert.Equal(t, 1, caller.calls, "no mid-way paid retry")
+	assert.Equal(t, []string{"final answer"}, []string{eventPayloads(t, st, "delta")[0]["text"].(string)})
+	assert.Equal(t, []string{
+		EventTaskAccepted, EventStepStarted, EventStepCompleted, "delta", EventTerminal,
+	}, eventTypes(t, st), "a non-streaming model shows waiting and the final result only")
+	task, err := st.GetTask(ctx, "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskCompleted, task.TerminalState)
+}
+
+func TestRunTaskRefusesToolsWithoutAProtocolTerminal(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{
+			StreamTerminal: false,
+			ToolCalls: []mcp.ToolCall{{
+				ID: "call-1", Type: "function",
+				Function: mcp.ToolCallFunction{Name: "get_positions", Arguments: `{"symbol":"BTCUSDT"}`},
+			}},
+		},
+		events: []mcp.StreamEvent{{Type: mcp.StreamToolCallDelta, CallID: "call-1", Arguments: `{"symbol":"BTCUSDT"}`}},
+	}}}
+	backend := &fakeBackend{result: ToolResult{CallID: "call-1", OK: true, Payload: json.RawMessage(`{}`)}}
+	svc, st := runService(t, caller, backend)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	assert.Zero(t, backend.grants, "complete arguments without a terminal execute zero tools")
+	assert.NotContains(t, eventTypes(t, st), EventToolGranted)
+	assert.NotContains(t, eventTypes(t, st), EventToolResult)
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskInterrupted, task.TerminalState)
+	terminals := eventPayloads(t, st, EventTerminal)
+	require.Len(t, terminals, 1)
+	assert.Equal(t, "stream_incomplete", terminals[0]["reason"])
+}
+
+func TestRunTaskRejectsMalformedToolArgumentsWithoutAGrant(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{
+			StreamTerminal: true,
+			ToolCalls: []mcp.ToolCall{{
+				ID: "call-1", Type: "function",
+				Function: mcp.ToolCallFunction{Name: "get_positions", Arguments: `{"symbol":`},
+			}},
+		},
+	}}}
+	backend := &fakeBackend{result: ToolResult{CallID: "call-1", OK: true, Payload: json.RawMessage(`{}`)}}
+	svc, st := runService(t, caller, backend)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	assert.Zero(t, backend.grants)
+	assert.NotContains(t, eventTypes(t, st), EventToolGranted)
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskFailed, task.TerminalState)
+}
+
+func TestRunTaskGrantsAndReturnsEachToolOnce(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{
+		{resp: &mcp.LLMResponse{
+			StreamTerminal: true,
+			ToolCalls: []mcp.ToolCall{
+				{ID: "call-1", Type: "function", Function: mcp.ToolCallFunction{Name: "get_positions", Arguments: `{"symbol":"BTCUSDT"}`}},
+				{ID: "call-2", Type: "function", Function: mcp.ToolCallFunction{Name: "get_balance", Arguments: `{"currency":"USDT"}`}},
+			},
+		}},
+		{resp: &mcp.LLMResponse{Content: "two results", FinishReason: "stop", StreamTerminal: true}},
+	}}
+	backend := &fakeBackend{result: ToolResult{CallID: "call-1", OK: true, Payload: json.RawMessage(`{"positions":[]}`)}}
+	svc, st := runService(t, caller, backend)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	assert.Equal(t, 2, backend.grants)
+	assert.Len(t, eventPayloads(t, st, EventToolGranted), 2)
+	assert.Len(t, eventPayloads(t, st, EventToolResult), 2)
+	granted := eventPayloads(t, st, EventToolGranted)
+	assert.Equal(t, "get_positions", granted[0]["name"])
+	assert.Equal(t, "call-1", granted[0]["call_id"])
+	assert.NotContains(t, granted[0], "arguments", "progress never carries raw arguments")
+	assert.NotContains(t, granted[0], "params")
+	results := eventPayloads(t, st, EventToolResult)
+	assert.Equal(t, true, results[0]["ok"])
+	assert.NotContains(t, results[0], "payload", "the raw tool payload is not published")
+
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskCompleted, task.TerminalState)
+}
+
+func TestRunTaskRecordsUsageAndRequestID(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{
+			Content: "ok", FinishReason: "stop", StreamTerminal: true, RequestID: "req_42",
+			Usage: &mcp.UsageDetail{PromptTokens: 3, CompletionTokens: 4, TotalTokens: 7, Present: true},
+		},
+	}}}
+	svc, st := runService(t, caller, nil)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	usage := eventPayloads(t, st, "usage")
+	require.Len(t, usage, 1)
+	assert.Equal(t, float64(3), usage[0]["prompt_tokens"])
+	assert.Equal(t, float64(4), usage[0]["completion_tokens"])
+	assert.Equal(t, float64(7), usage[0]["total_tokens"])
+	assert.Equal(t, "req_42", usage[0]["request_id"])
+	assert.Equal(t, "stop", usage[0]["finish_reason"])
+	assert.Equal(t, false, usage[0]["truncated"])
+}
+
+func TestRunTaskRecordsTruncationWithoutSuccess(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{
+			Content: "partial answer", FinishReason: "length", StreamTerminal: true,
+			Usage: &mcp.UsageDetail{PromptTokens: 2, CompletionTokens: 3, TotalTokens: 5, Present: true},
+		},
+		events: []mcp.StreamEvent{{Type: mcp.StreamTextDelta, Text: "partial answer"}},
+	}}}
+	svc, st := runService(t, caller, nil)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskFailed, task.TerminalState)
+	terminals := eventPayloads(t, st, EventTerminal)
+	require.Len(t, terminals, 1)
+	assert.Equal(t, "truncated:length", terminals[0]["reason"])
+	assert.Equal(t, true, eventPayloads(t, st, "usage")[0]["truncated"])
+}
+
+func TestRunTaskDoesNotRetryAfterAStreamParseFailure(t *testing.T) {
+	caller := &scriptedCaller{err: &CallError{Err: errors.New("stream parse failed after accept"), Unknown: true}}
+	svc, st := runService(t, caller, nil)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	assert.Equal(t, 1, caller.callCount(), "a parse failure after acceptance must not buy a second request")
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskInterrupted, task.TerminalState)
+	assert.Equal(t, "acceptance_unknown", eventPayloads(t, st, EventTerminal)[0]["reason"])
+}
+
+func TestRunTaskCancelCommitsCancelledWithoutACall(t *testing.T) {
+	caller := &scriptedCaller{}
+	svc, st := runService(t, caller, nil)
+	ctx := context.Background()
+	_, err := svc.Cancel(ctx, CancelRequest{TaskID: "task-1", Attempt: 1})
+	require.NoError(t, err)
+
+	require.NoError(t, svc.RunTask(ctx, "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	assert.Zero(t, caller.callCount())
+	task, err := st.GetTask(ctx, "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskCancelled, task.TerminalState)
+	assert.Equal(t, "cancelled", eventPayloads(t, st, EventTerminal)[0]["reason"])
+}
+
+func TestRunTaskDoesNotReExecuteAProvenToolCall(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{
+		{resp: &mcp.LLMResponse{
+			StreamTerminal: true,
+			ToolCalls: []mcp.ToolCall{{
+				ID: "call-1", Type: "function",
+				Function: mcp.ToolCallFunction{Name: "get_positions", Arguments: `{"symbol":"BTCUSDT"}`},
+			}},
+		}},
+		{resp: &mcp.LLMResponse{Content: "done", FinishReason: "stop", StreamTerminal: true}},
+	}}
+	backend := &fakeBackend{result: ToolResult{CallID: "call-1", OK: true, Payload: json.RawMessage(`{"positions":[]}`)}}
+	svc, st := runService(t, caller, backend)
+	ctx := context.Background()
+	require.NoError(t, svc.RunTask(ctx, "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+	assert.Equal(t, 1, backend.grants)
+
+	_, replay, err := svc.ExecuteTool(ctx, ToolRequest{
+		TaskID: "task-1", Attempt: 1, CallID: "call-1", Name: "get_positions",
+		Params: json.RawMessage(`{"symbol":"BTCUSDT"}`),
+	})
+	require.NoError(t, err)
+	assert.True(t, replay, "the same call ID returns the proven result")
+	assert.Equal(t, 1, backend.grants, "no second backend execution")
+	assert.Len(t, eventPayloads(t, st, EventToolGranted), 1, "the grant is emitted once")
+}
+
+func TestRunTaskNeverPersistsASplitCredential(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{Content: "leaked", FinishReason: "stop", StreamTerminal: true},
+		events: []mcp.StreamEvent{
+			{Type: mcp.StreamTextDelta, Text: "key "},
+			{Type: mcp.StreamTextDelta, Text: "sk-"},
+			{Type: mcp.StreamTextDelta, Text: "abcdefghijklmnop1234"},
+		},
+	}}}
+	svc, st := runService(t, caller, nil)
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	events, err := st.PendingEvents(context.Background(), "task-1", 1, 0)
+	require.NoError(t, err)
+	for _, event := range events {
+		assert.NotContains(t, string(event.Payload), "sk-abcdefghijklmnop1234")
+	}
+	assertNoCredentialOnDisk(t, st.Path(), "sk-abcdefghijklmnop1234")
+}
+
+func TestRunTaskDropsAWriteConclusionWhenTheStreamIsCut(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{StreamTerminal: false},
+		events: []mcp.StreamEvent{
+			{Type: mcp.StreamTextDelta, Text: "Order placed successfully. Trade completed."},
+		},
+	}}}
+	svc, st := runService(t, caller, nil)
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	for _, payload := range eventPayloads(t, st, "delta") {
+		assert.NotContains(t, payload["text"], "Order placed successfully")
+		assert.NotContains(t, payload["text"], "Trade completed")
+	}
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskInterrupted, task.TerminalState)
+}
+
+func TestRunTaskPublishesTheConclusionOnlyWithTheCommittedTerminal(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp:   &mcp.LLMResponse{Content: "Order placed successfully.", FinishReason: "stop", StreamTerminal: true},
+		events: []mcp.StreamEvent{{Type: mcp.StreamTextDelta, Text: "Order placed successfully."}},
+	}}}
+	svc, st := runService(t, caller, nil)
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	events, err := st.PendingEvents(context.Background(), "task-1", 1, 0)
+	require.NoError(t, err)
+	var types []string
+	var conclusionSeen bool
+	for _, event := range events {
+		types = append(types, event.Type)
+		if event.Type != "delta" {
+			continue
+		}
+		var payload struct {
+			Text string `json:"text"`
+		}
+		require.NoError(t, json.Unmarshal(event.Payload, &payload))
+		if payload.Text == "Order placed successfully." {
+			conclusionSeen = true
+		}
+	}
+	assert.True(t, conclusionSeen, "a committed completion releases the conclusion")
+	assert.Equal(t, EventTerminal, types[len(types)-1], "the terminal is still the last event")
+}

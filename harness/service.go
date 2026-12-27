@@ -192,7 +192,7 @@ func (s *Service) Cancel(ctx context.Context, req CancelRequest) (CancelResult, 
 	if task.Attempt != req.Attempt {
 		return CancelResult{}, ErrStepConflict
 	}
-	if task.TerminalState.Terminal() || task.Status.Terminal() || task.Cleared {
+	if task.closed() || task.Cleared {
 		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
 	}
 	marked, err := s.store.RequestCancel(ctx, req.TaskID)
@@ -223,7 +223,7 @@ func (s *Service) Clear(ctx context.Context, req CancelRequest) (CancelResult, e
 	if task.Attempt != req.Attempt {
 		return CancelResult{}, ErrStepConflict
 	}
-	if task.TerminalState.Terminal() || task.Status.Terminal() {
+	if task.closed() {
 		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
 	}
 	marked, err := s.store.RequestClear(ctx, req.TaskID)
@@ -243,25 +243,41 @@ func (s *Service) Clear(ctx context.Context, req CancelRequest) (CancelResult, e
 	return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: marked, Status: task.Status}, nil
 }
 
-// CommitTerminal commits a terminal state exactly once.
+// CommitTerminal commits a terminal state exactly once and appends the
+// terminal event.
 func (s *Service) CommitTerminal(ctx context.Context, taskID string, attempt int, state TaskStatus) (bool, error) {
+	return s.CommitTerminalReason(ctx, taskID, attempt, state, "")
+}
+
+// CommitTerminalReason commits a terminal state exactly once and appends the
+// terminal event atomically with any final events. before reaches the
+// subscriber only together with the terminal event, so a held success
+// conclusion is never published without a committed terminal.
+func (s *Service) CommitTerminalReason(ctx context.Context, taskID string, attempt int, state TaskStatus, reason string, before ...Event) (bool, error) {
 	if taskID == "" || attempt <= 0 {
 		return false, errors.New("harness: task_id and attempt are required")
 	}
-	if !state.Terminal() {
+	if !committableTerminal(state) {
 		return false, errors.New("harness: terminal state must be terminal")
 	}
-	committed, err := s.store.CommitTerminal(ctx, taskID, attempt, state)
+	events := append([]Event(nil), before...)
+	for i := range events {
+		events[i].TaskID = taskID
+		events[i].Attempt = attempt
+	}
+	events = append(events, Event{
+		TaskID: taskID, Attempt: attempt, Type: EventTerminal,
+		Payload: mustJSON(map[string]any{
+			"task_id": taskID, "attempt": attempt, "state": string(state), "reason": reason,
+		}),
+	})
+	committed, err := s.store.CommitTerminalEvents(ctx, taskID, attempt, state, events)
 	if err != nil {
 		return false, err
 	}
 	if committed {
 		s.credCache.Delete(taskID)
 		s.deleteCaller(taskID)
-		_, _ = s.store.AppendEvent(ctx, Event{
-			TaskID: taskID, Attempt: attempt, Type: EventTerminal,
-			Payload: mustJSON(map[string]any{"task_id": taskID, "attempt": attempt, "state": string(state)}),
-		})
 	}
 	return committed, nil
 }
@@ -289,7 +305,7 @@ func (s *Service) Credential(ctx context.Context, taskID string, attempt int) (C
 	if !s.roleAllowed(task.Role) {
 		return Credential{}, ErrActionNotExecutable
 	}
-	if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
+	if task.closed() || task.CancelRequested || task.Cleared {
 		return Credential{}, ErrActionNotExecutable
 	}
 	if !task.Deadline.After(s.now().UTC()) {
@@ -348,7 +364,7 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 			}
 			return ToolResult{CallID: req.CallID, OK: false, Error: "stored tool result missing"}, true, nil
 		}
-		if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
+		if task.closed() || task.CancelRequested || task.Cleared {
 			return ToolResult{}, false, ErrActionNotExecutable
 		}
 		return ToolResult{}, false, ErrAcceptanceUnknown
@@ -356,7 +372,7 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	if !errors.Is(err, ErrToolCallNotFound) {
 		return ToolResult{}, false, err
 	}
-	if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
+	if task.closed() || task.CancelRequested || task.Cleared {
 		return ToolResult{}, false, ErrActionNotExecutable
 	}
 	if !task.Deadline.After(s.now().UTC()) {
@@ -385,6 +401,11 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		}
 		return ToolResult{}, false, ErrAcceptanceUnknown
 	}
+	// The grant is durable before the backend call, so tool progress is real.
+	_, _ = s.store.AppendEvent(ctx, Event{
+		TaskID: req.TaskID, Attempt: req.Attempt, Type: EventToolGranted,
+		Payload: mustJSON(map[string]any{"call_id": req.CallID, "name": req.Name}),
+	})
 	result, err := s.backend.ExecuteTool(ctx, task.Role, req)
 	if err != nil {
 		call.State = ToolCallUnknown
@@ -447,7 +468,7 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	if !s.roleAllowed(task.Role) {
 		return StepResult{}, ErrActionNotExecutable
 	}
-	if task.TerminalState.Terminal() || task.Status.Terminal() {
+	if task.closed() {
 		return StepResult{}, ErrActionNotExecutable
 	}
 	if task.CancelRequested || task.Cleared {
@@ -503,12 +524,21 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		var resp *mcp.LLMResponse
 		var callErr error
 		if req.Kind == StepStream {
-			streamCaller, ok := caller.(StreamModelCaller)
-			if !ok {
-				cancel()
-				return StepResult{Step: step}, stepErrorf("model caller does not support streaming")
+			if req.OnEvent != nil {
+				eventCaller, ok := caller.(EventModelCaller)
+				if !ok {
+					cancel()
+					return StepResult{Step: step}, stepErrorf("model caller does not support stream events")
+				}
+				resp, callErr = eventCaller.CallWithRequestStreamEvents(callCtx, &clone, req.OnChunk, req.OnEvent)
+			} else {
+				streamCaller, ok := caller.(StreamModelCaller)
+				if !ok {
+					cancel()
+					return StepResult{Step: step}, stepErrorf("model caller does not support streaming")
+				}
+				resp, callErr = streamCaller.CallWithRequestStreamFull(callCtx, &clone, req.OnChunk)
 			}
-			resp, callErr = streamCaller.CallWithRequestStreamFull(callCtx, &clone, req.OnChunk)
 		} else {
 			resp, callErr = caller.CallWithRequestFull(&clone)
 		}
@@ -621,7 +651,7 @@ func (s *Service) retryForbidden(ctx context.Context, task Task) (TaskStatus, er
 	if latest.Attempt != task.Attempt {
 		return "", ErrStepConflict
 	}
-	if latest.TerminalState.Terminal() || latest.Status.Terminal() || latest.CancelRequested || latest.Cleared {
+	if latest.closed() || latest.CancelRequested || latest.Cleared {
 		return "", ErrActionNotExecutable
 	}
 	now := s.now().UTC()
