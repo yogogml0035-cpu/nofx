@@ -65,7 +65,11 @@ func (s *Server) handlePositionManagement(c *gin.Context) {
 		SafeBadRequest(c, "request_id and lifecycle are required")
 		return
 	}
-	switch req.Restriction {
+	restriction := req.Restriction
+	if restriction == "none" {
+		restriction = store.LifecycleRestrictionNone
+	}
+	switch restriction {
 	case store.LifecycleRestrictionManualOnly, store.LifecycleRestrictionNoTouch, store.LifecycleRestrictionNone:
 	default:
 		SafeBadRequest(c, "restriction must be manual_only, no_touch or none")
@@ -132,7 +136,7 @@ func (s *Server) handlePositionManagement(c *gin.Context) {
 	var updated *store.PositionLifecycle
 	err = s.store.GormDB().Transaction(func(tx *gorm.DB) error {
 		txStore := store.NewPositionManagementStore(tx)
-		switch req.Restriction {
+		switch restriction {
 		case store.LifecycleRestrictionManualOnly:
 			updated, err = txStore.SetRestrictionTx(tx, lifecycle.ID, store.LifecycleRestrictionManualOnly, 0, lifecycle.Revision)
 			if err != nil {

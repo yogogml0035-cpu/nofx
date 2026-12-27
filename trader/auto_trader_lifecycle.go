@@ -6,6 +6,7 @@ import (
 
 	"nofx/market"
 	"nofx/store"
+	"nofx/trader/types"
 )
 
 // SetAccountKey binds the instance to the real funding account its lifecycles
@@ -173,9 +174,13 @@ func (at *AutoTrader) canAutoAdoptManualPosition(symbol string) bool {
 // adoptManualPosition records the takeover of a manual position that already
 // carries sufficient protection. The handover mark is the position's current
 // mark price, so the attribution boundary is the moment of this observation.
-func (at *AutoTrader) adoptManualPosition(symbol, side string, pos map[string]interface{}) error {
+func (at *AutoTrader) adoptManualPosition(symbol, side string, pos map[string]interface{}, protection types.PositionProtection) error {
 	if at == nil || at.store == nil {
 		return fmt.Errorf("store unavailable")
+	}
+	if protection.StopLoss <= 0 || protection.PositionQuantity > 0 &&
+		!protection.CoverageValid && protection.StopLossCoveredQuantity+1e-9 < protection.PositionQuantity {
+		return fmt.Errorf("manual position has no verified stop; leaving it manual")
 	}
 	key := at.AccountKey()
 	if key == "" {

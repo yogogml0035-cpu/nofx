@@ -508,3 +508,56 @@ func TestPendingOrdersLimitTheScope(t *testing.T) {
 		assert.False(t, response.Risk.AddRiskAllowed, "an unknown account exposure forbids new risk account-wide")
 	})
 }
+
+// AC-12: a timed no-touch survives a re-read, can be lifted early, and the
+// lift bumps the revision so an old plan never revives.
+func TestPositionManagementNoTouchAndLift(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	env.handoverTrader(t, "trader-manage")
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+		fullStopOrder(9501, "BTC_USDT", "49000"), fullTakeProfitOrder(9502, "BTC_USDT", "52000"),
+	})
+	response := fetchStartContext(t, env, "trader-manage")
+	require.Len(t, response.Positions, 1)
+	lifecycleID := response.Positions[0].LifecycleID
+	body := fmt.Sprintf(`{"request_id":"req-manage","context_id":%q,"decisions":[]}`, response.ContextID)
+	require.Equal(t, http.StatusOK, confirmStart(t, env, "trader-manage", body))
+	lifecycle, err := env.s.store.PositionManagement().GetLifecycle(lifecycleID)
+	require.NoError(t, err)
+	require.NotNil(t, lifecycle)
+	revisionBefore := lifecycle.Revision
+
+	callManagement := func(body string) int {
+		w := callHandlerAs(t, env.s.handlePositionManagement, authorityAPIUser, http.MethodPost,
+			"/api/traders/trader-manage/positions/"+lifecycleID+"/management", body,
+			gin.Params{{Key: "id", Value: "trader-manage"}, {Key: "lifecycle", Value: lifecycleID}})
+		return w.Code
+	}
+
+	// A one-hour no-touch is stored on the lifecycle.
+	until := time.Now().Add(time.Hour).UnixMilli()
+	assert.Equal(t, http.StatusOK, callManagement(fmt.Sprintf(
+		`{"request_id":"m1","restriction":"no_touch","until":%d,"expected_revision":%d}`, until, revisionBefore)))
+	lifecycle, err = env.s.store.PositionManagement().GetLifecycle(lifecycleID)
+	require.NoError(t, err)
+	assert.Equal(t, store.LifecycleRestrictionNoTouch, lifecycle.Restriction)
+	assert.Equal(t, until, lifecycle.RestrictionUntil)
+	assert.True(t, lifecycle.RestrictionActive(time.Now().UnixMilli()))
+	assert.Equal(t, revisionBefore+1, lifecycle.Revision)
+
+	// A lift against a stale revision is refused.
+	assert.Equal(t, http.StatusConflict, callManagement(
+		`{"request_id":"m2","restriction":"none","expected_revision":1}`))
+
+	// The lift re-reads the position and bumps the revision again.
+	assert.Equal(t, http.StatusOK, callManagement(fmt.Sprintf(
+		`{"request_id":"m3","restriction":"none","expected_revision":%d}`, lifecycle.Revision)))
+	lifecycle, err = env.s.store.PositionManagement().GetLifecycle(lifecycleID)
+	require.NoError(t, err)
+	assert.Equal(t, store.LifecycleRestrictionNone, lifecycle.Restriction)
+	assert.Equal(t, revisionBefore+2, lifecycle.Revision, "an old plan made against the old revision stays dead")
+	env.s.traderManager.RemoveTrader("trader-manage")
+}

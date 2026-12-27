@@ -774,7 +774,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
 				if protection, err := manager.PositionProtection(symbol, side); err == nil &&
 					protection.StopLoss > 0 && protection.CoverageValid {
-					if err := at.adoptManualPosition(symbol, side, pos); err != nil {
+					if err := at.adoptManualPosition(symbol, side, pos, protection); err != nil {
 						at.logWarnf("⚠️ Manual position adoption skipped for %s %s: %v", side, symbol, err)
 					} else {
 						own = true
