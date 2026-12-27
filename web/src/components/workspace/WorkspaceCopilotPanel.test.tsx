@@ -301,8 +301,8 @@ describe('WorkspaceCopilotPanel', () => {
     expect(
       fetchMock.mock.calls.some(
         ([url, init]) =>
-          url === '/api/agent/chat' &&
-          JSON.parse(String(init?.body ?? '{}')).message === '/clear'
+          url === '/api/agent/session?session_version=0' &&
+          init?.method === 'DELETE'
       )
     ).toBe(true)
   })
@@ -1150,7 +1150,16 @@ describe('WorkspaceCopilotPanel', () => {
         new Response(JSON.stringify({ error: 'server down' }), { status: 500 })
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ response: 'cleared' }), { status: 200 })
+        new Response(
+          JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ cleared: true, session_version: 1, cancelled_tasks: 0 }),
+          { status: 200 }
+        )
       )
     vi.stubGlobal('fetch', fetchMock)
     renderPanel()
@@ -1168,12 +1177,10 @@ describe('WorkspaceCopilotPanel', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
 
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
-    const clearBodies = fetchMock.mock.calls
-      .filter(([url]) => url === '/api/agent/chat')
-      .map(([, init]) => JSON.parse(String(init.body)))
-    expect(clearBodies).toEqual([
-      { message: '/clear', lang: 'en' },
-      { message: '/clear', lang: 'en' },
-    ])
+    const clearCalls = fetchMock.mock.calls.filter(
+      ([url]) => url === '/api/agent/session?session_version=0'
+    )
+    expect(clearCalls).toHaveLength(1)
+    expect(clearCalls[0][1]?.method).toBe('DELETE')
   })
 })

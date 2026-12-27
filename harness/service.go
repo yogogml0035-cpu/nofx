@@ -170,6 +170,11 @@ func (s *Service) AckEvents(ctx context.Context, taskID string, attempt int, seq
 	return s.store.AckEvents(ctx, taskID, attempt, seqs)
 }
 
+// PruneAckedEvents removes acknowledged events from the Harness volume.
+func (s *Service) PruneAckedEvents(ctx context.Context, taskID string, attempt int, throughSeq int64) (int64, error) {
+	return s.store.PruneAckedEvents(ctx, taskID, attempt, throughSeq)
+}
+
 // RecordProtocolReject persists a recoverable protocol rejection.
 func (s *Service) RecordProtocolReject(ctx context.Context, r ProtocolReject) error {
 	return s.store.RecordProtocolReject(ctx, r)
@@ -330,13 +335,8 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	if !s.roleAllowed(task.Role) {
 		return ToolResult{}, false, ErrActionNotExecutable
 	}
-	if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
-		return ToolResult{}, false, ErrActionNotExecutable
-	}
-	if !task.Deadline.After(s.now().UTC()) {
-		return ToolResult{}, false, ErrActionNotExecutable
-	}
-
+	// A call that already committed keeps its proven result even after the
+	// cancel mark; only a new grant is fenced.
 	existing, err := s.store.GetToolCall(ctx, req.TaskID, req.Attempt, req.CallID)
 	if err == nil {
 		if existing.Name != req.Name || existing.Args != string(req.Params) {
@@ -348,10 +348,19 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 			}
 			return ToolResult{CallID: req.CallID, OK: false, Error: "stored tool result missing"}, true, nil
 		}
+		if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
+			return ToolResult{}, false, ErrActionNotExecutable
+		}
 		return ToolResult{}, false, ErrAcceptanceUnknown
 	}
 	if !errors.Is(err, ErrToolCallNotFound) {
 		return ToolResult{}, false, err
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
+		return ToolResult{}, false, ErrActionNotExecutable
+	}
+	if !task.Deadline.After(s.now().UTC()) {
+		return ToolResult{}, false, ErrActionNotExecutable
 	}
 
 	now := s.now().UTC()

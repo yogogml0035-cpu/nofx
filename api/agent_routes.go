@@ -1,8 +1,12 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"nofx/agent"
+	"nofx/harness"
+	"nofx/store"
 
 	"github.com/gin-gonic/gin"
 )
@@ -27,9 +31,139 @@ func (s *Server) RegisterAgentHandler(h *agent.WebHandler) {
 
 	s.router.POST("/api/agent/chat", s.authMiddleware(), wrapAuthed(h.HandleChat))
 	s.router.POST("/api/agent/chat/stream", s.authMiddleware(), wrapAuthed(h.HandleChatStream))
+
+	// Assistant task routes (09). The subscription UI is 16; proposals are 17.
+	s.router.POST("/api/agent/tasks", s.authMiddleware(), wrapAuthed(h.HandleCreateTask))
+	s.router.GET("/api/agent/session", s.authMiddleware(), wrapAuthed(h.HandleGetSession))
+	s.router.GET("/api/agent/tasks/:id/events", s.authMiddleware(), wrapAuthed(h.HandleGetTaskEvents))
+	s.router.POST("/api/agent/tasks/:id/cancel", s.authMiddleware(), wrapAuthed(h.HandleCancelTask))
+	s.router.DELETE("/api/agent/session", s.authMiddleware(), wrapAuthed(h.HandleClearSession))
+
 	s.router.POST("/api/agent/proposals/:id/confirm", s.authMiddleware(), wrapAuthed(h.HandleConfirmProposal))
 	s.router.POST("/api/agent/proposals/:id/cancel", s.authMiddleware(), wrapAuthed(h.HandleCancelProposal))
 	// Public endpoints — read-only market data
 	s.router.GET("/api/agent/health", gin.WrapF(h.HandleHealth))
 	s.router.GET("/api/agent/tickers", gin.WrapF(h.HandleTickers))
+}
+
+// newAgentTaskHarnessConfig wires the business task store into the mTLS
+// internal protocol. Tool execution and credential issue stay unconfigured
+// (501) for 17/18.
+func newAgentTaskHarnessConfig(st *store.Store) HarnessInternalConfig {
+	if st == nil {
+		return HarnessInternalConfig{}
+	}
+	tasks := st.AgentTask()
+	return HarnessInternalConfig{
+		Tasks:  &agentTaskHarnessStore{tasks: tasks},
+		Events: &agentTaskEventSink{tasks: tasks},
+	}
+}
+
+type agentTaskHarnessStore struct {
+	tasks *store.AgentTaskStore
+}
+
+func (a *agentTaskHarnessStore) GetTask(ctx context.Context, taskID string) (HarnessTaskRecord, error) {
+	task, err := a.tasks.GetTask(ctx, taskID)
+	if err != nil {
+		return HarnessTaskRecord{}, harness.ErrTaskNotFound
+	}
+	return harnessTaskRecord(task), nil
+}
+
+func (a *agentTaskHarnessStore) PutTask(ctx context.Context, rec HarnessTaskRecord) error {
+	generation, err := a.tasks.CurrentGeneration(ctx, rec.UserID, rec.Channel)
+	if err != nil {
+		return err
+	}
+	_, _, err = a.tasks.CreateTask(ctx, store.CreateAgentTaskRequest{
+		ID: rec.TaskID, UserID: rec.UserID, Channel: rec.Channel,
+		SessionGeneration: generation, RequestID: "harness-accept:" + rec.TaskID,
+		RequestDigest: rec.Digest, Role: string(rec.Role), InputJSON: "{}",
+		Deadline: rec.Deadline,
+	})
+	if errors.Is(err, store.ErrAgentTaskRequestConflict) {
+		return harness.ErrTaskConflict
+	}
+	return err
+}
+
+func harnessTaskRecord(task store.AgentTask) HarnessTaskRecord {
+	return HarnessTaskRecord{
+		TaskID: task.ID, Attempt: 1, Digest: task.RequestDigest,
+		Role: harness.TaskRole(task.Role), UserID: task.UserID, Channel: task.Channel,
+		Deadline: task.DeadlineAt, Status: harnessTaskStatus(task.Status),
+		CancelRequested: task.CancelRequested, Cleared: task.Cleared,
+		Identity: harness.Identity{Service: harness.ServiceBackend, Subject: task.UserID},
+	}
+}
+
+func harnessTaskStatus(status string) harness.TaskStatus {
+	switch status {
+	case store.AgentTaskQueued:
+		return harness.TaskAccepted
+	case store.AgentTaskRunning:
+		return harness.TaskRunning
+	case store.AgentTaskCompleted:
+		return harness.TaskCompleted
+	case store.AgentTaskFailed:
+		return harness.TaskFailed
+	case store.AgentTaskInterrupted:
+		return harness.TaskInterrupted
+	case store.AgentTaskCancelled:
+		return harness.TaskCancelled
+	default:
+		return harness.TaskAccepted
+	}
+}
+
+type agentTaskEventSink struct {
+	tasks *store.AgentTaskStore
+}
+
+func (a *agentTaskEventSink) ReturnEvent(ctx context.Context, event harness.Event) (int64, error) {
+	appendEvent, duplicate, err := a.tasks.AppendTaskEvent(ctx, store.AppendAgentTaskEvent{
+		TaskID: event.TaskID, Attempt: event.Attempt, SourceSeq: event.Seq,
+		Type: event.Type, Payload: string(event.Payload),
+	})
+	if err != nil {
+		return 0, mapAgentTaskEventError(err)
+	}
+	_ = duplicate
+	return appendEvent.Seq, nil
+}
+
+func mapAgentTaskEventError(err error) error {
+	if err == nil {
+		return nil
+	}
+	code := "TASK_EVENT_REJECTED"
+	switch {
+	case errors.Is(err, store.ErrAgentTaskNotFound):
+		code = "TASK_NOT_FOUND"
+	case errors.Is(err, store.ErrAgentTaskAttemptConflict):
+		code = "TASK_ATTEMPT_CONFLICT"
+	case errors.Is(err, store.ErrAgentTaskTerminal):
+		code = "TASK_TERMINAL"
+	case errors.Is(err, store.ErrAgentTaskCancelled):
+		code = "TASK_CANCELLED"
+	case errors.Is(err, store.ErrAgentTaskCleared):
+		code = "TASK_CLEARED"
+	case errors.Is(err, store.ErrAgentTaskStaleGeneration):
+		code = "SESSION_EXPIRED"
+	case errors.Is(err, store.ErrAgentTaskDeadline):
+		code = "TASK_DEADLINE_EXCEEDED"
+	case errors.Is(err, store.ErrAgentTaskRetentionBytes):
+		code = "EVENT_RETENTION_BYTES"
+	case errors.Is(err, store.ErrAgentTaskRetention):
+		code = "EVENT_RETENTION_AGE"
+	case errors.Is(err, store.ErrAgentTaskSeqConflict):
+		code = "EVENT_SEQ_CONFLICT"
+	case errors.Is(err, store.ErrAgentTaskInvalidTask):
+		code = "INVALID_EVENT"
+	}
+	return &harness.ProtocolError{
+		Code: code, Message: err.Error(), Recoverable: code == "EVENT_SEQ_CONFLICT",
+	}
 }

@@ -398,6 +398,26 @@ func (s *Store) AckEvents(ctx context.Context, taskID string, attempt int, seqs 
 	return res.RowsAffected()
 }
 
+// PruneAckedEvents deletes acknowledged events from the Harness reasoning
+// volume. The backend owns the durable copy after the ack, so keeping the rows
+// here would only grow the volume without adding a recovery path.
+func (s *Store) PruneAckedEvents(ctx context.Context, taskID string, attempt int, throughSeq int64) (int64, error) {
+	if taskID == "" {
+		return 0, errors.New("harness: event task_id is required")
+	}
+	if attempt <= 0 {
+		return 0, errors.New("harness: event attempt must be positive")
+	}
+	res, err := s.db.ExecContext(ctx, `
+		DELETE FROM events
+		WHERE task_id = ? AND attempt = ? AND delivered = 1 AND seq <= ?`,
+		taskID, attempt, throughSeq)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // BeginStep persists the dispatch marker before the upstream call.
 func (s *Store) BeginStep(ctx context.Context, step Step) (Step, StepStart, error) {
 	if step.TaskID == "" {

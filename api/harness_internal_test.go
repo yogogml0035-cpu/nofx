@@ -56,9 +56,9 @@ type fakeHarnessEventSink struct {
 	events []harness.Event
 }
 
-func (f *fakeHarnessEventSink) ReturnEvent(_ context.Context, event harness.Event) error {
+func (f *fakeHarnessEventSink) ReturnEvent(_ context.Context, event harness.Event) (int64, error) {
 	f.events = append(f.events, event)
-	return nil
+	return event.Seq, nil
 }
 
 type harnessTestEnv struct {
