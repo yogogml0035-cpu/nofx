@@ -11,6 +11,8 @@ PORT_BASE="${NOFX_ISO_PORT_BASE:-18880}"
 
 export NOFX_ISO_TICKET="$TICKET"
 export NOFX_ISO_PROJECT="$PROJECT"
+export NOFX_ISO_PORT_BASE="$PORT_BASE"
+export NOFX_ISO_PG_DB="nofx_uhta_$TICKET"
 export NOFX_ISO_FRONTEND_PORT="${NOFX_ISO_FRONTEND_PORT:-$((PORT_BASE + 8))}"
 export NOFX_ISO_BACKEND_PORT="${NOFX_ISO_BACKEND_PORT:-$PORT_BASE}"
 export NOFX_ISO_BACKEND_TLS_PORT="${NOFX_ISO_BACKEND_TLS_PORT:-$((PORT_BASE + 3))}"
@@ -48,6 +50,19 @@ port_in_use() {
 	lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
 }
 
+project_exists() {
+	[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]
+}
+
+port_owner_is_project() {
+	owners="$(docker ps -q --filter "publish=$1")"
+	[ -n "$owners" ] || return 1
+	for cid in $owners; do
+		[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$cid" 2>/dev/null)" = "$PROJECT" ] || return 1
+	done
+	return 0
+}
+
 require_ports_free() {
 	for port in "$NOFX_ISO_FRONTEND_PORT" "$NOFX_ISO_BACKEND_PORT" \
 		"$NOFX_ISO_BACKEND_TLS_PORT" "$NOFX_ISO_HARNESS_PORT" \
@@ -55,7 +70,11 @@ require_ports_free() {
 		case "$port" in
 			8888|1188|8787) die "port $port belongs to a standing stack" ;;
 		esac
-		port_in_use "$port" && die "port $port is already in use; choose another NOFX_ISO_PORT_BASE"
+		port_in_use "$port" || continue
+		if project_exists && port_owner_is_project "$port"; then
+			continue
+		fi
+		die "port $port is already in use; choose another NOFX_ISO_PORT_BASE"
 	done
 	return 0
 }

@@ -9,13 +9,23 @@ stacks' volumes.
 ## Start
 
 ```sh
-./scripts/iso/up.sh 06 18880
+./scripts/iso/up.sh <ticket> <port-base>
 ```
 
-`06` is the ticket and `18880` is the port block base. `up.sh` generates test
-certificates and secrets into `scratch/iso/06/` (gitignored), builds the four
-images, starts the stack and waits for health. The backend image is a **test
-build** (`-tags test`) so the E18 hooks exist; never deploy it.
+`<ticket>` is the ticket tag and `<port-base>` is the port block base. Every
+ticket gets its own Compose project `nofx-iso-<ticket>` and database
+`nofx_uhta_<ticket>`. `common.sh` exports `NOFX_ISO_PROJECT` and
+`NOFX_ISO_PG_DB` from the tag, and `up.sh` is the supported way to claim a
+slot. `NOFX_ISO_PG_DB` must stay `nofx_uhta_<ticket>` so the Postgres service,
+its healthcheck, the backend `DB_NAME` and the init script agree.
+
+`up.sh` generates test certificates and secrets into
+`scratch/iso/<ticket>/` (gitignored), builds the four images, starts the stack
+and waits for health. The backend image is a **test build** (`-tags test`) so
+the fault-injection stubs are linked, but ticket 15 has not wired the three
+protection-replacement call sites yet. Until then `inject.sh e18-*` only proves
+the env reaches the test-build backend; the exit behaviour is proven by
+`go test -tags test ./faultinject`. Never deploy it.
 
 URLs for the 06 block:
 
@@ -26,7 +36,7 @@ URLs for the 06 block:
 | backend mTLS | `https://127.0.0.1:18883` |
 | Harness mTLS | `https://127.0.0.1:18884` |
 | fake upstream | `http://127.0.0.1:18881` |
-| PostgreSQL | `127.0.0.1:18882`, db `nofx_uhta_06`, test db `nofx_uhta_06_test` |
+| PostgreSQL | `127.0.0.1:18882`, db `nofx_uhta_<ticket>`, test db `nofx_uhta_<ticket>_test` (06: `nofx_uhta_06` / `nofx_uhta_06_test`) |
 
 To seed a browser user, set `NOFX_ISO_EMAIL` and `NOFX_ISO_PASSWORD` before
 `up.sh`, or run `scripts/iso/seed.sh` after it. `seed.sh` writes the login
@@ -101,7 +111,7 @@ Writes `scratch/iso/06/evidence/capture-<utc>/`:
 
 ```sh
 ./scripts/iso/clean.sh          # containers, network, volumes, project images
-./scripts/iso/clean.sh --purge   # also data, harness DB, certs, generated env files
+./scripts/iso/clean.sh --purge   # also data, harness DB, certs, generated env files and token
 ```
 
 `clean.sh` refuses any project not named `nofx-iso-*`, removes each resource by
@@ -130,6 +140,10 @@ requests a slot by choosing an unused base and running:
 ./scripts/iso/up.sh <ticket> <port-base>
 ```
 
+Re-running `up.sh` for an existing ticket is idempotent: the same project is
+brought up and reported healthy. A port held by a different project still
+fails.
+
 Suggested allocation: 06 `18880`, 20 `18890`, 31 `18900`, 32 `18910`,
 34 `18920`, 35 `18930`. Keep the allocation in the ticket's evidence.
 
@@ -142,12 +156,15 @@ Suggested allocation: 06 `18880`, 20 `18890`, 31 `18900`, 32 `18910`,
 | Network | `nofx-iso-06-net` | project-prefixed |
 | Volume | `nofx-iso-06_pgdata` | project-prefixed |
 | Images | `nofx-iso-06-{backend,frontend,harness,fake}:dev` | project-prefixed |
-| Database | `nofx_uhta_06` / `nofx_uhta_06_test` | `nofx_uhta_<ticket>` |
+| Database | `nofx_uhta_06` / `nofx_uhta_06_test` | `nofx_uhta_<ticket>` / `nofx_uhta_<ticket>_test`; `NOFX_ISO_PG_DB` is exported by `common.sh` |
 | Data/certs | `scratch/iso/06/{data,harness,logs,certs}` | `scratch/iso/<ticket>/...` |
 
 ## Environment contract
 
 `up.sh` writes `backend.env` and `harness.env`; neither is committed.
+`common.sh` exports `NOFX_ISO_PG_DB=nofx_uhta_<ticket>`; the compose file uses
+it for `POSTGRES_DB` and the healthcheck, and `up.sh` writes the same value to
+`backend.env`.
 
 Backend (`nofx` service):
 

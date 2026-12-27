@@ -45,7 +45,7 @@ probe() {
 	response="$(curl -s -w '\n%{http_code}' "$@")"
 	code="$(printf '%s\n' "$response" | tail -n 1)"
 	body="$(printf '%s\n' "$response" | sed '$d')"
-	jq -n --arg body "$body" --arg code "$code" '{body:($body|try fromjson catch .),http_code:($code|tonumber)}'
+	jq -n --arg body "$body" --arg code "$code" '{body:($body|try fromjson catch $body),http_code:($code|tonumber)}'
 }
 {
 	echo '{"model_probe":'
@@ -62,7 +62,7 @@ curl -s "http://127.0.0.1:$NOFX_ISO_FAKE_PORT/counts" > "$OUT/upstream-counts.js
 curl -s "http://127.0.0.1:$NOFX_ISO_FAKE_PORT/requests?limit=200" > "$OUT/upstream-requests.json"
 
 if [ -n "${NOFX_ISO_TOKEN:-}" ]; then
-	curl -s -w '\n{"http_code":%{http_code}}' -H "Authorization: Bearer $NOFX_ISO_TOKEN" \
+	probe -H "Authorization: Bearer $NOFX_ISO_TOKEN" \
 		"http://127.0.0.1:$NOFX_ISO_FRONTEND_PORT/api/workspace/recovery" > "$OUT/recovery.json"
 else
 	echo '{"error":"NOFX_ISO_TOKEN not set; recovery endpoint not called"}' > "$OUT/recovery.json"
