@@ -70,6 +70,9 @@ type StepRequest struct {
 	Kind    StepKind
 	Request *mcp.Request
 	OnChunk func(string)
+	// OnEvent receives raw protocol deltas for a stream step. When set, the
+	// caller must implement EventModelCaller.
+	OnEvent mcp.StreamObserver
 }
 
 // StepResult is the proven outcome of a step.
@@ -88,6 +91,13 @@ type ModelCaller interface {
 // StreamModelCaller is the optional streaming surface with full usage detail.
 type StreamModelCaller interface {
 	CallWithRequestStreamFull(ctx context.Context, req *mcp.Request, onChunk func(string)) (*mcp.LLMResponse, error)
+}
+
+// EventModelCaller is the optional streaming surface that also yields raw
+// protocol deltas. Stream events are built from these deltas, never from the
+// cumulative callback.
+type EventModelCaller interface {
+	CallWithRequestStreamEvents(ctx context.Context, req *mcp.Request, onChunk func(string), onEvent mcp.StreamObserver) (*mcp.LLMResponse, error)
 }
 
 var (
