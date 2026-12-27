@@ -236,6 +236,12 @@ function renderPage() {
   )
 }
 
+function queryDirtyIndicator() {
+  return screen.queryByText(
+    h.language === 'en' ? /●\s*Unsaved/ : /●\s*未保存/
+  )
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   h.language = 'en'
@@ -283,6 +289,16 @@ describe('StrategyStudioPage market reference', () => {
     )
   })
 
+  it('marks the page dirty when a reference selection changes', async () => {
+    vi.stubGlobal('fetch', mockFetchHandlers({ strategies: [userStrategy] }))
+
+    renderPage()
+    await screen.findByText('My Custom Strategy')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Top Gainers' }))
+
+    expect(queryDirtyIndicator()).toBeInTheDocument()
+  })
+
   it('expands an unselected item without saving or marking dirty', async () => {
     const fetchMock = mockFetchHandlers({ strategies: [userStrategy] })
     vi.stubGlobal('fetch', fetchMock)
@@ -292,7 +308,7 @@ describe('StrategyStudioPage market reference', () => {
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
 
     expect(await screen.findByText('BTC_USDT')).toBeInTheDocument()
-    expect(screen.queryByText('Unsaved')).not.toBeInTheDocument()
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
     const writes = fetchMock.mock.calls.filter(([, init]) => {
       const method = (init?.method || 'GET').toUpperCase()
       return method === 'PUT' || method === 'POST'
@@ -318,7 +334,7 @@ describe('StrategyStudioPage market reference', () => {
     expect(screen.getByText('市场参考')).toBeInTheDocument()
     expect(screen.getByText('BTC_USDT')).toBeInTheDocument()
     expect(dataApi.getMarketReference).toHaveBeenCalledTimes(1)
-    expect(screen.queryByText('Unsaved')).not.toBeInTheDocument()
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
     const writes = fetchMock.mock.calls.filter(([, init]) => {
       const method = (init?.method || 'GET').toUpperCase()
       return method === 'PUT' || method === 'POST'
@@ -336,7 +352,7 @@ describe('StrategyStudioPage market reference', () => {
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
 
     expect(await screen.findByText('BTC_USDT')).toBeInTheDocument()
-    expect(screen.queryByText('Unsaved')).not.toBeInTheDocument()
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Save$/ })).not.toBeInTheDocument()
   })
 
