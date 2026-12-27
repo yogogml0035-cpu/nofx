@@ -12,18 +12,18 @@ import (
 // - news 仅传 coin 不传 query（query 任何取值实测全空）
 // - 一次拉满 50（探针实测可用），按请求切片，缓存不按 limit 分键
 const (
-	overviewTTL       = 5 * time.Minute
-	newsTTL           = 15 * time.Minute
-	coinNewsTTL       = 10 * time.Minute
-	gateAnncsTTL      = 10 * time.Minute
-	techAnalysisTTL   = 5 * time.Minute
-	liqHeatmapTTL     = 5 * time.Minute
-	hotTopicsTTL      = 5 * time.Minute
-	mentionBurstTTL   = 5 * time.Minute
-	moveReportsTTL    = 5 * time.Minute
-	macroTTL          = 30 * time.Minute
-	institutionalTTL  = 30 * time.Minute
-	reservesTTL       = 15 * time.Minute
+	overviewTTL      = 5 * time.Minute
+	newsTTL          = 15 * time.Minute
+	coinNewsTTL      = 10 * time.Minute
+	gateAnncsTTL     = 10 * time.Minute
+	techAnalysisTTL  = 5 * time.Minute
+	liqHeatmapTTL    = 5 * time.Minute
+	hotTopicsTTL     = 5 * time.Minute
+	mentionBurstTTL  = 5 * time.Minute
+	moveReportsTTL   = 5 * time.Minute
+	macroTTL         = 30 * time.Minute
+	institutionalTTL = 30 * time.Minute
+	reservesTTL      = 15 * time.Minute
 
 	newsTool          = "news_feed_search_news"
 	announcementsTool = "news_feed_get_exchange_announcements"
@@ -164,21 +164,38 @@ func (c *Client) newSentimentEntry(coin string) *cacheEntry[Sentiment] {
 
 // MarketOverview 市场总览（TTL 5min；含恐惧贪婪字段）
 func (c *Client) MarketOverview(ctx context.Context) (*MarketOverview, error) {
-	v, _, err := c.overview.get(ctx)
+	snap, err := c.OverviewSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ov := v
+	ov := snap.Value
 	return &ov, nil
 }
 
 // FearGreed 恐惧贪婪（从 overview 缓存切片，零额外上游调用）；
 // change_24h 由进程内 25h 历史环派生，冷启动不足 24h 为 null。
 func (c *Client) FearGreed(ctx context.Context) (*FearGreed, error) {
-	v, _, err := c.overview.get(ctx)
+	snap, err := c.FearGreedSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
+	fg := snap.Value
+	return &fg, nil
+}
+
+// OverviewSnapshot returns the cached overview with its fetch time and TTL.
+func (c *Client) OverviewSnapshot(ctx context.Context) (Snapshot[MarketOverview], error) {
+	return snapshot(ctx, c.overview)
+}
+
+// FearGreedSnapshot returns the derived fear & greed view with the overview's
+// fetch time and TTL.
+func (c *Client) FearGreedSnapshot(ctx context.Context) (Snapshot[FearGreed], error) {
+	snap, err := c.OverviewSnapshot(ctx)
+	if err != nil {
+		return Snapshot[FearGreed]{}, err
+	}
+	v := snap.Value
 	fg := FearGreed{
 		Value:     v.FearGreedIndex,
 		Label:     v.FearGreedLabel,
@@ -190,15 +207,16 @@ func (c *Client) FearGreed(ctx context.Context) (*FearGreed, error) {
 	if t, ok := c.fgHistory.first(); ok {
 		fg.FirstSeenAt = &t
 	}
-	return &fg, nil
+	return Snapshot[FearGreed]{Value: fg, At: snap.At, TTL: snap.TTL}, nil
 }
 
 // News BTC 新闻 top limit（上游一次拉满 50，此处切片；limit ≤ 0 返回空）
 func (c *Client) News(ctx context.Context, limit int) ([]NewsItem, error) {
-	v, _, err := c.news.get(ctx)
+	snap, err := c.NewsSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
+	v := snap.Value
 	if limit < 0 {
 		limit = 0
 	}
@@ -210,10 +228,11 @@ func (c *Client) News(ctx context.Context, limit int) ([]NewsItem, error) {
 
 // Announcements 市场级公告/标题 top limit
 func (c *Client) Announcements(ctx context.Context, limit int) ([]NewsItem, error) {
-	v, _, err := c.anncs.get(ctx)
+	snap, err := c.AnnouncementsSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
+	v := snap.Value
 	if limit < 0 {
 		limit = 0
 	}
@@ -225,12 +244,35 @@ func (c *Client) Announcements(ctx context.Context, limit int) ([]NewsItem, erro
 
 // SocialSentiment 社交情绪（coin 必传，已规范化；按 coin 分键缓存）
 func (c *Client) SocialSentiment(ctx context.Context, coin string) (*Sentiment, error) {
-	v, _, err := c.sentiment.entry(coin).get(ctx)
+	snap, err := c.SentimentSnapshot(ctx, coin)
 	if err != nil {
 		return nil, err
 	}
-	s := v
+	s := snap.Value
 	return &s, nil
+}
+
+// NewsSnapshot returns the cached BTC news list with its fetch time and TTL.
+func (c *Client) NewsSnapshot(ctx context.Context) (Snapshot[[]NewsItem], error) {
+	return snapshot(ctx, c.news)
+}
+
+// AnnouncementsSnapshot returns the cached market announcements with their
+// fetch time and TTL.
+func (c *Client) AnnouncementsSnapshot(ctx context.Context) (Snapshot[[]NewsItem], error) {
+	return snapshot(ctx, c.anncs)
+}
+
+// GateAnnouncementsSnapshot returns the cached Gate official announcements
+// with their fetch time and TTL.
+func (c *Client) GateAnnouncementsSnapshot(ctx context.Context) (Snapshot[[]NewsItem], error) {
+	return snapshot(ctx, c.gateAnncs)
+}
+
+// SentimentSnapshot returns the cached social sentiment for coin with its
+// fetch time and TTL.
+func (c *Client) SentimentSnapshot(ctx context.Context, coin string) (Snapshot[Sentiment], error) {
+	return snapshot(ctx, c.sentiment.entry(NormalizeCoin(coin)))
 }
 
 func (c *Client) newCoinNewsEntry(coin string) *cacheEntry[[]NewsItem] {
@@ -451,10 +493,11 @@ func (c *Client) LiquidationHeatmap(ctx context.Context, coin string, currentPri
 
 // GateAnnouncements returns official Gate exchange announcements (listings, delistings, maintenance).
 func (c *Client) GateAnnouncements(ctx context.Context, limit int) ([]NewsItem, error) {
-	v, _, err := c.gateAnncs.get(ctx)
+	snap, err := c.GateAnnouncementsSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
+	v := snap.Value
 	if limit < 0 {
 		limit = 0
 	}
@@ -467,10 +510,11 @@ func (c *Client) GateAnnouncements(ctx context.Context, limit int) ([]NewsItem, 
 // HotTopics returns the top 4h synthesized social discussion themes for coin (direction, influence, sentiment).
 func (c *Client) HotTopics(ctx context.Context, coin string, limit int) ([]HotTopic, error) {
 	coin = NormalizeCoin(coin)
-	v, _, err := c.hotTopics.entry(coin).get(ctx)
+	snap, err := c.HotTopicsSnapshot(ctx, coin)
 	if err != nil {
 		return nil, err
 	}
+	v := snap.Value
 	if limit <= 0 || limit > len(v) {
 		limit = len(v)
 	}
@@ -480,12 +524,24 @@ func (c *Client) HotTopics(ctx context.Context, coin string, limit int) ([]HotTo
 // MentionBurst returns 24h multi-platform social mention surge metrics for coin.
 func (c *Client) MentionBurst(ctx context.Context, coin string) (*MentionBurst, error) {
 	coin = NormalizeCoin(coin)
-	v, _, err := c.mentionBurst.entry(coin).get(ctx)
+	snap, err := c.MentionBurstSnapshot(ctx, coin)
 	if err != nil {
 		return nil, err
 	}
-	out := v
+	out := snap.Value
 	return &out, nil
+}
+
+// HotTopicsSnapshot returns the cached social hot topics for coin with their
+// fetch time and TTL.
+func (c *Client) HotTopicsSnapshot(ctx context.Context, coin string) (Snapshot[[]HotTopic], error) {
+	return snapshot(ctx, c.hotTopics.entry(NormalizeCoin(coin)))
+}
+
+// MentionBurstSnapshot returns the cached mention anomaly for coin with its
+// fetch time and TTL.
+func (c *Client) MentionBurstSnapshot(ctx context.Context, coin string) (Snapshot[MentionBurst], error) {
+	return snapshot(ctx, c.mentionBurst.entry(NormalizeCoin(coin)))
 }
 
 // MarketMoveReports returns recent 15m/short-window price-move attribution reports explaining why price moved.
@@ -503,12 +559,18 @@ func (c *Client) MarketMoveReports(ctx context.Context, coin string, limit int) 
 
 // MacroContext returns key US macro indicators and upcoming high-impact release calendar (CPI/PPI/FOMC/NFP).
 func (c *Client) MacroContext(ctx context.Context) (*MacroContext, error) {
-	v, _, err := c.macro.get(ctx)
+	snap, err := c.MacroContextSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := v
+	out := snap.Value
 	return &out, nil
+}
+
+// MacroContextSnapshot returns the cached macro context with its fetch time
+// and TTL.
+func (c *Client) MacroContextSnapshot(ctx context.Context) (Snapshot[MacroContext], error) {
+	return snapshot(ctx, c.macro)
 }
 
 // InstitutionalMetrics returns BTC/ETH ETF and CFTC institutional flow metrics (only valid for BTC/ETH).
@@ -531,13 +593,20 @@ func (c *Client) InstitutionalMetrics(ctx context.Context, coin string) (*Instit
 // ExchangeReserves returns Gate's reserve balance and 24h/7d/30d inflow/outflow trends for an asset.
 func (c *Client) ExchangeReserves(ctx context.Context, coin string) (*ExchangeReserves, error) {
 	coin = NormalizeCoin(coin)
-	v, _, err := c.exchReserves.entry(coin).get(ctx)
+	snap, err := c.ExchangeReservesSnapshot(ctx, coin)
 	if err != nil {
 		return nil, err
 	}
+	v := snap.Value
 	if v.Asset == "" && v.ReserveAmount == 0 && v.Change24h == 0 {
 		return nil, nil
 	}
 	out := v
 	return &out, nil
+}
+
+// ExchangeReservesSnapshot returns the cached exchange reserves for coin with
+// its fetch time and TTL.
+func (c *Client) ExchangeReservesSnapshot(ctx context.Context, coin string) (Snapshot[ExchangeReserves], error) {
+	return snapshot(ctx, c.exchReserves.entry(NormalizeCoin(coin)))
 }

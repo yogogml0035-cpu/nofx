@@ -102,3 +102,41 @@ func TestSymbolInfoFromContractKeepsFractionalOrderSizeMinimum(t *testing.T) {
 		t.Errorf("sz_decimals = %v, want order_size_min 0.1", info.SzDecimals)
 	}
 }
+
+// 参考源必须在折叠成零之前保留有效标记：缺 ticker、解析失败和真实零是三种不同状态。
+func TestSymbolInfoFromContractTracksValidityBeforeFoldingToZero(t *testing.T) {
+	contract := gateapi.Contract{Name: "BAD_USDT", LeverageMax: "10", OrderSizeMin: "1"}
+
+	info, ok := SymbolInfoFromContract(contract, gateapi.FuturesTicker{}, false)
+	if !ok {
+		t.Fatal("contract without a ticker is still listed")
+	}
+	if info.HasTicker || info.ChangeValid || info.FundingValid || info.VolumeValid {
+		t.Fatalf("missing ticker must leave every validity flag false: %+v", info)
+	}
+
+	info, _ = SymbolInfoFromContract(contract, gateapi.FuturesTicker{
+		Contract: "BAD_USDT", Last: "not-a-number", Volume24hSettle: "n/a",
+		ChangePercentage: "n/a", FundingRate: "0.0001",
+	}, true)
+	if !info.HasTicker || info.ChangeValid || info.VolumeValid {
+		t.Fatalf("unparseable change/volume must be invalid: %+v", info)
+	}
+	if !info.FundingValid || info.FundingRate != 0.0001 {
+		t.Fatalf("valid funding rate must survive: %+v", info)
+	}
+
+	info, _ = SymbolInfoFromContract(contract, gateapi.FuturesTicker{
+		Contract: "BAD_USDT", Last: "1", Volume24hSettle: "0",
+		ChangePercentage: "0", FundingRate: "0",
+	}, true)
+	if !info.ChangeValid || info.Change24hPct != 0 {
+		t.Fatalf("real zero change must stay valid: %+v", info)
+	}
+	if !info.FundingValid || info.FundingRate != 0 {
+		t.Fatalf("real zero funding rate must stay valid: %+v", info)
+	}
+	if !info.VolumeValid || info.Volume24h != 0 {
+		t.Fatalf("real zero volume must stay valid: %+v", info)
+	}
+}
