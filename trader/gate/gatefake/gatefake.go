@@ -115,8 +115,10 @@ func (s *Server) FailIdentity(apiKey string, status int) {
 	s.failIdentity[apiKey] = status
 }
 
-// HoldPositionsRead parks the nth positions read of apiKey, counted from this
-// call, until release is called. reached closes once a request is parked.
+// HoldPositionsRead parks the nth GET /futures/usdt/positions of apiKey, counted
+// from this call, until release is called. reached closes once a request is
+// parked. Only that path counts: the identity proof's account read and every
+// other GET pass through untouched.
 func (s *Server) HoldPositionsRead(apiKey string, nth int) (release func(), reached <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -198,12 +200,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		posUser = uid
 	}
 	fail, failIdentity := s.failIdentity[key]
-	s.positionsReads[key]++
-	read := s.positionsReads[key]
 	var parked *hold
-	if h, ok := s.holds[key]; ok && read == h.after {
-		delete(s.holds, key)
-		parked = h
+	if r.URL.Path == "/api/v4/futures/usdt/positions" {
+		s.positionsReads[key]++
+		if h, ok := s.holds[key]; ok && s.positionsReads[key] == h.after {
+			delete(s.holds, key)
+			parked = h
+		}
 	}
 	s.mu.Unlock()
 

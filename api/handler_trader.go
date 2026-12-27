@@ -1009,6 +1009,10 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 	// launching the loop; if Run fails the goroutine persists runtime_error
 	// instead of leaving a stale is_running=true (A3-06).
 	if err := s.store.Trader().MarkStarted(userID, traderID); err != nil {
+		// A start that never runs must not keep the account: hand the grant back.
+		if revokeErr := s.traderManager.RevokeAuthority(authority, traderID, "start_persist_failed"); revokeErr != nil {
+			logger.Infof("⚠️ Failed to revoke execution of trader %s: %v", traderID, revokeErr)
+		}
 		SafeInternalError(c, "Persist trader running status", err)
 		return
 	}
