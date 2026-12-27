@@ -1,16 +1,70 @@
 package gate
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"nofx/trader/types"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/antihax/optional"
 	"github.com/gate/gateapi-go/v7"
 )
+
+// VerifyAccountIdentity proves which futures funding account this credential
+// controls from fresh signed responses: GET /futures/usdt/accounts names the
+// account and every entry of GET /futures/usdt/positions must agree. Nothing
+// here reads cachedUserID, and the master-account detail endpoint is not a
+// proof: a sub-account is identified by its own id or not at all.
+func (t *GateTrader) VerifyAccountIdentity(ctx context.Context) (types.AccountIdentity, error) {
+	authCtx, cancel := t.signedContext(ctx)
+	defer cancel()
+
+	uid, err := t.resolveUserIDFromFuturesAccount(authCtx)
+	if err != nil || uid <= 0 {
+		return types.AccountIdentity{}, fmt.Errorf("gate identity: the futures account read did not name a user: %w", err)
+	}
+	positions, _, err := t.client.FuturesApi.ListPositions(authCtx, "usdt", nil)
+	if err != nil {
+		return types.AccountIdentity{}, fmt.Errorf("gate identity: the positions read failed: %w", err)
+	}
+	for _, pos := range positions {
+		if pos.User <= 0 {
+			return types.AccountIdentity{}, fmt.Errorf("gate identity: position %s carries no user", pos.Contract)
+		}
+		if pos.User != uid {
+			return types.AccountIdentity{}, fmt.Errorf("gate identity: position %s user %d disagrees with the account user %d", pos.Contract, pos.User, uid)
+		}
+	}
+	environment := t.endpointEnvironment()
+	if environment == "" {
+		return types.AccountIdentity{}, errors.New("gate identity: the endpoint environment cannot be confirmed")
+	}
+	return types.AccountIdentity{
+		Venue:       "gate",
+		Environment: environment,
+		AccountID:   strconv.FormatInt(uid, 10),
+	}, nil
+}
+
+// endpointEnvironment is the host of the APIv4 base path the signed requests
+// actually use. The same account id on another host is another account.
+func (t *GateTrader) endpointEnvironment() string {
+	basePath := strings.TrimRight(t.client.GetConfig().BasePath, "/")
+	if basePath == "" {
+		basePath = "https://api.gateio.ws/api/v4"
+	}
+	parsed, err := url.Parse(basePath)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(parsed.Host)
+}
 
 // balanceCurrency 本金与可用于合约额度的计价币种（钱包总额接口的换算目标、合约的结算币种）
 const balanceCurrency = "USDT"

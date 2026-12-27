@@ -532,6 +532,7 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		return
 	}
 
+	identityWarning := ""
 	{
 		tempTrader, createErr := buildExchangeProbeTrader(exchangeCfg, userID)
 		if createErr != nil {
@@ -553,6 +554,7 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 				logger.Infof("✓ Initial balance of trader %s recorded from the account principal: %.2f %s",
 					traderID, principal, accountAssetForExchange(exchangeCfg.ExchangeType))
 			}
+			identityWarning = s.bindIdentity(c, exchangeCfg, tempTrader)
 		}
 	}
 
@@ -602,6 +604,9 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		startupWarning = describeTraderCreationWarning(req.Name, err)
 	}
 	logger.Infof("🔧 DEBUG: LoadUserTraders completed")
+	if identityWarning != "" {
+		startupWarning = identityWarning
+	}
 
 	if startupWarning == "" {
 		if loadErr := s.traderManager.GetLoadError(traderID); loadErr != nil {
@@ -748,6 +753,14 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	}
 
 	exchangeChanged := req.ExchangeID != "" && req.ExchangeID != existingTrader.ExchangeID
+	identityWarning := ""
+	if exchangeChanged {
+		if ex, exErr := s.store.Exchange().GetByID(userID, req.ExchangeID); exErr == nil && ex != nil {
+			if adapter, buildErr := buildExchangeProbeTrader(ex, userID); buildErr == nil {
+				identityWarning = s.bindIdentity(c, ex, adapter)
+			}
+		}
+	}
 	if req.InitialBalance < 0 {
 		SafeBadRequest(c, "initial_balance must be greater than 0")
 		return
@@ -849,6 +862,8 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		response["start_blocked"] = true
 		response["last_stop_reason"] = lastStopReason
 		response["warning"] = kernel.TraderStartBlockedWarning(requestLanguage(c), lastStopReason)
+	} else if identityWarning != "" {
+		response["warning"] = identityWarning
 	}
 	c.JSON(http.StatusOK, response)
 }
@@ -895,6 +910,15 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 	traderName := traderID
 	if fullCfg != nil && fullCfg.Trader != nil && fullCfg.Trader.Name != "" {
 		traderName = fullCfg.Trader.Name
+	}
+	// The exchange check has to fire before a flagged-running trader is
+	// restored, not only when the load fails.
+	if fullCfg != nil && fullCfg.Exchange != nil && !fullCfg.Exchange.Enabled {
+		SafeBadRequestWithDetails(c, formatTraderStartError(
+			fmt.Sprintf("机器人「%s」关联的交易所账户「%s」目前还没有启用", traderName, exchangeDisplayName(fullCfg.Exchange)),
+			"请前往「设置 > 交易所配置」启用它后，再重新点击启动",
+		), "trader.start.exchange_disabled", mapStringPairs("trader_name", traderName, "exchange_name", exchangeDisplayName(fullCfg.Exchange)))
+		return
 	}
 
 	live, observed, observedHash := s.traderLivePromptContext(userID, traderID)
@@ -967,6 +991,20 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 		return
 	}
 
+	// The load above restores a trader that was still flagged running.
+	if running, _ := trader.GetStatus()["is_running"].(bool); running {
+		c.JSON(http.StatusOK, gin.H{"message": "Trader started"})
+		return
+	}
+
+	// The account's execution right is proven and taken before anything is
+	// persisted or started: a busy or unprovable account leaves the trader stopped.
+	authority, err := s.traderManager.AcquireExecution(c.Request.Context(), s.store, fullCfg.Trader, trader)
+	if err != nil {
+		s.writeExecutionError(c, traderName, err)
+		return
+	}
+
 	// Persist the running state (and clear any previous stop reason, B3-4) before
 	// launching the loop; if Run fails the goroutine persists runtime_error
 	// instead of leaving a stale is_running=true (A3-06).
@@ -974,7 +1012,7 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 		SafeInternalError(c, "Persist trader running status", err)
 		return
 	}
-	go s.runStartedTrader(userID, traderID, trader)
+	go s.runStartedTrader(userID, traderID, trader, authority)
 
 	logger.Infof("✓ Trader %s started", trader.GetName())
 	response := gin.H{"message": "Trader started"}
@@ -987,8 +1025,11 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 // runStartedTrader executes a started trader and persists a stopped state if
 // Run returns an error (for example a grid initialization failure). AI trading
 // Run blocks until Stop and normally returns nil.
-func (s *Server) runStartedTrader(userID, traderID string, trader *trader.AutoTrader) {
+func (s *Server) runStartedTrader(userID, traderID string, trader *trader.AutoTrader, authority *store.ExecutionAuthority) {
 	s.runStartedTraderFunc(userID, traderID, trader.GetName(), trader.Run)
+	if err := s.traderManager.RevokeAuthority(authority, traderID, "run_exited"); err != nil {
+		logger.Infof("⚠️ Failed to revoke execution of trader %s: %v", traderID, err)
+	}
 }
 
 // runStartedTraderFunc is the testable core of runStartedTrader.
@@ -1030,6 +1071,11 @@ func (s *Server) handleStopTrader(c *gin.Context) {
 	// Persist stopped state before signaling so a crash cannot leave the DB running.
 	if err := s.store.Trader().MarkStopped(userID, traderID, store.TraderStopReasonManual); err != nil {
 		logger.Infof("⚠️  Failed to persist stopped state: %v", err)
+	}
+	// Revoke the execution grant before the stop signal: an in-flight decision of
+	// the old instance can then no longer reach the exchange.
+	if err := s.traderManager.RevokeExecution(traderID, store.TraderStopReasonManual); err != nil {
+		logger.Infof("⚠️  Failed to revoke execution: %v", err)
 	}
 
 	// RequestStop is non-blocking: an in-flight AI/exchange call may outlive the

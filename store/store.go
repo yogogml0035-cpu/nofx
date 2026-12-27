@@ -29,6 +29,7 @@ type Store struct {
 	equity         *EquityStore
 	order          *OrderStore
 	grid           *GridStore
+	accountExec    *AccountExecutionStore
 	aiCharge       *AIChargeStore
 	aiUsage        *AIUsageStore
 	traderMemory   *TraderMemoryStore
@@ -172,6 +173,9 @@ func (s *Store) initTables() error {
 	}
 	if err := s.TraderMemory().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize trader memory tables: %w", err)
+	}
+	if err := s.AccountExecution().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize account execution tables: %w", err)
 	}
 	if err := s.RunMigrations(); err != nil {
 		return fmt.Errorf("failed to run database migrations: %w", err)
@@ -393,6 +397,16 @@ func (s *Store) Grid() *GridStore {
 		s.grid = NewGridStore(s.gdb)
 	}
 	return s.grid
+}
+
+// AccountExecution gets per-account autonomous execution authority storage.
+func (s *Store) AccountExecution() *AccountExecutionStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.accountExec == nil {
+		s.accountExec = NewAccountExecutionStore(s.gdb)
+	}
+	return s.accountExec
 }
 
 // AIUsage gets per-call provider usage storage (Item #31 / A8).

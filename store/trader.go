@@ -208,11 +208,26 @@ const (
 	TraderStopReasonExchangeMissing  = "exchange_missing"
 	TraderStopReasonTokenGate        = "token_gate_blocked"
 	TraderStopReasonRuntimeError     = "runtime_error"
+	// TraderStopReasonAccountIdentityUnsupported is written when a flagged-running
+	// trader's adapter cannot prove its account identity and so can never be
+	// granted autonomous execution.
+	TraderStopReasonAccountIdentityUnsupported = "account_identity_unsupported"
 	// TraderStopReasonModelCapabilityReduced is written when a model capability
 	// (window/max output/effort) update would overflow a running trader's
 	// rendered prompt and the user chose the explicit force path.
 	TraderStopReasonModelCapabilityReduced = "model_capability_reduced"
 )
+
+// CountRunningByAccountKey counts every trader flagged running whose exchange
+// configuration maps to the real account. Restore uses it to refuse picking
+// one of several runners on the same account.
+func (s *TraderStore) CountRunningByAccountKey(accountKey string) (int64, error) {
+	var count int64
+	err := s.db.Raw(`SELECT COUNT(*) FROM traders t
+		JOIN exchanges e ON e.id = t.exchange_id AND e.user_id = t.user_id
+		WHERE t.is_running = ? AND e.account_key = ?`, true, accountKey).Scan(&count).Error
+	return count, err
+}
 
 // Update updates trader configuration
 func (s *TraderStore) Update(trader *Trader) error {

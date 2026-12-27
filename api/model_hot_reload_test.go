@@ -8,14 +8,34 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/store"
+	"nofx/trader/gate/gatefake"
 )
+
+// hotReloadGate is the fake the current hot-reload test runs against. Tests
+// are sequential, so one package-level reference is enough.
+var hotReloadGate *gatefake.Server
 
 func newHotReloadEnv(t *testing.T) *Server {
 	t.Helper()
 	s := newModelCapabilityTestServer(t)
+	// The hot-reload suites start flagged-running traders, and a start now has
+	// to prove the real account before it can run. Point the adapter at a
+	// controlled Gate and register the fixture key.
+	fake := gatefake.New()
+	t.Cleanup(fake.Close)
+	hotReloadGate = fake
+	t.Setenv("GATE_API_BASE_PATH", fake.URL)
+	t.Setenv("GATE_WS_URL", fake.WSURL)
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
+	fake.SetAccount("k", 58000903)
+	fake.SetAccount("k2", 58000904)
 	require.NoError(t, s.store.GormDB().Create(&store.Exchange{
 		ID: "exchange-hot", UserID: apiTestUser, Name: "Gate fake", Type: "cex",
 		ExchangeType: "gate", Enabled: true, APIKey: "k", SecretKey: "s",
+	}).Error)
+	require.NoError(t, s.store.GormDB().Create(&store.Exchange{
+		ID: "exchange-hot-2", UserID: apiTestUser, Name: "Gate fake 2", Type: "cex",
+		ExchangeType: "gate", Enabled: true, APIKey: "k2", SecretKey: "s2",
 	}).Error)
 
 	cfg := store.GetDefaultStrategyConfig("zh")
@@ -36,11 +56,15 @@ func createHotModel(t *testing.T, s *Server, id, name, provider string, contextW
 		UpdateColumns(map[string]any{"context_window": contextWindow, "max_output_tokens": maxOutput}).Error)
 }
 
-func createHotTrader(t *testing.T, s *Server, traderID, modelID string) {
+func createHotTrader(t *testing.T, s *Server, traderID, modelID string, exchangeID ...string) {
 	t.Helper()
+	exID := "exchange-hot"
+	if len(exchangeID) > 0 {
+		exID = exchangeID[0]
+	}
 	require.NoError(t, s.store.Trader().Create(&store.Trader{
 		ID: traderID, UserID: apiTestUser, Name: traderID, AIModelID: modelID,
-		ExchangeID: "exchange-hot", StrategyID: "strategy-hot",
+		ExchangeID: exID, StrategyID: "strategy-hot",
 		InitialBalance: 100, ScanIntervalMinutes: 3, IsRunning: false,
 	}))
 }
