@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AgentApiError,
+  cancelAgentTask,
   cancelAgentProposal,
   clearAgentSession,
   confirmAgentProposal,
+  createAgentTask,
+  getAgentSession,
+  getAgentTaskEvents,
   streamAgentChat,
   type AgentStreamEvent,
   isAgentApiError,
@@ -370,7 +374,15 @@ describe('agent API client', () => {
         )
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ response: 'cleared' }), { status: 200 })
+        new Response(JSON.stringify({ session_version: 3, channel: 'web', tasks: [] }), {
+          status: 200,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ session_version: 4, cleared: true, cancelled_tasks: 1 }),
+          { status: 200 }
+        )
       )
     vi.stubGlobal('fetch', fetchMock)
 
@@ -382,9 +394,11 @@ describe('agent API client', () => {
     expect(cancelled.status).toBe('cancelled')
 
     await clearAgentSession('zh', { token: 'jwt-3' })
-    const [url, init] = fetchMock.mock.calls[1]
-    expect(url).toBe('/api/agent/chat')
-    expect(JSON.parse(init.body)).toEqual({ message: '/clear', lang: 'zh' })
+    const [getUrl] = fetchMock.mock.calls[1]
+    expect(getUrl).toBe('/api/agent/session')
+    const [deleteUrl, deleteInit] = fetchMock.mock.calls[2]
+    expect(deleteUrl).toBe('/api/agent/session?session_version=3')
+    expect(deleteInit.method).toBe('DELETE')
   })
 
   it('surfaces a failed clearAgentSession as AgentApiError instead of resolving', async () => {
@@ -402,6 +416,142 @@ describe('agent API client', () => {
     expect(caught).toBeInstanceOf(AgentApiError)
     expect((caught as AgentApiError).status).toBe(500)
     expect((caught as AgentApiError).message).toBe('boom')
+  })
+
+  it('creates a task with the session version and returns the task contract', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            task_id: 'task-1',
+            state: 'queued',
+            session_version: 2,
+          }),
+          { status: 202 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const created = await createAgentTask(
+      {
+        request_id: 'req-1',
+        message: '分析一下',
+        lang: 'zh',
+        session_version: 2,
+        model_id: 'model-1',
+        workspace_context: { view_mode: 'trader', trader_id: 'trader-1' },
+      },
+      { token: 'jwt-1' }
+    )
+
+    expect(created).toEqual({
+      task_id: 'task-1',
+      state: 'queued',
+      session_version: 2,
+    })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/agent/tasks')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({
+      request_id: 'req-1',
+      message: '分析一下',
+      lang: 'zh',
+      session_version: 2,
+      model_id: 'model-1',
+      workspace_context: { view_mode: 'trader', trader_id: 'trader-1' },
+    })
+  })
+
+  it('reads the session and task events with a cursor', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            session_version: 2,
+            channel: 'web',
+            tasks: [
+              {
+                task_id: 'task-1',
+                state: 'running',
+                session_version: 2,
+                cancel_requested: false,
+                last_seq: 3,
+                model_id: 'model-1',
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:01Z',
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            task_id: 'task-1',
+            session_version: 2,
+            state: 'running',
+            cancel_requested: false,
+            last_seq: 3,
+            snapshot_seq: 0,
+            resume_from: 3,
+            events: [
+              {
+                task_id: 'task-1',
+                seq: 4,
+                attempt: 1,
+                source_seq: 4,
+                type: 'delta',
+                payload: '{"text":"hi"}',
+                size_bytes: 12,
+                created_at: '2026-01-01T00:00:02Z',
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const session = await getAgentSession({ token: 'jwt-1' })
+    expect(session.session_version).toBe(2)
+    expect(session.tasks[0].task_id).toBe('task-1')
+
+    const events = await getAgentTaskEvents(
+      'task-1',
+      { after: 3 },
+      { token: 'jwt-1' }
+    )
+    expect(events.resume_from).toBe(3)
+    expect(events.events[0].seq).toBe(4)
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      '/api/agent/tasks/task-1/events?after=3'
+    )
+  })
+
+  it('cancels a task and reports pending until the terminal commit', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          task_id: 'task-1',
+          state: 'running',
+          cancel_requested: true,
+          pending: true,
+          already_terminal: false,
+        }),
+        { status: 200 }
+      )
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await cancelAgentTask('task-1', { token: 'jwt-1' })
+    expect(result.pending).toBe(true)
+    expect(result.cancel_requested).toBe(true)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/agent/tasks/task-1/cancel')
+    expect(init.method).toBe('POST')
   })
 })
 

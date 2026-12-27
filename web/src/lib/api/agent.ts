@@ -7,6 +7,17 @@ import type {
   ProposalStatus,
   WorkspaceFocusContext,
 } from '../../types'
+import type {
+  AgentSessionResponse,
+  AgentTaskEvent,
+  AgentTaskEventsResponse,
+  AgentTaskSnapshot,
+  AgentTaskState,
+  AgentTaskSummary,
+  CancelAgentTaskResponse,
+  CreateAgentTaskPayload,
+  CreateAgentTaskResponse,
+} from '../../types/agent'
 import { API_BASE, getAuthHeaders } from './helpers'
 
 export interface ConfirmAgentProposalPayload {
@@ -464,14 +475,227 @@ export async function clearAgentSession(
   lang: 'zh' | 'en',
   options?: AgentRequestOptions
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/agent/chat`, {
+  const session = await getAgentSession(options)
+  const res = await fetch(
+    `${API_BASE}/agent/session?session_version=${session.session_version}`,
+    {
+      method: 'DELETE',
+      headers: getAgentRequestHeaders(options?.token, lang),
+      signal: options?.signal,
+    }
+  )
+  if (!res.ok) {
+    throw await readAgentError(res)
+  }
+}
+
+function parseAgentTaskState(value: unknown): AgentTaskState {
+  switch (value) {
+    case 'queued':
+    case 'running':
+    case 'completed':
+    case 'failed':
+    case 'interrupted':
+    case 'cancelled':
+      return value
+    default:
+      return 'queued'
+  }
+}
+
+function parseAgentTaskSummary(raw: unknown): AgentTaskSummary | null {
+  if (!isRecord(raw)) return null
+  const taskId = readString(raw.task_id).trim()
+  if (!taskId) return null
+  return {
+    task_id: taskId,
+    state: parseAgentTaskState(raw.state),
+    session_version:
+      typeof raw.session_version === 'number' ? raw.session_version : 0,
+    cancel_requested: raw.cancel_requested === true,
+    last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
+    model_id: readString(raw.model_id),
+    created_at: readString(raw.created_at),
+    updated_at: readString(raw.updated_at),
+  }
+}
+
+function parseAgentTaskEvent(raw: unknown): AgentTaskEvent | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.seq !== 'number') return null
+  return {
+    task_id: readString(raw.task_id),
+    seq: raw.seq,
+    attempt: typeof raw.attempt === 'number' ? raw.attempt : 0,
+    source_seq:
+      typeof raw.source_seq === 'number' ? raw.source_seq : 0,
+    type: readString(raw.type),
+    payload: readString(raw.payload),
+    size_bytes: typeof raw.size_bytes === 'number' ? raw.size_bytes : 0,
+    created_at: readString(raw.created_at),
+  }
+}
+
+function parseAgentTaskSnapshot(raw: unknown): AgentTaskSnapshot | undefined {
+  if (!isRecord(raw)) return undefined
+  const steps = Array.isArray(raw.steps)
+    ? raw.steps
+        .filter(isRecord)
+        .map((step) => ({
+          seq: typeof step.seq === 'number' ? step.seq : 0,
+          type: readString(step.type),
+        }))
+    : undefined
+  const tools = Array.isArray(raw.tools)
+    ? raw.tools
+        .filter(isRecord)
+        .map((tool) => ({
+          seq: typeof tool.seq === 'number' ? tool.seq : 0,
+          call_id: readString(tool.call_id),
+          name: readString(tool.name) || undefined,
+          ok: typeof tool.ok === 'boolean' ? tool.ok : undefined,
+        }))
+    : undefined
+  return {
+    task_id: readString(raw.task_id),
+    state: parseAgentTaskState(raw.state),
+    terminal_reason: readString(raw.terminal_reason) || undefined,
+    text: readString(raw.text),
+    steps,
+    tools,
+    prompt_tokens:
+      typeof raw.prompt_tokens === 'number' ? raw.prompt_tokens : 0,
+    completion_tokens:
+      typeof raw.completion_tokens === 'number' ? raw.completion_tokens : 0,
+    event_count: typeof raw.event_count === 'number' ? raw.event_count : 0,
+    last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
+  }
+}
+
+export async function createAgentTask(
+  payload: CreateAgentTaskPayload,
+  options?: AgentRequestOptions
+): Promise<CreateAgentTaskResponse> {
+  const res = await fetch(`${API_BASE}/agent/tasks`, {
     method: 'POST',
-    headers: getAgentRequestHeaders(options?.token, lang),
-    body: JSON.stringify({ message: '/clear', lang }),
+    headers: getAgentRequestHeaders(options?.token, payload.lang),
+    body: JSON.stringify(payload),
     signal: options?.signal,
   })
   if (!res.ok) {
     throw await readAgentError(res)
+  }
+  const raw: unknown = await res.json().catch(() => null)
+  if (!isRecord(raw)) {
+    throw new Error('Invalid agent task response')
+  }
+  const taskId = readString(raw.task_id).trim()
+  if (!taskId) {
+    throw new Error('Invalid agent task response')
+  }
+  return {
+    task_id: taskId,
+    state: parseAgentTaskState(raw.state),
+    session_version:
+      typeof raw.session_version === 'number' ? raw.session_version : 0,
+  }
+}
+
+export async function getAgentSession(
+  options?: AgentRequestOptions
+): Promise<AgentSessionResponse> {
+  const res = await fetch(`${API_BASE}/agent/session`, {
+    method: 'GET',
+    headers: getAgentRequestHeaders(options?.token),
+    signal: options?.signal,
+  })
+  if (!res.ok) {
+    throw await readAgentError(res)
+  }
+  const raw: unknown = await res.json().catch(() => null)
+  if (!isRecord(raw)) {
+    throw new Error('Invalid agent session response')
+  }
+  const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : []
+  const tasks = rawTasks
+    .map(parseAgentTaskSummary)
+    .filter((task): task is AgentTaskSummary => task !== null)
+  return {
+    session_version:
+      typeof raw.session_version === 'number' ? raw.session_version : 0,
+    channel: readString(raw.channel),
+    tasks,
+  }
+}
+
+export async function getAgentTaskEvents(
+  taskId: string,
+  params?: { after?: number },
+  options?: AgentRequestOptions
+): Promise<AgentTaskEventsResponse> {
+  const query =
+    params?.after !== undefined ? `?after=${encodeURIComponent(params.after)}` : ''
+  const res = await fetch(
+    `${API_BASE}/agent/tasks/${encodeURIComponent(taskId)}/events${query}`,
+    {
+      method: 'GET',
+      headers: getAgentRequestHeaders(options?.token),
+      signal: options?.signal,
+    }
+  )
+  if (!res.ok) {
+    throw await readAgentError(res)
+  }
+  const raw: unknown = await res.json().catch(() => null)
+  if (!isRecord(raw)) {
+    throw new Error('Invalid agent task events response')
+  }
+  const rawEvents = Array.isArray(raw.events) ? raw.events : []
+  const events = rawEvents
+    .map(parseAgentTaskEvent)
+    .filter((event): event is AgentTaskEvent => event !== null)
+  const snapshot = parseAgentTaskSnapshot(raw.snapshot)
+  return {
+    task_id: readString(raw.task_id),
+    session_version:
+      typeof raw.session_version === 'number' ? raw.session_version : 0,
+    state: parseAgentTaskState(raw.state),
+    cancel_requested: raw.cancel_requested === true,
+    last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
+    snapshot_seq:
+      typeof raw.snapshot_seq === 'number' ? raw.snapshot_seq : 0,
+    resume_from:
+      typeof raw.resume_from === 'number' ? raw.resume_from : 0,
+    snapshot,
+    events,
+  }
+}
+
+export async function cancelAgentTask(
+  taskId: string,
+  options?: AgentRequestOptions
+): Promise<CancelAgentTaskResponse> {
+  const res = await fetch(
+    `${API_BASE}/agent/tasks/${encodeURIComponent(taskId)}/cancel`,
+    {
+      method: 'POST',
+      headers: getAgentRequestHeaders(options?.token),
+      signal: options?.signal,
+    }
+  )
+  if (!res.ok) {
+    throw await readAgentError(res)
+  }
+  const raw: unknown = await res.json().catch(() => null)
+  if (!isRecord(raw)) {
+    throw new Error('Invalid agent cancel response')
+  }
+  return {
+    task_id: readString(raw.task_id),
+    state: parseAgentTaskState(raw.state),
+    cancel_requested: raw.cancel_requested === true,
+    pending: raw.pending === true,
+    already_terminal: raw.already_terminal === true,
   }
 }
 
@@ -480,4 +704,8 @@ export const agentApi = {
   confirmAgentProposal,
   cancelAgentProposal,
   clearAgentSession,
+  createAgentTask,
+  getAgentSession,
+  getAgentTaskEvents,
+  cancelAgentTask,
 }
