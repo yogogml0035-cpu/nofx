@@ -21,17 +21,22 @@ func traderLogTag(traderID, traderName string) string {
 
 // TraderManager manages multiple trader instances
 type TraderManager struct {
-	traders                map[string]*trader.AutoTrader // key: trader ID
-	loadErrors             map[string]error              // key: trader ID, stores last load error
+	traders                map[string]*trader.AutoTrader        // key: trader ID
+	loadErrors             map[string]error                     // key: trader ID, stores last load error
+	authorities            map[string]*store.ExecutionAuthority // key: trader ID, its live execution grant
 	workspaceRuntimeLookup func(traderID string) (WorkspaceTraderRuntime, bool)
 	mu                     sync.RWMutex
+	// execMu serializes lock, state check and grant so two starts in this
+	// process cannot both conclude that an account is free.
+	execMu sync.Mutex
 }
 
 // NewTraderManager creates a trader manager
 func NewTraderManager() *TraderManager {
 	return &TraderManager{
-		traders:    make(map[string]*trader.AutoTrader),
-		loadErrors: make(map[string]error),
+		traders:     make(map[string]*trader.AutoTrader),
+		loadErrors:  make(map[string]error),
+		authorities: make(map[string]*store.ExecutionAuthority),
 	}
 }
 
@@ -105,49 +110,6 @@ func (tm *TraderManager) StopAll() {
 	}
 }
 
-// AutoStartRunningTraders automatically starts traders marked as running in the database
-func (tm *TraderManager) AutoStartRunningTraders(st *store.Store) {
-	// Get all trader configurations (single query)
-	traderList, err := st.Trader().ListAll()
-	if err != nil {
-		logger.Infof("⚠️ Failed to get trader list: %v", err)
-		return
-	}
-
-	// Build set of running trader IDs
-	runningTraderIDs := make(map[string]bool)
-	for _, traderCfg := range traderList {
-		if traderCfg.IsRunning {
-			runningTraderIDs[traderCfg.ID] = true
-		}
-	}
-
-	if len(runningTraderIDs) == 0 {
-		logger.Info("📋 No traders to auto-restore")
-		return
-	}
-
-	tm.mu.RLock()
-	defer tm.mu.RUnlock()
-
-	startedCount := 0
-	for id, t := range tm.traders {
-		if runningTraderIDs[id] {
-			go func(traderID string, at *trader.AutoTrader) {
-				logger.Infof("%s ▶️ Auto-restoring trader runtime", traderLogTag(traderID, at.GetName()))
-				if err := at.Run(); err != nil {
-					logger.Warnf("%s runtime error: %v", traderLogTag(traderID, at.GetName()), err)
-				}
-			}(id, t)
-			startedCount++
-		}
-	}
-
-	if startedCount > 0 {
-		logger.Infof("✓ Auto-restored %d traders", startedCount)
-	}
-}
-
 // GetComparisonData retrieves comparison data
 func (tm *TraderManager) GetComparisonData() (map[string]interface{}, error) {
 	tm.mu.RLock()
@@ -190,8 +152,8 @@ func (tm *TraderManager) GetComparisonData() (map[string]interface{}, error) {
 // If the trader is running, it will be stopped first
 func (tm *TraderManager) RemoveTrader(traderID string) {
 	tm.mu.Lock()
-	defer tm.mu.Unlock()
-
+	authority := tm.authorities[traderID]
+	delete(tm.authorities, traderID)
 	if t, exists := tm.traders[traderID]; exists {
 		// Stop the trader if it's running (this ensures the goroutine exits)
 		status := t.GetStatus()
@@ -202,6 +164,10 @@ func (tm *TraderManager) RemoveTrader(traderID string) {
 		delete(tm.traders, traderID)
 		logger.Infof("✓ Trader %s removed from memory", traderID)
 	}
+	tm.mu.Unlock()
+	// A removed trader no longer holds the account, even when the reload that
+	// follows is refused; otherwise the account stays busy until a restart.
+	revokeDetachedAuthority(authority, traderID, "trader_removed")
 }
 
 // DetachTrader removes a trader from memory and signals it to stop without
@@ -209,12 +175,23 @@ func (tm *TraderManager) RemoveTrader(traderID string) {
 // persisted by the caller (model-capability force path, A4-04/P3-2).
 func (tm *TraderManager) DetachTrader(traderID string) {
 	tm.mu.Lock()
-	defer tm.mu.Unlock()
-
+	authority := tm.authorities[traderID]
+	delete(tm.authorities, traderID)
 	if t, exists := tm.traders[traderID]; exists {
 		t.RequestStop()
 		delete(tm.traders, traderID)
 		logger.Infof("✓ Trader %s detached from memory (non-blocking stop signal)", traderID)
+	}
+	tm.mu.Unlock()
+	revokeDetachedAuthority(authority, traderID, "trader_detached")
+}
+
+func revokeDetachedAuthority(authority *store.ExecutionAuthority, traderID, reason string) {
+	if authority == nil {
+		return
+	}
+	if err := authority.Revoke(reason); err != nil {
+		logger.Warnf("⚠️ Failed to revoke execution of trader %s: %v", traderID, err)
 	}
 }
 
@@ -314,14 +291,24 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 }
 
 // LoadUserTradersFromStore loads traders from store for a specific user to memory
+// and restores, under a fresh execution epoch, the ones that were flagged running.
 func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string) error {
+	candidates, err := tm.loadUserTraders(st, userID)
+	if err != nil {
+		return err
+	}
+	tm.restoreDesiredRunning(st, candidates)
+	return nil
+}
+
+func (tm *TraderManager) loadUserTraders(st *store.Store, userID string) ([]restoreCandidate, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
 	// Get all traders for the specified user
 	traders, err := st.Trader().List(userID)
 	if err != nil {
-		return fmt.Errorf("failed to get trader list for user %s: %w", userID, err)
+		return nil, fmt.Errorf("failed to get trader list for user %s: %w", userID, err)
 	}
 
 	logger.Infof("📋 Loading trader configurations for user %s: %d traders", userID, len(traders))
@@ -330,16 +317,17 @@ func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string
 	aiModels, err := st.AIModel().List(userID)
 	if err != nil {
 		logger.Infof("⚠️ Failed to get AI model config for user %s: %v", userID, err)
-		return fmt.Errorf("failed to get AI model config: %w", err)
+		return nil, fmt.Errorf("failed to get AI model config: %w", err)
 	}
 
 	exchanges, err := st.Exchange().List(userID)
 	if err != nil {
 		logger.Infof("⚠️ Failed to get exchange config for user %s: %v", userID, err)
-		return fmt.Errorf("failed to get exchange config: %w", err)
+		return nil, fmt.Errorf("failed to get exchange config: %w", err)
 	}
 
 	// Load configuration for each trader
+	var candidates []restoreCandidate
 	for _, traderCfg := range traders {
 		// Check if this trader is already loaded
 		if _, exists := tm.traders[traderCfg.ID]; exists {
@@ -399,7 +387,7 @@ func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string
 
 		// Use existing method to load trader
 		logger.Infof("📦 Loading trader %s (AI Model: %s, Exchange: %s/%s, Strategy ID: %s)", traderCfg.Name, aiModelCfg.Provider, exchangeCfg.ExchangeType, exchangeCfg.AccountName, traderCfg.StrategyID)
-		err = tm.addTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st)
+		candidate, err := tm.addTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st)
 		if err != nil {
 			logger.Warnf("%s failed to load trader: %v", traderLogTag(traderCfg.ID, traderCfg.Name), err)
 			// Save error for later retrieval
@@ -408,20 +396,33 @@ func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string
 			// Clear any previous error on success
 			delete(tm.loadErrors, traderCfg.ID)
 		}
+		if candidate != nil {
+			candidates = append(candidates, *candidate)
+		}
 	}
 
+	return candidates, nil
+}
+
+// LoadTradersFromStore loads all traders from store to memory (new API) and
+// restores, under a fresh execution epoch, the ones that were flagged running.
+func (tm *TraderManager) LoadTradersFromStore(st *store.Store) error {
+	candidates, err := tm.loadTraders(st)
+	if err != nil {
+		return err
+	}
+	tm.restoreDesiredRunning(st, candidates)
 	return nil
 }
 
-// LoadTradersFromStore loads all traders from store to memory (new API)
-func (tm *TraderManager) LoadTradersFromStore(st *store.Store) error {
+func (tm *TraderManager) loadTraders(st *store.Store) ([]restoreCandidate, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
 	// Get all users
 	userIDs, err := st.User().GetAllIDs()
 	if err != nil {
-		return fmt.Errorf("failed to get user list: %w", err)
+		return nil, fmt.Errorf("failed to get user list: %w", err)
 	}
 
 	logger.Infof("📋 Found %d users, loading all trader configurations...", len(userIDs))
@@ -441,6 +442,7 @@ func (tm *TraderManager) LoadTradersFromStore(st *store.Store) error {
 	logger.Infof("📋 Total loaded trader configurations: %d", len(allTraders))
 
 	// Get AI model and exchange configs for each trader
+	var candidates []restoreCandidate
 	for _, traderCfg := range allTraders {
 		// Get AI model config
 		aiModels, err := st.AIModel().List(traderCfg.UserID)
@@ -508,21 +510,25 @@ func (tm *TraderManager) LoadTradersFromStore(st *store.Store) error {
 		}
 
 		// Add to TraderManager (strategy config loaded below for AutoTraderConfig)
-		err = tm.addTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st)
+		candidate, err := tm.addTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st)
 		if err != nil {
 			logger.Warnf("%s failed to add trader: %v", traderLogTag(traderCfg.ID, traderCfg.Name), err)
 			continue
 		}
+		if candidate != nil {
+			candidates = append(candidates, *candidate)
+		}
 	}
 
 	logger.Infof("✓ Successfully loaded %d traders to memory", len(tm.traders))
-	return nil
+	return candidates, nil
 }
 
-// addTraderFromStore internal method: adds trader from store configuration
-func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg *store.AIModel, exchangeCfg *store.Exchange, st *store.Store) error {
+// addTraderFromStore internal method: adds trader from store configuration. A
+// trader flagged running is returned as a restore candidate; it is not run here.
+func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg *store.AIModel, exchangeCfg *store.Exchange, st *store.Store) (*restoreCandidate, error) {
 	if _, exists := tm.traders[traderCfg.ID]; exists {
-		return fmt.Errorf("trader ID '%s' already exists", traderCfg.ID)
+		return nil, fmt.Errorf("trader ID '%s' already exists", traderCfg.ID)
 	}
 
 	// Load strategy config (must have strategy)
@@ -531,17 +537,17 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	if traderCfg.StrategyID != "" {
 		strategy, err := st.Strategy().Get(traderCfg.UserID, traderCfg.StrategyID)
 		if err != nil {
-			return fmt.Errorf("failed to load strategy %s for trader %s: %w", traderCfg.StrategyID, traderCfg.Name, err)
+			return nil, fmt.Errorf("failed to load strategy %s for trader %s: %w", traderCfg.StrategyID, traderCfg.Name, err)
 		}
 		// Parse JSON config
 		strategyConfig, err = strategy.ParseConfig()
 		if err != nil {
-			return fmt.Errorf("failed to parse strategy config for trader %s: %w", traderCfg.Name, err)
+			return nil, fmt.Errorf("failed to parse strategy config for trader %s: %w", traderCfg.Name, err)
 		}
 		strategyRow = strategy
 		logger.Infof("✓ Trader %s loaded strategy config: %s", traderCfg.Name, strategy.Name)
 	} else {
-		return fmt.Errorf("trader %s has no strategy configured", traderCfg.Name)
+		return nil, fmt.Errorf("trader %s has no strategy configured", traderCfg.Name)
 	}
 
 	// Build AutoTraderConfig (strategy config passed for the StrategyEngine)
@@ -623,8 +629,9 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	// Create trader instance
 	at, err := trader.NewAutoTrader(traderConfig, st, traderCfg.UserID)
 	if err != nil {
-		return fmt.Errorf("failed to create trader: %w", err)
+		return nil, fmt.Errorf("failed to create trader: %w", err)
 	}
+	armDenyByDefault(at, traderCfg.ID)
 	// A4-03/A5-02/F1: restore the persisted last real prompt budget only when it
 	// was measured against the exact strategy/model configuration now loaded.
 	// Seeding a stale observation would create a fake lower bound for the new
@@ -674,20 +681,11 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 			if st != nil {
 				_ = st.Trader().MarkStopped(traderCfg.UserID, traderCfg.ID, store.TraderStopReasonTokenGate+": "+gate.Reason)
 			}
-			return nil
+			return nil, nil
 		}
-		logger.Infof("%s 🔄 Auto-starting trader (was running before shutdown)...", traderLogTag(traderCfg.ID, traderCfg.Name))
-		go func(trader *trader.AutoTrader, traderName, traderID, userID string) {
-			if err := trader.Run(); err != nil {
-				logger.Warnf("%s trader stopped with error: %v", traderLogTag(traderID, traderName), err)
-				// Update database to reflect stopped state
-				if st != nil {
-					_ = st.Trader().MarkStopped(userID, traderID, store.TraderStopReasonRuntimeError+": "+err.Error())
-				}
-			}
-		}(at, traderCfg.Name, traderCfg.ID, traderCfg.UserID)
-		logger.Infof("%s ✅ Trader auto-started successfully", traderLogTag(traderCfg.ID, traderCfg.Name))
+		logger.Infof("%s 🔄 Trader was running before shutdown; restoring under a fresh execution epoch", traderLogTag(traderCfg.ID, traderCfg.Name))
+		return &restoreCandidate{cfg: traderCfg, at: at}, nil
 	}
 
-	return nil
+	return nil, nil
 }

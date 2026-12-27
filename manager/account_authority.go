@@ -1,0 +1,394 @@
+package manager
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"nofx/accountlock"
+	"nofx/logger"
+	"nofx/store"
+	"nofx/trader"
+	"nofx/trader/types"
+	"os"
+	"time"
+)
+
+// Execution refusal codes. The API maps them to HTTP responses.
+const (
+	ExecutionIdentityUnverified  = "ACCOUNT_IDENTITY_UNVERIFIED"
+	ExecutionIdentityUnsupported = "ACCOUNT_IDENTITY_UNSUPPORTED"
+	ExecutionLockUnavailable     = "ACCOUNT_LOCK_UNAVAILABLE"
+	ExecutionStateUnavailable    = "ACCOUNT_STATE_UNAVAILABLE"
+	ExecutionBusy                = "ACCOUNT_BUSY"
+)
+
+// Reasons an account is left restricted.
+const (
+	RestrictedMultipleDesiredRunning = "multiple_desired_running"
+	RestrictedStateCheckFailed       = "state_check_failed"
+)
+
+// ExecutionError refuses an autonomous start with a stable code. Occupant is
+// set only when the caller may see who holds the account.
+type ExecutionError struct {
+	Code     string
+	Err      error
+	Occupant *store.AccountOccupant
+}
+
+func (e *ExecutionError) Error() string { return e.Code + ": " + e.Err.Error() }
+func (e *ExecutionError) Unwrap() error { return e.Err }
+
+// denyAuthority blocks every exchange write of a trader that holds no grant.
+type denyAuthority struct {
+	traderID string
+}
+
+func (d denyAuthority) AuthorizeWrite(action string) error {
+	return fmt.Errorf("%w: trader %s has no execution grant, %s refused", store.ErrExecutionStale, d.traderID, action)
+}
+
+// armDenyByDefault gives a freshly loaded trader a guard that refuses every
+// write until a grant replaces it, so no entry can run a trader ungated.
+func armDenyByDefault(at *trader.AutoTrader, traderID string) {
+	if bearer, ok := at.GetUnderlyingTrader().(types.ExecutionAuthorityBearer); ok {
+		bearer.SetExecutionAuthority(denyAuthority{traderID: traderID})
+	}
+}
+
+// VerifyAndBindAccount proves the real account behind an exchange configuration
+// from a fresh signed response and records it on the configuration. A credential
+// that now funds another account revokes the grants its traders held on the old
+// one; trade history is never rewritten.
+func (tm *TraderManager) VerifyAndBindAccount(ctx context.Context, st *store.Store, ex *store.Exchange, adapter trader.Trader) (string, error) {
+	verifier, ok := adapter.(types.AccountIdentityVerifier)
+	if !ok {
+		return "", &ExecutionError{Code: ExecutionIdentityUnsupported,
+			Err: fmt.Errorf("%s adapter cannot prove which account its credential controls", ex.ExchangeType)}
+	}
+	identity, err := verifier.VerifyAccountIdentity(ctx)
+	if err != nil {
+		return "", &ExecutionError{Code: ExecutionIdentityUnverified, Err: err}
+	}
+	key := store.DeriveAccountKey(identity.Venue, identity.Environment, identity.AccountID)
+	if key == "" {
+		return "", &ExecutionError{Code: ExecutionIdentityUnverified, Err: errors.New("identity is incomplete")}
+	}
+	if err := tm.bindAccountKey(st, ex, key); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+func (tm *TraderManager) bindAccountKey(st *store.Store, ex *store.Exchange, key string) error {
+	// The previous key is read from the row, never from the caller's copy.
+	stored, err := st.Exchange().GetByID(ex.UserID, ex.ID)
+	if err != nil {
+		return err
+	}
+	previous := stored.AccountKey
+	if err := st.Exchange().SetAccountKey(ex.UserID, ex.ID, key, time.Now().UTC()); err != nil {
+		return err
+	}
+	ex.AccountKey = key
+	if previous == "" || previous == key {
+		return nil
+	}
+	logger.Warnf("⛔ exchange %s now funds another account: %s -> %s", ex.ID, previous, key)
+	_ = st.AccountExecution().Audit(previous, ex.UserID, "", 0, store.AccountAuditIdentityChanged,
+		"exchange "+ex.ID, "credential now funds account "+key)
+	return tm.RevokeExchangeGrants(st, ex, previous, "identity_changed")
+}
+
+// RevokeExchangeGrants ends the grant on accountKey held by any trader still
+// bound to ex. A grant that belongs to another trader on that account is left
+// alone: this exchange no longer speaks for it.
+func (tm *TraderManager) RevokeExchangeGrants(st *store.Store, ex *store.Exchange, accountKey, reason string) error {
+	traders, err := st.Trader().ListByExchangeID(ex.UserID, ex.ID)
+	if err != nil {
+		return err
+	}
+	grant, err := st.AccountExecution().Get(accountKey)
+	if err != nil {
+		return err
+	}
+	if grant == nil {
+		return nil
+	}
+	for _, row := range traders {
+		if row == nil {
+			continue
+		}
+		if grant != nil && grant.TraderID == row.ID {
+			tm.mu.RLock()
+			authority := tm.authorities[row.ID]
+			tm.mu.RUnlock()
+			if authority != nil {
+				if err := authority.Revoke(reason); err != nil {
+					logger.Warnf("⚠️ Failed to revoke trader %s after an identity change: %v", row.ID, err)
+				}
+			} else if err := st.AccountExecution().Revoke(accountKey, row.ID, grant.Epoch, reason); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// AcquireExecution gives a loaded trader the autonomous execution right on its
+// real account: it proves the account identity, takes the account's cross-process
+// lock, checks the account state under that lock and grants a new epoch.
+func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, cfg *store.Trader, at *trader.AutoTrader) (*store.ExecutionAuthority, error) {
+	ex, err := st.Exchange().GetByID(cfg.UserID, cfg.ExchangeID)
+	if err != nil {
+		return nil, fmt.Errorf("load exchange %s: %w", cfg.ExchangeID, err)
+	}
+	adapter := at.GetUnderlyingTrader()
+	key, err := tm.VerifyAndBindAccount(ctx, st, ex, adapter)
+	if err != nil {
+		return nil, err
+	}
+
+	tm.execMu.Lock()
+	defer tm.execMu.Unlock()
+
+	if _, err := acquireAccountLock(key); err != nil {
+		logger.Errorf("⛔ account %s: execution lock unavailable, nothing granted: %v", key, err)
+		if errors.Is(err, accountlock.ErrBusy) {
+			// The holder is another process; its occupant cannot be verified from here.
+			return nil, &ExecutionError{Code: ExecutionBusy, Err: err}
+		}
+		return nil, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
+
+	openPositions, err := checkAccountState(adapter)
+	if err != nil {
+		checked := time.Now().UTC()
+		_ = st.AccountExecution().Restrict(key, RestrictedStateCheckFailed, &checked, 0)
+		logger.Errorf("⛔ account %s: state check failed, nothing granted to trader %s: %v", key, cfg.ID, err)
+		return nil, &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
+	}
+	grant, err := tm.grantUnderLock(st, cfg, key, openPositions)
+	if err != nil {
+		return nil, err
+	}
+	authority := st.AccountExecution().Authority(grant)
+	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
+		bearer.SetExecutionAuthority(authority)
+	}
+	tm.setAuthority(cfg.ID, authority)
+	return authority, nil
+}
+
+// grantUnderLock reads the account row under the process lock and grants the
+// trader the next epoch. A granted row is stale unless its holder is live in
+// this process: the file lock proves every other holder is gone.
+func (tm *TraderManager) grantUnderLock(st *store.Store, cfg *store.Trader, key string, openPositions int) (*store.AccountExecution, error) {
+	current, err := st.AccountExecution().Get(key)
+	if err != nil {
+		return nil, err
+	}
+	takeover := true
+	if current != nil && current.Status == store.AccountExecutionGranted && current.TraderID != cfg.ID {
+		takeover = !tm.isLive(current.TraderID)
+	}
+	grant, err := st.AccountExecution().Grant(key, cfg.UserID, cfg.ID, takeover, time.Now().UTC(), openPositions)
+	if err == nil {
+		return grant, nil
+	}
+	var busy *store.AccountBusyError
+	if !errors.As(err, &busy) {
+		return nil, err
+	}
+	logger.Warnf("⛔ account %s: trader %s refused, held by trader %s (epoch %d)",
+		key, cfg.ID, busy.Occupant.TraderID, busy.Occupant.Epoch)
+	var occupant *store.AccountOccupant
+	if busy.Occupant.UserID == cfg.UserID {
+		occupant = &busy.Occupant
+	}
+	return nil, &ExecutionError{Code: ExecutionBusy, Err: err, Occupant: occupant}
+}
+
+// RevokeAuthority ends one exact grant when its run returns, so a late exit
+// never revokes a newer instance of the same trader.
+func (tm *TraderManager) RevokeAuthority(authority *store.ExecutionAuthority, traderID, reason string) error {
+	if authority == nil {
+		return nil
+	}
+	tm.mu.Lock()
+	if tm.authorities[traderID] == authority {
+		delete(tm.authorities, traderID)
+	}
+	tm.mu.Unlock()
+	return authority.Revoke(reason)
+}
+
+// RevokeExecution ends the live grant of a trader (user stop).
+func (tm *TraderManager) RevokeExecution(traderID, reason string) error {
+	tm.mu.RLock()
+	authority := tm.authorities[traderID]
+	tm.mu.RUnlock()
+	if authority == nil {
+		return nil
+	}
+	return tm.RevokeAuthority(authority, traderID, reason)
+}
+
+func (tm *TraderManager) setAuthority(traderID string, authority *store.ExecutionAuthority) {
+	tm.mu.Lock()
+	if tm.authorities == nil {
+		tm.authorities = make(map[string]*store.ExecutionAuthority)
+	}
+	tm.authorities[traderID] = authority
+	tm.mu.Unlock()
+}
+
+func (tm *TraderManager) isLive(traderID string) bool {
+	tm.mu.RLock()
+	authority := tm.authorities[traderID]
+	tm.mu.RUnlock()
+	return authority.Valid()
+}
+
+func acquireAccountLock(accountKey string) (*accountlock.Lock, error) {
+	dir, configured := accountlock.Dir()
+	if !configured {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("%w: cannot create %s: %v", accountlock.ErrDirUnavailable, dir, err)
+		}
+	}
+	return accountlock.Acquire(dir, accountKey)
+}
+
+// checkAccountState reads the account as it is now, under the account lock and
+// before a new holder may write. Positions are read fresh: a cached picture from
+// before the previous holder stopped is not a state check.
+func checkAccountState(adapter trader.Trader) (int, error) {
+	if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		return 0, fmt.Errorf("positions unreadable: %w", err)
+	}
+	return len(positions), nil
+}
+
+type restoreCandidate struct {
+	cfg *store.Trader
+	at  *trader.AutoTrader
+}
+
+// restoreDesiredRunning gives every trader that was flagged running a fresh
+// epoch before it runs again. Identities are re-proven first so the runners of
+// one real account are grouped correctly.
+func (tm *TraderManager) restoreDesiredRunning(st *store.Store, candidates []restoreCandidate) {
+	keys := make([]string, len(candidates))
+	for i, candidate := range candidates {
+		keys[i] = tm.restoreIdentity(st, candidate)
+	}
+	restricted := make(map[string]bool)
+	for i, candidate := range candidates {
+		if keys[i] == "" {
+			continue
+		}
+		if err := tm.restoreOne(st, candidate, keys[i], restricted); err != nil {
+			logger.Warnf("%s ⛔ auto-restore refused, trader left stopped: %v",
+				traderLogTag(candidate.cfg.ID, candidate.cfg.Name), err)
+		}
+	}
+}
+
+// restoreIdentity re-proves and binds the account of one flagged trader. It
+// returns "" when the trader cannot be restored.
+func (tm *TraderManager) restoreIdentity(st *store.Store, candidate restoreCandidate) string {
+	cfg := candidate.cfg
+	ex, err := st.Exchange().GetByID(cfg.UserID, cfg.ExchangeID)
+	if err != nil {
+		logger.Warnf("%s ⛔ auto-restore refused: %v", traderLogTag(cfg.ID, cfg.Name), err)
+		return ""
+	}
+	key, err := tm.VerifyAndBindAccount(context.Background(), st, ex, candidate.at.GetUnderlyingTrader())
+	if err != nil {
+		var execErr *ExecutionError
+		if errors.As(err, &execErr) && execErr.Code == ExecutionIdentityUnsupported {
+			// Without an identity capability the adapter can never be granted.
+			markTraderStoppedIfRunning(st, cfg, store.TraderStopReasonAccountIdentityUnsupported)
+		}
+		logger.Warnf("%s ⛔ auto-restore refused, trader left stopped: %v", traderLogTag(cfg.ID, cfg.Name), err)
+		return ""
+	}
+	return key
+}
+
+// restoreOne takes the account lock, checks the account state and either runs
+// the trader under a new epoch or leaves it stopped.
+func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate, key string, restricted map[string]bool) error {
+	cfg, at := candidate.cfg, candidate.at
+	if restricted[key] {
+		return nil
+	}
+	tm.execMu.Lock()
+	defer tm.execMu.Unlock()
+
+	if _, err := acquireAccountLock(key); err != nil {
+		logger.Errorf("⛔ account %s: execution lock unavailable, trader %s not restored: %v", key, cfg.ID, err)
+		if errors.Is(err, accountlock.ErrBusy) {
+			return &ExecutionError{Code: ExecutionBusy, Err: err}
+		}
+		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
+	adapter := at.GetUnderlyingTrader()
+	openPositions, err := checkAccountState(adapter)
+	if err != nil {
+		checked := time.Now().UTC()
+		_ = st.AccountExecution().Restrict(key, RestrictedStateCheckFailed, &checked, 0)
+		logger.Errorf("⛔ account %s: state check failed, trader %s not restored: %v", key, cfg.ID, err)
+		return &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
+	}
+	if current, err := st.AccountExecution().Get(key); err != nil {
+		return err
+	} else if current != nil && current.Status == store.AccountExecutionGranted && current.TraderID != cfg.ID && tm.isLive(current.TraderID) {
+		_ = st.AccountExecution().Audit(key, cfg.UserID, cfg.ID, 0, store.AccountAuditStartRejected, "restore",
+			"account busy: held by trader "+current.TraderID)
+		return &ExecutionError{Code: ExecutionBusy, Err: fmt.Errorf("held by trader %s", current.TraderID)}
+	}
+	flagged, err := st.Trader().CountRunningByAccountKey(key)
+	if err != nil {
+		return err
+	}
+	if flagged > 1 {
+		restricted[key] = true
+		checked := time.Now().UTC()
+		if err := st.AccountExecution().Restrict(key, RestrictedMultipleDesiredRunning, &checked, openPositions); err != nil {
+			return err
+		}
+		logger.Errorf("⛔ account %s: %d traders are flagged running; the account is restricted, nobody was started, new risk is paused", key, flagged)
+		return nil
+	}
+	grant, err := tm.grantUnderLock(st, cfg, key, openPositions)
+	if err != nil {
+		return err
+	}
+	authority := st.AccountExecution().Authority(grant)
+	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
+		bearer.SetExecutionAuthority(authority)
+	}
+	tm.setAuthority(cfg.ID, authority)
+	logger.Infof("%s 🔄 Auto-restored with account epoch %d", traderLogTag(cfg.ID, cfg.Name), grant.Epoch)
+	go tm.runGranted(st, cfg, at, authority)
+	return nil
+}
+
+// runGranted runs a restored trader and revokes its exact grant when the loop returns.
+func (tm *TraderManager) runGranted(st *store.Store, cfg *store.Trader, at *trader.AutoTrader, authority *store.ExecutionAuthority) {
+	if err := at.Run(); err != nil {
+		logger.Warnf("%s runtime error: %v", traderLogTag(cfg.ID, cfg.Name), err)
+		if st != nil {
+			_ = st.Trader().MarkStopped(cfg.UserID, cfg.ID, store.TraderStopReasonRuntimeError+": "+err.Error())
+		}
+	}
+	if err := tm.RevokeAuthority(authority, cfg.ID, "run_exited"); err != nil {
+		logger.Warnf("⚠️ Failed to revoke execution of trader %s: %v", cfg.ID, err)
+	}
+}

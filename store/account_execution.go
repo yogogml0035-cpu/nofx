@@ -327,6 +327,11 @@ func (s *AccountExecutionStore) Authority(grant *AccountExecution) *ExecutionAut
 	return &ExecutionAuthority{store: s, grant: *grant}
 }
 
+// Valid reports whether this grant was never revoked or superseded in this process.
+func (a *ExecutionAuthority) Valid() bool {
+	return a != nil && !a.revoked.Load() && !a.rejected.Load()
+}
+
 // AuthorizeWrite lets a write through while the grant is current.
 func (a *ExecutionAuthority) AuthorizeWrite(action string) error {
 	if a == nil {
