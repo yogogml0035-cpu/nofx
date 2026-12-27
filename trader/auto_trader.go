@@ -664,9 +664,14 @@ func (at *AutoTrader) Run() error {
 	at.statusMu.Lock()
 	at.startTime = time.Now()
 	at.statusMu.Unlock()
+	// The loop's WaitGroup slot is taken under the same lock that publishes
+	// isRunning, so a Stop that observes the running flag always happens after
+	// this Add. An Add racing with Wait is a WaitGroup misuse (and a race).
+	at.monitorWg.Add(1)
 	at.isRunning = true
 	at.stopRequested = false
 	at.isRunningMutex.Unlock()
+	defer at.monitorWg.Done()
 
 	logger.Info("🚀 AI-driven automatic trading system started")
 	at.logInfof("💰 Initial balance: %.2f USDT", at.initialBalance)
@@ -680,9 +685,6 @@ func (at *AutoTrader) Run() error {
 		at.logInfof("⚙️  Scan every %v, aligned to %s close + %v (UTC)", scanInterval, cadence, scanCloseDelay)
 	}
 	logger.Info("🤖 AI will make full decisions on leverage, position size, stop loss/take profit, etc.")
-
-	at.monitorWg.Add(1)
-	defer at.monitorWg.Done()
 
 	// Start drawdown monitoring
 	at.startDrawdownMonitor(stopMonitorCh)
