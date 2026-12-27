@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +24,7 @@ type ServiceConfig struct {
 	Credentials     CredentialProvider
 	Backend         BackendClient
 	AllowedRoles    map[TaskRole]bool
-	NewCaller       func(Credential) (ModelCaller, error)
+	NewCaller       func(Credential, Budget) (ModelCaller, error)
 }
 
 // Service is the Harness kernel: acceptance, progress, cancel and terminal
@@ -36,7 +39,7 @@ type Service struct {
 	credCache       *CredentialCache
 	backend         BackendClient
 	allowedRoles    map[TaskRole]bool
-	newCaller       func(Credential) (ModelCaller, error)
+	newCaller       func(Credential, Budget) (ModelCaller, error)
 	callersMu       sync.Mutex
 	callers         map[string]ModelCaller
 }
@@ -376,15 +379,27 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	result, err := s.backend.ExecuteTool(ctx, task.Role, req)
 	if err != nil {
 		call.State = ToolCallUnknown
-		call.Error = err.Error()
+		call.Error = redactErrorText(err)
 		call.UpdatedAt = s.now().UTC()
 		_ = s.store.UpdateToolCall(ctx, call)
 		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
 		_, _ = s.store.AppendEvent(ctx, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
-			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": err.Error()}),
+			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": redactErrorText(err)}),
 		})
-		return ToolResult{}, false, fmt.Errorf("%w: %v", ErrAcceptanceUnknown, err)
+		return ToolResult{}, false, fmt.Errorf("%w: %s", ErrAcceptanceUnknown, redactErrorText(err))
+	}
+	if scan := scanToolResult(result); scan.Detected {
+		call.State = ToolCallUnknown
+		call.Error = credentialDetectedMarker
+		call.UpdatedAt = s.now().UTC()
+		_ = s.store.UpdateToolCall(ctx, call)
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
+			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": "credential_detected"}),
+		})
+		return ToolResult{}, false, &CredentialDetectedError{Kinds: scan.Kinds}
 	}
 	if result.CallID == "" {
 		result.CallID = req.CallID
@@ -438,8 +453,16 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}, now); err != nil {
 		return StepResult{}, err
 	}
-	caller, err := s.callerFor(ctx, req.TaskID, req.Attempt)
+	if s.caller == nil && s.newCaller != nil {
+		if err := checkProcessOutputBudget(task.Budget.MaxTotalTokens); err != nil {
+			return StepResult{}, err
+		}
+	}
+	caller, err := s.callerFor(ctx, task)
 	if err != nil {
+		return StepResult{}, err
+	}
+	if err := checkCallerOutputBudget(caller, task.Budget.MaxTotalTokens); err != nil {
 		return StepResult{}, err
 	}
 
@@ -462,10 +485,12 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		return StepResult{Step: step}, fmt.Errorf("%w: step %d is %s", ErrAcceptanceUnknown, req.StepNo, step.State)
 	}
 
+	approvedTokens := task.Budget.MaxTotalTokens
 	for {
 		callCtx, cancel := s.callContext(ctx, task)
 		clone := *req.Request
 		clone.Ctx = callCtx
+		clone.MaxTokens = &approvedTokens
 		var resp *mcp.LLMResponse
 		var callErr error
 		if req.Kind == StepStream {
@@ -481,6 +506,19 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		cancel()
 
 		if callErr == nil {
+			if scan := scanLLMResponse(resp); scan.Detected {
+				step.State = StepFailed
+				step.Result = nil
+				step.ErrorText = credentialDetectedMarker
+				step.UpdatedAt = s.now().UTC()
+				_ = s.store.UpdateStep(ctx, step)
+				_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
+				_, _ = s.store.AppendEvent(ctx, Event{
+					TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
+					Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": "credential_detected"}),
+				})
+				return StepResult{Step: step}, &CredentialDetectedError{Kinds: scan.Kinds}
+			}
 			step.State = StepCompleted
 			step.Result = resp
 			step.ErrorText = ""
@@ -509,16 +547,20 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		classified := ClassifyCallError(callErr)
 		canRetry := classified != nil && !classified.Accepted && !classified.Unknown && step.Attempts < s.maxStepAttempts
 		if canRetry {
+			status, stopErr := s.retryForbidden(ctx, task)
+			if stopErr != nil {
+				return s.stopBeforeRetry(ctx, task, step, callErr, status, stopErr)
+			}
 			step.State = StepRetrying
 			step.NotAccepted = true
-			step.ErrorText = callErr.Error()
+			step.ErrorText = redactErrorText(callErr)
 			step.UpdatedAt = s.now().UTC()
 			if err := s.store.UpdateStep(ctx, step); err != nil {
 				return StepResult{Step: step}, err
 			}
 			_, _ = s.store.AppendEvent(ctx, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepRetry,
-				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 			})
 			step.Attempts++
 			step.MarkerAt = s.now().UTC()
@@ -532,36 +574,92 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 
 		if classified != nil && (classified.Unknown || classified.Accepted) {
 			step.State = StepUnknown
-			step.ErrorText = callErr.Error()
+			step.ErrorText = redactErrorText(callErr)
 			step.UpdatedAt = s.now().UTC()
 			_ = s.store.UpdateStep(ctx, step)
 			_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
 			_, _ = s.store.AppendEvent(ctx, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepUnknown,
-				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 			})
-			return StepResult{Step: step}, fmt.Errorf("%w: %v", ErrAcceptanceUnknown, callErr)
+			return StepResult{Step: step}, fmt.Errorf("%w: %s", ErrAcceptanceUnknown, redactErrorText(callErr))
 		}
 
 		step.State = StepFailed
-		step.ErrorText = callErr.Error()
+		step.ErrorText = redactErrorText(callErr)
 		step.UpdatedAt = s.now().UTC()
 		_ = s.store.UpdateStep(ctx, step)
 		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
 		_, _ = s.store.AppendEvent(ctx, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
-			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 		})
-		return StepResult{Step: step}, callErr
+		return StepResult{Step: step}, redactError(callErr)
 	}
 }
 
-func (s *Service) callerFor(ctx context.Context, taskID string, attempt int) (ModelCaller, error) {
+// retryForbidden re-checks the caller context, the durable task state and the
+// budget before any paid retry. A non-empty status is the state to record when
+// the retry stops.
+func (s *Service) retryForbidden(ctx context.Context, task Task) (TaskStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	latest, err := s.store.GetTask(ctx, task.ID)
+	if err != nil {
+		return "", err
+	}
+	if latest.Attempt != task.Attempt {
+		return "", ErrStepConflict
+	}
+	if latest.TerminalState.Terminal() || latest.Status.Terminal() || latest.CancelRequested || latest.Cleared {
+		return "", ErrActionNotExecutable
+	}
+	now := s.now().UTC()
+	if !latest.Deadline.After(now) {
+		return TaskInterrupted, ErrActionNotExecutable
+	}
+	if err := latest.Budget.CheckModelStep(BudgetUsage{
+		Rounds: latest.RoundsUsed, ToolCalls: latest.ToolsUsed, Tokens: latest.TokensUsed, StartedAt: latest.CreatedAt,
+	}, now); err != nil {
+		return TaskInterrupted, err
+	}
+	return "", nil
+}
+
+// stopBeforeRetry records the failed step without another upstream call. The
+// task keeps its cancel/clear state; deadline and budget exhaustion become
+// interrupted. The latest task is reloaded so consumed budget is preserved.
+func (s *Service) stopBeforeRetry(ctx context.Context, task Task, step Step, callErr error, status TaskStatus, reason error) (StepResult, error) {
+	step.State = StepFailed
+	step.NotAccepted = true
+	step.ErrorText = redactErrorText(callErr)
+	if reason != nil {
+		step.ErrorText = strings.TrimSpace(step.ErrorText + "; retry stopped: " + redactErrorText(reason))
+	}
+	step.UpdatedAt = s.now().UTC()
+	if err := s.store.UpdateStep(ctx, step); err != nil {
+		return StepResult{Step: step}, err
+	}
+	if latest, err := s.store.GetTask(ctx, task.ID); err == nil {
+		task = latest
+	}
+	if status != "" {
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, status)
+	}
+	_, _ = s.store.AppendEvent(ctx, Event{
+		TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
+		Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": step.ErrorText}),
+	})
+	return StepResult{Step: step}, reason
+}
+
+func (s *Service) callerFor(ctx context.Context, task Task) (ModelCaller, error) {
 	if s.caller != nil {
 		return s.caller, nil
 	}
 	s.callersMu.Lock()
-	caller, ok := s.callers[taskID]
+	caller, ok := s.callers[task.ID]
 	s.callersMu.Unlock()
 	if ok {
 		return caller, nil
@@ -569,16 +667,16 @@ func (s *Service) callerFor(ctx context.Context, taskID string, attempt int) (Mo
 	if s.newCaller == nil {
 		return nil, stepErrorf("model caller is required")
 	}
-	cred, err := s.Credential(ctx, taskID, attempt)
+	cred, err := s.Credential(ctx, task.ID, task.Attempt)
 	if err != nil {
 		return nil, err
 	}
-	caller, err = s.newCaller(cred)
+	caller, err = s.newCaller(cred, task.Budget)
 	if err != nil {
 		return nil, err
 	}
 	s.callersMu.Lock()
-	s.callers[taskID] = caller
+	s.callers[task.ID] = caller
 	s.callersMu.Unlock()
 	return caller, nil
 }
@@ -622,6 +720,74 @@ func responseTokens(resp *mcp.LLMResponse, req *mcp.Request) int {
 		total += len(resp.Content)
 	}
 	return total / 4
+}
+
+// scanToolResult scans a backend tool result before it is returned or persisted.
+func scanToolResult(result ToolResult) CredentialScan {
+	if scan := ScanCredentials(string(result.Payload)); scan.Detected {
+		return scan
+	}
+	return ScanCredentials(result.Error)
+}
+
+func scanLLMResponse(resp *mcp.LLMResponse) CredentialScan {
+	if resp == nil {
+		return CredentialScan{}
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return CredentialScan{}
+	}
+	return ScanCredentials(string(data))
+}
+
+func redactErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if scan := ScanCredentials(err.Error()); scan.Detected {
+		return credentialDetectedMarker
+	}
+	return err.Error()
+}
+
+func redactError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if scan := ScanCredentials(err.Error()); scan.Detected {
+		return &CredentialDetectedError{Kinds: scan.Kinds}
+	}
+	return err
+}
+
+// checkProcessOutputBudget rejects a harness process whose explicit
+// AI_MAX_TOKENS differs from the backend-approved value. An unset variable is
+// not a mismatch: the approved value is the only source.
+func checkProcessOutputBudget(approved int) error {
+	raw := strings.TrimSpace(os.Getenv("AI_MAX_TOKENS"))
+	if raw == "" {
+		return nil
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed != approved {
+		return fmt.Errorf("%w: harness AI_MAX_TOKENS=%q, approved %d", ErrBudgetMismatch, raw, approved)
+	}
+	return nil
+}
+
+// checkCallerOutputBudget rejects a caller whose effective wire cap is below
+// the approved value, because the request would silently run at the lower cap.
+// A higher cap is not used: every request carries the approved max_tokens.
+func checkCallerOutputBudget(caller ModelCaller, approved int) error {
+	reporter, ok := caller.(mcp.OutputBudgetReporter)
+	if !ok {
+		return nil
+	}
+	if got := reporter.WireOutputBudget(); got < approved {
+		return fmt.Errorf("%w: caller output budget %d is below approved %d", ErrBudgetMismatch, got, approved)
+	}
+	return nil
 }
 
 func mustJSON(v any) json.RawMessage {

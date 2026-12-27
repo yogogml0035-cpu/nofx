@@ -18,7 +18,6 @@ import (
 type Client struct {
 	BaseURL         string
 	HTTP            *http.Client
-	Identity        Identity
 	ProtocolVersion string
 }
 
@@ -31,7 +30,6 @@ func NewClient(baseURL string, cfg *tls.Config) *Client {
 	return &Client{
 		BaseURL:         strings.TrimSuffix(baseURL, "/"),
 		HTTP:            httpClient,
-		Identity:        Identity{Service: ServiceBackend},
 		ProtocolVersion: ProtocolVersion,
 	}
 }
@@ -88,6 +86,10 @@ func (c *Client) call(ctx context.Context, path string, msgType MessageType, env
 		return ClassifyCallError(err)
 	}
 	defer resp.Body.Close()
+	peer, err := verifiedBackendPeer(resp)
+	if err != nil {
+		return err
+	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
@@ -113,13 +115,37 @@ func (c *Client) call(ctx context.Context, path string, msgType MessageType, env
 	if respEnv.Type != wantType {
 		return fmt.Errorf("harness: unexpected backend message %q, want %q", respEnv.Type, wantType)
 	}
-	if err := respEnv.ValidatePeer(BackendToHarness, c.Identity); err != nil {
+	if err := respEnv.ValidatePeer(BackendToHarness, peer); err != nil {
 		return err
 	}
 	if out == nil {
 		return nil
 	}
 	return json.Unmarshal(respEnv.Payload, out)
+}
+
+// verifiedBackendPeer binds the response to the certificate that actually
+// served it. The envelope's claimed sender is checked against this peer, never
+// against a configured constant.
+func verifiedBackendPeer(resp *http.Response) (Identity, error) {
+	if resp == nil || resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+		return Identity{}, &ProtocolError{
+			Code: "UNAUTHENTICATED", Message: "harness: backend response has no verified TLS peer",
+			Recoverable: true, Err: ErrUnauthenticated,
+		}
+	}
+	peer, err := IdentityFromState(*resp.TLS)
+	if err != nil {
+		return Identity{}, err
+	}
+	if peer.Service != ServiceBackend {
+		return Identity{}, &ProtocolError{
+			Code:        "SPOOFED_IDENTITY",
+			Message:     fmt.Sprintf("harness: backend response peer %q is not %q", peer.Service, ServiceBackend),
+			Recoverable: true, Err: ErrSpoofedIdentity,
+		}
+	}
+	return peer, nil
 }
 
 func decodeErrorEnvelope(payload json.RawMessage) error {

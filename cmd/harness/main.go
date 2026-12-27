@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"nofx/harness"
+	"nofx/mcp"
 )
 
 func main() {
@@ -77,8 +78,8 @@ func buildServer(
 		Backend:         backend,
 		Credentials:     backend,
 		MaxStepAttempts: maxAttempts,
-		NewCaller: func(cred harness.Credential) (harness.ModelCaller, error) {
-			return harness.NewMCPModelCaller(cred)
+		NewCaller: func(cred harness.Credential, budget harness.Budget) (harness.ModelCaller, error) {
+			return harness.NewMCPModelCaller(cred, mcp.WithMaxTokens(budget.MaxTotalTokens))
 		},
 	})
 	if err != nil {

@@ -2,8 +2,13 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,4 +96,163 @@ func TestBudgetValidationRejectsIncompleteBudget(t *testing.T) {
 	err := Budget{}.ValidateForTask()
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, ErrBudgetExhausted))
+}
+
+type modelBackend struct {
+	cred Credential
+}
+
+func (b *modelBackend) ExecuteTool(context.Context, TaskRole, ToolRequest) (ToolResult, error) {
+	return ToolResult{}, errors.New("not used")
+}
+
+func (b *modelBackend) IssueCredential(context.Context, TaskRole, CredentialRequest) (Credential, error) {
+	return b.cred, nil
+}
+
+func (b *modelBackend) ReturnEvent(context.Context, TaskRole, Event) error { return nil }
+
+func TestStepBindsApprovedOutputBudgetOnEveryProtocol(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	const approved = 4096
+	cases := []struct {
+		name     string
+		provider string
+		protocol mcp.APIProtocol
+		tokenKey string
+		response string
+	}{
+		{
+			name:     "openai_chat_completions",
+			provider: mcp.ProviderDeepSeek,
+			protocol: mcp.APIProtocolOpenAIChatCompletions,
+			tokenKey: "max_tokens",
+			response: `{"id":"chat","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`,
+		},
+		{
+			name:     "openai_responses",
+			provider: mcp.ProviderOpenAI,
+			protocol: mcp.APIProtocolOpenAIResponses,
+			tokenKey: "max_output_tokens",
+			response: `{"id":"resp","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`,
+		},
+		{
+			name:     "anthropic_messages",
+			provider: mcp.ProviderClaude,
+			protocol: mcp.APIProtocolAnthropicMessages,
+			tokenKey: "max_tokens",
+			response: `{"id":"msg","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bodyCh := make(chan map[string]any, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				var body map[string]any
+				require.NoError(t, json.Unmarshal(data, &body))
+				bodyCh <- body
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.response))
+			}))
+			defer srv.Close()
+
+			st, err := OpenStore(tempDBPath(t))
+			require.NoError(t, err)
+			defer st.Close()
+			cred := Credential{
+				Provider: tc.provider, Model: "test-model", BaseURL: srv.URL,
+				APIKey: "test-key", Protocol: tc.protocol,
+			}
+			// A caller-local cap above the approved value must not leak to the wire.
+			caller, err := NewMCPModelCaller(cred, mcp.WithMaxTokens(8000), mcp.WithHTTPClient(srv.Client()))
+			require.NoError(t, err)
+			svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+			require.NoError(t, err)
+			req := acceptRequest("task-1", "digest-a")
+			req.Budget = Budget{MaxRounds: 4, MaxToolCalls: 1, MaxTotalTokens: approved, WallTimeout: time.Hour}
+			_, err = svc.Accept(context.Background(), req)
+			require.NoError(t, err)
+
+			_, err = svc.RunStep(context.Background(), StepRequest{
+				TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+				Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("hi")}},
+			})
+			require.NoError(t, err)
+			body := <-bodyCh
+			assert.Equal(t, float64(approved), body[tc.tokenKey], "wire body: %#v", body)
+		})
+	}
+}
+
+func TestStepRejectsMismatchedLocalOutputBudgetBeforeUpstream(t *testing.T) {
+	const approved = 4096
+	t.Run("process env differs", func(t *testing.T) {
+		t.Setenv("AI_MAX_TOKENS", "9999")
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_, _ = w.Write([]byte(`{"id":"chat","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+		}))
+		defer srv.Close()
+		st, err := OpenStore(tempDBPath(t))
+		require.NoError(t, err)
+		defer st.Close()
+		cred := Credential{
+			Provider: mcp.ProviderDeepSeek, Model: "test-model", BaseURL: srv.URL,
+			APIKey: "test-key", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+		}
+		svc, err := NewService(ServiceConfig{
+			Store:   st,
+			Backend: &modelBackend{cred: cred},
+			NewCaller: func(c Credential, b Budget) (ModelCaller, error) {
+				return NewMCPModelCaller(c, mcp.WithMaxTokens(b.MaxTotalTokens), mcp.WithHTTPClient(srv.Client()))
+			},
+		})
+		require.NoError(t, err)
+		req := acceptRequest("task-1", "digest-a")
+		req.Budget = Budget{MaxRounds: 4, MaxToolCalls: 1, MaxTotalTokens: approved, WallTimeout: time.Hour}
+		_, err = svc.Accept(context.Background(), req)
+		require.NoError(t, err)
+
+		_, err = svc.RunStep(context.Background(), StepRequest{
+			TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+			Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("hi")}},
+		})
+		require.ErrorIs(t, err, ErrBudgetMismatch)
+		assert.Zero(t, requests.Load(), "a mismatched local default must not reach upstream")
+	})
+
+	t.Run("caller cap below approved", func(t *testing.T) {
+		t.Setenv("AI_MAX_TOKENS", "")
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			_, _ = w.Write([]byte(`{"id":"chat","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+		}))
+		defer srv.Close()
+		st, err := OpenStore(tempDBPath(t))
+		require.NoError(t, err)
+		defer st.Close()
+		cred := Credential{
+			Provider: mcp.ProviderDeepSeek, Model: "test-model", BaseURL: srv.URL,
+			APIKey: "test-key", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+		}
+		caller, err := NewMCPModelCaller(cred, mcp.WithMaxTokens(1000), mcp.WithHTTPClient(srv.Client()))
+		require.NoError(t, err)
+		svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+		require.NoError(t, err)
+		req := acceptRequest("task-1", "digest-a")
+		req.Budget = Budget{MaxRounds: 4, MaxToolCalls: 1, MaxTotalTokens: approved, WallTimeout: time.Hour}
+		_, err = svc.Accept(context.Background(), req)
+		require.NoError(t, err)
+
+		_, err = svc.RunStep(context.Background(), StepRequest{
+			TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+			Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("hi")}},
+		})
+		require.ErrorIs(t, err, ErrBudgetMismatch)
+		assert.Zero(t, requests.Load(), "a caller cap below the approved value must not reach upstream")
+	})
 }
