@@ -258,6 +258,47 @@ func TestBuildMarketReferenceOneSourceTimeoutOnlyFailsThatItem(t *testing.T) {
 	require.Equal(t, ReferenceStatusOK, ref.Status)
 }
 
+func TestBuildMarketReferenceWholeSourceFailureIsFailedNotZero(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		key  string
+		fail func(*fakeReferenceSource)
+	}{
+		{"gainers", func(src *fakeReferenceSource) { src.symbolsErr = context.DeadlineExceeded }},
+		{"losers", func(src *fakeReferenceSource) { src.symbolsErr = context.DeadlineExceeded }},
+		{"turnover", func(src *fakeReferenceSource) { src.symbolsErr = context.DeadlineExceeded }},
+		{"funding_positive", func(src *fakeReferenceSource) { src.symbolsErr = context.DeadlineExceeded }},
+		{"funding_negative", func(src *fakeReferenceSource) { src.symbolsErr = context.DeadlineExceeded }},
+		{"liquidations", func(src *fakeReferenceSource) { src.liquidationsErr = context.DeadlineExceeded }},
+		{"fear_greed", func(src *fakeReferenceSource) { src.fearGreedErr = context.DeadlineExceeded }},
+		{"btc_social", func(src *fakeReferenceSource) {
+			src.sentimentErr = context.DeadlineExceeded
+			src.hotTopicsErr = context.DeadlineExceeded
+			src.mentionErr = context.DeadlineExceeded
+		}},
+		{"btc_news", func(src *fakeReferenceSource) { src.newsErr = context.DeadlineExceeded }},
+		{"market_announcements", func(src *fakeReferenceSource) { src.anncsErr = context.DeadlineExceeded }},
+		{"gate_announcements", func(src *fakeReferenceSource) { src.gateAncErr = context.DeadlineExceeded }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			src := &fakeReferenceSource{}
+			tc.fail(src)
+
+			ref, err := BuildMarketReference(context.Background(), tc.key, src, now)
+			require.NoError(t, err)
+			require.Equal(t, ReferenceStatusFailed, ref.Status)
+			require.NotNil(t, ref.Items)
+			require.Empty(t, ref.Items, "a failed source must not emit a zero-valued row")
+			require.Nil(t, ref.AsOf)
+			failure := ref.Extras["error"]
+			require.Equal(t, ReferenceStatusFailed, failure.Status)
+			require.Equal(t, "source timeout", failure.Error)
+		})
+	}
+}
+
 func TestBuildMarketReferenceLiquidationsSortTiesByContract(t *testing.T) {
 	now := time.Now()
 	src := &fakeReferenceSource{liquidations: LiquidationSnapshot{
