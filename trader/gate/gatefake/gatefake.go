@@ -115,13 +115,14 @@ func (s *Server) FailIdentity(apiKey string, status int) {
 	s.failIdentity[apiKey] = status
 }
 
-// HoldPositionsRead parks the nth positions read of apiKey until release is
-// called. reached closes once a request is parked.
+// HoldPositionsRead parks the nth positions read of apiKey, counted from this
+// call, until release is called. reached closes once a request is parked.
 func (s *Server) HoldPositionsRead(apiKey string, nth int) (release func(), reached <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := &hold{after: nth, release: make(chan struct{}), reached: make(chan struct{})}
 	s.holds[apiKey] = h
+	s.positionsReads[apiKey] = 0
 	var once sync.Once
 	return func() { once.Do(func() { close(h.release) }) }, h.reached
 }

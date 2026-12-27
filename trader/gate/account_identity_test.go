@@ -2,7 +2,6 @@ package gate
 
 import (
 	"context"
-	"errors"
 	"net/url"
 	"path/filepath"
 	"testing"
@@ -185,9 +184,6 @@ func TestExecutionAuthorityGatesEveryGateWrite(t *testing.T) {
 	assert.Equal(t, int64(1), rejected[0].Epoch)
 	assert.Contains(t, rejected[1].Action, "DELETE /api/v4/futures/usdt/orders")
 	assert.Equal(t, "PUT /api/v4/futures/usdt/price_orders/amend/123", rejected[2].Action)
-
-	var untyped error = errors.New("x")
-	_ = untyped
 }
 
 var _ types.ExecutionAuthorityBearer = (*GateTrader)(nil)
