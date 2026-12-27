@@ -38,9 +38,12 @@ type TraderOrder struct {
 	OrderAction       string  `gorm:"column:order_action;default:''" json:"order_action"`
 	RelatedPositionID int64   `gorm:"column:related_position_id;default:0" json:"related_position_id"`
 	RunID             int64   `gorm:"column:run_id;not null;default:0" json:"run_id"`
-	CreatedAt         int64   `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
-	UpdatedAt         int64   `gorm:"column:updated_at" json:"updated_at"` // Unix milliseconds UTC
-	FilledAt          int64   `gorm:"column:filled_at" json:"filled_at"`   // Unix milliseconds UTC
+	// StrategyVersion is the adopted strategy revision of the run batch that
+	// placed this order intent. Loop wiring stamps it; the store only carries it.
+	StrategyVersion int64 `gorm:"column:strategy_version;not null;default:0" json:"strategy_version"`
+	CreatedAt       int64 `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
+	UpdatedAt       int64 `gorm:"column:updated_at" json:"updated_at"` // Unix milliseconds UTC
+	FilledAt        int64 `gorm:"column:filled_at" json:"filled_at"`   // Unix milliseconds UTC
 }
 
 // TableName returns the table name for TraderOrder
@@ -135,6 +138,9 @@ func (s *OrderStore) InitTables() error {
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_order_id ON trader_fills(order_id)`)
 			if err := s.db.Exec(`ALTER TABLE trader_orders ADD COLUMN IF NOT EXISTS run_id BIGINT NOT NULL DEFAULT 0`).Error; err != nil {
 				return fmt.Errorf("failed to add trader_orders.run_id column: %w", err)
+			}
+			if err := s.db.Exec(`ALTER TABLE trader_orders ADD COLUMN IF NOT EXISTS strategy_version BIGINT NOT NULL DEFAULT 0`).Error; err != nil {
+				return fmt.Errorf("failed to add trader_orders.strategy_version column: %w", err)
 			}
 			return nil
 		}

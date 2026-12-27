@@ -36,7 +36,12 @@ type DecisionRecordDB struct {
 	ToolTraceJSON       string    `gorm:"column:tool_trace_json;default:'[]'"`
 	HarnessSummaryJSON  string    `gorm:"column:harness_summary_json;default:''"`
 	RunID               int64     `gorm:"column:run_id;not null;default:0"`
-	CreatedAt           time.Time `json:"created_at"`
+	// StrategyID / StrategyVersion name the immutable snapshot this decision
+	// was rendered from; ModelRevision names the bound model row at call time.
+	StrategyID      string    `gorm:"column:strategy_id;not null;default:''"`
+	StrategyVersion int64     `gorm:"column:strategy_version;not null;default:0"`
+	ModelRevision   string    `gorm:"column:model_revision;not null;default:''"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 func (DecisionRecordDB) TableName() string { return "decision_records" }
@@ -56,17 +61,17 @@ type ToolTraceEntry struct {
 
 // HarnessRunSummary aggregates multi-round bounded decision loop telemetry for a cycle.
 type HarnessRunSummary struct {
-	Rounds             int    `json:"rounds"`
-	ToolCalls          int    `json:"tool_calls"`
-	PromptTokens       int    `json:"prompt_tokens"`
-	CompletionTokens   int    `json:"completion_tokens"`
-	TotalTokens        int    `json:"total_tokens"`
-	CachedTokens       int    `json:"cached_tokens"`
-	ReasoningTokens    int    `json:"reasoning_tokens"`
-	CompactInputChars  int    `json:"compact_input_chars"`
-	BudgetStopReason   string `json:"budget_stop_reason,omitempty"`
-	DurationMs         int64  `json:"duration_ms"`
-	DecisionKind       string `json:"decision_kind,omitempty"` // wait | acted | partial_failed | failed
+	Rounds            int    `json:"rounds"`
+	ToolCalls         int    `json:"tool_calls"`
+	PromptTokens      int    `json:"prompt_tokens"`
+	CompletionTokens  int    `json:"completion_tokens"`
+	TotalTokens       int    `json:"total_tokens"`
+	CachedTokens      int    `json:"cached_tokens"`
+	ReasoningTokens   int    `json:"reasoning_tokens"`
+	CompactInputChars int    `json:"compact_input_chars"`
+	BudgetStopReason  string `json:"budget_stop_reason,omitempty"`
+	DurationMs        int64  `json:"duration_ms"`
+	DecisionKind      string `json:"decision_kind,omitempty"` // wait | acted | partial_failed | failed
 }
 
 // DecisionRecord decision record (external API struct)
@@ -91,6 +96,9 @@ type DecisionRecord struct {
 	Positions           []PositionSnapshot `json:"positions"`
 	Decisions           []DecisionAction   `json:"decisions"`
 	RunID               int64              `json:"run_id"`
+	StrategyID          string             `json:"strategy_id,omitempty"`
+	StrategyVersion     int64              `json:"strategy_version,omitempty"`
+	ModelRevision       string             `json:"model_revision,omitempty"`
 }
 
 // AccountSnapshot account state snapshot
@@ -180,6 +188,15 @@ func (s *DecisionStore) initTables() error {
 			if err := s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS run_id BIGINT NOT NULL DEFAULT 0`).Error; err != nil {
 				return fmt.Errorf("failed to add decision_records.run_id column: %w", err)
 			}
+			for _, column := range []struct{ ddl, name string }{
+				{"ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS strategy_id TEXT NOT NULL DEFAULT ''", "strategy_id"},
+				{"ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS strategy_version BIGINT NOT NULL DEFAULT 0", "strategy_version"},
+				{"ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS model_revision TEXT NOT NULL DEFAULT ''", "model_revision"},
+			} {
+				if err := s.db.Exec(column.ddl).Error; err != nil {
+					return fmt.Errorf("failed to add decision_records.%s column: %w", column.name, err)
+				}
+			}
 			return s.migrateDecisionActionIDs()
 		}
 	}
@@ -248,6 +265,9 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 		ErrorMessage:        db.ErrorMessage,
 		AIRequestDurationMs: db.AIRequestDurationMs,
 		RunID:               db.RunID,
+		StrategyID:          db.StrategyID,
+		StrategyVersion:     db.StrategyVersion,
+		ModelRevision:       db.ModelRevision,
 	}
 	json.Unmarshal([]byte(db.CandidateCoins), &record.CandidateCoins)
 	json.Unmarshal([]byte(db.ExecutionLog), &record.ExecutionLog)
@@ -311,6 +331,9 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 		ToolTraceJSON:       toolTraceJSON,
 		HarnessSummaryJSON:  harnessSummaryJSON,
 		RunID:               record.RunID,
+		StrategyID:          record.StrategyID,
+		StrategyVersion:     record.StrategyVersion,
+		ModelRevision:       record.ModelRevision,
 	}
 
 	if err := s.db.Create(dbRecord).Error; err != nil {

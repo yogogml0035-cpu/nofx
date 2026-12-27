@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -33,10 +34,12 @@ type Trader struct {
 	DesiredState  string `gorm:"column:desired_state;not null;default:''" json:"desired_state"`
 	RuntimeStatus string `gorm:"column:runtime_status;not null;default:''" json:"runtime_status"`
 	Reason        string `gorm:"column:reason;not null;default:''" json:"reason"`
-	// RunID is issued once per run batch and never reused. RunStrategyID is the
-	// strategy reference of that batch.
-	RunID         int64  `gorm:"column:run_id;not null;default:0" json:"run_id"`
-	RunStrategyID string `gorm:"column:run_strategy_id;not null;default:''" json:"run_strategy_id"`
+	// RunID is issued once per run batch and never reused. RunStrategyID and
+	// RunStrategyVersion name the immutable snapshot that batch adopted; a
+	// restore continues them and only an explicit start writes new ones.
+	RunID              int64  `gorm:"column:run_id;not null;default:0" json:"run_id"`
+	RunStrategyID      string `gorm:"column:run_strategy_id;not null;default:''" json:"run_strategy_id"`
+	RunStrategyVersion int64  `gorm:"column:run_strategy_version;not null;default:0" json:"run_strategy_version"`
 	// IsRunning is the derived compatibility field: true only while the current
 	// run batch is actually running. It is never read from or written to the old
 	// column, which stays frozen for the migration only.
@@ -184,6 +187,7 @@ func (s *TraderStore) initTables() error {
 				{"Reason", "reason"},
 				{"RunID", "run_id"},
 				{"RunStrategyID", "run_strategy_id"},
+				{"RunStrategyVersion", "run_strategy_version"},
 			} {
 				if !s.db.Migrator().HasColumn(&Trader{}, column.field) {
 					if err := s.db.Migrator().AddColumn(&Trader{}, column.field); err != nil {
@@ -254,22 +258,77 @@ func (s *TraderStore) RecordPromptBudget(userID, id string, inputTokens, outputB
 		}).Error
 }
 
-// MarkStarted opens a new run batch: the desire is running, the runtime is
-// running, the previous stop lifecycle is cleared (B3-4) and the batch takes the
-// next monotonic run_id together with the strategy reference it runs.
+// RunStrategyRef names the immutable snapshot a run batch adopted.
+type RunStrategyRef struct {
+	ID      string
+	Version int64
+}
+
+// TraderStopReasonStrategyVersionUnproven is written when a trader that wants
+// to run has no adopted version to restore. The latest saved config is never
+// used as a stand-in, so the trader stays restricted until an explicit start.
+const TraderStopReasonStrategyVersionUnproven = "strategy_version_unproven"
+
+// MarkStarted opens a new run batch that continues the previously adopted
+// strategy version. It is the restore path; an explicit start uses
+// MarkStartedAdopted.
 func (s *TraderStore) MarkStarted(userID, id string) error {
+	return s.openRunBatch(userID, id, RunStrategyRef{}, false)
+}
+
+// MarkStartedAdopted opens a new run batch on an explicitly adopted strategy
+// version. The snapshot must already exist, so a batch never references a
+// config that cannot be read back.
+func (s *TraderStore) MarkStartedAdopted(userID, id string, adopted RunStrategyRef) error {
+	return s.openRunBatch(userID, id, adopted, true)
+}
+
+// openRunBatch opens the next monotonic run batch. Every new batch isolates
+// the previous one: its active memories are closed (kept as history) so old
+// observation points and entry plans do not leak into the new batch.
+func (s *TraderStore) openRunBatch(userID, id string, adopted RunStrategyRef, explicit bool) error {
+	var row Trader
+	if err := s.db.Where("id = ? AND user_id = ?", id, userID).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// Like every other state write, another user's call is a no-op.
+			return nil
+		}
+		return err
+	}
+	ref := adopted
+	if !explicit {
+		// A restore continues the batch's own reference. A row that never ran
+		// has none and falls back to its saved binding.
+		ref = RunStrategyRef{ID: row.RunStrategyID, Version: row.RunStrategyVersion}
+		if ref.ID == "" {
+			ref.ID = row.StrategyID
+		}
+	} else if strings.TrimSpace(ref.ID) == "" || ref.Version <= 0 {
+		return fmt.Errorf("trader %s: an explicit start needs the adopted strategy version", id)
+	}
+	// A legacy row that never adopted a version (version 0) keeps the saved
+	// binding; the restore gate never lets such a row run.
+	if ref.Version > 0 {
+		if _, err := NewStrategyStore(s.db).RunSnapshot(row.UserID, ref.ID, ref.Version); err != nil {
+			return fmt.Errorf("trader %s: no run snapshot for strategy %s version %d: %w", id, ref.ID, ref.Version, err)
+		}
+	}
 	now := time.Now().UTC()
+	if _, err := NewTraderMemoryStore(s.db).CloseActive(row.ID, now.UnixMilli()); err != nil {
+		return fmt.Errorf("trader %s: close the previous batch's memories: %w", id, err)
+	}
 	return s.db.Model(&Trader{}).
-		Where("id = ? AND user_id = ?", id, userID).
+		Where("id = ? AND user_id = ?", row.ID, row.UserID).
 		Updates(map[string]interface{}{
-			"desired_state":    TraderDesiredRunning,
-			"runtime_status":   TraderRuntimeRunning,
-			"reason":           "",
-			"run_id":           gorm.Expr("run_id + 1"),
-			"run_strategy_id":  gorm.Expr("strategy_id"),
-			"last_stopped_at":  nil,
-			"last_stop_reason": "",
-			"updated_at":       now,
+			"desired_state":        TraderDesiredRunning,
+			"runtime_status":       TraderRuntimeRunning,
+			"reason":               "",
+			"run_id":               gorm.Expr("run_id + 1"),
+			"run_strategy_id":      ref.ID,
+			"run_strategy_version": ref.Version,
+			"last_stopped_at":      nil,
+			"last_stop_reason":     "",
+			"updated_at":           now,
 		}).Error
 }
 
@@ -546,4 +605,23 @@ func (s *TraderStore) ListByStrategyID(userID, strategyID string) ([]*Trader, er
 		return nil, err
 	}
 	return traders, nil
+}
+
+// UpdateStrategyBinding changes only the saved (pending) binding of one
+// trader. The running batch keeps its adopted snapshot until the next explicit
+// start, so a copy never switches a running instance.
+func (s *TraderStore) UpdateStrategyBinding(userID, traderID, strategyID string) error {
+	result := s.db.Model(&Trader{}).
+		Where("id = ? AND user_id = ?", traderID, userID).
+		Updates(map[string]interface{}{
+			"strategy_id": strategyID,
+			"updated_at":  time.Now().UTC(),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("trader %s not found for user %s", traderID, userID)
+	}
+	return nil
 }

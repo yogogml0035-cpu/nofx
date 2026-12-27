@@ -2,7 +2,10 @@ package store
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -586,15 +589,19 @@ type StrategyStore struct {
 
 // Strategy strategy configuration
 type Strategy struct {
-	ID          string    `gorm:"primaryKey" json:"id"`
-	UserID      string    `gorm:"column:user_id;not null;default:'';index" json:"user_id"`
-	Name        string    `gorm:"not null" json:"name"`
-	Description string    `gorm:"default:''" json:"description"`
-	IsActive    bool      `gorm:"column:is_active;default:false;index" json:"-"`
-	IsDefault   bool      `gorm:"column:is_default;default:false" json:"is_default"`
-	Config      string    `gorm:"not null;default:'{}'" json:"config"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string `gorm:"primaryKey" json:"id"`
+	UserID      string `gorm:"column:user_id;not null;default:'';index" json:"user_id"`
+	Name        string `gorm:"not null" json:"name"`
+	Description string `gorm:"default:''" json:"description"`
+	IsActive    bool   `gorm:"column:is_active;default:false;index" json:"-"`
+	IsDefault   bool   `gorm:"column:is_default;default:false" json:"is_default"`
+	Config      string `gorm:"not null;default:'{}'" json:"config"`
+	// Version is the monotonic revision of the saved (pending) config. Every
+	// successful save increments it; a running trader keeps the version it
+	// adopted until the next explicit start.
+	Version   int64     `gorm:"column:version;not null;default:1" json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (Strategy) TableName() string { return "strategies" }
@@ -1066,21 +1073,67 @@ Only enter positions when multiple signals resonate. Freely use any effective an
 	return config
 }
 
-// Create create a strategy
+// Create create a strategy. The first saved revision is version 1.
 func (s *StrategyStore) Create(strategy *Strategy) error {
+	if strategy.Version <= 0 {
+		strategy.Version = 1
+	}
 	return s.db.Create(strategy).Error
 }
 
-// Update update a strategy
+// ErrStrategyVersionConflict reports a save whose expectation no longer matches
+// the stored revision (an old page, or another writer that saved first).
+var ErrStrategyVersionConflict = errors.New("strategy version conflict")
+
+// Update rewrites a strategy without a version precondition and still opens a
+// new revision, so every write entry keeps the version monotonic. Web saves go
+// through SaveVersion, which carries the caller's expectation.
 func (s *StrategyStore) Update(strategy *Strategy) error {
-	return s.db.Model(&Strategy{}).
+	result := s.db.Model(&Strategy{}).
 		Where("id = ? AND user_id = ?", strategy.ID, strategy.UserID).
 		Updates(map[string]interface{}{
 			"name":        strategy.Name,
 			"description": strategy.Description,
 			"config":      strategy.Config,
+			"version":     gorm.Expr("version + 1"),
 			"updated_at":  time.Now().UTC(),
-		}).Error
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("strategy %s not found for user %s", strategy.ID, strategy.UserID)
+	}
+	return s.db.Model(&Strategy{}).Where("id = ?", strategy.ID).
+		Pluck("version", &strategy.Version).Error
+}
+
+// SaveVersion conditionally writes one new revision: the row is updated only
+// while its version still equals expectedVersion, and the write bumps the
+// version in the same statement. A stale expectation therefore leaves the
+// database exactly as it was and returns ErrStrategyVersionConflict.
+func (s *StrategyStore) SaveVersion(strategy *Strategy, expectedVersion int64) (int64, error) {
+	if expectedVersion <= 0 {
+		return 0, fmt.Errorf("strategy %s: expected version must be positive", strategy.ID)
+	}
+	next := expectedVersion + 1
+	result := s.db.Model(&Strategy{}).
+		Where("id = ? AND user_id = ? AND version = ?", strategy.ID, strategy.UserID, expectedVersion).
+		Updates(map[string]interface{}{
+			"name":        strategy.Name,
+			"description": strategy.Description,
+			"config":      strategy.Config,
+			"version":     next,
+			"updated_at":  time.Now().UTC(),
+		})
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return 0, fmt.Errorf("%w: strategy %s expected version %d", ErrStrategyVersionConflict, strategy.ID, expectedVersion)
+	}
+	strategy.Version = next
+	return next, nil
 }
 
 // Delete delete a strategy
@@ -1159,6 +1212,100 @@ func (s *StrategyStore) Duplicate(userID, sourceID, newID, newName string) error
 	}
 
 	return s.Create(newStrategy)
+}
+
+// StrategyRunSnapshot is the immutable config a trader adopted at an explicit
+// start, keyed by strategy and version. It is written only at adoption and
+// never updated, so a running batch can always re-read what it runs.
+type StrategyRunSnapshot struct {
+	StrategyID string    `gorm:"column:strategy_id;primaryKey" json:"strategy_id"`
+	Version    int64     `gorm:"column:version;primaryKey" json:"version"`
+	UserID     string    `gorm:"column:user_id;not null;default:''" json:"user_id"`
+	Config     string    `gorm:"column:config;not null" json:"config"`
+	ConfigHash string    `gorm:"column:config_hash;not null;default:''" json:"config_hash"`
+	AdoptedAt  time.Time `gorm:"column:adopted_at" json:"adopted_at"`
+}
+
+func (StrategyRunSnapshot) TableName() string { return "strategy_run_snapshots" }
+
+// StrategyConfigHash is the content identity of a saved config. It hashes the
+// normalized form, so key order and whitespace do not change it.
+func StrategyConfigHash(config string) string {
+	var parsed StrategyConfig
+	if json.Unmarshal([]byte(config), &parsed) == nil {
+		if normalized, err := json.Marshal(parsed); err == nil {
+			config = string(normalized)
+		}
+	}
+	sum := sha256.Sum256([]byte(config))
+	return hex.EncodeToString(sum[:])
+}
+
+// EqualStrategyConfigs compares two saved configs by normalized content, so
+// saving back what is already running clears the pending diff instead of
+// showing a fake one (AC-07).
+func EqualStrategyConfigs(left, right string) bool {
+	return StrategyConfigHash(left) == StrategyConfigHash(right)
+}
+
+// Adopt pins the strategy's current revision as a run snapshot. Adopting the
+// same revision again is a no-op; a different config under the same revision
+// is refused so a snapshot can never be rewritten in place.
+func (s *StrategyStore) Adopt(userID, strategyID string) (*StrategyRunSnapshot, error) {
+	row, err := s.Get(userID, strategyID)
+	if err != nil {
+		return nil, fmt.Errorf("adopt strategy %s: %w", strategyID, err)
+	}
+	if row.Version <= 0 {
+		return nil, fmt.Errorf("adopt strategy %s: version %d is not adoptable", strategyID, row.Version)
+	}
+	snapshot := &StrategyRunSnapshot{
+		StrategyID: row.ID,
+		Version:    row.Version,
+		UserID:     row.UserID,
+		Config:     row.Config,
+		ConfigHash: StrategyConfigHash(row.Config),
+		AdoptedAt:  time.Now().UTC(),
+	}
+	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(snapshot).Error; err != nil {
+		return nil, err
+	}
+	kept, err := s.RunSnapshot(userID, row.ID, row.Version)
+	if err != nil {
+		return nil, err
+	}
+	if kept.ConfigHash != snapshot.ConfigHash {
+		return nil, fmt.Errorf("strategy %s version %d: snapshot conflict: the stored snapshot differs from the current config", row.ID, row.Version)
+	}
+	return kept, nil
+}
+
+// RunSnapshot reads one adopted snapshot.
+func (s *StrategyStore) RunSnapshot(userID, strategyID string, version int64) (*StrategyRunSnapshot, error) {
+	var snapshot StrategyRunSnapshot
+	err := s.db.Where("strategy_id = ? AND version = ? AND user_id = ?", strategyID, version, userID).
+		First(&snapshot).Error
+	if err != nil {
+		return nil, err
+	}
+	return &snapshot, nil
+}
+
+// RunSnapshots reads several adopted snapshots in one query, keyed by version.
+func (s *StrategyStore) RunSnapshots(userID, strategyID string, versions []int64) (map[int64]*StrategyRunSnapshot, error) {
+	result := make(map[int64]*StrategyRunSnapshot, len(versions))
+	if len(versions) == 0 {
+		return result, nil
+	}
+	var rows []*StrategyRunSnapshot
+	if err := s.db.Where("strategy_id = ? AND user_id = ? AND version IN ?", strategyID, userID, versions).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.Version] = row
+	}
+	return result, nil
 }
 
 // ParseConfig parse strategy configuration JSON
