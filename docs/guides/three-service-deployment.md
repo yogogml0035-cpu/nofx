@@ -6,6 +6,13 @@ binaries. The two backends share one controlled execution lock volume so a real
 account has at most one environment with write authority, and an account moves
 between environments only through an explicit handoff.
 
+## Host binary
+
+Build the deployment tool once on the host with `./scripts/deploy/build.sh`; it
+writes `./scratch/deploy`. The commands below use that binary because it needs
+the Docker CLI. `./scripts/go run ./scripts/deploy` runs inside the Go container
+and cannot reach Docker.
+
 ## Artifact
 
 `docker/Dockerfile.backend` builds `/app/nofx` and `/app/harness` in one
@@ -19,7 +26,7 @@ with `entrypoint: ["/app/harness"]`. The image labels are the artifact contract:
 | `io.nofx.storage.schema` | storage schema the backend expects |
 | `org.opencontainers.image.revision` | commit the image was built from |
 
-`./scripts/go run ./scripts/deploy image check --image <ref>` refuses a legacy
+`./scratch/deploy image check --image <ref>` refuses a legacy
 two-service image: the labels must name both binaries and both binaries must be
 executable inside the image.
 
@@ -37,7 +44,7 @@ The out-of-repo files (`.nofx-local/compose.yml` and
 coordinator copies them into place:
 
 ```sh
-./scripts/go run ./scripts/deploy compose render \
+./scratch/deploy compose render \
   --out /tmp/nofx-render --sha <candidate-sha> \
   --cert-dir <main-certs> --dev-cert-dir <dev-certs> \
   --env-file <main-env> --dev-env-file <dev-env> \
@@ -87,7 +94,7 @@ plaintext account ID, UID or credential is stored on the volume. Lock files are
 named by that digest and are never replaced; the ownership record is written
 atomically (temp file and rename).
 
-`./scripts/go run ./scripts/deploy volume init|check` provisions and validates
+`./scratch/deploy volume init|check` provisions and validates
 the marker and the registered deployment IDs.
 
 ## Cross-environment mutual exclusion
@@ -119,7 +126,7 @@ Moving an account between environments is an operator procedure:
 3. Release the assignment:
 
    ```sh
-   ./scripts/go run ./scripts/deploy handoff \
+   ./scratch/deploy handoff \
      --dir <lock-volume> --account-key <digest> \
      --from nofx-main --to nofx-dev-offline \
      --handoff-id <unique-id> --evidence evidence.json
@@ -144,14 +151,17 @@ what makes the ownership record distinguish the two environments.
 ## Single-service update
 
 ```sh
-make update-service SERVICE=nofx-harness STACK=iso
+make update-service SERVICE=harness NOFX_UPDATE_STACK=iso \
+  NOFX_ISO_TICKET=<ticket> NOFX_ISO_PORT_BASE=<base>
 ```
 
 The target builds, re-tags and recreates only the named service, waits for its
-health and compares every container ID before and after. A protocol or storage
-label change refuses the update with an explicit coordinated-update
-requirement; pass `NOFX_UPDATE_COORDINATED=1` only when the whole stack moves
-together. The full-stack path (`make up`, `make main-stack`) remains available.
+health and compares every container ID before and after. In an iso slot the
+service is `harness`; the main and dev-offline stacks name it `nofx-harness`.
+A protocol or storage label change refuses the update with an explicit
+coordinated-update requirement; pass `NOFX_UPDATE_COORDINATED=1` only when the
+whole stack moves together. The full-stack path (`make up`, `make main-stack`)
+remains available.
 
 ## Deployment check
 
@@ -173,11 +183,14 @@ check consumes:
 }
 ```
 
-`./scripts/go run ./scripts/deploy recovery check --url <url> [--token <t>]`
-passes only when `status=ok`, nothing is restarted that the user stopped, and
-conflicts, pending and restricted are empty. A missing endpoint, a non-200
-code, invalid JSON, a restricted or failed status, or any conflict/pending
-object exits non-zero and prints the summary. HTTP 200 alone never passes.
+`./scratch/deploy recovery check --url <url> [--token <t>]` passes only when
+`status=ok`, nothing is restarted that the user stopped, conflicts, pending and
+restricted are empty, and `recovered >= expected`. An empty summary
+(`expected=0`) fails closed: the endpoint is a per-user recovery view, not an
+authoritative statement that nothing was expected. A missing endpoint, a
+non-200 code, invalid JSON, a restricted or failed status, or any
+conflict/pending object exits non-zero and prints the summary. HTTP 200 alone
+never passes.
 
 ## Removed downtime gates
 

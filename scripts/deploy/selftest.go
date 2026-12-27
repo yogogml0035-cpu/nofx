@@ -43,6 +43,17 @@ func runSelfTest(args []string) error {
 func selfTestCases() []selfTestCase {
 	return []selfTestCase{
 		{"recovery: ok summary passes", func() error { return expectRecoveryPass(summary("ok", 0, nil, nil, nil)) }},
+		{"recovery: recovered below expected fails", func() error {
+			s := summary("ok", 0, nil, nil, nil)
+			s.Recovered = 1
+			return expectRecoveryFail(s, "recovered=1 expected=2")
+		}},
+		{"recovery: expected zero fails", func() error {
+			s := summary("ok", 0, nil, nil, nil)
+			s.Expected = 0
+			s.Recovered = 0
+			return expectRecoveryFail(s, "expects nothing")
+		}},
 		{"recovery: restricted with conflicts and pending fails", func() error {
 			return expectRecoveryFail(summary("restricted", 0, []string{"trader-a"}, []string{"order-1"}, nil), "conflicts")
 		}},
@@ -54,6 +65,9 @@ func selfTestCases() []selfTestCase {
 		}},
 		{"recovery: ok with a pending object fails", func() error {
 			return expectRecoveryFail(summary("ok", 0, nil, []string{"order-2"}, nil), "incomplete")
+		}},
+		{"recovery: ok with a restricted object fails", func() error {
+			return expectRecoveryFail(summary("ok", 0, nil, nil, []string{"trader-c"}), "incomplete")
 		}},
 		{"recovery: missing endpoint fails", func() error {
 			return expectRecoveryFail(rawSummary(http.StatusNotFound, `{"error":"not found"}`), "404")

@@ -28,7 +28,11 @@ type RecoverySummary struct {
 	Reasons          []string `json:"reasons"`
 }
 
-// Pass reports whether the summary proves a complete recovery.
+// Pass reports whether the summary proves a complete recovery. A pass needs
+// status ok, no user-stopped trader restarted, no conflict, pending or
+// restricted object, and at least as many recovered as expected. An empty
+// summary (expected == 0) is not a pass: the endpoint is a per-user recovery
+// view, not an authoritative statement that nothing was expected.
 func (s RecoverySummary) Pass() error {
 	switch strings.ToLower(strings.TrimSpace(s.Status)) {
 	case "ok":
@@ -44,6 +48,13 @@ func (s RecoverySummary) Pass() error {
 	if len(s.Conflicts) > 0 || len(s.Pending) > 0 || len(s.Restricted) > 0 {
 		return fmt.Errorf("recovery is incomplete: conflicts=%v pending=%v restricted=%v",
 			s.Conflicts, s.Pending, s.Restricted)
+	}
+	if s.Expected <= 0 {
+		return fmt.Errorf("recovery summary expects nothing (expected=%d recovered=%d); an empty summary does not prove a complete recovery",
+			s.Expected, s.Recovered)
+	}
+	if s.Recovered < s.Expected {
+		return fmt.Errorf("recovery is incomplete: recovered=%d expected=%d", s.Recovered, s.Expected)
 	}
 	return nil
 }
@@ -73,8 +84,9 @@ func runRecovery(args []string) error {
 
 // CheckRecovery reads the recovery summary and refuses anything but a complete
 // ok: a missing endpoint, a non-200 code, invalid JSON, a restricted or failed
-// status, a restarted user-stopped trader, or any conflict, pending or
-// restricted object fails the check.
+// status, a restarted user-stopped trader, any conflict, pending or restricted
+// object, or fewer recovered than expected fails the check. An empty summary
+// fails closed.
 func CheckRecovery(ctx context.Context, url, token string, timeout time.Duration) (RecoverySummary, error) {
 	var summary RecoverySummary
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

@@ -4,6 +4,12 @@
 两个服务二进制。两套后端共享同一个受控执行锁卷，保证同一真实账户最多只有一个
 环境拥有写入资格；账户换环境必须显式交接。
 
+## 宿主二进制
+
+部署工具在宿主上用 `./scripts/deploy/build.sh` 构建一次，产物是
+`./scratch/deploy`。下文命令都使用这个二进制，因为它需要 Docker CLI。
+`./scripts/go run ./scripts/deploy` 在 Go 容器里运行，访问不到 Docker。
+
 ## 制品
 
 `docker/Dockerfile.backend` 在同一构建阶段产出 `/app/nofx` 与 `/app/harness`，
@@ -17,7 +23,7 @@
 | `io.nofx.storage.schema` | 后端期待的存储 schema |
 | `org.opencontainers.image.revision` | 构建提交 |
 
-`./scripts/go run ./scripts/deploy image check --image <ref>` 会拒绝旧的双服务
+`./scratch/deploy image check --image <ref>` 会拒绝旧的双服务
 镜像：标签必须同时命名两个二进制，且镜像内两个文件都可执行。
 
 ## Compose 与模板
@@ -31,7 +37,7 @@
 临时目录并校验，主协调者再复制到位：
 
 ```sh
-./scripts/go run ./scripts/deploy compose render \
+./scratch/deploy compose render \
   --out /tmp/nofx-render --sha <候选SHA> \
   --cert-dir <主栈证书> --dev-cert-dir <送测证书> \
   --env-file <主栈env> --dev-env-file <送测env> \
@@ -77,7 +83,7 @@
 `sha256(venue, environment, account_id)`，卷上没有明文账户 ID、UID 或凭证。锁
 文件按摘要命名且从不替换；归属记录用临时文件加 rename 原子写入。
 
-`./scripts/go run ./scripts/deploy volume init|check` 负责预置与校验卷标识和
+`./scratch/deploy volume init|check` 负责预置与校验卷标识和
 部署登记。
 
 ## 跨环境互斥
@@ -104,7 +110,7 @@
 3. 释放归属：
 
    ```sh
-   ./scripts/go run ./scripts/deploy handoff \
+   ./scratch/deploy handoff \
      --dir <锁卷> --account-key <摘要> \
      --from nofx-main --to nofx-dev-offline \
      --handoff-id <唯一ID> --evidence evidence.json
@@ -125,12 +131,14 @@
 ## 单服务更新
 
 ```sh
-make update-service SERVICE=nofx-harness STACK=iso
+make update-service SERVICE=harness NOFX_UPDATE_STACK=iso \
+  NOFX_ISO_TICKET=<票号> NOFX_ISO_PORT_BASE=<端口基数>
 ```
 
 该目标只构建、改标签并重建指定服务，等待健康后逐项比较前后容器 ID。协议或
 存储标签变化会明确要求协调更新；只有整栈一起变更时才传
-`NOFX_UPDATE_COORDINATED=1`。整栈路径（`make up`、`make main-stack`）仍可用。
+`NOFX_UPDATE_COORDINATED=1`。iso 槽位的服务名是 `harness`，主栈和送测栈里
+叫 `nofx-harness`。整栈路径（`make up`、`make main-stack`）仍可用。
 
 ## 部署检查
 
@@ -151,10 +159,11 @@ make update-service SERVICE=nofx-harness STACK=iso
 }
 ```
 
-`./scripts/go run ./scripts/deploy recovery check --url <url> [--token <t>]`
-只有在 `status=ok`、没有误启用户已停止的交易员、冲突/未决/受限都为空时才
-通过。缺端点、非 200、JSON 无效、受限或失败状态、任何冲突或未决对象都会
-非零退出并打印汇总，绝不只看 HTTP 200。
+`./scratch/deploy recovery check --url <url> [--token <t>]` 只有在
+`status=ok`、没有误启用户已停止的交易员、冲突/未决/受限都为空，且
+`recovered >= expected` 时才通过。空汇总（`expected=0`）按失败处理：该端点
+是面向用户的恢复视图，不是「无需恢复」的权威声明。缺端点、非 200、JSON 无效、
+受限或失败状态、任何冲突或未决对象都会非零退出并打印汇总，绝不只看 HTTP 200。
 
 ## 已删除的停机门槛
 
