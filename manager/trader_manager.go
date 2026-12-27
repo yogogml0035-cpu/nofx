@@ -293,7 +293,7 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 // LoadUserTradersFromStore loads traders from store for a specific user to memory
 // and restores, under a fresh execution epoch, the ones that were flagged running.
 func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string) error {
-	candidates, err := tm.loadUserTraders(st, userID)
+	candidates, err := tm.loadUserTraders(st, userID, "")
 	if err != nil {
 		return err
 	}
@@ -301,7 +301,28 @@ func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string
 	return nil
 }
 
-func (tm *TraderManager) loadUserTraders(st *store.Store, userID string) ([]restoreCandidate, error) {
+// AdoptUserTraderFromStore loads one trader on the last saved version of its
+// strategy, pins that version as its run snapshot and returns the instance.
+// It is the only load that adopts a new version; the caller persists the batch
+// with the returned reference. Other traders of the user are restored as usual.
+func (tm *TraderManager) AdoptUserTraderFromStore(st *store.Store, userID, traderID string) (*trader.AutoTrader, error) {
+	tm.RemoveTrader(traderID)
+	if _, err := tm.loadUserTraders(st, userID, traderID); err != nil {
+		return nil, err
+	}
+	// A skipped trader (unusable model or exchange) was persisted stopped by
+	// the load and has no instance; the caller reports the binding problem.
+	instance, err := tm.GetTrader(traderID)
+	if err != nil {
+		return nil, nil
+	}
+	return instance, nil
+}
+
+// loadUserTraders loads every trader of the user that is not in memory yet.
+// adoptTraderID, when not empty, is loaded on the last saved strategy version
+// instead of its adopted snapshot (an explicit start).
+func (tm *TraderManager) loadUserTraders(st *store.Store, userID, adoptTraderID string) ([]restoreCandidate, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
@@ -387,7 +408,7 @@ func (tm *TraderManager) loadUserTraders(st *store.Store, userID string) ([]rest
 
 		// Use existing method to load trader
 		logger.Infof("📦 Loading trader %s (AI Model: %s, Exchange: %s/%s, Strategy ID: %s)", traderCfg.Name, aiModelCfg.Provider, exchangeCfg.ExchangeType, exchangeCfg.AccountName, traderCfg.StrategyID)
-		candidate, err := tm.addTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st)
+		candidate, err := tm.addTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st, traderCfg.ID == adoptTraderID)
 		if err != nil {
 			logger.Warnf("%s failed to load trader: %v", traderLogTag(traderCfg.ID, traderCfg.Name), err)
 			// Save error for later retrieval
@@ -510,7 +531,7 @@ func (tm *TraderManager) loadTraders(st *store.Store) ([]restoreCandidate, error
 		}
 
 		// Add to TraderManager (strategy config loaded below for AutoTraderConfig)
-		candidate, err := tm.addTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st)
+		candidate, err := tm.addTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st, false)
 		if err != nil {
 			logger.Warnf("%s failed to add trader: %v", traderLogTag(traderCfg.ID, traderCfg.Name), err)
 			continue
@@ -524,31 +545,84 @@ func (tm *TraderManager) loadTraders(st *store.Store) ([]restoreCandidate, error
 	return candidates, nil
 }
 
+// resolveRunStrategy decides which strategy config an instance runs. An
+// explicit start (adopt) takes the last saved version and pins it as an
+// immutable snapshot. Every other load (restore, rename, model-protocol
+// reload) reads the snapshot its run batch adopted, so a save never reaches a
+// running trader. A runner whose adopted version cannot be read is restricted
+// and gets no instance; a stopped trader without a snapshot is loaded on the
+// latest saved config because nothing of it is running.
+func (tm *TraderManager) resolveRunStrategy(traderCfg *store.Trader, st *store.Store, adopt bool) (*store.Strategy, *store.StrategyConfig, store.RunStrategyRef, error) {
+	if adopt {
+		row, err := st.Strategy().Get(traderCfg.UserID, traderCfg.StrategyID)
+		if err != nil {
+			return nil, nil, store.RunStrategyRef{}, fmt.Errorf("failed to load strategy %s for trader %s: %w", traderCfg.StrategyID, traderCfg.Name, err)
+		}
+		snapshot, err := st.Strategy().Adopt(traderCfg.UserID, row.ID)
+		if err != nil {
+			return nil, nil, store.RunStrategyRef{}, fmt.Errorf("failed to adopt strategy %s for trader %s: %w", row.ID, traderCfg.Name, err)
+		}
+		config, err := store.ParseStrategyConfigV2([]byte(snapshot.Config))
+		if err != nil {
+			return nil, nil, store.RunStrategyRef{}, fmt.Errorf("failed to parse strategy config for trader %s: %w", traderCfg.Name, err)
+		}
+		row.Config = snapshot.Config
+		return row, config, store.RunStrategyRef{ID: row.ID, Version: snapshot.Version}, nil
+	}
+	if traderCfg.RunStrategyVersion > 0 {
+		snapshot, err := st.Strategy().RunSnapshot(traderCfg.UserID, traderCfg.RunStrategyID, traderCfg.RunStrategyVersion)
+		if err == nil {
+			if config, parseErr := store.ParseStrategyConfigV2([]byte(snapshot.Config)); parseErr == nil {
+				return &store.Strategy{
+					ID: snapshot.StrategyID, UserID: snapshot.UserID, Config: snapshot.Config, Version: snapshot.Version,
+				}, config, store.RunStrategyRef{ID: snapshot.StrategyID, Version: snapshot.Version}, nil
+			}
+		}
+	}
+	if traderCfg.DesiredState == store.TraderDesiredRunning {
+		// No adopted version can be proven for a runner: the latest saved
+		// config must not stand in for it (S5a, Migration Plan 1).
+		logger.Warnf("%s ⛔ no adopted strategy version can be proven; the trader is restricted until an explicit start",
+			traderLogTag(traderCfg.ID, traderCfg.Name))
+		if st != nil {
+			_ = st.Trader().MarkRestricted(traderCfg.UserID, traderCfg.ID, store.TraderStopReasonStrategyVersionUnproven)
+		}
+		return nil, nil, store.RunStrategyRef{}, nil
+	}
+	if traderCfg.StrategyID == "" {
+		return nil, nil, store.RunStrategyRef{}, fmt.Errorf("trader %s has no strategy configured", traderCfg.Name)
+	}
+	row, err := st.Strategy().Get(traderCfg.UserID, traderCfg.StrategyID)
+	if err != nil {
+		return nil, nil, store.RunStrategyRef{}, fmt.Errorf("failed to load strategy %s for trader %s: %w", traderCfg.StrategyID, traderCfg.Name, err)
+	}
+	config, err := store.ParseStrategyConfigV2([]byte(row.Config))
+	if err != nil {
+		return nil, nil, store.RunStrategyRef{}, fmt.Errorf("failed to parse strategy config for trader %s: %w", traderCfg.Name, err)
+	}
+	return row, config, store.RunStrategyRef{ID: row.ID, Version: row.Version}, nil
+}
+
 // addTraderFromStore internal method: adds trader from store configuration. A
 // trader flagged running is returned as a restore candidate; it is not run here.
-func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg *store.AIModel, exchangeCfg *store.Exchange, st *store.Store) (*restoreCandidate, error) {
+// adopt loads the last saved strategy version (an explicit start) instead of
+// the adopted snapshot, and never produces a restore candidate: the caller
+// starts the adopted instance itself.
+func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg *store.AIModel, exchangeCfg *store.Exchange, st *store.Store, adopt bool) (*restoreCandidate, error) {
 	if _, exists := tm.traders[traderCfg.ID]; exists {
 		return nil, fmt.Errorf("trader ID '%s' already exists", traderCfg.ID)
 	}
 
-	// Load strategy config (must have strategy)
-	var strategyConfig *store.StrategyConfig
-	var strategyRow *store.Strategy
-	if traderCfg.StrategyID != "" {
-		strategy, err := st.Strategy().Get(traderCfg.UserID, traderCfg.StrategyID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load strategy %s for trader %s: %w", traderCfg.StrategyID, traderCfg.Name, err)
-		}
-		// Parse JSON config
-		strategyConfig, err = strategy.ParseConfig()
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse strategy config for trader %s: %w", traderCfg.Name, err)
-		}
-		strategyRow = strategy
-		logger.Infof("✓ Trader %s loaded strategy config: %s", traderCfg.Name, strategy.Name)
-	} else {
-		return nil, fmt.Errorf("trader %s has no strategy configured", traderCfg.Name)
+	strategyRow, strategyConfig, strategyRef, err := tm.resolveRunStrategy(traderCfg, st, adopt)
+	if err != nil {
+		return nil, err
 	}
+	if strategyConfig == nil {
+		// The adopted version cannot be proven: the row was restricted and no
+		// instance is built, so the latest saved config is never used as a stand-in.
+		return nil, nil
+	}
+	logger.Infof("✓ Trader %s loaded strategy %s version %d", traderCfg.Name, strategyRef.ID, strategyRef.Version)
 
 	// Build AutoTraderConfig (strategy config passed for the StrategyEngine)
 	traderConfig := trader.AutoTraderConfig{
@@ -572,6 +646,8 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 		InitialBalance:   traderCfg.InitialBalance,
 		IsCrossMargin:    traderCfg.IsCrossMargin,
 		StrategyConfig:   strategyConfig,
+		StrategyRef:      strategyRef,
+		ModelRevision:    trader.ModelRevisionOf(aiModelCfg),
 	}
 
 	logger.Infof("📊 Loading trader %s: ScanIntervalMinutes=%d (from DB), ScanInterval=%v",
@@ -657,7 +733,7 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	// Restore a trader that wants to run. Re-check the start gate: DB
 	// configuration can change while the trader is not in memory, and an
 	// auto-started blocked config would fail every decision cycle.
-	if traderCfg.DesiredState == store.TraderDesiredRunning {
+	if traderCfg.DesiredState == store.TraderDesiredRunning && !adopt {
 		// A4-03: include the trader's DB positions/orders (each position renders
 		// its own market block) so a restart gate cannot pass a prompt the first
 		// runtime cycle rejects.

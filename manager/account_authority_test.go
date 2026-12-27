@@ -78,6 +78,15 @@ func (e *authorityEnv) addTrader(id, exchangeID string, running bool) {
 		ID: id, UserID: authorityUser, Name: id, AIModelID: authorityModel, ExchangeID: exchangeID,
 		StrategyID: authorityStrategy, InitialBalance: 100, ScanIntervalMinutes: 3, IsRunning: running,
 	}))
+	if running {
+		// A runner adopted its strategy version at its explicit start (08);
+		// a restore continues that snapshot, so the fixture opens the batch
+		// the same way.
+		snapshot, err := e.st.Strategy().Adopt(authorityUser, authorityStrategy)
+		require.NoError(e.t, err)
+		require.NoError(e.t, e.st.Trader().MarkStartedAdopted(authorityUser, id,
+			store.RunStrategyRef{ID: authorityStrategy, Version: snapshot.Version}))
+	}
 }
 
 func (e *authorityEnv) key(uid string) string {

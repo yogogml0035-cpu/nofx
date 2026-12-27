@@ -626,6 +626,7 @@ func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
 
 	record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions)))
 
+	at.stampDecisionEvidence(record)
 	if err := at.store.Decision().LogDecision(record); err != nil {
 		logger.Warnf("[Grid] Failed to save decision record: %v", err)
 	}

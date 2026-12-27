@@ -38,6 +38,7 @@ func (at *AutoTrader) saveEquitySnapshot(ctx *kernel.Context) {
 
 // saveDecision saves AI decision log to database (only records AI input/output, for debugging)
 func (at *AutoTrader) saveDecision(record *store.DecisionRecord) error {
+	at.stampDecisionEvidence(record)
 	if decisionSavedHook != nil {
 		decisionSavedHook(at, record)
 	}
@@ -60,6 +61,18 @@ func (at *AutoTrader) saveDecision(record *store.DecisionRecord) error {
 
 	logger.Infof("📝 Decision record saved: trader=%s, cycle=%d", at.id, at.cycleNumber)
 	return nil
+}
+
+// stampDecisionEvidence ties a decision to the run batch, the adopted strategy
+// version and the model revision it was rendered with (AC-13).
+func (at *AutoTrader) stampDecisionEvidence(record *store.DecisionRecord) {
+	if at == nil || record == nil {
+		return
+	}
+	record.RunID = at.RunBatchID()
+	record.StrategyID = at.strategyRef.ID
+	record.StrategyVersion = at.strategyRef.Version
+	record.ModelRevision = at.ModelRevision()
 }
 
 // GetStatus gets system status (for API)

@@ -379,6 +379,9 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		_ = authority.Revoke("restore_persist_failed")
 		return err
 	}
+	if row, err := st.Trader().GetByID(cfg.ID); err == nil && row != nil {
+		at.SetRunBatch(row.RunID)
+	}
 	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
 		bearer.SetExecutionAuthority(authority)
 	}
