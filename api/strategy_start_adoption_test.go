@@ -63,7 +63,7 @@ func TestExplicitStartAdoptsTheLastSavedVersion(t *testing.T) {
 	require.Equal(t, "ETHUSDT", coinsOf(t, second.Config))
 	instance, err := s.traderManager.GetTrader("trader-start")
 	require.NoError(t, err)
-	require.Equal(t, []string{"ETHUSDT"}, instance.GetStrategyConfig().CoinSource.StaticCoins)
+	require.Equal(t, store.RunStrategyRef{ID: "strategy-hot", Version: 2}, instance.AdoptedStrategy())
 	require.Equal(t, int64(2), instance.RunBatchID())
 }
 

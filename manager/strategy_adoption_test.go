@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/store"
+	"nofx/trader"
 )
 
 func setStrategyCoins(t *testing.T, env *authorityEnv, coin string) int64 {
@@ -31,11 +32,17 @@ func adoptedTrader(t *testing.T, env *authorityEnv, id, exchangeID string) {
 	env.addTrader(id, exchangeID, true)
 }
 
-func loadedConfigCoins(t *testing.T, tm *TraderManager, id string) []string {
+// adoptedSnapshotCoins reads the config the instance was built from. The live
+// engine config is clamped in place by every decision cycle, so the snapshot
+// is the race-free source of truth for what the batch runs.
+func adoptedSnapshotCoins(t *testing.T, env *authorityEnv, instance *trader.AutoTrader) []string {
 	t.Helper()
-	instance, err := tm.GetTrader(id)
+	ref := instance.AdoptedStrategy()
+	snapshot, err := env.st.Strategy().RunSnapshot(authorityUser, ref.ID, ref.Version)
 	require.NoError(t, err)
-	return instance.GetStrategyConfig().CoinSource.StaticCoins
+	var cfg store.StrategyConfig
+	require.NoError(t, json.Unmarshal([]byte(snapshot.Config), &cfg))
+	return cfg.CoinSource.StaticCoins
 }
 
 // AC-03 and the "rebuild secretly uses the latest config" mutation: after a
@@ -50,10 +57,10 @@ func TestRestoreKeepsTheAdoptedSnapshotAfterSave(t *testing.T) {
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
 	waitAuthorityRunning(t, tm, "trader-a")
 
-	require.Equal(t, []string{"BTCUSDT"}, loadedConfigCoins(t, tm, "trader-a"),
-		"a restore must not read the pending save")
 	instance, err := tm.GetTrader("trader-a")
 	require.NoError(t, err)
+	require.Equal(t, []string{"BTCUSDT"}, adoptedSnapshotCoins(t, env, instance),
+		"a restore must not read the pending save")
 	require.Equal(t, store.RunStrategyRef{ID: authorityStrategy, Version: 1}, instance.AdoptedStrategy())
 	require.Equal(t, int64(2), instance.RunBatchID(), "the batch carries its run id")
 	row, err := env.st.Trader().GetByID("trader-a")
@@ -72,7 +79,9 @@ func TestExplicitAdoptUsesTheLastSavedVersion(t *testing.T) {
 
 	tm := NewTraderManager()
 	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
-	require.Equal(t, []string{"BTCUSDT"}, loadedConfigCoins(t, tm, "trader-a"))
+	restored, err := tm.GetTrader("trader-a")
+	require.NoError(t, err)
+	require.Equal(t, []string{"BTCUSDT"}, adoptedSnapshotCoins(t, env, restored))
 	tm.RemoveTrader("trader-a")
 
 	instance, err := tm.AdoptUserTraderFromStore(env.st, authorityUser, "trader-a")

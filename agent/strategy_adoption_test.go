@@ -46,7 +46,7 @@ func TestAgentStartAdoptsTheLastSavedVersion(t *testing.T) {
 	require.Equal(t, row.Config, snapshot.Config)
 	instance, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
-	require.Equal(t, []string{"ETHUSDT"}, instance.GetStrategyConfig().CoinSource.StaticCoins)
+	require.Equal(t, store.RunStrategyRef{ID: "strategy-1", Version: latest}, instance.AdoptedStrategy())
 	require.Equal(t, stored.RunID, instance.RunBatchID())
 }
 
