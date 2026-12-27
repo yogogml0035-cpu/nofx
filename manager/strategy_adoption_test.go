@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"nofx/kernel"
 	"nofx/store"
 	"nofx/trader"
 )
@@ -32,9 +33,9 @@ func adoptedTrader(t *testing.T, env *authorityEnv, id, exchangeID string) {
 	env.addTrader(id, exchangeID, true)
 }
 
-// adoptedSnapshotCoins reads the config the instance was built from. The live
-// engine config is clamped in place by every decision cycle, so the snapshot
-// is the race-free source of truth for what the batch runs.
+// adoptedSnapshotCoins reads the config pinned by the instance's adopted
+// reference. It proves which version the batch runs, not the live engine
+// config; the restore test reads the engine config without starting the loop.
 func adoptedSnapshotCoins(t *testing.T, env *authorityEnv, instance *trader.AutoTrader) []string {
 	t.Helper()
 	ref := instance.AdoptedStrategy()
@@ -54,19 +55,14 @@ func TestRestoreKeepsTheAdoptedSnapshotAfterSave(t *testing.T) {
 	require.Equal(t, int64(2), setStrategyCoins(t, env, "ETHUSDT"))
 
 	tm := NewTraderManager()
-	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
-	waitAuthorityRunning(t, tm, "trader-a")
-
-	instance, err := tm.GetTrader("trader-a")
+	candidates, err := tm.loadUserTraders(env.st, authorityUser, "")
 	require.NoError(t, err)
-	require.Equal(t, []string{"BTCUSDT"}, adoptedSnapshotCoins(t, env, instance),
+	require.Len(t, candidates, 1)
+	// The instance is built by the restore path but not started, so the
+	// engine config is stable and the read is race-free.
+	require.Equal(t, []string{"BTCUSDT"}, candidates[0].at.GetStrategyConfig().CoinSource.StaticCoins,
 		"a restore must not read the pending save")
-	require.Equal(t, store.RunStrategyRef{ID: authorityStrategy, Version: 1}, instance.AdoptedStrategy())
-	require.Equal(t, int64(2), instance.RunBatchID(), "the batch carries its run id")
-	row, err := env.st.Trader().GetByID("trader-a")
-	require.NoError(t, err)
-	require.Equal(t, int64(2), row.RunID, "the restore opened the next batch")
-	require.Equal(t, int64(1), row.RunStrategyVersion)
+	require.Equal(t, store.RunStrategyRef{ID: authorityStrategy, Version: 1}, candidates[0].at.AdoptedStrategy())
 }
 
 // AC-02/AC-05: an explicit start adopts the last saved version.
@@ -78,10 +74,10 @@ func TestExplicitAdoptUsesTheLastSavedVersion(t *testing.T) {
 	require.Equal(t, int64(3), setStrategyCoins(t, env, "SOLUSDT"))
 
 	tm := NewTraderManager()
-	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
-	restored, err := tm.GetTrader("trader-a")
+	candidates, err := tm.loadUserTraders(env.st, authorityUser, "")
 	require.NoError(t, err)
-	require.Equal(t, []string{"BTCUSDT"}, adoptedSnapshotCoins(t, env, restored))
+	require.Len(t, candidates, 1)
+	require.Equal(t, []string{"BTCUSDT"}, adoptedSnapshotCoins(t, env, candidates[0].at))
 	tm.RemoveTrader("trader-a")
 
 	instance, err := tm.AdoptUserTraderFromStore(env.st, authorityUser, "trader-a")
@@ -144,25 +140,48 @@ func TestRestoreGateChecksTheAdoptedSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	adoptedTrader(t, env, "trader-a", ex.ID)
 
-	// Shrink the model so only the pending (oversized) save would overflow.
+	// Shrink the model so the pending save overflows it while the adopted
+	// version still fits.
 	require.NoError(t, env.st.GormDB().Model(&store.AIModel{}).Where("id = ?", authorityModel).
 		UpdateColumns(map[string]any{"context_window": 30_000, "max_output_tokens": 12_000}).Error)
 	row, err = env.st.Strategy().Get(authorityUser, authorityStrategy)
 	require.NoError(t, err)
 	cfg := minimal
-	cfg.CoinSource.StaticCoins = []string{"BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "XRPUSDT"}
+	cfg.CoinSource.StaticCoins = []string{
+		"BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "XRPUSDT",
+		"ADAUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT", "LTCUSDT",
+	}
 	cfg.Indicators.Klines.SelectedTimeframes = []string{"5m", "15m", "1h", "4h"}
 	cfg.Indicators.Klines.PrimaryCount = 2000
+	cfg.Indicators.EnableEMA = true
+	cfg.Indicators.EnableMACD = true
+	cfg.Indicators.EnableRSI = true
+	cfg.Indicators.EnableBOLL = true
 	raw, err = json.Marshal(cfg)
 	require.NoError(t, err)
 	row.Config = string(raw)
 	_, err = env.st.Strategy().SaveVersion(row, row.Version)
 	require.NoError(t, err)
 
+	// The pending save must really be blocked, otherwise this test cannot
+	// tell "the restore checked the adopted snapshot" from "it checked the
+	// pending save".
+	traderRow, err := env.st.Trader().GetByID("trader-a")
+	require.NoError(t, err)
+	model, err := env.st.AIModel().Get(authorityUser, authorityModel)
+	require.NoError(t, err)
+	exchange, err := env.st.Exchange().GetByID(authorityUser, ex.ID)
+	require.NoError(t, err)
+	gate := kernel.CheckStrategyTokenGateWithContext(&store.TraderFullConfig{
+		Trader: traderRow, AIModel: model, Exchange: exchange, Strategy: &store.Strategy{Config: string(raw)},
+	}, nil, 0, "")
+	require.True(t, gate.Blocked, "the pending save must overflow the shrunk model")
+
 	tm := NewTraderManager()
-	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
-	waitAuthorityRunning(t, tm, "trader-a")
+	candidates, err := tm.loadUserTraders(env.st, authorityUser, "")
+	require.NoError(t, err)
+	require.Len(t, candidates, 1, "the adopted version still fits; the pending save is not gated here")
 	stored, err := env.st.Trader().GetByID("trader-a")
 	require.NoError(t, err)
-	require.Empty(t, stored.LastStopReason, "the adopted version still fits; the pending save is not gated here")
+	require.Empty(t, stored.LastStopReason)
 }
