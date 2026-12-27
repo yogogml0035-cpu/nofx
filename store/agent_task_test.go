@@ -153,7 +153,7 @@ func TestAgentTaskCancelMarksBeforeTerminalAndFencesCompletion(t *testing.T) {
 	_, err = tasks.MarkRunning(ctx, task.ID)
 	require.NoError(t, err)
 
-	result, err := tasks.RequestCancel(ctx, "user-a", task.ID)
+	result, err := tasks.RequestCancel(ctx, "user-a", AgentTaskChannelWeb, task.ID)
 	require.NoError(t, err)
 	assert.True(t, result.Marked)
 	assert.True(t, result.Pending)

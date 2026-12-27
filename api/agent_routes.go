@@ -154,8 +154,10 @@ func mapAgentTaskEventError(err error) error {
 		code = "SESSION_EXPIRED"
 	case errors.Is(err, store.ErrAgentTaskDeadline):
 		code = "TASK_DEADLINE_EXCEEDED"
+	case errors.Is(err, store.ErrAgentTaskRetentionBytes):
+		code = "EVENT_RETENTION_BYTES"
 	case errors.Is(err, store.ErrAgentTaskRetention):
-		code = "EVENT_RETENTION_EXCEEDED"
+		code = "EVENT_RETENTION_AGE"
 	case errors.Is(err, store.ErrAgentTaskSeqConflict):
 		code = "EVENT_SEQ_CONFLICT"
 	case errors.Is(err, store.ErrAgentTaskInvalidTask):

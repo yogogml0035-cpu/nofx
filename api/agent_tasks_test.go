@@ -213,12 +213,28 @@ func TestAgentTaskCancelIdempotentAndToolFence(t *testing.T) {
 	assert.Equal(t, store.AgentTaskCompleted, cancelBody["state"])
 	assert.Equal(t, true, cancelBody["already_terminal"])
 
+	// A failed task's cancel is also a no-op that reports the original terminal.
+	w, created = postAgentTask(t, srv, tokenA, taskCreateBody("req-failed", "失败我", "model-user-a", 0))
+	require.Equal(t, http.StatusAccepted, w.Code)
+	failedID, _ := created["task_id"].(string)
+	_, err = srv.store.AgentTask().MarkRunning(context.Background(), failedID)
+	require.NoError(t, err)
+	ok, err = srv.store.AgentTask().CommitTerminal(context.Background(), failedID, 1, store.AgentTaskFailed, "")
+	require.NoError(t, err)
+	require.True(t, ok)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/tasks/"+failedID+"/cancel", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &cancelBody))
+	assert.Equal(t, store.AgentTaskFailed, cancelBody["state"])
+	assert.Equal(t, false, cancelBody["pending"])
+	assert.Equal(t, true, cancelBody["already_terminal"])
+
 	// A cancel-marked task rejects a new tool commit before the nil executor
 	// could answer 501.
 	w, created = postAgentTask(t, srv, tokenA, taskCreateBody("req-tool", "查一下", "model-user-a", 0))
 	require.Equal(t, http.StatusAccepted, w.Code)
 	toolTaskID, _ := created["task_id"].(string)
-	_, err = srv.store.AgentTask().RequestCancel(context.Background(), "user-a", toolTaskID)
+	_, err = srv.store.AgentTask().RequestCancel(context.Background(), "user-a", store.AgentTaskChannelWeb, toolTaskID)
 	require.NoError(t, err)
 	cfg := newAgentTaskHarnessConfig(srv.store)
 	cfg.Identity = fixedIdentity(harness.Identity{Service: harness.ServiceHarness})

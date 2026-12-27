@@ -63,10 +63,14 @@ var (
 	ErrAgentTaskStaleGeneration = errors.New("agent task session generation is stale")
 	ErrAgentTaskDeadline        = errors.New("agent task deadline exceeded")
 	ErrAgentTaskRetention       = errors.New("agent task event retention exceeded")
-	ErrAgentTaskSeqConflict     = errors.New("agent task event sequence conflict")
-	ErrAgentTaskInvalidCursor   = errors.New("agent task event cursor is invalid")
-	ErrAgentTaskInvalidTask     = errors.New("agent task request is invalid")
-	errDuplicateAgentTaskEvent  = errors.New("agent task event is a resend")
+	// ErrAgentTaskRetentionAge and ErrAgentTaskRetentionBytes name the two
+	// independent retention limits; both satisfy errors.Is(ErrAgentTaskRetention).
+	ErrAgentTaskRetentionAge   = fmt.Errorf("%w: age", ErrAgentTaskRetention)
+	ErrAgentTaskRetentionBytes = fmt.Errorf("%w: bytes", ErrAgentTaskRetention)
+	ErrAgentTaskSeqConflict    = errors.New("agent task event sequence conflict")
+	ErrAgentTaskInvalidCursor  = errors.New("agent task event cursor is invalid")
+	ErrAgentTaskInvalidTask    = errors.New("agent task request is invalid")
+	errDuplicateAgentTaskEvent = errors.New("agent task event is a resend")
 )
 
 // AgentSession is the per-user, per-channel session generation fence. Clear
@@ -397,8 +401,8 @@ func (s *AgentTaskStore) MarkRunning(ctx context.Context, taskID string) (bool, 
 
 // RequestCancel marks a task cancelled before any terminal state. It never
 // rewrites a terminal task; the caller reports already_terminal instead.
-func (s *AgentTaskStore) RequestCancel(ctx context.Context, userID, taskID string) (CancelAgentTaskResult, error) {
-	task, err := s.GetTaskForUser(ctx, userID, AgentTaskChannelWeb, taskID)
+func (s *AgentTaskStore) RequestCancel(ctx context.Context, userID, channel, taskID string) (CancelAgentTaskResult, error) {
+	task, err := s.GetTaskForUser(ctx, userID, channel, taskID)
 	if err != nil {
 		return CancelAgentTaskResult{}, err
 	}
@@ -477,12 +481,12 @@ func (s *AgentTaskStore) AppendTaskEvent(ctx context.Context, input AppendAgentT
 	}
 	if now.Sub(task.CreatedAt) > AgentTaskEventMaxAge {
 		_, _ = s.CommitTerminal(ctx, task.ID, input.Attempt, AgentTaskFailed, AgentTaskReasonRetentionAge)
-		return AgentTaskEvent{}, false, fmt.Errorf("%w: age", ErrAgentTaskRetention)
+		return AgentTaskEvent{}, false, ErrAgentTaskRetentionAge
 	}
 	size := int64(len(input.Payload))
 	if task.EventBytes+size > AgentTaskEventMaxBytes {
 		_, _ = s.CommitTerminal(ctx, task.ID, input.Attempt, AgentTaskFailed, AgentTaskReasonRetentionBytes)
-		return AgentTaskEvent{}, false, fmt.Errorf("%w: bytes", ErrAgentTaskRetention)
+		return AgentTaskEvent{}, false, ErrAgentTaskRetentionBytes
 	}
 
 	var existing AgentTaskEvent

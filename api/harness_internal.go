@@ -340,7 +340,7 @@ func (h *HarnessInternalHandler) HandleEventReturn(c *gin.Context) {
 				status = http.StatusNotFound
 			case "SESSION_EXPIRED":
 				status = http.StatusGone
-			case "EVENT_RETENTION_EXCEEDED":
+			case "EVENT_RETENTION_BYTES":
 				status = http.StatusRequestEntityTooLarge
 			}
 			c.JSON(status, gin.H{"code": pe.Code, "message": pe.Message, "recoverable": pe.Recoverable})

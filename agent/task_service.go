@@ -294,7 +294,7 @@ func (s *TaskService) Cancel(ctx context.Context, storeUserID, taskID string) (s
 	if s == nil || s.tasks == nil {
 		return store.CancelAgentTaskResult{}, ErrTaskStoreUnavailable
 	}
-	result, err := s.tasks.RequestCancel(ctx, normalizeWorkspaceStoreUserID(storeUserID), taskID)
+	result, err := s.tasks.RequestCancel(ctx, normalizeWorkspaceStoreUserID(storeUserID), store.AgentTaskChannelWeb, taskID)
 	if err != nil {
 		return result, err
 	}
