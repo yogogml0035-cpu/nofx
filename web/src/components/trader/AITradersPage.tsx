@@ -10,6 +10,7 @@ import type {
   ExchangeAccountState,
   ReasoningEffort,
   APIProtocol,
+  Strategy,
 } from '../../types'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
@@ -23,6 +24,7 @@ import { ModelConfigModal } from './ModelConfigModal'
 import { buildModelConfigPayload } from '../../lib/modelConfigPayload'
 import { ConfigStatusGrid } from './ConfigStatusGrid'
 import { TradersList } from './TradersList'
+import { StrategyVersionHint } from '../strategy/StrategyVersionHint'
 import { Plus, MessageCircle, RefreshCw } from 'lucide-react'
 import './ConfigPage.css'
 import { confirmToast } from '../../lib/notify'
@@ -133,6 +135,26 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   } = useSWR<TraderInfo[]>(user && token ? 'traders' : null, api.getTraders, {
     refreshInterval: 5000,
   })
+  // The pending-strategy hint reads the same affected_traders content the
+  // strategy editor shows, so both pages say the same thing.
+  const { data: strategies } = useSWR<Strategy[]>(
+    user && token ? 'strategy-versions' : null,
+    api.getStrategies
+  )
+  const strategyHints = useMemo(() => {
+    const byTrader = new Map<string, { version: number; affected: Strategy['affected_traders'] }>()
+    for (const strategy of strategies ?? []) {
+      for (const affected of strategy.affected_traders ?? []) {
+        if (affected.pending || !affected.can_start) {
+          byTrader.set(affected.id, {
+            version: strategy.version,
+            affected: [affected],
+          })
+        }
+      }
+    }
+    return byTrader
+  }, [strategies])
 
   useEffect(() => {
     loadConfigs().catch((error) => {
@@ -701,6 +723,24 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
             </button>
           </div>
         </div>
+
+        {traders?.some((trader) => strategyHints.has(trader.trader_id)) && (
+          <div className="mb-3 rounded-lg border border-nofx-gold/25 bg-nofx-gold/5 px-4 py-3">
+            {traders
+              .filter((trader) => strategyHints.has(trader.trader_id))
+              .map((trader) => {
+                const hint = strategyHints.get(trader.trader_id)!
+                return (
+                  <StrategyVersionHint
+                    key={trader.trader_id}
+                    version={hint.version}
+                    affected={hint.affected}
+                    language={language}
+                  />
+                )
+              })}
+          </div>
+        )}
 
         {/* Traders List */}
         <TradersList

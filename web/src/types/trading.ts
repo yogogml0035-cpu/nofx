@@ -220,6 +220,8 @@ export interface TraderInfo {
   reason?: string
   run_id?: number
   run_strategy_id?: string
+  // The strategy version the current run batch adopted (0 = never adopted).
+  run_strategy_version?: number
   startup_warning?: string
   // A3-02/B4 P3-1: the update succeeded but the load-time start gate stopped
   // the trader; the UI must surface the reason instead of only "saved".
@@ -249,6 +251,7 @@ export interface TraderConfigData {
   reason?: string
   run_id?: number
   run_strategy_id?: string
+  run_strategy_version?: number
   // 以下为旧版字段（向后兼容）
   btc_eth_leverage?: number
   altcoin_leverage?: number
