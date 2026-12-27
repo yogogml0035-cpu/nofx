@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from './AppRoutes'
 
 const h = vi.hoisted(() => ({
@@ -31,7 +31,6 @@ vi.mock('../pages/LandingPage', () => ({
   LandingPage: () => <div>Landing page</div>,
 }))
 vi.mock('../pages/FAQPage', () => ({ FAQPage: () => <div>FAQ page</div> }))
-vi.mock('../pages/DataPage', () => ({ DataPage: () => <div>Data page</div> }))
 vi.mock('../pages/SettingsPage', () => ({
   SettingsPage: () => <div>Settings page</div>,
 }))
@@ -88,6 +87,10 @@ describe('AppRoutes shell and unified workspace route behavior', () => {
   beforeEach(() => {
     h.user = null
     h.token = null
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
   })
 
   it('renders LandingPage on unauthenticated / and gates /workspace and /traders', () => {
@@ -150,5 +153,28 @@ describe('AppRoutes shell and unified workspace route behavior', () => {
       screen.getByRole('button', { name: 'NOFX home' })
     ).toBeInTheDocument()
     expect(screen.queryByText('Landing page')).toBeNull()
+  })
+
+  it('retires /data and #data without a dedicated redirect or market polling', () => {
+    const fetchMock = vi.fn(
+      async () => new Response('{}', { status: 404 })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { unmount } = renderAt('/data')
+    expect(screen.getByText('404')).toBeInTheDocument()
+    expect(screen.queryByText('Data page')).toBeNull()
+    expect(screen.queryByTestId('workspace-page')).toBeNull()
+    unmount()
+
+    renderAt('/#data')
+    expect(screen.getByText('Landing page')).toBeInTheDocument()
+    expect(screen.getByTestId('route-location')).toHaveTextContent('/')
+    expect(screen.queryByTestId('workspace-page')).toBeNull()
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes('/api/market')
+      )
+    ).toBe(false)
   })
 })
