@@ -15,7 +15,7 @@ import (
 // registerHarnessInternalRoutes mounts the skeleton behind an mTLS identity
 // check on the existing router.
 func (s *Server) registerHarnessInternalRoutes() {
-	h := NewHarnessInternalHandler(HarnessInternalConfig{})
+	h := NewHarnessInternalHandler(newAgentTaskHarnessConfig(s.store))
 	internal := s.router.Group("/api/internal/harness")
 	internal.Use(func(c *gin.Context) {
 		if _, err := harness.IdentityFromRequest(c.Request); err != nil {

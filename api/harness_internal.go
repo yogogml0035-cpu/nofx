@@ -94,7 +94,7 @@ type HarnessCredentialIssuer interface {
 
 // HarnessEventSink receives durable Harness progress events.
 type HarnessEventSink interface {
-	ReturnEvent(ctx context.Context, event harness.Event) error
+	ReturnEvent(ctx context.Context, event harness.Event) (int64, error)
 }
 
 // HarnessInternalConfig wires the backend skeleton.
@@ -330,7 +330,22 @@ func (h *HarnessInternalHandler) HandleEventReturn(c *gin.Context) {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "event sink not configured"})
 		return
 	}
-	if err := h.cfg.Events.ReturnEvent(c.Request.Context(), event); err != nil {
+	ackSeq, err := h.cfg.Events.ReturnEvent(c.Request.Context(), event)
+	if err != nil {
+		status := http.StatusConflict
+		var pe *harness.ProtocolError
+		if errors.As(err, &pe) {
+			switch pe.Code {
+			case "TASK_NOT_FOUND":
+				status = http.StatusNotFound
+			case "SESSION_EXPIRED":
+				status = http.StatusGone
+			case "EVENT_RETENTION_EXCEEDED":
+				status = http.StatusRequestEntityTooLarge
+			}
+			c.JSON(status, gin.H{"code": pe.Code, "message": pe.Message, "recoverable": pe.Recoverable})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -338,7 +353,9 @@ func (h *HarnessInternalHandler) HandleEventReturn(c *gin.Context) {
 		Version: harness.ProtocolVersion, Type: harness.MsgEventAck,
 		TaskID: task.TaskID, Attempt: event.Attempt,
 		From: harness.ServiceBackend, To: harness.ServiceHarness, Role: task.Role,
-		Payload:   mustHarnessJSON(map[string]any{"attempt": event.Attempt, "ack": event.Seq}),
+		Payload: mustHarnessJSON(map[string]any{
+			"attempt": event.Attempt, "source_seq": event.Seq, "ack": ackSeq,
+		}),
 		Timestamp: time.Now().UTC(),
 	})
 }
