@@ -354,7 +354,7 @@ func (e responsesStreamEvent) errorText() string {
 // to onChunk as accumulated text, tool-call arguments are assembled per item,
 // and response.completed supplies the final usage plus a full-text recovery
 // when no text delta was seen. The scanner accepts events up to 2MB.
-func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), onLine func()) (*LLMResponse, error) {
+func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), onLine func(), onEvent StreamObserver) (*LLMResponse, error) {
 	var content strings.Builder
 	var toolCalls []ToolCall
 	argsByItem := make(map[string]string)
@@ -362,6 +362,7 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 	sawTextDelta := false
 	var requestID, finishReason string
 	var usage *UsageDetail
+	terminal := false
 
 	upsertCall := func(call ToolCall) {
 		if idx, ok := indexByCall[call.ID]; ok {
@@ -395,12 +396,18 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 		switch event.Type {
 		case "response.output_text.delta":
 			sawTextDelta = true
+			if onEvent != nil {
+				onEvent(StreamEvent{Type: StreamTextDelta, Text: event.Delta})
+			}
 			content.WriteString(event.Delta)
 			if onChunk != nil {
 				onChunk(content.String())
 			}
 		case "response.function_call_arguments.delta":
 			argsByItem[event.ItemID] += event.Delta
+			if onEvent != nil {
+				onEvent(StreamEvent{Type: StreamToolCallDelta, CallID: event.ItemID, Arguments: event.Delta})
+			}
 		case "response.function_call_arguments.done":
 			argsByItem[event.ItemID] = event.Arguments
 		case "response.output_item.done":
@@ -429,6 +436,7 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 			}
 			requestID = env.ID
 			finishReason = env.Status
+			terminal = true
 			usage = client.responsesUsageDetail(env.Usage)
 			if !sawTextDelta {
 				content.Reset()
@@ -444,6 +452,18 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 		case "response.failed":
 			return nil, fmt.Errorf("Responses API stream failed: %s", responsesStreamEnvelopeError(event))
 		case "response.incomplete":
+			var env responsesEnvelope
+			if err := json.Unmarshal(event.Response, &env); err == nil &&
+				env.IncompleteDetails != nil && env.IncompleteDetails.Reason == "max_output_tokens" {
+				// An output-budget truncation is a terminal state the caller
+				// must record, not a transport failure: keep the partial text,
+				// the usage and the truncation reason.
+				requestID = env.ID
+				finishReason = env.IncompleteDetails.Reason
+				terminal = true
+				usage = client.responsesUsageDetail(env.Usage)
+				continue
+			}
 			return nil, fmt.Errorf("Responses API stream incomplete: %s", responsesStreamEnvelopeIncomplete(event))
 		case "error":
 			return nil, fmt.Errorf("Responses API stream error: %s", event.errorText())
@@ -457,6 +477,7 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 		ToolCalls:    toolCalls,
 		RequestID:    requestID,
 		FinishReason: finishReason,
+		StreamTerminal: terminal,
 		Usage:        usage,
 	}, nil
 }

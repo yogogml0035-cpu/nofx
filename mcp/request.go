@@ -39,6 +39,9 @@ type LLMResponse struct {
 	RawThinkingBlocks []json.RawMessage // Provider-native signed thinking blocks echoed on multi-turn tool use
 	ToolCalls         []ToolCall        // Structured tool invocations
 	FinishReason      string            // Upstream stop reason; "length"/"max_tokens"/"max_output_tokens" means truncated
+	// StreamTerminal reports whether the stream ended on a protocol terminal
+	// marker. Tool calls assembled without one are not executable.
+	StreamTerminal bool
 	// RequestID provider 返回的请求 ID（有则存，Item #31 / A8）。
 	RequestID string
 	// Usage provider 返回的用量明细；nil = 未返回（不得填 0 冒充真实）。
