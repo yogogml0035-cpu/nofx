@@ -16,12 +16,12 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o harness ./cmd/harness
+RUN mkdir -p /app/bin && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /app/bin/harness ./cmd/harness
 
 FROM alpine:${ALPINE_VERSION}
 RUN apk add --no-cache ca-certificates curl
 WORKDIR /app
-COPY --from=harness-builder /app/harness .
+COPY --from=harness-builder /app/bin/harness .
 
 EXPOSE 8787
 

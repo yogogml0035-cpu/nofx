@@ -111,7 +111,7 @@ Writes `scratch/iso/06/evidence/capture-<utc>/`:
 
 ```sh
 ./scripts/iso/clean.sh          # containers, network, volumes, project images
-./scripts/iso/clean.sh --purge   # also data, harness DB, certs, generated env files
+./scripts/iso/clean.sh --purge   # also data, harness DB, certs, generated env files and token
 ```
 
 `clean.sh` refuses any project not named `nofx-iso-*`, removes each resource by

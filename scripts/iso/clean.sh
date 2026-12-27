@@ -66,7 +66,7 @@ fi
 
 if [ "${1:-}" = "--purge" ]; then
 	rm -rf "$DATA_DIR" "$HARNESS_DIR" "$LOG_DIR" "$CERT_DIR"
-	rm -f "$TICKET_DIR/backend.env" "$TICKET_DIR/harness.env" "$TICKET_DIR/secrets.env" "$TICKET_DIR/postgres-init.sql"
+	rm -f "$TICKET_DIR/backend.env" "$TICKET_DIR/harness.env" "$TICKET_DIR/secrets.env" "$TICKET_DIR/postgres-init.sql" "$TICKET_DIR/token"
 	echo "iso: purged data, certificates and generated env files from $TICKET_DIR"
 fi
 
