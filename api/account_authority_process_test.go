@@ -147,6 +147,9 @@ const (
 
 func seedHelperStore(t *testing.T, st *store.Store, apiKey string, uid int64, traderID string) {
 	t.Helper()
+	// Each process owns a differently named configuration of the same funding
+	// account, which is the shape AC-01 and AC-04 care about.
+	exchangeID := "helper-exchange-" + traderID
 	require.NoError(t, st.AIModel().Create(helperUser, helperModel, "Model", "openai", true, "sk-test", ""))
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", helperModel).
 		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
@@ -159,11 +162,11 @@ func seedHelperStore(t *testing.T, st *store.Store, apiKey string, uid int64, tr
 		ID: helperStrategy, UserID: helperUser, Name: "helper", Config: string(raw),
 	}))
 	require.NoError(t, st.GormDB().Create(&store.Exchange{
-		ID: "helper-exchange", UserID: helperUser, Name: "Gate helper", Type: "cex", ExchangeType: "gate",
+		ID: exchangeID, UserID: helperUser, Name: "Gate helper", Type: "cex", ExchangeType: "gate",
 		Enabled: true, APIKey: crypto.EncryptedString(apiKey), SecretKey: crypto.EncryptedString("secret"),
 	}).Error)
 	require.NoError(t, st.Trader().Create(&store.Trader{
-		ID: traderID, UserID: helperUser, Name: traderID, AIModelID: helperModel, ExchangeID: "helper-exchange",
+		ID: traderID, UserID: helperUser, Name: traderID, AIModelID: helperModel, ExchangeID: exchangeID,
 		StrategyID: helperStrategy, InitialBalance: 100, ScanIntervalMinutes: 3,
 	}))
 }

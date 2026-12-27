@@ -203,6 +203,27 @@ func TestExecutionAuthorityRejectsStaleEpochWrites(t *testing.T) {
 	assert.Equal(t, int64(1), rejected[0].Epoch)
 }
 
+// A3a: the epoch alone retires a previous grant of the same trader, which is
+// what a restart of one trader looks like to the account row.
+func TestExecutionAuthorityRejectsThePreviousEpochOfTheSameTrader(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "authority.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	exec := st.AccountExecution()
+	const key = "gate:mainnet:same-trader"
+
+	first, err := exec.Grant(key, "user-a", "trader-a", false, time.Now(), 0)
+	require.NoError(t, err)
+	old := exec.Authority(first)
+	require.NoError(t, old.AuthorizeWrite("POST /futures/usdt/orders"), "epoch 1 may write")
+
+	second, err := exec.Grant(key, "user-a", "trader-a", false, time.Now(), 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), second.Epoch)
+	require.ErrorIs(t, old.AuthorizeWrite("POST /futures/usdt/orders"), ErrExecutionStale,
+		"the same trader's previous epoch is still stale")
+}
+
 // A1: the key follows the real account (venue, endpoint host, account id), not
 // the credential or the configuration. Digests are literals from shasum.
 func TestDeriveAccountKeyFollowsTheRealAccount(t *testing.T) {
