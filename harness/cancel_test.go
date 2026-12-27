@@ -150,3 +150,90 @@ func TestCancelAndClearAreNoOpsAfterFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, TaskFailed, task.TerminalState)
 }
+
+func TestRetryRechecksTaskStateAndBudgetBeforeNextCall(t *testing.T) {
+	cases := []struct {
+		name       string
+		mark       func(t *testing.T, svc *Service, st *Store, caller *countingCaller, now *time.Time)
+		wantErr    error
+		wantStatus TaskStatus
+		wantTokens int
+	}{
+		{
+			name: "cancel",
+			mark: func(t *testing.T, svc *Service, _ *Store, caller *countingCaller, _ *time.Time) {
+				caller.onCall = func() {
+					_, err := svc.Cancel(context.Background(), CancelRequest{TaskID: "task-1", Attempt: 1})
+					require.NoError(t, err)
+				}
+			},
+			wantErr:    ErrActionNotExecutable,
+			wantStatus: TaskAccepted,
+		},
+		{
+			name: "clear",
+			mark: func(t *testing.T, svc *Service, _ *Store, caller *countingCaller, _ *time.Time) {
+				caller.onCall = func() {
+					_, err := svc.Clear(context.Background(), CancelRequest{TaskID: "task-1", Attempt: 1})
+					require.NoError(t, err)
+				}
+			},
+			wantErr:    ErrActionNotExecutable,
+			wantStatus: TaskCleared,
+		},
+		{
+			name: "deadline",
+			mark: func(_ *testing.T, _ *Service, _ *Store, caller *countingCaller, now *time.Time) {
+				caller.onCall = func() { *now = now.Add(2 * time.Hour) }
+			},
+			wantErr:    ErrActionNotExecutable,
+			wantStatus: TaskInterrupted,
+		},
+		{
+			name: "budget",
+			mark: func(t *testing.T, _ *Service, st *Store, caller *countingCaller, _ *time.Time) {
+				caller.onCall = func() {
+					require.NoError(t, st.UpdateTaskProgress(
+						context.Background(), "task-1", 1, 0, 0, 96000, TaskRunning))
+				}
+			},
+			wantErr:    ErrBudgetExhausted,
+			wantStatus: TaskInterrupted,
+			wantTokens: 96000,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := OpenStore(tempDBPath(t))
+			require.NoError(t, err)
+			defer st.Close()
+			now := time.Now()
+			svc, err := NewService(ServiceConfig{
+				Store: st, MaxStepAttempts: 2, Clock: func() time.Time { return now },
+			})
+			require.NoError(t, err)
+			ctx := context.Background()
+			_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+			require.NoError(t, err)
+
+			caller := &countingCaller{err: dialFailure()}
+			tc.mark(t, svc, st, caller, &now)
+			svc.caller = caller
+
+			_, err = svc.RunStep(ctx, StepRequest{
+				TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+				Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("analyze")}},
+			})
+			assert.Equal(t, 1, caller.calls, "the retry must stop before a second upstream call")
+			require.ErrorIs(t, err, tc.wantErr)
+
+			step, err := st.GetStep(ctx, "task-1", 1, 1)
+			require.NoError(t, err)
+			assert.Equal(t, StepFailed, step.State)
+			task, err := st.GetTask(ctx, "task-1")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStatus, task.Status)
+			assert.Equal(t, tc.wantTokens, task.TokensUsed)
+		})
+	}
+}
