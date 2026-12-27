@@ -73,6 +73,9 @@ func Init() {
 }
 
 func initConfig() error {
+	if err := rejectFaultInjectionEnv(); err != nil {
+		return err
+	}
 	cfg := &Config{
 		APIServerPort:         8080,
 		ExperienceImprovement: true, // Default: enabled to help improve the product

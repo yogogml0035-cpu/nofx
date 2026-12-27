@@ -1,11 +1,15 @@
 package api
 
 import (
+	"errors"
 	"net/http"
+	"os"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"nofx/harness"
+	"nofx/logger"
 )
 
 // registerHarnessInternalRoutes mounts the skeleton behind an mTLS identity
@@ -21,4 +25,36 @@ func (s *Server) registerHarnessInternalRoutes() {
 		c.Next()
 	})
 	h.RegisterRoutes(internal)
+	s.startHarnessTLSListener()
+}
+
+// startHarnessTLSListener serves the same router over mutual TLS when the
+// deployment configures a listener. It is the backend half of the Harness
+// protocol; the plain HTTP listener keeps serving the frontend proxy.
+func (s *Server) startHarnessTLSListener() {
+	addr := strings.TrimSpace(os.Getenv("NOFX_HARNESS_TLS_LISTEN_ADDR"))
+	if addr == "" {
+		return
+	}
+	tlsCfg, err := harness.TLSConfig{
+		CertFile: os.Getenv("NOFX_HARNESS_CERT_FILE"),
+		KeyFile:  os.Getenv("NOFX_HARNESS_KEY_FILE"),
+		CAFile:   os.Getenv("NOFX_HARNESS_CA_FILE"),
+	}.ServerTLSConfig()
+	if err != nil {
+		logger.Errorf("[harness] TLS listener config invalid: %v", err)
+		return
+	}
+	ln, err := harness.NewListener(addr, tlsCfg)
+	if err != nil {
+		logger.Errorf("[harness] TLS listener %s failed: %v", addr, err)
+		return
+	}
+	srv := &http.Server{Handler: s.router}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Errorf("[harness] TLS listener stopped: %v", err)
+		}
+	}()
+	logger.Infof("[harness] mTLS internal protocol listening on %s", addr)
 }

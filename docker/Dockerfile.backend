@@ -11,6 +11,8 @@ ARG ALPINE_VERSION=latest
 ARG TA_LIB_VERSION=0.4.0
 # Go 模块代理（国内网络构建时可传 --build-arg GOPROXY=https://goproxy.cn,direct）
 ARG GOPROXY=https://proxy.golang.org,direct
+# 隔离演练台用 test 标签编译故障注入钩子；生产构建留空。
+ARG GO_BUILD_TAGS=""
 
 # ──────────────────────────────────────────────────────────────
 # TA-Lib Build Stage (shared across builds)
@@ -40,6 +42,7 @@ RUN wget http://prdownloads.sourceforge.net/ta-lib/ta-lib-${TA_LIB_VERSION}-src.
 # ──────────────────────────────────────────────────────────────
 FROM golang:${GO_VERSION} AS backend-builder
 ARG GOPROXY
+ARG GO_BUILD_TAGS
 ENV GOPROXY=${GOPROXY}
 
 RUN apk update && apk add --no-cache git make gcc g++ musl-dev
@@ -53,7 +56,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=1 GOOS=linux \
     CGO_CFLAGS="-D_LARGEFILE64_SOURCE" \
-    go build -trimpath -ldflags="-s -w" -o nofx .
+    go build -trimpath -ldflags="-s -w" ${GO_BUILD_TAGS:+-tags ${GO_BUILD_TAGS}} -o nofx .
 
 # ──────────────────────────────────────────────────────────────
 # Runtime Stage (Minimal Executable Environment)
