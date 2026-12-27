@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -86,7 +87,7 @@ func (s *Server) handleTaskAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req AcceptRequest
-	if err := json.Unmarshal(env.Payload, &req); err != nil {
+	if err := decodeStrictJSON(env.Payload, &req); err != nil {
 		s.writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -114,7 +115,7 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req CancelRequest
-	if err := json.Unmarshal(env.Payload, &req); err != nil {
+	if err := decodeStrictJSON(env.Payload, &req); err != nil {
 		s.writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -201,8 +202,12 @@ func (s *Server) handleEventAck(w http.ResponseWriter, r *http.Request, taskID s
 	if !ok {
 		return
 	}
+	if env.TaskID != taskID {
+		s.writeError(w, http.StatusBadRequest, errors.New("harness: envelope task_id does not match the request path"))
+		return
+	}
 	var req AckRequest
-	if err := json.Unmarshal(env.Payload, &req); err != nil {
+	if err := decodeStrictJSON(env.Payload, &req); err != nil {
 		s.writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -226,6 +231,10 @@ func (s *Server) readEnvelope(w http.ResponseWriter, r *http.Request, dir Direct
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&env); err != nil {
 		s.writeError(w, http.StatusBadRequest, err)
+		return env, Identity{}, false
+	}
+	if dec.More() {
+		s.writeError(w, http.StatusBadRequest, errors.New("unexpected trailing JSON"))
 		return env, Identity{}, false
 	}
 	peer, err := s.identity(r)
@@ -289,4 +298,16 @@ func statusForError(err error) int {
 	default:
 		return http.StatusBadRequest
 	}
+}
+
+func decodeStrictJSON(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("unexpected trailing JSON")
+	}
+	return nil
 }
