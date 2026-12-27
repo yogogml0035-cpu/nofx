@@ -113,6 +113,8 @@ func NewTaskService(a *Agent, logger *slog.Logger) *TaskService {
 	if a != nil && a.store != nil {
 		svc.tasks = a.store.AgentTask()
 		svc.runner = NewTaskRunner(a.store, svc.tasks, logger)
+		svc.runner.done = a.stopCh
+		svc.runner.Start()
 	}
 	return svc
 }
@@ -222,6 +224,9 @@ func (s *TaskService) Session(ctx context.Context, storeUserID string) (AgentSes
 	if s == nil || s.tasks == nil {
 		return AgentSessionView{}, ErrTaskStoreUnavailable
 	}
+	if _, err := s.tasks.ExpireOverdue(ctx); err != nil {
+		return AgentSessionView{}, err
+	}
 	userID := normalizeWorkspaceStoreUserID(storeUserID)
 	generation, err := s.tasks.CurrentGeneration(ctx, userID, store.AgentTaskChannelWeb)
 	if err != nil {
@@ -249,6 +254,9 @@ func (s *TaskService) Session(ctx context.Context, storeUserID string) (AgentSes
 func (s *TaskService) Events(ctx context.Context, storeUserID, taskID string, after int64) (AgentTaskEventsView, error) {
 	if s == nil || s.tasks == nil {
 		return AgentTaskEventsView{}, ErrTaskStoreUnavailable
+	}
+	if _, err := s.tasks.ExpireOverdue(ctx); err != nil {
+		return AgentTaskEventsView{}, err
 	}
 	userID := normalizeWorkspaceStoreUserID(storeUserID)
 	task, err := s.tasks.GetTaskForUser(ctx, userID, store.AgentTaskChannelWeb, taskID)
@@ -376,13 +384,56 @@ type TaskRunner struct {
 	submitter harness.TaskSubmitter
 	running   bool
 	pending   bool
+
+	sweepEvery time.Duration
+	done       <-chan struct{}
+	stopCh     chan struct{}
+	stopOnce   sync.Once
+	startOnce  sync.Once
 }
 
 func NewTaskRunner(st *store.Store, tasks *store.AgentTaskStore, logger *slog.Logger) *TaskRunner {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &TaskRunner{store: st, tasks: tasks, log: logger}
+	return &TaskRunner{
+		store: st, tasks: tasks, log: logger,
+		sweepEvery: 30 * time.Second, stopCh: make(chan struct{}),
+	}
+}
+
+// Start begins the periodic expiry sweep. It also covers a running task whose
+// deadline passes while no request touches it.
+func (r *TaskRunner) Start() {
+	if r == nil || r.tasks == nil {
+		return
+	}
+	r.startOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(r.sweepEvery)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-r.stopCh:
+					return
+				case <-r.done:
+					return
+				case <-ticker.C:
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					r.RunOnce(ctx)
+					cancel()
+				}
+			}
+		}()
+	})
+}
+
+// Stop ends the periodic sweep. It is safe to call more than once.
+func (r *TaskRunner) Stop() {
+	if r == nil {
+		return
+	}
+	r.stopOnce.Do(func() { close(r.stopCh) })
 }
 
 func (r *TaskRunner) SetSubmitter(sub harness.TaskSubmitter) {
@@ -470,19 +521,15 @@ func (r *TaskRunner) submitPending(ctx context.Context) {
 		if err != nil || !ok {
 			continue
 		}
-		acceptance, err := sub.SubmitTask(ctx, buildAcceptRequest(task))
-		if err != nil {
-			if status, statusErr := sub.TaskStatus(ctx, task.ID); statusErr == nil {
-				if status.Status.Terminal() {
-					_, _ = r.tasks.CommitTerminal(ctx, task.ID, 1, localTerminalState(status.Status), store.AgentTaskReasonSubmitFailed)
-				}
-				continue
+		if _, err := sub.SubmitTask(ctx, buildAcceptRequest(task)); err != nil {
+			if _, statusErr := sub.TaskStatus(ctx, task.ID); statusErr != nil {
+				// Acceptance is unknown: never auto-resubmit a possibly paid call.
+				_, _ = r.tasks.CommitTerminal(ctx, task.ID, 1, store.AgentTaskInterrupted, store.AgentTaskReasonSubmitUnknown)
 			}
-			// Acceptance is unknown: never auto-resubmit a possibly paid call.
-			_, _ = r.tasks.CommitTerminal(ctx, task.ID, 1, store.AgentTaskInterrupted, store.AgentTaskReasonSubmitUnknown)
+			// A status poll must not invent a local terminal. The Harness owns
+			// the pending delta and terminal events.
 			continue
 		}
-		_ = acceptance
 	}
 }
 
@@ -525,18 +572,5 @@ func buildAcceptRequest(task store.AgentTask) harness.AcceptRequest {
 			WallTimeout: store.AgentTaskTimeout,
 		},
 		Deadline: task.DeadlineAt,
-	}
-}
-
-func localTerminalState(status harness.TaskStatus) string {
-	switch status {
-	case harness.TaskCompleted:
-		return store.AgentTaskCompleted
-	case harness.TaskFailed:
-		return store.AgentTaskFailed
-	case harness.TaskCancelled, harness.TaskCleared:
-		return store.AgentTaskCancelled
-	default:
-		return store.AgentTaskInterrupted
 	}
 }
