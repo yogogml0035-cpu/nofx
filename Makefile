@@ -358,9 +358,9 @@ infra-check:
 	echo "🔎 [5/9] 构建上下文不含本地文件（标记目录实测）..."; \
 	TMP=$$(mktemp -d); trap 'rm -rf "$$TMP"' EXIT INT TERM; \
 	cp .dockerignore "$$TMP/.dockerignore"; \
-	mkdir -p "$$TMP/.nofx-local" "$$TMP/scratch" "$$TMP/data"; \
-	touch "$$TMP/.env" "$$TMP/.nofx-local/marker" "$$TMP/scratch/marker" "$$TMP/data/marker" "$$TMP/keep.txt"; \
-	printf 'FROM alpine:latest\nCOPY . /ctx\nRUN test -e /ctx/keep.txt && test ! -e /ctx/.nofx-local && test ! -e /ctx/scratch && test ! -e /ctx/.env && test ! -e /ctx/data\n' > "$$TMP/Dockerfile"; \
+	mkdir -p "$$TMP/.nofx-local" "$$TMP/scratch" "$$TMP/data" "$$TMP/certs"; \
+	touch "$$TMP/.env" "$$TMP/.nofx-local/marker" "$$TMP/scratch/marker" "$$TMP/data/marker" "$$TMP/keep.txt" "$$TMP/certs/backend.key" "$$TMP/certs/backend.crt"; \
+	printf 'FROM alpine:latest\nCOPY . /ctx\nRUN test -e /ctx/keep.txt && test ! -e /ctx/.nofx-local && test ! -e /ctx/scratch && test ! -e /ctx/.env && test ! -e /ctx/data && test ! -e /ctx/certs\n' > "$$TMP/Dockerfile"; \
 	docker build -q -f "$$TMP/Dockerfile" -t nofx-context-check:tmp "$$TMP" >/dev/null; \
 	docker rmi -f nofx-context-check:tmp >/dev/null; \
 	echo "🔎 [6/9] 停机门槛零命中（D9：运行人数与自动恢复日志不再拦截部署）..."; \
