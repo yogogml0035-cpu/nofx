@@ -1,0 +1,164 @@
+# 三服务部署与跨环境锁域
+
+主栈和送测栈各自运行前端、Go 后端与独立 Harness 三个服务，一个镜像同时携带
+两个服务二进制。两套后端共享同一个受控执行锁卷，保证同一真实账户最多只有一个
+环境拥有写入资格；账户换环境必须显式交接。
+
+## 制品
+
+`docker/Dockerfile.backend` 在同一构建阶段产出 `/app/nofx` 与 `/app/harness`，
+运行时是同一个镜像，Harness 服务用 `entrypoint: ["/app/harness"]` 启动。镜像
+标签就是制品契约：
+
+| 标签 | 含义 |
+| --- | --- |
+| `io.nofx.image.binaries` | `nofx,harness` |
+| `io.nofx.harness.protocol` | 内部协议版本（`harness.ProtocolVersion`） |
+| `io.nofx.storage.schema` | 后端期待的存储 schema |
+| `org.opencontainers.image.revision` | 构建提交 |
+
+`./scripts/go run ./scripts/deploy image check --image <ref>` 会拒绝旧的双服务
+镜像：标签必须同时命名两个二进制，且镜像内两个文件都可执行。
+
+## Compose 与模板
+
+`docker-compose.yml`、`docker-compose.prod.yml`、`docker-compose.stable.yml` 与
+`docker-compose.isolated.yml` 都包含独立 Harness 服务。它没有宿主端口，只挂
+自己的数据卷和证书目录，绝不挂后端 `.env`、业务数据卷或交易锁卷。
+
+仓外的 `.nofx-local/compose.yml` 与
+`.nofx-local/dev-offline/compose.override.yml` 由 `docker/deploy/*.yml` 渲染到
+临时目录并校验，主协调者再复制到位：
+
+```sh
+./scripts/go run ./scripts/deploy compose render \
+  --out /tmp/nofx-render --sha <候选SHA> \
+  --cert-dir <主栈证书> --dev-cert-dir <送测证书> \
+  --env-file <主栈env> --dev-env-file <送测env> \
+  --main-data-dir <主栈数据目录>
+```
+
+渲染会拒绝重复的部署 ID，且绝不写入 `.nofx-local/`。`infra-check` 用占位路径
+渲染同一份模板并对两个文件跑 `docker compose config`。
+
+## 环境变量
+
+| 变量 | 消费方 | 示例 |
+| --- | --- | --- |
+| `NOFX_DEPLOYMENT_ID` | 后端、锁卷记录 | `nofx-main` / `nofx-dev-offline` |
+| `NOFX_EXECUTION_VOLUME` | 后端锁目录 | `/execution` |
+| `NOFX_HARNESS_IMAGE` | Compose Harness 服务 | `nofx-local/backend:<sha>` |
+| `NOFX_SERVICE_CERT_DIR` | Compose 证书挂载 | `./certs` |
+
+服务发现走 Compose 内网名（`nofx`、`nofx-harness`）。私钥与实际值不入库、
+不入镜像、不入日志。
+
+## 证书
+
+每套栈有独立 CA 与服务证书。Harness 监听要求客户端证书，后端证书必须带
+`extendedKeyUsage=serverAuth,clientAuth`，后端才能调用 Harness，容器健康检查
+也才能出示证书。`NOFX_HARNESS_TLS_LISTEN_ADDR` 严格可选：未设置时没有监听、
+协程和日志。
+
+## 锁卷布局
+
+两套栈共享一个受控卷：
+
+```text
+<volume>/
+  .nofx-execution-volume          {"schema":1,"volume_id":"nofx-execution",...}
+  deployments/nofx-main.json      部署登记
+  deployments/nofx-dev-offline.json
+  owners/<账户摘要>.json           环境归属记录（原子替换）
+  <账户摘要>.lock                 内核 flock 文件，从不替换
+```
+
+`accountlock.Open` 在任何授权前拒绝缺失、不可读或外来的卷标识。账户摘要是
+`sha256(venue, environment, account_id)`，卷上没有明文账户 ID、UID 或凭证。锁
+文件按摘要命名且从不替换；归属记录用临时文件加 rename 原子写入。
+
+`./scripts/go run ./scripts/deploy volume init|check` 负责预置与校验卷标识和
+部署登记。
+
+## 跨环境互斥
+
+取得账户按顺序经过三步：
+
+1. `<账户摘要>.lock` 上的内核 flock，证明其他进程都已退出；
+2. 归属记录，证明账户属于本部署或已被显式释放；
+3. 账户状态核对与授权代次，二者都在持有者可写之前落库。
+
+第一个环境持锁时，第二个环境收到 `ACCOUNT_BUSY`。第一个进程死亡后内核会
+释放 flock，但归属记录仍指向第一个部署，第二个环境收到
+`ACCOUNT_HANDOFF_REQUIRED`。容器退出永远不会抢占账户。独立子账户摘要不同，
+可以并行运行。
+
+## 显式交接
+
+账户换环境是操作员流程：
+
+1. 在原环境停止自主写入者，等待停止确认。
+2. 核对原环境：该账户没有 `desired_state=running` 的交易员、没有
+   `granted` 的 `account_execution` 行、没有未决手动动作。把计数和核对来源
+   写进 JSON 证据文件。
+3. 释放归属：
+
+   ```sh
+   ./scripts/go run ./scripts/deploy handoff \
+     --dir <锁卷> --account-key <摘要> \
+     --from nofx-main --to nofx-dev-offline \
+     --handoff-id <唯一ID> --evidence evidence.json
+   ```
+
+4. 在接收环境启动交易员，下一次授权会把归属记录改写成自己。
+
+交接要求证据里 `live_writers=0` 且 `pending_actions=0`，并拒绝不属于
+`--from` 部署的账户。没有强制开关：原环境已消失时，必须先从它的数据库或
+备份完成核对。
+
+## 新实盘账户
+
+新实盘账户默认归属主栈。送测栈使用模拟端点（`GATE_API_BASE_PATH` 指向假
+上游）或明确分配的独立账户。送测部署 ID `nofx-dev-offline` 与主栈
+`nofx-main` 不同，归属记录才能区分两个环境。
+
+## 单服务更新
+
+```sh
+make update-service SERVICE=nofx-harness STACK=iso
+```
+
+该目标只构建、改标签并重建指定服务，等待健康后逐项比较前后容器 ID。协议或
+存储标签变化会明确要求协调更新；只有整栈一起变更时才传
+`NOFX_UPDATE_COORDINATED=1`。整栈路径（`make up`、`make main-stack`）仍可用。
+
+## 部署检查
+
+`GET /api/workspace/recovery`（31 票）返回部署检查消费的汇总：
+
+```json
+{
+  "status": "ok",
+  "phase": "running",
+  "expected": 3,
+  "recovered": 3,
+  "stopped_by_user": 0,
+  "wrongly_restarted": 0,
+  "conflicts": [],
+  "pending": [],
+  "restricted": [],
+  "reasons": []
+}
+```
+
+`./scripts/go run ./scripts/deploy recovery check --url <url> [--token <t>]`
+只有在 `status=ok`、没有误启用户已停止的交易员、冲突/未决/受限都为空时才
+通过。缺端点、非 200、JSON 无效、受限或失败状态、任何冲突或未决对象都会
+非零退出并打印汇总，绝不只看 HTTP 200。
+
+## 已删除的停机门槛
+
+「交易员必须全部停机」和「不得出现自动恢复日志」两道部署门槛已删除。重建
+不再要求停交易员或清空仓位。保留的是构建来源（干净 `git archive`、SHA
+标签）、数据隔离、启动迁移与健康检查。`infra-check` 会在旧门槛字符串回到
+部署脚本、Makefile 或测试时失败。
