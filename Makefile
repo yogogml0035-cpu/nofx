@@ -8,7 +8,6 @@ NOFX_FRONTEND_PORT ?= 1188
 # 主栈（生产候选）变量：重建在 main 仓执行；默认路径面向本机主仓，可命令行覆盖
 MAIN_STACK_DIR ?= /Users/hsikey/Trading/nofx
 MAIN_STACK_COMPOSE ?= $(MAIN_STACK_DIR)/.nofx-local/compose.yml
-MAIN_STACK_DATA ?= $(MAIN_STACK_DIR)/.nofx-local/candidate-data/data.db
 MAIN_STACK_FRONTEND_PORT ?= 8888
 MAIN_STACK_SHA ?=
 
