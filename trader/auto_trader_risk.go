@@ -144,6 +144,14 @@ func (at *AutoTrader) isOwnPosition(symbol, side string) bool {
 	if at.store == nil {
 		return false
 	}
+	// 带仓启动或运行中接手（AC-04/AC-05/AC-11）：本交易员持有该生命周期的开放管理期间
+	// 即为可管理；仅人工和限时禁动期间不算自己的仓位，但已授权的必要保护不受影响。
+	if lifecycle, err := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side); err == nil && lifecycle != nil {
+		if !lifecycle.RestrictionActive(time.Now().UTC().UnixMilli()) {
+			return true
+		}
+		return false
+	}
 	pos, err := at.store.Position().GetOpenPositionBySymbol(at.id, normalized, strings.ToUpper(side))
 	if err != nil {
 		logger.Warnf("⚠️ Drawdown monitoring: ownership check failed for %s %s: %v", symbol, side, err)

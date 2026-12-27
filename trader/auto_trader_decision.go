@@ -577,6 +577,8 @@ func (at *AutoTrader) createOrderRecord(orderID, symbol, action, positionSide st
 		ReduceOnly:      reduceOnly,
 		ClosePosition:   reduceOnly,
 		OrderAction:     orderAction,
+		RunID:           at.RunBatchID(),
+		StrategyVersion: at.strategyRef.Version,
 		CreatedAt:       time.Now().UTC().UnixMilli(),
 		UpdatedAt:       time.Now().UTC().UnixMilli(),
 	}

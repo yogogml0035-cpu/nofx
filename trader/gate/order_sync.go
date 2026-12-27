@@ -326,6 +326,9 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 		side := strings.ToUpper(trade.Side)
 
 		// Create order record
+		t.runRefMu.RLock()
+		runID, strategyVersion := t.runID, t.strategyVersion
+		t.runRefMu.RUnlock()
 		orderRecord := &store.TraderOrder{
 			TraderID:        traderID,
 			ExchangeID:      exchangeID,   // UUID
@@ -342,6 +345,8 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 			FilledQuantity:  trade.FillQty,
 			AvgFillPrice:    trade.FillPrice,
 			Commission:      trade.Fee,
+			RunID:           runID,
+			StrategyVersion: strategyVersion,
 			FilledAt:        execTimeMs,
 			CreatedAt:       execTimeMs,
 			UpdatedAt:       execTimeMs,

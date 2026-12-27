@@ -112,8 +112,8 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 		ctx.Account.PositionCount = len(remaining)
 	}
 	if len(failures) > 0 {
-		// 平不掉的仓位仍留在 ctx.Positions 里交给模型；本轮禁止开仓，其余动作照常
-		at.setCycleOpenBlockReason("a position lost its stop loss and could not be closed")
+		// 平不掉或读不到保护的仓位仍留在 ctx.Positions 里交给模型；本轮禁止开仓，其余动作照常
+		at.setCycleOpenBlockReason("a position's protection could not be confirmed or restored")
 		for _, failure := range failures {
 			at.logErrorf("🚨 %v", failure)
 			record.ExecutionLog = append(record.ExecutionLog, "PROTECTION LOST: "+failure.Error())
@@ -736,6 +736,8 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 
 	// 对账：交易所读取成功时清掉已经不存在（或已被别人的仓位取代）的 OPEN 记录（F63）
 	at.reconcileOpenPositionRecords(positions)
+	// 生命周期镜像：本次读到的非零仓位开/刷新生命周期，消失的仓位结束生命周期。
+	at.observePositionLifecycles(positions)
 
 	var positionInfos []kernel.PositionInfo
 	totalMarginUsed := 0.0
@@ -763,7 +765,24 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 
 		// 只把本 trader 开出的仓位交给模型（计划文档 D40）：不是本 trader 开出的持仓对模型
 		// 不可见、不管理、不平仓。归属判定见 isOwnPosition（网格品种 / DB 的 OPEN 记录 / 本进程刚开出）。
-		if !at.isOwnPosition(symbol, side) {
+		own := at.isOwnPosition(symbol, side)
+		if !own && at.canAutoAdoptManualPosition(symbol) {
+			// AC-11: a manual position inside the authorized add-risk scope is
+			// recorded as taken over once its protection is verified, and is
+			// judged from the next cycle. A first no-stop position is never
+			// adopted here: it stays manual until the user chooses.
+			if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
+				if protection, err := manager.PositionProtection(symbol, side); err == nil &&
+					protection.StopLoss > 0 && protection.CoverageValid {
+					if err := at.adoptManualPosition(symbol, side, pos); err != nil {
+						at.logWarnf("⚠️ Manual position adoption skipped for %s %s: %v", side, symbol, err)
+					} else {
+						own = true
+					}
+				}
+			}
+		}
+		if !own {
 			logger.Infof("🙈 [%s] Ignoring %s %s position not opened by this trader (D40)", at.name, side, symbol)
 			continue
 		}

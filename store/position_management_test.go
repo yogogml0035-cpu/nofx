@@ -24,9 +24,9 @@ func TestPositionLifecycleIsKeyedByStartInterval(t *testing.T) {
 	st := newPositionManagementStore(t)
 	pm := st.PositionManagement()
 
-	first, err := pm.ObservePosition("acct", "BTC_USDT", "long", 2, 50000, 50100, 1000, LifecycleOriginManual, 1000)
+	first, err := pm.ObservePosition("acct", "BTC_USDT", "long", 2, 50000, 50100, 1000, LifecycleOriginManual, 0, 1000)
 	require.NoError(t, err)
-	second, err := pm.ObservePosition("acct", "BTC_USDT", "long", 2, 50000, 50200, 2000, "", 2000)
+	second, err := pm.ObservePosition("acct", "BTC_USDT", "long", 2, 50000, 50200, 2000, "", 0, 2000)
 	require.NoError(t, err)
 	assert.Equal(t, first.ID, second.ID, "the same open interval keeps one id")
 	assert.Equal(t, int64(1), second.Revision, "an unchanged position does not bump the revision")
@@ -35,7 +35,7 @@ func TestPositionLifecycleIsKeyedByStartInterval(t *testing.T) {
 	closed, err := pm.CloseMissingLifecycles("acct", map[string]bool{}, 3000, PeriodEndClosed)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), closed)
-	reopened, err := pm.ObservePosition("acct", "BTC_USDT", "long", 3, 51000, 51200, 4000, LifecycleOriginExternal, 4000)
+	reopened, err := pm.ObservePosition("acct", "BTC_USDT", "long", 3, 51000, 51200, 4000, LifecycleOriginExternal, 0, 4000)
 	require.NoError(t, err)
 	assert.NotEqual(t, first.ID, reopened.ID, "a reopen is a new lifecycle")
 
@@ -45,12 +45,12 @@ func TestPositionLifecycleIsKeyedByStartInterval(t *testing.T) {
 	assert.Equal(t, PeriodEndClosed, old.EndReason)
 
 	// Another account's BTC position is a different lifecycle.
-	other, err := pm.ObservePosition("acct-2", "BTC_USDT", "long", 1, 1, 1, 1, "", 1)
+	other, err := pm.ObservePosition("acct-2", "BTC_USDT", "long", 1, 1, 1, 1, "", 0, 1)
 	require.NoError(t, err)
 	assert.NotEqual(t, reopened.ID, other.ID)
 
 	// A quantity change on the live lifecycle bumps the revision.
-	changed, err := pm.ObservePosition("acct", "BTC_USDT", "long", 5, 51000, 51200, 5000, "", 5000)
+	changed, err := pm.ObservePosition("acct", "BTC_USDT", "long", 5, 51000, 51200, 5000, "", 0, 5000)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), changed.Revision)
 }
@@ -60,7 +60,7 @@ func TestPositionLifecycleIsKeyedByStartInterval(t *testing.T) {
 func TestManagementPeriodKeepsHandoverMark(t *testing.T) {
 	st := newPositionManagementStore(t)
 	pm := st.PositionManagement()
-	lc, err := pm.ObservePosition("acct", "ETH_USDT", "short", 4, 3000, 3010, 1000, LifecycleOriginPredecessor, 1000)
+	lc, err := pm.ObservePosition("acct", "ETH_USDT", "short", 4, 3000, 3010, 1000, LifecycleOriginPredecessor, 0, 1000)
 	require.NoError(t, err)
 
 	err = st.GormDB().Transaction(func(tx *gorm.DB) error {
@@ -107,7 +107,7 @@ func TestManagementPeriodKeepsHandoverMark(t *testing.T) {
 func TestRestrictionFollowsTheLifecycle(t *testing.T) {
 	st := newPositionManagementStore(t)
 	pm := st.PositionManagement()
-	lc, err := pm.ObservePosition("acct", "ETH_USDT", "long", 1, 100, 101, 10, LifecycleOriginManual, 10)
+	lc, err := pm.ObservePosition("acct", "ETH_USDT", "long", 1, 100, 101, 10, LifecycleOriginManual, 0, 10)
 	require.NoError(t, err)
 
 	updated, err := pm.SetRestrictionTx(st.GormDB(), lc.ID, LifecycleRestrictionManualOnly, 0, lc.Revision)
@@ -136,7 +136,7 @@ func TestRestrictionFollowsTheLifecycle(t *testing.T) {
 func TestAccountExposureUnknownBlocksTheAccount(t *testing.T) {
 	st := newPositionManagementStore(t)
 	pm := st.PositionManagement()
-	lc, err := pm.ObservePosition("acct", "BTC_USDT", "long", 1, 100, 101, 10, "", 10)
+	lc, err := pm.ObservePosition("acct", "BTC_USDT", "long", 1, 100, 101, 10, "", 0, 10)
 	require.NoError(t, err)
 	require.NoError(t, st.GormDB().Model(&PositionLifecycle{}).Where("id = ?", lc.ID).
 		Update("exposure_known", false).Error)

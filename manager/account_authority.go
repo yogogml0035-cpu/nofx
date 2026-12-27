@@ -11,6 +11,8 @@ import (
 	"nofx/trader/types"
 	"os"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // Execution refusal codes. The API maps them to HTTP responses.
@@ -139,12 +141,7 @@ func (tm *TraderManager) RevokeExchangeGrants(st *store.Store, ex *store.Exchang
 // real account: it proves the account identity, takes the account's cross-process
 // lock, checks the account state under that lock and grants a new epoch.
 func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, cfg *store.Trader, at *trader.AutoTrader) (*store.ExecutionAuthority, error) {
-	ex, err := st.Exchange().GetByID(cfg.UserID, cfg.ExchangeID)
-	if err != nil {
-		return nil, fmt.Errorf("load exchange %s: %w", cfg.ExchangeID, err)
-	}
-	adapter := at.GetUnderlyingTrader()
-	key, err := tm.VerifyAndBindAccount(ctx, st, ex, adapter)
+	key, adapter, err := tm.verifyBoundAccount(ctx, st, cfg, at)
 	if err != nil {
 		return nil, err
 	}
@@ -152,21 +149,9 @@ func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, 
 	tm.execMu.Lock()
 	defer tm.execMu.Unlock()
 
-	if _, err := acquireAccountLock(key); err != nil {
-		logger.Errorf("⛔ account %s: execution lock unavailable, nothing granted: %v", key, err)
-		if errors.Is(err, accountlock.ErrBusy) {
-			// The holder is another process; its occupant cannot be verified from here.
-			return nil, &ExecutionError{Code: ExecutionBusy, Err: err}
-		}
-		return nil, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
-	}
-
-	openPositions, err := checkAccountState(adapter)
+	openPositions, err := lockAndCheckAccount(st, key, cfg.ID, adapter)
 	if err != nil {
-		checked := time.Now().UTC()
-		_ = st.AccountExecution().Restrict(key, RestrictedStateCheckFailed, &checked, 0)
-		logger.Errorf("⛔ account %s: state check failed, nothing granted to trader %s: %v", key, cfg.ID, err)
-		return nil, &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
+		return nil, err
 	}
 	grant, err := tm.grantUnderLock(st, cfg, key, openPositions)
 	if err != nil {
@@ -180,17 +165,125 @@ func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, 
 	return authority, nil
 }
 
-// grantUnderLock reads the account row under the process lock and grants the
-// trader the next epoch. A granted row is stale unless its holder is live in
-// this process: the file lock proves every other holder is gone.
-func (tm *TraderManager) grantUnderLock(st *store.Store, cfg *store.Trader, key string, openPositions int) (*store.AccountExecution, error) {
-	current, err := st.AccountExecution().Get(key)
+// verifyBoundAccount loads the exchange configuration, proves the real account
+// behind it and binds the account key. It performs no lock and no write grant.
+func (tm *TraderManager) verifyBoundAccount(ctx context.Context, st *store.Store, cfg *store.Trader, at *trader.AutoTrader) (string, trader.Trader, error) {
+	ex, err := st.Exchange().GetByID(cfg.UserID, cfg.ExchangeID)
+	if err != nil {
+		return "", nil, fmt.Errorf("load exchange %s: %w", cfg.ExchangeID, err)
+	}
+	adapter := at.GetUnderlyingTrader()
+	key, err := tm.VerifyAndBindAccount(ctx, st, ex, adapter)
+	if err != nil {
+		return "", nil, err
+	}
+	return key, adapter, nil
+}
+
+// lockAndCheckAccount takes the cross-process account lock and reads the
+// account state under it. The caller holds execMu.
+func lockAndCheckAccount(st *store.Store, key, traderID string, adapter trader.Trader) (int, error) {
+	if _, err := acquireAccountLock(key); err != nil {
+		logger.Errorf("⛔ account %s: execution lock unavailable, nothing granted: %v", key, err)
+		if errors.Is(err, accountlock.ErrBusy) {
+			// The holder is another process; its occupant cannot be verified from here.
+			return 0, &ExecutionError{Code: ExecutionBusy, Err: err}
+		}
+		return 0, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
+	openPositions, err := checkAccountState(adapter)
+	if err != nil {
+		checked := time.Now().UTC()
+		_ = st.AccountExecution().Restrict(key, RestrictedStateCheckFailed, &checked, 0)
+		logger.Errorf("⛔ account %s: state check failed, nothing granted to trader %s: %v", key, traderID, err)
+		return 0, &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
+	}
+	return openPositions, nil
+}
+
+// StartHandover is the explicit-start path. It proves and locks the account
+// exactly like AcquireExecution, then runs one transaction that grants the
+// account and applies the caller's run-intent and handover writes. Any failure
+// rolls back the grant together with the handover, so nothing is handed over.
+func (tm *TraderManager) StartHandover(ctx context.Context, st *store.Store, cfg *store.Trader, at *trader.AutoTrader, apply func(tx *gorm.DB, accountKey string, openPositions int) error) (*store.ExecutionAuthority, error) {
+	key, adapter, err := tm.verifyBoundAccount(ctx, st, cfg, at)
 	if err != nil {
 		return nil, err
+	}
+
+	tm.execMu.Lock()
+	defer tm.execMu.Unlock()
+
+	openPositions, err := lockAndCheckAccount(st, key, cfg.ID, adapter)
+	if err != nil {
+		return nil, err
+	}
+	takeover, err := tm.takeoverUnderLock(st, cfg, key)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		grant *store.AccountExecution
+		busy  *store.AccountBusyError
+	)
+	err = st.GormDB().Transaction(func(tx *gorm.DB) error {
+		var grantErr error
+		grant, _, busy, grantErr = store.NewAccountExecutionStore(tx).GrantTx(tx, key, cfg.UserID, cfg.ID,
+			takeover, time.Now().UTC(), openPositions)
+		if grantErr != nil {
+			return grantErr
+		}
+		if busy != nil {
+			return busy
+		}
+		return apply(tx, key, openPositions)
+	})
+	if busy != nil {
+		_ = st.AccountExecution().Audit(key, cfg.UserID, cfg.ID, 0, store.AccountAuditStartRejected, "",
+			"account busy: held by trader "+busy.Occupant.TraderID)
+		logger.Warnf("⛔ account %s: trader %s refused, held by trader %s (epoch %d)",
+			key, cfg.ID, busy.Occupant.TraderID, busy.Occupant.Epoch)
+		var occupant *store.AccountOccupant
+		if busy.Occupant.UserID == cfg.UserID {
+			occupant = &busy.Occupant
+		}
+		return nil, &ExecutionError{Code: ExecutionBusy, Err: busy, Occupant: occupant}
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	authority := st.AccountExecution().Authority(grant)
+	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
+		bearer.SetExecutionAuthority(authority)
+	}
+	tm.setAuthority(cfg.ID, authority)
+	return authority, nil
+}
+
+// takeoverUnderLock reports whether a granted row held by another trader may be
+// superseded: only when that holder is not live in this process (the account
+// lock proves every other holder is gone).
+func (tm *TraderManager) takeoverUnderLock(st *store.Store, cfg *store.Trader, key string) (bool, error) {
+	current, err := st.AccountExecution().Get(key)
+	if err != nil {
+		return false, err
 	}
 	takeover := true
 	if current != nil && current.Status == store.AccountExecutionGranted && current.TraderID != cfg.ID {
 		takeover = !tm.isLive(current.TraderID)
+	}
+	return takeover, nil
+}
+
+// grantUnderLock reads the account row under the process lock and grants the
+// trader the next epoch. A granted row is stale unless its holder is live in
+// this process: the file lock proves every other holder is gone.
+func (tm *TraderManager) grantUnderLock(st *store.Store, cfg *store.Trader, key string, openPositions int) (*store.AccountExecution, error) {
+	takeover, err := tm.takeoverUnderLock(st, cfg, key)
+	if err != nil {
+		return nil, err
 	}
 	grant, err := st.AccountExecution().Grant(key, cfg.UserID, cfg.ID, takeover, time.Now().UTC(), openPositions)
 	if err == nil {

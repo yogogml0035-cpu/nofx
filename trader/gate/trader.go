@@ -40,6 +40,17 @@ type GateTrader struct {
 	feeCacheMu          sync.RWMutex
 	wsURL               string // optional override for tests; defaults to Gate Futures USDT WS v4
 	authority           *writeGuard
+	runRefMu            sync.RWMutex
+	runID               int64
+	strategyVersion     int64
+}
+
+// SetRunReference stamps every order the background sync records with the run
+// batch and adopted strategy version that produced it.
+func (t *GateTrader) SetRunReference(runID, strategyVersion int64) {
+	t.runRefMu.Lock()
+	t.runID, t.strategyVersion = runID, strategyVersion
+	t.runRefMu.Unlock()
 }
 
 type cachedContractFee struct {

@@ -65,12 +65,30 @@ type PositionLifecycle struct {
 	RestrictionUntil int64   `gorm:"column:restriction_until;not null;default:0" json:"restriction_until"`
 	ExposureKnown    bool    `gorm:"column:exposure_known;not null;default:true" json:"exposure_known"`
 	ConflictPending  bool    `gorm:"column:conflict_pending;not null;default:false" json:"conflict_pending"`
+	PendingChoice    string  `gorm:"column:pending_choice;not null;default:''" json:"pending_choice"`
 	Revision         int64   `gorm:"column:revision;not null;default:1" json:"revision"`
 	CreatedAt        int64   `gorm:"column:created_at" json:"created_at"`
 	UpdatedAt        int64   `gorm:"column:updated_at" json:"updated_at"`
 }
 
 func (PositionLifecycle) TableName() string { return "position_lifecycles" }
+
+// RestrictionActive reports whether the lifecycle currently blocks autonomous
+// action. A manual-only restriction never expires; a timed no-touch ends at
+// its deadline.
+func (l *PositionLifecycle) RestrictionActive(nowMs int64) bool {
+	if l == nil {
+		return false
+	}
+	switch l.Restriction {
+	case LifecycleRestrictionManualOnly:
+		return true
+	case LifecycleRestrictionNoTouch:
+		return l.RestrictionUntil <= 0 || nowMs < l.RestrictionUntil
+	default:
+		return false
+	}
+}
 
 // PositionManagementPeriod records who managed one lifecycle between two
 // instants. It is append-only: closing a period only writes ended_at and
@@ -104,6 +122,12 @@ type PositionManagementStore struct {
 // PositionManagement returns the lifecycle and management-period store.
 func (s *Store) PositionManagement() *PositionManagementStore {
 	return &PositionManagementStore{db: s.gdb}
+}
+
+// NewPositionManagementStore builds the store on a caller-owned connection,
+// which may be a transaction.
+func NewPositionManagementStore(db *gorm.DB) *PositionManagementStore {
+	return &PositionManagementStore{db: db}
 }
 
 // LifecycleID derives the stable id of one lifecycle interval from the real
@@ -169,21 +193,24 @@ func (s *PositionManagementStore) OpenLifecycleByKey(accountKey, contract, side 
 // none is open and refreshes quantity, entry and mark. A change of quantity or
 // entry price bumps the revision, which invalidates every action that was
 // prepared against the previous state.
-func (s *PositionManagementStore) ObservePosition(accountKey, contract, side string, quantity, entryPrice, markPrice float64, markTime int64, origin string, now int64) (*PositionLifecycle, error) {
-	return observePosition(s.db, accountKey, contract, side, quantity, entryPrice, markPrice, markTime, origin, now)
+func (s *PositionManagementStore) ObservePosition(accountKey, contract, side string, quantity, entryPrice, markPrice float64, markTime int64, origin string, startAt, now int64) (*PositionLifecycle, error) {
+	return observePosition(s.db, accountKey, contract, side, quantity, entryPrice, markPrice, markTime, origin, startAt, now)
 }
 
 // ObservePositionTx is ObservePosition inside a caller-owned transaction.
-func (s *PositionManagementStore) ObservePositionTx(tx *gorm.DB, accountKey, contract, side string, quantity, entryPrice, markPrice float64, markTime int64, origin string, now int64) (*PositionLifecycle, error) {
-	return observePosition(tx, accountKey, contract, side, quantity, entryPrice, markPrice, markTime, origin, now)
+func (s *PositionManagementStore) ObservePositionTx(tx *gorm.DB, accountKey, contract, side string, quantity, entryPrice, markPrice float64, markTime int64, origin string, startAt, now int64) (*PositionLifecycle, error) {
+	return observePosition(tx, accountKey, contract, side, quantity, entryPrice, markPrice, markTime, origin, startAt, now)
 }
 
-func observePosition(db *gorm.DB, accountKey, contract, side string, quantity, entryPrice, markPrice float64, markTime int64, origin string, now int64) (*PositionLifecycle, error) {
+func observePosition(db *gorm.DB, accountKey, contract, side string, quantity, entryPrice, markPrice float64, markTime int64, origin string, startAt, now int64) (*PositionLifecycle, error) {
 	if accountKey == "" || canonical.Symbol(contract) == "" || canonical.Side(side) == "" {
 		return nil, errors.New("lifecycle observation needs account, contract and side")
 	}
 	if quantity <= 0 {
 		return nil, errors.New("lifecycle observation needs a non-zero quantity")
+	}
+	if startAt <= 0 || startAt > now {
+		startAt = now
 	}
 	symbol, direction := canonical.Symbol(contract), canonical.Side(side)
 	var row PositionLifecycle
@@ -192,8 +219,8 @@ func observePosition(db *gorm.DB, accountKey, contract, side string, quantity, e
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		row = PositionLifecycle{
-			ID: LifecycleID(accountKey, symbol, direction, now), AccountKey: accountKey,
-			Contract: symbol, Side: direction, StartAt: now, StartPrecision: "observed",
+			ID: LifecycleID(accountKey, symbol, direction, startAt), AccountKey: accountKey,
+			Contract: symbol, Side: direction, StartAt: startAt, StartPrecision: "observed",
 			Quantity: quantity, EntryPrice: entryPrice, MarkPrice: markPrice, MarkTime: markTime,
 			Origin: origin, ExposureKnown: true, Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}
@@ -265,6 +292,11 @@ func (s *PositionManagementStore) OpenPeriodTx(tx *gorm.DB, period *PositionMana
 	return openPeriod(tx, period)
 }
 
+// OpenPeriod appends one management period outside a transaction.
+func (s *PositionManagementStore) OpenPeriod(period *PositionManagementPeriod) error {
+	return openPeriod(s.db, period)
+}
+
 func openPeriod(db *gorm.DB, period *PositionManagementPeriod) error {
 	if period == nil || period.LifecycleID == "" || period.StartedAt <= 0 {
 		return errors.New("management period needs a lifecycle and a start")
@@ -284,6 +316,28 @@ func openPeriod(db *gorm.DB, period *PositionManagementPeriod) error {
 // CloseOpenPeriodTx ends the open period of one lifecycle.
 func (s *PositionManagementStore) CloseOpenPeriodTx(tx *gorm.DB, lifecycleID, traderID string, endedAt int64, reason string) error {
 	return closeOpenPeriod(tx, lifecycleID, traderID, endedAt, reason)
+}
+
+// CloseOpenPeriod ends the open period of one lifecycle outside a transaction.
+func (s *PositionManagementStore) CloseOpenPeriod(lifecycleID, traderID string, endedAt int64, reason string) error {
+	return closeOpenPeriod(s.db, lifecycleID, traderID, endedAt, reason)
+}
+
+// CloseLifecycle ends one lifecycle interval.
+func (s *PositionManagementStore) CloseLifecycle(id string, endAt int64, reason string) error {
+	res := s.db.Model(&PositionLifecycle{}).Where("id = ? AND end_at = 0", id).
+		Updates(map[string]interface{}{"end_at": endAt, "end_reason": reason, "revision": gorm.Expr("revision + 1"), "updated_at": endAt})
+	if res.Error != nil {
+		return res.Error
+	}
+	return closeOpenPeriod(s.db, id, "", endAt, PeriodEndClosed)
+}
+
+// SetPendingChoice records a handover choice that is executed after the start
+// transaction commits (add protection or close).
+func (s *PositionManagementStore) SetPendingChoice(id, choice string) error {
+	return s.db.Model(&PositionLifecycle{}).Where("id = ?", id).
+		Updates(map[string]interface{}{"pending_choice": choice, "updated_at": time.Now().UTC().UnixMilli()}).Error
 }
 
 func closeOpenPeriod(db *gorm.DB, lifecycleID, traderID string, endedAt int64, reason string) error {
@@ -315,6 +369,28 @@ func (s *PositionManagementStore) OpenPeriodForTrader(traderID, contract, side s
 		return nil, err
 	}
 	return &period, nil
+}
+
+// ManagedLifecycle returns the open lifecycle a trader currently holds an open
+// management period on, or nil. It is the runtime ownership lookup.
+func (s *PositionManagementStore) ManagedLifecycle(traderID, contract, side string) (*PositionLifecycle, error) {
+	if traderID == "" {
+		return nil, nil
+	}
+	var lifecycle PositionLifecycle
+	err := s.db.Table("position_lifecycles AS l").
+		Select("l.*").
+		Joins("JOIN position_management_periods p ON p.lifecycle_id = l.id").
+		Where("p.trader_id = ? AND p.ended_at = 0 AND l.contract = ? AND l.side = ? AND l.end_at = 0",
+			traderID, canonical.Symbol(contract), canonical.Side(side)).
+		Order("p.started_at DESC").First(&lifecycle).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &lifecycle, nil
 }
 
 // ListPeriods returns every period of one lifecycle, oldest first.

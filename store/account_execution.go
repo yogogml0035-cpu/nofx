@@ -175,47 +175,9 @@ func (s *AccountExecutionStore) Grant(accountKey, userID, traderID string, takeo
 		previous *AccountExecution
 	)
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		now := time.Now().UTC()
-		checked := stateCheckedAt.UTC()
-		// Free, revoked, restricted and re-granted accounts move to the next epoch in one conditional write.
-		res := tx.Exec(`UPDATE account_execution SET user_id=?, trader_id=?, epoch=epoch+1, run_batch=?, status=?, restricted_reason='', state_checked_at=?, open_positions=?, granted_at=?, revoked_at=NULL, revoked_reason='', updated_at=? WHERE account_key=? AND (status<>? OR trader_id=?)`,
-			userID, traderID, uuid.NewString(), AccountExecutionGranted, checked, openPositions, now, now,
-			accountKey, AccountExecutionGranted, traderID)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 1 {
-			return tx.Where("account_key = ?", accountKey).First(&granted).Error
-		}
-
-		err := tx.Where("account_key = ?", accountKey).First(&granted).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			granted = AccountExecution{
-				AccountKey: accountKey, UserID: userID, TraderID: traderID, Epoch: 1,
-				RunBatch: uuid.NewString(), Status: AccountExecutionGranted,
-				StateCheckedAt: &checked, OpenPositions: openPositions, GrantedAt: &now, UpdatedAt: now,
-			}
-			if err := tx.Create(&granted).Error; err != nil {
-				return errAccountGrantRace
-			}
-		case err != nil:
-			return err
-		case granted.Status == AccountExecutionGranted && granted.TraderID != traderID && !takeover:
-			busy = &AccountBusyError{Occupant: AccountOccupant{UserID: granted.UserID, TraderID: granted.TraderID, Epoch: granted.Epoch}}
-			return busy
-		default:
-			previous = &AccountExecution{UserID: granted.UserID, TraderID: granted.TraderID, Epoch: granted.Epoch}
-			granted = AccountExecution{
-				AccountKey: accountKey, UserID: userID, TraderID: traderID, Epoch: granted.Epoch + 1,
-				RunBatch: uuid.NewString(), Status: AccountExecutionGranted,
-				StateCheckedAt: &checked, OpenPositions: openPositions, GrantedAt: &now, UpdatedAt: now,
-			}
-			if err := tx.Save(&granted).Error; err != nil {
-				return err
-			}
-		}
-		return nil
+		var grantErr error
+		granted, previous, busy, grantErr = grantInTx(tx, accountKey, userID, traderID, takeover, stateCheckedAt, openPositions)
+		return grantErr
 	})
 	if errors.Is(err, errAccountGrantRace) {
 		// A concurrent grant inserted the row first: it is the occupant.
@@ -242,6 +204,71 @@ func (s *AccountExecutionStore) Grant(accountKey, userID, traderID string, takeo
 	}
 	_ = s.Audit(accountKey, userID, traderID, granted.Epoch, AccountAuditGranted, "", "")
 	return &granted, nil
+}
+
+// GrantTx performs the grant inside a caller-owned transaction so an explicit
+// start can write the account authority, the run intent and the handover in one
+// commit. A busy account is returned to the caller, whose transaction rolls back.
+func (s *AccountExecutionStore) GrantTx(tx *gorm.DB, accountKey, userID, traderID string, takeover bool, stateCheckedAt time.Time, openPositions int) (*AccountExecution, *AccountExecution, *AccountBusyError, error) {
+	granted, previous, busy, err := grantInTx(tx, accountKey, userID, traderID, takeover, stateCheckedAt, openPositions)
+	if err != nil {
+		return nil, previous, busy, err
+	}
+	if busy != nil {
+		return nil, previous, busy, nil
+	}
+	return &granted, previous, nil, nil
+}
+
+func grantInTx(tx *gorm.DB, accountKey, userID, traderID string, takeover bool, stateCheckedAt time.Time, openPositions int) (AccountExecution, *AccountExecution, *AccountBusyError, error) {
+	var (
+		granted  AccountExecution
+		busy     *AccountBusyError
+		previous *AccountExecution
+	)
+	now := time.Now().UTC()
+	checked := stateCheckedAt.UTC()
+	// Free, revoked, restricted and re-granted accounts move to the next epoch in one conditional write.
+	res := tx.Exec(`UPDATE account_execution SET user_id=?, trader_id=?, epoch=epoch+1, run_batch=?, status=?, restricted_reason='', state_checked_at=?, open_positions=?, granted_at=?, revoked_at=NULL, revoked_reason='', updated_at=? WHERE account_key=? AND (status<>? OR trader_id=?)`,
+		userID, traderID, uuid.NewString(), AccountExecutionGranted, checked, openPositions, now, now,
+		accountKey, AccountExecutionGranted, traderID)
+	if res.Error != nil {
+		return granted, nil, nil, res.Error
+	}
+	if res.RowsAffected == 1 {
+		if err := tx.Where("account_key = ?", accountKey).First(&granted).Error; err != nil {
+			return granted, nil, nil, err
+		}
+		return granted, nil, nil, nil
+	}
+
+	err := tx.Where("account_key = ?", accountKey).First(&granted).Error
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		granted = AccountExecution{
+			AccountKey: accountKey, UserID: userID, TraderID: traderID, Epoch: 1,
+			RunBatch: uuid.NewString(), Status: AccountExecutionGranted,
+			StateCheckedAt: &checked, OpenPositions: openPositions, GrantedAt: &now, UpdatedAt: now,
+		}
+		if err := tx.Create(&granted).Error; err != nil {
+			return granted, nil, nil, errAccountGrantRace
+		}
+	case err != nil:
+		return granted, nil, nil, err
+	case granted.Status == AccountExecutionGranted && granted.TraderID != traderID && !takeover:
+		busy = &AccountBusyError{Occupant: AccountOccupant{UserID: granted.UserID, TraderID: granted.TraderID, Epoch: granted.Epoch}}
+	default:
+		previous = &AccountExecution{UserID: granted.UserID, TraderID: granted.TraderID, Epoch: granted.Epoch}
+		granted = AccountExecution{
+			AccountKey: accountKey, UserID: userID, TraderID: traderID, Epoch: granted.Epoch + 1,
+			RunBatch: uuid.NewString(), Status: AccountExecutionGranted,
+			StateCheckedAt: &checked, OpenPositions: openPositions, GrantedAt: &now, UpdatedAt: now,
+		}
+		if err := tx.Save(&granted).Error; err != nil {
+			return granted, nil, nil, err
+		}
+	}
+	return granted, previous, busy, nil
 }
 
 // Revoke ends the grant of one trader at one epoch. A late revoke from an older

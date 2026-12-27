@@ -407,6 +407,11 @@ func (at *AutoTrader) prepareOpen(decision *kernel.Decision) (float64, float64, 
 	if reason := at.effectiveOpenBlockReason(); reason != "" {
 		return 0, 0, fmt.Errorf("opening is blocked this cycle: %s", reason)
 	}
+	// AC-15: an unknown account exposure, a pending-order conflict or a manual
+	// restriction on this contract refuses new risk before any exchange write.
+	if allowed, reason := at.canAddRiskOn(decision.Symbol, decisionSide(decision.Action)); !allowed {
+		return 0, 0, fmt.Errorf("❌ opening %s is blocked: %s", decision.Symbol, reason)
+	}
 	// ⚠️ Get current positions for multiple checks
 	positions, err := at.trader.GetPositions()
 	if err != nil {

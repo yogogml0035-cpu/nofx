@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"nofx/canonical"
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/store"
@@ -14,6 +16,7 @@ import (
 	"nofx/trader/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -982,6 +985,21 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 		return
 	}
 
+	// A start confirmation carries the snapshot the user reviewed. It is a
+	// separate path from the legacy empty-body start, which never takes over a
+	// position.
+	var confirm startConfirmRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&confirm); err != nil {
+			SafeBadRequest(c, "Invalid request parameters")
+			return
+		}
+	}
+	if confirm.ContextID != "" || confirm.Cancel || len(confirm.Decisions) > 0 {
+		s.handleStartConfirmation(c, userID, traderID, traderName, fullCfg, confirm)
+		return
+	}
+
 	// Check if trader exists in memory and if it's running
 	existingTrader, _ := s.traderManager.GetTrader(traderID)
 	if existingTrader != nil {
@@ -1102,6 +1120,990 @@ func (s *Server) runStartedTraderFunc(userID, traderID, traderName string, run f
 			logger.Infof("⚠️  Failed to persist runtime stop for trader %s: %v", traderID, markErr)
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Start context and per-position handover (ticket 10)
+// ---------------------------------------------------------------------------
+
+const (
+	// startContextTTL is how long the reviewed start snapshot stays valid.
+	startContextTTL = 60 * time.Second
+	// handoverMarkMaxStalenessMs is the newest mark a handover may use.
+	handoverMarkMaxStalenessMs = int64(30_000)
+	// defaultNoTouchDuration is the timed no-touch a management request asks
+	// for when it names no end.
+	defaultNoTouchDuration = time.Hour
+)
+
+// Handover decisions a start confirmation may carry per lifecycle.
+const (
+	handoverTakeOver      = "take_over"
+	handoverManualOnly    = "manual_only"
+	handoverAddProtection = "add_protection"
+	handoverClose         = "close"
+)
+
+type startContextProtection struct {
+	Status            string  `json:"status"`
+	StopLoss          float64 `json:"stop_loss"`
+	TakeProfit        float64 `json:"take_profit"`
+	CoverageValid     bool    `json:"coverage_valid"`
+	StopLossOrderID   string  `json:"stop_loss_order_id,omitempty"`
+	TakeProfitOrderID string  `json:"take_profit_order_id,omitempty"`
+	Readable          bool    `json:"readable"`
+	Reason            string  `json:"reason,omitempty"`
+}
+
+type startContextOrder struct {
+	OrderID           string  `json:"order_id"`
+	Side              string  `json:"side"`
+	Type              string  `json:"type"`
+	Price             float64 `json:"price"`
+	StopPrice         float64 `json:"stop_price"`
+	Quantity          float64 `json:"quantity"`
+	ReduceOnly        bool    `json:"reduce_only"`
+	WorstCaseExposure float64 `json:"worst_case_exposure"`
+}
+
+type startContextPermissions struct {
+	Visible bool `json:"visible"`
+	Manage  bool `json:"manage"`
+	AddRisk bool `json:"add_risk"`
+}
+
+type startContextRestriction struct {
+	Type   string `json:"type"`
+	Until  int64  `json:"until"`
+	Active bool   `json:"active"`
+}
+
+type startContextHandover struct {
+	Candidate bool     `json:"candidate"`
+	Default   string   `json:"default"`
+	Choices   []string `json:"choices"`
+}
+
+type startContextPosition struct {
+	LifecycleID         string                  `json:"lifecycle_id"`
+	Symbol              string                  `json:"symbol"`
+	Contract            string                  `json:"contract"`
+	Side                string                  `json:"side"`
+	Quantity            float64                 `json:"quantity"`
+	EntryPrice          float64                 `json:"entry_price"`
+	MarkPrice           float64                 `json:"mark_price"`
+	MarkTime            int64                   `json:"mark_time"`
+	Origin              string                  `json:"origin"`
+	PredecessorTraderID string                  `json:"predecessor_trader_id,omitempty"`
+	Protection          startContextProtection  `json:"protection"`
+	PendingOrders       []startContextOrder     `json:"pending_orders"`
+	Permissions         startContextPermissions `json:"permissions"`
+	Restriction         startContextRestriction `json:"restriction"`
+	Handover            startContextHandover    `json:"handover"`
+	ExposureKnown       bool                    `json:"exposure_known"`
+	ConflictPending     bool                    `json:"conflict_pending"`
+	WorstCaseExposure   float64                 `json:"worst_case_exposure"`
+
+	accountKey string
+	startAt    int64
+}
+
+type startContextRisk struct {
+	ExposureKnown            bool               `json:"exposure_known"`
+	AddRiskAllowed           bool               `json:"add_risk_allowed"`
+	BlockedReason            string             `json:"blocked_reason,omitempty"`
+	PositionNotional         float64            `json:"position_notional"`
+	PendingWorstCaseNotional float64            `json:"pending_worst_case_notional"`
+	TotalNotional            float64            `json:"total_notional"`
+	BySymbol                 map[string]float64 `json:"by_symbol"`
+}
+
+type startContextSnapshot struct {
+	ContextID       string
+	RequestID       string
+	UserID          string
+	TraderID        string
+	StrategyID      string
+	StrategyVersion int64
+	AccountKey      string
+	CreatedAt       time.Time
+	Positions       []startContextPosition
+	Risk            startContextRisk
+}
+
+type startConfirmDecision struct {
+	LifecycleID string  `json:"lifecycle_id"`
+	Choice      string  `json:"choice"`
+	StopLoss    float64 `json:"stop_loss"`
+	TakeProfit  float64 `json:"take_profit"`
+}
+
+type startConfirmRequest struct {
+	RequestID string                 `json:"request_id"`
+	ContextID string                 `json:"context_id"`
+	Cancel    bool                   `json:"cancel"`
+	Decisions []startConfirmDecision `json:"decisions"`
+}
+
+type startConfirmOutcome struct {
+	TakenOver     []string `json:"taken_over"`
+	ManualOnly    []string `json:"manual_only"`
+	AddProtection []string `json:"add_protection"`
+	Close         []string `json:"close"`
+	Unattributed  []string `json:"unattributed"`
+	Protections   []string `json:"protection_results"`
+	CloseResults  []string `json:"close_results"`
+}
+
+type startConfirmResult struct {
+	Status int
+	Body   gin.H
+	At     time.Time
+}
+
+var startContextCache = struct {
+	sync.Mutex
+	contexts map[string]*startContextSnapshot
+	results  map[string]startConfirmResult
+}{
+	contexts: make(map[string]*startContextSnapshot),
+	results:  make(map[string]startConfirmResult),
+}
+
+func putStartContext(snapshot *startContextSnapshot) {
+	startContextCache.Lock()
+	defer startContextCache.Unlock()
+	for id, item := range startContextCache.contexts {
+		if time.Since(item.CreatedAt) > 10*startContextTTL {
+			delete(startContextCache.contexts, id)
+		}
+	}
+	for id, item := range startContextCache.results {
+		if time.Since(item.At) > 10*startContextTTL {
+			delete(startContextCache.results, id)
+		}
+	}
+	startContextCache.contexts[snapshot.ContextID] = snapshot
+}
+
+func getStartContext(contextID string) (*startContextSnapshot, bool) {
+	startContextCache.Lock()
+	defer startContextCache.Unlock()
+	snapshot, ok := startContextCache.contexts[contextID]
+	return snapshot, ok
+}
+
+func getStartConfirmResult(requestID string) (startConfirmResult, bool) {
+	startContextCache.Lock()
+	defer startContextCache.Unlock()
+	result, ok := startContextCache.results[requestID]
+	return result, ok
+}
+
+func putStartConfirmResult(requestID string, result startConfirmResult) {
+	startContextCache.Lock()
+	defer startContextCache.Unlock()
+	startContextCache.results[requestID] = result
+}
+
+// resetStartContextCache clears the in-memory start snapshots. Tests use it to
+// keep contexts from leaking between cases.
+func resetStartContextCache() {
+	startContextCache.Lock()
+	defer startContextCache.Unlock()
+	startContextCache.contexts = make(map[string]*startContextSnapshot)
+	startContextCache.results = make(map[string]startConfirmResult)
+}
+
+// handoverPositionRead is one exchange position with its protection and open
+// orders, read for the start context or a confirmation.
+type handoverPositionRead struct {
+	Symbol        string
+	Side          string
+	Quantity      float64
+	EntryPrice    float64
+	MarkPrice     float64
+	MarkTime      int64
+	Protection    types.PositionProtection
+	ProtectionErr error
+	Pending       []types.OpenOrder
+	PendingErr    error
+}
+
+func (r handoverPositionRead) key() string {
+	return store.PositionLifecycleKey(r.Symbol, r.Side)
+}
+
+func readHandoverPositions(adapter trader.Trader, nowMs int64) ([]handoverPositionRead, error) {
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		return nil, fmt.Errorf("positions unreadable: %w", err)
+	}
+	reads := make([]handoverPositionRead, 0, len(positions))
+	for _, pos := range positions {
+		symbol, _ := pos["symbol"].(string)
+		side, _ := pos["side"].(string)
+		quantity, _ := pos["positionAmt"].(float64)
+		if quantity < 0 {
+			quantity = -quantity
+		}
+		if quantity == 0 {
+			continue
+		}
+		entryPrice, _ := pos["entryPrice"].(float64)
+		markPrice, _ := pos["markPrice"].(float64)
+		markTime := nowMs
+		switch value := pos["markTime"].(type) {
+		case int64:
+			markTime = value
+		case float64:
+			markTime = int64(value)
+		}
+		read := handoverPositionRead{
+			Symbol: symbol, Side: side, Quantity: quantity,
+			EntryPrice: entryPrice, MarkPrice: markPrice, MarkTime: markTime,
+		}
+		if manager, ok := adapter.(types.ProtectiveOrderManager); ok {
+			read.Protection, read.ProtectionErr = manager.PositionProtection(symbol, side)
+		}
+		pending, pendingErr := adapter.GetOpenOrders(symbol)
+		// Trigger orders are the protection view, not pending risk: only
+		// ordinary orders can add exposure.
+		for _, order := range pending {
+			if order.PositionSide != "" || order.Type == "STOP_MARKET" || order.Type == "TAKE_PROFIT_MARKET" {
+				continue
+			}
+			read.Pending = append(read.Pending, order)
+		}
+		read.PendingErr = pendingErr
+		reads = append(reads, read)
+	}
+	return reads, nil
+}
+
+func indexHandoverReads(reads []handoverPositionRead) map[string]handoverPositionRead {
+	index := make(map[string]handoverPositionRead, len(reads))
+	for _, read := range reads {
+		index[read.key()] = read
+	}
+	return index
+}
+
+// hasSufficientStop reports whether a position carries a verified stop that
+// covers it. A take-profit alone is not protection.
+func hasSufficientStop(read handoverPositionRead) bool {
+	if read.ProtectionErr != nil {
+		return false
+	}
+	return stopCoversPosition(read.Protection)
+}
+
+// stopCoversPosition reports whether the verified stop covers the whole
+// position. A take-profit is optional; a stop that only covers part of the
+// quantity is not sufficient.
+func stopCoversPosition(protection types.PositionProtection) bool {
+	if protection.StopLoss <= 0 {
+		return false
+	}
+	return protection.CoverageValid ||
+		protection.PositionQuantity <= 0 ||
+		protection.StopLossCoveredQuantity+1e-9 >= protection.PositionQuantity
+}
+
+func orderWorstCaseExposure(order types.OpenOrder, markPrice float64) (float64, bool) {
+	if order.PositionSide != "" || order.Type == "STOP_MARKET" || order.Type == "TAKE_PROFIT_MARKET" {
+		return 0, true
+	}
+	price := order.Price
+	if price <= 0 {
+		price = markPrice
+	}
+	if price <= 0 || order.Quantity < 0 {
+		return 0, false
+	}
+	return order.Quantity * price, true
+}
+
+func strategyAllowsNewRisk(config *store.StrategyConfig, contract string) bool {
+	if config == nil {
+		return false
+	}
+	coins := config.CoinSource.StaticCoins
+	if len(coins) == 0 {
+		return true
+	}
+	symbol := canonical.Symbol(contract)
+	for _, coin := range coins {
+		if canonical.Symbol(coin) == symbol {
+			return true
+		}
+	}
+	return false
+}
+
+func protectionView(read handoverPositionRead) startContextProtection {
+	view := startContextProtection{Readable: read.ProtectionErr == nil}
+	if read.ProtectionErr != nil {
+		view.Status = string(types.ProtectionStatusUnreadable)
+		view.Reason = read.ProtectionErr.Error()
+		return view
+	}
+	protection := read.Protection
+	view.StopLoss = protection.StopLoss
+	view.TakeProfit = protection.TakeProfit
+	view.CoverageValid = protection.CoverageValid
+	view.StopLossOrderID = protection.StopLossOrderID
+	view.TakeProfitOrderID = protection.TakeProfitOrderID
+	view.Status = string(protection.Status)
+	if view.Status == "" {
+		view.Status = string(types.EvaluateProtectionStatus(protection.StopLoss > 0, protection.TakeProfit > 0))
+	}
+	if !protection.CoverageValid {
+		view.Reason = protection.Reason
+	}
+	return view
+}
+
+// handleStartContext returns everything the user reviews before a start or a
+// rotation on an account that already holds positions.
+func (s *Server) handleStartContext(c *gin.Context) {
+	userID := c.GetString("user_id")
+	traderID := c.Param("id")
+
+	fullCfg, err := s.store.Trader().GetFullConfig(userID, traderID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
+		return
+	}
+	if fullCfg.Exchange == nil || !fullCfg.Exchange.Enabled {
+		SafeBadRequestWithDetails(c, "the exchange account is not configured or not enabled",
+			"trader.start.exchange_disabled", nil)
+		return
+	}
+	if fullCfg.Strategy == nil {
+		SafeBadRequestWithDetails(c, "the trader has no strategy configured",
+			"trader.start.strategy_missing", nil)
+		return
+	}
+	adapter, err := buildExchangeProbeTrader(fullCfg.Exchange, userID)
+	if err != nil {
+		SafeInternalError(c, "Connect to exchange", err)
+		return
+	}
+	accountKey, err := s.traderManager.VerifyAndBindAccount(c.Request.Context(), s.store, fullCfg.Exchange, adapter)
+	if err != nil {
+		s.writeExecutionError(c, traderID, err)
+		return
+	}
+	snapshot, err := s.buildStartContext(userID, traderID, fullCfg, adapter, accountKey, time.Now().UTC())
+	if err != nil {
+		SafeInternalError(c, "Read the account before start", err)
+		return
+	}
+	putStartContext(snapshot)
+	c.JSON(http.StatusOK, s.startContextResponse(snapshot))
+}
+
+func (s *Server) startContextResponse(snapshot *startContextSnapshot) gin.H {
+	positions := make([]startContextPosition, len(snapshot.Positions))
+	copy(positions, snapshot.Positions)
+	return gin.H{
+		"trader_id":          snapshot.TraderID,
+		"context_id":         snapshot.ContextID,
+		"request_id":         snapshot.RequestID,
+		"created_at":         snapshot.CreatedAt.UnixMilli(),
+		"expires_at":         snapshot.CreatedAt.Add(startContextTTL).UnixMilli(),
+		"valid_for_seconds":  int64(startContextTTL / time.Second),
+		"strategy":           gin.H{"id": snapshot.StrategyID, "version": snapshot.StrategyVersion},
+		"positions":          positions,
+		"risk":               snapshot.Risk,
+		"decisions_required": len(positions) > 0,
+		"account": gin.H{
+			"account_key":                 snapshot.AccountKey,
+			"exposure_known":              snapshot.Risk.ExposureKnown,
+			"position_notional":           snapshot.Risk.PositionNotional,
+			"pending_worst_case_notional": snapshot.Risk.PendingWorstCaseNotional,
+			"total_notional":              snapshot.Risk.TotalNotional,
+			"by_symbol":                   snapshot.Risk.BySymbol,
+		},
+	}
+}
+
+func (s *Server) buildStartContext(userID, traderID string, fullCfg *store.TraderFullConfig, adapter trader.Trader, accountKey string, now time.Time) (*startContextSnapshot, error) {
+	nowMs := now.UnixMilli()
+	reads, err := readHandoverPositions(adapter, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	records, err := s.store.Position().GetAllOpenPositions()
+	if err != nil {
+		return nil, fmt.Errorf("read open position records: %w", err)
+	}
+	lifecycles, err := s.store.PositionManagement().ListOpenByAccount(accountKey)
+	if err != nil {
+		return nil, fmt.Errorf("read open lifecycles: %w", err)
+	}
+	strategyConfig, err := store.ParseStrategyConfigV2([]byte(fullCfg.Strategy.Config))
+	if err != nil {
+		return nil, fmt.Errorf("parse strategy config: %w", err)
+	}
+	lifecycleByKey := make(map[string]store.PositionLifecycle, len(lifecycles))
+	for _, lifecycle := range lifecycles {
+		lifecycleByKey[store.PositionLifecycleKey(lifecycle.Contract, lifecycle.Side)] = lifecycle
+	}
+
+	snapshot := &startContextSnapshot{
+		ContextID: uuid.NewString(), RequestID: uuid.NewString(),
+		UserID: userID, TraderID: traderID,
+		StrategyID: fullCfg.Strategy.ID, StrategyVersion: fullCfg.Strategy.Version,
+		AccountKey: accountKey, CreatedAt: now,
+		Risk: startContextRisk{ExposureKnown: true, AddRiskAllowed: true, BySymbol: map[string]float64{}},
+	}
+	for _, read := range reads {
+		contract := canonical.Symbol(read.Symbol)
+		side := canonical.Side(read.Side)
+		key := store.PositionLifecycleKey(contract, side)
+		lifecycle, hasLifecycle := lifecycleByKey[key]
+		var record *store.TraderPosition
+		for _, candidate := range records {
+			if candidate != nil && candidate.Status == store.PositionStatusOpen &&
+				canonical.Symbol(candidate.Symbol) == contract && canonical.Side(candidate.Side) == side {
+				record = candidate
+				break
+			}
+		}
+
+		position := startContextPosition{
+			Symbol: read.Symbol, Contract: contract, Side: side,
+			Quantity: read.Quantity, EntryPrice: read.EntryPrice,
+			MarkPrice: read.MarkPrice, MarkTime: read.MarkTime,
+			Protection:  protectionView(read),
+			Permissions: startContextPermissions{Visible: true},
+			accountKey:  accountKey,
+		}
+		switch {
+		case record != nil && record.TraderID == traderID:
+			position.Origin = store.LifecycleOriginSelf
+		case record != nil:
+			position.Origin = store.LifecycleOriginPredecessor
+			position.PredecessorTraderID = record.TraderID
+		case hasLifecycle && lifecycle.Origin != "" && lifecycle.Origin != store.LifecycleOriginUnknown:
+			position.Origin = lifecycle.Origin
+			position.PredecessorTraderID = lifecycle.ManagerTraderID
+		default:
+			position.Origin = store.LifecycleOriginExternal
+		}
+		if hasLifecycle {
+			position.LifecycleID = lifecycle.ID
+			position.startAt = lifecycle.StartAt
+			position.Restriction = startContextRestriction{
+				Type: lifecycle.Restriction, Until: lifecycle.RestrictionUntil,
+				Active: restrictionActive(lifecycle.Restriction, lifecycle.RestrictionUntil, nowMs),
+			}
+		} else {
+			position.startAt = nowMs
+			if record != nil && record.EntryTime > 0 {
+				position.startAt = record.EntryTime
+			}
+			position.LifecycleID = store.LifecycleID(accountKey, contract, side, position.startAt)
+			position.Restriction = startContextRestriction{Type: store.LifecycleRestrictionNone}
+		}
+
+		position.PendingOrders = make([]startContextOrder, 0, len(read.Pending))
+		position.ExposureKnown = read.MarkPrice > 0 && read.PendingErr == nil
+		position.WorstCaseExposure = read.Quantity * read.MarkPrice
+		for _, order := range read.Pending {
+			view := startContextOrder{
+				OrderID: order.OrderID, Side: order.Side, Type: order.Type,
+				Price: order.Price, StopPrice: order.StopPrice, Quantity: order.Quantity,
+				ReduceOnly: order.PositionSide != "" || order.Type == "STOP_MARKET" || order.Type == "TAKE_PROFIT_MARKET",
+			}
+			exposure, boundable := orderWorstCaseExposure(order, read.MarkPrice)
+			view.WorstCaseExposure = exposure
+			if !boundable {
+				position.ExposureKnown = false
+			}
+			position.WorstCaseExposure += exposure
+			position.PendingOrders = append(position.PendingOrders, view)
+		}
+		// Any ordinary pending order on this contract may fill and change the
+		// position, so the contract is conflict-pending until it resolves. An
+		// exposure that cannot be bounded makes the whole account's exposure
+		// unknown, which forbids new risk everywhere.
+		position.ConflictPending = len(position.PendingOrders) > 0
+
+		position.Permissions.Manage = position.Restriction.Type == store.LifecycleRestrictionNone && hasSufficientStop(read)
+		position.Permissions.AddRisk = strategyAllowsNewRisk(strategyConfig, contract)
+		switch {
+		case position.Restriction.Type == store.LifecycleRestrictionManualOnly ||
+			(position.Restriction.Type == store.LifecycleRestrictionNoTouch && position.Restriction.Active):
+			position.Handover = startContextHandover{Default: handoverManualOnly, Choices: []string{handoverManualOnly}}
+		case !hasSufficientStop(read):
+			position.Handover = startContextHandover{
+				Candidate: true, Default: "",
+				Choices: []string{handoverAddProtection, handoverClose, handoverManualOnly},
+			}
+		default:
+			position.Handover = startContextHandover{
+				Candidate: true, Default: handoverTakeOver,
+				Choices: []string{handoverTakeOver, handoverManualOnly, handoverClose},
+			}
+		}
+		snapshot.Positions = append(snapshot.Positions, position)
+
+		notional := read.Quantity * read.MarkPrice
+		snapshot.Risk.PositionNotional += notional
+		snapshot.Risk.BySymbol[contract] += notional
+		if !position.ExposureKnown {
+			snapshot.Risk.ExposureKnown = false
+		}
+		for _, order := range position.PendingOrders {
+			snapshot.Risk.PendingWorstCaseNotional += order.WorstCaseExposure
+		}
+	}
+	snapshot.Risk.TotalNotional = snapshot.Risk.PositionNotional + snapshot.Risk.PendingWorstCaseNotional
+	snapshot.Risk.AddRiskAllowed = snapshot.Risk.ExposureKnown
+	if !snapshot.Risk.ExposureKnown {
+		snapshot.Risk.BlockedReason = "account exposure is unknown"
+	}
+	return snapshot, nil
+}
+
+func restrictionActive(restriction string, until, nowMs int64) bool {
+	switch restriction {
+	case store.LifecycleRestrictionManualOnly:
+		return true
+	case store.LifecycleRestrictionNoTouch:
+		return until <= 0 || nowMs < until
+	default:
+		return false
+	}
+}
+
+func (s *Server) writeStateChanged(c *gin.Context, reason, contextID, message string) {
+	if message == "" {
+		message = "The account changed since the start context was reviewed; fetch it again"
+	}
+	c.JSON(http.StatusConflict, gin.H{
+		"error": message, "code": "STATE_CHANGED", "error_key": "STATE_CHANGED",
+		"reason": reason, "context_id": contextID,
+	})
+}
+
+// handleStartConfirmation applies the reviewed start: one transaction writes
+// the run intent, the account grant, the adopted snapshot, the takeover scope
+// and the handover marks. Protection and close choices run after it commits.
+func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, traderName string, fullCfg *store.TraderFullConfig, req startConfirmRequest) {
+	if strings.TrimSpace(req.RequestID) == "" || strings.TrimSpace(req.ContextID) == "" {
+		SafeBadRequestWithDetails(c, "request_id and context_id are required",
+			"trader.start.handover_context_required", nil)
+		return
+	}
+	if result, ok := getStartConfirmResult(req.RequestID); ok {
+		c.JSON(result.Status, result.Body)
+		return
+	}
+	snapshot, ok := getStartContext(req.ContextID)
+	if !ok {
+		s.writeStateChanged(c, "expired", req.ContextID, "The start context is no longer available; fetch it again")
+		return
+	}
+	if time.Since(snapshot.CreatedAt) > startContextTTL {
+		s.writeStateChanged(c, "expired", snapshot.ContextID, "The start context expired; fetch it again")
+		return
+	}
+	if req.Cancel {
+		body := gin.H{"cancelled": true, "context_id": snapshot.ContextID, "request_id": req.RequestID}
+		putStartConfirmResult(req.RequestID, startConfirmResult{Status: http.StatusOK, Body: body, At: time.Now()})
+		c.JSON(http.StatusOK, body)
+		return
+	}
+	if snapshot.UserID != userID || snapshot.TraderID != traderID {
+		s.writeStateChanged(c, "scope_changed", snapshot.ContextID, "The start context belongs to another trader")
+		return
+	}
+
+	adapter, err := buildExchangeProbeTrader(fullCfg.Exchange, userID)
+	if err != nil {
+		SafeInternalError(c, "Connect to exchange", err)
+		return
+	}
+	now := time.Now().UTC()
+	nowMs := now.UnixMilli()
+	reads, err := readHandoverPositions(adapter, nowMs)
+	if err != nil {
+		SafeInternalError(c, "Read the account before start", err)
+		return
+	}
+	if reason := s.compareContextPositions(snapshot, reads, nowMs); reason != "" {
+		s.writeStateChanged(c, reason, snapshot.ContextID, "")
+		return
+	}
+	strategy, err := s.store.Strategy().Get(userID, snapshot.StrategyID)
+	if err != nil {
+		SafeInternalError(c, "Read the strategy version", err)
+		return
+	}
+	if strategy.Version != snapshot.StrategyVersion {
+		s.writeStateChanged(c, "version_changed", snapshot.ContextID, "The strategy was saved again; fetch the start context again")
+		return
+	}
+	choices, stops, err := resolveHandoverChoices(snapshot, req.Decisions)
+	if err != nil {
+		s.writeHandoverChoiceError(c, snapshot, err)
+		return
+	}
+
+	trader, loadErr := s.traderManager.AdoptUserTraderFromStore(s.store, userID, traderID)
+	if loadErr != nil {
+		SafeErrorWithDetails(c, http.StatusInternalServerError, describeTraderStartError(traderName, loadErr),
+			"trader.start.load_failed", traderSetupReasonParams(loadErr, "", "trader_name", traderName), loadErr)
+		return
+	}
+	if trader == nil {
+		SafeBadRequestWithDetails(c, describeTraderStartError(traderName, fmt.Errorf("trader %s is not loaded", traderID)),
+			"trader.start.setup_invalid", mapStringPairs("trader_name", traderName))
+		return
+	}
+
+	readIndex := indexHandoverReads(reads)
+	outcome := &startConfirmOutcome{}
+	var runID int64
+	apply := func(tx *gorm.DB, accountKey string, openPositions int) error {
+		if err := store.NewTraderStore(tx).MarkStartedAdopted(userID, traderID, trader.AdoptedStrategy()); err != nil {
+			return err
+		}
+		row, err := store.NewTraderStore(tx).GetByID(traderID)
+		if err != nil {
+			return err
+		}
+		runID = row.RunID
+		pm := store.NewPositionManagementStore(tx)
+		for _, position := range snapshot.Positions {
+			read := readIndex[store.PositionLifecycleKey(position.Contract, position.Side)]
+			lifecycle, err := pm.ObservePositionTx(tx, accountKey, position.Symbol, position.Side,
+				read.Quantity, read.EntryPrice, read.MarkPrice, read.MarkTime,
+				position.Origin, position.startAt, nowMs)
+			if err != nil {
+				return err
+			}
+			switch choices[position.LifecycleID] {
+			case handoverTakeOver:
+				if read.MarkPrice <= 0 || nowMs-read.MarkTime > handoverMarkMaxStalenessMs {
+					outcome.Unattributed = append(outcome.Unattributed, lifecycle.ID)
+					continue
+				}
+				if err := pm.OpenPeriodTx(tx, &store.PositionManagementPeriod{
+					LifecycleID: lifecycle.ID, AccountKey: accountKey, TraderID: traderID, UserID: userID,
+					StartedAt: nowMs, Origin: store.PeriodStartTakeover, Authorization: "manage",
+					MarkPrice: read.MarkPrice, MarkTime: read.MarkTime, MarkQuantity: read.Quantity,
+					MarkSource: "exchange_positions",
+				}); err != nil {
+					return err
+				}
+				if err := tx.Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).Updates(map[string]interface{}{
+					"manager_trader_id": traderID, "can_manage": true,
+					"can_add_risk": position.Permissions.AddRisk, "pending_choice": "", "updated_at": nowMs,
+				}).Error; err != nil {
+					return err
+				}
+				outcome.TakenOver = append(outcome.TakenOver, lifecycle.ID)
+			case handoverManualOnly:
+				if _, err := pm.SetRestrictionTx(tx, lifecycle.ID, store.LifecycleRestrictionManualOnly, 0, lifecycle.Revision); err != nil {
+					return err
+				}
+				if err := pm.CloseOpenPeriodTx(tx, lifecycle.ID, "", nowMs, store.PeriodEndManualOnly); err != nil {
+					return err
+				}
+				outcome.ManualOnly = append(outcome.ManualOnly, lifecycle.ID)
+			case handoverAddProtection:
+				if err := tx.Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).Updates(map[string]interface{}{
+					"pending_choice": handoverAddProtection, "updated_at": nowMs,
+				}).Error; err != nil {
+					return err
+				}
+				outcome.AddProtection = append(outcome.AddProtection, lifecycle.ID)
+			case handoverClose:
+				if err := tx.Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).Updates(map[string]interface{}{
+					"pending_choice": handoverClose, "updated_at": nowMs,
+				}).Error; err != nil {
+					return err
+				}
+				outcome.Close = append(outcome.Close, lifecycle.ID)
+			}
+		}
+		return nil
+	}
+
+	authority, err := s.traderManager.StartHandover(c.Request.Context(), s.store, fullCfg.Trader, trader, apply)
+	if err != nil {
+		s.writeExecutionError(c, traderName, err)
+		return
+	}
+	trader.SetRunBatch(runID)
+	trader.SetAccountKey(fullCfg.Exchange.AccountKey)
+
+	// Exchange writes happen after the transaction: they are authorized
+	// actions against the reviewed positions, never part of the handover commit.
+	pm := s.store.PositionManagement()
+	for _, position := range snapshot.Positions {
+		switch choices[position.LifecycleID] {
+		case handoverAddProtection:
+			s.applyPendingProtection(pm, fullCfg, position, stops[position.LifecycleID], nowMs, outcome)
+		case handoverClose:
+			s.applyPendingClose(pm, adapter, position, readIndex, nowMs, outcome)
+		}
+	}
+	go s.runStartedTrader(userID, traderID, trader, authority)
+
+	started := s.persistedTraderState(traderID, &store.Trader{
+		DesiredState:  store.TraderDesiredRunning,
+		RuntimeStatus: store.TraderRuntimeRunning,
+		RunStrategyID: fullCfg.Trader.StrategyID,
+	})
+	response := gin.H{
+		"message": "Trader started", "trader_id": traderID, "context_id": snapshot.ContextID,
+		"request_id": req.RequestID, "run_id": runID,
+		"strategy": gin.H{"id": trader.AdoptedStrategy().ID, "version": trader.AdoptedStrategy().Version},
+		"handover": outcome,
+	}
+	addTraderRuntimeState(response, started)
+	putStartConfirmResult(req.RequestID, startConfirmResult{Status: http.StatusOK, Body: response, At: time.Now()})
+	c.JSON(http.StatusOK, response)
+}
+
+// compareContextPositions reports the first drift between the reviewed
+// snapshot and a fresh read. Any drift refuses the old confirmation.
+func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads []handoverPositionRead, nowMs int64) string {
+	fresh := indexHandoverReads(reads)
+	if len(fresh) != len(snapshot.Positions) {
+		return "positions_changed"
+	}
+	for _, position := range snapshot.Positions {
+		read, ok := fresh[store.PositionLifecycleKey(position.Contract, position.Side)]
+		if !ok {
+			return "positions_changed"
+		}
+		if !handoverQuantityMatches(position.Quantity, read.Quantity) ||
+			!handoverEntryMatches(position.EntryPrice, read.EntryPrice) {
+			return "positions_changed"
+		}
+		lifecycle, err := s.store.PositionManagement().OpenLifecycleByKey(snapshot.AccountKey, position.Contract, position.Side)
+		if err != nil {
+			return "restriction_changed"
+		}
+		currentType, currentActive := store.LifecycleRestrictionNone, false
+		if lifecycle != nil {
+			currentType = lifecycle.Restriction
+			currentActive = lifecycle.RestrictionActive(nowMs)
+		}
+		if currentType != position.Restriction.Type || currentActive != position.Restriction.Active {
+			return "restriction_changed"
+		}
+	}
+	return ""
+}
+
+func handoverQuantityMatches(a, b float64) bool {
+	diff := a - b
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= 1e-9
+}
+
+func handoverEntryMatches(a, b float64) bool {
+	if a <= 0 || b <= 0 {
+		return false
+	}
+	diff := a - b
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= b*0.005
+}
+
+type handoverChoiceError struct {
+	Reason  string
+	Message string
+}
+
+func (e *handoverChoiceError) Error() string { return e.Message }
+
+// resolveHandoverChoices validates every decision against the reviewed
+// snapshot and fills the default for positions the request left out.
+func resolveHandoverChoices(snapshot *startContextSnapshot, decisions []startConfirmDecision) (map[string]string, map[string]float64, error) {
+	choices := make(map[string]string, len(snapshot.Positions))
+	stops := make(map[string]float64, len(snapshot.Positions))
+	for _, position := range snapshot.Positions {
+		if position.Handover.Default != "" {
+			choices[position.LifecycleID] = position.Handover.Default
+		}
+	}
+	for _, decision := range decisions {
+		position, ok := findContextPosition(snapshot, decision.LifecycleID)
+		if !ok {
+			return nil, nil, &handoverChoiceError{Reason: "scope_changed", Message: "A decision names a position that is not in the start context"}
+		}
+		allowed := false
+		for _, choice := range position.Handover.Choices {
+			if choice == decision.Choice {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, nil, &handoverChoiceError{Reason: "scope_changed",
+				Message: fmt.Sprintf("Choice %q is not available for %s %s", decision.Choice, position.Side, position.Contract)}
+		}
+		if decision.Choice == handoverAddProtection && decision.StopLoss <= 0 {
+			return nil, nil, &handoverChoiceError{Reason: "protection_price_required",
+				Message: "add_protection needs a positive stop_loss price"}
+		}
+		choices[position.LifecycleID] = decision.Choice
+		stops[position.LifecycleID] = decision.StopLoss
+	}
+	return choices, stops, nil
+}
+
+func findContextPosition(snapshot *startContextSnapshot, lifecycleID string) (startContextPosition, bool) {
+	for _, position := range snapshot.Positions {
+		if position.LifecycleID == lifecycleID {
+			return position, true
+		}
+	}
+	return startContextPosition{}, false
+}
+
+func (s *Server) writeHandoverChoiceError(c *gin.Context, snapshot *startContextSnapshot, err error) {
+	var choiceErr *handoverChoiceError
+	if errors.As(err, &choiceErr) && choiceErr.Reason != "scope_changed" {
+		SafeBadRequestWithDetails(c, choiceErr.Message, "trader.start."+choiceErr.Reason, nil)
+		return
+	}
+	s.writeStateChanged(c, "scope_changed", snapshot.ContextID, "")
+	if err != nil {
+		logger.Infof("[API Error] trader start handover: %v", err)
+	}
+}
+
+// applyPendingProtection places the requested stop and hands the position over
+// only when a read-back proves the stop covers it. A failure leaves the
+// lifecycle pending and does not change who manages it.
+func (s *Server) applyPendingProtection(pm *store.PositionManagementStore, fullCfg *store.TraderFullConfig, position startContextPosition, stopLoss float64, nowMs int64, outcome *startConfirmOutcome) {
+	adapter, err := buildExchangeProbeTrader(fullCfg.Exchange, fullCfg.Trader.UserID)
+	if err != nil {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+err.Error())
+		return
+	}
+	manager, ok := adapter.(types.ProtectiveOrderManager)
+	if !ok {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+": adapter cannot manage protection")
+		return
+	}
+	account, err := types.ReadAccountBalance(adapter)
+	if err != nil {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+err.Error())
+		return
+	}
+	_, err = manager.UpdateProtection(types.ProtectionUpdateRequest{
+		Symbol: position.Symbol, Side: position.Side, Kind: types.ProtectionStopLoss,
+		Price: stopLoss, Principal: account.Principal, MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
+	})
+	if err != nil {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+err.Error())
+		return
+	}
+	protection, err := manager.PositionProtection(position.Symbol, position.Side)
+	if err != nil {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+": read-back failed: "+err.Error())
+		return
+	}
+	if !stopCoversPosition(protection) {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+
+			fmt.Sprintf(": read-back did not prove coverage (status %s)", protection.Status))
+		return
+	}
+	lifecycle, err := pm.OpenLifecycleByKey(position.accountKey, position.Symbol, position.Side)
+	if err != nil || lifecycle == nil {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+": lifecycle is no longer open")
+		return
+	}
+	if err := pm.OpenPeriod(&store.PositionManagementPeriod{
+		LifecycleID: lifecycle.ID, AccountKey: lifecycle.AccountKey, TraderID: fullCfg.Trader.ID,
+		UserID: fullCfg.Trader.UserID, StartedAt: nowMs, Origin: store.PeriodStartTakeover, Authorization: "manage",
+		MarkPrice: position.MarkPrice, MarkTime: position.MarkTime, MarkQuantity: position.Quantity,
+		MarkSource: "exchange_positions",
+	}); err != nil {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+err.Error())
+		return
+	}
+	if err := s.store.GormDB().Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).Updates(map[string]interface{}{
+		"manager_trader_id": fullCfg.Trader.ID, "can_manage": true,
+		"can_add_risk": position.Permissions.AddRisk, "updated_at": nowMs,
+	}).Error; err != nil {
+		outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+err.Error())
+		return
+	}
+	_ = pm.SetPendingChoice(lifecycle.ID, "")
+	outcome.TakenOver = append(outcome.TakenOver, lifecycle.ID)
+	outcome.Protections = append(outcome.Protections, position.LifecycleID+": covered")
+}
+
+// applyPendingClose submits the reviewed close, verifies the fill and keeps the
+// original lifecycle readable. An unfilled or rejected close leaves it open.
+func (s *Server) applyPendingClose(pm *store.PositionManagementStore, adapter trader.Trader, position startContextPosition, reads map[string]handoverPositionRead, nowMs int64, outcome *startConfirmOutcome) {
+	read, ok := reads[store.PositionLifecycleKey(position.Contract, position.Side)]
+	if !ok || !handoverQuantityMatches(position.Quantity, read.Quantity) || !handoverEntryMatches(position.EntryPrice, read.EntryPrice) {
+		outcome.CloseResults = append(outcome.CloseResults, position.LifecycleID+": state_changed")
+		return
+	}
+	var result map[string]interface{}
+	var err error
+	if position.Side == "SHORT" {
+		result, err = adapter.CloseShort(position.Symbol, 0)
+	} else {
+		result, err = adapter.CloseLong(position.Symbol, 0)
+	}
+	if err != nil {
+		outcome.CloseResults = append(outcome.CloseResults, position.LifecycleID+": close_failed: "+err.Error())
+		return
+	}
+	orderID := fmt.Sprintf("%v", result["orderId"])
+	if !confirmHandoverCloseFill(adapter, position.Symbol, orderID) {
+		outcome.CloseResults = append(outcome.CloseResults, position.LifecycleID+": close_pending")
+		return
+	}
+	lifecycle, err := pm.OpenLifecycleByKey(position.accountKey, position.Symbol, position.Side)
+	if err != nil {
+		outcome.CloseResults = append(outcome.CloseResults, position.LifecycleID+": "+err.Error())
+		return
+	}
+	if lifecycle != nil {
+		if err := pm.CloseLifecycle(lifecycle.ID, nowMs, "confirmed_close"); err != nil {
+			outcome.CloseResults = append(outcome.CloseResults, position.LifecycleID+": "+err.Error())
+			return
+		}
+	}
+	outcome.CloseResults = append(outcome.CloseResults, position.LifecycleID+": closed")
+}
+
+func confirmHandoverCloseFill(adapter trader.Trader, symbol, orderID string) bool {
+	if orderID == "" || orderID == "0" {
+		return false
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		status, err := adapter.GetOrderStatus(symbol, orderID)
+		if err == nil {
+			if state, _ := status["status"].(string); state == "FILLED" {
+				return true
+			} else if state == "CANCELED" || state == "CLOSED" {
+				return false
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return false
 }
 
 // handleStopTrader Stop trader

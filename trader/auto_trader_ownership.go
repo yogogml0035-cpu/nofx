@@ -55,12 +55,15 @@ func (at *AutoTrader) forgetClosedSelfOpened(stillOpen func(ownPositionKey strin
 // requireOwnOpenPosition 按决策标的找到交易所持仓，校验方向与归属（D40），返回交易所的符号。
 // wantSide 是交易所返回的小写方向（long / short）。
 func (at *AutoTrader) requireOwnOpenPosition(symbol, wantSide string) (string, error) {
-	_, side, posSymbol, err := at.findOpenPosition(symbol)
+	pos, side, posSymbol, err := at.findOpenPosition(symbol)
 	if err != nil {
 		return "", err
 	}
 	if side != wantSide {
 		return "", fmt.Errorf("%s has a %s position, not %s; refusing to touch it", symbol, side, wantSide)
+	}
+	if err := at.requireLifecycleCurrent(posSymbol, side, pos); err != nil {
+		return "", err
 	}
 	if err := at.requireOwnPosition(posSymbol, side); err != nil {
 		return "", err
@@ -80,8 +83,11 @@ func (at *AutoTrader) requireOwnPosition(symbol, side string) error {
 // findOpenPositionOwned 按决策标的找到交易所持仓并校验归属（D40），返回交易所的符号与小写方向。
 // 用于动作本身不带方向的情况（修改止损止盈）。
 func (at *AutoTrader) findOpenPositionOwned(symbol string) (string, string, error) {
-	_, side, posSymbol, err := at.findOpenPosition(symbol)
+	pos, side, posSymbol, err := at.findOpenPosition(symbol)
 	if err != nil {
+		return "", "", err
+	}
+	if err := at.requireLifecycleCurrent(posSymbol, side, pos); err != nil {
 		return "", "", err
 	}
 	if err := at.requireOwnPosition(posSymbol, side); err != nil {
@@ -107,6 +113,17 @@ func (at *AutoTrader) enforceProtectionInvariant(positions []kernel.PositionInfo
 	manager, hasManager := at.trader.(types.ProtectiveOrderManager)
 	remaining = make([]kernel.PositionInfo, 0, len(positions))
 	for _, position := range positions {
+		// AC-09: an unreadable protection is marked unknown, alerted and
+		// re-checked next cycle. It is never closed on a timeout or a failed read.
+		if position.ProtectionStatus == string(types.ProtectionStatusUnreadable) ||
+			position.ProtectionStatus == string(types.ProtectionStatusNotCaptured) {
+			logger.Errorf("🚨 [%s] %s %s protection status is %s (%s); marking it unknown and re-checking next cycle",
+				at.name, strings.ToUpper(position.Side), position.Symbol, position.ProtectionStatus, position.ProtectionUnavailableReason)
+			failures = append(failures, fmt.Errorf("%s %s protection could not be read (%s); not closing it, re-checking next cycle",
+				strings.ToUpper(position.Side), position.Symbol, position.ProtectionUnavailableReason))
+			remaining = append(remaining, position)
+			continue
+		}
 		if !isMissingStopLossStatus(position.ProtectionStatus) || position.StopLoss > 0 || at.isProtectionMutationInFlight(position.Symbol, position.Side) {
 			remaining = append(remaining, position)
 			continue
