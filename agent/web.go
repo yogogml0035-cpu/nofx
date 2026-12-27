@@ -9,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"nofx/harness"
 	"nofx/market"
+	"nofx/store"
 	"regexp"
 	"strconv"
 	"strings"
@@ -56,10 +58,34 @@ var validSymbolRe = regexp.MustCompile(`^[A-Za-z0-9\-_]{1,20}$`)
 type WebHandler struct {
 	agent  *Agent
 	logger *slog.Logger
+	tasks  *TaskService
 }
 
 func NewWebHandler(agent *Agent, logger *slog.Logger) *WebHandler {
-	return &WebHandler{agent: agent, logger: logger}
+	tasks := NewTaskService(agent, logger)
+	client, err := harness.NewTaskClientFromEnv()
+	if err != nil {
+		if logger != nil {
+			logger.Error("agent task harness client unavailable", "error", err)
+		}
+	} else if client != nil {
+		tasks.SetSubmitter(client)
+	}
+	return &WebHandler{agent: agent, logger: logger, tasks: tasks}
+}
+
+// SetTaskSubmitter wires the Harness boundary for tests and deployment.
+func (w *WebHandler) SetTaskSubmitter(sub harness.TaskSubmitter) {
+	if w != nil && w.tasks != nil {
+		w.tasks.SetSubmitter(sub)
+	}
+}
+
+// RunTaskOnce drives one synchronous runner pass for tests.
+func (w *WebHandler) RunTaskOnce(ctx context.Context) {
+	if w != nil && w.tasks != nil {
+		w.tasks.RunOnce(ctx)
+	}
 }
 
 // HandleHealth handles GET /api/agent/health.
@@ -340,6 +366,200 @@ func (w *WebHandler) HandleCancelProposal(rw http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(rw, http.StatusOK, res)
+}
+
+// HandleCreateTask handles POST /api/agent/tasks. The create is idempotent on
+// request_id within the session generation; `/clear` bypasses the model gate.
+func (w *WebHandler) HandleCreateTask(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		RequestID        string            `json:"request_id"`
+		Message          string            `json:"message"`
+		ModelID          string            `json:"model_id"`
+		Lang             string            `json:"lang"`
+		SessionVersion   *int64            `json:"session_version"`
+		WorkspaceContext *WorkspaceContext `json:"workspace_context"`
+	}
+	if !decodeTaskBody(rw, r, &body) {
+		return
+	}
+	if body.SessionVersion == nil {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": "session_version is required", "code": "SESSION_VERSION_REQUIRED",
+		})
+		return
+	}
+	result, err := w.tasks.Create(r.Context(), storeUserIDFromContext(r.Context()), CreateTaskRequest{
+		RequestID: body.RequestID, Message: body.Message, Lang: body.Lang, ModelID: body.ModelID,
+		SessionVersion: *body.SessionVersion, WorkspaceContext: body.WorkspaceContext,
+	})
+	if err != nil {
+		w.writeTaskError(rw, err, 0)
+		return
+	}
+	if result.Cleared {
+		writeJSON(rw, http.StatusOK, map[string]any{
+			"cleared": true, "session_version": result.SessionVersion, "cancelled_tasks": result.CancelledTasks,
+		})
+		return
+	}
+	writeJSON(rw, http.StatusAccepted, map[string]any{
+		"task_id": result.Task.ID, "state": result.Task.Status, "session_version": result.Task.SessionGeneration,
+	})
+}
+
+// HandleGetSession handles GET /api/agent/session.
+func (w *WebHandler) HandleGetSession(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	view, err := w.tasks.Session(r.Context(), storeUserIDFromContext(r.Context()))
+	if err != nil {
+		w.writeTaskError(rw, err, 0)
+		return
+	}
+	writeJSON(rw, http.StatusOK, view)
+}
+
+// HandleGetTaskEvents handles GET /api/agent/tasks/:id/events. Ticket 16 adds
+// the SSE subscription on top of this read model.
+func (w *WebHandler) HandleGetTaskEvents(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	taskID := extractTaskIDFromPath(r.URL.Path, "/events")
+	if taskID == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "task id required", "code": "INVALID_TASK_REQUEST"})
+		return
+	}
+	rawAfter := strings.TrimSpace(r.URL.Query().Get("after"))
+	if rawAfter == "" {
+		rawAfter = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	}
+	after := int64(0)
+	if rawAfter != "" {
+		parsed, err := strconv.ParseInt(rawAfter, 10, 64)
+		if err != nil || parsed < 0 {
+			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid event cursor", "code": "INVALID_CURSOR"})
+			return
+		}
+		after = parsed
+	}
+	view, err := w.tasks.Events(r.Context(), storeUserIDFromContext(r.Context()), taskID, after)
+	if err != nil {
+		w.writeTaskError(rw, err, http.StatusGone)
+		return
+	}
+	writeJSON(rw, http.StatusOK, view)
+}
+
+// HandleCancelTask handles POST /api/agent/tasks/:id/cancel. It is idempotent
+// and reports pending until the terminal state is committed.
+func (w *WebHandler) HandleCancelTask(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	taskID := extractTaskIDFromPath(r.URL.Path, "/cancel")
+	if taskID == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "task id required", "code": "INVALID_TASK_REQUEST"})
+		return
+	}
+	result, err := w.tasks.Cancel(r.Context(), storeUserIDFromContext(r.Context()), taskID)
+	if err != nil {
+		w.writeTaskError(rw, err, 0)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{
+		"task_id": result.TaskID, "state": result.State,
+		"cancel_requested": result.Marked || result.Pending, "pending": result.Pending,
+		"already_terminal": result.AlreadyTerminal,
+	})
+}
+
+// HandleClearSession handles DELETE /api/agent/session. The session generation
+// prevents a delayed clear from wiping a newer session.
+func (w *WebHandler) HandleClearSession(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("session_version"))
+	if raw == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": "session_version is required", "code": "SESSION_VERSION_REQUIRED",
+		})
+		return
+	}
+	expected, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || expected < 0 {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid session_version", "code": "SESSION_VERSION_REQUIRED"})
+		return
+	}
+	result, err := w.tasks.Clear(r.Context(), storeUserIDFromContext(r.Context()), expected)
+	if err != nil {
+		w.writeTaskError(rw, err, 0)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{
+		"session_version": result.Generation, "cleared": true,
+		"cancelled_tasks": result.Cancelled, "deleted_events": result.DeletedEvents,
+	})
+}
+
+func decodeTaskBody(rw http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 64*1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid request", "code": "INVALID_TASK_REQUEST"})
+		return false
+	}
+	return true
+}
+
+func extractTaskIDFromPath(path, suffix string) string {
+	const prefix = "/api/agent/tasks/"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+		return ""
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
+	id = strings.TrimSpace(id)
+	if id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	return id
+}
+
+func (w *WebHandler) writeTaskError(rw http.ResponseWriter, err error, staleStatus int) {
+	status, code, message := http.StatusInternalServerError, "AGENT_TASK_FAILED", "failed to process the assistant task"
+	switch {
+	case errors.Is(err, ErrModelNotConfigured):
+		status, code, message = http.StatusBadRequest, "MODEL_NOT_CONFIGURED", "no usable AI model is configured for this account"
+	case errors.Is(err, ErrModelUnavailable):
+		status, code, message = http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "the selected AI model is not available for this account"
+	case errors.Is(err, ErrCredentialInput):
+		status, code, message = http.StatusBadRequest, "CREDENTIAL_INPUT", "credential-like input is not accepted"
+	case errors.Is(err, ErrInvalidTaskRequest):
+		status, code, message = http.StatusBadRequest, "INVALID_TASK_REQUEST", err.Error()
+	case errors.Is(err, store.ErrAgentTaskRequestConflict):
+		status, code, message = http.StatusConflict, "REQUEST_CONFLICT", "request_id was already used with a different payload"
+	case errors.Is(err, store.ErrAgentTaskStaleGeneration):
+		status = http.StatusConflict
+		if staleStatus > 0 {
+			status = staleStatus
+		}
+		code, message = "SESSION_EXPIRED", "the session generation is no longer current"
+	case errors.Is(err, store.ErrAgentTaskNotFound):
+		status, code, message = http.StatusNotFound, "TASK_NOT_FOUND", "assistant task not found"
+	case errors.Is(err, store.ErrAgentTaskInvalidCursor):
+		status, code, message = http.StatusBadRequest, "INVALID_CURSOR", "event cursor is invalid"
+	}
+	writeJSON(rw, status, map[string]string{"error": message, "code": code})
 }
 
 // sseEscape escapes newlines in SSE data (each line needs a "data: " prefix).
