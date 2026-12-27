@@ -222,6 +222,55 @@ func TestDuplicateStrategySwitchesOnlyTheChosenTrader(t *testing.T) {
 	require.Equal(t, int64(1), copy.Version, "a copy starts its own version history")
 }
 
+// AC-07/AC-09: a trader switched to an independent copy whose content equals
+// its adopted snapshot has no fake pending diff, because the snapshot lives
+// under the trader's run reference, not under the copy's id.
+func TestCopyWithIdenticalContentShowsNoFakePending(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "m_copy", "Copy", "openai", 1_000_000, 65_536)
+	seedVersionedTrader(t, s, "trader-a", "m_copy", "strategy-hot")
+	seedVersionedTrader(t, s, "trader-b", "m_copy", "strategy-hot")
+	adoptForTest(t, s, "strategy-hot", "trader-a", "trader-b")
+
+	// Duplicate before any save, so the copy's content is the adopted snapshot.
+	w := callHandler(t, s.handleDuplicateStrategy, http.MethodPost, "/api/strategies/strategy-hot/duplicate",
+		`{"name":"identical copy","trader_id":"trader-a"}`,
+		gin.Params{{Key: "id", Value: "strategy-hot"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var dup struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &dup))
+	require.NotEmpty(t, dup.ID)
+
+	// Save the original so the copy is independent and keeps the adopted content.
+	save := putStrategy(t, s, "strategy-hot", versionedConfig(t, "ETHUSDT"), 1)
+	require.Equal(t, http.StatusOK, save.Code, save.Body.String())
+
+	read := callHandler(t, s.handleGetStrategy, http.MethodGet, "/api/strategies/"+dup.ID, "",
+		gin.Params{{Key: "id", Value: dup.ID}})
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	var readBody struct {
+		Affected []affectedTrader `json:"affected_traders"`
+	}
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &readBody))
+	require.Len(t, readBody.Affected, 1)
+	require.Equal(t, "trader-a", readBody.Affected[0].ID)
+	require.False(t, readBody.Affected[0].Pending, "identical content is not a pending diff")
+
+	// A real content change is pending.
+	changed := putStrategy(t, s, dup.ID, versionedConfig(t, "SOLUSDT"), 1)
+	require.Equal(t, http.StatusOK, changed.Code, changed.Body.String())
+	require.True(t, affectedByID(t, decodeStrategyVersion(t, changed), "trader-a").Pending)
+
+	// The other trader keeps its binding and adopted snapshot.
+	b, err := s.store.Trader().GetByID("trader-b")
+	require.NoError(t, err)
+	require.Equal(t, "strategy-hot", b.StrategyID)
+	require.Equal(t, "strategy-hot", b.RunStrategyID)
+	require.Equal(t, int64(1), b.RunStrategyVersion)
+}
+
 // AC-10: every usable bound model over the limit rejects the save; the version
 // and the running instance are untouched.
 func TestUpdateStrategyRejectsWhenEveryBoundModelIsOverLimit(t *testing.T) {
