@@ -267,6 +267,26 @@ func TestStartConfirmationRefusesDrift(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 		assert.Contains(t, w.Body.String(), "expired")
 	})
+
+	t.Run("strategy version changed", func(t *testing.T) {
+		env := newAuthorityAPIEnv(t)
+		env.handoverTrader(t, "trader-version")
+		env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+			{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+		})
+		env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+			fullStopOrder(9601, "BTC_USDT", "49000"), fullTakeProfitOrder(9602, "BTC_USDT", "52000"),
+		})
+		response := fetchStartContext(t, env, "trader-version")
+		require.NoError(t, env.s.store.GormDB().Exec("UPDATE strategies SET version = version + 1 WHERE id = ?",
+			"strategy-"+authorityAPIUser).Error)
+
+		body := fmt.Sprintf(`{"request_id":"req-version","context_id":%q,"decisions":[]}`, response.ContextID)
+		w := callHandlerAs(t, env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+			"/api/traders/trader-version/start", body, gin.Params{{Key: "id", Value: "trader-version"}})
+		assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "version_changed")
+	})
 }
 
 // AC-04: a BTC-only trader may manage a verified, protected ETH position but
@@ -411,6 +431,33 @@ func TestAddProtectionHandsOverAfterReadBack(t *testing.T) {
 	env.s.traderManager.RemoveTrader("trader-protect")
 }
 
+// AC-07: a protection read-back that cannot prove coverage leaves the position
+// pending and does not change who manages it.
+func TestAddProtectionStaysPendingWhenTheReadBackFails(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	env.handoverTrader(t, "trader-protect-fail")
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders(handoverAPIKey, nil)
+	response := fetchStartContext(t, env, "trader-protect-fail")
+	require.Len(t, response.Positions, 1)
+	env.fake.FailPriceOrders(handoverAPIKey, http.StatusInternalServerError)
+
+	body := fmt.Sprintf(`{"request_id":"req-protect-fail","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"add_protection","stop_loss":49000}]}`,
+		response.ContextID, response.Positions[0].LifecycleID)
+	assert.Equal(t, http.StatusOK, confirmStart(t, env, "trader-protect-fail", body))
+	lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key("58000910"))
+	require.NoError(t, err)
+	require.Len(t, lifecycles, 1)
+	assert.Empty(t, lifecycles[0].ManagerTraderID, "the management right is unchanged")
+	assert.Equal(t, "add_protection", lifecycles[0].PendingChoice)
+	periods, err := env.s.store.PositionManagement().ListPeriods(lifecycles[0].ID)
+	require.NoError(t, err)
+	assert.Empty(t, periods)
+	env.s.traderManager.RemoveTrader("trader-protect-fail")
+}
+
 // AC-08: a confirmed close submits only against the reviewed position, checks
 // the fill and keeps the original lifecycle readable. Cancelling writes nothing.
 func TestConfirmedCloseAndCancel(t *testing.T) {
@@ -462,6 +509,29 @@ func TestConfirmedCloseAndCancel(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, grant)
 		assert.Zero(t, env.fake.WriteCount(handoverAPIKey))
+	})
+
+	t.Run("unfilled close stays open", func(t *testing.T) {
+		env := newAuthorityAPIEnv(t)
+		env.handoverTrader(t, "trader-unfilled")
+		env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+			{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+		})
+		env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+			fullStopOrder(9701, "BTC_USDT", "49000"), fullTakeProfitOrder(9702, "BTC_USDT", "52000"),
+		})
+		env.fake.SetOrderStatus(handoverAPIKey,
+			`{"id":123,"status":"open","finish_as":"","left":"10","size":"10","fill_price":"0"}`)
+		response := fetchStartContext(t, env, "trader-unfilled")
+		body := fmt.Sprintf(`{"request_id":"req-unfilled","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"close"}]}`,
+			response.ContextID, response.Positions[0].LifecycleID)
+		assert.Equal(t, http.StatusOK, confirmStart(t, env, "trader-unfilled", body))
+
+		lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key("58000910"))
+		require.NoError(t, err)
+		require.Len(t, lifecycles, 1, "an unfilled close does not end the lifecycle")
+		assert.Equal(t, "close", lifecycles[0].PendingChoice)
+		env.s.traderManager.RemoveTrader("trader-unfilled")
 	})
 }
 

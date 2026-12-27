@@ -258,7 +258,9 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
 			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusUnreadable), ProtectionUnavailableReason: "status unavailable: timeout"},
 		})
-		require.Empty(t, failures)
+		// H2c: the failed read is marked unknown and alerted, never closed.
+		require.Len(t, failures, 1)
+		assert.Contains(t, failures[0].Error(), "not closing it")
 		assert.Zero(t, closed)
 		require.Len(t, remaining, 1)
 		assert.Empty(t, stub.closeLongs)

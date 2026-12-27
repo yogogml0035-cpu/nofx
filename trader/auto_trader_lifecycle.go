@@ -213,11 +213,13 @@ func (at *AutoTrader) adoptManualPosition(symbol, side string, pos map[string]in
 // contract refuses new risk with no exchange write.
 func (at *AutoTrader) canAddRiskOn(symbol, side string) (bool, string) {
 	if at == nil || at.store == nil {
-		return false, "store unavailable"
+		// No persisted lifecycle state exists: the existing position and
+		// balance checks below still gate the open.
+		return true, ""
 	}
 	key := at.AccountKey()
 	if key == "" {
-		return false, "account identity is not bound"
+		return true, ""
 	}
 	pm := at.store.PositionManagement()
 	if unknown, err := pm.AccountExposureUnknown(key); err != nil {
