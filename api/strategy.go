@@ -217,6 +217,133 @@ func strategyTokenRejectionMessage(estimate store.TokenEstimate, lang string) st
 	return estimate.StrategyTokenRejectionMessage(lang)
 }
 
+// basisForModel is the prompt basis a trader on this model would be gated
+// with: its own live basis, else the position-free estimate, else the global.
+func basisForModel(basis strategyPromptBasis, model *store.AIModel) int {
+	if model != nil {
+		if value := basis.ByModel[model.ID]; value > 0 {
+			return value
+		}
+	}
+	if basis.NoLive > 0 {
+		return basis.NoLive
+	}
+	return basis.Global
+}
+
+// nextStartBlocker reports whether an explicit start of this trader would adopt
+// the latest config: the bound model must exist, be enabled, and fit the
+// rendered prompt. It is the per-trader part of the save gate (AC-11).
+func (s *Server) nextStartBlocker(userID string, trader *store.Trader, basis strategyPromptBasis, lang string) (bool, []string) {
+	model, err := s.store.AIModel().ResolveByIDOrProvider(userID, trader.AIModelID)
+	if err != nil || model == nil {
+		return false, []string{strategyNextStartReason(lang, "model_missing")}
+	}
+	if !model.Enabled {
+		return false, []string{strategyNextStartReason(lang, "model_disabled")}
+	}
+	estimate := store.TokenEstimate{}
+	estimate = estimate.WithModelLimitsBasis([]*store.AIModel{model}, func(*store.AIModel) int {
+		return basisForModel(basis, model)
+	})
+	if estimate.ExceedsAllModelLimits() {
+		return false, []string{strategyTokenRejectionMessage(estimate, lang)}
+	}
+	return true, nil
+}
+
+func strategyNextStartReason(lang, code string) string {
+	if lang == "zh" {
+		if code == "model_missing" {
+			return "绑定的模型不存在，下次启动前需重新绑定"
+		}
+		return "绑定的模型已禁用，下次启动前需启用"
+	}
+	if code == "model_missing" {
+		return "The bound model no longer exists; rebind a model before the next start"
+	}
+	return "The bound model is disabled; enable it before the next start"
+}
+
+// strategyAffectedTraders lists every trader bound to the strategy with the
+// version it runs, whether the latest save is pending for it, and whether an
+// explicit start now would adopt that save. The same content is returned by
+// the save and by the re-read (AC-06).
+func (s *Server) strategyAffectedTraders(userID, strategyID, latestConfig string, basis strategyPromptBasis, lang string) ([]map[string]any, error) {
+	traders, err := s.store.Trader().ListByStrategyID(userID, strategyID)
+	if err != nil {
+		return nil, err
+	}
+	affected := make([]map[string]any, 0, len(traders))
+	if len(traders) == 0 {
+		return affected, nil
+	}
+	versions := make([]int64, 0, len(traders))
+	seen := make(map[int64]bool, len(traders))
+	for _, trader := range traders {
+		if trader.RunStrategyVersion > 0 && !seen[trader.RunStrategyVersion] {
+			seen[trader.RunStrategyVersion] = true
+			versions = append(versions, trader.RunStrategyVersion)
+		}
+	}
+	snapshots, err := s.store.Strategy().RunSnapshots(userID, strategyID, versions)
+	if err != nil {
+		return nil, err
+	}
+	for _, trader := range traders {
+		pending := false
+		if trader.RunStrategyVersion > 0 {
+			snapshot := snapshots[trader.RunStrategyVersion]
+			// A missing snapshot cannot prove the running content, so the
+			// latest save is reported as pending rather than silently equal.
+			pending = snapshot == nil || !store.EqualStrategyConfigs(snapshot.Config, latestConfig)
+		}
+		canStart, reasons := s.nextStartBlocker(userID, trader, basis, lang)
+		affected = append(affected, map[string]any{
+			"id":              trader.ID,
+			"name":            trader.Name,
+			"running_version": trader.RunStrategyVersion,
+			"pending":         pending,
+			"can_start":       canStart,
+			"reasons":         reasons,
+			"desired_state":   trader.DesiredState,
+			"runtime_status":  trader.RuntimeStatus,
+			"is_running":      trader.Running(),
+		})
+	}
+	return affected, nil
+}
+
+// affectedForStrategies computes affected_traders for a list of strategies in
+// one pass, so the list view shows the same content as the save response.
+func (s *Server) affectedForStrategies(userID string, rows []*store.Strategy, configs map[string]*store.StrategyConfig) (map[string][]map[string]any, error) {
+	result := make(map[string][]map[string]any, len(rows))
+	bound, err := s.store.Trader().List(userID)
+	if err != nil {
+		return nil, err
+	}
+	byStrategy := make(map[string]int)
+	for _, trader := range bound {
+		byStrategy[trader.StrategyID]++
+	}
+	for _, row := range rows {
+		if configs[row.ID] == nil {
+			continue
+		}
+		if byStrategy[row.ID] == 0 {
+			result[row.ID] = []map[string]any{}
+			continue
+		}
+		basis := s.livePromptBasis(userID, row.ID, configs[row.ID])
+		affected, err := s.strategyAffectedTraders(userID, row.ID, row.Config, basis, configs[row.ID].Language)
+		if err != nil {
+			return nil, err
+		}
+		result[row.ID] = affected
+	}
+	return result, nil
+}
+
 // writeStrategyConfigError returns the stable v2 validation contract. The web
 // client surfaces error_key/error_params instead of a generic failure.
 func writeStrategyConfigError(c *gin.Context, err error) {
@@ -278,32 +405,46 @@ func (s *Server) handleGetStrategies(c *gin.Context) {
 		return
 	}
 
-	// Convert to frontend format
+	// A bad row is reported beside the list instead of failing every strategy.
 	result := make([]gin.H, 0, len(strategies))
+	invalid := make([]gin.H, 0)
+	configs := make(map[string]*store.StrategyConfig, len(strategies))
+	valid := make([]*store.Strategy, 0, len(strategies))
 	for _, st := range strategies {
 		config, err := store.ParseStrategyConfigV2([]byte(st.Config))
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error":     fmt.Sprintf("strategy %s has an invalid config", st.ID),
-				"code":      "STRATEGY_CONFIG_INVALID",
-				"error_key": "STRATEGY_CONFIG_INVALID",
+			invalid = append(invalid, gin.H{
+				"id":   st.ID,
+				"name": st.Name,
+				"code": "STRATEGY_CONFIG_INVALID",
 			})
-			return
+			continue
 		}
-
+		configs[st.ID] = config
+		valid = append(valid, st)
+	}
+	affected, err := s.affectedForStrategies(userID, valid, configs)
+	if err != nil {
+		SafeInternalError(c, "Failed to compute affected traders", err)
+		return
+	}
+	for _, st := range valid {
 		result = append(result, gin.H{
-			"id":          st.ID,
-			"name":        st.Name,
-			"description": st.Description,
-			"is_default":  st.IsDefault,
-			"config":      config,
-			"created_at":  st.CreatedAt,
-			"updated_at":  st.UpdatedAt,
+			"id":               st.ID,
+			"name":             st.Name,
+			"description":      st.Description,
+			"is_default":       st.IsDefault,
+			"config":           configs[st.ID],
+			"version":          st.Version,
+			"affected_traders": affected[st.ID],
+			"created_at":       st.CreatedAt,
+			"updated_at":       st.UpdatedAt,
 		})
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"strategies": result,
+		"strategies":         result,
+		"invalid_strategies": invalid,
 	})
 }
 
@@ -332,15 +473,23 @@ func (s *Server) handleGetStrategy(c *gin.Context) {
 		})
 		return
 	}
+	affected, err := s.strategyAffectedTraders(userID, strategy.ID, strategy.Config,
+		s.livePromptBasis(userID, strategy.ID, config), config.Language)
+	if err != nil {
+		SafeInternalError(c, "Failed to compute affected traders", err)
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"id":          strategy.ID,
-		"name":        strategy.Name,
-		"description": strategy.Description,
-		"is_default":  strategy.IsDefault,
-		"config":      config,
-		"created_at":  strategy.CreatedAt,
-		"updated_at":  strategy.UpdatedAt,
+		"id":               strategy.ID,
+		"name":             strategy.Name,
+		"description":      strategy.Description,
+		"is_default":       strategy.IsDefault,
+		"config":           config,
+		"version":          strategy.Version,
+		"affected_traders": affected,
+		"created_at":       strategy.CreatedAt,
+		"updated_at":       strategy.UpdatedAt,
 	})
 }
 
@@ -421,8 +570,10 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	}
 
 	response := gin.H{
-		"id":      strategy.ID,
-		"message": "Strategy created successfully",
+		"id":               strategy.ID,
+		"version":          strategy.Version,
+		"affected_traders": []map[string]any{},
+		"message":          "Strategy created successfully",
 	}
 	if len(warnings) > 0 {
 		response["warnings"] = warnings
@@ -456,9 +607,10 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		Config      json.RawMessage `json:"config"` // raw JSON so we can merge
+		Name            string          `json:"name"`
+		Description     string          `json:"description"`
+		Config          json.RawMessage `json:"config"` // raw JSON so we can merge
+		ExpectedVersion int64           `json:"expected_version"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -466,11 +618,29 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		return
 	}
 
+	// An old page must not overwrite a newer save. The comparison happens
+	// before anything is written; the conditional UPDATE repeats it.
+	if req.ExpectedVersion > 0 && req.ExpectedVersion != existing.Version {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":           "Strategy was saved by someone else; reload before saving",
+			"code":            "STRATEGY_VERSION_CONFLICT",
+			"error_key":       "STRATEGY_VERSION_CONFLICT",
+			"current_version": existing.Version,
+		})
+		return
+	}
+
 	// Start with the existing config as base — preserves all unmentioned fields.
 	var mergedConfig store.StrategyConfig
 	if err := json.Unmarshal([]byte(existing.Config), &mergedConfig); err != nil {
-		// If existing config is corrupt, start from zero
-		mergedConfig = store.StrategyConfig{}
+		// A corrupt row is never merged onto an empty config: that would
+		// silently replace the stored content.
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":     fmt.Sprintf("strategy %s has an invalid config", existing.ID),
+			"code":      "STRATEGY_CONFIG_INVALID",
+			"error_key": "STRATEGY_CONFIG_INVALID",
+		})
+		return
 	}
 
 	// Apply the incoming v2 config on top while preserving fields that were not
@@ -540,10 +710,23 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		Config:      string(configJSON),
 	}
 
-	if err := s.store.Strategy().Update(strategy); err != nil {
+	// One conditional write opens the new revision; a concurrent save that won
+	// the race leaves the database untouched and is reported as a conflict.
+	version, err := s.store.Strategy().SaveVersion(strategy, existing.Version)
+	if errors.Is(err, store.ErrStrategyVersionConflict) {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":           "Strategy was saved by someone else; reload before saving",
+			"code":            "STRATEGY_VERSION_CONFLICT",
+			"error_key":       "STRATEGY_VERSION_CONFLICT",
+			"current_version": existing.Version,
+		})
+		return
+	}
+	if err != nil {
 		SafeInternalError(c, "Failed to update strategy", err)
 		return
 	}
+	strategy.Version = version
 
 	// Validate merged configuration and collect warnings
 	warnings := validateStrategyConfig(&mergedConfig)
@@ -553,7 +736,16 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		warnings = append(warnings, estimate.Notices...)
 	}
 
-	response := gin.H{"message": "Strategy updated successfully"}
+	affected, err := s.strategyAffectedTraders(userID, strategyID, string(configJSON), basis, mergedConfig.Language)
+	if err != nil {
+		SafeInternalError(c, "Failed to compute affected traders", err)
+		return
+	}
+	response := gin.H{
+		"message":          "Strategy updated successfully",
+		"version":          version,
+		"affected_traders": affected,
+	}
 	if len(warnings) > 0 {
 		response["warnings"] = warnings
 	}
@@ -590,7 +782,8 @@ func (s *Server) handleDuplicateStrategy(c *gin.Context) {
 	}
 
 	var req struct {
-		Name string `json:"name" binding:"required"`
+		Name     string `json:"name" binding:"required"`
+		TraderID string `json:"trader_id"` // switch only this trader's pending binding to the copy
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -609,10 +802,25 @@ func (s *Server) handleDuplicateStrategy(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	response := gin.H{
 		"id":      newID,
+		"version": int64(1),
 		"message": "Strategy duplicated successfully",
-	})
+	}
+	if strings.TrimSpace(req.TraderID) != "" {
+		// A copy is a new strategy: only the chosen trader's pending binding
+		// follows it, and only after the copy proved readable.
+		if _, err := s.store.Strategy().Get(userID, newID); err != nil {
+			SafeInternalError(c, "Failed to read the copy", err)
+			return
+		}
+		if err := s.store.Trader().UpdateStrategyBinding(userID, strings.TrimSpace(req.TraderID), newID); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": SanitizeError(err, "Failed to switch the trader to the copy")})
+			return
+		}
+		response["switched_trader_id"] = strings.TrimSpace(req.TraderID)
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // handleGetDefaultStrategyConfig Get default strategy configuration template

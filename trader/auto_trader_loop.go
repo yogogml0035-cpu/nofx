@@ -1107,7 +1107,9 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				})
 			}
 		}
-		if latestRecs, err := at.store.Decision().GetLatestRecords(at.id, 10); err != nil {
+		// A new run batch replays only its own reasoning (AC-14).
+		latestRecs, err := at.store.Decision().GetLatestRecordsForRun(at.id, at.RunBatchID(), 10)
+		if err != nil {
 			at.logWarnf("⚠️ Failed to load recent decision summaries: %v", err)
 		} else {
 			for i := len(latestRecs) - 1; i >= 0; i-- {

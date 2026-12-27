@@ -191,7 +191,7 @@ func TestModelShrinkCountsRunningTraderPositions(t *testing.T) {
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
 	createStrategy352(t, s, "strategy-352")
 	bindTraderToStrategy352(t, s, "trader-pos", "big", "strategy-352")
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-pos", true))
+	adoptHotTrader(t, s, "trader-pos")
 	loadHotTraders(t, s)
 	waitTraderRunning(t, s, "trader-pos")
 	// The startup sync reconciles the account once before the first decision
@@ -317,7 +317,7 @@ func TestStartGateUsesPersistedPromptTokens(t *testing.T) {
 	require.Contains(t, w.Body.String(), "900000")
 
 	// The manager auto-start path uses the same persisted lower bound.
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-observed", true))
+	adoptHotTrader(t, s, "trader-observed")
 	loadHotTraders(t, s)
 	stored, err := s.store.Trader().GetByID("trader-observed")
 	require.NoError(t, err)

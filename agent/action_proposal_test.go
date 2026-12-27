@@ -114,6 +114,7 @@ func newProposalTestEnv(t *testing.T) *proposalTestEnv {
 		AIModelID: "model-user-b", ExchangeID: "ex-user-b", StrategyID: "strat-b1",
 		InitialBalance: 2000, ScanIntervalMinutes: 5, IsRunning: false, IsCrossMargin: true,
 	}))
+	adoptAgentTrader(t, st, "trader-a-running")
 
 	a := New(tm, st, DefaultConfig(), slog.Default())
 	require.NoError(t, tm.LoadUserTradersFromStore(st, "user-a"))

@@ -1,4 +1,8 @@
-import type { Strategy, StrategyConfig } from '../../types'
+import type {
+  Strategy,
+  StrategyConfig,
+  StrategyUpdateResult,
+} from '../../types'
 import { API_BASE, httpClient } from './helpers'
 import { ApiError } from '../httpClient'
 
@@ -71,9 +75,12 @@ export const strategyApi = {
       name?: string
       description?: string
       config?: StrategyConfig
+      // The version the page loaded. A stale page is refused with
+      // STRATEGY_VERSION_CONFLICT instead of overwriting a newer save.
+      expected_version?: number
     }
-  ): Promise<Strategy> {
-    const result = await httpClient.put<Strategy>(
+  ): Promise<StrategyUpdateResult> {
+    const result = await httpClient.put<StrategyUpdateResult>(
       `${API_BASE}/strategies/${strategyId}`,
       data
     )

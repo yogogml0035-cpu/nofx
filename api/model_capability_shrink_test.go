@@ -33,7 +33,7 @@ func createRunningLargeTrader(t *testing.T, s *Server, traderID, modelID, strate
 	require.NoError(t, err)
 	record.StrategyID = strategyID
 	require.NoError(t, s.store.Trader().Update(record))
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, traderID, true))
+	adoptHotTrader(t, s, traderID)
 	loadHotTraders(t, s)
 	waitTraderRunning(t, s, traderID)
 }
@@ -424,7 +424,7 @@ func TestForceShrinkLoadsLegacySlugTraderStopped(t *testing.T) {
 	record.AIModelID = "deepseek"
 	record.StrategyID = "strategy-large"
 	require.NoError(t, s.store.Trader().Update(record))
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-legacy", true))
+	adoptHotTrader(t, s, "trader-legacy")
 	loadHotTraders(t, s)
 	waitTraderRunning(t, s, "trader-legacy")
 

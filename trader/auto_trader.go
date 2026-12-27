@@ -17,6 +17,7 @@ import (
 	"nofx/trader/lighter"
 	"nofx/trader/okx"
 	"nofx/trader/types"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,6 +69,7 @@ func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
 	at.config.CustomAPIURL = model.CustomAPIURL
 	at.config.CustomModelName = model.CustomModelName
 	at.config.APIProtocol = mcp.APIProtocol(model.APIProtocol)
+	at.modelRevision = ModelRevisionOf(model)
 	at.mcpClientMu.Unlock()
 
 	capability := model.Capability()
@@ -305,6 +307,13 @@ type AutoTraderConfig struct {
 
 	// Strategy configuration (use complete strategy config)
 	StrategyConfig *store.StrategyConfig // Strategy configuration (includes coin sources, indicators, risk control, prompts, etc.)
+	// StrategyRef names the immutable snapshot StrategyConfig was loaded from:
+	// the strategy and the version a run batch adopted. A zero version means the
+	// instance was built from the latest saved config without an adoption.
+	StrategyRef store.RunStrategyRef
+	// ModelRevision identifies the bound model row (id@updatedAt) the client was
+	// built from, so a decision can be traced to the model config it used.
+	ModelRevision string
 }
 
 // AutoTrader automatic trader
@@ -333,10 +342,10 @@ type AutoTrader struct {
 	// stopRequested marks an explicit stop (manual/force detach) so an in-flight
 	// AI decision that has not reached the exchange can be discarded before
 	// submitting an order (A5-09). It is cleared when the trader starts again.
-	stopRequested          bool
-	statusMu               sync.RWMutex     // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
-	startTime              time.Time        // System start time
-	callCount              int              // AI call count
+	stopRequested bool
+	statusMu      sync.RWMutex // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
+	startTime     time.Time    // System start time
+	callCount     int          // AI call count
 	// scanInterval is the effective cadence captured at construction. GetStatus
 	// reads it while the decision harness may still normalize the strategy
 	// config, so the status path must not read that mutable config.
@@ -396,6 +405,13 @@ type AutoTrader struct {
 	// lastPromptConfigHash identifies the strategy/model/template configuration
 	// that produced the last real prompt observation (A5-02).
 	lastPromptConfigHash string
+	// strategyRef is the adopted snapshot of this instance (see AutoTraderConfig).
+	strategyRef store.RunStrategyRef
+	// runID is the run batch this instance writes decisions for. It is set once
+	// the batch is persisted and never changes afterwards.
+	runID atomic.Int64
+	// modelRevision follows ReloadAIModel under mcpClientMu.
+	modelRevision string
 }
 
 // NewAutoTrader creates an automatic trader
@@ -564,6 +580,8 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		effectiveAPIKey:       apiKey,
 		store:                 st,
 		strategyEngine:        strategyEngine,
+		strategyRef:           config.StrategyRef,
+		modelRevision:         config.ModelRevision,
 		cycleNumber:           cycleNumber,
 		initialBalance:        config.InitialBalance,
 		lastResetTime:         time.Now(),
@@ -646,9 +664,14 @@ func (at *AutoTrader) Run() error {
 	at.statusMu.Lock()
 	at.startTime = time.Now()
 	at.statusMu.Unlock()
+	// The loop's WaitGroup slot is taken under the same lock that publishes
+	// isRunning, so a Stop that observes the running flag always happens after
+	// this Add. An Add racing with Wait is a WaitGroup misuse (and a race).
+	at.monitorWg.Add(1)
 	at.isRunning = true
 	at.stopRequested = false
 	at.isRunningMutex.Unlock()
+	defer at.monitorWg.Done()
 
 	logger.Info("🚀 AI-driven automatic trading system started")
 	at.logInfof("💰 Initial balance: %.2f USDT", at.initialBalance)
@@ -662,9 +685,6 @@ func (at *AutoTrader) Run() error {
 		at.logInfof("⚙️  Scan every %v, aligned to %s close + %v (UTC)", scanInterval, cadence, scanCloseDelay)
 	}
 	logger.Info("🤖 AI will make full decisions on leverage, position size, stop loss/take profit, etc.")
-
-	at.monitorWg.Add(1)
-	defer at.monitorWg.Done()
 
 	// Start drawdown monitoring
 	at.startDrawdownMonitor(stopMonitorCh)
@@ -1025,6 +1045,56 @@ func (at *AutoTrader) GetStrategyConfig() *store.StrategyConfig {
 		return at.config.StrategyConfig
 	}
 	return at.strategyEngine.GetConfig()
+}
+
+// AdoptedStrategy returns the immutable snapshot this instance runs: the
+// strategy and the version adopted at its explicit start. A restore keeps it;
+// only a new explicit start changes it.
+func (at *AutoTrader) AdoptedStrategy() store.RunStrategyRef {
+	if at == nil {
+		return store.RunStrategyRef{}
+	}
+	return at.strategyRef
+}
+
+// SetRunBatch binds the instance to the run batch that was persisted for it.
+// Decisions and recent-decision reads are scoped to this batch.
+func (at *AutoTrader) SetRunBatch(runID int64) {
+	if at == nil {
+		return
+	}
+	at.runID.Store(runID)
+}
+
+// RunBatchID returns the run batch this instance writes for (0 before the
+// batch is persisted).
+func (at *AutoTrader) RunBatchID() int64 {
+	if at == nil {
+		return 0
+	}
+	return at.runID.Load()
+}
+
+// ModelRevision identifies the model row the current client was built from.
+func (at *AutoTrader) ModelRevision() string {
+	if at == nil {
+		return ""
+	}
+	at.mcpClientMu.RLock()
+	defer at.mcpClientMu.RUnlock()
+	return at.modelRevision
+}
+
+// ModelRevisionOf names a model row by id and last update, so a decision can be
+// traced to the exact model configuration it was rendered with.
+func ModelRevisionOf(model *store.AIModel) string {
+	if model == nil || model.ID == "" {
+		return ""
+	}
+	if model.UpdatedAt.IsZero() {
+		return model.ID
+	}
+	return model.ID + "@" + strconv.FormatInt(model.UpdatedAt.Unix(), 10)
 }
 
 // GetStore gets data store (for external access to decision records, etc.)

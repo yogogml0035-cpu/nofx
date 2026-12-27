@@ -1792,6 +1792,14 @@ export const translations = {
       proposalEmptyBefore: 'None',
     },
     strategy: {
+      // Strategy version and activation (ticket 08)
+      version: {
+        savedPending:
+          'Saved. {trader} keeps running v{running}; the next explicit start would use v{latest}.',
+        startBlocked: '{trader} cannot start on v{latest}: {reasons}',
+        refreshRequired:
+          'This strategy was saved elsewhere. The latest version has been reloaded; review it and save again.',
+      },
       reference: {
         title: 'Market Reference',
         desc: 'Choose market and sentiment inputs for the strategy. Expanding only reads the detail and never changes the config.',
@@ -3570,6 +3578,14 @@ export const translations = {
       proposalEmptyBefore: '无',
     },
     strategy: {
+      // 策略版本与主动启动生效（工单 08）
+      version: {
+        savedPending:
+          '已保存。{trader} 仍按 v{running} 运行，下次主动启动才使用 v{latest}。',
+        startBlocked: '{trader} 下次无法在 v{latest} 上启动：{reasons}',
+        refreshRequired:
+          '这份策略已在别处保存，已重新加载最新版本；请核对后再保存。',
+      },
       reference: {
         title: '市场参考',
         desc: '勾选要附加到策略输入的行情与情绪资料；展开只查看，不会修改配置。',

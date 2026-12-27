@@ -31,6 +31,19 @@ func waitAgentTraderRunning(t *testing.T, a *Agent, traderID string) {
 	}, 3*time.Second, 10*time.Millisecond, "trader %s must enter the running state", traderID)
 }
 
+// adoptAgentTrader pins the strategy's current version and opens a batch, the
+// way an explicit start does. A flagged-running fixture needs it because a
+// restore continues the adopted snapshot (08).
+func adoptAgentTrader(t *testing.T, st *store.Store, traderID string) {
+	t.Helper()
+	row, err := st.Trader().GetByID(traderID)
+	require.NoError(t, err)
+	snapshot, err := st.Strategy().Adopt(row.UserID, row.StrategyID)
+	require.NoError(t, err)
+	require.NoError(t, st.Trader().MarkStartedAdopted(row.UserID, traderID,
+		store.RunStrategyRef{ID: row.StrategyID, Version: snapshot.Version}))
+}
+
 func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool) (*Agent, *store.Store) {
 	t.Helper()
 	// Starts go through the account authority, which proves the real account
@@ -143,7 +156,7 @@ func TestAgentModelDeleteRemovesBoundTraderFromMemory(t *testing.T) {
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	_, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
-	require.NoError(t, st.Trader().UpdateStatus("default", "trader-1", true))
+	adoptAgentTrader(t, st, "trader-1")
 
 	result := a.toolManageModelConfig("default", `{"action":"delete","model_id":"model-1"}`)
 	require.NotContains(t, string(result), `"error"`, string(result))
@@ -167,7 +180,7 @@ func TestAgentUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 		ExchangeID: "exchange-1", StrategyID: "strategy-1",
 		InitialBalance: 100, ScanIntervalMinutes: 3, IsRunning: false,
 	}))
-	require.NoError(t, st.Trader().UpdateStatus("default", "trader-1", true))
+	adoptAgentTrader(t, st, "trader-1")
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	before, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
@@ -221,7 +234,7 @@ func TestAgentStartTraderDisabledModelReturnsModelDisabled(t *testing.T) {
 
 func startAgentTestTrader(t *testing.T, a *Agent, st *store.Store) {
 	t.Helper()
-	require.NoError(t, st.Trader().UpdateStatus("default", "trader-1", true))
+	adoptAgentTrader(t, st, "trader-1")
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	waitAgentTraderRunning(t, a, "trader-1")
 }

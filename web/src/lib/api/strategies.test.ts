@@ -183,4 +183,54 @@ describe('strategy API client', () => {
     expect(result.schema_version).toBe(2)
     expect(result.market_reference).toEqual([])
   })
+
+  it('sends the loaded version as the save expectation and returns the impact', async () => {
+    const impact = {
+      message: 'Strategy updated successfully',
+      version: 3,
+      affected_traders: [
+        {
+          id: 'trader-short',
+          name: 'Short-term',
+          running_version: 1,
+          pending: true,
+          can_start: true,
+          reasons: [],
+        },
+      ],
+    }
+    vi.mocked(httpClient.put).mockResolvedValue({
+      success: true,
+      data: impact,
+    })
+
+    const result = await strategyApi.updateStrategy('strategy-1', {
+      name: 'Shared',
+      expected_version: 2,
+    })
+
+    expect(httpClient.put).toHaveBeenCalledWith(
+      '/api/strategies/strategy-1',
+      expect.objectContaining({ expected_version: 2 })
+    )
+    expect(result.version).toBe(3)
+    expect(result.affected_traders).toEqual(impact.affected_traders)
+  })
+
+  it('surfaces STRATEGY_VERSION_CONFLICT for a stale page', async () => {
+    vi.mocked(httpClient.put).mockResolvedValue({
+      success: false,
+      message: 'Strategy was saved by someone else; reload before saving',
+      errorKey: 'STRATEGY_VERSION_CONFLICT',
+      statusCode: 409,
+      details: { current_version: 4 },
+    })
+
+    await expect(
+      strategyApi.updateStrategy('strategy-1', { expected_version: 2 })
+    ).rejects.toMatchObject({
+      errorKey: 'STRATEGY_VERSION_CONFLICT',
+      statusCode: 409,
+    })
+  })
 })

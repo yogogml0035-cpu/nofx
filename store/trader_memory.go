@@ -295,3 +295,20 @@ func (s *TraderMemoryStore) InvalidateSymbol(traderID, symbol, status string, no
 	})
 	return res.RowsAffected, res.Error
 }
+
+// CloseActive closes every active memory of a trader without deleting it. A new
+// run batch calls it so old observation points and entry plans stop driving the
+// new batch while the rows stay readable as history.
+func (s *TraderMemoryStore) CloseActive(traderID string, nowMs int64) (int64, error) {
+	traderID = strings.TrimSpace(traderID)
+	if traderID == "" {
+		return 0, fmt.Errorf("trader_id is required")
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UTC().UnixMilli()
+	}
+	res := s.db.Model(&TraderMemory{}).
+		Where("trader_id = ? AND status = ?", traderID, MemoryStatusActive).
+		Updates(map[string]any{"status": MemoryStatusClosed, "updated_at_ms": nowMs})
+	return res.RowsAffected, res.Error
+}

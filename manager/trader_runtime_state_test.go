@@ -30,8 +30,9 @@ func TestRestoreReadsTheDesireNotTheRunningFlag(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, store.TraderDesiredRunning, row.DesiredState)
 		assert.Equal(t, store.TraderRuntimeRunning, row.RuntimeStatus)
-		assert.Equal(t, int64(1), row.RunID, "the restore opened a batch")
+		assert.Equal(t, int64(2), row.RunID, "the restore opened the next batch after the adopted one (AC-03)")
 		assert.Equal(t, "strategy-a", row.RunStrategyID)
+		assert.Equal(t, int64(1), row.RunStrategyVersion, "the restore continues the adopted version")
 	})
 
 	t.Run("stopped row is not started", func(t *testing.T) {

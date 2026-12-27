@@ -36,6 +36,7 @@ import {
 } from '../components/strategy/GridConfigEditor'
 import { MarketContextEditor } from '../components/strategy/MarketContextEditor'
 import { TokenEstimateBar } from '../components/strategy/TokenEstimateBar'
+import { StrategyVersionHint } from '../components/strategy/StrategyVersionHint'
 import { t } from '../i18n/translations'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
@@ -241,6 +242,8 @@ export function StrategyStudioPage() {
           description: '',
           is_default: false,
           config: defaultConfig,
+          version: 1,
+          affected_traders: [],
           created_at: now,
           updated_at: now,
         }
@@ -415,11 +418,13 @@ export function StrategyStudioPage() {
             name: selectedStrategy.name,
             description: selectedStrategy.description,
             config: configWithLanguage,
+            expected_version: selectedStrategy.version,
           }),
         }
       )
       let payload: {
         error?: string
+        error_key?: string
         error_params?: { field?: string; reason?: string }
         warnings?: string[]
       } | null = null
@@ -427,6 +432,16 @@ export function StrategyStudioPage() {
         payload = await response.json()
       } catch {
         payload = null
+      }
+      if (
+        !response.ok &&
+        payload?.error_key === 'STRATEGY_VERSION_CONFLICT'
+      ) {
+        // An older page never overwrites a newer save: reload the latest
+        // version and let the user review it.
+        await fetchStrategies()
+        setError(t('strategy.version.refreshRequired', language))
+        return
       }
       if (!response.ok) {
         const field = payload?.error_params?.field
@@ -871,6 +886,12 @@ export function StrategyStudioPage() {
                   </div>
                 </div>
               </section>
+
+              <StrategyVersionHint
+                version={selectedStrategy.version}
+                affected={selectedStrategy.affected_traders}
+                language={language}
+              />
 
               {currentStrategyType === 'ai_trading' && (
                 <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">

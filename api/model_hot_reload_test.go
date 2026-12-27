@@ -74,6 +74,19 @@ func loadHotTraders(t *testing.T, s *Server) {
 	require.NoError(t, s.traderManager.LoadUserTradersFromStore(s.store, apiTestUser))
 }
 
+// adoptHotTrader pins the strategy's current version and opens a batch, the
+// way an explicit start does. A flagged-running fixture needs it because a
+// restore continues the adopted snapshot and never the latest saved config.
+func adoptHotTrader(t *testing.T, s *Server, traderID string) {
+	t.Helper()
+	row, err := s.store.Trader().GetByID(traderID)
+	require.NoError(t, err)
+	snapshot, err := s.store.Strategy().Adopt(apiTestUser, row.StrategyID)
+	require.NoError(t, err)
+	require.NoError(t, s.store.Trader().MarkStartedAdopted(apiTestUser, traderID,
+		store.RunStrategyRef{ID: row.StrategyID, Version: snapshot.Version}))
+}
+
 func modelCapabilityOf(t *testing.T, s *Server, traderID string) (int, int, int) {
 	t.Helper()
 	instance, err := s.traderManager.GetTrader(traderID)
@@ -216,7 +229,7 @@ func TestDisableModelPersistsStoppedAndReenableLoadsStopped(t *testing.T) {
 	createHotModel(t, s, "a_deepseek", "A", "deepseek", 1_000_000, 65_536)
 	createHotTrader(t, s, "trader-a", "a_deepseek")
 	loadHotTraders(t, s)
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-a", true))
+	adoptHotTrader(t, s, "trader-a")
 
 	// Disable the bound model: the trader leaves memory and the DB must stop it.
 	disableBody := `{"models":{"a_deepseek":{"enabled":false,"api_key":"","custom_api_url":"","custom_model_name":"","reasoning_effort":"low"}}}`
@@ -271,7 +284,7 @@ func TestManagerAutoStartTokenGateBlocksBlockedConfig(t *testing.T) {
 	record.StrategyID = "strategy-auto-blocked"
 	record.IsRunning = true
 	require.NoError(t, s.store.Trader().Update(record))
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-auto", true))
+	adoptHotTrader(t, s, "trader-auto")
 
 	require.NoError(t, s.traderManager.LoadUserTradersFromStore(s.store, apiTestUser))
 	stored, err := s.store.Trader().GetByID("trader-auto")

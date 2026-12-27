@@ -1,12 +1,40 @@
 // Strategy Studio Types
+// One bound trader's relationship to the latest saved version: what it runs,
+// whether the save is pending for it, and whether an explicit start now would
+// adopt that save (with the per-trader blockers when it would not).
+export interface StrategyAffectedTrader {
+  id: string
+  name: string
+  // The version of the current or last run batch; 0 means it never adopted one.
+  running_version: number
+  // The latest save differs from the running version.
+  pending: boolean
+  can_start: boolean
+  reasons: string[]
+  desired_state?: string
+  runtime_status?: string
+  is_running?: boolean
+}
+
 export interface Strategy {
   id: string
   name: string
   description: string
   is_default: boolean
   config: StrategyConfig
+  // Monotonic revision of the saved config; every save increments it.
+  version: number
+  affected_traders?: StrategyAffectedTrader[]
   created_at: string
   updated_at: string
+}
+
+// PUT /api/strategies/:id response.
+export interface StrategyUpdateResult {
+  message: string
+  version: number
+  affected_traders: StrategyAffectedTrader[]
+  warnings?: string[]
 }
 
 // 策略使用统计
