@@ -310,3 +310,38 @@ func TestTakenOverPositionIsManagedOutsideTheCandidateUniverse(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, at.isOwnPosition("ETH_USDT", "long"))
 }
+
+// AC-06: a first external position with no stop is not handed to the model and
+// therefore never reaches the emergency-close path. It waits for the user's
+// choice instead.
+func TestExternalNoStopPositionIsNotManaged(t *testing.T) {
+	stub := &lifecycleStub{
+		positions:  []map[string]interface{}{lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100)},
+		protection: &types.PositionProtection{Status: types.ProtectionStatusMissing},
+	}
+	at, _ := newLifecycleTrader(t, stub)
+
+	ctx, err := at.buildTradingContext()
+	require.NoError(t, err)
+	assert.Empty(t, ctx.Positions, "an external no-stop position is not managed")
+	assert.Empty(t, stub.closeLongs)
+}
+
+// AC-15: a pending order on a contract refuses new risk on that contract before
+// any exchange write, while the account-wide exposure stays readable.
+func TestPendingOrderRefusesNewRiskOnThatContract(t *testing.T) {
+	stub := &lifecycleStub{
+		openOrders: []types.OpenOrder{{OrderID: "7001", Symbol: "ETH_USDT", Type: "LIMIT", Price: 3000, Quantity: 1}},
+	}
+	at, _ := newLifecycleTrader(t, stub)
+
+	allowed, reason := at.canAddRiskOn("ETH_USDT", "long")
+	assert.False(t, allowed)
+	assert.Contains(t, reason, "pending order")
+
+	err := at.executeOpenLongWithRecord(&kernel.Decision{
+		Action: "open_long", Symbol: "ETHUSDT", NotionalUSD: 100, Leverage: 5, StopLoss: 2900, TakeProfit: 3200,
+	}, &store.DecisionAction{})
+	require.Error(t, err)
+	assert.Empty(t, stub.openLongs, "no order reached the exchange")
+}

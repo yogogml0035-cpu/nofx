@@ -230,12 +230,21 @@ func (at *AutoTrader) canAddRiskOn(symbol, side string) (bool, string) {
 		return false, "position lifecycle could not be read"
 	}
 	if lifecycle != nil {
-		if lifecycle.ConflictPending {
-			return false, "a pending order on this contract has an unbounded exposure"
-		}
 		if lifecycle.RestrictionActive(time.Now().UTC().UnixMilli()) {
 			return false, "this position is restricted to manual control"
 		}
+	}
+	// The pending-order state is read fresh: a conflict recorded at the last
+	// start must not outlive the order that caused it.
+	pending, err := at.trader.GetOpenOrders(symbol)
+	if err != nil {
+		return false, "pending orders on this contract could not be read"
+	}
+	for _, order := range pending {
+		if order.PositionSide != "" || order.Type == "STOP_MARKET" || order.Type == "TAKE_PROFIT_MARKET" {
+			continue
+		}
+		return false, "a pending order on this contract has not resolved yet"
 	}
 	return true, ""
 }

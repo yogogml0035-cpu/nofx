@@ -1787,6 +1787,16 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 			if err != nil {
 				return err
 			}
+			// AC-15: the pending-order conflict and the exposure certainty seen
+			// in the context are persisted with the lifecycle, so the runtime
+			// add-risk gate reads the same scope the user reviewed.
+			if err := tx.Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).Updates(map[string]interface{}{
+				"conflict_pending": position.ConflictPending,
+				"exposure_known":   position.ExposureKnown,
+				"updated_at":       nowMs,
+			}).Error; err != nil {
+				return err
+			}
 			switch choices[position.LifecycleID] {
 			case handoverTakeOver:
 				if read.MarkPrice <= 0 || nowMs-read.MarkTime > handoverMarkMaxStalenessMs {
@@ -1841,7 +1851,9 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 		return
 	}
 	trader.SetRunBatch(runID)
-	trader.SetAccountKey(fullCfg.Exchange.AccountKey)
+	if row, err := s.store.Exchange().GetByID(userID, fullCfg.Trader.ExchangeID); err == nil && row != nil {
+		trader.SetAccountKey(row.AccountKey)
+	}
 
 	// Exchange writes happen after the transaction: they are authorized
 	// actions against the reviewed positions, never part of the handover commit.
