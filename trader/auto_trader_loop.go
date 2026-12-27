@@ -772,8 +772,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			// judged from the next cycle. A first no-stop position is never
 			// adopted here: it stays manual until the user chooses.
 			if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
-				if protection, err := manager.PositionProtection(symbol, side); err == nil &&
-					protection.StopLoss > 0 && protection.CoverageValid {
+				if protection, err := manager.PositionProtection(symbol, side); err == nil && protection.StopLoss > 0 {
 					if err := at.adoptManualPosition(symbol, side, pos, protection); err != nil {
 						at.logWarnf("⚠️ Manual position adoption skipped for %s %s: %v", side, symbol, err)
 					} else {
