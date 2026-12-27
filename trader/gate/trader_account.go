@@ -26,8 +26,11 @@ func (t *GateTrader) VerifyAccountIdentity(ctx context.Context) (types.AccountId
 	defer cancel()
 
 	uid, err := t.resolveUserIDFromFuturesAccount(authCtx)
-	if err != nil || uid <= 0 {
+	if err != nil {
 		return types.AccountIdentity{}, fmt.Errorf("gate identity: the futures account read did not name a user: %w", err)
+	}
+	if uid <= 0 {
+		return types.AccountIdentity{}, fmt.Errorf("gate identity: the futures account read named user %d", uid)
 	}
 	positions, _, err := t.client.FuturesApi.ListPositions(authCtx, "usdt", nil)
 	if err != nil {
