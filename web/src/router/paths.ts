@@ -5,7 +5,6 @@ export type Page =
   | 'traders'
   | 'trader'
   | 'strategy'
-  | 'data'
   | 'faq'
   | 'login'
   | 'register'
@@ -20,7 +19,6 @@ export const ROUTES = {
   faq: '/faq',
   resetPassword: '/reset-password',
   settings: '/settings',
-  data: '/data',
   competition: '/competition',
   traders: '/traders',
   dashboard: '/dashboard',
@@ -34,7 +32,6 @@ export const PAGE_PATHS: Record<Page, string> = {
   traders: ROUTES.traders,
   trader: ROUTES.workspace,
   strategy: ROUTES.strategy,
-  data: ROUTES.data,
   faq: ROUTES.faq,
   login: ROUTES.login,
   register: ROUTES.register,
@@ -47,7 +44,6 @@ export const LEGACY_HASH_ROUTES: Record<string, string> = {
   trader: ROUTES.workspace,
   details: ROUTES.workspace,
   strategy: ROUTES.strategy,
-  data: ROUTES.data,
 }
 
 export function getCurrentPageForPath(pathname: string): Page | undefined {
@@ -61,8 +57,6 @@ export function getCurrentPageForPath(pathname: string): Page | undefined {
       return 'traders'
     case ROUTES.strategy:
       return 'strategy'
-    case ROUTES.data:
-      return 'data'
     case ROUTES.faq:
       return 'faq'
     case ROUTES.login:

@@ -2,7 +2,6 @@ import {
   ArrowRight,
   ArrowUpRight,
   Check,
-  LineChart,
   MessageSquareText,
   SlidersHorizontal,
   Terminal,
@@ -17,7 +16,6 @@ import { landingCopy } from './landingCopy'
 
 const FEATURES = [
   { icon: MessageSquareText, to: ROUTES.workspace },
-  { icon: LineChart, to: ROUTES.data },
   { icon: SlidersHorizontal, to: ROUTES.strategy },
 ]
 

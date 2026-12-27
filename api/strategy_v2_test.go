@@ -121,11 +121,20 @@ func TestStrategyV2EntryMatrixRejectsInvalidShapes(t *testing.T) {
 			return callHandler(t, s.handleCreateStrategy, http.MethodPost, "/api/strategies", string(body), nil)
 		}},
 		{"update", func(t *testing.T, s *Server, shape string) *httptest.ResponseRecorder {
-			seedAPIStrategy(t, s, "matrix-update", `{"schema_version":2,"strategy_type":"ai_trading","market_reference":[],"ai_config":{}}`)
+			const seededConfig = `{"schema_version":2,"strategy_type":"ai_trading","market_reference":[],"ai_config":{}}`
+			seedAPIStrategy(t, s, "matrix-update", seededConfig)
+			var seeded store.Strategy
+			require.NoError(t, s.store.GormDB().Where("id = ?", "matrix-update").First(&seeded).Error)
 			body, err := json.Marshal(map[string]any{"config": json.RawMessage(shape)})
 			require.NoError(t, err)
-			return callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/matrix-update", string(body),
+			w := callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/matrix-update", string(body),
 				gin.Params{{Key: "id", Value: "matrix-update"}})
+			require.Equal(t, int64(1), apiStrategyCount(t, s), "rejected update must not add a row")
+			var after store.Strategy
+			require.NoError(t, s.store.GormDB().Where("id = ?", "matrix-update").First(&after).Error)
+			require.Equal(t, seededConfig, after.Config, "rejected update must not change the config")
+			require.Equal(t, seeded.UpdatedAt, after.UpdatedAt, "rejected update must not touch updated_at")
+			return w
 		}},
 		{"copy", func(t *testing.T, s *Server, shape string) *httptest.ResponseRecorder {
 			seedAPIStrategy(t, s, "matrix-copy", shape)

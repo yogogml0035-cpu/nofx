@@ -19,7 +19,6 @@ import { SetupPage } from '../components/modals/SetupPage'
 import { AITradersPage } from '../components/trader/AITradersPage'
 import { FAQPage } from '../pages/FAQPage'
 import { LandingPage } from '../pages/LandingPage'
-import { DataPage } from '../pages/DataPage'
 import { SettingsPage } from '../pages/SettingsPage'
 import { PageNotFound } from '../pages/PageNotFound'
 import { StrategyStudioPage } from '../pages/StrategyStudioPage'
@@ -274,14 +273,6 @@ export function AppRoutes() {
         <Route
           path={ROUTES.agent}
           element={<Navigate to={ROUTES.workspace} replace />}
-        />
-        <Route
-          path={ROUTES.data}
-          element={
-            <AppChrome currentPage="data" showFooter={false}>
-              <DataPage />
-            </AppChrome>
-          }
         />
         <Route
           path={ROUTES.settings}

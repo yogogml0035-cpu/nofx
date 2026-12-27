@@ -52,6 +52,42 @@ export const MARKET_REFERENCE_KEYS = [
 
 export type MarketReferenceKey = (typeof MARKET_REFERENCE_KEYS)[number]
 
+export type MarketReferenceStatus = 'ok' | 'stale' | 'unknown' | 'failed'
+
+// One ranking row. Null means the source had no value; 0 is a real zero.
+export interface RankingItem {
+  contract: string
+  name: string
+  change_24h_pct: number | null
+  mark_price: number | null
+  volume_24h: number | null
+  funding_rate: number | null
+}
+
+export interface ExcludedItem {
+  contract: string
+  reason: string
+}
+
+export interface MarketReferenceExtra {
+  source: string
+  as_of: string | null
+  status: MarketReferenceStatus
+  items?: unknown[]
+  error?: string
+}
+
+// GET /api/market/references/:key. The server assembles the same source,
+// order, freshness and failure semantics that ticket 11's summary uses.
+export interface MarketReference {
+  key: MarketReferenceKey
+  source: string
+  as_of: string | null
+  status: MarketReferenceStatus
+  items: unknown[]
+  extras?: Record<string, MarketReferenceExtra>
+}
+
 export const STRATEGY_CONFIG_INVALID = 'STRATEGY_CONFIG_INVALID' as const
 
 export interface StrategyConfigErrorBody {

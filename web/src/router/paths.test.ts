@@ -12,8 +12,8 @@ describe('router paths helpers', () => {
     expect(getCurrentPageForPath(ROUTES.workspace)).toBe('workspace')
     expect(getCurrentPageForPath(ROUTES.traders)).toBe('traders')
     expect(getCurrentPageForPath(ROUTES.strategy)).toBe('strategy')
-    expect(getCurrentPageForPath(ROUTES.data)).toBe('data')
     expect(getCurrentPageForPath(ROUTES.faq)).toBe('faq')
+    expect(getCurrentPageForPath('/data')).toBeUndefined()
   })
 
   it('builds workspace path with optional view or trader query', () => {
@@ -36,5 +36,6 @@ describe('router paths helpers', () => {
     expect(LEGACY_HASH_ROUTES.competition).toBe('/workspace?view=overview')
     expect(LEGACY_HASH_ROUTES.traders).toBe(ROUTES.traders)
     expect(LEGACY_HASH_ROUTES.strategy).toBe(ROUTES.strategy)
+    expect(LEGACY_HASH_ROUTES.data).toBeUndefined()
   })
 })

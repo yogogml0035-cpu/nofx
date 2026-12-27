@@ -216,6 +216,9 @@ Rejects config null, {}, unknown or duplicate market_reference items and schema_
 			// Server IP query (requires authentication, for whitelist configuration)
 			s.route(protected, "GET", "/server-ip", "Get server public IP (for exchange whitelist)", s.handleGetServerIP)
 
+			// Market reference detail (logged-in read-only; one of the twelve strategy inputs)
+			s.route(protected, "GET", "/market/references/:key", "Get one market reference detail (key, source, as_of, status, items, extras)", s.handleMarketReference)
+
 			s.routeWithSchema(protected, "GET", "/workspace/summary", "Get authenticated workspace overview across user's traders and open positions",
 				`Returns: {"traders":[{"trader_id":"<string>","exchange_id":"<string>","exchange_name":"<display name>","shared_account":<bool>,...}],"total_equity":<float, each exchange account counted once>,"total_pnl":<float, each exchange account counted once>,"equity_available":<bool, false when no account has a snapshot>,"account_count":<int, accounts with a snapshot; bound accounts when none has one>,"running_count":<int>,"total_positions":<int>,"alert_count":<int>,"positions":[...]}`,
 				s.handleWorkspaceSummary)
@@ -335,8 +338,6 @@ CRITICAL: Always use the "id" field for strategy_id.`,
 			s.routeWithSchema(protected, "GET", "/strategies/default-config", "Get default strategy config with all fields and sensible values — use as reference for building configs",
 				`No parameters needed. Returns a complete StrategyConfig object with all fields populated with recommended defaults. Read this before building a custom config.`,
 				s.handleGetDefaultStrategyConfig)
-			s.route(protected, "POST", "/strategies/preview-prompt", "Preview the AI prompt that will be generated from a config", s.handlePreviewPrompt)
-			s.route(protected, "POST", "/strategies/test-run", "Test-run strategy AI analysis", s.handleStrategyTestRun)
 			s.route(protected, "GET", "/strategies/:id", "Get strategy by ID", s.handleGetStrategy)
 			s.routeWithSchema(protected, "POST", "/strategies", "Create a new trading strategy",
 				`Body: {"name":"<string, required>","description":"<string, optional>","lang":"zh|en","config":<StrategyConfig object, OPTIONAL — if omitted the system applies complete working defaults automatically (static Gate perpetual coin list, all standard indicators, standard risk control)>}

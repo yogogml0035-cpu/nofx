@@ -1,4 +1,6 @@
 import type {
+  MarketReference,
+  MarketReferenceKey,
   SystemStatus,
   AccountInfo,
   Position,
@@ -95,70 +97,81 @@ export interface LiquidationsResponse {
   updated_at?: string
 }
 
+export interface MacroIndicatorValue {
+  value: number
+  unit?: string
+  reference?: string
+  trend?: string
+}
+
+export interface MacroEvent {
+  event_name: string
+  event_type?: string
+  event_date: string
+  event_time?: string
+  status?: string
+  days_away?: number
+  imminent?: boolean
+}
+
+export interface MacroContext {
+  snapshot_time?: string
+  fed_funds_rate?: MacroIndicatorValue
+  cpi?: MacroIndicatorValue
+  unemployment_rate?: MacroIndicatorValue
+  nonfarm_payroll?: MacroIndicatorValue
+  gdp_growth?: MacroIndicatorValue
+  upcoming_events?: MacroEvent[]
+  has_imminent_event?: boolean
+}
+
+export interface ExchangeReserves {
+  exchange: string
+  asset: string
+  reserve_amount?: number
+  change_24h?: number
+  change_24h_pct?: number
+  change_7d_pct?: number
+  change_30d_pct?: number
+  reserve_ratio?: number
+  flow_bias?: string
+  updated_at?: string
+}
+
+export interface HotTopic {
+  topic_key: string
+  direction?: string
+  summary: string
+  influence_score?: number
+  sentiment_score?: number
+  post_count?: number
+  engagement_sum?: number
+  platforms?: string[]
+}
+
+export interface MentionBurst {
+  coin: string
+  window?: string
+  is_burst: boolean
+  current_mentions: number
+  previous_mentions: number
+  growth_rate: number
+  sentiment_direction?: string
+  platforms?: Array<{
+    platform: string
+    current_mentions: number
+    growth_rate: number
+    sentiment_score?: number
+  }>
+}
+
 export const dataApi = {
-  async getSymbols(exchange = 'gate'): Promise<SymbolListResponse> {
-    const result = await httpClient.get<SymbolListResponse>(
-      `${API_BASE}/symbols?exchange=${encodeURIComponent(exchange)}`
-    )
-    if (!result.success) throw new Error('Failed to fetch symbol list')
-    return result.data || { exchange, symbols: [], count: 0 }
-  },
-
-  async getMarketOverview(): Promise<MarketOverview> {
-    const result = await httpClient.get<MarketOverview>(
-      `${API_BASE}/market/overview`
+  async getMarketReference(key: MarketReferenceKey): Promise<MarketReference> {
+    const result = await httpClient.get<MarketReference>(
+      `${API_BASE}/market/references/${key}`
     )
     if (!result.success || !result.data)
-      throw new Error('Failed to fetch market overview')
-    return result.data
-  },
-
-  async getFearGreed(): Promise<FearGreed> {
-    const result = await httpClient.get<FearGreed>(
-      `${API_BASE}/market/fear-greed`
-    )
-    if (!result.success || !result.data)
-      throw new Error('Failed to fetch fear & greed index')
-    return result.data
-  },
-
-  async getMarketNews(
-    limit = 20
-  ): Promise<{ items: NewsItem[]; count: number }> {
-    const result = await httpClient.get<{ items: NewsItem[]; count: number }>(
-      `${API_BASE}/market/news?limit=${limit}`
-    )
-    if (!result.success || !result.data)
-      throw new Error('Failed to fetch market news')
-    return result.data
-  },
-
-  async getAnnouncements(
-    limit = 10
-  ): Promise<{ items: NewsItem[]; count: number }> {
-    const result = await httpClient.get<{ items: NewsItem[]; count: number }>(
-      `${API_BASE}/market/announcements?limit=${limit}`
-    )
-    if (!result.success || !result.data)
-      throw new Error('Failed to fetch announcements')
-    return result.data
-  },
-
-  async getSentiment(coin = 'BTC'): Promise<Sentiment> {
-    const result = await httpClient.get<Sentiment>(
-      `${API_BASE}/market/sentiment?coin=${encodeURIComponent(coin)}`
-    )
-    if (!result.success || !result.data)
-      throw new Error('Failed to fetch social sentiment')
-    return result.data
-  },
-
-  async getLiquidations(): Promise<LiquidationsResponse> {
-    const result = await httpClient.get<LiquidationsResponse>(
-      `${API_BASE}/market/liquidations`
-    )
-    if (!result.success || !result.data)
-      throw new Error('Failed to fetch liquidation hotspots')
+      throw new Error('Failed to fetch market reference')
     return result.data
   },
 
