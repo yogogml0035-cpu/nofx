@@ -543,6 +543,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	}
 	strategyEngine := kernel.NewStrategyEngine(config.StrategyConfig)
 	logger.Infof("✓ [%s] Using strategy engine (strategy configuration loaded)", config.Name)
+	config.StrategyConfig.NormalizeProductSchema()
 	strategyType, gridSymbol := "", ""
 	if config.StrategyConfig != nil {
 		strategyType = config.StrategyConfig.StrategyType
