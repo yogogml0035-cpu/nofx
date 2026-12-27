@@ -8,9 +8,9 @@ import (
 	"math"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
+	"nofx/harness"
 	"nofx/logger"
 	"nofx/mcp"
 	"nofx/store"
@@ -275,20 +275,6 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 	return out
 }
 
-func canonicalToolCacheKey(name, argsJSON string) string {
-	trimmed := strings.TrimSpace(argsJSON)
-	if trimmed == "" {
-		return name + ":{}"
-	}
-	var obj any
-	if err := json.Unmarshal([]byte(trimmed), &obj); err == nil {
-		if norm, err := json.Marshal(obj); err == nil {
-			return name + ":" + string(norm)
-		}
-	}
-	return name + ":" + trimmed
-}
-
 // RunDecisionHarness executes the single bounded trading-agent decision loop.
 // Routine cycles exit in 1 round with structured WAIT; complex setups may call
 // closed-set read-only forensic tools (in parallel per round with per-cycle deduplication)
@@ -388,7 +374,6 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 	budgetStopReason := ""
 	budgetEstimateTokens := 0
 	nextAttemptIdx := 1
-	toolResultCache := make(map[string]string)
 
 	buildBase := func(raw string, durMs int64, decisions []Decision) *FullDecision {
 		return &FullDecision{
@@ -415,196 +400,70 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		}
 	}
 
-	wallTimedOut := false
-	for round := 1; round <= budget.MaxRounds; round++ {
-		if wallCtx.Err() != nil {
-			budgetStopReason = "wall_timeout"
-			wallTimedOut = true
-			break
-		}
-		if budgetEstimateTokens >= effectiveMaxTotalTokens {
-			budgetStopReason = "max_total_tokens"
-			break
-		}
-
-		req := &mcp.Request{
-			Messages:   messages,
-			Tools:      toolDefs,
-			ToolChoice: "auto",
-			Ctx:        wallCtx,
-		}
-		roundStart := time.Now()
-		resp, callErr := mcpClient.CallWithRequestFull(req)
-		roundDur := time.Since(roundStart)
-		summary.Rounds = round
-
-		roundUsage := captureModelUsage(mcpClient, roundStart, roundDur)
-		mergeRoundUsage(usage, summary, resp, roundUsage, &nextAttemptIdx)
-
-		if callErr != nil {
-			usage.EndedAt = time.Now().UTC()
-			usage.DurationMs = time.Since(loopStart).Milliseconds()
-			usage.ErrorMessage = callErr.Error()
-			summary.DurationMs = usage.DurationMs
-			stopReason := classifyModelCallError(callErr, wallCtx.Err())
-			summary.BudgetStopReason = stopReason
-			summary.DecisionKind = "failed"
-			attempts := usage.Attempts
-			if attempts <= 0 {
-				attempts = 1
+	loopResult, loopErr := harness.RunLoop(wallCtx, harness.LoopConfig{
+		Budget: harness.Budget{
+			MaxRounds:      budget.MaxRounds,
+			MaxToolCalls:   budget.MaxToolCalls,
+			MaxTotalTokens: effectiveMaxTotalTokens,
+			WallTimeout:    budget.WallTimeout,
+		},
+		Messages:   messages,
+		Tools:      toolDefs,
+		ToolChoice: "auto",
+		Caller:     mcpClient,
+		Summarize:  summarizeToolOutput,
+		ExecuteTool: func(ctx context.Context, round int, call mcp.ToolCall) (string, harness.ToolTrace) {
+			payload, entry := registry.Execute(ctx, round, call)
+			return payload, harness.ToolTrace{
+				ToolCallID: entry.ToolCallID, Round: entry.Round, ToolName: entry.ToolName,
+				Arguments: entry.Arguments, ResultSummary: entry.ResultSummary, Truncated: entry.Truncated,
+				DurationMs: entry.DurationMs, Error: entry.Error, Timestamp: entry.Timestamp,
 			}
-			errSummary := fmt.Sprintf("AI API call failed (%s, after %d attempt(s)): %v", stopReason, attempts, callErr)
-			logger.Infof("🧠 Harness summary: rounds=%d tools=%d attempts=%d in=%d cached=%d out=%d reason=%d chars=%d dur=%dms kind=%s stop=%s",
-				summary.Rounds, summary.ToolCalls, attempts, summary.PromptTokens, summary.CachedTokens,
-				summary.CompletionTokens, summary.ReasoningTokens, summary.CompactInputChars, summary.DurationMs,
-				summary.DecisionKind, summary.BudgetStopReason)
-			return buildBase(lastRawContent, usage.DurationMs, []Decision{safeWaitDecision(errSummary)}),
-				fmt.Errorf("AI API call failed (%s, after %d attempt(s)): %w", stopReason, attempts, callErr)
-		}
-
-		if resp == nil {
-			resp = &mcp.LLMResponse{}
-		}
-		if resp.Usage != nil && resp.Usage.Present {
-			roundTok := resp.Usage.TotalTokens
-			if roundTok <= 0 {
-				roundTok = resp.Usage.PromptTokens + resp.Usage.CompletionTokens
-			}
-			budgetEstimateTokens += roundTok
-		} else {
-			budgetEstimateTokens += estimateMessagesTokens(messages) + len(resp.Content)/4
-		}
-		if resp.Content != "" {
-			lastRawContent = resp.Content
-		}
-
-		if len(resp.ToolCalls) == 0 {
-			finalContent = resp.Content
-			break
-		}
-
-		messages = append(messages, mcp.Message{
-			Role:              "assistant",
-			Content:           resp.Content,
-			ReasoningContent:  resp.ReasoningContent,
-			RawThinkingBlocks: resp.RawThinkingBlocks,
-			ToolCalls:         resp.ToolCalls,
+		},
+		OnRound: func(record harness.RoundRecord) {
+			summary.Rounds = record.Round
+			roundUsage := captureModelUsage(mcpClient, record.StartedAt, record.Duration)
+			mergeRoundUsage(usage, summary, record.Resp, roundUsage, &nextAttemptIdx)
+		},
+	})
+	if loopErr != nil {
+		return buildBase(lastRawContent, time.Since(loopStart).Milliseconds(), []Decision{safeWaitDecision(loopErr.Error())}), loopErr
+	}
+	messages = loopResult.Messages
+	finalContent = loopResult.FinalContent
+	lastRawContent = loopResult.LastRawContent
+	budgetEstimateTokens = loopResult.Tokens
+	summary.ToolCalls = loopResult.ToolCalls
+	for _, trace := range loopResult.Trace {
+		toolTrace = append(toolTrace, store.ToolTraceEntry{
+			ToolCallID: trace.ToolCallID, Round: trace.Round, ToolName: trace.ToolName,
+			Arguments: trace.Arguments, ResultSummary: trace.ResultSummary, Truncated: trace.Truncated,
+			DurationMs: trace.DurationMs, Error: trace.Error, Timestamp: trace.Timestamp,
 		})
+	}
+	budgetStopReason = loopResult.BudgetStopReason
+	wallTimedOut := loopResult.WallTimedOut
 
-		// Determine which calls fit within budget.MaxToolCalls in original order,
-		// then execute eligible non-cached calls in parallel and reassemble strictly in order.
-		remainingBudget := budget.MaxToolCalls - summary.ToolCalls
-		eligibleCount := len(resp.ToolCalls)
-		hitToolCap := false
-		if eligibleCount > remainingBudget {
-			eligibleCount = remainingBudget
-			hitToolCap = true
+	if loopResult.CallErr != nil {
+		callErr := loopResult.CallErr
+		usage.EndedAt = time.Now().UTC()
+		usage.DurationMs = time.Since(loopStart).Milliseconds()
+		usage.ErrorMessage = callErr.Error()
+		summary.DurationMs = usage.DurationMs
+		stopReason := classifyModelCallError(callErr, wallCtx.Err())
+		summary.BudgetStopReason = stopReason
+		summary.DecisionKind = "failed"
+		attempts := usage.Attempts
+		if attempts <= 0 {
+			attempts = 1
 		}
-
-		type toolExecResult struct {
-			payload string
-			entry   store.ToolTraceEntry
-			key     string
-			cached  bool
-			dupOf   int
-		}
-		execResults := make([]toolExecResult, eligibleCount)
-		firstIndexInRound := make(map[string]int, eligibleCount)
-		var wg sync.WaitGroup
-		for i := 0; i < eligibleCount; i++ {
-			call := resp.ToolCalls[i]
-			key := canonicalToolCacheKey(call.Function.Name, call.Function.Arguments)
-			if cachedPayload, ok := toolResultCache[key]; ok {
-				execResults[i] = toolExecResult{
-					payload: cachedPayload,
-					entry: store.ToolTraceEntry{
-						ToolCallID:    call.ID,
-						Round:         round,
-						ToolName:      call.Function.Name,
-						Arguments:     call.Function.Arguments,
-						ResultSummary: "[cached] " + summarizeToolOutput(cachedPayload, 220),
-						DurationMs:    0,
-						Timestamp:     time.Now().UTC().Format(time.RFC3339),
-					},
-					key:    key,
-					cached: true,
-					dupOf:  -1,
-				}
-				continue
-			}
-			if prevIdx, exists := firstIndexInRound[key]; exists {
-				execResults[i] = toolExecResult{
-					key:    key,
-					cached: true,
-					dupOf:  prevIdx,
-				}
-				continue
-			}
-			firstIndexInRound[key] = i
-			execResults[i].dupOf = -1
-			wg.Add(1)
-			go func(idx int, tc mcp.ToolCall, cacheKey string) {
-				defer wg.Done()
-				payload, entry := registry.Execute(wallCtx, round, tc)
-				execResults[idx] = toolExecResult{
-					payload: payload,
-					entry:   entry,
-					key:     cacheKey,
-					dupOf:   -1,
-				}
-			}(i, call, key)
-		}
-		wg.Wait()
-
-		for i := 0; i < eligibleCount; i++ {
-			res := execResults[i]
-			if res.dupOf >= 0 {
-				orig := execResults[res.dupOf]
-				res.payload = orig.payload
-				res.entry = store.ToolTraceEntry{
-					ToolCallID:    resp.ToolCalls[i].ID,
-					Round:         round,
-					ToolName:      resp.ToolCalls[i].Function.Name,
-					Arguments:     resp.ToolCalls[i].Function.Arguments,
-					ResultSummary: "[dedup] " + summarizeToolOutput(orig.payload, 220),
-					Error:         orig.entry.Error,
-					DurationMs:    0,
-					Timestamp:     time.Now().UTC().Format(time.RFC3339),
-				}
-			} else if !res.cached && res.entry.Error == "" {
-				toolResultCache[res.key] = res.payload
-			}
-			toolTrace = append(toolTrace, res.entry)
-			summary.ToolCalls++
-			messages = append(messages, mcp.Message{
-				Role:       "tool",
-				ToolCallID: resp.ToolCalls[i].ID,
-				Content:    res.payload,
-			})
-		}
-
-		if wallCtx.Err() != nil {
-			budgetStopReason = "wall_timeout"
-			wallTimedOut = true
-			break
-		}
-		if hitToolCap {
-			budgetStopReason = "max_tool_calls"
-			blockedCall := resp.ToolCalls[eligibleCount]
-			toolTrace = append(toolTrace, store.ToolTraceEntry{
-				ToolCallID:    blockedCall.ID,
-				Round:         round,
-				ToolName:      blockedCall.Function.Name,
-				Arguments:     blockedCall.Function.Arguments,
-				ResultSummary: "blocked: max_tool_calls budget exceeded",
-				Error:         "budget_exceeded:max_tool_calls",
-				Timestamp:     time.Now().UTC().Format(time.RFC3339),
-			})
-			break
-		}
-		if round == budget.MaxRounds {
-			budgetStopReason = "max_rounds"
-		}
+		errSummary := fmt.Sprintf("AI API call failed (%s, after %d attempt(s)): %v", stopReason, attempts, callErr)
+		logger.Infof("🧠 Harness summary: rounds=%d tools=%d attempts=%d in=%d cached=%d out=%d reason=%d chars=%d dur=%dms kind=%s stop=%s",
+			summary.Rounds, summary.ToolCalls, attempts, summary.PromptTokens, summary.CachedTokens,
+			summary.CompletionTokens, summary.ReasoningTokens, summary.CompactInputChars, summary.DurationMs,
+			summary.DecisionKind, summary.BudgetStopReason)
+		return buildBase(lastRawContent, usage.DurationMs, []Decision{safeWaitDecision(errSummary)}),
+			fmt.Errorf("AI API call failed (%s, after %d attempt(s)): %w", stopReason, attempts, callErr)
 	}
 
 	totalDur := time.Since(loopStart)
@@ -790,17 +649,6 @@ func buildSemanticRepairPrompt(rejected []RejectedDecision, sizing DecisionSizin
 	}
 	sb.WriteString("Re-output ONLY valid `<decision>[...]</decision>` (and optional `<memory>[...]</memory>`): either adjust the rejected parameters strictly inside the deterministic bounds above if the setup still has strong R:R, OR emit `{\"symbol\":\"ALL\",\"action\":\"wait\",\"reasoning\":\"...\"}`. Do NOT call any tools.")
 	return sb.String()
-}
-
-func estimateMessagesTokens(messages []mcp.Message) int {
-	totalChars := 0
-	for _, m := range messages {
-		totalChars += len(m.Content) + len(m.ReasoningContent)
-		for _, tc := range m.ToolCalls {
-			totalChars += len(tc.Function.Name) + len(tc.Function.Arguments)
-		}
-	}
-	return totalChars / 4
 }
 
 func classifyModelCallError(callErr, wallErr error) string {

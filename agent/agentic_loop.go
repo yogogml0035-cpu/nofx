@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"nofx/harness"
 	"nofx/mcp"
 )
 
@@ -173,6 +174,9 @@ func (a *Agent) activeTurnContext(userID int64) context.Context {
 // retried without tools through the legacy router. handled=false is reserved
 // for a missing turn client.
 func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID int64, lang, text string, onEvent func(event, data string)) (string, bool, error) {
+	if scan := harness.ScanCredentials(text); scan.Detected {
+		return a.finishAgenticTurn(userID, lang, "credential configuration request", credentialConfigReply(lang), onEvent), true, nil
+	}
 	client, err := a.turnAIClient(ctx)
 	if err != nil {
 		return "", false, err
@@ -336,6 +340,15 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 		final = agenticInterruptedReply(lang, executedTools)
 	}
 	return a.finishAgenticTurn(userID, lang, text, final, onEvent), true, nil
+}
+
+// credentialConfigReply redirects a credential-bearing message to the
+// protected exchange configuration entry without echoing the value.
+func credentialConfigReply(lang string) string {
+	if lang == "zh" {
+		return "消息中包含交易所 API Key、Secret 或 Passphrase。请到「交易所配置」页面通过受保护的表单填写，不要在对话中发送。"
+	}
+	return "Your message contains an exchange API key, secret, or passphrase. Use the protected Exchange configuration page instead of sending it in chat."
 }
 
 func (a *Agent) runBoundedReadOnlyTool(ctx context.Context, storeUserID string, userID int64, lang string, tc mcp.ToolCall) string {

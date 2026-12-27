@@ -1,0 +1,633 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"nofx/mcp"
+)
+
+// ServiceConfig wires the durable Harness core.
+type ServiceConfig struct {
+	Store           *Store
+	Clock           func() time.Time
+	Caller          ModelCaller
+	MaxStepAttempts int
+	BudgetPolicy    BudgetPolicy
+	Credentials     CredentialProvider
+	Backend         BackendClient
+	AllowedRoles    map[TaskRole]bool
+	NewCaller       func(Credential) (ModelCaller, error)
+}
+
+// Service is the Harness kernel: acceptance, progress, cancel and terminal
+// commit. It never opens the business database.
+type Service struct {
+	store           *Store
+	now             func() time.Time
+	caller          ModelCaller
+	maxStepAttempts int
+	budgetPolicy    BudgetPolicy
+	credentials     CredentialProvider
+	credCache       *CredentialCache
+	backend         BackendClient
+	allowedRoles    map[TaskRole]bool
+	newCaller       func(Credential) (ModelCaller, error)
+	callersMu       sync.Mutex
+	callers         map[string]ModelCaller
+}
+
+// NewService builds a Service from its explicit dependencies.
+func NewService(cfg ServiceConfig) (*Service, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("harness: store is required")
+	}
+	now := cfg.Clock
+	if now == nil {
+		now = time.Now
+	}
+	maxAttempts := cfg.MaxStepAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 2
+	}
+	return &Service{
+		store: cfg.Store, now: now, caller: cfg.Caller,
+		maxStepAttempts: maxAttempts, budgetPolicy: cfg.BudgetPolicy,
+		credentials: cfg.Credentials, credCache: NewCredentialCache(),
+		backend: cfg.Backend, allowedRoles: cfg.AllowedRoles,
+		newCaller: cfg.NewCaller, callers: map[string]ModelCaller{},
+	}, nil
+}
+
+// Accept idempotently accepts a task. The same task ID and digest returns the
+// original acceptance; a different digest is a conflict.
+func (s *Service) Accept(ctx context.Context, req AcceptRequest) (Acceptance, error) {
+	if req.ProtocolVersion != ProtocolVersion {
+		err := &ProtocolError{
+			Code:        "VERSION_MISMATCH",
+			Message:     fmt.Sprintf("harness: protocol version %q is not supported (supported %q)", req.ProtocolVersion, ProtocolVersion),
+			Supported:   ProtocolVersion,
+			Got:         req.ProtocolVersion,
+			Recoverable: true,
+			Err:         ErrProtocolVersion,
+		}
+		_ = s.store.RecordProtocolReject(ctx, ProtocolReject{
+			Version: req.ProtocolVersion, Supported: ProtocolVersion, TaskID: req.TaskID,
+			FromRole: ServiceBackend, MessageType: MsgTaskAccept, Reason: err.Message,
+			PayloadDigest: req.Digest, Recoverable: true, CreatedAt: s.now().UTC(),
+		})
+		return Acceptance{}, err
+	}
+	if req.TaskID == "" {
+		return Acceptance{}, errors.New("harness: task_id is required")
+	}
+	if req.Attempt <= 0 {
+		return Acceptance{}, errors.New("harness: attempt must be positive")
+	}
+	if req.Digest == "" {
+		return Acceptance{}, errors.New("harness: digest is required")
+	}
+	if !validTaskRole(req.Role) {
+		return Acceptance{}, fmt.Errorf("harness: invalid task role %q", req.Role)
+	}
+	if !s.roleAllowed(req.Role) {
+		return Acceptance{}, ErrUnauthorizedRole
+	}
+	if len(req.Input) == 0 {
+		return Acceptance{}, errors.New("harness: input is required")
+	}
+	if !json.Valid(req.Input) {
+		return Acceptance{}, errors.New("harness: input must be valid JSON")
+	}
+	if scan := ScanCredentials(string(req.Input)); scan.Detected {
+		return Acceptance{}, &CredentialDetectedError{Kinds: scan.Kinds}
+	}
+	if err := req.Budget.ValidateForTask(); err != nil {
+		return Acceptance{}, err
+	}
+	if s.budgetPolicy != nil {
+		if err := s.budgetPolicy.ValidateBudget(req.Role, req.Budget); err != nil {
+			return Acceptance{}, err
+		}
+	}
+	now := s.now().UTC()
+	if !req.Deadline.After(now) {
+		return Acceptance{}, errors.New("harness: deadline must be in the future")
+	}
+	task, duplicate, err := s.store.AcceptTask(ctx, Task{
+		ID: req.TaskID, Attempt: req.Attempt, Digest: req.Digest, Role: req.Role,
+		Input: req.Input, Budget: req.Budget, Deadline: req.Deadline,
+		Status: TaskAccepted, CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		return Acceptance{}, err
+	}
+	if !duplicate {
+		payload, _ := json.Marshal(map[string]any{
+			"task_id": task.ID,
+			"attempt": task.Attempt,
+			"status":  string(task.Status),
+		})
+		if _, err := s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventTaskAccepted,
+			Payload: payload, CreatedAt: now,
+		}); err != nil {
+			return Acceptance{}, err
+		}
+	}
+	return Acceptance{Task: task, Duplicate: duplicate}, nil
+}
+
+// Status returns the acceptance and progress state by task ID. It is the first
+// call after a lost response, before any retry.
+func (s *Service) Status(ctx context.Context, taskID string) (Task, error) {
+	if taskID == "" {
+		return Task{}, errors.New("harness: task_id is required")
+	}
+	return s.store.GetTask(ctx, taskID)
+}
+
+// AppendEvent records a durable event for later return.
+func (s *Service) AppendEvent(ctx context.Context, event Event) (Event, error) {
+	return s.store.AppendEvent(ctx, event)
+}
+
+// PendingEvents returns undelivered events after a checkpoint. It is read-only:
+// replaying never re-executes a tool or a paid model call.
+func (s *Service) PendingEvents(ctx context.Context, taskID string, attempt int, afterSeq int64) ([]Event, error) {
+	return s.store.PendingEvents(ctx, taskID, attempt, afterSeq)
+}
+
+// AckEvents marks a checkpoint delivered.
+func (s *Service) AckEvents(ctx context.Context, taskID string, attempt int, seqs []int64) (int64, error) {
+	return s.store.AckEvents(ctx, taskID, attempt, seqs)
+}
+
+// RecordProtocolReject persists a recoverable protocol rejection.
+func (s *Service) RecordProtocolReject(ctx context.Context, r ProtocolReject) error {
+	return s.store.RecordProtocolReject(ctx, r)
+}
+
+// Cancel marks a task cancelled before any further action executes.
+func (s *Service) Cancel(ctx context.Context, req CancelRequest) (CancelResult, error) {
+	if req.TaskID == "" || req.Attempt <= 0 {
+		return CancelResult{}, errors.New("harness: task_id and attempt are required")
+	}
+	task, err := s.store.GetTask(ctx, req.TaskID)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if task.Attempt != req.Attempt {
+		return CancelResult{}, ErrStepConflict
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() || task.Cleared {
+		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
+	}
+	marked, err := s.store.RequestCancel(ctx, req.TaskID)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if marked {
+		s.credCache.Delete(req.TaskID)
+		s.deleteCaller(req.TaskID)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventCancelRequested,
+			Payload: mustJSON(map[string]any{"task_id": task.ID, "attempt": task.Attempt}),
+		})
+		task.CancelRequested = true
+	}
+	return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: marked, Status: task.Status}, nil
+}
+
+// Clear marks a task cleared before any further action.
+func (s *Service) Clear(ctx context.Context, req CancelRequest) (CancelResult, error) {
+	if req.TaskID == "" || req.Attempt <= 0 {
+		return CancelResult{}, errors.New("harness: task_id and attempt are required")
+	}
+	task, err := s.store.GetTask(ctx, req.TaskID)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if task.Attempt != req.Attempt {
+		return CancelResult{}, ErrStepConflict
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() {
+		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
+	}
+	marked, err := s.store.RequestClear(ctx, req.TaskID)
+	if err != nil {
+		return CancelResult{}, err
+	}
+	if marked {
+		s.credCache.Delete(req.TaskID)
+		s.deleteCaller(req.TaskID)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventCleared,
+			Payload: mustJSON(map[string]any{"task_id": task.ID, "attempt": task.Attempt}),
+		})
+		task.Cleared = true
+		task.Status = TaskCleared
+	}
+	return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: marked, Status: task.Status}, nil
+}
+
+// CommitTerminal commits a terminal state exactly once.
+func (s *Service) CommitTerminal(ctx context.Context, taskID string, attempt int, state TaskStatus) (bool, error) {
+	if taskID == "" || attempt <= 0 {
+		return false, errors.New("harness: task_id and attempt are required")
+	}
+	if !state.Terminal() {
+		return false, errors.New("harness: terminal state must be terminal")
+	}
+	committed, err := s.store.CommitTerminal(ctx, taskID, attempt, state)
+	if err != nil {
+		return false, err
+	}
+	if committed {
+		s.credCache.Delete(taskID)
+		s.deleteCaller(taskID)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: taskID, Attempt: attempt, Type: EventTerminal,
+			Payload: mustJSON(map[string]any{"task_id": taskID, "attempt": attempt, "state": string(state)}),
+		})
+	}
+	return committed, nil
+}
+
+func (s *Service) roleAllowed(role TaskRole) bool {
+	if len(s.allowedRoles) == 0 {
+		return true
+	}
+	return s.allowedRoles[role]
+}
+
+// Credential returns the task's model credential, fetching and validating it
+// from the backend on a cache miss.
+func (s *Service) Credential(ctx context.Context, taskID string, attempt int) (Credential, error) {
+	if taskID == "" || attempt <= 0 {
+		return Credential{}, errors.New("harness: task_id and attempt are required")
+	}
+	task, err := s.store.GetTask(ctx, taskID)
+	if err != nil {
+		return Credential{}, err
+	}
+	if task.Attempt != attempt {
+		return Credential{}, ErrStepConflict
+	}
+	if !s.roleAllowed(task.Role) {
+		return Credential{}, ErrActionNotExecutable
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
+		return Credential{}, ErrActionNotExecutable
+	}
+	if !task.Deadline.After(s.now().UTC()) {
+		return Credential{}, ErrActionNotExecutable
+	}
+	if cred, ok := s.credCache.Get(taskID); ok {
+		return cred, nil
+	}
+	if s.credentials == nil {
+		return Credential{}, errors.New("harness: credential provider is required")
+	}
+	cred, err := s.credentials.IssueCredential(ctx, task.Role, CredentialRequest{TaskID: taskID, Attempt: attempt})
+	if err != nil {
+		return Credential{}, err
+	}
+	if err := ValidateCredential(cred); err != nil {
+		return Credential{}, err
+	}
+	s.credCache.Set(taskID, cred)
+	return cred, nil
+}
+
+// ExecuteTool grants one tool call and returns its proven result. The same
+// call ID never receives a second write grant.
+func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult, bool, error) {
+	if req.TaskID == "" || req.Attempt <= 0 || req.CallID == "" || req.Name == "" {
+		return ToolResult{}, false, errors.New("harness: task_id, attempt, call_id and tool name are required")
+	}
+	var params map[string]any
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return ToolResult{}, false, fmt.Errorf("harness: tool params must be a JSON object: %w", err)
+	}
+	if scan := ScanCredentials(string(req.Params)); scan.Detected {
+		return ToolResult{}, false, &CredentialDetectedError{Kinds: scan.Kinds}
+	}
+	task, err := s.store.GetTask(ctx, req.TaskID)
+	if err != nil {
+		return ToolResult{}, false, err
+	}
+	if task.Attempt != req.Attempt {
+		return ToolResult{}, false, ErrStepConflict
+	}
+	if !s.roleAllowed(task.Role) {
+		return ToolResult{}, false, ErrActionNotExecutable
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() || task.CancelRequested || task.Cleared {
+		return ToolResult{}, false, ErrActionNotExecutable
+	}
+	if !task.Deadline.After(s.now().UTC()) {
+		return ToolResult{}, false, ErrActionNotExecutable
+	}
+
+	existing, err := s.store.GetToolCall(ctx, req.TaskID, req.Attempt, req.CallID)
+	if err == nil {
+		if existing.Name != req.Name || existing.Args != string(req.Params) {
+			return ToolResult{}, false, ErrToolCallConflict
+		}
+		if existing.State == ToolCallCompleted {
+			if existing.Result != nil {
+				return *existing.Result, true, nil
+			}
+			return ToolResult{CallID: req.CallID, OK: false, Error: "stored tool result missing"}, true, nil
+		}
+		return ToolResult{}, false, ErrAcceptanceUnknown
+	}
+	if !errors.Is(err, ErrToolCallNotFound) {
+		return ToolResult{}, false, err
+	}
+
+	now := s.now().UTC()
+	if err := task.Budget.CheckToolStep(BudgetUsage{
+		Rounds: task.RoundsUsed, ToolCalls: task.ToolsUsed, Tokens: task.TokensUsed, StartedAt: task.CreatedAt,
+	}, now); err != nil {
+		return ToolResult{}, false, err
+	}
+	if s.backend == nil {
+		return ToolResult{}, false, errors.New("harness: backend client is required")
+	}
+	call, created, err := s.store.BeginToolCall(ctx, ToolCall{
+		TaskID: req.TaskID, Attempt: req.Attempt, CallID: req.CallID, Name: req.Name,
+		Args: string(req.Params), State: ToolCallDispatching, GrantedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		return ToolResult{}, false, err
+	}
+	if !created {
+		if call.State == ToolCallCompleted && call.Result != nil {
+			return *call.Result, true, nil
+		}
+		return ToolResult{}, false, ErrAcceptanceUnknown
+	}
+	result, err := s.backend.ExecuteTool(ctx, task.Role, req)
+	if err != nil {
+		call.State = ToolCallUnknown
+		call.Error = err.Error()
+		call.UpdatedAt = s.now().UTC()
+		_ = s.store.UpdateToolCall(ctx, call)
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
+			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": err.Error()}),
+		})
+		return ToolResult{}, false, fmt.Errorf("%w: %v", ErrAcceptanceUnknown, err)
+	}
+	if result.CallID == "" {
+		result.CallID = req.CallID
+	}
+	call.State = ToolCallCompleted
+	call.Result = &result
+	call.UpdatedAt = s.now().UTC()
+	if err := s.store.UpdateToolCall(ctx, call); err != nil {
+		return ToolResult{}, false, err
+	}
+	if err := s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed+1, task.TokensUsed, TaskRunning); err != nil {
+		return ToolResult{}, false, err
+	}
+	_, _ = s.store.AppendEvent(ctx, Event{
+		TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
+		Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallCompleted), "ok": result.OK}),
+	})
+	return result, false, nil
+}
+
+// RunStep executes one bounded model step with a durable dispatch marker.
+func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, error) {
+	if req.Request == nil {
+		return StepResult{}, stepErrorf("request is required")
+	}
+	if req.TaskID == "" || req.Attempt <= 0 || req.StepNo <= 0 {
+		return StepResult{}, stepErrorf("task_id, attempt and step_no are required")
+	}
+	task, err := s.store.GetTask(ctx, req.TaskID)
+	if err != nil {
+		return StepResult{}, err
+	}
+	if task.Attempt != req.Attempt {
+		return StepResult{}, ErrStepConflict
+	}
+	if !s.roleAllowed(task.Role) {
+		return StepResult{}, ErrActionNotExecutable
+	}
+	if task.TerminalState.Terminal() || task.Status.Terminal() {
+		return StepResult{}, ErrActionNotExecutable
+	}
+	if task.CancelRequested || task.Cleared {
+		return StepResult{}, ErrActionNotExecutable
+	}
+	now := s.now().UTC()
+	if !task.Deadline.After(now) {
+		return StepResult{}, ErrActionNotExecutable
+	}
+	if err := task.Budget.CheckModelStep(BudgetUsage{
+		Rounds: task.RoundsUsed, ToolCalls: task.ToolsUsed, Tokens: task.TokensUsed, StartedAt: task.CreatedAt,
+	}, now); err != nil {
+		return StepResult{}, err
+	}
+	caller, err := s.callerFor(ctx, req.TaskID, req.Attempt)
+	if err != nil {
+		return StepResult{}, err
+	}
+
+	step, start, err := s.store.BeginStep(ctx, Step{
+		TaskID: req.TaskID, Attempt: req.Attempt, StepNo: req.StepNo, Kind: req.Kind,
+		RequestDigest: hashRequest(req.Request),
+	})
+	if err != nil {
+		return StepResult{}, err
+	}
+	switch start {
+	case StepStartReplay:
+		return StepResult{Step: step, Response: step.Result, Replay: true}, nil
+	case StepStartUnknown:
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventStepUnknown,
+			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "state": string(step.State)}),
+		})
+		return StepResult{Step: step}, fmt.Errorf("%w: step %d is %s", ErrAcceptanceUnknown, req.StepNo, step.State)
+	}
+
+	for {
+		callCtx, cancel := s.callContext(ctx, task)
+		clone := *req.Request
+		clone.Ctx = callCtx
+		var resp *mcp.LLMResponse
+		var callErr error
+		if req.Kind == StepStream {
+			streamCaller, ok := caller.(StreamModelCaller)
+			if !ok {
+				cancel()
+				return StepResult{Step: step}, stepErrorf("model caller does not support streaming")
+			}
+			resp, callErr = streamCaller.CallWithRequestStreamFull(callCtx, &clone, req.OnChunk)
+		} else {
+			resp, callErr = caller.CallWithRequestFull(&clone)
+		}
+		cancel()
+
+		if callErr == nil {
+			step.State = StepCompleted
+			step.Result = resp
+			step.ErrorText = ""
+			step.NotAccepted = false
+			step.UpdatedAt = s.now().UTC()
+			if err := s.store.UpdateStep(ctx, step); err != nil {
+				return StepResult{Step: step}, err
+			}
+			rounds, tools := task.RoundsUsed, task.ToolsUsed
+			if req.Kind == StepTool {
+				tools++
+			} else {
+				rounds++
+			}
+			if err := s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, rounds, tools,
+				task.TokensUsed+responseTokens(resp, req.Request), TaskRunning); err != nil {
+				return StepResult{Step: step}, err
+			}
+			_, _ = s.store.AppendEvent(ctx, Event{
+				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepCompleted,
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "kind": string(step.Kind), "attempts": step.Attempts}),
+			})
+			return StepResult{Step: step, Response: resp}, nil
+		}
+
+		classified := ClassifyCallError(callErr)
+		canRetry := classified != nil && !classified.Accepted && !classified.Unknown && step.Attempts < s.maxStepAttempts
+		if canRetry {
+			step.State = StepRetrying
+			step.NotAccepted = true
+			step.ErrorText = callErr.Error()
+			step.UpdatedAt = s.now().UTC()
+			if err := s.store.UpdateStep(ctx, step); err != nil {
+				return StepResult{Step: step}, err
+			}
+			_, _ = s.store.AppendEvent(ctx, Event{
+				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepRetry,
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+			})
+			step.Attempts++
+			step.MarkerAt = s.now().UTC()
+			step.State = StepDispatching
+			step.NotAccepted = false
+			if err := s.store.UpdateStep(ctx, step); err != nil {
+				return StepResult{Step: step}, err
+			}
+			continue
+		}
+
+		if classified != nil && (classified.Unknown || classified.Accepted) {
+			step.State = StepUnknown
+			step.ErrorText = callErr.Error()
+			step.UpdatedAt = s.now().UTC()
+			_ = s.store.UpdateStep(ctx, step)
+			_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+			_, _ = s.store.AppendEvent(ctx, Event{
+				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepUnknown,
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+			})
+			return StepResult{Step: step}, fmt.Errorf("%w: %v", ErrAcceptanceUnknown, callErr)
+		}
+
+		step.State = StepFailed
+		step.ErrorText = callErr.Error()
+		step.UpdatedAt = s.now().UTC()
+		_ = s.store.UpdateStep(ctx, step)
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
+			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+		})
+		return StepResult{Step: step}, callErr
+	}
+}
+
+func (s *Service) callerFor(ctx context.Context, taskID string, attempt int) (ModelCaller, error) {
+	if s.caller != nil {
+		return s.caller, nil
+	}
+	s.callersMu.Lock()
+	caller, ok := s.callers[taskID]
+	s.callersMu.Unlock()
+	if ok {
+		return caller, nil
+	}
+	if s.newCaller == nil {
+		return nil, stepErrorf("model caller is required")
+	}
+	cred, err := s.Credential(ctx, taskID, attempt)
+	if err != nil {
+		return nil, err
+	}
+	caller, err = s.newCaller(cred)
+	if err != nil {
+		return nil, err
+	}
+	s.callersMu.Lock()
+	s.callers[taskID] = caller
+	s.callersMu.Unlock()
+	return caller, nil
+}
+
+func (s *Service) deleteCaller(taskID string) {
+	s.callersMu.Lock()
+	delete(s.callers, taskID)
+	s.callersMu.Unlock()
+}
+
+func (s *Service) callContext(ctx context.Context, task Task) (context.Context, context.CancelFunc) {
+	deadline := task.Deadline
+	if task.Budget.WallTimeout > 0 {
+		if wall := task.CreatedAt.Add(task.Budget.WallTimeout); wall.Before(deadline) {
+			deadline = wall
+		}
+	}
+	if !deadline.After(s.now()) {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+func responseTokens(resp *mcp.LLMResponse, req *mcp.Request) int {
+	if resp != nil && resp.Usage != nil && resp.Usage.Present {
+		if resp.Usage.TotalTokens > 0 {
+			return resp.Usage.TotalTokens
+		}
+		return resp.Usage.PromptTokens + resp.Usage.CompletionTokens
+	}
+	total := 0
+	if req != nil {
+		for _, msg := range req.Messages {
+			total += len(msg.Content) + len(msg.ReasoningContent)
+			for _, call := range msg.ToolCalls {
+				total += len(call.Function.Name) + len(call.Function.Arguments)
+			}
+		}
+	}
+	if resp != nil {
+		total += len(resp.Content)
+	}
+	return total / 4
+}
+
+func mustJSON(v any) json.RawMessage {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return data
+}

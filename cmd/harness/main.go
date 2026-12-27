@@ -1,0 +1,92 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"nofx/harness"
+)
+
+func main() {
+	cfg, err := harness.ConfigFromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, cfg); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, cfg harness.Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	st, err := harness.OpenStore(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	serverTLS, err := cfg.TLS.ServerTLSConfig()
+	if err != nil {
+		return err
+	}
+	clientTLS, err := cfg.TLS.ClientTLSConfig()
+	if err != nil {
+		return err
+	}
+	backend := harness.NewClient(cfg.BackendURL, clientTLS)
+	srv, err := buildServer(cfg, st, backend, nil)
+	if err != nil {
+		return err
+	}
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Start(cfg.ListenAddr, serverTLS) }()
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	}
+}
+
+func buildServer(
+	cfg harness.Config,
+	st *harness.Store,
+	backend harness.BackendClient,
+	identity func(*http.Request) (harness.Identity, error),
+) (*harness.Server, error) {
+	maxAttempts := cfg.MaxStepAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 2
+	}
+	svc, err := harness.NewService(harness.ServiceConfig{
+		Store:           st,
+		Backend:         backend,
+		Credentials:     backend,
+		MaxStepAttempts: maxAttempts,
+		NewCaller: func(cred harness.Credential) (harness.ModelCaller, error) {
+			return harness.NewMCPModelCaller(cred)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return harness.NewServer(svc, srvOptions(cfg, identity)), nil
+}
+
+func srvOptions(cfg harness.Config, identity func(*http.Request) (harness.Identity, error)) harness.ServerOptions {
+	return harness.ServerOptions{ProtocolVersion: cfg.ProtocolVersion, Identity: identity}
+}
