@@ -2,6 +2,7 @@ import type {
   TraderInfo,
   TraderConfigData,
   CreateTraderRequest,
+  TraderRuntimeState,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
 import { ApiError } from '../httpClient'
@@ -49,11 +50,10 @@ export const traderApi = {
 
   async startTrader(
     traderId: string
-  ): Promise<{ message?: string; warnings?: string[] }> {
-    const result = await httpClient.post<{
-      message?: string
-      warnings?: string[]
-    }>(`${API_BASE}/traders/${traderId}/start`)
+  ): Promise<TraderRuntimeState & { message?: string; warnings?: string[] }> {
+    const result = await httpClient.post<
+      TraderRuntimeState & { message?: string; warnings?: string[] }
+    >(`${API_BASE}/traders/${traderId}/start`)
     if (!result.success) {
       throwApiError(
         result.message || 'Failed to start trader',
@@ -62,18 +62,17 @@ export const traderApi = {
         result.statusCode
       )
     }
-    return result.data || {}
+    return result.data!
   },
 
   async stopTrader(
     traderId: string
-  ): Promise<{ message?: string; warning?: string }> {
-    const result = await httpClient.post<{
-      message?: string
-      warning?: string
-    }>(`${API_BASE}/traders/${traderId}/stop`)
+  ): Promise<TraderRuntimeState & { message?: string; warning?: string }> {
+    const result = await httpClient.post<
+      TraderRuntimeState & { message?: string; warning?: string }
+    >(`${API_BASE}/traders/${traderId}/stop`)
     if (!result.success) throw new Error('Failed to stop trader')
-    return result.data || {}
+    return result.data!
   },
 
   async closePosition(

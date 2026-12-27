@@ -679,7 +679,7 @@ func buildAgentTools() []mcp.Tool {
 						"api_protocol":      modelConfigFieldsSchema()["api_protocol"],
 						"force": map[string]any{
 							"type":        "boolean",
-							"description": "Set true ONLY after the user explicitly confirms stopping affected running traders. Use it when a previous model capability change was blocked with retry_with_force: affected traders are marked stopped (is_running=false, reason model_capability_reduced) before the model is updated; they must be started manually afterwards.",
+							"description": "Set true ONLY after the user explicitly confirms stopping affected running traders. Use it when a previous model capability change was blocked with retry_with_force: affected traders are marked stopped (desired_state=stopped, runtime_status=restricted, reason model_capability_reduced) before the model is updated; they must be started manually afterwards.",
 						},
 					},
 					"required": []string{"action"},
@@ -1216,8 +1216,15 @@ type safeTraderToolConfig struct {
 	StrategyID          string  `json:"strategy_id,omitempty"`
 	InitialBalance      float64 `json:"initial_balance"`
 	ScanIntervalMinutes int     `json:"scan_interval_minutes"`
-	IsRunning           bool    `json:"is_running"`
-	IsCrossMargin       bool    `json:"is_cross_margin"`
+	DesiredState        string  `json:"desired_state"`
+	RuntimeStatus       string  `json:"runtime_status"`
+	Reason              string  `json:"reason"`
+	RunID               int64   `json:"run_id"`
+	RunStrategyID       string  `json:"run_strategy_id,omitempty"`
+	// IsRunning is the derived compatibility field: true only while the current
+	// run batch is actually running.
+	IsRunning     bool `json:"is_running"`
+	IsCrossMargin bool `json:"is_cross_margin"`
 }
 
 type safeStrategyToolConfig struct {
@@ -1382,6 +1389,11 @@ func safeTraderForTool(trader *store.Trader, isRunning bool) safeTraderToolConfi
 		StrategyID:          trader.StrategyID,
 		InitialBalance:      trader.InitialBalance,
 		ScanIntervalMinutes: trader.ScanIntervalMinutes,
+		DesiredState:        trader.DesiredState,
+		RuntimeStatus:       trader.RuntimeStatus,
+		Reason:              trader.Reason,
+		RunID:               trader.RunID,
+		RunStrategyID:       trader.RunStrategyID,
 		IsRunning:           isRunning,
 		IsCrossMargin:       trader.IsCrossMargin,
 	}
@@ -2098,11 +2110,11 @@ func (a *Agent) modelWriteFailedAfterStoppingJson(action string, affected []kern
 	var warning string
 	switch lang {
 	case "en":
-		warning = fmt.Sprintf("The model write failed. %d affected running trader(s) were already stopped (is_running=false) and must be started manually.", len(affected))
+		warning = fmt.Sprintf("The model write failed. %d affected running trader(s) were already stopped and must be started manually.", len(affected))
 	case "id":
-		warning = fmt.Sprintf("Penulisan model gagal. %d trader yang berjalan sudah dihentikan (is_running=false) dan harus dijalankan ulang secara manual.", len(affected))
+		warning = fmt.Sprintf("Penulisan model gagal. %d trader yang berjalan sudah dihentikan dan harus dijalankan ulang secara manual.", len(affected))
 	default:
-		warning = fmt.Sprintf("模型写入失败；%d 个受影响的运行中机器人已被停止（is_running=false），需要手动启动。", len(affected))
+		warning = fmt.Sprintf("模型写入失败；%d 个受影响的运行中机器人已被停止，需要手动启动。", len(affected))
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"error":            fmt.Sprintf("failed to %s model config after stopping traders: %s", action, writeErr),
@@ -2794,7 +2806,7 @@ func (a *Agent) toolListTraders(storeUserID string) string {
 		if !store.IsVisibleTrader(traderCfg) {
 			continue
 		}
-		isRunning := traderCfg.IsRunning
+		isRunning := traderCfg.Running()
 		if a.traderManager != nil {
 			if memTrader, err := a.traderManager.GetTrader(traderCfg.ID); err == nil {
 				if running, ok := memTrader.GetStatus()["is_running"].(bool); ok {
@@ -2872,7 +2884,8 @@ func (a *Agent) toolCreateTrader(storeUserID string, args manageTraderArgs) stri
 		StrategyID:           strings.TrimSpace(args.StrategyID),
 		InitialBalance:       initialBalance,
 		ScanIntervalMinutes:  scanInterval,
-		IsRunning:            false,
+		DesiredState:         store.TraderDesiredStopped,
+		RuntimeStatus:        store.TraderRuntimeStopped,
 		IsCrossMargin:        isCrossMargin,
 		ShowInCompetition:    true,
 		BTCETHLeverage:       btcEthLeverage,
@@ -2891,7 +2904,7 @@ func (a *Agent) toolCreateTrader(storeUserID string, args manageTraderArgs) stri
 	result, _ := json.Marshal(map[string]any{
 		"status": "ok",
 		"action": "create",
-		"trader": safeTraderForTool(record, false),
+		"trader": safeTraderForTool(record, record.Running()),
 	})
 	return string(result)
 }
@@ -2912,7 +2925,6 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 		StrategyID:           prep.strategyID,
 		InitialBalance:       existing.InitialBalance,
 		ScanIntervalMinutes:  prep.scanIntervalMinutes,
-		IsRunning:            existing.IsRunning,
 		IsCrossMargin:        prep.isCrossMargin,
 		ShowInCompetition:    existing.ShowInCompetition,
 		BTCETHLeverage:       existing.BTCETHLeverage,
@@ -2932,7 +2944,7 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 			return marshalToolError("failed to reset the trader initial balance after rebinding the exchange: " + err.Error())
 		}
 	}
-	wasRunning := existing.IsRunning
+	wasRunning := existing.DesiredState == store.TraderDesiredRunning
 	if a.traderManager != nil {
 		a.traderManager.RemoveTrader(record.ID)
 		if loadErr := a.traderManager.LoadUserTradersFromStore(a.store, uid); loadErr != nil && wasRunning {
@@ -2947,10 +2959,10 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 	payload := map[string]any{
 		"status":                "ok",
 		"action":                "update",
-		"trader":                safeTraderForTool(persisted, persisted.IsRunning),
+		"trader":                safeTraderForTool(persisted, persisted.Running()),
 		"initial_balance_reset": exchangeRebound,
 	}
-	if wasRunning && !persisted.IsRunning {
+	if wasRunning && !persisted.Running() {
 		payload["start_blocked"] = true
 		payload["last_stop_reason"] = persisted.LastStopReason
 		payload["warning"] = fmt.Sprintf("机器人配置已更新，但当前配置未通过启动门禁，已持久化为停止状态：%s", persisted.LastStopReason)
@@ -2980,7 +2992,7 @@ func (a *Agent) toolDeleteTrader(storeUserID, traderID string) string {
 
 // runStartedTrader runs a started trader and persists runtime_error if Run
 // returns an error (for example a grid initialization failure), so a failed
-// manual start never leaves is_running=true behind (A3-06).
+// manual start never leaves a running batch behind (A3-06).
 func (a *Agent) runStartedTrader(storeUserID, traderID string, run func() error) {
 	if err := run(); err != nil {
 		a.logger.Error("agent tool trader runtime error", "trader_id", traderID, "error", err)

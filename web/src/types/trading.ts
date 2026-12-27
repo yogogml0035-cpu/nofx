@@ -188,6 +188,26 @@ export interface Statistics {
   total_close_positions: number
 }
 
+// 运行意愿与实际运行状态分离：desired_state 是用户想要的，runtime_status
+// 是运行时正在发生的，reason 是当前状态的原因码，run_id 是本批次编号。
+export type TraderDesiredState = 'running' | 'stopped'
+export type TraderRuntimeStatus =
+  | 'stopped'
+  | 'recovering'
+  | 'running'
+  | 'restricted'
+  | 'failed'
+
+export interface TraderRuntimeState {
+  desired_state: TraderDesiredState
+  runtime_status: TraderRuntimeStatus
+  reason: string
+  run_id: number
+  run_strategy_id?: string
+  // 兼容字段：由 desired_state/runtime_status 派生，仅在当前批次真正运行时为 true。
+  is_running: boolean
+}
+
 // AI Trading相关类型
 export interface TraderInfo {
   trader_id: string
@@ -195,6 +215,11 @@ export interface TraderInfo {
   ai_model: string
   exchange_id?: string
   is_running?: boolean
+  desired_state?: TraderDesiredState
+  runtime_status?: TraderRuntimeStatus
+  reason?: string
+  run_id?: number
+  run_strategy_id?: string
   startup_warning?: string
   // A3-02/B4 P3-1: the update succeeded but the load-time start gate stopped
   // the trader; the UI must surface the reason instead of only "saved".
@@ -219,6 +244,11 @@ export interface TraderConfigData {
   scan_interval_minutes: number
   initial_balance: number
   is_running: boolean
+  desired_state?: TraderDesiredState
+  runtime_status?: TraderRuntimeStatus
+  reason?: string
+  run_id?: number
+  run_strategy_id?: string
   // 以下为旧版字段（向后兼容）
   btc_eth_leverage?: number
   altcoin_leverage?: number
