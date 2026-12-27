@@ -121,8 +121,8 @@ func OpenStore(path string) (*Store, error) {
 // Close releases the database handle.
 func (s *Store) Close() error { return s.db.Close() }
 
-// AcceptTask inserts a task. Duplicate detection is implemented in the next
-// slice; for now the row is returned as accepted.
+// AcceptTask inserts a task. The same task ID and digest returns the stored
+// task; a different digest is a conflict.
 func (s *Store) AcceptTask(ctx context.Context, task Task) (Task, bool, error) {
 	now := s.now().UTC()
 	if task.CreatedAt.IsZero() {
