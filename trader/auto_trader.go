@@ -407,6 +407,15 @@ type AutoTrader struct {
 	lastPromptConfigHash string
 	// strategyRef is the adopted snapshot of this instance (see AutoTraderConfig).
 	strategyRef store.RunStrategyRef
+	// accountKey is the real funding account this instance trades on. It keys
+	// the position lifecycles the instance observes and hands over.
+	accountKeyMu sync.RWMutex
+	accountKey   string
+	// lifecycleRefs is the last cycle's observed lifecycle state per position.
+	// Autonomous actions compare a fresh read against it before the exchange
+	// is touched, so a manual close-and-reopen never receives an old action.
+	lifecycleRefsMu sync.RWMutex
+	lifecycleRefs   map[string]lifecycleRef
 	// runID is the run batch this instance writes decisions for. It is set once
 	// the batch is persisted and never changes afterwards.
 	runID atomic.Int64
@@ -777,6 +786,7 @@ func (at *AutoTrader) Run() error {
 		if gateTrader, ok := at.trader.(*gate.GateTrader); ok && at.store != nil && !at.IsGridStrategy() {
 			// 网格不消费 trader_positions，也不按备注区分下单入口：开启同步会把同一个账户上
 			// AI trader 的成交记到网格名下（污染记录）。网格的仓位归属按网格品种判定（D40）。
+			gateTrader.SetRunReference(at.RunBatchID(), at.strategyRef.Version)
 			gateTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 Gate order+position sync enabled (every 30s)")
 		}

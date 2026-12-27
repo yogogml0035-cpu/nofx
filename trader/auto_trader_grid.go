@@ -575,10 +575,14 @@ func (at *AutoTrader) executeGridDecision(d *kernel.Decision) error {
 
 // IsGridStrategy returns true if current strategy is grid trading
 func (at *AutoTrader) IsGridStrategy() bool {
-	if at.config.StrategyConfig == nil {
-		return false
+	// strategyType is the construction-time snapshot: the kernel may clamp the
+	// shared config concurrently, so the live StrategyType is only a fallback
+	// for a directly constructed instance that has no snapshot.
+	strategyType := at.strategyType
+	if strategyType == "" && at.config.StrategyConfig != nil {
+		strategyType = at.config.StrategyConfig.StrategyType
 	}
-	return at.config.StrategyConfig.StrategyType == "grid_trading" && at.config.StrategyConfig.GridConfig != nil
+	return strategyType == "grid_trading" && at.config.StrategyConfig != nil && at.config.StrategyConfig.GridConfig != nil
 }
 
 // saveGridDecisionRecord saves the grid decision to database

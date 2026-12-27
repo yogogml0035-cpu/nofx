@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"nofx/trader/types"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // handleGetGridRiskInfo returns current risk information for a grid trader
@@ -34,6 +36,160 @@ func (s *Server) handleGetGridRiskInfo(c *gin.Context) {
 
 	riskInfo := autoTrader.GetGridRiskInfo()
 	c.JSON(http.StatusOK, riskInfo)
+}
+
+// positionManagementRequest is the per-lifecycle manual restriction contract.
+// Restriction is manual_only, no_touch or none; Until is the timed no-touch
+// deadline in milliseconds (0 asks for one hour).
+type positionManagementRequest struct {
+	RequestID        string `json:"request_id"`
+	Restriction      string `json:"restriction"`
+	Until            int64  `json:"until"`
+	ExpectedRevision int64  `json:"expected_revision"`
+}
+
+// handlePositionManagement sets or lifts a manual-only or timed no-touch
+// restriction on one position lifecycle. The lifecycle is re-read first; a
+// lift bumps the revision so old plans never revive.
+func (s *Server) handlePositionManagement(c *gin.Context) {
+	userID := c.GetString("user_id")
+	traderID := c.Param("id")
+	lifecycleID := c.Param("lifecycle")
+
+	var req positionManagementRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		SafeBadRequest(c, "Invalid request parameters")
+		return
+	}
+	if strings.TrimSpace(req.RequestID) == "" || strings.TrimSpace(lifecycleID) == "" {
+		SafeBadRequest(c, "request_id and lifecycle are required")
+		return
+	}
+	restriction := req.Restriction
+	if restriction == "none" {
+		restriction = store.LifecycleRestrictionNone
+	}
+	switch restriction {
+	case store.LifecycleRestrictionManualOnly, store.LifecycleRestrictionNoTouch, store.LifecycleRestrictionNone:
+	default:
+		SafeBadRequest(c, "restriction must be manual_only, no_touch or none")
+		return
+	}
+	fullCfg, err := s.store.Trader().GetFullConfig(userID, traderID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
+		return
+	}
+	if fullCfg.Exchange == nil || !fullCfg.Exchange.Enabled {
+		SafeBadRequest(c, "Exchange not configured or not enabled")
+		return
+	}
+	adapter, err := buildExchangeProbeTrader(fullCfg.Exchange, userID)
+	if err != nil {
+		SafeInternalError(c, "Connect to exchange", err)
+		return
+	}
+	accountKey := fullCfg.Exchange.AccountKey
+	if accountKey == "" {
+		accountKey, err = s.traderManager.VerifyAndBindAccount(c.Request.Context(), s.store, fullCfg.Exchange, adapter)
+		if err != nil {
+			s.writeExecutionError(c, traderID, err)
+			return
+		}
+	}
+	pm := s.store.PositionManagement()
+	lifecycle, err := pm.GetLifecycle(lifecycleID)
+	if err != nil {
+		SafeInternalError(c, "Read position lifecycle", err)
+		return
+	}
+	if lifecycle == nil || lifecycle.EndAt != 0 || lifecycle.AccountKey != accountKey {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Position lifecycle not found"})
+		return
+	}
+
+	// AC-12: a lift requires a fresh read of the same lifecycle. The revision
+	// check refuses a request made against a state the user no longer sees.
+	now := time.Now().UTC()
+	nowMs := now.UnixMilli()
+	reads, err := readHandoverPositions(adapter, nowMs)
+	if err != nil {
+		SafeInternalError(c, "Read positions before management change", err)
+		return
+	}
+	read, ok := indexHandoverReads(reads)[store.PositionLifecycleKey(lifecycle.Contract, lifecycle.Side)]
+	if !ok || !handoverQuantityMatches(read.Quantity, lifecycle.Quantity) ||
+		!handoverEntryMatches(read.EntryPrice, lifecycle.EntryPrice) {
+		s.writeStateChanged(c, "positions_changed", "", "The position changed; re-read it before changing its management")
+		return
+	}
+	if req.ExpectedRevision != 0 && req.ExpectedRevision != lifecycle.Revision {
+		s.writeStateChanged(c, "revision_changed", "", "The position lifecycle changed; re-read it before changing its management")
+		return
+	}
+
+	strategyConfig, err := store.ParseStrategyConfigV2([]byte(fullCfg.Strategy.Config))
+	if err != nil {
+		SafeInternalError(c, "Parse strategy config", err)
+		return
+	}
+	var updated *store.PositionLifecycle
+	err = s.store.GormDB().Transaction(func(tx *gorm.DB) error {
+		txStore := store.NewPositionManagementStore(tx)
+		switch restriction {
+		case store.LifecycleRestrictionManualOnly:
+			updated, err = txStore.SetRestrictionTx(tx, lifecycle.ID, store.LifecycleRestrictionManualOnly, 0, lifecycle.Revision)
+			if err != nil {
+				return err
+			}
+			return txStore.CloseOpenPeriodTx(tx, lifecycle.ID, "", nowMs, store.PeriodEndManualOnly)
+		case store.LifecycleRestrictionNoTouch:
+			until := req.Until
+			if until <= 0 {
+				until = now.Add(defaultNoTouchDuration).UnixMilli()
+			}
+			updated, err = txStore.SetRestrictionTx(tx, lifecycle.ID, store.LifecycleRestrictionNoTouch, until, lifecycle.Revision)
+			return err
+		default:
+			updated, err = txStore.SetRestrictionTx(tx, lifecycle.ID, store.LifecycleRestrictionNone, 0, lifecycle.Revision)
+			if err != nil {
+				return err
+			}
+			// Lifting does not revive old plans: the new revision invalidates
+			// them. Management resumes with a fresh period only when this
+			// trader may manage the contract and the position is protected.
+			if !strategyAllowsNewRisk(strategyConfig, lifecycle.Contract) || !hasSufficientStop(read) {
+				return nil
+			}
+			if open, err := txStore.OpenPeriodForTrader(traderID, lifecycle.Contract, lifecycle.Side); err != nil {
+				return err
+			} else if open != nil {
+				return nil
+			}
+			return txStore.OpenPeriodTx(tx, &store.PositionManagementPeriod{
+				LifecycleID: lifecycle.ID, AccountKey: lifecycle.AccountKey, TraderID: traderID, UserID: userID,
+				StartedAt: nowMs, Origin: store.PeriodStartTakeover, Authorization: "manage",
+				MarkPrice: read.MarkPrice, MarkTime: read.MarkTime, MarkQuantity: read.Quantity,
+				MarkSource: "exchange_positions",
+			})
+		}
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrLifecycleRevisionConflict) {
+			s.writeStateChanged(c, "revision_changed", "", "The position lifecycle changed; re-read it before changing its management")
+			return
+		}
+		SafeInternalError(c, "Change position management", err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"lifecycle_id":      updated.ID,
+		"trader_id":         traderID,
+		"restriction":       updated.Restriction,
+		"restriction_until": updated.RestrictionUntil,
+		"revision":          updated.Revision,
+		"active":            updated.RestrictionActive(nowMs),
+	})
 }
 
 // handleSyncBalance Sync exchange balance to initial_balance (Option B: Manual Sync + Option C: Smart Detection)

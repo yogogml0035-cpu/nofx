@@ -254,6 +254,14 @@ name, ai_model_id and exchange_id are required: send their current values when y
 			s.routeWithSchema(protected, "POST", "/traders/:id/start", "Start trader — begins live trading",
 				`:id = trader_id from GET /api/my-traders. No request body needed. The trader must have a valid exchange and AI model configured.`,
 				s.handleStartTrader)
+			// Position handover: the reviewed start snapshot and the per-lifecycle
+			// manual restriction. close-position is owned by the execution ticket.
+			s.routeWithSchema(protected, "GET", "/traders/:id/start-context", "Start context: positions, protection, pending orders and risk on an account that may already hold positions",
+				`:id = trader_id from GET /api/my-traders. Returns context_id, request_id, expires_at (created_at + 60s), strategy version, account exposure and one entry per position with lifecycle_id, origin, protection, pending orders, permissions (visible/manage/add_risk), restriction and handover choices. Confirm with POST /api/traders/:id/start {request_id, context_id, decisions:[{lifecycle_id, choice: take_over|manual_only|add_protection|close, stop_loss}]}. A changed account, strategy version or restriction returns 409 STATE_CHANGED.`,
+				s.handleStartContext)
+			s.routeWithSchema(protected, "POST", "/traders/:id/positions/:lifecycle/management", "Set or lift a per-lifecycle manual-only or timed no-touch restriction",
+				`:id = trader_id, :lifecycle = lifecycle_id from the start context. Body: {request_id, restriction: manual_only|no_touch|none, until (ms, optional; no_touch defaults to one hour), expected_revision (optional)}. The position is re-read first; a changed position or revision returns 409 STATE_CHANGED. Lifting bumps the revision, so old plans never revive.`,
+				s.handlePositionManagement)
 			s.routeWithSchema(protected, "POST", "/traders/:id/stop", "Stop trader — halts live trading",
 				`:id = trader_id from GET /api/my-traders. No request body needed. Gracefully stops the trading loop.`,
 				s.handleStopTrader)

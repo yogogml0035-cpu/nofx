@@ -723,16 +723,14 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 		return types.ProtectionUpdateResult{}, fmt.Errorf(
 			"current protection for %s %s is not readable (%s); refusing to modify", normalized, symbol, current.Reason)
 	}
-	if current.Status == types.ProtectionStatusMissing {
-		return types.ProtectionUpdateResult{}, fmt.Errorf(
-			"current protection for %s %s is missing (%s); refusing to modify", normalized, symbol, current.Reason)
-	}
 	oldOrders := protectiveKindViews(views, gateKind)
 	if len(oldOrders) == 0 {
-		// Recovery path for sl_only: when stop-loss is verified active & covering the position,
-		// allow update_take_profit to cleanly restore the missing take-profit order (healing back to both_active).
-		if gateKind == ProtectiveTakeProfit && current.Status == types.ProtectionStatusSLOnly && current.StopLoss > 0 {
-			order, buildErr := BuildPositionProtectiveOrder(symbol, normalized, ProtectiveTakeProfit, newPrice)
+		// Recovery paths: create the first stop on a position that has none
+		// (a first external no-stop handover), or restore a missing take-profit
+		// on an sl_only position. Both are known states with no order to replace.
+		if current.Status == types.ProtectionStatusMissing ||
+			(gateKind == ProtectiveTakeProfit && current.Status == types.ProtectionStatusSLOnly && current.StopLoss > 0) {
+			order, buildErr := BuildPositionProtectiveOrder(symbol, normalized, gateKind, newPrice)
 			if buildErr != nil {
 				return types.ProtectionUpdateResult{}, buildErr
 			}
@@ -740,18 +738,20 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 			if placeErr != nil {
 				return types.ProtectionUpdateResult{}, placeErr
 			}
-			if verifyErr := t.verifyProtectiveOrder(symbol, normalized, ProtectiveTakeProfit, newOrderID, newPrice); verifyErr != nil {
+			if verifyErr := t.verifyProtectiveOrder(symbol, normalized, gateKind, newOrderID, newPrice); verifyErr != nil {
 				_ = t.CancelProtectiveOrder(newOrderID)
-				return types.ProtectionUpdateResult{}, fmt.Errorf("restored take profit order %s did not appear in trigger order list: %w", newOrderID, verifyErr)
+				return types.ProtectionUpdateResult{}, fmt.Errorf("restored %s order %s did not appear in trigger order list: %w",
+					protectiveKindLabel(gateKind), newOrderID, verifyErr)
 			}
-			if effErr := t.verifyEffectiveProtection(symbol, normalized, ProtectiveTakeProfit, market, newPrice); effErr != nil {
+			if effErr := t.verifyEffectiveProtection(symbol, normalized, gateKind, market, newPrice); effErr != nil {
 				return types.ProtectionUpdateResult{}, effErr
 			}
 			if _, posCheckErr := t.findPosition(symbol, normalized); posCheckErr != nil {
-				return types.ProtectionUpdateResult{}, fmt.Errorf("cannot confirm position after restoring take profit %s: %w", newOrderID, posCheckErr)
+				return types.ProtectionUpdateResult{}, fmt.Errorf("cannot confirm position after restoring %s %s: %w",
+					protectiveKindLabel(gateKind), newOrderID, posCheckErr)
 			}
-			logger.Infof("  [Gate] Restored missing take profit on sl_only position: %s %s tp=%s (id=%s)",
-				normalized, symbol, alignedText, newOrderID)
+			logger.Infof("  [Gate] Restored missing %s on %s position: %s %s price=%s (id=%s)",
+				protectiveKindLabel(gateKind), current.Status, normalized, symbol, alignedText, newOrderID)
 			return types.ProtectionUpdateResult{
 				GatewayOrderID:   newOrderID,
 				EffectiveOrderID: newOrderID,
