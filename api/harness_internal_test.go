@@ -3,7 +3,15 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -78,6 +86,59 @@ func (e *harnessTestEnv) handler(identity func(*http.Request) (harness.Identity,
 
 func fixedIdentity(id harness.Identity) func(*http.Request) (harness.Identity, error) {
 	return func(*http.Request) (harness.Identity, error) { return id, nil }
+}
+
+type harnessTLSFixture struct {
+	serverTLS *tls.Config
+	clientTLS *tls.Config
+}
+
+func newHarnessTLSFixture(t *testing.T) harnessTLSFixture {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "nofx-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	require.NoError(t, err)
+	caCert, err := x509.ParseCertificate(caDER)
+	require.NoError(t, err)
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	issue := func(cn string, usage x509.ExtKeyUsage, serial int64) ([]byte, []byte) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		template := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: cn},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{usage},
+			DNSNames:     []string{cn},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, caCert, &key.PublicKey, caKey)
+		require.NoError(t, err)
+		keyDER, err := x509.MarshalECPrivateKey(key)
+		require.NoError(t, err)
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	}
+	serverCert, serverKey := issue("backend", x509.ExtKeyUsageServerAuth, 2)
+	clientCert, clientKey := issue("harness", x509.ExtKeyUsageClientAuth, 3)
+	serverTLS, err := (harness.TLSConfig{CertPEM: serverCert, KeyPEM: serverKey, CAPEM: caPEM}).ServerTLSConfig()
+	require.NoError(t, err)
+	clientTLS, err := (harness.TLSConfig{
+		CertPEM: clientCert, KeyPEM: clientKey, CAPEM: caPEM, ServerName: "backend",
+	}).ClientTLSConfig()
+	require.NoError(t, err)
+	return harnessTLSFixture{serverTLS: serverTLS, clientTLS: clientTLS}
 }
 
 func doHarnessJSON(t *testing.T, h *HarnessInternalHandler, method, path string, body any) *httptest.ResponseRecorder {
@@ -211,7 +272,10 @@ func TestHarnessClientSpeaksBackendProtocol(t *testing.T) {
 	router := gin.New()
 	group := router.Group("/api/internal/harness")
 	h.RegisterRoutes(group)
-	srv := httptest.NewServer(router)
+	fixture := newHarnessTLSFixture(t)
+	srv := httptest.NewUnstartedServer(router)
+	srv.TLS = fixture.serverTLS
+	srv.StartTLS()
 	defer srv.Close()
 
 	require.NoError(t, env.tasks.PutTask(context.Background(), HarnessTaskRecord{
@@ -222,8 +286,7 @@ func TestHarnessClientSpeaksBackendProtocol(t *testing.T) {
 		Identity: harness.Identity{Service: harness.ServiceBackend, Subject: "user-1"},
 	}))
 
-	client := harness.NewClient(srv.URL, nil)
-	client.Identity = harness.Identity{Service: harness.ServiceBackend}
+	client := harness.NewClient(srv.URL, fixture.clientTLS)
 	result, err := client.ExecuteTool(context.Background(), harness.RoleAssistant, harness.ToolRequest{
 		TaskID: "task-1", Attempt: 1, CallID: "call-1", Name: "get_positions",
 		Params: json.RawMessage(`{"symbol":"BTCUSDT"}`),
