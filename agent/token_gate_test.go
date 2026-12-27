@@ -16,6 +16,7 @@ import (
 	"nofx/manager"
 	"nofx/mcp"
 	"nofx/store"
+	"nofx/trader/gate/gatefake"
 )
 
 func waitAgentTraderRunning(t *testing.T, a *Agent, traderID string) {
@@ -32,6 +33,14 @@ func waitAgentTraderRunning(t *testing.T, a *Agent, traderID string) {
 
 func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool) (*Agent, *store.Store) {
 	t.Helper()
+	// Starts go through the account authority, which proves the real account
+	// before a trader may run. Point the adapter at a controlled Gate.
+	fake := gatefake.New()
+	t.Cleanup(fake.Close)
+	t.Setenv("GATE_API_BASE_PATH", fake.URL)
+	t.Setenv("GATE_WS_URL", fake.WSURL)
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
+	fake.SetAccount("0123456789abcdef0123456789abcdef", 58000901)
 	st, err := store.New(filepath.Join(t.TempDir(), "agent-gate.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })

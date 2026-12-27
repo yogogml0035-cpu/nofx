@@ -16,6 +16,7 @@ import (
 	"nofx/manager"
 	"nofx/mcp"
 	"nofx/store"
+	"nofx/trader/gate/gatefake"
 )
 
 type proposalTestEnv struct {
@@ -27,6 +28,14 @@ type proposalTestEnv struct {
 func newProposalTestEnv(t *testing.T) *proposalTestEnv {
 	t.Helper()
 	t.Setenv("NOFX_AGENT_V2", "1")
+	// The env restores a flagged-running trader, and a start now has to prove
+	// the real account first. Point the adapter at a controlled Gate.
+	fake := gatefake.New()
+	t.Cleanup(fake.Close)
+	t.Setenv("GATE_API_BASE_PATH", fake.URL)
+	t.Setenv("GATE_WS_URL", fake.WSURL)
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
+	fake.SetAccount("0123456789abcdef0123456789abcdef", 58000903)
 
 	st, err := store.New(filepath.Join(t.TempDir(), "action-proposal.db"))
 	require.NoError(t, err)
@@ -35,6 +44,19 @@ func newProposalTestEnv(t *testing.T) *proposalTestEnv {
 	t.Cleanup(func() {
 		for _, tr := range tm.GetAllTraders() {
 			tr.Stop()
+		}
+		// A restored trader revokes its grant after Run returns, outside Stop.
+		// Let that write land before the store and its directory go away.
+		if ex, err := st.Exchange().GetByID("user-a", "ex-user-a"); err == nil && ex.AccountKey != "" {
+			require.Eventually(t, func() bool {
+				events, _ := st.AccountExecution().ListAudit(ex.AccountKey)
+				for _, e := range events {
+					if e.Event == store.AccountAuditRevoked {
+						return true
+					}
+				}
+				return false
+			}, 3*time.Second, 10*time.Millisecond)
 		}
 		_ = st.Close()
 	})
