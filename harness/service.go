@@ -379,15 +379,27 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	result, err := s.backend.ExecuteTool(ctx, task.Role, req)
 	if err != nil {
 		call.State = ToolCallUnknown
-		call.Error = err.Error()
+		call.Error = redactErrorText(err)
 		call.UpdatedAt = s.now().UTC()
 		_ = s.store.UpdateToolCall(ctx, call)
 		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
 		_, _ = s.store.AppendEvent(ctx, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
-			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": err.Error()}),
+			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": redactErrorText(err)}),
 		})
-		return ToolResult{}, false, fmt.Errorf("%w: %v", ErrAcceptanceUnknown, err)
+		return ToolResult{}, false, fmt.Errorf("%w: %s", ErrAcceptanceUnknown, redactErrorText(err))
+	}
+	if scan := scanToolResult(result); scan.Detected {
+		call.State = ToolCallUnknown
+		call.Error = credentialDetectedMarker
+		call.UpdatedAt = s.now().UTC()
+		_ = s.store.UpdateToolCall(ctx, call)
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(ctx, Event{
+			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
+			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": "credential_detected"}),
+		})
+		return ToolResult{}, false, &CredentialDetectedError{Kinds: scan.Kinds}
 	}
 	if result.CallID == "" {
 		result.CallID = req.CallID
@@ -492,6 +504,19 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		cancel()
 
 		if callErr == nil {
+			if scan := scanLLMResponse(resp); scan.Detected {
+				step.State = StepFailed
+				step.Result = nil
+				step.ErrorText = credentialDetectedMarker
+				step.UpdatedAt = s.now().UTC()
+				_ = s.store.UpdateStep(ctx, step)
+				_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
+				_, _ = s.store.AppendEvent(ctx, Event{
+					TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
+					Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": "credential_detected"}),
+				})
+				return StepResult{Step: step}, &CredentialDetectedError{Kinds: scan.Kinds}
+			}
 			step.State = StepCompleted
 			step.Result = resp
 			step.ErrorText = ""
@@ -522,14 +547,14 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		if canRetry {
 			step.State = StepRetrying
 			step.NotAccepted = true
-			step.ErrorText = callErr.Error()
+			step.ErrorText = redactErrorText(callErr)
 			step.UpdatedAt = s.now().UTC()
 			if err := s.store.UpdateStep(ctx, step); err != nil {
 				return StepResult{Step: step}, err
 			}
 			_, _ = s.store.AppendEvent(ctx, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepRetry,
-				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 			})
 			step.Attempts++
 			step.MarkerAt = s.now().UTC()
@@ -543,27 +568,27 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 
 		if classified != nil && (classified.Unknown || classified.Accepted) {
 			step.State = StepUnknown
-			step.ErrorText = callErr.Error()
+			step.ErrorText = redactErrorText(callErr)
 			step.UpdatedAt = s.now().UTC()
 			_ = s.store.UpdateStep(ctx, step)
 			_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
 			_, _ = s.store.AppendEvent(ctx, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepUnknown,
-				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 			})
-			return StepResult{Step: step}, fmt.Errorf("%w: %v", ErrAcceptanceUnknown, callErr)
+			return StepResult{Step: step}, fmt.Errorf("%w: %s", ErrAcceptanceUnknown, redactErrorText(callErr))
 		}
 
 		step.State = StepFailed
-		step.ErrorText = callErr.Error()
+		step.ErrorText = redactErrorText(callErr)
 		step.UpdatedAt = s.now().UTC()
 		_ = s.store.UpdateStep(ctx, step)
 		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
 		_, _ = s.store.AppendEvent(ctx, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
-			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": callErr.Error()}),
+			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 		})
-		return StepResult{Step: step}, callErr
+		return StepResult{Step: step}, redactError(callErr)
 	}
 }
 
@@ -633,6 +658,45 @@ func responseTokens(resp *mcp.LLMResponse, req *mcp.Request) int {
 		total += len(resp.Content)
 	}
 	return total / 4
+}
+
+// scanToolResult scans a backend tool result before it is returned or persisted.
+func scanToolResult(result ToolResult) CredentialScan {
+	if scan := ScanCredentials(string(result.Payload)); scan.Detected {
+		return scan
+	}
+	return ScanCredentials(result.Error)
+}
+
+func scanLLMResponse(resp *mcp.LLMResponse) CredentialScan {
+	if resp == nil {
+		return CredentialScan{}
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return CredentialScan{}
+	}
+	return ScanCredentials(string(data))
+}
+
+func redactErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if scan := ScanCredentials(err.Error()); scan.Detected {
+		return credentialDetectedMarker
+	}
+	return err.Error()
+}
+
+func redactError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if scan := ScanCredentials(err.Error()); scan.Detected {
+		return &CredentialDetectedError{Kinds: scan.Kinds}
+	}
+	return err
 }
 
 // checkProcessOutputBudget rejects a harness process whose explicit

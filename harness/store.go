@@ -92,6 +92,20 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 );
 `
 
+const credentialDetectedMarker = "harness: credential-like content detected"
+
+func credentialMarker(scan CredentialScan) json.RawMessage {
+	return mustJSON(map[string]any{"credential_detected": true, "kinds": scan.Kinds})
+}
+
+func redactCredentialText(s string) (string, bool) {
+	scan := ScanCredentials(s)
+	if !scan.Detected {
+		return s, false
+	}
+	return credentialDetectedMarker, true
+}
+
 // OpenStore opens (and creates) the Harness SQLite database.
 func OpenStore(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path)
@@ -129,6 +143,9 @@ func (s *Store) AcceptTask(ctx context.Context, task Task) (Task, bool, error) {
 		task.CreatedAt = now
 	}
 	task.UpdatedAt = now
+	if scan := ScanCredentials(string(task.Input)); scan.Detected {
+		return Task{}, false, &CredentialDetectedError{Kinds: scan.Kinds}
+	}
 	budgetJSON, err := json.Marshal(task.Budget)
 	if err != nil {
 		return Task{}, false, err
@@ -226,6 +243,9 @@ func (s *Store) RecordProtocolReject(ctx context.Context, r ProtocolReject) erro
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = s.now().UTC()
 	}
+	if redacted, detected := redactCredentialText(r.Reason); detected {
+		r.Reason = redacted
+	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO protocol_rejects
 		(version, supported, task_id, from_role, message_type, reason, payload_digest, recoverable, created_at)
@@ -279,6 +299,9 @@ func (s *Store) AppendEvent(ctx context.Context, event Event) (Event, error) {
 	}
 	if len(event.Payload) == 0 {
 		event.Payload = json.RawMessage(`{}`)
+	}
+	if scan := ScanCredentials(string(event.Payload)); scan.Detected {
+		event.Payload = credentialMarker(scan)
 	}
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = s.now().UTC()
@@ -446,7 +469,18 @@ func (s *Store) UpdateStep(ctx context.Context, step Step) error {
 		if err != nil {
 			return err
 		}
-		resultJSON = string(data)
+		if scan := ScanCredentials(string(data)); scan.Detected {
+			resultJSON = string(credentialMarker(scan))
+			step.Result = nil
+			step.State = StepFailed
+			step.ErrorText = credentialDetectedMarker
+		} else {
+			resultJSON = string(data)
+		}
+	}
+	if redacted, detected := redactCredentialText(step.ErrorText); detected {
+		step.ErrorText = redacted
+		step.State = StepFailed
 	}
 	var marker any
 	if !step.MarkerAt.IsZero() {
@@ -546,6 +580,9 @@ func (s *Store) BeginToolCall(ctx context.Context, call ToolCall) (ToolCall, boo
 	if call.TaskID == "" || call.Attempt <= 0 || call.CallID == "" || call.Name == "" {
 		return ToolCall{}, false, errors.New("harness: tool task_id, attempt, call_id and name are required")
 	}
+	if scan := ScanCredentials(call.Args); scan.Detected {
+		return ToolCall{}, false, &CredentialDetectedError{Kinds: scan.Kinds}
+	}
 	now := s.now().UTC()
 	call.State = ToolCallDispatching
 	call.GrantedAt = now
@@ -616,7 +653,18 @@ func (s *Store) UpdateToolCall(ctx context.Context, call ToolCall) error {
 		if err != nil {
 			return err
 		}
-		resultJSON = string(data)
+		if scan := ScanCredentials(string(data)); scan.Detected {
+			resultJSON = string(credentialMarker(scan))
+			call.Result = nil
+			call.State = ToolCallUnknown
+			call.Error = credentialDetectedMarker
+		} else {
+			resultJSON = string(data)
+		}
+	}
+	if redacted, detected := redactCredentialText(call.Error); detected {
+		call.Error = redacted
+		call.State = ToolCallUnknown
 	}
 	if call.UpdatedAt.IsZero() {
 		call.UpdatedAt = s.now().UTC()
