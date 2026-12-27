@@ -2,18 +2,13 @@
 # Start the isolated three-service rig for one ticket.
 # Usage: scripts/iso/up.sh [ticket] [port-base]
 set -eu
-. "$(dirname "$0")/common.sh"
 
-TICKET="${1:-$TICKET}"
-PORT_BASE="${2:-$PORT_BASE}"
+TICKET="${1:-${NOFX_ISO_TICKET:-06}}"
+PORT_BASE="${2:-${NOFX_ISO_PORT_BASE:-18880}}"
 export NOFX_ISO_TICKET="$TICKET"
+export NOFX_ISO_PORT_BASE="$PORT_BASE"
 export NOFX_ISO_PROJECT="${NOFX_ISO_PROJECT:-nofx-iso-$TICKET}"
-export NOFX_ISO_FRONTEND_PORT="${NOFX_ISO_FRONTEND_PORT:-$((PORT_BASE + 8))}"
-export NOFX_ISO_BACKEND_PORT="${NOFX_ISO_BACKEND_PORT:-$PORT_BASE}"
-export NOFX_ISO_BACKEND_TLS_PORT="${NOFX_ISO_BACKEND_TLS_PORT:-$((PORT_BASE + 3))}"
-export NOFX_ISO_HARNESS_PORT="${NOFX_ISO_HARNESS_PORT:-$((PORT_BASE + 4))}"
-export NOFX_ISO_FAKE_PORT="${NOFX_ISO_FAKE_PORT:-$((PORT_BASE + 1))}"
-export NOFX_ISO_PG_PORT="${NOFX_ISO_PG_PORT:-$((PORT_BASE + 2))}"
+. "$(dirname "$0")/common.sh"
 require_ticket
 require_ports_free
 
@@ -40,7 +35,7 @@ fi
 . "$TICKET_DIR/secrets.env"
 export NOFX_ISO_PG_PASSWORD="$PG_PASSWORD"
 
-DB_NAME="nofx_uhta_$TICKET"
+DB_NAME="$NOFX_ISO_PG_DB"
 if [ ! -f "$TICKET_DIR/backend.env" ]; then
 	cat > "$TICKET_DIR/backend.env" <<EOF
 JWT_SECRET=$JWT_SECRET
