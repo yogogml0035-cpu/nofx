@@ -226,21 +226,38 @@ func (tm *TraderManager) grantUnderLock(st *store.Store, cfg *store.Trader, key 
 }
 
 // RevokeAuthority ends one exact grant when its run returns, so a late exit
-// never revokes a newer instance of the same trader.
+// never revokes a newer instance of the same trader. The kernel lock is
+// released only when this grant is the account's last holder in this process:
+// a stale revoke must leave the newer grant's lock alone.
 func (tm *TraderManager) RevokeAuthority(authority *store.ExecutionAuthority, traderID, reason string) error {
 	if authority == nil {
 		return nil
 	}
+	err := authority.Revoke(reason)
 	tm.mu.Lock()
 	if tm.authorities[traderID] == authority {
 		delete(tm.authorities, traderID)
 	}
+	// Compare and release under the registry lock so a newer grant for the
+	// same account is still visible here and keeps its kernel lock.
+	if !tm.accountHeld(authority.AccountKey()) {
+		// A stopped writer releases the kernel lock but keeps the environment
+		// assignment: only an explicit handoff may move the account elsewhere.
+		releaseAccountLock(authority.AccountKey())
+	}
 	tm.mu.Unlock()
-	err := authority.Revoke(reason)
-	// A stopped writer releases the kernel lock but keeps the environment
-	// assignment: only an explicit handoff may move the account elsewhere.
-	releaseAccountLock(authority.AccountKey())
 	return err
+}
+
+// accountHeld reports whether another grant in this process still holds the
+// account.
+func (tm *TraderManager) accountHeld(accountKey string) bool {
+	for _, held := range tm.authorities {
+		if held != nil && held.AccountKey() == accountKey {
+			return true
+		}
+	}
+	return false
 }
 
 // RevokeExecution ends the live grant of a trader (user stop).
