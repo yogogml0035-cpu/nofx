@@ -337,6 +337,12 @@ type AutoTrader struct {
 	statusMu               sync.RWMutex     // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
 	startTime              time.Time        // System start time
 	callCount              int              // AI call count
+	// scanInterval is the effective cadence captured at construction. GetStatus
+	// reads it while the decision harness may still normalize the strategy
+	// config, so the status path must not read that mutable config.
+	scanInterval           atomic.Int64
+	strategyType           string
+	gridSymbol             string
 	positionFirstSeenTime  map[string]int64 // Position first seen time (symbol_side -> timestamp in milliseconds)
 	positionFirstSeenMutex sync.RWMutex     // Protects positionFirstSeenTime (API reads it too)
 	// protectionSnapshots 保存本进程每轮实际回读到的有效保护（Item #31 / C2.1 R5）：
@@ -537,8 +543,15 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	}
 	strategyEngine := kernel.NewStrategyEngine(config.StrategyConfig)
 	logger.Infof("✓ [%s] Using strategy engine (strategy configuration loaded)", config.Name)
+	strategyType, gridSymbol := "", ""
+	if config.StrategyConfig != nil {
+		strategyType = config.StrategyConfig.StrategyType
+		if config.StrategyConfig.GridConfig != nil {
+			gridSymbol = config.StrategyConfig.GridConfig.Symbol
+		}
+	}
 
-	return &AutoTrader{
+	at := &AutoTrader{
 		id:                    config.ID,
 		name:                  config.Name,
 		aiModel:               config.AIModel,
@@ -566,7 +579,11 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		selfOpenedMutex:       sync.RWMutex{},
 		lastBalanceSyncTime:   time.Now(),
 		userID:                userID,
-	}, nil
+		strategyType:          strategyType,
+		gridSymbol:            gridSymbol,
+	}
+	at.scanInterval.Store(int64(at.scanCadence()))
+	return at, nil
 }
 
 // resolveInitialBalance 校验并补齐初始资金。配置里的初始资金大于 0 时照用；不大于 0 是无效值

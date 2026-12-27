@@ -103,7 +103,7 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"runtime_minutes":         runtimeMinutes,
 		"call_count":              callCount,
 		"initial_balance":         at.initialBalance,
-		"scan_interval":           at.scanCadence().String(),
+		"scan_interval":           time.Duration(at.scanInterval.Load()).String(),
 		"stop_until":              at.stopUntil.Format(time.RFC3339),
 		"last_reset_time":         lastResetTime.Format(time.RFC3339),
 		"ai_provider":             aiProvider,
@@ -127,10 +127,10 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 	}
 
 	// Add strategy info
-	if at.config.StrategyConfig != nil {
-		result["strategy_type"] = at.config.StrategyConfig.StrategyType
-		if at.config.StrategyConfig.GridConfig != nil {
-			result["grid_symbol"] = at.config.StrategyConfig.GridConfig.Symbol
+	if at.strategyType != "" {
+		result["strategy_type"] = at.strategyType
+		if at.gridSymbol != "" {
+			result["grid_symbol"] = at.gridSymbol
 		}
 	}
 
