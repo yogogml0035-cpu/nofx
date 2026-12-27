@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +24,7 @@ type ServiceConfig struct {
 	Credentials     CredentialProvider
 	Backend         BackendClient
 	AllowedRoles    map[TaskRole]bool
-	NewCaller       func(Credential) (ModelCaller, error)
+	NewCaller       func(Credential, Budget) (ModelCaller, error)
 }
 
 // Service is the Harness kernel: acceptance, progress, cancel and terminal
@@ -36,7 +39,7 @@ type Service struct {
 	credCache       *CredentialCache
 	backend         BackendClient
 	allowedRoles    map[TaskRole]bool
-	newCaller       func(Credential) (ModelCaller, error)
+	newCaller       func(Credential, Budget) (ModelCaller, error)
 	callersMu       sync.Mutex
 	callers         map[string]ModelCaller
 }
@@ -438,8 +441,14 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}, now); err != nil {
 		return StepResult{}, err
 	}
-	caller, err := s.callerFor(ctx, req.TaskID, req.Attempt)
+	if err := checkProcessOutputBudget(task.Budget.MaxTotalTokens); err != nil {
+		return StepResult{}, err
+	}
+	caller, err := s.callerFor(ctx, task)
 	if err != nil {
+		return StepResult{}, err
+	}
+	if err := checkCallerOutputBudget(caller, task.Budget.MaxTotalTokens); err != nil {
 		return StepResult{}, err
 	}
 
@@ -462,10 +471,12 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		return StepResult{Step: step}, fmt.Errorf("%w: step %d is %s", ErrAcceptanceUnknown, req.StepNo, step.State)
 	}
 
+	approvedTokens := task.Budget.MaxTotalTokens
 	for {
 		callCtx, cancel := s.callContext(ctx, task)
 		clone := *req.Request
 		clone.Ctx = callCtx
+		clone.MaxTokens = &approvedTokens
 		var resp *mcp.LLMResponse
 		var callErr error
 		if req.Kind == StepStream {
@@ -556,12 +567,12 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}
 }
 
-func (s *Service) callerFor(ctx context.Context, taskID string, attempt int) (ModelCaller, error) {
+func (s *Service) callerFor(ctx context.Context, task Task) (ModelCaller, error) {
 	if s.caller != nil {
 		return s.caller, nil
 	}
 	s.callersMu.Lock()
-	caller, ok := s.callers[taskID]
+	caller, ok := s.callers[task.ID]
 	s.callersMu.Unlock()
 	if ok {
 		return caller, nil
@@ -569,16 +580,16 @@ func (s *Service) callerFor(ctx context.Context, taskID string, attempt int) (Mo
 	if s.newCaller == nil {
 		return nil, stepErrorf("model caller is required")
 	}
-	cred, err := s.Credential(ctx, taskID, attempt)
+	cred, err := s.Credential(ctx, task.ID, task.Attempt)
 	if err != nil {
 		return nil, err
 	}
-	caller, err = s.newCaller(cred)
+	caller, err = s.newCaller(cred, task.Budget)
 	if err != nil {
 		return nil, err
 	}
 	s.callersMu.Lock()
-	s.callers[taskID] = caller
+	s.callers[task.ID] = caller
 	s.callersMu.Unlock()
 	return caller, nil
 }
@@ -622,6 +633,35 @@ func responseTokens(resp *mcp.LLMResponse, req *mcp.Request) int {
 		total += len(resp.Content)
 	}
 	return total / 4
+}
+
+// checkProcessOutputBudget rejects a harness process whose explicit
+// AI_MAX_TOKENS differs from the backend-approved value. An unset variable is
+// not a mismatch: the approved value is the only source.
+func checkProcessOutputBudget(approved int) error {
+	raw := strings.TrimSpace(os.Getenv("AI_MAX_TOKENS"))
+	if raw == "" {
+		return nil
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed != approved {
+		return fmt.Errorf("%w: harness AI_MAX_TOKENS=%q, approved %d", ErrBudgetMismatch, raw, approved)
+	}
+	return nil
+}
+
+// checkCallerOutputBudget rejects a caller whose effective wire cap is below
+// the approved value, because the request would silently run at the lower cap.
+// A higher cap is not used: every request carries the approved max_tokens.
+func checkCallerOutputBudget(caller ModelCaller, approved int) error {
+	reporter, ok := caller.(mcp.OutputBudgetReporter)
+	if !ok {
+		return nil
+	}
+	if got := reporter.WireOutputBudget(); got < approved {
+		return fmt.Errorf("%w: caller output budget %d is below approved %d", ErrBudgetMismatch, got, approved)
+	}
+	return nil
 }
 
 func mustJSON(v any) json.RawMessage {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"nofx/mcp"
+	_ "nofx/mcp/provider"
 )
 
 // MCPModelCaller adapts the shared mcp client to the Harness step runner.
@@ -27,15 +28,28 @@ func ModelClientOptions(cred Credential, extra ...mcp.ClientOption) []mcp.Client
 	}, extra...)
 }
 
-// NewMCPModelCaller builds the per-task model caller.
+// NewMCPModelCaller builds the per-task model caller. The provider registry
+// supplies the protocol-specific client (Anthropic Messages needs its own wire
+// format); an unregistered provider keeps the OpenAI-compatible base client.
 func NewMCPModelCaller(cred Credential, extra ...mcp.ClientOption) (*MCPModelCaller, error) {
 	if err := ValidateCredential(cred); err != nil {
 		return nil, err
 	}
-	client := mcp.NewClient(ModelClientOptions(cred, extra...)...)
-	concrete, ok := client.(*mcp.Client)
-	if !ok {
-		return nil, fmt.Errorf("harness: unexpected mcp client type %T", client)
+	opts := ModelClientOptions(cred, extra...)
+	var concrete *mcp.Client
+	if client := mcp.NewAIClientByProvider(cred.Provider, opts...); client != nil {
+		if embedder, ok := client.(mcp.ClientEmbedder); ok {
+			concrete = embedder.BaseClient()
+		} else if base, ok := client.(*mcp.Client); ok {
+			concrete = base
+		}
+	}
+	if concrete == nil {
+		base, ok := mcp.NewClient(opts...).(*mcp.Client)
+		if !ok {
+			return nil, fmt.Errorf("harness: unexpected mcp client type")
+		}
+		concrete = base
 	}
 	return &MCPModelCaller{Client: concrete}, nil
 }
@@ -57,4 +71,12 @@ func (c *MCPModelCaller) CallWithRequestStreamFull(ctx context.Context, req *mcp
 		return nil, ClassifyCallError(err)
 	}
 	return resp, nil
+}
+
+// WireOutputBudget reports the output token cap the underlying client sends.
+func (c *MCPModelCaller) WireOutputBudget() int {
+	if c.Client == nil {
+		return 0
+	}
+	return c.Client.WireOutputBudget()
 }
