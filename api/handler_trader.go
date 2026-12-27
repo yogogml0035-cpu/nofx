@@ -333,6 +333,49 @@ func formatTraderUpdateError(reason, nextStep string) string {
 	return fmt.Sprintf("这次未能更新机器人：%s。%s。", reason, nextStep)
 }
 
+// traderRuntimeState returns the persisted run-state contract of one trader:
+// the desire, what the runtime is doing, why, the run batch and the strategy
+// reference of that batch.
+func traderRuntimeState(row *store.Trader) map[string]interface{} {
+	if row == nil {
+		return map[string]interface{}{
+			"desired_state":   store.TraderDesiredStopped,
+			"runtime_status":  store.TraderRuntimeStopped,
+			"reason":          "",
+			"run_id":          int64(0),
+			"run_strategy_id": "",
+			"is_running":      false,
+		}
+	}
+	return map[string]interface{}{
+		"desired_state":   row.DesiredState,
+		"runtime_status":  row.RuntimeStatus,
+		"reason":          row.Reason,
+		"run_id":          row.RunID,
+		"run_strategy_id": row.RunStrategyID,
+		"is_running":      row.Running(),
+	}
+}
+
+// addTraderRuntimeState merges the state contract into a lifecycle response.
+func addTraderRuntimeState(response gin.H, row *store.Trader) {
+	for key, value := range traderRuntimeState(row) {
+		response[key] = value
+	}
+}
+
+// persistedTraderState reads the run-state contract after a lifecycle write. A
+// failed read reports the state that write was meant to produce, so a start is
+// never answered as stopped.
+func (s *Server) persistedTraderState(traderID string, fallback *store.Trader) *store.Trader {
+	row, err := s.store.Trader().GetByID(traderID)
+	if err != nil || row == nil {
+		logger.Infof("⚠️ Failed to read trader state after write: %v", err)
+		return fallback
+	}
+	return row
+}
+
 // traderLivePromptContext loads the trader's DB positions/orders for the gate
 // (A4-03) and its last observed runtime prompt size together with the config
 // hash it was measured against (A5-02). On a DB read error it falls back to the
@@ -577,7 +620,8 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		IsCrossMargin:        isCrossMargin,
 		ShowInCompetition:    true,
 		ScanIntervalMinutes:  scanIntervalMinutes,
-		IsRunning:            false,
+		DesiredState:         store.TraderDesiredStopped,
+		RuntimeStatus:        store.TraderRuntimeStopped,
 	}
 
 	// Save to database
@@ -624,13 +668,15 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 
 	logger.Infof("✓ Trader created successfully: %s (model: %s, exchange: %s)", req.Name, req.AIModelID, req.ExchangeID)
 
-	c.JSON(http.StatusCreated, gin.H{
+	created := gin.H{
 		"trader_id":       traderID,
 		"trader_name":     req.Name,
 		"ai_model":        req.AIModelID,
 		"is_running":      false,
 		"startup_warning": startupWarning,
-	})
+	}
+	addTraderRuntimeState(created, traderRecord)
+	c.JSON(http.StatusCreated, created)
 }
 
 // handleUpdateTrader Update trader configuration
@@ -798,7 +844,6 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		IsCrossMargin:        isCrossMargin,
 		ShowInCompetition:    existingTrader.ShowInCompetition,
 		ScanIntervalMinutes:  scanIntervalMinutes,
-		IsRunning:            existingTrader.IsRunning, // Keep original value
 	}
 
 	// Update database
@@ -830,7 +875,7 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	err = s.traderManager.LoadUserTradersFromStore(s.store, userID)
 	if err != nil {
 		logger.Infof("⚠️ Failed to reload user traders into memory: %v", err)
-		if existingTrader.IsRunning {
+		if existingTrader.DesiredState == store.TraderDesiredRunning {
 			_ = s.store.Trader().MarkStopped(userID, traderID, store.TraderStopReasonRuntimeError+": reload_failed: "+err.Error())
 		}
 	}
@@ -840,13 +885,13 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	if stateErr != nil {
 		logger.Infof("⚠️ Failed to read trader state after update: %v", stateErr)
 	}
-	isRunning := existingTrader.IsRunning
-	lastStopReason := ""
-	if updatedTrader != nil {
-		isRunning = updatedTrader.IsRunning
-		lastStopReason = updatedTrader.LastStopReason
+	stateRow := updatedTrader
+	if stateRow == nil {
+		stateRow = existingTrader
 	}
-	startBlocked := existingTrader.IsRunning && !isRunning
+	isRunning := stateRow.Running()
+	lastStopReason := stateRow.LastStopReason
+	startBlocked := existingTrader.DesiredState == store.TraderDesiredRunning && !isRunning
 
 	logger.Infof("✓ Trader updated successfully: %s (model: %s, exchange: %s, strategy: %s)",
 		req.Name, req.AIModelID, req.ExchangeID, strategyID)
@@ -865,6 +910,7 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	} else if identityWarning != "" {
 		response["warning"] = identityWarning
 	}
+	addTraderRuntimeState(response, stateRow)
 	c.JSON(http.StatusOK, response)
 }
 
@@ -1007,7 +1053,7 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 
 	// Persist the running state (and clear any previous stop reason, B3-4) before
 	// launching the loop; if Run fails the goroutine persists runtime_error
-	// instead of leaving a stale is_running=true (A3-06).
+	// instead of leaving a stale running batch behind (A3-06).
 	if err := s.store.Trader().MarkStarted(userID, traderID); err != nil {
 		// A start that never runs must not keep the account: hand the grant back.
 		if revokeErr := s.traderManager.RevokeAuthority(authority, traderID, "start_persist_failed"); revokeErr != nil {
@@ -1023,6 +1069,12 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 	if len(tokenGate.Notices) > 0 {
 		response["warnings"] = tokenGate.Notices
 	}
+	started := s.persistedTraderState(traderID, &store.Trader{
+		DesiredState:  store.TraderDesiredRunning,
+		RuntimeStatus: store.TraderRuntimeRunning,
+		RunStrategyID: fullCfg.Trader.StrategyID,
+	})
+	addTraderRuntimeState(response, started)
 	c.JSON(http.StatusOK, response)
 }
 
@@ -1087,10 +1139,17 @@ func (s *Server) handleStopTrader(c *gin.Context) {
 	trader.RequestStop()
 
 	logger.Infof("⏹  Trader %s stopped", trader.GetName())
-	c.JSON(http.StatusOK, gin.H{
+	response := gin.H{
 		"message": "Trader stopped",
 		// A5-09/F4: in-flight requests already sent to the exchange cannot be
 		// recalled; tell the user in the stop response as well as in the docs.
 		"warning": kernel.InFlightOrderStopWarning(requestLanguage(c)),
+	}
+	stopped := s.persistedTraderState(traderID, &store.Trader{
+		DesiredState:  store.TraderDesiredStopped,
+		RuntimeStatus: store.TraderRuntimeStopped,
+		Reason:        store.TraderStopReasonManual,
 	})
+	addTraderRuntimeState(response, stopped)
+	c.JSON(http.StatusOK, response)
 }

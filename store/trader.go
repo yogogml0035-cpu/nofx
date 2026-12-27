@@ -28,7 +28,19 @@ type Trader struct {
 	StrategyID          string  `gorm:"column:strategy_id;default:''" json:"strategy_id"`
 	InitialBalance      float64 `gorm:"column:initial_balance;not null" json:"initial_balance"`
 	ScanIntervalMinutes int     `gorm:"column:scan_interval_minutes;default:3" json:"scan_interval_minutes"`
-	IsRunning           bool    `gorm:"column:is_running;default:false" json:"is_running"`
+	// DesiredState is what the user wants; RuntimeStatus is what the runtime is
+	// actually doing and Reason carries its code.
+	DesiredState  string `gorm:"column:desired_state;not null;default:''" json:"desired_state"`
+	RuntimeStatus string `gorm:"column:runtime_status;not null;default:''" json:"runtime_status"`
+	Reason        string `gorm:"column:reason;not null;default:''" json:"reason"`
+	// RunID is issued once per run batch and never reused. RunStrategyID is the
+	// strategy reference of that batch.
+	RunID         int64  `gorm:"column:run_id;not null;default:0" json:"run_id"`
+	RunStrategyID string `gorm:"column:run_strategy_id;not null;default:''" json:"run_strategy_id"`
+	// IsRunning is the derived compatibility field: true only while the current
+	// run batch is actually running. It is never read from or written to the old
+	// column, which stays frozen for the migration only.
+	IsRunning bool `gorm:"-" json:"is_running"`
 	// 不用 gorm default:true：带 default 的 bool 在 Create/Updates 时会把明确的 false 当零值省略，
 	// 让数据库默认值覆盖用户选择的“隐藏/逐仓”。创建方在缺省时显式传 true。
 	IsCrossMargin     bool `gorm:"column:is_cross_margin" json:"is_cross_margin"`
@@ -67,6 +79,59 @@ type Trader struct {
 // TableName returns the table name for Trader
 func (Trader) TableName() string {
 	return "traders"
+}
+
+// Desired state: what the user asked for.
+const (
+	TraderDesiredRunning = "running"
+	TraderDesiredStopped = "stopped"
+)
+
+// Runtime status: what the runtime is doing. Recovering and restricted keep
+// the desire; stopped and failed end the batch.
+const (
+	TraderRuntimeStopped    = "stopped"
+	TraderRuntimeRecovering = "recovering"
+	TraderRuntimeRunning    = "running"
+	TraderRuntimeRestricted = "restricted"
+	TraderRuntimeFailed     = "failed"
+)
+
+// Running reports whether the current run batch is actually running. It is the
+// only meaning the old column ever had; the API and the web keep it as a
+// derived field.
+func (t *Trader) Running() bool {
+	return t.DesiredState == TraderDesiredRunning && t.RuntimeStatus == TraderRuntimeRunning
+}
+
+// BeforeSave keeps the derived field honest and maps a caller that only sets the
+// legacy field onto the desire. The old column is never written.
+func (t *Trader) BeforeSave(tx *gorm.DB) error {
+	if t.DesiredState == "" {
+		if t.IsRunning {
+			t.DesiredState = TraderDesiredRunning
+			if t.RuntimeStatus == "" {
+				t.RuntimeStatus = TraderRuntimeRunning
+			}
+		} else {
+			t.DesiredState = TraderDesiredStopped
+		}
+	}
+	if t.RuntimeStatus == "" {
+		if t.DesiredState == TraderDesiredRunning {
+			t.RuntimeStatus = TraderRuntimeRecovering
+		} else {
+			t.RuntimeStatus = TraderRuntimeStopped
+		}
+	}
+	t.IsRunning = t.Running()
+	return nil
+}
+
+// AfterFind derives the compatibility field from the persisted state.
+func (t *Trader) AfterFind(tx *gorm.DB) error {
+	t.IsRunning = t.Running()
+	return nil
 }
 
 // TraderFullConfig trader full configuration (includes AI model, exchange and strategy)
@@ -113,6 +178,19 @@ func (s *TraderStore) initTables() error {
 					return fmt.Errorf("failed to add traders.last_prompt_config_hash: %w", err)
 				}
 			}
+			for _, column := range []struct{ field, name string }{
+				{"DesiredState", "desired_state"},
+				{"RuntimeStatus", "runtime_status"},
+				{"Reason", "reason"},
+				{"RunID", "run_id"},
+				{"RunStrategyID", "run_strategy_id"},
+			} {
+				if !s.db.Migrator().HasColumn(&Trader{}, column.field) {
+					if err := s.db.Migrator().AddColumn(&Trader{}, column.field); err != nil {
+						return fmt.Errorf("failed to add traders.%s: %w", column.name, err)
+					}
+				}
+			}
 			return nil
 		}
 	}
@@ -140,11 +218,21 @@ func (s *TraderStore) List(userID string) ([]*Trader, error) {
 	return traders, nil
 }
 
-// UpdateStatus updates trader running status
+// UpdateStatus sets the desire together with the matching runtime status. It is
+// the legacy-shaped entry point; the runtime writes MarkStarted or MarkStopped.
 func (s *TraderStore) UpdateStatus(userID, id string, isRunning bool) error {
+	desired, status := TraderDesiredStopped, TraderRuntimeStopped
+	if isRunning {
+		desired, status = TraderDesiredRunning, TraderRuntimeRunning
+	}
 	return s.db.Model(&Trader{}).
 		Where("id = ? AND user_id = ?", id, userID).
-		Update("is_running", isRunning).Error
+		Updates(map[string]interface{}{
+			"desired_state":  desired,
+			"runtime_status": status,
+			"reason":         "",
+			"updated_at":     time.Now().UTC(),
+		}).Error
 }
 
 // RecordPromptBudget persists the latest real rendered prompt budget the
@@ -166,34 +254,77 @@ func (s *TraderStore) RecordPromptBudget(userID, id string, inputTokens, outputB
 		}).Error
 }
 
-// MarkStarted persists the running state and clears the previous stop
-// lifecycle (B3-4): a successfully started trader must not keep a stale
-// last_stopped_at/last_stop_reason from an earlier run.
+// MarkStarted opens a new run batch: the desire is running, the runtime is
+// running, the previous stop lifecycle is cleared (B3-4) and the batch takes the
+// next monotonic run_id together with the strategy reference it runs.
 func (s *TraderStore) MarkStarted(userID, id string) error {
 	now := time.Now().UTC()
 	return s.db.Model(&Trader{}).
 		Where("id = ? AND user_id = ?", id, userID).
 		Updates(map[string]interface{}{
-			"is_running":       true,
+			"desired_state":    TraderDesiredRunning,
+			"runtime_status":   TraderRuntimeRunning,
+			"reason":           "",
+			"run_id":           gorm.Expr("run_id + 1"),
+			"run_strategy_id":  gorm.Expr("strategy_id"),
 			"last_stopped_at":  nil,
 			"last_stop_reason": "",
 			"updated_at":       now,
 		}).Error
 }
 
-// MarkStopped persists the stopped state together with the time and reason.
-// It only rewrites a trader that is currently marked running, so a reload of
-// an already-stopped trader cannot overwrite the user's real stop reason with
-// an incidental model/exchange event (B3-4).
+// MarkStopped ends the run batch and records why. It only rewrites a trader that
+// is not already stopped, so a reload of a stopped trader cannot overwrite the
+// user's real stop reason with an incidental model/exchange event (B3-4).
 func (s *TraderStore) MarkStopped(userID, id, reason string) error {
 	now := time.Now().UTC()
 	return s.db.Model(&Trader{}).
-		Where("id = ? AND user_id = ? AND is_running = ?", id, userID, true).
+		Where("id = ? AND user_id = ? AND desired_state = ?", id, userID, TraderDesiredRunning).
 		Updates(map[string]interface{}{
-			"is_running":       false,
+			"desired_state":    TraderDesiredStopped,
+			"runtime_status":   runtimeStatusForStopReason(reason),
+			"reason":           reason,
 			"last_stopped_at":  now,
 			"last_stop_reason": reason,
 			"updated_at":       now,
+		}).Error
+}
+
+// runtimeStatusForStopReason names what a persisted stop reason means for the
+// runtime. A capacity limit leaves the batch restricted, a broken binding or a
+// crashed run leaves it failed, and a user stop is a clean stop.
+func runtimeStatusForStopReason(reason string) string {
+	switch {
+	case reason == TraderStopReasonManual, reason == TraderStopReasonAgent:
+		return TraderRuntimeStopped
+	case strings.HasPrefix(reason, TraderStopReasonTokenGate),
+		reason == TraderStopReasonModelCapabilityReduced:
+		return TraderRuntimeRestricted
+	default:
+		return TraderRuntimeFailed
+	}
+}
+
+// MarkRecovering records that a trader which wants to run is being restored.
+func (s *TraderStore) MarkRecovering(userID, id string) error {
+	return s.setRuntimeStatus(userID, id, TraderRuntimeRecovering, "")
+}
+
+// MarkRestricted pauses new risk on a trader that still wants to run and
+// records why, so the workspace can show it and recovery can act on it.
+func (s *TraderStore) MarkRestricted(userID, id, reason string) error {
+	return s.setRuntimeStatus(userID, id, TraderRuntimeRestricted, reason)
+}
+
+// setRuntimeStatus changes what the runtime is doing without touching the
+// desire: only a trader that wants to run can recover or be restricted.
+func (s *TraderStore) setRuntimeStatus(userID, id, status, reason string) error {
+	return s.db.Model(&Trader{}).
+		Where("id = ? AND user_id = ? AND desired_state = ?", id, userID, TraderDesiredRunning).
+		Updates(map[string]interface{}{
+			"runtime_status": status,
+			"reason":         reason,
+			"updated_at":     time.Now().UTC(),
 		}).Error
 }
 
@@ -218,14 +349,14 @@ const (
 	TraderStopReasonModelCapabilityReduced = "model_capability_reduced"
 )
 
-// CountRunningByAccountKey counts every trader flagged running whose exchange
-// configuration maps to the real account. Restore uses it to refuse picking
-// one of several runners on the same account.
-func (s *TraderStore) CountRunningByAccountKey(accountKey string) (int64, error) {
+// CountDesiredRunningByAccountKey counts every trader that wants to run whose
+// exchange configuration maps to the real account. Restore uses it to refuse
+// picking one of several runners on the same account.
+func (s *TraderStore) CountDesiredRunningByAccountKey(accountKey string) (int64, error) {
 	var count int64
 	err := s.db.Raw(`SELECT COUNT(*) FROM traders t
 		JOIN exchanges e ON e.id = t.exchange_id AND e.user_id = t.user_id
-		WHERE t.is_running = ? AND e.account_key = ?`, true, accountKey).Scan(&count).Error
+		WHERE t.desired_state = ? AND e.account_key = ?`, TraderDesiredRunning, accountKey).Scan(&count).Error
 	return count, err
 }
 

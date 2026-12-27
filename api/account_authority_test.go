@@ -336,7 +336,7 @@ func TestStartTraderRevokesGrantWhenRunningStatePersistFails(t *testing.T) {
 
 	db := env.s.store.GormDB()
 	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:fail_mark_started", func(tx *gorm.DB) {
-		if updates, ok := tx.Statement.Dest.(map[string]interface{}); ok && updates["is_running"] == true {
+		if updates, ok := tx.Statement.Dest.(map[string]interface{}); ok && updates["desired_state"] == store.TraderDesiredRunning {
 			_ = tx.AddError(errors.New("disk full"))
 		}
 	}))

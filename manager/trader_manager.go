@@ -198,7 +198,7 @@ func revokeDetachedAuthority(authority *store.ExecutionAuthority, traderID, reas
 // markTraderStoppedIfRunning persists a stopped state for a trader that was
 // removed/skipped by the runtime because its model or exchange is unusable.
 func markTraderStoppedIfRunning(st *store.Store, traderCfg *store.Trader, reason string) {
-	if st == nil || traderCfg == nil || !traderCfg.IsRunning {
+	if st == nil || traderCfg == nil || traderCfg.DesiredState != store.TraderDesiredRunning {
 		return
 	}
 	if err := st.Trader().MarkStopped(traderCfg.UserID, traderCfg.ID, reason); err != nil {
@@ -267,7 +267,7 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 			if !loaded || instance == nil {
 				// A bound trader may have been removed while its model was
 				// disabled. Re-enabling the model must load it back in stopped
-				// state; the MarkStopped above already cleared IsRunning.
+				// state; the MarkStopped above already recorded the stop.
 				needsLoad = true
 				continue
 			}
@@ -654,10 +654,10 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	tm.traders[traderCfg.ID] = at
 	logger.Infof("✓ Trader '%s' (%s + %s/%s) loaded to memory", traderCfg.Name, aiModelCfg.Provider, exchangeCfg.ExchangeType, exchangeCfg.AccountName)
 
-	// Auto-start if trader was running before shutdown. Re-check the start gate:
-	// DB configuration can change while the trader is not in memory, and an
+	// Restore a trader that wants to run. Re-check the start gate: DB
+	// configuration can change while the trader is not in memory, and an
 	// auto-started blocked config would fail every decision cycle.
-	if traderCfg.IsRunning {
+	if traderCfg.DesiredState == store.TraderDesiredRunning {
 		// A4-03: include the trader's DB positions/orders (each position renders
 		// its own market block) so a restart gate cannot pass a prompt the first
 		// runtime cycle rejects.
@@ -682,6 +682,12 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 				_ = st.Trader().MarkStopped(traderCfg.UserID, traderCfg.ID, store.TraderStopReasonTokenGate+": "+gate.Reason)
 			}
 			return nil, nil
+		}
+		if st != nil {
+			if err := st.Trader().MarkRecovering(traderCfg.UserID, traderCfg.ID); err != nil {
+				logger.Warnf("%s ⚠️ Failed to record the recovering state: %v",
+					traderLogTag(traderCfg.ID, traderCfg.Name), err)
+			}
 		}
 		logger.Infof("%s 🔄 Trader was running before shutdown; restoring under a fresh execution epoch", traderLogTag(traderCfg.ID, traderCfg.Name))
 		return &restoreCandidate{cfg: traderCfg, at: at}, nil

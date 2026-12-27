@@ -1,9 +1,18 @@
-import type { ProtectionStatus } from './trading'
+import type {
+  ProtectionStatus,
+  TraderDesiredState,
+  TraderRuntimeStatus,
+} from './trading'
 
 export interface WorkspaceTraderSummary {
   trader_id: string
   trader_name: string
   is_running: boolean
+  desired_state?: TraderDesiredState
+  runtime_status?: TraderRuntimeStatus
+  reason?: string
+  run_id?: number
+  run_strategy_id?: string
   ai_model: string
   exchange_id: string
   exchange_name: string

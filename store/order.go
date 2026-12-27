@@ -37,6 +37,7 @@ type TraderOrder struct {
 	PriceProtect      bool    `gorm:"column:price_protect;default:false" json:"price_protect"`
 	OrderAction       string  `gorm:"column:order_action;default:''" json:"order_action"`
 	RelatedPositionID int64   `gorm:"column:related_position_id;default:0" json:"related_position_id"`
+	RunID             int64   `gorm:"column:run_id;not null;default:0" json:"run_id"`
 	CreatedAt         int64   `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
 	UpdatedAt         int64   `gorm:"column:updated_at" json:"updated_at"` // Unix milliseconds UTC
 	FilledAt          int64   `gorm:"column:filled_at" json:"filled_at"`   // Unix milliseconds UTC
@@ -132,6 +133,9 @@ func (s *OrderStore) InitTables() error {
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_orders_status ON trader_orders(status)`)
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_trader_id ON trader_fills(trader_id)`)
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_order_id ON trader_fills(order_id)`)
+			if err := s.db.Exec(`ALTER TABLE trader_orders ADD COLUMN IF NOT EXISTS run_id BIGINT NOT NULL DEFAULT 0`).Error; err != nil {
+				return fmt.Errorf("failed to add trader_orders.run_id column: %w", err)
+			}
 			return nil
 		}
 	}

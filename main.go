@@ -106,7 +106,7 @@ func main() {
 	// Create TraderManager
 	traderManager := manager.NewTraderManager()
 
-	// Load all traders from database to memory (may auto-start traders with IsRunning=true)
+	// Load all traders from database to memory (may auto-start traders whose desired_state is running)
 	if err := traderManager.LoadTradersFromStore(st); err != nil {
 		logger.Fatalf("❌ Failed to load traders: %v", err)
 	}
@@ -122,8 +122,8 @@ func main() {
 		logger.Info("  (No trader configurations, please create via Web interface)")
 	} else {
 		for _, t := range traders {
-			status := "❌ Stopped"
-			if t.IsRunning {
+			status := "⛔ " + t.DesiredState + "/" + t.RuntimeStatus
+			if t.Running() {
 				status = "✅ Running"
 			}
 			idShort := t.ID

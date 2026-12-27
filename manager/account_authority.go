@@ -326,6 +326,7 @@ func (tm *TraderManager) restoreIdentity(st *store.Store, candidate restoreCandi
 func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate, key string, restricted map[string]bool) error {
 	cfg, at := candidate.cfg, candidate.at
 	if restricted[key] {
+		persistRestricted(st, cfg, key, RestrictedMultipleDesiredRunning)
 		return nil
 	}
 	tm.execMu.Lock()
@@ -353,7 +354,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 			"account busy: held by trader "+current.TraderID)
 		return &ExecutionError{Code: ExecutionBusy, Err: fmt.Errorf("held by trader %s", current.TraderID)}
 	}
-	flagged, err := st.Trader().CountRunningByAccountKey(key)
+	flagged, err := st.Trader().CountDesiredRunningByAccountKey(key)
 	if err != nil {
 		return err
 	}
@@ -363,6 +364,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		if err := st.AccountExecution().Restrict(key, RestrictedMultipleDesiredRunning, &checked, openPositions); err != nil {
 			return err
 		}
+		persistRestricted(st, cfg, key, RestrictedMultipleDesiredRunning)
 		logger.Errorf("⛔ account %s: %d traders are flagged running; the account is restricted, nobody was started, new risk is paused", key, flagged)
 		return nil
 	}
@@ -371,6 +373,12 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		return err
 	}
 	authority := st.AccountExecution().Authority(grant)
+	// The batch is persisted before the loop runs. A failed persist hands the
+	// grant back, so a restored trader never runs without a recorded batch.
+	if err := st.Trader().MarkStarted(cfg.UserID, cfg.ID); err != nil {
+		_ = authority.Revoke("restore_persist_failed")
+		return err
+	}
 	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
 		bearer.SetExecutionAuthority(authority)
 	}
@@ -378,6 +386,18 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 	logger.Infof("%s 🔄 Auto-restored with account epoch %d", traderLogTag(cfg.ID, cfg.Name), grant.Epoch)
 	go tm.runGranted(st, cfg, at, authority)
 	return nil
+}
+
+// persistRestricted records on the trader row why its account is restricted, so
+// the workspace can show it and recovery can act on it. The desire is kept.
+func persistRestricted(st *store.Store, cfg *store.Trader, key, fallback string) {
+	reason := fallback
+	if row, err := st.AccountExecution().Get(key); err == nil && row != nil && row.RestrictedReason != "" {
+		reason = row.RestrictedReason
+	}
+	if err := st.Trader().MarkRestricted(cfg.UserID, cfg.ID, reason); err != nil {
+		logger.Warnf("⚠️ Failed to persist the restricted state for trader %s: %v", cfg.ID, err)
+	}
 }
 
 // runGranted runs a restored trader and revokes its exact grant when the loop returns.

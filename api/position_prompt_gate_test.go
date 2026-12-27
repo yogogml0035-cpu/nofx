@@ -334,7 +334,8 @@ func TestModelCapabilityCheckUsesPersistedPromptTokens(t *testing.T) {
 	bindTraderToStrategy352(t, s, "trader-unloaded", "big", "strategy-352")
 	require.NoError(t, s.store.GormDB().Model(&store.Trader{}).Where("id = ?", "trader-unloaded").
 		UpdateColumns(map[string]any{
-			"is_running":                true,
+			"desired_state":             store.TraderDesiredRunning,
+			"runtime_status":            store.TraderRuntimeRunning,
 			"last_prompt_input_tokens":  900_000,
 			"last_prompt_output_budget": 10_000,
 			"last_prompt_config_hash":   traderPromptConfigHash(t, s, "trader-unloaded"),
