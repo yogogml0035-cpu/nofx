@@ -18,6 +18,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"nofx/accountlock"
 	"nofx/crypto"
 	"nofx/manager"
 	"nofx/store"
@@ -317,7 +318,7 @@ func TestConcurrentStartAcrossProcessesLeavesOneRunner(t *testing.T) {
 	accountKey := store.DeriveAccountKey("gate", u.Host, "58000903")
 	fake.SetAccount("key-a", 58000903)
 	fake.SetAccount("key-b", 58000903)
-	// Both processes must have proven the account before either may race for the lock.
+	// Both processes are parked inside the identity proof, before either may race for the lock.
 	releaseA, reachedA := fake.HoldPositionsRead("key-a", 1)
 	releaseB, reachedB := fake.HoldPositionsRead("key-b", 1)
 	defer releaseA()
@@ -384,7 +385,7 @@ func TestConcurrentStartAcrossProcessesLeavesOneRunner(t *testing.T) {
 // dies abruptly the next process takes over only once the account state check
 // under the lock has completed.
 func TestCrashReleaseTakesOverOnlyAfterStateCheck(t *testing.T) {
-	fake, shared, _ := newProcessEnv(t)
+	fake, shared, lockDir := newProcessEnv(t)
 	fake.SetAccount("key-a", 58000903)
 	fake.SetAccount("key-b", 58000903)
 
@@ -393,7 +394,8 @@ func TestCrashReleaseTakesOverOnlyAfterStateCheck(t *testing.T) {
 	holderResult := holder.waitResult(5 * time.Second)
 	require.Equal(t, 200, holderResult.Status)
 	require.True(t, holderResult.Running)
-	require.Len(t, executionRowsIn(t, filepath.Join(holder.dir, "helper.db")), 1)
+	holderRows := executionRowsIn(t, filepath.Join(holder.dir, "helper.db"))
+	require.Len(t, holderRows, 1)
 
 	// The holder is alive: the account is busy for everyone else.
 	refused := startHelper(t, "start", shared, "challenger", "key-b", 58000903)
@@ -416,6 +418,10 @@ func TestCrashReleaseTakesOverOnlyAfterStateCheck(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the taker must reach the account state check")
 	}
+	// The state check runs under the account lock: while it is pending, the
+	// taker's hold must still refuse another acquirer.
+	_, lockErr := accountlock.Acquire(lockDir, holderRows[0].AccountKey)
+	require.ErrorIs(t, lockErr, accountlock.ErrBusy, "the taker must hold the account lock during its state check")
 	// Poll the helper's result file and row count through a bare connection:
 	// store.New would run migrations and take a write lock, holding up the
 	// very grant under test.
