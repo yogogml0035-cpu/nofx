@@ -160,3 +160,121 @@ func TestEachStepKindAcceptsAtMostApprovedCount(t *testing.T) {
 	}
 	assert.Equal(t, 4, caller.calls)
 }
+
+type callResult struct {
+	resp *mcp.LLMResponse
+	err  error
+}
+
+type sequencedCaller struct {
+	calls   int
+	results []callResult
+}
+
+func (c *sequencedCaller) CallWithRequestFull(*mcp.Request) (*mcp.LLMResponse, error) {
+	i := c.calls
+	c.calls++
+	if i >= len(c.results) {
+		return &mcp.LLMResponse{Content: "fallthrough"}, nil
+	}
+	return c.results[i].resp, c.results[i].err
+}
+
+func dialFailure() error {
+	return &CallError{Err: errors.New("dial tcp: connection refused"), Accepted: false}
+}
+
+func TestNotAcceptedStepRetryIsBoundedByConfiguredAttempts(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &sequencedCaller{results: []callResult{
+		{err: dialFailure()},
+		{resp: &mcp.LLMResponse{Content: "ok", FinishReason: "stop"}},
+	}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller, MaxStepAttempts: 2})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+
+	result, err := svc.RunStep(ctx, StepRequest{
+		TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("analyze")}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, caller.calls, "one proven-not-accepted retry is allowed")
+	assert.Equal(t, StepCompleted, result.Step.State)
+	assert.Equal(t, 2, result.Step.Attempts)
+
+	events, err := svc.PendingEvents(ctx, "task-1", 1, 0)
+	require.NoError(t, err)
+	var sawRetry, sawCompleted bool
+	for _, event := range events {
+		switch event.Type {
+		case EventStepRetry:
+			sawRetry = true
+		case EventStepCompleted:
+			sawCompleted = true
+		}
+	}
+	assert.True(t, sawRetry, "the retry decision must be durable")
+	assert.True(t, sawCompleted)
+
+	task, err := st.GetTask(ctx, "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskRunning, task.Status)
+	assert.Equal(t, 1, task.RoundsUsed)
+}
+
+func TestNotAcceptedStepRetryStopsAtConfiguredAttempts(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &sequencedCaller{results: []callResult{
+		{err: dialFailure()}, {err: dialFailure()}, {err: dialFailure()},
+	}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller, MaxStepAttempts: 2})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+
+	_, err = svc.RunStep(ctx, StepRequest{
+		TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("analyze")}},
+	})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrAcceptanceUnknown, "a proven-not-accepted failure must not be reported as unknown")
+	assert.Equal(t, 2, caller.calls, "the retry must stop at the configured attempts")
+
+	step, err := st.GetStep(ctx, "task-1", 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, StepFailed, step.State)
+	assert.Equal(t, 2, step.Attempts)
+	task, err := st.GetTask(ctx, "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskFailed, task.Status)
+}
+
+func TestNotAcceptedStepRetryIsDisabledAtOneAttempt(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &sequencedCaller{results: []callResult{{err: dialFailure()}}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller, MaxStepAttempts: 1})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+
+	_, err = svc.RunStep(ctx, StepRequest{
+		TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("analyze")}},
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, caller.calls, "a single-attempt configuration must not retry")
+	step, err := st.GetStep(ctx, "task-1", 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, StepFailed, step.State)
+}

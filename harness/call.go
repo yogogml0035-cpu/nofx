@@ -64,13 +64,12 @@ const (
 
 // StepRequest is one model call or tool step.
 type StepRequest struct {
-	TaskID     string
-	Attempt    int
-	StepNo     int
-	Kind       StepKind
-	Request    *mcp.Request
-	MaxAccepts int
-	OnChunk    func(string)
+	TaskID  string
+	Attempt int
+	StepNo  int
+	Kind    StepKind
+	Request *mcp.Request
+	OnChunk func(string)
 }
 
 // StepResult is the proven outcome of a step.
