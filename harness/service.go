@@ -453,8 +453,10 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}, now); err != nil {
 		return StepResult{}, err
 	}
-	if err := checkProcessOutputBudget(task.Budget.MaxTotalTokens); err != nil {
-		return StepResult{}, err
+	if s.caller == nil && s.newCaller != nil {
+		if err := checkProcessOutputBudget(task.Budget.MaxTotalTokens); err != nil {
+			return StepResult{}, err
+		}
 	}
 	caller, err := s.callerFor(ctx, task)
 	if err != nil {

@@ -124,22 +124,22 @@ func TestStepBindsApprovedOutputBudgetOnEveryProtocol(t *testing.T) {
 	}{
 		{
 			name:     "openai_chat_completions",
-			provider:  mcp.ProviderDeepSeek,
-			protocol:  mcp.APIProtocolOpenAIChatCompletions,
+			provider: mcp.ProviderDeepSeek,
+			protocol: mcp.APIProtocolOpenAIChatCompletions,
 			tokenKey: "max_tokens",
 			response: `{"id":"chat","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`,
 		},
 		{
 			name:     "openai_responses",
-			provider:  mcp.ProviderOpenAI,
-			protocol:  mcp.APIProtocolOpenAIResponses,
+			provider: mcp.ProviderOpenAI,
+			protocol: mcp.APIProtocolOpenAIResponses,
 			tokenKey: "max_output_tokens",
 			response: `{"id":"resp","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`,
 		},
 		{
 			name:     "anthropic_messages",
-			provider:  mcp.ProviderClaude,
-			protocol:  mcp.APIProtocolAnthropicMessages,
+			provider: mcp.ProviderClaude,
+			protocol: mcp.APIProtocolAnthropicMessages,
 			tokenKey: "max_tokens",
 			response: `{"id":"msg","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`,
 		},
@@ -203,9 +203,13 @@ func TestStepRejectsMismatchedLocalOutputBudgetBeforeUpstream(t *testing.T) {
 			Provider: mcp.ProviderDeepSeek, Model: "test-model", BaseURL: srv.URL,
 			APIKey: "test-key", Protocol: mcp.APIProtocolOpenAIChatCompletions,
 		}
-		caller, err := NewMCPModelCaller(cred, mcp.WithMaxTokens(approved), mcp.WithHTTPClient(srv.Client()))
-		require.NoError(t, err)
-		svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+		svc, err := NewService(ServiceConfig{
+			Store:   st,
+			Backend: &modelBackend{cred: cred},
+			NewCaller: func(c Credential, b Budget) (ModelCaller, error) {
+				return NewMCPModelCaller(c, mcp.WithMaxTokens(b.MaxTotalTokens), mcp.WithHTTPClient(srv.Client()))
+			},
+		})
 		require.NoError(t, err)
 		req := acceptRequest("task-1", "digest-a")
 		req.Budget = Budget{MaxRounds: 4, MaxToolCalls: 1, MaxTotalTokens: approved, WallTimeout: time.Hour}

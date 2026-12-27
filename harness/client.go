@@ -140,8 +140,8 @@ func verifiedBackendPeer(resp *http.Response) (Identity, error) {
 	}
 	if peer.Service != ServiceBackend {
 		return Identity{}, &ProtocolError{
-			Code: "SPOOFED_IDENTITY",
-			Message: fmt.Sprintf("harness: backend response peer %q is not %q", peer.Service, ServiceBackend),
+			Code:        "SPOOFED_IDENTITY",
+			Message:     fmt.Sprintf("harness: backend response peer %q is not %q", peer.Service, ServiceBackend),
 			Recoverable: true, Err: ErrSpoofedIdentity,
 		}
 	}
