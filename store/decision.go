@@ -35,6 +35,7 @@ type DecisionRecordDB struct {
 	AIRequestDurationMs int64     `gorm:"column:ai_request_duration_ms;default:0"`
 	ToolTraceJSON       string    `gorm:"column:tool_trace_json;default:'[]'"`
 	HarnessSummaryJSON  string    `gorm:"column:harness_summary_json;default:''"`
+	RunID               int64     `gorm:"column:run_id;not null;default:0"`
 	CreatedAt           time.Time `json:"created_at"`
 }
 
@@ -89,6 +90,7 @@ type DecisionRecord struct {
 	AccountState        AccountSnapshot    `json:"account_state"`
 	Positions           []PositionSnapshot `json:"positions"`
 	Decisions           []DecisionAction   `json:"decisions"`
+	RunID               int64              `json:"run_id"`
 }
 
 // AccountSnapshot account state snapshot
@@ -175,6 +177,9 @@ func (s *DecisionStore) initTables() error {
 			if err := s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS harness_summary_json TEXT DEFAULT ''`).Error; err != nil {
 				return fmt.Errorf("failed to add decision_records.harness_summary_json column: %w", err)
 			}
+			if err := s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS run_id BIGINT NOT NULL DEFAULT 0`).Error; err != nil {
+				return fmt.Errorf("failed to add decision_records.run_id column: %w", err)
+			}
 			return s.migrateDecisionActionIDs()
 		}
 	}
@@ -242,6 +247,7 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 		Success:             db.Success,
 		ErrorMessage:        db.ErrorMessage,
 		AIRequestDurationMs: db.AIRequestDurationMs,
+		RunID:               db.RunID,
 	}
 	json.Unmarshal([]byte(db.CandidateCoins), &record.CandidateCoins)
 	json.Unmarshal([]byte(db.ExecutionLog), &record.ExecutionLog)
@@ -304,6 +310,7 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 		AIRequestDurationMs: record.AIRequestDurationMs,
 		ToolTraceJSON:       toolTraceJSON,
 		HarnessSummaryJSON:  harnessSummaryJSON,
+		RunID:               record.RunID,
 	}
 
 	if err := s.db.Create(dbRecord).Error; err != nil {

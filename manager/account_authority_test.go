@@ -267,7 +267,11 @@ func TestRestoreRefusesUnprovenIdentity(t *testing.T) {
 		assertNotRunning(t, tm, "trader-a")
 		row, err := env.st.Trader().GetByID("trader-a")
 		require.NoError(t, err)
-		assert.True(t, row.IsRunning, "the user's intent is kept; nothing claims it runs")
+		// Ticket 05: the intent lives in desired_state; the runtime is recovering
+		// (C3d) and nothing claims the batch is running.
+		assert.Equal(t, store.TraderDesiredRunning, row.DesiredState, "the user's intent is kept")
+		assert.Equal(t, store.TraderRuntimeRecovering, row.RuntimeStatus)
+		assert.False(t, row.Running(), "nothing claims it runs")
 		ungranted, err := env.st.AccountExecution().Get(env.key("58000903"))
 		require.NoError(t, err)
 		assert.Nil(t, ungranted)
