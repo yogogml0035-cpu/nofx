@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -172,6 +173,58 @@ func TestAgentTaskCancelMarksBeforeTerminalAndFencesCompletion(t *testing.T) {
 	assert.Equal(t, AgentTaskCancelled, final.Status)
 	assert.Equal(t, AgentTaskReasonCancelled, final.TerminalReason)
 	assert.True(t, final.CancelRequested)
+}
+
+func TestAgentTaskConcurrentCancelReportsPendingTruthfully(t *testing.T) {
+	st, _ := newAgentTaskTestStore(t)
+	tasks := st.AgentTask()
+	ctx := context.Background()
+
+	for i := 0; i < 50; i++ {
+		id := fmt.Sprintf("task-cancel-race-%d", i)
+		_, created, err := tasks.CreateTask(ctx, agentTaskCreateRequest(id, "user-a", "req-"+id, "digest-"+id))
+		require.NoError(t, err)
+		require.True(t, created)
+		_, err = tasks.MarkRunning(ctx, id)
+		require.NoError(t, err)
+
+		start := make(chan struct{})
+		results := make(chan CancelAgentTaskResult, 2)
+		var wg sync.WaitGroup
+		for j := 0; j < 2; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				result, err := tasks.RequestCancel(ctx, "user-a", AgentTaskChannelWeb, id)
+				if err != nil {
+					t.Errorf("concurrent cancel: %v", err)
+					return
+				}
+				results <- result
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+
+		marked, pending := 0, 0
+		for result := range results {
+			if result.Marked {
+				marked++
+			}
+			if result.Pending {
+				pending++
+			}
+		}
+		assert.Equal(t, 1, marked, "iteration %d: exactly one caller may win the mark", i)
+		assert.Equal(t, 2, pending, "iteration %d: both callers must report the still-pending cancel", i)
+
+		task, err := tasks.GetTask(ctx, id)
+		require.NoError(t, err)
+		assert.True(t, task.CancelRequested, "iteration %d", i)
+		assert.Nil(t, task.TerminalCommittedAt, "iteration %d", i)
+	}
 }
 
 func TestAgentTaskEventSeqIsContiguousAndResendIsIdempotent(t *testing.T) {
