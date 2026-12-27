@@ -545,6 +545,10 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		classified := ClassifyCallError(callErr)
 		canRetry := classified != nil && !classified.Accepted && !classified.Unknown && step.Attempts < s.maxStepAttempts
 		if canRetry {
+			status, stopErr := s.retryForbidden(ctx, task)
+			if stopErr != nil {
+				return s.stopBeforeRetry(ctx, task, step, callErr, status, stopErr)
+			}
 			step.State = StepRetrying
 			step.NotAccepted = true
 			step.ErrorText = redactErrorText(callErr)
@@ -590,6 +594,62 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		})
 		return StepResult{Step: step}, redactError(callErr)
 	}
+}
+
+// retryForbidden re-checks the caller context, the durable task state and the
+// budget before any paid retry. A non-empty status is the state to record when
+// the retry stops.
+func (s *Service) retryForbidden(ctx context.Context, task Task) (TaskStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	latest, err := s.store.GetTask(ctx, task.ID)
+	if err != nil {
+		return "", err
+	}
+	if latest.Attempt != task.Attempt {
+		return "", ErrStepConflict
+	}
+	if latest.TerminalState.Terminal() || latest.Status.Terminal() || latest.CancelRequested || latest.Cleared {
+		return "", ErrActionNotExecutable
+	}
+	now := s.now().UTC()
+	if !latest.Deadline.After(now) {
+		return TaskInterrupted, ErrActionNotExecutable
+	}
+	if err := latest.Budget.CheckModelStep(BudgetUsage{
+		Rounds: latest.RoundsUsed, ToolCalls: latest.ToolsUsed, Tokens: latest.TokensUsed, StartedAt: latest.CreatedAt,
+	}, now); err != nil {
+		return TaskInterrupted, err
+	}
+	return "", nil
+}
+
+// stopBeforeRetry records the failed step without another upstream call. The
+// task keeps its cancel/clear state; deadline and budget exhaustion become
+// interrupted. The latest task is reloaded so consumed budget is preserved.
+func (s *Service) stopBeforeRetry(ctx context.Context, task Task, step Step, callErr error, status TaskStatus, reason error) (StepResult, error) {
+	step.State = StepFailed
+	step.NotAccepted = true
+	step.ErrorText = redactErrorText(callErr)
+	if reason != nil {
+		step.ErrorText = strings.TrimSpace(step.ErrorText + "; retry stopped: " + redactErrorText(reason))
+	}
+	step.UpdatedAt = s.now().UTC()
+	if err := s.store.UpdateStep(ctx, step); err != nil {
+		return StepResult{Step: step}, err
+	}
+	if latest, err := s.store.GetTask(ctx, task.ID); err == nil {
+		task = latest
+	}
+	if status != "" {
+		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, status)
+	}
+	_, _ = s.store.AppendEvent(ctx, Event{
+		TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
+		Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": step.ErrorText}),
+	})
+	return StepResult{Step: step}, reason
 }
 
 func (s *Service) callerFor(ctx context.Context, task Task) (ModelCaller, error) {
