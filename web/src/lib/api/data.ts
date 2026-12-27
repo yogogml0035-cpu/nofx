@@ -1,4 +1,6 @@
 import type {
+  MarketReference,
+  MarketReferenceKey,
   SystemStatus,
   AccountInfo,
   Position,
@@ -95,7 +97,84 @@ export interface LiquidationsResponse {
   updated_at?: string
 }
 
+export interface MacroIndicatorValue {
+  value: number
+  unit?: string
+  reference?: string
+  trend?: string
+}
+
+export interface MacroEvent {
+  event_name: string
+  event_type?: string
+  event_date: string
+  event_time?: string
+  status?: string
+  days_away?: number
+  imminent?: boolean
+}
+
+export interface MacroContext {
+  snapshot_time?: string
+  fed_funds_rate?: MacroIndicatorValue
+  cpi?: MacroIndicatorValue
+  unemployment_rate?: MacroIndicatorValue
+  nonfarm_payroll?: MacroIndicatorValue
+  gdp_growth?: MacroIndicatorValue
+  upcoming_events?: MacroEvent[]
+  has_imminent_event?: boolean
+}
+
+export interface ExchangeReserves {
+  exchange: string
+  asset: string
+  reserve_amount?: number
+  change_24h?: number
+  change_24h_pct?: number
+  change_7d_pct?: number
+  change_30d_pct?: number
+  reserve_ratio?: number
+  flow_bias?: string
+  updated_at?: string
+}
+
+export interface HotTopic {
+  topic_key: string
+  direction?: string
+  summary: string
+  influence_score?: number
+  sentiment_score?: number
+  post_count?: number
+  engagement_sum?: number
+  platforms?: string[]
+}
+
+export interface MentionBurst {
+  coin: string
+  window?: string
+  is_burst: boolean
+  current_mentions: number
+  previous_mentions: number
+  growth_rate: number
+  sentiment_direction?: string
+  platforms?: Array<{
+    platform: string
+    current_mentions: number
+    growth_rate: number
+    sentiment_score?: number
+  }>
+}
+
 export const dataApi = {
+  async getMarketReference(key: MarketReferenceKey): Promise<MarketReference> {
+    const result = await httpClient.get<MarketReference>(
+      `${API_BASE}/market/references/${key}`
+    )
+    if (!result.success || !result.data)
+      throw new Error('Failed to fetch market reference')
+    return result.data
+  },
+
   async getSymbols(exchange = 'gate'): Promise<SymbolListResponse> {
     const result = await httpClient.get<SymbolListResponse>(
       `${API_BASE}/symbols?exchange=${encodeURIComponent(exchange)}`
