@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -25,16 +26,16 @@ func (s *Server) registerHarnessInternalRoutes() {
 		c.Next()
 	})
 	h.RegisterRoutes(internal)
-	s.startHarnessTLSListener()
 }
 
 // startHarnessTLSListener serves the same router over mutual TLS when the
-// deployment configures a listener. It is the backend half of the Harness
-// protocol; the plain HTTP listener keeps serving the frontend proxy.
-func (s *Server) startHarnessTLSListener() {
+// deployment configures a listener. It returns nil when unset, so no listener,
+// goroutine or log is created. It is the backend half of the Harness protocol;
+// the plain HTTP listener keeps serving the frontend proxy.
+func (s *Server) startHarnessTLSListener() error {
 	addr := strings.TrimSpace(os.Getenv("NOFX_HARNESS_TLS_LISTEN_ADDR"))
 	if addr == "" {
-		return
+		return nil
 	}
 	tlsCfg, err := harness.TLSConfig{
 		CertFile: os.Getenv("NOFX_HARNESS_CERT_FILE"),
@@ -42,19 +43,19 @@ func (s *Server) startHarnessTLSListener() {
 		CAFile:   os.Getenv("NOFX_HARNESS_CA_FILE"),
 	}.ServerTLSConfig()
 	if err != nil {
-		logger.Errorf("[harness] TLS listener config invalid: %v", err)
-		return
+		return fmt.Errorf("harness TLS listener config invalid: %w", err)
 	}
 	ln, err := harness.NewListener(addr, tlsCfg)
 	if err != nil {
-		logger.Errorf("[harness] TLS listener %s failed: %v", addr, err)
-		return
+		return fmt.Errorf("harness TLS listener %s failed: %w", addr, err)
 	}
 	srv := &http.Server{Handler: s.router}
+	s.harnessServer = srv
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Errorf("[harness] TLS listener stopped: %v", err)
 		}
 	}()
 	logger.Infof("[harness] mTLS internal protocol listening on %s", addr)
+	return nil
 }
