@@ -3,6 +3,8 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"testing"
@@ -41,7 +43,12 @@ func newAuthorityEnv(t *testing.T) *authorityEnv {
 	st, err := store.New(filepath.Join(t.TempDir(), "authority.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.AIModel().Create(authorityUser, authorityModel, "Model A", "openai", true, "sk-test", ""))
+	modelFake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"resp_test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"decision\":[]}"}]}]}`))
+	}))
+	t.Cleanup(modelFake.Close)
+	require.NoError(t, st.AIModel().Create(authorityUser, authorityModel, "Model A", "openai", true, "sk-test", modelFake.URL+"/v1"))
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", authorityModel).
 		UpdateColumns(map[string]any{"context_window": 1_000_000, "max_output_tokens": 65_536}).Error)
 	cfg := store.GetDefaultStrategyConfig("zh")

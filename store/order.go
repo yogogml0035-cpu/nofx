@@ -39,7 +39,8 @@ type TraderOrder struct {
 	RelatedPositionID int64   `gorm:"column:related_position_id;default:0" json:"related_position_id"`
 	RunID             int64   `gorm:"column:run_id;not null;default:0" json:"run_id"`
 	// StrategyVersion is the adopted strategy revision of the run batch that
-	// placed this order intent. Loop wiring stamps it; the store only carries it.
+	// placed this order intent. No production path writes this column or
+	// run_id; 10/13/15/19 wire the order writers. The store only carries them.
 	StrategyVersion int64 `gorm:"column:strategy_version;not null;default:0" json:"strategy_version"`
 	CreatedAt       int64 `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
 	UpdatedAt       int64 `gorm:"column:updated_at" json:"updated_at"` // Unix milliseconds UTC

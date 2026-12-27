@@ -278,22 +278,26 @@ func (s *Server) strategyAffectedTraders(userID, strategyID, latestConfig string
 	if len(traders) == 0 {
 		return affected, nil
 	}
-	versions := make([]int64, 0, len(traders))
-	seen := make(map[int64]bool, len(traders))
+	// A trader runs the snapshot its own run reference adopted, which can be
+	// another strategy after a copy switched its pending binding (AC-09).
+	byStrategy := make(map[string][]int64)
 	for _, trader := range traders {
-		if trader.RunStrategyVersion > 0 && !seen[trader.RunStrategyVersion] {
-			seen[trader.RunStrategyVersion] = true
-			versions = append(versions, trader.RunStrategyVersion)
+		if trader.RunStrategyVersion > 0 {
+			byStrategy[trader.RunStrategyID] = append(byStrategy[trader.RunStrategyID], trader.RunStrategyVersion)
 		}
 	}
-	snapshots, err := s.store.Strategy().RunSnapshots(userID, strategyID, versions)
-	if err != nil {
-		return nil, err
+	snapshots := make(map[string]map[int64]*store.StrategyRunSnapshot, len(byStrategy))
+	for runStrategyID, versions := range byStrategy {
+		rows, err := s.store.Strategy().RunSnapshots(userID, runStrategyID, versions)
+		if err != nil {
+			return nil, err
+		}
+		snapshots[runStrategyID] = rows
 	}
 	for _, trader := range traders {
 		pending := false
 		if trader.RunStrategyVersion > 0 {
-			snapshot := snapshots[trader.RunStrategyVersion]
+			snapshot := snapshots[trader.RunStrategyID][trader.RunStrategyVersion]
 			// A missing snapshot cannot prove the running content, so the
 			// latest save is reported as pending rather than silently equal.
 			pending = snapshot == nil || !store.EqualStrategyConfigs(snapshot.Config, latestConfig)

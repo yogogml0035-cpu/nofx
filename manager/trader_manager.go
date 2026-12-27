@@ -304,7 +304,8 @@ func (tm *TraderManager) LoadUserTradersFromStore(st *store.Store, userID string
 // AdoptUserTraderFromStore loads one trader on the last saved version of its
 // strategy, pins that version as its run snapshot and returns the instance.
 // It is the only load that adopts a new version; the caller persists the batch
-// with the returned reference. Other traders of the user are restored as usual.
+// with the returned reference. Other traders of the user are loaded into
+// memory but not restored; their restore candidates are discarded.
 func (tm *TraderManager) AdoptUserTraderFromStore(st *store.Store, userID, traderID string) (*trader.AutoTrader, error) {
 	tm.RemoveTrader(traderID)
 	if _, err := tm.loadUserTraders(st, userID, traderID); err != nil {
