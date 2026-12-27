@@ -31,6 +31,7 @@ func TestStrategyVersionMigrationPostgres(t *testing.T) {
 	require.NoError(t, st.GormDB().Exec("ALTER TABLE strategies DROP COLUMN IF EXISTS version").Error)
 	require.NoError(t, st.GormDB().Exec("ALTER TABLE traders DROP COLUMN IF EXISTS run_strategy_version").Error)
 	require.NoError(t, st.GormDB().Exec("DELETE FROM strategies WHERE id = ?", "strategy-pg-legacy").Error)
+	require.NoError(t, st.GormDB().Exec("DELETE FROM traders WHERE id = ?", "trader-pg-legacy").Error)
 	require.NoError(t, st.GormDB().Exec(`INSERT INTO strategies (id, user_id, name, description, is_active, is_default, config, created_at, updated_at)
 		VALUES ('strategy-pg-legacy', 'user-pg', 'legacy', '', false, false, ?, now(), now())`,
 		strategyConfigJSON(t, "BTCUSDT")).Error)
