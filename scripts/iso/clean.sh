@@ -12,7 +12,8 @@ case "$PROJECT" in
 esac
 
 standing_ids() {
-	docker ps --format '{{.ID}} {{.Names}}' | awk '$2 ~ /^nofx-/ && $2 !~ /^nofx-iso-/ {print}'
+	docker ps --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}}' \
+		| awk '$2 ~ /^nofx-/ && $3 !~ /^nofx-iso-/ {print}'
 }
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -65,8 +66,8 @@ if [ "$BEFORE" != "$AFTER" ]; then
 fi
 
 if [ "${1:-}" = "--purge" ]; then
-	rm -rf "$DATA_DIR" "$HARNESS_DIR" "$LOG_DIR" "$CERT_DIR"
-	rm -f "$TICKET_DIR/backend.env" "$TICKET_DIR/harness.env" "$TICKET_DIR/secrets.env" "$TICKET_DIR/postgres-init.sql" "$TICKET_DIR/token"
+	rm -rf "$DATA_DIR" "$PEER_DATA_DIR" "$HARNESS_DIR" "$LOG_DIR" "$CERT_DIR" "$EXEC_DIR"
+	rm -f "$TICKET_DIR/backend.env" "$TICKET_DIR/backend-peer.env" "$TICKET_DIR/harness.env" "$TICKET_DIR/secrets.env" "$TICKET_DIR/postgres-init.sql" "$TICKET_DIR/token"
 	echo "iso: purged data, certificates and generated env files from $TICKET_DIR"
 fi
 

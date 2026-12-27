@@ -1,0 +1,78 @@
+# Rendered by scripts/deploy from docker/deploy/main-compose.yml.
+# Target: <main>/.nofx-local/compose.yml. Do not edit the rendered file by hand.
+name: nofx
+
+services:
+  nofx:
+    image: {{.BackendImage}}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file:
+      - {{.EnvFile}}
+    environment:
+      - TZ={{.Timezone}}
+      - NOFX_DEPLOYMENT_ID={{.MainDeploymentID}}
+      - NOFX_EXECUTION_VOLUME=/execution
+      - NOFX_HARNESS_TLS_LISTEN_ADDR=0.0.0.0:8788
+      - NOFX_HARNESS_CERT_FILE=/certs/backend.crt
+      - NOFX_HARNESS_KEY_FILE=/certs/backend.key
+      - NOFX_HARNESS_CA_FILE=/certs/ca.crt
+    volumes:
+      - {{.EnvFile}}:/app/.env:ro
+      - {{.MainDataDir}}:/app/data
+      - {{.CertDir}}:/certs:ro
+      - {{.LockVolume}}:/execution
+    networks:
+      - nofx-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  frontend:
+    image: {{.FrontendImage}}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:{{.MainPort}}:80"
+    networks:
+      - nofx-network
+    depends_on:
+      - nofx
+
+  harness:
+    image: {{.HarnessImage}}
+    entrypoint: ["/app/harness"]
+    restart: unless-stopped
+    environment:
+      - HARNESS_LISTEN_ADDR=0.0.0.0:8787
+      - HARNESS_DB_PATH=/data/harness.db
+      - HARNESS_CERT_FILE=/certs/harness.crt
+      - HARNESS_KEY_FILE=/certs/harness.key
+      - HARNESS_CA_FILE=/certs/ca.crt
+      - HARNESS_SERVER_NAME=nofx
+      - HARNESS_BACKEND_URL=https://nofx:8788
+    volumes:
+      - {{.HarnessDataVolume}}:/data
+      - {{.CertDir}}:/certs:ro
+    networks:
+      - nofx-network
+    depends_on:
+      - nofx
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/backend.crt", "--key", "/certs/backend.key", "--cacert", "/certs/ca.crt", "https://harness:8787/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+networks:
+  nofx-network:
+    driver: bridge
+
+volumes:
+  {{.HarnessDataVolume}}:
+    external: true
+  {{.LockVolume}}:
+    external: true
