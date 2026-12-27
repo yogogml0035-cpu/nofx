@@ -1799,7 +1799,7 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 			}
 			switch choices[position.LifecycleID] {
 			case handoverTakeOver:
-				if read.MarkPrice <= 0 || nowMs-read.MarkTime > handoverMarkMaxStalenessMs {
+				if !handoverMarkUsable(read.MarkPrice, read.MarkTime, nowMs) {
 					outcome.Unattributed = append(outcome.Unattributed, lifecycle.ID)
 					continue
 				}
@@ -1976,6 +1976,13 @@ func resolveHandoverChoices(snapshot *startContextSnapshot, decisions []startCon
 		stops[position.LifecycleID] = decision.StopLoss
 	}
 	return choices, stops, nil
+}
+
+// handoverMarkUsable reports whether a mark may anchor a handover: it must
+// exist and be no older than the confirmed staleness bound. A missing or stale
+// mark leaves the position unattributed; a segment is never fabricated.
+func handoverMarkUsable(markPrice float64, markTime, nowMs int64) bool {
+	return markPrice > 0 && markTime > 0 && nowMs-markTime <= handoverMarkMaxStalenessMs
 }
 
 func findContextPosition(snapshot *startContextSnapshot, lifecycleID string) (startContextPosition, bool) {

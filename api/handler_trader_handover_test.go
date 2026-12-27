@@ -579,6 +579,16 @@ func TestPendingOrdersLimitTheScope(t *testing.T) {
 	})
 }
 
+// AC-02: a handover mark must exist and be no older than 30 seconds.
+func TestHandoverMarkStaleness(t *testing.T) {
+	now := time.Now().UnixMilli()
+	assert.True(t, handoverMarkUsable(50100, now, now))
+	assert.True(t, handoverMarkUsable(50100, now-30_000, now))
+	assert.False(t, handoverMarkUsable(50100, now-30_001, now), "a stale mark is not used")
+	assert.False(t, handoverMarkUsable(0, now, now), "a missing mark is not used")
+	assert.False(t, handoverMarkUsable(50100, 0, now), "an unknown mark time is not used")
+}
+
 // AC-12: a timed no-touch survives a re-read, can be lifted early, and the
 // lift bumps the revision so an old plan never revives.
 func TestPositionManagementNoTouchAndLift(t *testing.T) {
