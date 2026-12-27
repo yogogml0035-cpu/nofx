@@ -65,3 +65,14 @@ func TestAcceptTaskSameDigestReturnsOriginalAndDifferentDigestConflicts(t *testi
 	assert.Equal(t, "digest-a", after.Digest)
 	assert.Equal(t, TaskAccepted, after.Status)
 }
+
+func TestAcceptRejectsMalformedInputWithoutPersisting(t *testing.T) {
+	svc, st := newTestService(t)
+	req := acceptRequest("task-1", "digest-a")
+	req.Input = json.RawMessage(`{"prompt":`)
+	_, err := svc.Accept(context.Background(), req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "valid JSON")
+	_, err = st.GetTask(context.Background(), "task-1")
+	require.ErrorIs(t, err, ErrTaskNotFound)
+}

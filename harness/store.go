@@ -413,6 +413,9 @@ func (s *Store) BeginStep(ctx context.Context, step Step) (Step, StepStart, erro
 	if err != nil {
 		return Step{}, StepStartUnknown, err
 	}
+	if existing.RequestDigest != "" && step.RequestDigest != "" && existing.RequestDigest != step.RequestDigest {
+		return existing, StepStartUnknown, ErrStepConflict
+	}
 	switch existing.State {
 	case StepCompleted:
 		return existing, StepStartReplay, nil

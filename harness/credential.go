@@ -97,7 +97,7 @@ type CredentialRequest struct {
 // CredentialProvider is the backend boundary. The backend re-authorizes the
 // stored task identity before issuing anything.
 type CredentialProvider interface {
-	IssueCredential(ctx context.Context, req CredentialRequest) (Credential, error)
+	IssueCredential(ctx context.Context, role TaskRole, req CredentialRequest) (Credential, error)
 }
 
 // CredentialCache keeps model credentials in memory only. A new process starts

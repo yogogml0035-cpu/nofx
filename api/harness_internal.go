@@ -267,7 +267,8 @@ func (h *HarnessInternalHandler) HandleCredentialIssue(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
 		return
 	}
-	if task.Attempt != req.Attempt || task.Status.Terminal() || task.CancelRequested || task.Cleared {
+	if task.Attempt != req.Attempt || task.Status.Terminal() || task.CancelRequested || task.Cleared ||
+		!task.Deadline.After(time.Now()) {
 		c.JSON(http.StatusConflict, gin.H{"error": "task is not executable"})
 		return
 	}

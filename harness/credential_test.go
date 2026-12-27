@@ -21,7 +21,7 @@ type fakeCredentialProvider struct {
 	cred  Credential
 }
 
-func (p *fakeCredentialProvider) IssueCredential(context.Context, CredentialRequest) (Credential, error) {
+func (p *fakeCredentialProvider) IssueCredential(context.Context, TaskRole, CredentialRequest) (Credential, error) {
 	p.calls++
 	return p.cred, nil
 }

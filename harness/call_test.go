@@ -278,3 +278,36 @@ func TestNotAcceptedStepRetryIsDisabledAtOneAttempt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StepFailed, step.State)
 }
+
+func TestStepWithChangedRequestConflictsInsteadOfReplaying(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &countingCaller{resp: &mcp.LLMResponse{Content: "first", FinishReason: "stop"}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+
+	first, err := svc.RunStep(ctx, StepRequest{
+		TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("first request")}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "first", first.Response.Content)
+
+	caller.resp = &mcp.LLMResponse{Content: "second", FinishReason: "stop"}
+	_, err = svc.RunStep(ctx, StepRequest{
+		TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("changed request")}},
+	})
+	require.ErrorIs(t, err, ErrStepConflict)
+	assert.Equal(t, 1, caller.calls, "a changed request must not reach upstream")
+
+	step, err := st.GetStep(ctx, "task-1", 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, StepCompleted, step.State)
+	require.NotNil(t, step.Result)
+	assert.Equal(t, "first", step.Result.Content, "the proven step result must not be overwritten")
+}

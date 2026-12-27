@@ -56,7 +56,7 @@ var (
 
 // BackendClient is the Harness-to-backend protocol client.
 type BackendClient interface {
-	ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult, error)
-	IssueCredential(ctx context.Context, req CredentialRequest) (Credential, error)
-	ReturnEvent(ctx context.Context, event Event) error
+	ExecuteTool(ctx context.Context, role TaskRole, req ToolRequest) (ToolResult, error)
+	IssueCredential(ctx context.Context, role TaskRole, req CredentialRequest) (Credential, error)
+	ReturnEvent(ctx context.Context, role TaskRole, event Event) error
 }

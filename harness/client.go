@@ -37,27 +37,27 @@ func NewClient(baseURL string, cfg *tls.Config) *Client {
 }
 
 // ExecuteTool sends one tool execution request.
-func (c *Client) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult, error) {
+func (c *Client) ExecuteTool(ctx context.Context, role TaskRole, req ToolRequest) (ToolResult, error) {
 	var out ToolResult
 	err := c.call(ctx, "/api/internal/harness/tools/execute", MsgToolExecute, Envelope{
-		TaskID: req.TaskID, Attempt: req.Attempt, Payload: mustJSON(req),
+		TaskID: req.TaskID, Attempt: req.Attempt, Role: role, Payload: mustJSON(req),
 	}, MsgToolResult, &out)
 	return out, err
 }
 
 // IssueCredential sends one credential issue request.
-func (c *Client) IssueCredential(ctx context.Context, req CredentialRequest) (Credential, error) {
+func (c *Client) IssueCredential(ctx context.Context, role TaskRole, req CredentialRequest) (Credential, error) {
 	var out Credential
 	err := c.call(ctx, "/api/internal/harness/credentials/issue", MsgCredentialIssue, Envelope{
-		TaskID: req.TaskID, Attempt: req.Attempt, Payload: mustJSON(req),
+		TaskID: req.TaskID, Attempt: req.Attempt, Role: role, Payload: mustJSON(req),
 	}, MsgCredential, &out)
 	return out, err
 }
 
 // ReturnEvent sends one durable progress event to the backend.
-func (c *Client) ReturnEvent(ctx context.Context, event Event) error {
+func (c *Client) ReturnEvent(ctx context.Context, role TaskRole, event Event) error {
 	return c.call(ctx, "/api/internal/harness/events", MsgEventReturn, Envelope{
-		TaskID: event.TaskID, Attempt: event.Attempt, Payload: mustJSON(event),
+		TaskID: event.TaskID, Attempt: event.Attempt, Role: role, Payload: mustJSON(event),
 	}, MsgEventAck, nil)
 }
 

@@ -209,7 +209,8 @@ func TestHarnessClientSpeaksBackendProtocol(t *testing.T) {
 	h := env.handler(fixedIdentity(harness.Identity{Service: harness.ServiceHarness}))
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	h.RegisterRoutes(router)
+	group := router.Group("/api/internal/harness")
+	h.RegisterRoutes(group)
 	srv := httptest.NewServer(router)
 	defer srv.Close()
 
@@ -223,7 +224,7 @@ func TestHarnessClientSpeaksBackendProtocol(t *testing.T) {
 
 	client := harness.NewClient(srv.URL, nil)
 	client.Identity = harness.Identity{Service: harness.ServiceBackend}
-	result, err := client.ExecuteTool(context.Background(), harness.ToolRequest{
+	result, err := client.ExecuteTool(context.Background(), harness.RoleAssistant, harness.ToolRequest{
 		TaskID: "task-1", Attempt: 1, CallID: "call-1", Name: "get_positions",
 		Params: json.RawMessage(`{"symbol":"BTCUSDT"}`),
 	})
@@ -231,12 +232,31 @@ func TestHarnessClientSpeaksBackendProtocol(t *testing.T) {
 	assert.True(t, result.OK)
 	assert.Equal(t, "user-1", env.tools.identity.Subject)
 
-	cred, err := client.IssueCredential(context.Background(), harness.CredentialRequest{TaskID: "task-1", Attempt: 1})
+	cred, err := client.IssueCredential(context.Background(), harness.RoleAssistant, harness.CredentialRequest{TaskID: "task-1", Attempt: 1})
 	require.NoError(t, err)
 	assert.Equal(t, "sk-backend", cred.APIKey)
 
-	require.NoError(t, client.ReturnEvent(context.Background(), harness.Event{
+	require.NoError(t, client.ReturnEvent(context.Background(), harness.RoleAssistant, harness.Event{
 		TaskID: "task-1", Attempt: 1, Seq: 1, Type: "progress", Payload: json.RawMessage(`{"n":1}`),
 	}))
 	require.Len(t, env.events.events, 1)
+}
+
+func TestHarnessCredentialIssueRejectsExpiredTask(t *testing.T) {
+	env := newHarnessTestEnv()
+	backendPeer := env.handler(fixedIdentity(harness.Identity{Service: harness.ServiceBackend}))
+	rec := doHarnessJSON(t, backendPeer, http.MethodPost, "/tasks", harnessTaskRegistration())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	stored, err := env.tasks.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	stored.Deadline = time.Now().Add(-time.Hour)
+	require.NoError(t, env.tasks.PutTask(context.Background(), stored))
+
+	harnessPeer := env.handler(fixedIdentity(harness.Identity{Service: harness.ServiceHarness}))
+	rec = doHarnessJSON(t, harnessPeer, http.MethodPost, "/credentials/issue",
+		harnessEnvelope(harness.MsgCredentialIssue, "task-1", 1, harness.RoleAssistant,
+			harness.CredentialRequest{TaskID: "task-1", Attempt: 1}))
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Zero(t, env.creds.calls, "an expired task must not receive a credential")
 }

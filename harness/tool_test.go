@@ -20,17 +20,17 @@ type fakeBackend struct {
 	err      error
 }
 
-func (b *fakeBackend) ExecuteTool(_ context.Context, req ToolRequest) (ToolResult, error) {
+func (b *fakeBackend) ExecuteTool(_ context.Context, _ TaskRole, req ToolRequest) (ToolResult, error) {
 	b.grants++
 	b.requests = append(b.requests, req)
 	return b.result, b.err
 }
 
-func (b *fakeBackend) IssueCredential(context.Context, CredentialRequest) (Credential, error) {
+func (b *fakeBackend) IssueCredential(context.Context, TaskRole, CredentialRequest) (Credential, error) {
 	return Credential{}, errors.New("not used")
 }
 
-func (b *fakeBackend) ReturnEvent(context.Context, Event) error { return nil }
+func (b *fakeBackend) ReturnEvent(context.Context, TaskRole, Event) error { return nil }
 
 func TestSameToolCallIDReturnsProvenResultWithoutSecondGrant(t *testing.T) {
 	svc, _ := newTestService(t)

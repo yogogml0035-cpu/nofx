@@ -106,3 +106,47 @@ func TestClearExpiredAndUnauthorizedActionsNeverExecute(t *testing.T) {
 	require.ErrorIs(t, err, ErrActionNotExecutable)
 	assert.Zero(t, caller.calls)
 }
+
+func TestCancelAndClearAreNoOpsAfterFailure(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &sequencedCaller{results: []callResult{{err: dialFailure()}}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller, MaxStepAttempts: 1})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+	_, err = svc.RunStep(ctx, StepRequest{
+		TaskID: "task-1", Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: []mcp.Message{mcp.NewUserMessage("analyze")}},
+	})
+	require.Error(t, err)
+	task, err := st.GetTask(ctx, "task-1")
+	require.NoError(t, err)
+	require.Equal(t, TaskFailed, task.Status)
+
+	cancel, err := svc.Cancel(ctx, CancelRequest{TaskID: "task-1", Attempt: 1})
+	require.NoError(t, err)
+	assert.False(t, cancel.Marked, "a failed task must not be marked cancelled")
+	clear, err := svc.Clear(ctx, CancelRequest{TaskID: "task-1", Attempt: 1})
+	require.NoError(t, err)
+	assert.False(t, clear.Marked, "a failed task must not be marked cleared")
+
+	events, err := svc.PendingEvents(ctx, "task-1", 1, 0)
+	require.NoError(t, err)
+	for _, event := range events {
+		assert.NotEqual(t, EventCancelRequested, event.Type)
+		assert.NotEqual(t, EventCleared, event.Type)
+	}
+
+	committed, err := svc.CommitTerminal(ctx, "task-1", 1, TaskFailed)
+	require.NoError(t, err)
+	assert.True(t, committed)
+	committed, err = svc.CommitTerminal(ctx, "task-1", 1, TaskCancelled)
+	require.NoError(t, err)
+	assert.False(t, committed, "terminal state must commit exactly once")
+	task, err = st.GetTask(ctx, "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskFailed, task.TerminalState)
+}

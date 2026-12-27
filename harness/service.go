@@ -100,6 +100,9 @@ func (s *Service) Accept(ctx context.Context, req AcceptRequest) (Acceptance, er
 	if len(req.Input) == 0 {
 		return Acceptance{}, errors.New("harness: input is required")
 	}
+	if !json.Valid(req.Input) {
+		return Acceptance{}, errors.New("harness: input must be valid JSON")
+	}
 	if scan := ScanCredentials(string(req.Input)); scan.Detected {
 		return Acceptance{}, &CredentialDetectedError{Kinds: scan.Kinds}
 	}
@@ -181,7 +184,7 @@ func (s *Service) Cancel(ctx context.Context, req CancelRequest) (CancelResult, 
 	if task.Attempt != req.Attempt {
 		return CancelResult{}, ErrStepConflict
 	}
-	if task.TerminalState.Terminal() || task.Cleared {
+	if task.TerminalState.Terminal() || task.Status.Terminal() || task.Cleared {
 		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
 	}
 	marked, err := s.store.RequestCancel(ctx, req.TaskID)
@@ -212,7 +215,7 @@ func (s *Service) Clear(ctx context.Context, req CancelRequest) (CancelResult, e
 	if task.Attempt != req.Attempt {
 		return CancelResult{}, ErrStepConflict
 	}
-	if task.TerminalState.Terminal() {
+	if task.TerminalState.Terminal() || task.Status.Terminal() {
 		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
 	}
 	marked, err := s.store.RequestClear(ctx, req.TaskID)
@@ -290,7 +293,7 @@ func (s *Service) Credential(ctx context.Context, taskID string, attempt int) (C
 	if s.credentials == nil {
 		return Credential{}, errors.New("harness: credential provider is required")
 	}
-	cred, err := s.credentials.IssueCredential(ctx, CredentialRequest{TaskID: taskID, Attempt: attempt})
+	cred, err := s.credentials.IssueCredential(ctx, task.Role, CredentialRequest{TaskID: taskID, Attempt: attempt})
 	if err != nil {
 		return Credential{}, err
 	}
@@ -370,7 +373,7 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		}
 		return ToolResult{}, false, ErrAcceptanceUnknown
 	}
-	result, err := s.backend.ExecuteTool(ctx, req)
+	result, err := s.backend.ExecuteTool(ctx, task.Role, req)
 	if err != nil {
 		call.State = ToolCallUnknown
 		call.Error = err.Error()
