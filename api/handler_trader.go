@@ -339,21 +339,23 @@ func formatTraderUpdateError(reason, nextStep string) string {
 func traderRuntimeState(row *store.Trader) map[string]interface{} {
 	if row == nil {
 		return map[string]interface{}{
-			"desired_state":   store.TraderDesiredStopped,
-			"runtime_status":  store.TraderRuntimeStopped,
-			"reason":          "",
-			"run_id":          int64(0),
-			"run_strategy_id": "",
-			"is_running":      false,
+			"desired_state":        store.TraderDesiredStopped,
+			"runtime_status":       store.TraderRuntimeStopped,
+			"reason":               "",
+			"run_id":               int64(0),
+			"run_strategy_id":      "",
+			"run_strategy_version": int64(0),
+			"is_running":           false,
 		}
 	}
 	return map[string]interface{}{
-		"desired_state":   row.DesiredState,
-		"runtime_status":  row.RuntimeStatus,
-		"reason":          row.Reason,
-		"run_id":          row.RunID,
-		"run_strategy_id": row.RunStrategyID,
-		"is_running":      row.Running(),
+		"desired_state":        row.DesiredState,
+		"runtime_status":       row.RuntimeStatus,
+		"reason":               row.Reason,
+		"run_id":               row.RunID,
+		"run_strategy_id":      row.RunStrategyID,
+		"run_strategy_version": row.RunStrategyVersion,
+		"is_running":           row.Running(),
 	}
 }
 
@@ -890,8 +892,14 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		stateRow = existingTrader
 	}
 	isRunning := stateRow.Running()
-	lastStopReason := stateRow.LastStopReason
-	startBlocked := existingTrader.DesiredState == store.TraderDesiredRunning && !isRunning
+	// A restricted or recovering row wants to run but is not running; only a
+	// trader that actually ran can be reported as blocked by this update. The
+	// reason comes from the state row, so a stale last_stop_reason is not shown.
+	stopReason := stateRow.Reason
+	if stopReason == "" {
+		stopReason = stateRow.LastStopReason
+	}
+	startBlocked := existingTrader.Running() && !isRunning
 
 	logger.Infof("✓ Trader updated successfully: %s (model: %s, exchange: %s, strategy: %s)",
 		req.Name, req.AIModelID, req.ExchangeID, strategyID)
@@ -905,8 +913,8 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	}
 	if startBlocked {
 		response["start_blocked"] = true
-		response["last_stop_reason"] = lastStopReason
-		response["warning"] = kernel.TraderStartBlockedWarning(requestLanguage(c), lastStopReason)
+		response["last_stop_reason"] = stopReason
+		response["warning"] = kernel.TraderStartBlockedWarning(requestLanguage(c), stopReason)
 	} else if identityWarning != "" {
 		response["warning"] = identityWarning
 	}
@@ -987,16 +995,16 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 		s.traderManager.RemoveTrader(traderID)
 	}
 
-	// Load trader from database (always reload to get latest config)
-	logger.Infof("🔄 Loading trader %s from database...", traderID)
-	if loadErr := s.traderManager.LoadUserTradersFromStore(s.store, userID); loadErr != nil {
+	// An explicit start adopts the last saved strategy version; the load pins
+	// it as the batch's immutable snapshot before anything runs.
+	logger.Infof("🔄 Loading trader %s from database on the last saved strategy version...", traderID)
+	trader, loadErr := s.traderManager.AdoptUserTraderFromStore(s.store, userID, traderID)
+	if loadErr != nil {
 		logger.Infof("❌ Failed to load user traders: %v", loadErr)
 		SafeErrorWithDetails(c, http.StatusInternalServerError, describeTraderStartError(traderName, loadErr), "trader.start.load_failed", traderSetupReasonParams(loadErr, "", "trader_name", traderName), loadErr)
 		return
 	}
-
-	trader, err := s.traderManager.GetTrader(traderID)
-	if err != nil {
+	if trader == nil {
 		if fullCfg != nil && fullCfg.Trader != nil {
 			// Check strategy
 			if fullCfg.Strategy == nil {
@@ -1033,13 +1041,7 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 			SafeBadRequestWithDetails(c, describeTraderStartError(traderName, loadErr), "trader.start.load_failed", traderSetupReasonParams(loadErr, "", "trader_name", traderName))
 			return
 		}
-		SafeBadRequestWithDetails(c, describeTraderStartError(traderName, err), "trader.start.setup_invalid", traderSetupReasonParams(err, "", "trader_name", traderName))
-		return
-	}
-
-	// The load above restores a trader that was still flagged running.
-	if running, _ := trader.GetStatus()["is_running"].(bool); running {
-		c.JSON(http.StatusOK, gin.H{"message": "Trader started"})
+		SafeBadRequestWithDetails(c, describeTraderStartError(traderName, fmt.Errorf("trader %s is not loaded", traderID)), "trader.start.setup_invalid", mapStringPairs("trader_name", traderName))
 		return
 	}
 
@@ -1051,16 +1053,19 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 		return
 	}
 
-	// Persist the running state (and clear any previous stop reason, B3-4) before
-	// launching the loop; if Run fails the goroutine persists runtime_error
-	// instead of leaving a stale running batch behind (A3-06).
-	if err := s.store.Trader().MarkStarted(userID, traderID); err != nil {
+	// Persist the running state (and clear any previous stop reason, B3-4) on
+	// the adopted version before launching the loop; if Run fails the goroutine
+	// persists runtime_error instead of leaving a stale running batch (A3-06).
+	if err := s.store.Trader().MarkStartedAdopted(userID, traderID, trader.AdoptedStrategy()); err != nil {
 		// A start that never runs must not keep the account: hand the grant back.
 		if revokeErr := s.traderManager.RevokeAuthority(authority, traderID, "start_persist_failed"); revokeErr != nil {
 			logger.Infof("⚠️ Failed to revoke execution of trader %s: %v", traderID, revokeErr)
 		}
 		SafeInternalError(c, "Persist trader running status", err)
 		return
+	}
+	if row, err := s.store.Trader().GetByID(traderID); err == nil && row != nil {
+		trader.SetRunBatch(row.RunID)
 	}
 	go s.runStartedTrader(userID, traderID, trader, authority)
 

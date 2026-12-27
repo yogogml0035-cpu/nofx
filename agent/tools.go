@@ -2944,7 +2944,9 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 			return marshalToolError("failed to reset the trader initial balance after rebinding the exchange: " + err.Error())
 		}
 	}
-	wasRunning := existing.DesiredState == store.TraderDesiredRunning
+	// Only a trader that actually ran can be reported as blocked by this update;
+	// a restricted or recovering row is not running and keeps its own reason.
+	wasRunning := existing.Running()
 	if a.traderManager != nil {
 		a.traderManager.RemoveTrader(record.ID)
 		if loadErr := a.traderManager.LoadUserTradersFromStore(a.store, uid); loadErr != nil && wasRunning {
@@ -2964,8 +2966,12 @@ func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) stri
 	}
 	if wasRunning && !persisted.Running() {
 		payload["start_blocked"] = true
-		payload["last_stop_reason"] = persisted.LastStopReason
-		payload["warning"] = fmt.Sprintf("机器人配置已更新，但当前配置未通过启动门禁，已持久化为停止状态：%s", persisted.LastStopReason)
+		stopReason := persisted.Reason
+		if stopReason == "" {
+			stopReason = persisted.LastStopReason
+		}
+		payload["last_stop_reason"] = stopReason
+		payload["warning"] = fmt.Sprintf("机器人配置已更新，但当前配置未通过启动门禁，已持久化为停止状态：%s", stopReason)
 	}
 	result, _ := json.Marshal(payload)
 	return string(result)
@@ -3138,18 +3144,22 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	if _, err := a.traderManager.GetTrader(traderID); err == nil {
 		a.traderManager.RemoveTrader(traderID)
 	}
-	if err := a.traderManager.LoadUserTradersFromStore(a.store, uid); err != nil {
+	// An explicit start adopts the last saved strategy version.
+	tr, err := a.traderManager.AdoptUserTraderFromStore(a.store, uid, traderID)
+	if err != nil {
 		return marshalToolError("failed to load trader config: " + err.Error())
 	}
-	tr, err := a.traderManager.GetTrader(traderID)
-	if err != nil {
+	if tr == nil {
 		if loadErr := a.traderManager.GetLoadError(traderID); loadErr != nil {
 			return marshalToolError("failed to load trader: " + loadErr.Error())
 		}
-		return marshalToolError("failed to get trader: " + err.Error())
+		return marshalToolError("failed to get trader: trader is not loaded")
 	}
-	if err := a.store.Trader().MarkStarted(uid, traderID); err != nil {
+	if err := a.store.Trader().MarkStartedAdopted(uid, traderID, tr.AdoptedStrategy()); err != nil {
 		return marshalToolError("failed to persist running state: " + err.Error())
+	}
+	if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
+		tr.SetRunBatch(row.RunID)
 	}
 	safe.GoNamed("agent-trader-start-"+traderID, func() {
 		a.runStartedTrader(uid, traderID, tr.Run)
