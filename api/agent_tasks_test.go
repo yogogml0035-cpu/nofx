@@ -174,6 +174,10 @@ func TestAgentTaskCancelIdempotentAndToolFence(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, w.Code)
 	taskID, _ := created["task_id"].(string)
 	require.NotEmpty(t, taskID)
+	// Keep the task running so the first cancel's background kick cannot seal
+	// it before the second cancel. The runner pass below owns the seal.
+	_, markErr := srv.store.AgentTask().MarkRunning(context.Background(), taskID)
+	require.NoError(t, markErr)
 
 	w, decoded := postAgentTask(t, srv, tokenA, map[string]any{"request_id": "req-cancel", "message": "停止我", "model_id": "model-user-a", "lang": "zh", "session_version": 0})
 	_ = w
@@ -190,7 +194,8 @@ func TestAgentTaskCancelIdempotentAndToolFence(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &cancelBody))
 	assert.Equal(t, true, cancelBody["pending"], "a second cancel while unsealed is still pending")
 
-	// The runner seals a queued cancel without a Harness.
+	// The runner seals a running cancel through the Harness.
+	h.SetTaskSubmitter(newFakeTaskSubmitter())
 	h.RunTaskOnce(context.Background())
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/tasks/"+taskID+"/cancel", tokenA, "")
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -198,6 +203,18 @@ func TestAgentTaskCancelIdempotentAndToolFence(t *testing.T) {
 	assert.Equal(t, false, cancelBody["pending"])
 	assert.Equal(t, true, cancelBody["already_terminal"])
 	assert.Equal(t, store.AgentTaskCancelled, cancelBody["state"])
+
+	// A queued cancel still seals without a Harness.
+	h.SetTaskSubmitter(nil)
+	w, created = postAgentTask(t, srv, tokenA, taskCreateBody("req-cancel-queued", "排队取消", "model-user-a", 0))
+	require.Equal(t, http.StatusAccepted, w.Code)
+	queuedID, _ := created["task_id"].(string)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/tasks/"+queuedID+"/cancel", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	h.RunTaskOnce(context.Background())
+	queued, getErr := srv.store.AgentTask().GetTask(context.Background(), queuedID)
+	require.NoError(t, getErr)
+	assert.Equal(t, store.AgentTaskCancelled, queued.Status)
 
 	// A completed task's cancel is a no-op that reports the original terminal.
 	w, created = postAgentTask(t, srv, tokenA, taskCreateBody("req-complete", "完成我", "model-user-a", 0))
