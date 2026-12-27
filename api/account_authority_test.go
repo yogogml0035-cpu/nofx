@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"nofx/config"
 	"nofx/crypto"
@@ -320,6 +322,59 @@ func TestStartTraderAccountBusyIsOpaqueAcrossUsers(t *testing.T) {
 	instanceB, err := env.s.traderManager.GetTrader("trader-b")
 	require.NoError(t, err)
 	assert.False(t, instanceB.GetStatus()["is_running"].(bool))
+}
+
+// A start whose running-state persist fails after the grant hands the account
+// back: the grant is revoked with an audit reason, so the next trader on the
+// account is not told the failed one occupies it.
+func TestStartTraderRevokesGrantWhenRunningStatePersistFails(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	ex := env.addExchange(authorityAPIUser, "exchange-a", "key-a", 58000903, "gate")
+	other := env.addExchange(authorityAPIUser, "exchange-a2", "key-a2", 58000903, "gate")
+	env.addTrader(authorityAPIUser, "trader-a", ex.ID, "A")
+	env.addTrader(authorityAPIUser, "trader-b", other.ID, "B")
+
+	db := env.s.store.GormDB()
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:fail_mark_started", func(tx *gorm.DB) {
+		if updates, ok := tx.Statement.Dest.(map[string]interface{}); ok && updates["is_running"] == true {
+			_ = tx.AddError(errors.New("disk full"))
+		}
+	}))
+	w := startTraderAs(t, env.s, authorityAPIUser, "trader-a")
+	require.NoError(t, db.Callback().Update().Remove("test:fail_mark_started"))
+	require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+
+	key := env.key("58000903")
+	row, err := env.s.store.AccountExecution().Get(key)
+	require.NoError(t, err)
+	require.NotNil(t, row, "the grant was taken before the persist failed")
+	assert.Equal(t, store.AccountExecutionRevoked, row.Status, "the grant does not outlive the failed start")
+	assert.Equal(t, "start_persist_failed", row.RevokedReason)
+	events, err := env.s.store.AccountExecution().ListAudit(key)
+	require.NoError(t, err)
+	var revoked *store.AccountExecutionAudit
+	for i := range events {
+		if events[i].Event == store.AccountAuditRevoked {
+			revoked = &events[i]
+		}
+	}
+	if assert.NotNil(t, revoked, "the revoke is audited") {
+		assert.Equal(t, "trader-a", revoked.TraderID)
+		assert.Equal(t, int64(1), revoked.Epoch)
+		assert.Equal(t, "start_persist_failed", revoked.Reason)
+	}
+
+	// The failed trader is no phantom occupant: the next trader on the account starts.
+	w = startTraderAs(t, env.s, authorityAPIUser, "trader-b")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	waitAPIRunning(t, env.s, "trader-b")
+	row, err = env.s.store.AccountExecution().Get(key)
+	require.NoError(t, err)
+	assert.Equal(t, "trader-b", row.TraderID)
+	assert.Equal(t, int64(2), row.Epoch)
+	instanceA, err := env.s.traderManager.GetTrader("trader-a")
+	require.NoError(t, err)
+	assert.False(t, instanceA.GetStatus()["is_running"].(bool), "the failed trader never ran")
 }
 
 // AC-10: model, token and strategy checks stay independent of the identity proof.
