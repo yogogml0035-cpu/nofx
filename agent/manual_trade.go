@@ -668,7 +668,7 @@ func manualSpecSide(spec manualTradeSpec) string {
 func manualIntentQuantity(spec manualTradeSpec) float64 {
 	switch spec.Action {
 	case "open_long", "open_short":
-		return spec.EstimatedNotional
+		return spec.Quantity
 	case "close_long_partial", "close_short_partial":
 		return spec.PositionQuantity * spec.ClosePercent / 100
 	default:
