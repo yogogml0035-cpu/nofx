@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -57,6 +58,7 @@ type gridExecutionStub struct {
 	placeErr          error
 	rejectPriceAbove  float64
 	cancelErr         error
+	cancelErrors      map[string]error
 	statusErr         error
 	openOrdersErr     error
 	positionsErr      error
@@ -206,6 +208,11 @@ func (s *gridExecutionStub) CancelOrder(symbol, orderID string) error {
 	s.cancelRequests = append(s.cancelRequests, [2]string{symbol, orderID})
 	if s.cancelErr != nil {
 		return s.cancelErr
+	}
+	if s.cancelErrors != nil {
+		if err := s.cancelErrors[orderID]; err != nil {
+			return err
+		}
 	}
 	for _, order := range s.orders {
 		if order.OrderID == orderID && order.Symbol == symbol {
@@ -682,6 +689,82 @@ func TestGridProtectionGapStopsRiskAndCancelsOnlyOwnRemainingOrders(t *testing.T
 	})
 	require.ErrorIs(t, err, errGridProtectionGap)
 	assert.Len(t, stub.placeRequests, before, "no further risk-increasing order is submitted")
+}
+
+func TestGridStopScopePersistsPerOrderStatusesAndKeepsProtection(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.gridState.Levels = append(at.gridState.Levels,
+		kernel.GridLevelInfo{Index: 1, Price: 110, Side: "sell", State: "empty", AllocatedUSD: 100},
+		kernel.GridLevelInfo{Index: 2, Price: 120, Side: "sell", State: "empty", AllocatedUSD: 100},
+	)
+	stub.autoPartialFilled = 4
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	stub.autoPartialFilled = 0
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_sell_limit", LevelIndex: 1,
+	}))
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_sell_limit", LevelIndex: 2,
+	}))
+	require.Len(t, stub.orders, 3)
+	ownOrders := []string{stub.orders[0].OrderID, stub.orders[1].OrderID, stub.orders[2].OrderID}
+	protectionUpdates := len(stub.protectionUpdates)
+
+	stub.mu.Lock()
+	stub.orders = append(stub.orders,
+		&gridOrderState{OrderID: "manual-stop-1", Symbol: "DOGEUSDT", Side: "BUY", Price: 100, Quantity: 2, Remaining: 2, Status: "NEW"},
+	)
+	stub.cancelErrors = map[string]error{
+		ownOrders[1]: errors.New("exchange rejected cancel"),
+		ownOrders[2]: errors.New("timeout waiting for cancel acknowledgement"),
+	}
+	stub.mu.Unlock()
+	_, _, err := st.StopOperation().GetOrCreate(&store.StopOperation{
+		ID: "op-grid-stop", UserID: "user-grid", TraderID: "grid-1",
+		AccountKey: "acct-grid", RunID: 7, Status: store.StopOperationSucceeded,
+	})
+	require.NoError(t, err)
+
+	scope := at.GridStopScope()
+	assert.Equal(t, "grid-1", scope.TraderID)
+	assert.Equal(t, int64(7), scope.RunID)
+	assert.Equal(t, "DOGEUSDT", scope.Symbol)
+	assert.ElementsMatch(t, ownOrders, scope.CancelOwnUnfilledRiskIncreasingOrderIDs)
+	assert.True(t, scope.KeepsPositions)
+	assert.True(t, scope.KeepsProtection)
+	assert.True(t, scope.InFlightMayStillFill)
+	assert.NotContains(t, scope.CancelOwnUnfilledRiskIncreasingOrderIDs, "manual-stop-1")
+
+	result, err := at.CancelGridForStop("op-grid-stop")
+	require.Error(t, err, "failed and pending cancels keep the stop result non-successful")
+	require.Len(t, result.CancelItems, 3)
+	statusByOrder := map[string]string{}
+	for _, item := range result.CancelItems {
+		statusByOrder[item.OrderID] = item.Status
+	}
+	assert.Equal(t, store.GridCancelStatusCancelled, statusByOrder[ownOrders[0]])
+	assert.Equal(t, store.GridCancelStatusFailed, statusByOrder[ownOrders[1]])
+	assert.Equal(t, store.GridCancelStatusPending, statusByOrder[ownOrders[2]])
+	assert.Empty(t, stub.closeCalls, "positions are kept")
+	assert.Len(t, stub.protectionUpdates, protectionUpdates, "protection orders are kept")
+	assert.Zero(t, stub.batchCancelCall)
+	require.Len(t, stub.cancelRequests, 3, "every own unfilled order is attempted, including failed and pending ones")
+	for _, req := range stub.cancelRequests {
+		assert.Contains(t, ownOrders, req[1])
+	}
+	assert.Equal(t, "NEW", stub.orders[len(stub.orders)-1].Status, "manual order is untouched")
+
+	op, err := st.StopOperation().Get("op-grid-stop")
+	require.NoError(t, err)
+	var stored []store.GridCancelItem
+	require.NoError(t, json.Unmarshal([]byte(op.CancelItems), &stored))
+	assert.Len(t, stored, 3)
+	assert.ElementsMatch(t, []string{
+		store.GridCancelStatusCancelled, store.GridCancelStatusFailed, store.GridCancelStatusPending,
+	}, []string{stored[0].Status, stored[1].Status, stored[2].Status})
 }
 
 func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {

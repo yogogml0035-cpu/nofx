@@ -1741,6 +1741,132 @@ func gridRoundStatus(result GridRoundResult) string {
 	}
 }
 
+// GridStopScope returns the typed per-order cancel scope consumed by the
+// workbench, NOFXi, Telegram and proposal surfaces before a grid stop.
+func (at *AutoTrader) GridStopScope() store.GridStopScope {
+	scope := store.GridStopScope{
+		TraderID: at.id, AccountKey: at.AccountKey(), RunID: at.RunBatchID(),
+		KeepsPositions: true, KeepsProtection: true, InFlightMayStillFill: true,
+		CancelOwnUnfilledRiskIncreasingOrderIDs: []string{},
+		CancelItems:                             []store.GridCancelItem{},
+		CapabilityReasons:                       append([]string(nil), at.GridCapabilities().Reasons...),
+	}
+	if at.config.StrategyConfig != nil && at.config.StrategyConfig.GridConfig != nil {
+		scope.Symbol = at.config.StrategyConfig.GridConfig.Symbol
+	}
+	scope.GridID = at.currentGridID()
+	if at.store == nil || at.AccountKey() == "" {
+		scope.Reasons = append(scope.Reasons, "store or verified account key is unavailable")
+		scope.AnalysisOnly = true
+		return scope
+	}
+	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+	if err != nil {
+		scope.Reasons = append(scope.Reasons, "grid action read failed: "+err.Error())
+		scope.AnalysisOnly = true
+		return scope
+	}
+	for i := range actions {
+		action := &actions[i]
+		if action.GridID != "" && scope.GridID != "" && action.GridID != scope.GridID {
+			continue
+		}
+		if action.ExchangeOrderID == "" || action.ReduceOnly || !action.RiskIncreasing {
+			continue
+		}
+		switch action.Stage {
+		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
+			store.GridStageCancelPending, store.GridStageUnknown:
+		default:
+			continue
+		}
+		if action.FilledQuantity > 0 && action.RemainingQuantity <= 0 {
+			continue
+		}
+		scope.CancelOwnUnfilledRiskIncreasingOrderIDs = append(scope.CancelOwnUnfilledRiskIncreasingOrderIDs, action.ExchangeOrderID)
+		scope.CancelItems = append(scope.CancelItems, store.GridCancelItem{
+			ActionID: action.ActionID, OperationID: action.OperationID,
+			OrderID: action.ExchangeOrderID, Symbol: action.Symbol, Side: action.Side,
+			Price: action.Price, Quantity: action.RequestedQuantity,
+			Status: store.GridCancelStatusPending,
+		})
+	}
+	if len(scope.CancelOwnUnfilledRiskIncreasingOrderIDs) == 0 {
+		scope.InFlightMayStillFill = false
+	}
+	return scope
+}
+
+// CancelGridForStop cancels only the scope returned above and persists the
+// per-order result to the existing stop operation.
+func (at *AutoTrader) CancelGridForStop(operationID string) (store.GridStopScope, error) {
+	scope := at.GridStopScope()
+	scope.OperationID = strings.TrimSpace(operationID)
+	if at.store == nil || scope.OperationID == "" {
+		return scope, errors.New("grid stop cancel needs a store and stop operation id")
+	}
+	operation, err := at.store.StopOperation().Get(scope.OperationID)
+	if err != nil {
+		return scope, err
+	}
+	if operation.TraderID != at.id || (operation.AccountKey != "" && operation.AccountKey != at.AccountKey()) {
+		return scope, fmt.Errorf("stop operation %s does not belong to this grid account and trader", scope.OperationID)
+	}
+	var cancelErrs []error
+	if err := at.gridCapabilityError(false); err != nil {
+		scope.CapabilityReasons = append(scope.CapabilityReasons, err.Error())
+		for i := range scope.CancelItems {
+			scope.CancelItems[i].Status = store.GridCancelStatusPending
+			scope.CancelItems[i].Reason = err.Error()
+		}
+		if persistErr := at.store.Grid().UpdateStopOperationCancelItems(scope.OperationID, scope.CancelItems); persistErr != nil {
+			cancelErrs = append(cancelErrs, persistErr)
+		}
+		cancelErrs = append(cancelErrs, err)
+		return scope, errors.Join(cancelErrs...)
+	}
+	for i := range scope.CancelItems {
+		item := &scope.CancelItems[i]
+		cancelErr := at.cancelGridAction(item.ActionID)
+		action, loadErr := at.store.Grid().LoadGridExecutionAction(item.ActionID)
+		if loadErr != nil {
+			item.Status = store.GridCancelStatusPending
+			item.Reason = loadErr.Error()
+			cancelErrs = append(cancelErrs, loadErr)
+			continue
+		}
+		if action != nil {
+			item.OperationID = action.OperationID
+			item.Reason = action.Reason
+			switch action.Stage {
+			case store.GridStageCancelled:
+				item.Status = store.GridCancelStatusCancelled
+			case store.GridStageFilled:
+				item.Status = store.GridIssueOrderStatusFilled
+				if item.Reason == "" {
+					item.Reason = "order filled during cancel race"
+				}
+			case store.GridStageCancelFailed, store.GridStageRejected, store.GridStageFailed:
+				item.Status = store.GridCancelStatusFailed
+			default:
+				item.Status = store.GridCancelStatusPending
+			}
+		}
+		if cancelErr != nil {
+			cancelErrs = append(cancelErrs, cancelErr)
+		} else if action == nil || action.Stage != store.GridStageCancelled {
+			cancelErrs = append(cancelErrs, fmt.Errorf("grid order %s was not confirmed cancelled", item.OrderID))
+		}
+	}
+	if err := at.store.Grid().UpdateStopOperationCancelItems(scope.OperationID, scope.CancelItems); err != nil {
+		cancelErrs = append(cancelErrs, err)
+	}
+	if len(cancelErrs) > 0 {
+		return scope, errors.Join(cancelErrs...)
+	}
+	return scope, nil
+}
+
 // pauseGrid pauses grid trading
 func (at *AutoTrader) pauseGrid(reason string) error {
 	at.cancelAllGridOrders()
