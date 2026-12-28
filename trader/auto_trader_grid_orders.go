@@ -1390,6 +1390,9 @@ func (at *AutoTrader) verifyAndProtectGridFill(action *store.GridExecutionAction
 }
 
 func (at *AutoTrader) gridNetPosition(symbol string) (quantity, entryPrice, markPrice float64, err error) {
+	if refresher, ok := at.trader.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
 	positions, err := at.trader.GetPositions()
 	if err != nil {
 		return 0, 0, 0, err
