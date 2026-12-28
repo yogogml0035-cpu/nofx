@@ -358,6 +358,17 @@ type ProtectionUpdateRequest struct {
 	Price          float64        // 新的触发价（未对齐）
 	Principal      float64        // 本金（D4 口径）
 	MaxLossPercent float64        // 止损时的亏损上限（百分点）；止盈忽略
+
+	// Protection replacement persistence (ticket 15). The adapter records the
+	// cancel-old -> place-new stages against this id; an empty ReplacementID
+	// disables persistence. The lifecycle revision is the one the caller
+	// prepared the action against.
+	ReplacementID     string
+	IntentID          string
+	AccountKey        string
+	TraderID          string
+	LifecycleID       string
+	LifecycleRevision int64
 }
 
 // ProtectionUpdateResult 改单结果：请求/网关返回/实际生效三层身份（Item #31 / A4）。
@@ -426,6 +437,10 @@ type ProtectionMonitorHealth struct {
 // ErrPositionNotFound 要平的持仓在交易所上已经不存在（例如刚被止损单平掉）。调用方据此把
 // 「平仓失败」识别为「已解决」，而不是当成紧急平仓失败。
 var ErrPositionNotFound = errors.New("position not found")
+
+// ErrCloseIncomplete 平仓单没有把持仓平掉。适配器不自行重发；执行层必须先回读
+// 真实仓位，再以独立意图重新校验授权后决定是否补单。
+var ErrCloseIncomplete = errors.New("close order did not remove the position")
 
 // ErrPositionUnprotected 改单或恢复过程中保护单已无法确认存在：调用方必须立即平仓
 // （保护不变量：持仓从存在那一刻起必须带有止损与止盈）。

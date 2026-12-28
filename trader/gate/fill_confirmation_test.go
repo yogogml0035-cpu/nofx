@@ -187,42 +187,36 @@ func TestOpenMarketRejectsUnfilledOrder(t *testing.T) {
 	assert.Contains(t, err.Error(), "not fully filled")
 }
 
-func TestCloseAllRetriesWhenPositionRemains(t *testing.T) {
+func TestCloseAllDoesNotResendWhenPositionRemains(t *testing.T) {
 	mock := newGateMock()
 	mock.positions = []map[string]interface{}{livePosition("DOGE_USDT", "17", "0.55")}
 	mock.orderResponses = []map[string]interface{}{{"finish_as": "ioc", "left": "17", "fill_price": "0"}}
-	// 第二次平仓成交后持仓消失
-	mock.afterOrder = func(m *gateMock, body map[string]interface{}) {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if len(m.orderBodies) >= 2 {
-			m.positions = nil
-		}
-	}
 	gt := newLocalGateTrader(t, mock.handler)
 
-	order, err := gt.CloseLong("DOGE_USDT", 0)
-	require.NoError(t, err)
-	assert.Equal(t, "FILLED", order["status"])
+	_, err := gt.CloseLong("DOGE_USDT", 0)
+	require.ErrorIs(t, err, types.ErrCloseIncomplete)
 	m := mock
 	m.mu.Lock()
 	count := len(m.orderBodies)
 	m.mu.Unlock()
-	assert.Equal(t, 2, count, "IOC 零成交后必须再提交一次")
+	assert.Equal(t, 1, count, "the adapter must not resend inside confirmCloseFilled")
 }
 
-func TestCloseAllReportsErrorWhenItCannotFill(t *testing.T) {
+func TestCloseAllReportsIncompleteWhenItCannotFill(t *testing.T) {
 	mock := newGateMock()
 	mock.positions = []map[string]interface{}{livePosition("DOGE_USDT", "17", "0.55")}
 	mock.orderResponses = []map[string]interface{}{
-		{"finish_as": "ioc", "left": "17", "fill_price": "0"},
 		{"finish_as": "ioc", "left": "9", "fill_price": "0.55"},
 	}
 	gt := newLocalGateTrader(t, mock.handler)
 
 	_, err := gt.CloseLong("DOGE_USDT", 0)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "did not fill after retry")
+	require.ErrorIs(t, err, types.ErrCloseIncomplete)
+	assert.Contains(t, err.Error(), "does not resend")
+	mock.mu.Lock()
+	count := len(mock.orderBodies)
+	mock.mu.Unlock()
+	assert.Equal(t, 1, count, "a partial close must produce exactly one order")
 }
 
 // 持仓已经不在（例如被保护单平掉）：IOC 返回未成交也不能报错
@@ -353,8 +347,8 @@ func TestCloseByQuantityNotFullyFilled(t *testing.T) {
 	gt := newLocalGateTrader(t, mock.handler)
 
 	_, err := gt.CloseLong("DOGE_USDT", 50)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not fully filled")
+	require.ErrorIs(t, err, types.ErrCloseIncomplete)
+	assert.Contains(t, err.Error(), "does not resend")
 	mock.mu.Lock()
 	count := len(mock.orderBodies)
 	mock.mu.Unlock()
