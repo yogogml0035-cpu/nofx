@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"nofx/kernel"
+	"nofx/manager"
 	"nofx/market"
 	"nofx/mcp"
 	"nofx/safe"
@@ -2096,7 +2098,9 @@ func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, up
 			return nil, string(payload)
 		}
 		if a.traderManager != nil {
-			a.traderManager.DetachTrader(impact.TraderID)
+			if detached := a.traderManager.DetachTrader(impact.TraderID); detached != nil {
+				a.traderManager.StartStopKeeperFor(detached, a.store, storeUserID, impact.TraderID)
+			}
 		}
 		stopped[impact.TraderID] = true
 	}
@@ -2982,7 +2986,37 @@ func (a *Agent) toolDeleteTrader(storeUserID, traderID string) string {
 	if _, errPayload := a.prepareTraderDelete(uid, traderID); errPayload != "" {
 		return errPayload
 	}
-	if err := a.store.Trader().Delete(uid, traderID); err != nil {
+	row, err := a.store.Trader().GetByID(traderID)
+	if err != nil || row == nil || row.UserID != uid {
+		return marshalToolError("trader not found")
+	}
+	accountKey := ""
+	if ex, exErr := a.store.Exchange().GetByID(uid, row.ExchangeID); exErr == nil && ex != nil {
+		accountKey = ex.AccountKey
+	}
+	marks := int64(0)
+	if accountKey != "" {
+		if pending, listErr := store.ListStopPending(accountKey); listErr != nil {
+			marks = 1
+		} else {
+			for _, mark := range pending {
+				if mark.UserID == uid && mark.TraderID == traderID {
+					marks++
+				}
+			}
+		}
+	}
+	report, err := a.store.Trader().DeleteTx(uid, traderID, marks)
+	if errors.Is(err, store.ErrResponsibilityPending) {
+		result, _ := json.Marshal(map[string]any{
+			"error":            "responsibility_pending",
+			"message":          "The trader still holds responsibilities that deleting it would drop",
+			"blocking":         report.Reasons(),
+			"responsibilities": report,
+		})
+		return string(result)
+	}
+	if err != nil {
 		return marshalToolError("failed to delete trader: " + err.Error())
 	}
 	if a.traderManager != nil {
@@ -3179,21 +3213,55 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 
 func (a *Agent) toolStopTrader(storeUserID, traderID string) string {
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	prep, errPayload := a.prepareTraderStop(uid, traderID)
-	if errPayload != "" {
-		return errPayload
+	if a.store == nil || a.traderManager == nil {
+		return marshalToolError("trader manager unavailable")
 	}
-	prep.runtime.Stop()
-	if err := a.store.Trader().MarkStopped(uid, traderID, store.TraderStopReasonAgent); err != nil {
-		a.log().Warn("failed to persist stopped state", "trader_id", traderID, "error", err)
+	// The agent stop uses the same deterministic orchestration and contract as
+	// the API: freeze, mark, one intent+epoch transaction, clear, signal.
+	op, err := a.traderManager.StopTrader(a.store, uid, traderID, manager.StopRequest{Reason: store.TraderStopReasonAgent})
+	warning := kernel.InFlightOrderStopWarning(a.agentLanguage())
+	payload := map[string]any{
+		"action":       "stop",
+		"trader_id":    traderID,
+		"operation_id": "",
+		"warning":      warning,
 	}
-	result, _ := json.Marshal(map[string]any{
-		"status":    "ok",
-		"action":    "stop",
-		"trader_id": traderID,
-		"message":   "Trader stopped",
-		"warning":   kernel.InFlightOrderStopWarning(a.agentLanguage()),
-	})
+	if op != nil {
+		payload["operation_id"] = op.ID
+		payload["run_id"] = op.RunID
+		payload["intent_written"] = op.IntentWritten
+		payload["authority_revoked"] = op.AuthorityRevoked
+		payload["mark_written"] = op.MarkWritten
+	}
+	switch {
+	case errors.Is(err, manager.ErrStopTraderNotFound):
+		return marshalToolError("trader not found or inaccessible")
+	case errors.Is(err, store.ErrStaleRunBatch):
+		payload["status"] = "failed"
+		payload["stop_status"] = store.StopOperationFailed
+		payload["error"] = "the stop names an older run batch; the current batch keeps running"
+		payload["code"] = "STOP_BATCH_CHANGED"
+	case errors.Is(err, manager.ErrStopDBUnconfirmed):
+		status, message := "pending", "the stop intent was not confirmed in the database; retry the same stop"
+		if op != nil && op.Status == store.StopOperationSevere {
+			status, message = "severe", "neither the stop-pending mark nor the database could record the stop; the stop did not take effect"
+		}
+		payload["status"] = status
+		payload["stop_status"] = status
+		payload["error"] = message
+		payload["code"] = "STOP_UNCONFIRMED"
+	case err != nil:
+		return marshalToolError("failed to stop trader: " + err.Error())
+	default:
+		payload["status"] = "ok"
+		payload["stop_status"] = op.Status
+		payload["message"] = "Trader stopped"
+		if op.Reason == store.StopReasonAlreadyStopped {
+			payload["message"] = "Trader already stopped"
+			payload["already_stopped"] = true
+		}
+	}
+	result, _ := json.Marshal(payload)
 	return string(result)
 }
 
