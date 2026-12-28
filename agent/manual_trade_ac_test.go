@@ -981,6 +981,65 @@ func TestUHTA24AC08OperationIDLinksIntentOrderAndProtection(t *testing.T) {
 	assert.Equal(t, 1, open, "operation id retry must not submit a second order")
 }
 
+// AC-08: a manual open records its requested base-asset quantity while risk
+// reservation stays in USD, so one full fill reaches confirmed.
+func TestUHTA24AC08ManualOpenIntentUsesBaseQuantityForFillReconciliation(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-intent-qty", "466", 1000)
+	adapter.mu.Lock()
+	adapter.price = 100
+	adapter.openOrderID = "open-intent-qty-1"
+	adapter.positionsAfterOpen = []map[string]interface{}{
+		{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.5, "entryPrice": 100.0, "markPrice": 100.0, "leverage": 5, "unRealizedProfit": 0.0},
+	}
+	adapter.protectionAfterOp = &types.PositionProtection{
+		Status: types.ProtectionStatusBothActive, Known: true, CoverageValid: true,
+		StopLoss: 90, TakeProfit: 120,
+		StopLossOrderID: "sl-intent-qty-1", TakeProfitOrderID: "tp-intent-qty-1",
+	}
+	adapter.mu.Unlock()
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-intent-qty","symbol":"BTCUSDT","quantity":0.5,"leverage":5,"stop_loss":90,"take_profit":120}`)
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	require.Equal(t, store.IntentStageSent, res.Stage)
+	assert.InDelta(t, 0.5, res.Result["quantity"], 1e-12)
+	assert.InDelta(t, 50.0, res.Result["estimated_notional"], 1e-12)
+
+	exRow, err := env.store.Exchange().GetByID("user-a", "ex-intent-qty")
+	require.NoError(t, err)
+	intent, err := env.store.ExecutionIntent().GetByAccountAction(exRow.AccountKey, res.OperationID)
+	require.NoError(t, err)
+	require.NotNil(t, intent)
+	assert.InDelta(t, 0.5, intent.RequestedQuantity, 1e-12,
+		"manual open intent must request base-asset quantity, not USD notional")
+	assert.InDelta(t, 50.0, intent.RiskReserved, 1e-12,
+		"risk reservation must remain in USD notional")
+
+	applied, err := env.store.ExecutionIntent().ReconcileFillAccumulate(
+		res.OperationID, "open-intent-qty-1", "trade-intent-qty-1", 0.5, 100, 0.025, "USDT", true,
+	)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	confirmed, err := env.store.ExecutionIntent().Get(intent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, confirmed)
+	assert.InDelta(t, 0.5, confirmed.FilledQuantity, 1e-12)
+	assert.Equal(t, store.IntentStageConfirmed, confirmed.Stage,
+		"one full fill of the requested base quantity must confirm the intent")
+
+	replayed, err := env.store.ExecutionIntent().ReconcileFillAccumulate(
+		res.OperationID, "open-intent-qty-1", "trade-intent-qty-1", 0.5, 100, 0.025, "USDT", true,
+	)
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	afterReplay, err := env.store.ExecutionIntent().Get(intent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, afterReplay)
+	assert.Equal(t, confirmed, afterReplay, "replaying the same fill must change nothing")
+}
+
 // AC-09: after an exchange timeout the system verifies real open orders and
 // positions first, records the intent as pending verification, never resends,
 // and never issues a blind close.
