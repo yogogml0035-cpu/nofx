@@ -3,7 +3,9 @@ package trader
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,6 +14,7 @@ import (
 	"nofx/kernel"
 	"nofx/mcp"
 	"nofx/store"
+	"nofx/trader/types"
 )
 
 type fakeHarnessSubmitter struct {
@@ -20,6 +23,61 @@ type fakeHarnessSubmitter struct {
 	acked          [][]int64
 	status         harness.Task
 	submitDuplicate bool
+}
+
+// AC-13: the normal trader keeps no embedded model loop. The only model
+// boundary is the kernel.DecisionLoop that submits a Harness task.
+func TestNormalTraderHasNoEmbeddedModelLoop(t *testing.T) {
+	for _, file := range []string{"auto_trader_loop.go", "auto_trader_decision.go"} {
+		src, err := os.ReadFile(file)
+		require.NoError(t, err)
+		text := string(src)
+		assert.NotContains(t, text, "harness.RunLoop", file)
+		assert.NotContains(t, text, "GetFullDecisionWithStrategy", file)
+		assert.NotContains(t, text, "kernel.RunDecisionHarness(", file)
+		assert.Contains(t, text, "RunDecisionHarnessWithLoop", file)
+	}
+}
+
+// AC-14: a slow model call must not block a stop or the protection invariant.
+func TestSlowModelDoesNotBlockStopOrProtection(t *testing.T) {
+	stub := &ownershipStub{
+		positions:  []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)},
+		protection: &types.PositionProtection{Known: false, Reason: "no open stop-loss order for this side"},
+	}
+	at := newOwnershipTrader(stub)
+	at.markSelfOpened("DOGE_USDT", "long")
+	block := make(chan struct{})
+	at.harnessLoop = kernel.DecisionLoop{Run: func(context.Context, harness.LoopConfig) (harness.LoopResult, error) {
+		<-block
+		return harness.LoopResult{}, context.Canceled
+	}}
+	done := make(chan error, 1)
+	go func() { done <- at.runCycle() }()
+
+	// The model call is now blocked. A stop and the protection close still run.
+	stopped := make(chan struct{})
+	go func() {
+		at.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop blocked behind the slow model call")
+	}
+	_, closed, _ := at.enforceProtectionInvariant([]kernel.PositionInfo{{
+		Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing),
+	}})
+	assert.Equal(t, 1, closed)
+	assert.Equal(t, []string{"DOGE_USDT"}, stub.closeLongs)
+
+	close(block)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the cycle did not unwind after the model call was released")
+	}
 }
 
 func (f *fakeHarnessSubmitter) SubmitTask(_ context.Context, req harness.AcceptRequest) (harness.Acceptance, error) {
