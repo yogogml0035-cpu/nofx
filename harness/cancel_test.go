@@ -57,6 +57,25 @@ func TestCancelMarksFirstTerminalCommitsOnceAndActionsNeverExecute(t *testing.T)
 	assert.Zero(t, caller.calls)
 }
 
+func TestCancelAfterInterruptedReportsMarkedSoTheBackendCanSeal(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	svc, err := NewService(ServiceConfig{Store: st, Caller: &countingCaller{}})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+	committed, err := svc.CommitTerminal(ctx, "task-1", 1, TaskInterrupted)
+	require.NoError(t, err)
+	require.True(t, committed)
+
+	result, err := svc.Cancel(ctx, CancelRequest{TaskID: "task-1", Attempt: 1})
+	require.NoError(t, err)
+	assert.True(t, result.Marked, "09 seals cancelled only when the harness reports the cancel effective")
+	assert.Equal(t, TaskInterrupted, result.Status)
+}
+
 func TestClearExpiredAndUnauthorizedActionsNeverExecute(t *testing.T) {
 	now := time.Now()
 	st, err := OpenStore(tempDBPath(t))

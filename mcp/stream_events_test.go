@@ -126,6 +126,27 @@ func TestChatCompletionsStreamEventsAssembleInterleavedToolFragments(t *testing.
 	assert.Equal(t, `ency":"USDT"}`, toolEvents[3].Arguments)
 }
 
+func TestChatCompletionsToolFragmentsNeverReachTheCumulativeCallback(t *testing.T) {
+	srv := sseServer(t,
+		`data: {"choices":[{"index":0,"delta":{"content":"Hello"}}]}`+"\n\n"+
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"get_price","arguments":"{\"sym"}}]}}]}`+"\n\n"+
+			`data: {"choices":[{"index":0,"delta":{"content":" world"}}]}`+"\n\n"+
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n"+
+			"data: [DONE]\n\n")
+	client := chatClient(t, srv)
+
+	var chunks []string
+	resp, err := client.CallWithRequestStreamEvents(context.Background(), &Request{
+		Model: "gpt-test", Messages: []Message{NewUserMessage("hi")},
+	}, func(accumulated string) {
+		chunks = append(chunks, accumulated)
+	}, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"Hello", "Hello world"}, chunks, "tool fragments must not enter the cumulative callback")
+	assert.Equal(t, "Hello world", resp.Content)
+}
+
 // Complete arguments without a protocol terminal must stay uncommitted: the
 // response is returned so the caller can see the truncation, but no caller may
 // treat the calls as executable.
@@ -209,6 +230,29 @@ func TestResponsesStreamMaxOutputTokensIsATruncatedTerminal(t *testing.T) {
 		responsesSSEEvent(t, map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "delta": "partial"})+
 			responsesSSEEvent(t, map[string]any{"type": "response.incomplete", "response": map[string]any{
 				"id": "resp_cut", "status": "incomplete",
+				"incomplete_details": map[string]any{"reason": "max_output_tokens"},
+				"usage":              map[string]any{"input_tokens": 2, "output_tokens": 3, "total_tokens": 5},
+			}}))
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+
+	resp, err := client.CallWithRequestStreamEvents(context.Background(), &Request{
+		Model: "gpt-test", Messages: []Message{NewUserMessage("hi")},
+	}, nil, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, "partial", resp.Content)
+	assert.Equal(t, "max_output_tokens", resp.FinishReason)
+	assert.True(t, resp.StreamTerminal)
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, 5, resp.Usage.TotalTokens)
+}
+
+func TestResponsesCompletedWithMaxOutputTokensIsTruncated(t *testing.T) {
+	srv := sseServer(t,
+		responsesSSEEvent(t, map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "delta": "partial"})+
+			responsesSSEEvent(t, map[string]any{"type": "response.completed", "response": map[string]any{
+				"id":                 "resp_cut",
+				"status":             "incomplete",
 				"incomplete_details": map[string]any{"reason": "max_output_tokens"},
 				"usage":              map[string]any{"input_tokens": 2, "output_tokens": 3, "total_tokens": 5},
 			}}))

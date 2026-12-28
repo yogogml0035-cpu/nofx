@@ -125,6 +125,20 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			return s.finishRun(ctx, latest, TaskFailed, "truncated:"+resp.FinishReason, nil)
 		}
 		if len(resp.ToolCalls) == 0 {
+			// The model step can outlive a cancel or the deadline. Reload the
+			// task before publishing its tail or committing a local terminal.
+			latest, err = s.store.GetTask(ctx, taskID)
+			if err != nil {
+				return err
+			}
+			if latest.closed() && !latest.Cleared {
+				emitter.DropConclusion()
+				return nil
+			}
+			if state, reason, fenced := s.fenceAfterStep(latest); fenced {
+				emitter.DropConclusion()
+				return s.finishRun(ctx, latest, state, reason, nil)
+			}
 			if !emitter.sawText && resp.Content != "" {
 				// A non-streaming step, or a stream whose text only arrived in
 				// the terminal event, still owes the subscriber its final result.
@@ -182,6 +196,22 @@ func (s *Service) finishRun(ctx context.Context, task Task, state TaskStatus, re
 	}
 	_, err := s.CommitTerminalReason(bookkeeping, task.ID, task.Attempt, state, reason, before...)
 	return err
+}
+
+// fenceAfterStep reports the fence that closed while a model step was running.
+// It is checked again after the step so a late tail cannot commit a local
+// success after the user cancelled or the deadline passed.
+func (s *Service) fenceAfterStep(task Task) (TaskStatus, string, bool) {
+	switch {
+	case task.Cleared:
+		return TaskCleared, "cleared", true
+	case task.CancelRequested:
+		return TaskCancelled, "cancelled", true
+	case !task.Deadline.After(s.now().UTC()):
+		return TaskInterrupted, "deadline_exceeded", true
+	default:
+		return "", "", false
+	}
 }
 
 // conclusionDelta is the held write conclusion. It is appended only by the

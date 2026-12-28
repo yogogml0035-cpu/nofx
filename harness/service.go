@@ -192,7 +192,15 @@ func (s *Service) Cancel(ctx context.Context, req CancelRequest) (CancelResult, 
 	if task.Attempt != req.Attempt {
 		return CancelResult{}, ErrStepConflict
 	}
-	if task.closed() || task.Cleared {
+	if task.Cleared {
+		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
+	}
+	if task.TerminalState == TaskInterrupted {
+		// Interrupted is not terminal for 09, so a later cancel still has to
+		// report an effective mark for cancelPending to seal it as cancelled.
+		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: true, Status: task.Status}, nil
+	}
+	if task.closed() {
 		return CancelResult{TaskID: task.ID, Attempt: task.Attempt, Marked: false, Status: task.Status}, nil
 	}
 	marked, err := s.store.RequestCancel(ctx, req.TaskID)

@@ -436,6 +436,14 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 			}
 			requestID = env.ID
 			finishReason = env.Status
+			if env.Status != "completed" {
+				// Some gateways report an output-budget cut as a completed
+				// envelope with status incomplete. Keep the protocol terminal
+				// but let the caller see the truncation reason.
+				if env.IncompleteDetails != nil && env.IncompleteDetails.Reason != "" {
+					finishReason = env.IncompleteDetails.Reason
+				}
+			}
 			terminal = true
 			usage = client.responsesUsageDetail(env.Usage)
 			if !sawTextDelta {
@@ -473,12 +481,12 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 		return nil, fmt.Errorf("stream interrupted: %w", err)
 	}
 	return &LLMResponse{
-		Content:      content.String(),
-		ToolCalls:    toolCalls,
-		RequestID:    requestID,
-		FinishReason: finishReason,
+		Content:        content.String(),
+		ToolCalls:      toolCalls,
+		RequestID:      requestID,
+		FinishReason:   finishReason,
 		StreamTerminal: terminal,
-		Usage:        usage,
+		Usage:          usage,
 	}, nil
 }
 

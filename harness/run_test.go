@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -359,6 +360,85 @@ func TestRunTaskCancelCommitsCancelledWithoutACall(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, TaskCancelled, task.TerminalState)
 	assert.Equal(t, "cancelled", eventPayloads(t, st, EventTerminal)[0]["reason"])
+}
+
+func TestRunTaskLateCancelAfterTheFinalStepCommitsCancelled(t *testing.T) {
+	caller := &countingCaller{resp: &mcp.LLMResponse{Content: "late answer", FinishReason: "stop"}}
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+	caller.onCall = func() {
+		_, err := svc.Cancel(context.Background(), CancelRequest{TaskID: "task-1", Attempt: 1})
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, svc.RunTask(ctx, "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	task, err := st.GetTask(ctx, "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskCancelled, task.TerminalState)
+	assert.Equal(t, "cancelled", eventPayloads(t, st, EventTerminal)[0]["reason"])
+	for _, payload := range eventPayloads(t, st, "delta") {
+		assert.NotContains(t, payload["text"], "late answer", "a cancelled task must not publish its late answer")
+	}
+}
+
+func TestRunTaskLateDeadlineAfterTheFinalStepCommitsInterrupted(t *testing.T) {
+	now := time.Now()
+	caller := &countingCaller{resp: &mcp.LLMResponse{Content: "late answer", FinishReason: "stop"}}
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller, Clock: func() time.Time { return now }})
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+	caller.onCall = func() { now = now.Add(2 * time.Hour) }
+
+	require.NoError(t, svc.RunTask(ctx, "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	task, err := st.GetTask(ctx, "task-1")
+	require.NoError(t, err)
+	assert.Equal(t, TaskInterrupted, task.TerminalState)
+	assert.Equal(t, "deadline_exceeded", eventPayloads(t, st, EventTerminal)[0]["reason"])
+}
+
+func TestRunTaskHoldsACredentialAcrossAStepBoundary(t *testing.T) {
+	caller := &scriptedCaller{responses: []scriptedResponse{
+		{resp: &mcp.LLMResponse{
+			StreamTerminal: true,
+			ToolCalls: []mcp.ToolCall{{
+				ID: "call-1", Type: "function",
+				Function: mcp.ToolCallFunction{Name: "get_positions", Arguments: `{"symbol":"BTCUSDT"}`},
+			}},
+		}, events: []mcp.StreamEvent{{Type: mcp.StreamTextDelta, Text: "use api_key: abcd"}}},
+		{resp: &mcp.LLMResponse{Content: "done", FinishReason: "stop", StreamTerminal: true},
+			events: []mcp.StreamEvent{{Type: mcp.StreamTextDelta, Text: "abcdefghijklmnop1234 done"}}},
+	}}
+	backend := &fakeBackend{result: ToolResult{CallID: "call-1", OK: true, Payload: json.RawMessage(`{}`)}}
+	svc, st := runService(t, caller, backend)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	var published strings.Builder
+	for _, payload := range eventPayloads(t, st, "delta") {
+		published.WriteString(payload["text"].(string))
+	}
+	assert.NotContains(t, published.String(), "abcdefghijklmnop1234")
+	assert.NotContains(t, published.String(), "abcd")
+	assert.Contains(t, published.String(), "[REDACTED:api_key]")
 }
 
 func TestRunTaskDoesNotReExecuteAProvenToolCall(t *testing.T) {
