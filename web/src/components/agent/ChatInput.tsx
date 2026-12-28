@@ -47,6 +47,26 @@ function modelCollisionKey(model: AIModel): string {
   return `${model.name}\0${model.customModelName?.trim() ?? ''}`
 }
 
+const SHORT_ID_MAX = 12
+
+function shortModelId(id: string, peerIds: string[]): string {
+  if (id.length <= SHORT_ID_MAX) return id
+  // Keep the first index where this id diverges from every duplicate peer visible.
+  let diffAt = 0
+  for (const other of peerIds) {
+    if (other === id) continue
+    let i = 0
+    while (i < id.length && i < other.length && id[i] === other[i]) i++
+    if (i > diffAt) diffAt = i
+  }
+  if (diffAt < SHORT_ID_MAX) {
+    return `${id.slice(0, Math.max(8, diffAt + 1))}…`
+  }
+  const end = Math.min(id.length, diffAt + 4)
+  const start = Math.max(0, end - SHORT_ID_MAX)
+  return `${start > 0 ? '…' : ''}${id.slice(start, end)}${end < id.length ? '…' : ''}`
+}
+
 function modelDetailText(model: AIModel, isDuplicate: boolean): string {
   const base = model.customModelName?.trim() || model.provider
   return isDuplicate ? `${base} · ${model.id}` : base
@@ -80,15 +100,19 @@ function ModelSwitcher({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const listId = useId()
-  const keyCounts = new Map<string, number>()
+  const peerIdsByKey = new Map<string, string[]>()
   for (const model of models) {
     const key = modelCollisionKey(model)
-    keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1)
+    const ids = peerIdsByKey.get(key)
+    if (ids) ids.push(model.id)
+    else peerIdsByKey.set(key, [model.id])
   }
-  const isDuplicateModel = (model: AIModel) =>
-    (keyCounts.get(modelCollisionKey(model)) ?? 0) > 1
+  const getPeers = (model: AIModel) =>
+    peerIdsByKey.get(modelCollisionKey(model)) ?? []
+  const isDuplicateModel = (model: AIModel) => getPeers(model).length > 1
   const selected = models.find((model) => model.id === selectedModelId)
-  const selectedDup = selected ? isDuplicateModel(selected) : false
+  const selectedPeers = selected ? getPeers(selected) : []
+  const selectedDup = selectedPeers.length > 1
   const label = selected
     ? modelTitle(selected, selectedDup)
     : pickerStateLabel(state, language)
@@ -188,7 +212,7 @@ function ModelSwitcher({
         title={label}
         disabled={disabled || !selected}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-nofx-text-main transition-colors hover:bg-[#edf2ff] disabled:cursor-not-allowed disabled:text-nofx-text-muted disabled:hover:bg-transparent"
+        className="flex h-7 w-full min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-md px-1.5 text-xs font-medium text-nofx-text-main transition-colors hover:bg-[#edf2ff] disabled:cursor-not-allowed disabled:text-nofx-text-muted disabled:hover:bg-transparent"
       >
         {!selected && state === 'loading' ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#295be8]" />
@@ -203,14 +227,20 @@ function ModelSwitcher({
                 <span aria-hidden="true" className="shrink-0 text-nofx-text-muted">
                   ·
                 </span>
-                <span className="max-w-[52%] shrink-0 truncate text-nofx-text-muted">
+                <span
+                  className={`truncate text-nofx-text-muted ${
+                    selectedDup
+                      ? 'min-w-0 max-w-[40%] shrink'
+                      : 'max-w-[52%] shrink-0'
+                  }`}
+                >
                   {selectedCustomName}
                 </span>
               </>
             )}
             {selectedDup && (
-              <span className="shrink-0 text-[11px] font-normal text-nofx-text-muted">
-                ({selected.id})
+              <span className="max-w-[40%] shrink-0 truncate text-[11px] font-normal text-nofx-text-muted">
+                ({shortModelId(selected.id, selectedPeers)})
               </span>
             )}
           </>
