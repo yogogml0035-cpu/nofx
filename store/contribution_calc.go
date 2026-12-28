@@ -26,6 +26,7 @@ type contributionLedgerEvent struct {
 	Quantity        *big.Rat
 	Price           *big.Rat
 	FeeCost         *big.Rat
+	Gaps            []ContributionGap
 	Gross           *big.Rat
 	LifecycleID     string
 	EvidenceIDs     []string
@@ -520,9 +521,11 @@ func (a *contributionAccountData) unlinkedSnapshots(events []contributionLedgerE
 		}
 		fees := new(big.Rat)
 		valid := len(fillEvents) > 0
+		gaps := []ContributionGap{}
 		var evidence, operations []string
 		for _, event := range fillEvents {
 			valid = valid && event.Valid
+			gaps = contributionMergeGaps(gaps, event.Gaps)
 			if event.FeeCost != nil {
 				fees.Add(fees, event.FeeCost)
 			}
@@ -540,7 +543,6 @@ func (a *contributionAccountData) unlinkedSnapshots(events []contributionLedgerE
 		}
 		evidence = contributionUniqueSorted(evidence)
 		operations = contributionUniqueSorted(operations)
-		gaps := []ContributionGap{}
 		if !valid {
 			gaps = append(gaps, ContributionGap{
 				Code:       "unlinked_evidence_unknown",
@@ -765,11 +767,19 @@ func (a *contributionAccountData) expandEvents() []contributionLedgerEvent {
 				IsOpen: contributionActionIsOpen(action), IsClose: contributionActionIsClose(action),
 				OccurredNs: occurredNs, Quantity: qty, Price: price, FeeCost: feeCost,
 				EvidenceIDs: baseEvidence, OperationIDs: baseOperations,
-				Valid: feeErr == nil && priceErr == nil && qtyErr == nil &&
+				Valid: priceErr == nil && qtyErr == nil &&
 					price.Sign() > 0 && qty.Sign() > 0 &&
 					(contributionActionIsOpen(action) || contributionActionIsClose(action)),
 			}
 			event.LifecycleID = a.matchLifecycle(fill, intent, event.Action, occurredNs)
+			if feeErr != nil {
+				feeEvidence := "fee:fill:" + fill.ExchangeID + ":" + fill.ExchangeTradeID
+				event.EvidenceIDs = append(event.EvidenceIDs, feeEvidence)
+				event.Gaps = []ContributionGap{{
+					Code: "fee_amount_invalid", EvidenceID: feeEvidence,
+					Message: "the fill fee amount is not a valid decimal",
+				}}
+			}
 			if feeCost != nil && feeCost.Sign() != 0 {
 				event.EvidenceIDs = append(event.EvidenceIDs, "fee:fill:"+fill.ExchangeID+":"+fill.ExchangeTradeID)
 			}
@@ -785,6 +795,15 @@ func (a *contributionAccountData) expandEvents() []contributionLedgerEvent {
 			qty, qtyErr := contributionRat(firstNonEmpty(leg.RawQuantity, fill.RawQuantity), leg.Quantity)
 			evidence := append([]string{}, baseEvidence...)
 			evidence = append(evidence, fmt.Sprintf("leg:%d:%d", fill.ID, leg.LegIndex))
+			var gaps []ContributionGap
+			if feeErr != nil {
+				feeEvidence := "fee:fill:" + fill.ExchangeID + ":" + fill.ExchangeTradeID
+				evidence = append(evidence, feeEvidence)
+				gaps = []ContributionGap{{
+					Code: "fee_amount_invalid", EvidenceID: feeEvidence,
+					Message: "the fill fee amount is not a valid decimal",
+				}}
+			}
 			if feeCost != nil && feeCost.Sign() != 0 {
 				evidence = append(evidence, "fee:fill:"+fill.ExchangeID+":"+fill.ExchangeTradeID)
 			}
@@ -794,8 +813,8 @@ func (a *contributionAccountData) expandEvents() []contributionLedgerEvent {
 				Action: leg.Action, Side: contributionActionSide(leg.Action),
 				IsOpen: contributionActionIsOpen(leg.Action), IsClose: contributionActionIsClose(leg.Action),
 				OccurredNs: occurredNs, Quantity: qty, Price: price, FeeCost: feeCost,
-				EvidenceIDs: evidence, OperationIDs: baseOperations,
-				Valid: feeErr == nil && priceErr == nil && qtyErr == nil &&
+				EvidenceIDs: evidence, OperationIDs: baseOperations, Gaps: gaps,
+				Valid: priceErr == nil && qtyErr == nil &&
 					price.Sign() > 0 && qty.Sign() > 0 &&
 					(contributionActionIsOpen(leg.Action) || contributionActionIsClose(leg.Action)),
 			}
@@ -1214,10 +1233,11 @@ func (a *contributionAccountData) calculateLifecycle(lc *PositionLifecycle, ledg
 		terminalIncluded := lc.EndAt > 0 && segEnd == lc.EndAt && a.q.ToMs > lc.EndAt
 		events := ledger.eventRange(segStart, segEnd, terminalIncluded)
 		funding := ledger.fundingRange(segStart, segEnd, terminalIncluded)
-		realized, fees := contributionEventSums(events)
+		realized, fees, eventGaps := contributionEventSums(events)
 		fundingSum, fundingGaps := contributionFundingSum(funding, a.fundingCursors, segStart, segEnd)
 		evidence, operations := contributionLifecycleEvidence(events, funding)
 		gaps := append([]ContributionGap{}, fundingGaps...)
+		gaps = contributionMergeGaps(gaps, eventGaps)
 		if !startOk {
 			gaps = append(gaps, startGap)
 		}
@@ -1325,7 +1345,8 @@ func (a *contributionAccountData) calculateManualTail(lc *PositionLifecycle, led
 	terminalIncluded := lc.EndAt > 0 && end == lc.EndAt && a.q.ToMs > lc.EndAt
 	events := ledger.eventRange(start, end, terminalIncluded)
 	funding := ledger.fundingRange(start, end, terminalIncluded)
-	realized, fees := contributionEventSums(events)
+	realized, fees, eventGaps := contributionEventSums(events)
+	gaps = contributionMergeGaps(gaps, eventGaps)
 	fundingSum, fundingGaps := contributionFundingSum(funding, a.fundingCursors, start, end)
 	gaps = append(gaps, fundingGaps...)
 	floating := new(big.Rat).Sub(endUnrealized, startUnrealized)
@@ -1486,10 +1507,12 @@ func (a *contributionAccountData) exchangeForLedger(ledger *contributionLifecycl
 	return a.exchangeID(ledger.lifecycle)
 }
 
-func contributionEventSums(events []contributionLedgerEvent) (*big.Rat, *big.Rat) {
+func contributionEventSums(events []contributionLedgerEvent) (*big.Rat, *big.Rat, []ContributionGap) {
 	realized := new(big.Rat)
 	fees := new(big.Rat)
+	var gaps []ContributionGap
 	for _, event := range events {
+		gaps = contributionMergeGaps(gaps, event.Gaps)
 		if !event.Valid {
 			continue
 		}
@@ -1500,7 +1523,7 @@ func contributionEventSums(events []contributionLedgerEvent) (*big.Rat, *big.Rat
 			fees.Add(fees, event.FeeCost)
 		}
 	}
-	return realized, fees
+	return realized, fees, gaps
 }
 
 func contributionFundingSum(entries []FundingEntry, cursors []FundingSyncCursor, fromMs, toMs int64) (*big.Rat, []ContributionGap) {
@@ -1614,8 +1637,9 @@ func (a *contributionAccountData) wholeLifecycleValue(lc *PositionLifecycle, led
 	terminalIncluded := lc.EndAt > 0 && end == lc.EndAt && a.q.ToMs > lc.EndAt
 	events := ledger.eventRange(start, end, terminalIncluded)
 	funding := ledger.fundingRange(start, end, terminalIncluded)
-	realized, fees := contributionEventSums(events)
+	realized, fees, eventGaps := contributionEventSums(events)
 	fundingSum, fundingGaps := contributionFundingSum(funding, a.fundingCursors, start, end)
+	gaps = contributionMergeGaps(gaps, eventGaps)
 	gaps = append(gaps, fundingGaps...)
 	floating := new(big.Rat).Sub(endUnrealized, startUnrealized)
 	net := new(big.Rat).Sub(realized, fees)
