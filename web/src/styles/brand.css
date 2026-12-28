@@ -1637,13 +1637,17 @@ html {
   border-radius: 999px;
   background: var(--brand);
 }
-.agent-chat-input textarea {
+.agent-chat-input textarea,
+.agent-chat-input textarea:focus,
+.agent-chat-input textarea:focus-visible {
+  border: 0;
+  background: transparent;
   outline: none;
   box-shadow: none;
 }
 .agent-chat-input:focus-within {
-  border-color: #91acf2;
-  box-shadow: 0 0 0 3px rgba(41, 91, 232, 0.04);
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(41, 91, 232, 0.16);
 }
 
 /* Light data tables inside panels. The unlayered th/td rules in index.css

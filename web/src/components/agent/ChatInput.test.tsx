@@ -114,15 +114,73 @@ describe('ChatInput composer', () => {
     expect(input).toHaveValue('keep me')
   })
 
-  it('turns the send button into Stop while streaming and disables the model picker', () => {
+  it('turns the send button into Stop while streaming in the exact same slot and disables the model picker', () => {
     const onStop = vi.fn()
-    renderInput({ loading: true, onStop })
-
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Stop current response' })
+    const { rerender } = render(
+      <Harness onSend={vi.fn()} loading={false} onStop={onStop} />
     )
+
+    const composer = screen.getByTestId('copilot-composer')
+    const toolbar = within(composer).getByRole('button', {
+      name: 'Send',
+    }).parentElement!
+    const sendBtn = within(toolbar).getByRole('button', { name: 'Send' })
+    const sendIndex = Array.from(toolbar.children).indexOf(sendBtn)
+    expect(composer).toHaveClass('bg-white')
+    expect(within(composer).getByRole('textbox')).toHaveClass('border-0')
+    expect(sendBtn).toHaveClass('rounded-full')
+    expect(toolbar.children).toHaveLength(2)
+
+    rerender(<Harness onSend={vi.fn()} loading={true} onStop={onStop} />)
+
+    const stopBtn = within(toolbar).getByRole('button', {
+      name: 'Stop current response',
+    })
+    expect(Array.from(toolbar.children).indexOf(stopBtn)).toBe(sendIndex)
+    expect(toolbar.children).toHaveLength(2)
+    expect(stopBtn).toHaveClass('rounded-full')
+    expect(within(toolbar).queryByRole('button', { name: 'Send' })).toBeNull()
+
+    fireEvent.click(stopBtn)
     expect(onStop).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Alpha' })).toBeDisabled()
+  })
+
+  it('never sends during IME composition (compositionStart, isComposing, or keyCode 229) and supports zh labels', () => {
+    const { onSend } = renderInput({ language: 'zh' })
+    const input = screen.getByRole('textbox')
+    expect(input).toHaveAttribute('placeholder', '跟 NOFXi 聊点什么...  ⌘K')
+    expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: '分析持仓' } })
+
+    // Case 1: compositionStart / compositionEnd lifecycle
+    fireEvent.compositionStart(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend).not.toHaveBeenCalled()
+    expect(input).toHaveValue('分析持仓')
+    fireEvent.compositionEnd(input)
+
+    // Case 2: nativeEvent.isComposing without prior compositionStart
+    const composingEvent = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    })
+    act(() => {
+      input.dispatchEvent(composingEvent)
+    })
+    expect(onSend).not.toHaveBeenCalled()
+
+    // Case 3: WebKit/Chromium keyCode 229 candidate confirmation after compositionEnd
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(onSend).not.toHaveBeenCalled()
+
+    // Plain Enter after composition completes sends once
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend).toHaveBeenCalledWith('分析持仓')
   })
 })
 

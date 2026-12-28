@@ -237,7 +237,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     },
     ref
   ) {
-    const [composing, setComposing] = useState(false)
+    const composingRef = useRef(false)
     const inputRef = useRef<HTMLTextAreaElement>(null)
 
     useImperativeHandle(
@@ -282,18 +282,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 
     const sendDisabled = !loading && (!value.trim() || !canSend)
     const actionLabel = loading
-      ? language === 'zh'
-        ? '停止当前回复'
-        : 'Stop current response'
-      : language === 'zh'
-        ? '发送'
-        : 'Send'
+      ? t('agent.composer.stop', language)
+      : t('agent.composer.send', language)
 
     return (
       <div className="shrink-0 px-3 pb-3 pt-1">
         <div
           data-testid="copilot-composer"
-          className="agent-chat-input relative rounded-xl border border-[#dce4f1] bg-[#f8faff] transition"
+          className="agent-chat-input relative rounded-xl border border-[#dce4f1] bg-white shadow-[var(--shadow-sm)] transition"
         >
           {header}
           {notice}
@@ -302,21 +298,29 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             value={value}
             disabled={locked}
             onChange={handleInputChange}
-            onCompositionStart={() => setComposing(true)}
-            onCompositionEnd={() => setComposing(false)}
+            onCompositionStart={() => {
+              composingRef.current = true
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false
+            }}
+            onBlur={() => {
+              composingRef.current = false
+            }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !composing) {
+              const imeActive =
+                composingRef.current ||
+                e.nativeEvent.isComposing ||
+                e.keyCode === 229 ||
+                e.nativeEvent.keyCode === 229
+              if (e.key === 'Enter' && !e.shiftKey && !imeActive) {
                 e.preventDefault()
                 handleSend()
               }
             }}
-            placeholder={
-              language === 'zh'
-                ? '跟 NOFXi 聊点什么...  ⌘K'
-                : 'Ask NOFXi anything...  ⌘K'
-            }
+            placeholder={t('agent.composer.placeholder', language)}
             rows={1}
-            className="block max-h-[120px] min-h-[44px] w-full resize-none bg-transparent px-3 pb-1 pt-2.5 text-[13px] leading-normal text-nofx-text outline-none disabled:cursor-not-allowed disabled:text-nofx-text-muted"
+            className="block max-h-[150px] min-h-[44px] w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2.5 text-[13px] leading-normal text-nofx-text outline-none disabled:cursor-not-allowed disabled:text-nofx-text-muted"
           />
           <div className="flex items-center justify-between gap-2 pb-1.5 pl-1.5 pr-1.5">
             <ModelSwitcher
@@ -333,7 +337,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               disabled={sendDisabled}
               aria-label={actionLabel}
               title={actionLabel}
-              className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg transition ${
+              className={`grid h-8 w-8 shrink-0 place-items-center rounded-full transition ${
                 loading
                   ? 'bg-[rgba(214,67,58,0.12)] text-[#d6433a] hover:bg-[rgba(214,67,58,0.18)]'
                   : sendDisabled
