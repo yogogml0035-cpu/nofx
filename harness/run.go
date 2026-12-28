@@ -84,10 +84,17 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 		if streams {
 			kind = StepStream
 		}
-		if err := s.appendRunEvent(ctx, taskID, attempt, EventStepStarted, map[string]any{
-			"step_no": stepNo, "kind": string(kind),
-		}); err != nil {
-			return err
+		// A resumed task replays an already committed step from its durable
+		// row. Do not append a second step_started event for that proof.
+		if _, err := s.store.GetStep(context.WithoutCancel(ctx), taskID, attempt, stepNo); err != nil {
+			if !errors.Is(err, ErrStepNotFound) {
+				return err
+			}
+			if err := s.appendRunEvent(ctx, taskID, attempt, EventStepStarted, map[string]any{
+				"step_no": stepNo, "kind": string(kind),
+			}); err != nil {
+				return err
+			}
 		}
 		stepReq := StepRequest{
 			TaskID: taskID, Attempt: attempt, StepNo: stepNo, Kind: kind,
@@ -121,8 +128,10 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 		if resp == nil {
 			resp = &mcp.LLMResponse{}
 		}
-		if err := s.emitUsage(ctx, taskID, attempt, resp); err != nil {
-			return err
+		if !result.Replay {
+			if err := s.emitUsage(ctx, taskID, attempt, resp); err != nil {
+				return err
+			}
 		}
 		// The model step can outlive a cancel or the deadline. Reload the task
 		// before committing any local verdict, so the fence outranks a cut
@@ -148,19 +157,21 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			return s.finishRun(ctx, latest, TaskFailed, "truncated:"+resp.FinishReason, nil)
 		}
 		if len(resp.ToolCalls) == 0 {
-			if !emitter.sawText && resp.Content != "" {
-				// A non-streaming step, or a stream whose text only arrived in
-				// the terminal event, still owes the subscriber its final result.
-				if err := emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: resp.Content}); err != nil {
+			var before []Event
+			if !result.Replay {
+				if !emitter.sawText && resp.Content != "" {
+					// A non-streaming step, or a stream whose text only arrived in
+					// the terminal event, still owes the subscriber its final result.
+					if err := emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: resp.Content}); err != nil {
+						return err
+					}
+				}
+				if err := emitter.FinishText(); err != nil {
 					return err
 				}
-			}
-			if err := emitter.FinishText(); err != nil {
-				return err
-			}
-			var before []Event
-			if conclusion := emitter.conclusionDelta(); conclusion.Type != "" {
-				before = append(before, conclusion)
+				if conclusion := emitter.conclusionDelta(); conclusion.Type != "" {
+					before = append(before, conclusion)
+				}
 			}
 			return s.finishRunResult(ctx, latest, TaskCompleted, "", resp.Content, before)
 		}

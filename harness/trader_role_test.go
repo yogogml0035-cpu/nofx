@@ -371,7 +371,9 @@ func TestTraderTaskRunnerResumesOnlyProvenNextStepAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	input := traderInput(6)
 	firstCaller := &scriptedCaller{responses: []scriptedResponse{{
-		resp: &mcp.LLMResponse{StreamTerminal: true, ToolCalls: []mcp.ToolCall{{
+		resp: &mcp.LLMResponse{StreamTerminal: true, Usage: &mcp.UsageDetail{
+			Present: true, PromptTokens: 80, CompletionTokens: 20, TotalTokens: 100,
+		}, ToolCalls: []mcp.ToolCall{{
 			ID: "call-proven", Type: "function",
 			Function: mcp.ToolCallFunction{Name: "get_market_price", Arguments: `{"symbol":"BTCUSDT"}`},
 		}}},
@@ -381,12 +383,16 @@ func TestTraderTaskRunnerResumesOnlyProvenNextStepAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	firstSvc.backend = firstBackend
 	task := acceptTraderTask(t, firstSvc, input)
+	require.NoError(t, firstSvc.appendRunEvent(context.Background(), task.ID, 1, EventStepStarted, map[string]any{
+		"step_no": 1, "kind": string(StepNonStream),
+	}))
 	step, err := firstSvc.RunStep(context.Background(), StepRequest{
 		TaskID: task.ID, Attempt: 1, StepNo: 1, Kind: StepNonStream,
 		Request: &mcp.Request{Messages: input.Messages, ToolChoice: input.ToolChoice},
 	})
 	require.NoError(t, err)
 	require.Len(t, step.Response.ToolCalls, 1)
+	require.NoError(t, firstSvc.emitUsage(context.Background(), task.ID, 1, step.Response))
 	_, _, err = firstSvc.ExecuteTool(context.Background(), ToolRequest{
 		TaskID: task.ID, Attempt: 1, CallID: "call-proven", Name: "get_market_price",
 		Params: json.RawMessage(`{"symbol":"BTCUSDT"}`),
@@ -413,4 +419,8 @@ func TestTraderTaskRunnerResumesOnlyProvenNextStepAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, TaskCompleted, progress.TerminalState)
 	assert.Equal(t, 2, progress.RoundsUsed)
+	assert.Equal(t, 2, eventTypeCount(t, st2, task.ID, EventStepStarted),
+		"replaying a completed step must not add another step_started event")
+	assert.Equal(t, 1, eventTypeCount(t, st2, task.ID, "usage"),
+		"replaying a completed step must not charge or emit usage twice")
 }
