@@ -2,6 +2,7 @@ package gate
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"nofx/logger"
 	"nofx/market"
@@ -14,9 +15,24 @@ import (
 
 	"github.com/antihax/optional"
 	"github.com/gate/gateapi-go/v7"
+	"gorm.io/gorm"
 )
 
-// GateTrade represents a trade record from Gate fill history
+const gateFillPageSize = 100
+
+// GateTradeLeg is one economic leg of a fill. A reversal has two legs at the
+// same price and fee rate; Index only orders them internally.
+type GateTradeLeg struct {
+	Index       int
+	Action      string
+	Quantity    float64
+	RawQuantity string
+	Fee         float64
+	RawFee      string
+}
+
+// GateTrade is one external fill. Raw decimals and ExecTimeNs are the evidence;
+// the float fields are derived for the existing position projection.
 type GateTrade struct {
 	Symbol      string
 	TradeID     string
@@ -24,464 +40,468 @@ type GateTrade struct {
 	Side        string // buy or sell
 	FillPrice   float64
 	FillQty     float64 // In base currency (e.g., ETH), not contracts
-	Fee         float64
+	Fee         float64 // magnitude for the legacy aggregate; RawFee keeps the sign
 	FeeAsset    string
 	ExecTime    time.Time
 	ProfitLoss  float64
 	OrderType   string
-	OrderAction string // open_long, open_short, close_long, close_short
-	OrderText   string // 订单备注原样带回（下单入口的区分依据，见 order_texts.go）
+	OrderAction string // dominant action: close when a reversal closes an old leg
+	OrderText   string
 	Role        string // maker / taker
+
+	Legs          []GateTradeLeg
+	RawPrice      string
+	RawQuantity   string
+	RawCloseSize  string
+	RawFee        string
+	FeeSign       int
+	FeeSigned     float64
+	ExecTimeNs    int64
+	CreateTimeRaw string
 }
 
-// GetTrades retrieves trade/fill records from Gate
+// GetTrades retrieves one page of trade records from Gate. It keeps the old
+// signature for callers that only need the newest page; the continuous sync
+// uses GetTradesPaged.
 func (t *GateTrader) GetTrades(startTime time.Time, limit int) ([]GateTrade, error) {
 	if limit <= 0 {
-		limit = 100
+		limit = gateFillPageSize
 	}
-	if limit > 100 {
-		limit = 100 // Gate max limit
+	if limit > 1000 {
+		limit = 1000
 	}
+	return t.GetTradesPaged(startTime.UnixMilli(), time.Now().UTC().UnixMilli(), 0, limit)
+}
 
-	opts := &gateapi.GetMyTradesOpts{
-		Limit: optional.NewInt32(int32(limit)),
+// GetTradesPaged reads one page of [fromMs, toMs] at the given offset. The
+// caller fixes toMs at sync start, so later pages keep the same bound.
+func (t *GateTrader) GetTradesPaged(fromMs, toMs int64, offset, limit int) ([]GateTrade, error) {
+	if limit <= 0 {
+		limit = gateFillPageSize
 	}
-
-	// Get trades from Gate API
-	trades, _, err := t.client.FuturesApi.GetMyTrades(t.ctx, "usdt", opts)
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	fromSeconds := int64(1)
+	if fromMs > 0 {
+		fromSeconds = fromMs / 1000
+	}
+	if fromSeconds < 1 {
+		fromSeconds = 1
+	}
+	toSeconds := toMs / 1000
+	if toSeconds < fromSeconds {
+		return nil, nil
+	}
+	trades, _, err := t.client.FuturesApi.GetMyTradesWithTimeRange(t.ctx, "usdt", &gateapi.GetMyTradesWithTimeRangeOpts{
+		From:   optional.NewInt64(fromSeconds),
+		To:     optional.NewInt64(toSeconds),
+		Limit:  optional.NewInt32(int32(limit)),
+		Offset: optional.NewInt32(int32(offset)),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get trade history: %w", err)
 	}
-
-	logger.Debugf("📥 Received %d raw trades from Gate", len(trades))
-
+	logger.Debugf("📥 Received %d raw trades from Gate page offset=%d", len(trades), offset)
 	result := make([]GateTrade, 0, len(trades))
-
 	for _, trade := range trades {
-		// Filter by start time
-		createTime := int64(trade.CreateTime)
-		if createTime < startTime.Unix() {
-			continue
-		}
-
-		fillPrice, err := strconv.ParseFloat(trade.Price, 64)
-		if err != nil || fillPrice <= 0 {
-			// 成交价是持仓记账的唯一价格来源，解析失败不能用 0 继续：跳过这笔，下次同步重试。
-			logger.Infof("⚠️  Skip Gate trade %d: invalid fill price raw=%q: %v", trade.Id, trade.Price, err)
-			continue
-		}
-
-		// 张数换算为标的币数量：元数据经 GetContractSpec 精确解析，失败即报错
-		spec, err := t.GetContractSpec(trade.Contract)
+		converted, err := t.convertTimeRangeTrade(trade)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get contract info for %s: %w", trade.Contract, err)
+			return nil, err
 		}
-
-		// Convert contract size to actual quantity using exact rational math.
-		sizeRat, err := parseDecimal("trade size", trade.Size)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse trade %d: %w", trade.Id, err)
+		if converted != nil {
+			result = append(result, *converted)
 		}
-		if sizeRat.Sign() == 0 {
-			continue
-		}
-		closeSizeRat, err := parseOptionalRat("trade close_size", trade.CloseSize)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse trade %d: %w", trade.Id, err)
-		}
-		absSize := new(big.Rat).Abs(sizeRat)
-		absClose := new(big.Rat).Abs(closeSizeRat)
-
-		// Calculate fee (Gate returns fee as negative value)
-		fee, _ := strconv.ParseFloat(trade.Fee, 64)
-		if fee < 0 {
-			fee = -fee
-		}
-
-		side := "BUY"
-		closeAction := "close_short"
-		openAction := "open_long"
-		if sizeRat.Sign() < 0 {
-			side = "SELL"
-			closeAction = "close_long"
-			openAction = "open_short"
-		}
-
-		execTime := time.Unix(createTime, 0).UTC()
-		baseID := fmt.Sprintf("%d", trade.Id)
-
-		// Gate close_size semantics:
-		//   close_size == 0: pure open
-		//   0 < |close_size| < |size| (same sign): flip trade (closes existing position and opens opposite!)
-		//   |close_size| == |size| (same sign): pure close
-		// Contradictory shapes (opposite signs or |close_size| > |size|) fail closed.
-		if closeSizeRat.Sign() != 0 {
-			if (closeSizeRat.Sign() > 0) != (sizeRat.Sign() > 0) {
-				return nil, fmt.Errorf("failed to parse trade %d: contradictory signs size=%q close_size=%q", trade.Id, trade.Size, trade.CloseSize)
-			}
-			if absClose.Cmp(absSize) > 0 {
-				return nil, fmt.Errorf("failed to parse trade %d: |close_size| %q exceeds |size| %q", trade.Id, trade.CloseSize, trade.Size)
-			}
-		}
-		sameSignClose := closeSizeRat.Sign() != 0
-		if sameSignClose && absClose.Cmp(absSize) < 0 {
-			openPart := new(big.Rat).Sub(absSize, absClose)
-			closeRatio := ratFloat(new(big.Rat).Quo(absClose, absSize))
-			closeFee := fee * closeRatio
-			openFee := fee - closeFee
-
-			result = append(result,
-				GateTrade{
-					Symbol:      trade.Contract,
-					TradeID:     baseID,
-					OrderID:     trade.OrderId,
-					Side:        side,
-					FillPrice:   fillPrice,
-					FillQty:     spec.contractQuantity(absClose),
-					Fee:         closeFee,
-					FeeAsset:    "USDT",
-					ExecTime:    execTime,
-					ProfitLoss:  0,
-					OrderType:   "MARKET",
-					OrderAction: closeAction,
-					OrderText:   trade.Text,
-					Role:        trade.Role,
-				},
-				GateTrade{
-					Symbol:      trade.Contract,
-					TradeID:     baseID + "-open",
-					OrderID:     trade.OrderId,
-					Side:        side,
-					FillPrice:   fillPrice,
-					FillQty:     spec.contractQuantity(openPart),
-					Fee:         openFee,
-					FeeAsset:    "USDT",
-					ExecTime:    execTime.Add(time.Millisecond),
-					ProfitLoss:  0,
-					OrderType:   "MARKET",
-					OrderAction: openAction,
-					OrderText:   trade.Text,
-					Role:        trade.Role,
-				},
-			)
-			continue
-		}
-
-		orderAction := openAction
-		if sameSignClose {
-			orderAction = closeAction
-		}
-		result = append(result, GateTrade{
-			Symbol:      trade.Contract,
-			TradeID:     baseID,
-			OrderID:     trade.OrderId,
-			Side:        side,
-			FillPrice:   fillPrice,
-			FillQty:     spec.contractQuantity(absSize),
-			Fee:         fee,
-			FeeAsset:    "USDT",
-			ExecTime:    execTime,
-			ProfitLoss:  0,
-			OrderType:   "MARKET",
-			OrderAction: orderAction,
-			OrderText:   trade.Text,
-			Role:        trade.Role,
-		})
 	}
-
+	sort.SliceStable(result, func(i, j int) bool {
+		if result[i].ExecTimeNs != result[j].ExecTimeNs {
+			return result[i].ExecTimeNs < result[j].ExecTimeNs
+		}
+		return result[i].TradeID < result[j].TradeID
+	})
 	return result, nil
 }
 
-// SyncOrdersFromGate syncs Gate exchange order history to local database
-// Also creates/updates position records to ensure orders/fills/positions data consistency
-// exchangeID: Exchange account UUID (from exchanges.id)
-// exchangeType: Exchange type ("gate")
+func (t *GateTrader) convertTimeRangeTrade(trade gateapi.MyFuturesTradeTimeRange) (*GateTrade, error) {
+	tradeID := strings.TrimSpace(trade.TradeId)
+	orderID := strings.TrimSpace(trade.OrderId)
+	if tradeID == "" {
+		return nil, fmt.Errorf("gate trade has no fill id")
+	}
+	if orderID == "" {
+		return nil, fmt.Errorf("gate trade %s has no order id", tradeID)
+	}
+	priceRat, err := parseDecimal("trade price", trade.Price)
+	if err != nil || priceRat.Sign() <= 0 {
+		logger.Infof("⚠️  Skip Gate trade %s: invalid fill price raw=%q: %v", tradeID, trade.Price, err)
+		return nil, nil
+	}
+	spec, err := t.GetContractSpec(trade.Contract)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get contract info for %s: %w", trade.Contract, err)
+	}
+	sizeRat, err := parseDecimal("trade size", trade.Size)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse trade %s: %w", tradeID, err)
+	}
+	if sizeRat.Sign() == 0 {
+		return nil, nil
+	}
+	closeRat, err := parseOptionalRat("trade close_size", trade.CloseSize)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse trade %s: %w", tradeID, err)
+	}
+	feeRat, err := parseOptionalRat("trade fee", trade.Fee)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse trade %s fee: %w", tradeID, err)
+	}
+	feeSign := feeRat.Sign()
+	if feeSign == 0 {
+		feeSign = 1
+	}
+	absSize := new(big.Rat).Abs(sizeRat)
+	absClose := new(big.Rat).Abs(closeRat)
+	if closeRat.Sign() != 0 {
+		if (closeRat.Sign() > 0) != (sizeRat.Sign() > 0) {
+			return nil, fmt.Errorf("failed to parse trade %s: contradictory signs size=%q close_size=%q", tradeID, trade.Size, trade.CloseSize)
+		}
+		if absClose.Cmp(absSize) > 0 {
+			return nil, fmt.Errorf("failed to parse trade %s: |close_size| %q exceeds |size| %q", tradeID, trade.CloseSize, trade.Size)
+		}
+	}
+
+	side := "BUY"
+	closeAction := "close_short"
+	openAction := "open_long"
+	if sizeRat.Sign() < 0 {
+		side = "SELL"
+		closeAction = "close_long"
+		openAction = "open_short"
+	}
+	execNs := int64(math.Round(trade.CreateTime * 1e9))
+	gate := &GateTrade{
+		Symbol: trade.Contract, TradeID: tradeID, OrderID: orderID, Side: side,
+		FillPrice: ratFloat(priceRat), FeeAsset: "USDT", ExecTime: time.Unix(0, execNs).UTC(),
+		OrderType: "MARKET", OrderText: trade.Text, Role: trade.Role,
+		RawPrice: trade.Price, RawQuantity: trade.Size, RawCloseSize: trade.CloseSize, RawFee: trade.Fee,
+		FeeSign: feeSign, FeeSigned: ratFloat(feeRat), ExecTimeNs: execNs,
+		CreateTimeRaw: strconv.FormatFloat(trade.CreateTime, 'f', -1, 64),
+	}
+	feeAbs := new(big.Rat).Abs(feeRat)
+	gate.Fee = ratFloat(feeAbs)
+
+	switch {
+	case closeRat.Sign() == 0:
+		gate.FillQty = spec.contractQuantity(absSize)
+		gate.OrderAction = openAction
+		gate.Legs = []GateTradeLeg{{
+			Index: 0, Action: openAction, Quantity: gate.FillQty, RawQuantity: trade.Size,
+			Fee: gate.Fee, RawFee: ratDecimal(feeAbs),
+		}}
+	case absClose.Cmp(absSize) == 0:
+		gate.FillQty = spec.contractQuantity(absSize)
+		gate.OrderAction = closeAction
+		gate.Legs = []GateTradeLeg{{
+			Index: 0, Action: closeAction, Quantity: gate.FillQty, RawQuantity: trade.Size,
+			Fee: gate.Fee, RawFee: ratDecimal(feeAbs),
+		}}
+	case absClose.Cmp(absSize) < 0:
+		openPart := new(big.Rat).Sub(absSize, absClose)
+		closeFeeRat := new(big.Rat).Mul(feeAbs, new(big.Rat).Quo(absClose, absSize))
+		openFeeRat := new(big.Rat).Sub(feeAbs, closeFeeRat)
+		gate.FillQty = spec.contractQuantity(absSize)
+		gate.OrderAction = closeAction
+		gate.Legs = []GateTradeLeg{
+			{
+				Index: 0, Action: closeAction, Quantity: spec.contractQuantity(absClose),
+				RawQuantity: ratDecimal(absClose), Fee: ratFloat(closeFeeRat), RawFee: ratDecimal(closeFeeRat),
+			},
+			{
+				Index: 1, Action: openAction, Quantity: spec.contractQuantity(openPart),
+				RawQuantity: ratDecimal(openPart), Fee: ratFloat(openFeeRat), RawFee: ratDecimal(openFeeRat),
+			},
+		}
+	default:
+		return nil, fmt.Errorf("failed to parse trade %s: unsupported close_size shape", tradeID)
+	}
+	return gate, nil
+}
+
+func ratDecimal(r *big.Rat) string {
+	if r == nil {
+		return ""
+	}
+	s := r.FloatString(12)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimSuffix(s, ".")
+	}
+	if s == "" || s == "-" {
+		return "0"
+	}
+	return s
+}
+
+// SyncOrdersFromGate pages the continuous fill ledger from the last reconciled
+// position to a bound fixed at this sync's start. Every page commits its raw
+// facts, links, recalculation start and cursor in one transaction.
 func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exchangeType string, st *store.Store) error {
 	if st == nil {
 		return fmt.Errorf("store is nil")
 	}
-
-	// Get recent trades (last 24 hours)
-	startTime := time.Now().Add(-24 * time.Hour)
-
-	logger.Debugf("🔄 Syncing Gate trades from: %s", startTime.Format(time.RFC3339))
-
-	// Use GetTrades method to fetch trade records
-	trades, err := t.GetTrades(startTime, 100)
+	accountKey := t.ledgerAccountKey()
+	nowMs := time.Now().UTC().UnixMilli()
+	ledger := st.EvidenceLedger()
+	cursor, err := ledger.BeginFillSync(exchangeID, accountKey, store.FillSyncStreamDefault, nowMs)
 	if err != nil {
-		return fmt.Errorf("failed to get trades: %w", err)
+		return fmt.Errorf("failed to begin fill sync: %w", err)
 	}
-
-	logger.Debugf("📥 Filtered %d recent trades from Gate", len(trades))
-
-	// 已完结条件单按合约缓存：用于把交易所止损触发与触发后的普通委托/成交关联
-	//（Item #31 / A3，H2）。读取失败不影响成交同步，只是条件单 ID 保持 unavailable。
-	finishedTriggers := make(map[string][]TriggerOrderView)
-	lookupTriggeredStop := func(symbol, side, ordinaryOrderID string) string {
-		if ordinaryOrderID == "" {
-			return ""
-		}
-		views, ok := finishedTriggers[symbol]
-		if !ok {
-			listed, err := t.ListFinishedTriggerOrders(symbol)
+	runID, strategyVersion := t.runRefs()
+	if cursor.CursorTimeMs < nowMs {
+		triggerCache := make(map[string][]TriggerOrderView)
+		for {
+			trades, err := t.GetTradesPaged(cursor.CursorTimeMs, cursor.UpperBoundMs, cursor.PageOffset, gateFillPageSize)
 			if err != nil {
-				logger.Infof("  ⚠️ Finished trigger orders unavailable for %s: %v", symbol, err)
-				finishedTriggers[symbol] = nil
-				return ""
+				return fmt.Errorf("failed to read fill page: %w", err)
 			}
-			views = listed
-			finishedTriggers[symbol] = views
+			raw := make([]store.RawFill, 0, len(trades))
+			for _, trade := range trades {
+				raw = append(raw, t.rawFill(trade, exchangeID, exchangeType, accountKey, runID, strategyVersion, triggerCache))
+			}
+			page := store.FillPage{
+				ExchangeID: exchangeID, AccountKey: accountKey, Stream: store.FillSyncStreamDefault,
+				Limit: gateFillPageSize, Trades: raw, Cursor: cursor,
+			}
+			page.Project = func(tx *gorm.DB, applied store.AppliedFill) error {
+				return t.projectFill(tx, st, applied)
+			}
+			result, err := ledger.ApplyFillPage(page)
+			if err != nil {
+				return fmt.Errorf("failed to apply fill page: %w", err)
+			}
+			for _, applied := range result.Applied {
+				reconcileIntentReceipt(st, applied)
+			}
+			cursor = result.Cursor
+			if result.Done {
+				break
+			}
+			if len(trades) == 0 {
+				break
+			}
 		}
-		normalized, err := normalizeSide(side)
-		if err != nil {
-			return ""
-		}
-		for _, view := range views {
-			if !view.KindKnown || view.Kind != ProtectiveStopLoss || view.Side != normalized {
-				continue
-			}
-			if view.TradeID != ordinaryOrderID {
-				continue
-			}
-			if view.FinishAs != "" && view.FinishAs != "succeeded" {
-				continue
-			}
-			return view.OrderID()
-		}
-		return ""
 	}
 
-	// Sort trades by time ASC (oldest first) for proper position building
-	sort.Slice(trades, func(i, j int) bool {
-		return trades[i].ExecTime.UnixMilli() < trades[j].ExecTime.UnixMilli()
-	})
-
-	// Process trades one by one (no transaction to avoid deadlock)
-	orderStore := st.Order()
-	positionStore := st.Position()
-	posBuilder := store.NewPositionBuilder(positionStore)
-	syncedCount := 0
-
-	for _, trade := range trades {
-		// Normalize symbol (Gate uses BTC_USDT, normalize to BTCUSDT)
-		symbol := market.Normalize(strings.ReplaceAll(trade.Symbol, "_", ""))
-
-		// Determine position side from order action
-		positionSide := "LONG"
-		if strings.Contains(trade.OrderAction, "short") {
-			positionSide = "SHORT"
-		}
-
-		execTimeMs := trade.ExecTime.UTC().UnixMilli()
-		isOpening := trade.OrderAction == "open_long" || trade.OrderAction == "open_short"
-
-		// 同一笔成交只应用一次：订单行存在即视为已处理（持仓写入失败时会连同订单/成交行回滚，
-		// 下一次同步从头重放）。这里绝不能再重放平仓成交——部分平仓后记录仍是 OPEN，
-		// 每次轮询都重放会反复累加手续费/盈亏，并把分批平仓的记录提前关掉。
-		existing, err := orderStore.GetOrderByExchangeID(exchangeID, trade.TradeID)
-		if err != nil {
-			logger.Infof("  ⚠️ Skip trade %s: failed to check existing order: %v", trade.TradeID, err)
-			continue
-		}
-		if existing != nil {
-			continue
-		}
-
-		// 仓位归属（计划文档 D40）：同一个账户上可能有多个下单入口（助手、网格、用户在 App 或其他工具里
-		// 下单）。只有带 AI trader 专属备注的开仓成交才是本 trader 开出的仓位，才记到它名下；
-		// 其余开仓成交不属于任何 trader（它们自带或不带保护都由下单的人自己负责）。
-		if isOpening && trade.OrderText != aiTraderOpenText {
-			logger.Debugf("  ⏭️ Skip %s %s trade %s: opened outside this trader (text=%q)", trade.OrderAction, symbol, trade.TradeID, trade.OrderText)
-			continue
-		}
-		// 平仓成交只作用于本 trader 已有持仓记录的仓位：别的入口开的仓被平掉，与本 trader 无关，
-		// 不记到它的成交历史与盈亏统计里。仓位已经被对账转为 RECONCILED 时，迟到的平仓成交回填进去
-		// （否则出场价/盈亏永久丢失）；当前 OPEN 记录晚于成交时间时，说明这条成交属于上一笔仓位。
-		backfillPositionID := int64(0)
-		if !isOpening {
-			openPos, posErr := positionStore.GetOpenPositionBySymbol(traderID, symbol, positionSide)
-			if posErr != nil {
-				logger.Infof("  ⚠️ Skip %s %s trade %s: cannot determine position ownership: %v",
-					trade.OrderAction, symbol, trade.TradeID, posErr)
-				continue
-			}
-			staleForCurrent := openPos != nil && openPos.EntryTime > 0 && execTimeMs+5000 < openPos.EntryTime
-			if openPos == nil || staleForCurrent {
-				reconciled, recErr := positionStore.GetBackfillableReconciledPosition(
-					traderID, symbol, positionSide, startTime.UnixMilli())
-				if recErr != nil {
-					logger.Infof("  ⚠️ Skip %s %s trade %s: failed to query reconciled position: %v",
-						trade.OrderAction, symbol, trade.TradeID, recErr)
-					continue
-				}
-				if reconciled == nil {
-					logger.Debugf("  ⏭️ Skip %s %s trade %s: no open position of this trader to close", trade.OrderAction, symbol, trade.TradeID)
-					continue
-				}
-				backfillPositionID = reconciled.ID
-			}
-		}
-
-		// Normalize side for storage
-		side := strings.ToUpper(trade.Side)
-
-		// Create order record
-		t.runRefMu.RLock()
-		runID, strategyVersion := t.runID, t.strategyVersion
-		t.runRefMu.RUnlock()
-		orderRecord := &store.TraderOrder{
-			TraderID:        traderID,
-			ExchangeID:      exchangeID,   // UUID
-			ExchangeType:    exchangeType, // Exchange type
-			ExchangeOrderID: trade.TradeID,
-			Symbol:          symbol,
-			Side:            side,
-			PositionSide:    "BOTH", // Gate uses one-way position mode
-			Type:            trade.OrderType,
-			OrderAction:     trade.OrderAction,
-			Quantity:        trade.FillQty,
-			Price:           trade.FillPrice,
-			Status:          "FILLED",
-			FilledQuantity:  trade.FillQty,
-			AvgFillPrice:    trade.FillPrice,
-			Commission:      trade.Fee,
-			RunID:           runID,
-			StrategyVersion: strategyVersion,
-			FilledAt:        execTimeMs,
-			CreatedAt:       execTimeMs,
-			UpdatedAt:       execTimeMs,
-		}
-
-		// Insert order record
-		if err := orderStore.CreateOrder(orderRecord); err != nil {
-			logger.Infof("  ⚠️ Failed to sync trade %s: %v", trade.TradeID, err)
-			continue
-		}
-
-		// Create fill record - use UTC time in milliseconds
-		fillRecord := &store.TraderFill{
-			TraderID:        traderID,
-			ExchangeID:      exchangeID,   // UUID
-			ExchangeType:    exchangeType, // Exchange type
-			OrderID:         orderRecord.ID,
-			ExchangeOrderID: trade.OrderID,
-			ExchangeTradeID: trade.TradeID,
-			Symbol:          symbol,
-			Side:            side,
-			Price:           trade.FillPrice,
-			Quantity:        trade.FillQty,
-			QuoteQuantity:   trade.FillPrice * trade.FillQty,
-			Commission:      trade.Fee,
-			CommissionAsset: trade.FeeAsset,
-			RealizedPnL:     trade.ProfitLoss,
-			IsMaker:         strings.EqualFold(strings.TrimSpace(trade.Role), "maker"),
-			CreatedAt:       execTimeMs,
-		}
-
-		if err := orderStore.CreateFill(fillRecord); err != nil {
-			logger.Infof("  ⚠️ Failed to sync fill for trade %s, rolling back order row: %v", trade.TradeID, err)
-			if delErr := orderStore.DeleteSyncedTrade(exchangeID, trade.TradeID); delErr != nil {
-				logger.Warnf("  ⚠️ Failed to roll back synced trade %s: %v", trade.TradeID, delErr)
-			}
-			continue
-		}
-
-		// 迟到的平仓成交回填到对账留下的 RECONCILED 记录（出场价/盈亏不会再丢），
-		// 不经过 PositionBuilder：那条 OPEN 记录已经不存在了。
-		if backfillPositionID > 0 {
-			applied, backfillErr := positionStore.BackfillReconciledClose(
-				backfillPositionID, trade.FillQty, trade.FillPrice, trade.ProfitLoss, trade.Fee, execTimeMs, trade.TradeID)
-			if backfillErr != nil || !applied {
-				logger.Infof("  ⚠️ Failed to backfill reconciled position for trade %s (applied=%v): %v",
-					trade.TradeID, applied, backfillErr)
-				if delErr := orderStore.DeleteSyncedTrade(exchangeID, trade.TradeID); delErr != nil {
-					logger.Warnf("  ⚠️ Failed to roll back synced trade %s: %v", trade.TradeID, delErr)
-				}
-				continue
-			}
-			syncedCount++
-			reconcileIntentReceipt(st, traderID, trade)
-			if !isOpening {
-				if stopID := lookupTriggeredStop(symbol, positionSide, trade.OrderID); stopID != "" {
-					if err := positionStore.UpdateClosedPositionStopOrder(traderID, symbol, positionSide, trade.TradeID, execTimeMs, stopID); err != nil {
-						logger.Infof("  ⚠️ Failed to persist stop trigger order %s for backfilled trade %s: %v", stopID, trade.TradeID, err)
-					}
-				}
-			}
-			logger.Infof("  ✅ Synced trade (backfilled reconciled position): %s %s %s qty=%.6f price=%.6f pnl=%.2f action=%s",
-				trade.TradeID, symbol, side, trade.FillQty, trade.FillPrice, trade.ProfitLoss, trade.OrderAction)
-			continue
-		}
-
-		if trade.FillPrice <= 0 {
-			logger.Infof("  ⚠️ WARNING: trade %s has FillPrice=%.10f (invalid), rolling back so it can be replayed", trade.TradeID, trade.FillPrice)
-			if delErr := orderStore.DeleteSyncedTrade(exchangeID, trade.TradeID); delErr != nil {
-				logger.Warnf("  ⚠️ Failed to roll back synced trade %s: %v", trade.TradeID, delErr)
-			}
-			continue
-		}
-		if err := posBuilder.ProcessTrade(
-			traderID, exchangeID, exchangeType,
-			symbol, positionSide, trade.OrderAction,
-			trade.FillQty, trade.FillPrice, trade.Fee, trade.ProfitLoss,
-			execTimeMs, trade.TradeID,
-		); err != nil {
-			// 持仓没写进去：订单行与成交行一起回滚，下一次同步从头重放这笔成交。
-			// 开仓更关键——订单行存在会让后续同步跳过它，仓位就永远不属于本 trader（重启后无人管理）。
-			logger.Infof("  ⚠️ Failed to sync position for trade %s, rolling back: %v", trade.TradeID, err)
-			if delErr := orderStore.DeleteSyncedTrade(exchangeID, trade.TradeID); delErr != nil {
-				logger.Warnf("  ⚠️ Failed to roll back synced trade %s: %v", trade.TradeID, delErr)
-			}
-			continue
-		}
-
-		syncedCount++
-		reconcileIntentReceipt(st, traderID, trade)
-		if !isOpening {
-			// 触发后普通委托的 order_id 与已完结触发单的 trade_id 精确对应：找到止损触发单时
-			// 落库真实条件单 ID，A3 的退出链路才能闭合到触发它的条件单（H2）。
-			if stopID := lookupTriggeredStop(symbol, positionSide, trade.OrderID); stopID != "" {
-				if err := positionStore.UpdateClosedPositionStopOrder(traderID, symbol, positionSide, trade.TradeID, execTimeMs, stopID); err != nil {
-					logger.Infof("  ⚠️ Failed to persist stop trigger order %s for trade %s: %v", stopID, trade.TradeID, err)
-				}
-			}
-		}
-		logger.Infof("  ✅ Synced trade: %s %s %s qty=%.6f price=%.6f pnl=%.2f fee=%.6f action=%s",
-			trade.TradeID, symbol, side, trade.FillQty, trade.FillPrice, trade.ProfitLoss, trade.Fee, trade.OrderAction)
+	if err := t.SyncFundingLedger(st, exchangeID, accountKey); err != nil {
+		logger.Infof("  ⚠️ Funding ledger sync skipped: %v", err)
 	}
-
-	// 资金费按仓位生命周期从账户流水累计（只读；读不到保持 unavailable，Item #31 / A2 H5）。
+	// 生命周期总额只作交叉核对，不向任何管理期间分摊。
 	if err := t.SyncPositionFunding(st, traderID); err != nil {
 		logger.Infof("  ⚠️ Funding sync skipped: %v", err)
 	}
+	logger.Debugf("✅ Gate order sync completed: cursor=%d status=%s", cursor.CursorTimeMs, cursor.Status)
+	return nil
+}
 
-	if syncedCount > 0 {
-		logger.Infof("✅ Gate order sync completed: %d new trades synced", syncedCount)
-	} else {
-		logger.Debugf("✅ Gate order sync completed: 0 new trades synced")
+func (t *GateTrader) rawFill(trade GateTrade, exchangeID, exchangeType, accountKey string, runID, strategyVersion int64, triggerCache map[string][]TriggerOrderView) store.RawFill {
+	stopOrderID := ""
+	if strings.HasPrefix(trade.OrderAction, "close_") {
+		stopOrderID = t.lookupTriggeredStopCached(trade.Symbol, trade.OrderAction, trade.OrderID, triggerCache)
+	}
+	legs := make([]store.RawFillLeg, 0, len(trade.Legs))
+	for _, leg := range trade.Legs {
+		legs = append(legs, store.RawFillLeg{
+			Index: leg.Index, Action: leg.Action, Quantity: leg.Quantity,
+			RawQuantity: leg.RawQuantity, Fee: leg.Fee, RawFee: leg.RawFee,
+		})
+	}
+	return store.RawFill{
+		ExchangeID: exchangeID, ExchangeType: exchangeType, AccountKey: accountKey,
+		Symbol: trade.Symbol, ExchangeOrderID: trade.OrderID, ExchangeTradeID: trade.TradeID,
+		Side: trade.Side, Price: trade.FillPrice, RawPrice: trade.RawPrice,
+		Quantity: trade.FillQty, RawQuantity: trade.RawQuantity, RawCloseSize: trade.RawCloseSize,
+		Fee: trade.Fee, RawFee: trade.RawFee, FeeSign: trade.FeeSign, FeeAsset: trade.FeeAsset,
+		ExecTimeNs: trade.ExecTimeNs, CreateTimeRaw: trade.CreateTimeRaw,
+		OrderType: trade.OrderType, OrderAction: trade.OrderAction, OrderText: trade.OrderText,
+		Role: trade.Role, ProfitLoss: trade.ProfitLoss, RunID: runID, StrategyVersion: strategyVersion,
+		StopOrderID: stopOrderID, Legs: legs,
+	}
+}
+
+func (t *GateTrader) lookupTriggeredStopCached(symbol, action, ordinaryOrderID string, cache map[string][]TriggerOrderView) string {
+	if ordinaryOrderID == "" {
+		return ""
+	}
+	views, ok := cache[symbol]
+	if !ok {
+		listed, err := t.ListFinishedTriggerOrders(symbol)
+		if err != nil {
+			logger.Infof("  ⚠️ Finished trigger orders unavailable for %s: %v", symbol, err)
+			cache[symbol] = nil
+			return ""
+		}
+		views = listed
+		cache[symbol] = views
+	}
+	normalized, err := normalizeSide(actionSide(action))
+	if err != nil {
+		return ""
+	}
+	for _, view := range views {
+		if !view.KindKnown || view.Kind != ProtectiveStopLoss || view.Side != normalized {
+			continue
+		}
+		if view.TradeID != ordinaryOrderID {
+			continue
+		}
+		if view.FinishAs != "" && view.FinishAs != "succeeded" {
+			continue
+		}
+		return view.OrderID()
+	}
+	return ""
+}
+
+func actionSide(action string) string {
+	if strings.Contains(action, "short") {
+		return "short"
+	}
+	return "long"
+}
+
+func (t *GateTrader) projectFill(tx *gorm.DB, st *store.Store, applied store.AppliedFill) error {
+	if applied.OwnerTraderID == "" {
+		// 来源不明：只登记证据，不建仓、不改仓。
+		return nil
+	}
+	if applied.PositionID == 0 {
+		// A close with no provable position is evidence only; an open leg may
+		// still create the position its order evidence names.
+		hasOpen := false
+		for _, leg := range applied.Legs {
+			if strings.HasPrefix(leg.Action, "open_") {
+				hasOpen = true
+				break
+			}
+		}
+		if !hasOpen {
+			return nil
+		}
+	}
+	posStore := st.Position().Tx(tx)
+	symbol := market.Normalize(strings.ReplaceAll(applied.Fill.Symbol, "_", ""))
+	closeSide := ""
+	for _, leg := range applied.Legs {
+		if strings.HasPrefix(leg.Action, "close_") {
+			closeSide = "LONG"
+			if strings.Contains(leg.Action, "short") {
+				closeSide = "SHORT"
+			}
+			break
+		}
+	}
+	if applied.PositionStatus == store.PositionStatusReconciled {
+		for _, leg := range applied.Legs {
+			if !strings.HasPrefix(leg.Action, "close_") {
+				continue
+			}
+			ok, err := posStore.BackfillReconciledClose(applied.PositionID, leg.Quantity, applied.Fill.Price,
+				0, leg.Fee, applied.Fill.CreatedAt, applied.Fill.ExchangeOrderID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("reconciled position %d no longer accepts fill %s", applied.PositionID, applied.Fill.ExchangeTradeID)
+			}
+		}
+		if applied.StopOrderID != "" {
+			stopSide := closeSide
+			if stopSide == "" {
+				stopSide = "LONG"
+			}
+			return posStore.UpdateClosedPositionStopOrder(applied.OwnerTraderID, symbol, stopSide,
+				applied.Fill.ExchangeOrderID, applied.Fill.CreatedAt, applied.StopOrderID)
+		}
+		return nil
+	}
+	builder := store.NewPositionBuilder(posStore)
+	for _, leg := range applied.Legs {
+		legSide := "LONG"
+		if strings.Contains(leg.Action, "short") {
+			legSide = "SHORT"
+		}
+		if err := builder.ProcessTrade(
+			applied.OwnerTraderID, applied.Fill.ExchangeID, applied.Fill.ExchangeType,
+			symbol, legSide, leg.Action,
+			leg.Quantity, applied.Fill.Price, leg.Fee, 0,
+			applied.Fill.CreatedAt, applied.Fill.ExchangeOrderID,
+		); err != nil {
+			return err
+		}
+	}
+	if applied.StopOrderID != "" {
+		stopSide := closeSide
+		if stopSide == "" {
+			stopSide = "LONG"
+		}
+		return posStore.UpdateClosedPositionStopOrder(applied.OwnerTraderID, symbol, stopSide,
+			applied.Fill.ExchangeOrderID, applied.Fill.CreatedAt, applied.StopOrderID)
 	}
 	return nil
 }
 
-// reconcileIntentReceipt backfills a fill whose receipt never reached the
-// execution intent (AC-05 / A8b). It is idempotent and never sends anything.
-// shortcut: a partially filled order records its first trade on the intent;
-// the per-trade ledger is ticket 19's, so this only proves the receipt exists.
-func reconcileIntentReceipt(st *store.Store, traderID string, trade GateTrade) {
-	intent, err := st.ExecutionIntent().GetByExchangeOrderID(traderID, trade.OrderID)
+// reconcileIntentReceipt records every fill of a multi-fill order against its
+// intent. The old first-fill-only shortcut is gone: quantity and fee accumulate.
+func reconcileIntentReceipt(st *store.Store, applied store.AppliedFill) {
+	if applied.OwnerTraderID == "" {
+		return
+	}
+	intent, err := st.ExecutionIntent().GetByExchangeOrderID(applied.OwnerTraderID, applied.Fill.ExchangeOrderID)
 	if err != nil || intent == nil {
 		return
 	}
-	applied, err := st.ExecutionIntent().ReconcileFillOnce(intent.ID, trade.OrderID, trade.TradeID,
-		trade.FillQty, trade.FillPrice, trade.Fee, trade.FeeAsset, true)
+	quantity, fee := applied.Fill.Quantity, applied.Fill.Commission
+	for _, leg := range applied.Legs {
+		if leg.Action == intent.Action {
+			quantity, fee = leg.Quantity, leg.Fee
+			break
+		}
+	}
+	appliedOk, err := st.ExecutionIntent().ReconcileFillAccumulate(intent.ID, applied.Fill.ExchangeOrderID,
+		applied.Fill.ExchangeTradeID, quantity, applied.Fill.Price, fee, applied.Fill.CommissionAsset, true)
 	if err != nil {
-		logger.Infof("  ⚠️ Could not receipt intent %s for trade %s: %v", intent.ID, trade.TradeID, err)
+		logger.Infof("  ⚠️ Could not receipt intent %s for trade %s: %v", intent.ID, applied.Fill.ExchangeTradeID, err)
 		return
 	}
-	if applied {
+	if appliedOk {
 		logger.Infof("  🧾 Receipted intent %s from trade %s (qty=%.6f fee=%.6f)",
-			intent.ID, trade.TradeID, trade.FillQty, trade.Fee)
+			intent.ID, applied.Fill.ExchangeTradeID, quantity, fee)
 	}
+}
+
+func (t *GateTrader) runRefs() (int64, int64) {
+	t.runRefMu.RLock()
+	defer t.runRefMu.RUnlock()
+	return t.runID, t.strategyVersion
+}
+
+// ledgerAccountKey resolves the real funding account from a fresh signed read.
+// A failure leaves the key empty and is logged; the ledger still records the
+// exchange id, and the caller reports the missing account.
+func (t *GateTrader) ledgerAccountKey() string {
+	uid, err := t.resolveAccountUserID(t.ctx)
+	if err != nil || uid == "" {
+		logger.Infof("  ⚠️ Gate account identity unavailable for ledger: %v", err)
+		return ""
+	}
+	env := t.endpointEnvironment()
+	if env == "" {
+		return ""
+	}
+	return store.DeriveAccountKey("gate", env, uid)
 }
 
 // StartOrderSync starts background order sync task for Gate

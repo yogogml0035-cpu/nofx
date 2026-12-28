@@ -176,10 +176,10 @@ func TestGateTrader_GetOrderStatusParsesDecimalSizes(t *testing.T) {
 func TestGateTrader_GetTradesDerivesActionFromStringSizes(t *testing.T) {
 	gt := newLocalGateTrader(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v4/futures/usdt/my_trades":
+		case "/api/v4/futures/usdt/my_trades_timerange":
 			writeJSON(w, []map[string]interface{}{
-				{"id": 1, "create_time": time.Now().Unix(), "contract": "ETH_USDT", "order_id": "11", "size": "-2.5", "price": "3000", "fee": "-0.01"},
-				{"id": 2, "create_time": time.Now().Unix(), "contract": "ETH_USDT", "order_id": "12", "size": "1.25", "close_size": "1.25", "price": "3100", "fee": "-0.01"},
+				{"trade_id": "1", "create_time": time.Now().Unix(), "contract": "ETH_USDT", "order_id": "11", "size": "-2.5", "price": "3000", "fee": "-0.01"},
+				{"trade_id": "2", "create_time": time.Now().Unix(), "contract": "ETH_USDT", "order_id": "12", "size": "1.25", "close_size": "1.25", "price": "3100", "fee": "-0.01"},
 			})
 		case "/api/v4/futures/usdt/contracts/ETH_USDT":
 			writeJSON(w, map[string]interface{}{

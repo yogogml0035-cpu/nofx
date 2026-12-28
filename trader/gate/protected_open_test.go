@@ -247,6 +247,10 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 		} else {
 			writeObj(m.positions)
 		}
+	case r.Method == http.MethodGet && path == "/futures/usdt/accounts":
+		writeObj(map[string]interface{}{
+			"user": 58000903, "available": "1000", "total": "1000", "currency": "USDT",
+		})
 	case r.Method == http.MethodPost && path == "/futures/usdt/orders":
 		var body map[string]interface{}
 		json.NewDecoder(r.Body).Decode(&body)
@@ -312,6 +316,9 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 		writeObj(orders)
 	case r.Method == http.MethodGet && path == "/futures/usdt/account_book":
 		contract := r.URL.Query().Get("contract")
+		changeType := r.URL.Query().Get("type")
+		fromSeconds, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
+		toSeconds, _ := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
 		m.mu.Lock()
 		fail := m.accountBookFail
 		entries := append([]map[string]interface{}(nil), m.accountBook...)
@@ -324,8 +331,19 @@ func (m *gateMock) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered := make([]map[string]interface{}, 0, len(entries))
 		for _, entry := range entries {
+			if changeType != "" && entry["type"] != nil && entry["type"] != changeType {
+				continue
+			}
 			if contract != "" && entry["contract"] != "" && entry["contract"] != contract {
 				continue
+			}
+			if t, ok := entry["time"].(float64); ok {
+				if fromSeconds > 0 && int64(t) < fromSeconds {
+					continue
+				}
+				if toSeconds > 0 && int64(t) > toSeconds {
+					continue
+				}
 			}
 			filtered = append(filtered, entry)
 		}

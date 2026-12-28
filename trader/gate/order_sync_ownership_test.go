@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,12 +20,73 @@ import (
 	"nofx/store"
 )
 
-// myTrade 成交记录的线上格式（my_trades）
+// myTrade 成交记录的线上格式（my_trades_timerange 的字段在 pageMyTrades 里补齐）
 func myTrade(id int64, contract, text, size, closeSize string) map[string]interface{} {
 	return map[string]interface{}{
 		"id": id, "create_time": time.Now().Unix(), "contract": contract, "order_id": fmt.Sprintf("9%d", id),
 		"size": size, "close_size": closeSize, "price": "0.05", "role": "taker", "text": text, "fee": "-0.001",
 	}
+}
+
+// pageMyTrades 按 Gate my_trades_timerange 的真实参数分页：from/to 为秒，
+// offset/limit 生效，默认按时间倒序（最新在前）。测试因此能证明同步确实
+// 带了时间参数并读到了第二页，而不是一次拉满 100 条。
+func pageMyTrades(r *http.Request, trades []map[string]interface{}) []map[string]interface{} {
+	from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
+	to, _ := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	filtered := make([]map[string]interface{}, 0, len(trades))
+	for _, trade := range trades {
+		ct := tradeInt64(trade["create_time"])
+		if ct < from || (to > 0 && ct > to) {
+			continue
+		}
+		filtered = append(filtered, trade)
+	}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		a, b := tradeInt64(filtered[i]["create_time"]), tradeInt64(filtered[j]["create_time"])
+		if a != b {
+			return a > b
+		}
+		return tradeInt64(filtered[i]["id"]) > tradeInt64(filtered[j]["id"])
+	})
+	if offset > 0 {
+		if offset >= len(filtered) {
+			filtered = nil
+		} else {
+			filtered = filtered[offset:]
+		}
+	}
+	if limit > 0 && len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+	out := make([]map[string]interface{}, 0, len(filtered))
+	for _, trade := range filtered {
+		out = append(out, map[string]interface{}{
+			"trade_id":    strconv.FormatInt(tradeInt64(trade["id"]), 10),
+			"create_time": float64(tradeInt64(trade["create_time"])),
+			"contract":    trade["contract"], "order_id": trade["order_id"],
+			"size": trade["size"], "close_size": trade["close_size"],
+			"price": trade["price"], "text": trade["text"], "fee": trade["fee"], "role": trade["role"],
+		})
+	}
+	return out
+}
+
+func tradeInt64(v interface{}) int64 {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case float64:
+		return int64(x)
+	case string:
+		n, _ := strconv.ParseInt(x, 10, 64)
+		return n
+	}
+	return 0
 }
 
 func syncHarness(t *testing.T, trades ...map[string]interface{}) (*GateTrader, *store.Store, *gateMock) {
@@ -37,9 +100,9 @@ func syncHarnessWithTrades(t *testing.T, trades *[]map[string]interface{}) (*Gat
 	t.Helper()
 	mock := newGateMock()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v4/futures/usdt/my_trades" {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v4/futures/usdt/my_trades_timerange" {
 			w.Header().Set("Content-Type", "application/json")
-			require.NoError(t, json.NewEncoder(w).Encode(*trades))
+			require.NoError(t, json.NewEncoder(w).Encode(pageMyTrades(r, *trades)))
 			return
 		}
 		mock.handler(w, r)
@@ -63,6 +126,19 @@ func openPositionCount(t *testing.T, st *store.Store, traderID, symbol, side str
 	return 1
 }
 
+// seedOrderDecision 写入一条带真实订单号的决策，作为归属证据。
+// 同步只认订单/意图/决策证据，不再按谁先同步或订单备注认领。
+func seedOrderDecision(t *testing.T, st *store.Store, traderID, action, symbol string, orderID int64) {
+	t.Helper()
+	require.NoError(t, st.Decision().LogDecision(&store.DecisionRecord{
+		TraderID: traderID, CycleNumber: 1, Timestamp: time.Now().UTC(), Success: true,
+		Decisions: []store.DecisionAction{{
+			Action: action, Symbol: symbol, OrderID: orderID, OrderIDString: strconv.FormatInt(orderID, 10),
+			Success: true, Timestamp: time.Now().UTC(),
+		}},
+	}))
+}
+
 func TestSyncAttributesOnlyAITraderOpens(t *testing.T) {
 	gt, st, _ := syncHarness(t,
 		myTrade(1, "DOGE_USDT", "t-nofx-ai", "17", "0"),             // 本 trader 的随单保护开仓
@@ -71,6 +147,7 @@ func TestSyncAttributesOnlyAITraderOpens(t *testing.T) {
 		myTrade(4, "XRP_USDT", "ao-2125517580666933248", "10", "0"), // 其他工具的自动跟踪单
 		myTrade(5, "BTC_USDT", "t-nofx-manual", "0.01", "0"),        // 交互式助手手动保护开仓（严禁认领）
 	)
+	seedOrderDecision(t, st, "trader-1", "open_long", "DOGEUSDT", 91)
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
 
 	assert.Equal(t, 1, openPositionCount(t, st, "trader-1", "DOGEUSDT", "LONG"), "AI trader 的开仓建立持仓记录")
@@ -92,6 +169,8 @@ func TestSyncAppliesOwnClosesAndSkipsForeignOnes(t *testing.T) {
 		myTrade(3, "ETH_USDT", "app", "-0.1", "-0.1"),         // 用户手动平掉自己的仓位
 		myTrade(4, "DOGE_USDT", "t-nofx-close", "-17", "-17"), // 本 trader 全平
 	)
+	seedOrderDecision(t, st, "trader-1", "open_long", "DOGEUSDT", 91)
+	seedOrderDecision(t, st, "trader-1", "close_long", "DOGEUSDT", 94)
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
 
 	assert.Equal(t, 0, openPositionCount(t, st, "trader-1", "DOGEUSDT", "LONG"), "自己的平仓成交关掉持仓记录")
@@ -119,6 +198,8 @@ func TestSyncAppliesEachFillOnlyOnce(t *testing.T) {
 		myTrade(1, "DOGE_USDT", "t-nofx-ai", "17", "0"),
 		myTrade(2, "DOGE_USDT", "t-nofx-close", "-8", "-8"),
 	)
+	seedOrderDecision(t, st, "trader-1", "open_long", "DOGEUSDT", 91)
+	seedOrderDecision(t, st, "trader-1", "close_long", "DOGEUSDT", 92)
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
 
 	pos, err := st.Position().GetOpenPositionBySymbol("trader-1", "DOGEUSDT", "LONG")
@@ -145,6 +226,8 @@ func TestSyncBackfillsLateCloseIntoReconciledRecord(t *testing.T) {
 		myTrade(1, "DOGE_USDT", "t-nofx-ai", "17", "0"),
 	}
 	gt, st, _ := syncHarnessWithTrades(t, &trades)
+	seedOrderDecision(t, st, "trader-1", "open_long", "DOGEUSDT", 91)
+	seedOrderDecision(t, st, "trader-1", "close_long", "DOGEUSDT", 92)
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
 
 	pos, err := st.Position().GetOpenPositionBySymbol("trader-1", "DOGEUSDT", "LONG")

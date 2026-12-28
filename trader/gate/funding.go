@@ -227,3 +227,130 @@ func (t *GateTrader) SyncPositionFunding(st *store.Store, traderID string) error
 	}
 	return nil
 }
+
+var fundingLedgerPageSize = 1000
+
+// ListFundingEntriesPaged reads one page of the account's funding flows in
+// [fromMs, toMs] at the given offset. It reports completeness and the range that
+// cannot be proven, so the ledger never turns a gap into a real zero.
+func (t *GateTrader) ListFundingEntriesPaged(fromMs, toMs int64, offset, limit int) (entries []store.RawFundingEntry, complete bool, gapReason string, gapFromMs, gapToMs int64, err error) {
+	if limit <= 0 {
+		limit = fundingLedgerPageSize
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	fromSeconds := int64(1)
+	if fromMs > 0 {
+		fromSeconds = fromMs / 1000
+	}
+	if fromSeconds < 1 {
+		fromSeconds = 1
+	}
+	toSeconds := toMs / 1000
+	if toSeconds < fromSeconds {
+		return nil, true, "", 0, 0, nil
+	}
+	rows, _, err := t.client.FuturesApi.ListFuturesAccountBook(t.ctx, "usdt", &gateapi.ListFuturesAccountBookOpts{
+		Type_:  optional.NewString("fund"),
+		From:   optional.NewInt64(fromSeconds),
+		To:     optional.NewInt64(toSeconds),
+		Limit:  optional.NewInt32(int32(limit)),
+		Offset: optional.NewInt32(int32(offset)),
+	})
+	if err != nil {
+		return nil, false, "read_error", fromMs, toMs, fmt.Errorf("failed to read funding flows: %w", err)
+	}
+	entries = make([]store.RawFundingEntry, 0, len(rows))
+	for _, row := range rows {
+		amount, parseErr := strconv.ParseFloat(row.Change, 64)
+		if parseErr != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
+			return nil, false, "invalid_change", fromMs, toMs, fmt.Errorf("invalid funding change %q at %v", row.Change, row.Time)
+		}
+		sign := 0
+		if amount > 0 {
+			sign = 1
+		} else if amount < 0 {
+			sign = -1
+		}
+		entries = append(entries, store.RawFundingEntry{
+			FlowID: row.Id, Contract: row.Contract, RawAmount: row.Change, Amount: amount, Sign: sign,
+			TimeNs: int64(row.Time * 1e9), Text: row.Text,
+		})
+	}
+	complete = len(rows) < limit
+	retentionFloor := time.Now().UTC().Add(-fundingRetentionLookback).UnixMilli()
+	if fromMs < retentionFloor {
+		return entries, false, "window_before_retention", fromMs, retentionFloor, nil
+	}
+	if !complete {
+		return entries, false, "pagination_truncated", fromMs, toMs, nil
+	}
+	return entries, true, "", 0, 0, nil
+}
+
+// SyncFundingLedger pages the account's funding flows by flow id to a bound
+// fixed at this sync's start. Gaps and stalls are recorded, never zero-filled.
+func (t *GateTrader) SyncFundingLedger(st *store.Store, exchangeID, accountKey string) error {
+	if st == nil {
+		return nil
+	}
+	ledger := st.EvidenceLedger()
+	nowMs := time.Now().UTC().UnixMilli()
+	cursor, err := ledger.BeginFundingSync(exchangeID, accountKey, "USDT", store.FundingSyncStreamDefault, nowMs)
+	if err != nil {
+		return fmt.Errorf("failed to begin funding sync: %w", err)
+	}
+	if cursor.CursorTimeMs >= nowMs && cursor.Status == store.FundingSyncStatusOK {
+		return nil
+	}
+	for {
+		entries, complete, gapReason, gapFromMs, gapToMs, err := t.ListFundingEntriesPaged(
+			cursor.CursorTimeMs, cursor.UpperBoundMs, cursor.PageOffset, fundingLedgerPageSize)
+		if err != nil {
+			if gapErr := ledger.RecordFundingGap(exchangeID, accountKey, "USDT", store.FundingSyncStreamDefault,
+				cursor.CursorTimeMs, cursor.UpperBoundMs, "read_error"); gapErr != nil {
+				logger.Infof("  ⚠️ Failed to record funding gap: %v", gapErr)
+			}
+			return err
+		}
+		for i := range entries {
+			entries[i].ExchangeID = exchangeID
+			entries[i].AccountKey = accountKey
+			entries[i].Currency = "USDT"
+		}
+		page := store.FundingPage{
+			ExchangeID: exchangeID, AccountKey: accountKey, Currency: "USDT", Stream: store.FundingSyncStreamDefault,
+			Limit: fundingLedgerPageSize, Entries: entries, Complete: complete,
+			GapReason: gapReason, GapFromMs: gapFromMs, GapToMs: gapToMs, Cursor: cursor,
+		}
+		result, err := ledger.ApplyFundingPage(page)
+		if err != nil {
+			return fmt.Errorf("failed to apply funding page: %w", err)
+		}
+		cursor = result.Cursor
+		if result.Done {
+			break
+		}
+		if len(entries) == 0 {
+			break
+		}
+	}
+	return nil
+}
+
+// QueryEvidence is the trader-level read seam for the assistant. It reads the
+// stored ledger and never calls a model.
+func (t *GateTrader) QueryEvidence(st *store.Store, traderID string, q store.EvidenceQuery) (store.EvidenceResult, error) {
+	if st == nil {
+		return store.EvidenceResult{}, fmt.Errorf("store is nil")
+	}
+	q.TraderID = traderID
+	if q.AccountKey == "" {
+		q.AccountKey = t.ledgerAccountKey()
+	}
+	return st.EvidenceLedger().QueryEvidence(q)
+}
