@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -27,20 +30,29 @@ type scriptedCaller struct {
 	responses []scriptedResponse
 	err       error
 	calls     int
+	// onCall runs inside the model call, before the response returns, so a
+	// test can cancel the task or move the clock while the step is in flight.
+	onCall func()
 }
 
 func (c *scriptedCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.calls++
 	if c.err != nil {
+		c.mu.Unlock()
 		return nil, c.err
 	}
+	next := scriptedResponse{resp: &mcp.LLMResponse{Content: "done", FinishReason: "stop"}}
 	if len(c.responses) == 0 {
-		return &mcp.LLMResponse{Content: "done", FinishReason: "stop"}, nil
+		c.mu.Unlock()
+		return next.resp, nil
 	}
-	next := c.responses[0]
+	next = c.responses[0]
 	c.responses = c.responses[1:]
+	c.mu.Unlock()
+	if c.onCall != nil {
+		c.onCall()
+	}
 	return next.resp, nil
 }
 
@@ -58,6 +70,9 @@ func (c *scriptedCaller) CallWithRequestStreamEvents(ctx context.Context, req *m
 	next := c.responses[0]
 	c.responses = c.responses[1:]
 	c.mu.Unlock()
+	if c.onCall != nil {
+		c.onCall()
+	}
 
 	accumulated := ""
 	for _, event := range next.events {
@@ -329,6 +344,138 @@ func TestRunTaskRecordsTruncationWithoutSuccess(t *testing.T) {
 	assert.Equal(t, true, eventPayloads(t, st, "usage")[0]["truncated"])
 }
 
+// A Responses completed envelope with status incomplete is a content filter,
+// not a reply. The task must not commit completed, and the cause must reach
+// the event stream.
+func TestRunTaskDoesNotRecordAContentFilteredResponseAsCompleted(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"partial\"}\n\n"+
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_filtered\",\"status\":\"incomplete\","+
+			"\"incomplete_details\":{\"reason\":\"content_filter\"},\"output\":[],"+
+			"\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	caller, err := NewMCPModelCaller(Credential{
+		Provider: mcp.ProviderOpenAI, Model: "gpt-test", BaseURL: srv.URL + "/v1", APIKey: "test-key",
+		Protocol: mcp.APIProtocolOpenAIResponses, ExpiresAt: time.Now().Add(time.Hour),
+	}, mcp.WithMaxTokens(testBudget().MaxTotalTokens), mcp.WithMaxOutputTokens(testBudget().MaxTotalTokens),
+		mcp.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	_, err = svc.Accept(context.Background(), acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Contains(t, []TaskStatus{TaskFailed, TaskInterrupted}, task.TerminalState)
+	terminals := eventPayloads(t, st, EventTerminal)
+	require.Len(t, terminals, 1)
+	assert.Equal(t, string(task.TerminalState), terminals[0]["state"])
+	unknown := eventPayloads(t, st, EventStepUnknown)
+	require.NotEmpty(t, unknown, "the cause must reach the event stream")
+	assert.Contains(t, unknown[0]["reason"], "content_filter")
+	t.Logf("terminal=%s reason=%q step_unknown=%q", terminals[0]["state"], terminals[0]["reason"], unknown[0]["reason"])
+}
+
+// A chat-completions content_filter and an Anthropic refusal are protocol
+// terminals that are not replies. Neither may commit completed, and the
+// cause must reach the event stream, as for a Responses content filter.
+func TestRunTaskDoesNotRecordANonReplyStreamTerminalAsCompleted(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	cases := []struct {
+		name  string
+		cred  Credential
+		body  string
+		cause string
+	}{
+		{
+			name: "chat_completions_content_filter",
+			cred: Credential{
+				Provider: mcp.ProviderOpenAI, Model: "gpt-test", APIKey: "test-key",
+				Protocol: mcp.APIProtocolOpenAIChatCompletions, ExpiresAt: time.Now().Add(time.Hour),
+			},
+			body: "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n" +
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n" +
+				"data: [DONE]\n\n",
+			cause: "content_filter",
+		},
+		{
+			name: "anthropic_refusal",
+			cred: Credential{
+				Provider: mcp.ProviderClaude, Model: "claude-test", APIKey: "test-key",
+				Protocol: mcp.APIProtocolAnthropicMessages, ExpiresAt: time.Now().Add(time.Hour),
+			},
+			body: anthropicSSE(t, "message_start", map[string]any{"type": "message_start", "message": map[string]any{
+				"id": "msg_refused", "type": "message", "role": "assistant", "content": []any{},
+				"usage": map[string]int{"input_tokens": 2, "output_tokens": 0},
+			}}) +
+				anthropicSSE(t, "content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+					"content_block": map[string]any{"type": "text", "text": ""}}) +
+				anthropicSSE(t, "content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "partial"}}) +
+				anthropicSSE(t, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0}) +
+				anthropicSSE(t, "message_delta", map[string]any{"type": "message_delta",
+					"delta": map[string]any{"stop_reason": "refusal"}, "usage": map[string]int{"output_tokens": 3}}) +
+				anthropicSSE(t, "message_stop", map[string]any{"type": "message_stop"}),
+			cause: "refusal",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			tc.cred.BaseURL = srv.URL + "/v1"
+			caller, err := NewMCPModelCaller(tc.cred,
+				mcp.WithMaxTokens(testBudget().MaxTotalTokens), mcp.WithMaxOutputTokens(testBudget().MaxTotalTokens),
+				mcp.WithHTTPClient(srv.Client()))
+			require.NoError(t, err)
+			st, err := OpenStore(tempDBPath(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+			svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+			require.NoError(t, err)
+			_, err = svc.Accept(context.Background(), acceptRequest("task-1", "digest-a"))
+			require.NoError(t, err)
+
+			require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+				Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+			}))
+
+			task, err := st.GetTask(context.Background(), "task-1")
+			require.NoError(t, err)
+			assert.NotEqual(t, TaskCompleted, task.TerminalState, "a refused reply must not commit completed")
+			assert.Contains(t, []TaskStatus{TaskFailed, TaskInterrupted}, task.TerminalState)
+			terminals := eventPayloads(t, st, EventTerminal)
+			require.Len(t, terminals, 1)
+			assert.Equal(t, string(task.TerminalState), terminals[0]["state"])
+			unknown := eventPayloads(t, st, EventStepUnknown)
+			require.NotEmpty(t, unknown, "the cause must reach the event stream")
+			assert.Contains(t, unknown[0]["reason"], tc.cause)
+			t.Logf("terminal=%s reason=%q step_unknown=%q", terminals[0]["state"], terminals[0]["reason"], unknown[0]["reason"])
+		})
+	}
+}
+
+func anthropicSSE(t *testing.T, name string, payload any) string {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err)
+	return "event: " + name + "\ndata: " + string(raw) + "\n\n"
+}
+
 func TestRunTaskDoesNotRetryAfterAStreamParseFailure(t *testing.T) {
 	caller := &scriptedCaller{err: &CallError{Err: errors.New("stream parse failed after accept"), Unknown: true}}
 	svc, st := runService(t, caller, nil)
@@ -413,6 +560,59 @@ func TestRunTaskLateDeadlineAfterTheFinalStepCommitsInterrupted(t *testing.T) {
 	assert.Equal(t, "deadline_exceeded", eventPayloads(t, st, EventTerminal)[0]["reason"])
 }
 
+// A cut stream or a truncated reply is a local verdict. A cancel or deadline
+// that closed while the step ran outranks it.
+func TestRunTaskLateFenceOutranksACutOrTruncatedStep(t *testing.T) {
+	cut := &mcp.LLMResponse{StreamTerminal: false}
+	truncated := &mcp.LLMResponse{Content: "partial answer", FinishReason: "length", StreamTerminal: true}
+	cases := []struct {
+		name       string
+		resp       *mcp.LLMResponse
+		fence      string
+		wantState  TaskStatus
+		wantReason string
+	}{
+		{name: "cancel during a cut stream", resp: cut, fence: "cancel", wantState: TaskCancelled, wantReason: "cancelled"},
+		{name: "cancel after a truncated step", resp: truncated, fence: "cancel", wantState: TaskCancelled, wantReason: "cancelled"},
+		{name: "deadline after a truncated step", resp: truncated, fence: "deadline", wantState: TaskInterrupted, wantReason: "deadline_exceeded"},
+		{name: "deadline during a cut stream", resp: cut, fence: "deadline", wantState: TaskInterrupted, wantReason: "deadline_exceeded"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			caller := &scriptedCaller{responses: []scriptedResponse{{resp: tc.resp}}}
+			st, err := OpenStore(tempDBPath(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+			svc, err := NewService(ServiceConfig{Store: st, Caller: caller, Clock: func() time.Time { return now }})
+			require.NoError(t, err)
+			ctx := context.Background()
+			_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+			require.NoError(t, err)
+			switch tc.fence {
+			case "cancel":
+				caller.onCall = func() {
+					_, err := svc.Cancel(context.Background(), CancelRequest{TaskID: "task-1", Attempt: 1})
+					require.NoError(t, err)
+				}
+			case "deadline":
+				caller.onCall = func() { now = now.Add(2 * time.Hour) }
+			}
+
+			require.NoError(t, svc.RunTask(ctx, "task-1", 1, TaskRunConfig{
+				Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+			}))
+
+			task, err := st.GetTask(ctx, "task-1")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantState, task.TerminalState)
+			terminals := eventPayloads(t, st, EventTerminal)
+			require.Len(t, terminals, 1)
+			assert.Equal(t, tc.wantReason, terminals[0]["reason"])
+		})
+	}
+}
+
 func TestRunTaskHoldsACredentialAcrossAStepBoundary(t *testing.T) {
 	caller := &scriptedCaller{responses: []scriptedResponse{
 		{resp: &mcp.LLMResponse{
@@ -490,6 +690,31 @@ func TestRunTaskNeverPersistsASplitCredential(t *testing.T) {
 		assert.NotContains(t, string(event.Payload), "sk-abcdefghijklmnop1234")
 	}
 	assertNoCredentialOnDisk(t, st.Path(), "sk-abcdefghijklmnop1234")
+}
+
+func TestRunTaskNeverPersistsAWhitespaceSplitCredential(t *testing.T) {
+	// The response body stays benign so the step itself passes the credential
+	// scan; only the streamed deltas carry the labelled value.
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{Content: "summary", FinishReason: "stop", StreamTerminal: true},
+		events: []mcp.StreamEvent{
+			{Type: mcp.StreamTextDelta, Text: "api_key: abcdefgh "},
+			{Type: mcp.StreamTextDelta, Text: "ijklmnop"},
+		},
+	}}}
+	svc, st := runService(t, caller, nil)
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	events, err := st.PendingEvents(context.Background(), "task-1", 1, 0)
+	require.NoError(t, err)
+	for _, event := range events {
+		assert.NotContains(t, string(event.Payload), "ijklmnop")
+		assert.NotContains(t, string(event.Payload), "abcdefgh")
+	}
+	assertNoCredentialOnDisk(t, st.Path(), "ijklmnop")
+	assertNoCredentialOnDisk(t, st.Path(), "abcdefgh")
 }
 
 func TestRunTaskDropsAWriteConclusionWhenTheStreamIsCut(t *testing.T) {

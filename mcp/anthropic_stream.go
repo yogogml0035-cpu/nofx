@@ -180,6 +180,15 @@ func (client *Client) parseAnthropicMessagesSSE(body io.Reader, onChunk func(str
 			}
 		case "message_delta":
 			if event.Delta.StopReason != "" {
+				// Only a finished reply or the output-budget cut is a terminal
+				// the caller may record. A refusal or a paused turn is not a
+				// reply, as a non-truncation incomplete status is not one for
+				// the Responses API.
+				switch strings.ToLower(event.Delta.StopReason) {
+				case "end_turn", "tool_use", "stop_sequence", "max_tokens":
+				default:
+					return nil, fmt.Errorf("Anthropic stream terminal is not a reply (stop_reason=%s)", event.Delta.StopReason)
+				}
 				finishReason = event.Delta.StopReason
 			}
 			if usage != nil && event.Usage != nil {

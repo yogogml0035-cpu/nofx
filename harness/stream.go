@@ -28,11 +28,6 @@ var writeConclusionPattern = regexp.MustCompile(`(?i)\b(?:order|trade|position|w
 // with its separator, so a split value can be held before it completes.
 var credentialLabelTrigger = regexp.MustCompile(`(?i)(api[\s_-]*key|api[\s_-]*secret|secret|passphrase|private[\s_-]*key)["']?\s*[:=：]`)
 
-// minLabelledValueRun is the detector's minimum labelled credential length. A
-// shorter value can still grow across whitespace into a split secret; a longer
-// one ends at the next whitespace.
-const minLabelledValueRun = 8
-
 // labelTriggerPrefixes covers every prefix of a label word, so a label split
 // across deltas is held before the separator arrives.
 var labelTriggerPrefixes = buildLabelTriggerPrefixes()
@@ -240,9 +235,10 @@ func incompleteLabelledValue(s string) (int, int, int, bool) {
 	return bestStart, bestValueStart, bestValueEnd, bestStart >= 0
 }
 
-// labelledValueSpan scans the value after a label trigger. Whitespace ends a
-// value that is already long enough to be a credential; a shorter value may
-// still be a split secret, so the scan continues across the whitespace.
+// labelledValueSpan scans the value after a label trigger. Whitespace does not
+// end a value: a passphrase or a key echoed with spaces keeps every segment, so
+// the scan crosses the whitespace while a value character follows it. Any other
+// character is a hard terminator.
 func labelledValueSpan(s string, triggerEnd int) (int, int, bool) {
 	i := triggerEnd
 	for i < len(s) && isSpace(s[i]) {
@@ -259,21 +255,15 @@ func labelledValueSpan(s string, triggerEnd int) (int, int, bool) {
 			continue
 		}
 		if isSpace(c) {
-			if compactLength(s[start:i]) >= minLabelledValueRun {
-				return start, i, true
-			}
 			j := i
 			for j < len(s) && isSpace(s[j]) {
 				j++
 			}
-			if j >= len(s) {
-				return start, i, false
-			}
-			if isCredentialValueChar(s[j]) {
+			if j < len(s) && isCredentialValueChar(s[j]) {
 				i = j
 				continue
 			}
-			return start, i, true
+			return start, i, j < len(s)
 		}
 		return start, i, true
 	}
