@@ -40,8 +40,23 @@ func newProposalTestEnv(t *testing.T) *proposalTestEnv {
 
 	tm := manager.NewTraderManager()
 	t.Cleanup(func() {
-		for _, tr := range tm.GetAllTraders() {
+		running := tm.GetAllTraders()
+		for _, tr := range running {
 			tr.Stop()
+		}
+		// Stop joins the loop, but the restore goroutine writes the run-exited
+		// revoke after Run returns; wait for it before the store and TempDir go
+		// away, otherwise -race fails the cleanup with "directory not empty".
+		for id := range running {
+			cfg, err := st.Trader().GetFullConfig("user-a", id)
+			if err != nil || cfg.Exchange.AccountKey == "" {
+				continue
+			}
+			key := cfg.Exchange.AccountKey
+			require.Eventually(t, func() bool {
+				grant, err := st.AccountExecution().Get(key)
+				return err == nil && grant != nil && grant.Status == store.AccountExecutionRevoked
+			}, 10*time.Second, 10*time.Millisecond, "the run-exited revoke was not written for %s", id)
 		}
 		_ = st.Close()
 	})
