@@ -45,8 +45,9 @@ func (s *Server) RegisterAgentHandler(h *agent.WebHandler) {
 }
 
 // newAgentTaskHarnessConfig wires the business task store into the mTLS
-// internal protocol. Tool execution and credential issue stay unconfigured
-// (501) for 17/18.
+// internal protocol. Normal-trading tasks resolve the backend's in-memory
+// trader binding; assistant tool execution and credentials stay unconfigured
+// (501) here.
 func newAgentTaskHarnessConfig(st *store.Store) HarnessInternalConfig {
 	if st == nil {
 		return HarnessInternalConfig{}

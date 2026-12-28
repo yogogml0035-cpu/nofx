@@ -430,8 +430,8 @@ type AutoTrader struct {
 	// modelRevision follows ReloadAIModel under mcpClientMu.
 	modelRevision string
 	// harnessClient/harnessLoop run the normal decision loop through the 04
-	// service kernel. The remote client owns the model connection; the
-	// in-process fallback keeps the same durable task and budget semantics.
+	// service kernel. The remote client owns the model connection; a missing
+	// Harness fails closed instead of reviving an in-process loop.
 	harnessMu     sync.RWMutex
 	harnessClient harnessTaskSubmitter
 	harnessLoop   kernel.DecisionLoop
