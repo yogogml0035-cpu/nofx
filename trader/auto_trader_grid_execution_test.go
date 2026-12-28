@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -363,6 +364,7 @@ func newGridExecutionTestTrader(t *testing.T, stub *gridExecutionStub) (*AutoTra
 	cfg := store.GetDefaultStrategyConfig("en")
 	gridCfg := &store.GridStrategyConfig{
 		Symbol: "DOGEUSDT", GridCount: 5, TotalInvestment: 500, Leverage: 10,
+		UpperPrice: 120, LowerPrice: 80, UseATRBounds: false,
 		Distribution: "uniform", StopLossPct: 5, MaxDrawdownPct: 100,
 	}
 	cfg.StrategyType = "grid_trading"
@@ -389,6 +391,29 @@ func newGridExecutionTestTrader(t *testing.T, stub *gridExecutionStub) (*AutoTra
 		CurrentDirection: "neutral",
 	}
 	return at, st
+}
+
+func restartGridExecutionTrader(t *testing.T, stub *gridExecutionStub, st *store.Store) *AutoTrader {
+	t.Helper()
+	cfg := store.GetDefaultStrategyConfig("en")
+	gridCfg := &store.GridStrategyConfig{
+		Symbol: "DOGEUSDT", GridCount: 5, TotalInvestment: 500, Leverage: 10,
+		UpperPrice: 120, LowerPrice: 80, UseATRBounds: false,
+		Distribution: "uniform", StopLossPct: 5, MaxDrawdownPct: 100,
+	}
+	cfg.StrategyType = "grid_trading"
+	cfg.GridConfig = gridCfg
+	at := &AutoTrader{
+		id: "grid-1", name: "grid-test", exchange: "gate", exchangeID: "ex-grid",
+		userID: "user-grid", trader: stub, store: st,
+		config:         AutoTraderConfig{StrategyConfig: &cfg, IsCrossMargin: false},
+		strategyRef:    store.RunStrategyRef{Version: 1},
+		initialBalance: 1000, isRunning: true,
+		positionFirstSeenTime: map[string]int64{}, peakPnLCache: map[string]float64{},
+	}
+	at.SetAccountKey("acct-grid")
+	at.SetRunBatch(7)
+	return at
 }
 
 func TestGridNativeLimitPartialFillCancelRecordsRemainderAndProtectsOnce(t *testing.T) {
@@ -818,6 +843,102 @@ func TestGridManualConflictLeavesSettingsAndManualOrdersUntouched(t *testing.T) 
 	assert.Empty(t, stub.cancelRequests)
 	assert.Zero(t, stub.batchCancelCall)
 	assert.Len(t, stub.protectionUpdates, 0)
+}
+
+func TestGridRestartReconcilesOldOrderWithoutDuplicateRefill(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	require.Len(t, stub.orders, 1)
+	orderID := stub.orders[0].OrderID
+	require.Len(t, stub.placeRequests, 1)
+
+	restarted := restartGridExecutionTrader(t, stub, st)
+	require.NoError(t, restarted.InitializeGrid())
+	assert.Len(t, stub.placeRequests, 1, "initialization does not submit a replacement order")
+	foundPending := false
+	for _, level := range restarted.gridState.Levels {
+		if level.OrderID == orderID && level.State == "pending" {
+			foundPending = true
+		}
+	}
+	assert.True(t, foundPending, "restart restores the confirmed old order into its pending cell")
+
+	// If the old order disappears from the open list while order readback fails,
+	// neither fill nor cancel is guessed; the cell stays blocked and no second
+	// order is submitted.
+	stub.mu.Lock()
+	stub.orders[0].Status = "CANCELED"
+	stub.statusErr = errors.New("order status unavailable")
+	stub.mu.Unlock()
+	restarted.syncGridState()
+	stillPending := false
+	for _, level := range restarted.gridState.Levels {
+		if level.OrderID == orderID && level.State == "pending" {
+			stillPending = true
+		}
+	}
+	assert.True(t, stillPending, "order disappearance without readback is unknown, not cancelled/filled")
+	require.NoError(t, restarted.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	assert.Len(t, stub.placeRequests, 1, "restart/re-press never duplicates the stable cell action")
+}
+
+func TestGridPauseResumeRelayoutInspectOrdersBeforeSideEffects(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	stub.mu.Lock()
+	stub.requests = nil
+	stub.mu.Unlock()
+
+	require.NoError(t, at.pauseGrid("manual pause"))
+	requests := stub.requestsSnapshot()
+	assertOrderedRequests(t, requests, "get_open_orders", "cancel_order")
+	assert.True(t, at.gridState.IsPaused)
+
+	stub.mu.Lock()
+	stub.requests = nil
+	stub.mu.Unlock()
+	require.NoError(t, at.resumeGrid())
+	requests = stub.requestsSnapshot()
+	assert.Less(t, indexOfRequest(requests, "get_open_orders"), indexOfRequest(requests, "apply_margin_settings"),
+		"resume reads old orders before any margin/leverage write")
+	assert.False(t, at.gridState.IsPaused)
+
+	stub.mu.Lock()
+	stub.requests = nil
+	stub.mu.Unlock()
+	require.NoError(t, at.adjustGrid(&kernel.Decision{Action: "adjust_grid"}))
+	requests = stub.requestsSnapshot()
+	assert.Less(t, indexOfRequest(requests, "get_open_orders"), indexOfRequest(requests, "apply_margin_settings"),
+		"re-layout reads old orders before any margin/leverage write")
+	assert.Equal(t, 1, len(stub.placeRequests), "pause/resume/re-layout never duplicate the old grid order")
+}
+
+func (s *gridExecutionStub) requestsSnapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.requests...)
+}
+
+func indexOfRequest(requests []string, prefix string) int {
+	for i, request := range requests {
+		if request == prefix || strings.HasPrefix(request, prefix+":") {
+			return i
+		}
+	}
+	return len(requests)
+}
+
+func assertOrderedRequests(t *testing.T, requests []string, before, after string) {
+	t.Helper()
+	assert.Less(t, indexOfRequest(requests, before), indexOfRequest(requests, after), "%s", requests)
 }
 
 func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {

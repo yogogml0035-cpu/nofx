@@ -296,6 +296,9 @@ func (at *AutoTrader) InitializeGrid() error {
 	}
 
 	gridConfig := at.config.StrategyConfig.GridConfig
+	if _, err := at.trader.GetOpenOrders(gridConfig.Symbol); err != nil {
+		return fmt.Errorf("grid old open orders are unreadable before initialization: %w", err)
+	}
 	at.gridState = NewGridState(gridConfig)
 
 	// Get current market price
@@ -325,6 +328,9 @@ func (at *AutoTrader) InitializeGrid() error {
 
 	// Initialize grid levels
 	at.initializeGridLevels(price, gridConfig)
+	if err := at.restorePersistedGridActions(at.currentGridID()); err != nil {
+		return fmt.Errorf("restore old grid orders before initialization: %w", err)
+	}
 
 	// 保证金模式与杠杆按 trader 的设置生效；没有生效就不把网格标记为已初始化
 	if err := at.applyMarginSettings(gridConfig.Symbol, gridConfig.Leverage); err != nil {

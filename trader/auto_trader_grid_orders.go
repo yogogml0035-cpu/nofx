@@ -1869,22 +1869,27 @@ func (at *AutoTrader) CancelGridForStop(operationID string) (store.GridStopScope
 
 // pauseGrid pauses grid trading
 func (at *AutoTrader) pauseGrid(reason string) error {
-	at.cancelAllGridOrders()
-
+	cancelErr := at.cancelAllGridOrders()
 	at.gridState.mu.Lock()
 	at.gridState.IsPaused = true
 	at.gridState.mu.Unlock()
 
 	logger.Infof("[Grid] Paused: %s", reason)
-	return nil
+	return cancelErr
 }
 
 // resumeGrid resumes grid trading
 func (at *AutoTrader) resumeGrid() error {
 	gridConfig := at.config.StrategyConfig.GridConfig
+	if _, err := at.trader.GetOpenOrders(gridConfig.Symbol); err != nil {
+		return fmt.Errorf("grid old open orders are unreadable before resume: %w", err)
+	}
 	auth := at.AuthorizeGridMarginSettings(gridConfig.Symbol, at.config.IsCrossMargin, gridConfig.Leverage)
 	if !auth.Allowed {
 		return fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
+	}
+	if err := at.reconcilePersistedGridActionsBeforeResume(); err != nil {
+		return err
 	}
 	if err := at.applyMarginSettings(gridConfig.Symbol, gridConfig.Leverage); err != nil {
 		return err
@@ -1900,6 +1905,9 @@ func (at *AutoTrader) resumeGrid() error {
 // adjustGrid adjusts grid parameters
 func (at *AutoTrader) adjustGrid(d *kernel.Decision) error {
 	gridConfig := at.config.StrategyConfig.GridConfig
+	if _, err := at.trader.GetOpenOrders(gridConfig.Symbol); err != nil {
+		return fmt.Errorf("grid old open orders are unreadable before re-layout: %w", err)
+	}
 	auth := at.AuthorizeGridMarginSettings(gridConfig.Symbol, at.config.IsCrossMargin, gridConfig.Leverage)
 	if !auth.Allowed {
 		return fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
@@ -1927,79 +1935,118 @@ func (at *AutoTrader) adjustGrid(d *kernel.Decision) error {
 
 // syncGridState syncs grid state with exchange
 func (at *AutoTrader) syncGridState() {
-	gridConfig := at.config.StrategyConfig.GridConfig
-
-	// Get open orders from exchange
-	openOrders, err := at.trader.GetOpenOrders(gridConfig.Symbol)
-	if err != nil {
-		logger.Warnf("[Grid] Failed to get open orders: %v", err)
+	if at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
 		return
 	}
-
-	// Build set of active order IDs
-	activeOrderIDs := make(map[string]bool)
-	for _, order := range openOrders {
-		activeOrderIDs[order.OrderID] = true
-	}
-
-	// Get current positions to verify fills
-	positions, err := at.trader.GetPositions()
-	currentPositionSize := 0.0
+	gridConfig := at.config.StrategyConfig.GridConfig
+	openOrders, err := at.trader.GetOpenOrders(gridConfig.Symbol)
 	if err != nil {
-		logger.Warnf("[Grid] Failed to get positions for state sync: %v", err)
-	} else {
-		for _, pos := range positions {
-			if sym, ok := pos["symbol"].(string); ok && sym == gridConfig.Symbol {
-				if size, ok := pos["positionAmt"].(float64); ok {
-					currentPositionSize = size
+		logger.Warnf("[Grid] Failed to inspect open orders during sync: %v", err)
+		return
+	}
+	if at.store != nil && at.AccountKey() != "" {
+		actions, listErr := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+		if listErr != nil {
+			logger.Warnf("[Grid] Failed to read persisted grid actions: %v", listErr)
+			return
+		}
+		gridID := at.currentGridID()
+		for i := range actions {
+			action := &actions[i]
+			if action.GridID != "" && gridID != "" && action.GridID != gridID {
+				continue
+			}
+			if action.ExchangeOrderID == "" {
+				at.syncGridActionToState(action)
+				continue
+			}
+			switch action.Stage {
+			case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
+				store.GridStageCancelPending:
+				if reconcileErr := at.reconcileGridAction(action.ActionID); reconcileErr != nil {
+					logger.Warnf("[Grid] Order %s remains unresolved: %v", action.ExchangeOrderID, reconcileErr)
 				}
+			default:
+				at.syncGridActionToState(action)
 			}
 		}
 	}
-
-	// Update levels based on order status
-	at.gridState.mu.Lock()
-	expectedPositionSize := 0.0
-	for _, level := range at.gridState.Levels {
-		if level.State == "filled" {
-			expectedPositionSize += level.PositionSize
-		}
-	}
-
-	for i := range at.gridState.Levels {
-		level := &at.gridState.Levels[i]
-		if level.State == "pending" && level.OrderID != "" {
-			if !activeOrderIDs[level.OrderID] {
-				// Order no longer exists - check if position changed to determine fill vs cancel
-				// This is a heuristic - ideally we'd query order history
-				// If current position is larger than expected filled positions, this order was likely filled
-				if math.Abs(currentPositionSize) > math.Abs(expectedPositionSize) {
-					// Position increased, likely filled
-					level.State = "filled"
-					level.PositionEntry = level.Price
-					level.PositionSize = level.OrderQuantity
-					at.gridState.TotalTrades++
-					logger.Infof("[Grid] Level %d order filled at $%.2f", i, level.Price)
-				} else {
-					// Position didn't increase as expected, likely cancelled
-					level.State = "empty"
-					level.OrderID = ""
-					level.OrderQuantity = 0
-					logger.Infof("[Grid] Level %d order cancelled/expired", i)
-				}
-				delete(at.gridState.OrderBook, level.OrderID)
-			}
-		}
-	}
-	at.gridState.mu.Unlock()
-
-	logger.Debugf("[Grid] Synced state: position=%.4f, orders=%d", currentPositionSize, len(openOrders))
+	logger.Debugf("[Grid] Synced state from exact order readback; open_orders=%d", len(openOrders))
 
 	// Check stop loss
 	at.checkAndExecuteStopLoss()
 
 	// Check grid skew
 	at.autoAdjustGrid()
+}
+
+func (at *AutoTrader) restorePersistedGridActions(gridID string) error {
+	if at.store == nil || at.AccountKey() == "" {
+		return nil
+	}
+	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+	if err != nil {
+		return err
+	}
+	for i := range actions {
+		action := &actions[i]
+		if action.GridID != "" && gridID != "" && action.GridID != gridID {
+			continue
+		}
+		at.syncGridActionToState(action)
+		if action.ExchangeOrderID == "" {
+			if action.Stage == store.GridStageUnknown || action.Stage == store.GridStageRequested {
+				return fmt.Errorf("%w: persisted action %s has no confirmed external order id",
+					errGridOrderUnknown, action.ActionID)
+			}
+			continue
+		}
+		if err := at.reconcileGridAction(action.ActionID); err != nil {
+			return err
+		}
+		updated, loadErr := at.store.Grid().LoadGridExecutionAction(action.ActionID)
+		if loadErr == nil && updated != nil {
+			at.syncGridActionToState(updated)
+		}
+	}
+	return nil
+}
+
+func (at *AutoTrader) reconcilePersistedGridActionsBeforeResume() error {
+	if at.store == nil || at.AccountKey() == "" {
+		return nil
+	}
+	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+	if err != nil {
+		return err
+	}
+	gridID := at.currentGridID()
+	for i := range actions {
+		action := &actions[i]
+		if action.GridID != "" && gridID != "" && action.GridID != gridID {
+			continue
+		}
+		switch action.Stage {
+		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
+			store.GridStageCancelPending, store.GridStageUnknown, store.GridStageRequested:
+			if action.ExchangeOrderID == "" {
+				return fmt.Errorf("%w: old grid action %s is unresolved before resume",
+					errGridOrderUnknown, action.ActionID)
+			}
+			if err := at.reconcileGridAction(action.ActionID); err != nil {
+				return fmt.Errorf("old grid order %s is unresolved before resume: %w",
+					action.ExchangeOrderID, err)
+			}
+			updated, loadErr := at.store.Grid().LoadGridExecutionAction(action.ActionID)
+			if loadErr != nil {
+				return loadErr
+			}
+			if updated != nil {
+				at.syncGridActionToState(updated)
+			}
+		}
+	}
+	return nil
 }
 
 // closeAllPositions closes all open positions for the grid symbol
