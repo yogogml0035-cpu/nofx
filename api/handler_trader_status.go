@@ -158,7 +158,11 @@ func (s *Server) handlePositionManagement(c *gin.Context) {
 			// Lifting does not revive old plans: the new revision invalidates
 			// them. Management resumes with a fresh period only when this
 			// trader may manage the contract and the position is protected.
-			if !strategyAllowsNewRisk(strategyConfig, lifecycle.Contract) || !hasSufficientStop(read) {
+			// AC-02: the period's handover mark is under the same bound as the
+			// start confirmation. A missing or stale mark leaves the position
+			// unattributed; the lift itself still takes effect.
+			if !strategyAllowsNewRisk(strategyConfig, lifecycle.Contract) || !hasSufficientStop(read) ||
+				!handoverMarkUsable(read.MarkPrice, read.MarkTime, time.Now().UTC().UnixMilli()) {
 				return nil
 			}
 			if open, err := txStore.OpenPeriodForTrader(traderID, lifecycle.Contract, lifecycle.Side); err != nil {

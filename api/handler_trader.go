@@ -1142,6 +1142,11 @@ const (
 	handoverManualOnly    = "manual_only"
 	handoverAddProtection = "add_protection"
 	handoverClose         = "close"
+	// handoverKeepRestriction is the implicit decision for a position whose
+	// timed no-touch is still running: the reviewed restriction and its
+	// deadline stand. It is never offered to a client, so only an explicit
+	// choice can rewrite a restriction.
+	handoverKeepRestriction = "keep_restriction"
 )
 
 type startContextProtection struct {
@@ -1863,6 +1868,13 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 					return err
 				}
 				outcome.ManualOnly = append(outcome.ManualOnly, lifecycle.ID)
+			case handoverKeepRestriction:
+				// AC-12: the timed no-touch is left exactly as reviewed. The
+				// rotation ends the predecessor's period without a handover.
+				if err := pm.CloseOpenPeriodTx(tx, lifecycle.ID, "", nowMs, store.PeriodEndRotated); err != nil {
+					return err
+				}
+				outcome.ManualOnly = append(outcome.ManualOnly, lifecycle.ID)
 			case handoverAddProtection:
 				if err := tx.Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).Updates(map[string]interface{}{
 					"pending_choice": handoverAddProtection, "updated_at": nowMs,
@@ -2029,7 +2041,12 @@ func resolveHandoverChoices(snapshot *startContextSnapshot, decisions []startCon
 	choices := make(map[string]string, len(snapshot.Positions))
 	stops := make(map[string]float64, len(snapshot.Positions))
 	for _, position := range snapshot.Positions {
-		if position.Handover.Default != "" {
+		switch {
+		case position.Restriction.Type == store.LifecycleRestrictionNoTouch && position.Restriction.Active:
+			// AC-12: a running no-touch outlives the rotation. Only an
+			// explicit decision below may turn it into manual-only.
+			choices[position.LifecycleID] = handoverKeepRestriction
+		case position.Handover.Default != "":
 			choices[position.LifecycleID] = position.Handover.Default
 		}
 	}
