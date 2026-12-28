@@ -237,6 +237,28 @@ func startAgentTestTrader(t *testing.T, a *Agent, st *store.Store) {
 	adoptAgentTrader(t, st, "trader-1")
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	waitAgentTraderRunning(t, a, "trader-1")
+
+	// Stop joins the loop and its monitors, but the restore goroutine writes the
+	// run-exited revoke only after Run returns. Under a loaded -race run that
+	// write can land after the store closed and the temp dir is being removed,
+	// so the fixture waits for it before its cleanups run. An update may have
+	// restarted the trader under a new instance and epoch, so the current one
+	// is resolved at cleanup time.
+	t.Cleanup(func() {
+		instance, err := a.traderManager.GetTrader("trader-1")
+		if err != nil {
+			return
+		}
+		instance.Stop()
+		cfg, err := st.Trader().GetFullConfig("default", "trader-1")
+		if err != nil || cfg.Exchange.AccountKey == "" {
+			return
+		}
+		require.Eventually(t, func() bool {
+			grant, err := st.AccountExecution().Get(cfg.Exchange.AccountKey)
+			return err == nil && grant != nil && grant.Status == store.AccountExecutionRevoked
+		}, 10*time.Second, 10*time.Millisecond, "the run-exited revoke was not written")
+	})
 }
 
 func TestAgentUpdateTraderScanIntervalDoesNotBypassLoadGate(t *testing.T) {
