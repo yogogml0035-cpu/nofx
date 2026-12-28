@@ -30,10 +30,10 @@ type Source struct {
 // New returns the frozen fixture collected at the given instant.
 func New(at time.Time) *Source {
 	src := &Source{
-		calls:    map[string]int{},
-		At:       at,
-		NewsAt:   at,
-		NewsTTL:  time.Hour,
+		calls:   map[string]int{},
+		At:      at,
+		NewsAt:  at,
+		NewsTTL: time.Hour,
 		NewsItems: []gatemcp.NewsItem{
 			{Title: "Bitcoin holds above weekly support", Source: "gate.io", PublishedAt: at.Add(-2 * time.Hour).UnixMilli()},
 			{Title: "ETF inflows continue for a third week", Source: "gate.io", PublishedAt: at.Add(-3 * time.Hour).UnixMilli()},
