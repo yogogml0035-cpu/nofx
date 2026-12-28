@@ -433,7 +433,24 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 		return marshalToolError("create trade proposal: " + err.Error())
 	}
 	emitActionProposalEvent(ctx, proposal)
-	return marshalPendingProposalToolResult(proposal, lang)
+	return marshalManualTradeProposalToolResult(proposal, spec, lang)
+}
+
+func marshalManualTradeProposalToolResult(proposal ActionProposal, spec manualTradeSpec, lang string) string {
+	var payload map[string]any
+	_ = json.Unmarshal([]byte(marshalPendingProposalToolResult(proposal, lang)), &payload)
+	payload["exchange_id"] = spec.ExchangeID
+	payload["account_key"] = spec.AccountKey
+	payload["requires_large_order_confirmation"] = spec.RequiresLarge
+	payload["confirmation_option"] = ProposalOptionConfirm
+	if spec.RequiresLarge {
+		payload["confirmation_option"] = ProposalOptionConfirmLarge
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return marshalPendingProposalToolResult(proposal, lang)
+	}
+	return string(raw)
 }
 
 func manualClarificationMessage(lang string) string {
