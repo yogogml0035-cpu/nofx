@@ -905,6 +905,28 @@ func manualOrderID(result map[string]interface{}) string {
 	}
 }
 
+func manualUnknownSendError(err error) (error, bool) {
+	if err == nil {
+		return nil, false
+	}
+	if errors.Is(err, types.ErrCloseIncomplete) {
+		return err, false
+	}
+	if trader.IsUnknownSendOutcome(err) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("i/o timeout: %w", err), true
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"timed out", "timeout", "deadline exceeded", "connection reset",
+		"broken pipe", "unexpected eof", "temporary failure", "connection refused",
+	} {
+		if strings.Contains(text, marker) {
+			return fmt.Errorf("i/o timeout: %w", err), true
+		}
+	}
+	return err, false
+}
+
 func (a *Agent) sendManualTradeAction(
 	ctx context.Context,
 	trade *TradeAction,
@@ -946,10 +968,11 @@ func (a *Agent) sendManualTradeAction(
 			res, err = opener.OpenShortProtected(req)
 		}
 		if err != nil {
+			wrapped, unknown := manualUnknownSendError(err)
 			return trader.DispatchSendResult{
 				ExchangeOrderID: res.OrderID,
-				UnknownOutcome:  trader.IsUnknownSendOutcome(err),
-			}, err
+				UnknownOutcome:  unknown,
+			}, wrapped
 		}
 		capture.OpenResult = &res
 		if verifyErr := opener.VerifyOrderProtection(trade.Symbol, res.OrderID); verifyErr != nil {
@@ -973,7 +996,8 @@ func (a *Agent) sendManualTradeAction(
 		}
 		capture.CloseResult = result
 		if err != nil {
-			return trader.DispatchSendResult{ExchangeOrderID: manualOrderID(result), UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+			wrapped, unknown := manualUnknownSendError(err)
+			return trader.DispatchSendResult{ExchangeOrderID: manualOrderID(result), UnknownOutcome: unknown}, wrapped
 		}
 		return trader.DispatchSendResult{ExchangeOrderID: manualOrderID(result), Accepted: true}, nil
 	case "close_long_partial", "close_short_partial":
@@ -990,7 +1014,8 @@ func (a *Agent) sendManualTradeAction(
 			capture.PartialResult = &res
 		}
 		if err != nil {
-			return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+			wrapped, unknown := manualUnknownSendError(err)
+			return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, UnknownOutcome: unknown}, wrapped
 		}
 		return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, Accepted: true}, nil
 	case "update_stop_loss", "update_take_profit":
@@ -1012,7 +1037,8 @@ func (a *Agent) sendManualTradeAction(
 			if errors.Is(err, types.ErrPositionUnprotected) {
 				capture.UnprotectedErr = err
 			}
-			return trader.DispatchSendResult{UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+			wrapped, unknown := manualUnknownSendError(err)
+			return trader.DispatchSendResult{UnknownOutcome: unknown}, wrapped
 		}
 		capture.ProtectionResult = &res
 		return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, Accepted: true}, nil
@@ -1027,7 +1053,8 @@ func (a *Agent) sendManualTradeAction(
 			PriceType: trade.TrailingPriceType,
 		})
 		if err != nil {
-			return trader.DispatchSendResult{UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+			wrapped, unknown := manualUnknownSendError(err)
+			return trader.DispatchSendResult{UnknownOutcome: unknown}, wrapped
 		}
 		capture.TrailingResult = &res
 		return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, Accepted: true}, nil
@@ -1038,7 +1065,8 @@ func (a *Agent) sendManualTradeAction(
 		}
 		_, err := manager.CancelTrailingStop(trade.Symbol, manualSpecSide(spec))
 		if err != nil {
-			return trader.DispatchSendResult{UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+			wrapped, unknown := manualUnknownSendError(err)
+			return trader.DispatchSendResult{UnknownOutcome: unknown}, wrapped
 		}
 		return trader.DispatchSendResult{Accepted: true}, nil
 	default:

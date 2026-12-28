@@ -896,6 +896,72 @@ func TestUHTA24AC08OperationIDLinksIntentOrderAndProtection(t *testing.T) {
 	assert.Equal(t, 1, open, "operation id retry must not submit a second order")
 }
 
+// AC-09: after an exchange timeout the system verifies real open orders and
+// positions first, records the intent as pending verification, never resends,
+// and never issues a blind close.
+func TestUHTA24AC09TimeoutVerifiesOrdersAndPositionsWithoutBlindResend(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-timeout", "459", 1000)
+	adapter.mu.Lock()
+	adapter.openErr = errors.New("request timed out")
+	adapter.mu.Unlock()
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-timeout","symbol":"BTCUSDT","quantity":0.01,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, "pending_verification", res.Stage, "timeout must not be reported as a definite failure")
+	open, closeLong, closeShort, readOrders, readPositions, _ := adapter.counts()
+	assert.Equal(t, 1, open)
+	assert.Greater(t, readOrders, 0, "timeout verification must query real orders")
+	assert.Greater(t, readPositions, 0, "timeout verification must query real positions")
+	assert.Zero(t, closeLong+closeShort, "timeout verification must not close anything")
+	verification, ok := res.Result["verification"].(map[string]any)
+	require.True(t, ok, "result must include verification evidence: %+v", res.Result)
+	assert.Equal(t, true, verification["orders_readable"])
+	assert.Equal(t, true, verification["positions_readable"])
+	assert.Equal(t, "unproven", verification["position_attribution"])
+	assert.Equal(t, false, verification["resent"])
+
+	again, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, res.OperationID, again.OperationID)
+	assert.Equal(t, "pending_verification", again.Stage)
+	open, _, _, _, _, _ = adapter.counts()
+	assert.Equal(t, 1, open, "a timeout retry must never blind-resend")
+}
+
+// AC-11: a protected open timeout that finds a same-side, equal-size
+// independent position performs zero emergency closes and zero protective
+// modifications.
+func TestUHTA24AC11ProtectedOpenTimeoutNeverClosesIndependentSameSidePosition(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-independent", "460", 1000)
+	adapter.mu.Lock()
+	adapter.openErr = errors.New("request timed out")
+	adapter.positionsAfterOpen = []map[string]interface{}{
+		{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.01, "entryPrice": 1.0, "markPrice": 1.0, "leverage": 5, "unRealizedProfit": 0.0},
+	}
+	adapter.mu.Unlock()
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-independent","symbol":"BTCUSDT","quantity":0.01,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, "pending_verification", res.Stage)
+	open, closeLong, closeShort, _, readPositions, _ := adapter.counts()
+	assert.Equal(t, 1, open, "the timed-out open must not be resent")
+	assert.Zero(t, closeLong+closeShort, "the independent same-side position must never be closed")
+	assert.Greater(t, readPositions, 0)
+	adapter.mu.Lock()
+	assert.Zero(t, adapter.updateCalls, "the independent position protection must not be modified")
+	adapter.mu.Unlock()
+	verification, ok := res.Result["verification"].(map[string]any)
+	require.True(t, ok, "result must include independent-position verification: %+v", res.Result)
+	assert.Equal(t, "unproven", verification["position_attribution"])
+	assert.GreaterOrEqual(t, verification["matching_positions"], 1)
+}
+
 func jsonUnmarshalString(raw string, target any) error {
 	return json.Unmarshal([]byte(raw), target)
 }
