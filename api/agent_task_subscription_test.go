@@ -565,3 +565,11 @@ func TestAgentTaskSSECancelMarksPendingAndFencesTools(t *testing.T) {
 	assert.Equal(t, "terminal", last.Event)
 	assert.Contains(t, last.Data, store.AgentTaskCancelled)
 }
+
+func TestLegacyAgentChatRoutesRemoved(t *testing.T) {
+	srv, _, tokenA, _, _ := newTaskSSEServer(t)
+	for _, path := range []string{"/api/agent/chat", "/api/agent/chat/stream"} {
+		w := performWorkspaceRequest(srv, http.MethodPost, path, tokenA, `{"message":"hi","lang":"en"}`)
+		assert.Equal(t, http.StatusNotFound, w.Code, "legacy route %s must be removed, got %d body=%s", path, w.Code, w.Body.String())
+	}
+}

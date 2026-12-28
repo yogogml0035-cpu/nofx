@@ -122,12 +122,11 @@ describe('AppRoutes shell and unified workspace route behavior', () => {
     expect(screen.getByTestId('route-location')).toHaveTextContent('/workspace')
   })
 
-  it('preserves semantics across /agent, /dashboard?trader=..., /competition, and #competition redirects', () => {
+  it('preserves semantics across /dashboard?trader=..., /competition, and #competition redirects', () => {
     h.user = { id: 'u1', email: 'u@example.com' }
     h.token = 'jwt-token'
 
     const cases: Array<[string, string]> = [
-      ['/agent', '/workspace'],
       ['/dashboard?trader=alpha-1234', '/workspace?trader=alpha-1234'],
       ['/competition', '/workspace?view=overview'],
       ['/#competition', '/workspace?view=overview'],
@@ -153,6 +152,23 @@ describe('AppRoutes shell and unified workspace route behavior', () => {
       screen.getByRole('button', { name: 'NOFX home' })
     ).toBeInTheDocument()
     expect(screen.queryByText('Landing page')).toBeNull()
+  })
+
+  it('retires /agent and #agent without redirecting to /workspace', () => {
+    h.user = { id: 'u1', email: 'u@example.com' }
+    h.token = 'jwt-token'
+
+    const { unmount } = renderAt('/agent')
+    expect(screen.getByText('404')).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-page')).toBeNull()
+    unmount()
+
+    h.user = null
+    h.token = null
+    renderAt('/#agent')
+    expect(screen.getByText('Landing page')).toBeInTheDocument()
+    expect(screen.getByTestId('route-location')).toHaveTextContent('/')
+    expect(screen.queryByTestId('workspace-page')).toBeNull()
   })
 
   it('retires /data and #data without a dedicated redirect or market polling', () => {

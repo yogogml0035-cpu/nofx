@@ -1,6 +1,5 @@
 export type Page =
   | 'workspace'
-  | 'agent'
   | 'competition'
   | 'traders'
   | 'trader'
@@ -12,7 +11,6 @@ export type Page =
 export const ROUTES = {
   home: '/',
   workspace: '/workspace',
-  agent: '/agent',
   login: '/login',
   register: '/register',
   setup: '/setup',
@@ -27,7 +25,6 @@ export const ROUTES = {
 
 export const PAGE_PATHS: Record<Page, string> = {
   workspace: ROUTES.workspace,
-  agent: ROUTES.workspace,
   competition: `${ROUTES.workspace}?view=overview`,
   traders: ROUTES.traders,
   trader: ROUTES.workspace,
@@ -38,7 +35,6 @@ export const PAGE_PATHS: Record<Page, string> = {
 }
 
 export const LEGACY_HASH_ROUTES: Record<string, string> = {
-  agent: ROUTES.workspace,
   competition: `${ROUTES.workspace}?view=overview`,
   traders: ROUTES.traders,
   trader: ROUTES.workspace,
@@ -49,7 +45,6 @@ export const LEGACY_HASH_ROUTES: Record<string, string> = {
 export function getCurrentPageForPath(pathname: string): Page | undefined {
   switch (pathname) {
     case ROUTES.workspace:
-    case ROUTES.agent:
     case ROUTES.dashboard:
     case ROUTES.competition:
       return 'workspace'

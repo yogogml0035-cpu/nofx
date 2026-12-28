@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -106,166 +105,6 @@ func (w *WebHandler) RunTaskOnce(ctx context.Context) {
 // HandleHealth handles GET /api/agent/health.
 func (w *WebHandler) HandleHealth(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, 200, map[string]string{"status": "ok", "agent": "NOFXi", "time": time.Now().Format(time.RFC3339)})
-}
-
-// decodeChatRequest reads the request body. user_id and user_key in the body
-// are ignored: the turn's user always comes from the authenticated session.
-func decodeChatRequest(rw http.ResponseWriter, r *http.Request) (*ChatRequest, bool) {
-	var req ChatRequest
-	// Limit request body to 64KB to prevent abuse
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-		writeJSON(rw, 400, map[string]string{"error": "invalid request"})
-		return nil, false
-	}
-	if req.Message == "" {
-		writeJSON(rw, 400, map[string]string{"error": "message required"})
-		return nil, false
-	}
-	return &req, true
-}
-
-// rejectTurn maps PrepareTurn's model gate errors to their HTTP status and
-// code; anything else is an internal failure. A gate rejection is the user's
-// configuration, so it is logged at warn rather than error.
-func (w *WebHandler) rejectTurn(rw http.ResponseWriter, err error) {
-	if errors.Is(err, ErrModelNotConfigured) || errors.Is(err, ErrModelUnavailable) {
-		w.logger.Warn("agent turn rejected by model gate", "error", err)
-	} else {
-		w.logger.Error("agent PrepareTurn failed", "error", err)
-	}
-	status, code, message := http.StatusInternalServerError, "AGENT_TURN_FAILED", "I ran into a problem while handling that message. Please try again."
-	switch {
-	case errors.Is(err, ErrModelNotConfigured):
-		status, code, message = http.StatusUnprocessableEntity, "MODEL_NOT_CONFIGURED", "no usable AI model is configured for this account"
-	case errors.Is(err, ErrModelUnavailable):
-		status, code, message = http.StatusBadRequest, "MODEL_UNAVAILABLE", "the selected AI model is not available for this account"
-	}
-	writeJSON(rw, status, map[string]string{"error": message, "code": code})
-}
-
-// HandleChat handles POST /api/agent/chat.
-func (w *WebHandler) HandleChat(rw http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(rw, "method not allowed", 405)
-		return
-	}
-	req, ok := decodeChatRequest(rw, r)
-	if !ok {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
-	defer cancel()
-	turn, err := w.agent.PrepareTurn(ctx, storeUserIDFromContext(r.Context()), req)
-	if err != nil {
-		w.rejectTurn(rw, err)
-		return
-	}
-
-	resp, err := w.agent.ExecutePreparedTurn(ctx, turn, nil)
-	if err != nil {
-		w.logger.Error("agent HandleMessage failed", "error", err, "user_id", turn.UserID)
-		writeJSON(rw, 500, map[string]string{"error": "I ran into a problem while handling that message. Please try again."})
-		return
-	}
-	writeJSON(rw, 200, map[string]string{"response": resp})
-}
-
-// HandleChatStream handles POST /api/agent/chat/stream — SSE streaming chat.
-// Sends server-sent events with types including planning, plan, step_start,
-// step_complete, replan, tool, delta, done, error.
-func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(rw, "method not allowed", 405)
-		return
-	}
-	req, ok := decodeChatRequest(rw, r)
-	if !ok {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
-	defer cancel()
-	// The model gate runs before the first byte so a rejected turn is still a
-	// JSON 4xx, never a 200 text/event-stream.
-	turn, err := w.agent.PrepareTurn(ctx, storeUserIDFromContext(r.Context()), req)
-	if err != nil {
-		w.rejectTurn(rw, err)
-		return
-	}
-
-	// Set SSE headers
-	rw.Header().Set("Content-Type", "text/event-stream")
-	rw.Header().Set("Cache-Control", "no-cache")
-	rw.Header().Set("Connection", "keep-alive")
-	rw.Header().Set("X-Accel-Buffering", "no") // Disable nginx buffering
-	rw.WriteHeader(200)
-
-	flusher, ok := rw.(http.Flusher)
-	if !ok {
-		writeSSE(rw, nil, "error", "streaming not supported")
-		return
-	}
-
-	resp, err := w.agent.ExecutePreparedTurn(ctx, turn, func(event, data string) {
-		if ctx.Err() != nil {
-			return
-		}
-		writeSSE(rw, flusher, event, data)
-	})
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-			w.logger.Info("agent stream cancelled", "user_id", turn.UserID, "error", err)
-			return
-		}
-		w.logger.Error("agent HandleMessageStream failed", "error", err, "user_id", turn.UserID)
-		writeSSE(rw, flusher, "error", "I ran into a problem while handling that message. Please try again.")
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	// Send final done event with complete response
-	writeSSE(rw, flusher, "done", resp)
-}
-
-func isRawJSONSSEEvent(event string) bool {
-	switch event {
-	case StreamEventActionProposal, StreamEventActionProposalResolved:
-		return true
-	default:
-		return false
-	}
-}
-
-func writeSSEFrame(w http.ResponseWriter, flusher http.Flusher, event, payload string) {
-	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload)
-	if flusher != nil {
-		flusher.Flush()
-	}
-}
-
-func writeSSEText(w http.ResponseWriter, flusher http.Flusher, event, text string) {
-	writeSSEFrame(w, flusher, event, sseEscape(text))
-}
-
-func writeSSEJSON(w http.ResponseWriter, flusher http.Flusher, event, rawJSON string) {
-	if json.Valid([]byte(rawJSON)) {
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, []byte(rawJSON)); err == nil {
-			writeSSEFrame(w, flusher, event, compact.String())
-			return
-		}
-	}
-	writeSSEText(w, flusher, event, rawJSON)
-}
-
-func writeSSE(w http.ResponseWriter, flusher http.Flusher, event, data string) {
-	if isRawJSONSSEEvent(event) {
-		writeSSEJSON(w, flusher, event, data)
-		return
-	}
-	writeSSEText(w, flusher, event, data)
 }
 
 func extractProposalIDFromPath(path, suffix string) string {
@@ -787,14 +626,6 @@ func (w *WebHandler) writeTaskError(rw http.ResponseWriter, err error, staleStat
 		status, code, message = http.StatusBadRequest, "INVALID_CURSOR", "event cursor is invalid"
 	}
 	writeJSON(rw, status, map[string]string{"error": message, "code": code})
-}
-
-// sseEscape escapes newlines in SSE data (each line needs a "data: " prefix).
-func sseEscape(s string) string {
-	// SSE spec: multi-line data uses multiple "data:" lines
-	// But we use JSON encoding to avoid this complexity
-	b, _ := json.Marshal(s)
-	return string(b)
 }
 
 // HandleTickers 返回请求币种的 24h 行情（Gate 公开接口，成交量=USDT 成交额，D6）。

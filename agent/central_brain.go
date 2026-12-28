@@ -1497,5 +1497,5 @@ func emitBrainReply(onEvent func(event, data string), reply string) {
 		return
 	}
 	onEvent(StreamEventTool, "central_brain")
-	emitStreamText(onEvent, reply)
+	onEvent(StreamEventDelta, reply)
 }

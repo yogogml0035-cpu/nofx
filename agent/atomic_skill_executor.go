@@ -56,7 +56,9 @@ func (a *Agent) executeAtomicSkillTaskWithSession(storeUserID string, userID int
 			label += ":" + action
 		}
 		onEvent(StreamEventTool, label)
-		emitStreamText(onEvent, answer)
+		if answer != "" {
+			onEvent(StreamEventDelta, answer)
+		}
 	}
 	return answer, handled
 }

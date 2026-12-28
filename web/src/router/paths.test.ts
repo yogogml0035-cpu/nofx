@@ -13,6 +13,7 @@ describe('router paths helpers', () => {
     expect(getCurrentPageForPath(ROUTES.traders)).toBe('traders')
     expect(getCurrentPageForPath(ROUTES.strategy)).toBe('strategy')
     expect(getCurrentPageForPath(ROUTES.faq)).toBe('faq')
+    expect(getCurrentPageForPath('/agent')).toBeUndefined()
     expect(getCurrentPageForPath('/data')).toBeUndefined()
   })
 
@@ -30,7 +31,7 @@ describe('router paths helpers', () => {
   })
 
   it('keeps legacy hash redirects aligned with unified workspace routes', () => {
-    expect(LEGACY_HASH_ROUTES.agent).toBe('/workspace')
+    expect(LEGACY_HASH_ROUTES.agent).toBeUndefined()
     expect(LEGACY_HASH_ROUTES.trader).toBe('/workspace')
     expect(LEGACY_HASH_ROUTES.details).toBe('/workspace')
     expect(LEGACY_HASH_ROUTES.competition).toBe('/workspace?view=overview')

@@ -255,7 +255,9 @@ func (a *Agent) ExecutePreparedTurn(ctx context.Context, turn *PreparedTurn, onE
 		return "🧹 Conversation history cleared.", nil
 	case TurnTradeConfirm:
 		reply, _ := a.handleTradeConfirmation(ctx, turn.UserID, turn.Text, turn.Lang)
-		emitStreamText(onEvent, reply)
+		if onEvent != nil && reply != "" {
+			onEvent(StreamEventDelta, reply)
+		}
 		return reply, nil
 	case TurnProposalText:
 		reply, res, _ := a.handleActionProposalText(ctx, turn.StoreUserID, turn.UserID, turn.Text, turn.Lang)
@@ -265,7 +267,9 @@ func (a *Agent) ExecutePreparedTurn(ctx context.Context, turn *PreparedTurn, onE
 					onEvent(StreamEventActionProposalResolved, string(raw))
 				}
 			}
-			emitStreamText(onEvent, reply)
+			if reply != "" {
+				onEvent(StreamEventDelta, reply)
+			}
 		}
 		return reply, nil
 	}

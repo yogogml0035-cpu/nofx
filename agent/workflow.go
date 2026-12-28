@@ -309,7 +309,7 @@ func (a *Agent) maybeAdvanceWorkflow(ctx context.Context, storeUserID string, us
 		}
 		if onEvent != nil {
 			onEvent(StreamEventPlan, summary)
-			emitStreamText(onEvent, summary)
+			onEvent(StreamEventDelta, summary)
 		}
 		return summary, true, nil
 	}

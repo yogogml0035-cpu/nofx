@@ -369,7 +369,9 @@ func (a *Agent) tryHardSkill(ctx context.Context, storeUserID string, userID int
 			a.recordSkillInteraction(userID, text, answer)
 			if onEvent != nil {
 				onEvent(StreamEventTool, "hard_skill:trader_management:create")
-				emitStreamText(onEvent, answer)
+				if answer != "" {
+					onEvent(StreamEventDelta, answer)
+				}
 			}
 			return answer, true
 		}

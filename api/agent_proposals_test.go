@@ -1,10 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -42,32 +42,6 @@ func (c *apiScriptedAIClient) CallWithRequestFull(*mcp.Request) (*mcp.LLMRespons
 		return c.fullResponses[idx], nil
 	}
 	return &mcp.LLMResponse{Content: "请确认操作卡片。"}, nil
-}
-
-type sseFrame struct {
-	Event string
-	Data  string
-}
-
-func parseSSEFrames(body string) []sseFrame {
-	var frames []sseFrame
-	var curEvent string
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimRight(line, "\r")
-		switch {
-		case strings.HasPrefix(line, "event: "):
-			curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event: "))
-		case strings.HasPrefix(line, "data: "):
-			if curEvent != "" {
-				frames = append(frames, sseFrame{
-					Event: curEvent,
-					Data:  strings.TrimPrefix(line, "data: "),
-				})
-				curEvent = ""
-			}
-		}
-	}
-	return frames
 }
 
 func newAgentProposalAPITestEnv(t *testing.T) (*Server, *agent.Agent, string, string) {
@@ -109,7 +83,7 @@ func newAgentProposalAPITestEnv(t *testing.T) (*Server, *agent.Agent, string, st
 	return srv, ag, tokenA, tokenB
 }
 
-func triggerProposalViaStream(t *testing.T, srv *Server, ag *agent.Agent, token, toolName, argsJSON string) agent.ActionProposal {
+func triggerProposalViaTurn(t *testing.T, ag *agent.Agent, toolName, argsJSON string) agent.ActionProposal {
 	t.Helper()
 	ag.SetAIClient(&apiScriptedAIClient{
 		fullResponses: []*mcp.LLMResponse{
@@ -125,26 +99,23 @@ func triggerProposalViaStream(t *testing.T, srv *Server, ag *agent.Agent, token,
 		},
 	})
 
-	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/chat/stream", token, `{"message":"帮我改策略","lang":"zh"}`)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-
-	frames := parseSSEFrames(w.Body.String())
 	var found *agent.ActionProposal
-	for _, f := range frames {
-		if f.Event == agent.StreamEventActionProposal {
+	_, err := ag.HandleMessageStreamForStoreUser(context.Background(), "user-a", agent.SessionUserIDFromKey("user-a"), "帮我改策略", func(event, data string) {
+		if event == agent.StreamEventActionProposal {
 			var p agent.ActionProposal
-			require.NoError(t, json.Unmarshal([]byte(f.Data), &p), "SSE action_proposal data must decode cleanly with a single JSON.parse: %s", f.Data)
+			require.NoError(t, json.Unmarshal([]byte(data), &p), "action_proposal payload must decode cleanly: %s", data)
 			found = &p
 		}
-	}
-	require.NotNil(t, found, "expected event: action_proposal in SSE stream:\n%s", w.Body.String())
+	})
+	require.NoError(t, err)
+	require.NotNil(t, found, "expected action_proposal event")
 	return *found
 }
 
-func TestAgentProposalEndpoints_AuthIsolationLifecycleAndSSEWireContract(t *testing.T) {
+func TestAgentProposalEndpoints_AuthIsolationLifecycleAndWireContract(t *testing.T) {
 	srv, ag, tokenA, tokenB := newAgentProposalAPITestEnv(t)
 
-	prop := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
+	prop := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"btc_eth_max_leverage":12}}}`)
 	assert.NotEmpty(t, prop.ProposalID)
 	assert.Equal(t, agent.ProposalActionStrategyUpdate, prop.ActionKind)
@@ -188,7 +159,7 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndSSEWireContract(t *test
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 
-	propCancel := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
+	propCancel := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"delete","strategy_id":"strat-user-a-unused"}`)
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propCancel.ProposalID+"/cancel", tokenA, `{}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -201,7 +172,7 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndSSEWireContract(t *test
 
 	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
 	ag.SetProposalClock(func() time.Time { return now })
-	propExp := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
+	propExp := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"delete","strategy_id":"strat-user-a-unused"}`)
 	now = now.Add(5*time.Minute + time.Second)
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+propExp.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
@@ -219,7 +190,7 @@ func TestAgentProposalEndpoints_SharedStrategyForkOverHTTP(t *testing.T) {
 		InitialBalance: 2000, ScanIntervalMinutes: 5, IsRunning: false,
 	}))
 
-	prop := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
+	prop := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"position_percent":16}}}`)
 	require.Len(t, prop.AffectedTraders, 2)
 
@@ -257,25 +228,22 @@ func TestAgentProposalEndpoints_SharedStrategyForkOverHTTP(t *testing.T) {
 	assert.Equal(t, 16.0, forkedCfg.RiskControl.PositionPercent)
 }
 
-func TestAgentProposalTextConfirmAndCancelEmitSSEActionProposalResolved(t *testing.T) {
-	srv, ag, tokenA, _ := newAgentProposalAPITestEnv(t)
+func TestAgentProposalTextConfirmAndCancelEmitActionProposalResolved(t *testing.T) {
+	srv, ag, _, _ := newAgentProposalAPITestEnv(t)
 
-	prop := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
+	prop := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"btc_eth_max_leverage":11}}}`)
 
-	w := performWorkspaceRequest(srv, http.MethodPost, "/api/agent/chat/stream", tokenA, `{"message":"确认","lang":"zh"}`)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-
-	frames := parseSSEFrames(w.Body.String())
 	var resolved *agent.ProposalExecutionResult
-	for _, f := range frames {
-		if f.Event == agent.StreamEventActionProposalResolved {
+	_, err := ag.HandleMessageStreamForStoreUser(context.Background(), "user-a", agent.SessionUserIDFromKey("user-a"), "[lang:zh] 确认", func(event, data string) {
+		if event == agent.StreamEventActionProposalResolved {
 			var res agent.ProposalExecutionResult
-			require.NoError(t, json.Unmarshal([]byte(f.Data), &res), "action_proposal_resolved must decode with a single JSON.parse: %s", f.Data)
+			require.NoError(t, json.Unmarshal([]byte(data), &res), "action_proposal_resolved must decode cleanly: %s", data)
 			resolved = &res
 		}
-	}
-	require.NotNil(t, resolved, "expected event: action_proposal_resolved in SSE stream:\n%s", w.Body.String())
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resolved, "expected action_proposal_resolved event")
 	assert.Equal(t, prop.ProposalID, resolved.ProposalID)
 	assert.Equal(t, agent.ProposalStatusConfirmed, resolved.Status)
 	assert.Equal(t, agent.ProposalActionStrategyUpdate, resolved.ActionKind)
@@ -288,24 +256,29 @@ func TestAgentProposalTextConfirmAndCancelEmitSSEActionProposalResolved(t *testi
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
 		InitialBalance: 2000, ScanIntervalMinutes: 5, IsRunning: false,
 	}))
-	sharedProp := triggerProposalViaStream(t, srv, ag, tokenA, "manage_strategy",
+	sharedProp := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"update","strategy_id":"strat-user-a","config":{"risk_control":{"position_percent":17}}}`)
 	require.Len(t, sharedProp.AffectedTraders, 2)
 
-	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/chat/stream", tokenA,
-		`{"message":"confirm fork","lang":"en","workspace_context":{"view_mode":"trader","trader_id":"trader-a1"}}`)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-
-	frames = parseSSEFrames(w.Body.String())
 	resolved = nil
-	for _, f := range frames {
-		if f.Event == agent.StreamEventActionProposalResolved {
+	turn, err := ag.PrepareTurn(context.Background(), "user-a", &agent.ChatRequest{
+		Message: "confirm fork",
+		Lang:    "en",
+		WorkspaceContext: &agent.WorkspaceContext{
+			ViewMode: "trader",
+			TraderID: "trader-a1",
+		},
+	})
+	require.NoError(t, err)
+	_, err = ag.ExecutePreparedTurn(context.Background(), turn, func(event, data string) {
+		if event == agent.StreamEventActionProposalResolved {
 			var res agent.ProposalExecutionResult
-			require.NoError(t, json.Unmarshal([]byte(f.Data), &res), "action_proposal_resolved must decode with a single JSON.parse: %s", f.Data)
+			require.NoError(t, json.Unmarshal([]byte(data), &res), "action_proposal_resolved must decode cleanly: %s", data)
 			resolved = &res
 		}
-	}
-	require.NotNil(t, resolved, "expected event: action_proposal_resolved for confirm fork:\n%s", w.Body.String())
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resolved, "expected action_proposal_resolved for confirm fork")
 	assert.Equal(t, sharedProp.ProposalID, resolved.ProposalID)
 	assert.Equal(t, agent.ProposalStatusConfirmed, resolved.Status)
 	assert.Equal(t, agent.ProposalOptionForkForTrader, resolved.Option)
