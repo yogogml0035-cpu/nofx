@@ -493,30 +493,11 @@ func (s *ExecutionIntentStore) MarkPendingVerification(id, exchangeOrderID, reas
 	return s.markStage(id, IntentStageUnknown, exchangeOrderID, reason)
 }
 
-// ReconcileFillOnce records a fill and its fee exactly once. A repeated
-// reconciliation returns false and leaves the stored values untouched.
+// ReconcileFillOnce records one fill and its fee exactly once. It is the
+// compatibility name for the per-fill ledger; a repeated trade id changes
+// nothing and a multi-fill order accumulates through ReconcileFillAccumulate.
 func (s *ExecutionIntentStore) ReconcileFillOnce(id, orderID, tradeID string, quantity, price, fee float64, currency string, partial bool) (bool, error) {
-	stage := IntentStageConfirmed
-	if partial {
-		stage = IntentStageSent
-	}
-	res := s.db.Model(&ExecutionIntent{}).
-		Where("id = ? AND receipt_reconciled = ?", id, false).
-		Updates(map[string]interface{}{
-			"stage":              stage,
-			"exchange_order_id":  orderID,
-			"fill_trade_id":      tradeID,
-			"filled_quantity":    quantity,
-			"fill_price":         price,
-			"fee":                fee,
-			"fee_currency":       currency,
-			"receipt_reconciled": true,
-			"updated_at":         time.Now().UTC().UnixMilli(),
-		})
-	if res.Error != nil {
-		return false, res.Error
-	}
-	return res.RowsAffected == 1, nil
+	return s.ReconcileFillAccumulate(id, orderID, tradeID, quantity, price, fee, currency, partial)
 }
 
 // HasPendingConflict reports whether an unproven intent blocks a new action on
