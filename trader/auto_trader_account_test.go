@@ -313,6 +313,7 @@ func TestOpenUsesCodeComputedNotionalWithoutTraderCapping(t *testing.T) {
 		trader:                stub,
 		positionFirstSeenTime: map[string]int64{},
 	}
+	grantOpenExecution(t, at)
 	decision := &kernel.Decision{
 		Action: "open_long", Symbol: "BTCUSDT", Leverage: 10,
 		NotionalUSD: 500, StopLoss: 60000, TakeProfit: 70000,
