@@ -717,6 +717,60 @@ func (at *AutoTrader) dispatchProtectedOpen(opener types.ProtectedOpener, req ty
 	return result, nil
 }
 
+// dispatchTraderAction runs one outbound normal-trading action through the
+// durable execution intent boundary (AC-15). The adapter is called at most
+// once per (account, action) key, and the send edge re-checks the account
+// epoch and the position lifecycle revision. A bare test trader with no
+// durable store exercises the adapter contract directly.
+func (at *AutoTrader) dispatchTraderAction(action, symbol, side string, send func(context.Context) (any, error)) (any, error) {
+	if at.store == nil {
+		return send(context.Background())
+	}
+	accountKey := at.AccountKey()
+	if accountKey == "" {
+		return nil, fmt.Errorf("%w: %s %s refused: no account key can prove an execution grant",
+			store.ErrExecutionStale, action, symbol)
+	}
+	grant, err := at.store.AccountExecution().Get(accountKey)
+	if err != nil {
+		return nil, err
+	}
+	if grant == nil {
+		_ = at.store.AccountExecution().Audit(accountKey, at.userID, at.id, 0,
+			store.AccountAuditWriteRejected, action, "account has no execution grant")
+		return nil, fmt.Errorf("%w: %s %s refused: account has no execution grant",
+			store.ErrExecutionStale, action, symbol)
+	}
+	var lifecycleID string
+	var lifecycleRevision int64
+	if lifecycle, lcErr := at.store.PositionManagement().OpenLifecycleByKey(accountKey, symbol, side); lcErr == nil && lifecycle != nil {
+		lifecycleID, lifecycleRevision = lifecycle.ID, lifecycle.Revision
+	}
+	actionID := fmt.Sprintf("run%d:cycle%d:%s:%s:%s", at.RunBatchID(), at.cycleNumber, action, symbol, side)
+	var result any
+	_, err = DefaultExecutionCoordinator().Dispatch(context.Background(), IntentDispatchRequest{
+		Store: at.store, AccountKey: accountKey, ActionID: actionID,
+		Cause: store.IntentCauseAutoDecision, UserID: at.userID, TraderID: at.id,
+		RunID: at.RunBatchID(), Epoch: grant.Epoch,
+		StrategyVersion: at.AdoptedStrategy().Version, ModelRevision: at.ModelRevision(),
+		Symbol: symbol, Side: side, Action: action,
+		LifecycleID: lifecycleID, LifecycleRevision: lifecycleRevision,
+		AuthorizationMode: store.IntentAuthAutonomous, RiskBounded: true,
+		ExpectedPosition: symbol + "/" + side,
+	}, func(ctx context.Context, _ *store.ExecutionIntent) (DispatchSendResult, error) {
+		var sendErr error
+		result, sendErr = send(ctx)
+		if sendErr != nil {
+			return DispatchSendResult{UnknownOutcome: isUnknownProtectionOutcome(sendErr)}, sendErr
+		}
+		return DispatchSendResult{Accepted: true}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // recordOrderID 把适配器返回的订单 ID 落库。适配器以字符串返回（Gate 十进制字符串），
 // 旧代码的 .(int64) 类型断言对 gate 恒失败、平仓订单 ID 从未落库，这里统一修复
 func recordOrderID(actionRecord *store.DecisionAction, orderResult map[string]interface{}) {
@@ -803,11 +857,14 @@ func (at *AutoTrader) executeCloseLongWithRecord(decision *kernel.Decision, acti
 		return err
 	}
 
-	// Close position
-	order, err := at.trader.CloseLong(decision.Symbol, 0) // 0 = close all
+	// Close position through the durable execution intent boundary (AC-15).
+	orderAny, err := at.dispatchTraderAction("close_long", decision.Symbol, "long", func(context.Context) (any, error) {
+		return at.trader.CloseLong(decision.Symbol, 0) // 0 = close all
+	})
 	if err != nil {
 		return fmt.Errorf("failed to close long position for %s: %w", decision.Symbol, err)
 	}
+	order, _ := orderAny.(map[string]interface{})
 
 	// Record order ID
 	recordOrderID(actionRecord, order)
@@ -876,11 +933,14 @@ func (at *AutoTrader) executeCloseShortWithRecord(decision *kernel.Decision, act
 		return err
 	}
 
-	// Close position
-	order, err := at.trader.CloseShort(decision.Symbol, 0) // 0 = close all
+	// Close position through the durable execution intent boundary (AC-15).
+	orderAny, err := at.dispatchTraderAction("close_short", decision.Symbol, "short", func(context.Context) (any, error) {
+		return at.trader.CloseShort(decision.Symbol, 0) // 0 = close all
+	})
 	if err != nil {
 		return fmt.Errorf("failed to close short position for %s: %w", decision.Symbol, err)
 	}
+	order, _ := orderAny.(map[string]interface{})
 
 	// Record order ID
 	recordOrderID(actionRecord, order)
@@ -912,14 +972,17 @@ func (at *AutoTrader) executePartialCloseWithRecord(decision *kernel.Decision, a
 	if err := at.ensureRunningBeforeOrder(); err != nil {
 		return err
 	}
-	result, err := closer.ClosePartial(types.PartialCloseRequest{
-		Symbol:  decision.Symbol,
-		Side:    side,
-		Percent: decision.ClosePercent,
+	resultAny, err := at.dispatchTraderAction("close_"+strings.ToLower(side)+"_partial", decision.Symbol, strings.ToLower(side), func(context.Context) (any, error) {
+		return closer.ClosePartial(types.PartialCloseRequest{
+			Symbol:  decision.Symbol,
+			Side:    side,
+			Percent: decision.ClosePercent,
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("failed to partially close %s position for %s: %w", strings.ToLower(side), decision.Symbol, err)
 	}
+	result, _ := resultAny.(types.PartialCloseResult)
 
 	recordOrderID(actionRecord, map[string]interface{}{"orderId": result.OrderID})
 	actionRecord.Quantity = result.Quantity
