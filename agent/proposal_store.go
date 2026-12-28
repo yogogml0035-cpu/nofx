@@ -2,50 +2,54 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
+
+	"nofx/store"
 )
 
 type ProposalStatus string
 
 const (
-	ProposalStatusPending   ProposalStatus = "pending"
-	ProposalStatusConfirmed ProposalStatus = "confirmed"
-	ProposalStatusCancelled ProposalStatus = "cancelled"
-	ProposalStatusExpired   ProposalStatus = "expired"
+	ProposalStatusPending    ProposalStatus = "pending"
+	ProposalStatusConfirmed  ProposalStatus = "confirmed"
+	ProposalStatusCancelled  ProposalStatus = "cancelled"
+	ProposalStatusExpired    ProposalStatus = "expired"
+	ProposalStatusFailed     ProposalStatus = "failed"
+	ProposalStatusSuperseded ProposalStatus = "superseded"
 )
 
 const (
+	ProposalActionStrategyCreate = "strategy.create"
 	ProposalActionStrategyUpdate = "strategy.update"
 	ProposalActionStrategyDelete = "strategy.delete"
+	ProposalActionTraderCreate   = "trader.create"
 	ProposalActionTraderUpdate   = "trader.update"
 	ProposalActionTraderStart    = "trader.start"
 	ProposalActionTraderStop     = "trader.stop"
 	ProposalActionTraderDelete   = "trader.delete"
+	ProposalActionTradeExecute   = "trade.execute"
 
 	ProposalOptionConfirm       = "confirm"
 	ProposalOptionApplyShared   = "apply_shared"
 	ProposalOptionForkForTrader = "fork_for_trader"
 	ProposalOptionCancel        = "cancel"
 
-	defaultProposalTTL       = 5 * time.Minute
-	proposalRetentionWindow  = time.Hour
-	proposalStoreMaxRetained = 512
+	defaultProposalTTL = 5 * time.Minute
 )
 
 var (
-	ErrProposalNotFound        = errors.New("action proposal not found")
+	ErrProposalNotFound        = store.ErrProposalNotFound
 	ErrProposalForbidden       = errors.New("action proposal does not belong to current user")
-	ErrProposalExpired         = errors.New("action proposal has expired")
-	ErrProposalAlreadyResolved = errors.New("action proposal has already been resolved")
-	ErrProposalInvalidOption   = errors.New("invalid action proposal option")
+	ErrProposalExpired         = store.ErrProposalExpired
+	ErrProposalAlreadyResolved = store.ErrProposalAlreadyResolved
+	ErrProposalInvalidOption   = store.ErrProposalInvalidOption
 	ErrProposalValidation      = errors.New("action proposal validation failed")
+	ErrProposalStale           = store.ErrProposalStale
+	ErrProposalExecution       = store.ErrProposalExecution
 )
 
 type ProposalDiffItem struct {
@@ -69,33 +73,47 @@ type ProposalOption struct {
 	TargetTraderID string `json:"target_trader_id,omitempty"`
 }
 
+// ActionProposal is the wire shape of one confirmation card. It carries what
+// the user saw plus the identity fields a confirm is bound to.
 type ActionProposal struct {
-	ProposalID      string                   `json:"proposal_id"`
-	ActionKind      string                   `json:"action_kind"`
-	Title           string                   `json:"title"`
-	Summary         string                   `json:"summary"`
-	Diff            []ProposalDiffItem       `json:"diff"`
-	AffectedTraders []ProposalAffectedTrader `json:"affected_traders"`
-	Warnings        []string                 `json:"warnings,omitempty"`
-	Options         []ProposalOption         `json:"options"`
-	ExpiresAt       time.Time                `json:"expires_at"`
-	Status          ProposalStatus           `json:"status"`
+	ProposalID        string                   `json:"proposal_id"`
+	ActionKind        string                   `json:"action_kind"`
+	Title             string                   `json:"title"`
+	Summary           string                   `json:"summary"`
+	Diff              []ProposalDiffItem       `json:"diff"`
+	AffectedTraders   []ProposalAffectedTrader `json:"affected_traders"`
+	Warnings          []string                 `json:"warnings,omitempty"`
+	Options           []ProposalOption         `json:"options"`
+	ExpiresAt         time.Time                `json:"expires_at"`
+	Status            ProposalStatus           `json:"status"`
+	Channel           string                   `json:"channel"`
+	SessionGeneration int64                    `json:"session_generation"`
+	TaskID            string                   `json:"task_id,omitempty"`
+	ObjectType        string                   `json:"object_type"`
+	ObjectID          string                   `json:"object_id"`
+	ObjectVersion     int64                    `json:"object_version"`
+	Risk              string                   `json:"risk"`
+	DataReliability   string                   `json:"data_reliability,omitempty"`
+	ParameterDigest   string                   `json:"parameter_digest,omitempty"`
 }
 
 type ProposalExecutionResult struct {
-	ProposalID    string                 `json:"proposal_id"`
-	Status        ProposalStatus         `json:"status"`
-	ActionKind    string                 `json:"action_kind"`
-	Option        string                 `json:"option,omitempty"`
-	Message       string                 `json:"message"`
-	Warnings      []string               `json:"warnings,omitempty"`
-	Result        map[string]interface{} `json:"result,omitempty"`
-	RefreshScopes []string               `json:"refresh_scopes,omitempty"`
+	ProposalID       string                 `json:"proposal_id"`
+	Status           ProposalStatus         `json:"status"`
+	ActionKind       string                 `json:"action_kind"`
+	Option           string                 `json:"option,omitempty"`
+	Message          string                 `json:"message"`
+	Warnings         []string               `json:"warnings,omitempty"`
+	Result           map[string]interface{} `json:"result,omitempty"`
+	RefreshScopes    []string               `json:"refresh_scopes,omitempty"`
+	OperationID      string                 `json:"operation_id,omitempty"`
+	Stage            string                 `json:"stage,omitempty"`
+	ProcessedAt      int64                  `json:"processed_at,omitempty"`
+	AlreadyProcessed bool                   `json:"already_processed,omitempty"`
 }
 
 type proposalEventEmitterKey struct{}
-type approvedProposalTokenKey struct{}
-type enforcedProposalGateKey struct{}
+type proposalChannelKey struct{}
 
 func withProposalEventEmitter(ctx context.Context, onEvent func(event, data string)) context.Context {
 	if ctx == nil {
@@ -122,123 +140,52 @@ func emitActionProposalEvent(ctx context.Context, proposal ActionProposal) {
 	onEvent(StreamEventActionProposal, string(raw))
 }
 
-func withApprovedProposalToken(ctx context.Context) context.Context {
+// WithProposalChannel names the channel a turn belongs to. Telegram (26) sets
+// its own channel; the default is the web workspace.
+func WithProposalChannel(ctx context.Context, channel string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, approvedProposalTokenKey{}, true)
+	channel = strings.TrimSpace(channel)
+	if channel == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, proposalChannelKey{}, channel)
 }
 
-func hasApprovedProposalToken(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, ok := ctx.Value(approvedProposalTokenKey{}).(bool)
-	return ok && v
-}
-
-func withEnforcedProposalGate(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, enforcedProposalGateKey{}, true)
-}
-
-func hasEnforcedProposalGate(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, ok := ctx.Value(enforcedProposalGateKey{}).(bool)
-	return ok && v
-}
-
-type activeTurnState struct {
-	ctx             context.Context
-	proposalEmitted bool
-}
-
-func (a *Agent) setActiveTurnContext(userID int64, ctx context.Context) {
-	if a == nil {
-		return
-	}
-	a.turnContexts.Store(userID, &activeTurnState{ctx: ctx})
-}
-
-func (a *Agent) clearActiveTurnContext(userID int64) {
-	if a == nil {
-		return
-	}
-	a.turnContexts.Delete(userID)
-}
-
-func (a *Agent) activeLegacyProposalContext(userID int64) (context.Context, bool) {
-	if a == nil {
-		return nil, false
-	}
-	raw, ok := a.turnContexts.Load(userID)
-	if !ok {
-		return nil, false
-	}
-	state, ok := raw.(*activeTurnState)
-	if !ok || state == nil || !hasEnforcedProposalGate(state.ctx) {
-		return nil, false
-	}
-	return state.ctx, true
-}
-
-func (a *Agent) markActiveTurnProposalEmitted(userID int64) {
-	if a == nil {
-		return
-	}
-	if raw, ok := a.turnContexts.Load(userID); ok {
-		if state, ok := raw.(*activeTurnState); ok && state != nil {
-			state.proposalEmitted = true
+func proposalChannelFromContext(ctx context.Context) string {
+	if ctx != nil {
+		if channel, ok := ctx.Value(proposalChannelKey{}).(string); ok && strings.TrimSpace(channel) != "" {
+			return strings.TrimSpace(channel)
 		}
 	}
+	return store.AgentTaskChannelWeb
 }
 
-func (a *Agent) consumeActiveTurnProposalEmitted(userID int64) bool {
-	if a == nil {
-		return false
-	}
-	raw, ok := a.turnContexts.Load(userID)
-	if !ok {
-		return false
-	}
-	state, ok := raw.(*activeTurnState)
-	if !ok || state == nil || !state.proposalEmitted {
-		return false
-	}
-	state.proposalEmitted = false
-	return true
+// proposalMeta is the persistence metadata a card is bound to.
+type proposalMeta struct {
+	Channel           string
+	SessionGeneration int64
+	TaskID            string
+	ObjectType        string
+	ObjectID          string
+	ObjectVersion     int64
+	Risk              string
+	DataReliability   string
+	ToolName          string
+	ArgsJSON          string
+	Lang              string
 }
 
-type storedActionProposal struct {
-	proposal        ActionProposal
-	storeUserID     string
-	sessionUserID   int64
-	lang            string
-	toolName        string
-	rawArgsJSON     string
-	defaultTargetID string
-	createdAt       time.Time
-	executing       bool
-}
-
+// actionProposalStore adapts the wire card to the persistent store row. It
+// owns no proposal state; the store's Confirm transaction is the arbiter.
 type actionProposalStore struct {
-	mu      sync.Mutex
-	items   map[string]*storedActionProposal
-	order   []string
+	st      *store.Store
 	nowFunc func() time.Time
-	ttl     time.Duration
 }
 
-func newActionProposalStore() *actionProposalStore {
-	return &actionProposalStore{
-		items:   make(map[string]*storedActionProposal),
-		nowFunc: time.Now,
-		ttl:     defaultProposalTTL,
-	}
+func newActionProposalStore(st *store.Store) *actionProposalStore {
+	return &actionProposalStore{st: st, nowFunc: time.Now}
 }
 
 func (s *actionProposalStore) now() time.Time {
@@ -248,269 +195,208 @@ func (s *actionProposalStore) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *actionProposalStore) effectiveTTL() time.Duration {
-	if s.ttl > 0 {
-		return s.ttl
-	}
-	return defaultProposalTTL
-}
-
-func generateProposalID() string {
-	var buf [12]byte
-	if _, err := rand.Read(buf[:]); err == nil {
-		return "prop_" + hex.EncodeToString(buf[:])
-	}
-	return fmt.Sprintf("prop_%d", time.Now().UnixNano())
-}
-
-func cloneActionProposal(p ActionProposal) ActionProposal {
-	cp := p
-	if p.Diff != nil {
-		cp.Diff = append([]ProposalDiffItem(nil), p.Diff...)
-	} else {
-		cp.Diff = make([]ProposalDiffItem, 0)
-	}
-	if p.AffectedTraders != nil {
-		cp.AffectedTraders = append([]ProposalAffectedTrader(nil), p.AffectedTraders...)
-	} else {
-		cp.AffectedTraders = make([]ProposalAffectedTrader, 0)
-	}
-	if p.Warnings != nil {
-		cp.Warnings = append([]string(nil), p.Warnings...)
-	}
-	if p.Options != nil {
-		cp.Options = append([]ProposalOption(nil), p.Options...)
-	} else {
-		cp.Options = make([]ProposalOption, 0)
-	}
-	return cp
-}
-
-func (s *actionProposalStore) Create(
-	storeUserID string,
-	sessionUserID int64,
-	lang string,
-	toolName string,
-	rawArgsJSON string,
-	defaultTargetID string,
-	draft ActionProposal,
-) ActionProposal {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := s.now()
-	s.pruneLocked(now)
-
-	proposal := cloneActionProposal(draft)
-	proposal.ProposalID = generateProposalID()
-	proposal.ExpiresAt = now.Add(s.effectiveTTL())
-	proposal.Status = ProposalStatusPending
-
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	s.items[proposal.ProposalID] = &storedActionProposal{
-		proposal:        proposal,
-		storeUserID:     uid,
-		sessionUserID:   sessionUserID,
-		lang:            normalizeProposalLang(lang),
-		toolName:        toolName,
-		rawArgsJSON:     rawArgsJSON,
-		defaultTargetID: strings.TrimSpace(defaultTargetID),
-		createdAt:       now,
-	}
-	s.order = append(s.order, proposal.ProposalID)
-	return cloneActionProposal(proposal)
-}
-
-func (s *actionProposalStore) pruneLocked(now time.Time) {
-	if len(s.order) <= proposalStoreMaxRetained {
-		return
-	}
-	kept := make([]string, 0, len(s.order))
-	for _, id := range s.order {
-		rec, ok := s.items[id]
-		if !ok {
-			continue
-		}
-		if rec.proposal.Status == ProposalStatusPending && !now.Before(rec.proposal.ExpiresAt) {
-			rec.proposal.Status = ProposalStatusExpired
-		}
-		if rec.proposal.Status != ProposalStatusPending && !rec.executing && now.Sub(rec.createdAt) > proposalRetentionWindow {
-			delete(s.items, id)
-			continue
-		}
-		kept = append(kept, id)
-	}
-	s.order = kept
-}
-
-func (s *actionProposalStore) Get(proposalID string) (ActionProposal, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	rec, ok := s.items[strings.TrimSpace(proposalID)]
-	if !ok {
-		return ActionProposal{}, false
-	}
-	if rec.proposal.Status == ProposalStatusPending && !s.now().Before(rec.proposal.ExpiresAt) {
-		rec.proposal.Status = ProposalStatusExpired
-	}
-	return cloneActionProposal(rec.proposal), true
-}
-
-func (s *actionProposalStore) LatestPendingForUser(storeUserID string, sessionUserID int64) (ActionProposal, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	now := s.now()
-	for i := len(s.order) - 1; i >= 0; i-- {
-		rec, ok := s.items[s.order[i]]
-		if !ok || rec.storeUserID != uid {
-			continue
-		}
-		if sessionUserID != 0 && rec.sessionUserID != 0 && rec.sessionUserID != sessionUserID {
-			continue
-		}
-		if rec.proposal.Status == ProposalStatusPending && !now.Before(rec.proposal.ExpiresAt) {
-			rec.proposal.Status = ProposalStatusExpired
-			continue
-		}
-		if rec.proposal.Status == ProposalStatusPending && !rec.executing {
-			return cloneActionProposal(rec.proposal), true
-		}
-	}
-	return ActionProposal{}, false
-}
-
-func (s *actionProposalStore) CancelByUser(storeUserID string, sessionUserID int64) {
-	if sessionUserID == 0 {
-		return
-	}
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, rec := range s.items {
-		if rec.storeUserID == uid && rec.sessionUserID == sessionUserID && rec.proposal.Status == ProposalStatusPending && !rec.executing {
-			rec.proposal.Status = ProposalStatusCancelled
-		}
-	}
-}
-
-func (s *actionProposalStore) lookupPendingLocked(storeUserID, proposalID string) (*storedActionProposal, error) {
-	rec, ok := s.items[strings.TrimSpace(proposalID)]
-	if !ok {
-		return nil, ErrProposalNotFound
-	}
-	if rec.storeUserID != normalizeWorkspaceStoreUserID(storeUserID) {
-		return nil, ErrProposalForbidden
-	}
-	if rec.proposal.Status == ProposalStatusExpired {
-		return nil, ErrProposalExpired
-	}
-	if rec.proposal.Status == ProposalStatusPending && !s.now().Before(rec.proposal.ExpiresAt) {
-		rec.proposal.Status = ProposalStatusExpired
-		return nil, ErrProposalExpired
-	}
-	if rec.proposal.Status != ProposalStatusPending || rec.executing {
-		return nil, ErrProposalAlreadyResolved
-	}
-	return rec, nil
-}
-
-func (s *actionProposalStore) claimForConfirm(storeUserID, proposalID, option string) (*storedActionProposal, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	rec, err := s.lookupPendingLocked(storeUserID, proposalID)
-	if err != nil {
-		return nil, "", err
-	}
-	resolvedOption, err := resolveConfirmOption(rec.proposal.Options, option)
-	if err != nil {
-		return nil, "", err
-	}
-	rec.executing = true
-	cp := *rec
-	cp.proposal = cloneActionProposal(rec.proposal)
-	return &cp, resolvedOption, nil
-}
-
-func (s *actionProposalStore) finishConfirm(proposalID string, succeeded bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	rec, ok := s.items[strings.TrimSpace(proposalID)]
-	if !ok {
-		return
-	}
-	rec.executing = false
-	if succeeded {
-		rec.proposal.Status = ProposalStatusConfirmed
-		return
-	}
-	if rec.proposal.Status == ProposalStatusPending && !s.now().Before(rec.proposal.ExpiresAt) {
-		rec.proposal.Status = ProposalStatusExpired
-	}
-}
-
-func (s *actionProposalStore) cancel(storeUserID, proposalID string) (*storedActionProposal, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	rec, err := s.lookupPendingLocked(storeUserID, proposalID)
-	if err != nil {
-		return nil, err
-	}
-	rec.proposal.Status = ProposalStatusCancelled
-	cp := *rec
-	cp.proposal = cloneActionProposal(rec.proposal)
-	return &cp, nil
-}
-
-func resolveConfirmOption(options []ProposalOption, requested string) (string, error) {
-	req := strings.TrimSpace(requested)
-	allowed := make([]string, 0, len(options))
-	hasConfirm := false
-	for _, opt := range options {
-		if opt.Key == "" || opt.Key == ProposalOptionCancel {
-			continue
-		}
-		allowed = append(allowed, opt.Key)
-		if opt.Key == ProposalOptionConfirm {
-			hasConfirm = true
-		}
-	}
-	if req == "" {
-		if hasConfirm {
-			return ProposalOptionConfirm, nil
-		}
-		return "", fmt.Errorf("%w: option is required (%s)", ErrProposalInvalidOption, strings.Join(allowed, " | "))
-	}
-	for _, key := range allowed {
-		if req == key {
-			return req, nil
-		}
-	}
-	return "", fmt.Errorf("%w: unsupported option %q", ErrProposalInvalidOption, req)
-}
-
 func (a *Agent) ensureProposals() *actionProposalStore {
 	if a.proposals == nil {
-		a.proposals = newActionProposalStore()
+		a.proposals = newActionProposalStore(a.store)
 	}
 	return a.proposals
 }
 
+// SetProposalClock overrides the proposal clock for tests.
 func (a *Agent) SetProposalClock(now func() time.Time) {
-	st := a.ensureProposals()
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if now == nil {
-		st.nowFunc = time.Now
+	a.ensureProposals().nowFunc = now
+}
+
+// CurrentProposalSession returns the channel and the session generation a new
+// proposal belongs to.
+func (a *Agent) CurrentProposalSession(ctx context.Context, storeUserID string) (string, int64) {
+	channel := proposalChannelFromContext(ctx)
+	generation := int64(0)
+	if a == nil || a.store == nil {
+		return channel, generation
+	}
+	if current, err := a.store.AgentTask().CurrentGeneration(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel); err == nil {
+		generation = current
+	}
+	return channel, generation
+}
+
+// Create persists a new pending card. Expiry is fixed at creation and is never
+// extended by a rebuild or a retry.
+func (s *actionProposalStore) Create(ctx context.Context, storeUserID string, meta proposalMeta, card ActionProposal) (ActionProposal, error) {
+	if s == nil || s.st == nil {
+		return ActionProposal{}, fmt.Errorf("%w: store unavailable", ErrProposalValidation)
+	}
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	channel := strings.TrimSpace(meta.Channel)
+	if channel == "" {
+		channel = proposalChannelFromContext(ctx)
+	}
+	generation := meta.SessionGeneration
+	if generation == 0 {
+		if current, err := s.st.AgentTask().CurrentGeneration(ctx, uid, channel); err == nil {
+			generation = current
+		}
+	}
+	now := s.now()
+	row := &store.ActionProposal{
+		UserID:            uid,
+		Channel:           channel,
+		SessionGeneration: generation,
+		TaskID:            strings.TrimSpace(meta.TaskID),
+		ObjectType:        strings.TrimSpace(meta.ObjectType),
+		ObjectID:          strings.TrimSpace(meta.ObjectID),
+		ObjectVersion:     meta.ObjectVersion,
+		ActionKind:        card.ActionKind,
+		ToolName:          strings.TrimSpace(meta.ToolName),
+		ArgsJSON:          meta.ArgsJSON,
+		Lang:              normalizeProposalLang(meta.Lang),
+		Title:             card.Title,
+		Summary:           card.Summary,
+		AffectedSet:       marshalProposalJSON(card.AffectedTraders, []ProposalAffectedTrader{}),
+		ParameterDigest:   store.ProposalParameterDigest(meta.ArgsJSON),
+		Risk:              strings.TrimSpace(meta.Risk),
+		DataReliability:   strings.TrimSpace(meta.DataReliability),
+		Diff:              marshalProposalJSON(card.Diff, []ProposalDiffItem{}),
+		Warnings:          marshalProposalJSON(card.Warnings, []string{}),
+		Options:           marshalProposalJSON(card.Options, []ProposalOption{}),
+		ExpiresAt:         card.ExpiresAt.UnixMilli(),
+		CreatedAt:         now.UnixMilli(),
+		UpdatedAt:         now.UnixMilli(),
+	}
+	if row.Risk == "" {
+		row.Risk = "medium"
+	}
+	if row.ExpiresAt == 0 {
+		row.ExpiresAt = now.Add(defaultProposalTTL).UnixMilli()
+	}
+	if err := s.st.ActionProposal().Create(ctx, row); err != nil {
+		return ActionProposal{}, err
+	}
+	card, err := wireProposalFromStore(row)
+	if err != nil {
+		return ActionProposal{}, err
+	}
+	return card, nil
+}
+
+func (s *actionProposalStore) Get(ctx context.Context, storeUserID, proposalID string) (ActionProposal, bool) {
+	if s == nil || s.st == nil {
+		return ActionProposal{}, false
+	}
+	row, err := s.st.ActionProposal().GetForUser(ctx, normalizeWorkspaceStoreUserID(storeUserID), proposalID)
+	if err != nil {
+		return ActionProposal{}, false
+	}
+	card, err := wireProposalFromStore(row)
+	if err != nil {
+		return ActionProposal{}, false
+	}
+	return card, true
+}
+
+func (s *actionProposalStore) LatestPendingForUser(ctx context.Context, storeUserID, channel string, generation int64) (ActionProposal, bool) {
+	if s == nil || s.st == nil {
+		return ActionProposal{}, false
+	}
+	if generation == 0 {
+		if current, err := s.st.AgentTask().CurrentGeneration(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel); err == nil {
+			generation = current
+		}
+	}
+	row, err := s.st.ActionProposal().LatestPending(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel, generation)
+	if err != nil {
+		return ActionProposal{}, false
+	}
+	card, err := wireProposalFromStore(row)
+	if err != nil {
+		return ActionProposal{}, false
+	}
+	return card, true
+}
+
+// InvalidateSession marks pending cards from older generations superseded.
+// The generation fence in Confirm stays authoritative.
+func (s *actionProposalStore) InvalidateSession(ctx context.Context, storeUserID, channel string, keepGeneration int64) int64 {
+	if s == nil || s.st == nil {
+		return 0
+	}
+	marked, err := s.st.ActionProposal().InvalidateSession(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel, keepGeneration, s.now())
+	if err != nil {
+		return 0
+	}
+	return marked
+}
+
+// CancelByUser keeps the old clear-memory call shape: it invalidates every
+// pending card that belongs to an older generation of the user's web session.
+func (s *actionProposalStore) CancelByUser(ctx context.Context, storeUserID string) {
+	if s == nil || s.st == nil {
 		return
 	}
-	st.nowFunc = now
+	channel := store.AgentTaskChannelWeb
+	generation, err := s.st.AgentTask().CurrentGeneration(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel)
+	if err != nil {
+		return
+	}
+	s.InvalidateSession(ctx, storeUserID, channel, generation)
+}
+
+func marshalProposalJSON[T any](value []T, empty []T) string {
+	if len(value) == 0 {
+		value = empty
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func wireProposalFromStore(row *store.ActionProposal) (ActionProposal, error) {
+	if row == nil {
+		return ActionProposal{}, ErrProposalNotFound
+	}
+	card := ActionProposal{
+		ProposalID:        row.ID,
+		ActionKind:        row.ActionKind,
+		Title:             row.Title,
+		Summary:           row.Summary,
+		ExpiresAt:         time.UnixMilli(row.ExpiresAt).UTC(),
+		Status:            ProposalStatus(row.Status),
+		Channel:           row.Channel,
+		SessionGeneration: row.SessionGeneration,
+		TaskID:            row.TaskID,
+		ObjectType:        row.ObjectType,
+		ObjectID:          row.ObjectID,
+		ObjectVersion:     row.ObjectVersion,
+		Risk:              row.Risk,
+		DataReliability:   row.DataReliability,
+		ParameterDigest:   row.ParameterDigest,
+		Diff:              []ProposalDiffItem{},
+		AffectedTraders:   []ProposalAffectedTrader{},
+		Warnings:          []string{},
+		Options:           []ProposalOption{},
+	}
+	if strings.TrimSpace(row.Diff) != "" {
+		if err := json.Unmarshal([]byte(row.Diff), &card.Diff); err != nil {
+			return ActionProposal{}, fmt.Errorf("decode proposal diff: %w", err)
+		}
+	}
+	if strings.TrimSpace(row.AffectedSet) != "" {
+		if err := json.Unmarshal([]byte(row.AffectedSet), &card.AffectedTraders); err != nil {
+			return ActionProposal{}, fmt.Errorf("decode proposal affected set: %w", err)
+		}
+	}
+	if strings.TrimSpace(row.Warnings) != "" {
+		_ = json.Unmarshal([]byte(row.Warnings), &card.Warnings)
+	}
+	if strings.TrimSpace(row.Options) != "" {
+		if err := json.Unmarshal([]byte(row.Options), &card.Options); err != nil {
+			return ActionProposal{}, fmt.Errorf("decode proposal options: %w", err)
+		}
+	}
+	return card, nil
 }
 
 func normalizeProposalLang(lang string) string {

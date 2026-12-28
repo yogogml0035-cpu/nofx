@@ -92,6 +92,27 @@ func plannerToolDomainForText(text string) string {
 	return "general"
 }
 
+func hasExplicitManagementDomainCue(text, domain string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	switch strings.TrimSpace(domain) {
+	case "trader":
+		return containsAny(lower, []string{"交易员", "trader", "agent"})
+	case "exchange":
+		return containsAny(lower, []string{"交易所", "exchange", "okx", "binance", "bybit", "gate", "kucoin"})
+	case "model":
+		return containsAny(lower, []string{"模型", "model"})
+	case "strategy":
+		return containsAny(lower, []string{"策略", "strategy"})
+	default:
+		return false
+	}
+}
+
+const unsupportedStrategyFieldPrefix = "unsupported strategy config field: "
+
 func plannerToolNamesForDomain(domain string) []string {
 	// Full toolset — exposed in every turn so the LLM can cross-domain reason.
 	// The `__all__` sentinel is the canonical "give me everything" entry; older
@@ -700,7 +721,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_strategy",
-				Description: "List, create, update, delete, duplicate strategies, or get the default strategy config template. Use this when the user asks to create or edit a strategy template. Prefer passing precise field-level config patches in `config` instead of vague natural-language summaries. IMPORTANT: create only requires `name` — every omitted config field is automatically filled from the default template, so do NOT interrogate the user field by field. Flow: build the config from what the user said, present a one-shot summary (including which values were defaulted), and once the user agrees, call create with confirmed=true.",
+				Description: "List, create, update, delete, duplicate strategies, or get the default strategy config template. Use this when the user asks to create or edit a strategy template. Prefer passing precise field-level config patches in `config` instead of vague natural-language summaries. IMPORTANT: create only requires `name` — every omitted config field is automatically filled from the default template, so do NOT interrogate the user field by field. Flow: build the config from what the user said and call create; the backend sends a confirmation card and nothing is written until the user confirms it.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1125,17 +1146,13 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 	case "get_strategies":
 		return a.toolGetStrategies(storeUserID)
 	case "manage_strategy":
-		if !hasApprovedProposalToken(ctx) {
-			if gated, handled := a.maybeGateStrategyWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
-				return gated
-			}
+		if gated, handled := a.maybeGateStrategyWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
+			return gated
 		}
 		return a.toolManageStrategy(storeUserID, tc.Function.Arguments)
 	case "manage_trader":
-		if !hasApprovedProposalToken(ctx) {
-			if gated, handled := a.maybeGateTraderWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
-				return gated
-			}
+		if gated, handled := a.maybeGateTraderWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
+			return gated
 		}
 		return a.toolManageTrader(storeUserID, tc.Function.Arguments)
 	case "search_stock":
@@ -1754,16 +1771,12 @@ func (a *Agent) toolManageExchangeConfig(storeUserID, argsJSON string) string {
 	action := strings.TrimSpace(args.Action)
 	switch action {
 	case "create":
-		missing := missingRequiredActionSlots("exchange_management", "create", map[string]string{
-			"exchange_type": strings.TrimSpace(args.ExchangeType),
-			"account_name":  strings.TrimSpace(args.AccountName),
-		})
-		if len(missing) > 0 {
-			return fmt.Sprintf(`{"error":"missing required fields for create: %s"}`, strings.Join(missing, ", "))
-		}
 		exchangeType := strings.TrimSpace(args.ExchangeType)
 		if exchangeType == "" {
 			return `{"error":"exchange_type is required for create"}`
+		}
+		if strings.TrimSpace(args.AccountName) == "" {
+			return `{"error":"missing required fields for create: account_name"}`
 		}
 		enabled := true
 		testnet := false
@@ -2183,12 +2196,6 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 	action := strings.TrimSpace(args.Action)
 	switch action {
 	case "create":
-		missing := missingRequiredActionSlots("model_management", "create", map[string]string{
-			"provider": strings.TrimSpace(args.Provider),
-		})
-		if len(missing) > 0 {
-			return fmt.Sprintf(`{"error":"missing required fields for create: %s"}`, strings.Join(missing, ", "))
-		}
 		provider := strings.TrimSpace(args.Provider)
 		if provider == "" {
 			return `{"error":"provider is required for create"}`
@@ -2631,9 +2638,6 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 		name := strings.TrimSpace(args.Name)
 		if name == "" {
 			return marshalToolError("name is required for create")
-		}
-		if !args.Confirmed {
-			return `{"error":"strategy create requires explicit chat confirmation before execution. Present the strategy config summary to the user and ask them to reply 确认创建; do not claim the strategy was created.","requires_confirmation":true}`
 		}
 		if lockedField, ok := strategyConfigContainsLockedField(args.Config); ok {
 			return marshalToolError(strategyLockedFieldError(lang, lockedField))
@@ -3171,33 +3175,10 @@ func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.P
 
 func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	prep, errPayload := a.prepareTraderStart(uid, traderID)
+	prep, errPayload := a.startTraderRuntime(uid, traderID)
 	if errPayload != "" {
 		return errPayload
 	}
-	if _, err := a.traderManager.GetTrader(traderID); err == nil {
-		a.traderManager.RemoveTrader(traderID)
-	}
-	// An explicit start adopts the last saved strategy version.
-	tr, err := a.traderManager.AdoptUserTraderFromStore(a.store, uid, traderID)
-	if err != nil {
-		return marshalToolError("failed to load trader config: " + err.Error())
-	}
-	if tr == nil {
-		if loadErr := a.traderManager.GetLoadError(traderID); loadErr != nil {
-			return marshalToolError("failed to load trader: " + loadErr.Error())
-		}
-		return marshalToolError("failed to get trader: trader is not loaded")
-	}
-	if err := a.store.Trader().MarkStartedAdopted(uid, traderID, tr.AdoptedStrategy()); err != nil {
-		return marshalToolError("failed to persist running state: " + err.Error())
-	}
-	if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
-		tr.SetRunBatch(row.RunID)
-	}
-	safe.GoNamed("agent-trader-start-"+traderID, func() {
-		a.runStartedTrader(uid, traderID, tr.Run)
-	})
 	payload := map[string]any{
 		"status":    "ok",
 		"action":    "start",
@@ -3209,6 +3190,40 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	}
 	result, _ := json.Marshal(payload)
 	return string(result)
+}
+
+// startTraderRuntime adopts the last saved strategy version, persists the
+// running state and launches the trader. It is shared by the direct tool path
+// and the confirmed proposal path.
+func (a *Agent) startTraderRuntime(uid, traderID string) (*preparedTraderStart, string) {
+	prep, errPayload := a.prepareTraderStart(uid, traderID)
+	if errPayload != "" {
+		return nil, errPayload
+	}
+	if _, err := a.traderManager.GetTrader(traderID); err == nil {
+		a.traderManager.RemoveTrader(traderID)
+	}
+	// An explicit start adopts the last saved strategy version.
+	tr, err := a.traderManager.AdoptUserTraderFromStore(a.store, uid, traderID)
+	if err != nil {
+		return nil, marshalToolError("failed to load trader config: " + err.Error())
+	}
+	if tr == nil {
+		if loadErr := a.traderManager.GetLoadError(traderID); loadErr != nil {
+			return nil, marshalToolError("failed to load trader: " + loadErr.Error())
+		}
+		return nil, marshalToolError("failed to get trader: trader is not loaded")
+	}
+	if err := a.store.Trader().MarkStartedAdopted(uid, traderID, tr.AdoptedStrategy()); err != nil {
+		return nil, marshalToolError("failed to persist running state: " + err.Error())
+	}
+	if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
+		tr.SetRunBatch(row.RunID)
+	}
+	safe.GoNamed("agent-trader-start-"+traderID, func() {
+		a.runStartedTrader(uid, traderID, tr.Run)
+	})
+	return prep, ""
 }
 
 func (a *Agent) toolStopTrader(storeUserID, traderID string) string {
@@ -4174,13 +4189,6 @@ func (a *Agent) toolGetCandidateCoins(storeUserID string, userID int64, argsJSON
 
 	traderID := strings.TrimSpace(args.TraderID)
 	strategyID := strings.TrimSpace(args.StrategyID)
-	state := a.getExecutionState(userID)
-	if traderID == "" && state.CurrentReferences != nil && state.CurrentReferences.Trader != nil {
-		traderID = strings.TrimSpace(state.CurrentReferences.Trader.ID)
-	}
-	if strategyID == "" && state.CurrentReferences != nil && state.CurrentReferences.Strategy != nil {
-		strategyID = strings.TrimSpace(state.CurrentReferences.Strategy.ID)
-	}
 
 	if traderID != "" {
 		return a.toolGetCandidateCoinsForTrader(storeUserID, traderID)

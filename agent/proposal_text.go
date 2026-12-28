@@ -90,7 +90,8 @@ func (a *Agent) handleActionProposalText(ctx context.Context, storeUserID string
 
 	proposalID := intent.proposalID
 	if proposalID == "" {
-		latest, hasPending := a.proposals.LatestPendingForUser(uid, userID)
+		channel, generation := a.CurrentProposalSession(ctx, uid)
+		latest, hasPending := a.proposals.LatestPendingForUser(ctx, uid, channel, generation)
 		if !hasPending {
 			return "", nil, false
 		}
@@ -139,6 +140,8 @@ func formatProposalTextOutcome(res *ProposalExecutionResult, err error, lang str
 			return "This confirmation proposal has expired. Please request the change again."
 		case errors.Is(err, ErrProposalAlreadyResolved):
 			return "This confirmation proposal has already been processed."
+		case errors.Is(err, ErrProposalStale):
+			return "This confirmation proposal no longer matches the current object. The card has been refreshed; please review and confirm again."
 		case errors.Is(err, ErrProposalInvalidOption):
 			return "This strategy is shared by multiple traders. Please reply \"confirm shared\" (apply to all) or \"confirm fork\" (fork for one trader), or click an option on the confirmation card."
 		default:
@@ -154,6 +157,8 @@ func formatProposalTextOutcome(res *ProposalExecutionResult, err error, lang str
 		return "该确认提案已过期，请重新发起修改请求。"
 	case errors.Is(err, ErrProposalAlreadyResolved):
 		return "该确认提案已处理，无需重复操作。"
+	case errors.Is(err, ErrProposalStale):
+		return "该确认提案与当前对象不一致，已重新展示，请核对后再确认。"
 	case errors.Is(err, ErrProposalInvalidOption):
 		return "该策略被多个交易员共用，请明确回复「确认共用」（影响全部绑定交易员）或「确认独立」（复制独立策略仅改当前交易员），或直接点击卡片按钮。"
 	default:

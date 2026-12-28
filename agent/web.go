@@ -142,6 +142,11 @@ func writeProposalError(rw http.ResponseWriter, err error) {
 			"error": "action proposal has already been resolved",
 			"code":  "PROPOSAL_ALREADY_RESOLVED",
 		})
+	case errors.Is(err, ErrProposalStale):
+		writeJSON(rw, http.StatusConflict, map[string]string{
+			"error": "action proposal no longer matches the current object; review the refreshed card and confirm again",
+			"code":  "PROPOSAL_STALE",
+		})
 	case errors.Is(err, ErrProposalInvalidOption):
 		writeJSON(rw, http.StatusBadRequest, map[string]string{
 			"error": err.Error(),
@@ -151,6 +156,16 @@ func writeProposalError(rw http.ResponseWriter, err error) {
 		writeJSON(rw, http.StatusBadRequest, map[string]string{
 			"error": err.Error(),
 			"code":  "PROPOSAL_VALIDATION_FAILED",
+		})
+	case errors.Is(err, ErrProposalExecution):
+		writeJSON(rw, http.StatusInternalServerError, map[string]string{
+			"error": err.Error(),
+			"code":  "PROPOSAL_EXECUTION_FAILED",
+		})
+	case errors.Is(err, store.ErrProposalInvalid):
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+			"code":  "PROPOSAL_INVALID",
 		})
 	default:
 		writeJSON(rw, http.StatusInternalServerError, map[string]string{

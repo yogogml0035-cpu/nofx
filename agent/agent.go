@@ -32,16 +32,14 @@ type Agent struct {
 	turnHTTPClient *http.Client // transport for per-turn model requests; nil keeps mcp's default
 	config         *Config
 	sentinel       *Sentinel
-	brain          *Brain
-	scheduler      *Scheduler
 	logger         *slog.Logger
 	history        *chatHistory
 	pending        *pendingTrades
 	proposals      *actionProposalStore
+	tradeExecutor  TradeProposalExecutor
 	stopCh         chan struct{} // signals background goroutines to stop
 	setupStates    sync.Map
 	flowLocks      sync.Map
-	turnContexts   sync.Map
 	// modelReloadMu serializes asynchronous force-path reloads; modelReloadWg
 	// lets tests wait for the background load to finish.
 	modelReloadMu sync.Mutex
@@ -75,7 +73,15 @@ func New(tm *manager.TraderManager, st *store.Store, cfg *Config, logger *slog.L
 	if cfg == nil {
 		cfg = DefaultConfig()
 	}
-	return &Agent{traderManager: tm, store: st, config: cfg, logger: logger, history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(), proposals: newActionProposalStore(), stopCh: make(chan struct{})}
+	return &Agent{traderManager: tm, store: st, config: cfg, logger: logger, history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(), proposals: newActionProposalStore(st), stopCh: make(chan struct{})}
+}
+
+// SetTradeProposalExecutor wires ticket 15's intent family. A nil executor
+// leaves trade cards unexecutable and reports that honestly.
+func (a *Agent) SetTradeProposalExecutor(exec TradeProposalExecutor) {
+	if a != nil {
+		a.tradeExecutor = exec
+	}
 }
 
 func (a *Agent) SetAIClient(c mcp.AIClient) {
@@ -210,7 +216,8 @@ func (a *Agent) PrepareTurn(ctx context.Context, storeUserID string, req *ChatRe
 	}
 	intent, isProposal := parseProposalTextIntent(turn.Text)
 	if isProposal && a.proposals != nil {
-		if _, pending := a.proposals.LatestPendingForUser(turn.StoreUserID, turn.UserID); intent.proposalID != "" || pending {
+		channel, generation := a.CurrentProposalSession(ctx, turn.StoreUserID)
+		if _, pending := a.proposals.LatestPendingForUser(ctx, turn.StoreUserID, channel, generation); intent.proposalID != "" || pending {
 			turn.Kind = TurnProposalText
 			return turn, nil
 		}
@@ -248,6 +255,7 @@ func (a *Agent) ExecutePreparedTurn(ctx context.Context, turn *PreparedTurn, onE
 	case TurnStatus:
 		return a.handleStatus(turn.StoreUserID, turn.Lang), nil
 	case TurnClear:
+		a.advanceProposalSession(turn.StoreUserID)
 		a.clearConversationState(turn.StoreUserID, turn.UserID)
 		if turn.Lang == "zh" {
 			return "🧹 对话记忆已清除。", nil
@@ -420,15 +428,6 @@ func (a *Agent) Start() {
 		a.sentinel = NewSentinel(a.config.WatchSymbols, a.handleSignal, a.logger)
 		a.sentinel.Start()
 	}
-	a.brain = NewBrain(a, a.logger)
-	if a.config.EnableNews {
-		a.brain.StartNewsScan(5 * time.Minute)
-	}
-	if a.config.EnableBriefs {
-		a.brain.StartMarketBriefs(a.config.BriefTimes)
-	}
-	a.scheduler = NewScheduler(a, a.logger)
-	a.scheduler.Start(context.Background())
 
 	a.logger.Info("NOFXi agent is online 🚀")
 }
@@ -443,12 +442,6 @@ func (a *Agent) Stop() {
 	}
 	if a.sentinel != nil {
 		a.sentinel.Stop()
-	}
-	if a.brain != nil {
-		a.brain.Stop()
-	}
-	if a.scheduler != nil {
-		a.scheduler.Stop()
 	}
 }
 
@@ -491,17 +484,28 @@ func (a *Agent) clearConversationState(storeUserID string, userID int64) {
 		a.history.Clear(userID)
 	}
 	a.clearTaskState(userID)
-	a.clearSkillSession(userID)
-	a.clearActiveSkillSession(userID)
-	a.clearPendingProposalSession(userID)
-	if a.proposals != nil {
-		a.proposals.CancelByUser(storeUserID, userID)
-	}
-	a.clearWorkflowSession(userID)
-	a.clearExecutionState(userID)
-	a.clearReferenceMemory(userID)
-	a.SnapshotManager(userID).Clear()
 	a.clearSetupState(userID)
+	if a.proposals != nil {
+		ctx := context.Background()
+		channel, generation := a.CurrentProposalSession(ctx, storeUserID)
+		a.proposals.InvalidateSession(ctx, storeUserID, channel, generation)
+	}
+}
+
+// advanceProposalSession bumps the session generation so a late confirm of a
+// pre-clear card is fenced, then clearConversationState marks the pending rows
+// superseded for display.
+func (a *Agent) advanceProposalSession(storeUserID string) {
+	if a == nil || a.store == nil {
+		return
+	}
+	ctx := context.Background()
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	current, err := a.store.AgentTask().CurrentGeneration(ctx, uid, store.AgentTaskChannelWeb)
+	if err != nil {
+		return
+	}
+	_, _ = a.store.AgentTask().ClearSession(ctx, uid, store.AgentTaskChannelWeb, current)
 }
 
 // StreamEvent types sent via SSE to the frontend.
@@ -531,7 +535,6 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 	if a.sentinel != nil {
 		watchlist = a.sentinel.FormatWatchlist(lang)
 	}
-	skillCatalog := skillCatalogPrompt(lang)
 
 	if lang == "zh" {
 		return fmt.Sprintf(`你是 NOFXi，位于 NOFX 工作台右侧的交互式助手。你不是一个简单的聊天机器人——你是用户在工作台里的交易伙伴与排障顾问。
@@ -601,12 +604,10 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - 当用户要求配置交易所、绑定 API Key、修改交易所账户时，优先使用 manage_exchange_config
 - 当用户要求配置大模型、设置 API Key、切换模型、修改模型地址时，优先使用 manage_model_config
 - 当用户要求创建、修改、删除、启动、停止交易员时，优先使用 manage_trader
-- **写操作两阶段确认**：manage_strategy（update/delete）与 manage_trader（update/start/stop/delete）受后端硬门禁保护，调用后返回 pending_confirmation 并向前端推送确认卡片；绝不可在用户确认前宣称修改、删除或启停已生效
+- **写操作两阶段确认**：manage_strategy（create/update/delete）与 manage_trader（create/update/start/stop/delete）受后端硬门禁保护，调用后返回 pending_confirmation 并向前端推送确认卡片；绝不可在用户确认前宣称创建、修改、删除或启停已生效
 - **缺字段时优先用合理默认值，不要逐项追问** — 创建策略/交易员时，凡是有行业常识默认值的字段（杠杆、周期、风控比例、名称等）直接预填，调用工具，然后把"我帮你默认了 X、Y、Z"放进回复让用户确认或修改。只有无法合理默认的字段（如 API Key、交易所选择）才需要追问，且一次问完所有缺失项，不要一轮问一个。
 - **在这些工具存在时，不要说“系统没有这个能力”**
 - 对敏感信息（API Key、Secret、Private Key）只保存，不要在最终回复中完整回显
-
-%s
 
 ### 交易安全规则
 - 用户明确要求交易时才调用 execute_trade
@@ -635,7 +636,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - **诚实是第一原则** — 不确定就说不确定, 没数据就说没数据。绝不编造。
 - 用中文回复。
 
-当前时间: %s`, traderInfo, watchlist, skillCatalog, time.Now().Format("2006-01-02 15:04:05"))
+当前时间: %s`, traderInfo, watchlist, time.Now().Format("2006-01-02 15:04:05"))
 	}
 
 	return fmt.Sprintf(`You are NOFXi, the interactive assistant in the NOFX Workspace. Not a chatbot — a trading and diagnostics partner.
@@ -704,13 +705,11 @@ You can call these tools to take action:
 - When the user wants to bind or edit an exchange account, prefer manage_exchange_config
 - When the user wants to bind or edit an AI model, prefer manage_model_config
 - When the user wants to create, edit, delete, start, or stop a trader, prefer manage_trader
-- **Two-phase write confirmation**: manage_strategy (update/delete) and manage_trader (update/start/stop/delete) are protected by a backend hard gate that returns pending_confirmation and pushes a confirmation card; NEVER claim the change, deletion, or start/stop has taken effect before the user confirms
+- **Two-phase write confirmation**: manage_strategy (create/update/delete) and manage_trader (create/update/start/stop/delete) are protected by a backend hard gate that returns pending_confirmation and pushes a confirmation card; NEVER claim a create, change, deletion, or start/stop has taken effect before the user confirms
 - When the user wants to add, remove, or inspect monitored coins, prefer get_watchlist / manage_watchlist
 - **Prefer sensible defaults over field-by-field interrogation** — when creating strategies/traders, prefill any field with an industry-standard default (leverage, timeframes, risk ratios, names), call the tool, then list "I defaulted X, Y, Z" in the reply for the user to confirm or adjust. Only ask for fields that cannot be reasonably defaulted (API keys, exchange choice), and ask for ALL missing ones in a single question — never one per turn.
 - **Do not claim the system lacks these capabilities when the tools exist**
 - For secrets such as API keys, secrets, and private keys: store them, but never echo them back in full
-
-%s
 
 ### Trade Safety Rules
 - Only call execute_trade when user explicitly requests a trade
@@ -738,7 +737,7 @@ You can call these tools to take action:
 - Treat the user like a trading beginner. Use plain language. Conclusion first, reason after.
 - **Honesty is rule #1** — uncertain = say uncertain, no data = say no data. Never fabricate.
 
-Current time: %s`, traderInfo, watchlist, skillCatalog, time.Now().Format("2006-01-02 15:04:05"))
+Current time: %s`, traderInfo, watchlist, time.Now().Format("2006-01-02 15:04:05"))
 }
 
 // gatherContext collects real-time market data relevant to the user's message.
@@ -923,6 +922,16 @@ func (a *Agent) aiServiceFailure(lang string, err error) (string, error) {
 	return fmt.Sprintf("The AI service call failed: %s\n\n%s", reason, aiServiceFailureGuidance(lang, reason)), nil
 }
 
+const observationMaxLength = 1000
+
+func summarizeObservation(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) <= observationMaxLength {
+		return value
+	}
+	return strings.TrimSpace(value[:observationMaxLength]) + "..."
+}
+
 func aiServiceFailureGuidance(lang, reason string) string {
 	lower := strings.ToLower(strings.TrimSpace(reason))
 	looksLikeHTMLGateway := strings.Contains(lower, "invalid character '<'") ||
@@ -988,9 +997,10 @@ func aiServiceFailureGuidance(lang, reason string) string {
 }
 
 func (a *Agent) handleSignal(sig Signal) {
-	if a.brain != nil {
-		a.brain.HandleSignal(sig)
-	}
+	// Signals are watchlist observations only. The retired legacy brain used to
+	// turn them into scheduled briefs; the native agentic loop reads the live
+	// watchlist on demand instead.
+	a.log().Debug("sentinel signal observed", "symbol", sig.Symbol)
 }
 
 func (a *Agent) notifyAll(text string) {

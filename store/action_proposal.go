@@ -472,6 +472,13 @@ func lockProposalRow(tx *gorm.DB) *gorm.DB {
 	return tx
 }
 
+// ProposalLock applies the row lock the confirm transaction uses. Callers that
+// run inside that transaction use it so a concurrent writer serializes on the
+// same row on PostgreSQL; SQLite serializes writers by connection.
+func ProposalLock(tx *gorm.DB) *gorm.DB {
+	return lockProposalRow(tx)
+}
+
 func loadProposalForUpdate(tx *gorm.DB, userID, id string) (*ActionProposal, error) {
 	var p ActionProposal
 	if err := lockProposalRow(tx).Where("id = ?", strings.TrimSpace(id)).First(&p).Error; err != nil {

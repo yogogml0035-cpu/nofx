@@ -362,29 +362,6 @@ func formatValidationFeedback(lang, domain string, err error) string {
 	}
 }
 
-func normalizeTraderArgsToManualLimits(lang string, args traderUpdateArgs) (traderUpdateArgs, []string) {
-	warnings := make([]string, 0, 2)
-	if args.ScanIntervalMinutes != nil {
-		requested := *args.ScanIntervalMinutes
-		normalized := requested
-		if normalized < manualTraderScanIntervalMin {
-			normalized = manualTraderScanIntervalMin
-		}
-		if normalized > manualTraderScanIntervalMax {
-			normalized = manualTraderScanIntervalMax
-		}
-		if normalized != requested {
-			args.ScanIntervalMinutes = &normalized
-			if lang == "zh" {
-				warnings = append(warnings, fmt.Sprintf("扫描间隔手动可配置范围是 %d 到 %d 分钟，已从 %d 调整为 %d", manualTraderScanIntervalMin, manualTraderScanIntervalMax, requested, normalized))
-			} else {
-				warnings = append(warnings, fmt.Sprintf("scan interval is limited to %d-%d minutes in the manual config, adjusted from %d to %d", manualTraderScanIntervalMin, manualTraderScanIntervalMax, requested, normalized))
-			}
-		}
-	}
-	return args, warnings
-}
-
 func formatRiskControlAcceptancePrompt(lang string, warnings []string, confirmLabel string) string {
 	if len(warnings) == 0 {
 		return ""
@@ -453,27 +430,4 @@ func unmarshalStringList(raw string) []string {
 		return nil
 	}
 	return values
-}
-
-func normalizeExchangePatchToManualLimits(lang string, patch exchangeUpdatePatch) (exchangeUpdatePatch, []string) {
-	warnings := make([]string, 0, 1)
-	if patch.LighterAPIKeyIndex != nil {
-		requested := *patch.LighterAPIKeyIndex
-		normalized := requested
-		if normalized < manualLighterAPIKeyIndexMin {
-			normalized = manualLighterAPIKeyIndexMin
-		}
-		if normalized > manualLighterAPIKeyIndexMax {
-			normalized = manualLighterAPIKeyIndexMax
-		}
-		if normalized != requested {
-			patch.LighterAPIKeyIndex = &normalized
-			if lang == "zh" {
-				warnings = append(warnings, fmt.Sprintf("Lighter API Key Index 手动面板范围是 %d 到 %d，已从 %d 调整为 %d", manualLighterAPIKeyIndexMin, manualLighterAPIKeyIndexMax, requested, normalized))
-			} else {
-				warnings = append(warnings, fmt.Sprintf("lighter API key index is limited to %d-%d in the manual editor, adjusted from %d to %d", manualLighterAPIKeyIndexMin, manualLighterAPIKeyIndexMax, requested, normalized))
-			}
-		}
-	}
-	return patch, warnings
 }
