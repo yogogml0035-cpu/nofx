@@ -1471,7 +1471,8 @@ func (at *AutoTrader) recordGridProtectionGap(action *store.GridExecutionAction,
 					continue
 				}
 				switch candidate.Stage {
-				case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled, store.GridStageCancelPending:
+				case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
+					store.GridStageCancelPending, store.GridStageCancelFailed:
 					_ = at.cancelGridActionMode(candidate.ActionID, false)
 				}
 			}
@@ -1635,7 +1636,7 @@ func (at *AutoTrader) cancelAllGridOrders() error {
 		}
 		switch action.Stage {
 		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
-			store.GridStageCancelPending, store.GridStageUnknown:
+			store.GridStageCancelPending, store.GridStageCancelFailed, store.GridStageUnknown:
 			if err := at.cancelGridAction(action.ActionID); err != nil {
 				cancelErrs = append(cancelErrs, err)
 			}
@@ -1800,13 +1801,32 @@ func (at *AutoTrader) GridStopScope() store.GridStopScope {
 		if action.ExchangeOrderID == "" || action.ReduceOnly || !action.RiskIncreasing {
 			continue
 		}
+		status := store.GridCancelStatusPending
 		switch action.Stage {
 		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
 			store.GridStageCancelPending, store.GridStageUnknown:
+		case store.GridStageCancelFailed:
+			status = store.GridCancelStatusFailed
+		case store.GridStageFilled, store.GridStageCancelled:
+			hadFailedCancel, auditErr := at.gridActionHadFailedCancel(action.ActionID)
+			if auditErr != nil {
+				scope.Reasons = append(scope.Reasons, "grid cancel audit read failed: "+auditErr.Error())
+				scope.AnalysisOnly = true
+				continue
+			}
+			if !hadFailedCancel {
+				continue
+			}
+			if action.Stage == store.GridStageFilled {
+				status = store.GridIssueOrderStatusFilled
+			} else {
+				status = store.GridCancelStatusCancelled
+			}
 		default:
 			continue
 		}
-		if action.FilledQuantity > 0 && action.RemainingQuantity <= 0 {
+		if action.Stage != store.GridStageFilled && action.Stage != store.GridStageCancelled &&
+			action.FilledQuantity > 0 && action.RemainingQuantity <= 0 {
 			continue
 		}
 		scope.CancelOwnUnfilledRiskIncreasingOrderIDs = append(scope.CancelOwnUnfilledRiskIncreasingOrderIDs, action.ExchangeOrderID)
@@ -1814,13 +1834,30 @@ func (at *AutoTrader) GridStopScope() store.GridStopScope {
 			ActionID: action.ActionID, OperationID: action.OperationID,
 			OrderID: action.ExchangeOrderID, Symbol: action.Symbol, Side: action.Side,
 			Price: action.Price, Quantity: action.RequestedQuantity,
-			Status: store.GridCancelStatusPending,
+			Status: status,
 		})
 	}
-	if len(scope.CancelOwnUnfilledRiskIncreasingOrderIDs) == 0 {
-		scope.InFlightMayStillFill = false
+	scope.InFlightMayStillFill = false
+	for _, item := range scope.CancelItems {
+		if item.Status == store.GridCancelStatusPending || item.Status == store.GridCancelStatusFailed {
+			scope.InFlightMayStillFill = true
+			break
+		}
 	}
 	return scope
+}
+
+func (at *AutoTrader) gridActionHadFailedCancel(actionID string) (bool, error) {
+	audits, err := at.store.Grid().ListGridActionAudits(actionID)
+	if err != nil {
+		return false, err
+	}
+	for _, audit := range audits {
+		if audit.Phase == store.GridAuditFinal && audit.Status == store.GridCancelStatusFailed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // CancelGridForStop cancels only the scope returned above and persists the
@@ -1988,7 +2025,7 @@ func (at *AutoTrader) syncGridState() {
 			}
 			switch action.Stage {
 			case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
-				store.GridStageCancelPending:
+				store.GridStageCancelPending, store.GridStageCancelFailed:
 				if reconcileErr := at.reconcileGridAction(action.ActionID); reconcileErr != nil {
 					logger.Warnf("[Grid] Order %s remains unresolved: %v", action.ExchangeOrderID, reconcileErr)
 				}
@@ -2054,7 +2091,7 @@ func (at *AutoTrader) reconcilePersistedGridActionsBeforeResume() error {
 		}
 		switch action.Stage {
 		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
-			store.GridStageCancelPending, store.GridStageUnknown, store.GridStageRequested:
+			store.GridStageCancelPending, store.GridStageCancelFailed, store.GridStageUnknown, store.GridStageRequested:
 			if action.ExchangeOrderID == "" {
 				return fmt.Errorf("%w: old grid action %s is unresolved before resume",
 					errGridOrderUnknown, action.ActionID)
