@@ -716,4 +716,144 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
     expect(result.current.clearError).toBeUndefined()
     expect(localStorage.getItem('nofxi-agent-session-version:u-1')).toBe('2')
   })
+
+  it('shows the 409 clear conflict error before a slow session refresh resolves', async () => {
+    let resolveRefresh:
+      | ((value: {
+          session_version: number
+          channel: string
+          tasks: []
+        }) => void)
+      | undefined
+    vi.mocked(api.getAgentSession)
+      .mockResolvedValueOnce({ session_version: 0, channel: 'web', tasks: [] })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefresh = resolve
+          })
+      )
+    vi.mocked(api.clearAgentSession).mockRejectedValueOnce(
+      new AgentApiError(
+        'the session generation is no longer current',
+        409,
+        'SESSION_EXPIRED'
+      )
+    )
+
+    const { result } = renderChat()
+    await waitFor(() =>
+      expect(localStorage.getItem('nofxi-agent-session-version:u-1')).toBe('0')
+    )
+
+    act(() => result.current.handleClearChat())
+
+    await waitFor(() =>
+      expect(result.current.clearError).toBe(
+        'the session generation is no longer current'
+      )
+    )
+    // Refresh GET has NOT resolved yet.
+    expect(resolveRefresh).toBeDefined()
+    expect(localStorage.getItem('nofxi-agent-session-version:u-1')).toBe('0')
+
+    await act(async () => {
+      resolveRefresh?.({ session_version: 3, channel: 'web', tasks: [] })
+    })
+    await waitFor(() =>
+      expect(localStorage.getItem('nofxi-agent-session-version:u-1')).toBe('3')
+    )
+  })
+
+  it('preserves history across model switch and focus switch, and never re-picks model on reconnect (AC-09, AC-12)', async () => {
+    let subCalls = 0
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+      async ({ taskId, lastEventId, onFrame }) => {
+        subCalls += 1
+        if (subCalls === 1) {
+          onFrame(deltaFrame(taskId, 1, 'part-1 '))
+          return // drop to trigger resubscribe
+        }
+        if (subCalls === 2) {
+          expect(lastEventId).toBe(1)
+          onFrame(deltaFrame(taskId, 2, 'part-2'))
+          onFrame({
+            type: 'terminal',
+            task_id: taskId,
+            session_version: 0,
+            seq: 3,
+            state: 'completed',
+            terminal_committed_at: '2026-12-28T10:00:05Z',
+          })
+          return
+        }
+        onFrame(deltaFrame(taskId, 1, 'second-model-reply'))
+        onFrame({
+          type: 'terminal',
+          task_id: taskId,
+          session_version: 0,
+          seq: 2,
+          state: 'completed',
+          terminal_committed_at: '2026-12-28T10:00:09Z',
+        })
+      }
+    )
+
+    const { result, rerender } = renderChat({
+      models: [alpha, zeta],
+      focusContext: { view_mode: 'trader', trader_id: 'tr-alpha' },
+    })
+
+    act(() => result.current.selectModel('zeta'))
+    await act(async () => {
+      await result.current.sendMessage('turn 1 on zeta')
+    })
+
+    // Switch model while the first task is reconnecting; resubscribe must not reset model or re-POST.
+    act(() => result.current.selectModel('alpha'))
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.at(-1)).toMatchObject({
+        text: 'part-1 part-2',
+        taskState: 'completed',
+      })
+    )
+    expect(result.current.selectedModelId).toBe('alpha')
+    expect(api.createAgentTask).toHaveBeenCalledTimes(1)
+    expect(api.createAgentTask).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        model_id: 'zeta',
+        workspace_context: { view_mode: 'trader', trader_id: 'tr-alpha' },
+      }),
+      expect.any(Object)
+    )
+    const subCallsBeforeNextTurn = vi.mocked(api.subscribeAgentTaskEvents).mock.calls
+    for (const [subArg] of subCallsBeforeNextTurn) {
+      expect('model_id' in subArg).toBe(false)
+    }
+
+    // Switch left trader focus; history stays intact and next message uses new focus + explicit mention verbatim.
+    const nextFocus = { view_mode: 'trader' as const, trader_id: 'tr-beta' }
+    rerender({ focusContext: nextFocus })
+    expect(useAgentChatStore.getState().messages).toHaveLength(2)
+
+    await act(async () => {
+      await result.current.sendMessage('Check Alpha specifically')
+    })
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.at(-1)?.text).toBe(
+        'second-model-reply'
+      )
+    )
+    expect(useAgentChatStore.getState().messages).toHaveLength(4)
+    expect(api.createAgentTask).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        model_id: 'alpha',
+        message: 'Check Alpha specifically',
+        workspace_context: nextFocus,
+      }),
+      expect.any(Object)
+    )
+  })
 })
