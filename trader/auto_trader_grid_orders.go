@@ -816,7 +816,8 @@ func (at *AutoTrader) syncGridActionToState(action *store.GridExecutionAction) {
 	level := &at.gridState.Levels[action.CellIndex]
 	pending := action.Stage == store.GridStageRequested || action.Stage == store.GridStageAccepted ||
 		action.Stage == store.GridStageOpen || action.Stage == store.GridStagePartiallyFilled ||
-		action.Stage == store.GridStageCancelPending || action.Stage == store.GridStageUnknown
+		action.Stage == store.GridStageCancelPending || action.Stage == store.GridStageCancelFailed ||
+		action.Stage == store.GridStageUnknown
 	switch {
 	case pending && action.ExchangeOrderID != "":
 		level.State = "pending"
@@ -1008,8 +1009,9 @@ func (at *AutoTrader) reconcileGridActionMode(actionID string, protect bool) err
 	}
 	oldStage := action.Stage
 	stage := gridStageFromSnapshot(snapshot)
-	if oldStage == store.GridStageCancelPending && (stage == store.GridStageOpen || stage == store.GridStagePartiallyFilled) {
-		stage = store.GridStageCancelPending
+	if (oldStage == store.GridStageCancelPending || oldStage == store.GridStageCancelFailed) &&
+		(stage == store.GridStageOpen || stage == store.GridStagePartiallyFilled) {
+		stage = oldStage
 	}
 	action.Stage = stage
 	action.Price = pickPositive(snapshot.Price, action.Price)
