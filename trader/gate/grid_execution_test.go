@@ -143,3 +143,18 @@ func TestGateNativeLimitOrderAndExactPartialFillReadback(t *testing.T) {
 	}
 	assert.Equal(t, 1, deleteCount, "cancel uses exactly one confirmed order id")
 }
+
+func TestGateCancelRejectsContractMismatchWithoutAnyDelete(t *testing.T) {
+	mock := newGridGateMock()
+	mock.order["contract"] = "ETH_USDT"
+	gt := newLocalGateTrader(t, mock.handler)
+	native, ok := any(gt).(interface{ CancelOrder(string, string) error })
+	require.True(t, ok)
+
+	err := native.CancelOrder("DOGEUSDT", "501")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "belongs to ETH_USDT")
+	for _, request := range mock.snapshot() {
+		assert.False(t, strings.HasPrefix(request, "DELETE "), "contract mismatch must issue zero cancel")
+	}
+}

@@ -437,3 +437,61 @@ func TestGridNativeLimitPartialFillCancelRecordsRemainderAndProtectsOnce(t *test
 	require.NoError(t, st.GormDB().Where("exchange_order_id = ?", "91001").Find(&fills).Error)
 	assert.Len(t, fills, 1, "fill and fee are counted exactly once")
 }
+
+func TestGridCancelScopesToOwnConfirmedOrderIDsOnly(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.gridState.Levels = append(at.gridState.Levels, kernel.GridLevelInfo{
+		Index: 1, Price: 110, Side: "sell", State: "empty", AllocatedUSD: 100,
+	})
+
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_sell_limit", LevelIndex: 1,
+	}))
+	require.Len(t, stub.orders, 2)
+	ownIDs := []string{stub.orders[0].OrderID, stub.orders[1].OrderID}
+
+	stub.mu.Lock()
+	stub.orders = append(stub.orders,
+		&gridOrderState{OrderID: "manual-1", Symbol: "DOGEUSDT", Side: "BUY", Price: 100, Quantity: 3, Remaining: 3, Status: "NEW"},
+		&gridOrderState{OrderID: "other-1", Symbol: "DOGEUSDT", Side: "SELL", Price: 110, Quantity: 2, Remaining: 2, Status: "NEW"},
+	)
+	stub.mu.Unlock()
+	require.NoError(t, st.Grid().SaveGridExecutionAction(&store.GridExecutionAction{
+		ActionID: "other-trader-action", AccountKey: "acct-grid", TraderID: "grid-2",
+		RunID: 7, GridID: "other-grid", CellIndex: 0, ClientOrderID: "g23-otherowner",
+		ExchangeOrderID: "other-1", Symbol: "DOGEUSDT", Side: "SELL", Action: "open_short",
+		Stage: store.GridStageOpen, Price: 110, RequestedQuantity: 2, RemainingQuantity: 2,
+		RiskReserved: 20, RiskIncreasing: true,
+	}))
+
+	err := at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "cancel_order", OrderID: "manual-1",
+	})
+	require.Error(t, err)
+	assert.Empty(t, stub.cancelRequests, "an unowned manual order id is never cancelled")
+
+	err = at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "cancel_order", OrderID: "other-1",
+	})
+	require.Error(t, err)
+	assert.Empty(t, stub.cancelRequests, "another trader's order id is never cancelled")
+
+	require.NoError(t, at.cancelAllGridOrders())
+	require.Len(t, stub.cancelRequests, 2, "only the two own grid orders are cancelled individually")
+	assert.ElementsMatch(t, [][2]string{
+		{"DOGEUSDT", ownIDs[0]}, {"DOGEUSDT", ownIDs[1]},
+	}, stub.cancelRequests)
+	assert.Zero(t, stub.batchCancelCall, "contract-level batch cancel is never used")
+	for _, request := range stub.cancelRequests {
+		assert.NotEqual(t, "manual-1", request[1])
+		assert.NotEqual(t, "other-1", request[1])
+	}
+	assert.Equal(t, "CANCELED", stub.orders[0].Status)
+	assert.Equal(t, "CANCELED", stub.orders[1].Status)
+	assert.Equal(t, "NEW", stub.orders[2].Status, "manual order remains resting")
+	assert.Equal(t, "NEW", stub.orders[3].Status, "other trader order remains resting")
+}

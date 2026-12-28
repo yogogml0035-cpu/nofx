@@ -1381,25 +1381,44 @@ func intValue(m map[string]interface{}, keys ...string) (int64, bool) {
 
 // cancelAllGridOrders cancels all grid orders
 func (at *AutoTrader) cancelAllGridOrders() error {
-	gridConfig := at.config.StrategyConfig.GridConfig
-
-	if err := at.trader.CancelAllOrders(gridConfig.Symbol); err != nil {
-		return fmt.Errorf("failed to cancel all orders: %w", err)
+	if at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
+		return errors.New("grid configuration is unavailable")
 	}
-
-	// Reset all pending levels
-	at.gridState.mu.Lock()
-	for i := range at.gridState.Levels {
-		if at.gridState.Levels[i].State == "pending" {
-			at.gridState.Levels[i].State = "empty"
-			at.gridState.Levels[i].OrderID = ""
-			at.gridState.Levels[i].OrderQuantity = 0
+	if at.store == nil || at.AccountKey() == "" {
+		return fmt.Errorf("%w: grid cancel has no store or verified account key", store.ErrExecutionStale)
+	}
+	// Inspect old exchange state first. Manual, protective and other-trader
+	// orders stay outside the scope because only persisted own grid actions
+	// with confirmed external ids are cancelled below.
+	if _, err := at.trader.GetOpenOrders(at.config.StrategyConfig.GridConfig.Symbol); err != nil {
+		return fmt.Errorf("failed to inspect old grid orders before cancel: %w", err)
+	}
+	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+	if err != nil {
+		return err
+	}
+	gridID := at.currentGridID()
+	var cancelErrs []error
+	for i := range actions {
+		action := &actions[i]
+		if action.GridID != "" && gridID != "" && action.GridID != gridID {
+			continue
+		}
+		if action.ExchangeOrderID == "" || action.ReduceOnly || !action.RiskIncreasing {
+			continue
+		}
+		switch action.Stage {
+		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
+			store.GridStageCancelPending, store.GridStageUnknown:
+			if err := at.cancelGridAction(action.ActionID); err != nil {
+				cancelErrs = append(cancelErrs, err)
+			}
 		}
 	}
-	at.gridState.OrderBook = make(map[string]int)
-	at.gridState.mu.Unlock()
-
-	logger.Infof("[Grid] Cancelled all orders")
+	if len(cancelErrs) > 0 {
+		return errors.Join(cancelErrs...)
+	}
+	logger.Infof("[Grid] Cancelled only own confirmed grid orders")
 	return nil
 }
 
