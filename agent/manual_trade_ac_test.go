@@ -637,6 +637,94 @@ func TestUHTA24AC03NoRunnerReadsLiveAccountAndUsesDefaultRisk(t *testing.T) {
 	assert.Empty(t, env.manager.GetAllTraders(), "a no-runner manual trade must not create a runtime")
 }
 
+// AC-04 / AC-06: at equity 1000, 249 is a normal confirmation, 250 requires
+// the explicit large-confirmation option, and 1001 is rejected before a card
+// exists with the actual limit in the message. At confirm time, a drop to 200
+// or an unreadable balance blocks the order.
+func TestUHTA24AC04EquityTiersAndConfirmTimeEquityRecheck(t *testing.T) {
+	t.Run("249 normal confirmation", func(t *testing.T) {
+		env := newUHTA24TestEnv(t)
+		adapter := env.createExchange(t, "user-a", "ex-tier", "450", 1000)
+		proposal := uhta24CreateProposal(t, env, "user-a",
+			`{"action":"open_long","exchange_id":"ex-tier","symbol":"BTCUSDT","quantity":249,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+		require.NotEmpty(t, proposal.Options)
+		assert.Equal(t, ProposalOptionConfirm, proposal.Options[0].Key)
+		res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.NoError(t, err)
+		assert.Equal(t, store.IntentStageSent, res.Stage)
+		open, _, _, _, _, _ := adapter.counts()
+		assert.Equal(t, 1, open)
+	})
+
+	t.Run("250 requires explicit large confirmation", func(t *testing.T) {
+		env := newUHTA24TestEnv(t)
+		adapter := env.createExchange(t, "user-a", "ex-large", "451", 1000)
+		proposal := uhta24CreateProposal(t, env, "user-a",
+			`{"action":"open_long","exchange_id":"ex-large","symbol":"BTCUSDT","quantity":250,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+		keys := make([]string, 0, len(proposal.Options))
+		for _, option := range proposal.Options {
+			keys = append(keys, option.Key)
+		}
+		assert.Contains(t, keys, "confirm_large")
+		assert.NotContains(t, keys, ProposalOptionConfirm)
+		row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+		require.NoError(t, err)
+		var spec manualTradeSpec
+		require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &spec))
+		assert.True(t, spec.RequiresLarge)
+
+		_, err = env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.ErrorIs(t, err, ErrProposalInvalidOption)
+		open, _, _, _, _, _ := adapter.counts()
+		assert.Zero(t, open, "plain confirm must not execute a large order")
+
+		res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, "confirm_large", "", "zh")
+		require.NoError(t, err)
+		assert.Equal(t, store.IntentStageSent, res.Stage)
+		open, _, _, _, _, _ = adapter.counts()
+		assert.Equal(t, 1, open)
+	})
+
+	t.Run("1001 rejected before confirmation with the limit", func(t *testing.T) {
+		env := newUHTA24TestEnv(t)
+		adapter := env.createExchange(t, "user-a", "ex-over", "452", 1000)
+		raw := uhta24CallExecuteTrade(t, env.agent, uhta24TradeCtx(), "user-a",
+			`{"action":"open_long","exchange_id":"ex-over","symbol":"BTCUSDT","quantity":1001,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+		assert.Contains(t, raw, "exceeds hard safety cap")
+		assert.Contains(t, raw, "1000")
+		open, _, _, _, _, _ := adapter.counts()
+		assert.Zero(t, open)
+		_, err := env.store.ActionProposal().LatestPending(context.Background(), "user-a", store.AgentTaskChannelWeb, 0)
+		require.Error(t, err)
+	})
+
+	t.Run("equity drop to 200 at confirm blocks the order", func(t *testing.T) {
+		env := newUHTA24TestEnv(t)
+		adapter := env.createExchange(t, "user-a", "ex-drop", "453", 1000)
+		proposal := uhta24CreateProposal(t, env, "user-a",
+			`{"action":"open_long","exchange_id":"ex-drop","symbol":"BTCUSDT","quantity":249,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+		adapter.setBalance(200)
+		_, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.ErrorIs(t, err, ErrProposalStale)
+		open, _, _, _, _, _ := adapter.counts()
+		assert.Zero(t, open, "a lower equity at confirm must not reach the exchange")
+	})
+
+	t.Run("unreadable equity at confirm blocks the order", func(t *testing.T) {
+		env := newUHTA24TestEnv(t)
+		adapter := env.createExchange(t, "user-a", "ex-unreadable", "454", 1000)
+		proposal := uhta24CreateProposal(t, env, "user-a",
+			`{"action":"open_long","exchange_id":"ex-unreadable","symbol":"BTCUSDT","quantity":249,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+		adapter.mu.Lock()
+		adapter.balanceReadable = false
+		adapter.mu.Unlock()
+		_, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.ErrorIs(t, err, ErrProposalStale)
+		open, _, _, _, _, _ := adapter.counts()
+		assert.Zero(t, open)
+	})
+}
+
 func jsonUnmarshalString(raw string, target any) error {
 	return json.Unmarshal([]byte(raw), target)
 }

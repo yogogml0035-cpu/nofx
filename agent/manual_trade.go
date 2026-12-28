@@ -158,15 +158,20 @@ func manualActionName(action, lang string) string {
 }
 
 func manualTradeOptions(lang string, large bool) []ProposalOption {
-	options := defaultConfirmCancelOptions(lang, "primary")
 	if large {
-		options[0].Label = "确认大额执行"
-		options[0].Style = "danger"
-		if normalizeProposalLang(lang) == "en" {
-			options[0].Label = "Confirm large trade"
+		confirm := ProposalOption{
+			Key: ProposalOptionConfirmLarge, Label: "确认大额执行", Style: "danger",
+			Description: "名义金额达到大额复核阈值，需明确点击大额确认后才会执行。",
 		}
+		cancel := ProposalOption{Key: ProposalOptionCancel, Label: "取消", Style: "secondary"}
+		if normalizeProposalLang(lang) == "en" {
+			confirm.Label = "Confirm large trade"
+			confirm.Description = "The notional value reached the large-order threshold; confirm explicitly to execute."
+			cancel.Label = "Cancel"
+		}
+		return []ProposalOption{confirm, cancel}
 	}
-	return options
+	return defaultConfirmCancelOptions(lang, "primary")
 }
 
 func manualAccountLabel(ex *store.Exchange) string {
