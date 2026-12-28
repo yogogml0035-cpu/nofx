@@ -504,6 +504,9 @@ func (a *Agent) verifyManualAccountIdentity(ctx context.Context, ex *store.Excha
 	if ex == nil || adapter == nil {
 		return "", fmt.Errorf("exchange account and adapter are required")
 	}
+	if key := strings.TrimSpace(ex.AccountKey); key != "" {
+		return key, nil
+	}
 	if a.traderManager != nil {
 		key, err := a.traderManager.VerifyAndBindAccount(ctx, a.store, ex, adapter)
 		if err != nil {
