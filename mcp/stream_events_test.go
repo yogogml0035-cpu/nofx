@@ -288,3 +288,45 @@ func TestResponsesCompletedWithAnotherIncompleteReasonIsAnError(t *testing.T) {
 	assert.Nil(t, resp)
 	assert.Contains(t, err.Error(), "content_filter")
 }
+
+// A finish_reason other than a finished reply or the output-budget cut is
+// not a terminal the caller may record: a content filter is not a reply, as
+// a non-truncation incomplete status is not one for the Responses API.
+func TestChatCompletionsStreamRejectsANonReplyFinishReason(t *testing.T) {
+	for _, finish := range []string{"content_filter", "something_new"} {
+		t.Run(finish, func(t *testing.T) {
+			srv := sseServer(t,
+				`data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}`+"\n\n"+
+					`data: {"choices":[{"index":0,"delta":{},"finish_reason":"`+finish+`"}]}`+"\n\n"+
+					"data: [DONE]\n\n")
+			client := chatClient(t, srv)
+
+			resp, err := client.CallWithRequestStreamEvents(context.Background(), &Request{
+				Model: "gpt-test", Messages: []Message{NewUserMessage("hi")},
+			}, nil, nil)
+			require.Error(t, err, "a %s stop is not a successful terminal", finish)
+			assert.Nil(t, resp)
+			assert.Contains(t, err.Error(), finish)
+		})
+	}
+}
+
+// The output-budget cut stays a recorded truncation with its reason.
+func TestChatCompletionsStreamKeepsALengthCutAsATruncation(t *testing.T) {
+	srv := sseServer(t,
+		`data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}`+"\n\n"+
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`+"\n\n"+
+			"data: [DONE]\n\n")
+	client := chatClient(t, srv)
+
+	resp, err := client.CallWithRequestStreamEvents(context.Background(), &Request{
+		Model: "gpt-test", Messages: []Message{NewUserMessage("hi")},
+	}, nil, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, "partial", resp.Content)
+	assert.Equal(t, "length", resp.FinishReason)
+	assert.True(t, resp.StreamTerminal)
+	require.NotNil(t, resp.Usage)
+	assert.Equal(t, 5, resp.Usage.TotalTokens)
+}

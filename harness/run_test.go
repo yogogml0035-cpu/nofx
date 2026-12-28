@@ -387,6 +387,95 @@ func TestRunTaskDoesNotRecordAContentFilteredResponseAsCompleted(t *testing.T) {
 	t.Logf("terminal=%s reason=%q step_unknown=%q", terminals[0]["state"], terminals[0]["reason"], unknown[0]["reason"])
 }
 
+// A chat-completions content_filter and an Anthropic refusal are protocol
+// terminals that are not replies. Neither may commit completed, and the
+// cause must reach the event stream, as for a Responses content filter.
+func TestRunTaskDoesNotRecordANonReplyStreamTerminalAsCompleted(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	cases := []struct {
+		name  string
+		cred  Credential
+		body  string
+		cause string
+	}{
+		{
+			name: "chat_completions_content_filter",
+			cred: Credential{
+				Provider: mcp.ProviderOpenAI, Model: "gpt-test", APIKey: "test-key",
+				Protocol: mcp.APIProtocolOpenAIChatCompletions, ExpiresAt: time.Now().Add(time.Hour),
+			},
+			body: "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n" +
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n" +
+				"data: [DONE]\n\n",
+			cause: "content_filter",
+		},
+		{
+			name: "anthropic_refusal",
+			cred: Credential{
+				Provider: mcp.ProviderClaude, Model: "claude-test", APIKey: "test-key",
+				Protocol: mcp.APIProtocolAnthropicMessages, ExpiresAt: time.Now().Add(time.Hour),
+			},
+			body: anthropicSSE(t, "message_start", map[string]any{"type": "message_start", "message": map[string]any{
+				"id": "msg_refused", "type": "message", "role": "assistant", "content": []any{},
+				"usage": map[string]int{"input_tokens": 2, "output_tokens": 0},
+			}}) +
+				anthropicSSE(t, "content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+					"content_block": map[string]any{"type": "text", "text": ""}}) +
+				anthropicSSE(t, "content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "partial"}}) +
+				anthropicSSE(t, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0}) +
+				anthropicSSE(t, "message_delta", map[string]any{"type": "message_delta",
+					"delta": map[string]any{"stop_reason": "refusal"}, "usage": map[string]int{"output_tokens": 3}}) +
+				anthropicSSE(t, "message_stop", map[string]any{"type": "message_stop"}),
+			cause: "refusal",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			tc.cred.BaseURL = srv.URL + "/v1"
+			caller, err := NewMCPModelCaller(tc.cred,
+				mcp.WithMaxTokens(testBudget().MaxTotalTokens), mcp.WithMaxOutputTokens(testBudget().MaxTotalTokens),
+				mcp.WithHTTPClient(srv.Client()))
+			require.NoError(t, err)
+			st, err := OpenStore(tempDBPath(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+			svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+			require.NoError(t, err)
+			_, err = svc.Accept(context.Background(), acceptRequest("task-1", "digest-a"))
+			require.NoError(t, err)
+
+			require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+				Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+			}))
+
+			task, err := st.GetTask(context.Background(), "task-1")
+			require.NoError(t, err)
+			assert.NotEqual(t, TaskCompleted, task.TerminalState, "a refused reply must not commit completed")
+			assert.Contains(t, []TaskStatus{TaskFailed, TaskInterrupted}, task.TerminalState)
+			terminals := eventPayloads(t, st, EventTerminal)
+			require.Len(t, terminals, 1)
+			assert.Equal(t, string(task.TerminalState), terminals[0]["state"])
+			unknown := eventPayloads(t, st, EventStepUnknown)
+			require.NotEmpty(t, unknown, "the cause must reach the event stream")
+			assert.Contains(t, unknown[0]["reason"], tc.cause)
+			t.Logf("terminal=%s reason=%q step_unknown=%q", terminals[0]["state"], terminals[0]["reason"], unknown[0]["reason"])
+		})
+	}
+}
+
+func anthropicSSE(t *testing.T, name string, payload any) string {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err)
+	return "event: " + name + "\ndata: " + string(raw) + "\n\n"
+}
+
 func TestRunTaskDoesNotRetryAfterAStreamParseFailure(t *testing.T) {
 	caller := &scriptedCaller{err: &CallError{Err: errors.New("stream parse failed after accept"), Unknown: true}}
 	svc, st := runService(t, caller, nil)
