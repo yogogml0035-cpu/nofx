@@ -62,6 +62,7 @@ type contributionAccountData struct {
 	intentsByID         map[string]ExecutionIntent
 	intentsByOrder      map[string][]ExecutionIntent
 	funding             []FundingEntry
+	positions           []TraderPosition
 	fundingCursors      []FundingSyncCursor
 	boundaryByKey       map[string]contributionBoundaryMarkRecord
 	resolvedMarks       map[string]contributionResolvedMark
@@ -410,6 +411,14 @@ func contributionLoadAccount(db *gorm.DB, account string, q ContributionQuery, n
 	if err := db.Where("account_key = ?", account).Order("time_ns ASC, id ASC").Find(&data.funding).Error; err != nil {
 		return nil, err
 	}
+	if err := db.Table("trader_positions AS p").
+		Select("p.*").
+		Joins("JOIN exchanges e ON e.id = p.exchange_id").
+		Where("e.account_key = ?", account).
+		Order("p.entry_time ASC, p.id ASC").
+		Scan(&data.positions).Error; err != nil {
+		return nil, err
+	}
 	if err := db.Where("account_key = ?", account).Order("id ASC").Find(&data.fundingCursors).Error; err != nil {
 		return nil, err
 	}
@@ -445,6 +454,7 @@ func (a *contributionAccountData) calculate() ([]ContributionSnapshot, error) {
 		snapshots = append(snapshots, lifecycleSnapshots...)
 	}
 	snapshots = append(snapshots, a.unlinkedSnapshots(events, linkedFunding)...)
+	snapshots = append(snapshots, a.missingPositionSnapshots()...)
 	sort.Slice(snapshots, func(i, j int) bool {
 		if snapshots[i].AccountKey != snapshots[j].AccountKey {
 			return snapshots[i].AccountKey < snapshots[j].AccountKey
@@ -600,6 +610,88 @@ func (a *contributionAccountData) unlinkedSnapshots(events []contributionLedgerE
 			snapshot.Net = ""
 		}
 		out = append(out, snapshot)
+	}
+	return out
+}
+
+func (a *contributionAccountData) missingPositionSnapshots() []ContributionSnapshot {
+	var out []ContributionSnapshot
+	for _, position := range a.positions {
+		if position.Status != PositionStatusClosed || position.ExitTime <= 0 {
+			continue
+		}
+		if position.ExitTime < a.q.FromMs || position.EntryTime >= a.q.ToMs {
+			continue
+		}
+		covered := false
+		for _, fill := range a.fills {
+			if fill.PositionID == position.ID {
+				covered = true
+				break
+			}
+			if fill.ExchangeID == position.ExchangeID &&
+				canonical.Symbol(fill.Symbol) == canonical.Symbol(position.Symbol) {
+				fillMs := contributionEventTimeMs(fill.ExecTimeNs)
+				if fill.ExecTimeNs <= 0 {
+					fillMs = fill.CreatedAt
+				}
+				if fillMs >= position.EntryTime && fillMs <= position.ExitTime {
+					covered = true
+					break
+				}
+			}
+		}
+		if covered {
+			continue
+		}
+		for _, lifecycle := range a.lifecycles {
+			if lifecycle.AccountKey == a.accountKey &&
+				canonical.Symbol(lifecycle.Contract) == canonical.Symbol(position.Symbol) &&
+				canonical.Side(lifecycle.Side) == canonical.Side(position.Side) &&
+				lifecycle.StartAt <= position.ExitTime &&
+				(lifecycle.EndAt == 0 || lifecycle.EndAt >= position.EntryTime) {
+				covered = true
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		gross := position.GrossPnL
+		if gross == 0 {
+			gross = position.RealizedPnL
+		}
+		fees := position.EntryFee + position.ExitFee
+		if fees == 0 {
+			fees = position.Fee
+		}
+		funding := position.FundingFee
+		known := position.NetPnL
+		if known == 0 {
+			known = gross - fees + funding
+		}
+		fromMs := maxInt64(a.q.FromMs, position.EntryTime)
+		toMs := minInt64(a.q.ToMs, position.ExitTime)
+		if toMs <= fromMs {
+			toMs = fromMs + 1
+		}
+		out = append(out, ContributionSnapshot{
+			AccountKey: a.accountKey, ExchangeID: position.ExchangeID,
+			SegmentKey:  fmt.Sprintf("unattributed:position:%d", position.ID),
+			SegmentKind: ContributionSegmentUnattributed, SegmentSource: ContributionSourceMissingEvidence,
+			FromMs: fromMs, ToMs: toMs, Complete: false, AmountKnown: false,
+			State: ContributionStateUnknown, RealizedGross: contributionFormatRat(contributionFloatRat(gross)),
+			FloatingPnL: "0", Fees: contributionFormatRat(contributionFloatRat(fees)),
+			Funding:           contributionFormatRat(contributionFloatRat(funding)),
+			OpeningUnrealized: "0", EndingUnrealized: "0",
+			KnownSubtotal: contributionFormatRat(contributionFloatRat(known)), Net: "",
+			Gaps: []ContributionGap{{
+				Code: "missing_position_fill_evidence", EvidenceID: fmt.Sprintf("position:%d", position.ID),
+				Message: "the closed position total has no per-fill evidence and cannot be allocated to a trader period",
+			}},
+			EvidenceIDs:  []string{fmt.Sprintf("position:%d", position.ID)},
+			OperationIDs: []string{},
+		})
 	}
 	return out
 }
@@ -1599,16 +1691,18 @@ func contributionMergeGaps(existing []ContributionGap, more []ContributionGap) [
 
 func contributionConservation(snapshots []ContributionSnapshot) []ContributionConservation {
 	type accountState struct {
-		known  *big.Rat
-		gaps   []ContributionGap
-		hasAny bool
+		known      *big.Rat
+		expected   *big.Rat
+		gaps       []ContributionGap
+		hasAny     bool
+		hasUnknown bool
 	}
 	byAccount := map[string]*accountState{}
 	var order []string
 	for _, snapshot := range snapshots {
 		state := byAccount[snapshot.AccountKey]
 		if state == nil {
-			state = &accountState{known: new(big.Rat)}
+			state = &accountState{known: new(big.Rat), expected: new(big.Rat)}
 			byAccount[snapshot.AccountKey] = state
 			order = append(order, snapshot.AccountKey)
 		}
@@ -1617,6 +1711,17 @@ func contributionConservation(snapshots []ContributionSnapshot) []ContributionCo
 		if snapshot.AmountKnown && snapshot.Net != "" {
 			if value, err := contributionRat(snapshot.Net, 0); err == nil {
 				state.known.Add(state.known, value)
+				state.expected.Add(state.expected, value)
+			}
+		}
+		if !snapshot.AmountKnown {
+			state.hasUnknown = true
+			if snapshot.SegmentKind == ContributionSegmentUnattributed &&
+				snapshot.SegmentSource == ContributionSourceMissingEvidence &&
+				snapshot.KnownSubtotal != "" {
+				if value, err := contributionRat(snapshot.KnownSubtotal, 0); err == nil {
+					state.expected.Add(state.expected, value)
+				}
 			}
 		}
 	}
@@ -1624,13 +1729,21 @@ func contributionConservation(snapshots []ContributionSnapshot) []ContributionCo
 	out := make([]ContributionConservation, 0, len(order))
 	for _, account := range order {
 		state := byAccount[account]
-		known := contributionFormatRat(state.known)
+		classified := contributionFormatRat(state.known)
+		expected := contributionFormatRat(state.expected)
+		difference := contributionFormatRat(new(big.Rat).Sub(state.expected, state.known))
 		conservation := ContributionConservation{
-			AccountKey: account, Complete: len(state.gaps) == 0,
-			ExpectedNet: known, ClassifiedNet: known, Difference: "0", Gaps: state.gaps,
+			AccountKey:  account,
+			Complete:    len(state.gaps) == 0 && difference == "0" && !state.hasUnknown,
+			ExpectedNet: expected, ClassifiedNet: classified, Difference: difference, Gaps: state.gaps,
 		}
 		if !conservation.Complete {
-			conservation.Difference = ""
+			if len(conservation.Gaps) == 0 && difference != "0" {
+				conservation.Gaps = append(conservation.Gaps, ContributionGap{
+					Code: "conservation_mismatch", EvidenceID: "account:" + account,
+					Message: "classified contribution does not equal the whole-account total",
+				})
+			}
 		}
 		out = append(out, conservation)
 	}

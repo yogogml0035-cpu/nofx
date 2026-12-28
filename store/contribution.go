@@ -13,6 +13,7 @@ const (
 	ContributionSourceManualIndependent = "manual_independent"
 	ContributionSourceManualOnly        = "manual_only"
 	ContributionSourceMissingHandover   = "missing_handover"
+	ContributionSourceMissingEvidence   = "missing_evidence"
 	ContributionSourceUnlinkedEvidence  = "unlinked_evidence"
 	ContributionSourceLifecycleTotal    = "lifecycle_total"
 
