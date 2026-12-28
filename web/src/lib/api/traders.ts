@@ -2,16 +2,186 @@ import type {
   TraderInfo,
   TraderConfigData,
   CreateTraderRequest,
-  TraderRuntimeState,
   StartContextResponse,
   StartConfirmRequest,
   StartTraderResponse,
   PositionManagementRequest,
   PositionManagementResponse,
   StateChangedInfo,
+  StopContextResponse,
+  StopTraderRequest,
+  StopOperationStatus,
+  StopCancelItem,
+  StopOperationResult,
+  StopTraderCancelResponse,
+  StopTraderResponse,
+  ResponsibilityReport,
+  StopContractErrorInfo,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
 import { ApiError } from '../httpClient'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isStopOperationStatus(value: unknown): value is StopOperationStatus {
+  return (
+    value === 'succeeded' ||
+    value === 'failed' ||
+    value === 'pending' ||
+    value === 'severe'
+  )
+}
+
+function isStopCancelItem(value: unknown): value is StopCancelItem {
+  return (
+    isRecord(value) &&
+    typeof value.order_id === 'string' &&
+    typeof value.status === 'string'
+  )
+}
+
+function isResponsibilityReport(value: unknown): value is ResponsibilityReport {
+  return (
+    isRecord(value) &&
+    typeof value.open_position_lifecycles === 'number' &&
+    typeof value.open_management_periods === 'number' &&
+    typeof value.open_orders === 'number' &&
+    typeof value.open_position_records === 'number' &&
+    typeof value.pending_stop_operations === 'number' &&
+    typeof value.stop_pending_marks === 'number' &&
+    (value.active_run === undefined || typeof value.active_run === 'boolean')
+  )
+}
+
+function readPartialStopOperation(
+  details: Record<string, unknown>
+): Partial<StopOperationResult> | undefined {
+  if (typeof details.operation_id !== 'string') return undefined
+  const op: Partial<StopOperationResult> = {
+    operation_id: details.operation_id,
+  }
+  if (typeof details.trader_id === 'string') op.trader_id = details.trader_id
+  if (isStopOperationStatus(details.status)) op.status = details.status
+  if (typeof details.reason === 'string') op.reason = details.reason
+  if (typeof details.run_id === 'number') op.run_id = details.run_id
+  if (typeof details.intent_written === 'boolean')
+    op.intent_written = details.intent_written
+  if (typeof details.authority_revoked === 'boolean')
+    op.authority_revoked = details.authority_revoked
+  if (typeof details.mark_written === 'boolean')
+    op.mark_written = details.mark_written
+  if (Array.isArray(details.cancel_items))
+    op.cancel_items = details.cancel_items.filter(isStopCancelItem)
+  if (typeof details.created_at === 'number') op.created_at = details.created_at
+  if (typeof details.updated_at === 'number') op.updated_at = details.updated_at
+  return op
+}
+
+export function isStopContractError(
+  err: unknown
+): StopContractErrorInfo | null {
+  if (!isRecord(err)) return null
+  const statusCode =
+    typeof err.statusCode === 'number' ? err.statusCode : undefined
+  const errorKey = typeof err.errorKey === 'string' ? err.errorKey : undefined
+  const details = isRecord(err.details) ? err.details : undefined
+  const code = typeof details?.code === 'string' ? details.code : errorKey
+  const message =
+    typeof err.message === 'string' && err.message
+      ? err.message
+      : typeof details?.error === 'string' && details.error
+        ? details.error
+        : 'Stop request failed'
+
+  if (statusCode === 409 && code === 'STOP_BATCH_CHANGED') {
+    const operation = details ? readPartialStopOperation(details) : undefined
+    return operation
+      ? { code, statusCode, message, operation }
+      : { code, statusCode, message }
+  }
+  if (statusCode === 409 && code === 'STOP_OPERATION_CONFLICT') {
+    return { code, statusCode, message }
+  }
+  if (statusCode === 409 && code === 'REBIND_REQUIRES_STOP') {
+    return { code, statusCode, message }
+  }
+  if (statusCode === 409 && code === 'RESPONSIBILITY_PENDING') {
+    const blocking = Array.isArray(details?.blocking)
+      ? details.blocking.filter((item): item is string => typeof item === 'string')
+      : []
+    const info: StopContractErrorInfo = { code, statusCode, message, blocking }
+    if (details && isResponsibilityReport(details.responsibilities)) {
+      info.responsibilities = details.responsibilities
+    }
+    if (typeof details?.trader_id === 'string') {
+      info.trader_id = details.trader_id
+    }
+    return info
+  }
+  if (
+    statusCode === 503 &&
+    (code === 'STOP_UNCONFIRMED' || code === 'STOP_SEVERE')
+  ) {
+    const info: StopContractErrorInfo = {
+      code,
+      statusCode,
+      message,
+      intent_written: false,
+      authority_revoked: false,
+    }
+    if (details?.status === 'pending' || details?.status === 'severe') {
+      info.status = details.status
+    }
+    if (typeof details?.operation_id === 'string') {
+      info.operation_id = details.operation_id
+    }
+    if (typeof details?.mark_written === 'boolean') {
+      info.mark_written = details.mark_written
+    }
+    if (typeof details?.warning === 'string') {
+      info.warning = details.warning
+    }
+    const operation = details ? readPartialStopOperation(details) : undefined
+    if (operation) {
+      info.operation = operation
+    }
+    return info
+  }
+  return null
+}
+
+function stopTrader(
+  traderId: string,
+  options: StopTraderRequest & { cancel: true }
+): Promise<StopTraderCancelResponse>
+function stopTrader(
+  traderId: string,
+  options?: StopTraderRequest & { cancel?: false }
+): Promise<StopTraderResponse>
+function stopTrader(
+  traderId: string,
+  options?: StopTraderRequest
+): Promise<StopTraderResponse | StopTraderCancelResponse>
+async function stopTrader(
+  traderId: string,
+  options?: StopTraderRequest
+): Promise<StopTraderResponse | StopTraderCancelResponse> {
+  const result = await httpClient.post<
+    StopTraderResponse | StopTraderCancelResponse
+  >(`${API_BASE}/traders/${traderId}/stop`, options)
+  if (!result.success) {
+    throwApiError(
+      result.message || 'Failed to stop trader',
+      result.errorKey,
+      result.errorParams,
+      result.statusCode,
+      result.details
+    )
+  }
+  return result.data!
+}
 
 export function isStateChangedError(err: unknown): StateChangedInfo | null {
   if (!err || typeof err !== 'object') return null
@@ -153,15 +323,48 @@ export const traderApi = {
     return result.data!
   },
 
-  async stopTrader(
-    traderId: string
-  ): Promise<TraderRuntimeState & { message?: string; warning?: string }> {
-    const result = await httpClient.post<
-      TraderRuntimeState & { message?: string; warning?: string }
-    >(`${API_BASE}/traders/${traderId}/stop`)
-    if (!result.success) throw new Error('Failed to stop trader')
+  async getStopContext(
+    traderId: string,
+    silent?: boolean
+  ): Promise<StopContextResponse> {
+    const result = await httpClient.request<StopContextResponse>(
+      `${API_BASE}/traders/${traderId}/stop-context`,
+      { silent }
+    )
+    if (!result.success) {
+      throwApiError(
+        result.message || 'Failed to fetch stop context',
+        result.errorKey,
+        result.errorParams,
+        result.statusCode,
+        result.details
+      )
+    }
     return result.data!
   },
+
+  async getStopOperation(
+    traderId: string,
+    operationId: string,
+    silent?: boolean
+  ): Promise<StopOperationResult> {
+    const result = await httpClient.request<StopOperationResult>(
+      `${API_BASE}/traders/${traderId}/stop-operations/${encodeURIComponent(operationId)}`,
+      { silent }
+    )
+    if (!result.success) {
+      throwApiError(
+        result.message || 'Failed to fetch stop operation',
+        result.errorKey,
+        result.errorParams,
+        result.statusCode,
+        result.details
+      )
+    }
+    return result.data!
+  },
+
+  stopTrader,
 
   async closePosition(
     traderId: string,
