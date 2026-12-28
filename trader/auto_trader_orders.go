@@ -686,6 +686,20 @@ func (at *AutoTrader) dispatchProtectedOpen(opener types.ProtectedOpener, req ty
 	if grant == nil {
 		return refuse("account has no execution grant")
 	}
+	planner, ok := opener.(types.ProtectedOpenPlanner)
+	if !ok {
+		return refuse("exchange adapter cannot size a base-asset quantity for the execution intent")
+	}
+	plan, err := planner.PlanProtectedOpen(req, side)
+	if err != nil {
+		return result, err
+	}
+	if strings.TrimSpace(plan.Contracts) == "" || plan.Quantity <= 0 {
+		return result, fmt.Errorf("protected open %s %s plan has no positive base-asset quantity",
+			decision.Symbol, side)
+	}
+	req.PlannedContracts = plan.Contracts
+	req.PlannedQuantity = plan.Quantity
 	actionID := fmt.Sprintf("run%d:cycle%d:%s:%s:%s", at.RunBatchID(), at.cycleNumber, "open", decision.Symbol, side)
 	outcome, err := DefaultExecutionCoordinator().Dispatch(context.Background(), IntentDispatchRequest{
 		Store:             at.store,
@@ -702,8 +716,9 @@ func (at *AutoTrader) dispatchProtectedOpen(opener types.ProtectedOpener, req ty
 		Side:              side,
 		Action:            "open_" + strings.ToLower(side),
 		AuthorizationMode: store.IntentAuthAutonomous,
-		Quantity:          req.NotionalUSD,
+		Quantity:          plan.Quantity,
 		RiskBounded:       true,
+		RiskReserved:      req.NotionalUSD,
 		ExpectedPosition:  decision.Symbol + "/" + side,
 	}, send)
 	if err != nil {

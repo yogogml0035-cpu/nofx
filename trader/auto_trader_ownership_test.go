@@ -56,6 +56,11 @@ func (s *ownershipStub) OpenShortProtected(req types.ProtectedOpenRequest) (type
 	return completedOpenResult(req), nil
 }
 
+func (s *ownershipStub) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	result := completedOpenResult(req)
+	return types.ProtectedOpenPlan{Contracts: result.Contracts, Quantity: result.Quantity}, nil
+}
+
 func (s *ownershipStub) VerifyOrderProtection(symbol, orderID string) error { return nil }
 
 // completedOpenResult 一次已成交的随单保护开仓
