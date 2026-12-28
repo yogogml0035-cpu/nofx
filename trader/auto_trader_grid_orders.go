@@ -154,6 +154,10 @@ type GridMarginAuthorization struct {
 // affect. Any manual-only, unowned, conflicting or unreadable responsibility
 // yields analysis-only with zero settings writes.
 func (at *AutoTrader) AuthorizeGridMarginSettings(symbol string, isCross bool, leverage int) GridMarginAuthorization {
+	return at.authorizeGridMarginSettings(symbol, isCross, leverage, true)
+}
+
+func (at *AutoTrader) authorizeGridMarginSettings(symbol string, isCross bool, leverage int, settingsWrite bool) GridMarginAuthorization {
 	auth := GridMarginAuthorization{
 		RequestedLeverage: leverage, RequestedCrossMargin: isCross,
 	}
@@ -299,6 +303,11 @@ func (at *AutoTrader) AuthorizeGridMarginSettings(symbol string, isCross bool, l
 			case store.IntentStagePrepared, store.IntentStageDispatching, store.IntentStageUnknown:
 				auth.UnresolvedIntents++
 				addReason("in-flight intent %s for %s is unresolved", intent.ID, symbol)
+			case store.IntentStageSent:
+				if settingsWrite || intent.TraderID != at.id || intent.Cause != gridIntentCause {
+					auth.UnresolvedIntents++
+					addReason("in-flight intent %s for %s is unresolved", intent.ID, symbol)
+				}
 			}
 		}
 	}
@@ -384,7 +393,7 @@ func (at *AutoTrader) planGridCellOrder(d *kernel.Decision, side string) (gridCe
 	if err := at.gridCapabilityError(true); err != nil {
 		return gridCellOrderPlan{}, err
 	}
-	auth := at.AuthorizeGridMarginSettings(cfg.Symbol, at.config.IsCrossMargin, cfg.Leverage)
+	auth := at.authorizeGridMarginSettings(cfg.Symbol, at.config.IsCrossMargin, cfg.Leverage, false)
 	if !auth.Allowed {
 		return gridCellOrderPlan{}, fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
 	}
