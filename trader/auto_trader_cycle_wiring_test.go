@@ -106,6 +106,19 @@ func TestRunCycleRecordsWaitReasonWhenNoValidProposal(t *testing.T) {
 	assert.Empty(t, stub.openLongs)
 }
 
+// AC-06/R2c: an observed position (for example an abnormal fill) never makes
+// the normal cycle pay for a second model request.
+func TestAbnormalFillDoesNotTriggerAnExtraModelRequest(t *testing.T) {
+	stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}}
+	at := newOwnershipTrader(stub)
+	at.markSelfOpened("DOGE_USDT", "long")
+	decision := &kernel.FullDecision{Decisions: []kernel.Decision{{Symbol: "DOGEUSDT", Action: "wait"}}}
+	calls, _ := withDecisionSeam(t, decision)
+
+	require.NoError(t, at.runCycle())
+	assert.Equal(t, 1, *calls)
+}
+
 // 每轮兜底在 runCycle 里被调用：确认失去止损的仓位被平掉，决策记录里可见
 func TestRunCycleEnforcesProtectionInvariant(t *testing.T) {
 	stub := &ownershipStub{
