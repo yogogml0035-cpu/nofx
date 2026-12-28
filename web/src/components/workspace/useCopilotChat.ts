@@ -286,6 +286,7 @@ export function useCopilotChat({
       }
 
       const finishTask = () => {
+        cancelReconnectTimer()
         const currentStore = useAgentChatStore.getState()
         if (currentStore.streamController === controller) {
           currentStore.setStreamController(null)
@@ -432,6 +433,9 @@ export function useCopilotChat({
               if (frame.type === 'terminal') {
                 state = applyTaskTerminal(state, frame)
                 commitState()
+                if (state.needsBackfill) {
+                  triggerBackfill()
+                }
                 return
               }
               state = applyTaskEvent(state, frame.event, frame.session_version)
@@ -768,7 +772,21 @@ export function useCopilotChat({
     async (userId: string | undefined, epoch: number, clearEpoch: number) => {
       setClearError(undefined)
       try {
-        const res = await api.clearAgentSession(language, { token })
+        let sessionVersion = sessionVersionRef.current
+        if (sessionVersion === undefined) {
+          const session = await api.getAgentSession({ token })
+          if (!isCurrentContext(userId, epoch, clearEpoch)) return
+          sessionVersion = session.session_version
+          sessionVersionRef.current = sessionVersion
+          persistAgentSessionVersion(
+            window.localStorage,
+            userId,
+            sessionVersion
+          )
+        }
+        const res = await api.clearAgentSession(language, sessionVersion, {
+          token,
+        })
         if (!isCurrentContext(userId, epoch, clearEpoch)) return
         if (res && typeof res.session_version === 'number') {
           sessionVersionRef.current = res.session_version
@@ -780,6 +798,21 @@ export function useCopilotChat({
         }
       } catch (err) {
         if (!isCurrentContext(userId, epoch, clearEpoch)) return
+        if (isAgentApiError(err) && err.status === 409) {
+          try {
+            const latest = await api.getAgentSession({ token })
+            if (!isCurrentContext(userId, epoch, clearEpoch)) return
+            sessionVersionRef.current = latest.session_version
+            persistAgentSessionVersion(
+              window.localStorage,
+              userId,
+              latest.session_version
+            )
+          } catch {
+            // Keep the 409 error visible even if refreshing session version fails.
+          }
+          if (!isCurrentContext(userId, epoch, clearEpoch)) return
+        }
         setClearError(
           err instanceof Error && err.message
             ? err.message

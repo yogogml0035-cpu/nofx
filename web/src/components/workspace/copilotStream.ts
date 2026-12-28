@@ -81,6 +81,7 @@ export interface TaskStreamState {
   terminalState?: AgentTaskState
   terminalReason?: string
   completedAt?: string
+  pendingTerminal?: Extract<AgentTaskStreamFrame, { type: 'terminal' }>
   needsBackfill: boolean
   connectionState: AgentTaskConnectionState
   cancelPending: boolean
@@ -293,13 +294,39 @@ function completeToolsInPlace(next: TaskStreamState) {
   }
 }
 
+function flushPendingTerminal(next: TaskStreamState) {
+  const pending = next.pendingTerminal
+  if (!pending) return
+  if (next.terminalState) {
+    if (!next.completedAt && pending.terminal_committed_at) {
+      next.completedAt = pending.terminal_committed_at
+    }
+    next.pendingTerminal = undefined
+    return
+  }
+  if (next.buffered.size > 0 || pending.seq > next.lastContiguousSeq + 1) {
+    return
+  }
+  next.terminalState = pending.state
+  next.terminalReason = pending.terminal_reason
+  next.completedAt = pending.terminal_committed_at
+  if (pending.seq > next.lastContiguousSeq) {
+    next.lastContiguousSeq = pending.seq
+  }
+  next.pendingTerminal = undefined
+  next.cancelPending = false
+  next.connectionState = 'terminal'
+  completeToolsInPlace(next)
+}
+
 function drainBuffered(next: TaskStreamState) {
   while (next.buffered.has(next.lastContiguousSeq + 1)) {
     const candidate = next.buffered.get(next.lastContiguousSeq + 1)!
     next.buffered.delete(candidate.seq)
     applyOneContiguousEvent(next, candidate)
   }
-  next.needsBackfill = next.buffered.size > 0
+  flushPendingTerminal(next)
+  next.needsBackfill = next.buffered.size > 0 || Boolean(next.pendingTerminal)
 }
 
 export function applyTaskEvent(
@@ -399,6 +426,27 @@ export function applyTaskTerminal(
     return state
   }
   const next = cloneState(state)
+  if (frame.seq > next.highestSeenSeq) {
+    next.highestSeenSeq = frame.seq
+  }
+  const hasGap =
+    frame.seq > next.lastContiguousSeq + 1 || next.buffered.size > 0
+  if (hasGap && !next.terminalState) {
+    // Keep the contiguous frontier intact so missing deltas/snapshots merge before sealing.
+    if (!next.pendingTerminal) {
+      next.pendingTerminal = frame
+    } else if (
+      !next.pendingTerminal.terminal_committed_at &&
+      frame.terminal_committed_at
+    ) {
+      next.pendingTerminal = {
+        ...next.pendingTerminal,
+        terminal_committed_at: frame.terminal_committed_at,
+      }
+    }
+    next.needsBackfill = true
+    return next
+  }
   if (!next.terminalState) {
     next.terminalState = frame.state
     next.terminalReason = frame.terminal_reason
@@ -406,12 +454,10 @@ export function applyTaskTerminal(
   } else if (!next.completedAt && frame.terminal_committed_at) {
     next.completedAt = frame.terminal_committed_at
   }
-  if (frame.seq > next.lastContiguousSeq) {
+  if (!hasGap && frame.seq > next.lastContiguousSeq) {
     next.lastContiguousSeq = frame.seq
   }
-  if (frame.seq > next.highestSeenSeq) {
-    next.highestSeenSeq = frame.seq
-  }
+  next.pendingTerminal = undefined
   next.cancelPending = false
   next.connectionState = 'terminal'
   next.needsBackfill = false
