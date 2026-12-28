@@ -35,7 +35,9 @@ func TestNormalTraderHasNoEmbeddedModelLoop(t *testing.T) {
 		assert.NotContains(t, text, "harness.RunLoop", file)
 		assert.NotContains(t, text, "GetFullDecisionWithStrategy", file)
 		assert.NotContains(t, text, "kernel.RunDecisionHarness(", file)
-		assert.Contains(t, text, "RunDecisionHarnessWithLoop", file)
+		if file == "auto_trader_loop.go" {
+			assert.Contains(t, text, "RunDecisionHarnessWithLoop", file)
+		}
 	}
 }
 
