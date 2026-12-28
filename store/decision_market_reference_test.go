@@ -128,6 +128,9 @@ func TestDecisionMarketReferenceMigrationPostgres(t *testing.T) {
 	}
 	st, err := NewWithConfig(cfg)
 	require.NoError(t, err)
+	// Disposable database hygiene: an earlier run's rows must not count as
+	// this run's read-back.
+	require.NoError(t, st.GormDB().Exec("DELETE FROM decision_records WHERE trader_id = ?", "pg-decision-ref").Error)
 	require.NoError(t, st.GormDB().Exec("DELETE FROM schema_migrations WHERE id = ?", decisionMarketReferenceMigrationID).Error)
 	require.NoError(t, st.GormDB().Exec("ALTER TABLE decision_records DROP COLUMN IF EXISTS market_reference_json").Error)
 	require.NoError(t, st.Close())
