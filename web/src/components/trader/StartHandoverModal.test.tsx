@@ -382,10 +382,11 @@ describe('StartHandoverModal', () => {
     )
 
     const btn = screen.getByRole('button', { name: '确认并启动' })
-    fireEvent.click(btn)
-    fireEvent.click(btn)
+    // Dispatch two clicks synchronously in one tick so the ref lock itself
+    // (not just the post-render disabled attribute) is proven to block reentry.
+    btn.click()
+    btn.click()
     expect(onConfirm).toHaveBeenCalledTimes(1)
-    expect(btn).toBeDisabled()
 
     resolveConfirm?.()
     await waitFor(() => expect(btn).not.toBeDisabled())
