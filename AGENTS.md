@@ -80,7 +80,7 @@ NOFXi 负责以下任务：
 
 ### 1. 主路径：原生有界 `agentic_loop`
 
-`agent/agentic_loop.go` 默认启用原生 function-calling 循环（`agentV2Enabled` 默认开启），单轮边界如下：
+`agent/agentic_loop.go` 的原生 function-calling 循环是唯一回合入口（`thinkAndActStream` → `runAgenticTurn`），单轮边界如下：
 
 - 单轮最多执行 12 次工具调用循环，回放最近 12 条会话历史
 - 单个只读工具超时上限为 20 秒，单次工具输出截断上限为 12288 字节
@@ -88,7 +88,7 @@ NOFXi 负责以下任务：
 - 出现写工具时转为串行执行，并清空本轮只读缓存以保证后续读取拿到最新状态
 - 轮次预算耗尽后禁止继续调用工具，强制基于已获取的取证结果收口回复
 
-旧版 skill dispatcher、DAG 与 planner 仅作兼容回退保留，在以下场景触发：显式设置 `NOFX_AGENT_V2=0/false/off/disabled` 或继续处理存量未结束的旧会话；绑定模型后的首轮模型/协议失败直接作为错误返回，不再回退到旧路由层。新增能力不再扩展旧路由层。
+旧版 skill dispatcher、DAG、planner、scheduler 及其环境变量回退开关已删除。绑定模型后的模型或协议失败直接作为错误返回，不再路由到无工具的旧路径；新增能力只扩展原生循环及其工具。
 
 ### 2. 工作台焦点上下文与后端校验
 
@@ -124,21 +124,25 @@ NOFXi 负责以下任务：
 
 单交易员诊断工具（如 `get_trader_protection_status`、`get_trader_memory`）解析目标的顺序固定为：显式参数优先，其次已校验的 `workspace_context.trader_id`，再次单交易员用户自动回退；多交易员且无焦点时返回明确校验错误，不猜测执行。
 
-### 4. 写操作两阶段确定性确认门禁
+### 4. 写操作持久化确认门禁
 
-`agent/proposal_store.go`、`agent/proposal_builders.go`、`agent/proposal_executor.go` 与 `agent/proposal_text.go` 对高风险写操作实施后端硬门禁：
+`store/action_proposal.go` 用 `action_proposals` 表持久化每一张确认卡；`agent/proposal_store.go`、`agent/proposal_builders.go`、`agent/proposal_executor.go` 与 `agent/proposal_text.go` 负责建卡、确定性执行与文本确认：
 
-- 纳入提案门禁的动作：`manage_strategy`（`update`、`delete`）与 `manage_trader`（`update`、`start`、`stop`、`delete`）
-- 模型调用上述工具时，后端校验权限、字段合法性、风控夹紧与 Token 上限后，生成 5 分钟有效期的 `ActionProposal` 并通过 SSE `action_proposal` 事件推送给前端，同时向模型返回 `pending_confirmation` 观测，不提前落库或启停
-- 提案载荷包含字段级 `diff`（变更前与变更后值）、`affected_traders`（含运行状态）、`warnings`、`expires_at` 与可选 `options`
+- 纳入提案门禁的动作：`manage_strategy`（`create`、`update`、`delete`）与 `manage_trader`（`create`、`update`、`start`、`stop`、`delete`）。分步授权：创建策略、创建交易员（默认停止）与启动交易员分别成卡，展示完整目标、数据可靠性、影响范围与风险，不得合并为一次确认
+- 每张卡记录真实用户、渠道、会话代、任务、对象类型/ID/版本、影响集合、参数摘要、风险、数据可靠性、字段级 `diff`、`warnings`、`options`、创建时固定的 `expires_at`（5 分钟，API 重建不延长）与状态（`pending → confirmed | cancelled | expired | failed | superseded`）
+- 模型调用上述工具时，后端校验权限、字段合法性、风控夹紧与 Token 上限后落库，并通过 SSE `action_proposal` 事件推送给前端，同时向模型返回 `pending_confirmation`，不提前落库或启停
+- 授权只来自确定性端点：模型自填的 `confirmed`、工具返回、新闻与历史消息均不构成授权；只有 `POST /api/agent/proposals/:id/confirm` 与确定性文本确认路径会调用 `Confirm`，确认不再请求模型
+- 确认由 `store.ActionProposalStore.Confirm` 单点裁决：锁定提案行与 `(user_id, channel)` 会话行，重验状态、期限、会话代、对象版本与影响集合，把配置写入与已处理状态放在同一事务提交，返回稳定 `operation_id`、实际阶段与 `refresh_scopes`；重复确认返回原结果（`already_processed`），确认与取消竞态只有一个结果
+- 拒绝语义：他人提案 404；过期 `410 PROPOSAL_EXPIRED`；已取消或已取代 `409 PROPOSAL_ALREADY_RESOLVED`；对象版本、用户权限、运行实例或影响集合已变化 `409 PROPOSAL_STALE` 并重新展示当前卡片；清空会话推进会话代，迟到确认 409
 - 修改被多个交易员共用的策略时，后端自动给出两个分支选项：`apply_shared`（更新共用策略，影响全部绑定交易员）与 `fork_for_trader`（复制独立策略并仅切绑目标交易员，原策略与其他交易员不变）
+- 停止类提案复用停止持久化契约的非网格停止说明（`InFlightOrderStopWarning`）与结果字段，取消零撤单；交易类提案经 `TradeProposalExecutor` 类型化接缝返回稳定操作 ID
 - 前端在对话流内渲染 `ActionProposalCard`，用户点击按钮直接调用确定性接口 `POST /api/agent/proposals/:id/confirm` 或 `POST /api/agent/proposals/:id/cancel`（零额外 LLM 往返，同时保留纯文本确认或取消兜底）
-- 确认端点原子防重入并校验归属、过期（`410 PROPOSAL_EXPIRED`）与已处理冲突（`409 PROPOSAL_ALREADY_RESOLVED`）；停止运行中交易员时附带在途订单不可撤回告警（`InFlightOrderStopWarning`）
-- 确认执行成功后返回 `refresh_scopes`（如 `workspace_summary`、`traders`、`strategies`、`status`、`account`、`positions`、`decisions`、`trader:<id>`），工作台前端即时刷新对应 SWR 缓存并派发 `agent-config-refresh`
+- 确认执行成功后返回 `refresh_scopes`（如 `workspace_summary`、`traders`、`strategies`、`status`、`account`、`positions`、`decisions`、`trader:<id>`），工作台前端即时刷新对应 SWR 缓存并派发 `agent-config-refresh`；存在多张待确认卡时，不带 ID 的文本确认只重新展示卡片，不猜测目标
 
 其余写工具约束保持不变：
 
-- `manage_strategy:create` 遵守风控参数夹紧、Token 门禁与系统内置模板（`is_default = true`）只读限制；每个交易员显式绑定各自策略，策略库不维护用户级全局开关
+- `manage_strategy:create` 同样经确认卡执行，遵守风控参数夹紧、Token 门禁与系统内置模板（`is_default = true`）只读限制；每个交易员显式绑定各自策略，策略库不维护用户级全局开关
+- `manage_exchange_config` 与 `manage_model_config` 不接受明文密钥，只编辑非凭证字段并返回 `credential_ref` 与 `has_*` 状态；API Key、Secret、Passphrase 只经受保护的配置表单写入
 - `execute_trade` 遵守原有交易确认门禁、单笔名义上限与保护不变量约束
 
 ## 交互与输出要求

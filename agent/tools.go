@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"nofx/kernel"
-	"nofx/manager"
 	"nofx/market"
 	"nofx/mcp"
 	"nofx/safe"
@@ -43,148 +41,6 @@ var (
 
 // agentTools returns the tools available to the LLM for autonomous action.
 func agentTools() []mcp.Tool { return cachedTools }
-
-// plannerToolsForText returns the tools the LLM can call on this turn.
-//
-// Historically this filtered tools to a "domain" inferred from the user's
-// text (asking about "market" hid trader tools, etc.). The intent was to
-// keep prompts small for older models, but it made cross-domain reasoning
-// structurally impossible — e.g. "BTC dropped, how much am I losing?" needs
-// BOTH market AND position tools. Modern LLMs handle 22-tool surfaces fine,
-// and the agent-feels-blind-and-useless symptom is worse than any prompt
-// bloat. We now always expose the full toolset.
-//
-// `compactStrategy` still trims the giant strategy schema for non-mutation
-// intents (it's a 117-line nested schema; only worth showing in full when
-// the user is actually editing strategy config).
-func plannerToolsForText(text string) []mcp.Tool {
-	compactStrategy := !looksLikeStrategyMutationIntent(text)
-	names := plannerToolNamesForDomain("__all__")
-	return toolsByName(names, compactStrategy)
-}
-
-func plannerToolDomainForText(text string) string {
-	lower := strings.ToLower(strings.TrimSpace(text))
-	if lower == "" {
-		return "general"
-	}
-	if containsAny(lower, []string{"诊断", "排查", "为什么", "为啥", "失败", "报错", "异常", "停止", "没下单", "failed", "error", "diagnose", "debug", "logs", "stopped", "not trading"}) {
-		return "diagnosis"
-	}
-	if hasExplicitManagementDomainCue(text, "exchange") || containsAny(lower, []string{"交易所", "exchange", "apikey", "secret", "passphrase", "wallet address", "api凭证"}) {
-		return "exchange"
-	}
-	if hasExplicitManagementDomainCue(text, "model") || containsAny(lower, []string{"ai model", "模型", "provider", "api key", "custom_model", "custom api"}) {
-		return "model"
-	}
-	if hasExplicitManagementDomainCue(text, "strategy") || containsAny(lower, []string{"策略", "strategy", "选币", "止盈", "止损", "杠杆", "风控", "risk control"}) {
-		return "strategy"
-	}
-	if hasExplicitManagementDomainCue(text, "trader") || containsAny(lower, []string{"交易员", "trader", "启动", "停止交易员", "扫描间隔"}) {
-		return "trader"
-	}
-	if containsAny(lower, []string{"余额", "资产", "仓位", "持仓", "订单", "成交", "交易历史", "balance", "position", "positions", "trade history", "account", "钱包", "wallet"}) {
-		return "account"
-	}
-	if containsAny(lower, []string{"行情", "价格", "k线", "kline", "market", "price", "btc", "eth", "sol", "usdt", "股票", "stock"}) {
-		return "market"
-	}
-	return "general"
-}
-
-func plannerToolNamesForDomain(domain string) []string {
-	// Full toolset — exposed in every turn so the LLM can cross-domain reason.
-	// The `__all__` sentinel is the canonical "give me everything" entry; older
-	// domain switches are kept for callers that explicitly request a subset.
-	all := []string{
-		// Account / lifecycle state
-		"get_preferences", "manage_preferences",
-		"get_workspace_summary", "get_trader_protection_status", "get_trader_memory",
-		"get_decisions", "get_backend_logs",
-		"get_exchange_configs", "manage_exchange_config",
-		"get_model_configs", "manage_model_config",
-		"get_strategies", "manage_strategy",
-		"manage_trader",
-		"get_balance", "get_positions", "get_trade_history",
-		"get_candidate_coins",
-		"get_watchlist", "manage_watchlist",
-		"manage_watchpoints",
-		// Trade execution & simulation
-		"analyze_trade_setup", "simulate_trade_plan", "execute_trade",
-		// Market data, microstructure & intelligence
-		"get_market_snapshot", "get_market_price", "get_kline", "get_order_book_and_flow", "get_market_intelligence", "search_stock",
-	}
-	switch domain {
-	case "__all__", "":
-		return all
-	case "market":
-		return []string{"analyze_trade_setup", "get_market_snapshot", "get_market_price", "get_kline", "get_order_book_and_flow", "get_market_intelligence", "simulate_trade_plan", "search_stock"}
-	case "account":
-		return []string{"get_workspace_summary", "get_trader_protection_status", "get_trader_memory", "get_balance", "get_positions", "get_trade_history", "get_exchange_configs", "manage_watchpoints"}
-	case "trader":
-		return []string{"get_workspace_summary", "get_trader_protection_status", "get_trader_memory", "get_model_configs", "get_exchange_configs", "get_strategies", "manage_trader", "manage_watchpoints"}
-	case "model":
-		return []string{"get_model_configs", "manage_model_config"}
-	case "exchange":
-		return []string{"get_exchange_configs", "manage_exchange_config"}
-	case "strategy":
-		return []string{"get_strategies", "manage_strategy"}
-	case "diagnosis":
-		return []string{"get_workspace_summary", "get_trader_protection_status", "get_trader_memory", "get_decisions", "get_backend_logs", "get_model_configs", "get_exchange_configs", "get_strategies", "manage_trader"}
-	default:
-		return all
-	}
-}
-
-func toolsByName(names []string, compactStrategy bool) []mcp.Tool {
-	if len(names) == 0 {
-		return nil
-	}
-	byName := make(map[string]mcp.Tool, len(cachedTools))
-	for _, tool := range cachedTools {
-		byName[tool.Function.Name] = tool
-	}
-	out := make([]mcp.Tool, 0, len(names))
-	seen := make(map[string]bool, len(names))
-	for _, name := range names {
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		tool, ok := byName[name]
-		if !ok {
-			continue
-		}
-		if compactStrategy && name == "manage_strategy" {
-			tool = compactManageStrategyTool(tool)
-		}
-		out = append(out, tool)
-	}
-	return out
-}
-
-func compactManageStrategyTool(tool mcp.Tool) mcp.Tool {
-	tool.Function.Description = "List, query, delete, duplicate, create, or update strategy templates. Planning schema is compact; use action plus strategy_id/name/description/lang, and include config only when the user explicitly provides strategy config fields."
-	tool.Function.Parameters = map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"action":      map[string]any{"type": "string", "enum": []string{"list", "create", "update", "delete", "duplicate", "get_default_config"}},
-			"strategy_id": map[string]any{"type": "string"},
-			"name":        map[string]any{"type": "string"},
-			"description": map[string]any{"type": "string"},
-			"lang":        map[string]any{"type": "string", "enum": []string{"zh", "en"}},
-			"config":      map[string]any{"type": "object", "description": "Strategy config patch. Use precise field paths/objects from the user request; omit when listing/querying/deleting/duplicating."},
-		},
-		"required": []string{"action"},
-	}
-	return tool
-}
-
-func looksLikeStrategyMutationIntent(text string) bool {
-	lower := strings.ToLower(strings.TrimSpace(text))
-	return hasExplicitManagementDomainCue(text, "strategy") &&
-		containsAny(lower, []string{"创建", "新建", "创一个", "创个", "建一个", "修改", "更新", "编辑", "调整", "配置", "create", "new", "update", "edit", "configure"})
-}
 
 func normalizedEntityName(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
@@ -620,7 +476,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_exchange_config",
-				Description: "Create, update, or delete an exchange account binding. Use this when the user asks to add/edit/remove an exchange account, API key, secret, passphrase, wallet address, or account name. Prefer passing exact field values instead of vague summaries. Sensitive fields are stored securely and are never returned in full.",
+				Description: "Create, update, or delete non-secret exchange binding fields. Credentials (API key, secret, passphrase, private keys) are never accepted here: the protected Exchange form is the only writer. The result returns a credential_ref and has_* status flags so the user can finish credentials in the form.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -628,21 +484,15 @@ func buildAgentTools() []mcp.Tool {
 							"type": "string",
 							"enum": []string{"create", "update", "delete"},
 						},
-						"exchange_id":                 exchangeConfigFieldsSchema()["exchange_id"],
-						"exchange_type":               exchangeConfigFieldsSchema()["exchange_type"],
-						"account_name":                exchangeConfigFieldsSchema()["account_name"],
-						"enabled":                     exchangeConfigFieldsSchema()["enabled"],
-						"api_key":                     exchangeConfigFieldsSchema()["api_key"],
-						"secret_key":                  exchangeConfigFieldsSchema()["secret_key"],
-						"passphrase":                  exchangeConfigFieldsSchema()["passphrase"],
-						"testnet":                     exchangeConfigFieldsSchema()["testnet"],
-						"aster_user":                  exchangeConfigFieldsSchema()["aster_user"],
-						"aster_signer":                exchangeConfigFieldsSchema()["aster_signer"],
-						"aster_private_key":           exchangeConfigFieldsSchema()["aster_private_key"],
-						"lighter_wallet_addr":         exchangeConfigFieldsSchema()["lighter_wallet_addr"],
-						"lighter_private_key":         exchangeConfigFieldsSchema()["lighter_private_key"],
-						"lighter_api_key_private_key": exchangeConfigFieldsSchema()["lighter_api_key_private_key"],
-						"lighter_api_key_index":       exchangeConfigFieldsSchema()["lighter_api_key_index"],
+						"exchange_id":           exchangeConfigFieldsSchema()["exchange_id"],
+						"exchange_type":         exchangeConfigFieldsSchema()["exchange_type"],
+						"account_name":          exchangeConfigFieldsSchema()["account_name"],
+						"enabled":               exchangeConfigFieldsSchema()["enabled"],
+						"testnet":               exchangeConfigFieldsSchema()["testnet"],
+						"aster_user":            exchangeConfigFieldsSchema()["aster_user"],
+						"aster_signer":          exchangeConfigFieldsSchema()["aster_signer"],
+						"lighter_wallet_addr":   exchangeConfigFieldsSchema()["lighter_wallet_addr"],
+						"lighter_api_key_index": exchangeConfigFieldsSchema()["lighter_api_key_index"],
 					},
 					"required": []string{"action"},
 				},
@@ -660,7 +510,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_model_config",
-				Description: "Create, update, or delete an AI model binding. Use this when the user asks to add/edit/remove a model provider, API key, custom API URL, custom model name, context window, or max output tokens. Prefer passing exact field values instead of vague summaries. Sensitive fields are stored securely and are never returned in full. If a window/max-output/reasoning-effort change would overflow a running trader's rendered prompt, the call returns blocked=true with affected_traders; stop those traders first, or retry with force=true only after the user explicitly confirms that they will be stopped.",
+				Description: "Create, update, or delete an AI model binding's non-secret fields. The API key is never accepted here: the protected Model form is the only writer. The result returns a credential_ref and has_api_key status so the user can finish the key in the form. If a window/max-output/reasoning-effort change would overflow a running trader's rendered prompt, the call returns blocked=true with affected_traders; stop those traders first, or retry with force=true only after the user explicitly confirms that they will be stopped.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -672,7 +522,6 @@ func buildAgentTools() []mcp.Tool {
 						"provider":          modelConfigFieldsSchema()["provider"],
 						"name":              modelConfigFieldsSchema()["name"],
 						"enabled":           modelConfigFieldsSchema()["enabled"],
-						"api_key":           modelConfigFieldsSchema()["api_key"],
 						"custom_api_url":    modelConfigFieldsSchema()["custom_api_url"],
 						"custom_model_name": modelConfigFieldsSchema()["custom_model_name"],
 						"reasoning_effort":  modelConfigFieldsSchema()["reasoning_effort"],
@@ -700,7 +549,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "manage_strategy",
-				Description: "List, create, update, delete, duplicate strategies, or get the default strategy config template. Use this when the user asks to create or edit a strategy template. Prefer passing precise field-level config patches in `config` instead of vague natural-language summaries. IMPORTANT: create only requires `name` — every omitted config field is automatically filled from the default template, so do NOT interrogate the user field by field. Flow: build the config from what the user said, present a one-shot summary (including which values were defaulted), and once the user agrees, call create with confirmed=true.",
+				Description: "List, create, update, delete, duplicate strategies, or get the default strategy config template. Use this when the user asks to create or edit a strategy template. Prefer passing precise field-level config patches in `config` instead of vague natural-language summaries. IMPORTANT: create only requires `name` — every omitted config field is automatically filled from the default template, so do NOT interrogate the user field by field. Flow: build the config from what the user said and call create; the backend sends a confirmation card and nothing is written until the user confirms it.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1125,17 +974,13 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 	case "get_strategies":
 		return a.toolGetStrategies(storeUserID)
 	case "manage_strategy":
-		if !hasApprovedProposalToken(ctx) {
-			if gated, handled := a.maybeGateStrategyWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
-				return gated
-			}
+		if gated, handled := a.maybeGateStrategyWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
+			return gated
 		}
 		return a.toolManageStrategy(storeUserID, tc.Function.Arguments)
 	case "manage_trader":
-		if !hasApprovedProposalToken(ctx) {
-			if gated, handled := a.maybeGateTraderWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
-				return gated
-			}
+		if gated, handled := a.maybeGateTraderWriteTool(ctx, storeUserID, userID, lang, tc.Function.Arguments); handled {
+			return gated
 		}
 		return a.toolManageTrader(storeUserID, tc.Function.Arguments)
 	case "search_stock":
@@ -1751,21 +1596,22 @@ func (a *Agent) toolManageExchangeConfig(storeUserID, argsJSON string) string {
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
 	}
+	// Credentials never travel through the model. The protected Exchange form
+	// is the only writer; this tool only edits non-secret fields and reports a
+	// safe reference plus has_* status.
+	args.APIKey, args.SecretKey, args.Passphrase = "", "", ""
+	args.AsterPrivateKey, args.LighterPrivateKey, args.LighterAPIKeyPrivateKey = "", "", ""
 	action := strings.TrimSpace(args.Action)
 	switch action {
 	case "create":
-		missing := missingRequiredActionSlots("exchange_management", "create", map[string]string{
-			"exchange_type": strings.TrimSpace(args.ExchangeType),
-			"account_name":  strings.TrimSpace(args.AccountName),
-		})
-		if len(missing) > 0 {
-			return fmt.Sprintf(`{"error":"missing required fields for create: %s"}`, strings.Join(missing, ", "))
-		}
 		exchangeType := strings.TrimSpace(args.ExchangeType)
 		if exchangeType == "" {
 			return `{"error":"exchange_type is required for create"}`
 		}
-		enabled := true
+		if strings.TrimSpace(args.AccountName) == "" {
+			return `{"error":"missing required fields for create: account_name"}`
+		}
+		enabled := false
 		testnet := false
 		if args.Testnet != nil {
 			testnet = *args.Testnet
@@ -1817,9 +1663,11 @@ func (a *Agent) toolManageExchangeConfig(storeUserID, argsJSON string) string {
 			return fmt.Sprintf(`{"error":"exchange created but failed to reload: %s"}`, err)
 		}
 		result, _ := json.Marshal(map[string]any{
-			"status":   "ok",
-			"action":   "create",
-			"exchange": safeExchangeForTool(created),
+			"status":              "ok",
+			"action":              "create",
+			"exchange":            safeExchangeForTool(created),
+			"credential_ref":      "exchange:" + created.ID,
+			"credential_required": created.APIKey == "" || created.SecretKey == "",
 		})
 		var payload any
 		if err := json.Unmarshal(result, &payload); err == nil {
@@ -2175,6 +2023,10 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
 	}
+	// Credentials never travel through the model. The protected Model form is
+	// the only writer; this tool only edits non-secret fields and reports a
+	// safe reference plus has_api_key status.
+	args.APIKey = ""
 	if trimmed := strings.TrimSpace(args.CustomAPIURL); trimmed != "" {
 		if err := security.ValidateURL(strings.TrimSuffix(trimmed, "#")); err != nil {
 			return fmt.Sprintf(`{"error":"invalid custom_api_url: %s"}`, err)
@@ -2183,18 +2035,9 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 	action := strings.TrimSpace(args.Action)
 	switch action {
 	case "create":
-		missing := missingRequiredActionSlots("model_management", "create", map[string]string{
-			"provider": strings.TrimSpace(args.Provider),
-		})
-		if len(missing) > 0 {
-			return fmt.Sprintf(`{"error":"missing required fields for create: %s"}`, strings.Join(missing, ", "))
-		}
 		provider := strings.TrimSpace(args.Provider)
 		if provider == "" {
 			return `{"error":"provider is required for create"}`
-		}
-		if strings.TrimSpace(args.APIKey) == "" {
-			return `{"error":"api_key is required for create"}`
 		}
 		modelID := strings.TrimSpace(args.ModelID)
 		if modelID == "" {
@@ -2229,11 +2072,16 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			}
 			modelID = target.ID
 		}
-		// Match the manual settings page: newly created model configs should be
-		// enabled unless the caller explicitly asks to keep them disabled.
-		enabled := true
+		// A model created without a credential stays disabled; the protected
+		// form adds the key and enables it. Reusing an existing row keeps its
+		// stored credential and state.
+		effectiveAPIKey := strings.TrimSpace(args.APIKey)
+		if target != nil && effectiveAPIKey == "" {
+			effectiveAPIKey = strings.TrimSpace(string(target.APIKey))
+		}
+		enabled := target != nil && target.Enabled
 		if args.Enabled != nil {
-			enabled = *args.Enabled
+			enabled = *args.Enabled && effectiveAPIKey != ""
 		}
 		name := strings.TrimSpace(args.Name)
 		if name == "" {
@@ -2274,7 +2122,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 		if err := (modelConfigValidator{
 			provider:        provider,
 			enabled:         enabled,
-			apiKey:          strings.TrimSpace(args.APIKey),
+			apiKey:          effectiveAPIKey,
 			customAPIURL:    customAPIURL,
 			customModelName: customModelName,
 			modelID:         modelID,
@@ -2346,7 +2194,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			provider,
 			name,
 			enabled,
-			strings.TrimSpace(args.APIKey),
+			effectiveAPIKey,
 			customAPIURL,
 			customModelName,
 			reasoningEffort,
@@ -2370,9 +2218,11 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			return fmt.Sprintf(`{"error":"model created but failed to reload: %s"}`, err)
 		}
 		result, _ := json.Marshal(map[string]any{
-			"status": "ok",
-			"action": "create",
-			"model":  safeModelForTool(model),
+			"status":              "ok",
+			"action":              "create",
+			"model":               safeModelForTool(model),
+			"credential_ref":      "model:" + model.ID,
+			"credential_required": model.APIKey == "",
 		})
 		var payload any
 		if err := json.Unmarshal(result, &payload); err == nil {
@@ -2627,131 +2477,10 @@ func (a *Agent) toolManageStrategy(storeUserID, argsJSON string) string {
 			"config": cfg,
 		})
 		return string(payload)
-	case "create":
-		name := strings.TrimSpace(args.Name)
-		if name == "" {
-			return marshalToolError("name is required for create")
-		}
-		if !args.Confirmed {
-			return `{"error":"strategy create requires explicit chat confirmation before execution. Present the strategy config summary to the user and ask them to reply 确认创建; do not claim the strategy was created.","requires_confirmation":true}`
-		}
-		if lockedField, ok := strategyConfigContainsLockedField(args.Config); ok {
-			return marshalToolError(strategyLockedFieldError(lang, lockedField))
-		}
-		if errPayload := strategyConfigUnknownFieldError(args.Config); errPayload != "" {
-			return errPayload
-		}
-		if err := a.ensureUniqueStrategyName(uid, name, ""); err != nil {
-			return marshalToolError(err.Error())
-		}
-		defaultConfig := store.GetDefaultStrategyConfig(strings.TrimSpace(args.Lang))
-		var cfg any = defaultConfig
-		var warnings []string
-		if len(args.Config) > 0 {
-			merged, err := store.MergeStrategyConfig(defaultConfig, args.Config)
-			if err != nil {
-				return marshalToolError("invalid strategy config: " + err.Error())
-			}
-			before := merged
-			merged.ClampLimits()
-			cfgLang := strings.TrimSpace(merged.Language)
-			if cfgLang == "" {
-				cfgLang = lang
-			}
-			warnings = store.StrategyClampWarnings(before, merged, cfgLang)
-			if len(warnings) > 0 && !args.AllowClamped {
-				return marshalToolError(formatRiskControlRefusalPrompt(cfgLang, warnings, riskControlConfirmPhrase(cfgLang)))
-			}
-			cfg = merged
-		}
-		configJSON, err := json.Marshal(cfg)
-		if err != nil {
-			return marshalToolError("failed to serialize strategy config: " + err.Error())
-		}
-		record := &store.Strategy{
-			ID:          fmt.Sprintf("strategy_%d", time.Now().UnixNano()),
-			UserID:      uid,
-			Name:        name,
-			Description: strings.TrimSpace(args.Description),
-			IsDefault:   false,
-			Config:      string(configJSON),
-		}
-		if err := a.store.Strategy().Create(record); err != nil {
-			return marshalToolError("failed to create strategy: " + err.Error())
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"status":   "ok",
-			"action":   "create",
-			"strategy": safeStrategyForTool(record),
-			"warnings": warnings,
-		})
-		return string(payload)
-	case "update":
-		prep, errPayload := a.prepareStrategyUpdate(uid, lang, args)
-		if errPayload != "" {
-			return errPayload
-		}
-		record := &store.Strategy{
-			ID:          prep.existing.ID,
-			UserID:      uid,
-			Name:        prep.name,
-			Description: prep.description,
-			Config:      prep.configJSON,
-		}
-		if err := a.store.Strategy().Update(record); err != nil {
-			return marshalToolError("failed to update strategy: " + err.Error())
-		}
-		updated, err := a.store.Strategy().Get(uid, prep.existing.ID)
-		if err != nil {
-			return marshalToolError("strategy updated but failed to reload: " + err.Error())
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"status":   "ok",
-			"action":   "update",
-			"strategy": safeStrategyForTool(updated),
-			"warnings": prep.warnings,
-		})
-		return string(payload)
-	case "delete":
-		strategyID := strings.TrimSpace(args.StrategyID)
-		if strategyID == "" {
-			return marshalToolError("strategy_id is required for delete")
-		}
-		if err := a.store.Strategy().Delete(uid, strategyID); err != nil {
-			return marshalToolError("failed to delete strategy: " + err.Error())
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"status":      "ok",
-			"action":      "delete",
-			"strategy_id": strategyID,
-		})
-		return string(payload)
-	case "duplicate":
-		sourceID := strings.TrimSpace(args.StrategyID)
-		name := strings.TrimSpace(args.Name)
-		if sourceID == "" {
-			return marshalToolError("strategy_id is required for duplicate")
-		}
-		if name == "" {
-			return marshalToolError("name is required for duplicate")
-		}
-		if err := a.ensureUniqueStrategyName(uid, name, ""); err != nil {
-			return marshalToolError(err.Error())
-		}
-		newID := fmt.Sprintf("strategy_%d", time.Now().UnixNano())
-		if err := a.store.Strategy().Duplicate(uid, sourceID, newID, name); err != nil {
-			return marshalToolError("failed to duplicate strategy: " + err.Error())
-		}
-		created, err := a.store.Strategy().Get(uid, newID)
-		if err != nil {
-			return marshalToolError("strategy duplicated but failed to reload: " + err.Error())
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"status":   "ok",
-			"action":   "duplicate",
-			"strategy": safeStrategyForTool(created),
-		})
-		return string(payload)
+	case "create", "update", "delete", "duplicate":
+		// Strategy writes only happen through the confirmation card so the
+		// config change and the processed state commit in one transaction.
+		return marshalToolError(strings.TrimSpace(args.Action) + " requires a confirmation card; call manage_strategy through the assistant turn and confirm the card")
 	default:
 		return marshalToolError("invalid action")
 	}
@@ -2769,16 +2498,11 @@ func (a *Agent) toolManageTrader(storeUserID, argsJSON string) string {
 	switch strings.TrimSpace(args.Action) {
 	case "list":
 		return a.toolListTraders(storeUserID)
-	case "create":
-		return a.toolCreateTrader(storeUserID, args)
-	case "update":
-		return a.toolUpdateTrader(storeUserID, args)
-	case "delete":
-		return a.toolDeleteTrader(storeUserID, strings.TrimSpace(args.TraderID))
-	case "start":
-		return a.toolStartTrader(storeUserID, strings.TrimSpace(args.TraderID))
-	case "stop":
-		return a.toolStopTrader(storeUserID, strings.TrimSpace(args.TraderID))
+	case "create", "update", "delete", "start", "stop":
+		// Trader writes only happen through the confirmation card; the runtime
+		// actions run inside ConfirmProposal next to the arbitration.
+		return fmt.Sprintf(`{"error":"%s requires a confirmation card; call manage_trader through the assistant turn and confirm the card"}`,
+			strings.TrimSpace(args.Action))
 	default:
 		return `{"error":"invalid action"}`
 	}
@@ -2835,199 +2559,6 @@ func (a *Agent) validateTraderReferences(storeUserID, aiModelID, exchangeID, str
 		exchangeID:  exchangeID,
 		strategyID:  strategyID,
 	}).Validate()
-}
-
-func (a *Agent) toolCreateTrader(storeUserID string, args manageTraderArgs) string {
-	name := strings.TrimSpace(args.Name)
-	if name == "" {
-		return `{"error":"name is required for create"}`
-	}
-	if err := a.ensureUniqueTraderName(storeUserID, name, ""); err != nil {
-		return fmt.Sprintf(`{"error":"%s"}`, err)
-	}
-	if err := a.validateTraderReferences(storeUserID, args.AIModelID, args.ExchangeID, args.StrategyID); err != nil {
-		return fmt.Sprintf(`{"error":"%s"}`, err)
-	}
-	exchangeCfg, err := a.store.Exchange().GetByID(storeUserID, strings.TrimSpace(args.ExchangeID))
-	if err != nil {
-		return fmt.Sprintf(`{"error":"failed to load exchange config: %s"}`, err)
-	}
-	scanInterval := manualTraderScanIntervalMin
-	if args.ScanIntervalMinutes != nil && *args.ScanIntervalMinutes > 0 {
-		scanInterval = *args.ScanIntervalMinutes
-		if scanInterval < manualTraderScanIntervalMin {
-			scanInterval = manualTraderScanIntervalMin
-		}
-		if scanInterval > manualTraderScanIntervalMax {
-			scanInterval = manualTraderScanIntervalMax
-		}
-	}
-	initialBalance, err := traderInitialBalanceFetcher(exchangeCfg, storeUserID)
-	if err != nil {
-		return fmt.Sprintf(`{"error":"failed to auto-read trader initial balance from exchange: %s"}`, err)
-	}
-	isCrossMargin := true
-	if args.IsCrossMargin != nil {
-		isCrossMargin = *args.IsCrossMargin
-	}
-	btcEthLeverage := 10
-	altcoinLeverage := 5
-	overrideBasePrompt := false
-	systemPromptTemplate := "default"
-	exchangeIDShort := strings.TrimSpace(args.ExchangeID)
-	if len(exchangeIDShort) > 8 {
-		exchangeIDShort = exchangeIDShort[:8]
-	}
-	traderID := fmt.Sprintf("%s_%s_%d", exchangeIDShort, strings.TrimSpace(args.AIModelID), time.Now().Unix())
-	record := &store.Trader{
-		ID:                   traderID,
-		UserID:               storeUserID,
-		Name:                 name,
-		AIModelID:            strings.TrimSpace(args.AIModelID),
-		ExchangeID:           strings.TrimSpace(args.ExchangeID),
-		StrategyID:           strings.TrimSpace(args.StrategyID),
-		InitialBalance:       initialBalance,
-		ScanIntervalMinutes:  scanInterval,
-		DesiredState:         store.TraderDesiredStopped,
-		RuntimeStatus:        store.TraderRuntimeStopped,
-		IsCrossMargin:        isCrossMargin,
-		ShowInCompetition:    true,
-		BTCETHLeverage:       btcEthLeverage,
-		AltcoinLeverage:      altcoinLeverage,
-		TradingSymbols:       "",
-		CustomPrompt:         "",
-		OverrideBasePrompt:   overrideBasePrompt,
-		SystemPromptTemplate: systemPromptTemplate,
-	}
-	if err := a.store.Trader().Create(record); err != nil {
-		return fmt.Sprintf(`{"error":"failed to create trader: %s"}`, err)
-	}
-	if a.traderManager != nil {
-		_ = a.traderManager.LoadUserTradersFromStore(a.store, storeUserID)
-	}
-	result, _ := json.Marshal(map[string]any{
-		"status": "ok",
-		"action": "create",
-		"trader": safeTraderForTool(record, record.Running()),
-	})
-	return string(result)
-}
-
-func (a *Agent) toolUpdateTrader(storeUserID string, args manageTraderArgs) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	prep, errPayload := a.prepareTraderUpdate(uid, args)
-	if errPayload != "" {
-		return errPayload
-	}
-	existing := prep.existing
-	record := &store.Trader{
-		ID:                   existing.ID,
-		UserID:               uid,
-		Name:                 existing.Name,
-		AIModelID:            prep.aiModelID,
-		ExchangeID:           prep.exchangeID,
-		StrategyID:           prep.strategyID,
-		InitialBalance:       existing.InitialBalance,
-		ScanIntervalMinutes:  prep.scanIntervalMinutes,
-		IsCrossMargin:        prep.isCrossMargin,
-		ShowInCompetition:    existing.ShowInCompetition,
-		BTCETHLeverage:       existing.BTCETHLeverage,
-		AltcoinLeverage:      existing.AltcoinLeverage,
-		TradingSymbols:       existing.TradingSymbols,
-		CustomPrompt:         existing.CustomPrompt,
-		OverrideBasePrompt:   existing.OverrideBasePrompt,
-		SystemPromptTemplate: existing.SystemPromptTemplate,
-	}
-	if err := a.store.Trader().Update(record); err != nil {
-		return marshalToolError("failed to update trader: " + err.Error())
-	}
-	exchangeRebound := prep.exchangeID != existing.ExchangeID
-	if exchangeRebound {
-		record.InitialBalance = 0
-		if err := a.store.Trader().UpdateInitialBalance(uid, record.ID, 0); err != nil {
-			return marshalToolError("failed to reset the trader initial balance after rebinding the exchange: " + err.Error())
-		}
-	}
-	// Only a trader that actually ran can be reported as blocked by this update;
-	// a restricted or recovering row is not running and keeps its own reason.
-	wasRunning := existing.Running()
-	if a.traderManager != nil {
-		a.traderManager.RemoveTrader(record.ID)
-		if loadErr := a.traderManager.LoadUserTradersFromStore(a.store, uid); loadErr != nil && wasRunning {
-			a.log().Warn("failed to reload trader after update", "trader_id", record.ID, "error", loadErr)
-			_ = a.store.Trader().MarkStopped(uid, record.ID, store.TraderStopReasonRuntimeError+": reload_failed")
-		}
-	}
-	persisted := record
-	if latest, err := a.store.Trader().GetByID(record.ID); err == nil && latest != nil {
-		persisted = latest
-	}
-	payload := map[string]any{
-		"status":                "ok",
-		"action":                "update",
-		"trader":                safeTraderForTool(persisted, persisted.Running()),
-		"initial_balance_reset": exchangeRebound,
-	}
-	if wasRunning && !persisted.Running() {
-		payload["start_blocked"] = true
-		stopReason := persisted.Reason
-		if stopReason == "" {
-			stopReason = persisted.LastStopReason
-		}
-		payload["last_stop_reason"] = stopReason
-		payload["warning"] = fmt.Sprintf("机器人配置已更新，但当前配置未通过启动门禁，已持久化为停止状态：%s", stopReason)
-	}
-	result, _ := json.Marshal(payload)
-	return string(result)
-}
-
-func (a *Agent) toolDeleteTrader(storeUserID, traderID string) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	if _, errPayload := a.prepareTraderDelete(uid, traderID); errPayload != "" {
-		return errPayload
-	}
-	row, err := a.store.Trader().GetByID(traderID)
-	if err != nil || row == nil || row.UserID != uid {
-		return marshalToolError("trader not found")
-	}
-	accountKey := ""
-	if ex, exErr := a.store.Exchange().GetByID(uid, row.ExchangeID); exErr == nil && ex != nil {
-		accountKey = ex.AccountKey
-	}
-	marks := int64(0)
-	if accountKey != "" {
-		if pending, listErr := store.ListStopPending(accountKey); listErr != nil {
-			marks = 1
-		} else {
-			for _, mark := range pending {
-				if mark.UserID == uid && mark.TraderID == traderID {
-					marks++
-				}
-			}
-		}
-	}
-	report, err := a.store.Trader().DeleteTx(uid, traderID, marks)
-	if errors.Is(err, store.ErrResponsibilityPending) {
-		result, _ := json.Marshal(map[string]any{
-			"error":            "responsibility_pending",
-			"message":          "The trader still holds responsibilities that deleting it would drop",
-			"blocking":         report.Reasons(),
-			"responsibilities": report,
-		})
-		return string(result)
-	}
-	if err != nil {
-		return marshalToolError("failed to delete trader: " + err.Error())
-	}
-	if a.traderManager != nil {
-		a.traderManager.RemoveTrader(traderID)
-	}
-	result, _ := json.Marshal(map[string]any{
-		"status":    "ok",
-		"action":    "delete",
-		"trader_id": traderID,
-	})
-	return string(result)
 }
 
 // runStartedTrader runs a started trader and persists runtime_error if Run
@@ -3169,11 +2700,13 @@ func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.P
 	return &live, observed, observedHash
 }
 
-func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
+// startTraderRuntime adopts the last saved strategy version, persists the
+// running state and launches the trader. Only the confirmed proposal path
+// calls it, after the card was authorized.
+func (a *Agent) startTraderRuntime(uid, traderID string) (*preparedTraderStart, string) {
 	prep, errPayload := a.prepareTraderStart(uid, traderID)
 	if errPayload != "" {
-		return errPayload
+		return nil, errPayload
 	}
 	if _, err := a.traderManager.GetTrader(traderID); err == nil {
 		a.traderManager.RemoveTrader(traderID)
@@ -3181,16 +2714,16 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	// An explicit start adopts the last saved strategy version.
 	tr, err := a.traderManager.AdoptUserTraderFromStore(a.store, uid, traderID)
 	if err != nil {
-		return marshalToolError("failed to load trader config: " + err.Error())
+		return nil, marshalToolError("failed to load trader config: " + err.Error())
 	}
 	if tr == nil {
 		if loadErr := a.traderManager.GetLoadError(traderID); loadErr != nil {
-			return marshalToolError("failed to load trader: " + loadErr.Error())
+			return nil, marshalToolError("failed to load trader: " + loadErr.Error())
 		}
-		return marshalToolError("failed to get trader: trader is not loaded")
+		return nil, marshalToolError("failed to get trader: trader is not loaded")
 	}
 	if err := a.store.Trader().MarkStartedAdopted(uid, traderID, tr.AdoptedStrategy()); err != nil {
-		return marshalToolError("failed to persist running state: " + err.Error())
+		return nil, marshalToolError("failed to persist running state: " + err.Error())
 	}
 	if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
 		tr.SetRunBatch(row.RunID)
@@ -3198,71 +2731,7 @@ func (a *Agent) toolStartTrader(storeUserID, traderID string) string {
 	safe.GoNamed("agent-trader-start-"+traderID, func() {
 		a.runStartedTrader(uid, traderID, tr.Run)
 	})
-	payload := map[string]any{
-		"status":    "ok",
-		"action":    "start",
-		"trader_id": traderID,
-		"message":   "Trader started",
-	}
-	if len(prep.gate.Notices) > 0 {
-		payload["warnings"] = prep.gate.Notices
-	}
-	result, _ := json.Marshal(payload)
-	return string(result)
-}
-
-func (a *Agent) toolStopTrader(storeUserID, traderID string) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	if a.store == nil || a.traderManager == nil {
-		return marshalToolError("trader manager unavailable")
-	}
-	// The agent stop uses the same deterministic orchestration and contract as
-	// the API: freeze, mark, one intent+epoch transaction, clear, signal.
-	op, err := a.traderManager.StopTrader(a.store, uid, traderID, manager.StopRequest{Reason: store.TraderStopReasonAgent})
-	warning := kernel.InFlightOrderStopWarning(a.agentLanguage())
-	payload := map[string]any{
-		"action":       "stop",
-		"trader_id":    traderID,
-		"operation_id": "",
-		"warning":      warning,
-	}
-	if op != nil {
-		payload["operation_id"] = op.ID
-		payload["run_id"] = op.RunID
-		payload["intent_written"] = op.IntentWritten
-		payload["authority_revoked"] = op.AuthorityRevoked
-		payload["mark_written"] = op.MarkWritten
-	}
-	switch {
-	case errors.Is(err, manager.ErrStopTraderNotFound):
-		return marshalToolError("trader not found or inaccessible")
-	case errors.Is(err, store.ErrStaleRunBatch):
-		payload["status"] = "failed"
-		payload["stop_status"] = store.StopOperationFailed
-		payload["error"] = "the stop names an older run batch; the current batch keeps running"
-		payload["code"] = "STOP_BATCH_CHANGED"
-	case errors.Is(err, manager.ErrStopDBUnconfirmed):
-		status, message := "pending", "the stop intent was not confirmed in the database; retry the same stop"
-		if op != nil && op.Status == store.StopOperationSevere {
-			status, message = "severe", "neither the stop-pending mark nor the database could record the stop; the stop did not take effect"
-		}
-		payload["status"] = status
-		payload["stop_status"] = status
-		payload["error"] = message
-		payload["code"] = "STOP_UNCONFIRMED"
-	case err != nil:
-		return marshalToolError("failed to stop trader: " + err.Error())
-	default:
-		payload["status"] = "ok"
-		payload["stop_status"] = op.Status
-		payload["message"] = "Trader stopped"
-		if op.Reason == store.StopReasonAlreadyStopped {
-			payload["message"] = "Trader already stopped"
-			payload["already_stopped"] = true
-		}
-	}
-	result, _ := json.Marshal(payload)
-	return string(result)
+	return prep, ""
 }
 
 func (a *Agent) toolGetPreferences(userID int64) string {
@@ -3938,6 +3407,8 @@ func strategyConfigContainsLockedField(config map[string]any) (string, bool) {
 
 // strategyConfigUnknownFieldError 模型给出的策略配置里有策略不认识的字段时返回错误。
 // MergeStrategyConfig 对不认识的键静默丢弃，不拦就会回复「已更新」而实际什么都没改。
+const unsupportedStrategyFieldPrefix = "unsupported strategy config field: "
+
 func strategyConfigUnknownFieldError(config map[string]any) string {
 	field, ok := store.FindUnknownStrategyConfigField(config)
 	if !ok {
@@ -4174,13 +3645,6 @@ func (a *Agent) toolGetCandidateCoins(storeUserID string, userID int64, argsJSON
 
 	traderID := strings.TrimSpace(args.TraderID)
 	strategyID := strings.TrimSpace(args.StrategyID)
-	state := a.getExecutionState(userID)
-	if traderID == "" && state.CurrentReferences != nil && state.CurrentReferences.Trader != nil {
-		traderID = strings.TrimSpace(state.CurrentReferences.Trader.ID)
-	}
-	if strategyID == "" && state.CurrentReferences != nil && state.CurrentReferences.Strategy != nil {
-		strategyID = strings.TrimSpace(state.CurrentReferences.Strategy.ID)
-	}
 
 	if traderID != "" {
 		return a.toolGetCandidateCoinsForTrader(storeUserID, traderID)

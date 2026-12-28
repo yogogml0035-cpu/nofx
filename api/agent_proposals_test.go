@@ -19,6 +19,7 @@ import (
 type apiScriptedAIClient struct {
 	fullResponses []*mcp.LLMResponse
 	fullCalls     int
+	fullRequests  []*mcp.Request
 }
 
 func (c *apiScriptedAIClient) SetAPIKey(string, string, string) {}
@@ -35,7 +36,8 @@ func (c *apiScriptedAIClient) CallWithRequestStream(_ *mcp.Request, onChunk func
 	}
 	return "ok", nil
 }
-func (c *apiScriptedAIClient) CallWithRequestFull(*mcp.Request) (*mcp.LLMResponse, error) {
+func (c *apiScriptedAIClient) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
+	c.fullRequests = append(c.fullRequests, req)
 	idx := c.fullCalls
 	c.fullCalls++
 	if idx < len(c.fullResponses) {
@@ -46,7 +48,6 @@ func (c *apiScriptedAIClient) CallWithRequestFull(*mcp.Request) (*mcp.LLMRespons
 
 func newAgentProposalAPITestEnv(t *testing.T) (*Server, *agent.Agent, string, string) {
 	t.Helper()
-	t.Setenv("NOFX_AGENT_V2", "1")
 	srv, tokenA, tokenB := newWorkspaceAPITestEnv(t)
 
 	require.NoError(t, srv.store.GormDB().Model(&store.Exchange{}).Where("id = ?", "ex-user-a").
@@ -85,7 +86,7 @@ func newAgentProposalAPITestEnv(t *testing.T) (*Server, *agent.Agent, string, st
 
 func triggerProposalViaTurn(t *testing.T, ag *agent.Agent, toolName, argsJSON string) agent.ActionProposal {
 	t.Helper()
-	ag.SetAIClient(&apiScriptedAIClient{
+	client := &apiScriptedAIClient{
 		fullResponses: []*mcp.LLMResponse{
 			{ToolCalls: []mcp.ToolCall{{
 				ID:   "call_api_1",
@@ -97,10 +98,12 @@ func triggerProposalViaTurn(t *testing.T, ag *agent.Agent, toolName, argsJSON st
 			}}},
 			{Content: "已发送确认卡片，请点击确认。"},
 		},
-	})
+	}
+	ag.SetAIClient(client)
 
 	var found *agent.ActionProposal
-	_, err := ag.HandleMessageStreamForStoreUser(context.Background(), "user-a", agent.SessionUserIDFromKey("user-a"), "帮我改策略", func(event, data string) {
+	reply, err := ag.HandleMessageStreamForStoreUser(context.Background(), "user-a", agent.SessionUserIDFromKey("user-a"), "帮我改策略", func(event, data string) {
+		t.Logf("turn event %s: %s", event, data)
 		if event == agent.StreamEventActionProposal {
 			var p agent.ActionProposal
 			require.NoError(t, json.Unmarshal([]byte(data), &p), "action_proposal payload must decode cleanly: %s", data)
@@ -108,6 +111,14 @@ func triggerProposalViaTurn(t *testing.T, ag *agent.Agent, toolName, argsJSON st
 		}
 	})
 	require.NoError(t, err)
+	t.Logf("turn reply: %s", reply)
+	for _, req := range client.fullRequests {
+		for _, m := range req.Messages {
+			if m.Role == "tool" {
+				t.Logf("tool result %s: %s", m.ToolCallID, m.Content)
+			}
+		}
+	}
 	require.NotNil(t, found, "expected action_proposal event")
 	return *found
 }
@@ -134,9 +145,10 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndWireContract(t *testing
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenB, `{"option":"confirm"}`)
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	// AC-06: another user's card is indistinguishable from a missing one.
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/cancel", tokenB, `{}`)
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/prop_does_not_exist/confirm", tokenA, `{}`)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -156,8 +168,15 @@ func TestAgentProposalEndpoints_AuthIsolationLifecycleAndWireContract(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, 12, cfgAfter.RiskControl.BTCETHMaxLeverage)
 
+	// AC-02/AC-03: a repeated confirm returns the original result and
+	// operation id instead of a conflict.
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/proposals/"+prop.ProposalID+"/confirm", tokenA, `{"option":"confirm"}`)
-	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var repeatRes agent.ProposalExecutionResult
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &repeatRes))
+	assert.True(t, repeatRes.AlreadyProcessed)
+	assert.Equal(t, execRes.OperationID, repeatRes.OperationID)
+	assert.Equal(t, execRes.ProcessedAt, repeatRes.ProcessedAt)
 
 	propCancel := triggerProposalViaTurn(t, ag, "manage_strategy",
 		`{"action":"delete","strategy_id":"strat-user-a-unused"}`)

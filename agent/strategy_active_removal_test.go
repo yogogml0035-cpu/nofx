@@ -38,8 +38,6 @@ func assertManageStrategyHasNoActivate(t *testing.T, label string, tool *mcp.Too
 
 func TestManageStrategySchemaOmitsActivate(t *testing.T) {
 	assertManageStrategyHasNoActivate(t, "full buildAgentTools", findToolForTest(buildAgentTools(), "manage_strategy"))
-	assertManageStrategyHasNoActivate(t, "compact plannerToolsForText", findToolForTest(plannerToolsForText("列出我的策略"), "manage_strategy"))
-	assertManageStrategyHasNoActivate(t, "mutation plannerToolsForText", findToolForTest(plannerToolsForText("创建一个策略"), "manage_strategy"))
 }
 
 func TestManageStrategyRejectsActivateAction(t *testing.T) {
@@ -100,18 +98,9 @@ func TestStrategyToolOutputOmitsIsActiveAndDeletesLegacyActive(t *testing.T) {
 		t.Fatalf("get_strategies must keep is_default, got: %s", listResp)
 	}
 
-	fastPath := formatReadFastPathResponse("en", "get_strategies", listResp)
-	if strings.Contains(fastPath, "(active") {
-		t.Fatalf("formatReadFastPathResponse must not display active tag, got: %s", fastPath)
-	}
-
-	delResp := a.toolManageStrategy("default", `{"action":"delete","strategy_id":"strat-legacy"}`)
-	var delParsed map[string]any
-	if err := json.Unmarshal([]byte(delResp), &delParsed); err != nil {
-		t.Fatalf("unmarshal delete resp %q: %v", delResp, err)
-	}
-	if delParsed["status"] != "ok" {
-		t.Fatalf("expected delete of legacy active strategy to succeed, got: %s", delResp)
+	_, delRes, delResp := confirmToolWrite(t, a, "default", 7, "zh", "manage_strategy", `{"action":"delete","strategy_id":"strat-legacy"}`)
+	if delRes.Status != ProposalStatusConfirmed {
+		t.Fatalf("expected confirmed delete of legacy active strategy to succeed, got: %s / %+v", delResp, delRes)
 	}
 
 	remaining, err := st.Strategy().List("default")
@@ -123,37 +112,8 @@ func TestStrategyToolOutputOmitsIsActiveAndDeletesLegacyActive(t *testing.T) {
 	}
 }
 
-func TestStrategySkillAndDAGAndPromptsHaveNoActivate(t *testing.T) {
-	mgmt, ok := getSkillDefinition("strategy_management")
-	if !ok {
-		t.Fatal("expected strategy_management skill definition")
-	}
-	if _, exists := mgmt.Actions["activate"]; exists {
-		t.Fatal("strategy_management.json must not define activate action")
-	}
-	if _, exists := mgmt.ToolMapping["activate"]; exists {
-		t.Fatal("strategy_management.json must not map activate tool")
-	}
-	if strings.Contains(mgmt.Description, "激活") {
-		t.Fatalf("strategy_management description must not mention 激活: %s", mgmt.Description)
-	}
-
-	diag, ok := getSkillDefinition("strategy_diagnosis")
-	if !ok {
-		t.Fatal("expected strategy_diagnosis skill definition")
-	}
-	if strings.Contains(diag.Description, "激活") {
-		t.Fatalf("strategy_diagnosis description must not mention 激活: %s", diag.Description)
-	}
-
-	if _, exists := getSkillDAG("strategy_management", "activate"); exists {
-		t.Fatal("skillDAGRegistry must not register strategy_management:activate")
-	}
-
-	if task, ok := classifyWorkflowTask("激活我的策略"); ok && task.Action == "activate" {
-		t.Fatalf("classifyWorkflowTask must not classify strategy activate action: %+v", task)
-	}
-
+// 策略激活已删除：系统提示词不得再向模型宣传这个动作
+func TestSystemPromptsDoNotAdvertiseStrategyActivation(t *testing.T) {
 	a := New(nil, nil, DefaultConfig(), slog.Default())
 	zhPrompt := a.buildSystemPrompt("zh")
 	if strings.Contains(zhPrompt, "激活策略") || strings.Contains(zhPrompt, "删除、激活") {

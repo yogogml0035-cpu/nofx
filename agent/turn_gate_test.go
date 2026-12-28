@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"nofx/store"
 )
 
 func runPreparedTurn(ctx context.Context, a *Agent, storeUserID string, req *ChatRequest, onEvent func(event, data string)) (string, error) {
@@ -31,10 +33,12 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 		"manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
 	require.Len(t, confirmTargets, 1)
 	for _, m := range []struct{ user, id string }{
-		{"user-a", "model-user-a"}, {"user-a", "model-user-a-2"}, {"user-b", "model-user-b"},
+		{"user-a", "model-user-a"}, {"user-b", "model-user-b"},
 	} {
 		require.NoError(t, env.store.AIModel().Delete(m.user, m.id))
 	}
+	// An id that was never seeded only matters when it exists.
+	_ = env.store.AIModel().Delete("user-a", "model-user-a-2")
 	a.SetAIClient(nil)
 	models, err := env.store.AIModel().List("user-a")
 	require.NoError(t, err)
@@ -47,7 +51,9 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 
 	t.Run("proposal text confirm resolves without a model", func(t *testing.T) {
 		var resolvedPayload string
-		_, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: "确认", Lang: "zh"}, func(event, data string) {
+		// Two cards are pending, so a bare "确认" is ambiguous (AC-06) and
+		// re-displays a card; the explicit id form resolves without a model.
+		_, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: "确认 " + confirmTargets[0].ProposalID, Lang: "zh"}, func(event, data string) {
 			if event == StreamEventActionProposalResolved {
 				resolvedPayload = data
 			}
@@ -61,10 +67,10 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 	t.Run("proposal text cancel resolves without a model", func(t *testing.T) {
 		_, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: "取消", Lang: "zh"}, nil)
 		require.NoError(t, err)
-		cancelled, ok := a.ensureProposals().Get(cancelTargets[0].ProposalID)
+		cancelled, ok := a.ensureProposals().Get(context.Background(), "user-a", cancelTargets[0].ProposalID)
 		require.True(t, ok)
 		assert.Equal(t, ProposalStatusCancelled, cancelled.Status)
-		pending, ok := a.ensureProposals().LatestPendingForUser("user-a", userID)
+		pending, ok := a.ensureProposals().LatestPendingForUser(context.Background(), "user-a", store.AgentTaskChannelWeb, 0)
 		assert.False(t, ok, "no proposal may stay pending after cancel, got %+v", pending)
 	})
 
@@ -85,14 +91,19 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 
 	t.Run("[lang:zh] /clear clears memory and pending proposals", func(t *testing.T) {
 		a.history.Add(userID, "user", "清除前的消息")
-		a.ensureProposals().Create("user-a", userID, "zh", "manage_strategy", "{}", "strat-a1", ActionProposal{
+		_, err := a.ensureProposals().Create(context.Background(), "user-a", proposalMeta{
+			ObjectType: "strategy", ObjectID: "strat-a1", ObjectVersion: 1,
+			ToolName: "manage_strategy", ArgsJSON: `{"action":"update","strategy_id":"strat-a1"}`, Lang: "zh",
+		}, ActionProposal{
 			ActionKind: ProposalActionStrategyUpdate, Title: "Pending", Summary: "Pending",
+			Options: defaultConfirmCancelOptions("zh", "primary"),
 		})
+		require.NoError(t, err)
 		reply, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: "[lang:zh] /clear"}, nil)
 		require.NoError(t, err)
 		assert.Equal(t, "🧹 对话记忆已清除。", reply, "the zh prefix must be honoured")
 		assert.Empty(t, a.history.Get(userID))
-		_, pending := a.ensureProposals().LatestPendingForUser("user-a", userID)
+		_, pending := a.ensureProposals().LatestPendingForUser(context.Background(), "user-a", store.AgentTaskChannelWeb, 0)
 		assert.False(t, pending, "/clear must cancel pending proposals")
 	})
 }
