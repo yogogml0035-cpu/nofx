@@ -140,12 +140,15 @@ export interface ProposalOption {
 export interface ActionProposal {
   proposal_id: string
   action_kind:
+    | 'strategy.create'
     | 'strategy.update'
     | 'strategy.delete'
+    | 'trader.create'
     | 'trader.update'
     | 'trader.start'
     | 'trader.stop'
     | 'trader.delete'
+    | 'trade.execute'
     | string
   title: string
   summary: string
@@ -155,6 +158,16 @@ export interface ActionProposal {
   options: ProposalOption[]
   expires_at: string
   status: ProposalStatus
+  // Present on every server card; absent on cards cached before this contract.
+  channel?: string
+  session_generation?: number
+  task_id?: string
+  object_type?: string
+  object_id?: string
+  object_version?: number
+  risk?: string
+  data_reliability?: string
+  parameter_digest?: string
 }
 
 export interface ProposalExecutionResult {

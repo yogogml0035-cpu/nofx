@@ -1,4 +1,5 @@
 import type {
+  ActionProposal,
   AgentToolCallTrace,
   MessageActionProposal,
   WorkspaceFocusContext,
@@ -65,6 +66,7 @@ export interface AgentSessionResponse {
   session_version: number
   channel: string
   tasks: AgentTaskSummary[]
+  pending_proposals?: ActionProposal[]
 }
 
 export interface AgentTaskEvent {
