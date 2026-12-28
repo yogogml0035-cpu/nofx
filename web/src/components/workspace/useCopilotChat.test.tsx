@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { AgentApiError } from '../../lib/api/agent'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import type {
+  ActionProposal,
   AIModel,
   AskNofxiPayload,
   MessageActionProposal,
@@ -128,10 +129,45 @@ function seedProposal(proposal: MessageActionProposal) {
   })
 }
 
+function wireProposal(
+  proposalId: string,
+  overrides: Partial<ActionProposal> = {}
+): ActionProposal {
+  return {
+    proposal_id: proposalId,
+    action_kind: 'strategy.update',
+    title: `Confirm strategy update: ${proposalId}`,
+    summary: 'Update 1 field.',
+    diff: [],
+    affected_traders: [],
+    options: [
+      { key: 'confirm', label: 'Confirm', style: 'primary' },
+      { key: 'cancel', label: 'Cancel', style: 'secondary' },
+    ],
+    expires_at: '2099-01-01T00:05:00Z',
+    status: 'pending',
+    channel: 'web',
+    session_generation: 1,
+    task_id: 'task-1',
+    object_type: 'strategy',
+    object_id: 'strat-1',
+    object_version: 2,
+    risk: 'medium',
+    ...overrides,
+  }
+}
+
 function firstProposal(): MessageActionProposal {
   const proposal = useAgentChatStore.getState().messages[0]?.proposals?.[0]
   if (!proposal) throw new Error('proposal missing')
   return proposal
+}
+
+function proposalsById(proposalId: string): MessageActionProposal[] {
+  return useAgentChatStore
+    .getState()
+    .messages.flatMap((message) => message.proposals ?? [])
+    .filter((proposal) => proposal.proposal_id === proposalId)
 }
 
 beforeEach(() => {
@@ -279,6 +315,83 @@ describe('useCopilotChat proposal resolution', () => {
         'This confirmation proposal has already been resolved.',
     })
     expect(firstProposal().stale).toBeUndefined()
+  })
+
+  it('restores pending proposals from the session by proposal_id without duplicates or execution', async () => {
+    localStorage.setItem(
+      'nofxi-agent-chat:u-1',
+      JSON.stringify([
+        {
+          id: 'bot-proposal',
+          role: 'bot',
+          text: 'Confirm the change.',
+          time: '12:00',
+          proposals: [proposalFixture({ proposal_id: 'prop_1' })],
+        },
+      ])
+    )
+    vi.mocked(api.getAgentSession).mockResolvedValueOnce({
+      session_version: 1,
+      channel: 'web',
+      tasks: [],
+      pending_proposals: [
+        wireProposal('prop_1', { title: 'Refreshed prop_1' }),
+        wireProposal('prop_2', { title: 'New prop_2' }),
+      ],
+    })
+
+    renderChat()
+
+    await waitFor(() => {
+      expect(proposalsById('prop_1')).toHaveLength(1)
+      expect(proposalsById('prop_2')).toHaveLength(1)
+    })
+    expect(proposalsById('prop_1')[0]).toMatchObject({
+      proposal_id: 'prop_1',
+      title: 'Refreshed prop_1',
+      object_version: 2,
+    })
+    expect(proposalsById('prop_2')[0]).toMatchObject({
+      proposal_id: 'prop_2',
+      status: 'pending',
+    })
+    expect(api.confirmAgentProposal).not.toHaveBeenCalled()
+    expect(api.cancelAgentProposal).not.toHaveBeenCalled()
+  })
+
+  it('re-displays the refreshed card from a 409 PROPOSAL_STALE body', async () => {
+    const { result } = renderChat()
+    const proposal = proposalFixture()
+    seedProposal(proposal)
+    const refreshed = wireProposal('prop_2', {
+      title: 'Confirm strategy update: Momentum v2',
+      object_version: 8,
+    })
+    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
+      new AgentApiError(
+        'action proposal no longer matches the current object; review the refreshed card and confirm again',
+        409,
+        'PROPOSAL_STALE',
+        refreshed
+      )
+    )
+
+    await act(async () => {
+      await result.current.handleResolveProposal(proposal, proposal.options[0])
+    })
+
+    expect(proposalsById('prop_1')).toHaveLength(1)
+    expect(proposalsById('prop_1')[0]).toMatchObject({
+      status: 'superseded',
+      stale: true,
+    })
+    expect(proposalsById('prop_2')).toHaveLength(1)
+    expect(proposalsById('prop_2')[0]).toMatchObject({
+      proposal_id: 'prop_2',
+      status: 'pending',
+      title: 'Confirm strategy update: Momentum v2',
+      object_version: 8,
+    })
   })
 })
 
