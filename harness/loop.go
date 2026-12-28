@@ -33,6 +33,10 @@ type LoopConfig struct {
 	Tools      []mcp.Tool
 	ToolChoice string
 	Caller     ModelCaller
+	// OutputBudget is the per-request output cap the backend approved. It is
+	// forwarded to a remote Harness so the model's own ceiling is not mistaken
+	// for a budget mismatch.
+	OutputBudget int
 	// ExecuteTool may be called concurrently for parallel-safe tools; it must
 	// be safe for concurrent use.
 	ExecuteTool  func(ctx context.Context, round int, call mcp.ToolCall) (payload string, trace ToolTrace)

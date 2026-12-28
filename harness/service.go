@@ -429,6 +429,7 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	// timeout, cancel). Bookkeeping must still commit the proven outcome, so it
 	// uses a context that is not cancelled with the request.
 	bookkeeping := context.WithoutCancel(ctx)
+	started := time.Now()
 	result, err := s.backend.ExecuteTool(ctx, task.Role, req)
 	if err != nil {
 		call.State = ToolCallUnknown
@@ -438,7 +439,11 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
 		_, _ = s.store.AppendEvent(bookkeeping, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
-			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": redactErrorText(err)}),
+			Payload: mustJSON(map[string]any{
+				"call_id": req.CallID, "name": req.Name, "args": string(req.Params),
+				"state": string(ToolCallUnknown), "reason": redactErrorText(err),
+				"duration_ms": time.Since(started).Milliseconds(),
+			}),
 		})
 		return ToolResult{}, false, fmt.Errorf("%w: %s", ErrAcceptanceUnknown, redactErrorText(err))
 	}
@@ -450,7 +455,11 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
 		_, _ = s.store.AppendEvent(bookkeeping, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
-			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": "credential_detected"}),
+			Payload: mustJSON(map[string]any{
+				"call_id": req.CallID, "name": req.Name, "args": string(req.Params),
+				"state": string(ToolCallUnknown), "reason": "credential_detected",
+				"duration_ms": time.Since(started).Milliseconds(),
+			}),
 		})
 		return ToolResult{}, false, &CredentialDetectedError{Kinds: scan.Kinds}
 	}
@@ -468,7 +477,12 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	}
 	_, _ = s.store.AppendEvent(bookkeeping, Event{
 		TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
-		Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallCompleted), "ok": result.OK}),
+		Payload: mustJSON(map[string]any{
+			"call_id": req.CallID, "name": req.Name, "args": string(req.Params),
+			"state": string(ToolCallCompleted), "ok": result.OK,
+			"result": capToolResult(string(result.Payload), maxToolResultBytes),
+			"duration_ms": time.Since(started).Milliseconds(),
+		}),
 	})
 	return result, false, nil
 }
@@ -506,8 +520,12 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}, now); err != nil {
 		return StepResult{}, err
 	}
+	outputBudget := task.Budget.MaxTotalTokens
+	if task.Budget.OutputBudget > 0 {
+		outputBudget = task.Budget.OutputBudget
+	}
 	if s.caller == nil && s.newCaller != nil {
-		if err := checkProcessOutputBudget(task.Budget.MaxTotalTokens); err != nil {
+		if err := checkProcessOutputBudget(outputBudget); err != nil {
 			return StepResult{}, err
 		}
 	}
@@ -515,7 +533,7 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	if err != nil {
 		return StepResult{}, err
 	}
-	if err := checkCallerOutputBudget(caller, task.Budget.MaxTotalTokens); err != nil {
+	if err := checkCallerOutputBudget(caller, outputBudget); err != nil {
 		return StepResult{}, err
 	}
 

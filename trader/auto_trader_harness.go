@@ -62,46 +62,11 @@ func removeHarnessBinding(taskID string) {
 type localHarnessBackend struct{}
 
 func (b *localHarnessBackend) ExecuteTool(ctx context.Context, _ harness.TaskRole, req harness.ToolRequest) (harness.ToolResult, error) {
-	binding := lookupHarnessBinding(req.TaskID)
-	if binding == nil {
-		return harness.ToolResult{}, harness.ErrTaskNotFound
-	}
-	call := mcp.ToolCall{
-		ID: req.CallID, Type: "function",
-		Function: mcp.ToolCallFunction{Name: req.Name, Arguments: string(req.Params)},
-	}
-	payload, trace := binding.config.ExecuteTool(ctx, 1, call)
-	if trace.Error != "" {
-		return harness.ToolResult{CallID: req.CallID, OK: false, Error: trace.Error}, nil
-	}
-	if !json.Valid([]byte(payload)) {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return harness.ToolResult{}, err
-		}
-		payload = string(encoded)
-	}
-	return harness.ToolResult{CallID: req.CallID, OK: true, Payload: json.RawMessage(payload)}, nil
+	return ExecuteHarnessTool(ctx, req)
 }
 
-func (b *localHarnessBackend) IssueCredential(_ context.Context, _ harness.TaskRole, req harness.CredentialRequest) (harness.Credential, error) {
-	binding := lookupHarnessBinding(req.TaskID)
-	if binding == nil {
-		return harness.Credential{}, harness.ErrTaskNotFound
-	}
-	client := binding.trader.currentAIClient()
-	embedder, ok := client.(mcp.ClientEmbedder)
-	if !ok {
-		return harness.Credential{}, errors.New("trader model client has no base client")
-	}
-	base := embedder.BaseClient()
-	if base == nil {
-		return harness.Credential{}, errors.New("trader model client is nil")
-	}
-	return harness.Credential{
-		Provider: base.Provider, Model: base.Model, BaseURL: base.BaseURL, APIKey: base.APIKey,
-		Protocol: base.Cfg.Protocol, ExpiresAt: time.Now().Add(10 * time.Minute),
-	}, nil
+func (b *localHarnessBackend) IssueCredential(ctx context.Context, _ harness.TaskRole, req harness.CredentialRequest) (harness.Credential, error) {
+	return IssueHarnessCredential(ctx, req)
 }
 
 func (b *localHarnessBackend) ReturnEvent(context.Context, harness.TaskRole, harness.Event) error {
@@ -173,16 +138,28 @@ func newHarnessClient(at *AutoTrader) (harnessTaskSubmitter, func(), error) {
 	}
 	backend := &localHarnessBackend{}
 	svc, err := harness.NewService(harness.ServiceConfig{
-		Store: st, Backend: backend, Credentials: backend,
-		NewCaller: func(cred harness.Credential, budget harness.Budget) (harness.ModelCaller, error) {
-			return harness.NewMCPModelCaller(cred, mcp.WithMaxTokens(budget.MaxTotalTokens))
-		},
+		Store: st, Backend: backend, Caller: &traderModelCaller{at: at},
 	})
 	if err != nil {
 		_ = st.Close()
 		return nil, nil, err
 	}
 	return &localHarnessClient{service: svc, store: st}, func() { _ = st.Close() }, nil
+}
+
+// traderModelCaller adapts the trader's live model client to the Harness step
+// runner. The in-process fallback uses it so a model reload takes effect on
+// the next task and the existing transport (including test servers) is kept.
+type traderModelCaller struct {
+	at *AutoTrader
+}
+
+func (c *traderModelCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
+	resp, err := c.at.currentAIClient().CallWithRequestFull(req)
+	if err != nil {
+		return nil, harness.ClassifyCallError(err)
+	}
+	return resp, nil
 }
 
 // traderDecisionLoop submits one rendered decision request to the Harness and
@@ -216,9 +193,11 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	registerHarnessBinding(taskID, &harnessTaskBinding{trader: at, config: cfg, cycle: cycle, deadline: deadline})
 	defer removeHarnessBinding(taskID)
 
+	budget := cfg.Budget
+	budget.OutputBudget = cfg.OutputBudget
 	acc, err := l.client.SubmitTask(ctx, harness.AcceptRequest{
 		ProtocolVersion: harness.ProtocolVersion, TaskID: taskID, Attempt: 1, Digest: digest,
-		Role: harness.RoleTrader, Input: raw, Budget: cfg.Budget, Deadline: deadline,
+		Role: harness.RoleTrader, Input: raw, Budget: budget, Deadline: deadline,
 	})
 	if err != nil {
 		return harness.LoopResult{}, err

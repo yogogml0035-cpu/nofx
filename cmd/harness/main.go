@@ -82,7 +82,11 @@ func buildServer(
 		Credentials:     backend,
 		MaxStepAttempts: maxAttempts,
 		NewCaller: func(cred harness.Credential, budget harness.Budget) (harness.ModelCaller, error) {
-			return harness.NewMCPModelCaller(cred, mcp.WithMaxTokens(budget.MaxTotalTokens))
+			output := budget.MaxTotalTokens
+			if budget.OutputBudget > 0 {
+				output = budget.OutputBudget
+			}
+			return harness.NewMCPModelCaller(cred, mcp.WithMaxTokens(output))
 		},
 	})
 	if err != nil {

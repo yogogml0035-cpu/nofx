@@ -7,6 +7,7 @@ import (
 	"nofx/agent"
 	"nofx/harness"
 	"nofx/store"
+	"nofx/trader"
 
 	"github.com/gin-gonic/gin"
 )
@@ -52,9 +53,54 @@ func newAgentTaskHarnessConfig(st *store.Store) HarnessInternalConfig {
 	}
 	tasks := st.AgentTask()
 	return HarnessInternalConfig{
-		Tasks:  &agentTaskHarnessStore{tasks: tasks},
+		Tasks: &roleHarnessTaskStore{
+			assistant: &agentTaskHarnessStore{tasks: tasks},
+			trader:    &traderHarnessTaskStore{},
+		},
 		Events: &agentTaskEventSink{tasks: tasks},
 	}
+}
+
+// traderHarnessTaskStore resolves a normal-trading task from the binding the
+// trader registered before submitting it. The binding is the only proof that
+// the task belongs to a running trader of this backend.
+type traderHarnessTaskStore struct{}
+
+func (s *traderHarnessTaskStore) GetTask(_ context.Context, taskID string) (HarnessTaskRecord, error) {
+	id, err := trader.GetHarnessTask(taskID)
+	if err != nil {
+		return HarnessTaskRecord{}, err
+	}
+	return HarnessTaskRecord{
+		TaskID: id.TaskID, Attempt: id.Attempt, Digest: id.Digest, Role: id.Role,
+		UserID: id.UserID, Channel: id.Channel, Budget: id.Budget, Deadline: id.Deadline,
+		Status: id.Status, CancelRequested: id.CancelRequested, Cleared: id.Cleared,
+		Identity: harness.Identity{Service: harness.ServiceBackend, Subject: id.UserID},
+	}, nil
+}
+
+func (s *traderHarnessTaskStore) PutTask(context.Context, HarnessTaskRecord) error { return nil }
+
+// roleHarnessTaskStore routes assistant tasks to 09's store and normal-trading
+// tasks to the trader binding. A task ID is globally unique, so the first
+// successful lookup wins.
+type roleHarnessTaskStore struct {
+	assistant HarnessTaskStore
+	trader    HarnessTaskStore
+}
+
+func (s *roleHarnessTaskStore) GetTask(ctx context.Context, taskID string) (HarnessTaskRecord, error) {
+	if rec, err := s.trader.GetTask(ctx, taskID); err == nil {
+		return rec, nil
+	}
+	return s.assistant.GetTask(ctx, taskID)
+}
+
+func (s *roleHarnessTaskStore) PutTask(ctx context.Context, rec HarnessTaskRecord) error {
+	if rec.Role == harness.RoleTrader {
+		return s.trader.PutTask(ctx, rec)
+	}
+	return s.assistant.PutTask(ctx, rec)
 }
 
 type agentTaskHarnessStore struct {

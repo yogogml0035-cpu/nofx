@@ -452,6 +452,7 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 		Tools:      toolDefs,
 		ToolChoice: "auto",
 		Caller:     mcpClient,
+		OutputBudget: promptBudget.OutputBudget,
 		Summarize:  summarizeToolOutput,
 		ExecuteTool: func(ctx context.Context, round int, call mcp.ToolCall) (string, harness.ToolTrace) {
 			payload, entry := registry.Execute(ctx, round, call)

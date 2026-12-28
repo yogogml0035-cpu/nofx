@@ -151,6 +151,7 @@ func TestModelReloadKeepsTheStrategyVersion(t *testing.T) {
 	require.NotEqual(t, before, at.ModelRevision(), "the model revision follows the reload")
 	require.Equal(t, store.RunStrategyRef{ID: "strategy-reload", Version: 1}, at.AdoptedStrategy())
 
+	at.cycleNumber++ // the next cycle is a new schedule registration
 	useUpstream(t, at, srv)
 	_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)

@@ -70,6 +70,7 @@ func (s *ownershipStub) PartialCloseStatus(symbol, side string) (types.PartialCl
 	return types.PartialCloseStatus{Supported: true}, nil
 }
 
+
 func (s *ownershipStub) ClosePartial(req types.PartialCloseRequest) (types.PartialCloseResult, error) {
 	s.partialCloses = append(s.partialCloses, req)
 	return types.PartialCloseResult{}, nil

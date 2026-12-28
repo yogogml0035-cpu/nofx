@@ -13,6 +13,11 @@ type Budget struct {
 	MaxToolCalls   int
 	MaxTotalTokens int
 	WallTimeout    time.Duration
+	// OutputBudget is the per-request output cap the backend approved. It is
+	// zero when the caller uses MaxTotalTokens as the output cap. A model whose
+	// own ceiling is lower than the total budget is a legitimate smaller cap,
+	// not a mismatch.
+	OutputBudget int
 }
 
 // BudgetUsage is the persisted consumption charged against a Budget.

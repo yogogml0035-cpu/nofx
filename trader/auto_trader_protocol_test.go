@@ -3,6 +3,7 @@ package trader
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -132,7 +133,7 @@ func TestNewAutoTraderSpeaksTheConfiguredProtocol(t *testing.T) {
 			srv, rec := newProtocolUpstream(t)
 			cfg := protocolStrategyConfig()
 			at, err := NewAutoTrader(AutoTraderConfig{
-				ID: "trader-protocol", Name: "trader-protocol", AIModel: "openai",
+				ID: "trader-protocol-" + strings.ToLower(tc.name), Name: "trader-protocol", AIModel: "openai",
 				Exchange: "gate", GateAPIKey: "k", GateSecretKey: "s",
 				CustomAPIKey: "sk-test", CustomAPIURL: srv.URL, CustomModelName: "gpt-test",
 				APIProtocol: tc.protocol, ContextWindow: 128_000, MaxOutputTokens: 32_000,
@@ -140,6 +141,7 @@ func TestNewAutoTraderSpeaksTheConfiguredProtocol(t *testing.T) {
 			}, nil, "user-1")
 			require.NoError(t, err)
 			require.Equal(t, tc.protocol, at.AIProtocol())
+			at.cycleNumber++ // one cycle per subtest, so the schedule key differs
 
 			useUpstream(t, at, srv)
 			_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
