@@ -1139,6 +1139,7 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 	switch {
 	case preSendFailure != nil:
 		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, preSendFailure.reason())
+		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
 		payloadErr = preSendFailure.Cause
 	case dispatchErr != nil && (errors.Is(dispatchErr, types.ErrCloseIncomplete) || manualLooksCloseIncomplete(dispatchErr)):
 		_ = e.agent.store.ExecutionIntent().MarkSent(intent.ID, current.ExchangeOrderID)

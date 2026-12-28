@@ -725,6 +725,59 @@ func TestUHTA24AC04EquityTiersAndConfirmTimeEquityRecheck(t *testing.T) {
 	})
 }
 
+// AC-05: a manual close made after the confirm-time check but before the send
+// edge must terminate the old authorization with zero new close orders. The
+// intent is recorded as not_sent and a retry can never resend it.
+func TestUHTA24AC05SecondCheckTerminatesChangedPositionWithoutClose(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-second-check", "455", 1000)
+	adapter.setPositions([]map[string]interface{}{
+		{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.25, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
+	})
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"close_long","exchange_id":"ex-second-check","symbol":"ETHUSDT","quantity":0}`)
+	row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+	require.NoError(t, err)
+	var spec manualTradeSpec
+	require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &spec))
+
+	originalHook := manualTradeBeforeSendCheckHook
+	t.Cleanup(func() { manualTradeBeforeSendCheckHook = originalHook })
+	var fired bool
+	manualTradeBeforeSendCheckHook = func() {
+		if fired {
+			return
+		}
+		fired = true
+		adapter.setPositions(nil)
+	}
+
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err, "the deterministic confirm should report a business stop honestly")
+	assert.True(t, fired)
+	assert.Equal(t, store.IntentStageNotSent, res.Stage, "the pre-send check must leave intent not_sent")
+	_, closeLong, closeShort, _, _, _ := adapter.counts()
+	assert.Zero(t, closeLong+closeShort, "a changed position must not receive a new close order")
+	assert.Contains(t, res.Message, "未发送")
+
+	intent, err := env.store.ExecutionIntent().GetByAccountAction(spec.AccountKey, res.OperationID)
+	require.NoError(t, err)
+	require.NotNil(t, intent)
+	assert.Equal(t, store.IntentStageNotSent, intent.Stage)
+
+	lifecycle, err := env.store.PositionManagement().GetLifecycle(spec.LifecycleID)
+	require.NoError(t, err)
+	require.NotNil(t, lifecycle)
+	assert.NotZero(t, lifecycle.EndAt, "the invalidated lifecycle must be closed honestly")
+
+	again, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, res.OperationID, again.OperationID)
+	assert.Equal(t, store.IntentStageNotSent, again.Stage)
+	_, closeLong, closeShort, _, _, _ = adapter.counts()
+	assert.Zero(t, closeLong+closeShort, "retry after a stopped send must not create a close order")
+}
+
 func jsonUnmarshalString(raw string, target any) error {
 	return json.Unmarshal([]byte(raw), target)
 }
