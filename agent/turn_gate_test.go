@@ -33,10 +33,12 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 		"manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
 	require.Len(t, confirmTargets, 1)
 	for _, m := range []struct{ user, id string }{
-		{"user-a", "model-user-a"}, {"user-a", "model-user-a-2"}, {"user-b", "model-user-b"},
+		{"user-a", "model-user-a"}, {"user-b", "model-user-b"},
 	} {
 		require.NoError(t, env.store.AIModel().Delete(m.user, m.id))
 	}
+	// An id that was never seeded only matters when it exists.
+	_ = env.store.AIModel().Delete("user-a", "model-user-a-2")
 	a.SetAIClient(nil)
 	models, err := env.store.AIModel().List("user-a")
 	require.NoError(t, err)

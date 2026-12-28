@@ -2,18 +2,12 @@ package agent
 
 import (
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 )
 
 func TestAIServiceFailureHighlightsHTMLGatewayResponse(t *testing.T) {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-
-	msg, err := a.aiServiceFailure("zh", errors.New("fail to parse AI server response: failed to parse response: invalid character '<' looking for beginning of value"))
-	if err != nil {
-		t.Fatalf("aiServiceFailure returned error: %v", err)
-	}
+	msg := aiServiceFailureMessage("zh", errors.New("fail to parse AI server response: failed to parse response: invalid character '<' looking for beginning of value"))
 
 	for _, want := range []string{
 		"当前 AI 服务调用失败",
@@ -31,12 +25,7 @@ func TestAIServiceFailureHighlightsHTMLGatewayResponse(t *testing.T) {
 }
 
 func TestAIServiceFailureHighlightsUpstreamEmptyOutputRateLimit(t *testing.T) {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-
-	msg, err := a.aiServiceFailure("zh", errors.New(`API returned error (status 429): {"error":{"code":"upstream_empty_output","message":"Upstream model returned empty output.","param":null,"type":"rate_limit_error"}}`))
-	if err != nil {
-		t.Fatalf("aiServiceFailure returned error: %v", err)
-	}
+	msg := aiServiceFailureMessage("zh", errors.New(`API returned error (status 429): {"error":{"code":"upstream_empty_output","message":"Upstream model returned empty output.","param":null,"type":"rate_limit_error"}}`))
 
 	for _, want := range []string{
 		"当前 AI 服务调用失败",
@@ -54,12 +43,7 @@ func TestAIServiceFailureHighlightsUpstreamEmptyOutputRateLimit(t *testing.T) {
 }
 
 func TestAIServiceFailureHighlightsBannedAccountAuthFailure(t *testing.T) {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-
-	msg, err := a.aiServiceFailure("zh", errors.New(`API returned error (status 401): {"error":{"code":"authentication_failed","message":"login failed: USER_IS_BANNED","param":null,"type":"authentication_error"}}`))
-	if err != nil {
-		t.Fatalf("aiServiceFailure returned error: %v", err)
-	}
+	msg := aiServiceFailureMessage("zh", errors.New(`API returned error (status 401): {"error":{"code":"authentication_failed","message":"login failed: USER_IS_BANNED","param":null,"type":"authentication_error"}}`))
 
 	for _, want := range []string{
 		"当前 AI 服务调用失败",
@@ -80,12 +64,7 @@ func TestAIServiceFailureHighlightsBannedAccountAuthFailure(t *testing.T) {
 }
 
 func TestAIServiceFailureHighlightsOutputBudget(t *testing.T) {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-
-	msg, err := a.aiServiceFailure("zh", errors.New("fail to parse AI server response: AI response truncated before any content (finish_reason=length); increase the output token budget"))
-	if err != nil {
-		t.Fatalf("aiServiceFailure returned error: %v", err)
-	}
+	msg := aiServiceFailureMessage("zh", errors.New("fail to parse AI server response: AI response truncated before any content (finish_reason=length); increase the output token budget"))
 
 	for _, want := range []string{
 		"当前 AI 服务调用失败",

@@ -163,7 +163,7 @@ func TestToolManageStrategyUpdatesPositionPercent(t *testing.T) {
 	require.NoError(t, err)
 	beforeCfg, err := before.ParseConfig()
 	require.NoError(t, err)
-	assert.Equal(t, 10, beforeCfg.RiskControl.PositionPercent, "nothing is written before confirm")
+	assert.Equal(t, float64(10), beforeCfg.RiskControl.PositionPercent, "nothing is written before confirm")
 
 	_, err = env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, err)
@@ -171,7 +171,7 @@ func TestToolManageStrategyUpdatesPositionPercent(t *testing.T) {
 	require.NoError(t, err)
 	parsed, err := updated.ParseConfig()
 	require.NoError(t, err)
-	assert.Equal(t, 15, parsed.RiskControl.PositionPercent)
+	assert.Equal(t, float64(15), parsed.RiskControl.PositionPercent)
 }
 
 // 库里存量的 config 可能带着已删除的字段；助手看到的配置必须与 API 同口径（经结构体序列化），

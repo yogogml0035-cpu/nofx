@@ -268,6 +268,9 @@ func (a *Agent) ExecutePreparedTurn(ctx context.Context, turn *PreparedTurn, onE
 		}
 		return reply, nil
 	case TurnProposalText:
+		// A bare confirm with several pending cards re-displays a card through
+		// the context emitter, so the turn's stream must be bound here too.
+		ctx = withProposalEventEmitter(ctx, onEvent)
 		reply, res, _ := a.handleActionProposalText(ctx, turn.StoreUserID, turn.UserID, turn.Text, turn.Lang)
 		if onEvent != nil {
 			if res != nil {
@@ -908,6 +911,30 @@ func (a *Agent) handleStatus(storeUserID, L string) string {
 		ai = "✅"
 	}
 	return fmt.Sprintf(a.msg(L, "status"), rc, tc, wc, ai, time.Now().Format("2006-01-02 15:04:05"))
+}
+
+// aiServiceFailureMessage renders a model or protocol failure with the
+// user-facing guidance. The turn still returns it as an error so the task is
+// never recorded as a successful answer.
+func aiServiceFailureMessage(lang string, err error) string {
+	reason := "unknown error"
+	if err != nil {
+		reason = summarizeObservation(err.Error())
+	}
+	if lang == "zh" {
+		return fmt.Sprintf("当前 AI 服务调用失败：%s\n\n%s", reason, aiServiceFailureGuidance("zh", reason))
+	}
+	return fmt.Sprintf("The AI service call failed: %s\n\n%s", reason, aiServiceFailureGuidance(lang, reason))
+}
+
+const observationMaxLength = 1000
+
+func summarizeObservation(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) <= observationMaxLength {
+		return value
+	}
+	return strings.TrimSpace(value[:observationMaxLength]) + "..."
 }
 
 func aiServiceFailureGuidance(lang, reason string) string {

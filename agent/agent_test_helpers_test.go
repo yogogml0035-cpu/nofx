@@ -134,3 +134,16 @@ func findStrategyByName(t *testing.T, st *store.Store, uid, name string) (*store
 	}
 	return nil, false
 }
+
+func listTradersNamed(t *testing.T, st *store.Store, uid, name string) []*store.Trader {
+	t.Helper()
+	rows, err := st.Trader().List(uid)
+	require.NoError(t, err)
+	var out []*store.Trader
+	for _, row := range rows {
+		if row != nil && row.Name == name {
+			out = append(out, row)
+		}
+	}
+	return out
+}

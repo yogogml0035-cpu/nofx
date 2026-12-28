@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -29,7 +28,7 @@ func TestStepwiseCreateCardsAndSharedStrategySave(t *testing.T) {
 		assert.NotEmpty(t, p.Diff)
 		_, exists := findStrategyByName(t, env.store, "user-a", "New Trend")
 		require.False(t, exists, "nothing may be created before confirm")
-		_, err = env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+		_, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
 		require.NoError(t, err)
 		created, exists := findStrategyByName(t, env.store, "user-a", "New Trend")
 		require.True(t, exists)
@@ -44,22 +43,25 @@ func TestStepwiseCreateCardsAndSharedStrategySave(t *testing.T) {
 		assert.Equal(t, "medium", p.Risk)
 		assert.Contains(t, p.Summary, "默认停止")
 		assert.NotEmpty(t, p.DataReliability)
-		_, err := env.store.Trader().GetByID("trader-new")
-		require.Error(t, err)
+		require.Empty(t, listTradersNamed(t, env.store, "user-a", "New Trader"), "nothing may be created before confirm")
 
-		_, err = env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+		res, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
 		require.NoError(t, err)
-		created, err := env.store.Trader().GetByID("trader-new")
+		createdPayload, ok := res.Result["trader"].(map[string]any)
+		require.True(t, ok, "%+v", res.Result)
+		createdID, _ := createdPayload["id"].(string)
+		require.NotEmpty(t, createdID, "%+v", res.Result)
+		created, err := env.store.Trader().GetByID(createdID)
 		require.NoError(t, err)
 		assert.Equal(t, store.TraderDesiredStopped, created.DesiredState)
 		assert.False(t, created.Running())
 
-		start := oneProposal(t, env, "manage_trader", `{"action":"start","trader_id":"trader-new"}`)
+		start := oneProposal(t, env, "manage_trader", `{"action":"start","trader_id":"`+createdID+`"}`)
 		assert.Equal(t, ProposalActionTraderStart, start.ActionKind)
 		assert.Equal(t, "high", start.Risk)
 		_, err = env.agent.ConfirmProposal(context.Background(), "user-a", start.ProposalID, ProposalOptionConfirm, "", "zh")
 		require.NoError(t, err)
-		waitAgentTraderRunning(t, env.agent, "trader-new")
+		waitAgentTraderRunning(t, env.agent, createdID)
 	})
 
 	t.Run("shared strategy save shows affected traders and fork rebinds only the target", func(t *testing.T) {
@@ -142,11 +144,12 @@ func TestTradeProposalReturnsStableOperationID(t *testing.T) {
 		Options: defaultConfirmCancelOptions("zh", "primary"),
 	})
 	require.NoError(t, err)
-	res, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+	tradeCtx := WithSessionPolicy(context.Background(), SessionPolicy{Authenticated: true, CanExecuteTrade: true})
+	res, err := env.agent.ConfirmProposal(tradeCtx, "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, err)
 	assert.Equal(t, "op_trade_stable", res.OperationID)
 	assert.Equal(t, "accepted", res.Stage)
-	again, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+	again, err := env.agent.ConfirmProposal(tradeCtx, "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, err)
 	assert.Equal(t, "op_trade_stable", again.OperationID)
 	assert.True(t, again.AlreadyProcessed)

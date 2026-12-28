@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -127,7 +128,7 @@ func (a *Agent) thinkAndActStream(ctx context.Context, storeUserID string, userI
 		return "", errNoTurnAIClient
 	}
 	if err != nil {
-		return "", err
+		return "", errors.New(aiServiceFailureMessage(lang, err))
 	}
 	return answer, nil
 }

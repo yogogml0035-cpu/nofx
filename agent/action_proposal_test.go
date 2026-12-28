@@ -168,7 +168,7 @@ func TestProposalPersistsAndRebuildConfirmsOnce(t *testing.T) {
 	assert.Equal(t, ProposalStatusConfirmed, res.Status)
 	assert.Equal(t, ProposalOptionApplyShared, res.Option, "the result reports the resolved option")
 	assert.NotEmpty(t, res.OperationID)
-	assert.Equal(t, "committed", res.Stage)
+	assert.Equal(t, "saved", res.Stage, "the result carries the executor's actual stage")
 	assert.Contains(t, res.RefreshScopes, "strategies")
 	assert.Contains(t, res.RefreshScopes, "workspace_summary")
 
@@ -245,7 +245,7 @@ func TestProposalRejectsStaleObjectVersion(t *testing.T) {
 	_, err = env.store.Strategy().SaveVersion(saved, saved.Version)
 	require.NoError(t, err)
 
-	_, err = env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+	_, err = env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionApplyShared, "", "zh")
 	require.ErrorIs(t, err, ErrProposalStale)
 	kept, err := env.store.Strategy().Get("user-a", "strat-a1")
 	require.NoError(t, err)

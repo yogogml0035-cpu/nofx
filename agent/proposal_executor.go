@@ -91,26 +91,47 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	}
 
 	prep, err := a.prevalidateProposal(ctx, uid, row, card, option, strings.TrimSpace(targetTraderID), effLang)
+	var staleErr error
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, ErrProposalStale) {
+			return nil, err
+		}
+		// The object moved after the card was shown. The store still
+		// arbitrates: a row another confirm already committed returns its
+		// result, a pending row is superseded and re-displayed.
+		staleErr = err
+		prep = &preparedProposal{}
+	}
+	validate := a.txValidateProposal(prep)
+	if staleErr != nil {
+		validate = func(tx *gorm.DB, p *store.ActionProposal) error {
+			return fmt.Errorf("%w: %v", store.ErrProposalStale, staleErr)
+		}
 	}
 	// Runtime actions run before the arbitration commit. Stop is idempotent
 	// (ticket 13) and start refuses a second start, so a crash between the
 	// runtime action and the commit cannot duplicate a side effect.
-	switch card.ActionKind {
-	case ProposalActionTraderStop:
-		if err := a.runStopProposalAction(ctx, uid, prep); err != nil {
-			return nil, err
-		}
-	case ProposalActionTraderStart:
-		if err := a.runStartProposalAction(ctx, uid, prep); err != nil {
-			return nil, err
+	if staleErr == nil {
+		switch card.ActionKind {
+		case ProposalActionTraderStop:
+			if err := a.runStopProposalAction(ctx, uid, prep); err != nil {
+				return nil, err
+			}
+		case ProposalActionTraderStart:
+			if err := a.runStartProposalAction(ctx, uid, prep); err != nil {
+				// A concurrent confirm may have started the trader and committed
+				// first; that row then reports the original result below.
+				if current, getErr := a.store.ActionProposal().GetForUser(ctx, uid, card.ProposalID); getErr == nil && current.Status == store.ProposalStatusConfirmed {
+					break
+				}
+				return nil, err
+			}
 		}
 	}
 
 	row, already, err := a.store.ActionProposal().Confirm(
 		ctx, uid, card.ProposalID, option, proposals.now(),
-		a.txValidateProposal(prep), a.txExecuteProposal(prep),
+		validate, a.txExecuteProposal(prep),
 	)
 	if err != nil {
 		return nil, err
@@ -621,22 +642,18 @@ func (a *Agent) txValidateProposal(prep *preparedProposal) store.ProposalValidat
 			if traderConfigVersion(&current) != p.ObjectVersion {
 				return fmt.Errorf("%w: trader changed", store.ErrProposalStale)
 			}
-			running := current.DesiredState == store.TraderDesiredRunning || current.RuntimeStatus == store.TraderRuntimeRunning
+			// Start and stop preconditions are checked in prevalidate before the
+			// runtime action runs; by the time this transaction opens the action
+			// has already moved the running state, so only the config version is
+			// re-checked for those two kinds.
 			switch p.ActionKind {
-			case ProposalActionTraderStart:
-				if running {
-					return fmt.Errorf("%w: trader is already running", store.ErrProposalStale)
-				}
-			case ProposalActionTraderStop:
-				if !running {
-					return fmt.Errorf("%w: trader is already stopped", store.ErrProposalStale)
-				}
 			case ProposalActionTraderDelete:
-				if running {
+				if current.DesiredState == store.TraderDesiredRunning || current.RuntimeStatus == store.TraderRuntimeRunning {
 					return fmt.Errorf("%w: trader is running", store.ErrProposalStale)
 				}
 			case ProposalActionTraderUpdate:
-				if running != affectedRunning(affectedFromJSON(p.AffectedSet), current.ID) {
+				isRunning := current.DesiredState == store.TraderDesiredRunning || current.RuntimeStatus == store.TraderRuntimeRunning
+				if isRunning != affectedRunning(affectedFromJSON(p.AffectedSet), current.ID) {
 					return fmt.Errorf("%w: trader running state changed", store.ErrProposalStale)
 				}
 			}
@@ -805,7 +822,7 @@ func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card Action
 		// Only a trader that actually ran can be reported as blocked by this
 		// update; a restricted or recovering row is not running and keeps its
 		// own reason.
-		wasRunning := prep.trader != nil && a.isTraderRunningForProposal(prep.trader)
+		wasRunning := prep.trader != nil && prep.trader.Running()
 		if card.ActionKind == ProposalActionTraderUpdate {
 			a.traderManager.RemoveTrader(prep.traderRecord.ID)
 			if err := a.traderManager.LoadUserTradersFromStore(a.store, uid); err != nil && wasRunning {
@@ -817,7 +834,15 @@ func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card Action
 		if err != nil || persisted == nil {
 			return nil, nil
 		}
-		extra := map[string]any{"trader": safeTraderForTool(persisted, persisted.Running())}
+		raw, err := json.Marshal(safeTraderForTool(persisted, persisted.Running()))
+		if err != nil {
+			return nil, nil
+		}
+		var traderPayload map[string]any
+		if err := json.Unmarshal(raw, &traderPayload); err != nil {
+			return nil, nil
+		}
+		extra := map[string]any{"trader": traderPayload}
 		if !wasRunning || persisted.Running() {
 			return extra, nil
 		}
