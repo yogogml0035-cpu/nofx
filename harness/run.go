@@ -184,7 +184,8 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			var toolResult ToolResult
 			fromCache := false
 			cacheKey := CanonicalToolKey(call.Function.Name, call.Function.Arguments)
-			if traderToolCache != nil {
+			readOnly := harnessToolReadOnly(call.Function.Name)
+			if traderToolCache != nil && readOnly {
 				if cached, ok := traderToolCache.Get(cacheKey); ok {
 					toolResult = ToolResult{CallID: call.ID, OK: true, Payload: json.RawMessage(cached)}
 					fromCache = true
@@ -211,8 +212,12 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 					}
 					return s.finishRun(ctx, reloaded, state, reason, nil)
 				}
-				if traderToolCache != nil && toolResult.OK && toolResult.Error == "" {
-					traderToolCache.Put(cacheKey, string(toolResult.Payload))
+				if traderToolCache != nil {
+					if !readOnly {
+						traderToolCache.Clear()
+					} else if toolResult.OK && toolResult.Error == "" {
+						traderToolCache.Put(cacheKey, string(toolResult.Payload))
+					}
 				}
 			}
 			payload := string(toolResult.Payload)
@@ -401,4 +406,14 @@ func capToolResult(raw string, maxBytes int) string {
 		cut--
 	}
 	return raw[:cut] + "…[truncated]"
+}
+
+func harnessToolReadOnly(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for _, prefix := range []string{"get_", "read_", "list_", "search_", "query_", "simulate_", "analyze_"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }

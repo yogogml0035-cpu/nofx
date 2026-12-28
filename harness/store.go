@@ -621,7 +621,20 @@ func (s *Store) UpdateStep(ctx context.Context, step Step) error {
 	if step.UpdatedAt.IsZero() {
 		step.UpdatedAt = s.now().UTC()
 	}
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var previousState string
+	err = tx.QueryRowContext(ctx, `
+		SELECT state FROM steps WHERE task_id = ? AND attempt = ? AND step_no = ?`,
+		step.TaskID, step.Attempt, step.StepNo).Scan(&previousState)
+	alreadyCompleted := err == nil && StepState(previousState) == StepCompleted
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO steps
 		(task_id, attempt, step_no, kind, state, request_digest, attempts, marker_at,
 		 result_json, error_text, not_accepted, updated_at)
@@ -639,7 +652,41 @@ func (s *Store) UpdateStep(ctx context.Context, step Step) error {
 		step.TaskID, step.Attempt, step.StepNo, string(step.Kind), string(step.State), step.RequestDigest,
 		step.Attempts, marker, resultJSON, step.ErrorText, step.NotAccepted,
 		step.UpdatedAt.UTC().Format(time.RFC3339Nano))
-	return err
+	if err != nil {
+		return err
+	}
+	if step.State == StepCompleted && !alreadyCompleted {
+		tokens := step.UsageTokens
+		if tokens <= 0 && step.Result != nil {
+			tokens = responseTokens(step.Result, nil)
+		}
+		rounds, tools, accepts := 1, 0, 1
+		if step.Kind == StepTool {
+			rounds, tools, accepts = 0, 1, 0
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE tasks SET
+			  rounds_used = rounds_used + ?,
+			  tools_used = tools_used + ?,
+			  tokens_used = tokens_used + ?,
+			  upstream_accepts = upstream_accepts + ?,
+			  status = CASE WHEN terminal_state IS NULL THEN ? ELSE status END,
+			  updated_at = ?
+			WHERE task_id = ? AND attempt = ?`,
+			rounds, tools, tokens, accepts, string(TaskRunning),
+			step.UpdatedAt.UTC().Format(time.RFC3339Nano), step.TaskID, step.Attempt)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows != 1 {
+			return ErrTaskNotFound
+		}
+	}
+	return tx.Commit()
 }
 
 // GetStep loads a step row.
