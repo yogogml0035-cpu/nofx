@@ -312,6 +312,94 @@ describe('ChatInput model picker', () => {
     expect(screen.getByRole('button', { name: /cfg-alpha-1/ })).toBeInTheDocument()
   })
 
+  it('bounds duplicate long UUID-prefixed and shared-prefix ids in the collapsed trigger while keeping full ids in the title and listbox', () => {
+    const uuidA: AIModel = {
+      id: '18ecf10d-6387-4100-81c7-d920ec130cb3_deepseek',
+      name: 'Shared Relay',
+      provider: 'openai',
+      enabled: true,
+      usable: true,
+      customModelName: 'gpt-4.1-mini-2026',
+    }
+    const uuidB: AIModel = {
+      id: '99ab3210-1234-4567-89ab-cdef01234567_deepseek',
+      name: 'Shared Relay',
+      provider: 'openai',
+      enabled: true,
+      usable: true,
+      customModelName: 'gpt-4.1-mini-2026',
+    }
+    const sharedA: AIModel = {
+      id: 'tenant-acme-prod-cluster-east-1-key-a',
+      name: 'Cluster Relay',
+      provider: 'openai',
+      enabled: true,
+      usable: true,
+      customModelName: 'gpt-4o',
+    }
+    const sharedB: AIModel = {
+      id: 'tenant-acme-prod-cluster-east-1-key-b',
+      name: 'Cluster Relay',
+      provider: 'openai',
+      enabled: true,
+      usable: true,
+      customModelName: 'gpt-4o',
+    }
+
+    const models = [uuidA, uuidB, sharedA, sharedB]
+    const renderSelected = (selectedModelId: string, rerender?: (ui: JSX.Element) => void) => {
+      const ui = (
+        <Harness
+          onSend={vi.fn()}
+          modelPicker={{
+            models,
+            selectedModelId,
+            onSelect: vi.fn(),
+            state: 'loaded',
+          }}
+        />
+      )
+      return rerender ? rerender(ui) : render(ui)
+    }
+
+    const { rerender } = renderSelected(uuidA.id)!
+    const getTrigger = () => screen.getByRole('button', { name: /Shared Relay|Cluster Relay/ })
+
+    const triggerUuidA = getTrigger()
+    const uuidAText = triggerUuidA.textContent ?? ''
+    expect(triggerUuidA).toHaveClass('min-w-0', 'max-w-full', 'overflow-hidden')
+    expect(triggerUuidA).toHaveAttribute(
+      'title',
+      `Shared Relay · gpt-4.1-mini-2026 · ${uuidA.id}`
+    )
+    expect(uuidAText).toContain('Shared Relay')
+    expect(uuidAText).toContain('18ecf10d')
+    expect(uuidAText).not.toContain(uuidA.id)
+
+    fireEvent.click(triggerUuidA)
+    const options = within(screen.getByRole('listbox')).getAllByRole('option')
+    expect(options[0]).toHaveTextContent(uuidA.id)
+    expect(options[1]).toHaveTextContent(uuidB.id)
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+
+    renderSelected(uuidB.id, rerender)
+    const uuidBText = getTrigger().textContent ?? ''
+    expect(uuidBText).toContain('99ab3210')
+    expect(uuidBText).not.toContain(uuidB.id)
+    expect(uuidBText).not.toBe(uuidAText)
+
+    renderSelected(sharedA.id, rerender)
+    const sharedAText = getTrigger().textContent ?? ''
+    expect(sharedAText).not.toContain(sharedA.id)
+    expect(sharedAText).toContain('key-a')
+
+    renderSelected(sharedB.id, rerender)
+    const sharedBText = getTrigger().textContent ?? ''
+    expect(sharedBText).not.toContain(sharedB.id)
+    expect(sharedBText).toContain('key-b')
+    expect(sharedBText).not.toBe(sharedAText)
+  })
+
   it('moves with Arrow, Home and End, selects with Enter or Space, and closes on Escape without leaking the keypress', () => {
     const onSelect = vi.fn()
     renderInput({ modelPicker: { models: [alpha, zeta], onSelect } })
