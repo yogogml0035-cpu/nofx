@@ -161,6 +161,34 @@ export interface HarnessRunSummary {
   decision_kind?: 'wait' | 'acted' | 'partial_failed' | 'failed'
 }
 
+// 某一轮市场参考输入的冻结审计：记录实际渲染进模型请求的摘要、采集时间、
+// 删减和请求状态。它只证明"发出了什么"，不表示模型采纳；读取旧决策时
+// 后端按原样返回，不用当前行情改写（AC-11/AC-12）。
+export interface MarketReferenceItemState {
+  status: 'ok' | 'stale' | 'unknown' | 'failed' | 'not_collected'
+  as_of?: string
+  source?: string
+  // 相关合约在该榜的名次（1 起）
+  ranks?: Record<string, number>
+  reason?: string
+  trim?: string
+}
+
+export interface MarketReferenceAudit {
+  selection: string[]
+  strategy_version: number
+  collected_at: string
+  summary_hash: string
+  summary_text: string
+  items: Record<string, MarketReferenceItemState>
+  trimmed?: string[]
+  trim_notes?: string[]
+  tokens: number
+  // 发送前失败为 not_sent；已发送但回执不明单列 receipt_unknown；都不算成功调用
+  request_status: 'not_sent' | 'sent' | 'receipt_unknown'
+  receipt?: string
+}
+
 export interface DecisionRecord {
   timestamp: string
   cycle_number: number
@@ -176,6 +204,11 @@ export interface DecisionRecord {
   execution_log: string[]
   tool_trace?: ToolTraceEntry[]
   harness_summary?: HarnessRunSummary
+  run_id?: number
+  strategy_id?: string
+  strategy_version?: number
+  model_revision?: string
+  market_reference?: MarketReferenceAudit
   success: boolean
   error_message?: string
 }

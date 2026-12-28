@@ -1490,8 +1490,8 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 		breakdown.MarketData += numCoins * 25 // OI + funding lines
 	}
 
-	// --- Market Reference（勾选即计入，软上限约 600 tokens）---
-	if len(c.MarketReference) > 0 && c.StrategyType != "grid_trading" {
+	// --- Market Reference（勾选即计入，软上限约 600 tokens；普通与网格都注入）---
+	if len(c.MarketReference) > 0 {
 		breakdown.MarketData += 600
 	}
 

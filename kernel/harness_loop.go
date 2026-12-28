@@ -324,6 +324,8 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 			PromptInputTokens:   promptBudget.InputTokens,
 			PromptOutputBudget:  promptBudget.OutputBudget,
 			PromptContextWindow: promptBudget.ContextWindow,
+			// The summary was rendered but nothing was sent (AC-10/AC-11).
+			MarketReference: ctx.MarketReferenceSummary.Audit(),
 		}, err
 	}
 	if promptBudget.OutputCapped {
@@ -336,6 +338,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 
 	registry := NewReadOnlyToolRegistry(ReadOnlyToolDeps{
 		Context:         ctx,
+		MarketReference: ctx.MarketReference,
 		Memories:        ctx.Memories,
 		RecentDecisions: ctx.RecentDecisions,
 		Principal:       ctx.Account.Principal,
@@ -391,6 +394,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 			PromptInputTokens:   promptBudget.InputTokens,
 			PromptOutputBudget:  promptBudget.OutputBudget,
 			PromptContextWindow: promptBudget.ContextWindow,
+			MarketReference:     ctx.MarketReferenceSummary.Audit(),
 		}
 	}
 
@@ -608,6 +612,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		decision.PromptInputTokens = promptBudget.InputTokens
 		decision.PromptOutputBudget = promptBudget.OutputBudget
 		decision.PromptContextWindow = promptBudget.ContextWindow
+		decision.MarketReference = ctx.MarketReferenceSummary.Audit()
 		if parseErr != nil {
 			summary.DecisionKind = "failed"
 		} else {

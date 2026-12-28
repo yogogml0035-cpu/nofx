@@ -87,6 +87,11 @@ type GridContext struct {
 
 	// Grid direction (neutral, long, short, long_bias, short_bias)
 	CurrentDirection string `json:"current_direction,omitempty"`
+
+	// MarketReference is the budget-constrained market reference summary built
+	// from the round's frozen snapshot with the grid symbol as its candidate.
+	// It is appended to the user prompt and audited with the decision.
+	MarketReference *MarketReferenceSummary `json:"market_reference,omitempty"`
 }
 
 // ============================================================================
@@ -322,6 +327,10 @@ func buildGridUserPromptZh(ctx *GridContext) string {
 	sb.WriteString(fmt.Sprintf("- 今日盈亏: $%.2f\n", ctx.DailyPnL))
 	sb.WriteString("\n")
 
+	if ctx.MarketReference != nil {
+		sb.WriteString(ctx.MarketReference.Text)
+	}
+
 	sb.WriteString("## 请分析以上数据，做出网格交易决策\n")
 	sb.WriteString("输出JSON数组格式的决策列表。\n")
 
@@ -436,6 +445,10 @@ func buildGridUserPromptEn(ctx *GridContext) string {
 	sb.WriteString(fmt.Sprintf("- Max Drawdown: %.2f%%\n", ctx.MaxDrawdown))
 	sb.WriteString(fmt.Sprintf("- Daily PnL: $%.2f\n", ctx.DailyPnL))
 	sb.WriteString("\n")
+
+	if ctx.MarketReference != nil {
+		sb.WriteString(ctx.MarketReference.Text)
+	}
 
 	sb.WriteString("## Please analyze the data above and make grid trading decisions\n")
 	sb.WriteString("Output a JSON array of decisions.\n")

@@ -296,13 +296,18 @@ func RenderCompactUserPrompt(ctx *Context, cfg *store.StrategyConfig, memories [
 		sb.WriteString("\n## Open Positions\nNone\n")
 	}
 
-	if cfg != nil && ctx.MarketEnv != nil {
+	if cfg != nil && ctx.MarketReference != nil && len(cfg.MarketReference) > 0 {
 		lang := LangEnglish
 		if cfg.Language == "zh" {
 			lang = LangChinese
 		}
+		// Built once per context: the harness reads the same summary back for
+		// the audit, so the record and the request cannot diverge.
+		if ctx.MarketReferenceSummary == nil {
+			ctx.MarketReferenceSummary = BuildMarketReferenceSummary(ctx.MarketReference, cfg.MarketReference, RelevanceFromContext(ctx), MarketReferenceSummaryTokenBudget, lang)
+		}
 		sb.WriteByte('\n')
-		WriteMarketEnv(&sb, ctx.MarketEnv, *cfg, lang)
+		sb.WriteString(ctx.MarketReferenceSummary.Text)
 	}
 
 	if ctx.TradingStats != nil && ctx.TradingStats.TotalTrades > 0 {
