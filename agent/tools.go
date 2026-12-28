@@ -2857,7 +2857,10 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, storeUserID string, userID
 	if !policy.CanExecuteTrade || a == nil || a.config == nil || !a.config.AllowTradeExecution {
 		return `{"error": "trade execution is blocked by server policy for this session"}`
 	}
+	return a.proposeManualTrade(ctx, normalizeWorkspaceStoreUserID(storeUserID), userID, lang, argsJSON)
+}
 
+func (a *Agent) legacyToolExecuteTrade(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string) string {
 	var args struct {
 		Action                  string  `json:"action"`
 		Symbol                  string  `json:"symbol"`

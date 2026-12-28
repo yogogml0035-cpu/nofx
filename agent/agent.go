@@ -73,7 +73,13 @@ func New(tm *manager.TraderManager, st *store.Store, cfg *Config, logger *slog.L
 	if cfg == nil {
 		cfg = DefaultConfig()
 	}
-	return &Agent{traderManager: tm, store: st, config: cfg, logger: logger, history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(), proposals: newActionProposalStore(st), stopCh: make(chan struct{})}
+	a := &Agent{
+		traderManager: tm, store: st, config: cfg, logger: logger,
+		history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(),
+		proposals: newActionProposalStore(st), stopCh: make(chan struct{}),
+	}
+	a.tradeExecutor = newManualTradeExecutor(a)
+	return a
 }
 
 // SetTradeProposalExecutor wires ticket 15's intent family. A nil executor

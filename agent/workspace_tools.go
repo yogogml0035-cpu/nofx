@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"nofx/accountlock"
 	"nofx/canonical"
 	"nofx/manager"
 	"nofx/store"
+	"nofx/trader"
 	"nofx/trader/types"
 )
 
@@ -369,4 +372,315 @@ func (a *Agent) toolGetTraderMemory(ctx context.Context, storeUserID, argsJSON s
 		return marshalToolError(fmt.Sprintf("failed to encode trader memory: %s", err))
 	}
 	return string(out)
+}
+
+type manualAccountChoice struct {
+	ExchangeID  string `json:"exchange_id"`
+	Exchange    string `json:"exchange"`
+	Name        string `json:"name"`
+	AccountName string `json:"account_name"`
+	Testnet     bool   `json:"testnet"`
+}
+
+type manualAccountClarification struct {
+	Status       string                `json:"status"`
+	RequiresPick bool                  `json:"requires_account_selection"`
+	Message      string                `json:"message"`
+	Accounts     []manualAccountChoice `json:"accounts"`
+}
+
+type manualPositionSnapshot struct {
+	Symbol     string
+	Side       string
+	Quantity   float64
+	EntryPrice float64
+	MarkPrice  float64
+	Leverage   int
+}
+
+type manualAccountSnapshot struct {
+	Exchange   *store.Exchange
+	Adapter    trader.Trader
+	AccountKey string
+	Balance    types.AccountBalance
+	Positions  []manualPositionSnapshot
+}
+
+type manualRiskProfile struct {
+	Config        store.StrategyConfig
+	Source        string
+	TraderID      string
+	IsCrossMargin bool
+}
+
+func exchangeUsableForManualTrade(ex *store.Exchange) bool {
+	if ex == nil || !ex.Enabled || strings.TrimSpace(ex.ExchangeType) == "" {
+		return false
+	}
+	missing := store.MissingRequiredExchangeCredentialFields(
+		ex.ExchangeType,
+		string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase),
+		ex.AsterUser, ex.AsterSigner, string(ex.AsterPrivateKey),
+		ex.LighterWalletAddr, string(ex.LighterAPIKeyPrivateKey),
+	)
+	return len(missing) == 0
+}
+
+func (a *Agent) listUsableManualAccounts(storeUserID string) ([]*store.Exchange, error) {
+	if a == nil || a.store == nil {
+		return nil, fmt.Errorf("store unavailable")
+	}
+	rows, err := a.store.Exchange().List(normalizeWorkspaceStoreUserID(storeUserID))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*store.Exchange, 0, len(rows))
+	for _, ex := range rows {
+		if exchangeUsableForManualTrade(ex) {
+			out = append(out, ex)
+		}
+	}
+	return out, nil
+}
+
+func manualAccountChoices(exchanges []*store.Exchange) []manualAccountChoice {
+	out := make([]manualAccountChoice, 0, len(exchanges))
+	for _, ex := range exchanges {
+		if ex == nil {
+			continue
+		}
+		out = append(out, manualAccountChoice{
+			ExchangeID: ex.ID, Exchange: ex.ExchangeType, Name: ex.Name,
+			AccountName: ex.AccountName, Testnet: ex.Testnet,
+		})
+	}
+	return out
+}
+
+// resolveManualExchange honors an explicit exchange config first. Without one,
+// exactly one usable account is unambiguous; several usable accounts require
+// clarification. It deliberately never consults running traders.
+func (a *Agent) resolveManualExchange(storeUserID, explicitExchangeID string) (*store.Exchange, []*store.Exchange, error) {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	if id := strings.TrimSpace(explicitExchangeID); id != "" {
+		ex, err := a.store.Exchange().GetByID(uid, id)
+		if err != nil {
+			return nil, nil, fmt.Errorf("exchange account %q not found: %w", id, err)
+		}
+		if !exchangeUsableForManualTrade(ex) {
+			return nil, nil, fmt.Errorf("exchange account %q is disabled or incomplete", id)
+		}
+		return ex, nil, nil
+	}
+	usable, err := a.listUsableManualAccounts(uid)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch len(usable) {
+	case 0:
+		return nil, nil, fmt.Errorf("no usable trading account is configured")
+	case 1:
+		return usable[0], usable, nil
+	default:
+		return nil, usable, fmt.Errorf("multiple trading accounts are configured; specify exchange_id")
+	}
+}
+
+func (a *Agent) buildManualTradeAdapter(ex *store.Exchange) (trader.Trader, error) {
+	if ex == nil {
+		return nil, fmt.Errorf("exchange account is required")
+	}
+	adapter, err := buildTraderExchangeProbe(ex, normalizeWorkspaceStoreUserID(ex.UserID))
+	if err != nil {
+		return nil, fmt.Errorf("connect to exchange account %s: %w", ex.ID, err)
+	}
+	if adapter == nil {
+		return nil, fmt.Errorf("exchange account %s produced no adapter", ex.ID)
+	}
+	return adapter, nil
+}
+
+func (a *Agent) verifyManualAccountIdentity(ctx context.Context, ex *store.Exchange, adapter trader.Trader) (string, error) {
+	if ex == nil || adapter == nil {
+		return "", fmt.Errorf("exchange account and adapter are required")
+	}
+	if a.traderManager != nil {
+		key, err := a.traderManager.VerifyAndBindAccount(ctx, a.store, ex, adapter)
+		if err != nil {
+			return "", fmt.Errorf("verify trading account %s: %w", ex.ID, err)
+		}
+		return key, nil
+	}
+	verifier, ok := adapter.(types.AccountIdentityVerifier)
+	if !ok {
+		return "", fmt.Errorf("trading account %s cannot prove its real account identity", ex.ID)
+	}
+	identity, err := verifier.VerifyAccountIdentity(ctx)
+	if err != nil {
+		return "", fmt.Errorf("verify trading account %s: %w", ex.ID, err)
+	}
+	key := store.DeriveAccountKey(identity.Venue, identity.Environment, identity.AccountID)
+	if key == "" {
+		return "", fmt.Errorf("trading account %s returned an incomplete identity", ex.ID)
+	}
+	if err := a.store.Exchange().SetAccountKey(ex.UserID, ex.ID, key, time.Now().UTC()); err != nil {
+		return "", err
+	}
+	ex.AccountKey = key
+	return key, nil
+}
+
+// checkManualAccountAuthority verifies the account-level authority for a user
+// confirmed manual trade. It does not grant or consume autonomous trading
+// capacity and never requires a running trader.
+func (a *Agent) checkManualAccountAuthority(storeUserID, accountKey, action string) error {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	if strings.TrimSpace(accountKey) == "" {
+		return fmt.Errorf("trading account identity is unverified")
+	}
+	if volume, ok := accountlock.SharedVolume(); ok {
+		deploymentID := strings.TrimSpace(os.Getenv("NOFX_DEPLOYMENT_ID"))
+		domain, err := accountlock.Open(volume, deploymentID)
+		if err != nil {
+			return fmt.Errorf("execution account domain unavailable: %w", err)
+		}
+		if err := domain.CheckOwner(accountKey); err != nil {
+			return fmt.Errorf("trading account is not assigned to this environment: %w", err)
+		}
+	}
+	grant, err := a.store.AccountExecution().Get(accountKey)
+	if err != nil {
+		return fmt.Errorf("read account execution authority: %w", err)
+	}
+	if grant != nil && grant.Status == store.AccountExecutionGranted && grant.UserID != uid {
+		return fmt.Errorf("trading account is held by another user")
+	}
+	if strings.HasPrefix(action, "open_") {
+		unknown, err := a.store.PositionManagement().AccountExposureUnknown(accountKey)
+		if err != nil {
+			return fmt.Errorf("read account exposure state: %w", err)
+		}
+		if unknown {
+			return fmt.Errorf("account exposure is unknown; new risk is blocked until reconciled")
+		}
+	}
+	return nil
+}
+
+func manualPositionSnapshots(raw []map[string]interface{}) []manualPositionSnapshot {
+	out := make([]manualPositionSnapshot, 0, len(raw))
+	for _, pos := range raw {
+		pf := extractPositionFields(pos)
+		if pf.Quantity <= 0 || strings.TrimSpace(pf.Symbol) == "" {
+			continue
+		}
+		lev := int(toFloat(pf.Leverage))
+		out = append(out, manualPositionSnapshot{
+			Symbol: canonical.Symbol(pf.Symbol), Side: strings.ToLower(strings.TrimSpace(pf.Side)),
+			Quantity: pf.Quantity, EntryPrice: pf.EntryPrice, MarkPrice: pf.MarkPrice, Leverage: lev,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Symbol != out[j].Symbol {
+			return out[i].Symbol < out[j].Symbol
+		}
+		return out[i].Side < out[j].Side
+	})
+	return out
+}
+
+// readManualAccountSnapshot always reads live equity and positions. Clearing
+// an adapter position cache makes the second check observe a manual exchange
+// change made after the confirmation card was drawn.
+func (a *Agent) readManualAccountSnapshot(ctx context.Context, storeUserID string, ex *store.Exchange, adapter trader.Trader, accountKey string) (*manualAccountSnapshot, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
+	balance, err := types.ReadAccountBalance(adapter)
+	if err != nil {
+		return nil, fmt.Errorf("real-time account equity unavailable: %w", err)
+	}
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		return nil, fmt.Errorf("real-time account positions unavailable: %w", err)
+	}
+	return &manualAccountSnapshot{
+		Exchange: ex, Adapter: adapter, AccountKey: accountKey,
+		Balance: balance, Positions: manualPositionSnapshots(positions),
+	}, nil
+}
+
+func (s *manualAccountSnapshot) findPosition(symbol, side string) (manualPositionSnapshot, bool) {
+	if s == nil {
+		return manualPositionSnapshot{}, false
+	}
+	symbol = canonical.Symbol(symbol)
+	side = strings.ToLower(strings.TrimSpace(side))
+	for _, p := range s.Positions {
+		if p.Symbol == symbol && p.Side == side {
+			return p, true
+		}
+	}
+	return manualPositionSnapshot{}, false
+}
+
+func (a *Agent) manualRiskProfileForAccount(storeUserID string, ex *store.Exchange, accountKey string) manualRiskProfile {
+	profile := manualRiskProfile{
+		Config: store.GetDefaultStrategyConfig("zh"), Source: "default",
+		IsCrossMargin: false,
+	}
+	if a == nil || a.store == nil || ex == nil {
+		return profile
+	}
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	traders, err := a.store.Trader().List(uid)
+	if err != nil {
+		return profile
+	}
+	for _, tr := range traders {
+		if tr == nil || !tr.Running() {
+			continue
+		}
+		sameAccount := tr.ExchangeID == ex.ID
+		if !sameAccount && strings.TrimSpace(accountKey) != "" {
+			if other, err := a.store.Exchange().GetByID(uid, tr.ExchangeID); err == nil && other != nil {
+				sameAccount = other.AccountKey != "" && other.AccountKey == accountKey
+			}
+		}
+		if !sameAccount {
+			continue
+		}
+		profile.Source = "running_trader"
+		profile.TraderID = tr.ID
+		profile.IsCrossMargin = tr.IsCrossMargin
+		if a.traderManager != nil {
+			if rt, err := a.traderManager.GetTrader(tr.ID); err == nil && rt != nil && rt.GetStrategyConfig() != nil {
+				profile.Config = *rt.GetStrategyConfig()
+				return profile
+			}
+		}
+		if tr.RunStrategyID != "" && tr.RunStrategyVersion > 0 {
+			if snap, err := a.store.Strategy().RunSnapshot(uid, tr.RunStrategyID, tr.RunStrategyVersion); err == nil && snap != nil {
+				if cfg, parseErr := store.ParseStrategyConfigV2([]byte(snap.Config)); parseErr == nil {
+					profile.Config = *cfg
+					return profile
+				}
+			}
+		}
+		strategyID := tr.RunStrategyID
+		if strategyID == "" {
+			strategyID = tr.StrategyID
+		}
+		if strat, err := a.store.Strategy().Get(uid, strategyID); err == nil && strat != nil {
+			if cfg, parseErr := strat.ParseConfig(); parseErr == nil && cfg != nil {
+				profile.Config = *cfg
+				return profile
+			}
+		}
+		return profile
+	}
+	return profile
 }
