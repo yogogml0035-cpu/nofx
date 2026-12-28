@@ -30,20 +30,29 @@ type scriptedCaller struct {
 	responses []scriptedResponse
 	err       error
 	calls     int
+	// onCall runs inside the model call, before the response returns, so a
+	// test can cancel the task or move the clock while the step is in flight.
+	onCall func()
 }
 
 func (c *scriptedCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.calls++
 	if c.err != nil {
+		c.mu.Unlock()
 		return nil, c.err
 	}
+	next := scriptedResponse{resp: &mcp.LLMResponse{Content: "done", FinishReason: "stop"}}
 	if len(c.responses) == 0 {
-		return &mcp.LLMResponse{Content: "done", FinishReason: "stop"}, nil
+		c.mu.Unlock()
+		return next.resp, nil
 	}
-	next := c.responses[0]
+	next = c.responses[0]
 	c.responses = c.responses[1:]
+	c.mu.Unlock()
+	if c.onCall != nil {
+		c.onCall()
+	}
 	return next.resp, nil
 }
 
@@ -61,6 +70,9 @@ func (c *scriptedCaller) CallWithRequestStreamEvents(ctx context.Context, req *m
 	next := c.responses[0]
 	c.responses = c.responses[1:]
 	c.mu.Unlock()
+	if c.onCall != nil {
+		c.onCall()
+	}
 
 	accumulated := ""
 	for _, event := range next.events {
@@ -457,6 +469,59 @@ func TestRunTaskLateDeadlineAfterTheFinalStepCommitsInterrupted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, TaskInterrupted, task.TerminalState)
 	assert.Equal(t, "deadline_exceeded", eventPayloads(t, st, EventTerminal)[0]["reason"])
+}
+
+// A cut stream or a truncated reply is a local verdict. A cancel or deadline
+// that closed while the step ran outranks it.
+func TestRunTaskLateFenceOutranksACutOrTruncatedStep(t *testing.T) {
+	cut := &mcp.LLMResponse{StreamTerminal: false}
+	truncated := &mcp.LLMResponse{Content: "partial answer", FinishReason: "length", StreamTerminal: true}
+	cases := []struct {
+		name       string
+		resp       *mcp.LLMResponse
+		fence      string
+		wantState  TaskStatus
+		wantReason string
+	}{
+		{name: "cancel during a cut stream", resp: cut, fence: "cancel", wantState: TaskCancelled, wantReason: "cancelled"},
+		{name: "cancel after a truncated step", resp: truncated, fence: "cancel", wantState: TaskCancelled, wantReason: "cancelled"},
+		{name: "deadline after a truncated step", resp: truncated, fence: "deadline", wantState: TaskInterrupted, wantReason: "deadline_exceeded"},
+		{name: "deadline during a cut stream", resp: cut, fence: "deadline", wantState: TaskInterrupted, wantReason: "deadline_exceeded"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			caller := &scriptedCaller{responses: []scriptedResponse{{resp: tc.resp}}}
+			st, err := OpenStore(tempDBPath(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+			svc, err := NewService(ServiceConfig{Store: st, Caller: caller, Clock: func() time.Time { return now }})
+			require.NoError(t, err)
+			ctx := context.Background()
+			_, err = svc.Accept(ctx, acceptRequest("task-1", "digest-a"))
+			require.NoError(t, err)
+			switch tc.fence {
+			case "cancel":
+				caller.onCall = func() {
+					_, err := svc.Cancel(context.Background(), CancelRequest{TaskID: "task-1", Attempt: 1})
+					require.NoError(t, err)
+				}
+			case "deadline":
+				caller.onCall = func() { now = now.Add(2 * time.Hour) }
+			}
+
+			require.NoError(t, svc.RunTask(ctx, "task-1", 1, TaskRunConfig{
+				Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+			}))
+
+			task, err := st.GetTask(ctx, "task-1")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantState, task.TerminalState)
+			terminals := eventPayloads(t, st, EventTerminal)
+			require.Len(t, terminals, 1)
+			assert.Equal(t, tc.wantReason, terminals[0]["reason"])
+		})
+	}
 }
 
 func TestRunTaskHoldsACredentialAcrossAStepBoundary(t *testing.T) {
