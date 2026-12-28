@@ -80,6 +80,49 @@ func TestSlowModelDoesNotBlockStopOrProtection(t *testing.T) {
 	}
 }
 
+// AC-08: two traders with the same tool name never share a task binding,
+// identity or tool result.
+func TestHarnessTaskBindingsAreIsolatedPerTrader(t *testing.T) {
+	at1 := newOwnershipTrader(&ownershipStub{})
+	at1.id, at1.userID = "trader-1", "user-1"
+	at2 := newOwnershipTrader(&ownershipStub{})
+	at2.id, at2.userID = "trader-2", "user-2"
+	task1 := harness.TraderTaskID("trader-1", 1, 1)
+	task2 := harness.TraderTaskID("trader-2", 1, 1)
+	var calls []string
+	registerHarnessBinding(task1, &harnessTaskBinding{trader: at1, deadline: time.Now().Add(time.Hour), config: harness.LoopConfig{
+		ExecuteTool: func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace) {
+			calls = append(calls, "at1:"+ "get_market_price")
+			return `{"trader":"at1"}`, harness.ToolTrace{}
+		},
+	}})
+	registerHarnessBinding(task2, &harnessTaskBinding{trader: at2, deadline: time.Now().Add(time.Hour), config: harness.LoopConfig{
+		ExecuteTool: func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace) {
+			calls = append(calls, "at2:"+ "get_market_price")
+			return `{"trader":"at2"}`, harness.ToolTrace{}
+		},
+	}})
+	t.Cleanup(func() {
+		removeHarnessBinding(task1)
+		removeHarnessBinding(task2)
+	})
+
+	id1, err := GetHarnessTask(task1)
+	require.NoError(t, err)
+	id2, err := GetHarnessTask(task2)
+	require.NoError(t, err)
+	assert.Equal(t, "user-1", id1.UserID)
+	assert.Equal(t, "user-2", id2.UserID)
+
+	result, err := ExecuteHarnessTool(context.Background(), harness.ToolRequest{
+		TaskID: task1, Attempt: 1, CallID: "call-1", Name: "get_market_price",
+		Params: json.RawMessage(`{"symbol":"BTCUSDT"}`),
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"trader":"at1"}`, string(result.Payload))
+	assert.Equal(t, []string{"at1:get_market_price"}, calls)
+}
+
 func (f *fakeHarnessSubmitter) SubmitTask(_ context.Context, req harness.AcceptRequest) (harness.Acceptance, error) {
 	f.accepted = req
 	return harness.Acceptance{Task: harness.Task{ID: req.TaskID, Attempt: req.Attempt}, Duplicate: f.submitDuplicate}, nil
