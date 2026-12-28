@@ -56,8 +56,9 @@
 | `NOFX_HARNESS_IMAGE` | Compose Harness 服务 | `nofx-local/backend:<sha>` |
 | `NOFX_SERVICE_CERT_DIR` | Compose 证书挂载 | `./certs` |
 
-服务发现走 Compose 内网名（`nofx`、`nofx-harness`）。私钥与实际值不入库、
-不入镜像、不入日志。
+服务发现走 Compose 内网名：Harness 通过 `nofx` 访问后端，Harness 服务本身在主栈
+里叫 `harness`、在送测栈里叫 `nofx-harness`。私钥与实际值不入库、不入镜像、
+不入日志。
 
 ## 证书
 
@@ -130,15 +131,24 @@
 
 ## 单服务更新
 
+Harness 的服务名以渲染后的 Compose 文件为准，各栈的 `SERVICE=` 不同：
+
 ```sh
 make update-service SERVICE=harness NOFX_UPDATE_STACK=iso \
   NOFX_ISO_TICKET=<票号> NOFX_ISO_PORT_BASE=<端口基数>
+make update-service SERVICE=harness NOFX_UPDATE_STACK=main NOFX_UPDATE_NO_BUILD=1
+make update-service SERVICE=nofx-harness NOFX_UPDATE_STACK=dev-offline
 ```
 
-该目标只构建、改标签并重建指定服务，等待健康后逐项比较前后容器 ID。协议或
-存储标签变化会明确要求协调更新；只有整栈一起变更时才传
-`NOFX_UPDATE_COORDINATED=1`。iso 槽位的服务名是 `harness`，主栈和送测栈里
-叫 `nofx-harness`。整栈路径（`make up`、`make main-stack`）仍可用。
+该目标只构建、改标签并重建指定服务，等待健康后逐项比较前后容器 ID。iso 槽位
+和主栈（`.nofx-local/compose.yml`）里服务名是 `harness`；送测栈
+（`docker-compose.yml` 加 override）里叫 `nofx-harness`。重建后的服务必须保留原
+宿主端口和兼容性标签。端口变化会失败，只有确实要换端口时才传
+`NOFX_UPDATE_EXPECT_PORT_CHANGE=1`；协议或存储标签变化会明确要求协调更新，
+`NOFX_UPDATE_COORDINATED=1` 本身不允许换端口。重建出的后端或 Harness 镜像若
+`org.opencontainers.image.revision` 缺失或为 `unknown` 会被拒绝：Makefile 会把
+工作树 HEAD 传入 iso 与送测栈的构建，标签才带真实提交。整栈路径（`make up`、
+`make main-stack`）仍可用。
 
 ## 部署检查
 

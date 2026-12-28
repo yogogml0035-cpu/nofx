@@ -64,8 +64,10 @@ and runs `docker compose config` on both files.
 | `NOFX_HARNESS_IMAGE` | Compose Harness service | `nofx-local/backend:<sha>` |
 | `NOFX_SERVICE_CERT_DIR` | Compose certificate mounts | `./certs` |
 
-Service discovery uses Compose internal names (`nofx`, `nofx-harness`). Private
-keys and real values stay out of the repository, the image and the logs.
+Service discovery uses Compose internal names: the Harness reaches the backend
+at `nofx`, and the Harness service itself is `harness` in the main stack and
+`nofx-harness` in the dev-offline stack. Private keys and real values stay out
+of the repository, the image and the logs.
 
 ## Certificates
 
@@ -150,18 +152,29 @@ what makes the ownership record distinguish the two environments.
 
 ## Single-service update
 
+The Harness service name follows the rendered Compose file, so `SERVICE=`
+differs per stack:
+
 ```sh
 make update-service SERVICE=harness NOFX_UPDATE_STACK=iso \
   NOFX_ISO_TICKET=<ticket> NOFX_ISO_PORT_BASE=<base>
+make update-service SERVICE=harness NOFX_UPDATE_STACK=main NOFX_UPDATE_NO_BUILD=1
+make update-service SERVICE=nofx-harness NOFX_UPDATE_STACK=dev-offline
 ```
 
 The target builds, re-tags and recreates only the named service, waits for its
-health and compares every container ID before and after. In an iso slot the
-service is `harness`; the main and dev-offline stacks name it `nofx-harness`.
-A protocol or storage label change refuses the update with an explicit
-coordinated-update requirement; pass `NOFX_UPDATE_COORDINATED=1` only when the
-whole stack moves together. The full-stack path (`make up`, `make main-stack`)
-remains available.
+health and compares every container ID before and after. In an iso slot and in
+the main stack (`.nofx-local/compose.yml`) the service is `harness`; the
+dev-offline stack (`docker-compose.yml` plus its override) names it
+`nofx-harness`. The recreated service must keep its published host ports and
+its compatibility labels. A port move fails unless
+`NOFX_UPDATE_EXPECT_PORT_CHANGE=1` says it is intended; a protocol or storage
+label change refuses the update with an explicit coordinated-update
+requirement, and `NOFX_UPDATE_COORDINATED=1` alone does not allow a port move.
+A rebuilt backend or Harness image whose `org.opencontainers.image.revision`
+is missing or `unknown` is refused: the Makefile passes the worktree HEAD into
+the iso and dev-offline builds so the label carries the real commit. The
+full-stack path (`make up`, `make main-stack`) remains available.
 
 ## Deployment check
 

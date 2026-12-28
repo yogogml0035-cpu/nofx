@@ -85,6 +85,32 @@ func selfTestCases() []selfTestCase {
 			}
 			return nil
 		}},
+		{"update: port move fails", func() error {
+			return expectTargetFail(harnessState("18999", "1", "1", "abc"), harnessState("18884", "1", "1", "abc"), false, false, "moved its published ports")
+		}},
+		{"update: port move passes when expected", func() error {
+			return compareTargetState("harness", harnessState("18999", "1", "1", "abc"), harnessState("18884", "1", "1", "abc"), false, true)
+		}},
+		{"update: protocol change after the build needs coordination", func() error {
+			return expectTargetFail(harnessState("18999", "1", "1", "abc"), harnessState("18999", "2", "1", "abc"), false, false, "coordinated update")
+		}},
+		{"update: protocol change passes when coordinated", func() error {
+			return compareTargetState("harness", harnessState("18999", "1", "1", "abc"), harnessState("18999", "2", "1", "abc"), true, false)
+		}},
+		{"update: artifact shape change fails even when coordinated", func() error {
+			before, after := harnessState("18999", "1", "1", "abc"), harnessState("18999", "1", "1", "abc")
+			after.Labels[labelBinaries] = "nofx"
+			return expectTargetFail(before, after, true, true, "artifact shape")
+		}},
+		{"update: unknown provenance fails even when coordinated", func() error {
+			return expectTargetFail(harnessState("18999", "1", "1", "abc"), harnessState("18999", "1", "1", "unknown"), true, true, labelRevision)
+		}},
+		{"update: a new revision passes", func() error {
+			return compareTargetState("harness", harnessState("18999", "1", "1", "abc"), harnessState("18999", "1", "1", "def"), false, false)
+		}},
+		{"update: the frontend carries no artifact labels to gate", func() error {
+			return compareTargetState("frontend", containerState{}, containerState{}, false, false)
+		}},
 		{"volume: init and check pass", func() error {
 			dir := mustTempDir()
 			if err := accountlock.InitVolume(dir, "vol-test", "main", "dev"); err != nil {
@@ -207,6 +233,29 @@ func expectRecoveryFail(s RecoverySummary, want string) error {
 		return fmt.Errorf("summary %+v passed", s)
 	}
 	if want != "" && !strings.Contains(err.Error(), want) {
+		return fmt.Errorf("error %q does not mention %q", err, want)
+	}
+	return nil
+}
+
+// harnessState is one Harness container's ports and labels, keyed by host port
+// and the three compatibility labels plus the build revision.
+func harnessState(port, protocol, storage, revision string) containerState {
+	return containerState{
+		Ports: []string{"127.0.0.1:" + port + "->8787/tcp"},
+		Labels: map[string]string{
+			labelHarnessProtocol: protocol, labelStorageSchema: storage,
+			labelBinaries: expectedBinaries, labelRevision: revision,
+		},
+	}
+}
+
+func expectTargetFail(before, after containerState, coordinated, expectPortChange bool, want string) error {
+	err := compareTargetState("harness", before, after, coordinated, expectPortChange)
+	if err == nil {
+		return fmt.Errorf("target state change passed")
+	}
+	if !strings.Contains(err.Error(), want) {
 		return fmt.Errorf("error %q does not mention %q", err, want)
 	}
 	return nil

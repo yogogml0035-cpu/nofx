@@ -1,18 +1,24 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
+// labelRevision is the commit the image was built from. An update expects it
+// to move and refuses a backend or Harness image that lands on "unknown".
+const labelRevision = "org.opencontainers.image.revision"
+
 // runUpdateService builds, re-tags and recreates exactly one service. Every
-// other container ID must stay unchanged. A protocol or storage label change
-// refuses the update unless --coordinated says the whole stack moves together.
+// other container ID must stay unchanged, and the target's published ports and
+// compatibility labels must survive unless the caller asked for the change.
 func runUpdateService(args []string) error {
 	fs := flag.NewFlagSet("update-service", flag.ExitOnError)
 	composeFiles := fs.String("compose-files", "", "comma-separated Compose files")
@@ -20,6 +26,7 @@ func runUpdateService(args []string) error {
 	service := fs.String("service", "", "target service")
 	newImage := fs.String("new-image", "", "image tag after the update")
 	coordinated := fs.Bool("coordinated", false, "allow a protocol or storage change")
+	expectPortChange := fs.Bool("expect-port-change", false, "allow the target's published host ports to move")
 	noBuild := fs.Bool("no-build", false, "skip docker compose build")
 	dryRun := fs.Bool("dry-run", false, "print the plan without changing anything")
 	evidence := fs.String("evidence", "", "write before/after container IDs here")
@@ -40,13 +47,6 @@ func runUpdateService(args []string) error {
 	if !ok {
 		return fmt.Errorf("service %q is not in %s", *service, *composeFiles)
 	}
-	before, err := recordContainerIDs(*project, files, cfg)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(before[*service]) == "" {
-		return fmt.Errorf("service %q is not running; start the stack before a single-service update", *service)
-	}
 	if err := checkUpdateCompatibility(*service, target.Image, *newImage, *coordinated); err != nil {
 		return err
 	}
@@ -54,6 +54,17 @@ func runUpdateService(args []string) error {
 		fmt.Printf("dry-run: service=%s image=%s -> %s files=%v project=%s build=%v\n",
 			*service, target.Image, *newImage, files, *project, !*noBuild)
 		return nil
+	}
+	before, err := recordContainerIDs(*project, files, cfg)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(before[*service]) == "" {
+		return fmt.Errorf("service %q is not running; start the stack before a single-service update", *service)
+	}
+	targetBefore, err := inspectContainer(before[*service])
+	if err != nil {
+		return err
 	}
 	if !*noBuild {
 		if out, err := composeCommand(*project, files, "build", *service); err != nil {
@@ -113,7 +124,14 @@ func runUpdateService(args []string) error {
 	if len(changed) != 1 || changed[0] != *service {
 		return fmt.Errorf("single-service update changed %v, want only %s", changed, *service)
 	}
-	report := formatIDReport(before, after)
+	targetAfter, err := inspectContainer(after[*service])
+	if err != nil {
+		return err
+	}
+	if err := compareTargetState(*service, targetBefore, targetAfter, *coordinated, *expectPortChange); err != nil {
+		return err
+	}
+	report := formatUpdateReport(before, after, *service, targetBefore, targetAfter)
 	fmt.Print(report)
 	if *evidence != "" {
 		if err := os.MkdirAll(filepath.Dir(*evidence), 0o755); err != nil {
@@ -127,13 +145,76 @@ func runUpdateService(args []string) error {
 	return nil
 }
 
+// containerState is what a single-service update must preserve for its target:
+// the published host ports and the artifact labels of the running image.
+type containerState struct {
+	Ports  []string
+	Labels map[string]string
+}
+
+// inspectContainer reads the running container's published ports and image
+// labels. The image is resolved by ID, so a rebuild that moves the tag cannot
+// rewrite the "before" picture.
+func inspectContainer(cid string) (containerState, error) {
+	var state containerState
+	out, err := exec.Command("docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", cid).Output()
+	if err != nil {
+		return state, fmt.Errorf("inspect ports of container %s: %w", cid, err)
+	}
+	var bindings map[string][]struct {
+		HostIP   string `json:"HostIp"`
+		HostPort string `json:"HostPort"`
+	}
+	if err := json.Unmarshal(out, &bindings); err != nil {
+		return state, fmt.Errorf("ports of container %s are not valid JSON: %w", cid, err)
+	}
+	for target, hosts := range bindings {
+		for _, host := range hosts {
+			state.Ports = append(state.Ports, fmt.Sprintf("%s:%s->%s", host.HostIP, host.HostPort, target))
+		}
+	}
+	slices.Sort(state.Ports)
+	imageID, err := exec.Command("docker", "inspect", "-f", "{{.Image}}", cid).Output()
+	if err != nil {
+		return state, fmt.Errorf("inspect image of container %s: %w", cid, err)
+	}
+	state.Labels, err = ImageLabels(strings.TrimSpace(string(imageID)))
+	return state, err
+}
+
+// compareTargetState is the post-update verdict for the recreated service:
+// the published ports stay put unless the caller expects the move, the artifact
+// shape never changes, the build provenance is never lost, and a protocol or
+// storage change needs --coordinated exactly as it does before the build.
+func compareTargetState(service string, before, after containerState, coordinated, expectPortChange bool) error {
+	if !expectPortChange && !slices.Equal(before.Ports, after.Ports) {
+		return fmt.Errorf("service %s moved its published ports %v -> %v; rerun with --expect-port-change only if the move is intended",
+			service, before.Ports, after.Ports)
+	}
+	if before.Labels[labelBinaries] != after.Labels[labelBinaries] {
+		return fmt.Errorf("service %s changed %s %q -> %q; a single-service update cannot change the artifact shape",
+			service, labelBinaries, before.Labels[labelBinaries], after.Labels[labelBinaries])
+	}
+	if err := compareCompatibility(service,
+		before.Labels[labelHarnessProtocol], before.Labels[labelStorageSchema],
+		after.Labels[labelHarnessProtocol], after.Labels[labelStorageSchema], coordinated); err != nil {
+		return err
+	}
+	if isHarnessOrBackend(service) {
+		switch revision := strings.TrimSpace(after.Labels[labelRevision]); revision {
+		case "", "unknown":
+			return fmt.Errorf("service %s landed on an image with %s=%q; pass the build SHA (BUILD_SHA, or NOFX_ISO_BUILD_SHA in the iso rig) so the update keeps its provenance",
+				service, labelRevision, revision)
+		}
+	}
+	return nil
+}
+
 // checkUpdateCompatibility refuses a protocol or storage change across a
 // single-service update. A backend or Harness image that is not the
 // three-service artifact is refused outright.
 func checkUpdateCompatibility(service, currentImage, newImage string, coordinated bool) error {
-	isHarness := strings.Contains(service, "harness")
-	isBackend := service == "nofx" || strings.Contains(service, "backend") || strings.HasSuffix(service, "-nofx") || service == "nofx-peer"
-	if !isHarness && !isBackend {
+	if !isHarnessOrBackend(service) {
 		return nil
 	}
 	newProtocol, newStorage, err := imageProtocolLabels(newImage)
@@ -151,12 +232,10 @@ func checkUpdateCompatibility(service, currentImage, newImage string, coordinate
 // must match for any backend or Harness image, and the storage schema must
 // match for a backend. A change is only allowed as a coordinated update.
 func compareCompatibility(service, currentProtocol, currentStorage, newProtocol, newStorage string, coordinated bool) error {
-	isHarness := strings.Contains(service, "harness")
-	isBackend := service == "nofx" || strings.Contains(service, "backend") || strings.HasSuffix(service, "-nofx") || service == "nofx-peer"
-	if !isHarness && !isBackend {
+	if !isHarnessOrBackend(service) {
 		return nil
 	}
-	if currentProtocol == newProtocol && (!isBackend || currentStorage == newStorage) {
+	if currentProtocol == newProtocol && (!isBackend(service) || currentStorage == newStorage) {
 		return nil
 	}
 	if coordinated {
@@ -166,6 +245,16 @@ func compareCompatibility(service, currentProtocol, currentStorage, newProtocol,
 	}
 	return fmt.Errorf("service %s needs a coordinated update: protocol %s->%s storage %s->%s; rerun with --coordinated after updating the whole stack",
 		service, currentProtocol, newProtocol, currentStorage, newStorage)
+}
+
+// isHarnessOrBackend names the services whose image carries the three-service
+// artifact labels. The frontend image has none and is never gated.
+func isHarnessOrBackend(service string) bool {
+	return isBackend(service) || strings.Contains(service, "harness")
+}
+
+func isBackend(service string) bool {
+	return service == "nofx" || strings.Contains(service, "backend") || strings.HasSuffix(service, "-nofx") || service == "nofx-peer"
 }
 
 func composeCommand(project string, files []string, name string, args ...string) (string, error) {
@@ -213,11 +302,18 @@ func waitServiceHealthy(project string, files []string, service string, timeout 
 	return fmt.Errorf("service %s did not become healthy in %s", service, timeout)
 }
 
-func formatIDReport(before, after map[string]string) string {
+func formatUpdateReport(before, after map[string]string, service string, targetBefore, targetAfter containerState) string {
 	var b strings.Builder
 	b.WriteString("service before after\n")
 	for _, service := range sortedKeys(before) {
 		fmt.Fprintf(&b, "%s %s %s\n", service, before[service], after[service])
+	}
+	fmt.Fprintf(&b, "%s ports %v -> %v\n", service, targetBefore.Ports, targetAfter.Ports)
+	for _, label := range []string{labelRevision, labelBinaries, labelHarnessProtocol, labelStorageSchema} {
+		if targetBefore.Labels[label] == "" && targetAfter.Labels[label] == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "%s %s %s -> %s\n", service, label, targetBefore.Labels[label], targetAfter.Labels[label])
 	}
 	return b.String()
 }
