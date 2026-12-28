@@ -4,12 +4,24 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"nofx/kernel"
 	"nofx/store"
+	"nofx/trader"
 )
+
+func waitForLivePromptObservation(t *testing.T, instance *trader.AutoTrader) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		inputTokens, hash := instance.LastPromptObservation()
+		running, _ := instance.GetStatus()["is_running"].(bool)
+		return running && inputTokens > 0 && hash == instance.PromptConfigFingerprint()
+	}, 5*time.Second, 10*time.Millisecond,
+		"running trader loop must publish its live prompt observation before seeding")
+}
 
 func smallBindingStrategy(t *testing.T, s *Server, id string, coins, timeframes, klineCount int) {
 	t.Helper()
@@ -49,6 +61,7 @@ func TestModelShrinkIgnoresStaleMemoryObservation(t *testing.T) {
 
 	instance, err := s.traderManager.GetTrader("trader-stale")
 	require.NoError(t, err)
+	waitForLivePromptObservation(t, instance)
 	instance.SeedPromptBudget(995_000, 10_000, staleObservedHash(t, s, "big", 1457))
 
 	contextWindow := 14_000
@@ -86,6 +99,7 @@ func TestModelShrinkAllowsLegitShrinkWithStaleMemoryObservation(t *testing.T) {
 
 	instance, err := s.traderManager.GetTrader("trader-legit")
 	require.NoError(t, err)
+	waitForLivePromptObservation(t, instance)
 	instance.SeedPromptBudget(900_000, 10_000, staleObservedHash(t, s, "big", 1457))
 
 	contextWindow := 800_000
@@ -114,6 +128,7 @@ func TestModelShrinkUsesMatchingMemoryObservation(t *testing.T) {
 
 	instance, err := s.traderManager.GetTrader("trader-valid")
 	require.NoError(t, err)
+	waitForLivePromptObservation(t, instance)
 	instance.SeedPromptBudget(900_000, 10_000, traderPromptConfigHash(t, s, "trader-valid"))
 
 	contextWindow := 800_000
