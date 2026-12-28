@@ -288,48 +288,83 @@ describe('agent API client', () => {
     ).rejects.toMatchObject({ status: 409, code: 'PROPOSAL_ALREADY_RESOLVED' })
   })
 
-  it('clears backend agent session and returns the new session version', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ session_version: 3, channel: 'web', tasks: [] }), {
-          status: 200,
-        })
+  it('clears backend agent session with caller sessionVersion directly without GET', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ session_version: 4, cleared: true, cancelled_tasks: 1 }),
+        { status: 200 }
       )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ session_version: 4, cleared: true, cancelled_tasks: 1 }),
-          { status: 200 }
-        )
-      )
+    )
     vi.stubGlobal('fetch', fetchMock)
 
-    const cleared = await clearAgentSession('zh', { token: 'jwt-3' })
+    const cleared = await clearAgentSession('zh', 3, { token: 'jwt-3' })
     expect(cleared).toEqual({
       session_version: 4,
       cleared: true,
       cancelled_tasks: 1,
       deleted_events: undefined,
     })
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/agent/session')
-    expect(fetchMock.mock.calls[1][0]).toBe('/api/agent/session?session_version=3')
-    expect(fetchMock.mock.calls[1][1].method).toBe('DELETE')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/agent/session?session_version=3')
+    expect(fetchMock.mock.calls[0][1].method).toBe('DELETE')
   })
 
   it('surfaces a failed clearAgentSession as AgentApiError', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
-        )
-    )
-    await expect(clearAgentSession('en')).rejects.toMatchObject({
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(clearAgentSession('en', 2)).rejects.toMatchObject({
       name: 'AgentApiError',
       status: 500,
       message: 'boom',
     })
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/agent/session?session_version=2')
+  })
+
+  it('sends caller sessionVersion directly without GET and surfaces 409 conflict', async () => {
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET'
+        calls.push(`${method} ${url}`)
+        if (method === 'GET' && url === '/api/agent/session') {
+          return new Response(
+            JSON.stringify({ session_version: 1, channel: 'web', tasks: [] }),
+            { status: 200 }
+          )
+        }
+        if (url === '/api/agent/session?session_version=0') {
+          return new Response(
+            JSON.stringify({
+              error: 'the session generation is no longer current',
+              code: 'SESSION_EXPIRED',
+            }),
+            { status: 409 }
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            cleared: true,
+            session_version: 2,
+            cancelled_tasks: 1,
+          }),
+          { status: 200 }
+        )
+      })
+    )
+
+    await expect(
+      clearAgentSession('zh', 0, { token: 'jwt-3' })
+    ).rejects.toMatchObject({
+      name: 'AgentApiError',
+      status: 409,
+      code: 'SESSION_EXPIRED',
+    })
+    expect(calls).toEqual(['DELETE /api/agent/session?session_version=0'])
   })
 
   it('creates a task, reads session/events with completion metadata, and cancels a task', async () => {
