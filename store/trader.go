@@ -424,27 +424,8 @@ func (s *TraderStore) Update(trader *Trader) error {
 	fmt.Printf("📝 TraderStore.Update: ID=%s, Name=%s, AIModelID=%s, StrategyID=%s\n",
 		trader.ID, trader.Name, trader.AIModelID, trader.StrategyID)
 
-	updates := map[string]interface{}{
-		"name":                   trader.Name,
-		"ai_model_id":            trader.AIModelID,
-		"exchange_id":            trader.ExchangeID,
-		"strategy_id":            trader.StrategyID,
-		"is_cross_margin":        trader.IsCrossMargin,
-		"show_in_competition":    trader.ShowInCompetition,
-		"btc_eth_leverage":       trader.BTCETHLeverage,
-		"altcoin_leverage":       trader.AltcoinLeverage,
-		"trading_symbols":        trader.TradingSymbols,
-		"custom_prompt":          trader.CustomPrompt,
-		"override_base_prompt":   trader.OverrideBasePrompt,
-		"system_prompt_template": trader.SystemPromptTemplate,
-	}
-
-	// Only update these if > 0
-	if trader.InitialBalance > 0 {
-		updates["initial_balance"] = trader.InitialBalance
-	}
+	updates := traderUpdateFields(trader)
 	if trader.ScanIntervalMinutes > 0 {
-		updates["scan_interval_minutes"] = trader.ScanIntervalMinutes
 		fmt.Printf("📊 TraderStore.Update: scan_interval_minutes=%d will be saved\n", trader.ScanIntervalMinutes)
 	} else {
 		fmt.Printf("⚠️ TraderStore.Update: scan_interval_minutes=%d (<=0, NOT updating)\n", trader.ScanIntervalMinutes)

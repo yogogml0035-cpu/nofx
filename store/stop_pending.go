@@ -108,6 +108,12 @@ func ListStopPending(accountKey string) ([]StopPendingMark, error) {
 	return marks, nil
 }
 
+// StopPendingMarks lists the stop-pending marks of one account on the shared
+// execution volume. It is the store-side view the restore path checks.
+func (s *Store) StopPendingMarks(accountKey string) ([]StopPendingMark, error) {
+	return ListStopPending(accountKey)
+}
+
 // ClearStopPending removes one mark. Clearing a mark that is already gone is a
 // no-op, so a crash between the commit and the clear heals on the next stop.
 func ClearStopPending(accountKey, operationID string) error {

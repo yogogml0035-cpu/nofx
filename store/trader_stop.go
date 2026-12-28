@@ -8,6 +8,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// ErrTraderRunning is returned when a rebind is attempted while the trader
+// still holds an autonomous run batch. Stop it first.
+var ErrTraderRunning = errors.New("stop the trader before rebinding its account")
+
 // StopOutcome is what one stop commit actually wrote. The API reports these
 // two facts as read back from the rows, never as a claim.
 type StopOutcome struct {
@@ -125,6 +129,58 @@ type ResponsibilityReport struct {
 	OpenPositions    int64 `json:"open_position_records"`
 	PendingStops     int64 `json:"pending_stop_operations"`
 	StopPendingMarks int64 `json:"stop_pending_marks"`
+}
+
+// traderUpdateFields is the column set TraderStore.Update writes. Update and
+// UpdateWithSegment share it so a rebind writes exactly the same row.
+func traderUpdateFields(trader *Trader) map[string]interface{} {
+	updates := map[string]interface{}{
+		"name":                   trader.Name,
+		"ai_model_id":            trader.AIModelID,
+		"exchange_id":            trader.ExchangeID,
+		"strategy_id":            trader.StrategyID,
+		"is_cross_margin":        trader.IsCrossMargin,
+		"show_in_competition":    trader.ShowInCompetition,
+		"btc_eth_leverage":       trader.BTCETHLeverage,
+		"altcoin_leverage":       trader.AltcoinLeverage,
+		"trading_symbols":        trader.TradingSymbols,
+		"custom_prompt":          trader.CustomPrompt,
+		"override_base_prompt":   trader.OverrideBasePrompt,
+		"system_prompt_template": trader.SystemPromptTemplate,
+	}
+	if trader.InitialBalance > 0 {
+		updates["initial_balance"] = trader.InitialBalance
+	}
+	if trader.ScanIntervalMinutes > 0 {
+		updates["scan_interval_minutes"] = trader.ScanIntervalMinutes
+	}
+	return updates
+}
+
+// UpdateWithSegment writes a trader update and the account-change boundary it
+// opens in one transaction, after proving ownership and that the trader is not
+// running (AC-13: stop the old autonomous run before rebinding).
+func (s *TraderStore) UpdateWithSegment(trader *Trader, seg *TraderAccountSegment) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var row Trader
+		if err := tx.Where("id = ? AND user_id = ?", trader.ID, trader.UserID).First(&row).Error; err != nil {
+			return err
+		}
+		if row.Running() {
+			return ErrTraderRunning
+		}
+		if err := tx.Model(&Trader{}).Where("id = ? AND user_id = ?", trader.ID, trader.UserID).
+			Updates(traderUpdateFields(trader)).Error; err != nil {
+			return err
+		}
+		if seg != nil {
+			if seg.ChangedAt == 0 {
+				seg.ChangedAt = time.Now().UTC().UnixMilli()
+			}
+			return tx.Create(seg).Error
+		}
+		return nil
+	})
 }
 
 // Blocking reports whether any responsibility would be lost.
