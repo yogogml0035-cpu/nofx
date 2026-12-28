@@ -33,6 +33,7 @@ func pagingHarness(t *testing.T, trades *[]map[string]interface{}) (*GateTrader,
 	st, err := store.New(t.TempDir() + "/paging.db")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
+	seedSyncExchange(t, st, server.URL, "exchange-1")
 	return gt, st, &requests
 }
 

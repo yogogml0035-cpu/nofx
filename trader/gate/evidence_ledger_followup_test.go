@@ -276,7 +276,6 @@ func TestSyncLateCloseLinksClosedLifecycleAndLeavesNewerPosition(t *testing.T) {
 	st := newFundingStore(t)
 	require.NoError(t, st.GormDB().Create(&oldPos).Error)
 	require.NoError(t, st.GormDB().Create(&newer).Error)
-	seedOrderDecision(t, st, "trader-1", "close_long", "DOGEUSDT", 92)
 	trade := myTrade(2, "DOGE_USDT", "t-nofx-ai", "-2", "-2")
 	trade["order_id"] = "92"
 	trade["create_time"] = now / 1000
@@ -295,6 +294,8 @@ func TestSyncLateCloseLinksClosedLifecycleAndLeavesNewerPosition(t *testing.T) {
 	t.Cleanup(server.Close)
 	gt := NewGateTrader("test_key", "test_secret")
 	gt.client.GetConfig().BasePath = server.URL + "/api/v4"
+	seedSyncExchange(t, st, server.URL, "exchange-1")
+	seedOrderDecision(t, st, "trader-1", "close_long", "DOGEUSDT", 92)
 
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
 	fill, err := st.Order().GetFillByExchangeTradeID("exchange-1", "2")

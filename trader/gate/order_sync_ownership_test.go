@@ -113,7 +113,19 @@ func syncHarnessWithTrades(t *testing.T, trades *[]map[string]interface{}) (*Gat
 	st, err := store.New(filepath.Join(t.TempDir(), "sync.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
+	seedSyncExchange(t, st, server.URL, "exchange-1")
 	return gt, st, mock
+}
+
+func seedSyncExchange(t *testing.T, st *store.Store, rawURL, exchangeID string) string {
+	t.Helper()
+	accountKey := store.DeriveAccountKey("gate", hostOf(t, rawURL), "58000903")
+	require.NotEmpty(t, accountKey)
+	require.NoError(t, st.GormDB().Create(&store.Exchange{
+		ID: exchangeID, UserID: "user-1", Name: exchangeID, Type: "cex",
+		ExchangeType: "gate", AccountKey: accountKey,
+	}).Error)
+	return accountKey
 }
 
 func openPositionCount(t *testing.T, st *store.Store, traderID, symbol, side string) int {
@@ -130,6 +142,14 @@ func openPositionCount(t *testing.T, st *store.Store, traderID, symbol, side str
 // 同步只认订单/意图/决策证据，不再按谁先同步或订单备注认领。
 func seedOrderDecision(t *testing.T, st *store.Store, traderID, action, symbol string, orderID int64) {
 	t.Helper()
+	var traders int64
+	require.NoError(t, st.GormDB().Model(&store.Trader{}).Where("id = ?", traderID).Count(&traders).Error)
+	if traders == 0 {
+		require.NoError(t, st.GormDB().Create(&store.Trader{
+			ID: traderID, UserID: "user-1", Name: traderID, AIModelID: "model-1",
+			ExchangeID: "exchange-1", StrategyID: "strategy-1", InitialBalance: 100,
+		}).Error)
+	}
 	require.NoError(t, st.Decision().LogDecision(&store.DecisionRecord{
 		TraderID: traderID, CycleNumber: 1, Timestamp: time.Now().UTC(), Success: true,
 		Decisions: []store.DecisionAction{{

@@ -2,9 +2,11 @@ package gate
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"nofx/store"
 )
@@ -68,4 +70,70 @@ func TestSyncReceiptsEveryFillAgainstIntentOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 340, again.FilledQuantity, 1e-9)
 	assert.InDelta(t, 0.002, again.Fee, 1e-9)
+}
+
+func TestReconcileIntentReceiptIsScopedToFillAccount(t *testing.T) {
+	st := newFundingStore(t)
+	accountA := store.DeriveAccountKey("gate", "api.gateio.ws", "58000903")
+	accountB := store.DeriveAccountKey("gate", "api.gateio.ws", "58000904")
+	for _, item := range []struct {
+		exchangeID string
+		accountKey string
+	}{
+		{exchangeID: "exchange-a", accountKey: accountA},
+		{exchangeID: "exchange-b", accountKey: accountB},
+	} {
+		require.NoError(t, st.GormDB().Create(&store.Exchange{
+			ID: item.exchangeID, UserID: "user-shared", Name: item.exchangeID, Type: "cex",
+			ExchangeType: "gate", AccountKey: item.accountKey,
+		}).Error)
+	}
+
+	prepare := func(accountKey, actionID string) *store.ExecutionIntent {
+		t.Helper()
+		intent, _, err := st.ExecutionIntent().Prepare(&store.ExecutionIntent{
+			AccountKey: accountKey, ActionID: actionID, Cause: store.IntentCauseAutoDecision,
+			UserID: "user-shared", TraderID: "trader-shared", Symbol: "DOGEUSDT", Side: "LONG",
+			Action: "open_long", AuthorizationMode: store.IntentAuthAutonomous,
+			RequestedQuantity: 2, RiskBounded: true,
+		})
+		require.NoError(t, err)
+		_, err = st.ExecutionIntent().CompareAndDispatch(intent.ID, 0, 0)
+		require.NoError(t, err)
+		require.NoError(t, st.ExecutionIntent().MarkSent(intent.ID, "shared-order"))
+		return intent
+	}
+	intentA := prepare(accountA, "action-a")
+	intentB := prepare(accountB, "action-b")
+	require.NoError(t, st.GormDB().Model(&store.ExecutionIntent{}).Where("id = ?", intentB.ID).
+		Update("created_at", time.Now().UnixMilli()+1000).Error)
+
+	now := time.Now().UnixMilli()
+	raw := store.RawFill{
+		ExchangeID: "exchange-a", ExchangeType: "gate", AccountKey: accountA,
+		Symbol: "DOGEUSDT", ExchangeOrderID: "shared-order", ExchangeTradeID: "intent-fill-a",
+		Side: "BUY", Price: 0.05, RawPrice: "0.05", Quantity: 2, RawQuantity: "2",
+		Fee: 0.001, RawFee: "-0.001", FeeSign: -1, FeeAsset: "USDT",
+		ExecTimeNs: now * int64(time.Millisecond), CreateTimeRaw: "1700000000.123",
+		OrderType: "MARKET", OrderAction: "open_long",
+	}
+	cursor, err := st.EvidenceLedger().BeginFillSync("exchange-a", accountA, store.FillSyncStreamDefault, now)
+	require.NoError(t, err)
+	_, err = st.EvidenceLedger().ApplyFillPage(store.FillPage{
+		ExchangeID: "exchange-a", AccountKey: accountA, Stream: store.FillSyncStreamDefault,
+		Limit: 10, Final: true, Cursor: cursor, Trades: []store.RawFill{raw},
+		Link: func(tx *gorm.DB, applied store.AppliedFill) error {
+			return reconcileIntentReceiptTx(tx, applied)
+		},
+	})
+	require.NoError(t, err)
+
+	reloadedA, err := st.ExecutionIntent().Get(intentA.ID)
+	require.NoError(t, err)
+	reloadedB, err := st.ExecutionIntent().Get(intentB.ID)
+	require.NoError(t, err)
+	assert.True(t, reloadedA.ReceiptReconciled,
+		"account-a fill must reconcile account-a's intent")
+	assert.False(t, reloadedB.ReceiptReconciled,
+		"account-a fill must not reconcile account-b's intent with the same order id")
 }
