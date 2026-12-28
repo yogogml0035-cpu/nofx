@@ -539,6 +539,8 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		switch {
 		case resolveErr != nil && len(applicable) > 1:
 			accountError = "multiple trading accounts are configured; specify exchange_id"
+		case resolveErr != nil && (strings.TrimSpace(args.ExchangeID) != "" || strings.TrimSpace(args.TraderID) != ""):
+			accountError = resolveErr.Error()
 		case resolveErr == nil && ex != nil:
 			adapter, buildErr := a.buildManualTradeAdapter(ex)
 			if buildErr != nil {

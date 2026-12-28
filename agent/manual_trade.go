@@ -1297,22 +1297,7 @@ func (e *manualTradeExecutor) resultFromIntent(row *store.ActionProposal, spec m
 	}
 	stage := store.IntentStageFailed
 	if intent != nil {
-		switch intent.Stage {
-		case store.IntentStagePrepared:
-			stage = "prepared"
-		case store.IntentStageDispatching:
-			stage = "dispatching"
-		case store.IntentStageSent, store.IntentStageConfirmed:
-			stage = store.IntentStageSent
-		case store.IntentStageUnknown:
-			stage = "pending_verification"
-		case store.IntentStageNotSent:
-			stage = store.IntentStageNotSent
-		case store.IntentStageCancelled:
-			stage = store.IntentStageCancelled
-		default:
-			stage = store.IntentStageFailed
-		}
+		stage = manualIntentViewStage(intent.Stage)
 		if intent.ExchangeOrderID != "" {
 			payload["order_id"] = intent.ExchangeOrderID
 		}
@@ -1352,6 +1337,25 @@ func (e *manualTradeExecutor) resultFromIntent(row *store.ActionProposal, spec m
 	}
 	return store.ProposalResult{
 		OperationID: opID, Stage: stage, RefreshScopes: tradeRefreshScopes(), Payload: payload,
+	}
+}
+
+func manualIntentViewStage(stage string) string {
+	switch stage {
+	case store.IntentStagePrepared:
+		return "prepared"
+	case store.IntentStageDispatching:
+		return "dispatching"
+	case store.IntentStageSent, store.IntentStageConfirmed:
+		return store.IntentStageSent
+	case store.IntentStageUnknown:
+		return "pending_verification"
+	case store.IntentStageNotSent:
+		return store.IntentStageNotSent
+	case store.IntentStageCancelled:
+		return store.IntentStageCancelled
+	default:
+		return store.IntentStageFailed
 	}
 }
 
@@ -1554,7 +1558,7 @@ func (a *Agent) dispatchManualEmergencyClose(
 		}
 		closeView["error"] = closeErr.Error()
 		if outcome.Intent != nil {
-			closeView["stage"] = outcome.Intent.Stage
+			closeView["stage"] = manualIntentViewStage(outcome.Intent.Stage)
 		}
 		return
 	}
