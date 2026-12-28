@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"nofx/kernel"
@@ -433,10 +434,18 @@ func (at *AutoTrader) RunGridCycle() error {
 	if err != nil {
 		return fmt.Errorf("failed to build grid context: %w", err)
 	}
+	// Market reference snapshot: the adopted selection, frozen once for the
+	// grid prompt and the audit; the grid symbol is the grid's only candidate.
+	if selection := at.marketReferenceSelection(); len(selection) > 0 {
+		envCtx, envCancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer envCancel()
+		gridCtx.MarketReference = at.gridMarketReferenceSummary(envCtx, selection, gridConfig.Symbol, lang)
+	}
 
 	// Get AI decisions
 	decision, err := kernel.GetGridDecisions(gridCtx, at.currentAIClient(), gridConfig, lang)
 	if err != nil {
+		at.saveGridDecisionRecord(gridCtx, nil, err)
 		return fmt.Errorf("failed to get grid decisions: %w", err)
 	}
 
@@ -469,7 +478,7 @@ func (at *AutoTrader) RunGridCycle() error {
 	at.syncGridState()
 
 	// Save decision record
-	at.saveGridDecisionRecord(decision)
+	at.saveGridDecisionRecord(gridCtx, decision, nil)
 
 	return nil
 }
@@ -585,13 +594,33 @@ func (at *AutoTrader) IsGridStrategy() bool {
 	return strategyType == "grid_trading" && at.config.StrategyConfig != nil && at.config.StrategyConfig.GridConfig != nil
 }
 
-// saveGridDecisionRecord saves the grid decision to database
-func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
+// saveGridDecisionRecord saves the grid decision to database. A failed model
+// call is recorded too, with the audit's receipt status left unknown (AC-10).
+func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decision *kernel.FullDecision, callErr error) {
 	if at.store == nil {
 		return
 	}
 
 	at.cycleNumber++
+
+	if decision == nil {
+		failed := &store.DecisionRecord{
+			TraderID:     at.id,
+			CycleNumber:  at.cycleNumber,
+			Timestamp:    time.Now().UTC(),
+			ErrorMessage: fmt.Sprintf("Failed to get grid decisions: %v", callErr),
+			Success:      false,
+		}
+		failed.ExecutionLog = append(failed.ExecutionLog, failed.ErrorMessage)
+		if gridCtx != nil && gridCtx.MarketReference != nil {
+			failed.MarketReference = at.gridMarketReferenceAudit(gridCtx, callErr)
+		}
+		at.stampDecisionEvidence(failed)
+		if err := at.store.Decision().LogDecision(failed); err != nil {
+			logger.Warnf("[Grid] Failed to save decision record: %v", err)
+		}
+		return
+	}
 
 	record := &store.DecisionRecord{
 		TraderID:            at.id,
@@ -629,6 +658,9 @@ func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
 	}
 
 	record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions)))
+	if gridCtx != nil && gridCtx.MarketReference != nil {
+		record.MarketReference = at.gridMarketReferenceAudit(gridCtx, callErr)
+	}
 
 	at.stampDecisionEvidence(record)
 	if err := at.store.Decision().LogDecision(record); err != nil {

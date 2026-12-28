@@ -97,6 +97,9 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	if strings.TrimSpace(triggerReason) != "" {
 		ctx.TriggerReason = triggerReason
 	}
+	// Before any model call the round's market reference is provably not sent;
+	// the call site below replaces this with the status it proves.
+	at.stampMarketReferenceAudit(record, ctx, nil, at.marketReferenceSelection(), nil)
 
 	// Save equity snapshot independently (decoupled from AI decision, used for drawing profit curve)
 	// NOTE: Must be called BEFORE candidate coins check to ensure equity is always recorded
@@ -171,6 +174,9 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	if aiDecision != nil && aiDecision.PromptInputTokens > 0 {
 		at.RecordPromptBudget(aiDecision.PromptInputTokens, aiDecision.PromptOutputBudget)
 	}
+	// The round's market reference audit: the frozen summary with the request
+	// status this call proves (AC-10/AC-11).
+	at.stampMarketReferenceAudit(record, ctx, aiDecision, at.marketReferenceSelection(), err)
 
 	if aiDecision != nil && aiDecision.SkippedReason != "" {
 		at.logWarnf("⏭️ AI decision skipped: %s", aiDecision.SkippedReason)
@@ -1019,13 +1025,12 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		CandidateCoins: candidateCoins,
 	}
 
-	// 6.5 Market environment context (per-strategy opt-in; parallel fetch, fail-soft)
-	if strategyConfig.MarketContext.MarketContextEnabled() && strategyConfig.StrategyType != "grid_trading" {
+	// 6.5 Market reference snapshot: the adopted run version's selection, frozen
+	// once per round for the prompt, the read-only tool and the audit (S2/S3).
+	if selection := strategyConfig.MarketReference; len(selection) > 0 {
 		envCtx, envCancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer envCancel()
-		ctx.MarketEnv = at.fetchMarketEnvSnapshot(envCtx, strategyConfig.MarketContext)
-		logger.Infof("🌐 [%s] Market environment context assembled (overview=%t fear_greed=%t news_sentiment=%t)",
-			at.name, strategyConfig.MarketContext.Overview, strategyConfig.MarketContext.FearGreed, strategyConfig.MarketContext.NewsSentiment)
+		ctx.MarketReference = at.collectMarketReferenceSnapshot(envCtx, selection)
 	}
 
 	// 7. Add recent closed trades (if store is available)

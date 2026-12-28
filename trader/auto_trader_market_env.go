@@ -4,171 +4,124 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
+	"time"
 
 	"nofx/kernel"
-	"nofx/logger"
+	"nofx/provider/gate"
 	"nofx/provider/gatemcp"
 	"nofx/store"
 )
 
-// fetchMarketEnvSnapshot 按策略勾选拉取市场环境数据（走 C1 TTL 缓存，各源并行），
-// 任一源失败仅标记 Unavailable，不阻断决策（可选上下文语义）。
-// 全不勾选时调用方不会进入本函数（零 gatemcp 触达）。
-// 并发纪律：各 goroutine 只写自己的局部 failed bool 与互不相交的结构体标量字段；
-// Unavailable map 由主 goroutine 在 wg.Wait() 之后单写者合并（避免并发 map 写 fatal）。
-func (at *AutoTrader) fetchMarketEnvSnapshot(ctx context.Context, mc store.MarketContextConfig) *kernel.MarketEnvSnapshot {
-	snap := &kernel.MarketEnvSnapshot{Unavailable: map[string]bool{}}
-
-	client := gatemcp.Shared()
-	var wg sync.WaitGroup
-	var overviewFailed, fearGreedFailed, newsFailed bool
-
-	if mc.Overview {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ov, err := client.MarketOverview(ctx)
-			if err != nil {
-				logger.Warnf("🌐 [%s] market overview unavailable: %v", at.name, err)
-				overviewFailed = true
-				return
-			}
-			snap.TotalMarketCap = ov.TotalMarketCap
-			snap.MarketCapChange24h = ov.MarketCapChange24h
-			snap.TotalVolume24h = ov.TotalVolume24h
-			snap.BTCPrice = ov.BTCPrice
-			snap.BTCDominance = ov.BTCDominance
-			snap.ETHDominance = ov.ETHDominance
-			snap.AltcoinSeasonIndex = ov.AltcoinSeasonIndex
-		}()
-		// Fail-soft enrichment: US macro calendar & Gate BTC reserve flow (never fails overview).
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if macro, err := client.MacroContext(ctx); err == nil && macro != nil {
-				if macro.FedFundsRate != nil && macro.FedFundsRate.Value > 0 {
-					snap.MacroFedRate = fmt.Sprintf("%.2f%%", macro.FedFundsRate.Value)
-				}
-				if len(macro.UpcomingEvents) > 0 {
-					ev := macro.UpcomingEvents[0]
-					snap.MacroNextEvent = fmt.Sprintf("%s %s (%.1fd)", ev.EventName, ev.EventDate, ev.DaysAway)
-					snap.MacroImminent = ev.Imminent
-				}
-			}
-			if res, err := client.ExchangeReserves(ctx, "BTC"); err == nil && res != nil && (res.ReserveAmount > 0 || res.Change24hPct != 0) {
-				v := res.Change24hPct
-				snap.GateBTCReserve24hPct = &v
-				snap.GateBTCReserveBias = res.FlowBias
-			}
-		}()
+// Test seams for the round's reference source and frozen instant. Production
+// reads the process Gate clients; the frozen instant is the cycle's own.
+var (
+	marketReferenceSource = func() gate.ReferenceSource {
+		return gate.NewClientReferenceSource(gatemcp.Shared())
 	}
+	marketReferenceNow = time.Now
+)
 
-	if mc.FearGreed {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			fg, err := client.FearGreed(ctx)
-			if err != nil {
-				logger.Warnf("🌐 [%s] fear & greed unavailable: %v", at.name, err)
-				fearGreedFailed = true
-				return
-			}
-			snap.FearGreedValue = fg.Value
-			snap.FearGreedLabel = fg.Label
-			snap.FearGreedChange24h = fg.Change24h
-		}()
+// marketReferenceSelection is the adopted run version's selection; it is read
+// from the engine the instance was built with, never from a pending save.
+func (at *AutoTrader) marketReferenceSelection() []string {
+	if at == nil || at.strategyEngine == nil {
+		return nil
 	}
+	return at.strategyEngine.GetConfig().MarketReference
+}
 
-	if mc.NewsSentiment {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			failed := false
-
-			news, err := client.News(ctx, 5)
-			if err != nil {
-				logger.Warnf("🌐 [%s] BTC news unavailable: %v", at.name, err)
-				failed = true
-			} else {
-				for _, item := range news {
-					title := strings.TrimSpace(item.Title)
-					if title == "" {
-						continue
-					}
-					if item.ImpactLevel >= 4 || item.TotalScore >= 85 {
-						title = "[HIGH] " + title
-					}
-					snap.NewsTitles = append(snap.NewsTitles, title)
-				}
-			}
-
-			sentiment, err := client.SocialSentiment(ctx, "BTC")
-			if err != nil {
-				logger.Warnf("🌐 [%s] social sentiment unavailable: %v", at.name, err)
-				failed = true
-			} else {
-				snap.OverallSentiment = sentiment.OverallSentiment
-				snap.SentimentLabel = sentiment.SentimentLabel
-			}
-
-			// Fail-soft enrichment: BTC hot topics, mention burst, and Gate announcements.
-			if !failed {
-				var subWg sync.WaitGroup
-				var topics []gatemcp.HotTopic
-				var burst *gatemcp.MentionBurst
-				var gateAnncs []gatemcp.NewsItem
-				subWg.Add(3)
-				go func() {
-					defer subWg.Done()
-					topics, _ = client.HotTopics(ctx, "BTC", 2)
-				}()
-				go func() {
-					defer subWg.Done()
-					burst, _ = client.MentionBurst(ctx, "BTC")
-				}()
-				go func() {
-					defer subWg.Done()
-					gateAnncs, _ = client.GateAnnouncements(ctx, 3)
-				}()
-				subWg.Wait()
-
-				for _, t := range topics {
-					if strings.TrimSpace(t.Summary) != "" {
-						dir := t.Direction
-						if dir == "" {
-							dir = "neu"
-						}
-						snap.HotTopics = append(snap.HotTopics, fmt.Sprintf("[%s] %s", dir, t.Summary))
-					}
-				}
-				if burst != nil && burst.IsBurst {
-					snap.MentionBurstNote = fmt.Sprintf("BTC mentions %+d%% (%d vs %d, dir=%s)",
-						int(burst.GrowthRate*100), burst.CurrentMentions, burst.PreviousMentions, burst.SentimentDirection)
-				}
-				for _, a := range gateAnncs {
-					if title := strings.TrimSpace(a.Title); title != "" {
-						snap.GateAlerts = append(snap.GateAlerts, title)
-					}
-				}
-			}
-
-			newsFailed = failed
-		}()
+// collectMarketReferenceSnapshot freezes the adopted run version's selected
+// market reference inputs once per round. Only selected keys are collected
+// (AC-13); a failed source stays inside its item and never blocks the cycle.
+// An empty selection makes no Gate call and renders no section.
+func (at *AutoTrader) collectMarketReferenceSnapshot(ctx context.Context, selection []string) *kernel.MarketReferenceSnapshot {
+	if len(selection) == 0 {
+		return nil
 	}
-
-	wg.Wait()
-
-	// 主 goroutine 单写者合并失败标记（wg.Wait 提供 happens-before）
-	if overviewFailed {
-		snap.Unavailable["overview"] = true
+	snap := kernel.CollectMarketReferenceSnapshot(ctx, selection, marketReferenceSource(), marketReferenceNow().UTC())
+	usable, missing := 0, 0
+	for _, ref := range snap.References {
+		if ref.Status == gate.ReferenceStatusFailed {
+			missing++
+		} else {
+			usable++
+		}
 	}
-	if fearGreedFailed {
-		snap.Unavailable["fear_greed"] = true
-	}
-	if newsFailed {
-		snap.Unavailable["news_sentiment"] = true
-	}
-
+	at.logInfof("🌐 [%s] Market reference snapshot frozen at %s: %d usable, %d missing", at.name, snap.CollectedAt.Format(time.RFC3339), usable, missing)
 	return snap
+}
+
+// gridMarketReferenceSummary builds the grid round's section with the same
+// builder, budget and order as the normal loop; the grid symbol is the grid's
+// only candidate (AC-01).
+func (at *AutoTrader) gridMarketReferenceSummary(ctx context.Context, selection []string, symbol, lang string) *kernel.MarketReferenceSummary {
+	snap := at.collectMarketReferenceSnapshot(ctx, selection)
+	if snap == nil {
+		return nil
+	}
+	return kernel.BuildMarketReferenceSummary(snap, selection, kernel.GridRelevance(symbol), kernel.MarketReferenceSummaryTokenBudget, kernel.Language(lang))
+}
+
+// gridMarketReferenceAudit freezes the grid round's summary with the receipt a
+// direct model call proves: a completed call is sent, a failed one leaves the
+// receipt unknown.
+func (at *AutoTrader) gridMarketReferenceAudit(gridCtx *kernel.GridContext, callErr error) *store.MarketReferenceAudit {
+	audit := gridCtx.MarketReference.Audit()
+	audit.StrategyVersion = at.strategyRef.Version
+	audit.RequestStatus = store.MarketRequestSent
+	audit.Receipt = "ok"
+	if callErr != nil {
+		audit.RequestStatus = store.MarketRequestReceiptUnknown
+		audit.Receipt = marketRequestReceipt(store.MarketRequestReceiptUnknown, callErr)
+	}
+	return audit
+}
+
+// stampMarketReferenceAudit puts the round's frozen summary on the record with
+// the request status the call outcome proves (AC-10/AC-11). Without a rendered
+// summary the audit still names the selection and records that nothing was
+// sent.
+func (at *AutoTrader) stampMarketReferenceAudit(record *store.DecisionRecord, ctx *kernel.Context, decision *kernel.FullDecision, selection []string, callErr error) {
+	if at == nil || record == nil {
+		return
+	}
+	var audit *store.MarketReferenceAudit
+	switch {
+	case decision != nil && decision.MarketReference != nil:
+		audit = decision.MarketReference
+		audit.RequestStatus = kernel.ModelRequestStatus(decision.ModelUsage, callErr)
+		audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
+	case ctx != nil && ctx.MarketReference != nil:
+		audit = &store.MarketReferenceAudit{
+			Selection:     append([]string(nil), selection...),
+			CollectedAt:   ctx.MarketReference.CollectedAt,
+			RequestStatus: store.MarketRequestNotSent,
+			Receipt:       marketRequestReceipt(store.MarketRequestNotSent, callErr),
+		}
+	default:
+		return
+	}
+	audit.StrategyVersion = at.strategyRef.Version
+	record.MarketReference = audit
+}
+
+func marketRequestReceipt(status string, callErr error) string {
+	reason := ""
+	if callErr != nil {
+		reason = strings.TrimSpace(callErr.Error())
+		if len([]rune(reason)) > 160 {
+			reason = string([]rune(reason)[:160]) + "..."
+		}
+	}
+	switch status {
+	case store.MarketRequestSent:
+		return "ok"
+	case store.MarketRequestReceiptUnknown:
+		return fmt.Sprintf("unknown: %s", reason)
+	default:
+		if reason == "" {
+			return "not sent"
+		}
+		return "not sent: " + reason
+	}
 }

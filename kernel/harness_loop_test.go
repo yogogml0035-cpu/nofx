@@ -93,7 +93,8 @@ func TestRunDecisionHarnessOneRoundWait(t *testing.T) {
 	client := &harnessFakeClient{
 		steps: []func(*mcp.Request) (*mcp.LLMResponse, error){
 			func(req *mcp.Request) (*mcp.LLMResponse, error) {
-				require.Len(t, req.Tools, 8, "closed read-only tool registry must expose 8 tools")
+				// S2b: get_market_reference joins the closed read-only set.
+				require.Len(t, req.Tools, 9, "closed read-only tool registry must expose 9 tools")
 				return &mcp.LLMResponse{
 					Content:      "<reasoning>Choppy range, no edge.</reasoning><decision>[]</decision>",
 					FinishReason: "stop",
