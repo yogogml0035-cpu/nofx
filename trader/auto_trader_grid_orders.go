@@ -1881,6 +1881,14 @@ func (at *AutoTrader) pauseGrid(reason string) error {
 
 // resumeGrid resumes grid trading
 func (at *AutoTrader) resumeGrid() error {
+	gridConfig := at.config.StrategyConfig.GridConfig
+	auth := at.AuthorizeGridMarginSettings(gridConfig.Symbol, at.config.IsCrossMargin, gridConfig.Leverage)
+	if !auth.Allowed {
+		return fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
+	}
+	if err := at.applyMarginSettings(gridConfig.Symbol, gridConfig.Leverage); err != nil {
+		return err
+	}
 	at.gridState.mu.Lock()
 	at.gridState.IsPaused = false
 	at.gridState.mu.Unlock()
@@ -1891,10 +1899,18 @@ func (at *AutoTrader) resumeGrid() error {
 
 // adjustGrid adjusts grid parameters
 func (at *AutoTrader) adjustGrid(d *kernel.Decision) error {
-	// Cancel existing orders first
-	at.cancelAllGridOrders()
-
 	gridConfig := at.config.StrategyConfig.GridConfig
+	auth := at.AuthorizeGridMarginSettings(gridConfig.Symbol, at.config.IsCrossMargin, gridConfig.Leverage)
+	if !auth.Allowed {
+		return fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
+	}
+	// Cancel existing orders first
+	if err := at.cancelAllGridOrders(); err != nil {
+		return err
+	}
+	if err := at.applyMarginSettings(gridConfig.Symbol, gridConfig.Leverage); err != nil {
+		return err
+	}
 
 	// Get current price
 	price, err := at.trader.GetMarketPrice(gridConfig.Symbol)

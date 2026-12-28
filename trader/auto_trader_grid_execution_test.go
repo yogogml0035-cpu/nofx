@@ -767,6 +767,55 @@ func TestGridStopScopePersistsPerOrderStatusesAndKeepsProtection(t *testing.T) {
 	}, []string{stored[0].Status, stored[1].Status, stored[2].Status})
 }
 
+func TestGridManualConflictLeavesSettingsAndManualOrdersUntouched(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	now := time.Now().UTC().UnixMilli()
+	lifecycle, err := st.PositionManagement().ObservePosition(
+		"acct-grid", "DOGEUSDT", "long", 2, 100, 100, now, store.LifecycleOriginManual, 0, now)
+	require.NoError(t, err)
+	_, err = st.PositionManagement().SetRestrictionTx(
+		st.GormDB(), lifecycle.ID, store.LifecycleRestrictionManualOnly, 0, lifecycle.Revision)
+	require.NoError(t, err)
+	stub.positionQuantity = 2
+	stub.positionEntry = 100
+	stub.positionSide = "long"
+	stub.orders = []*gridOrderState{{
+		OrderID: "manual-conflict-1", Symbol: "DOGEUSDT", Side: "BUY",
+		Price: 100, Quantity: 2, Remaining: 2, Status: "NEW",
+	}}
+
+	err = at.InitializeGrid()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "analysis-only")
+	assert.False(t, at.gridState.IsInitialized)
+	err = at.adjustGrid(&kernel.Decision{Action: "adjust_grid"})
+	require.Error(t, err, "re-layout refuses to write settings or levels over a manual position")
+	err = at.resumeGrid()
+	require.Error(t, err, "resume revalidates settings before enabling risk")
+	assert.Zero(t, stub.marginCalls)
+	assert.Zero(t, stub.marginModeCalls)
+	assert.Zero(t, stub.leverageCalls)
+	assert.Empty(t, stub.cancelRequests)
+	assert.Zero(t, stub.batchCancelCall)
+	assert.Empty(t, stub.closeCalls)
+	assert.Len(t, stub.protectionUpdates, 0)
+
+	_, _, err = st.StopOperation().GetOrCreate(&store.StopOperation{
+		ID: "op-manual-conflict", UserID: "user-grid", TraderID: "grid-1",
+		AccountKey: "acct-grid", RunID: 7, Status: store.StopOperationSucceeded,
+	})
+	require.NoError(t, err)
+	scope, err := at.CancelGridForStop("op-manual-conflict")
+	require.NoError(t, err)
+	assert.Empty(t, scope.CancelOwnUnfilledRiskIncreasingOrderIDs)
+	assert.Empty(t, scope.CancelItems)
+	assert.Equal(t, "NEW", stub.orders[0].Status)
+	assert.Empty(t, stub.cancelRequests)
+	assert.Zero(t, stub.batchCancelCall)
+	assert.Len(t, stub.protectionUpdates, 0)
+}
+
 func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {
 	t.Helper()
 	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
