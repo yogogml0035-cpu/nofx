@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { AgentApiError } from '../../lib/api/agent'
 import { useAgentChatStore } from '../../stores/agentChatStore'
-import type { AIModel, AskNofxiPayload } from '../../types'
+import type {
+  AIModel,
+  AskNofxiPayload,
+  MessageActionProposal,
+} from '../../types'
 import type { AgentTaskStreamFrame } from '../../types/agent'
 import { useCopilotChat } from './useCopilotChat'
 
@@ -86,6 +90,50 @@ function deltaFrame(
   }
 }
 
+function proposalFixture(
+  overrides: Partial<MessageActionProposal> = {}
+): MessageActionProposal {
+  return {
+    proposal_id: 'prop_1',
+    action_kind: 'strategy.update',
+    title: 'Confirm strategy update: Momentum',
+    summary: 'Update 1 field on Momentum.',
+    diff: [],
+    affected_traders: [],
+    options: [
+      { key: 'confirm', label: 'Confirm', style: 'primary' },
+      { key: 'cancel', label: 'Cancel', style: 'secondary' },
+    ],
+    expires_at: '2099-01-01T00:05:00Z',
+    status: 'pending',
+    ...overrides,
+  }
+}
+
+function seedProposal(proposal: MessageActionProposal) {
+  act(() => {
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'bot-proposal',
+          role: 'bot',
+          text: 'Confirm the change.',
+          time: '12:00',
+          proposals: [proposal],
+        },
+      ],
+    })
+  })
+}
+
+function firstProposal(): MessageActionProposal {
+  const proposal = useAgentChatStore.getState().messages[0]?.proposals?.[0]
+  if (!proposal) throw new Error('proposal missing')
+  return proposal
+}
+
 beforeEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
@@ -126,6 +174,8 @@ beforeEach(() => {
     }
   )
   vi.mocked(api.getAgentTaskEvents).mockReset()
+  vi.mocked(api.confirmAgentProposal).mockReset()
+  vi.mocked(api.cancelAgentProposal).mockReset()
   vi.mocked(api.cancelAgentTask).mockReset()
   vi.mocked(api.cancelAgentTask).mockResolvedValue({
     task_id: 'task-1',
@@ -139,6 +189,96 @@ beforeEach(() => {
     cleared: true,
     session_version: 1,
     cancelled_tasks: 0,
+  })
+})
+
+describe('useCopilotChat proposal resolution', () => {
+  it('renders a 200 already_processed response as resolved with the original result', async () => {
+    const { result } = renderChat()
+    const proposal = proposalFixture()
+    seedProposal(proposal)
+    vi.mocked(api.confirmAgentProposal).mockResolvedValueOnce({
+      proposal_id: proposal.proposal_id,
+      status: 'confirmed',
+      action_kind: proposal.action_kind,
+      option: 'confirm',
+      message: 'This action was already processed. Returning the original result.',
+      warnings: ['Config saved but the trader did not restart.'],
+      result: {
+        initial_balance_reset: true,
+        start_blocked: true,
+        last_stop_reason: 'model_unavailable',
+      },
+      refresh_scopes: ['strategies'],
+      operation_id: 'op_prop_1',
+      stage: 'saved',
+      processed_at: 123456,
+      already_processed: true,
+    })
+
+    await act(async () => {
+      await result.current.handleResolveProposal(proposal, proposal.options[0])
+    })
+
+    expect(api.confirmAgentProposal).toHaveBeenCalledTimes(1)
+    expect(firstProposal()).toMatchObject({
+      status: 'confirmed',
+      resolvedOption: 'confirm',
+      resolutionMessage:
+        'This action was already processed. Returning the original result.',
+      resolutionWarnings: ['Config saved but the trader did not restart.'],
+      alreadyProcessed: true,
+    })
+    expect(firstProposal().alreadyResolved).not.toBe(true)
+  })
+
+  it('marks a 409 PROPOSAL_STALE card as stale instead of already resolved', async () => {
+    const { result } = renderChat()
+    const proposal = proposalFixture()
+    seedProposal(proposal)
+    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
+      new AgentApiError(
+        'action proposal no longer matches the current object; review the refreshed card and confirm again',
+        409,
+        'PROPOSAL_STALE'
+      )
+    )
+
+    await act(async () => {
+      await result.current.handleResolveProposal(proposal, proposal.options[0])
+    })
+
+    expect(firstProposal()).toMatchObject({
+      status: 'superseded',
+      stale: true,
+      resolutionMessage:
+        'This proposal no longer matches the current object. Review the refreshed card and confirm again.',
+    })
+    expect(firstProposal().alreadyResolved).not.toBe(true)
+  })
+
+  it('keeps a 409 PROPOSAL_ALREADY_RESOLVED card resolved', async () => {
+    const { result } = renderChat()
+    const proposal = proposalFixture()
+    seedProposal(proposal)
+    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
+      new AgentApiError(
+        'action proposal has already been resolved',
+        409,
+        'PROPOSAL_ALREADY_RESOLVED'
+      )
+    )
+
+    await act(async () => {
+      await result.current.handleResolveProposal(proposal, proposal.options[0])
+    })
+
+    expect(firstProposal()).toMatchObject({
+      alreadyResolved: true,
+      resolutionMessage:
+        'This confirmation proposal has already been resolved.',
+    })
+    expect(firstProposal().stale).toBeUndefined()
   })
 })
 

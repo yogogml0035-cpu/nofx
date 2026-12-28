@@ -1132,6 +1132,7 @@ export function useCopilotChat({
           resolvedOption: res.option || option.key,
           resolutionMessage: res.message,
           resolutionWarnings: res.warnings,
+          alreadyProcessed: res.already_processed === true,
           errorMessage: undefined,
         })
         if (!isCurrentContext(actionUserId, epoch, clearEpoch)) return
@@ -1145,6 +1146,18 @@ export function useCopilotChat({
             applyProposalPatch({
               status: 'expired',
               resolutionMessage: t('workspace.proposalExpiredError', language),
+              errorMessage: undefined,
+            })
+            return
+          }
+          if (err.status === 409 && err.code === 'PROPOSAL_STALE') {
+            // The server marks the row superseded and sends no replacement
+            // card on this path; keep the old card non-actionable.
+            applyProposalPatch({
+              status: 'superseded',
+              stale: true,
+              alreadyResolved: false,
+              resolutionMessage: t('workspace.proposalStaleError', language),
               errorMessage: undefined,
             })
             return

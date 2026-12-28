@@ -1804,6 +1804,8 @@ export const translations = {
         'This confirmation proposal has expired. Ask NOFXi again to create a new one.',
       proposalAlreadyResolvedError:
         'This confirmation proposal has already been resolved.',
+      proposalStaleError:
+        'This proposal no longer matches the current object. Review the refreshed card and confirm again.',
       proposalForbiddenError:
         'You do not have permission to act on this proposal.',
       proposalNotFoundError:
@@ -3729,6 +3731,7 @@ export const translations = {
       proposalSubmitting: '执行中...',
       proposalExpiredError: '该确认提案已过期，请重新向 NOFXi 发起修改请求。',
       proposalAlreadyResolvedError: '该确认提案已处理，无需重复操作。',
+      proposalStaleError: '该提案内容已变化，请查看刷新后的卡片并重新确认。',
       proposalForbiddenError: '无权操作该确认提案。',
       proposalNotFoundError: '未找到该确认提案或已过期。',
       proposalConfirmedFallback: '操作已生效。',
