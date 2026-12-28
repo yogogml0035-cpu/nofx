@@ -25,6 +25,7 @@ vi.mock('sonner', () => ({
 vi.mock('../../lib/api', () => ({
   api: {
     getTraders: vi.fn(),
+    getStartContext: vi.fn(),
     getStrategies: vi.fn(),
     stopTrader: vi.fn(),
     startTrader: vi.fn(),

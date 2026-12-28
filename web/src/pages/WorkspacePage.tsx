@@ -27,7 +27,10 @@ import type {
   CreateTraderRequest,
   DecisionRecord,
   Exchange,
+  HandoverChoice,
   Position,
+  StartConfirmRequest,
+  StartContextResponse,
   SystemStatus,
   TraderConfigData,
   WorkspaceCopilotSlotProps,
@@ -36,6 +39,8 @@ import type {
 } from '../types'
 import { useConfirmDialog } from '../components/common/ConfirmDialog'
 import { TraderConfigModal } from '../components/trader/TraderConfigModal'
+import { StartHandoverModal } from '../components/trader/StartHandoverModal'
+import { summarizeHandoverOutcome } from '../components/trader/handoverDisplay'
 import { filterEnabledExchanges } from '../components/trader/exchangeFilters'
 import { buildTraderUpdateRequest } from '../components/trader/traderUpdateRequest'
 import { WorkspaceCopilotPanel } from '../components/workspace/WorkspaceCopilotPanel'
@@ -90,6 +95,14 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   const [togglingTraderIds, setTogglingTraderIds] = useState<Set<string>>(
     () => new Set()
   )
+  const [handoverState, setHandoverState] = useState<{
+    traderId: string
+    traderName: string
+    context: StartContextResponse
+    isRunning: boolean
+    initialChoiceByLifecycle?: Record<string, HandoverChoice>
+  } | null>(null)
+  const openingHandoverRef = useRef(false)
 
   useEffect(() => {
     const onResize = () => {
@@ -228,6 +241,18 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     }
   )
 
+  const { data: startContext, mutate: mutateStartContext } = useSWR<
+    StartContextResponse | undefined
+  >(
+    selectedTraderId ? `start-context-${selectedTraderId}` : null,
+    () => api.getStartContext(selectedTraderId!, true),
+    {
+      refreshInterval: 30000,
+      revalidateOnFocus: true,
+      shouldRetryOnError: false,
+    }
+  )
+
   const { data: decisions, pollOff: decisionsPollOff } = usePollingSWR<
     DecisionRecord[]
   >(
@@ -323,6 +348,19 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
           }
         } else {
           setTogglingTraderIds(new Set(pendingTraderToggles.current))
+          const context = await api.getStartContext(traderId)
+          if (
+            context &&
+            (context.decisions_required || context.positions.length > 0)
+          ) {
+            setHandoverState({
+              traderId,
+              traderName,
+              context,
+              isRunning: false,
+            })
+            return
+          }
           const started = await api.startTrader(traderId)
           if (started?.warnings && started.warnings.length > 0) {
             toast.warning(started.warnings.join('；'))
@@ -334,6 +372,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
         await Promise.all([
           mutate('workspace-summary'),
           mutate(`status-${traderId}`),
+          mutate(`start-context-${traderId}`),
         ])
       } catch (error) {
         console.error('Failed to toggle trader:', error)
@@ -352,6 +391,73 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
       }
     },
     [confirm, language, mutate]
+  )
+
+  const handleRequestAddProtection = useCallback(
+    async (lifecycleId: string) => {
+      if (!selectedTraderId || openingHandoverRef.current) return
+      openingHandoverRef.current = true
+      try {
+        const context = await api.getStartContext(selectedTraderId)
+        setHandoverState({
+          traderId: selectedTraderId,
+          traderName: selectedTraderSummary?.trader_name ?? selectedTraderId,
+          context,
+          isRunning: Boolean(
+            status?.is_running ?? selectedTraderSummary?.is_running
+          ),
+          initialChoiceByLifecycle: { [lifecycleId]: 'add_protection' },
+        })
+      } catch (error) {
+        toast.error(
+          error instanceof Error && error.message
+            ? error.message
+            : t('operationFailed', language)
+        )
+      } finally {
+        openingHandoverRef.current = false
+      }
+    },
+    [
+      language,
+      selectedTraderId,
+      selectedTraderSummary?.is_running,
+      selectedTraderSummary?.trader_name,
+      status?.is_running,
+    ]
+  )
+
+  const handleConfirmHandover = useCallback(
+    async (
+      request: StartConfirmRequest,
+      reviewedContext: StartContextResponse
+    ) => {
+      if (!handoverState) return
+      const targetId = handoverState.traderId
+      const started = await api.startTrader(targetId, request)
+      const { warnings, summary } = summarizeHandoverOutcome(
+        reviewedContext,
+        request.decisions,
+        started.handover,
+        language
+      )
+      const allWarnings = [...(started.warnings ?? []), ...warnings]
+      if (allWarnings.length > 0) {
+        toast.warning(allWarnings.join('；'))
+      } else {
+        const detail = summary.length > 0 ? ` (${summary.join(' · ')})` : ''
+        toast.success(`${t('aiTradersToast.started', language)}${detail}`)
+      }
+      setHandoverState(null)
+      await Promise.all([
+        mutate('workspace-summary'),
+        mutate(`status-${targetId}`),
+        mutate(`positions-${targetId}`),
+        mutate(`account-${targetId}`),
+        mutate(`start-context-${targetId}`),
+      ])
+    },
+    [handoverState, language, mutate]
   )
 
   const handleCreateTrader = useCallback(
@@ -546,6 +652,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
               accountFailed={accountPollOff}
               positions={positions}
               positionsFailed={positionsPollOff}
+              startContext={startContext}
               decisions={decisions}
               decisionsFailed={decisionsPollOff}
               decisionsLimit={decisionsLimit}
@@ -558,6 +665,10 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
               onEditTrader={handleOpenEditTrader}
               onActiveSymbolChange={setActiveSymbol}
               onAskNofxi={handleAskNofxi}
+              onRefreshStartContext={() => mutateStartContext()}
+              onRequestAddProtection={(lifecycleId) => {
+                void handleRequestAddProtection(lifecycleId)
+              }}
             />
           ) : null}
         </div>
@@ -614,6 +725,20 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
           availableExchanges={enabledExchanges}
           onSave={handleSaveEditTrader}
           onClose={() => setEditingTrader(null)}
+        />
+      )}
+
+      {handoverState && (
+        <StartHandoverModal
+          isOpen={true}
+          traderName={handoverState.traderName}
+          context={handoverState.context}
+          language={language}
+          isRunning={handoverState.isRunning}
+          initialChoiceByLifecycle={handoverState.initialChoiceByLifecycle}
+          onConfirm={handleConfirmHandover}
+          onRefreshContext={() => api.getStartContext(handoverState.traderId)}
+          onClose={() => setHandoverState(null)}
         />
       )}
     </div>

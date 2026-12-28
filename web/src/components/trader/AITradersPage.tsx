@@ -25,10 +25,16 @@ import { buildModelConfigPayload } from '../../lib/modelConfigPayload'
 import { ConfigStatusGrid } from './ConfigStatusGrid'
 import { TradersList } from './TradersList'
 import { StrategyVersionHint } from '../strategy/StrategyVersionHint'
+import { StartHandoverModal } from './StartHandoverModal'
+import { summarizeHandoverOutcome } from './handoverDisplay'
 import { Plus, MessageCircle, RefreshCw } from 'lucide-react'
 import './ConfigPage.css'
 import { confirmToast } from '../../lib/notify'
 import { toast } from 'sonner'
+import type {
+  StartConfirmRequest,
+  StartContextResponse,
+} from '../../types'
 
 interface AITradersPageProps {
   onTraderSelect?: (traderId: string) => void
@@ -65,6 +71,11 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   const [togglingTraderIds, setTogglingTraderIds] = useState<Set<string>>(
     () => new Set()
   )
+  const [handoverState, setHandoverState] = useState<{
+    traderId: string
+    traderName: string
+    context: StartContextResponse
+  } | null>(null)
 
   const loadConfigs = async () => {
     if (!user || !token) {
@@ -350,6 +361,16 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           toast.warning(stopped.warning)
         }
       } else {
+        const context = await api.getStartContext(traderId)
+        if (context && (context.decisions_required || context.positions.length > 0)) {
+          const targetTrader = traders?.find((tr) => tr.trader_id === traderId)
+          setHandoverState({
+            traderId,
+            traderName: targetTrader?.trader_name ?? traderId,
+            context,
+          })
+          return
+        }
         const started = await api.startTrader(traderId)
         if (started.warnings && started.warnings.length > 0) {
           toast.warning(started.warnings.join('；'))
@@ -370,6 +391,29 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       pendingTraderToggles.current.delete(traderId)
       setTogglingTraderIds(new Set(pendingTraderToggles.current))
     }
+  }
+
+  const handleConfirmHandover = async (
+    request: StartConfirmRequest,
+    reviewedContext: StartContextResponse
+  ) => {
+    if (!handoverState) return
+    const started = await api.startTrader(handoverState.traderId, request)
+    const { warnings, summary } = summarizeHandoverOutcome(
+      reviewedContext,
+      request.decisions,
+      started.handover,
+      language
+    )
+    const allWarnings = [...(started.warnings ?? []), ...warnings]
+    if (allWarnings.length > 0) {
+      toast.warning(allWarnings.join('；'))
+    } else {
+      const detail = summary.length > 0 ? ` (${summary.join(' · ')})` : ''
+      toast.success(`${t('aiTradersToast.started', language)}${detail}`)
+    }
+    setHandoverState(null)
+    await mutateTraders()
   }
 
   const handleModelClick = (modelId: string) => {
@@ -847,6 +891,18 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         <TelegramConfigModal
           onClose={() => setShowTelegramModal(false)}
           language={language}
+        />
+      )}
+
+      {handoverState && (
+        <StartHandoverModal
+          isOpen={true}
+          traderName={handoverState.traderName}
+          context={handoverState.context}
+          language={language}
+          onConfirm={handleConfirmHandover}
+          onRefreshContext={() => api.getStartContext(handoverState.traderId)}
+          onClose={() => setHandoverState(null)}
         />
       )}
     </div>
