@@ -86,20 +86,24 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	default:
 		return nil, ErrProposalAlreadyResolved
 	}
+	var (
+		prep     *preparedProposal
+		prepErr  error
+		staleErr error
+	)
 	if err := a.checkProposalPolicy(ctx, card.ActionKind); err != nil {
-		return nil, err
+		prepErr = err
+	} else {
+		prep, prepErr = a.prevalidateProposal(ctx, uid, row, card, option, strings.TrimSpace(targetTraderID), effLang)
 	}
-
-	prep, err := a.prevalidateProposal(ctx, uid, row, card, option, strings.TrimSpace(targetTraderID), effLang)
-	var staleErr error
-	if err != nil {
-		if !errors.Is(err, ErrProposalStale) {
-			return nil, err
+	if prepErr != nil {
+		if !errors.Is(prepErr, ErrProposalStale) {
+			return nil, prepErr
 		}
 		// The object moved after the card was shown. The store still
 		// arbitrates: a row another confirm already committed returns its
 		// result, a pending row is superseded and re-displayed.
-		staleErr = err
+		staleErr = prepErr
 		prep = &preparedProposal{}
 	}
 	validate := a.txValidateProposal(prep)
@@ -134,6 +138,12 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		validate, a.txExecuteProposal(prep),
 	)
 	if err != nil {
+		// Only an object or permission change re-displays a card. The bare
+		// sentinel is the generation fence: the session was cleared, so
+		// nothing is shown.
+		if errors.Is(err, ErrProposalStale) && (staleErr != nil || err != ErrProposalStale) {
+			return nil, &ProposalStaleError{Card: a.redisplayCard(ctx, uid, row, card, staleErr), err: err}
+		}
 		return nil, err
 	}
 	confirmed, err := wireProposalFromStore(row)
@@ -201,16 +211,18 @@ func (a *Agent) CancelProposal(ctx context.Context, storeUserID, proposalID, lan
 }
 
 func (a *Agent) checkProposalPolicy(ctx context.Context, actionKind string) error {
-	if actionKind != ProposalActionTradeExecute {
+	if actionKind != ProposalActionTradeExecute || sessionPolicyFromContext(ctx).CanExecuteTrade {
 		return nil
 	}
-	if !sessionPolicyFromContext(ctx).CanExecuteTrade {
-		return ErrProposalForbidden
-	}
-	return nil
+	// A lost permission is a stale card: the row is superseded and nothing
+	// of it is shown again.
+	return fmt.Errorf("%w: %w: trade permission revoked", ErrProposalStale, errProposalObjectUnreadable)
 }
 
 func (a *Agent) prevalidateProposal(ctx context.Context, uid string, row *store.ActionProposal, card ActionProposal, option, targetTraderID, lang string) (*preparedProposal, error) {
+	if err := a.checkProposalObjectReadable(uid, card); err != nil {
+		return nil, err
+	}
 	prep := &preparedProposal{lang: lang, targetTraderID: targetTraderID}
 	var err error
 	switch card.ActionKind {
@@ -259,6 +271,56 @@ func (a *Agent) prevalidateProposal(ctx context.Context, uid string, row *store.
 		}
 	}
 	return prep, nil
+}
+
+// checkProposalObjectReadable refuses a card whose object was deleted or
+// re-owned after the user saw it. Nothing of it is shown again.
+func (a *Agent) checkProposalObjectReadable(uid string, card ActionProposal) error {
+	switch {
+	case card.ObjectType == "strategy" && card.ObjectID != "":
+		if current, err := a.store.Strategy().Get(uid, card.ObjectID); err != nil || current == nil || current.UserID != uid {
+			return fmt.Errorf("%w: %w: strategy no longer exists", ErrProposalStale, errProposalObjectUnreadable)
+		}
+	case card.ObjectType == "trader" && card.ObjectID != "":
+		if current, err := a.store.Trader().GetByID(card.ObjectID); err != nil || current == nil || current.UserID != uid {
+			return fmt.Errorf("%w: %w: trader no longer exists", ErrProposalStale, errProposalObjectUnreadable)
+		}
+	}
+	return nil
+}
+
+// redisplayCard is the card a 409 shows. The current state is rebuilt through
+// the same builder the model's tool call used; a readable object the builder
+// can no longer turn into a card falls back to the superseded card.
+func (a *Agent) redisplayCard(ctx context.Context, uid string, row *store.ActionProposal, shown ActionProposal, cause error) *ActionProposal {
+	if errors.Is(cause, errProposalObjectUnreadable) {
+		return nil
+	}
+	if card, ok := a.rebuildProposalCard(ctx, uid, row); ok {
+		return &card
+	}
+	shown.Status = ProposalStatusSuperseded
+	return &shown
+}
+
+// rebuildProposalCard re-runs the card builder on the stored arguments, so the
+// re-display shows the current object as a new pending card with its own id.
+func (a *Agent) rebuildProposalCard(ctx context.Context, uid string, row *store.ActionProposal) (ActionProposal, bool) {
+	if row == nil {
+		return ActionProposal{}, false
+	}
+	ctx = WithProposalChannel(ctx, row.Channel)
+	lang := normalizeProposalLang(row.Lang)
+	var raw string
+	switch row.ActionKind {
+	case ProposalActionStrategyUpdate, ProposalActionStrategyDelete:
+		raw, _ = a.maybeGateStrategyWriteTool(ctx, uid, 0, lang, row.ArgsJSON)
+	case ProposalActionTraderUpdate, ProposalActionTraderStart, ProposalActionTraderStop, ProposalActionTraderDelete:
+		raw, _ = a.maybeGateTraderWriteTool(ctx, uid, 0, lang, row.ArgsJSON)
+	default:
+		return ActionProposal{}, false
+	}
+	return pendingProposalFromToolResult(raw)
 }
 
 func (a *Agent) prevalidateStrategyCreate(uid, lang, argsJSON string, prep *preparedProposal) error {

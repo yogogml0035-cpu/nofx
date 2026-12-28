@@ -565,6 +565,19 @@ func isPendingProposalToolResult(raw string) bool {
 	return parsed.Status == "pending_confirmation" && parsed.PendingAction
 }
 
+func pendingProposalFromToolResult(raw string) (ActionProposal, bool) {
+	if !isPendingProposalToolResult(raw) {
+		return ActionProposal{}, false
+	}
+	var parsed struct {
+		Proposal ActionProposal `json:"proposal"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.Proposal.ProposalID == "" {
+		return ActionProposal{}, false
+	}
+	return parsed.Proposal, true
+}
+
 func formatPendingProposalReply(raw, lang string) string {
 	var parsed struct {
 		Proposal ActionProposal `json:"proposal"`
