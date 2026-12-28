@@ -117,6 +117,7 @@ func TestSyncFundingLedgerDetectsStall(t *testing.T) {
 	require.NotNil(t, cursor)
 	assert.Equal(t, store.FundingSyncStatusStalled, cursor.Status)
 	assert.Less(t, cursor.CursorTimeMs, cursor.UpperBoundMs, "a stall does not advance the continuous position")
+	assert.LessOrEqual(t, cursor.PagesRead, 4, "three no-new pages stop the sync")
 	entries, err := st.EvidenceLedger().ListFundingEntries("exchange-1", "acct-1", 10)
 	require.NoError(t, err)
 	assert.Len(t, entries, 2, "a repeated page does not duplicate flows")
