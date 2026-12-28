@@ -61,9 +61,18 @@ func contributionNearlyEqual(a, b *big.Rat) bool {
 	if b == nil {
 		b = new(big.Rat)
 	}
+	absA := contributionRatAbs(a)
+	absB := contributionRatAbs(b)
+	scale := absA
+	if absB.Cmp(scale) > 0 {
+		scale = absB
+	}
+	if scale.Sign() == 0 {
+		return true
+	}
 	diff := new(big.Rat).Sub(a, b)
 	diff.Abs(diff)
-	limit := new(big.Rat).SetFrac64(1, 1_000_000_000)
+	limit := new(big.Rat).Mul(scale, new(big.Rat).SetFrac64(1, 1_000_000_000))
 	return diff.Cmp(limit) <= 0
 }
 

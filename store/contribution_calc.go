@@ -438,11 +438,12 @@ func contributionBoundaryKey(lifecycleID string, boundaryMs int64) string {
 
 func (a *contributionAccountData) calculate() ([]ContributionSnapshot, error) {
 	events := a.expandEvents()
+	fundingOwners := a.fundingLifecycleOwners()
 	var snapshots []ContributionSnapshot
 	linkedFunding := map[int64]bool{}
 	for i := range a.lifecycles {
 		lc := &a.lifecycles[i]
-		ledger := a.lifecycleLedger(lc, events)
+		ledger := a.lifecycleLedger(lc, events, fundingOwners)
 		for _, entry := range ledger.funding {
 			linkedFunding[entry.ID] = true
 		}
@@ -478,21 +479,45 @@ func (a *contributionAccountData) unlinkedSnapshots(events []contributionLedgerE
 	for _, fill := range a.fills {
 		fillsByID[fill.ID] = fill
 	}
-	eventsByFill := map[int64][]contributionLedgerEvent{}
+	allEventsByFill := map[int64][]contributionLedgerEvent{}
+	unlinkedEventsByFill := map[int64][]contributionLedgerEvent{}
 	for _, event := range events {
+		allEventsByFill[event.FillID] = append(allEventsByFill[event.FillID], event)
 		if event.LifecycleID != "" {
 			continue
 		}
-		eventsByFill[event.FillID] = append(eventsByFill[event.FillID], event)
+		unlinkedEventsByFill[event.FillID] = append(unlinkedEventsByFill[event.FillID], event)
 	}
 	var out []ContributionSnapshot
-	for fillID, fillEvents := range eventsByFill {
+	for fillID, fillEvents := range unlinkedEventsByFill {
 		fill := fillsByID[fillID]
-		occurredMs := contributionEventTimeMs(fillEvents[0].OccurredNs)
+		occurredMs := contributionEventTimeMs(allEventsByFill[fillID][0].OccurredNs)
 		if occurredMs < a.q.FromMs || occurredMs >= a.q.ToMs {
 			continue
 		}
+		allFillEvents := allEventsByFill[fillID]
 		realized := contributionFloatRat(fill.RealizedPnL)
+		if len(allFillEvents) > len(fillEvents) {
+			// A reversal can link one leg to the old lifecycle while the new
+			// leg stays unattributed. Allocate realized gross only to an
+			// unlinked closing leg, never to the opening remainder.
+			realized = new(big.Rat)
+			unlinkedClose := new(big.Rat)
+			totalClose := new(big.Rat)
+			for _, event := range allFillEvents {
+				if !event.Valid || !event.IsClose || event.Quantity == nil {
+					continue
+				}
+				totalClose.Add(totalClose, event.Quantity)
+				if event.LifecycleID == "" {
+					unlinkedClose.Add(unlinkedClose, event.Quantity)
+				}
+			}
+			if totalClose.Sign() > 0 && unlinkedClose.Sign() > 0 {
+				share := new(big.Rat).Quo(unlinkedClose, totalClose)
+				realized.Mul(contributionFloatRat(fill.RealizedPnL), share)
+			}
+		}
 		fees := new(big.Rat)
 		valid := len(fillEvents) > 0
 		var evidence, operations []string
@@ -900,7 +925,7 @@ type contributionLifecycleLedger struct {
 	funding   []FundingEntry
 }
 
-func (a *contributionAccountData) lifecycleLedger(lc *PositionLifecycle, all []contributionLedgerEvent) *contributionLifecycleLedger {
+func (a *contributionAccountData) lifecycleLedger(lc *PositionLifecycle, all []contributionLedgerEvent, fundingOwners map[int64]string) *contributionLifecycleLedger {
 	ledger := &contributionLifecycleLedger{lifecycle: lc}
 	for _, event := range all {
 		if event.LifecycleID == lc.ID {
@@ -916,34 +941,15 @@ func (a *contributionAccountData) lifecycleLedger(lc *PositionLifecycle, all []c
 		}
 		return ledger.events[i].LegIndex < ledger.events[j].LegIndex
 	})
-	a.linkFundingToLifecycle(ledger)
+	a.linkFundingToLifecycle(ledger, fundingOwners)
 	ledger.replayGross()
 	return ledger
 }
 
-func (a *contributionAccountData) linkFundingToLifecycle(ledger *contributionLifecycleLedger) {
+func (a *contributionAccountData) linkFundingToLifecycle(ledger *contributionLifecycleLedger, fundingOwners map[int64]string) {
 	lc := ledger.lifecycle
 	for _, entry := range a.funding {
-		if entry.FlowID == "" || entry.Source == FundingSourceLifecycleTotal {
-			continue
-		}
-		if entry.OperationID != "" {
-			if intent, ok := a.intentsByID[entry.OperationID]; ok && intent.LifecycleID == lc.ID {
-				ledger.funding = append(ledger.funding, entry)
-				continue
-			}
-		}
-		if entry.Contract == "" {
-			continue
-		}
-		if canonical.Symbol(entry.Contract) != canonical.Symbol(lc.Contract) {
-			continue
-		}
-		eventMs := entry.TimeMs
-		if eventMs <= 0 && entry.TimeNs > 0 {
-			eventMs = entry.TimeNs / int64(1_000_000)
-		}
-		if eventMs < lc.StartAt || (lc.EndAt > 0 && eventMs > lc.EndAt) {
+		if fundingOwners[entry.ID] != lc.ID {
 			continue
 		}
 		ledger.funding = append(ledger.funding, entry)
@@ -951,6 +957,69 @@ func (a *contributionAccountData) linkFundingToLifecycle(ledger *contributionLif
 	sort.SliceStable(ledger.funding, func(i, j int) bool {
 		return ledger.funding[i].TimeNs < ledger.funding[j].TimeNs
 	})
+}
+
+func (a *contributionAccountData) fundingLifecycleOwners() map[int64]string {
+	owners := map[int64]string{}
+	positions := make(map[int64]TraderPosition, len(a.positions))
+	for _, position := range a.positions {
+		positions[position.ID] = position
+	}
+	for _, entry := range a.funding {
+		if entry.FlowID == "" || entry.Source == FundingSourceLifecycleTotal {
+			continue
+		}
+		if entry.OperationID != "" {
+			if intent, ok := a.intentsByID[entry.OperationID]; ok && intent.LifecycleID != "" {
+				if _, exists := a.lifecycleByID[intent.LifecycleID]; exists {
+					owners[entry.ID] = intent.LifecycleID
+					continue
+				}
+			}
+		}
+		eventMs := entry.TimeMs
+		if eventMs <= 0 && entry.TimeNs > 0 {
+			eventMs = entry.TimeNs / int64(1_000_000)
+		}
+		if entry.PositionID > 0 {
+			position, ok := positions[entry.PositionID]
+			if !ok {
+				continue
+			}
+			var matched []string
+			for _, lc := range a.lifecycles {
+				if canonical.Symbol(lc.Contract) != canonical.Symbol(position.Symbol) ||
+					canonical.Side(lc.Side) != canonical.Side(position.Side) {
+					continue
+				}
+				if eventMs < lc.StartAt || (lc.EndAt > 0 && eventMs > lc.EndAt) {
+					continue
+				}
+				matched = append(matched, lc.ID)
+			}
+			if len(matched) == 1 {
+				owners[entry.ID] = matched[0]
+			}
+			continue
+		}
+		if entry.Contract == "" {
+			continue
+		}
+		var matched []string
+		for _, lc := range a.lifecycles {
+			if canonical.Symbol(lc.Contract) != canonical.Symbol(entry.Contract) {
+				continue
+			}
+			if eventMs < lc.StartAt || (lc.EndAt > 0 && eventMs > lc.EndAt) {
+				continue
+			}
+			matched = append(matched, lc.ID)
+		}
+		if len(matched) == 1 {
+			owners[entry.ID] = matched[0]
+		}
+	}
+	return owners
 }
 
 func (l *contributionLifecycleLedger) replayGross() {

@@ -493,6 +493,31 @@ func TestContributionAC06HandoverMarkValidationAndRefetch(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "3", summary.Unattributed.Net)
 	})
+
+	t.Run("tiny_quantity_mismatch_rejected", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac06-tiny-qty"
+		lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+		contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 0.000000001, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06t", TradeID: "open", OrderID: "o-open",
+			Action: "open_long", Quantity: 0.000000001, Price: 100, ExecMs: 1000,
+		})
+		contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 0.000000002, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06t", TradeID: "close", OrderID: "o-close",
+			Action: "close_long", Quantity: 0.000000001, Price: 103, ExecMs: 3000,
+		})
+		contributionCloseAt(t, st, account, 3000)
+
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+			NowMs:             4000,
+		})
+		require.NoError(t, err)
+		assert.True(t, summary.Unattributed.Present, "a 1e-9 quantity mismatch is still a mismatched snapshot")
+		assert.Equal(t, "0.000000003", summary.Unattributed.Net)
+	})
 }
 
 func contributionSource() string { return ContributionMarkSourceExchangePositions }
