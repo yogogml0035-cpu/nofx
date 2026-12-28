@@ -91,7 +91,9 @@ function parseProposalStatus(value: unknown): ProposalStatus {
     value === 'pending' ||
     value === 'confirmed' ||
     value === 'cancelled' ||
-    value === 'expired'
+    value === 'expired' ||
+    value === 'superseded' ||
+    value === 'failed'
   ) {
     return value
   }
@@ -183,6 +185,14 @@ function parseExecutionResult(raw: unknown): ProposalExecutionResult {
   if (isRecord(raw.result)) result.result = raw.result
   const refreshScopes = readStringArray(raw.refresh_scopes)
   if (refreshScopes) result.refresh_scopes = refreshScopes
+  const operationId = readString(raw.operation_id)
+  if (operationId) result.operation_id = operationId
+  const stage = readString(raw.stage)
+  if (stage) result.stage = stage
+  if (typeof raw.processed_at === 'number') {
+    result.processed_at = raw.processed_at
+  }
+  if (raw.already_processed === true) result.already_processed = true
   return result
 }
 

@@ -106,7 +106,13 @@ export interface WorkspaceCopilotSlotProps {
   onRefreshScopes: (scopes: string[]) => Promise<void> | void
 }
 
-export type ProposalStatus = 'pending' | 'confirmed' | 'cancelled' | 'expired'
+export type ProposalStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'cancelled'
+  | 'expired'
+  | 'superseded'
+  | 'failed'
 
 export type ProposalOptionStyle = 'primary' | 'danger' | 'secondary'
 
@@ -158,8 +164,19 @@ export interface ProposalExecutionResult {
   option?: string
   message: string
   warnings?: string[]
-  result?: Record<string, unknown>
+  result?: ProposalExecutionResultPayload
   refresh_scopes?: string[]
+  operation_id?: string
+  stage?: string
+  processed_at?: number
+  already_processed?: boolean
+}
+
+export interface ProposalExecutionResultPayload {
+  initial_balance_reset?: boolean
+  start_blocked?: boolean
+  last_stop_reason?: string
+  [key: string]: unknown
 }
 
 export interface AgentToolCallTrace {
@@ -174,4 +191,6 @@ export interface MessageActionProposal extends ActionProposal {
   resolvedOption?: string
   errorMessage?: string
   alreadyResolved?: boolean
+  alreadyProcessed?: boolean
+  stale?: boolean
 }
