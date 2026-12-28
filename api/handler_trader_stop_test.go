@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/manager"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/gate/gatefake"
@@ -574,4 +575,146 @@ func TestRebindRequiresStopAndRecordsTheSegment(t *testing.T) {
 	row, err := env.s.store.Trader().GetByID("trader-rebind")
 	require.NoError(t, err)
 	assert.Equal(t, newEx.ID, row.ExchangeID, "the refused rebind kept the binding")
+}
+
+func TestStopTraderRejectsInvalidRequestID(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	ex := env.addExchange(authorityAPIUser, "ex-inv", "key-inv", 58000940, "gate")
+	env.addTrader(authorityAPIUser, "trader-inv", ex.ID, "Inv")
+	w := callHandlerAs(t, env.s.handleStopTrader, authorityAPIUser, http.MethodPost,
+		"/api/traders/trader-inv/stop", `{"request_id":"../../escaped"}`, gin.Params{{Key: "id", Value: "trader-inv"}})
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+}
+
+func TestUpdateTraderRefusesCrossUserExchangeRebind(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	exA := env.addExchange(authorityAPIUser, "ex-ua", "k-ua", 58000941, "gate")
+	exB := env.addExchange(authorityOtherUser, "ex-ub", "k-ub", 58000942, "gate")
+	env.addTrader(authorityAPIUser, "trader-cu", exA.ID, "CU")
+	body := fmt.Sprintf(`{"name":"CU","ai_model_id":"model-%s","exchange_id":"%s","strategy_id":"strategy-%s","scan_interval_minutes":3}`,
+		authorityAPIUser, exB.ID, authorityAPIUser)
+	w := callHandlerAs(t, env.s.handleUpdateTrader, authorityAPIUser, http.MethodPut,
+		"/api/traders/trader-cu", body, gin.Params{{Key: "id", Value: "trader-cu"}})
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	row, err := env.s.store.Trader().GetByID("trader-cu")
+	require.NoError(t, err)
+	assert.Equal(t, exA.ID, row.ExchangeID, "cross-user rebind must not mutate DB")
+}
+
+func TestUpdateTraderRefusesRebindWhileDesiredRunningRestricted(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	exA := env.addExchange(authorityAPIUser, "ex-rra", "k-rra", 58000943, "gate")
+	exB := env.addExchange(authorityAPIUser, "ex-rrb", "k-rrb", 58000944, "gate")
+	env.addTrader(authorityAPIUser, "trader-rr", exA.ID, "RR")
+	require.NoError(t, env.s.store.Trader().MarkStarted(authorityAPIUser, "trader-rr"))
+	require.NoError(t, env.s.store.Trader().MarkRestricted(authorityAPIUser, "trader-rr", "stop_pending_unconfirmed"))
+
+	body := fmt.Sprintf(`{"name":"RR","ai_model_id":"model-%s","exchange_id":"%s","strategy_id":"strategy-%s","scan_interval_minutes":3}`,
+		authorityAPIUser, exB.ID, authorityAPIUser)
+	w := callHandlerAs(t, env.s.handleUpdateTrader, authorityAPIUser, http.MethodPut,
+		"/api/traders/trader-rr", body, gin.Params{{Key: "id", Value: "trader-rr"}})
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Equal(t, "REBIND_REQUIRES_STOP", decodeStopBody(t, w)["code"])
+	row, err := env.s.store.Trader().GetByID("trader-rr")
+	require.NoError(t, err)
+	assert.Equal(t, exA.ID, row.ExchangeID)
+}
+
+func TestDeleteTraderRefusesRunningEmptyTrader(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	ex := env.addExchange(authorityAPIUser, "ex-delr", "k-delr", 58000945, "gate")
+	env.addTrader(authorityAPIUser, "trader-delr", ex.ID, "DelR")
+	require.Equal(t, http.StatusOK, startTraderAs(t, env.s, authorityAPIUser, "trader-delr").Code)
+	waitAPIRunning(t, env.s, "trader-delr")
+	t.Cleanup(func() { env.s.traderManager.RemoveTrader("trader-delr") })
+	require.NoError(t, env.s.store.GormDB().Create(&store.EquitySnapshot{TraderID: "trader-delr", Timestamp: time.Now(), TotalEquity: 7}).Error)
+
+	w := callHandlerAs(t, env.s.handleDeleteTrader, authorityAPIUser, http.MethodDelete,
+		"/api/traders/trader-delr", "", gin.Params{{Key: "id", Value: "trader-delr"}})
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	payload := decodeStopBody(t, w)
+	assert.Equal(t, "RESPONSIBILITY_PENDING", payload["code"])
+	assert.Contains(t, fmt.Sprint(payload["blocking"]), "active run")
+	var snaps int64
+	require.NoError(t, env.s.store.GormDB().Model(&store.EquitySnapshot{}).Where("trader_id = ?", "trader-delr").Count(&snaps).Error)
+	assert.Equal(t, int64(1), snaps)
+	_, err := env.s.store.Trader().GetByID("trader-delr")
+	require.NoError(t, err)
+}
+
+func TestModelForceShrinkSurfacesKeeperAlertInWorkspaceSummary(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	env.handoverTrader(t, "trader-fs-alert")
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+		fullStopOrder(8841, "BTC_USDT", "49000"), fullTakeProfitOrder(8842, "BTC_USDT", "52000"),
+	})
+	ctx := fetchStartContext(t, env, "trader-fs-alert")
+	require.Equal(t, http.StatusOK, confirmStart(t, env, "trader-fs-alert", fmt.Sprintf(
+		`{"request_id":"fs-alert-start","context_id":%q,"decisions":[]}`, ctx.ContextID)))
+	waitAPIRunning(t, env.s, "trader-fs-alert")
+
+	stub := newStopKeeperStub(t, env.s.store, "trader-fs-alert")
+	orig := buildExchangeProbeTrader
+	buildExchangeProbeTrader = func(*store.Exchange, string) (trader.Trader, error) { return stub, nil }
+	prevInterval := trader.StopKeeperSyncInterval
+	trader.StopKeeperSyncInterval = 10 * time.Millisecond
+	t.Cleanup(func() {
+		buildExchangeProbeTrader = orig
+		trader.StopKeeperSyncInterval = prevInterval
+		env.s.traderManager.StopAll()
+	})
+
+	modelID := "model-" + authorityAPIUser
+	body := fmt.Sprintf(`{"models":{"%s":{"enabled":true,"context_window":1024,"max_output_tokens":512}},"force":true}`, modelID)
+	w := callHandlerAs(t, env.s.handleUpdateModelConfigs, authorityAPIUser, http.MethodPut, "/api/models", body, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var found *manager.WorkspaceTraderSummary
+	require.Eventually(t, func() bool {
+		summary, err := manager.BuildWorkspaceSummary(env.s.store, env.s.traderManager, authorityAPIUser)
+		if err != nil {
+			return false
+		}
+		for i := range summary.Traders {
+			if summary.Traders[i].TraderID == "trader-fs-alert" && summary.Traders[i].ProtectionAlertLevel != "" {
+				found = &summary.Traders[i]
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second, 10*time.Millisecond)
+	require.NotNil(t, found)
+	assert.False(t, found.IsRunning, "force-shrunk trader must not report AI decisions running")
+	assert.Equal(t, "critical", found.ProtectionAlertLevel)
+	assert.Contains(t, found.ProtectionAlertMessage, "lost stop loss")
+}
+
+func TestStopContextReturnsErrorWhenResponsibilitiesFail(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	ex := env.addExchange(authorityAPIUser, "ex-ctxerr", "k-ctxerr", 58000946, "gate")
+	env.addTrader(authorityAPIUser, "trader-ctxerr", ex.ID, "CtxErr")
+	require.NoError(t, env.s.store.GormDB().Exec(`DROP TABLE position_lifecycles`).Error)
+	w := callHandlerAs(t, env.s.handleStopContext, authorityAPIUser, http.MethodGet,
+		"/api/traders/trader-ctxerr/stop-context", "", gin.Params{{Key: "id", Value: "trader-ctxerr"}})
+	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+}
+
+func TestStopTraderReturns503WhenDBReadFails(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	ex := env.addExchange(authorityAPIUser, "ex-dberr", "k-dberr", 58000947, "gate")
+	env.addTrader(authorityAPIUser, "trader-dberr", ex.ID, "DBErr")
+	require.Equal(t, http.StatusOK, startTraderAs(t, env.s, authorityAPIUser, "trader-dberr").Code)
+	waitAPIRunning(t, env.s, "trader-dberr")
+	t.Cleanup(func() { env.s.traderManager.RemoveTrader("trader-dberr") })
+	require.NoError(t, env.s.store.Close())
+
+	w := callHandlerAs(t, env.s.handleStopTrader, authorityAPIUser, http.MethodPost,
+		"/api/traders/trader-dberr/stop", `{"request_id":"op-dberr"}`, gin.Params{{Key: "id", Value: "trader-dberr"}})
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	payload := decodeStopBody(t, w)
+	assert.Equal(t, "STOP_UNCONFIRMED", payload["code"])
+	assert.Equal(t, false, payload["intent_written"])
+	assert.Equal(t, false, payload["authority_revoked"])
 }

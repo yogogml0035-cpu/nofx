@@ -110,18 +110,38 @@ func (tm *TraderManager) SetWorkspaceRuntimeLookup(fn func(traderID string) (Wor
 	tm.mu.Unlock()
 }
 
+// detachedKeeperRuntime exposes a stopped trader's active protection keeper
+// without reporting its AI decision loop as running.
+type detachedKeeperRuntime struct {
+	WorkspaceTraderRuntime
+}
+
+func (d detachedKeeperRuntime) GetStatus() map[string]interface{} {
+	src := d.WorkspaceTraderRuntime.GetStatus()
+	out := make(map[string]interface{}, len(src)+1)
+	for k, v := range src {
+		out[k] = v
+	}
+	out["is_running"] = false
+	return out
+}
+
 func (tm *TraderManager) LookupWorkspaceRuntime(traderID string) (WorkspaceTraderRuntime, bool) {
 	if tm == nil {
 		return nil, false
 	}
 	tm.mu.RLock()
 	override := tm.workspaceRuntimeLookup
+	keeper, hasKeeper := tm.keepers[traderID]
 	at, exists := tm.traders[traderID]
 	tm.mu.RUnlock()
 	if override != nil {
 		if rt, ok := override(traderID); ok && rt != nil {
 			return rt, true
 		}
+	}
+	if hasKeeper && keeper.at != nil {
+		return detachedKeeperRuntime{WorkspaceTraderRuntime: keeper.at}, true
 	}
 	if !exists || at == nil {
 		return nil, false

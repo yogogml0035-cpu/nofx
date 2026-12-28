@@ -261,3 +261,75 @@ func TestRecordAccountSegment(t *testing.T) {
 	assert.Equal(t, "acct-third", segments[1].ToAccountKey)
 	assert.False(t, segments[1].InitialBalanceReset)
 }
+
+func TestStopTxMultiAccountAuditsRevokedAccountWhenOldKeySortsFirst(t *testing.T) {
+	st := newStopStore(t)
+	row := &Trader{
+		ID: "trader-multi", UserID: stopTestUser, Name: "multi", AIModelID: "model-x", ExchangeID: "ex-b",
+		StrategyID: "strategy-x", DesiredState: TraderDesiredRunning, RuntimeStatus: TraderRuntimeRunning, RunID: 2,
+	}
+	require.NoError(t, st.Trader().Create(row))
+	// Seed a previously revoked grant whose key sorts before the live grant.
+	_, err := st.AccountExecution().Grant("acct-aaa", stopTestUser, "trader-multi", false, time.Now().UTC(), 0)
+	require.NoError(t, err)
+	require.NoError(t, st.AccountExecution().Revoke("acct-aaa", "trader-multi", 1, TraderStopReasonManual))
+	_, err = st.AccountExecution().Grant("acct-zzz", stopTestUser, "trader-multi", false, time.Now().UTC(), 0)
+	require.NoError(t, err)
+
+	op, _, err := st.StopOperation().GetOrCreate(&StopOperation{
+		ID: "op-zzz", UserID: stopTestUser, TraderID: "trader-multi", Status: StopOperationPending,
+	})
+	require.NoError(t, err)
+	outcome, err := st.Trader().StopTx(stopTestUser, "trader-multi", 2, TraderStopReasonManual, op)
+	require.NoError(t, err)
+	assert.True(t, outcome.AuthorityRevoked)
+	assert.Equal(t, "acct-zzz", outcome.AccountKey)
+
+	readOp, err := st.StopOperation().Get("op-zzz")
+	require.NoError(t, err)
+	assert.Equal(t, "acct-zzz", readOp.AccountKey)
+	auditsA, err := st.AccountExecution().ListAudit("acct-aaa")
+	require.NoError(t, err)
+	auditsZ, err := st.AccountExecution().ListAudit("acct-zzz")
+	require.NoError(t, err)
+	assert.Len(t, auditsA, 2, "old revoked account must not receive the new revoke audit")
+	assert.Len(t, auditsZ, 2, "live revoked account must receive the revoke audit")
+}
+
+func TestUpdateWithSegmentGuardsDesiredRunningAndResetsBalanceAtomically(t *testing.T) {
+	st := newStopStore(t)
+	row := &Trader{
+		ID: "trader-upd", UserID: stopTestUser, Name: "upd", AIModelID: "model-x", ExchangeID: "ex-old",
+		StrategyID: "strategy-x", InitialBalance: 1000, DesiredState: TraderDesiredRunning, RuntimeStatus: TraderRuntimeRestricted, RunID: 1,
+	}
+	require.NoError(t, st.Trader().Create(row))
+	row.ExchangeID = "ex-new"
+	err := st.Trader().UpdateWithSegment(row, &TraderAccountSegment{
+		UserID: stopTestUser, TraderID: "trader-upd", FromExchangeID: "ex-old", ToExchangeID: "ex-new", InitialBalanceReset: true,
+	})
+	assert.ErrorIs(t, err, ErrTraderRunning, "desired_state=running with runtime_status=restricted must refuse rebind")
+
+	require.NoError(t, st.Trader().MarkStopped(stopTestUser, "trader-upd", TraderStopReasonManual))
+	row.InitialBalance = 0
+	require.NoError(t, st.Trader().UpdateWithSegment(row, &TraderAccountSegment{
+		UserID: stopTestUser, TraderID: "trader-upd", FromExchangeID: "ex-old", ToExchangeID: "ex-new", InitialBalanceReset: true,
+	}))
+	after := stopTraderRow(t, st, "trader-upd")
+	assert.Equal(t, "ex-new", after.ExchangeID)
+	assert.Zero(t, after.InitialBalance, "UpdateWithSegment must reset initial_balance atomically")
+}
+
+func TestDeleteTxRefusesDesiredRunningWithoutDeletingSnapshots(t *testing.T) {
+	st := newStopStore(t)
+	seedStopTrader(t, st, "trader-run-del", 1, false)
+	require.NoError(t, st.GormDB().Create(&EquitySnapshot{TraderID: "trader-run-del", Timestamp: time.Now(), TotalEquity: 12}).Error)
+
+	report, err := st.Trader().DeleteTx(stopTestUser, "trader-run-del", 0)
+	require.ErrorIs(t, err, ErrResponsibilityPending)
+	assert.Contains(t, report.Reasons(), "active run")
+	var snapshots int64
+	require.NoError(t, st.GormDB().Model(&EquitySnapshot{}).Where("trader_id = ?", "trader-run-del").Count(&snapshots).Error)
+	assert.Equal(t, int64(1), snapshots)
+	_, err = st.Trader().GetByID("trader-run-del")
+	require.NoError(t, err)
+}

@@ -62,6 +62,8 @@ func (tm *TraderManager) StopTrader(st *store.Store, userID, traderID string, re
 	opID := strings.TrimSpace(req.OperationID)
 	if opID == "" {
 		opID = uuid.NewString()
+	} else if err := store.ValidateStopPendingOperationID(opID); err != nil {
+		return nil, err
 	}
 
 	// AC-09: a repeated operation id returns its stored result. A pending or
@@ -104,8 +106,16 @@ func (tm *TraderManager) StopTrader(st *store.Store, userID, traderID string, re
 		logger.Warnf("⚠️ Stop %s: cannot record the operation row: %v", traderID, opErr)
 	}
 
-	// Freeze the in-process write gate before anything else can fail.
-	authority := tm.freezeExecution(traderID)
+	// Freeze the in-process write gate before anything else can fail, unless a
+	// newer run batch has already taken over this trader.
+	authority, stale := tm.freezeExecution(traderID, req.ExpectedRunID)
+	if stale {
+		currentRunID := row.RunID
+		if latest, latestErr := st.Trader().GetByID(traderID); latestErr == nil && latest != nil {
+			currentRunID = latest.RunID
+		}
+		return tm.recordStaleStop(st, opID, userID, traderID, accountKey, currentRunID)
+	}
 
 	markWritten := false
 	if _, markErr := store.WriteStopPending(store.StopPendingMark{
@@ -209,15 +219,21 @@ func (tm *TraderManager) recordStaleStop(st *store.Store, opID, userID, traderID
 }
 
 // freezeExecution closes the in-process write gate of one trader without
-// touching its account row.
-func (tm *TraderManager) freezeExecution(traderID string) *store.ExecutionAuthority {
+// touching its account row. When expectedRunID > 0 and the runtime instance is
+// already bound to a different batch, nothing is frozen so a stale stop cannot
+// disturb a newer batch.
+func (tm *TraderManager) freezeExecution(traderID string, expectedRunID int64) (*store.ExecutionAuthority, bool) {
 	tm.mu.RLock()
 	authority := tm.authorities[traderID]
+	at := tm.traders[traderID]
 	tm.mu.RUnlock()
+	if expectedRunID > 0 && at != nil && at.RunBatchID() != expectedRunID {
+		return nil, at.RunBatchID() > 0
+	}
 	if authority != nil {
 		authority.Freeze()
 	}
-	return authority
+	return authority, false
 }
 
 // releaseStoppedAuthority drops the frozen grant from the registry after the
@@ -286,7 +302,7 @@ func (tm *TraderManager) StartStopKeeperFor(at *trader.AutoTrader, st *store.Sto
 	}
 	tm.mu.RLock()
 	factory := tm.adapterFactory
-	_, already := tm.keeperStops[traderID]
+	_, already := tm.keepers[traderID]
 	tm.mu.RUnlock()
 	if already || factory == nil {
 		return
@@ -304,18 +320,14 @@ func (tm *TraderManager) StartStopKeeperFor(at *trader.AutoTrader, st *store.Sto
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	tm.mu.Lock()
-	if tm.keeperStops == nil {
-		tm.keeperStops = make(map[string]chan struct{})
+	if tm.keepers == nil {
+		tm.keepers = make(map[string]stopKeeper)
 	}
-	if _, running := tm.keeperStops[traderID]; running {
+	if _, running := tm.keepers[traderID]; running {
 		tm.mu.Unlock()
 		return
 	}
-	tm.keeperStops[traderID] = stop
-	if tm.keeperDone == nil {
-		tm.keeperDone = make(map[string]chan struct{})
-	}
-	tm.keeperDone[traderID] = done
+	tm.keepers[traderID] = stopKeeper{at: at, stop: stop, done: done}
 	tm.mu.Unlock()
 	at.StartStopKeeperWithDone(adapter, stop, done)
 	logger.Infof("🛡️ [%s] Protection keeper started for the stopped trader", at.GetName())
@@ -324,12 +336,10 @@ func (tm *TraderManager) StartStopKeeperFor(at *trader.AutoTrader, st *store.Sto
 // stopKeeperLocked closes the keeper's stop channel and returns its done
 // channel; the caller holds tm.mu.
 func (tm *TraderManager) stopKeeperLocked(traderID string) chan struct{} {
-	if stop, ok := tm.keeperStops[traderID]; ok {
-		delete(tm.keeperStops, traderID)
-		done := tm.keeperDone[traderID]
-		delete(tm.keeperDone, traderID)
-		close(stop)
-		return done
+	if keeper, ok := tm.keepers[traderID]; ok {
+		delete(tm.keepers, traderID)
+		close(keeper.stop)
+		return keeper.done
 	}
 	return nil
 }
@@ -363,12 +373,13 @@ func (tm *TraderManager) reconcileStopPendingMarks(st *store.Store, userID strin
 			continue
 		}
 		byID[t.ID] = t
-		key := keyByExchange[t.ExchangeID]
-		if key == "" || seen[key] {
-			continue
+		for _, key := range []string{keyByExchange[t.ExchangeID], unverifiedAccountKey(t.ExchangeID)} {
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			keys = append(keys, key)
 		}
-		seen[key] = true
-		keys = append(keys, key)
 	}
 	for _, key := range keys {
 		marks, err := store.ListStopPending(key)
@@ -398,6 +409,13 @@ func (tm *TraderManager) reconcileStopPendingMarks(st *store.Store, userID strin
 	}
 }
 
+func unverifiedAccountKey(exchangeID string) string {
+	if exchangeID == "" {
+		return ""
+	}
+	return "unverified-" + exchangeID
+}
+
 // clearConfirmedStopMarks settles this user's marks for one account after an
 // explicit start opened a new batch or a stop was confirmed. Marks of other
 // stacks stay.
@@ -405,20 +423,26 @@ func (tm *TraderManager) clearConfirmedStopMarks(st *store.Store, userID, accoun
 	if st == nil || accountKey == "" || row == nil {
 		return
 	}
-	marks, err := store.ListStopPending(accountKey)
-	if err != nil {
-		logger.Warnf("⚠️ Stop-pending marks for account %s are unreadable: %v", accountKey, err)
-		return
+	keys := []string{accountKey}
+	if unverified := unverifiedAccountKey(row.ExchangeID); unverified != "" && unverified != accountKey {
+		keys = append(keys, unverified)
 	}
-	for _, mark := range marks {
-		if mark.UserID != userID || mark.TraderID != row.ID {
+	for _, key := range keys {
+		marks, err := store.ListStopPending(key)
+		if err != nil {
+			logger.Warnf("⚠️ Stop-pending marks for account %s are unreadable: %v", key, err)
 			continue
 		}
-		if mark.RunID == row.RunID && row.DesiredState == store.TraderDesiredRunning {
-			continue
-		}
-		if err := store.ClearStopPending(accountKey, mark.OperationID); err != nil {
-			logger.Warnf("⚠️ Cannot clear stop-pending mark %s: %v", mark.OperationID, err)
+		for _, mark := range marks {
+			if mark.UserID != userID || mark.TraderID != row.ID {
+				continue
+			}
+			if mark.RunID == row.RunID && row.DesiredState == store.TraderDesiredRunning {
+				continue
+			}
+			if err := store.ClearStopPending(key, mark.OperationID); err != nil {
+				logger.Warnf("⚠️ Cannot clear stop-pending mark %s: %v", mark.OperationID, err)
+			}
 		}
 	}
 }

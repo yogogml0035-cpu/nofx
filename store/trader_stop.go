@@ -73,28 +73,34 @@ func (s *TraderStore) StopTx(userID, traderID string, expectedRunID int64, reaso
 			return fmt.Errorf("trader %s has no stop-able desire %q", traderID, row.DesiredState)
 		}
 		// Revoking the epoch is keyed by the trader, not the exchange config:
-		// a rebind cannot leave an old grant alive under a new row.
-		revoke := tx.Model(&AccountExecution{}).
-			Where("trader_id = ? AND status = ?", traderID, AccountExecutionGranted).
-			Updates(map[string]interface{}{
-				"status":         AccountExecutionRevoked,
-				"revoked_at":     now,
-				"revoked_reason": reason,
-				"updated_at":     now,
-			})
-		if revoke.Error != nil {
-			return revoke.Error
+		// a rebind cannot leave an old grant alive under a new row. Capture the
+		// currently granted rows first so auditing never lands on a previously
+		// revoked grant of another account whose key sorts earlier.
+		var granted []AccountExecution
+		if err := tx.Where("trader_id = ? AND status = ?", traderID, AccountExecutionGranted).Find(&granted).Error; err != nil {
+			return err
 		}
-		outcome.AuthorityRevoked = revoke.RowsAffected > 0
-		if outcome.AuthorityRevoked {
-			var grant AccountExecution
-			if err := tx.Where("trader_id = ? AND status = ?", traderID, AccountExecutionRevoked).First(&grant).Error; err != nil {
-				return err
+		for _, grant := range granted {
+			revoke := tx.Model(&AccountExecution{}).
+				Where("account_key = ? AND trader_id = ? AND status = ?", grant.AccountKey, traderID, AccountExecutionGranted).
+				Updates(map[string]interface{}{
+					"status":         AccountExecutionRevoked,
+					"revoked_at":     now,
+					"revoked_reason": reason,
+					"updated_at":     now,
+				})
+			if revoke.Error != nil {
+				return revoke.Error
 			}
-			if err := NewAccountExecutionStore(tx).Audit(grant.AccountKey, "", traderID, grant.Epoch, AccountAuditRevoked, "", reason); err != nil {
-				return err
+			if revoke.RowsAffected > 0 {
+				outcome.AuthorityRevoked = true
+				if err := NewAccountExecutionStore(tx).Audit(grant.AccountKey, "", traderID, grant.Epoch, AccountAuditRevoked, "", reason); err != nil {
+					return err
+				}
+				if outcome.AccountKey == "" || len(granted) == 1 || grant.AccountKey == outcome.AccountKey {
+					outcome.AccountKey = grant.AccountKey
+				}
 			}
-			outcome.AccountKey = grant.AccountKey
 		}
 		opReason := reason
 		if outcome.AlreadyStopped {
@@ -129,6 +135,7 @@ type ResponsibilityReport struct {
 	OpenPositions    int64 `json:"open_position_records"`
 	PendingStops     int64 `json:"pending_stop_operations"`
 	StopPendingMarks int64 `json:"stop_pending_marks"`
+	ActiveRun        bool  `json:"active_run,omitempty"`
 }
 
 // traderUpdateFields is the column set TraderStore.Update writes. Update and
@@ -166,11 +173,15 @@ func (s *TraderStore) UpdateWithSegment(trader *Trader, seg *TraderAccountSegmen
 		if err := tx.Where("id = ? AND user_id = ?", trader.ID, trader.UserID).First(&row).Error; err != nil {
 			return err
 		}
-		if row.Running() {
+		if row.DesiredState == TraderDesiredRunning {
 			return ErrTraderRunning
 		}
+		updates := traderUpdateFields(trader)
+		if seg != nil && seg.InitialBalanceReset {
+			updates["initial_balance"] = 0
+		}
 		if err := tx.Model(&Trader{}).Where("id = ? AND user_id = ?", trader.ID, trader.UserID).
-			Updates(traderUpdateFields(trader)).Error; err != nil {
+			Updates(updates).Error; err != nil {
 			return err
 		}
 		if seg != nil {
@@ -185,13 +196,16 @@ func (s *TraderStore) UpdateWithSegment(trader *Trader, seg *TraderAccountSegmen
 
 // Blocking reports whether any responsibility would be lost.
 func (r ResponsibilityReport) Blocking() bool {
-	return r.OpenLifecycles > 0 || r.OpenPeriods > 0 || r.OpenOrders > 0 ||
+	return r.ActiveRun || r.OpenLifecycles > 0 || r.OpenPeriods > 0 || r.OpenOrders > 0 ||
 		r.OpenPositions > 0 || r.PendingStops > 0 || r.StopPendingMarks > 0
 }
 
 // Reasons names each blocking responsibility in a stable order.
 func (r ResponsibilityReport) Reasons() []string {
 	var reasons []string
+	if r.ActiveRun {
+		reasons = append(reasons, "active run")
+	}
 	if r.OpenLifecycles > 0 {
 		reasons = append(reasons, "open position lifecycles")
 	}
@@ -257,6 +271,7 @@ func (s *TraderStore) DeleteTx(userID, traderID string, stopPendingMarks int64) 
 		if err != nil {
 			return err
 		}
+		report.ActiveRun = row.DesiredState == TraderDesiredRunning
 		if report.Blocking() {
 			return ErrResponsibilityPending
 		}

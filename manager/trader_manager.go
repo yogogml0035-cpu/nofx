@@ -19,6 +19,12 @@ func traderLogTag(traderID, traderName string) string {
 	return fmt.Sprintf("[trader_id=%s]", traderID)
 }
 
+type stopKeeper struct {
+	at   *trader.AutoTrader
+	stop chan struct{}
+	done chan struct{}
+}
+
 // TraderManager manages multiple trader instances
 type TraderManager struct {
 	traders                map[string]*trader.AutoTrader        // key: trader ID
@@ -28,10 +34,9 @@ type TraderManager struct {
 	// adapterFactory builds the separate ungated probe adapter a stopped
 	// trader's protection keeper uses. api.NewServer installs it.
 	adapterFactory func(ex *store.Exchange, userID string) (trader.Trader, error)
-	// keeperStops holds the stop channel of each running post-stop keeper.
-	keeperStops map[string]chan struct{}
-	keeperDone  map[string]chan struct{}
-	mu          sync.RWMutex
+	// keepers tracks each running post-stop keeper and its detached instance.
+	keepers map[string]stopKeeper
+	mu      sync.RWMutex
 	// execMu serializes lock, state check and grant so two starts in this
 	// process cannot both conclude that an account is free.
 	execMu sync.Mutex
@@ -43,8 +48,7 @@ func NewTraderManager() *TraderManager {
 		traders:     make(map[string]*trader.AutoTrader),
 		loadErrors:  make(map[string]error),
 		authorities: make(map[string]*store.ExecutionAuthority),
-		keeperStops: make(map[string]chan struct{}),
-		keeperDone:  make(map[string]chan struct{}),
+		keepers:     make(map[string]stopKeeper),
 	}
 }
 
@@ -107,14 +111,37 @@ func (tm *TraderManager) StartAll() {
 	}
 }
 
-// StopAll stops all traders
+// StopAll stops all traders and any active post-stop protection keepers.
 func (tm *TraderManager) StopAll() {
-	tm.mu.RLock()
-	defer tm.mu.RUnlock()
+	tm.mu.Lock()
+	traders := make([]*trader.AutoTrader, 0, len(tm.traders))
+	for _, t := range tm.traders {
+		traders = append(traders, t)
+	}
+	doneChs := make([]chan struct{}, 0, len(tm.keepers))
+	for id := range tm.keepers {
+		if done := tm.stopKeeperLocked(id); done != nil {
+			doneChs = append(doneChs, done)
+		}
+	}
+	tm.mu.Unlock()
 
 	logger.Info("⏹  Stopping all traders...")
-	for _, t := range tm.traders {
+	for _, t := range traders {
 		t.Stop()
+	}
+	if len(doneChs) == 0 {
+		return
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for _, done := range doneChs {
+		select {
+		case <-done:
+		case <-deadline.C:
+			logger.Warnf("⚠️ Post-stop keeper did not finish before StopAll timeout")
+			return
+		}
 	}
 }
 

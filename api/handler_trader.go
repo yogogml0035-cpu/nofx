@@ -812,7 +812,7 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	if exchangeChanged {
 		// AC-13: the original autonomous run must be stopped and its
 		// responsibilities settled before the account changes.
-		if existingTrader.Running() {
+		if existingTrader.DesiredState == store.TraderDesiredRunning {
 			c.JSON(http.StatusConflict, gin.H{
 				"error":     "Stop the trader before rebinding it to another exchange account",
 				"code":      "REBIND_REQUIRES_STOP",
@@ -820,8 +820,20 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 			})
 			return
 		}
+		targetEx, targetErr := s.store.Exchange().GetByID(userID, req.ExchangeID)
+		if errors.Is(targetErr, gorm.ErrRecordNotFound) || (targetErr == nil && targetEx == nil) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Exchange does not exist or no access permission"})
+			return
+		}
+		if targetErr != nil {
+			SafeInternalError(c, "Read target exchange", targetErr)
+			return
+		}
 		if oldEx, oldErr := s.store.Exchange().GetByID(userID, existingTrader.ExchangeID); oldErr == nil && oldEx != nil {
 			oldAccountKey = oldEx.AccountKey
+		} else if oldErr != nil && !errors.Is(oldErr, gorm.ErrRecordNotFound) {
+			SafeInternalError(c, "Read current exchange", oldErr)
+			return
 		}
 		report, reportErr := s.store.Trader().Responsibilities(traderID, s.stopPendingMarkCount(userID, traderID, oldAccountKey))
 		if reportErr != nil {
@@ -838,10 +850,8 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 			})
 			return
 		}
-		if ex, exErr := s.store.Exchange().GetByID(userID, req.ExchangeID); exErr == nil && ex != nil {
-			if adapter, buildErr := buildExchangeProbeTrader(ex, userID); buildErr == nil {
-				identityWarning = s.bindIdentity(c, ex, adapter)
-			}
+		if adapter, buildErr := buildExchangeProbeTrader(targetEx, userID); buildErr == nil {
+			identityWarning = s.bindIdentity(c, targetEx, adapter)
 		}
 	}
 	if req.InitialBalance < 0 {
@@ -887,15 +897,23 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	logger.Infof("🔄 Updating trader: ID=%s, Name=%s, AIModelID=%s, StrategyID=%s, ScanInterval=%d min",
 		traderRecord.ID, traderRecord.Name, traderRecord.AIModelID, traderRecord.StrategyID, scanIntervalMinutes)
 	if exchangeChanged {
-		newAccountKey := ""
-		if newEx, newErr := s.store.Exchange().GetByID(userID, req.ExchangeID); newErr == nil && newEx != nil {
-			newAccountKey = newEx.AccountKey
+		newEx, newErr := s.store.Exchange().GetByID(userID, req.ExchangeID)
+		if errors.Is(newErr, gorm.ErrRecordNotFound) || (newErr == nil && newEx == nil) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Exchange does not exist or no access permission"})
+			return
 		}
-		// AC-13/L7b: the account change is recorded as one boundary; the reset
-		// initial balance keeps the balance difference out of profit.
+		if newErr != nil {
+			SafeInternalError(c, "Read target exchange", newErr)
+			return
+		}
+		if resetInitialBalance {
+			logger.Infof("🔄 Exchange changed for trader %s, resetting stale initial_balance to 0", traderID)
+		}
+		// AC-13/L7b: the account change and balance reset commit as one
+		// boundary so the balance difference never counts as profit.
 		err = s.store.Trader().UpdateWithSegment(traderRecord, &store.TraderAccountSegment{
 			UserID: userID, TraderID: traderID,
-			FromAccountKey: oldAccountKey, ToAccountKey: newAccountKey,
+			FromAccountKey: oldAccountKey, ToAccountKey: newEx.AccountKey,
 			FromExchangeID: existingTrader.ExchangeID, ToExchangeID: req.ExchangeID,
 			InitialBalanceReset: resetInitialBalance,
 		})
@@ -903,17 +921,16 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		err = s.store.Trader().Update(traderRecord)
 	}
 	if err != nil {
-		SafeInternalError(c, "Failed to update trader", err)
-		return
-	}
-
-	if resetInitialBalance {
-		// TraderStore.Update leaves initial_balance alone when it is not positive, so the reset needs this write
-		logger.Infof("🔄 Exchange changed for trader %s, resetting stale initial_balance to 0", traderID)
-		if err := s.store.Trader().UpdateInitialBalance(userID, traderID, 0); err != nil {
-			SafeInternalError(c, "Failed to reset trader initial balance", err)
+		if errors.Is(err, store.ErrTraderRunning) {
+			c.JSON(http.StatusConflict, gin.H{
+				"error":     "Stop the trader before rebinding it to another exchange account",
+				"code":      "REBIND_REQUIRES_STOP",
+				"error_key": "REBIND_REQUIRES_STOP",
+			})
 			return
 		}
+		SafeInternalError(c, "Failed to update trader", err)
+		return
 	}
 
 	// Remove old trader from memory first (this also stops if running)
@@ -2366,7 +2383,18 @@ func (s *Server) handleStopContext(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
 		return
 	}
-	report, _ := s.store.Trader().Responsibilities(traderID, 0)
+	accountKey := ""
+	if ex, exErr := s.store.Exchange().GetByID(userID, row.ExchangeID); exErr == nil && ex != nil {
+		accountKey = ex.AccountKey
+	} else if exErr != nil && !errors.Is(exErr, gorm.ErrRecordNotFound) {
+		SafeInternalError(c, "Read trader exchange", exErr)
+		return
+	}
+	report, err := s.store.Trader().Responsibilities(traderID, s.stopPendingMarkCount(userID, traderID, accountKey))
+	if err != nil {
+		SafeInternalError(c, "Read trader responsibilities", err)
+		return
+	}
 	emergency := make([]gin.H, 0, 1)
 	if report.OpenLifecycles > 0 || report.OpenPositions > 0 {
 		emergency = append(emergency, gin.H{
@@ -2414,7 +2442,22 @@ func (s *Server) handleStopTrader(c *gin.Context) {
 	userID := c.GetString("user_id")
 	traderID := c.Param("id")
 	row, err := s.store.Trader().GetByID(traderID)
-	if err != nil || row == nil || row.UserID != userID {
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
+			return
+		}
+		// Do not freeze in memory without verifying ownership first.
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error":             "Database unavailable; cannot verify ownership or confirm stop.",
+			"code":              "STOP_UNCONFIRMED",
+			"error_key":         "STOP_UNCONFIRMED",
+			"intent_written":    false,
+			"authority_revoked": false,
+		})
+		return
+	}
+	if row == nil || row.UserID != userID {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
 		return
 	}
@@ -2423,6 +2466,12 @@ func (s *Server) handleStopTrader(c *gin.Context) {
 	if c.Request.Body != nil {
 		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && !errors.Is(bindErr, io.EOF) {
 			SafeBadRequest(c, "Invalid request parameters")
+			return
+		}
+	}
+	if opID := strings.TrimSpace(req.RequestID); opID != "" {
+		if err := store.ValidateStopPendingOperationID(opID); err != nil {
+			SafeBadRequest(c, "Invalid request_id")
 			return
 		}
 	}
