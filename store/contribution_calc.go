@@ -1240,9 +1240,15 @@ func (a *contributionAccountData) calculateLifecycle(lc *PositionLifecycle, ledg
 		gaps = contributionMergeGaps(gaps, eventGaps)
 		if !startOk {
 			gaps = append(gaps, startGap)
+			if contributionHandoverMarkGap(startGap) {
+				splitGaps = contributionMergeGaps(splitGaps, []ContributionGap{startGap})
+			}
 		}
 		if !endOk {
 			gaps = append(gaps, endGap)
+			if contributionHandoverMarkGap(endGap) {
+				splitGaps = contributionMergeGaps(splitGaps, []ContributionGap{endGap})
+			}
 		}
 		floating := new(big.Rat).Sub(endUnrealized, startUnrealized)
 		knownSubtotal := new(big.Rat).Sub(realized, fees)
@@ -1271,7 +1277,6 @@ func (a *contributionAccountData) calculateLifecycle(lc *PositionLifecycle, ledg
 			snapshot.Complete = false
 			snapshot.AmountKnown = false
 			invalidTraderSnapshots = append(invalidTraderSnapshots, snapshot)
-			splitGaps = append(splitGaps, gaps...)
 			continue
 		}
 		if knownSubtotal.Sign() == 0 {
@@ -1286,8 +1291,8 @@ func (a *contributionAccountData) calculateLifecycle(lc *PositionLifecycle, ledg
 		_ = i
 		snapshots = append(snapshots, snapshot)
 	}
+	snapshots = append(snapshots, invalidTraderSnapshots...)
 	if len(splitGaps) > 0 {
-		snapshots = append(snapshots, invalidTraderSnapshots...)
 		if whole := a.wholeLifecycleValue(lc, ledger, "unattributed:"+lc.ID, ContributionSegmentUnattributed, ContributionSourceMissingHandover, ""); whole.SegmentKey != "" {
 			whole.Complete = false
 			if whole.AmountKnown {
@@ -1306,6 +1311,10 @@ func (a *contributionAccountData) calculateLifecycle(lc *PositionLifecycle, ledg
 		snapshots = append(snapshots, manualTail)
 	}
 	return snapshots, nil
+}
+
+func contributionHandoverMarkGap(gap ContributionGap) bool {
+	return gap.Code == "missing_handover_mark" && strings.HasPrefix(gap.EvidenceID, "handover:")
 }
 
 func contributionManualOrigin(origin string) bool {
@@ -1413,7 +1422,7 @@ func (a *contributionAccountData) existingBoundaryMark(lc *PositionLifecycle, pe
 			}
 		}
 	}
-	if boundaryMs != lc.StartAt {
+	if boundaryMs != lc.StartAt && lc.MarkTime <= lc.StartAt {
 		return HandoverMark{}
 	}
 	return HandoverMark{
