@@ -410,6 +410,9 @@ func (s *EvidenceLedgerStore) ApplyFillPage(page FillPage) (FillPageResult, erro
 		return result, fmt.Errorf("evidence ledger: page limit must be positive")
 	}
 	trades := append([]RawFill(nil), page.Trades...)
+	for i := range trades {
+		trades[i].AccountKey = firstNonEmpty(trades[i].AccountKey, page.AccountKey)
+	}
 	sort.SliceStable(trades, func(i, j int) bool {
 		if trades[i].ExecTimeNs != trades[j].ExecTimeNs {
 			return trades[i].ExecTimeNs < trades[j].ExecTimeNs
@@ -676,11 +679,12 @@ func (s *EvidenceLedgerStore) resolveOwner(tx *gorm.DB, trade RawFill, cache map
 	if cached, ok := cache[key]; ok {
 		return cached.traderID, cached.operationID, nil
 	}
-	var intent ExecutionIntent
-	intentQuery := tx.Where("exchange_order_id = ?", orderID)
-	if trade.AccountKey != "" {
-		intentQuery = intentQuery.Where("account_key = ?", trade.AccountKey)
+	if trade.AccountKey == "" {
+		cache[key] = ownerEvidence{}
+		return "", "", nil
 	}
+	var intent ExecutionIntent
+	intentQuery := tx.Where("account_key = ? AND exchange_order_id = ?", trade.AccountKey, orderID)
 	if trade.Symbol != "" {
 		intentQuery = intentQuery.Where("symbol = ?", canonical.Symbol(trade.Symbol))
 	}
@@ -704,13 +708,17 @@ func (s *EvidenceLedgerStore) resolveOwner(tx *gorm.DB, trade RawFill, cache map
 	if _, strconvErr := strconv.ParseInt(orderID, 10, 64); strconvErr == nil {
 		needles = append(needles, "%\"order_id\":"+orderID+"%")
 	}
-	decisionQuery := tx.Table("decision_records").Select("id, trader_id, decisions")
+	decisionQuery := tx.Table("decision_records").
+		Select("decision_records.id, decision_records.trader_id, decision_records.decisions").
+		Joins("JOIN traders ON traders.id = decision_records.trader_id").
+		Joins("JOIN exchanges ON exchanges.id = traders.exchange_id").
+		Where("exchanges.account_key = ?", trade.AccountKey)
 	if len(needles) == 1 {
-		decisionQuery = decisionQuery.Where("decisions LIKE ?", needles[0])
+		decisionQuery = decisionQuery.Where("decision_records.decisions LIKE ?", needles[0])
 	} else {
-		decisionQuery = decisionQuery.Where("decisions LIKE ? OR decisions LIKE ?", needles[0], needles[1])
+		decisionQuery = decisionQuery.Where("decision_records.decisions LIKE ? OR decision_records.decisions LIKE ?", needles[0], needles[1])
 	}
-	if err := decisionQuery.Order("id DESC").Scan(&rows).Error; err != nil {
+	if err := decisionQuery.Order("decision_records.id DESC").Scan(&rows).Error; err != nil {
 		return "", "", err
 	}
 	for _, row := range rows {

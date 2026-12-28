@@ -667,7 +667,8 @@ func reconcileIntentReceiptTx(tx *gorm.DB, applied store.AppliedFill) error {
 		return nil
 	}
 	intents := store.NewExecutionIntentStore(tx)
-	intent, err := intents.GetByExchangeOrderID(applied.OwnerTraderID, applied.Fill.ExchangeOrderID)
+	intent, err := intents.GetByExchangeOrderID(
+		applied.Fill.AccountKey, applied.OwnerTraderID, applied.Fill.ExchangeOrderID)
 	if err != nil {
 		return fmt.Errorf("load intent for fill %s: %w", applied.Fill.ExchangeTradeID, err)
 	}

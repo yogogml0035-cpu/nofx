@@ -378,9 +378,14 @@ func (s *ExecutionIntentStore) GetByAccountAction(accountKey, actionID string) (
 // GetByExchangeOrderID finds the intent an exchange order belongs to, so a
 // late fill can be receipted against the request that produced it. Only rows
 // that actually reached the exchange are considered.
-func (s *ExecutionIntentStore) GetByExchangeOrderID(traderID, exchangeOrderID string) (*ExecutionIntent, error) {
+func (s *ExecutionIntentStore) GetByExchangeOrderID(accountKey, traderID, exchangeOrderID string) (*ExecutionIntent, error) {
+	accountKey = strings.TrimSpace(accountKey)
+	if accountKey == "" {
+		return nil, nil
+	}
 	var row ExecutionIntent
-	err := s.db.Where("trader_id = ? AND exchange_order_id = ?", strings.TrimSpace(traderID), strings.TrimSpace(exchangeOrderID)).
+	err := s.db.Where("account_key = ? AND trader_id = ? AND exchange_order_id = ?",
+		accountKey, strings.TrimSpace(traderID), strings.TrimSpace(exchangeOrderID)).
 		Where("stage IN ?", []string{IntentStageDispatching, IntentStageSent, IntentStageUnknown, IntentStageConfirmed}).
 		Order("created_at DESC").First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
