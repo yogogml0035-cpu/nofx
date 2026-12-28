@@ -15,8 +15,9 @@ import (
 
 // Store is the Harness-owned SQLite store. It never opens the business DB.
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db   *sql.DB
+	path string
+	now  func() time.Time
 }
 
 const schema = `
@@ -129,11 +130,14 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("harness: apply schema: %w", err)
 	}
-	return &Store{db: db, now: time.Now}, nil
+	return &Store{db: db, path: path, now: time.Now}, nil
 }
 
 // Close releases the database handle.
 func (s *Store) Close() error { return s.db.Close() }
+
+// Path returns the SQLite file backing the store.
+func (s *Store) Path() string { return s.path }
 
 // AcceptTask inserts a task. The same task ID and digest returns the stored
 // task; a different digest is a conflict.
@@ -288,6 +292,24 @@ func (s *Store) ListProtocolRejects(ctx context.Context) ([]ProtocolReject, erro
 
 // AppendEvent adds one pending event for a task attempt.
 func (s *Store) AppendEvent(ctx context.Context, event Event) (Event, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Event{}, err
+	}
+	defer tx.Rollback()
+	event, err = s.appendEventTx(ctx, tx, event)
+	if err != nil {
+		return Event{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Event{}, err
+	}
+	return event, nil
+}
+
+// appendEventTx validates one event and inserts it with the attempt's next
+// sequence number inside the caller's transaction.
+func (s *Store) appendEventTx(ctx context.Context, tx *sql.Tx, event Event) (Event, error) {
 	if event.TaskID == "" {
 		return Event{}, errors.New("harness: event task_id is required")
 	}
@@ -306,11 +328,6 @@ func (s *Store) AppendEvent(ctx context.Context, event Event) (Event, error) {
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = s.now().UTC()
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Event{}, err
-	}
-	defer tx.Rollback()
 	if event.Seq <= 0 {
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE task_id = ? AND attempt = ?`,
@@ -318,7 +335,7 @@ func (s *Store) AppendEvent(ctx context.Context, event Event) (Event, error) {
 			return Event{}, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `
+	_, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO events (task_id, attempt, seq, type, payload, delivered, created_at)
 		VALUES (?, ?, ?, ?, ?, 0, ?)`,
 		event.TaskID, event.Attempt, event.Seq, event.Type, string(event.Payload),
@@ -326,10 +343,46 @@ func (s *Store) AppendEvent(ctx context.Context, event Event) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Event{}, err
-	}
 	return event, nil
+}
+
+// CommitTerminalEvents commits the terminal state and appends its events in
+// one transaction, so a final event can never be observed without the
+// terminal that authorizes it (or the reverse).
+func (s *Store) CommitTerminalEvents(ctx context.Context, taskID string, attempt int, state TaskStatus, events []Event) (bool, error) {
+	if !committableTerminal(state) {
+		return false, errors.New("harness: terminal state must be terminal")
+	}
+	now := s.now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE tasks SET terminal_state = ?, terminal_committed_at = ?, status = ?, updated_at = ?
+		WHERE task_id = ? AND attempt = ? AND terminal_state IS NULL`,
+		string(state), now.Format(time.RFC3339Nano), string(state), now.Format(time.RFC3339Nano),
+		taskID, attempt)
+	if err != nil {
+		return false, err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if rows != 1 {
+		return false, nil
+	}
+	for _, event := range events {
+		if _, err := s.appendEventTx(ctx, tx, event); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // PendingEvents returns undelivered events after the checkpoint.
@@ -741,7 +794,7 @@ func (s *Store) RequestClear(ctx context.Context, taskID string) (bool, error) {
 
 // CommitTerminal commits a terminal state exactly once.
 func (s *Store) CommitTerminal(ctx context.Context, taskID string, attempt int, state TaskStatus) (bool, error) {
-	if !state.Terminal() {
+	if !committableTerminal(state) {
 		return false, errors.New("harness: terminal state must be terminal")
 	}
 	now := s.now().UTC()

@@ -290,7 +290,9 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 	}
 	budget = budget.normalized()
 
-	engineConfig := engine.GetConfig()
+	// Clamp a copy: the engine's config is shared with the watchpoint monitor,
+	// which reads the strategy type while this loop runs.
+	engineConfig := *engine.GetConfig()
 	engineConfig.ClampLimits()
 
 	if len(ctx.MarketDataMap) == 0 {
@@ -311,7 +313,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 
 	riskConfig := engine.GetRiskControlConfig()
 	systemPrompt := engine.BuildSystemPrompt(ctx.Account.Principal, variant)
-	userPrompt := RenderCompactUserPrompt(ctx, engineConfig, ctx.Memories, budget.CompactRecentBars)
+	userPrompt := RenderCompactUserPrompt(ctx, &engineConfig, ctx.Memories, budget.CompactRecentBars)
 
 	promptBudget, err := CheckPromptBudget(mcpClient, systemPrompt, userPrompt)
 	if err != nil {

@@ -5,8 +5,9 @@ ISO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 COMPOSE_FILE="$ISO_ROOT/docker-compose.isolated.yml"
 ISO_DIR="$ISO_ROOT/scratch/iso"
 
-TICKET="${NOFX_ISO_TICKET:-06}"
-PROJECT="${NOFX_ISO_PROJECT:-nofx-iso-$TICKET}"
+TICKET="${NOFX_ISO_TICKET-06}"
+PROJECT="nofx-iso-$TICKET"
+REQUESTED_PROJECT="${NOFX_ISO_PROJECT:-}"
 PORT_BASE="${NOFX_ISO_PORT_BASE:-18880}"
 
 export NOFX_ISO_TICKET="$TICKET"
@@ -19,11 +20,14 @@ export NOFX_ISO_BACKEND_TLS_PORT="${NOFX_ISO_BACKEND_TLS_PORT:-$((PORT_BASE + 3)
 export NOFX_ISO_HARNESS_PORT="${NOFX_ISO_HARNESS_PORT:-$((PORT_BASE + 4))}"
 export NOFX_ISO_FAKE_PORT="${NOFX_ISO_FAKE_PORT:-$((PORT_BASE + 1))}"
 export NOFX_ISO_PG_PORT="${NOFX_ISO_PG_PORT:-$((PORT_BASE + 2))}"
+export NOFX_ISO_PEER_BACKEND_PORT="${NOFX_ISO_PEER_BACKEND_PORT:-$((PORT_BASE + 9))}"
 
 TICKET_DIR="$ISO_DIR/$TICKET"
 CERT_DIR="$TICKET_DIR/certs"
 DATA_DIR="$TICKET_DIR/data"
 HARNESS_DIR="$TICKET_DIR/harness"
+PEER_DATA_DIR="$TICKET_DIR/peer-data"
+EXEC_DIR="$TICKET_DIR/execution"
 EVIDENCE_DIR="$TICKET_DIR/evidence"
 LOG_DIR="$TICKET_DIR/logs"
 
@@ -39,6 +43,10 @@ die() {
 require_ticket() {
 	case "$TICKET" in
 		''|*[!a-z0-9-]*) die "ticket must match [a-z0-9-]+, got '$TICKET'" ;;
+	esac
+	case "$REQUESTED_PROJECT" in
+		""|"nofx-iso-$TICKET") ;;
+		*) die "NOFX_ISO_PROJECT must stay nofx-iso-$TICKET, got '$REQUESTED_PROJECT'" ;;
 	esac
 	case "$PROJECT" in
 		nofx-iso-*) ;;
@@ -66,7 +74,7 @@ port_owner_is_project() {
 require_ports_free() {
 	for port in "$NOFX_ISO_FRONTEND_PORT" "$NOFX_ISO_BACKEND_PORT" \
 		"$NOFX_ISO_BACKEND_TLS_PORT" "$NOFX_ISO_HARNESS_PORT" \
-		"$NOFX_ISO_FAKE_PORT" "$NOFX_ISO_PG_PORT"; do
+		"$NOFX_ISO_FAKE_PORT" "$NOFX_ISO_PG_PORT" "$NOFX_ISO_PEER_BACKEND_PORT"; do
 		case "$port" in
 			8888|1188|8787) die "port $port belongs to a standing stack" ;;
 		esac
@@ -108,7 +116,7 @@ wait_healthy() {
 record_ids() {
 	out="$1"
 	: > "$out"
-	for service in postgres fake nofx frontend harness; do
+	for service in postgres fake nofx nofx-peer frontend harness; do
 		printf '%s %s\n' "$service" "$(container_id "$service")" >> "$out"
 	done
 }

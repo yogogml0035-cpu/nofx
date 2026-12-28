@@ -404,6 +404,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = fmt.Fprintf(w, `[{"contract":%q,"last":%q,"mark_price":%q,"index_price":%q,"bid_1":%q,"ask_1":%q}]`,
 			contract, price, price, price, price, price)
+	case strings.HasPrefix(r.URL.Path, "/api/v4/futures/usdt/contract_stats"):
+		// Public market data for the offline rig: one 5m stat with a valid
+		// open interest so the derivatives snapshot renders from a controlled
+		// source instead of failing on blocked public egress.
+		_, _ = fmt.Fprint(w, `[{"time":1700000000,"open_interest_usd":"123456.5","last_funding_rate":"0.0001","lsr_taker":"1.2","lsr_account":"1.1","top_lsr_account":"2.0","top_lsr_size":"3.0","long_taker_size":"100","short_taker_size":"80","long_liq_usd":"10","long_liq_usd_new":"10","short_liq_usd":"5","short_liq_usd_new":"5","mark_price":"50000","long_users":"100","short_users":"90"}]`)
+	case strings.HasPrefix(r.URL.Path, "/api/v4/futures/usdt/liq_orders"):
+		_, _ = fmt.Fprint(w, `[]`)
 	case strings.HasPrefix(r.URL.Path, "/api/v4/futures/usdt/fee"):
 		_, _ = fmt.Fprint(w, `{"BTC_USDT":{"taker_fee":"0.0005","maker_fee":"0.0002"}}`)
 	default:

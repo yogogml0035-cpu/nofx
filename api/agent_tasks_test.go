@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -173,6 +174,10 @@ func TestAgentTaskCancelIdempotentAndToolFence(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, w.Code)
 	taskID, _ := created["task_id"].(string)
 	require.NotEmpty(t, taskID)
+	// Keep the task running so the first cancel's background kick cannot seal
+	// it before the second cancel. The runner pass below owns the seal.
+	_, markErr := srv.store.AgentTask().MarkRunning(context.Background(), taskID)
+	require.NoError(t, markErr)
 
 	w, decoded := postAgentTask(t, srv, tokenA, map[string]any{"request_id": "req-cancel", "message": "停止我", "model_id": "model-user-a", "lang": "zh", "session_version": 0})
 	_ = w
@@ -189,7 +194,8 @@ func TestAgentTaskCancelIdempotentAndToolFence(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &cancelBody))
 	assert.Equal(t, true, cancelBody["pending"], "a second cancel while unsealed is still pending")
 
-	// The runner seals a queued cancel without a Harness.
+	// The runner seals a running cancel through the Harness.
+	h.SetTaskSubmitter(newFakeTaskSubmitter())
 	h.RunTaskOnce(context.Background())
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/tasks/"+taskID+"/cancel", tokenA, "")
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -197,6 +203,18 @@ func TestAgentTaskCancelIdempotentAndToolFence(t *testing.T) {
 	assert.Equal(t, false, cancelBody["pending"])
 	assert.Equal(t, true, cancelBody["already_terminal"])
 	assert.Equal(t, store.AgentTaskCancelled, cancelBody["state"])
+
+	// A queued cancel still seals without a Harness.
+	h.SetTaskSubmitter(nil)
+	w, created = postAgentTask(t, srv, tokenA, taskCreateBody("req-cancel-queued", "排队取消", "model-user-a", 0))
+	require.Equal(t, http.StatusAccepted, w.Code)
+	queuedID, _ := created["task_id"].(string)
+	w = performWorkspaceRequest(srv, http.MethodPost, "/api/agent/tasks/"+queuedID+"/cancel", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	h.RunTaskOnce(context.Background())
+	queued, getErr := srv.store.AgentTask().GetTask(context.Background(), queuedID)
+	require.NoError(t, getErr)
+	assert.Equal(t, store.AgentTaskCancelled, queued.Status)
 
 	// A completed task's cancel is a no-op that reports the original terminal.
 	w, created = postAgentTask(t, srv, tokenA, taskCreateBody("req-complete", "完成我", "model-user-a", 0))
@@ -435,6 +453,95 @@ func TestAgentTaskRunnerSubmitsAndDoesNotResetDeadline(t *testing.T) {
 	assert.Equal(t, store.AgentTaskInterrupted, late.Status)
 	assert.Equal(t, store.AgentTaskReasonDeadline, late.TerminalReason)
 	assert.Equal(t, past.UTC(), late.DeadlineAt.UTC(), "the deadline is not reset")
+}
+
+func TestAgentTaskLostSubmitResponseKeepsHarnessAnswer(t *testing.T) {
+	srv, _, h, tokenA, _ := newAgentTaskTestEnv(t)
+	taskID := "task-lost-submit"
+	_, created, err := srv.store.AgentTask().CreateTask(context.Background(), store.CreateAgentTaskRequest{
+		ID: taskID, UserID: "user-a", Channel: store.AgentTaskChannelWeb, SessionGeneration: 0,
+		RequestID: "req-lost", RequestDigest: "digest-lost", Role: store.AgentTaskRoleAssistant,
+		ModelID: "model-user-a", InputJSON: `{"message":"hello"}`,
+		Deadline: time.Now().Add(store.AgentTaskTimeout).UTC(),
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+
+	fake := newFakeTaskSubmitter()
+	fake.submitErr = errors.New("submit response lost")
+	fake.statuses[taskID] = harness.Task{ID: taskID, Status: harness.TaskCompleted}
+	h.SetTaskSubmitter(fake)
+	h.RunTaskOnce(context.Background())
+
+	task, err := srv.store.AgentTask().GetTask(context.Background(), taskID)
+	require.NoError(t, err)
+	assert.Equal(t, store.AgentTaskRunning, task.Status, "a status poll must not invent a local completion")
+
+	cfg := newAgentTaskHarnessConfig(srv.store)
+	cfg.Identity = fixedIdentity(harness.Identity{Service: harness.ServiceHarness})
+	internal := NewHarnessInternalHandler(cfg)
+	send := func(source int64, eventType, payload string) (int, map[string]any) {
+		env := harnessEnvelope(harness.MsgEventReturn, taskID, 1, harness.RoleAssistant, harness.Event{
+			TaskID: taskID, Attempt: 1, Seq: source, Type: eventType, Payload: json.RawMessage(payload),
+		})
+		rec := doHarnessJSON(t, internal, http.MethodPost, "/events", env)
+		var envelope map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &envelope)
+		decoded, ok := envelope["payload"].(map[string]any)
+		if !ok {
+			decoded = envelope
+		}
+		return rec.Code, decoded
+	}
+
+	status, body := send(1, "delta", `{"text":"real answer"}`)
+	require.Equal(t, http.StatusOK, status, "body: %v", body)
+	assert.Equal(t, float64(1), body["ack"])
+	status, body = send(2, "terminal", `{"state":"completed"}`)
+	require.Equal(t, http.StatusOK, status, "body: %v", body)
+	assert.Equal(t, float64(2), body["ack"])
+
+	task, err = srv.store.AgentTask().GetTask(context.Background(), taskID)
+	require.NoError(t, err)
+	assert.Equal(t, store.AgentTaskCompleted, task.Status)
+
+	w := performWorkspaceRequest(srv, http.MethodGet, "/api/agent/tasks/"+taskID+"/events", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, w.Body.String(), "real answer")
+	assert.Contains(t, w.Body.String(), `"state":"completed"`)
+}
+
+func TestAgentTaskOverdueDeadlineIsEnforcedOnReadPaths(t *testing.T) {
+	srv, _, _, tokenA, _ := newAgentTaskTestEnv(t)
+	taskID := "task-overdue-read"
+	_, created, err := srv.store.AgentTask().CreateTask(context.Background(), store.CreateAgentTaskRequest{
+		ID: taskID, UserID: "user-a", Channel: store.AgentTaskChannelWeb, SessionGeneration: 0,
+		RequestID: "req-overdue", RequestDigest: "digest-overdue", Role: store.AgentTaskRoleAssistant,
+		ModelID: "model-user-a", InputJSON: `{"message":"hello"}`,
+		Deadline: time.Now().Add(-time.Minute).UTC(),
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	_, err = srv.store.AgentTask().MarkRunning(context.Background(), taskID)
+	require.NoError(t, err)
+
+	w := performWorkspaceRequest(srv, http.MethodGet, "/api/agent/session", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	var session map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &session))
+	tasks, _ := session["tasks"].([]any)
+	require.Len(t, tasks, 1)
+	assert.Equal(t, store.AgentTaskInterrupted, tasks[0].(map[string]any)["state"],
+		"the session read path must not report an overdue task as running")
+
+	w = performWorkspaceRequest(srv, http.MethodGet, "/api/agent/tasks/"+taskID+"/events", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	var view map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &view))
+	assert.Equal(t, store.AgentTaskInterrupted, view["state"])
+	snapshot, ok := view["snapshot"].(map[string]any)
+	require.True(t, ok, "body: %s", w.Body.String())
+	assert.Equal(t, store.AgentTaskReasonDeadline, snapshot["terminal_reason"])
 }
 
 func TestAgentTaskConcurrentTasksKeepTheirOwnModel(t *testing.T) {

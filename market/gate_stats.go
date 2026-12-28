@@ -3,6 +3,7 @@ package market
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -10,7 +11,17 @@ import (
 // Gate 公开行情无需认证；限频为「单个接口 200r/10s（按 IP）」，由全部 trader、图表与助手共用，
 // 取数经 gate_cache.go 做短 TTL 缓存与并发合并。
 // var 而非 const，便于单测注入本地 httptest 服务。
-var gateFuturesBaseURL = "https://api.gateio.ws/api/v4"
+var gateFuturesBaseURL = marketDataBasePath()
+
+// marketDataBasePath honours NOFX_MARKET_DATA_BASE_PATH so an air-gapped rig or
+// deployment can point public market data at a controlled source. Production
+// defaults to Gate.
+func marketDataBasePath() string {
+	if v := strings.TrimSpace(os.Getenv("NOFX_MARKET_DATA_BASE_PATH")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return "https://api.gateio.ws/api/v4"
+}
 
 // gateContractStat GET /futures/usdt/contract_stats 单期统计。
 // 数值字段用 json.Number：Gate 不带 X-Gate-Size-Decimal 头时返回 JSON number，带 `:1` 时返回字符串。

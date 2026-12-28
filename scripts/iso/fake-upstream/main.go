@@ -63,16 +63,40 @@ type fake struct {
 	gate   *gatefake.Server
 	client *http.Client
 
-	mu         sync.Mutex
-	accepts    []Accept
-	records    []requestRecord
-	total      int
-	byKind     map[string]int
-	byKey      map[string]int
-	delay      time.Duration
+	mu        sync.Mutex
+	accepts   []Accept
+	records   []requestRecord
+	total     int
+	byKind    map[string]int
+	byKey     map[string]int
+	delay     time.Duration
 	statusCode int
 	statusLeft int
 	text       string
+	script    *modelScript
+	release   chan struct{}
+}
+
+// scriptedEvent is one SSE event of a model script. Event is the SSE event
+// name the Anthropic protocol uses; Data is the JSON payload; Raw replaces
+// Data for markers such as [DONE].
+type scriptedEvent struct {
+	Event string `json:"event,omitempty"`
+	Data  any    `json:"data,omitempty"`
+	Raw   string `json:"raw,omitempty"`
+}
+
+// modelScript is a controllable model response. It lets a test hold the tail
+// of a stream until released, script interleaved tool fragments, or answer a
+// streaming request with a plain JSON body. The default (no script) model
+// behaviour is unchanged.
+type modelScript struct {
+	Protocol  string          `json:"protocol,omitempty"`
+	Events    []scriptedEvent `json:"events"`
+	HoldAfter int             `json:"hold_after,omitempty"`
+	Status    int             `json:"status,omitempty"`
+	Body      string          `json:"body,omitempty"`
+	Once      bool            `json:"once"`
 }
 
 func newFake(keys []string, uid int64) *fake {
@@ -166,6 +190,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.setStatus(w, r)
 	case "/admin/model/text":
 		f.setText(w, r)
+	case "/admin/model/script":
+		f.setScript(w, r)
+	case "/admin/model/release":
+		f.releaseScript(w)
+	case "/admin/model/clear":
+		f.clearScript(w)
 	case "/admin/gate/account":
 		f.setGateAccount(w, r)
 	case "/v1/chat/completions":
@@ -271,6 +301,59 @@ func (f *fake) setText(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (f *fake) setScript(w http.ResponseWriter, r *http.Request) {
+	var script modelScript
+	if err := json.NewDecoder(r.Body).Decode(&script); err != nil {
+		http.Error(w, `{"error":"script must be JSON"}`, http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.script = &script
+	if script.HoldAfter > 0 {
+		f.release = make(chan struct{})
+	} else {
+		f.release = nil
+	}
+	f.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (f *fake) releaseScript(w http.ResponseWriter) {
+	f.mu.Lock()
+	if f.release != nil {
+		close(f.release)
+		f.release = nil
+	}
+	f.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (f *fake) clearScript(w http.ResponseWriter) {
+	f.mu.Lock()
+	f.script = nil
+	f.release = nil
+	f.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// takeScript returns the queued script for the protocol. A persistent script
+// (the default) stays armed for the next request; a one-shot script is
+// consumed here.
+func (f *fake) takeScript(protocol string) (*modelScript, <-chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.script == nil || (f.script.Protocol != "" && f.script.Protocol != protocol) {
+		return nil, nil
+	}
+	script := f.script
+	release := f.release
+	if script.Once {
+		f.script = nil
+		f.release = nil
+	}
+	return script, release
+}
+
 func (f *fake) setGateAccount(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Key string `json:"key"`
@@ -343,6 +426,12 @@ func (f *fake) handleModel(w http.ResponseWriter, r *http.Request, protocol stri
 		f.record(accept, string(body))
 		return
 	}
+	if script, release := f.takeScript(protocol); script != nil {
+		accept.Status = writeScript(w, script, release)
+		accept.DurationMS = time.Since(accept.At).Milliseconds()
+		f.record(accept, string(body))
+		return
+	}
 
 	text := f.currentText()
 	switch protocol {
@@ -397,6 +486,51 @@ func writeSSE(w http.ResponseWriter, events ...string) int {
 	flusher, _ := w.(http.Flusher)
 	for _, event := range events {
 		_, _ = io.WriteString(w, event+"\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	return http.StatusOK
+}
+
+// writeScript replays a scripted model response. A hold_after index parks the
+// tail until /admin/model/release, so a reader can observe the first segment
+// before the stream completes.
+func writeScript(w http.ResponseWriter, script *modelScript, release <-chan struct{}) int {
+	if script.Status != 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(script.Status)
+		_, _ = io.WriteString(w, script.Body)
+		return script.Status
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	for i, event := range script.Events {
+		if i == script.HoldAfter && release != nil {
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-release:
+			case <-time.After(60 * time.Second):
+				return http.StatusGatewayTimeout
+			}
+		}
+		line := ""
+		switch {
+		case event.Raw != "":
+			line = "data: " + event.Raw
+		default:
+			payload, _ := json.Marshal(event.Data)
+			line = "data: " + string(payload)
+			if event.Event != "" {
+				line = "event: " + event.Event + "\n" + line
+			}
+		}
+		_, _ = io.WriteString(w, line+"\n\n")
 		if flusher != nil {
 			flusher.Flush()
 		}

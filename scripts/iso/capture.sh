@@ -13,7 +13,7 @@ mkdir -p "$OUT"
 {
 	echo '{"project":"'"$PROJECT"'","captured_at":"'"$STAMP"'","containers":['
 	first=1
-	for service in postgres fake nofx frontend harness; do
+	for service in postgres fake nofx nofx-peer frontend harness; do
 		cid="$(container_id "$service")"
 		[ -n "$cid" ] || continue
 		[ "$first" -eq 1 ] || echo ','
@@ -91,7 +91,7 @@ done
 	echo "postgres=127.0.0.1:$NOFX_ISO_PG_PORT"
 	echo "upstream_total=$(sed -n 's/.*"total":\([0-9]*\).*/\1/p' "$OUT/upstream-counts.json" | head -1)"
 	echo "containers:"
-	for service in postgres fake nofx frontend harness; do
+	for service in postgres fake nofx nofx-peer frontend harness; do
 		echo "  $service $(container_id "$service") $(container_health "$service")"
 	done
 	echo "networks:"

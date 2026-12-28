@@ -3,11 +3,12 @@
 # Usage: scripts/iso/up.sh [ticket] [port-base]
 set -eu
 
-TICKET="${1:-${NOFX_ISO_TICKET:-06}}"
+TICKET="${1-${NOFX_ISO_TICKET-06}}"
 PORT_BASE="${2:-${NOFX_ISO_PORT_BASE:-18880}}"
 export NOFX_ISO_TICKET="$TICKET"
 export NOFX_ISO_PORT_BASE="$PORT_BASE"
 export NOFX_ISO_PROJECT="${NOFX_ISO_PROJECT:-nofx-iso-$TICKET}"
+export NOFX_ISO_BUILD_SHA="$(git rev-parse HEAD)"
 . "$(dirname "$0")/common.sh"
 require_ticket
 require_ports_free
@@ -18,7 +19,9 @@ DATA_DIR="$TICKET_DIR/data"
 HARNESS_DIR="$TICKET_DIR/harness"
 EVIDENCE_DIR="$TICKET_DIR/evidence"
 LOG_DIR="$TICKET_DIR/logs"
-mkdir -p "$DATA_DIR" "$HARNESS_DIR" "$EVIDENCE_DIR" "$LOG_DIR"
+PEER_DATA_DIR="$TICKET_DIR/peer-data"
+EXEC_DIR="$TICKET_DIR/execution"
+mkdir -p "$DATA_DIR" "$HARNESS_DIR" "$PEER_DATA_DIR" "$EXEC_DIR" "$EVIDENCE_DIR" "$LOG_DIR"
 
 "$ISO_ROOT/scripts/iso/certs.sh" "$TICKET"
 
@@ -50,8 +53,13 @@ DB_NAME=$DB_NAME
 DB_SSLMODE=disable
 GATE_API_BASE_PATH=http://fake:8090/api/v4
 GATE_WS_URL=ws://fake:8090/v4/ws/usdt
+NOFX_MARKET_DATA_BASE_PATH=http://fake:8090/api/v4
 EXPERIENCE_IMPROVEMENT=false
 EOF
+fi
+
+if [ ! -f "$TICKET_DIR/backend-peer.env" ]; then
+	sed "s/^DB_NAME=.*/DB_NAME=${DB_NAME}_peer/" "$TICKET_DIR/backend.env" > "$TICKET_DIR/backend-peer.env"
 fi
 
 if [ ! -f "$TICKET_DIR/harness.env" ]; then
@@ -69,7 +77,13 @@ fi
 
 cat > "$TICKET_DIR/postgres-init.sql" <<EOF
 CREATE DATABASE ${DB_NAME}_test;
+CREATE DATABASE ${DB_NAME}_peer;
 EOF
+
+./scripts/deploy/build.sh
+./scratch/deploy volume init --dir "$EXEC_DIR" \
+	--volume-id "nofx-iso-$TICKET-execution" \
+	--deployment "nofx-iso-$TICKET" --deployment "nofx-iso-$TICKET-peer"
 
 echo "iso: building images (backend is a test build with fault hooks)"
 compose build
@@ -78,7 +92,9 @@ compose up -d --remove-orphans
 wait_healthy postgres 60
 wait_healthy fake 60
 compose exec -T postgres createdb -U "${NOFX_ISO_PG_USER:-nofx}" "${DB_NAME}_test" 2>/dev/null || true
+compose exec -T postgres createdb -U "${NOFX_ISO_PG_USER:-nofx}" "${DB_NAME}_peer" 2>/dev/null || true
 wait_healthy nofx 180
+wait_healthy nofx-peer 180
 wait_healthy harness 120
 wait_healthy frontend 120
 
@@ -96,8 +112,10 @@ fi
 echo "iso: project $NOFX_ISO_PROJECT is up"
 echo "iso: frontend  http://127.0.0.1:$NOFX_ISO_FRONTEND_PORT"
 echo "iso: backend   http://127.0.0.1:$NOFX_ISO_BACKEND_PORT (health) and https://127.0.0.1:$NOFX_ISO_BACKEND_TLS_PORT (mTLS)"
+echo "iso: peer      http://127.0.0.1:$NOFX_ISO_PEER_BACKEND_PORT (health)"
 echo "iso: harness   https://127.0.0.1:$NOFX_ISO_HARNESS_PORT (mTLS)"
 echo "iso: fake      http://127.0.0.1:$NOFX_ISO_FAKE_PORT"
 echo "iso: postgres  127.0.0.1:$NOFX_ISO_PG_PORT db=$DB_NAME test_db=${DB_NAME}_test"
+echo "iso: execution $EXEC_DIR (shared lock volume copy for nofx and nofx-peer)"
 record_ids "$EVIDENCE_DIR/up-ids.txt"
 compose ps

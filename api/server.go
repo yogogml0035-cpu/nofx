@@ -28,6 +28,7 @@ type Server struct {
 	exchangeAccountStateCache *ExchangeAccountStateCache
 	gateMCP                   *gatemcp.Client // Gate MCP 取数客户端；nil 时 handler 用进程单例（测试注入点）
 	httpServer                *http.Server
+	harnessServer             *http.Server // env-gated mTLS listener for the Harness protocol
 	port                      int
 	telegramReloadCh          chan<- struct{} // signal Telegram bot to reload
 	authLimiter               *ipRateLimiter  // per-IP throttle for login/register
@@ -694,6 +695,9 @@ func (s *Server) Start() error {
 	logger.Infof("  • GET  /api/performance?trader_id=xxx - Specified trader's AI learning performance analysis")
 	logger.Info()
 
+	if err := s.startHarnessTLSListener(); err != nil {
+		return err
+	}
 	s.httpServer = &http.Server{
 		Addr:    addr,
 		Handler: s.router,
@@ -703,12 +707,20 @@ func (s *Server) Start() error {
 
 // Shutdown Gracefully shutdown server
 func (s *Server) Shutdown() error {
-	if s.httpServer == nil {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.httpServer.Shutdown(ctx)
+	var firstErr error
+	if s.harnessServer != nil {
+		if err := s.harnessServer.Shutdown(ctx); err != nil {
+			firstErr = err
+		}
+	}
+	if s.httpServer != nil {
+		if err := s.httpServer.Shutdown(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // SetTelegramReloadCh sets the channel used to signal the Telegram bot to reload

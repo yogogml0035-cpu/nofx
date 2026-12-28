@@ -354,6 +354,14 @@ func (s *AccountExecutionStore) Authority(grant *AccountExecution) *ExecutionAut
 	return &ExecutionAuthority{store: s, grant: *grant}
 }
 
+// AccountKey names the real account this grant belongs to.
+func (a *ExecutionAuthority) AccountKey() string {
+	if a == nil {
+		return ""
+	}
+	return a.grant.AccountKey
+}
+
 // Valid reports whether this grant was never revoked or superseded in this process.
 func (a *ExecutionAuthority) Valid() bool {
 	return a != nil && !a.revoked.Load() && !a.rejected.Load()

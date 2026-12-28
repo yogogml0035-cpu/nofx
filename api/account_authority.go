@@ -49,6 +49,13 @@ func accountLockUnavailableMessage(lang string) string {
 	return "账户运行锁目录不可用。为避免同一账户被重复运行，已拒绝启动。请联系管理员检查锁目录。"
 }
 
+func accountHandoffRequiredMessage(lang string) string {
+	if lang == "en" {
+		return "This account is assigned to another environment. Stop its writer there, verify its responsibilities and pending work, and complete the explicit handoff before starting it here."
+	}
+	return "这个账户当前归属另一个环境。请先在原环境停止写入、核实责任与未决事项并完成显式交接，再在这里启动。"
+}
+
 func accountStateUnavailableMessage(lang string) string {
 	if lang == "en" {
 		return "The account state could not be checked right now, so autonomous trading was not granted. Try again later."
@@ -91,6 +98,11 @@ func (s *Server) writeExecutionError(c *gin.Context, traderName string, err erro
 		logger.Errorf("[API Error] trader %s: %v", traderName, execErr)
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error": accountStateUnavailableMessage(lang), "code": execErr.Code, "error_key": execErr.Code,
+		})
+	case manager.ExecutionHandoffRequired:
+		logger.Warnf("[API Error] trader %s: account handoff required: %v", traderName, execErr.Err)
+		c.JSON(http.StatusConflict, gin.H{
+			"error": accountHandoffRequiredMessage(lang), "code": execErr.Code, "error_key": execErr.Code,
 		})
 	default:
 		SafeInternalError(c, "Acquire account execution", execErr)

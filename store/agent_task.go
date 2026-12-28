@@ -419,8 +419,16 @@ func (s *AgentTaskStore) RequestCancel(ctx context.Context, userID, channel, tas
 		return CancelAgentTaskResult{}, res.Error
 	}
 	marked := res.RowsAffected == 1
+	// A concurrent cancel may have won the mark. Re-read so the answer reports
+	// the pending state instead of the stale pre-update row.
+	fresh, err := s.GetTaskForUser(ctx, userID, channel, taskID)
+	if err != nil {
+		return CancelAgentTaskResult{}, err
+	}
 	return CancelAgentTaskResult{
-		TaskID: task.ID, State: task.Status, Marked: marked, Pending: marked || task.CancelRequested,
+		TaskID: fresh.ID, State: fresh.Status, Marked: marked,
+		Pending:         fresh.CancelRequested && fresh.TerminalCommittedAt == nil,
+		AlreadyTerminal: fresh.TerminalCommittedAt != nil,
 	}, nil
 }
 
