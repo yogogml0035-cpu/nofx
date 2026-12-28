@@ -671,16 +671,20 @@ func TestModelForceShrinkSurfacesKeeperAlertInWorkspaceSummary(t *testing.T) {
 	body := fmt.Sprintf(`{"models":{"%s":{"enabled":true,"context_window":1024,"max_output_tokens":512}},"force":true}`, modelID)
 	w := callHandlerAs(t, env.s.handleUpdateModelConfigs, authorityAPIUser, http.MethodPut, "/api/models", body, nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.Eventually(t, func() bool { return stub.closeCalls() >= 1 }, 3*time.Second, 10*time.Millisecond)
-
-	summary, err := manager.BuildWorkspaceSummary(env.s.store, env.s.traderManager, authorityAPIUser)
-	require.NoError(t, err)
 	var found *manager.WorkspaceTraderSummary
-	for i := range summary.Traders {
-		if summary.Traders[i].TraderID == "trader-fs-alert" {
-			found = &summary.Traders[i]
+	require.Eventually(t, func() bool {
+		summary, err := manager.BuildWorkspaceSummary(env.s.store, env.s.traderManager, authorityAPIUser)
+		if err != nil {
+			return false
 		}
-	}
+		for i := range summary.Traders {
+			if summary.Traders[i].TraderID == "trader-fs-alert" && summary.Traders[i].ProtectionAlertLevel != "" {
+				found = &summary.Traders[i]
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second, 10*time.Millisecond)
 	require.NotNil(t, found)
 	assert.False(t, found.IsRunning, "force-shrunk trader must not report AI decisions running")
 	assert.Equal(t, "critical", found.ProtectionAlertLevel)

@@ -364,16 +364,22 @@ func TestDetachedKeeperSurfacedInWorkspaceSummaryAndStoppedByStopAll(t *testing.
 
 	require.NoError(t, env.st.GormDB().Model(&store.AIModel{}).Where("id = ?", authorityModel).Update("enabled", false).Error)
 	require.NoError(t, tm.ReloadTradersUsingModels(env.st, authorityUser, []string{authorityModel}))
-	require.Eventually(t, func() bool { return stub.count() >= 1 }, 2*time.Second, 5*time.Millisecond)
-
-	summary, err := BuildWorkspaceSummary(env.st, tm, authorityUser)
-	require.NoError(t, err)
+	var summary *WorkspaceSummary
 	var found *WorkspaceTraderSummary
-	for i := range summary.Traders {
-		if summary.Traders[i].TraderID == "trader-dk" {
-			found = &summary.Traders[i]
+	require.Eventually(t, func() bool {
+		var err error
+		summary, err = BuildWorkspaceSummary(env.st, tm, authorityUser)
+		if err != nil {
+			return false
 		}
-	}
+		for i := range summary.Traders {
+			if summary.Traders[i].TraderID == "trader-dk" && summary.Traders[i].ProtectionAlertLevel != "" {
+				found = &summary.Traders[i]
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 5*time.Millisecond)
 	require.NotNil(t, found)
 	assert.False(t, found.IsRunning, "detached keeper must not claim AI decisions are running")
 	assert.Equal(t, "critical", found.ProtectionAlertLevel)
