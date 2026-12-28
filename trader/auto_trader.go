@@ -48,6 +48,10 @@ func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
 		provider = model.Provider
 	}
 	opts := model.ClientOptions()
+	// AC-06: a normal-trading model request must not be re-paid by the
+// transport after the upstream accepted it. The bounded retry belongs to the
+// Harness step marker, which refuses to redo an accepted step.
+	opts = append(opts, mcp.WithMaxRetries(1))
 	client := mcp.NewAIClientByProvider(provider, opts...)
 	if client == nil {
 		client = mcp.NewClient(opts...)
@@ -480,6 +484,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	capability := store.ResolveModelCapability(config.ContextWindow, config.MaxOutputTokens)
 	clientOptions := store.CapabilityClientOptions(config.ReasoningEffort, capability)
 	clientOptions = append(clientOptions, mcp.WithAPIProtocol(config.APIProtocol))
+	clientOptions = append(clientOptions, mcp.WithMaxRetries(1))
 	mcpClient = mcp.NewAIClientByProvider(aiModel, clientOptions...)
 	if mcpClient == nil {
 		mcpClient = mcp.NewClient(clientOptions...)

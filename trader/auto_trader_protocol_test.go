@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/market"
 	"nofx/mcp"
@@ -184,4 +186,32 @@ func TestReloadAIModelSwitchesTheWireProtocol(t *testing.T) {
 	_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)
 	require.Equal(t, []string{"/chat/completions", "/responses"}, rec.hits())
+}
+
+// AC-06: the normal trader's model client makes one transport attempt. A lost
+// response after the upstream accepted is left to the Harness step marker,
+// which never redoes an accepted paid step.
+func TestNormalTraderModelClientPinsOneTransportAttempt(t *testing.T) {
+	srv, _ := newProtocolUpstream(t)
+	cfg := protocolStrategyConfig()
+	at, err := NewAutoTrader(AutoTraderConfig{
+		ID: "trader-retry", Name: "trader-retry", AIModel: "openai",
+		Exchange: "gate", GateAPIKey: "k", GateSecretKey: "s",
+		CustomAPIKey: "sk-test", CustomAPIURL: srv.URL, CustomModelName: "gpt-test",
+		APIProtocol: mcp.APIProtocolOpenAIChatCompletions, ContextWindow: 128_000, MaxOutputTokens: 32_000,
+		InitialBalance: 100, StrategyConfig: &cfg,
+	}, nil, "user-1")
+	require.NoError(t, err)
+	embedder, ok := at.currentAIClient().(mcp.ClientEmbedder)
+	require.True(t, ok)
+	assert.Equal(t, 1, embedder.BaseClient().Cfg.MaxRetries)
+}
+
+func TestHarnessModelCallerPinsOneTransportAttempt(t *testing.T) {
+	caller, err := harness.NewMCPModelCaller(harness.Credential{
+		Provider: "openai", Model: "gpt-test", BaseURL: "http://127.0.0.1:1",
+		APIKey: "sk-test", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, caller.Client.Cfg.MaxRetries)
 }
