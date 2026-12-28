@@ -1109,6 +1109,16 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 		if stored, ok := e.storedResult(ctx, uid, row, opID); ok {
 			return stored, nil
 		}
+		if intent.Stage == store.IntentStageUnknown {
+			result := e.resultFromIntent(row, spec, intent, nil, nil)
+			result.Stage = "pending_verification"
+			if ex, err := e.agent.store.Exchange().GetByID(uid, spec.ExchangeID); err == nil && ex != nil {
+				if adapter, buildErr := e.agent.buildManualTradeAdapter(ex); buildErr == nil {
+					result.Payload["verification"] = e.manualVerifyUnknownOutcome(adapter, spec)
+				}
+			}
+			return result, nil
+		}
 		return e.resultFromIntent(row, spec, intent, nil, nil), nil
 	}
 	if !sessionPolicyFromContext(ctx).CanExecuteTrade || e.agent.config == nil || !e.agent.config.AllowTradeExecution {
@@ -1184,6 +1194,13 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, preSendFailure.reason())
 		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
 		payloadErr = preSendFailure.Cause
+	case errors.Is(dispatchErr, store.ErrIntentStaleAuthority),
+		errors.Is(dispatchErr, store.ErrIntentInvalidated),
+		errors.Is(dispatchErr, store.ErrIntentConflict),
+		errors.Is(dispatchErr, trader.ErrPendingIntentConflict):
+		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, dispatchErr.Error())
+		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+		payloadErr = dispatchErr
 	case dispatchErr != nil && (errors.Is(dispatchErr, types.ErrCloseIncomplete) || manualLooksCloseIncomplete(dispatchErr)):
 		_ = e.agent.store.ExecutionIntent().MarkSent(intent.ID, current.ExchangeOrderID)
 		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
