@@ -252,18 +252,34 @@ func sendFailure(format string, err error) error {
 	return fmt.Errorf(format, err)
 }
 
+// maybeStripNotSent clears ErrRequestNotSent once any earlier attempt in the
+// same logical call may have been written, so a later pre-send failure cannot
+// misclassify the whole call as not_sent.
+func maybeStripNotSent(err error, allAttemptsNotSent bool) error {
+	if err == nil || allAttemptsNotSent || !errors.Is(err, ErrRequestNotSent) {
+		return err
+	}
+	return errors.New(err.Error())
+}
+
 // isDialFailure reports whether err comes from the dial phase, where no
 // request byte can have been written.
 func isDialFailure(err error) bool {
 	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
+	if errors.As(err, &opErr) && opErr != nil && opErr.Op == "dial" {
 		return true
 	}
 	// shortcut: the SSRF dial guard in security.SafeHTTPClient returns an
-	// untyped error, so its message prefix is matched here; upgrade to a typed
-	// error when that package can change.
+	// untyped error, so only its dial-stage message prefixes are matched here
+	// (excluding "redirect blocked", which runs after the request was written);
+	// upgrade to a typed error when that package can change.
 	var urlErr *url.Error
-	return errors.As(err, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "SSRF protection:")
+	if !errors.As(err, &urlErr) || urlErr == nil || urlErr.Err == nil {
+		return false
+	}
+	msg := urlErr.Err.Error()
+	return strings.HasPrefix(msg, "SSRF protection: failed to resolve host ") ||
+		strings.HasPrefix(msg, "SSRF protection: blocked connection to private IP ")
 }
 
 // CallWithMessages template method - fixed retry flow (cannot be overridden)
@@ -277,6 +293,7 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 
 	// Fixed retry flow
 	var lastErr error
+	allAttemptsNotSent := true
 	maxRetries := client.Cfg.MaxRetries
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
@@ -300,8 +317,12 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 		}
 
 		lastErr = err
+		if !errors.Is(err, ErrRequestNotSent) {
+			allAttemptsNotSent = false
+		}
 		// Check if error is retryable via hooks (supports custom retry strategy)
 		if !client.Hooks.IsRetryableError(err) {
+			err = maybeStripNotSent(err, allAttemptsNotSent)
 			client.setCallOutcome(attempt, err.Error())
 			return "", err
 		}
@@ -317,7 +338,7 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 		}
 	}
 
-	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, maybeStripNotSent(lastErr, allAttemptsNotSent))
 	client.setCallOutcome(maxRetries, finalErr.Error())
 	return "", finalErr
 }
@@ -858,6 +879,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 
 	// Fixed retry flow
 	var lastErr error
+	allAttemptsNotSent := true
 	maxRetries := client.Cfg.MaxRetries
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
@@ -881,6 +903,9 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 
 		lastErr = err
+		if !errors.Is(err, ErrRequestNotSent) {
+			allAttemptsNotSent = false
+		}
 		reqCtx := contextFromRequest(req)
 		if ctxErr := reqCtx.Err(); ctxErr != nil {
 			client.setCallOutcome(attempt, ctxErr.Error())
@@ -888,6 +913,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 		// Check if error is retryable
 		if !client.Hooks.IsRetryableError(err) {
+			err = maybeStripNotSent(err, allAttemptsNotSent)
 			client.setCallOutcome(attempt, err.Error())
 			return "", err
 		}
@@ -903,7 +929,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 	}
 
-	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, maybeStripNotSent(lastErr, allAttemptsNotSent))
 	client.setCallOutcome(maxRetries, finalErr.Error())
 	return "", finalErr
 }
@@ -964,6 +990,7 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 	requestHash := client.requestHash(req)
 
 	var lastErr error
+	allAttemptsNotSent := true
 	maxRetries := client.Cfg.MaxRetries
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		if attempt > 1 {
@@ -983,12 +1010,16 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 			return result, nil
 		}
 		lastErr = err
+		if !errors.Is(err, ErrRequestNotSent) {
+			allAttemptsNotSent = false
+		}
 		reqCtx := contextFromRequest(req)
 		if ctxErr := reqCtx.Err(); ctxErr != nil {
 			client.setCallOutcome(attempt, ctxErr.Error())
 			return nil, ctxErr
 		}
 		if !client.Hooks.IsRetryableError(err) {
+			err = maybeStripNotSent(err, allAttemptsNotSent)
 			client.setCallOutcome(attempt, err.Error())
 			return nil, err
 		}
@@ -1000,7 +1031,7 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 			}
 		}
 	}
-	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, maybeStripNotSent(lastErr, allAttemptsNotSent))
 	client.setCallOutcome(maxRetries, finalErr.Error())
 	return nil, finalErr
 }
