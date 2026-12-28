@@ -7,9 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -217,10 +220,56 @@ func (client *Client) SetTimeout(timeout time.Duration) {
 	client.HTTPClient.Timeout = timeout
 }
 
+// ErrRequestNotSent marks a failure that happened before any byte of the
+// request reached the transport: a missing key, a request that could not be
+// built, or a connection that was never established. A request that was
+// written and then cut or timed out does not carry it, so its receipt stays
+// unknown (AC-10).
+var ErrRequestNotSent = errors.New("mcp: request was not sent")
+
+// NotSent wraps a pre-send failure so callers can tell it from a request that
+// was written without a receipt. The wrapped message is unchanged.
+func NotSent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &notSentError{err: err}
+}
+
+type notSentError struct{ err error }
+
+func (e *notSentError) Error() string        { return e.err.Error() }
+func (e *notSentError) Unwrap() error        { return e.err }
+func (e *notSentError) Is(target error) bool { return target == ErrRequestNotSent }
+
+// sendFailure wraps an error from http.Client.Do. A connection that was never
+// established never wrote the request; a timeout, a reset or an EOF after the
+// write keeps the receipt unknown.
+func sendFailure(format string, err error) error {
+	if isDialFailure(err) {
+		return NotSent(fmt.Errorf(format, err))
+	}
+	return fmt.Errorf(format, err)
+}
+
+// isDialFailure reports whether err comes from the dial phase, where no
+// request byte can have been written.
+func isDialFailure(err error) bool {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	// shortcut: the SSRF dial guard in security.SafeHTTPClient returns an
+	// untyped error, so its message prefix is matched here; upgrade to a typed
+	// error when that package can change.
+	var urlErr *url.Error
+	return errors.As(err, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "SSRF protection:")
+}
+
 // CallWithMessages template method - fixed retry flow (cannot be overridden)
 func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string, error) {
 	if client.APIKey == "" {
-		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
+		return "", NotSent(fmt.Errorf("AI API key not set, please call SetAPIKey first"))
 	}
 
 	client.resetCallTrace()
@@ -670,7 +719,7 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 // Call single AI API call (fixed flow, cannot be overridden)
 func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	if err := client.requireProtocol(); err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 
 	// Print current AI configuration
@@ -686,7 +735,7 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	// Step 2: Serialize request body (via hooks for dynamic dispatch)
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 
 	// Step 3: Build URL (via hooks for dynamic dispatch)
@@ -696,13 +745,13 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	// Step 4: Create HTTP request (fixed logic)
 	req, err := client.Hooks.BuildRequest(url, jsonData)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return "", NotSent(fmt.Errorf("failed to create request: %w", err))
 	}
 
 	// Step 5: Send HTTP request (fixed logic)
 	resp, err := client.HTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return "", sendFailure("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -790,13 +839,13 @@ func (client *Client) IsRetryableError(err error) bool {
 func (client *Client) CallWithRequest(req *Request) (string, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
-		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
+		return "", NotSent(fmt.Errorf("AI API key not set, please call SetAPIKey first"))
 	}
 	if err := client.requireProtocol(); err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 	if err := client.validateWireRequest(req); err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 
 	// If Model is not set in Request, use Client's Model
@@ -899,13 +948,13 @@ func (client *Client) prepareRequestForContext(req *Request) *Request {
 func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
-		return nil, fmt.Errorf("AI API key not set, please call SetAPIKey first")
+		return nil, NotSent(fmt.Errorf("AI API key not set, please call SetAPIKey first"))
 	}
 	if err := client.requireProtocol(); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	if err := client.validateWireRequest(req); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	if req.Model == "" {
 		req.Model = client.Model
@@ -963,18 +1012,18 @@ func (client *Client) callWithRequestFull(req *Request) (*LLMResponse, error) {
 	requestBody := client.Hooks.BuildRequestBodyFromRequest(req)
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 
 	url := client.Hooks.BuildUrl()
 	httpReq, err := client.buildHTTPRequestWithContext(contextFromRequest(req), url, jsonData)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, NotSent(fmt.Errorf("failed to create request: %w", err))
 	}
 
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, sendFailure("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -1005,7 +1054,7 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 
 	url := client.Hooks.BuildUrl()
@@ -1013,12 +1062,12 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 
 	httpReq, err := client.buildHTTPRequestWithContext(contextFromRequest(req), url, jsonData)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return "", NotSent(fmt.Errorf("failed to create request: %w", err))
 	}
 
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return "", sendFailure("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -1193,13 +1242,13 @@ func (client *Client) callWithRequestStream(ctx context.Context, req *Request, o
 func (client *Client) streamWithRequest(req *Request, onChunk func(string), onEvent StreamObserver) (*LLMResponse, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
-		return nil, fmt.Errorf("AI API key not set")
+		return nil, NotSent(fmt.Errorf("AI API key not set"))
 	}
 	if err := client.requireProtocol(); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	if err := client.validateWireRequest(req); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	if req.Model == "" {
 		req.Model = client.Model
@@ -1209,13 +1258,13 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string), onEv
 	requestBody := client.Hooks.BuildRequestBodyFromRequest(req)
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 
 	url := client.Hooks.BuildUrl()
 	httpReq, err := client.buildHTTPRequestWithContext(contextFromRequest(req), url, jsonData)
 	if err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 
 	// Idle-timeout watchdog: cancel the request if no SSE line arrives for 60 seconds.
@@ -1250,7 +1299,7 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string), onEv
 	httpReq = httpReq.WithContext(ctx)
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("streaming request failed: %w", err)
+		return nil, sendFailure("streaming request failed: %w", err)
 	}
 	defer resp.Body.Close()
 

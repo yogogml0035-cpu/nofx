@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"nofx/market"
+	"nofx/mcp"
 	"nofx/provider/gate"
 	"nofx/provider/gatemcp"
 	"nofx/store"
@@ -212,9 +214,14 @@ func (s *MarketReferenceSummary) Audit() *store.MarketReferenceAudit {
 }
 
 // ModelRequestStatus classifies whether the request that carried this round's
-// input reached the model (AC-10). No usage record means nothing was sent. A
-// failed call leaves the receipt unknown unless some attempt proved one.
+// input reached the model (AC-10). The transport's own evidence decides: a
+// failure it marks as never written, no usage record, or a client trace with
+// no HTTP attempt is not_sent; a request that was written and failed without a
+// confirmed receipt is receipt_unknown. Neither counts as a successful call.
 func ModelRequestStatus(usage *ModelUsage, callErr error) string {
+	if callErr != nil && errors.Is(callErr, mcp.ErrRequestNotSent) {
+		return store.MarketRequestNotSent
+	}
 	if usage == nil {
 		return store.MarketRequestNotSent
 	}
@@ -224,10 +231,13 @@ func ModelRequestStatus(usage *ModelUsage, callErr error) string {
 			confirmed = true
 		}
 	}
-	if callErr != nil && !confirmed {
-		return store.MarketRequestReceiptUnknown
+	if callErr == nil || confirmed {
+		return store.MarketRequestSent
 	}
-	return store.MarketRequestSent
+	if usage.Attempts == 0 {
+		return store.MarketRequestNotSent
+	}
+	return store.MarketRequestReceiptUnknown
 }
 
 // BuildMarketReferenceSummary renders the selected keys in the fixed enum
