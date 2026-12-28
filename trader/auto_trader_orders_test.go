@@ -83,6 +83,7 @@ func TestProtectedOpenPassesSmallNotionalToAdapter(t *testing.T) {
 		trader:                stub,
 		positionFirstSeenTime: map[string]int64{},
 	}
+	grantOpenExecution(t, at)
 	decision := &kernel.Decision{
 		Action: "open_short", Symbol: "BTCUSDT", Leverage: 5,
 		NotionalUSD: 10.73, StopLoss: 59860, TakeProfit: 59200,
@@ -103,6 +104,10 @@ type protectedCaptureStub struct {
 }
 
 func (s *protectedCaptureStub) GetPositions() ([]map[string]interface{}, error) {
+	return nil, nil
+}
+
+func (s *protectedCaptureStub) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
 	return nil, nil
 }
 
@@ -156,6 +161,7 @@ func TestProtectedOpenCarriesTraderMarginMode(t *testing.T) {
 				trader:                stub,
 				positionFirstSeenTime: map[string]int64{},
 			}
+			grantOpenExecution(t, at)
 			// 杠杆用一个不常见的值：断言必须来自决策，而不是恰好与桩里的常量相同
 			decision := &kernel.Decision{
 				Action: c.action, Symbol: "DOGEUSDT", Leverage: 7,

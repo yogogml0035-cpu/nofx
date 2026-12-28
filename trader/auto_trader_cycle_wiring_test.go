@@ -130,6 +130,7 @@ func TestBuildTradingContextSetsProtectionStatus(t *testing.T) {
 func TestOpenRegistersSelfOpenedAndContextForgetsIt(t *testing.T) {
 	stub := &ownershipStub{}
 	at := newOwnershipTrader(stub)
+	grantOpenExecution(t, at)
 	decision := &kernel.Decision{Symbol: "DOGEUSDT", Action: "open_long", Leverage: 5, NotionalUSD: 50, StopLoss: 0.04, TakeProfit: 0.07}
 	actionRecord := &store.DecisionAction{Action: "open_long", Symbol: "DOGEUSDT"}
 	require.NoError(t, at.executeDecisionWithRecord(decision, actionRecord))
@@ -156,6 +157,7 @@ func TestOpenErrorDoesNotBlindClose(t *testing.T) {
 		positionsOnOpenError: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 2)},
 	}
 	at := newOwnershipTrader(stub)
+	grantOpenExecution(t, at)
 	decision := &kernel.Decision{Symbol: "DOGEUSDT", Action: "open_long", Leverage: 5, NotionalUSD: 50, StopLoss: 0.04, TakeProfit: 0.07}
 	actionRecord := &store.DecisionAction{Action: "open_long", Symbol: "DOGEUSDT"}
 
