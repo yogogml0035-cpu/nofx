@@ -27,6 +27,13 @@ func actionProposalPGConfig(t *testing.T) DBConfig {
 	}
 }
 
+// resetProposalPGSession makes a case independent of earlier runs on the same disposable database (rows are created at generation 0).
+func resetProposalPGSession(t *testing.T, st *Store) {
+	t.Helper()
+	require.NoError(t, st.GormDB().Exec("DELETE FROM agent_sessions WHERE user_id = ?", proposalTestUser).Error)
+	require.NoError(t, st.GormDB().Exec("DELETE FROM agent_tasks WHERE user_id = ?", proposalTestUser).Error)
+}
+
 // AC-16 on PostgreSQL: the registered migration creates action_proposals on
 // an existing database, the confirm transaction commits the config write and
 // the processed state together, another connection reads the same result
@@ -38,7 +45,6 @@ func TestActionProposalMigrationAndConfirmPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, first.GormDB().Exec("DELETE FROM schema_migrations WHERE id = ?", actionProposalMigrationID).Error)
 	require.NoError(t, first.GormDB().Exec("DROP TABLE IF EXISTS action_proposals").Error)
-	require.NoError(t, first.GormDB().Exec("DELETE FROM action_proposals").Error)
 	require.NoError(t, first.GormDB().Exec("DELETE FROM strategies WHERE id = ?", "strat-1").Error)
 	require.NoError(t, first.Close())
 
@@ -46,6 +52,7 @@ func TestActionProposalMigrationAndConfirmPostgres(t *testing.T) {
 	second, err := NewWithConfig(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Close() })
+	resetProposalPGSession(t, second)
 	require.True(t, second.GormDB().Migrator().HasTable(&ActionProposal{}), "missing action_proposals")
 	var applied int64
 	require.NoError(t, second.GormDB().Table("schema_migrations").
@@ -141,6 +148,7 @@ func TestActionProposalExpiryAndSessionFencePostgres(t *testing.T) {
 	st, err := NewWithConfig(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
+	resetProposalPGSession(t, st)
 
 	now := time.Now().UTC()
 	expired := newTestProposal(t, st, "strategy.delete", now.Add(-time.Hour))
