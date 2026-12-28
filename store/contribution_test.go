@@ -1,0 +1,1244 @@
+package store
+
+import (
+	"fmt"
+	"math"
+	"math/big"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func contributionStore(t *testing.T) *Store {
+	t.Helper()
+	st, err := New(filepath.Join(t.TempDir(), "contribution.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func contributionRatString(v float64) string {
+	if v == 0 {
+		return "0"
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func contributionSideForAction(action string) string {
+	if strings.Contains(action, "short") {
+		if strings.HasPrefix(action, "open_") {
+			return "SELL"
+		}
+		return "BUY"
+	}
+	if strings.HasPrefix(action, "open_") {
+		return "BUY"
+	}
+	return "SELL"
+}
+
+type contributionLegSpec struct {
+	Action   string
+	Quantity float64
+	Price    float64
+	FeeCost  float64
+}
+
+type contributionFillSpec struct {
+	AccountKey  string
+	ExchangeID  string
+	TraderID    string
+	TradeID     string
+	OrderID     string
+	Symbol      string
+	Action      string
+	OperationID string
+	Quantity    float64
+	Price       float64
+	FeeCost     float64
+	ExecMs      int64
+	RealizedPnL float64
+	Legs        []contributionLegSpec
+}
+
+func contributionSeedFill(t *testing.T, st *Store, spec contributionFillSpec) *TraderFill {
+	t.Helper()
+	if spec.ExchangeID == "" {
+		spec.ExchangeID = "ex-contrib"
+	}
+	if spec.AccountKey == "" {
+		spec.AccountKey = "acct-contrib"
+	}
+	if spec.Symbol == "" {
+		spec.Symbol = "BTCUSDT"
+	}
+	if len(spec.Legs) == 0 {
+		spec.Legs = []contributionLegSpec{{
+			Action: spec.Action, Quantity: spec.Quantity, Price: spec.Price, FeeCost: spec.FeeCost,
+		}}
+	}
+	var totalQty float64
+	var totalFeeCost float64
+	for _, leg := range spec.Legs {
+		totalQty += leg.Quantity
+		totalFeeCost += leg.FeeCost
+	}
+	orderAction := spec.Action
+	if orderAction == "" && len(spec.Legs) > 0 {
+		orderAction = spec.Legs[0].Action
+	}
+	side := contributionSideForAction(orderAction)
+	var order TraderOrder
+	err := st.GormDB().Where("exchange_id = ? AND exchange_order_id = ?", spec.ExchangeID, spec.OrderID).First(&order).Error
+	if err != nil {
+		order = TraderOrder{
+			TraderID: spec.TraderID, ExchangeID: spec.ExchangeID, ExchangeType: "gate",
+			ExchangeOrderID: spec.OrderID, Symbol: spec.Symbol, Side: side, Type: "MARKET",
+			OrderAction: orderAction, Status: "FILLED", Quantity: totalQty, Price: spec.Price,
+			AccountKey: spec.AccountKey, OperationID: spec.OperationID, CreatedAt: spec.ExecMs,
+			UpdatedAt: spec.ExecMs, FilledAt: spec.ExecMs, ExecTimeNs: spec.ExecMs * int64(1_000_000),
+		}
+		require.NoError(t, st.GormDB().Create(&order).Error)
+	}
+	rawFee := contributionRatString(-totalFeeCost)
+	feeSign := 1
+	if totalFeeCost > 0 {
+		feeSign = -1
+	}
+	fill := &TraderFill{
+		TraderID: spec.TraderID, ExchangeID: spec.ExchangeID, ExchangeType: "gate",
+		OrderID: order.ID, ExchangeOrderID: spec.OrderID, ExchangeTradeID: spec.TradeID,
+		Symbol: spec.Symbol, Side: side, Price: spec.Price, Quantity: totalQty,
+		QuoteQuantity: spec.Price * totalQty, Commission: math.Abs(totalFeeCost),
+		CommissionAsset: "USDT", RealizedPnL: spec.RealizedPnL, CreatedAt: spec.ExecMs,
+		AccountKey: spec.AccountKey, OperationID: spec.OperationID, LegCount: len(spec.Legs),
+		RawPrice: contributionRatString(spec.Price), RawQuantity: contributionRatString(totalQty),
+		RawFee: rawFee, FeeSign: feeSign, FeeSigned: -totalFeeCost,
+		ExecTimeNs: spec.ExecMs * int64(1_000_000),
+	}
+	require.NoError(t, st.GormDB().Create(fill).Error)
+	for i, leg := range spec.Legs {
+		row := TraderFillLeg{
+			FillID: fill.ID, ExchangeID: spec.ExchangeID, ExchangeTradeID: spec.TradeID,
+			LegIndex: i, Action: leg.Action, Quantity: leg.Quantity,
+			RawQuantity: contributionRatString(leg.Quantity), Price: leg.Price,
+			RawPrice: contributionRatString(leg.Price), Fee: leg.FeeCost,
+			RawFee: contributionRatString(-leg.FeeCost), CreatedAt: spec.ExecMs,
+		}
+		require.NoError(t, st.GormDB().Create(&row).Error)
+	}
+	return fill
+}
+
+func contributionSeedFunding(t *testing.T, st *Store, account, exchange, flowID, contract, rawAmount, source string, timeMs, createdAt int64, positionID int64, operationID string) *FundingEntry {
+	t.Helper()
+	amount, err := strconv.ParseFloat(rawAmount, 64)
+	require.NoError(t, err)
+	sign := 1
+	if amount < 0 {
+		sign = -1
+	}
+	if source == "" {
+		source = FundingSourceLedger
+	}
+	if contract == "" {
+		contract = "BTC_USDT"
+	}
+	row := &FundingEntry{
+		ExchangeID: exchange, AccountKey: account, Currency: "USDT", FlowID: flowID,
+		Contract: contract, RawAmount: rawAmount, Amount: amount, Sign: sign,
+		TimeMs: timeMs, TimeNs: timeMs * int64(1_000_000), PositionID: positionID,
+		OperationID: operationID, AmountKnown: true, Completeness: FundingCompletenessComplete,
+		Source: source, CreatedAt: createdAt, UpdatedAt: createdAt,
+	}
+	require.NoError(t, st.GormDB().Create(row).Error)
+	return row
+}
+
+func contributionCreateLifecycle(t *testing.T, st *Store, account, contract, side string, entryPrice float64, startAt int64, origin string) *PositionLifecycle {
+	t.Helper()
+	lc, err := st.PositionManagement().ObservePosition(
+		account, contract, side, 1, entryPrice, entryPrice, startAt, origin, startAt, startAt,
+	)
+	require.NoError(t, err)
+	return lc
+}
+
+func contributionOpenPeriod(t *testing.T, st *Store, lc *PositionLifecycle, traderID string, startMs int64, markPrice float64, markTime int64, markQuantity float64, source string) *PositionManagementPeriod {
+	t.Helper()
+	if source == "" {
+		source = ContributionMarkSourceExchangePositions
+	}
+	period := &PositionManagementPeriod{
+		LifecycleID: lc.ID, AccountKey: lc.AccountKey, TraderID: traderID, UserID: "user-contrib",
+		StartedAt: startMs, Origin: PeriodStartTakeover, Authorization: "manage",
+		MarkPrice: markPrice, MarkTime: markTime, MarkQuantity: markQuantity, MarkSource: source,
+	}
+	require.NoError(t, st.PositionManagement().OpenPeriod(period))
+	return period
+}
+
+func contributionCloseAt(t *testing.T, st *Store, account string, atMs int64) {
+	t.Helper()
+	_, err := st.PositionManagement().CloseMissingLifecycles(account, map[string]bool{}, atMs, PositionStatusClosed)
+	require.NoError(t, err)
+}
+
+func contributionTraderSummary(t *testing.T, summary ContributionSummary, traderID string) ContributionTraderSummary {
+	t.Helper()
+	for _, row := range summary.Traders {
+		if row.TraderID == traderID {
+			return row
+		}
+	}
+	t.Fatalf("trader %q missing from contribution summary: %+v", traderID, summary.Traders)
+	return ContributionTraderSummary{}
+}
+
+func contributionAllGapEvidence(summary ContributionSummary) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(gaps []ContributionGap) {
+		for _, gap := range gaps {
+			if gap.EvidenceID != "" && !seen[gap.EvidenceID] {
+				seen[gap.EvidenceID] = true
+				out = append(out, gap.EvidenceID)
+			}
+		}
+	}
+	add(summary.Gaps)
+	add(summary.Manual.Gaps)
+	add(summary.Unattributed.Gaps)
+	for _, trader := range summary.Traders {
+		add(trader.Gaps)
+		for _, segment := range trader.Segments {
+			add(segment.Gaps)
+		}
+	}
+	for _, segment := range summary.Manual.Segments {
+		add(segment.Gaps)
+	}
+	for _, segment := range summary.Unattributed.Segments {
+		add(segment.Gaps)
+	}
+	return out
+}
+
+// AC-01: stop does not split; the verified handover splits the position and
+// assigns the opening fee and funding payment to the predecessor and the close
+// fee to the successor. Expected: 5.88 / -3.06 / 2.82.
+func TestContributionAC01DelayedHandover(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac01"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac01", TradeID: "open-1", OrderID: "order-open",
+		Action: "open_long", Quantity: 1, Price: 100, FeeCost: 0.10, ExecMs: 1000,
+	})
+	stop, _, err := st.StopOperation().GetOrCreate(&StopOperation{
+		ID: "stop-ac01", UserID: "user-contrib", TraderID: "former", AccountKey: account,
+		Status: StopOperationSucceeded, IntentWritten: true, AuthorityRevoked: true,
+		CreatedAt: 1500, UpdatedAt: 1500,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, stop)
+	contributionSeedFunding(t, st, account, "ex-ac01", "fund-1", "BTC_USDT", "-0.02", FundingSourceLedger, 1700, 1750, 0, "")
+	contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac01", TradeID: "close-1", OrderID: "order-close",
+		Action: "close_long", Quantity: 1, Price: 103, FeeCost: 0.06, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	former := contributionTraderSummary(t, summary, "former")
+	successor := contributionTraderSummary(t, summary, "successor")
+	assert.Equal(t, "5.88", former.Net)
+	assert.Equal(t, "-3.06", successor.Net)
+	assert.Len(t, former.Segments, 1, "the stop operation must not add a segment")
+	assert.Len(t, successor.Segments, 1)
+	assert.False(t, summary.Manual.Present, "synthetic manual bucket is absent")
+	assert.Empty(t, summary.Manual.Segments)
+}
+
+// AC-02: direct handover at unrealized 8 and close at gross 3 gives +8/-5.
+func TestContributionAC02DirectHandover(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac02"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac02", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionOpenPeriod(t, st, lc, "successor", 2000, 108, 1990, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac02", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "8", contributionTraderSummary(t, summary, "former").Net)
+	assert.Equal(t, "-5", contributionTraderSummary(t, summary, "successor").Net)
+}
+
+// AC-03: the same trader's two separate segments remain traceable and sum.
+func TestContributionAC03MultipleSegmentsSameTrader(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac03"
+	first := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, first, "same", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac03", TradeID: "f1", OrderID: "o1",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac03", TradeID: "f2", OrderID: "o2",
+		Action: "close_long", Quantity: 1, Price: 104, ExecMs: 2000,
+	})
+	contributionCloseAt(t, st, account, 2000)
+
+	second := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 3000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, second, "same", 3000, 100, 3000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac03", TradeID: "f3", OrderID: "o3",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 3000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac03", TradeID: "f4", OrderID: "o4",
+		Action: "close_long", Quantity: 1, Price: 99, ExecMs: 4000,
+	})
+	contributionCloseAt(t, st, account, 4000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 5000},
+		NowMs:             5000,
+	})
+	require.NoError(t, err)
+	row := contributionTraderSummary(t, summary, "same")
+	assert.Equal(t, "3", row.Net)
+	require.Len(t, row.Segments, 2, "both management periods remain visible")
+	assert.NotEqual(t, row.Segments[0].SegmentKey, row.Segments[1].SegmentKey)
+	assert.ElementsMatch(t, []string{"4", "-1"}, []string{row.Segments[0].Net, row.Segments[1].Net})
+}
+
+// AC-05: a fill/fee at the handover instant belongs only to the later period.
+func TestContributionAC05HalfOpenBoundary(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac05"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "early", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac05", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionOpenPeriod(t, st, lc, "late", 2000, 100, 1990, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac05", TradeID: "boundary", OrderID: "o-boundary",
+		Action: "close_long", Quantity: 0.5, Price: 100, FeeCost: 0.01, ExecMs: 2000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac05", TradeID: "final", OrderID: "o-final",
+		Action: "close_long", Quantity: 0.5, Price: 100, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	early := contributionTraderSummary(t, summary, "early")
+	late := contributionTraderSummary(t, summary, "late")
+	assert.Equal(t, "0", early.Net)
+	require.Len(t, early.Segments, 1)
+	require.Len(t, late.Segments, 1)
+	assert.Equal(t, "0", early.Segments[0].Fees, "the boundary fee is not in the closed period")
+	assert.Equal(t, "-0.01", late.Net)
+	assert.Equal(t, "0.01", late.Segments[0].Fees)
+}
+
+// AC-06: only a fresh exchange_positions mark before the boundary and matching
+// net quantity is usable. A stale snapshot re-fetches; failure leaves the whole
+// lifecycle known-unattributed and never backfills from the later close.
+func TestContributionAC06HandoverMarkValidationAndRefetch(t *testing.T) {
+	t.Run("fresh_before_boundary_ignores_post_boundary_distractors", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac06-fresh"
+		lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+		contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06", TradeID: "open", OrderID: "o-open",
+			Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+		})
+		contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06", TradeID: "close", OrderID: "o-close",
+			Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+		})
+		contributionCloseAt(t, st, account, 3000)
+		// Post-boundary lifecycle state is a distractor, never a handover mark.
+		require.NoError(t, st.GormDB().Model(&PositionLifecycle{}).Where("id = ?", lc.ID).Updates(map[string]interface{}{
+			"mark_price": 140.0, "mark_time": 3000, "quantity": 0.0,
+		}).Error)
+
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+			NowMs:             4000,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "6", contributionTraderSummary(t, summary, "former").Net)
+		assert.Equal(t, "-3", contributionTraderSummary(t, summary, "successor").Net)
+	})
+
+	t.Run("stale_refetch_success", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac06-refetch"
+		lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+		contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06r", TradeID: "open", OrderID: "o-open",
+			Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+		})
+		contributionOpenPeriod(t, st, lc, "successor", 50000, 90, 19000, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06r", TradeID: "close", OrderID: "o-close",
+			Action: "close_long", Quantity: 1, Price: 103, ExecMs: 60000,
+		})
+		contributionCloseAt(t, st, account, 60000)
+
+		calls := 0
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 61000},
+			NowMs:             61000,
+			ResolveMark: func(req HandoverMarkRequest) (HandoverMark, error) {
+				calls++
+				assert.Equal(t, int64(50000), req.BoundaryMs)
+				return HandoverMark{Price: "107", TimeMs: 49999, Quantity: "1", Source: contributionSource()}, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, calls, "the stale mark is re-fetched once and shared by both sides")
+		assert.Equal(t, "7", contributionTraderSummary(t, summary, "former").Net)
+		assert.Equal(t, "-4", contributionTraderSummary(t, summary, "successor").Net)
+	})
+
+	t.Run("stale_refetch_post_boundary_or_failed_known_unattributed", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac06-fail"
+		lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+		contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06f", TradeID: "open", OrderID: "o-open",
+			Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+		})
+		contributionOpenPeriod(t, st, lc, "successor", 50000, 90, 19000, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06f", TradeID: "close", OrderID: "o-close",
+			Action: "close_long", Quantity: 1, Price: 103, ExecMs: 60000,
+		})
+		contributionCloseAt(t, st, account, 60000)
+
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 61000},
+			NowMs:             61000,
+			ResolveMark: func(req HandoverMarkRequest) (HandoverMark, error) {
+				return HandoverMark{Price: "103", TimeMs: 50001, Quantity: "1", Source: contributionSource()}, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, summary.Unattributed.Present)
+		assert.True(t, summary.Unattributed.AmountKnown)
+		assert.Equal(t, "3", summary.Unattributed.Net, "post-boundary price is rejected, whole +3 is unattributed")
+		former := contributionTraderSummary(t, summary, "former")
+		assert.False(t, former.AmountKnown)
+		assert.Empty(t, former.Net)
+		assert.NotEmpty(t, contributionAllGapEvidence(summary))
+	})
+
+	t.Run("wrong_quantity_rejected", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac06-qty"
+		lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+		contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06q", TradeID: "open", OrderID: "o-open",
+			Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+		})
+		contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 2, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06q", TradeID: "close", OrderID: "o-close",
+			Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+		})
+		contributionCloseAt(t, st, account, 3000)
+
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+			NowMs:             4000,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "3", summary.Unattributed.Net)
+	})
+
+	t.Run("tiny_quantity_mismatch_rejected", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac06-tiny-qty"
+		lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+		contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 0.000000001, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06t", TradeID: "open", OrderID: "o-open",
+			Action: "open_long", Quantity: 0.000000001, Price: 100, ExecMs: 1000,
+		})
+		contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 0.000000002, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac06t", TradeID: "close", OrderID: "o-close",
+			Action: "close_long", Quantity: 0.000000001, Price: 103, ExecMs: 3000,
+		})
+		contributionCloseAt(t, st, account, 3000)
+
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+			NowMs:             4000,
+		})
+		require.NoError(t, err)
+		assert.True(t, summary.Unattributed.Present, "a 1e-9 quantity mismatch is still a mismatched snapshot")
+		assert.Equal(t, "0.000000003", summary.Unattributed.Net)
+	})
+}
+
+func contributionSource() string { return ContributionMarkSourceExchangePositions }
+
+// AC-07: missing handover evidence keeps the whole +3 once as known-unattributed
+// and marks both trader segments incomplete with the specific handover ID.
+func TestContributionAC07MissingHandoverKnownUnattributed(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac07"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac07", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	second := contributionOpenPeriod(t, st, lc, "successor", 2000, 0, 0, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac07", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	assert.True(t, summary.Unattributed.Present)
+	assert.True(t, summary.Unattributed.AmountKnown)
+	assert.Equal(t, "3", summary.Unattributed.Net)
+	require.Len(t, summary.Unattributed.Segments, 1, "+3 is recorded once")
+	former := contributionTraderSummary(t, summary, "former")
+	successor := contributionTraderSummary(t, summary, "successor")
+	assert.False(t, former.AmountKnown)
+	assert.False(t, successor.AmountKnown)
+	assert.Empty(t, former.Net)
+	assert.Empty(t, successor.Net)
+	wantGap := fmt.Sprintf("handover:%d", second.ID)
+	assert.Contains(t, contributionAllGapEvidence(summary), wantGap)
+}
+
+// AC-09: a stop record never cuts attribution; a manual operator close inside a
+// trader period remains attributed to that period.
+func TestContributionAC09StopDoesNotSplitAndManualOperatorKeepsAttribution(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac09"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac09", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, FeeCost: 0.10, ExecMs: 1000,
+	})
+	_, _, err := st.StopOperation().GetOrCreate(&StopOperation{
+		ID: "stop-ac09", UserID: "user-contrib", TraderID: "former", AccountKey: account,
+		Status: StopOperationSucceeded, IntentWritten: true, AuthorityRevoked: true,
+		CreatedAt: 1500, UpdatedAt: 1500,
+	})
+	require.NoError(t, err)
+	contributionSeedFunding(t, st, account, "ex-ac09", "fund", "BTC_USDT", "-0.02", FundingSourceLedger, 1700, 1700, 0, "")
+	contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 1, "")
+	closeFill := contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac09", TraderID: "successor", TradeID: "close",
+		OrderID: "o-close", Action: "close_long", Quantity: 1, Price: 103, FeeCost: 0.06,
+		ExecMs: 3000, OperationID: "op-manual-close",
+	})
+	require.NotNil(t, closeFill)
+	require.NoError(t, st.GormDB().Create(&ExecutionIntent{
+		ID: "op-manual-close", AccountKey: account, ActionID: "op-manual-close", RequestDigest: "digest",
+		Cause: IntentCauseAssistantTrade, UserID: "user-contrib", TraderID: "",
+		Symbol: "BTCUSDT", Side: "LONG", Action: "close_long", LifecycleID: lc.ID,
+		AuthorizationMode: IntentAuthUserConfirmed, Stage: IntentStageConfirmed,
+		ExchangeOrderID: "o-close", CreatedAt: 2900, UpdatedAt: 3000,
+	}).Error)
+	contributionCloseAt(t, st, account, 3000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	former := contributionTraderSummary(t, summary, "former")
+	successor := contributionTraderSummary(t, summary, "successor")
+	assert.Equal(t, "5.88", former.Net)
+	assert.Equal(t, "-3.06", successor.Net)
+	assert.Len(t, former.Segments, 1)
+	assert.Len(t, successor.Segments, 1)
+	assert.Contains(t, successor.Segments[0].OperationIDs, "op-manual-close")
+}
+
+// AC-10: manual-only closes the trader period at the restriction boundary; the
+// manual tail is not in any trader total and conservation still holds.
+func TestContributionAC10ManualOnlyTail(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac10"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac10", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	_, err := st.PositionManagement().ObservePosition(
+		account, "BTCUSDT", "LONG", 1, 100, 106, 1990, LifecycleOriginSelf, 1000, 1990,
+	)
+	require.NoError(t, err)
+	require.NoError(t, st.PositionManagement().CloseOpenPeriod(lc.ID, "", 2000, PeriodEndManualOnly))
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac10", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	require.NoError(t, st.PositionManagement().CloseLifecycle(lc.ID, 3000, "manual_close"))
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	former := contributionTraderSummary(t, summary, "former")
+	assert.Equal(t, "6", former.Net)
+	assert.True(t, summary.Manual.Present)
+	assert.True(t, summary.Manual.AmountKnown)
+	assert.Equal(t, "-3", summary.Manual.Net)
+	require.NotEmpty(t, summary.Conservation)
+	assert.True(t, summary.Conservation[0].Complete)
+	assert.Equal(t, "3", summary.Conservation[0].ClassifiedNet)
+}
+
+// AC-17: the L1a no-fee delayed handover is +6 / -3.
+func TestContributionAC17DelayedHandoverWithoutFees(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac17"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac17", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	_, _, err := st.StopOperation().GetOrCreate(&StopOperation{
+		ID: "stop-ac17", UserID: "user-contrib", TraderID: "former", AccountKey: account,
+		Status: StopOperationSucceeded, IntentWritten: true, AuthorityRevoked: true,
+		CreatedAt: 1500, UpdatedAt: 1500,
+	})
+	require.NoError(t, err)
+	contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac17", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "6", contributionTraderSummary(t, summary, "former").Net)
+	assert.Equal(t, "-3", contributionTraderSummary(t, summary, "successor").Net)
+}
+
+func contributionCrossPeriodFixture(t *testing.T) (*Store, string) {
+	t.Helper()
+	st := contributionStore(t)
+	account := "acct-ac04"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 500, LifecycleOriginSelf)
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac04", TradeID: "open-before", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 500,
+	})
+	contributionOpenPeriod(t, st, lc, "trader-ac04", 1000, 108, 990, 1, "")
+	contributionSeedFunding(t, st, account, "ex-ac04", "fund-ac04", "BTC_USDT", "0.02", FundingSourceLedger, 1500, 1500, 0, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac04", TradeID: "close-a", OrderID: "o-close-a",
+		Action: "close_long", Quantity: 0.5, Price: 110, FeeCost: 0.10, ExecMs: 2000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac04", TradeID: "close-b", OrderID: "o-close-b",
+		Action: "close_long", Quantity: 0.5, Price: 110, FeeCost: -0.03, ExecMs: 2010,
+	})
+	contributionCloseAt(t, st, account, 2010)
+	return st, account
+}
+
+// AC-04: starting unrealized 8, realized gross 10, fee expense 0.10, rebate
+// 0.03 and funding income 0.02 produce 1.95; each raw fact is used once.
+func TestContributionAC04CrossPeriodCloseAndRebate(t *testing.T) {
+	st, account := contributionCrossPeriodFixture(t)
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000},
+		NowMs:             3000,
+	})
+	require.NoError(t, err)
+	row := contributionTraderSummary(t, summary, "trader-ac04")
+	require.Len(t, row.Segments, 1)
+	segment := row.Segments[0]
+	assert.Equal(t, "1.95", row.Net)
+	assert.Equal(t, "10", segment.RealizedGross)
+	assert.Equal(t, "-8", segment.FloatingPnL)
+	assert.Equal(t, "0.07", segment.Fees)
+	assert.Equal(t, "0.02", segment.Funding)
+	assert.Equal(t, "8", segment.OpeningUnrealized)
+	assert.Equal(t, "0", segment.EndingUnrealized)
+	assert.Equal(t, 1, countString(segment.EvidenceIDs, "fill:ex-ac04:close-a"))
+	assert.Equal(t, 1, countString(segment.EvidenceIDs, "fill:ex-ac04:close-b"))
+	assert.Equal(t, 1, countString(segment.EvidenceIDs, "funding:ex-ac04:fund-ac04"))
+}
+
+// AC-08: occurrence time, not DB arrival order or CreatedAt, assigns both the
+// delayed partial fill/fee and delayed funding to the predecessor.
+func TestContributionAC08LateFactUsesOccurrenceTime(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac08"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac08", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, FeeCost: 0.10, ExecMs: 1000,
+	})
+	contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 0.5, "")
+	finalFill := contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac08", TradeID: "final-close", OrderID: "o-final",
+		Action: "close_long", Quantity: 0.5, Price: 102, FeeCost: 0.03, ExecMs: 3000,
+	})
+	require.NotNil(t, finalFill)
+	lateFill := contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac08", TradeID: "late-close", OrderID: "o-late",
+		Action: "close_long", Quantity: 0.5, Price: 104, FeeCost: 0.03, ExecMs: 1500,
+	})
+	require.NoError(t, st.GormDB().Model(&TraderFill{}).Where("id = ?", lateFill.ID).Update("created_at", 2500).Error)
+	contributionSeedFunding(t, st, account, "ex-ac08", "late-funding", "BTC_USDT", "-0.02", FundingSourceLedger, 1700, 2500, 0, "")
+	contributionCloseAt(t, st, account, 3000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	former := contributionTraderSummary(t, summary, "former")
+	successor := contributionTraderSummary(t, summary, "successor")
+	assert.Equal(t, "4.85", former.Net)
+	assert.Equal(t, "-2.03", successor.Net)
+	require.Len(t, former.Segments, 1)
+	require.Len(t, successor.Segments, 1)
+	assert.Equal(t, "-0.02", former.Segments[0].Funding)
+	assert.Equal(t, "0", successor.Segments[0].Funding)
+	assert.Equal(t, "0.13", former.Segments[0].Fees)
+	assert.Equal(t, "0.03", successor.Segments[0].Fees)
+	assert.Contains(t, former.Segments[0].EvidenceIDs, "fill:ex-ac08:late-close")
+	assert.NotContains(t, successor.Segments[0].EvidenceIDs, "fill:ex-ac08:late-close")
+	assert.Contains(t, former.Segments[0].EvidenceIDs, "funding:ex-ac08:late-funding")
+	assert.NotContains(t, successor.Segments[0].EvidenceIDs, "funding:ex-ac08:late-funding")
+	assert.Equal(t, "2.82", summary.Conservation[0].ClassifiedNet)
+}
+
+// AC-13: persisted component breakdown recomputes to the net within display
+// precision and survives a second read through the public seam.
+func TestContributionAC13SnapshotComponentsRecompute(t *testing.T) {
+	st, account := contributionCrossPeriodFixture(t)
+	q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000}
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 3000})
+	require.NoError(t, err)
+	segment := contributionTraderSummary(t, summary, "trader-ac04").Segments[0]
+	parse := func(value string) *big.Rat {
+		r, err := contributionRat(value, 0)
+		require.NoError(t, err)
+		return r
+	}
+	realized := parse(segment.RealizedGross)
+	floating := parse(segment.FloatingPnL)
+	fees := parse(segment.Fees)
+	funding := parse(segment.Funding)
+	opening := parse(segment.OpeningUnrealized)
+	ending := parse(segment.EndingUnrealized)
+	net := parse(segment.Net)
+	recomputed := new(big.Rat).Add(realized, floating)
+	recomputed.Sub(recomputed, fees)
+	recomputed.Add(recomputed, funding)
+	assert.Equal(t, 0, recomputed.Cmp(net), "realized + floating - fees + funding = net")
+	assert.Equal(t, 0, new(big.Rat).Sub(ending, opening).Cmp(floating))
+	assert.Positive(t, segment.ID)
+	assert.False(t, segment.PendingReview)
+	assert.True(t, segment.Complete)
+
+	again, err := st.Contribution().LatestSummary(q)
+	require.NoError(t, err)
+	readBack := contributionTraderSummary(t, again, "trader-ac04").Segments[0]
+	assert.Equal(t, segment.ID, readBack.ID)
+	assert.Equal(t, segment.Net, readBack.Net)
+	assert.Equal(t, segment.Fees, readBack.Fees)
+	all, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	assert.Len(t, all, 1)
+}
+
+func countString(values []string, target string) int {
+	count := 0
+	for _, value := range values {
+		if value == target {
+			count++
+		}
+	}
+	return count
+}
+
+func contributionSnapshotAtRevision(t *testing.T, snapshots []ContributionSnapshot, segmentKey string, revision int64) ContributionSnapshot {
+	t.Helper()
+	for _, snapshot := range snapshots {
+		if snapshot.SegmentKey == segmentKey && snapshot.Revision == revision {
+			return snapshot
+		}
+	}
+	t.Fatalf("snapshot %s revision %d missing: %+v", segmentKey, revision, snapshots)
+	return ContributionSnapshot{}
+}
+
+// AC-12: a late fact publishes a new immutable revision marked pending review
+// from the earliest pending cursor across fill/funding sources. Repeating the
+// calculation without new facts must not create another revision.
+func TestContributionAC12LateFactsPublishPendingRevision(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac12"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+	q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000}
+	first, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4000})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), first.Revision)
+	former := contributionTraderSummary(t, first, "former")
+	require.Len(t, former.Segments, 1)
+	assert.Equal(t, "6", former.Net)
+	assert.False(t, former.PendingReview)
+	assert.True(t, former.Complete)
+
+	// A late funding payment at 1500 plus two pending recalc cursors. The fill
+	// cursor is earlier than the funding cursor, so the global earliest is 1200.
+	fundingCursor, err := st.EvidenceLedger().BeginFundingSync("ex-ac12", account, "USDT", FundingSyncStreamDefault, 4000)
+	require.NoError(t, err)
+	fundingCursor.CursorTimeMs = 2500
+	require.NoError(t, st.GormDB().Save(&fundingCursor).Error)
+	result, err := st.EvidenceLedger().ApplyFundingPage(FundingPage{
+		ExchangeID: "ex-ac12", AccountKey: account, Currency: "USDT",
+		Stream: FundingSyncStreamDefault, Limit: 10, Complete: true, Cursor: fundingCursor,
+		Entries: []RawFundingEntry{{
+			ExchangeID: "ex-ac12", AccountKey: account, Currency: "USDT", FlowID: "late-fee",
+			Contract: "BTC_USDT", RawAmount: "-0.02", Amount: -0.02, Sign: -1,
+			TimeNs: 1500 * int64(1_000_000),
+		}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result.Recalc)
+	fillCursor, err := upsertRecalcCursor(st.GormDB(), "ex-ac12", account, 1200, RecalcReasonLateFill)
+	require.NoError(t, err)
+	require.NotNil(t, fillCursor)
+
+	second, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4500})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), second.Revision)
+	former = contributionTraderSummary(t, second, "former")
+	require.Len(t, former.Segments, 1)
+	assert.Equal(t, "5.98", former.Net)
+	assert.True(t, former.PendingReview)
+	assert.ElementsMatch(t, []int64{fillCursor.ID, result.Recalc.ID}, former.Segments[0].AppliedCursorIDs)
+
+	all, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	firstPeriod := contributionSnapshotAtRevision(t, all, former.Segments[0].SegmentKey, 1)
+	secondPeriod := contributionSnapshotAtRevision(t, all, former.Segments[0].SegmentKey, 2)
+	assert.Equal(t, "6", firstPeriod.Net)
+	assert.False(t, firstPeriod.PendingReview)
+	assert.Equal(t, "5.98", secondPeriod.Net)
+	assert.True(t, secondPeriod.PendingReview)
+	assert.Equal(t, firstPeriod.ID, secondPeriod.SupersedesID)
+	assert.Len(t, all, 4, "two segments across two immutable revisions")
+
+	third, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 5000})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), third.Revision, "unchanged facts and consumed cursors do not publish revision 3")
+	assert.True(t, contributionTraderSummary(t, third, "former").PendingReview)
+	allAgain, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	assert.Len(t, allAgain, 4)
+}
+
+// AC-12 completeness changes with evidence: an explicit funding gap yields an
+// unknown revision; after evidence clears it and a late fact arrives, the next
+// revision becomes complete and remains pending review.
+func TestContributionAC12CompletenessFollowsEvidence(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac12-gap"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "trader", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12g", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12g", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+	cursor, err := st.EvidenceLedger().BeginFundingSync("ex-ac12g", account, "USDT", FundingSyncStreamDefault, 4000)
+	require.NoError(t, err)
+	require.NoError(t, st.EvidenceLedger().RecordFundingGap(
+		"ex-ac12g", account, "USDT", FundingSyncStreamDefault, 1200, 1800, "window_before_retention"))
+	_ = cursor
+
+	q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000}
+	first, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4000})
+	require.NoError(t, err)
+	row := contributionTraderSummary(t, first, "trader")
+	require.Len(t, row.Segments, 1)
+	assert.False(t, row.AmountKnown)
+	assert.False(t, row.Complete)
+	assert.Empty(t, row.Net)
+	assert.Contains(t, contributionAllGapEvidence(first), fmt.Sprintf("funding_cursor:%d", rowCursorID(t, st, account)))
+
+	// Evidence arrives: clear the cursor gap and record a late flow plus its
+	// pending recalculation cursor.
+	require.NoError(t, st.GormDB().Model(&FundingSyncCursor{}).Where("account_key = ?", account).Updates(map[string]interface{}{
+		"status": FundingSyncStatusOK, "amount_unknown": false,
+		"gap_from_ms": 0, "gap_to_ms": 0, "gap_reason": "",
+	}).Error)
+	contributionSeedFunding(t, st, account, "ex-ac12g", "gap-filled", "BTC_USDT", "0.01", FundingSourceLedger, 1500, 2500, 0, "")
+	late, err := upsertRecalcCursor(st.GormDB(), "ex-ac12g", account, 1500, RecalcReasonLateFee)
+	require.NoError(t, err)
+	require.NotNil(t, late)
+
+	second, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4500})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), second.Revision)
+	row = contributionTraderSummary(t, second, "trader")
+	require.Len(t, row.Segments, 1)
+	assert.True(t, row.AmountKnown)
+	assert.True(t, row.Complete)
+	assert.Equal(t, "3.01", row.Net)
+	assert.True(t, row.PendingReview)
+	assert.Equal(t, []int64{late.ID}, row.Segments[0].AppliedCursorIDs)
+
+	all, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	old := contributionSnapshotAtRevision(t, all, row.Segments[0].SegmentKey, 1)
+	assert.False(t, old.Complete)
+	assert.False(t, old.AmountKnown)
+	assert.Empty(t, old.Net)
+}
+
+func rowCursorID(t *testing.T, st *Store, account string) int64 {
+	t.Helper()
+	var cursor FundingSyncCursor
+	require.NoError(t, st.GormDB().Where("account_key = ?", account).First(&cursor).Error)
+	return cursor.ID
+}
+
+// AC-11: known zero, unknown amount and known-unattributed are three distinct
+// response states; unknown has no net string and carries a concrete gap ID.
+func TestContributionAC11ThreeResponseStates(t *testing.T) {
+	t.Run("true_zero", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac11-zero"
+		lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+		contributionOpenPeriod(t, st, lc, "trader", 1000, 100, 1000, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac11z", TradeID: "open", OrderID: "o-open",
+			Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+		})
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac11z", TradeID: "close", OrderID: "o-close",
+			Action: "close_long", Quantity: 1, Price: 100, ExecMs: 2000,
+		})
+		contributionCloseAt(t, st, account, 2000)
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000},
+			NowMs:             3000,
+		})
+		require.NoError(t, err)
+		row := contributionTraderSummary(t, summary, "trader")
+		assert.True(t, row.Present)
+		assert.True(t, row.AmountKnown)
+		assert.Equal(t, ContributionStateKnownZero, row.State)
+		assert.Equal(t, "0", row.Net)
+	})
+
+	t.Run("unknown_amount", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac11-unknown"
+		lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+		contributionOpenPeriod(t, st, lc, "trader", 1000, 100, 1000, 1, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac11u", TradeID: "open", OrderID: "o-open",
+			Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+		})
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac11u", TradeID: "close", OrderID: "o-close",
+			Action: "close_long", Quantity: 1, Price: 102, ExecMs: 3000,
+		})
+		contributionCloseAt(t, st, account, 3000)
+		_, err := st.EvidenceLedger().BeginFundingSync("ex-ac11u", account, "USDT", FundingSyncStreamDefault, 4000)
+		require.NoError(t, err)
+		require.NoError(t, st.EvidenceLedger().RecordFundingGap(
+			"ex-ac11u", account, "USDT", FundingSyncStreamDefault, 1200, 1800, "window_before_retention"))
+		cursorID := rowCursorID(t, st, account)
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+			NowMs:             4000,
+		})
+		require.NoError(t, err)
+		row := contributionTraderSummary(t, summary, "trader")
+		assert.True(t, row.Present)
+		assert.False(t, row.AmountKnown)
+		assert.Equal(t, ContributionStateUnknown, row.State)
+		assert.Empty(t, row.Net)
+		assert.Contains(t, contributionAllGapEvidence(summary), fmt.Sprintf("funding_cursor:%d", cursorID))
+	})
+
+	t.Run("known_unattributed", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac11-unattributed"
+		fill := contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-ac11a", TradeID: "orphan", OrderID: "o-orphan",
+			Symbol: "ETHUSDT", Action: "close_long", Quantity: 1, Price: 102, ExecMs: 1500,
+			RealizedPnL: 2,
+		})
+		require.NotNil(t, fill)
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 2000},
+			NowMs:             2000,
+		})
+		require.NoError(t, err)
+		assert.True(t, summary.Unattributed.Present)
+		assert.True(t, summary.Unattributed.AmountKnown)
+		assert.Equal(t, ContributionStateKnownUnattributed, summary.Unattributed.State)
+		assert.Equal(t, "2", summary.Unattributed.Net)
+		assert.Empty(t, summary.Traders)
+		require.Len(t, summary.Unattributed.Segments, 1)
+		assert.Contains(t, summary.Unattributed.Segments[0].EvidenceIDs, "fill:ex-ac11a:orphan")
+	})
+}
+
+// AC-14: known unattributed +2 is shown separately and never appears inside a
+// trader snapshot or trader total.
+func TestContributionAC14KnownUnattributedIsNeverAllocated(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac14"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "trader", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac14", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac14", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 104, ExecMs: 2000,
+	})
+	contributionCloseAt(t, st, account, 2000)
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac14", TradeID: "orphan", OrderID: "o-orphan",
+		Symbol: "ETHUSDT", Action: "close_long", Quantity: 1, Price: 102, ExecMs: 1500,
+		RealizedPnL: 2,
+	})
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000},
+		NowMs:             3000,
+	})
+	require.NoError(t, err)
+	trader := contributionTraderSummary(t, summary, "trader")
+	assert.Equal(t, "4", trader.Net)
+	assert.True(t, summary.Unattributed.Present)
+	assert.Equal(t, "2", summary.Unattributed.Net)
+	assert.Len(t, summary.Unattributed.Segments, 1)
+	assert.Empty(t, summary.Unattributed.Segments[0].TraderID)
+	assert.Equal(t, "6", summary.Conservation[0].ExpectedNet)
+	assert.Equal(t, "6", summary.Conservation[0].ClassifiedNet)
+	assert.True(t, summary.Conservation[0].Complete)
+}
+
+// AC-15: stable sorting preserves the exact amount expression for zero and
+// non-zero ties regardless of insertion order.
+func TestContributionAC15TrueZeroAndTieSorting(t *testing.T) {
+	t.Run("zero_ties", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac15-zero"
+		seedTied := func(traderID, tradePrefix string, startMs, closeMs int64, closePrice float64) {
+			lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, startMs, LifecycleOriginSelf)
+			contributionOpenPeriod(t, st, lc, traderID, startMs, 100, startMs, 1, "")
+			contributionSeedFill(t, st, contributionFillSpec{
+				AccountKey: account, ExchangeID: "ex-ac15z", TradeID: tradePrefix + "-open", OrderID: "o-" + tradePrefix + "-open",
+				Action: "open_long", Quantity: 1, Price: 100, ExecMs: startMs,
+			})
+			contributionSeedFill(t, st, contributionFillSpec{
+				AccountKey: account, ExchangeID: "ex-ac15z", TradeID: tradePrefix + "-close", OrderID: "o-" + tradePrefix + "-close",
+				Action: "close_long", Quantity: 1, Price: closePrice, ExecMs: closeMs,
+			})
+			contributionCloseAt(t, st, account, closeMs)
+		}
+		seedTied("trader-z", "z", 1000, 2000, 100)
+		seedTied("trader-a", "a", 3000, 4000, 100)
+		q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 5000}
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 5000})
+		require.NoError(t, err)
+		require.Len(t, summary.Traders, 2)
+		assert.Equal(t, "trader-a", summary.Traders[0].TraderID)
+		assert.Equal(t, "trader-z", summary.Traders[1].TraderID)
+		for _, row := range summary.Traders {
+			assert.Equal(t, ContributionStateKnownZero, row.State)
+			assert.Equal(t, "0", row.Net)
+		}
+	})
+
+	t.Run("nonzero_ties", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-ac15-tie"
+		seedTied := func(traderID, tradePrefix string, startMs, closeMs int64) {
+			lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, startMs, LifecycleOriginSelf)
+			contributionOpenPeriod(t, st, lc, traderID, startMs, 100, startMs, 1, "")
+			contributionSeedFill(t, st, contributionFillSpec{
+				AccountKey: account, ExchangeID: "ex-ac15t", TradeID: tradePrefix + "-open", OrderID: "o-" + tradePrefix + "-open",
+				Action: "open_long", Quantity: 1, Price: 100, ExecMs: startMs,
+			})
+			contributionSeedFill(t, st, contributionFillSpec{
+				AccountKey: account, ExchangeID: "ex-ac15t", TradeID: tradePrefix + "-close", OrderID: "o-" + tradePrefix + "-close",
+				Action: "close_long", Quantity: 1, Price: 102, ExecMs: closeMs,
+			})
+			contributionCloseAt(t, st, account, closeMs)
+		}
+		seedTied("trader-z", "z", 1000, 2000)
+		seedTied("trader-a", "a", 3000, 4000)
+		q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 5000}
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 5000})
+		require.NoError(t, err)
+		require.Len(t, summary.Traders, 2)
+		assert.Equal(t, []string{"trader-a", "trader-z"}, []string{summary.Traders[0].TraderID, summary.Traders[1].TraderID})
+		assert.Equal(t, []string{"2", "2"}, []string{summary.Traders[0].Net, summary.Traders[1].Net})
+		firstJSON := contributionMarshalJSON(summary, "")
+		again, err := st.Contribution().LatestSummary(q)
+		require.NoError(t, err)
+		assert.Equal(t, firstJSON, contributionMarshalJSON(again, ""))
+	})
+}
+
+// AC-18: a manual lifecycle with no management period is a separate manual
+// contribution, excluded from every trader and included in conservation.
+func TestContributionAC18ManualIndependentContribution(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac18"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginExternal)
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac18", TradeID: "manual-open", OrderID: "o-manual-open",
+		Action: "open_long", Quantity: 1, Price: 100, FeeCost: 0.10, ExecMs: 1000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac18", TradeID: "manual-close", OrderID: "o-manual-close",
+		Action: "close_long", Quantity: 1, Price: 105, FeeCost: 0.10, ExecMs: 3000,
+	})
+	require.NoError(t, st.PositionManagement().CloseLifecycle(lc.ID, 3000, "manual_close"))
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, summary.Traders)
+	assert.True(t, summary.Manual.Present)
+	assert.True(t, summary.Manual.AmountKnown)
+	assert.Equal(t, "4.8", summary.Manual.Net)
+	require.Len(t, summary.Manual.Segments, 1)
+	assert.Equal(t, ContributionSegmentManual, summary.Manual.Segments[0].SegmentKind)
+	assert.Equal(t, ContributionSourceManualIndependent, summary.Manual.Segments[0].SegmentSource)
+	assert.True(t, summary.Conservation[0].Complete)
+	assert.Equal(t, "4.8", summary.Conservation[0].ClassifiedNet)
+}
+
+// AC-19: one operation_id traces the manual intent, fill, fees, funding and
+// contribution segment even when the fill row did not stamp operation_id.
+func TestContributionAC19OperationIDTraceability(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac19"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginExternal)
+	openFill := contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac19", TradeID: "manual-open", OrderID: "o-manual-open",
+		Action: "open_long", Quantity: 1, Price: 100, FeeCost: 0.10, ExecMs: 1000,
+	})
+	require.NotNil(t, openFill)
+	closeFill := contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac19", TradeID: "manual-close", OrderID: "o-manual-close",
+		Action: "close_long", Quantity: 1, Price: 105, FeeCost: 0.10, ExecMs: 3000,
+		OperationID: "op-manual-1",
+	})
+	require.NotNil(t, closeFill)
+	contributionSeedFunding(t, st, account, "ex-ac19", "manual-funding", "BTC_USDT", "-0.02", FundingSourceLedger, 2000, 2000, 0, "op-manual-1")
+	require.NoError(t, st.GormDB().Create(&ExecutionIntent{
+		ID: "op-manual-1", AccountKey: account, ActionID: "op-manual-1", RequestDigest: "digest",
+		Cause: IntentCauseAssistantTrade, UserID: "user-contrib", TraderID: "",
+		Symbol: "BTCUSDT", Side: "LONG", Action: "open_long", LifecycleID: lc.ID,
+		AuthorizationMode: IntentAuthUserConfirmed, Stage: IntentStageConfirmed,
+		ExchangeOrderID: "o-manual-open", CreatedAt: 900, UpdatedAt: 3000,
+	}).Error)
+	require.NoError(t, st.PositionManagement().CloseLifecycle(lc.ID, 3000, "manual_close"))
+
+	q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000}
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4000})
+	require.NoError(t, err)
+	require.Len(t, summary.Manual.Segments, 1)
+	segment := summary.Manual.Segments[0]
+	assert.Equal(t, "4.78", segment.Net)
+	assert.Contains(t, segment.OperationIDs, "op-manual-1")
+	assert.Contains(t, segment.EvidenceIDs, "intent:op-manual-1")
+	assert.Contains(t, segment.EvidenceIDs, "fill:ex-ac19:manual-open")
+	assert.Contains(t, segment.EvidenceIDs, "fee:fill:ex-ac19:manual-open")
+	assert.Contains(t, segment.EvidenceIDs, "fill:ex-ac19:manual-close")
+	assert.Contains(t, segment.EvidenceIDs, "fee:fill:ex-ac19:manual-close")
+	assert.Contains(t, segment.EvidenceIDs, "funding:ex-ac19:manual-funding")
+	assert.Contains(t, segment.SegmentKey, lc.ID)
+	all, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Equal(t, segment.OperationIDs, all[0].OperationIDs)
+}
