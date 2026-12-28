@@ -395,19 +395,19 @@ export function WorkspacePositionsTab({
                   onClick={() => onSelectSymbol(pos.symbol)}
                   className="cursor-pointer border-b border-[var(--line)]/70 transition-colors hover:bg-[#f4f7ff]"
                 >
-                  <td className="py-2.5 pr-3 align-top">
+                  <td className="min-w-[148px] py-2.5 pr-3 align-top">
                     <div className="font-mono font-semibold whitespace-nowrap text-nofx-text-main">
                       {pos.symbol}
                     </div>
                     {lifecyclePos && (
-                      <div className="mt-1 flex max-w-[240px] flex-wrap items-center gap-1 text-[10px]">
-                        <span className="rounded bg-[#f4f7fc] px-1.5 py-0.5 text-nofx-text-muted">
+                      <div className="mt-1 flex max-w-[260px] flex-wrap items-center gap-1 text-[10px]">
+                        <span className="whitespace-nowrap rounded bg-[#f4f7fc] px-1.5 py-0.5 text-nofx-text-muted">
                           {originLabel(lifecyclePos, language)}
                         </span>
                         {manualOnly && (
                           <span
                             data-testid={`badge-manual-${lifecyclePos.lifecycle_id}`}
-                            className="rounded bg-slate-200 px-1.5 py-0.5 font-semibold text-slate-800"
+                            className="whitespace-nowrap rounded bg-slate-200 px-1.5 py-0.5 font-semibold text-slate-800"
                             title={t('workspace.positions.restrictionManualOnly', language)}
                           >
                             {t('workspace.positions.badgeManualOnly', language)}
@@ -416,7 +416,7 @@ export function WorkspacePositionsTab({
                         {lifecyclePos.restriction.type === 'no_touch' && (
                           <span
                             data-testid={`badge-notouch-${lifecyclePos.lifecycle_id}`}
-                            className={`rounded px-1.5 py-0.5 font-semibold ${
+                            className={`whitespace-nowrap rounded px-1.5 py-0.5 font-semibold ${
                               activeNoTouch
                                 ? 'bg-indigo-100 text-indigo-800'
                                 : 'bg-[#edf1f7] text-nofx-text-muted'
@@ -436,19 +436,19 @@ export function WorkspacePositionsTab({
                           </span>
                         )}
                         {!lifecyclePos.permissions.add_risk && (
-                          <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-semibold text-amber-800">
+                          <span className="whitespace-nowrap rounded bg-amber-500/12 px-1.5 py-0.5 font-semibold text-amber-800">
                             {t('workspace.positions.badgeNoAddRisk', language)}
                           </span>
                         )}
                         {lifecyclePos.conflict_pending && (
-                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-800">
+                          <span className="whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-800">
                             {t('workspace.positions.badgePendingConflict', language, {
                               count: lifecyclePos.pending_orders.length,
                             })}
                           </span>
                         )}
                         {!lifecyclePos.exposure_known && (
-                          <span className="rounded bg-nofx-danger/10 px-1.5 py-0.5 font-semibold text-nofx-danger">
+                          <span className="whitespace-nowrap rounded bg-nofx-danger/10 px-1.5 py-0.5 font-semibold text-nofx-danger">
                             {t('workspace.positions.badgeExposureUnknown', language)}
                           </span>
                         )}
@@ -477,8 +477,8 @@ export function WorkspacePositionsTab({
                       {t(isLong ? 'long' : 'short', language)}
                     </span>
                   </td>
-                  <td className="py-2.5 px-2 text-center align-top">
-                    <div className="inline-flex max-w-[260px] flex-wrap items-center justify-center gap-1.5">
+                  <td className="min-w-[152px] py-2.5 px-2 text-center align-top">
+                    <div className="inline-flex max-w-[220px] flex-wrap items-center justify-center gap-1">
                       {lifecyclePos && !lifecyclePos.protection.coverage_valid && (
                         <button
                           type="button"
