@@ -54,6 +54,7 @@ type GridState struct {
 	// Protection gap blocks further risk-increasing grid actions until resolved.
 	ProtectionBlocked bool
 	ProtectionReason  string
+	LastRound         *GridRoundResult
 
 	// Box state
 	ShortBoxUpper float64
@@ -470,27 +471,19 @@ func (at *AutoTrader) RunGridCycle() error {
 		return nil
 	}
 
-	// Execute decisions
-	for _, d := range decision.Decisions {
-		// Check if trader is still running before each decision
-		at.isRunningMutex.RLock()
-		running := at.isRunning
-		at.isRunningMutex.RUnlock()
-		if !running {
-			logger.Infof("[Grid] Trader stopped, skipping remaining %d decisions", len(decision.Decisions))
-			break
-		}
-
-		if err := at.executeGridDecision(&d); err != nil {
-			logger.Warnf("[Grid] Failed to execute decision %s: %v", d.Action, err)
-		}
-	}
+	// Execute the bounded decision list as one round. Per-action failures stay
+	// visible in the round instead of being logged and discarded.
+	round := at.executeGridDecisions(decision.Decisions)
 
 	// Sync state with exchange
 	at.syncGridState()
 
 	// Save decision record
 	at.saveGridDecisionRecord(gridCtx, decision, nil)
+	if round.Status != store.GridRoundSucceeded {
+		return fmt.Errorf("grid round %s ended %s (accepted=%d rejected=%d unknown=%d)",
+			round.RoundID, round.Status, round.AcceptedCount, round.RejectedCount, round.UnknownCount)
+	}
 
 	return nil
 }
@@ -710,4 +703,25 @@ type GridRiskInfo struct {
 	CurrentGridDirection  string `json:"current_grid_direction"`
 	DirectionChangeCount  int    `json:"direction_change_count"`
 	EnableDirectionAdjust bool   `json:"enable_direction_adjust"`
+}
+
+// GridActionOutcome is the counted result of one decision in a grid round.
+type GridActionOutcome struct {
+	ActionID    string `json:"action_id,omitempty"`
+	OperationID string `json:"operation_id,omitempty"`
+	OrderID     string `json:"order_id,omitempty"`
+	Action      string `json:"action"`
+	CellIndex   int    `json:"cell_index,omitempty"`
+	Status      string `json:"status"`
+	Error       string `json:"error,omitempty"`
+}
+
+// GridRoundResult is the honest aggregate of one multi-cell decision round.
+type GridRoundResult struct {
+	RoundID       string              `json:"round_id"`
+	Status        string              `json:"status"`
+	AcceptedCount int                 `json:"accepted_count"`
+	RejectedCount int                 `json:"rejected_count"`
+	UnknownCount  int                 `json:"unknown_count"`
+	Actions       []GridActionOutcome `json:"actions"`
 }

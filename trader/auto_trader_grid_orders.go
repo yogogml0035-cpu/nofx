@@ -3,6 +3,7 @@ package trader
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -1603,6 +1604,111 @@ func (at *AutoTrader) cancelAllGridOrders() error {
 	}
 	logger.Infof("[Grid] Cancelled only own confirmed grid orders")
 	return nil
+}
+
+// executeGridDecisions runs the bounded per-cell decision list and aggregates
+// its accepted, rejected and unknown outcomes.
+func (at *AutoTrader) executeGridDecisions(decisions []kernel.Decision) GridRoundResult {
+	result := GridRoundResult{
+		RoundID: at.currentGridRoundID(), Status: store.GridRoundSucceeded,
+		Actions: make([]GridActionOutcome, 0, len(decisions)),
+	}
+	gridID := at.currentGridID()
+	for i := range decisions {
+		outcome := GridActionOutcome{
+			Action: decisions[i].Action, CellIndex: decisions[i].LevelIndex,
+		}
+		var actionID string
+		switch decisions[i].Action {
+		case "place_buy_limit":
+			actionID, _ = at.gridActionID(gridID, decisions[i].LevelIndex, "BUY")
+		case "place_sell_limit":
+			actionID, _ = at.gridActionID(gridID, decisions[i].LevelIndex, "SELL")
+		}
+		err := at.executeGridDecision(&decisions[i])
+		var action *store.GridExecutionAction
+		if actionID != "" && at.store != nil {
+			action, _ = at.store.Grid().LoadGridExecutionAction(actionID)
+		}
+		if action != nil {
+			outcome.ActionID = action.ActionID
+			outcome.OperationID = action.OperationID
+			outcome.OrderID = action.ExchangeOrderID
+		}
+		switch {
+		case action != nil && action.Stage == store.GridStageUnknown:
+			outcome.Status = store.GridStageUnknown
+			outcome.Error = pickString(action.Reason, errorText(err))
+			result.UnknownCount++
+		case action != nil && (action.Stage == store.GridStageRejected || action.Stage == store.GridStageFailed):
+			outcome.Status = store.GridStageRejected
+			outcome.Error = pickString(action.Reason, errorText(err))
+			result.RejectedCount++
+		case err != nil:
+			outcome.Status = store.GridStageRejected
+			outcome.Error = err.Error()
+			result.RejectedCount++
+		default:
+			outcome.Status = store.GridStageAccepted
+			if action != nil && (action.Stage == store.GridStageOpen ||
+				action.Stage == store.GridStagePartiallyFilled ||
+				action.Stage == store.GridStageFilled) {
+				outcome.Status = store.GridStageAccepted
+			}
+			result.AcceptedCount++
+		}
+		result.Actions = append(result.Actions, outcome)
+	}
+	result.Status = gridRoundStatus(result)
+	if at.store != nil && at.AccountKey() != "" {
+		raw, _ := json.Marshal(result.Actions)
+		_ = at.store.Grid().SaveGridExecutionRound(&store.GridExecutionRound{
+			RoundID: result.RoundID, AccountKey: at.AccountKey(), TraderID: at.id,
+			RunID: at.RunBatchID(), GridID: gridID, Status: result.Status,
+			AcceptedCount: result.AcceptedCount, RejectedCount: result.RejectedCount,
+			UnknownCount: result.UnknownCount, ActionsJSON: string(raw),
+			Reason: roundReason(result),
+		})
+	}
+	if at.gridState != nil {
+		at.gridState.mu.Lock()
+		copied := result
+		copied.Actions = append([]GridActionOutcome(nil), result.Actions...)
+		at.gridState.LastRound = &copied
+		at.gridState.mu.Unlock()
+	}
+	return result
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func roundReason(result GridRoundResult) string {
+	if result.Status == store.GridRoundSucceeded {
+		return ""
+	}
+	return fmt.Sprintf("round %s: accepted=%d rejected=%d unknown=%d",
+		result.Status, result.AcceptedCount, result.RejectedCount, result.UnknownCount)
+}
+
+func gridRoundStatus(result GridRoundResult) string {
+	total := result.AcceptedCount + result.RejectedCount + result.UnknownCount
+	switch {
+	case result.UnknownCount > 0:
+		return store.GridRoundPending
+	case total == 0:
+		return store.GridRoundSucceeded
+	case result.RejectedCount == 0:
+		return store.GridRoundSucceeded
+	case result.AcceptedCount == 0:
+		return store.GridRoundFailed
+	default:
+		return store.GridRoundPartialFailed
+	}
 }
 
 // pauseGrid pauses grid trading

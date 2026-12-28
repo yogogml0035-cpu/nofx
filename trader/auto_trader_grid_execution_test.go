@@ -55,6 +55,7 @@ type gridExecutionStub struct {
 
 	autoPartialFilled float64
 	placeErr          error
+	rejectPriceAbove  float64
 	cancelErr         error
 	statusErr         error
 	openOrdersErr     error
@@ -159,6 +160,9 @@ func (s *gridExecutionStub) PlaceLimitOrder(req *types.LimitOrderRequest) (*type
 	s.placeRequests = append(s.placeRequests, &copied)
 	if s.placeErr != nil {
 		return nil, s.placeErr
+	}
+	if s.rejectPriceAbove > 0 && req.Price > s.rejectPriceAbove {
+		return nil, errors.New("exchange rejected limit price")
 	}
 	orderID := fmt.Sprintf("91%03d", len(s.orders)+1)
 	status := "NEW"
@@ -594,6 +598,43 @@ func TestGridSettingsRequireAllAffectedPositionsAndOrdersAuthorized(t *testing.T
 	assert.Equal(t, 1, stub.marginCalls, "a clean contract may apply the requested settings once")
 	assert.Equal(t, 10, stub.marginLeverage)
 	assert.False(t, stub.marginCross)
+}
+
+func TestGridPartialFailureRoundIsPersistedAndDoesNotRefillDuplicates(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	stub.rejectPriceAbove = 105
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.gridState.Levels = append(at.gridState.Levels, kernel.GridLevelInfo{
+		Index: 1, Price: 110, Side: "sell", State: "empty", AllocatedUSD: 100,
+	})
+
+	decisions := []kernel.Decision{
+		{Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0},
+		{Symbol: "DOGEUSDT", Action: "place_sell_limit", LevelIndex: 1},
+	}
+	round := at.executeGridDecisions(decisions)
+	assert.Equal(t, store.GridRoundPartialFailed, round.Status)
+	assert.Equal(t, 1, round.AcceptedCount)
+	assert.Equal(t, 1, round.RejectedCount)
+	assert.Zero(t, round.UnknownCount)
+	require.Len(t, round.Actions, 2)
+	assert.Equal(t, store.GridStageAccepted, round.Actions[0].Status)
+	assert.Equal(t, store.GridStageRejected, round.Actions[1].Status)
+	require.Len(t, stub.placeRequests, 2, "each cell submitted exactly one attempt")
+
+	saved, err := st.Grid().LoadGridExecutionRound(round.RoundID)
+	require.NoError(t, err)
+	require.NotNil(t, saved, "the round outcome is persisted, not only logged")
+	assert.Equal(t, store.GridRoundPartialFailed, saved.Status)
+	assert.Equal(t, 1, saved.AcceptedCount)
+	assert.Equal(t, 1, saved.RejectedCount)
+	assert.NotEmpty(t, saved.ActionsJSON)
+
+	// Replaying the same round after restart must inspect the existing stable
+	// action ids and never submit a second live order for the accepted cell.
+	replay := at.executeGridDecisions(decisions)
+	assert.Len(t, stub.placeRequests, 2, "replaying an accepted cell does not submit a duplicate refill")
+	assert.NotEqual(t, store.GridRoundSucceeded, replay.Status)
 }
 
 func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {
