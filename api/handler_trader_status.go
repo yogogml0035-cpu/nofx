@@ -1,23 +1,17 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	"nofx/canonical"
 	"nofx/logger"
 	"nofx/store"
 	"nofx/trader"
-	"nofx/trader/aster"
-	"nofx/trader/binance"
-	"nofx/trader/bitget"
-	"nofx/trader/bybit"
-	"nofx/trader/gate"
-	"nofx/trader/kucoin"
-	"nofx/trader/lighter"
-	"nofx/trader/okx"
 	"nofx/trader/types"
 
 	"github.com/gin-gonic/gin"
@@ -277,156 +271,215 @@ func (s *Server) handleSyncBalance(c *gin.Context) {
 	})
 }
 
-// handleClosePosition One-click close position
+// closePositionRequest is the workspace close contract (AC-10). It names the
+// account, lifecycle and revision the user saw, the quantity that must still be
+// there, and a stable request id that makes a retry idempotent.
+type closePositionRequest struct {
+	AccountKey        string  `json:"account_key" binding:"required"`
+	LifecycleID       string  `json:"lifecycle_id" binding:"required"`
+	LifecycleRevision int64   `json:"lifecycle_revision" binding:"required"`
+	Quantity          float64 `json:"quantity" binding:"required"`
+	RequestID         string  `json:"request_id" binding:"required"`
+	Symbol            string  `json:"symbol"`
+	Side              string  `json:"side"`
+}
+
+// handleClosePosition closes one reviewed lifecycle through the execution
+// intent boundary. It never falls back to a symbol-only full close: a changed
+// account, lifecycle, revision or quantity returns STATE_CHANGED before any
+// exchange call.
 func (s *Server) handleClosePosition(c *gin.Context) {
 	userID := c.GetString("user_id")
 	traderID := c.Param("id")
-
-	var req struct {
-		Symbol string `json:"symbol" binding:"required"`
-		Side   string `json:"side" binding:"required"` // "LONG" or "SHORT"
-	}
-
+	var req closePositionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Parameter error: symbol and side are required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "account_key, lifecycle_id, lifecycle_revision, quantity and request_id are required"})
 		return
 	}
+	logger.Infof("🔻 User %s requested position close: trader=%s, lifecycle=%s", userID, traderID, req.LifecycleID)
 
-	logger.Infof("🔻 User %s requested position close: trader=%s, symbol=%s, side=%s", userID, traderID, req.Symbol, req.Side)
-
-	// Get trader configuration from database (including exchange info)
 	fullConfig, err := s.store.Trader().GetFullConfig(userID, traderID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist"})
 		return
 	}
-
 	exchangeCfg := fullConfig.Exchange
-
 	if exchangeCfg == nil || !exchangeCfg.Enabled {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Exchange not configured or not enabled"})
 		return
 	}
-
-	// Create temporary trader to execute close position
-	var tempTrader trader.Trader
-	var createErr error
-
-	// Use ExchangeType (e.g., "binance") instead of ExchangeID (which is now UUID)
-	// Convert EncryptedString fields to string
-	switch exchangeCfg.ExchangeType {
-	case "binance":
-		tempTrader = binance.NewFuturesTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), userID)
-	case "aster":
-		tempTrader, createErr = aster.NewAsterTrader(
-			exchangeCfg.AsterUser,
-			exchangeCfg.AsterSigner,
-			string(exchangeCfg.AsterPrivateKey),
-		)
-	case "bybit":
-		tempTrader = bybit.NewBybitTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-		)
-	case "okx":
-		tempTrader = okx.NewOKXTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-			string(exchangeCfg.Passphrase),
-		)
-	case "bitget":
-		tempTrader = bitget.NewBitgetTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-			string(exchangeCfg.Passphrase),
-		)
-	case "gate":
-		tempTrader = gate.NewGateTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-		)
-	case "kucoin":
-		tempTrader = kucoin.NewKuCoinTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-			string(exchangeCfg.Passphrase),
-		)
-	case "lighter":
-		if exchangeCfg.LighterWalletAddr != "" && string(exchangeCfg.LighterAPIKeyPrivateKey) != "" {
-			// Lighter only supports mainnet
-			tempTrader, createErr = lighter.NewLighterTraderV2(
-				exchangeCfg.LighterWalletAddr,
-				string(exchangeCfg.LighterAPIKeyPrivateKey),
-				exchangeCfg.LighterAPIKeyIndex,
-				false, // Always use mainnet for Lighter
-			)
-		} else {
-			createErr = fmt.Errorf("Lighter requires wallet address and API Key private key")
-		}
-	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Unsupported exchange type"})
+	if exchangeCfg.AccountKey == "" || exchangeCfg.AccountKey != req.AccountKey {
+		c.JSON(http.StatusConflict, gin.H{"error": "The account changed; fetch the positions again", "code": "STATE_CHANGED", "error_key": "STATE_CHANGED"})
 		return
 	}
-
-	if createErr != nil {
-		logger.Infof("⚠️ Failed to create temporary trader: %v", createErr)
-		SafeInternalError(c, "Failed to connect to exchange", createErr)
-		return
-	}
-
-	// Get current position info BEFORE closing (to get quantity and price)
-	positions, err := tempTrader.GetPositions()
+	adapter, err := buildExchangeProbeTrader(exchangeCfg, userID)
 	if err != nil {
-		logger.Infof("⚠️ Failed to get positions: %v", err)
+		SafeInternalError(c, "Failed to connect to exchange", err)
+		return
 	}
-
-	var posQty float64
-	var entryPrice float64
-	for _, pos := range positions {
-		if pos["symbol"] == req.Symbol && pos["side"] == strings.ToLower(req.Side) {
-			if amt, ok := pos["positionAmt"].(float64); ok {
-				posQty = amt
-				if posQty < 0 {
-					posQty = -posQty // Make positive
-				}
-			}
-			if price, ok := pos["entryPrice"].(float64); ok {
-				entryPrice = price
-			}
-			break
+	lifecycle, err := s.resolveCloseLifecycle(req, adapter)
+	if err != nil {
+		if errors.Is(err, errCloseStateChanged) {
+			c.JSON(http.StatusConflict, gin.H{"error": "The position changed; fetch the positions again", "code": "STATE_CHANGED", "error_key": "STATE_CHANGED"})
+			return
 		}
-	}
-
-	// Execute close position operation
-	var result map[string]interface{}
-	var closeErr error
-
-	if req.Side == "LONG" {
-		result, closeErr = tempTrader.CloseLong(req.Symbol, 0) // 0 means close all
-	} else if req.Side == "SHORT" {
-		result, closeErr = tempTrader.CloseShort(req.Symbol, 0) // 0 means close all
-	} else {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "side must be LONG or SHORT"})
+		SafeInternalError(c, "Read position lifecycle", err)
 		return
 	}
 
-	if closeErr != nil {
-		logger.Infof("❌ Close position failed: symbol=%s, side=%s, error=%v", req.Symbol, req.Side, closeErr)
-		SafeInternalError(c, "Close position", closeErr)
+	var closeResult map[string]interface{}
+	send := func(_ context.Context, _ *store.ExecutionIntent) (trader.DispatchSendResult, error) {
+		var sendErr error
+		if lifecycle.Side == "SHORT" {
+			closeResult, sendErr = adapter.CloseShort(lifecycle.Contract, 0)
+		} else {
+			closeResult, sendErr = adapter.CloseLong(lifecycle.Contract, 0)
+		}
+		if sendErr != nil {
+			return trader.DispatchSendResult{UnknownOutcome: trader.IsUnknownSendOutcome(sendErr)}, sendErr
+		}
+		orderID, _ := closeResult["orderId"].(string)
+		return trader.DispatchSendResult{ExchangeOrderID: orderID, Accepted: true}, nil
+	}
+	outcome, err := trader.DefaultExecutionCoordinator().Dispatch(context.Background(), trader.IntentDispatchRequest{
+		Store:             s.store,
+		AccountKey:        req.AccountKey,
+		ActionID:          req.RequestID,
+		Cause:             store.IntentCauseWorkbenchClose,
+		UserID:            userID,
+		TraderID:          traderID,
+		Symbol:            lifecycle.Contract,
+		Side:              lifecycle.Side,
+		Action:            "close_" + strings.ToLower(lifecycle.Side),
+		LifecycleID:       lifecycle.ID,
+		LifecycleRevision: req.LifecycleRevision,
+		AuthorizationMode: store.IntentAuthUserConfirmed,
+		Quantity:          req.Quantity,
+		RiskBounded:       true,
+		ExpectedPosition:  lifecycle.Contract + "/" + lifecycle.Side,
+	}, send)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrIntentStaleAuthority), errors.Is(err, store.ErrIntentInvalidated):
+			c.JSON(http.StatusConflict, gin.H{"error": "The position changed; fetch the positions again", "code": "STATE_CHANGED", "error_key": "STATE_CHANGED"})
+		case errors.Is(err, trader.ErrPendingIntentConflict):
+			c.JSON(http.StatusConflict, gin.H{"error": "An earlier action on this position is still pending verification", "code": "PENDING_CONFLICT", "error_key": "PENDING_CONFLICT"})
+		case errors.Is(err, store.ErrIntentPendingVerification):
+			operationID := ""
+			if outcome.Intent != nil {
+				operationID = outcome.Intent.ID
+			}
+			c.JSON(http.StatusAccepted, gin.H{
+				"message": "The close was sent but its outcome is not confirmed yet", "operation_id": operationID,
+				"stage": store.IntentStagePendingVerification, "lifecycle_id": lifecycle.ID,
+				"symbol": lifecycle.Contract, "side": lifecycle.Side,
+			})
+		case errors.Is(err, store.ErrIntentAlreadyProcessed) && outcome.Intent != nil:
+			// The same request id returns the first outcome instead of sending
+			// again. Only a committed or verified close is reported as done.
+			operationID, stage := outcome.Intent.ID, outcome.Intent.Stage
+			switch stage {
+			case store.IntentStageSent, store.IntentStageConfirmed:
+				c.JSON(http.StatusOK, gin.H{
+					"message": "Position close was already submitted", "operation_id": operationID, "stage": stage,
+					"lifecycle_id": lifecycle.ID, "symbol": lifecycle.Contract, "side": lifecycle.Side,
+				})
+			case store.IntentStageDispatching, store.IntentStageUnknown:
+				c.JSON(http.StatusAccepted, gin.H{
+					"message": "The close is still being verified", "operation_id": operationID, "stage": stage,
+					"lifecycle_id": lifecycle.ID, "symbol": lifecycle.Contract, "side": lifecycle.Side,
+				})
+			case store.IntentStageCancelled:
+				c.JSON(http.StatusConflict, gin.H{"error": "The position changed; fetch the positions again", "code": "STATE_CHANGED", "error_key": "STATE_CHANGED"})
+			default:
+				SafeInternalError(c, "Close position", err)
+			}
+		default:
+			SafeInternalError(c, "Close position", err)
+		}
 		return
 	}
 
-	logger.Infof("✅ Position closed successfully: symbol=%s, side=%s, qty=%.6f, result=%v", req.Symbol, req.Side, posQty, result)
-
-	// Record order to database (for chart markers and history)
-	s.recordClosePositionOrder(traderID, exchangeCfg.ID, exchangeCfg.ExchangeType, req.Symbol, req.Side, posQty, entryPrice, result)
-
+	s.recordClosePositionOrder(traderID, exchangeCfg.ID, exchangeCfg.ExchangeType,
+		lifecycle.Contract, lifecycle.Side, req.Quantity, lifecycle.EntryPrice, closeResult)
+	operationID := ""
+	stage := store.IntentStageSent
+	if outcome.Intent != nil {
+		operationID = outcome.Intent.ID
+		stage = outcome.Intent.Stage
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Position closed successfully",
-		"symbol":  req.Symbol,
-		"side":    req.Side,
-		"result":  result,
+		"message": "Position closed successfully", "operation_id": operationID, "stage": stage,
+		"lifecycle_id": lifecycle.ID, "symbol": lifecycle.Contract, "side": lifecycle.Side, "result": closeResult,
 	})
+}
+
+func quantitiesMatchForClose(requested, current float64) bool {
+	if requested <= 0 || current <= 0 {
+		return false
+	}
+	diff := requested - current
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= current*0.005
+}
+
+var errCloseStateChanged = errors.New("close position state changed")
+
+// resolveCloseLifecycle returns the durable lifecycle the reviewed close
+// commits against. A position the trader never observed (a stopped trader that
+// never ran a cycle) has no row yet; it is observed from the live account so
+// the close still names a durable lifecycle, and the reviewed quantity is
+// checked against the live read. A stored row is checked against the reviewed
+// revision and quantity instead.
+func (s *Server) resolveCloseLifecycle(req closePositionRequest, adapter trader.Trader) (*store.PositionLifecycle, error) {
+	lifecycle, err := s.store.PositionManagement().GetLifecycle(req.LifecycleID)
+	if err != nil {
+		return nil, err
+	}
+	if lifecycle != nil {
+		if lifecycle.EndAt != 0 || lifecycle.Revision != req.LifecycleRevision || lifecycle.AccountKey != req.AccountKey {
+			return nil, errCloseStateChanged
+		}
+		if (req.Symbol != "" && !strings.EqualFold(req.Symbol, lifecycle.Contract)) ||
+			(req.Side != "" && !strings.EqualFold(req.Side, lifecycle.Side)) {
+			return nil, errCloseStateChanged
+		}
+		if req.Quantity <= 0 || !quantitiesMatchForClose(req.Quantity, lifecycle.Quantity) {
+			return nil, errCloseStateChanged
+		}
+		return lifecycle, nil
+	}
+
+	if req.Symbol == "" || req.Side == "" || req.Quantity <= 0 || req.LifecycleRevision != 1 {
+		return nil, errCloseStateChanged
+	}
+	contract, side := canonical.Symbol(req.Symbol), canonical.Side(req.Side)
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		return nil, fmt.Errorf("read the position before close: %w", err)
+	}
+	now := time.Now().UTC().UnixMilli()
+	for _, pos := range positions {
+		posSymbol, _ := pos["symbol"].(string)
+		posSide, _ := pos["side"].(string)
+		if canonical.Symbol(posSymbol) != contract || canonical.Side(posSide) != side {
+			continue
+		}
+		quantity, _ := pos["positionAmt"].(float64)
+		if quantity < 0 {
+			quantity = -quantity
+		}
+		if quantity <= 0 || !quantitiesMatchForClose(req.Quantity, quantity) {
+			return nil, errCloseStateChanged
+		}
+		entry, _ := pos["entryPrice"].(float64)
+		mark, markTime := handoverMarkOf(pos, now)
+		return s.store.PositionManagement().ObservePosition(req.AccountKey, contract, side,
+			quantity, entry, mark, markTime, store.LifecycleOriginExternal, 0, now)
+	}
+	return nil, errCloseStateChanged
 }
 
 // recordClosePositionOrder Record close position order to database (Lighter version - direct FILLED status)
