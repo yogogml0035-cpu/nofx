@@ -430,9 +430,13 @@ func contributionBoundaryKey(lifecycleID string, boundaryMs int64) string {
 func (a *contributionAccountData) calculate() ([]ContributionSnapshot, error) {
 	events := a.expandEvents()
 	var snapshots []ContributionSnapshot
+	linkedFunding := map[int64]bool{}
 	for i := range a.lifecycles {
 		lc := &a.lifecycles[i]
 		ledger := a.lifecycleLedger(lc, events)
+		for _, entry := range ledger.funding {
+			linkedFunding[entry.ID] = true
+		}
 		periods := a.periodsByLifecycle[lc.ID]
 		lifecycleSnapshots, err := a.calculateLifecycle(lc, ledger, periods)
 		if err != nil {
@@ -440,6 +444,7 @@ func (a *contributionAccountData) calculate() ([]ContributionSnapshot, error) {
 		}
 		snapshots = append(snapshots, lifecycleSnapshots...)
 	}
+	snapshots = append(snapshots, a.unlinkedSnapshots(events, linkedFunding)...)
 	sort.Slice(snapshots, func(i, j int) bool {
 		if snapshots[i].AccountKey != snapshots[j].AccountKey {
 			return snapshots[i].AccountKey < snapshots[j].AccountKey
@@ -456,6 +461,154 @@ func (a *contributionAccountData) calculate() ([]ContributionSnapshot, error) {
 		return snapshots[i].SegmentKey < snapshots[j].SegmentKey
 	})
 	return snapshots, nil
+}
+
+func (a *contributionAccountData) unlinkedSnapshots(events []contributionLedgerEvent, linkedFunding map[int64]bool) []ContributionSnapshot {
+	fillsByID := make(map[int64]TraderFill, len(a.fills))
+	for _, fill := range a.fills {
+		fillsByID[fill.ID] = fill
+	}
+	eventsByFill := map[int64][]contributionLedgerEvent{}
+	for _, event := range events {
+		if event.LifecycleID != "" {
+			continue
+		}
+		eventsByFill[event.FillID] = append(eventsByFill[event.FillID], event)
+	}
+	var out []ContributionSnapshot
+	for fillID, fillEvents := range eventsByFill {
+		fill := fillsByID[fillID]
+		occurredMs := contributionEventTimeMs(fillEvents[0].OccurredNs)
+		if occurredMs < a.q.FromMs || occurredMs >= a.q.ToMs {
+			continue
+		}
+		realized := contributionFloatRat(fill.RealizedPnL)
+		fees := new(big.Rat)
+		valid := len(fillEvents) > 0
+		var evidence, operations []string
+		for _, event := range fillEvents {
+			valid = valid && event.Valid
+			if event.FeeCost != nil {
+				fees.Add(fees, event.FeeCost)
+			}
+			evidence = append(evidence, event.EvidenceIDs...)
+			operations = append(operations, event.OperationIDs...)
+			if event.OperationID != "" {
+				operations = append(operations, event.OperationID)
+			}
+		}
+		net := new(big.Rat).Sub(realized, fees)
+		fromMs := maxInt64(a.q.FromMs, occurredMs)
+		toMs := minInt64(a.q.ToMs, occurredMs+1)
+		if toMs <= fromMs {
+			toMs = fromMs + 1
+		}
+		evidence = contributionUniqueSorted(evidence)
+		operations = contributionUniqueSorted(operations)
+		gaps := []ContributionGap{}
+		if !valid {
+			gaps = append(gaps, ContributionGap{
+				Code:       "unlinked_evidence_unknown",
+				EvidenceID: "fill:" + fill.ExchangeID + ":" + fill.ExchangeTradeID,
+				Message:    "the fact cannot be linked to a lifecycle and lacks enough price, quantity or action to price it",
+			})
+		}
+		snapshot := ContributionSnapshot{
+			AccountKey: fill.AccountKey, ExchangeID: fill.ExchangeID,
+			SegmentKey:  "unattributed:fill:" + fill.ExchangeID + ":" + fill.ExchangeTradeID,
+			SegmentKind: ContributionSegmentUnattributed, SegmentSource: ContributionSourceUnlinkedEvidence,
+			FromMs: fromMs, ToMs: toMs, Complete: len(gaps) == 0, AmountKnown: len(gaps) == 0,
+			State: ContributionStateKnownUnattributed, RealizedGross: contributionFormatRat(realized),
+			FloatingPnL: "0", Fees: contributionFormatRat(fees), Funding: "0",
+			OpeningUnrealized: "0", EndingUnrealized: "0",
+			KnownSubtotal: contributionFormatRat(net), Net: contributionFormatRat(net),
+			Gaps: gaps, EvidenceIDs: evidence, OperationIDs: operations,
+		}
+		if len(gaps) > 0 {
+			snapshot.AmountKnown = false
+			snapshot.State = ContributionStateUnknown
+			snapshot.Net = ""
+		}
+		out = append(out, snapshot)
+	}
+	for _, entry := range a.funding {
+		if linkedFunding[entry.ID] {
+			continue
+		}
+		timeMs := entry.TimeMs
+		if timeMs <= 0 && entry.TimeNs > 0 {
+			timeMs = contributionEventTimeMs(entry.TimeNs)
+		}
+		if timeMs < a.q.FromMs || timeMs >= a.q.ToMs {
+			continue
+		}
+		fromMs := maxInt64(a.q.FromMs, timeMs)
+		toMs := minInt64(a.q.ToMs, timeMs+1)
+		if toMs <= fromMs {
+			toMs = fromMs + 1
+		}
+		evidenceID := fmt.Sprintf("funding_row:%d", entry.ID)
+		if entry.FlowID != "" {
+			evidenceID = "funding:" + entry.ExchangeID + ":" + entry.FlowID
+		}
+		evidence := []string{evidenceID}
+		operations := []string{}
+		if entry.OperationID != "" {
+			operations = append(operations, entry.OperationID)
+			evidence = append(evidence, "intent:"+entry.OperationID)
+		}
+		amount := new(big.Rat)
+		gaps := []ContributionGap{}
+		if !entry.AmountKnown {
+			gaps = append(gaps, ContributionGap{
+				Code: "funding_amount_unknown", EvidenceID: fmt.Sprintf("funding:%d", entry.ID),
+				Message: "the funding row exists but its amount is unknown",
+			})
+		} else {
+			parsed, err := contributionRat(entry.RawAmount, entry.Amount)
+			if err != nil {
+				gaps = append(gaps, ContributionGap{
+					Code: "funding_amount_invalid", EvidenceID: fmt.Sprintf("funding:%d", entry.ID),
+					Message: "the funding row amount is not a valid decimal",
+				})
+			} else {
+				amount = parsed
+			}
+		}
+		keySuffix := entry.FlowID
+		if keySuffix == "" {
+			keySuffix = fmt.Sprintf("row-%d", entry.ID)
+		}
+		source := ContributionSourceUnlinkedEvidence
+		if entry.Source == FundingSourceLifecycleTotal || entry.FlowID == "" {
+			source = ContributionSourceLifecycleTotal
+		}
+		snapshot := ContributionSnapshot{
+			AccountKey: entry.AccountKey, ExchangeID: entry.ExchangeID,
+			SegmentKey:  "unattributed:funding:" + entry.ExchangeID + ":" + keySuffix,
+			SegmentKind: ContributionSegmentUnattributed, SegmentSource: source,
+			FromMs: fromMs, ToMs: toMs, Complete: len(gaps) == 0, AmountKnown: len(gaps) == 0,
+			State: ContributionStateKnownUnattributed, RealizedGross: "0", FloatingPnL: "0",
+			Fees: "0", Funding: contributionFormatRat(amount), OpeningUnrealized: "0", EndingUnrealized: "0",
+			KnownSubtotal: contributionFormatRat(amount), Net: contributionFormatRat(amount),
+			Gaps: gaps, EvidenceIDs: contributionUniqueSorted(evidence),
+			OperationIDs: contributionUniqueSorted(operations),
+		}
+		if len(gaps) > 0 {
+			snapshot.AmountKnown = false
+			snapshot.State = ContributionStateUnknown
+			snapshot.Net = ""
+		}
+		out = append(out, snapshot)
+	}
+	return out
+}
+
+func contributionEventTimeMs(occurredNs int64) int64 {
+	if occurredNs <= 0 {
+		return 0
+	}
+	return occurredNs / int64(1_000_000)
 }
 
 func (a *contributionAccountData) expandEvents() []contributionLedgerEvent {
