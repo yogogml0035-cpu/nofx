@@ -86,3 +86,30 @@ func TestExceedsAllModelLimits(t *testing.T) {
 		t.Fatal("default-sized config must not exceed the 1M model")
 	}
 }
+
+// A v2 market_reference selection is reserved for both strategy types, since
+// the grid prompt now carries the same section; the pre-v2 three switches
+// reserve nothing.
+func TestEstimateTokensReservesMarketReferenceForBothTypes(t *testing.T) {
+	ai := GetDefaultStrategyConfig("en")
+	grid := GetDefaultStrategyConfig("en")
+	grid.StrategyType = "grid_trading"
+	grid.GridConfig = &GridStrategyConfig{Symbol: "BTCUSDT"}
+	emptyAI, emptyGrid := ai.EstimateTokens().Total, grid.EstimateTokens().Total
+
+	ai.MarketReference = []string{"gainers"}
+	grid.MarketReference = []string{"gainers"}
+	const reserved = 600 * 115 / 100
+	if got := ai.EstimateTokens().Total - emptyAI; got != reserved {
+		t.Fatalf("ai_trading market reference reserve = %d, want %d", got, reserved)
+	}
+	if got := grid.EstimateTokens().Total - emptyGrid; got != reserved {
+		t.Fatalf("grid_trading market reference reserve = %d, want %d", got, reserved)
+	}
+
+	legacy := GetDefaultStrategyConfig("en")
+	legacy.MarketContext = MarketContextConfig{Overview: true, FearGreed: true, NewsSentiment: true}
+	if got := legacy.EstimateTokens().Total; got != emptyAI {
+		t.Fatalf("pre-v2 switches must not add to the estimate: got %d, want %d", got, emptyAI)
+	}
+}
