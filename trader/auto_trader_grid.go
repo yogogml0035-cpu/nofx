@@ -9,6 +9,8 @@ import (
 	"nofx/market"
 	"nofx/store"
 	"nofx/trader/types"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,6 +28,7 @@ type GridState struct {
 
 	// Grid levels
 	Levels []kernel.GridLevelInfo
+	GridID string
 
 	// Calculated bounds
 	UpperPrice  float64
@@ -46,7 +49,13 @@ type GridState struct {
 	LastDailyReset time.Time
 
 	// Order tracking
-	OrderBook map[string]int // OrderID -> LevelIndex
+	OrderBook map[string]int                        // OrderID -> LevelIndex
+	Actions   map[string]*store.GridExecutionAction // stable action id -> durable state
+
+	// Protection gap blocks further risk-increasing grid actions until resolved.
+	ProtectionBlocked bool
+	ProtectionReason  string
+	LastRound         *GridRoundResult
 
 	// Box state
 	ShortBoxUpper float64
@@ -79,6 +88,7 @@ func NewGridState(config *store.GridStrategyConfig) *GridState {
 		Config:           config,
 		Levels:           make([]kernel.GridLevelInfo, 0),
 		OrderBook:        make(map[string]int),
+		Actions:          make(map[string]*store.GridExecutionAction),
 		CurrentDirection: market.GridDirectionNeutral,
 	}
 }
@@ -287,6 +297,9 @@ func (at *AutoTrader) InitializeGrid() error {
 	}
 
 	gridConfig := at.config.StrategyConfig.GridConfig
+	if _, err := at.trader.GetOpenOrders(gridConfig.Symbol); err != nil {
+		return fmt.Errorf("grid old open orders are unreadable before initialization: %w", err)
+	}
 	at.gridState = NewGridState(gridConfig)
 
 	// Get current market price
@@ -316,6 +329,9 @@ func (at *AutoTrader) InitializeGrid() error {
 
 	// Initialize grid levels
 	at.initializeGridLevels(price, gridConfig)
+	if err := at.restorePersistedGridActions(at.currentGridID()); err != nil {
+		return fmt.Errorf("restore old grid orders before initialization: %w", err)
+	}
 
 	// 保证金模式与杠杆按 trader 的设置生效；没有生效就不把网格标记为已初始化
 	if err := at.applyMarginSettings(gridConfig.Symbol, gridConfig.Leverage); err != nil {
@@ -335,6 +351,13 @@ func (at *AutoTrader) InitializeGrid() error {
 // 全仓最大杠杆（W2/W3 实测），设置没有生效的网格不应开跑。其余适配器沿用两次调用，设置失败不阻断。
 func (at *AutoTrader) applyMarginSettings(symbol string, leverage int) error {
 	cross := at.config.IsCrossMargin
+	if err := at.gridCapabilityError(true); err != nil {
+		return err
+	}
+	auth := at.AuthorizeGridMarginSettings(symbol, cross, leverage)
+	if !auth.Allowed {
+		return fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
+	}
 	if applier, ok := at.trader.(types.MarginSettingsApplier); ok {
 		if err := applier.ApplyMarginSettings(symbol, cross, leverage); err != nil {
 			return fmt.Errorf("failed to apply margin settings for %s: %w", symbol, err)
@@ -458,27 +481,19 @@ func (at *AutoTrader) RunGridCycle() error {
 		return nil
 	}
 
-	// Execute decisions
-	for _, d := range decision.Decisions {
-		// Check if trader is still running before each decision
-		at.isRunningMutex.RLock()
-		running := at.isRunning
-		at.isRunningMutex.RUnlock()
-		if !running {
-			logger.Infof("[Grid] Trader stopped, skipping remaining %d decisions", len(decision.Decisions))
-			break
-		}
-
-		if err := at.executeGridDecision(&d); err != nil {
-			logger.Warnf("[Grid] Failed to execute decision %s: %v", d.Action, err)
-		}
-	}
+	// Execute the bounded decision list as one round. Per-action failures stay
+	// visible in the round instead of being logged and discarded.
+	round := at.executeGridDecisions(decision.Decisions)
 
 	// Sync state with exchange
 	at.syncGridState()
 
 	// Save decision record
 	at.saveGridDecisionRecord(gridCtx, decision, nil)
+	if round.Status != store.GridRoundSucceeded {
+		return fmt.Errorf("grid round %s ended %s (accepted=%d rejected=%d unknown=%d)",
+			round.RoundID, round.Status, round.AcceptedCount, round.RejectedCount, round.UnknownCount)
+	}
 
 	return nil
 }
@@ -633,13 +648,18 @@ func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decisi
 		AIRequestDurationMs: decision.AIRequestDurationMs,
 		Success:             true,
 	}
+	round := at.lastGridRoundSnapshot()
+	if round != nil && round.Status != store.GridRoundSucceeded {
+		record.Success = false
+		record.ErrorMessage = roundReason(*round)
+	}
 
 	if len(decision.Decisions) > 0 {
 		decisionJSON, _ := json.MarshalIndent(decision.Decisions, "", "  ")
 		record.DecisionJSON = string(decisionJSON)
 
 		// Convert kernel.Decision to store.DecisionAction for frontend display
-		for _, d := range decision.Decisions {
+		for i, d := range decision.Decisions {
 			actionRecord := store.DecisionAction{
 				Action:     d.Action,
 				Symbol:     d.Symbol,
@@ -651,13 +671,27 @@ func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decisi
 				Confidence: d.Confidence,
 				Reasoning:  d.Reasoning,
 				Timestamp:  time.Now().UTC(),
-				Success:    true, // Grid decisions are executed inline
+				Success:    true,
+			}
+			if round != nil && i < len(round.Actions) {
+				outcome := round.Actions[i]
+				actionRecord.Success = outcome.Status == store.GridStageAccepted
+				actionRecord.Error = outcome.Error
+				actionRecord.OrderIDString = outcome.OrderID
+				if id, parseErr := strconv.ParseInt(outcome.OrderID, 10, 64); parseErr == nil {
+					actionRecord.OrderID = id
+				}
 			}
 			record.Decisions = append(record.Decisions, actionRecord)
 		}
 	}
 
-	record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions)))
+	roundSummary := fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions))
+	if round != nil {
+		roundSummary = fmt.Sprintf("Grid round %s: accepted=%d rejected=%d unknown=%d",
+			round.Status, round.AcceptedCount, round.RejectedCount, round.UnknownCount)
+	}
+	record.ExecutionLog = append(record.ExecutionLog, roundSummary)
 	if gridCtx != nil && gridCtx.MarketReference != nil {
 		record.MarketReference = at.gridMarketReferenceAudit(gridCtx, callErr)
 	}
@@ -698,4 +732,25 @@ type GridRiskInfo struct {
 	CurrentGridDirection  string `json:"current_grid_direction"`
 	DirectionChangeCount  int    `json:"direction_change_count"`
 	EnableDirectionAdjust bool   `json:"enable_direction_adjust"`
+}
+
+// GridActionOutcome is the counted result of one decision in a grid round.
+type GridActionOutcome struct {
+	ActionID    string `json:"action_id,omitempty"`
+	OperationID string `json:"operation_id,omitempty"`
+	OrderID     string `json:"order_id,omitempty"`
+	Action      string `json:"action"`
+	CellIndex   int    `json:"cell_index,omitempty"`
+	Status      string `json:"status"`
+	Error       string `json:"error,omitempty"`
+}
+
+// GridRoundResult is the honest aggregate of one multi-cell decision round.
+type GridRoundResult struct {
+	RoundID       string              `json:"round_id"`
+	Status        string              `json:"status"`
+	AcceptedCount int                 `json:"accepted_count"`
+	RejectedCount int                 `json:"rejected_count"`
+	UnknownCount  int                 `json:"unknown_count"`
+	Actions       []GridActionOutcome `json:"actions"`
 }
