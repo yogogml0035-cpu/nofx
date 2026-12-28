@@ -10,6 +10,7 @@ import (
 
 	"nofx/logger"
 	"nofx/store"
+	"nofx/trader/gate"
 	"nofx/trader/types"
 )
 
@@ -688,6 +689,15 @@ func (at *AutoTrader) StartStopKeeper(adapter Trader, stop <-chan struct{}) {
 func (at *AutoTrader) StartStopKeeperWithDone(adapter Trader, stop <-chan struct{}, done chan struct{}) {
 	if at == nil || adapter == nil || stop == nil {
 		return
+	}
+	// The keeper may replace protection after the stop; its stages persist on
+	// the same intent family so recovery can read them back (AC-11).
+	if at.store != nil {
+		if setter, ok := adapter.(interface {
+			SetProtectionStageRecorder(gate.ProtectionStageRecorder)
+		}); ok {
+			setter.SetProtectionStageRecorder(at.store.ProtectionReplacement())
+		}
 	}
 	syncer, hasSync := adapter.(interface {
 		SyncOrdersFromGate(traderID, exchangeID, exchangeType string, st *store.Store) error

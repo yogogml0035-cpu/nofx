@@ -218,7 +218,7 @@ func (t *GateTrader) closePosition(symbol string, quantity float64, side string)
 	t.clearCache()
 
 	// 成交确认：IOC 市价单可能零成交或部分成交，不能无条件当成已平（见 confirmCloseFilled）
-	if err := t.confirmCloseFilled(symbol, side, quantity, &order, &result); err != nil {
+	if err := t.confirmCloseFilled(symbol, side, &result); err != nil {
 		return nil, err
 	}
 	fillPrice, _ := strconv.ParseFloat(result.FillPrice, 64)
@@ -261,42 +261,25 @@ func (t *GateTrader) positionExists(symbol, side string) (bool, error) {
 
 // confirmCloseFilled 平仓成交确认。IOC 市价单可能零成交或部分成交（finish_as=ioc）；
 // 以前这里无条件报 FILLED，紧急平仓会静默失败——仓位无保护地留在交易所，日志却说已平。
-//   - 部分平（quantity>0）：要求一次成交完，否则报错；
-//   - 全平（quantity=0）：以持仓是否消失为准，没平掉就再提交一次，仍在则报错。
 //
-// 全平不设滑点上限：平仓（尤其是紧急平仓）以成交为优先，价格由交易所撮合。
-func (t *GateTrader) confirmCloseFilled(symbol, side string, quantity float64, order *gateapi.FuturesOrder, result *gateapi.FuturesOrder) error {
-	for attempt := 1; attempt <= 2; attempt++ {
-		fillPrice, _ := strconv.ParseFloat(result.FillPrice, 64)
-		if result.FinishAs == "filled" && fillPrice > 0 {
-			return nil
-		}
-		exists, err := t.positionExists(symbol, side)
-		if err != nil {
-			return fmt.Errorf("close %s %s order %d (finish_as=%q, left=%s) and the position readback failed: %w",
-				side, symbol, result.Id, result.FinishAs, result.Left, err)
-		}
-		if !exists {
-			// 持仓已不存在：已平掉，或已被保护单平掉
-			return nil
-		}
-		if quantity > 0 {
-			return fmt.Errorf("close %s %s order %d was not fully filled (finish_as=%q, left=%s, fillPrice=%q); position still open",
-				side, symbol, result.Id, result.FinishAs, result.Left, result.FillPrice)
-		}
-		if attempt == 2 {
-			return fmt.Errorf("close %s %s did not fill after retry (order %d finish_as=%q, left=%s); position is still open",
-				side, symbol, result.Id, result.FinishAs, result.Left)
-		}
-		logger.Warnf("  [Gate] CloseAll%s %s not filled (order %d finish_as=%s left=%s); retrying",
-			side, symbol, result.Id, result.FinishAs, result.Left)
-		*result, _, err = t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", *order, nil)
-		if err != nil {
-			return fmt.Errorf("failed to retry close %s position: %w", side, err)
-		}
-		t.clearCache()
+// 适配器不自行重发（AC-09）：部分平要求一次成交完；全平以持仓是否消失为准，仍在则
+// 返回 ErrCloseIncomplete。确需后续动作时由执行层回读仓位、以独立意图重新校验授权后补单。
+func (t *GateTrader) confirmCloseFilled(symbol, side string, result *gateapi.FuturesOrder) error {
+	fillPrice, _ := strconv.ParseFloat(result.FillPrice, 64)
+	if result.FinishAs == "filled" && fillPrice > 0 {
+		return nil
 	}
-	return nil
+	exists, err := t.positionExists(symbol, side)
+	if err != nil {
+		return fmt.Errorf("close %s %s order %d (finish_as=%q, left=%s) and the position readback failed: %w",
+			side, symbol, result.Id, result.FinishAs, result.Left, err)
+	}
+	if !exists {
+		// 持仓已不存在：已平掉，或已被保护单平掉
+		return nil
+	}
+	return fmt.Errorf("%w: close %s %s order %d (finish_as=%q, left=%s, fillPrice=%q) left the position open; the adapter does not resend",
+		types.ErrCloseIncomplete, side, symbol, result.Id, result.FinishAs, result.Left, result.FillPrice)
 }
 
 // CloseLong closes a long position (quantity=0 means close all)

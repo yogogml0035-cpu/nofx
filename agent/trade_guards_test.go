@@ -109,9 +109,13 @@ type manualTradeSizeCheckingTrader struct {
 	checkCalls int
 	lastReq    types.ProtectedOpenRequest
 	openCalls  int
+	openErr    error
 	verifyErr  error
 	verifyID   string
 	positions  []map[string]interface{}
+	// positionsAfterOpen is what GetPositions returns once the open was
+	// attempted, so a position can appear between validation and readback.
+	positionsAfterOpen []map[string]interface{}
 }
 
 func (s *manualTradeSizeCheckingTrader) GetPositions() ([]map[string]interface{}, error) {
@@ -126,12 +130,20 @@ func (s *manualTradeSizeCheckingTrader) CheckOrderSize(string, float64) error {
 func (s *manualTradeSizeCheckingTrader) OpenLongProtected(req types.ProtectedOpenRequest) (types.ProtectedOpenResult, error) {
 	s.openCalls++
 	s.lastReq = req
+	if s.openErr != nil {
+		s.positions = s.positionsAfterOpen
+		return types.ProtectedOpenResult{}, s.openErr
+	}
 	return types.ProtectedOpenResult{OrderID: "12345", Contracts: "1", FillPrice: s.price, StopLoss: req.StopLoss, TakeProfit: req.TakeProfit}, nil
 }
 
 func (s *manualTradeSizeCheckingTrader) OpenShortProtected(req types.ProtectedOpenRequest) (types.ProtectedOpenResult, error) {
 	s.openCalls++
 	s.lastReq = req
+	if s.openErr != nil {
+		s.positions = s.positionsAfterOpen
+		return types.ProtectedOpenResult{}, s.openErr
+	}
 	return types.ProtectedOpenResult{OrderID: "12346", Contracts: "1", FillPrice: s.price, StopLoss: req.StopLoss, TakeProfit: req.TakeProfit}, nil
 }
 
@@ -247,6 +259,26 @@ func TestParseAndExecuteManualProtectedOpen(t *testing.T) {
 	}
 	if drift.openCalls != 0 {
 		t.Fatalf("must not execute past newly triggered large-order threshold")
+	}
+}
+
+// AC-07 / A8c: a NOFXi protected open that times out must not close the
+// same-side position that appears afterwards, and must not modify it either.
+func TestManualProtectedOpenTimeoutDoesNotBlindClose(t *testing.T) {
+	stub := &manualTradeSizeCheckingTrader{
+		manualTradeTraderBase: manualTradeTraderBase{price: 60000},
+		openErr:               errors.New("request timed out"),
+		positionsAfterOpen:    []map[string]interface{}{{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.01}},
+	}
+	trade := &TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}
+
+	err := executeValidatedTrade(trade, false, manualTradeSelectedTrader{}, stub, true)
+
+	if err == nil || !strings.Contains(err.Error(), "not proven to come from this request") {
+		t.Fatalf("expected a pending-verification error, got %v", err)
+	}
+	if stub.closedLong != 0 || stub.closedShort != 0 {
+		t.Fatalf("nothing may be closed after an unproven open, got long=%d short=%d", stub.closedLong, stub.closedShort)
 	}
 }
 

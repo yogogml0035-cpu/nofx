@@ -9,6 +9,7 @@ package gate
 // 文档依据：docs/research/gate/gate-price-order-docs.md。
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -17,7 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"nofx/faultinject"
 	"nofx/logger"
+	"nofx/store"
 	"nofx/trader/types"
 
 	"github.com/gate/gateapi-go/v7"
@@ -855,7 +858,7 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 	}
 
 	// 2) 受控撤旧建新：撤旧确认 -> 建新 -> 回读确认。
-	result, ok, err := t.replaceProtectionCancelFirst(symbol, normalized, gateKind, oldOrders, oldPrice, newPrice)
+	result, ok, err := t.replaceProtectionCancelFirst(req, symbol, normalized, gateKind, oldOrders, oldPrice, newPrice)
 	base.ReplacedOrderIDs = result.ReplacedOrderIDs
 	base.GatewayOrderID = result.GatewayOrderID
 	base.EffectiveOrderID = result.EffectiveOrderID
@@ -912,10 +915,72 @@ func (t *GateTrader) amendProtection(symbol, side string, kind ProtectiveKind, o
 	}, nil
 }
 
+// ProtectionStageRecorder persists the cancel-old -> place-new stages. The
+// concrete *store.ProtectionReplacementStore satisfies it; a nil recorder
+// disables persistence.
+type ProtectionStageRecorder interface {
+	CreateOrGetProtectionReplacement(*store.ProtectionReplacement) (*store.ProtectionReplacement, error)
+	UpdateProtectionReplacementStage(id, stage string, upd store.ProtectionReplacementUpdate) error
+}
+
+// SetProtectionStageRecorder arms the adapter with the durable stage store.
+// It is set once at construction, before any protection update runs.
+func (t *GateTrader) SetProtectionStageRecorder(rec ProtectionStageRecorder) {
+	t.protectionStages = rec
+}
+
+func protectionOrderIDsJSON(orders []TriggerOrderView) string {
+	ids := make([]string, 0, len(orders))
+	for _, order := range orders {
+		ids = append(ids, order.OrderID())
+	}
+	payload, err := json.Marshal(ids)
+	if err != nil {
+		return "[]"
+	}
+	return string(payload)
+}
+
+func (t *GateTrader) recordProtectionStage(req types.ProtectionUpdateRequest, stage string, upd store.ProtectionReplacementUpdate) {
+	if t.protectionStages == nil || req.ReplacementID == "" {
+		return
+	}
+	if err := t.protectionStages.UpdateProtectionReplacementStage(req.ReplacementID, stage, upd); err != nil {
+		logger.Warnf("  [Gate] Could not persist protection replacement stage %s: %v", stage, err)
+	}
+}
+
+func (t *GateTrader) createProtectionReplacementRecord(req types.ProtectionUpdateRequest, symbol, side string, oldOrders []TriggerOrderView, oldPrice, newPrice float64) {
+	if t.protectionStages == nil || req.ReplacementID == "" {
+		return
+	}
+	oldIDs := protectionOrderIDsJSON(oldOrders)
+	if _, err := t.protectionStages.CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
+		ID: req.ReplacementID, IntentID: req.IntentID, AccountKey: req.AccountKey, TraderID: req.TraderID,
+		LifecycleID: req.LifecycleID, LifecycleRevision: req.LifecycleRevision,
+		Symbol: symbol, Side: side, Kind: string(req.Kind), Stage: store.ProtectionStagePlanned,
+		OldOrderIDsJSON: oldIDs, OldPrice: oldPrice, TargetPrice: newPrice,
+	}); err != nil {
+		logger.Warnf("  [Gate] Could not persist protection replacement plan: %v", err)
+		return
+	}
+	t.recordProtectionStage(req, store.ProtectionStagePlanned, store.ProtectionReplacementUpdate{OldOrderIDsJSON: oldIDs})
+}
+
 // replaceProtectionCancelFirst 受控撤旧建新：撤掉同类全部旧单并回读确认 -> 建新 -> 回读确认生效。
 // 任一失败都尝试按原价恢复保护；保护已无法确认时返回包装 ErrPositionUnprotected 的错误。
-func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind ProtectiveKind, oldOrders []TriggerOrderView, oldPrice, newPrice float64) (types.ProtectionUpdateResult, bool, error) {
-	result := types.ProtectionUpdateResult{}
+func (t *GateTrader) replaceProtectionCancelFirst(req types.ProtectionUpdateRequest, symbol, side string, kind ProtectiveKind, oldOrders []TriggerOrderView, oldPrice, newPrice float64) (result types.ProtectionUpdateResult, ok bool, err error) {
+	result = types.ProtectionUpdateResult{}
+	ok = false
+	defer func() {
+		if !ok {
+			reason := "replacement did not complete"
+			if err != nil {
+				reason = err.Error()
+			}
+			t.recordProtectionStage(req, store.ProtectionStageFailed, store.ProtectionReplacementUpdate{FailureReason: reason})
+		}
+	}()
 	market, err := t.GetMarketPrice(symbol)
 	if err != nil {
 		return result, false, err
@@ -930,6 +995,8 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 	if len(oldOrders) == 0 {
 		return result, false, fmt.Errorf("old %s order disappeared before replacement", protectiveKindLabel(kind))
 	}
+	t.createProtectionReplacementRecord(req, symbol, side, oldOrders, oldPrice, newPrice)
+	faultinject.BeforeCancelOld()
 
 	replaced := make([]string, 0, len(oldOrders))
 	goneReported := make(map[string]error)
@@ -985,6 +1052,10 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 			fmt.Errorf("old %s order %s still visible after cancellation", protectiveKindLabel(kind), remaining[0].OrderID()),
 			t.restoreReplacement(symbol, side, kind, "", oldPrice, market))
 	}
+	t.recordProtectionStage(req, store.ProtectionStageOldCancelled, store.ProtectionReplacementUpdate{
+		CancelledOrderIDsJSON: protectionOrderIDsJSON(oldOrders),
+	})
+	faultinject.AfterCancelOldBeforeNew()
 
 	order, err := BuildPositionProtectiveOrder(symbol, side, kind, newPrice)
 	if err != nil {
@@ -1000,6 +1071,7 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 			fmt.Errorf("new %s order %s did not appear in the trigger order list: %w", protectiveKindLabel(kind), newOrderID, err),
 			t.restoreReplacement(symbol, side, kind, newOrderID, oldPrice, market))
 	}
+	t.recordProtectionStage(req, store.ProtectionStageNewPlaced, store.ProtectionReplacementUpdate{NewOrderID: newOrderID})
 	if err := t.verifyEffectiveProtection(symbol, side, kind, market, newPrice); err != nil {
 		return result, false, errors.Join(err, t.restoreReplacement(symbol, side, kind, newOrderID, oldPrice, market))
 	}
@@ -1013,6 +1085,11 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 	result.OrderID = newOrderID
 	result.Status = "applied"
 	result.ConfirmSource = "trigger_list+position"
+	t.recordProtectionStage(req, store.ProtectionStageConfirmed, store.ProtectionReplacementUpdate{
+		NewOrderID: newOrderID, EffectiveOrderID: newOrderID, ConfirmSource: result.ConfirmSource,
+	})
+	ok = true
+	faultinject.AfterNewActive()
 	return result, true, nil
 }
 

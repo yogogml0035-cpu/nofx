@@ -1285,6 +1285,7 @@ type startContextHandover struct {
 
 type startContextPosition struct {
 	LifecycleID         string                  `json:"lifecycle_id"`
+	Revision            int64                   `json:"revision"`
 	Symbol              string                  `json:"symbol"`
 	Contract            string                  `json:"contract"`
 	Side                string                  `json:"side"`
@@ -1724,6 +1725,7 @@ func (s *Server) buildStartContext(userID, traderID string, fullCfg *store.Trade
 		}
 		if hasLifecycle {
 			position.LifecycleID = lifecycle.ID
+			position.Revision = lifecycle.Revision
 			position.startAt = lifecycle.StartAt
 			position.Restriction = startContextRestriction{
 				Type: lifecycle.Restriction, Until: lifecycle.RestrictionUntil,
@@ -1735,6 +1737,7 @@ func (s *Server) buildStartContext(userID, traderID string, fullCfg *store.Trade
 				position.startAt = record.EntryTime
 			}
 			position.LifecycleID = store.LifecycleID(accountKey, contract, side, position.startAt)
+			position.Revision = 1
 			position.Restriction = startContextRestriction{Type: store.LifecycleRestrictionNone}
 		}
 

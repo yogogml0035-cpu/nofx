@@ -287,7 +287,7 @@ name, ai_model_id and exchange_id are required: send their current values when y
 				s.handleSyncBalance)
 			s.routeWithSchema(protected, "POST", "/traders/:id/close-position", "Force-close an open position",
 				`:id = trader_id from GET /api/my-traders.
-Body: {"symbol":"<string, e.g. BTCUSDT — must match an open position symbol from GET /api/positions>"}`,
+Body: {"account_key":"<account_key from the start context>","lifecycle_id":"<lifecycle_id from the start context>","lifecycle_revision":<revision from the start context>,"quantity":<observed quantity>,"request_id":"<stable client request id>","symbol":"<optional contract>","side":"<optional LONG|SHORT>"}. A changed account, lifecycle, revision or quantity returns 409 STATE_CHANGED; an unproven send returns 202 with stage pending_verification.`,
 				s.handleClosePosition)
 			s.routeWithSchema(protected, "GET", "/traders/:id/grid-risk", "Get grid trading risk info",
 				`:id = trader_id from GET /api/my-traders.`,

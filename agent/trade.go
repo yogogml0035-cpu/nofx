@@ -322,16 +322,20 @@ func executeValidatedTrade(
 		}
 		if err != nil {
 			if side, exists, readErr := findOpenPositionForSymbol(underlyingTrader, trade.Symbol); readErr == nil && exists {
-				var closeErr error
-				if strings.EqualFold(side, "short") || trade.Action == "open_short" {
-					_, closeErr = underlyingTrader.CloseShort(trade.Symbol, 0)
-				} else {
-					_, closeErr = underlyingTrader.CloseLong(trade.Symbol, 0)
+				// A8c: a same-side position that appears after a failed open is
+				// not proof it came from this request. Nothing is closed or
+				// amended; the request stays pending verification and the
+				// protection snapshot is reported for a separate check.
+				protection := "unknown"
+				if reader, ok := underlyingTrader.(interface {
+					PositionProtection(string, string) (types.PositionProtection, error)
+				}); ok {
+					if snapshot, snapErr := reader.PositionProtection(trade.Symbol, side); snapErr == nil {
+						protection = string(snapshot.Status)
+					}
 				}
-				if closeErr != nil {
-					return fmt.Errorf("manual protected open failed (%v) and defensive close FAILED: %w", err, closeErr)
-				}
-				return fmt.Errorf("manual protected open failed (%v); newly opened position was closed immediately", err)
+				return fmt.Errorf("manual protected open failed (%v); a %s position exists on %s but was not proven to come from this request, so nothing was closed (protection=%s, pending verification)",
+					err, side, trade.Symbol, protection)
 			}
 			return err
 		}

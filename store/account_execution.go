@@ -297,6 +297,12 @@ func (s *AccountExecutionStore) Revoke(accountKey, traderID string, epoch int64,
 		return res.Error
 	}
 	if res.RowsAffected == 1 {
+		// A revoked grant kills every decision that was only prepared: a stop
+		// or a takeover wins over an uncommitted old action (AC-02/AC-03).
+		if _, err := (&ExecutionIntentStore{db: s.db}).invalidatePrepared(
+			accountKey, "", "", "authority_revoked: "+reason); err != nil {
+			return err
+		}
 		return s.Audit(accountKey, "", traderID, epoch, AccountAuditRevoked, "", reason)
 	}
 	return nil

@@ -482,6 +482,7 @@ export interface StartContextHandover {
 
 export interface StartContextPosition {
   lifecycle_id: string
+  revision: number
   symbol: string
   contract: string
   side: string
@@ -587,6 +588,25 @@ export interface PositionManagementResponse {
   restriction_until: number
   revision: number
   active: boolean
+}
+
+export interface ClosePositionRequest {
+  account_key: string
+  lifecycle_id: string
+  lifecycle_revision: number
+  quantity: number
+  request_id: string
+  symbol?: string
+  side?: string
+}
+
+export interface ClosePositionResponse {
+  message: string
+  operation_id?: string
+  stage?: string
+  symbol?: string
+  side?: string
+  result?: Record<string, unknown>
 }
 
 export interface StateChangedInfo {

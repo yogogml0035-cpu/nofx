@@ -914,6 +914,60 @@ describe('WorkspacePage safe start/stop controls', () => {
 
     vi.mocked(api.getStatus).mockResolvedValue(sampleStatus)
     vi.mocked(api.closePosition).mockResolvedValue({ message: 'closed' })
+    vi.mocked(api.getStartContext).mockResolvedValue({
+      trader_id: 'running-2222',
+      context_id: 'ctx-close',
+      request_id: 'req-close',
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+      valid_for_seconds: 60,
+      strategy: { id: 'strat-1', version: 1 },
+      positions: [
+        {
+          lifecycle_id: 'lc-btc-running',
+          revision: 4,
+          symbol: 'BTCUSDT',
+          contract: 'BTCUSDT',
+          side: 'long',
+          quantity: 0.05,
+          entry_price: 96000,
+          mark_price: 97010,
+          mark_time: Date.now(),
+          origin: 'self',
+          protection: {
+            status: 'both_active',
+            stop_loss: 94000,
+            take_profit: 101000,
+            coverage_valid: true,
+            readable: true,
+          },
+          pending_orders: [],
+          permissions: { visible: true, manage: true, add_risk: false },
+          restriction: { type: '', until: 0, active: false },
+          handover: { candidate: false, default: '', choices: [] },
+          exposure_known: true,
+          conflict_pending: false,
+          worst_case_exposure: 4850.5,
+        },
+      ],
+      risk: {
+        exposure_known: true,
+        add_risk_allowed: true,
+        position_notional: 4850.5,
+        pending_worst_case_notional: 0,
+        total_notional: 4850.5,
+        by_symbol: { BTCUSDT: 4850.5 },
+      },
+      decisions_required: false,
+      account: {
+        account_key: 'gate:1',
+        exposure_known: true,
+        position_notional: 4850.5,
+        pending_worst_case_notional: 0,
+        total_notional: 4850.5,
+        by_symbol: { BTCUSDT: 4850.5 },
+      },
+    })
 
     const { container } = renderWorkspace()
     expect(container.querySelectorAll('select')).toHaveLength(0)
@@ -926,8 +980,14 @@ describe('WorkspacePage safe start/stop controls', () => {
     await waitFor(() =>
       expect(api.closePosition).toHaveBeenCalledWith(
         'running-2222',
-        'BTCUSDT',
-        'LONG'
+        expect.objectContaining({
+          account_key: 'gate:1',
+          lifecycle_id: 'lc-btc-running',
+          lifecycle_revision: 4,
+          quantity: 0.05,
+          symbol: 'BTCUSDT',
+          side: 'LONG',
+        })
       )
     )
   })

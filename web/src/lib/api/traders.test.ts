@@ -290,6 +290,42 @@ describe('trader handover and position management contract', () => {
     expect(result.revision).toBe(4)
   })
 
+  it('posts the reviewed account, lifecycle, revision, quantity and request id on close', async () => {
+    vi.mocked(httpClient.post).mockResolvedValue({
+      success: true,
+      data: {
+        message: 'Position closed successfully',
+        operation_id: 'intent-1',
+        stage: 'sent',
+      },
+    })
+
+    const result = await traderApi.closePosition('tr-1', {
+      account_key: 'gate:9001',
+      lifecycle_id: 'lc-btc',
+      lifecycle_revision: 4,
+      quantity: 0.05,
+      request_id: 'close-1',
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+    })
+
+    expect(httpClient.post).toHaveBeenCalledWith(
+      '/api/traders/tr-1/close-position',
+      {
+        account_key: 'gate:9001',
+        lifecycle_id: 'lc-btc',
+        lifecycle_revision: 4,
+        quantity: 0.05,
+        request_id: 'close-1',
+        symbol: 'BTCUSDT',
+        side: 'LONG',
+      }
+    )
+    expect(result.stage).toBe('sent')
+    expect(result.operation_id).toBe('intent-1')
+  })
+
   it('returns null from isStateChangedError for unrelated errors', () => {
     expect(isStateChangedError(new Error('network boom'))).toBeNull()
     expect(isStateChangedError(null)).toBeNull()

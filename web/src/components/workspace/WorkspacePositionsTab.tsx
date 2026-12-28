@@ -146,9 +146,20 @@ export function WorkspacePositionsTab({
     ])
   }
 
-  const handleClosePosition = async (symbol: string, side: string) => {
+  const handleClosePosition = async (pos: Position) => {
+    const symbol = pos.symbol
+    const side = pos.side.toUpperCase()
     const lockKey = `${symbol}:${side}`
     if (closingLockRef.current.has(lockKey)) return
+
+    // AC-10: the close must name the account, lifecycle and revision the user
+    // reviewed. Without them there is no safe request to send.
+    const lifecyclePos = findLifecyclePosition(pos, lifecycleIndex)
+    const accountKey = startContext?.account.account_key
+    if (!lifecyclePos || !accountKey) {
+      notify.error(t('traderDashboard.closeNeedsRefresh', language))
+      return
+    }
 
     const sideLabel = side === 'LONG' ? 'LONG' : 'SHORT'
     const confirmMsg = t('traderDashboard.confirmClosePosition', language, {
@@ -167,8 +178,20 @@ export function WorkspacePositionsTab({
     closingLockRef.current.add(lockKey)
     setClosingPosition(lockKey)
     try {
-      await api.closePosition(traderId, symbol, side)
-      notify.success(t('traderDashboard.positionClosed', language))
+      const res = await api.closePosition(traderId, {
+        account_key: accountKey,
+        lifecycle_id: lifecyclePos.lifecycle_id,
+        lifecycle_revision: lifecyclePos.revision,
+        quantity: pos.quantity,
+        request_id: newClientRequestId('close'),
+        symbol,
+        side,
+      })
+      if (res.stage && res.stage !== 'sent' && res.stage !== 'confirmed') {
+        notify.warning(t('traderDashboard.closePending', language))
+      } else {
+        notify.success(t('traderDashboard.positionClosed', language))
+      }
       await refreshAfterMutation()
     } catch (err: unknown) {
       const errorMsg =
@@ -176,6 +199,9 @@ export function WorkspacePositionsTab({
           ? err.message
           : t('traderDashboard.closeFailed', language)
       notify.error(errorMsg)
+      if (isStateChangedError(err)) {
+        void onRefreshStartContext?.()
+      }
     } finally {
       closingLockRef.current.delete(lockKey)
       setClosingPosition(null)
@@ -497,10 +523,7 @@ export function WorkspacePositionsTab({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          void handleClosePosition(
-                            pos.symbol,
-                            pos.side.toUpperCase()
-                          )
+                          void handleClosePosition(pos)
                         }}
                         disabled={closingPosition === lockKey}
                         className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-nofx-danger/30 bg-nofx-danger/10 px-2 py-1 text-[10px] font-semibold text-nofx-danger transition-colors hover:bg-nofx-danger/20 disabled:cursor-not-allowed disabled:opacity-50"

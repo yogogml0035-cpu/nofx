@@ -43,6 +43,7 @@ type GateTrader struct {
 	runRefMu            sync.RWMutex
 	runID               int64
 	strategyVersion     int64
+	protectionStages    ProtectionStageRecorder
 }
 
 // SetRunReference stamps every order the background sync records with the run
