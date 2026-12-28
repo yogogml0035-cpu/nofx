@@ -106,6 +106,8 @@ func TestTraderTaskRunnerRunsOnceAndSurvivesRestart(t *testing.T) {
 	assert.Equal(t, got.ConnectionID, again.ConnectionID)
 	assert.Equal(t, 1, again.UpstreamAccepts)
 	assert.Equal(t, 0, caller2.calls, "a completed cycle is never re-run after a restart")
+	assert.Equal(t, 1, eventTypeCount(t, st2, task.ID, EventStepStarted),
+		"a completed cycle must not start a second model step after a restart")
 }
 
 func terminalPayload(t *testing.T, st *Store, taskID string) []map[string]any {
@@ -122,6 +124,19 @@ func terminalPayload(t *testing.T, st *Store, taskID string) []map[string]any {
 		out = append(out, payload)
 	}
 	return out
+}
+
+func eventTypeCount(t *testing.T, st *Store, taskID, eventType string) int {
+	t.Helper()
+	events, err := st.PendingEvents(context.Background(), taskID, 1, 0)
+	require.NoError(t, err)
+	count := 0
+	for _, event := range events {
+		if event.Type == eventType {
+			count++
+		}
+	}
+	return count
 }
 
 // AC-07: consumed budget is persisted on the task. A restart reuses it, so a
