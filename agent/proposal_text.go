@@ -125,9 +125,11 @@ func (a *Agent) handleActionProposalText(ctx context.Context, storeUserID string
 	}
 
 	reply := formatProposalTextOutcome(res, err, effLang)
-	if err != nil && intent.proposalID != "" {
+	var stale *ProposalStaleError
+	if err != nil && intent.proposalID != "" && !errors.As(err, &stale) {
 		// A stale or unknown id re-displays the newest card so the user confirms
-		// current content instead of guessing.
+		// current content instead of guessing. A stale confirm already emitted
+		// its re-displayed card, or has nothing it may show.
 		if pendings := a.proposals.ListPendingForUser(ctx, uid, channel, generation, 1); len(pendings) > 0 {
 			emitActionProposalEvent(ctx, pendings[0])
 		}

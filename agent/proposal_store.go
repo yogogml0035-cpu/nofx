@@ -52,6 +52,21 @@ var (
 	ErrProposalExecution       = store.ErrProposalExecution
 )
 
+// errProposalObjectUnreadable marks a stale cause that leaves the user unable
+// to read the card's object, so the re-display omits the card.
+var errProposalObjectUnreadable = errors.New("action proposal object is no longer readable")
+
+// ProposalStaleError is a stale confirm. Card is the current card to
+// re-display, or nil when the user can no longer read the object.
+type ProposalStaleError struct {
+	Card *ActionProposal
+	err  error
+}
+
+func (e *ProposalStaleError) Error() string { return e.err.Error() }
+
+func (e *ProposalStaleError) Unwrap() error { return e.err }
+
 type ProposalDiffItem struct {
 	Field  string `json:"field"`
 	Label  string `json:"label"`
@@ -321,6 +336,9 @@ func (s *actionProposalStore) LatestPendingForUser(ctx context.Context, storeUse
 
 func (s *actionProposalStore) ListPendingForUser(ctx context.Context, storeUserID, channel string, generation int64, limit int) []ActionProposal {
 	if s == nil || s.st == nil {
+		return nil
+	}
+	if _, err := s.st.ActionProposal().ExpireDue(ctx, s.now()); err != nil {
 		return nil
 	}
 	rows, err := s.st.ActionProposal().ListPending(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel, generation, limit)

@@ -143,10 +143,15 @@ func writeProposalError(rw http.ResponseWriter, err error) {
 			"code":  "PROPOSAL_ALREADY_RESOLVED",
 		})
 	case errors.Is(err, ErrProposalStale):
-		writeJSON(rw, http.StatusConflict, map[string]string{
+		body := map[string]any{
 			"error": "action proposal no longer matches the current object; review the refreshed card and confirm again",
 			"code":  "PROPOSAL_STALE",
-		})
+		}
+		var stale *ProposalStaleError
+		if errors.As(err, &stale) && stale.Card != nil {
+			body["proposal"] = *stale.Card
+		}
+		writeJSON(rw, http.StatusConflict, body)
 	case errors.Is(err, ErrProposalInvalidOption):
 		writeJSON(rw, http.StatusBadRequest, map[string]string{
 			"error": err.Error(),
