@@ -54,6 +54,7 @@ type gridExecutionStub struct {
 	marginCalls     int
 	marginCross     bool
 	marginLeverage  int
+	marginErr       error
 
 	autoPartialFilled float64
 	placeErr          error
@@ -304,7 +305,7 @@ func (s *gridExecutionStub) ApplyMarginSettings(symbol string, isCrossMargin boo
 	s.marginCalls++
 	s.marginCross = isCrossMargin
 	s.marginLeverage = leverage
-	return nil
+	return s.marginErr
 }
 
 func (s *gridExecutionStub) SetMarginMode(symbol string, isCrossMargin bool) error {
