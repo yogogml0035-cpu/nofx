@@ -18,9 +18,11 @@ func TestSyncReceiptsEveryFillAgainstIntentOnce(t *testing.T) {
 	first["order_id"] = "977"
 	trades := []map[string]interface{}{first}
 	gt, st, _ := syncHarnessWithTrades(t, &trades)
+	accountKey := gt.ledgerAccountKey()
+	require.NotEmpty(t, accountKey)
 
 	intent, _, err := st.ExecutionIntent().Prepare(&store.ExecutionIntent{
-		AccountKey: "acct-1", ActionID: "act-lost-receipt", Cause: store.IntentCauseAutoDecision,
+		AccountKey: accountKey, ActionID: "act-lost-receipt", Cause: store.IntentCauseAutoDecision,
 		UserID: "user-1", TraderID: "trader-1", Symbol: "DOGEUSDT", Side: "LONG", Action: "open_long",
 		AuthorizationMode: store.IntentAuthAutonomous, RequestedQuantity: 340, RiskBounded: true,
 	})
@@ -34,7 +36,7 @@ func TestSyncReceiptsEveryFillAgainstIntentOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, fill)
 
-	row, err := st.ExecutionIntent().GetByAccountAction("acct-1", "act-lost-receipt")
+	row, err := st.ExecutionIntent().GetByAccountAction(accountKey, "act-lost-receipt")
 	require.NoError(t, err)
 	require.NotNil(t, row)
 	assert.True(t, row.ReceiptReconciled)
@@ -50,7 +52,7 @@ func TestSyncReceiptsEveryFillAgainstIntentOnce(t *testing.T) {
 	second["order_id"] = "977"
 	trades = append(trades, second)
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
-	row, err = st.ExecutionIntent().GetByAccountAction("acct-1", "act-lost-receipt")
+	row, err = st.ExecutionIntent().GetByAccountAction(accountKey, "act-lost-receipt")
 	require.NoError(t, err)
 	assert.Equal(t, store.IntentStageConfirmed, row.Stage)
 	assert.InDelta(t, 340, row.FilledQuantity, 1e-9, "both fills accumulate")
@@ -62,7 +64,7 @@ func TestSyncReceiptsEveryFillAgainstIntentOnce(t *testing.T) {
 
 	// The same trades replay without changing the receipt.
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
-	again, err := st.ExecutionIntent().GetByAccountAction("acct-1", "act-lost-receipt")
+	again, err := st.ExecutionIntent().GetByAccountAction(accountKey, "act-lost-receipt")
 	require.NoError(t, err)
 	assert.InDelta(t, 340, again.FilledQuantity, 1e-9)
 	assert.InDelta(t, 0.002, again.Fee, 1e-9)

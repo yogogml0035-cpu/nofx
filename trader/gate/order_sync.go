@@ -76,6 +76,19 @@ func (t *GateTrader) GetTrades(startTime time.Time, limit int) ([]GateTrade, err
 // GetTradesPaged reads one page of [fromMs, toMs] at the given offset. The
 // caller fixes toMs at sync start, so later pages keep the same bound.
 func (t *GateTrader) GetTradesPaged(fromMs, toMs int64, offset, limit int) ([]GateTrade, error) {
+	trades, _, err := t.getTradesPage(fromMs, toMs, offset, limit)
+	if err == nil {
+		sort.SliceStable(trades, func(i, j int) bool {
+			if trades[i].ExecTimeNs != trades[j].ExecTimeNs {
+				return trades[i].ExecTimeNs < trades[j].ExecTimeNs
+			}
+			return trades[i].TradeID < trades[j].TradeID
+		})
+	}
+	return trades, err
+}
+
+func (t *GateTrader) getTradesPage(fromMs, toMs int64, offset, limit int) ([]GateTrade, int, error) {
 	if limit <= 0 {
 		limit = gateFillPageSize
 	}
@@ -94,7 +107,7 @@ func (t *GateTrader) GetTradesPaged(fromMs, toMs int64, offset, limit int) ([]Ga
 	}
 	toSeconds := toMs / 1000
 	if toSeconds < fromSeconds {
-		return nil, nil
+		return nil, 0, nil
 	}
 	trades, _, err := t.client.FuturesApi.GetMyTradesWithTimeRange(t.ctx, "usdt", &gateapi.GetMyTradesWithTimeRangeOpts{
 		From:   optional.NewInt64(fromSeconds),
@@ -103,26 +116,21 @@ func (t *GateTrader) GetTradesPaged(fromMs, toMs int64, offset, limit int) ([]Ga
 		Offset: optional.NewInt32(int32(offset)),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get trade history: %w", err)
+		return nil, 0, fmt.Errorf("failed to get trade history: %w", err)
 	}
+	rawReturned := len(trades)
 	logger.Debugf("📥 Received %d raw trades from Gate page offset=%d", len(trades), offset)
 	result := make([]GateTrade, 0, len(trades))
 	for _, trade := range trades {
 		converted, err := t.convertTimeRangeTrade(trade)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if converted != nil {
 			result = append(result, *converted)
 		}
 	}
-	sort.SliceStable(result, func(i, j int) bool {
-		if result[i].ExecTimeNs != result[j].ExecTimeNs {
-			return result[i].ExecTimeNs < result[j].ExecTimeNs
-		}
-		return result[i].TradeID < result[j].TradeID
-	})
-	return result, nil
+	return result, rawReturned, nil
 }
 
 func (t *GateTrader) convertTimeRangeTrade(trade gateapi.MyFuturesTradeTimeRange) (*GateTrade, error) {
@@ -192,6 +200,7 @@ func (t *GateTrader) convertTimeRangeTrade(trade gateapi.MyFuturesTradeTimeRange
 	}
 	feeAbs := new(big.Rat).Abs(feeRat)
 	gate.Fee = ratFloat(feeAbs)
+	feeCost := new(big.Rat).Neg(feeRat)
 
 	switch {
 	case closeRat.Sign() == 0:
@@ -199,29 +208,31 @@ func (t *GateTrader) convertTimeRangeTrade(trade gateapi.MyFuturesTradeTimeRange
 		gate.OrderAction = openAction
 		gate.Legs = []GateTradeLeg{{
 			Index: 0, Action: openAction, Quantity: gate.FillQty, RawQuantity: trade.Size,
-			Fee: gate.Fee, RawFee: ratDecimal(feeAbs),
+			Fee: ratFloat(feeCost), RawFee: trade.Fee,
 		}}
 	case absClose.Cmp(absSize) == 0:
 		gate.FillQty = spec.contractQuantity(absSize)
 		gate.OrderAction = closeAction
 		gate.Legs = []GateTradeLeg{{
 			Index: 0, Action: closeAction, Quantity: gate.FillQty, RawQuantity: trade.Size,
-			Fee: gate.Fee, RawFee: ratDecimal(feeAbs),
+			Fee: ratFloat(feeCost), RawFee: trade.Fee,
 		}}
 	case absClose.Cmp(absSize) < 0:
 		openPart := new(big.Rat).Sub(absSize, absClose)
-		closeFeeRat := new(big.Rat).Mul(feeAbs, new(big.Rat).Quo(absClose, absSize))
-		openFeeRat := new(big.Rat).Sub(feeAbs, closeFeeRat)
+		closeRawFee := new(big.Rat).Mul(feeRat, new(big.Rat).Quo(absClose, absSize))
+		openRawFee := new(big.Rat).Sub(feeRat, closeRawFee)
+		closeFee := new(big.Rat).Neg(closeRawFee)
+		openFee := new(big.Rat).Neg(openRawFee)
 		gate.FillQty = spec.contractQuantity(absSize)
 		gate.OrderAction = closeAction
 		gate.Legs = []GateTradeLeg{
 			{
 				Index: 0, Action: closeAction, Quantity: spec.contractQuantity(absClose),
-				RawQuantity: ratDecimal(absClose), Fee: ratFloat(closeFeeRat), RawFee: ratDecimal(closeFeeRat),
+				RawQuantity: ratDecimal(absClose), Fee: ratFloat(closeFee), RawFee: ratDecimal(closeRawFee),
 			},
 			{
 				Index: 1, Action: openAction, Quantity: spec.contractQuantity(openPart),
-				RawQuantity: ratDecimal(openPart), Fee: ratFloat(openFeeRat), RawFee: ratDecimal(openFeeRat),
+				RawQuantity: ratDecimal(openPart), Fee: ratFloat(openFee), RawFee: ratDecimal(openRawFee),
 			},
 		}
 	default:
@@ -252,8 +263,11 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 	if st == nil {
 		return fmt.Errorf("store is nil")
 	}
-	accountKey := t.ledgerAccountKey()
 	nowMs := time.Now().UTC().UnixMilli()
+	accountKey := t.ledgerAccountKey()
+	if accountKey == "" {
+		return fmt.Errorf("cannot confirm Gate account identity for the evidence ledger")
+	}
 	ledger := st.EvidenceLedger()
 	cursor, err := ledger.BeginFillSync(exchangeID, accountKey, store.FillSyncStreamDefault, nowMs)
 	if err != nil {
@@ -262,36 +276,10 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 	runID, strategyVersion := t.runRefs()
 	if cursor.CursorTimeMs < nowMs {
 		triggerCache := make(map[string][]TriggerOrderView)
-		for {
-			trades, err := t.GetTradesPaged(cursor.CursorTimeMs, cursor.UpperBoundMs, cursor.PageOffset, gateFillPageSize)
-			if err != nil {
-				return fmt.Errorf("failed to read fill page: %w", err)
-			}
-			raw := make([]store.RawFill, 0, len(trades))
-			for _, trade := range trades {
-				raw = append(raw, t.rawFill(trade, exchangeID, exchangeType, accountKey, runID, strategyVersion, triggerCache))
-			}
-			page := store.FillPage{
-				ExchangeID: exchangeID, AccountKey: accountKey, Stream: store.FillSyncStreamDefault,
-				Limit: gateFillPageSize, Trades: raw, Cursor: cursor,
-			}
-			page.Project = func(tx *gorm.DB, applied store.AppliedFill) error {
-				return t.projectFill(tx, st, applied)
-			}
-			result, err := ledger.ApplyFillPage(page)
-			if err != nil {
-				return fmt.Errorf("failed to apply fill page: %w", err)
-			}
-			for _, applied := range result.Applied {
-				reconcileIntentReceipt(st, applied)
-			}
-			cursor = result.Cursor
-			if result.Done {
-				break
-			}
-			if len(trades) == 0 {
-				break
-			}
+		cursor, err = t.syncFillWindow(ledger, st, cursor, exchangeID, exchangeType, accountKey,
+			runID, strategyVersion, triggerCache)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -304,6 +292,187 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 	}
 	logger.Debugf("✅ Gate order sync completed: cursor=%d status=%s", cursor.CursorTimeMs, cursor.Status)
 	return nil
+}
+
+func (t *GateTrader) syncFillWindow(
+	ledger *store.EvidenceLedgerStore,
+	st *store.Store,
+	cursor store.FillSyncCursor,
+	exchangeID, exchangeType, accountKey string,
+	runID, strategyVersion int64,
+	triggerCache map[string][]TriggerOrderView,
+) (store.FillSyncCursor, error) {
+	apiOffset := cursor.PageOffset
+	if cursor.Reordered {
+		apiOffset = 0
+	}
+	first, firstRaw, err := t.getTradesPage(cursor.CursorTimeMs, cursor.UpperBoundMs, apiOffset, gateFillPageSize)
+	if err != nil {
+		return cursor, fmt.Errorf("failed to read fill page: %w", err)
+	}
+	if cursor.Reordered || fillsNeedChronologicalReorder(first) {
+		return t.applyReorderedFillWindow(ledger, st, cursor, first, firstRaw, exchangeID, exchangeType, accountKey,
+			runID, strategyVersion, triggerCache)
+	}
+
+	next, err := t.applyFillPage(ledger, st, cursor, first, firstRaw, firstRaw < gateFillPageSize, false, false,
+		exchangeID, exchangeType, accountKey, runID, strategyVersion, triggerCache)
+	if err != nil {
+		return cursor, err
+	}
+	cursor = next.Cursor
+	if next.Done || firstRaw == 0 {
+		return cursor, nil
+	}
+	for {
+		trades, rawReturned, err := t.getTradesPage(cursor.CursorTimeMs, cursor.UpperBoundMs, cursor.PageOffset, gateFillPageSize)
+		if err != nil {
+			return cursor, fmt.Errorf("failed to read fill page: %w", err)
+		}
+		next, err = t.applyFillPage(ledger, st, cursor, trades, rawReturned, rawReturned < gateFillPageSize, false, false,
+			exchangeID, exchangeType, accountKey, runID, strategyVersion, triggerCache)
+		if err != nil {
+			return cursor, err
+		}
+		cursor = next.Cursor
+		if next.Done || rawReturned == 0 {
+			return cursor, nil
+		}
+	}
+}
+
+func (t *GateTrader) applyReorderedFillWindow(
+	ledger *store.EvidenceLedgerStore,
+	st *store.Store,
+	cursor store.FillSyncCursor,
+	first []GateTrade,
+	firstRaw int,
+	exchangeID, exchangeType, accountKey string,
+	runID, strategyVersion int64,
+	triggerCache map[string][]TriggerOrderView,
+) (store.FillSyncCursor, error) {
+	collected := append([]GateTrade(nil), first...)
+	seen := make(map[string]struct{}, len(first))
+	for _, trade := range first {
+		seen[trade.TradeID] = struct{}{}
+	}
+	complete := firstRaw < gateFillPageSize
+	apiOffset := firstRaw
+	stallPages := 0
+	for !complete {
+		trades, rawReturned, err := t.getTradesPage(cursor.CursorTimeMs, cursor.UpperBoundMs, apiOffset, gateFillPageSize)
+		if err != nil {
+			return cursor, fmt.Errorf("failed to read fill page: %w", err)
+		}
+		collected = append(collected, trades...)
+		if rawReturned < gateFillPageSize {
+			complete = true
+			break
+		}
+		newExternalID := false
+		for _, trade := range trades {
+			if _, exists := seen[trade.TradeID]; exists {
+				continue
+			}
+			seen[trade.TradeID] = struct{}{}
+			newExternalID = true
+		}
+		if newExternalID {
+			stallPages = 0
+		} else {
+			stallPages++
+		}
+		if stallPages >= 3 {
+			break
+		}
+		apiOffset += rawReturned
+	}
+	sort.SliceStable(collected, func(i, j int) bool {
+		return gateTradeBefore(collected[i], collected[j])
+	})
+	skip := cursor.PageOffset
+	if skip > len(collected) {
+		return cursor, fmt.Errorf("fill cursor offset %d exceeds fetched window %d", skip, len(collected))
+	}
+	if skip == len(collected) {
+		if !complete {
+			return cursor, fmt.Errorf("fill sync stalled before producing convertible facts")
+		}
+		next, err := t.applyFillPage(ledger, st, cursor, nil, 0, true, false, true,
+			exchangeID, exchangeType, accountKey, runID, strategyVersion, triggerCache)
+		if err != nil {
+			return cursor, err
+		}
+		return next.Cursor, nil
+	}
+	for start := skip; start < len(collected); {
+		end := start + gateFillPageSize
+		if end > len(collected) {
+			end = len(collected)
+		}
+		final := complete && end == len(collected)
+		stalled := !complete && end == len(collected)
+		next, err := t.applyFillPage(ledger, st, cursor, collected[start:end], end-start, final, stalled, true,
+			exchangeID, exchangeType, accountKey, runID, strategyVersion, triggerCache)
+		if err != nil {
+			return cursor, err
+		}
+		cursor = next.Cursor
+		if next.Done {
+			return cursor, nil
+		}
+		start = end
+	}
+	return cursor, nil
+}
+
+func (t *GateTrader) applyFillPage(
+	ledger *store.EvidenceLedgerStore,
+	st *store.Store,
+	cursor store.FillSyncCursor,
+	trades []GateTrade,
+	rawReturned int,
+	final, stalled, reordered bool,
+	exchangeID, exchangeType, accountKey string,
+	runID, strategyVersion int64,
+	triggerCache map[string][]TriggerOrderView,
+) (store.FillPageResult, error) {
+	raw := make([]store.RawFill, 0, len(trades))
+	for _, trade := range trades {
+		raw = append(raw, t.rawFill(trade, exchangeID, exchangeType, accountKey, runID, strategyVersion, triggerCache))
+	}
+	page := store.FillPage{
+		ExchangeID: exchangeID, AccountKey: accountKey, Stream: store.FillSyncStreamDefault,
+		Limit: gateFillPageSize, PageReturned: rawReturned, Final: final, Stalled: stalled, Reordered: reordered,
+		Trades: raw, Cursor: cursor,
+	}
+	page.Project = func(tx *gorm.DB, applied store.AppliedFill) error {
+		return t.projectFill(tx, st, applied)
+	}
+	page.Link = func(tx *gorm.DB, applied store.AppliedFill) error {
+		return reconcileIntentReceiptTx(tx, applied)
+	}
+	result, err := ledger.ApplyFillPage(page)
+	if err != nil {
+		return result, fmt.Errorf("failed to apply fill page: %w", err)
+	}
+	return result, nil
+}
+
+func fillsNeedChronologicalReorder(trades []GateTrade) bool {
+	for i := 1; i < len(trades); i++ {
+		if gateTradeBefore(trades[i], trades[i-1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func gateTradeBefore(a, b GateTrade) bool {
+	if a.ExecTimeNs != b.ExecTimeNs {
+		return a.ExecTimeNs < b.ExecTimeNs
+	}
+	return a.TradeID < b.TradeID
 }
 
 func (t *GateTrader) rawFill(trade GateTrade, exchangeID, exchangeType, accountKey string, runID, strategyVersion int64, triggerCache map[string][]TriggerOrderView) store.RawFill {
@@ -377,19 +546,24 @@ func (t *GateTrader) projectFill(tx *gorm.DB, st *store.Store, applied store.App
 		// 来源不明：只登记证据，不建仓、不改仓。
 		return nil
 	}
-	if applied.PositionID == 0 {
-		// A close with no provable position is evidence only; an open leg may
-		// still create the position its order evidence names.
-		hasOpen := false
-		for _, leg := range applied.Legs {
-			if strings.HasPrefix(leg.Action, "open_") {
-				hasOpen = true
-				break
-			}
+	hasClose, hasOpen := false, false
+	for _, leg := range applied.Legs {
+		if strings.HasPrefix(leg.Action, "close_") {
+			hasClose = true
 		}
-		if !hasOpen {
-			return nil
+		if strings.HasPrefix(leg.Action, "open_") {
+			hasOpen = true
 		}
+	}
+	if applied.PositionStatus == store.PositionStatusClosed {
+		// The raw fact and lifecycle link are stored; the already published
+		// closed projection is left for the recalculation consumer.
+		return nil
+	}
+	if applied.PositionID == 0 && (hasClose || !hasOpen) {
+		// A close with no provable position is evidence only. A reversal whose
+		// old position cannot be proved must not create a managed new leg.
+		return nil
 	}
 	posStore := st.Position().Tx(tx)
 	symbol := market.Normalize(strings.ReplaceAll(applied.Fill.Symbol, "_", ""))
@@ -427,8 +601,19 @@ func (t *GateTrader) projectFill(tx *gorm.DB, st *store.Store, applied store.App
 		}
 		return nil
 	}
+	applyLegs := applied.Legs
+	if hasClose && hasOpen {
+		// A reversal opens a new independent lifecycle. This ticket stores the
+		// open leg as evidence but never hands it to the old trader.
+		applyLegs = make([]store.TraderFillLeg, 0, len(applied.Legs))
+		for _, leg := range applied.Legs {
+			if strings.HasPrefix(leg.Action, "close_") {
+				applyLegs = append(applyLegs, leg)
+			}
+		}
+	}
 	builder := store.NewPositionBuilder(posStore)
-	for _, leg := range applied.Legs {
+	for _, leg := range applyLegs {
 		legSide := "LONG"
 		if strings.Contains(leg.Action, "short") {
 			legSide = "SHORT"
@@ -442,6 +627,20 @@ func (t *GateTrader) projectFill(tx *gorm.DB, st *store.Store, applied store.App
 			return err
 		}
 	}
+	if hasOpen && !hasClose {
+		pos, err := posStore.GetOpenPositionBySymbol(applied.OwnerTraderID, symbol,
+			storeSideForAction(applied.Legs[0].Action))
+		if err != nil {
+			return err
+		}
+		if pos != nil {
+			if err := tx.Model(&store.TraderFill{}).
+				Where("id = ? AND (position_id = 0 OR position_id IS NULL)", applied.Fill.ID).
+				Update("position_id", pos.ID).Error; err != nil {
+				return err
+			}
+		}
+	}
 	if applied.StopOrderID != "" {
 		stopSide := closeSide
 		if stopSide == "" {
@@ -453,15 +652,27 @@ func (t *GateTrader) projectFill(tx *gorm.DB, st *store.Store, applied store.App
 	return nil
 }
 
-// reconcileIntentReceipt records every fill of a multi-fill order against its
-// intent. The old first-fill-only shortcut is gone: quantity and fee accumulate.
-func reconcileIntentReceipt(st *store.Store, applied store.AppliedFill) {
-	if applied.OwnerTraderID == "" {
-		return
+func storeSideForAction(action string) string {
+	if strings.Contains(action, "short") {
+		return "SHORT"
 	}
-	intent, err := st.ExecutionIntent().GetByExchangeOrderID(applied.OwnerTraderID, applied.Fill.ExchangeOrderID)
-	if err != nil || intent == nil {
-		return
+	return "LONG"
+}
+
+// reconcileIntentReceiptTx records every fill of a multi-fill order against its
+// intent inside the page transaction. The old first-fill-only shortcut is gone:
+// quantity and fee accumulate and a link failure rolls back the whole page.
+func reconcileIntentReceiptTx(tx *gorm.DB, applied store.AppliedFill) error {
+	if applied.OwnerTraderID == "" {
+		return nil
+	}
+	intents := store.NewExecutionIntentStore(tx)
+	intent, err := intents.GetByExchangeOrderID(applied.OwnerTraderID, applied.Fill.ExchangeOrderID)
+	if err != nil {
+		return fmt.Errorf("load intent for fill %s: %w", applied.Fill.ExchangeTradeID, err)
+	}
+	if intent == nil {
+		return nil
 	}
 	quantity, fee := applied.Fill.Quantity, applied.Fill.Commission
 	for _, leg := range applied.Legs {
@@ -470,16 +681,16 @@ func reconcileIntentReceipt(st *store.Store, applied store.AppliedFill) {
 			break
 		}
 	}
-	appliedOk, err := st.ExecutionIntent().ReconcileFillAccumulate(intent.ID, applied.Fill.ExchangeOrderID,
+	appliedOk, err := intents.ReconcileFillAccumulateTx(tx, intent.ID, applied.Fill.ExchangeOrderID,
 		applied.Fill.ExchangeTradeID, quantity, applied.Fill.Price, fee, applied.Fill.CommissionAsset, true)
 	if err != nil {
-		logger.Infof("  ⚠️ Could not receipt intent %s for trade %s: %v", intent.ID, applied.Fill.ExchangeTradeID, err)
-		return
+		return fmt.Errorf("receipt intent %s for trade %s: %w", intent.ID, applied.Fill.ExchangeTradeID, err)
 	}
 	if appliedOk {
 		logger.Infof("  🧾 Receipted intent %s from trade %s (qty=%.6f fee=%.6f)",
 			intent.ID, applied.Fill.ExchangeTradeID, quantity, fee)
 	}
+	return nil
 }
 
 func (t *GateTrader) runRefs() (int64, int64) {

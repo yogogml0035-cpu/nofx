@@ -3,6 +3,7 @@ package gate
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -77,6 +78,7 @@ func TestSyncReversalSplitsFeeTwoPlusThree(t *testing.T) {
 	fill, err := st.Order().GetFillByExchangeTradeID("exchange-1", "101")
 	require.NoError(t, err)
 	require.NotNil(t, fill)
+	assert.Equal(t, "DOGEUSDT", fill.Symbol, "stored evidence uses the canonical contract key")
 	assert.Equal(t, 2, fill.LegCount)
 	assert.InDelta(t, 0.10, fill.Commission, 1e-12, "one raw fee")
 	assert.Equal(t, "-0.10", fill.RawFee)
@@ -155,10 +157,23 @@ func TestSyncPagesPastOneHundredRowsAndTwentyFourHours(t *testing.T) {
 	require.NotNil(t, key, "the key fill on page two and older than 24h is not truncated")
 
 	require.Len(t, *requests, 3, "three pages were requested")
+	firstQuery, err := url.ParseQuery((*requests)[0])
+	require.NoError(t, err)
+	for _, request := range *requests {
+		query, parseErr := url.ParseQuery(request)
+		require.NoError(t, parseErr)
+		assert.Equal(t, firstQuery.Get("to"), query.Get("to"), "every page keeps the bound fixed at sync start")
+	}
 	assert.Contains(t, (*requests)[0], "offset=0")
 	assert.Contains(t, (*requests)[1], "offset=100")
 	assert.Contains(t, (*requests)[2], "offset=200")
 	assert.Contains(t, (*requests)[0], "limit=100")
+	cursor, err := st.EvidenceLedger().GetFillSyncCursor("exchange-1", gt.ledgerAccountKey(), store.FillSyncStreamDefault)
+	require.NoError(t, err)
+	require.NotNil(t, cursor)
+	assert.Equal(t, cursor.UpperBoundMs, cursor.CursorTimeMs)
+	assert.Equal(t, 250, cursor.PageOffset)
+	assert.Equal(t, 3, cursor.PagesRead)
 }
 
 // AC-15: the trader-level read seam returns orders, fills, legs, fees and
