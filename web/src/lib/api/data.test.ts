@@ -63,3 +63,35 @@ describe('data API market reference detail', () => {
     )
   })
 })
+
+describe('data API decision market reference audit', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('returns the frozen audit of a decision as the backend wrote it', async () => {
+    const audit = {
+      selection: ['gainers', 'btc_news'],
+      strategy_version: 7,
+      collected_at: '2026-12-27T10:00:00Z',
+      summary_hash: 'abc123',
+      summary_text: '## Market Reference\n- Gainers: #14 ETHUSDT +1.20% [candidate]\n',
+      items: { gainers: { status: 'ok', ranks: { ETHUSDT: 14 } } },
+      tokens: 321,
+      request_status: 'sent',
+      receipt: 'ok',
+    }
+    vi.mocked(httpClient.get).mockResolvedValue({
+      success: true,
+      data: [{ cycle_number: 1, market_reference: audit, success: true }],
+    })
+
+    const result = await dataApi.getDecisions('trader-1')
+
+    expect(httpClient.get).toHaveBeenCalledWith(
+      '/api/decisions?trader_id=trader-1'
+    )
+    expect(result[0].market_reference).toEqual(audit)
+    expect(result[0].market_reference?.request_status).toBe('sent')
+  })
+})
