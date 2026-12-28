@@ -417,7 +417,7 @@ func (at *AutoTrader) planGridCellOrder(d *kernel.Decision, side string) (gridCe
 	if strings.EqualFold(side, "SELL") {
 		align = gateadapter.PriceAlignUp
 	}
-	priceText, priceRat, err := spec.AlignTriggerPrice(level.Price, align)
+	priceText, _, err := spec.AlignTriggerPrice(level.Price, align)
 	if err != nil {
 		return gridCellOrderPlan{}, err
 	}
@@ -487,7 +487,6 @@ func (at *AutoTrader) planGridCellOrder(d *kernel.Decision, side string) (gridCe
 		RiskReserved: riskReserved, Leverage: cfg.Leverage, IsCrossMargin: at.config.IsCrossMargin,
 		PostOnly: cfg.UseMakerOnly, ReduceOnly: false, RiskIncreasing: true,
 	}
-	_ = priceRat
 	if at.store != nil && at.AccountKey() != "" {
 		if lifecycle, lcErr := at.store.PositionManagement().OpenLifecycleByKey(
 			at.AccountKey(), cfg.Symbol, positionSide); lcErr == nil && lifecycle != nil {
@@ -544,7 +543,7 @@ func (at *AutoTrader) gridRiskReservedUsage(symbol string, leverage int) (float6
 			}
 			switch intent.Stage {
 			case store.IntentStagePrepared, store.IntentStageDispatching, store.IntentStageUnknown:
-				usedMargin += math.Max(intent.RiskReserved, intent.RequestedQuantity*0)
+				usedMargin += intent.RiskReserved
 			}
 		}
 	}
@@ -611,11 +610,12 @@ func (at *AutoTrader) placeGridLimitOrder(d *kernel.Decision, side string) error
 		return err
 	}
 	if existing != nil {
+		var reconcileErr error
 		if existing.ExchangeOrderID != "" {
-			_ = at.reconcileGridAction(existing.ActionID)
+			reconcileErr = at.reconcileGridAction(existing.ActionID)
 		}
 		at.syncGridActionToState(existing)
-		return nil
+		return reconcileErr
 	}
 	if err := at.ensureRunningBeforeOrder(); err != nil {
 		return err

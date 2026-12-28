@@ -890,9 +890,10 @@ func TestGridRestartReconcilesOldOrderWithoutDuplicateRefill(t *testing.T) {
 		}
 	}
 	assert.True(t, stillPending, "order disappearance without readback is unknown, not cancelled/filled")
-	require.NoError(t, restarted.executeGridDecision(&kernel.Decision{
+	err := restarted.executeGridDecision(&kernel.Decision{
 		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
-	}))
+	})
+	require.Error(t, err, "an unreadable old order remains an honest unresolved retry")
 	assert.Len(t, stub.placeRequests, 1, "restart/re-press never duplicates the stable cell action")
 }
 

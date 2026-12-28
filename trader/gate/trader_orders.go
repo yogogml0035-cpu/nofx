@@ -839,6 +839,10 @@ func (t *GateTrader) GetGridOrderStatus(symbol, orderID string) (map[string]inte
 			if sizeErr != nil {
 				return nil, fmt.Errorf("grid fill %d has invalid size %q: %w", trade.Id, trade.Size, sizeErr)
 			}
+			tradePrice, priceErr := parseDecimal("trade price", trade.Price)
+			if priceErr != nil || tradePrice.Sign() <= 0 {
+				return nil, fmt.Errorf("grid fill %d has invalid price %q: %w", trade.Id, trade.Price, priceErr)
+			}
 			feeValue, feeErr := parseOptionalRat("trade fee", trade.Fee)
 			if feeErr != nil {
 				return nil, fmt.Errorf("grid fill %d has invalid fee %q: %w", trade.Id, trade.Fee, feeErr)
@@ -851,7 +855,7 @@ func (t *GateTrader) GetGridOrderStatus(symbol, orderID string) (map[string]inte
 			totalFee += signedFee
 			fills = append(fills, map[string]interface{}{
 				"tradeId":  strconv.FormatInt(trade.Id, 10),
-				"price":    ratFloat(new(big.Rat).Abs(mustDecimal(trade.Price))),
+				"price":    ratFloat(tradePrice),
 				"quantity": spec.contractQuantity(new(big.Rat).Abs(tradeSize)),
 				"rawPrice": trade.Price, "rawQuantity": trade.Size,
 				"rawCloseSize": trade.CloseSize, "rawFee": trade.Fee, "fee": signedFee,
@@ -918,14 +922,6 @@ func (t *GateTrader) GetOrderBook(symbol string, depth int) (bids, asks [][]floa
 		return result
 	}
 	return convert(book.Bids), convert(book.Asks), nil
-}
-
-func mustDecimal(raw string) *big.Rat {
-	value, err := parseDecimal("decimal", raw)
-	if err != nil {
-		return new(big.Rat)
-	}
-	return value
 }
 
 // Compile-time proof that Gate supplies the native grid primitive set.
