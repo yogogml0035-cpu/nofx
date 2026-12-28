@@ -1770,6 +1770,11 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 	outcome := &startConfirmOutcome{}
 	var runID int64
 	apply := func(tx *gorm.DB, accountKey string, openPositions int) error {
+		// AC-03: the handover is keyed by the account the context was reviewed
+		// on. A trader rebound in between must not carry the decisions over.
+		if accountKey != snapshot.AccountKey {
+			return errHandoverAccountChanged
+		}
 		if err := store.NewTraderStore(tx).MarkStartedAdopted(userID, traderID, trader.AdoptedStrategy()); err != nil {
 			return err
 		}
@@ -1847,6 +1852,11 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 
 	authority, err := s.traderManager.StartHandover(c.Request.Context(), s.store, fullCfg.Trader, trader, apply)
 	if err != nil {
+		if errors.Is(err, errHandoverAccountChanged) {
+			s.writeStateChanged(c, "account_changed", snapshot.ContextID,
+				"The trader is bound to a different account than the reviewed start context; fetch it again")
+			return
+		}
 		s.writeExecutionError(c, traderName, err)
 		return
 	}
@@ -1884,8 +1894,14 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 	c.JSON(http.StatusOK, response)
 }
 
+// errHandoverAccountChanged refuses a handover whose verified account is not
+// the one the start context was reviewed on.
+var errHandoverAccountChanged = errors.New("start context was reviewed on another account")
+
 // compareContextPositions reports the first drift between the reviewed
-// snapshot and a fresh read. Any drift refuses the old confirmation.
+// snapshot and a fresh read: the positions, the protection the choices relied
+// on, the pending orders and the restrictions. Any drift refuses the old
+// confirmation.
 func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads []handoverPositionRead, nowMs int64) string {
 	fresh := indexHandoverReads(reads)
 	if len(fresh) != len(snapshot.Positions) {
@@ -1899,6 +1915,12 @@ func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads [
 		if !handoverQuantityMatches(position.Quantity, read.Quantity) ||
 			!handoverEntryMatches(position.EntryPrice, read.EntryPrice) {
 			return "positions_changed"
+		}
+		if protectionStateChanged(position.Protection, protectionView(read)) {
+			return "protection_changed"
+		}
+		if read.PendingErr != nil || pendingOrdersChanged(position.PendingOrders, read.Pending) {
+			return "pending_orders_changed"
 		}
 		lifecycle, err := s.store.PositionManagement().OpenLifecycleByKey(snapshot.AccountKey, position.Contract, position.Side)
 		if err != nil {
@@ -1914,6 +1936,33 @@ func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads [
 		}
 	}
 	return ""
+}
+
+// protectionStateChanged compares the protection the user reviewed with a
+// fresh read. Order ids are left out: a stop re-placed at the same price is
+// the same protection for the decision.
+func protectionStateChanged(reviewed, fresh startContextProtection) bool {
+	reviewed.StopLossOrderID, reviewed.TakeProfitOrderID, reviewed.Reason = "", "", ""
+	fresh.StopLossOrderID, fresh.TakeProfitOrderID, fresh.Reason = "", "", ""
+	return reviewed != fresh
+}
+
+// pendingOrdersChanged compares the ordinary pending orders of one contract
+// by id. A failed read cannot prove the set is unchanged.
+func pendingOrdersChanged(reviewed []startContextOrder, fresh []types.OpenOrder) bool {
+	if len(reviewed) != len(fresh) {
+		return true
+	}
+	seen := make(map[string]bool, len(reviewed))
+	for _, order := range reviewed {
+		seen[order.OrderID] = true
+	}
+	for _, order := range fresh {
+		if !seen[order.OrderID] {
+			return true
+		}
+	}
+	return false
 }
 
 func handoverQuantityMatches(a, b float64) bool {
