@@ -280,7 +280,7 @@ func withSeam(t *testing.T, reply func(ctx *kernel.Context) (*kernel.FullDecisio
 	t.Helper()
 	var saved *store.DecisionRecord
 	prevDecision, prevHook := requestFullDecision, decisionSavedHook
-	requestFullDecision = func(ctx *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
+	requestFullDecision = func(_ *AutoTrader, ctx *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
 		return reply(ctx)
 	}
 	decisionSavedHook = func(_ *AutoTrader, record *store.DecisionRecord) {

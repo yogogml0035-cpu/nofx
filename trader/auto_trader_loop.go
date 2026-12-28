@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"nofx/kernel"
 	"nofx/logger"
+	"nofx/mcp"
 	"nofx/market"
 	"nofx/store"
 	"nofx/trader/types"
@@ -15,7 +16,9 @@ import (
 
 // 测试缝：决策入口与决策记录的保存钩子（runCycle 的接线用例替换它们，不调用真实模型、不写库）
 var (
-	requestFullDecision = kernel.GetFullDecisionWithStrategy
+	requestFullDecision = func(at *AutoTrader, ctx *kernel.Context, client mcp.AIClient, engine *kernel.StrategyEngine, variant string) (*kernel.FullDecision, error) {
+		return kernel.RunDecisionHarnessWithLoop(ctx, client, engine, variant, kernel.DefaultHarnessBudget(), at.decisionLoop())
+	}
 	decisionSavedHook   func(at *AutoTrader, record *store.DecisionRecord)
 )
 
@@ -170,7 +173,7 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 
 	// 5. Use strategy engine to call AI for decision
 	at.logInfof("🤖 Requesting AI analysis and decision... [Strategy Engine]")
-	aiDecision, err := requestFullDecision(ctx, at.currentAIClient(), at.strategyEngine, "balanced")
+	aiDecision, err := requestFullDecision(at, ctx, at.currentAIClient(), at.strategyEngine, "balanced")
 	if aiDecision != nil && aiDecision.PromptInputTokens > 0 {
 		at.RecordPromptBudget(aiDecision.PromptInputTokens, aiDecision.PromptOutputBudget)
 	}

@@ -23,7 +23,7 @@ func withDecisionSeam(t *testing.T, decision *kernel.FullDecision) (*int, **stor
 	calls := 0
 	var saved *store.DecisionRecord
 	previousDecision, previousHook := requestFullDecision, decisionSavedHook
-	requestFullDecision = func(_ *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
+	requestFullDecision = func(_ *AutoTrader, _ *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
 		calls++
 		return decision, nil
 	}

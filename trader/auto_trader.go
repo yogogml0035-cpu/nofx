@@ -421,6 +421,14 @@ type AutoTrader struct {
 	runID atomic.Int64
 	// modelRevision follows ReloadAIModel under mcpClientMu.
 	modelRevision string
+	// harnessClient/harnessLoop run the normal decision loop through the 04
+	// service kernel. The remote client owns the model connection; the
+	// in-process fallback keeps the same durable task and budget semantics.
+	harnessMu     sync.RWMutex
+	harnessClient harnessTaskSubmitter
+	harnessLoop   kernel.DecisionLoop
+	harnessClose  func()
+	harnessOnce   sync.Once
 }
 
 // NewAutoTrader creates an automatic trader
@@ -615,7 +623,43 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		gridSymbol:            gridSymbol,
 	}
 	at.scanInterval.Store(int64(at.scanCadence()))
+	if client, closeFn, err := newHarnessClient(at); err != nil {
+		logger.Warnf("⚠ [%s] Harness client unavailable: %v", config.Name, err)
+	} else {
+		at.harnessClient = client
+		at.harnessClose = closeFn
+		at.harnessLoop = kernel.DecisionLoop{Run: (&traderDecisionLoop{at: at, client: client}).Run}
+	}
 	return at, nil
+}
+
+// decisionLoop returns the configured Harness loop. A bare AutoTrader built by
+// a test has none and falls back to the in-process bounded loop.
+func (at *AutoTrader) decisionLoop() kernel.DecisionLoop {
+	if at == nil {
+		return kernel.InProcessDecisionLoop()
+	}
+	at.harnessMu.RLock()
+	defer at.harnessMu.RUnlock()
+	if at.harnessLoop.Run == nil {
+		return kernel.InProcessDecisionLoop()
+	}
+	return at.harnessLoop
+}
+
+func (at *AutoTrader) closeHarness() {
+	if at == nil {
+		return
+	}
+	at.harnessOnce.Do(func() {
+		at.harnessMu.Lock()
+		closeFn := at.harnessClose
+		at.harnessClose = nil
+		at.harnessMu.Unlock()
+		if closeFn != nil {
+			closeFn()
+		}
+	})
 }
 
 // resolveInitialBalance 校验并补齐初始资金。配置里的初始资金大于 0 时照用；不大于 0 是无效值
@@ -988,6 +1032,7 @@ func (at *AutoTrader) Stop() {
 		at.monitorWg.Wait() // Wait for monitoring goroutine to finish
 		logger.Info("⏹ Automatic trading system stopped")
 	}
+	at.closeHarness()
 }
 
 // RequestStop signals the trader to stop without waiting for an in-flight

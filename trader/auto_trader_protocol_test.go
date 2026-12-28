@@ -140,7 +140,7 @@ func TestNewAutoTraderSpeaksTheConfiguredProtocol(t *testing.T) {
 			require.Equal(t, tc.protocol, at.AIProtocol())
 
 			useUpstream(t, at, srv)
-			_, err = requestFullDecision(protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
+			_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 			require.NoError(t, err)
 			require.Equal(t, []string{tc.wantPath}, rec.hits())
 		})
@@ -167,7 +167,7 @@ func TestReloadAIModelSwitchesTheWireProtocol(t *testing.T) {
 		strategyEngine: kernel.NewStrategyEngine(&cfg),
 	}
 	useUpstream(t, at, srv)
-	_, err := requestFullDecision(protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
+	_, err := requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)
 	require.Equal(t, []string{"/chat/completions"}, rec.hits())
 
@@ -181,7 +181,7 @@ func TestReloadAIModelSwitchesTheWireProtocol(t *testing.T) {
 	require.Equal(t, mcp.APIProtocolOpenAIResponses, at.AIProtocol())
 
 	useUpstream(t, at, srv)
-	_, err = requestFullDecision(protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
+	_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)
 	require.Equal(t, []string{"/chat/completions", "/responses"}, rec.hits())
 }
