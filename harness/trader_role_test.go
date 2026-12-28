@@ -361,3 +361,56 @@ func TestTraderRunTaskCountsBackendWaitAgainstDeadline(t *testing.T) {
 	require.Len(t, payloads, 1)
 	assert.Equal(t, "deadline_exceeded", payloads[0]["reason"])
 }
+
+// AC-11: after a Harness restart, a completed model/tool step is replayed from
+// durable state and only the next unproven model step is sent. Calling the
+// same task again must not re-run the whole cycle.
+func TestTraderTaskRunnerResumesOnlyProvenNextStepAfterRestart(t *testing.T) {
+	path := tempDBPath(t)
+	st, err := OpenStore(path)
+	require.NoError(t, err)
+	input := traderInput(6)
+	firstCaller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{StreamTerminal: true, ToolCalls: []mcp.ToolCall{{
+			ID: "call-proven", Type: "function",
+			Function: mcp.ToolCallFunction{Name: "get_market_price", Arguments: `{"symbol":"BTCUSDT"}`},
+		}}},
+	}}}
+	firstBackend := &fakeBackend{result: ToolResult{OK: true, Payload: json.RawMessage(`{"price":1}`)}}
+	firstSvc, err := NewService(ServiceConfig{Store: st, Caller: firstCaller})
+	require.NoError(t, err)
+	firstSvc.backend = firstBackend
+	task := acceptTraderTask(t, firstSvc, input)
+	step, err := firstSvc.RunStep(context.Background(), StepRequest{
+		TaskID: task.ID, Attempt: 1, StepNo: 1, Kind: StepNonStream,
+		Request: &mcp.Request{Messages: input.Messages, ToolChoice: input.ToolChoice},
+	})
+	require.NoError(t, err)
+	require.Len(t, step.Response.ToolCalls, 1)
+	_, _, err = firstSvc.ExecuteTool(context.Background(), ToolRequest{
+		TaskID: task.ID, Attempt: 1, CallID: "call-proven", Name: "get_market_price",
+		Params: json.RawMessage(`{"symbol":"BTCUSDT"}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, firstBackend.grants)
+	require.NoError(t, st.Close())
+
+	st2, err := OpenStore(path)
+	require.NoError(t, err)
+	defer st2.Close()
+	secondCaller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{Content: "finished", FinishReason: "stop", StreamTerminal: true},
+	}}}
+	secondBackend := &fakeBackend{result: ToolResult{OK: true, Payload: json.RawMessage(`{"wrong":"replayed"}`)}}
+	secondSvc, err := NewService(ServiceConfig{Store: st2, Caller: secondCaller})
+	require.NoError(t, err)
+	secondSvc.backend = secondBackend
+
+	require.NoError(t, NewTraderTaskRunner(secondSvc, st2, time.Hour).RunOnce(context.Background()))
+	assert.Equal(t, 1, secondCaller.callCount(), "only the next unproven model step is sent")
+	assert.Zero(t, secondBackend.grants, "a proven tool call is replayed, not executed again")
+	progress, err := st2.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, TaskCompleted, progress.TerminalState)
+	assert.Equal(t, 2, progress.RoundsUsed)
+}
