@@ -54,6 +54,7 @@ DB_SSLMODE=disable
 GATE_API_BASE_PATH=http://fake:8090/api/v4
 GATE_WS_URL=ws://fake:8090/v4/ws/usdt
 NOFX_MARKET_DATA_BASE_PATH=http://fake:8090/api/v4
+NOFX_HARNESS_URL=https://harness:8787
 EXPERIENCE_IMPROVEMENT=false
 EOF
 fi
