@@ -17,6 +17,7 @@ type anthropicStreamEvent struct {
 	ContentBlock struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
+		Data string `json:"data"`
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"content_block"`
@@ -48,14 +49,15 @@ type anthropicStreamEvent struct {
 
 // anthropicBlock is one content block being assembled by index.
 type anthropicBlock struct {
-	kind     string
-	id       string
-	name     string
-	text     strings.Builder
-	thinking strings.Builder
+	kind      string
+	id        string
+	name      string
+	data      string
+	text      strings.Builder
+	thinking  strings.Builder
 	signature strings.Builder
-	args     strings.Builder
-	started  bool
+	args      strings.Builder
+	started   bool
 }
 
 // parseAnthropicMessagesSSE reads an Anthropic Messages event stream. Text
@@ -113,6 +115,7 @@ func (client *Client) parseAnthropicMessagesSSE(body io.Reader, onChunk func(str
 			block.kind = event.ContentBlock.Type
 			block.id = event.ContentBlock.ID
 			block.name = event.ContentBlock.Name
+			block.data = event.ContentBlock.Data
 		case "content_block_delta":
 			block := blockFor(event.Index)
 			switch event.Delta.Type {
@@ -151,9 +154,14 @@ func (client *Client) parseAnthropicMessagesSSE(body io.Reader, onChunk func(str
 				continue
 			}
 			if block.kind == "thinking" || block.kind == "redacted_thinking" {
-				thinking := map[string]any{"type": block.kind, "thinking": block.thinking.String()}
-				if block.signature.Len() > 0 {
-					thinking["signature"] = block.signature.String()
+				thinking := map[string]any{"type": block.kind}
+				if block.kind == "redacted_thinking" {
+					thinking["data"] = block.data
+				} else {
+					thinking["thinking"] = block.thinking.String()
+					if block.signature.Len() > 0 {
+						thinking["signature"] = block.signature.String()
+					}
 				}
 				raw, err := json.Marshal(thinking)
 				if err == nil {
@@ -194,12 +202,12 @@ func (client *Client) parseAnthropicMessagesSSE(body io.Reader, onChunk func(str
 		usage = &UsageDetail{Provider: client.Provider, Model: client.Model}
 	}
 	return &LLMResponse{
-		Content:          content.String(),
+		Content:           content.String(),
 		RawThinkingBlocks: thinkingBlocks,
-		ToolCalls:        toolCalls,
-		RequestID:        requestID,
-		FinishReason:     finishReason,
-		StreamTerminal:   terminal,
-		Usage:            usage,
+		ToolCalls:         toolCalls,
+		RequestID:         requestID,
+		FinishReason:      finishReason,
+		StreamTerminal:    terminal,
+		Usage:             usage,
 	}, nil
 }
