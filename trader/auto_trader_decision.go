@@ -69,10 +69,11 @@ func (at *AutoTrader) stampDecisionEvidence(record *store.DecisionRecord) {
 	if at == nil || record == nil {
 		return
 	}
+	_, ref, revision := at.cycleEvidence()
 	record.RunID = at.RunBatchID()
-	record.StrategyID = at.strategyRef.ID
-	record.StrategyVersion = at.strategyRef.Version
-	record.ModelRevision = at.ModelRevision()
+	record.StrategyID = ref.ID
+	record.StrategyVersion = ref.Version
+	record.ModelRevision = revision
 }
 
 // GetStatus gets system status (for API)

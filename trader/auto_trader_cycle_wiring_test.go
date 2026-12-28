@@ -160,6 +160,7 @@ func TestRunCycleEnforcesProtectionInvariant(t *testing.T) {
 		protection: &types.PositionProtection{Known: false, Reason: "no open stop-loss order for this side"},
 	}
 	at := newOwnershipTrader(stub)
+	grantOpenExecution(t, at)
 	at.markSelfOpened("DOGE_USDT", "long")
 	calls, saved := withDecisionSeam(t, &kernel.FullDecision{})
 
@@ -178,6 +179,7 @@ func TestRunCycleBlocksOpeningWhenProtectionCloseFails(t *testing.T) {
 		closeErr:   errTestExchangeDown,
 	}
 	at := newOwnershipTrader(stub)
+	grantOpenExecution(t, at)
 	at.markSelfOpened("DOGE_USDT", "long")
 	decision := &kernel.FullDecision{Decisions: []kernel.Decision{
 		{Symbol: "BTCUSDT", Action: "open_long", Leverage: 5, NotionalUSD: 50, StopLoss: 90, TakeProfit: 150},

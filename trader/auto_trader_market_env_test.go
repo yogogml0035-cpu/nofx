@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/market"
 	"nofx/mcp"
@@ -406,6 +407,54 @@ func TestRunCycleSavesMarketReferenceAudit(t *testing.T) {
 	assert.Equal(t, int64(7), records[0].StrategyVersion)
 }
 
+// AC-07/AC-12: every round records its actual input identity even when no
+// market-reference source was selected. A model reload during the request
+// must not rewrite the revision that rendered this round.
+func TestRunCycleRecordsActualInputAuditBeforeModelReload(t *testing.T) {
+	at, st := marketRefTrader(t, &ownershipStub{}, nil, []string{"BTCUSDT"})
+	at.strategyRef = store.RunStrategyRef{ID: "strategy-audit", Version: 7}
+	at.modelRevision = "model@1"
+	at.SetRunBatch(11)
+	cycleKey := harness.TraderTaskID(at.id, 11, 1)
+	reply := func(ctx *kernel.Context) (*kernel.FullDecision, error) {
+		require.NotZero(t, ctx.DecisionStartedAt)
+		at.modelRevision = "model@2"
+		return &kernel.FullDecision{
+			Decisions:  []kernel.Decision{{Symbol: "BTCUSDT", Action: "wait", Reasoning: "no setup"}},
+			ModelUsage: &kernel.ModelUsage{Attempts: 1, UsagePresent: true, TotalTokens: 120, FinishReason: "stop"},
+			HarnessSummary: &store.HarnessRunSummary{
+				TaskID: cycleKey, ConnectionID: "conn-audit", CycleKey: cycleKey,
+				TaskDeadline: time.Now().Add(time.Minute), TaskCompletedAt: time.Now(),
+				UpstreamAccepts: 1, OfflineSeq: 4, DecisionKind: "wait",
+			},
+		}, nil
+	}
+	saved := withSeam(t, reply)
+
+	require.NoError(t, at.runCycle())
+	require.NotNil(t, *saved)
+	assert.Equal(t, "model@1", (*saved).ModelRevision, "the decision keeps the rendering revision")
+	require.NotNil(t, (*saved).MarketReference, "a round with no reference selection still records an input audit")
+	audit := (*saved).MarketReference
+	assert.Empty(t, audit.Selection)
+	assert.Equal(t, int64(7), audit.StrategyVersion)
+	assert.Equal(t, "model@1", audit.ModelRevision)
+	assert.Equal(t, int64(11), audit.RunID)
+	assert.Equal(t, cycleKey, audit.TaskID)
+	assert.Equal(t, "conn-audit", audit.ConnectionID)
+	assert.Equal(t, store.MarketRequestSent, audit.RequestStatus)
+	assert.Equal(t, "ok", audit.Receipt)
+
+	records, err := st.Decision().GetLatestRecords(at.id, 5)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.Equal(t, "model@1", records[0].ModelRevision)
+	require.NotNil(t, records[0].MarketReference)
+	assert.Equal(t, "model@1", records[0].MarketReference.ModelRevision)
+	assert.Equal(t, 1, records[0].HarnessSummary.UpstreamAccepts)
+	assert.Equal(t, int64(4), records[0].HarnessSummary.OfflineSeq)
+}
+
 // AC-10: a failure before the request is sent is not_sent, a sent-but-unknown
 // receipt is listed separately, and neither counts as a successful call.
 func TestRunCycleMarketReferenceRequestStatuses(t *testing.T) {
@@ -547,6 +596,7 @@ func TestRunCycleMissingPositionFactsBlockNewRiskOnly(t *testing.T) {
 	}
 	at, _ := marketRefTrader(t, stub.ownershipStub, traderBoards, []string{"BTCUSDT", "ETHUSDT"})
 	at.trader = stub
+	grantOpenExecution(t, at)
 	at.markSelfOpened("DOGE_USDT", "long")
 	at.markSelfOpened("ETH_USDT", "long")
 	client := &capturingClient{reply: func(*mcp.Request) (*mcp.LLMResponse, error) {

@@ -65,6 +65,7 @@ func (at *AutoTrader) revalidateHarnessDecision(decision *kernel.FullDecision) s
 func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	at.cycleMu.Lock()
 	at.cycleInFlight.Store(true)
+	at.beginCycleEvidence()
 	defer func() {
 		at.cycleInFlight.Store(false)
 		at.cycleMu.Unlock()
@@ -1087,6 +1088,9 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		},
 		Positions:      positionInfos,
 		CandidateCoins: candidateCoins,
+	}
+	if started, _, _ := at.cycleEvidence(); !started.IsZero() {
+		ctx.DecisionStartedAt = started
 	}
 
 	// 6.5 Market reference snapshot: the adopted run version's selection, frozen
