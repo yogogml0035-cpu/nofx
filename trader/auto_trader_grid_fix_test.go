@@ -232,3 +232,37 @@ func TestGridCancelFailedLateFillReconcilesAndRemainsInStopScope(t *testing.T) {
 		Where("exchange_order_id = ?", failedID).Count(&after).Error)
 	assert.Equal(t, int64(1), after, "a repeated sync must not count the late fill twice")
 }
+
+func TestGridCancelFailureRemainsFailedWhileOrderStillOpen(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	require.Len(t, stub.orders, 1)
+	orderID := stub.orders[0].OrderID
+
+	stub.mu.Lock()
+	stub.cancelErrors = map[string]error{
+		orderID: errors.New("exchange rejected cancel"),
+	}
+	stub.mu.Unlock()
+	err := at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "cancel_order", OrderID: orderID,
+	})
+	require.Error(t, err)
+
+	at.syncGridState()
+
+	action, err := st.Grid().FindGridExecutionActionByOrder("acct-grid", "grid-1", orderID)
+	require.NoError(t, err)
+	require.NotNil(t, action)
+	assert.Equal(t, store.GridStageCancelFailed, action.Stage,
+		"an order still open after a rejected cancel must retain its failed-cancel state")
+
+	scope := at.GridStopScope()
+	require.Contains(t, scope.CancelOwnUnfilledRiskIncreasingOrderIDs, orderID)
+	require.Len(t, scope.CancelItems, 1)
+	assert.Equal(t, store.GridCancelStatusFailed, scope.CancelItems[0].Status)
+	assert.True(t, scope.InFlightMayStillFill)
+}
