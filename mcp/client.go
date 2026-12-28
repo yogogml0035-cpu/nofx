@@ -1431,6 +1431,15 @@ func parseChatCompletionsStream(body io.Reader, onChunk func(string), onLine fun
 		}
 		choice := chunk.Choices[0]
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
+			// Only a finished reply or the output-budget cut is a terminal the
+			// caller may record. A content filter or any other stop is not a
+			// reply, as a non-truncation incomplete status is not one for the
+			// Responses API.
+			switch strings.ToLower(*choice.FinishReason) {
+			case "stop", "tool_calls", "function_call", "length":
+			default:
+				return result, fmt.Errorf("Chat Completions stream terminal is not a reply (finish_reason=%s)", *choice.FinishReason)
+			}
 			result.finish = *choice.FinishReason
 			result.terminal = true
 		}
