@@ -397,6 +397,8 @@ func TestModelRequestStatusClassification(t *testing.T) {
 		{name: "written then timed out", usage: &ModelUsage{Attempts: 2}, err: errors.New("Client.Timeout exceeded"), want: store.MarketRequestReceiptUnknown},
 		{name: "receipt confirmed", usage: &ModelUsage{Attempts: 1, FinishReason: "stop"}, err: nil, want: store.MarketRequestSent},
 		{name: "an earlier attempt confirmed the receipt", usage: &ModelUsage{Attempts: 2, RequestID: "req_1"}, err: errors.New("second round lost"), want: store.MarketRequestSent},
+		{name: "all retry attempts failed before writing", usage: &ModelUsage{Attempts: 2}, err: fmt.Errorf("still failed after 2 retries: %w", notSent), want: store.MarketRequestNotSent},
+		{name: "earlier attempt confirmed receipt before later not_sent error", usage: &ModelUsage{Attempts: 2, RequestID: "req_1"}, err: notSent, want: store.MarketRequestSent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

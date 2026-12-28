@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"nofx/mcp"
 	"nofx/provider/gate"
 	"nofx/provider/gatemcp"
+	"nofx/security"
 	"nofx/store"
 	"nofx/trader/types"
 )
@@ -765,4 +768,115 @@ func TestRunCycleFailureAfterTheRequestWasWrittenIsReceiptUnknown(t *testing.T) 
 	t.Logf("normal status=%s receipt=%q", (*saved).MarketReference.RequestStatus, (*saved).MarketReference.Receipt)
 	assert.False(t, (*saved).Success)
 	assert.Equal(t, int32(1), atomic.LoadInt32(hits), "one written request, no retry")
+}
+
+type marketEnvRTFunc func(*http.Request) (*http.Response, error)
+
+func (f marketEnvRTFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func ssrfRedirectServer(t *testing.T) (*httptest.Server, *http.Client, *int32) {
+	t.Helper()
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		http.Redirect(w, r, "http://127.0.0.1:9/internal", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	hc := srv.Client()
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := security.ValidateURL(req.URL.String()); err != nil {
+			return fmt.Errorf("SSRF protection: redirect blocked - %w", err)
+		}
+		return nil
+	}
+	return srv, hc, &hits
+}
+
+func mixedRetryClient(t *testing.T, baseURL string, baseRT http.RoundTripper, secondErr error) *mcp.Client {
+	t.Helper()
+	var calls int32
+	hc := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: marketEnvRTFunc(func(req *http.Request) (*http.Response, error) {
+			if atomic.AddInt32(&calls, 1) == 1 && baseRT != nil {
+				return baseRT.RoundTrip(req)
+			}
+			return nil, secondErr
+		}),
+	}
+	return mcp.NewClient(
+		mcp.WithProvider(mcp.ProviderOpenAI), mcp.WithModel("grid-test"), mcp.WithBaseURL(baseURL), mcp.WithAPIKey("test-key"),
+		mcp.WithMaxRetries(2), mcp.WithRetryWaitBase(time.Millisecond), mcp.WithLogger(mcp.NewNoopLogger()),
+		mcp.WithAPIProtocol(mcp.APIProtocolOpenAIChatCompletions), mcp.WithHTTPClient(hc),
+	).(*mcp.Client)
+}
+
+func TestGridPostSendRedirectAndMixedRetry(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+
+	t.Run("ssrf_redirect_after_post_written", func(t *testing.T) {
+		srv, hc, hits := ssrfRedirectServer(t)
+		audit, _ := gridAuditAfterFailedCall(t, realChatClient(srv.URL, "test-key", hc))
+		assert.Equal(t, int32(1), atomic.LoadInt32(hits))
+		assert.Equal(t, store.MarketRequestReceiptUnknown, audit.RequestStatus)
+		assert.Contains(t, audit.Receipt, "unknown: ")
+	})
+
+	t.Run("mixed_retry_eof_then_dial_refused", func(t *testing.T) {
+		srv, hits := cutOffServer(t)
+		client := mixedRetryClient(t, srv.URL, srv.Client().Transport, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")})
+		audit, _ := gridAuditAfterFailedCall(t, client)
+		assert.Equal(t, int32(1), atomic.LoadInt32(hits))
+		assert.Equal(t, 2, client.LastCallAttempts())
+		assert.Equal(t, store.MarketRequestReceiptUnknown, audit.RequestStatus)
+	})
+
+	t.Run("all_retries_dial_refused", func(t *testing.T) {
+		dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+		client := mixedRetryClient(t, "http://127.0.0.1:9", nil, dialErr)
+		audit, _ := gridAuditAfterFailedCall(t, client)
+		assert.Equal(t, 2, client.LastCallAttempts())
+		assert.Equal(t, store.MarketRequestNotSent, audit.RequestStatus)
+	})
+}
+
+func TestRunCyclePostSendRedirectAndMixedRetry(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	runWith := func(t *testing.T, client *mcp.Client) *store.DecisionRecord {
+		t.Helper()
+		src := &traderFrozenSource{calls: map[string]int{}}
+		withFrozenReference(t, src)
+		at, _ := marketRefTrader(t, &ownershipStub{}, traderBoards, []string{"BTCUSDT", "ETHUSDT"})
+		at.mcpClient = client
+		saved := realHarnessSeam(t, at, client)
+		require.Error(t, at.runCycle())
+		require.NotNil(t, *saved)
+		require.NotNil(t, (*saved).MarketReference)
+		return *saved
+	}
+
+	t.Run("ssrf_redirect_after_post_written", func(t *testing.T) {
+		srv, hc, hits := ssrfRedirectServer(t)
+		rec := runWith(t, realChatClient(srv.URL, "test-key", hc))
+		assert.Equal(t, int32(1), atomic.LoadInt32(hits))
+		assert.Equal(t, store.MarketRequestReceiptUnknown, rec.MarketReference.RequestStatus)
+		assert.Contains(t, rec.MarketReference.Receipt, "unknown: ")
+	})
+
+	t.Run("mixed_retry_eof_then_dial_refused", func(t *testing.T) {
+		srv, hits := cutOffServer(t)
+		client := mixedRetryClient(t, srv.URL, srv.Client().Transport, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")})
+		rec := runWith(t, client)
+		assert.Equal(t, int32(1), atomic.LoadInt32(hits))
+		assert.Equal(t, 2, client.LastCallAttempts())
+		assert.Equal(t, store.MarketRequestReceiptUnknown, rec.MarketReference.RequestStatus)
+	})
+
+	t.Run("all_retries_dial_refused", func(t *testing.T) {
+		dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+		client := mixedRetryClient(t, "http://127.0.0.1:9", nil, dialErr)
+		rec := runWith(t, client)
+		assert.Equal(t, 2, client.LastCallAttempts())
+		assert.Equal(t, store.MarketRequestNotSent, rec.MarketReference.RequestStatus)
+	})
 }

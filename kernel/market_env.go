@@ -219,9 +219,6 @@ func (s *MarketReferenceSummary) Audit() *store.MarketReferenceAudit {
 // no HTTP attempt is not_sent; a request that was written and failed without a
 // confirmed receipt is receipt_unknown. Neither counts as a successful call.
 func ModelRequestStatus(usage *ModelUsage, callErr error) string {
-	if callErr != nil && errors.Is(callErr, mcp.ErrRequestNotSent) {
-		return store.MarketRequestNotSent
-	}
 	if usage == nil {
 		return store.MarketRequestNotSent
 	}
@@ -234,7 +231,7 @@ func ModelRequestStatus(usage *ModelUsage, callErr error) string {
 	if callErr == nil || confirmed {
 		return store.MarketRequestSent
 	}
-	if usage.Attempts == 0 {
+	if errors.Is(callErr, mcp.ErrRequestNotSent) || usage.Attempts == 0 {
 		return store.MarketRequestNotSent
 	}
 	return store.MarketRequestReceiptUnknown
