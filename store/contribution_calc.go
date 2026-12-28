@@ -231,7 +231,28 @@ func contributionRecalculateAccount(tx *gorm.DB, account string, q ContributionQ
 	if err != nil {
 		return err
 	}
-	if len(latestRows) > 0 && contributionSnapshotSetsEqual(candidates, latestRows) {
+	cursors, err := contributionPendingRecalcCursors(tx, account, q.ExchangeID)
+	if err != nil {
+		return err
+	}
+	consumed := map[int64]bool{}
+	for _, row := range latestRows {
+		for _, id := range contributionUnmarshalInt64s(row.AppliedCursorJSON) {
+			consumed[id] = true
+		}
+	}
+	var newCursorIDs []int64
+	var earliestCursorMs int64
+	for _, cursor := range cursors {
+		if consumed[cursor.ID] {
+			continue
+		}
+		newCursorIDs = append(newCursorIDs, cursor.ID)
+		if cursor.EarliestMs > 0 && (earliestCursorMs == 0 || cursor.EarliestMs < earliestCursorMs) {
+			earliestCursorMs = cursor.EarliestMs
+		}
+	}
+	if len(latestRows) > 0 && len(newCursorIDs) == 0 && contributionSnapshotSetsEqual(candidates, latestRows) {
 		return nil
 	}
 	var maxRevision int64
@@ -250,8 +271,8 @@ func contributionRecalculateAccount(tx *gorm.DB, account string, q ContributionQ
 		candidates[i].ScopeFromMs = q.FromMs
 		candidates[i].ScopeToMs = q.ToMs
 		candidates[i].CalculatedAtMs = nowMs
-		candidates[i].PendingReview = false
-		candidates[i].AppliedCursorIDs = nil
+		candidates[i].PendingReview = earliestCursorMs > 0 && candidates[i].ToMs > earliestCursorMs
+		candidates[i].AppliedCursorIDs = contributionUniqueInt64(newCursorIDs)
 		if previous, ok := latestByKey[candidates[i].SegmentKey]; ok {
 			candidates[i].SupersedesID = previous.ID
 		}
@@ -261,6 +282,21 @@ func contributionRecalculateAccount(tx *gorm.DB, account string, q ContributionQ
 		}
 	}
 	return nil
+}
+
+func contributionPendingRecalcCursors(db *gorm.DB, account, exchangeID string) ([]RecalcCursor, error) {
+	var rows []RecalcCursor
+	query := db.Where("status = ?", RecalcStatusPending)
+	if account != "" {
+		query = query.Where("account_key = ?", account)
+	}
+	if exchangeID != "" {
+		query = query.Where("exchange_id = ?", exchangeID)
+	}
+	if err := query.Order("earliest_ms ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func contributionUpsertBoundaryMark(tx *gorm.DB, mark contributionBoundaryMarkRecord) error {

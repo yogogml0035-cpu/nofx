@@ -794,3 +794,162 @@ func countString(values []string, target string) int {
 	}
 	return count
 }
+
+func contributionSnapshotAtRevision(t *testing.T, snapshots []ContributionSnapshot, segmentKey string, revision int64) ContributionSnapshot {
+	t.Helper()
+	for _, snapshot := range snapshots {
+		if snapshot.SegmentKey == segmentKey && snapshot.Revision == revision {
+			return snapshot
+		}
+	}
+	t.Fatalf("snapshot %s revision %d missing: %+v", segmentKey, revision, snapshots)
+	return ContributionSnapshot{}
+}
+
+// AC-12: a late fact publishes a new immutable revision marked pending review
+// from the earliest pending cursor across fill/funding sources. Repeating the
+// calculation without new facts must not create another revision.
+func TestContributionAC12LateFactsPublishPendingRevision(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac12"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+	q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000}
+	first, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4000})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), first.Revision)
+	former := contributionTraderSummary(t, first, "former")
+	require.Len(t, former.Segments, 1)
+	assert.Equal(t, "6", former.Net)
+	assert.False(t, former.PendingReview)
+	assert.True(t, former.Complete)
+
+	// A late funding payment at 1500 plus two pending recalc cursors. The fill
+	// cursor is earlier than the funding cursor, so the global earliest is 1200.
+	fundingCursor, err := st.EvidenceLedger().BeginFundingSync("ex-ac12", account, "USDT", FundingSyncStreamDefault, 4000)
+	require.NoError(t, err)
+	fundingCursor.CursorTimeMs = 2500
+	require.NoError(t, st.GormDB().Save(&fundingCursor).Error)
+	result, err := st.EvidenceLedger().ApplyFundingPage(FundingPage{
+		ExchangeID: "ex-ac12", AccountKey: account, Currency: "USDT",
+		Stream: FundingSyncStreamDefault, Limit: 10, Complete: true, Cursor: fundingCursor,
+		Entries: []RawFundingEntry{{
+			ExchangeID: "ex-ac12", AccountKey: account, Currency: "USDT", FlowID: "late-fee",
+			Contract: "BTC_USDT", RawAmount: "-0.02", Amount: -0.02, Sign: -1,
+			TimeNs: 1500 * int64(1_000_000),
+		}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result.Recalc)
+	fillCursor, err := upsertRecalcCursor(st.GormDB(), "ex-ac12", account, 1200, RecalcReasonLateFill)
+	require.NoError(t, err)
+	require.NotNil(t, fillCursor)
+
+	second, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4500})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), second.Revision)
+	former = contributionTraderSummary(t, second, "former")
+	require.Len(t, former.Segments, 1)
+	assert.Equal(t, "5.98", former.Net)
+	assert.True(t, former.PendingReview)
+	assert.ElementsMatch(t, []int64{fillCursor.ID, result.Recalc.ID}, former.Segments[0].AppliedCursorIDs)
+
+	all, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	firstPeriod := contributionSnapshotAtRevision(t, all, former.Segments[0].SegmentKey, 1)
+	secondPeriod := contributionSnapshotAtRevision(t, all, former.Segments[0].SegmentKey, 2)
+	assert.Equal(t, "6", firstPeriod.Net)
+	assert.False(t, firstPeriod.PendingReview)
+	assert.Equal(t, "5.98", secondPeriod.Net)
+	assert.True(t, secondPeriod.PendingReview)
+	assert.Equal(t, firstPeriod.ID, secondPeriod.SupersedesID)
+	assert.Len(t, all, 4, "two segments across two immutable revisions")
+
+	third, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 5000})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), third.Revision, "unchanged facts and consumed cursors do not publish revision 3")
+	assert.True(t, contributionTraderSummary(t, third, "former").PendingReview)
+	allAgain, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	assert.Len(t, allAgain, 4)
+}
+
+// AC-12 completeness changes with evidence: an explicit funding gap yields an
+// unknown revision; after evidence clears it and a late fact arrives, the next
+// revision becomes complete and remains pending review.
+func TestContributionAC12CompletenessFollowsEvidence(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac12-gap"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "trader", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12g", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12g", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+	cursor, err := st.EvidenceLedger().BeginFundingSync("ex-ac12g", account, "USDT", FundingSyncStreamDefault, 4000)
+	require.NoError(t, err)
+	require.NoError(t, st.EvidenceLedger().RecordFundingGap(
+		"ex-ac12g", account, "USDT", FundingSyncStreamDefault, 1200, 1800, "window_before_retention"))
+	_ = cursor
+
+	q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000}
+	first, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4000})
+	require.NoError(t, err)
+	row := contributionTraderSummary(t, first, "trader")
+	require.Len(t, row.Segments, 1)
+	assert.False(t, row.AmountKnown)
+	assert.False(t, row.Complete)
+	assert.Empty(t, row.Net)
+	assert.Contains(t, contributionAllGapEvidence(first), fmt.Sprintf("funding_cursor:%d", rowCursorID(t, st, account)))
+
+	// Evidence arrives: clear the cursor gap and record a late flow plus its
+	// pending recalculation cursor.
+	require.NoError(t, st.GormDB().Model(&FundingSyncCursor{}).Where("account_key = ?", account).Updates(map[string]interface{}{
+		"status": FundingSyncStatusOK, "amount_unknown": false,
+		"gap_from_ms": 0, "gap_to_ms": 0, "gap_reason": "",
+	}).Error)
+	contributionSeedFunding(t, st, account, "ex-ac12g", "gap-filled", "BTC_USDT", "0.01", FundingSourceLedger, 1500, 2500, 0, "")
+	late, err := upsertRecalcCursor(st.GormDB(), "ex-ac12g", account, 1500, RecalcReasonLateFee)
+	require.NoError(t, err)
+	require.NotNil(t, late)
+
+	second, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4500})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), second.Revision)
+	row = contributionTraderSummary(t, second, "trader")
+	require.Len(t, row.Segments, 1)
+	assert.True(t, row.AmountKnown)
+	assert.True(t, row.Complete)
+	assert.Equal(t, "3.01", row.Net)
+	assert.True(t, row.PendingReview)
+	assert.Equal(t, []int64{late.ID}, row.Segments[0].AppliedCursorIDs)
+
+	all, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	old := contributionSnapshotAtRevision(t, all, row.Segments[0].SegmentKey, 1)
+	assert.False(t, old.Complete)
+	assert.False(t, old.AmountKnown)
+	assert.Empty(t, old.Net)
+}
+
+func rowCursorID(t *testing.T, st *Store, account string) int64 {
+	t.Helper()
+	var cursor FundingSyncCursor
+	require.NoError(t, st.GormDB().Where("account_key = ?", account).First(&cursor).Error)
+	return cursor.ID
+}
