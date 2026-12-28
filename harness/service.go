@@ -511,12 +511,13 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	if err != nil {
 		return StepResult{}, err
 	}
+	bookkeeping := context.WithoutCancel(ctx)
 	switch start {
 	case StepStartReplay:
 		return StepResult{Step: step, Response: step.Result, Replay: true}, nil
 	case StepStartUnknown:
-		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
-		_, _ = s.store.AppendEvent(ctx, Event{
+		_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(bookkeeping, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventStepUnknown,
 			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "state": string(step.State)}),
 		})
@@ -558,9 +559,9 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 				step.Result = nil
 				step.ErrorText = credentialDetectedMarker
 				step.UpdatedAt = s.now().UTC()
-				_ = s.store.UpdateStep(ctx, step)
-				_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
-				_, _ = s.store.AppendEvent(ctx, Event{
+				_ = s.store.UpdateStep(bookkeeping, step)
+				_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
+				_, _ = s.store.AppendEvent(bookkeeping, Event{
 					TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
 					Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": "credential_detected"}),
 				})
@@ -571,7 +572,7 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 			step.ErrorText = ""
 			step.NotAccepted = false
 			step.UpdatedAt = s.now().UTC()
-			if err := s.store.UpdateStep(ctx, step); err != nil {
+			if err := s.store.UpdateStep(bookkeeping, step); err != nil {
 				return StepResult{Step: step}, err
 			}
 			rounds, tools := task.RoundsUsed, task.ToolsUsed
@@ -580,11 +581,11 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 			} else {
 				rounds++
 			}
-			if err := s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, rounds, tools,
+			if err := s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, rounds, tools,
 				task.TokensUsed+responseTokens(resp, req.Request), TaskRunning); err != nil {
 				return StepResult{Step: step}, err
 			}
-			_, _ = s.store.AppendEvent(ctx, Event{
+			_, _ = s.store.AppendEvent(bookkeeping, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepCompleted,
 				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "kind": string(step.Kind), "attempts": step.Attempts}),
 			})
@@ -602,10 +603,10 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 			step.NotAccepted = true
 			step.ErrorText = redactErrorText(callErr)
 			step.UpdatedAt = s.now().UTC()
-			if err := s.store.UpdateStep(ctx, step); err != nil {
+			if err := s.store.UpdateStep(bookkeeping, step); err != nil {
 				return StepResult{Step: step}, err
 			}
-			_, _ = s.store.AppendEvent(ctx, Event{
+			_, _ = s.store.AppendEvent(bookkeeping, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepRetry,
 				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 			})
@@ -613,7 +614,7 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 			step.MarkerAt = s.now().UTC()
 			step.State = StepDispatching
 			step.NotAccepted = false
-			if err := s.store.UpdateStep(ctx, step); err != nil {
+			if err := s.store.UpdateStep(bookkeeping, step); err != nil {
 				return StepResult{Step: step}, err
 			}
 			continue
@@ -623,9 +624,9 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 			step.State = StepUnknown
 			step.ErrorText = redactErrorText(callErr)
 			step.UpdatedAt = s.now().UTC()
-			_ = s.store.UpdateStep(ctx, step)
-			_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
-			_, _ = s.store.AppendEvent(ctx, Event{
+			_ = s.store.UpdateStep(bookkeeping, step)
+			_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+			_, _ = s.store.AppendEvent(bookkeeping, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepUnknown,
 				Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 			})
@@ -635,9 +636,9 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		step.State = StepFailed
 		step.ErrorText = redactErrorText(callErr)
 		step.UpdatedAt = s.now().UTC()
-		_ = s.store.UpdateStep(ctx, step)
-		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
-		_, _ = s.store.AppendEvent(ctx, Event{
+		_ = s.store.UpdateStep(bookkeeping, step)
+		_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskFailed)
+		_, _ = s.store.AppendEvent(bookkeeping, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
 			Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": redactErrorText(callErr)}),
 		})
@@ -678,6 +679,7 @@ func (s *Service) retryForbidden(ctx context.Context, task Task) (TaskStatus, er
 // task keeps its cancel/clear state; deadline and budget exhaustion become
 // interrupted. The latest task is reloaded so consumed budget is preserved.
 func (s *Service) stopBeforeRetry(ctx context.Context, task Task, step Step, callErr error, status TaskStatus, reason error) (StepResult, error) {
+	bookkeeping := context.WithoutCancel(ctx)
 	step.State = StepFailed
 	step.NotAccepted = true
 	step.ErrorText = redactErrorText(callErr)
@@ -685,16 +687,16 @@ func (s *Service) stopBeforeRetry(ctx context.Context, task Task, step Step, cal
 		step.ErrorText = strings.TrimSpace(step.ErrorText + "; retry stopped: " + redactErrorText(reason))
 	}
 	step.UpdatedAt = s.now().UTC()
-	if err := s.store.UpdateStep(ctx, step); err != nil {
+	if err := s.store.UpdateStep(bookkeeping, step); err != nil {
 		return StepResult{Step: step}, err
 	}
-	if latest, err := s.store.GetTask(ctx, task.ID); err == nil {
+	if latest, err := s.store.GetTask(bookkeeping, task.ID); err == nil {
 		task = latest
 	}
 	if status != "" {
-		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, status)
+		_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, status)
 	}
-	_, _ = s.store.AppendEvent(ctx, Event{
+	_, _ = s.store.AppendEvent(bookkeeping, Event{
 		TaskID: task.ID, Attempt: task.Attempt, Type: EventStepFailed,
 		Payload: mustJSON(map[string]any{"step_no": step.StepNo, "attempt": step.Attempts, "reason": step.ErrorText}),
 	})
