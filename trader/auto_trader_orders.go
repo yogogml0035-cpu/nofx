@@ -200,17 +200,70 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 		return err
 	}
 
+	// The protection update is one execution intent. The adapter persists the
+	// cancel-old -> place-new stages against the same intent family.
+	var intentID, replacementID, lifecycleID string
+	var lifecycleRevision int64
+	if at.store != nil && at.AccountKey() != "" {
+		accountKey := at.AccountKey()
+		var epoch int64
+		if grant, grantErr := at.store.AccountExecution().Get(accountKey); grantErr == nil && grant != nil {
+			epoch = grant.Epoch
+		}
+		if lifecycle, lcErr := at.store.PositionManagement().OpenLifecycleByKey(accountKey, posSymbol, side); lcErr == nil && lifecycle != nil {
+			lifecycleID, lifecycleRevision = lifecycle.ID, lifecycle.Revision
+		}
+		actionID := fmt.Sprintf("run%d:cycle%d:protection:%s:%s:%s", at.RunBatchID(), at.cycleNumber, kind, posSymbol, side)
+		intent, _, prepErr := at.store.ExecutionIntent().Prepare(&store.ExecutionIntent{
+			AccountKey: accountKey, ActionID: actionID, Cause: store.IntentCauseProtectionReplacement,
+			UserID: at.userID, TraderID: at.id, RunID: at.RunBatchID(), Epoch: epoch,
+			StrategyVersion: at.AdoptedStrategy().Version, ModelRevision: at.ModelRevision(),
+			Symbol: posSymbol, Side: side, Action: "update_protection",
+			LifecycleID: lifecycleID, LifecycleRevision: lifecycleRevision,
+			AuthorizationMode: store.IntentAuthAutonomous, RiskBounded: true,
+			ExpectedPosition: posSymbol + "/" + side,
+		})
+		if prepErr == nil {
+			intentID = intent.ID
+			replacementID = "pr-" + intent.ID
+			_, _ = at.store.ProtectionReplacement().CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
+				ID: replacementID, IntentID: intent.ID, AccountKey: accountKey, TraderID: at.id,
+				LifecycleID: lifecycleID, LifecycleRevision: lifecycleRevision,
+				Symbol: posSymbol, Side: side, Kind: string(kind), Stage: store.ProtectionStagePlanned,
+				TargetPrice: newPrice,
+			})
+		}
+	}
+
 	requestedAt := time.Now().UTC()
 	at.beginProtectionMutation(posSymbol, side)
 	result, err := manager.UpdateProtection(types.ProtectionUpdateRequest{
-		Symbol:         posSymbol,
-		Side:           side,
-		Kind:           kind,
-		Price:          newPrice,
-		Principal:      account.Principal,
-		MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
+		Symbol:            posSymbol,
+		Side:              side,
+		Kind:              kind,
+		Price:             newPrice,
+		Principal:         account.Principal,
+		MaxLossPercent:    kernel.MaxLossPercentOfPrincipal,
+		ReplacementID:     replacementID,
+		IntentID:          intentID,
+		AccountKey:        at.AccountKey(),
+		TraderID:          at.id,
+		LifecycleID:       lifecycleID,
+		LifecycleRevision: lifecycleRevision,
 	})
 	at.endProtectionMutation(posSymbol, side)
+	if intentID != "" {
+		switch {
+		case err != nil && isUnknownProtectionOutcome(err):
+			_ = at.store.ExecutionIntent().MarkPendingVerification(intentID, result.EffectiveOrderID, err.Error())
+		case err != nil:
+			_ = at.store.ExecutionIntent().MarkFailed(intentID, err.Error())
+		case result.Status == "applied" || result.Status == "unchanged":
+			_ = at.store.ExecutionIntent().MarkConfirmed(intentID, result.EffectiveOrderID)
+		default:
+			_ = at.store.ExecutionIntent().MarkFailed(intentID, "protection update returned "+result.Status)
+		}
+	}
 
 	// 每次保护动作都记录请求值、结果、错误、旧/新生效值与确认来源（Item #31 / A4），
 	// 写入决策动作与仓位记录，下一轮 prompt 读取同一份结果。
@@ -535,15 +588,9 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 	if err := at.ensureRunningBeforeOrder(); err != nil {
 		return err
 	}
-	if side == "SHORT" {
-		result, err = opener.OpenShortProtected(req)
-	} else {
-		result, err = opener.OpenLongProtected(req)
-	}
+	result, err = at.dispatchProtectedOpen(opener, req, side, decision)
 	if err != nil {
-		// 请求可能超时但订单已成交（或部分成交）：仓位此刻没有核对过保护。
-		// prepareOpen 已保证这个合约上原先没有仓位，所以现在出现的仓位一定来自这次下单——立即平掉。
-		return at.closePositionOpenedByFailedOpen(decision.Symbol, err)
+		return err
 	}
 
 	// 成交即登记归属：Gate 的持仓记录要等 OrderSync 落库，这段时间模型仍必须看得到、管得了这个仓位
@@ -598,6 +645,73 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 	}
 
 	return nil
+}
+
+// dispatchProtectedOpen sends one protected open through the durable execution
+// intent. The adapter is called at most once per (account, action) key. A
+// timeout leaves the intent pending verification and never blind-closes the
+// position that happens to be visible afterwards.
+func (at *AutoTrader) dispatchProtectedOpen(opener types.ProtectedOpener, req types.ProtectedOpenRequest, side string, decision *kernel.Decision) (types.ProtectedOpenResult, error) {
+	var result types.ProtectedOpenResult
+	send := func(_ context.Context, _ *store.ExecutionIntent) (DispatchSendResult, error) {
+		var err error
+		if side == "SHORT" {
+			result, err = opener.OpenShortProtected(req)
+		} else {
+			result, err = opener.OpenLongProtected(req)
+		}
+		if err != nil {
+			return DispatchSendResult{ExchangeOrderID: result.OrderID, UnknownOutcome: isUnknownProtectionOutcome(err)}, err
+		}
+		return DispatchSendResult{ExchangeOrderID: result.OrderID, Accepted: true}, nil
+	}
+
+	if at.store == nil || at.AccountKey() == "" {
+		_, err := send(context.Background(), nil)
+		if err != nil && isUnknownProtectionOutcome(err) {
+			return result, at.reconcileUnknownOpenOutcome(decision.Symbol, side, err, "")
+		}
+		return result, err
+	}
+	grant, err := at.store.AccountExecution().Get(at.AccountKey())
+	if err != nil || grant == nil {
+		_, err := send(context.Background(), nil)
+		if err != nil && isUnknownProtectionOutcome(err) {
+			return result, at.reconcileUnknownOpenOutcome(decision.Symbol, side, err, "")
+		}
+		return result, err
+	}
+	actionID := fmt.Sprintf("run%d:cycle%d:%s:%s:%s", at.RunBatchID(), at.cycleNumber, "open", decision.Symbol, side)
+	outcome, err := DefaultExecutionCoordinator().Dispatch(context.Background(), IntentDispatchRequest{
+		Store:             at.store,
+		AccountKey:        at.AccountKey(),
+		ActionID:          actionID,
+		Cause:             store.IntentCauseAutoDecision,
+		UserID:            at.userID,
+		TraderID:          at.id,
+		RunID:             at.RunBatchID(),
+		Epoch:             grant.Epoch,
+		StrategyVersion:   at.AdoptedStrategy().Version,
+		ModelRevision:     at.ModelRevision(),
+		Symbol:            decision.Symbol,
+		Side:              side,
+		Action:            "open_" + strings.ToLower(side),
+		AuthorizationMode: store.IntentAuthAutonomous,
+		Quantity:          req.NotionalUSD,
+		RiskBounded:       true,
+		ExpectedPosition:  decision.Symbol + "/" + side,
+	}, send)
+	if err != nil {
+		if errors.Is(err, store.ErrIntentPendingVerification) {
+			intentID := ""
+			if outcome.Intent != nil {
+				intentID = outcome.Intent.ID
+			}
+			return result, at.reconcileUnknownOpenOutcome(decision.Symbol, side, err, intentID)
+		}
+		return result, err
+	}
+	return result, nil
 }
 
 // recordOrderID 把适配器返回的订单 ID 落库。适配器以字符串返回（Gate 十进制字符串），

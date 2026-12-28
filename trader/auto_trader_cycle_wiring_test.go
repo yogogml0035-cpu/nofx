@@ -149,8 +149,8 @@ func TestOpenRegistersSelfOpenedAndContextForgetsIt(t *testing.T) {
 	assert.False(t, at.isSelfOpened("DOGE_USDT", "long"))
 }
 
-// 开仓请求报错后交易所上出现了仓位：立即平掉
-func TestOpenErrorTriggersEmergencyClose(t *testing.T) {
+// AC-04/AC-07: an open timeout never blind-closes the position that appears.
+func TestOpenErrorDoesNotBlindClose(t *testing.T) {
 	stub := &ownershipStub{
 		openErr:              errTestRequestTimeout,
 		positionsOnOpenError: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 2)},
@@ -162,7 +162,8 @@ func TestOpenErrorTriggersEmergencyClose(t *testing.T) {
 	err := at.executeDecisionWithRecord(decision, actionRecord)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "timed out")
-	assert.Equal(t, []string{"DOGE_USDT"}, stub.closeLongs)
+	assert.Empty(t, stub.closeLongs, "an unproven position must not be closed")
+	assert.Empty(t, stub.closeShorts)
 }
 
 var (
