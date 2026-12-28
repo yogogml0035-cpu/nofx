@@ -851,6 +851,51 @@ func TestUHTA24AC07ManualInterventionInvalidatesOldAuthorization(t *testing.T) {
 	})
 }
 
+// AC-08: one stable operation id links the proposal result to the durable
+// execution intent, submitted order, and attached protection identifiers.
+// Retrying the confirm returns the same id without another exchange write.
+func TestUHTA24AC08OperationIDLinksIntentOrderAndProtection(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-link", "458", 1000)
+	adapter.mu.Lock()
+	adapter.openOrderID = "open-link-77"
+	adapter.protectionAfterOp = &types.PositionProtection{
+		Status: types.ProtectionStatusBothActive, Known: true, CoverageValid: true,
+		StopLoss: 0.9, TakeProfit: 1.2,
+		StopLossOrderID: "sl-901", TakeProfitOrderID: "tp-902",
+	}
+	adapter.mu.Unlock()
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-link","symbol":"BTCUSDT","quantity":0.01,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	require.NotEmpty(t, res.OperationID)
+	assert.Equal(t, res.OperationID, res.Result["operation_id"])
+	assert.Equal(t, "open-link-77", res.Result["order_id"])
+	protection, ok := res.Result["protection"].(map[string]any)
+	require.True(t, ok, "result must carry a structured protection link: %+v", res.Result)
+	assert.Equal(t, "sl-901", protection["stop_loss_order_id"])
+	assert.Equal(t, "tp-902", protection["take_profit_order_id"])
+
+	exRow, err := env.store.Exchange().GetByID("user-a", "ex-link")
+	require.NoError(t, err)
+	intent, err := env.store.ExecutionIntent().GetByAccountAction(exRow.AccountKey, res.OperationID)
+	require.NoError(t, err)
+	require.NotNil(t, intent)
+	assert.Equal(t, res.OperationID, intent.ID)
+	assert.Equal(t, res.OperationID, intent.ActionID)
+	assert.Equal(t, "open-link-77", intent.ExchangeOrderID)
+
+	again, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.True(t, again.AlreadyProcessed)
+	assert.Equal(t, res.OperationID, again.OperationID)
+	assert.Equal(t, res.Result["order_id"], again.Result["order_id"])
+	open, _, _, _, _, _ := adapter.counts()
+	assert.Equal(t, 1, open, "operation id retry must not submit a second order")
+}
+
 func jsonUnmarshalString(raw string, target any) error {
 	return json.Unmarshal([]byte(raw), target)
 }

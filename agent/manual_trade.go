@@ -1198,7 +1198,8 @@ func (e *manualTradeExecutor) storedResult(ctx context.Context, uid string, row 
 func (e *manualTradeExecutor) resultFromIntent(row *store.ActionProposal, spec manualTradeSpec, intent *store.ExecutionIntent, capture *manualSendCapture, cause error) store.ProposalResult {
 	opID := manualOperationID(row.ID)
 	payload := map[string]any{
-		"exchange_id": spec.ExchangeID, "account_key": spec.AccountKey,
+		"operation_id": opID,
+		"exchange_id":  spec.ExchangeID, "account_key": spec.AccountKey,
 		"action": spec.Action, "symbol": canonical.Symbol(spec.Symbol),
 		"side":     strings.ToLower(manualSpecSide(spec)),
 		"quantity": spec.Quantity, "estimated_notional": spec.EstimatedNotional,
@@ -1370,18 +1371,28 @@ func (a *Agent) recordManualPostSendOutcome(ctx context.Context, uid string, spe
 			if protection, err := manager.PositionProtection(spec.Symbol, side); err == nil {
 				payload["protection_status"] = string(protection.Status)
 				payload["protection_known"] = protection.Known
+				protectionView := map[string]any{
+					"status":         string(protection.Status),
+					"known":          protection.Known,
+					"coverage_valid": protection.CoverageValid,
+				}
 				if protection.StopLoss > 0 {
 					payload["stop_loss"] = protection.StopLoss
+					protectionView["stop_loss"] = protection.StopLoss
 				}
 				if protection.TakeProfit > 0 {
 					payload["take_profit"] = protection.TakeProfit
+					protectionView["take_profit"] = protection.TakeProfit
 				}
 				if protection.StopLossOrderID != "" {
 					payload["stop_loss_order_id"] = protection.StopLossOrderID
+					protectionView["stop_loss_order_id"] = protection.StopLossOrderID
 				}
 				if protection.TakeProfitOrderID != "" {
 					payload["take_profit_order_id"] = protection.TakeProfitOrderID
+					protectionView["take_profit_order_id"] = protection.TakeProfitOrderID
 				}
+				payload["protection"] = protectionView
 			}
 		}
 		return
