@@ -154,10 +154,6 @@ type GridMarginAuthorization struct {
 // affect. Any manual-only, unowned, conflicting or unreadable responsibility
 // yields analysis-only with zero settings writes.
 func (at *AutoTrader) AuthorizeGridMarginSettings(symbol string, isCross bool, leverage int) GridMarginAuthorization {
-	return at.authorizeGridMarginSettings(symbol, isCross, leverage, true)
-}
-
-func (at *AutoTrader) authorizeGridMarginSettings(symbol string, isCross bool, leverage int, settingsWrite bool) GridMarginAuthorization {
 	auth := GridMarginAuthorization{
 		RequestedLeverage: leverage, RequestedCrossMargin: isCross,
 	}
@@ -193,11 +189,18 @@ func (at *AutoTrader) authorizeGridMarginSettings(symbol string, isCross bool, l
 	}
 
 	ownOrders := make(map[string]store.GridExecutionAction)
+	actionStagesByIntent := make(map[string]string)
 	actions, err := at.store.Grid().ListGridExecutionActions(accountKey, at.id, 0)
 	if err != nil {
 		addReason("grid action ownership read failed: %v", err)
 	} else {
 		for _, action := range actions {
+			if action.OperationID != "" {
+				actionStagesByIntent[action.OperationID] = action.Stage
+			}
+			if action.IntentID != "" {
+				actionStagesByIntent[action.IntentID] = action.Stage
+			}
 			if action.ExchangeOrderID == "" {
 				continue
 			}
@@ -269,11 +272,13 @@ func (at *AutoTrader) authorizeGridMarginSettings(symbol string, isCross bool, l
 		addReason("open orders are unreadable: %v", err)
 		openOrders = nil
 	}
+	visibleOwnOrders := make(map[string]bool)
 	for _, order := range openOrders {
 		if positionSymbolKey(order.Symbol) != positionSymbolKey(symbol) {
 			continue
 		}
 		if _, owned := ownOrders[order.OrderID]; owned {
+			visibleOwnOrders[order.OrderID] = true
 			auth.OwnOpenOrders++
 			continue
 		}
@@ -304,10 +309,16 @@ func (at *AutoTrader) authorizeGridMarginSettings(symbol string, isCross bool, l
 				auth.UnresolvedIntents++
 				addReason("in-flight intent %s for %s is unresolved", intent.ID, symbol)
 			case store.IntentStageSent:
-				if settingsWrite || intent.TraderID != at.id || intent.Cause != gridIntentCause {
-					auth.UnresolvedIntents++
-					addReason("in-flight intent %s for %s is unresolved", intent.ID, symbol)
+				if intent.ExchangeOrderID != "" && visibleOwnOrders[intent.ExchangeOrderID] {
+					continue
 				}
+				switch actionStagesByIntent[intent.ID] {
+				case store.GridStageFilled, store.GridStageCancelled,
+					store.GridStageRejected, store.GridStageFailed:
+					continue
+				}
+				auth.UnresolvedIntents++
+				addReason("in-flight intent %s for %s is unresolved", intent.ID, symbol)
 			}
 		}
 	}
@@ -393,7 +404,7 @@ func (at *AutoTrader) planGridCellOrder(d *kernel.Decision, side string) (gridCe
 	if err := at.gridCapabilityError(true); err != nil {
 		return gridCellOrderPlan{}, err
 	}
-	auth := at.authorizeGridMarginSettings(cfg.Symbol, at.config.IsCrossMargin, cfg.Leverage, false)
+	auth := at.AuthorizeGridMarginSettings(cfg.Symbol, at.config.IsCrossMargin, cfg.Leverage)
 	if !auth.Allowed {
 		return gridCellOrderPlan{}, fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
 	}
