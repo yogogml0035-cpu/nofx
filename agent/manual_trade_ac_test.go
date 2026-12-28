@@ -962,6 +962,33 @@ func TestUHTA24AC11ProtectedOpenTimeoutNeverClosesIndependentSameSidePosition(t 
 	assert.GreaterOrEqual(t, verification["matching_positions"], 1)
 }
 
+// AC-12: no implicit route to the sorted first running trader. Multiple
+// accounts still require clarification, and an explicit account stays bound to
+// that account even when another account has a running trader.
+func TestUHTA24AC12NoFirstRunningTraderFallback(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	exA := env.createExchange(t, "user-a", "ex-first-runner", "461", 5000)
+	exB := env.createExchange(t, "user-a", "ex-explicit", "462", 1000)
+	env.createRunningTrader(t, "user-a", "trader-first", "ex-first-runner", 8, true)
+
+	raw := uhta24CallExecuteTrade(t, env.agent, uhta24TradeCtx(), "user-a",
+		`{"action":"open_long","symbol":"BTCUSDT","quantity":0.01,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+	assert.Contains(t, raw, "account_clarification_required", "a running trader must not choose the account")
+	aOpen, _, _, _, _, _ := exA.counts()
+	bOpen, _, _, _, _, _ := exB.counts()
+	assert.Zero(t, aOpen+bOpen)
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-explicit","symbol":"BTCUSDT","quantity":0.01,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, store.IntentStageSent, res.Stage)
+	aOpen, _, _, _, _, _ = exA.counts()
+	bOpen, _, _, _, _, _ = exB.counts()
+	assert.Zero(t, aOpen, "manual trade must not be redirected to the running trader's account")
+	assert.Equal(t, 1, bOpen, "the explicit account must be the only exchange write")
+}
+
 func jsonUnmarshalString(raw string, target any) error {
 	return json.Unmarshal([]byte(raw), target)
 }
