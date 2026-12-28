@@ -3,9 +3,53 @@ import type {
   TraderConfigData,
   CreateTraderRequest,
   TraderRuntimeState,
+  StartContextResponse,
+  StartConfirmRequest,
+  StartTraderResponse,
+  PositionManagementRequest,
+  PositionManagementResponse,
+  StateChangedInfo,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
 import { ApiError } from '../httpClient'
+
+export function isStateChangedError(err: unknown): StateChangedInfo | null {
+  if (!err || typeof err !== 'object') return null
+  const e = err as {
+    statusCode?: number
+    errorKey?: string
+    message?: string
+    details?: Record<string, unknown>
+  }
+  const code = e.details?.code
+  if (
+    e.statusCode === 409 &&
+    (code === 'STATE_CHANGED' ||
+      e.errorKey === 'STATE_CHANGED' ||
+      typeof e.details?.reason === 'string')
+  ) {
+    return {
+      reason:
+        typeof e.details?.reason === 'string' && e.details.reason
+          ? e.details.reason
+          : 'state_changed',
+      contextId:
+        typeof e.details?.context_id === 'string'
+          ? e.details.context_id
+          : undefined,
+      message: e.message || 'State changed',
+    }
+  }
+  return null
+}
+
+export function newClientRequestId(prefix = 'req'): string {
+  const random =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return `${prefix}-${random}`
+}
 
 function throwApiError(
   message: string,
@@ -48,18 +92,62 @@ export const traderApi = {
     if (!result.success) throw new Error('Failed to delete trader')
   },
 
+  async getStartContext(
+    traderId: string,
+    silent?: boolean
+  ): Promise<StartContextResponse> {
+    const result = await httpClient.request<StartContextResponse>(
+      `${API_BASE}/traders/${traderId}/start-context`,
+      { silent }
+    )
+    if (!result.success) {
+      throwApiError(
+        result.message || 'Failed to fetch start context',
+        result.errorKey,
+        result.errorParams,
+        result.statusCode,
+        result.details
+      )
+    }
+    return result.data!
+  },
+
   async startTrader(
-    traderId: string
-  ): Promise<TraderRuntimeState & { message?: string; warnings?: string[] }> {
-    const result = await httpClient.post<
-      TraderRuntimeState & { message?: string; warnings?: string[] }
-    >(`${API_BASE}/traders/${traderId}/start`)
+    traderId: string,
+    confirm?: StartConfirmRequest
+  ): Promise<StartTraderResponse> {
+    const result = await httpClient.post<StartTraderResponse>(
+      `${API_BASE}/traders/${traderId}/start`,
+      confirm
+    )
     if (!result.success) {
       throwApiError(
         result.message || 'Failed to start trader',
         result.errorKey,
         result.errorParams,
-        result.statusCode
+        result.statusCode,
+        result.details
+      )
+    }
+    return result.data!
+  },
+
+  async updatePositionManagement(
+    traderId: string,
+    lifecycleId: string,
+    request: PositionManagementRequest
+  ): Promise<PositionManagementResponse> {
+    const result = await httpClient.post<PositionManagementResponse>(
+      `${API_BASE}/traders/${traderId}/positions/${encodeURIComponent(lifecycleId)}/management`,
+      request
+    )
+    if (!result.success) {
+      throwApiError(
+        result.message || 'Failed to update position management',
+        result.errorKey,
+        result.errorParams,
+        result.statusCode,
+        result.details
       )
     }
     return result.data!

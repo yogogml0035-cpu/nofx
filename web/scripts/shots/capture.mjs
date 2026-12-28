@@ -136,6 +136,26 @@ const PAGES = [
     expected: '/settings',
     action: 'add-exchange',
   },
+  {
+    key: 'handover-modal',
+    path: '/traders',
+    auth: 'user',
+    expected: '/traders',
+    action: 'open-handover-modal',
+  },
+  {
+    key: 'workspace-positions',
+    path: '/workspace',
+    auth: 'user',
+    expected: '/workspace',
+  },
+  {
+    key: 'workspace-notouch-modal',
+    path: '/workspace',
+    auth: 'user',
+    expected: '/workspace',
+    action: 'open-notouch-modal',
+  },
 ]
 
 const FIXTURE_ROUTES = [
@@ -153,6 +173,13 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/my-traders', 'traders.json'],
   ['GET', '/api/traders', 'traders.json'],
   ['GET', '/api/workspace/summary', 'workspace/summary.json'],
+  ['GET', /^\/api\/traders\/[^/]+\/start-context$/, 'start-context.json'],
+  ['POST', /^\/api\/traders\/[^/]+\/start$/, 'start-confirm.json'],
+  [
+    'POST',
+    /^\/api\/traders\/[^/]+\/positions\/[^/]+\/management$/,
+    'position-management.json',
+  ],
   ['GET', /^\/api\/traders\/[^/]+\/config$/, 'trader-config.json'],
   ['GET', /^\/api\/traders\/[^/]+\/public-config$/, 'trader-config.json'],
   ['GET', /^\/api\/traders\/[^/]+\/grid-risk$/, 'grid-risk.json'],
@@ -327,6 +354,28 @@ const ACTIONS = {
   async 'add-exchange'(page) {
     await clickTab(page, /Exchanges|交易所/i)
     return clickIfEnabled(page, /Add Exchange|添加交易所/i)
+  },
+  async 'open-handover-modal'(page) {
+    const startBtn = page.getByRole('button', { name: /^(Start|启动)$/i }).first()
+    await startBtn.waitFor({ state: 'visible', timeout: 5000 })
+    await startBtn.click()
+    await page.getByTestId('start-handover-modal').waitFor({
+      state: 'visible',
+      timeout: 5000,
+    })
+    return null
+  },
+  async 'open-notouch-modal'(page) {
+    const btn = page
+      .getByRole('button', { name: /^(No-touch|限时禁动)$/i })
+      .first()
+    await btn.waitFor({ state: 'visible', timeout: 5000 })
+    await btn.click()
+    await page.getByTestId('notouch-dialog').waitFor({
+      state: 'visible',
+      timeout: 5000,
+    })
+    return null
   },
 }
 

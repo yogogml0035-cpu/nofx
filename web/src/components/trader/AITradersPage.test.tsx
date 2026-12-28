@@ -34,6 +34,7 @@ vi.mock('sonner', () => ({
 vi.mock('../../lib/api', () => ({
   api: {
     getTraders: vi.fn(),
+    getStartContext: vi.fn(),
     stopTrader: vi.fn(),
     startTrader: vi.fn(),
     getModelConfigs: vi.fn(),
@@ -94,6 +95,33 @@ beforeEach(() => {
   vi.clearAllMocks()
   h.language = 'zh'
   h.trader = runningTrader
+  vi.mocked(api.getStartContext).mockResolvedValue({
+    trader_id: 'trader-1',
+    context_id: 'ctx-empty',
+    request_id: 'req-empty',
+    created_at: Date.now(),
+    expires_at: Date.now() + 60_000,
+    valid_for_seconds: 60,
+    strategy: { id: 'strat-1', version: 1 },
+    positions: [],
+    risk: {
+      exposure_known: true,
+      add_risk_allowed: true,
+      position_notional: 0,
+      pending_worst_case_notional: 0,
+      total_notional: 0,
+      by_symbol: {},
+    },
+    decisions_required: false,
+    account: {
+      account_key: 'gate:1',
+      exposure_known: true,
+      position_notional: 0,
+      pending_worst_case_notional: 0,
+      total_notional: 0,
+      by_symbol: {},
+    },
+  })
   vi.mocked(api.getModelConfigs).mockResolvedValue([])
   vi.mocked(api.getExchangeConfigs).mockResolvedValue([])
   vi.mocked(api.getSupportedModels).mockResolvedValue([])
@@ -250,10 +278,111 @@ describe('AITradersPage trader toggle feedback', () => {
     expect(stopButton).toHaveAttribute('aria-busy', 'true')
 
     fireEvent.click(stopButton)
-    expect(api.startTrader).toHaveBeenCalledTimes(1)
+    expect(api.getStartContext).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(api.startTrader).toHaveBeenCalledTimes(1))
 
     resolveStart?.()
     await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('已启动'))
+  })
+})
+
+describe('AITradersPage handover modal entry', () => {
+  it('opens StartHandoverModal when start-context reports positions, cancel sends zero start requests, confirm sends context_id and decisions', async () => {
+    h.trader = { ...runningTrader, is_running: false }
+    vi.mocked(api.getStartContext).mockResolvedValue({
+      trader_id: 'trader-1',
+      context_id: 'ctx-pos-1',
+      request_id: 'req-pos-1',
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+      valid_for_seconds: 60,
+      strategy: { id: 'strat-1', version: 2 },
+      positions: [
+        {
+          lifecycle_id: 'lc-eth-1',
+          symbol: 'ETHUSDT',
+          contract: 'ETHUSDT',
+          side: 'long',
+          quantity: 1,
+          entry_price: 3000,
+          mark_price: 3050,
+          mark_time: Date.now(),
+          origin: 'external',
+          protection: {
+            status: 'sl_only',
+            stop_loss: 2800,
+            take_profit: 0,
+            coverage_valid: true,
+            readable: true,
+          },
+          pending_orders: [],
+          permissions: { visible: true, manage: true, add_risk: true },
+          restriction: { type: '', until: 0, active: false },
+          handover: {
+            candidate: true,
+            default: 'take_over',
+            choices: ['take_over', 'manual_only', 'close'],
+          },
+          exposure_known: true,
+          conflict_pending: false,
+          worst_case_exposure: 3050,
+        },
+      ],
+      risk: {
+        exposure_known: true,
+        add_risk_allowed: true,
+        position_notional: 3050,
+        pending_worst_case_notional: 0,
+        total_notional: 3050,
+        by_symbol: { ETHUSDT: 3050 },
+      },
+      decisions_required: true,
+      account: {
+        account_key: 'gate:1',
+        exposure_known: true,
+        position_notional: 3050,
+        pending_worst_case_notional: 0,
+        total_notional: 3050,
+        by_symbol: { ETHUSDT: 3050 },
+      },
+    })
+    vi.mocked(api.startTrader).mockResolvedValue({
+      desired_state: 'running',
+      runtime_status: 'running',
+      reason: '',
+      run_id: 2,
+      is_running: true,
+      handover: { taken_over: ['lc-eth-1'] },
+    })
+
+    render(<AITradersPage />)
+    fireEvent.click(await screen.findByRole('button', { name: '启动' }))
+    expect(await screen.findByTestId('start-handover-modal')).toBeInTheDocument()
+
+    // Cancel sends zero POST /start calls.
+    const cancelBtns = screen.getAllByRole('button', { name: '取消' })
+    fireEvent.click(cancelBtns[cancelBtns.length - 1])
+    expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+    expect(api.startTrader).not.toHaveBeenCalled()
+
+    // Reopen and confirm.
+    fireEvent.click(screen.getByRole('button', { name: '启动' }))
+    expect(await screen.findByTestId('start-handover-modal')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确认并启动' }))
+
+    await waitFor(() => expect(api.startTrader).toHaveBeenCalledTimes(1))
+    expect(api.startTrader).toHaveBeenCalledWith(
+      'trader-1',
+      expect.objectContaining({
+        context_id: 'ctx-pos-1',
+        decisions: [{ lifecycle_id: 'lc-eth-1', choice: 'take_over' }],
+      })
+    )
+    await waitFor(() =>
+      expect(h.toastSuccess).toHaveBeenCalledWith(
+        expect.stringContaining('已接管：1')
+      )
+    )
   })
 })
 

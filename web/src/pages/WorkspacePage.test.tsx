@@ -63,10 +63,12 @@ vi.mock('../lib/api', () => ({
     getStatus: vi.fn(),
     getAccount: vi.fn(),
     getPositions: vi.fn(),
+    getStartContext: vi.fn(),
     getLatestDecisions: vi.fn(),
     startTrader: vi.fn(),
     stopTrader: vi.fn(),
     closePosition: vi.fn(),
+    updatePositionManagement: vi.fn(),
     getTraderConfig: vi.fn(),
     createTrader: vi.fn(),
     updateTrader: vi.fn(),
@@ -406,6 +408,33 @@ beforeEach(() => {
   vi.mocked(api.getStatus).mockResolvedValue(sampleStatus)
   vi.mocked(api.getAccount).mockResolvedValue(sampleAccount)
   vi.mocked(api.getPositions).mockResolvedValue(samplePositions)
+  vi.mocked(api.getStartContext).mockResolvedValue({
+    trader_id: 'running-2222',
+    context_id: 'ctx-empty',
+    request_id: 'req-empty',
+    created_at: Date.now(),
+    expires_at: Date.now() + 60_000,
+    valid_for_seconds: 60,
+    strategy: { id: 'strat-1', version: 1 },
+    positions: [],
+    risk: {
+      exposure_known: true,
+      add_risk_allowed: true,
+      position_notional: 0,
+      pending_worst_case_notional: 0,
+      total_notional: 0,
+      by_symbol: {},
+    },
+    decisions_required: false,
+    account: {
+      account_key: 'gate:1',
+      exposure_known: true,
+      position_notional: 0,
+      pending_worst_case_notional: 0,
+      total_notional: 0,
+      by_symbol: {},
+    },
+  })
   vi.mocked(api.getLatestDecisions).mockResolvedValue(sampleDecisions)
 })
 
@@ -847,7 +876,8 @@ describe('WorkspacePage safe start/stop controls', () => {
     fireEvent.click(startBtn)
     fireEvent.click(startBtn)
 
-    expect(api.startTrader).toHaveBeenCalledTimes(1)
+    expect(api.getStartContext).toHaveBeenCalledWith('stopped-1111')
+    await waitFor(() => expect(api.startTrader).toHaveBeenCalledTimes(1))
     expect(api.startTrader).toHaveBeenCalledWith('stopped-1111')
 
     resolveStart?.()
@@ -892,6 +922,81 @@ describe('WorkspacePage safe start/stop controls', () => {
         'LONG'
       )
     )
+  })
+
+  it('opens StartHandoverModal with add_protection pre-selected from Positions tab and warns when trader is running', async () => {
+    vi.mocked(api.getStartContext).mockResolvedValue({
+      trader_id: 'running-2222',
+      context_id: 'ctx-add-prot',
+      request_id: 'req-add-prot',
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+      valid_for_seconds: 60,
+      strategy: { id: 'strat-1', version: 2 },
+      positions: [
+        {
+          lifecycle_id: 'lc-btc-running',
+          symbol: 'BTCUSDT',
+          contract: 'BTCUSDT',
+          side: 'long',
+          quantity: 0.05,
+          entry_price: 96000,
+          mark_price: 96500,
+          mark_time: Date.now(),
+          origin: 'external',
+          protection: {
+            status: 'tp_only',
+            stop_loss: 0,
+            take_profit: 101000,
+            coverage_valid: false,
+            readable: true,
+            reason: 'missing stop',
+          },
+          pending_orders: [],
+          permissions: { visible: true, manage: false, add_risk: true },
+          restriction: { type: '', until: 0, active: false },
+          handover: {
+            candidate: true,
+            default: '',
+            choices: ['add_protection', 'close', 'manual_only'],
+          },
+          exposure_known: true,
+          conflict_pending: false,
+          worst_case_exposure: 4825,
+        },
+      ],
+      risk: {
+        exposure_known: true,
+        add_risk_allowed: true,
+        position_notional: 4825,
+        pending_worst_case_notional: 0,
+        total_notional: 4825,
+        by_symbol: { BTCUSDT: 4825 },
+      },
+      decisions_required: true,
+      account: {
+        account_key: 'gate:1',
+        exposure_known: true,
+        position_notional: 4825,
+        pending_worst_case_notional: 0,
+        total_notional: 4825,
+        by_symbol: { BTCUSDT: 4825 },
+      },
+    })
+
+    renderWorkspace()
+    const addProtBtn = await screen.findByRole('button', {
+      name: /^Add protection$/i,
+    })
+    fireEvent.click(addProtBtn)
+
+    const modal = await screen.findByTestId('start-handover-modal')
+    expect(modal).toHaveTextContent(/already running/i)
+    const cancelButtons = within(modal).getAllByRole('button', {
+      name: /^Cancel$/i,
+    })
+    fireEvent.click(cancelButtons[cancelButtons.length - 1])
+    expect(api.startTrader).not.toHaveBeenCalled()
   })
 
   it('opens real WorkspaceCopilotPanel on Ask NOFXi with focus context and revalidates workspace SWR on proposal confirm', async () => {

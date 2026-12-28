@@ -21,6 +21,7 @@ import type {
   DecisionRecord,
   Exchange,
   Position,
+  StartContextResponse,
   SystemStatus,
   WorkspaceTraderSummary,
 } from '../../types'
@@ -50,6 +51,7 @@ interface WorkspaceTraderViewProps {
   accountFailed?: boolean
   positions?: Position[]
   positionsFailed?: boolean
+  startContext?: StartContextResponse | null
   decisions?: DecisionRecord[]
   decisionsFailed?: boolean
   decisionsLimit: number
@@ -62,6 +64,8 @@ interface WorkspaceTraderViewProps {
   onEditTrader: (traderId: string) => void
   onActiveSymbolChange: (symbol: string) => void
   onAskNofxi: (payload: AskNofxiPayload) => void
+  onRefreshStartContext?: () => Promise<StartContextResponse | undefined>
+  onRequestAddProtection?: (lifecycleId: string) => void
 }
 
 function MetricCard({
@@ -132,6 +136,7 @@ export function WorkspaceTraderView({
   accountFailed,
   positions,
   positionsFailed,
+  startContext,
   decisions,
   decisionsFailed,
   decisionsLimit,
@@ -144,6 +149,8 @@ export function WorkspaceTraderView({
   onEditTrader,
   onActiveSymbolChange,
   onAskNofxi,
+  onRefreshStartContext,
+  onRequestAddProtection,
 }: WorkspaceTraderViewProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>('positions')
   const [selectedChartSymbol, setSelectedChartSymbol] = useState<
@@ -612,9 +619,12 @@ export function WorkspaceTraderView({
             traderId={traderId}
             positions={positions}
             positionsFailed={positionsFailed}
+            startContext={startContext}
             language={language}
             onSelectSymbol={handleSelectSymbol}
             onAskNofxi={onAskNofxi}
+            onRefreshStartContext={onRefreshStartContext}
+            onRequestAddProtection={onRequestAddProtection}
           />
         )}
 
