@@ -13,6 +13,7 @@ import (
 
 	"nofx/store"
 	"nofx/trader"
+	"nofx/trader/gate/gatefake"
 	"nofx/trader/types"
 )
 
@@ -355,10 +356,16 @@ func (s *keeperCriticalStub) count() int {
 func TestDetachedKeeperSurfacedInWorkspaceSummaryAndStoppedByStopAll(t *testing.T) {
 	env := newAuthorityEnv(t)
 	tm := NewTraderManager()
+	env.fake.SetPositions("key-trader-dk", []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders("key-trader-dk", []map[string]interface{}{
+		{"id": 9101, "status": "open", "order_type": "close-long-position", "trigger": map[string]interface{}{"price": "49000", "rule": 2}, "initial": map[string]interface{}{"contract": "BTC_USDT", "size": 0, "price": "0", "tif": "ioc", "auto_size": "close_long", "reduce_only": true}},
+	})
 	restoredRunner(t, env, tm, "trader-dk", 58000930)
 	t.Cleanup(func() { tm.StopAll() })
-	// Seed an own open position so the protection monitor treats the stub's
-	// BTC_USDT long position as attributed to trader-dk.
+	// Seed an own open position matching the exchange position so the initial
+	// sync keeps it open and the detached keeper monitors it.
 	require.NoError(t, env.st.GormDB().Create(&store.TraderPosition{
 		TraderID: "trader-dk", ExchangeType: "gate", Symbol: "BTCUSDT", Side: "LONG",
 		Quantity: 1, EntryPrice: 50000, Leverage: 3, Status: store.PositionStatusOpen,
