@@ -1193,7 +1193,21 @@ func (a *contributionAccountData) calculateLifecycle(lc *PositionLifecycle, ledg
 		segStart := maxInt64(period.StartedAt, a.q.FromMs)
 		segEnd := minInt64(periodEnd, a.q.ToMs)
 		if segEnd <= segStart {
-			continue
+			if i != len(periods)-1 || periodEnd != lc.EndAt || lc.EndAt < a.q.FromMs || lc.EndAt >= a.q.ToMs {
+				continue
+			}
+			endNs := lc.EndAt * int64(1_000_000)
+			terminalClose := false
+			for _, event := range ledger.events {
+				if event.OccurredNs == endNs && event.IsClose {
+					terminalClose = true
+					break
+				}
+			}
+			if !terminalClose {
+				continue
+			}
+			segEnd = minInt64(a.q.ToMs, lc.EndAt+1)
 		}
 		startUnrealized, startMark, startOk, startGap := a.boundaryUnrealized(lc, ledger, periods, segStart, true)
 		endUnrealized, endMark, endOk, endGap := a.boundaryUnrealized(lc, ledger, periods, segEnd, false)
@@ -1347,7 +1361,7 @@ func (a *contributionAccountData) boundaryUnrealized(lc *PositionLifecycle, ledg
 	if state.Quantity == nil || state.Quantity.Sign() == 0 {
 		return new(big.Rat), contributionResolvedMark{}, true, ContributionGap{}
 	}
-	if !isStart && lc.EndAt > 0 && boundaryMs == lc.EndAt {
+	if !isStart && lc.EndAt > 0 && boundaryMs == lc.EndAt && a.q.ToMs > lc.EndAt {
 		return new(big.Rat), contributionResolvedMark{Valid: true}, true, ContributionGap{}
 	}
 	existing := a.existingBoundaryMark(lc, periods, boundaryMs)
@@ -1377,6 +1391,9 @@ func (a *contributionAccountData) existingBoundaryMark(lc *PositionLifecycle, pe
 				Source: period.MarkSource,
 			}
 		}
+	}
+	if boundaryMs != lc.StartAt {
+		return HandoverMark{}
 	}
 	return HandoverMark{
 		Price: contributionRatStringFloat(lc.MarkPrice), TimeMs: lc.MarkTime,
