@@ -5,8 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -607,4 +611,158 @@ func TestReconciliationMakesNoPaidModelCalls(t *testing.T) {
 
 	assert.Equal(t, 0, modelCalls, "no paid model call")
 	assert.Equal(t, 0, src.total(), "no market reference fetch")
+}
+
+// realChatClient is a real mcp.Client with one attempt, so the transport's own
+// evidence (not a fake's) reaches the audit.
+// realChatClient is a real mcp.Client with one attempt, so the transport's own
+// evidence (not a fake's) reaches the audit. A nil httpClient keeps the
+// SSRF-protected default; a test server needs its own client on loopback.
+func realChatClient(baseURL, apiKey string, httpClient *http.Client) *mcp.Client {
+	client := mcp.NewClient(
+		mcp.WithProvider(mcp.ProviderOpenAI), mcp.WithModel("grid-test"), mcp.WithBaseURL(baseURL), mcp.WithAPIKey(apiKey),
+		mcp.WithMaxRetries(1), mcp.WithRetryWaitBase(time.Millisecond), mcp.WithLogger(mcp.NewNoopLogger()),
+		mcp.WithAPIProtocol(mcp.APIProtocolOpenAIChatCompletions),
+	)
+	if httpClient != nil {
+		client = mcp.NewClient(
+			mcp.WithProvider(mcp.ProviderOpenAI), mcp.WithModel("grid-test"), mcp.WithBaseURL(baseURL), mcp.WithAPIKey(apiKey),
+			mcp.WithMaxRetries(1), mcp.WithRetryWaitBase(time.Millisecond), mcp.WithLogger(mcp.NewNoopLogger()),
+			mcp.WithAPIProtocol(mcp.APIProtocolOpenAIChatCompletions), mcp.WithHTTPClient(httpClient),
+		)
+	}
+	return client.(*mcp.Client)
+}
+
+// cutOffServer begins a reply and drops the connection: the request was
+// written, no receipt came back.
+func cutOffServer(t *testing.T) (*httptest.Server, *int32) {
+	t.Helper()
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"partial`)
+		w.(http.Flusher).Flush()
+		if hijacker, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hijacker.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+// gridAuditAfterFailedCall drives the real grid call and records the round the
+// way RunGridCycle does on failure.
+func gridAuditAfterFailedCall(t *testing.T, client mcp.AIClient) (*store.MarketReferenceAudit, error) {
+	t.Helper()
+	src := &traderFrozenSource{calls: map[string]int{}}
+	withFrozenReference(t, src)
+	at, st := marketRefTrader(t, &ownershipStub{}, traderBoards, []string{"BTCUSDT"})
+	at.mcpClient = client
+	summary := at.gridMarketReferenceSummary(context.Background(), traderBoards, "BTCUSDT", "en")
+	require.NotNil(t, summary)
+	gridCtx := &kernel.GridContext{Symbol: "BTCUSDT", MarketReference: summary}
+	_, callErr := kernel.GetGridDecisions(gridCtx, client, &store.GridStrategyConfig{Symbol: "BTCUSDT"}, "en")
+	require.Error(t, callErr)
+	at.saveGridDecisionRecord(gridCtx, nil, callErr)
+	records, err := st.Decision().GetLatestRecords(at.id, 5)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.NotNil(t, records[0].MarketReference)
+	return records[0].MarketReference, callErr
+}
+
+// AC-10 (grid): a failure before the request is written is not_sent. The
+// verifier's counter-example had this recorded as receipt_unknown because every
+// grid error was mapped the same way.
+func TestGridPreSendFailuresAreNotSent(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	for _, tc := range []struct {
+		name       string
+		key        string
+		httpClient *http.Client
+		want       string
+	}{
+		{name: "no api key", key: "", want: "API key not set"},
+		{name: "ssrf guard blocks the dial", key: "test-key", want: "SSRF protection"},
+		{name: "dial refused", key: "test-key", httpClient: &http.Client{Timeout: 5 * time.Second}, want: "failed to send request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			audit, callErr := gridAuditAfterFailedCall(t, realChatClient("http://127.0.0.1:9", tc.key, tc.httpClient))
+			assert.Contains(t, callErr.Error(), tc.want)
+			assert.Equal(t, store.MarketRequestNotSent, audit.RequestStatus, "AC-10: a failure before the request is written is not_sent")
+			t.Logf("grid status=%s receipt=%q", audit.RequestStatus, audit.Receipt)
+			assert.Contains(t, audit.Receipt, "not sent: ")
+			assert.Contains(t, audit.Receipt, tc.want)
+			assert.Contains(t, audit.SummaryText, "#1 SOLUSDT +12.30%", "the rendered summary is still audited")
+		})
+	}
+}
+
+// AC-10 (grid): a request that was written and then cut keeps the receipt
+// unknown and is not retried.
+func TestGridFailureAfterTheRequestWasWrittenIsReceiptUnknown(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	srv, hits := cutOffServer(t)
+	audit, _ := gridAuditAfterFailedCall(t, realChatClient(srv.URL, "test-key", srv.Client()))
+	assert.Equal(t, store.MarketRequestReceiptUnknown, audit.RequestStatus)
+	assert.Contains(t, audit.Receipt, "unknown: ")
+	t.Logf("grid status=%s receipt=%q", audit.RequestStatus, audit.Receipt)
+	assert.Equal(t, int32(1), atomic.LoadInt32(hits), "one written request, no retry")
+}
+
+// AC-10 (normal loop): the same three outcomes through the production harness
+// and a real client.
+func TestRunCyclePreSendFailuresAreNotSent(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	for _, tc := range []struct {
+		name       string
+		key        string
+		httpClient *http.Client
+		want       string
+	}{
+		{name: "no api key", key: "", want: "API key not set"},
+		{name: "ssrf guard blocks the dial", key: "test-key", want: "SSRF protection"},
+		{name: "dial refused", key: "test-key", httpClient: &http.Client{Timeout: 5 * time.Second}, want: "failed to send request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &traderFrozenSource{calls: map[string]int{}}
+			withFrozenReference(t, src)
+			stub := &ownershipStub{}
+			at, _ := marketRefTrader(t, stub, traderBoards, []string{"BTCUSDT", "ETHUSDT"})
+			client := realChatClient("http://127.0.0.1:9", tc.key, tc.httpClient)
+			at.mcpClient = client
+			saved := realHarnessSeam(t, at, client)
+			require.Error(t, at.runCycle())
+			require.NotNil(t, *saved)
+			require.NotNil(t, (*saved).MarketReference)
+			assert.Equal(t, store.MarketRequestNotSent, (*saved).MarketReference.RequestStatus, "AC-10: a failure before the request is written is not_sent")
+			t.Logf("normal status=%s receipt=%q", (*saved).MarketReference.RequestStatus, (*saved).MarketReference.Receipt)
+			assert.Contains(t, (*saved).MarketReference.Receipt, "not sent: ")
+			assert.Contains(t, (*saved).MarketReference.Receipt, tc.want)
+			assert.False(t, (*saved).Success)
+			assert.Empty(t, stub.openLongs)
+		})
+	}
+}
+
+func TestRunCycleFailureAfterTheRequestWasWrittenIsReceiptUnknown(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	srv, hits := cutOffServer(t)
+	src := &traderFrozenSource{calls: map[string]int{}}
+	withFrozenReference(t, src)
+	at, _ := marketRefTrader(t, &ownershipStub{}, traderBoards, []string{"BTCUSDT", "ETHUSDT"})
+	client := realChatClient(srv.URL, "test-key", srv.Client())
+	at.mcpClient = client
+	saved := realHarnessSeam(t, at, client)
+	require.Error(t, at.runCycle())
+	require.NotNil(t, *saved)
+	require.NotNil(t, (*saved).MarketReference)
+	assert.Equal(t, store.MarketRequestReceiptUnknown, (*saved).MarketReference.RequestStatus)
+	assert.Contains(t, (*saved).MarketReference.Receipt, "unknown: ")
+	t.Logf("normal status=%s receipt=%q", (*saved).MarketReference.RequestStatus, (*saved).MarketReference.Receipt)
+	assert.False(t, (*saved).Success)
+	assert.Equal(t, int32(1), atomic.LoadInt32(hits), "one written request, no retry")
 }

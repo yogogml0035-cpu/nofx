@@ -777,6 +777,9 @@ func scanToolResult(result ToolResult) CredentialScan {
 	return ScanCredentials(result.Error)
 }
 
+// scanLLMResponse scans the decoded text of a response. Scanning its JSON
+// encoding would turn a quoted value into api_key: \"...\" and hide it from the
+// detector, so every string field is scanned as the text the model sent.
 func scanLLMResponse(resp *mcp.LLMResponse) CredentialScan {
 	if resp == nil {
 		return CredentialScan{}
@@ -785,7 +788,37 @@ func scanLLMResponse(resp *mcp.LLMResponse) CredentialScan {
 	if err != nil {
 		return CredentialScan{}
 	}
-	return ScanCredentials(string(data))
+	var decoded any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return CredentialScan{}
+	}
+	scan := CredentialScan{}
+	seen := map[CredentialKind]bool{}
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			if s := ScanCredentials(x); s.Detected {
+				scan.Detected = true
+				for _, kind := range s.Kinds {
+					if !seen[kind] {
+						seen[kind] = true
+						scan.Kinds = append(scan.Kinds, kind)
+					}
+				}
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	walk(decoded)
+	return scan
 }
 
 func redactErrorText(err error) string {

@@ -95,15 +95,23 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 		result, err := s.RunStep(ctx, stepReq)
 		if err != nil {
 			emitter.DropConclusion()
+			reloaded, settled, ferr := s.settleAfterStep(ctx, taskID)
+			if ferr != nil || settled {
+				return ferr
+			}
 			state, reason := terminalForStepError(err)
 			if errors.Is(err, ErrActionNotExecutable) {
-				state, reason = fencedTerminal(ctx, s, latest)
+				state, reason = fencedTerminal(ctx, s, reloaded)
 			}
-			return s.finishRun(ctx, latest, state, reason, nil)
+			return s.finishRun(ctx, reloaded, state, reason, nil)
 		}
 		if err := emitter.Err(); err != nil {
 			emitter.DropConclusion()
-			return s.finishRun(ctx, latest, TaskFailed, redactReason(err), nil)
+			reloaded, settled, ferr := s.settleAfterStep(ctx, taskID)
+			if ferr != nil || settled {
+				return ferr
+			}
+			return s.finishRun(ctx, reloaded, TaskFailed, redactReason(err), nil)
 		}
 		resp := result.Response
 		if resp == nil {
@@ -115,17 +123,13 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 		// The model step can outlive a cancel or the deadline. Reload the task
 		// before committing any local verdict, so the fence outranks a cut
 		// stream, a truncation and a plain success alike.
-		latest, err = s.store.GetTask(ctx, taskID)
+		latest, settled, err := s.settleAfterStep(ctx, taskID)
 		if err != nil {
 			return err
 		}
-		if latest.closed() && !latest.Cleared {
+		if settled {
 			emitter.DropConclusion()
 			return nil
-		}
-		if state, reason, fenced := s.fenceAfterStep(latest); fenced {
-			emitter.DropConclusion()
-			return s.finishRun(ctx, latest, state, reason, nil)
 		}
 		if kind == StepStream && !resp.StreamTerminal {
 			// Complete arguments without a protocol terminal execute nothing.
@@ -213,6 +217,28 @@ func (s *Service) fenceAfterStep(task Task) (TaskStatus, string, bool) {
 	default:
 		return "", "", false
 	}
+}
+
+// settleAfterStep applies the fence that may have closed while a model step ran:
+// a task another runner already closed, or a cancel, clear or deadline that
+// landed meanwhile. It reloads without the caller's cancel, so a step that
+// failed on a cancelled caller still gets its verdict. settled reports that the
+// terminal is accounted for and the caller must not commit a local verdict.
+func (s *Service) settleAfterStep(ctx context.Context, taskID string) (Task, bool, error) {
+	latest, err := s.store.GetTask(context.WithoutCancel(ctx), taskID)
+	if err != nil {
+		return Task{}, false, err
+	}
+	// Only a committed terminal is settled. A failed step marks the status
+	// terminal before RunTask sees its error; the terminal state and event
+	// are still owed, so that status alone cannot settle the task.
+	if latest.TerminalState != "" && !latest.Cleared {
+		return latest, true, nil
+	}
+	if state, reason, fenced := s.fenceAfterStep(latest); fenced {
+		return latest, true, s.finishRun(ctx, latest, state, reason, nil)
+	}
+	return latest, false, nil
 }
 
 // conclusionDelta is the held write conclusion. It is appended only by the
