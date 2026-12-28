@@ -13,12 +13,15 @@ MAIN_STACK_SHA ?=
 
 # 单服务更新：SERVICE=nofx|nofx-frontend|nofx-harness|harness，NOFX_UPDATE_STACK=main|dev-offline|iso。
 # 只构建、改标签并重建目标服务，其他容器 ID 必须不变；协议或存储不兼容时
-# 需要 COORDINATED=1 明确改为整栈协调更新。
+# 需要 NOFX_UPDATE_COORDINATED=1 明确改为整栈协调更新。宿主端口变化会失败，只有确实
+# 要换端口时才传 NOFX_UPDATE_EXPECT_PORT_CHANGE=1。iso 与送测栈的构建把 HEAD 传给
+# BUILD_SHA，镜像的 revision 标签才带真实提交。
 NOFX_UPDATE_STACK ?= dev-offline
 NOFX_UPDATE_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 NOFX_UPDATE_IMAGE ?=
 NOFX_UPDATE_NO_BUILD ?=
 NOFX_UPDATE_COORDINATED ?=
+NOFX_UPDATE_EXPECT_PORT_CHANGE ?=
 
 # 部署工具：纯 Go，交叉编译为宿主可执行文件（宿主无 Go）。
 DEPLOY ?= ./scratch/deploy
@@ -301,22 +304,25 @@ main-stack:
 # =============================================================================
 # 单服务更新（AC-03）
 # 只构建、改标签并重建 SERVICE，其他容器 ID 由部署工具逐项比对。协议或存储
-# 标签变化时拒绝，除非 NOFX_UPDATE_COORDINATED=1 明确整栈协调更新。
+# 标签变化时拒绝，除非 NOFX_UPDATE_COORDINATED=1 明确整栈协调更新；目标服务的宿主
+# 端口变化同样拒绝，除非 NOFX_UPDATE_EXPECT_PORT_CHANGE=1 明确换端口。
 #   make update-service SERVICE=harness NOFX_UPDATE_STACK=iso
+#   make update-service SERVICE=harness NOFX_UPDATE_STACK=main NOFX_UPDATE_NO_BUILD=1
 #   make update-service SERVICE=nofx NOFX_UPDATE_STACK=dev-offline
 #   make update-service SERVICE=frontend NOFX_UPDATE_STACK=main NOFX_UPDATE_NO_BUILD=1
 # =============================================================================
 update-service:
 	@set -e; set -o pipefail; \
 	test -n "$(SERVICE)" || { echo "❌ 用法: make update-service SERVICE=nofx|nofx-frontend|nofx-harness|harness NOFX_UPDATE_STACK=main|dev-offline|iso"; exit 2; }; \
-	SHA="$(NOFX_UPDATE_SHA)"; \
+	SHA="$(NOFX_UPDATE_SHA)"; REVISION="$$(git rev-parse HEAD)"; \
 	case "$(NOFX_UPDATE_STACK)" in \
 		main) FILES="$(MAIN_STACK_COMPOSE)"; PROJECT=nofx; DEFAULT_IMAGE="nofx-local/backend:$$SHA"; NO_BUILD=1 ;; \
-		dev-offline) FILES="docker-compose.yml,$(NOFX_DEV_OVERRIDE)"; PROJECT=nofx; DEFAULT_IMAGE="nofx-local/backend:$$SHA" ;; \
+		dev-offline) FILES="docker-compose.yml,$(NOFX_DEV_OVERRIDE)"; PROJECT=nofx; DEFAULT_IMAGE="nofx-local/backend:$$SHA"; export BUILD_SHA="$${BUILD_SHA:-$$REVISION}" ;; \
 		iso) FILES="docker-compose.isolated.yml"; PROJECT="nofx-iso-$${NOFX_ISO_TICKET:-20}"; DEFAULT_IMAGE="nofx-iso-$${NOFX_ISO_TICKET:-20}-backend:$${NOFX_ISO_IMAGE_TAG:-dev}"; \
 			export NOFX_ISO_TICKET="$${NOFX_ISO_TICKET:-20}" NOFX_ISO_PROJECT="$$PROJECT" NOFX_ISO_PORT_BASE="$${NOFX_ISO_PORT_BASE:-18880}"; \
 			eval "$$(NOFX_ISO_TICKET="$$NOFX_ISO_TICKET" NOFX_ISO_PROJECT="$$PROJECT" NOFX_ISO_PORT_BASE="$$NOFX_ISO_PORT_BASE" \
-				sh -c '. "$$0"; export -p' scripts/iso/common.sh | grep '^export NOFX_ISO_')" ;; \
+				sh -c '. "$$0"; export -p' scripts/iso/common.sh | grep '^export NOFX_ISO_')"; \
+			export NOFX_ISO_BUILD_SHA="$${NOFX_ISO_BUILD_SHA:-$$REVISION}" ;; \
 		*) echo "❌ 未知 STACK=$(NOFX_UPDATE_STACK)"; exit 2 ;; \
 	esac; \
 	case "$(SERVICE)" in \
@@ -327,6 +333,7 @@ update-service:
 	EVIDENCE="scratch/update-$$(date -u +%Y%m%dT%H%M%SZ)-$(NOFX_UPDATE_STACK)-$(SERVICE).txt"; \
 	ARGS="--compose-files $$FILES --project $$PROJECT --service $(SERVICE) --new-image $$IMAGE --evidence $$EVIDENCE"; \
 	if test -n "$(NOFX_UPDATE_COORDINATED)"; then ARGS="$$ARGS --coordinated"; fi; \
+	if test -n "$(NOFX_UPDATE_EXPECT_PORT_CHANGE)"; then ARGS="$$ARGS --expect-port-change"; fi; \
 	if test -n "$(NOFX_UPDATE_NO_BUILD)$$NO_BUILD"; then ARGS="$$ARGS --no-build"; fi; \
 	$(MAKE) deploy-build && $(DEPLOY) update-service $$ARGS
 
