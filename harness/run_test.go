@@ -492,6 +492,31 @@ func TestRunTaskNeverPersistsASplitCredential(t *testing.T) {
 	assertNoCredentialOnDisk(t, st.Path(), "sk-abcdefghijklmnop1234")
 }
 
+func TestRunTaskNeverPersistsAWhitespaceSplitCredential(t *testing.T) {
+	// The response body stays benign so the step itself passes the credential
+	// scan; only the streamed deltas carry the labelled value.
+	caller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{Content: "summary", FinishReason: "stop", StreamTerminal: true},
+		events: []mcp.StreamEvent{
+			{Type: mcp.StreamTextDelta, Text: "api_key: abcdefgh "},
+			{Type: mcp.StreamTextDelta, Text: "ijklmnop"},
+		},
+	}}}
+	svc, st := runService(t, caller, nil)
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	events, err := st.PendingEvents(context.Background(), "task-1", 1, 0)
+	require.NoError(t, err)
+	for _, event := range events {
+		assert.NotContains(t, string(event.Payload), "ijklmnop")
+		assert.NotContains(t, string(event.Payload), "abcdefgh")
+	}
+	assertNoCredentialOnDisk(t, st.Path(), "ijklmnop")
+	assertNoCredentialOnDisk(t, st.Path(), "abcdefgh")
+}
+
 func TestRunTaskDropsAWriteConclusionWhenTheStreamIsCut(t *testing.T) {
 	caller := &scriptedCaller{responses: []scriptedResponse{{
 		resp: &mcp.LLMResponse{StreamTerminal: false},

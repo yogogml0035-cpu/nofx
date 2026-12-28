@@ -64,38 +64,39 @@ func TestStreamEmitterNeverPublishesASplitLabeledCredential(t *testing.T) {
 	emitter, st := newEmitter(t)
 	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: "use api_key: sk-"}))
 	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: "abcdefghijklmnop1234"}))
-	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: " now"}))
+	// A comma ends the value; a space would be part of it.
+	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: ", now"}))
 
 	published := strings.Join(deltas(t, st), "")
 	assert.NotContains(t, published, "sk-abcdefghijklmnop1234")
 	assert.Contains(t, published, "[REDACTED:api_key]")
-	assert.Contains(t, published, " now")
+	assert.Contains(t, published, ", now")
 }
 
 func TestStreamEmitterLabelledCredentialSplitAfterFourChars(t *testing.T) {
 	emitter, st := newEmitter(t)
 	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: "api_key: abcd"}))
 	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: "efghijklmnop."}))
-	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: " done"}))
+	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: ", done"}))
 
 	published := strings.Join(deltas(t, st), "")
 	assert.NotContains(t, published, "abcdefghijklmnop")
 	assert.NotContains(t, published, "efghijklmnop")
 	assert.Contains(t, published, "[REDACTED:api_key]")
-	assert.Contains(t, published, " done")
+	assert.Contains(t, published, ", done")
 }
 
 func TestStreamEmitterLabelledSKCredentialSplitAfterFourChars(t *testing.T) {
 	emitter, st := newEmitter(t)
 	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: "api_key: sk-a"}))
 	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: "bcdefghijklmnop"}))
-	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: " done"}))
+	require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: ", done"}))
 
 	published := strings.Join(deltas(t, st), "")
 	assert.NotContains(t, published, "sk-abcdefghijklmnop")
 	assert.NotContains(t, published, "bcdefghijklmnop")
 	assert.Contains(t, published, "[REDACTED:api_key]")
-	assert.Contains(t, published, " done")
+	assert.Contains(t, published, ", done")
 }
 
 func TestStreamEmitterLabelWordSplitAcrossDeltas(t *testing.T) {
@@ -129,6 +130,38 @@ func TestStreamEmitterFinishRedactsAnIncompleteLabelledValue(t *testing.T) {
 	published := strings.Join(deltas(t, st), "")
 	assert.NotContains(t, published, "abcd")
 	assert.Contains(t, published, "[REDACTED:api_key]")
+}
+
+// A labelled value keeps every whitespace-separated segment after it. A first
+// segment that is already long enough to be a credential does not end the value
+// at the next space.
+func TestStreamEmitterRedactsTheWholeLabelledValueAcrossWhitespace(t *testing.T) {
+	cases := []struct {
+		name   string
+		tail   string
+		finish bool
+		want   string
+	}{
+		{name: "ended by a hard terminator", tail: ", done", want: "api_key: [REDACTED:api_key], done"},
+		{name: "ended by the stream", tail: "", finish: true, want: "api_key: [REDACTED:api_key]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			emitter, st := newEmitter(t)
+			require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: "api_key: abcdefgh "}))
+			require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: "ijklmnop"}))
+			if tc.tail != "" {
+				require.NoError(t, emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: tc.tail}))
+			}
+			if tc.finish {
+				require.NoError(t, emitter.FinishText())
+			}
+
+			published := strings.Join(deltas(t, st), "")
+			assert.NotContains(t, published, "ijklmnop", "the tail of a labelled value must never reach an event")
+			assert.Equal(t, tc.want, published)
+		})
+	}
 }
 
 func TestStreamEmitterReleasesABenignTrigger(t *testing.T) {
