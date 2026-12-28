@@ -86,6 +86,11 @@ func newAgentProposalAPITestEnv(t *testing.T) (*Server, *agent.Agent, string, st
 
 func triggerProposalViaTurn(t *testing.T, ag *agent.Agent, toolName, argsJSON string) agent.ActionProposal {
 	t.Helper()
+	return triggerProposalViaTurnAs(t, ag, "user-a", toolName, argsJSON)
+}
+
+func triggerProposalViaTurnAs(t *testing.T, ag *agent.Agent, storeUserID, toolName, argsJSON string) agent.ActionProposal {
+	t.Helper()
 	client := &apiScriptedAIClient{
 		fullResponses: []*mcp.LLMResponse{
 			{ToolCalls: []mcp.ToolCall{{
@@ -102,7 +107,7 @@ func triggerProposalViaTurn(t *testing.T, ag *agent.Agent, toolName, argsJSON st
 	ag.SetAIClient(client)
 
 	var found *agent.ActionProposal
-	reply, err := ag.HandleMessageStreamForStoreUser(context.Background(), "user-a", agent.SessionUserIDFromKey("user-a"), "帮我改策略", func(event, data string) {
+	reply, err := ag.HandleMessageStreamForStoreUser(context.Background(), storeUserID, agent.SessionUserIDFromKey(storeUserID), "帮我改策略", func(event, data string) {
 		t.Logf("turn event %s: %s", event, data)
 		if event == agent.StreamEventActionProposal {
 			var p agent.ActionProposal
