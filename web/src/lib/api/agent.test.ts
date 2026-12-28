@@ -456,6 +456,55 @@ describe('agent API client', () => {
     const cancelled = await cancelAgentTask('task-1', { token: 'jwt-1' })
     expect(cancelled.pending).toBe(true)
   })
+
+  it('sends independent model_id payloads for concurrent createAgentTask requests with no shared mutable client state (AC-12)', async () => {
+    const sentBodies: Array<Record<string, unknown>> = []
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>
+      sentBodies.push(body)
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            task_id: `task-${body.request_id}`,
+            state: 'queued',
+            session_version: body.session_version,
+          }),
+          { status: 202 }
+        )
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const [a, b] = await Promise.all([
+      createAgentTask(
+        {
+          request_id: 'req-ds',
+          message: 'question A',
+          lang: 'zh',
+          session_version: 1,
+          model_id: 'deepseek',
+        },
+        { token: 'jwt-a' }
+      ),
+      createAgentTask(
+        {
+          request_id: 'req-oai',
+          message: 'question B',
+          lang: 'en',
+          session_version: 1,
+          model_id: 'openai',
+        },
+        { token: 'jwt-b' }
+      ),
+    ])
+
+    expect(a.task_id).toBe('task-req-ds')
+    expect(b.task_id).toBe('task-req-oai')
+    expect(sentBodies.map((entry) => [entry.request_id, entry.model_id])).toEqual([
+      ['req-ds', 'deepseek'],
+      ['req-oai', 'openai'],
+    ])
+  })
 })
 
 function caughtStatus(err: unknown): number | undefined {

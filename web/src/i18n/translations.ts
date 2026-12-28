@@ -1626,6 +1626,13 @@ export const translations = {
       safeMode: 'SAFE MODE',
       updated: 'UPDATED',
     },
+    agent: {
+      composer: {
+        placeholder: 'Ask NOFXi anything...  ⌘K',
+        send: 'Send',
+        stop: 'Stop current response',
+      },
+    },
     agentChat: {
       disclaimer: 'NOFXi may make mistakes. Always verify trading decisions.',
       loginToViewPositions: 'Login to view positions',
@@ -3547,6 +3554,13 @@ export const translations = {
       reconcile: '对账',
       safeMode: '安全模式',
       updated: '更新于',
+    },
+    agent: {
+      composer: {
+        placeholder: '跟 NOFXi 聊点什么...  ⌘K',
+        send: '发送',
+        stop: '停止当前回复',
+      },
     },
     agentChat: {
       disclaimer: 'NOFXi 可能会出错，交易决策请务必自行核实。',

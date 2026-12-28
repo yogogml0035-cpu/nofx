@@ -798,6 +798,11 @@ export function useCopilotChat({
         }
       } catch (err) {
         if (!isCurrentContext(userId, epoch, clearEpoch)) return
+        setClearError(
+          err instanceof Error && err.message
+            ? err.message
+            : t('operationFailed', language)
+        )
         if (isAgentApiError(err) && err.status === 409) {
           try {
             const latest = await api.getAgentSession({ token })
@@ -811,13 +816,7 @@ export function useCopilotChat({
           } catch {
             // Keep the 409 error visible even if refreshing session version fails.
           }
-          if (!isCurrentContext(userId, epoch, clearEpoch)) return
         }
-        setClearError(
-          err instanceof Error && err.message
-            ? err.message
-            : t('operationFailed', language)
-        )
       }
     },
     [isCurrentContext, language, token]

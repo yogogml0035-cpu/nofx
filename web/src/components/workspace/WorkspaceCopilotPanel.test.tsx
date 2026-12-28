@@ -1167,10 +1167,11 @@ describe('WorkspaceCopilotPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'DeepSeek' }))
     const options = within(screen.getByRole('listbox')).getAllByRole('option')
-    expect(options.map((option) => option.textContent)).toEqual([
-      'DeepSeek',
-      'OpenAI',
-    ])
+    expect(options).toHaveLength(2)
+    expect(options[0]).toHaveTextContent('DeepSeek')
+    expect(options[0]).toHaveTextContent('deepseek')
+    expect(options[1]).toHaveTextContent('OpenAI')
+    expect(options[1]).toHaveTextContent('openai')
     fireEvent.click(options[1])
     expect(screen.getByRole('button', { name: 'OpenAI' })).toBeInTheDocument()
 
@@ -1323,6 +1324,110 @@ describe('WorkspaceCopilotPanel', () => {
     )
     expect(screen.getAllByTestId('copilot-task-failed')[1]).toHaveTextContent(
       'Task event history exceeded 16 MiB.'
+    )
+  })
+
+  it('stops only the currently active task when Stop is clicked in the send slot (AC-04)', async () => {
+    let emitSecond: ((chunk: string) => void) | undefined
+    const cancelledUrls: string[] = []
+    const { mock: fetchMock } = installTaskFetchMock(
+      [
+        (id) =>
+          taskSSEResponse(id, [
+            { type: 'delta', payload: { text: 'First completed reply.' } },
+          ]),
+        (id, _body, init) =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                const enc = new TextEncoder()
+                controller.enqueue(
+                  enc.encode(
+                    `id: 1\nevent: delta\ndata: ${JSON.stringify({
+                      task_id: id,
+                      session_version: 0,
+                      seq: 1,
+                      attempt: 1,
+                      source_seq: 1,
+                      type: 'delta',
+                      payload: JSON.stringify({ text: 'Streaming second...' }),
+                      size_bytes: 30,
+                      created_at: '2026-12-28T10:00:00Z',
+                    })}\n\n`
+                  )
+                )
+                emitSecond = (chunk) => controller.enqueue(enc.encode(chunk))
+                init?.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    try {
+                      controller.close()
+                    } catch {
+                      // stream already closed
+                    }
+                  },
+                  { once: true }
+                )
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+          ),
+      ],
+      (url, init) => {
+        if (url.endsWith('/cancel') && init?.method === 'POST') {
+          cancelledUrls.push(url)
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: 'task-2',
+                state: 'running',
+                cancel_requested: true,
+                pending: true,
+                already_terminal: false,
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        return undefined
+      }
+    )
+
+    renderPanel()
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'first task' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(screen.getByText('First completed reply.')).toBeInTheDocument()
+    )
+
+    fireEvent.change(input, { target: { value: 'second task' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const stopBtn = await screen.findByRole('button', {
+      name: 'Stop current response',
+    })
+    await waitFor(() =>
+      expect(screen.getByText('Streaming second...')).toBeInTheDocument()
+    )
+
+    fireEvent.click(stopBtn)
+    await waitFor(() => expect(cancelledUrls).toEqual(['/api/agent/tasks/task-2/cancel']))
+    expect(
+      fetchMock.mock.calls.some(([url]) => url === '/api/agent/tasks/task-1/cancel')
+    ).toBe(false)
+    expect(screen.getByText('First completed reply.')).toBeInTheDocument()
+    emitSecond?.(
+      `id: 2\nevent: terminal\ndata: ${JSON.stringify({
+        task_id: 'task-2',
+        session_version: 0,
+        seq: 2,
+        state: 'cancelled',
+        terminal_reason: 'cancelled',
+        terminal_committed_at: '2026-12-28T10:00:08Z',
+      })}\n\n`
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('copilot-task-cancelled')).toBeInTheDocument()
     )
   })
 })
