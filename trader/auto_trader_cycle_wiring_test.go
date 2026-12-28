@@ -103,6 +103,7 @@ func TestRunCycleRejectsLateOrStaleProposalBeforeExecution(t *testing.T) {
 			stub := &ownershipStub{}
 			at := newOwnershipTrader(stub)
 			at.id = "trader-1"
+			grantOpenExecution(t, at)
 			decision := &kernel.FullDecision{
 				Decisions: []kernel.Decision{{
 					Symbol: "BTCUSDT", Action: "open_long", Leverage: 5, NotionalUSD: 50,

@@ -50,19 +50,26 @@ func TestNormalTraderHasNoEmbeddedModelLoop(t *testing.T) {
 // AC-14: a slow model call must not block a stop or the protection invariant.
 func TestSlowModelDoesNotBlockStopOrProtection(t *testing.T) {
 	stub := &ownershipStub{
-		positions:  []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)},
-		protection: &types.PositionProtection{Known: false, Reason: "no open stop-loss order for this side"},
+		positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)},
 	}
 	at := newOwnershipTrader(stub)
 	grantOpenExecution(t, at)
 	at.markSelfOpened("DOGE_USDT", "long")
 	block := make(chan struct{})
+	modelStarted := make(chan struct{})
 	at.harnessLoop = kernel.DecisionLoop{Run: func(context.Context, harness.LoopConfig) (harness.LoopResult, error) {
+		close(modelStarted)
 		<-block
 		return harness.LoopResult{}, context.Canceled
 	}}
 	done := make(chan error, 1)
 	go func() { done <- at.runCycle() }()
+	select {
+	case <-modelStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the model call did not start")
+	}
+	stub.protection = &types.PositionProtection{Known: false, Reason: "no open stop-loss order for this side"}
 
 	// The model call is now blocked. A stop request and the protection close
 	// still run without waiting for the model.
