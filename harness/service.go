@@ -414,14 +414,18 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		TaskID: req.TaskID, Attempt: req.Attempt, Type: EventToolGranted,
 		Payload: mustJSON(map[string]any{"call_id": req.CallID, "name": req.Name}),
 	})
+	// The backend call can outlive the caller's context (API replacement,
+	// timeout, cancel). Bookkeeping must still commit the proven outcome, so it
+	// uses a context that is not cancelled with the request.
+	bookkeeping := context.WithoutCancel(ctx)
 	result, err := s.backend.ExecuteTool(ctx, task.Role, req)
 	if err != nil {
 		call.State = ToolCallUnknown
 		call.Error = redactErrorText(err)
 		call.UpdatedAt = s.now().UTC()
-		_ = s.store.UpdateToolCall(ctx, call)
-		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
-		_, _ = s.store.AppendEvent(ctx, Event{
+		_ = s.store.UpdateToolCall(bookkeeping, call)
+		_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(bookkeeping, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
 			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": redactErrorText(err)}),
 		})
@@ -431,9 +435,9 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		call.State = ToolCallUnknown
 		call.Error = credentialDetectedMarker
 		call.UpdatedAt = s.now().UTC()
-		_ = s.store.UpdateToolCall(ctx, call)
-		_ = s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
-		_, _ = s.store.AppendEvent(ctx, Event{
+		_ = s.store.UpdateToolCall(bookkeeping, call)
+		_ = s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed, task.TokensUsed, TaskInterrupted)
+		_, _ = s.store.AppendEvent(bookkeeping, Event{
 			TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
 			Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallUnknown), "reason": "credential_detected"}),
 		})
@@ -445,13 +449,13 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	call.State = ToolCallCompleted
 	call.Result = &result
 	call.UpdatedAt = s.now().UTC()
-	if err := s.store.UpdateToolCall(ctx, call); err != nil {
+	if err := s.store.UpdateToolCall(bookkeeping, call); err != nil {
 		return ToolResult{}, false, err
 	}
-	if err := s.store.UpdateTaskProgress(ctx, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed+1, task.TokensUsed, TaskRunning); err != nil {
+	if err := s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, task.RoundsUsed, task.ToolsUsed+1, task.TokensUsed, TaskRunning); err != nil {
 		return ToolResult{}, false, err
 	}
-	_, _ = s.store.AppendEvent(ctx, Event{
+	_, _ = s.store.AppendEvent(bookkeeping, Event{
 		TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
 		Payload: mustJSON(map[string]any{"call_id": req.CallID, "state": string(ToolCallCompleted), "ok": result.OK}),
 	})
