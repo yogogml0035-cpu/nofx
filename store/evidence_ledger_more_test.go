@@ -11,6 +11,15 @@ import (
 
 func seedLedgerDecision(t *testing.T, st *Store, traderID, action, symbol string, orderID int64) {
 	t.Helper()
+	exchangeID := "ex-decision-" + traderID
+	require.NoError(t, st.GormDB().Where("id = ?", exchangeID).FirstOrCreate(&Exchange{
+		ID: exchangeID, UserID: "user-1", Name: exchangeID, Type: "cex",
+		ExchangeType: "gate", AccountKey: "acct-1",
+	}).Error)
+	require.NoError(t, st.GormDB().Where("id = ?", traderID).FirstOrCreate(&Trader{
+		ID: traderID, UserID: "user-1", Name: traderID, AIModelID: "model-1",
+		ExchangeID: exchangeID, StrategyID: "strategy-1", InitialBalance: 100,
+	}).Error)
 	require.NoError(t, st.Decision().LogDecision(&DecisionRecord{
 		TraderID: traderID, CycleNumber: 1, Timestamp: time.Now().UTC(), Success: true,
 		Decisions: []DecisionAction{{

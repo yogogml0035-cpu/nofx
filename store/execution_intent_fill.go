@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"gorm.io/gorm"
@@ -45,6 +46,23 @@ func reconcileFillAccumulateTx(tx *gorm.DB, id, orderID, tradeID string, quantit
 	if err := tx.First(&intent, "id = ?", id).Error; err != nil {
 		return false, fmt.Errorf("load execution intent %s: %w", id, err)
 	}
+	if intent.ReceiptReconciled {
+		var fills []ExecutionIntentFill
+		if err := tx.Where("intent_id = ?", id).Order("id ASC").Find(&fills).Error; err != nil {
+			return false, fmt.Errorf("load execution intent fills %s: %w", id, err)
+		}
+		if len(fills) == 0 {
+			return false, nil
+		}
+		var quantity, fee float64
+		for _, fill := range fills {
+			quantity += fill.Quantity
+			fee += fill.Fee
+		}
+		if !sameIntentAmount(quantity, intent.FilledQuantity) || !sameIntentAmount(fee, intent.Fee) {
+			return false, nil
+		}
+	}
 	now := time.Now().UTC().UnixMilli()
 	row := ExecutionIntentFill{
 		IntentID: id, TradeID: tradeID, OrderID: orderID, Quantity: quantity,
@@ -79,6 +97,11 @@ func reconcileFillAccumulateTx(tx *gorm.DB, id, orderID, tradeID string, quantit
 	}
 	applied = true
 	return applied, nil
+}
+
+func sameIntentAmount(a, b float64) bool {
+	scale := math.Max(1, math.Max(math.Abs(a), math.Abs(b)))
+	return math.Abs(a-b) <= 1e-12*scale
 }
 
 // ListIntentFills returns the per-fill rows of one intent.

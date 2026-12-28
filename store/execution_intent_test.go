@@ -162,17 +162,23 @@ func TestExecutionIntentGetByExchangeOrderID(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, intents.MarkSent(stored.ID, "ord-9001"))
 
-	found, err := intents.GetByExchangeOrderID("trader-1", "ord-9001")
+	found, err := intents.GetByExchangeOrderID("acct-receipt", "trader-1", "ord-9001")
 	require.NoError(t, err)
 	require.NotNil(t, found)
 	assert.Equal(t, stored.ID, found.ID)
 
-	missing, err := intents.GetByExchangeOrderID("trader-1", "ord-none")
+	missing, err := intents.GetByExchangeOrderID("acct-receipt", "trader-1", "ord-none")
 	require.NoError(t, err)
 	assert.Nil(t, missing)
-	otherTrader, err := intents.GetByExchangeOrderID("trader-2", "ord-9001")
+	otherAccount, err := intents.GetByExchangeOrderID("acct-other", "trader-1", "ord-9001")
 	require.NoError(t, err)
-	assert.Nil(t, otherTrader, "an order id is scoped to the trader that sent it")
+	assert.Nil(t, otherAccount, "an order id is scoped to the account that sent it")
+	blankAccount, err := intents.GetByExchangeOrderID("", "trader-1", "ord-9001")
+	require.NoError(t, err)
+	assert.Nil(t, blankAccount, "a receipt without a proven account cannot match")
+	wrongTrader, err := intents.GetByExchangeOrderID("acct-receipt", "trader-2", "ord-9001")
+	require.NoError(t, err)
+	assert.Nil(t, wrongTrader, "an order id is scoped to the trader that sent it")
 }
 
 // AC-05 & AC-14: a lost receipt reconciles exactly once; bounded BTC pending
