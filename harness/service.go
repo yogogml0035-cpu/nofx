@@ -611,23 +611,9 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 			step.ErrorText = ""
 			step.NotAccepted = false
 			step.UpdatedAt = s.now().UTC()
+			step.UsageTokens = responseTokens(resp, req.Request)
 			if err := s.store.UpdateStep(bookkeeping, step); err != nil {
 				return StepResult{Step: step}, err
-			}
-			rounds, tools := task.RoundsUsed, task.ToolsUsed
-			if req.Kind == StepTool {
-				tools++
-			} else {
-				rounds++
-			}
-			if err := s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, rounds, tools,
-				task.TokensUsed+responseTokens(resp, req.Request), TaskRunning); err != nil {
-				return StepResult{Step: step}, err
-			}
-			if req.Kind != StepTool {
-				if err := s.store.IncrementUpstreamAccepts(bookkeeping, task.ID, task.Attempt); err != nil {
-					return StepResult{Step: step}, err
-				}
 			}
 			_, _ = s.store.AppendEvent(bookkeeping, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepCompleted,

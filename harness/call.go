@@ -50,6 +50,9 @@ type Step struct {
 	ErrorText     string
 	NotAccepted   bool
 	UpdatedAt     time.Time
+	// UsageTokens is the exact budget charge committed with the first
+	// completed step. Replays and duplicate updates do not charge it again.
+	UsageTokens int
 }
 
 // StepStart tells the runner how to treat an existing step row.
