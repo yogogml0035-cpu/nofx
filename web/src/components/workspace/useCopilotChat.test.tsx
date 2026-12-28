@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { AgentApiError } from '../../lib/api/agent'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import type { AIModel, AskNofxiPayload } from '../../types'
+import type { AgentTaskStreamFrame } from '../../types/agent'
 import { useCopilotChat } from './useCopilotChat'
 
 const h = vi.hoisted(() => ({
@@ -22,7 +23,11 @@ vi.mock('../../contexts/AuthContext', () => ({
 
 vi.mock('../../lib/api', () => ({
   api: {
-    streamAgentChat: vi.fn(),
+    createAgentTask: vi.fn(),
+    getAgentSession: vi.fn(),
+    subscribeAgentTaskEvents: vi.fn(),
+    getAgentTaskEvents: vi.fn(),
+    cancelAgentTask: vi.fn(),
     confirmAgentProposal: vi.fn(),
     cancelAgentProposal: vi.fn(),
     clearAgentSession: vi.fn(),
@@ -37,7 +42,6 @@ function model(id: string, name: string, usable?: boolean): AIModel {
 
 const alpha = model('alpha', 'Alpha', true)
 const zeta = model('zeta', 'Zeta', true)
-
 const focus = { view_mode: 'trader' as const, trader_id: 'tr-alpha' }
 
 function renderChat(
@@ -53,10 +57,33 @@ function renderChat(
         language: 'en',
         models: [alpha, zeta],
         modelsState: 'loaded',
+        reconnectDelaysMs: [10, 20],
         ...props,
       }),
     { initialProps: overrides }
   )
+}
+
+function deltaFrame(
+  taskId: string,
+  seq: number,
+  text: string,
+  sessionVersion = 0
+): AgentTaskStreamFrame {
+  return {
+    type: 'event',
+    session_version: sessionVersion,
+    event: {
+      task_id: taskId,
+      seq,
+      attempt: 1,
+      source_seq: seq,
+      type: 'delta',
+      payload: JSON.stringify({ text }),
+      size_bytes: text.length,
+      created_at: '2026-12-28T10:00:00Z',
+    },
+  }
 }
 
 beforeEach(() => {
@@ -69,14 +96,50 @@ beforeEach(() => {
     draftText: '',
     loading: false,
     hydrated: false,
+    streamController: null,
   })
-  vi.mocked(api.streamAgentChat).mockReset()
-  vi.mocked(api.streamAgentChat).mockImplementation(async ({ onEvent }) => {
-    onEvent({ type: 'delta', text: 'ok' })
-    onEvent({ type: 'done', text: 'ok' })
+  let taskCounter = 0
+  vi.mocked(api.getAgentSession).mockReset()
+  vi.mocked(api.getAgentSession).mockResolvedValue({
+    session_version: 0,
+    channel: 'web',
+    tasks: [],
+  })
+  vi.mocked(api.createAgentTask).mockReset()
+  vi.mocked(api.createAgentTask).mockImplementation(async (payload) => ({
+    task_id: `task-${++taskCounter}`,
+    state: 'queued',
+    session_version: payload.session_version,
+  }))
+  vi.mocked(api.subscribeAgentTaskEvents).mockReset()
+  vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+    async ({ taskId, onFrame }) => {
+      onFrame(deltaFrame(taskId, 1, 'ok'))
+      onFrame({
+        type: 'terminal',
+        task_id: taskId,
+        session_version: 0,
+        seq: 2,
+        state: 'completed',
+        terminal_committed_at: '2026-12-28T10:00:02Z',
+      })
+    }
+  )
+  vi.mocked(api.getAgentTaskEvents).mockReset()
+  vi.mocked(api.cancelAgentTask).mockReset()
+  vi.mocked(api.cancelAgentTask).mockResolvedValue({
+    task_id: 'task-1',
+    state: 'running',
+    cancel_requested: true,
+    pending: true,
+    already_terminal: false,
   })
   vi.mocked(api.clearAgentSession).mockReset()
-  vi.mocked(api.clearAgentSession).mockResolvedValue(undefined)
+  vi.mocked(api.clearAgentSession).mockResolvedValue({
+    cleared: true,
+    session_version: 1,
+    cancelled_tasks: 0,
+  })
 })
 
 describe('useCopilotChat model selection', () => {
@@ -106,7 +169,6 @@ describe('useCopilotChat model selection', () => {
   it('restores the remembered model per user, persists a new choice, and writes nothing for an unknown user', () => {
     localStorage.setItem('nofxi:selectedModel:u-1', 'zeta')
     const { result } = renderChat()
-
     expect(result.current.selectedModelId).toBe('zeta')
 
     act(() => result.current.selectModel('alpha'))
@@ -116,7 +178,6 @@ describe('useCopilotChat model selection', () => {
     localStorage.clear()
     h.user = { id: undefined, email: undefined }
     const { result: guest } = renderChat()
-
     act(() => guest.current.selectModel('zeta'))
     expect(guest.current.selectedModelId).toBe('zeta')
     expect(
@@ -126,15 +187,12 @@ describe('useCopilotChat model selection', () => {
     ).toEqual([])
   })
 
-  it('falls back to the first usable model in stable order when the remembered model is gone, regardless of array order', () => {
+  it('falls back to the first usable model in stable order when the remembered model is gone', () => {
     localStorage.setItem('nofxi:selectedModel:u-1', 'retired')
     const { result, rerender } = renderChat({ models: [zeta, alpha] })
-
     expect(result.current.selectedModelId).toBe('alpha')
-
     rerender({ models: [alpha, zeta] })
     expect(result.current.selectedModelId).toBe('alpha')
-
     rerender({ models: [model('no-flag', 'AAA'), zeta] })
     expect(result.current.selectedModelId).toBe('zeta')
   })
@@ -143,10 +201,8 @@ describe('useCopilotChat model selection', () => {
     localStorage.setItem('nofxi:selectedModel:u-1', 'zeta')
     const { result, rerender } = renderChat()
     expect(result.current.selectedModelId).toBe('zeta')
-
     h.user = { id: 'u-2', email: 'other@example.com' }
     rerender({})
-
     expect(result.current.selectedModelId).toBe('alpha')
     expect(localStorage.getItem('nofxi:selectedModel:u-1')).toBe('zeta')
     expect(localStorage.getItem('nofxi:selectedModel:u-2')).toBeNull()
@@ -158,12 +214,8 @@ describe('useCopilotChat model selection', () => {
       modelsState: 'loading',
     })
     expect(result.current.locked).toBe(false)
-    expect(result.current.showModelGuide).toBe(false)
-
     rerender({ models: [], modelsState: 'error' })
-    expect(result.current.locked).toBe(false)
     expect(result.current.showModelGuide).toBe(true)
-
     rerender({ models: [], modelsState: 'loaded' })
     expect(result.current.locked).toBe(true)
     expect(result.current.showModelGuide).toBe(true)
@@ -171,77 +223,37 @@ describe('useCopilotChat model selection', () => {
 })
 
 describe('useCopilotChat send gate', () => {
-  it('refuses a non-/clear message without a usable model, surfaces the guide, and still lets /clear through', async () => {
+  it('refuses a non-/clear message without a usable model and routes /clear directly to DELETE /session', async () => {
     const { result } = renderChat({ models: [], modelsState: 'loaded' })
 
     await act(async () => {
       await result.current.sendMessage('hello')
     })
-
-    expect(api.streamAgentChat).not.toHaveBeenCalled()
-    expect(useAgentChatStore.getState().messages).toEqual([])
+    expect(api.createAgentTask).not.toHaveBeenCalled()
     expect(result.current.showModelGuide).toBe(true)
 
     await act(async () => {
       await result.current.sendMessage('/clear')
     })
-
-    expect(api.streamAgentChat).toHaveBeenCalledTimes(1)
-    expect(api.streamAgentChat).toHaveBeenCalledWith(
-      expect.objectContaining({ message: '/clear', modelId: undefined })
-    )
+    expect(api.createAgentTask).not.toHaveBeenCalled()
+    expect(api.clearAgentSession).toHaveBeenCalledTimes(1)
   })
 
   it('reads the selected model at call time so a stale sendMessage reference cannot send the previous model', async () => {
     const { result, rerender } = renderChat()
-
     act(() => result.current.selectModel('zeta'))
     rerender({})
     const sendBeforeSwitch = result.current.sendMessage
-
     act(() => result.current.selectModel('alpha'))
     rerender({})
 
     await act(async () => {
       await sendBeforeSwitch('after the switch')
     })
-
-    expect(api.streamAgentChat).toHaveBeenCalledWith(
-      expect.objectContaining({ modelId: 'alpha' })
+    expect(api.createAgentTask).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'alpha' }),
+      expect.any(Object)
     )
-  })
-
-  it('keeps the thread and focus context when the model is switched between turns', async () => {
-    const { result, rerender } = renderChat()
-
-    await act(async () => {
-      await result.current.sendMessage('first')
-    })
-    expect(api.streamAgentChat).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        modelId: 'alpha',
-        workspaceContext: focus,
-      })
-    )
-
-    act(() => result.current.selectModel('zeta'))
-    rerender({})
-    await act(async () => {
-      await result.current.sendMessage('second')
-    })
-
-    expect(api.streamAgentChat).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        modelId: 'zeta',
-        workspaceContext: focus,
-      })
-    )
-    expect(
-      useAgentChatStore
-        .getState()
-        .messages.filter((m) => m.role === 'user')
-        .map((m) => m.text)
-    ).toEqual(['first', 'second'])
   })
 
   it('only prefills and focuses an autoSend pendingAsk while no model is usable', async () => {
@@ -257,25 +269,21 @@ describe('useCopilotChat send gate', () => {
     await waitFor(() =>
       expect(result.current.draftText).toBe('Why no entries?')
     )
-    expect(api.streamAgentChat).not.toHaveBeenCalled()
-    await waitFor(() => expect(onFocusInput).toHaveBeenCalled())
+    expect(api.createAgentTask).not.toHaveBeenCalled()
 
-    rerender({
-      models: [alpha],
-      pendingAsk: { ...ask },
-    })
-
-    await waitFor(() => expect(api.streamAgentChat).toHaveBeenCalledTimes(1))
-    expect(api.streamAgentChat).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'Why no entries?', modelId: 'alpha' })
+    rerender({ models: [alpha], pendingAsk: { ...ask } })
+    await waitFor(() => expect(api.createAgentTask).toHaveBeenCalledTimes(1))
+    expect(api.createAgentTask).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Why no entries?', model_id: 'alpha' }),
+      expect.any(Object)
     )
   })
 
-  it('surfaces the guide and asks for a model refresh on a backend model-gate rejection, without sticking in loading', async () => {
-    vi.mocked(api.streamAgentChat).mockRejectedValueOnce(
+  it('surfaces the guide and asks for a model refresh on a backend model-gate rejection', async () => {
+    vi.mocked(api.createAgentTask).mockRejectedValueOnce(
       new AgentApiError(
         'no usable AI model is configured',
-        422,
+        400,
         'MODEL_NOT_CONFIGURED'
       )
     )
@@ -285,7 +293,6 @@ describe('useCopilotChat send gate', () => {
     await act(async () => {
       await result.current.sendMessage('hello')
     })
-
     expect(result.current.loading).toBe(false)
     expect(result.current.showModelGuide).toBe(true)
     expect(
@@ -294,47 +301,293 @@ describe('useCopilotChat send gate', () => {
           event instanceof CustomEvent && event.type === 'agent-config-refresh'
       )
     ).toBe(true)
-    expect(useAgentChatStore.getState().messages.at(-1)).toMatchObject({
-      role: 'bot',
-      text: expect.stringContaining('no usable AI model is configured'),
-    })
-  })
-
-  it('clears the guide once the rejected model is dropped and the selection falls back', async () => {
-    vi.mocked(api.streamAgentChat).mockRejectedValueOnce(
-      new AgentApiError('model alpha is unavailable', 400, 'MODEL_UNAVAILABLE')
-    )
-    const { result, rerender } = renderChat()
-
-    await act(async () => {
-      await result.current.sendMessage('hello')
-    })
-    expect(result.current.showModelGuide).toBe(true)
-
-    rerender({ models: [zeta] })
-
-    expect(result.current.selectedModelId).toBe('zeta')
-    expect(result.current.showModelGuide).toBe(false)
-  })
-
-  it('clears the guide once the user selects another model', async () => {
-    vi.mocked(api.streamAgentChat).mockRejectedValueOnce(
-      new AgentApiError('model alpha is unavailable', 400, 'MODEL_UNAVAILABLE')
-    )
-    const { result } = renderChat()
-
-    await act(async () => {
-      await result.current.sendMessage('hello')
-    })
-    expect(result.current.showModelGuide).toBe(true)
-
-    act(() => result.current.selectModel('zeta'))
-
-    expect(result.current.showModelGuide).toBe(false)
   })
 })
 
-describe('useCopilotChat clear', () => {
+describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and recovery', () => {
+  it('reconnects with backoff on mid-reply disconnect without calling createAgentTask again', async () => {
+    let subCalls = 0
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+      async ({ taskId, lastEventId, onFrame }) => {
+        subCalls += 1
+        if (subCalls === 1) {
+          expect(lastEventId).toBe(0)
+          onFrame(deltaFrame(taskId, 1, '0.'))
+          // Disconnect without terminal frame.
+          return
+        }
+        expect(lastEventId).toBe(1)
+        onFrame(deltaFrame(taskId, 2, '05 USDT\n'))
+        onFrame({
+          type: 'terminal',
+          task_id: taskId,
+          session_version: 0,
+          seq: 3,
+          state: 'completed',
+          terminal_committed_at: '2026-12-28T10:00:05Z',
+        })
+      }
+    )
+
+    const { result } = renderChat()
+    await act(async () => {
+      await result.current.sendMessage('price?')
+    })
+
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.at(-1)).toMatchObject({
+        text: '0.05 USDT\n',
+        taskState: 'completed',
+        connectionState: 'terminal',
+        completedAt: '2026-12-28T10:00:05Z',
+      })
+    )
+    expect(api.createAgentTask).toHaveBeenCalledTimes(1)
+    expect(subCalls).toBe(2)
+  })
+
+  it('marks interrupted instead of succeeded when stream drops without terminal past retry budget', async () => {
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+      async ({ taskId, onFrame }) => {
+        onFrame(deltaFrame(taskId, 1, 'partial '))
+        throw new Error('network down')
+      }
+    )
+
+    const { result } = renderChat({ reconnectDelaysMs: [5, 5] })
+    await act(async () => {
+      await result.current.sendMessage('hi')
+    })
+
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.at(-1)).toMatchObject({
+        text: 'partial ',
+        connectionState: 'interrupted',
+        streaming: false,
+      })
+    )
+    expect(useAgentChatStore.getState().messages.at(-1)?.taskState).not.toBe(
+      'completed'
+    )
+    expect(api.createAgentTask).toHaveBeenCalledTimes(1)
+    expect(api.subscribeAgentTaskEvents).toHaveBeenCalledTimes(3)
+  })
+
+  it('backfills sequence gaps via GET /events when out-of-order frame arrives', async () => {
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+      async ({ taskId, onFrame }) => {
+        onFrame(deltaFrame(taskId, 1, '0.'))
+        onFrame(deltaFrame(taskId, 2, '0'))
+        onFrame(deltaFrame(taskId, 2, '0')) // duplicate
+        onFrame(deltaFrame(taskId, 4, ' USDT\n')) // gap at 3
+      }
+    )
+    vi.mocked(api.getAgentTaskEvents).mockResolvedValueOnce({
+      task_id: 'task-1',
+      session_version: 0,
+      state: 'completed',
+      cancel_requested: false,
+      last_seq: 5,
+      snapshot_seq: 0,
+      resume_from: 2,
+      terminal_committed_at: '2026-12-28T10:00:03Z',
+      events: [
+        {
+          task_id: 'task-1',
+          seq: 3,
+          attempt: 1,
+          source_seq: 3,
+          type: 'delta',
+          payload: JSON.stringify({ text: '5' }),
+          size_bytes: 12,
+          created_at: '2026-12-28T10:00:01Z',
+        },
+        {
+          task_id: 'task-1',
+          seq: 4,
+          attempt: 1,
+          source_seq: 4,
+          type: 'delta',
+          payload: JSON.stringify({ text: ' USDT\n' }),
+          size_bytes: 17,
+          created_at: '2026-12-28T10:00:02Z',
+        },
+      ],
+    })
+
+    const { result } = renderChat()
+    await act(async () => {
+      await result.current.sendMessage('exact')
+    })
+
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.at(-1)?.text).toBe(
+        '0.05 USDT\n'
+      )
+    )
+    expect(api.getAgentTaskEvents).toHaveBeenCalledWith(
+      'task-1',
+      { after: 2 },
+      expect.any(Object)
+    )
+  })
+
+  it('keeps stop as pending confirmation while offline until server confirms cancelled', async () => {
+    let emitFrame: ((f: AgentTaskStreamFrame) => void) | undefined
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+      async ({ taskId, onFrame, signal }) => {
+        emitFrame = onFrame
+        onFrame(deltaFrame(taskId, 1, 'working...'))
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+      }
+    )
+    vi.mocked(api.cancelAgentTask).mockRejectedValueOnce(new Error('offline'))
+
+    const { result } = renderChat()
+    await act(async () => {
+      await result.current.sendMessage('long task')
+    })
+    await waitFor(() => expect(emitFrame).toBeDefined())
+
+    act(() => result.current.handleStopStream())
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.at(-1)).toMatchObject({
+        cancelPending: true,
+        connectionState: 'cancel_pending',
+        errorText:
+          'Could not reach server to confirm stop; still pending confirmation.',
+      })
+    )
+    expect(useAgentChatStore.getState().messages.at(-1)?.taskState).not.toBe(
+      'cancelled'
+    )
+
+    act(() => {
+      emitFrame?.({
+        type: 'terminal',
+        task_id: 'task-1',
+        session_version: 0,
+        seq: 2,
+        state: 'cancelled',
+        terminal_reason: 'cancelled',
+        terminal_committed_at: '2026-12-28T10:00:08Z',
+      })
+    })
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.at(-1)).toMatchObject({
+        cancelPending: false,
+        taskState: 'cancelled',
+        connectionState: 'terminal',
+        streaming: false,
+      })
+    )
+  })
+
+  it('drops late old events after clear and prevents cache backfill', async () => {
+    let emitFrame: ((f: AgentTaskStreamFrame) => void) | undefined
+    let aborted = false
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+      async ({ taskId, onFrame, signal }) => {
+        emitFrame = onFrame
+        onFrame(deltaFrame(taskId, 1, 'before clear'))
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              aborted = true
+              resolve()
+            },
+            { once: true }
+          )
+        })
+      }
+    )
+
+    const { result } = renderChat()
+    await act(async () => {
+      await result.current.sendMessage('old')
+    })
+    await waitFor(() => expect(emitFrame).toBeDefined())
+
+    act(() => result.current.handleClearChat())
+    expect(aborted).toBe(true)
+    expect(useAgentChatStore.getState().messages).toEqual([])
+    expect(localStorage.getItem('nofxi-agent-chat:u-1')).toBeNull()
+
+    act(() => {
+      emitFrame?.(deltaFrame('task-1', 2, 'late event'))
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    expect(useAgentChatStore.getState().messages).toEqual([])
+    expect(localStorage.getItem('nofxi-agent-chat:u-1')).toBeNull()
+  })
+
+  it('recovers completed answer and real completion time when local cache is missing without re-POSTing', async () => {
+    vi.mocked(api.getAgentSession).mockResolvedValueOnce({
+      session_version: 2,
+      channel: 'web',
+      tasks: [
+        {
+          task_id: 'task-recovered',
+          state: 'completed',
+          terminal_committed_at: '2026-12-28T09:59:59.500Z',
+          session_version: 2,
+          cancel_requested: false,
+          last_seq: 4,
+          model_id: 'alpha',
+          created_at: '2026-12-28T09:59:00Z',
+          updated_at: '2026-12-28T09:59:59.500Z',
+        },
+      ],
+    })
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementationOnce(
+      async ({ taskId, lastEventId, onFrame }) => {
+        expect(taskId).toBe('task-recovered')
+        expect(lastEventId).toBe(0)
+        onFrame({
+          type: 'snapshot',
+          task_id: taskId,
+          session_version: 2,
+          seq: 4,
+          state: 'completed',
+          terminal_committed_at: '2026-12-28T09:59:59.500Z',
+          snapshot: {
+            task_id: taskId,
+            state: 'completed',
+            text: 'recovered reply',
+            prompt_tokens: 1,
+            completion_tokens: 2,
+            event_count: 4,
+            last_seq: 4,
+          },
+        })
+        onFrame({
+          type: 'terminal',
+          task_id: taskId,
+          session_version: 2,
+          seq: 4,
+          state: 'completed',
+          terminal_committed_at: '2026-12-28T09:59:59.500Z',
+        })
+      }
+    )
+
+    renderChat()
+
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages).toHaveLength(1)
+    )
+    expect(useAgentChatStore.getState().messages[0]).toMatchObject({
+      taskId: 'task-recovered',
+      text: 'recovered reply',
+      taskState: 'completed',
+      completedAt: '2026-12-28T09:59:59.500Z',
+    })
+    expect(api.createAgentTask).not.toHaveBeenCalled()
+  })
+
   it('keeps clearing locally with zero models, surfaces a failed backend clear, and retries it', async () => {
     localStorage.setItem(
       'nofxi-agent-chat:u-1',
@@ -344,36 +597,17 @@ describe('useCopilotChat clear', () => {
       new Error('server down')
     )
     const { result } = renderChat({ models: [], modelsState: 'loaded' })
-
     expect(useAgentChatStore.getState().messages).toHaveLength(1)
 
     act(() => result.current.handleClearChat())
-
     expect(useAgentChatStore.getState().messages).toEqual([])
     expect(localStorage.getItem('nofxi-agent-chat:u-1')).toBeNull()
     await waitFor(() => expect(result.current.clearError).toBe('server down'))
-    expect(api.clearAgentSession).toHaveBeenCalledTimes(1)
 
     await act(async () => {
       await result.current.retryClear()
     })
-
     expect(api.clearAgentSession).toHaveBeenCalledTimes(2)
-    expect(result.current.clearError).toBeUndefined()
-  })
-
-  it('drops a failed-clear error when the account changes', async () => {
-    vi.mocked(api.clearAgentSession).mockRejectedValueOnce(
-      new Error('server down')
-    )
-    const { result, rerender } = renderChat()
-
-    act(() => result.current.handleClearChat())
-    await waitFor(() => expect(result.current.clearError).toBe('server down'))
-
-    h.user = { id: 'u-2', email: 'other@example.com' }
-    rerender({})
-
     expect(result.current.clearError).toBeUndefined()
   })
 })

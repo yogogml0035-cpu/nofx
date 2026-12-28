@@ -70,7 +70,15 @@ vi.mock('../lib/api', () => ({
     getTraderConfig: vi.fn(),
     createTrader: vi.fn(),
     updateTrader: vi.fn(),
-    streamAgentChat: vi.fn(),
+    createAgentTask: vi.fn(),
+    getAgentSession: vi.fn().mockResolvedValue({
+      session_version: 0,
+      channel: 'web',
+      tasks: [],
+    }),
+    subscribeAgentTaskEvents: vi.fn(),
+    getAgentTaskEvents: vi.fn(),
+    cancelAgentTask: vi.fn(),
     confirmAgentProposal: vi.fn(),
     cancelAgentProposal: vi.fn(),
     clearAgentSession: vi.fn(),
@@ -748,7 +756,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     expect(api.getModelConfigs).toHaveBeenCalled()
-    expect(api.streamAgentChat).not.toHaveBeenCalled()
+    expect(api.createAgentTask).not.toHaveBeenCalled()
     expect(useAgentChatStore.getState().messages).toEqual([])
     expect(input).toHaveValue('Hello NOFXi')
   })
@@ -919,12 +927,75 @@ describe('WorkspacePage safe start/stop controls', () => {
       status: 'pending',
     }
 
-    vi.mocked(api.streamAgentChat).mockImplementation(async ({ onEvent }) => {
-      onEvent({ type: 'tool', name: 'get_trader_protection_status' })
-      onEvent({ type: 'action_proposal', proposal })
-      onEvent({ type: 'delta', text: 'Please confirm to stop Alpha.' })
-      onEvent({ type: 'done', text: 'Please confirm to stop Alpha.' })
+    vi.mocked(api.getAgentSession).mockResolvedValue({
+      session_version: 0,
+      channel: 'web',
+      tasks: [],
     })
+    vi.mocked(api.createAgentTask).mockResolvedValue({
+      task_id: 'task-ws-1',
+      state: 'queued',
+      session_version: 0,
+    })
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+      async ({ taskId, onFrame }) => {
+        onFrame({
+          type: 'event',
+          session_version: 0,
+          event: {
+            task_id: taskId,
+            seq: 1,
+            attempt: 1,
+            source_seq: 1,
+            type: 'tool_granted',
+            payload: JSON.stringify({
+              call_id: 'c-1',
+              name: 'get_trader_protection_status',
+            }),
+            size_bytes: 50,
+            created_at: '2026-12-28T10:00:00Z',
+          },
+        })
+        onFrame({
+          type: 'event',
+          session_version: 0,
+          event: {
+            task_id: taskId,
+            seq: 2,
+            attempt: 1,
+            source_seq: 2,
+            type: 'action_proposal',
+            payload: JSON.stringify(proposal),
+            size_bytes: 200,
+            created_at: '2026-12-28T10:00:00Z',
+          },
+        })
+        onFrame({
+          type: 'event',
+          session_version: 0,
+          event: {
+            task_id: taskId,
+            seq: 3,
+            attempt: 1,
+            source_seq: 3,
+            type: 'delta',
+            payload: JSON.stringify({
+              text: 'Please confirm to stop Alpha.',
+            }),
+            size_bytes: 40,
+            created_at: '2026-12-28T10:00:01Z',
+          },
+        })
+        onFrame({
+          type: 'terminal',
+          task_id: taskId,
+          session_version: 0,
+          seq: 4,
+          state: 'completed',
+          terminal_committed_at: '2026-12-28T10:00:02Z',
+        })
+      }
+    )
     vi.mocked(api.getModelConfigs).mockResolvedValue([
       {
         id: 'openai',
@@ -976,11 +1047,12 @@ describe('WorkspacePage safe start/stop controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     const card = await screen.findByTestId('action-proposal-card-prop_ws_1')
-    expect(api.streamAgentChat).toHaveBeenCalledWith(
+    expect(api.createAgentTask).toHaveBeenCalledWith(
       expect.objectContaining({
         message: expect.stringContaining('BTCUSDT'),
-        modelId: 'openai',
-      })
+        model_id: 'openai',
+      }),
+      expect.any(Object)
     )
     const summaryBefore = vi.mocked(api.getWorkspaceSummary).mock.calls.length
     const statusBefore = vi.mocked(api.getStatus).mock.calls.length

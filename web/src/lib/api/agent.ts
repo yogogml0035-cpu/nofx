@@ -13,8 +13,10 @@ import type {
   AgentTaskEventsResponse,
   AgentTaskSnapshot,
   AgentTaskState,
+  AgentTaskStreamFrame,
   AgentTaskSummary,
   CancelAgentTaskResponse,
+  ClearAgentSessionResponse,
   CreateAgentTaskPayload,
   CreateAgentTaskResponse,
 } from '../../types/agent'
@@ -35,28 +37,13 @@ export interface AgentRequestOptions {
   signal?: AbortSignal
 }
 
-export type AgentStreamEvent =
-  | { type: 'tool'; name: string }
-  | { type: 'delta'; text: string }
-  | { type: 'action_proposal'; proposal: ActionProposal }
-  | { type: 'action_proposal_resolved'; result: ProposalExecutionResult }
-  | { type: 'plan'; text: string }
-  | { type: 'step_start'; text: string }
-  | { type: 'step_complete'; text: string }
-  | { type: 'replan'; text: string }
-  | { type: 'done'; text: string }
-  | { type: 'error'; message: string }
-
-export interface StreamAgentChatParams {
-  message: string
-  lang: 'zh' | 'en'
-  // Required for every conversational turn; /clear may omit it.
-  modelId?: string
+export interface SubscribeAgentTaskEventsParams {
+  taskId: string
+  lastEventId?: number
   token?: string | null
-  workspaceContext?: WorkspaceFocusContext
   signal?: AbortSignal
-  onEvent: (event: AgentStreamEvent) => void
-  onProposalResolved?: (res: ProposalExecutionResult) => void
+  onFrame: (frame: AgentTaskStreamFrame) => void
+  onHeartbeat?: () => void
 }
 
 export class AgentApiError extends Error {
@@ -231,16 +218,6 @@ function cleanWorkspaceContext(
   return out
 }
 
-function parseStringPayload(rawData: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(rawData)
-    if (typeof parsed === 'string') return parsed
-    return null
-  } catch {
-    return null
-  }
-}
-
 async function readAgentError(res: Response): Promise<AgentApiError> {
   let record: Record<string, unknown> | null = null
   try {
@@ -259,111 +236,204 @@ async function readAgentError(res: Response): Promise<AgentApiError> {
   )
 }
 
-function dispatchSSEEvent(
-  eventType: string,
-  rawData: string,
-  onEvent: (event: AgentStreamEvent) => void,
-  onProposalResolved?: (res: ProposalExecutionResult) => void
-) {
-  if (eventType === 'action_proposal') {
-    try {
-      const parsed: unknown = JSON.parse(rawData)
-      const proposal = parseActionProposal(parsed)
-      if (proposal) {
-        onEvent({ type: 'action_proposal', proposal })
-      }
-    } catch {
-      return
-    }
-    return
-  }
-
-  if (eventType === 'action_proposal_resolved') {
-    try {
-      const parsed: unknown = JSON.parse(rawData)
-      const result = parseExecutionResult(parsed)
-      if (result.proposal_id) {
-        onEvent({ type: 'action_proposal_resolved', result })
-        onProposalResolved?.(result)
-      }
-    } catch {
-      return
-    }
-    return
-  }
-
-  const text = parseStringPayload(rawData)
-  if (text === null) return
-
-  switch (eventType) {
-    case 'tool':
-      onEvent({ type: 'tool', name: text })
-      break
-    case 'delta':
-      onEvent({ type: 'delta', text })
-      break
-    case 'plan':
-      onEvent({ type: 'plan', text })
-      break
-    case 'step_start':
-      onEvent({ type: 'step_start', text })
-      break
-    case 'step_complete':
-      onEvent({ type: 'step_complete', text })
-      break
-    case 'replan':
-      onEvent({ type: 'replan', text })
-      break
-    case 'done':
-      onEvent({ type: 'done', text })
-      break
-    case 'error':
-      onEvent({ type: 'error', message: text })
-      break
+function parseAgentTaskState(value: unknown): AgentTaskState {
+  switch (value) {
+    case 'queued':
+    case 'running':
+    case 'completed':
+    case 'failed':
+    case 'interrupted':
+    case 'cancelled':
+      return value
     default:
-      break
+      return 'queued'
   }
 }
 
-export async function streamAgentChat(
-  params: StreamAgentChatParams
-): Promise<void> {
-  const {
-    message,
-    lang,
-    modelId,
-    token,
-    workspaceContext,
-    signal,
-    onEvent,
-    onProposalResolved,
-  } = params
-  const body: {
-    message: string
-    lang: 'zh' | 'en'
-    model_id?: string
-    workspace_context?: WorkspaceFocusContext
-  } = { message, lang }
-  if (modelId) {
-    body.model_id = modelId
+function parseAgentTaskSummary(raw: unknown): AgentTaskSummary | null {
+  if (!isRecord(raw)) return null
+  const taskId = readString(raw.task_id).trim()
+  if (!taskId) return null
+  const summary: AgentTaskSummary = {
+    task_id: taskId,
+    state: parseAgentTaskState(raw.state),
+    session_version:
+      typeof raw.session_version === 'number' ? raw.session_version : 0,
+    cancel_requested: raw.cancel_requested === true,
+    last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
+    model_id: readString(raw.model_id),
+    created_at: readString(raw.created_at),
+    updated_at: readString(raw.updated_at),
+  }
+  const terminalReason = readString(raw.terminal_reason)
+  if (terminalReason) summary.terminal_reason = terminalReason
+  const terminalCommittedAt = readString(raw.terminal_committed_at)
+  if (terminalCommittedAt) summary.terminal_committed_at = terminalCommittedAt
+  return summary
+}
+
+function parseAgentTaskEvent(raw: unknown): AgentTaskEvent | null {
+  if (!isRecord(raw)) return null
+  if (typeof raw.seq !== 'number') return null
+  return {
+    task_id: readString(raw.task_id),
+    seq: raw.seq,
+    attempt: typeof raw.attempt === 'number' ? raw.attempt : 0,
+    source_seq: typeof raw.source_seq === 'number' ? raw.source_seq : 0,
+    type: readString(raw.type),
+    payload:
+      typeof raw.payload === 'string'
+        ? raw.payload
+        : JSON.stringify(raw.payload ?? {}),
+    size_bytes: typeof raw.size_bytes === 'number' ? raw.size_bytes : 0,
+    created_at: readString(raw.created_at),
+  }
+}
+
+function parseAgentTaskSnapshot(raw: unknown): AgentTaskSnapshot | undefined {
+  if (!isRecord(raw)) return undefined
+  const steps = Array.isArray(raw.steps)
+    ? raw.steps.filter(isRecord).map((step) => ({
+        seq: typeof step.seq === 'number' ? step.seq : 0,
+        type: readString(step.type),
+      }))
+    : undefined
+  const tools = Array.isArray(raw.tools)
+    ? raw.tools.filter(isRecord).map((tool) => ({
+        seq: typeof tool.seq === 'number' ? tool.seq : 0,
+        call_id: readString(tool.call_id),
+        name: readString(tool.name) || undefined,
+        ok: typeof tool.ok === 'boolean' ? tool.ok : undefined,
+      }))
+    : undefined
+  return {
+    task_id: readString(raw.task_id),
+    state: parseAgentTaskState(raw.state),
+    terminal_reason: readString(raw.terminal_reason) || undefined,
+    text: readString(raw.text),
+    steps,
+    tools,
+    prompt_tokens:
+      typeof raw.prompt_tokens === 'number' ? raw.prompt_tokens : 0,
+    completion_tokens:
+      typeof raw.completion_tokens === 'number' ? raw.completion_tokens : 0,
+    event_count: typeof raw.event_count === 'number' ? raw.event_count : 0,
+    last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
+  }
+}
+
+function parseTaskStreamFrame(
+  eventName: string,
+  rawId: string,
+  rawData: string
+): AgentTaskStreamFrame | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawData)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed)) return null
+
+  const idNum =
+    rawId && /^\d+$/.test(rawId) ? Number.parseInt(rawId, 10) : undefined
+  const sessionVersion =
+    typeof parsed.session_version === 'number' ? parsed.session_version : 0
+
+  if (eventName === 'session_expired') {
+    return {
+      type: 'session_expired',
+      task_id: readString(parsed.task_id),
+      session_version:
+        typeof parsed.session_version === 'number'
+          ? parsed.session_version
+          : undefined,
+      code: readString(parsed.code) || 'SESSION_EXPIRED',
+    }
   }
 
-  const cleanedContext = cleanWorkspaceContext(workspaceContext)
-  if (cleanedContext) {
-    body.workspace_context = cleanedContext
+  if (eventName === 'snapshot') {
+    const snapshot = parseAgentTaskSnapshot(parsed.snapshot)
+    if (!snapshot) return null
+    const seq = typeof parsed.seq === 'number' ? parsed.seq : (idNum ?? snapshot.last_seq)
+    return {
+      type: 'snapshot',
+      task_id: readString(parsed.task_id) || snapshot.task_id,
+      session_version: sessionVersion,
+      seq,
+      state: parseAgentTaskState(parsed.state ?? snapshot.state),
+      terminal_reason:
+        readString(parsed.terminal_reason) || snapshot.terminal_reason || undefined,
+      terminal_committed_at:
+        readString(parsed.terminal_committed_at) || undefined,
+      snapshot,
+    }
   }
 
-  const res = await fetch(`${API_BASE}/agent/chat/stream`, {
-    method: 'POST',
-    headers: getAgentRequestHeaders(token, lang),
-    body: JSON.stringify(body),
-    signal,
+  if (eventName === 'terminal') {
+    const nested =
+      typeof parsed.payload === 'string'
+        ? (() => {
+            try {
+              const p: unknown = JSON.parse(parsed.payload)
+              return isRecord(p) ? p : null
+            } catch {
+              return null
+            }
+          })()
+        : null
+    const seq = typeof parsed.seq === 'number' ? parsed.seq : (idNum ?? 0)
+    const state = parseAgentTaskState(parsed.state ?? nested?.state)
+    const reason =
+      readString(parsed.terminal_reason) ||
+      readString(nested?.reason) ||
+      undefined
+    return {
+      type: 'terminal',
+      task_id: readString(parsed.task_id),
+      session_version: sessionVersion,
+      seq,
+      state,
+      terminal_reason: reason,
+      terminal_committed_at:
+        readString(parsed.terminal_committed_at) || undefined,
+    }
+  }
+
+  const event = parseAgentTaskEvent({
+    ...parsed,
+    seq: typeof parsed.seq === 'number' ? parsed.seq : idNum,
+    type: readString(parsed.type) || eventName,
   })
+  if (!event) return null
+  return {
+    type: 'event',
+    session_version: sessionVersion,
+    event,
+  }
+}
 
+export async function subscribeAgentTaskEvents(
+  params: SubscribeAgentTaskEventsParams
+): Promise<void> {
+  const { taskId, lastEventId, token, signal, onFrame, onHeartbeat } = params
+  const headers = getAgentRequestHeaders(token)
+  headers.Accept = 'text/event-stream'
+  if (lastEventId !== undefined && lastEventId > 0) {
+    headers['Last-Event-ID'] = String(lastEventId)
+  }
+
+  const res = await fetch(
+    `${API_BASE}/agent/tasks/${encodeURIComponent(taskId)}/events`,
+    {
+      method: 'GET',
+      headers,
+      signal,
+    }
+  )
   if (!res.ok) {
     throw await readAgentError(res)
   }
-
   const reader = res.body?.getReader()
   if (!reader) {
     throw new Error('No response body')
@@ -376,22 +446,50 @@ export async function streamAgentChat(
 
   const decoder = new TextDecoder()
   let buffer = ''
+  let currentId = ''
   let currentEvent = ''
+  let dataLines: string[] = []
+
+  const flushFrame = () => {
+    if (dataLines.length === 0) {
+      currentId = ''
+      currentEvent = ''
+      return
+    }
+    const frame = parseTaskStreamFrame(
+      currentEvent || 'message',
+      currentId,
+      dataLines.join('\n')
+    )
+    currentId = ''
+    currentEvent = ''
+    dataLines = []
+    if (frame) {
+      onFrame(frame)
+    }
+  }
 
   const processLine = (rawLine: string) => {
     const line = rawLine.replace(/\r$/, '')
     if (line === '') {
-      currentEvent = ''
+      flushFrame()
+      return
+    }
+    // Heartbeat / comment frames must never advance the event cursor.
+    if (line.startsWith(':')) {
+      onHeartbeat?.()
+      return
+    }
+    if (line.startsWith('id:')) {
+      currentId = line.slice(3).trim()
       return
     }
     if (line.startsWith('event:')) {
       currentEvent = line.slice(6).trim()
       return
     }
-    if (line.startsWith('data:') && currentEvent) {
-      const rawData = line.slice(5).trimStart()
-      dispatchSSEEvent(currentEvent, rawData, onEvent, onProposalResolved)
-      currentEvent = ''
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).replace(/^ /, ''))
     }
   }
 
@@ -414,6 +512,7 @@ export async function streamAgentChat(
         processLine(line)
       }
     }
+    flushFrame()
   } finally {
     signal?.removeEventListener('abort', onAbort)
     try {
@@ -474,7 +573,7 @@ export async function cancelAgentProposal(
 export async function clearAgentSession(
   lang: 'zh' | 'en',
   options?: AgentRequestOptions
-): Promise<void> {
+): Promise<ClearAgentSessionResponse> {
   const session = await getAgentSession(options)
   const res = await fetch(
     `${API_BASE}/agent/session?session_version=${session.session_version}`,
@@ -487,88 +586,24 @@ export async function clearAgentSession(
   if (!res.ok) {
     throw await readAgentError(res)
   }
-}
-
-function parseAgentTaskState(value: unknown): AgentTaskState {
-  switch (value) {
-    case 'queued':
-    case 'running':
-    case 'completed':
-    case 'failed':
-    case 'interrupted':
-    case 'cancelled':
-      return value
-    default:
-      return 'queued'
+  const raw: unknown = await res.json().catch(() => null)
+  if (!isRecord(raw)) {
+    return {
+      cleared: true,
+      session_version: session.session_version + 1,
+      cancelled_tasks: 0,
+    }
   }
-}
-
-function parseAgentTaskSummary(raw: unknown): AgentTaskSummary | null {
-  if (!isRecord(raw)) return null
-  const taskId = readString(raw.task_id).trim()
-  if (!taskId) return null
   return {
-    task_id: taskId,
-    state: parseAgentTaskState(raw.state),
+    cleared: raw.cleared === true,
     session_version:
-      typeof raw.session_version === 'number' ? raw.session_version : 0,
-    cancel_requested: raw.cancel_requested === true,
-    last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
-    model_id: readString(raw.model_id),
-    created_at: readString(raw.created_at),
-    updated_at: readString(raw.updated_at),
-  }
-}
-
-function parseAgentTaskEvent(raw: unknown): AgentTaskEvent | null {
-  if (!isRecord(raw)) return null
-  if (typeof raw.seq !== 'number') return null
-  return {
-    task_id: readString(raw.task_id),
-    seq: raw.seq,
-    attempt: typeof raw.attempt === 'number' ? raw.attempt : 0,
-    source_seq:
-      typeof raw.source_seq === 'number' ? raw.source_seq : 0,
-    type: readString(raw.type),
-    payload: readString(raw.payload),
-    size_bytes: typeof raw.size_bytes === 'number' ? raw.size_bytes : 0,
-    created_at: readString(raw.created_at),
-  }
-}
-
-function parseAgentTaskSnapshot(raw: unknown): AgentTaskSnapshot | undefined {
-  if (!isRecord(raw)) return undefined
-  const steps = Array.isArray(raw.steps)
-    ? raw.steps
-        .filter(isRecord)
-        .map((step) => ({
-          seq: typeof step.seq === 'number' ? step.seq : 0,
-          type: readString(step.type),
-        }))
-    : undefined
-  const tools = Array.isArray(raw.tools)
-    ? raw.tools
-        .filter(isRecord)
-        .map((tool) => ({
-          seq: typeof tool.seq === 'number' ? tool.seq : 0,
-          call_id: readString(tool.call_id),
-          name: readString(tool.name) || undefined,
-          ok: typeof tool.ok === 'boolean' ? tool.ok : undefined,
-        }))
-    : undefined
-  return {
-    task_id: readString(raw.task_id),
-    state: parseAgentTaskState(raw.state),
-    terminal_reason: readString(raw.terminal_reason) || undefined,
-    text: readString(raw.text),
-    steps,
-    tools,
-    prompt_tokens:
-      typeof raw.prompt_tokens === 'number' ? raw.prompt_tokens : 0,
-    completion_tokens:
-      typeof raw.completion_tokens === 'number' ? raw.completion_tokens : 0,
-    event_count: typeof raw.event_count === 'number' ? raw.event_count : 0,
-    last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
+      typeof raw.session_version === 'number'
+        ? raw.session_version
+        : session.session_version + 1,
+    cancelled_tasks:
+      typeof raw.cancelled_tasks === 'number' ? raw.cancelled_tasks : 0,
+    deleted_events:
+      typeof raw.deleted_events === 'number' ? raw.deleted_events : undefined,
   }
 }
 
@@ -576,10 +611,20 @@ export async function createAgentTask(
   payload: CreateAgentTaskPayload,
   options?: AgentRequestOptions
 ): Promise<CreateAgentTaskResponse> {
+  const body: CreateAgentTaskPayload = {
+    request_id: payload.request_id,
+    message: payload.message,
+    lang: payload.lang,
+    session_version: payload.session_version,
+  }
+  if (payload.model_id) body.model_id = payload.model_id
+  const cleanedContext = cleanWorkspaceContext(payload.workspace_context)
+  if (cleanedContext) body.workspace_context = cleanedContext
+
   const res = await fetch(`${API_BASE}/agent/tasks`, {
     method: 'POST',
     headers: getAgentRequestHeaders(options?.token, payload.lang),
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
     signal: options?.signal,
   })
   if (!res.ok) {
@@ -634,7 +679,9 @@ export async function getAgentTaskEvents(
   options?: AgentRequestOptions
 ): Promise<AgentTaskEventsResponse> {
   const query =
-    params?.after !== undefined ? `?after=${encodeURIComponent(params.after)}` : ''
+    params?.after !== undefined
+      ? `?after=${encodeURIComponent(params.after)}`
+      : ''
   const res = await fetch(
     `${API_BASE}/agent/tasks/${encodeURIComponent(taskId)}/events${query}`,
     {
@@ -655,20 +702,23 @@ export async function getAgentTaskEvents(
     .map(parseAgentTaskEvent)
     .filter((event): event is AgentTaskEvent => event !== null)
   const snapshot = parseAgentTaskSnapshot(raw.snapshot)
-  return {
+  const out: AgentTaskEventsResponse = {
     task_id: readString(raw.task_id),
     session_version:
       typeof raw.session_version === 'number' ? raw.session_version : 0,
     state: parseAgentTaskState(raw.state),
     cancel_requested: raw.cancel_requested === true,
     last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
-    snapshot_seq:
-      typeof raw.snapshot_seq === 'number' ? raw.snapshot_seq : 0,
-    resume_from:
-      typeof raw.resume_from === 'number' ? raw.resume_from : 0,
+    snapshot_seq: typeof raw.snapshot_seq === 'number' ? raw.snapshot_seq : 0,
+    resume_from: typeof raw.resume_from === 'number' ? raw.resume_from : 0,
     snapshot,
     events,
   }
+  const terminalReason = readString(raw.terminal_reason)
+  if (terminalReason) out.terminal_reason = terminalReason
+  const terminalCommittedAt = readString(raw.terminal_committed_at)
+  if (terminalCommittedAt) out.terminal_committed_at = terminalCommittedAt
+  return out
 }
 
 export async function cancelAgentTask(
@@ -700,7 +750,7 @@ export async function cancelAgentTask(
 }
 
 export const agentApi = {
-  streamAgentChat,
+  subscribeAgentTaskEvents,
   confirmAgentProposal,
   cancelAgentProposal,
   clearAgentSession,

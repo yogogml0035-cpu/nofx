@@ -173,6 +173,26 @@ function ModelGuide({
   )
 }
 
+function formatTerminalReason(
+  reason: string | undefined,
+  language: Language
+): string {
+  switch (reason) {
+    case 'deadline_exceeded':
+      return t('workspace.copilotReasonDeadline', language)
+    case 'event_retention_age':
+      return t('workspace.copilotReasonRetentionAge', language)
+    case 'event_retention_bytes':
+      return t('workspace.copilotReasonRetentionBytes', language)
+    case 'stream_incomplete':
+      return t('workspace.copilotReasonStreamIncomplete', language)
+    case 'acceptance_unknown':
+      return t('workspace.copilotReasonAcceptanceUnknown', language)
+    default:
+      return reason || ''
+  }
+}
+
 export function WorkspaceCopilotPanel({
   open,
   onOpenChange,
@@ -453,6 +473,67 @@ export function WorkspaceCopilotPanel({
                           onResolve={handleResolveProposal}
                         />
                       ))}
+                    {m.cancelPending && (
+                      <div
+                        role="status"
+                        data-testid="copilot-cancel-pending"
+                        className="mt-1.5 flex items-center gap-1.5 rounded-md border border-[#f1dfb8] bg-[#fffaf0] px-2 py-1 text-[11px] text-[#7a4f0a]"
+                      >
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                        <span>
+                          {m.errorText ||
+                            t('workspace.copilotCancelPending', language)}
+                        </span>
+                      </div>
+                    )}
+                    {!m.cancelPending &&
+                      m.connectionState === 'reconnecting' && (
+                        <div
+                          role="status"
+                          data-testid="copilot-reconnecting"
+                          className="mt-1.5 flex items-center gap-1.5 rounded-md border border-[#f1dfb8] bg-[#fffaf0] px-2 py-1 text-[11px] text-[#7a4f0a]"
+                        >
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                          <span>
+                            {t('workspace.copilotReconnecting', language)}
+                          </span>
+                        </div>
+                      )}
+                    {!m.cancelPending &&
+                      (m.connectionState === 'interrupted' ||
+                        m.taskState === 'interrupted') && (
+                        <div
+                          role="alert"
+                          data-testid="copilot-interrupted"
+                          className="mt-1.5 rounded-md border border-[#f3d3cf] bg-[#fdf1f0] px-2 py-1 text-[11px] text-[#a53128]"
+                        >
+                          {m.errorText ||
+                            formatTerminalReason(m.terminalReason, language) ||
+                            t('workspace.copilotInterrupted', language)}
+                        </div>
+                      )}
+                    {!m.cancelPending && m.taskState === 'failed' && (
+                      <div
+                        role="alert"
+                        data-testid="copilot-task-failed"
+                        className="mt-1.5 rounded-md border border-[#f3d3cf] bg-[#fdf1f0] px-2 py-1 text-[11px] text-[#a53128]"
+                      >
+                        {t('workspace.copilotTaskFailed', language, {
+                          reason:
+                            formatTerminalReason(m.terminalReason, language) ||
+                            m.errorText ||
+                            t('operationFailed', language),
+                        })}
+                      </div>
+                    )}
+                    {!m.cancelPending && m.taskState === 'cancelled' && (
+                      <div
+                        data-testid="copilot-task-cancelled"
+                        className="mt-1 text-[11px] text-nofx-text-muted"
+                      >
+                        {t('workspace.copilotStopped', language)}
+                      </div>
+                    )}
                   </div>
                 )}
                 {m.time && !m.streaming && (
