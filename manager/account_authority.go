@@ -585,19 +585,26 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		logger.Warnf("⛔ account %s: environment handoff required, trader %s not restored: %v", key, cfg.ID, err)
 		return err
 	}
-	// AC-08: an unconfirmed stop-pending mark for this account blocks the
+	// AC-08: an unconfirmed stop-pending mark for this account (or written
+	// under unverified-<exchangeID> before identity verification) blocks the
 	// restore. The old running flag is not trusted until a reliable intent
 	// confirms the stop; the mark stays for the next check.
-	if marks, markErr := st.StopPendingMarks(key); markErr != nil {
-		hold.release()
-		return &ExecutionError{Code: ExecutionStateUnavailable, Err: markErr}
-	} else if len(marks) > 0 {
-		persistRestricted(st, cfg, key, RestrictedStopPendingUnconfirmed)
-		_ = st.AccountExecution().Audit(key, cfg.UserID, cfg.ID, 0, store.AccountAuditStopPending, "restore",
-			fmt.Sprintf("stop-pending mark %s for run batch %d is unconfirmed", marks[0].OperationID, marks[0].RunID))
-		logger.Errorf("⛔ account %s: stop-pending mark %s for batch %d is unconfirmed; trader %s is not restored and new risk stays paused",
-			key, marks[0].OperationID, marks[0].RunID, cfg.ID)
-		return &ExecutionError{Code: ExecutionStateUnavailable, Err: fmt.Errorf("stop pending: operation %s not confirmed", marks[0].OperationID)}
+	checkKeys := []string{key}
+	if unverified := unverifiedAccountKey(cfg.ExchangeID); unverified != "" && unverified != key {
+		checkKeys = append(checkKeys, unverified)
+	}
+	for _, checkKey := range checkKeys {
+		if marks, markErr := st.StopPendingMarks(checkKey); markErr != nil {
+			hold.release()
+			return &ExecutionError{Code: ExecutionStateUnavailable, Err: markErr}
+		} else if len(marks) > 0 {
+			persistRestricted(st, cfg, key, RestrictedStopPendingUnconfirmed)
+			_ = st.AccountExecution().Audit(key, cfg.UserID, cfg.ID, 0, store.AccountAuditStopPending, "restore",
+				fmt.Sprintf("stop-pending mark %s (%s) for run batch %d is unconfirmed", marks[0].OperationID, checkKey, marks[0].RunID))
+			logger.Errorf("⛔ account %s: stop-pending mark %s (%s) for batch %d is unconfirmed; trader %s is not restored and new risk stays paused",
+				key, marks[0].OperationID, checkKey, marks[0].RunID, cfg.ID)
+			return &ExecutionError{Code: ExecutionStateUnavailable, Err: fmt.Errorf("stop pending: operation %s not confirmed", marks[0].OperationID)}
+		}
 	}
 	adapter := at.GetUnderlyingTrader()
 	openPositions, err := checkAccountState(adapter)
