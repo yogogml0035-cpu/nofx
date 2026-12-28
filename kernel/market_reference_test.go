@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -374,4 +375,32 @@ func TestStrategyPromptEstimateCountsV2MarketReference(t *testing.T) {
 	legacy := base
 	legacy.MarketContext = store.MarketContextConfig{Overview: true, FearGreed: true, NewsSentiment: true}
 	assert.Equal(t, emptyTokens, EstimateStrategyPromptTokens(&legacy).InputTokens, "the pre-v2 switches no longer add an estimate")
+}
+
+// AC-10: the request status comes from the client's own evidence. A failure
+// the transport marks as never written, or a client trace without a single
+// HTTP attempt, is not_sent; a request that was written and failed without a
+// confirmed receipt is receipt_unknown; neither is a successful call.
+func TestModelRequestStatusClassification(t *testing.T) {
+	notSent := fmt.Errorf("AI API key not set: %w", mcp.ErrRequestNotSent)
+	cases := []struct {
+		name  string
+		usage *ModelUsage
+		err   error
+		want  string
+	}{
+		{name: "nothing was sent", usage: nil, err: nil, want: store.MarketRequestNotSent},
+		{name: "prompt gate rejected before the call", usage: nil, err: errors.New("rendered prompt estimate exceeds context window"), want: store.MarketRequestNotSent},
+		{name: "transport marked the failure as not written", usage: &ModelUsage{Attempts: 1}, err: fmt.Errorf("AI API call failed: %w", notSent), want: store.MarketRequestNotSent},
+		{name: "client trace shows no HTTP attempt", usage: &ModelUsage{Attempts: 0}, err: errors.New("bad request"), want: store.MarketRequestNotSent},
+		{name: "written then cut", usage: &ModelUsage{Attempts: 1}, err: errors.New("failed to read response: unexpected EOF"), want: store.MarketRequestReceiptUnknown},
+		{name: "written then timed out", usage: &ModelUsage{Attempts: 2}, err: errors.New("Client.Timeout exceeded"), want: store.MarketRequestReceiptUnknown},
+		{name: "receipt confirmed", usage: &ModelUsage{Attempts: 1, FinishReason: "stop"}, err: nil, want: store.MarketRequestSent},
+		{name: "an earlier attempt confirmed the receipt", usage: &ModelUsage{Attempts: 2, RequestID: "req_1"}, err: errors.New("second round lost"), want: store.MarketRequestSent},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ModelRequestStatus(tc.usage, tc.err))
+		})
+	}
 }

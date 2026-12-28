@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"nofx/kernel"
+	"nofx/mcp"
 	"nofx/provider/gate"
 	"nofx/provider/gatemcp"
 	"nofx/store"
@@ -62,19 +63,30 @@ func (at *AutoTrader) gridMarketReferenceSummary(ctx context.Context, selection 
 	return kernel.BuildMarketReferenceSummary(snap, selection, kernel.GridRelevance(symbol), kernel.MarketReferenceSummaryTokenBudget, kernel.Language(lang))
 }
 
-// gridMarketReferenceAudit freezes the grid round's summary with the receipt a
-// direct model call proves: a completed call is sent, a failed one leaves the
-// receipt unknown.
+// gridMarketReferenceAudit freezes the grid round's summary with the request
+// status the same classification as the normal loop derives from the client's
+// own evidence: a failure before the request is written is not_sent, a written
+// request without a receipt is receipt_unknown, a completed call is sent.
 func (at *AutoTrader) gridMarketReferenceAudit(gridCtx *kernel.GridContext, callErr error) *store.MarketReferenceAudit {
 	audit := gridCtx.MarketReference.Audit()
 	audit.StrategyVersion = at.strategyRef.Version
 	audit.RequestStatus = store.MarketRequestSent
 	audit.Receipt = "ok"
 	if callErr != nil {
-		audit.RequestStatus = store.MarketRequestReceiptUnknown
-		audit.Receipt = marketRequestReceipt(store.MarketRequestReceiptUnknown, callErr)
+		audit.RequestStatus = kernel.ModelRequestStatus(gridCallUsage(at.currentAIClient()), callErr)
+		audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
 	}
 	return audit
+}
+
+// gridCallUsage carries the client's attempt trace for a failed grid call.
+// A client without a trace is treated as having written the request, so a
+// failure is never called not_sent without proof.
+func gridCallUsage(client mcp.AIClient) *kernel.ModelUsage {
+	if reporter, ok := client.(interface{ LastCallAttempts() int }); ok {
+		return &kernel.ModelUsage{Attempts: reporter.LastCallAttempts()}
+	}
+	return &kernel.ModelUsage{Attempts: 1}
 }
 
 // stampMarketReferenceAudit puts the round's frozen summary on the record with
