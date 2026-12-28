@@ -427,3 +427,170 @@ export interface GridRiskInfo {
   breakout_level: string
   breakout_direction: string
 }
+
+// Start context & per-position handover contract (matches api/handler_trader.go
+// and api/handler_trader_status.go verbatim).
+export type HandoverChoice =
+  | 'take_over'
+  | 'manual_only'
+  | 'add_protection'
+  | 'close'
+
+export type LifecycleRestrictionType = '' | 'manual_only' | 'no_touch'
+
+export type PositionManagementRestriction = 'manual_only' | 'no_touch' | 'none'
+
+export interface StartContextProtection {
+  status: ProtectionStatus | string
+  stop_loss: number
+  take_profit: number
+  coverage_valid: boolean
+  stop_loss_order_id?: string
+  take_profit_order_id?: string
+  readable: boolean
+  reason?: string
+}
+
+export interface StartContextOrder {
+  order_id: string
+  side: string
+  type: string
+  price: number
+  stop_price: number
+  quantity: number
+  reduce_only: boolean
+  worst_case_exposure: number
+}
+
+export interface StartContextPermissions {
+  visible: boolean
+  manage: boolean
+  add_risk: boolean
+}
+
+export interface StartContextRestriction {
+  type: LifecycleRestrictionType
+  until: number
+  active: boolean
+}
+
+export interface StartContextHandover {
+  candidate: boolean
+  default: '' | HandoverChoice
+  choices: HandoverChoice[]
+}
+
+export interface StartContextPosition {
+  lifecycle_id: string
+  symbol: string
+  contract: string
+  side: string
+  quantity: number
+  entry_price: number
+  mark_price: number
+  mark_time: number
+  origin: string
+  predecessor_trader_id?: string
+  protection: StartContextProtection
+  pending_orders: StartContextOrder[]
+  permissions: StartContextPermissions
+  restriction: StartContextRestriction
+  handover: StartContextHandover
+  exposure_known: boolean
+  conflict_pending: boolean
+  worst_case_exposure: number
+}
+
+export interface StartContextRisk {
+  exposure_known: boolean
+  add_risk_allowed: boolean
+  blocked_reason?: string
+  position_notional: number
+  pending_worst_case_notional: number
+  total_notional: number
+  by_symbol: Record<string, number>
+}
+
+export interface StartContextStrategy {
+  id: string
+  version: number
+}
+
+export interface StartContextAccount {
+  account_key: string
+  exposure_known: boolean
+  position_notional: number
+  pending_worst_case_notional: number
+  total_notional: number
+  by_symbol: Record<string, number>
+}
+
+export interface StartContextResponse {
+  trader_id: string
+  context_id: string
+  request_id: string
+  created_at: number
+  expires_at: number
+  valid_for_seconds: number
+  strategy: StartContextStrategy
+  positions: StartContextPosition[]
+  risk: StartContextRisk
+  decisions_required: boolean
+  account: StartContextAccount
+}
+
+export interface StartConfirmDecision {
+  lifecycle_id: string
+  choice: HandoverChoice
+  stop_loss?: number
+  take_profit?: number
+}
+
+export interface StartConfirmRequest {
+  request_id: string
+  context_id: string
+  decisions: StartConfirmDecision[]
+}
+
+export interface StartConfirmOutcome {
+  taken_over?: string[] | null
+  manual_only?: string[] | null
+  add_protection?: string[] | null
+  close?: string[] | null
+  unattributed?: string[] | null
+  protection_results?: string[] | null
+  close_results?: string[] | null
+}
+
+export type StartTraderResponse = TraderRuntimeState & {
+  message?: string
+  trader_id?: string
+  context_id?: string
+  request_id?: string
+  run_id?: number
+  strategy?: StartContextStrategy
+  warnings?: string[]
+  handover?: StartConfirmOutcome
+}
+
+export interface PositionManagementRequest {
+  request_id: string
+  restriction: PositionManagementRestriction
+  until?: number
+  expected_revision?: number
+}
+
+export interface PositionManagementResponse {
+  lifecycle_id: string
+  trader_id: string
+  restriction: LifecycleRestrictionType
+  restriction_until: number
+  revision: number
+  active: boolean
+}
+
+export interface StateChangedInfo {
+  reason: string
+  contextId?: string
+  message: string
+}
