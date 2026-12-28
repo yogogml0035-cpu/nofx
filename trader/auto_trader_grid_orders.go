@@ -189,11 +189,18 @@ func (at *AutoTrader) AuthorizeGridMarginSettings(symbol string, isCross bool, l
 	}
 
 	ownOrders := make(map[string]store.GridExecutionAction)
+	actionStagesByIntent := make(map[string]string)
 	actions, err := at.store.Grid().ListGridExecutionActions(accountKey, at.id, 0)
 	if err != nil {
 		addReason("grid action ownership read failed: %v", err)
 	} else {
 		for _, action := range actions {
+			if action.OperationID != "" {
+				actionStagesByIntent[action.OperationID] = action.Stage
+			}
+			if action.IntentID != "" {
+				actionStagesByIntent[action.IntentID] = action.Stage
+			}
 			if action.ExchangeOrderID == "" {
 				continue
 			}
@@ -265,11 +272,13 @@ func (at *AutoTrader) AuthorizeGridMarginSettings(symbol string, isCross bool, l
 		addReason("open orders are unreadable: %v", err)
 		openOrders = nil
 	}
+	visibleOwnOrders := make(map[string]bool)
 	for _, order := range openOrders {
 		if positionSymbolKey(order.Symbol) != positionSymbolKey(symbol) {
 			continue
 		}
 		if _, owned := ownOrders[order.OrderID]; owned {
+			visibleOwnOrders[order.OrderID] = true
 			auth.OwnOpenOrders++
 			continue
 		}
@@ -297,6 +306,17 @@ func (at *AutoTrader) AuthorizeGridMarginSettings(symbol string, isCross bool, l
 			}
 			switch intent.Stage {
 			case store.IntentStagePrepared, store.IntentStageDispatching, store.IntentStageUnknown:
+				auth.UnresolvedIntents++
+				addReason("in-flight intent %s for %s is unresolved", intent.ID, symbol)
+			case store.IntentStageSent:
+				if intent.ExchangeOrderID != "" && visibleOwnOrders[intent.ExchangeOrderID] {
+					continue
+				}
+				switch actionStagesByIntent[intent.ID] {
+				case store.GridStageFilled, store.GridStageCancelled,
+					store.GridStageRejected, store.GridStageFailed:
+					continue
+				}
 				auth.UnresolvedIntents++
 				addReason("in-flight intent %s for %s is unresolved", intent.ID, symbol)
 			}
@@ -807,7 +827,8 @@ func (at *AutoTrader) syncGridActionToState(action *store.GridExecutionAction) {
 	level := &at.gridState.Levels[action.CellIndex]
 	pending := action.Stage == store.GridStageRequested || action.Stage == store.GridStageAccepted ||
 		action.Stage == store.GridStageOpen || action.Stage == store.GridStagePartiallyFilled ||
-		action.Stage == store.GridStageCancelPending || action.Stage == store.GridStageUnknown
+		action.Stage == store.GridStageCancelPending || action.Stage == store.GridStageCancelFailed ||
+		action.Stage == store.GridStageUnknown
 	switch {
 	case pending && action.ExchangeOrderID != "":
 		level.State = "pending"
@@ -999,8 +1020,9 @@ func (at *AutoTrader) reconcileGridActionMode(actionID string, protect bool) err
 	}
 	oldStage := action.Stage
 	stage := gridStageFromSnapshot(snapshot)
-	if oldStage == store.GridStageCancelPending && (stage == store.GridStageOpen || stage == store.GridStagePartiallyFilled) {
-		stage = store.GridStageCancelPending
+	if (oldStage == store.GridStageCancelPending || oldStage == store.GridStageCancelFailed) &&
+		(stage == store.GridStageOpen || stage == store.GridStagePartiallyFilled) {
+		stage = oldStage
 	}
 	action.Stage = stage
 	action.Price = pickPositive(snapshot.Price, action.Price)
@@ -1381,6 +1403,9 @@ func (at *AutoTrader) verifyAndProtectGridFill(action *store.GridExecutionAction
 }
 
 func (at *AutoTrader) gridNetPosition(symbol string) (quantity, entryPrice, markPrice float64, err error) {
+	if refresher, ok := at.trader.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
 	positions, err := at.trader.GetPositions()
 	if err != nil {
 		return 0, 0, 0, err
@@ -1459,7 +1484,8 @@ func (at *AutoTrader) recordGridProtectionGap(action *store.GridExecutionAction,
 					continue
 				}
 				switch candidate.Stage {
-				case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled, store.GridStageCancelPending:
+				case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
+					store.GridStageCancelPending, store.GridStageCancelFailed:
 					_ = at.cancelGridActionMode(candidate.ActionID, false)
 				}
 			}
@@ -1623,7 +1649,7 @@ func (at *AutoTrader) cancelAllGridOrders() error {
 		}
 		switch action.Stage {
 		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
-			store.GridStageCancelPending, store.GridStageUnknown:
+			store.GridStageCancelPending, store.GridStageCancelFailed, store.GridStageUnknown:
 			if err := at.cancelGridAction(action.ActionID); err != nil {
 				cancelErrs = append(cancelErrs, err)
 			}
@@ -1788,13 +1814,32 @@ func (at *AutoTrader) GridStopScope() store.GridStopScope {
 		if action.ExchangeOrderID == "" || action.ReduceOnly || !action.RiskIncreasing {
 			continue
 		}
+		status := store.GridCancelStatusPending
 		switch action.Stage {
 		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
 			store.GridStageCancelPending, store.GridStageUnknown:
+		case store.GridStageCancelFailed:
+			status = store.GridCancelStatusFailed
+		case store.GridStageFilled, store.GridStageCancelled:
+			hadFailedCancel, auditErr := at.gridActionHadFailedCancel(action.ActionID)
+			if auditErr != nil {
+				scope.Reasons = append(scope.Reasons, "grid cancel audit read failed: "+auditErr.Error())
+				scope.AnalysisOnly = true
+				continue
+			}
+			if !hadFailedCancel {
+				continue
+			}
+			if action.Stage == store.GridStageFilled {
+				status = store.GridIssueOrderStatusFilled
+			} else {
+				status = store.GridCancelStatusCancelled
+			}
 		default:
 			continue
 		}
-		if action.FilledQuantity > 0 && action.RemainingQuantity <= 0 {
+		if action.Stage != store.GridStageFilled && action.Stage != store.GridStageCancelled &&
+			action.FilledQuantity > 0 && action.RemainingQuantity <= 0 {
 			continue
 		}
 		scope.CancelOwnUnfilledRiskIncreasingOrderIDs = append(scope.CancelOwnUnfilledRiskIncreasingOrderIDs, action.ExchangeOrderID)
@@ -1802,13 +1847,30 @@ func (at *AutoTrader) GridStopScope() store.GridStopScope {
 			ActionID: action.ActionID, OperationID: action.OperationID,
 			OrderID: action.ExchangeOrderID, Symbol: action.Symbol, Side: action.Side,
 			Price: action.Price, Quantity: action.RequestedQuantity,
-			Status: store.GridCancelStatusPending,
+			Status: status,
 		})
 	}
-	if len(scope.CancelOwnUnfilledRiskIncreasingOrderIDs) == 0 {
-		scope.InFlightMayStillFill = false
+	scope.InFlightMayStillFill = false
+	for _, item := range scope.CancelItems {
+		if item.Status == store.GridCancelStatusPending || item.Status == store.GridCancelStatusFailed {
+			scope.InFlightMayStillFill = true
+			break
+		}
 	}
 	return scope
+}
+
+func (at *AutoTrader) gridActionHadFailedCancel(actionID string) (bool, error) {
+	audits, err := at.store.Grid().ListGridActionAudits(actionID)
+	if err != nil {
+		return false, err
+	}
+	for _, audit := range audits {
+		if audit.Phase == store.GridAuditFinal && audit.Status == store.GridCancelStatusFailed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // CancelGridForStop cancels only the scope returned above and persists the
@@ -1976,7 +2038,7 @@ func (at *AutoTrader) syncGridState() {
 			}
 			switch action.Stage {
 			case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
-				store.GridStageCancelPending:
+				store.GridStageCancelPending, store.GridStageCancelFailed:
 				if reconcileErr := at.reconcileGridAction(action.ActionID); reconcileErr != nil {
 					logger.Warnf("[Grid] Order %s remains unresolved: %v", action.ExchangeOrderID, reconcileErr)
 				}
@@ -2042,7 +2104,7 @@ func (at *AutoTrader) reconcilePersistedGridActionsBeforeResume() error {
 		}
 		switch action.Stage {
 		case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
-			store.GridStageCancelPending, store.GridStageUnknown, store.GridStageRequested:
+			store.GridStageCancelPending, store.GridStageCancelFailed, store.GridStageUnknown, store.GridStageRequested:
 			if action.ExchangeOrderID == "" {
 				return fmt.Errorf("%w: old grid action %s is unresolved before resume",
 					errGridOrderUnknown, action.ActionID)
