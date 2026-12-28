@@ -118,6 +118,27 @@ func TestContributionMigrationAndRecalculationPostgres(t *testing.T) {
 	}
 	first, err := NewWithConfig(cfg)
 	require.NoError(t, err)
+	const (
+		account  = "acct-pg-22"
+		exchange = "ex-pg-22"
+	)
+	require.NoError(t, first.GormDB().Exec(
+		"DELETE FROM trader_fill_legs WHERE fill_id IN (SELECT id FROM trader_fills WHERE account_key = ?)", account).Error)
+	for _, statement := range []struct {
+		sql  string
+		args []interface{}
+	}{
+		{"DELETE FROM trader_fills WHERE account_key = ?", []interface{}{account}},
+		{"DELETE FROM trader_orders WHERE account_key = ?", []interface{}{account}},
+		{"DELETE FROM trader_recalc_cursors WHERE account_key = ?", []interface{}{account}},
+		{"DELETE FROM trader_funding_entries WHERE account_key = ?", []interface{}{account}},
+		{"DELETE FROM trader_funding_cursors WHERE account_key = ?", []interface{}{account}},
+		{"DELETE FROM trader_fill_sync_cursors WHERE account_key = ?", []interface{}{account}},
+		{"DELETE FROM position_management_periods WHERE account_key = ?", []interface{}{account}},
+		{"DELETE FROM position_lifecycles WHERE account_key = ?", []interface{}{account}},
+	} {
+		require.NoError(t, first.GormDB().Exec(statement.sql, statement.args...).Error)
+	}
 	require.NoError(t, first.GormDB().Exec("DELETE FROM schema_migrations WHERE id = ?", contributionMigrationID).Error)
 	require.NoError(t, first.GormDB().Exec("DROP TABLE IF EXISTS trader_contribution_snapshots").Error)
 	require.NoError(t, first.GormDB().Exec("DROP TABLE IF EXISTS trader_contribution_boundary_marks").Error)
@@ -147,14 +168,14 @@ func TestContributionMigrationAndRecalculationPostgres(t *testing.T) {
 	).Scan(&indexCount).Error)
 	assert.Equal(t, int64(5), indexCount)
 
-	q := contributionSeedRevisionScenario(t, second, "acct-pg-22", "ex-pg-22")
+	q := contributionSeedRevisionScenario(t, second, account, exchange)
 	third, err := NewWithConfig(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = third.Close() })
 	all, err := third.Contribution().ListSnapshots(q)
 	require.NoError(t, err)
 	require.Len(t, all, 4, "the second PostgreSQL connection reads two revisions of two segments")
-	former := contributionSnapshotAtRevision(t, all, "period:"+strconv.FormatInt(mustContributionPeriodID(t, third, "former", "acct-pg-22"), 10), 2)
+	former := contributionSnapshotAtRevision(t, all, "period:"+strconv.FormatInt(mustContributionPeriodID(t, third, "former", account), 10), 2)
 	assert.Equal(t, "5.98", former.Net)
 	assert.True(t, former.PendingReview)
 	assert.NotEmpty(t, former.AppliedCursorIDs)
