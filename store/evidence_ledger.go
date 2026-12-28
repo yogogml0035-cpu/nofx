@@ -29,6 +29,7 @@ const (
 
 	FundingSyncStatusRunning     = "running"
 	FundingSyncStatusOK          = "ok"
+	FundingSyncStatusPartial     = "partial"
 	FundingSyncStatusStalled     = "stalled"
 	FundingSyncStatusUnavailable = "unavailable"
 
@@ -82,6 +83,7 @@ type FillSyncCursor struct {
 	PageOffset    int    `gorm:"column:page_offset;not null;default:0" json:"page_offset"`
 	PagesRead     int    `gorm:"column:pages_read;not null;default:0" json:"pages_read"`
 	StallPages    int    `gorm:"column:stall_pages;not null;default:0" json:"stall_pages"`
+	Reordered     bool   `gorm:"column:reordered;not null;default:false" json:"reordered"`
 	Status        string `gorm:"column:status;not null;default:''" json:"status"`
 	UpdatedAt     int64  `gorm:"column:updated_at" json:"updated_at"`
 }
@@ -201,6 +203,11 @@ func migrateEvidenceLedger(tx *gorm.DB) (int64, error) {
 		}
 		created++
 	}
+	if tx.Migrator().HasTable(&FillSyncCursor{}) && !tx.Migrator().HasColumn(&FillSyncCursor{}, "reordered") {
+		if err := tx.Migrator().AddColumn(&FillSyncCursor{}, "reordered"); err != nil {
+			return created, fmt.Errorf("add trader_fill_sync_cursors.reordered: %w", err)
+		}
+	}
 	orderColumns := []string{"account_key", "operation_id", "raw_quantity", "raw_price", "raw_fee", "fee_sign", "exec_time_ns"}
 	if tx.Migrator().HasTable(&TraderOrder{}) {
 		for _, col := range orderColumns {
@@ -227,12 +234,18 @@ func migrateEvidenceLedger(tx *gorm.DB) (int64, error) {
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_funding_flow_unique ON trader_funding_entries(exchange_id, account_key, currency, flow_id) WHERE flow_id <> ''`,
 		`CREATE INDEX IF NOT EXISTS idx_fill_legs_trade ON trader_fill_legs(exchange_id, exchange_trade_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_recalc_pending ON trader_recalc_cursors(exchange_id, account_key, status, earliest_ms)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_recalc_pending_unique ON trader_recalc_cursors(exchange_id, account_key, reason) WHERE status = 'pending'`,
 	}
 	if tx.Migrator().HasTable(&TraderOrder{}) {
-		indexes = append(indexes, `CREATE INDEX IF NOT EXISTS idx_orders_account ON trader_orders(account_key)`)
+		indexes = append(indexes,
+			`DROP INDEX IF EXISTS idx_orders_exchange_unique`,
+			`CREATE UNIQUE INDEX idx_orders_exchange_unique ON trader_orders(exchange_id, exchange_order_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_orders_account ON trader_orders(account_key)`)
 	}
 	if tx.Migrator().HasTable(&TraderFill{}) {
 		indexes = append(indexes,
+			`DROP INDEX IF EXISTS idx_fills_exchange_unique`,
+			`CREATE UNIQUE INDEX idx_fills_exchange_unique ON trader_fills(exchange_id, exchange_trade_id)`,
 			`CREATE INDEX IF NOT EXISTS idx_fills_account ON trader_fills(account_key)`,
 			`CREATE INDEX IF NOT EXISTS idx_fills_position ON trader_fills(position_id)`)
 	}
@@ -319,10 +332,24 @@ type FillPage struct {
 	AccountKey string
 	Stream     string
 	Limit      int
-	Trades     []RawFill
-	Cursor     FillSyncCursor
-	Project    FillProjector
+	// PageReturned is the raw exchange row count before local filters. Zero means
+	// callers supplied already-normalized facts and len(Trades) is used.
+	PageReturned int
+	// Final marks the last logical page after the adapter confirmed the fixed
+	// upper bound was fully scanned.
+	Final bool
+	// Stalled marks a logical page that ends an unrecoverable repeated window.
+	Stalled   bool
+	Reordered bool
+	Trades    []RawFill
+	Cursor    FillSyncCursor
+	Project   FillProjector
+	Link      FillLinker
 }
+
+// FillLinker attaches derived lifecycle/intent links inside the page
+// transaction. Returning an error rolls back the whole page.
+type FillLinker func(tx *gorm.DB, fill AppliedFill) error
 
 // FillPageResult reports what the page changed and where the cursor stands.
 type FillPageResult struct {
@@ -360,6 +387,15 @@ func (s *EvidenceLedgerStore) BeginFillSync(exchangeID, accountKey, stream strin
 		cursor.PageOffset = 0
 		cursor.PagesRead = 0
 		cursor.StallPages = 0
+		cursor.Reordered = false
+		cursor.Status = FillSyncStatusRunning
+		cursor.UpdatedAt = nowMs
+	} else if cursor.Status == FillSyncStatusStalled {
+		cursor.UpperBoundMs = nowMs
+		cursor.PageOffset = 0
+		cursor.PagesRead = 0
+		cursor.StallPages = 0
+		cursor.Reordered = false
 		cursor.Status = FillSyncStatusRunning
 		cursor.UpdatedAt = nowMs
 	}
@@ -383,6 +419,10 @@ func (s *EvidenceLedgerStore) ApplyFillPage(page FillPage) (FillPageResult, erro
 	if page.Cursor.UpperBoundMs <= 0 {
 		page.Cursor.UpperBoundMs = time.Now().UTC().UnixMilli()
 	}
+	rawReturned := page.PageReturned
+	if rawReturned < len(trades) {
+		rawReturned = len(trades)
+	}
 	ownerCache := make(map[string]ownerEvidence)
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		result.NewFills, result.NewOrders, result.Conflicts, result.LateFacts = 0, 0, 0, 0
@@ -391,12 +431,14 @@ func (s *EvidenceLedgerStore) ApplyFillPage(page FillPage) (FillPageResult, erro
 			if trade.ExchangeTradeID == "" || trade.ExchangeOrderID == "" {
 				return fmt.Errorf("evidence ledger: fill %q has no external order id", trade.ExchangeTradeID)
 			}
+			trade.Symbol = canonical.Symbol(trade.Symbol)
 			existing, err := getFillByExchangeTradeIDTx(tx, trade.ExchangeID, trade.ExchangeTradeID)
 			if err != nil {
 				return err
 			}
 			if existing != nil {
-				if conflict := fillConflictReason(*existing, trade); conflict != "" {
+				conflict := fillConflictReason(*existing, trade)
+				if conflict != "" {
 					if err := recordConflict(tx, "fill", trade.ExchangeID, trade.ExchangeTradeID, conflict,
 						fillExistingRaw(*existing), fillIncomingRaw(trade)); err != nil {
 						return err
@@ -407,9 +449,86 @@ func (s *EvidenceLedgerStore) ApplyFillPage(page FillPage) (FillPageResult, erro
 				if err != nil {
 					return err
 				}
-				result.Applied = append(result.Applied, AppliedFill{
+				repaired := false
+				if conflict == "" && (existing.TraderID == "" || existing.OperationID == "" || existing.PositionID == 0) {
+					owner := existing.TraderID
+					operationID := existing.OperationID
+					if owner == "" || operationID == "" {
+						resolvedOwner, resolvedOperation, err := s.resolveOwner(tx, trade, ownerCache)
+						if err != nil {
+							return err
+						}
+						if owner == "" {
+							owner = resolvedOwner
+						}
+						if operationID == "" {
+							operationID = resolvedOperation
+						}
+					}
+					if operationID == "" && existing.OrderID > 0 {
+						var order TraderOrder
+						if err := tx.Select("id", "operation_id").First(&order, existing.OrderID).Error; err == nil {
+							operationID = order.OperationID
+						} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+							return err
+						}
+					}
+					positionID := existing.PositionID
+					if positionID == 0 && owner != "" {
+						positionID, _, err = s.resolveFillPosition(tx, trade, owner)
+						if err != nil {
+							return err
+						}
+					}
+					updates := map[string]interface{}{}
+					if owner != "" && owner != existing.TraderID {
+						updates["trader_id"] = owner
+						existing.TraderID = owner
+					}
+					if operationID != "" && operationID != existing.OperationID {
+						updates["operation_id"] = operationID
+						existing.OperationID = operationID
+					}
+					if positionID != 0 && positionID != existing.PositionID {
+						updates["position_id"] = positionID
+						existing.PositionID = positionID
+					}
+					if len(updates) > 0 {
+						if err := tx.Model(&TraderFill{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
+							return err
+						}
+						if existing.OrderID > 0 && (updates["trader_id"] != nil || updates["operation_id"] != nil) {
+							orderUpdates := map[string]interface{}{}
+							if owner != "" {
+								orderUpdates["trader_id"] = owner
+							}
+							if operationID != "" {
+								orderUpdates["operation_id"] = operationID
+							}
+							if err := tx.Model(&TraderOrder{}).Where("id = ?", existing.OrderID).Updates(orderUpdates).Error; err != nil {
+								return err
+							}
+						}
+						repaired = true
+					}
+				}
+				if repaired && page.Cursor.CursorTimeMs > 0 &&
+					existing.ExecTimeNs < page.Cursor.CursorTimeMs*int64(time.Millisecond) {
+					result.LateFacts++
+					ms := existing.ExecTimeNs / int64(time.Millisecond)
+					if earliestLate == 0 || ms < earliestLate {
+						earliestLate = ms
+					}
+				}
+				applied := AppliedFill{
 					Fill: *existing, Legs: legs, OwnerTraderID: existing.TraderID, PositionID: existing.PositionID,
-				})
+				}
+				if page.Link != nil {
+					if err := page.Link(tx, applied); err != nil {
+						return err
+					}
+				}
+				result.Applied = append(result.Applied, applied)
 				continue
 			}
 			order, created, err := upsertOrderFromFill(tx, trade)
@@ -419,27 +538,32 @@ func (s *EvidenceLedgerStore) ApplyFillPage(page FillPage) (FillPageResult, erro
 			if created {
 				result.NewOrders++
 			}
-			owner, operationID, ownerErr := s.resolveOwner(tx, trade.ExchangeID, trade.ExchangeOrderID, ownerCache)
+			owner, operationID, ownerErr := s.resolveOwner(tx, trade, ownerCache)
 			if ownerErr != nil {
 				return ownerErr
 			}
-			positionID, resolvedOwner, positionStatus, posErr := s.resolveFillPosition(tx, trade, owner)
+			if operationID == "" && order.OperationID != "" {
+				operationID = order.OperationID
+			}
+			positionID, positionStatus, posErr := s.resolveFillPosition(tx, trade, owner)
 			if posErr != nil {
 				return posErr
 			}
-			if resolvedOwner != "" {
-				owner = resolvedOwner
-			}
 			if owner != "" {
-				if err := tx.Model(&TraderOrder{}).Where("id = ?", order.ID).Updates(map[string]interface{}{
-					"trader_id":    owner,
-					"operation_id": operationID,
-					"account_key":  firstNonEmpty(trade.AccountKey, page.AccountKey),
-				}).Error; err != nil {
+				orderUpdates := map[string]interface{}{
+					"trader_id":   owner,
+					"account_key": firstNonEmpty(trade.AccountKey, page.AccountKey),
+				}
+				if operationID != "" {
+					orderUpdates["operation_id"] = operationID
+				}
+				if err := tx.Model(&TraderOrder{}).Where("id = ?", order.ID).Updates(orderUpdates).Error; err != nil {
 					return err
 				}
 				order.TraderID = owner
-				order.OperationID = operationID
+				if operationID != "" {
+					order.OperationID = operationID
+				}
 			}
 			fill := TraderFill{
 				TraderID: owner, ExchangeID: trade.ExchangeID, ExchangeType: trade.ExchangeType,
@@ -482,11 +606,16 @@ func (s *EvidenceLedgerStore) ApplyFillPage(page FillPage) (FillPageResult, erro
 					earliestLate = ms
 				}
 			}
-			if page.Project != nil {
-				applied := AppliedFill{
-					Fill: fill, Legs: legs, Order: order, OwnerTraderID: owner,
-					PositionID: positionID, PositionStatus: positionStatus, StopOrderID: trade.StopOrderID,
+			applied := AppliedFill{
+				Fill: fill, Legs: legs, Order: order, OwnerTraderID: owner,
+				PositionID: positionID, PositionStatus: positionStatus, StopOrderID: trade.StopOrderID,
+			}
+			if page.Link != nil {
+				if err := page.Link(tx, applied); err != nil {
+					return err
 				}
+			}
+			if page.Project != nil {
 				if err := page.Project(tx, applied); err != nil {
 					return err
 				}
@@ -501,15 +630,19 @@ func (s *EvidenceLedgerStore) ApplyFillPage(page FillPage) (FillPageResult, erro
 			result.Recalc = recalc
 		}
 		cursor := page.Cursor
-		cursor.PageOffset += len(trades)
+		cursor.Reordered = page.Reordered
+		cursor.PageOffset += rawReturned
 		cursor.PagesRead++
-		if result.NewFills == 0 && len(trades) > 0 {
+		if result.NewFills == 0 && rawReturned > 0 {
 			cursor.StallPages++
 		} else {
 			cursor.StallPages = 0
 		}
 		switch {
-		case len(trades) < page.Limit:
+		case page.Stalled:
+			cursor.Status = FillSyncStatusStalled
+			result.Done = true
+		case page.Final || rawReturned < page.Limit:
 			cursor.CursorTimeMs = cursor.UpperBoundMs
 			cursor.Status = FillSyncStatusOK
 			result.Done = true
@@ -534,16 +667,24 @@ type ownerEvidence struct {
 	operationID string
 }
 
-func (s *EvidenceLedgerStore) resolveOwner(tx *gorm.DB, exchangeID, orderID string, cache map[string]ownerEvidence) (string, string, error) {
+func (s *EvidenceLedgerStore) resolveOwner(tx *gorm.DB, trade RawFill, cache map[string]ownerEvidence) (string, string, error) {
+	orderID := trade.ExchangeOrderID
 	if orderID == "" {
 		return "", "", nil
 	}
-	key := exchangeID + "\x1f" + orderID
+	key := trade.ExchangeID + "\x1f" + trade.AccountKey + "\x1f" + orderID
 	if cached, ok := cache[key]; ok {
 		return cached.traderID, cached.operationID, nil
 	}
 	var intent ExecutionIntent
-	err := tx.Where("exchange_order_id = ?", orderID).Order("created_at DESC").First(&intent).Error
+	intentQuery := tx.Where("exchange_order_id = ?", orderID)
+	if trade.AccountKey != "" {
+		intentQuery = intentQuery.Where("account_key = ?", trade.AccountKey)
+	}
+	if trade.Symbol != "" {
+		intentQuery = intentQuery.Where("symbol = ?", canonical.Symbol(trade.Symbol))
+	}
+	err := intentQuery.Order("created_at DESC").First(&intent).Error
 	if err == nil && intent.TraderID != "" {
 		cache[key] = ownerEvidence{intent.TraderID, intent.ID}
 		return intent.TraderID, intent.ID, nil
@@ -558,12 +699,24 @@ func (s *EvidenceLedgerStore) resolveOwner(tx *gorm.DB, exchangeID, orderID stri
 		TraderID  string
 		Decisions string
 	}
-	if err := tx.Table("decision_records").Select("id, trader_id, decisions").
-		Order("id DESC").Limit(2000).Scan(&rows).Error; err != nil {
+	quotedID, _ := json.Marshal(orderID)
+	needles := []string{"%\"order_id_string\":" + string(quotedID) + "%"}
+	if _, strconvErr := strconv.ParseInt(orderID, 10, 64); strconvErr == nil {
+		needles = append(needles, "%\"order_id\":"+orderID+"%")
+	}
+	decisionQuery := tx.Table("decision_records").Select("id, trader_id, decisions")
+	if len(needles) == 1 {
+		decisionQuery = decisionQuery.Where("decisions LIKE ?", needles[0])
+	} else {
+		decisionQuery = decisionQuery.Where("decisions LIKE ? OR decisions LIKE ?", needles[0], needles[1])
+	}
+	if err := decisionQuery.Order("id DESC").Scan(&rows).Error; err != nil {
 		return "", "", err
 	}
 	for _, row := range rows {
 		var actions []struct {
+			Action        string `json:"action"`
+			Symbol        string `json:"symbol"`
 			OrderID       int64  `json:"order_id"`
 			OrderIDString string `json:"order_id_string"`
 		}
@@ -571,6 +724,10 @@ func (s *EvidenceLedgerStore) resolveOwner(tx *gorm.DB, exchangeID, orderID stri
 			continue
 		}
 		for _, action := range actions {
+			if canonical.Symbol(action.Symbol) != canonical.Symbol(trade.Symbol) ||
+				action.Action != trade.OrderAction {
+				continue
+			}
 			id := action.OrderIDString
 			if id == "" && action.OrderID > 0 {
 				id = strconv.FormatInt(action.OrderID, 10)
@@ -586,47 +743,26 @@ func (s *EvidenceLedgerStore) resolveOwner(tx *gorm.DB, exchangeID, orderID stri
 	return "", "", nil
 }
 
-func (s *EvidenceLedgerStore) resolveFillPosition(tx *gorm.DB, trade RawFill, owner string) (int64, string, string, error) {
+func (s *EvidenceLedgerStore) resolveFillPosition(tx *gorm.DB, trade RawFill, owner string) (int64, string, error) {
+	if owner == "" || trade.ExecTimeNs <= 0 {
+		return 0, "", nil
+	}
 	symbol := canonical.Symbol(trade.Symbol)
 	side := positionSideForAction(trade.OrderAction)
-	if owner != "" {
-		var pos TraderPosition
-		err := tx.Where("trader_id = ? AND symbol = ? AND side = ? AND status = ?", owner, symbol, side, PositionStatusOpen).
-			Order("entry_time DESC").First(&pos).Error
-		if err == nil {
-			return pos.ID, owner, pos.Status, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return 0, "", "", err
-		}
-		err = tx.Where("trader_id = ? AND symbol = ? AND side = ? AND status = ? AND exit_time > 0", owner, symbol, side, PositionStatusReconciled).
-			Order("exit_time DESC").First(&pos).Error
-		if err == nil {
-			return pos.ID, owner, pos.Status, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return 0, "", "", err
-		}
-		return 0, owner, "", nil
-	}
-	if strings.HasPrefix(trade.OrderAction, "open_") {
-		return 0, "", "", nil
+	ms := trade.ExecTimeNs / int64(time.Millisecond)
+	query := tx.Where("trader_id = ? AND symbol = ? AND side = ?", owner, symbol, side)
+	if trade.ExchangeID != "" {
+		query = query.Where("(exchange_id = ? OR exchange_id = '')", trade.ExchangeID)
 	}
 	var positions []TraderPosition
-	if err := tx.Where("symbol = ? AND side = ? AND status = ?", symbol, side, PositionStatusOpen).
-		Order("entry_time DESC").Limit(2).Find(&positions).Error; err != nil {
-		return 0, "", "", err
+	if err := query.Where("entry_time <= ? AND (exit_time = 0 OR exit_time >= ?)", ms, ms).
+		Order("entry_time DESC, id DESC").Limit(2).Find(&positions).Error; err != nil {
+		return 0, "", err
 	}
 	if len(positions) == 1 {
-		return positions[0].ID, positions[0].TraderID, positions[0].Status, nil
+		return positions[0].ID, positions[0].Status, nil
 	}
-	if len(positions) == 0 {
-		if err := tx.Where("symbol = ? AND side = ? AND status = ? AND exit_time > 0", symbol, side, PositionStatusReconciled).
-			Order("exit_time DESC").Limit(2).Find(&positions).Error; err == nil && len(positions) == 1 {
-			return positions[0].ID, positions[0].TraderID, positions[0].Status, nil
-		}
-	}
-	return 0, "", "", nil
+	return 0, "", nil
 }
 
 func positionSideForAction(action string) string {
@@ -715,6 +851,12 @@ func fillConflictReason(existing TraderFill, incoming RawFill) string {
 	if existing.ExchangeOrderID != incoming.ExchangeOrderID {
 		return "order_id_changed"
 	}
+	if existing.Side != "" && incoming.Side != "" && existing.Side != incoming.Side {
+		return "side_changed"
+	}
+	if existing.RawPrice != "" && incoming.RawPrice != "" && existing.RawPrice != incoming.RawPrice {
+		return "price_changed"
+	}
 	if existing.RawFee != "" && incoming.RawFee != "" && existing.RawFee != incoming.RawFee {
 		return "fee_changed"
 	}
@@ -724,15 +866,20 @@ func fillConflictReason(existing TraderFill, incoming RawFill) string {
 	if existing.ExecTimeNs != 0 && incoming.ExecTimeNs != 0 && existing.ExecTimeNs != incoming.ExecTimeNs {
 		return "time_changed"
 	}
+	if existing.LegCount > 0 && incomingLegCount(incoming.Legs) != existing.LegCount {
+		return "legs_changed"
+	}
 	return ""
 }
 
 func fillExistingRaw(fill TraderFill) string {
-	return fmt.Sprintf("order=%s qty=%s fee=%s time_ns=%d", fill.ExchangeOrderID, fill.RawQuantity, fill.RawFee, fill.ExecTimeNs)
+	return fmt.Sprintf("order=%s side=%s price=%s qty=%s fee=%s time_ns=%d legs=%d",
+		fill.ExchangeOrderID, fill.Side, fill.RawPrice, fill.RawQuantity, fill.RawFee, fill.ExecTimeNs, fill.LegCount)
 }
 
 func fillIncomingRaw(fill RawFill) string {
-	return fmt.Sprintf("order=%s qty=%s fee=%s time_ns=%d", fill.ExchangeOrderID, fill.RawQuantity, fill.RawFee, fill.ExecTimeNs)
+	return fmt.Sprintf("order=%s side=%s price=%s qty=%s fee=%s time_ns=%d legs=%d",
+		fill.ExchangeOrderID, fill.Side, fill.RawPrice, fill.RawQuantity, fill.RawFee, fill.ExecTimeNs, incomingLegCount(fill.Legs))
 }
 
 func recordConflict(tx *gorm.DB, kind, exchangeID, externalID, reason, existingRaw, incomingRaw string) error {
@@ -745,9 +892,18 @@ func recordConflict(tx *gorm.DB, kind, exchangeID, externalID, reason, existingR
 
 func upsertRecalcCursor(tx *gorm.DB, exchangeID, accountKey string, earliestMs int64, reason string) (*RecalcCursor, error) {
 	var existing RecalcCursor
-	err := tx.Where("exchange_id = ? AND account_key = ? AND earliest_ms = ? AND reason = ? AND status = ?",
-		exchangeID, accountKey, earliestMs, reason, RecalcStatusPending).First(&existing).Error
+	err := tx.Where("exchange_id = ? AND account_key = ? AND reason = ? AND status = ?",
+		exchangeID, accountKey, reason, RecalcStatusPending).Order("earliest_ms ASC").First(&existing).Error
 	if err == nil {
+		if earliestMs < existing.EarliestMs {
+			existing.EarliestMs = earliestMs
+			existing.UpdatedAt = time.Now().UTC().UnixMilli()
+			if err := tx.Model(&RecalcCursor{}).Where("id = ?", existing.ID).Updates(map[string]interface{}{
+				"earliest_ms": earliestMs, "updated_at": existing.UpdatedAt,
+			}).Error; err != nil {
+				return nil, err
+			}
+		}
 		return &existing, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -871,7 +1027,14 @@ func (s *EvidenceLedgerStore) BeginFundingSync(exchangeID, accountKey, currency,
 	if err != nil {
 		return cursor, err
 	}
-	if cursor.Status == FundingSyncStatusOK {
+	if cursor.Status == FundingSyncStatusOK || cursor.Status == FundingSyncStatusPartial {
+		cursor.UpperBoundMs = nowMs
+		cursor.PageOffset = 0
+		cursor.PagesRead = 0
+		cursor.StallPages = 0
+		cursor.Status = FundingSyncStatusRunning
+		cursor.UpdatedAt = nowMs
+	} else if cursor.Status == FundingSyncStatusStalled {
 		cursor.UpperBoundMs = nowMs
 		cursor.PageOffset = 0
 		cursor.PagesRead = 0
@@ -965,10 +1128,22 @@ func (s *EvidenceLedgerStore) ApplyFundingPage(page FundingPage) (FundingPageRes
 			cursor.GapFromMs = page.GapFromMs
 			cursor.GapToMs = page.GapToMs
 		}
+		shortPage := len(entries) < page.Limit
 		switch {
-		case page.Complete || len(entries) < page.Limit:
+		case page.Complete && page.GapReason == "":
 			cursor.CursorTimeMs = cursor.UpperBoundMs
 			cursor.Status = FundingSyncStatusOK
+			result.Done = true
+		case page.Complete && page.GapReason != "":
+			cursor.CursorTimeMs = cursor.UpperBoundMs
+			cursor.Status = FundingSyncStatusPartial
+			result.Done = true
+		case shortPage && page.GapReason != "":
+			cursor.CursorTimeMs = cursor.UpperBoundMs
+			cursor.Status = FundingSyncStatusPartial
+			result.Done = true
+		case shortPage:
+			cursor.Status = FundingSyncStatusPartial
 			result.Done = true
 		case cursor.StallPages >= 3:
 			cursor.Status = FundingSyncStatusStalled
@@ -994,25 +1169,94 @@ func (s *EvidenceLedgerStore) resolveFundingPosition(tx *gorm.DB, entry RawFundi
 	symbol := canonical.Symbol(entry.Contract)
 	var positions []TraderPosition
 	if err := tx.Where("symbol = ? AND entry_time <= ? AND (exit_time = 0 OR exit_time >= ?)", symbol, ms, ms).
-		Order("entry_time DESC").Limit(2).Find(&positions).Error; err != nil || len(positions) != 1 {
+		Order("entry_time DESC, id DESC").Limit(20).Find(&positions).Error; err != nil {
+		return 0, "", err
+	}
+	var matched *TraderPosition
+	operationID := ""
+	for i := range positions {
+		ok, op, err := s.fundingPositionMatches(tx, positions[i], entry)
 		if err != nil {
 			return 0, "", err
 		}
+		if !ok {
+			continue
+		}
+		if matched != nil {
+			return 0, "", nil
+		}
+		matched = &positions[i]
+		operationID = op
+	}
+	if matched == nil {
 		return 0, "", nil
 	}
-	pos := positions[0]
-	if pos.EntryOrderID == "" {
-		return pos.ID, "", nil
+	return matched.ID, operationID, nil
+}
+
+func (s *EvidenceLedgerStore) fundingPositionMatches(tx *gorm.DB, pos TraderPosition, entry RawFundingEntry) (bool, string, error) {
+	if entry.ExchangeID != "" && pos.ExchangeID != "" && pos.ExchangeID != entry.ExchangeID {
+		return false, "", nil
 	}
-	var order TraderOrder
-	if err := tx.Where("exchange_id = ? AND exchange_order_id = ?", entry.ExchangeID, pos.EntryOrderID).
-		First(&order).Error; err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return 0, "", err
+	if pos.EntryOrderID != "" {
+		var order TraderOrder
+		err := tx.Where("exchange_id = ? AND exchange_order_id = ?", pos.ExchangeID, pos.EntryOrderID).First(&order).Error
+		if err == nil {
+			if entry.AccountKey != "" && order.AccountKey != "" && order.AccountKey != entry.AccountKey {
+				return false, "", nil
+			}
+			if entry.AccountKey != "" && order.AccountKey == "" {
+				ok, err := s.exchangeAccountMatches(tx, pos.ExchangeID, entry.AccountKey)
+				if err != nil || !ok {
+					return false, "", err
+				}
+			}
+			operationID := order.OperationID
+			if operationID == "" {
+				action := "open_long"
+				if strings.EqualFold(pos.Side, "SHORT") {
+					action = "open_short"
+				}
+				owner, resolved, err := s.resolveOwner(tx, RawFill{
+					ExchangeID: pos.ExchangeID, AccountKey: entry.AccountKey, Symbol: pos.Symbol,
+					ExchangeOrderID: pos.EntryOrderID, OrderAction: action,
+				}, map[string]ownerEvidence{})
+				if err != nil {
+					return false, "", err
+				}
+				if owner == pos.TraderID {
+					operationID = resolved
+				}
+			}
+			return true, operationID, nil
 		}
-		return pos.ID, "", nil
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, "", err
+		}
 	}
-	return pos.ID, order.OperationID, nil
+	if entry.AccountKey == "" {
+		return true, "", nil
+	}
+	ok, err := s.exchangeAccountMatches(tx, pos.ExchangeID, entry.AccountKey)
+	if err != nil || !ok {
+		return false, "", err
+	}
+	return true, "", nil
+}
+
+func (s *EvidenceLedgerStore) exchangeAccountMatches(tx *gorm.DB, exchangeID, accountKey string) (bool, error) {
+	if exchangeID == "" || accountKey == "" {
+		return false, nil
+	}
+	var exchange Exchange
+	err := tx.Select("id", "account_key").Where("id = ?", exchangeID).First(&exchange).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return exchange.AccountKey == accountKey, nil
 }
 
 // GetFundingSyncCursor reads the persisted funding cursor.
@@ -1109,6 +1353,13 @@ func AllocateFunding(entries []FundingEntry, fromMs, toMs int64) FundingAllocati
 }
 
 func legCount(legs []RawFillLeg) int {
+	if len(legs) == 0 {
+		return 1
+	}
+	return len(legs)
+}
+
+func incomingLegCount(legs []RawFillLeg) int {
 	if len(legs) == 0 {
 		return 1
 	}

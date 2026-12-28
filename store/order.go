@@ -13,7 +13,7 @@ import (
 type TraderOrder struct {
 	ID                int64   `gorm:"primaryKey;autoIncrement" json:"id"`
 	TraderID          string  `gorm:"column:trader_id;not null;index:idx_orders_trader_id" json:"trader_id"`
-	ExchangeID        string  `gorm:"column:exchange_id;not null;default:''" json:"exchange_id"`
+	ExchangeID        string  `gorm:"column:exchange_id;not null;default:'';uniqueIndex:idx_orders_exchange_unique,priority:1" json:"exchange_id"`
 	ExchangeType      string  `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
 	ExchangeOrderID   string  `gorm:"column:exchange_order_id;not null;uniqueIndex:idx_orders_exchange_unique,priority:2" json:"exchange_order_id"`
 	ClientOrderID     string  `gorm:"column:client_order_id;default:''" json:"client_order_id"`
@@ -68,7 +68,7 @@ func (TraderOrder) TableName() string {
 type TraderFill struct {
 	ID              int64   `gorm:"primaryKey;autoIncrement" json:"id"`
 	TraderID        string  `gorm:"column:trader_id;not null;index:idx_fills_trader_id" json:"trader_id"`
-	ExchangeID      string  `gorm:"column:exchange_id;not null;default:''" json:"exchange_id"`
+	ExchangeID      string  `gorm:"column:exchange_id;not null;default:'';uniqueIndex:idx_fills_exchange_unique,priority:1" json:"exchange_id"`
 	ExchangeType    string  `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
 	OrderID         int64   `gorm:"column:order_id;not null;index:idx_fills_order_id" json:"order_id"`
 	ExchangeOrderID string  `gorm:"column:exchange_order_id;not null" json:"exchange_order_id"`

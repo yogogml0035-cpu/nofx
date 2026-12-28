@@ -381,7 +381,7 @@ func (s *ExecutionIntentStore) GetByAccountAction(accountKey, actionID string) (
 func (s *ExecutionIntentStore) GetByExchangeOrderID(traderID, exchangeOrderID string) (*ExecutionIntent, error) {
 	var row ExecutionIntent
 	err := s.db.Where("trader_id = ? AND exchange_order_id = ?", strings.TrimSpace(traderID), strings.TrimSpace(exchangeOrderID)).
-		Where("stage IN ?", []string{IntentStageDispatching, IntentStageSent, IntentStageUnknown}).
+		Where("stage IN ?", []string{IntentStageDispatching, IntentStageSent, IntentStageUnknown, IntentStageConfirmed}).
 		Order("created_at DESC").First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil

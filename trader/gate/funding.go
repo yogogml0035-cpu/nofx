@@ -286,10 +286,7 @@ func (t *GateTrader) ListFundingEntriesPaged(fromMs, toMs int64, offset, limit i
 	if fromMs < retentionFloor {
 		return entries, false, "window_before_retention", fromMs, retentionFloor, nil
 	}
-	if !complete {
-		return entries, false, "pagination_truncated", fromMs, toMs, nil
-	}
-	return entries, true, "", 0, 0, nil
+	return entries, complete, "", 0, 0, nil
 }
 
 // SyncFundingLedger pages the account's funding flows by flow id to a bound
@@ -298,13 +295,16 @@ func (t *GateTrader) SyncFundingLedger(st *store.Store, exchangeID, accountKey s
 	if st == nil {
 		return nil
 	}
+	if strings.TrimSpace(accountKey) == "" {
+		return fmt.Errorf("funding ledger needs a verified account key")
+	}
 	ledger := st.EvidenceLedger()
 	nowMs := time.Now().UTC().UnixMilli()
 	cursor, err := ledger.BeginFundingSync(exchangeID, accountKey, "USDT", store.FundingSyncStreamDefault, nowMs)
 	if err != nil {
 		return fmt.Errorf("failed to begin funding sync: %w", err)
 	}
-	if cursor.CursorTimeMs >= nowMs && cursor.Status == store.FundingSyncStatusOK {
+	if cursor.CursorTimeMs >= nowMs && (cursor.Status == store.FundingSyncStatusOK || cursor.Status == store.FundingSyncStatusPartial) {
 		return nil
 	}
 	for {
@@ -348,9 +348,5 @@ func (t *GateTrader) QueryEvidence(st *store.Store, traderID string, q store.Evi
 	if st == nil {
 		return store.EvidenceResult{}, fmt.Errorf("store is nil")
 	}
-	q.TraderID = traderID
-	if q.AccountKey == "" {
-		q.AccountKey = t.ledgerAccountKey()
-	}
-	return st.EvidenceLedger().QueryEvidence(q)
+	return st.EvidenceLedger().EvidenceQueryForTrader(traderID, q)
 }

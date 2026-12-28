@@ -361,6 +361,7 @@ func TestFundingBeyondRetentionIsUnknownNotZero(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, result.Cursor.AmountUnknown)
+	assert.Equal(t, FundingSyncStatusPartial, result.Cursor.Status)
 	assert.Equal(t, "window_before_retention", result.Cursor.GapReason)
 	entries, err := st.EvidenceLedger().ListFundingEntries("ex-1", "acct-1", 10)
 	require.NoError(t, err)
