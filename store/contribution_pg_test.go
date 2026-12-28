@@ -123,17 +123,18 @@ func TestContributionMigrationAndRecalculationPostgres(t *testing.T) {
 		exchange = "ex-pg-22"
 	)
 	require.NoError(t, first.GormDB().Exec(
-		"DELETE FROM trader_fill_legs WHERE fill_id IN (SELECT id FROM trader_fills WHERE account_key = ?)", account).Error)
+		"DELETE FROM trader_fill_legs WHERE fill_id IN (SELECT id FROM trader_fills WHERE account_key = ? OR exchange_id = ?)",
+		account, exchange).Error)
 	for _, statement := range []struct {
 		sql  string
 		args []interface{}
 	}{
-		{"DELETE FROM trader_fills WHERE account_key = ?", []interface{}{account}},
-		{"DELETE FROM trader_orders WHERE account_key = ?", []interface{}{account}},
-		{"DELETE FROM trader_recalc_cursors WHERE account_key = ?", []interface{}{account}},
-		{"DELETE FROM trader_funding_entries WHERE account_key = ?", []interface{}{account}},
-		{"DELETE FROM trader_funding_cursors WHERE account_key = ?", []interface{}{account}},
-		{"DELETE FROM trader_fill_sync_cursors WHERE account_key = ?", []interface{}{account}},
+		{"DELETE FROM trader_fills WHERE account_key = ? OR exchange_id = ?", []interface{}{account, exchange}},
+		{"DELETE FROM trader_orders WHERE account_key = ? OR exchange_id = ?", []interface{}{account, exchange}},
+		{"DELETE FROM trader_recalc_cursors WHERE account_key = ? OR exchange_id = ?", []interface{}{account, exchange}},
+		{"DELETE FROM trader_funding_entries WHERE account_key = ? OR exchange_id = ?", []interface{}{account, exchange}},
+		{"DELETE FROM trader_funding_cursors WHERE account_key = ? OR exchange_id = ?", []interface{}{account, exchange}},
+		{"DELETE FROM trader_fill_sync_cursors WHERE account_key = ? OR exchange_id = ?", []interface{}{account, exchange}},
 		{"DELETE FROM position_management_periods WHERE account_key = ?", []interface{}{account}},
 		{"DELETE FROM position_lifecycles WHERE account_key = ?", []interface{}{account}},
 	} {
