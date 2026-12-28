@@ -28,6 +28,40 @@ var writeConclusionPattern = regexp.MustCompile(`(?i)\b(?:order|trade|position|w
 // with its separator, so a split value can be held before it completes.
 var credentialLabelTrigger = regexp.MustCompile(`(?i)(api[\s_-]*key|api[\s_-]*secret|secret|passphrase|private[\s_-]*key)["']?\s*[:=：]`)
 
+// minLabelledValueRun is the detector's minimum labelled credential length. A
+// shorter value can still grow across whitespace into a split secret; a longer
+// one ends at the next whitespace.
+const minLabelledValueRun = 8
+
+// labelTriggerPrefixes covers every prefix of a label word, so a label split
+// across deltas is held before the separator arrives.
+var labelTriggerPrefixes = buildLabelTriggerPrefixes()
+
+func buildLabelTriggerPrefixes() []string {
+	bases := []string{
+		"api key", "apikey", "api secret", "apisecret",
+		"secret", "passphrase", "private key", "privatekey",
+	}
+	var out []string
+	for _, base := range bases {
+		for _, quote := range []string{"", "\"", "'"} {
+			full := base + quote
+			for i := 1; i <= len(full); i++ {
+				out = append(out, full[:i])
+			}
+		}
+	}
+	return out
+}
+
+var (
+	conclusionStartWords = []string{"order", "trade", "position", "withdrawal", "transfer"}
+	conclusionEndWords   = []string{"placed", "submitted", "executed", "filled", "completed", "confirmed"}
+
+	chineseConclusionStartWords = []string{"下单", "开仓", "平仓", "撤单", "交易", "订单", "委托"}
+	chineseConclusionEndWords   = []string{"成功", "完成", "已提交", "已成交", "已撤"}
+)
+
 // textGate publishes only the prefix of a text stream that provably cannot
 // become a credential. A value split across deltas stays in the bounded buffer
 // until it either completes (and is redacted) or a hard terminator proves it
@@ -49,13 +83,19 @@ func (g *textGate) Push(delta string) (string, error) {
 	g.buf = append(g.buf, delta...)
 	var out strings.Builder
 	for {
-		start, end, kind, ok := firstCredentialMatch(string(g.buf))
+		matchStart, matchEnd, kind, ok := firstCredentialMatch(string(g.buf))
+		holdStart, _, _, holding := incompleteLabelledValue(string(g.buf))
+		if holding && (!ok || holdStart < matchStart) {
+			out.Write(g.buf[:holdStart])
+			g.buf = append(g.buf[:0], g.buf[holdStart:]...)
+			break
+		}
 		if !ok {
 			break
 		}
-		out.Write(g.buf[:start])
+		out.Write(g.buf[:matchStart])
 		out.WriteString("[REDACTED:" + string(kind) + "]")
-		g.buf = append(g.buf[:0], g.buf[end:]...)
+		g.buf = append(g.buf[:0], g.buf[matchEnd:]...)
 	}
 	if hold := credentialHoldFrom(string(g.buf)); hold > 0 {
 		out.Write(g.buf[:hold])
@@ -72,20 +112,29 @@ func (g *textGate) Push(delta string) (string, error) {
 func (g *textGate) Finish() string {
 	var out strings.Builder
 	for {
-		start, end, kind, ok := firstCredentialMatch(string(g.buf))
+		matchStart, matchEnd, kind, ok := firstCredentialMatch(string(g.buf))
 		if !ok {
 			break
 		}
-		out.Write(g.buf[:start])
+		out.Write(g.buf[:matchStart])
 		out.WriteString("[REDACTED:" + string(kind) + "]")
-		g.buf = append(g.buf[:0], g.buf[end:]...)
+		g.buf = append(g.buf[:0], g.buf[matchEnd:]...)
 	}
-	if hold := credentialHoldFrom(string(g.buf)); hold < len(g.buf) {
+	if triggerStart, valueStart, _, ok := incompleteLabelledValue(string(g.buf)); ok {
+		out.Write(g.buf[:valueStart])
+		if compactLength(string(g.buf[valueStart:])) > 0 {
+			out.WriteString("[REDACTED:" + string(kindForLabel(strings.ToLower(string(g.buf[triggerStart:valueStart])))) + "]")
+		}
+		g.buf = nil
+		return out.String()
+	}
+	if hold := bareCredentialHoldFrom(string(g.buf)); hold < len(g.buf) {
 		out.Write(g.buf[:hold])
 		out.WriteString("[REDACTED:" + string(CredentialKindAPIKey) + "]")
-	} else {
-		out.Write(g.buf)
+		g.buf = nil
+		return out.String()
 	}
+	out.Write(g.buf)
 	g.buf = nil
 	return out.String()
 }
@@ -93,9 +142,9 @@ func (g *textGate) Finish() string {
 // conclusionGate holds a write conclusion (and everything after it) until the
 // terminal commits. Drop discards it when the task does not complete.
 type conclusionGate struct {
-	buf   []byte
-	max   int
-	held  bool
+	buf  []byte
+	max  int
+	held bool
 }
 
 func newConclusionGate(max int) conclusionGate {
@@ -105,21 +154,27 @@ func newConclusionGate(max int) conclusionGate {
 	return conclusionGate{max: max}
 }
 
-// Push appends one delta and returns the publishable prefix.
+// Push appends one delta and returns the publishable prefix. Once a conclusion
+// starts, every later delta stays held until the terminal commits.
 func (g *conclusionGate) Push(delta string) (string, error) {
 	g.buf = append(g.buf, delta...)
 	if g.held {
 		return "", g.checkBound()
 	}
-	loc := writeConclusionPattern.FindStringIndex(string(g.buf))
-	if loc == nil {
+	if loc := writeConclusionPattern.FindStringIndex(string(g.buf)); loc != nil {
+		out := string(g.buf[:loc[0]])
+		g.buf = append(g.buf[:0], g.buf[loc[0]:]...)
+		g.held = true
+		return out, g.checkBound()
+	}
+	hold, holding := conclusionHoldFrom(string(g.buf))
+	if !holding {
 		out := string(g.buf)
 		g.buf = nil
 		return out, nil
 	}
-	out := string(g.buf[:loc[0]])
-	g.buf = append(g.buf[:0], g.buf[loc[0]:]...)
-	g.held = true
+	out := string(g.buf[:hold])
+	g.buf = append(g.buf[:0], g.buf[hold:]...)
 	return out, g.checkBound()
 }
 
@@ -146,96 +201,271 @@ func (g *conclusionGate) checkBound() error {
 }
 
 // firstCredentialMatch returns the earliest complete credential match using
-// the same patterns as ScanCredentials.
+// the same patterns as ScanCredentials. A labelled value is complete only at a
+// hard terminator or the end of the stream.
 func firstCredentialMatch(s string) (int, int, CredentialKind, bool) {
 	start, end := -1, -1
 	kind := CredentialKindAPIKey
-	if m := credentialPattern.FindStringSubmatchIndex(s); m != nil {
-		start, end = m[0], m[1]
-		kind = kindForLabel(strings.ToLower(s[m[2]:m[3]]))
-	}
-	if loc := bareCredentialPattern.FindStringIndex(s); loc != nil && (start < 0 || loc[0] < start) {
+	if loc := bareCredentialPattern.FindStringIndex(s); loc != nil {
 		start, end = loc[0], loc[1]
-		kind = CredentialKindAPIKey
+	}
+	for _, m := range credentialLabelTrigger.FindAllStringIndex(s, -1) {
+		valueStart, valueEnd, terminated := labelledValueSpan(s, m[1])
+		if !terminated || compactLength(s[valueStart:valueEnd]) == 0 {
+			continue
+		}
+		if start < 0 || valueStart < start || (valueStart == start && valueEnd > end) {
+			start, end = valueStart, valueEnd
+			kind = kindForLabel(strings.ToLower(s[m[0]:m[1]]))
+		}
 	}
 	return start, end, kind, start >= 0
+}
+
+// incompleteLabelledValue returns the earliest label trigger whose value has
+// not reached a terminator. Everything from the trigger start stays held.
+func incompleteLabelledValue(s string) (int, int, int, bool) {
+	bestStart := -1
+	var bestValueStart, bestValueEnd int
+	for _, m := range credentialLabelTrigger.FindAllStringIndex(s, -1) {
+		valueStart, valueEnd, terminated := labelledValueSpan(s, m[1])
+		if terminated {
+			continue
+		}
+		if bestStart < 0 || m[0] < bestStart {
+			bestStart = m[0]
+			bestValueStart, bestValueEnd = valueStart, valueEnd
+		}
+	}
+	return bestStart, bestValueStart, bestValueEnd, bestStart >= 0
+}
+
+// labelledValueSpan scans the value after a label trigger. Whitespace ends a
+// value that is already long enough to be a credential; a shorter value may
+// still be a split secret, so the scan continues across the whitespace.
+func labelledValueSpan(s string, triggerEnd int) (int, int, bool) {
+	i := triggerEnd
+	for i < len(s) && isSpace(s[i]) {
+		i++
+	}
+	if i < len(s) && (s[i] == '"' || s[i] == '\'') {
+		i++
+	}
+	start := i
+	for i < len(s) {
+		c := s[i]
+		if isCredentialValueChar(c) {
+			i++
+			continue
+		}
+		if isSpace(c) {
+			if compactLength(s[start:i]) >= minLabelledValueRun {
+				return start, i, true
+			}
+			j := i
+			for j < len(s) && isSpace(s[j]) {
+				j++
+			}
+			if j >= len(s) {
+				return start, i, false
+			}
+			if isCredentialValueChar(s[j]) {
+				i = j
+				continue
+			}
+			return start, i, true
+		}
+		return start, i, true
+	}
+	return start, i, false
 }
 
 // credentialHoldFrom returns the earliest index from which a credential could
 // still start or continue. Everything before it is safe to publish.
 func credentialHoldFrom(s string) int {
-	lower := strings.ToLower(s)
+	best := bareCredentialHoldFrom(s)
+	if triggerStart, _, _, ok := incompleteLabelledValue(s); ok && triggerStart < best {
+		best = triggerStart
+	}
+	if start := partialLabelSuffix(s); start < best {
+		best = start
+	}
+	return best
+}
+
+// bareCredentialHoldFrom returns the earliest incomplete bare credential
+// candidate. A complete bare credential is removed by firstCredentialMatch.
+func bareCredentialHoldFrom(s string) int {
 	best := len(s)
 	for _, token := range []string{"sk-", "sk_", "pk-", "pk_", "api-", "api_"} {
 		for from := 0; ; {
-			idx := strings.Index(lower[from:], token)
+			idx := indexFold(s[from:], token)
 			if idx < 0 {
 				break
 			}
 			start := from + idx
-			if !wordBoundaryBefore(lower, start) {
+			if !wordBoundaryBefore(s, start) {
 				from = start + len(token)
 				continue
 			}
 			end := start + len(token)
 			alnum := 0
-			for end < len(lower) && isAlnum(lower[end]) && alnum < 16 {
+			for end < len(s) && isAlnum(s[end]) && alnum < 16 {
 				end++
 				alnum++
 			}
 			switch {
 			case alnum >= 16:
-				// A complete bare credential; the redaction pass handles it.
 				if start < best {
 					best = start
 				}
 				from = end
-			case end < len(lower):
-				// A non-alphanumeric ends the candidate: it cannot match.
+			case end < len(s):
 				from = end + 1
 			default:
-				// The buffer ends inside the candidate: hold it.
 				if start < best {
 					best = start
 				}
-				from = len(lower)
+				from = len(s)
 			}
-		}
-	}
-	for _, m := range credentialLabelTrigger.FindAllStringIndex(lower, -1) {
-		if labelValueIncomplete(lower, m[1]) && m[0] < best {
-			best = m[0]
 		}
 	}
 	return best
 }
 
-// labelValueIncomplete reports whether the buffer ends inside a labeled value
-// that could still grow into the four characters the pattern requires.
-func labelValueIncomplete(lower string, from int) bool {
-	i := from
-	for i < len(lower) {
-		for i < len(lower) && isSpace(lower[i]) {
-			i++
+// partialLabelSuffix returns the earliest suffix that could still complete a
+// credential label. It keeps a split label word such as "api" | "-key:" from
+// being published before the second fragment arrives.
+func partialLabelSuffix(s string) int {
+	best := len(s)
+	for i := 0; i < len(s); i++ {
+		if !wordBoundaryBefore(s, i) {
+			continue
 		}
-		if i >= len(lower) {
+		suffix := strings.TrimRight(s[i:], " \t\n\r\v\f")
+		if suffix == "" {
+			continue
+		}
+		norm := normalizeLabelSeparators(suffix)
+		for _, prefix := range labelTriggerPrefixes {
+			if strings.HasPrefix(prefix, norm) {
+				if i < best {
+					best = i
+				}
+				break
+			}
+		}
+	}
+	return best
+}
+
+func normalizeLabelSeparators(s string) string {
+	var b strings.Builder
+	sep := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isSpace(c) || c == '_' || c == '-' {
+			if !sep {
+				b.WriteByte(' ')
+				sep = true
+			}
+			continue
+		}
+		sep = false
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// conclusionHoldFrom returns the earliest index from which a write conclusion
+// could still start or continue. A conclusion cannot cross a sentence boundary.
+func conclusionHoldFrom(s string) (int, bool) {
+	boundary := strings.LastIndexAny(s, ".\n")
+	best := len(s)
+	for i := boundary + 1; i < len(s); i++ {
+		if !wordBoundaryBefore(s, i) {
+			continue
+		}
+		if conclusionCouldStartAt(s[i:]) && i < best {
+			best = i
+		}
+	}
+	if best < len(s) {
+		return best, true
+	}
+	return 0, false
+}
+
+// conclusionCouldStartAt reports whether rest is a prefix of a write
+// conclusion, from a partial start word through a partial completion word.
+func conclusionCouldStartAt(rest string) bool {
+	for _, start := range conclusionStartWords {
+		if len(rest) < len(start) && strings.EqualFold(start[:len(rest)], rest) {
 			return true
 		}
-		chunkStart := i
-		for i < len(lower) && isCredentialValueChar(lower[i]) && !isSpace(lower[i]) {
-			i++
-		}
-		if i-chunkStart >= 4 {
-			return false
-		}
-		if i >= len(lower) {
-			return true
-		}
-		if !isSpace(lower[i]) {
+		if len(rest) >= len(start) && strings.EqualFold(rest[:len(start)], start) {
+			remainder := rest[len(start):]
+			if len(remainder) > 40 {
+				return false
+			}
+			last := lastWord(remainder)
+			if last == "" {
+				return true
+			}
+			for _, end := range conclusionEndWords {
+				if len(last) <= len(end) && strings.EqualFold(end[:len(last)], last) {
+					return true
+				}
+			}
 			return false
 		}
 	}
-	return true
+	for _, start := range chineseConclusionStartWords {
+		if strings.HasPrefix(rest, start) {
+			remainder := rest[len(start):]
+			for _, end := range chineseConclusionEndWords {
+				if strings.Contains(remainder, end) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func lastWord(s string) string {
+	end := len(s)
+	for end > 0 && !isAlnum(s[end-1]) && s[end-1] != '_' {
+		end--
+	}
+	start := end
+	for start > 0 && (isAlnum(s[start-1]) || s[start-1] == '_') {
+		start--
+	}
+	return s[start:end]
+}
+
+func compactLength(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if !isSpace(s[i]) {
+			n++
+		}
+	}
+	return n
+}
+
+func indexFold(s, substr string) int {
+	for i := 0; i+len(substr) <= len(s); i++ {
+		if strings.EqualFold(s[i:i+len(substr)], substr) {
+			return i
+		}
+	}
+	return -1
 }
 
 func wordBoundaryBefore(s string, index int) bool {
@@ -314,7 +544,15 @@ func (e *streamEmitter) Err() error { return e.err }
 // FinishText flushes the credential gate at the end of the final model step.
 // The conclusion stays held until the terminal commits.
 func (e *streamEmitter) FinishText() error {
-	return e.emitDelta(e.text.Finish())
+	text := e.text.Finish()
+	if text == "" {
+		return nil
+	}
+	publishable, err := e.conclusion.Push(text)
+	if err != nil {
+		return err
+	}
+	return e.emitDelta(publishable)
 }
 
 // ReleaseConclusion publishes the held conclusion after a committed terminal.
