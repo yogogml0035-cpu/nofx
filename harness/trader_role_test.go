@@ -168,3 +168,33 @@ func TestTraderTaskRestartDoesNotResetBudget(t *testing.T) {
 	assert.Equal(t, 96000, after.TokensUsed)
 	assert.Equal(t, 1, after.RoundsUsed)
 }
+
+// AC-03: a tool request that arrives after the task deadline is refused with
+// an explicit not-executable result and zero backend calls.
+func TestTraderToolAfterDeadlineIsRefused(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "harness.db"))
+	require.NoError(t, err)
+	defer st.Close()
+	backend := &countingBackend{}
+	svc, err := NewService(ServiceConfig{Store: st, Backend: backend})
+	require.NoError(t, err)
+	digest, err := TraderTaskDigest(traderInput(3))
+	require.NoError(t, err)
+	raw, err := json.Marshal(traderInput(3))
+	require.NoError(t, err)
+	_, err = svc.Accept(context.Background(), AcceptRequest{
+		ProtocolVersion: ProtocolVersion,
+		TaskID:          TraderTaskID("trader-1", 7, 3), Attempt: 1, Digest: digest,
+		Role: RoleTrader, Input: raw, Budget: RoleTraderBudget(),
+		Deadline: time.Now().Add(30 * time.Millisecond),
+	})
+	require.NoError(t, err)
+	time.Sleep(50 * time.Millisecond)
+
+	_, _, err = svc.ExecuteTool(context.Background(), ToolRequest{
+		TaskID: TraderTaskID("trader-1", 7, 3), Attempt: 1, CallID: "call-1",
+		Name: "get_market_price", Params: json.RawMessage(`{"symbol":"BTCUSDT"}`),
+	})
+	require.ErrorIs(t, err, ErrActionNotExecutable)
+	assert.Equal(t, 0, backend.count())
+}
