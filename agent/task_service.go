@@ -47,14 +47,16 @@ type CreateTaskResult struct {
 
 // AgentTaskView is the public task summary.
 type AgentTaskView struct {
-	TaskID          string    `json:"task_id"`
-	State           string    `json:"state"`
-	SessionVersion  int64     `json:"session_version"`
-	CancelRequested bool      `json:"cancel_requested"`
-	LastSeq         int64     `json:"last_seq"`
-	ModelID         string    `json:"model_id"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	TaskID              string     `json:"task_id"`
+	State               string     `json:"state"`
+	TerminalReason      string     `json:"terminal_reason,omitempty"`
+	TerminalCommittedAt *time.Time `json:"terminal_committed_at,omitempty"`
+	SessionVersion      int64      `json:"session_version"`
+	CancelRequested     bool       `json:"cancel_requested"`
+	LastSeq             int64      `json:"last_seq"`
+	ModelID             string     `json:"model_id"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 // AgentSessionView is the current session and its tasks.
@@ -67,15 +69,17 @@ type AgentSessionView struct {
 // AgentTaskEventsView is the events read model. Snapshot is set when the
 // client cursor is behind the compressed terminal snapshot.
 type AgentTaskEventsView struct {
-	TaskID          string                   `json:"task_id"`
-	SessionVersion  int64                    `json:"session_version"`
-	State           string                   `json:"state"`
-	CancelRequested bool                     `json:"cancel_requested"`
-	LastSeq         int64                    `json:"last_seq"`
-	SnapshotSeq     int64                    `json:"snapshot_seq"`
-	ResumeFrom      int64                    `json:"resume_from"`
-	Snapshot        *store.AgentTaskSnapshot `json:"snapshot,omitempty"`
-	Events          []store.AgentTaskEvent   `json:"events"`
+	TaskID              string                   `json:"task_id"`
+	SessionVersion      int64                    `json:"session_version"`
+	State               string                   `json:"state"`
+	TerminalReason      string                   `json:"terminal_reason,omitempty"`
+	TerminalCommittedAt *time.Time               `json:"terminal_committed_at,omitempty"`
+	CancelRequested     bool                     `json:"cancel_requested"`
+	LastSeq             int64                    `json:"last_seq"`
+	SnapshotSeq         int64                    `json:"snapshot_seq"`
+	ResumeFrom          int64                    `json:"resume_from"`
+	Snapshot            *store.AgentTaskSnapshot `json:"snapshot,omitempty"`
+	Events              []store.AgentTaskEvent   `json:"events"`
 }
 
 type agentTaskInput struct {
@@ -242,7 +246,8 @@ func (s *TaskService) Session(ctx context.Context, storeUserID string) (AgentSes
 	}
 	for _, task := range tasks {
 		view.Tasks = append(view.Tasks, AgentTaskView{
-			TaskID: task.ID, State: task.Status, SessionVersion: task.SessionGeneration,
+			TaskID: task.ID, State: task.Status, TerminalReason: task.TerminalReason,
+			TerminalCommittedAt: task.TerminalCommittedAt, SessionVersion: task.SessionGeneration,
 			CancelRequested: task.CancelRequested, LastSeq: task.LastSeq, ModelID: task.ModelID,
 			CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt,
 		})
@@ -250,13 +255,23 @@ func (s *TaskService) Session(ctx context.Context, storeUserID string) (AgentSes
 	return view, nil
 }
 
-// Events returns the task read model after a contiguous cursor.
+// Events enforces overdue deadlines once on entry and returns the task read
+// model after a contiguous cursor.
 func (s *TaskService) Events(ctx context.Context, storeUserID, taskID string, after int64) (AgentTaskEventsView, error) {
 	if s == nil || s.tasks == nil {
 		return AgentTaskEventsView{}, ErrTaskStoreUnavailable
 	}
 	if _, err := s.tasks.ExpireOverdue(ctx); err != nil {
 		return AgentTaskEventsView{}, err
+	}
+	return s.ReadEventsAfter(ctx, storeUserID, taskID, after)
+}
+
+// ReadEventsAfter returns the task read model without running expiry sweeps,
+// keeping TaskRunner's ticker as the single sweeper during SSE subscriptions.
+func (s *TaskService) ReadEventsAfter(ctx context.Context, storeUserID, taskID string, after int64) (AgentTaskEventsView, error) {
+	if s == nil || s.tasks == nil {
+		return AgentTaskEventsView{}, ErrTaskStoreUnavailable
 	}
 	userID := normalizeWorkspaceStoreUserID(storeUserID)
 	task, err := s.tasks.GetTaskForUser(ctx, userID, store.AgentTaskChannelWeb, taskID)
@@ -283,6 +298,7 @@ func (s *TaskService) Events(ctx context.Context, storeUserID, taskID string, af
 	}
 	view := AgentTaskEventsView{
 		TaskID: task.ID, SessionVersion: generation, State: task.Status,
+		TerminalReason: task.TerminalReason, TerminalCommittedAt: task.TerminalCommittedAt,
 		CancelRequested: task.CancelRequested, LastSeq: task.LastSeq,
 		SnapshotSeq: task.SnapshotSeq, ResumeFrom: resumeFrom,
 		Events: make([]store.AgentTaskEvent, 0, len(events)),
