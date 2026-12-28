@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -344,6 +345,12 @@ func TestRunTaskRecordsTruncationWithoutSuccess(t *testing.T) {
 	assert.Equal(t, true, eventPayloads(t, st, "usage")[0]["truncated"])
 }
 
+// responsesContentFilterSSE is a Responses stream that ends on a content filter.
+const responsesContentFilterSSE = "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"partial\"}\n\n" +
+	"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_filtered\",\"status\":\"incomplete\"," +
+	"\"incomplete_details\":{\"reason\":\"content_filter\"},\"output\":[]," +
+	"\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n"
+
 // A Responses completed envelope with status incomplete is a content filter,
 // not a reply. The task must not commit completed, and the cause must reach
 // the event stream.
@@ -351,10 +358,7 @@ func TestRunTaskDoesNotRecordAContentFilteredResponseAsCompleted(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"partial\"}\n\n"+
-			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_filtered\",\"status\":\"incomplete\","+
-			"\"incomplete_details\":{\"reason\":\"content_filter\"},\"output\":[],"+
-			"\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n")
+		_, _ = io.WriteString(w, responsesContentFilterSSE)
 	}))
 	t.Cleanup(srv.Close)
 	caller, err := NewMCPModelCaller(Credential{
@@ -609,6 +613,104 @@ func TestRunTaskLateFenceOutranksACutOrTruncatedStep(t *testing.T) {
 			terminals := eventPayloads(t, st, EventTerminal)
 			require.Len(t, terminals, 1)
 			assert.Equal(t, tc.wantReason, terminals[0]["reason"])
+		})
+	}
+}
+
+// stepClock is a service clock that a test advances from the upstream handler
+// while RunTask reads it.
+type stepClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *stepClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *stepClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// A step can fail after the upstream answered, as a content filter does. The
+// cancel or deadline that landed while the stream was in flight outranks the
+// parser error, and the failure buys no second request.
+func TestRunTaskLateFenceOutranksAStepError(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	cases := []struct {
+		name       string
+		fence      string
+		body       string
+		wantState  TaskStatus
+		wantReason string
+	}{
+		{
+			name: "cancel", fence: "cancel", body: responsesContentFilterSSE,
+			wantState: TaskCancelled, wantReason: "cancelled",
+		},
+		{
+			name: "deadline", fence: "deadline", body: responsesContentFilterSSE,
+			wantState: TaskInterrupted, wantReason: "deadline_exceeded",
+		},
+		{
+			// A write conclusion holds everything after it until the terminal,
+			// so a long tail exhausts the retention bound while the step itself
+			// passes the credential scan.
+			name: "cancel during an over-long held value", fence: "cancel",
+			body: "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"Order placed successfully.\"}\n\n" +
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"" + strings.Repeat("x", 70*1024) + "\"}\n\n" +
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_held\",\"status\":\"completed\",\"output\":[]}}\n\n",
+			wantState: TaskCancelled, wantReason: "cancelled",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &stepClock{now: time.Now()}
+			var hits atomic.Int32
+			var svc *Service
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				switch tc.fence {
+				case "cancel":
+					_, err := svc.Cancel(context.Background(), CancelRequest{TaskID: "task-1", Attempt: 1})
+					assert.NoError(t, err)
+				case "deadline":
+					clock.Advance(2 * time.Hour)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			caller, err := NewMCPModelCaller(Credential{
+				Provider: mcp.ProviderOpenAI, Model: "gpt-test", BaseURL: srv.URL + "/v1", APIKey: "test-key",
+				Protocol: mcp.APIProtocolOpenAIResponses, ExpiresAt: time.Now().Add(time.Hour),
+			}, mcp.WithMaxTokens(testBudget().MaxTotalTokens), mcp.WithMaxOutputTokens(testBudget().MaxTotalTokens),
+				mcp.WithHTTPClient(srv.Client()))
+			require.NoError(t, err)
+			st, err := OpenStore(tempDBPath(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+			svc, err = NewService(ServiceConfig{Store: st, Caller: caller, Clock: clock.Now})
+			require.NoError(t, err)
+			_, err = svc.Accept(context.Background(), acceptRequest("task-1", "digest-a"))
+			require.NoError(t, err)
+
+			require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+				Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+			}))
+
+			task, err := st.GetTask(context.Background(), "task-1")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantState, task.TerminalState)
+			terminals := eventPayloads(t, st, EventTerminal)
+			require.Len(t, terminals, 1)
+			assert.Equal(t, tc.wantReason, terminals[0]["reason"])
+			assert.Equal(t, int32(1), hits.Load(), "the failed step must not buy a second request")
+			t.Logf("terminal=%s reason=%q hits=%d", terminals[0]["state"], terminals[0]["reason"], hits.Load())
 		})
 	}
 }
