@@ -217,6 +217,13 @@ func (s *AccountExecutionStore) GrantTx(tx *gorm.DB, accountKey, userID, traderI
 	if busy != nil {
 		return nil, previous, busy, nil
 	}
+	// The same trail as Grant, written in the start transaction so the audit
+	// commits or rolls back with the grant it describes.
+	audit := NewAccountExecutionStore(tx)
+	if previous != nil {
+		_ = audit.Audit(accountKey, previous.UserID, previous.TraderID, previous.Epoch, AccountAuditSuperseded, "", "holder gone; superseded by trader "+traderID)
+	}
+	_ = audit.Audit(accountKey, userID, traderID, granted.Epoch, AccountAuditGranted, "", "")
 	return &granted, previous, nil, nil
 }
 

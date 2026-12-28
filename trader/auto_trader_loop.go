@@ -766,7 +766,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		// 只把本 trader 开出的仓位交给模型（计划文档 D40）：不是本 trader 开出的持仓对模型
 		// 不可见、不管理、不平仓。归属判定见 isOwnPosition（网格品种 / DB 的 OPEN 记录 / 本进程刚开出）。
 		own := at.isOwnPosition(symbol, side)
-		if !own && at.canAutoAdoptManualPosition(symbol) {
+		if !own && at.canAutoAdoptManualPosition(symbol, side) {
 			// AC-11: a manual position inside the authorized add-risk scope is
 			// recorded as taken over once its protection is verified, and is
 			// judged from the next cycle. A first no-stop position is never

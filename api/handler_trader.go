@@ -1351,14 +1351,7 @@ func readHandoverPositions(adapter trader.Trader, nowMs int64) ([]handoverPositi
 			continue
 		}
 		entryPrice, _ := pos["entryPrice"].(float64)
-		markPrice, _ := pos["markPrice"].(float64)
-		markTime := nowMs
-		switch value := pos["markTime"].(type) {
-		case int64:
-			markTime = value
-		case float64:
-			markTime = int64(value)
-		}
+		markPrice, markTime := handoverMarkOf(pos, nowMs)
 		read := handoverPositionRead{
 			Symbol: symbol, Side: side, Quantity: quantity,
 			EntryPrice: entryPrice, MarkPrice: markPrice, MarkTime: markTime,
@@ -1379,6 +1372,43 @@ func readHandoverPositions(adapter trader.Trader, nowMs int64) ([]handoverPositi
 		reads = append(reads, read)
 	}
 	return reads, nil
+}
+
+// handoverMarkOf returns a position's mark and the time it was observed. An
+// adapter that reports no mark time was read at nowMs.
+func handoverMarkOf(pos map[string]interface{}, nowMs int64) (float64, int64) {
+	markPrice, _ := pos["markPrice"].(float64)
+	markTime := nowMs
+	switch value := pos["markTime"].(type) {
+	case int64:
+		markTime = value
+	case float64:
+		markTime = int64(value)
+	}
+	return markPrice, markTime
+}
+
+// readHandoverMark returns the mark of one open position as read now, for a
+// handover that happens after the reviewed snapshot.
+func readHandoverMark(adapter trader.Trader, position startContextPosition, nowMs int64) (float64, int64, float64, error) {
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("positions unreadable: %w", err)
+	}
+	key := store.PositionLifecycleKey(position.Contract, position.Side)
+	for _, pos := range positions {
+		symbol, _ := pos["symbol"].(string)
+		side, _ := pos["side"].(string)
+		quantity, _ := pos["positionAmt"].(float64)
+		if quantity != 0 && store.PositionLifecycleKey(symbol, side) == key {
+			markPrice, markTime := handoverMarkOf(pos, nowMs)
+			if quantity < 0 {
+				quantity = -quantity
+			}
+			return markPrice, markTime, quantity, nil
+		}
+	}
+	return 0, 0, 0, fmt.Errorf("position %s %s is no longer open", position.Side, position.Contract)
 }
 
 func indexHandoverReads(reads []handoverPositionRead) map[string]handoverPositionRead {
@@ -1770,6 +1800,11 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 	outcome := &startConfirmOutcome{}
 	var runID int64
 	apply := func(tx *gorm.DB, accountKey string, openPositions int) error {
+		// AC-03: the handover is keyed by the account the context was reviewed
+		// on. A trader rebound in between must not carry the decisions over.
+		if accountKey != snapshot.AccountKey {
+			return errHandoverAccountChanged
+		}
 		if err := store.NewTraderStore(tx).MarkStartedAdopted(userID, traderID, trader.AdoptedStrategy()); err != nil {
 			return err
 		}
@@ -1799,7 +1834,9 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 			}
 			switch choices[position.LifecycleID] {
 			case handoverTakeOver:
-				if !handoverMarkUsable(read.MarkPrice, read.MarkTime, nowMs) {
+				// Checked against the commit time: the reads before the
+				// transaction may have taken longer than the mark bound.
+				if !handoverMarkUsable(read.MarkPrice, read.MarkTime, time.Now().UTC().UnixMilli()) {
 					outcome.Unattributed = append(outcome.Unattributed, lifecycle.ID)
 					continue
 				}
@@ -1847,6 +1884,11 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 
 	authority, err := s.traderManager.StartHandover(c.Request.Context(), s.store, fullCfg.Trader, trader, apply)
 	if err != nil {
+		if errors.Is(err, errHandoverAccountChanged) {
+			s.writeStateChanged(c, "account_changed", snapshot.ContextID,
+				"The trader is bound to a different account than the reviewed start context; fetch it again")
+			return
+		}
 		s.writeExecutionError(c, traderName, err)
 		return
 	}
@@ -1861,7 +1903,7 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 	for _, position := range snapshot.Positions {
 		switch choices[position.LifecycleID] {
 		case handoverAddProtection:
-			s.applyPendingProtection(pm, fullCfg, position, stops[position.LifecycleID], nowMs, outcome)
+			s.applyPendingProtection(pm, fullCfg, position, stops[position.LifecycleID], outcome)
 		case handoverClose:
 			s.applyPendingClose(pm, adapter, position, readIndex, nowMs, outcome)
 		}
@@ -1884,8 +1926,14 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 	c.JSON(http.StatusOK, response)
 }
 
+// errHandoverAccountChanged refuses a handover whose verified account is not
+// the one the start context was reviewed on.
+var errHandoverAccountChanged = errors.New("start context was reviewed on another account")
+
 // compareContextPositions reports the first drift between the reviewed
-// snapshot and a fresh read. Any drift refuses the old confirmation.
+// snapshot and a fresh read: the positions, the protection the choices relied
+// on, the pending orders and the restrictions. Any drift refuses the old
+// confirmation.
 func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads []handoverPositionRead, nowMs int64) string {
 	fresh := indexHandoverReads(reads)
 	if len(fresh) != len(snapshot.Positions) {
@@ -1899,6 +1947,12 @@ func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads [
 		if !handoverQuantityMatches(position.Quantity, read.Quantity) ||
 			!handoverEntryMatches(position.EntryPrice, read.EntryPrice) {
 			return "positions_changed"
+		}
+		if protectionStateChanged(position.Protection, protectionView(read)) {
+			return "protection_changed"
+		}
+		if read.PendingErr != nil || pendingOrdersChanged(position.PendingOrders, read.Pending) {
+			return "pending_orders_changed"
 		}
 		lifecycle, err := s.store.PositionManagement().OpenLifecycleByKey(snapshot.AccountKey, position.Contract, position.Side)
 		if err != nil {
@@ -1914,6 +1968,33 @@ func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads [
 		}
 	}
 	return ""
+}
+
+// protectionStateChanged compares the protection the user reviewed with a
+// fresh read. Order ids are left out: a stop re-placed at the same price is
+// the same protection for the decision.
+func protectionStateChanged(reviewed, fresh startContextProtection) bool {
+	reviewed.StopLossOrderID, reviewed.TakeProfitOrderID, reviewed.Reason = "", "", ""
+	fresh.StopLossOrderID, fresh.TakeProfitOrderID, fresh.Reason = "", "", ""
+	return reviewed != fresh
+}
+
+// pendingOrdersChanged compares the ordinary pending orders of one contract
+// by id. A failed read cannot prove the set is unchanged.
+func pendingOrdersChanged(reviewed []startContextOrder, fresh []types.OpenOrder) bool {
+	if len(reviewed) != len(fresh) {
+		return true
+	}
+	seen := make(map[string]bool, len(reviewed))
+	for _, order := range reviewed {
+		seen[order.OrderID] = true
+	}
+	for _, order := range fresh {
+		if !seen[order.OrderID] {
+			return true
+		}
+	}
+	return false
 }
 
 func handoverQuantityMatches(a, b float64) bool {
@@ -2009,7 +2090,7 @@ func (s *Server) writeHandoverChoiceError(c *gin.Context, snapshot *startContext
 // applyPendingProtection places the requested stop and hands the position over
 // only when a read-back proves the stop covers it. A failure leaves the
 // lifecycle pending and does not change who manages it.
-func (s *Server) applyPendingProtection(pm *store.PositionManagementStore, fullCfg *store.TraderFullConfig, position startContextPosition, stopLoss float64, nowMs int64, outcome *startConfirmOutcome) {
+func (s *Server) applyPendingProtection(pm *store.PositionManagementStore, fullCfg *store.TraderFullConfig, position startContextPosition, stopLoss float64, outcome *startConfirmOutcome) {
 	adapter, err := buildExchangeProbeTrader(fullCfg.Exchange, fullCfg.Trader.UserID)
 	if err != nil {
 		outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+err.Error())
@@ -2048,10 +2129,24 @@ func (s *Server) applyPendingProtection(pm *store.PositionManagementStore, fullC
 		outcome.Protections = append(outcome.Protections, position.LifecycleID+": lifecycle is no longer open")
 		return
 	}
+	// AC-02: the mark that anchors the period is read now, after the read-back
+	// proved coverage. The reviewed snapshot's mark may be too old, and a mark
+	// that is missing or stale leaves the position unattributed, never at 0.
+	handoverMs := time.Now().UTC().UnixMilli()
+	markPrice, markTime, quantity, err := readHandoverMark(adapter, position, handoverMs)
+	if err != nil || !handoverMarkUsable(markPrice, markTime, handoverMs) {
+		outcome.Unattributed = append(outcome.Unattributed, lifecycle.ID)
+		reason := "no mark younger than 30 seconds"
+		if err != nil {
+			reason = err.Error()
+		}
+		outcome.Protections = append(outcome.Protections, lifecycle.ID+": covered; left unattributed: "+reason)
+		return
+	}
 	if err := pm.OpenPeriod(&store.PositionManagementPeriod{
 		LifecycleID: lifecycle.ID, AccountKey: lifecycle.AccountKey, TraderID: fullCfg.Trader.ID,
-		UserID: fullCfg.Trader.UserID, StartedAt: nowMs, Origin: store.PeriodStartTakeover, Authorization: "manage",
-		MarkPrice: position.MarkPrice, MarkTime: position.MarkTime, MarkQuantity: position.Quantity,
+		UserID: fullCfg.Trader.UserID, StartedAt: handoverMs, Origin: store.PeriodStartTakeover, Authorization: "manage",
+		MarkPrice: markPrice, MarkTime: markTime, MarkQuantity: quantity,
 		MarkSource: "exchange_positions",
 	}); err != nil {
 		outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+err.Error())
@@ -2059,7 +2154,7 @@ func (s *Server) applyPendingProtection(pm *store.PositionManagementStore, fullC
 	}
 	if err := s.store.GormDB().Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).Updates(map[string]interface{}{
 		"manager_trader_id": fullCfg.Trader.ID, "can_manage": true,
-		"can_add_risk": position.Permissions.AddRisk, "updated_at": nowMs,
+		"can_add_risk": position.Permissions.AddRisk, "updated_at": handoverMs,
 	}).Error; err != nil {
 		outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+err.Error())
 		return

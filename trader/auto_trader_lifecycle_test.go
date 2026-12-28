@@ -27,6 +27,7 @@ type lifecycleStub struct {
 	protection    *types.PositionProtection
 	protectionErr error
 	openOrders    []types.OpenOrder
+	openOrdersErr error
 }
 
 func (s *lifecycleStub) GetPositions() ([]map[string]interface{}, error) { return s.positions, nil }
@@ -84,7 +85,7 @@ func (s *lifecycleStub) ClosePartial(req types.PartialCloseRequest) (types.Parti
 }
 
 func (s *lifecycleStub) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
-	return s.openOrders, nil
+	return s.openOrders, s.openOrdersErr
 }
 
 func lifecyclePosition(symbol, side string, quantity, entry, mark float64) map[string]interface{} {
@@ -201,8 +202,194 @@ func TestManualPositionIsAdoptedOnlyWithProtection(t *testing.T) {
 	err = at.adoptManualPosition("ETH_USDT", "long", stub.positions[0], types.PositionProtection{})
 	require.Error(t, err)
 	assert.False(t, at.isOwnPosition("ETH_USDT", "long"))
-	assert.False(t, at.canAutoAdoptManualPosition("ETHUSDT"), "ETH is outside the BTC-only scope")
-	assert.True(t, at.canAutoAdoptManualPosition("BTCUSDT"))
+	assert.False(t, at.canAutoAdoptManualPosition("ETH_USDT", "long"), "ETH is outside the BTC-only scope")
+	assert.True(t, at.canAutoAdoptManualPosition("BTC_USDT", "long"))
+}
+
+// fullStop is a verified stop that covers the whole one-contract position.
+func fullStop() types.PositionProtection {
+	return types.PositionProtection{StopLoss: 49000, CoverageValid: true, PositionQuantity: 1, StopLossCoveredQuantity: 1}
+}
+
+// AC-05: a manual-only restriction keeps the running loop out of the position
+// on every cycle. It is not re-adopted, the model never sees it and its
+// protection is left alone.
+func TestManualOnlyLeavesProtectionAlone(t *testing.T) {
+	stub := &lifecycleStub{positions: []map[string]interface{}{
+		lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100),
+	}}
+	at, st := newLifecycleTrader(t, stub)
+	at.observePositionLifecycles(stub.positions)
+	lifecycle := openLifecycleFor(t, at, st, "BTC_USDT", "long")
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, st.PositionManagement().OpenPeriod(&store.PositionManagementPeriod{
+		LifecycleID: lifecycle.ID, AccountKey: "acct-1", TraderID: at.id, UserID: at.userID,
+		StartedAt: now, Origin: store.PeriodStartTakeover, Authorization: "manage",
+		MarkPrice: 50100, MarkTime: now, MarkQuantity: 1, MarkSource: "exchange_positions",
+	}))
+	// The user then chooses manual-only: the restriction is written and the
+	// takeover period ends, exactly as the management endpoint does.
+	restricted, err := st.PositionManagement().SetRestrictionTx(st.GormDB(), lifecycle.ID,
+		store.LifecycleRestrictionManualOnly, 0, lifecycle.Revision)
+	require.NoError(t, err)
+	require.NoError(t, st.PositionManagement().CloseOpenPeriod(restricted.ID, "", now, store.PeriodEndManualOnly))
+
+	for cycle := 1; cycle <= 3; cycle++ {
+		ctx, err := at.buildTradingContext()
+		require.NoError(t, err)
+		assert.Empty(t, ctx.Positions, "cycle %d: a manual-only position stays out of the model's view", cycle)
+	}
+	periods, err := st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	require.Len(t, periods, 1, "no auto_adopt period was appended")
+	assert.Equal(t, store.PeriodStartTakeover, periods[0].Origin)
+	assert.Equal(t, store.PeriodEndManualOnly, periods[0].EndReason)
+	current, err := st.PositionManagement().GetLifecycle(lifecycle.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.LifecycleRestrictionManualOnly, current.Restriction, "the restriction survives the cycles")
+	assert.Empty(t, stub.closeLongs, "a manual-only position is never closed")
+	assert.Empty(t, stub.updates, "a manual-only position keeps its protection")
+	assert.Empty(t, stub.openLongs)
+	assert.Empty(t, stub.openShorts)
+}
+
+// AC-05/AC-12: a timed no-touch is not auto-adopted while it runs. Once it
+// lapses the position still waits for an explicit takeover: the start context
+// offers one but, like any restriction, grants no management permission.
+func TestNoTouchIsNotAutoAdopted(t *testing.T) {
+	stub := &lifecycleStub{positions: []map[string]interface{}{
+		lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100),
+	}}
+	at, st := newLifecycleTrader(t, stub)
+	at.observePositionLifecycles(stub.positions)
+	lifecycle := openLifecycleFor(t, at, st, "BTC_USDT", "long")
+	now := time.Now().UTC().UnixMilli()
+	_, err := st.PositionManagement().SetRestrictionTx(st.GormDB(), lifecycle.ID,
+		store.LifecycleRestrictionNoTouch, now+3_600_000, lifecycle.Revision)
+	require.NoError(t, err)
+
+	for cycle := 1; cycle <= 3; cycle++ {
+		ctx, err := at.buildTradingContext()
+		require.NoError(t, err)
+		assert.Empty(t, ctx.Positions, "cycle %d: a no-touch position stays out of the model's view", cycle)
+	}
+	periods, err := st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	assert.Empty(t, periods, "no auto_adopt period was appended")
+	assert.Empty(t, stub.closeLongs)
+	assert.Empty(t, stub.updates)
+
+	require.NoError(t, st.GormDB().Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).
+		Update("restriction_until", now-1000).Error)
+	ctx, err := at.buildTradingContext()
+	require.NoError(t, err)
+	assert.Empty(t, ctx.Positions, "a lapsed no-touch is not adopted without a new confirmation")
+	periods, err = st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	assert.Empty(t, periods)
+}
+
+// AC-05/AC-15: a pending ordinary order on the contract may still change the
+// position, so the running loop leaves it manual. Trigger orders are
+// protection and do not block the adoption.
+func TestAdoptionRefusesAPendingOrder(t *testing.T) {
+	stub := &lifecycleStub{
+		positions:  []map[string]interface{}{lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100)},
+		openOrders: []types.OpenOrder{{OrderID: "7001", Symbol: "BTC_USDT", Type: "LIMIT", Price: 48000, Quantity: 1}},
+	}
+	at, st := newLifecycleTrader(t, stub)
+	at.observePositionLifecycles(stub.positions)
+	lifecycle := openLifecycleFor(t, at, st, "BTC_USDT", "long")
+
+	ctx, err := at.buildTradingContext()
+	require.NoError(t, err)
+	assert.Empty(t, ctx.Positions, "a position with a pending order is not adopted")
+	require.Error(t, at.adoptManualPosition("BTC_USDT", "long", stub.positions[0], fullStop()),
+		"the adoption itself refuses a pending order")
+	periods, err := st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	assert.Empty(t, periods)
+
+	// An unreadable open-order read proves nothing and refuses as well.
+	stub.openOrdersErr = errors.New("open orders refused")
+	require.Error(t, at.adoptManualPosition("BTC_USDT", "long", stub.positions[0], fullStop()))
+	periods, err = st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	assert.Empty(t, periods)
+
+	// A stop trigger is the protection itself, not pending risk.
+	stub.openOrdersErr = nil
+	stub.openOrders = []types.OpenOrder{{OrderID: "9001", Symbol: "BTC_USDT", Type: "STOP_MARKET", StopPrice: 49000, Quantity: 1}}
+	require.NoError(t, at.adoptManualPosition("BTC_USDT", "long", stub.positions[0], fullStop()))
+	periods, err = st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	assert.Len(t, periods, 1)
+}
+
+// AC-11: an adoption appends one period. A lifecycle that already has an open
+// period is not adopted again, so the trail keeps one segment per handover.
+func TestAdoptionNeverAppendsASecondPeriod(t *testing.T) {
+	stub := &lifecycleStub{positions: []map[string]interface{}{
+		lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100),
+	}}
+	at, st := newLifecycleTrader(t, stub)
+	at.observePositionLifecycles(stub.positions)
+	require.NoError(t, at.adoptManualPosition("BTC_USDT", "long", stub.positions[0], fullStop()))
+	lifecycle := openLifecycleFor(t, at, st, "BTC_USDT", "long")
+
+	require.Error(t, at.adoptManualPosition("BTC_USDT", "long", stub.positions[0], fullStop()),
+		"a lifecycle with an open period is not adopted again")
+	periods, err := st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	require.Len(t, periods, 1)
+	assert.Zero(t, periods[0].EndedAt, "the first period was not rotated by a second adoption")
+}
+
+// AC-02: a runtime adoption is anchored on the mark of this cycle. A stale
+// mark leaves the position unattributed and opens no period.
+func TestAdoptionNeedsAFreshMark(t *testing.T) {
+	stub := &lifecycleStub{positions: []map[string]interface{}{
+		lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100),
+	}}
+	at, st := newLifecycleTrader(t, stub)
+	at.observePositionLifecycles(stub.positions)
+	lifecycle := openLifecycleFor(t, at, st, "BTC_USDT", "long")
+
+	stale := lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100)
+	stale["markTime"] = time.Now().Add(-31 * time.Second).UnixMilli()
+	require.Error(t, at.adoptManualPosition("BTC_USDT", "long", stale, fullStop()),
+		"a mark older than 30 seconds is not an attribution boundary")
+	periods, err := st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	assert.Empty(t, periods)
+
+	// A mark read in this cycle anchors the period on its own time.
+	fresh := lifecyclePosition("BTC_USDT", "long", 1, 50000, 50250)
+	fresh["markTime"] = time.Now().UTC().UnixMilli()
+	require.NoError(t, at.adoptManualPosition("BTC_USDT", "long", fresh, fullStop()))
+	periods, err = st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	require.Len(t, periods, 1)
+	assert.InDelta(t, 50250.0, periods[0].MarkPrice, 0.001)
+	assert.Equal(t, fresh["markTime"], periods[0].MarkTime)
+}
+
+// AC-02: a position read without a mark never opens a period with mark 0.
+func TestAdoptionNeverWritesAZeroMark(t *testing.T) {
+	stub := &lifecycleStub{positions: []map[string]interface{}{
+		lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100),
+	}}
+	at, st := newLifecycleTrader(t, stub)
+	at.observePositionLifecycles(stub.positions)
+	lifecycle := openLifecycleFor(t, at, st, "BTC_USDT", "long")
+
+	noMark := lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100)
+	delete(noMark, "markPrice")
+	require.Error(t, at.adoptManualPosition("BTC_USDT", "long", noMark, fullStop()),
+		"a missing mark leaves the position unattributed")
+	periods, err := st.PositionManagement().ListPeriods(lifecycle.ID)
+	require.NoError(t, err)
+	assert.Empty(t, periods, "no period with mark 0 was written")
 }
 
 // AC-05/AC-12: a takeover survives a restore, and a timed no-touch freezes the

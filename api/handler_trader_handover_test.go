@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,6 +143,56 @@ func confirmStart(t *testing.T, e *authorityAPIEnv, traderID, body string) int {
 	return w.Code
 }
 
+// stopStartedTrader joins the loop a confirmation started before the test's
+// temp dir goes away. RemoveTrader only stops a loop that already reports
+// running, so the helper waits for the loop, stops it, and then waits for the
+// run-exited revoke the start goroutine writes after Run returns.
+func stopStartedTrader(t *testing.T, env *authorityAPIEnv, traderID string) {
+	t.Helper()
+	at, err := env.s.traderManager.GetTrader(traderID)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		running, _ := at.GetStatus()["is_running"].(bool)
+		return running
+	}, 10*time.Second, 10*time.Millisecond, "the started loop never went live")
+	at.Stop()
+	cfg, err := env.s.store.Trader().GetFullConfig(authorityAPIUser, traderID)
+	require.NoError(t, err)
+	require.NotEmpty(t, cfg.Exchange.AccountKey, "the start bound the account")
+	require.Eventually(t, func() bool {
+		grant, err := env.s.store.AccountExecution().Get(cfg.Exchange.AccountKey)
+		return err == nil && grant != nil && grant.Status == store.AccountExecutionRevoked
+	}, 10*time.Second, 10*time.Millisecond, "the run-exited revoke was not written")
+	env.s.traderManager.RemoveTrader(traderID)
+}
+
+// failReadBackProxy forwards every request to the fake but answers each
+// trigger-order read after the first trigger-order placement with 500, so no
+// read-back can prove the stop that was just placed.
+func failReadBackProxy(t *testing.T, target string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(target)
+	require.NoError(t, err)
+	var placed atomic.Bool
+	proxy := httputil.NewSingleHostReverseProxy(parsed)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/price_orders") {
+			placed.Store(true)
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/price_orders") && placed.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"label":"SERVER_ERROR","message":"trigger order read refused"}`))
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	proxyURL, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	return proxyURL
+}
+
 // AC-01/AC-02/AC-16: the context lists the account's position with its origin,
 // protection, pending orders, permissions, choices, risk and the pending
 // strategy version; the confirmation takes it over in one transaction and adds
@@ -216,8 +270,15 @@ func TestStartContextAndConfirmTakeOverAPosition(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, grant)
 	assert.Equal(t, store.AccountExecutionGranted, grant.Status)
+	// AC-02: the start transaction leaves the same audit rows as a standalone grant.
+	events, err := env.s.store.AccountExecution().ListAudit(env.key("58000910"))
+	require.NoError(t, err)
+	require.Len(t, events, 1, "the start transaction records the grant it wrote")
+	assert.Equal(t, store.AccountAuditGranted, events[0].Event)
+	assert.Equal(t, "trader-handover", events[0].TraderID)
+	assert.Equal(t, grant.Epoch, events[0].Epoch)
 
-	env.s.traderManager.RemoveTrader("trader-handover")
+	stopStartedTrader(t, env, "trader-handover")
 }
 
 // AC-03: a position, a strategy version or the 60-second window changing
@@ -289,6 +350,99 @@ func TestStartConfirmationRefusesDrift(t *testing.T) {
 	})
 }
 
+// assertDriftWroteNothing checks that a refused confirmation left no
+// lifecycle, no grant and no exchange write on the account.
+func assertDriftWroteNothing(t *testing.T, env *authorityAPIEnv, apiKey, uid string) {
+	t.Helper()
+	lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key(uid))
+	require.NoError(t, err)
+	assert.Empty(t, lifecycles, "no lifecycle was written")
+	grant, err := env.s.store.AccountExecution().Get(env.key(uid))
+	require.NoError(t, err)
+	assert.Nil(t, grant, "no grant was written")
+	assert.Zero(t, env.fake.WriteCount(apiKey), "no exchange write was sent")
+}
+
+// AC-03: the protection, the pending orders and the bound account are part of
+// the reviewed state. A drift on any of them refuses the old confirmation
+// with 409 STATE_CHANGED and leaves the account untouched.
+func TestStartConfirmationRefusesProtectionPendingAndAccountDrift(t *testing.T) {
+	position := []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	}
+	protected := []map[string]interface{}{
+		fullStopOrder(9801, "BTC_USDT", "49000"), fullTakeProfitOrder(9802, "BTC_USDT", "52000"),
+	}
+	cases := []struct {
+		name   string
+		reason string
+		drift  func(env *authorityAPIEnv)
+	}{
+		{name: "stop removed", reason: "protection_changed", drift: func(env *authorityAPIEnv) {
+			env.fake.SetPriceOrders(handoverAPIKey, nil)
+		}},
+		{name: "stop moved", reason: "protection_changed", drift: func(env *authorityAPIEnv) {
+			env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+				fullStopOrder(9801, "BTC_USDT", "48500"), fullTakeProfitOrder(9802, "BTC_USDT", "52000"),
+			})
+		}},
+		{name: "protection unreadable", reason: "protection_changed", drift: func(env *authorityAPIEnv) {
+			env.fake.FailPriceOrders(handoverAPIKey, http.StatusInternalServerError)
+		}},
+		{name: "pending order added", reason: "pending_orders_changed", drift: func(env *authorityAPIEnv) {
+			env.fake.SetOpenOrders(handoverAPIKey, []map[string]interface{}{
+				{"id": 7101, "contract": "BTC_USDT", "size": "1000", "left": "1000", "price": "48000", "status": "open"},
+			})
+		}},
+		{name: "pending orders unreadable", reason: "pending_orders_changed", drift: func(env *authorityAPIEnv) {
+			env.fake.FailOpenOrders(handoverAPIKey, http.StatusInternalServerError)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newAuthorityAPIEnv(t)
+			env.handoverTrader(t, "trader-drift")
+			env.fake.SetPositions(handoverAPIKey, position)
+			env.fake.SetPriceOrders(handoverAPIKey, protected)
+			response := fetchStartContext(t, env, "trader-drift")
+			tc.drift(env)
+
+			body := fmt.Sprintf(`{"request_id":"req-drift","context_id":%q,"decisions":[]}`, response.ContextID)
+			w := callHandlerAs(t, env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+				"/api/traders/trader-drift/start", body, gin.Params{{Key: "id", Value: "trader-drift"}})
+			assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "STATE_CHANGED")
+			assert.Contains(t, w.Body.String(), tc.reason)
+			assertDriftWroteNothing(t, env, handoverAPIKey, "58000910")
+		})
+	}
+
+	t.Run("trader rebound to another account", func(t *testing.T) {
+		env := newAuthorityAPIEnv(t)
+		env.handoverTrader(t, "trader-rebound")
+		env.fake.SetPositions(handoverAPIKey, position)
+		env.fake.SetPriceOrders(handoverAPIKey, protected)
+		response := fetchStartContext(t, env, "trader-rebound")
+
+		// The trader is rebound to another exchange account that holds the
+		// same position, so only the account key tells the two apart.
+		const otherKey = "key-handover-other"
+		other := env.addExchange(authorityAPIUser, "ex-rebound-other", otherKey, 58000911, "gate")
+		env.fake.SetPositions(otherKey, position)
+		env.fake.SetPriceOrders(otherKey, protected)
+		require.NoError(t, env.s.store.GormDB().Model(&store.Trader{}).
+			Where("id = ?", "trader-rebound").Update("exchange_id", other.ID).Error)
+
+		body := fmt.Sprintf(`{"request_id":"req-rebound","context_id":%q,"decisions":[]}`, response.ContextID)
+		w := callHandlerAs(t, env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+			"/api/traders/trader-rebound/start", body, gin.Params{{Key: "id", Value: "trader-rebound"}})
+		assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "account_changed")
+		assertDriftWroteNothing(t, env, handoverAPIKey, "58000910")
+		assertDriftWroteNothing(t, env, otherKey, "58000911")
+	})
+}
+
 // AC-04: a BTC-only trader may manage a verified, protected ETH position but
 // may not add ETH risk.
 func TestStartContextManageWithoutAddRisk(t *testing.T) {
@@ -320,7 +474,7 @@ func TestStartContextManageWithoutAddRisk(t *testing.T) {
 	assert.Equal(t, "trader-mixed", lifecycles[0].ManagerTraderID)
 	assert.True(t, lifecycles[0].CanManage)
 	assert.False(t, lifecycles[0].CanAddRisk)
-	env.s.traderManager.RemoveTrader("trader-mixed")
+	stopStartedTrader(t, env, "trader-mixed")
 }
 
 // AC-05: a manual-only restriction follows the lifecycle across a trader
@@ -344,7 +498,7 @@ func TestManualOnlySurvivesTraderRotation(t *testing.T) {
 	body := fmt.Sprintf(`{"request_id":"req-manual","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"manual_only"}]}`,
 		first.ContextID, first.Positions[0].LifecycleID)
 	assert.Equal(t, http.StatusOK, confirmStart(t, env, "trader-first", body))
-	env.s.traderManager.RemoveTrader("trader-first")
+	stopStartedTrader(t, env, "trader-first")
 
 	// The next trader sees the same restriction and may not take the position over.
 	second := fetchStartContext(t, env, "trader-second")
@@ -368,7 +522,7 @@ func TestManualOnlySurvivesTraderRotation(t *testing.T) {
 	for _, period := range periods {
 		assert.NotEqual(t, "trader-second", period.TraderID, "the restriction was not silently taken over")
 	}
-	env.s.traderManager.RemoveTrader("trader-second")
+	stopStartedTrader(t, env, "trader-second")
 }
 
 // AC-06: a first external position with no valid stop allows the start, counts
@@ -401,7 +555,7 @@ func TestFirstExternalNoStopWaitsForAChoice(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, periods)
 	assert.Zero(t, env.fake.WriteCount(handoverAPIKey), "no close or protection order was sent")
-	env.s.traderManager.RemoveTrader("trader-nostop")
+	stopStartedTrader(t, env, "trader-nostop")
 }
 
 // AC-07: added protection hands over only after a read-back proves coverage.
@@ -428,34 +582,88 @@ func TestAddProtectionHandsOverAfterReadBack(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, periods, 1, "the handover happened after the read-back proved coverage")
 	assert.Positive(t, env.fake.WriteCount(handoverAPIKey), "the protective order was submitted")
-	env.s.traderManager.RemoveTrader("trader-protect")
+	stopStartedTrader(t, env, "trader-protect")
+}
+
+// AC-02: a period opened after the protection read-back is anchored on a mark
+// read at handover time, never on the reviewed snapshot's mark.
+func TestAddProtectionMarkStaleness(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	env.handoverTrader(t, "trader-stale-mark")
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders(handoverAPIKey, nil)
+	response := fetchStartContext(t, env, "trader-stale-mark")
+	require.Len(t, response.Positions, 1)
+	// The user reviewed the context 31048 ms ago: that mark is too old to
+	// anchor a handover.
+	snapshot, ok := getStartContext(response.ContextID)
+	require.True(t, ok)
+	snapshot.Positions[0].MarkTime = time.Now().Add(-31048 * time.Millisecond).UnixMilli()
+
+	body := fmt.Sprintf(`{"request_id":"req-stale-mark","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"add_protection","stop_loss":49000}]}`,
+		response.ContextID, response.Positions[0].LifecycleID)
+	assert.Equal(t, http.StatusOK, confirmStart(t, env, "trader-stale-mark", body))
+
+	lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key("58000910"))
+	require.NoError(t, err)
+	require.Len(t, lifecycles, 1)
+	assert.Equal(t, "trader-stale-mark", lifecycles[0].ManagerTraderID)
+	periods, err := env.s.store.PositionManagement().ListPeriods(lifecycles[0].ID)
+	require.NoError(t, err)
+	require.Len(t, periods, 1, "the protection was covered, so the position was handed over")
+	age := time.Now().UnixMilli() - periods[0].MarkTime
+	assert.LessOrEqual(t, age, handoverMarkMaxStalenessMs, "the period is anchored on a mark read at handover time")
+	assert.InDelta(t, 50100.0, periods[0].MarkPrice, 0.001)
+	stopStartedTrader(t, env, "trader-stale-mark")
 }
 
 // AC-07: a protection read-back that cannot prove coverage leaves the position
-// pending and does not change who manages it.
+// pending and does not change who manages it. The trigger-order read answers
+// while the context and the confirmation are reviewed and fails once the stop
+// has been placed.
 func TestAddProtectionStaysPendingWhenTheReadBackFails(t *testing.T) {
 	env := newAuthorityAPIEnv(t)
 	env.handoverTrader(t, "trader-protect-fail")
+	proxyURL := failReadBackProxy(t, env.fake.URL)
+	t.Setenv("GATE_API_BASE_PATH", proxyURL.String())
+	key := store.DeriveAccountKey("gate", proxyURL.Host, "58000910")
 	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
 		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
 	})
 	env.fake.SetPriceOrders(handoverAPIKey, nil)
 	response := fetchStartContext(t, env, "trader-protect-fail")
 	require.Len(t, response.Positions, 1)
-	env.fake.FailPriceOrders(handoverAPIKey, http.StatusInternalServerError)
 
 	body := fmt.Sprintf(`{"request_id":"req-protect-fail","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"add_protection","stop_loss":49000}]}`,
 		response.ContextID, response.Positions[0].LifecycleID)
-	assert.Equal(t, http.StatusOK, confirmStart(t, env, "trader-protect-fail", body))
-	lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key("58000910"))
+	w := callHandlerAs(t, env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+		"/api/traders/trader-protect-fail/start", body, gin.Params{{Key: "id", Value: "trader-protect-fail"}})
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var confirmed struct {
+		Handover struct {
+			TakenOver     []string `json:"taken_over"`
+			AddProtection []string `json:"add_protection"`
+			Protections   []string `json:"protection_results"`
+		} `json:"handover"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &confirmed))
+	assert.Equal(t, []string{response.Positions[0].LifecycleID}, confirmed.Handover.AddProtection, "the choice stays pending")
+	assert.Empty(t, confirmed.Handover.TakenOver)
+	require.Len(t, confirmed.Handover.Protections, 1)
+	assert.True(t, strings.HasPrefix(confirmed.Handover.Protections[0], response.Positions[0].LifecycleID+": "),
+		"the failure is reported for the lifecycle: %v", confirmed.Handover.Protections)
+	lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(key)
 	require.NoError(t, err)
 	require.Len(t, lifecycles, 1)
 	assert.Empty(t, lifecycles[0].ManagerTraderID, "the management right is unchanged")
 	assert.Equal(t, "add_protection", lifecycles[0].PendingChoice)
+	assert.Positive(t, env.fake.WriteCount(handoverAPIKey), "the protective order was submitted")
 	periods, err := env.s.store.PositionManagement().ListPeriods(lifecycles[0].ID)
 	require.NoError(t, err)
 	assert.Empty(t, periods)
-	env.s.traderManager.RemoveTrader("trader-protect-fail")
+	stopStartedTrader(t, env, "trader-protect-fail")
 }
 
 // AC-08: a confirmed close submits only against the reviewed position, checks
@@ -487,7 +695,7 @@ func TestConfirmedCloseAndCancel(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, periods, "a close never fabricates a management period")
 		assert.Positive(t, env.fake.WriteCount(handoverAPIKey), "the close order was submitted")
-		env.s.traderManager.RemoveTrader("trader-close")
+		stopStartedTrader(t, env, "trader-close")
 	})
 
 	t.Run("cancel", func(t *testing.T) {
@@ -531,7 +739,7 @@ func TestConfirmedCloseAndCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, lifecycles, 1, "an unfilled close does not end the lifecycle")
 		assert.Equal(t, "close", lifecycles[0].PendingChoice)
-		env.s.traderManager.RemoveTrader("trader-unfilled")
+		stopStartedTrader(t, env, "trader-unfilled")
 	})
 }
 
@@ -639,5 +847,5 @@ func TestPositionManagementNoTouchAndLift(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.LifecycleRestrictionNone, lifecycle.Restriction)
 	assert.Equal(t, revisionBefore+2, lifecycle.Revision, "an old plan made against the old revision stays dead")
-	env.s.traderManager.RemoveTrader("trader-manage")
+	stopStartedTrader(t, env, "trader-manage")
 }
