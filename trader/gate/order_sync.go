@@ -400,6 +400,7 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 				continue
 			}
 			syncedCount++
+			reconcileIntentReceipt(st, traderID, trade)
 			if !isOpening {
 				if stopID := lookupTriggeredStop(symbol, positionSide, trade.OrderID); stopID != "" {
 					if err := positionStore.UpdateClosedPositionStopOrder(traderID, symbol, positionSide, trade.TradeID, execTimeMs, stopID); err != nil {
@@ -435,6 +436,7 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 		}
 
 		syncedCount++
+		reconcileIntentReceipt(st, traderID, trade)
 		if !isOpening {
 			// 触发后普通委托的 order_id 与已完结触发单的 trade_id 精确对应：找到止损触发单时
 			// 落库真实条件单 ID，A3 的退出链路才能闭合到触发它的条件单（H2）。
@@ -459,6 +461,27 @@ func (t *GateTrader) SyncOrdersFromGate(traderID string, exchangeID string, exch
 		logger.Debugf("✅ Gate order sync completed: 0 new trades synced")
 	}
 	return nil
+}
+
+// reconcileIntentReceipt backfills a fill whose receipt never reached the
+// execution intent (AC-05 / A8b). It is idempotent and never sends anything.
+// shortcut: a partially filled order records its first trade on the intent;
+// the per-trade ledger is ticket 19's, so this only proves the receipt exists.
+func reconcileIntentReceipt(st *store.Store, traderID string, trade GateTrade) {
+	intent, err := st.ExecutionIntent().GetByExchangeOrderID(traderID, trade.OrderID)
+	if err != nil || intent == nil {
+		return
+	}
+	applied, err := st.ExecutionIntent().ReconcileFillOnce(intent.ID, trade.OrderID, trade.TradeID,
+		trade.FillQty, trade.FillPrice, trade.Fee, trade.FeeAsset, true)
+	if err != nil {
+		logger.Infof("  ⚠️ Could not receipt intent %s for trade %s: %v", intent.ID, trade.TradeID, err)
+		return
+	}
+	if applied {
+		logger.Infof("  🧾 Receipted intent %s from trade %s (qty=%.6f fee=%.6f)",
+			intent.ID, trade.TradeID, trade.FillQty, trade.Fee)
+	}
 }
 
 // StartOrderSync starts background order sync task for Gate
