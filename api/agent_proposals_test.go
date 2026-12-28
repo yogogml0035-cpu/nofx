@@ -48,7 +48,6 @@ func (c *apiScriptedAIClient) CallWithRequestFull(req *mcp.Request) (*mcp.LLMRes
 
 func newAgentProposalAPITestEnv(t *testing.T) (*Server, *agent.Agent, string, string) {
 	t.Helper()
-	t.Setenv("NOFX_AGENT_V2", "1")
 	srv, tokenA, tokenB := newWorkspaceAPITestEnv(t)
 
 	require.NoError(t, srv.store.GormDB().Model(&store.Exchange{}).Where("id = ?", "ex-user-a").
