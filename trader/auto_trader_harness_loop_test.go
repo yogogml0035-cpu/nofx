@@ -64,10 +64,11 @@ func TestSlowModelDoesNotBlockStopOrProtection(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- at.runCycle() }()
 
-	// The model call is now blocked. A stop and the protection close still run.
+	// The model call is now blocked. A stop request and the protection close
+	// still run without waiting for the model.
 	stopped := make(chan struct{})
 	go func() {
-		at.Stop()
+		at.RequestStop()
 		close(stopped)
 	}()
 	select {
@@ -129,7 +130,13 @@ func TestHarnessTaskBindingsAreIsolatedPerTrader(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"trader":"at1"}`, string(result.Payload))
-	assert.Equal(t, []string{"at1:get_market_price"}, calls)
+	result2, err := ExecuteHarnessTool(context.Background(), harness.ToolRequest{
+		TaskID: task2, Attempt: 1, CallID: "call-1", Name: "get_market_price",
+		Params: json.RawMessage(`{"symbol":"BTCUSDT"}`),
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"trader":"at2"}`, string(result2.Payload))
+	assert.Equal(t, []string{"at1:get_market_price", "at2:get_market_price"}, calls)
 }
 
 func (f *fakeHarnessSubmitter) SubmitTask(_ context.Context, req harness.AcceptRequest) (harness.Acceptance, error) {

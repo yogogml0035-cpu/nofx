@@ -187,11 +187,18 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 				})
 				if err != nil {
 					emitter.DropConclusion()
+					reloaded, settled, ferr := s.settleAfterStep(ctx, taskID)
+					if ferr != nil {
+						return ferr
+					}
+					if settled {
+						return nil
+					}
 					state, reason := terminalForToolError(err)
 					if errors.Is(err, ErrActionNotExecutable) {
 						state, reason = fencedTerminal(ctx, s, latest)
 					}
-					return s.finishRun(ctx, latest, state, reason, nil)
+					return s.finishRun(ctx, reloaded, state, reason, nil)
 				}
 				if traderToolCache != nil && toolResult.OK && toolResult.Error == "" {
 					traderToolCache.Put(cacheKey, string(toolResult.Payload))

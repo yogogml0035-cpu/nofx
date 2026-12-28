@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -303,4 +304,60 @@ func TestTraderRunTaskToolErrorStopsBeforeAnotherModelRound(t *testing.T) {
 	payloads := terminalPayload(t, st, task.ID)
 	require.Len(t, payloads, 1)
 	assert.Equal(t, "tool_error", payloads[0]["reason"])
+}
+
+type waitingBackend struct{}
+
+func (waitingBackend) ExecuteTool(ctx context.Context, _ TaskRole, _ ToolRequest) (ToolResult, error) {
+	select {
+	case <-ctx.Done():
+		return ToolResult{}, ctx.Err()
+	case <-time.After(300 * time.Millisecond):
+		return ToolResult{}, errors.New("backend wait exceeded without deadline")
+	}
+}
+
+func (waitingBackend) IssueCredential(context.Context, TaskRole, CredentialRequest) (Credential, error) {
+	return Credential{}, errors.New("not used")
+}
+
+func (waitingBackend) ReturnEvent(context.Context, TaskRole, Event) error { return nil }
+
+// AC-07: a slow backend tool wait consumes the same task deadline as model
+// work. Once the deadline closes, no second model round is paid for.
+func TestTraderRunTaskCountsBackendWaitAgainstDeadline(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &scriptedCaller{responses: []scriptedResponse{
+		{resp: &mcp.LLMResponse{StreamTerminal: true, ToolCalls: []mcp.ToolCall{{
+			ID: "call-wait", Type: "function",
+			Function: mcp.ToolCallFunction{Name: "get_market_price", Arguments: `{"symbol":"BTCUSDT"}`},
+		}}}},
+		{resp: &mcp.LLMResponse{Content: "should-not-run", FinishReason: "stop", StreamTerminal: true}},
+	}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller, Backend: waitingBackend{}})
+	require.NoError(t, err)
+	input := traderInput(3)
+	digest, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	task, err := svc.Accept(context.Background(), AcceptRequest{
+		ProtocolVersion: ProtocolVersion, TaskID: TraderTaskID(input.TraderID, input.RunID, input.CycleNumber),
+		Attempt: 1, Digest: digest, Role: RoleTrader, Input: raw,
+		Budget: RoleTraderBudget(), Deadline: time.Now().Add(80 * time.Millisecond),
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, svc.RunTask(context.Background(), task.Task.ID, 1, TaskRunConfig{
+		Messages: input.Messages, ToolChoice: "auto",
+	}))
+	assert.Equal(t, 1, caller.callCount(), "the waiting tool must consume the deadline before another round")
+	got, err := st.GetTask(context.Background(), task.Task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, TaskInterrupted, got.TerminalState)
+	payloads := terminalPayload(t, st, task.Task.ID)
+	require.Len(t, payloads, 1)
+	assert.Equal(t, "deadline_exceeded", payloads[0]["reason"])
 }

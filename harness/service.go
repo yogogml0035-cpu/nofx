@@ -430,7 +430,9 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 	// uses a context that is not cancelled with the request.
 	bookkeeping := context.WithoutCancel(ctx)
 	started := time.Now()
-	result, err := s.backend.ExecuteTool(ctx, task.Role, req)
+	toolCtx, cancel := s.callContext(ctx, task)
+	defer cancel()
+	result, err := s.backend.ExecuteTool(toolCtx, task.Role, req)
 	if err != nil {
 		call.State = ToolCallUnknown
 		call.Error = redactErrorText(err)

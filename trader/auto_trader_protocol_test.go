@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,4 +220,59 @@ func TestHarnessModelCallerPinsOneTransportAttempt(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 1, caller.Client.Cfg.MaxRetries)
+}
+
+func lostAcceptedResponseServer(t *testing.T, hits *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+}
+
+// AC-06: although mcp.MaxRetryTimes remains the global default 3 for other
+// callers, a normal trader client makes exactly one transport attempt per
+// request, including after a reload. A lost response is left for the Harness
+// step marker rather than re-paid by the API transport.
+func TestNormalTraderClientDoesNotRetryLostAcceptedResponse(t *testing.T) {
+	var hits atomic.Int32
+	srv := lostAcceptedResponseServer(t, &hits)
+	defer srv.Close()
+	cfg := protocolStrategyConfig()
+	at, err := NewAutoTrader(AutoTraderConfig{
+		ID: "trader-no-retry", Name: "trader-no-retry", AIModel: "openai",
+		Exchange: "gate", GateAPIKey: "k", GateSecretKey: "s",
+		CustomAPIKey: "sk-test", CustomAPIURL: srv.URL, CustomModelName: "gpt-test",
+		APIProtocol: mcp.APIProtocolOpenAIChatCompletions, ContextWindow: 128_000, MaxOutputTokens: 32_000,
+		InitialBalance: 100, StrategyConfig: &cfg,
+	}, nil, "user-1")
+	require.NoError(t, err)
+	useUpstream(t, at, srv)
+
+	_, err = at.currentAIClient().CallWithRequestFull(&mcp.Request{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze")},
+	})
+	require.Error(t, err)
+	assert.Equal(t, int32(1), hits.Load(), "the initial normal client must make one transport attempt")
+
+	require.NoError(t, at.ReloadAIModel(&store.AIModel{
+		ID: "reload-no-retry", Name: "reload", Provider: "openai", APIKey: "sk-test",
+		CustomAPIURL: srv.URL, CustomModelName: "gpt-test",
+		APIProtocol:   string(mcp.APIProtocolOpenAIChatCompletions),
+		ContextWindow: 128_000, MaxOutputTokens: 32_000, ReasoningEffort: "low",
+	}))
+	useUpstream(t, at, srv)
+	_, err = at.currentAIClient().CallWithRequestFull(&mcp.Request{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze after reload")},
+	})
+	require.Error(t, err)
+	assert.Equal(t, int32(2), hits.Load(), "a reloaded normal client must also make one attempt")
 }

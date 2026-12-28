@@ -346,3 +346,33 @@ func TestTraderTaskUsesApprovedSmallerOutputBudget(t *testing.T) {
 	assert.Equal(t, 4096, *caller.request.MaxTokens,
 		"the per-request output budget must not widen to the cycle total")
 }
+
+// AC-06: the Harness model caller itself pins one HTTP attempt. A response
+// lost after the upstream accepted it reaches the service step marker as an
+// unknown result and is never retried by the transport.
+func TestHarnessModelCallerDoesNotRetryLostAcceptedResponse(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer srv.Close()
+	caller, err := NewMCPModelCaller(Credential{
+		Provider: mcp.ProviderDeepSeek, Model: "test-model", BaseURL: srv.URL,
+		APIKey: "test-key", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+	}, mcp.WithRetryWaitBase(time.Millisecond), mcp.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+	_, err = caller.CallWithRequestFull(&mcp.Request{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze")},
+	})
+	require.Error(t, err)
+	assert.Equal(t, int32(1), hits.Load(), "the Harness transport must not retry an accepted/lost step")
+}

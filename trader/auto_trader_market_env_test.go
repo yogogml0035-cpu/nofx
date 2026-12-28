@@ -373,6 +373,9 @@ func TestRunCycleSavesMarketReferenceAudit(t *testing.T) {
 	src := &traderFrozenSource{calls: map[string]int{}}
 	withFrozenReference(t, src)
 	at, st := marketRefTrader(t, &ownershipStub{}, traderBoards, []string{"BTCUSDT", "ETHUSDT"})
+	at.SetRunBatch(11)
+	at.modelRevision = "model-17"
+	cycleKey := harness.TraderTaskID(at.id, 11, 1)
 	// The audit the kernel would attach: the summary rendered from the frozen
 	// snapshot with the round's relevance.
 	snap := at.collectMarketReferenceSnapshot(context.Background(), traderBoards)
@@ -383,6 +386,11 @@ func TestRunCycleSavesMarketReferenceAudit(t *testing.T) {
 		Decisions:       []kernel.Decision{{Symbol: "BTCUSDT", Action: "wait"}},
 		ModelUsage:      &kernel.ModelUsage{Attempts: 1},
 		MarketReference: audit,
+		HarnessSummary: &store.HarnessRunSummary{
+			TaskID: cycleKey, ConnectionID: "conn-17", CycleKey: cycleKey,
+			TaskDeadline: time.Now().Add(time.Minute), TaskCompletedAt: time.Now(),
+			UpstreamAccepts: 1, OfflineSeq: 2,
+		},
 	}, nil)
 	require.NoError(t, at.runCycle())
 	require.NotNil(t, *saved)
@@ -395,6 +403,14 @@ func TestRunCycleSavesMarketReferenceAudit(t *testing.T) {
 	assert.Equal(t, traderFrozenAt, audit.CollectedAt)
 	assert.Equal(t, store.MarketRequestSent, audit.RequestStatus)
 	assert.Equal(t, "ok", audit.Receipt)
+	assert.Equal(t, int64(7), savedAudit.StrategyVersion)
+	assert.Equal(t, "model-17", savedAudit.ModelRevision)
+	assert.Equal(t, int64(11), savedAudit.RunID)
+	assert.Equal(t, cycleKey, savedAudit.TaskID)
+	assert.Equal(t, "conn-17", savedAudit.ConnectionID)
+	assert.Equal(t, traderFrozenAt, savedAudit.CollectedAt)
+	assert.Equal(t, audit.SummaryHash, savedAudit.SummaryHash)
+	assert.Equal(t, audit.Trimmed, savedAudit.Trimmed)
 	assert.Contains(t, savedAudit.SummaryText, "#14 ETHUSDT +1.20% [candidate]")
 	sum := sha256.Sum256([]byte(savedAudit.SummaryText))
 	assert.Equal(t, hex.EncodeToString(sum[:]), savedAudit.SummaryHash)
@@ -405,6 +421,7 @@ func TestRunCycleSavesMarketReferenceAudit(t *testing.T) {
 	require.NotNil(t, records[0].MarketReference)
 	assert.Equal(t, savedAudit, records[0].MarketReference)
 	assert.Equal(t, int64(7), records[0].StrategyVersion)
+	assert.Equal(t, "model-17", records[0].ModelRevision)
 }
 
 // AC-07/AC-12: every round records its actual input identity even when no
