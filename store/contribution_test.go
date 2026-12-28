@@ -372,6 +372,59 @@ func TestContributionAC05HalfOpenBoundary(t *testing.T) {
 	assert.Equal(t, "0.01", late.Segments[0].Fees)
 }
 
+func TestContributionAC05QueryToAtCloseCounterexample(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac05-counterexample"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "trader", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac05-counter", TraderID: "trader", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac05-counter", TraderID: "trader", TradeID: "close-at-to", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 105, ExecMs: 2000,
+	})
+	contributionCloseAt(t, st, account, 2000)
+
+	resolverCalls := 0
+	before, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 2000},
+		NowMs:             3000,
+		ResolveMark: func(req HandoverMarkRequest) (HandoverMark, error) {
+			resolverCalls++
+			return HandoverMark{
+				Price: "104", TimeMs: 1999, Quantity: "1",
+				Source: ContributionMarkSourceExchangePositions,
+			}, nil
+		},
+	})
+	require.NoError(t, err)
+	after, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 2000, ToMs: 3000},
+		NowMs:             3000,
+	})
+	require.NoError(t, err)
+	whole, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000},
+		NowMs:             3000,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "5", contributionTraderSummary(t, whole, "trader").Net)
+	assert.Equal(t, 1, resolverCalls)
+	first := contributionTraderSummary(t, before, "trader")
+	assert.Equal(t, "4", first.Net)
+	if assert.Len(t, after.Traders, 1, "the fill exactly at 2000 belongs to [2000,3000)") {
+		assert.Equal(t, "1", contributionTraderSummary(t, after, "trader").Net)
+	}
+	beforeNet, err := contributionRat(first.Net, 0)
+	require.NoError(t, err)
+	afterNet, err := contributionRat(contributionTraderSummary(t, after, "trader").Net, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "5", contributionFormatRat(new(big.Rat).Add(beforeNet, afterNet)))
+}
+
 // AC-06: only a fresh exchange_positions mark before the boundary and matching
 // net quantity is usable. A stale snapshot re-fetches; failure leaves the whole
 // lifecycle known-unattributed and never backfills from the later close.
@@ -972,6 +1025,35 @@ func TestContributionAC12CompletenessFollowsEvidence(t *testing.T) {
 	assert.Empty(t, old.Net)
 }
 
+func TestContributionAC12FundingGapDoesNotFabricateHandoverCounterexample(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac12-funding-gap"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "trader", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12-gap", TraderID: "trader", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac12-gap", TraderID: "trader", TradeID: "close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 103, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+	_, err := st.EvidenceLedger().BeginFundingSync("ex-ac12-gap", account, "USDT", FundingSyncStreamDefault, 4000)
+	require.NoError(t, err)
+	require.NoError(t, st.EvidenceLedger().RecordFundingGap(
+		"ex-ac12-gap", account, "USDT", FundingSyncStreamDefault, 1200, 1800, "window_before_retention"))
+
+	q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000}
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 4000})
+	require.NoError(t, err)
+	assert.Empty(t, summary.Unattributed.Segments, "a funding gap must not fabricate a missing-handover segment")
+	all, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Equal(t, ContributionSegmentTrader, all[0].SegmentKind)
+}
+
 func rowCursorID(t *testing.T, st *Store, account string) int64 {
 	t.Helper()
 	var cursor FundingSyncCursor
@@ -1062,6 +1144,38 @@ func TestContributionAC11ThreeResponseStates(t *testing.T) {
 		require.Len(t, summary.Unattributed.Segments, 1)
 		assert.Contains(t, summary.Unattributed.Segments[0].EvidenceIDs, "fill:ex-ac11a:orphan")
 	})
+}
+
+func TestContributionAC11UnknownLinkedFeeCounterexample(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac11-invalid-fee"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "trader", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac11-invalid", TraderID: "trader", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 1000,
+	})
+	closeFill := contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac11-invalid", TraderID: "trader", TradeID: "bad-fee-close", OrderID: "o-close",
+		Action: "close_long", Quantity: 1, Price: 102, FeeCost: 0.01, ExecMs: 2000,
+	})
+	require.NotNil(t, closeFill)
+	require.NoError(t, st.GormDB().Model(&TraderFill{}).Where("id = ?", closeFill.ID).
+		Updates(map[string]interface{}{"raw_fee": "not-a-decimal", "fee_signed": 0, "commission": 0}).Error)
+	require.NoError(t, st.GormDB().Model(&TraderFillLeg{}).Where("fill_id = ?", closeFill.ID).
+		Update("raw_fee", "not-a-decimal").Error)
+	contributionCloseAt(t, st, account, 2000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000},
+		NowMs:             3000,
+	})
+	require.NoError(t, err)
+	row := contributionTraderSummary(t, summary, "trader")
+	assert.False(t, row.AmountKnown)
+	assert.Equal(t, ContributionStateUnknown, row.State)
+	assert.Empty(t, row.Net)
+	assert.Contains(t, contributionAllGapEvidence(summary), "fee:fill:ex-ac11-invalid:bad-fee-close")
 }
 
 // AC-14: known unattributed +2 is shown separately and never appears inside a
