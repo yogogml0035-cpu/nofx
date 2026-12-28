@@ -24,6 +24,7 @@ const gridIntentCause = "grid"
 var (
 	errGridProtectionGap = errors.New("grid protection gap blocks further risk increase")
 	errGridOrderUnknown  = errors.New("grid order outcome is unknown")
+	errGridAnalysisOnly  = errors.New("grid risk write is analysis-only")
 )
 
 type gridContractSpecProvider interface {
@@ -133,6 +134,178 @@ func (at *AutoTrader) GridCapabilities() store.GridCapabilities {
 	return caps
 }
 
+// GridMarginAuthorization is the deterministic decision made immediately
+// before a leverage/margin-mode write or a new risk-increasing grid order.
+type GridMarginAuthorization struct {
+	Allowed              bool     `json:"allowed"`
+	AnalysisOnly         bool     `json:"analysis_only"`
+	Reasons              []string `json:"reasons,omitempty"`
+	AffectedPositions    int      `json:"affected_positions"`
+	OwnOpenOrders        int      `json:"own_open_orders"`
+	UnresolvedOpenOrders int      `json:"unresolved_open_orders"`
+	UnresolvedIntents    int      `json:"unresolved_intents"`
+	RequestedLeverage    int      `json:"requested_leverage"`
+	RequestedCrossMargin bool     `json:"requested_cross_margin"`
+}
+
+// AuthorizeGridMarginSettings checks every live position, open order and
+// unresolved intent that a contract-level leverage or margin-mode change would
+// affect. Any manual-only, unowned, conflicting or unreadable responsibility
+// yields analysis-only with zero settings writes.
+func (at *AutoTrader) AuthorizeGridMarginSettings(symbol string, isCross bool, leverage int) GridMarginAuthorization {
+	auth := GridMarginAuthorization{
+		RequestedLeverage: leverage, RequestedCrossMargin: isCross,
+	}
+	addReason := func(format string, args ...interface{}) {
+		auth.Reasons = append(auth.Reasons, fmt.Sprintf(format, args...))
+	}
+	if at == nil || at.trader == nil || at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
+		addReason("grid configuration or adapter is unavailable")
+		auth.AnalysisOnly = true
+		return auth
+	}
+	if leverage < 1 {
+		addReason("requested leverage must be positive")
+	}
+	if at.gridState != nil {
+		at.gridState.mu.RLock()
+		if at.gridState.ProtectionBlocked {
+			addReason("protection gap blocks further risk: %s", at.gridState.ProtectionReason)
+		}
+		at.gridState.mu.RUnlock()
+	}
+	if at.store == nil || at.AccountKey() == "" {
+		addReason("store or verified account key is unavailable; responsibility cannot be proven")
+		auth.AnalysisOnly = true
+		return auth
+	}
+	accountKey := at.AccountKey()
+	unknownExposure, err := at.store.PositionManagement().AccountExposureUnknown(accountKey)
+	if err != nil {
+		addReason("account exposure read failed: %v", err)
+	} else if unknownExposure {
+		addReason("account has unresolved exposure; new risk is blocked")
+	}
+
+	ownOrders := make(map[string]store.GridExecutionAction)
+	actions, err := at.store.Grid().ListGridExecutionActions(accountKey, at.id, 0)
+	if err != nil {
+		addReason("grid action ownership read failed: %v", err)
+	} else {
+		for _, action := range actions {
+			if action.ExchangeOrderID == "" {
+				continue
+			}
+			switch action.Stage {
+			case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled,
+				store.GridStageCancelPending, store.GridStageUnknown:
+				ownOrders[action.ExchangeOrderID] = action
+			}
+		}
+	}
+
+	managedSides := make(map[string]bool)
+	positions, err := at.trader.GetPositions()
+	if err != nil {
+		addReason("live positions are unreadable: %v", err)
+		positions = nil
+	}
+	pm := at.store.PositionManagement()
+	nowMs := time.Now().UTC().UnixMilli()
+	for _, position := range positions {
+		posSymbol := stringValue(position, "symbol", "contract")
+		if positionSymbolKey(posSymbol) != positionSymbolKey(symbol) {
+			continue
+		}
+		size := floatValue(position, "positionAmt", "position_amt", "size")
+		if size == 0 {
+			continue
+		}
+		auth.AffectedPositions++
+		positionSide := strings.ToLower(stringValue(position, "side", "positionSide", "position_side"))
+		if positionSide != "long" && positionSide != "short" {
+			positionSide = "long"
+			if size < 0 {
+				positionSide = "short"
+			}
+		}
+		lifecycle, lifecycleErr := pm.OpenLifecycleByKey(accountKey, symbol, positionSide)
+		if lifecycleErr != nil {
+			addReason("position %s %s lifecycle read failed: %v", positionSide, symbol, lifecycleErr)
+			continue
+		}
+		if lifecycle == nil {
+			addReason("position %s %s has no open lifecycle and may be manual or unresolved", positionSide, symbol)
+			continue
+		}
+		if lifecycle.RestrictionActive(nowMs) {
+			addReason("position %s %s is %s and cannot be changed by grid settings",
+				positionSide, symbol, lifecycle.Restriction)
+			continue
+		}
+		if lifecycle.ConflictPending || !lifecycle.ExposureKnown {
+			addReason("position %s %s has unresolved responsibility", positionSide, symbol)
+			continue
+		}
+		managed, managedErr := pm.ManagedLifecycle(at.id, symbol, positionSide)
+		if managedErr != nil {
+			addReason("position %s %s management lookup failed: %v", positionSide, symbol, managedErr)
+			continue
+		}
+		if managed == nil && lifecycle.ManagerTraderID != at.id {
+			addReason("position %s %s is not managed by this grid", positionSide, symbol)
+			continue
+		}
+		managedSides[positionSide] = true
+	}
+
+	openOrders, err := at.trader.GetOpenOrders(symbol)
+	if err != nil {
+		addReason("open orders are unreadable: %v", err)
+		openOrders = nil
+	}
+	for _, order := range openOrders {
+		if positionSymbolKey(order.Symbol) != positionSymbolKey(symbol) {
+			continue
+		}
+		if _, owned := ownOrders[order.OrderID]; owned {
+			auth.OwnOpenOrders++
+			continue
+		}
+		protectiveType := strings.ToUpper(strings.TrimSpace(order.Type))
+		positionSide := strings.ToLower(strings.TrimSpace(order.PositionSide))
+		if positionSide != "long" && positionSide != "short" {
+			positionSide = ""
+		}
+		if positionSide != "" && (strings.Contains(protectiveType, "STOP") ||
+			strings.Contains(protectiveType, "TAKE_PROFIT")) && managedSides[positionSide] {
+			auth.OwnOpenOrders++
+			continue
+		}
+		auth.UnresolvedOpenOrders++
+		addReason("open order %s on %s is manual, another trader's or unresolved", order.OrderID, symbol)
+	}
+
+	intents, err := at.store.ExecutionIntent().ListByAccount(accountKey)
+	if err != nil {
+		addReason("in-flight intent read failed: %v", err)
+	} else {
+		for _, intent := range intents {
+			if positionSymbolKey(intent.Symbol) != positionSymbolKey(symbol) {
+				continue
+			}
+			switch intent.Stage {
+			case store.IntentStagePrepared, store.IntentStageDispatching, store.IntentStageUnknown:
+				auth.UnresolvedIntents++
+				addReason("in-flight intent %s for %s is unresolved", intent.ID, symbol)
+			}
+		}
+	}
+	auth.Allowed = len(auth.Reasons) == 0
+	auth.AnalysisOnly = !auth.Allowed
+	return auth
+}
+
 func (at *AutoTrader) gridCapabilityError(requireProtection bool) error {
 	caps := at.GridCapabilities()
 	var capability, reason string
@@ -209,6 +382,10 @@ func (at *AutoTrader) planGridCellOrder(d *kernel.Decision, side string) (gridCe
 	}
 	if err := at.gridCapabilityError(true); err != nil {
 		return gridCellOrderPlan{}, err
+	}
+	auth := at.AuthorizeGridMarginSettings(cfg.Symbol, at.config.IsCrossMargin, cfg.Leverage)
+	if !auth.Allowed {
+		return gridCellOrderPlan{}, fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
 	}
 	specProvider := at.trader.(gridContractSpecProvider)
 	spec, err := specProvider.GetContractSpec(cfg.Symbol)

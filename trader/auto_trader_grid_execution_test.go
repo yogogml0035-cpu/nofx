@@ -556,6 +556,46 @@ func TestGridCancelRaceFillIsCountedAndProtectedExactlyOnce(t *testing.T) {
 	assert.Len(t, stub.protectionUpdates, 2, "an already valid protection is not re-created")
 }
 
+func TestGridSettingsRequireAllAffectedPositionsAndOrdersAuthorized(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	now := time.Now().UTC().UnixMilli()
+	lifecycle, err := st.PositionManagement().ObservePosition(
+		"acct-grid", "DOGEUSDT", "long", 2, 100, 100, now, store.LifecycleOriginManual, 0, now)
+	require.NoError(t, err)
+	_, err = st.PositionManagement().SetRestrictionTx(
+		st.GormDB(), lifecycle.ID, store.LifecycleRestrictionManualOnly, 0, lifecycle.Revision)
+	require.NoError(t, err)
+	stub.positionQuantity = 2
+	stub.positionEntry = 100
+	stub.positionSide = "long"
+	stub.orders = []*gridOrderState{{
+		OrderID: "manual-1", Symbol: "DOGEUSDT", Side: "BUY",
+		Price: 100, Quantity: 3, Remaining: 3, Status: "NEW",
+	}}
+
+	err = at.applyMarginSettings("DOGEUSDT", 10)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "manual")
+	assert.Zero(t, stub.marginCalls, "a manual position blocks every settings write")
+	assert.Zero(t, stub.marginModeCalls)
+	assert.Zero(t, stub.leverageCalls)
+	assert.Zero(t, stub.batchCancelCall)
+
+	// Even with no position, an unowned live order is unresolved
+	// responsibility on the same contract and still blocks the setting.
+	stub.positionQuantity = 0
+	err = at.applyMarginSettings("DOGEUSDT", 10)
+	require.Error(t, err)
+	assert.Zero(t, stub.marginCalls, "an unowned open order blocks every settings write")
+
+	stub.orders = nil
+	require.NoError(t, at.applyMarginSettings("DOGEUSDT", 10))
+	assert.Equal(t, 1, stub.marginCalls, "a clean contract may apply the requested settings once")
+	assert.Equal(t, 10, stub.marginLeverage)
+	assert.False(t, stub.marginCross)
+}
+
 func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {
 	t.Helper()
 	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
