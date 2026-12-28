@@ -256,3 +256,49 @@ func TestStepRejectsMismatchedLocalOutputBudgetBeforeUpstream(t *testing.T) {
 		assert.Zero(t, requests.Load(), "a caller cap below the approved value must not reach upstream")
 	})
 }
+
+type outputBudgetRecordingCaller struct {
+	cap     int
+	request *mcp.Request
+}
+
+func (c *outputBudgetRecordingCaller) WireOutputBudget() int { return c.cap }
+func (c *outputBudgetRecordingCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
+	clone := *req
+	c.request = &clone
+	return &mcp.LLMResponse{Content: "ok", FinishReason: "stop"}, nil
+}
+
+// AC-07: a model with a smaller approved output cap keeps that cap on the
+// request even though the cycle's total token ceiling is 96000.
+func TestTraderTaskUsesApprovedSmallerOutputBudget(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &outputBudgetRecordingCaller{cap: 4096}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	budget := RoleTraderBudget()
+	budget.OutputBudget = 4096
+	input := traderInput(1)
+	digest, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	_, err = svc.Accept(context.Background(), AcceptRequest{
+		ProtocolVersion: ProtocolVersion, TaskID: "task-output-cap", Attempt: 1,
+		Digest: digest, Role: RoleTrader, Input: raw, Budget: budget,
+		Deadline: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+
+	_, err = svc.RunStep(context.Background(), StepRequest{
+		TaskID: "task-output-cap", Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: input.Messages},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, caller.request)
+	require.NotNil(t, caller.request.MaxTokens)
+	assert.Equal(t, 4096, *caller.request.MaxTokens,
+		"the per-request output budget must not widen to the cycle total")
+}

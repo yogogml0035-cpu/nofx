@@ -213,3 +213,39 @@ func TestTraderToolAfterDeadlineIsRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrActionNotExecutable)
 	assert.Equal(t, 0, backend.count())
 }
+
+// AC-03/AC-07: a task whose deadline elapsed while the Harness was down must
+// still reach an explicit terminal state. The runner must not skip it forever
+// and must not pay for a model call after the deadline.
+func TestTraderTaskRunnerTerminalizesExpiredTaskWithoutCall(t *testing.T) {
+	st, err := OpenStore(filepath.Join(t.TempDir(), "harness.db"))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &countingCaller{}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	input := traderInput(9)
+	digest, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	task, err := svc.Accept(context.Background(), AcceptRequest{
+		ProtocolVersion: ProtocolVersion,
+		TaskID:          TraderTaskID(input.TraderID, input.RunID, input.CycleNumber),
+		Attempt:         1, Digest: digest, Role: RoleTrader, Input: raw,
+		Budget: RoleTraderBudget(), Deadline: time.Now().Add(30 * time.Millisecond),
+	})
+	require.NoError(t, err)
+	time.Sleep(60 * time.Millisecond)
+
+	require.NoError(t, NewTraderTaskRunner(svc, st, time.Hour).RunOnce(context.Background()))
+
+	got, err := st.GetTask(context.Background(), task.Task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, TaskInterrupted, got.TerminalState,
+		"an expired task must be finalized instead of disappearing from the runnable set")
+	payloads := terminalPayload(t, st, task.Task.ID)
+	require.Len(t, payloads, 1)
+	assert.Equal(t, "deadline_exceeded", payloads[0]["reason"])
+	assert.Zero(t, caller.calls, "the expired task must not make a paid model call")
+}

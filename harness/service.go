@@ -558,6 +558,9 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}
 
 	approvedTokens := task.Budget.MaxTotalTokens
+	if task.Budget.OutputBudget > 0 {
+		approvedTokens = task.Budget.OutputBudget
+	}
 	for {
 		callCtx, cancel := s.callContext(ctx, task)
 		clone := *req.Request

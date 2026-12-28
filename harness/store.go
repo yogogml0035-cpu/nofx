@@ -728,9 +728,9 @@ func (s *Store) IncrementUpstreamAccepts(ctx context.Context, taskID string, att
 	return nil
 }
 
-// ListRunnableTasks returns accepted tasks of one role whose deadline has not
-// passed. The deadline is compared in Go because RFC3339Nano strings do not
-// sort reliably across different fractional lengths.
+// ListRunnableTasks returns every unfinished task of one role. Expired tasks
+// are included so the runner can commit their explicit deadline terminal
+// instead of losing them forever when the Harness resumes late.
 func (s *Store) ListRunnableTasks(ctx context.Context, role TaskRole, limit int) ([]Task, error) {
 	if limit <= 0 {
 		limit = 50
@@ -754,16 +754,13 @@ func (s *Store) ListRunnableTasks(ctx context.Context, role TaskRole, limit int)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	now := s.now().UTC()
 	tasks := make([]Task, 0, len(ids))
 	for _, id := range ids {
 		task, err := s.GetTask(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		if task.Deadline.After(now) {
-			tasks = append(tasks, task)
-		}
+		tasks = append(tasks, task)
 	}
 	return tasks, nil
 }

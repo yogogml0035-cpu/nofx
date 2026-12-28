@@ -85,6 +85,7 @@ func buildServer(
 		Backend:         backend,
 		Credentials:     credentials,
 		MaxStepAttempts: maxAttempts,
+		BudgetPolicy:    harness.TraderBudgetPolicy{},
 		NewCaller: func(cred harness.Credential, budget harness.Budget) (harness.ModelCaller, error) {
 			output := budget.MaxTotalTokens
 			if budget.OutputBudget > 0 {

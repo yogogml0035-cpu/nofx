@@ -19,6 +19,24 @@ func RoleTraderBudget() Budget {
 	return Budget{MaxRounds: 4, MaxToolCalls: 8, MaxTotalTokens: 96000, WallTimeout: 180 * time.Second}
 }
 
+// TraderBudgetPolicy pins the role limits owned by the Harness while allowing
+// the backend to send a smaller model output cap for this task.
+type TraderBudgetPolicy struct{}
+
+func (TraderBudgetPolicy) ValidateBudget(role TaskRole, b Budget) error {
+	if role != RoleTrader {
+		return nil
+	}
+	want := RoleTraderBudget()
+	if b.MaxRounds != want.MaxRounds || b.MaxToolCalls != want.MaxToolCalls ||
+		b.MaxTotalTokens <= 0 || b.MaxTotalTokens > want.MaxTotalTokens ||
+		b.WallTimeout != want.WallTimeout || b.OutputBudget < 0 || b.OutputBudget > b.MaxTotalTokens {
+		return fmt.Errorf("%w: trader budget %s want rounds=%d tools=%d tokens<=%d wall=%s",
+			ErrBudgetMismatch, b, want.MaxRounds, want.MaxToolCalls, want.MaxTotalTokens, want.WallTimeout)
+	}
+	return nil
+}
+
 // TraderTaskInput is the prompt-agnostic input of one normal-trading cycle.
 // The backend renders the prompts and tool definitions; the Harness only runs
 // the bounded model loop and calls the backend back for each tool.
