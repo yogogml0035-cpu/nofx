@@ -165,7 +165,7 @@ func TestProtectionMonitorSecondReadVetoAndSLOnlyAndReadFailure(t *testing.T) {
 		}
 		at := newMonitorTestTrader(stub)
 		at.markSelfOpened("DOGE_USDT", "long")
-		at.reconcileProtectionOnce(stub, false)
+		at.reconcileProtectionOnce(stub, stub, false)
 		assert.Empty(t, stub.closeLongs)
 		assert.False(t, at.ProtectionMonitorHealth().OpenBlocked)
 	})
@@ -179,7 +179,7 @@ func TestProtectionMonitorSecondReadVetoAndSLOnlyAndReadFailure(t *testing.T) {
 		}
 		at := newMonitorTestTrader(stub)
 		at.markSelfOpened("DOGE_USDT", "long")
-		at.reconcileProtectionOnce(stub, false)
+		at.reconcileProtectionOnce(stub, stub, false)
 		assert.Empty(t, stub.closeLongs)
 		h := at.ProtectionMonitorHealth()
 		assert.Equal(t, "warning", h.AlertLevel)
@@ -196,7 +196,7 @@ func TestProtectionMonitorSecondReadVetoAndSLOnlyAndReadFailure(t *testing.T) {
 		}
 		at := newMonitorTestTrader(stub)
 		at.markSelfOpened("DOGE_USDT", "long")
-		at.reconcileProtectionOnce(stub, false)
+		at.reconcileProtectionOnce(stub, stub, false)
 		assert.Empty(t, stub.closeLongs)
 		h := at.ProtectionMonitorHealth()
 		assert.Equal(t, "degraded", h.State)
@@ -212,7 +212,7 @@ func TestProtectionMonitorSecondReadVetoAndSLOnlyAndReadFailure(t *testing.T) {
 			{StopLoss: 0.48, TakeProfit: 0.65, Status: types.ProtectionStatusBothActive, CoverageValid: true, Known: true},
 		}
 		stub.mu.Unlock()
-		at.reconcileProtectionOnce(stub, false)
+		at.reconcileProtectionOnce(stub, stub, false)
 		h = at.ProtectionMonitorHealth()
 		assert.Equal(t, "running", h.State)
 		assert.False(t, h.OpenBlocked)
@@ -252,7 +252,7 @@ func TestProtectionMonitorIgnoresForeignPositions(t *testing.T) {
 	}
 	at := newMonitorTestTrader(stub)
 	// Do NOT mark self-opened and no DB record -> foreign/manual position (D40).
-	at.reconcileProtectionOnce(stub, false)
+	at.reconcileProtectionOnce(stub, stub, false)
 	assert.Empty(t, stub.closeLongs, "protection monitor must never touch foreign/manual positions")
 	assert.False(t, at.ProtectionMonitorHealth().OpenBlocked)
 	assert.Zero(t, stub.protectionCalls)
@@ -269,7 +269,7 @@ func TestProtectionMonitorInFlightAndOpenBlockPrecedence(t *testing.T) {
 		at := newMonitorTestTrader(stub)
 		at.markSelfOpened("DOGE_USDT", "long")
 		at.beginProtectionMutation("DOGE_USDT", "long")
-		at.reconcileProtectionOnce(stub, false)
+		at.reconcileProtectionOnce(stub, stub, false)
 		at.endProtectionMutation("DOGE_USDT", "long")
 		assert.Empty(t, stub.closeLongs)
 		assert.Zero(t, stub.protectionCalls)
@@ -287,7 +287,7 @@ func TestProtectionMonitorInFlightAndOpenBlockPrecedence(t *testing.T) {
 		at := newMonitorTestTrader(stub)
 		at.markSelfOpened("DOGE_USDT", "long")
 		at.setCycleOpenBlockReason("cycle safe mode")
-		at.reconcileProtectionOnce(stub, false)
+		at.reconcileProtectionOnce(stub, stub, false)
 		assert.Contains(t, at.ProtectionMonitorHealth().OpenBlockReason, "emergency-closed")
 
 		at.recordProtectionReadFailure("timeout")
@@ -309,7 +309,7 @@ func TestProtectionMonitorInFlightAndOpenBlockPrecedence(t *testing.T) {
 		}
 		at := newMonitorTestTrader(stub)
 		at.markSelfOpened("DOGE_USDT", "long")
-		at.reconcileProtectionOnce(stub, false)
+		at.reconcileProtectionOnce(stub, stub, false)
 		assert.False(t, at.ProtectionMonitorHealth().OpenBlocked)
 		assert.Empty(t, at.monitorIncidentOpenBlock)
 	})

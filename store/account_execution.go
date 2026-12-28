@@ -29,6 +29,9 @@ const (
 	AccountAuditStartRejected   = "start_rejected"
 	AccountAuditWriteRejected   = "write_rejected"
 	AccountAuditIdentityChanged = "identity_changed"
+	// AccountAuditStopPending records a stop whose stop-pending mark kept a
+	// restart from restoring new risk before the intent was confirmed.
+	AccountAuditStopPending = "stop_pending"
 )
 
 // ErrAccountBusy is wrapped by AccountBusyError when a live occupant holds the account.
@@ -353,6 +356,7 @@ type ExecutionAuthority struct {
 	store    *AccountExecutionStore
 	grant    AccountExecution
 	revoked  atomic.Bool
+	settled  atomic.Bool
 	rejected atomic.Bool
 }
 
@@ -400,9 +404,24 @@ func (a *ExecutionAuthority) AuthorizeWrite(action string) error {
 }
 
 // Revoke ends this grant and makes every later write of the instance fail.
+// A second revoke is a no-op: a stop transaction or an earlier revoke already
+// wrote the row, and the late run-exited call must not write it again.
 func (a *ExecutionAuthority) Revoke(reason string) error {
 	a.revoked.Store(true)
+	if !a.settled.CompareAndSwap(false, true) {
+		return nil
+	}
 	return a.store.Revoke(a.grant.AccountKey, a.grant.TraderID, a.grant.Epoch, reason)
+}
+
+// Freeze closes the in-process write gate without touching the row. A stop
+// freezes the instance first, then commits the intent and the epoch revoke in
+// one transaction; a failed commit still leaves this instance unable to write.
+func (a *ExecutionAuthority) Freeze() {
+	if a == nil {
+		return
+	}
+	a.revoked.Store(true)
 }
 
 func (s *AccountExecutionStore) ListAudit(accountKey string) ([]AccountExecutionAudit, error) {

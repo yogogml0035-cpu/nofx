@@ -186,6 +186,11 @@ func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, 
 		return nil, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
 	}
 	authority := st.AccountExecution().Authority(grant)
+	// An explicit start opened a new batch; any stop-pending mark this user left
+	// for the account is now either confirmed or superseded.
+	if row, rowErr := st.Trader().GetByID(cfg.ID); rowErr == nil && row != nil {
+		tm.clearConfirmedStopMarks(st, cfg.UserID, key, row)
+	}
 	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
 		bearer.SetExecutionAuthority(authority)
 	}
@@ -580,6 +585,20 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		logger.Warnf("⛔ account %s: environment handoff required, trader %s not restored: %v", key, cfg.ID, err)
 		return err
 	}
+	// AC-08: an unconfirmed stop-pending mark for this account blocks the
+	// restore. The old running flag is not trusted until a reliable intent
+	// confirms the stop; the mark stays for the next check.
+	if marks, markErr := st.StopPendingMarks(key); markErr != nil {
+		hold.release()
+		return &ExecutionError{Code: ExecutionStateUnavailable, Err: markErr}
+	} else if len(marks) > 0 {
+		persistRestricted(st, cfg, key, RestrictedStopPendingUnconfirmed)
+		_ = st.AccountExecution().Audit(key, cfg.UserID, cfg.ID, 0, store.AccountAuditStopPending, "restore",
+			fmt.Sprintf("stop-pending mark %s for run batch %d is unconfirmed", marks[0].OperationID, marks[0].RunID))
+		logger.Errorf("⛔ account %s: stop-pending mark %s for batch %d is unconfirmed; trader %s is not restored and new risk stays paused",
+			key, marks[0].OperationID, marks[0].RunID, cfg.ID)
+		return &ExecutionError{Code: ExecutionStateUnavailable, Err: fmt.Errorf("stop pending: operation %s not confirmed", marks[0].OperationID)}
+	}
 	adapter := at.GetUnderlyingTrader()
 	openPositions, err := checkAccountState(adapter)
 	if err != nil {
@@ -619,6 +638,9 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 	if err := st.Trader().MarkStarted(cfg.UserID, cfg.ID); err != nil {
 		_ = authority.Revoke("restore_persist_failed")
 		return err
+	}
+	if restored, err := st.Trader().GetByID(cfg.ID); err == nil && restored != nil {
+		tm.clearConfirmedStopMarks(st, cfg.UserID, key, restored)
 	}
 	if err := hold.recordOwner(cfg.UserID, cfg.ID, grant.Epoch); err != nil {
 		_ = authority.Revoke("environment_record_failed")

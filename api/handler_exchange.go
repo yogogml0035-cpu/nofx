@@ -445,6 +445,34 @@ func (s *Server) handleDeleteExchange(c *gin.Context) {
 
 	for _, trader := range traders {
 		if trader.ExchangeID == exchangeID {
+			// A4d/AC-11: removing the last credential of an account that still
+			// carries responsibilities would drop its reconciliation and
+			// protection, so it is refused with the blocking list. Stopping the
+			// trader stays available.
+			accountKey := ""
+			if ex, exErr := s.store.Exchange().GetByID(userID, exchangeID); exErr == nil && ex != nil {
+				accountKey = ex.AccountKey
+			}
+			report, reportErr := s.store.Trader().Responsibilities(trader.ID, s.stopPendingMarkCount(userID, trader.ID, accountKey))
+			if reportErr != nil {
+				SafeInternalError(c, "Read trader responsibilities", reportErr)
+				return
+			}
+			blocking := report.Reasons()
+			if trader.DesiredState == store.TraderDesiredRunning {
+				blocking = append(blocking, "active run")
+			}
+			if len(blocking) > 0 {
+				c.JSON(http.StatusConflict, gin.H{
+					"error":            "The exchange account still carries responsibilities for a bound trader; they cannot be preserved after removing this credential",
+					"code":             "RESPONSIBILITY_PENDING",
+					"error_key":        "RESPONSIBILITY_PENDING",
+					"trader_id":        trader.ID,
+					"blocking":         blocking,
+					"responsibilities": report,
+				})
+				return
+			}
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error":       "Cannot delete exchange account that is in use by traders",
 				"trader_id":   trader.ID,

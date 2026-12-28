@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"nofx/canonical"
 	"nofx/kernel"
 	"nofx/logger"
+	"nofx/manager"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/types"
@@ -805,7 +808,36 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 
 	exchangeChanged := req.ExchangeID != "" && req.ExchangeID != existingTrader.ExchangeID
 	identityWarning := ""
+	oldAccountKey := ""
 	if exchangeChanged {
+		// AC-13: the original autonomous run must be stopped and its
+		// responsibilities settled before the account changes.
+		if existingTrader.Running() {
+			c.JSON(http.StatusConflict, gin.H{
+				"error":     "Stop the trader before rebinding it to another exchange account",
+				"code":      "REBIND_REQUIRES_STOP",
+				"error_key": "REBIND_REQUIRES_STOP",
+			})
+			return
+		}
+		if oldEx, oldErr := s.store.Exchange().GetByID(userID, existingTrader.ExchangeID); oldErr == nil && oldEx != nil {
+			oldAccountKey = oldEx.AccountKey
+		}
+		report, reportErr := s.store.Trader().Responsibilities(traderID, s.stopPendingMarkCount(userID, traderID, oldAccountKey))
+		if reportErr != nil {
+			SafeInternalError(c, "Read trader responsibilities", reportErr)
+			return
+		}
+		if report.Blocking() {
+			c.JSON(http.StatusConflict, gin.H{
+				"error":            "The trader still holds responsibilities on its current account; they cannot be preserved across a rebind",
+				"code":             "RESPONSIBILITY_PENDING",
+				"error_key":        "RESPONSIBILITY_PENDING",
+				"blocking":         report.Reasons(),
+				"responsibilities": report,
+			})
+			return
+		}
 		if ex, exErr := s.store.Exchange().GetByID(userID, req.ExchangeID); exErr == nil && ex != nil {
 			if adapter, buildErr := buildExchangeProbeTrader(ex, userID); buildErr == nil {
 				identityWarning = s.bindIdentity(c, ex, adapter)
@@ -854,7 +886,22 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	// Update database
 	logger.Infof("🔄 Updating trader: ID=%s, Name=%s, AIModelID=%s, StrategyID=%s, ScanInterval=%d min",
 		traderRecord.ID, traderRecord.Name, traderRecord.AIModelID, traderRecord.StrategyID, scanIntervalMinutes)
-	err = s.store.Trader().Update(traderRecord)
+	if exchangeChanged {
+		newAccountKey := ""
+		if newEx, newErr := s.store.Exchange().GetByID(userID, req.ExchangeID); newErr == nil && newEx != nil {
+			newAccountKey = newEx.AccountKey
+		}
+		// AC-13/L7b: the account change is recorded as one boundary; the reset
+		// initial balance keeps the balance difference out of profit.
+		err = s.store.Trader().UpdateWithSegment(traderRecord, &store.TraderAccountSegment{
+			UserID: userID, TraderID: traderID,
+			FromAccountKey: oldAccountKey, ToAccountKey: newAccountKey,
+			FromExchangeID: existingTrader.ExchangeID, ToExchangeID: req.ExchangeID,
+			InitialBalanceReset: resetInitialBalance,
+		})
+	} else {
+		err = s.store.Trader().Update(traderRecord)
+	}
 	if err != nil {
 		SafeInternalError(c, "Failed to update trader", err)
 		return
@@ -929,28 +976,58 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 func (s *Server) handleDeleteTrader(c *gin.Context) {
 	userID := c.GetString("user_id")
 	traderID := c.Param("id")
-
-	// Delete from database
-	err := s.store.Trader().Delete(userID, traderID)
-	if err != nil {
-		SafeInternalError(c, "Failed to delete trader", err)
+	row, err := s.store.Trader().GetByID(traderID)
+	if err != nil || row == nil || row.UserID != userID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
 		return
 	}
+	// AC-10/AC-11/AC-12: ownership and responsibilities are checked inside the
+	// transaction before the trader row or any snapshot is removed.
+	accountKey := ""
+	if ex, exErr := s.store.Exchange().GetByID(userID, row.ExchangeID); exErr == nil && ex != nil {
+		accountKey = ex.AccountKey
+	}
+	report, err := s.store.Trader().DeleteTx(userID, traderID, s.stopPendingMarkCount(userID, traderID, accountKey))
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
+		case errors.Is(err, store.ErrResponsibilityPending):
+			c.JSON(http.StatusConflict, gin.H{
+				"error":            "The trader still holds responsibilities that deleting it would drop",
+				"code":             "RESPONSIBILITY_PENDING",
+				"error_key":        "RESPONSIBILITY_PENDING",
+				"blocking":         report.Reasons(),
+				"responsibilities": report,
+			})
+		default:
+			SafeInternalError(c, "Failed to delete trader", err)
+		}
+		return
+	}
+	// Remove trader from memory only after the delete committed.
+	s.traderManager.RemoveTrader(traderID)
+	logger.Infof("✓ Trader deleted: %s", traderID)
+	c.JSON(http.StatusOK, gin.H{"message": "Trader deleted", "trader_id": traderID})
+}
 
-	// If trader is running, stop it first
-	if trader, err := s.traderManager.GetTrader(traderID); err == nil {
-		status := trader.GetStatus()
-		if isRunning, ok := status["is_running"].(bool); ok && isRunning {
-			trader.Stop()
-			logger.Infof("⏹  Stopped running trader: %s", traderID)
+// stopPendingMarkCount counts this user's stop-pending marks for one trader on
+// the shared execution volume. An unreadable mark counts as one (fail closed).
+func (s *Server) stopPendingMarkCount(userID, traderID, accountKey string) int64 {
+	if accountKey == "" {
+		return 0
+	}
+	marks, err := store.ListStopPending(accountKey)
+	if err != nil {
+		return 1
+	}
+	var count int64
+	for _, mark := range marks {
+		if mark.UserID == userID && mark.TraderID == traderID {
+			count++
 		}
 	}
-
-	// Remove trader from memory
-	s.traderManager.RemoveTrader(traderID)
-
-	logger.Infof("✓ Trader deleted: %s", traderID)
-	c.JSON(http.StatusOK, gin.H{"message": "Trader deleted"})
+	return count
 }
 
 // handleStartTrader Start trader
@@ -2237,57 +2314,185 @@ func confirmHandoverCloseFill(adapter trader.Trader, symbol, orderID string) boo
 	return false
 }
 
-// handleStopTrader Stop trader
+// stopTraderRequest is the optional stop body. request_id is the operation id
+// (omitted: one is generated), run_id is the batch the caller reviewed
+// (omitted: the current batch), cancel aborts a pending confirmation without
+// changing anything.
+type stopTraderRequest struct {
+	RequestID string `json:"request_id"`
+	RunID     int64  `json:"run_id"`
+	Cancel    bool   `json:"cancel"`
+}
+
+func decodeCancelItems(raw string) []map[string]interface{} {
+	items := make([]map[string]interface{}, 0)
+	if strings.TrimSpace(raw) == "" {
+		return items
+	}
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return []map[string]interface{}{}
+	}
+	return items
+}
+
+func stopOperationResponse(op *store.StopOperation) gin.H {
+	if op == nil {
+		return gin.H{}
+	}
+	return gin.H{
+		"operation_id":      op.ID,
+		"trader_id":         op.TraderID,
+		"status":            op.Status,
+		"reason":            op.Reason,
+		"run_id":            op.RunID,
+		"intent_written":    op.IntentWritten,
+		"authority_revoked": op.AuthorityRevoked,
+		"mark_written":      op.MarkWritten,
+		"cancel_items":      decodeCancelItems(op.CancelItems),
+		"created_at":        op.CreatedAt,
+		"updated_at":        op.UpdatedAt,
+	}
+}
+
+// handleStopContext returns the shared pre-stop explanation (A4b/A4c, AC-04):
+// in-flight orders may still fill, the already authorized emergency close may
+// still fire, positions and protection stay, and cancelling changes nothing.
+// Grid cancel scope is left to ticket 23 and stays null here. Read-only.
+func (s *Server) handleStopContext(c *gin.Context) {
+	userID := c.GetString("user_id")
+	traderID := c.Param("id")
+	row, err := s.store.Trader().GetByID(traderID)
+	if err != nil || row == nil || row.UserID != userID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
+		return
+	}
+	report, _ := s.store.Trader().Responsibilities(traderID, 0)
+	emergency := make([]gin.H, 0, 1)
+	if report.OpenLifecycles > 0 || report.OpenPositions > 0 {
+		emergency = append(emergency, gin.H{
+			"kind": "emergency_close_on_lost_stop", "authorized": true,
+			"description": "If an own position loses its verified stop loss, the protection monitor may close that position.",
+		})
+	}
+	response := gin.H{
+		"trader_id": traderID, "operation_id": uuid.NewString(),
+		"in_flight_may_fill": true, "in_flight_warning": kernel.InFlightOrderStopWarning(requestLanguage(c)),
+		"emergency_actions":  emergency,
+		"positions_retained": true, "protection_retained": true,
+		// Grid cancel scope (ticket 23) is not built here; nil means no cancels.
+		"grid_cancel_scope":      nil,
+		"cancel_changes_nothing": true,
+	}
+	addTraderRuntimeState(response, row)
+	c.JSON(http.StatusOK, response)
+}
+
+// handleGetStopOperation returns one operation's stored result; a repeated
+// query reads the same row (AC-05).
+func (s *Server) handleGetStopOperation(c *gin.Context) {
+	userID := c.GetString("user_id")
+	traderID := c.Param("id")
+	opID := c.Param("operation")
+	row, err := s.store.Trader().GetByID(traderID)
+	if err != nil || row == nil || row.UserID != userID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
+		return
+	}
+	op, err := s.store.StopOperation().Get(opID)
+	if err != nil || op == nil || op.UserID != userID || op.TraderID != traderID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Stop operation does not exist"})
+		return
+	}
+	c.JSON(http.StatusOK, stopOperationResponse(op))
+}
+
+// handleStopTrader is the deterministic stop contract. It never waits on a
+// model, the exchange or a protection read, and it places no close order.
+// A succeeded response only claims the two facts the commit wrote: the stop
+// intent and the epoch revoke.
 func (s *Server) handleStopTrader(c *gin.Context) {
 	userID := c.GetString("user_id")
 	traderID := c.Param("id")
-
-	// Verify trader belongs to current user
-	_, err := s.store.Trader().GetFullConfig(userID, traderID)
-	if err != nil {
+	row, err := s.store.Trader().GetByID(traderID)
+	if err != nil || row == nil || row.UserID != userID {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
 		return
 	}
 
-	trader, err := s.traderManager.GetTrader(traderID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist"})
+	var req stopTraderRequest
+	if c.Request.Body != nil {
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && !errors.Is(bindErr, io.EOF) {
+			SafeBadRequest(c, "Invalid request parameters")
+			return
+		}
+	}
+	lang := requestLanguage(c)
+	if req.Cancel {
+		// A4c/AC-04: cancelling stops nothing and requests no cancel.
+		c.JSON(http.StatusOK, gin.H{
+			"cancelled": true, "changed": false, "trader_id": traderID,
+			"message": "Stop cancelled; the runtime state and cancel requests are unchanged",
+		})
+		return
+	}
+	reason := store.TraderStopReasonManual
+	op, stopErr := s.traderManager.StopTrader(s.store, userID, traderID, manager.StopRequest{
+		OperationID: req.RequestID, ExpectedRunID: req.RunID, Reason: reason,
+	})
+	switch {
+	case errors.Is(stopErr, manager.ErrStopTraderNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
+		return
+	case errors.Is(stopErr, manager.ErrStopOperationMismatch):
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "This operation id belongs to another stop request", "code": "STOP_OPERATION_CONFLICT",
+			"error_key": "STOP_OPERATION_CONFLICT",
+		})
+		return
+	case errors.Is(stopErr, store.ErrStaleRunBatch):
+		body := gin.H{}
+		if op != nil {
+			body = stopOperationResponse(op)
+		}
+		body["error"] = "The stop names an older run batch; the current batch keeps running"
+		body["code"], body["error_key"] = "STOP_BATCH_CHANGED", "STOP_BATCH_CHANGED"
+		c.JSON(http.StatusConflict, body)
+		return
+	case errors.Is(stopErr, manager.ErrStopDBUnconfirmed):
+		status, code := "pending", "STOP_UNCONFIRMED"
+		message := "The stop intent was not confirmed in the database; this instance can no longer open risk. Retry the same request to confirm it."
+		if op != nil && op.Status == store.StopOperationSevere {
+			status, code = "severe", "STOP_SEVERE"
+			message = "Neither the stop-pending mark nor the database could record the stop; the stop did not take effect and this instance can no longer open risk."
+		}
+		body := stopOperationResponse(op)
+		body["status"] = status
+		body["error"], body["code"], body["error_key"] = message, code, code
+		if op != nil && op.ID != "" {
+			body["operation_id"] = op.ID
+		}
+		body["intent_written"], body["authority_revoked"] = false, false
+		body["warning"] = kernel.InFlightOrderStopWarning(lang)
+		c.JSON(http.StatusServiceUnavailable, body)
+		return
+	case stopErr != nil:
+		SafeInternalError(c, "Stop trader", stopErr)
 		return
 	}
 
-	// Check if trader is running
-	status := trader.GetStatus()
-	if isRunning, ok := status["is_running"].(bool); ok && !isRunning {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Trader is already stopped"})
-		return
-	}
-
-	// Persist stopped state before signaling so a crash cannot leave the DB running.
-	if err := s.store.Trader().MarkStopped(userID, traderID, store.TraderStopReasonManual); err != nil {
-		logger.Infof("⚠️  Failed to persist stopped state: %v", err)
-	}
-	// Revoke the execution grant before the stop signal: an in-flight decision of
-	// the old instance can then no longer reach the exchange.
-	if err := s.traderManager.RevokeExecution(traderID, store.TraderStopReasonManual); err != nil {
-		logger.Infof("⚠️  Failed to revoke execution: %v", err)
-	}
-
-	// RequestStop is non-blocking: an in-flight AI/exchange call may outlive the
-	// HTTP request, while order submission re-checks stopRequested before sending.
-	trader.RequestStop()
-
-	logger.Infof("⏹  Trader %s stopped", trader.GetName())
-	response := gin.H{
-		"message": "Trader stopped",
-		// A5-09/F4: in-flight requests already sent to the exchange cannot be
-		// recalled; tell the user in the stop response as well as in the docs.
-		"warning": kernel.InFlightOrderStopWarning(requestLanguage(c)),
-	}
 	stopped := s.persistedTraderState(traderID, &store.Trader{
 		DesiredState:  store.TraderDesiredStopped,
 		RuntimeStatus: store.TraderRuntimeStopped,
-		Reason:        store.TraderStopReasonManual,
+		Reason:        reason,
 	})
+	response := stopOperationResponse(op)
+	response["message"] = "Trader stopped"
+	response["warning"] = kernel.InFlightOrderStopWarning(lang)
+	if op.Reason == store.StopReasonAlreadyStopped {
+		response["message"] = "Trader already stopped"
+		response["already_stopped"] = true
+	}
 	addTraderRuntimeState(response, stopped)
+	logger.Infof("⏹  Trader %s stopped (operation %s, intent=%v revoked=%v)", traderID, op.ID, op.IntentWritten, op.AuthorityRevoked)
 	c.JSON(http.StatusOK, response)
 }
