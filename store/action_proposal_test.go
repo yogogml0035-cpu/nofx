@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -174,6 +175,47 @@ func TestActionProposalRejectsStaleObjectVersion(t *testing.T) {
 	stored, err := st.ActionProposal().GetForUser(context.Background(), proposalTestUser, p.ID)
 	require.NoError(t, err)
 	assert.Equal(t, ProposalStatusSuperseded, stored.Status)
+}
+
+// AC-08: when the executor fails after touching the config, the savepoint
+// rollback leaves the object untouched, the row ends as failed with the error
+// recorded, and a retry reports the resolved row instead of writing again.
+func TestActionProposalExecutorFailureRollsBackConfigWrite(t *testing.T) {
+	st := newProposalStore(t)
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	seedProposalStrategy(t, st, "strat-1")
+	p := newTestProposal(t, st, "strategy.update", now)
+
+	var calls atomic.Int32
+	exec := func(tx *gorm.DB, p *ActionProposal, option string) (ProposalResult, error) {
+		calls.Add(1)
+		if err := tx.Model(&Strategy{}).Where("id = ?", "strat-1").
+			Updates(map[string]any{"version": 2, "config": "{}"}).Error; err != nil {
+			return ProposalResult{}, err
+		}
+		return ProposalResult{}, errors.New("injected executor failure after the config write")
+	}
+
+	got, already, err := st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now, nil, exec)
+	require.ErrorIs(t, err, ErrProposalExecution)
+	assert.False(t, already)
+	require.NotNil(t, got)
+	assert.Equal(t, ProposalStatusFailed, got.Status)
+	result, err := got.DecodeResult()
+	require.NoError(t, err)
+	assert.Equal(t, "failed", result.Stage)
+	assert.Contains(t, result.Payload["error"], "injected executor failure")
+
+	untouched, err := st.Strategy().Get(proposalTestUser, "strat-1")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), untouched.Version, "the failed executor's config write must roll back")
+	cfg, err := untouched.ParseConfig()
+	require.NoError(t, err)
+	assert.Equal(t, 5, cfg.RiskControl.BTCETHMaxLeverage, "the stored config must be untouched")
+
+	_, _, err = st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now, nil, exec)
+	require.ErrorIs(t, err, ErrProposalAlreadyResolved)
+	assert.Equal(t, int32(1), calls.Load(), "a failed row is terminal; the executor does not run again")
 }
 
 // AC-05/AC-06: an expired proposal returns 410 semantics and is never

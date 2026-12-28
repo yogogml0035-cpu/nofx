@@ -234,6 +234,24 @@ func (s *ActionProposalStore) LatestPending(ctx context.Context, userID, channel
 	return &p, err
 }
 
+// ListPending returns the session's pending cards newest first, so an
+// ambiguous text confirmation can be answered with the actual cards instead of
+// guessing one.
+func (s *ActionProposalStore) ListPending(ctx context.Context, userID, channel string, generation int64, limit int) ([]ActionProposal, error) {
+	if s == nil || s.db == nil {
+		return nil, ErrProposalInvalid
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	var rows []ActionProposal
+	err := s.db.WithContext(ctx).
+		Where("user_id = ? AND channel = ? AND session_generation = ? AND status = ?",
+			strings.TrimSpace(userID), strings.TrimSpace(channel), generation, ProposalStatusPending).
+		Order("created_at DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 // ExpireDue marks overdue pending proposals expired. It never extends expiry.
 func (s *ActionProposalStore) ExpireDue(ctx context.Context, now time.Time) (int64, error) {
 	if s == nil || s.db == nil {
@@ -503,8 +521,12 @@ func markProposalSuperseded(tx *gorm.DB, p *ActionProposal, now time.Time) error
 	return nil
 }
 
-// resolveProposalOption accepts only an option the card showed. The cancel
+// ResolveProposalOption accepts only an option the card showed. The cancel
 // option is handled by Cancel, never by Confirm.
+func ResolveProposalOption(optionsJSON, requested string) (string, error) {
+	return resolveProposalOption(optionsJSON, requested)
+}
+
 func resolveProposalOption(optionsJSON, requested string) (string, error) {
 	var options []struct {
 		Key string `json:"key"`
