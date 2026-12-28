@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/store"
+	"nofx/trader"
 	"nofx/trader/gate/gatefake"
+	"nofx/trader/types"
 )
 
 const handoverAPIKey = "key-handover"
@@ -848,4 +850,245 @@ func TestPositionManagementNoTouchAndLift(t *testing.T) {
 	assert.Equal(t, store.LifecycleRestrictionNone, lifecycle.Restriction)
 	assert.Equal(t, revisionBefore+2, lifecycle.Revision, "an old plan made against the old revision stays dead")
 	stopStartedTrader(t, env, "trader-manage")
+}
+
+// handoverMarkStub replaces the probe adapter for one handler call. The start
+// context is still read through the real Gate adapter against the fake, so the
+// reviewed snapshot is the real one.
+type handoverMarkStub struct {
+	types.Trader
+	positions  []map[string]interface{}
+	protection types.PositionProtection
+	placed     bool
+}
+
+func (s *handoverMarkStub) GetPositions() ([]map[string]interface{}, error) { return s.positions, nil }
+func (s *handoverMarkStub) GetOpenOrders(string) ([]types.OpenOrder, error) { return nil, nil }
+func (s *handoverMarkStub) GetBalance() (map[string]interface{}, error) {
+	return map[string]interface{}{
+		"totalWalletBalance": 1000.0, "totalUnrealizedProfit": 0.0, "availableBalance": 1000.0,
+	}, nil
+}
+func (s *handoverMarkStub) PositionProtection(string, string) (types.PositionProtection, error) {
+	if !s.placed {
+		return types.PositionProtection{Status: types.ProtectionStatusMissing}, nil
+	}
+	return s.protection, nil
+}
+func (s *handoverMarkStub) UpdateProtection(types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	s.placed = true
+	return types.ProtectionUpdateResult{}, nil
+}
+
+func withHandoverMarkStub(t *testing.T, stub *handoverMarkStub) (restore func()) {
+	t.Helper()
+	original := buildExchangeProbeTrader
+	buildExchangeProbeTrader = func(*store.Exchange, string) (trader.Trader, error) { return stub, nil }
+	restore = func() { buildExchangeProbeTrader = original }
+	t.Cleanup(restore)
+	return restore
+}
+
+func callPositionManagement(t *testing.T, env *authorityAPIEnv, traderID, lifecycleID, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return callHandlerAs(t, env.s.handlePositionManagement, authorityAPIUser, http.MethodPost,
+		"/api/traders/"+traderID+"/positions/"+lifecycleID+"/management", body,
+		gin.Params{{Key: "id", Value: traderID}, {Key: "lifecycle", Value: lifecycleID}})
+}
+
+// setRestrictionAtRevision changes one lifecycle's restriction through the
+// management route against its current revision.
+func setRestrictionAtRevision(t *testing.T, env *authorityAPIEnv, traderID, lifecycleID, restriction string, until int64) {
+	t.Helper()
+	lifecycle, err := env.s.store.PositionManagement().GetLifecycle(lifecycleID)
+	require.NoError(t, err)
+	w := callPositionManagement(t, env, traderID, lifecycleID, fmt.Sprintf(
+		`{"request_id":"restrict-%d","restriction":%q,"until":%d,"expected_revision":%d}`,
+		time.Now().UnixNano(), restriction, until, lifecycle.Revision))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+// liftRestrictionAtRevision lifts one lifecycle's restriction against its
+// current revision and returns the response.
+func liftRestrictionAtRevision(t *testing.T, env *authorityAPIEnv, traderID, lifecycleID string) *httptest.ResponseRecorder {
+	t.Helper()
+	lifecycle, err := env.s.store.PositionManagement().GetLifecycle(lifecycleID)
+	require.NoError(t, err)
+	w := callPositionManagement(t, env, traderID, lifecycleID, fmt.Sprintf(
+		`{"request_id":"lift-%d","restriction":"none","expected_revision":%d}`,
+		time.Now().UnixNano(), lifecycle.Revision))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	return w
+}
+
+// AC-02: lifting a restriction hands the position back to the trader, so the
+// period it opens carries a handover mark under the same bound as the start
+// confirmation. A mark that is missing or stale leaves the position
+// unattributed; the lift itself still takes effect.
+func TestLiftRefusesAMissingHandoverMark(t *testing.T) {
+	startTakenOver := func(t *testing.T, traderID string) (*authorityAPIEnv, string) {
+		t.Helper()
+		env := newAuthorityAPIEnv(t)
+		env.handoverTrader(t, traderID)
+		env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+			{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+		})
+		env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+			fullStopOrder(9811, "BTC_USDT", "49000"), fullTakeProfitOrder(9812, "BTC_USDT", "52000"),
+		})
+		response := fetchStartContext(t, env, traderID)
+		require.Len(t, response.Positions, 1)
+		body := fmt.Sprintf(`{"request_id":"lift-start","context_id":%q,"decisions":[]}`, response.ContextID)
+		assert.Equal(t, http.StatusOK, confirmStart(t, env, traderID, body))
+		lifecycleID := response.Positions[0].LifecycleID
+		setRestrictionAtRevision(t, env, traderID, lifecycleID, store.LifecycleRestrictionManualOnly, 0)
+		return env, lifecycleID
+	}
+
+	t.Run("a fresh mark opens the period", func(t *testing.T) {
+		env, lifecycleID := startTakenOver(t, "trader-lift-fresh")
+		liftRestrictionAtRevision(t, env, "trader-lift-fresh", lifecycleID)
+
+		lifecycle, err := env.s.store.PositionManagement().GetLifecycle(lifecycleID)
+		require.NoError(t, err)
+		assert.Equal(t, store.LifecycleRestrictionNone, lifecycle.Restriction)
+		periods, err := env.s.store.PositionManagement().ListPeriods(lifecycleID)
+		require.NoError(t, err)
+		require.Len(t, periods, 2, "the takeover, then the lift's period")
+		assert.Zero(t, periods[1].EndedAt)
+		assert.InDelta(t, 50100.0, periods[1].MarkPrice, 0.001)
+		assert.Positive(t, periods[1].MarkTime)
+		stopStartedTrader(t, env, "trader-lift-fresh")
+	})
+
+	t.Run("a missing mark opens no period", func(t *testing.T) {
+		env, lifecycleID := startTakenOver(t, "trader-lift-nomark")
+		stub := &handoverMarkStub{positions: []map[string]interface{}{{
+			"symbol": "BTC_USDT", "side": "long", "positionAmt": 1.0, "entryPrice": 50000.0,
+		}}, protection: types.PositionProtection{
+			StopLoss: 49000, TakeProfit: 52000, CoverageValid: true, Known: true,
+			Status: types.ProtectionStatusBothActive, PositionQuantity: 1, StopLossCoveredQuantity: 1,
+		}, placed: true}
+		restore := withHandoverMarkStub(t, stub)
+		liftRestrictionAtRevision(t, env, "trader-lift-nomark", lifecycleID)
+		restore()
+
+		lifecycle, err := env.s.store.PositionManagement().GetLifecycle(lifecycleID)
+		require.NoError(t, err)
+		assert.Equal(t, store.LifecycleRestrictionNone, lifecycle.Restriction, "the lift still takes effect")
+		periods, err := env.s.store.PositionManagement().ListPeriods(lifecycleID)
+		require.NoError(t, err)
+		require.Len(t, periods, 1, "no period was opened on a missing mark")
+		assert.NotZero(t, periods[0].EndedAt, "the earlier takeover period stays closed")
+		assert.NotZero(t, periods[0].MarkPrice, "no period carries mark 0")
+		stopStartedTrader(t, env, "trader-lift-nomark")
+	})
+
+	t.Run("a stale mark opens no period", func(t *testing.T) {
+		env, lifecycleID := startTakenOver(t, "trader-lift-stale")
+		stub := &handoverMarkStub{positions: []map[string]interface{}{{
+			"symbol": "BTC_USDT", "side": "long", "positionAmt": 1.0, "entryPrice": 50000.0,
+			"markPrice": 50100.0, "markTime": time.Now().Add(-31 * time.Second).UnixMilli(),
+		}}, protection: types.PositionProtection{
+			StopLoss: 49000, TakeProfit: 52000, CoverageValid: true, Known: true,
+			Status: types.ProtectionStatusBothActive, PositionQuantity: 1, StopLossCoveredQuantity: 1,
+		}, placed: true}
+		restore := withHandoverMarkStub(t, stub)
+		liftRestrictionAtRevision(t, env, "trader-lift-stale", lifecycleID)
+		restore()
+
+		lifecycle, err := env.s.store.PositionManagement().GetLifecycle(lifecycleID)
+		require.NoError(t, err)
+		assert.Equal(t, store.LifecycleRestrictionNone, lifecycle.Restriction)
+		periods, err := env.s.store.PositionManagement().ListPeriods(lifecycleID)
+		require.NoError(t, err)
+		assert.Len(t, periods, 1, "no period was opened on a 31 second old mark")
+		stopStartedTrader(t, env, "trader-lift-stale")
+	})
+}
+
+// AC-12: a timed no-touch outlives a trader rotation with its deadline. The
+// next trader's default decision keeps it; only an explicit manual_only
+// choice turns it into a permanent manual-only restriction.
+func TestNoTouchSurvivesTraderRotation(t *testing.T) {
+	type rotation struct {
+		env         *authorityAPIEnv
+		lifecycleID string
+		until       int64
+	}
+	startWithNoTouch := func(t *testing.T, firstTrader string) rotation {
+		t.Helper()
+		env := newAuthorityAPIEnv(t)
+		resetStartContextCache()
+		env.hermeticModel(t)
+		ex := env.addExchange(authorityAPIUser, "ex-rotation", handoverAPIKey, 58000910, "gate")
+		env.addTrader(authorityAPIUser, firstTrader, ex.ID, "First")
+		env.addTrader(authorityAPIUser, "trader-second", ex.ID, "Second")
+		env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+			{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+		})
+		env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+			fullStopOrder(9831, "BTC_USDT", "49000"), fullTakeProfitOrder(9832, "BTC_USDT", "52000"),
+		})
+		first := fetchStartContext(t, env, firstTrader)
+		require.Len(t, first.Positions, 1)
+		lifecycleID := first.Positions[0].LifecycleID
+		body := fmt.Sprintf(`{"request_id":"rotation-1","context_id":%q,"decisions":[]}`, first.ContextID)
+		require.Equal(t, http.StatusOK, confirmStart(t, env, firstTrader, body))
+		until := time.Now().Add(time.Hour).UnixMilli()
+		setRestrictionAtRevision(t, env, firstTrader, lifecycleID, store.LifecycleRestrictionNoTouch, until)
+		stopStartedTrader(t, env, firstTrader)
+		return rotation{env: env, lifecycleID: lifecycleID, until: until}
+	}
+
+	t.Run("the default keeps the timed restriction", func(t *testing.T) {
+		r := startWithNoTouch(t, "trader-rv-first")
+		second := fetchStartContext(t, r.env, "trader-second")
+		require.Len(t, second.Positions, 1)
+		require.Equal(t, store.LifecycleRestrictionNoTouch, second.Positions[0].Restriction.Type)
+		require.True(t, second.Positions[0].Restriction.Active)
+		assert.Equal(t, []string{handoverManualOnly}, second.Positions[0].Handover.Choices)
+
+		body := fmt.Sprintf(`{"request_id":"rotation-2","context_id":%q,"decisions":[]}`, second.ContextID)
+		w := callHandlerAs(t, r.env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+			"/api/traders/trader-second/start", body, gin.Params{{Key: "id", Value: "trader-second"}})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var confirmed struct {
+			Handover struct {
+				TakenOver  []string `json:"taken_over"`
+				ManualOnly []string `json:"manual_only"`
+			} `json:"handover"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &confirmed))
+		assert.Empty(t, confirmed.Handover.TakenOver)
+
+		lifecycle, err := r.env.s.store.PositionManagement().GetLifecycle(r.lifecycleID)
+		require.NoError(t, err)
+		assert.Equal(t, store.LifecycleRestrictionNoTouch, lifecycle.Restriction,
+			"a rotation does not turn a timed no-touch into manual-only")
+		assert.Equal(t, r.until, lifecycle.RestrictionUntil, "the deadline the user set is kept")
+		assert.True(t, lifecycle.RestrictionActive(time.Now().UnixMilli()))
+		periods, err := r.env.s.store.PositionManagement().ListPeriods(r.lifecycleID)
+		require.NoError(t, err)
+		for _, period := range periods {
+			assert.NotEqual(t, "trader-second", period.TraderID, "the restricted position was not taken over")
+		}
+		stopStartedTrader(t, r.env, "trader-second")
+	})
+
+	t.Run("an explicit manual_only choice rewrites it", func(t *testing.T) {
+		r := startWithNoTouch(t, "trader-explicit-first")
+		second := fetchStartContext(t, r.env, "trader-second")
+		require.Len(t, second.Positions, 1)
+		body := fmt.Sprintf(`{"request_id":"rotation-3","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"manual_only"}]}`,
+			second.ContextID, second.Positions[0].LifecycleID)
+		assert.Equal(t, http.StatusOK, confirmStart(t, r.env, "trader-second", body))
+
+		lifecycle, err := r.env.s.store.PositionManagement().GetLifecycle(r.lifecycleID)
+		require.NoError(t, err)
+		assert.Equal(t, store.LifecycleRestrictionManualOnly, lifecycle.Restriction,
+			"the user's explicit choice is honoured")
+		assert.Zero(t, lifecycle.RestrictionUntil)
+		stopStartedTrader(t, r.env, "trader-second")
+	})
 }
