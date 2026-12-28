@@ -484,6 +484,9 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 	}
 	budgetStopReason = loopResult.BudgetStopReason
 	wallTimedOut := loopResult.WallTimedOut
+	summary.TaskID = loopResult.TaskID
+	summary.ConnectionID = loopResult.ConnectionID
+	summary.CycleKey = loopResult.CycleKey
 
 	if loopResult.CallErr != nil {
 		callErr := loopResult.CallErr

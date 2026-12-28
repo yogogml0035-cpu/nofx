@@ -114,6 +114,13 @@ func (at *AutoTrader) stampMarketReferenceAudit(record *store.DecisionRecord, ct
 		return
 	}
 	audit.StrategyVersion = at.strategyRef.Version
+	audit.ModelRevision = at.ModelRevision()
+	audit.RunID = at.RunBatchID()
+	if decision != nil && decision.HarnessSummary != nil {
+		audit.TaskID = decision.HarnessSummary.TaskID
+		audit.ConnectionID = decision.HarnessSummary.ConnectionID
+		audit.CycleKey = decision.HarnessSummary.CycleKey
+	}
 	record.MarketReference = audit
 }
 

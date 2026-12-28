@@ -9,7 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/harness"
+	"nofx/kernel"
 	"nofx/mcp"
+	"nofx/store"
 )
 
 type fakeHarnessSubmitter struct {
@@ -55,7 +57,7 @@ func TestTraderHarnessLoopSubmitsOneTaskAndReadsTheResult(t *testing.T) {
 	fake := &fakeHarnessSubmitter{events: []harness.Event{
 		{Seq: 1, Type: "usage", Payload: json.RawMessage(`{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"request_id":"req_1","finish_reason":"stop"}`)},
 		{Seq: 2, Type: harness.EventTerminal, Payload: json.RawMessage(`{"state":"completed","content":"<decision>[]</decision>"}`)},
-	}}
+	}, status: harness.Task{ID: harness.TraderTaskID("trader-1", 7, 3), ConnectionID: "conn-1", UpstreamAccepts: 1}}
 	loop := &traderDecisionLoop{at: at, client: fake}
 	var observed harness.RoundRecord
 	res, err := loop.Run(context.Background(), harness.LoopConfig{
@@ -75,8 +77,28 @@ func TestTraderHarnessLoopSubmitsOneTaskAndReadsTheResult(t *testing.T) {
 	assert.Equal(t, harness.RoleTrader, fake.accepted.Role)
 	assert.Equal(t, harness.RoleTraderBudget(), fake.accepted.Budget)
 	assert.Equal(t, harness.ProtocolVersion, fake.accepted.ProtocolVersion)
+	assert.Equal(t, "conn-1", res.ConnectionID)
+	assert.Equal(t, 1, res.UpstreamAccepts)
 	require.Len(t, fake.acked, 1)
 	assert.Equal(t, []int64{1, 2}, fake.acked[0])
+
+	// AC-12: the actual input audit carries the strategy version, model
+	// revision, task, connection and run batch.
+	at.strategyRef = store.RunStrategyRef{ID: "strategy-1", Version: 3}
+	at.modelRevision = "model-1@7"
+	record := &store.DecisionRecord{}
+	at.stampMarketReferenceAudit(record, nil, &kernel.FullDecision{
+		MarketReference: &store.MarketReferenceAudit{},
+		HarnessSummary: &store.HarnessRunSummary{
+			TaskID: res.TaskID, ConnectionID: res.ConnectionID, CycleKey: res.CycleKey,
+		},
+	}, nil, nil)
+	require.NotNil(t, record.MarketReference)
+	assert.Equal(t, int64(3), record.MarketReference.StrategyVersion)
+	assert.Equal(t, "model-1@7", record.MarketReference.ModelRevision)
+	assert.Equal(t, harness.TraderTaskID("trader-1", 7, 3), record.MarketReference.TaskID)
+	assert.Equal(t, "conn-1", record.MarketReference.ConnectionID)
+	assert.Equal(t, int64(7), record.MarketReference.RunID)
 }
 
 // AC-05: a duplicate whose result was already consumed returns a wait without

@@ -63,6 +63,12 @@ type LoopResult struct {
 	BudgetStopReason string
 	WallTimedOut     bool
 	CallErr          error
+	// TaskID/ConnectionID/CycleKey identify the durable Harness task that
+	// produced this result. They are empty for the in-process loop.
+	TaskID          string
+	ConnectionID    string
+	CycleKey        string
+	UpstreamAccepts int
 }
 
 // ToolResultCache is the per-loop tool result cache.

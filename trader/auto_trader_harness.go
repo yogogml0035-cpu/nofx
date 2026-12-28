@@ -349,6 +349,12 @@ func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg 
 	default:
 		result.CallErr = fmt.Errorf("harness task %s ended without a terminal state", taskID)
 	}
+	if task, err := l.client.TaskStatus(ctx, taskID); err == nil {
+		result.TaskID = task.ID
+		result.ConnectionID = task.ConnectionID
+		result.CycleKey = taskID
+		result.UpstreamAccepts = task.UpstreamAccepts
+	}
 	if cfg.OnRound != nil {
 		cfg.OnRound(harness.RoundRecord{
 			Round: 1, StartedAt: started, Duration: time.Since(started),

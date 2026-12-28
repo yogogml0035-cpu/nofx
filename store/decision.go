@@ -98,6 +98,11 @@ type HarnessRunSummary struct {
 	BudgetStopReason  string `json:"budget_stop_reason,omitempty"`
 	DurationMs        int64  `json:"duration_ms"`
 	DecisionKind      string `json:"decision_kind,omitempty"` // wait | acted | partial_failed | failed
+	// TaskID/ConnectionID/CycleKey tie the decision to the durable Harness task
+	// and its original model connection (AC-12/AC-15).
+	TaskID       string `json:"task_id,omitempty"`
+	ConnectionID string `json:"connection_id,omitempty"`
+	CycleKey     string `json:"cycle_key,omitempty"`
 }
 
 // Request status of the model call that carried a round's market reference.
@@ -127,6 +132,14 @@ type MarketReferenceAudit struct {
 	Tokens          int                                 `json:"tokens"`
 	RequestStatus   string                              `json:"request_status"`
 	Receipt         string                              `json:"receipt,omitempty"`
+	// ModelRevision/TaskID/ConnectionID/CycleKey/RunID complete the actual
+	// input audit of one cycle (AC-12/AC-15). They extend ticket 11's shape
+	// instead of adding a second audit record.
+	ModelRevision string `json:"model_revision,omitempty"`
+	TaskID        string `json:"task_id,omitempty"`
+	ConnectionID  string `json:"connection_id,omitempty"`
+	CycleKey      string `json:"cycle_key,omitempty"`
+	RunID         int64  `json:"run_id,omitempty"`
 }
 
 // MarketReferenceItemState is one selected key's availability in the round:
