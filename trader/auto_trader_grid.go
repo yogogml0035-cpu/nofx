@@ -26,6 +26,7 @@ type GridState struct {
 
 	// Grid levels
 	Levels []kernel.GridLevelInfo
+	GridID string
 
 	// Calculated bounds
 	UpperPrice  float64
@@ -46,7 +47,12 @@ type GridState struct {
 	LastDailyReset time.Time
 
 	// Order tracking
-	OrderBook map[string]int // OrderID -> LevelIndex
+	OrderBook map[string]int                        // OrderID -> LevelIndex
+	Actions   map[string]*store.GridExecutionAction // stable action id -> durable state
+
+	// Protection gap blocks further risk-increasing grid actions until resolved.
+	ProtectionBlocked bool
+	ProtectionReason  string
 
 	// Box state
 	ShortBoxUpper float64
@@ -79,6 +85,7 @@ func NewGridState(config *store.GridStrategyConfig) *GridState {
 		Config:           config,
 		Levels:           make([]kernel.GridLevelInfo, 0),
 		OrderBook:        make(map[string]int),
+		Actions:          make(map[string]*store.GridExecutionAction),
 		CurrentDirection: market.GridDirectionNeutral,
 	}
 }
