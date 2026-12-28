@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"nofx/canonical"
 	"nofx/kernel"
 	"nofx/manager"
 	"nofx/store"
@@ -37,6 +38,10 @@ type tradeProposalPrevalidator interface {
 type tradeProposalDispatcher interface {
 	DispatchTradeProposal(ctx context.Context, uid string, row *store.ActionProposal) (store.ProposalResult, error)
 }
+
+// proposalBeforeConfirmTxHook is a test synchronization seam between external
+// prevalidation and the confirm transaction. Production leaves it nil.
+var proposalBeforeConfirmTxHook func()
 
 // preparedProposal carries everything the transaction validator and executor
 // need. Prevalidation reads through the agent's store (outside the
@@ -151,6 +156,9 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 				return nil, err
 			}
 		}
+	}
+	if proposalBeforeConfirmTxHook != nil {
+		proposalBeforeConfirmTxHook()
 	}
 
 	row, already, err := a.store.ActionProposal().Confirm(
@@ -748,6 +756,22 @@ func (a *Agent) txValidateProposal(prep *preparedProposal) store.ProposalValidat
 				}
 			}
 		case ProposalActionTradeExecute:
+			if prep != nil && prep.manualTrade != nil {
+				spec := prep.manualTrade.Spec
+				if spec.LifecycleID != "" {
+					var current store.PositionLifecycle
+					if err := store.ProposalLock(tx).
+						Where("id = ? AND end_at = 0", spec.LifecycleID).First(&current).Error; err != nil {
+						return fmt.Errorf("%w: position lifecycle changed", store.ErrProposalStale)
+					}
+					if current.AccountKey != spec.AccountKey ||
+						canonical.Symbol(current.Contract) != canonical.Symbol(spec.Symbol) ||
+						canonical.Side(current.Side) != canonical.Side(manualSpecSide(spec)) ||
+						current.Revision != spec.LifecycleRevision {
+						return fmt.Errorf("%w: position lifecycle changed", store.ErrProposalStale)
+					}
+				}
+			}
 			return nil
 		default:
 			return fmt.Errorf("%w: unsupported action kind %q", ErrProposalValidation, p.ActionKind)

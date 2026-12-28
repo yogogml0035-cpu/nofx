@@ -778,6 +778,79 @@ func TestUHTA24AC05SecondCheckTerminatesChangedPositionWithoutClose(t *testing.T
 	assert.Zero(t, closeLong+closeShort, "retry after a stopped send must not create a close order")
 }
 
+// AC-07: manual intervention invalidates the old lifecycle authorization before
+// confirmation. This includes the transaction window after external
+// prevalidation, so an old card cannot become a confirmed trade intent.
+func TestUHTA24AC07ManualInterventionInvalidatesOldAuthorization(t *testing.T) {
+	t.Run("position lifecycle replaced after card creation", func(t *testing.T) {
+		env := newUHTA24TestEnv(t)
+		adapter := env.createExchange(t, "user-a", "ex-old-auth", "456", 1000)
+		adapter.setPositions([]map[string]interface{}{
+			{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.25, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
+		})
+		proposal := uhta24CreateProposal(t, env, "user-a",
+			`{"action":"close_long","exchange_id":"ex-old-auth","symbol":"ETHUSDT","quantity":0}`)
+		row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+		require.NoError(t, err)
+		var spec manualTradeSpec
+		require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &spec))
+		nowMs := time.Now().UTC().UnixMilli() + 1
+		require.NoError(t, env.store.PositionManagement().CloseLifecycle(spec.LifecycleID, nowMs, "manual_close"))
+		_, err = env.store.PositionManagement().ObservePosition(
+			spec.AccountKey, "ETHUSDT", "long", 0.25, 100, 101, nowMs, store.LifecycleOriginExternal, nowMs, nowMs,
+		)
+		require.NoError(t, err)
+
+		_, err = env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.ErrorIs(t, err, ErrProposalStale)
+		_, closeLong, closeShort, _, _, _ := adapter.counts()
+		assert.Zero(t, closeLong+closeShort)
+		stored, getErr := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+		require.NoError(t, getErr)
+		assert.Equal(t, store.ProposalStatusSuperseded, stored.Status)
+	})
+
+	t.Run("manual change in the confirm transaction window", func(t *testing.T) {
+		env := newUHTA24TestEnv(t)
+		adapter := env.createExchange(t, "user-a", "ex-tx-window", "457", 1000)
+		adapter.setPositions([]map[string]interface{}{
+			{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.25, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
+		})
+		proposal := uhta24CreateProposal(t, env, "user-a",
+			`{"action":"close_long","exchange_id":"ex-tx-window","symbol":"ETHUSDT","quantity":0}`)
+		row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+		require.NoError(t, err)
+		var spec manualTradeSpec
+		require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &spec))
+
+		originalHook := proposalBeforeConfirmTxHook
+		t.Cleanup(func() { proposalBeforeConfirmTxHook = originalHook })
+		var fired bool
+		proposalBeforeConfirmTxHook = func() {
+			if fired {
+				return
+			}
+			fired = true
+			nowMs := time.Now().UTC().UnixMilli() + 1
+			_, _ = env.store.PositionManagement().ObservePosition(
+				spec.AccountKey, "ETHUSDT", "long", 0.3, 100, 101, nowMs, store.LifecycleOriginExternal, nowMs, nowMs,
+			)
+		}
+
+		_, err = env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.ErrorIs(t, err, ErrProposalStale)
+		assert.True(t, fired)
+		_, closeLong, closeShort, _, _, _ := adapter.counts()
+		assert.Zero(t, closeLong+closeShort)
+		stored, getErr := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+		require.NoError(t, getErr)
+		assert.Equal(t, store.ProposalStatusSuperseded, stored.Status)
+		intent, getErr := env.store.ExecutionIntent().GetByAccountAction(spec.AccountKey, "op_"+proposal.ProposalID[len("prop_"):])
+		require.NoError(t, getErr)
+		assert.Nil(t, intent, "a stale proposal must not create an execution intent")
+	})
+}
+
 func jsonUnmarshalString(raw string, target any) error {
 	return json.Unmarshal([]byte(raw), target)
 }
