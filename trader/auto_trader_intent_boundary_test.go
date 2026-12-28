@@ -29,6 +29,7 @@ func TestNormalCloseGoesThroughTheIntentBoundary(t *testing.T) {
 	require.Len(t, intents, 1)
 	assert.Equal(t, "close_long", intents[0].Action)
 	assert.Equal(t, store.IntentStageSent, intents[0].Stage)
+	assert.Equal(t, "1", intents[0].ExchangeOrderID)
 }
 
 // AC-15: a revoked account grant is refused at the send edge with zero
@@ -87,6 +88,52 @@ func TestProtectionUpdateRefusesRevokedGrantBeforeAdapter(t *testing.T) {
 	assert.Empty(t, stub.updateRequests, "a revoked epoch must not reach the protection adapter")
 }
 
+// AC-15: a protection replacement keeps the intent's terminal stage and
+// effective order id from the adapter's proven result.
+func TestProtectionUpdateIntentFollowsAdapterResult(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     string
+		wantStage  string
+		wantOrder  string
+		wantReason bool
+	}{
+		{name: "applied", status: "applied", wantStage: store.IntentStageConfirmed, wantOrder: "700001"},
+		{name: "unchanged", status: "unchanged", wantStage: store.IntentStageConfirmed, wantOrder: "700001"},
+		{name: "empty rejected", status: "", wantStage: store.IntentStageFailed, wantReason: true},
+		{name: "explicit rejected", status: "rejected", wantStage: store.IntentStageFailed, wantReason: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			updateResult := types.ProtectionUpdateResult{Status: tc.status}
+			if tc.wantOrder != "" {
+				updateResult.OrderID = tc.wantOrder
+				updateResult.EffectiveOrderID = tc.wantOrder
+			}
+			stub := &protectionStub{
+				positions:    longPosition(),
+				updateResult: updateResult,
+			}
+			at := newProtectionAutoTrader(t, stub)
+
+			err := at.executeDecisionWithRecord(
+				&kernel.Decision{Symbol: "DOGE_USDT", Action: "update_stop_loss", StopLoss: 0.052},
+				&store.DecisionAction{Action: "update_stop_loss", Symbol: "DOGE_USDT"},
+			)
+			require.NoError(t, err)
+
+			intents, err := at.store.ExecutionIntent().ListByAccount(at.AccountKey())
+			require.NoError(t, err)
+			require.Len(t, intents, 1)
+			assert.Equal(t, tc.wantStage, intents[0].Stage)
+			assert.Equal(t, tc.wantOrder, intents[0].ExchangeOrderID)
+			if tc.wantReason {
+				assert.Contains(t, intents[0].LastError, "protection update returned")
+			}
+		})
+	}
+}
+
 type trailingOwnershipStub struct {
 	ownershipStub
 	setCalls    []types.TrailingStopRequest
@@ -143,6 +190,7 @@ func TestTrailingStopActionsUseExecutionIntents(t *testing.T) {
 	assert.ElementsMatch(t, []string{"set_trailing_stop", "cancel_trailing_stop"}, actions)
 	for _, intent := range intents {
 		assert.Equal(t, store.IntentStageSent, intent.Stage)
+		assert.Equal(t, "trail-1", intent.ExchangeOrderID)
 		assert.Positive(t, intent.CreatedAt)
 	}
 }

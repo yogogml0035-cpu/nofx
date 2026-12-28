@@ -181,7 +181,7 @@ func (at *AutoTrader) emergencyDrawdownClosePosition(symbol, side string) error 
 
 func (at *AutoTrader) emergencyClosePositionMode(symbol, side, authorizationMode, cause, action string) error {
 	var order map[string]interface{}
-	_, err := at.dispatchTraderActionWithIntent(
+	_, _, err := at.dispatchTraderActionWithIntent(
 		authorizationMode, cause, action, symbol, side,
 		func(context.Context, *store.ExecutionIntent) (any, error) {
 			var closeErr error
