@@ -13,7 +13,7 @@ import (
 type TraderOrder struct {
 	ID                int64   `gorm:"primaryKey;autoIncrement" json:"id"`
 	TraderID          string  `gorm:"column:trader_id;not null;index:idx_orders_trader_id" json:"trader_id"`
-	ExchangeID        string  `gorm:"column:exchange_id;not null;default:''" json:"exchange_id"`
+	ExchangeID        string  `gorm:"column:exchange_id;not null;default:'';uniqueIndex:idx_orders_exchange_unique,priority:1" json:"exchange_id"`
 	ExchangeType      string  `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
 	ExchangeOrderID   string  `gorm:"column:exchange_order_id;not null;uniqueIndex:idx_orders_exchange_unique,priority:2" json:"exchange_order_id"`
 	ClientOrderID     string  `gorm:"column:client_order_id;default:''" json:"client_order_id"`
@@ -42,9 +42,20 @@ type TraderOrder struct {
 	// placed this order intent. No production path writes this column or
 	// run_id; 10/13/15/19 wire the order writers. The store only carries them.
 	StrategyVersion int64 `gorm:"column:strategy_version;not null;default:0" json:"strategy_version"`
-	CreatedAt       int64 `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
-	UpdatedAt       int64 `gorm:"column:updated_at" json:"updated_at"` // Unix milliseconds UTC
-	FilledAt        int64 `gorm:"column:filled_at" json:"filled_at"`   // Unix milliseconds UTC
+
+	// ---- 19 证据账本 ----
+	// AccountKey 是实际资金账户（venue/environment/account id 的稳定摘要），不是交易所配置 UUID。
+	// 原始十进制、符号与最高时间精度原样保留；派生的 float 列只服务旧统计，不是证据。
+	AccountKey  string `gorm:"column:account_key;default:'';index:idx_orders_account" json:"account_key"`
+	OperationID string `gorm:"column:operation_id;default:''" json:"operation_id"`
+	RawQuantity string `gorm:"column:raw_quantity;default:''" json:"raw_quantity"`
+	RawPrice    string `gorm:"column:raw_price;default:''" json:"raw_price"`
+	RawFee      string `gorm:"column:raw_fee;default:''" json:"raw_fee"`
+	FeeSign     int    `gorm:"column:fee_sign;default:1" json:"fee_sign"`
+	ExecTimeNs  int64  `gorm:"column:exec_time_ns;default:0" json:"exec_time_ns"`
+	CreatedAt   int64  `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
+	UpdatedAt   int64  `gorm:"column:updated_at" json:"updated_at"` // Unix milliseconds UTC
+	FilledAt    int64  `gorm:"column:filled_at" json:"filled_at"`   // Unix milliseconds UTC
 }
 
 // TableName returns the table name for TraderOrder
@@ -57,7 +68,7 @@ func (TraderOrder) TableName() string {
 type TraderFill struct {
 	ID              int64   `gorm:"primaryKey;autoIncrement" json:"id"`
 	TraderID        string  `gorm:"column:trader_id;not null;index:idx_fills_trader_id" json:"trader_id"`
-	ExchangeID      string  `gorm:"column:exchange_id;not null;default:''" json:"exchange_id"`
+	ExchangeID      string  `gorm:"column:exchange_id;not null;default:'';uniqueIndex:idx_fills_exchange_unique,priority:1" json:"exchange_id"`
 	ExchangeType    string  `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
 	OrderID         int64   `gorm:"column:order_id;not null;index:idx_fills_order_id" json:"order_id"`
 	ExchangeOrderID string  `gorm:"column:exchange_order_id;not null" json:"exchange_order_id"`
@@ -72,6 +83,20 @@ type TraderFill struct {
 	RealizedPnL     float64 `gorm:"column:realized_pnl;default:0" json:"realized_pnl"`
 	IsMaker         bool    `gorm:"column:is_maker;default:false" json:"is_maker"`
 	CreatedAt       int64   `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
+
+	// ---- 19 证据账本 ----
+	// 一行一个外部成交号。TradeID 永远不是 OrderID；同一委托的多笔成交各占一行。
+	AccountKey    string  `gorm:"column:account_key;default:'';index:idx_fills_account" json:"account_key"`
+	OperationID   string  `gorm:"column:operation_id;default:''" json:"operation_id"`
+	PositionID    int64   `gorm:"column:position_id;default:0;index:idx_fills_position" json:"position_id"`
+	LegCount      int     `gorm:"column:leg_count;default:1" json:"leg_count"`
+	RawPrice      string  `gorm:"column:raw_price;default:''" json:"raw_price"`
+	RawQuantity   string  `gorm:"column:raw_quantity;default:''" json:"raw_quantity"`
+	RawFee        string  `gorm:"column:raw_fee;default:''" json:"raw_fee"`
+	FeeSign       int     `gorm:"column:fee_sign;default:1" json:"fee_sign"`
+	FeeSigned     float64 `gorm:"column:fee_signed;default:0" json:"fee_signed"`
+	ExecTimeNs    int64   `gorm:"column:exec_time_ns;default:0" json:"exec_time_ns"`
+	CreateTimeRaw string  `gorm:"column:create_time_raw;default:''" json:"create_time_raw"`
 }
 
 // TableName returns the table name for TraderFill
@@ -87,6 +112,11 @@ type OrderStore struct {
 // NewOrderStore creates order storage instance
 func NewOrderStore(db *gorm.DB) *OrderStore {
 	return &OrderStore{db: db}
+}
+
+// Tx binds the same store methods to a caller-owned transaction.
+func (s *OrderStore) Tx(tx *gorm.DB) *OrderStore {
+	return &OrderStore{db: tx}
 }
 
 // InitTables initializes order tables

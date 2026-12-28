@@ -106,23 +106,30 @@ func TestUpdateProtectionCachesUnsupportedAmendRoute(t *testing.T) {
 	assert.Equal(t, 1, amendCount2, "second update within TTL must skip doomed amend round trip")
 }
 
-func TestGetTradesSplitsGateFlipTradeIntoCloseAndOpenLegs(t *testing.T) {
-	// Flip trade: long 10 contracts flipped to short 5 contracts via a single -15 fill with close_size=-10.
+func TestGetTradesKeepsFlipAsOneRawFillWithTwoLegs(t *testing.T) {
+	// Flip trade: long 10 contracts flipped to short 5 contracts via a single
+	// -15 fill with close_size=-10. One raw fill, two legs, same price and rate.
 	gt, _, _ := syncHarness(t,
 		myTrade(101, "DOGE_USDT", "t-nofx-ai", "-15", "-10"),
 	)
 	trades, err := gt.GetTrades(time.Now().Add(-time.Hour), 50)
 	require.NoError(t, err)
-	require.Len(t, trades, 2, "flip trade must split into close leg and open leg")
+	require.Len(t, trades, 1, "flip trade stays one raw fill; the legs are internal")
 
-	assert.Equal(t, "101", trades[0].TradeID)
-	assert.Equal(t, "close_long", trades[0].OrderAction)
-	assert.InDelta(t, 100.0, trades[0].FillQty, 1e-9, "10 contracts * 10 DOGE/contract")
-
-	assert.Equal(t, "101-open", trades[1].TradeID)
-	assert.Equal(t, "open_short", trades[1].OrderAction)
-	assert.InDelta(t, 50.0, trades[1].FillQty, 1e-9, "5 contracts * 10 DOGE/contract")
-	assert.InDelta(t, 0.001, trades[0].Fee+trades[1].Fee, 1e-12, "split fees must sum to original fee")
+	trade := trades[0]
+	assert.Equal(t, "101", trade.TradeID)
+	assert.Equal(t, "9101", trade.OrderID)
+	assert.Equal(t, "close_long", trade.OrderAction)
+	assert.Len(t, trade.Legs, 2)
+	assert.Equal(t, "close_long", trade.Legs[0].Action)
+	assert.Equal(t, 0, trade.Legs[0].Index, "leg index only orders internally")
+	assert.InDelta(t, 100.0, trade.Legs[0].Quantity, 1e-9, "10 contracts * 10 DOGE/contract")
+	assert.Equal(t, "open_short", trade.Legs[1].Action)
+	assert.Equal(t, 1, trade.Legs[1].Index)
+	assert.InDelta(t, 50.0, trade.Legs[1].Quantity, 1e-9, "5 contracts * 10 DOGE/contract")
+	assert.InDelta(t, 0.001, trade.Legs[0].Fee+trade.Legs[1].Fee, 1e-12, "split fees must sum to original fee")
+	assert.Equal(t, "-0.001", trade.RawFee, "raw fee keeps the exchange sign")
+	assert.Equal(t, -1, trade.FeeSign)
 }
 
 func TestOpenProtectedAllowsWideTPDespiteOrderPriceDeviate(t *testing.T) {
