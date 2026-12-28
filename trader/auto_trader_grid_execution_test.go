@@ -941,6 +941,100 @@ func assertOrderedRequests(t *testing.T, requests []string, before, after string
 	assert.Less(t, indexOfRequest(requests, before), indexOfRequest(requests, after), "%s", requests)
 }
 
+func TestGridActionAuditSeparatesAcceptanceAndCancelFailures(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	actionID := at.gridActionIDForOrder(t, stub.orders[0].OrderID)
+
+	audits, err := st.Grid().ListGridActionAudits(actionID)
+	require.NoError(t, err)
+	var phases, statuses []string
+	for _, audit := range audits {
+		phases = append(phases, audit.Phase)
+		statuses = append(statuses, audit.Status)
+	}
+	assert.Equal(t, []string{
+		store.GridAuditRequested, store.GridAuditAccepted, store.GridAuditFinal,
+	}, phases)
+	assert.Equal(t, []string{
+		store.GridStageRequested, store.GridStageAccepted, store.GridStageOpen,
+	}, statuses)
+
+	stub.cancelErr = errors.New("exchange rejected cancel")
+	err = at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "cancel_order", OrderID: stub.orders[0].OrderID,
+	})
+	require.Error(t, err)
+	action, err := st.Grid().LoadGridExecutionAction(actionID)
+	require.NoError(t, err)
+	assert.Equal(t, store.GridStageCancelFailed, action.Stage)
+	audits, err = st.Grid().ListGridActionAudits(actionID)
+	require.NoError(t, err)
+	assert.Contains(t, auditStatuses(audits), store.GridCancelStatusFailed)
+	assert.NotContains(t, auditStatuses(audits), store.GridStageCancelled)
+
+	// A missing open order plus an unreadable order status is unknown, never a
+	// reported cancellation.
+	secondStub := newGridExecutionStub(t)
+	secondAT, secondStore := newGridExecutionTestTrader(t, secondStub)
+	require.NoError(t, secondAT.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	secondID := secondAT.gridActionIDForOrder(t, secondStub.orders[0].OrderID)
+	secondStub.mu.Lock()
+	secondStub.orders[0].Status = "CANCELED"
+	secondStub.statusErr = errors.New("order status read failed")
+	secondStub.mu.Unlock()
+	err = secondAT.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "cancel_order", OrderID: secondStub.orders[0].OrderID,
+	})
+	require.Error(t, err)
+	secondAction, err := secondStore.Grid().LoadGridExecutionAction(secondID)
+	require.NoError(t, err)
+	assert.Equal(t, store.GridStageCancelPending, secondAction.Stage)
+	secondAudits, err := secondStore.Grid().ListGridActionAudits(secondID)
+	require.NoError(t, err)
+	assert.NotContains(t, auditStatuses(secondAudits), store.GridStageCancelled)
+	assert.Contains(t, auditStatuses(secondAudits), store.GridCancelStatusPending)
+}
+
+func TestGridDecisionRecordMarksPartialRoundActionsHonestly(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	stub.rejectPriceAbove = 105
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.gridState.Levels = append(at.gridState.Levels, kernel.GridLevelInfo{
+		Index: 1, Price: 110, Side: "sell", State: "empty", AllocatedUSD: 100,
+	})
+	decisions := []kernel.Decision{
+		{Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0},
+		{Symbol: "DOGEUSDT", Action: "place_sell_limit", LevelIndex: 1},
+	}
+	round := at.executeGridDecisions(decisions)
+	require.Equal(t, store.GridRoundPartialFailed, round.Status)
+	at.cycleNumber = 0
+	at.saveGridDecisionRecord(nil, &kernel.FullDecision{Decisions: decisions}, nil)
+
+	records, err := st.Decision().GetLatestRecords("grid-1", 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.False(t, records[0].Success, "partial failure is not saved as a successful cycle")
+	require.Len(t, records[0].Decisions, 2)
+	assert.True(t, records[0].Decisions[0].Success)
+	assert.False(t, records[0].Decisions[1].Success)
+	assert.NotEmpty(t, records[0].Decisions[1].Error)
+}
+
+func auditStatuses(audits []store.GridActionAudit) []string {
+	statuses := make([]string, 0, len(audits))
+	for _, audit := range audits {
+		statuses = append(statuses, audit.Status)
+	}
+	return statuses
+}
+
 func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {
 	t.Helper()
 	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())

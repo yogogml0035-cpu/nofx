@@ -9,6 +9,7 @@ import (
 	"nofx/market"
 	"nofx/store"
 	"nofx/trader/types"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -644,13 +645,18 @@ func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decisi
 		AIRequestDurationMs: decision.AIRequestDurationMs,
 		Success:             true,
 	}
+	round := at.lastGridRoundSnapshot()
+	if round != nil && round.Status != store.GridRoundSucceeded {
+		record.Success = false
+		record.ErrorMessage = roundReason(*round)
+	}
 
 	if len(decision.Decisions) > 0 {
 		decisionJSON, _ := json.MarshalIndent(decision.Decisions, "", "  ")
 		record.DecisionJSON = string(decisionJSON)
 
 		// Convert kernel.Decision to store.DecisionAction for frontend display
-		for _, d := range decision.Decisions {
+		for i, d := range decision.Decisions {
 			actionRecord := store.DecisionAction{
 				Action:     d.Action,
 				Symbol:     d.Symbol,
@@ -662,13 +668,27 @@ func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decisi
 				Confidence: d.Confidence,
 				Reasoning:  d.Reasoning,
 				Timestamp:  time.Now().UTC(),
-				Success:    true, // Grid decisions are executed inline
+				Success:    true,
+			}
+			if round != nil && i < len(round.Actions) {
+				outcome := round.Actions[i]
+				actionRecord.Success = outcome.Status == store.GridStageAccepted
+				actionRecord.Error = outcome.Error
+				actionRecord.OrderIDString = outcome.OrderID
+				if id, parseErr := strconv.ParseInt(outcome.OrderID, 10, 64); parseErr == nil {
+					actionRecord.OrderID = id
+				}
 			}
 			record.Decisions = append(record.Decisions, actionRecord)
 		}
 	}
 
-	record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions)))
+	roundSummary := fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions))
+	if round != nil {
+		roundSummary = fmt.Sprintf("Grid round %s: accepted=%d rejected=%d unknown=%d",
+			round.Status, round.AcceptedCount, round.RejectedCount, round.UnknownCount)
+	}
+	record.ExecutionLog = append(record.ExecutionLog, roundSummary)
 	if gridCtx != nil && gridCtx.MarketReference != nil {
 		record.MarketReference = at.gridMarketReferenceAudit(gridCtx, callErr)
 	}

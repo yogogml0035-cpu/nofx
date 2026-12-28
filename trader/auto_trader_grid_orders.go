@@ -1725,6 +1725,20 @@ func roundReason(result GridRoundResult) string {
 		result.Status, result.AcceptedCount, result.RejectedCount, result.UnknownCount)
 }
 
+func (at *AutoTrader) lastGridRoundSnapshot() *GridRoundResult {
+	if at == nil || at.gridState == nil {
+		return nil
+	}
+	at.gridState.mu.RLock()
+	defer at.gridState.mu.RUnlock()
+	if at.gridState.LastRound == nil {
+		return nil
+	}
+	copied := *at.gridState.LastRound
+	copied.Actions = append([]GridActionOutcome(nil), at.gridState.LastRound.Actions...)
+	return &copied
+}
+
 func gridRoundStatus(result GridRoundResult) string {
 	total := result.AcceptedCount + result.RejectedCount + result.UnknownCount
 	switch {
