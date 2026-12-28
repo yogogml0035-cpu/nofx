@@ -80,6 +80,7 @@ func (tm *TraderManager) StopTrader(st *store.Store, userID, traderID string, re
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
+	retriedUnconfirmed := existing != nil
 
 	accountKey := "unverified-" + row.ExchangeID
 	if ex, exErr := st.Exchange().GetByID(userID, row.ExchangeID); exErr == nil && ex != nil && ex.AccountKey != "" {
@@ -134,6 +135,9 @@ func (tm *TraderManager) StopTrader(st *store.Store, userID, traderID string, re
 		}
 		if read, readErr := st.StopOperation().Get(op.ID); readErr == nil {
 			op = read
+			if retriedUnconfirmed {
+				reconcileRevokedStopAuthority(st, op)
+			}
 		}
 		op.MarkWritten = markWritten && clearErr != nil
 		op.UpdatedAt = time.Now().UTC().UnixMilli()
@@ -216,6 +220,23 @@ func (tm *TraderManager) recordStaleStop(st *store.Store, opID, userID, traderID
 		}
 	}
 	return stored, store.ErrStaleRunBatch
+}
+
+// A failed first stop can leave its authority for the run-exit path to revoke.
+// A successful retry then commits the intent without a granted row to revoke,
+// so record the already-persisted revoke without issuing a second one.
+func reconcileRevokedStopAuthority(st *store.Store, op *store.StopOperation) {
+	if op == nil || op.AuthorityRevoked || op.AccountKey == "" {
+		return
+	}
+	grant, err := st.AccountExecution().Get(op.AccountKey)
+	if err != nil {
+		logger.Warnf("⚠️ Stop %s: cannot read authority for retried operation %s: %v", op.TraderID, op.ID, err)
+		return
+	}
+	if grant != nil && grant.TraderID == op.TraderID && grant.Status == store.AccountExecutionRevoked {
+		op.AuthorityRevoked = true
+	}
 }
 
 // freezeExecution closes the in-process write gate of one trader without

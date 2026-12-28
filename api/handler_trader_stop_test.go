@@ -267,6 +267,35 @@ func TestStopTraderReportsUnconfirmedAndRetryCompletes(t *testing.T) {
 	err = instance.GetUnderlyingTrader().(interface{ CancelProtectiveOrder(string) error }).CancelProtectiveOrder("1")
 	assert.ErrorIs(t, err, store.ErrExecutionStale, "the instance is frozen although the database failed")
 
+	// Sync on the run-exit revoke before retrying. This deterministically
+	// reproduces the interleaving where the first stop's failed transaction
+	// leaves the row granted, then Run exits and consumes that authority.
+	accountKey := env.key("58000923")
+	revokeAudits := func() (int, error) {
+		events, auditErr := env.s.store.AccountExecution().ListAudit(accountKey)
+		if auditErr != nil {
+			return 0, auditErr
+		}
+		count := 0
+		for _, event := range events {
+			if event.Event == store.AccountAuditRevoked {
+				count++
+			}
+		}
+		return count, nil
+	}
+	require.Eventually(t, func() bool {
+		grant, getErr := env.s.store.AccountExecution().Get(accountKey)
+		if getErr != nil || grant == nil ||
+			grant.Status != store.AccountExecutionRevoked ||
+			grant.RevokedReason != "run_exited" {
+			return false
+		}
+		count, auditErr := revokeAudits()
+		return auditErr == nil && count == 1
+	}, 5*time.Second, 10*time.Millisecond,
+		"run exit must revoke and audit the authority left by the failed stop transaction")
+
 	// The database recovers; the same request id retries the same operation.
 	require.NoError(t, env.s.store.GormDB().Exec(`DROP TRIGGER op_update_fail`).Error)
 	retry := callHandlerAs(t, env.s.handleStopTrader, authorityAPIUser, http.MethodPost,
@@ -279,6 +308,12 @@ func TestStopTraderReportsUnconfirmedAndRetryCompletes(t *testing.T) {
 	marks, err = store.ListStopPending(env.key("58000923"))
 	require.NoError(t, err)
 	assert.Empty(t, marks, "the confirmed retry clears its mark")
+	auditCount, err := revokeAudits()
+	require.NoError(t, err)
+	assert.Equal(t, 1, auditCount, "the retry must not record a second revocation")
+	storedOp, err := env.s.store.StopOperation().Get("op-retry")
+	require.NoError(t, err)
+	assert.True(t, storedOp.AuthorityRevoked, "the persisted operation must report the revoked authority")
 	env.s.traderManager.RemoveTrader("trader-pending")
 }
 
