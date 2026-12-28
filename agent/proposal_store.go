@@ -34,6 +34,7 @@ const (
 	ProposalActionTradeExecute   = "trade.execute"
 
 	ProposalOptionConfirm       = "confirm"
+	ProposalOptionConfirmLarge  = "confirm_large"
 	ProposalOptionApplyShared   = "apply_shared"
 	ProposalOptionForkForTrader = "fork_for_trader"
 	ProposalOptionCancel        = "cancel"

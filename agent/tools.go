@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"nofx/canonical"
 	"nofx/kernel"
 	"nofx/market"
 	"nofx/mcp"
@@ -612,7 +613,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "execute_trade",
-				Description: "Create a pending manual trade or protection order (crypto or supported stock adapters) that requires user confirmation before execution. Supports open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, and cancel_trailing_stop. Opening positions accepts quantity OR notional_usd (auto-converted via live Gate price), ALWAYS requires valid stop_loss and take_profit (attached protection with tag t-nofx-manual, isolated from auto-traders). Prefer analyze_trade_setup + simulate_trade_plan before opening. Large orders require '确认大额 trade_xxx' / 'confirm large trade_xxx'; pending trades expire after 5 minutes.",
+				Description: "Create a persistent trade.execute confirmation card for a manual trade or protection order on an explicit exchange account, without requiring a running trader. Supports open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, and cancel_trailing_stop. With multiple usable accounts, omit order execution and ask the user for exchange_id first. Opening positions accepts quantity OR notional_usd, ALWAYS requires valid stop_loss and take_profit (attached protection with tag t-nofx-manual), and applies 249/250/1001 equity-tier rules at equity 1000. The deterministic card endpoint is the only confirmation path; large orders require the explicit confirm_large card option. Cards expire after 5 minutes.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -672,7 +673,11 @@ func buildAgentTools() []mcp.Tool {
 						},
 						"trader_id": map[string]any{
 							"type":        "string",
-							"description": "Optional target trader id when multiple traders are running.",
+							"description": "Optional owned trader hint used only to resolve its exchange account; the trader does not need to be running.",
+						},
+						"exchange_id": map[string]any{
+							"type":        "string",
+							"description": "Explicit target exchange account id from get_exchange_configs. Required when the user owns multiple usable accounts; never guess between accounts.",
 						},
 					},
 					"required": []string{"action", "symbol"},
@@ -733,6 +738,7 @@ func buildAgentTools() []mcp.Tool {
 						"is_cross_margin":           map[string]any{"type": "boolean", "description": "Optional margin mode override."},
 						"slip_ratio":                map[string]any{"type": "number", "description": "Optional slippage ratio (default 0.01)."},
 						"trader_id":                 map[string]any{"type": "string", "description": "Optional trader id for account equity and leverage-cap checks."},
+						"exchange_id":               map[string]any{"type": "string", "description": "Explicit exchange account id for live equity/position checks; required when multiple usable accounts exist."},
 					},
 					"required": []string{"symbol"},
 				},
@@ -2857,163 +2863,7 @@ func (a *Agent) toolExecuteTrade(ctx context.Context, storeUserID string, userID
 	if !policy.CanExecuteTrade || a == nil || a.config == nil || !a.config.AllowTradeExecution {
 		return `{"error": "trade execution is blocked by server policy for this session"}`
 	}
-
-	var args struct {
-		Action                  string  `json:"action"`
-		Symbol                  string  `json:"symbol"`
-		Quantity                float64 `json:"quantity"`
-		NotionalUSD             float64 `json:"notional_usd"`
-		ClosePercent            float64 `json:"close_percent"`
-		Leverage                int     `json:"leverage"`
-		IsCrossMargin           *bool   `json:"is_cross_margin"`
-		SlipRatio               float64 `json:"slip_ratio"`
-		StopLoss                float64 `json:"stop_loss"`
-		TakeProfit              float64 `json:"take_profit"`
-		TrailingOffsetPct       float64 `json:"trailing_offset_pct"`
-		TrailingActivationPrice float64 `json:"trailing_activation_price"`
-		TrailingPriceType       string  `json:"trailing_price_type"`
-		TraderID                string  `json:"trader_id"`
-	}
-	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-		return fmt.Sprintf(`{"error": "invalid arguments: %s"}`, err)
-	}
-
-	// Verify trader ownership when trader_id is explicitly provided.
-	if tid := strings.TrimSpace(args.TraderID); tid != "" && a.store != nil && strings.TrimSpace(storeUserID) != "" {
-		if _, err := a.resolveTraderForTool(storeUserID, tid, ""); err != nil {
-			return fmt.Sprintf(`{"error": %q}`, err.Error())
-		}
-	}
-
-	// Normalize symbol. Gate-first routing: a base symbol that is a listed Gate USDT
-	// perpetual is crypto even when the letter heuristic would call it a stock ticker.
-	sym := strings.ToUpper(args.Symbol)
-	if !a.resolveStockSymbol(sym) && !strings.HasSuffix(sym, "USDT") {
-		sym += "USDT"
-	}
-
-	// Validate action
-	validActions := map[string]bool{
-		"open_long": true, "open_short": true,
-		"close_long": true, "close_short": true,
-		"close_long_partial": true, "close_short_partial": true,
-		"update_stop_loss": true, "update_take_profit": true,
-		"set_trailing_stop": true, "cancel_trailing_stop": true,
-	}
-	if !validActions[args.Action] {
-		return fmt.Sprintf(`{"error": "invalid action: %s"}`, args.Action)
-	}
-
-	// For open actions, require either quantity > 0 or notional_usd > 0.
-	if (args.Action == "open_long" || args.Action == "open_short") && args.Quantity <= 0 && args.NotionalUSD <= 0 {
-		return `{"error": "quantity or notional_usd must be > 0 for opening positions"}`
-	}
-
-	// For stock symbols, check market hours and warn if closed
-	var marketWarning string
-	if isStockSymbol(sym) && a.traderManager != nil {
-		for _, t := range a.traderManager.GetAllTraders() {
-			if t.GetExchange() == "alpaca" {
-				ut := t.GetUnderlyingTrader()
-				if ut == nil {
-					continue
-				}
-				type marketChecker interface {
-					IsMarketOpen() (bool, string, error)
-				}
-				if mc, ok := ut.(marketChecker); ok {
-					isOpen, status, err := mc.IsMarketOpen()
-					if err == nil && !isOpen {
-						marketWarning = fmt.Sprintf("⚠️ US market is currently %s. Order will be queued for next market open.", status)
-					}
-				}
-				break
-			}
-		}
-	}
-
-	// Create pending trade — requires user confirmation
-	trade := &TradeAction{
-		ID:                      fmt.Sprintf("trade_%d", time.Now().UnixNano()),
-		Action:                  args.Action,
-		Symbol:                  sym,
-		Quantity:                args.Quantity,
-		NotionalUSD:             args.NotionalUSD,
-		ClosePercent:            args.ClosePercent,
-		Leverage:                args.Leverage,
-		IsCrossMargin:           args.IsCrossMargin,
-		SlipRatio:               args.SlipRatio,
-		StopLoss:                args.StopLoss,
-		TakeProfit:              args.TakeProfit,
-		TrailingOffsetPct:       args.TrailingOffsetPct,
-		TrailingActivationPrice: args.TrailingActivationPrice,
-		TrailingPriceType:       args.TrailingPriceType,
-		TraderID:                strings.TrimSpace(args.TraderID),
-		Status:                  "pending_confirmation",
-		CreatedAt:               time.Now().Unix(),
-	}
-	wantStock, selectedTrader, underlyingTrader, err := a.resolveTradeExecutionContext(trade)
-	if err != nil {
-		return fmt.Sprintf(`{"error": %q}`, err.Error())
-	}
-	if err := validateTradeAction(trade, wantStock, selectedTrader, underlyingTrader); err != nil {
-		return fmt.Sprintf(`{"error": %q}`, err.Error())
-	}
-
-	a.pending.Add(trade)
-	a.pending.CleanExpired()
-
-	confirmMessage := fmt.Sprintf("Trade created. User must confirm with: 确认 %s (or: confirm %s)", trade.ID, trade.ID)
-	if trade.RequiresLargeOrderConfirmation {
-		confirmMessage = fmt.Sprintf("Trade created but flagged as high-risk. User must confirm with: 确认大额 %s (or: confirm large %s)", trade.ID, trade.ID)
-	}
-
-	// Return confirmation info to LLM so it can present it to the user
-	resultMap := map[string]any{
-		"status":                            "pending_confirmation",
-		"trade_id":                          trade.ID,
-		"trader_id":                         trade.TraderID,
-		"action":                            trade.Action,
-		"symbol":                            trade.Symbol,
-		"quantity":                          trade.Quantity,
-		"leverage":                          trade.Leverage,
-		"stop_loss":                         trade.StopLoss,
-		"take_profit":                       trade.TakeProfit,
-		"order_tag":                         types.OrderTextManual,
-		"estimated_price":                   trade.EstimatedPrice,
-		"estimated_notional":                trade.EstimatedNotional,
-		"requires_large_order_confirmation": trade.RequiresLargeOrderConfirmation,
-		"message":                           confirmMessage,
-		"expires":                           "5 minutes",
-	}
-	if trade.ClosePercent > 0 {
-		resultMap["close_percent"] = trade.ClosePercent
-	}
-	if trade.TrailingOffsetPct > 0 {
-		resultMap["trailing_offset_pct"] = trade.TrailingOffsetPct
-		resultMap["trailing_activation_price"] = trade.TrailingActivationPrice
-		if trade.TrailingPriceType != "" {
-			resultMap["trailing_price_type"] = trade.TrailingPriceType
-		} else {
-			resultMap["trailing_price_type"] = "mark"
-		}
-	}
-	if trade.Contracts != "" {
-		resultMap["contracts"] = trade.Contracts
-	}
-	if trade.EstLiqPrice > 0 {
-		resultMap["est_liq_price"] = trade.EstLiqPrice
-	}
-	if trade.MaxLossAtStopUSD > 0 {
-		resultMap["max_loss_at_stop_usd"] = trade.MaxLossAtStopUSD
-		resultMap["round_trip_fee_usd"] = trade.RoundTripFeeUSD
-		resultMap["net_rr"] = trade.NetRR
-	}
-	if marketWarning != "" {
-		resultMap["market_warning"] = marketWarning
-	}
-	result, _ := json.Marshal(resultMap)
-	return string(result)
+	return a.proposeManualTrade(ctx, normalizeWorkspaceStoreUserID(storeUserID), userID, lang, argsJSON)
 }
 
 func (a *Agent) toolGetPositions(storeUserID string) string {
@@ -3029,6 +2879,7 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 	}
 
 	var positions []map[string]any
+	coveredExchanges := map[string]bool{}
 	for _, traderCfg := range traderConfigs {
 		if strings.TrimSpace(traderCfg.ID) == "" {
 			continue
@@ -3037,6 +2888,7 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 		if err != nil {
 			continue
 		}
+		coveredExchanges[traderCfg.ExchangeID] = true
 		pos, err := t.GetPositions()
 		if err != nil {
 			continue
@@ -3119,6 +2971,56 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 			positions = append(positions, item)
 		}
 	}
+	accounts, _ := a.listUsableManualAccounts(storeUserID)
+	for _, ex := range accounts {
+		if ex == nil || coveredExchanges[ex.ID] {
+			continue
+		}
+		adapter, buildErr := a.buildManualTradeAdapter(ex)
+		if buildErr != nil {
+			continue
+		}
+		if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+			refresher.ClearPositionsCache()
+		}
+		pos, readErr := adapter.GetPositions()
+		if readErr != nil {
+			continue
+		}
+		for _, p := range pos {
+			pf := extractPositionFields(p)
+			if pf.Quantity == 0 {
+				continue
+			}
+			item := map[string]any{
+				"trader": "manual", "trader_id": "", "trader_name": ex.DisplayName(ex.ID),
+				"exchange": ex.ExchangeType, "exchange_id": ex.ID,
+				"account_name": ex.AccountName, "source": "manual_account",
+				"symbol": pf.Symbol, "canonical_symbol": canonical.Symbol(pf.Symbol),
+				"side": strings.ToLower(pf.Side),
+				"size": pf.Quantity, "quantity": pf.Quantity,
+				"entry_price": pf.EntryPrice, "mark_price": pf.MarkPrice,
+				"unrealized_pnl": pf.UnrealizedPnL, "unrealized_pnl_pct": pf.UnrealizedPnLPct,
+				"leverage": pf.Leverage, "liquidation_price": pf.LiquidationPrice,
+				"margin_used": pf.MarginUsed, "holding_seconds": pf.HoldingSeconds,
+				"stop_loss": pf.StopLoss, "take_profit": pf.TakeProfit,
+				"protection_status":         pf.ProtectionStatus,
+				"protection_coverage_valid": pf.ProtectionCoverageValid,
+			}
+			if ex.AccountKey != "" {
+				item["account_key"] = ex.AccountKey
+			}
+			if manager, ok := adapter.(types.ProtectiveOrderManager); ok {
+				if snap, snapErr := manager.PositionProtection(pf.Symbol, pf.Side); snapErr == nil {
+					item["protection_status"] = string(snap.Status)
+					item["protection_coverage_valid"] = snap.CoverageValid
+					item["stop_loss"] = snap.StopLoss
+					item["take_profit"] = snap.TakeProfit
+				}
+			}
+			positions = append(positions, item)
+		}
+	}
 
 	if len(positions) == 0 {
 		return `{"positions": [], "message": "no open positions"}`
@@ -3141,6 +3043,7 @@ func (a *Agent) toolGetBalance(storeUserID string) string {
 	}
 
 	var balances []map[string]any
+	balanceCovered := map[string]bool{}
 	for _, traderCfg := range traderConfigs {
 		if strings.TrimSpace(traderCfg.ID) == "" {
 			continue
@@ -3153,6 +3056,7 @@ func (a *Agent) toolGetBalance(storeUserID string) string {
 		if err != nil {
 			continue
 		}
+		balanceCovered[traderCfg.ExchangeID] = true
 		tid := traderCfg.ID
 		if len(tid) > 8 {
 			tid = tid[:8]
@@ -3173,6 +3077,41 @@ func (a *Agent) toolGetBalance(storeUserID string) string {
 			"position_count":    int(toFloat(info["position_count"])),
 			"daily_pnl":         toFloat(info["daily_pnl"]),
 		})
+	}
+	accounts, _ := a.listUsableManualAccounts(storeUserID)
+	for _, ex := range accounts {
+		if ex == nil || balanceCovered[ex.ID] {
+			continue
+		}
+		adapter, buildErr := a.buildManualTradeAdapter(ex)
+		if buildErr != nil {
+			continue
+		}
+		item := map[string]any{
+			"trader": "manual", "trader_id": "", "name": ex.DisplayName(ex.ID),
+			"exchange": ex.ExchangeType, "exchange_id": ex.ID,
+			"account_name": ex.AccountName, "source": "manual_account",
+		}
+		if ex.AccountKey != "" {
+			item["account_key"] = ex.AccountKey
+		}
+		if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+			refresher.ClearPositionsCache()
+		}
+		balance, readErr := types.ReadAccountBalance(adapter)
+		if readErr != nil {
+			item["error"] = readErr.Error()
+			balances = append(balances, item)
+			continue
+		}
+		item["principal"] = balance.Principal
+		item["total_equity"] = balance.Equity
+		item["available"] = balance.Available
+		item["unrealized_profit"] = balance.UnrealizedPnL
+		if positions, posErr := adapter.GetPositions(); posErr == nil {
+			item["position_count"] = len(positions)
+		}
+		balances = append(balances, item)
 	}
 
 	result, _ := json.Marshal(map[string]any{"balances": balances})

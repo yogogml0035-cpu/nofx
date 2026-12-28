@@ -53,6 +53,8 @@ func parseProposalTextIntent(text string) (parsedProposalTextIntent, bool) {
 				opt = parseProposalOptionToken(fields[2])
 			}
 			return parsedProposalTextIntent{action: proposalTextConfirm, proposalID: id, option: opt}, true
+		case "确认大额", "confirm large":
+			return parsedProposalTextIntent{action: proposalTextConfirm, proposalID: id, option: ProposalOptionConfirmLarge}, true
 		case "确认共用":
 			return parsedProposalTextIntent{action: proposalTextConfirm, proposalID: id, option: ProposalOptionApplyShared}, true
 		case "确认独立":
@@ -66,6 +68,8 @@ func parseProposalTextIntent(text string) (parsedProposalTextIntent, bool) {
 		return parsedProposalTextIntent{action: proposalTextCancel}, true
 	case "确认", "确认修改", "确认执行", "确认删除", "确认启动", "确认停止", "confirm":
 		return parsedProposalTextIntent{action: proposalTextConfirm}, true
+	case "确认大额", "确认大额执行", "confirm large", "confirm large trade":
+		return parsedProposalTextIntent{action: proposalTextConfirm, option: ProposalOptionConfirmLarge}, true
 	case "确认共用", "确认 共用", "确认全部修改", "确认 全部", "确认 " + ProposalOptionApplyShared,
 		"confirm shared", "confirm " + ProposalOptionApplyShared, ProposalOptionApplyShared:
 		return parsedProposalTextIntent{action: proposalTextConfirm, option: ProposalOptionApplyShared}, true
@@ -164,6 +168,9 @@ func formatProposalTextOutcome(res *ProposalExecutionResult, err error, lang str
 		case errors.Is(err, ErrProposalStale):
 			return "This confirmation proposal no longer matches the current object. The card has been refreshed; please review and confirm again."
 		case errors.Is(err, ErrProposalInvalidOption):
+			if strings.Contains(err.Error(), ProposalOptionConfirmLarge) {
+				return "This order requires the explicit large-confirmation option on the card."
+			}
 			return "This strategy is shared by multiple traders. Please reply \"confirm shared\" (apply to all) or \"confirm fork\" (fork for one trader), or click an option on the confirmation card."
 		default:
 			return fmt.Sprintf("Failed to execute the confirmed action: %s", err.Error())
@@ -181,6 +188,9 @@ func formatProposalTextOutcome(res *ProposalExecutionResult, err error, lang str
 	case errors.Is(err, ErrProposalStale):
 		return "该确认提案与当前对象不一致，已重新展示，请核对后再确认。"
 	case errors.Is(err, ErrProposalInvalidOption):
+		if strings.Contains(err.Error(), ProposalOptionConfirmLarge) {
+			return "该订单需要明确点击卡片上的“确认大额执行”，普通确认不会发单。"
+		}
 		return "该策略被多个交易员共用，请明确回复「确认共用」（影响全部绑定交易员）或「确认独立」（复制独立策略仅改当前交易员），或直接点击卡片按钮。"
 	default:
 		return fmt.Sprintf("确认执行失败：%s", err.Error())

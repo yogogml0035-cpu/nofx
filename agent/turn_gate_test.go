@@ -74,12 +74,9 @@ func TestDeterministicTurnsRunWithZeroModels(t *testing.T) {
 		assert.False(t, ok, "no proposal may stay pending after cancel, got %+v", pending)
 	})
 
-	t.Run("trade confirmation runs without a model", func(t *testing.T) {
-		a.pending.Add(&TradeAction{ID: "trade_zero_model", Action: "close_long", Symbol: "BTCUSDT", TraderID: "no-such-trader"})
-		reply, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: "确认 trade_zero_model", Lang: "zh"}, nil)
-		require.NoError(t, err)
-		assert.Contains(t, reply, "交易执行失败", "the deterministic trade path must run, not the model gate")
-		assert.Nil(t, a.pending.Get("trade_zero_model"), "a handled confirmation consumes the pending trade")
+	t.Run("retired in-memory trade text confirmation has no special path", func(t *testing.T) {
+		_, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{Message: "确认 trade_zero_model", Lang: "zh"}, nil)
+		assert.ErrorIs(t, err, ErrModelNotConfigured, "old trade_xxx text must not authorize or bypass the model gate")
 	})
 
 	t.Run("/status reports no usable model", func(t *testing.T) {

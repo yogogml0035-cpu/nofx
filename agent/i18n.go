@@ -54,8 +54,8 @@ var i18nMessages = map[string]map[string]string{
 		"en": "🤖 *Traders*\n\n",
 	},
 	"trade_usage": {
-		"zh": "手动下单示例：`做多 BTC 0.01 x10`、`做空 ETH 0.1`、`平多 BTC`、`平空 ETH`。也支持 `/buy BTC 0.01` 或 `/sell ETH 0.5 3x`。下单后需要确认；大额订单要用“确认大额 trade_xxx”。",
-		"en": "Manual trade examples: `long BTC 0.01 x10`, `short ETH 0.1`, `close long BTC`, `close short ETH`. Also supports `/buy BTC 0.01` or `/sell ETH 0.5 3x`. Orders require confirmation; large orders use `confirm large trade_xxx`.",
+		"zh": "手动下单会生成持久确认卡片；请在卡片上确认，250 USDT 权益档等大额订单需点击大额确认。",
+		"en": "Manual orders create a persistent confirmation card; confirm on the card, and large orders require the explicit large-confirmation option.",
 	},
 	"invalid_qty": {
 		"zh": "❓ 无效数量: %s",
