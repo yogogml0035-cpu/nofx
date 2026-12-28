@@ -572,11 +572,11 @@ export async function cancelAgentProposal(
 
 export async function clearAgentSession(
   lang: 'zh' | 'en',
+  sessionVersion: number,
   options?: AgentRequestOptions
 ): Promise<ClearAgentSessionResponse> {
-  const session = await getAgentSession(options)
   const res = await fetch(
-    `${API_BASE}/agent/session?session_version=${session.session_version}`,
+    `${API_BASE}/agent/session?session_version=${encodeURIComponent(sessionVersion)}`,
     {
       method: 'DELETE',
       headers: getAgentRequestHeaders(options?.token, lang),
@@ -590,7 +590,7 @@ export async function clearAgentSession(
   if (!isRecord(raw)) {
     return {
       cleared: true,
-      session_version: session.session_version + 1,
+      session_version: sessionVersion + 1,
       cancelled_tasks: 0,
     }
   }
@@ -599,7 +599,7 @@ export async function clearAgentSession(
     session_version:
       typeof raw.session_version === 'number'
         ? raw.session_version
-        : session.session_version + 1,
+        : sessionVersion + 1,
     cancelled_tasks:
       typeof raw.cancelled_tasks === 'number' ? raw.cancelled_tasks : 0,
     deleted_events:

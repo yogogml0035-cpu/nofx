@@ -159,4 +159,142 @@ describe('copilotStream ordered task reducer', () => {
     expect(state.text).toBe('')
     expect(state.lastContiguousSeq).toBe(0)
   })
+
+  it('defers a standalone terminal frame across a sequence gap until missing events or snapshot fill it', () => {
+    let state = createTaskStreamState('task-1', 0)
+    state = applyTaskEvent(state, ev(1, 'delta', JSON.stringify({ text: '0.' })))
+    state = applyTaskEvent(
+      state,
+      ev(3, 'delta', JSON.stringify({ text: ' USDT\n' }))
+    )
+
+    state = applyTaskTerminal(state, {
+      type: 'terminal',
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 4,
+      state: 'completed',
+      terminal_committed_at: '2026-12-28T10:00:05.123Z',
+    })
+    expect(state.text).toBe('0.')
+    expect(state.lastContiguousSeq).toBe(1)
+    expect(state.highestSeenSeq).toBe(4)
+    expect(state.buffered.size).toBe(1)
+    expect(state.needsBackfill).toBe(true)
+    expect(state.terminalState).toBeUndefined()
+    expect(state.connectionState).not.toBe('terminal')
+
+    // Missing seq 2 drains buffered seq 3 and then promotes the deferred terminal once without duplicating text.
+    state = applyTaskEvent(state, ev(2, 'delta', JSON.stringify({ text: '05' })))
+    expect(state.text).toBe('0.05 USDT\n')
+    expect(state.lastContiguousSeq).toBe(4)
+    expect(state.buffered.size).toBe(0)
+    expect(state.needsBackfill).toBe(false)
+    expect(state.terminalState).toBe('completed')
+    expect(state.completedAt).toBe('2026-12-28T10:00:05.123Z')
+    expect(state.connectionState).toBe('terminal')
+  })
+
+  it('resolves a deferred terminal via snapshot or synthesized last_seq without losing text or leaving backfill stuck', () => {
+    let snapState = createTaskStreamState('task-1', 0)
+    snapState = applyTaskEvent(
+      snapState,
+      ev(1, 'delta', JSON.stringify({ text: '0.' }))
+    )
+    snapState = applyTaskEvent(
+      snapState,
+      ev(3, 'delta', JSON.stringify({ text: ' USDT\n' }))
+    )
+    snapState = applyTaskTerminal(snapState, {
+      type: 'terminal',
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 4,
+      state: 'completed',
+      terminal_committed_at: '2026-12-28T10:00:05.123Z',
+    })
+    snapState = applyTaskSnapshot(snapState, {
+      type: 'snapshot',
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 4,
+      state: 'completed',
+      terminal_committed_at: '2026-12-28T10:00:05.123Z',
+      snapshot: {
+        task_id: 'task-1',
+        state: 'completed',
+        text: '0.05 USDT\n',
+        prompt_tokens: 1,
+        completion_tokens: 2,
+        event_count: 4,
+        last_seq: 4,
+      },
+    })
+    expect(snapState.text).toBe('0.05 USDT\n')
+    expect(snapState.lastContiguousSeq).toBe(4)
+    expect(snapState.buffered.size).toBe(0)
+    expect(snapState.needsBackfill).toBe(false)
+    expect(snapState.terminalState).toBe('completed')
+
+    // Empty-buffer gap stays pending until all missing seqs arrive.
+    let emptyGap = createTaskStreamState('task-1', 0)
+    emptyGap = applyTaskEvent(
+      emptyGap,
+      ev(1, 'delta', JSON.stringify({ text: '0.' }))
+    )
+    emptyGap = applyTaskTerminal(emptyGap, {
+      type: 'terminal',
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 4,
+      state: 'completed',
+      terminal_committed_at: '2026-12-28T10:00:06.000Z',
+    })
+    expect(emptyGap.needsBackfill).toBe(true)
+    expect(emptyGap.terminalState).toBeUndefined()
+    emptyGap = applyTaskEvent(
+      emptyGap,
+      ev(2, 'delta', JSON.stringify({ text: '05' }))
+    )
+    expect(emptyGap.lastContiguousSeq).toBe(2)
+    expect(emptyGap.needsBackfill).toBe(true)
+    expect(emptyGap.terminalState).toBeUndefined()
+    emptyGap = applyTaskEvent(
+      emptyGap,
+      ev(3, 'delta', JSON.stringify({ text: ' USDT\n' }))
+    )
+    expect(emptyGap.text).toBe('0.05 USDT\n')
+    expect(emptyGap.lastContiguousSeq).toBe(4)
+    expect(emptyGap.needsBackfill).toBe(false)
+    expect(emptyGap.terminalState).toBe('completed')
+
+    // Synthesized terminal whose seq equals the last event seq (no separate terminal event row).
+    let synthState = createTaskStreamState('task-1', 0)
+    synthState = applyTaskEvent(
+      synthState,
+      ev(1, 'delta', JSON.stringify({ text: '0.' }))
+    )
+    synthState = applyTaskEvent(
+      synthState,
+      ev(3, 'delta', JSON.stringify({ text: ' USDT\n' }))
+    )
+    synthState = applyTaskTerminal(synthState, {
+      type: 'terminal',
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 3,
+      state: 'completed',
+      terminal_committed_at: '2026-12-28T10:00:07.000Z',
+    })
+    expect(synthState.terminalState).toBeUndefined()
+    expect(synthState.needsBackfill).toBe(true)
+    synthState = applyTaskEvent(
+      synthState,
+      ev(2, 'delta', JSON.stringify({ text: '05' }))
+    )
+    expect(synthState.text).toBe('0.05 USDT\n')
+    expect(synthState.lastContiguousSeq).toBe(3)
+    expect(synthState.needsBackfill).toBe(false)
+    expect(synthState.terminalState).toBe('completed')
+  })
 })

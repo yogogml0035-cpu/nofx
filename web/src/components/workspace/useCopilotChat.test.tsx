@@ -610,4 +610,110 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
     expect(api.clearAgentSession).toHaveBeenCalledTimes(2)
     expect(result.current.clearError).toBeUndefined()
   })
+
+  it('backfills a sequence gap opened by a standalone terminal frame before finalizing', async () => {
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementationOnce(
+      async ({ taskId, onFrame }) => {
+        onFrame(deltaFrame(taskId, 1, '0.'))
+        onFrame({
+          type: 'terminal',
+          task_id: taskId,
+          session_version: 0,
+          seq: 4,
+          state: 'completed',
+          terminal_committed_at: '2026-12-28T10:00:05Z',
+        })
+      }
+    )
+    vi.mocked(api.getAgentTaskEvents).mockResolvedValueOnce({
+      task_id: 'task-1',
+      session_version: 0,
+      state: 'completed',
+      cancel_requested: false,
+      last_seq: 4,
+      snapshot_seq: 4,
+      resume_from: 4,
+      terminal_committed_at: '2026-12-28T10:00:05Z',
+      snapshot: {
+        task_id: 'task-1',
+        state: 'completed',
+        text: '0.05 USDT\n',
+        prompt_tokens: 1,
+        completion_tokens: 2,
+        event_count: 4,
+        last_seq: 4,
+      },
+      events: [],
+    })
+
+    const { result } = renderChat({ reconnectDelaysMs: [500, 500] })
+    await act(async () => {
+      await result.current.sendMessage('exact-terminal-gap')
+    })
+
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.at(-1)).toMatchObject({
+        text: '0.05 USDT\n',
+        taskState: 'completed',
+        connectionState: 'terminal',
+        completedAt: '2026-12-28T10:00:05Z',
+        streaming: false,
+      })
+    )
+    expect(api.getAgentTaskEvents).toHaveBeenCalledWith(
+      'task-1',
+      { after: 1 },
+      expect.any(Object)
+    )
+  })
+
+  it('sends the known sessionVersion on clear, handles 409 by refreshing session version and notifying user, and does not wipe newer sessions', async () => {
+    vi.mocked(api.getAgentSession)
+      .mockResolvedValueOnce({ session_version: 0, channel: 'web', tasks: [] })
+      .mockResolvedValueOnce({ session_version: 1, channel: 'web', tasks: [] })
+    vi.mocked(api.clearAgentSession)
+      .mockRejectedValueOnce(
+        new AgentApiError(
+          'the session generation is no longer current',
+          409,
+          'SESSION_EXPIRED'
+        )
+      )
+      .mockResolvedValueOnce({
+        cleared: true,
+        session_version: 2,
+        cancelled_tasks: 0,
+      })
+
+    const { result } = renderChat()
+    await waitFor(() => expect(api.getAgentSession).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(localStorage.getItem('nofxi-agent-session-version:u-1')).toBe('0')
+    )
+
+    act(() => result.current.handleClearChat())
+
+    await waitFor(() =>
+      expect(result.current.clearError).toBe(
+        'the session generation is no longer current'
+      )
+    )
+    expect(api.clearAgentSession).toHaveBeenNthCalledWith(1, 'en', 0, {
+      token: 'jwt-token',
+    })
+    await waitFor(() => expect(api.getAgentSession).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(localStorage.getItem('nofxi-agent-session-version:u-1')).toBe('1')
+    )
+
+    await act(async () => {
+      await result.current.retryClear()
+    })
+    expect(api.clearAgentSession).toHaveBeenNthCalledWith(2, 'en', 1, {
+      token: 'jwt-token',
+    })
+    expect(api.getAgentSession).toHaveBeenCalledTimes(2)
+    expect(result.current.clearError).toBeUndefined()
+    expect(localStorage.getItem('nofxi-agent-session-version:u-1')).toBe('2')
+  })
 })
