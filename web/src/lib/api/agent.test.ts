@@ -10,6 +10,7 @@ import {
   getAgentTaskEvents,
   isAgentApiError,
   isModelGateError,
+  parseActionProposal,
   subscribeAgentTaskEvents,
 } from './agent'
 import type { AgentTaskStreamFrame } from '../../types/agent'
@@ -286,6 +287,106 @@ describe('agent API client', () => {
     await expect(
       cancelAgentProposal('prop_done', { lang: 'en' })
     ).rejects.toMatchObject({ status: 409, code: 'PROPOSAL_ALREADY_RESOLVED' })
+  })
+
+  it('keeps already_processed, operation_id, stage, and result payload fields on a repeated confirm', async () => {
+    const result = {
+      proposal_id: 'prop_repeat',
+      status: 'confirmed',
+      action_kind: 'trader.update',
+      option: 'confirm',
+      message: 'This action was already processed. Returning the original result.',
+      warnings: ['Config saved but the trader did not restart.'],
+      result: {
+        object_type: 'trader',
+        object_id: 'trader-1',
+        initial_balance_reset: true,
+        start_blocked: true,
+        last_stop_reason: 'model_unavailable',
+      },
+      refresh_scopes: ['traders'],
+      operation_id: 'op_prop_repeat',
+      stage: 'saved',
+      processed_at: 123456,
+      already_processed: true,
+    }
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify(result), { status: 200 })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const out = await confirmAgentProposal(
+      'prop_repeat',
+      { option: 'confirm', lang: 'en' },
+      { token: 'jwt-2' }
+    )
+    expect(out).toEqual(result)
+  })
+
+  it('keeps the error code for stale, already resolved, and not found proposals', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error:
+              'action proposal no longer matches the current object; review the refreshed card and confirm again',
+            code: 'PROPOSAL_STALE',
+          }),
+          { status: 409 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: 'action proposal has already been resolved',
+            code: 'PROPOSAL_ALREADY_RESOLVED',
+          }),
+          { status: 409 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: 'action proposal not found',
+            code: 'PROPOSAL_NOT_FOUND',
+          }),
+          { status: 404 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(
+      confirmAgentProposal('prop_stale', { option: 'confirm' })
+    ).rejects.toMatchObject({ status: 409, code: 'PROPOSAL_STALE' })
+    await expect(
+      confirmAgentProposal('prop_resolved', { option: 'confirm' })
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'PROPOSAL_ALREADY_RESOLVED',
+    })
+    await expect(
+      confirmAgentProposal('prop_missing', { option: 'confirm' })
+    ).rejects.toMatchObject({ status: 404, code: 'PROPOSAL_NOT_FOUND' })
+  })
+
+  it('keeps superseded and failed proposal statuses from the wire', () => {
+    const base = {
+      proposal_id: 'prop_status',
+      action_kind: 'strategy.update',
+      title: 'Confirm strategy update: Momentum',
+      summary: '',
+      diff: [],
+      affected_traders: [],
+      options: [{ key: 'confirm', label: 'Confirm' }],
+      expires_at: '2099-01-01T00:05:00Z',
+    }
+    expect(
+      parseActionProposal({ ...base, status: 'superseded' })?.status
+    ).toBe('superseded')
+    expect(parseActionProposal({ ...base, status: 'failed' })?.status).toBe(
+      'failed'
+    )
   })
 
   it('clears backend agent session with caller sessionVersion directly without GET', async () => {
