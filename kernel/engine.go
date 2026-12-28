@@ -197,6 +197,9 @@ type Context struct {
 	Memories               []CompactMemory          `json:"-"`
 	RecentDecisions        []RecentDecisionSummary  `json:"-"`
 	TriggerReason          string                   `json:"trigger_reason,omitempty"`
+	// DecisionStartedAt anchors the cycle budget at preparation start. It is
+	// deliberately not part of the model prompt.
+	DecisionStartedAt time.Time `json:"-"`
 }
 
 // Decision AI trading decision

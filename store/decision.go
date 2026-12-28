@@ -100,11 +100,16 @@ type HarnessRunSummary struct {
 	DecisionKind      string `json:"decision_kind,omitempty"` // wait | acted | partial_failed | failed
 	// TaskID/ConnectionID/CycleKey tie the decision to the durable Harness task
 	// and its original model connection (AC-12/AC-15).
-	TaskID       string `json:"task_id,omitempty"`
-	ConnectionID string `json:"connection_id,omitempty"`
-	CycleKey     string `json:"cycle_key,omitempty"`
-	TaskDeadline    time.Time `json:"task_deadline,omitempty"`
-	TaskCompletedAt time.Time `json:"task_completed_at,omitempty"`
+	TaskID             string    `json:"task_id,omitempty"`
+	ConnectionID       string    `json:"connection_id,omitempty"`
+	CycleKey           string    `json:"cycle_key,omitempty"`
+	TaskDeadline       time.Time `json:"task_deadline,omitempty"`
+	TaskCompletedAt    time.Time `json:"task_completed_at,omitempty"`
+	UpstreamAccepts    int       `json:"upstream_accepts,omitempty"`
+	OfflineSeq         int64     `json:"offline_seq,omitempty"`
+	RepairTaskID       string    `json:"repair_task_id,omitempty"`
+	RepairConnectionID string    `json:"repair_connection_id,omitempty"`
+	RepairOfflineSeq   int64     `json:"repair_offline_seq,omitempty"`
 }
 
 // Request status of the model call that carried a round's market reference.

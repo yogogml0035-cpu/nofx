@@ -18,6 +18,50 @@ import (
 	"nofx/mcp"
 )
 
+// AC-15: a durable step carries its task, step and attempt to the upstream so
+// the isolated rig can correlate the one accepted request with the task.
+func TestRunStepSendsTaskTraceHeaders(t *testing.T) {
+	headers := make(chan http.Header, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"req-1","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+	caller, err := NewMCPModelCaller(Credential{
+		Provider: mcp.ProviderDeepSeek, Model: "test-model", BaseURL: srv.URL,
+		APIKey: "test-key", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+	}, mcp.WithMaxTokens(4096), mcp.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	input := traderInput(4)
+	digest, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	budget := RoleTraderBudget()
+	budget.OutputBudget = 4096
+	task, err := svc.Accept(context.Background(), AcceptRequest{
+		ProtocolVersion: ProtocolVersion, TaskID: "task-headers", Attempt: 2,
+		Digest: digest, Role: RoleTrader, Input: raw, Budget: budget,
+		Deadline: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	_, err = svc.RunStep(context.Background(), StepRequest{
+		TaskID: task.Task.ID, Attempt: task.Task.Attempt, StepNo: 3, Kind: StepNormal,
+		Request: &mcp.Request{Messages: input.Messages},
+	})
+	require.NoError(t, err)
+	got := <-headers
+	assert.Equal(t, "task-headers", got.Get("X-NOFX-Task-ID"))
+	assert.Equal(t, "3", got.Get("X-NOFX-Step-No"))
+	assert.Equal(t, "2", got.Get("X-NOFX-Attempt"))
+}
+
 func TestBudgetUsedVerbatimMismatchRejectedAndNotResetOnRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "harness.db")
 	st, err := OpenStore(path)

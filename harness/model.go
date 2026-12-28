@@ -3,10 +3,59 @@ package harness
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"nofx/mcp"
 	_ "nofx/mcp/provider"
 )
+
+type modelTraceContextKey struct{}
+
+type modelTrace struct {
+	TaskID  string
+	StepNo  string
+	Attempt string
+}
+
+func withModelTrace(ctx context.Context, taskID string, attempt, stepNo int) context.Context {
+	return context.WithValue(ctx, modelTraceContextKey{}, modelTrace{
+		TaskID: taskID, StepNo: fmt.Sprintf("%d", stepNo), Attempt: fmt.Sprintf("%d", attempt),
+	})
+}
+
+type modelTraceTransport struct {
+	next http.RoundTripper
+}
+
+func (t modelTraceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if trace, ok := req.Context().Value(modelTraceContextKey{}).(modelTrace); ok {
+		clone := req.Clone(req.Context())
+		if trace.TaskID != "" {
+			clone.Header.Set("X-NOFX-Task-ID", trace.TaskID)
+		}
+		if trace.StepNo != "" {
+			clone.Header.Set("X-NOFX-Step-No", trace.StepNo)
+		}
+		if trace.Attempt != "" {
+			clone.Header.Set("X-NOFX-Attempt", trace.Attempt)
+		}
+		req = clone
+	}
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return next.RoundTrip(req)
+}
+
+func instrumentModelHTTPClient(client *http.Client) *http.Client {
+	if client == nil {
+		return nil
+	}
+	clone := *client
+	clone.Transport = modelTraceTransport{next: client.Transport}
+	return &clone
+}
 
 // MCPModelCaller adapts the shared mcp client to the Harness step runner.
 type MCPModelCaller struct {
@@ -51,6 +100,7 @@ func NewMCPModelCaller(cred Credential, extra ...mcp.ClientOption) (*MCPModelCal
 		}
 		concrete = base
 	}
+	concrete.HTTPClient = instrumentModelHTTPClient(concrete.HTTPClient)
 	return &MCPModelCaller{Client: concrete}, nil
 }
 

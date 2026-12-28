@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
 	"nofx/harness"
+	"nofx/kernel"
 	"nofx/mcp"
+	"nofx/store"
 )
 
 // harnessTaskSubmitter is the backend-to-Harness boundary for one normal
-// trading cycle. The remote client and the in-process fallback share it.
+// trading cycle. The Harness process owns the model connection.
 type harnessTaskSubmitter interface {
 	SubmitTask(ctx context.Context, req harness.AcceptRequest) (harness.Acceptance, error)
 	TaskStatus(ctx context.Context, taskID string) (harness.Task, error)
@@ -57,109 +56,25 @@ func removeHarnessBinding(taskID string) {
 	harnessBindings.mu.Unlock()
 }
 
-// localHarnessBackend executes tools and issues model credentials inside the
-// backend process for deployments without an independent Harness service.
-type localHarnessBackend struct{}
-
-func (b *localHarnessBackend) ExecuteTool(ctx context.Context, _ harness.TaskRole, req harness.ToolRequest) (harness.ToolResult, error) {
-	return ExecuteHarnessTool(ctx, req)
-}
-
-func (b *localHarnessBackend) IssueCredential(ctx context.Context, _ harness.TaskRole, req harness.CredentialRequest) (harness.Credential, error) {
-	return IssueHarnessCredential(ctx, req)
-}
-
-func (b *localHarnessBackend) ReturnEvent(context.Context, harness.TaskRole, harness.Event) error {
-	return nil
-}
-
-// localHarnessClient runs the accepted task synchronously in the backend
-// process. It keeps the durable task, budget and result semantics of the
-// service kernel without requiring a second process.
-type localHarnessClient struct {
-	service *harness.Service
-	store   *harness.Store
-}
-
-func (c *localHarnessClient) SubmitTask(ctx context.Context, req harness.AcceptRequest) (harness.Acceptance, error) {
-	acc, err := c.service.Accept(ctx, req)
-	if err != nil || acc.Duplicate {
-		return acc, err
-	}
-	input, err := harness.DecodeTraderTaskInput(req.Input)
-	if err != nil {
-		return acc, err
-	}
-	_ = c.service.RunTask(ctx, req.TaskID, req.Attempt, harness.TaskRunConfig{
-		Messages: input.Messages, Tools: input.Tools, ToolChoice: input.ToolChoice,
-	})
-	return acc, nil
-}
-
-func (c *localHarnessClient) TaskStatus(ctx context.Context, taskID string) (harness.Task, error) {
-	return c.service.Status(ctx, taskID)
-}
-
-func (c *localHarnessClient) FetchEvents(ctx context.Context, taskID string, attempt int, after int64) ([]harness.Event, error) {
-	return c.store.PendingEvents(ctx, taskID, attempt, after)
-}
-
-func (c *localHarnessClient) AckEvents(ctx context.Context, taskID string, attempt int, seqs []int64) (int64, error) {
-	return c.store.AckEvents(ctx, taskID, attempt, seqs)
-}
-
-func sanitizeHarnessID(id string) string {
-	var b strings.Builder
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		}
-	}
-	if b.Len() == 0 {
-		return "trader"
-	}
-	return b.String()
-}
-
-// newHarnessClient returns the remote Harness client when the deployment
-// configures one, and a durable in-process service otherwise. The remote path
-// is the one that survives an API replacement mid-request (AC-02).
-func newHarnessClient(at *AutoTrader) (harnessTaskSubmitter, func(), error) {
+// newHarnessClient returns the independent Harness client. Normal trading has
+// no in-process fallback: an API process without Harness configuration fails
+// closed instead of secretly running the model loop inside the API.
+func newHarnessClient(*AutoTrader) (harnessTaskSubmitter, func(), error) {
 	client, err := harness.NewTaskClientFromEnv()
 	if err != nil {
-		at.logWarnf("⚠ Harness task client unavailable, using the in-process service: %v", err)
-	} else if client != nil {
-		return client, func() {}, nil
-	}
-	path := filepath.Join(os.TempDir(), "nofx-harness-"+sanitizeHarnessID(at.id)+".db")
-	st, err := harness.OpenStore(path)
-	if err != nil {
 		return nil, nil, err
 	}
-	backend := &localHarnessBackend{}
-	svc, err := harness.NewService(harness.ServiceConfig{
-		Store: st, Backend: backend, Caller: &traderModelCaller{at: at},
-	})
-	if err != nil {
-		_ = st.Close()
-		return nil, nil, err
+	if client == nil {
+		return nil, nil, errors.New("NOFX_HARNESS_URL is required for normal trading")
 	}
-	return &localHarnessClient{service: svc, store: st}, func() { _ = st.Close() }, nil
+	return client, func() {}, nil
 }
 
-// traderModelCaller adapts the trader's live model client to the Harness step
-// runner. The in-process fallback uses it so a model reload takes effect on
-// the next task and the existing transport (including test servers) is kept.
-type traderModelCaller struct {
-	at *AutoTrader
-}
-
-func (c *traderModelCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
-	resp, err := c.at.currentAIClient().CallWithRequestFull(req)
-	if err != nil {
-		return nil, harness.ClassifyCallError(err)
+func unavailableTraderDecisionLoop() kernel.DecisionLoop {
+	fail := func(context.Context, harness.LoopConfig) (harness.LoopResult, error) {
+		return harness.LoopResult{}, errors.New("normal trader requires the independent Harness")
 	}
-	return resp, nil
+	return kernel.DecisionLoop{Remote: true, Run: fail}
 }
 
 // traderDecisionLoop submits one rendered decision request to the Harness and
@@ -174,12 +89,61 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	if l == nil || l.client == nil {
 		return harness.LoopResult{}, errors.New("trader harness client is not configured")
 	}
+	if l.at == nil {
+		return harness.LoopResult{}, errors.New("trader decision loop has no trader")
+	}
 	at := l.at
 	cycle := at.cycleNumber + 1
 	taskID := harness.TraderTaskID(at.id, at.RunBatchID(), cycle)
+	deadline := cfg.Deadline
+	if deadline.IsZero() {
+		deadline = time.Now().Add(cfg.Budget.WallTimeout)
+	}
+	binding := &harnessTaskBinding{trader: at, config: cfg, cycle: cycle, deadline: deadline}
+	registerHarnessBinding(taskID, binding)
+	defer removeHarnessBinding(taskID)
+
+	// Recovery reads the existing task before any new submission. This keeps
+	// the original task/run/cycle identity even when the prompt would now
+	// differ, and allows a result completed before its deadline to be
+	// delivered after the deadline.
+	if existing, err := l.client.TaskStatus(ctx, taskID); err == nil {
+		if !existing.Deadline.IsZero() {
+			deadline = existing.Deadline
+			binding.deadline = deadline
+		}
+		started := existing.CreatedAt
+		if started.IsZero() {
+			started = time.Now()
+		}
+		if existing.TerminalState != "" {
+			events, fetchErr := l.client.FetchEvents(ctx, taskID, existing.Attempt, 0)
+			if fetchErr == nil && len(events) == 0 {
+				return harness.LoopResult{
+					Messages: cfg.Messages, TaskID: existing.ID, ConnectionID: existing.ConnectionID,
+					CycleKey: taskID, UpstreamAccepts: existing.UpstreamAccepts,
+					TaskDeadline: deadline, TaskCompletedAt: existing.TerminalCommitted,
+					BudgetStopReason: "cycle_already_processed",
+				}, nil
+			}
+		}
+		at.logInfof("♻️ Resuming Harness cycle %s by its original task identity", taskID)
+		return l.readResult(ctx, taskID, cfg, deadline, started)
+	} else if !errors.Is(err, harness.ErrTaskNotFound) {
+		return harness.LoopResult{}, err
+	}
+
+	if !deadline.After(time.Now()) {
+		return harness.LoopResult{
+			Messages: cfg.Messages, WallTimedOut: true, BudgetStopReason: "wall_timeout",
+			TaskDeadline: deadline, CycleKey: taskID,
+		}, nil
+	}
+
 	input := harness.TraderTaskInput{
 		Messages: cfg.Messages, Tools: cfg.Tools, ToolChoice: cfg.ToolChoice,
 		TraderID: at.id, CycleKey: taskID, RunID: at.RunBatchID(), CycleNumber: cycle,
+		ModelRevision: at.ModelRevision(),
 	}
 	digest, err := harness.TraderTaskDigest(input)
 	if err != nil {
@@ -189,10 +153,6 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	if err != nil {
 		return harness.LoopResult{}, err
 	}
-	deadline := time.Now().Add(cfg.Budget.WallTimeout)
-	registerHarnessBinding(taskID, &harnessTaskBinding{trader: at, config: cfg, cycle: cycle, deadline: deadline})
-	defer removeHarnessBinding(taskID)
-
 	budget := cfg.Budget
 	budget.OutputBudget = cfg.OutputBudget
 	acc, err := l.client.SubmitTask(ctx, harness.AcceptRequest{
@@ -202,18 +162,9 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	if err != nil {
 		return harness.LoopResult{}, err
 	}
-	if acc.Duplicate {
-		at.logInfof("♻️ Harness cycle %s was already accepted; reading its durable result", taskID)
-		events, fetchErr := l.client.FetchEvents(ctx, taskID, 1, 0)
-		if fetchErr == nil && len(events) == 0 {
-			if task, statusErr := l.client.TaskStatus(ctx, taskID); statusErr == nil && task.TerminalState != "" {
-				// The result was already delivered and acknowledged. This
-				// cycle must not pay again; the caller records a wait.
-				return harness.LoopResult{
-					Messages: cfg.Messages, BudgetStopReason: "cycle_already_processed",
-				}, nil
-			}
-		}
+	if acc.Task.Deadline.After(time.Now()) {
+		deadline = acc.Task.Deadline
+		binding.deadline = deadline
 	}
 	return l.readResult(ctx, taskID, cfg, deadline, time.Now())
 }
@@ -229,11 +180,27 @@ type harnessUsage struct {
 	finishReason     string
 }
 
+func (u *harnessUsage) add(payload harnessUsage) {
+	u.present = u.present || payload.present
+	u.promptTokens += payload.promptTokens
+	u.completionTokens += payload.completionTokens
+	u.totalTokens += payload.totalTokens
+	u.reasoningTokens += payload.reasoningTokens
+	u.cachedTokens += payload.cachedTokens
+	if payload.requestID != "" {
+		u.requestID = payload.requestID
+	}
+	if payload.finishReason != "" {
+		u.finishReason = payload.finishReason
+	}
+}
+
 func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg harness.LoopConfig, deadline time.Time, started time.Time) (harness.LoopResult, error) {
 	var after int64
-	var seqs []int64
+	var terminalSeq int64
 	var content, state, reason string
 	var usage harnessUsage
+	var rounds []harness.RoundRecord
 	var trace []harness.ToolTrace
 	toolCalls := 0
 	for {
@@ -243,9 +210,9 @@ func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg 
 		}
 		for _, event := range events {
 			after = event.Seq
-			seqs = append(seqs, event.Seq)
 			switch event.Type {
 			case harness.EventTerminal:
+				terminalSeq = event.Seq
 				var payload struct {
 					State   string `json:"state"`
 					Reason  string `json:"reason"`
@@ -264,18 +231,26 @@ func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg 
 					FinishReason     string `json:"finish_reason"`
 				}
 				_ = json.Unmarshal(event.Payload, &payload)
-				usage.present = true
-				usage.promptTokens += payload.PromptTokens
-				usage.completionTokens += payload.CompletionTokens
-				usage.totalTokens += payload.TotalTokens
-				usage.reasoningTokens += payload.ReasoningTokens
-				usage.cachedTokens += payload.CachedTokens
-				if payload.RequestID != "" {
-					usage.requestID = payload.RequestID
+				roundUsage := harnessUsage{
+					present:      payload.TotalTokens > 0 || payload.PromptTokens > 0 || payload.CompletionTokens > 0,
+					promptTokens: payload.PromptTokens, completionTokens: payload.CompletionTokens,
+					totalTokens: payload.TotalTokens, reasoningTokens: payload.ReasoningTokens,
+					cachedTokens: payload.CachedTokens, requestID: payload.RequestID,
+					finishReason: payload.FinishReason,
 				}
-				if payload.FinishReason != "" {
-					usage.finishReason = payload.FinishReason
-				}
+				usage.add(roundUsage)
+				rounds = append(rounds, harness.RoundRecord{
+					Round: len(rounds) + 1, StartedAt: event.CreatedAt,
+					Duration: event.CreatedAt.Sub(started),
+					Resp: &mcp.LLMResponse{
+						RequestID: payload.RequestID, FinishReason: payload.FinishReason,
+						Usage: &mcp.UsageDetail{
+							Present: roundUsage.present, PromptTokens: payload.PromptTokens,
+							CompletionTokens: payload.CompletionTokens, TotalTokens: payload.TotalTokens,
+							ReasoningTokens: payload.ReasoningTokens, CachedTokens: payload.CachedTokens,
+						},
+					},
+				})
 			case harness.EventToolResult:
 				var payload struct {
 					CallID     string `json:"call_id"`
@@ -289,9 +264,9 @@ func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg 
 				if payload.State == string(harness.ToolCallCompleted) {
 					toolCalls++
 					trace = append(trace, harness.ToolTrace{
-						ToolCallID: payload.CallID, Round: 1, ToolName: payload.Name,
+						ToolCallID: payload.CallID, Round: max(1, len(rounds)), ToolName: payload.Name,
 						Arguments: payload.Args, ResultSummary: payload.Result,
-						DurationMs: payload.DurationMs, Timestamp: time.Now().UTC().Format(time.RFC3339),
+						DurationMs: payload.DurationMs, Timestamp: event.CreatedAt.UTC().Format(time.RFC3339),
 					})
 				}
 			}
@@ -309,45 +284,89 @@ func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg 
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	if len(seqs) > 0 {
-		_, _ = l.client.AckEvents(ctx, taskID, 1, seqs)
-	}
 
 	result := harness.LoopResult{
 		Messages: cfg.Messages, FinalContent: content, LastRawContent: content,
 		ToolCalls: toolCalls, Trace: trace, Tokens: usage.totalTokens,
+		TaskID: taskID, CycleKey: taskID, TaskDeadline: deadline, OfflineSeq: terminalSeq,
 	}
 	switch harness.TaskStatus(state) {
 	case harness.TaskCompleted:
 	case harness.TaskFailed, harness.TaskInterrupted, harness.TaskCancelled, harness.TaskCleared:
-		result.CallErr = fmt.Errorf("harness task %s: %s", state, reason)
 		result.BudgetStopReason = reason
-		if reason == "wall_timeout" || reason == "deadline_exceeded" {
+		switch {
+		case reason == "deadline_exceeded":
 			result.WallTimedOut = true
+		case reason == "tool_error", len(reason) >= len("budget_exhausted:") && reason[:len("budget_exhausted:")] == "budget_exhausted:":
+			result.BudgetStopReason = trimBudgetPrefix(reason)
+		default:
+			result.CallErr = fmt.Errorf("harness task %s: %s", state, reason)
 		}
 	default:
 		result.CallErr = fmt.Errorf("harness task %s ended without a terminal state", taskID)
 	}
 	if task, err := l.client.TaskStatus(ctx, taskID); err == nil {
-		result.TaskID = task.ID
+		if task.ID != "" {
+			result.TaskID = task.ID
+			result.CycleKey = task.ID
+		}
 		result.ConnectionID = task.ConnectionID
-		result.CycleKey = taskID
 		result.UpstreamAccepts = task.UpstreamAccepts
-		result.TaskDeadline = task.Deadline
+		if !task.Deadline.IsZero() {
+			result.TaskDeadline = task.Deadline
+		}
 		result.TaskCompletedAt = task.TerminalCommitted
+		if result.Tokens == 0 && task.TokensUsed > 0 {
+			result.Tokens = task.TokensUsed
+		}
+		if len(rounds) == 0 && task.RoundsUsed > 0 {
+			present := task.TokensUsed > 0
+			rounds = append(rounds, harness.RoundRecord{
+				Round: task.RoundsUsed, StartedAt: started, Duration: time.Since(started),
+				Resp: &mcp.LLMResponse{Content: content, Usage: &mcp.UsageDetail{
+					Present: present, TotalTokens: task.TokensUsed,
+				}},
+			})
+		}
 	}
 	if cfg.OnRound != nil {
-		cfg.OnRound(harness.RoundRecord{
-			Round: 1, StartedAt: started, Duration: time.Since(started),
-			Resp: &mcp.LLMResponse{
-				Content: content, RequestID: usage.requestID, FinishReason: usage.finishReason,
-				Usage: &mcp.UsageDetail{
-					Present: usage.present, PromptTokens: usage.promptTokens,
-					CompletionTokens: usage.completionTokens, TotalTokens: usage.totalTokens,
-					ReasoningTokens: usage.reasoningTokens, CachedTokens: usage.cachedTokens,
-				},
-			},
-		})
+		for _, round := range rounds {
+			if round.Resp != nil {
+				round.Resp.Content = content
+			}
+			cfg.OnRound(round)
+		}
 	}
 	return result, nil
+}
+
+func trimBudgetPrefix(reason string) string {
+	const prefix = "budget_exhausted:"
+	if len(reason) >= len(prefix) && reason[:len(prefix)] == prefix {
+		return reason[len(prefix):]
+	}
+	return reason
+}
+
+// ackHarnessSummary confirms durable Harness events only after the backend
+// decision record has been saved. Terminal content stays replayable if the API
+// disappears before this point.
+func (at *AutoTrader) ackHarnessSummary(summary *store.HarnessRunSummary) {
+	if at == nil || at.harnessClient == nil || summary == nil {
+		return
+	}
+	ack := func(taskID string, seq int64) {
+		if taskID == "" || seq <= 0 {
+			return
+		}
+		seqs := make([]int64, seq)
+		for i := range seqs {
+			seqs[i] = int64(i + 1)
+		}
+		if _, err := at.harnessClient.AckEvents(context.Background(), taskID, 1, seqs); err != nil {
+			at.logWarnf("⚠️ Failed to acknowledge Harness task %s: %v", taskID, err)
+		}
+	}
+	ack(summary.TaskID, summary.OfflineSeq)
+	ack(summary.RepairTaskID, summary.RepairOfflineSeq)
 }

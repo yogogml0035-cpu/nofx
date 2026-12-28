@@ -480,7 +480,7 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		Payload: mustJSON(map[string]any{
 			"call_id": req.CallID, "name": req.Name, "args": string(req.Params),
 			"state": string(ToolCallCompleted), "ok": result.OK,
-			"result": capToolResult(string(result.Payload), maxToolResultBytes),
+			"result":      capToolResult(string(result.Payload), maxToolResultBytes),
 			"duration_ms": time.Since(started).Milliseconds(),
 		}),
 	})
@@ -563,6 +563,7 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	}
 	for {
 		callCtx, cancel := s.callContext(ctx, task)
+		callCtx = withModelTrace(callCtx, req.TaskID, req.Attempt, req.StepNo)
 		clone := *req.Request
 		clone.Ctx = callCtx
 		clone.MaxTokens = &approvedTokens

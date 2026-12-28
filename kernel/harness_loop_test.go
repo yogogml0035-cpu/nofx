@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/harness"
 	"nofx/market"
 	"nofx/mcp"
 	"nofx/store"
@@ -20,10 +22,14 @@ type harnessFakeClient struct {
 	requests []*mcp.Request
 }
 
-func (c *harnessFakeClient) SetAPIKey(string, string, string)                {}
-func (c *harnessFakeClient) SetTimeout(time.Duration)                        {}
-func (c *harnessFakeClient) CallWithMessages(string, string) (string, error) { return "", fmt.Errorf("unexpected CallWithMessages") }
-func (c *harnessFakeClient) CallWithRequest(*mcp.Request) (string, error)    { return "", fmt.Errorf("unexpected CallWithRequest") }
+func (c *harnessFakeClient) SetAPIKey(string, string, string) {}
+func (c *harnessFakeClient) SetTimeout(time.Duration)         {}
+func (c *harnessFakeClient) CallWithMessages(string, string) (string, error) {
+	return "", fmt.Errorf("unexpected CallWithMessages")
+}
+func (c *harnessFakeClient) CallWithRequest(*mcp.Request) (string, error) {
+	return "", fmt.Errorf("unexpected CallWithRequest")
+}
 func (c *harnessFakeClient) CallWithRequestStream(*mcp.Request, func(string)) (string, error) {
 	return "", fmt.Errorf("unexpected CallWithRequestStream")
 }
@@ -118,6 +124,30 @@ func TestRunDecisionHarnessOneRoundWait(t *testing.T) {
 	assert.Empty(t, got.ToolTrace)
 	assert.Empty(t, got.Decisions)
 	assert.Equal(t, len(got.UserPrompt), got.HarnessSummary.CompactInputChars)
+}
+
+// AC-07: the loop deadline includes preparation time. A cycle that spent 150
+// seconds collecting data has only the remaining 30 seconds, not a fresh 180.
+func TestRunDecisionHarnessDeadlineIsAnchoredAtPreparation(t *testing.T) {
+	ctx, engine, _ := harnessTestFixture()
+	started := time.Now().Add(-150 * time.Second)
+	ctx.DecisionStartedAt = started
+	var got harness.LoopConfig
+	loop := DecisionLoop{
+		Remote: true,
+		Run: func(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
+			got = cfg
+			return harness.LoopResult{FinalContent: "<decision>[]</decision>"}, nil
+		},
+	}
+	gotDecision, err := RunDecisionHarnessWithLoop(ctx, &harnessFakeClient{}, engine, "balanced",
+		DefaultHarnessBudget(), loop)
+	require.NoError(t, err)
+	require.NotNil(t, gotDecision)
+	require.False(t, got.Deadline.IsZero(), "the loop must receive the absolute cycle deadline")
+	assert.WithinDuration(t, started.Add(DefaultHarnessWallTimeout), got.Deadline, 2*time.Second)
+	assert.Less(t, time.Until(got.Deadline), 35*time.Second,
+		"preparation time must reduce the remaining model budget")
 }
 
 func TestRunDecisionHarnessMultiStepReadOnlyToolLoopAndMemory(t *testing.T) {

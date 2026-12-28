@@ -49,8 +49,8 @@ func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
 	}
 	opts := model.ClientOptions()
 	// AC-06: a normal-trading model request must not be re-paid by the
-// transport after the upstream accepted it. The bounded retry belongs to the
-// Harness step marker, which refuses to redo an accepted step.
+	// transport after the upstream accepted it. The bounded retry belongs to the
+	// Harness step marker, which refuses to redo an accepted step.
 	opts = append(opts, mcp.WithMaxRetries(1))
 	client := mcp.NewAIClientByProvider(provider, opts...)
 	if client == nil {
@@ -638,16 +638,16 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	return at, nil
 }
 
-// decisionLoop returns the configured Harness loop. A bare AutoTrader built by
-// a test has none and falls back to the in-process bounded loop.
+// decisionLoop returns the configured Harness loop. Normal trading fails
+// closed when the independent Harness is unavailable.
 func (at *AutoTrader) decisionLoop() kernel.DecisionLoop {
 	if at == nil {
-		return kernel.InProcessDecisionLoop()
+		return unavailableTraderDecisionLoop()
 	}
 	at.harnessMu.RLock()
 	defer at.harnessMu.RUnlock()
 	if at.harnessLoop.Run == nil {
-		return kernel.InProcessDecisionLoop()
+		return unavailableTraderDecisionLoop()
 	}
 	return at.harnessLoop
 }

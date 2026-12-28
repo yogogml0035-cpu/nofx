@@ -141,6 +141,7 @@ func TestNewAutoTraderSpeaksTheConfiguredProtocol(t *testing.T) {
 			}, nil, "user-1")
 			require.NoError(t, err)
 			require.Equal(t, tc.protocol, at.AIProtocol())
+			at.harnessLoop = kernel.InProcessDecisionLoop()
 			at.cycleNumber++ // one cycle per subtest, so the schedule key differs
 
 			useUpstream(t, at, srv)
@@ -170,6 +171,7 @@ func TestReloadAIModelSwitchesTheWireProtocol(t *testing.T) {
 		),
 		strategyEngine: kernel.NewStrategyEngine(&cfg),
 	}
+	at.harnessLoop = kernel.InProcessDecisionLoop()
 	useUpstream(t, at, srv)
 	_, err := requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)
@@ -183,6 +185,7 @@ func TestReloadAIModelSwitchesTheWireProtocol(t *testing.T) {
 	}
 	require.NoError(t, at.ReloadAIModel(model))
 	require.Equal(t, mcp.APIProtocolOpenAIResponses, at.AIProtocol())
+	at.harnessLoop = kernel.InProcessDecisionLoop()
 
 	useUpstream(t, at, srv)
 	_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")

@@ -153,7 +153,7 @@ func (s *Store) Path() string { return s.path }
 func ensureTaskColumns(db *sql.DB) error {
 	rows, err := db.Query(`PRAGMA table_info(tasks)`)
 	if err != nil {
-	return fmt.Errorf("harness: inspect tasks schema: %w", err)
+		return fmt.Errorf("harness: inspect tasks schema: %w", err)
 	}
 	defer rows.Close()
 	have := map[string]bool{}

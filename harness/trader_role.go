@@ -48,6 +48,7 @@ type TraderTaskInput struct {
 	CycleKey            string        `json:"cycle_key"`
 	RunID               int64         `json:"run_id"`
 	CycleNumber         int           `json:"cycle_number"`
+	ModelRevision       string        `json:"model_revision,omitempty"`
 	PromptInputTokens   int           `json:"prompt_input_tokens"`
 	PromptOutputBudget  int           `json:"prompt_output_budget"`
 	PromptContextWindow int           `json:"prompt_context_window"`
@@ -88,4 +89,10 @@ func TraderTaskDigest(input TraderTaskInput) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// TraderRepairTaskID is a deterministic continuation of one cycle. It is not
+// a second scheduled cycle; it shares the main task's cycle key and deadline.
+func TraderRepairTaskID(cycleTaskID string, repair int) string {
+	return fmt.Sprintf("%s:repair:%d", cycleTaskID, repair)
 }

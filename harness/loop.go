@@ -28,7 +28,10 @@ type ToolTrace struct {
 
 // LoopConfig wires one bounded model/tool loop.
 type LoopConfig struct {
-	Budget     Budget
+	Budget Budget
+	// Deadline is the absolute end of the cycle. When set, it includes time
+	// already spent preparing the input before this loop was submitted.
+	Deadline   time.Time
 	Messages   []mcp.Message
 	Tools      []mcp.Tool
 	ToolChoice string
@@ -75,6 +78,9 @@ type LoopResult struct {
 	UpstreamAccepts int
 	TaskDeadline    time.Time
 	TaskCompletedAt time.Time
+	// OfflineSeq is the last durable Harness event sequence delivered for this
+	// task. The terminal event carries the final content.
+	OfflineSeq int64
 }
 
 // ToolResultCache is the per-loop tool result cache.

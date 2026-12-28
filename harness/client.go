@@ -157,9 +157,13 @@ func decodeErrorEnvelope(payload json.RawMessage) error {
 	if err := json.Unmarshal(payload, &payloadErr); err != nil {
 		return err
 	}
-	return &ProtocolError{
+	err := &ProtocolError{
 		Code: payloadErr.Code, Message: payloadErr.Message, Recoverable: payloadErr.Recoverable,
 	}
+	if payloadErr.Code == "TASK_NOT_FOUND" {
+		err.Err = ErrTaskNotFound
+	}
+	return err
 }
 
 var _ BackendClient = (*Client)(nil)

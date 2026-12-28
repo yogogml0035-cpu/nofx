@@ -284,6 +284,10 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 type DecisionLoop struct {
 	Run    func(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error)
 	Repair func(ctx context.Context, client mcp.AIClient, messages []mcp.Message, tools []mcp.Tool) (*mcp.LLMResponse, error)
+	// Remote means the loop runs in the independent Harness process. Its
+	// usage evidence comes from the durable loop result, never from the local
+	// backend model client.
+	Remote bool
 }
 
 // InProcessDecisionLoop is the default bounded loop used by the kernel tests
@@ -390,7 +394,11 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 	}
 
 	loopStart := time.Now()
-	wallCtx, cancel := context.WithTimeout(context.Background(), budget.WallTimeout)
+	deadline := loopStart.Add(budget.WallTimeout)
+	if !ctx.DecisionStartedAt.IsZero() {
+		deadline = ctx.DecisionStartedAt.Add(budget.WallTimeout)
+	}
+	wallCtx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 
 	usage := &ModelUsage{
@@ -448,12 +456,13 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 			MaxTotalTokens: effectiveMaxTotalTokens,
 			WallTimeout:    budget.WallTimeout,
 		},
-		Messages:   messages,
-		Tools:      toolDefs,
-		ToolChoice: "auto",
-		Caller:     mcpClient,
+		Deadline:     deadline,
+		Messages:     messages,
+		Tools:        toolDefs,
+		ToolChoice:   "auto",
+		Caller:       mcpClient,
 		OutputBudget: promptBudget.OutputBudget,
-		Summarize:  summarizeToolOutput,
+		Summarize:    summarizeToolOutput,
 		ExecuteTool: func(ctx context.Context, round int, call mcp.ToolCall) (string, harness.ToolTrace) {
 			payload, entry := registry.Execute(ctx, round, call)
 			return payload, harness.ToolTrace{
@@ -490,6 +499,8 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 	summary.CycleKey = loopResult.CycleKey
 	summary.TaskDeadline = loopResult.TaskDeadline
 	summary.TaskCompletedAt = loopResult.TaskCompletedAt
+	summary.UpstreamAccepts = loopResult.UpstreamAccepts
+	summary.OfflineSeq = loopResult.OfflineSeq
 
 	if loopResult.CallErr != nil {
 		callErr := loopResult.CallErr
@@ -552,7 +563,7 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 		summary.Rounds < budget.MaxRounds &&
 		budgetEstimateTokens < effectiveMaxTotalTokens &&
 		wallCtx.Err() == nil &&
-		time.Until(loopStart.Add(budget.WallTimeout)) > 10*time.Second {
+		time.Until(deadline) > 10*time.Second {
 		repairUsed = true
 		logger.Warnf("⚠️ Decision JSON malformed (%v); issuing 1 bounded format-repair turn", parseErr)
 		repairMessages := append(messages,
@@ -599,7 +610,7 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 		summary.Rounds < budget.MaxRounds &&
 		budgetEstimateTokens < effectiveMaxTotalTokens &&
 		wallCtx.Err() == nil &&
-		time.Until(loopStart.Add(budget.WallTimeout)) > 10*time.Second {
+		time.Until(deadline) > 10*time.Second {
 		hint := buildSemanticRepairPrompt(decision.Rejected, sizing)
 		logger.Warnf("⚠️ All %d decision(s) failed deterministic validation; issuing 1 bounded semantic self-correction turn", len(decision.Rejected))
 		repairMessages := append(messages,

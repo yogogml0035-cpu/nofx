@@ -66,8 +66,8 @@ type Task struct {
 	// accepted (a completed step). An unknown acceptance is not counted here;
 	// its step stays unknown and is never retried automatically.
 	UpstreamAccepts int
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // closed reports whether the task accepts no further model step or tool

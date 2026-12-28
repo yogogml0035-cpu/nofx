@@ -18,23 +18,29 @@ import (
 )
 
 type fakeHarnessSubmitter struct {
-	accepted       harness.AcceptRequest
-	events         []harness.Event
-	acked          [][]int64
-	status         harness.Task
+	accepted        harness.AcceptRequest
+	events          []harness.Event
+	acked           [][]int64
+	status          harness.Task
 	submitDuplicate bool
+	taskExists      bool
+	submitCalls     int
+	statusErr       error
 }
 
 // AC-13: the normal trader keeps no embedded model loop. The only model
 // boundary is the kernel.DecisionLoop that submits a Harness task.
 func TestNormalTraderHasNoEmbeddedModelLoop(t *testing.T) {
-	for _, file := range []string{"auto_trader_loop.go", "auto_trader_decision.go"} {
+	for _, file := range []string{"auto_trader.go", "auto_trader_loop.go", "auto_trader_decision.go", "auto_trader_harness.go"} {
 		src, err := os.ReadFile(file)
 		require.NoError(t, err)
 		text := string(src)
 		assert.NotContains(t, text, "harness.RunLoop", file)
 		assert.NotContains(t, text, "GetFullDecisionWithStrategy", file)
 		assert.NotContains(t, text, "kernel.RunDecisionHarness(", file)
+		assert.NotContains(t, text, "kernel.InProcessDecisionLoop(", file)
+		assert.NotContains(t, text, "localHarnessClient", file)
+		assert.NotContains(t, text, "traderModelCaller", file)
 		if file == "auto_trader_loop.go" {
 			assert.Contains(t, text, "RunDecisionHarnessWithLoop", file)
 		}
@@ -94,13 +100,13 @@ func TestHarnessTaskBindingsAreIsolatedPerTrader(t *testing.T) {
 	var calls []string
 	registerHarnessBinding(task1, &harnessTaskBinding{trader: at1, deadline: time.Now().Add(time.Hour), config: harness.LoopConfig{
 		ExecuteTool: func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace) {
-			calls = append(calls, "at1:"+ "get_market_price")
+			calls = append(calls, "at1:"+"get_market_price")
 			return `{"trader":"at1"}`, harness.ToolTrace{}
 		},
 	}})
 	registerHarnessBinding(task2, &harnessTaskBinding{trader: at2, deadline: time.Now().Add(time.Hour), config: harness.LoopConfig{
 		ExecuteTool: func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace) {
-			calls = append(calls, "at2:"+ "get_market_price")
+			calls = append(calls, "at2:"+"get_market_price")
 			return `{"trader":"at2"}`, harness.ToolTrace{}
 		},
 	}})
@@ -127,10 +133,18 @@ func TestHarnessTaskBindingsAreIsolatedPerTrader(t *testing.T) {
 
 func (f *fakeHarnessSubmitter) SubmitTask(_ context.Context, req harness.AcceptRequest) (harness.Acceptance, error) {
 	f.accepted = req
+	f.submitCalls++
+	f.taskExists = true
 	return harness.Acceptance{Task: harness.Task{ID: req.TaskID, Attempt: req.Attempt}, Duplicate: f.submitDuplicate}, nil
 }
 
 func (f *fakeHarnessSubmitter) TaskStatus(context.Context, string) (harness.Task, error) {
+	if !f.taskExists {
+		return harness.Task{}, harness.ErrTaskNotFound
+	}
+	if f.statusErr != nil {
+		return harness.Task{}, f.statusErr
+	}
 	return f.status, nil
 }
 
@@ -182,8 +196,8 @@ func TestTraderHarnessLoopSubmitsOneTaskAndReadsTheResult(t *testing.T) {
 	assert.Equal(t, harness.ProtocolVersion, fake.accepted.ProtocolVersion)
 	assert.Equal(t, "conn-1", res.ConnectionID)
 	assert.Equal(t, 1, res.UpstreamAccepts)
-	require.Len(t, fake.acked, 1)
-	assert.Equal(t, []int64{1, 2}, fake.acked[0])
+	assert.Equal(t, int64(2), res.OfflineSeq)
+	assert.Empty(t, fake.acked, "events stay durable until the backend saves the decision")
 
 	// AC-12: the actual input audit carries the strategy version, model
 	// revision, task, connection and run batch.
@@ -211,7 +225,8 @@ func TestTraderHarnessLoopDuplicateConsumedResultDoesNotPayAgain(t *testing.T) {
 	at.id = "trader-1"
 	at.runID.Store(7)
 	fake := &fakeHarnessSubmitter{
-		status: harness.Task{ID: harness.TraderTaskID("trader-1", 7, 1), TerminalState: harness.TaskCompleted},
+		taskExists: true,
+		status:     harness.Task{ID: harness.TraderTaskID("trader-1", 7, 1), TerminalState: harness.TaskCompleted},
 	}
 	loop := &traderDecisionLoop{at: at, client: fake}
 	fake.submitDuplicate = true
@@ -221,4 +236,62 @@ func TestTraderHarnessLoopDuplicateConsumedResultDoesNotPayAgain(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "cycle_already_processed", res.BudgetStopReason)
 	assert.Empty(t, res.FinalContent)
+	assert.Zero(t, fake.submitCalls, "an already accepted task is queried before any submission")
+}
+
+// AC-05: a result completed before the deadline remains deliverable after the
+// deadline and after the backend reconnects. The existing task is read by its
+// original task/run/cycle identity; it is never submitted again.
+func TestTraderHarnessLoopResumesExistingTaskAfterDeadlineWithoutSubmit(t *testing.T) {
+	at := newOwnershipTrader(&ownershipStub{})
+	at.id = "trader-1"
+	at.runID.Store(7)
+	at.cycleNumber = 2
+	taskID := harness.TraderTaskID("trader-1", 7, 3)
+	deadline := time.Now().Add(20 * time.Millisecond)
+	fake := &fakeHarnessSubmitter{
+		taskExists: true,
+		status: harness.Task{
+			ID: taskID, Attempt: 1, Deadline: deadline,
+			TerminalState: harness.TaskCompleted, TerminalCommitted: deadline.Add(-5 * time.Millisecond),
+			ConnectionID: "conn-original", UpstreamAccepts: 1, RoundsUsed: 1, TokensUsed: 110,
+		},
+		events: []harness.Event{
+			{Seq: 1, Type: "usage", Payload: json.RawMessage(`{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}`)},
+			{Seq: 2, Type: harness.EventTerminal, Payload: json.RawMessage(`{"state":"completed","content":"<decision>[]</decision>"}`)},
+		},
+	}
+	time.Sleep(40 * time.Millisecond)
+	loop := &traderDecisionLoop{at: at, client: fake}
+	res, err := loop.Run(context.Background(), harness.LoopConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze")}, Budget: harness.RoleTraderBudget(),
+	})
+	require.NoError(t, err)
+	assert.Zero(t, fake.submitCalls, "recovery must not submit a second paid task")
+	assert.Equal(t, "<decision>[]</decision>", res.FinalContent)
+	assert.Equal(t, "conn-original", res.ConnectionID)
+	assert.Equal(t, 1, res.UpstreamAccepts)
+	assert.Equal(t, int64(2), res.OfflineSeq)
+	assert.Empty(t, fake.acked, "the terminal event stays pending until durable backend save")
+}
+
+// AC-07: a preparation deadline already elapsed before submission refuses the
+// paid call instead of granting a fresh 180-second window.
+func TestTraderHarnessLoopRefusesExpiredPreparationDeadline(t *testing.T) {
+	at := newOwnershipTrader(&ownershipStub{})
+	at.id = "trader-deadline"
+	at.runID.Store(9)
+	fake := &fakeHarnessSubmitter{
+		events: []harness.Event{{Seq: 1, Type: harness.EventTerminal, Payload: json.RawMessage(`{"state":"completed","content":"<decision>[]</decision>"}`)}},
+	}
+	loop := &traderDecisionLoop{at: at, client: fake}
+	res, err := loop.Run(context.Background(), harness.LoopConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze")},
+		Budget:   harness.RoleTraderBudget(),
+		Deadline: time.Now().Add(-time.Second),
+	})
+	require.NoError(t, err)
+	assert.True(t, res.WallTimedOut)
+	assert.Equal(t, "wall_timeout", res.BudgetStopReason)
+	assert.Zero(t, fake.submitCalls, "an expired preparation must not reach the Harness")
 }

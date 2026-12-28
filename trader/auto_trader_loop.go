@@ -7,8 +7,8 @@ import (
 	"nofx/harness"
 	"nofx/kernel"
 	"nofx/logger"
-	"nofx/mcp"
 	"nofx/market"
+	"nofx/mcp"
 	"nofx/store"
 	"nofx/trader/types"
 	"strings"
@@ -20,7 +20,7 @@ var (
 	requestFullDecision = func(at *AutoTrader, ctx *kernel.Context, client mcp.AIClient, engine *kernel.StrategyEngine, variant string) (*kernel.FullDecision, error) {
 		return kernel.RunDecisionHarnessWithLoop(ctx, client, engine, variant, kernel.DefaultHarnessBudget(), at.decisionLoop())
 	}
-	decisionSavedHook   func(at *AutoTrader, record *store.DecisionRecord)
+	decisionSavedHook func(at *AutoTrader, record *store.DecisionRecord)
 )
 
 func (at *AutoTrader) runCycle() error {
@@ -223,6 +223,8 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 		record.ExecutionLog = append(record.ExecutionLog, "AI call skipped: "+aiDecision.SkippedReason)
 		if saveErr := at.saveDecision(record); saveErr != nil {
 			at.logWarnf("⚠ Failed to save decision record: %v", saveErr)
+		} else {
+			at.ackHarnessSummary(record.HarnessSummary)
 		}
 		at.noteRejectedDecisions(nil)
 		return nil
@@ -303,6 +305,7 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 		if saveErr := at.saveDecision(record); saveErr != nil {
 			at.logWarnf("⚠ Failed to save decision record: %v", saveErr)
 		} else {
+			at.ackHarnessSummary(record.HarnessSummary)
 			at.persistModelUsage(record, aiDecision)
 			at.recordAICharge(record.ID)
 		}
@@ -335,8 +338,8 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	}
 
 	// AC-04/AC-09: a late or stale proposal is rejected before any write, and
-// a cycle without a valid proposal records the wait reason instead of paying
-// for another model call.
+	// a cycle without a valid proposal records the wait reason instead of paying
+	// for another model call.
 	if reason := at.revalidateHarnessDecision(aiDecision); reason != "" {
 		at.logWarnf("🚫 Proposal rejected before execution: %s", reason)
 		record.ExecutionLog = append(record.ExecutionLog, "LATE PROPOSAL REJECTED: "+reason)
@@ -501,6 +504,7 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	if err := at.saveDecision(record); err != nil {
 		at.logWarnf("⚠ Failed to save decision record: %v", err)
 	} else {
+		at.ackHarnessSummary(record.HarnessSummary)
 		at.persistDecisionAttribution(record, ctx)
 		at.persistModelUsage(record, aiDecision)
 		at.recordAICharge(record.ID)
@@ -1063,12 +1067,13 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	callCount := at.callCount
 	at.statusMu.RUnlock()
 	ctx := &kernel.Context{
-		CurrentTime:     time.UnixMilli(snapshotMs).UTC().Format("2006-01-02 15:04:05 UTC"),
-		RuntimeMinutes:  int(time.Since(startTime).Minutes()),
-		CallCount:       callCount,
-		BTCETHLeverage:  btcEthLeverage,
-		AltcoinLeverage: altcoinLeverage,
-		IsCrossMargin:   at.config.IsCrossMargin,
+		CurrentTime:       time.UnixMilli(snapshotMs).UTC().Format("2006-01-02 15:04:05 UTC"),
+		DecisionStartedAt: time.UnixMilli(snapshotMs).UTC(),
+		RuntimeMinutes:    int(time.Since(startTime).Minutes()),
+		CallCount:         callCount,
+		BTCETHLeverage:    btcEthLeverage,
+		AltcoinLeverage:   altcoinLeverage,
+		IsCrossMargin:     at.config.IsCrossMargin,
 		Account: kernel.AccountInfo{
 			Principal:        principal,
 			TotalEquity:      totalEquity,

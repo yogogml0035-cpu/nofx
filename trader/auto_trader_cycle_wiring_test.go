@@ -19,6 +19,40 @@ import (
 	"nofx/trader/types"
 )
 
+// AC-05/AC-15: the backend confirms durable Harness events only after the
+// decision record is saved, and the saved record exposes the cross-ticket
+// task, connection, accept and offline sequence fields.
+func TestRunCycleAcksHarnessEventsOnlyAfterSavingDecision(t *testing.T) {
+	stub := &ownershipStub{}
+	at := newOwnershipTrader(stub)
+	at.id = "trader-ack"
+	at.SetRunBatch(7)
+	at.cycleNumber = 2
+	fake := &fakeHarnessSubmitter{}
+	at.harnessClient = fake
+	taskID := harness.TraderTaskID("trader-ack", 7, 3)
+	decision := &kernel.FullDecision{
+		Decisions:  []kernel.Decision{{Symbol: "BTCUSDT", Action: "wait", Reasoning: "no setup"}},
+		ModelUsage: &kernel.ModelUsage{Attempts: 1, UsagePresent: true, TotalTokens: 120},
+		HarnessSummary: &store.HarnessRunSummary{
+			TaskID: taskID, ConnectionID: "conn-original", CycleKey: taskID,
+			TaskDeadline: time.Now().Add(time.Minute), TaskCompletedAt: time.Now(),
+			UpstreamAccepts: 1, OfflineSeq: 3, DecisionKind: "wait",
+		},
+	}
+	_, saved := withDecisionSeam(t, decision)
+
+	require.NoError(t, at.runCycle())
+	require.NotNil(t, *saved)
+	require.Len(t, fake.acked, 1, "the saved backend result must acknowledge the harness events")
+	assert.Equal(t, []int64{1, 2, 3}, fake.acked[0])
+	sum := (*saved).HarnessSummary
+	require.NotNil(t, sum)
+	assert.Equal(t, "conn-original", sum.ConnectionID)
+	assert.Equal(t, 1, sum.UpstreamAccepts)
+	assert.Equal(t, int64(3), sum.OfflineSeq)
+}
+
 // withDecisionSeam 替换决策入口与保存钩子，返回调用次数与最后一次决策记录
 func withDecisionSeam(t *testing.T, decision *kernel.FullDecision) (*int, **store.DecisionRecord) {
 	t.Helper()
@@ -57,8 +91,8 @@ func TestRunCycleRejectsLateOrStaleProposalBeforeExecution(t *testing.T) {
 		{
 			name: "completed after deadline",
 			summary: &store.HarnessRunSummary{
-				CycleKey:       harness.TraderTaskID("trader-1", 0, 1),
-				TaskDeadline:   time.Now().Add(-time.Minute),
+				CycleKey:        harness.TraderTaskID("trader-1", 0, 1),
+				TaskDeadline:    time.Now().Add(-time.Minute),
 				TaskCompletedAt: time.Now().Add(-time.Second),
 			},
 			want: "LATE PROPOSAL REJECTED: proposal completed after the cycle deadline",
