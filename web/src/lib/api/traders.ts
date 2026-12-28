@@ -17,6 +17,8 @@ import type {
   StopTraderResponse,
   ResponsibilityReport,
   StopContractErrorInfo,
+  ClosePositionRequest,
+  ClosePositionResponse,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
 import { ApiError } from '../httpClient'
@@ -368,12 +370,11 @@ export const traderApi = {
 
   async closePosition(
     traderId: string,
-    symbol: string,
-    side: string
-  ): Promise<{ message: string }> {
-    const result = await httpClient.post<{ message: string }>(
+    request: ClosePositionRequest
+  ): Promise<ClosePositionResponse> {
+    const result = await httpClient.post<ClosePositionResponse>(
       `${API_BASE}/traders/${traderId}/close-position`,
-      { symbol, side }
+      request
     )
     if (!result.success) throw new Error('Failed to close position')
     return result.data!

@@ -96,6 +96,7 @@ const startContext: StartContextResponse = {
   positions: [
     {
       lifecycle_id: 'lc-btc',
+      revision: 1,
       symbol: 'BTCUSDT',
       contract: 'BTCUSDT',
       side: 'long',
@@ -137,6 +138,7 @@ const startContext: StartContextResponse = {
     },
     {
       lifecycle_id: 'lc-sol',
+      revision: 2,
       symbol: 'SOLUSDT',
       contract: 'SOLUSDT',
       side: 'long',
@@ -166,6 +168,7 @@ const startContext: StartContextResponse = {
     },
     {
       lifecycle_id: 'lc-avax',
+      revision: 1,
       symbol: 'AVAXUSDT',
       contract: 'AVAXUSDT',
       side: 'long',
@@ -398,5 +401,37 @@ describe('WorkspacePositionsTab lifecycle badges and actions', () => {
     )
     await waitFor(() => expect(onRefreshStartContext).toHaveBeenCalledTimes(1))
     expect(h.toastError).toHaveBeenCalled()
+  })
+
+  it('AC-10: closes through the reviewed account, lifecycle, revision, quantity and request id', async () => {
+    vi.mocked(api.closePosition).mockResolvedValue({ message: 'closed' })
+
+    renderTab()
+
+    fireEvent.click(screen.getAllByRole('button', { name: '平仓' })[0])
+    fireEvent.click(await screen.findByRole('button', { name: '确认' }))
+
+    await waitFor(() => expect(api.closePosition).toHaveBeenCalledTimes(1))
+    expect(api.closePosition).toHaveBeenCalledWith('tr-1', {
+      account_key: 'gate:9001',
+      lifecycle_id: 'lc-btc',
+      lifecycle_revision: 1,
+      quantity: 0.25,
+      request_id: expect.stringMatching(/^close-/),
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+    })
+  })
+
+  it('AC-10: a position without a reviewed lifecycle sends nothing and asks for a refresh', async () => {
+    renderTab({ startContext: { ...startContext, positions: [] } })
+
+    fireEvent.click(screen.getAllByRole('button', { name: '平仓' })[0])
+
+    await waitFor(() =>
+      expect(h.toastError).toHaveBeenCalledWith('仓位已变化，请刷新持仓后重试')
+    )
+    expect(screen.queryByText('确认平仓')).toBeNull()
+    expect(api.closePosition).not.toHaveBeenCalled()
   })
 })
