@@ -76,17 +76,25 @@ func buildServer(
 	if maxAttempts <= 0 {
 		maxAttempts = 2
 	}
+	credentials := harness.CredentialProvider(backend)
+	if iso := isoCredentialProviderFromEnv(); iso != nil {
+		credentials = iso
+	}
 	svc, err := harness.NewService(harness.ServiceConfig{
 		Store:           st,
 		Backend:         backend,
-		Credentials:     backend,
+		Credentials:     credentials,
 		MaxStepAttempts: maxAttempts,
 		NewCaller: func(cred harness.Credential, budget harness.Budget) (harness.ModelCaller, error) {
 			output := budget.MaxTotalTokens
 			if budget.OutputBudget > 0 {
 				output = budget.OutputBudget
 			}
-			return harness.NewMCPModelCaller(cred, mcp.WithMaxTokens(output))
+			opts := []mcp.ClientOption{mcp.WithMaxTokens(output)}
+			if client := isoHTTPClient(); client != nil {
+				opts = append(opts, mcp.WithHTTPClient(client))
+			}
+			return harness.NewMCPModelCaller(cred, opts...)
 		},
 	})
 	if err != nil {
