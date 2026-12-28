@@ -356,6 +356,14 @@ func TestDetachedKeeperSurfacedInWorkspaceSummaryAndStoppedByStopAll(t *testing.
 	env := newAuthorityEnv(t)
 	tm := NewTraderManager()
 	restoredRunner(t, env, tm, "trader-dk", 58000930)
+	t.Cleanup(func() { tm.StopAll() })
+	// Seed an own open position so the protection monitor treats the stub's
+	// BTC_USDT long position as attributed to trader-dk.
+	require.NoError(t, env.st.GormDB().Create(&store.TraderPosition{
+		TraderID: "trader-dk", ExchangeType: "gate", Symbol: "BTCUSDT", Side: "LONG",
+		Quantity: 1, EntryPrice: 50000, Leverage: 3, Status: store.PositionStatusOpen,
+		EntryTime: time.Now().UTC().UnixMilli(), CreatedAt: time.Now().UTC().UnixMilli(),
+	}).Error)
 	stub := &keeperCriticalStub{}
 	tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) { return stub, nil })
 	prev := trader.StopKeeperSyncInterval
