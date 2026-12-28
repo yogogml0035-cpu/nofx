@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -126,4 +127,108 @@ func TestGridSecondFillProtectionCheckUsesFreshNetPosition(t *testing.T) {
 	clearCalls := stub.clearCalls
 	stub.cacheMu.Unlock()
 	assert.Positive(t, clearCalls)
+}
+
+func TestGridCancelFailedLateFillReconcilesAndRemainsInStopScope(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.gridState.Levels = append(at.gridState.Levels, kernel.GridLevelInfo{
+		Index: 1, Price: 110, Side: "sell", State: "empty", AllocatedUSD: 100,
+	})
+
+	stub.autoPartialFilled = 4
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	stub.autoPartialFilled = 0
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_sell_limit", LevelIndex: 1,
+	}))
+	require.Len(t, stub.orders, 2)
+	partialID := stub.orders[0].OrderID
+	failedID := stub.orders[1].OrderID
+
+	stub.mu.Lock()
+	stub.orders = append(stub.orders, &gridOrderState{
+		OrderID: "manual-stop", Symbol: "DOGEUSDT", Side: "BUY",
+		Price: 100, Quantity: 2, Remaining: 2, Status: "NEW",
+	})
+	stub.cancelErrors = map[string]error{
+		failedID: errors.New("exchange rejected cancel"),
+	}
+	stub.mu.Unlock()
+
+	_, _, err := st.StopOperation().GetOrCreate(&store.StopOperation{
+		ID: "op-grid-late-fill", UserID: "user-grid", TraderID: "grid-1",
+		AccountKey: "acct-grid", RunID: 7, Status: store.StopOperationSucceeded,
+	})
+	require.NoError(t, err)
+
+	result, err := at.CancelGridForStop("op-grid-late-fill")
+	require.Error(t, err)
+	statusByOrder := map[string]string{}
+	for _, item := range result.CancelItems {
+		statusByOrder[item.OrderID] = item.Status
+	}
+	assert.Equal(t, store.GridCancelStatusCancelled, statusByOrder[partialID])
+	assert.Equal(t, store.GridCancelStatusFailed, statusByOrder[failedID])
+	assert.NotContains(t, result.CancelOwnUnfilledRiskIncreasingOrderIDs, "manual-stop")
+	assert.Equal(t, "NEW", stub.orders[2].Status)
+
+	execNs := time.Now().UnixNano()
+	stub.mu.Lock()
+	late := stub.orders[1]
+	late.Status = "FILLED"
+	late.Filled = late.Quantity
+	late.Remaining = 0
+	late.Fee = -0.01 * late.Quantity
+	late.Fills = []map[string]interface{}{{
+		"tradeId": "late-fill", "price": late.Price, "quantity": late.Filled,
+		"rawQuantity": "9", "rawPrice": "110", "fee": late.Fee, "rawFee": "-0.09",
+		"feeSign": -1, "execTimeNs": execNs, "role": "maker",
+	}}
+	stub.positionQuantity = 5
+	stub.positionEntry = 110
+	stub.positionSide = "short"
+	stub.mu.Unlock()
+
+	var before int64
+	require.NoError(t, st.GormDB().Model(&store.TraderFill{}).
+		Where("exchange_order_id = ?", failedID).Count(&before).Error)
+	assert.Zero(t, before)
+	assert.Contains(t, at.GridStopScope().CancelOwnUnfilledRiskIncreasingOrderIDs, failedID,
+		"cancel_failed must stay in scope while its real outcome is unresolved")
+
+	at.syncGridState()
+
+	var after int64
+	require.NoError(t, st.GormDB().Model(&store.TraderFill{}).
+		Where("exchange_order_id = ?", failedID).Count(&after).Error)
+	assert.Greater(t, after, int64(0),
+		"a failed cancel that later fills must reconcile into the ledger exactly once")
+
+	scope := at.GridStopScope()
+	require.Contains(t, scope.CancelOwnUnfilledRiskIncreasingOrderIDs, failedID,
+		"the stop scope must keep reporting the late-filled order honestly")
+	var failedItem *store.GridCancelItem
+	for i := range scope.CancelItems {
+		if scope.CancelItems[i].OrderID == failedID {
+			failedItem = &scope.CancelItems[i]
+		}
+	}
+	require.NotNil(t, failedItem)
+	assert.Equal(t, store.GridIssueOrderStatusFilled, failedItem.Status)
+	assert.NotContains(t, scope.CancelOwnUnfilledRiskIncreasingOrderIDs, partialID)
+	assert.NotContains(t, scope.CancelOwnUnfilledRiskIncreasingOrderIDs, "manual-stop")
+
+	checks, err := st.Grid().ListGridProtectionChecks(at.gridActionIDForOrder(t, failedID))
+	require.NoError(t, err)
+	require.NotEmpty(t, checks)
+	assert.Equal(t, store.GridProtectionCheckProtected, checks[len(checks)-1].Status)
+	assert.InDelta(t, 5, checks[len(checks)-1].NetQuantity, 1e-12)
+
+	at.syncGridState()
+	require.NoError(t, st.GormDB().Model(&store.TraderFill{}).
+		Where("exchange_order_id = ?", failedID).Count(&after).Error)
+	assert.Equal(t, int64(1), after, "a repeated sync must not count the late fill twice")
 }
