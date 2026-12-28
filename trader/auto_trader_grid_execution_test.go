@@ -495,3 +495,76 @@ func TestGridCancelScopesToOwnConfirmedOrderIDsOnly(t *testing.T) {
 	assert.Equal(t, "NEW", stub.orders[2].Status, "manual order remains resting")
 	assert.Equal(t, "NEW", stub.orders[3].Status, "other trader order remains resting")
 }
+
+func TestGridCancelRaceFillIsCountedAndProtectedExactlyOnce(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	}))
+	require.Len(t, stub.orders, 1)
+	orderID := stub.orders[0].OrderID
+	stub.cancelErr = errors.New("timeout waiting for cancel acknowledgement")
+
+	err := at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "cancel_order", OrderID: orderID,
+	})
+	require.Error(t, err)
+	action, err := st.Grid().LoadGridExecutionAction(at.gridActionIDForOrder(t, orderID))
+	require.NoError(t, err)
+	require.NotNil(t, action)
+	assert.Equal(t, store.GridStageCancelPending, action.Stage, "a timeout is pending, not success")
+
+	// The cancel acknowledgement timed out, but the exchange later proves that
+	// the order filled 4 and cancelled the rest.
+	execNs := time.Now().UnixNano()
+	stub.mu.Lock()
+	stub.orders[0].Status = "CANCELED"
+	stub.orders[0].Filled = 4
+	stub.orders[0].Remaining = 6
+	stub.orders[0].Fee = -0.04
+	stub.orders[0].Fills = []map[string]interface{}{{
+		"tradeId": "race-fill-1", "price": 100.0, "quantity": 4.0,
+		"rawPrice": "100", "rawQuantity": "4", "fee": -0.04, "rawFee": "-0.04",
+		"feeSign": -1, "execTimeNs": execNs, "role": "maker",
+	}}
+	stub.positionQuantity = 4
+	stub.positionEntry = 100
+	stub.mu.Unlock()
+
+	require.NoError(t, at.reconcileGridAction(action.ActionID))
+	action, err = st.Grid().LoadGridExecutionAction(action.ActionID)
+	require.NoError(t, err)
+	assert.Equal(t, store.GridStageCancelled, action.Stage)
+	assert.InDelta(t, 4, action.FilledQuantity, 1e-12)
+	assert.InDelta(t, 0, action.RemainingQuantity, 1e-12, "remaining means still active after the remainder is cancelled")
+	assert.InDelta(t, -0.04, action.Fee, 1e-12)
+	require.Len(t, stub.protectionUpdates, 2)
+	intent, err := st.ExecutionIntent().GetByExchangeOrderID("acct-grid", "grid-1", orderID)
+	require.NoError(t, err)
+	require.NotNil(t, intent)
+	assert.InDelta(t, 4, intent.FilledQuantity, 1e-12)
+	assert.InDelta(t, -0.04, intent.Fee, 1e-12)
+
+	// A duplicate readback of the same fill and fee changes nothing.
+	require.NoError(t, at.reconcileGridAction(action.ActionID))
+	var fills []store.TraderFill
+	require.NoError(t, st.GormDB().Where("exchange_order_id = ?", orderID).Find(&fills).Error)
+	require.Len(t, fills, 1)
+	assert.InDelta(t, 4, fills[0].Quantity, 1e-12)
+	assert.InDelta(t, -0.04, fills[0].FeeSigned, 1e-12)
+	assert.Len(t, stub.protectionUpdates, 2, "an already valid protection is not re-created")
+}
+
+func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {
+	t.Helper()
+	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+	require.NoError(t, err)
+	for _, action := range actions {
+		if action.ExchangeOrderID == orderID {
+			return action.ActionID
+		}
+	}
+	t.Fatalf("grid action for order %s not found", orderID)
+	return ""
+}

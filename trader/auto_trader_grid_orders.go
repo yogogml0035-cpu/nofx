@@ -824,6 +824,12 @@ func (at *AutoTrader) reconcileGridAction(actionID string) error {
 	}
 	action.FilledQuantity = snapshot.Filled
 	action.RemainingQuantity = snapshot.Remaining
+	if stage == store.GridStageCancelled || stage == store.GridStageFilled ||
+		stage == store.GridStageRejected || stage == store.GridStageFailed {
+		action.RemainingQuantity = 0
+	} else if action.RemainingQuantity <= 0 {
+		action.RemainingQuantity = math.Max(0, action.RequestedQuantity-action.FilledQuantity)
+	}
 	action.Fee = snapshot.Fee
 	action.FeeCurrency = snapshot.FeeCurrency
 	action.Reason = ""
