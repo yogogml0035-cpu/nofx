@@ -58,6 +58,10 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 
 	emitter := newStreamEmitter(s.store, taskID, attempt, context.WithoutCancel(ctx))
 	messages := append([]mcp.Message(nil), cfg.Messages...)
+	var traderToolCache *ToolResultCache
+	if task.Role == RoleTrader {
+		traderToolCache = NewToolResultCache()
+	}
 	for stepNo := 1; ; stepNo++ {
 		latest, err := s.store.GetTask(ctx, taskID)
 		if err != nil {
@@ -80,10 +84,17 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 		if streams {
 			kind = StepStream
 		}
-		if err := s.appendRunEvent(ctx, taskID, attempt, EventStepStarted, map[string]any{
-			"step_no": stepNo, "kind": string(kind),
-		}); err != nil {
-			return err
+		// A resumed task replays an already committed step from its durable
+		// row. Do not append a second step_started event for that proof.
+		if _, err := s.store.GetStep(context.WithoutCancel(ctx), taskID, attempt, stepNo); err != nil {
+			if !errors.Is(err, ErrStepNotFound) {
+				return err
+			}
+			if err := s.appendRunEvent(ctx, taskID, attempt, EventStepStarted, map[string]any{
+				"step_no": stepNo, "kind": string(kind),
+			}); err != nil {
+				return err
+			}
 		}
 		stepReq := StepRequest{
 			TaskID: taskID, Attempt: attempt, StepNo: stepNo, Kind: kind,
@@ -117,8 +128,10 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 		if resp == nil {
 			resp = &mcp.LLMResponse{}
 		}
-		if err := s.emitUsage(ctx, taskID, attempt, resp); err != nil {
-			return err
+		if !result.Replay {
+			if err := s.emitUsage(ctx, taskID, attempt, resp); err != nil {
+				return err
+			}
 		}
 		// The model step can outlive a cancel or the deadline. Reload the task
 		// before committing any local verdict, so the fence outranks a cut
@@ -144,21 +157,23 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			return s.finishRun(ctx, latest, TaskFailed, "truncated:"+resp.FinishReason, nil)
 		}
 		if len(resp.ToolCalls) == 0 {
-			if !emitter.sawText && resp.Content != "" {
-				// A non-streaming step, or a stream whose text only arrived in
-				// the terminal event, still owes the subscriber its final result.
-				if err := emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: resp.Content}); err != nil {
+			var before []Event
+			if !result.Replay {
+				if !emitter.sawText && resp.Content != "" {
+					// A non-streaming step, or a stream whose text only arrived in
+					// the terminal event, still owes the subscriber its final result.
+					if err := emitter.Observe(mcp.StreamEvent{Type: mcp.StreamTextDelta, Text: resp.Content}); err != nil {
+						return err
+					}
+				}
+				if err := emitter.FinishText(); err != nil {
 					return err
 				}
+				if conclusion := emitter.conclusionDelta(); conclusion.Type != "" {
+					before = append(before, conclusion)
+				}
 			}
-			if err := emitter.FinishText(); err != nil {
-				return err
-			}
-			var before []Event
-			if conclusion := emitter.conclusionDelta(); conclusion.Type != "" {
-				before = append(before, conclusion)
-			}
-			return s.finishRun(ctx, latest, TaskCompleted, "", before)
+			return s.finishRunResult(ctx, latest, TaskCompleted, "", resp.Content, before)
 		}
 
 		messages = append(messages, mcp.Message{
@@ -166,17 +181,39 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			RawThinkingBlocks: resp.RawThinkingBlocks, ToolCalls: resp.ToolCalls,
 		})
 		for _, call := range resp.ToolCalls {
-			toolResult, _, err := s.ExecuteTool(ctx, ToolRequest{
-				TaskID: taskID, Attempt: attempt, CallID: call.ID,
-				Name: call.Function.Name, Params: json.RawMessage(call.Function.Arguments),
-			})
-			if err != nil {
-				emitter.DropConclusion()
-				state, reason := terminalForToolError(err)
-				if errors.Is(err, ErrActionNotExecutable) {
-					state, reason = fencedTerminal(ctx, s, latest)
+			var toolResult ToolResult
+			fromCache := false
+			cacheKey := CanonicalToolKey(call.Function.Name, call.Function.Arguments)
+			if traderToolCache != nil {
+				if cached, ok := traderToolCache.Get(cacheKey); ok {
+					toolResult = ToolResult{CallID: call.ID, OK: true, Payload: json.RawMessage(cached)}
+					fromCache = true
 				}
-				return s.finishRun(ctx, latest, state, reason, nil)
+			}
+			if !fromCache {
+				var err error
+				toolResult, _, err = s.ExecuteTool(ctx, ToolRequest{
+					TaskID: taskID, Attempt: attempt, CallID: call.ID,
+					Name: call.Function.Name, Params: json.RawMessage(call.Function.Arguments),
+				})
+				if err != nil {
+					emitter.DropConclusion()
+					reloaded, settled, ferr := s.settleAfterStep(ctx, taskID)
+					if ferr != nil {
+						return ferr
+					}
+					if settled {
+						return nil
+					}
+					state, reason := terminalForToolError(err)
+					if errors.Is(err, ErrActionNotExecutable) {
+						state, reason = fencedTerminal(ctx, s, latest)
+					}
+					return s.finishRun(ctx, reloaded, state, reason, nil)
+				}
+				if traderToolCache != nil && toolResult.OK && toolResult.Error == "" {
+					traderToolCache.Put(cacheKey, string(toolResult.Payload))
+				}
 			}
 			payload := string(toolResult.Payload)
 			if payload == "" && toolResult.Error != "" {
@@ -185,6 +222,10 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			messages = append(messages, mcp.Message{
 				Role: "tool", ToolCallID: call.ID, Content: capToolResult(payload, maxToolResultBytes),
 			})
+			if traderToolCache != nil && (!toolResult.OK || toolResult.Error != "") {
+				emitter.DropConclusion()
+				return s.finishRun(ctx, latest, TaskFailed, "tool_error", nil)
+			}
 		}
 	}
 }
@@ -194,12 +235,19 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 // other outcome drops it. Cleared tasks commit locally only: 09's backend
 // rejects events for a cleared session and owns that state itself.
 func (s *Service) finishRun(ctx context.Context, task Task, state TaskStatus, reason string, before []Event) error {
+	return s.finishRunResult(ctx, task, state, reason, "", before)
+}
+
+// finishRunResult is finishRun with the completed model content. The content
+// rides on the terminal event, so it is delivered exactly once with the
+// outcome even when the backend reads the task after a lost response.
+func (s *Service) finishRunResult(ctx context.Context, task Task, state TaskStatus, reason, result string, before []Event) error {
 	bookkeeping := context.WithoutCancel(ctx)
 	if state == TaskCleared {
 		_, err := s.store.CommitTerminal(bookkeeping, task.ID, task.Attempt, TaskCleared)
 		return err
 	}
-	_, err := s.CommitTerminalReason(bookkeeping, task.ID, task.Attempt, state, reason, before...)
+	_, err := s.CommitTerminalResult(bookkeeping, task.ID, task.Attempt, state, reason, result, before...)
 	return err
 }
 

@@ -24,15 +24,17 @@ mkdir -p "$OUT"
 } > "$OUT/containers.json"
 
 if [ -f "$HARNESS_DIR/harness.db" ]; then
-	tasks="$(sqlite3 -json "$HARNESS_DIR/harness.db" "SELECT task_id, attempt, role, status, created_at FROM tasks ORDER BY created_at" 2>/dev/null || true)"
+	tasks="$(sqlite3 -json "$HARNESS_DIR/harness.db" \
+		"SELECT task_id, attempt, role, status, connection_id, upstream_accepts, rounds_used, tools_used, tokens_used, deadline_at, terminal_state, terminal_committed_at, created_at FROM tasks ORDER BY created_at" \
+		2>/dev/null || true)"
 	[ -n "$tasks" ] || tasks='[]'
 	{
-		echo '{"db":"harness/harness.db","note":"04 stores task_id/attempt but no connection_id; 09/16 add the connection identity","tasks":'
+		echo '{"db":"harness/harness.db","note":"task 18 records durable task/connection identity, upstream accepts and terminal timing","tasks":'
 		printf '%s\n' "$tasks"
 		echo '}'
 	} > "$OUT/connections.json"
 	seqs="$(sqlite3 -json "$HARNESS_DIR/harness.db" \
-		"SELECT task_id, attempt, seq, type, delivered, created_at FROM events ORDER BY task_id, attempt, seq" \
+		"SELECT task_id, attempt, seq, type, delivered, created_at, payload FROM events ORDER BY task_id, attempt, seq" \
 		2>/dev/null || true)"
 	[ -n "$seqs" ] || seqs='[]'
 	printf '%s\n' "$seqs" > "$OUT/offline-seq.json"

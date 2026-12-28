@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/harness"
 	"nofx/market"
 	"nofx/mcp"
 	"nofx/store"
@@ -20,10 +22,24 @@ type harnessFakeClient struct {
 	requests []*mcp.Request
 }
 
-func (c *harnessFakeClient) SetAPIKey(string, string, string)                {}
-func (c *harnessFakeClient) SetTimeout(time.Duration)                        {}
-func (c *harnessFakeClient) CallWithMessages(string, string) (string, error) { return "", fmt.Errorf("unexpected CallWithMessages") }
-func (c *harnessFakeClient) CallWithRequest(*mcp.Request) (string, error)    { return "", fmt.Errorf("unexpected CallWithRequest") }
+type staleUsageClient struct {
+	*harnessFakeClient
+	last     *mcp.LLMResponse
+	attempts int
+}
+
+func (c *staleUsageClient) LastResponse() *mcp.LLMResponse { return c.last }
+func (c *staleUsageClient) LastCallAttempts() int          { return c.attempts }
+func (c *staleUsageClient) LastCallError() string          { return "" }
+
+func (c *harnessFakeClient) SetAPIKey(string, string, string) {}
+func (c *harnessFakeClient) SetTimeout(time.Duration)         {}
+func (c *harnessFakeClient) CallWithMessages(string, string) (string, error) {
+	return "", fmt.Errorf("unexpected CallWithMessages")
+}
+func (c *harnessFakeClient) CallWithRequest(*mcp.Request) (string, error) {
+	return "", fmt.Errorf("unexpected CallWithRequest")
+}
 func (c *harnessFakeClient) CallWithRequestStream(*mcp.Request, func(string)) (string, error) {
 	return "", fmt.Errorf("unexpected CallWithRequestStream")
 }
@@ -118,6 +134,136 @@ func TestRunDecisionHarnessOneRoundWait(t *testing.T) {
 	assert.Empty(t, got.ToolTrace)
 	assert.Empty(t, got.Decisions)
 	assert.Equal(t, len(got.UserPrompt), got.HarnessSummary.CompactInputChars)
+}
+
+// AC-07: the loop deadline includes preparation time. A cycle that spent 150
+// seconds collecting data has only the remaining 30 seconds, not a fresh 180.
+func TestRunDecisionHarnessDeadlineIsAnchoredAtPreparation(t *testing.T) {
+	ctx, engine, _ := harnessTestFixture()
+	started := time.Now().Add(-150 * time.Second)
+	ctx.DecisionStartedAt = started
+	var got harness.LoopConfig
+	loop := DecisionLoop{
+		Remote: true,
+		Run: func(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
+			got = cfg
+			return harness.LoopResult{FinalContent: "<decision>[]</decision>"}, nil
+		},
+	}
+	gotDecision, err := RunDecisionHarnessWithLoop(ctx, &harnessFakeClient{}, engine, "balanced",
+		DefaultHarnessBudget(), loop)
+	require.NoError(t, err)
+	require.NotNil(t, gotDecision)
+	require.False(t, got.Deadline.IsZero(), "the loop must receive the absolute cycle deadline")
+	assert.WithinDuration(t, started.Add(DefaultHarnessWallTimeout), got.Deadline, 2*time.Second)
+	assert.Less(t, time.Until(got.Deadline), 35*time.Second,
+		"preparation time must reduce the remaining model budget")
+}
+
+// AC-12: a remote Harness round reports its own durable usage. The local
+// backend client is not the model caller and must not supply stale usage.
+func TestRunDecisionHarnessUsesRemoteRoundUsage(t *testing.T) {
+	ctx, engine, _ := harnessTestFixture()
+	loop := DecisionLoop{
+		Remote: true,
+		Run: func(_ context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
+			require.NotNil(t, cfg.OnRound)
+			cfg.OnRound(harness.RoundRecord{
+				Round: 1, StartedAt: time.Now(),
+				Resp: &mcp.LLMResponse{
+					RequestID: "remote-1", FinishReason: "tool_calls",
+					Usage: &mcp.UsageDetail{Present: true, PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110},
+				},
+			})
+			cfg.OnRound(harness.RoundRecord{
+				Round: 2, StartedAt: time.Now(),
+				Resp: &mcp.LLMResponse{
+					RequestID: "remote-2", FinishReason: "stop",
+					Usage: &mcp.UsageDetail{Present: true, PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120},
+				},
+			})
+			return harness.LoopResult{
+				FinalContent: "<decision>[]</decision>", LastRawContent: "<decision>[]</decision>",
+				Tokens: 230, TaskID: "task-remote", ConnectionID: "conn-remote",
+				CycleKey: "cycle-remote", UpstreamAccepts: 2, OfflineSeq: 9,
+			}, nil
+		},
+	}
+	local := &staleUsageClient{
+		harnessFakeClient: &harnessFakeClient{},
+		last: &mcp.LLMResponse{
+			RequestID: "stale-local", Usage: &mcp.UsageDetail{Present: true, TotalTokens: 999},
+		},
+		attempts: 9,
+	}
+	got, err := RunDecisionHarnessWithLoop(ctx, local, engine, "balanced",
+		DefaultHarnessBudget(), loop)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, 2, got.HarnessSummary.Rounds)
+	assert.Equal(t, 200, got.HarnessSummary.PromptTokens)
+	assert.Equal(t, 30, got.HarnessSummary.CompletionTokens)
+	assert.Equal(t, 230, got.HarnessSummary.TotalTokens)
+	assert.Equal(t, 2, got.ModelUsage.Attempts)
+	assert.Equal(t, 230, got.ModelUsage.TotalTokens)
+	assert.Equal(t, "remote-2", got.ModelUsage.RequestID)
+	assert.Equal(t, 2, got.HarnessSummary.UpstreamAccepts)
+	assert.Equal(t, int64(9), got.HarnessSummary.OfflineSeq)
+}
+
+// AC-07: a malformed remote result gets one repair continuation through the
+// same Harness boundary, using the remaining cycle token and wall budget.
+func TestRunDecisionHarnessRemoteRepairCountsAgainstCycleBudget(t *testing.T) {
+	ctx, engine, _ := harnessTestFixture()
+	var repairConfig harness.LoopConfig
+	malformed := "<decision>[{\"symbol\":\"BTCUSDT\"</decision>"
+	loop := DecisionLoop{
+		Remote: true,
+		Run: func(_ context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
+			cfg.OnRound(harness.RoundRecord{
+				Round: 1,
+				Resp: &mcp.LLMResponse{
+					RequestID: "main", FinishReason: "stop",
+					Usage: &mcp.UsageDetail{Present: true, PromptTokens: 15000, CompletionTokens: 5000, TotalTokens: 20000},
+				},
+			})
+			return harness.LoopResult{
+				FinalContent: malformed, LastRawContent: malformed,
+				Tokens: 20000, TaskID: "main-task", ConnectionID: "main-conn", CycleKey: "main-task",
+				UpstreamAccepts: 1, OfflineSeq: 5, TaskDeadline: cfg.Deadline,
+			}, nil
+		},
+		Repair: func(_ context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
+			repairConfig = cfg
+			cfg.OnRound(harness.RoundRecord{
+				Round: 1,
+				Resp: &mcp.LLMResponse{
+					Content: "<decision>[]</decision>", RequestID: "repair", FinishReason: "stop",
+					Usage: &mcp.UsageDetail{Present: true, PromptTokens: 4000, CompletionTokens: 1000, TotalTokens: 5000},
+				},
+			})
+			return harness.LoopResult{
+				FinalContent: "<decision>[]</decision>", LastRawContent: "<decision>[]</decision>",
+				Tokens: 5000, TaskID: "main-task:repair:1", ConnectionID: "repair-conn",
+				CycleKey: "main-task", UpstreamAccepts: 1, OfflineSeq: 4, TaskDeadline: cfg.Deadline,
+			}, nil
+		},
+	}
+	got, err := RunDecisionHarnessWithLoop(ctx, &harnessFakeClient{}, engine, "balanced",
+		DefaultHarnessBudget(), loop)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, 1, repairConfig.Budget.MaxRounds)
+	assert.Equal(t, DefaultHarnessMaxTotalTokens-20000, repairConfig.Budget.MaxTotalTokens)
+	assert.False(t, repairConfig.Deadline.IsZero())
+	assert.Equal(t, 2, got.HarnessSummary.Rounds)
+	assert.Equal(t, 25000, got.HarnessSummary.TotalTokens)
+	assert.Equal(t, 2, got.HarnessSummary.UpstreamAccepts)
+	assert.Equal(t, int64(5), got.HarnessSummary.OfflineSeq)
+	assert.Equal(t, "main-task:repair:1", got.HarnessSummary.RepairTaskID)
+	assert.Equal(t, "repair-conn", got.HarnessSummary.RepairConnectionID)
+	assert.Equal(t, int64(4), got.HarnessSummary.RepairOfflineSeq)
+	assert.Equal(t, "wait", got.HarnessSummary.DecisionKind)
 }
 
 func TestRunDecisionHarnessMultiStepReadOnlyToolLoopAndMemory(t *testing.T) {

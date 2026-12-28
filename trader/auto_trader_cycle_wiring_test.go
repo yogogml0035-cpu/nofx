@@ -7,15 +7,51 @@ package trader
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/mcp"
 	"nofx/store"
 	"nofx/trader/types"
 )
+
+// AC-05/AC-15: the backend confirms durable Harness events only after the
+// decision record is saved, and the saved record exposes the cross-ticket
+// task, connection, accept and offline sequence fields.
+func TestRunCycleAcksHarnessEventsOnlyAfterSavingDecision(t *testing.T) {
+	stub := &ownershipStub{}
+	at := newOwnershipTrader(stub)
+	at.id = "trader-ack"
+	at.SetRunBatch(7)
+	at.cycleNumber = 2
+	fake := &fakeHarnessSubmitter{}
+	at.harnessClient = fake
+	taskID := harness.TraderTaskID("trader-ack", 7, 3)
+	decision := &kernel.FullDecision{
+		Decisions:  []kernel.Decision{{Symbol: "BTCUSDT", Action: "wait", Reasoning: "no setup"}},
+		ModelUsage: &kernel.ModelUsage{Attempts: 1, UsagePresent: true, TotalTokens: 120},
+		HarnessSummary: &store.HarnessRunSummary{
+			TaskID: taskID, ConnectionID: "conn-original", CycleKey: taskID,
+			TaskDeadline: time.Now().Add(time.Minute), TaskCompletedAt: time.Now(),
+			UpstreamAccepts: 1, OfflineSeq: 3, DecisionKind: "wait",
+		},
+	}
+	_, saved := withDecisionSeam(t, decision)
+
+	require.NoError(t, at.runCycle())
+	require.NotNil(t, *saved)
+	require.Len(t, fake.acked, 1, "the saved backend result must acknowledge the harness events")
+	assert.Equal(t, []int64{1, 2, 3}, fake.acked[0])
+	sum := (*saved).HarnessSummary
+	require.NotNil(t, sum)
+	assert.Equal(t, "conn-original", sum.ConnectionID)
+	assert.Equal(t, 1, sum.UpstreamAccepts)
+	assert.Equal(t, int64(3), sum.OfflineSeq)
+}
 
 // withDecisionSeam 替换决策入口与保存钩子，返回调用次数与最后一次决策记录
 func withDecisionSeam(t *testing.T, decision *kernel.FullDecision) (*int, **store.DecisionRecord) {
@@ -23,7 +59,7 @@ func withDecisionSeam(t *testing.T, decision *kernel.FullDecision) (*int, **stor
 	calls := 0
 	var saved *store.DecisionRecord
 	previousDecision, previousHook := requestFullDecision, decisionSavedHook
-	requestFullDecision = func(_ *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
+	requestFullDecision = func(_ *AutoTrader, _ *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
 		calls++
 		return decision, nil
 	}
@@ -37,6 +73,87 @@ func withDecisionSeam(t *testing.T, decision *kernel.FullDecision) (*int, **stor
 	return &calls, &saved
 }
 
+// AC-04: a proposal from another cycle or after its deadline is rejected
+// before any exchange write.
+func TestRunCycleRejectsLateOrStaleProposalBeforeExecution(t *testing.T) {
+	cases := []struct {
+		name    string
+		summary *store.HarnessRunSummary
+		want    string
+	}{
+		{
+			name: "other cycle",
+			summary: &store.HarnessRunSummary{
+				CycleKey: harness.TraderTaskID("another-trader", 1, 1),
+			},
+			want: "LATE PROPOSAL REJECTED: proposal belongs to cycle",
+		},
+		{
+			name: "completed after deadline",
+			summary: &store.HarnessRunSummary{
+				CycleKey:        harness.TraderTaskID("trader-1", 0, 1),
+				TaskDeadline:    time.Now().Add(-time.Minute),
+				TaskCompletedAt: time.Now().Add(-time.Second),
+			},
+			want: "LATE PROPOSAL REJECTED: proposal completed after the cycle deadline",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &ownershipStub{}
+			at := newOwnershipTrader(stub)
+			at.id = "trader-1"
+			grantOpenExecution(t, at)
+			decision := &kernel.FullDecision{
+				Decisions: []kernel.Decision{{
+					Symbol: "BTCUSDT", Action: "open_long", Leverage: 5, NotionalUSD: 50,
+					StopLoss: 90, TakeProfit: 150,
+				}},
+				HarnessSummary: tc.summary,
+			}
+			_, saved := withDecisionSeam(t, decision)
+
+			require.NoError(t, at.runCycle())
+			require.NotNil(t, *saved)
+			assert.Contains(t, strings.Join((*saved).ExecutionLog, "\n"), tc.want)
+			assert.Empty(t, stub.openLongs, "a late proposal must not reach the exchange")
+		})
+	}
+}
+
+// AC-09: a cycle with no valid proposal records the wait reason and does not
+// ask the model for another round.
+func TestRunCycleRecordsWaitReasonWhenNoValidProposal(t *testing.T) {
+	stub := &ownershipStub{}
+	at := newOwnershipTrader(stub)
+	decision := &kernel.FullDecision{
+		Decisions: []kernel.Decision{},
+		HarnessSummary: &store.HarnessRunSummary{
+			DecisionKind: "wait", BudgetStopReason: "max_rounds",
+		},
+	}
+	calls, saved := withDecisionSeam(t, decision)
+
+	require.NoError(t, at.runCycle())
+	require.NotNil(t, *saved)
+	assert.Equal(t, 1, *calls)
+	assert.Contains(t, strings.Join((*saved).ExecutionLog, "\n"), "WAIT: max_rounds")
+	assert.Empty(t, stub.openLongs)
+}
+
+// AC-06/R2c: an observed position (for example an abnormal fill) never makes
+// the normal cycle pay for a second model request.
+func TestAbnormalFillDoesNotTriggerAnExtraModelRequest(t *testing.T) {
+	stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}}
+	at := newOwnershipTrader(stub)
+	at.markSelfOpened("DOGE_USDT", "long")
+	decision := &kernel.FullDecision{Decisions: []kernel.Decision{{Symbol: "DOGEUSDT", Action: "wait"}}}
+	calls, _ := withDecisionSeam(t, decision)
+
+	require.NoError(t, at.runCycle())
+	assert.Equal(t, 1, *calls)
+}
+
 // 每轮兜底在 runCycle 里被调用：确认失去止损的仓位被平掉，决策记录里可见
 func TestRunCycleEnforcesProtectionInvariant(t *testing.T) {
 	stub := &ownershipStub{
@@ -44,6 +161,7 @@ func TestRunCycleEnforcesProtectionInvariant(t *testing.T) {
 		protection: &types.PositionProtection{Known: false, Reason: "no open stop-loss order for this side"},
 	}
 	at := newOwnershipTrader(stub)
+	grantOpenExecution(t, at)
 	at.markSelfOpened("DOGE_USDT", "long")
 	calls, saved := withDecisionSeam(t, &kernel.FullDecision{})
 
@@ -62,6 +180,7 @@ func TestRunCycleBlocksOpeningWhenProtectionCloseFails(t *testing.T) {
 		closeErr:   errTestExchangeDown,
 	}
 	at := newOwnershipTrader(stub)
+	grantOpenExecution(t, at)
 	at.markSelfOpened("DOGE_USDT", "long")
 	decision := &kernel.FullDecision{Decisions: []kernel.Decision{
 		{Symbol: "BTCUSDT", Action: "open_long", Leverage: 5, NotionalUSD: 50, StopLoss: 90, TakeProfit: 150},

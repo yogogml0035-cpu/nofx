@@ -200,68 +200,43 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 		return err
 	}
 
-	// The protection update is one execution intent. The adapter persists the
-	// cancel-old -> place-new stages against the same intent family.
-	var intentID, replacementID, lifecycleID string
-	var lifecycleRevision int64
-	if at.store != nil && at.AccountKey() != "" {
-		accountKey := at.AccountKey()
-		var epoch int64
-		if grant, grantErr := at.store.AccountExecution().Get(accountKey); grantErr == nil && grant != nil {
-			epoch = grant.Epoch
-		}
-		if lifecycle, lcErr := at.store.PositionManagement().OpenLifecycleByKey(accountKey, posSymbol, side); lcErr == nil && lifecycle != nil {
-			lifecycleID, lifecycleRevision = lifecycle.ID, lifecycle.Revision
-		}
-		actionID := fmt.Sprintf("run%d:cycle%d:protection:%s:%s:%s", at.RunBatchID(), at.cycleNumber, kind, posSymbol, side)
-		intent, _, prepErr := at.store.ExecutionIntent().Prepare(&store.ExecutionIntent{
-			AccountKey: accountKey, ActionID: actionID, Cause: store.IntentCauseProtectionReplacement,
-			UserID: at.userID, TraderID: at.id, RunID: at.RunBatchID(), Epoch: epoch,
-			StrategyVersion: at.AdoptedStrategy().Version, ModelRevision: at.ModelRevision(),
-			Symbol: posSymbol, Side: side, Action: "update_protection",
-			LifecycleID: lifecycleID, LifecycleRevision: lifecycleRevision,
-			AuthorizationMode: store.IntentAuthAutonomous, RiskBounded: true,
-			ExpectedPosition: posSymbol + "/" + side,
-		})
-		if prepErr == nil {
-			intentID = intent.ID
-			replacementID = "pr-" + intent.ID
-			_, _ = at.store.ProtectionReplacement().CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
-				ID: replacementID, IntentID: intent.ID, AccountKey: accountKey, TraderID: at.id,
-				LifecycleID: lifecycleID, LifecycleRevision: lifecycleRevision,
+	requestedAt := time.Now().UTC()
+	actionName := "update_take_profit"
+	if kind == types.ProtectionStopLoss {
+		actionName = "update_stop_loss"
+	}
+	var result types.ProtectionUpdateResult
+	_, outcome, err := at.dispatchTraderActionWithIntent(
+		store.IntentAuthAutonomous, store.IntentCauseProtectionReplacement,
+		actionName, posSymbol, side,
+		func(_ context.Context, intent *store.ExecutionIntent) (any, error) {
+			replacementID := "pr-" + intent.ID
+			if _, recErr := at.store.ProtectionReplacement().CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
+				ID: replacementID, IntentID: intent.ID, AccountKey: at.AccountKey(), TraderID: at.id,
+				LifecycleID: intent.LifecycleID, LifecycleRevision: intent.LifecycleRevision,
 				Symbol: posSymbol, Side: side, Kind: string(kind), Stage: store.ProtectionStagePlanned,
 				TargetPrice: newPrice,
+			}); recErr != nil {
+				return nil, recErr
+			}
+			at.beginProtectionMutation(posSymbol, side)
+			defer at.endProtectionMutation(posSymbol, side)
+			var updateErr error
+			result, updateErr = manager.UpdateProtection(types.ProtectionUpdateRequest{
+				Symbol: posSymbol, Side: side, Kind: kind, Price: newPrice,
+				Principal: account.Principal, MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
+				ReplacementID: replacementID, IntentID: intent.ID, AccountKey: at.AccountKey(),
+				TraderID: at.id, LifecycleID: intent.LifecycleID, LifecycleRevision: intent.LifecycleRevision,
 			})
-		}
-	}
-
-	requestedAt := time.Now().UTC()
-	at.beginProtectionMutation(posSymbol, side)
-	result, err := manager.UpdateProtection(types.ProtectionUpdateRequest{
-		Symbol:            posSymbol,
-		Side:              side,
-		Kind:              kind,
-		Price:             newPrice,
-		Principal:         account.Principal,
-		MaxLossPercent:    kernel.MaxLossPercentOfPrincipal,
-		ReplacementID:     replacementID,
-		IntentID:          intentID,
-		AccountKey:        at.AccountKey(),
-		TraderID:          at.id,
-		LifecycleID:       lifecycleID,
-		LifecycleRevision: lifecycleRevision,
-	})
-	at.endProtectionMutation(posSymbol, side)
-	if intentID != "" {
-		switch {
-		case err != nil && isUnknownProtectionOutcome(err):
-			_ = at.store.ExecutionIntent().MarkPendingVerification(intentID, result.EffectiveOrderID, err.Error())
-		case err != nil:
-			_ = at.store.ExecutionIntent().MarkFailed(intentID, err.Error())
-		case result.Status == "applied" || result.Status == "unchanged":
-			_ = at.store.ExecutionIntent().MarkConfirmed(intentID, result.EffectiveOrderID)
+			return result, updateErr
+		},
+	)
+	if err == nil && outcome.Intent != nil {
+		switch result.Status {
+		case "applied", "unchanged":
+			_ = at.store.ExecutionIntent().MarkConfirmed(outcome.Intent.ID, result.EffectiveOrderID)
 		default:
-			_ = at.store.ExecutionIntent().MarkFailed(intentID, "protection update returned "+result.Status)
+			_ = at.store.ExecutionIntent().MarkFailed(outcome.Intent.ID, "protection update returned "+result.Status)
 		}
 	}
 
@@ -300,12 +275,16 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 	if err != nil {
 		if errors.Is(err, types.ErrPositionUnprotected) {
 			logger.Infof("  🚨 %v", err)
-			var closeErr error
-			if side == "short" {
-				_, closeErr = at.trader.CloseShort(posSymbol, 0)
-			} else {
-				_, closeErr = at.trader.CloseLong(posSymbol, 0)
-			}
+			_, _, closeErr := at.dispatchTraderActionWithIntent(
+				store.IntentAuthProtection, store.IntentCauseProtectionReplacement,
+				"emergency_close_"+side, posSymbol, side,
+				func(context.Context, *store.ExecutionIntent) (any, error) {
+					if side == "short" {
+						return at.trader.CloseShort(posSymbol, 0)
+					}
+					return at.trader.CloseLong(posSymbol, 0)
+				},
+			)
 			if closeErr != nil {
 				return fmt.Errorf("protection update lost protection (%v) and emergency close FAILED: %w", err, closeErr)
 			}
@@ -380,13 +359,22 @@ func (at *AutoTrader) executeSetTrailingStopWithRecord(decision *kernel.Decision
 	if err := at.ensureRunningBeforeOrder(); err != nil {
 		return err
 	}
-	res, err := manager.SetTrailingStop(types.TrailingStopRequest{
-		Symbol:          posSymbol,
-		Side:            side,
-		CallbackPercent: decision.TrailingOffsetPct,
-		ActivationPrice: decision.TrailingActivationPrice,
-		PriceType:       decision.TrailingPriceType,
-	})
+	var res types.TrailingStopResult
+	_, _, err = at.dispatchTraderActionWithIntent(
+		store.IntentAuthAutonomous, store.IntentCauseAutoDecision,
+		"set_trailing_stop", posSymbol, side,
+		func(context.Context, *store.ExecutionIntent) (any, error) {
+			var setErr error
+			res, setErr = manager.SetTrailingStop(types.TrailingStopRequest{
+				Symbol:          posSymbol,
+				Side:            side,
+				CallbackPercent: decision.TrailingOffsetPct,
+				ActivationPrice: decision.TrailingActivationPrice,
+				PriceType:       decision.TrailingPriceType,
+			})
+			return res, setErr
+		},
+	)
 	if err != nil {
 		return err
 	}
@@ -412,7 +400,16 @@ func (at *AutoTrader) executeCancelTrailingStopWithRecord(decision *kernel.Decis
 	if err := at.ensureRunningBeforeOrder(); err != nil {
 		return err
 	}
-	cancelled, err := manager.CancelTrailingStop(posSymbol, side)
+	var cancelled []string
+	_, _, err = at.dispatchTraderActionWithIntent(
+		store.IntentAuthAutonomous, store.IntentCauseAutoDecision,
+		"cancel_trailing_stop", posSymbol, side,
+		func(context.Context, *store.ExecutionIntent) (any, error) {
+			var cancelErr error
+			cancelled, cancelErr = manager.CancelTrailingStop(posSymbol, side)
+			return cancelled, cancelErr
+		},
+	)
 	if err != nil {
 		return err
 	}
@@ -630,12 +627,17 @@ func (at *AutoTrader) executeProtectedOpen(decision *kernel.Decision, actionReco
 	// 保护不变量：成交后核对保护单存在；缺失立即平仓并报错
 	if err := opener.VerifyOrderProtection(decision.Symbol, result.OrderID); err != nil {
 		logger.Infof("  🚨 %v", err)
-		var closeErr error
-		if side == "SHORT" {
-			_, closeErr = at.trader.CloseShort(decision.Symbol, 0)
-		} else {
-			_, closeErr = at.trader.CloseLong(decision.Symbol, 0)
-		}
+		normalizedSide := strings.ToLower(side)
+		_, _, closeErr := at.dispatchTraderActionWithIntent(
+			store.IntentAuthProtection, store.IntentCauseProtectionReplacement,
+			"emergency_close_"+normalizedSide, decision.Symbol, normalizedSide,
+			func(context.Context, *store.ExecutionIntent) (any, error) {
+				if normalizedSide == "short" {
+					return at.trader.CloseShort(decision.Symbol, 0)
+				}
+				return at.trader.CloseLong(decision.Symbol, 0)
+			},
+		)
 		if closeErr != nil {
 			// 两条信息都必须保留：核对为什么失败、平仓为什么失败（仓位此刻仍无保护留在交易所）
 			return fmt.Errorf("opened without protection (%v) and emergency close FAILED: %w", err, closeErr)
@@ -684,6 +686,20 @@ func (at *AutoTrader) dispatchProtectedOpen(opener types.ProtectedOpener, req ty
 	if grant == nil {
 		return refuse("account has no execution grant")
 	}
+	planner, ok := opener.(types.ProtectedOpenPlanner)
+	if !ok {
+		return refuse("exchange adapter cannot size a base-asset quantity for the execution intent")
+	}
+	plan, err := planner.PlanProtectedOpen(req, side)
+	if err != nil {
+		return result, err
+	}
+	if strings.TrimSpace(plan.Contracts) == "" || plan.Quantity <= 0 {
+		return result, fmt.Errorf("protected open %s %s plan has no positive base-asset quantity",
+			decision.Symbol, side)
+	}
+	req.PlannedContracts = plan.Contracts
+	req.PlannedQuantity = plan.Quantity
 	actionID := fmt.Sprintf("run%d:cycle%d:%s:%s:%s", at.RunBatchID(), at.cycleNumber, "open", decision.Symbol, side)
 	outcome, err := DefaultExecutionCoordinator().Dispatch(context.Background(), IntentDispatchRequest{
 		Store:             at.store,
@@ -700,8 +716,9 @@ func (at *AutoTrader) dispatchProtectedOpen(opener types.ProtectedOpener, req ty
 		Side:              side,
 		Action:            "open_" + strings.ToLower(side),
 		AuthorizationMode: store.IntentAuthAutonomous,
-		Quantity:          req.NotionalUSD,
+		Quantity:          plan.Quantity,
 		RiskBounded:       true,
+		RiskReserved:      req.NotionalUSD,
 		ExpectedPosition:  decision.Symbol + "/" + side,
 	}, send)
 	if err != nil {
@@ -715,6 +732,126 @@ func (at *AutoTrader) dispatchProtectedOpen(opener types.ProtectedOpener, req ty
 		return result, err
 	}
 	return result, nil
+}
+
+// dispatchTraderAction runs one outbound normal-trading action through the
+// durable execution intent boundary (AC-15). The adapter is called at most
+// once per (account, action) key, and the send edge re-checks the account
+// epoch and the position lifecycle revision observed by the cycle.
+func (at *AutoTrader) dispatchTraderAction(action, symbol, side string, send func(context.Context) (any, error)) (any, error) {
+	result, _, err := at.dispatchTraderActionWithIntent(
+		store.IntentAuthAutonomous, store.IntentCauseAutoDecision, action, symbol, side,
+		func(ctx context.Context, _ *store.ExecutionIntent) (any, error) { return send(ctx) },
+	)
+	return result, err
+}
+
+func (at *AutoTrader) dispatchTraderActionWithIntent(
+	authorizationMode, cause, action, symbol, side string,
+	send func(context.Context, *store.ExecutionIntent) (any, error),
+) (any, IntentDispatchOutcome, error) {
+	if at == nil || at.store == nil {
+		return nil, IntentDispatchOutcome{}, fmt.Errorf("%w: %s %s refused: no durable store can prove execution authority",
+			store.ErrExecutionStale, action, symbol)
+	}
+	accountKey := at.AccountKey()
+	if accountKey == "" {
+		return nil, IntentDispatchOutcome{}, fmt.Errorf("%w: %s %s refused: no account key can prove an execution grant",
+			store.ErrExecutionStale, action, symbol)
+	}
+	var epoch int64
+	grant, err := at.store.AccountExecution().Get(accountKey)
+	if err != nil && authorizationMode == store.IntentAuthAutonomous {
+		return nil, IntentDispatchOutcome{}, err
+	}
+	if authorizationMode == store.IntentAuthAutonomous {
+		if grant == nil {
+			_ = at.store.AccountExecution().Audit(accountKey, at.userID, at.id, 0,
+				store.AccountAuditWriteRejected, action, "account has no execution grant")
+			return nil, IntentDispatchOutcome{}, fmt.Errorf("%w: %s %s refused: account has no execution grant",
+				store.ErrExecutionStale, action, symbol)
+		}
+		epoch = grant.Epoch
+	} else if grant != nil {
+		epoch = grant.Epoch
+	}
+	lifecycleID, lifecycleRevision := at.intentLifecycle(symbol, side)
+	_, ref, revision := at.cycleEvidence()
+	version := ref.Version
+	if version == 0 {
+		version = at.AdoptedStrategy().Version
+	}
+	actionID := fmt.Sprintf("run%d:cycle%d:%s:%s:%s", at.RunBatchID(), at.cycleNumber, action, symbol, side)
+	var result any
+	outcome, err := DefaultExecutionCoordinator().Dispatch(context.Background(), IntentDispatchRequest{
+		Store: at.store, AccountKey: accountKey, ActionID: actionID, Cause: cause,
+		UserID: at.userID, TraderID: at.id, RunID: at.RunBatchID(), Epoch: epoch,
+		StrategyVersion: version, ModelRevision: revision,
+		Symbol: symbol, Side: side, Action: action,
+		LifecycleID: lifecycleID, LifecycleRevision: lifecycleRevision,
+		AuthorizationMode: authorizationMode, RiskBounded: true,
+		ExpectedPosition: symbol + "/" + side,
+	}, func(ctx context.Context, intent *store.ExecutionIntent) (DispatchSendResult, error) {
+		var sendErr error
+		result, sendErr = send(ctx, intent)
+		if sendErr != nil {
+			return DispatchSendResult{
+				ExchangeOrderID: intentResultOrderID(result),
+				UnknownOutcome:  isUnknownProtectionOutcome(sendErr),
+			}, sendErr
+		}
+		return DispatchSendResult{ExchangeOrderID: intentResultOrderID(result), Accepted: true}, nil
+	})
+	if err != nil {
+		return result, outcome, err
+	}
+	return result, outcome, nil
+}
+
+func intentResultOrderID(result any) string {
+	switch value := result.(type) {
+	case map[string]interface{}:
+		switch id := value["orderId"].(type) {
+		case string:
+			return id
+		case int64:
+			return strconv.FormatInt(id, 10)
+		case int:
+			return strconv.Itoa(id)
+		case float64:
+			return strconv.FormatFloat(id, 'f', -1, 64)
+		}
+	case types.ProtectionUpdateResult:
+		if value.EffectiveOrderID != "" {
+			return value.EffectiveOrderID
+		}
+		return value.OrderID
+	case types.PartialCloseResult:
+		return value.OrderID
+	case types.TrailingStopResult:
+		return value.OrderID
+	case []string:
+		if len(value) > 0 {
+			return value[0]
+		}
+	}
+	return ""
+}
+
+func (at *AutoTrader) intentLifecycle(symbol, side string) (string, int64) {
+	key := ownPositionKey(symbol, side)
+	at.lifecycleRefsMu.RLock()
+	ref, ok := at.lifecycleRefs[key]
+	at.lifecycleRefsMu.RUnlock()
+	if ok && ref.ID != "" {
+		return ref.ID, ref.Revision
+	}
+	if at != nil && at.store != nil && at.AccountKey() != "" {
+		if lifecycle, err := at.store.PositionManagement().OpenLifecycleByKey(at.AccountKey(), symbol, side); err == nil && lifecycle != nil {
+			return lifecycle.ID, lifecycle.Revision
+		}
+	}
+	return "", 0
 }
 
 // recordOrderID 把适配器返回的订单 ID 落库。适配器以字符串返回（Gate 十进制字符串），
@@ -803,11 +940,14 @@ func (at *AutoTrader) executeCloseLongWithRecord(decision *kernel.Decision, acti
 		return err
 	}
 
-	// Close position
-	order, err := at.trader.CloseLong(decision.Symbol, 0) // 0 = close all
+	// Close position through the durable execution intent boundary (AC-15).
+	orderAny, err := at.dispatchTraderAction("close_long", decision.Symbol, "long", func(context.Context) (any, error) {
+		return at.trader.CloseLong(decision.Symbol, 0) // 0 = close all
+	})
 	if err != nil {
 		return fmt.Errorf("failed to close long position for %s: %w", decision.Symbol, err)
 	}
+	order, _ := orderAny.(map[string]interface{})
 
 	// Record order ID
 	recordOrderID(actionRecord, order)
@@ -876,11 +1016,14 @@ func (at *AutoTrader) executeCloseShortWithRecord(decision *kernel.Decision, act
 		return err
 	}
 
-	// Close position
-	order, err := at.trader.CloseShort(decision.Symbol, 0) // 0 = close all
+	// Close position through the durable execution intent boundary (AC-15).
+	orderAny, err := at.dispatchTraderAction("close_short", decision.Symbol, "short", func(context.Context) (any, error) {
+		return at.trader.CloseShort(decision.Symbol, 0) // 0 = close all
+	})
 	if err != nil {
 		return fmt.Errorf("failed to close short position for %s: %w", decision.Symbol, err)
 	}
+	order, _ := orderAny.(map[string]interface{})
 
 	// Record order ID
 	recordOrderID(actionRecord, order)
@@ -912,14 +1055,17 @@ func (at *AutoTrader) executePartialCloseWithRecord(decision *kernel.Decision, a
 	if err := at.ensureRunningBeforeOrder(); err != nil {
 		return err
 	}
-	result, err := closer.ClosePartial(types.PartialCloseRequest{
-		Symbol:  decision.Symbol,
-		Side:    side,
-		Percent: decision.ClosePercent,
+	resultAny, err := at.dispatchTraderAction("close_"+strings.ToLower(side)+"_partial", decision.Symbol, strings.ToLower(side), func(context.Context) (any, error) {
+		return closer.ClosePartial(types.PartialCloseRequest{
+			Symbol:  decision.Symbol,
+			Side:    side,
+			Percent: decision.ClosePercent,
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("failed to partially close %s position for %s: %w", strings.ToLower(side), decision.Symbol, err)
 	}
+	result, _ := resultAny.(types.PartialCloseResult)
 
 	recordOrderID(actionRecord, map[string]interface{}{"orderId": result.OrderID})
 	actionRecord.Quantity = result.Quantity

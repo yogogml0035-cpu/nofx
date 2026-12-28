@@ -56,6 +56,11 @@ func (s *ownershipStub) OpenShortProtected(req types.ProtectedOpenRequest) (type
 	return completedOpenResult(req), nil
 }
 
+func (s *ownershipStub) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	result := completedOpenResult(req)
+	return types.ProtectedOpenPlan{Contracts: result.Contracts, Quantity: result.Quantity}, nil
+}
+
 func (s *ownershipStub) VerifyOrderProtection(symbol, orderID string) error { return nil }
 
 // completedOpenResult 一次已成交的随单保护开仓
@@ -246,6 +251,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 	t.Run("confirmed missing stop loss is closed", func(t *testing.T) {
 		stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}, protection: unprotected()}
 		at := newOwnershipTrader(stub)
+		grantOpenExecution(t, at)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
 			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusTPOnly), TakeProfit: 0.07},
 			{Symbol: "ETH_USDT", Side: "short", StopLoss: 2000, ProtectionStatus: string(types.ProtectionStatusBothActive), ProtectionCoverageValid: true},
@@ -309,6 +315,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 		stub := &ownershipStub{closeErr: fmt.Errorf("%w: long position not found for DOGE_USDT", types.ErrPositionNotFound),
 			protection: unprotected()}
 		at := newOwnershipTrader(stub)
+		grantOpenExecution(t, at)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
 			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing)},
 		})
@@ -319,6 +326,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 	t.Run("failed emergency close keeps the position and reports it", func(t *testing.T) {
 		stub := &ownershipStub{closeErr: errors.New("exchange down"), protection: unprotected()}
 		at := newOwnershipTrader(stub)
+		grantOpenExecution(t, at)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
 			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing)},
 			{Symbol: "ETH_USDT", Side: "short", StopLoss: 2000, ProtectionStatus: string(types.ProtectionStatusBothActive), ProtectionCoverageValid: true},

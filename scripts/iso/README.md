@@ -100,8 +100,8 @@ Writes `scratch/iso/06/evidence/capture-<utc>/`:
 | File | Contents |
 | --- | --- |
 | `containers.json` | service, container ID, image, status, health, ports, networks, mounts |
-| `connections.json` | Harness `tasks` rows; 04 has no `connection_id` yet, so this is keyed by `task_id`/`attempt` until 09/16 |
-| `offline-seq.json` | Harness `events` rows with `seq`, `type`, `delivered`, `created_at` |
+| `connections.json` | Harness `tasks` rows with `connection_id`, `upstream_accepts`, budget usage, deadline and terminal timing |
+| `offline-seq.json` | Harness `events` rows with `seq`, `type`, `delivered`, `created_at`, `payload` |
 | `upstream-counts.json` | fake `/counts`: total, per-kind, per-key, every accept with timestamp |
 | `upstream-requests.json` | last 200 request records with bodies |
 | `probe.json` | one live model probe and one live Gate read, with HTTP codes |
@@ -261,9 +261,9 @@ fake keeps its default canned reply.
 
 Keying: the model side records `Authorization: Bearer` / `x-api-key` as a
 SHA-256 fingerprint, plus `X-NOFX-Task-ID`, `X-NOFX-Step-No` and
-`X-NOFX-Attempt` when present. Today the Harness and backend do not send
-task/step IDs to the model upstream, so the fingerprint is the only per-task
-proxy; 09/18 must add the IDs if they need exact attribution. The Gate side
+`X-NOFX-Attempt` when present. The ticket-18 Harness model caller sends those
+headers from the durable task/step boundary, so exact per-task attribution is
+available. The Gate side
 records the `KEY` fingerprint, method and path; the exchange key is per
 trader/account, not per task.
 
@@ -280,10 +280,10 @@ trader/account, not per task.
   by `nofx` and `nofx-peer` and never mounted by the Harness. The peer backend
   exists for the cross-environment lock proof; see
   `docs/guides/three-service-deployment.md`.
-- 09/16 must add `connection_id` to the Harness store; `connections.json`
-  currently keys by `task_id`/`attempt`.
-- 09/18 must add task/step IDs to model requests if exact upstream attribution
-  is required; the fake records them when present.
+- the Harness store now persists `connection_id` and `upstream_accepts`;
+  `connections.json` exports both with the terminal timing.
+- the Harness model caller sends task/step/attempt headers; the fake records
+  them on every accepted request.
 - 31 adds `GET /api/workspace/recovery`; `capture.sh` records the current 404.
 - 15 inserts the three hook calls at the protection-replacement boundaries.
   Until then, `inject.sh e18-*` proves the env reaches the test-build backend;

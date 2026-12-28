@@ -28,11 +28,18 @@ type ToolTrace struct {
 
 // LoopConfig wires one bounded model/tool loop.
 type LoopConfig struct {
-	Budget     Budget
+	Budget Budget
+	// Deadline is the absolute end of the cycle. When set, it includes time
+	// already spent preparing the input before this loop was submitted.
+	Deadline   time.Time
 	Messages   []mcp.Message
 	Tools      []mcp.Tool
 	ToolChoice string
 	Caller     ModelCaller
+	// OutputBudget is the per-request output cap the backend approved. It is
+	// forwarded to a remote Harness so the model's own ceiling is not mistaken
+	// for a budget mismatch.
+	OutputBudget int
 	// ExecuteTool may be called concurrently for parallel-safe tools; it must
 	// be safe for concurrent use.
 	ExecuteTool  func(ctx context.Context, round int, call mcp.ToolCall) (payload string, trace ToolTrace)
@@ -63,6 +70,17 @@ type LoopResult struct {
 	BudgetStopReason string
 	WallTimedOut     bool
 	CallErr          error
+	// TaskID/ConnectionID/CycleKey identify the durable Harness task that
+	// produced this result. They are empty for the in-process loop.
+	TaskID          string
+	ConnectionID    string
+	CycleKey        string
+	UpstreamAccepts int
+	TaskDeadline    time.Time
+	TaskCompletedAt time.Time
+	// OfflineSeq is the last durable Harness event sequence delivered for this
+	// task. The terminal event carries the final content.
+	OfflineSeq int64
 }
 
 // ToolResultCache is the per-loop tool result cache.
@@ -206,8 +224,11 @@ func RunLoop(ctx context.Context, cfg LoopConfig) (LoopResult, error) {
 		execResults := make([]toolExecResult, eligible)
 		firstIndex := map[string]int{}
 		allParallel := true
+		parallelSafe := func(name string) bool {
+			return cfg.ParallelSafe == nil || cfg.ParallelSafe(name)
+		}
 		for _, call := range resp.ToolCalls[:eligible] {
-			if cfg.ParallelSafe != nil && !cfg.ParallelSafe(call.Function.Name) {
+			if !parallelSafe(call.Function.Name) {
 				allParallel = false
 			}
 		}
@@ -238,18 +259,25 @@ func RunLoop(ctx context.Context, cfg LoopConfig) (LoopResult, error) {
 			for i := 0; i < eligible; i++ {
 				call := resp.ToolCalls[i]
 				key := CanonicalToolKey(call.Function.Name, call.Function.Arguments)
-				if cached, ok := cache.Get(key); ok {
-					execResults[i] = toolExecResult{payload: cached, trace: cachedTrace(round, call, cached, summarize), cached: true, dupOf: -1}
-					continue
+				safe := parallelSafe(call.Function.Name)
+				if safe {
+					if cached, ok := cache.Get(key); ok {
+						execResults[i] = toolExecResult{payload: cached, trace: cachedTrace(round, call, cached, summarize), cached: true, dupOf: -1}
+						continue
+					}
+					if prev, exists := firstIndex[key]; exists {
+						execResults[i] = toolExecResult{cached: true, dupOf: prev}
+						continue
+					}
+					firstIndex[key] = i
 				}
-				if prev, exists := firstIndex[key]; exists {
-					execResults[i] = toolExecResult{cached: true, dupOf: prev}
-					continue
-				}
-				firstIndex[key] = i
 				payload, trace := cfg.ExecuteTool(ctx, round, call)
 				trace.Round = round
 				execResults[i] = toolExecResult{payload: payload, trace: trace, dupOf: -1}
+				if !safe {
+					cache.Clear()
+					firstIndex = map[string]int{}
+				}
 			}
 		}
 
@@ -260,7 +288,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig) (LoopResult, error) {
 				orig := execResults[res.dupOf]
 				res.payload = orig.payload
 				res.trace = dedupTrace(round, call, orig, summarize)
-			} else if !res.cached && res.trace.Error == "" {
+			} else if !res.cached && res.trace.Error == "" && parallelSafe(call.Function.Name) {
 				cache.Put(CanonicalToolKey(call.Function.Name, call.Function.Arguments), res.payload)
 			}
 			result.Trace = append(result.Trace, res.trace)

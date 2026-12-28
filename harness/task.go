@@ -58,8 +58,16 @@ type Task struct {
 	RoundsUsed        int
 	ToolsUsed         int
 	TokensUsed        int
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// ConnectionID identifies the model connection this task was first run on.
+	// It is assigned at acceptance and survives a Harness restart, so 34 can
+	// correlate the original upstream request with the task and its events.
+	ConnectionID string
+	// UpstreamAccepts counts model steps the Harness proved the upstream
+	// accepted (a completed step). An unknown acceptance is not counted here;
+	// its step stays unknown and is never retried automatically.
+	UpstreamAccepts int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // closed reports whether the task accepts no further model step or tool

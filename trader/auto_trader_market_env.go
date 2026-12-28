@@ -101,19 +101,29 @@ func (at *AutoTrader) stampMarketReferenceAudit(record *store.DecisionRecord, ct
 	switch {
 	case decision != nil && decision.MarketReference != nil:
 		audit = decision.MarketReference
-		audit.RequestStatus = kernel.ModelRequestStatus(decision.ModelUsage, callErr)
-		audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
 	case ctx != nil && ctx.MarketReference != nil:
 		audit = &store.MarketReferenceAudit{
-			Selection:     append([]string(nil), selection...),
-			CollectedAt:   ctx.MarketReference.CollectedAt,
-			RequestStatus: store.MarketRequestNotSent,
-			Receipt:       marketRequestReceipt(store.MarketRequestNotSent, callErr),
+			Selection:   append([]string(nil), selection...),
+			CollectedAt: ctx.MarketReference.CollectedAt,
 		}
 	default:
-		return
+		audit = &store.MarketReferenceAudit{Selection: append([]string(nil), selection...)}
 	}
-	audit.StrategyVersion = at.strategyRef.Version
+	status := store.MarketRequestNotSent
+	if decision != nil {
+		status = kernel.ModelRequestStatus(decision.ModelUsage, callErr)
+	}
+	audit.RequestStatus = status
+	audit.Receipt = marketRequestReceipt(status, callErr)
+	_, ref, revision := at.cycleEvidence()
+	audit.StrategyVersion = ref.Version
+	audit.ModelRevision = revision
+	audit.RunID = at.RunBatchID()
+	if decision != nil && decision.HarnessSummary != nil {
+		audit.TaskID = decision.HarnessSummary.TaskID
+		audit.ConnectionID = decision.HarnessSummary.ConnectionID
+		audit.CycleKey = decision.HarnessSummary.CycleKey
+	}
 	record.MarketReference = audit
 }
 

@@ -48,6 +48,10 @@ func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
 		provider = model.Provider
 	}
 	opts := model.ClientOptions()
+	// AC-06: a normal-trading model request must not be re-paid by the
+	// transport after the upstream accepted it. The bounded retry belongs to the
+	// Harness step marker, which refuses to redo an accepted step.
+	opts = append(opts, mcp.WithMaxRetries(1))
 	client := mcp.NewAIClientByProvider(provider, opts...)
 	if client == nil {
 		client = mcp.NewClient(opts...)
@@ -389,6 +393,10 @@ type AutoTrader struct {
 	inFlightProtectionOps         map[string]int
 	cycleMu                       sync.Mutex
 	cycleInFlight                 atomic.Bool
+	cycleEvidenceMu               sync.RWMutex
+	cycleStartedAt                time.Time
+	cycleStrategyRef              store.RunStrategyRef
+	cycleModelRevision            string
 	highPriorityCooldown          time.Duration
 	lastBalanceSyncTime           time.Time
 	userID                        string     // User ID
@@ -421,6 +429,14 @@ type AutoTrader struct {
 	runID atomic.Int64
 	// modelRevision follows ReloadAIModel under mcpClientMu.
 	modelRevision string
+	// harnessClient/harnessLoop run the normal decision loop through the 04
+	// service kernel. The remote client owns the model connection; a missing
+	// Harness fails closed instead of reviving an in-process loop.
+	harnessMu     sync.RWMutex
+	harnessClient harnessTaskSubmitter
+	harnessLoop   kernel.DecisionLoop
+	harnessClose  func()
+	harnessOnce   sync.Once
 }
 
 // NewAutoTrader creates an automatic trader
@@ -472,6 +488,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	capability := store.ResolveModelCapability(config.ContextWindow, config.MaxOutputTokens)
 	clientOptions := store.CapabilityClientOptions(config.ReasoningEffort, capability)
 	clientOptions = append(clientOptions, mcp.WithAPIProtocol(config.APIProtocol))
+	clientOptions = append(clientOptions, mcp.WithMaxRetries(1))
 	mcpClient = mcp.NewAIClientByProvider(aiModel, clientOptions...)
 	if mcpClient == nil {
 		mcpClient = mcp.NewClient(clientOptions...)
@@ -615,7 +632,65 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		gridSymbol:            gridSymbol,
 	}
 	at.scanInterval.Store(int64(at.scanCadence()))
+	if client, closeFn, err := newHarnessClient(at); err != nil {
+		logger.Warnf("⚠ [%s] Harness client unavailable: %v", config.Name, err)
+	} else {
+		at.harnessClient = client
+		at.harnessClose = closeFn
+		loop := &traderDecisionLoop{at: at, client: client}
+		at.harnessLoop = kernel.DecisionLoop{Remote: true, Run: loop.Run, Repair: loop.Repair}
+	}
 	return at, nil
+}
+
+// decisionLoop returns the configured Harness loop. Normal trading fails
+// closed when the independent Harness is unavailable.
+func (at *AutoTrader) decisionLoop() kernel.DecisionLoop {
+	if at == nil {
+		return unavailableTraderDecisionLoop()
+	}
+	at.harnessMu.RLock()
+	defer at.harnessMu.RUnlock()
+	if at.harnessLoop.Run == nil {
+		return unavailableTraderDecisionLoop()
+	}
+	return at.harnessLoop
+}
+
+func (at *AutoTrader) cycleEvidence() (time.Time, store.RunStrategyRef, string) {
+	at.cycleEvidenceMu.RLock()
+	started, ref, revision := at.cycleStartedAt, at.cycleStrategyRef, at.cycleModelRevision
+	at.cycleEvidenceMu.RUnlock()
+	if ref.ID == "" && ref.Version == 0 {
+		ref = at.strategyRef
+	}
+	if revision == "" {
+		revision = at.ModelRevision()
+	}
+	return started, ref, revision
+}
+
+func (at *AutoTrader) beginCycleEvidence() {
+	at.cycleEvidenceMu.Lock()
+	at.cycleStartedAt = time.Now().UTC()
+	at.cycleStrategyRef = at.strategyRef
+	at.cycleModelRevision = at.ModelRevision()
+	at.cycleEvidenceMu.Unlock()
+}
+
+func (at *AutoTrader) closeHarness() {
+	if at == nil {
+		return
+	}
+	at.harnessOnce.Do(func() {
+		at.harnessMu.Lock()
+		closeFn := at.harnessClose
+		at.harnessClose = nil
+		at.harnessMu.Unlock()
+		if closeFn != nil {
+			closeFn()
+		}
+	})
 }
 
 // resolveInitialBalance 校验并补齐初始资金。配置里的初始资金大于 0 时照用；不大于 0 是无效值
@@ -988,6 +1063,7 @@ func (at *AutoTrader) Stop() {
 		at.monitorWg.Wait() // Wait for monitoring goroutine to finish
 		logger.Info("⏹ Automatic trading system stopped")
 	}
+	at.closeHarness()
 }
 
 // RequestStop signals the trader to stop without waiting for an in-flight

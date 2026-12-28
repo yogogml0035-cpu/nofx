@@ -135,8 +135,97 @@ func (s *protectedCaptureStub) OpenShortProtected(req types.ProtectedOpenRequest
 	return types.ProtectedOpenResult{OrderID: "124", Contracts: "17", Notional: 15, FillPrice: 0.5, Quantity: 170}, nil
 }
 
+func (s *protectedCaptureStub) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	return types.ProtectedOpenPlan{Contracts: "17", Quantity: 170}, nil
+}
+
 func (s *protectedCaptureStub) VerifyOrderProtection(symbol, orderID string) error {
 	return nil
+}
+
+// AC-15: an autonomous open intent must record the base-asset quantity that a
+// fill receipt carries, while the risk reservation stays in USDT notional.
+func TestAutonomousOpenIntentUsesBaseAssetQuantityForFillReconciliation(t *testing.T) {
+	stub := &plannedOpenStub{
+		plan: types.ProtectedOpenPlan{Contracts: "50", Quantity: 0.5},
+		result: types.ProtectedOpenResult{
+			OrderID: "900001", Contracts: "50", Quantity: 0.5,
+			Notional: 50, FillPrice: 100, StopLoss: 90, TakeProfit: 120,
+		},
+	}
+	at := &AutoTrader{
+		id: "trader-open-unit", name: "open-unit", exchange: "gate", userID: "user-1",
+		config:                AutoTraderConfig{StrategyConfig: &store.StrategyConfig{}},
+		trader:                stub,
+		positionFirstSeenTime: map[string]int64{},
+	}
+	grantOpenExecution(t, at)
+
+	decision := &kernel.Decision{
+		Action: "open_long", Symbol: "BTCUSDT", Leverage: 5,
+		NotionalUSD: 50, StopLoss: 90, TakeProfit: 120,
+	}
+	require.NoError(t, at.executeOpenLongWithRecord(decision, &store.DecisionAction{}))
+
+	intents, err := at.store.ExecutionIntent().ListByAccount(at.AccountKey())
+	require.NoError(t, err)
+	require.Len(t, intents, 1)
+	intent := intents[0]
+	assert.Equal(t, store.IntentStageSent, intent.Stage)
+	assert.InDelta(t, 0.5, intent.RequestedQuantity, 1e-12,
+		"requested quantity must be the base-asset size, not the 50 USDT notional")
+	assert.InDelta(t, 50, intent.RiskReserved, 1e-12,
+		"risk reservation must stay in USDT notional")
+	assert.Equal(t, "900001", intent.ExchangeOrderID)
+	require.Len(t, stub.requests, 1)
+	assert.Equal(t, "50", stub.requests[0].PlannedContracts)
+	assert.InDelta(t, 0.5, stub.requests[0].PlannedQuantity, 1e-12)
+
+	accumulator, ok := any(at.store.ExecutionIntent()).(intentFillAccumulator)
+	if !ok {
+		t.Skip("ticket 19 ReconcileFillAccumulate is not present on this ticket-18 base")
+	}
+	applied, err := accumulator.ReconcileFillAccumulate(
+		intent.ID, "900001", "trade-base-1", 0.5, 100, 0.025, "USDT", true,
+	)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	confirmed, err := at.store.ExecutionIntent().Get(intent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, confirmed)
+	assert.InDelta(t, 0.5, confirmed.FilledQuantity, 1e-12)
+	assert.Equal(t, store.IntentStageConfirmed, confirmed.Stage,
+		"one full base-asset fill must confirm the intent requested in the same unit")
+	replayed, err := accumulator.ReconcileFillAccumulate(
+		intent.ID, "900001", "trade-base-1", 0.5, 100, 0.025, "USDT", true,
+	)
+	require.NoError(t, err)
+	assert.False(t, replayed)
+}
+
+type intentFillAccumulator interface {
+	ReconcileFillAccumulate(id, orderID, tradeID string, quantity, price, fee float64, currency string, partial bool) (bool, error)
+}
+
+type plannedOpenStub struct {
+	ownershipStub
+	plan     types.ProtectedOpenPlan
+	result   types.ProtectedOpenResult
+	requests []types.ProtectedOpenRequest
+}
+
+func (s *plannedOpenStub) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	return s.plan, nil
+}
+
+func (s *plannedOpenStub) OpenLongProtected(req types.ProtectedOpenRequest) (types.ProtectedOpenResult, error) {
+	s.requests = append(s.requests, req)
+	return s.result, nil
+}
+
+func (s *plannedOpenStub) OpenShortProtected(req types.ProtectedOpenRequest) (types.ProtectedOpenResult, error) {
+	s.requests = append(s.requests, req)
+	return s.result, nil
 }
 
 func TestProtectedOpenCarriesTraderMarginMode(t *testing.T) {

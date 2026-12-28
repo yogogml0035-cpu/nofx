@@ -55,7 +55,8 @@ func (s *partialCloseStub) ClosePartial(req types.PartialCloseRequest) (types.Pa
 	return s.closeResult, s.closeError
 }
 
-func newPartialCloseAutoTrader(stub *partialCloseStub) *AutoTrader {
+func newPartialCloseAutoTrader(t *testing.T, stub *partialCloseStub) *AutoTrader {
+	t.Helper()
 	cfg := store.GetDefaultStrategyConfig("en")
 	engine := kernel.NewStrategyEngine(&cfg)
 	at := &AutoTrader{
@@ -72,6 +73,7 @@ func newPartialCloseAutoTrader(stub *partialCloseStub) *AutoTrader {
 	for _, pos := range stub.positions {
 		at.markSelfOpened(pos["symbol"].(string), pos["side"].(string))
 	}
+	grantOpenExecution(t, at)
 	return at
 }
 
@@ -96,7 +98,7 @@ func TestExecutePartialCloseRoutesToAdapter(t *testing.T) {
 					FillPrice: 0.56, Quantity: 80, Notional: 44.8,
 				},
 			}
-			at := newPartialCloseAutoTrader(stub)
+			at := newPartialCloseAutoTrader(t, stub)
 			decision := &kernel.Decision{
 				Symbol: "DOGE_USDT", Action: tc.action, ClosePercent: tc.percent,
 			}
@@ -119,7 +121,7 @@ func TestExecutePartialCloseRoutesToAdapter(t *testing.T) {
 func TestPartialCloseRefusedWithoutCapability(t *testing.T) {
 	// 与真实适配器的能力边界一致：嵌入 Trader 但不实现 PartialCloser
 	stub := &openRefusalStub{}
-	at := newPartialCloseAutoTrader(&partialCloseStub{})
+	at := newPartialCloseAutoTrader(t, &partialCloseStub{})
 	at.trader = stub
 	decision := &kernel.Decision{
 		Symbol: "DOGE_USDT", Action: "close_long_partial", ClosePercent: 50,
@@ -143,7 +145,7 @@ func TestPartialClosePropagatesAdapterError(t *testing.T) {
 		positions:  []map[string]interface{}{{"symbol": "DOGE_USDT", "side": "long"}},
 		closeError: errors.New("exchange refused"),
 	}
-	at := newPartialCloseAutoTrader(stub)
+	at := newPartialCloseAutoTrader(t, stub)
 	decision := &kernel.Decision{
 		Symbol: "DOGE_USDT", Action: "close_long_partial", ClosePercent: 50,
 	}
@@ -177,7 +179,7 @@ func TestBuildTradingContextMarksPartialClose(t *testing.T) {
 			"ETH_USDT_long": errors.New("contract info unavailable"),
 		},
 	}
-	at := newPartialCloseAutoTrader(stub)
+	at := newPartialCloseAutoTrader(t, stub)
 
 	ctx, err := at.buildTradingContext()
 	require.NoError(t, err)
@@ -195,7 +197,7 @@ func TestBuildTradingContextMarksPartialClose(t *testing.T) {
 
 func TestBuildTradingContextMarksUnsupportedAdapter(t *testing.T) {
 	// 未实现 PartialCloser 的适配器：即使有持仓也标为不可分批
-	at := newPartialCloseAutoTrader(&partialCloseStub{})
+	at := newPartialCloseAutoTrader(t, &partialCloseStub{})
 	at.trader = &partialCloseNoCapabilityStub{}
 	at.markSelfOpened("DOGE_USDT", "long")
 

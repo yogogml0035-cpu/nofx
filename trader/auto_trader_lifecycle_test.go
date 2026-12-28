@@ -74,6 +74,11 @@ func (s *lifecycleStub) OpenShortProtected(req types.ProtectedOpenRequest) (type
 	return completedOpenResult(req), nil
 }
 
+func (s *lifecycleStub) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	result := completedOpenResult(req)
+	return types.ProtectedOpenPlan{Contracts: result.Contracts, Quantity: result.Quantity}, nil
+}
+
 func (s *lifecycleStub) VerifyOrderProtection(symbol, orderID string) error { return nil }
 
 func (s *lifecycleStub) PartialCloseStatus(symbol, side string) (types.PartialCloseStatus, error) {

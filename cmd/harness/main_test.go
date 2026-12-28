@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"go/parser"
 	"go/token"
@@ -57,7 +58,7 @@ func TestBuildServerAcceptsTask(t *testing.T) {
 	st, err := harness.OpenStore(filepath.Join(t.TempDir(), "harness.db"))
 	require.NoError(t, err)
 	defer st.Close()
-	srv, err := buildServer(harness.Config{
+	srv, _, err := buildServer(harness.Config{
 		ProtocolVersion: harness.ProtocolVersion, MaxStepAttempts: 2,
 	}, st, nil, func(*http.Request) (harness.Identity, error) {
 		return harness.Identity{Service: harness.ServiceBackend}, nil
@@ -68,7 +69,7 @@ func TestBuildServerAcceptsTask(t *testing.T) {
 		ProtocolVersion: harness.ProtocolVersion, TaskID: "task-1", Attempt: 1,
 		Digest: "digest-a", Role: harness.RoleTrader,
 		Input:    json.RawMessage(`{"prompt":"analyze BTCUSDT"}`),
-		Budget:   harness.Budget{MaxRounds: 4, MaxToolCalls: 8, MaxTotalTokens: 96000, WallTimeout: time.Hour},
+		Budget:   harness.RoleTraderBudget(),
 		Deadline: time.Now().Add(time.Hour),
 	}
 	payload, err := json.Marshal(accept)
@@ -92,4 +93,43 @@ func TestBuildServerAcceptsTask(t *testing.T) {
 	var acceptance harness.Acceptance
 	require.NoError(t, json.Unmarshal(env.Payload, &acceptance))
 	assert.Equal(t, "task-1", acceptance.Task.ID)
+}
+
+// AC-07/R1: the Harness process owns the normal-trader role caps. A backend
+// asking for a wider round budget must be rejected before the task is stored.
+func TestBuildServerRejectsWidenedTraderBudget(t *testing.T) {
+	st, err := harness.OpenStore(filepath.Join(t.TempDir(), "harness.db"))
+	require.NoError(t, err)
+	defer st.Close()
+	srv, _, err := buildServer(harness.Config{
+		ProtocolVersion: harness.ProtocolVersion, MaxStepAttempts: 2,
+	}, st, nil, func(*http.Request) (harness.Identity, error) {
+		return harness.Identity{Service: harness.ServiceBackend}, nil
+	})
+	require.NoError(t, err)
+
+	accept := harness.AcceptRequest{
+		ProtocolVersion: harness.ProtocolVersion, TaskID: "task-wide", Attempt: 1,
+		Digest: "digest-wide", Role: harness.RoleTrader,
+		Input:    json.RawMessage(`{"trader_id":"trader-1","cycle_key":"cycle-1","messages":[{"role":"user","content":"analyze"}]}`),
+		Budget:   harness.Budget{MaxRounds: 5, MaxToolCalls: 8, MaxTotalTokens: 96000, WallTimeout: 180 * time.Second},
+		Deadline: time.Now().Add(time.Hour),
+	}
+	payload, err := json.Marshal(accept)
+	require.NoError(t, err)
+	body, err := json.Marshal(harness.Envelope{
+		Version: harness.ProtocolVersion, Type: harness.MsgTaskAccept,
+		TaskID: accept.TaskID, Attempt: accept.Attempt,
+		From: harness.ServiceBackend, To: harness.ServiceHarness, Role: harness.RoleTrader,
+		Payload: payload, Timestamp: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/harness/v1/tasks/accept", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.NotEqual(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "budget mismatch")
+	_, err = st.GetTask(context.Background(), accept.TaskID)
+	assert.ErrorIs(t, err, harness.ErrTaskNotFound)
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"nofx/kernel"
 	"nofx/mcp"
 	"nofx/store"
 )
@@ -121,7 +122,8 @@ func TestRunningTraderSendsTheAdoptedConfigAfterSave(t *testing.T) {
 	candidates, err := at.GetCandidateCoins()
 	require.NoError(t, err)
 	require.Equal(t, []string{"BTCUSDT"}, []string{candidates[0].Symbol}, "the context is fed from the adopted config")
-	_, err = requestFullDecision(protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
+	at.harnessLoop = kernel.InProcessDecisionLoop()
+	_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)
 	body := rec.last()
 	require.Contains(t, body, "BTCUSDT STRATEGY-V1")
@@ -151,8 +153,10 @@ func TestModelReloadKeepsTheStrategyVersion(t *testing.T) {
 	require.NotEqual(t, before, at.ModelRevision(), "the model revision follows the reload")
 	require.Equal(t, store.RunStrategyRef{ID: "strategy-reload", Version: 1}, at.AdoptedStrategy())
 
+	at.cycleNumber++ // the next cycle is a new schedule registration
+	at.harnessLoop = kernel.InProcessDecisionLoop()
 	useUpstream(t, at, srv)
-	_, err = requestFullDecision(protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
+	_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)
 	require.Contains(t, rec.last(), "BTCUSDT STRATEGY-V1", "the request after the reload keeps the adopted strategy")
 	require.Equal(t, mcp.APIProtocolOpenAIResponses, at.AIProtocol(), "only the model protocol changed")

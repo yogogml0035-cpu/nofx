@@ -582,6 +582,37 @@ func TestOpenProtectedAcceptsNotionalBelowFormerFloor(t *testing.T) {
 	assert.Equal(t, "1", res.Contracts)
 }
 
+// AC-15: price 100 with 50 USDT notional is 0.5 base asset. The plan written
+// to the execution intent is reused at send time so the fill receipt and the
+// intent requested quantity share that base-asset unit.
+func TestPlanProtectedOpenUsesBaseQuantityAndReusesThePlan(t *testing.T) {
+	mock := newGateMock()
+	mock.tickerOverride = map[string]string{"DOGE_USDT": "100"}
+	contract := contractResponse("DOGE_USDT")
+	contract["quanto_multiplier"] = "0.01"
+	mock.contractOverride = map[string]map[string]interface{}{"DOGE_USDT": contract}
+	mock.orderResponses = []map[string]interface{}{{"fill_price": "100"}}
+	gt := newLocalGateTrader(t, mock.handler)
+
+	req := types.ProtectedOpenRequest{
+		Symbol: "DOGE_USDT", NotionalUSD: 50, Leverage: 5,
+		StopLoss: 90, TakeProfit: 120, SlipRatio: 0.01,
+		Principal: 1000, MaxLossPercent: 2,
+	}
+	plan, err := gt.PlanProtectedOpen(req, "LONG")
+	require.NoError(t, err)
+	assert.Equal(t, "50", plan.Contracts)
+	assert.InDelta(t, 0.5, plan.Quantity, 1e-12)
+
+	req.PlannedContracts = plan.Contracts
+	req.PlannedQuantity = plan.Quantity
+	res, err := gt.OpenLongProtected(req)
+	require.NoError(t, err)
+	assert.Equal(t, "50", mock.lastOrderBody(t)["size"])
+	assert.Equal(t, "50", res.Contracts)
+	assert.InDelta(t, 0.5, res.Quantity, 1e-12)
+}
+
 // 跳过下单的文案是跨模块契约：助手诊断靠「open skipped」+「不足一个最小步长」识别金额不足，
 // 并用「notional N USDT」取出被拦下的名义价值
 func TestOpenProtectedSkipMessageContract(t *testing.T) {

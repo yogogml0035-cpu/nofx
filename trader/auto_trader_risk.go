@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"context"
 	"fmt"
 	"nofx/logger"
 	"nofx/market"
@@ -109,7 +110,7 @@ func (at *AutoTrader) checkPositionDrawdown() {
 				symbol, side, currentPnLPct, peakPnLPct, drawdownPct)
 
 			// Execute close position
-			if err := at.emergencyClosePosition(symbol, side); err != nil {
+			if err := at.emergencyDrawdownClosePosition(symbol, side); err != nil {
 				logger.Errorf("❌ Drawdown close position failed (%s %s): %v", symbol, side, err)
 			} else {
 				logger.Infof("✅ Drawdown close position succeeded: %s %s", symbol, side)
@@ -160,25 +161,50 @@ func (at *AutoTrader) isOwnPosition(symbol, side string) bool {
 	return pos != nil
 }
 
-// emergencyClosePosition emergency close position function
+// emergencyClosePosition executes a pre-authorised protection close through
+// the durable intent boundary, even if the autonomous grant was revoked.
 func (at *AutoTrader) emergencyClosePosition(symbol, side string) error {
+	return at.emergencyClosePositionMode(
+		symbol, side, store.IntentAuthProtection, store.IntentCauseProtectionReplacement,
+		"emergency_close_"+side,
+	)
+}
+
+// emergencyDrawdownClosePosition is an autonomous strategy action, so it
+// requires the live account execution grant at the send edge.
+func (at *AutoTrader) emergencyDrawdownClosePosition(symbol, side string) error {
+	return at.emergencyClosePositionMode(
+		symbol, side, store.IntentAuthAutonomous, store.IntentCauseAutoDecision,
+		"drawdown_close_"+side,
+	)
+}
+
+func (at *AutoTrader) emergencyClosePositionMode(symbol, side, authorizationMode, cause, action string) error {
+	var order map[string]interface{}
+	_, _, err := at.dispatchTraderActionWithIntent(
+		authorizationMode, cause, action, symbol, side,
+		func(context.Context, *store.ExecutionIntent) (any, error) {
+			var closeErr error
+			switch side {
+			case "long":
+				order, closeErr = at.trader.CloseLong(symbol, 0)
+			case "short":
+				order, closeErr = at.trader.CloseShort(symbol, 0)
+			default:
+				return nil, fmt.Errorf("unknown position direction: %s", side)
+			}
+			return order, closeErr
+		},
+	)
+	if err != nil {
+		return err
+	}
 	switch side {
 	case "long":
-		order, err := at.trader.CloseLong(symbol, 0) // 0 = close all
-		if err != nil {
-			return err
-		}
 		logger.Infof("✅ Emergency close long position succeeded, order ID: %v", order["orderId"])
 	case "short":
-		order, err := at.trader.CloseShort(symbol, 0) // 0 = close all
-		if err != nil {
-			return err
-		}
 		logger.Infof("✅ Emergency close short position succeeded, order ID: %v", order["orderId"])
-	default:
-		return fmt.Errorf("unknown position direction: %s", side)
 	}
-
 	return nil
 }
 

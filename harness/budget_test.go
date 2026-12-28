@@ -18,6 +18,50 @@ import (
 	"nofx/mcp"
 )
 
+// AC-15: a durable step carries its task, step and attempt to the upstream so
+// the isolated rig can correlate the one accepted request with the task.
+func TestRunStepSendsTaskTraceHeaders(t *testing.T) {
+	headers := make(chan http.Header, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"req-1","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+	caller, err := NewMCPModelCaller(Credential{
+		Provider: mcp.ProviderDeepSeek, Model: "test-model", BaseURL: srv.URL,
+		APIKey: "test-key", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+	}, mcp.WithMaxTokens(4096), mcp.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	input := traderInput(4)
+	digest, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	budget := RoleTraderBudget()
+	budget.OutputBudget = 4096
+	task, err := svc.Accept(context.Background(), AcceptRequest{
+		ProtocolVersion: ProtocolVersion, TaskID: "task-headers", Attempt: 2,
+		Digest: digest, Role: RoleTrader, Input: raw, Budget: budget,
+		Deadline: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	_, err = svc.RunStep(context.Background(), StepRequest{
+		TaskID: task.Task.ID, Attempt: task.Task.Attempt, StepNo: 3, Kind: StepNormal,
+		Request: &mcp.Request{Messages: input.Messages},
+	})
+	require.NoError(t, err)
+	got := <-headers
+	assert.Equal(t, "task-headers", got.Get("X-NOFX-Task-ID"))
+	assert.Equal(t, "3", got.Get("X-NOFX-Step-No"))
+	assert.Equal(t, "2", got.Get("X-NOFX-Attempt"))
+}
+
 func TestBudgetUsedVerbatimMismatchRejectedAndNotResetOnRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "harness.db")
 	st, err := OpenStore(path)
@@ -255,4 +299,80 @@ func TestStepRejectsMismatchedLocalOutputBudgetBeforeUpstream(t *testing.T) {
 		require.ErrorIs(t, err, ErrBudgetMismatch)
 		assert.Zero(t, requests.Load(), "a caller cap below the approved value must not reach upstream")
 	})
+}
+
+type outputBudgetRecordingCaller struct {
+	cap     int
+	request *mcp.Request
+}
+
+func (c *outputBudgetRecordingCaller) WireOutputBudget() int { return c.cap }
+func (c *outputBudgetRecordingCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
+	clone := *req
+	c.request = &clone
+	return &mcp.LLMResponse{Content: "ok", FinishReason: "stop"}, nil
+}
+
+// AC-07: a model with a smaller approved output cap keeps that cap on the
+// request even though the cycle's total token ceiling is 96000.
+func TestTraderTaskUsesApprovedSmallerOutputBudget(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &outputBudgetRecordingCaller{cap: 4096}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	budget := RoleTraderBudget()
+	budget.OutputBudget = 4096
+	input := traderInput(1)
+	digest, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	_, err = svc.Accept(context.Background(), AcceptRequest{
+		ProtocolVersion: ProtocolVersion, TaskID: "task-output-cap", Attempt: 1,
+		Digest: digest, Role: RoleTrader, Input: raw, Budget: budget,
+		Deadline: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+
+	_, err = svc.RunStep(context.Background(), StepRequest{
+		TaskID: "task-output-cap", Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: input.Messages},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, caller.request)
+	require.NotNil(t, caller.request.MaxTokens)
+	assert.Equal(t, 4096, *caller.request.MaxTokens,
+		"the per-request output budget must not widen to the cycle total")
+}
+
+// AC-06: the Harness model caller itself pins one HTTP attempt. A response
+// lost after the upstream accepted it reaches the service step marker as an
+// unknown result and is never retried by the transport.
+func TestHarnessModelCallerDoesNotRetryLostAcceptedResponse(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer srv.Close()
+	caller, err := NewMCPModelCaller(Credential{
+		Provider: mcp.ProviderDeepSeek, Model: "test-model", BaseURL: srv.URL,
+		APIKey: "test-key", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+	}, mcp.WithRetryWaitBase(time.Millisecond), mcp.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+	_, err = caller.CallWithRequestFull(&mcp.Request{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze")},
+	})
+	require.Error(t, err)
+	assert.Equal(t, int32(1), hits.Load(), "the Harness transport must not retry an accepted/lost step")
 }

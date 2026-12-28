@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"nofx/harness"
+	"nofx/trader"
 )
 
 // HarnessTaskRecord is the backend's stored task identity. The assistant task
@@ -229,11 +230,15 @@ func (h *HarnessInternalHandler) HandleToolExecute(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "stored task identity is not authorized"})
 		return
 	}
-	if h.cfg.Tools == nil {
+	var result harness.ToolResult
+	if task.Role == harness.RoleTrader {
+		result, err = trader.ExecuteHarnessTool(c.Request.Context(), req)
+	} else if h.cfg.Tools == nil {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "tool executor not configured"})
 		return
+	} else {
+		result, err = h.cfg.Tools.ExecuteTool(c.Request.Context(), req, task.Identity)
 	}
-	result, err := h.cfg.Tools.ExecuteTool(c.Request.Context(), req, task.Identity)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -276,11 +281,15 @@ func (h *HarnessInternalHandler) HandleCredentialIssue(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "stored task identity is not authorized"})
 		return
 	}
-	if h.cfg.Credentials == nil {
+	var cred harness.Credential
+	if task.Role == harness.RoleTrader {
+		cred, err = trader.IssueHarnessCredential(c.Request.Context(), req)
+	} else if h.cfg.Credentials == nil {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "credential issuer not configured"})
 		return
+	} else {
+		cred, err = h.cfg.Credentials.IssueCredential(c.Request.Context(), req, task.Identity)
 	}
-	cred, err := h.cfg.Credentials.IssueCredential(c.Request.Context(), req, task.Identity)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
