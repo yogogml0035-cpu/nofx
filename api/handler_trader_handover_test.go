@@ -1070,9 +1070,10 @@ func TestNoTouchSurvivesTraderRotation(t *testing.T) {
 		assert.True(t, lifecycle.RestrictionActive(time.Now().UnixMilli()))
 		periods, err := r.env.s.store.PositionManagement().ListPeriods(r.lifecycleID)
 		require.NoError(t, err)
-		for _, period := range periods {
-			assert.NotEqual(t, "trader-second", period.TraderID, "the restricted position was not taken over")
-		}
+		require.Len(t, periods, 1, "only the predecessor's period exists")
+		assert.Equal(t, "trader-rv-first", periods[0].TraderID, "the restricted position was not taken over")
+		assert.Equal(t, store.PeriodEndRotated, periods[0].EndReason, "the rotation ends the predecessor's period")
+		assert.NotZero(t, periods[0].EndedAt)
 		stopStartedTrader(t, r.env, "trader-second")
 	})
 
