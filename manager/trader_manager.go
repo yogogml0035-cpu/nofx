@@ -25,7 +25,13 @@ type TraderManager struct {
 	loadErrors             map[string]error                     // key: trader ID, stores last load error
 	authorities            map[string]*store.ExecutionAuthority // key: trader ID, its live execution grant
 	workspaceRuntimeLookup func(traderID string) (WorkspaceTraderRuntime, bool)
-	mu                     sync.RWMutex
+	// adapterFactory builds the separate ungated probe adapter a stopped
+	// trader's protection keeper uses. api.NewServer installs it.
+	adapterFactory func(ex *store.Exchange, userID string) (trader.Trader, error)
+	// keeperStops holds the stop channel of each running post-stop keeper.
+	keeperStops map[string]chan struct{}
+	keeperDone  map[string]chan struct{}
+	mu          sync.RWMutex
 	// execMu serializes lock, state check and grant so two starts in this
 	// process cannot both conclude that an account is free.
 	execMu sync.Mutex
@@ -37,6 +43,8 @@ func NewTraderManager() *TraderManager {
 		traders:     make(map[string]*trader.AutoTrader),
 		loadErrors:  make(map[string]error),
 		authorities: make(map[string]*store.ExecutionAuthority),
+		keeperStops: make(map[string]chan struct{}),
+		keeperDone:  make(map[string]chan struct{}),
 	}
 }
 
@@ -154,6 +162,7 @@ func (tm *TraderManager) RemoveTrader(traderID string) {
 	tm.mu.Lock()
 	authority := tm.authorities[traderID]
 	delete(tm.authorities, traderID)
+	keeperDone := tm.stopKeeperLocked(traderID)
 	if t, exists := tm.traders[traderID]; exists {
 		// Stop the trader if it's running (this ensures the goroutine exits)
 		status := t.GetStatus()
@@ -165,6 +174,15 @@ func (tm *TraderManager) RemoveTrader(traderID string) {
 		logger.Infof("✓ Trader %s removed from memory", traderID)
 	}
 	tm.mu.Unlock()
+	// Give a keeper that was mid-pass a bounded chance to finish before the
+	// instance's store can go away; a slow network call never holds removal.
+	if keeperDone != nil {
+		select {
+		case <-keeperDone:
+		case <-time.After(5 * time.Second):
+			logger.Warnf("⚠️ Post-stop keeper for %s did not finish before removal", traderID)
+		}
+	}
 	// A removed trader no longer holds the account, even when the reload that
 	// follows is refused; otherwise the account stays busy until a restart.
 	revokeDetachedAuthority(authority, traderID, "trader_removed")
@@ -173,17 +191,21 @@ func (tm *TraderManager) RemoveTrader(traderID string) {
 // DetachTrader removes a trader from memory and signals it to stop without
 // waiting for in-flight network calls. The DB stopped state must already be
 // persisted by the caller (model-capability force path, A4-04/P3-2).
-func (tm *TraderManager) DetachTrader(traderID string) {
+func (tm *TraderManager) DetachTrader(traderID string) *trader.AutoTrader {
 	tm.mu.Lock()
 	authority := tm.authorities[traderID]
 	delete(tm.authorities, traderID)
+	tm.stopKeeperLocked(traderID)
+	var detached *trader.AutoTrader
 	if t, exists := tm.traders[traderID]; exists {
 		t.RequestStop()
+		detached = t
 		delete(tm.traders, traderID)
 		logger.Infof("✓ Trader %s detached from memory (non-blocking stop signal)", traderID)
 	}
 	tm.mu.Unlock()
 	revokeDetachedAuthority(authority, traderID, "trader_detached")
+	return detached
 }
 
 func revokeDetachedAuthority(authority *store.ExecutionAuthority, traderID, reason string) {
@@ -285,7 +307,7 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 	}
 	for traderID := range fallback {
 		logger.Infof("🔄 Removing trader %s from memory to reload with new AI model config", traderID)
-		tm.RemoveTrader(traderID)
+		tm.removeTraderKeepingProtection(st, userID, traderID)
 	}
 	return tm.LoadUserTradersFromStore(st, userID)
 }
@@ -347,6 +369,11 @@ func (tm *TraderManager) loadUserTraders(st *store.Store, userID, adoptTraderID 
 		logger.Infof("⚠️ Failed to get exchange config for user %s: %v", userID, err)
 		return nil, fmt.Errorf("failed to get exchange config: %w", err)
 	}
+	// AC-08: reconcile stop-pending marks before anything can restore. Marks
+	// the database now confirms (intent stopped), marks a newer batch has
+	// superseded, or marks whose trader is gone are cleared; a mark of our own
+	// for the current running batch stays and blocks the restore.
+	tm.reconcileStopPendingMarks(st, userID, traders, exchanges)
 
 	// Load configuration for each trader
 	var candidates []restoreCandidate
@@ -767,6 +794,9 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 			}
 		}
 		logger.Infof("%s 🔄 Trader was running before shutdown; restoring under a fresh execution epoch", traderLogTag(traderCfg.ID, traderCfg.Name))
+		// A fresh decision instance replaces any post-stop keeper of the same
+		// trader; a stopped instance keeps the keeper running.
+		tm.stopKeeperLocked(traderCfg.ID)
 		return &restoreCandidate{cfg: traderCfg, at: at}, nil
 	}
 

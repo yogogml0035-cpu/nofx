@@ -1,0 +1,300 @@
+package manager
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"nofx/store"
+	"nofx/trader"
+	"nofx/trader/types"
+)
+
+// restoredRunner brings one trader up through the restore path so it holds a
+// live grant, a running loop and a current batch id.
+func restoredRunner(t *testing.T, env *authorityEnv, tm *TraderManager, id string, uid int64) (*store.Trader, *store.ExecutionAuthority) {
+	t.Helper()
+	ex := env.addExchange("key-"+id, uid, "gate")
+	env.addTrader(id, ex.ID, true)
+	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
+	waitAuthorityRunning(t, tm, id)
+	row, err := env.st.Trader().GetByID(id)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	grant, err := env.st.AccountExecution().Get(env.key(strconv.FormatInt(uid, 10)))
+	require.NoError(t, err)
+	require.NotNil(t, grant)
+	return row, env.st.AccountExecution().Authority(grant)
+}
+
+// AC-01/AC-02/AC-05: the deterministic stop freezes the instance, writes the
+// intent, revokes the epoch and finalises the operation in one commit, clears
+// its mark, and sends no close to the exchange.
+func TestStopTraderWritesIntentEpochAndOperationAndClosesNothing(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	row, _ := restoredRunner(t, env, tm, "trader-stop", 58000903)
+	instance, err := tm.GetTrader("trader-stop")
+	require.NoError(t, err)
+	adapter := instance.GetUnderlyingTrader()
+	env.fake.SetPositions("key-trader-stop", nil)
+
+	op, err := tm.StopTrader(env.st, authorityUser, "trader-stop", StopRequest{OperationID: "op-stop", ExpectedRunID: row.RunID})
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	assert.Equal(t, store.StopOperationSucceeded, op.Status)
+	assert.True(t, op.IntentWritten)
+	assert.True(t, op.AuthorityRevoked)
+	assert.Equal(t, row.RunID, op.RunID)
+	assert.Equal(t, env.key("58000903"), op.AccountKey)
+
+	after, err := env.st.Trader().GetByID("trader-stop")
+	require.NoError(t, err)
+	assert.Equal(t, store.TraderDesiredStopped, after.DesiredState)
+	assert.Equal(t, store.TraderRuntimeStopped, after.RuntimeStatus)
+	assert.Equal(t, store.TraderStopReasonManual, after.Reason)
+	assert.Equal(t, row.RunID, after.RunID, "a stop opens no new batch")
+	grant, err := env.st.AccountExecution().Get(env.key("58000903"))
+	require.NoError(t, err)
+	assert.Equal(t, store.AccountExecutionRevoked, grant.Status)
+	assert.Equal(t, store.TraderStopReasonManual, grant.RevokedReason)
+
+	marks, err := store.ListStopPending(env.key("58000903"))
+	require.NoError(t, err)
+	assert.Empty(t, marks, "a confirmed stop clears its mark")
+	assert.Zero(t, env.fake.WriteCount("key-trader-stop"), "the stop itself places no order and closes nothing")
+
+	// AC-01: the frozen instance can no longer reach the exchange.
+	err = adapter.(interface{ CancelProtectiveOrder(string) error }).CancelProtectiveOrder("123")
+	assert.ErrorIs(t, err, store.ErrExecutionStale)
+	assert.Zero(t, env.fake.WriteCount("key-trader-stop"), "the stopped instance writes nothing")
+}
+
+// AC-09: a repeated operation id returns the stored result without a second
+// effect; a stop that names an older batch leaves the running batch alone.
+func TestStopTraderIsIdempotentAndRefusesAStaleBatch(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	row, _ := restoredRunner(t, env, tm, "trader-idem", 58000904)
+
+	first, err := tm.StopTrader(env.st, authorityUser, "trader-idem", StopRequest{OperationID: "op-same", ExpectedRunID: row.RunID})
+	require.NoError(t, err)
+	again, err := tm.StopTrader(env.st, authorityUser, "trader-idem", StopRequest{OperationID: "op-same", ExpectedRunID: row.RunID})
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, first.Status, again.Status)
+	assert.Equal(t, first.CreatedAt, again.CreatedAt)
+	assert.Equal(t, first.UpdatedAt, again.UpdatedAt, "the repeated call rewrites nothing")
+	ops, err := env.st.StopOperation().ListByTrader("trader-idem")
+	require.NoError(t, err)
+	assert.Len(t, ops, 1)
+
+	// A newer batch is now running. A late stop for the old batch is refused.
+	require.NoError(t, env.st.Trader().MarkStarted(authorityUser, "trader-idem"))
+	newRow, err := env.st.Trader().GetByID("trader-idem")
+	require.NoError(t, err)
+	require.Equal(t, row.RunID+1, newRow.RunID)
+	require.Equal(t, store.TraderDesiredRunning, newRow.DesiredState)
+
+	stale, err := tm.StopTrader(env.st, authorityUser, "trader-idem", StopRequest{OperationID: "op-late", ExpectedRunID: row.RunID})
+	require.ErrorIs(t, err, store.ErrStaleRunBatch)
+	require.NotNil(t, stale)
+	assert.Equal(t, store.StopOperationFailed, stale.Status)
+	assert.Equal(t, store.StopReasonStaleRunBatch, stale.Reason)
+	assert.False(t, stale.IntentWritten)
+	assert.False(t, stale.AuthorityRevoked)
+	assert.Equal(t, newRow.RunID, stale.RunID)
+	current, err := env.st.Trader().GetByID("trader-idem")
+	require.NoError(t, err)
+	assert.Equal(t, store.TraderDesiredRunning, current.DesiredState, "the new batch keeps its desire")
+	assert.Equal(t, newRow.RunID, current.RunID)
+}
+
+// AC-06: when the intent transaction fails, the response facts say so, the
+// mark stays on the volume and the instance can no longer write.
+func TestStopTraderReturnsPendingWhenTheDBFails(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	row, _ := restoredRunner(t, env, tm, "trader-pending", 58000905)
+	instance, err := tm.GetTrader("trader-pending")
+	require.NoError(t, err)
+	adapter := instance.GetUnderlyingTrader()
+	// Fail only the operation UPDATE inside the stop transaction; the trader
+	// row and the operation insert still work.
+	require.NoError(t, env.st.GormDB().Exec(`CREATE TRIGGER stop_op_update_fail BEFORE UPDATE ON stop_operations
+		BEGIN SELECT RAISE(ABORT, 'injected stop failure'); END`).Error)
+
+	op, err := tm.StopTrader(env.st, authorityUser, "trader-pending", StopRequest{OperationID: "op-pending", ExpectedRunID: row.RunID})
+	require.ErrorIs(t, err, ErrStopDBUnconfirmed)
+	require.NotNil(t, op)
+	assert.Equal(t, store.StopOperationPending, op.Status)
+	assert.False(t, op.IntentWritten)
+	assert.False(t, op.AuthorityRevoked)
+	assert.True(t, op.MarkWritten, "the mark stays when the database did not confirm")
+	marks, markErr := store.ListStopPending(env.key("58000905"))
+	require.NoError(t, markErr)
+	require.Len(t, marks, 1)
+	assert.Equal(t, "op-pending", marks[0].OperationID)
+	assert.Equal(t, row.RunID, marks[0].RunID)
+
+	still, err := env.st.Trader().GetByID("trader-pending")
+	require.NoError(t, err)
+	assert.Equal(t, store.TraderDesiredRunning, still.DesiredState, "the intent rolled back")
+	grant, err := env.st.AccountExecution().Get(env.key("58000905"))
+	require.NoError(t, err)
+	assert.NotEqual(t, store.TraderStopReasonManual, grant.RevokedReason,
+		"the stop transaction wrote no epoch revoke of its own")
+
+	// The instance is frozen even though the database failed.
+	err = adapter.(interface{ CancelProtectiveOrder(string) error }).CancelProtectiveOrder("9")
+	assert.ErrorIs(t, err, store.ErrExecutionStale)
+}
+
+// AC-07: when neither the mark nor the database can record the stop, the
+// result is severe and no fact claims the stop took effect.
+func TestStopTraderReturnsSevereWhenMarkAndDBBothFail(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	row, _ := restoredRunner(t, env, tm, "trader-severe", 58000906)
+	require.NoError(t, env.st.GormDB().Exec(`CREATE TRIGGER stop_op_insert_fail BEFORE INSERT ON stop_operations
+		BEGIN SELECT RAISE(ABORT, 'injected stop failure'); END`).Error)
+	require.NoError(t, env.st.GormDB().Exec(`CREATE TRIGGER stop_op_update_fail BEFORE UPDATE ON stop_operations
+		BEGIN SELECT RAISE(ABORT, 'injected stop failure'); END`).Error)
+	// The mark directory cannot be created: a file occupies its place.
+	lockDir, _ := os.LookupEnv("NOFX_EXECUTION_LOCK_DIR")
+	require.NotEmpty(t, lockDir)
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "stop-pending"), []byte("blocked"), 0o600))
+
+	op, err := tm.StopTrader(env.st, authorityUser, "trader-severe", StopRequest{OperationID: "op-severe", ExpectedRunID: row.RunID})
+	require.ErrorIs(t, err, ErrStopDBUnconfirmed)
+	require.NotNil(t, op)
+	assert.Equal(t, store.StopOperationSevere, op.Status)
+	assert.False(t, op.IntentWritten)
+	assert.False(t, op.AuthorityRevoked)
+	assert.False(t, op.MarkWritten)
+}
+
+// AC-08: a restart that finds an unconfirmed stop-pending mark for the current
+// batch does not restore new risk, even though the row still says running.
+func TestRestoreRefusesAnUnconfirmedStopMark(t *testing.T) {
+	env := newAuthorityEnv(t)
+	ex := env.addExchange("key-mark", 58000907, "gate")
+	env.addTrader("trader-mark", ex.ID, true)
+	row, err := env.st.Trader().GetByID("trader-mark")
+	require.NoError(t, err)
+	key := env.key("58000907")
+	_, err = store.WriteStopPending(store.StopPendingMark{
+		OperationID: "op-unconfirmed", TraderID: "trader-mark", UserID: authorityUser, AccountKey: key, RunID: row.RunID,
+	})
+	require.NoError(t, err)
+
+	tm := NewTraderManager()
+	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
+	assertNotRunning(t, tm, "trader-mark")
+	marked, err := env.st.Trader().GetByID("trader-mark")
+	require.NoError(t, err)
+	assert.Equal(t, store.TraderDesiredRunning, marked.DesiredState, "the old running desire stays unconfirmed")
+	assert.Equal(t, store.TraderRuntimeRestricted, marked.RuntimeStatus)
+	assert.Equal(t, RestrictedStopPendingUnconfirmed, marked.Reason)
+	grant, err := env.st.AccountExecution().Get(key)
+	require.NoError(t, err)
+	assert.Nil(t, grant, "no epoch was granted while the mark stood")
+	marks, err := store.ListStopPending(key)
+	require.NoError(t, err)
+	assert.Len(t, marks, 1, "the unconfirmed mark stays for the next check")
+	events, err := env.st.AccountExecution().ListAudit(key)
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	assert.Equal(t, store.AccountAuditStopPending, events[len(events)-1].Event)
+
+	// The stop intent is confirmed in the database: the next load clears the
+	// mark and never restores a stopped trader.
+	require.NoError(t, env.st.Trader().MarkStopped(authorityUser, "trader-mark", store.TraderStopReasonManual))
+	tm2 := NewTraderManager()
+	require.NoError(t, tm2.LoadUserTradersFromStore(env.st, authorityUser))
+	assertNotRunning(t, tm2, "trader-mark")
+	marks, err = store.ListStopPending(key)
+	require.NoError(t, err)
+	assert.Empty(t, marks, "a confirmed intent clears the mark")
+
+	// A later explicit batch supersedes nothing old: the restore runs again.
+	require.NoError(t, env.st.Trader().MarkStarted(authorityUser, "trader-mark"))
+	tm3 := NewTraderManager()
+	require.NoError(t, tm3.LoadUserTradersFromStore(env.st, authorityUser))
+	waitAuthorityRunning(t, tm3, "trader-mark")
+}
+
+// AC-14: the stop never waits on an exchange read or a model response.
+func TestStopTraderDoesNotWaitOnTheExchange(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	row, _ := restoredRunner(t, env, tm, "trader-fast", 58000908)
+	// Any positions read now blocks until release; the stop itself must not
+	// perform one (the keeper it starts may block on it).
+	release, _ := env.fake.HoldPositionsRead("key-trader-fast", 1)
+	defer release()
+
+	done := make(chan error, 1)
+	var op *store.StopOperation
+	go func() {
+		var stopErr error
+		op, stopErr = tm.StopTrader(env.st, authorityUser, "trader-fast", StopRequest{OperationID: "op-fast", ExpectedRunID: row.RunID})
+		done <- stopErr
+	}()
+	select {
+	case stopErr := <-done:
+		require.NoError(t, stopErr)
+		require.NotNil(t, op)
+		assert.Equal(t, store.StopOperationSucceeded, op.Status)
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopTrader blocked on the exchange")
+	}
+}
+
+type keeperProbeStub struct {
+	types.Trader
+	mu    sync.Mutex
+	calls int
+}
+
+func (s *keeperProbeStub) GetPositions() ([]map[string]interface{}, error) { return nil, nil }
+func (s *keeperProbeStub) GetOpenOrders(string) ([]types.OpenOrder, error) { return nil, nil }
+func (s *keeperProbeStub) SyncOrdersFromGate(string, string, string, *store.Store) error {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *keeperProbeStub) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// AC-16: disabling a bound model takes the decision instance away and keeps
+// the detached instance's protection keeper reconciling.
+func TestModelDisableKeepsTheProtectionKeeper(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	restoredRunner(t, env, tm, "trader-model", 58000929)
+	stub := &keeperProbeStub{}
+	tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) { return stub, nil })
+	prev := trader.StopKeeperSyncInterval
+	trader.StopKeeperSyncInterval = 5 * time.Millisecond
+	t.Cleanup(func() { trader.StopKeeperSyncInterval = prev })
+
+	require.NoError(t, env.st.GormDB().Model(&store.AIModel{}).Where("id = ?", authorityModel).Update("enabled", false).Error)
+	require.NoError(t, tm.ReloadTradersUsingModels(env.st, authorityUser, []string{authorityModel}))
+	row, err := env.st.Trader().GetByID("trader-model")
+	require.NoError(t, err)
+	assert.Equal(t, store.TraderDesiredStopped, row.DesiredState, "the model deny takes the decision authority")
+	require.Eventually(t, func() bool { return stub.callCount() >= 1 }, 2*time.Second, 5*time.Millisecond,
+		"the detached instance keeps its protection and reconciliation keeper")
+}
