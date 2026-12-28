@@ -18,18 +18,26 @@ import (
 func TestTaskServiceClearVoidsPendingProposals(t *testing.T) {
 	env := newProposalTestEnv(t)
 	a := env.agent
-	userID := SessionUserIDFromKey("user-a")
-	a.ensureProposals().Create("user-a", userID, "zh", "manage_strategy", "{}", "strat-a1", ActionProposal{
+	ctx := context.Background()
+	channel, generation := a.CurrentProposalSession(ctx, "user-a")
+	_, err := a.ensureProposals().Create(ctx, "user-a", proposalMeta{
+		Channel: channel, ObjectType: "strategy", ObjectID: "strat-a1", ObjectVersion: 1,
+		ToolName: "manage_strategy", ArgsJSON: `{"action":"update","strategy_id":"strat-a1"}`, Lang: "zh",
+	}, ActionProposal{
 		ActionKind: ProposalActionStrategyUpdate, Title: "Pending", Summary: "Pending",
+		Options: defaultConfirmCancelOptions("zh", "primary"),
 	})
-	_, pending := a.ensureProposals().LatestPendingForUser("user-a", userID)
+	require.NoError(t, err)
+	_, pending := a.ensureProposals().LatestPendingForUser(ctx, "user-a", channel, generation)
 	require.True(t, pending)
 
 	svc := NewTaskService(a, slog.Default())
-	result, err := svc.Clear(context.Background(), "user-a", 0)
+	result, err := svc.Clear(ctx, "user-a", 0)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), result.Generation)
-	_, pending = a.ensureProposals().LatestPendingForUser("user-a", userID)
+	_, pending = a.ensureProposals().LatestPendingForUser(ctx, "user-a", channel, generation)
+	assert.False(t, pending, "clear must supersede the old generation's pending cards")
+	_, pending = a.ensureProposals().LatestPendingForUser(ctx, "user-a", channel, result.Generation)
 	assert.False(t, pending, "clear must void pending proposal authorizations")
 }
 

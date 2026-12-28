@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"strings"
 	"time"
 
@@ -77,6 +78,11 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	case ProposalStatusExpired:
 		return nil, ErrProposalExpired
 	case ProposalStatusPending:
+		resolvedOption, err := store.ResolveProposalOption(row.Options, option)
+		if err != nil {
+			return nil, err
+		}
+		option = resolvedOption
 	default:
 		return nil, ErrProposalAlreadyResolved
 	}
@@ -113,10 +119,23 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	if err != nil {
 		return nil, err
 	}
-	if !already {
-		a.afterProposalCommit(ctx, uid, confirmed, prep)
+	result, err := a.executionResultFromCard(ctx, uid, confirmed, option, effLang, already)
+	if err != nil {
+		return nil, err
 	}
-	return a.executionResultFromCard(ctx, uid, confirmed, option, effLang, already)
+	if !already {
+		extra, warnings := a.afterProposalCommit(ctx, uid, confirmed, prep)
+		if len(extra) > 0 {
+			if result.Result == nil {
+				result.Result = map[string]interface{}{}
+			}
+			for key, value := range extra {
+				result.Result[key] = value
+			}
+		}
+		result.Warnings = dedupeNonEmptyStrings(append(result.Warnings, warnings...))
+	}
+	return result, nil
 }
 
 // CancelProposal resolves a pending card as cancelled. It never writes config
@@ -214,7 +233,7 @@ func (a *Agent) prevalidateProposal(ctx context.Context, uid string, row *store.
 		if getErr != nil || current == nil || current.UserID != uid {
 			return nil, fmt.Errorf("%w: trader no longer exists", ErrProposalStale)
 		}
-		if current.UpdatedAt.UnixMilli() != card.ObjectVersion {
+		if traderConfigVersion(current) != card.ObjectVersion {
 			return nil, fmt.Errorf("%w: trader changed", ErrProposalStale)
 		}
 	}
@@ -423,7 +442,7 @@ func (a *Agent) prevalidateTraderUpdate(uid, argsJSON string, card ActionProposa
 	if update == nil || update.existing == nil {
 		return fmt.Errorf("%w: trader not found", ErrProposalValidation)
 	}
-	if update.existing.UpdatedAt.UnixMilli() != card.ObjectVersion {
+	if traderConfigVersion(update.existing) != card.ObjectVersion {
 		return fmt.Errorf("%w: trader changed", ErrProposalStale)
 	}
 	if a.isTraderRunningForProposal(update.existing) != affectedRunning(card.AffectedTraders, update.existing.ID) {
@@ -460,7 +479,7 @@ func (a *Agent) prevalidateTraderStart(uid string, card ActionProposal, prep *pr
 	if prepared == nil || prepared.fullCfg == nil || prepared.fullCfg.Trader == nil {
 		return fmt.Errorf("%w: trader not found", ErrProposalValidation)
 	}
-	if prepared.fullCfg.Trader.UpdatedAt.UnixMilli() != card.ObjectVersion {
+	if traderConfigVersion(prepared.fullCfg.Trader) != card.ObjectVersion {
 		return fmt.Errorf("%w: trader changed", ErrProposalStale)
 	}
 	if a.isTraderRunningForProposal(prepared.fullCfg.Trader) {
@@ -481,7 +500,7 @@ func (a *Agent) prevalidateTraderStop(uid string, card ActionProposal, prep *pre
 	if prepared == nil || prepared.fullCfg == nil || prepared.fullCfg.Trader == nil {
 		return fmt.Errorf("%w: trader not found", ErrProposalValidation)
 	}
-	if prepared.fullCfg.Trader.UpdatedAt.UnixMilli() != card.ObjectVersion {
+	if traderConfigVersion(prepared.fullCfg.Trader) != card.ObjectVersion {
 		return fmt.Errorf("%w: trader changed", ErrProposalStale)
 	}
 	if !a.isTraderRunningForProposal(prepared.fullCfg.Trader) {
@@ -500,7 +519,7 @@ func (a *Agent) prevalidateTraderDelete(uid string, card ActionProposal, prep *p
 	if existing == nil {
 		return fmt.Errorf("%w: trader not found", ErrProposalValidation)
 	}
-	if existing.UpdatedAt.UnixMilli() != card.ObjectVersion {
+	if traderConfigVersion(existing) != card.ObjectVersion {
 		return fmt.Errorf("%w: trader changed", ErrProposalStale)
 	}
 	accountKey := ""
@@ -599,7 +618,7 @@ func (a *Agent) txValidateProposal(prep *preparedProposal) store.ProposalValidat
 			if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", p.ObjectID, p.UserID).First(&current).Error; err != nil {
 				return err
 			}
-			if current.UpdatedAt.UnixMilli() != p.ObjectVersion {
+			if traderConfigVersion(&current) != p.ObjectVersion {
 				return fmt.Errorf("%w: trader changed", store.ErrProposalStale)
 			}
 			running := current.DesiredState == store.TraderDesiredRunning || current.RuntimeStatus == store.TraderRuntimeRunning
@@ -662,7 +681,8 @@ func (a *Agent) txExecuteProposal(prep *preparedProposal) store.ProposalExecutor
 				return store.ProposalResult{}, fmt.Errorf("%w: strategy version changed", store.ErrProposalStale)
 			}
 			return proposalResultFor(p, "strategy", prep.strategyRecord.ID, "saved",
-				map[string]any{"strategy": safeStrategyForTool(prep.strategyRecord)}, refreshScopesForProposal(p.ActionKind, "", prep.warnings))
+				map[string]any{"strategy": safeStrategyForTool(prep.strategyRecord)},
+				withTraderScopes(refreshScopesForProposal(p.ActionKind, "", prep.warnings), affectedFromJSON(p.AffectedSet)))
 		case ProposalActionStrategyDelete:
 			res := tx.Where("id = ? AND user_id = ? AND version = ?", p.ObjectID, p.UserID, p.ObjectVersion).
 				Delete(&store.Strategy{})
@@ -773,18 +793,43 @@ func (a *Agent) executeForkStrategyTx(tx *gorm.DB, p *store.ActionProposal, prep
 	}, nil
 }
 
-func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card ActionProposal, prep *preparedProposal) {
+// afterProposalCommit applies the runtime side of a committed config write.
+// It returns result fields and warnings the stored row cannot carry because
+// they are only known after the trader manager reloaded the new config.
+func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card ActionProposal, prep *preparedProposal) (map[string]any, []string) {
 	if a.traderManager == nil {
-		return
+		return nil, nil
 	}
 	switch card.ActionKind {
 	case ProposalActionTraderCreate, ProposalActionTraderUpdate:
+		// Only a trader that actually ran can be reported as blocked by this
+		// update; a restricted or recovering row is not running and keeps its
+		// own reason.
 		wasRunning := prep.trader != nil && a.isTraderRunningForProposal(prep.trader)
-		a.traderManager.RemoveTrader(prep.traderRecord.ID)
-		if err := a.traderManager.LoadUserTradersFromStore(a.store, uid); err != nil && wasRunning {
-			a.log().Warn("failed to reload trader after proposal commit", "trader_id", prep.traderRecord.ID, "error", err)
-			_ = a.store.Trader().MarkStopped(uid, prep.traderRecord.ID, store.TraderStopReasonRuntimeError+": reload_failed")
+		if card.ActionKind == ProposalActionTraderUpdate {
+			a.traderManager.RemoveTrader(prep.traderRecord.ID)
+			if err := a.traderManager.LoadUserTradersFromStore(a.store, uid); err != nil && wasRunning {
+				a.log().Warn("failed to reload trader after proposal commit", "trader_id", prep.traderRecord.ID, "error", err)
+				_ = a.store.Trader().MarkStopped(uid, prep.traderRecord.ID, store.TraderStopReasonRuntimeError+": reload_failed")
+			}
 		}
+		persisted, err := a.store.Trader().GetByID(prep.traderRecord.ID)
+		if err != nil || persisted == nil {
+			return nil, nil
+		}
+		extra := map[string]any{"trader": safeTraderForTool(persisted, persisted.Running())}
+		if !wasRunning || persisted.Running() {
+			return extra, nil
+		}
+		stopReason := persisted.Reason
+		if stopReason == "" {
+			stopReason = persisted.LastStopReason
+		}
+		warning := fmt.Sprintf("机器人配置已更新，但当前配置未通过启动门禁，已持久化为停止状态：%s", stopReason)
+		extra["start_blocked"] = true
+		extra["last_stop_reason"] = stopReason
+		extra["warning"] = warning
+		return extra, []string{warning}
 	case ProposalActionTraderDelete:
 		a.traderManager.RemoveTrader(card.ObjectID)
 	case ProposalActionStrategyUpdate:
@@ -793,6 +838,30 @@ func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card Action
 			_ = a.traderManager.LoadUserTradersFromStore(a.store, uid)
 		}
 	}
+	return nil, nil
+}
+
+// traderConfigVersion fingerprints the settings a trader card can change.
+// updated_at moves on every runtime write (prompt budget, run bookkeeping),
+// so it cannot be the version a confirm is bound to.
+func traderConfigVersion(t *store.Trader) int64 {
+	if t == nil {
+		return 0
+	}
+	raw, err := json.Marshal(map[string]any{
+		"name": t.Name, "ai_model_id": t.AIModelID, "exchange_id": t.ExchangeID, "strategy_id": t.StrategyID,
+		"scan_interval_minutes": t.ScanIntervalMinutes, "is_cross_margin": t.IsCrossMargin,
+		"initial_balance": t.InitialBalance, "trading_symbols": t.TradingSymbols, "custom_prompt": t.CustomPrompt,
+		"override_base_prompt": t.OverrideBasePrompt, "system_prompt_template": t.SystemPromptTemplate,
+		"btc_eth_leverage": t.BTCETHLeverage, "altcoin_leverage": t.AltcoinLeverage,
+		"show_in_competition": t.ShowInCompetition,
+	})
+	if err != nil {
+		return 0
+	}
+	sum := fnv.New64a()
+	_, _ = sum.Write(raw)
+	return int64(sum.Sum64() & 0x7fffffffffffffff)
 }
 
 func (a *Agent) runStopProposalAction(ctx context.Context, uid string, prep *preparedProposal) error {
@@ -984,6 +1053,19 @@ func refreshScopesForProposal(actionKind, traderID string, _ []string) []string 
 	default:
 		return nil
 	}
+}
+
+// withTraderScopes adds every bound trader to the refresh list so the
+// workspace reloads the rows a shared strategy save touches.
+func withTraderScopes(scopes []string, affected []ProposalAffectedTrader) []string {
+	out := append([]string(nil), scopes...)
+	for _, item := range affected {
+		if item.TraderID == "" {
+			continue
+		}
+		out = append(out, "trader:"+item.TraderID)
+	}
+	return out
 }
 
 func confirmedProposalMessage(actionKind, lang string) string {

@@ -88,14 +88,26 @@ func (a *Agent) handleActionProposalText(ctx context.Context, storeUserID string
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	effLang := normalizeProposalLang(lang)
 
+	channel, generation := a.CurrentProposalSession(ctx, uid)
 	proposalID := intent.proposalID
 	if proposalID == "" {
-		channel, generation := a.CurrentProposalSession(ctx, uid)
-		latest, hasPending := a.proposals.LatestPendingForUser(ctx, uid, channel, generation)
-		if !hasPending {
+		pendings := a.proposals.ListPendingForUser(ctx, uid, channel, generation, 10)
+		if len(pendings) == 0 {
 			return "", nil, false
 		}
-		proposalID = latest.ProposalID
+		if len(pendings) > 1 {
+			emitActionProposalEvent(ctx, pendings[0])
+			reply := "有多个待确认操作，请点击具体卡片确认，或回复“确认 prop_xxx”。"
+			if effLang == "en" {
+				reply = "Several actions are waiting for confirmation. Click the specific card, or reply \"confirm prop_xxx\"."
+			}
+			if a.history != nil {
+				a.history.Add(userID, "user", text)
+				a.history.Add(userID, "assistant", reply)
+			}
+			return reply, nil, true
+		}
+		proposalID = pendings[0].ProposalID
 	}
 
 	var (
@@ -113,6 +125,13 @@ func (a *Agent) handleActionProposalText(ctx context.Context, storeUserID string
 	}
 
 	reply := formatProposalTextOutcome(res, err, effLang)
+	if err != nil && intent.proposalID != "" {
+		// A stale or unknown id re-displays the newest card so the user confirms
+		// current content instead of guessing.
+		if pendings := a.proposals.ListPendingForUser(ctx, uid, channel, generation, 1); len(pendings) > 0 {
+			emitActionProposalEvent(ctx, pendings[0])
+		}
+	}
 	if a.history != nil {
 		a.history.Add(userID, "user", text)
 		a.history.Add(userID, "assistant", reply)

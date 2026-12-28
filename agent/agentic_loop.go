@@ -123,11 +123,11 @@ func (a *Agent) thinkAndActStream(ctx context.Context, storeUserID string, userI
 		turnCtx = withProposalEventEmitter(turnCtx, onEvent)
 	}
 	answer, handled, err := a.runAgenticTurn(turnCtx, storeUserID, userID, lang, text, onEvent)
-	if err != nil {
-		return a.aiServiceFailure(lang, err)
-	}
 	if !handled {
 		return "", errNoTurnAIClient
+	}
+	if err != nil {
+		return "", err
 	}
 	return answer, nil
 }
@@ -433,7 +433,7 @@ func guardUnsupportedAsyncPromise(lang, reply string) (string, bool) {
 		"diagnos", "analyz", "history", "performance", "loss", "create", "update", "delete", "start", "stop",
 	}
 	if !containsAnySubstring(lower, promiseSignals) || !containsAnySubstring(lower, taskSignals) {
-		return "", false
+		return reply, false
 	}
 	if lang == "zh" {
 		return "我需要纠正一下：我没有后台异步任务在运行，也不会自动推送后续结果。诊断/创建/修改/启动这类任务必须在当前回复里实际执行并给出真实结果；如果还不能执行，我应该直接说明缺少哪个对象、时间范围或数据。", true

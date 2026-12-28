@@ -596,6 +596,8 @@ func (a *Agent) maybeGateStrategyWriteTool(ctx context.Context, storeUserID stri
 	switch strings.TrimSpace(args.Action) {
 	case "create":
 		return a.proposeStrategyCreate(ctx, storeUserID, userID, lang, argsJSON, args), true
+	case "duplicate":
+		return a.proposeStrategyDuplicate(ctx, storeUserID, userID, lang, args), true
 	case "update":
 		return a.proposeStrategyUpdate(ctx, storeUserID, userID, lang, argsJSON, args), true
 	case "delete":
@@ -627,6 +629,50 @@ func (a *Agent) maybeGateTraderWriteTool(ctx context.Context, storeUserID string
 	default:
 		return "", false
 	}
+}
+
+// proposeStrategyDuplicate shows a create card for a copy of an owned
+// strategy, so the duplicate action cannot create a template without the
+// user seeing and confirming the full target.
+func (a *Agent) proposeStrategyDuplicate(ctx context.Context, storeUserID string, userID int64, lang string, args manageStrategyArgs) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return marshalToolError("name is required for duplicate")
+	}
+	source, err := a.store.Strategy().Get(uid, strings.TrimSpace(args.StrategyID))
+	if err != nil || source == nil {
+		return marshalToolError("strategy not found")
+	}
+	var config map[string]any
+	if err := json.Unmarshal([]byte(source.Config), &config); err != nil {
+		return marshalToolError("failed to load source strategy config: " + err.Error())
+	}
+	// System enforced fields ride along in a stored config but are not
+	// editable input; the merged defaults already carry them.
+	for _, scope := range []map[string]any{config, mapValue(config, "ai_config")} {
+		if risk, ok := scope["risk_control"].(map[string]any); ok {
+			delete(risk, "max_positions")
+			delete(risk, "max_margin_usage")
+		}
+	}
+	createArgs := manageStrategyArgs{
+		Action: "create", Name: name, Description: source.Description, Lang: lang,
+		Config: config, AllowClamped: true,
+	}
+	raw, err := json.Marshal(createArgs)
+	if err != nil {
+		return marshalToolError("failed to serialize strategy arguments: " + err.Error())
+	}
+	return a.proposeStrategyCreate(ctx, uid, userID, lang, string(raw), createArgs)
+}
+
+func mapValue(m map[string]any, key string) map[string]any {
+	if m == nil {
+		return nil
+	}
+	value, _ := m[key].(map[string]any)
+	return value
 }
 
 // proposeStrategyCreate shows the full target (name, type, key config), the
@@ -1041,7 +1087,7 @@ func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, use
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: existing.UpdatedAt.UnixMilli(),
+		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
 		Risk: "medium", DataReliability: "本地已保存配置；未使用实时行情。",
 		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
@@ -1093,7 +1139,7 @@ func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, user
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: tr.UpdatedAt.UnixMilli(),
+		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
 		Risk: "high", DataReliability: "启动采用最后保存的策略版本；模型容量门禁已在生成卡片时检查。",
 		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
@@ -1145,7 +1191,7 @@ func (a *Agent) proposeTraderStop(ctx context.Context, storeUserID string, userI
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: tr.UpdatedAt.UnixMilli(),
+		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
 		Risk: "high", DataReliability: "停止说明与 ticket 13 的停止契约同源；取消不会撤销任何交易所委托。",
 		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
@@ -1196,7 +1242,7 @@ func (a *Agent) proposeTraderDelete(ctx context.Context, storeUserID string, use
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: existing.UpdatedAt.UnixMilli(),
+		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
 		Risk: "high", DataReliability: "本地已保存配置；删除前已检查运行状态与遗留责任。",
 		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{

@@ -910,28 +910,6 @@ func (a *Agent) handleStatus(storeUserID, L string) string {
 	return fmt.Sprintf(a.msg(L, "status"), rc, tc, wc, ai, time.Now().Format("2006-01-02 15:04:05"))
 }
 
-func (a *Agent) aiServiceFailure(lang string, err error) (string, error) {
-	reason := "unknown error"
-	if err != nil {
-		reason = summarizeObservation(err.Error())
-	}
-	a.logger.Error("AI service call failed", "error", reason)
-	if lang == "zh" {
-		return fmt.Sprintf("当前 AI 服务调用失败：%s\n\n%s", reason, aiServiceFailureGuidance("zh", reason)), nil
-	}
-	return fmt.Sprintf("The AI service call failed: %s\n\n%s", reason, aiServiceFailureGuidance(lang, reason)), nil
-}
-
-const observationMaxLength = 1000
-
-func summarizeObservation(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) <= observationMaxLength {
-		return value
-	}
-	return strings.TrimSpace(value[:observationMaxLength]) + "..."
-}
-
 func aiServiceFailureGuidance(lang, reason string) string {
 	lower := strings.ToLower(strings.TrimSpace(reason))
 	looksLikeHTMLGateway := strings.Contains(lower, "invalid character '<'") ||

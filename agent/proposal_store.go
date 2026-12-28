@@ -239,6 +239,13 @@ func (s *actionProposalStore) Create(ctx context.Context, storeUserID string, me
 		}
 	}
 	now := s.now()
+	expiresAt := int64(0)
+	if !card.ExpiresAt.IsZero() {
+		expiresAt = card.ExpiresAt.UnixMilli()
+	}
+	if expiresAt <= 0 {
+		expiresAt = now.Add(defaultProposalTTL).UnixMilli()
+	}
 	row := &store.ActionProposal{
 		UserID:            uid,
 		Channel:           channel,
@@ -260,15 +267,12 @@ func (s *actionProposalStore) Create(ctx context.Context, storeUserID string, me
 		Diff:              marshalProposalJSON(card.Diff, []ProposalDiffItem{}),
 		Warnings:          marshalProposalJSON(card.Warnings, []string{}),
 		Options:           marshalProposalJSON(card.Options, []ProposalOption{}),
-		ExpiresAt:         card.ExpiresAt.UnixMilli(),
+		ExpiresAt:         expiresAt,
 		CreatedAt:         now.UnixMilli(),
 		UpdatedAt:         now.UnixMilli(),
 	}
 	if row.Risk == "" {
 		row.Risk = "medium"
-	}
-	if row.ExpiresAt == 0 {
-		row.ExpiresAt = now.Add(defaultProposalTTL).UnixMilli()
 	}
 	if err := s.st.ActionProposal().Create(ctx, row); err != nil {
 		return ActionProposal{}, err
@@ -313,6 +317,25 @@ func (s *actionProposalStore) LatestPendingForUser(ctx context.Context, storeUse
 		return ActionProposal{}, false
 	}
 	return card, true
+}
+
+func (s *actionProposalStore) ListPendingForUser(ctx context.Context, storeUserID, channel string, generation int64, limit int) []ActionProposal {
+	if s == nil || s.st == nil {
+		return nil
+	}
+	rows, err := s.st.ActionProposal().ListPending(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel, generation, limit)
+	if err != nil {
+		return nil
+	}
+	out := make([]ActionProposal, 0, len(rows))
+	for i := range rows {
+		card, err := wireProposalFromStore(&rows[i])
+		if err != nil {
+			continue
+		}
+		out = append(out, card)
+	}
+	return out
 }
 
 // InvalidateSession marks pending cards from older generations superseded.

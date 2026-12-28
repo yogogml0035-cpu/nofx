@@ -1,0 +1,224 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"nofx/store"
+
+	"gorm.io/gorm"
+)
+
+// AC-10/AC-12: strategy create, trader create (stopped by default) and start
+// are three separate cards with full target, data reliability and risk. A
+// shared strategy save shows affected_traders; fork rebinds only the target.
+func TestStepwiseCreateCardsAndSharedStrategySave(t *testing.T) {
+	t.Run("strategy create card shows data reliability and writes only after confirm", func(t *testing.T) {
+		env := newProposalTestEnv(t)
+		p := oneProposal(t, env, "manage_strategy",
+			`{"action":"create","name":"New Trend","config":{"risk_control":{"btc_eth_max_leverage":8}}}`)
+		assert.Equal(t, ProposalActionStrategyCreate, p.ActionKind)
+		assert.Equal(t, "low", p.Risk)
+		assert.NotEmpty(t, p.DataReliability)
+		assert.NotEmpty(t, p.Diff)
+		_, exists := findStrategyByName(t, env.store, "user-a", "New Trend")
+		require.False(t, exists, "nothing may be created before confirm")
+		_, err = env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.NoError(t, err)
+		created, exists := findStrategyByName(t, env.store, "user-a", "New Trend")
+		require.True(t, exists)
+		assert.False(t, created.IsDefault)
+	})
+
+	t.Run("trader create card is stopped by default and start is a separate card", func(t *testing.T) {
+		env := newProposalTestEnv(t)
+		p := oneProposal(t, env, "manage_trader",
+			`{"action":"create","name":"New Trader","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-a1","scan_interval_minutes":5}`)
+		assert.Equal(t, ProposalActionTraderCreate, p.ActionKind)
+		assert.Equal(t, "medium", p.Risk)
+		assert.Contains(t, p.Summary, "默认停止")
+		assert.NotEmpty(t, p.DataReliability)
+		_, err := env.store.Trader().GetByID("trader-new")
+		require.Error(t, err)
+
+		_, err = env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.NoError(t, err)
+		created, err := env.store.Trader().GetByID("trader-new")
+		require.NoError(t, err)
+		assert.Equal(t, store.TraderDesiredStopped, created.DesiredState)
+		assert.False(t, created.Running())
+
+		start := oneProposal(t, env, "manage_trader", `{"action":"start","trader_id":"trader-new"}`)
+		assert.Equal(t, ProposalActionTraderStart, start.ActionKind)
+		assert.Equal(t, "high", start.Risk)
+		_, err = env.agent.ConfirmProposal(context.Background(), "user-a", start.ProposalID, ProposalOptionConfirm, "", "zh")
+		require.NoError(t, err)
+		waitAgentTraderRunning(t, env.agent, "trader-new")
+	})
+
+	t.Run("shared strategy save shows affected traders and fork rebinds only the target", func(t *testing.T) {
+		env := newProposalTestEnv(t)
+		p := oneProposal(t, env, "manage_strategy",
+			`{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"btc_eth_max_leverage":12}}}`)
+		require.Len(t, p.AffectedTraders, 2)
+		optionKeys := map[string]bool{}
+		for _, opt := range p.Options {
+			optionKeys[opt.Key] = true
+		}
+		assert.Contains(t, optionKeys, ProposalOptionApplyShared)
+		assert.Contains(t, optionKeys, ProposalOptionForkForTrader)
+
+		res, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionForkForTrader, "trader-a-stopped", "zh")
+		require.NoError(t, err)
+		assert.Equal(t, "forked", res.Stage)
+		orig, err := env.store.Strategy().Get("user-a", "strat-a1")
+		require.NoError(t, err)
+		origCfg, err := orig.ParseConfig()
+		require.NoError(t, err)
+		assert.Equal(t, 5, origCfg.RiskControl.BTCETHMaxLeverage)
+		sibling, err := env.store.Trader().GetByID("trader-a-running")
+		require.NoError(t, err)
+		assert.Equal(t, "strat-a1", sibling.StrategyID)
+		rebound, err := env.store.Trader().GetByID("trader-a-stopped")
+		require.NoError(t, err)
+		assert.NotEqual(t, "strat-a1", rebound.StrategyID)
+	})
+
+	t.Run("duplicate is a create card, not a direct write", func(t *testing.T) {
+		env := newProposalTestEnv(t)
+		raw, cards := callWriteTool(t, env.agent, "user-a", 101, "zh", "manage_strategy",
+			`{"action":"duplicate","strategy_id":"strat-a1","name":"Alpha Copy"}`)
+		require.Len(t, cards, 1, "duplicate must go through a card: %s", raw)
+		assert.Equal(t, ProposalActionStrategyCreate, cards[0].ActionKind)
+		assert.Contains(t, cards[0].Title, "Alpha Copy")
+		_, exists := findStrategyByName(t, env.store, "user-a", "Alpha Copy")
+		require.False(t, exists, "nothing may be created before confirm")
+
+		res, err := env.agent.ConfirmProposal(context.Background(), "user-a", cards[0].ProposalID, ProposalOptionConfirm, "", "zh")
+		require.NoError(t, err)
+		assert.Equal(t, "created", res.Stage)
+		copyOf, exists := findStrategyByName(t, env.store, "user-a", "Alpha Copy")
+		require.True(t, exists)
+		source, err := env.store.Strategy().Get("user-a", "strat-a1")
+		require.NoError(t, err)
+		sourceCfg, err := source.ParseConfig()
+		require.NoError(t, err)
+		copyCfg, err := copyOf.ParseConfig()
+		require.NoError(t, err)
+		assert.Equal(t, sourceCfg.RiskControl.BTCETHMaxLeverage, copyCfg.RiskControl.BTCETHMaxLeverage)
+		assert.Equal(t, sourceCfg.CoinSource.StaticCoins, copyCfg.CoinSource.StaticCoins)
+	})
+}
+
+type fakeTradeExecutor struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *fakeTradeExecutor) ExecuteTradeProposal(ctx context.Context, tx *gorm.DB, p *store.ActionProposal, option string) (store.ProposalResult, error) {
+	f.mu.Lock()
+	f.calls = f.calls + 1
+	f.mu.Unlock()
+	return store.ProposalResult{OperationID: "op_trade_stable", Stage: "accepted", RefreshScopes: []string{"positions", "account"}}, nil
+}
+
+// AC-09: a trade card returns a stable operation id and its actual stage,
+// without another model call. The executor seam is ticket 15's handoff.
+func TestTradeProposalReturnsStableOperationID(t *testing.T) {
+	env := newProposalTestEnv(t)
+	fake := &fakeTradeExecutor{}
+	env.agent.SetTradeProposalExecutor(fake)
+	p, err := env.agent.ensureProposals().Create(context.Background(), "user-a", proposalMeta{
+		ObjectType: "trade", Risk: "high", ToolName: "execute_trade",
+		ArgsJSON: `{"action":"open_long","symbol":"BTCUSDT","quantity":0.01}`,
+	}, ActionProposal{
+		ActionKind: ProposalActionTradeExecute, Title: "确认开多 BTC",
+		Options: defaultConfirmCancelOptions("zh", "primary"),
+	})
+	require.NoError(t, err)
+	res, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, "op_trade_stable", res.OperationID)
+	assert.Equal(t, "accepted", res.Stage)
+	again, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, "op_trade_stable", again.OperationID)
+	assert.True(t, again.AlreadyProcessed)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	assert.Equal(t, 1, fake.calls, "the trade executor ran exactly once")
+}
+
+// AC-17: the model-visible exchange and model tools expose no raw credential
+// parameters, and the read tools return only has_* status flags.
+func TestToolSchemasExposeNoCredentials(t *testing.T) {
+	for _, name := range []string{"manage_exchange_config", "manage_model_config"} {
+		tool := findToolForTest(agentTools(), name)
+		require.NotNil(t, tool, "missing tool %s", name)
+		props, ok := tool.Function.Parameters["properties"].(map[string]any)
+		require.True(t, ok, "%s parameters", name)
+		for _, forbidden := range []string{"api_key", "secret_key", "passphrase", "private_key", "aster_private_key", "lighter_private_key", "lighter_api_key_private_key"} {
+			_, exposed := props[forbidden]
+			assert.False(t, exposed, "%s must not expose %s", name, forbidden)
+		}
+	}
+	env := newProposalTestEnv(t)
+	raw := env.agent.handleToolCall(context.Background(), "user-a", 101, "zh", toolCall("call_list", "get_exchange_configs", `{}`))
+	assert.NotContains(t, raw, "0123456789abcdef0123456789abcdef", "the stored secret must never be echoed")
+	assert.Contains(t, raw, "has_api_key")
+}
+
+// AC-06: an ambiguous text confirm re-displays the actual cards instead of
+// guessing one.
+func TestAmbiguousTextConfirmRedisplaysCards(t *testing.T) {
+	env := newProposalTestEnv(t)
+	_ = oneProposal(t, env, "manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
+	_ = oneProposal(t, env, "manage_trader", `{"action":"update","trader_id":"trader-a-stopped","scan_interval_minutes":12}`)
+
+	var cards int
+	reply, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", SessionUserIDFromKey("user-a"), "确认", func(event, data string) {
+		if event == StreamEventActionProposal {
+			cards++
+		}
+	})
+	require.NoError(t, err)
+	assert.Contains(t, reply, "多个待确认")
+	assert.Equal(t, 1, cards, "the newest card is re-displayed")
+	tr, err := env.store.Trader().GetByID("trader-a-stopped")
+	require.NoError(t, err)
+	assert.Equal(t, 5, tr.ScanIntervalMinutes, "ambiguity must not execute anything")
+}
+
+// AC-02/AC-06: an explicit text confirm resolves the card and emits the
+// resolved event without a model.
+func TestTextConfirmResolvesWithoutModel(t *testing.T) {
+	env := newProposalTestEnv(t)
+	p := oneProposal(t, env, "manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
+
+	var resolved string
+	_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", SessionUserIDFromKey("user-a"), "确认 "+p.ProposalID, func(event, data string) {
+		if event == StreamEventActionProposalResolved {
+			resolved = data
+		}
+	})
+	require.NoError(t, err)
+	assert.Contains(t, resolved, p.ProposalID)
+	_, err = env.store.Strategy().Get("user-a", "strat-a-unused")
+	require.Error(t, err)
+}
+
+// AC-13: the native loop is the only turn path; a first-round model failure is
+// returned to the caller instead of falling back to a legacy router.
+func TestAgenticTurnHasNoLegacyFallback(t *testing.T) {
+	client := &scriptedAIClient{fullErrs: []error{errors.New("upstream 500")}}
+	a := newAgenticTestAgent(client)
+	_, err := a.thinkAndActStream(context.Background(), "user-a", 1, "zh", "你好", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "upstream 500")
+}

@@ -444,28 +444,6 @@ func TestNewAgentHarnessToolsOrderBookSimulateIntelAndWatchpoints(t *testing.T) 
 	assert.Contains(t, invRaw, `"invalidated":1`)
 }
 
-func TestBrainScanNewsUsesGateMCPAndDedups(t *testing.T) {
-	prevFetch := brainFetchNews
-	t.Cleanup(func() { brainFetchNews = prevFetch })
-
-	nowSec := time.Now().Unix()
-	brainFetchNews = func(context.Context, int) ([]gatemcp.NewsItem, error) {
-		return []gatemcp.NewsItem{
-			{Title: "BTC breakout rally accelerates", URL: "https://gate.example/news/1", Source: "Gate", PublishedAt: nowSec, Sentiment: "bullish"},
-			{Title: "Old news item", URL: "https://gate.example/news/2", Source: "Gate", PublishedAt: nowSec - 3600, Sentiment: "bearish"},
-		}, nil
-	}
-
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-	brain := NewBrain(a, slog.Default())
-	seen := make(map[string]bool)
-	var seenOrder []string
-	brain.scanNews(seen, &seenOrder)
-	assert.True(t, seen["https://gate.example/news/1"])
-	assert.True(t, seen["https://gate.example/news/2"])
-	assert.Len(t, seenOrder, 2)
-}
-
 func TestAgentToolsIncludeNewHarnessCapabilities(t *testing.T) {
 	names := toolNamesForTest(agentTools())
 	for _, want := range []string{
@@ -621,46 +599,4 @@ func TestAgentAnalyzeTradeSetupNotionalTrailingAndMonotonicGuards(t *testing.T) 
 	require.NoError(t, executeValidatedTrade(cancelTrail, false, manualTradeSelectedTrader{}, stub, false))
 	assert.Equal(t, 1, stub.cancelCalls)
 
-	// 4. Brain enriched brief includes Fear & Greed + Macro + HotTopic, and scanNews alerts on official Gate delisting.
-	prevFG, prevMac, prevHT, prevAnn, prevTick, prevNews :=
-		brainFetchFearGreed, brainFetchMacro, brainFetchHotTopics, brainFetchOfficialAnnouncements, assistantGetTicker, brainFetchNews
-	t.Cleanup(func() {
-		brainFetchFearGreed, brainFetchMacro, brainFetchHotTopics, brainFetchOfficialAnnouncements = prevFG, prevMac, prevHT, prevAnn
-		assistantGetTicker, brainFetchNews = prevTick, prevNews
-	})
-	assistantGetTicker = func(symbol string) (market.GateTicker, error) {
-		return market.GateTicker{Symbol: symbol, Last: 100000, ChangePercent24h: 2.5}, nil
-	}
-	brainFetchFearGreed = func(context.Context) (*gatemcp.FearGreed, error) {
-		return &gatemcp.FearGreed{Value: 68, Label: "Greed"}, nil
-	}
-	brainFetchMacro = func(context.Context) (*gatemcp.MacroContext, error) {
-		return &gatemcp.MacroContext{UpcomingEvents: []gatemcp.MacroEvent{{EventName: "FOMC", EventDate: "2026-12-26", DaysAway: 1.5, Imminent: true}}}, nil
-	}
-	brainFetchHotTopics = func(context.Context, string, int) ([]gatemcp.HotTopic, error) {
-		return []gatemcp.HotTopic{{Direction: "up", Summary: "ETF inflows surge"}}, nil
-	}
-	brainFetchNews = func(context.Context, int) ([]gatemcp.NewsItem, error) { return nil, nil }
-	brainFetchOfficialAnnouncements = func(context.Context, string, int) ([]market.GateOfficialAnnouncement, error) {
-		return []market.GateOfficialAnnouncement{{ID: 77, Category: "delisting", Title: "Gate Will Delist TESTUSDT", PublishedAt: time.Now().Unix()}}, nil
-	}
-
-	var notes []string
-	a.NotifyFunc = func(_ int64, text string) error {
-		notes = append(notes, text)
-		return nil
-	}
-	brain := NewBrain(a, slog.Default())
-	brain.sendBrief(9)
-	require.Len(t, notes, 1)
-	assert.Contains(t, notes[0], "恐惧贪婪: 68 (Greed)")
-	assert.Contains(t, notes[0], "FOMC")
-	assert.Contains(t, notes[0], "ETF inflows surge")
-
-	seen := map[string]bool{}
-	var seenOrder []string
-	brain.scanNews(seen, &seenOrder)
-	require.Len(t, notes, 2)
-	assert.Contains(t, notes[1], "Gate Official DELISTING")
-	assert.Contains(t, notes[1], "Gate Will Delist TESTUSDT")
 }

@@ -36,8 +36,9 @@ func TestAgentStartAdoptsTheLastSavedVersion(t *testing.T) {
 	latest, err := st.Strategy().SaveVersion(row, row.Version)
 	require.NoError(t, err)
 
-	result := a.toolStartTrader("default", "trader-1")
+	_, res, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_trader", `{"action":"start","trader_id":"trader-1"}`)
 	require.NotContains(t, result, `"error"`, result)
+	require.Equal(t, ProposalStatusConfirmed, res.Status, "%+v", res)
 	stored, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
 	require.Equal(t, latest, stored.RunStrategyVersion, "the start adopts the last saved version")
@@ -79,11 +80,11 @@ func TestAgentUpdateDoesNotReportStartBlockedForARestrictedRow(t *testing.T) {
 	require.Equal(t, store.TraderRuntimeRestricted, traderRow.RuntimeStatus, "test setup")
 	require.Equal(t, "multiple_desired_running", traderRow.Reason, "test setup")
 
-	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","ai_model_id":"model-1","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
-	var payload map[string]any
-	require.NoError(t, json.Unmarshal([]byte(result), &payload))
-	require.NotContains(t, payload, "start_blocked", result)
-	trader, ok := payload["trader"].(map[string]any)
-	require.True(t, ok, result)
-	require.Equal(t, false, trader["is_running"], result)
+	_, res, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_trader",
+		`{"action":"update","trader_id":"trader-1","ai_model_id":"model-1","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
+	require.NotContains(t, result, `"error"`, result)
+	require.NotContains(t, res.Result, "start_blocked", "%+v", res.Result)
+	trader, ok := res.Result["trader"].(map[string]any)
+	require.True(t, ok, "%+v", res.Result)
+	require.Equal(t, false, trader["is_running"], "%+v", res.Result)
 }
