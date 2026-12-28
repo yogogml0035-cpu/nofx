@@ -275,14 +275,49 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 	return out
 }
 
+// DecisionLoop is the model-loop boundary of one decision cycle. The default
+// runs in-process through harness.RunLoop; the normal trader supplies a loop
+// that submits the same request to the independent Harness process, so the
+// upstream connection survives an API replacement. Repair is optional: a
+// remote loop leaves it nil because a repair turn must be a separately
+// deduplicated paid step, not a hidden second call.
+type DecisionLoop struct {
+	Run    func(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error)
+	Repair func(ctx context.Context, client mcp.AIClient, messages []mcp.Message, tools []mcp.Tool) (*mcp.LLMResponse, error)
+}
+
+// InProcessDecisionLoop is the default bounded loop used by the kernel tests
+// and by callers that have no independent Harness process.
+func InProcessDecisionLoop() DecisionLoop {
+	return DecisionLoop{
+		Run: harness.RunLoop,
+		Repair: func(ctx context.Context, client mcp.AIClient, messages []mcp.Message, tools []mcp.Tool) (*mcp.LLMResponse, error) {
+			return client.CallWithRequestFull(&mcp.Request{
+				Messages: messages, Tools: tools, ToolChoice: "none", Ctx: ctx,
+			})
+		},
+	}
+}
+
 // RunDecisionHarness executes the single bounded trading-agent decision loop.
 // Routine cycles exit in 1 round with structured WAIT; complex setups may call
 // closed-set read-only forensic tools (in parallel per round with per-cycle deduplication)
 // before emitting proposals. Any budget stop converges safely to conservative wait
 // (no new opens) with complete telemetry.
 func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEngine, variant string, budget HarnessBudget) (*FullDecision, error) {
+	return RunDecisionHarnessWithLoop(ctx, mcpClient, engine, variant, budget, InProcessDecisionLoop())
+}
+
+// RunDecisionHarnessWithLoop is RunDecisionHarness with an explicit model-loop
+// boundary. Everything else (prompt rendering, tool registry, parsing, wait
+// convergence) is shared, so the normal trader and the in-process loop cannot
+// drift.
+func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEngine, variant string, budget HarnessBudget, loop DecisionLoop) (*FullDecision, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("context is nil")
+	}
+	if loop.Run == nil {
+		return nil, fmt.Errorf("decision loop is required")
 	}
 	if engine == nil {
 		defaultConfig := store.GetDefaultStrategyConfig("en")
@@ -406,7 +441,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 		}
 	}
 
-	loopResult, loopErr := harness.RunLoop(wallCtx, harness.LoopConfig{
+	loopResult, loopErr := loop.Run(wallCtx, harness.LoopConfig{
 		Budget: harness.Budget{
 			MaxRounds:      budget.MaxRounds,
 			MaxToolCalls:   budget.MaxToolCalls,
@@ -506,7 +541,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 
 	// One bounded format-repair turn when <decision> JSON syntax was malformed/truncated
 	// and wall/token/round budget remains.
-	if parseErr != nil && strings.Contains(parseErr.Error(), "failed to extract decisions") &&
+	if loop.Repair != nil && parseErr != nil && strings.Contains(parseErr.Error(), "failed to extract decisions") &&
 		strings.TrimSpace(finalContent) != "" &&
 		summary.Rounds < budget.MaxRounds &&
 		budgetEstimateTokens < effectiveMaxTotalTokens &&
@@ -519,12 +554,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 			mcp.NewUserMessage("Your previous <decision> block was malformed or incomplete JSON ("+parseErr.Error()+"). Re-output ONLY valid `<decision>[...]</decision>` (and optional `<memory>[...]</memory>`) using pure JSON numbers without expressions or trailing commas. Do NOT call any tools."),
 		)
 		repairStart := time.Now()
-		repairResp, repairErr := mcpClient.CallWithRequestFull(&mcp.Request{
-			Messages:   repairMessages,
-			Tools:      toolDefs,
-			ToolChoice: "none",
-			Ctx:        wallCtx,
-		})
+		repairResp, repairErr := loop.Repair(wallCtx, mcpClient, repairMessages, toolDefs)
 		summary.Rounds++
 		mergeRoundUsage(usage, summary, repairResp, captureModelUsage(mcpClient, repairStart, time.Since(repairStart)), &nextAttemptIdx)
 		if repairErr == nil && repairResp != nil && strings.TrimSpace(repairResp.Content) != "" {
@@ -557,7 +587,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 	// One bounded semantic self-correction turn when ALL proposed decisions were rejected by deterministic
 	// risk/structure validation (e.g., SL slightly exceeding 2% cap or wrong closed_at timestamp) and budget remains.
 	// The repaired output MUST still pass the exact same parseFullDecisionResponse validation — zero guard relaxation.
-	if !repairUsed && parseErr != nil && strings.Contains(parseErr.Error(), "decision validation failed") &&
+	if loop.Repair != nil && !repairUsed && parseErr != nil && strings.Contains(parseErr.Error(), "decision validation failed") &&
 		decision != nil && len(decision.Rejected) > 0 &&
 		strings.TrimSpace(finalContent) != "" &&
 		summary.Rounds < budget.MaxRounds &&
@@ -571,12 +601,7 @@ func RunDecisionHarness(ctx *Context, mcpClient mcp.AIClient, engine *StrategyEn
 			mcp.NewUserMessage(hint),
 		)
 		repairStart := time.Now()
-		repairResp, repairErr := mcpClient.CallWithRequestFull(&mcp.Request{
-			Messages:   repairMessages,
-			Tools:      toolDefs,
-			ToolChoice: "none",
-			Ctx:        wallCtx,
-		})
+		repairResp, repairErr := loop.Repair(wallCtx, mcpClient, repairMessages, toolDefs)
 		summary.Rounds++
 		mergeRoundUsage(usage, summary, repairResp, captureModelUsage(mcpClient, repairStart, time.Since(repairStart)), &nextAttemptIdx)
 		if repairErr == nil && repairResp != nil && strings.TrimSpace(repairResp.Content) != "" {
