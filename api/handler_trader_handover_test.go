@@ -270,6 +270,13 @@ func TestStartContextAndConfirmTakeOverAPosition(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, grant)
 	assert.Equal(t, store.AccountExecutionGranted, grant.Status)
+	// AC-02: the start transaction leaves the same audit rows as a standalone grant.
+	events, err := env.s.store.AccountExecution().ListAudit(env.key("58000910"))
+	require.NoError(t, err)
+	require.Len(t, events, 1, "the start transaction records the grant it wrote")
+	assert.Equal(t, store.AccountAuditGranted, events[0].Event)
+	assert.Equal(t, "trader-handover", events[0].TraderID)
+	assert.Equal(t, grant.Epoch, events[0].Epoch)
 
 	stopStartedTrader(t, env, "trader-handover")
 }
@@ -576,6 +583,40 @@ func TestAddProtectionHandsOverAfterReadBack(t *testing.T) {
 	require.Len(t, periods, 1, "the handover happened after the read-back proved coverage")
 	assert.Positive(t, env.fake.WriteCount(handoverAPIKey), "the protective order was submitted")
 	stopStartedTrader(t, env, "trader-protect")
+}
+
+// AC-02: a period opened after the protection read-back is anchored on a mark
+// read at handover time, never on the reviewed snapshot's mark.
+func TestAddProtectionMarkStaleness(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	env.handoverTrader(t, "trader-stale-mark")
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders(handoverAPIKey, nil)
+	response := fetchStartContext(t, env, "trader-stale-mark")
+	require.Len(t, response.Positions, 1)
+	// The user reviewed the context 31048 ms ago: that mark is too old to
+	// anchor a handover.
+	snapshot, ok := getStartContext(response.ContextID)
+	require.True(t, ok)
+	snapshot.Positions[0].MarkTime = time.Now().Add(-31048 * time.Millisecond).UnixMilli()
+
+	body := fmt.Sprintf(`{"request_id":"req-stale-mark","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"add_protection","stop_loss":49000}]}`,
+		response.ContextID, response.Positions[0].LifecycleID)
+	assert.Equal(t, http.StatusOK, confirmStart(t, env, "trader-stale-mark", body))
+
+	lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key("58000910"))
+	require.NoError(t, err)
+	require.Len(t, lifecycles, 1)
+	assert.Equal(t, "trader-stale-mark", lifecycles[0].ManagerTraderID)
+	periods, err := env.s.store.PositionManagement().ListPeriods(lifecycles[0].ID)
+	require.NoError(t, err)
+	require.Len(t, periods, 1, "the protection was covered, so the position was handed over")
+	age := time.Now().UnixMilli() - periods[0].MarkTime
+	assert.LessOrEqual(t, age, handoverMarkMaxStalenessMs, "the period is anchored on a mark read at handover time")
+	assert.InDelta(t, 50100.0, periods[0].MarkPrice, 0.001)
+	stopStartedTrader(t, env, "trader-stale-mark")
 }
 
 // AC-07: a protection read-back that cannot prove coverage leaves the position

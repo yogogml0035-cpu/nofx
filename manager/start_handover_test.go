@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,7 +60,37 @@ func TestStartHandoverRollsBackTheGrantWhenApplyFails(t *testing.T) {
 	row, err := env.st.AccountExecution().Get(env.key("58000903"))
 	require.NoError(t, err)
 	assert.Nil(t, row, "the grant rolled back with the failed handover")
+	events, err := env.st.AccountExecution().ListAudit(env.key("58000903"))
+	require.NoError(t, err)
+	assert.Empty(t, events, "the grant's audit rows rolled back with it")
 	traderRow, err := env.st.Trader().GetByID(cfg.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.TraderDesiredStopped, traderRow.DesiredState)
+}
+
+// AC-02: the start transaction leaves the same granted and superseded audit
+// rows as a standalone grant, including the takeover of a holder that is gone.
+func TestStartHandoverAuditsTheGrant(t *testing.T) {
+	env, tm, cfg := handoverEnvTrader(t)
+	key := env.key("58000903")
+	// A crashed holder: its row is still granted but no live process holds it.
+	stale, err := env.st.AccountExecution().Grant(key, authorityUser, "trader-crashed", false, time.Now(), 0)
+	require.NoError(t, err)
+	instance, err := tm.GetTrader(cfg.ID)
+	require.NoError(t, err)
+
+	authority, err := tm.StartHandover(context.Background(), env.st, cfg, instance,
+		func(tx *gorm.DB, accountKey string, openPositions int) error { return nil })
+	require.NoError(t, err)
+	require.NotNil(t, authority)
+
+	events, err := env.st.AccountExecution().ListAudit(key)
+	require.NoError(t, err)
+	require.Len(t, events, 3, "granted to the crashed holder, superseded, granted to the start")
+	assert.Equal(t, store.AccountAuditSuperseded, events[1].Event)
+	assert.Equal(t, "trader-crashed", events[1].TraderID, "the audit keeps who was superseded")
+	assert.Equal(t, stale.Epoch, events[1].Epoch)
+	assert.Equal(t, store.AccountAuditGranted, events[2].Event)
+	assert.Equal(t, cfg.ID, events[2].TraderID)
+	assert.Equal(t, stale.Epoch+1, events[2].Epoch)
 }
