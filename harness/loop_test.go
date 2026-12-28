@@ -96,3 +96,32 @@ func TestRunLoopWallTimeout(t *testing.T) {
 	assert.Equal(t, "wall_timeout", result.BudgetStopReason)
 	assert.True(t, result.WallTimedOut)
 }
+
+// AC-10: a non-parallel-safe write invalidates previously cached reads, so a
+// later read in the same round observes the write instead of the stale cache.
+func TestRunLoopWriteToolClearsReadCache(t *testing.T) {
+	caller := &loopFakeCaller{responses: []*mcp.LLMResponse{
+		{ToolCalls: []mcp.ToolCall{{ID: "read-1", Type: "function", Function: mcp.ToolCallFunction{Name: "read", Arguments: `{"x":1}`}}}},
+		{ToolCalls: []mcp.ToolCall{
+			{ID: "write-1", Type: "function", Function: mcp.ToolCallFunction{Name: "write", Arguments: `{"x":1}`}},
+			{ID: "read-2", Type: "function", Function: mcp.ToolCallFunction{Name: "read", Arguments: `{"x":1}`}},
+		}},
+		{Content: "done"},
+	}}
+	executions := map[string]int{}
+	result, err := RunLoop(context.Background(), LoopConfig{
+		Budget:       Budget{MaxRounds: 4, MaxToolCalls: 8, MaxTotalTokens: 1000, WallTimeout: time.Minute},
+		Caller:       caller,
+		ParallelSafe: func(name string) bool { return name == "read" },
+		ExecuteTool: func(_ context.Context, _ int, call mcp.ToolCall) (string, ToolTrace) {
+			executions[call.Function.Name]++
+			return call.Function.Name + "-" + call.Function.Arguments, ToolTrace{
+				ToolCallID: call.ID, ToolName: call.Function.Name, Arguments: call.Function.Arguments,
+			}
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, executions["read"], "a write must clear cached reads")
+	assert.Equal(t, 1, executions["write"])
+	assert.Equal(t, "done", result.FinalContent)
+}

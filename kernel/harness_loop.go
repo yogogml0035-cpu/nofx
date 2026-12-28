@@ -283,7 +283,7 @@ func extractMemoryUpdates(response string) []MemoryUpdate {
 // deduplicated paid step, not a hidden second call.
 type DecisionLoop struct {
 	Run    func(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error)
-	Repair func(ctx context.Context, client mcp.AIClient, messages []mcp.Message, tools []mcp.Tool) (*mcp.LLMResponse, error)
+	Repair func(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error)
 	// Remote means the loop runs in the independent Harness process. Its
 	// usage evidence comes from the durable loop result, never from the local
 	// backend model client.
@@ -295,12 +295,49 @@ type DecisionLoop struct {
 func InProcessDecisionLoop() DecisionLoop {
 	return DecisionLoop{
 		Run: harness.RunLoop,
-		Repair: func(ctx context.Context, client mcp.AIClient, messages []mcp.Message, tools []mcp.Tool) (*mcp.LLMResponse, error) {
-			return client.CallWithRequestFull(&mcp.Request{
-				Messages: messages, Tools: tools, ToolChoice: "none", Ctx: ctx,
-			})
+		Repair: func(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
+			if cfg.Caller == nil {
+				return harness.LoopResult{}, fmt.Errorf("decision repair caller is required")
+			}
+			started := time.Now()
+			req := &mcp.Request{
+				Messages: cfg.Messages, Tools: cfg.Tools, ToolChoice: "none", Ctx: ctx,
+				MaxTokens: intPtr(cfg.OutputBudget),
+			}
+			resp, err := cfg.Caller.CallWithRequestFull(req)
+			if cfg.OnRound != nil {
+				cfg.OnRound(harness.RoundRecord{
+					Round: 1, Resp: resp, Err: err, StartedAt: started, Duration: time.Since(started),
+				})
+			}
+			out := harness.LoopResult{Rounds: []harness.RoundRecord{{
+				Round: 1, Resp: resp, Err: err, StartedAt: started, Duration: time.Since(started),
+			}}}
+			if resp != nil {
+				out.FinalContent = resp.Content
+				out.LastRawContent = resp.Content
+				if resp.Usage != nil && resp.Usage.Present {
+					out.Tokens = resp.Usage.TotalTokens
+					if out.Tokens <= 0 {
+						out.Tokens = resp.Usage.PromptTokens + resp.Usage.CompletionTokens
+					}
+				} else {
+					out.Tokens = harness.EstimateMessagesTokens(cfg.Messages) + len(resp.Content)/4
+				}
+			}
+			if err != nil {
+				out.CallErr = err
+			}
+			return out, err
 		},
 	}
+}
+
+func intPtr(value int) *int {
+	if value <= 0 {
+		return nil
+	}
+	return &value
 }
 
 // RunDecisionHarness executes the single bounded trading-agent decision loop.
@@ -472,8 +509,19 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 			}
 		},
 		OnRound: func(record harness.RoundRecord) {
-			summary.Rounds = record.Round
-			roundUsage := captureModelUsage(mcpClient, record.StartedAt, record.Duration)
+			if record.Round > summary.Rounds {
+				summary.Rounds = record.Round
+			}
+			var roundUsage *ModelUsage
+			if loop.Remote {
+				roundUsage = &ModelUsage{
+					Attempts: 1, StartedAt: record.StartedAt.UTC(),
+					EndedAt:    record.StartedAt.Add(record.Duration).UTC(),
+					DurationMs: record.Duration.Milliseconds(),
+				}
+			} else {
+				roundUsage = captureModelUsage(mcpClient, record.StartedAt, record.Duration)
+			}
 			mergeRoundUsage(usage, summary, record.Resp, roundUsage, &nextAttemptIdx)
 		},
 	})
@@ -556,6 +604,47 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 	preRepairContent := finalContent
 	repairUsed := false
 
+	runRepair := func(repairMessages []mcp.Message) (harness.LoopResult, error) {
+		remaining := effectiveMaxTotalTokens - usage.TotalTokens
+		if remaining <= 0 || time.Until(deadline) <= 0 ||
+			(promptBudget.OutputBudget > 0 && remaining < promptBudget.OutputBudget) {
+			return harness.LoopResult{}, fmt.Errorf("repair budget is exhausted")
+		}
+		repairBudget := harness.Budget{
+			MaxRounds: 1, MaxToolCalls: 1, MaxTotalTokens: remaining,
+			WallTimeout: budget.WallTimeout, OutputBudget: promptBudget.OutputBudget,
+		}
+		return loop.Repair(wallCtx, harness.LoopConfig{
+			Budget: repairBudget, Deadline: deadline, Messages: repairMessages,
+			Tools: toolDefs, ToolChoice: "none", Caller: mcpClient,
+			OutputBudget: promptBudget.OutputBudget,
+			OnRound: func(record harness.RoundRecord) {
+				summary.Rounds++
+				var roundUsage *ModelUsage
+				if loop.Remote {
+					roundUsage = &ModelUsage{
+						Attempts: 1, StartedAt: record.StartedAt.UTC(),
+						EndedAt:    record.StartedAt.Add(record.Duration).UTC(),
+						DurationMs: record.Duration.Milliseconds(),
+					}
+				} else {
+					roundUsage = captureModelUsage(mcpClient, record.StartedAt, record.Duration)
+				}
+				mergeRoundUsage(usage, summary, record.Resp, roundUsage, &nextAttemptIdx)
+			},
+		})
+	}
+	applyRepairResult := func(out harness.LoopResult) {
+		budgetEstimateTokens += out.Tokens
+		if !loop.Remote || out.TaskID == "" {
+			return
+		}
+		summary.RepairTaskID = out.TaskID
+		summary.RepairConnectionID = out.ConnectionID
+		summary.RepairOfflineSeq = out.OfflineSeq
+		summary.UpstreamAccepts += out.UpstreamAccepts
+	}
+
 	// One bounded format-repair turn when <decision> JSON syntax was malformed/truncated
 	// and wall/token/round budget remains.
 	if loop.Repair != nil && parseErr != nil && strings.Contains(parseErr.Error(), "failed to extract decisions") &&
@@ -570,17 +659,15 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 			mcp.Message{Role: "assistant", Content: finalContent},
 			mcp.NewUserMessage("Your previous <decision> block was malformed or incomplete JSON ("+parseErr.Error()+"). Re-output ONLY valid `<decision>[...]</decision>` (and optional `<memory>[...]</memory>`) using pure JSON numbers without expressions or trailing commas. Do NOT call any tools."),
 		)
-		repairStart := time.Now()
-		repairResp, repairErr := loop.Repair(wallCtx, mcpClient, repairMessages, toolDefs)
-		summary.Rounds++
-		mergeRoundUsage(usage, summary, repairResp, captureModelUsage(mcpClient, repairStart, time.Since(repairStart)), &nextAttemptIdx)
-		if repairErr == nil && repairResp != nil && strings.TrimSpace(repairResp.Content) != "" {
-			repairedDecision, repairedErr := parseFullDecisionResponse(repairResp.Content, sizing)
+		repairOut, repairErr := runRepair(repairMessages)
+		applyRepairResult(repairOut)
+		if repairErr == nil && strings.TrimSpace(repairOut.FinalContent) != "" {
+			repairedDecision, repairedErr := parseFullDecisionResponse(repairOut.FinalContent, sizing)
 			if repairedErr == nil && repairedDecision != nil {
 				if repairedDecision.CoTTrace == "" && decision != nil {
 					repairedDecision.CoTTrace = decision.CoTTrace
 				}
-				finalContent = repairResp.Content
+				finalContent = repairOut.FinalContent
 				decision = repairedDecision
 				parseErr = nil
 				logger.Infof("✓ Bounded format-repair turn succeeded")
@@ -589,7 +676,7 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 				if repairedDecision.CoTTrace == "" && decision != nil {
 					repairedDecision.CoTTrace = decision.CoTTrace
 				}
-				finalContent = repairResp.Content
+				finalContent = repairOut.FinalContent
 				decision = repairedDecision
 				parseErr = repairedErr
 				logger.Infof("✓ Bounded format-repair turn fixed JSON syntax (semantic validation returned: %v)", repairedErr)
@@ -617,17 +704,15 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 			mcp.Message{Role: "assistant", Content: finalContent},
 			mcp.NewUserMessage(hint),
 		)
-		repairStart := time.Now()
-		repairResp, repairErr := loop.Repair(wallCtx, mcpClient, repairMessages, toolDefs)
-		summary.Rounds++
-		mergeRoundUsage(usage, summary, repairResp, captureModelUsage(mcpClient, repairStart, time.Since(repairStart)), &nextAttemptIdx)
-		if repairErr == nil && repairResp != nil && strings.TrimSpace(repairResp.Content) != "" {
-			repairedDecision, repairedErr := parseFullDecisionResponse(repairResp.Content, sizing)
+		repairOut, repairErr := runRepair(repairMessages)
+		applyRepairResult(repairOut)
+		if repairErr == nil && strings.TrimSpace(repairOut.FinalContent) != "" {
+			repairedDecision, repairedErr := parseFullDecisionResponse(repairOut.FinalContent, sizing)
 			if repairedErr == nil && repairedDecision != nil {
 				if repairedDecision.CoTTrace == "" {
 					repairedDecision.CoTTrace = decision.CoTTrace
 				}
-				finalContent = repairResp.Content
+				finalContent = repairOut.FinalContent
 				decision = repairedDecision
 				parseErr = nil
 				logger.Infof("✓ Bounded semantic self-correction turn succeeded (%d valid decision(s))", len(decision.Decisions))

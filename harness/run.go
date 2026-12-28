@@ -58,6 +58,10 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 
 	emitter := newStreamEmitter(s.store, taskID, attempt, context.WithoutCancel(ctx))
 	messages := append([]mcp.Message(nil), cfg.Messages...)
+	var traderToolCache *ToolResultCache
+	if task.Role == RoleTrader {
+		traderToolCache = NewToolResultCache()
+	}
 	for stepNo := 1; ; stepNo++ {
 		latest, err := s.store.GetTask(ctx, taskID)
 		if err != nil {
@@ -166,17 +170,32 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			RawThinkingBlocks: resp.RawThinkingBlocks, ToolCalls: resp.ToolCalls,
 		})
 		for _, call := range resp.ToolCalls {
-			toolResult, _, err := s.ExecuteTool(ctx, ToolRequest{
-				TaskID: taskID, Attempt: attempt, CallID: call.ID,
-				Name: call.Function.Name, Params: json.RawMessage(call.Function.Arguments),
-			})
-			if err != nil {
-				emitter.DropConclusion()
-				state, reason := terminalForToolError(err)
-				if errors.Is(err, ErrActionNotExecutable) {
-					state, reason = fencedTerminal(ctx, s, latest)
+			var toolResult ToolResult
+			fromCache := false
+			cacheKey := CanonicalToolKey(call.Function.Name, call.Function.Arguments)
+			if traderToolCache != nil {
+				if cached, ok := traderToolCache.Get(cacheKey); ok {
+					toolResult = ToolResult{CallID: call.ID, OK: true, Payload: json.RawMessage(cached)}
+					fromCache = true
 				}
-				return s.finishRun(ctx, latest, state, reason, nil)
+			}
+			if !fromCache {
+				var err error
+				toolResult, _, err = s.ExecuteTool(ctx, ToolRequest{
+					TaskID: taskID, Attempt: attempt, CallID: call.ID,
+					Name: call.Function.Name, Params: json.RawMessage(call.Function.Arguments),
+				})
+				if err != nil {
+					emitter.DropConclusion()
+					state, reason := terminalForToolError(err)
+					if errors.Is(err, ErrActionNotExecutable) {
+						state, reason = fencedTerminal(ctx, s, latest)
+					}
+					return s.finishRun(ctx, latest, state, reason, nil)
+				}
+				if traderToolCache != nil && toolResult.OK && toolResult.Error == "" {
+					traderToolCache.Put(cacheKey, string(toolResult.Payload))
+				}
 			}
 			payload := string(toolResult.Payload)
 			if payload == "" && toolResult.Error != "" {
@@ -185,6 +204,10 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			messages = append(messages, mcp.Message{
 				Role: "tool", ToolCallID: call.ID, Content: capToolResult(payload, maxToolResultBytes),
 			})
+			if traderToolCache != nil && (!toolResult.OK || toolResult.Error != "") {
+				emitter.DropConclusion()
+				return s.finishRun(ctx, latest, TaskFailed, "tool_error", nil)
+			}
 		}
 	}
 }

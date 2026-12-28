@@ -28,10 +28,12 @@ func (TraderBudgetPolicy) ValidateBudget(role TaskRole, b Budget) error {
 		return nil
 	}
 	want := RoleTraderBudget()
-	if b.MaxRounds != want.MaxRounds || b.MaxToolCalls != want.MaxToolCalls ||
+	if b.MaxRounds <= 0 || b.MaxRounds > want.MaxRounds ||
+		b.MaxToolCalls <= 0 || b.MaxToolCalls > want.MaxToolCalls ||
 		b.MaxTotalTokens <= 0 || b.MaxTotalTokens > want.MaxTotalTokens ||
-		b.WallTimeout != want.WallTimeout || b.OutputBudget < 0 || b.OutputBudget > b.MaxTotalTokens {
-		return fmt.Errorf("%w: trader budget %s want rounds=%d tools=%d tokens<=%d wall=%s",
+		b.WallTimeout <= 0 || b.WallTimeout > want.WallTimeout ||
+		b.OutputBudget < 0 || b.OutputBudget > b.MaxTotalTokens {
+		return fmt.Errorf("%w: trader budget %s want rounds<=%d tools<=%d tokens<=%d wall<=%s",
 			ErrBudgetMismatch, b, want.MaxRounds, want.MaxToolCalls, want.MaxTotalTokens, want.WallTimeout)
 	}
 	return nil

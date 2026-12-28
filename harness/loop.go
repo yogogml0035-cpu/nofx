@@ -224,8 +224,11 @@ func RunLoop(ctx context.Context, cfg LoopConfig) (LoopResult, error) {
 		execResults := make([]toolExecResult, eligible)
 		firstIndex := map[string]int{}
 		allParallel := true
+		parallelSafe := func(name string) bool {
+			return cfg.ParallelSafe == nil || cfg.ParallelSafe(name)
+		}
 		for _, call := range resp.ToolCalls[:eligible] {
-			if cfg.ParallelSafe != nil && !cfg.ParallelSafe(call.Function.Name) {
+			if !parallelSafe(call.Function.Name) {
 				allParallel = false
 			}
 		}
@@ -256,18 +259,25 @@ func RunLoop(ctx context.Context, cfg LoopConfig) (LoopResult, error) {
 			for i := 0; i < eligible; i++ {
 				call := resp.ToolCalls[i]
 				key := CanonicalToolKey(call.Function.Name, call.Function.Arguments)
-				if cached, ok := cache.Get(key); ok {
-					execResults[i] = toolExecResult{payload: cached, trace: cachedTrace(round, call, cached, summarize), cached: true, dupOf: -1}
-					continue
+				safe := parallelSafe(call.Function.Name)
+				if safe {
+					if cached, ok := cache.Get(key); ok {
+						execResults[i] = toolExecResult{payload: cached, trace: cachedTrace(round, call, cached, summarize), cached: true, dupOf: -1}
+						continue
+					}
+					if prev, exists := firstIndex[key]; exists {
+						execResults[i] = toolExecResult{cached: true, dupOf: prev}
+						continue
+					}
+					firstIndex[key] = i
 				}
-				if prev, exists := firstIndex[key]; exists {
-					execResults[i] = toolExecResult{cached: true, dupOf: prev}
-					continue
-				}
-				firstIndex[key] = i
 				payload, trace := cfg.ExecuteTool(ctx, round, call)
 				trace.Round = round
 				execResults[i] = toolExecResult{payload: payload, trace: trace, dupOf: -1}
+				if !safe {
+					cache.Clear()
+					firstIndex = map[string]int{}
+				}
 			}
 		}
 
@@ -278,7 +288,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig) (LoopResult, error) {
 				orig := execResults[res.dupOf]
 				res.payload = orig.payload
 				res.trace = dedupTrace(round, call, orig, summarize)
-			} else if !res.cached && res.trace.Error == "" {
+			} else if !res.cached && res.trace.Error == "" && parallelSafe(call.Function.Name) {
 				cache.Put(CanonicalToolKey(call.Function.Name, call.Function.Arguments), res.payload)
 			}
 			result.Trace = append(result.Trace, res.trace)

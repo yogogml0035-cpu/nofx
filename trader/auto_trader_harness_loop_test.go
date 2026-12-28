@@ -54,6 +54,7 @@ func TestSlowModelDoesNotBlockStopOrProtection(t *testing.T) {
 		protection: &types.PositionProtection{Known: false, Reason: "no open stop-loss order for this side"},
 	}
 	at := newOwnershipTrader(stub)
+	grantOpenExecution(t, at)
 	at.markSelfOpened("DOGE_USDT", "long")
 	block := make(chan struct{})
 	at.harnessLoop = kernel.DecisionLoop{Run: func(context.Context, harness.LoopConfig) (harness.LoopResult, error) {
@@ -294,4 +295,106 @@ func TestTraderHarnessLoopRefusesExpiredPreparationDeadline(t *testing.T) {
 	assert.True(t, res.WallTimedOut)
 	assert.Equal(t, "wall_timeout", res.BudgetStopReason)
 	assert.Zero(t, fake.submitCalls, "an expired preparation must not reach the Harness")
+}
+
+// AC-07: the marketplace collection starts the budget clock before the first
+// account/market read, so buildTradingContext carries that older timestamp.
+func TestBuildTradingContextKeepsCyclePreparationStart(t *testing.T) {
+	at := newOwnershipTrader(&ownershipStub{})
+	started := time.Now().UTC().Add(-time.Second)
+	at.cycleEvidenceMu.Lock()
+	at.cycleStartedAt = started
+	at.cycleEvidenceMu.Unlock()
+	ctx, err := at.buildTradingContext()
+	require.NoError(t, err)
+	assert.Equal(t, started, ctx.DecisionStartedAt)
+}
+
+type repairFakeHarnessSubmitter struct {
+	accepted []harness.AcceptRequest
+	statuses map[string]harness.Task
+	events   map[string][]harness.Event
+	acked    [][]int64
+}
+
+func (f *repairFakeHarnessSubmitter) SubmitTask(_ context.Context, req harness.AcceptRequest) (harness.Acceptance, error) {
+	f.accepted = append(f.accepted, req)
+	if f.statuses == nil {
+		f.statuses = map[string]harness.Task{}
+	}
+	if f.events == nil {
+		f.events = map[string][]harness.Event{}
+	}
+	task := harness.Task{
+		ID: req.TaskID, Attempt: req.Attempt, Deadline: req.Deadline, Budget: req.Budget,
+		TerminalState: harness.TaskCompleted, TerminalCommitted: req.Deadline.Add(-time.Second),
+		ConnectionID: "conn-" + req.TaskID, UpstreamAccepts: 1, RoundsUsed: 1, TokensUsed: 100,
+	}
+	f.statuses[req.TaskID] = task
+	f.events[req.TaskID] = []harness.Event{
+		{Seq: 1, Type: "usage", Payload: json.RawMessage(`{"prompt_tokens":90,"completion_tokens":10,"total_tokens":100}`)},
+		{Seq: 2, Type: harness.EventTerminal, Payload: json.RawMessage(`{"state":"completed","content":"<decision>[]</decision>"}`)},
+	}
+	return harness.Acceptance{Task: task}, nil
+}
+
+func (f *repairFakeHarnessSubmitter) TaskStatus(_ context.Context, taskID string) (harness.Task, error) {
+	task, ok := f.statuses[taskID]
+	if !ok {
+		return harness.Task{}, harness.ErrTaskNotFound
+	}
+	return task, nil
+}
+
+func (f *repairFakeHarnessSubmitter) FetchEvents(_ context.Context, taskID string, _ int, after int64) ([]harness.Event, error) {
+	var out []harness.Event
+	for _, event := range f.events[taskID] {
+		if event.Seq > after {
+			out = append(out, event)
+		}
+	}
+	return out, nil
+}
+
+func (f *repairFakeHarnessSubmitter) AckEvents(_ context.Context, _ string, _ int, seqs []int64) (int64, error) {
+	f.acked = append(f.acked, seqs)
+	return int64(len(seqs)), nil
+}
+
+func TestTraderHarnessRepairContinuesOriginalCycleIdentity(t *testing.T) {
+	at := newOwnershipTrader(&ownershipStub{})
+	at.id = "trader-repair"
+	at.SetRunBatch(8)
+	fake := &repairFakeHarnessSubmitter{}
+	loop := &traderDecisionLoop{at: at, client: fake}
+	deadline := time.Now().Add(time.Minute)
+	res, err := loop.Run(context.Background(), harness.LoopConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze")}, Budget: harness.RoleTraderBudget(),
+		Deadline: deadline,
+	})
+	require.NoError(t, err)
+	mainTask := res.TaskID
+
+	repairBudget := harness.RoleTraderBudget()
+	repairBudget.MaxRounds = 1
+	repairBudget.MaxToolCalls = 1
+	repairBudget.MaxTotalTokens = 90000
+	repaired, err := loop.Repair(context.Background(), harness.LoopConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("repair JSON")}, Tools: nil, ToolChoice: "none",
+		Budget: repairBudget, Deadline: deadline,
+	})
+	require.NoError(t, err)
+	require.Len(t, fake.accepted, 2)
+	mainAccept, repairAccept := fake.accepted[0], fake.accepted[1]
+	assert.Equal(t, mainTask, mainAccept.TaskID)
+	assert.Equal(t, harness.TraderRepairTaskID(mainTask, 1), repairAccept.TaskID)
+	assert.Equal(t, repairBudget, repairAccept.Budget)
+	assert.Equal(t, deadline, repairAccept.Deadline)
+	var repairInput harness.TraderTaskInput
+	require.NoError(t, json.Unmarshal(repairAccept.Input, &repairInput))
+	assert.Equal(t, mainTask, repairInput.CycleKey)
+	assert.Equal(t, int64(8), repairInput.RunID)
+	assert.Equal(t, "none", repairInput.ToolChoice)
+	assert.Equal(t, mainTask, repaired.CycleKey)
+	assert.Equal(t, harness.TraderRepairTaskID(mainTask, 1), repaired.TaskID)
 }

@@ -249,3 +249,58 @@ func TestTraderTaskRunnerTerminalizesExpiredTaskWithoutCall(t *testing.T) {
 	assert.Equal(t, "deadline_exceeded", payloads[0]["reason"])
 	assert.Zero(t, caller.calls, "the expired task must not make a paid model call")
 }
+
+// AC-10: two identical normalized read-only calls in one round execute once.
+func TestTraderRunTaskDeduplicatesSameRoundTools(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &scriptedCaller{responses: []scriptedResponse{
+		{resp: &mcp.LLMResponse{StreamTerminal: true, ToolCalls: []mcp.ToolCall{
+			{ID: "call-a", Type: "function", Function: mcp.ToolCallFunction{Name: "get_market_price", Arguments: `{"symbol":"BTCUSDT","limit":1}`}},
+			{ID: "call-b", Type: "function", Function: mcp.ToolCallFunction{Name: "get_market_price", Arguments: `{"limit":1,"symbol":"BTCUSDT"}`}},
+		}}},
+		{resp: &mcp.LLMResponse{Content: "done", FinishReason: "stop", StreamTerminal: true}},
+	}}
+	backend := &fakeBackend{result: ToolResult{OK: true, Payload: json.RawMessage(`{"price":1}`)}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	svc.backend = backend
+	input := traderInput(1)
+	task := acceptTraderTask(t, svc, input)
+
+	require.NoError(t, svc.RunTask(context.Background(), task.ID, 1, TaskRunConfig{
+		Messages: input.Messages, ToolChoice: "auto",
+	}))
+	assert.Equal(t, 1, backend.grants, "normalized duplicate read tools must share one result")
+	assert.Equal(t, 2, caller.callCount())
+}
+
+// AC-09/R2a: a tool error stops the trader loop instead of paying for another
+// model round; the task records an explicit tool_error wait reason.
+func TestTraderRunTaskToolErrorStopsBeforeAnotherModelRound(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &scriptedCaller{responses: []scriptedResponse{
+		{resp: &mcp.LLMResponse{StreamTerminal: true, ToolCalls: []mcp.ToolCall{{
+			ID: "call-err", Type: "function",
+			Function: mcp.ToolCallFunction{Name: "get_market_price", Arguments: `{"symbol":"BTCUSDT"}`},
+		}}}},
+		{resp: &mcp.LLMResponse{Content: "should-not-run", FinishReason: "stop", StreamTerminal: true}},
+	}}
+	backend := &fakeBackend{result: ToolResult{OK: false, Error: "market unavailable"}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	svc.backend = backend
+	input := traderInput(2)
+	task := acceptTraderTask(t, svc, input)
+
+	require.NoError(t, svc.RunTask(context.Background(), task.ID, 1, TaskRunConfig{
+		Messages: input.Messages, ToolChoice: "auto",
+	}))
+	assert.Equal(t, 1, caller.callCount(), "a tool error must not buy another model request")
+	payloads := terminalPayload(t, st, task.ID)
+	require.Len(t, payloads, 1)
+	assert.Equal(t, "tool_error", payloads[0]["reason"])
+}

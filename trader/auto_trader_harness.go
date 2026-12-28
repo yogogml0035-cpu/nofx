@@ -83,6 +83,31 @@ func unavailableTraderDecisionLoop() kernel.DecisionLoop {
 type traderDecisionLoop struct {
 	at     *AutoTrader
 	client harnessTaskSubmitter
+	mu     sync.Mutex
+	cycle  *traderCycleState
+}
+
+type traderCycleState struct {
+	taskID        string
+	cycle         int
+	deadline      time.Time
+	budget        harness.Budget
+	modelRevision string
+}
+
+func (l *traderDecisionLoop) setCycleState(state traderCycleState) {
+	l.mu.Lock()
+	l.cycle = &state
+	l.mu.Unlock()
+}
+
+func (l *traderDecisionLoop) cycleState() traderCycleState {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cycle == nil {
+		return traderCycleState{}
+	}
+	return *l.cycle
 }
 
 func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
@@ -99,6 +124,12 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	if deadline.IsZero() {
 		deadline = time.Now().Add(cfg.Budget.WallTimeout)
 	}
+	modelRevision := at.ModelRevision()
+	budget := cfg.Budget
+	budget.OutputBudget = cfg.OutputBudget
+	l.setCycleState(traderCycleState{
+		taskID: taskID, cycle: cycle, deadline: deadline, budget: budget, modelRevision: modelRevision,
+	})
 	binding := &harnessTaskBinding{trader: at, config: cfg, cycle: cycle, deadline: deadline}
 	registerHarnessBinding(taskID, binding)
 	defer removeHarnessBinding(taskID)
@@ -112,6 +143,12 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 			deadline = existing.Deadline
 			binding.deadline = deadline
 		}
+		if existing.Budget.MaxRounds > 0 {
+			budget = existing.Budget
+		}
+		l.setCycleState(traderCycleState{
+			taskID: taskID, cycle: cycle, deadline: deadline, budget: budget, modelRevision: modelRevision,
+		})
 		started := existing.CreatedAt
 		if started.IsZero() {
 			started = time.Now()
@@ -128,7 +165,7 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 			}
 		}
 		at.logInfof("♻️ Resuming Harness cycle %s by its original task identity", taskID)
-		return l.readResult(ctx, taskID, cfg, deadline, started)
+		return l.readResult(ctx, taskID, taskID, cfg, deadline, started)
 	} else if !errors.Is(err, harness.ErrTaskNotFound) {
 		return harness.LoopResult{}, err
 	}
@@ -143,7 +180,7 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	input := harness.TraderTaskInput{
 		Messages: cfg.Messages, Tools: cfg.Tools, ToolChoice: cfg.ToolChoice,
 		TraderID: at.id, CycleKey: taskID, RunID: at.RunBatchID(), CycleNumber: cycle,
-		ModelRevision: at.ModelRevision(),
+		ModelRevision: modelRevision,
 	}
 	digest, err := harness.TraderTaskDigest(input)
 	if err != nil {
@@ -153,8 +190,6 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	if err != nil {
 		return harness.LoopResult{}, err
 	}
-	budget := cfg.Budget
-	budget.OutputBudget = cfg.OutputBudget
 	acc, err := l.client.SubmitTask(ctx, harness.AcceptRequest{
 		ProtocolVersion: harness.ProtocolVersion, TaskID: taskID, Attempt: 1, Digest: digest,
 		Role: harness.RoleTrader, Input: raw, Budget: budget, Deadline: deadline,
@@ -165,8 +200,77 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	if acc.Task.Deadline.After(time.Now()) {
 		deadline = acc.Task.Deadline
 		binding.deadline = deadline
+		l.setCycleState(traderCycleState{
+			taskID: taskID, cycle: cycle, deadline: deadline, budget: budget, modelRevision: modelRevision,
+		})
 	}
-	return l.readResult(ctx, taskID, cfg, deadline, time.Now())
+	return l.readResult(ctx, taskID, taskID, cfg, deadline, time.Now())
+}
+
+func (l *traderDecisionLoop) Repair(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
+	if l == nil || l.client == nil || l.at == nil {
+		return harness.LoopResult{}, errors.New("trader repair loop is not configured")
+	}
+	state := l.cycleState()
+	if state.taskID == "" {
+		return harness.LoopResult{}, errors.New("trader repair has no cycle task")
+	}
+	repairTaskID := harness.TraderRepairTaskID(state.taskID, 1)
+	deadline := cfg.Deadline
+	if deadline.IsZero() {
+		deadline = state.deadline
+	}
+	budget := cfg.Budget
+	budget.OutputBudget = cfg.OutputBudget
+	if budget.MaxRounds <= 0 || budget.MaxToolCalls <= 0 || budget.MaxTotalTokens <= 0 {
+		return harness.LoopResult{}, errors.New("trader repair budget is incomplete")
+	}
+	binding := &harnessTaskBinding{trader: l.at, config: cfg, cycle: state.cycle, deadline: deadline}
+	registerHarnessBinding(repairTaskID, binding)
+	defer removeHarnessBinding(repairTaskID)
+
+	if existing, err := l.client.TaskStatus(ctx, repairTaskID); err == nil {
+		if !existing.Deadline.IsZero() {
+			deadline = existing.Deadline
+		}
+		started := existing.CreatedAt
+		if started.IsZero() {
+			started = time.Now()
+		}
+		return l.readResult(ctx, repairTaskID, state.taskID, cfg, deadline, started)
+	} else if !errors.Is(err, harness.ErrTaskNotFound) {
+		return harness.LoopResult{}, err
+	}
+	if !deadline.After(time.Now()) {
+		return harness.LoopResult{
+			Messages: cfg.Messages, WallTimedOut: true, BudgetStopReason: "wall_timeout",
+			TaskID: repairTaskID, CycleKey: state.taskID, TaskDeadline: deadline,
+		}, nil
+	}
+	input := harness.TraderTaskInput{
+		Messages: cfg.Messages, Tools: cfg.Tools, ToolChoice: "none",
+		TraderID: l.at.id, CycleKey: state.taskID, RunID: l.at.RunBatchID(),
+		CycleNumber: state.cycle, ModelRevision: state.modelRevision,
+	}
+	digest, err := harness.TraderTaskDigest(input)
+	if err != nil {
+		return harness.LoopResult{}, err
+	}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return harness.LoopResult{}, err
+	}
+	acc, err := l.client.SubmitTask(ctx, harness.AcceptRequest{
+		ProtocolVersion: harness.ProtocolVersion, TaskID: repairTaskID, Attempt: 1, Digest: digest,
+		Role: harness.RoleTrader, Input: raw, Budget: budget, Deadline: deadline,
+	})
+	if err != nil {
+		return harness.LoopResult{}, err
+	}
+	if acc.Task.Deadline.After(time.Now()) {
+		deadline = acc.Task.Deadline
+	}
+	return l.readResult(ctx, repairTaskID, state.taskID, cfg, deadline, time.Now())
 }
 
 type harnessUsage struct {
@@ -195,7 +299,7 @@ func (u *harnessUsage) add(payload harnessUsage) {
 	}
 }
 
-func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg harness.LoopConfig, deadline time.Time, started time.Time) (harness.LoopResult, error) {
+func (l *traderDecisionLoop) readResult(ctx context.Context, taskID, cycleKey string, cfg harness.LoopConfig, deadline time.Time, started time.Time) (harness.LoopResult, error) {
 	var after int64
 	var terminalSeq int64
 	var content, state, reason string
@@ -288,7 +392,7 @@ func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg 
 	result := harness.LoopResult{
 		Messages: cfg.Messages, FinalContent: content, LastRawContent: content,
 		ToolCalls: toolCalls, Trace: trace, Tokens: usage.totalTokens,
-		TaskID: taskID, CycleKey: taskID, TaskDeadline: deadline, OfflineSeq: terminalSeq,
+		TaskID: taskID, CycleKey: cycleKey, TaskDeadline: deadline, OfflineSeq: terminalSeq,
 	}
 	switch harness.TaskStatus(state) {
 	case harness.TaskCompleted:
@@ -308,7 +412,6 @@ func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg 
 	if task, err := l.client.TaskStatus(ctx, taskID); err == nil {
 		if task.ID != "" {
 			result.TaskID = task.ID
-			result.CycleKey = task.ID
 		}
 		result.ConnectionID = task.ConnectionID
 		result.UpstreamAccepts = task.UpstreamAccepts

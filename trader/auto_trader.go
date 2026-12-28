@@ -393,6 +393,10 @@ type AutoTrader struct {
 	inFlightProtectionOps         map[string]int
 	cycleMu                       sync.Mutex
 	cycleInFlight                 atomic.Bool
+	cycleEvidenceMu               sync.RWMutex
+	cycleStartedAt                time.Time
+	cycleStrategyRef              store.RunStrategyRef
+	cycleModelRevision            string
 	highPriorityCooldown          time.Duration
 	lastBalanceSyncTime           time.Time
 	userID                        string     // User ID
@@ -633,7 +637,8 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	} else {
 		at.harnessClient = client
 		at.harnessClose = closeFn
-		at.harnessLoop = kernel.DecisionLoop{Run: (&traderDecisionLoop{at: at, client: client}).Run}
+		loop := &traderDecisionLoop{at: at, client: client}
+		at.harnessLoop = kernel.DecisionLoop{Remote: true, Run: loop.Run, Repair: loop.Repair}
 	}
 	return at, nil
 }
@@ -650,6 +655,27 @@ func (at *AutoTrader) decisionLoop() kernel.DecisionLoop {
 		return unavailableTraderDecisionLoop()
 	}
 	return at.harnessLoop
+}
+
+func (at *AutoTrader) cycleEvidence() (time.Time, store.RunStrategyRef, string) {
+	at.cycleEvidenceMu.RLock()
+	started, ref, revision := at.cycleStartedAt, at.cycleStrategyRef, at.cycleModelRevision
+	at.cycleEvidenceMu.RUnlock()
+	if ref.ID == "" && ref.Version == 0 {
+		ref = at.strategyRef
+	}
+	if revision == "" {
+		revision = at.ModelRevision()
+	}
+	return started, ref, revision
+}
+
+func (at *AutoTrader) beginCycleEvidence() {
+	at.cycleEvidenceMu.Lock()
+	at.cycleStartedAt = time.Now().UTC()
+	at.cycleStrategyRef = at.strategyRef
+	at.cycleModelRevision = at.ModelRevision()
+	at.cycleEvidenceMu.Unlock()
 }
 
 func (at *AutoTrader) closeHarness() {
