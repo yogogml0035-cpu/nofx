@@ -72,6 +72,7 @@ type gridExecutionStub struct {
 	protectionUpdates []types.ProtectionUpdateRequest
 	closeCalls        []string
 	requests          []string
+	onGetPositions    func()
 }
 
 func newGridExecutionStub(t *testing.T) *gridExecutionStub {
@@ -108,6 +109,9 @@ func (s *gridExecutionStub) GetBalance() (map[string]interface{}, error) {
 
 func (s *gridExecutionStub) GetPositions() ([]map[string]interface{}, error) {
 	s.record("get_positions")
+	if s.onGetPositions != nil {
+		s.onGetPositions()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.positionsErr != nil {
