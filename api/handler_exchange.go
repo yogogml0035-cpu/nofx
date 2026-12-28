@@ -27,42 +27,42 @@ type ExchangeConfig struct {
 
 // SafeExchangeConfig Safe exchange configuration structure (does not contain sensitive information)
 type SafeExchangeConfig struct {
-	ID                         string `json:"id"`            // UUID
-	ExchangeType               string `json:"exchange_type"` // "binance", "bybit", "okx", "aster", "lighter"
-	AccountName                string `json:"account_name"`  // User-defined account name
-	Name                       string `json:"name"`          // Display name
-	Type                       string `json:"type"`          // "cex" or "dex"
-	Enabled                    bool   `json:"enabled"`
-	HasAPIKey                  bool   `json:"has_api_key"`
-	HasSecretKey               bool   `json:"has_secret_key"`
-	HasPassphrase              bool   `json:"has_passphrase"`
-	Testnet                    bool   `json:"testnet,omitempty"`
-	HasAsterPrivateKey         bool   `json:"has_aster_private_key"`
-	AsterUser                  string `json:"asterUser"`         // Aster username (not sensitive)
-	AsterSigner                string `json:"asterSigner"`       // Aster signer (not sensitive)
-	LighterWalletAddr          string `json:"lighterWalletAddr"` // LIGHTER wallet address (not sensitive)
-	HasLighterPrivateKey       bool   `json:"has_lighter_private_key"`
-	HasLighterAPIKey           bool   `json:"has_lighter_api_key_private_key"`
+	ID                   string `json:"id"`            // UUID
+	ExchangeType         string `json:"exchange_type"` // "binance", "bybit", "okx", "aster", "lighter"
+	AccountName          string `json:"account_name"`  // User-defined account name
+	Name                 string `json:"name"`          // Display name
+	Type                 string `json:"type"`          // "cex" or "dex"
+	Enabled              bool   `json:"enabled"`
+	HasAPIKey            bool   `json:"has_api_key"`
+	HasSecretKey         bool   `json:"has_secret_key"`
+	HasPassphrase        bool   `json:"has_passphrase"`
+	Testnet              bool   `json:"testnet,omitempty"`
+	HasAsterPrivateKey   bool   `json:"has_aster_private_key"`
+	AsterUser            string `json:"asterUser"`         // Aster username (not sensitive)
+	AsterSigner          string `json:"asterSigner"`       // Aster signer (not sensitive)
+	LighterWalletAddr    string `json:"lighterWalletAddr"` // LIGHTER wallet address (not sensitive)
+	HasLighterPrivateKey bool   `json:"has_lighter_private_key"`
+	HasLighterAPIKey     bool   `json:"has_lighter_api_key_private_key"`
 }
 
 func safeExchangeConfigFromStore(exchange *store.Exchange) SafeExchangeConfig {
 	return SafeExchangeConfig{
-		ID:                         exchange.ID,
-		ExchangeType:               exchange.ExchangeType,
-		AccountName:                exchange.AccountName,
-		Name:                       exchange.Name,
-		Type:                       exchange.Type,
-		Enabled:                    exchange.Enabled,
-		HasAPIKey:                  exchange.APIKey != "",
-		HasSecretKey:               exchange.SecretKey != "",
-		HasPassphrase:              exchange.Passphrase != "",
-		Testnet:                    exchange.Testnet,
-		HasAsterPrivateKey:         exchange.AsterPrivateKey != "",
-		AsterUser:                  exchange.AsterUser,
-		AsterSigner:                exchange.AsterSigner,
-		LighterWalletAddr:          exchange.LighterWalletAddr,
-		HasLighterPrivateKey:       exchange.LighterPrivateKey != "",
-		HasLighterAPIKey:           exchange.LighterAPIKeyPrivateKey != "",
+		ID:                   exchange.ID,
+		ExchangeType:         exchange.ExchangeType,
+		AccountName:          exchange.AccountName,
+		Name:                 exchange.Name,
+		Type:                 exchange.Type,
+		Enabled:              exchange.Enabled,
+		HasAPIKey:            exchange.APIKey != "",
+		HasSecretKey:         exchange.SecretKey != "",
+		HasPassphrase:        exchange.Passphrase != "",
+		Testnet:              exchange.Testnet,
+		HasAsterPrivateKey:   exchange.AsterPrivateKey != "",
+		AsterUser:            exchange.AsterUser,
+		AsterSigner:          exchange.AsterSigner,
+		LighterWalletAddr:    exchange.LighterWalletAddr,
+		HasLighterPrivateKey: exchange.LighterPrivateKey != "",
+		HasLighterAPIKey:     exchange.LighterAPIKeyPrivateKey != "",
 	}
 }
 
@@ -71,18 +71,18 @@ func safeExchangeConfigFromStore(exchange *store.Exchange) SafeExchangeConfig {
 // utils.go is guaranteed to cover every sensitive field — a drift between the
 // two shapes is what let passphrases / private keys reach the logs previously.
 type ExchangeConfigUpdate struct {
-	Enabled                    bool   `json:"enabled"`
-	APIKey                     string `json:"api_key"`
-	SecretKey                  string `json:"secret_key"`
-	Passphrase                 string `json:"passphrase"` // OKX specific
-	Testnet                    bool   `json:"testnet"`
-	AsterUser                  string `json:"aster_user"`
-	AsterSigner                string `json:"aster_signer"`
-	AsterPrivateKey            string `json:"aster_private_key"`
-	LighterWalletAddr          string `json:"lighter_wallet_addr"`
-	LighterPrivateKey          string `json:"lighter_private_key"`
-	LighterAPIKeyPrivateKey    string `json:"lighter_api_key_private_key"`
-	LighterAPIKeyIndex         int    `json:"lighter_api_key_index"`
+	Enabled                 bool   `json:"enabled"`
+	APIKey                  string `json:"api_key"`
+	SecretKey               string `json:"secret_key"`
+	Passphrase              string `json:"passphrase"` // OKX specific
+	Testnet                 bool   `json:"testnet"`
+	AsterUser               string `json:"aster_user"`
+	AsterSigner             string `json:"aster_signer"`
+	AsterPrivateKey         string `json:"aster_private_key"`
+	LighterWalletAddr       string `json:"lighter_wallet_addr"`
+	LighterPrivateKey       string `json:"lighter_private_key"`
+	LighterAPIKeyPrivateKey string `json:"lighter_api_key_private_key"`
+	LighterAPIKeyIndex      int    `json:"lighter_api_key_index"`
 }
 
 type UpdateExchangeConfigRequest struct {
@@ -91,20 +91,20 @@ type UpdateExchangeConfigRequest struct {
 
 // CreateExchangeRequest request structure for creating a new exchange account
 type CreateExchangeRequest struct {
-	ExchangeType               string `json:"exchange_type" binding:"required"` // "binance", "bybit", "okx", "aster", "lighter"
-	AccountName                string `json:"account_name"`                     // User-defined account name
-	Enabled                    bool   `json:"enabled"`
-	APIKey                     string `json:"api_key"`
-	SecretKey                  string `json:"secret_key"`
-	Passphrase                 string `json:"passphrase"`
-	Testnet                    bool   `json:"testnet"`
-	AsterUser                  string `json:"aster_user"`
-	AsterSigner                string `json:"aster_signer"`
-	AsterPrivateKey            string `json:"aster_private_key"`
-	LighterWalletAddr          string `json:"lighter_wallet_addr"`
-	LighterPrivateKey          string `json:"lighter_private_key"`
-	LighterAPIKeyPrivateKey    string `json:"lighter_api_key_private_key"`
-	LighterAPIKeyIndex         int    `json:"lighter_api_key_index"`
+	ExchangeType            string `json:"exchange_type" binding:"required"` // "binance", "bybit", "okx", "aster", "lighter"
+	AccountName             string `json:"account_name"`                     // User-defined account name
+	Enabled                 bool   `json:"enabled"`
+	APIKey                  string `json:"api_key"`
+	SecretKey               string `json:"secret_key"`
+	Passphrase              string `json:"passphrase"`
+	Testnet                 bool   `json:"testnet"`
+	AsterUser               string `json:"aster_user"`
+	AsterSigner             string `json:"aster_signer"`
+	AsterPrivateKey         string `json:"aster_private_key"`
+	LighterWalletAddr       string `json:"lighter_wallet_addr"`
+	LighterPrivateKey       string `json:"lighter_private_key"`
+	LighterAPIKeyPrivateKey string `json:"lighter_api_key_private_key"`
+	LighterAPIKeyIndex      int    `json:"lighter_api_key_index"`
 }
 
 // handleGetExchangeConfigs Get exchange configurations
@@ -445,6 +445,34 @@ func (s *Server) handleDeleteExchange(c *gin.Context) {
 
 	for _, trader := range traders {
 		if trader.ExchangeID == exchangeID {
+			// A4d/AC-11: removing the last credential of an account that still
+			// carries responsibilities would drop its reconciliation and
+			// protection, so it is refused with the blocking list. Stopping the
+			// trader stays available.
+			accountKey := ""
+			if ex, exErr := s.store.Exchange().GetByID(userID, exchangeID); exErr == nil && ex != nil {
+				accountKey = ex.AccountKey
+			}
+			report, reportErr := s.store.Trader().Responsibilities(trader.ID, s.stopPendingMarkCount(userID, trader.ID, accountKey))
+			if reportErr != nil {
+				SafeInternalError(c, "Read trader responsibilities", reportErr)
+				return
+			}
+			blocking := report.Reasons()
+			if trader.DesiredState == store.TraderDesiredRunning {
+				blocking = append(blocking, "active run")
+			}
+			if len(blocking) > 0 {
+				c.JSON(http.StatusConflict, gin.H{
+					"error":            "The exchange account still carries responsibilities for a bound trader; they cannot be preserved after removing this credential",
+					"code":             "RESPONSIBILITY_PENDING",
+					"error_key":        "RESPONSIBILITY_PENDING",
+					"trader_id":        trader.ID,
+					"blocking":         blocking,
+					"responsibilities": report,
+				})
+				return
+			}
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error":       "Cannot delete exchange account that is in use by traders",
 				"trader_id":   trader.ID,

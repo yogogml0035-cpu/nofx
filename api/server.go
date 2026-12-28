@@ -10,6 +10,7 @@ import (
 	"nofx/logger"
 	"nofx/manager"
 	"nofx/store"
+	"nofx/trader/types"
 	"os"
 	"strings"
 	"sync"
@@ -63,6 +64,13 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 		// attempt every 6s (10/min) sustained per IP. Generous for a human,
 		// hostile to online password brute-force.
 		authLimiter: newIPRateLimiter(1.0/6.0, 8),
+	}
+	// The stop contract reports what the commit wrote; the post-stop protection
+	// keeper gets its own probe adapter from the same exchange constructors.
+	if traderManager != nil {
+		traderManager.SetAdapterFactory(func(ex *store.Exchange, userID string) (types.Trader, error) {
+			return buildExchangeProbeTrader(ex, userID)
+		})
 	}
 
 	// Setup routes
@@ -263,8 +271,14 @@ name, ai_model_id and exchange_id are required: send their current values when y
 				`:id = trader_id, :lifecycle = lifecycle_id from the start context. Body: {request_id, restriction: manual_only|no_touch|none, until (ms, optional; no_touch defaults to one hour), expected_revision (optional)}. The position is re-read first; a changed position or revision returns 409 STATE_CHANGED. Lifting bumps the revision, so old plans never revive.`,
 				s.handlePositionManagement)
 			s.routeWithSchema(protected, "POST", "/traders/:id/stop", "Stop trader — halts live trading",
-				`:id = trader_id from GET /api/my-traders. No request body needed. Gracefully stops the trading loop.`,
+				`:id = trader_id from GET /api/my-traders. Optional body {request_id, run_id, cancel}. The response reports operation_id, status (succeeded|failed|pending|severe) and the two facts the commit wrote: intent_written and authority_revoked. A repeated request_id returns the same result; a stale run_id returns 409 STOP_BATCH_CHANGED; an unconfirmed stop returns 503 STOP_UNCONFIRMED or STOP_SEVERE; cancel changes nothing.`,
 				s.handleStopTrader)
+			s.routeWithSchema(protected, "GET", "/traders/:id/stop-context", "Pre-stop explanation contract",
+				`:id = trader_id from GET /api/my-traders. Read-only: in_flight_may_fill and in_flight_warning, authorized emergency_actions, positions_retained, protection_retained, grid_cancel_scope (null until ticket 23) and cancel_changes_nothing.`,
+				s.handleStopContext)
+			s.routeWithSchema(protected, "GET", "/traders/:id/stop-operations/:operation", "Read one stop operation result",
+				`:id = trader_id, :operation = operation_id returned by POST /traders/:id/stop. Repeated queries return the same stored result.`,
+				s.handleGetStopOperation)
 			s.routeWithSchema(protected, "PUT", "/traders/:id/prompt", "Override the trader's AI system prompt",
 				`Body: {"prompt":"<string — the full custom prompt text>"}`,
 				s.handleUpdateTraderPrompt)

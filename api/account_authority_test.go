@@ -21,6 +21,7 @@ import (
 	"nofx/crypto"
 	"nofx/manager"
 	"nofx/store"
+	"nofx/trader"
 	"nofx/trader/gate/gatefake"
 )
 
@@ -57,6 +58,9 @@ func newAuthorityAPIEnv(t *testing.T) *authorityAPIEnv {
 		store:                     st,
 		exchangeAccountStateCache: NewExchangeAccountStateCache(),
 	}
+	s.traderManager.SetAdapterFactory(func(ex *store.Exchange, userID string) (trader.Trader, error) {
+		return buildExchangeProbeTrader(ex, userID)
+	})
 	env := &authorityAPIEnv{t: t, s: s, fake: fake, host: u.Host}
 	for _, userID := range []string{authorityAPIUser, authorityOtherUser} {
 		modelID := "model-" + userID

@@ -456,7 +456,11 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			// Signal the loop and remove it without waiting for in-flight
 			// exchange calls; the DB stopped state above is authoritative
 			// (A4-04/P3-2: the force response must not block on network timeouts).
-			s.traderManager.DetachTrader(impact.TraderID)
+			if detached := s.traderManager.DetachTrader(impact.TraderID); detached != nil {
+				// AC-16: a forced stop only takes the decision authority away;
+				// the detached instance keeps its protection and reconciliation.
+				s.traderManager.StartStopKeeperFor(detached, s.store, userID, impact.TraderID)
+			}
 			stopped[impact.TraderID] = true
 			logger.Infof("⏹ Stopped trader %s before applying model capability change (reason=%s)",
 				impact.TraderID, store.TraderStopReasonModelCapabilityReduced)
