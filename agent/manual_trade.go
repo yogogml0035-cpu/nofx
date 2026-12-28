@@ -483,6 +483,9 @@ func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskPr
 		} else {
 			summary += fmt.Sprintf(" Reduce-only action against lifecycle %s revision %d.", spec.LifecycleID, spec.LifecycleRevision)
 		}
+		if spec.Action == "set_trailing_stop" {
+			summary += fmt.Sprintf(" Trailing callback %.2f%%, activation %.8g, price type %s.", spec.TrailingOffsetPct, spec.TrailingActivationPrice, spec.TrailingPriceType)
+		}
 	} else {
 		summary = fmt.Sprintf(
 			"账户 %s；%s %s，数量 %.8g，估算名义 %.2f USDT，杠杆 %dx；当前权益 %.2f USDT；风控口径：%s。",
@@ -493,6 +496,9 @@ func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskPr
 			summary += fmt.Sprintf(" 随单止损 %.8g / 止盈 %.8g（备注 %s）。", spec.StopLoss, spec.TakeProfit, types.OrderTextManual)
 		} else {
 			summary += fmt.Sprintf(" 针对生命周期 %s 修订 %d 的减仓动作。", spec.LifecycleID, spec.LifecycleRevision)
+		}
+		if spec.Action == "set_trailing_stop" {
+			summary += fmt.Sprintf(" 追踪回调 %.2f%%，激活价 %.8g，触发类型 %s。", spec.TrailingOffsetPct, spec.TrailingActivationPrice, spec.TrailingPriceType)
 		}
 	}
 
@@ -565,7 +571,7 @@ type preparedManualTrade struct {
 
 type manualTradeEvaluation struct {
 	Trade     *TradeAction
-	Selected  manualSelectedTrader
+	Selected  tradeSelectedTrader
 	WantStock bool
 	Risk      manualRiskProfile
 }
@@ -932,7 +938,7 @@ func (a *Agent) sendManualTradeAction(
 	trade *TradeAction,
 	spec manualTradeSpec,
 	eval *manualTradeEvaluation,
-	adapter trader.Trader,
+	adapter tradeUnderlyingTrader,
 	snapshot *manualAccountSnapshot,
 	capture *manualSendCapture,
 ) (trader.DispatchSendResult, error) {
@@ -973,6 +979,15 @@ func (a *Agent) sendManualTradeAction(
 				ExchangeOrderID: res.OrderID,
 				UnknownOutcome:  unknown,
 			}, wrapped
+		}
+		if res.StopLoss > 0 {
+			trade.StopLoss = res.StopLoss
+		}
+		if res.TakeProfit > 0 {
+			trade.TakeProfit = res.TakeProfit
+		}
+		if res.Contracts != "" {
+			trade.Contracts = res.Contracts
 		}
 		capture.OpenResult = &res
 		if verifyErr := opener.VerifyOrderProtection(trade.Symbol, res.OrderID); verifyErr != nil {
@@ -1192,12 +1207,14 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 	if capture.VerifyErr != nil {
 		result.Stage = "protection_unverified"
 		result.Payload["protection_error"] = capture.VerifyErr.Error()
+		e.agent.dispatchManualEmergencyClose(ctx, uid, row, spec, adapter, result.OperationID, &result)
 	}
 	if capture.UnprotectedErr != nil {
 		result.Stage = "protection_unprotected"
 		result.Payload["protection_error"] = capture.UnprotectedErr.Error()
+		e.agent.dispatchManualEmergencyClose(ctx, uid, row, spec, adapter, result.OperationID, &result)
 	}
-	if result.Stage == store.IntentStageSent || result.Stage == "protection_unverified" {
+	if result.Stage == store.IntentStageSent || result.Stage == "protection_unverified" || result.Stage == "close_incomplete" {
 		e.agent.recordManualPostSendOutcome(ctx, uid, spec, adapter, &capture, result.Payload)
 	}
 	return result, nil
@@ -1353,6 +1370,156 @@ func (e *manualTradeExecutor) manualVerifyUnknownOutcome(adapter trader.Trader, 
 	out["matching_positions"] = matches
 	out["matching_quantity"] = quantity
 	return out
+}
+
+func (a *Agent) dispatchManualEmergencyClose(
+	ctx context.Context,
+	uid string,
+	row *store.ActionProposal,
+	spec manualTradeSpec,
+	adapter trader.Trader,
+	baseOperationID string,
+	result *store.ProposalResult,
+) {
+	closeView := map[string]any{"resent": false}
+	result.Payload["emergency_close"] = closeView
+	if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		closeView["stage"] = "read_failed"
+		closeView["error"] = err.Error()
+		return
+	}
+	side := manualSpecSide(spec)
+	var current *manualPositionSnapshot
+	snaps := manualPositionSnapshots(positions)
+	for i := range snaps {
+		if snaps[i].Symbol == canonical.Symbol(spec.Symbol) && snaps[i].Side == side {
+			current = &snaps[i]
+			break
+		}
+	}
+	if current == nil {
+		closeView["stage"] = "not_needed_no_position"
+		closeView["reason"] = "the position is already absent; no close order was sent"
+		return
+	}
+	lc, err := a.ensureManualLifecycle(uid, spec.AccountKey, spec.Symbol, side, *current, time.Now().UTC())
+	if err != nil {
+		closeView["stage"] = "failed"
+		closeView["error"] = err.Error()
+		return
+	}
+	childOperationID := baseOperationID + ":emergency-close"
+	closeSpec := spec
+	closeSpec.Action = "close_" + side
+	closeSpec.Quantity = current.Quantity
+	closeSpec.PositionSide = side
+	closeSpec.PositionQuantity = current.Quantity
+	closeSpec.PositionEntryPrice = current.EntryPrice
+	closeSpec.PositionMarkPrice = current.MarkPrice
+	closeSpec.PositionLeverage = current.Leverage
+	closeSpec.LifecycleID = lc.ID
+	closeSpec.LifecycleRevision = lc.Revision
+	closeSpec.EstimatedNotional = current.Quantity * current.MarkPrice
+	closeSpec.RequiresLarge = false
+
+	sideUpper := canonical.Side(side)
+	intent := &store.ExecutionIntent{
+		ID: childOperationID, ActionID: childOperationID,
+		AccountKey: spec.AccountKey, Cause: store.IntentCauseAssistantTrade,
+		UserID: row.UserID, Symbol: canonical.Symbol(spec.Symbol), Side: sideUpper,
+		Action: closeSpec.Action, LifecycleID: lc.ID, LifecycleRevision: lc.Revision,
+		AuthorizationMode: store.IntentAuthUserConfirmed,
+		RequestedQuantity: current.Quantity, RiskBounded: true, RiskReserved: 0,
+		ExpectedPosition: canonical.Symbol(spec.Symbol) + "/" + sideUpper,
+	}
+	prepared, _, err := a.store.ExecutionIntent().Prepare(intent)
+	if err != nil {
+		closeView["operation_id"] = childOperationID
+		closeView["stage"] = "failed"
+		closeView["error"] = err.Error()
+		return
+	}
+	closeView["operation_id"] = childOperationID
+	if prepared.Stage != store.IntentStagePrepared {
+		closeView["stage"] = prepared.Stage
+		if prepared.LastError != "" {
+			closeView["error"] = prepared.LastError
+		}
+		if prepared.Stage == store.IntentStageSent || prepared.Stage == store.IntentStageConfirmed {
+			result.Stage = "protection_failed_closed"
+		}
+		return
+	}
+
+	var closeOrderID string
+	send := func(callCtx context.Context, _ *store.ExecutionIntent) (trader.DispatchSendResult, error) {
+		if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+			refresher.ClearPositionsCache()
+		}
+		livePositions, readErr := adapter.GetPositions()
+		if readErr != nil {
+			return trader.DispatchSendResult{}, fmt.Errorf("emergency close pre-send position read failed")
+		}
+		var live *manualPositionSnapshot
+		for _, candidate := range manualPositionSnapshots(livePositions) {
+			if candidate.Symbol == canonical.Symbol(spec.Symbol) && candidate.Side == side {
+				copy := candidate
+				live = &copy
+				break
+			}
+		}
+		if live == nil ||
+			!manualNumbersEqual(live.Quantity, current.Quantity) ||
+			!manualNumbersEqual(live.EntryPrice, current.EntryPrice) {
+			return trader.DispatchSendResult{}, &manualPreSendFailure{Cause: errors.New("emergency close position changed before send")}
+		}
+		var closeResult map[string]interface{}
+		var closeErr error
+		if side == "short" {
+			closeResult, closeErr = adapter.CloseShort(closeSpec.Symbol, current.Quantity)
+		} else {
+			closeResult, closeErr = adapter.CloseLong(closeSpec.Symbol, current.Quantity)
+		}
+		if closeErr != nil {
+			wrapped, unknown := manualUnknownSendError(closeErr)
+			return trader.DispatchSendResult{ExchangeOrderID: manualOrderID(closeResult), UnknownOutcome: unknown}, wrapped
+		}
+		closeOrderID = manualOrderID(closeResult)
+		return trader.DispatchSendResult{ExchangeOrderID: closeOrderID, Accepted: true}, nil
+	}
+	outcome, closeErr := trader.DefaultExecutionCoordinator().Dispatch(ctx, trader.IntentDispatchRequest{
+		Store: a.store, AccountKey: spec.AccountKey, ActionID: childOperationID,
+		Cause: store.IntentCauseAssistantTrade, UserID: row.UserID,
+		Symbol: canonical.Symbol(spec.Symbol), Side: sideUpper, Action: closeSpec.Action,
+		LifecycleID: lc.ID, LifecycleRevision: lc.Revision,
+		AuthorizationMode: store.IntentAuthUserConfirmed, Quantity: current.Quantity,
+		RiskBounded: true, ExpectedPosition: canonical.Symbol(spec.Symbol) + "/" + sideUpper,
+	}, send)
+	if closeErr != nil {
+		switch {
+		case errors.Is(closeErr, store.ErrIntentPendingVerification):
+			closeView["stage"] = "pending_verification"
+		case errors.Is(closeErr, store.ErrIntentAlreadyProcessed) && outcome.Intent != nil:
+			closeView["stage"] = outcome.Intent.Stage
+		default:
+			closeView["stage"] = store.IntentStageFailed
+		}
+		closeView["error"] = closeErr.Error()
+		if outcome.Intent != nil {
+			closeView["stage"] = outcome.Intent.Stage
+		}
+		return
+	}
+	closeView["stage"] = store.IntentStageSent
+	if closeOrderID != "" {
+		closeView["order_id"] = closeOrderID
+	}
+	result.Stage = "protection_failed_closed"
+	_ = a.store.PositionManagement().CloseLifecycle(lc.ID, time.Now().UTC().UnixMilli(), "protection_failure_close")
 }
 
 func (a *Agent) recordManualPostSendOutcome(ctx context.Context, uid string, spec manualTradeSpec, adapter trader.Trader, capture *manualSendCapture, payload map[string]any) {

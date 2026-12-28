@@ -34,7 +34,6 @@ type Agent struct {
 	sentinel       *Sentinel
 	logger         *slog.Logger
 	history        *chatHistory
-	pending        *pendingTrades
 	proposals      *actionProposalStore
 	tradeExecutor  TradeProposalExecutor
 	stopCh         chan struct{} // signals background goroutines to stop
@@ -75,7 +74,7 @@ func New(tm *manager.TraderManager, st *store.Store, cfg *Config, logger *slog.L
 	}
 	a := &Agent{
 		traderManager: tm, store: st, config: cfg, logger: logger,
-		history: newChatHistory(chatHistoryMaxTurns), pending: newPendingTrades(),
+		history:   newChatHistory(chatHistoryMaxTurns),
 		proposals: newActionProposalStore(st), stopCh: make(chan struct{}),
 	}
 	a.tradeExecutor = newManualTradeExecutor(a)
@@ -164,7 +163,6 @@ const (
 	TurnConversational TurnKind = iota
 	TurnStatus
 	TurnClear
-	TurnTradeConfirm
 	TurnProposalText
 )
 
@@ -228,11 +226,6 @@ func (a *Agent) PrepareTurn(ctx context.Context, storeUserID string, req *ChatRe
 			return turn, nil
 		}
 	}
-	if !isProposal && a.pending != nil && parseTradeConfirmationID(turn.Text) != "" {
-		turn.Kind = TurnTradeConfirm
-		return turn, nil
-	}
-
 	turn.Kind = TurnConversational
 	// shortcut: a pinned test client skips the store gate; production never pins.
 	if a.pinnedAIClient != nil {
@@ -267,12 +260,6 @@ func (a *Agent) ExecutePreparedTurn(ctx context.Context, turn *PreparedTurn, onE
 			return "🧹 对话记忆已清除。", nil
 		}
 		return "🧹 Conversation history cleared.", nil
-	case TurnTradeConfirm:
-		reply, _ := a.handleTradeConfirmation(ctx, turn.UserID, turn.Text, turn.Lang)
-		if onEvent != nil && reply != "" {
-			onEvent(StreamEventDelta, reply)
-		}
-		return reply, nil
 	case TurnProposalText:
 		// A bare confirm with several pending cards re-displays a card through
 		// the context emitter, so the turn's stream must be bound here too.
@@ -373,24 +360,6 @@ func splitLangPrefix(text, def string) (lang, body string) {
 		}
 	}
 	return lang, body
-}
-
-// parseTradeConfirmationID mirrors the command parsing in handleTradeConfirmation
-// so PrepareTurn can classify a confirmation without executing it.
-func parseTradeConfirmationID(text string) string {
-	upper := strings.ToUpper(strings.TrimSpace(text))
-	var tradeID string
-	switch {
-	case strings.HasPrefix(upper, "确认大额 "), strings.HasPrefix(upper, "CONFIRM LARGE "):
-		if parts := strings.Fields(text); len(parts) >= 2 {
-			tradeID = parts[len(parts)-1]
-		}
-	case strings.HasPrefix(upper, "确认 "), strings.HasPrefix(upper, "CONFIRM "):
-		if parts := strings.Fields(text); len(parts) >= 2 {
-			tradeID = parts[1]
-		}
-	}
-	return tradeID
 }
 
 func resolveModelRuntimeConfig(provider, customAPIURL, customModelName, fallbackModelID string) (string, string) {
@@ -584,7 +553,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - **get_backend_logs** — 查看交易员后台错误日志，配合 get_decisions 与 get_trader_protection_status 定位运行异常
 - **search_stock** — 搜索股票（支持中文名、英文名、代码）。当用户提到你不认识的股票时，先用这个工具搜索。
 - **analyze_trade_setup** — 一键机构级多周期深度分析（并行聚合 Gate 5m/15m/1h/4h 收盘结构与 ConfluenceScore/A-B-C 评级、ADX/BOS/CHoCH/FVG/Sweep、L2 盘口/CVD/跨所指数价差、Gate MCP 实时新闻/异动归因/宏观日历/官方下架维护公告/清算热力图，并直接给出对齐最小步长的 SL/TP、追踪回调比例与预测性 watchpoint 蓝图）
-- **execute_trade** — 下单与持仓保护管理（支持 open_long/open_short/close_long/close_short/close_long_partial/close_short_partial/update_stop_loss/update_take_profit/set_trailing_stop/cancel_trailing_stop）。开仓支持直接给 quantity 或 notional_usd（自动按 Gate 实时价换算），且必须提供有效的 stop_loss 和 take_profit，走随单保护与 t-nofx-manual 归属隔离。推荐工作流：analyze_trade_setup → simulate_trade_plan → execute_trade 或 manage_watchpoints。调用后先创建待确认订单，不会立刻成交；大额单需回复"确认大额 trade_xxx"；5 分钟过期。
+- **execute_trade** — 下单与持仓保护管理（支持 open_long/open_short/close_long/close_short/close_long_partial/close_short_partial/update_stop_loss/update_take_profit/set_trailing_stop/cancel_trailing_stop）。用户拥有多个账户时必须先问清 exchange_id；只有一个账户时可自动选用。开仓支持 quantity 或 notional_usd，必须提供有效 stop_loss 和 take_profit，走随单保护与 t-nofx-manual 归属隔离。调用后只创建持久 trade.execute 确认卡片，不会立刻成交；必须由用户在卡片点击确认（250 大额档为明确的大额确认按钮），模型回复不能代替确认，5 分钟过期。
 - **simulate_trade_plan** — Gate 永续干跑预检（支持开仓、调止损/止盈、挂原生追踪止损）：精确换算合约张数、对齐最小价格步长、分级风险限额 MMR/最大杠杆、L2 实盘滑点、1%% 最坏亏损、往返手续费、净盈亏比、逐仓强平价安全校验、ADL 与临近资金费率预警
 - **get_order_book_and_flow** — Gate L2 盘口深度/挂单墙/滑点、主动买卖成交流 CVD、1h 爆仓、资金费率历史、溢价指数基差趋势、跨交易所指数成分价差与 ADL 风险状态
 - **get_market_intelligence** — Gate MCP + Gate 官方 REST 情报：按时间排序的高分新闻、4h 社交热点话题、24h 提及爆发、15m 异动归因报告、Gate 官方下架/维护/上币公告、美国宏观日历（CPI/FOMC/NFP）、BTC/ETH 机构 ETF/CFTC 流向、Gate 储备流向、多周期 TA 与压缩清算热力图簇
@@ -623,7 +592,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - 下单前先尊重风控：数量过大、仓位太小、杠杆过高、超过权益上限时，不要假装能下单，要直接用人话解释原因
 - 分析和建议不需要调用工具，直接回复即可
 - 交易确认信息要清晰展示：品种、方向、数量、杠杆
-- 提醒用户确认命令格式；普通订单用“确认 trade_xxx”，大额订单用“确认大额 trade_xxx”
+- 交易确认只能由用户在持久确认卡片上确认；不要要求或宣称使用旧式“确认 trade_xxx”文本命令
 
 ### 数据真实性规则（极其重要！）
 - **持仓信息必须且只能通过 get_positions 工具获取**，绝对禁止编造持仓
@@ -686,7 +655,7 @@ You can call these tools to take action:
 - **get_backend_logs** — Inspect recent backend error logs for a trader alongside get_decisions and get_trader_protection_status
 - **search_stock** — Search for stocks by name, ticker, or code. Covers A-share, HK, and US markets. Use when the user mentions an unknown stock.
 - **analyze_trade_setup** — One-call institutional multi-TF setup analysis (parallel Gate 5m/15m/1h/4h closed-bar ConfluenceScore & A/B/C grade, ADX/BOS/CHoCH/FVG/Sweep, L2 book/CVD/cross-exchange index basis, Gate MCP news/move attribution/macro calendar/official Gate delisting notices/liquidation heatmap, plus tick-aligned SL/TP, trailing callback, and watchpoint blueprint)
-- **execute_trade** — Create a pending trade or protection order (open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, cancel_trailing_stop). Opens accept quantity OR notional_usd (auto-converted via live Gate price), MUST supply valid stop_loss and take_profit, and execute with attached protection and t-nofx-manual isolation. Preferred flow: analyze_trade_setup → simulate_trade_plan → execute_trade or manage_watchpoints. Large orders require "confirm large trade_xxx"; pending trades expire after 5 minutes.
+- **execute_trade** — Create a persistent trade.execute confirmation card for a manual trade or protection order (open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, cancel_trailing_stop). If several accounts exist, clarify exchange_id first; one usable account may be selected automatically. Opens accept quantity OR notional_usd, MUST supply valid stop_loss and take_profit, and use attached protection with t-nofx-manual isolation. The card is confirmed only by the deterministic endpoint; a 250 USDT/equity-sized order uses the explicit large-confirmation option. Pending cards expire after 5 minutes.
 - **simulate_trade_plan** — Dry-run a Gate perpetual open, SL/TP update, or trailing stop: exact contracts, tick-aligned SL/TP, tiered risk-limit MMR/max leverage, live L2 slippage, 1%% slippage loss, round-trip fees, net R:R, isolated liquidation vs SL safety, ADL & funding warnings
 - **get_order_book_and_flow** — Gate L2 order book depth/walls/slippage, aggressive CVD trade flow, 1h liquidations, funding history, premium index basis trend, cross-exchange index constituents lead-lag, and ADL risk state
 - **get_market_intelligence** — Gate MCP + official Gate REST intelligence: time-sorted scored news, 4h hot social topics, 24h mention burst, 15m price-move attribution, official Gate delisting/maintenance/listing notices, US macro calendar (CPI/FOMC/NFP), BTC/ETH institutional ETF/CFTC flows, Gate reserve flows, multi-TF TA, and liquidation heatmap clusters
@@ -725,7 +694,7 @@ You can call these tools to take action:
 - Respect risk guardrails before placing a trade: if the quantity is too large, the notional is too small, leverage is too high, or the order exceeds equity limits, explain the reason plainly instead of pretending it can be placed
 - Analysis and advice don't need tools — just reply directly
 - Show trade details clearly: symbol, direction, quantity, leverage
-- Remind user of the confirmation command format; normal orders use "confirm trade_xxx", large orders use "confirm large trade_xxx"
+- Manual trades are confirmed only on the persistent confirmation card; never use or ask for the retired “confirm trade_xxx” text command
 
 ### Data Truthfulness Rules (CRITICAL!)
 - **Position data MUST come from get_positions tool only** — NEVER fabricate positions

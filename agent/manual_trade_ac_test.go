@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"sync"
@@ -131,14 +132,14 @@ func (s *uhta24ManualAdapter) CloseLong(_ string, quantity float64) (map[string]
 	defer s.mu.Unlock()
 	s.closedLongCalls++
 	s.closeQuantities = append(s.closeQuantities, quantity)
+	if s.positionsAfterClose != nil {
+		s.positions = cloneManualPositions(s.positionsAfterClose)
+	}
 	if s.closeErr != nil {
 		return nil, s.closeErr
 	}
 	if s.closeResult != nil {
 		return s.closeResult, nil
-	}
-	if s.positionsAfterClose != nil {
-		s.positions = cloneManualPositions(s.positionsAfterClose)
 	}
 	id := s.closeOrderID
 	if id == "" {
@@ -152,14 +153,14 @@ func (s *uhta24ManualAdapter) CloseShort(_ string, quantity float64) (map[string
 	defer s.mu.Unlock()
 	s.closedShortCalls++
 	s.closeQuantities = append(s.closeQuantities, quantity)
+	if s.positionsAfterClose != nil {
+		s.positions = cloneManualPositions(s.positionsAfterClose)
+	}
 	if s.closeErr != nil {
 		return nil, s.closeErr
 	}
 	if s.closeResult != nil {
 		return s.closeResult, nil
-	}
-	if s.positionsAfterClose != nil {
-		s.positions = cloneManualPositions(s.positionsAfterClose)
 	}
 	id := s.closeOrderID
 	if id == "" {
@@ -778,6 +779,89 @@ func TestUHTA24AC05SecondCheckTerminatesChangedPositionWithoutClose(t *testing.T
 	assert.Zero(t, closeLong+closeShort, "retry after a stopped send must not create a close order")
 }
 
+// Ticket 15 handoff: an accepted partial close must not surface as a default
+// 500. The deterministic result reports close_incomplete with requested,
+// filled, and remaining quantities, and records the observed remainder.
+func TestUHTA24CloseIncompleteReturnsStructuredHonestResult(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-incomplete", "464", 1000)
+	adapter.setPositions([]map[string]interface{}{
+		{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.25, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
+	})
+	adapter.mu.Lock()
+	adapter.closeErr = fmt.Errorf("%w: finish_as=ioc left=1", types.ErrCloseIncomplete)
+	adapter.positionsAfterClose = []map[string]interface{}{
+		{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.1, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
+	}
+	adapter.mu.Unlock()
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"close_long","exchange_id":"ex-incomplete","symbol":"ETHUSDT","quantity":0}`)
+	row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+	require.NoError(t, err)
+	var spec manualTradeSpec
+	require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &spec))
+
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err, "close_incomplete must be a structured result, not a 500")
+	assert.Equal(t, "close_incomplete", res.Stage)
+	assert.Contains(t, res.Message, "未完全平仓")
+	assert.Equal(t, 0.25, res.Result["requested_quantity"])
+	remaining, ok := res.Result["remaining"].(map[string]any)
+	require.True(t, ok, "close_incomplete must carry quantity details: %+v", res.Result)
+	assert.Equal(t, 0.1, remaining["remaining_quantity"])
+	assert.Equal(t, 0.15, remaining["filled_quantity"])
+
+	_, closeLong, _, _, _, _ := adapter.counts()
+	assert.Equal(t, 1, closeLong)
+	lc, err := env.store.PositionManagement().GetLifecycle(spec.LifecycleID)
+	require.NoError(t, err)
+	require.NotNil(t, lc)
+	assert.Equal(t, 0.1, lc.Quantity, "the durable lifecycle must reflect the observed remainder")
+	assert.Greater(t, lc.Revision, spec.LifecycleRevision)
+
+	again, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, "close_incomplete", again.Stage)
+	assert.Equal(t, res.OperationID, again.OperationID)
+	_, closeLong, _, _, _, _ = adapter.counts()
+	assert.Equal(t, 1, closeLong, "close_incomplete retry must not resend")
+}
+
+// Protection invariant: when an accepted protected open cannot verify its
+// attached protection, the engine closes the proven same-size position through
+// an independent execution intent. This is not the timeout path.
+func TestUHTA24ProtectionVerificationFailureClosesThroughIndependentIntent(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-verify", "465", 1000)
+	adapter.mu.Lock()
+	adapter.verifyErr = errors.New("protection missing")
+	adapter.openOrderID = "open-unprotected-1"
+	adapter.positionsAfterOpen = []map[string]interface{}{
+		{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.01, "entryPrice": 1.0, "markPrice": 1.0, "leverage": 5, "unRealizedProfit": 0.0},
+	}
+	adapter.positionsAfterClose = []map[string]interface{}{}
+	adapter.mu.Unlock()
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-verify","symbol":"BTCUSDT","quantity":0.01,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, "protection_failed_closed", res.Stage)
+	open, closeLong, _, _, _, _ := adapter.counts()
+	assert.Equal(t, 1, open)
+	assert.Equal(t, 1, closeLong)
+	closeView, ok := res.Result["emergency_close"].(map[string]any)
+	require.True(t, ok, "emergency close must be reported: %+v", res.Result)
+	assert.Equal(t, store.IntentStageSent, closeView["stage"])
+	exRow, err := env.store.Exchange().GetByID("user-a", "ex-verify")
+	require.NoError(t, err)
+	closeIntent, err := env.store.ExecutionIntent().GetByAccountAction(exRow.AccountKey, res.OperationID+":emergency-close")
+	require.NoError(t, err)
+	require.NotNil(t, closeIntent)
+	assert.Equal(t, store.IntentStageSent, closeIntent.Stage)
+}
+
 // AC-07: manual intervention invalidates the old lifecycle authorization before
 // confirmation. This includes the transaction window after external
 // prevalidation, so an old card cannot become a confirmed trade intent.
@@ -987,6 +1071,39 @@ func TestUHTA24AC12NoFirstRunningTraderFallback(t *testing.T) {
 	bOpen, _, _, _, _, _ = exB.counts()
 	assert.Zero(t, aOpen, "manual trade must not be redirected to the running trader's account")
 	assert.Equal(t, 1, bOpen, "the explicit account must be the only exchange write")
+}
+
+// AC-13: an assistant stop reply, session clear, or cancel call after the
+// trade was accepted must never cancel or rewrite the accepted execution
+// intent or submit a compensating exchange order.
+func TestUHTA24AC13AssistantStopNeverCancelsAcceptedTrade(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-stop-reply", "463", 1000)
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-stop-reply","symbol":"BTCUSDT","quantity":0.01,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	require.Equal(t, store.IntentStageSent, res.Stage)
+	exRow, err := env.store.Exchange().GetByID("user-a", "ex-stop-reply")
+	require.NoError(t, err)
+	intent, err := env.store.ExecutionIntent().GetByAccountAction(exRow.AccountKey, res.OperationID)
+	require.NoError(t, err)
+	require.NotNil(t, intent)
+	require.Equal(t, store.IntentStageSent, intent.Stage)
+
+	_, err = env.agent.CancelProposal(context.Background(), "user-a", proposal.ProposalID, "zh")
+	require.ErrorIs(t, err, ErrProposalAlreadyResolved)
+	env.agent.advanceProposalSession("user-a")
+	_, _ = env.agent.PrepareTurn(context.Background(), "user-a", &ChatRequest{Message: "停止", Lang: "zh"})
+
+	after, err := env.store.ExecutionIntent().Get(intent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	assert.Equal(t, store.IntentStageSent, after.Stage)
+	assert.Equal(t, intent.ExchangeOrderID, after.ExchangeOrderID)
+	open, closeLong, closeShort, _, _, _ := adapter.counts()
+	assert.Equal(t, 1, open)
+	assert.Zero(t, closeLong+closeShort, "assistant stop must never impersonate an order cancellation")
 }
 
 func jsonUnmarshalString(raw string, target any) error {
