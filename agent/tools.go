@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"nofx/canonical"
 	"nofx/kernel"
 	"nofx/market"
 	"nofx/mcp"
@@ -3032,6 +3033,7 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 	}
 
 	var positions []map[string]any
+	coveredExchanges := map[string]bool{}
 	for _, traderCfg := range traderConfigs {
 		if strings.TrimSpace(traderCfg.ID) == "" {
 			continue
@@ -3040,6 +3042,7 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 		if err != nil {
 			continue
 		}
+		coveredExchanges[traderCfg.ExchangeID] = true
 		pos, err := t.GetPositions()
 		if err != nil {
 			continue
@@ -3122,6 +3125,55 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 			positions = append(positions, item)
 		}
 	}
+	accounts, _ := a.listUsableManualAccounts(storeUserID)
+	for _, ex := range accounts {
+		if ex == nil || coveredExchanges[ex.ID] {
+			continue
+		}
+		adapter, buildErr := a.buildManualTradeAdapter(ex)
+		if buildErr != nil {
+			continue
+		}
+		if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+			refresher.ClearPositionsCache()
+		}
+		pos, readErr := adapter.GetPositions()
+		if readErr != nil {
+			continue
+		}
+		for _, p := range pos {
+			pf := extractPositionFields(p)
+			if pf.Quantity == 0 {
+				continue
+			}
+			item := map[string]any{
+				"trader": "manual", "trader_id": "", "trader_name": ex.DisplayName(ex.ID),
+				"exchange": ex.ExchangeType, "exchange_id": ex.ID,
+				"account_name": ex.AccountName, "source": "manual_account",
+				"symbol": canonical.Symbol(pf.Symbol), "side": strings.ToLower(pf.Side),
+				"size": pf.Quantity, "quantity": pf.Quantity,
+				"entry_price": pf.EntryPrice, "mark_price": pf.MarkPrice,
+				"unrealized_pnl": pf.UnrealizedPnL, "unrealized_pnl_pct": pf.UnrealizedPnLPct,
+				"leverage": pf.Leverage, "liquidation_price": pf.LiquidationPrice,
+				"margin_used": pf.MarginUsed, "holding_seconds": pf.HoldingSeconds,
+				"stop_loss": pf.StopLoss, "take_profit": pf.TakeProfit,
+				"protection_status":         pf.ProtectionStatus,
+				"protection_coverage_valid": pf.ProtectionCoverageValid,
+			}
+			if ex.AccountKey != "" {
+				item["account_key"] = ex.AccountKey
+			}
+			if manager, ok := adapter.(types.ProtectiveOrderManager); ok {
+				if snap, snapErr := manager.PositionProtection(pf.Symbol, pf.Side); snapErr == nil {
+					item["protection_status"] = string(snap.Status)
+					item["protection_coverage_valid"] = snap.CoverageValid
+					item["stop_loss"] = snap.StopLoss
+					item["take_profit"] = snap.TakeProfit
+				}
+			}
+			positions = append(positions, item)
+		}
+	}
 
 	if len(positions) == 0 {
 		return `{"positions": [], "message": "no open positions"}`
@@ -3144,6 +3196,7 @@ func (a *Agent) toolGetBalance(storeUserID string) string {
 	}
 
 	var balances []map[string]any
+	balanceCovered := map[string]bool{}
 	for _, traderCfg := range traderConfigs {
 		if strings.TrimSpace(traderCfg.ID) == "" {
 			continue
@@ -3156,6 +3209,7 @@ func (a *Agent) toolGetBalance(storeUserID string) string {
 		if err != nil {
 			continue
 		}
+		balanceCovered[traderCfg.ExchangeID] = true
 		tid := traderCfg.ID
 		if len(tid) > 8 {
 			tid = tid[:8]
@@ -3176,6 +3230,41 @@ func (a *Agent) toolGetBalance(storeUserID string) string {
 			"position_count":    int(toFloat(info["position_count"])),
 			"daily_pnl":         toFloat(info["daily_pnl"]),
 		})
+	}
+	accounts, _ := a.listUsableManualAccounts(storeUserID)
+	for _, ex := range accounts {
+		if ex == nil || balanceCovered[ex.ID] {
+			continue
+		}
+		adapter, buildErr := a.buildManualTradeAdapter(ex)
+		if buildErr != nil {
+			continue
+		}
+		item := map[string]any{
+			"trader": "manual", "trader_id": "", "name": ex.DisplayName(ex.ID),
+			"exchange": ex.ExchangeType, "exchange_id": ex.ID,
+			"account_name": ex.AccountName, "source": "manual_account",
+		}
+		if ex.AccountKey != "" {
+			item["account_key"] = ex.AccountKey
+		}
+		if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+			refresher.ClearPositionsCache()
+		}
+		balance, readErr := types.ReadAccountBalance(adapter)
+		if readErr != nil {
+			item["error"] = readErr.Error()
+			balances = append(balances, item)
+			continue
+		}
+		item["principal"] = balance.Principal
+		item["total_equity"] = balance.Equity
+		item["available"] = balance.Available
+		item["unrealized_profit"] = balance.UnrealizedPnL
+		if positions, posErr := adapter.GetPositions(); posErr == nil {
+			item["position_count"] = len(positions)
+		}
+		balances = append(balances, item)
 	}
 
 	result, _ := json.Marshal(map[string]any{"balances": balances})

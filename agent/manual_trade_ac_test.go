@@ -53,23 +53,25 @@ type uhta24ManualAdapter struct {
 	verifyCalls        int
 	verifyIDs          []string
 
-	closedLongCalls   int
-	closedShortCalls  int
-	closeErr          error
-	closeResult       map[string]interface{}
-	partialCalls      int
-	partialErr        error
-	partialStatus     types.PartialCloseStatus
-	partialResult     types.PartialCloseResult
-	updateCalls       int
-	updateErr         error
-	protection        types.PositionProtection
-	sizeCheckCalls    int
-	sizeCheckErr      error
-	openOrderID       string
-	closeOrderID      string
-	partialOrderID    string
-	protectionAfterOp *types.PositionProtection
+	closedLongCalls     int
+	closedShortCalls    int
+	closeQuantities     []float64
+	closeErr            error
+	closeResult         map[string]interface{}
+	positionsAfterClose []map[string]interface{}
+	partialCalls        int
+	partialErr          error
+	partialStatus       types.PartialCloseStatus
+	partialResult       types.PartialCloseResult
+	updateCalls         int
+	updateErr           error
+	protection          types.PositionProtection
+	sizeCheckCalls      int
+	sizeCheckErr        error
+	openOrderID         string
+	closeOrderID        string
+	partialOrderID      string
+	protectionAfterOp   *types.PositionProtection
 }
 
 func (s *uhta24ManualAdapter) VerifyAccountIdentity(context.Context) (types.AccountIdentity, error) {
@@ -124,15 +126,19 @@ func (s *uhta24ManualAdapter) OpenShort(string, float64, int) (map[string]interf
 	return map[string]interface{}{"orderId": "plain-short"}, nil
 }
 
-func (s *uhta24ManualAdapter) CloseLong(string, float64) (map[string]interface{}, error) {
+func (s *uhta24ManualAdapter) CloseLong(_ string, quantity float64) (map[string]interface{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closedLongCalls++
+	s.closeQuantities = append(s.closeQuantities, quantity)
 	if s.closeErr != nil {
 		return nil, s.closeErr
 	}
 	if s.closeResult != nil {
 		return s.closeResult, nil
+	}
+	if s.positionsAfterClose != nil {
+		s.positions = cloneManualPositions(s.positionsAfterClose)
 	}
 	id := s.closeOrderID
 	if id == "" {
@@ -141,15 +147,19 @@ func (s *uhta24ManualAdapter) CloseLong(string, float64) (map[string]interface{}
 	return map[string]interface{}{"orderId": id, "status": "FILLED"}, nil
 }
 
-func (s *uhta24ManualAdapter) CloseShort(string, float64) (map[string]interface{}, error) {
+func (s *uhta24ManualAdapter) CloseShort(_ string, quantity float64) (map[string]interface{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closedShortCalls++
+	s.closeQuantities = append(s.closeQuantities, quantity)
 	if s.closeErr != nil {
 		return nil, s.closeErr
 	}
 	if s.closeResult != nil {
 		return s.closeResult, nil
+	}
+	if s.positionsAfterClose != nil {
+		s.positions = cloneManualPositions(s.positionsAfterClose)
 	}
 	id := s.closeOrderID
 	if id == "" {
@@ -545,6 +555,86 @@ func TestUHTA24AC02ManualTradeWithRunningTraderUsesIntentOnce(t *testing.T) {
 	traders, err := env.store.Trader().List("user-a")
 	require.NoError(t, err)
 	assert.Len(t, traders, 1, "manual trading must not create another trader")
+}
+
+// AC-03 / AC-10: with no trader configured or running, manual open and close
+// read live equity/positions, use default risk limits, execute through the
+// intent boundary, and never create a trader or scheduler.
+func TestUHTA24AC03NoRunnerReadsLiveAccountAndUsesDefaultRisk(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-no-runner", "444", 1000)
+
+	raw := uhta24CallExecuteTrade(t, env.agent, uhta24TradeCtx(), "user-a",
+		`{"action":"open_long","exchange_id":"ex-no-runner","symbol":"BTCUSDT","quantity":0.01,"leverage":6,"stop_loss":0.9,"take_profit":1.2}`)
+	assert.Contains(t, raw, "leverage exceeds configured limit", "no-runner execution must apply default risk limits")
+	open, _, _, _, _, _ := adapter.counts()
+	assert.Zero(t, open)
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-no-runner","symbol":"BTCUSDT","quantity":0.01,"leverage":5,"stop_loss":0.9,"take_profit":1.2}`)
+	row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+	require.NoError(t, err)
+	var spec manualTradeSpec
+	require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &spec))
+	assert.Equal(t, "default", spec.RiskSource)
+	assert.Equal(t, 1000.0, spec.EquityAtProposal)
+
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	require.Equal(t, store.IntentStageSent, res.Stage)
+	open, _, _, _, posReads, balReads := adapter.counts()
+	assert.Equal(t, 1, open)
+	assert.Greater(t, posReads, 0, "no-runner precheck must read real positions")
+	assert.Greater(t, balReads, 0, "no-runner precheck must read real-time equity")
+
+	rawBalance := env.agent.toolGetBalance("user-a")
+	var balanceView struct {
+		Balances []map[string]interface{} `json:"balances"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(rawBalance), &balanceView), rawBalance)
+	foundBalance := false
+	for _, item := range balanceView.Balances {
+		if item["exchange_id"] == "ex-no-runner" {
+			foundBalance = true
+			assert.Equal(t, 1000.0, item["total_equity"])
+		}
+	}
+	assert.True(t, foundBalance, "get_balance must show the live no-runner account: %s", rawBalance)
+
+	adapter.setPositions([]map[string]interface{}{
+		{"symbol": "ETH_USDT", "side": "long", "positionAmt": 0.25, "entryPrice": 100.0, "markPrice": 101.0, "leverage": 3, "unRealizedProfit": 0.0},
+	})
+	rawPositions := env.agent.toolGetPositions("user-a")
+	var positionView struct {
+		Positions []map[string]interface{} `json:"positions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(rawPositions), &positionView), rawPositions)
+	foundPosition := false
+	for _, item := range positionView.Positions {
+		if item["exchange_id"] == "ex-no-runner" && item["symbol"] == "ETHUSDT" {
+			foundPosition = true
+		}
+	}
+	assert.True(t, foundPosition, "get_positions must show the live no-runner position: %s", rawPositions)
+
+	adapter.mu.Lock()
+	adapter.positionsAfterClose = []map[string]interface{}{}
+	adapter.mu.Unlock()
+	closeProposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"close_long","exchange_id":"ex-no-runner","symbol":"ETHUSDT","quantity":0}`)
+	closeRes, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", closeProposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.Equal(t, store.IntentStageSent, closeRes.Stage)
+	_, closeLong, _, _, _, _ := adapter.counts()
+	assert.Equal(t, 1, closeLong)
+	adapter.mu.Lock()
+	require.Equal(t, []float64{0.25}, adapter.closeQuantities)
+	adapter.mu.Unlock()
+
+	traders, err := env.store.Trader().List("user-a")
+	require.NoError(t, err)
+	assert.Empty(t, traders, "a no-runner manual trade must not create a trader")
+	assert.Empty(t, env.manager.GetAllTraders(), "a no-runner manual trade must not create a runtime")
 }
 
 func jsonUnmarshalString(raw string, target any) error {
