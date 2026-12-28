@@ -69,6 +69,8 @@ type LoopResult struct {
 	ConnectionID    string
 	CycleKey        string
 	UpstreamAccepts int
+	TaskDeadline    time.Time
+	TaskCompletedAt time.Time
 }
 
 // ToolResultCache is the per-loop tool result cache.

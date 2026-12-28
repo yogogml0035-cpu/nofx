@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/mcp"
@@ -24,6 +25,41 @@ var (
 
 func (at *AutoTrader) runCycle() error {
 	return at.runCycleWithReason("scheduled")
+}
+
+// revalidateHarnessDecision rejects a proposal that is late, belongs to
+// another cycle or arrives after the trader stopped. It runs before any
+// decision reaches execution; the send edge re-checks the account epoch and
+// the lifecycle revision again.
+func (at *AutoTrader) revalidateHarnessDecision(decision *kernel.FullDecision) string {
+	if at == nil || decision == nil {
+		return ""
+	}
+	summary := decision.HarnessSummary
+	if summary == nil {
+		return ""
+	}
+	if summary.CycleKey != "" {
+		want := harness.TraderTaskID(at.id, at.RunBatchID(), at.cycleNumber+1)
+		if summary.CycleKey != want {
+			return fmt.Sprintf("proposal belongs to cycle %s, not %s", summary.CycleKey, want)
+		}
+	}
+	if !summary.TaskDeadline.IsZero() {
+		if !summary.TaskCompletedAt.IsZero() && summary.TaskCompletedAt.After(summary.TaskDeadline) {
+			return "proposal completed after the cycle deadline"
+		}
+		if summary.TaskCompletedAt.IsZero() && time.Now().After(summary.TaskDeadline) {
+			return "proposal arrived after the cycle deadline"
+		}
+	}
+	at.isRunningMutex.RLock()
+	running := at.isRunning
+	at.isRunningMutex.RUnlock()
+	if !running {
+		return "trader is stopped"
+	}
+	return ""
 }
 
 func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
@@ -296,6 +332,26 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	}
 	if wasSafeMode {
 		at.logInfof("🛡️ SAFE MODE DEACTIVATED — AI is working again. Resuming normal trading.")
+	}
+
+	// AC-04/AC-09: a late or stale proposal is rejected before any write, and
+// a cycle without a valid proposal records the wait reason instead of paying
+// for another model call.
+	if reason := at.revalidateHarnessDecision(aiDecision); reason != "" {
+		at.logWarnf("🚫 Proposal rejected before execution: %s", reason)
+		record.ExecutionLog = append(record.ExecutionLog, "LATE PROPOSAL REJECTED: "+reason)
+		if record.HarnessSummary != nil {
+			record.HarnessSummary.DecisionKind = "wait"
+			record.HarnessSummary.BudgetStopReason = reason
+		}
+		aiDecision.Decisions = nil
+	}
+	if len(aiDecision.Decisions) == 0 {
+		reason := "no valid proposal"
+		if record.HarnessSummary != nil && record.HarnessSummary.BudgetStopReason != "" {
+			reason = record.HarnessSummary.BudgetStopReason
+		}
+		record.ExecutionLog = append(record.ExecutionLog, "WAIT: "+reason)
 	}
 
 	// // 5. Print system prompt

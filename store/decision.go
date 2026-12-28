@@ -103,6 +103,8 @@ type HarnessRunSummary struct {
 	TaskID       string `json:"task_id,omitempty"`
 	ConnectionID string `json:"connection_id,omitempty"`
 	CycleKey     string `json:"cycle_key,omitempty"`
+	TaskDeadline    time.Time `json:"task_deadline,omitempty"`
+	TaskCompletedAt time.Time `json:"task_completed_at,omitempty"`
 }
 
 // Request status of the model call that carried a round's market reference.

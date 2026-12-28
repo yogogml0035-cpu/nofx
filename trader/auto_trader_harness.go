@@ -354,6 +354,8 @@ func (l *traderDecisionLoop) readResult(ctx context.Context, taskID string, cfg 
 		result.ConnectionID = task.ConnectionID
 		result.CycleKey = taskID
 		result.UpstreamAccepts = task.UpstreamAccepts
+		result.TaskDeadline = task.Deadline
+		result.TaskCompletedAt = task.TerminalCommitted
 	}
 	if cfg.OnRound != nil {
 		cfg.OnRound(harness.RoundRecord{

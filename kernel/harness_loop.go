@@ -487,6 +487,8 @@ func RunDecisionHarnessWithLoop(ctx *Context, mcpClient mcp.AIClient, engine *St
 	summary.TaskID = loopResult.TaskID
 	summary.ConnectionID = loopResult.ConnectionID
 	summary.CycleKey = loopResult.CycleKey
+	summary.TaskDeadline = loopResult.TaskDeadline
+	summary.TaskCompletedAt = loopResult.TaskCompletedAt
 
 	if loopResult.CallErr != nil {
 		callErr := loopResult.CallErr
