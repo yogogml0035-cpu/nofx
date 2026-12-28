@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/canonical"
 	"nofx/crypto"
 	"nofx/manager"
 	"nofx/market"
@@ -612,7 +613,7 @@ func TestUHTA24AC03NoRunnerReadsLiveAccountAndUsesDefaultRisk(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(rawPositions), &positionView), rawPositions)
 	foundPosition := false
 	for _, item := range positionView.Positions {
-		if item["exchange_id"] == "ex-no-runner" && item["symbol"] == "ETHUSDT" {
+		if item["exchange_id"] == "ex-no-runner" && canonical.Symbol(fmt.Sprint(item["symbol"])) == "ETHUSDT" {
 			foundPosition = true
 		}
 	}

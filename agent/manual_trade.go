@@ -57,6 +57,11 @@ type manualTradeSpec struct {
 	RequiresLarge        bool    `json:"requires_large_order_confirmation,omitempty"`
 	RiskSource           string  `json:"risk_source,omitempty"`
 	RiskTraderID         string  `json:"risk_trader_id,omitempty"`
+	Contracts            string  `json:"contracts,omitempty"`
+	EstLiqPrice          float64 `json:"est_liq_price,omitempty"`
+	MaxLossAtStopUSD     float64 `json:"max_loss_at_stop_usd,omitempty"`
+	RoundTripFeeUSD      float64 `json:"round_trip_fee_usd,omitempty"`
+	NetRR                float64 `json:"net_rr,omitempty"`
 
 	LifecycleID       string `json:"lifecycle_id,omitempty"`
 	LifecycleRevision int64  `json:"lifecycle_revision,omitempty"`
@@ -208,6 +213,11 @@ func manualTradeActionFromSpec(spec manualTradeSpec) *TradeAction {
 		EstimatedPrice:                 spec.ReferencePrice,
 		EstimatedNotional:              spec.EstimatedNotional,
 		RequiresLargeOrderConfirmation: spec.RequiresLarge,
+		Contracts:                      spec.Contracts,
+		EstLiqPrice:                    spec.EstLiqPrice,
+		MaxLossAtStopUSD:               spec.MaxLossAtStopUSD,
+		RoundTripFeeUSD:                spec.RoundTripFeeUSD,
+		NetRR:                          spec.NetRR,
 	}
 }
 
@@ -362,6 +372,9 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 		ReferencePrice: trade.EstimatedPrice, EstimatedNotional: trade.EstimatedNotional,
 		RequiresLarge: trade.RequiresLargeOrderConfirmation,
 		RiskSource:    risk.Source, RiskTraderID: risk.TraderID,
+		Contracts: trade.Contracts, EstLiqPrice: trade.EstLiqPrice,
+		MaxLossAtStopUSD: trade.MaxLossAtStopUSD, RoundTripFeeUSD: trade.RoundTripFeeUSD,
+		NetRR: trade.NetRR,
 	}
 	if spec.EquityAtProposal > 0 {
 		spec.MaxOrderNotionalUSDT = math.Min(tradeHardMaxOrderNotionalUSDT, spec.EquityAtProposal*tradeHardMaxOrderEquityRatio)
@@ -486,6 +499,13 @@ func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskPr
 		if spec.Action == "set_trailing_stop" {
 			summary += fmt.Sprintf(" Trailing callback %.2f%%, activation %.8g, price type %s.", spec.TrailingOffsetPct, spec.TrailingActivationPrice, spec.TrailingPriceType)
 		}
+		if spec.MaxLossAtStopUSD > 0 {
+			summary += fmt.Sprintf(" Estimated risk: max loss at stop %.2f USDT, round-trip fee %.2f USDT, net R:R %.2fR.",
+				spec.MaxLossAtStopUSD, spec.RoundTripFeeUSD, spec.NetRR)
+		}
+		if spec.EstLiqPrice > 0 {
+			summary += fmt.Sprintf(" Estimated liquidation reference %.8g.", spec.EstLiqPrice)
+		}
 	} else {
 		summary = fmt.Sprintf(
 			"账户 %s；%s %s，数量 %.8g，估算名义 %.2f USDT，杠杆 %dx；当前权益 %.2f USDT；风控口径：%s。",
@@ -499,6 +519,13 @@ func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskPr
 		}
 		if spec.Action == "set_trailing_stop" {
 			summary += fmt.Sprintf(" 追踪回调 %.2f%%，激活价 %.8g，触发类型 %s。", spec.TrailingOffsetPct, spec.TrailingActivationPrice, spec.TrailingPriceType)
+		}
+		if spec.MaxLossAtStopUSD > 0 {
+			summary += fmt.Sprintf(" 止损最大亏损 %.2f USDT，估算往返手续费 %.2f USDT，净盈亏比 %.2fR。",
+				spec.MaxLossAtStopUSD, spec.RoundTripFeeUSD, spec.NetRR)
+		}
+		if spec.EstLiqPrice > 0 {
+			summary += fmt.Sprintf(" 估算强平参考价 %.8g。", spec.EstLiqPrice)
 		}
 	}
 
