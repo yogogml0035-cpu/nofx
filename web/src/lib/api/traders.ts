@@ -2,6 +2,7 @@ import type {
   TraderInfo,
   TraderConfigData,
   CreateTraderRequest,
+  TraderRuntimeState,
   StartContextResponse,
   StartConfirmRequest,
   StartTraderResponse,
