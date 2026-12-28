@@ -370,6 +370,115 @@ describe('agent API client', () => {
     ).rejects.toMatchObject({ status: 404, code: 'PROPOSAL_NOT_FOUND' })
   })
 
+  it('attaches the re-displayed card from a 409 PROPOSAL_STALE body', async () => {
+    const reDisplay = {
+      proposal_id: 'prop_new',
+      action_kind: 'strategy.update',
+      title: 'Confirm strategy update: Momentum v2',
+      summary: 'The strategy changed. Review the new diff.',
+      diff: [
+        {
+          field: 'ai_config.risk_control.max_leverage',
+          label: 'Max leverage',
+          before: '7',
+          after: '12',
+        },
+      ],
+      affected_traders: [
+        { trader_id: 'trader-1', trader_name: 'Trader One', is_running: false },
+      ],
+      options: [{ key: 'confirm', label: 'Confirm', style: 'primary' }],
+      expires_at: '2099-01-01T00:05:00Z',
+      status: 'pending',
+      channel: 'web',
+      session_generation: 3,
+      task_id: 'task-7',
+      object_type: 'strategy',
+      object_id: 'strat-1',
+      object_version: 8,
+      risk: 'medium',
+      data_reliability: 'saved config only',
+      parameter_digest: 'digest-2',
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error:
+              'action proposal no longer matches the current object; review the refreshed card and confirm again',
+            code: 'PROPOSAL_STALE',
+            proposal: reDisplay,
+          }),
+          { status: 409 }
+        )
+      )
+    )
+
+    const err = await confirmAgentProposal('prop_old', { option: 'confirm' })
+      .catch((e: unknown) => e)
+
+    expect(isAgentApiError(err)).toBe(true)
+    expect((err as AgentApiError).status).toBe(409)
+    expect((err as AgentApiError).code).toBe('PROPOSAL_STALE')
+    expect((err as AgentApiError).proposal).toEqual(reDisplay)
+  })
+
+  it('ignores a proposal field on non-stale errors and malformed stale cards', async () => {
+    const staleCard = {
+      proposal_id: 'prop_new',
+      action_kind: 'strategy.update',
+      title: 'Refreshed',
+      summary: '',
+      diff: [],
+      affected_traders: [],
+      options: [],
+      expires_at: '2099-01-01T00:05:00Z',
+      status: 'pending',
+      channel: 'web',
+      session_generation: 1,
+      object_type: 'strategy',
+      object_id: 'strat-1',
+      object_version: 2,
+      risk: 'medium',
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: 'action proposal has already been resolved',
+              code: 'PROPOSAL_ALREADY_RESOLVED',
+              proposal: staleCard,
+            }),
+            { status: 409 }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: 'stale',
+              code: 'PROPOSAL_STALE',
+              proposal: { proposal_id: '' },
+            }),
+            { status: 409 }
+          )
+        )
+    )
+
+    const resolved = await confirmAgentProposal('prop_1', { option: 'confirm' })
+      .catch((e: unknown) => e)
+    expect((resolved as AgentApiError).proposal).toBeUndefined()
+
+    const malformed = await confirmAgentProposal('prop_2', {
+      option: 'confirm',
+    }).catch((e: unknown) => e)
+    expect((malformed as AgentApiError).code).toBe('PROPOSAL_STALE')
+    expect((malformed as AgentApiError).proposal).toBeUndefined()
+  })
+
   it('keeps superseded and failed proposal statuses from the wire', () => {
     const base = {
       proposal_id: 'prop_status',
@@ -387,6 +496,100 @@ describe('agent API client', () => {
     expect(parseActionProposal({ ...base, status: 'failed' })?.status).toBe(
       'failed'
     )
+  })
+
+  it('parses every ActionProposal wire field and leaves optional fields absent', () => {
+    const parsed = parseActionProposal({
+      proposal_id: 'prop_full',
+      action_kind: 'strategy.create',
+      title: 'Create strategy: Momentum',
+      summary: 'Create a new strategy.',
+      diff: [
+        {
+          field: 'name',
+          label: 'Name',
+          before: '',
+          after: 'Momentum',
+        },
+      ],
+      affected_traders: [
+        {
+          trader_id: 'trader-1',
+          trader_name: 'Trader One',
+          is_running: false,
+        },
+      ],
+      warnings: ['The strategy is not bound to a trader.'],
+      options: [{ key: 'confirm', label: 'Confirm', style: 'primary' }],
+      expires_at: '2099-01-01T00:05:00Z',
+      status: 'pending',
+      channel: 'web',
+      session_generation: 4,
+      task_id: 'task-9',
+      object_type: 'strategy',
+      object_id: 'strat-1',
+      object_version: 7,
+      risk: 'medium',
+      data_reliability: 'saved config only',
+      parameter_digest: 'digest-1',
+    })
+
+    expect(parsed).toEqual({
+      proposal_id: 'prop_full',
+      action_kind: 'strategy.create',
+      title: 'Create strategy: Momentum',
+      summary: 'Create a new strategy.',
+      diff: [
+        { field: 'name', label: 'Name', before: '', after: 'Momentum' },
+      ],
+      affected_traders: [
+        { trader_id: 'trader-1', trader_name: 'Trader One', is_running: false },
+      ],
+      warnings: ['The strategy is not bound to a trader.'],
+      options: [{ key: 'confirm', label: 'Confirm', style: 'primary' }],
+      expires_at: '2099-01-01T00:05:00Z',
+      status: 'pending',
+      channel: 'web',
+      session_generation: 4,
+      task_id: 'task-9',
+      object_type: 'strategy',
+      object_id: 'strat-1',
+      object_version: 7,
+      risk: 'medium',
+      data_reliability: 'saved config only',
+      parameter_digest: 'digest-1',
+    })
+
+    const minimal = parseActionProposal({
+      proposal_id: 'prop_min',
+      action_kind: 'trade.execute',
+      title: 'Confirm trade',
+      summary: '',
+      diff: [],
+      affected_traders: [],
+      options: [],
+      expires_at: '2099-01-01T00:05:00Z',
+      status: 'pending',
+      channel: 'web',
+      session_generation: 0,
+      object_type: 'trade',
+      object_id: 'trade-1',
+      object_version: 0,
+      risk: 'high',
+    })
+    expect(minimal).toMatchObject({
+      proposal_id: 'prop_min',
+      action_kind: 'trade.execute',
+      channel: 'web',
+      session_generation: 0,
+      object_type: 'trade',
+      object_id: 'trade-1',
+      object_version: 0,
+      risk: 'high',
+    })
+    expect(minimal?.task_id).toBeUndefined()
+    expect(minimal?.data_reliability).toBeUndefined()
+    expect(minimal?.parameter_digest).toBeUndefined()
   })
 
   it('clears backend agent session with caller sessionVersion directly without GET', async () => {
@@ -605,6 +808,93 @@ describe('agent API client', () => {
       ['req-ds', 'deepseek'],
       ['req-oai', 'openai'],
     ])
+  })
+
+  it('parses pending_proposals from the session and drops unreadable cards', async () => {
+    const pending = [
+      {
+        proposal_id: 'prop_a',
+        action_kind: 'strategy.update',
+        title: 'Update strategy A',
+        summary: '',
+        diff: [],
+        affected_traders: [],
+        options: [{ key: 'confirm', label: 'Confirm' }],
+        expires_at: '2099-01-01T00:05:00Z',
+        status: 'pending',
+        channel: 'web',
+        session_generation: 2,
+        task_id: 'task-a',
+        object_type: 'strategy',
+        object_id: 'strat-a',
+        object_version: 3,
+        risk: 'medium',
+      },
+      { proposal_id: '' },
+      {
+        proposal_id: 'prop_b',
+        action_kind: 'trade.execute',
+        title: 'Execute trade B',
+        summary: '',
+        diff: [],
+        affected_traders: [],
+        options: [{ key: 'confirm', label: 'Confirm' }],
+        expires_at: '2099-01-01T00:05:00Z',
+        status: 'pending',
+        channel: 'web',
+        session_generation: 2,
+        task_id: 'task-b',
+        object_type: 'trade',
+        object_id: 'trade-b',
+        object_version: 1,
+        risk: 'high',
+      },
+    ]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            session_version: 2,
+            channel: 'web',
+            tasks: [],
+            pending_proposals: pending,
+          }),
+          { status: 200 }
+        )
+      )
+    )
+
+    const session = await getAgentSession({ token: 'jwt-1' })
+
+    expect(session.pending_proposals?.map((p) => p.proposal_id)).toEqual([
+      'prop_a',
+      'prop_b',
+    ])
+    expect(session.pending_proposals?.[0]).toMatchObject({
+      task_id: 'task-a',
+      object_type: 'strategy',
+      object_id: 'strat-a',
+      object_version: 3,
+      risk: 'medium',
+    })
+    expect(session.pending_proposals?.[1].action_kind).toBe('trade.execute')
+  })
+
+  it('leaves pending_proposals undefined when the session omits it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({ session_version: 1, channel: 'web', tasks: [] }),
+          { status: 200 }
+        )
+      )
+    )
+
+    const session = await getAgentSession({ token: 'jwt-1' })
+
+    expect(session.pending_proposals).toBeUndefined()
   })
 })
 

@@ -49,12 +49,19 @@ export interface SubscribeAgentTaskEventsParams {
 export class AgentApiError extends Error {
   readonly status: number
   readonly code?: string
+  readonly proposal?: ActionProposal
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    proposal?: ActionProposal
+  ) {
     super(message)
     this.name = 'AgentApiError'
     this.status = status
     this.code = code
+    this.proposal = proposal
   }
 }
 
@@ -161,10 +168,24 @@ export function parseActionProposal(raw: unknown): ActionProposal | null {
     options,
     expires_at: readString(raw.expires_at),
     status: parseProposalStatus(raw.status),
+    channel: readString(raw.channel),
+    session_generation:
+      typeof raw.session_generation === 'number' ? raw.session_generation : 0,
+    object_type: readString(raw.object_type),
+    object_id: readString(raw.object_id),
+    object_version:
+      typeof raw.object_version === 'number' ? raw.object_version : 0,
+    risk: readString(raw.risk),
   }
   if (warnings) {
     proposal.warnings = warnings
   }
+  const taskId = readString(raw.task_id)
+  if (taskId) proposal.task_id = taskId
+  const dataReliability = readString(raw.data_reliability)
+  if (dataReliability) proposal.data_reliability = dataReliability
+  const parameterDigest = readString(raw.parameter_digest)
+  if (parameterDigest) proposal.parameter_digest = parameterDigest
   return proposal
 }
 
@@ -239,11 +260,12 @@ async function readAgentError(res: Response): Promise<AgentApiError> {
   const message =
     (record && (readString(record.error) || readString(record.message))) ||
     `Request failed (${res.status})`
-  return new AgentApiError(
-    message,
-    res.status,
-    record ? readString(record.code) || undefined : undefined
-  )
+  const code = record ? readString(record.code) || undefined : undefined
+  let proposal: ActionProposal | undefined
+  if (res.status === 409 && code === 'PROPOSAL_STALE' && record) {
+    proposal = parseActionProposal(record.proposal) ?? undefined
+  }
+  return new AgentApiError(message, res.status, code, proposal)
 }
 
 function parseAgentTaskState(value: unknown): AgentTaskState {
@@ -675,12 +697,18 @@ export async function getAgentSession(
   const tasks = rawTasks
     .map(parseAgentTaskSummary)
     .filter((task): task is AgentTaskSummary => task !== null)
-  return {
+  const out: AgentSessionResponse = {
     session_version:
       typeof raw.session_version === 'number' ? raw.session_version : 0,
     channel: readString(raw.channel),
     tasks,
   }
+  if (Array.isArray(raw.pending_proposals)) {
+    out.pending_proposals = raw.pending_proposals
+      .map(parseActionProposal)
+      .filter((proposal): proposal is ActionProposal => proposal !== null)
+  }
+  return out
 }
 
 export async function getAgentTaskEvents(

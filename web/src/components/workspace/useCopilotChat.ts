@@ -19,6 +19,7 @@ import { isAgentApiError, isModelGateError } from '../../lib/api/agent'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import type { AgentMessage, AgentTaskState } from '../../types/agent'
 import type {
+  ActionProposal,
   AIModel,
   AskNofxiPayload,
   MessageActionProposal,
@@ -67,6 +68,81 @@ function makeRequestId(): string {
     return crypto.randomUUID()
   }
   return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function lastBotMessageId(messages: AgentMessage[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'bot') return messages[i].id
+  }
+  return undefined
+}
+
+function upsertProposal(
+  messages: AgentMessage[],
+  proposal: ActionProposal,
+  hostMessageId?: string
+): AgentMessage[] {
+  let upserted = false
+  const next = messages.map((message) => {
+    if (!message.proposals?.length) return message
+    let changed = false
+    const proposals = message.proposals.map((existing) => {
+      if (existing.proposal_id !== proposal.proposal_id) return existing
+      upserted = true
+      changed = true
+      return { ...existing, ...proposal }
+    })
+    return changed ? { ...message, proposals } : message
+  })
+  if (upserted) return next
+
+  const hostId =
+    hostMessageId && next.some((message) => message.id === hostMessageId)
+      ? hostMessageId
+      : lastBotMessageId(next)
+  if (hostId) {
+    return next.map((message) =>
+      message.id === hostId
+        ? {
+            ...message,
+            proposals: [...(message.proposals ?? []), proposal],
+          }
+        : message
+    )
+  }
+  return [
+    ...next,
+    {
+      id: nextMsgId(),
+      role: 'bot',
+      text: '',
+      time: nowTimeLabel(),
+      proposals: [proposal],
+    },
+  ]
+}
+
+function restorePendingProposals(
+  messages: AgentMessage[],
+  pending: ActionProposal[]
+): AgentMessage[] {
+  let next = messages
+  for (const proposal of pending) {
+    const taskHost = proposal.task_id
+      ? next.find((message) => message.taskId === proposal.task_id)
+      : undefined
+    next = upsertProposal(next, proposal, taskHost?.id)
+  }
+  return next
+}
+
+function proposalHostMessageId(
+  messages: AgentMessage[],
+  proposalId: string
+): string | undefined {
+  return messages.find((message) =>
+    message.proposals?.some((proposal) => proposal.proposal_id === proposalId)
+  )?.id
 }
 
 // Plain code-unit order keeps the fallback identical across browser locales.
@@ -634,6 +710,15 @@ export function useCopilotChat({
           hydrateUserId,
           session.session_version
         )
+        const pendingProposals = session.pending_proposals
+        if (pendingProposals && pendingProposals.length > 0) {
+          patchGuarded(
+            (prev) => restorePendingProposals(prev, pendingProposals),
+            hydrateUserId,
+            epoch,
+            clearEpoch
+          )
+        }
         const currentMessages = useAgentChatStore.getState().messages
         const activeRemote = session.tasks.find(
           (task) => task.state === 'queued' || task.state === 'running'
@@ -1151,8 +1236,8 @@ export function useCopilotChat({
             return
           }
           if (err.status === 409 && err.code === 'PROPOSAL_STALE') {
-            // The server marks the row superseded and sends no replacement
-            // card on this path; keep the old card non-actionable.
+            // The server marks the old row superseded; a refreshed card may
+            // ride along when the user can still read the object.
             applyProposalPatch({
               status: 'superseded',
               stale: true,
@@ -1160,6 +1245,19 @@ export function useCopilotChat({
               resolutionMessage: t('workspace.proposalStaleError', language),
               errorMessage: undefined,
             })
+            const redisplayed = err.proposal
+            if (redisplayed) {
+              const hostMessageId = proposalHostMessageId(
+                useAgentChatStore.getState().messages,
+                proposal.proposal_id
+              )
+              patchGuarded(
+                (prev) => upsertProposal(prev, redisplayed, hostMessageId),
+                actionUserId,
+                epoch,
+                clearEpoch
+              )
+            }
             return
           }
           if (err.status === 409 || err.code === 'PROPOSAL_ALREADY_RESOLVED') {
@@ -1195,7 +1293,14 @@ export function useCopilotChat({
         applyProposalPatch({ errorMessage: message })
       }
     },
-    [effectiveUserId, isCurrentContext, language, onRefreshScopes, token]
+    [
+      effectiveUserId,
+      isCurrentContext,
+      language,
+      onRefreshScopes,
+      patchGuarded,
+      token,
+    ]
   )
 
   useEffect(() => {
