@@ -297,4 +297,156 @@ func TestModelDisableKeepsTheProtectionKeeper(t *testing.T) {
 	assert.Equal(t, store.TraderDesiredStopped, row.DesiredState, "the model deny takes the decision authority")
 	require.Eventually(t, func() bool { return stub.callCount() >= 1 }, 2*time.Second, 5*time.Millisecond,
 		"the detached instance keeps its protection and reconciliation keeper")
+	t.Cleanup(func() { tm.StopAll() })
+}
+
+type keeperCriticalStub struct {
+	types.Trader
+	mu     sync.Mutex
+	calls  int
+	closed bool
+}
+
+func (s *keeperCriticalStub) GetPositions() ([]map[string]interface{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, nil
+	}
+	return []map[string]interface{}{{
+		"symbol": "BTC_USDT", "side": "long", "positionAmt": 1.0, "entryPrice": 50000.0, "markPrice": 50100.0,
+	}}, nil
+}
+func (s *keeperCriticalStub) GetOpenOrders(string) ([]types.OpenOrder, error) { return nil, nil }
+func (s *keeperCriticalStub) PositionProtection(string, string) (types.PositionProtection, error) {
+	return types.PositionProtection{Status: types.ProtectionStatusTPOnly, TakeProfit: 52000}, nil
+}
+func (s *keeperCriticalStub) UpdateProtection(types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	return types.ProtectionUpdateResult{}, nil
+}
+func (s *keeperCriticalStub) CloseLong(string, float64) (map[string]interface{}, error) {
+	s.mu.Lock()
+	s.calls++
+	s.closed = true
+	s.mu.Unlock()
+	return map[string]interface{}{"orderId": "ec-1"}, nil
+}
+func (s *keeperCriticalStub) CloseShort(string, float64) (map[string]interface{}, error) {
+	s.mu.Lock()
+	s.calls++
+	s.closed = true
+	s.mu.Unlock()
+	return map[string]interface{}{"orderId": "ec-2"}, nil
+}
+func (s *keeperCriticalStub) SyncOrdersFromGate(string, string, string, *store.Store) error {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	return nil
+}
+func (s *keeperCriticalStub) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// AC-15/AC-16: detached keepers remain visible in WorkspaceSummary (with
+// is_running=false) and are stopped cleanly by StopAll.
+func TestDetachedKeeperSurfacedInWorkspaceSummaryAndStoppedByStopAll(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	restoredRunner(t, env, tm, "trader-dk", 58000930)
+	stub := &keeperCriticalStub{}
+	tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) { return stub, nil })
+	prev := trader.StopKeeperSyncInterval
+	trader.StopKeeperSyncInterval = 10 * time.Millisecond
+	t.Cleanup(func() { trader.StopKeeperSyncInterval = prev })
+
+	require.NoError(t, env.st.GormDB().Model(&store.AIModel{}).Where("id = ?", authorityModel).Update("enabled", false).Error)
+	require.NoError(t, tm.ReloadTradersUsingModels(env.st, authorityUser, []string{authorityModel}))
+	require.Eventually(t, func() bool { return stub.count() >= 1 }, 2*time.Second, 5*time.Millisecond)
+
+	summary, err := BuildWorkspaceSummary(env.st, tm, authorityUser)
+	require.NoError(t, err)
+	var found *WorkspaceTraderSummary
+	for i := range summary.Traders {
+		if summary.Traders[i].TraderID == "trader-dk" {
+			found = &summary.Traders[i]
+		}
+	}
+	require.NotNil(t, found)
+	assert.False(t, found.IsRunning, "detached keeper must not claim AI decisions are running")
+	assert.Equal(t, "critical", found.ProtectionAlertLevel)
+	assert.Contains(t, found.ProtectionAlertMessage, "lost stop loss")
+	assert.Equal(t, 1, summary.AlertCount)
+
+	// StopAll must stop the detached keeper goroutine so no further ticks fire.
+	tm.StopAll()
+	afterStop := stub.count()
+	time.Sleep(60 * time.Millisecond)
+	assert.Equal(t, afterStop, stub.count(), "StopAll must stop detached keepers")
+}
+
+// AC-08: an unconfirmed mark written under unverified-<exchangeID> must still
+// block restore after identity verification binds the real account key.
+func TestRestoreRefusesUnverifiedExchangeStopMark(t *testing.T) {
+	env := newAuthorityEnv(t)
+	ex := env.addExchange("key-unv", 58000931, "gate")
+	env.addTrader("trader-unv", ex.ID, true)
+	row, err := env.st.Trader().GetByID("trader-unv")
+	require.NoError(t, err)
+	_, err = store.WriteStopPending(store.StopPendingMark{
+		OperationID: "op-unv-mark", TraderID: "trader-unv", UserID: authorityUser, AccountKey: "unverified-" + ex.ID, RunID: row.RunID,
+	})
+	require.NoError(t, err)
+
+	tm := NewTraderManager()
+	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
+	assertNotRunning(t, tm, "trader-unv")
+	marked, err := env.st.Trader().GetByID("trader-unv")
+	require.NoError(t, err)
+	assert.Equal(t, store.TraderRuntimeRestricted, marked.RuntimeStatus)
+	assert.Equal(t, RestrictedStopPendingUnconfirmed, marked.Reason)
+
+	// Once stopped intent is confirmed, reconcile clears the unverified mark.
+	require.NoError(t, env.st.Trader().MarkStopped(authorityUser, "trader-unv", store.TraderStopReasonManual))
+	tm2 := NewTraderManager()
+	require.NoError(t, tm2.LoadUserTradersFromStore(env.st, authorityUser))
+	marks, err := store.ListStopPending("unverified-" + ex.ID)
+	require.NoError(t, err)
+	assert.Empty(t, marks, "reconcileStopPendingMarks must clear settled unverified marks")
+}
+
+// AC-09: a late stop for an old batch racing with a newer batch between
+// reading the trader row and freezing must never freeze or drop the new batch.
+func TestStopTraderStaleBatchRaceLeavesNewAuthorityIntact(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	row, auth := restoredRunner(t, env, tm, "trader-race", 58000932)
+	t.Cleanup(func() { tm.RemoveTrader("trader-race") })
+
+	// Capture the live authority registered in TraderManager (batch 2 stand-in).
+	tm.mu.RLock()
+	liveAuth := tm.authorities["trader-race"]
+	tm.mu.RUnlock()
+	require.NotNil(t, liveAuth)
+	require.NotNil(t, auth)
+	inst, err := tm.GetTrader("trader-race")
+	require.NoError(t, err)
+	inst.SetRunBatch(row.RunID + 1)
+	require.NoError(t, env.st.GormDB().Exec(`CREATE TRIGGER bump_run_race AFTER INSERT ON stop_operations
+		BEGIN UPDATE traders SET run_id = run_id + 1 WHERE id = NEW.trader_id; END`).Error)
+
+	op, stopErr := tm.StopTrader(env.st, authorityUser, "trader-race", StopRequest{
+		OperationID: "op-race", ExpectedRunID: row.RunID,
+	})
+	require.ErrorIs(t, stopErr, store.ErrStaleRunBatch)
+	require.NotNil(t, op)
+	assert.Equal(t, store.StopOperationFailed, op.Status)
+	assert.Equal(t, store.StopReasonStaleRunBatch, op.Reason)
+	assert.True(t, liveAuth.Valid(), "stale stop must never freeze the newer batch authority")
+	tm.mu.RLock()
+	stillRegistered := tm.authorities["trader-race"]
+	tm.mu.RUnlock()
+	assert.Same(t, liveAuth, stillRegistered, "stale stop must never drop the newer batch authority")
 }

@@ -62,3 +62,41 @@ func TestStopPendingMarkReportsAnUnwritableVolume(t *testing.T) {
 	_, err := WriteStopPending(StopPendingMark{OperationID: "op-x", AccountKey: "acct-x"})
 	require.Error(t, err)
 }
+
+func TestStopPendingRejectsTraversalAndSymlinks(t *testing.T) {
+	dir := stopPendingVolume(t)
+	badIDs := []string{"", " ", ".", "..", "../escape", "../../escaped", "a/b", `a\b`, "op\x00bad"}
+	for _, bad := range badIDs {
+		_, err := WriteStopPending(StopPendingMark{OperationID: bad, AccountKey: "acct-safe", TraderID: "t", UserID: "u", RunID: 1})
+		assert.Error(t, err, "WriteStopPending must reject operation id %q", bad)
+		assert.Error(t, ClearStopPending("acct-safe", bad), "ClearStopPending must reject operation id %q", bad)
+		_, err = WriteStopPending(StopPendingMark{OperationID: "op-safe", AccountKey: bad, TraderID: "t", UserID: "u", RunID: 1})
+		assert.Error(t, err, "WriteStopPending must reject account key %q", bad)
+		_, err = ListStopPending(bad)
+		assert.Error(t, err, "ListStopPending must reject account key %q", bad)
+		assert.Error(t, ClearStopPending(bad, "op-safe"), "ClearStopPending must reject account key %q", bad)
+	}
+	_, statErr := os.Stat(filepath.Join(dir, "escaped.json"))
+	assert.True(t, os.IsNotExist(statErr), "traversal must never write outside stop-pending")
+
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "stop-pending"), 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "stop-pending", "acct-link")))
+	_, err := WriteStopPending(StopPendingMark{OperationID: "op-link", AccountKey: "acct-link", TraderID: "t", UserID: "u", RunID: 1})
+	assert.Error(t, err, "WriteStopPending must refuse symlinked account dir")
+	_, err = ListStopPending("acct-link")
+	assert.Error(t, err, "ListStopPending must refuse symlinked account dir")
+	assert.Error(t, ClearStopPending("acct-link", "op-link"), "ClearStopPending must refuse symlinked account dir")
+	_, statErr = os.Stat(filepath.Join(outside, "op-link.json"))
+	assert.True(t, os.IsNotExist(statErr))
+
+	realDir := filepath.Join(dir, "stop-pending", "acct-filelink")
+	require.NoError(t, os.MkdirAll(realDir, 0o755))
+	outsideFile := filepath.Join(outside, "target.json")
+	require.NoError(t, os.WriteFile(outsideFile, []byte(`{"operation_id":"op-fl","account_key":"acct-filelink"}`), 0o600))
+	require.NoError(t, os.Symlink(outsideFile, filepath.Join(realDir, "op-fl.json")))
+	_, err = WriteStopPending(StopPendingMark{OperationID: "op-fl", AccountKey: "acct-filelink", TraderID: "t", UserID: "u", RunID: 1})
+	assert.Error(t, err, "WriteStopPending must refuse symlinked mark file")
+	_, err = ListStopPending("acct-filelink")
+	assert.Error(t, err, "ListStopPending must refuse symlinked mark file")
+}
