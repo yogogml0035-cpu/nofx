@@ -594,3 +594,132 @@ export interface StateChangedInfo {
   contextId?: string
   message: string
 }
+
+// Stop, stop-operation query, and responsibility contracts (matches
+// api/handler_trader.go, api/handler_exchange.go, store/stop_operation.go,
+// and store/trader_stop.go verbatim).
+export type StopOperationStatus = 'succeeded' | 'failed' | 'pending' | 'severe'
+
+export interface StopCancelItem {
+  order_id: string
+  status: string
+  [key: string]: unknown
+}
+
+export interface StopEmergencyAction {
+  kind: 'emergency_close_on_lost_stop' | (string & {})
+  authorized: boolean
+  description: string
+}
+
+export interface StopContextResponse extends TraderRuntimeState {
+  trader_id: string
+  operation_id: string
+  in_flight_may_fill: boolean
+  in_flight_warning: string
+  emergency_actions: StopEmergencyAction[]
+  positions_retained: boolean
+  protection_retained: boolean
+  // null until ticket 23 defines grid cancel scope
+  grid_cancel_scope: null
+  cancel_changes_nothing: boolean
+  run_strategy_version: number
+}
+
+export interface StopTraderRequest {
+  request_id?: string
+  run_id?: number
+  cancel?: boolean
+}
+
+export interface StopOperationResult {
+  operation_id: string
+  trader_id: string
+  status: StopOperationStatus
+  reason: string
+  run_id: number
+  intent_written: boolean
+  authority_revoked: boolean
+  mark_written: boolean
+  cancel_items: StopCancelItem[]
+  created_at: number
+  updated_at: number
+}
+
+export interface StopTraderCancelResponse {
+  cancelled: true
+  changed: false
+  trader_id: string
+  message: string
+}
+
+// Note: handleStopTrader merges addTraderRuntimeState after stopOperationResponse,
+// so reason/run_id reflect the persisted trader row while already_stopped signals
+// op.Reason === 'already_stopped'.
+export interface StopTraderResponse
+  extends StopOperationResult,
+    TraderRuntimeState {
+  message: string
+  warning: string
+  already_stopped?: boolean
+  run_strategy_version: number
+}
+
+export interface ResponsibilityReport {
+  open_position_lifecycles: number
+  open_management_periods: number
+  open_orders: number
+  open_position_records: number
+  pending_stop_operations: number
+  stop_pending_marks: number
+  active_run?: boolean
+}
+
+export const STOP_CONTRACT_ERROR_CODES = [
+  'STOP_BATCH_CHANGED',
+  'STOP_OPERATION_CONFLICT',
+  'STOP_UNCONFIRMED',
+  'STOP_SEVERE',
+  'RESPONSIBILITY_PENDING',
+  'REBIND_REQUIRES_STOP',
+] as const
+
+export type StopContractErrorCode = (typeof STOP_CONTRACT_ERROR_CODES)[number]
+
+export type StopContractErrorInfo =
+  | {
+      code: 'STOP_BATCH_CHANGED'
+      statusCode: 409
+      message: string
+      operation?: Partial<StopOperationResult>
+    }
+  | {
+      code: 'STOP_OPERATION_CONFLICT'
+      statusCode: 409
+      message: string
+    }
+  | {
+      code: 'STOP_UNCONFIRMED' | 'STOP_SEVERE'
+      statusCode: 503
+      message: string
+      status?: 'pending' | 'severe'
+      operation_id?: string
+      intent_written: false
+      authority_revoked: false
+      mark_written?: boolean
+      warning?: string
+      operation?: Partial<StopOperationResult>
+    }
+  | {
+      code: 'RESPONSIBILITY_PENDING'
+      statusCode: 409
+      message: string
+      blocking: string[]
+      responsibilities?: ResponsibilityReport
+      trader_id?: string
+    }
+  | {
+      code: 'REBIND_REQUIRES_STOP'
+      statusCode: 409
+      message: string
+    }
