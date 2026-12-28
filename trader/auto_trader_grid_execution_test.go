@@ -70,10 +70,12 @@ type gridExecutionStub struct {
 	takeProfit float64
 	protected  bool
 
-	protectionUpdates []types.ProtectionUpdateRequest
-	closeCalls        []string
-	requests          []string
-	onGetPositions    func()
+	protectionUpdates    []types.ProtectionUpdateRequest
+	closeCalls           []string
+	requests             []string
+	onGetPositions       func()
+	stopLossLimitCalls   int
+	takeProfitLimitCalls int
 }
 
 func newGridExecutionStub(t *testing.T) *gridExecutionStub {
@@ -323,11 +325,17 @@ func (s *gridExecutionStub) SetLeverage(symbol string, leverage int) error {
 
 func (s *gridExecutionStub) SetStopLoss(symbol, positionSide string, quantity, stopPrice float64) error {
 	s.record("set_stop_loss")
+	s.mu.Lock()
+	s.stopLossLimitCalls++
+	s.mu.Unlock()
 	return nil
 }
 
 func (s *gridExecutionStub) SetTakeProfit(symbol, positionSide string, quantity, takeProfitPrice float64) error {
 	s.record("set_take_profit")
+	s.mu.Lock()
+	s.takeProfitLimitCalls++
+	s.mu.Unlock()
 	return nil
 }
 
@@ -355,7 +363,7 @@ func (s *gridExecutionStub) CloseShort(symbol string, quantity float64) (map[str
 	return map[string]interface{}{"orderId": "close-short"}, nil
 }
 
-func newGridExecutionTestTrader(t *testing.T, stub *gridExecutionStub) (*AutoTrader, *store.Store) {
+func newGridExecutionTestTrader(t *testing.T, stub Trader) (*AutoTrader, *store.Store) {
 	t.Helper()
 	st, err := store.New(filepath.Join(t.TempDir(), "grid-execution.db"))
 	require.NoError(t, err)
@@ -1033,6 +1041,157 @@ func auditStatuses(audits []store.GridActionAudit) []string {
 		statuses = append(statuses, audit.Status)
 	}
 	return statuses
+}
+
+type noNativeGridStub struct {
+	types.Trader
+	delegate *gridExecutionStub
+}
+
+func (s *noNativeGridStub) GetContractSpec(symbol string) (gateadapter.ContractSpec, error) {
+	return s.delegate.GetContractSpec(symbol)
+}
+func (s *noNativeGridStub) GetGridOrderStatus(symbol, orderID string) (map[string]interface{}, error) {
+	return s.delegate.GetGridOrderStatus(symbol, orderID)
+}
+func (s *noNativeGridStub) PositionProtection(symbol, side string) (types.PositionProtection, error) {
+	return s.delegate.PositionProtection(symbol, side)
+}
+func (s *noNativeGridStub) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	return s.delegate.UpdateProtection(req)
+}
+
+type noContractPrecisionStub struct {
+	types.Trader
+	delegate *gridExecutionStub
+}
+
+func (s *noContractPrecisionStub) PlaceLimitOrder(req *types.LimitOrderRequest) (*types.LimitOrderResult, error) {
+	return s.delegate.PlaceLimitOrder(req)
+}
+func (s *noContractPrecisionStub) CancelOrder(symbol, orderID string) error {
+	return s.delegate.CancelOrder(symbol, orderID)
+}
+func (s *noContractPrecisionStub) GetOrderBook(symbol string, depth int) (bids, asks [][]float64, err error) {
+	return s.delegate.GetOrderBook(symbol, depth)
+}
+func (s *noContractPrecisionStub) GetGridOrderStatus(symbol, orderID string) (map[string]interface{}, error) {
+	return s.delegate.GetGridOrderStatus(symbol, orderID)
+}
+func (s *noContractPrecisionStub) PositionProtection(symbol, side string) (types.PositionProtection, error) {
+	return s.delegate.PositionProtection(symbol, side)
+}
+func (s *noContractPrecisionStub) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	return s.delegate.UpdateProtection(req)
+}
+
+type noFillReadbackStub struct {
+	types.Trader
+	delegate *gridExecutionStub
+}
+
+func (s *noFillReadbackStub) PlaceLimitOrder(req *types.LimitOrderRequest) (*types.LimitOrderResult, error) {
+	return s.delegate.PlaceLimitOrder(req)
+}
+func (s *noFillReadbackStub) CancelOrder(symbol, orderID string) error {
+	return s.delegate.CancelOrder(symbol, orderID)
+}
+func (s *noFillReadbackStub) GetOrderBook(symbol string, depth int) (bids, asks [][]float64, err error) {
+	return s.delegate.GetOrderBook(symbol, depth)
+}
+func (s *noFillReadbackStub) GetContractSpec(symbol string) (gateadapter.ContractSpec, error) {
+	return s.delegate.GetContractSpec(symbol)
+}
+func (s *noFillReadbackStub) PositionProtection(symbol, side string) (types.PositionProtection, error) {
+	return s.delegate.PositionProtection(symbol, side)
+}
+func (s *noFillReadbackStub) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	return s.delegate.UpdateProtection(req)
+}
+
+type noProtectionGridStub struct {
+	types.Trader
+	delegate *gridExecutionStub
+}
+
+func (s *noProtectionGridStub) PlaceLimitOrder(req *types.LimitOrderRequest) (*types.LimitOrderResult, error) {
+	return s.delegate.PlaceLimitOrder(req)
+}
+func (s *noProtectionGridStub) CancelOrder(symbol, orderID string) error {
+	return s.delegate.CancelOrder(symbol, orderID)
+}
+func (s *noProtectionGridStub) GetOrderBook(symbol string, depth int) (bids, asks [][]float64, err error) {
+	return s.delegate.GetOrderBook(symbol, depth)
+}
+func (s *noProtectionGridStub) GetContractSpec(symbol string) (gateadapter.ContractSpec, error) {
+	return s.delegate.GetContractSpec(symbol)
+}
+func (s *noProtectionGridStub) GetGridOrderStatus(symbol, orderID string) (map[string]interface{}, error) {
+	return s.delegate.GetGridOrderStatus(symbol, orderID)
+}
+
+func TestGridCapabilityLimitsBlockRiskAndStateReasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		capability string
+		flag       func(store.GridCapabilities) bool
+		wrap       func(*gridExecutionStub) Trader
+	}{
+		{
+			name: "native limit and targeted cancel", capability: store.GridCapabilityNativeLimit,
+			flag: func(c store.GridCapabilities) bool { return c.NativeLimit },
+			wrap: func(s *gridExecutionStub) Trader {
+				return &noNativeGridStub{Trader: s, delegate: s}
+			},
+		},
+		{
+			name: "contract precision", capability: store.GridCapabilityContractPrecision,
+			flag: func(c store.GridCapabilities) bool { return c.ContractPrecision },
+			wrap: func(s *gridExecutionStub) Trader {
+				return &noContractPrecisionStub{Trader: s, delegate: s}
+			},
+		},
+		{
+			name: "fill readback", capability: store.GridCapabilityFillReadback,
+			flag: func(c store.GridCapabilities) bool { return c.FillReadback },
+			wrap: func(s *gridExecutionStub) Trader {
+				return &noFillReadbackStub{Trader: s, delegate: s}
+			},
+		},
+		{
+			name: "protection", capability: store.GridCapabilityProtection,
+			flag: func(c store.GridCapabilities) bool { return c.Protection },
+			wrap: func(s *gridExecutionStub) Trader {
+				return &noProtectionGridStub{Trader: s, delegate: s}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := newGridExecutionStub(t)
+			adapter := tc.wrap(base)
+			at, _ := newGridExecutionTestTrader(t, adapter)
+
+			err := at.InitializeGrid()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.capability, "settings risk is refused with the missing capability name")
+			caps := at.GridCapabilities()
+			assert.False(t, tc.flag(caps))
+			assert.NotEmpty(t, caps.Reasons)
+			assert.Zero(t, base.marginCalls)
+			assert.Zero(t, base.marginModeCalls)
+			assert.Zero(t, base.leverageCalls)
+
+			err = at.executeGridDecision(&kernel.Decision{
+				Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.capability)
+			assert.Empty(t, base.placeRequests, "no risk-increasing grid order reaches a limited adapter")
+			assert.Zero(t, base.stopLossLimitCalls)
+			assert.Zero(t, base.takeProfitLimitCalls)
+		})
+	}
 }
 
 func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {

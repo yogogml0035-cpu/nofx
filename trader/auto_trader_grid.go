@@ -351,6 +351,9 @@ func (at *AutoTrader) InitializeGrid() error {
 // 全仓最大杠杆（W2/W3 实测），设置没有生效的网格不应开跑。其余适配器沿用两次调用，设置失败不阻断。
 func (at *AutoTrader) applyMarginSettings(symbol string, leverage int) error {
 	cross := at.config.IsCrossMargin
+	if err := at.gridCapabilityError(true); err != nil {
+		return err
+	}
 	auth := at.AuthorizeGridMarginSettings(symbol, cross, leverage)
 	if !auth.Allowed {
 		return fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
