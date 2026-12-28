@@ -185,33 +185,43 @@ describe('ChatInput composer', () => {
 })
 
 describe('ChatInput model picker', () => {
-  it('opens the listbox upward from the trigger and switches the selection', () => {
+  it('opens the listbox upward above the whole composer with full non-truncated config and model names and switches selection', () => {
     const onSelect = vi.fn()
     renderInput({
       modelPicker: { models: [alpha, zeta], onSelect },
     })
 
+    const composer = screen.getByTestId('copilot-composer')
     const trigger = screen.getByRole('button', { name: 'Alpha' })
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
-    expect(trigger).toHaveAttribute('title', 'Alpha')
+    expect(trigger).toHaveAttribute('title', 'Alpha · openai')
     expect(screen.queryByRole('listbox')).toBeNull()
 
     fireEvent.click(trigger)
 
     const list = screen.getByRole('listbox')
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(list.className).toContain('bottom-full')
+    expect(list.className).toContain('left-0')
+    expect(list.className).toContain('right-0')
     expect(list.className).toContain('max-h-')
     expect(list.className).toContain('overflow-y-auto')
+    // Listbox must anchor to the composer card, not to the narrower trigger wrapper.
+    expect(list.parentElement?.className).not.toContain('relative')
+    expect(composer.className).toContain('relative')
+
     const options = within(list).getAllByRole('option')
-    expect(options.map((option) => option.textContent)).toEqual([
-      'Alpha',
-      'Zeta · zeta-chat',
-    ])
+    expect(options[0]).toHaveTextContent('Alpha')
+    expect(options[0]).toHaveTextContent('openai')
     expect(options[0]).toHaveAttribute('aria-selected', 'true')
-    expect(options[0]).toHaveAttribute('title', 'Alpha')
+    expect(options[0]).toHaveAttribute('title', 'Alpha · openai')
+    expect(options[1]).toHaveTextContent('Zeta')
+    expect(options[1]).toHaveTextContent('zeta-chat')
     expect(options[1]).toHaveAttribute('aria-selected', 'false')
     expect(options[1]).toHaveAttribute('title', 'Zeta · zeta-chat')
-    expect(options[1].querySelector('span')).toHaveClass('truncate')
+    for (const span of options[1].querySelectorAll('span')) {
+      expect(span).not.toHaveClass('truncate')
+    }
 
     fireEvent.click(options[1])
 
@@ -219,6 +229,87 @@ describe('ChatInput model picker', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(document.activeElement).toBe(trigger)
+  })
+
+  it('keeps long-prefix and duplicate-named models distinguishable in the collapsed trigger and shows full names when expanded', () => {
+    const longPrefix =
+      'DeepSeek Production Cluster East US Primary Configuration For Trading Desk'
+    const modelA: AIModel = {
+      id: 'ds-chat-1',
+      name: longPrefix,
+      provider: 'deepseek',
+      enabled: true,
+      usable: true,
+      customModelName: 'deepseek-chat',
+    }
+    const modelB: AIModel = {
+      id: 'ds-reasoner-2',
+      name: longPrefix,
+      provider: 'deepseek',
+      enabled: true,
+      usable: true,
+      customModelName: 'deepseek-reasoner',
+    }
+    const dupA: AIModel = {
+      id: 'cfg-alpha-1',
+      name: 'Relay Config',
+      provider: 'openai',
+      enabled: true,
+      usable: true,
+    }
+    const dupB: AIModel = {
+      id: 'cfg-beta-2',
+      name: 'Relay Config',
+      provider: 'openai',
+      enabled: true,
+      usable: true,
+    }
+
+    const { rerender } = render(
+      <Harness
+        onSend={vi.fn()}
+        modelPicker={{
+          models: [modelA, modelB, dupA, dupB],
+          selectedModelId: modelA.id,
+          onSelect: vi.fn(),
+          state: 'loaded',
+        }}
+      />
+    )
+
+    const triggerA = screen.getByRole('button', {
+      name: new RegExp(modelA.customModelName!),
+    })
+    const suffixA = within(triggerA).getByText('deepseek-chat')
+    expect(suffixA.className).toContain('shrink-0')
+    expect(triggerA).toHaveAttribute(
+      'title',
+      `${longPrefix} · deepseek-chat`
+    )
+
+    fireEvent.click(triggerA)
+    const options = within(screen.getByRole('listbox')).getAllByRole('option')
+    expect(options[0]).toHaveTextContent(longPrefix)
+    expect(options[0]).toHaveTextContent('deepseek-chat')
+    expect(options[1]).toHaveTextContent(longPrefix)
+    expect(options[1]).toHaveTextContent('deepseek-reasoner')
+    expect(options[2]).toHaveTextContent('Relay Config')
+    expect(options[2]).toHaveTextContent('cfg-alpha-1')
+    expect(options[3]).toHaveTextContent('Relay Config')
+    expect(options[3]).toHaveTextContent('cfg-beta-2')
+
+    rerender(
+      <Harness
+        onSend={vi.fn()}
+        modelPicker={{
+          models: [modelA, modelB, dupA, dupB],
+          selectedModelId: dupA.id,
+          onSelect: vi.fn(),
+          state: 'loaded',
+        }}
+      />
+    )
+    expect(screen.getByRole('button', { name: /cfg-alpha-1/ })).toBeInTheDocument()
   })
 
   it('moves with Arrow, Home and End, selects with Enter or Space, and closes on Escape without leaking the keypress', () => {

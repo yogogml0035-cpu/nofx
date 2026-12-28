@@ -1167,10 +1167,11 @@ describe('WorkspaceCopilotPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'DeepSeek' }))
     const options = within(screen.getByRole('listbox')).getAllByRole('option')
-    expect(options.map((option) => option.textContent)).toEqual([
-      'DeepSeek',
-      'OpenAI',
-    ])
+    expect(options).toHaveLength(2)
+    expect(options[0]).toHaveTextContent('DeepSeek')
+    expect(options[0]).toHaveTextContent('deepseek')
+    expect(options[1]).toHaveTextContent('OpenAI')
+    expect(options[1]).toHaveTextContent('openai')
     fireEvent.click(options[1])
     expect(screen.getByRole('button', { name: 'OpenAI' })).toBeInTheDocument()
 
