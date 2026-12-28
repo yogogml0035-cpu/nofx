@@ -31,23 +31,89 @@ func StopPendingDir() string {
 	return dir
 }
 
+func validateStopPendingSegment(label, value string) error {
+	if value == "" || strings.TrimSpace(value) != value {
+		return fmt.Errorf("invalid %s %q", label, value)
+	}
+	if value == "." || value == ".." || strings.ContainsAny(value, `/\`+"\x00") || !filepath.IsLocal(value) || filepath.Base(value) != value {
+		return fmt.Errorf("invalid %s %q", label, value)
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid %s %q", label, value)
+		}
+	}
+	return nil
+}
+
+// ValidateStopPendingOperationID validates a stop operation id before it is
+// used as a stop-pending mark filename.
+func ValidateStopPendingOperationID(operationID string) error {
+	return validateStopPendingSegment("operation id", operationID)
+}
+
+func ensureWithinDir(base, target string) error {
+	rel, err := filepath.Rel(base, target)
+	if err != nil || filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("stop-pending path %q escapes %q", target, base)
+	}
+	return nil
+}
+
+func rejectSymlink(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("stat stop-pending path: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("stop-pending path %q must not be a symlink", path)
+	}
+	return nil
+}
+
 func stopPendingAccountDir(accountKey string) (string, error) {
-	if strings.TrimSpace(accountKey) == "" {
-		return "", fmt.Errorf("stop-pending mark needs an account key")
+	if err := validateStopPendingSegment("account key", accountKey); err != nil {
+		return "", err
 	}
-	if strings.ContainsAny(accountKey, `/\`) || accountKey == "." || accountKey == ".." {
-		return "", fmt.Errorf("invalid account key %q", accountKey)
+	root := filepath.Join(StopPendingDir(), "stop-pending")
+	if err := rejectSymlink(root); err != nil {
+		return "", err
 	}
-	return filepath.Join(StopPendingDir(), "stop-pending", accountKey), nil
+	dir := filepath.Join(root, accountKey)
+	if err := ensureWithinDir(root, dir); err != nil {
+		return "", err
+	}
+	if err := rejectSymlink(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func stopPendingMarkPath(accountKey, operationID string) (string, string, error) {
+	if err := ValidateStopPendingOperationID(operationID); err != nil {
+		return "", "", err
+	}
+	dir, err := stopPendingAccountDir(accountKey)
+	if err != nil {
+		return "", "", err
+	}
+	path := filepath.Join(dir, operationID+".json")
+	if err := ensureWithinDir(dir, path); err != nil {
+		return "", "", err
+	}
+	if err := rejectSymlink(path); err != nil {
+		return "", "", err
+	}
+	return dir, path, nil
 }
 
 // WriteStopPending atomically records one stop-pending mark and returns its
 // path. The directory is created on demand; a failure leaves no partial file.
 func WriteStopPending(mark StopPendingMark) (string, error) {
-	if strings.TrimSpace(mark.OperationID) == "" {
-		return "", fmt.Errorf("stop-pending mark needs an operation id")
-	}
-	dir, err := stopPendingAccountDir(mark.AccountKey)
+	dir, path, err := stopPendingMarkPath(mark.AccountKey, mark.OperationID)
 	if err != nil {
 		return "", err
 	}
@@ -61,8 +127,10 @@ func WriteStopPending(mark StopPendingMark) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, mark.OperationID+".json")
 	tmp := path + ".tmp"
+	if err := rejectSymlink(tmp); err != nil {
+		return "", err
+	}
 	if err := os.WriteFile(tmp, payload, 0o644); err != nil {
 		return "", fmt.Errorf("write stop-pending mark: %w", err)
 	}
@@ -89,10 +157,20 @@ func ListStopPending(accountKey string) ([]StopPendingMark, error) {
 	}
 	marks := make([]StopPendingMark, 0, len(entries))
 	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("stop-pending mark %s must not be a symlink", entry.Name())
+		}
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		payload, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		entryPath := filepath.Join(dir, entry.Name())
+		if err := ensureWithinDir(dir, entryPath); err != nil {
+			return nil, err
+		}
+		if err := rejectSymlink(entryPath); err != nil {
+			return nil, err
+		}
+		payload, err := os.ReadFile(entryPath)
 		if err != nil {
 			return nil, fmt.Errorf("read stop-pending mark %s: %w", entry.Name(), err)
 		}
@@ -117,14 +195,11 @@ func (s *Store) StopPendingMarks(accountKey string) ([]StopPendingMark, error) {
 // ClearStopPending removes one mark. Clearing a mark that is already gone is a
 // no-op, so a crash between the commit and the clear heals on the next stop.
 func ClearStopPending(accountKey, operationID string) error {
-	dir, err := stopPendingAccountDir(accountKey)
+	_, path, err := stopPendingMarkPath(accountKey, operationID)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(operationID) == "" {
-		return fmt.Errorf("clear stop-pending mark needs an operation id")
-	}
-	if err := os.Remove(filepath.Join(dir, operationID+".json")); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("clear stop-pending mark: %w", err)
 	}
 	return nil
