@@ -139,6 +139,29 @@ func confirmStart(t *testing.T, e *authorityAPIEnv, traderID, body string) int {
 	return w.Code
 }
 
+// stopStartedTrader joins the loop a confirmation started before the test's
+// temp dir goes away. RemoveTrader only stops a loop that already reports
+// running, so the helper waits for the loop, stops it, and then waits for the
+// run-exited revoke the start goroutine writes after Run returns.
+func stopStartedTrader(t *testing.T, env *authorityAPIEnv, traderID string) {
+	t.Helper()
+	at, err := env.s.traderManager.GetTrader(traderID)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		running, _ := at.GetStatus()["is_running"].(bool)
+		return running
+	}, 10*time.Second, 10*time.Millisecond, "the started loop never went live")
+	at.Stop()
+	cfg, err := env.s.store.Trader().GetFullConfig(authorityAPIUser, traderID)
+	require.NoError(t, err)
+	require.NotEmpty(t, cfg.Exchange.AccountKey, "the start bound the account")
+	require.Eventually(t, func() bool {
+		grant, err := env.s.store.AccountExecution().Get(cfg.Exchange.AccountKey)
+		return err == nil && grant != nil && grant.Status == store.AccountExecutionRevoked
+	}, 10*time.Second, 10*time.Millisecond, "the run-exited revoke was not written")
+	env.s.traderManager.RemoveTrader(traderID)
+}
+
 // AC-01/AC-02/AC-16: the context lists the account's position with its origin,
 // protection, pending orders, permissions, choices, risk and the pending
 // strategy version; the confirmation takes it over in one transaction and adds
@@ -217,7 +240,7 @@ func TestStartContextAndConfirmTakeOverAPosition(t *testing.T) {
 	require.NotNil(t, grant)
 	assert.Equal(t, store.AccountExecutionGranted, grant.Status)
 
-	env.s.traderManager.RemoveTrader("trader-handover")
+	stopStartedTrader(t, env, "trader-handover")
 }
 
 // AC-03: a position, a strategy version or the 60-second window changing
@@ -320,7 +343,7 @@ func TestStartContextManageWithoutAddRisk(t *testing.T) {
 	assert.Equal(t, "trader-mixed", lifecycles[0].ManagerTraderID)
 	assert.True(t, lifecycles[0].CanManage)
 	assert.False(t, lifecycles[0].CanAddRisk)
-	env.s.traderManager.RemoveTrader("trader-mixed")
+	stopStartedTrader(t, env, "trader-mixed")
 }
 
 // AC-05: a manual-only restriction follows the lifecycle across a trader
@@ -344,7 +367,7 @@ func TestManualOnlySurvivesTraderRotation(t *testing.T) {
 	body := fmt.Sprintf(`{"request_id":"req-manual","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"manual_only"}]}`,
 		first.ContextID, first.Positions[0].LifecycleID)
 	assert.Equal(t, http.StatusOK, confirmStart(t, env, "trader-first", body))
-	env.s.traderManager.RemoveTrader("trader-first")
+	stopStartedTrader(t, env, "trader-first")
 
 	// The next trader sees the same restriction and may not take the position over.
 	second := fetchStartContext(t, env, "trader-second")
@@ -368,7 +391,7 @@ func TestManualOnlySurvivesTraderRotation(t *testing.T) {
 	for _, period := range periods {
 		assert.NotEqual(t, "trader-second", period.TraderID, "the restriction was not silently taken over")
 	}
-	env.s.traderManager.RemoveTrader("trader-second")
+	stopStartedTrader(t, env, "trader-second")
 }
 
 // AC-06: a first external position with no valid stop allows the start, counts
@@ -401,7 +424,7 @@ func TestFirstExternalNoStopWaitsForAChoice(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, periods)
 	assert.Zero(t, env.fake.WriteCount(handoverAPIKey), "no close or protection order was sent")
-	env.s.traderManager.RemoveTrader("trader-nostop")
+	stopStartedTrader(t, env, "trader-nostop")
 }
 
 // AC-07: added protection hands over only after a read-back proves coverage.
@@ -428,7 +451,7 @@ func TestAddProtectionHandsOverAfterReadBack(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, periods, 1, "the handover happened after the read-back proved coverage")
 	assert.Positive(t, env.fake.WriteCount(handoverAPIKey), "the protective order was submitted")
-	env.s.traderManager.RemoveTrader("trader-protect")
+	stopStartedTrader(t, env, "trader-protect")
 }
 
 // AC-07: a protection read-back that cannot prove coverage leaves the position
@@ -455,7 +478,7 @@ func TestAddProtectionStaysPendingWhenTheReadBackFails(t *testing.T) {
 	periods, err := env.s.store.PositionManagement().ListPeriods(lifecycles[0].ID)
 	require.NoError(t, err)
 	assert.Empty(t, periods)
-	env.s.traderManager.RemoveTrader("trader-protect-fail")
+	stopStartedTrader(t, env, "trader-protect-fail")
 }
 
 // AC-08: a confirmed close submits only against the reviewed position, checks
@@ -487,7 +510,7 @@ func TestConfirmedCloseAndCancel(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, periods, "a close never fabricates a management period")
 		assert.Positive(t, env.fake.WriteCount(handoverAPIKey), "the close order was submitted")
-		env.s.traderManager.RemoveTrader("trader-close")
+		stopStartedTrader(t, env, "trader-close")
 	})
 
 	t.Run("cancel", func(t *testing.T) {
@@ -531,7 +554,7 @@ func TestConfirmedCloseAndCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, lifecycles, 1, "an unfilled close does not end the lifecycle")
 		assert.Equal(t, "close", lifecycles[0].PendingChoice)
-		env.s.traderManager.RemoveTrader("trader-unfilled")
+		stopStartedTrader(t, env, "trader-unfilled")
 	})
 }
 
@@ -639,5 +662,5 @@ func TestPositionManagementNoTouchAndLift(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.LifecycleRestrictionNone, lifecycle.Restriction)
 	assert.Equal(t, revisionBefore+2, lifecycle.Revision, "an old plan made against the old revision stays dead")
-	env.s.traderManager.RemoveTrader("trader-manage")
+	stopStartedTrader(t, env, "trader-manage")
 }
