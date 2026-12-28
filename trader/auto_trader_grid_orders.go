@@ -834,6 +834,10 @@ func (at *AutoTrader) syncGridActionToState(action *store.GridExecutionAction) {
 }
 
 func (at *AutoTrader) cancelGridAction(actionID string) error {
+	return at.cancelGridActionMode(actionID, true)
+}
+
+func (at *AutoTrader) cancelGridActionMode(actionID string, protect bool) error {
 	action, err := at.store.Grid().LoadGridExecutionAction(actionID)
 	if err != nil {
 		return err
@@ -870,7 +874,7 @@ func (at *AutoTrader) cancelGridAction(actionID string) error {
 		}
 	}
 	if !stillOpen {
-		reconcileErr := at.reconcileGridAction(actionID)
+		reconcileErr := at.reconcileGridActionMode(actionID, protect)
 		updated, _ := at.store.Grid().LoadGridExecutionAction(actionID)
 		if updated != nil && (updated.Stage == store.GridStageCancelled || updated.Stage == store.GridStageFilled) {
 			return nil
@@ -905,7 +909,7 @@ func (at *AutoTrader) cancelGridAction(actionID string) error {
 			status = store.GridCancelStatusPending
 		}
 		_ = at.appendGridAudit(action, store.GridAuditFinal, status, cancelErr.Error())
-		reconcileErr := at.reconcileGridAction(actionID)
+		reconcileErr := at.reconcileGridActionMode(actionID, protect)
 		updated, _ := at.store.Grid().LoadGridExecutionAction(actionID)
 		if updated != nil && (updated.Stage == store.GridStageCancelled || updated.Stage == store.GridStageFilled) {
 			return nil
@@ -927,7 +931,7 @@ func (at *AutoTrader) cancelGridAction(actionID string) error {
 	if err := at.appendGridAudit(action, store.GridAuditCancelAccepted, store.GridStageAccepted, ""); err != nil {
 		return err
 	}
-	if reconcileErr := at.reconcileGridAction(actionID); reconcileErr != nil {
+	if reconcileErr := at.reconcileGridActionMode(actionID, protect); reconcileErr != nil {
 		updated, _ := at.store.Grid().LoadGridExecutionAction(actionID)
 		if updated != nil && (updated.Stage == store.GridStageCancelled || updated.Stage == store.GridStageFilled) {
 			return nil
@@ -958,6 +962,10 @@ func (at *AutoTrader) cancelGridAction(actionID string) error {
 }
 
 func (at *AutoTrader) reconcileGridAction(actionID string) error {
+	return at.reconcileGridActionMode(actionID, true)
+}
+
+func (at *AutoTrader) reconcileGridActionMode(actionID string, protect bool) error {
 	action, err := at.store.Grid().LoadGridExecutionAction(actionID)
 	if err != nil {
 		return err
@@ -1018,7 +1026,7 @@ func (at *AutoTrader) reconcileGridAction(actionID string) error {
 		_ = at.appendGridAudit(action, store.GridAuditFinal, stage, snapshot.Status)
 	}
 	at.syncGridActionToState(action)
-	if snapshot.Filled > 0 {
+	if protect && snapshot.Filled > 0 {
 		return at.verifyAndProtectGridFill(action, snapshot)
 	}
 	return nil
@@ -1434,6 +1442,28 @@ func (at *AutoTrader) recordGridProtectionGap(action *store.GridExecutionAction,
 	at.gridState.mu.Unlock()
 	if err := at.recordGridProtectionCheck(action, side, netQuantity, protection, protection.CoverageValid, true, reason, "blocked_risk_increase"); err != nil {
 		return err
+	}
+	if at.store != nil && at.AccountKey() != "" {
+		actions, listErr := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+		if listErr == nil {
+			gridID := at.currentGridID()
+			for i := range actions {
+				candidate := &actions[i]
+				if candidate.ActionID == action.ActionID && candidate.RemainingQuantity <= 0 {
+					continue
+				}
+				if candidate.GridID != "" && gridID != "" && candidate.GridID != gridID {
+					continue
+				}
+				if candidate.ExchangeOrderID == "" || candidate.ReduceOnly || !candidate.RiskIncreasing {
+					continue
+				}
+				switch candidate.Stage {
+				case store.GridStageAccepted, store.GridStageOpen, store.GridStagePartiallyFilled, store.GridStageCancelPending:
+					_ = at.cancelGridActionMode(candidate.ActionID, false)
+				}
+			}
+		}
 	}
 	return fmt.Errorf("%w: %s", errGridProtectionGap, reason)
 }

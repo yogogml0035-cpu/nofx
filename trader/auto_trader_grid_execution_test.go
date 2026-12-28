@@ -637,6 +637,53 @@ func TestGridPartialFailureRoundIsPersistedAndDoesNotRefillDuplicates(t *testing
 	assert.NotEqual(t, store.GridRoundSucceeded, replay.Status)
 }
 
+func TestGridProtectionGapStopsRiskAndCancelsOnlyOwnRemainingOrders(t *testing.T) {
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.gridState.Levels = append(at.gridState.Levels,
+		kernel.GridLevelInfo{Index: 1, Price: 110, Side: "sell", State: "empty", AllocatedUSD: 100},
+		kernel.GridLevelInfo{Index: 2, Price: 90, Side: "buy", State: "empty", AllocatedUSD: 100},
+	)
+
+	// One own unfilled risk-increasing order already rests on the exchange.
+	require.NoError(t, at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_sell_limit", LevelIndex: 1,
+	}))
+	require.Len(t, stub.orders, 1)
+	restingID := stub.orders[0].OrderID
+
+	// A second cell fills 4, but protection cannot be established for the
+	// resulting net position.
+	stub.autoPartialFilled = 4
+	stub.updateProtectErr = errors.New("protection order was rejected")
+	err := at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 0,
+	})
+	require.Error(t, err)
+	assert.True(t, at.gridState.ProtectionBlocked)
+	assert.Contains(t, err.Error(), "protection gap")
+
+	require.Contains(t, stub.cancelRequests, [2]string{"DOGEUSDT", restingID},
+		"a protection gap cancels only this grid's unfilled risk-increasing order")
+	assert.Empty(t, stub.closeCalls, "a protection gap does not silently close or alter the position")
+	assert.Zero(t, stub.batchCancelCall)
+
+	fillActionID := at.gridActionIDForOrder(t, stub.orders[1].OrderID)
+	var checks []store.GridProtectionCheck
+	require.NoError(t, st.GormDB().Where("action_id = ?", fillActionID).Find(&checks).Error)
+	require.NotEmpty(t, checks)
+	assert.True(t, checks[len(checks)-1].Gap)
+	assert.Equal(t, store.GridProtectionCheckBlocked, checks[len(checks)-1].Status)
+	assert.Contains(t, checks[len(checks)-1].ActionTaken, "blocked_risk_increase")
+
+	before := len(stub.placeRequests)
+	err = at.executeGridDecision(&kernel.Decision{
+		Symbol: "DOGEUSDT", Action: "place_buy_limit", LevelIndex: 2,
+	})
+	require.ErrorIs(t, err, errGridProtectionGap)
+	assert.Len(t, stub.placeRequests, before, "no further risk-increasing order is submitted")
+}
+
 func (at *AutoTrader) gridActionIDForOrder(t *testing.T, orderID string) string {
 	t.Helper()
 	actions, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
