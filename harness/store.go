@@ -2,7 +2,9 @@ package harness
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +39,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   rounds_used INTEGER NOT NULL DEFAULT 0,
   tools_used INTEGER NOT NULL DEFAULT 0,
   tokens_used INTEGER NOT NULL DEFAULT 0,
+  connection_id TEXT NOT NULL DEFAULT '',
+  upstream_accepts INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -130,6 +134,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("harness: apply schema: %w", err)
 	}
+	if err := ensureTaskColumns(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, path: path, now: time.Now}, nil
 }
 
@@ -138,6 +146,53 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // Path returns the SQLite file backing the store.
 func (s *Store) Path() string { return s.path }
+
+// ensureTaskColumns upgrades a Harness volume created before the trader role
+// added the connection identity and the proven upstream accept count. Both
+// columns have safe defaults, so an existing task keeps its old evidence.
+func ensureTaskColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(tasks)`)
+	if err != nil {
+	return fmt.Errorf("harness: inspect tasks schema: %w", err)
+	}
+	defer rows.Close()
+	have := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return fmt.Errorf("harness: read tasks schema: %w", err)
+		}
+		have[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("harness: read tasks schema: %w", err)
+	}
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"connection_id", `ALTER TABLE tasks ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''`},
+		{"upstream_accepts", `ALTER TABLE tasks ADD COLUMN upstream_accepts INTEGER NOT NULL DEFAULT 0`},
+	} {
+		if have[col.name] {
+			continue
+		}
+		if _, err := db.Exec(col.ddl); err != nil {
+			return fmt.Errorf("harness: add tasks.%s: %w", col.name, err)
+		}
+	}
+	return nil
+}
+
+func newConnectionID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "conn-unknown"
+	}
+	return "conn-" + hex.EncodeToString(b[:])
+}
 
 // AcceptTask inserts a task. The same task ID and digest returns the stored
 // task; a different digest is a conflict.
@@ -150,6 +205,9 @@ func (s *Store) AcceptTask(ctx context.Context, task Task) (Task, bool, error) {
 	if scan := ScanCredentials(string(task.Input)); scan.Detected {
 		return Task{}, false, &CredentialDetectedError{Kinds: scan.Kinds}
 	}
+	if task.ConnectionID == "" {
+		task.ConnectionID = newConnectionID()
+	}
 	budgetJSON, err := json.Marshal(task.Budget)
 	if err != nil {
 		return Task{}, false, err
@@ -158,12 +216,13 @@ func (s *Store) AcceptTask(ctx context.Context, task Task) (Task, bool, error) {
 		INSERT OR IGNORE INTO tasks
 		(task_id, attempt, digest, role, input_json, budget_json, deadline_at, status,
 		 cancel_requested, cleared, terminal_state, terminal_committed_at,
-		 rounds_used, tools_used, tokens_used, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 rounds_used, tools_used, tokens_used, connection_id, upstream_accepts, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		task.ID, task.Attempt, task.Digest, string(task.Role), string(task.Input), string(budgetJSON),
 		task.Deadline.UTC().Format(time.RFC3339Nano), string(task.Status), boolInt(task.CancelRequested),
 		boolInt(task.Cleared), nullableString(string(task.TerminalState)), nullableTime(task.TerminalCommitted),
-		task.RoundsUsed, task.ToolsUsed, task.TokensUsed, task.CreatedAt.UTC().Format(time.RFC3339Nano),
+		task.RoundsUsed, task.ToolsUsed, task.TokensUsed, task.ConnectionID, task.UpstreamAccepts,
+		task.CreatedAt.UTC().Format(time.RFC3339Nano),
 		task.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return Task{}, false, err
@@ -190,7 +249,7 @@ func (s *Store) GetTask(ctx context.Context, taskID string) (Task, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT task_id, attempt, digest, role, input_json, budget_json, deadline_at, status,
 		       cancel_requested, cleared, terminal_state, terminal_committed_at,
-		       rounds_used, tools_used, tokens_used, created_at, updated_at
+		       rounds_used, tools_used, tokens_used, connection_id, upstream_accepts, created_at, updated_at
 		FROM tasks WHERE task_id = ?`, taskID)
 	var task Task
 	var role, status, input, budget string
@@ -200,7 +259,7 @@ func (s *Store) GetTask(ctx context.Context, taskID string) (Task, error) {
 	var cancel, cleared int
 	if err := row.Scan(&task.ID, &task.Attempt, &task.Digest, &role, &input, &budget, &deadline,
 		&status, &cancel, &cleared, &terminal, &terminalAt, &task.RoundsUsed, &task.ToolsUsed,
-		&task.TokensUsed, &createdAt, &updatedAt); err != nil {
+		&task.TokensUsed, &task.ConnectionID, &task.UpstreamAccepts, &createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Task{}, ErrTaskNotFound
 		}
@@ -646,6 +705,67 @@ func (s *Store) UpdateTaskProgress(ctx context.Context, taskID string, attempt, 
 		return ErrTaskNotFound
 	}
 	return nil
+}
+
+// IncrementUpstreamAccepts counts one model step the upstream provably
+// accepted. A step whose acceptance is unknown never reaches this counter.
+func (s *Store) IncrementUpstreamAccepts(ctx context.Context, taskID string, attempt int) error {
+	now := s.now().UTC()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE tasks SET upstream_accepts = upstream_accepts + 1, updated_at = ?
+		WHERE task_id = ? AND attempt = ? AND terminal_state IS NULL`,
+		now.Format(time.RFC3339Nano), taskID, attempt)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrTaskNotFound
+	}
+	return nil
+}
+
+// ListRunnableTasks returns accepted tasks of one role whose deadline has not
+// passed. The deadline is compared in Go because RFC3339Nano strings do not
+// sort reliably across different fractional lengths.
+func (s *Store) ListRunnableTasks(ctx context.Context, role TaskRole, limit int) ([]Task, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT task_id FROM tasks
+		WHERE role = ? AND terminal_state IS NULL AND cancel_requested = 0 AND cleared = 0
+		ORDER BY created_at ASC LIMIT ?`, string(role), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	now := s.now().UTC()
+	tasks := make([]Task, 0, len(ids))
+	for _, id := range ids {
+		task, err := s.GetTask(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if task.Deadline.After(now) {
+			tasks = append(tasks, task)
+		}
+	}
+	return tasks, nil
 }
 
 // BeginToolCall persists a tool grant before the backend call.

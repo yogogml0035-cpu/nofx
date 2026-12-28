@@ -57,7 +57,7 @@ func TestBuildServerAcceptsTask(t *testing.T) {
 	st, err := harness.OpenStore(filepath.Join(t.TempDir(), "harness.db"))
 	require.NoError(t, err)
 	defer st.Close()
-	srv, err := buildServer(harness.Config{
+	srv, _, err := buildServer(harness.Config{
 		ProtocolVersion: harness.ProtocolVersion, MaxStepAttempts: 2,
 	}, st, nil, func(*http.Request) (harness.Identity, error) {
 		return harness.Identity{Service: harness.ServiceBackend}, nil

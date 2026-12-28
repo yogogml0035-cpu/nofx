@@ -1,0 +1,170 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"nofx/mcp"
+)
+
+func traderInput(cycle int) TraderTaskInput {
+	return TraderTaskInput{
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage("system"),
+			mcp.NewUserMessage("analyze"),
+		},
+		ToolChoice: "auto", TraderID: "trader-1", CycleKey: "trader-1:run:7:cycle:3",
+		RunID: 7, CycleNumber: cycle,
+	}
+}
+
+func acceptTraderTask(t *testing.T, svc *Service, input TraderTaskInput) Task {
+	t.Helper()
+	digest, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	acc, err := svc.Accept(context.Background(), AcceptRequest{
+		ProtocolVersion: ProtocolVersion,
+		TaskID:          TraderTaskID(input.TraderID, input.RunID, input.CycleNumber),
+		Attempt:         1, Digest: digest, Role: RoleTrader, Input: raw,
+		Budget: RoleTraderBudget(), Deadline: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	return acc.Task
+}
+
+// AC-01: the schedule identity is the (trader, run batch, cycle) triple. The
+// same cycle is accepted once; a different cycle is a different task.
+func TestTraderTaskIDAndDigestAreStablePerCycle(t *testing.T) {
+	assert.Equal(t, "trader:trader-1:run:7:cycle:3", TraderTaskID("trader-1", 7, 3))
+	assert.NotEqual(t, TraderTaskID("trader-1", 7, 3), TraderTaskID("trader-1", 7, 4))
+	assert.NotEqual(t, TraderTaskID("trader-1", 7, 3), TraderTaskID("trader-2", 7, 3))
+
+	input := traderInput(3)
+	first, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	second, err := TraderTaskDigest(input)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+
+	changed := input
+	changed.Messages = append([]mcp.Message(nil), input.Messages...)
+	changed.Messages[1].Content = "analyze something else"
+	other, err := TraderTaskDigest(changed)
+	require.NoError(t, err)
+	assert.NotEqual(t, first, other, "a different request must conflict, not pay twice")
+}
+
+// AC-01/AC-05/AC-15: the runner runs an accepted trader task once, records the
+// result and the connection identity, and a restart does not run it again.
+func TestTraderTaskRunnerRunsOnceAndSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "harness.db")
+	st, err := OpenStore(path)
+	require.NoError(t, err)
+	caller := &countingCaller{resp: &mcp.LLMResponse{
+		Content: "<decision>[]</decision>", FinishReason: "stop",
+		Usage: &mcp.UsageDetail{Present: true, TotalTokens: 42},
+	}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	task := acceptTraderTask(t, svc, traderInput(3))
+
+	runner := NewTraderTaskRunner(svc, st, time.Hour)
+	require.NoError(t, runner.RunOnce(context.Background()))
+
+	got, err := st.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, TaskCompleted, got.TerminalState)
+	assert.Equal(t, 1, got.UpstreamAccepts)
+	assert.NotEmpty(t, got.ConnectionID)
+	assert.Equal(t, 1, caller.calls)
+
+	result := terminalPayload(t, st, task.ID)
+	require.Len(t, result, 1)
+	assert.Equal(t, "<decision>[]</decision>", result[0]["content"])
+	assert.Equal(t, "completed", result[0]["state"])
+
+	require.NoError(t, st.Close())
+	st2, err := OpenStore(path)
+	require.NoError(t, err)
+	defer st2.Close()
+	caller2 := &countingCaller{}
+	svc2, err := NewService(ServiceConfig{Store: st2, Caller: caller2})
+	require.NoError(t, err)
+	require.NoError(t, NewTraderTaskRunner(svc2, st2, time.Hour).RunOnce(context.Background()))
+
+	again, err := st2.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, TaskCompleted, again.TerminalState)
+	assert.Equal(t, got.ConnectionID, again.ConnectionID)
+	assert.Equal(t, 1, again.UpstreamAccepts)
+	assert.Equal(t, 0, caller2.calls, "a completed cycle is never re-run after a restart")
+}
+
+func terminalPayload(t *testing.T, st *Store, taskID string) []map[string]any {
+	t.Helper()
+	events, err := st.PendingEvents(context.Background(), taskID, 1, 0)
+	require.NoError(t, err)
+	var out []map[string]any
+	for _, event := range events {
+		if event.Type != EventTerminal {
+			continue
+		}
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(event.Payload, &payload))
+		out = append(out, payload)
+	}
+	return out
+}
+
+// AC-07: consumed budget is persisted on the task. A restart reuses it, so a
+// second model step that no longer fits is refused without a paid call.
+func TestTraderTaskRestartDoesNotResetBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "harness.db")
+	st, err := OpenStore(path)
+	require.NoError(t, err)
+	caller := &countingCaller{resp: &mcp.LLMResponse{
+		Content: "<decision>[]</decision>", FinishReason: "stop",
+		Usage: &mcp.UsageDetail{Present: true, TotalTokens: 96000},
+	}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	task := acceptTraderTask(t, svc, traderInput(3))
+
+	_, err = svc.RunStep(context.Background(), StepRequest{
+		TaskID: task.ID, Attempt: 1, StepNo: 1, Kind: StepNormal,
+		Request: &mcp.Request{Messages: traderInput(3).Messages},
+	})
+	require.NoError(t, err)
+
+	used, err := st.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 96000, used.TokensUsed)
+	assert.Equal(t, 1, used.RoundsUsed)
+
+	require.NoError(t, st.Close())
+	st2, err := OpenStore(path)
+	require.NoError(t, err)
+	defer st2.Close()
+	caller2 := &countingCaller{}
+	svc2, err := NewService(ServiceConfig{Store: st2, Caller: caller2})
+	require.NoError(t, err)
+	_, err = svc2.RunStep(context.Background(), StepRequest{
+		TaskID: task.ID, Attempt: 1, StepNo: 2, Kind: StepNormal,
+		Request: &mcp.Request{Messages: traderInput(3).Messages},
+	})
+	require.ErrorIs(t, err, ErrBudgetExhausted)
+	assert.Equal(t, 0, caller2.calls)
+
+	after, err := st2.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 96000, after.TokensUsed)
+	assert.Equal(t, 1, after.RoundsUsed)
+}

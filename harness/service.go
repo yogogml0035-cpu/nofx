@@ -262,6 +262,13 @@ func (s *Service) CommitTerminal(ctx context.Context, taskID string, attempt int
 // subscriber only together with the terminal event, so a held success
 // conclusion is never published without a committed terminal.
 func (s *Service) CommitTerminalReason(ctx context.Context, taskID string, attempt int, state TaskStatus, reason string, before ...Event) (bool, error) {
+	return s.CommitTerminalResult(ctx, taskID, attempt, state, reason, "", before...)
+}
+
+// CommitTerminalResult is CommitTerminalReason with the completed model
+// content. The content is part of the terminal event payload, so a backend
+// that reads the task after a lost response gets the answer with the outcome.
+func (s *Service) CommitTerminalResult(ctx context.Context, taskID string, attempt int, state TaskStatus, reason, result string, before ...Event) (bool, error) {
 	if taskID == "" || attempt <= 0 {
 		return false, errors.New("harness: task_id and attempt are required")
 	}
@@ -273,11 +280,15 @@ func (s *Service) CommitTerminalReason(ctx context.Context, taskID string, attem
 		events[i].TaskID = taskID
 		events[i].Attempt = attempt
 	}
+	payload := map[string]any{
+		"task_id": taskID, "attempt": attempt, "state": string(state), "reason": reason,
+	}
+	if result != "" {
+		payload["content"] = result
+	}
 	events = append(events, Event{
 		TaskID: taskID, Attempt: attempt, Type: EventTerminal,
-		Payload: mustJSON(map[string]any{
-			"task_id": taskID, "attempt": attempt, "state": string(state), "reason": reason,
-		}),
+		Payload: mustJSON(payload),
 	})
 	committed, err := s.store.CommitTerminalEvents(ctx, taskID, attempt, state, events)
 	if err != nil {
@@ -588,6 +599,11 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 			if err := s.store.UpdateTaskProgress(bookkeeping, task.ID, task.Attempt, rounds, tools,
 				task.TokensUsed+responseTokens(resp, req.Request), TaskRunning); err != nil {
 				return StepResult{Step: step}, err
+			}
+			if req.Kind != StepTool {
+				if err := s.store.IncrementUpstreamAccepts(bookkeeping, task.ID, task.Attempt); err != nil {
+					return StepResult{Step: step}, err
+				}
 			}
 			_, _ = s.store.AppendEvent(bookkeeping, Event{
 				TaskID: task.ID, Attempt: task.Attempt, Type: EventStepCompleted,

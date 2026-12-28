@@ -158,7 +158,7 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			if conclusion := emitter.conclusionDelta(); conclusion.Type != "" {
 				before = append(before, conclusion)
 			}
-			return s.finishRun(ctx, latest, TaskCompleted, "", before)
+			return s.finishRunResult(ctx, latest, TaskCompleted, "", resp.Content, before)
 		}
 
 		messages = append(messages, mcp.Message{
@@ -194,12 +194,19 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 // other outcome drops it. Cleared tasks commit locally only: 09's backend
 // rejects events for a cleared session and owns that state itself.
 func (s *Service) finishRun(ctx context.Context, task Task, state TaskStatus, reason string, before []Event) error {
+	return s.finishRunResult(ctx, task, state, reason, "", before)
+}
+
+// finishRunResult is finishRun with the completed model content. The content
+// rides on the terminal event, so it is delivered exactly once with the
+// outcome even when the backend reads the task after a lost response.
+func (s *Service) finishRunResult(ctx context.Context, task Task, state TaskStatus, reason, result string, before []Event) error {
 	bookkeeping := context.WithoutCancel(ctx)
 	if state == TaskCleared {
 		_, err := s.store.CommitTerminal(bookkeeping, task.ID, task.Attempt, TaskCleared)
 		return err
 	}
-	_, err := s.CommitTerminalReason(bookkeeping, task.ID, task.Attempt, state, reason, before...)
+	_, err := s.CommitTerminalResult(bookkeeping, task.ID, task.Attempt, state, reason, result, before...)
 	return err
 }
 

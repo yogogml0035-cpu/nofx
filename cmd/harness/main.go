@@ -46,10 +46,13 @@ func run(ctx context.Context, cfg harness.Config) error {
 		return err
 	}
 	backend := harness.NewClient(cfg.BackendURL, clientTLS)
-	srv, err := buildServer(cfg, st, backend, nil)
+	srv, svc, err := buildServer(cfg, st, backend, nil)
 	if err != nil {
 		return err
 	}
+	// The normal trader's model loop runs here, not in the API process, so an
+	// API replacement keeps the same upstream connection and its tail.
+	harness.NewTraderTaskRunner(svc, st, 500*time.Millisecond).Start(ctx)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Start(cfg.ListenAddr, serverTLS) }()
@@ -68,7 +71,7 @@ func buildServer(
 	st *harness.Store,
 	backend harness.BackendClient,
 	identity func(*http.Request) (harness.Identity, error),
-) (*harness.Server, error) {
+) (*harness.Server, *harness.Service, error) {
 	maxAttempts := cfg.MaxStepAttempts
 	if maxAttempts <= 0 {
 		maxAttempts = 2
@@ -83,9 +86,9 @@ func buildServer(
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return harness.NewServer(svc, srvOptions(cfg, identity)), nil
+	return harness.NewServer(svc, srvOptions(cfg, identity)), svc, nil
 }
 
 func srvOptions(cfg harness.Config, identity func(*http.Request) (harness.Identity, error)) harness.ServerOptions {
