@@ -666,20 +666,23 @@ func (at *AutoTrader) dispatchProtectedOpen(opener types.ProtectedOpener, req ty
 		return DispatchSendResult{ExchangeOrderID: result.OrderID, Accepted: true}, nil
 	}
 
-	if at.store == nil || at.AccountKey() == "" {
-		_, err := send(context.Background(), nil)
-		if err != nil && isUnknownProtectionOutcome(err) {
-			return result, at.reconcileUnknownOpenOutcome(decision.Symbol, side, err, "")
-		}
-		return result, err
+	accountKey := at.AccountKey()
+	if at.store == nil || accountKey == "" {
+		return result, fmt.Errorf("%w: protected open %s %s refused: no store or account key can prove an execution grant",
+			store.ErrExecutionStale, decision.Symbol, side)
 	}
-	grant, err := at.store.AccountExecution().Get(at.AccountKey())
-	if err != nil || grant == nil {
-		_, err := send(context.Background(), nil)
-		if err != nil && isUnknownProtectionOutcome(err) {
-			return result, at.reconcileUnknownOpenOutcome(decision.Symbol, side, err, "")
-		}
-		return result, err
+	refuse := func(reason string) (types.ProtectedOpenResult, error) {
+		_ = at.store.AccountExecution().Audit(accountKey, at.userID, at.id, 0,
+			store.AccountAuditWriteRejected, "open_"+strings.ToLower(side), reason)
+		return result, fmt.Errorf("%w: protected open %s %s refused: %s",
+			store.ErrExecutionStale, decision.Symbol, side, reason)
+	}
+	grant, err := at.store.AccountExecution().Get(accountKey)
+	if err != nil {
+		return refuse(fmt.Sprintf("account execution grant lookup failed: %v", err))
+	}
+	if grant == nil {
+		return refuse("account has no execution grant")
 	}
 	actionID := fmt.Sprintf("run%d:cycle%d:%s:%s:%s", at.RunBatchID(), at.cycleNumber, "open", decision.Symbol, side)
 	outcome, err := DefaultExecutionCoordinator().Dispatch(context.Background(), IntentDispatchRequest{
