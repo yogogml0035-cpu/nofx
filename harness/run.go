@@ -229,7 +229,10 @@ func (s *Service) settleAfterStep(ctx context.Context, taskID string) (Task, boo
 	if err != nil {
 		return Task{}, false, err
 	}
-	if latest.closed() && !latest.Cleared {
+	// Only a committed terminal is settled. A failed step marks the status
+	// terminal before RunTask sees its error; the terminal state and event
+	// are still owed, so that status alone cannot settle the task.
+	if latest.TerminalState != "" && !latest.Cleared {
 		return latest, true, nil
 	}
 	if state, reason, fenced := s.fenceAfterStep(latest); fenced {
