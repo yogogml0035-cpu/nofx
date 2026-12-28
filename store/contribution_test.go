@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -648,4 +649,148 @@ func TestContributionAC17DelayedHandoverWithoutFees(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "6", contributionTraderSummary(t, summary, "former").Net)
 	assert.Equal(t, "-3", contributionTraderSummary(t, summary, "successor").Net)
+}
+
+func contributionCrossPeriodFixture(t *testing.T) (*Store, string) {
+	t.Helper()
+	st := contributionStore(t)
+	account := "acct-ac04"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 500, LifecycleOriginSelf)
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac04", TradeID: "open-before", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, ExecMs: 500,
+	})
+	contributionOpenPeriod(t, st, lc, "trader-ac04", 1000, 108, 990, 1, "")
+	contributionSeedFunding(t, st, account, "ex-ac04", "fund-ac04", "BTC_USDT", "0.02", FundingSourceLedger, 1500, 1500, 0, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac04", TradeID: "close-a", OrderID: "o-close-a",
+		Action: "close_long", Quantity: 0.5, Price: 110, FeeCost: 0.10, ExecMs: 2000,
+	})
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac04", TradeID: "close-b", OrderID: "o-close-b",
+		Action: "close_long", Quantity: 0.5, Price: 110, FeeCost: -0.03, ExecMs: 2010,
+	})
+	contributionCloseAt(t, st, account, 2010)
+	return st, account
+}
+
+// AC-04: starting unrealized 8, realized gross 10, fee expense 0.10, rebate
+// 0.03 and funding income 0.02 produce 1.95; each raw fact is used once.
+func TestContributionAC04CrossPeriodCloseAndRebate(t *testing.T) {
+	st, account := contributionCrossPeriodFixture(t)
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000},
+		NowMs:             3000,
+	})
+	require.NoError(t, err)
+	row := contributionTraderSummary(t, summary, "trader-ac04")
+	require.Len(t, row.Segments, 1)
+	segment := row.Segments[0]
+	assert.Equal(t, "1.95", row.Net)
+	assert.Equal(t, "10", segment.RealizedGross)
+	assert.Equal(t, "-8", segment.FloatingPnL)
+	assert.Equal(t, "0.07", segment.Fees)
+	assert.Equal(t, "0.02", segment.Funding)
+	assert.Equal(t, "8", segment.OpeningUnrealized)
+	assert.Equal(t, "0", segment.EndingUnrealized)
+	assert.Equal(t, 1, countString(segment.EvidenceIDs, "fill:ex-ac04:close-a"))
+	assert.Equal(t, 1, countString(segment.EvidenceIDs, "fill:ex-ac04:close-b"))
+	assert.Equal(t, 1, countString(segment.EvidenceIDs, "funding:ex-ac04:fund-ac04"))
+}
+
+// AC-08: occurrence time, not DB arrival order or CreatedAt, assigns both the
+// delayed partial fill/fee and delayed funding to the predecessor.
+func TestContributionAC08LateFactUsesOccurrenceTime(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-ac08"
+	lc := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lc, "former", 1000, 100, 1000, 1, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac08", TradeID: "open", OrderID: "o-open",
+		Action: "open_long", Quantity: 1, Price: 100, FeeCost: 0.10, ExecMs: 1000,
+	})
+	contributionOpenPeriod(t, st, lc, "successor", 2000, 106, 1990, 0.5, "")
+	finalFill := contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac08", TradeID: "final-close", OrderID: "o-final",
+		Action: "close_long", Quantity: 0.5, Price: 102, FeeCost: 0.03, ExecMs: 3000,
+	})
+	require.NotNil(t, finalFill)
+	lateFill := contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: "ex-ac08", TradeID: "late-close", OrderID: "o-late",
+		Action: "close_long", Quantity: 0.5, Price: 104, FeeCost: 0.03, ExecMs: 1500,
+	})
+	require.NoError(t, st.GormDB().Model(&TraderFill{}).Where("id = ?", lateFill.ID).Update("created_at", 2500).Error)
+	contributionSeedFunding(t, st, account, "ex-ac08", "late-funding", "BTC_USDT", "-0.02", FundingSourceLedger, 1700, 2500, 0, "")
+	contributionCloseAt(t, st, account, 3000)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	former := contributionTraderSummary(t, summary, "former")
+	successor := contributionTraderSummary(t, summary, "successor")
+	assert.Equal(t, "4.85", former.Net)
+	assert.Equal(t, "-2.03", successor.Net)
+	require.Len(t, former.Segments, 1)
+	require.Len(t, successor.Segments, 1)
+	assert.Equal(t, "-0.02", former.Segments[0].Funding)
+	assert.Equal(t, "0", successor.Segments[0].Funding)
+	assert.Equal(t, "0.13", former.Segments[0].Fees)
+	assert.Equal(t, "0.03", successor.Segments[0].Fees)
+	assert.Contains(t, former.Segments[0].EvidenceIDs, "fill:ex-ac08:late-close")
+	assert.NotContains(t, successor.Segments[0].EvidenceIDs, "fill:ex-ac08:late-close")
+	assert.Contains(t, former.Segments[0].EvidenceIDs, "funding:ex-ac08:late-funding")
+	assert.NotContains(t, successor.Segments[0].EvidenceIDs, "funding:ex-ac08:late-funding")
+	assert.Equal(t, "2.82", summary.Conservation[0].ClassifiedNet)
+}
+
+// AC-13: persisted component breakdown recomputes to the net within display
+// precision and survives a second read through the public seam.
+func TestContributionAC13SnapshotComponentsRecompute(t *testing.T) {
+	st, account := contributionCrossPeriodFixture(t)
+	q := ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000}
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{ContributionQuery: q, NowMs: 3000})
+	require.NoError(t, err)
+	segment := contributionTraderSummary(t, summary, "trader-ac04").Segments[0]
+	parse := func(value string) *big.Rat {
+		r, err := contributionRat(value, 0)
+		require.NoError(t, err)
+		return r
+	}
+	realized := parse(segment.RealizedGross)
+	floating := parse(segment.FloatingPnL)
+	fees := parse(segment.Fees)
+	funding := parse(segment.Funding)
+	opening := parse(segment.OpeningUnrealized)
+	ending := parse(segment.EndingUnrealized)
+	net := parse(segment.Net)
+	recomputed := new(big.Rat).Add(realized, floating)
+	recomputed.Sub(recomputed, fees)
+	recomputed.Add(recomputed, funding)
+	assert.Equal(t, 0, recomputed.Cmp(net), "realized + floating - fees + funding = net")
+	assert.Equal(t, 0, new(big.Rat).Sub(ending, opening).Cmp(floating))
+	assert.Positive(t, segment.ID)
+	assert.False(t, segment.PendingReview)
+	assert.True(t, segment.Complete)
+
+	again, err := st.Contribution().LatestSummary(q)
+	require.NoError(t, err)
+	readBack := contributionTraderSummary(t, again, "trader-ac04").Segments[0]
+	assert.Equal(t, segment.ID, readBack.ID)
+	assert.Equal(t, segment.Net, readBack.Net)
+	assert.Equal(t, segment.Fees, readBack.Fees)
+	all, err := st.Contribution().ListSnapshots(q)
+	require.NoError(t, err)
+	assert.Len(t, all, 1)
+}
+
+func countString(values []string, target string) int {
+	count := 0
+	for _, value := range values {
+		if value == target {
+			count++
+		}
+	}
+	return count
 }
