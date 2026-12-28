@@ -974,7 +974,7 @@ func (a *Agent) tryStatePriorityPath(ctx context.Context, storeUserID string, us
 		if answer, ok := a.redirectModelCreateSessionToStrategyCreateIfNeeded(storeUserID, userID, lang, text, session); ok {
 			if onEvent != nil && strings.TrimSpace(answer) != "" {
 				onEvent(StreamEventTool, "hard_skill:strategy_management")
-				emitStreamText(onEvent, answer)
+				onEvent(StreamEventDelta, answer)
 			}
 			return answer, true, nil
 		}
@@ -1002,7 +1002,9 @@ func (a *Agent) tryStatePriorityPath(ctx context.Context, storeUserID string, us
 					case "strategy_management":
 						onEvent(StreamEventTool, "hard_skill:strategy_management")
 					}
-					emitStreamText(onEvent, answer)
+					if answer != "" {
+						onEvent(StreamEventDelta, answer)
+					}
 				}
 				return answer, true, nil
 			}
@@ -2419,8 +2421,8 @@ Return JSON with this exact shape:
 	a.history.Add(userID, "user", text)
 	a.history.Add(userID, "assistant", answer)
 	a.runPostResponseMaintenanceAsync(userID)
-	if onEvent != nil {
-		emitStreamText(onEvent, answer)
+	if onEvent != nil && answer != "" {
+		onEvent(StreamEventDelta, answer)
 	}
 	return answer, true
 }
@@ -2595,7 +2597,9 @@ func (a *Agent) runPlannedAgentWithContextMode(ctx context.Context, storeUserID 
 			msg := plannerTimeoutMessage(lang)
 			if onEvent != nil {
 				onEvent(StreamEventError, msg)
-				emitStreamText(onEvent, msg)
+				if msg != "" {
+					onEvent(StreamEventDelta, msg)
+				}
 			}
 			return msg, nil
 		}
@@ -2619,7 +2623,9 @@ func (a *Agent) runPlannedAgentWithContextMode(ctx context.Context, storeUserID 
 			msg := plannerTimeoutMessage(lang)
 			if onEvent != nil {
 				onEvent(StreamEventError, msg)
-				emitStreamText(onEvent, msg)
+				if msg != "" {
+					onEvent(StreamEventDelta, msg)
+				}
 			}
 			return msg, nil
 		}
@@ -3137,7 +3143,7 @@ func (a *Agent) executePlan(ctx context.Context, storeUserID string, userID int6
 			if answer, handled := a.redirectPlannerStrategyCreateStep(storeUserID, userID, lang, state.Goal, *step); handled {
 				a.clearExecutionState(userID)
 				if onEvent != nil && strings.TrimSpace(answer) != "" {
-					emitStreamText(onEvent, answer)
+					onEvent(StreamEventDelta, answer)
 				}
 				return answer, nil
 			}
@@ -3200,7 +3206,9 @@ func (a *Agent) executePlan(ctx context.Context, storeUserID string, userID int6
 			}
 			if onEvent != nil {
 				onEvent(StreamEventStepComplete, formatStepCompleteStatus(*step, lang))
-				emitStreamText(onEvent, question)
+				if question != "" {
+					onEvent(StreamEventDelta, question)
+				}
 			}
 			return question, nil
 		case planStepTypeRespond:
@@ -3217,7 +3225,9 @@ func (a *Agent) executePlan(ctx context.Context, storeUserID string, userID int6
 				}
 				if onEvent != nil {
 					onEvent(StreamEventStepComplete, formatStepCompleteStatus(*step, lang))
-					emitStreamText(onEvent, finalText)
+					if finalText != "" {
+						onEvent(StreamEventDelta, finalText)
+					}
 				}
 				return finalText, nil
 			}
@@ -3239,7 +3249,9 @@ func (a *Agent) executePlan(ctx context.Context, storeUserID string, userID int6
 			}
 			if onEvent != nil {
 				onEvent(StreamEventStepComplete, formatStepCompleteStatus(*step, lang))
-				emitStreamText(onEvent, finalText)
+				if finalText != "" {
+					onEvent(StreamEventDelta, finalText)
+				}
 			}
 			return finalText, nil
 		default:
@@ -3976,8 +3988,8 @@ func (a *Agent) tryExecutionSummaryFallbackOnAIError(lang string, state *Executi
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 	_ = a.saveExecutionState(*state)
-	if onEvent != nil {
-		emitStreamText(onEvent, answer)
+	if onEvent != nil && answer != "" {
+		onEvent(StreamEventDelta, answer)
 	}
 	return answer, true
 }
@@ -4081,8 +4093,8 @@ func (a *Agent) thinkAndActLegacyWithStore(ctx context.Context, storeUserID stri
 					}
 					return "I can tell you're continuing the previous task, but the internal response format was invalid. Please repeat that step and I'll keep going.", nil
 				}
-				if onEvent != nil {
-					emitStreamText(onEvent, plainResp)
+				if onEvent != nil && plainResp != "" {
+					onEvent(StreamEventDelta, plainResp)
 				}
 				return plainResp, nil
 			}
@@ -4112,7 +4124,9 @@ func (a *Agent) thinkAndActLegacyWithStore(ctx context.Context, storeUserID stri
 				if guarded, blocked := guardUnsupportedAsyncPromise(lang, reply); blocked {
 					reply = guarded
 				}
-				emitStreamText(onEvent, reply)
+				if onEvent != nil && reply != "" {
+					onEvent(StreamEventDelta, reply)
+				}
 				return reply, nil
 			}
 			if guarded, blocked := guardUnsupportedAsyncPromise(lang, resp.Content); blocked {
@@ -4168,7 +4182,9 @@ func (a *Agent) thinkAndActLegacyWithStore(ctx context.Context, storeUserID stri
 		if guarded, blocked := guardUnsupportedAsyncPromise(lang, finalResp); blocked {
 			finalResp = guarded
 		}
-		emitStreamText(onEvent, finalResp)
+		if onEvent != nil && finalResp != "" {
+			onEvent(StreamEventDelta, finalResp)
+		}
 		return finalResp, nil
 	}
 	if guarded, blocked := guardUnsupportedAsyncPromise(lang, finalResp); blocked {

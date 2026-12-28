@@ -385,7 +385,9 @@ func (a *Agent) finishAgenticTurn(userID int64, lang, text, reply string, onEven
 		a.history.Add(userID, "user", text)
 		a.history.Add(userID, "assistant", reply)
 	}
-	emitStreamText(onEvent, reply)
+	if onEvent != nil && reply != "" {
+		onEvent(StreamEventDelta, reply)
+	}
 	return reply
 }
 

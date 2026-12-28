@@ -29,10 +29,7 @@ func (s *Server) RegisterAgentHandler(h *agent.WebHandler) {
 		}
 	}
 
-	s.router.POST("/api/agent/chat", s.authMiddleware(), wrapAuthed(h.HandleChat))
-	s.router.POST("/api/agent/chat/stream", s.authMiddleware(), wrapAuthed(h.HandleChatStream))
-
-	// Assistant task routes (09). The subscription UI is 16; proposals are 17.
+	// Assistant task routes (09/16). Proposals are 17.
 	s.router.POST("/api/agent/tasks", s.authMiddleware(), wrapAuthed(h.HandleCreateTask))
 	s.router.GET("/api/agent/session", s.authMiddleware(), wrapAuthed(h.HandleGetSession))
 	s.router.GET("/api/agent/tasks/:id/events", s.authMiddleware(), wrapAuthed(h.HandleGetTaskEvents))

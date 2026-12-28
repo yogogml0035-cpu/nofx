@@ -271,10 +271,6 @@ export function AppRoutes() {
           }
         />
         <Route
-          path={ROUTES.agent}
-          element={<Navigate to={ROUTES.workspace} replace />}
-        />
-        <Route
           path={ROUTES.settings}
           element={
             isAuthenticated ? (

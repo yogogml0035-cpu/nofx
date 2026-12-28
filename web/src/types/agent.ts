@@ -11,6 +11,15 @@ export interface AgentStep {
   detail?: string
 }
 
+export type AgentTaskConnectionState =
+  | 'idle'
+  | 'connecting'
+  | 'streaming'
+  | 'reconnecting'
+  | 'interrupted'
+  | 'cancel_pending'
+  | 'terminal'
+
 export interface AgentMessage {
   id: string
   role: 'user' | 'bot'
@@ -20,6 +29,15 @@ export interface AgentMessage {
   steps?: AgentStep[]
   toolCalls?: AgentToolCallTrace[]
   proposals?: MessageActionProposal[]
+  taskId?: string
+  sessionVersion?: number
+  lastSeq?: number
+  taskState?: AgentTaskState
+  terminalReason?: string
+  completedAt?: string
+  connectionState?: AgentTaskConnectionState
+  cancelPending?: boolean
+  errorText?: string
 }
 
 export type AgentTaskState =
@@ -33,6 +51,8 @@ export type AgentTaskState =
 export interface AgentTaskSummary {
   task_id: string
   state: AgentTaskState
+  terminal_reason?: string
+  terminal_committed_at?: string
   session_version: number
   cancel_requested: boolean
   last_seq: number
@@ -87,6 +107,8 @@ export interface AgentTaskEventsResponse {
   task_id: string
   session_version: number
   state: AgentTaskState
+  terminal_reason?: string
+  terminal_committed_at?: string
   cancel_requested: boolean
   last_seq: number
   snapshot_seq: number
@@ -94,6 +116,38 @@ export interface AgentTaskEventsResponse {
   snapshot?: AgentTaskSnapshot | null
   events: AgentTaskEvent[]
 }
+
+export type AgentTaskStreamFrame =
+  | {
+      type: 'snapshot'
+      task_id: string
+      session_version: number
+      seq: number
+      state: AgentTaskState
+      terminal_reason?: string
+      terminal_committed_at?: string
+      snapshot: AgentTaskSnapshot
+    }
+  | {
+      type: 'event'
+      session_version: number
+      event: AgentTaskEvent
+    }
+  | {
+      type: 'terminal'
+      task_id: string
+      session_version: number
+      seq: number
+      state: AgentTaskState
+      terminal_reason?: string
+      terminal_committed_at?: string
+    }
+  | {
+      type: 'session_expired'
+      task_id: string
+      session_version?: number
+      code: string
+    }
 
 export interface CreateAgentTaskPayload {
   request_id: string
