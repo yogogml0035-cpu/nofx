@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"nofx/canonical"
 	"nofx/store"
+	"nofx/trader"
 	"nofx/trader/types"
 )
 
@@ -547,18 +549,940 @@ func manualRiskSourceLabel(source, traderID string) string {
 	return "默认风控与硬限额"
 }
 
-// manualTradeExecutor is the production TradeProposalExecutor. The complete
-// intent dispatch is filled in by the confirmation slices below.
 type manualTradeExecutor struct {
 	agent *Agent
 }
+
+type preparedManualTrade struct {
+	Spec     manualTradeSpec
+	Snapshot *manualAccountSnapshot
+}
+
+type manualTradeEvaluation struct {
+	Trade     *TradeAction
+	Selected  manualSelectedTrader
+	WantStock bool
+	Risk      manualRiskProfile
+}
+
+type manualSendCapture struct {
+	OpenResult       *types.ProtectedOpenResult
+	CloseResult      map[string]interface{}
+	PartialResult    *types.PartialCloseResult
+	ProtectionResult *types.ProtectionUpdateResult
+	TrailingResult   *types.TrailingStopResult
+	VerifyErr        error
+	UnprotectedErr   error
+}
+
+// manualTradeBeforeSendCheckHook is a test synchronization seam placed between
+// the confirm-time recheck and the immutable pre-send recheck. Production leaves
+// it nil.
+var manualTradeBeforeSendCheckHook func()
 
 func newManualTradeExecutor(a *Agent) *manualTradeExecutor {
 	return &manualTradeExecutor{agent: a}
 }
 
+func manualOperationID(proposalID string) string {
+	return "op_" + strings.TrimPrefix(strings.TrimSpace(proposalID), "prop_")
+}
+
+func decodeManualTradeSpec(argsJSON string) (manualTradeSpec, error) {
+	var spec manualTradeSpec
+	if err := json.Unmarshal([]byte(argsJSON), &spec); err != nil {
+		return spec, fmt.Errorf("invalid stored manual trade specification: %w", err)
+	}
+	if spec.Version != manualTradeSpecVersion {
+		return spec, fmt.Errorf("unsupported manual trade specification version %d", spec.Version)
+	}
+	if strings.TrimSpace(spec.ExchangeID) == "" || strings.TrimSpace(spec.AccountKey) == "" ||
+		strings.TrimSpace(spec.Action) == "" || strings.TrimSpace(spec.Symbol) == "" {
+		return spec, fmt.Errorf("stored manual trade specification is incomplete")
+	}
+	return spec, nil
+}
+
+func manualSpecSide(spec manualTradeSpec) string {
+	if strings.TrimSpace(spec.PositionSide) != "" {
+		return strings.ToLower(strings.TrimSpace(spec.PositionSide))
+	}
+	return manualActionSide(spec.Action)
+}
+
+func manualIntentQuantity(spec manualTradeSpec) float64 {
+	switch spec.Action {
+	case "open_long", "open_short":
+		return spec.EstimatedNotional
+	case "close_long_partial", "close_short_partial":
+		return spec.PositionQuantity * spec.ClosePercent / 100
+	default:
+		if spec.Quantity > 0 {
+			return spec.Quantity
+		}
+		return spec.PositionQuantity
+	}
+}
+
+func manualIntentRiskReserved(spec manualTradeSpec) float64 {
+	if strings.HasPrefix(spec.Action, "open_") {
+		return spec.EstimatedNotional
+	}
+	return 0
+}
+
+func manualExecutionIntent(p *store.ActionProposal, spec manualTradeSpec) *store.ExecutionIntent {
+	opID := manualOperationID(p.ID)
+	side := canonical.Side(manualSpecSide(spec))
+	return &store.ExecutionIntent{
+		ID: opID, ActionID: opID,
+		AccountKey:  strings.TrimSpace(spec.AccountKey),
+		Cause:       store.IntentCauseAssistantTrade,
+		UserID:      p.UserID,
+		Symbol:      canonical.Symbol(spec.Symbol),
+		Side:        side,
+		Action:      spec.Action,
+		LifecycleID: spec.LifecycleID, LifecycleRevision: spec.LifecycleRevision,
+		AuthorizationMode: store.IntentAuthUserConfirmed,
+		RequestedQuantity: manualIntentQuantity(spec),
+		RiskBounded:       true,
+		RiskReserved:      manualIntentRiskReserved(spec),
+		ExpectedPosition:  canonical.Symbol(spec.Symbol) + "/" + side,
+	}
+}
+
+func (e *manualTradeExecutor) manualDispatchRequest(p *store.ActionProposal, spec manualTradeSpec) trader.IntentDispatchRequest {
+	opID := manualOperationID(p.ID)
+	side := canonical.Side(manualSpecSide(spec))
+	return trader.IntentDispatchRequest{
+		Store:             e.agent.store,
+		AccountKey:        strings.TrimSpace(spec.AccountKey),
+		ActionID:          opID,
+		Cause:             store.IntentCauseAssistantTrade,
+		UserID:            p.UserID,
+		Symbol:            canonical.Symbol(spec.Symbol),
+		Side:              side,
+		Action:            spec.Action,
+		LifecycleID:       spec.LifecycleID,
+		LifecycleRevision: spec.LifecycleRevision,
+		AuthorizationMode: store.IntentAuthUserConfirmed,
+		Quantity:          manualIntentQuantity(spec),
+		RiskBounded:       true,
+		RiskReserved:      manualIntentRiskReserved(spec),
+		ExpectedPosition:  canonical.Symbol(spec.Symbol) + "/" + side,
+	}
+}
+
+func tradeRefreshScopes() []string {
+	return []string{"positions", "account", "orders", "workspace_summary"}
+}
+
+func manualNumbersEqual(a, b float64) bool {
+	if math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) || math.IsInf(b, 0) {
+		return false
+	}
+	scale := math.Max(math.Abs(a), math.Abs(b))
+	if scale == 0 {
+		return true
+	}
+	return math.Abs(a-b) <= scale*1e-9+1e-12
+}
+
+type manualPreSendFailure struct {
+	Cause error
+}
+
+func (e *manualPreSendFailure) Error() string {
+	return "manual trade pre-send verification failed"
+}
+
+func (e *manualPreSendFailure) reason() string {
+	if e == nil || e.Cause == nil {
+		return "manual trade pre-send verification failed"
+	}
+	return e.Cause.Error()
+}
+
+func (e *manualTradeExecutor) PrevalidateTradeProposal(
+	ctx context.Context,
+	uid string,
+	row *store.ActionProposal,
+	card ActionProposal,
+	option string,
+) (*preparedManualTrade, error) {
+	if e == nil || e.agent == nil || e.agent.store == nil {
+		return nil, fmt.Errorf("%w: store unavailable", ErrProposalValidation)
+	}
+	if !sessionPolicyFromContext(ctx).CanExecuteTrade || e.agent.config == nil || !e.agent.config.AllowTradeExecution {
+		return nil, fmt.Errorf("%w: trade permission revoked", ErrProposalStale)
+	}
+	spec, err := decodeManualTradeSpec(row.ArgsJSON)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrProposalValidation, err)
+	}
+	ex, err := e.agent.store.Exchange().GetByID(uid, spec.ExchangeID)
+	if err != nil || !exchangeUsableForManualTrade(ex) {
+		return nil, fmt.Errorf("%w: trading account %s is unavailable", ErrProposalStale, spec.ExchangeID)
+	}
+	adapter, err := e.agent.buildManualTradeAdapter(ex)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrProposalStale, err)
+	}
+	key, err := e.agent.verifyManualAccountIdentity(ctx, ex, adapter)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrProposalStale, err)
+	}
+	if key != spec.AccountKey {
+		return nil, fmt.Errorf("%w: trading account identity changed", ErrProposalStale)
+	}
+	if err := e.agent.checkManualAccountAuthority(uid, key, spec.Action); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrProposalStale, err)
+	}
+	blocked, reason, err := e.agent.store.ExecutionIntent().HasPendingConflict(key, spec.Symbol)
+	if err != nil {
+		return nil, fmt.Errorf("%w: inspect pending intents: %v", ErrProposalStale, err)
+	}
+	if blocked {
+		return nil, fmt.Errorf("%w: %s", ErrProposalStale, reason)
+	}
+	snapshot, err := e.agent.readManualAccountSnapshot(ctx, uid, ex, adapter, key)
+	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: %v", ErrProposalStale, err)
+	}
+	if _, err := e.agent.evaluateManualTradeState(ctx, uid, spec, ex, adapter, snapshot); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: %v", ErrProposalStale, err)
+	}
+	return &preparedManualTrade{Spec: spec, Snapshot: snapshot}, nil
+}
+
 func (e *manualTradeExecutor) ExecuteTradeProposal(ctx context.Context, tx *gorm.DB, p *store.ActionProposal, option string) (store.ProposalResult, error) {
-	return store.ProposalResult{}, fmt.Errorf("%w: manual trade executor is not wired yet", ErrProposalExecution)
+	if e == nil || e.agent == nil || e.agent.store == nil {
+		return store.ProposalResult{}, fmt.Errorf("%w: agent store unavailable", ErrProposalExecution)
+	}
+	if !sessionPolicyFromContext(ctx).CanExecuteTrade || e.agent.config == nil || !e.agent.config.AllowTradeExecution {
+		return store.ProposalResult{}, fmt.Errorf("%w: trade permission revoked", ErrProposalExecution)
+	}
+	spec, err := decodeManualTradeSpec(p.ArgsJSON)
+	if err != nil {
+		return store.ProposalResult{}, fmt.Errorf("%w: %v", ErrProposalExecution, err)
+	}
+	intent := manualExecutionIntent(p, spec)
+	prepared, _, err := store.NewExecutionIntentStore(tx).Prepare(intent)
+	if err != nil {
+		return store.ProposalResult{}, err
+	}
+	return store.ProposalResult{
+		OperationID:   intent.ID,
+		Stage:         prepared.Stage,
+		RefreshScopes: tradeRefreshScopes(),
+		Payload: map[string]any{
+			"exchange_id": spec.ExchangeID,
+			"account_key": spec.AccountKey,
+			"action":      spec.Action,
+			"symbol":      canonical.Symbol(spec.Symbol),
+			"side":        strings.ToLower(manualSpecSide(spec)),
+		},
+	}, nil
+}
+
+func (a *Agent) evaluateManualTradeState(
+	ctx context.Context,
+	uid string,
+	spec manualTradeSpec,
+	ex *store.Exchange,
+	adapter trader.Trader,
+	snapshot *manualAccountSnapshot,
+) (*manualTradeEvaluation, error) {
+	trade := manualTradeActionFromSpec(spec)
+	wantStock := a.resolveStockSymbol(trade.Symbol)
+	risk := a.manualRiskProfileForAccount(uid, ex, snapshot.AccountKey)
+	cross := risk.IsCrossMargin
+	if spec.IsCrossMargin != nil {
+		cross = *spec.IsCrossMargin
+	}
+	selected := manualSelectedTrader{
+		cfg: risk.Config, equity: snapshot.Balance.Equity, available: snapshot.Balance.Available,
+		exchange: ex.ExchangeType, cross: cross, riskSource: risk.Source,
+	}
+	side := manualSpecSide(spec)
+	if !strings.HasPrefix(spec.Action, "open_") {
+		pos, ok := snapshot.findPosition(spec.Symbol, side)
+		if !ok {
+			a.invalidateManualPositionLifecycle(spec, snapshot, nil, "manual_intervention")
+			return nil, fmt.Errorf("position %s %s no longer exists", side, canonical.Symbol(spec.Symbol))
+		}
+		if !manualNumbersEqual(pos.Quantity, spec.PositionQuantity) ||
+			!manualNumbersEqual(pos.EntryPrice, spec.PositionEntryPrice) ||
+			(spec.PositionLeverage > 0 && pos.Leverage > 0 && pos.Leverage != spec.PositionLeverage) {
+			a.invalidateManualPositionLifecycle(spec, snapshot, &pos, "manual_intervention")
+			return nil, fmt.Errorf("position %s %s changed since the card was shown", side, canonical.Symbol(spec.Symbol))
+		}
+		if spec.LifecycleID == "" {
+			return nil, fmt.Errorf("position lifecycle is missing")
+		}
+		lc, err := a.store.PositionManagement().GetLifecycle(spec.LifecycleID)
+		if err != nil {
+			return nil, fmt.Errorf("read position lifecycle: %w", err)
+		}
+		if lc == nil || lc.EndAt != 0 || lc.Revision != spec.LifecycleRevision ||
+			lc.AccountKey != spec.AccountKey || canonical.Symbol(lc.Contract) != canonical.Symbol(spec.Symbol) ||
+			canonical.Side(lc.Side) != canonical.Side(side) {
+			return nil, fmt.Errorf("position lifecycle changed since the card was shown")
+		}
+		trade.PositionSide = side
+		if spec.Quantity > 0 {
+			trade.Quantity = spec.Quantity
+		} else if spec.Action == "close_long" || spec.Action == "close_short" {
+			trade.Quantity = pos.Quantity
+		}
+	}
+	if err := validateTradeAction(trade, wantStock, selected, adapter); err != nil {
+		return nil, err
+	}
+	if trade.RequiresLargeOrderConfirmation && !spec.RequiresLarge {
+		return nil, fmt.Errorf(
+			"order now requires large-order confirmation (notional %.2f USDT >= %.2f USDT)",
+			trade.EstimatedNotional, snapshot.Balance.Equity*tradeLargeOrderEquityRatio,
+		)
+	}
+	return &manualTradeEvaluation{Trade: trade, Selected: selected, WantStock: wantStock, Risk: risk}, nil
+}
+
+func (a *Agent) invalidateManualPositionLifecycle(spec manualTradeSpec, snapshot *manualAccountSnapshot, live *manualPositionSnapshot, reason string) {
+	if a == nil || a.store == nil || snapshot == nil {
+		return
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	if live != nil && live.Quantity > 0 {
+		mark := live.MarkPrice
+		if mark <= 0 {
+			mark = live.EntryPrice
+		}
+		_, _ = a.store.PositionManagement().ObservePosition(
+			spec.AccountKey, canonical.Symbol(spec.Symbol), canonical.Side(manualSpecSide(spec)),
+			live.Quantity, live.EntryPrice, mark, nowMs, store.LifecycleOriginExternal, 0, nowMs,
+		)
+		return
+	}
+	if spec.LifecycleID != "" {
+		_ = a.store.PositionManagement().CloseLifecycle(spec.LifecycleID, nowMs, reason)
+	}
+}
+
+func manualOrderID(result map[string]interface{}) string {
+	if result == nil {
+		return ""
+	}
+	raw, ok := result["orderId"]
+	if !ok {
+		raw = result["order_id"]
+	}
+	switch v := raw.(type) {
+	case string:
+		return v
+	case int64:
+		return fmt.Sprintf("%d", v)
+	case int:
+		return fmt.Sprintf("%d", v)
+	case float64:
+		return fmt.Sprintf("%.0f", v)
+	default:
+		if raw == nil {
+			return ""
+		}
+		return fmt.Sprintf("%v", raw)
+	}
+}
+
+func (a *Agent) sendManualTradeAction(
+	ctx context.Context,
+	trade *TradeAction,
+	spec manualTradeSpec,
+	eval *manualTradeEvaluation,
+	adapter trader.Trader,
+	snapshot *manualAccountSnapshot,
+	capture *manualSendCapture,
+) (trader.DispatchSendResult, error) {
+	switch trade.Action {
+	case "open_long", "open_short":
+		opener, ok := adapter.(types.ProtectedOpener)
+		if !ok {
+			return trader.DispatchSendResult{}, fmt.Errorf("manual open rejected: exchange adapter does not support attached stop-loss/take-profit protection")
+		}
+		price := trade.EstimatedPrice
+		if price <= 0 {
+			var err error
+			price, err = adapter.GetMarketPrice(trade.Symbol)
+			if err != nil || price <= 0 {
+				return trader.DispatchSendResult{}, fmt.Errorf("failed to fetch market price for %s: %w", trade.Symbol, err)
+			}
+		}
+		slip := trade.SlipRatio
+		if slip <= 0 && !eval.WantStock {
+			slip = 0.01
+		}
+		req := types.ProtectedOpenRequest{
+			Symbol: trade.Symbol, NotionalUSD: trade.Quantity * price,
+			Leverage: trade.Leverage, IsCrossMargin: resolveSelectedMarginMode(trade, eval.Selected),
+			StopLoss: trade.StopLoss, TakeProfit: trade.TakeProfit,
+			SlipRatio: slip, OrderText: types.OrderTextManual,
+		}
+		var res types.ProtectedOpenResult
+		var err error
+		if trade.Action == "open_long" {
+			res, err = opener.OpenLongProtected(req)
+		} else {
+			res, err = opener.OpenShortProtected(req)
+		}
+		if err != nil {
+			return trader.DispatchSendResult{
+				ExchangeOrderID: res.OrderID,
+				UnknownOutcome:  trader.IsUnknownSendOutcome(err),
+			}, err
+		}
+		capture.OpenResult = &res
+		if verifyErr := opener.VerifyOrderProtection(trade.Symbol, res.OrderID); verifyErr != nil {
+			// Explicit protection verification failure is recorded honestly. A
+			// timeout is handled above before this point and never reaches any
+			// emergency close.
+			capture.VerifyErr = verifyErr
+		}
+		return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, Accepted: true}, nil
+	case "close_long", "close_short":
+		qty := trade.Quantity
+		if qty <= 0 {
+			qty = spec.PositionQuantity
+		}
+		var result map[string]interface{}
+		var err error
+		if trade.Action == "close_long" {
+			result, err = adapter.CloseLong(trade.Symbol, qty)
+		} else {
+			result, err = adapter.CloseShort(trade.Symbol, qty)
+		}
+		capture.CloseResult = result
+		if err != nil {
+			return trader.DispatchSendResult{ExchangeOrderID: manualOrderID(result), UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+		}
+		return trader.DispatchSendResult{ExchangeOrderID: manualOrderID(result), Accepted: true}, nil
+	case "close_long_partial", "close_short_partial":
+		closer, ok := adapter.(types.PartialCloser)
+		if !ok {
+			return trader.DispatchSendResult{}, fmt.Errorf("partial close rejected: exchange adapter does not support partial close")
+		}
+		side := "long"
+		if trade.Action == "close_short_partial" {
+			side = "short"
+		}
+		res, err := closer.ClosePartial(types.PartialCloseRequest{Symbol: trade.Symbol, Side: side, Percent: trade.ClosePercent})
+		if err == nil {
+			capture.PartialResult = &res
+		}
+		if err != nil {
+			return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+		}
+		return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, Accepted: true}, nil
+	case "update_stop_loss", "update_take_profit":
+		mgr, ok := adapter.(types.ProtectiveOrderManager)
+		if !ok {
+			return trader.DispatchSendResult{}, fmt.Errorf("protection update rejected: exchange adapter does not support protective order management")
+		}
+		kind := types.ProtectionStopLoss
+		target := trade.StopLoss
+		if trade.Action == "update_take_profit" {
+			kind = types.ProtectionTakeProfit
+			target = trade.TakeProfit
+		}
+		res, err := mgr.UpdateProtection(types.ProtectionUpdateRequest{
+			Symbol: trade.Symbol, Side: manualSpecSide(spec), Kind: kind, Price: target,
+			AccountKey: spec.AccountKey, LifecycleID: spec.LifecycleID, LifecycleRevision: spec.LifecycleRevision,
+		})
+		if err != nil {
+			if errors.Is(err, types.ErrPositionUnprotected) {
+				capture.UnprotectedErr = err
+			}
+			return trader.DispatchSendResult{UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+		}
+		capture.ProtectionResult = &res
+		return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, Accepted: true}, nil
+	case "set_trailing_stop":
+		manager, ok := adapter.(types.TrailingStopManager)
+		if !ok {
+			return trader.DispatchSendResult{}, fmt.Errorf("trailing stop rejected: exchange adapter does not support native trailing stops")
+		}
+		res, err := manager.SetTrailingStop(types.TrailingStopRequest{
+			Symbol: trade.Symbol, Side: manualSpecSide(spec),
+			CallbackPercent: trade.TrailingOffsetPct, ActivationPrice: trade.TrailingActivationPrice,
+			PriceType: trade.TrailingPriceType,
+		})
+		if err != nil {
+			return trader.DispatchSendResult{UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+		}
+		capture.TrailingResult = &res
+		return trader.DispatchSendResult{ExchangeOrderID: res.OrderID, Accepted: true}, nil
+	case "cancel_trailing_stop":
+		manager, ok := adapter.(types.TrailingStopManager)
+		if !ok {
+			return trader.DispatchSendResult{}, fmt.Errorf("cancel trailing stop rejected: exchange adapter does not support native trailing stops")
+		}
+		_, err := manager.CancelTrailingStop(trade.Symbol, manualSpecSide(spec))
+		if err != nil {
+			return trader.DispatchSendResult{UnknownOutcome: trader.IsUnknownSendOutcome(err)}, err
+		}
+		return trader.DispatchSendResult{Accepted: true}, nil
+	default:
+		return trader.DispatchSendResult{}, fmt.Errorf("unknown manual trade action: %s", trade.Action)
+	}
+}
+
+func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid string, row *store.ActionProposal) (store.ProposalResult, error) {
+	if e == nil || e.agent == nil || e.agent.store == nil {
+		return store.ProposalResult{}, fmt.Errorf("%w: agent store unavailable", ErrProposalExecution)
+	}
+	spec, err := decodeManualTradeSpec(row.ArgsJSON)
+	if err != nil {
+		return store.ProposalResult{}, fmt.Errorf("%w: %v", ErrProposalExecution, err)
+	}
+	opID := manualOperationID(row.ID)
+	intent, err := e.agent.store.ExecutionIntent().GetByAccountAction(spec.AccountKey, opID)
+	if err != nil {
+		return store.ProposalResult{}, err
+	}
+	if intent == nil {
+		return store.ProposalResult{}, fmt.Errorf("%w: manual trade intent %s is missing", ErrProposalExecution, opID)
+	}
+	if intent.Stage != store.IntentStagePrepared {
+		if stored, ok := e.storedResult(ctx, uid, row, opID); ok {
+			return stored, nil
+		}
+		return e.resultFromIntent(row, spec, intent, nil, nil), nil
+	}
+	if !sessionPolicyFromContext(ctx).CanExecuteTrade || e.agent.config == nil || !e.agent.config.AllowTradeExecution {
+		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, "trade permission revoked")
+		latest, _ := e.agent.store.ExecutionIntent().Get(intent.ID)
+		return e.resultFromIntent(row, spec, latest, nil, errors.New("trade permission revoked")), nil
+	}
+	ex, err := e.agent.store.Exchange().GetByID(uid, spec.ExchangeID)
+	if err != nil || !exchangeUsableForManualTrade(ex) {
+		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, "trading account unavailable")
+		latest, _ := e.agent.store.ExecutionIntent().Get(intent.ID)
+		return e.resultFromIntent(row, spec, latest, nil, errors.New("trading account unavailable")), nil
+	}
+	if ex.AccountKey == "" || ex.AccountKey != spec.AccountKey {
+		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, "account identity changed")
+		latest, _ := e.agent.store.ExecutionIntent().Get(intent.ID)
+		return e.resultFromIntent(row, spec, latest, nil, errors.New("account identity changed")), nil
+	}
+	adapter, err := e.agent.buildManualTradeAdapter(ex)
+	if err != nil {
+		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, "exchange adapter unavailable: "+err.Error())
+		latest, _ := e.agent.store.ExecutionIntent().Get(intent.ID)
+		return e.resultFromIntent(row, spec, latest, nil, err), nil
+	}
+
+	var capture manualSendCapture
+	var preSendFailure *manualPreSendFailure
+	req := e.manualDispatchRequest(row, spec)
+	outcome, dispatchErr := trader.DefaultExecutionCoordinator().Dispatch(ctx, req, func(callCtx context.Context, _ *store.ExecutionIntent) (trader.DispatchSendResult, error) {
+		if !sessionPolicyFromContext(callCtx).CanExecuteTrade || e.agent.config == nil || !e.agent.config.AllowTradeExecution {
+			preSendFailure = &manualPreSendFailure{Cause: errors.New("trade permission revoked")}
+			return trader.DispatchSendResult{}, preSendFailure
+		}
+		freshEx, getErr := e.agent.store.Exchange().GetByID(uid, spec.ExchangeID)
+		if getErr != nil || !exchangeUsableForManualTrade(freshEx) {
+			preSendFailure = &manualPreSendFailure{Cause: errors.New("trading account is unavailable")}
+			return trader.DispatchSendResult{}, preSendFailure
+		}
+		if freshEx.AccountKey == "" || freshEx.AccountKey != spec.AccountKey {
+			preSendFailure = &manualPreSendFailure{Cause: errors.New("account identity changed")}
+			return trader.DispatchSendResult{}, preSendFailure
+		}
+		if manualTradeBeforeSendCheckHook != nil {
+			manualTradeBeforeSendCheckHook()
+		}
+		snapshot, snapErr := e.agent.readManualAccountSnapshot(callCtx, uid, freshEx, adapter, spec.AccountKey)
+		if snapErr != nil {
+			preSendFailure = &manualPreSendFailure{Cause: snapErr}
+			return trader.DispatchSendResult{}, preSendFailure
+		}
+		if authErr := e.agent.checkManualAccountAuthority(uid, spec.AccountKey, spec.Action); authErr != nil {
+			preSendFailure = &manualPreSendFailure{Cause: authErr}
+			return trader.DispatchSendResult{}, preSendFailure
+		}
+		eval, evalErr := e.agent.evaluateManualTradeState(callCtx, uid, spec, freshEx, adapter, snapshot)
+		if evalErr != nil {
+			preSendFailure = &manualPreSendFailure{Cause: evalErr}
+			return trader.DispatchSendResult{}, preSendFailure
+		}
+		return e.agent.sendManualTradeAction(callCtx, eval.Trade, spec, eval, adapter, snapshot, &capture)
+	})
+
+	current, getErr := e.agent.store.ExecutionIntent().Get(intent.ID)
+	if getErr != nil {
+		return store.ProposalResult{}, getErr
+	}
+	if current == nil {
+		current = outcome.Intent
+	}
+	var payloadErr error
+	switch {
+	case preSendFailure != nil:
+		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, preSendFailure.reason())
+		payloadErr = preSendFailure.Cause
+	case dispatchErr != nil && (errors.Is(dispatchErr, types.ErrCloseIncomplete) || manualLooksCloseIncomplete(dispatchErr)):
+		_ = e.agent.store.ExecutionIntent().MarkSent(intent.ID, current.ExchangeOrderID)
+		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+	case errors.Is(dispatchErr, store.ErrIntentPendingVerification):
+		// Already marked unknown by the coordinator. Nothing else is sent.
+	case dispatchErr != nil:
+		payloadErr = dispatchErr
+	}
+	result := e.resultFromIntent(row, spec, current, &capture, payloadErr)
+	if dispatchErr != nil && (errors.Is(dispatchErr, types.ErrCloseIncomplete) || manualLooksCloseIncomplete(dispatchErr)) {
+		result.Stage = "close_incomplete"
+		result.Payload["remaining"] = e.manualRemainingPosition(adapter, spec)
+		result.Payload["requested_quantity"] = spec.PositionQuantity
+		result.Payload["error"] = dispatchErr.Error()
+	}
+	if dispatchErr != nil && errors.Is(dispatchErr, store.ErrIntentPendingVerification) {
+		result.Stage = "pending_verification"
+		result.Payload["verification"] = e.manualVerifyUnknownOutcome(adapter, spec)
+		result.Payload["error"] = dispatchErr.Error()
+	}
+	if capture.VerifyErr != nil {
+		result.Stage = "protection_unverified"
+		result.Payload["protection_error"] = capture.VerifyErr.Error()
+	}
+	if capture.UnprotectedErr != nil {
+		result.Stage = "protection_unprotected"
+		result.Payload["protection_error"] = capture.UnprotectedErr.Error()
+	}
+	if result.Stage == store.IntentStageSent || result.Stage == "protection_unverified" {
+		e.agent.recordManualPostSendOutcome(ctx, uid, spec, adapter, &capture, result.Payload)
+	}
+	return result, nil
+}
+
+func manualLooksCloseIncomplete(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "not fully filled") || strings.Contains(text, "left the position open")
+}
+
+func (e *manualTradeExecutor) storedResult(ctx context.Context, uid string, row *store.ActionProposal, opID string) (store.ProposalResult, bool) {
+	stored, err := e.agent.store.ActionProposal().GetForUser(ctx, uid, row.ID)
+	if err != nil || stored == nil {
+		return store.ProposalResult{}, false
+	}
+	res, err := stored.DecodeResult()
+	if err != nil || res.OperationID != opID || res.Stage == "" || res.Stage == store.IntentStagePrepared {
+		return store.ProposalResult{}, false
+	}
+	return res, true
+}
+
+func (e *manualTradeExecutor) resultFromIntent(row *store.ActionProposal, spec manualTradeSpec, intent *store.ExecutionIntent, capture *manualSendCapture, cause error) store.ProposalResult {
+	opID := manualOperationID(row.ID)
+	payload := map[string]any{
+		"exchange_id": spec.ExchangeID, "account_key": spec.AccountKey,
+		"action": spec.Action, "symbol": canonical.Symbol(spec.Symbol),
+		"side":     strings.ToLower(manualSpecSide(spec)),
+		"quantity": spec.Quantity, "estimated_notional": spec.EstimatedNotional,
+		"risk_source": spec.RiskSource, "risk_trader_id": spec.RiskTraderID,
+		"large_order_confirmed": spec.RequiresLarge,
+	}
+	stage := store.IntentStageFailed
+	if intent != nil {
+		switch intent.Stage {
+		case store.IntentStagePrepared:
+			stage = "prepared"
+		case store.IntentStageDispatching:
+			stage = "dispatching"
+		case store.IntentStageSent, store.IntentStageConfirmed:
+			stage = store.IntentStageSent
+		case store.IntentStageUnknown:
+			stage = "pending_verification"
+		case store.IntentStageNotSent:
+			stage = store.IntentStageNotSent
+		case store.IntentStageCancelled:
+			stage = store.IntentStageCancelled
+		default:
+			stage = store.IntentStageFailed
+		}
+		if intent.ExchangeOrderID != "" {
+			payload["order_id"] = intent.ExchangeOrderID
+		}
+		if intent.LastError != "" && cause == nil {
+			payload["error"] = intent.LastError
+		}
+	}
+	if spec.LifecycleID != "" {
+		payload["lifecycle_id"] = spec.LifecycleID
+		payload["lifecycle_revision"] = spec.LifecycleRevision
+	}
+	if cause != nil {
+		payload["error"] = cause.Error()
+	}
+	if capture != nil {
+		if capture.OpenResult != nil {
+			payload["filled_quantity"] = capture.OpenResult.Quantity
+			payload["fill_price"] = capture.OpenResult.FillPrice
+			payload["contracts"] = capture.OpenResult.Contracts
+			if capture.OpenResult.StopLoss > 0 {
+				payload["stop_loss"] = capture.OpenResult.StopLoss
+			}
+			if capture.OpenResult.TakeProfit > 0 {
+				payload["take_profit"] = capture.OpenResult.TakeProfit
+			}
+		}
+		if capture.PartialResult != nil {
+			payload["contracts"] = capture.PartialResult.Contracts
+			payload["remaining"] = capture.PartialResult.Remaining
+			payload["filled_quantity"] = capture.PartialResult.Quantity
+		}
+		if capture.CloseResult != nil {
+			if id := manualOrderID(capture.CloseResult); id != "" {
+				payload["order_id"] = id
+			}
+		}
+	}
+	return store.ProposalResult{
+		OperationID: opID, Stage: stage, RefreshScopes: tradeRefreshScopes(), Payload: payload,
+	}
+}
+
+func (e *manualTradeExecutor) manualRemainingPosition(adapter trader.Trader, spec manualTradeSpec) map[string]any {
+	out := map[string]any{"quantity_known": false}
+	if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		out["read_error"] = err.Error()
+		return out
+	}
+	out["quantity_known"] = true
+	snaps := manualPositionSnapshots(positions)
+	remaining := 0.0
+	for _, p := range snaps {
+		if p.Symbol == canonical.Symbol(spec.Symbol) && p.Side == manualSpecSide(spec) {
+			remaining = p.Quantity
+			break
+		}
+	}
+	out["remaining_quantity"] = remaining
+	if spec.PositionQuantity >= remaining {
+		out["filled_quantity"] = spec.PositionQuantity - remaining
+	}
+	return out
+}
+
+func (e *manualTradeExecutor) manualVerifyUnknownOutcome(adapter trader.Trader, spec manualTradeSpec) map[string]any {
+	out := map[string]any{
+		"checked": true, "resent": false, "position_attribution": "unproven",
+	}
+	if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
+	orders, orderErr := adapter.GetOpenOrders(spec.Symbol)
+	if orderErr != nil {
+		out["orders_readable"] = false
+		out["orders_error"] = orderErr.Error()
+	} else {
+		out["orders_readable"] = true
+		out["open_orders_count"] = len(orders)
+	}
+	positions, posErr := adapter.GetPositions()
+	if posErr != nil {
+		out["positions_readable"] = false
+		out["positions_error"] = posErr.Error()
+		return out
+	}
+	out["positions_readable"] = true
+	matches := 0
+	quantity := 0.0
+	for _, p := range manualPositionSnapshots(positions) {
+		if p.Symbol == canonical.Symbol(spec.Symbol) && p.Side == manualSpecSide(spec) {
+			matches++
+			quantity += p.Quantity
+		}
+	}
+	out["matching_positions"] = matches
+	out["matching_quantity"] = quantity
+	return out
+}
+
+func (a *Agent) recordManualPostSendOutcome(ctx context.Context, uid string, spec manualTradeSpec, adapter trader.Trader, capture *manualSendCapture, payload map[string]any) {
+	if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
+		refresher.ClearPositionsCache()
+	}
+	positions, err := adapter.GetPositions()
+	if err != nil {
+		payload["post_send_read_error"] = err.Error()
+		return
+	}
+	snaps := manualPositionSnapshots(positions)
+	now := time.Now().UTC()
+	nowMs := now.UnixMilli()
+	side := manualSpecSide(spec)
+	symbol := canonical.Symbol(spec.Symbol)
+	if strings.HasPrefix(spec.Action, "open_") {
+		for _, p := range snaps {
+			if p.Symbol != symbol || p.Side != side {
+				continue
+			}
+			if capture.OpenResult != nil && capture.OpenResult.Quantity > 0 &&
+				!manualNumbersEqual(p.Quantity, capture.OpenResult.Quantity) {
+				payload["lifecycle_warning"] = "visible position quantity differs from this request; attribution left pending"
+				return
+			}
+			mark := p.MarkPrice
+			if mark <= 0 {
+				mark = p.EntryPrice
+			}
+			lc, lcErr := a.store.PositionManagement().ObservePosition(
+				spec.AccountKey, symbol, canonical.Side(side), p.Quantity, p.EntryPrice, mark,
+				nowMs, store.LifecycleOriginManual, nowMs, nowMs,
+			)
+			if lcErr != nil {
+				payload["lifecycle_warning"] = lcErr.Error()
+				return
+			}
+			payload["lifecycle_id"] = lc.ID
+			payload["lifecycle_revision"] = lc.Revision
+			break
+		}
+		if manager, ok := adapter.(types.ProtectiveOrderManager); ok {
+			if protection, err := manager.PositionProtection(spec.Symbol, side); err == nil {
+				payload["protection_status"] = string(protection.Status)
+				payload["protection_known"] = protection.Known
+				if protection.StopLoss > 0 {
+					payload["stop_loss"] = protection.StopLoss
+				}
+				if protection.TakeProfit > 0 {
+					payload["take_profit"] = protection.TakeProfit
+				}
+				if protection.StopLossOrderID != "" {
+					payload["stop_loss_order_id"] = protection.StopLossOrderID
+				}
+				if protection.TakeProfitOrderID != "" {
+					payload["take_profit_order_id"] = protection.TakeProfitOrderID
+				}
+			}
+		}
+		return
+	}
+	found := false
+	for _, p := range snaps {
+		if p.Symbol == symbol && p.Side == side {
+			found = true
+			mark := p.MarkPrice
+			if mark <= 0 {
+				mark = p.EntryPrice
+			}
+			if lc, lcErr := a.store.PositionManagement().ObservePosition(
+				spec.AccountKey, symbol, canonical.Side(side), p.Quantity, p.EntryPrice, mark,
+				nowMs, store.LifecycleOriginExternal, 0, nowMs,
+			); lcErr == nil {
+				payload["lifecycle_id"] = lc.ID
+				payload["lifecycle_revision"] = lc.Revision
+			}
+			payload["remaining_quantity"] = p.Quantity
+			break
+		}
+	}
+	if !found && spec.LifecycleID != "" {
+		if err := a.store.PositionManagement().CloseLifecycle(spec.LifecycleID, nowMs, "manual_close"); err == nil {
+			payload["lifecycle_closed"] = true
+		}
+		payload["remaining_quantity"] = 0.0
+	}
+}
+
+func tradeProposalMessage(lang, stage string, payload map[string]any, already bool) string {
+	en := normalizeProposalLang(lang) == "en"
+	reason := ""
+	if payload != nil {
+		if raw, ok := payload["error"].(string); ok {
+			reason = strings.TrimSpace(raw)
+		}
+	}
+	var msg string
+	switch stage {
+	case store.IntentStageSent, store.IntentStageConfirmed:
+		if en {
+			msg = "Trade submitted once through the deterministic execution boundary."
+		} else {
+			msg = "交易已通过确定性执行边界提交一次。"
+		}
+	case "pending_verification":
+		if en {
+			msg = "The exchange outcome is pending verification. Real orders and positions were checked and the request was not resent."
+		} else {
+			msg = "交易结果待核：已先查证真实委托与持仓，未盲目重发或误平。"
+		}
+	case "close_incomplete":
+		if en {
+			msg = "The close order was accepted but the position was not fully closed. The system did not resend automatically."
+		} else {
+			msg = "平仓单已受理但未完全平仓；系统未自动重发。"
+		}
+	case "protection_unverified":
+		if en {
+			msg = "The open order was accepted but attached protection could not be verified; manual follow-up is required."
+		} else {
+			msg = "开仓单已受理，但随单保护未能核实；需要人工跟进。"
+		}
+	case "protection_unprotected":
+		if en {
+			msg = "The protection update left the position unprotected; the result is reported for immediate handling."
+		} else {
+			msg = "保护修改后仓位保护不足；结果已如实反馈，需要立即处理。"
+		}
+	case store.IntentStageNotSent:
+		if en {
+			msg = "The trade was not sent because the pre-send check failed."
+		} else {
+			msg = "提交前校验未通过，交易未发送。"
+		}
+	case store.IntentStageFailed:
+		if en {
+			msg = "The trade was not executed."
+		} else {
+			msg = "交易执行失败。"
+		}
+	default:
+		if en {
+			msg = "The trade is still being processed."
+		} else {
+			msg = "交易仍在处理中。"
+		}
+	}
+	if reason != "" {
+		if en {
+			msg += " Reason: " + reason
+		} else {
+			msg += " 原因：" + reason
+		}
+	}
+	if already {
+		if en {
+			msg = "This action was already processed. " + msg
+		} else {
+			msg = "该操作已处理：" + msg
+		}
+	}
+	return msg
 }
 
 var _ TradeProposalExecutor = (*manualTradeExecutor)(nil)
+var _ tradeProposalPrevalidator = (*manualTradeExecutor)(nil)
+var _ tradeProposalDispatcher = (*manualTradeExecutor)(nil)

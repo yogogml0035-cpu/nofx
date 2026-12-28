@@ -400,6 +400,40 @@ func uhta24CallExecuteTrade(t *testing.T, a *Agent, ctx context.Context, userID,
 		toolCall("call_uhta24_trade", "execute_trade", args))
 }
 
+func uhta24CreateProposal(t *testing.T, env *uhta24TestEnv, userID, args string) ActionProposal {
+	t.Helper()
+	raw := uhta24CallExecuteTrade(t, env.agent, uhta24TradeCtx(), userID, args)
+	var pending struct {
+		Status   string         `json:"status"`
+		Proposal ActionProposal `json:"proposal"`
+		Error    string         `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &pending), raw)
+	require.Equal(t, "pending_confirmation", pending.Status, "tool result was: %s", raw)
+	require.NotEmpty(t, pending.Proposal.ProposalID)
+	return pending.Proposal
+}
+
+func (e *uhta24TestEnv) createRunningTrader(t *testing.T, userID, traderID, exchangeID string, maxLeverage int, cross bool) {
+	t.Helper()
+	cfg := store.GetDefaultStrategyConfig("zh")
+	cfg.RiskControl.BTCETHMaxLeverage = maxLeverage
+	cfg.RiskControl.AltcoinMaxLeverage = maxLeverage
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	strategyID := "strategy-" + traderID
+	require.NoError(t, e.store.Strategy().Create(&store.Strategy{
+		ID: strategyID, UserID: userID, Name: "Strategy " + traderID, Config: string(raw),
+	}))
+	require.NoError(t, e.store.Trader().Create(&store.Trader{
+		ID: traderID, UserID: userID, Name: "Trader " + traderID,
+		AIModelID: "model-" + userID, ExchangeID: exchangeID, StrategyID: strategyID,
+		InitialBalance: 1000, ScanIntervalMinutes: 5,
+		DesiredState: store.TraderDesiredRunning, RuntimeStatus: store.TraderRuntimeRunning,
+		IsCrossMargin: cross, ShowInCompetition: true,
+	}))
+}
+
 // AC-01: an ambiguous account selection returns a clarification payload with
 // every usable account and creates zero proposals/orders. An explicit
 // exchange_id selects that account without consulting any running trader.
@@ -447,6 +481,70 @@ func TestUHTA24AC01AccountClarificationAndExplicitSelection(t *testing.T) {
 	bOpen, _, _, _, _, _ = exB.counts()
 	assert.Zero(t, aOpen)
 	assert.Zero(t, bOpen, "creating the confirmation card must not submit an order")
+}
+
+// AC-02: with an autonomous trader running on the same real account, the
+// manual trade still requires the persisted trade.execute card, executes once
+// through the intent boundary, uses the running trader's risk limits, and
+// leaves the trader's qualification untouched.
+func TestUHTA24AC02ManualTradeWithRunningTraderUsesIntentOnce(t *testing.T) {
+	env := newUHTA24TestEnv(t)
+	adapter := env.createExchange(t, "user-a", "ex-running", "333", 1000)
+	env.createRunningTrader(t, "user-a", "trader-running", "ex-running", 8, true)
+
+	proposal := uhta24CreateProposal(t, env, "user-a",
+		`{"action":"open_long","exchange_id":"ex-running","symbol":"BTCUSDT","quantity":0.01,"leverage":6,"stop_loss":0.9,"take_profit":1.2}`)
+	assert.Equal(t, ProposalActionTradeExecute, proposal.ActionKind)
+	row, err := env.store.ActionProposal().GetForUser(context.Background(), "user-a", proposal.ProposalID)
+	require.NoError(t, err)
+	var spec manualTradeSpec
+	require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &spec))
+	assert.Equal(t, "running_trader", spec.RiskSource)
+	assert.Equal(t, "trader-running", spec.RiskTraderID)
+
+	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err, "deterministic confirm must execute the manual trade")
+	assert.NotEmpty(t, res.OperationID)
+	assert.Equal(t, store.IntentStageSent, res.Stage)
+
+	open, closeLong, closeShort, _, _, _ := adapter.counts()
+	assert.Equal(t, 1, open, "the exchange open must be sent exactly once")
+	assert.Zero(t, closeLong+closeShort)
+	adapter.mu.Lock()
+	require.Len(t, adapter.openRequests, 1)
+	req := adapter.openRequests[0]
+	adapter.mu.Unlock()
+	assert.Equal(t, types.OrderTextManual, req.OrderText)
+	assert.Equal(t, 6, req.Leverage)
+	assert.Equal(t, 1, adapter.verifyCalls)
+
+	exRow, err := env.store.Exchange().GetByID("user-a", "ex-running")
+	require.NoError(t, err)
+	intent, err := env.store.ExecutionIntent().GetByAccountAction(exRow.AccountKey, res.OperationID)
+	require.NoError(t, err)
+	require.NotNil(t, intent)
+	assert.Equal(t, res.OperationID, intent.ID)
+	assert.Equal(t, res.OperationID, intent.ActionID)
+	assert.Equal(t, store.IntentCauseAssistantTrade, intent.Cause)
+	assert.Equal(t, store.IntentAuthUserConfirmed, intent.AuthorizationMode)
+	assert.Equal(t, store.IntentStageSent, intent.Stage)
+	assert.Equal(t, "open-long-1", intent.ExchangeOrderID)
+
+	again, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
+	require.NoError(t, err)
+	assert.True(t, again.AlreadyProcessed)
+	assert.Equal(t, res.OperationID, again.OperationID)
+	open, _, _, _, _, _ = adapter.counts()
+	assert.Equal(t, 1, open, "a repeated confirm must not resend")
+
+	tr, err := env.store.Trader().GetByID("trader-running")
+	require.NoError(t, err)
+	assert.Equal(t, store.TraderDesiredRunning, tr.DesiredState)
+	assert.Equal(t, store.TraderRuntimeRunning, tr.RuntimeStatus)
+	assert.True(t, tr.IsRunning)
+	traders, err := env.store.Trader().List("user-a")
+	require.NoError(t, err)
+	assert.Len(t, traders, 1, "manual trading must not create another trader")
 }
 
 func jsonUnmarshalString(raw string, target any) error {
