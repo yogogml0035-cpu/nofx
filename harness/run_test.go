@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -327,6 +330,49 @@ func TestRunTaskRecordsTruncationWithoutSuccess(t *testing.T) {
 	require.Len(t, terminals, 1)
 	assert.Equal(t, "truncated:length", terminals[0]["reason"])
 	assert.Equal(t, true, eventPayloads(t, st, "usage")[0]["truncated"])
+}
+
+// A Responses completed envelope with status incomplete is a content filter,
+// not a reply. The task must not commit completed, and the cause must reach
+// the event stream.
+func TestRunTaskDoesNotRecordAContentFilteredResponseAsCompleted(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"partial\"}\n\n"+
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_filtered\",\"status\":\"incomplete\","+
+			"\"incomplete_details\":{\"reason\":\"content_filter\"},\"output\":[],"+
+			"\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	caller, err := NewMCPModelCaller(Credential{
+		Provider: mcp.ProviderOpenAI, Model: "gpt-test", BaseURL: srv.URL + "/v1", APIKey: "test-key",
+		Protocol: mcp.APIProtocolOpenAIResponses, ExpiresAt: time.Now().Add(time.Hour),
+	}, mcp.WithMaxTokens(testBudget().MaxTotalTokens), mcp.WithMaxOutputTokens(testBudget().MaxTotalTokens),
+		mcp.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	_, err = svc.Accept(context.Background(), acceptRequest("task-1", "digest-a"))
+	require.NoError(t, err)
+
+	require.NoError(t, svc.RunTask(context.Background(), "task-1", 1, TaskRunConfig{
+		Messages: []mcp.Message{mcp.NewUserMessage("hi")},
+	}))
+
+	task, err := st.GetTask(context.Background(), "task-1")
+	require.NoError(t, err)
+	assert.Contains(t, []TaskStatus{TaskFailed, TaskInterrupted}, task.TerminalState)
+	terminals := eventPayloads(t, st, EventTerminal)
+	require.Len(t, terminals, 1)
+	assert.Equal(t, string(task.TerminalState), terminals[0]["state"])
+	unknown := eventPayloads(t, st, EventStepUnknown)
+	require.NotEmpty(t, unknown, "the cause must reach the event stream")
+	assert.Contains(t, unknown[0]["reason"], "content_filter")
+	t.Logf("terminal=%s reason=%q step_unknown=%q", terminals[0]["state"], terminals[0]["reason"], unknown[0]["reason"])
 }
 
 func TestRunTaskDoesNotRetryAfterAStreamParseFailure(t *testing.T) {

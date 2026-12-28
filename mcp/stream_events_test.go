@@ -269,3 +269,22 @@ func TestResponsesCompletedWithMaxOutputTokensIsTruncated(t *testing.T) {
 	require.NotNil(t, resp.Usage)
 	assert.Equal(t, 5, resp.Usage.TotalTokens)
 }
+
+func TestResponsesCompletedWithAnotherIncompleteReasonIsAnError(t *testing.T) {
+	srv := sseServer(t,
+		responsesSSEEvent(t, map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "delta": "partial"})+
+			responsesSSEEvent(t, map[string]any{"type": "response.completed", "response": map[string]any{
+				"id":                 "resp_filtered",
+				"status":             "incomplete",
+				"incomplete_details": map[string]any{"reason": "content_filter"},
+				"usage":              map[string]any{"input_tokens": 2, "output_tokens": 3, "total_tokens": 5},
+			}}))
+	client := newResponsesTestClient(t, srv.URL+"/v1", WithHTTPClient(srv.Client()))
+
+	resp, err := client.CallWithRequestStreamEvents(context.Background(), &Request{
+		Model: "gpt-test", Messages: []Message{NewUserMessage("hi")},
+	}, nil, nil)
+	require.Error(t, err, "a content filter is not a successful terminal")
+	assert.Nil(t, resp)
+	assert.Contains(t, err.Error(), "content_filter")
+}
