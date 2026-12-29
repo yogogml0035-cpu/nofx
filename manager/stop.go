@@ -151,6 +151,7 @@ func (tm *TraderManager) StopTrader(st *store.Store, userID, traderID string, re
 		// AC-03/AC-16: the stopped trader keeps reconciliation, protection
 		// checks and the authorized emergency close, and never runs a decision.
 		tm.StartStopKeeper(st, userID, traderID)
+		op = tm.cancelGridAfterStop(st, userID, traderID, row, op)
 		return op, nil
 	}
 
@@ -179,6 +180,73 @@ func (tm *TraderManager) StopTrader(st *store.Store, userID, traderID string, re
 	}
 	logger.Errorf("⛔ Stop %s (operation %s) not confirmed: %v", traderID, op.ID, txErr)
 	return op, fmt.Errorf("%w: %v", ErrStopDBUnconfirmed, txErr)
+}
+
+func (tm *TraderManager) cancelGridAfterStop(st *store.Store, userID, traderID string, row *store.Trader, op *store.StopOperation) *store.StopOperation {
+	if st == nil || row == nil || op == nil {
+		return op
+	}
+	var strat *store.Strategy
+	if row.StrategyID != "" {
+		if s, err := st.Strategy().Get(userID, row.StrategyID); err == nil {
+			strat = s
+		}
+	}
+	var ex *store.Exchange
+	if row.ExchangeID != "" {
+		if e, err := st.Exchange().GetByID(userID, row.ExchangeID); err == nil {
+			ex = e
+		}
+	}
+	at, _ := tm.GetTrader(traderID)
+	isGrid := store.IsGridStrategy(strat) || (at != nil && at.IsGridStrategy())
+	if !isGrid {
+		return op
+	}
+	if at != nil && at.IsGridStrategy() {
+		var cancelAdapter trader.Trader
+		tm.mu.RLock()
+		factory := tm.adapterFactory
+		tm.mu.RUnlock()
+		if factory != nil && ex != nil && ex.Enabled {
+			built, err := factory(ex, userID)
+			if err != nil {
+				logger.Warnf("⚠️ Stop %s: cannot build ungated grid cancel adapter: %v", traderID, err)
+				scope := at.GridStopScope()
+				for i := range scope.CancelItems {
+					scope.CancelItems[i].Status = store.GridCancelStatusPending
+					scope.CancelItems[i].Reason = "cannot build stop cancel adapter: " + err.Error()
+				}
+				_ = st.Grid().UpdateStopOperationCancelItems(op.ID, scope.CancelItems)
+				if updated, readErr := st.StopOperation().Get(op.ID); readErr == nil && updated != nil {
+					return updated
+				}
+				return op
+			}
+			cancelAdapter = built
+		}
+		if _, cancelErr := at.CancelGridForStopWithTrader(op.ID, cancelAdapter); cancelErr != nil {
+			logger.Warnf("⚠️ Stop %s: grid cancel completed with non-final items (operation %s): %v", traderID, op.ID, cancelErr)
+		}
+		if updated, readErr := st.StopOperation().Get(op.ID); readErr == nil && updated != nil {
+			return updated
+		}
+		return op
+	}
+	scope := store.BuildGridStopScope(st, &store.TraderFullConfig{Trader: row, Exchange: ex, Strategy: strat})
+	for i := range scope.CancelItems {
+		if scope.CancelItems[i].Reason == "" {
+			scope.CancelItems[i].Reason = "trader instance is not loaded; grid cancel pending"
+		}
+	}
+	if err := st.Grid().UpdateStopOperationCancelItems(op.ID, scope.CancelItems); err != nil {
+		logger.Warnf("⚠️ Stop %s: cannot record pending grid cancel items (operation %s): %v", traderID, op.ID, err)
+		return op
+	}
+	if updated, readErr := st.StopOperation().Get(op.ID); readErr == nil && updated != nil {
+		return updated
+	}
+	return op
 }
 
 func (tm *TraderManager) ownedTraderRow(st *store.Store, userID, traderID string) (*store.Trader, error) {

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -497,4 +499,54 @@ func TestCreateAndUpdateTraderIgnoreLegacyShowInCompetition(t *testing.T) {
 	var cfg map[string]any
 	require.NoError(t, json.Unmarshal(wCfg.Body.Bytes(), &cfg))
 	assert.NotContains(t, cfg, "show_in_competition")
+}
+
+func TestWorkspaceSummaryEmptyUserPostgres(t *testing.T) {
+	host := os.Getenv("NOFX_TEST_PG_HOST")
+	if host == "" {
+		t.Skip("NOFX_TEST_PG_HOST not set; PostgreSQL empty-user summary test skipped")
+	}
+	gin.SetMode(gin.TestMode)
+	origSecret := append([]byte(nil), auth.JWTSecret...)
+	auth.SetJWTSecret("workspace-test-secret-key-0123456789")
+	t.Cleanup(func() { auth.JWTSecret = origSecret })
+
+	port, _ := strconv.Atoi(os.Getenv("NOFX_TEST_PG_PORT"))
+	st, err := store.NewWithConfig(store.DBConfig{
+		Type: store.DBTypePostgres, Host: host, Port: port,
+		User: os.Getenv("NOFX_TEST_PG_USER"), Password: os.Getenv("NOFX_TEST_PG_PASSWORD"),
+		DBName: os.Getenv("NOFX_TEST_PG_DB"), SSLMode: "disable",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := NewServer(manager.NewTraderManager(), st, nil, 0)
+	token, err := auth.GenerateJWT("empty-user-pg-bridge", "empty@example.com")
+	require.NoError(t, err)
+
+	w := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary", token, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+func TestCreateTraderSameSecondNoCollision(t *testing.T) {
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+	stubExchangeProbe(t, &apiBalanceStub{balance: map[string]interface{}{
+		types.BalanceKeyPrincipal: 500.0,
+	}})
+
+	body1 := `{"name":"Same Sec A","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-user-a"}`
+	body2 := `{"name":"Same Sec B","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-user-a"}`
+	w1 := performWorkspaceRequest(srv, http.MethodPost, "/api/traders", tokenA, body1)
+	w2 := performWorkspaceRequest(srv, http.MethodPost, "/api/traders", tokenA, body2)
+	require.Equal(t, http.StatusCreated, w1.Code, w1.Body.String())
+	require.Equal(t, http.StatusCreated, w2.Code, w2.Body.String())
+
+	var c1, c2 struct {
+		TraderID string `json:"trader_id"`
+	}
+	require.NoError(t, json.Unmarshal(w1.Body.Bytes(), &c1))
+	require.NoError(t, json.Unmarshal(w2.Body.Bytes(), &c2))
+	require.NotEmpty(t, c1.TraderID)
+	require.NotEmpty(t, c2.TraderID)
+	assert.NotEqual(t, c1.TraderID, c2.TraderID)
 }

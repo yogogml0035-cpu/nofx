@@ -200,19 +200,30 @@ func (s *WorkspaceQueryStore) AccountKeysForUser(userID string, traderIDs, excha
 
 	read := func(table, keyColumn, traderColumn, exchangeColumn string) error {
 		query := s.db.Table(table).Where(keyColumn + " <> ''")
-		if traderColumn != "" && len(traderIDs) > 0 {
+		switch {
+		case traderColumn != "" && exchangeColumn != "":
+			switch {
+			case len(traderIDs) > 0 && len(exchangeIDs) > 0:
+				query = query.Where("("+traderColumn+" IN ? OR "+exchangeColumn+" IN ?)", traderIDs, exchangeIDs)
+			case len(traderIDs) > 0:
+				query = query.Where(traderColumn+" IN ?", traderIDs)
+			case len(exchangeIDs) > 0:
+				query = query.Where(exchangeColumn+" IN ?", exchangeIDs)
+			default:
+				return nil
+			}
+		case traderColumn != "":
+			if len(traderIDs) == 0 {
+				return nil
+			}
 			query = query.Where(traderColumn+" IN ?", traderIDs)
-		} else if traderColumn != "" {
-			query = query.Where("1 = 0")
-		}
-		if exchangeColumn != "" && len(exchangeIDs) > 0 {
+		case exchangeColumn != "":
+			if len(exchangeIDs) == 0 {
+				return nil
+			}
 			query = query.Where(exchangeColumn+" IN ?", exchangeIDs)
-		} else if exchangeColumn != "" {
-			query = query.Where("1 = 0")
-		}
-		if traderColumn != "" && exchangeColumn != "" {
-			query = s.db.Table(table).Where(keyColumn+" <> ''").
-				Where("("+traderColumn+" IN ? OR "+exchangeColumn+" IN ?)", nonEmptyOrNever(traderIDs), nonEmptyOrNever(exchangeIDs))
+		default:
+			return nil
 		}
 		var values []string
 		if err := query.Distinct().Pluck(keyColumn, &values).Error; err != nil {
@@ -238,13 +249,6 @@ func (s *WorkspaceQueryStore) AccountKeysForUser(userID string, traderIDs, excha
 	}
 	sort.Strings(keys)
 	return keys, nil
-}
-
-func nonEmptyOrNever(values []string) []string {
-	if len(values) == 0 {
-		return []string{"\x00"}
-	}
-	return values
 }
 
 // OpenPositionSources loads the bounded local rows used to project current

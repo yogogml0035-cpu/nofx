@@ -524,7 +524,7 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 	if len(exchangeIDShort) > 8 {
 		exchangeIDShort = exchangeIDShort[:8]
 	}
-	traderID := fmt.Sprintf("%s_%s_%d", exchangeIDShort, req.AIModelID, time.Now().Unix())
+	traderID := fmt.Sprintf("%s_%s_%s", exchangeIDShort, req.AIModelID, uuid.NewString())
 
 	// Set default values
 	isCrossMargin := true // Default to cross margin mode
@@ -2377,7 +2377,8 @@ func stopOperationResponse(op *store.StopOperation) gin.H {
 // handleStopContext returns the shared pre-stop explanation (A4b/A4c, AC-04):
 // in-flight orders may still fill, the already authorized emergency close may
 // still fire, positions and protection stay, and cancelling changes nothing.
-// Grid cancel scope is left to ticket 23 and stays null here. Read-only.
+// Non-grid traders return grid_cancel_scope=null; grid traders return their
+// typed active-grid cancel scope. Read-only.
 func (s *Server) handleStopContext(c *gin.Context) {
 	userID := c.GetString("user_id")
 	traderID := c.Param("id")
@@ -2386,12 +2387,23 @@ func (s *Server) handleStopContext(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Trader does not exist or no access permission"})
 		return
 	}
+	var ex *store.Exchange
 	accountKey := ""
-	if ex, exErr := s.store.Exchange().GetByID(userID, row.ExchangeID); exErr == nil && ex != nil {
-		accountKey = ex.AccountKey
+	if loadedEx, exErr := s.store.Exchange().GetByID(userID, row.ExchangeID); exErr == nil && loadedEx != nil {
+		ex = loadedEx
+		accountKey = loadedEx.AccountKey
 	} else if exErr != nil && !errors.Is(exErr, gorm.ErrRecordNotFound) {
 		SafeInternalError(c, "Read trader exchange", exErr)
 		return
+	}
+	var strat *store.Strategy
+	if row.StrategyID != "" {
+		if loadedStrat, sErr := s.store.Strategy().Get(userID, row.StrategyID); sErr == nil {
+			strat = loadedStrat
+		} else if !errors.Is(sErr, gorm.ErrRecordNotFound) {
+			SafeInternalError(c, "Read trader strategy", sErr)
+			return
+		}
 	}
 	report, err := s.store.Trader().Responsibilities(traderID, s.stopPendingMarkCount(userID, traderID, accountKey))
 	if err != nil {
@@ -2405,13 +2417,27 @@ func (s *Server) handleStopContext(c *gin.Context) {
 			"description": "If an own position loses its verified stop loss, the protection monitor may close that position.",
 		})
 	}
+	var gridScope *store.GridStopScope
+	fullCfg := &store.TraderFullConfig{Trader: row, Exchange: ex, Strategy: strat}
+	if at, getErr := s.traderManager.GetTrader(traderID); getErr == nil && at != nil && at.IsGridStrategy() {
+		scope := at.GridStopScope()
+		if scope.GridID == "" {
+			fb := store.BuildGridStopScope(s.store, fullCfg)
+			fb.CapabilityReasons = append([]string(nil), scope.CapabilityReasons...)
+			scope = fb
+		}
+		gridScope = &scope
+	} else if store.IsGridStrategy(strat) {
+		scope := store.BuildGridStopScope(s.store, fullCfg)
+		gridScope = &scope
+	}
 	response := gin.H{
 		"trader_id": traderID, "operation_id": uuid.NewString(),
 		"in_flight_may_fill": true, "in_flight_warning": kernel.InFlightOrderStopWarning(requestLanguage(c)),
-		"emergency_actions":  emergency,
-		"positions_retained": true, "protection_retained": true,
-		// Grid cancel scope (ticket 23) is not built here; nil means no cancels.
-		"grid_cancel_scope":      nil,
+		"emergency_actions":      emergency,
+		"positions_retained":     true,
+		"protection_retained":    true,
+		"grid_cancel_scope":      gridScope,
 		"cancel_changes_nothing": true,
 	}
 	addTraderRuntimeState(response, row)

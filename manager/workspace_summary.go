@@ -394,14 +394,14 @@ func loadWorkspaceReadModel(st *store.Store, userID string, window WorkspaceWind
 	}
 	var manualIndependent, manualOnly, unattributed []store.ContributionSnapshot
 	for _, accountKey := range accountKeys {
-		summary, err := st.Contribution().Recalculate(store.ContributionRecalcRequest{
+		summary, err := st.Contribution().CalculateReadOnly(store.ContributionRecalcRequest{
 			ContributionQuery: store.ContributionQuery{
 				AccountKey: accountKey, FromMs: fromMs, ToMs: toMs,
 			},
 			NowMs: toMs,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("recalculate workspace contribution for account %s: %w", accountKey, err)
+			return nil, fmt.Errorf("calculate workspace contribution for account %s: %w", accountKey, err)
 		}
 		model.accountGaps = workspaceMergeGaps(model.accountGaps, summary.Gaps)
 		model.accountConservation = append(model.accountConservation, summary.Conservation...)

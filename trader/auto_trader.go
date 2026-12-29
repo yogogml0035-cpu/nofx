@@ -401,6 +401,7 @@ type AutoTrader struct {
 	highPriorityCooldown          time.Duration
 	lastBalanceSyncTime           time.Time
 	userID                        string     // User ID
+	gridStateMu                   sync.RWMutex
 	gridState                     *GridState // Grid trading state (only used when StrategyType == "grid_trading")
 	consecutiveAIFailures         int        // Consecutive AI call failures
 	safeMode                      bool       // Safe mode: no new positions, protect existing ones

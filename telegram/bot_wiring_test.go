@@ -1,0 +1,111 @@
+package telegram
+
+import (
+	"context"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	nofxiagent "nofx/agent"
+	"nofx/config"
+	"nofx/manager"
+	"nofx/mcp"
+	"nofx/store"
+	tgagent "nofx/telegram/agent"
+)
+
+type spyManualTradeExecutor struct {
+	calls atomic.Int64
+}
+
+func (s *spyManualTradeExecutor) ExecuteManualTrade(_ context.Context, _, _, _ string, spec tgagent.ManualTradeSpec) (map[string]any, error) {
+	s.calls.Add(1)
+	return map[string]any{"status": "submitted", "symbol": spec.Symbol, "stage": "sent"}, nil
+}
+
+func TestWithManualTradeExecutorWiring(t *testing.T) {
+	assert.Nil(t, NewAgentManualTradeExecutor(nil), "nil agent must yield nil executor instead of panicking")
+
+	st, err := store.New(filepath.Join(t.TempDir(), "tg-wiring.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	cfg := &botRuntimeConfig{}
+	WithManualTradeExecutor(nil)(cfg)
+	assert.Empty(t, cfg.managerOpts, "nil executor must not register an option")
+
+	coreAgent := nofxiagent.New(manager.NewTraderManager(), st, nofxiagent.DefaultConfig(), slog.Default())
+	adapted := NewAgentManualTradeExecutor(coreAgent)
+	require.NotNil(t, adapted)
+	WithManualTradeExecutor(adapted)(cfg)
+	assert.Len(t, cfg.managerOpts, 1, "non-nil agent executor must be registered on botRuntimeConfig")
+
+	// Prove WithManualTradeExecutor passed into runBotLoop actually reaches the agent manager.
+	require.NoError(t, st.GormDB().Create(&store.User{
+		ID: "user-w", Email: "w@example.com", PasswordHash: "x",
+	}).Error)
+	require.NoError(t, st.AIModel().Create("user-w", "mw", "DS", "deepseek", true, "sk-wire", ""))
+	require.NoError(t, st.GormDB().Create(&store.Exchange{
+		ID: "ex-w", UserID: "user-w", Name: "Gate", AccountName: "Gate",
+		Type: "cex", ExchangeType: "gate", Enabled: true, AccountKey: "acct-w",
+		APIKey: "0123456789abcdef0123456789abcdef", SecretKey: "0123456789abcdef0123456789abcdef",
+	}).Error)
+	require.NoError(t, st.TelegramConfig().Save("tok-w", ""))
+	require.NoError(t, st.TelegramConfig().SetLanguage("zh"))
+
+	spy := &spyManualTradeExecutor{}
+	fake := newFakeBotClient()
+	llm := &scriptedBotLLM{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runBotLoop(context.Background(), fake, &config.Config{APIServerPort: 0}, st,
+			WithManualTradeExecutor(spy),
+			func(rc *botRuntimeConfig) {
+				rc.asyncUpdates = false
+				rc.llmFactory = func(_ *store.Store, _ string) mcp.AIClient { return llm }
+				rc.managerOpts = append(rc.managerOpts,
+					tgagent.WithPermissionProvider(func(_ string, _ int64, _ string) (bool, string) { return true, "" }),
+					tgagent.WithEquityFetcher(func(_ context.Context, _ string, _ *store.Exchange, _ string) (float64, float64, float64, error) {
+						return 1000, 1000, 100000, nil
+					}),
+				)
+			},
+		)
+	}()
+
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 77}, From: &tgbotapi.User{UserName: "wire"}, Text: "/start"}}
+	require.Eventually(t, func() bool {
+		return len(fake.snapshot()) >= 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	llm.set(botToolCall("t1", "draft_manual_trade", `{"action":"open_long","symbol":"BTCUSDT","exchange_id":"ex-w","notional_usd":100,"stop_loss":90000,"take_profit":105000}`),
+		&mcp.LLMResponse{Content: "已起草"})
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 77}, Text: "手动开多"}}
+	var card recordedSend
+	require.Eventually(t, func() bool {
+		for _, s := range fake.snapshot() {
+			if s.Kind == "message" && len(s.Buttons) == 2 && strings.Contains(s.Text, "BTCUSDT") {
+				card = s
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+
+	fake.updates <- tgbotapi.Update{CallbackQuery: &tgbotapi.CallbackQuery{
+		ID: "cb-trade-ok", Data: *card.Buttons[0].CallbackData,
+		Message: &tgbotapi.Message{MessageID: card.MessageID, Chat: &tgbotapi.Chat{ID: 77}},
+	}}
+	require.Eventually(t, func() bool { return spy.calls.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
+
+	close(fake.updates)
+	<-done
+}

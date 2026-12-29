@@ -56,9 +56,60 @@ type botRuntimeConfig struct {
 	maxPolls          int
 }
 
+// WithManualTradeExecutor wires a host ManualTradeExecutor into the Telegram
+// agent managers created by Start / runBotLoop.
+func WithManualTradeExecutor(exec agent.ManualTradeExecutor) BotOption {
+	return func(rc *botRuntimeConfig) {
+		if exec != nil {
+			rc.managerOpts = append(rc.managerOpts, agent.WithManualTradeExecutor(exec))
+		}
+	}
+}
+
+type agentManualTradeExecutor struct {
+	agent *nofxiagent.Agent
+}
+
+// NewAgentManualTradeExecutor adapts *nofxiagent.Agent to Telegram's
+// ManualTradeExecutor interface. It returns nil when a is nil so callers fail
+// honestly instead of panicking.
+func NewAgentManualTradeExecutor(a *nofxiagent.Agent) agent.ManualTradeExecutor {
+	if a == nil {
+		return nil
+	}
+	return &agentManualTradeExecutor{agent: a}
+}
+
+func (e *agentManualTradeExecutor) ExecuteManualTrade(
+	ctx context.Context,
+	userID, proposalID, option string,
+	spec agent.ManualTradeSpec,
+) (map[string]any, error) {
+	if e == nil || e.agent == nil {
+		return nil, agent.ErrTradeExecutorUnavailable
+	}
+	return e.agent.ExecuteExternalManualTrade(ctx, userID, proposalID, option, nofxiagent.ExternalManualTradeRequest{
+		ExchangeID:        spec.ExchangeID,
+		AccountKey:        spec.AccountKey,
+		Action:            spec.Action,
+		Symbol:            spec.Symbol,
+		Quantity:          spec.Quantity,
+		NotionalUSD:       spec.NotionalUSD,
+		ClosePercent:      spec.ClosePercent,
+		Leverage:          spec.Leverage,
+		StopLoss:          spec.StopLoss,
+		TakeProfit:        spec.TakeProfit,
+		EquityAtProposal:  spec.EquityAtProposal,
+		AvailableBalance:  spec.AvailableBalance,
+		ReferencePrice:    spec.ReferencePrice,
+		EstimatedNotional: spec.EstimatedNotional,
+		RequiresLarge:     spec.RequiresLarge,
+	})
+}
+
 // Start initializes and runs the Telegram bot in a blocking supervisor loop.
 // Supports hot-reload via reloadCh. Must be called as a goroutine from main.go.
-func Start(cfg *config.Config, st *store.Store, reloadCh <-chan struct{}) {
+func Start(cfg *config.Config, st *store.Store, reloadCh <-chan struct{}, opts ...BotOption) {
 	for {
 		token := resolveToken(cfg, st)
 		if token == "" {
@@ -67,7 +118,7 @@ func Start(cfg *config.Config, st *store.Store, reloadCh <-chan struct{}) {
 			continue
 		}
 
-		stopped := runBot(token, cfg, st)
+		stopped := runBot(token, cfg, st, opts...)
 		if !stopped {
 			return
 		}
@@ -85,16 +136,17 @@ func resolveToken(_ *config.Config, st *store.Store) string {
 	return ""
 }
 
-func runBot(token string, cfg *config.Config, st *store.Store) bool {
+func runBot(token string, cfg *config.Config, st *store.Store, opts ...BotOption) bool {
 	bot, err := tgbotapi.NewBotAPI(token)
 	if err != nil {
 		logger.Errorf("Telegram bot failed to start: %v", err)
 		return false
 	}
 	logger.Infof("Telegram bot @%s started", bot.Self.UserName)
-	return runBotLoop(context.Background(), &tgAPIClient{bot: bot}, cfg, st, func(rc *botRuntimeConfig) {
+	allOpts := append([]BotOption{func(rc *botRuntimeConfig) {
 		rc.asyncUpdates = true
-	})
+	}}, opts...)
+	return runBotLoop(context.Background(), &tgAPIClient{bot: bot}, cfg, st, allOpts...)
 }
 
 func runBotLoop(ctx context.Context, bot BotClient, cfg *config.Config, st *store.Store, opts ...BotOption) bool {

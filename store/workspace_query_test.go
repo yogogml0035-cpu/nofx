@@ -156,3 +156,63 @@ func TestWorkspaceQueryMigrationAndViewPostgres(t *testing.T) {
 	t.Logf("PG workspace query migration hit counts: indexes=%d views=1 latest_rows=%d latest_revision=%d zero_skip=0",
 		len(workspaceQueryIndexNames), secondConnectionRows, latestRevision)
 }
+
+func assertAccountKeysForEmptyAndPartialScopes(t *testing.T, st *Store) {
+	t.Helper()
+	keys, err := st.WorkspaceQuery().AccountKeysForUser("empty-user-no-rows", nil, nil)
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+
+	// Single-sided scopes must not hit PostgreSQL UTF-8 0x00 sentinel errors.
+	keys, err = st.WorkspaceQuery().AccountKeysForUser("empty-user-no-rows", []string{"t-none"}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+
+	keys, err = st.WorkspaceQuery().AccountKeysForUser("empty-user-no-rows", nil, []string{"ex-none"})
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+
+	keys, err = st.WorkspaceQuery().AccountKeysForUser("empty-user-no-rows", []string{"t-none"}, []string{"ex-none"})
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+
+	// Seed matching order/fill rows to verify both traderIDs-only and exchangeIDs-only branches.
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	tID, exID, acct := "t-partial-"+suffix, "ex-partial-"+suffix, "acct-partial-"+suffix
+	require.NoError(t, st.GormDB().Create(&TraderOrder{
+		TraderID: tID, ExchangeID: exID, ExchangeType: "gate",
+		ExchangeOrderID: "ord-" + suffix, Symbol: "BTCUSDT", Side: "BUY",
+		Type: "MARKET", OrderAction: "open_long", Status: "FILLED",
+		Quantity: 1, Price: 100, AccountKey: acct, CreatedAt: 1000, UpdatedAt: 1000,
+	}).Error)
+	keys, err = st.WorkspaceQuery().AccountKeysForUser("empty-user-no-rows", []string{tID}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{acct}, keys)
+
+	keys, err = st.WorkspaceQuery().AccountKeysForUser("empty-user-no-rows", nil, []string{exID})
+	require.NoError(t, err)
+	assert.Equal(t, []string{acct}, keys)
+}
+
+func TestWorkspaceQueryAccountKeysForEmptyUserSQLite(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "workspace-empty-user.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	assertAccountKeysForEmptyAndPartialScopes(t, st)
+}
+
+func TestWorkspaceQueryAccountKeysForEmptyUserPostgres(t *testing.T) {
+	host := os.Getenv("NOFX_TEST_PG_HOST")
+	if host == "" {
+		t.Skip("NOFX_TEST_PG_HOST not set; PostgreSQL empty-user account keys test skipped")
+	}
+	port, _ := strconv.Atoi(os.Getenv("NOFX_TEST_PG_PORT"))
+	st, err := NewWithConfig(DBConfig{
+		Type: DBTypePostgres, Host: host, Port: port,
+		User: os.Getenv("NOFX_TEST_PG_USER"), Password: os.Getenv("NOFX_TEST_PG_PASSWORD"),
+		DBName: os.Getenv("NOFX_TEST_PG_DB"), SSLMode: "disable",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	assertAccountKeysForEmptyAndPartialScopes(t, st)
+}
