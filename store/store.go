@@ -30,6 +30,7 @@ type Store struct {
 	order          *OrderStore
 	grid           *GridStore
 	accountExec    *AccountExecutionStore
+	recovery       *RecoveryStore
 	aiCharge       *AIChargeStore
 	aiUsage        *AIUsageStore
 	traderMemory   *TraderMemoryStore
@@ -176,6 +177,9 @@ func (s *Store) initTables() error {
 	}
 	if err := s.AccountExecution().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize account execution tables: %w", err)
+	}
+	if err := s.Recovery().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize recovery tables: %w", err)
 	}
 	if err := s.RunMigrations(); err != nil {
 		return fmt.Errorf("failed to run database migrations: %w", err)
@@ -427,6 +431,16 @@ func (s *Store) AICharge() *AIChargeStore {
 		s.aiCharge = NewAIChargeStore(s.gdb)
 	}
 	return s.aiCharge
+}
+
+// Recovery gets recovery state and conflict record storage.
+func (s *Store) Recovery() *RecoveryStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recovery == nil {
+		s.recovery = NewRecoveryStore(s.gdb)
+	}
+	return s.recovery
 }
 
 // TelegramConfig gets Telegram bot configuration storage

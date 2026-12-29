@@ -80,7 +80,17 @@ func IssueHarnessCredential(_ context.Context, req harness.CredentialRequest) (h
 	if binding == nil {
 		return harness.Credential{}, harness.ErrTaskNotFound
 	}
-	client := binding.trader.currentAIClient()
+	client, model, err := revalidateModelCredential(binding.trader, binding.modelRevision)
+	if err != nil {
+		return harness.Credential{}, err
+	}
+	if model != nil {
+		return harness.Credential{
+			Provider: model.Provider, Model: model.CustomModelName, BaseURL: model.CustomAPIURL,
+			APIKey: string(model.APIKey), Protocol: mcp.APIProtocol(model.APIProtocol),
+			ExpiresAt: time.Now().Add(10 * time.Minute),
+		}, nil
+	}
 	embedder, ok := client.(mcp.ClientEmbedder)
 	if !ok {
 		return harness.Credential{}, errors.New("trader model client has no base client")

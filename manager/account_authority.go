@@ -514,62 +514,49 @@ type restoreCandidate struct {
 	at  *trader.AutoTrader
 }
 
-// restoreDesiredRunning gives every trader that was flagged running a fresh
-// epoch before it runs again. Identities are re-proven first so the runners of
-// one real account are grouped correctly.
+// restoreDesiredRunning runs the fixed 6-step recovery sequence (AC-01) for
+// every trader flagged desired_state=running:
+// 1 lock_epoch -> 2 identity_verified -> 3 intent_and_version_loaded ->
+// 4 reconciled -> 5 protection_restored -> 6 ready.
 func (tm *TraderManager) restoreDesiredRunning(st *store.Store, candidates []restoreCandidate) {
-	keys := make([]string, len(candidates))
-	for i, candidate := range candidates {
-		keys[i] = tm.restoreIdentity(st, candidate)
-	}
 	restricted := make(map[string]bool)
-	for i, candidate := range candidates {
-		if keys[i] == "" {
+	for _, candidate := range candidates {
+		if candidate.cfg != nil && candidate.cfg.DesiredState == store.TraderDesiredStopped {
+			tm.ensureStoppedKeeperIfNeeded(st, candidate.cfg)
 			continue
 		}
-		if err := tm.restoreOne(st, candidate, keys[i], restricted); err != nil {
+		if err := tm.restoreOne(st, candidate, restricted); err != nil {
 			logger.Warnf("%s ⛔ auto-restore refused, trader left stopped: %v",
 				traderLogTag(candidate.cfg.ID, candidate.cfg.Name), err)
 		}
 	}
 }
 
-// restoreIdentity re-proves and binds the account of one flagged trader. It
-// returns "" when the trader cannot be restored.
-func (tm *TraderManager) restoreIdentity(st *store.Store, candidate restoreCandidate) string {
-	cfg := candidate.cfg
+// restoreOne executes the fixed recovery sequence for one trader. Write
+// authority stays deny-by-default until step 6 completes and confirms the
+// user still wants this trader running.
+func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate, restricted map[string]bool) error {
+	cfg, at := candidate.cfg, candidate.at
+	seq := NewRecoverySequence()
+
 	ex, err := st.Exchange().GetByID(cfg.UserID, cfg.ExchangeID)
 	if err != nil {
-		logger.Warnf("%s ⛔ auto-restore refused: %v", traderLogTag(cfg.ID, cfg.Name), err)
-		return ""
+		tm.recordRestrictedRecovery(st, cfg, "", nextRecoveryEpoch(st, cfg.ID, ""), ExecutionIdentityUnverified)
+		return fmt.Errorf("load exchange %s: %w", cfg.ExchangeID, err)
 	}
-	key, err := tm.VerifyAndBindAccount(context.Background(), st, ex, candidate.at.GetUnderlyingTrader())
-	if err != nil {
-		var execErr *ExecutionError
-		if errors.As(err, &execErr) && execErr.Code == ExecutionIdentityUnsupported {
-			// Without an identity capability the adapter can never be granted.
-			markTraderStoppedIfRunning(st, cfg, store.TraderStopReasonAccountIdentityUnsupported)
-		}
-		logger.Warnf("%s ⛔ auto-restore refused, trader left stopped: %v", traderLogTag(cfg.ID, cfg.Name), err)
-		return ""
+	previousKey := strings.TrimSpace(ex.AccountKey)
+	lockKey := previousKey
+	if lockKey == "" {
+		lockKey = unverifiedAccountKey(ex.ID)
 	}
-	return key
-}
 
-// restoreOne takes the account lock, checks the account state and either runs
-// the trader under a new epoch or leaves it stopped.
-func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate, key string, restricted map[string]bool) error {
-	cfg, at := candidate.cfg, candidate.at
-	if restricted[key] {
-		persistRestricted(st, cfg, key, RestrictedMultipleDesiredRunning)
-		return nil
-	}
 	tm.execMu.Lock()
 	defer tm.execMu.Unlock()
 
-	hold, err := acquireAccountLock(key)
+	// Step 1: lock account & allocate a monotonic recovery epoch fence (no write grant yet).
+	hold, err := acquireAccountLock(lockKey)
 	if err != nil {
-		logger.Errorf("⛔ account %s: execution lock unavailable, trader %s not restored: %v", key, cfg.ID, err)
+		logger.Errorf("⛔ account %s: execution lock unavailable, trader %s not restored: %v", lockKey, cfg.ID, err)
 		if errors.Is(err, accountlock.ErrBusy) {
 			return &ExecutionError{Code: ExecutionBusy, Err: err}
 		}
@@ -581,45 +568,178 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 			hold.release()
 		}
 	}()
-	if err := hold.checkEnvironmentOwner(); err != nil {
-		logger.Warnf("⛔ account %s: environment handoff required, trader %s not restored: %v", key, cfg.ID, err)
+	if previousKey != "" {
+		if err := hold.checkEnvironmentOwner(); err != nil {
+			logger.Warnf("⛔ account %s: environment handoff required, trader %s not restored: %v", previousKey, cfg.ID, err)
+			return err
+		}
+	}
+	epoch := nextRecoveryEpoch(st, cfg.ID, previousKey)
+	if err := seq.Advance(store.RecoveryPhaseLockEpoch); err != nil {
 		return err
 	}
-	// AC-08: an unconfirmed stop-pending mark for this account (or written
-	// under unverified-<exchangeID> before identity verification) blocks the
-	// restore. The old running flag is not trusted until a reliable intent
-	// confirms the stop; the mark stays for the next check.
+	_, _ = st.Recovery().AdvancePhase(cfg.ID, cfg.UserID, previousKey, epoch, store.RecoveryPhaseLockEpoch, store.RecoveryStatePatch{
+		DesiredState:       cfg.DesiredState,
+		RuntimeStatus:      store.TraderRuntimeRecovering,
+		RunStrategyID:      cfg.RunStrategyID,
+		RunStrategyVersion: cfg.RunStrategyVersion,
+	})
+
+	// Step 2: fresh signed identity re-verification before any write authority.
+	adapter := at.GetUnderlyingTrader()
+	key, err := tm.VerifyAndBindAccount(context.Background(), st, ex, adapter)
+	if err != nil {
+		reason := ExecutionIdentityUnverified
+		var execErr *ExecutionError
+		if errors.As(err, &execErr) {
+			reason = execErr.Code
+			if execErr.Code == ExecutionIdentityUnsupported {
+				markTraderStoppedIfRunning(st, cfg, store.TraderStopReasonAccountIdentityUnsupported)
+			}
+		}
+		if reason == ExecutionIdentityUnsupported {
+			markTraderStoppedIfRunning(st, cfg, store.TraderStopReasonAccountIdentityUnsupported)
+		}
+		tm.recordRestrictedRecovery(st, cfg, previousKey, epoch, reason)
+		return err
+	}
+	if lockKey != key {
+		hold.release()
+		hold, err = acquireAccountLock(key)
+		if err != nil {
+			logger.Errorf("⛔ account %s: execution lock unavailable, trader %s not restored: %v", key, cfg.ID, err)
+			if errors.Is(err, accountlock.ErrBusy) {
+				return &ExecutionError{Code: ExecutionBusy, Err: err}
+			}
+			return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+		}
+		if err := hold.checkEnvironmentOwner(); err != nil {
+			logger.Warnf("⛔ account %s: environment handoff required, trader %s not restored: %v", key, cfg.ID, err)
+			return err
+		}
+		if next := nextRecoveryEpoch(st, cfg.ID, key); next > epoch {
+			epoch = next
+			_, _ = st.Recovery().AdvancePhase(cfg.ID, cfg.UserID, key, epoch, store.RecoveryPhaseLockEpoch, store.RecoveryStatePatch{
+				DesiredState:       cfg.DesiredState,
+				RuntimeStatus:      store.TraderRuntimeRecovering,
+				RunStrategyID:      cfg.RunStrategyID,
+				RunStrategyVersion: cfg.RunStrategyVersion,
+			})
+		}
+	}
+	if previousKey != "" && previousKey != key {
+		// Identity changed: old grants are revoked by bindAccountKey; treat the
+		// new account separately and never carry history or start old batch.
+		_ = st.Trader().MarkRestricted(cfg.UserID, cfg.ID, RestrictedAccountIdentityChanged)
+		tm.recordRestrictedRecovery(st, cfg, key, epoch, RestrictedAccountIdentityChanged)
+		logger.Warnf("%s ⛔ account identity changed (%s -> %s); treated as a new account and left restricted",
+			traderLogTag(cfg.ID, cfg.Name), previousKey, key)
+		return nil
+	}
+	if err := seq.Advance(store.RecoveryPhaseIdentityVerified); err != nil {
+		return err
+	}
+	_, _ = st.Recovery().AdvancePhase(cfg.ID, cfg.UserID, key, epoch, store.RecoveryPhaseIdentityVerified, store.RecoveryStatePatch{
+		DesiredState:       cfg.DesiredState,
+		RuntimeStatus:      store.TraderRuntimeRecovering,
+		RunStrategyID:      cfg.RunStrategyID,
+		RunStrategyVersion: cfg.RunStrategyVersion,
+	})
+
+	// Step 3: re-read fresh desired state, binding, original running version, model auth and conflicts.
+	freshRow, err := st.Trader().GetByID(cfg.ID)
+	if err != nil {
+		return err
+	}
+	if freshRow == nil || freshRow.DesiredState != store.TraderDesiredRunning {
+		if freshRow != nil {
+			_, _ = st.Recovery().AdvancePhase(cfg.ID, cfg.UserID, key, epoch, store.RecoveryPhaseStoppedOnly, store.RecoveryStatePatch{
+				DesiredState:       store.TraderDesiredStopped,
+				RuntimeStatus:      store.TraderRuntimeStopped,
+				RunStrategyID:      freshRow.RunStrategyID,
+				RunStrategyVersion: freshRow.RunStrategyVersion,
+				Reason:             freshRow.Reason,
+				SetRestrictions:    true,
+			})
+			tm.ensureStoppedKeeperIfNeeded(st, freshRow)
+		}
+		return nil
+	}
+
 	checkKeys := []string{key}
-	if unverified := unverifiedAccountKey(cfg.ExchangeID); unverified != "" && unverified != key {
+	if unverified := unverifiedAccountKey(freshRow.ExchangeID); unverified != "" && unverified != key {
 		checkKeys = append(checkKeys, unverified)
 	}
 	for _, checkKey := range checkKeys {
 		if marks, markErr := st.StopPendingMarks(checkKey); markErr != nil {
-			hold.release()
 			return &ExecutionError{Code: ExecutionStateUnavailable, Err: markErr}
 		} else if len(marks) > 0 {
-			persistRestricted(st, cfg, key, RestrictedStopPendingUnconfirmed)
-			_ = st.AccountExecution().Audit(key, cfg.UserID, cfg.ID, 0, store.AccountAuditStopPending, "restore",
+			persistRestricted(st, freshRow, key, RestrictedStopPendingUnconfirmed)
+			tm.recordRestrictedRecovery(st, freshRow, key, epoch, RestrictedStopPendingUnconfirmed)
+			_ = st.AccountExecution().Audit(key, freshRow.UserID, freshRow.ID, 0, store.AccountAuditStopPending, "restore",
 				fmt.Sprintf("stop-pending mark %s (%s) for run batch %d is unconfirmed", marks[0].OperationID, checkKey, marks[0].RunID))
 			logger.Errorf("⛔ account %s: stop-pending mark %s (%s) for batch %d is unconfirmed; trader %s is not restored and new risk stays paused",
-				key, marks[0].OperationID, checkKey, marks[0].RunID, cfg.ID)
+				key, marks[0].OperationID, checkKey, marks[0].RunID, freshRow.ID)
 			return &ExecutionError{Code: ExecutionStateUnavailable, Err: fmt.Errorf("stop pending: operation %s not confirmed", marks[0].OperationID)}
 		}
 	}
-	adapter := at.GetUnderlyingTrader()
-	openPositions, err := checkAccountState(adapter)
-	if err != nil {
-		checked := time.Now().UTC()
-		_ = st.AccountExecution().Restrict(key, RestrictedStateCheckFailed, &checked, 0)
-		logger.Errorf("⛔ account %s: state check failed, trader %s not restored: %v", key, cfg.ID, err)
-		return &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
+
+	if freshRow.RunStrategyVersion <= 0 {
+		_ = st.Trader().MarkRestricted(freshRow.UserID, freshRow.ID, RestrictedStrategyVersionUnproven)
+		tm.recordRestrictedRecovery(st, freshRow, key, epoch, RestrictedStrategyVersionUnproven)
+		_, _ = st.Recovery().UpsertOpenConflict(&store.RecoveryConflict{
+			AccountKey:             key,
+			UserID:                 freshRow.UserID,
+			ConflictKind:           store.RecoveryConflictVersionUnverified,
+			Reason:                 RestrictedStrategyVersionUnproven,
+			Impact:                 freshRow.ID + ":new_risk",
+			AutonomousWritesPaused: true,
+			CandidateTraderIDs:     []string{freshRow.ID},
+		})
+		return nil
 	}
+	if _, snapErr := st.Strategy().RunSnapshot(freshRow.UserID, freshRow.RunStrategyID, freshRow.RunStrategyVersion); snapErr != nil {
+		_ = st.Trader().MarkRestricted(freshRow.UserID, freshRow.ID, RestrictedStrategyVersionUnproven)
+		tm.recordRestrictedRecovery(st, freshRow, key, epoch, RestrictedStrategyVersionUnproven)
+		_, _ = st.Recovery().UpsertOpenConflict(&store.RecoveryConflict{
+			AccountKey:             key,
+			UserID:                 freshRow.UserID,
+			ConflictKind:           store.RecoveryConflictVersionUnverified,
+			Reason:                 RestrictedStrategyVersionUnproven,
+			Impact:                 freshRow.ID + ":new_risk",
+			AutonomousWritesPaused: true,
+			CandidateTraderIDs:     []string{freshRow.ID},
+		})
+		return nil
+	}
+	adopted := at.AdoptedStrategy()
+	if adopted.Version != freshRow.RunStrategyVersion || (freshRow.RunStrategyID != "" && adopted.ID != freshRow.RunStrategyID) {
+		_ = st.Trader().MarkRestricted(freshRow.UserID, freshRow.ID, RestrictedStrategyVersionMismatch)
+		tm.recordRestrictedRecovery(st, freshRow, key, epoch, RestrictedStrategyVersionMismatch)
+		return nil
+	}
+
+	if modelReason, modelErr := verifyModelAuthorized(st, freshRow, at.ModelID(), at.ModelRevision()); modelErr != nil {
+		if modelReason == store.TraderStopReasonModelDisabled || modelReason == store.TraderStopReasonModelMissing {
+			markTraderStoppedIfRunning(st, freshRow, modelReason)
+		} else {
+			_ = st.Trader().MarkRestricted(freshRow.UserID, freshRow.ID, modelReason)
+		}
+		tm.recordRestrictedRecovery(st, freshRow, key, epoch, modelReason)
+		return modelErr
+	}
+
 	if current, err := st.AccountExecution().Get(key); err != nil {
 		return err
-	} else if current != nil && current.Status == store.AccountExecutionGranted && current.TraderID != cfg.ID && tm.isLive(current.TraderID) {
-		_ = st.AccountExecution().Audit(key, cfg.UserID, cfg.ID, 0, store.AccountAuditStartRejected, "restore",
+	} else if current != nil && current.Status == store.AccountExecutionGranted && current.TraderID != freshRow.ID && tm.isLive(current.TraderID) {
+		_ = st.AccountExecution().Audit(key, freshRow.UserID, freshRow.ID, 0, store.AccountAuditStartRejected, "restore",
 			"account busy: held by trader "+current.TraderID)
 		return &ExecutionError{Code: ExecutionBusy, Err: fmt.Errorf("held by trader %s", current.TraderID)}
+	}
+	if restricted[key] {
+		persistRestricted(st, freshRow, key, RestrictedMultipleDesiredRunning)
+		tm.recordRestrictedRecovery(st, freshRow, key, epoch, RestrictedMultipleDesiredRunning)
+		return nil
 	}
 	flagged, err := st.Trader().CountDesiredRunningByAccountKey(key)
 	if err != nil {
@@ -628,42 +748,234 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 	if flagged > 1 {
 		restricted[key] = true
 		checked := time.Now().UTC()
-		if err := st.AccountExecution().Restrict(key, RestrictedMultipleDesiredRunning, &checked, openPositions); err != nil {
+		openPos := 0
+		if count, posErr := checkAccountState(adapter); posErr == nil {
+			openPos = count
+		}
+		if err := st.AccountExecution().Restrict(key, RestrictedMultipleDesiredRunning, &checked, openPos); err != nil {
 			return err
 		}
-		persistRestricted(st, cfg, key, RestrictedMultipleDesiredRunning)
+		ownerCandidates, _ := desiredRunningTraderIDsOnAccount(st, freshRow.UserID, key)
+		if len(ownerCandidates) == 0 {
+			ownerCandidates = []string{freshRow.ID}
+		}
+		_, _ = st.Recovery().UpsertOpenConflict(&store.RecoveryConflict{
+			AccountKey:             key,
+			UserID:                 freshRow.UserID,
+			ConflictKind:           store.RecoveryConflictMultipleDesiredRunning,
+			Reason:                 RestrictedMultipleDesiredRunning,
+			Impact:                 key + ":new_risk",
+			AutonomousWritesPaused: true,
+			CandidateTraderIDs:     ownerCandidates,
+		})
+		for _, cid := range ownerCandidates {
+			if row, rErr := st.Trader().GetByID(cid); rErr == nil && row != nil {
+				persistRestricted(st, row, key, RestrictedMultipleDesiredRunning)
+				tm.recordRestrictedRecovery(st, row, key, nextRecoveryEpoch(st, row.ID, key), RestrictedMultipleDesiredRunning)
+			}
+		}
 		logger.Errorf("⛔ account %s: %d traders are flagged running; the account is restricted, nobody was started, new risk is paused", key, flagged)
 		return nil
 	}
-	grant, err := tm.grantUnderLock(st, cfg, key, openPositions)
+	if err := seq.Advance(store.RecoveryPhaseIntentAndVersionLoaded); err != nil {
+		return err
+	}
+	_, _ = st.Recovery().AdvancePhase(freshRow.ID, freshRow.UserID, key, epoch, store.RecoveryPhaseIntentAndVersionLoaded, store.RecoveryStatePatch{
+		DesiredState:       freshRow.DesiredState,
+		RuntimeStatus:      store.TraderRuntimeRecovering,
+		RunStrategyID:      freshRow.RunStrategyID,
+		RunStrategyVersion: freshRow.RunStrategyVersion,
+	})
+
+	// Step 4: reconcile unfinished protection replacements and pending intents before slow history sync.
+	reconcileHook, historySyncHook := tm.getRecoveryHooks()
+	unboundedPending := false
+	err = trader.RunRecoveryReconcileProtectionFirst(
+		context.Background(),
+		func(ctx context.Context) error {
+			posReader, hasPos := adapter.(trader.RecoveryPositionReader)
+			protReader, hasProt := adapter.(trader.RecoveryProtectionReader)
+			if hasPos && hasProt {
+				outcomes, replErr := trader.ReconcileProtectionReplacements(ctx, st, key, posReader, protReader, nil)
+				if replErr != nil {
+					return replErr
+				}
+				for _, out := range outcomes {
+					if out.Action == "unhandled_missing" || out.Action == "position_mismatch" {
+						unboundedPending = true
+					}
+				}
+			}
+			pending, pendErr := st.ExecutionIntent().ListPendingVerification(key)
+			if pendErr != nil {
+				return pendErr
+			}
+			for _, intent := range pending {
+				if !intent.RiskBounded {
+					unboundedPending = true
+					break
+				}
+			}
+			if reconcileHook != nil {
+				reconcileHook(freshRow.ID)
+			}
+			return nil
+		},
+		func(ctx context.Context) error {
+			if historySyncHook != nil {
+				return historySyncHook(ctx, freshRow.ID)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		checked := time.Now().UTC()
+		_ = st.AccountExecution().Restrict(key, RestrictedStateCheckFailed, &checked, 0)
+		persistRestricted(st, freshRow, key, RestrictedStateCheckFailed)
+		tm.recordRestrictedRecovery(st, freshRow, key, epoch, RestrictedStateCheckFailed)
+		return &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
+	}
+	if err := seq.Advance(store.RecoveryPhaseReconciled); err != nil {
+		return err
+	}
+	_, _ = st.Recovery().AdvancePhase(freshRow.ID, freshRow.UserID, key, epoch, store.RecoveryPhaseReconciled, store.RecoveryStatePatch{
+		DesiredState:       freshRow.DesiredState,
+		RuntimeStatus:      store.TraderRuntimeRecovering,
+		RunStrategyID:      freshRow.RunStrategyID,
+		RunStrategyVersion: freshRow.RunStrategyVersion,
+	})
+
+	// Check mid-recovery stop right after reconciliation before probing protection/granting.
+	latestRow, err := st.Trader().GetByID(freshRow.ID)
+	if err != nil {
+		return err
+	}
+	if latestRow == nil || latestRow.DesiredState != store.TraderDesiredRunning || latestRow.RunID != freshRow.RunID {
+		if latestRow != nil {
+			_, _ = st.Recovery().AdvancePhase(latestRow.ID, latestRow.UserID, key, epoch, store.RecoveryPhaseStoppedOnly, store.RecoveryStatePatch{
+				DesiredState:       store.TraderDesiredStopped,
+				RuntimeStatus:      store.TraderRuntimeStopped,
+				RunStrategyID:      latestRow.RunStrategyID,
+				RunStrategyVersion: latestRow.RunStrategyVersion,
+				Reason:             latestRow.Reason,
+				SetRestrictions:    true,
+			})
+			tm.ensureStoppedKeeperIfNeeded(st, latestRow)
+		}
+		logger.Infof("%s ⏹ user stop won mid-recovery; keeping stopped", traderLogTag(freshRow.ID, freshRow.Name))
+		return nil
+	}
+
+	if unboundedPending {
+		checked := time.Now().UTC()
+		_ = st.AccountExecution().Restrict(key, RestrictedPendingVerificationUnbound, &checked, 0)
+		persistRestricted(st, latestRow, key, RestrictedPendingVerificationUnbound)
+		tm.recordRestrictedRecovery(st, latestRow, key, epoch, RestrictedPendingVerificationUnbound)
+		return &ExecutionError{Code: ExecutionStateUnavailable, Err: errors.New("unbounded pending verification pauses new risk")}
+	}
+
+	// Step 5: verify live account state and protection readiness before granting decisions.
+	openPositions, err := checkAccountState(adapter)
+	if err != nil {
+		checked := time.Now().UTC()
+		_ = st.AccountExecution().Restrict(key, RestrictedStateCheckFailed, &checked, 0)
+		persistRestricted(st, latestRow, key, RestrictedStateCheckFailed)
+		tm.recordRestrictedRecovery(st, latestRow, key, epoch, RestrictedStateCheckFailed)
+		logger.Errorf("⛔ account %s: state check failed, trader %s not restored: %v", key, latestRow.ID, err)
+		return &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
+	}
+	if err := seq.Advance(store.RecoveryPhaseProtectionRestored); err != nil {
+		return err
+	}
+	_, _ = st.Recovery().AdvancePhase(latestRow.ID, latestRow.UserID, key, epoch, store.RecoveryPhaseProtectionRestored, store.RecoveryStatePatch{
+		DesiredState:       latestRow.DesiredState,
+		RuntimeStatus:      store.TraderRuntimeRecovering,
+		RunStrategyID:      latestRow.RunStrategyID,
+		RunStrategyVersion: latestRow.RunStrategyVersion,
+	})
+
+	// Step 6: final stop/mark/model check, then grant epoch and resume decisions.
+	finalRow, err := st.Trader().GetByID(latestRow.ID)
+	if err != nil {
+		return err
+	}
+	if finalRow == nil || finalRow.DesiredState != store.TraderDesiredRunning || finalRow.RunID != freshRow.RunID {
+		if finalRow != nil {
+			_, _ = st.Recovery().AdvancePhase(finalRow.ID, finalRow.UserID, key, epoch, store.RecoveryPhaseStoppedOnly, store.RecoveryStatePatch{
+				DesiredState:       store.TraderDesiredStopped,
+				RuntimeStatus:      store.TraderRuntimeStopped,
+				RunStrategyID:      finalRow.RunStrategyID,
+				RunStrategyVersion: finalRow.RunStrategyVersion,
+				Reason:             finalRow.Reason,
+				SetRestrictions:    true,
+			})
+			tm.ensureStoppedKeeperIfNeeded(st, finalRow)
+		}
+		return nil
+	}
+	for _, checkKey := range checkKeys {
+		if marks, markErr := st.StopPendingMarks(checkKey); markErr != nil {
+			return &ExecutionError{Code: ExecutionStateUnavailable, Err: markErr}
+		} else if len(marks) > 0 {
+			persistRestricted(st, finalRow, key, RestrictedStopPendingUnconfirmed)
+			tm.recordRestrictedRecovery(st, finalRow, key, epoch, RestrictedStopPendingUnconfirmed)
+			return &ExecutionError{Code: ExecutionStateUnavailable, Err: fmt.Errorf("stop pending: operation %s not confirmed", marks[0].OperationID)}
+		}
+	}
+	if modelReason, modelErr := verifyModelAuthorized(st, finalRow, at.ModelID(), at.ModelRevision()); modelErr != nil {
+		if modelReason == store.TraderStopReasonModelDisabled || modelReason == store.TraderStopReasonModelMissing {
+			markTraderStoppedIfRunning(st, finalRow, modelReason)
+		} else {
+			_ = st.Trader().MarkRestricted(finalRow.UserID, finalRow.ID, modelReason)
+		}
+		tm.recordRestrictedRecovery(st, finalRow, key, epoch, modelReason)
+		return modelErr
+	}
+	if current, err := st.AccountExecution().Get(key); err != nil {
+		return err
+	} else if current != nil && current.Status == store.AccountExecutionGranted && current.TraderID != finalRow.ID && tm.isLive(current.TraderID) {
+		_ = st.AccountExecution().Audit(key, finalRow.UserID, finalRow.ID, 0, store.AccountAuditStartRejected, "restore",
+			"account busy: held by trader "+current.TraderID)
+		return &ExecutionError{Code: ExecutionBusy, Err: fmt.Errorf("held by trader %s", current.TraderID)}
+	}
+	grant, err := tm.grantUnderLock(st, finalRow, key, openPositions)
 	if err != nil {
 		return err
 	}
 	authority := st.AccountExecution().Authority(grant)
-	// The batch is persisted before the loop runs. A failed persist hands the
-	// grant back, so a restored trader never runs without a recorded batch.
-	if err := st.Trader().MarkStarted(cfg.UserID, cfg.ID); err != nil {
+	if err := st.Trader().MarkStarted(finalRow.UserID, finalRow.ID); err != nil {
 		_ = authority.Revoke("restore_persist_failed")
 		return err
 	}
-	if restored, err := st.Trader().GetByID(cfg.ID); err == nil && restored != nil {
-		tm.clearConfirmedStopMarks(st, cfg.UserID, key, restored)
+	if restored, err := st.Trader().GetByID(finalRow.ID); err == nil && restored != nil {
+		tm.clearConfirmedStopMarks(st, finalRow.UserID, key, restored)
 	}
-	if err := hold.recordOwner(cfg.UserID, cfg.ID, grant.Epoch); err != nil {
+	if err := hold.recordOwner(finalRow.UserID, finalRow.ID, grant.Epoch); err != nil {
 		_ = authority.Revoke("environment_record_failed")
-		logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not restored: %v", key, cfg.ID, err)
+		logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not restored: %v", key, finalRow.ID, err)
 		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
 	}
-	if row, err := st.Trader().GetByID(cfg.ID); err == nil && row != nil {
+	if row, err := st.Trader().GetByID(finalRow.ID); err == nil && row != nil {
 		at.SetRunBatch(row.RunID)
 	}
 	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
 		bearer.SetExecutionAuthority(authority)
 	}
-	tm.setAuthority(cfg.ID, authority)
-	logger.Infof("%s 🔄 Auto-restored with account epoch %d", traderLogTag(cfg.ID, cfg.Name), grant.Epoch)
+	tm.setAuthority(finalRow.ID, authority)
+	if err := seq.Advance(store.RecoveryPhaseReady); err != nil {
+		_ = authority.Revoke("recovery_order_violation")
+		return err
+	}
+	_, _ = st.Recovery().AdvancePhase(finalRow.ID, finalRow.UserID, key, epoch, store.RecoveryPhaseReady, store.RecoveryStatePatch{
+		DesiredState:       store.TraderDesiredRunning,
+		RuntimeStatus:      store.TraderRuntimeRunning,
+		RunStrategyID:      finalRow.RunStrategyID,
+		RunStrategyVersion: finalRow.RunStrategyVersion,
+		SetRestrictions:    true,
+	})
+	logger.Infof("%s 🔄 Auto-restored with account epoch %d", traderLogTag(finalRow.ID, finalRow.Name), grant.Epoch)
 	keep = true
-	go tm.runGranted(st, cfg, at, authority)
+	go tm.runGranted(st, finalRow, at, authority)
 	return nil
 }
 

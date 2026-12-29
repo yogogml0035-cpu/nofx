@@ -226,7 +226,8 @@ type AutoTraderConfig struct {
 	// Trader identification
 	ID      string // Trader unique identifier (for log directory, etc.)
 	Name    string // Trader display name
-	AIModel string // AI model: "qwen" or "deepseek"
+	AIModel   string // AI model: "qwen" or "deepseek"
+	AIModelID string // Bound AIModel row ID for runtime authorization re-verification
 
 	// Trading platform selection
 	Exchange   string // Exchange type: "binance", "bybit", "okx", "bitget", "gate", "aster" or "lighter"
@@ -1057,10 +1058,12 @@ func (at *AutoTrader) requestStop() bool {
 	return true
 }
 
-// Stop stops the automatic trading and waits for the run/monitor goroutines.
+// Stop stops the automatic trading and waits for the run/monitor goroutines,
+// even when RequestStop already signalled the transition.
 func (at *AutoTrader) Stop() {
-	if at.requestStop() {
-		at.monitorWg.Wait() // Wait for monitoring goroutine to finish
+	stopped := at.requestStop()
+	at.monitorWg.Wait()
+	if stopped {
 		logger.Info("⏹ Automatic trading system stopped")
 	}
 	at.closeHarness()
@@ -1163,6 +1166,14 @@ func (at *AutoTrader) RunBatchID() int64 {
 		return 0
 	}
 	return at.runID.Load()
+}
+
+// ModelID returns the resolved AI model row ID this client was built from.
+func (at *AutoTrader) ModelID() string {
+	if at == nil {
+		return ""
+	}
+	return strings.TrimSpace(at.config.AIModelID)
 }
 
 // ModelRevision identifies the model row the current client was built from.
