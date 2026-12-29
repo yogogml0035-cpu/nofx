@@ -310,11 +310,32 @@ export interface ProposalAffectedTrader {
 }
 
 export interface ProposalOption {
-  key: 'confirm' | 'apply_shared' | 'fork_for_trader' | 'cancel' | string
+  key:
+    | 'confirm'
+    | 'confirm_large'
+    | 'apply_shared'
+    | 'fork_for_trader'
+    | 'cancel'
+    | string
   label: string
   description?: string
   style?: ProposalOptionStyle
   target_trader_id?: string
+}
+
+export interface ManualAccountChoice {
+  exchange_id: string
+  exchange: string
+  name: string
+  account_name: string
+  testnet: boolean
+}
+
+export interface ManualAccountClarification {
+  status: 'account_clarification_required'
+  requires_account_selection: boolean
+  message: string
+  accounts: ManualAccountChoice[]
 }
 
 export interface ActionProposal {
@@ -382,8 +403,19 @@ export interface MessageActionProposal extends ActionProposal {
   resolutionMessage?: string
   resolutionWarnings?: string[]
   resolvedOption?: string
+  operationId?: string
+  stage?: string
+  resultPayload?: ProposalExecutionResultPayload
+  stopOutcomeKind?: 'success' | 'warning' | 'error'
+  stopPolling?: boolean
+  stopTargetTraderId?: string
+  stopPollAttempts?: number
   errorMessage?: string
+  errorCode?: string
   alreadyResolved?: boolean
   alreadyProcessed?: boolean
   stale?: boolean
+  invalidated?: boolean
+  clearEpoch?: number
+  boundTargetTraderId?: string
 }

@@ -18,12 +18,15 @@ import { api } from '../../lib/api'
 import { isAgentApiError, isModelGateError } from '../../lib/api/agent'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import type { AgentMessage, AgentTaskState } from '../../types/agent'
+import { countGridCancelItems, formatStopResult } from '../trader/stopResult'
 import type {
   ActionProposal,
   AIModel,
   AskNofxiPayload,
   MessageActionProposal,
   ProposalOption,
+  StopCancelItem,
+  StopOperationStatus,
   WorkspaceFocusContext,
 } from '../../types'
 import {
@@ -43,6 +46,13 @@ export type ModelsState = 'loading' | 'error' | 'loaded'
 
 const SELECTED_MODEL_STORAGE_PREFIX = 'nofxi:selectedModel:'
 const DEFAULT_RECONNECT_DELAYS_MS = [200, 400, 800, 1600, 3200]
+const DEFAULT_STOP_POLL_DELAYS_MS = [2000, 4000, 6000, 8000, 10000, 12000]
+const STOP_OPERATION_STATUSES = new Set<string>([
+  'succeeded',
+  'failed',
+  'pending',
+  'severe',
+])
 const NON_RETRYABLE_SUBSCRIPTION_STATUSES = new Set([
   400, 401, 403, 404, 410, 413,
 ])
@@ -77,20 +87,188 @@ function lastBotMessageId(messages: AgentMessage[]): string | undefined {
   return undefined
 }
 
+function stampProposalMetadata(
+  proposal: ActionProposal | MessageActionProposal,
+  focusTraderId: string | undefined,
+  clearEpoch: number
+): MessageActionProposal {
+  const existing = proposal as MessageActionProposal
+  let boundTargetTraderId = existing.boundTargetTraderId
+  if (!boundTargetTraderId) {
+    const forkOpt = proposal.options.find(
+      (opt) => opt.key === 'fork_for_trader'
+    )
+    if (
+      forkOpt &&
+      !forkOpt.target_trader_id &&
+      proposal.affected_traders.length > 0
+    ) {
+      boundTargetTraderId =
+        focusTraderId &&
+        proposal.affected_traders.some((tr) => tr.trader_id === focusTraderId)
+          ? focusTraderId
+          : proposal.affected_traders[0].trader_id
+    }
+  }
+  return {
+    ...existing,
+    ...(existing.clearEpoch === undefined ? { clearEpoch } : {}),
+    ...(boundTargetTraderId ? { boundTargetTraderId } : {}),
+  }
+}
+
+function isInFlightStopNotice(text: string): boolean {
+  const lower = text.toLowerCase()
+  return (
+    text.includes('无法撤回') ||
+    text.includes('送达交易所') ||
+    lower.includes('cannot be recalled')
+  )
+}
+
+function dedupeWarningsAgainstMessage(
+  warnings: string[] | undefined,
+  message: string
+): string[] {
+  if (!warnings || warnings.length === 0) return []
+  const normalizedMsg = message.trim()
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of warnings) {
+    const trimmed = raw.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    if (normalizedMsg.includes(trimmed)) continue
+    if (isInFlightStopNotice(trimmed) && isInFlightStopNotice(normalizedMsg)) {
+      continue
+    }
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function readStopCancelItems(value: unknown): StopCancelItem[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.filter(
+    (item): item is StopCancelItem =>
+      typeof item === 'object' &&
+      item !== null &&
+      !Array.isArray(item) &&
+      typeof (item as Record<string, unknown>).order_id === 'string' &&
+      typeof (item as Record<string, unknown>).status === 'string'
+  )
+}
+
+function buildStopOutcomePatch(params: {
+  language: Language
+  operationId?: string
+  stage?: string
+  message?: string
+  warnings?: string[]
+  result?: Record<string, unknown>
+  fallbackTraderId?: string
+}): {
+  patch: Partial<MessageActionProposal>
+  needsPolling: boolean
+  traderId?: string
+} | null {
+  const {
+    language,
+    operationId,
+    stage,
+    message,
+    warnings,
+    result,
+    fallbackTraderId,
+  } = params
+  const cancelItems = readStopCancelItems(result?.cancel_items)
+  const hasStopStatus = Boolean(stage && STOP_OPERATION_STATUSES.has(stage))
+  if (!hasStopStatus && !operationId && !cancelItems) {
+    return null
+  }
+  const stopStatus = (
+    hasStopStatus ? stage : 'succeeded'
+  ) as StopOperationStatus
+  const resultWarning =
+    typeof result?.warning === 'string' ? result.warning : warnings?.[0]
+  const outcome = formatStopResult(
+    {
+      operation_id: operationId,
+      status: stopStatus,
+      cancel_items: cancelItems,
+      warning: resultWarning,
+      reason: typeof result?.reason === 'string' ? result.reason : message,
+      already_stopped: result?.already_stopped === true,
+    },
+    language
+  )
+  const counts = countGridCancelItems(cancelItems)
+  const hasCancelDetail =
+    counts.pending > 0 ||
+    counts.failed > 0 ||
+    counts.cancelled > 0 ||
+    counts.filled > 0
+  const useFormatted =
+    hasCancelDetail ||
+    stopStatus === 'pending' ||
+    stopStatus === 'severe' ||
+    stopStatus === 'failed' ||
+    !message
+  const resolvedMessage = useFormatted ? outcome.message : message
+  const dedupedWarnings = dedupeWarningsAgainstMessage(
+    warnings,
+    resolvedMessage
+  )
+  const traderId =
+    (typeof result?.object_id === 'string' && result.object_id) ||
+    fallbackTraderId
+  return {
+    needsPolling:
+      outcome.needsPolling && Boolean(outcome.operationId && traderId),
+    traderId,
+    patch: {
+      operationId: outcome.operationId || operationId,
+      stage: stopStatus,
+      ...(result ? { resultPayload: result } : {}),
+      resolutionMessage: resolvedMessage,
+      resolutionWarnings: dedupedWarnings,
+      stopOutcomeKind: outcome.kind,
+      stopPolling:
+        outcome.needsPolling && Boolean(outcome.operationId && traderId),
+      ...(traderId ? { stopTargetTraderId: traderId } : {}),
+      errorMessage: undefined,
+      errorCode: undefined,
+    },
+  }
+}
+
 function upsertProposal(
   messages: AgentMessage[],
-  proposal: ActionProposal,
-  hostMessageId?: string
+  proposal: ActionProposal | MessageActionProposal,
+  hostMessageId?: string,
+  meta?: { focusTraderId?: string; clearEpoch: number }
 ): AgentMessage[] {
+  const stamped = meta
+    ? stampProposalMetadata(proposal, meta.focusTraderId, meta.clearEpoch)
+    : (proposal as MessageActionProposal)
   let upserted = false
   const next = messages.map((message) => {
     if (!message.proposals?.length) return message
     let changed = false
     const proposals = message.proposals.map((existing) => {
-      if (existing.proposal_id !== proposal.proposal_id) return existing
+      if (existing.proposal_id !== stamped.proposal_id) return existing
       upserted = true
       changed = true
-      return { ...existing, ...proposal }
+      return {
+        ...existing,
+        ...stamped,
+        ...(existing.boundTargetTraderId
+          ? { boundTargetTraderId: existing.boundTargetTraderId }
+          : {}),
+        ...(existing.clearEpoch !== undefined
+          ? { clearEpoch: existing.clearEpoch }
+          : {}),
+      }
     })
     return changed ? { ...message, proposals } : message
   })
@@ -105,7 +283,7 @@ function upsertProposal(
       message.id === hostId
         ? {
             ...message,
-            proposals: [...(message.proposals ?? []), proposal],
+            proposals: [...(message.proposals ?? []), stamped],
           }
         : message
     )
@@ -117,21 +295,24 @@ function upsertProposal(
       role: 'bot',
       text: '',
       time: nowTimeLabel(),
-      proposals: [proposal],
+      proposals: [stamped],
     },
   ]
 }
 
 function restorePendingProposals(
   messages: AgentMessage[],
-  pending: ActionProposal[]
+  pending: ActionProposal[],
+  clearedIds: Set<string>,
+  meta: { focusTraderId?: string; clearEpoch: number }
 ): AgentMessage[] {
   let next = messages
   for (const proposal of pending) {
+    if (clearedIds.has(proposal.proposal_id)) continue
     const taskHost = proposal.task_id
       ? next.find((message) => message.taskId === proposal.task_id)
       : undefined
-    next = upsertProposal(next, proposal, taskHost?.id)
+    next = upsertProposal(next, proposal, taskHost?.id, meta)
   }
   return next
 }
@@ -184,6 +365,7 @@ export interface UseCopilotChatParams {
   models: AIModel[]
   modelsState: ModelsState
   reconnectDelaysMs?: number[]
+  stopPollDelaysMs?: number[]
 }
 
 export function useCopilotChat({
@@ -196,6 +378,7 @@ export function useCopilotChat({
   models,
   modelsState,
   reconnectDelaysMs = DEFAULT_RECONNECT_DELAYS_MS,
+  stopPollDelaysMs = DEFAULT_STOP_POLL_DELAYS_MS,
 }: UseCopilotChatParams) {
   const { token, user } = useAuth()
   const [storageUserId, setStorageUserId] = useState<string | undefined>(() =>
@@ -223,6 +406,10 @@ export function useCopilotChat({
   onRefreshScopesRef.current = onRefreshScopes
   const reconnectDelaysRef = useRef(reconnectDelaysMs)
   reconnectDelaysRef.current = reconnectDelaysMs
+  const stopPollDelaysRef = useRef(stopPollDelaysMs)
+  stopPollDelaysRef.current = stopPollDelaysMs
+  const focusTraderIdRef = useRef(focusContext.trader_id)
+  focusTraderIdRef.current = focusContext.trader_id
 
   // Monotonic fence bumped on user switch and clear so late responses cannot
   // write back into the new session or localStorage.
@@ -230,8 +417,20 @@ export function useCopilotChat({
   const clearEpochRef = useRef(0)
   const sessionVersionRef = useRef<number | undefined>(undefined)
   const clearedTaskIdsRef = useRef<Set<string>>(new Set())
+  const clearedProposalIdsRef = useRef<Set<string>>(new Set())
+  const inFlightProposalIdsRef = useRef<Set<string>>(new Set())
   const activeTaskRef = useRef<{ taskId: string; botId: string } | null>(null)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopPollTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
+  )
+
+  const clearStopPollTimers = useCallback(() => {
+    for (const timer of stopPollTimersRef.current.values()) {
+      clearTimeout(timer)
+    }
+    stopPollTimersRef.current.clear()
+  }, [])
 
   const cancelReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -300,6 +499,99 @@ export function useCopilotChat({
     if (!noUsableModel) setGuideRequested(false)
   }, [noUsableModel, selectedModelId])
 
+  const pollStopOperation = useCallback(
+    async (params: {
+      proposalId: string
+      traderId: string
+      operationId: string
+      attempt: number
+      userId: string | undefined
+      epoch: number
+      clearEpoch: number
+    }) => {
+      const {
+        proposalId,
+        traderId,
+        operationId,
+        attempt,
+        userId,
+        epoch,
+        clearEpoch,
+      } = params
+      const existing = stopPollTimersRef.current.get(proposalId)
+      if (existing) {
+        clearTimeout(existing)
+        stopPollTimersRef.current.delete(proposalId)
+      }
+      if (
+        !isCurrentContext(userId, epoch, clearEpoch) ||
+        clearedProposalIdsRef.current.has(proposalId)
+      ) {
+        return
+      }
+      try {
+        const op = await api.getStopOperation(traderId, operationId, true)
+        if (
+          !isCurrentContext(userId, epoch, clearEpoch) ||
+          clearedProposalIdsRef.current.has(proposalId)
+        ) {
+          return
+        }
+        const computed = buildStopOutcomePatch({
+          language,
+          operationId: op.operation_id || operationId,
+          stage: op.status,
+          result: {
+            object_id: traderId,
+            cancel_items: op.cancel_items,
+            reason: op.reason,
+          },
+          fallbackTraderId: traderId,
+        })
+        if (computed) {
+          useAgentChatStore.getState().updateProposalState(proposalId, {
+            ...computed.patch,
+            stopPollAttempts: attempt + 1,
+          })
+          persistSnapshot(userId, clearEpoch)
+          if (!computed.needsPolling) {
+            void onRefreshScopesRef.current([
+              'workspace_summary',
+              'traders',
+              'status',
+              'positions',
+              `trader:${traderId}`,
+            ])
+            return
+          }
+        }
+      } catch {
+        // Keep the original card pending and retry within the bounded schedule.
+      }
+      const delays = stopPollDelaysRef.current
+      if (attempt < delays.length) {
+        const timer = setTimeout(() => {
+          void pollStopOperation({
+            proposalId,
+            traderId,
+            operationId,
+            attempt: attempt + 1,
+            userId,
+            epoch,
+            clearEpoch,
+          })
+        }, delays[attempt])
+        stopPollTimersRef.current.set(proposalId, timer)
+      } else {
+        useAgentChatStore
+          .getState()
+          .updateProposalState(proposalId, { stopPolling: false })
+        persistSnapshot(userId, clearEpoch)
+      }
+    },
+    [isCurrentContext, language]
+  )
+
   const subscribeToTask = useCallback(
     (params: {
       taskId: string
@@ -312,6 +604,7 @@ export function useCopilotChat({
       initialText?: string
       existingTools?: AgentMessage['toolCalls']
       existingProposals?: AgentMessage['proposals']
+      existingClarifications?: AgentMessage['accountClarifications']
     }) => {
       const {
         taskId,
@@ -324,6 +617,7 @@ export function useCopilotChat({
         initialText = '',
         existingTools,
         existingProposals,
+        existingClarifications,
       } = params
       if (
         !isCurrentContext(userId, epoch, clearEpoch) ||
@@ -345,16 +639,32 @@ export function useCopilotChat({
         initialLastSeq,
         initialText,
         existingTools,
-        existingProposals
+        existingProposals,
+        existingClarifications
       )
       let backfillInFlight = false
       let attempt = 0
 
       const commitState = () => {
         if (clearedTaskIdsRef.current.has(taskId)) return
+        const filteredProposals = state.proposals
+          .filter((p) => !clearedProposalIdsRef.current.has(p.proposal_id))
+          .map((p) =>
+            stampProposalMetadata(p, focusTraderIdRef.current, clearEpoch)
+          )
+        const guardedState =
+          filteredProposals.length === state.proposals.length &&
+          filteredProposals.every((p, idx) => p === state.proposals[idx])
+            ? state
+            : { ...state, proposals: filteredProposals }
         patchGuarded(
           (prev) =>
-            applyTaskStreamStateToMessages(prev, botId, state, nowTimeLabel()),
+            applyTaskStreamStateToMessages(
+              prev,
+              botId,
+              guardedState,
+              nowTimeLabel()
+            ),
           userId,
           epoch,
           clearEpoch
@@ -529,34 +839,102 @@ export function useCopilotChat({
                     typeof resolved.proposal_id === 'string'
                       ? resolved.proposal_id.trim()
                       : ''
-                  if (proposalId) {
-                    useAgentChatStore
-                      .getState()
-                      .updateProposalState(proposalId, {
-                        status:
-                          resolved.status === 'confirmed' ||
-                          resolved.status === 'cancelled' ||
-                          resolved.status === 'expired'
-                            ? resolved.status
-                            : 'confirmed',
-                        resolvedOption:
-                          typeof resolved.option === 'string'
-                            ? resolved.option
-                            : undefined,
-                        resolutionMessage:
-                          typeof resolved.message === 'string'
-                            ? resolved.message
-                            : undefined,
-                        resolutionWarnings: Array.isArray(resolved.warnings)
-                          ? resolved.warnings.filter(
-                              (w): w is string => typeof w === 'string'
-                            )
-                          : undefined,
-                        errorMessage: undefined,
-                      })
+                  if (
+                    proposalId &&
+                    !clearedProposalIdsRef.current.has(proposalId)
+                  ) {
+                    const resolvedStatus =
+                      resolved.status === 'confirmed' ||
+                      resolved.status === 'cancelled' ||
+                      resolved.status === 'expired' ||
+                      resolved.status === 'superseded' ||
+                      resolved.status === 'failed'
+                        ? resolved.status
+                        : 'confirmed'
+                    const resolvedWarnings = Array.isArray(resolved.warnings)
+                      ? resolved.warnings.filter(
+                          (w): w is string => typeof w === 'string'
+                        )
+                      : undefined
+                    const resolvedResult =
+                      resolved.result &&
+                      typeof resolved.result === 'object' &&
+                      !Array.isArray(resolved.result)
+                        ? (resolved.result as Record<string, unknown>)
+                        : undefined
+                    const resolvedOpId =
+                      typeof resolved.operation_id === 'string'
+                        ? resolved.operation_id
+                        : undefined
+                    const resolvedStage =
+                      typeof resolved.stage === 'string'
+                        ? resolved.stage
+                        : undefined
+                    const resolvedMessage =
+                      typeof resolved.message === 'string'
+                        ? resolved.message
+                        : undefined
+                    const stopPatch =
+                      resolved.action_kind === 'trader.stop'
+                        ? buildStopOutcomePatch({
+                            language,
+                            operationId: resolvedOpId,
+                            stage: resolvedStage,
+                            message: resolvedMessage,
+                            warnings: resolvedWarnings,
+                            result: resolvedResult,
+                          })
+                        : null
+                    useAgentChatStore.getState().updateProposalState(
+                      proposalId,
+                      stopPatch
+                        ? {
+                            status: resolvedStatus,
+                            resolvedOption:
+                              typeof resolved.option === 'string'
+                                ? resolved.option
+                                : undefined,
+                            ...stopPatch.patch,
+                          }
+                        : {
+                            status: resolvedStatus,
+                            resolvedOption:
+                              typeof resolved.option === 'string'
+                                ? resolved.option
+                                : undefined,
+                            resolutionMessage: resolvedMessage,
+                            resolutionWarnings: resolvedWarnings,
+                            operationId: resolvedOpId,
+                            stage: resolvedStage,
+                            resultPayload: resolvedResult,
+                            errorMessage: undefined,
+                            errorCode: undefined,
+                          }
+                    )
+                    if (
+                      stopPatch?.needsPolling &&
+                      stopPatch.traderId &&
+                      resolvedOpId &&
+                      !stopPollTimersRef.current.has(proposalId)
+                    ) {
+                      const delays = stopPollDelaysRef.current
+                      const timer = setTimeout(() => {
+                        void pollStopOperation({
+                          proposalId,
+                          traderId: stopPatch.traderId!,
+                          operationId: resolvedOpId,
+                          attempt: 0,
+                          userId,
+                          epoch,
+                          clearEpoch,
+                        })
+                      }, delays[0])
+                      stopPollTimersRef.current.set(proposalId, timer)
+                    }
                     if (Array.isArray(resolved.refresh_scopes)) {
                       const scopes = resolved.refresh_scopes.filter(
-                        (s): s is string => typeof s === 'string' && s.length > 0
+                        (s): s is string =>
+                          typeof s === 'string' && s.length > 0
                       )
                       if (scopes.length > 0) {
                         void onRefreshScopesRef.current(scopes)
@@ -671,7 +1049,14 @@ export function useCopilotChat({
 
       void runAttempt()
     },
-    [cancelReconnectTimer, isCurrentContext, patchGuarded, token]
+    [
+      cancelReconnectTimer,
+      isCurrentContext,
+      language,
+      patchGuarded,
+      pollStopOperation,
+      token,
+    ]
   )
 
   // Hydrate strictly from the active user's storage key, then recover/resubscribe
@@ -681,9 +1066,12 @@ export function useCopilotChat({
     connectionEpochRef.current += 1
     const epoch = connectionEpochRef.current
     cancelReconnectTimer()
+    clearStopPollTimers()
     useAgentChatStore.getState().abortActiveStream()
     activeTaskRef.current = null
     clearedTaskIdsRef.current.clear()
+    clearedProposalIdsRef.current.clear()
+    inFlightProposalIdsRef.current.clear()
     sessionVersionRef.current = loadAgentSessionVersion(
       window.localStorage,
       effectiveUserId
@@ -713,7 +1101,16 @@ export function useCopilotChat({
         const pendingProposals = session.pending_proposals
         if (pendingProposals && pendingProposals.length > 0) {
           patchGuarded(
-            (prev) => restorePendingProposals(prev, pendingProposals),
+            (prev) =>
+              restorePendingProposals(
+                prev,
+                pendingProposals,
+                clearedProposalIdsRef.current,
+                {
+                  focusTraderId: focusTraderIdRef.current,
+                  clearEpoch,
+                }
+              ),
             hydrateUserId,
             epoch,
             clearEpoch
@@ -726,7 +1123,9 @@ export function useCopilotChat({
         const target = activeRemote ?? session.tasks[0]
         if (!target || clearedTaskIdsRef.current.has(target.task_id)) return
 
-        const existing = currentMessages.find((m) => m.taskId === target.task_id)
+        const existing = currentMessages.find(
+          (m) => m.taskId === target.task_id
+        )
         if (existing) {
           const needsSync =
             !isTerminalTaskState(target.state) ||
@@ -744,6 +1143,7 @@ export function useCopilotChat({
               initialText: existing.text,
               existingTools: existing.toolCalls,
               existingProposals: existing.proposals,
+              existingClarifications: existing.accountClarifications,
             })
           }
           return
@@ -766,12 +1166,7 @@ export function useCopilotChat({
             completedAt: target.terminal_committed_at,
             connectionState: 'connecting',
           }
-          patchGuarded(
-            () => [placeholder],
-            hydrateUserId,
-            epoch,
-            clearEpoch
-          )
+          patchGuarded(() => [placeholder], hydrateUserId, epoch, clearEpoch)
           subscribeToTask({
             taskId: target.task_id,
             sessionVersion: session.session_version,
@@ -823,14 +1218,16 @@ export function useCopilotChat({
   useEffect(() => {
     const handlePageHide = () => {
       cancelReconnectTimer()
+      clearStopPollTimers()
       useAgentChatStore.getState().abortActiveStream()
     }
     window.addEventListener('pagehide', handlePageHide)
     return () => {
       window.removeEventListener('pagehide', handlePageHide)
       cancelReconnectTimer()
+      clearStopPollTimers()
     }
-  }, [cancelReconnectTimer])
+  }, [cancelReconnectTimer, clearStopPollTimers])
 
   const activeFocus = useMemo<WorkspaceFocusContext | undefined>(
     () => (focusDetached ? undefined : focusContext),
@@ -911,6 +1308,7 @@ export function useCopilotChat({
     connectionEpochRef.current += 1
     const epoch = connectionEpochRef.current
     cancelReconnectTimer()
+    clearStopPollTimers()
     const store = useAgentChatStore.getState()
     if (activeTaskRef.current) {
       clearedTaskIdsRef.current.add(activeTaskRef.current.taskId)
@@ -918,6 +1316,11 @@ export function useCopilotChat({
     }
     for (const m of store.messages) {
       if (m.taskId) clearedTaskIdsRef.current.add(m.taskId)
+      if (m.proposals) {
+        for (const p of m.proposals) {
+          clearedProposalIdsRef.current.add(p.proposal_id)
+        }
+      }
     }
     store.abortActiveStream()
     store.setLoading(false)
@@ -933,7 +1336,13 @@ export function useCopilotChat({
     }
     void clearBackendSession(effectiveUserId, epoch, clearEpochRef.current)
     onFocusInputRef.current?.()
-  }, [cancelReconnectTimer, clearBackendSession, effectiveUserId, setDraftText])
+  }, [
+    cancelReconnectTimer,
+    clearBackendSession,
+    clearStopPollTimers,
+    effectiveUserId,
+    setDraftText,
+  ])
 
   const sendMessage = useCallback(
     async (rawText: string, overrideFocus?: WorkspaceFocusContext) => {
@@ -1170,6 +1579,26 @@ export function useCopilotChat({
       })
   }, [effectiveUserId, isCurrentContext, language, patchGuarded, token])
 
+  const handleCheckStopOperation = useCallback(
+    (proposal: MessageActionProposal) => {
+      const traderId =
+        proposal.stopTargetTraderId ||
+        proposal.object_id ||
+        proposal.affected_traders[0]?.trader_id
+      if (!traderId || !proposal.operationId) return
+      void pollStopOperation({
+        proposalId: proposal.proposal_id,
+        traderId,
+        operationId: proposal.operationId,
+        attempt: proposal.stopPollAttempts ?? 0,
+        userId: effectiveUserId,
+        epoch: connectionEpochRef.current,
+        clearEpoch: clearEpochRef.current,
+      })
+    },
+    [effectiveUserId, pollStopOperation]
+  )
+
   const handleResolveProposal = useCallback(
     async (
       proposal: MessageActionProposal,
@@ -1187,6 +1616,38 @@ export function useCopilotChat({
         persistSnapshot(actionUserId, clearEpoch)
       }
 
+      if (
+        proposal.invalidated ||
+        proposal.status !== 'pending' ||
+        proposal.alreadyResolved ||
+        clearedProposalIdsRef.current.has(proposal.proposal_id)
+      ) {
+        return
+      }
+      const storedClearEpoch = getAgentClearEpoch(
+        window.localStorage,
+        actionUserId
+      )
+      if (
+        proposal.clearEpoch !== undefined &&
+        proposal.clearEpoch < storedClearEpoch
+      ) {
+        applyProposalPatch({
+          invalidated: true,
+          resolutionMessage: t(
+            'workspace.proposal.invalidatedFallback',
+            language
+          ),
+          errorMessage: undefined,
+          errorCode: undefined,
+        })
+        return
+      }
+      if (inFlightProposalIdsRef.current.has(proposal.proposal_id)) {
+        return
+      }
+      inFlightProposalIdsRef.current.add(proposal.proposal_id)
+
       try {
         if (option.key === 'cancel') {
           const res = await api.cancelAgentProposal(
@@ -1198,40 +1659,106 @@ export function useCopilotChat({
             status: res.status || 'cancelled',
             resolvedOption: 'cancel',
             resolutionMessage: res.message,
+            operationId: res.operation_id,
+            stage: res.stage,
+            resultPayload: res.result,
             errorMessage: undefined,
+            errorCode: undefined,
           })
           return
         }
+
+        const effectiveTargetTraderId =
+          option.key === 'fork_for_trader'
+            ? targetTraderId ||
+              option.target_trader_id ||
+              proposal.boundTargetTraderId
+            : targetTraderId || option.target_trader_id
 
         const res = await api.confirmAgentProposal(
           proposal.proposal_id,
           {
             option: option.key,
-            target_trader_id: targetTraderId || option.target_trader_id,
+            target_trader_id: effectiveTargetTraderId,
             lang: language,
           },
           { token }
         )
-        applyProposalPatch({
-          status: res.status || 'confirmed',
-          resolvedOption: res.option || option.key,
-          resolutionMessage: res.message,
-          resolutionWarnings: res.warnings,
-          alreadyProcessed: res.already_processed === true,
-          errorMessage: undefined,
-        })
+        const stopPatch =
+          proposal.action_kind === 'trader.stop'
+            ? buildStopOutcomePatch({
+                language,
+                operationId: res.operation_id,
+                stage: res.stage,
+                message: res.message,
+                warnings: res.warnings,
+                result: res.result,
+                fallbackTraderId:
+                  proposal.object_id || proposal.affected_traders[0]?.trader_id,
+              })
+            : null
+        applyProposalPatch(
+          stopPatch
+            ? {
+                status: res.status || 'confirmed',
+                resolvedOption: res.option || option.key,
+                alreadyProcessed: res.already_processed === true,
+                ...stopPatch.patch,
+              }
+            : {
+                status: res.status || 'confirmed',
+                resolvedOption: res.option || option.key,
+                resolutionMessage: res.message,
+                resolutionWarnings: res.warnings,
+                operationId: res.operation_id,
+                stage: res.stage,
+                resultPayload: res.result,
+                alreadyProcessed: res.already_processed === true,
+                errorMessage: undefined,
+                errorCode: undefined,
+              }
+        )
         if (!isCurrentContext(actionUserId, epoch, clearEpoch)) return
+        if (stopPatch?.needsPolling && stopPatch.traderId && res.operation_id) {
+          const delays = stopPollDelaysRef.current
+          const timer = setTimeout(() => {
+            void pollStopOperation({
+              proposalId: proposal.proposal_id,
+              traderId: stopPatch.traderId!,
+              operationId: res.operation_id!,
+              attempt: 0,
+              userId: actionUserId,
+              epoch,
+              clearEpoch,
+            })
+          }, delays[0])
+          stopPollTimersRef.current.set(proposal.proposal_id, timer)
+        }
         if (res.refresh_scopes && res.refresh_scopes.length > 0) {
           await onRefreshScopes(res.refresh_scopes)
         }
         window.dispatchEvent(new CustomEvent('agent-config-refresh'))
       } catch (err) {
         if (isAgentApiError(err)) {
+          if (err.status === 400 && err.code === 'PROPOSAL_INVALID_OPTION') {
+            applyProposalPatch({
+              errorCode: 'PROPOSAL_INVALID_OPTION',
+              errorMessage: t(
+                'workspace.proposal.invalidOptionError',
+                language,
+                {
+                  reason: err.message,
+                }
+              ),
+            })
+            return
+          }
           if (err.status === 410 || err.code === 'PROPOSAL_EXPIRED') {
             applyProposalPatch({
               status: 'expired',
               resolutionMessage: t('workspace.proposalExpiredError', language),
               errorMessage: undefined,
+              errorCode: 'PROPOSAL_EXPIRED',
             })
             return
           }
@@ -1244,15 +1771,23 @@ export function useCopilotChat({
               alreadyResolved: false,
               resolutionMessage: t('workspace.proposalStaleError', language),
               errorMessage: undefined,
+              errorCode: 'PROPOSAL_STALE',
             })
             const redisplayed = err.proposal
-            if (redisplayed) {
+            if (
+              redisplayed &&
+              !clearedProposalIdsRef.current.has(redisplayed.proposal_id)
+            ) {
               const hostMessageId = proposalHostMessageId(
                 useAgentChatStore.getState().messages,
                 proposal.proposal_id
               )
               patchGuarded(
-                (prev) => upsertProposal(prev, redisplayed, hostMessageId),
+                (prev) =>
+                  upsertProposal(prev, redisplayed, hostMessageId, {
+                    focusTraderId: focusTraderIdRef.current,
+                    clearEpoch,
+                  }),
                 actionUserId,
                 epoch,
                 clearEpoch
@@ -1268,12 +1803,14 @@ export function useCopilotChat({
                 language
               ),
               errorMessage: undefined,
+              errorCode: 'PROPOSAL_ALREADY_RESOLVED',
             })
             return
           }
           if (err.status === 403 || err.code === 'PROPOSAL_FORBIDDEN') {
             applyProposalPatch({
               errorMessage: t('workspace.proposalForbiddenError', language),
+              errorCode: 'PROPOSAL_FORBIDDEN',
             })
             return
           }
@@ -1282,6 +1819,7 @@ export function useCopilotChat({
               status: 'expired',
               resolutionMessage: t('workspace.proposalNotFoundError', language),
               errorMessage: undefined,
+              errorCode: 'PROPOSAL_NOT_FOUND',
             })
             return
           }
@@ -1291,6 +1829,8 @@ export function useCopilotChat({
             ? err.message
             : t('operationFailed', language)
         applyProposalPatch({ errorMessage: message })
+      } finally {
+        inFlightProposalIdsRef.current.delete(proposal.proposal_id)
       }
     },
     [
@@ -1299,6 +1839,7 @@ export function useCopilotChat({
       language,
       onRefreshScopes,
       patchGuarded,
+      pollStopOperation,
       token,
     ]
   )
@@ -1352,5 +1893,6 @@ export function useCopilotChat({
       )
     },
     handleResolveProposal,
+    handleCheckStopOperation,
   }
 }

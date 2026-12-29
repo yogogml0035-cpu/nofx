@@ -241,4 +241,34 @@ describe('StopTraderDialog (AC-08)', () => {
     fireEvent.click(confirmBtn)
     expect(onConfirm).not.toHaveBeenCalled()
   })
+
+  it('does not claim zero orders when grid_cancel_scope is analysis_only with an empty order list', () => {
+    render(
+      <StopTraderDialog
+        isOpen={true}
+        traderName="Grid Alpha"
+        context={{
+          ...gridContext,
+          grid_cancel_scope: {
+            trader_id: 'tr-grid',
+            run_id: 5,
+            cancel_own_unfilled_risk_increasing_order_ids: [],
+            cancel_items: [],
+            keeps_positions: true,
+            keeps_protection: true,
+            in_flight_may_still_fill: true,
+            analysis_only: true,
+          },
+        }}
+        language="zh"
+        isSubmitting={false}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    )
+
+    const dialog = screen.getByTestId('stop-trader-dialog')
+    expect(dialog).toHaveTextContent('仅可读分析')
+    expect(dialog).not.toHaveTextContent('当前无可撤销')
+  })
 })

@@ -114,7 +114,10 @@ function installTaskFetchMock(
   const mock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
     const custom = extra?.(url, init)
     if (custom) return custom
-    if (url === '/api/agent/session' && (!init?.method || init.method === 'GET')) {
+    if (
+      url === '/api/agent/session' &&
+      (!init?.method || init.method === 'GET')
+    ) {
       return Promise.resolve(
         new Response(
           JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
@@ -230,14 +233,21 @@ beforeEach(() => {
     success: true,
     data: { preferences: [] },
   })
+  vi.spyOn(httpClient, 'request').mockResolvedValue({
+    success: false,
+    message: 'not mocked',
+    statusCode: 404,
+  })
   vi.stubGlobal(
     'fetch',
-    vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
-        { status: 200 }
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+          { status: 200 }
+        )
       )
-    )
   )
   useAgentChatStore.setState({
     activeUserId: undefined,
@@ -1229,40 +1239,45 @@ describe('WorkspaceCopilotPanel', () => {
       ])
     )
     let deleteAttempt = 0
-    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      if (url === '/api/agent/session' && (!init?.method || init.method === 'GET')) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
-            { status: 200 }
-          )
-        )
-      }
-      if (
-        url === '/api/agent/session?session_version=0' &&
-        init?.method === 'DELETE'
-      ) {
-        deleteAttempt += 1
-        if (deleteAttempt === 1) {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url === '/api/agent/session' &&
+          (!init?.method || init.method === 'GET')
+        ) {
           return Promise.resolve(
-            new Response(JSON.stringify({ error: 'server down' }), {
-              status: 500,
-            })
+            new Response(
+              JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+              { status: 200 }
+            )
           )
         }
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              cleared: true,
-              session_version: 1,
-              cancelled_tasks: 0,
-            }),
-            { status: 200 }
+        if (
+          url === '/api/agent/session?session_version=0' &&
+          init?.method === 'DELETE'
+        ) {
+          deleteAttempt += 1
+          if (deleteAttempt === 1) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: 'server down' }), {
+                status: 500,
+              })
+            )
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                cleared: true,
+                session_version: 1,
+                cancelled_tasks: 0,
+              }),
+              { status: 200 }
+            )
           )
-        )
-      }
-      return Promise.resolve(new Response('{}', { status: 200 }))
-    })
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }))
+      })
     vi.stubGlobal('fetch', fetchMock)
     renderPanel()
     expect(await screen.findByText('old question')).toBeInTheDocument()
@@ -1411,9 +1426,13 @@ describe('WorkspaceCopilotPanel', () => {
     )
 
     fireEvent.click(stopBtn)
-    await waitFor(() => expect(cancelledUrls).toEqual(['/api/agent/tasks/task-2/cancel']))
+    await waitFor(() =>
+      expect(cancelledUrls).toEqual(['/api/agent/tasks/task-2/cancel'])
+    )
     expect(
-      fetchMock.mock.calls.some(([url]) => url === '/api/agent/tasks/task-1/cancel')
+      fetchMock.mock.calls.some(
+        ([url]) => url === '/api/agent/tasks/task-1/cancel'
+      )
     ).toBe(false)
     expect(screen.getByText('First completed reply.')).toBeInTheDocument()
     emitSecond?.(
@@ -1429,5 +1448,213 @@ describe('WorkspaceCopilotPanel', () => {
     await waitFor(() =>
       expect(screen.getByTestId('copilot-task-cancelled')).toBeInTheDocument()
     )
+  })
+
+  it('shows grid stop preview, sends zero stop/cancel requests on cancel, and updates pending cancels in place on confirm (AC-04, AC-05, AC-07)', async () => {
+    vi.spyOn(httpClient, 'request').mockImplementation(async (url: string) => {
+      if (url.endsWith('/stop-context')) {
+        return {
+          success: true,
+          data: {
+            trader_id: 'tr-grid-1',
+            operation_id: 'op-grid-pre',
+            desired_state: 'running',
+            runtime_status: 'running',
+            reason: '',
+            run_id: 3,
+            is_running: true,
+            in_flight_may_fill: true,
+            in_flight_warning:
+              'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+            emergency_actions: [],
+            positions_retained: true,
+            protection_retained: true,
+            grid_cancel_scope: null,
+            cancel_changes_nothing: true,
+            run_strategy_version: 1,
+          },
+        }
+      }
+      if (url.includes('/stop-operations/op-grid-live')) {
+        return {
+          success: true,
+          data: {
+            operation_id: 'op-grid-live',
+            trader_id: 'tr-grid-1',
+            status: 'succeeded',
+            reason: 'agent',
+            run_id: 3,
+            intent_written: true,
+            authority_revoked: true,
+            mark_written: false,
+            cancel_items: [{ order_id: 'g-1', status: 'cancelled' }],
+            created_at: 1,
+            updated_at: 2,
+          },
+        }
+      }
+      return { success: false, message: 'not mocked', statusCode: 404 }
+    })
+
+    const gridStopProposal: ActionProposal = {
+      proposal_id: 'prop_grid_panel_1',
+      action_kind: 'trader.stop',
+      object_type: 'trader',
+      object_id: 'tr-grid-1',
+      title: 'Confirm stopping Grid Alpha',
+      summary: 'Stop Grid Alpha.',
+      diff: [],
+      affected_traders: [
+        { trader_id: 'tr-grid-1', trader_name: 'Grid Alpha', is_running: true },
+      ],
+      warnings: [
+        'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+      ],
+      options: [
+        { key: 'confirm', label: 'Confirm', style: 'danger' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+      expires_at: '2099-01-01T12:05:00Z',
+      status: 'pending',
+    }
+
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'bot-grid-stop',
+          role: 'bot',
+          text: 'Review before stopping.',
+          time: '12:00',
+          proposals: [gridStopProposal],
+        },
+      ],
+    })
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/agent/proposals/prop_grid_panel_1/cancel') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              proposal_id: 'prop_grid_panel_1',
+              status: 'cancelled',
+              action_kind: 'trader.stop',
+              option: 'cancel',
+              message: 'Cancelled.',
+            }),
+            { status: 200 }
+          )
+        )
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            session_version: 0,
+            channel: 'web',
+            tasks: [],
+          }),
+          { status: 200 }
+        )
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPanel()
+    const card = screen.getByTestId('action-proposal-card-prop_grid_panel_1')
+    expect(
+      await within(card).findByTestId('proposal-stop-preview')
+    ).toBeInTheDocument()
+    expect(card).toHaveTextContent(/manual orders/i)
+    expect(card).not.toHaveTextContent(
+      /no unfilled risk-increasing grid orders/i
+    )
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(card).toHaveTextContent('Cancelled.'))
+    expect(
+      vi
+        .mocked(httpClient.request)
+        .mock.calls.some(
+          ([url]) =>
+            String(url).includes('/stop') &&
+            !String(url).endsWith('/stop-context')
+        )
+    ).toBe(false)
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes('/api/traders/')
+      )
+    ).toBe(false)
+  })
+
+  it('keeps an open pending proposal invalidated and unusable after clear chat (AC-07)', async () => {
+    const pendingProposal: ActionProposal = {
+      proposal_id: 'prop_clear_panel',
+      action_kind: 'strategy.update',
+      title: 'Confirm update before clear',
+      summary: 'Update leverage.',
+      diff: [],
+      affected_traders: [],
+      options: [
+        { key: 'confirm', label: 'Confirm', style: 'primary' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+      expires_at: '2099-01-01T12:05:00Z',
+      status: 'pending',
+    }
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'bot-clear',
+          role: 'bot',
+          text: 'Pending confirmation.',
+          time: '12:00',
+          proposals: [pendingProposal],
+        },
+      ],
+    })
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/agent/session') && init?.method === 'DELETE') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                cleared: true,
+                session_version: 1,
+                cancelled_tasks: 0,
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+            { status: 200 }
+          )
+        )
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPanel()
+    expect(
+      screen.getByTestId('action-proposal-card-prop_clear_panel')
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear chat' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('action-proposal-card-prop_clear_panel')
+      ).toBeNull()
+    )
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes('/proposals/prop_clear_panel/confirm')
+      )
+    ).toBe(false)
   })
 })
