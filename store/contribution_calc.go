@@ -107,6 +107,104 @@ func (s *ContributionStore) Recalculate(req ContributionRecalcRequest) (Contribu
 	return s.LatestSummary(q)
 }
 
+// CalculateReadOnly computes the contribution summary for req without writing
+// snapshot rows or boundary marks. Read-only workspace endpoints call this so
+// rolling omitted-to windows never publish redundant rows or inflate revision.
+func (s *ContributionStore) CalculateReadOnly(req ContributionRecalcRequest) (ContributionSummary, error) {
+	if s == nil || s.db == nil {
+		return ContributionSummary{}, errors.New("contribution store is not initialized")
+	}
+	q := req.ContributionQuery
+	if q.ToMs <= 0 {
+		q.ToMs = contributionNowMs(req.NowMs)
+	}
+	nowMs := contributionNowMs(req.NowMs)
+	accounts, err := contributionDiscoverAccounts(s.db, q)
+	if err != nil {
+		return ContributionSummary{}, err
+	}
+	if len(accounts) == 0 {
+		return contributionBuildSummary(nil, q), nil
+	}
+	if q.FromMs <= 0 {
+		q.FromMs, err = contributionEarliestScope(s.db, q.AccountKey)
+		if err != nil {
+			return ContributionSummary{}, err
+		}
+	}
+	var rows []contributionSnapshotRecord
+	for _, account := range accounts {
+		data, err := contributionLoadAccount(s.db, account, q, nowMs, req.ResolveMark)
+		if err != nil {
+			return ContributionSummary{}, err
+		}
+		candidates, err := data.calculate()
+		if err != nil {
+			return ContributionSummary{}, err
+		}
+		latestRows, err := contributionLatestRows(s.db, ContributionQuery{
+			AccountKey: account, ExchangeID: q.ExchangeID, FromMs: q.FromMs, ToMs: q.ToMs,
+		})
+		if err != nil {
+			return ContributionSummary{}, err
+		}
+		// Match Recalculate+LatestSummary when immutable snapshots exist for
+		// this exact scope without raw ledger rows (e.g. seeded/retained rows).
+		if len(candidates) == 0 && len(latestRows) > 0 {
+			rows = append(rows, latestRows...)
+			continue
+		}
+		cursors, err := contributionPendingRecalcCursors(s.db, account, q.ExchangeID)
+		if err != nil {
+			return ContributionSummary{}, err
+		}
+		consumed := map[int64]bool{}
+		latestByKey := map[string]contributionSnapshotRecord{}
+		var maxRevision int64
+		for _, row := range latestRows {
+			latestByKey[row.SegmentKey] = row
+			if row.Revision > maxRevision {
+				maxRevision = row.Revision
+			}
+			for _, id := range contributionUnmarshalInt64s(row.AppliedCursorJSON) {
+				consumed[id] = true
+			}
+		}
+		var newCursorIDs []int64
+		var earliestCursorMs int64
+		for _, cursor := range cursors {
+			if consumed[cursor.ID] {
+				continue
+			}
+			newCursorIDs = append(newCursorIDs, cursor.ID)
+			if cursor.EarliestMs > 0 && (earliestCursorMs == 0 || cursor.EarliestMs < earliestCursorMs) {
+				earliestCursorMs = cursor.EarliestMs
+			}
+		}
+		unchanged := len(latestRows) > 0 && len(newCursorIDs) == 0 && contributionSnapshotSetsEqual(candidates, latestRows)
+		for i := range candidates {
+			candidates[i].ScopeFromMs = q.FromMs
+			candidates[i].ScopeToMs = q.ToMs
+			candidates[i].CalculatedAtMs = nowMs
+			if unchanged {
+				prev := latestByKey[candidates[i].SegmentKey]
+				candidates[i].ID = prev.ID
+				candidates[i].Revision = prev.Revision
+				candidates[i].PendingReview = prev.PendingReview
+				candidates[i].AppliedCursorIDs = contributionUnmarshalInt64s(prev.AppliedCursorJSON)
+				candidates[i].CalculatedAtMs = prev.CalculatedAtMs
+				candidates[i].SupersedesID = prev.SupersedesID
+			} else {
+				candidates[i].Revision = maxRevision
+				candidates[i].PendingReview = earliestCursorMs > 0 && candidates[i].ToMs > earliestCursorMs
+				candidates[i].AppliedCursorIDs = contributionUniqueInt64(newCursorIDs)
+			}
+			rows = append(rows, contributionRecordFrom(candidates[i]))
+		}
+	}
+	return contributionBuildSummary(rows, q), nil
+}
+
 func (s *ContributionStore) LatestSummary(q ContributionQuery) (ContributionSummary, error) {
 	if s == nil || s.db == nil {
 		return ContributionSummary{}, errors.New("contribution store is not initialized")

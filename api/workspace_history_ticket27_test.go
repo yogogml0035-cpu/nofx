@@ -440,3 +440,40 @@ func TestWorkspaceTicket27BatchRangeIsHalfOpenAtTo(t *testing.T) {
 	series := raw["traders"].(map[string]any)["t-half"].(map[string]any)
 	assert.Equal(t, "7", series["net"])
 }
+
+func TestWorkspaceSummaryOmitToDoesNotInflateRevisionOrSnapshots(t *testing.T) {
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+	forbidExchangeProbes(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	base := now.Add(-2 * time.Hour).UnixMilli()
+
+	ticket27Exchange(t, srv, "ex-roll", "user-a", "Gate Roll", "main", "acct-roll")
+	ticket27Trader(t, srv, "t-roll", "user-a", "Rolling Trader", "ex-roll", 100, now.Add(-3*time.Hour))
+	ticket27SeedClosedTrade(t, srv, "acct-roll", "ex-roll", "t-roll", "roll-one", 100, 105, base)
+
+	var countBefore int64
+	require.NoError(t, srv.store.GormDB().Table("trader_contribution_snapshots").Count(&countBefore).Error)
+
+	w1 := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary", tokenA, "")
+	require.Equal(t, http.StatusOK, w1.Code, w1.Body.String())
+	s1 := decodeTicket27JSON(t, w1.Body.Bytes())
+	rev1 := s1["revision"].(float64)
+
+	var countAfter1 int64
+	require.NoError(t, srv.store.GormDB().Table("trader_contribution_snapshots").Count(&countAfter1).Error)
+
+	time.Sleep(15 * time.Millisecond)
+
+	w2 := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary", tokenA, "")
+	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+	s2 := decodeTicket27JSON(t, w2.Body.Bytes())
+	rev2 := s2["revision"].(float64)
+
+	var countAfter2 int64
+	require.NoError(t, srv.store.GormDB().Table("trader_contribution_snapshots").Count(&countAfter2).Error)
+
+	assert.Equal(t, rev1, rev2, "repeated read-only summary with omitted to must not inflate revision")
+	assert.Equal(t, countBefore, countAfter1, "read-only summary must not publish contribution snapshot rows")
+	assert.Equal(t, countAfter1, countAfter2, "repeated read-only summary must not append contribution snapshot rows")
+	assert.Equal(t, "5", s2["trader_contribution"].(map[string]any)["net"])
+}
