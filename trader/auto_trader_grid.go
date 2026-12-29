@@ -873,8 +873,9 @@ func (at *AutoTrader) buildGridContextBefore(ctx context.Context) (*kernel.GridC
 		err error
 	}
 	done := make(chan result, 1)
+	builder := gridContextBuilder
 	go func() {
-		gridCtx, err := gridContextBuilder(at)
+		gridCtx, err := builder(at)
 		done <- result{ctx: gridCtx, err: err}
 	}()
 	select {
