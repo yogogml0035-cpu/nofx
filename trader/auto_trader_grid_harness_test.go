@@ -855,6 +855,30 @@ func TestRunGridCycleBudgetExhaustionStopsBeforeOrders(t *testing.T) {
 	assert.Equal(t, "max_rounds", records[0].HarnessSummary.BudgetStopReason)
 }
 
+func TestRunGridCycleLoadsPersistedVerifiedAccountKeyForGridAuthorization(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	exchangeID, err := st.Exchange().Create(
+		at.userID, "gate", "iso-grid", true,
+		"key", "secret", "", false, "", "", "", "", "", "", 0,
+	)
+	require.NoError(t, err)
+	require.NoError(t, st.Exchange().SetAccountKey(at.userID, exchangeID, "persisted-acct-key", time.Now().UTC()))
+	_, err = st.AccountExecution().Grant("persisted-acct-key", at.userID, at.id, false, time.Now().UTC(), 0)
+	require.NoError(t, err)
+	at.exchangeID = exchangeID
+	at.accountKeyMu.Lock()
+	at.accountKey = ""
+	at.accountKeyMu.Unlock()
+	fake := newFakeGridHarnessSubmitter()
+	fake.finalText = `[{"symbol":"DOGEUSDT","action":"resume_grid"}]`
+	at.harnessClient = fake
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Equal(t, "persisted-acct-key", at.AccountKey(), "the verified persisted account key is restored before grid authorization")
+}
+
 func TestRunGridCycleRejectsModelOrderSuggestionWithoutProgramWrite(t *testing.T) {
 	isolateGridCycle(t)
 	stub := newGridExecutionStub(t)

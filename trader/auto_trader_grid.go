@@ -316,6 +316,7 @@ func (at *AutoTrader) handleBreakout(breakoutType BreakoutType, breakoutPct floa
 
 // InitializeGrid initializes the grid state and calculates levels
 func (at *AutoTrader) InitializeGrid() error {
+	at.ensureGridAccountKey()
 	if at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
 		return fmt.Errorf("grid configuration not found")
 	}
@@ -370,6 +371,19 @@ func (at *AutoTrader) InitializeGrid() error {
 	return nil
 }
 
+// ensureGridAccountKey restores the verified account key persisted by the
+// manager before grid authorization. It never guesses or creates a key.
+func (at *AutoTrader) ensureGridAccountKey() {
+	if at == nil || at.AccountKey() != "" || at.store == nil || at.exchangeID == "" {
+		return
+	}
+	ex, err := at.store.Exchange().GetByID(at.userID, at.exchangeID)
+	if err != nil || ex == nil || ex.AccountKey == "" {
+		return
+	}
+	at.SetAccountKey(ex.AccountKey)
+}
+
 // applyMarginSettings 网格开跑前按 trader 界面的设置生效保证金模式与杠杆（D38）。
 // 适配器能一次性生效时（MarginSettingsApplier）失败即返回错误：不显式设置时首次建仓的合约会落到
 // 全仓最大杠杆（W2/W3 实测），设置没有生效的网格不应开跑。其余适配器沿用两次调用，设置失败不阻断。
@@ -414,6 +428,7 @@ func (at *AutoTrader) applyMarginSettings(symbol string, leverage int) error {
 func (at *AutoTrader) RunGridCycle() error {
 	at.cycleMu.Lock()
 	defer at.cycleMu.Unlock()
+	at.ensureGridAccountKey()
 	at.cycleInFlight.Store(true)
 	defer at.cycleInFlight.Store(false)
 	at.beginCycleEvidence()
