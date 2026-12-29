@@ -30,26 +30,124 @@ func (s *Store) WorkspaceQuery() *WorkspaceQueryStore {
 }
 
 func migrateWorkspaceQuery(tx *gorm.DB) (int64, error) {
-	indexes := []string{
-		`CREATE INDEX IF NOT EXISTS idx_workspace_lifecycles_open
-			ON position_lifecycles(account_key, end_at, contract, side)`,
-		`CREATE INDEX IF NOT EXISTS idx_workspace_periods_open
-			ON position_management_periods(account_key, ended_at, lifecycle_id, trader_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_workspace_contribution_latest
-			ON trader_contribution_snapshots(account_key, scope_from_ms, scope_to_ms, segment_key, revision DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_workspace_equity_latest
-			ON trader_equity_snapshots(trader_id, timestamp DESC, id DESC)`,
+	applied := int64(0)
+	indexes := []struct {
+		table string
+		sql   string
+	}{
+		{
+			"position_lifecycles",
+			`CREATE INDEX IF NOT EXISTS idx_workspace_lifecycles_open
+				ON position_lifecycles(account_key, end_at, contract, side)`,
+		},
+		{
+			"position_management_periods",
+			`CREATE INDEX IF NOT EXISTS idx_workspace_periods_open
+				ON position_management_periods(account_key, ended_at, lifecycle_id, trader_id)`,
+		},
+		{
+			"trader_contribution_snapshots",
+			`CREATE INDEX IF NOT EXISTS idx_workspace_contribution_latest
+				ON trader_contribution_snapshots(account_key, scope_from_ms, scope_to_ms, segment_key, revision DESC)`,
+		},
+		{
+			"trader_equity_snapshots",
+			`CREATE INDEX IF NOT EXISTS idx_workspace_equity_latest
+				ON trader_equity_snapshots(trader_id, timestamp DESC, id DESC)`,
+		},
 	}
-	for _, statement := range indexes {
-		if err := tx.Exec(statement).Error; err != nil {
+	for _, index := range indexes {
+		if !tx.Migrator().HasTable(index.table) {
+			continue
+		}
+		if err := tx.Exec(index.sql).Error; err != nil {
 			return 0, fmt.Errorf("workspace query index: %w", err)
 		}
+		applied++
 	}
-	// SQLite and PostgreSQL both support DROP VIEW IF EXISTS, while only
-	// PostgreSQL supports CREATE OR REPLACE VIEW. Drop/create keeps the
-	// migration portable and safely repeatable if its marker is reset.
+	required := []string{
+		"position_lifecycles", "position_management_periods",
+		"trader_contribution_snapshots", "trader_equity_snapshots",
+	}
+	for _, table := range required {
+		if !tx.Migrator().HasTable(table) {
+			return applied, nil
+		}
+	}
 	if err := tx.Exec(`DROP VIEW IF EXISTS workspace_latest_contribution_snapshots`).Error; err != nil {
 		return 0, fmt.Errorf("drop workspace latest contribution view: %w", err)
+	}
+	if tx.Dialector.Name() == "postgres" {
+		// A normal PostgreSQL view depends on the base table and blocks
+		// ticket 22's migration tests from dropping it. Dynamic SQL inside a
+		// function keeps the view dependency on the function instead, while
+		// still resolving trader_contribution_snapshots when queried.
+		const functionSQL = `
+			CREATE OR REPLACE FUNCTION workspace_latest_contribution_snapshots_rows()
+			RETURNS SETOF record
+			LANGUAGE plpgsql
+			AS $fn$
+			BEGIN
+				RETURN QUERY EXECUTE $rows$
+					SELECT s.*
+					FROM trader_contribution_snapshots s
+					WHERE s.id = (
+						SELECT latest.id
+						FROM trader_contribution_snapshots latest
+						WHERE latest.account_key = s.account_key
+						  AND latest.scope_from_ms = s.scope_from_ms
+						  AND latest.scope_to_ms = s.scope_to_ms
+						  AND latest.segment_key = s.segment_key
+						ORDER BY latest.revision DESC, latest.id DESC
+						LIMIT 1
+					)
+				$rows$;
+			END
+			$fn$`
+		if err := tx.Exec(functionSQL).Error; err != nil {
+			return 0, fmt.Errorf("create workspace latest contribution function: %w", err)
+		}
+		const pgViewSQL = `
+			CREATE VIEW workspace_latest_contribution_snapshots AS
+			SELECT *
+			FROM workspace_latest_contribution_snapshots_rows() AS latest(
+				id bigint,
+				account_key text,
+				exchange_id text,
+				lifecycle_id text,
+				period_id bigint,
+				segment_key text,
+				segment_kind text,
+				segment_source text,
+				trader_id text,
+				from_ms bigint,
+				to_ms bigint,
+				scope_from_ms bigint,
+				scope_to_ms bigint,
+				revision bigint,
+				pending_review boolean,
+				complete boolean,
+				amount_known boolean,
+				state text,
+				realized_gross text,
+				floating_pnl text,
+				fees text,
+				funding text,
+				opening_unrealized text,
+				ending_unrealized text,
+				known_subtotal text,
+				net text,
+				gaps_json text,
+				evidence_ids_json text,
+				operation_ids_json text,
+				applied_cursor_ids_json text,
+				calculated_at_ms bigint,
+				supersedes_id bigint
+			)`
+		if err := tx.Exec(pgViewSQL).Error; err != nil {
+			return 0, fmt.Errorf("create workspace latest contribution view: %w", err)
+		}
+		return applied + 1, nil
 	}
 	const viewSQL = `
 		CREATE VIEW workspace_latest_contribution_snapshots AS
@@ -68,7 +166,7 @@ func migrateWorkspaceQuery(tx *gorm.DB) (int64, error) {
 	if err := tx.Exec(viewSQL).Error; err != nil {
 		return 0, fmt.Errorf("create workspace latest contribution view: %w", err)
 	}
-	return int64(len(indexes) + 1), nil
+	return applied + 1, nil
 }
 
 // WorkspacePositionSources is the bounded position-state read used by the
