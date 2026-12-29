@@ -1598,6 +1598,112 @@ html {
   padding-inline: 48px;
 }
 
+@media (max-width: 768px) {
+  .flow-hero {
+    grid-template-columns: 1fr;
+    padding: 48px 20px 56px;
+    gap: 36px;
+  }
+  .flow-hero-copy {
+    min-width: 0;
+  }
+  .flow-hero h1 {
+    font-size: clamp(36px, 10vw, 48px);
+    letter-spacing: -1.6px;
+    margin: 18px 0;
+  }
+  .flow-hero-copy > p {
+    font-size: 15px;
+    line-height: 1.7;
+    max-width: 100%;
+  }
+  .flow-hero-actions {
+    flex-wrap: wrap;
+    gap: 14px 20px;
+    margin-top: 24px;
+  }
+  .flow-hero-actions > a {
+    white-space: nowrap;
+  }
+  .flow-hero-actions > a.flow-primary {
+    padding: 12px 18px;
+  }
+  .flow-hero-trust {
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    margin-top: 18px;
+  }
+  .flow-product-preview {
+    min-width: 0;
+    max-width: 100%;
+    transform: none;
+  }
+  .flow-preview-header {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 14px 16px;
+  }
+  .flow-preview-header small {
+    margin-left: 0;
+  }
+  .flow-preview-content {
+    padding: 16px;
+  }
+  .flow-preview-plans {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .flow-preview-bottom {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .flow-exchanges,
+  .flow-exchanges-local {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 12px 18px;
+    padding: 24px 20px;
+  }
+  .flow-exchanges > span {
+    width: 100%;
+  }
+  .flow-exchanges b {
+    font-size: 16px;
+  }
+  .flow-features {
+    grid-template-columns: 1fr;
+    padding: 56px 20px;
+    gap: 20px;
+  }
+  .flow-section-heading h2,
+  .flow-local h2 {
+    font-size: 28px;
+    letter-spacing: -0.8px;
+    margin: 14px 0;
+  }
+  .flow-section-heading p {
+    max-width: 100%;
+  }
+  .flow-features article {
+    padding: 22px;
+  }
+  .flow-features article > svg {
+    margin-bottom: 18px;
+  }
+  .flow-features article a {
+    margin-top: 18px;
+  }
+  .flow-local {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 24px;
+    padding: 48px 20px;
+  }
+  .flow-local > a {
+    white-space: nowrap;
+    padding: 12px 18px;
+  }
+}
+
 /* Unified Workspace: NOFX Flow card surface and clean panel separation. */
 .nofx-workspace-card {
   background: var(--surface);

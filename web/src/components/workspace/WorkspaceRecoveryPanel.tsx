@@ -76,10 +76,10 @@ function ConflictCard({
   return (
     <div
       data-testid={`recovery-conflict-${cardKey}`}
-      className="rounded-xl border border-amber-500/35 bg-white p-3"
+      className="min-w-0 rounded-xl border border-amber-500/35 bg-white p-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="font-semibold text-nofx-text-main">
             {conflict.exchange_name || conflict.account_key}
           </span>
@@ -94,9 +94,11 @@ function ConflictCard({
         )}
       </div>
 
-      <p className="mt-1 text-xs text-nofx-text-muted">{conflict.reason}</p>
+      <p className="mt-1 break-words text-xs text-nofx-text-muted">
+        {conflict.reason}
+      </p>
       {conflict.impact && (
-        <div className="mt-1 inline-flex rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800">
+        <div className="mt-1 inline-flex max-w-full break-all rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800">
           {t('workspace.overview.restrictedImpact', language, {
             impact: conflict.impact,
           })}
@@ -227,9 +229,9 @@ export function WorkspaceRecoveryPanel({
       data-testid="workspace-recovery-panel"
       className="space-y-3 rounded-2xl border border-amber-500/40 bg-amber-50/70 p-4"
     >
-      <div className="flex items-start gap-2.5">
+      <div className="flex min-w-0 items-start gap-2.5">
         <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
-        <div>
+        <div className="min-w-0">
           <h2 className="text-sm font-semibold text-amber-950">
             {t('workspace.overview.recoveryTitle', language)}
           </h2>
@@ -253,23 +255,25 @@ export function WorkspaceRecoveryPanel({
           {activeItems.map((item) => (
             <div
               key={`${item.trader_id}-${item.phase}`}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-white/80 px-3 py-2 text-xs"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-white/80 px-3 py-2 text-xs"
             >
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
                 <span className="font-semibold text-nofx-text-main">
                   {item.trader_name || item.trader_id}
                 </span>
-                <span className="font-mono text-[10px] text-nofx-text-muted">
+                <span className="break-all font-mono text-[10px] text-nofx-text-muted">
                   {item.phase}
                 </span>
                 {item.reason && item.reason !== item.phase && (
-                  <span className="text-nofx-text-muted">{item.reason}</span>
+                  <span className="break-words text-nofx-text-muted">
+                    {item.reason}
+                  </span>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                 {item.impact && (
-                  <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800">
+                  <span className="max-w-full break-all rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800">
                     {t('workspace.overview.restrictedImpact', language, {
                       impact: item.impact,
                     })}
@@ -277,7 +281,7 @@ export function WorkspaceRecoveryPanel({
                 )}
                 {item.restricted_actions &&
                   item.restricted_actions.length > 0 && (
-                    <span className="rounded bg-nofx-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-nofx-danger">
+                    <span className="max-w-full break-words rounded bg-nofx-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-nofx-danger">
                       {t(
                         'workspace.overview.recoveryRestrictedActions',
                         language,

@@ -202,4 +202,67 @@ describe('WorkspaceRecoveryPanel', () => {
       consoleError.mockRestore()
     }
   })
+
+  it('constrains and wraps long sha256 impact and restricted-action badges on narrow viewports', () => {
+    const longImpact = `${'a'.repeat(64)}:new_risk`
+    render(
+      <WorkspaceRecoveryPanel
+        recovery={{
+          status: 'restricted',
+          restricted_count: 1,
+          failed_count: 0,
+          conflict_count: 1,
+          pending_count: 0,
+          items: [
+            {
+              trader_id: 'tr-a',
+              trader_name: 'Alpha',
+              account_key: 'a'.repeat(64),
+              phase: 'reconciling_fills',
+              runtime_status: 'restricted',
+              reason: 'multiple_desired_running',
+              impact: longImpact,
+              restricted_actions: [
+                'open_long',
+                'open_short',
+                'add_position',
+                'autonomous_decision',
+              ],
+            },
+          ],
+          conflicts: [
+            {
+              account_key: 'a'.repeat(64),
+              exchange_name: 'Gate',
+              conflict_kind: 'multiple_desired_running',
+              reason: 'two traders marked running',
+              impact: longImpact,
+              autonomous_writes_paused: true,
+              candidates: [
+                {
+                  trader_id: 'tr-a',
+                  trader_name: 'Alpha',
+                  desired_state: 'running',
+                  runtime_status: 'restricted',
+                },
+              ],
+            },
+          ],
+        }}
+        language="en"
+        onResolveConflict={vi.fn()}
+      />
+    )
+
+    const impactBadges = screen.getAllByText(`Impact: ${longImpact}`)
+    expect(impactBadges).toHaveLength(2)
+    for (const badge of impactBadges) {
+      expect(badge.className).toContain('max-w-full')
+      expect(badge.className).toContain('break-all')
+    }
+
+    const actionsBadge = screen.getByText(/Blocked actions:/i)
+    expect(actionsBadge.className).toContain('max-w-full')
+    expect(actionsBadge.className).toContain('break-words')
+  })
 })
