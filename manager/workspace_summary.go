@@ -918,10 +918,15 @@ func buildWorkspacePositions(st *store.Store, tm *TraderManager, model *workspac
 		if manager == nil {
 			managerID = ""
 		}
+		exchangeID := firstWorkspaceExchangeID(bucket)
+		if manager != nil && manager.ExchangeID != "" {
+			exchangeID = manager.ExchangeID
+		}
+		exchangeName := workspaceDisplayName(model.exchangeByID[exchangeID], bucketDisplayFallback(bucket))
 		entry := WorkspacePositionSummary{
 			LifecycleID: lifecycle.ID, AccountKey: bucket.accountKey,
 			TraderID: managerID, TraderName: workspaceTraderName(manager),
-			ExchangeID: firstWorkspaceExchangeID(bucket), ExchangeName: firstWorkspaceExchangeName(bucket),
+			ExchangeID: exchangeID, ExchangeName: exchangeName,
 			SharedAccount:    len(bucket.traders) > 1,
 			ManagementStatus: status, Manual: status == "manual", Pending: status == "pending",
 			Origin: lifecycle.Origin, Symbol: canonical.Symbol(lifecycle.Contract),
@@ -1296,14 +1301,14 @@ func workspaceContributionSegments(
 	sorted := append([]store.ContributionSnapshot{}, snapshots...)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		a, b := sorted[i], sorted[j]
-		if a.AccountKey != b.AccountKey {
-			return a.AccountKey < b.AccountKey
-		}
 		if a.FromMs != b.FromMs {
 			return a.FromMs < b.FromMs
 		}
 		if a.ToMs != b.ToMs {
 			return a.ToMs < b.ToMs
+		}
+		if a.AccountKey != b.AccountKey {
+			return a.AccountKey < b.AccountKey
 		}
 		return a.SegmentKey < b.SegmentKey
 	})
@@ -1531,10 +1536,10 @@ func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int)
 		segMin, segMax := -1, -1
 		for pi := range points {
 			value, _ := workspaceParsedRat(points[pi].Net)
-			if segMin == -1 || value != nil && value.Cmp(workspaceParsedOrZero(points[segMin].Net)) < 0 {
+			if segMin == -1 || value.Cmp(workspaceParsedRatValue(points[segMin].Net)) < 0 {
 				segMin = pi
 			}
-			if segMax == -1 || value != nil && value.Cmp(workspaceParsedOrZero(points[segMax].Net)) > 0 {
+			if segMax == -1 || value.Cmp(workspaceParsedRatValue(points[segMax].Net)) > 0 {
 				segMax = pi
 			}
 		}
@@ -1546,55 +1551,100 @@ func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int)
 		}
 	}
 	if len(selected) < limit && len(refs) > 0 {
-		minMs, maxMs := refs[0].ms, refs[len(refs)-1].ms
-		remaining := limit - len(selected)
-		bucketCount := remaining / 4
-		if bucketCount < 1 {
-			bucketCount = 1
-		}
-		span := maxMs - minMs
-		if span < 0 {
-			span = 0
-		}
-		buckets := make([][]pointRef, bucketCount)
+		// Bucket each continuous segment by equal time and keep the first,
+		// last, peak and trough of every bucket. Mandatory global/segment
+		// extremes above are never evicted by the budget.
+		bySegment := make([][]pointRef, len(segments))
 		for _, ref := range refs {
-			idx := 0
-			if span > 0 {
-				idx = int((ref.ms - minMs) * int64(bucketCount) / span)
-				if idx >= bucketCount {
-					idx = bucketCount - 1
+			bySegment[ref.segment] = append(bySegment[ref.segment], ref)
+		}
+		unselected := 0
+		for si := range bySegment {
+			for _, ref := range bySegment[si] {
+				if !selected[[2]int{ref.segment, ref.point}] {
+					unselected++
 				}
 			}
-			buckets[idx] = append(buckets[idx], ref)
 		}
-		for _, bucket := range buckets {
-			if len(selected) >= limit || len(bucket) == 0 {
+		remainingSegments := len(segments)
+		for si := range bySegment {
+			remainingSegments--
+			if len(selected) >= limit || unselected == 0 {
 				break
 			}
-			add(bucket[0])
-			add(bucket[len(bucket)-1])
-			bmin, bmax := bucket[0], bucket[0]
-			for _, ref := range bucket[1:] {
-				if ref.value != nil && (bmin.value == nil || ref.value.Cmp(bmin.value) < 0) {
-					bmin = ref
-				}
-				if ref.value != nil && (bmax.value == nil || ref.value.Cmp(bmax.value) > 0) {
-					bmax = ref
+			segRefs := bySegment[si]
+			segUnselected := 0
+			for _, ref := range segRefs {
+				if !selected[[2]int{ref.segment, ref.point}] {
+					segUnselected++
 				}
 			}
-			add(bmin)
-			add(bmax)
+			if segUnselected == 0 {
+				continue
+			}
+			capacity := limit - len(selected)
+			share := capacity * segUnselected / unselected
+			if share < 1 {
+				share = 1
+			}
+			if share > capacity {
+				share = capacity
+			}
+			bucketCount := share / 4
+			if bucketCount < 1 {
+				bucketCount = 1
+			}
+			minMs, maxMs := segRefs[0].ms, segRefs[len(segRefs)-1].ms
+			span := maxMs - minMs
+			if span < 0 {
+				span = 0
+			}
+			buckets := make([][]pointRef, bucketCount)
+			for _, ref := range segRefs {
+				idx := 0
+				if span > 0 {
+					idx = int((ref.ms - minMs) * int64(bucketCount) / span)
+					if idx >= bucketCount {
+						idx = bucketCount - 1
+					}
+				}
+				buckets[idx] = append(buckets[idx], ref)
+			}
+			target := len(selected) + share
+			for _, bucket := range buckets {
+				if len(selected) >= target || len(selected) >= limit || len(bucket) == 0 {
+					break
+				}
+				add(bucket[0])
+				add(bucket[len(bucket)-1])
+				bmin, bmax := bucket[0], bucket[0]
+				for _, ref := range bucket[1:] {
+					if ref.value.Cmp(bmin.value) < 0 {
+						bmin = ref
+					}
+					if ref.value.Cmp(bmax.value) > 0 {
+						bmax = ref
+					}
+				}
+				add(bmin)
+				add(bmax)
+			}
+			for _, ref := range segRefs {
+				if len(selected) >= target || len(selected) >= limit {
+					break
+				}
+				add(ref)
+			}
+			unselected -= segUnselected
+			if remainingSegments > 0 && unselected == 0 {
+				break
+			}
 		}
 		if len(selected) < limit {
-			step := float64(len(refs)-1) / float64(remaining-1)
-			if remaining <= 1 {
-				step = 0
-			}
-			for i := 0; i < remaining && len(selected) < limit && len(refs) > 0; i++ {
-				idx := 0
-				if step > 0 {
-					idx = int(float64(i) * step)
-				}
+			remaining := limit - len(selected)
+			step := float64(len(refs)-1) / float64(remaining)
+			for i := 0; i < remaining && len(selected) < limit; i++ {
+				idx := int(float64(i) * step)
 				if idx >= len(refs) {
 					idx = len(refs) - 1
 				}
@@ -1623,7 +1673,7 @@ func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int)
 	return out
 }
 
-func workspaceParsedOrZero(raw string) *big.Rat {
+func workspaceParsedRatValue(raw string) *big.Rat {
 	value, _ := workspaceParsedRat(raw)
 	return value
 }

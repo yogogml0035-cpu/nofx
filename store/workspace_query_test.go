@@ -1,10 +1,12 @@
 package store
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -128,10 +130,29 @@ func TestWorkspaceQueryMigrationAndViewPostgres(t *testing.T) {
 	).Scan(&viewCount).Error)
 	assert.Equal(t, int64(1), viewCount)
 
-	// A fresh connection sees the view and its queryable columns.
-	var rows int64
-	require.NoError(t, second.GormDB().Table(workspaceQueryViewName).Count(&rows).Error)
-	assert.GreaterOrEqual(t, rows, int64(0))
-	t.Logf("PG workspace query migration hit counts: indexes=%d views=1 rows=%d zero_skip=0",
-		len(workspaceQueryIndexNames), rows)
+	// Publish two revisions through the real contribution calculation and
+	// verify a fresh connection reads only the latest revision from the view.
+	account := fmt.Sprintf("acct-pg-27-%d", time.Now().UnixNano())
+	exchange := fmt.Sprintf("ex-pg-27-%d", time.Now().UnixNano())
+	q := contributionSeedRevisionScenario(t, second, account, exchange)
+	var latestRows int64
+	require.NoError(t, second.GormDB().Table(workspaceQueryViewName).
+		Where("account_key = ? AND scope_from_ms = ? AND scope_to_ms = ?", q.AccountKey, q.FromMs, q.ToMs).
+		Count(&latestRows).Error)
+	assert.Equal(t, int64(2), latestRows)
+	var latestRevision int64
+	require.NoError(t, second.GormDB().Table(workspaceQueryViewName).
+		Where("account_key = ? AND scope_from_ms = ? AND scope_to_ms = ?", q.AccountKey, q.FromMs, q.ToMs).
+		Select("COALESCE(MAX(revision), 0)").Scan(&latestRevision).Error)
+	assert.Equal(t, int64(2), latestRevision)
+	third, err := NewWithConfig(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = third.Close() })
+	var secondConnectionRows int64
+	require.NoError(t, third.GormDB().Table(workspaceQueryViewName).
+		Where("account_key = ? AND scope_from_ms = ? AND scope_to_ms = ?", q.AccountKey, q.FromMs, q.ToMs).
+		Count(&secondConnectionRows).Error)
+	assert.Equal(t, int64(2), secondConnectionRows)
+	t.Logf("PG workspace query migration hit counts: indexes=%d views=1 latest_rows=%d latest_revision=%d zero_skip=0",
+		len(workspaceQueryIndexNames), secondConnectionRows, latestRevision)
 }
