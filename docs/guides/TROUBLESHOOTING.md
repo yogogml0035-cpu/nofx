@@ -529,7 +529,7 @@ docker compose restart frontend
 ```bash
 # Check traders in database
 docker compose exec postgres \
-  psql -U nofx -d nofx -c "SELECT id, name, ai_model_id, exchange_id, is_running FROM traders;"
+  psql -U nofx -d nofx -c "SELECT id, name, ai_model_id, exchange_id, desired_state, runtime_status, reason FROM traders;"
 
 # Check AI models
 docker compose exec postgres \
