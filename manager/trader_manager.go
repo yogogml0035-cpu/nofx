@@ -377,6 +377,13 @@ func (tm *TraderManager) AdoptUserTraderFromStore(st *store.Store, userID, trade
 // adoptTraderID, when not empty, is loaded on the last saved strategy version
 // instead of its adopted snapshot (an explicit start).
 func (tm *TraderManager) loadUserTraders(st *store.Store, userID, adoptTraderID string) ([]restoreCandidate, error) {
+	if st != nil {
+		if missing, err := st.MissingMigrations(); err != nil {
+			return nil, fmt.Errorf("verify migrations before loading traders: %w", err)
+		} else if len(missing) > 0 {
+			return nil, fmt.Errorf("cannot enter recovery before migrations complete: missing %v", missing)
+		}
+	}
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
@@ -496,6 +503,13 @@ func (tm *TraderManager) LoadTradersFromStore(st *store.Store) error {
 }
 
 func (tm *TraderManager) loadTraders(st *store.Store) ([]restoreCandidate, error) {
+	if st != nil {
+		if missing, err := st.MissingMigrations(); err != nil {
+			return nil, fmt.Errorf("verify migrations before loading traders: %w", err)
+		} else if len(missing) > 0 {
+			return nil, fmt.Errorf("cannot enter recovery before migrations complete: missing %v", missing)
+		}
+	}
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 

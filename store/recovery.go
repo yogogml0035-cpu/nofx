@@ -56,8 +56,9 @@ var recoveryPhaseOrder = map[string]int{
 
 func init() {
 	RegisterMigration(Migration{
-		ID:  recoveryStateMigrationID,
-		Run: runRecoveryStateMigration,
+		ID:    recoveryStateMigrationID,
+		After: []string{traderRuntimeStateMigrationID, traderRunStrategyVersionMigrationID},
+		Run:   runRecoveryStateMigration,
 	})
 }
 
@@ -521,6 +522,16 @@ func runRecoveryStateMigration(tx *gorm.DB) (int64, error) {
 		if t.DesiredState == TraderDesiredRunning && t.RunStrategyVersion <= 0 && accountKey != "" {
 			created, err := ensureOpenConflictTx(tx, accountKey, t.UserID, RecoveryConflictVersionUnverified,
 				TraderStopReasonStrategyVersionUnproven, "trader:"+t.ID+":new_risk", []string{t.ID}, now)
+			if err != nil {
+				return affected, err
+			}
+			if created {
+				affected++
+			}
+		}
+		if t.Reason == RecoveryConflictLegacyFlag && accountKey != "" {
+			created, err := ensureOpenConflictTx(tx, accountKey, t.UserID, RecoveryConflictLegacyFlag,
+				RecoveryConflictLegacyFlag, "trader:"+t.ID+":new_risk", []string{t.ID}, now)
 			if err != nil {
 				return affected, err
 			}

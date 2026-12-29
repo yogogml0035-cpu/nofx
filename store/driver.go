@@ -3,6 +3,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -178,6 +179,7 @@ func (d *DBDriver) UpsertSyntax() string {
 // it changed; the runner records that count with the completion marker.
 type Migration struct {
 	ID     string
+	After  []string
 	Backup func(db *gorm.DB) error
 	Run    func(tx *gorm.DB) (int64, error)
 }
@@ -220,7 +222,7 @@ func (s *Store) RunMigrations() error {
 	}
 
 	migrationRegistryMu.Lock()
-	queued := append([]Migration(nil), migrationRegistry...)
+	queued := orderMigrations(migrationRegistry)
 	migrationRegistryMu.Unlock()
 
 	for _, migration := range queued {
@@ -238,12 +240,134 @@ func (s *Store) RunMigrations() error {
 	return nil
 }
 
+// orderMigrations sorts registered migrations so dependencies declared in After
+// run first while preserving registration order among unconstrained entries.
+func orderMigrations(registered []Migration) []Migration {
+	byID := make(map[string]Migration, len(registered))
+	for _, m := range registered {
+		byID[m.ID] = m
+	}
+	visited := make(map[string]int, len(registered))
+	out := make([]Migration, 0, len(registered))
+	var visit func(m Migration)
+	visit = func(m Migration) {
+		switch visited[m.ID] {
+		case 2:
+			return
+		case 1:
+			panic("store: migration dependency cycle at " + m.ID)
+		}
+		visited[m.ID] = 1
+		for _, depID := range m.After {
+			if dep, ok := byID[depID]; ok {
+				visit(dep)
+			}
+		}
+		visited[m.ID] = 2
+		out = append(out, m)
+	}
+	for _, m := range registered {
+		visit(m)
+	}
+	return out
+}
+
 func migrationApplied(db *gorm.DB, id string) (bool, error) {
 	var count int64
 	if err := db.Table("schema_migrations").Where("id = ?", id).Count(&count).Error; err != nil {
 		return false, fmt.Errorf("check migration %s: %w", id, err)
 	}
 	return count > 0, nil
+}
+
+// RegisteredMigrationIDs returns every migration ID registered in this build.
+func RegisteredMigrationIDs() []string {
+	migrationRegistryMu.Lock()
+	defer migrationRegistryMu.Unlock()
+	ids := make([]string, 0, len(migrationRegistry))
+	for _, m := range migrationRegistry {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+// MissingMigrations reports registered migrations that have no completion marker
+// in schema_migrations. Callers gate writer startup and recovery on an empty slice.
+func (s *Store) MissingMigrations() ([]string, error) {
+	if s == nil || s.gdb == nil {
+		return nil, fmt.Errorf("store: database is not initialized")
+	}
+	expected := RegisteredMigrationIDs()
+	if !s.gdb.Migrator().HasTable("schema_migrations") {
+		return expected, nil
+	}
+	var applied []string
+	if err := s.gdb.Table("schema_migrations").Pluck("id", &applied).Error; err != nil {
+		return nil, fmt.Errorf("list schema_migrations: %w", err)
+	}
+	seen := make(map[string]struct{}, len(applied))
+	for _, id := range applied {
+		seen[id] = struct{}{}
+	}
+	var missing []string
+	for _, id := range expected {
+		if _, ok := seen[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
+}
+
+// ErrForwardRepairRequired blocks destructive rollback or downgrade once new
+// execution, accounting, proposal, or recovery rows have been written.
+var ErrForwardRepairRequired = errors.New("new writes exist; database overwrite and downgrade are forbidden, use forward repair")
+
+var newWriterTables = []string{
+	"account_execution",
+	"execution_intents",
+	"trader_contribution_snapshots",
+	"action_proposals",
+	"agent_tasks",
+	"stop_operations",
+	"position_lifecycles",
+	"position_management_periods",
+}
+
+// RollbackSafetyReport reports whether restoring a pre-upgrade backup is still safe.
+type RollbackSafetyReport struct {
+	SafeToRollback bool             `json:"safe_to_rollback"`
+	Action         string           `json:"action"`
+	NewWrites      map[string]int64 `json:"new_writes"`
+}
+
+// CheckRollbackSafety inspects new-writer tables to prevent overwriting a
+// database or downgrading to a legacy executor after new writes exist.
+func CheckRollbackSafety(db *gorm.DB) (RollbackSafetyReport, error) {
+	report := RollbackSafetyReport{
+		SafeToRollback: true,
+		Action:         "rollback_to_backup",
+		NewWrites:      map[string]int64{},
+	}
+	if db == nil {
+		return report, fmt.Errorf("store: database is nil")
+	}
+	for _, table := range newWriterTables {
+		if !db.Migrator().HasTable(table) {
+			continue
+		}
+		var count int64
+		if err := db.Table(table).Count(&count).Error; err != nil {
+			return report, fmt.Errorf("count %s: %w", table, err)
+		}
+		if count > 0 {
+			report.NewWrites[table] = count
+			report.SafeToRollback = false
+		}
+	}
+	if !report.SafeToRollback {
+		report.Action = "forward_repair_only"
+	}
+	return report, nil
 }
 
 func applyMigration(db *gorm.DB, migration Migration) error {
