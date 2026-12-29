@@ -443,8 +443,13 @@ func (s *RecoveryStore) ResolveVersionConflicts(accountKey, userID string) error
 }
 
 func runRecoveryStateMigration(tx *gorm.DB) (int64, error) {
-	if !tx.Migrator().HasTable(&RecoveryState{}) || !tx.Migrator().HasTable(&RecoveryConflict{}) {
-		return 0, errors.New("recovery tables must exist before recovery_state_v1 runs")
+	for _, model := range []interface{}{&RecoveryState{}, &RecoveryConflict{}} {
+		if tx.Migrator().HasTable(model) {
+			continue
+		}
+		if err := tx.Migrator().CreateTable(model); err != nil {
+			return 0, fmt.Errorf("create %T: %w", model, err)
+		}
 	}
 	if !tx.Migrator().HasTable("traders") || !tx.Migrator().HasTable("exchanges") {
 		return 0, nil

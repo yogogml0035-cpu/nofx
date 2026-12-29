@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"nofx/logger"
 	"nofx/store"
 	"nofx/trader"
@@ -568,11 +570,20 @@ func nextRecoveryEpoch(st *store.Store, traderID, accountKey string) int64 {
 	return maxEpoch + 1
 }
 
-func verifyModelAuthorized(st *store.Store, row *store.Trader, expectedRevision string) (string, error) {
+func verifyModelAuthorized(st *store.Store, row *store.Trader, expectedModelID, expectedRevision string) (string, error) {
 	if st == nil || row == nil {
 		return "", nil
 	}
 	model, err := st.AIModel().GetOwned(row.UserID, row.AIModelID)
+	expectedModelID = strings.TrimSpace(expectedModelID)
+	if errors.Is(err, gorm.ErrRecordNotFound) && expectedModelID != "" && expectedModelID != row.AIModelID {
+		// Legacy trader rows may store a provider slug (e.g. "deepseek") while the
+		// loaded instance is bound strictly to the user's resolved model row ID.
+		if candidate, candErr := st.AIModel().GetOwned(row.UserID, expectedModelID); candErr == nil && candidate != nil &&
+			strings.EqualFold(strings.TrimSpace(candidate.Provider), strings.TrimSpace(row.AIModelID)) {
+			model, err = candidate, nil
+		}
+	}
 	if err != nil {
 		return store.TraderStopReasonModelMissing, fmt.Errorf("model %s missing: %w", row.AIModelID, err)
 	}
@@ -580,10 +591,10 @@ func verifyModelAuthorized(st *store.Store, row *store.Trader, expectedRevision 
 		return store.TraderStopReasonModelDisabled, fmt.Errorf("model %s disabled", row.AIModelID)
 	}
 	if strings.TrimSpace(string(model.APIKey)) == "" {
-		return RestrictedModelAuthorizationChanged, fmt.Errorf("model %s api key missing", row.AIModelID)
+		return RestrictedModelAuthorizationChanged, fmt.Errorf("model %s api key missing", model.ID)
 	}
 	if expectedRevision != "" && trader.ModelRevisionOf(model) != expectedRevision {
-		return RestrictedModelAuthorizationChanged, fmt.Errorf("model %s authorization changed", row.AIModelID)
+		return RestrictedModelAuthorizationChanged, fmt.Errorf("model %s authorization changed", model.ID)
 	}
 	return "", nil
 }

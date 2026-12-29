@@ -719,7 +719,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		return nil
 	}
 
-	if modelReason, modelErr := verifyModelAuthorized(st, freshRow, at.ModelRevision()); modelErr != nil {
+	if modelReason, modelErr := verifyModelAuthorized(st, freshRow, at.ModelID(), at.ModelRevision()); modelErr != nil {
 		if modelReason == store.TraderStopReasonModelDisabled || modelReason == store.TraderStopReasonModelMissing {
 			markTraderStoppedIfRunning(st, freshRow, modelReason)
 		} else {
@@ -922,7 +922,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 			return &ExecutionError{Code: ExecutionStateUnavailable, Err: fmt.Errorf("stop pending: operation %s not confirmed", marks[0].OperationID)}
 		}
 	}
-	if modelReason, modelErr := verifyModelAuthorized(st, finalRow, at.ModelRevision()); modelErr != nil {
+	if modelReason, modelErr := verifyModelAuthorized(st, finalRow, at.ModelID(), at.ModelRevision()); modelErr != nil {
 		if modelReason == store.TraderStopReasonModelDisabled || modelReason == store.TraderStopReasonModelMissing {
 			markTraderStoppedIfRunning(st, finalRow, modelReason)
 		} else {

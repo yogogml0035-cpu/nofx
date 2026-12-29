@@ -287,3 +287,43 @@ func TestRecoveryRestrictedActionMatrixAndNoLegacyDeployGates(t *testing.T) {
 	assert.False(t, strings.Contains(string(data), "check_running"))
 	_ = types.ProtectionMonitorHealth{}
 }
+
+func TestVerifyModelAuthorizedLegacySlugStrict(t *testing.T) {
+	env := newAuthorityEnv(t)
+	require.NoError(t, env.st.AIModel().Create(authorityUser, "a_deepseek", "DeepSeek A", "deepseek", true, "sk-ds-1", "https://example.invalid/v1"))
+	require.NoError(t, env.st.AIModel().Create(authorityUser, "b_deepseek", "DeepSeek B", "deepseek", true, "sk-ds-2", "https://example.invalid/v1"))
+	require.NoError(t, env.st.AIModel().Create("default", "def_deepseek", "Default DS", "deepseek", true, "sk-def", "https://example.invalid/v1"))
+
+	modelA, err := env.st.AIModel().GetOwned(authorityUser, "a_deepseek")
+	require.NoError(t, err)
+	revA := trader.ModelRevisionOf(modelA)
+	row := &store.Trader{ID: "tr-legacy", UserID: authorityUser, AIModelID: "deepseek"}
+
+	// Valid legacy slug bound to the user's own resolved model row passes.
+	reason, err := verifyModelAuthorized(env.st, row, "a_deepseek", revA)
+	require.NoError(t, err)
+	assert.Empty(t, reason)
+
+	// Another user's ("default") model cannot satisfy ownership.
+	reason, err = verifyModelAuthorized(env.st, row, "def_deepseek", "")
+	require.Error(t, err)
+	assert.Equal(t, store.TraderStopReasonModelMissing, reason)
+
+	// Mismatched provider or deleted bound model refuses without falling back to b_deepseek.
+	require.NoError(t, env.st.GormDB().Model(&store.AIModel{}).Where("id = ?", "a_deepseek").
+		Update("updated_at", time.Now().UTC().Add(2*time.Second)).Error)
+	reason, err = verifyModelAuthorized(env.st, row, "a_deepseek", revA)
+	require.Error(t, err)
+	assert.Equal(t, RestrictedModelAuthorizationChanged, reason)
+
+	require.NoError(t, env.st.GormDB().Model(&store.AIModel{}).Where("id = ?", "a_deepseek").
+		Update("enabled", false).Error)
+	reason, err = verifyModelAuthorized(env.st, row, "a_deepseek", revA)
+	require.Error(t, err)
+	assert.Equal(t, store.TraderStopReasonModelDisabled, reason)
+
+	require.NoError(t, env.st.GormDB().Where("id = ?", "a_deepseek").Delete(&store.AIModel{}).Error)
+	reason, err = verifyModelAuthorized(env.st, row, "a_deepseek", revA)
+	require.Error(t, err)
+	assert.Equal(t, store.TraderStopReasonModelMissing, reason)
+}

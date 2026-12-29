@@ -167,3 +167,38 @@ func TestRecoveryStateMigrationBackfillsAndIsIdempotent(t *testing.T) {
 	assert.Len(t, statesAgain, 2)
 	_ = st.Close()
 }
+
+func TestRecoveryStateMigrationCreatesMissingTablesAndBackfills(t *testing.T) {
+	gdb, err := InitGorm(filepath.Join(t.TempDir(), "legacy-no-recovery-tables.db"))
+	require.NoError(t, err)
+	st, err := NewFromGorm(gdb)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	require.NoError(t, st.Exchange().initTables())
+	require.NoError(t, st.Trader().initTables())
+	require.NoError(t, st.Strategy().initTables())
+	require.NoError(t, st.GormDB().Create(&Exchange{
+		ID: "ex-leg", UserID: "user-leg", ExchangeType: "gate", AccountName: "leg",
+		AccountKey: "acct-leg", Enabled: true, APIKey: "k", SecretKey: "s",
+	}).Error)
+	require.NoError(t, st.Trader().Create(&Trader{
+		ID: "tr-leg", UserID: "user-leg", Name: "Leg", AIModelID: "m1", ExchangeID: "ex-leg",
+		StrategyID: "s1", DesiredState: TraderDesiredRunning, RuntimeStatus: TraderRuntimeRecovering,
+		RunStrategyVersion: 0,
+	}))
+	require.False(t, st.GormDB().Migrator().HasTable(&RecoveryState{}))
+	require.False(t, st.GormDB().Migrator().HasTable(&RecoveryConflict{}))
+
+	require.NoError(t, st.RunMigrations())
+	assert.True(t, st.GormDB().Migrator().HasTable(&RecoveryState{}))
+	assert.True(t, st.GormDB().Migrator().HasTable(&RecoveryConflict{}))
+
+	states, err := st.Recovery().ListStatesByUser("user-leg")
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	conflicts, err := st.Recovery().ListOpenConflictsByUser("user-leg")
+	require.NoError(t, err)
+	require.Len(t, conflicts, 1)
+	assert.Equal(t, RecoveryConflictVersionUnverified, conflicts[0].ConflictKind)
+}
