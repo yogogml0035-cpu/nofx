@@ -657,9 +657,13 @@ export function WorkspaceOverviewView({
                           {trader.known_subtotal &&
                             trader.known_subtotal !== '0' && (
                               <span className="text-[10px] text-nofx-text-muted">
-                                {t('workspace.overview.knownSubtotal', language, {
-                                  value: trader.known_subtotal,
-                                })}
+                                {t(
+                                  'workspace.overview.knownSubtotal',
+                                  language,
+                                  {
+                                    value: trader.known_subtotal,
+                                  }
+                                )}
                               </span>
                             )}
                         </div>

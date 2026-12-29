@@ -183,17 +183,16 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     [orderedSummaryTraders]
   )
 
-  const { data: recovery, mutate: mutateRecovery } = useSWR<
-    WorkspaceRecoveryResponse | null
-  >(
-    isAuthenticated && hasRecoveryConcern ? 'workspace-recovery' : null,
-    () => api.getWorkspaceRecovery(true),
-    {
-      refreshInterval: 15000,
-      revalidateOnFocus: false,
-      shouldRetryOnError: false,
-    }
-  )
+  const { data: recovery, mutate: mutateRecovery } =
+    useSWR<WorkspaceRecoveryResponse | null>(
+      isAuthenticated && hasRecoveryConcern ? 'workspace-recovery' : null,
+      () => api.getWorkspaceRecovery(true),
+      {
+        refreshInterval: 15000,
+        revalidateOnFocus: false,
+        shouldRetryOnError: false,
+      }
+    )
 
   const handleResolveRecoveryConflict = useCallback(
     async (request: WorkspaceRecoveryResolveRequest) => {
