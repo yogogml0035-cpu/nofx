@@ -465,6 +465,8 @@ func TestRunGridCycleResumesPreviousRunBatchTaskAfterApiRestart(t *testing.T) {
 	}}
 	fake.mu.Unlock()
 	at.SetRunBatch(8)
+	at.gridState.GridID = ""
+	_ = at.currentGridID()
 	collectionCalls := 0
 	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
 		collectionCalls++

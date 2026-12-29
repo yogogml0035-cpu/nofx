@@ -157,7 +157,7 @@ func (at *AutoTrader) gridObjectDigestForRun(runID int64) (string, error) {
 	if at.gridState == nil {
 		return "", errors.New("grid state is unavailable")
 	}
-	gridID := at.currentGridID()
+	gridID := at.gridIDForDigest(runID)
 	at.gridState.mu.RLock()
 	if at.gridState.Config == nil {
 		at.gridState.mu.RUnlock()
@@ -173,7 +173,7 @@ func (at *AutoTrader) gridObjectDigestForRun(runID int64) (string, error) {
 	ref := at.AdoptedStrategy()
 	actions := []gridDigestAction{}
 	if at.store != nil && at.AccountKey() != "" {
-		stored, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+		stored, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, runID)
 		if err != nil {
 			return "", fmt.Errorf("read grid actions for object digest: %w", err)
 		}
@@ -221,6 +221,22 @@ func (at *AutoTrader) gridObjectDigestForRun(runID int64) (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func (at *AutoTrader) gridIDForDigest(runID int64) string {
+	if runID == at.RunBatchID() {
+		return at.currentGridID()
+	}
+	at.gridState.mu.RLock()
+	defer at.gridState.mu.RUnlock()
+	if at.gridState.Config == nil {
+		return ""
+	}
+	cfg := at.gridState.Config
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x1f%s\x1f%d\x1f%s\x1f%t\x1f%.17g\x1f%.17g\x1f%d\x1f%s",
+		at.AccountKey(), at.id, runID, positionSymbolKey(cfg.Symbol),
+		cfg.UseATRBounds, at.gridState.LowerPrice, at.gridState.UpperPrice, cfg.GridCount, cfg.Distribution)))
+	return "grid_" + fmt.Sprintf("%x", sum[:8])
 }
 
 type gridDigestAction struct {
