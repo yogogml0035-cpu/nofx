@@ -13,13 +13,100 @@ vi.mock('../httpClient', () => ({
   },
 }))
 
+function batchPayload(revision: number, net: string) {
+  return {
+    from: '2026-12-22T00:00:00Z',
+    to: '2026-12-29T00:00:00Z',
+    hours: 168,
+    revision,
+    count: 1,
+    complete: true,
+    known_subtotal: net,
+    pending_review: false,
+    gaps: [],
+    traders: {
+      'trader-1': {
+        trader_id: 'trader-1',
+        trader_name: 'Alpha',
+        exchange_id: 'ex-1',
+        exchange_name: 'Gate（main）',
+        shared_account: false,
+        complete: true,
+        amount_known: true,
+        state: 'known',
+        net,
+        known_subtotal: net,
+        start: '2026-12-22T00:00:00Z',
+        end: '2026-12-29T00:00:00Z',
+        gaps: [],
+        segments: [],
+      },
+    },
+  }
+}
+
 describe('workspace API client', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('fetches authenticated workspace summary from /api/workspace/summary', async () => {
+  it('fetches the revisioned contribution summary contract', async () => {
     const payload = {
+      from: '2026-12-22T00:00:00Z',
+      to: '2026-12-29T00:00:00Z',
+      hours: 168,
+      revision: 3,
+      account_coverage: {
+        covered: 1,
+        total: 1,
+        account_count: 1,
+        coverage: '1/1',
+        cold_start_fallback: false,
+        unverified: 0,
+      },
+      trader_contribution: {
+        present: true,
+        complete: true,
+        amount_known: true,
+        state: 'known',
+        net: '0.24',
+        known_subtotal: '0.24',
+        gaps: [],
+      },
+      known_unattributed: {
+        present: false,
+        complete: true,
+        amount_known: true,
+        state: 'known_zero',
+        net: '0',
+        known_subtotal: '0',
+        gaps: [],
+      },
+      manual_only: {
+        present: false,
+        complete: true,
+        amount_known: true,
+        state: 'known_zero',
+        net: '0',
+        known_subtotal: '0',
+        gaps: [],
+      },
+      manual_independent: {
+        present: false,
+        complete: true,
+        amount_known: true,
+        state: 'known_zero',
+        net: '0',
+        known_subtotal: '0',
+        gaps: [],
+      },
+      completeness: {
+        complete: true,
+        known_subtotal: '0.24',
+        pending_review: false,
+        gaps: [],
+      },
+      conservation: [],
       traders: [
         {
           trader_id: 'tr-1',
@@ -31,15 +118,17 @@ describe('workspace API client', () => {
           shared_account: true,
           strategy_id: 's-1',
           strategy_name: 'Momentum',
-          total_equity: 107.51,
-          total_pnl: 0.24,
-          total_pnl_pct: 0.22,
+          present: true,
+          amount_known: true,
+          state: 'known',
+          net: '0.24',
+          known_subtotal: '0.24',
+          complete: true,
+          pending_review: false,
+          gaps: [],
           position_count: 0,
-          margin_used_pct: 0,
           safe_mode: false,
           open_blocked: false,
-          snapshot_available: true,
-          last_updated_at: null,
         },
       ],
       total_equity: 107.51,
@@ -48,6 +137,9 @@ describe('workspace API client', () => {
       account_count: 1,
       running_count: 0,
       total_positions: 0,
+      managed_position_count: 0,
+      manual_position_count: 0,
+      pending_position_count: 0,
       alert_count: 0,
       positions: [],
     }
@@ -61,37 +153,42 @@ describe('workspace API client', () => {
     expect(httpClient.request).toHaveBeenCalledWith('/api/workspace/summary', {
       silent: true,
     })
-    expect(result).toEqual(payload)
-    expect(result.account_count).toBe(1)
-    expect(result.equity_available).toBe(true)
-    expect(result.traders[0].exchange_name).toBe('Gate（sub）')
+    expect(result.revision).toBe(3)
+    expect(result.account_coverage.coverage).toBe('1/1')
+    expect(result.traders[0].net).toBe('0.24')
     expect(result.traders[0].shared_account).toBe(true)
   })
 
-  it('posts batch equity history to /api/workspace/equity-history-batch', async () => {
-    const payload = {
-      histories: { 'trader-1': [] },
-      count: 1,
-      hours: 0,
-    }
+  it('posts contribution batch requests with to and revision', async () => {
+    const payload = batchPayload(3, '0.24')
     vi.mocked(httpClient.post).mockResolvedValue({
       success: true,
       data: payload,
     })
 
-    const result = await api.getWorkspaceEquityHistoryBatch(['trader-1'], 0)
+    const result = await api.getWorkspaceEquityHistoryBatch(
+      ['trader-1'],
+      168,
+      '2026-12-29T00:00:00Z',
+      3
+    )
 
     expect(httpClient.post).toHaveBeenCalledWith(
       '/api/workspace/equity-history-batch',
-      { trader_ids: ['trader-1'], hours: 0 }
+      {
+        trader_ids: ['trader-1'],
+        hours: 168,
+        to: '2026-12-29T00:00:00Z',
+        revision: 3,
+      }
     )
     expect(result).toEqual(payload)
   })
 
-  it('omits empty trader_ids so backend returns all owned traders', async () => {
+  it('omits empty trader_ids so the backend returns all owned traders', async () => {
     vi.mocked(httpClient.post).mockResolvedValue({
       success: true,
-      data: { histories: {}, count: 0, hours: 24 },
+      data: batchPayload(0, '0'),
     })
 
     await api.getWorkspaceEquityHistoryBatch([], 24)
@@ -100,5 +197,52 @@ describe('workspace API client', () => {
       '/api/workspace/equity-history-batch',
       { hours: 24 }
     )
+  })
+
+  it('re-fetches the complete new revision after 409 without splicing', async () => {
+    vi.mocked(httpClient.post)
+      .mockResolvedValueOnce({
+        success: false,
+        statusCode: 409,
+        details: {
+          code: 'WORKSPACE_REVISION_STALE',
+          revision: 8,
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: batchPayload(8, '5'),
+      })
+
+    const result = await api.getWorkspaceEquityHistoryBatch(
+      ['trader-1'],
+      168,
+      '2026-12-29T00:00:00Z',
+      3
+    )
+
+    expect(httpClient.post).toHaveBeenCalledTimes(2)
+    expect(httpClient.post).toHaveBeenNthCalledWith(
+      1,
+      '/api/workspace/equity-history-batch',
+      {
+        trader_ids: ['trader-1'],
+        hours: 168,
+        to: '2026-12-29T00:00:00Z',
+        revision: 3,
+      }
+    )
+    expect(httpClient.post).toHaveBeenNthCalledWith(
+      2,
+      '/api/workspace/equity-history-batch',
+      {
+        trader_ids: ['trader-1'],
+        hours: 168,
+        to: '2026-12-29T00:00:00Z',
+        revision: 8,
+      }
+    )
+    expect(result).toEqual(batchPayload(8, '5'))
+    expect(result.traders['trader-1'].net).toBe('5')
   })
 })
