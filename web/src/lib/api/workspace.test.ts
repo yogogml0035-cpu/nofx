@@ -50,6 +50,10 @@ describe('workspace API client', () => {
     vi.clearAllMocks()
   })
 
+  it('does not expose the retired legacy equity-history client', () => {
+    expect('getEquityHistory' in api).toBe(false)
+  })
+
   it('fetches the revisioned contribution summary contract', async () => {
     const payload = {
       from: '2026-12-22T00:00:00Z',

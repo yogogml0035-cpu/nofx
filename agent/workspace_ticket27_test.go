@@ -290,3 +290,18 @@ func TestWorkspaceTicket27AC15And19EvidenceToolReadOnlyScopedAndNoModelCall(t *t
 	assert.Equal(t, 0, client.fullCalls)
 	assert.Equal(t, 0, client.plainCalls)
 }
+
+func TestWorkspaceTicket27AC19EvidenceAndSummaryToolsAreReadOnly(t *testing.T) {
+	readOnly := []string{
+		"get_workspace_summary",
+		"get_trader_protection_status",
+		"get_trader_memory",
+		"get_decisions",
+		"get_backend_logs",
+		"query_trader_evidence",
+	}
+	for _, name := range readOnly {
+		assert.True(t, isReadOnlyAgentTool(name),
+			"%s is a read-only diagnostic/evidence tool and must use the parallel read-cache path", name)
+	}
+}
