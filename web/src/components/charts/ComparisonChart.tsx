@@ -10,11 +10,18 @@ import {
   YAxis,
 } from 'recharts'
 import useSWR from 'swr'
-import { BarChart3, TrendingUp } from 'lucide-react'
+import {
+  BarChart3,
+  Check,
+  ChevronDown,
+  EyeOff,
+  Search,
+  TrendingUp,
+} from 'lucide-react'
 import { api } from '../../lib/api'
 import { getTraderColor } from '../../utils/traderColors'
 import { useLanguage } from '../../contexts/LanguageContext'
-import { t } from '../../i18n/translations'
+import { t, type Language } from '../../i18n/translations'
 import type { WorkspaceTraderContributionSeries } from '../../types'
 
 const TIME_PERIODS = [
@@ -25,8 +32,22 @@ const TIME_PERIODS = [
   { key: 'all', hours: 0 },
 ] as const
 
+const DEFAULT_HOURS = 168
+const COMPACT_TRADER_THRESHOLD = 6
+
 interface ComparisonChartProps {
   traders: Array<{ trader_id: string; trader_name: string }>
+  hours?: number
+  onHoursChange?: (hours: number) => void
+  summaryRevision?: number
+  summaryTo?: string
+  userId?: string
+}
+
+interface SegmentPoint {
+  ts: number
+  timestamp: string
+  value: number
 }
 
 interface ChartLine {
@@ -34,9 +55,12 @@ interface ChartLine {
   traderId: string
   traderName: string
   color: string
+  accountLabel?: string
+  points: SegmentPoint[]
 }
 
 type ChartRow = {
+  ts: number
   timestamp: string
   time: string
 } & Record<string, string | number | undefined>
@@ -58,6 +82,17 @@ function formatChartTime(timestamp: string, hours: number): string {
   return `${date.getMonth() + 1}/${date.getDate()}`
 }
 
+function formatRangeTimestamp(timestamp: string): string {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return timestamp
+  const y = date.getUTCFullYear()
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(date.getUTCDate()).padStart(2, '0')
+  const hh = String(date.getUTCHours()).padStart(2, '0')
+  const mm = String(date.getUTCMinutes()).padStart(2, '0')
+  return `${y}/${m}/${d}\u00A0${hh}:${mm}\u00A0UTC`
+}
+
 function formatUsdt(raw: string | null | undefined, unknownLabel: string) {
   if (raw === null || raw === undefined || raw === '') return unknownLabel
   const value = Number(raw)
@@ -65,11 +100,85 @@ function formatUsdt(raw: string | null | undefined, unknownLabel: string) {
   return `${value >= 0 ? '+' : ''}${value.toFixed(2)} USDT`
 }
 
-export function ComparisonChart({ traders }: ComparisonChartProps) {
+function hasSeriesPoints(
+  series: WorkspaceTraderContributionSeries | undefined
+): boolean {
+  if (!series) return false
+  return series.segments.some((segment) =>
+    segment.points.some((point) => {
+      const time = Date.parse(point.timestamp)
+      const val = Number(point.net)
+      return Number.isFinite(time) && Number.isFinite(val)
+    })
+  )
+}
+
+function noDataReason(
+  series: WorkspaceTraderContributionSeries | undefined,
+  language: Language
+): string {
+  const gapMsg = series?.gaps?.find((gap) => gap.message?.trim())?.message
+  if (gapMsg) return gapMsg
+  const gapCode = series?.gaps?.[0]?.code
+  if (gapCode) return gapCode
+  if (series && !series.amount_known) {
+    return t('workspace.chart.noDataUnknown', language)
+  }
+  return t('workspace.chart.noDataInWindow', language)
+}
+
+function computeYDomain(
+  rows: ChartRow[],
+  lines: ChartLine[]
+): [number, number] | ['auto', 'auto'] {
+  if (rows.length === 0 || lines.length === 0) return ['auto', 'auto']
+  let min = Infinity
+  let max = -Infinity
+  for (const row of rows) {
+    for (const line of lines) {
+      const raw = row[line.key]
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) continue
+      if (raw < min) min = raw
+      if (raw > max) max = raw
+    }
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return ['auto', 'auto']
+  if (min === max) {
+    const pad = Math.max(Math.abs(min) * 0.1, 1)
+    return [Number((min - pad).toFixed(4)), Number((max + pad).toFixed(4))]
+  }
+  const pad = (max - min) * 0.1
+  return [Number((min - pad).toFixed(4)), Number((max + pad).toFixed(4))]
+}
+
+export function ComparisonChart({
+  traders,
+  hours,
+  onHoursChange,
+  summaryRevision,
+  summaryTo,
+  userId,
+}: ComparisonChartProps) {
   const { language } = useLanguage()
-  const [selectedPeriod, setSelectedPeriod] = useState('7d')
-  const selectedHours =
-    TIME_PERIODS.find((period) => period.key === selectedPeriod)?.hours ?? 0
+  const [localHours, setLocalHours] = useState<number>(hours ?? DEFAULT_HOURS)
+  const selectedHours = hours ?? localHours
+  const [hiddenTraderIds, setHiddenTraderIds] = useState<Set<string>>(
+    () => new Set()
+  )
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [isOverflowing, setIsOverflowing] = useState(false)
+  const legendMeasureRef = useRef<HTMLDivElement>(null)
+  const pickerRef = useRef<HTMLDivElement>(null)
+
+  const handleSelectHours = (nextHours: number) => {
+    if (onHoursChange) {
+      onHoursChange(nextHours)
+    } else {
+      setLocalHours(nextHours)
+    }
+  }
+
   const traderIds = useMemo(
     () => traders.map((trader) => trader.trader_id),
     [traders]
@@ -79,11 +188,24 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
     hours: number
     to?: string
     revision?: number
-  }>({ hours: selectedHours })
+  }>({
+    hours: selectedHours,
+    to: summaryTo,
+    revision: summaryRevision,
+  })
 
   useEffect(() => {
-    cursorRef.current = { hours: selectedHours }
-  }, [selectedHours])
+    cursorRef.current = {
+      hours: selectedHours,
+      to: summaryTo,
+      revision: summaryRevision,
+    }
+  }, [selectedHours, summaryRevision, summaryTo])
+
+  const swrKey =
+    traders.length > 0
+      ? `workspace-contributions-${userId ?? 'default'}-${selectedHours}-${tradersKey}-${summaryRevision ?? 'auto'}`
+      : null
 
   const {
     data: batch,
@@ -91,14 +213,15 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
     error,
     mutate,
   } = useSWR(
-    traders.length > 0
-      ? `workspace-contributions-${tradersKey}-${selectedHours}`
-      : null,
+    swrKey,
     async () => {
-      const cursor =
-        cursorRef.current.hours === selectedHours
+      const hasSummaryCursor =
+        summaryRevision !== undefined || summaryTo !== undefined
+      const cursor = hasSummaryCursor
+        ? { to: summaryTo, revision: summaryRevision }
+        : cursorRef.current.hours === selectedHours
           ? cursorRef.current
-          : { hours: selectedHours }
+          : { to: undefined, revision: undefined }
       const data = await api.getWorkspaceEquityHistoryBatch(
         traderIds,
         selectedHours,
@@ -106,7 +229,7 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
         cursor.revision
       )
       // A 409 is retried inside the API client with the complete new revision.
-      // Save its cutoff/revision so the next refresh never sends an older one.
+      // Save its cutoff/revision so later polls never send an older cursor.
       cursorRef.current = {
         hours: selectedHours,
         to: data.to,
@@ -122,71 +245,279 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
     }
   )
 
-  const traderSeries = useMemo(
+  const seriesById = useMemo(() => {
+    const map = new Map<string, WorkspaceTraderContributionSeries | undefined>()
+    for (const trader of traders) {
+      map.set(trader.trader_id, batch?.traders?.[trader.trader_id])
+    }
+    return map
+  }, [batch, traders])
+
+  const plottableTraderIds = useMemo(
     () =>
-      traders.map(
-        (trader) => batch?.traders?.[trader.trader_id] as
-          | WorkspaceTraderContributionSeries
-          | undefined
-      ),
-    [batch, traders]
+      traders
+        .filter((trader) => hasSeriesPoints(seriesById.get(trader.trader_id)))
+        .map((trader) => trader.trader_id),
+    [seriesById, traders]
   )
 
-  const { chartData, chartLines } = useMemo(() => {
+  const visiblePlottableCount = useMemo(
+    () => plottableTraderIds.filter((id) => !hiddenTraderIds.has(id)).length,
+    [hiddenTraderIds, plottableTraderIds]
+  )
+
+  const allDataCurvesHidden =
+    plottableTraderIds.length > 0 && visiblePlottableCount === 0
+
+  useEffect(() => {
+    const el = legendMeasureRef.current
+    if (!el) return
+    const checkOverflow = () => {
+      if (el.clientWidth === 0) return
+      setIsOverflowing(el.scrollWidth > el.clientWidth + 1)
+    }
+    checkOverflow()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(checkOverflow)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [traders, batch, language])
+
+  useEffect(() => {
+    if (!pickerOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        pickerRef.current &&
+        !pickerRef.current.contains(event.target as Node)
+      ) {
+        setPickerOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPickerOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [pickerOpen])
+
+  const isCompactMode =
+    traders.length > COMPACT_TRADER_THRESHOLD || isOverflowing
+
+  const toggleTrader = (traderId: string) => {
+    setHiddenTraderIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(traderId)) {
+        next.delete(traderId)
+      } else {
+        next.add(traderId)
+      }
+      return next
+    })
+  }
+
+  const restoreAll = () => {
+    setHiddenTraderIds(new Set())
+  }
+
+  const hideAll = () => {
+    setHiddenTraderIds(new Set(plottableTraderIds))
+  }
+
+  const {
+    chartData,
+    rowsByTs,
+    chartLines,
+    allPointCount,
+    actualStart,
+    actualEnd,
+    xDomain,
+  } = useMemo(() => {
     const rows = new Map<string, ChartRow>()
+    const byTs = new Map<number, ChartRow>()
     const lines: ChartLine[] = []
-    traderSeries.forEach((series, traderIndex) => {
-      const trader = traders[traderIndex]
-      if (!series) return
+    let totalPoints = 0
+    let minMs = Infinity
+    let maxMs = -Infinity
+    let minIso: string | null = null
+    let maxIso: string | null = null
+    let visibleMinTs = Infinity
+    let visibleMaxTs = -Infinity
+
+    for (const trader of traders) {
+      const series = seriesById.get(trader.trader_id)
+      if (!series) continue
+      if (series.start) {
+        const ms = Date.parse(series.start)
+        if (Number.isFinite(ms) && ms < minMs) {
+          minMs = ms
+          minIso = series.start
+        }
+      }
+      if (series.end) {
+        const ms = Date.parse(series.end)
+        if (Number.isFinite(ms) && ms > maxMs) {
+          maxMs = ms
+          maxIso = series.end
+        }
+      }
+      const isHidden = hiddenTraderIds.has(trader.trader_id)
+      const traderColor = getTraderColor(traders, trader.trader_id)
       series.segments.forEach((segment, segmentIndex) => {
+        totalPoints += segment.points.length
+        if (isHidden) return
         const dataKey = `${trader.trader_id}__segment_${segmentIndex}`
-        lines.push({
-          key: dataKey,
-          traderId: trader.trader_id,
-          traderName: trader.trader_name,
-          color: getTraderColor(traders, trader.trader_id),
-        })
+        const accountLabel = segment.exchange_name
+          ? segment.shared_account
+            ? `${segment.exchange_name} (${t('workspace.chart.sharedAccount', language)})`
+            : segment.exchange_name
+          : segment.account_key || undefined
+        const linePoints: SegmentPoint[] = []
         segment.points.forEach((point) => {
           const date = new Date(point.timestamp)
-          if (Number.isNaN(date.getTime())) return
+          const val = Number(point.net)
+          if (Number.isNaN(date.getTime()) || !Number.isFinite(val)) return
+          const ms = date.getTime()
+          if (ms < minMs) {
+            minMs = ms
+            minIso = date.toISOString()
+          }
+          if (ms > maxMs) {
+            maxMs = ms
+            maxIso = date.toISOString()
+          }
+          if (ms < visibleMinTs) visibleMinTs = ms
+          if (ms > visibleMaxTs) visibleMaxTs = ms
           const timestamp = date.toISOString()
+          linePoints.push({ ts: ms, timestamp, value: val })
           let row = rows.get(timestamp)
           if (!row) {
             row = {
+              ts: ms,
               timestamp,
               time: formatChartTime(timestamp, selectedHours),
             }
             rows.set(timestamp, row)
+            byTs.set(ms, row)
           }
-          row[dataKey] = Number(point.net)
+          row[dataKey] = val
+        })
+        linePoints.sort((a, b) => a.ts - b.ts)
+        lines.push({
+          key: dataKey,
+          traderId: trader.trader_id,
+          traderName: trader.trader_name,
+          color: traderColor,
+          accountLabel,
+          points: linePoints,
         })
       })
-    })
-    return {
-      chartData: Array.from(rows.values()).sort(
-        (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)
-      ),
-      chartLines: lines,
     }
-  }, [selectedHours, traderSeries, traders])
+
+    const domain: [number, number] | ['auto', 'auto'] = !Number.isFinite(
+      visibleMinTs
+    )
+      ? ['auto', 'auto']
+      : visibleMinTs === visibleMaxTs
+        ? [visibleMinTs - 3600_000, visibleMaxTs + 3600_000]
+        : [visibleMinTs, visibleMaxTs]
+
+    return {
+      chartData: Array.from(rows.values()).sort((a, b) => a.ts - b.ts),
+      rowsByTs: byTs,
+      chartLines: lines,
+      allPointCount: totalPoints,
+      actualStart: minIso,
+      actualEnd: maxIso,
+      xDomain: domain,
+    }
+  }, [hiddenTraderIds, language, selectedHours, seriesById, traders])
+
+  const yDomain = useMemo(
+    () => computeYDomain(chartData, chartLines),
+    [chartData, chartLines]
+  )
+
+  const filteredTraders = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    if (!query) return traders
+    return traders.filter(
+      (tr) =>
+        tr.trader_name.toLowerCase().includes(query) ||
+        tr.trader_id.toLowerCase().includes(query)
+    )
+  }, [searchQuery, traders])
+
+  const rangeControls = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1">
+        {TIME_PERIODS.map((period) => {
+          const active = selectedHours === period.hours
+          return (
+            <button
+              key={period.key}
+              type="button"
+              onClick={() => handleSelectHours(period.hours)}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium transition-all"
+              style={{
+                background: active
+                  ? 'rgba(41,91,232, 0.15)'
+                  : 'rgba(25,36,52, 0.04)',
+                color: active ? '#295be8' : '#707e92',
+                border: `1px solid ${
+                  active ? 'rgba(41,91,232, 0.4)' : 'rgba(25,36,52, 0.14)'
+                }`,
+              }}
+            >
+              {t(`comparisonChart.${period.key}`, language)}
+            </button>
+          )
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-nofx-text-muted">
+        <span className="rounded bg-[#edf2ff] px-2 py-0.5 font-medium text-[#295be8]">
+          {t('workspace.chart.unitUsdt', language)}
+        </span>
+        {batch && !batch.complete ? (
+          <span className="font-medium text-amber-700">
+            {t('workspace.summary.incomplete', language)}
+          </span>
+        ) : null}
+        {actualStart && actualEnd ? (
+          <span data-testid="chart-actual-range" className="font-mono">
+            {t('workspace.chart.actualRange', language, {
+              start: formatRangeTimestamp(actualStart),
+              end: formatRangeTimestamp(actualEnd),
+            })}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  )
 
   if (isLoading) {
     return (
-      <div className="flex flex-col items-center justify-center py-20">
-        <div
-          className="relative h-16 w-16 animate-spin rounded-full border-4 border-t-transparent"
-          style={{ borderColor: '#295be8', borderTopColor: 'transparent' }}
-        >
-          <TrendingUp
-            className="absolute left-1/2 top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2"
-            style={{ color: '#295be8' }}
-          />
-        </div>
-        <div
-          className="mt-4 text-sm font-medium"
-          style={{ color: '#707e92' }}
-        >
-          {t('loadingChartData', language) || 'Loading chart data...'}
+      <div className="space-y-4">
+        {rangeControls}
+        <div className="flex flex-col items-center justify-center py-20">
+          <div
+            className="relative h-16 w-16 animate-spin rounded-full border-4 border-t-transparent"
+            style={{ borderColor: '#295be8', borderTopColor: 'transparent' }}
+          >
+            <TrendingUp
+              className="absolute left-1/2 top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2"
+              style={{ color: '#295be8' }}
+            />
+          </div>
+          <div
+            className="mt-4 text-sm font-medium"
+            style={{ color: '#707e92' }}
+          >
+            {t('loadingChartData', language) || 'Loading chart data...'}
+          </div>
         </div>
       </div>
     )
@@ -194,242 +525,491 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
-        <div className="text-sm font-medium text-nofx-danger">
-          {t('workspace.summary.loadFailed', language)}
+      <div className="space-y-4">
+        {rangeControls}
+        <div className="flex flex-col items-center justify-center py-20 text-center">
+          <div className="text-sm font-medium text-nofx-danger">
+            {t('workspace.summary.loadFailed', language)}
+          </div>
+          <button
+            type="button"
+            className="mt-3 rounded-lg border border-[var(--line)] px-3 py-1.5 text-xs font-semibold"
+            onClick={() => void mutate()}
+          >
+            {t('workspace.summary.retry', language)}
+          </button>
         </div>
-        <button
-          type="button"
-          className="mt-3 rounded-lg border border-[var(--line)] px-3 py-1.5 text-xs font-semibold"
-          onClick={() => void mutate()}
-        >
-          {t('workspace.summary.retry', language)}
-        </button>
       </div>
     )
   }
 
-  if (chartData.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20">
-        <div className="mb-4 flex h-20 w-20 items-center justify-center rounded-2xl bg-[rgba(41,91,232,0.1)]">
-          <BarChart3
-            className="h-10 w-10"
-            style={{ color: '#295be8', opacity: 0.6 }}
+  const renderLegendChip = (trader: {
+    trader_id: string
+    trader_name: string
+  }) => {
+    const series = seriesById.get(trader.trader_id)
+    const color = getTraderColor(traders, trader.trader_id)
+    const hasPoints = hasSeriesPoints(series)
+    const isHidden = hiddenTraderIds.has(trader.trader_id)
+    const showReturn =
+      series?.return !== undefined &&
+      series?.return !== null &&
+      Number.isFinite(series.return)
+    const netNum =
+      series?.net !== null && series?.net !== undefined
+        ? Number(series.net)
+        : null
+
+    if (!hasPoints) {
+      const reason = noDataReason(series, language)
+      return (
+        <div
+          key={trader.trader_id}
+          data-testid={`chart-legend-nodata-${trader.trader_id}`}
+          title={reason}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-dashed border-[var(--line)] bg-[#f8fafd] px-3 py-1.5 text-xs text-nofx-text-muted"
+        >
+          <span
+            className="h-2 w-2 shrink-0 rounded-full opacity-40"
+            style={{ background: color }}
           />
+          <span className="max-w-[110px] truncate font-medium">
+            {trader.trader_name}
+          </span>
+          <span className="text-[10px]">
+            {t('workspace.chart.noData', language)} · {reason}
+          </span>
         </div>
-        <div
-          className="mb-2 text-lg font-bold"
-          style={{ color: '#192434' }}
+      )
+    }
+
+    return (
+      <button
+        key={trader.trader_id}
+        type="button"
+        aria-pressed={!isHidden}
+        onClick={() => toggleTrader(trader.trader_id)}
+        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-all ${
+          isHidden
+            ? 'border-[var(--line)] bg-[#f4f6fa] text-nofx-text-muted opacity-60 hover:opacity-90'
+            : 'border-[var(--line)] bg-white text-nofx-text-main shadow-2xs hover:border-[#c8d7fc]'
+        }`}
+      >
+        <span
+          className="h-2 w-2 shrink-0 rounded-full"
+          style={{
+            background: color,
+            opacity: isHidden ? 0.35 : 1,
+          }}
+        />
+        <span
+          className={`max-w-[120px] truncate font-semibold ${
+            isHidden ? 'line-through' : ''
+          }`}
         >
-          {t('noHistoricalData', language)}
-        </div>
-        <div
-          className="max-w-xs text-center text-sm"
-          style={{ color: '#707e92' }}
+          {trader.trader_name}
+        </span>
+        <span
+          className="font-mono font-semibold"
+          style={{
+            color: isHidden
+              ? '#707e92'
+              : netNum !== null && netNum >= 0
+                ? '#2E8B57'
+                : '#D6433A',
+          }}
         >
-          {t('dataWillAppear', language)}
-        </div>
-      </div>
+          {formatUsdt(series?.net, t('workspace.summary.unknown', language))}
+        </span>
+        {showReturn ? (
+          <span className="font-mono text-[10px] text-nofx-text-muted">
+            {t('workspace.summary.returnRate', language, {
+              value: (series!.return! * 100).toFixed(2),
+            })}
+          </span>
+        ) : null}
+        {series?.gaps?.length ? (
+          <span
+            className="text-[10px] font-semibold text-amber-700"
+            title={series.gaps.map((gap) => gap.message || gap.code).join(', ')}
+          >
+            {t('workspace.summary.gapCount', language, {
+              count: series.gaps.length,
+            })}
+          </span>
+        ) : null}
+      </button>
     )
   }
-
-  const latestByTrader = new Map(
-    traders.map((trader, index) => [
-      trader.trader_id,
-      traderSeries[index],
-    ])
-  )
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1">
-          {TIME_PERIODS.map((period) => (
-            <button
-              key={period.key}
-              type="button"
-              onClick={() => setSelectedPeriod(period.key)}
-              className="rounded-lg px-3 py-1.5 text-xs font-medium transition-all"
-              style={{
-                background:
-                  selectedPeriod === period.key
-                    ? 'rgba(41,91,232, 0.15)'
-                    : 'rgba(25,36,52, 0.04)',
-                color:
-                  selectedPeriod === period.key ? '#295be8' : '#707e92',
-                border: `1px solid ${
-                  selectedPeriod === period.key
-                    ? 'rgba(41,91,232, 0.4)'
-                    : 'rgba(25,36,52, 0.14)'
-                }`,
-              }}
+    <div className="space-y-3">
+      {rangeControls}
+
+      <div className="relative" ref={pickerRef}>
+        {/* Hidden single-row measurement strip decides when names overflow */}
+        <div
+          ref={legendMeasureRef}
+          aria-hidden="true"
+          className="pointer-events-none invisible absolute left-0 right-0 top-0 flex flex-nowrap gap-2 overflow-hidden whitespace-nowrap"
+        >
+          {traders.map((trader) => (
+            <span
+              key={trader.trader_id}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs"
             >
-              {t(`comparisonChart.${period.key}`, language)}
-            </button>
+              <span className="h-2 w-2" />
+              <span className="font-semibold">{trader.trader_name}</span>
+              <span className="font-mono">+000.00 USDT</span>
+            </span>
           ))}
         </div>
-        {batch && !batch.complete ? (
-          <span className="text-[11px] font-medium text-amber-700">
-            {t('workspace.summary.incomplete', language)}
-          </span>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {isCompactMode ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="chart-legend-picker-trigger"
+                aria-expanded={pickerOpen}
+                onClick={() => setPickerOpen((prev) => !prev)}
+                className="inline-flex items-center gap-2 rounded-lg border border-[var(--line)] bg-white px-3 py-1.5 text-xs font-semibold text-nofx-text-main hover:border-[#c8d7fc] hover:bg-[#f4f7ff]"
+              >
+                <span>{t('workspace.chart.pickerLabel', language)}</span>
+                <span className="rounded bg-[#edf2ff] px-1.5 py-0.5 font-mono text-[11px] text-[#295be8]">
+                  {visiblePlottableCount}/{traders.length}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-nofx-text-muted" />
+              </button>
+              {hiddenTraderIds.size > 0 && !allDataCurvesHidden ? (
+                <button
+                  type="button"
+                  onClick={restoreAll}
+                  className="rounded-lg border border-[var(--line)] bg-white px-2.5 py-1.5 text-xs font-medium text-[#295be8] hover:bg-[#f4f7ff]"
+                >
+                  {t('workspace.chart.restoreAll', language)}
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {traders.map((trader) => renderLegendChip(trader))}
+              {hiddenTraderIds.size > 0 && !allDataCurvesHidden ? (
+                <button
+                  type="button"
+                  onClick={restoreAll}
+                  className="rounded-full border border-[#295be8]/30 bg-[#edf2ff] px-3 py-1.5 text-xs font-semibold text-[#295be8] hover:bg-[#e1eaff]"
+                >
+                  {t('workspace.chart.restoreAll', language)}
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
+
+        {isCompactMode && pickerOpen ? (
+          <div
+            data-testid="chart-legend-picker-popover"
+            className="absolute left-0 top-full z-30 mt-2 w-[min(340px,calc(100vw-2rem))] rounded-xl border border-[var(--line)] bg-white p-3 shadow-xl"
+          >
+            <div className="relative mb-2">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-nofx-text-muted" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder={t('workspace.chart.searchPlaceholder', language)}
+                className="w-full rounded-lg border border-[var(--line)] bg-[#f8fafd] py-1.5 pl-8 pr-2.5 text-xs text-nofx-text-main outline-none focus:border-[#295be8]"
+              />
+            </div>
+            <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={restoreAll}
+                className="font-semibold text-[#295be8] hover:underline"
+              >
+                {t('workspace.chart.restoreAll', language)}
+              </button>
+              <button
+                type="button"
+                onClick={hideAll}
+                className="font-medium text-nofx-text-muted hover:text-nofx-text-main"
+              >
+                {t('workspace.chart.hideAll', language)}
+              </button>
+            </div>
+            <div className="max-h-64 space-y-1 overflow-y-auto">
+              {filteredTraders.length === 0 ? (
+                <div className="py-4 text-center text-xs text-nofx-text-muted">
+                  {t('workspace.chart.noSearchMatch', language)}
+                </div>
+              ) : (
+                filteredTraders.map((trader) => {
+                  const series = seriesById.get(trader.trader_id)
+                  const hasPoints = hasSeriesPoints(series)
+                  const isHidden = hiddenTraderIds.has(trader.trader_id)
+                  const color = getTraderColor(traders, trader.trader_id)
+                  const showReturn =
+                    series?.return !== undefined &&
+                    series?.return !== null &&
+                    Number.isFinite(series.return)
+                  if (!hasPoints) {
+                    const reason = noDataReason(series, language)
+                    return (
+                      <div
+                        key={trader.trader_id}
+                        data-testid={`chart-legend-nodata-${trader.trader_id}`}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-[#f8fafd] px-2.5 py-2 text-xs text-nofx-text-muted"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full opacity-40"
+                            style={{ background: color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">
+                              {trader.trader_name}
+                            </div>
+                            <div className="truncate text-[10px]">
+                              {t('workspace.chart.noData', language)} · {reason}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  }
+                  const checked = !isHidden
+                  return (
+                    <label
+                      key={trader.trader_id}
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors hover:bg-[#f4f7ff]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleTrader(trader.trader_id)}
+                          className="sr-only"
+                        />
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                            checked
+                              ? 'border-[#295be8] bg-[#295be8] text-white'
+                              : 'border-[var(--line)] bg-white'
+                          }`}
+                        >
+                          {checked ? <Check className="h-3 w-3" /> : null}
+                        </span>
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ background: color }}
+                        />
+                        <span className="truncate font-semibold text-nofx-text-main">
+                          {trader.trader_name}
+                        </span>
+                      </div>
+                      <div className="shrink-0 text-right font-mono">
+                        <div
+                          className="text-[11px] font-semibold"
+                          style={{
+                            color:
+                              series?.net && Number(series.net) >= 0
+                                ? '#2E8B57'
+                                : '#D6433A',
+                          }}
+                        >
+                          {formatUsdt(
+                            series?.net,
+                            t('workspace.summary.unknown', language)
+                          )}
+                        </div>
+                        {showReturn ? (
+                          <div className="text-[10px] text-nofx-text-muted">
+                            {t('workspace.summary.returnRate', language, {
+                              value: (series!.return! * 100).toFixed(2),
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+                    </label>
+                  )
+                })
+              )}
+            </div>
+          </div>
         ) : null}
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {traders.map((trader) => {
-          const series = latestByTrader.get(trader.trader_id)
-          return (
-            <div
-              key={trader.trader_id}
-              className="flex items-center gap-2 rounded-full border border-[var(--line)] bg-white px-3 py-1.5 text-xs"
-            >
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{
-                  background: getTraderColor(traders, trader.trader_id),
-                }}
-              />
-              <span className="max-w-[120px] truncate font-semibold">
-                {trader.trader_name}
-              </span>
-              <span
-                className="font-mono font-semibold"
-                style={{
-                  color:
-                    series?.net && Number(series.net) >= 0
-                      ? '#2E8B57'
-                      : '#D6433A',
-                }}
-              >
-                {formatUsdt(
-                  series?.net,
-                  t('workspace.summary.unknown', language)
-                )}
-              </span>
-              {series?.return !== undefined ? (
-                <span className="font-mono text-[10px] text-nofx-text-muted">
-                  {t('workspace.summary.returnRate', language, {
-                    value: (series.return * 100).toFixed(2),
-                  })}
-                </span>
-              ) : null}
-              {series?.gaps?.length ? (
-                <span
-                  className="text-[10px] font-semibold text-amber-700"
-                  title={series.gaps
-                    .map((gap) => gap.message || gap.code)
-                    .join(', ')}
-                >
-                  {t('workspace.summary.gapCount', language, {
-                    count: series.gaps.length,
-                  })}
-                </span>
-              ) : null}
-            </div>
-          )
-        })}
-      </div>
-
-      <div className="relative overflow-hidden rounded-xl bg-[#f6f8fc]">
-        <ResponsiveContainer width="100%" height={420}>
-          <ComposedChart
-            data={chartData}
-            margin={{ top: 20, right: 20, left: 12, bottom: 20 }}
+      {allPointCount === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-xl bg-[#f6f8fc] py-16">
+          <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-[rgba(41,91,232,0.1)]">
+            <BarChart3
+              className="h-8 w-8"
+              style={{ color: '#295be8', opacity: 0.6 }}
+            />
+          </div>
+          <div
+            className="mb-1 text-base font-bold"
+            style={{ color: '#192434' }}
           >
-            <CartesianGrid
-              strokeDasharray="3 3"
-              stroke="rgba(25,36,52, 0.10)"
-              vertical={false}
-            />
-            <XAxis
-              dataKey="time"
-              stroke="rgba(25,36,52, 0.14)"
-              tick={{ fill: '#707e92', fontSize: 10 }}
-              tickLine={false}
-              axisLine={{ stroke: 'rgba(25,36,52, 0.14)' }}
-              interval={Math.max(Math.floor(chartData.length / 8), 1)}
-            />
-            <YAxis
-              stroke="rgba(25,36,52, 0.14)"
-              tick={{ fill: '#707e92', fontSize: 10 }}
-              tickLine={false}
-              axisLine={false}
-              tickFormatter={(value: number) =>
-                `${value >= 0 ? '+' : ''}${Number(value).toFixed(2)}`
-              }
-              width={72}
-            />
-            <Tooltip
-              content={({ active, payload }) => {
-                if (!active || !payload?.length) return null
-                const row = payload[0].payload as ChartRow
-                const present = chartLines.filter(
-                  (line) => row[line.key] !== undefined
-                )
-                return (
-                  <div className="rounded-lg border border-[var(--line)] bg-white/95 p-3 shadow-lg">
-                    <div className="mb-2 text-xs font-semibold text-nofx-text-main">
-                      {new Date(row.timestamp).toLocaleString()}
-                    </div>
-                    <div className="space-y-1">
-                      {present.map((line) => {
-                        const value = Number(row[line.key])
-                        return (
-                          <div
-                            key={line.key}
-                            className="flex items-center justify-between gap-4 text-xs"
-                          >
-                            <span className="flex items-center gap-1.5">
-                              <span
-                                className="h-2 w-2 rounded-full"
-                                style={{ background: line.color }}
-                              />
-                              {line.traderName}
-                            </span>
-                            <span
-                              className="font-mono font-semibold"
-                              style={{
-                                color:
-                                  value >= 0 ? '#2E8B57' : '#D6433A',
-                              }}
-                            >
-                              {formatUsdt(
-                                value.toFixed(6),
-                                t('workspace.summary.unknown', language)
-                              )}
-                            </span>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )
-              }}
-            />
-            <ReferenceLine
-              y={0}
-              stroke="rgba(25,36,52, 0.2)"
-              strokeDasharray="8 4"
-              strokeWidth={1}
-            />
-            {chartLines.map((line) => (
-              <Line
-                key={line.key}
-                type="monotone"
-                dataKey={line.key}
-                stroke={line.color}
-                strokeWidth={2}
-                dot={chartData.length <= 3 ? { r: 3 } : false}
-                activeDot={{ r: 5, stroke: '#f6f8fc', strokeWidth: 2 }}
-                name={line.traderName}
-                connectNulls={false}
+            {t('noHistoricalData', language)}
+          </div>
+          <div
+            className="max-w-xs text-center text-xs"
+            style={{ color: '#707e92' }}
+          >
+            {t('dataWillAppear', language)}
+          </div>
+        </div>
+      ) : allDataCurvesHidden ? (
+        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line)] bg-[#f6f8fc] py-20 text-center">
+          <EyeOff className="mb-3 h-8 w-8 text-nofx-text-muted" />
+          <div className="text-sm font-semibold text-nofx-text-main">
+            {t('workspace.chart.allHiddenTitle', language)}
+          </div>
+          <p className="mt-1 text-xs text-nofx-text-muted">
+            {t('workspace.chart.allHiddenHint', language)}
+          </p>
+          <button
+            type="button"
+            onClick={restoreAll}
+            className="mt-4 rounded-lg bg-[#295be8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#204bc4]"
+          >
+            {t('workspace.chart.restoreAll', language)}
+          </button>
+        </div>
+      ) : (
+        <div className="relative overflow-hidden rounded-xl bg-[#f6f8fc]">
+          <ResponsiveContainer width="100%" height={400}>
+            <ComposedChart
+              data={chartData}
+              margin={{ top: 20, right: 20, left: 12, bottom: 20 }}
+            >
+              <CartesianGrid
+                strokeDasharray="3 3"
+                stroke="rgba(25,36,52, 0.10)"
+                vertical={false}
               />
-            ))}
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
-
+              <XAxis
+                dataKey="ts"
+                type="number"
+                scale="time"
+                domain={xDomain}
+                stroke="rgba(25,36,52, 0.14)"
+                tick={{ fill: '#707e92', fontSize: 10 }}
+                tickLine={false}
+                axisLine={{ stroke: 'rgba(25,36,52, 0.14)' }}
+                tickFormatter={(value: number) =>
+                  formatChartTime(new Date(value).toISOString(), selectedHours)
+                }
+                minTickGap={28}
+              />
+              <YAxis
+                domain={yDomain}
+                stroke="rgba(25,36,52, 0.14)"
+                tick={{ fill: '#707e92', fontSize: 10 }}
+                tickLine={false}
+                axisLine={false}
+                tickFormatter={(value: number) =>
+                  `${value >= 0 ? '+' : ''}${Number(value).toFixed(2)}`
+                }
+                width={72}
+              />
+              <Tooltip
+                content={({ active, payload, label }) => {
+                  if (!active) return null
+                  const rawTs =
+                    typeof label === 'number'
+                      ? label
+                      : Number(
+                          payload?.[0]?.payload?.ts ??
+                            Date.parse(
+                              String(payload?.[0]?.payload?.timestamp ?? '')
+                            )
+                        )
+                  if (!Number.isFinite(rawTs)) return null
+                  const row =
+                    rowsByTs.get(rawTs) ??
+                    (payload?.[0]?.payload as ChartRow | undefined)
+                  if (!row) return null
+                  const present = chartLines.filter(
+                    (line) => row[line.key] !== undefined
+                  )
+                  if (present.length === 0) return null
+                  return (
+                    <div className="rounded-lg border border-[var(--line)] bg-white/95 p-3 shadow-lg">
+                      <div className="mb-2 text-xs font-semibold text-nofx-text-main">
+                        {formatRangeTimestamp(row.timestamp)}
+                      </div>
+                      <div className="space-y-1">
+                        {present.map((line) => {
+                          const value = Number(row[line.key])
+                          return (
+                            <div
+                              key={line.key}
+                              className="flex items-center justify-between gap-4 text-xs"
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <span
+                                  className="h-2 w-2 rounded-full"
+                                  style={{ background: line.color }}
+                                />
+                                <span>{line.traderName}</span>
+                                {line.accountLabel ? (
+                                  <span className="text-[10px] text-nofx-text-muted">
+                                    · {line.accountLabel}
+                                  </span>
+                                ) : null}
+                              </span>
+                              <span
+                                className="font-mono font-semibold"
+                                style={{
+                                  color: value >= 0 ? '#2E8B57' : '#D6433A',
+                                }}
+                              >
+                                {formatUsdt(
+                                  value.toFixed(6),
+                                  t('workspace.summary.unknown', language)
+                                )}
+                              </span>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                }}
+              />
+              <ReferenceLine
+                y={0}
+                stroke="rgba(25,36,52, 0.2)"
+                strokeDasharray="8 4"
+                strokeWidth={1}
+              />
+              {/* Pass each segment's own point array so another trader's
+                  unaligned timestamps never punch holes into a continuous line. */}
+              {chartLines.map((line) => (
+                <Line
+                  key={line.key}
+                  data={line.points}
+                  type="monotone"
+                  dataKey="value"
+                  stroke={line.color}
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                  dot={line.points.length <= 2 ? { r: 3 } : false}
+                  activeDot={{ r: 5, stroke: '#f6f8fc', strokeWidth: 2 }}
+                  name={line.traderName}
+                  connectNulls={false}
+                />
+              ))}
+            </ComposedChart>
+          </ResponsiveContainer>
+          <div className="border-t border-[var(--line)]/60 px-3 py-1.5 text-[11px] text-nofx-text-muted">
+            {t('workspace.chart.segmentSplitNote', language)}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

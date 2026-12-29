@@ -59,9 +59,12 @@ describe('refreshWorkspaceScopes', () => {
     expect(exactKeys).not.toContain('statistics-tr-1')
     expect(exactKeys).not.toContain('strategies')
 
-    expect(matchers).toHaveLength(2)
+    expect(matchers).toHaveLength(3)
     expect(
       matchers.filter((fn) => fn('equity-histories-tr-1-24'))
+    ).toHaveLength(1)
+    expect(
+      matchers.filter((fn) => fn('workspace-contributions-u1-168-tr-1-3'))
     ).toHaveLength(1)
     expect(
       matchers.filter((fn) => fn('decisions/latest-tr-1-10'))
@@ -94,6 +97,9 @@ describe('refreshWorkspaceScopes', () => {
     ).toHaveLength(1)
     expect(
       matchers.filter((fn) => fn('equity-histories-tr-9-24'))
+    ).toHaveLength(1)
+    expect(
+      matchers.filter((fn) => fn('workspace-contributions-u1-168-tr-9-3'))
     ).toHaveLength(1)
   })
 })

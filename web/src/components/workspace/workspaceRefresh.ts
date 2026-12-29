@@ -88,6 +88,7 @@ export async function refreshWorkspaceScopes(
       exactKeys.add(`equity-history-${targetId}`)
       keyPrefixes.add(`decisions/latest-${targetId}-`)
       keyPrefixes.add('equity-histories-')
+      keyPrefixes.add('workspace-contributions-')
       continue
     }
 
@@ -95,12 +96,14 @@ export async function refreshWorkspaceScopes(
       case 'workspace_summary':
         exactKeys.add('workspace-summary')
         keyPrefixes.add('equity-histories-')
+        keyPrefixes.add('workspace-contributions-')
         break
       case 'traders':
         exactKeys.add('workspace-summary')
         exactKeys.add('traders')
         exactKeys.add('traders-route')
         keyPrefixes.add('equity-histories-')
+        keyPrefixes.add('workspace-contributions-')
         break
       case 'strategies':
         exactKeys.add('workspace-summary')

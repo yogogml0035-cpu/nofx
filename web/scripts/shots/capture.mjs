@@ -199,6 +199,7 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/market/liquidations', 'market/liquidations.json'],
   ['GET', '/api/symbols', 'symbols.json'],
   ['GET', '/api/agent/tickers', 'agent/tickers.json'],
+  ['GET', '/api/agent/session', 'agent/session.json'],
   ['GET', '/api/agent/preferences', 'agent/preferences.json'],
   ['POST', '/api/agent/preferences', 'agent/preferences.json'],
   ['DELETE', /^\/api\/agent\/preferences\/[^/]+$/, 'agent/preferences.json'],
