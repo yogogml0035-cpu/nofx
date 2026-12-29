@@ -524,7 +524,7 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 	if len(exchangeIDShort) > 8 {
 		exchangeIDShort = exchangeIDShort[:8]
 	}
-	traderID := fmt.Sprintf("%s_%s_%d", exchangeIDShort, req.AIModelID, time.Now().Unix())
+	traderID := fmt.Sprintf("%s_%s_%s", exchangeIDShort, req.AIModelID, uuid.NewString())
 
 	// Set default values
 	isCrossMargin := true // Default to cross margin mode
