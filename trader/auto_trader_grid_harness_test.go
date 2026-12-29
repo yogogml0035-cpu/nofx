@@ -379,3 +379,101 @@ func TestRunGridCycleRecoveryReusesExistingTaskWithoutRecollecting(t *testing.T)
 	assert.Zero(t, collectionCalls, "recovery must reuse the original task evidence instead of collecting a new round")
 	assert.Empty(t, fake.submits)
 }
+
+func TestRunGridCycleRejectsExpiredSuggestionBeforeAnyWrite(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+
+	objectDigest, err := at.gridObjectDigest()
+	require.NoError(t, err)
+	evidence, err := json.Marshal(kernel.NewGridMarketEvidence(nil, nil))
+	require.NoError(t, err)
+	input := harness.GridTaskInput{
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage("grid system"), mcp.NewUserMessage("grid user"),
+		},
+		ToolChoice: "auto", TraderID: "grid-1",
+		CycleKey: "grid:grid-1:run:7:cycle:1",
+		RunID:    7, CycleNumber: 1, ModelRevision: at.ModelRevision(),
+		PromptInputTokens: 1, PromptOutputBudget: 1000,
+		ObjectDigest: objectDigest, Evidence: evidence,
+	}
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	deadline := now.Add(-time.Second)
+	fake.mu.Lock()
+	fake.tasks[input.CycleKey] = harness.Task{
+		ID: input.CycleKey, Attempt: 1, Role: harness.RoleGrid,
+		Input: raw, Budget: harness.RoleGridBudget(), Deadline: deadline,
+		Status: harness.TaskCompleted, TerminalState: harness.TaskCompleted,
+		TerminalCommitted: deadline.Add(-100 * time.Millisecond),
+		ConnectionID:      "conn-expired", UpstreamAccepts: 1,
+		CreatedAt: deadline.Add(-time.Minute), UpdatedAt: deadline.Add(-100 * time.Millisecond),
+	}
+	fake.events[input.CycleKey] = []harness.Event{{
+		Seq: 1, Type: harness.EventTerminal,
+		Payload: json.RawMessage(`{"state":"completed","content":"[{\"symbol\":\"DOGEUSDT\",\"action\":\"resume_grid\"}]"}`),
+	}}
+	fake.mu.Unlock()
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Empty(t, fake.submits)
+	assert.Empty(t, stub.placeRequests, "an expired suggestion cannot write an order")
+	records, err := at.store.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.False(t, records[0].Success)
+	assert.Contains(t, records[0].ErrorMessage, "expired")
+}
+
+func TestRunGridCycleRejectsObjectChangedSuggestionBeforeAnyWrite(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+
+	objectDigest, err := at.gridObjectDigest()
+	require.NoError(t, err)
+	evidence, err := json.Marshal(kernel.NewGridMarketEvidence(nil, nil))
+	require.NoError(t, err)
+	input := harness.GridTaskInput{
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage("grid system"), mcp.NewUserMessage("grid user"),
+		},
+		ToolChoice: "auto", TraderID: "grid-1",
+		CycleKey: "grid:grid-1:run:7:cycle:1",
+		RunID:    7, CycleNumber: 1, ModelRevision: at.ModelRevision(),
+		PromptInputTokens: 1, PromptOutputBudget: 1000,
+		ObjectDigest: objectDigest, Evidence: evidence,
+	}
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	fake.mu.Lock()
+	fake.tasks[input.CycleKey] = harness.Task{
+		ID: input.CycleKey, Attempt: 1, Role: harness.RoleGrid,
+		Input: raw, Budget: harness.RoleGridBudget(), Deadline: now.Add(time.Minute),
+		Status: harness.TaskCompleted, TerminalState: harness.TaskCompleted,
+		TerminalCommitted: now, ConnectionID: "conn-changed", UpstreamAccepts: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	fake.events[input.CycleKey] = []harness.Event{{
+		Seq: 1, Type: harness.EventTerminal,
+		Payload: json.RawMessage(`{"state":"completed","content":"[{\"symbol\":\"DOGEUSDT\",\"action\":\"resume_grid\"}]"}`),
+	}}
+	fake.mu.Unlock()
+	at.gridState.Levels[0].Price = 101
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Empty(t, stub.placeRequests, "changed grid object invalidates the old suggestion")
+	records, err := at.store.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.False(t, records[0].Success)
+	assert.Contains(t, records[0].ErrorMessage, "changed")
+}

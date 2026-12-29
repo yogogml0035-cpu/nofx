@@ -683,7 +683,32 @@ func (at *AutoTrader) RunGridCycle() error {
 		outcome.Rejected = append(outcome.Rejected, kernel.RejectedDecision{
 			Index: 0, Action: "stale", Reason: state.staleReason,
 		})
-		outcome.BudgetStopReason = "stale_object"
+		if state.staleReason == "grid suggestion deadline expired" {
+			outcome.BudgetStopReason = "stale_deadline"
+		} else {
+			outcome.BudgetStopReason = "stale_object"
+		}
+	} else if outcome.HarnessSummary != nil && !outcome.HarnessSummary.TaskDeadline.IsZero() {
+		now := time.Now().UTC()
+		deadline := outcome.HarnessSummary.TaskDeadline
+		completed := outcome.HarnessSummary.TaskCompletedAt
+		switch {
+		case !deadline.After(now):
+			state.staleReason = "grid suggestion deadline expired"
+		case !completed.IsZero() && completed.After(deadline):
+			state.staleReason = "grid suggestion completed after its deadline"
+		}
+		if state.staleReason != "" {
+			outcome.Suggestions = nil
+			outcome.Rejected = append(outcome.Rejected, kernel.RejectedDecision{
+				Index: 0, Action: "stale", Reason: state.staleReason,
+			})
+			if state.staleReason == "grid suggestion deadline expired" {
+				outcome.BudgetStopReason = "stale_deadline"
+			} else {
+				outcome.BudgetStopReason = "stale_deadline"
+			}
+		}
 	}
 	if outcome.MarketReference == nil {
 		outcome.MarketReference = &store.MarketReferenceAudit{Selection: append([]string(nil), selection...)}
@@ -987,6 +1012,10 @@ func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decisi
 			rejected.Index, rejected.Action, rejected.Symbol, rejected.Reason)
 		record.ExecutionLog = append(record.ExecutionLog, line)
 		if len(decision.Decisions) == 0 && record.ErrorMessage == "" {
+			record.Success = false
+			record.ErrorMessage = rejected.Reason
+		} else if decision.HarnessSummary != nil &&
+			strings.HasPrefix(decision.HarnessSummary.BudgetStopReason, "stale") {
 			record.Success = false
 			record.ErrorMessage = rejected.Reason
 		}
