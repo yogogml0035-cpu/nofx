@@ -388,16 +388,33 @@ export function ActionProposalCard({
     }
   }, [isStopPreview, stopTargetTraderId])
 
+  const duplicateTraderNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const tr of proposal.affected_traders) {
+      if (!tr.trader_name) continue
+      counts.set(tr.trader_name, (counts.get(tr.trader_name) ?? 0) + 1)
+    }
+    return new Set(
+      [...counts.entries()]
+        .filter(([, count]) => count > 1)
+        .map(([name]) => name)
+    )
+  }, [proposal.affected_traders])
+
   const forkTraderOptions = useMemo<SelectOption[]>(
     () =>
       proposal.affected_traders.map((tr) => ({
         value: tr.trader_id,
-        label: tr.trader_name || tr.trader_id,
+        label: tr.trader_name
+          ? duplicateTraderNames.has(tr.trader_name)
+            ? `${tr.trader_name} · ${tr.trader_id}`
+            : tr.trader_name
+          : tr.trader_id,
         description: tr.is_running
           ? t('running', language)
           : t('stopped', language),
       })),
-    [language, proposal.affected_traders]
+    [duplicateTraderNames, language, proposal.affected_traders]
   )
 
   const boundTargetLabel = useMemo(() => {
@@ -405,7 +422,11 @@ export function ActionProposalCard({
       const match = proposal.affected_traders.find(
         (tr) => tr.trader_id === selectedForkTraderId
       )
-      return match?.trader_name || selectedForkTraderId
+      return match?.trader_name
+        ? duplicateTraderNames.has(match.trader_name)
+          ? `${match.trader_name} · ${match.trader_id}`
+          : match.trader_name
+        : selectedForkTraderId
     }
     if (proposal.action_kind.startsWith('trader.') && stopTargetTraderId) {
       const match = proposal.affected_traders.find(
@@ -415,6 +436,7 @@ export function ActionProposalCard({
     }
     return ''
   }, [
+    duplicateTraderNames,
     needsForkTargetSelect,
     proposal.action_kind,
     proposal.affected_traders,

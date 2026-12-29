@@ -2188,6 +2188,12 @@ export const translations = {
         no: 'No',
       },
     },
+    notFound: {
+      signalLost: 'SIGNAL_LOST',
+      description:
+        'The requested coordinates do not exist in the current sector. The page may have been moved, deleted, or never existed in this timeline.',
+      returnBase: 'RETURN_BASE',
+    },
     loadingChartData: 'Loading chart data...',
     loadingError: 'Failed to load chart data',
   },
@@ -4282,6 +4288,11 @@ export const translations = {
         yes: '是',
         no: '否',
       },
+    },
+    notFound: {
+      signalLost: '信号中断',
+      description: '请求的页面不存在，可能已移动、删除，或从未存在过。',
+      returnBase: '返回首页',
     },
     loadingChartData: '正在加载图表数据...',
     loadingError: '图表数据加载失败',

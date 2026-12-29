@@ -531,19 +531,19 @@ export function WorkspaceOverviewView({
           >
             <thead>
               <tr className="border-b border-[var(--line)] text-nofx-text-muted">
-                <th className="py-2 pr-3 font-semibold whitespace-nowrap">
+                <th className="py-2 pr-2 xl:pr-3 font-semibold whitespace-nowrap">
                   {t('workspace.overview.colTraderAccount', language)}
                 </th>
-                <th className="py-2 pr-3 font-semibold whitespace-nowrap">
+                <th className="py-2 pr-2 xl:pr-3 font-semibold whitespace-nowrap">
                   {t('workspace.overview.colRuntimeStatus', language)}
                 </th>
-                <th className="py-2 pr-3 font-semibold whitespace-nowrap">
+                <th className="py-2 pr-2 xl:pr-3 font-semibold whitespace-nowrap">
                   {t('workspace.colStrategy', language)}
                 </th>
-                <th className="py-2 pr-3 text-right font-semibold whitespace-nowrap">
+                <th className="py-2 pr-2 xl:pr-3 text-right font-semibold whitespace-nowrap">
                   {t('workspace.overview.colNetContribution', language)}
                 </th>
-                <th className="py-2 pr-3 text-right font-semibold whitespace-nowrap">
+                <th className="py-2 pr-2 xl:pr-3 text-right font-semibold whitespace-nowrap">
                   {t('workspace.colPositions', language)}
                 </th>
                 <th className="py-2 text-right font-semibold whitespace-nowrap">
@@ -589,7 +589,7 @@ export function WorkspaceOverviewView({
                     tabIndex={0}
                     className="cursor-pointer border-b border-[var(--line)]/70 transition-colors hover:bg-[#f4f7ff]"
                   >
-                    <td className="py-2.5 pr-3 whitespace-nowrap">
+                    <td className="py-2.5 pr-2 xl:pr-3 whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         <PunkAvatar
                           seed={getTraderAvatar(
@@ -604,7 +604,7 @@ export function WorkspaceOverviewView({
                             {trader.trader_name}
                           </span>
                           <div
-                            className="max-w-[16rem] truncate text-[11px] text-nofx-text-muted"
+                            className="max-w-[12rem] xl:max-w-[16rem] truncate text-[11px] text-nofx-text-muted"
                             title={accountLine}
                           >
                             {accountLine}
@@ -612,7 +612,7 @@ export function WorkspaceOverviewView({
                         </div>
                       </div>
                     </td>
-                    <td className="py-2.5 pr-3 align-middle">
+                    <td className="py-2.5 pr-2 xl:pr-3 align-middle">
                       <div className="flex flex-col items-start gap-0.5">
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${statusMeta.badgeClass}`}
@@ -627,25 +627,25 @@ export function WorkspaceOverviewView({
                           {t(statusMeta.labelKey, language)}
                         </span>
                         {trader.reason && (
-                          <span className="max-w-[14rem] break-words text-[11px] text-nofx-text-muted">
+                          <span className="max-w-[10.5rem] xl:max-w-[14rem] break-words text-[11px] text-nofx-text-muted">
                             {trader.reason}
                           </span>
                         )}
                         {restrictedImpactLabel && (
                           <span
                             title={restrictedImpactLabel}
-                            className="max-w-[14rem] truncate rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800"
+                            className="max-w-[10.5rem] xl:max-w-[14rem] truncate rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800"
                           >
                             {restrictedImpactLabel}
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap text-nofx-text-muted">
+                    <td className="py-2.5 pr-2 xl:pr-3 whitespace-nowrap text-nofx-text-muted">
                       {trader.strategy_name ||
                         t('dashboardPage.noStrategy', language)}
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap">
+                    <td className="py-2.5 pr-2 xl:pr-3 text-right font-mono whitespace-nowrap">
                       {contributionText !== null ? (
                         <div className="flex flex-col items-end">
                           <span
@@ -707,7 +707,7 @@ export function WorkspaceOverviewView({
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap text-nofx-text-main">
+                    <td className="py-2.5 pr-2 xl:pr-3 text-right font-mono whitespace-nowrap text-nofx-text-main">
                       {trader.position_count}
                     </td>
                     <td className="py-2.5 text-right align-middle">

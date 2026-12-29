@@ -424,4 +424,58 @@ describe('ActionProposalCard', () => {
     expect(box).toHaveTextContent('gate-test-2')
     expect(box).toHaveTextContent('Testnet')
   })
+
+  it('disambiguates duplicate trader names with trader_id in the fork target dropdown and bound label', () => {
+    renderCard({
+      focusContext: {
+        ...focusAlpha,
+        trader_id: 'uhta35-alpha',
+        trader_name: 'DupAlpha',
+      },
+      proposal: makeProposal({
+        affected_traders: [
+          {
+            trader_id: 'uhta35-alpha',
+            trader_name: 'DupAlpha',
+            is_running: false,
+          },
+          {
+            trader_id: 'uhta35-beta',
+            trader_name: 'DupAlpha',
+            is_running: true,
+          },
+          {
+            trader_id: 'uhta35-gamma',
+            trader_name: 'UniqueGamma',
+            is_running: false,
+          },
+        ],
+        options: [
+          { key: 'apply_shared', label: 'Apply to all', style: 'danger' },
+          {
+            key: 'fork_for_trader',
+            label: 'Fork for trader',
+            style: 'primary',
+          },
+          { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        ],
+      }),
+    })
+
+    const trigger = screen.getByTestId('proposal-fork-target-prop-a1')
+    expect(trigger).toHaveTextContent('DupAlpha · uhta35-alpha')
+    expect(
+      screen.getByTestId('action-proposal-card-prop-a1')
+    ).toHaveTextContent('DupAlpha · uhta35-alpha')
+
+    fireEvent.click(trigger)
+    const listbox = screen.getByRole('listbox')
+    expect(
+      within(listbox).getByText('DupAlpha · uhta35-alpha')
+    ).toBeInTheDocument()
+    expect(
+      within(listbox).getByText('DupAlpha · uhta35-beta')
+    ).toBeInTheDocument()
+    expect(within(listbox).getByText('UniqueGamma')).toBeInTheDocument()
+  })
 })
