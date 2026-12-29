@@ -63,18 +63,18 @@ type fake struct {
 	gate   *gatefake.Server
 	client *http.Client
 
-	mu        sync.Mutex
-	accepts   []Accept
-	records   []requestRecord
-	total     int
-	byKind    map[string]int
-	byKey     map[string]int
-	delay     time.Duration
+	mu         sync.Mutex
+	accepts    []Accept
+	records    []requestRecord
+	total      int
+	byKind     map[string]int
+	byKey      map[string]int
+	delay      time.Duration
 	statusCode int
 	statusLeft int
 	text       string
-	script    *modelScript
-	release   chan struct{}
+	script     *modelScript
+	release    chan struct{}
 }
 
 // scriptedEvent is one SSE event of a model script. Event is the SSE event
@@ -198,6 +198,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.clearScript(w)
 	case "/admin/gate/account":
 		f.setGateAccount(w, r)
+	case "/api/v4/futures/usdt/candlesticks":
+		f.handleCandlesticks(w, r)
 	case "/v1/chat/completions":
 		f.handleModel(w, r, "openai_chat_completions")
 	case "/v1/responses":
@@ -211,6 +213,55 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.proxyGate(w, r)
 	}
+}
+
+func (f *fake) handleCandlesticks(w http.ResponseWriter, r *http.Request) {
+	interval := r.URL.Query().Get("interval")
+	step := int64(60)
+	switch interval {
+	case "10s":
+		step = 10
+	case "5m":
+		step = 300
+	case "15m":
+		step = 900
+	case "1h":
+		step = 3600
+	case "4h":
+		step = 14400
+	case "1d":
+		step = 86400
+	case "7d":
+		step = 604800
+	case "30d":
+		step = 2592000
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	now := time.Now().UTC().Unix()
+	last := now - now%step
+	rows := make([]map[string]any, 0, limit)
+	for i := 0; i < limit; i++ {
+		price := 50000.0 + float64(i%10)
+		rows = append(rows, map[string]any{
+			"t":   last - int64(limit-1-i)*step,
+			"v":   "10",
+			"o":   fmt.Sprintf("%.2f", price),
+			"h":   fmt.Sprintf("%.2f", price+10),
+			"l":   fmt.Sprintf("%.2f", price-10),
+			"c":   fmt.Sprintf("%.2f", price+5),
+			"sum": "1000.00",
+		})
+	}
+	f.record(Accept{At: time.Now(), Kind: "exchange", Method: r.Method,
+		Path: r.URL.Path, KeyFP: fingerprint(r.Header.Get("KEY"))}, "")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(rows)
 }
 
 func (f *fake) writeCounts(w http.ResponseWriter) {
