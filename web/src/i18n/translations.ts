@@ -1931,6 +1931,14 @@ export const translations = {
         managementUnavailable: 'Lifecycle metadata unavailable.',
         confirmOk: 'Confirm',
       },
+      summary: {
+        loadFailed: 'Failed to load contribution chart',
+        retry: 'Retry',
+        incomplete: 'Incomplete evidence',
+        unknown: 'Unknown',
+        returnRate: 'Return {value}%',
+        gapCount: '{count} gaps',
+      },
     },
     strategy: {
       // Strategy version and activation (ticket 08)
@@ -3852,6 +3860,14 @@ export const translations = {
           '持仓状态已变化（{reason}），已刷新最新数据，请核对后重试。',
         managementUnavailable: '暂无生命周期信息。',
         confirmOk: '确认',
+      },
+      summary: {
+        loadFailed: '贡献图表加载失败',
+        retry: '重试',
+        incomplete: '证据不完整',
+        unknown: '未知',
+        returnRate: '收益率 {value}%',
+        gapCount: '{count} 个缺口',
       },
     },
     strategy: {

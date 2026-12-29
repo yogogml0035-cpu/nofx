@@ -4,6 +4,48 @@ import type {
   TraderRuntimeStatus,
 } from './trading'
 
+export interface WorkspaceContributionGap {
+  code: string
+  evidence_id: string
+  message?: string
+}
+
+export interface WorkspaceContributionAmount {
+  present: boolean
+  complete: boolean
+  amount_known: boolean
+  state: string
+  net: string | null
+  known_subtotal: string
+  pending_review?: boolean
+  gaps: WorkspaceContributionGap[]
+}
+
+export interface WorkspaceAccountCoverage {
+  covered: number
+  total: number
+  account_count: number
+  coverage: string
+  cold_start_fallback: boolean
+  unverified: number
+}
+
+export interface WorkspaceCompleteness {
+  complete: boolean
+  known_subtotal: string
+  pending_review: boolean
+  gaps: WorkspaceContributionGap[]
+}
+
+export interface WorkspaceConservation {
+  account_key: string
+  complete: boolean
+  expected_net?: string
+  classified_net?: string
+  difference?: string
+  gaps?: WorkspaceContributionGap[]
+}
+
 export interface WorkspaceTraderSummary {
   trader_id: string
   trader_name: string
@@ -19,6 +61,17 @@ export interface WorkspaceTraderSummary {
   shared_account: boolean
   strategy_id: string
   strategy_name: string
+  present: boolean
+  amount_known: boolean
+  state: string
+  net: string | null
+  known_subtotal: string
+  complete: boolean
+  pending_review: boolean
+  gaps: WorkspaceContributionGap[]
+  return?: number
+  // Compatibility fields consumed by the pre-28 overview components. The
+  // contribution contract exposes net/known_subtotal/decimal strings above.
   total_equity: number | null
   total_pnl: number | null
   total_pnl_pct: number | null
@@ -35,8 +88,17 @@ export interface WorkspaceTraderSummary {
 }
 
 export interface WorkspacePositionSummary {
+  lifecycle_id?: string
+  account_key?: string
   trader_id: string
   trader_name: string
+  exchange_id?: string
+  exchange_name?: string
+  shared_account?: boolean
+  management_status?: 'trader' | 'manual' | 'pending'
+  manual?: boolean
+  pending?: boolean
+  origin?: string
   symbol: string
   side: string
   quantity: number
@@ -55,6 +117,17 @@ export interface WorkspacePositionSummary {
 }
 
 export interface WorkspaceSummary {
+  from: string
+  to: string
+  hours: number
+  revision: number
+  account_coverage: WorkspaceAccountCoverage
+  trader_contribution: WorkspaceContributionAmount
+  known_unattributed: WorkspaceContributionAmount
+  manual_only: WorkspaceContributionAmount
+  manual_independent: WorkspaceContributionAmount
+  completeness: WorkspaceCompleteness
+  conservation: WorkspaceConservation[]
   traders: WorkspaceTraderSummary[]
   total_equity: number
   total_pnl: number
@@ -62,23 +135,63 @@ export interface WorkspaceSummary {
   account_count: number
   running_count: number
   total_positions: number
+  managed_position_count: number
+  manual_position_count: number
+  pending_position_count: number
   alert_count: number
   positions: WorkspacePositionSummary[]
 }
 
-export interface WorkspaceEquityPoint {
+export interface WorkspaceContributionPoint {
   timestamp: string
-  total_equity: number
-  total_pnl: number
-  total_pnl_pct: number
-  balance: number
+  net: string
+}
+
+export interface WorkspaceContributionSegment {
+  start: string
+  end: string
+  account_key?: string
+  exchange_id?: string
+  exchange_name?: string
+  shared_account: boolean
+  complete: boolean
+  amount_known: boolean
+  state: string
+  net: string
+  known_subtotal: string
+  gaps: WorkspaceContributionGap[]
+  points: WorkspaceContributionPoint[]
+}
+
+export interface WorkspaceTraderContributionSeries {
+  trader_id: string
+  trader_name: string
+  exchange_id?: string
+  exchange_name?: string
+  shared_account: boolean
+  complete: boolean
+  amount_known: boolean
+  state: string
+  net: string | null
+  known_subtotal: string
+  return?: number
+  start: string | null
+  end: string | null
+  gaps: WorkspaceContributionGap[]
+  segments: WorkspaceContributionSegment[]
 }
 
 export interface WorkspaceEquityHistoryBatchResponse {
-  histories: Record<string, WorkspaceEquityPoint[]>
-  count: number
+  from: string
+  to: string
   hours: number
-  errors?: Record<string, string>
+  revision: number
+  count: number
+  complete: boolean
+  known_subtotal: string
+  pending_review: boolean
+  gaps: WorkspaceContributionGap[]
+  traders: Record<string, WorkspaceTraderContributionSeries>
 }
 
 export interface WorkspaceFocusContext {

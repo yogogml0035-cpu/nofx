@@ -416,8 +416,38 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "get_workspace_summary",
-				Description: "Get a zero-REST multi-trader workspace summary for the current user, including owned traders' running state, bound strategies, latest equity/PnL snapshots, safe-mode state, protection alerts, open_blocked flags, and open positions with effective protection status.",
-				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+				Description: "Get a zero-REST multi-trader workspace summary for the current user. Reads the same cutoff and revision as the workspace UI: interval contribution rows with decimal strings, true zero vs null unknown gaps, account coverage, deduplicated real-account equity, safe-mode/protection alerts, and lifecycle-deduplicated open positions. Pass hours (default 168, 0 all), or explicit RFC3339 from/to, and the revision from the workspace to reject stale reads.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"hours":    map[string]any{"type": "integer", "description": "Hours to look back; default 168, 0 means all history, max 8760"},
+						"from":     map[string]any{"type": "string", "description": "Optional explicit RFC3339 lower bound (overrides hours)"},
+						"to":       map[string]any{"type": "string", "description": "Optional RFC3339 cutoff; omit to use now"},
+						"revision": map[string]any{"type": "integer", "description": "Optional workspace revision; a stale revision returns WORKSPACE_REVISION_STALE with the new revision"},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: mcp.FunctionDef{
+				Name:        "query_trader_evidence",
+				Description: "Read-only on-demand evidence query for one owned trader and account over a half-open interval. Returns raw orders, fills, fee legs, funding entries (including partial/unavailable/unknown completeness and amount_known), and protection trigger evidence. It never writes and never calls an exchange or a model; pass the workspace revision to reject stale reads.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"trader_id":   map[string]any{"type": "string", "description": "Owned trader id; otherwise use current workspace focus or a single owned trader"},
+						"trader_name": map[string]any{"type": "string", "description": "Owned trader name when id is not known"},
+						"account_key": map[string]any{"type": "string", "description": "Optional verified account key owned by the current user"},
+						"exchange_id": map[string]any{"type": "string", "description": "Optional owned exchange config id"},
+						"symbol":      map[string]any{"type": "string", "description": "Optional symbol filter"},
+						"hours":       map[string]any{"type": "integer", "description": "Hours to look back; default 168, 0 all history"},
+						"from":        map[string]any{"type": "string", "description": "Optional explicit RFC3339 lower bound (half-open)"},
+						"to":          map[string]any{"type": "string", "description": "Optional RFC3339 upper bound (exclusive)"},
+						"revision":    map[string]any{"type": "integer", "description": "Optional workspace revision to check before reading"},
+						"limit":       map[string]any{"type": "integer", "description": "Maximum rows per evidence family, default 200, max 1000"},
+					},
+				},
 			},
 		},
 		{
@@ -963,6 +993,8 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 		return a.toolGetBackendLogs(ctx, storeUserID, tc.Function.Arguments)
 	case "get_workspace_summary":
 		return a.toolGetWorkspaceSummary(ctx, storeUserID, tc.Function.Arguments)
+	case "query_trader_evidence":
+		return a.toolQueryTraderEvidence(ctx, storeUserID, tc.Function.Arguments)
 	case "get_trader_protection_status":
 		return a.toolGetTraderProtectionStatus(ctx, storeUserID, tc.Function.Arguments)
 	case "get_trader_memory":

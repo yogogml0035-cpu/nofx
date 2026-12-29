@@ -205,12 +205,10 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 
 	coldMap := rawTraders[1].(map[string]any)
 	assert.Equal(t, "a-cold", coldMap["trader_id"])
-	assert.Equal(t, false, coldMap["snapshot_available"])
-	assert.Nil(t, coldMap["total_equity"])
-	assert.Nil(t, coldMap["total_pnl"])
-	assert.Nil(t, coldMap["total_pnl_pct"])
-	assert.Nil(t, coldMap["margin_used_pct"])
-	assert.Nil(t, coldMap["last_updated_at"])
+	assert.Equal(t, "known_zero", coldMap["state"])
+	assert.Equal(t, "0", coldMap["net"])
+	assert.Equal(t, "0", coldMap["known_subtotal"])
+	assert.NotContains(t, coldMap, "total_pnl_pct")
 
 	var resp manager.WorkspaceSummary
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -221,7 +219,7 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 	assert.Equal(t, 1, resp.TotalPositions)
 	assert.Equal(t, 1, resp.AlertCount)
 	assert.InDelta(t, 1120.0, resp.TotalEquity, 1e-9)
-	assert.InDelta(t, 120.0, resp.TotalPnL, 1e-9)
+	assert.InDelta(t, 0.0, resp.TotalPnL, 1e-9)
 
 	run := resp.Traders[0]
 	assert.Equal(t, "a-run", run.TraderID)
@@ -286,7 +284,7 @@ func TestWorkspaceSummary_SharedAccountDedupContractOverHTTP(t *testing.T) {
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
 	assert.InDelta(t, 607.51, raw["total_equity"], 1e-9, "shared account counted once")
-	assert.InDelta(t, 0.24, raw["total_pnl"], 1e-9, "anchored to the earliest trader's 107.27")
+	assert.InDelta(t, 0.0, raw["total_pnl"], 1e-9, "snapshot baseline is no longer profit")
 	assert.Equal(t, float64(2), raw["account_count"])
 	assert.Equal(t, true, raw["equity_available"])
 	assert.NotContains(t, w.Body.String(), "8888")
@@ -326,11 +324,14 @@ func TestWorkspaceSummary_ColdStartReportsEquityUnavailable(t *testing.T) {
 	assert.Equal(t, float64(0), raw["total_equity"])
 	assert.Equal(t, float64(0), raw["total_pnl"])
 	assert.Equal(t, float64(1), raw["account_count"], "falls back to the bound account count")
+	coverage := raw["account_coverage"].(map[string]any)
+	assert.Equal(t, true, coverage["cold_start_fallback"])
 
 	trader := raw["traders"].([]any)[0].(map[string]any)
 	assert.Equal(t, "Gate user-a", trader["exchange_name"])
 	assert.Equal(t, false, trader["shared_account"])
-	assert.Equal(t, false, trader["snapshot_available"])
+	assert.Equal(t, "known_zero", trader["state"])
+	assert.Equal(t, "0", trader["net"])
 }
 
 func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
@@ -381,13 +382,12 @@ func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
 	var defaultResp WorkspaceEquityHistoryBatchResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &defaultResp))
 	assert.Equal(t, 2, defaultResp.Count)
-	assert.Equal(t, 24, defaultResp.Hours)
-	assert.NotContains(t, defaultResp.Histories, "b-other")
-	require.Len(t, defaultResp.Histories["a-hidden"], 1)
-	assert.InDelta(t, 1150.0, defaultResp.Histories["a-hidden"][0].TotalEquity, 1e-9)
-	assert.InDelta(t, 15.0, defaultResp.Histories["a-hidden"][0].TotalPnLPct, 1e-9)
-	require.Len(t, defaultResp.Histories["a-shown"], 1)
-	assert.InDelta(t, 10.0, defaultResp.Histories["a-shown"][0].TotalPnLPct, 1e-9)
+	assert.Equal(t, 168, defaultResp.Hours)
+	assert.NotContains(t, defaultResp.Traders, "b-other")
+	require.Contains(t, defaultResp.Traders, "a-hidden")
+	assert.Equal(t, "0", *defaultResp.Traders["a-hidden"].Net)
+	require.Contains(t, defaultResp.Traders, "a-shown")
+	assert.Equal(t, "0", *defaultResp.Traders["a-shown"].Net)
 
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", tokenA,
 		`{"trader_ids":["a-hidden"],"hours":0}`)
@@ -397,9 +397,7 @@ func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &allResp))
 	assert.Equal(t, 1, allResp.Count)
 	assert.Equal(t, 0, allResp.Hours)
-	require.Len(t, allResp.Histories["a-hidden"], 2)
-	assert.InDelta(t, 1050.0, allResp.Histories["a-hidden"][0].TotalEquity, 1e-9)
-	assert.InDelta(t, 1150.0, allResp.Histories["a-hidden"][1].TotalEquity, 1e-9)
+	assert.Equal(t, "0", *allResp.Traders["a-hidden"].Net)
 }
 
 func TestRetiredCompetitionRoutesReturn404(t *testing.T) {
