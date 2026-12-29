@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 )
 
 const (
-	defaultWorkspaceEquityHours = 24
-	maxWorkspaceEquityHours     = 24 * 365
+	defaultWorkspaceEquityHours = manager.DefaultWorkspaceHours
+	maxWorkspaceEquityHours     = manager.MaxWorkspaceHours
 	workspaceEquityAllLimit     = 500
 )
 
@@ -38,7 +39,21 @@ type WorkspaceEquityHistoryBatchResponse struct {
 
 func (s *Server) handleWorkspaceSummary(c *gin.Context) {
 	userID := c.GetString("user_id")
-	summary, err := manager.BuildWorkspaceSummary(s.store, s.traderManager, userID)
+	hours := manager.DefaultWorkspaceHours
+	if raw, present := c.GetQuery("hours"); present {
+		parsed, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || parsed < 0 || parsed > manager.MaxWorkspaceHours {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "hours must be between 0 and 8760 (default 168)",
+			})
+			return
+		}
+		hours = parsed
+	}
+	summary, err := manager.BuildWorkspaceSummaryForWindow(
+		s.store, s.traderManager, userID,
+		manager.WorkspaceWindow{Hours: hours},
+	)
 	if err != nil {
 		SafeInternalError(c, "Get workspace summary", err)
 		return
