@@ -228,3 +228,57 @@ func TestGridTaskRestartDoesNotResetBudget(t *testing.T) {
 	assert.Equal(t, 96000, after.TokensUsed)
 	assert.Equal(t, 1, after.RoundsUsed)
 }
+
+func TestGridRunTaskDeduplicatesSameRoundTools(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &scriptedCaller{responses: []scriptedResponse{
+		{resp: &mcp.LLMResponse{StreamTerminal: true, ToolCalls: []mcp.ToolCall{
+			{ID: "grid-call-a", Type: "function", Function: mcp.ToolCallFunction{
+				Name: "get_market_reference", Arguments: `{"key":"gainers"}`,
+			}},
+			{ID: "grid-call-b", Type: "function", Function: mcp.ToolCallFunction{
+				Name: "get_market_reference", Arguments: `{"key": "gainers"}`,
+			}},
+		}}},
+		{resp: &mcp.LLMResponse{Content: `[{"symbol":"BTCUSDT","action":"wait"}]`, FinishReason: "stop", StreamTerminal: true}},
+	}}
+	backend := &fakeBackend{result: ToolResult{OK: true, Payload: json.RawMessage(`{"key":"gainers"}`)}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	svc.backend = backend
+	input := gridRoleInput(1)
+	task := acceptGridTask(t, svc, input)
+	require.NoError(t, svc.RunTask(context.Background(), task.ID, 1, TaskRunConfig{
+		Messages: input.Messages, ToolChoice: input.ToolChoice,
+	}))
+	assert.Equal(t, 1, backend.grants, "normalized duplicate read tools must share one result")
+	assert.Equal(t, 2, caller.callCount())
+}
+
+func TestGridRunTaskToolErrorStopsBeforeAnotherModelRound(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	defer st.Close()
+	caller := &scriptedCaller{responses: []scriptedResponse{
+		{resp: &mcp.LLMResponse{StreamTerminal: true, ToolCalls: []mcp.ToolCall{{
+			ID: "grid-call-error", Type: "function",
+			Function: mcp.ToolCallFunction{Name: "get_market_reference", Arguments: `{"key":"gainers"}`},
+		}}}},
+		{resp: &mcp.LLMResponse{Content: `[{"symbol":"BTCUSDT","action":"wait"}]`, FinishReason: "stop", StreamTerminal: true}},
+	}}
+	backend := &fakeBackend{result: ToolResult{OK: false, Error: "reference unavailable"}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	svc.backend = backend
+	input := gridRoleInput(2)
+	task := acceptGridTask(t, svc, input)
+	require.NoError(t, svc.RunTask(context.Background(), task.ID, 1, TaskRunConfig{
+		Messages: input.Messages, ToolChoice: input.ToolChoice,
+	}))
+	assert.Equal(t, 1, caller.callCount(), "a grid tool error must not buy another model request")
+	payloads := terminalPayload(t, st, task.ID)
+	require.Len(t, payloads, 1)
+	assert.Equal(t, "tool_error", payloads[0]["reason"])
+}

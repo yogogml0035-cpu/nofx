@@ -59,7 +59,7 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 	emitter := newStreamEmitter(s.store, taskID, attempt, context.WithoutCancel(ctx))
 	messages := append([]mcp.Message(nil), cfg.Messages...)
 	var traderToolCache *ToolResultCache
-	if task.Role == RoleTrader {
+	if task.Role == RoleTrader || task.Role == RoleGrid {
 		traderToolCache = NewToolResultCache()
 	}
 	for stepNo := 1; ; stepNo++ {
