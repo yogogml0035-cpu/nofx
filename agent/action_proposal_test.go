@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -360,4 +362,24 @@ func TestStopProposalSameSourceAndCancelZeroCancellations(t *testing.T) {
 	tr, err = env.store.Trader().GetByID("trader-a-running")
 	require.NoError(t, err)
 	assert.False(t, tr.Running())
+}
+
+func TestProposalNotFoundIncludesReproposeGuidance(t *testing.T) {
+	rw := httptest.NewRecorder()
+	writeProposalError(rw, ErrProposalNotFound)
+	require.Equal(t, http.StatusNotFound, rw.Code)
+
+	var body map[string]string
+	require.NoError(t, json.Unmarshal(rw.Body.Bytes(), &body))
+	assert.Equal(t, "PROPOSAL_NOT_FOUND", body["code"])
+	assert.Contains(t, body["error"], "action proposal not found")
+	assert.Contains(t, body["error"], "propose again")
+
+	enText := formatProposalTextOutcome(nil, ErrProposalNotFound, "en")
+	assert.Contains(t, enText, "not found")
+	assert.Contains(t, enText, "propose it again")
+
+	zhText := formatProposalTextOutcome(nil, ErrProposalNotFound, "zh")
+	assert.Contains(t, zhText, "未找到该待确认操作")
+	assert.Contains(t, zhText, "重新发起")
 }

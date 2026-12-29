@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -459,4 +460,101 @@ func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *test
 		assert.Equal(t, "ex-gone", byID["t-gone"].ExchangeName)
 		assert.False(t, byID["t-gone"].SharedAccount)
 	})
+}
+
+func TestSampleWorkspaceSegmentsSpreadsOverLimitAndKeepsEnds(t *testing.T) {
+	base := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	segments := make([]WorkspaceContributionSegment, 0, 602)
+	for i := 0; i < 600; i++ {
+		if i == 10 || i == 550 {
+			// Empty segments must not shift non-empty segment indexing.
+			segments = append(segments, WorkspaceContributionSegment{
+				Start: base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano),
+				End:   base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano),
+			})
+		}
+		ts := base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano)
+		segments = append(segments, WorkspaceContributionSegment{
+			Start: ts,
+			End:   ts,
+			Points: []WorkspaceContributionPoint{{
+				Timestamp: ts,
+				Net:       fmt.Sprintf("%d", i),
+			}},
+		})
+	}
+
+	sampled := sampleWorkspaceSegments(segments, WorkspacePointLimit)
+	require.Len(t, sampled, len(segments))
+
+	keptIndices := make([]int, 0, WorkspacePointLimit)
+	for i, seg := range sampled {
+		if len(seg.Points) > 0 {
+			keptIndices = append(keptIndices, i)
+		}
+	}
+	require.Len(t, keptIndices, WorkspacePointLimit)
+	assert.Equal(t, 0, keptIndices[0], "first non-empty segment must be kept")
+	assert.Equal(t, len(segments)-1, keptIndices[len(keptIndices)-1], "last non-empty segment must be kept")
+	trailing := 0
+	for _, idx := range keptIndices {
+		if idx >= WorkspacePointLimit {
+			trailing++
+		}
+	}
+	assert.Greater(t, trailing, 50, "trailing segments past 501 must be proportionally preserved")
+}
+
+func TestBuildWorkspaceSummary_RunningCountAndSortUseRuntimeStatus(t *testing.T) {
+	st := newWorkspaceSummaryTestStore(t)
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+
+	seed := []struct {
+		id, name, desired, status string
+	}{
+		{"t-stopped-b", "Alpha Stopped B", store.TraderDesiredStopped, store.TraderRuntimeStopped},
+		{"t-stopped-a", "Alpha Stopped A", store.TraderDesiredStopped, store.TraderRuntimeStopped},
+		{"t-failed", "Bravo Failed", store.TraderDesiredRunning, store.TraderRuntimeFailed},
+		{"t-restricted", "Charlie Restricted", store.TraderDesiredRunning, store.TraderRuntimeRestricted},
+		{"t-recovering", "Delta Recovering", store.TraderDesiredRunning, store.TraderRuntimeRecovering},
+		{"t-running", "Echo Running", store.TraderDesiredRunning, store.TraderRuntimeRunning},
+	}
+	for _, tc := range seed {
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: tc.id, UserID: "user-a", Name: tc.name,
+			AIModelID: "m1", ExchangeID: "ex1", InitialBalance: 100,
+			ScanIntervalMinutes: 3, DesiredState: tc.desired, RuntimeStatus: tc.status,
+			CreatedAt: now,
+		}))
+	}
+
+	// Disagreeing live is_running flags prove RunningCount and sort use RuntimeStatus.
+	tm := NewTraderManager()
+	tm.SetWorkspaceRuntimeLookup(func(traderID string) (WorkspaceTraderRuntime, bool) {
+		switch traderID {
+		case "t-running":
+			return &stubWorkspaceRuntime{isRunning: false}, true
+		case "t-recovering", "t-restricted":
+			return &stubWorkspaceRuntime{isRunning: true}, true
+		default:
+			return nil, false
+		}
+	})
+
+	summary, err := BuildWorkspaceSummary(st, tm, "user-a")
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.RunningCount, "RunningCount must count strictly RuntimeStatus == running")
+
+	gotIDs := make([]string, 0, len(summary.Traders))
+	for _, tr := range summary.Traders {
+		gotIDs = append(gotIDs, tr.TraderID)
+	}
+	assert.Equal(t, []string{
+		"t-running",
+		"t-recovering",
+		"t-restricted",
+		"t-failed",
+		"t-stopped-a",
+		"t-stopped-b",
+	}, gotIDs, "sort must follow running < recovering < restricted < failed < stopped with name tie-break")
 }

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -214,7 +213,22 @@ func TestNewRunBatchIsolatesRecentDecisions(t *testing.T) {
 
 func TestModelRevisionOfAReloadedModel(t *testing.T) {
 	at := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
-	require.Equal(t, "m@"+strconv.FormatInt(at.Unix(), 10), ModelRevisionOf(&store.AIModel{ID: "m", UpdatedAt: at}))
-	require.Equal(t, "m", ModelRevisionOf(&store.AIModel{ID: "m"}), "a zero timestamp yields the bare model id")
+	base := &store.AIModel{ID: "m", UpdatedAt: at, APIKey: "sk-1", CustomAPIURL: "https://a.example/v1", Enabled: true}
+	baseRev := ModelRevisionOf(base)
+	require.Equal(t, baseRev, ModelRevisionOf(&store.AIModel{ID: "m", UpdatedAt: at, APIKey: "sk-1", CustomAPIURL: "https://a.example/v1", Enabled: true}))
+
+	sameSec := &store.AIModel{ID: "m", UpdatedAt: at.Add(500 * time.Millisecond), APIKey: "sk-1", CustomAPIURL: "https://a.example/v1", Enabled: true}
+	require.NotEqual(t, baseRev, ModelRevisionOf(sameSec), "same-second nanosecond update must change revision")
+
+	rotatedKey := &store.AIModel{ID: "m", UpdatedAt: at, APIKey: "sk-2", CustomAPIURL: "https://a.example/v1", Enabled: true}
+	require.NotEqual(t, baseRev, ModelRevisionOf(rotatedKey), "in-place API key change must change revision")
+
+	changedURL := &store.AIModel{ID: "m", UpdatedAt: at, APIKey: "sk-1", CustomAPIURL: "https://b.example/v1", Enabled: true}
+	require.NotEqual(t, baseRev, ModelRevisionOf(changedURL), "in-place endpoint change must change revision")
+
+	disabled := &store.AIModel{ID: "m", UpdatedAt: at, APIKey: "sk-1", CustomAPIURL: "https://a.example/v1", Enabled: false}
+	require.NotEqual(t, baseRev, ModelRevisionOf(disabled), "in-place enabled toggle must change revision")
+
+	require.Equal(t, "m", ModelRevisionOf(&store.AIModel{ID: "m"}), "a zero timestamp with empty auth fields yields the bare model id")
 	require.Empty(t, ModelRevisionOf(nil), "no model yields no revision")
 }

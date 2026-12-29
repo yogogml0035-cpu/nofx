@@ -124,7 +124,7 @@ func writeProposalError(rw http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrProposalNotFound):
 		writeJSON(rw, http.StatusNotFound, map[string]string{
-			"error": "action proposal not found",
+			"error": "action proposal not found; please ask NOFXi to propose again",
 			"code":  "PROPOSAL_NOT_FOUND",
 		})
 	case errors.Is(err, ErrProposalForbidden):

@@ -649,7 +649,7 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 			}
 		}
 
-		if item.IsRunning {
+		if item.RuntimeStatus == store.TraderRuntimeRunning {
 			summary.RunningCount++
 		}
 		if item.SafeMode || item.OpenBlocked || item.ProtectionAlertLevel != "" {
@@ -660,8 +660,9 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 
 	sort.Slice(summary.Traders, func(i, j int) bool {
 		a, b := summary.Traders[i], summary.Traders[j]
-		if a.IsRunning != b.IsRunning {
-			return a.IsRunning
+		aRank, bRank := workspaceRuntimeStatusRank(a.RuntimeStatus), workspaceRuntimeStatusRank(b.RuntimeStatus)
+		if aRank != bRank {
+			return aRank < bRank
 		}
 		aName, bName := strings.ToLower(a.TraderName), strings.ToLower(b.TraderName)
 		if aName != bName {
@@ -686,6 +687,21 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 
 	summary.Completeness = workspaceBuildCompleteness(model, summary)
 	return nil
+}
+
+func workspaceRuntimeStatusRank(status string) int {
+	switch status {
+	case store.TraderRuntimeRunning:
+		return 0
+	case store.TraderRuntimeRecovering:
+		return 1
+	case store.TraderRuntimeRestricted:
+		return 2
+	case store.TraderRuntimeFailed:
+		return 3
+	default:
+		return 4
+	}
 }
 
 func workspaceMergeGaps(existing, more []store.ContributionGap) []store.ContributionGap {
@@ -1566,20 +1582,23 @@ func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int)
 	quota := make([]int, len(segments))
 	if nonEmptySegments >= limit {
 		// More than 501 source segments cannot each retain a point under a
-		// 501-point cap. Spread the cap across the ordered source segments.
+		// 501-point cap. Spread the cap evenly across the ordered non-empty
+		// source segments, keeping both the first and last non-empty segment.
 		next := 0
+		ord := 0
+		target := 0
 		for si := range bySegment {
-			if len(bySegment[si]) == 0 || next >= limit {
+			if len(bySegment[si]) == 0 {
 				continue
 			}
-			position := nonEmptySegments
-			if nonEmptySegments > 0 {
-				position = next * nonEmptySegments / limit
-			}
-			if position >= next {
+			if next < limit && ord == target {
 				quota[si] = 1
 				next++
+				if next < limit {
+					target = next * (nonEmptySegments - 1) / (limit - 1)
+				}
 			}
+			ord++
 		}
 	} else {
 		for si := range bySegment {
