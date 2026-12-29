@@ -39,6 +39,8 @@ const (
 	ProposalOptionForkForTrader = "fork_for_trader"
 	ProposalOptionCancel        = "cancel"
 
+	ProposalChannelTelegram = "telegram"
+
 	defaultProposalTTL = 5 * time.Minute
 )
 
@@ -310,6 +312,10 @@ func (s *actionProposalStore) Get(ctx context.Context, storeUserID, proposalID s
 	}
 	card, err := wireProposalFromStore(row)
 	if err != nil {
+		return ActionProposal{}, false
+	}
+	callerChannel := proposalChannelFromContext(ctx)
+	if strings.TrimSpace(card.Channel) != "" && strings.TrimSpace(card.Channel) != callerChannel {
 		return ActionProposal{}, false
 	}
 	return card, true
