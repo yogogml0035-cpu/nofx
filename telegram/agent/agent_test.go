@@ -445,6 +445,7 @@ func TestBotAPIAllowlistExcludesRetiredCompetitionRoutes(t *testing.T) {
 		{"GET", "/api/top-traders"},
 		{"GET", "/api/traders/abc/public-config"},
 		{"PUT", "/api/traders/abc/competition"},
+		{"GET", "/api/equity-history"},
 	}
 	for _, tc := range disallowed {
 		if isPathAllowed(tc[0], tc[1]) {
@@ -455,7 +456,6 @@ func TestBotAPIAllowlistExcludesRetiredCompetitionRoutes(t *testing.T) {
 	allowed := [][2]string{
 		{"GET", "/api/workspace/summary"},
 		{"POST", "/api/workspace/equity-history-batch"},
-		{"GET", "/api/equity-history"},
 	}
 	for _, tc := range allowed {
 		if !isPathAllowed(tc[0], tc[1]) {

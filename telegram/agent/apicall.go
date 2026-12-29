@@ -71,7 +71,6 @@ var botAPIAllowlist = []allowedRoute{
 	{"GET", regexp.MustCompile(`^/api/my-traders$`)},
 	{"GET", regexp.MustCompile(`^/api/traders/[^/]+/config$`)},
 	{"GET", regexp.MustCompile(`^/api/traders/[^/]+/grid-risk$`)},
-	{"GET", regexp.MustCompile(`^/api/equity-history$`)},
 	{"GET", regexp.MustCompile(`^/api/klines$`)},
 	{"GET", regexp.MustCompile(`^/api/symbols$`)},
 	{"GET", regexp.MustCompile(`^/api/status$`)},

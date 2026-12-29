@@ -53,10 +53,10 @@ function formatCapsulePnl(trader: WorkspaceTraderSummary): {
   text: string
   toneClass: string
 } {
-  if (!trader.snapshot_available || trader.total_pnl_pct === null) {
+  if (trader.return === undefined) {
     return { text: '--', toneClass: 'text-nofx-text-muted' }
   }
-  const pct = trader.total_pnl_pct
+  const pct = trader.return * 100
   const sign = pct >= 0 ? '+' : ''
   return {
     text: `${sign}${pct.toFixed(2)}%`,

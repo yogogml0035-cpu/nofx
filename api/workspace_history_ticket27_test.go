@@ -285,6 +285,90 @@ func TestWorkspaceTicket27AC10And17BatchSegmentsGapsAnd501PointSampling(t *testi
 	assert.NotEmpty(t, switcher["gaps"])
 }
 
+func TestWorkspaceTicket27AC10FragmentedSourceSegmentsStayNonEmpty(t *testing.T) {
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+	forbidExchangeProbes(t)
+	to := time.Now().UTC().Truncate(time.Millisecond)
+	from := to.Add(-30 * time.Hour)
+	fromMs, toMs := from.UnixMilli(), to.UnixMilli()
+	ticket27Exchange(t, srv, "ex-fragments", "user-a", "Gate Fragments", "main", "acct-fragments")
+	ticket27Trader(t, srv, "t-fragments", "user-a", "Fragments Trader", "ex-fragments", 200, from.Add(-time.Hour))
+
+	stepMs := (3 * time.Minute).Milliseconds()
+	durationMs := (2 * time.Minute).Milliseconds()
+	rows := make([]map[string]any, 0, 501)
+	var lastEndMs int64
+	for i := 0; i < 501; i++ {
+		startMs := fromMs + int64(i)*stepMs
+		endMs := startMs + durationMs
+		lastEndMs = endMs
+		net := "-0.25"
+		if i%2 == 0 {
+			net = "0.5"
+		}
+		if i == 10 {
+			net = "20"
+		}
+		rows = append(rows, map[string]any{
+			"account_key": "acct-fragments", "exchange_id": "ex-fragments",
+			"lifecycle_id": fmt.Sprintf("lc-fragment-%03d", i), "period_id": 1,
+			"segment_key":    fmt.Sprintf("seg-fragment-%03d", i),
+			"segment_kind":   store.ContributionSegmentTrader,
+			"segment_source": store.ContributionSourceManagementPeriod,
+			"trader_id":      "t-fragments", "from_ms": startMs, "to_ms": endMs,
+			"scope_from_ms": fromMs, "scope_to_ms": toMs,
+			"revision": 1, "pending_review": false, "complete": true,
+			"amount_known": true, "state": store.ContributionStateKnown,
+			"realized_gross": net, "floating_pnl": "0", "fees": "0",
+			"funding": "0", "opening_unrealized": "0", "ending_unrealized": "0",
+			"known_subtotal": net, "net": net, "gaps_json": "[]",
+			"evidence_ids_json": "[]", "operation_ids_json": "[]",
+			"applied_cursor_ids_json": "[]", "calculated_at_ms": toMs, "supersedes_id": 0,
+		})
+	}
+	require.NoError(t, srv.store.GormDB().Transaction(func(tx *gorm.DB) error {
+		for _, row := range rows {
+			if err := tx.Table("trader_contribution_snapshots").Create(row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	body := fmt.Sprintf(`{"trader_ids":["t-fragments"],"hours":30,"to":%q}`, to.Format(time.RFC3339Nano))
+	w := performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", tokenA, body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	series := decodeTicket27JSON(t, w.Body.Bytes())["traders"].(map[string]any)["t-fragments"].(map[string]any)
+	segments := series["segments"].([]any)
+
+	totalPoints, emptySegments := 0, 0
+	foundEarlyPeak, foundLastEndpoint := false, false
+	for _, rawSegment := range segments {
+		points := rawSegment.(map[string]any)["points"].([]any)
+		totalPoints += len(points)
+		if len(points) == 0 {
+			emptySegments++
+			continue
+		}
+		for _, rawPoint := range points {
+			point := rawPoint.(map[string]any)
+			if point["net"] == "20" {
+				foundEarlyPeak = true
+			}
+			if point["timestamp"] == time.UnixMilli(lastEndMs).UTC().Format(time.RFC3339Nano) {
+				foundLastEndpoint = true
+			}
+		}
+	}
+	assert.Len(t, segments, 501)
+	assert.Zero(t, emptySegments, "every source segment must retain at least one point under the 501-point cap")
+	assert.Equal(t, 501, totalPoints)
+	assert.True(t, foundEarlyPeak, "fragmented sampling must retain the global peak")
+	assert.True(t, foundLastEndpoint, "fragmented sampling must retain the final source endpoint")
+	t.Logf("AC-10 fragmented: source_segments=%d total_points=%d empty_segments=%d early_peak=%t last_endpoint=%t",
+		len(segments), totalPoints, emptySegments, foundEarlyPeak, foundLastEndpoint)
+}
+
 func TestWorkspaceTicket27AC11IndependentPrincipalReturnOnlyWhenProvable(t *testing.T) {
 	run := func(t *testing.T, shared, jump bool) (map[string]any, string) {
 		srv, tokenA, _ := newWorkspaceAPITestEnv(t)

@@ -279,8 +279,13 @@ export function WorkspaceOverviewView({
             </thead>
             <tbody>
               {orderedTraders.map((trader) => {
-                const pnl = trader.total_pnl
-                const pnlPct = trader.total_pnl_pct
+                const parsedNet = trader.net === null ? null : Number(trader.net)
+                const pnl =
+                  parsedNet !== null && Number.isFinite(parsedNet)
+                    ? parsedNet
+                    : null
+                const pnlPct =
+                  trader.return !== undefined ? trader.return * 100 : null
                 const hasSnapshot = trader.snapshot_available
                 const accountLine = trader.shared_account
                   ? `${trader.exchange_name} · ${t('workspace.overviewSharedAccount', language)}`
@@ -351,7 +356,7 @@ export function WorkspaceOverviewView({
                         : '--'}
                     </td>
                     <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap">
-                      {hasSnapshot && pnl !== null && pnlPct !== null ? (
+                      {pnl !== null ? (
                         <span
                           className={
                             pnl >= 0
@@ -360,8 +365,10 @@ export function WorkspaceOverviewView({
                           }
                         >
                           {pnl >= 0 ? '+' : ''}
-                          {pnl.toFixed(2)} ({pnlPct >= 0 ? '+' : ''}
-                          {pnlPct.toFixed(2)}%)
+                          {pnl.toFixed(2)}
+                          {pnlPct !== null
+                            ? ` (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%)`
+                            : ''}
                         </span>
                       ) : (
                         <span className="text-nofx-text-muted">--</span>

@@ -39,6 +39,7 @@ func isReadOnlyAgentTool(name string) bool {
 		"get_trader_memory",
 		"get_backend_logs",
 		"get_decisions",
+		"query_trader_evidence",
 		"get_exchange_configs",
 		"get_model_configs",
 		"get_strategies",

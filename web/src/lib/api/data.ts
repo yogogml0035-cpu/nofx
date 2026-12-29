@@ -242,15 +242,6 @@ export const dataApi = {
     return result.data!
   },
 
-  async getEquityHistory(traderId?: string, silent?: boolean): Promise<any[]> {
-    const url = traderId
-      ? `${API_BASE}/equity-history?trader_id=${traderId}`
-      : `${API_BASE}/equity-history`
-    const result = await httpClient.request<any[]>(url, { silent })
-    if (!result.success) throw new Error('Failed to fetch equity history')
-    return result.data!
-  },
-
   async getPositionHistory(
     traderId: string,
     limit: number = 100,

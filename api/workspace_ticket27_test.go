@@ -190,10 +190,53 @@ func TestWorkspaceTicket27AC08PureDepositNeverFabricatesTraderProfit(t *testing.
 				assert.Equal(t, "0", trader["net"], "pure deposit is not trader contribution")
 				assert.Equal(t, "known_zero", trader["state"])
 				assert.Equal(t, "0", trader["known_subtotal"])
+				assert.NotContains(t, trader, "total_pnl", "old snapshot P&L output is removed")
 				assert.NotContains(t, trader, "total_pnl_pct", "old snapshot percentage output is removed")
 			}
 		})
 	}
+}
+
+func TestWorkspaceTicket27AC08LegacyEquityHistoryRouteIsRetired(t *testing.T) {
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+	forbidExchangeProbes(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ticket27Exchange(t, srv, "ex-legacy-deposit", "user-a", "Gate Legacy Deposit", "main", "acct-legacy-deposit")
+	ticket27Trader(t, srv, "deposit-legacy", "user-a", "Legacy Deposit", "ex-legacy-deposit", 200, now.Add(-2*time.Hour))
+	ticket27SaveEquity(t, srv, "deposit-legacy", now.Add(-time.Hour), 200, 200)
+	ticket27SaveEquity(t, srv, "deposit-legacy", now, 210, 210)
+
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "unauthenticated"},
+		{name: "authenticated", token: tokenA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := performWorkspaceRequest(srv, http.MethodGet,
+				"/api/equity-history?trader_id=deposit-legacy", tc.token, "")
+			assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+			assert.Empty(t, w.Header().Get("X-Equity-Baseline"))
+			assert.NotContains(t, w.Body.String(), "total_pnl")
+			assert.NotContains(t, w.Body.String(), "total_pnl_pct")
+		})
+	}
+
+	summary := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary?hours=168", tokenA, "")
+	require.Equal(t, http.StatusOK, summary.Code, summary.Body.String())
+	rawSummary := decodeTicket27JSON(t, summary.Body.Bytes())
+	traderContribution := rawSummary["trader_contribution"].(map[string]any)
+	assert.Equal(t, "0", traderContribution["net"])
+	assert.Equal(t, "known_zero", traderContribution["state"])
+
+	batchBody := fmt.Sprintf(`{"trader_ids":["deposit-legacy"],"hours":168,"to":%q}`,
+		rawSummary["to"].(string))
+	batch := performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", tokenA, batchBody)
+	require.Equal(t, http.StatusOK, batch.Code, batch.Body.String())
+	series := decodeTicket27JSON(t, batch.Body.Bytes())["traders"].(map[string]any)["deposit-legacy"].(map[string]any)
+	assert.Equal(t, "0", series["net"])
+	assert.NotContains(t, series, "return")
 }
 
 func ticket27SeedFill(

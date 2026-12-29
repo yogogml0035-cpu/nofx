@@ -427,32 +427,15 @@ func TestRetiredCompetitionRoutesReturn404(t *testing.T) {
 	}
 }
 
-func TestEquityHistory_RequiresAuthAndIgnoresShowInCompetition(t *testing.T) {
+func TestEquityHistoryRouteIsRetired(t *testing.T) {
 	srv, tokenA, tokenB := newWorkspaceAPITestEnv(t)
 
-	require.NoError(t, srv.store.Trader().Create(&store.Trader{
-		ID: "a-private", UserID: "user-a", Name: "Private Trader",
-		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
-		InitialBalance: 1000, ScanIntervalMinutes: 3, ShowInCompetition: false,
-	}))
-	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
-		TraderID: "a-private", Timestamp: time.Now().UTC(), TotalEquity: 1250, Balance: 1100,
-	}))
-
-	w := performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", "", "")
-	assert.Equal(t, http.StatusUnauthorized, w.Code)
-
-	w = performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", tokenB, "")
-	assert.NotEqual(t, http.StatusOK, w.Code)
-
-	w = performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", tokenA, "")
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-
-	var points []map[string]any
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &points))
-	require.Len(t, points, 1)
-	assert.InDelta(t, 1250.0, points[0]["total_equity"], 1e-9)
-	assert.InDelta(t, 25.0, points[0]["total_pnl_pct"], 1e-9)
+	for _, token := range []string{"", tokenA, tokenB} {
+		w := performWorkspaceRequest(srv, http.MethodGet,
+			"/api/equity-history?trader_id=a-private", token, "")
+		assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+		assert.Empty(t, w.Header().Get("X-Equity-Baseline"))
+	}
 }
 
 func TestDecisionRoutesRemainRegisteredUnderAuth(t *testing.T) {
