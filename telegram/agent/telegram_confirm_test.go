@@ -612,3 +612,52 @@ type manualTradeExecFunc func(ctx context.Context, userID string, proposalID, op
 func (f manualTradeExecFunc) ExecuteManualTrade(ctx context.Context, userID string, proposalID, option string, spec ManualTradeSpec) (map[string]any, error) {
 	return f(ctx, userID, proposalID, option, spec)
 }
+
+func TestConfirmProposalTradeRejectedStagesMarkFailed(t *testing.T) {
+	for _, tc := range []struct {
+		stage   string
+		wantErr bool
+	}{
+		{"not_sent", true},
+		{"failed", true},
+		{"rejected", true},
+		{"cancelled", true},
+		{"sent", false},
+		{"pending_verification", false},
+		{"submitted", false},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			env := newTGTestEnv(t)
+			llm := &mockLLM{responses: []*mcp.LLMResponse{
+				fnCall("t1", "draft_manual_trade", `{"action":"open_long","symbol":"BTCUSDT","exchange_id":"ex-1","notional_usd":100,"stop_loss":90000,"take_profit":105000}`),
+				textReply("确认卡已生成。"),
+			}}
+			mgr := env.newManager(llm,
+				WithEquityFetcher(func(_ context.Context, _ string, _ *store.Exchange, _ string) (float64, float64, float64, error) {
+					return 1000, 1000, 100000, nil
+				}),
+				WithManualTradeExecutor(manualTradeExecFunc(func(_ context.Context, _ string, _, _ string, _ ManualTradeSpec) (map[string]any, error) {
+					return map[string]any{"stage": tc.stage, "error": "detail-" + tc.stage}, nil
+				})),
+			)
+			out := mgr.RunWithHooks(context.Background(), 1001, "开多 BTC 100U", RunHooks{})
+			require.Len(t, out.DraftedProposals, 1)
+			card := out.DraftedProposals[0]
+
+			msg, outcome, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+			stored, getErr := env.st.ActionProposal().GetForUser(context.Background(), "user-a", card.ProposalID)
+			require.NoError(t, getErr)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "detail-"+tc.stage)
+				assert.Contains(t, msg, "操作失败")
+				assert.Nil(t, outcome)
+				assert.Equal(t, store.ProposalStatusFailed, stored.Status)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, outcome)
+				assert.Equal(t, store.ProposalStatusConfirmed, stored.Status)
+			}
+		})
+	}
+}

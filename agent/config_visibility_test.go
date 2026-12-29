@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -278,4 +279,42 @@ func TestTraderCreateCardAndResultHideLegacyTuningFields(t *testing.T) {
 	}
 	require.NotNil(t, created)
 	assert.Equal(t, 4321.25, created.InitialBalance, "initial balance must be auto-read from the exchange")
+}
+
+func TestProposalBuilderSameSecondTraderIDNoCollision(t *testing.T) {
+	env := newProposalTestEnv(t)
+	origFetcher := traderInitialBalanceFetcher
+	traderInitialBalanceFetcher = func(*store.Exchange, string) (float64, error) { return 500, nil }
+	t.Cleanup(func() { traderInitialBalanceFetcher = origFetcher })
+
+	ctx := context.Background()
+	args1 := `{"action":"create","name":"SameSec1","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-a-unused","scan_interval_minutes":5}`
+	args2 := `{"action":"create","name":"SameSec2","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-a-unused","scan_interval_minutes":5}`
+
+	// Start right after a second boundary so both proposals execute inside the same Unix second.
+	now := time.Now()
+	time.Sleep(time.Until(now.Truncate(time.Second).Add(time.Second + 20*time.Millisecond)))
+	secBefore := time.Now().Unix()
+	p1, _, _ := runScriptedToolTurn(t, env.agent, ctx, "user-a", 1, "zh", "manage_trader", args1)
+	p2, _, _ := runScriptedToolTurn(t, env.agent, ctx, "user-a", 1, "zh", "manage_trader", args2)
+	secAfter := time.Now().Unix()
+	require.Equal(t, secBefore, secAfter, "test setup must build both proposals in the same Unix second")
+	require.Len(t, p1, 1)
+	require.Len(t, p2, 1)
+
+	row1, err := env.store.ActionProposal().GetForUser(ctx, "user-a", p1[0].ProposalID)
+	require.NoError(t, err)
+	row2, err := env.store.ActionProposal().GetForUser(ctx, "user-a", p2[0].ProposalID)
+	require.NoError(t, err)
+	var a1, a2 proposalTraderCreateArgs
+	require.NoError(t, json.Unmarshal([]byte(row1.ArgsJSON), &a1))
+	require.NoError(t, json.Unmarshal([]byte(row2.ArgsJSON), &a2))
+	require.NotEmpty(t, a1.TraderID)
+	require.NotEmpty(t, a2.TraderID)
+	assert.NotEqual(t, a1.TraderID, a2.TraderID, "two trader create proposals in the same second must get distinct trader IDs")
+
+	_, err1 := env.agent.ConfirmProposal(ctx, "user-a", p1[0].ProposalID, "confirm", "", "zh")
+	_, err2 := env.agent.ConfirmProposal(ctx, "user-a", p2[0].ProposalID, "confirm", "", "zh")
+	require.NoError(t, err1)
+	require.NoError(t, err2)
 }

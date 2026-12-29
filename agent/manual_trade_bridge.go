@@ -159,5 +159,17 @@ func (a *Agent) ExecuteExternalManualTrade(
 	if _, exists := payload["stage"]; !exists && result.Stage != "" {
 		payload["stage"] = result.Stage
 	}
+	stage := result.Stage
+	if stage == "" {
+		stage, _ = payload["stage"].(string)
+	}
+	switch strings.ToLower(strings.TrimSpace(stage)) {
+	case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled, "rejected":
+		reason, _ := payload["error"].(string)
+		if strings.TrimSpace(reason) == "" {
+			reason = fmt.Sprintf("manual trade %s", stage)
+		}
+		return payload, fmt.Errorf("manual trade %s: %s", stage, reason)
+	}
 	return payload, nil
 }
