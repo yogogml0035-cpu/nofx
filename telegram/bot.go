@@ -1,7 +1,7 @@
 package telegram
 
 import (
-	"nofx/api"
+	"context"
 	"nofx/config"
 	"nofx/logger"
 	"nofx/mcp"
@@ -13,12 +13,51 @@ import (
 	"sync"
 	"time"
 
+	nofxiagent "nofx/agent"
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
+// BotClient abstracts the Telegram transport so tests can record every sent
+// message, inline keyboard, edit, and callback answer without real Bot API traffic.
+type BotClient interface {
+	SelfUserName() string
+	Send(c tgbotapi.Chattable) (tgbotapi.Message, error)
+	GetUpdatesChan(config tgbotapi.UpdateConfig) tgbotapi.UpdatesChannel
+}
+
+type tgAPIClient struct {
+	bot *tgbotapi.BotAPI
+}
+
+func (c *tgAPIClient) SelfUserName() string {
+	if c.bot == nil {
+		return ""
+	}
+	return c.bot.Self.UserName
+}
+
+func (c *tgAPIClient) Send(ch tgbotapi.Chattable) (tgbotapi.Message, error) {
+	return c.bot.Send(ch)
+}
+
+func (c *tgAPIClient) GetUpdatesChan(cfg tgbotapi.UpdateConfig) tgbotapi.UpdatesChannel {
+	return c.bot.GetUpdatesChan(cfg)
+}
+
+// BotOption customizes runBotLoop for controlled testing.
+type BotOption func(*botRuntimeConfig)
+
+type botRuntimeConfig struct {
+	llmFactory        func(st *store.Store, userID string) mcp.AIClient
+	managerOpts       []agent.ManagerOption
+	asyncUpdates      bool
+	enableStopPolling bool
+	pollInterval      time.Duration
+	maxPolls          int
+}
+
 // Start initializes and runs the Telegram bot in a blocking supervisor loop.
-// Supports hot-reload: when a signal is sent on reloadCh, the bot restarts
-// with the latest token (re-read from DB or env). Must be called as a goroutine from main.go.
+// Supports hot-reload via reloadCh. Must be called as a goroutine from main.go.
 func Start(cfg *config.Config, st *store.Store, reloadCh <-chan struct{}) {
 	for {
 		token := resolveToken(cfg, st)
@@ -33,15 +72,12 @@ func Start(cfg *config.Config, st *store.Store, reloadCh <-chan struct{}) {
 			return
 		}
 
-		select {
-		case <-reloadCh:
-			logger.Info("Reloading Telegram bot with new token...")
-		}
+		<-reloadCh
+		logger.Info("Reloading Telegram bot with new token...")
 	}
 }
 
-// resolveToken returns the bot token from DB (configured via Web UI).
-func resolveToken(cfg *config.Config, st *store.Store) string {
+func resolveToken(_ *config.Config, st *store.Store) string {
 	dbCfg, err := st.TelegramConfig().Get()
 	if err == nil && dbCfg.BotToken != "" {
 		return dbCfg.BotToken
@@ -49,7 +85,6 @@ func resolveToken(cfg *config.Config, st *store.Store) string {
 	return ""
 }
 
-// runBot runs the bot until the updates channel closes (clean stop → true) or a fatal error (false).
 func runBot(token string, cfg *config.Config, st *store.Store) bool {
 	bot, err := tgbotapi.NewBotAPI(token)
 	if err != nil {
@@ -57,14 +92,23 @@ func runBot(token string, cfg *config.Config, st *store.Store) bool {
 		return false
 	}
 	logger.Infof("Telegram bot @%s started", bot.Self.UserName)
+	return runBotLoop(context.Background(), &tgAPIClient{bot: bot}, cfg, st, func(rc *botRuntimeConfig) {
+		rc.asyncUpdates = true
+	})
+}
 
-	// Allowed chat ID: read from DB binding (0 = unbound, first /start will bind).
-	allowedChatID := int64(0)
-	if id, err := st.TelegramConfig().GetBoundChatID(); err == nil && id != 0 {
-		allowedChatID = id
+func runBotLoop(ctx context.Context, bot BotClient, cfg *config.Config, st *store.Store, opts ...BotOption) bool {
+	rc := &botRuntimeConfig{
+		llmFactory:   newLLMClient,
+		pollInterval: 3 * time.Second,
+		maxPolls:     20,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(rc)
+		}
 	}
 
-	// botUserID / botToken / agents are resolved lazily and refresh when user registers.
 	var (
 		botUserID    string
 		botUserEmail string
@@ -72,13 +116,21 @@ func runBot(token string, cfg *config.Config, st *store.Store) bool {
 		agents       *agent.Manager
 	)
 
+	currentBoundChatID := func() int64 {
+		id, err := st.TelegramConfig().GetBoundChatID()
+		if err != nil {
+			return 0
+		}
+		return id
+	}
+
 	resolveBotUser := func() bool {
 		users, err := st.User().GetAll()
 		if err != nil || len(users) == 0 {
 			return false
 		}
 		u := users[0]
-		if u.ID == botUserID {
+		if u.ID == botUserID && agents != nil {
 			return true
 		}
 		newToken, err := agent.GenerateBotToken(u.ID)
@@ -90,9 +142,13 @@ func runBot(token string, cfg *config.Config, st *store.Store) bool {
 		botUserID = u.ID
 		botUserEmail = u.Email
 		botToken = newToken
+		mgrOpts := append([]agent.ManagerOption{
+			agent.WithStore(st),
+			agent.WithLangFunc(func() string { return st.TelegramConfig().GetLanguage() }),
+		}, rc.managerOpts...)
 		agents = agent.NewManager(cfg.APIServerPort, botToken, botUserEmail, botUserID,
-			func() mcp.AIClient { return newLLMClient(st, botUserID) },
-			api.GetAPIDocs(),
+			func() mcp.AIClient { return rc.llmFactory(st, botUserID) },
+			mgrOpts...,
 		)
 		if prev == "" {
 			logger.Infof("Bot: resolved user %s (%s)", botUserID, botUserEmail)
@@ -107,18 +163,126 @@ func runBot(token string, cfg *config.Config, st *store.Store) bool {
 	u.Timeout = 60
 	updates := bot.GetUpdatesChan(u)
 
-	// awaitingLang is set only when the user explicitly runs /lang.
 	awaitingLang := false
 
+	processMessage := func(chatID int64, text string) {
+		lang := st.TelegramConfig().GetLanguage()
+		sent, err := bot.Send(tgbotapi.NewMessage(chatID, "⏳"))
+		placeholderID := 0
+		if err == nil {
+			placeholderID = sent.MessageID
+		}
+
+		var (
+			mu       sync.Mutex
+			lastEdit time.Time
+		)
+		hooks := agent.RunHooks{
+			OnChunk: func(accumulated string) {
+				if placeholderID == 0 {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if accumulated != "⏳" && time.Since(lastEdit) < time.Second {
+					return
+				}
+				lastEdit = time.Now()
+				edit := tgbotapi.NewEditMessageText(chatID, placeholderID, accumulated)
+				bot.Send(edit) //nolint:errcheck
+			},
+			OnProposal: func(card nofxiagent.ActionProposal) {
+				sendProposalCard(bot, agents, chatID, card, lang)
+			},
+		}
+
+		outcome := agents.RunWithHooks(ctx, chatID, text, hooks)
+		reply := outcome.Reply
+		if outcome.ConfirmOutcome != nil && outcome.ConfirmOutcome.StopOp != nil {
+			if out := outcome.ConfirmOutcome; out.StopOp != nil && placeholderID != 0 {
+				registerStopTracker(agents, chatID, placeholderID, out, lang)
+				if (rc.asyncUpdates || rc.enableStopPolling) && agent.HasPendingCancels(out.StopOp.Status, out.StopOp.CancelItems) {
+					go pollStopUpdates(ctx, bot, agents, chatID, out.StopOp.OperationID, rc.pollInterval, rc.maxPolls)
+				}
+			}
+		}
+
+		if placeholderID != 0 {
+			edit := tgbotapi.NewEditMessageText(chatID, placeholderID, reply)
+			edit.ParseMode = "Markdown"
+			if _, err := bot.Send(edit); err != nil {
+				edit2 := tgbotapi.NewEditMessageText(chatID, placeholderID, reply)
+				bot.Send(edit2) //nolint:errcheck
+			}
+		} else {
+			msg := tgbotapi.NewMessage(chatID, reply)
+			msg.ParseMode = "Markdown"
+			if _, err := bot.Send(msg); err != nil {
+				msg.ParseMode = ""
+				bot.Send(msg) //nolint:errcheck
+			}
+		}
+	}
+
 	for update := range updates {
+		// ── Inline button callback (deterministic confirmation/cancel, zero LLM) ──
+		if update.CallbackQuery != nil {
+			cq := update.CallbackQuery
+			chatID := int64(0)
+			msgID := 0
+			if cq.Message != nil && cq.Message.Chat != nil {
+				chatID = cq.Message.Chat.ID
+				msgID = cq.Message.MessageID
+			}
+			allowedChatID := currentBoundChatID()
+			if allowedChatID == 0 || chatID != allowedChatID {
+				answerCallback(bot, cq.ID, "Unauthorized.")
+				continue
+			}
+			resolveBotUser()
+			if botUserID == "" || agents == nil {
+				answerCallback(bot, cq.ID, "No account found.")
+				continue
+			}
+			proposalID, option, ok := agent.DecodeCallbackData(cq.Data)
+			if !ok {
+				answerCallback(bot, cq.ID, "Invalid action.")
+				continue
+			}
+			lang := st.TelegramConfig().GetLanguage()
+			reply, out, _ := agents.HandleCallback(ctx, chatID, botUserID, proposalID, option, lang)
+			answerCallback(bot, cq.ID, "Processed")
+			if msgID != 0 {
+				edit := tgbotapi.NewEditMessageText(chatID, msgID, reply)
+				bot.Send(edit) //nolint:errcheck
+			} else {
+				sendMsg(bot, chatID, reply)
+			}
+			if out != nil && out.StopOp != nil && msgID != 0 {
+				registerStopTracker(agents, chatID, msgID, out, lang)
+				if (rc.asyncUpdates || rc.enableStopPolling) && agent.HasPendingCancels(out.StopOp.Status, out.StopOp.CancelItems) {
+					go pollStopUpdates(ctx, bot, agents, chatID, out.StopOp.OperationID, rc.pollInterval, rc.maxPolls)
+				}
+			}
+			continue
+		}
+
 		if update.Message == nil {
 			continue
 		}
 		chatID := update.Message.Chat.ID
 		text := strings.TrimSpace(update.Message.Text)
+		allowedChatID := currentBoundChatID()
+
+		// ── Credential interception FIRST (before logging, tasks, history, or LLM) ──
+		if text != "" && agent.ScanCredentials(text).Detected {
+			lang := st.TelegramConfig().GetLanguage()
+			sendMsg(bot, chatID, agent.CredentialRedirectMessage(lang))
+			continue
+		}
 
 		// ── Language selection (triggered only by /lang) ──────────────────────
-		if awaitingLang && chatID == allowedChatID {
+		if awaitingLang && allowedChatID != 0 && chatID == allowedChatID {
 			if lang := parseLangChoice(text); lang != "" {
 				awaitingLang = false
 				st.TelegramConfig().SetLanguage(lang) //nolint:errcheck
@@ -138,18 +302,20 @@ func runBot(token string, cfg *config.Config, st *store.Store) bool {
 				continue
 			}
 			if allowedChatID == 0 {
-				username := update.Message.From.UserName
+				username := ""
+				if update.Message.From != nil {
+					username = update.Message.From.UserName
+				}
 				if err := st.TelegramConfig().BindUser(chatID, "@"+username); err != nil {
 					logger.Errorf("Failed to bind Telegram user: %v", err)
 					sendMsg(bot, chatID, "Binding failed. Please try again.")
 					continue
 				}
-				allowedChatID = chatID
 				logger.Infof("Telegram bound to @%s (chatID: %d)", username, chatID)
 			} else if chatID != allowedChatID {
 				sendMsg(bot, chatID, "This bot is already bound to another account.")
 				continue
-			} else {
+			} else if agents != nil {
 				agents.Reset(chatID)
 			}
 			lang := st.TelegramConfig().GetLanguage()
@@ -171,7 +337,7 @@ func runBot(token string, cfg *config.Config, st *store.Store) bool {
 			continue
 		}
 
-		// ── Access control ────────────────────────────────────────────────────
+		// ── Access control (always re-read from live binding) ─────────────────
 		if allowedChatID != 0 && chatID != allowedChatID {
 			sendMsg(bot, chatID, "Unauthorized.")
 			continue
@@ -192,70 +358,95 @@ func runBot(token string, cfg *config.Config, st *store.Store) bool {
 		}
 
 		lang := st.TelegramConfig().GetLanguage()
-
-		// ── Guard: show status if not ready for trading ───────────────────────
-		if newLLMClient(st, botUserID) == nil {
+		if rc.llmFactory(st, botUserID) == nil {
 			sendMarkdownMsg(bot, chatID, statusMsg(st, botUserID, cfg.APIServerPort, lang))
 			continue
 		}
 
-		// ── AI agent ─────────────────────────────────────────────────────────
-		go func(chatID int64, text string) {
-			sent, err := bot.Send(tgbotapi.NewMessage(chatID, "⏳"))
-			placeholderID := 0
-			if err == nil {
-				placeholderID = sent.MessageID
-			}
-
-			var (
-				mu       sync.Mutex
-				lastEdit time.Time
-			)
-			onChunk := func(accumulated string) {
-				if placeholderID == 0 {
-					return
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				if accumulated != "⏳" && time.Since(lastEdit) < time.Second {
-					return
-				}
-				lastEdit = time.Now()
-				edit := tgbotapi.NewEditMessageText(chatID, placeholderID, accumulated)
-				bot.Send(edit) //nolint:errcheck
-			}
-
-			reply := agents.Run(chatID, text, onChunk)
-
-			if placeholderID != 0 {
-				edit := tgbotapi.NewEditMessageText(chatID, placeholderID, reply)
-				edit.ParseMode = "Markdown"
-				if _, err := bot.Send(edit); err != nil {
-					edit2 := tgbotapi.NewEditMessageText(chatID, placeholderID, reply)
-					bot.Send(edit2) //nolint:errcheck
-				}
-			} else {
-				msg := tgbotapi.NewMessage(chatID, reply)
-				msg.ParseMode = "Markdown"
-				if _, err := bot.Send(msg); err != nil {
-					msg.ParseMode = ""
-					bot.Send(msg) //nolint:errcheck
-				}
-			}
-		}(chatID, text)
+		if rc.asyncUpdates {
+			go processMessage(chatID, text)
+		} else {
+			processMessage(chatID, text)
+		}
 	}
 
 	return true
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+func sendProposalCard(bot BotClient, agents *agent.Manager, chatID int64, card nofxiagent.ActionProposal, lang string) {
+	msg := tgbotapi.NewMessage(chatID, agent.FormatProposalCard(card, lang))
+	buttons := make([]tgbotapi.InlineKeyboardButton, 0, len(card.Options))
+	for _, opt := range card.Options {
+		data, err := agent.EncodeCallbackData(card.ProposalID, opt.Key)
+		if err != nil {
+			continue
+		}
+		buttons = append(buttons, tgbotapi.NewInlineKeyboardButtonData(opt.Label, data))
+	}
+	if len(buttons) > 0 {
+		msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(buttons)
+	}
+	if sent, err := bot.Send(msg); err == nil && agents != nil {
+		agents.RecordProposalMessage(card.ProposalID, chatID, sent.MessageID)
+	}
+}
 
-func sendMsg(bot *tgbotapi.BotAPI, chatID int64, text string) {
+func registerStopTracker(agents *agent.Manager, chatID int64, msgID int, out *agent.ConfirmOutcome, lang string) {
+	if agents == nil || out == nil || out.StopOp == nil || msgID == 0 {
+		return
+	}
+	extra := []string{}
+	if out.StopOp.Warning != "" {
+		extra = append(extra, out.StopOp.Warning)
+	}
+	text := agent.FormatStopOutcome(out.StopOp.OperationID, out.TraderID, out.StopOp.Status, out.StopOp.Reason, out.StopOp.CancelItems, lang, extra)
+	agents.StopTracker().Track(agent.StopMessageRef{
+		OperationID: out.StopOp.OperationID,
+		TraderID:    out.TraderID,
+		ChatID:      chatID,
+		MessageID:   msgID,
+		Lang:        lang,
+		LastStatus:  out.StopOp.Status,
+		LastDigest:  agent.DigestText(text),
+		Resolved:    !agent.HasPendingCancels(out.StopOp.Status, out.StopOp.CancelItems),
+	})
+}
+
+func pollStopUpdates(ctx context.Context, bot BotClient, agents *agent.Manager, chatID int64, opID string, interval time.Duration, maxPolls int) {
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	if maxPolls <= 0 {
+		maxPolls = 20
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for i := 0; i < maxPolls; i++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_, resolved, err := agents.SyncStopOperation(ctx, chatID, opID, func(cid int64, mid int, text string) error {
+				_, sendErr := bot.Send(tgbotapi.NewEditMessageText(cid, mid, text))
+				return sendErr
+			})
+			if err == nil && resolved {
+				return
+			}
+		}
+	}
+}
+
+func answerCallback(bot BotClient, callbackID, text string) {
+	_, _ = bot.Send(tgbotapi.NewCallback(callbackID, text))
+}
+
+func sendMsg(bot BotClient, chatID int64, text string) {
 	msg := tgbotapi.NewMessage(chatID, text)
 	bot.Send(msg) //nolint:errcheck
 }
 
-func sendMarkdownMsg(bot *tgbotapi.BotAPI, chatID int64, text string) {
+func sendMarkdownMsg(bot BotClient, chatID int64, text string) {
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ParseMode = "Markdown"
 	if _, err := bot.Send(msg); err != nil {
@@ -267,7 +458,6 @@ func sendMarkdownMsg(bot *tgbotapi.BotAPI, chatID int64, text string) {
 // ── LLM client ───────────────────────────────────────────────────────────────
 
 func newLLMClient(st *store.Store, userID string) mcp.AIClient {
-	// 1. Prefer the model explicitly configured for Telegram (Settings → Telegram → AI Model)
 	if tgCfg, err := st.TelegramConfig().Get(); err == nil && tgCfg.ModelID != "" {
 		if model, err := st.AIModel().Get(userID, tgCfg.ModelID); err == nil && model.Enabled {
 			apiKey := string(model.APIKey)
@@ -280,7 +470,6 @@ func newLLMClient(st *store.Store, userID string) mcp.AIClient {
 		}
 	}
 
-	// 2. Fall back to first enabled model
 	if model, err := st.AIModel().GetDefault(userID); err == nil {
 		apiKey := string(model.APIKey)
 		if apiKey != "" {
@@ -291,7 +480,6 @@ func newLLMClient(st *store.Store, userID string) mcp.AIClient {
 		}
 	}
 
-	// 3. Environment variable fallback
 	for _, pair := range []struct{ provider, key, url string }{
 		{"deepseek", os.Getenv("DEEPSEEK_API_KEY"), mcp.DefaultDeepSeekBaseURL},
 		{"openai", os.Getenv("OPENAI_API_KEY"), ""},
@@ -314,14 +502,11 @@ func clientForProvider(provider string, opts ...mcp.ClientOption) mcp.AIClient {
 	return client
 }
 
-// ── Status message ────────────────────────────────────────────────────────────
+// ── Status & Help messages ───────────────────────────────────────────────────
 
-// statusMsg is the single entry-point message shown after /start.
-// It checks what's configured and shows either a setup prompt or the ready state.
-func statusMsg(st *store.Store, userID string, apiPort int, lang string) string {
+func statusMsg(st *store.Store, userID string, _ int, lang string) string {
 	webURL := "http://localhost:3000"
 
-	// Determine what's missing.
 	hasModel := false
 	if _, err := st.AIModel().GetDefault(userID); err == nil {
 		hasModel = true
@@ -357,16 +542,15 @@ func statusMsg(st *store.Store, userID string, apiPort int, lang string) string 
 		return "⚙️ *Setup required*\n\nOpen the web dashboard to complete setup:\n→ " + webURL + "\n" + missing + "\n\nSend /start when done."
 	}
 
-	// All configured — show ready state.
 	if lang == "zh" {
-		return `✅ *NOFX 就绪，开始交易吧！*
+		return `✅ *NOFX 就绪！*
 
 直接告诉我你想做什么：
 
 📊 "查看我的持仓"
 💰 "账户余额多少"
-🤖 "帮我创建 BTC 趋势策略并启动"
-⏹ "停止所有交易员"
+🤖 "帮我起草 BTC 趋势策略"（创建默认停止，启动需另行确认）
+⏹ "停止交易员"（先展示撤单范围与保护说明）
 
 /help 查看更多 · /lang 切换语言`
 	}
@@ -376,13 +560,11 @@ Just tell me what you want:
 
 📊 "Show my positions"
 💰 "What's my balance?"
-🤖 "Create a BTC trend strategy and start it"
-⏹ "Stop all traders"
+🤖 "Draft a BTC trend strategy" (traders start stopped; startup requires separate confirmation)
+⏹ "Stop trader" (previews cancel scope and protection notices first)
 
 /help for more · /lang to change language`
 }
-
-// ── Language ──────────────────────────────────────────────────────────────────
 
 func langMenuMsg() string {
 	return "🌐 *Choose your language*\n\n1 — English\n2 — 中文\n\nReply with 1 or 2"
@@ -398,8 +580,6 @@ func parseLangChoice(text string) string {
 	return ""
 }
 
-// ── Help ──────────────────────────────────────────────────────────────────────
-
 func helpMsg(lang string) string {
 	if lang == "zh" {
 		return `*NOFX 使用指南*
@@ -409,17 +589,19 @@ func helpMsg(lang string) string {
 • "账户余额多少"
 • "列出我的交易员"
 
-*创建 & 启动*
-• "帮我创建 BTC 趋势策略并跑起来"
-• "保守型策略，只交易 BTC 和 ETH"
+*起草与确认（分步授权）*
+• "帮我起草 BTC 趋势策略"
+• "起草创建交易员"（默认停止，启动需另行确认）
 
 *控制*
-• "启动交易员"
-• "暂停交易员"
-• "停止所有交易"
+• "启动交易员"（独立确认与复核）
+• "停止交易员"（先预览撤单范围，取消零撤单）
+
+*安全提示*
+请勿在对话中发送交易所 API Key/Secret，请前往 Web 端交易所配置页面填写。
 
 *命令*
-/start — 刷新状态
+/start — 刷新状态与重置 Telegram 会话
 /lang  — 切换语言
 /help  — 帮助`
 	}
@@ -430,17 +612,19 @@ func helpMsg(lang string) string {
 • "What's my balance?"
 • "List my traders"
 
-*Create & start*
-• "Create a BTC trend strategy and start it"
-• "Conservative strategy, BTC and ETH only"
+*Draft & confirm (separate steps)*
+• "Draft a BTC trend strategy"
+• "Draft creating a trader" (created stopped; starting needs separate confirmation)
 
 *Control*
-• "Start trader"
-• "Stop trader"
-• "Stop all trading"
+• "Start trader" (separate confirmation & re-verification)
+• "Stop trader" (previews cancel scope; cancelling sends zero cancels)
+
+*Security*
+Never send exchange API keys or secrets in chat; use the Web Exchange configuration page.
 
 *Commands*
-/start — refresh status
+/start — refresh status and reset Telegram session
 /lang  — change language
 /help  — show this`
 }
