@@ -159,6 +159,64 @@ vi.mock('../components/trader/TraderConfigModal', () => ({
 }))
 
 const sampleSummary: WorkspaceSummary = {
+  from: '2026-12-17T10:00:00Z',
+  to: '2026-12-24T10:00:00Z',
+  hours: 168,
+  revision: 4,
+  account_coverage: {
+    covered: 1,
+    total: 1,
+    account_count: 1,
+    coverage: '1/1',
+    cold_start_fallback: false,
+    unverified: 0,
+  },
+  trader_contribution: {
+    present: true,
+    complete: true,
+    amount_known: true,
+    state: 'known',
+    net: '450.5',
+    known_subtotal: '450.5',
+    gaps: [],
+  },
+  known_unattributed: {
+    present: false,
+    complete: true,
+    amount_known: true,
+    state: 'known_zero',
+    net: '0',
+    known_subtotal: '0',
+    gaps: [],
+  },
+  manual_only: {
+    present: false,
+    complete: true,
+    amount_known: true,
+    state: 'known_zero',
+    net: '0',
+    known_subtotal: '0',
+    gaps: [],
+  },
+  manual_independent: {
+    present: false,
+    complete: true,
+    amount_known: true,
+    state: 'known_zero',
+    net: '0',
+    known_subtotal: '0',
+    gaps: [],
+  },
+  completeness: {
+    complete: true,
+    known_subtotal: '450.5',
+    pending_review: false,
+    gaps: [],
+  },
+  conservation: [],
+  managed_position_count: 1,
+  manual_position_count: 0,
+  pending_position_count: 0,
   traders: [
     {
       trader_id: 'stopped-1111',
@@ -526,13 +584,186 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     fireEvent.click(within(tradersTable).getByText('Beta'))
     await waitFor(() =>
       expect(screen.getByTestId('workspace-location')).toHaveTextContent(
-        '/workspace?trader=Beta-stop'
+        '/workspace?trader=stopped-1111'
       )
     )
   })
 
-  it('renders guided empty state when user has zero traders and opens copilot on Ask NOFXi', async () => {
+  it('defaults /workspace to overview with cleared focus without picking the first trader', async () => {
+    const seenFocus: WorkspaceCopilotSlotProps['focusContext'][] = []
+    renderWorkspace({
+      initialPath: '/workspace',
+      renderCopilot: (props) => {
+        seenFocus.push(props.focusContext)
+        return (
+          <div data-testid="focus-probe">
+            {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+          </div>
+        )
+      },
+    })
+
+    expect(await screen.findByTestId('overview-traders-table')).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+    expect(seenFocus.at(-1)?.trader_id).toBeUndefined()
+    expect(api.getStatus).not.toHaveBeenCalled()
+  })
+
+  it('falls back to overview silently and clears focus for deleted, unauthorized, or ambiguous deep links', async () => {
+    const dupSummary: WorkspaceSummary = {
+      ...sampleSummary,
+      traders: [
+        {
+          ...sampleSummary.traders[1],
+          trader_id: 'abcd-1111-first',
+          trader_name: 'DupName',
+          is_running: true,
+        },
+        {
+          ...sampleSummary.traders[0],
+          trader_id: 'abcd-2222-second',
+          trader_name: 'DupName',
+          is_running: false,
+        },
+      ],
+    }
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue(dupSummary)
+
+    for (const badPath of [
+      '/workspace?trader=other-user-secret-999',
+      '/workspace?trader=DupName-abcd',
+    ]) {
+      const { unmount } = renderWorkspace({
+        initialPath: badPath,
+        renderCopilot: (props) => (
+          <div data-testid="focus-probe">
+            {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+          </div>
+        ),
+      })
+
+      expect(await screen.findByTestId('overview-traders-table')).toBeInTheDocument()
+      expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+      expect(screen.queryByText(/other-user-secret-999/i)).toBeNull()
+      expect(screen.queryByText(/not found|unauthorized|forbidden/i)).toBeNull()
+      await waitFor(() =>
+        expect(screen.getByTestId('workspace-location')).toHaveTextContent(
+          '/workspace?view=overview'
+        )
+      )
+      unmount()
+    }
+  })
+
+  it('routes duplicate-name traders with the same 4-char ID prefix accurately after start/stop reorder', async () => {
+    const first = {
+      ...sampleSummary.traders[1],
+      trader_id: 'abcd-1111-first',
+      trader_name: 'DupName',
+      strategy_name: 'StrategyOne',
+      is_running: true,
+    }
+    const second = {
+      ...sampleSummary.traders[0],
+      trader_id: 'abcd-2222-second',
+      trader_name: 'DupName',
+      strategy_name: 'StrategyTwo',
+      is_running: false,
+    }
     vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [first, second],
+    })
+    vi.mocked(api.getStatus).mockResolvedValue({
+      ...sampleStatus,
+      trader_id: 'abcd-2222-second',
+      trader_name: 'DupName',
+      is_running: false,
+    })
+
+    const { unmount } = renderWorkspace({
+      initialPath: '/workspace?trader=abcd-2222-second',
+      renderCopilot: (props) => (
+        <div data-testid="focus-probe">
+          {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+        </div>
+      ),
+    })
+
+    expect(await screen.findByTestId('workspace-trader-stage')).toHaveTextContent(
+      'StrategyTwo'
+    )
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+      'trader|abcd-2222-second'
+    )
+    unmount()
+
+    // Swap running state to force reorder
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [
+        { ...second, is_running: true },
+        { ...first, is_running: false },
+      ],
+    })
+    vi.mocked(api.getStatus).mockResolvedValue({
+      ...sampleStatus,
+      trader_id: 'abcd-1111-first',
+      trader_name: 'DupName',
+      is_running: false,
+    })
+
+    renderWorkspace({
+      initialPath: '/workspace?trader=abcd-1111-first',
+      renderCopilot: (props) => (
+        <div data-testid="focus-probe">
+          {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+        </div>
+      ),
+    })
+
+    expect(await screen.findByTestId('workspace-trader-stage')).toHaveTextContent(
+      'StrategyOne'
+    )
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+      'trader|abcd-1111-first'
+    )
+  })
+
+  it('clears trader focus and active symbol when switching back to All Overview', async () => {
+    renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
+      renderCopilot: (props) => (
+        <div data-testid="focus-probe">
+          {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}|
+          {props.focusContext.active_symbol ?? 'none'}
+        </div>
+      ),
+    })
+
+    expect(await screen.findByTestId('focus-probe')).toHaveTextContent(
+      'trader|running-2222|none'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-switch-eth' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+        'trader|running-2222|ETHUSDT'
+      )
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /All Overview/i }))
+    await waitFor(() =>
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+        'overview|none|none'
+      )
+    )
+  })
+
+  it('renders guided empty state when user has zero traders with no fabricated curve and opens copilot on Ask NOFXi', async () => {
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
       traders: [],
       total_equity: 0,
       total_pnl: 0,
@@ -557,6 +788,7 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     expect(
       await screen.findByRole('heading', { name: /Create your first trader/i })
     ).toBeInTheDocument()
+    expect(screen.queryByTestId('comparison-chart')).toBeNull()
     expect(screen.getByTestId('custom-copilot')).toHaveTextContent(
       'open | overview | false | none'
     )
@@ -610,6 +842,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
 
     const observedFocus: Array<WorkspaceCopilotSlotProps['focusContext']> = []
     renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
       renderCopilot: (props) => {
         observedFocus.push(props.focusContext)
         return (
@@ -670,6 +903,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     }> = []
 
     renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
       renderCopilot: (props) => {
         if (props.pendingAsk) {
           receivedAsks.push({
@@ -723,7 +957,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
   })
 
   it('toggles copilot panel via Cmd/Ctrl+K and closes narrow drawer on Escape', async () => {
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     expect(await screen.findByTestId('workspace-copilot-panel')).toBeVisible()
 
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
@@ -755,7 +989,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
   })
 
   it('hot-refreshes workspace summary, exchanges, and models when agent-config-refresh fires', async () => {
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     await screen.findByRole('heading', { name: /Alpha/ })
 
     const summaryBefore = vi.mocked(api.getWorkspaceSummary).mock.calls.length
@@ -789,7 +1023,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
       { id: 'legacy', name: 'Legacy', provider: 'openai', enabled: true },
     ])
 
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     const input = (await screen.findByPlaceholderText(
       /Ask NOFXi anything/i
     )) as HTMLTextAreaElement
@@ -806,6 +1040,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
   it('exposes onRefreshScopes that revalidates targeted SWR scopes', async () => {
     let refreshFn: WorkspaceCopilotSlotProps['onRefreshScopes'] | undefined
     renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
       renderCopilot: (props) => {
         refreshFn = props.onRefreshScopes
         return <div data-testid="refresh-slot" />
@@ -842,7 +1077,7 @@ describe('WorkspacePage safe start/stop controls', () => {
       warning: inFlightWarning,
     })
 
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     const stopBtn = await screen.findByRole('button', { name: /^Stop$/i })
 
     fireEvent.click(stopBtn)
@@ -982,7 +1217,9 @@ describe('WorkspacePage safe start/stop controls', () => {
       },
     })
 
-    const { container } = renderWorkspace()
+    const { container } = renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
+    })
     expect(container.querySelectorAll('select')).toHaveLength(0)
 
     const closeBtn = await screen.findByRole('button', { name: /^Close$/i })
@@ -1065,7 +1302,7 @@ describe('WorkspacePage safe start/stop controls', () => {
       },
     })
 
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     const addProtBtn = await screen.findByRole('button', {
       name: /^Add protection$/i,
     })
@@ -1198,7 +1435,7 @@ describe('WorkspacePage safe start/stop controls', () => {
       ],
     })
 
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     await screen.findByRole('heading', { name: /Alpha/ })
 
     const strip = screen.getByTestId('workspace-overview-strip')

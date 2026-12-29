@@ -186,24 +186,35 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
 
   const viewParam = searchParams.get('view')
   const traderSlugParam = searchParams.get('trader') || undefined
-  const viewMode: 'overview' | 'trader' =
-    viewParam === 'overview' ? 'overview' : 'trader'
-
-  const selectedTraderSummary = useMemo(() => {
-    if (viewMode === 'overview' || orderedSummaryTraders.length === 0) {
+  const resolvedTraderSummary = useMemo(() => {
+    if (
+      viewParam === 'overview' ||
+      !traderSlugParam ||
+      orderedSummaryTraders.length === 0
+    ) {
       return undefined
     }
-    if (traderSlugParam) {
-      return (
-        findTraderBySlug(traderSlugParam, orderedSummaryTraders) ??
-        orderedSummaryTraders[0]
-      )
-    }
-    return orderedSummaryTraders[0]
-  }, [orderedSummaryTraders, traderSlugParam, viewMode])
+    return findTraderBySlug(traderSlugParam, orderedSummaryTraders)
+  }, [orderedSummaryTraders, traderSlugParam, viewParam])
+
+  const viewMode: 'overview' | 'trader' =
+    viewParam !== 'overview' && resolvedTraderSummary ? 'trader' : 'overview'
+  const selectedTraderSummary =
+    viewMode === 'trader' ? resolvedTraderSummary : undefined
 
   const selectedTraderId =
     viewMode === 'trader' ? selectedTraderSummary?.trader_id : undefined
+
+  const invalidTraderLink =
+    summary !== undefined &&
+    viewParam !== 'overview' &&
+    Boolean(traderSlugParam) &&
+    !resolvedTraderSummary
+
+  useEffect(() => {
+    if (!invalidTraderLink) return
+    navigate(buildWorkspacePath({ view: 'overview' }), { replace: true })
+  }, [invalidTraderLink, navigate])
 
   useEffect(() => {
     setActiveSymbol(undefined)
