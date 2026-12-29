@@ -508,7 +508,8 @@ func (at *AutoTrader) RunGridCycle() error {
 	cycleCtx, cycleCancel := at.gridCycleContext(deadline)
 	defer cycleCancel()
 
-	taskID := harness.GridTaskID(at.id, at.RunBatchID(), at.cycleNumber+1)
+	cycle := at.cycleNumber + 1
+	taskID := harness.GridTaskID(at.id, at.RunBatchID(), cycle)
 	var gridCtx *kernel.GridContext
 	var selection []string
 	var request *kernel.GridHarnessRequest
@@ -517,17 +518,14 @@ func (at *AutoTrader) RunGridCycle() error {
 	// Recovery checks the durable task before collecting any new market data.
 	// A completed or in-flight task is resumed by its original input/evidence.
 	if at.harnessClient != nil {
-		existingTask, statusErr := at.harnessClient.TaskStatus(cycleCtx, taskID)
+		existingTask, input, statusErr := at.findExistingGridHarnessTask(cycleCtx, at.harnessClient, cycle)
 		switch {
 		case statusErr == nil:
-			input, decodeErr := harness.DecodeGridTaskInput(existingTask.Input)
-			if decodeErr != nil {
-				return fmt.Errorf("decode existing grid task input: %w", decodeErr)
-			}
+			taskID = existingTask.ID
 			if existingTask.Role != "" && existingTask.Role != harness.RoleGrid {
 				return fmt.Errorf("existing task %s has role %s, want grid", existingTask.ID, existingTask.Role)
 			}
-			currentDigest, digestErr := at.gridObjectDigest()
+			currentDigest, digestErr := at.gridObjectDigestForRun(input.RunID)
 			if digestErr != nil {
 				return digestErr
 			}
@@ -566,7 +564,8 @@ func (at *AutoTrader) RunGridCycle() error {
 			state = &gridCycleState{
 				taskID: taskID, cycle: input.CycleNumber, deadline: existingTask.Deadline,
 				budget: existingTask.Budget, modelRevision: input.ModelRevision,
-				objectDigest: input.ObjectDigest, evidenceJSON: input.Evidence,
+				objectDigest: input.ObjectDigest, objectRunID: input.RunID,
+				evidenceJSON:        input.Evidence,
 				promptInputTokens:   input.PromptInputTokens,
 				promptOutputBudget:  input.PromptOutputBudget,
 				promptContextWindow: input.PromptContextWindow,
@@ -658,8 +657,9 @@ func (at *AutoTrader) RunGridCycle() error {
 			return err
 		}
 		state = &gridCycleState{
-			taskID: taskID, cycle: at.cycleNumber + 1, deadline: deadline, budget: request.Budget,
+			taskID: taskID, cycle: cycle, deadline: deadline, budget: request.Budget,
 			modelRevision: at.ModelRevision(), objectDigest: objectDigest,
+			objectRunID:         at.RunBatchID(),
 			evidenceJSON:        evidenceJSON,
 			promptInputTokens:   request.PromptInputTokens,
 			promptOutputBudget:  request.PromptOutputBudget,
@@ -767,7 +767,7 @@ func (at *AutoTrader) RunGridCycle() error {
 	}
 	if outcome.BudgetStopReason == "" && loopErr == nil {
 		for i, suggestion := range outcome.Suggestions {
-			currentDigest, digestErr := at.gridObjectDigest()
+			currentDigest, digestErr := at.gridObjectDigestForRun(state.objectRunID)
 			if digestErr != nil || currentDigest != state.objectDigest {
 				reason := state.staleReason
 				if reason == "" {

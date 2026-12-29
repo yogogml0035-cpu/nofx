@@ -301,7 +301,7 @@ func TestGridHarnessTaskBindingRoutesReadOnlyToolsAndCredential(t *testing.T) {
 	)
 	taskID := harness.GridTaskID("grid-1", 7, 1)
 	registerGridHarnessBinding(taskID, &gridHarnessBinding{
-		at: at, objectDigest: mustGridObjectDigest(t, at),
+		at: at, objectDigest: mustGridObjectDigest(t, at), objectRunID: 7,
 		deadline: time.Now().Add(time.Minute), budget: harness.RoleGridBudget(),
 		executeTool: func(_ context.Context, _ int, call mcp.ToolCall) (string, harness.ToolTrace) {
 			return `{"key":"gainers","status":"ok"}`, harness.ToolTrace{ToolCallID: call.ID, ToolName: call.Function.Name}
@@ -426,6 +426,59 @@ func TestRunGridCycleRecoversExistingTaskWithoutSubmittingAgain(t *testing.T) {
 	require.NotNil(t, records[0].HarnessSummary)
 	assert.Equal(t, "conn-original", records[0].HarnessSummary.ConnectionID)
 	assert.Equal(t, 1, records[0].HarnessSummary.UpstreamAccepts)
+}
+
+func TestRunGridCycleResumesPreviousRunBatchTaskAfterApiRestart(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+	oldDigest, err := at.gridObjectDigestForRun(7)
+	require.NoError(t, err)
+	evidence, err := json.Marshal(kernel.NewGridMarketEvidence(nil, nil))
+	require.NoError(t, err)
+	input := harness.GridTaskInput{
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage("grid system"), mcp.NewUserMessage("grid user"),
+		},
+		ToolChoice: "auto", TraderID: "grid-1",
+		CycleKey: "grid:grid-1:run:7:cycle:1",
+		RunID:    7, CycleNumber: 1, ModelRevision: at.ModelRevision(),
+		PromptInputTokens: 1, PromptOutputBudget: 1000,
+		ObjectDigest: oldDigest, Evidence: evidence,
+	}
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	fake.mu.Lock()
+	fake.tasks[input.CycleKey] = harness.Task{
+		ID: input.CycleKey, Attempt: 1, Role: harness.RoleGrid,
+		Input: raw, Budget: harness.RoleGridBudget(), Deadline: now.Add(time.Minute),
+		Status: harness.TaskCompleted, TerminalState: harness.TaskCompleted,
+		TerminalCommitted: now, ConnectionID: "conn-previous-batch", UpstreamAccepts: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	fake.events[input.CycleKey] = []harness.Event{{
+		Seq: 1, Type: harness.EventTerminal,
+		Payload: json.RawMessage(`{"state":"completed","content":"[{\"symbol\":\"DOGEUSDT\",\"action\":\"wait\"}]"}`),
+	}}
+	fake.mu.Unlock()
+	at.SetRunBatch(8)
+	collectionCalls := 0
+	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
+		collectionCalls++
+		return &kernel.GridContext{Symbol: at.config.StrategyConfig.GridConfig.Symbol}, nil
+	}
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Zero(t, collectionCalls, "auto-restore resumes the prior run batch's task instead of starting a new cycle")
+	assert.Empty(t, fake.submits)
+	records, err := st.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.Equal(t, input.CycleKey, records[0].HarnessSummary.TaskID)
+	assert.Equal(t, "conn-previous-batch", records[0].HarnessSummary.ConnectionID)
 }
 
 func TestRunGridCycleRecoveryReusesExistingTaskWithoutRecollecting(t *testing.T) {

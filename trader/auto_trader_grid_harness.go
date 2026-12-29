@@ -23,6 +23,7 @@ const gridHarnessChannel = "grid"
 type gridHarnessBinding struct {
 	at           *AutoTrader
 	objectDigest string
+	objectRunID  int64
 	deadline     time.Time
 	budget       harness.Budget
 	executeTool  func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace)
@@ -61,7 +62,7 @@ func (b *gridHarnessBinding) valid() bool {
 	if !running {
 		return false
 	}
-	digest, err := b.at.gridObjectDigest()
+	digest, err := b.at.gridObjectDigestForRun(b.objectRunID)
 	return err == nil && digest == b.objectDigest
 }
 
@@ -146,6 +147,10 @@ func IssueGridHarnessCredential(_ context.Context, req harness.CredentialRequest
 // persisted action snapshot used by one grid suggestion. It is compared before
 // every write so a late suggestion cannot act on a changed object.
 func (at *AutoTrader) gridObjectDigest() (string, error) {
+	return at.gridObjectDigestForRun(at.RunBatchID())
+}
+
+func (at *AutoTrader) gridObjectDigestForRun(runID int64) (string, error) {
 	if at == nil || at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
 		return "", errors.New("grid configuration is unavailable")
 	}
@@ -203,7 +208,7 @@ func (at *AutoTrader) gridObjectDigest() (string, error) {
 		Levels            []kernel.GridLevelInfo
 		Actions           []gridDigestAction
 	}{
-		AccountKey: at.AccountKey(), TraderID: at.id, RunID: at.RunBatchID(),
+		AccountKey: at.AccountKey(), TraderID: at.id, RunID: runID,
 		StrategyID: ref.ID, StrategyVersion: ref.Version, ModelRevision: at.ModelRevision(),
 		GridID: gridID, Config: cfg, UpperPrice: upper, LowerPrice: lower, GridSpacing: spacing,
 		IsPaused: paused, RiskPaused: riskPaused, RiskPauseReason: riskReason,
@@ -241,6 +246,7 @@ type gridCycleState struct {
 	budget              harness.Budget
 	modelRevision       string
 	objectDigest        string
+	objectRunID         int64
 	evidenceJSON        json.RawMessage
 	promptInputTokens   int
 	promptOutputBudget  int
@@ -261,16 +267,16 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 		return harness.LoopResult{}, errors.New("grid harness loop is not configured")
 	}
 	at, state := l.at, l.state
-	existing, err := l.client.TaskStatus(ctx, state.taskID)
+	existing, existingInput, err := at.findExistingGridHarnessTask(ctx, l.client, state.cycle)
 	if err == nil {
-		input, decodeErr := harness.DecodeGridTaskInput(existing.Input)
-		if decodeErr != nil {
-			return harness.LoopResult{}, decodeErr
-		}
+		input := existingInput
+		state.taskID = existing.ID
 		if existing.Role != "" && existing.Role != harness.RoleGrid {
 			return harness.LoopResult{}, fmt.Errorf("harness task %s has role %s, want grid", existing.ID, existing.Role)
 		}
 		state.existingInput = &input
+		state.objectDigest = input.ObjectDigest
+		state.objectRunID = input.RunID
 		state.deadline = existing.Deadline
 		state.budget = existing.Budget
 		state.modelRevision = input.ModelRevision
@@ -282,7 +288,7 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 			}
 			state.resumedAudit = evidence.Audit
 		}
-		currentDigest, err := at.gridObjectDigest()
+		currentDigest, err := at.gridObjectDigestForRun(input.RunID)
 		if err != nil {
 			return harness.LoopResult{}, err
 		}
@@ -297,7 +303,7 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 		}
 		binding := &gridHarnessBinding{
 			at: at, objectDigest: input.ObjectDigest, deadline: existing.Deadline,
-			budget: existing.Budget, executeTool: cfg.ExecuteTool,
+			objectRunID: input.RunID, budget: existing.Budget, executeTool: cfg.ExecuteTool,
 		}
 		registerGridHarnessBinding(state.taskID, binding)
 		defer removeGridHarnessBinding(state.taskID)
@@ -343,8 +349,13 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 	if err != nil {
 		return harness.LoopResult{}, err
 	}
+	objectRunID := state.objectRunID
+	if objectRunID == 0 {
+		objectRunID = at.RunBatchID()
+		state.objectRunID = objectRunID
+	}
 	binding := &gridHarnessBinding{
-		at: at, objectDigest: state.objectDigest, deadline: deadline,
+		at: at, objectDigest: state.objectDigest, objectRunID: objectRunID, deadline: deadline,
 		budget: budget, executeTool: cfg.ExecuteTool,
 	}
 	registerGridHarnessBinding(state.taskID, binding)
@@ -384,6 +395,57 @@ func gridTaskNotFound(err error) bool {
 		}
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "task not found")
+}
+
+// findExistingGridHarnessTask resumes an accepted task across an API process
+// replacement. Auto-restore opens a new run batch, so the prior run batch's
+// task at the same cycle is checked, but only when that run has no explicit
+// user stop operation proving the old batch was retired.
+func (at *AutoTrader) findExistingGridHarnessTask(
+	ctx context.Context,
+	client harnessTaskSubmitter,
+	cycle int,
+) (harness.Task, harness.GridTaskInput, error) {
+	if at == nil || client == nil || cycle <= 0 {
+		return harness.Task{}, harness.GridTaskInput{}, harness.ErrTaskNotFound
+	}
+	runID := at.RunBatchID()
+	candidates := []int64{runID}
+	if at.store != nil {
+		ops, err := at.store.StopOperation().ListByTrader(at.id)
+		if err != nil {
+			return harness.Task{}, harness.GridTaskInput{}, err
+		}
+		stopped := make(map[int64]bool, len(ops))
+		for _, op := range ops {
+			stopped[op.RunID] = true
+		}
+		const maxRecoveryRunGap = 8
+		for previous := runID - 1; previous >= 1 && previous >= runID-maxRecoveryRunGap; previous-- {
+			if !stopped[previous] {
+				candidates = append(candidates, previous)
+			}
+		}
+	}
+	for _, candidateRun := range candidates {
+		taskID := harness.GridTaskID(at.id, candidateRun, cycle)
+		task, err := client.TaskStatus(ctx, taskID)
+		if err != nil {
+			if gridTaskNotFound(err) {
+				continue
+			}
+			return harness.Task{}, harness.GridTaskInput{}, err
+		}
+		input, err := harness.DecodeGridTaskInput(task.Input)
+		if err != nil {
+			return harness.Task{}, harness.GridTaskInput{}, err
+		}
+		if input.RunID != candidateRun || input.CycleNumber != cycle {
+			continue
+		}
+		return task, input, nil
+	}
+	return harness.Task{}, harness.GridTaskInput{}, harness.ErrTaskNotFound
 }
 
 func (l *gridDecisionLoop) readResult(
