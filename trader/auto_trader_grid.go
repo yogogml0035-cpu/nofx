@@ -1210,15 +1210,15 @@ func (at *AutoTrader) gridReferenceAudit(gridCtx *kernel.GridContext, decision *
 				audit.RequestStatus = store.MarketRequestNotSent
 			}
 			audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
-		case summary.UpstreamAccepts > 0 || summary.TaskCompletedAt.IsZero() && callErr == nil:
+		case summary.UpstreamAccepts > 0:
 			audit.RequestStatus = store.MarketRequestSent
 			audit.Receipt = "ok"
 		case callErr != nil:
 			audit.RequestStatus = store.MarketRequestReceiptUnknown
 			audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
 		default:
-			audit.RequestStatus = store.MarketRequestSent
-			audit.Receipt = "ok"
+			audit.RequestStatus = store.MarketRequestNotSent
+			audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
 		}
 		return audit
 	}

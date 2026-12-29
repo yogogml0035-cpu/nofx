@@ -314,7 +314,7 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 				Messages: input.Messages, TaskID: existing.ID, ConnectionID: existing.ConnectionID,
 				CycleKey: input.CycleKey, BudgetStopReason: "stale_object",
 				TaskDeadline: existing.Deadline, TaskCompletedAt: existing.TerminalCommitted,
-				OfflineSeq: 0,
+				UpstreamAccepts: existing.UpstreamAccepts, OfflineSeq: 0,
 			}, nil
 		}
 		binding := &gridHarnessBinding{
