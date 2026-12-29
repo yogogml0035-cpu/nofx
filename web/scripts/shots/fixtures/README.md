@@ -4,7 +4,7 @@ Synthetic JSON responses for `npm --prefix web run shots -- --mock scripts/shots
 
 All names, balances, prices, keys, and IDs are fake. They exist only to render
 screenshots; they are not accounts, credentials, or market data. The shapes follow
-`web/src/types` and `web/src/lib/api` at the T01 base commit.
+`web/src/types` and `web/src/lib/api`.
 
 Fixture files are raw backend response bodies. The app's HTTP client adds the
 `{ success, data }` envelope itself.
@@ -17,9 +17,9 @@ mirrors `GET /api/supported-models`, including each provider's `default_api_prot
 overlays it on this directory for the no-model state.
 
 `traders.json` contains one stopped trader (`is_running: false`). `system-config.json` (named to avoid the repo-wide `config.json` ignore rule)
-reports `initialized: true`, so the mock cannot render the first-run `/setup` page;
-capture that page against a real backend before registration.
+reports `initialized: true`, so in mock mode `/setup` redirects to `/login`;
+capture the first-run setup screen against a real uninitialized backend.
 
-`competition.json` lists the `traders.json` trader plus three `T20 Synthetic *` competitors,
-deliberately unsorted so the Competition page's own ranking is visible; the matching
-`equity-history-batch.json` series feed its comparison chart.
+`equity-history-batch.json` feeds the `/workspace` overview comparison chart.
+Retired pre-UHTA mock routes (`market/*`, `agent/tickers.json`, `ai-usage.json`,
+`competition.json`, `top-traders.json`, `statistics.json`) have been removed.
