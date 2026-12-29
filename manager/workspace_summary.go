@@ -959,11 +959,10 @@ func buildWorkspacePositions(st *store.Store, tm *TraderManager, model *workspac
 			}
 			continue
 		}
-		entryID := strings.TrimSpace(position.EntryOrderID)
-		if entryID == "" {
-			entryID = strconv.FormatInt(position.EntryTime, 10)
-		}
-		key := "pos:" + bucket.key + "\x1f" + symbol + "\x1f" + side + "\x1f" + entryID
+		// Without a lifecycle row, one real account cannot hold two current
+		// positions with the same contract and side at once. Entry IDs/times
+		// may differ after a handover, so they cannot be the de-dupe key.
+		key := "pos:" + bucket.key + "\x1f" + symbol + "\x1f" + side
 		rank := position.UpdatedAt
 		if rank == 0 {
 			rank = position.ID

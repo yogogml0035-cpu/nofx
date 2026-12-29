@@ -181,6 +181,16 @@ func TestWorkspaceTicket27AC15And19EvidenceToolReadOnlyScopedAndNoModelCall(t *t
 	require.NoError(t, st.GormDB().Create(fundingRow).Error)
 	require.NoError(t, st.GormDB().Model(&store.FundingEntry{}).
 		Where("id = ?", fundingRow.ID).Update("amount_known", false).Error)
+	unavailableFunding := &store.FundingEntry{
+		ExchangeID: "ex-owner", AccountKey: "acct-owner", Currency: "USDT",
+		FlowID: "owner-unavailable", Contract: "DOGE_USDT", RawAmount: "", Amount: 0,
+		Sign: 0, TimeMs: eventMs + 1, TimeNs: (eventMs + 1) * int64(time.Millisecond),
+		AmountKnown: false, Completeness: store.FundingCompletenessUnavailable,
+		Source: store.FundingSourceLedger,
+	}
+	require.NoError(t, st.GormDB().Create(unavailableFunding).Error)
+	require.NoError(t, st.GormDB().Model(&store.FundingEntry{}).
+		Where("id = ?", unavailableFunding.ID).Update("amount_known", false).Error)
 	require.NoError(t, st.GormDB().Create(&store.TraderPosition{
 		TraderID: "trader-owner", ExchangeID: "ex-owner", ExchangeType: "gate",
 		Symbol: "DOGEUSDT", Side: "LONG", Status: store.PositionStatusClosed,
@@ -239,9 +249,15 @@ func TestWorkspaceTicket27AC15And19EvidenceToolReadOnlyScopedAndNoModelCall(t *t
 	require.Len(t, orders, 1)
 	assert.Equal(t, "evidence-order", orders[0].(map[string]any)["exchange_order_id"])
 	funding := evidence["funding"].([]any)
-	require.NotEmpty(t, funding)
-	assert.Equal(t, "partial", funding[0].(map[string]any)["completeness"])
-	assert.Equal(t, false, funding[0].(map[string]any)["amount_known"])
+	require.Len(t, funding, 2)
+	completenesses := map[string]bool{}
+	for _, rawFunding := range funding {
+		entry := rawFunding.(map[string]any)
+		completenesses[entry["completeness"].(string)] = true
+		assert.Equal(t, false, entry["amount_known"])
+	}
+	assert.True(t, completenesses["partial"])
+	assert.True(t, completenesses["unavailable"])
 	triggers := evidence["triggers"].([]any)
 	require.Len(t, triggers, 1)
 	assert.Equal(t, "stop-owner", triggers[0].(map[string]any)["stop_order_id"])
