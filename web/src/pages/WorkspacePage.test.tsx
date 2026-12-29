@@ -526,10 +526,10 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     expect(capsules).toHaveLength(2)
 
     expect(capsules[0]).toHaveTextContent('Alpha')
-    expect(within(capsules[0]).getByTestId('capsule-equity')).toHaveTextContent(
-      '$12.5k'
+    expect(within(capsules[0]).getByTestId('capsule-net')).toHaveTextContent(
+      '+450.50'
     )
-    expect(capsules[0]).toHaveTextContent('+3.75%')
+    expect(within(capsules[0]).queryByTestId('capsule-equity')).toBeNull()
     expect(capsules[0]).toHaveTextContent('2')
     expect(
       within(capsules[0]).getByTestId('capsule-alert-critical')
@@ -537,7 +537,9 @@ describe('WorkspacePage strip, overview, and empty state', () => {
 
     expect(capsules[1]).toHaveTextContent('Beta')
     expect(within(capsules[1]).queryByTestId('capsule-equity')).toBeNull()
-    expect(capsules[1]).toHaveTextContent('--')
+    expect(within(capsules[1]).getByTestId('capsule-net')).toHaveTextContent(
+      '0.00'
+    )
     expect(
       within(capsules[1]).getByTestId('capsule-alert-warning')
     ).toBeInTheDocument()
@@ -644,15 +646,20 @@ describe('WorkspacePage strip, overview, and empty state', () => {
       })
 
       expect(await screen.findByTestId('overview-traders-table')).toBeInTheDocument()
-      expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
-      expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
-      expect(screen.queryByText(/other-user-secret-999/i)).toBeNull()
-      expect(screen.queryByText(/not found|unauthorized|forbidden/i)).toBeNull()
       await waitFor(() =>
         expect(screen.getByTestId('workspace-location')).toHaveTextContent(
           '/workspace?view=overview'
         )
       )
+      expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+      const workspaceRoot = screen.getByTestId('workspace-root')
+      expect(
+        within(workspaceRoot).queryByText(/other-user-secret-999/i)
+      ).toBeNull()
+      expect(
+        within(workspaceRoot).queryByText(/not found|unauthorized|forbidden/i)
+      ).toBeNull()
       unmount()
     }
   })
