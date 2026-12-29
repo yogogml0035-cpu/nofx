@@ -234,6 +234,12 @@ Rejects config null, {}, unknown or duplicate market_reference items and schema_
 			s.routeWithSchema(protected, "POST", "/workspace/equity-history-batch", "Batch get contribution series for the current user's traders",
 				`Body: {"trader_ids":["<optional trader_id list; omit for all owned traders>"],"hours":<int, optional; default 168, 0 = all>,"to":"<optional RFC3339 or Unix milliseconds>","revision":<optional int from a previous summary/batch>}. Returns: {"from":"...","to":"...","hours":<int>,"revision":<int>,"traders":{"<trader_id>":{"net":"<decimal|null>","known_subtotal":"<decimal>","complete":<bool>,"gaps":[...],"return":<optional ratio>,"start":"<RFC3339|null>","end":"<RFC3339|null>","segments":[{"start":"...","end":"...","account_key":"...","exchange_name":"...","shared_account":<bool>,"net":"<decimal>","points":[{"timestamp":"...","net":"<decimal>"}]}]}}}. A stale revision returns 409 WORKSPACE_REVISION_STALE with the new revision.`,
 				s.handleWorkspaceEquityHistoryBatch)
+			s.routeWithSchema(protected, "GET", "/workspace/recovery", "Get authenticated user's layered business recovery status and unresolved account conflicts",
+				`Returns: {"status":"ready|recovering|restricted|failed","phase":"...","expected":<int>,"recovered":<int>,"stopped_by_user":<int>,"wrongly_restarted":<int>,"restricted_count":<int>,"failed_count":<int>,"conflict_count":<int>,"pending_count":<int>,"items":[...],"conflicts":[...],"pending":[...],"restricted":[...],"reasons":[...]}. Owner-scoped; never exposes other users' traders or conflicts.`,
+				s.handleWorkspaceRecovery)
+			s.routeWithSchema(protected, "POST", "/workspace/recovery/conflicts/resolve", "Explicitly resolve a multi-flag recovery conflict by keeping at most one candidate and stopping extras",
+				`Body: {"account_key":"<account_key>","keep_trader_id":"<trader_id|null>","stop_trader_ids":["<trader_id>",...],"request_id":"<stable idempotency key>"}.`,
+				s.handleWorkspaceRecoveryResolve)
 
 			// AI trader management
 			s.routeWithSchema(protected, "GET", "/my-traders", "List user's traders with status",

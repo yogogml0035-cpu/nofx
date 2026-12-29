@@ -42,32 +42,32 @@ func runSelfTest(args []string) error {
 
 func selfTestCases() []selfTestCase {
 	return []selfTestCase{
-		{"recovery: ok summary passes", func() error { return expectRecoveryPass(summary("ok", 0, nil, nil, nil)) }},
+		{"recovery: ready summary passes", func() error { return expectRecoveryPass(summary("ready", 0, nil, nil, nil)) }},
 		{"recovery: recovered below expected fails", func() error {
-			s := summary("ok", 0, nil, nil, nil)
+			s := summary("ready", 0, nil, nil, nil)
 			s.Recovered = 1
 			return expectRecoveryFail(s, "recovered=1 expected=2")
 		}},
 		{"recovery: expected zero fails", func() error {
-			s := summary("ok", 0, nil, nil, nil)
+			s := summary("ready", 0, nil, nil, nil)
 			s.Expected = 0
 			s.Recovered = 0
 			return expectRecoveryFail(s, "expects nothing")
 		}},
 		{"recovery: restricted with conflicts and pending fails", func() error {
-			return expectRecoveryFail(summary("restricted", 0, []string{"trader-a"}, []string{"order-1"}, nil), "conflicts")
+			return expectRecoveryFail(summary("restricted", 0, []RecoveryConflict{{AccountKey: "acct-a", ConflictKind: "multiple_desired_running", Reason: "multiple_desired_running"}}, []string{"order-1"}, nil), "conflicts")
 		}},
 		{"recovery: failed status fails", func() error {
 			return expectRecoveryFail(summary("failed", 0, nil, nil, []string{"trader-b"}), "failed")
 		}},
 		{"recovery: restarted user-stopped trader fails", func() error {
-			return expectRecoveryFail(summary("ok", 1, nil, nil, nil), "restarted")
+			return expectRecoveryFail(summary("ready", 1, nil, nil, nil), "restarted")
 		}},
-		{"recovery: ok with a pending object fails", func() error {
-			return expectRecoveryFail(summary("ok", 0, nil, []string{"order-2"}, nil), "incomplete")
+		{"recovery: ready with a pending object fails", func() error {
+			return expectRecoveryFail(summary("ready", 0, nil, []string{"order-2"}, nil), "incomplete")
 		}},
-		{"recovery: ok with a restricted object fails", func() error {
-			return expectRecoveryFail(summary("ok", 0, nil, nil, []string{"trader-c"}), "incomplete")
+		{"recovery: ready with a restricted object fails", func() error {
+			return expectRecoveryFail(summary("ready", 0, nil, nil, []string{"trader-c"}), "incomplete")
 		}},
 		{"recovery: missing endpoint fails", func() error {
 			return expectRecoveryFail(rawSummary(http.StatusNotFound, `{"error":"not found"}`), "404")
@@ -202,9 +202,9 @@ func selfTestCases() []selfTestCase {
 	}
 }
 
-func summary(status string, wronglyRestarted int, conflicts, pending, restricted []string) RecoverySummary {
+func summary(status string, wronglyRestarted int, conflicts []RecoveryConflict, pending, restricted []string) RecoverySummary {
 	if conflicts == nil {
-		conflicts = []string{}
+		conflicts = []RecoveryConflict{}
 	}
 	if pending == nil {
 		pending = []string{}
@@ -213,8 +213,14 @@ func summary(status string, wronglyRestarted int, conflicts, pending, restricted
 		restricted = []string{}
 	}
 	return RecoverySummary{
-		Status: status, Phase: "running", Expected: 2, Recovered: 2,
-		WronglyRestarted: wronglyRestarted, Conflicts: conflicts, Pending: pending, Restricted: restricted,
+		Status: status, Phase: status, Expected: 2, Recovered: 2,
+		WronglyRestarted: wronglyRestarted,
+		ConflictCount:    len(conflicts),
+		PendingCount:     len(pending),
+		RestrictedCount:  len(restricted),
+		Conflicts:        conflicts,
+		Pending:          pending,
+		Restricted:       restricted,
 	}
 }
 

@@ -138,6 +138,38 @@ func (s *Server) handleWorkspaceEquityHistoryBatch(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+func (s *Server) handleWorkspaceRecovery(c *gin.Context) {
+	userID := c.GetString("user_id")
+	resp, err := manager.BuildWorkspaceRecovery(s.store, s.traderManager, userID)
+	if err != nil {
+		SafeInternalError(c, "Get workspace recovery status", err)
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+func (s *Server) handleWorkspaceRecoveryResolve(c *gin.Context) {
+	userID := c.GetString("user_id")
+	var req manager.RecoveryResolveRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		SafeBadRequest(c, "Invalid recovery conflict resolution request")
+		return
+	}
+	resp, err := s.traderManager.ResolveRecoveryConflict(s.store, userID, req)
+	if err != nil {
+		switch {
+		case errors.Is(err, manager.ErrRecoveryConflictNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "recovery conflict not found"})
+		case errors.Is(err, manager.ErrRecoveryConflictInvalid):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		default:
+			SafeInternalError(c, "Resolve workspace recovery conflict", err)
+		}
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
 func parseWorkspaceTo(raw string) (int64, error) {
 	trimmed := strings.TrimSpace(raw)
 	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
