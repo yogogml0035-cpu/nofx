@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,28 +59,276 @@ func (a *Agent) resolveDiagnosticTrader(ctx context.Context, storeUserID, trader
 }
 
 func (a *Agent) toolGetWorkspaceSummary(ctx context.Context, storeUserID, argsJSON string) string {
-	if err := ctx.Err(); err != nil {
-		return marshalToolError("tool cancelled: " + err.Error())
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return marshalToolError("tool cancelled: " + err.Error())
+		}
+	}
+	var args struct {
+		Hours    *int   `json:"hours"`
+		From     string `json:"from"`
+		To       string `json:"to"`
+		Revision *int64 `json:"revision"`
 	}
 	if strings.TrimSpace(argsJSON) != "" {
-		var unused map[string]any
-		if err := json.Unmarshal([]byte(argsJSON), &unused); err != nil {
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 			return marshalToolError(fmt.Sprintf("invalid arguments: %s", err))
 		}
 	}
 	if a.store == nil {
 		return marshalToolError("store unavailable")
 	}
+	hours := manager.DefaultWorkspaceHours
+	if args.Hours != nil {
+		if *args.Hours < 0 || *args.Hours > manager.MaxWorkspaceHours {
+			return marshalToolError("hours must be between 0 and 8760 (default 168)")
+		}
+		hours = *args.Hours
+	}
+	if args.Revision != nil && *args.Revision < 0 {
+		return marshalToolError("revision must be non-negative")
+	}
+	window := manager.WorkspaceWindow{Hours: hours, ToMs: time.Now().UTC().UnixMilli()}
+	if strings.TrimSpace(args.To) != "" {
+		parsed, err := workspaceToolTimestamp(args.To)
+		if err != nil {
+			return marshalToolError(err.Error())
+		}
+		window.ToMs = parsed
+	}
+	if strings.TrimSpace(args.From) != "" {
+		parsed, err := workspaceToolTimestamp(args.From)
+		if err != nil {
+			return marshalToolError(err.Error())
+		}
+		if parsed >= window.ToMs {
+			return marshalToolError("from must be before to")
+		}
+		window.FromMs = parsed
+	}
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	summary, err := manager.BuildWorkspaceSummary(a.store, a.traderManager, uid)
+	summary, err := manager.BuildWorkspaceSummaryForWindow(a.store, a.traderManager, uid, window)
 	if err != nil {
 		return marshalToolError(fmt.Sprintf("failed to build workspace summary: %s", err))
 	}
-	out, err := json.Marshal(summary)
+	if args.Revision != nil && *args.Revision != summary.Revision {
+		return marshalToolJSON(map[string]any{
+			"error":    "workspace revision is stale",
+			"code":     "WORKSPACE_REVISION_STALE",
+			"revision": summary.Revision,
+			"to":       summary.To,
+		})
+	}
+	return marshalToolJSON(summary)
+}
+
+func marshalToolJSON(value interface{}) string {
+	out, err := json.Marshal(value)
 	if err != nil {
-		return marshalToolError(fmt.Sprintf("failed to encode workspace summary: %s", err))
+		return marshalToolError(fmt.Sprintf("failed to encode tool result: %s", err))
 	}
 	return string(out)
+}
+
+func workspaceToolTimestamp(raw string) (int64, error) {
+	trimmed := strings.TrimSpace(raw)
+	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return parsed.UTC().UnixMilli(), nil
+	}
+	if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return parsed.UTC().UnixMilli(), nil
+	}
+	if ms, err := strconv.ParseInt(trimmed, 10, 64); err == nil && ms > 0 {
+		return ms, nil
+	}
+	return 0, fmt.Errorf("invalid workspace timestamp %q", raw)
+}
+
+func workspaceToolTimeString(ms int64) string {
+	if ms <= 0 {
+		return "1970-01-01T00:00:00Z"
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
+}
+
+func (a *Agent) workspaceToolReadOnlyRevision(uid string) (int64, error) {
+	traders, err := a.store.Trader().List(uid)
+	if err != nil {
+		return 0, fmt.Errorf("failed to list traders: %w", err)
+	}
+	exchanges, err := a.store.Exchange().List(uid)
+	if err != nil {
+		return 0, fmt.Errorf("failed to list exchanges: %w", err)
+	}
+	traderIDs := make([]string, 0, len(traders))
+	for _, trader := range traders {
+		if trader != nil {
+			traderIDs = append(traderIDs, trader.ID)
+		}
+	}
+	exchangeIDs := make([]string, 0, len(exchanges))
+	for _, exchange := range exchanges {
+		if exchange != nil {
+			exchangeIDs = append(exchangeIDs, exchange.ID)
+		}
+	}
+	accountKeys, err := a.store.WorkspaceQuery().AccountKeysForUser(uid, traderIDs, exchangeIDs)
+	if err != nil {
+		return 0, err
+	}
+	return a.store.WorkspaceQuery().QueryRevision(accountKeys, traderIDs)
+}
+
+func (a *Agent) toolQueryTraderEvidence(ctx context.Context, storeUserID, argsJSON string) string {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return marshalToolError("tool cancelled: " + err.Error())
+		}
+	}
+	if a.store == nil {
+		return marshalToolError("store unavailable")
+	}
+	var args struct {
+		TraderID   string `json:"trader_id"`
+		TraderName string `json:"trader_name"`
+		AccountKey string `json:"account_key"`
+		ExchangeID string `json:"exchange_id"`
+		Symbol     string `json:"symbol"`
+		Hours      *int   `json:"hours"`
+		From       string `json:"from"`
+		To         string `json:"to"`
+		Revision   *int64 `json:"revision"`
+		Limit      *int   `json:"limit"`
+	}
+	if strings.TrimSpace(argsJSON) != "" {
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+			return marshalToolError(fmt.Sprintf("invalid arguments: %s", err))
+		}
+	}
+	hours := manager.DefaultWorkspaceHours
+	if args.Hours != nil {
+		if *args.Hours < 0 || *args.Hours > manager.MaxWorkspaceHours {
+			return marshalToolError("hours must be between 0 and 8760 (default 168)")
+		}
+		hours = *args.Hours
+	}
+	if args.Revision != nil && *args.Revision < 0 {
+		return marshalToolError("revision must be non-negative")
+	}
+	toMs := time.Now().UTC().UnixMilli()
+	if strings.TrimSpace(args.To) != "" {
+		parsed, err := workspaceToolTimestamp(args.To)
+		if err != nil {
+			return marshalToolError(err.Error())
+		}
+		toMs = parsed
+	}
+	var fromMs int64
+	if strings.TrimSpace(args.From) != "" {
+		parsed, err := workspaceToolTimestamp(args.From)
+		if err != nil {
+			return marshalToolError(err.Error())
+		}
+		fromMs = parsed
+	} else if hours > 0 {
+		fromMs = toMs - int64(hours)*int64(time.Hour/time.Millisecond)
+	}
+	if fromMs > 0 && fromMs >= toMs {
+		return marshalToolError("from must be before to")
+	}
+	limit := 200
+	if args.Limit != nil {
+		if *args.Limit < 1 || *args.Limit > 1000 {
+			return marshalToolError("limit must be between 1 and 1000")
+		}
+		limit = *args.Limit
+	}
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	traderCfg, err := a.resolveDiagnosticTrader(ctx, uid, args.TraderID, args.TraderName)
+	if err != nil {
+		return marshalToolError(err.Error())
+	}
+	accountKey := strings.TrimSpace(args.AccountKey)
+	exchangeID := strings.TrimSpace(args.ExchangeID)
+	exchanges, err := a.store.Exchange().List(uid)
+	if err != nil {
+		return marshalToolError(fmt.Sprintf("failed to list exchanges: %s", err))
+	}
+	if exchangeID != "" {
+		owned := false
+		for _, exchange := range exchanges {
+			if exchange != nil && exchange.ID == exchangeID {
+				owned = true
+				if accountKey == "" && strings.TrimSpace(exchange.AccountKey) != "" {
+					accountKey = strings.TrimSpace(exchange.AccountKey)
+				}
+				if accountKey != "" && strings.TrimSpace(exchange.AccountKey) != "" &&
+					strings.TrimSpace(exchange.AccountKey) != accountKey {
+					return marshalToolError("exchange_id and account_key do not describe the same account")
+				}
+				break
+			}
+		}
+		if !owned {
+			return marshalToolError("exchange_id not found for current user")
+		}
+	}
+	if accountKey != "" {
+		owned := false
+		for _, exchange := range exchanges {
+			if exchange != nil && strings.TrimSpace(exchange.AccountKey) == accountKey {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			return marshalToolError("account_key not found for current user")
+		}
+	}
+	symbol := ""
+	if strings.TrimSpace(args.Symbol) != "" {
+		raw := strings.ToUpper(strings.TrimSpace(args.Symbol))
+		if !validWorkspaceSymbolRe.MatchString(raw) {
+			return marshalToolError(fmt.Sprintf("invalid symbol %q", args.Symbol))
+		}
+		symbol = canonical.Symbol(assistantCryptoSymbol(raw))
+	}
+	revision, err := a.workspaceToolReadOnlyRevision(uid)
+	if err != nil {
+		return marshalToolError(fmt.Sprintf("failed to read workspace revision: %s", err))
+	}
+	if args.Revision != nil && *args.Revision != revision {
+		return marshalToolJSON(map[string]any{
+			"error":    "workspace revision is stale",
+			"code":     "WORKSPACE_REVISION_STALE",
+			"revision": revision,
+			"to":       workspaceToolTimeString(toMs),
+		})
+	}
+	result, err := a.store.EvidenceLedger().EvidenceQueryForTrader(traderCfg.ID, store.EvidenceQuery{
+		AccountKey: accountKey, ExchangeID: exchangeID, Symbol: symbol,
+		FromMs: fromMs, ToMs: toMs, Limit: limit,
+	})
+	if err != nil {
+		return marshalToolError(fmt.Sprintf("failed to read trader evidence: %s", err))
+	}
+	payload := map[string]any{
+		"trader_id":   traderCfg.ID,
+		"trader_name": traderCfg.Name,
+		"from":        workspaceToolTimeString(fromMs),
+		"to":          workspaceToolTimeString(toMs),
+		"revision":    revision,
+		"limit":       limit,
+		"orders":      result.Orders,
+		"fills":       result.Fills,
+		"legs":        result.Legs,
+		"funding":     result.Funding,
+		"triggers":    result.Triggers,
+	}
+	if accountKey != "" {
+		payload["account_key"] = accountKey
+	}
+	return marshalToolJSON(payload)
 }
 
 type traderProtectionPositionView struct {
