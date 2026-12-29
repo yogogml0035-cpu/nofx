@@ -599,6 +599,9 @@ func (at *AutoTrader) RunGridCycle() error {
 		}
 
 		evidence := kernel.NewGridMarketEvidence(snapshot, summary)
+		evidence.Audit.StrategyVersion = at.strategyRef.Version
+		evidence.Audit.ModelRevision = at.ModelRevision()
+		evidence.Audit.RunID = at.RunBatchID()
 		evidenceJSON, err := json.Marshal(evidence)
 		if err != nil {
 			return fmt.Errorf("marshal grid evidence: %w", err)
@@ -713,9 +716,15 @@ func (at *AutoTrader) RunGridCycle() error {
 	if outcome.MarketReference == nil {
 		outcome.MarketReference = &store.MarketReferenceAudit{Selection: append([]string(nil), selection...)}
 	}
-	outcome.MarketReference.StrategyVersion = at.strategyRef.Version
-	outcome.MarketReference.ModelRevision = at.ModelRevision()
-	outcome.MarketReference.RunID = at.RunBatchID()
+	if outcome.MarketReference.StrategyVersion == 0 {
+		outcome.MarketReference.StrategyVersion = at.strategyRef.Version
+	}
+	if outcome.MarketReference.ModelRevision == "" {
+		outcome.MarketReference.ModelRevision = at.ModelRevision()
+	}
+	if outcome.MarketReference.RunID == 0 {
+		outcome.MarketReference.RunID = at.RunBatchID()
+	}
 	outcome.MarketReference.TaskID = outcome.HarnessSummary.TaskID
 	outcome.MarketReference.ConnectionID = outcome.HarnessSummary.ConnectionID
 	outcome.MarketReference.CycleKey = outcome.HarnessSummary.CycleKey
@@ -1077,6 +1086,17 @@ func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decisi
 	record.MarketReference = at.gridReferenceAudit(gridCtx, decision, callErr)
 
 	at.stampDecisionEvidence(record)
+	if record.MarketReference != nil {
+		if record.MarketReference.StrategyVersion > 0 {
+			record.StrategyVersion = record.MarketReference.StrategyVersion
+		}
+		if record.MarketReference.ModelRevision != "" {
+			record.ModelRevision = record.MarketReference.ModelRevision
+		}
+		if record.MarketReference.RunID > 0 {
+			record.RunID = record.MarketReference.RunID
+		}
+	}
 	if err := at.store.Decision().LogDecision(record); err != nil {
 		logger.Warnf("[Grid] Failed to save decision record: %v", err)
 	}
@@ -1111,9 +1131,15 @@ func (at *AutoTrader) gridReferenceAudit(gridCtx *kernel.GridContext, decision *
 		audit = &store.MarketReferenceAudit{Selection: []string{}}
 	}
 	_, ref, revision := at.cycleEvidence()
-	audit.StrategyVersion = ref.Version
-	audit.ModelRevision = revision
-	audit.RunID = at.RunBatchID()
+	if audit.StrategyVersion == 0 {
+		audit.StrategyVersion = ref.Version
+	}
+	if audit.ModelRevision == "" {
+		audit.ModelRevision = revision
+	}
+	if audit.RunID == 0 {
+		audit.RunID = at.RunBatchID()
+	}
 	if decision != nil && decision.HarnessSummary != nil {
 		summary := decision.HarnessSummary
 		audit.TaskID = summary.TaskID

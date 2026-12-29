@@ -2,6 +2,8 @@ package trader
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -476,4 +478,102 @@ func TestRunGridCycleRejectsObjectChangedSuggestionBeforeAnyWrite(t *testing.T) 
 	require.Len(t, records, 1)
 	assert.False(t, records[0].Success)
 	assert.Contains(t, records[0].ErrorMessage, "changed")
+}
+
+func TestRunGridCycleRecordsActualInputAudit(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.config.StrategyConfig.MarketReference = traderBoards
+	at.strategyEngine = kernel.NewStrategyEngine(at.config.StrategyConfig)
+	at.strategyRef = store.RunStrategyRef{ID: "strategy-grid", Version: 3}
+	at.modelRevision = "model-a@4"
+	src := &traderFrozenSource{calls: map[string]int{}}
+	withFrozenReference(t, src)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+
+	require.NoError(t, at.RunGridCycle())
+	records, err := st.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.NotNil(t, records[0].MarketReference)
+	audit := records[0].MarketReference
+	assert.Equal(t, traderBoards, audit.Selection, "selected references keep ticket 11's fixed order")
+	assert.Equal(t, int64(3), audit.StrategyVersion)
+	assert.Equal(t, "model-a@4", audit.ModelRevision)
+	assert.Equal(t, int64(7), audit.RunID)
+	taskID := harness.GridTaskID("grid-1", 7, 1)
+	assert.Equal(t, taskID, audit.TaskID)
+	assert.Equal(t, "conn-grid-1", audit.ConnectionID)
+	assert.Equal(t, taskID, audit.CycleKey)
+	assert.Equal(t, traderFrozenAt, audit.CollectedAt)
+	assert.Contains(t, audit.SummaryText, "#1 SOLUSDT +12.30%")
+	assert.Contains(t, records[0].InputPrompt, audit.SummaryText)
+	sum := sha256.Sum256([]byte(audit.SummaryText))
+	assert.Equal(t, hex.EncodeToString(sum[:]), audit.SummaryHash)
+	assert.Len(t, audit.Items, len(traderBoards))
+	assert.Equal(t, store.MarketRequestSent, audit.RequestStatus)
+	assert.Equal(t, "ok", audit.Receipt)
+	require.NotNil(t, records[0].HarnessSummary)
+	assert.Equal(t, 1, records[0].HarnessSummary.UpstreamAccepts)
+	assert.Equal(t, int64(2), records[0].HarnessSummary.OfflineSeq)
+	assert.Equal(t, 5, src.called("Symbols"), "only selected boards are collected once by the grid round")
+}
+
+func TestGridRecoveryKeepsOriginalInputAuditRevisionAfterModelReload(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.modelRevision = "model-old@1"
+	at.strategyRef = store.RunStrategyRef{ID: "strategy-grid", Version: 3}
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+
+	objectDigest, err := at.gridObjectDigest()
+	require.NoError(t, err)
+	summary := &kernel.MarketReferenceSummary{Selection: []string{}}
+	evidence := kernel.NewGridMarketEvidence(nil, summary)
+	evidence.Audit.StrategyVersion = 3
+	evidence.Audit.ModelRevision = "model-old@1"
+	evidence.Audit.RunID = 7
+	evidenceJSON, err := json.Marshal(evidence)
+	require.NoError(t, err)
+	input := harness.GridTaskInput{
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage("grid system"), mcp.NewUserMessage("grid user"),
+		},
+		ToolChoice: "auto", TraderID: "grid-1",
+		CycleKey: "grid:grid-1:run:7:cycle:1",
+		RunID:    7, CycleNumber: 1, ModelRevision: "model-old@1",
+		PromptInputTokens: 1, PromptOutputBudget: 1000,
+		ObjectDigest: objectDigest, Evidence: evidenceJSON,
+	}
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	fake.mu.Lock()
+	fake.tasks[input.CycleKey] = harness.Task{
+		ID: input.CycleKey, Attempt: 1, Role: harness.RoleGrid,
+		Input: raw, Budget: harness.RoleGridBudget(), Deadline: now.Add(time.Minute),
+		Status: harness.TaskCompleted, TerminalState: harness.TaskCompleted,
+		TerminalCommitted: now, ConnectionID: "conn-old-model", UpstreamAccepts: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	fake.events[input.CycleKey] = []harness.Event{{
+		Seq: 1, Type: harness.EventTerminal,
+		Payload: json.RawMessage(`{"state":"completed","content":"[{\"symbol\":\"DOGEUSDT\",\"action\":\"wait\"}]"}`),
+	}}
+	fake.mu.Unlock()
+	at.modelRevision = "model-new@2"
+
+	require.NoError(t, at.RunGridCycle())
+	records, err := st.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.Equal(t, "model-old@1", records[0].ModelRevision)
+	require.NotNil(t, records[0].MarketReference)
+	assert.Equal(t, "model-old@1", records[0].MarketReference.ModelRevision)
+	assert.Equal(t, int64(3), records[0].MarketReference.StrategyVersion)
+	assert.Equal(t, store.MarketRequestSent, records[0].MarketReference.RequestStatus)
 }
