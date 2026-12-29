@@ -328,3 +328,31 @@ func TestWorkspaceTicket27AC11IndependentPrincipalReturnOnlyWhenProvable(t *test
 		assert.NotContains(t, series, "return")
 	})
 }
+
+func TestWorkspaceTicket27BatchRangeIsHalfOpenAtTo(t *testing.T) {
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+	forbidExchangeProbes(t)
+	to := time.Now().UTC().Truncate(time.Millisecond)
+	from := to.Add(-time.Hour)
+	ticket27Exchange(t, srv, "ex-half", "user-a", "Gate Half", "main", "acct-half")
+	ticket27Trader(t, srv, "t-half", "user-a", "Half-open Trader", "ex-half", 100, from.Add(-time.Hour))
+	require.NoError(t, srv.store.GormDB().Table("trader_contribution_snapshots").Create(map[string]any{
+		"account_key": "acct-half", "exchange_id": "ex-half", "lifecycle_id": "lc-half",
+		"period_id": 1, "segment_key": "seg-half", "segment_kind": store.ContributionSegmentTrader,
+		"segment_source": store.ContributionSourceManagementPeriod, "trader_id": "t-half",
+		"from_ms": from.UnixMilli(), "to_ms": to.UnixMilli(),
+		"scope_from_ms": from.UnixMilli(), "scope_to_ms": to.UnixMilli(),
+		"revision": 1, "pending_review": false, "complete": true, "amount_known": true,
+		"state": store.ContributionStateKnown, "realized_gross": "7", "floating_pnl": "0",
+		"fees": "0", "funding": "0", "opening_unrealized": "0", "ending_unrealized": "0",
+		"known_subtotal": "7", "net": "7", "gaps_json": "[]", "evidence_ids_json": "[]",
+		"operation_ids_json": "[]", "applied_cursor_ids_json": "[]",
+		"calculated_at_ms": to.UnixMilli(), "supersedes_id": 0,
+	}).Error)
+	body := fmt.Sprintf(`{"trader_ids":["t-half"],"hours":1,"to":%q}`, to.Format(time.RFC3339Nano))
+	w := performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", tokenA, body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	raw := decodeTicket27JSON(t, w.Body.Bytes())
+	series := raw["traders"].(map[string]any)["t-half"].(map[string]any)
+	assert.Equal(t, "7", series["net"])
+}
