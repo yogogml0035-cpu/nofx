@@ -365,20 +365,29 @@ func gridCapabilityErrorFor(adapter types.Trader, requireProtection bool) error 
 }
 
 func (at *AutoTrader) currentGridID() string {
-	at.gridState.mu.Lock()
-	defer at.gridState.mu.Unlock()
-	if at.gridState.GridID != "" {
-		return at.gridState.GridID
+	if at == nil {
+		return ""
 	}
-	cfg := at.gridState.Config
-	if cfg == nil {
+	at.gridStateMu.RLock()
+	gs := at.gridState
+	at.gridStateMu.RUnlock()
+	if gs == nil {
+		return ""
+	}
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	if gs.GridID != "" {
+		return gs.GridID
+	}
+	cfg := gs.Config
+	if cfg == nil || (gs.LowerPrice == 0 && gs.UpperPrice == 0) {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x1f%s\x1f%d\x1f%s\x1f%t\x1f%.17g\x1f%.17g\x1f%d\x1f%s",
 		at.AccountKey(), at.id, at.RunBatchID(), positionSymbolKey(cfg.Symbol),
-		cfg.UseATRBounds, at.gridState.LowerPrice, at.gridState.UpperPrice, cfg.GridCount, cfg.Distribution)))
-	at.gridState.GridID = "grid_" + fmt.Sprintf("%x", sum[:8])
-	return at.gridState.GridID
+		cfg.UseATRBounds, gs.LowerPrice, gs.UpperPrice, cfg.GridCount, cfg.Distribution)))
+	gs.GridID = "grid_" + fmt.Sprintf("%x", sum[:8])
+	return gs.GridID
 }
 
 func (at *AutoTrader) gridActionID(gridID string, cell int, side string) (actionID, clientID string) {

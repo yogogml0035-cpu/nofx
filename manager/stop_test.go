@@ -558,10 +558,11 @@ func TestStopTraderGridInvokesCancelGridForStop(t *testing.T) {
 	require.NoError(t, err)
 	gatedAdapter := instance.GetUnderlyingTrader()
 
-	activeGridID := instance.GridStopScope().GridID
-	if activeGridID == "" {
-		activeGridID = "grid-live"
-	}
+	var activeGridID string
+	require.Eventually(t, func() bool {
+		activeGridID = instance.GridStopScope().GridID
+		return activeGridID != ""
+	}, 5*time.Second, 10*time.Millisecond, "grid trader must establish its active grid id")
 	now := time.Now().UTC().UnixMilli()
 	require.NoError(t, env.st.Grid().SaveGridExecutionRound(&store.GridExecutionRound{
 		RoundID: "rnd-stop", AccountKey: accountKey, TraderID: "trader-grid-stop", RunID: row.RunID,

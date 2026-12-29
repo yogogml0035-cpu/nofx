@@ -325,7 +325,10 @@ func (at *AutoTrader) InitializeGrid() error {
 	if _, err := at.trader.GetOpenOrders(gridConfig.Symbol); err != nil {
 		return fmt.Errorf("grid old open orders are unreadable before initialization: %w", err)
 	}
-	at.gridState = NewGridState(gridConfig)
+	gs := NewGridState(gridConfig)
+	at.gridStateMu.Lock()
+	at.gridState = gs
+	at.gridStateMu.Unlock()
 
 	// Get current market price
 	price, err := at.trader.GetMarketPrice(gridConfig.Symbol)
@@ -345,8 +348,10 @@ func (at *AutoTrader) InitializeGrid() error {
 		}
 	} else {
 		// Use manual bounds
+		at.gridState.mu.Lock()
 		at.gridState.UpperPrice = gridConfig.UpperPrice
 		at.gridState.LowerPrice = gridConfig.LowerPrice
+		at.gridState.mu.Unlock()
 	}
 
 	// Calculate grid spacing
