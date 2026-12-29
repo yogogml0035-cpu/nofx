@@ -94,6 +94,130 @@ type GridContext struct {
 	MarketReference *MarketReferenceSummary `json:"market_reference,omitempty"`
 }
 
+const (
+	GridActionWait            = "wait"
+	GridActionPause           = "pause_grid"
+	GridActionResume          = "resume_grid"
+	GridActionAdjust          = "adjust_grid"
+	GridActionAdjustDirection = "adjust_direction"
+)
+
+const maxGridSuggestionsPerRound = 5
+
+// GridSuggestion is the closed, high-level action envelope a grid model may
+// return. Prices, quantities, precision and order selection are deliberately
+// absent: the backend derives those from configured cells and contract rules.
+type GridSuggestion struct {
+	Symbol     string `json:"symbol"`
+	Action     string `json:"action"`
+	Direction  string `json:"direction,omitempty"`
+	Confidence int    `json:"confidence,omitempty"`
+	Reasoning  string `json:"reasoning,omitempty"`
+}
+
+// ParseGridSuggestions extracts high-level suggestions from model content. It
+// rejects direct order actions and execution fields per suggestion, retaining
+// an explicit rejection record instead of silently accepting or ordering them.
+func ParseGridSuggestions(response string, config *store.GridStrategyConfig) ([]GridSuggestion, []RejectedDecision, error) {
+	if config == nil || strings.TrimSpace(config.Symbol) == "" {
+		return nil, nil, fmt.Errorf("grid configuration symbol is unavailable")
+	}
+	jsonStr := extractJSONArray(response)
+	if jsonStr == "" {
+		return nil, nil, fmt.Errorf("no JSON array found in grid suggestion response")
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal([]byte(jsonStr), &rawItems); err != nil {
+		return nil, nil, fmt.Errorf("failed to parse grid suggestion JSON: %w", err)
+	}
+	allowedFields := map[string]bool{
+		"symbol": true, "action": true, "direction": true,
+		"confidence": true, "reasoning": true,
+	}
+	configuredSymbol := market.Normalize(config.Symbol)
+	var accepted []GridSuggestion
+	var rejected []RejectedDecision
+	for i, raw := range rawItems {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			rejected = append(rejected, RejectedDecision{
+				Index: i, Action: "invalid_json", Reason: "suggestion must be a JSON object",
+			})
+			continue
+		}
+		var suggestion GridSuggestion
+		if err := json.Unmarshal(raw, &suggestion); err != nil {
+			rejected = append(rejected, RejectedDecision{
+				Index: i, Action: "invalid_json", Reason: err.Error(),
+			})
+			continue
+		}
+		suggestion.Symbol = strings.TrimSpace(suggestion.Symbol)
+		suggestion.Action = strings.ToLower(strings.TrimSpace(suggestion.Action))
+		suggestion.Direction = strings.ToLower(strings.TrimSpace(suggestion.Direction))
+		suggestion.Reasoning = strings.TrimSpace(suggestion.Reasoning)
+		if suggestion.Action == "hold" {
+			suggestion.Action = GridActionWait
+		}
+		reject := func(reason string) {
+			rejected = append(rejected, RejectedDecision{
+				Index: i, Symbol: suggestion.Symbol, Action: suggestion.Action, Reason: reason,
+			})
+		}
+		if len(accepted) >= maxGridSuggestionsPerRound {
+			reject(fmt.Sprintf("too many grid suggestions; maximum is %d", maxGridSuggestionsPerRound))
+			continue
+		}
+		if market.Normalize(suggestion.Symbol) != configuredSymbol {
+			reject(fmt.Sprintf("suggestion symbol %q is outside configured symbol %s", suggestion.Symbol, config.Symbol))
+			continue
+		}
+		switch suggestion.Action {
+		case GridActionWait, GridActionPause, GridActionResume, GridActionAdjust:
+			if suggestion.Direction != "" {
+				reject("direction is only valid for adjust_direction")
+				continue
+			}
+		case GridActionAdjustDirection:
+			switch suggestion.Direction {
+			case string(market.GridDirectionNeutral), string(market.GridDirectionLong),
+				string(market.GridDirectionShort), string(market.GridDirectionLongBias),
+				string(market.GridDirectionShortBias):
+			default:
+				reject(fmt.Sprintf("unsupported grid direction %q", suggestion.Direction))
+				continue
+			}
+		default:
+			reason := fmt.Sprintf("unsupported grid suggestion action %q", suggestion.Action)
+			switch suggestion.Action {
+			case "place_buy_limit", "place_sell_limit", "cancel_order", "cancel_all_orders",
+				"open_long", "open_short", "close_long", "close_short":
+				reason = fmt.Sprintf("model suggestion action %q cannot place, cancel, or close orders directly", suggestion.Action)
+			}
+			reject(reason)
+			continue
+		}
+		var extraFields []string
+		for field := range fields {
+			if !allowedFields[field] {
+				extraFields = append(extraFields, field)
+			}
+		}
+		if len(extraFields) > 0 {
+			reject("model-supplied execution fields are not accepted: " + strings.Join(extraFields, ", "))
+			continue
+		}
+		if suggestion.Confidence < 0 {
+			suggestion.Confidence = 0
+		}
+		if suggestion.Confidence > 100 {
+			suggestion.Confidence = 100
+		}
+		accepted = append(accepted, suggestion)
+	}
+	return accepted, rejected, nil
+}
+
 // ============================================================================
 // Grid Prompt Building
 // ============================================================================

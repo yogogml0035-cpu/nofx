@@ -91,6 +91,8 @@ func (at *AutoTrader) executeBreakoutAction(action BreakoutAction) error {
 		logger.Infof("Mid box breakout confirmed, pausing grid and canceling orders")
 		at.gridState.mu.Lock()
 		at.gridState.IsPaused = true
+		at.gridState.RiskPaused = true
+		at.gridState.RiskPauseReason = "mid box breakout"
 		at.gridState.mu.Unlock()
 		return at.cancelAllGridOrders()
 
@@ -99,6 +101,8 @@ func (at *AutoTrader) executeBreakoutAction(action BreakoutAction) error {
 		logger.Infof("Long box breakout confirmed, closing all positions")
 		at.gridState.mu.Lock()
 		at.gridState.IsPaused = true
+		at.gridState.RiskPaused = true
+		at.gridState.RiskPauseReason = "long box breakout"
 		at.gridState.mu.Unlock()
 		if err := at.cancelAllGridOrders(); err != nil {
 			logger.Infof("Failed to cancel orders: %v", err)
@@ -175,6 +179,7 @@ func (at *AutoTrader) checkFalseBreakoutRecovery() error {
 	at.gridState.mu.RLock()
 	breakoutLevel := at.gridState.BreakoutLevel
 	isPaused := at.gridState.IsPaused
+	riskPaused := at.gridState.RiskPaused
 	positionReduction := at.gridState.PositionReductionPct
 	currentDirection := at.gridState.CurrentDirection
 	at.gridState.mu.RUnlock()
@@ -204,7 +209,9 @@ func (at *AutoTrader) checkFalseBreakoutRecovery() error {
 		at.gridState.BreakoutDirection = ""
 		at.gridState.BreakoutConfirmCount = 0
 		at.gridState.PositionReductionPct = 50 // Recover at 50%
-		at.gridState.IsPaused = false
+		if !riskPaused {
+			at.gridState.IsPaused = false
+		}
 		at.gridState.mu.Unlock()
 	}
 

@@ -55,7 +55,12 @@ type GridState struct {
 	// Protection gap blocks further risk-increasing grid actions until resolved.
 	ProtectionBlocked bool
 	ProtectionReason  string
-	LastRound         *GridRoundResult
+	// RiskPaused is sticky program-owned risk state. A model suggestion may
+	// pause a healthy grid, but it can never clear a pause caused by a risk
+	// limit or protection failure.
+	RiskPaused      bool
+	RiskPauseReason string
+	LastRound       *GridRoundResult
 
 	// Box state
 	ShortBoxUpper float64
@@ -251,6 +256,8 @@ func (at *AutoTrader) emergencyExit(reason string) error {
 	// Pause grid
 	at.gridState.mu.Lock()
 	at.gridState.IsPaused = true
+	at.gridState.RiskPaused = true
+	at.gridState.RiskPauseReason = reason
 	at.gridState.mu.Unlock()
 
 	return nil
@@ -272,6 +279,8 @@ func (at *AutoTrader) handleBreakout(breakoutType BreakoutType, breakoutPct floa
 		// Pause grid trading
 		at.gridState.mu.Lock()
 		at.gridState.IsPaused = true
+		at.gridState.RiskPaused = true
+		at.gridState.RiskPauseReason = fmt.Sprintf("%s breakout %.2f%%", breakoutType, breakoutPct)
 		at.gridState.mu.Unlock()
 
 		return fmt.Errorf("grid paused due to %s breakout (%.2f%%)", breakoutType, breakoutPct)
@@ -423,6 +432,8 @@ func (at *AutoTrader) RunGridCycle() error {
 		logger.Errorf("[Grid] Daily loss limit exceeded: %.2f%%", dailyLossPct)
 		at.gridState.mu.Lock()
 		at.gridState.IsPaused = true
+		at.gridState.RiskPaused = true
+		at.gridState.RiskPauseReason = fmt.Sprintf("daily loss limit exceeded: %.2f%%", dailyLossPct)
 		at.gridState.mu.Unlock()
 		return fmt.Errorf("daily loss limit exceeded: %.2f%%", dailyLossPct)
 	}
