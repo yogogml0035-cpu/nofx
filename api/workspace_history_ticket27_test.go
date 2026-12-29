@@ -312,10 +312,10 @@ func TestWorkspaceTicket27AC10FragmentedSourceSegmentsStayNonEmpty(t *testing.T)
 		rows = append(rows, map[string]any{
 			"account_key": "acct-fragments", "exchange_id": "ex-fragments",
 			"lifecycle_id": fmt.Sprintf("lc-fragment-%03d", i), "period_id": 1,
-			"segment_key": fmt.Sprintf("seg-fragment-%03d", i),
-			"segment_kind": store.ContributionSegmentTrader,
+			"segment_key":    fmt.Sprintf("seg-fragment-%03d", i),
+			"segment_kind":   store.ContributionSegmentTrader,
 			"segment_source": store.ContributionSourceManagementPeriod,
-			"trader_id": "t-fragments", "from_ms": startMs, "to_ms": endMs,
+			"trader_id":      "t-fragments", "from_ms": startMs, "to_ms": endMs,
 			"scope_from_ms": fromMs, "scope_to_ms": toMs,
 			"revision": 1, "pending_review": false, "complete": true,
 			"amount_known": true, "state": store.ContributionStateKnown,
