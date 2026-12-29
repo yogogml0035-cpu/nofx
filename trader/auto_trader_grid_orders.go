@@ -1820,26 +1820,10 @@ func (at *AutoTrader) GridStopScope() store.GridStopScope {
 			store.GridStageCancelPending, store.GridStageUnknown:
 		case store.GridStageCancelFailed:
 			status = store.GridCancelStatusFailed
-		case store.GridStageFilled, store.GridStageCancelled:
-			hadFailedCancel, auditErr := at.gridActionHadFailedCancel(action.ActionID)
-			if auditErr != nil {
-				scope.Reasons = append(scope.Reasons, "grid cancel audit read failed: "+auditErr.Error())
-				scope.AnalysisOnly = true
-				continue
-			}
-			if !hadFailedCancel {
-				continue
-			}
-			if action.Stage == store.GridStageFilled {
-				status = store.GridIssueOrderStatusFilled
-			} else {
-				status = store.GridCancelStatusCancelled
-			}
 		default:
 			continue
 		}
-		if action.Stage != store.GridStageFilled && action.Stage != store.GridStageCancelled &&
-			action.FilledQuantity > 0 && action.RemainingQuantity <= 0 {
+		if action.FilledQuantity > 0 && action.RemainingQuantity <= 0 {
 			continue
 		}
 		scope.CancelOwnUnfilledRiskIncreasingOrderIDs = append(scope.CancelOwnUnfilledRiskIncreasingOrderIDs, action.ExchangeOrderID)
@@ -1858,19 +1842,6 @@ func (at *AutoTrader) GridStopScope() store.GridStopScope {
 		}
 	}
 	return scope
-}
-
-func (at *AutoTrader) gridActionHadFailedCancel(actionID string) (bool, error) {
-	audits, err := at.store.Grid().ListGridActionAudits(actionID)
-	if err != nil {
-		return false, err
-	}
-	for _, audit := range audits {
-		if audit.Phase == store.GridAuditFinal && audit.Status == store.GridCancelStatusFailed {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // CancelGridForStop cancels only the scope returned above and persists the
