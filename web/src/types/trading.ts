@@ -621,9 +621,33 @@ export interface StateChangedInfo {
 export type StopOperationStatus = 'succeeded' | 'failed' | 'pending' | 'severe'
 
 export interface StopCancelItem {
+  action_id?: string
+  operation_id?: string
   order_id: string
+  symbol?: string
+  side?: string
+  price?: number
+  quantity?: number
   status: string
+  reason?: string
   [key: string]: unknown
+}
+
+export interface GridStopScope {
+  operation_id?: string
+  trader_id: string
+  account_key?: string
+  run_id: number
+  grid_id?: string
+  symbol?: string
+  cancel_own_unfilled_risk_increasing_order_ids: string[]
+  cancel_items: StopCancelItem[]
+  keeps_positions: boolean
+  keeps_protection: boolean
+  in_flight_may_still_fill: boolean
+  analysis_only?: boolean
+  reasons?: string[]
+  capability_reasons?: string[]
 }
 
 export interface StopEmergencyAction {
@@ -640,8 +664,7 @@ export interface StopContextResponse extends TraderRuntimeState {
   emergency_actions: StopEmergencyAction[]
   positions_retained: boolean
   protection_retained: boolean
-  // null until ticket 23 defines grid cancel scope
-  grid_cancel_scope: null
+  grid_cancel_scope: GridStopScope | null
   cancel_changes_nothing: boolean
   run_strategy_version: number
 }
@@ -677,8 +700,7 @@ export interface StopTraderCancelResponse {
 // so reason/run_id reflect the persisted trader row while already_stopped signals
 // op.Reason === 'already_stopped'.
 export interface StopTraderResponse
-  extends StopOperationResult,
-    TraderRuntimeState {
+  extends StopOperationResult, TraderRuntimeState {
   message: string
   warning: string
   already_stopped?: boolean

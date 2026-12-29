@@ -26,6 +26,8 @@ vi.mock('../../lib/api', () => ({
   api: {
     getTraders: vi.fn(),
     getStartContext: vi.fn(),
+    getStopContext: vi.fn(),
+    getStopOperation: vi.fn(),
     getStrategies: vi.fn(),
     stopTrader: vi.fn(),
     startTrader: vi.fn(),

@@ -66,6 +66,8 @@ vi.mock('../lib/api', () => ({
     getAccount: vi.fn(),
     getPositions: vi.fn(),
     getStartContext: vi.fn(),
+    getStopContext: vi.fn(),
+    getStopOperation: vi.fn(),
     getLatestDecisions: vi.fn(),
     startTrader: vi.fn(),
     stopTrader: vi.fn(),
@@ -608,13 +610,16 @@ describe('WorkspacePage strip, overview, and empty state', () => {
         seenFocus.push(props.focusContext)
         return (
           <div data-testid="focus-probe">
-            {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+            {props.focusContext.view_mode}|
+            {props.focusContext.trader_id ?? 'none'}
           </div>
         )
       },
     })
 
-    expect(await screen.findByTestId('overview-traders-table')).toBeInTheDocument()
+    expect(
+      await screen.findByTestId('overview-traders-table')
+    ).toBeInTheDocument()
     expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
     expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
     expect(seenFocus.at(-1)?.trader_id).toBeUndefined()
@@ -649,19 +654,24 @@ describe('WorkspacePage strip, overview, and empty state', () => {
         initialPath: badPath,
         renderCopilot: (props) => (
           <div data-testid="focus-probe">
-            {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+            {props.focusContext.view_mode}|
+            {props.focusContext.trader_id ?? 'none'}
           </div>
         ),
       })
 
-      expect(await screen.findByTestId('overview-traders-table')).toBeInTheDocument()
+      expect(
+        await screen.findByTestId('overview-traders-table')
+      ).toBeInTheDocument()
       await waitFor(() =>
         expect(screen.getByTestId('workspace-location')).toHaveTextContent(
           '/workspace?view=overview'
         )
       )
       expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
-      expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+        'overview|none'
+      )
       const workspaceRoot = screen.getByTestId('workspace-root')
       expect(
         within(workspaceRoot).queryByText(/other-user-secret-999/i)
@@ -703,14 +713,15 @@ describe('WorkspacePage strip, overview, and empty state', () => {
       initialPath: '/workspace?trader=abcd-2222-second',
       renderCopilot: (props) => (
         <div data-testid="focus-probe">
-          {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+          {props.focusContext.view_mode}|
+          {props.focusContext.trader_id ?? 'none'}
         </div>
       ),
     })
 
-    expect(await screen.findByTestId('workspace-trader-stage')).toHaveTextContent(
-      'StrategyTwo'
-    )
+    expect(
+      await screen.findByTestId('workspace-trader-stage')
+    ).toHaveTextContent('StrategyTwo')
     expect(screen.getByTestId('focus-probe')).toHaveTextContent(
       'trader|abcd-2222-second'
     )
@@ -735,14 +746,15 @@ describe('WorkspacePage strip, overview, and empty state', () => {
       initialPath: '/workspace?trader=abcd-1111-first',
       renderCopilot: (props) => (
         <div data-testid="focus-probe">
-          {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}
+          {props.focusContext.view_mode}|
+          {props.focusContext.trader_id ?? 'none'}
         </div>
       ),
     })
 
-    expect(await screen.findByTestId('workspace-trader-stage')).toHaveTextContent(
-      'StrategyOne'
-    )
+    expect(
+      await screen.findByTestId('workspace-trader-stage')
+    ).toHaveTextContent('StrategyOne')
     expect(screen.getByTestId('focus-probe')).toHaveTextContent(
       'trader|abcd-1111-first'
     )
@@ -753,7 +765,8 @@ describe('WorkspacePage strip, overview, and empty state', () => {
       initialPath: '/workspace?trader=running-2222',
       renderCopilot: (props) => (
         <div data-testid="focus-probe">
-          {props.focusContext.view_mode}|{props.focusContext.trader_id ?? 'none'}|
+          {props.focusContext.view_mode}|
+          {props.focusContext.trader_id ?? 'none'}|
           {props.focusContext.active_symbol ?? 'none'}
         </div>
       ),
@@ -1085,46 +1098,156 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
 })
 
 describe('WorkspacePage safe start/stop controls', () => {
-  it('requires confirmation before stopping a running trader and shows InFlightOrderStopWarning', async () => {
+  it('shows the shared pre-stop notice, sends zero requests on cancel, submits once on double click, and merges InFlightOrderStopWarning into ONE toast', async () => {
     const inFlightWarning =
       'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.'
+    vi.mocked(api.getStopContext).mockResolvedValue({
+      trader_id: 'running-2222',
+      operation_id: 'op-ws-1',
+      desired_state: 'running',
+      runtime_status: 'running',
+      reason: '',
+      run_id: 9,
+      is_running: true,
+      in_flight_may_fill: true,
+      in_flight_warning: inFlightWarning,
+      emergency_actions: [],
+      positions_retained: true,
+      protection_retained: true,
+      grid_cancel_scope: null,
+      cancel_changes_nothing: true,
+      run_strategy_version: 2,
+    })
     vi.mocked(api.stopTrader).mockResolvedValue({
       message: 'Trader stopped',
       warning: inFlightWarning,
-    })
+      operation_id: 'op-ws-1',
+      status: 'succeeded',
+    } as never)
 
     renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     const stopBtn = await screen.findByRole('button', { name: /^Stop$/i })
 
     fireEvent.click(stopBtn)
-    expect(
-      await screen.findByText(/Stop running trader\?/i)
-    ).toBeInTheDocument()
+    const dialog = await screen.findByTestId('stop-trader-dialog')
+    expect(dialog).toHaveTextContent(/grid traders/i)
+    expect(dialog).toHaveTextContent(/may still fill/i)
+    expect(dialog).toHaveTextContent(/not force-closed/i)
     expect(api.stopTrader).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }))
     await waitFor(() =>
-      expect(screen.queryByText(/Stop running trader\?/i)).toBeNull()
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
     )
     expect(api.stopTrader).not.toHaveBeenCalled()
 
     const summaryCallsBefore = vi.mocked(api.getWorkspaceSummary).mock.calls
       .length
     fireEvent.click(stopBtn)
-    fireEvent.click(
-      await screen.findByRole('button', { name: /^Stop Trader$/i })
-    )
+    await screen.findByTestId('stop-trader-dialog')
+    const confirmBtn = screen.getByRole('button', { name: /^Confirm Stop$/i })
+    fireEvent.click(confirmBtn)
+    fireEvent.click(confirmBtn)
 
+    await waitFor(() => expect(api.stopTrader).toHaveBeenCalledTimes(1))
+    expect(api.stopTrader).toHaveBeenCalledWith('running-2222', {
+      request_id: 'op-ws-1',
+      run_id: 9,
+    })
     await waitFor(() =>
-      expect(api.stopTrader).toHaveBeenCalledWith('running-2222')
+      expect(h.toastSuccess).toHaveBeenCalledWith(inFlightWarning, {
+        id: 'stop-op-op-ws-1',
+      })
     )
-    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('Stopped'))
-    expect(h.toastWarning).toHaveBeenCalledWith(inFlightWarning)
+    expect(h.toastWarning).not.toHaveBeenCalled()
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1)
     await waitFor(() =>
       expect(
         vi.mocked(api.getWorkspaceSummary).mock.calls.length
       ).toBeGreaterThan(summaryCallsBefore)
     )
+  })
+
+  it('polls pending grid cancel by operation_id and updates the SAME toast id without emitting a second toast', async () => {
+    vi.mocked(api.getStopContext).mockResolvedValue({
+      trader_id: 'running-2222',
+      operation_id: 'op-ws-grid',
+      desired_state: 'running',
+      runtime_status: 'running',
+      reason: '',
+      run_id: 4,
+      is_running: true,
+      in_flight_may_fill: true,
+      in_flight_warning:
+        'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+      emergency_actions: [],
+      positions_retained: true,
+      protection_retained: true,
+      grid_cancel_scope: {
+        trader_id: 'running-2222',
+        run_id: 4,
+        cancel_own_unfilled_risk_increasing_order_ids: ['g-1'],
+        cancel_items: [],
+        keeps_positions: true,
+        keeps_protection: true,
+        in_flight_may_still_fill: true,
+      },
+      cancel_changes_nothing: true,
+      run_strategy_version: 1,
+    })
+    vi.mocked(api.stopTrader).mockResolvedValue({
+      operation_id: 'op-ws-grid',
+      status: 'succeeded',
+      cancel_items: [{ order_id: 'g-1', status: 'pending' }],
+      warning:
+        'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+    } as never)
+    vi.mocked(api.getStopOperation).mockResolvedValue({
+      operation_id: 'op-ws-grid',
+      trader_id: 'running-2222',
+      status: 'succeeded',
+      reason: 'manual',
+      run_id: 4,
+      intent_written: true,
+      authority_revoked: true,
+      mark_written: false,
+      cancel_items: [{ order_id: 'g-1', status: 'cancelled' }],
+      created_at: 1,
+      updated_at: 2,
+    })
+
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
+    fireEvent.click(await screen.findByRole('button', { name: /^Stop$/i }))
+    const dialog = await screen.findByTestId('stop-trader-dialog')
+    expect(dialog).toHaveTextContent('g-1')
+    fireEvent.click(screen.getByRole('button', { name: /^Confirm Stop$/i }))
+
+    await waitFor(() =>
+      expect(h.toastWarning).toHaveBeenCalledWith(
+        expect.stringContaining('1 grid cancel(s) pending'),
+        { id: 'stop-op-op-ws-grid' }
+      )
+    )
+    expect(h.toastSuccess).not.toHaveBeenCalled()
+    expect(await screen.findByTestId('pending-stop-banner')).toHaveTextContent(
+      'op-ws-grid'
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Check now/i }))
+    await waitFor(() =>
+      expect(api.getStopOperation).toHaveBeenCalledWith(
+        'running-2222',
+        'op-ws-grid',
+        true
+      )
+    )
+    await waitFor(() =>
+      expect(h.toastSuccess).toHaveBeenCalledWith(
+        expect.stringContaining('1 cancelled'),
+        { id: 'stop-op-op-ws-grid' }
+      )
+    )
+    expect(screen.queryByTestId('pending-stop-banner')).toBeNull()
   })
 
   it('starts a stopped trader, surfaces warnings via toast.warning, and blocks rapid double-click via re-entrancy lock', async () => {

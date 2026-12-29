@@ -39,8 +39,12 @@ import type {
   WorkspaceRecoveryResponse,
   WorkspaceSummary,
 } from '../types'
-import { useConfirmDialog } from '../components/common/ConfirmDialog'
 import { TraderConfigModal } from '../components/trader/TraderConfigModal'
+import {
+  PendingStopBanner,
+  StopTraderDialog,
+  useStopTraderFlow,
+} from '../components/trader/StopTraderDialog'
 import { StartHandoverModal } from '../components/trader/StartHandoverModal'
 import { summarizeHandoverOutcome } from '../components/trader/handoverDisplay'
 import { filterEnabledExchanges } from '../components/trader/exchangeFilters'
@@ -73,7 +77,6 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   const { user, token } = useAuth()
   const { language } = useLanguage()
   const { mutate } = useSWRConfig()
-  const { confirm } = useConfirmDialog()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const isAuthenticated = !!user && !!token
@@ -91,6 +94,9 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     null
   )
   const [decisionsLimit, setDecisionsLimit] = useState(10)
+  const [summaryHours, setSummaryHours] = useState(168)
+  const summaryHoursRef = useRef(168)
+  summaryHoursRef.current = summaryHours
   const [lastUpdate, setLastUpdate] = useState('--:--:--')
 
   const pendingTraderToggles = useRef(new Set<string>())
@@ -132,12 +138,24 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
 
   const { data: summary, error: summaryError } = useSWR<WorkspaceSummary>(
     isAuthenticated ? 'workspace-summary' : null,
-    () => api.getWorkspaceSummary(true),
+    () =>
+      summaryHoursRef.current === 168
+        ? api.getWorkspaceSummary(true)
+        : api.getWorkspaceSummary(true, summaryHoursRef.current),
     {
       refreshInterval: 15000,
       revalidateOnFocus: false,
       shouldRetryOnError: false,
     }
+  )
+
+  const handleSummaryHoursChange = useCallback(
+    (nextHours: number) => {
+      summaryHoursRef.current = nextHours
+      setSummaryHours(nextHours)
+      void mutate('workspace-summary')
+    },
+    [mutate]
   )
 
   const { data: exchanges } = useSWR<Exchange[]>(
@@ -370,50 +388,51 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
       window.removeEventListener('agent-config-refresh', onConfigRefresh)
   }, [handleRefreshScopes])
 
+  const handleAfterStop = useCallback(
+    async (traderId: string) => {
+      await Promise.all([
+        mutate('workspace-summary'),
+        mutate(`status-${traderId}`),
+        mutate(`start-context-${traderId}`),
+      ])
+    },
+    [mutate]
+  )
+
+  const stopFlow = useStopTraderFlow({
+    language,
+    onAfterStop: handleAfterStop,
+  })
+
   const handleToggleTrader = useCallback(
     async (traderId: string, running: boolean, traderName: string) => {
+      if (running) {
+        await stopFlow.requestStop(traderId, traderName)
+        return
+      }
       if (pendingTraderToggles.current.has(traderId)) return
       pendingTraderToggles.current.add(traderId)
 
       try {
-        if (running) {
-          const confirmed = await confirm({
-            title: t('workspace.confirmStopTitle', language),
-            message: t('workspace.confirmStopMessage', language, {
-              name: traderName,
-            }),
-            okText: t('workspace.confirmStopOk', language),
-            cancelText: t('cancel', language),
+        setTogglingTraderIds(new Set(pendingTraderToggles.current))
+        const context = await api.getStartContext(traderId)
+        if (
+          context &&
+          (context.decisions_required || context.positions.length > 0)
+        ) {
+          setHandoverState({
+            traderId,
+            traderName,
+            context,
+            isRunning: false,
           })
-          if (!confirmed) return
-
-          setTogglingTraderIds(new Set(pendingTraderToggles.current))
-          const stopped = await api.stopTrader(traderId)
-          toast.success(t('aiTradersToast.stopped', language))
-          if (stopped?.warning) {
-            toast.warning(stopped.warning)
-          }
+          return
+        }
+        const started = await api.startTrader(traderId)
+        if (started?.warnings && started.warnings.length > 0) {
+          toast.warning(started.warnings.join('；'))
         } else {
-          setTogglingTraderIds(new Set(pendingTraderToggles.current))
-          const context = await api.getStartContext(traderId)
-          if (
-            context &&
-            (context.decisions_required || context.positions.length > 0)
-          ) {
-            setHandoverState({
-              traderId,
-              traderName,
-              context,
-              isRunning: false,
-            })
-            return
-          }
-          const started = await api.startTrader(traderId)
-          if (started?.warnings && started.warnings.length > 0) {
-            toast.warning(started.warnings.join('；'))
-          } else {
-            toast.success(t('aiTradersToast.started', language))
-          }
+          toast.success(t('aiTradersToast.started', language))
         }
 
         await Promise.all([
@@ -437,7 +456,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
         })
       }
     },
-    [confirm, language, mutate]
+    [language, mutate, stopFlow]
   )
 
   const handleRequestAddProtection = useCallback(
@@ -638,6 +657,16 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
 
       <div className="relative flex min-h-0 flex-1">
         <div className="@container min-w-0 flex-1 px-3 py-4 md:px-5 md:py-5">
+          {stopFlow.pendingOps.length > 0 ? (
+            <div className="mb-4">
+              <PendingStopBanner
+                items={stopFlow.pendingOps}
+                language={language}
+                onCheckNow={stopFlow.checkPendingNow}
+                onDismiss={stopFlow.dismissPending}
+              />
+            </div>
+          ) : null}
           {summaryError && !summary ? (
             <div className="flex min-h-[60vh] items-center justify-center p-4">
               <div className="nofx-workspace-card max-w-md p-6 text-center">
@@ -689,6 +718,9 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
               summary={summary}
               language={language}
               onSelectTrader={handleSelectTrader}
+              hours={summaryHours}
+              onHoursChange={handleSummaryHoursChange}
+              userId={user?.id}
               recovery={recovery}
               onResolveConflict={handleResolveRecoveryConflict}
             />
@@ -788,6 +820,23 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
           onConfirm={handleConfirmHandover}
           onRefreshContext={() => api.getStartContext(handoverState.traderId)}
           onClose={() => setHandoverState(null)}
+        />
+      )}
+
+      {stopFlow.dialogState && (
+        <StopTraderDialog
+          isOpen={true}
+          traderName={stopFlow.dialogState.traderName}
+          context={stopFlow.dialogState.context}
+          contextLoadFailed={stopFlow.dialogState.contextLoadFailed}
+          language={language}
+          isSubmitting={
+            stopFlow.submittingTraderId === stopFlow.dialogState.traderId
+          }
+          onConfirm={() => {
+            void stopFlow.confirmStop()
+          }}
+          onCancel={stopFlow.cancelStop}
         />
       )}
     </div>

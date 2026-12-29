@@ -1,6 +1,12 @@
 import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { SWRConfig } from 'swr'
 import { ComparisonChart } from './ComparisonChart'
 import { WorkspaceOverviewView } from '../workspace/WorkspaceOverviewView'
@@ -90,8 +96,7 @@ vi.mock('recharts', () => ({
     const targetRow = h.hoverTimestamp
       ? h.lastChartData.find(
           (row) =>
-            Date.parse(String(row.timestamp)) ===
-            Date.parse(h.hoverTimestamp!)
+            Date.parse(String(row.timestamp)) === Date.parse(h.hoverTimestamp!)
         )
       : h.lastChartData[h.lastChartData.length - 1]
     if (!targetRow) return null
@@ -284,7 +289,9 @@ describe('ComparisonChart per-trader toggle, all-off, and no-data handling (AC-0
         makeSeries('tr-empty', 'EmptyBot', [], {
           amount_known: false,
           state: 'unknown',
-          gaps: [{ code: 'no_fills', evidence_id: 'e-1', message: '无成交记录' }],
+          gaps: [
+            { code: 'no_fills', evidence_id: 'e-1', message: '无成交记录' },
+          ],
         }),
       ])
     )
@@ -372,13 +379,19 @@ describe('ComparisonChart compact picker, search, multi-select, and reorder stab
 
     const search = within(popover).getByPlaceholderText(/搜索/)
     fireEvent.change(search, { target: { value: 'tr-02' } })
-    fireEvent.click(within(popover).getByRole('checkbox', { name: /Trader-02/ }))
+    fireEvent.click(
+      within(popover).getByRole('checkbox', { name: /Trader-02/ })
+    )
 
     fireEvent.change(search, { target: { value: 'Trader-07' } })
-    fireEvent.click(within(popover).getByRole('checkbox', { name: /Trader-07/ }))
+    fireEvent.click(
+      within(popover).getByRole('checkbox', { name: /Trader-07/ })
+    )
 
     fireEvent.change(search, { target: { value: 'Trader-11' } })
-    fireEvent.click(within(popover).getByRole('checkbox', { name: /Trader-11/ }))
+    fireEvent.click(
+      within(popover).getByRole('checkbox', { name: /Trader-11/ })
+    )
 
     expect(trigger).toHaveTextContent('3/12')
     expect(screen.getAllByTestId('mock-chart-line')).toHaveLength(3)
@@ -434,7 +447,9 @@ describe('ComparisonChart segments, extremes, return condition, cutoff sync, and
       return: undefined,
       start: '2026-12-01T00:00:00Z',
       end: '2026-12-29T12:00:00Z',
-      gaps: [{ code: 'account_switch', evidence_id: 'g-1', message: '账户切换' }],
+      gaps: [
+        { code: 'account_switch', evidence_id: 'g-1', message: '账户切换' },
+      ],
       segments: [
         {
           start: '2026-12-01T00:00:00Z',
@@ -483,7 +498,10 @@ describe('ComparisonChart segments, extremes, return condition, cutoff sync, and
       { return: 0.0588 }
     )
     vi.mocked(api.getWorkspaceEquityHistoryBatch).mockResolvedValue(
-      makeBatch([alphaSeries, bravoSeries], { revision: 21, to: '2026-12-29T12:00:00Z' })
+      makeBatch([alphaSeries, bravoSeries], {
+        revision: 21,
+        to: '2026-12-29T12:00:00Z',
+      })
     )
 
     h.hoverTimestamp = '2026-12-05T00:00:00Z'
@@ -536,18 +554,28 @@ describe('ComparisonChart segments, extremes, return condition, cutoff sync, and
     expect(rangeMeta).toHaveTextContent('2026/12/29')
 
     // Return % shown ONLY for Bravo (independent principal reliable), omitted for Alpha
-    expect(screen.getByRole('button', { name: /Alpha/ })).not.toHaveTextContent('%')
-    expect(screen.getByRole('button', { name: /Alpha/ })).toHaveTextContent('-3.06 USDT')
-    expect(screen.getByRole('button', { name: /Bravo/ })).toHaveTextContent('5.88%')
+    expect(screen.getByRole('button', { name: /Alpha/ })).not.toHaveTextContent(
+      '%'
+    )
+    expect(screen.getByRole('button', { name: /Alpha/ })).toHaveTextContent(
+      '-3.06 USDT'
+    )
+    expect(screen.getByRole('button', { name: /Bravo/ })).toHaveTextContent(
+      '5.88%'
+    )
 
     // Legacy 4 blocks, top-3 podium, duplicate legend are absent
-    expect(screen.queryByText(/领先者|领先收益|当前差距|数据点数|前三名/)).toBeNull()
+    expect(
+      screen.queryByText(/领先者|领先收益|当前差距|数据点数|前三名/)
+    ).toBeNull()
     expect(screen.queryByTestId('chart-legend-bottom')).toBeNull()
   })
 
   it('keeps overview cards, table, and top-strip capsule identical at -3.06 when hiding curves and never truncates 501-point extremes (AC-01, AC-04, AC-06)', async () => {
     const points501 = Array.from({ length: 501 }, (_, idx) => {
-      const ts = new Date(Date.UTC(2026, 11, 1, 0, 0, 0) + idx * 3600_000).toISOString()
+      const ts = new Date(
+        Date.UTC(2026, 11, 1, 0, 0, 0) + idx * 3600_000
+      ).toISOString()
       const net =
         idx === 0
           ? '0'
@@ -749,9 +777,7 @@ describe('ComparisonChart segments, extremes, return condition, cutoff sync, and
     expect(pnlCard).toHaveTextContent('+2.82')
 
     // Hide Bravo -> card total (+2.82), table (-3.06), and capsule (-3.06) stay identical
-    fireEvent.click(
-      screen.getByRole('button', { name: /Bravo.*-3\.06 USDT/ })
-    )
+    fireEvent.click(screen.getByRole('button', { name: /Bravo.*-3\.06 USDT/ }))
     expect(screen.getAllByTestId('mock-chart-line')).toHaveLength(1)
     expect(pnlCard).toHaveTextContent('+2.82')
     expect(table).toHaveTextContent('-3.06 USDT')
