@@ -259,9 +259,11 @@ func orderMigrations(registered []Migration) []Migration {
 		}
 		visited[m.ID] = 1
 		for _, depID := range m.After {
-			if dep, ok := byID[depID]; ok {
-				visit(dep)
+			dep, ok := byID[depID]
+			if !ok {
+				panic(fmt.Sprintf("store: migration %s depends on unknown migration %s", m.ID, depID))
 			}
+			visit(dep)
 		}
 		visited[m.ID] = 2
 		out = append(out, m)
@@ -324,13 +326,31 @@ var ErrForwardRepairRequired = errors.New("new writes exist; database overwrite 
 
 var newWriterTables = []string{
 	"account_execution",
+	"account_execution_audit",
 	"execution_intents",
+	"execution_intent_fills",
+	"protection_replacements",
 	"trader_contribution_snapshots",
+	"trader_contribution_boundary_marks",
 	"action_proposals",
+	"agent_sessions",
 	"agent_tasks",
+	"agent_task_events",
 	"stop_operations",
+	"trader_account_segments",
 	"position_lifecycles",
 	"position_management_periods",
+	"strategy_run_snapshots",
+	"trader_fill_legs",
+	"trader_fill_sync_cursors",
+	"trader_funding_entries",
+	"trader_funding_cursors",
+	"trader_recalc_cursors",
+	"trader_fill_conflicts",
+	"grid_execution_actions",
+	"grid_action_audits",
+	"grid_protection_checks",
+	"grid_execution_rounds",
 }
 
 // RollbackSafetyReport reports whether restoring a pre-upgrade backup is still safe.

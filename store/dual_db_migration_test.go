@@ -423,13 +423,23 @@ func TestDualDBMigrationChecklistSQLite(t *testing.T) {
 	observer, err := New(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = observer.Close() })
-	assertDualDBPostMigration(t, observer, credsBefore, secrets, logBuf, baseMs)
 
-	// AC-11 forward-repair guard: before new writes, rollback is allowed; after new writes, forbidden.
+	// Clean post-migration state (before ReconstructLegacyReversals writes trader_fill_legs)
+	// must remain rollback-safe.
 	safety, err := CheckRollbackSafety(observer.GormDB())
 	require.NoError(t, err)
 	assert.True(t, safety.SafeToRollback)
 	assert.Equal(t, "rollback_to_backup", safety.Action)
+
+	assertDualDBPostMigration(t, observer, credsBefore, secrets, logBuf, baseMs)
+
+	// AC-11 forward-repair guard: once reconstructed fill legs or execution intents exist,
+	// rollback and backup restore are forbidden.
+	safety, err = CheckRollbackSafety(observer.GormDB())
+	require.NoError(t, err)
+	assert.False(t, safety.SafeToRollback)
+	assert.Equal(t, "forward_repair_only", safety.Action)
+	assert.Equal(t, int64(2), safety.NewWrites["trader_fill_legs"])
 
 	_, _, err = observer.ExecutionIntent().Prepare(&ExecutionIntent{
 		AccountKey: "acct-dual-32", ActionID: "act-32-new", Symbol: "BTCUSDT", Side: "LONG",
@@ -440,6 +450,7 @@ func TestDualDBMigrationChecklistSQLite(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, safety.SafeToRollback)
 	assert.Equal(t, "forward_repair_only", safety.Action)
+	assert.Equal(t, int64(2), safety.NewWrites["trader_fill_legs"])
 	assert.Equal(t, int64(1), safety.NewWrites["execution_intents"])
 
 	_, err = RestoreStrategyConfigBackup(observer.GormDB(), strategyV2MigrationID)
@@ -500,16 +511,26 @@ func TestDualDBMigrationChecklistPostgres(t *testing.T) {
 	observer, err := NewWithConfig(isoCfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = observer.Close() })
-	assertDualDBPostMigration(t, observer, credsBefore, secrets, logBuf, baseMs)
 
-	// AC-01 strategy backup/restore works before new writes, then fails once new writes exist (AC-11).
+	// AC-01 strategy backup/restore works on clean post-migration state before any new write
+	// (including ReconstructLegacyReversals writing trader_fill_legs).
 	safety, err := CheckRollbackSafety(observer.GormDB())
 	require.NoError(t, err)
 	assert.True(t, safety.SafeToRollback)
+	assert.Equal(t, "rollback_to_backup", safety.Action)
 	restoredCount, err := RestoreStrategyConfigBackup(observer.GormDB(), strategyV2MigrationID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), restoredCount)
 	require.NoError(t, observer.RunMigrations())
+
+	assertDualDBPostMigration(t, observer, credsBefore, secrets, logBuf, baseMs)
+
+	// AC-11 forward-repair guard: reconstructed fill legs and execution intents forbid rollback.
+	safety, err = CheckRollbackSafety(observer.GormDB())
+	require.NoError(t, err)
+	assert.False(t, safety.SafeToRollback)
+	assert.Equal(t, "forward_repair_only", safety.Action)
+	assert.Equal(t, int64(2), safety.NewWrites["trader_fill_legs"])
 
 	_, _, err = observer.ExecutionIntent().Prepare(&ExecutionIntent{
 		AccountKey: "acct-dual-32", ActionID: "act-32-pg-new", Symbol: "BTCUSDT", Side: "LONG",
@@ -520,6 +541,8 @@ func TestDualDBMigrationChecklistPostgres(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, safety.SafeToRollback)
 	assert.Equal(t, "forward_repair_only", safety.Action)
+	assert.Equal(t, int64(2), safety.NewWrites["trader_fill_legs"])
+	assert.Equal(t, int64(1), safety.NewWrites["execution_intents"])
 	_, err = RestoreStrategyConfigBackup(observer.GormDB(), strategyV2MigrationID)
 	require.ErrorIs(t, err, ErrForwardRepairRequired)
 }
@@ -598,4 +621,212 @@ func TestLegacyReversalReconstructionGapsAndNoZeroFabrication(t *testing.T) {
 	assert.Equal(t, "incomplete_raw_trade", reasons["no-raw-fee|no-raw-fee-open"])
 	assert.Equal(t, "time_offset_mismatch", reasons["bad-offset|bad-offset-open"])
 	assert.Equal(t, "orphan_open_row", reasons["orphan|orphan-open"])
+}
+
+func TestCheckRollbackSafetyDetectsOmittedNewWriterTables(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		table  string
+		insert func(t *testing.T, db *gorm.DB)
+	}{
+		{
+			table: "trader_funding_entries",
+			insert: func(t *testing.T, db *gorm.DB) {
+				require.NoError(t, db.Create(&FundingEntry{
+					ExchangeID: "ex-1", AccountKey: "acct-1", Currency: "USDT", FlowID: "fl-1",
+				}).Error)
+			},
+		},
+		{
+			table: "strategy_run_snapshots",
+			insert: func(t *testing.T, db *gorm.DB) {
+				require.NoError(t, db.Create(&StrategyRunSnapshot{
+					StrategyID: "st-1", Version: 1, UserID: "u-1", Config: "{}", AdoptedAt: now,
+				}).Error)
+			},
+		},
+		{
+			table: "protection_replacements",
+			insert: func(t *testing.T, db *gorm.DB) {
+				require.NoError(t, db.Create(&ProtectionReplacement{
+					ID: "pr-1", IntentID: "int-1", Stage: "pending",
+				}).Error)
+			},
+		},
+		{
+			table: "grid_execution_rounds",
+			insert: func(t *testing.T, db *gorm.DB) {
+				require.NoError(t, db.Create(&GridExecutionRound{
+					RoundID: "rnd-1", AccountKey: "acct-1", TraderID: "tr-1", Status: "ok",
+				}).Error)
+			},
+		},
+		{
+			table: "account_execution_audit",
+			insert: func(t *testing.T, db *gorm.DB) {
+				require.NoError(t, db.Create(&AccountExecutionAudit{
+					AccountKey: "acct-1", Event: "grant", CreatedAt: now,
+				}).Error)
+			},
+		},
+		{
+			table: "trader_fill_legs",
+			insert: func(t *testing.T, db *gorm.DB) {
+				require.NoError(t, db.Create(&TraderFillLeg{
+					FillID: 1, ExchangeID: "ex-1", ExchangeTradeID: "trd-1", LegIndex: 0, Action: "close_long",
+				}).Error)
+			},
+		},
+		{
+			table: "agent_task_events",
+			insert: func(t *testing.T, db *gorm.DB) {
+				require.NoError(t, db.Create(&AgentTaskEvent{
+					TaskID: "task-1", Seq: 1, Attempt: 1, SourceSeq: 1, Type: "delta", Payload: "{}", SizeBytes: 2, CreatedAt: now,
+				}).Error)
+			},
+		},
+		{
+			table: "grid_protection_checks",
+			insert: func(t *testing.T, db *gorm.DB) {
+				require.NoError(t, db.Create(&GridProtectionCheck{
+					ActionID: "act-1", Symbol: "BTCUSDT", Side: "LONG", Status: "ok",
+				}).Error)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.table, func(t *testing.T) {
+			st, err := New(filepath.Join(t.TempDir(), "rollback-"+tc.table+".db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+
+			clean, err := CheckRollbackSafety(st.GormDB())
+			require.NoError(t, err)
+			require.True(t, clean.SafeToRollback, "fresh migrated store must start rollback-safe")
+
+			tc.insert(t, st.GormDB())
+			safety, err := CheckRollbackSafety(st.GormDB())
+			require.NoError(t, err)
+			assert.False(t, safety.SafeToRollback, "row in %s must forbid rollback", tc.table)
+			assert.Equal(t, "forward_repair_only", safety.Action)
+			assert.Equal(t, int64(1), safety.NewWrites[tc.table])
+		})
+	}
+}
+
+func TestOrderMigrationsPanicsOnUnknownDependency(t *testing.T) {
+	noop := func(*gorm.DB) (int64, error) { return 0, nil }
+	assert.PanicsWithValue(t, "store: migration m-child depends on unknown migration m-missing", func() {
+		orderMigrations([]Migration{
+			{ID: "m-child", After: []string{"m-missing"}, Run: noop},
+		})
+	})
+
+	ordered := orderMigrations([]Migration{
+		{ID: "m-child", After: []string{"m-parent"}, Run: noop},
+		{ID: "m-parent", Run: noop},
+	})
+	require.Len(t, ordered, 2)
+	assert.Equal(t, "m-parent", ordered[0].ID)
+	assert.Equal(t, "m-child", ordered[1].ID)
+}
+
+func TestLegacyReversalReconstructionEdgeChecks(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "legacy-edges.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	baseMs := int64(1767000200000)
+
+	seed := func(baseID, orderID, baseTrader, openTrader, baseAcct, openAcct, baseAsset, openAsset string) {
+		require.NoError(t, st.GormDB().Create(&TraderFill{
+			TraderID: baseTrader, ExchangeID: "ex-e", ExchangeType: "gate", AccountKey: baseAcct,
+			ExchangeOrderID: orderID, ExchangeTradeID: baseID, Symbol: "ETHUSDT", Side: "BUY",
+			Price: 2000, Quantity: 1.5, Commission: 0.3, CommissionAsset: baseAsset, RealizedPnL: 1, CreatedAt: baseMs,
+		}).Error)
+		require.NoError(t, st.GormDB().Create(&TraderFill{
+			TraderID: openTrader, ExchangeID: "ex-e", ExchangeType: "gate", AccountKey: openAcct,
+			ExchangeOrderID: orderID, ExchangeTradeID: baseID + "-open", Symbol: "ETHUSDT", Side: "BUY",
+			Price: 2000, Quantity: 2.5, Commission: 0.5, CommissionAsset: openAsset, RealizedPnL: 0, CreatedAt: baseMs + 1,
+		}).Error)
+	}
+
+	seed("neg-fee-pos-sign", "oe-1", "t1", "t1", "", "", "USDT", "USDT")
+	seed("pos-fee-neg-sign", "oe-2", "t1", "t1", "", "", "USDT", "USDT")
+	seed("db-asset-mismatch", "oe-3", "t1", "t1", "", "", "USDT", "BNB")
+	seed("raw-asset-mismatch", "oe-4", "t1", "t1", "", "", "USDT", "USDT")
+	seed("cross-trader", "oe-5", "t1", "t2", "", "", "USDT", "USDT")
+	seed("cross-account", "oe-6", "t1", "t1", "acct-a", "acct-b", "USDT", "USDT")
+	seed("raw-account-mismatch", "oe-7", "t1", "t1", "acct-a", "acct-a", "USDT", "USDT")
+	seed("raw-exchange-mismatch", "oe-8", "t1", "t1", "", "", "USDT", "USDT")
+	seed("rerun-mutate", "oe-9", "t1", "t1", "acct-r", "acct-r", "USDT", "USDT")
+
+	mkRaw := func(id, orderID, acct, exID, rawFee, feeAsset string, feeSign int) RawFill {
+		return RawFill{
+			ExchangeID: exID, AccountKey: acct, ExchangeOrderID: orderID, ExchangeTradeID: id,
+			Symbol: "ETHUSDT", Side: "BUY", Price: 2000, RawPrice: "2000", RawQuantity: "4",
+			RawFee: rawFee, FeeSign: feeSign, FeeAsset: feeAsset, ExecTimeNs: baseMs * int64(time.Millisecond),
+		}
+	}
+
+	raws := map[string]RawFill{
+		"neg-fee-pos-sign":      mkRaw("neg-fee-pos-sign", "oe-1", "", "ex-e", "-0.8", "USDT", 1),
+		"pos-fee-neg-sign":      mkRaw("pos-fee-neg-sign", "oe-2", "", "ex-e", "0.8", "USDT", -1),
+		"db-asset-mismatch":     mkRaw("db-asset-mismatch", "oe-3", "", "ex-e", "-0.8", "USDT", -1),
+		"raw-asset-mismatch":    mkRaw("raw-asset-mismatch", "oe-4", "", "ex-e", "-0.8", "BNB", -1),
+		"cross-trader":          mkRaw("cross-trader", "oe-5", "", "ex-e", "-0.8", "USDT", -1),
+		"cross-account":         mkRaw("cross-account", "oe-6", "acct-a", "ex-e", "-0.8", "USDT", -1),
+		"raw-account-mismatch":  mkRaw("raw-account-mismatch", "oe-7", "acct-b", "ex-e", "-0.8", "USDT", -1),
+		"raw-exchange-mismatch": mkRaw("raw-exchange-mismatch", "oe-8", "", "ex-other", "-0.8", "USDT", -1),
+		"rerun-mutate":          mkRaw("rerun-mutate", "oe-9", "acct-r", "ex-e", "-0.8", "USDT", -1),
+	}
+
+	report, err := st.EvidenceLedger().ReconstructLegacyReversals("ex-e", "", raws)
+	require.NoError(t, err)
+	require.Len(t, report.Reconstructed, 1)
+	assert.Equal(t, "rerun-mutate", report.Reconstructed[0].BaseTradeID)
+
+	reasons := map[string]string{}
+	for _, g := range report.Gaps {
+		reasons[g.BaseTradeID] = g.Reason
+	}
+	assert.Equal(t, "fee_sign_mismatch", reasons["neg-fee-pos-sign"])
+	assert.Equal(t, "fee_sign_mismatch", reasons["pos-fee-neg-sign"])
+	assert.Equal(t, "commission_asset_mismatch", reasons["db-asset-mismatch"])
+	assert.Equal(t, "commission_asset_mismatch", reasons["raw-asset-mismatch"])
+	assert.Equal(t, "trader_mismatch", reasons["cross-trader"])
+	assert.Equal(t, "account_mismatch", reasons["cross-account"])
+	assert.Equal(t, "raw_account_mismatch", reasons["raw-account-mismatch"])
+	assert.Equal(t, "raw_exchange_mismatch", reasons["raw-exchange-mismatch"])
+
+	// Verify no legs were written for any rejected pair.
+	for id := range reasons {
+		fill, getErr := st.Order().GetFillByExchangeTradeID("ex-e", id)
+		require.NoError(t, getErr)
+		require.NotNil(t, fill)
+		legs, legErr := st.EvidenceLedger().ListFillLegs(fill.ID)
+		require.NoError(t, legErr)
+		assert.Empty(t, legs, "rejected pair %s must not fabricate legs", id)
+	}
+
+	// Mutating raw fee sign on rerun must report existing_legs_conflict, not already=1.
+	mutatedFee := map[string]RawFill{
+		"rerun-mutate": mkRaw("rerun-mutate", "oe-9", "acct-r", "ex-e", "0.8", "USDT", 1),
+	}
+	rerunFee, err := st.EvidenceLedger().ReconstructLegacyReversals("ex-e", "acct-r", mutatedFee)
+	require.NoError(t, err)
+	assert.Zero(t, rerunFee.AlreadyReconstructed)
+	require.Len(t, rerunFee.Gaps, 1)
+	assert.Equal(t, "existing_legs_conflict", rerunFee.Gaps[0].Reason)
+
+	// Mutating raw price on rerun (even within float tolerance via decimal drift) must also conflict.
+	mutatedPrice := mkRaw("rerun-mutate", "oe-9", "acct-r", "ex-e", "-0.8", "USDT", -1)
+	mutatedPrice.RawPrice = "2000.0000000000005"
+	rerunPrice, err := st.EvidenceLedger().ReconstructLegacyReversals("ex-e", "acct-r", map[string]RawFill{
+		"rerun-mutate": mutatedPrice,
+	})
+	require.NoError(t, err)
+	assert.Zero(t, rerunPrice.AlreadyReconstructed)
+	require.Len(t, rerunPrice.Gaps, 1)
+	assert.Equal(t, "existing_legs_conflict", rerunPrice.Gaps[0].Reason)
 }

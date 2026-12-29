@@ -202,3 +202,71 @@ func TestRecoveryStateMigrationCreatesMissingTablesAndBackfills(t *testing.T) {
 	require.Len(t, conflicts, 1)
 	assert.Equal(t, RecoveryConflictVersionUnverified, conflicts[0].ConflictKind)
 }
+
+func TestRecoveryStateMigrationMergesMultipleLegacyFlagConflictsAndEmptyAccountKey(t *testing.T) {
+	st := newRecoveryTestStore(t)
+
+	require.NoError(t, st.GormDB().Create(&Exchange{
+		ID: "ex-shared", UserID: "user-cf", ExchangeType: "gate", AccountName: "shared",
+		AccountKey: "acct-shared", Enabled: true, APIKey: "k", SecretKey: "s",
+	}).Error)
+	require.NoError(t, st.GormDB().Create(&Exchange{
+		ID: "ex-empty", UserID: "user-cf", ExchangeType: "gate", AccountName: "empty",
+		AccountKey: "", Enabled: true, APIKey: "k", SecretKey: "s",
+	}).Error)
+	for _, tr := range []*Trader{
+		{
+			ID: "tr-c1", UserID: "user-cf", Name: "C1", AIModelID: "m1", ExchangeID: "ex-shared",
+			StrategyID: "s1", DesiredState: TraderDesiredStopped, RuntimeStatus: TraderRuntimeRestricted,
+			Reason: RecoveryConflictLegacyFlag,
+		},
+		{
+			ID: "tr-c2", UserID: "user-cf", Name: "C2", AIModelID: "m1", ExchangeID: "ex-shared",
+			StrategyID: "s1", DesiredState: TraderDesiredStopped, RuntimeStatus: TraderRuntimeRestricted,
+			Reason: RecoveryConflictLegacyFlag,
+		},
+		{
+			ID: "tr-c3", UserID: "user-cf", Name: "C3", AIModelID: "m1", ExchangeID: "ex-empty",
+			StrategyID: "s1", DesiredState: TraderDesiredStopped, RuntimeStatus: TraderRuntimeRestricted,
+			Reason: RecoveryConflictLegacyFlag,
+		},
+		{
+			ID: "tr-c4", UserID: "user-cf", Name: "C4", AIModelID: "m1", ExchangeID: "ex-empty",
+			StrategyID: "s1", DesiredState: TraderDesiredRunning, RuntimeStatus: TraderRuntimeRecovering,
+			RunStrategyVersion: 0,
+		},
+	} {
+		require.NoError(t, st.Trader().Create(tr))
+	}
+
+	require.NoError(t, st.GormDB().Exec(`DELETE FROM schema_migrations WHERE id = ?`, recoveryStateMigrationID).Error)
+	require.NoError(t, st.GormDB().Exec(`DELETE FROM recovery_states`).Error)
+	require.NoError(t, st.GormDB().Exec(`DELETE FROM recovery_conflicts`).Error)
+
+	require.NoError(t, st.RunMigrations())
+
+	conflicts, err := st.Recovery().ListOpenConflictsByUser("user-cf")
+	require.NoError(t, err)
+	byKey := map[string]RecoveryConflict{}
+	for _, c := range conflicts {
+		byKey[c.AccountKey+"|"+c.ConflictKind] = c
+	}
+	shared, ok := byKey["acct-shared|"+RecoveryConflictLegacyFlag]
+	require.True(t, ok, "shared legacy_flag_conflict must exist")
+	assert.Equal(t, []string{"tr-c1", "tr-c2"}, shared.CandidateTraderIDs)
+
+	emptyLegacy, ok := byKey["trader:tr-c3|"+RecoveryConflictLegacyFlag]
+	require.True(t, ok, "empty account_key legacy_flag_conflict must not be dropped")
+	assert.Equal(t, []string{"tr-c3"}, emptyLegacy.CandidateTraderIDs)
+
+	emptyVersion, ok := byKey["trader:tr-c4|"+RecoveryConflictVersionUnverified]
+	require.True(t, ok, "empty account_key version_unverified must not be dropped")
+	assert.Equal(t, []string{"tr-c4"}, emptyVersion.CandidateTraderIDs)
+
+	// Rerunning migration is idempotent and keeps merged candidates intact.
+	require.NoError(t, st.GormDB().Exec(`DELETE FROM schema_migrations WHERE id = ?`, recoveryStateMigrationID).Error)
+	require.NoError(t, st.RunMigrations())
+	conflictsAfter, err := st.Recovery().ListOpenConflictsByUser("user-cf")
+	require.NoError(t, err)
+	assert.Len(t, conflictsAfter, len(conflicts))
+}

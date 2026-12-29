@@ -42,7 +42,9 @@
    ./scratch/deploy volume init --dir <锁卷> \
      --volume-id nofx-execution \
      --deployment nofx-main --deployment nofx-dev-offline
-   ./scratch/deploy volume check --dir <锁卷>
+   ./scratch/deploy volume check --dir <锁卷> \
+     --volume-id nofx-execution \
+     --deployment nofx-main --deployment nofx-dev-offline
    ```
 
 5. 核对主栈与送测栈使用不同 `NOFX_DEPLOYMENT_ID`、各自独立的数据库与 Harness 服务证书（Harness 不挂载后端 `.env`、业务库与交易锁卷）。
@@ -82,7 +84,7 @@
 
 回退**仅在尚无新写入**时允许：
 
-1. 先调用 `store.CheckRollbackSafety(db)` 核验所有新写入表（`account_execution`、`execution_intents`、`trader_contribution_snapshots`、`action_proposals`、`agent_tasks`、`stop_operations`、`position_lifecycles`、`position_management_periods`）行数均为 0。
+1. 先调用 `store.CheckRollbackSafety(db)` 核验所有新写入表（`account_execution`、`account_execution_audit`、`execution_intents`、`execution_intent_fills`、`protection_replacements`、`trader_contribution_snapshots`、`trader_contribution_boundary_marks`、`action_proposals`、`agent_sessions`、`agent_tasks`、`agent_task_events`、`stop_operations`、`trader_account_segments`、`position_lifecycles`、`position_management_periods`、`strategy_run_snapshots`、`trader_fill_legs`、`trader_fill_sync_cursors`、`trader_funding_entries`、`trader_funding_cursors`、`trader_recalc_cursors`、`trader_fill_conflicts`、`grid_execution_actions`、`grid_action_audits`、`grid_protection_checks`、`grid_execution_rounds`）行数均为 0。
 2. 若确认 `safe_to_rollback=true`：
    - 停止新版进程与 Harness，确认无活动写入者。
    - 恢复**同一代**备份（SQLite 备份文件或 `pg_restore --clean` 恢复 `pg-<sha>.dump`）与**匹配制品**（基线 `af2a96e2` 二进制）。
