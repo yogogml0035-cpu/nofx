@@ -1,0 +1,136 @@
+import { describe, expect, it, vi } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import { WorkspaceTraderView } from './WorkspaceTraderView'
+import type { TraderRuntimeStatus, WorkspaceTraderSummary } from '../../types'
+
+vi.mock('../charts/ChartTabs', () => ({
+  ChartTabs: () => <div data-testid="mock-chart-tabs" />,
+}))
+
+vi.mock('./WorkspacePositionsTab', () => ({
+  WorkspacePositionsTab: () => <div data-testid="mock-positions-tab" />,
+}))
+
+vi.mock('../strategy/GridRiskPanel', () => ({
+  GridRiskPanel: () => null,
+}))
+
+vi.mock('../trader/PositionHistory', () => ({
+  PositionHistory: () => null,
+}))
+
+vi.mock('../trader/DecisionCard', () => ({
+  DecisionCard: () => null,
+}))
+
+function makeTraderSummary(
+  overrides: Partial<WorkspaceTraderSummary> = {}
+): WorkspaceTraderSummary {
+  return {
+    trader_id: 'tr-12345678',
+    trader_name: 'Alpha',
+    is_running: false,
+    runtime_status: 'stopped',
+    ai_model: 'deepseek',
+    exchange_id: 'ex-1',
+    exchange_name: 'Gate',
+    shared_account: false,
+    strategy_id: 's-1',
+    strategy_name: 'Momentum',
+    present: true,
+    amount_known: true,
+    state: 'known',
+    net: '0',
+    known_subtotal: '0',
+    complete: true,
+    pending_review: false,
+    gaps: [],
+    total_equity: 1000,
+    position_count: 0,
+    margin_used_pct: 0,
+    safe_mode: false,
+    protection_monitor_state: 'running',
+    open_blocked: false,
+    snapshot_available: true,
+    last_updated_at: null,
+    ...overrides,
+  }
+}
+
+describe('WorkspaceTraderView avatar status dot', () => {
+  const cases: Array<{
+    name: string
+    runtime_status?: TraderRuntimeStatus
+    is_running: boolean
+    expectedClass: string
+  }> = [
+    {
+      name: 'running',
+      runtime_status: 'running',
+      is_running: true,
+      expectedClass: 'bg-nofx-success',
+    },
+    {
+      name: 'recovering (even when is_running is false)',
+      runtime_status: 'recovering',
+      is_running: false,
+      expectedClass: 'bg-sky-600',
+    },
+    {
+      name: 'restricted (even when is_running is true)',
+      runtime_status: 'restricted',
+      is_running: true,
+      expectedClass: 'bg-amber-600',
+    },
+    {
+      name: 'failed',
+      runtime_status: 'failed',
+      is_running: false,
+      expectedClass: 'bg-nofx-danger',
+    },
+    {
+      name: 'stopped',
+      runtime_status: 'stopped',
+      is_running: false,
+      expectedClass: 'bg-nofx-text-muted/60',
+    },
+    {
+      name: 'fallback running when runtime_status missing',
+      runtime_status: undefined,
+      is_running: true,
+      expectedClass: 'bg-nofx-success',
+    },
+    {
+      name: 'fallback stopped when runtime_status missing',
+      runtime_status: undefined,
+      is_running: false,
+      expectedClass: 'bg-nofx-text-muted/60',
+    },
+  ]
+
+  for (const tc of cases) {
+    it(`renders ${tc.expectedClass} for ${tc.name}`, () => {
+      render(
+        <WorkspaceTraderView
+          traderId="tr-12345678"
+          traderSummary={makeTraderSummary({
+            runtime_status: tc.runtime_status,
+            is_running: tc.is_running,
+          })}
+          decisionsLimit={10}
+          onDecisionsLimitChange={vi.fn()}
+          lastUpdate=""
+          language="en"
+          isToggling={false}
+          onToggleTrader={vi.fn()}
+          onEditTrader={vi.fn()}
+          onActiveSymbolChange={vi.fn()}
+          onAskNofxi={vi.fn()}
+        />
+      )
+
+      const dot = screen.getByTestId('trader-avatar-status-dot')
+      expect(dot).toHaveClass(tc.expectedClass)
+    })
+  }
+})

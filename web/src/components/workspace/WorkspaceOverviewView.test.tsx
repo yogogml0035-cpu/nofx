@@ -767,6 +767,60 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
     expect(rows[2]).toHaveTextContent('identity_unverified')
   })
 
+  it('uses singular and plural account/trader wording in English coverage subtitles', () => {
+    const cases = [
+      {
+        summary: overviewSummary([overviewTrader({ trader_id: 'tr-1' })]),
+        expected: 'Based on 1 account and 1 trader',
+      },
+      {
+        summary: overviewSummary([
+          overviewTrader({ trader_id: 'tr-1', exchange_id: 'ex-1' }),
+          overviewTrader({ trader_id: 'tr-2', exchange_id: 'ex-1' }),
+        ]),
+        expected: 'Based on 1 account and 2 traders',
+      },
+      {
+        summary: overviewSummary([
+          overviewTrader({
+            trader_id: 'tr-1',
+            exchange_id: 'ex-1',
+            snapshot_available: true,
+          }),
+          overviewTrader({
+            trader_id: 'tr-2',
+            exchange_id: 'ex-2',
+            snapshot_available: false,
+          }),
+        ]),
+        expected: 'Based on 1 account with data (coverage 1/2) · 2 traders',
+      },
+      {
+        summary: overviewSummary([
+          overviewTrader({
+            trader_id: 'tr-1',
+            exchange_id: 'ex-1',
+            snapshot_available: false,
+          }),
+        ]),
+        expected:
+          'Based on 1 bound account (no snapshots) · coverage 0/1 · 1 trader',
+      },
+    ]
+
+    for (const item of cases) {
+      const { unmount } = render(
+        <WorkspaceOverviewView
+          summary={item.summary}
+          language="en"
+          onSelectTrader={vi.fn()}
+        />
+      )
+      expect(screen.getAllByText(item.expected).length).toBeGreaterThan(0)
+      unmount()
+    }
+  })
+
   it('shows period net contribution in USDT on top strip capsules without account balance', () => {
     render(
       <WorkspaceOverviewStrip

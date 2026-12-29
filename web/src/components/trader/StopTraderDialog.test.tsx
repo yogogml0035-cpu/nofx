@@ -271,4 +271,37 @@ describe('StopTraderDialog (AC-08)', () => {
     expect(dialog).toHaveTextContent('仅可读分析')
     expect(dialog).not.toHaveTextContent('当前无可撤销')
   })
+
+  it('does not crash or claim zero orders when cancel_own_unfilled_risk_increasing_order_ids is not an array', () => {
+    for (const malformed of [null, 'ord-1', { id: 'ord-1' }]) {
+      const { unmount } = render(
+        <StopTraderDialog
+          isOpen={true}
+          traderName="Grid Alpha"
+          context={{
+            ...gridContext,
+            grid_cancel_scope: {
+              trader_id: 'tr-grid',
+              run_id: 5,
+              cancel_own_unfilled_risk_increasing_order_ids:
+                malformed as unknown as string[],
+              cancel_items: [],
+              keeps_positions: true,
+              keeps_protection: true,
+              in_flight_may_still_fill: true,
+            },
+          }}
+          language="zh"
+          isSubmitting={false}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+
+      const dialog = screen.getByTestId('stop-trader-dialog')
+      expect(dialog).toHaveTextContent('若为网格交易员')
+      expect(dialog).not.toHaveTextContent('当前无可撤销')
+      unmount()
+    }
+  })
 })

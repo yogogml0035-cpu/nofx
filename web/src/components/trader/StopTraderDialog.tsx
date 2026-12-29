@@ -43,6 +43,11 @@ export function StopPreviewList({
   compact = false,
 }: StopPreviewListProps) {
   const gridScope = context?.grid_cancel_scope ?? null
+  const gridOrderIds = Array.isArray(
+    gridScope?.cancel_own_unfilled_risk_increasing_order_ids
+  )
+    ? gridScope.cancel_own_unfilled_risk_increasing_order_ids
+    : null
   const emergencyActions = (context?.emergency_actions ?? []).filter(
     (action) => action.authorized
   )
@@ -103,20 +108,21 @@ export function StopPreviewList({
                   {t('traders.stop.gridAnalysisOnly', language)}
                 </p>
               ) : null}
-              {gridScope.cancel_own_unfilled_risk_increasing_order_ids.length >
-              0 ? (
+              {gridOrderIds === null ? (
+                !gridScope.analysis_only ? (
+                  <p className="break-words">
+                    {t('traders.stop.gridGenericBody', language)}
+                  </p>
+                ) : null
+              ) : gridOrderIds.length > 0 ? (
                 <>
                   <p className="break-words">
                     {t('traders.stop.gridCountBody', language, {
-                      count:
-                        gridScope.cancel_own_unfilled_risk_increasing_order_ids
-                          .length,
+                      count: gridOrderIds.length,
                     })}
                   </p>
                   <div className="max-h-24 overflow-y-auto break-all rounded border border-[var(--line)] bg-white px-2 py-1 font-mono text-[10.5px] text-nofx-text-main">
-                    {gridScope.cancel_own_unfilled_risk_increasing_order_ids.join(
-                      ', '
-                    )}
+                    {gridOrderIds.join(', ')}
                   </div>
                 </>
               ) : !gridScope.analysis_only ? (

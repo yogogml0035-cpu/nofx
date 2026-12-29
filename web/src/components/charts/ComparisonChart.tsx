@@ -93,10 +93,21 @@ function formatRangeTimestamp(timestamp: string): string {
   return `${y}/${m}/${d}\u00A0${hh}:${mm}\u00A0UTC`
 }
 
-function formatUsdt(raw: string | null | undefined, unknownLabel: string) {
-  if (raw === null || raw === undefined || raw === '') return unknownLabel
+function parseFiniteNet(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw.trim() === '') return null
   const value = Number(raw)
-  if (!Number.isFinite(value)) return unknownLabel
+  return Number.isFinite(value) ? value : null
+}
+
+function netToneColor(raw: string | null | undefined): string {
+  const value = parseFiniteNet(raw)
+  if (value === null) return '#707e92'
+  return value >= 0 ? '#2E8B57' : '#D6433A'
+}
+
+function formatUsdt(raw: string | null | undefined, unknownLabel: string) {
+  const value = parseFiniteNet(raw)
+  if (value === null) return unknownLabel
   return `${value >= 0 ? '+' : ''}${value.toFixed(2)} USDT`
 }
 
@@ -555,10 +566,6 @@ export function ComparisonChart({
       series?.return !== undefined &&
       series?.return !== null &&
       Number.isFinite(series.return)
-    const netNum =
-      series?.net !== null && series?.net !== undefined
-        ? Number(series.net)
-        : null
 
     if (!hasPoints) {
       const reason = noDataReason(series, language)
@@ -612,11 +619,7 @@ export function ComparisonChart({
         <span
           className="font-mono font-semibold"
           style={{
-            color: isHidden
-              ? '#707e92'
-              : netNum !== null && netNum >= 0
-                ? '#2E8B57'
-                : '#D6433A',
+            color: isHidden ? '#707e92' : netToneColor(series?.net),
           }}
         >
           {formatUsdt(series?.net, t('workspace.summary.unknown', language))}
@@ -633,9 +636,15 @@ export function ComparisonChart({
             className="text-[10px] font-semibold text-amber-700"
             title={series.gaps.map((gap) => gap.message || gap.code).join(', ')}
           >
-            {t('workspace.summary.gapCount', language, {
-              count: series.gaps.length,
-            })}
+            {t(
+              series.gaps.length === 1
+                ? 'workspace.summary.gapCountOne'
+                : 'workspace.summary.gapCount',
+              language,
+              {
+                count: series.gaps.length,
+              }
+            )}
           </span>
         ) : null}
       </button>
@@ -812,10 +821,7 @@ export function ComparisonChart({
                         <div
                           className="text-[11px] font-semibold"
                           style={{
-                            color:
-                              series?.net && Number(series.net) >= 0
-                                ? '#2E8B57'
-                                : '#D6433A',
+                            color: netToneColor(series?.net),
                           }}
                         >
                           {formatUsdt(

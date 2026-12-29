@@ -187,7 +187,6 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/models', 'models.json'],
   ['GET', '/api/supported-models', 'supported-models.json'],
   ['GET', '/api/strategies', 'strategies.json'],
-  ['GET', '/api/strategies/active', 'strategy-active.json'],
   ['GET', '/api/strategies/default-config', 'strategy-default-config.json'],
   ['GET', /^\/api\/strategies\/[^/]+$/, 'strategy.json'],
   ['GET', '/api/ai-usage', 'ai-usage.json'],
@@ -207,12 +206,10 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/top-traders', 'top-traders.json'],
   ['GET', '/api/telegram', 'telegram.json'],
   ['GET', '/api/prompt-templates', 'prompt-templates.json'],
-  ['GET', '/api/equity-history', 'equity-history.json'],
   ['POST', '/api/workspace/equity-history-batch', 'equity-history-batch.json'],
   ['GET', '/api/klines', 'klines.json'],
   ['GET', '/api/server-ip', 'server-ip.json'],
   ['POST', '/api/strategies/estimate-tokens', 'strategy-estimate-tokens.json'],
-  ['POST', '/api/equity-history-batch', 'equity-history-batch.json'],
 ]
 
 function parsePages(value) {
