@@ -1,11 +1,13 @@
 package kernel
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"nofx/logger"
+	"nofx/harness"
 	"nofx/market"
 	"nofx/mcp"
+	"nofx/provider/gate"
 	"nofx/store"
 	"strings"
 	"time"
@@ -88,10 +90,475 @@ type GridContext struct {
 	// Grid direction (neutral, long, short, long_bias, short_bias)
 	CurrentDirection string `json:"current_direction,omitempty"`
 
+	// The frozen per-round evidence used by the model prompt, read-only tools
+	// and the actual-input audit. Neither field is part of the model prompt.
+	MarketData              *market.Data             `json:"-"`
+	MarketReferenceSnapshot *MarketReferenceSnapshot `json:"-"`
+
 	// MarketReference is the budget-constrained market reference summary built
 	// from the round's frozen snapshot with the grid symbol as its candidate.
 	// It is appended to the user prompt and audited with the decision.
 	MarketReference *MarketReferenceSummary `json:"market_reference,omitempty"`
+}
+
+const (
+	GridActionWait            = "wait"
+	GridActionPause           = "pause_grid"
+	GridActionResume          = "resume_grid"
+	GridActionAdjust          = "adjust_grid"
+	GridActionAdjustDirection = "adjust_direction"
+)
+
+const maxGridSuggestionsPerRound = 5
+
+// GridSuggestion is the closed, high-level action envelope a grid model may
+// return. Prices, quantities, precision and order selection are deliberately
+// absent: the backend derives those from configured cells and contract rules.
+type GridSuggestion struct {
+	Symbol     string `json:"symbol"`
+	Action     string `json:"action"`
+	Direction  string `json:"direction,omitempty"`
+	Confidence int    `json:"confidence,omitempty"`
+	Reasoning  string `json:"reasoning,omitempty"`
+}
+
+// GridHarnessRequest is the rendered, bounded request for one grid role task.
+type GridHarnessRequest struct {
+	SystemPrompt        string
+	UserPrompt          string
+	Messages            []mcp.Message
+	Tools               []mcp.Tool
+	ToolChoice          string
+	PromptInputTokens   int
+	PromptOutputBudget  int
+	PromptContextWindow int
+	Budget              harness.Budget
+	Deadline            time.Time
+	MarketReference     *store.MarketReferenceAudit
+	ExecuteTool         func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace)
+}
+
+// GridMarketEvidence is the serializable frozen ticket-11 evidence retained
+// with a grid task so an API restart can audit and resume the same input.
+type GridMarketEvidence struct {
+	CollectedAt time.Time                       `json:"collected_at"`
+	References  map[string]gate.MarketReference `json:"references,omitempty"`
+	Audit       *store.MarketReferenceAudit     `json:"audit,omitempty"`
+}
+
+func NewGridMarketEvidence(snap *MarketReferenceSnapshot, summary *MarketReferenceSummary) *GridMarketEvidence {
+	evidence := &GridMarketEvidence{
+		Audit: &store.MarketReferenceAudit{Selection: []string{}},
+	}
+	if snap != nil {
+		evidence.CollectedAt = snap.CollectedAt
+		evidence.References = make(map[string]gate.MarketReference, len(snap.References))
+		for key, ref := range snap.References {
+			evidence.References[key] = ref
+		}
+	}
+	if summary != nil {
+		evidence.Audit = summary.Audit()
+	}
+	return evidence
+}
+
+func (e *GridMarketEvidence) Snapshot(source gate.ReferenceSource) *MarketReferenceSnapshot {
+	if e == nil {
+		return nil
+	}
+	snap := &MarketReferenceSnapshot{
+		CollectedAt: e.CollectedAt, Source: source,
+		References: make(map[string]gate.MarketReference, len(e.References)),
+	}
+	for key, ref := range e.References {
+		snap.References[key] = ref
+	}
+	return snap
+}
+
+func (e *GridMarketEvidence) Summary() *MarketReferenceSummary {
+	if e == nil || e.Audit == nil {
+		return nil
+	}
+	a := e.Audit
+	return &MarketReferenceSummary{
+		Selection: append([]string(nil), a.Selection...), CollectedAt: a.CollectedAt,
+		Text: a.SummaryText, Items: a.Items, Trimmed: append([]string(nil), a.Trimmed...),
+		TrimNotes: append([]string(nil), a.TrimNotes...), Tokens: a.Tokens,
+	}
+}
+
+// GridHarnessOutcome is the backend-visible result of one grid task read.
+type GridHarnessOutcome struct {
+	SystemPrompt        string
+	UserPrompt          string
+	RawContent          string
+	Suggestions         []GridSuggestion
+	Rejected            []RejectedDecision
+	ModelUsage          *ModelUsage
+	ToolTrace           []store.ToolTraceEntry
+	HarnessSummary      *store.HarnessRunSummary
+	MarketReference     *store.MarketReferenceAudit
+	PromptInputTokens   int
+	PromptOutputBudget  int
+	PromptContextWindow int
+	AIRequestDurationMs int64
+	BudgetStopReason    string
+	Error               error
+}
+
+// BuildGridHarnessRequest renders the grid role prompt, the shared read-only
+// evidence tool set and the exact bounded harness configuration.
+func BuildGridHarnessRequest(
+	ctx *GridContext,
+	client mcp.AIClient,
+	config *store.GridStrategyConfig,
+	lang string,
+	budget HarnessBudget,
+	deadline time.Time,
+) (*GridHarnessRequest, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("grid context is nil")
+	}
+	if config == nil {
+		return nil, fmt.Errorf("grid configuration is nil")
+	}
+	budget = budget.normalized()
+	systemPrompt := BuildGridSystemPrompt(config, lang)
+	userPrompt := BuildGridUserPrompt(ctx, lang)
+	promptBudget, err := CheckPromptBudget(client, systemPrompt, userPrompt)
+	if err != nil {
+		return nil, err
+	}
+	effectiveMaxTotalTokens := budget.MaxTotalTokens
+	if promptBudget.ContextWindow > 0 {
+		windowCap := promptBudget.ContextWindow * budget.MaxRounds
+		if windowCap > 0 && effectiveMaxTotalTokens > windowCap {
+			effectiveMaxTotalTokens = windowCap
+		}
+	}
+	registry := GridReadOnlyToolRegistry(ctx, config)
+	req := &GridHarnessRequest{
+		SystemPrompt: systemPrompt, UserPrompt: userPrompt,
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage(systemPrompt),
+			mcp.NewUserMessage(userPrompt),
+		},
+		Tools: registry.Definitions(), ToolChoice: "auto",
+		PromptInputTokens:   promptBudget.InputTokens,
+		PromptOutputBudget:  promptBudget.OutputBudget,
+		PromptContextWindow: promptBudget.ContextWindow,
+		Budget: harness.Budget{
+			MaxRounds: budget.MaxRounds, MaxToolCalls: budget.MaxToolCalls,
+			MaxTotalTokens: effectiveMaxTotalTokens,
+			WallTimeout:    budget.WallTimeout, OutputBudget: promptBudget.OutputBudget,
+		},
+		Deadline:        deadline,
+		MarketReference: &store.MarketReferenceAudit{Selection: []string{}},
+		ExecuteTool: func(callCtx context.Context, round int, call mcp.ToolCall) (string, harness.ToolTrace) {
+			payload, trace := registry.Execute(callCtx, round, call)
+			return payload, harness.ToolTrace{
+				ToolCallID: trace.ToolCallID, Round: trace.Round, ToolName: trace.ToolName,
+				Arguments: trace.Arguments, ResultSummary: trace.ResultSummary,
+				Truncated: trace.Truncated, DurationMs: trace.DurationMs,
+				Error: trace.Error, Timestamp: trace.Timestamp,
+			}
+		},
+	}
+	if ctx.MarketReference != nil {
+		req.MarketReference = ctx.MarketReference.Audit()
+	}
+	return req, nil
+}
+
+// GridReadOnlyToolRegistry builds the shared closed read-only evidence tool
+// set for a grid round. It is exported so an API-resumed task can execute a
+// later tool step without collecting a new model prompt.
+func GridReadOnlyToolRegistry(ctx *GridContext, config *store.GridStrategyConfig) *ReadOnlyToolRegistry {
+	toolCtx := &Context{}
+	var marketReference *MarketReferenceSnapshot
+	principal := 0.0
+	if ctx != nil {
+		toolCtx.CurrentTime = ctx.CurrentTime
+		toolCtx.Account = AccountInfo{
+			Principal: ctx.TotalEquity, TotalEquity: ctx.TotalEquity,
+			AvailableBalance: ctx.AvailableBalance, UnrealizedPnL: ctx.UnrealizedPnL,
+		}
+		if ctx.MarketData != nil && ctx.Symbol != "" {
+			toolCtx.MarketDataMap = map[string]*market.Data{market.Normalize(ctx.Symbol): ctx.MarketData}
+		}
+		if ctx.CurrentPosition != 0 && ctx.Symbol != "" {
+			side, qty := "long", ctx.CurrentPosition
+			if qty < 0 {
+				side, qty = "short", -qty
+			}
+			toolCtx.Positions = []PositionInfo{{
+				Symbol: ctx.Symbol, Side: side, Quantity: qty,
+				MarkPrice: ctx.CurrentPrice, UnrealizedPnL: ctx.UnrealizedPnL,
+			}}
+			toolCtx.Account.PositionCount = 1
+		}
+		marketReference = ctx.MarketReferenceSnapshot
+		principal = ctx.TotalEquity
+	}
+	return NewReadOnlyToolRegistry(ReadOnlyToolDeps{
+		Context: toolCtx, MarketReference: marketReference,
+		Principal: principal,
+	})
+}
+
+// RunGridHarnessLoop sends the rendered request through the same bounded
+// DecisionLoop contract normal trading uses. The caller owns task identity.
+func RunGridHarnessLoop(ctx context.Context, req *GridHarnessRequest, client mcp.AIClient, loop DecisionLoop) (harness.LoopResult, error) {
+	if req == nil {
+		return harness.LoopResult{}, fmt.Errorf("grid harness request is nil")
+	}
+	if loop.Run == nil {
+		return harness.LoopResult{}, fmt.Errorf("grid decision loop is required")
+	}
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if !req.Deadline.IsZero() {
+		runCtx, cancel = context.WithDeadline(ctx, req.Deadline)
+		defer cancel()
+	}
+	return loop.Run(runCtx, harness.LoopConfig{
+		Budget: req.Budget, Deadline: req.Deadline, Messages: req.Messages,
+		Tools: req.Tools, ToolChoice: req.ToolChoice, Caller: client,
+		OutputBudget: req.PromptOutputBudget, ExecuteTool: req.ExecuteTool,
+	})
+}
+
+// ConsumeGridHarnessResult turns the durable loop result into the bounded
+// suggestion contract and the actual-input audit carried by the decision record.
+func ConsumeGridHarnessResult(req *GridHarnessRequest, result harness.LoopResult, loopErr error, config *store.GridStrategyConfig) *GridHarnessOutcome {
+	out := &GridHarnessOutcome{
+		RawContent: result.FinalContent, BudgetStopReason: result.BudgetStopReason,
+		ModelUsage: &ModelUsage{
+			CallID:      fmt.Sprintf("grid_%d", time.Now().UTC().UnixNano()),
+			TotalTokens: result.Tokens, Attempts: max(1, len(result.Rounds)),
+			UsageSource: "unavailable",
+		},
+		HarnessSummary: &store.HarnessRunSummary{
+			Rounds: len(result.Rounds), ToolCalls: result.ToolCalls,
+			TotalTokens: result.Tokens, TaskID: result.TaskID,
+			ConnectionID: result.ConnectionID, CycleKey: result.CycleKey,
+			TaskDeadline: result.TaskDeadline, TaskCompletedAt: result.TaskCompletedAt,
+			UpstreamAccepts: result.UpstreamAccepts, OfflineSeq: result.OfflineSeq,
+			BudgetStopReason: result.BudgetStopReason,
+			DurationMs:       durationMillis(result.Rounds),
+		},
+	}
+	if req != nil {
+		out.SystemPrompt = req.SystemPrompt
+		out.UserPrompt = req.UserPrompt
+		out.PromptInputTokens = req.PromptInputTokens
+		out.PromptOutputBudget = req.PromptOutputBudget
+		out.PromptContextWindow = req.PromptContextWindow
+		out.MarketReference = req.MarketReference
+	}
+	if len(result.Messages) >= 2 {
+		out.SystemPrompt = result.Messages[0].Content
+		out.UserPrompt = result.Messages[1].Content
+	}
+	for _, trace := range result.Trace {
+		out.ToolTrace = append(out.ToolTrace, store.ToolTraceEntry{
+			ToolCallID: trace.ToolCallID, Round: trace.Round, ToolName: trace.ToolName,
+			Arguments: trace.Arguments, ResultSummary: trace.ResultSummary,
+			Truncated: trace.Truncated, DurationMs: trace.DurationMs,
+			Error: trace.Error, Timestamp: trace.Timestamp,
+		})
+	}
+	out.AIRequestDurationMs = durationMillis(result.Rounds)
+	if loopErr != nil {
+		out.Error = loopErr
+		out.ModelUsage.ErrorMessage = loopErr.Error()
+		out.HarnessSummary.DecisionKind = "failed"
+	} else if result.CallErr != nil {
+		out.Error = result.CallErr
+		out.ModelUsage.ErrorMessage = result.CallErr.Error()
+		out.HarnessSummary.DecisionKind = "failed"
+		out.HarnessSummary.BudgetStopReason = "model_call_error"
+		out.BudgetStopReason = "model_call_error"
+		out.Rejected = append(out.Rejected, RejectedDecision{
+			Index: 0, Action: "wait", Reason: result.CallErr.Error(),
+		})
+		return out
+	}
+	if result.BudgetStopReason != "" {
+		out.ModelUsage.FinishReason = result.BudgetStopReason
+		out.HarnessSummary.BudgetStopReason = result.BudgetStopReason
+		out.Rejected = append(out.Rejected, RejectedDecision{
+			Index: 0, Action: "budget_stop", Reason: result.BudgetStopReason,
+		})
+		return out
+	}
+	if result.FinalContent != "" {
+		suggestions, rejected, err := ParseGridSuggestions(result.FinalContent, config)
+		if err != nil {
+			out.Rejected = append(out.Rejected, RejectedDecision{
+				Index: 0, Action: "invalid_response", Reason: err.Error(),
+			})
+		} else {
+			out.Suggestions = suggestions
+			out.Rejected = append(out.Rejected, rejected...)
+		}
+	}
+	if len(out.Suggestions) == 0 {
+		out.HarnessSummary.DecisionKind = "wait"
+	} else {
+		acted := false
+		for _, s := range out.Suggestions {
+			if s.Action != GridActionWait {
+				acted = true
+			}
+		}
+		if acted {
+			out.HarnessSummary.DecisionKind = "acted"
+		} else {
+			out.HarnessSummary.DecisionKind = "wait"
+		}
+	}
+	return out
+}
+
+func durationMillis(rounds []harness.RoundRecord) int64 {
+	var total time.Duration
+	for _, round := range rounds {
+		total += round.Duration
+	}
+	return total.Milliseconds()
+}
+
+// FullDecision converts the grid outcome to the existing decision-record shape.
+func (o *GridHarnessOutcome) FullDecision() *FullDecision {
+	if o == nil {
+		return nil
+	}
+	out := &FullDecision{
+		SystemPrompt: o.SystemPrompt, UserPrompt: o.UserPrompt,
+		RawResponse: o.RawContent, AIRequestDurationMs: o.AIRequestDurationMs,
+		ModelUsage: o.ModelUsage, ToolTrace: o.ToolTrace,
+		HarnessSummary: o.HarnessSummary, MarketReference: o.MarketReference,
+		PromptInputTokens: o.PromptInputTokens, PromptOutputBudget: o.PromptOutputBudget,
+		PromptContextWindow: o.PromptContextWindow, Timestamp: time.Now(),
+	}
+	out.Rejected = append(out.Rejected, o.Rejected...)
+	for _, suggestion := range o.Suggestions {
+		decision := Decision{
+			Symbol: suggestion.Symbol, Action: suggestion.Action,
+			Confidence: suggestion.Confidence, Reasoning: suggestion.Reasoning,
+		}
+		if suggestion.Direction != "" {
+			decision.Reasoning = "direction=" + suggestion.Direction + "; " + decision.Reasoning
+		}
+		out.Decisions = append(out.Decisions, decision)
+	}
+	return out
+}
+
+// ParseGridSuggestions extracts high-level suggestions from model content. It
+// rejects direct order actions and execution fields per suggestion, retaining
+// an explicit rejection record instead of silently accepting or ordering them.
+func ParseGridSuggestions(response string, config *store.GridStrategyConfig) ([]GridSuggestion, []RejectedDecision, error) {
+	if config == nil || strings.TrimSpace(config.Symbol) == "" {
+		return nil, nil, fmt.Errorf("grid configuration symbol is unavailable")
+	}
+	jsonStr := extractJSONArray(response)
+	if jsonStr == "" {
+		return nil, nil, fmt.Errorf("no JSON array found in grid suggestion response")
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal([]byte(jsonStr), &rawItems); err != nil {
+		return nil, nil, fmt.Errorf("failed to parse grid suggestion JSON: %w", err)
+	}
+	allowedFields := map[string]bool{
+		"symbol": true, "action": true, "direction": true,
+		"confidence": true, "reasoning": true,
+	}
+	configuredSymbol := market.Normalize(config.Symbol)
+	var accepted []GridSuggestion
+	var rejected []RejectedDecision
+	for i, raw := range rawItems {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			rejected = append(rejected, RejectedDecision{
+				Index: i, Action: "invalid_json", Reason: "suggestion must be a JSON object",
+			})
+			continue
+		}
+		var suggestion GridSuggestion
+		if err := json.Unmarshal(raw, &suggestion); err != nil {
+			rejected = append(rejected, RejectedDecision{
+				Index: i, Action: "invalid_json", Reason: err.Error(),
+			})
+			continue
+		}
+		suggestion.Symbol = strings.TrimSpace(suggestion.Symbol)
+		suggestion.Action = strings.ToLower(strings.TrimSpace(suggestion.Action))
+		suggestion.Direction = strings.ToLower(strings.TrimSpace(suggestion.Direction))
+		suggestion.Reasoning = strings.TrimSpace(suggestion.Reasoning)
+		if suggestion.Action == "hold" {
+			suggestion.Action = GridActionWait
+		}
+		reject := func(reason string) {
+			rejected = append(rejected, RejectedDecision{
+				Index: i, Symbol: suggestion.Symbol, Action: suggestion.Action, Reason: reason,
+			})
+		}
+		if len(accepted) >= maxGridSuggestionsPerRound {
+			reject(fmt.Sprintf("too many grid suggestions; maximum is %d", maxGridSuggestionsPerRound))
+			continue
+		}
+		if market.Normalize(suggestion.Symbol) != configuredSymbol {
+			reject(fmt.Sprintf("suggestion symbol %q is outside configured symbol %s", suggestion.Symbol, config.Symbol))
+			continue
+		}
+		switch suggestion.Action {
+		case GridActionWait, GridActionPause, GridActionResume, GridActionAdjust:
+			if suggestion.Direction != "" {
+				reject("direction is only valid for adjust_direction")
+				continue
+			}
+		case GridActionAdjustDirection:
+			switch suggestion.Direction {
+			case string(market.GridDirectionNeutral), string(market.GridDirectionLong),
+				string(market.GridDirectionShort), string(market.GridDirectionLongBias),
+				string(market.GridDirectionShortBias):
+			default:
+				reject(fmt.Sprintf("unsupported grid direction %q", suggestion.Direction))
+				continue
+			}
+		default:
+			reason := fmt.Sprintf("unsupported grid suggestion action %q", suggestion.Action)
+			switch suggestion.Action {
+			case "place_buy_limit", "place_sell_limit", "cancel_order", "cancel_all_orders",
+				"open_long", "open_short", "close_long", "close_short":
+				reason = fmt.Sprintf("model suggestion action %q cannot place, cancel, or close orders directly", suggestion.Action)
+			}
+			reject(reason)
+			continue
+		}
+		var extraFields []string
+		for field := range fields {
+			if !allowedFields[field] {
+				extraFields = append(extraFields, field)
+			}
+		}
+		if len(extraFields) > 0 {
+			reject("model-supplied execution fields are not accepted: " + strings.Join(extraFields, ", "))
+			continue
+		}
+		if suggestion.Confidence < 0 {
+			suggestion.Confidence = 0
+		}
+		if suggestion.Confidence > 100 {
+			suggestion.Confidence = 100
+		}
+		accepted = append(accepted, suggestion)
+	}
+	return accepted, rejected, nil
 }
 
 // ============================================================================
@@ -129,33 +596,28 @@ func buildGridSystemPromptZh(config *store.GridStrategyConfig) string {
 - **趋势市场** (暂停网格): 布林带宽度 > 4%%, EMA20/50 距离 > 2%%, 价格持续突破布林带
 - **高波动市场** (谨慎): ATR异常放大, 价格剧烈波动
 
-### 可执行的操作
-- place_buy_limit: 在指定价格下买入限价单
-- place_sell_limit: 在指定价格下卖出限价单
-- cancel_order: 取消指定订单
-- cancel_all_orders: 取消所有订单
-- pause_grid: 暂停网格交易（趋势市场时）
-- resume_grid: 恢复网格交易（震荡市场时）
-- adjust_grid: 调整网格边界
-- hold: 保持当前状态不操作
+### 允许的建议动作
+- wait: 本轮观望，不新增风险
+- pause_grid: 暂停网格并交由程序撤销本人未成交的增险挂单
+- resume_grid: 请求程序在现有配置和风险校验下恢复/布置网格格位
+- adjust_grid: 请求程序按配置范围重新布置网格格位
+- adjust_direction: 请求程序在启用方向调整时切换方向；direction 仅可为 neutral、long、short、long_bias、short_bias
+
+逐格价格、数量、合约精度、保证金、风险额度、委托、成交和保护全部由程序决定；你不得给出价格、数量、层级或订单，也不得直接下单、撤单或平仓。
 
 ## 输出格式
-输出JSON数组，每个决策包含:
-- symbol: 交易对
-- action: 操作类型
-- price: 价格（限价单用）
-- quantity: 数量
-- level_index: 网格层级索引
-- order_id: 订单ID（取消订单用）
+输出JSON数组，每项只包含:
+- symbol: 配置交易对
+- action: 上述允许动作之一
+- direction: 仅 adjust_direction 使用
 - confidence: 置信度 0-100
-- reasoning: 决策理由
+- reasoning: 建议理由
 
 示例:
 [
-  {"symbol": "BTCUSDT", "action": "place_buy_limit", "price": 94000, "quantity": 0.01, "level_index": 2, "confidence": 85, "reasoning": "第2层价格接近，下买单"},
-  {"symbol": "BTCUSDT", "action": "hold", "confidence": 90, "reasoning": "市场震荡，保持当前网格"}
+  {"symbol": "%s", "action": "wait", "confidence": 90, "reasoning": "市场震荡，等待更好的网格管理条件"}
 ]
-`, config.Symbol, config.Symbol, config.GridCount, config.TotalInvestment, config.Leverage, config.Distribution)
+`, config.Symbol, config.Symbol, config.GridCount, config.TotalInvestment, config.Leverage, config.Distribution, config.Symbol)
 }
 
 func buildGridSystemPromptEn(config *store.GridStrategyConfig) string {
@@ -181,33 +643,28 @@ You are an experienced grid trading expert managing a grid strategy for %s. Your
 - **Trending Market** (pause grid): Bollinger width > 4%%, EMA20/50 distance > 2%%, price breaking bands
 - **High Volatility** (caution): ATR spike, erratic price movement
 
-### Available Actions
-- place_buy_limit: Place buy limit order at specified price
-- place_sell_limit: Place sell limit order at specified price
-- cancel_order: Cancel specific order
-- cancel_all_orders: Cancel all orders
-- pause_grid: Pause grid trading (in trending market)
-- resume_grid: Resume grid trading (in ranging market)
-- adjust_grid: Adjust grid boundaries
-- hold: Maintain current state
+### Allowed Suggestions
+- wait: Do not add risk this round
+- pause_grid: Pause the grid; the program cancels only this grid's own unfilled risk-increasing orders
+- resume_grid: Ask the program to resume or lay out cells under the current configuration and validation
+- adjust_grid: Ask the program to re-layout cells using the configured bounds
+- adjust_direction: Ask the program to change direction when direction adjustment is enabled; direction must be neutral, long, short, long_bias, or short_bias
+
+Per-cell price, quantity, contract precision, margin, risk limits, orders, fills and protection are always decided by the program. Do not provide price, quantity, level or order fields and never place, cancel or close directly.
 
 ## Output Format
-Output JSON array, each decision contains:
-- symbol: Trading pair
-- action: Action type
-- price: Price (for limit orders)
-- quantity: Quantity
-- level_index: Grid level index
-- order_id: Order ID (for cancel)
-- confidence: Confidence 0-100
-- reasoning: Decision reason
+Output a JSON array, each item contains only:
+- symbol: configured trading pair
+- action: one of the allowed suggestions
+- direction: only for adjust_direction
+- confidence: 0-100
+- reasoning: suggestion reason
 
 Example:
 [
-  {"symbol": "BTCUSDT", "action": "place_buy_limit", "price": 94000, "quantity": 0.01, "level_index": 2, "confidence": 85, "reasoning": "Level 2 price approaching, place buy order"},
-  {"symbol": "BTCUSDT", "action": "hold", "confidence": 90, "reasoning": "Market ranging, maintain current grid"}
+  {"symbol": "%s", "action": "wait", "confidence": 90, "reasoning": "Market is ranging; wait for a cleaner grid-management condition"}
 ]
-`, config.Symbol, config.Symbol, config.GridCount, config.TotalInvestment, config.Leverage, config.Distribution)
+`, config.Symbol, config.Symbol, config.GridCount, config.TotalInvestment, config.Leverage, config.Distribution, config.Symbol)
 }
 
 // BuildGridUserPrompt builds the user prompt with current grid context
@@ -331,8 +788,8 @@ func buildGridUserPromptZh(ctx *GridContext) string {
 		sb.WriteString(ctx.MarketReference.Text)
 	}
 
-	sb.WriteString("## 请分析以上数据，做出网格交易决策\n")
-	sb.WriteString("输出JSON数组格式的决策列表。\n")
+	sb.WriteString("## 请分析以上数据，给出受限的网格管理建议\n")
+	sb.WriteString("只输出允许动作的 JSON 数组，不要填写价量或订单字段。\n")
 
 	return sb.String()
 }
@@ -450,87 +907,10 @@ func buildGridUserPromptEn(ctx *GridContext) string {
 		sb.WriteString(ctx.MarketReference.Text)
 	}
 
-	sb.WriteString("## Please analyze the data above and make grid trading decisions\n")
-	sb.WriteString("Output a JSON array of decisions.\n")
+	sb.WriteString("## Please analyze the data above and return bounded grid management suggestions\n")
+	sb.WriteString("Output only a JSON array of allowed actions with no price, quantity, level or order fields.\n")
 
 	return sb.String()
-}
-
-// ============================================================================
-// Grid Decision Functions
-// ============================================================================
-
-// GetGridDecisions gets AI decisions for grid trading
-func GetGridDecisions(ctx *GridContext, mcpClient mcp.AIClient, config *store.GridStrategyConfig, lang string) (*FullDecision, error) {
-	startTime := time.Now()
-
-	// Build prompts
-	systemPrompt := BuildGridSystemPrompt(config, lang)
-	userPrompt := BuildGridUserPrompt(ctx, lang)
-
-	logger.Infof("🤖 [Grid] Calling AI for grid decisions...")
-
-	// Call AI
-	response, err := mcpClient.CallWithMessages(systemPrompt, userPrompt)
-	if err != nil {
-		return nil, fmt.Errorf("AI call failed: %w", err)
-	}
-
-	// Parse decisions from response
-	decisions, err := parseGridDecisions(response, ctx.Symbol)
-	if err != nil {
-		logger.Warnf("Failed to parse grid decisions: %v", err)
-		// Return hold decision as fallback
-		decisions = []Decision{{
-			Symbol:     ctx.Symbol,
-			Action:     "hold",
-			Confidence: 50,
-			Reasoning:  "Failed to parse AI response, holding current state",
-		}}
-	}
-
-	duration := time.Since(startTime).Milliseconds()
-	logger.Infof("⏱️ [Grid] AI call duration: %d ms, decisions: %d", duration, len(decisions))
-
-	// Extract chain of thought from response
-	cotTrace := extractCoTTrace(response)
-
-	return &FullDecision{
-		SystemPrompt:        systemPrompt,
-		UserPrompt:          userPrompt,
-		CoTTrace:            cotTrace,
-		Decisions:           decisions,
-		RawResponse:         response,
-		AIRequestDurationMs: duration,
-		Timestamp:           time.Now(),
-	}, nil
-}
-
-// parseGridDecisions parses AI response into grid decisions
-func parseGridDecisions(response string, symbol string) ([]Decision, error) {
-	// Try to find JSON array in response
-	jsonStr := extractJSONArray(response)
-	if jsonStr == "" {
-		return nil, fmt.Errorf("no JSON array found in response")
-	}
-
-	var decisions []Decision
-	if err := json.Unmarshal([]byte(jsonStr), &decisions); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON: %w", err)
-	}
-
-	// Validate and set default symbol
-	for i := range decisions {
-		if decisions[i].Symbol == "" {
-			decisions[i].Symbol = symbol
-		}
-		// Validate action
-		if !isValidGridAction(decisions[i].Action) {
-			logger.Warnf("Invalid grid action: %s", decisions[i].Action)
-		}
-	}
-
-	return decisions, nil
 }
 
 // extractJSONArray extracts JSON array from AI response
@@ -548,26 +928,6 @@ func extractJSONArray(response string) string {
 	}
 
 	return ""
-}
-
-// isValidGridAction checks if action is a valid grid action
-func isValidGridAction(action string) bool {
-	validActions := map[string]bool{
-		"place_buy_limit":   true,
-		"place_sell_limit":  true,
-		"cancel_order":      true,
-		"cancel_all_orders": true,
-		"pause_grid":        true,
-		"resume_grid":       true,
-		"adjust_grid":       true,
-		"hold":              true,
-		// Also support standard actions for compatibility
-		"open_long":   true,
-		"open_short":  true,
-		"close_long":  true,
-		"close_short": true,
-	}
-	return validActions[action]
 }
 
 // ============================================================================

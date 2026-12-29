@@ -733,15 +733,24 @@ func gridAuditAfterFailedCall(t *testing.T, client mcp.AIClient) (*store.MarketR
 	at.mcpClient = client
 	summary := at.gridMarketReferenceSummary(context.Background(), traderBoards, "BTCUSDT", "en")
 	require.NotNil(t, summary)
-	gridCtx := &kernel.GridContext{Symbol: "BTCUSDT", MarketReference: summary}
-	_, callErr := kernel.GetGridDecisions(gridCtx, client, &store.GridStrategyConfig{Symbol: "BTCUSDT"}, "en")
-	require.Error(t, callErr)
-	at.saveGridDecisionRecord(gridCtx, nil, callErr)
+	gridCtx := &kernel.GridContext{
+		Symbol: "BTCUSDT", CurrentTime: time.Now().UTC().Format(time.RFC3339),
+		MarketReference: summary,
+	}
+	cfg := &store.GridStrategyConfig{Symbol: "BTCUSDT"}
+	request, err := kernel.BuildGridHarnessRequest(
+		gridCtx, client, cfg, "en", kernel.DefaultHarnessBudget(), time.Now().Add(time.Minute),
+	)
+	require.NoError(t, err)
+	result, loopErr := kernel.RunGridHarnessLoop(context.Background(), request, client, kernel.InProcessDecisionLoop())
+	outcome := kernel.ConsumeGridHarnessResult(request, result, loopErr, cfg)
+	require.NotNil(t, outcome.Error)
+	at.saveGridDecisionRecord(gridCtx, outcome.FullDecision(), outcome.Error)
 	records, err := st.Decision().GetLatestRecords(at.id, 5)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 	require.NotNil(t, records[0].MarketReference)
-	return records[0].MarketReference, callErr
+	return records[0].MarketReference, outcome.Error
 }
 
 // AC-10 (grid): a failure before the request is written is not_sent. The

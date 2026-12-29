@@ -1928,6 +1928,18 @@ func (at *AutoTrader) pauseGrid(reason string) error {
 // resumeGrid resumes grid trading
 func (at *AutoTrader) resumeGrid() error {
 	gridConfig := at.config.StrategyConfig.GridConfig
+	at.gridState.mu.RLock()
+	riskPaused := at.gridState.RiskPaused
+	riskReason := at.gridState.RiskPauseReason
+	protectionBlocked := at.gridState.ProtectionBlocked
+	protectionReason := at.gridState.ProtectionReason
+	at.gridState.mu.RUnlock()
+	if riskPaused {
+		return fmt.Errorf("grid risk pause cannot be cleared by resume: %s", riskReason)
+	}
+	if protectionBlocked {
+		return fmt.Errorf("%w: %s", errGridProtectionGap, protectionReason)
+	}
 	if _, err := at.trader.GetOpenOrders(gridConfig.Symbol); err != nil {
 		return fmt.Errorf("grid old open orders are unreadable before resume: %w", err)
 	}

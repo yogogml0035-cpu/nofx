@@ -126,6 +126,18 @@ func TestGateProxyRecordsSignedReads(t *testing.T) {
 	require.NotContains(t, got.Accepts[0].KeyFP, "test-gate-key")
 }
 
+func TestGridCandlesticksAreAscendingAndCenteredForGridBounds(t *testing.T) {
+	f := newTestFake(t)
+	rec := do(f, "GET", "/api/v4/futures/usdt/candlesticks?contract=BTC_USDT&interval=5m&limit=3", "", nil)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rows))
+	require.Len(t, rows, 3)
+	require.Less(t, rows[0]["t"].(float64), rows[1]["t"].(float64))
+	require.Less(t, rows[1]["t"].(float64), rows[2]["t"].(float64))
+	require.Equal(t, "/api/v4/futures/usdt/candlesticks", counts(t, f).Accepts[0].Path)
+}
+
 func TestInjectedStatusAndReset(t *testing.T) {
 	f := newTestFake(t)
 	rec := do(f, "POST", "/admin/status", `{"code":503,"times":1}`, nil)

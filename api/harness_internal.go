@@ -233,6 +233,8 @@ func (h *HarnessInternalHandler) HandleToolExecute(c *gin.Context) {
 	var result harness.ToolResult
 	if task.Role == harness.RoleTrader {
 		result, err = trader.ExecuteHarnessTool(c.Request.Context(), req)
+	} else if task.Role == harness.RoleGrid {
+		result, err = trader.ExecuteGridHarnessTool(c.Request.Context(), req)
 	} else if h.cfg.Tools == nil {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "tool executor not configured"})
 		return
@@ -284,6 +286,8 @@ func (h *HarnessInternalHandler) HandleCredentialIssue(c *gin.Context) {
 	var cred harness.Credential
 	if task.Role == harness.RoleTrader {
 		cred, err = trader.IssueHarnessCredential(c.Request.Context(), req)
+	} else if task.Role == harness.RoleGrid {
+		cred, err = trader.IssueGridHarnessCredential(c.Request.Context(), req)
 	} else if h.cfg.Credentials == nil {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "credential issuer not configured"})
 		return

@@ -70,6 +70,9 @@ type traderHarnessTaskStore struct{}
 func (s *traderHarnessTaskStore) GetTask(_ context.Context, taskID string) (HarnessTaskRecord, error) {
 	id, err := trader.GetHarnessTask(taskID)
 	if err != nil {
+		id, err = trader.GetGridHarnessTask(taskID)
+	}
+	if err != nil {
 		return HarnessTaskRecord{}, err
 	}
 	return HarnessTaskRecord{
@@ -98,7 +101,7 @@ func (s *roleHarnessTaskStore) GetTask(ctx context.Context, taskID string) (Harn
 }
 
 func (s *roleHarnessTaskStore) PutTask(ctx context.Context, rec HarnessTaskRecord) error {
-	if rec.Role == harness.RoleTrader {
+	if rec.Role == harness.RoleTrader || rec.Role == harness.RoleGrid {
 		return s.trader.PutTask(ctx, rec)
 	}
 	return s.assistant.PutTask(ctx, rec)
