@@ -393,9 +393,23 @@ func resetPostgresStrategyStore(t *testing.T) *Store {
 }
 
 func TestStrategyV2MigrationPostgres(t *testing.T) {
-	if _, ok := postgresTestConfig(); !ok {
+	baseCfg, ok := postgresTestConfig()
+	if !ok {
 		t.Skip("NOFX_TEST_PG_HOST not set; PostgreSQL migration test skipped")
 	}
+	isoDB := baseCfg.DBName + "_stratv2"
+	adminGDB, err := InitGormWithConfig(baseCfg)
+	require.NoError(t, err)
+	admin, err := NewFromGorm(adminGDB)
+	require.NoError(t, err)
+	require.NoError(t, admin.GormDB().Exec(`DROP DATABASE IF EXISTS `+isoDB).Error)
+	require.NoError(t, admin.GormDB().Exec(`CREATE DATABASE `+isoDB).Error)
+	t.Cleanup(func() {
+		_, _ = admin.GormDB().Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = ? AND pid <> pg_backend_pid()`, isoDB).Rows()
+		_ = admin.GormDB().Exec(`DROP DATABASE IF EXISTS ` + isoDB).Error
+		_ = admin.Close()
+	})
+	t.Setenv("NOFX_TEST_PG_DB", isoDB)
 
 	t.Run("old to new with second connection verification", func(t *testing.T) {
 		st := resetPostgresStrategyStore(t)

@@ -1903,13 +1903,21 @@ func equalStringSets(left, right []string) bool {
 }
 
 // RestoreStrategyConfigBackup restores the raw configs saved by a migration and
-// clears its completion marker so the next startup converts them again.
+// clears its completion marker so the next startup converts them again. It
+// refuses to run once any new-writer table contains rows (forward repair only).
 func RestoreStrategyConfigBackup(db *gorm.DB, migrationID string) (int64, error) {
+	safety, err := CheckRollbackSafety(db)
+	if err != nil {
+		return 0, err
+	}
+	if !safety.SafeToRollback {
+		return 0, fmt.Errorf("%w: %v", ErrForwardRepairRequired, safety.NewWrites)
+	}
 	var rows []strategyConfigBackup
 	if err := db.Where("migration_id = ?", migrationID).Find(&rows).Error; err != nil {
 		return 0, err
 	}
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		for _, row := range rows {
 			if err := tx.Model(&Strategy{}).Where("id = ?", row.StrategyID).UpdateColumn("config", row.Config).Error; err != nil {
 				return err
