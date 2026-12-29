@@ -745,6 +745,11 @@ func (at *AutoTrader) RunGridCycle() error {
 	outcome.MarketReference.CycleKey = outcome.HarnessSummary.CycleKey
 
 	var applyErr error
+	if at.gridState != nil {
+		at.gridState.mu.Lock()
+		at.gridState.LastRound = nil
+		at.gridState.mu.Unlock()
+	}
 	if outcome.BudgetStopReason == "" && loopErr == nil {
 		for i, suggestion := range outcome.Suggestions {
 			currentDigest, digestErr := at.gridObjectDigest()

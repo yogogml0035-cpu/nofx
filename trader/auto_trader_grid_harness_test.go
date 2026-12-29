@@ -275,6 +275,63 @@ func TestRunGridCycleSubmitsOneGridTaskPerRunCycle(t *testing.T) {
 	assert.NotEmpty(t, input.Evidence)
 }
 
+func TestGridHarnessTaskBindingRoutesReadOnlyToolsAndCredential(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	at.mcpClient = mcp.NewClient(
+		mcp.WithProvider(mcp.ProviderOpenAI), mcp.WithModel("grid-model"),
+		mcp.WithAPIKey("sk-grid-test"), mcp.WithBaseURL("https://model.invalid/v1"),
+	)
+	taskID := harness.GridTaskID("grid-1", 7, 1)
+	registerGridHarnessBinding(taskID, &gridHarnessBinding{
+		at: at, objectDigest: mustGridObjectDigest(t, at),
+		deadline: time.Now().Add(time.Minute), budget: harness.RoleGridBudget(),
+		executeTool: func(_ context.Context, _ int, call mcp.ToolCall) (string, harness.ToolTrace) {
+			return `{"key":"gainers","status":"ok"}`, harness.ToolTrace{ToolCallID: call.ID, ToolName: call.Function.Name}
+		},
+	})
+	t.Cleanup(func() { removeGridHarnessBinding(taskID) })
+
+	identity, err := GetGridHarnessTask(taskID)
+	require.NoError(t, err)
+	assert.Equal(t, harness.RoleGrid, identity.Role)
+	assert.Equal(t, gridHarnessChannel, identity.Channel)
+	assert.Equal(t, "user-grid", identity.UserID)
+	assert.False(t, identity.CancelRequested)
+
+	result, err := ExecuteGridHarnessTool(context.Background(), harness.ToolRequest{
+		TaskID: taskID, Attempt: 1, CallID: "call-1", Name: "get_market_reference",
+		Params: json.RawMessage(`{"key":"gainers"}`),
+	})
+	require.NoError(t, err)
+	assert.True(t, result.OK)
+	assert.JSONEq(t, `{"key":"gainers","status":"ok"}`, string(result.Payload))
+
+	cred, err := IssueGridHarnessCredential(context.Background(), harness.CredentialRequest{
+		TaskID: taskID, Attempt: 1,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "sk-grid-test", cred.APIKey)
+
+	at.gridState.Levels[0].Price = 101
+	identity, err = GetGridHarnessTask(taskID)
+	require.NoError(t, err)
+	assert.True(t, identity.CancelRequested, "changed grid state invalidates the binding")
+	_, err = ExecuteGridHarnessTool(context.Background(), harness.ToolRequest{
+		TaskID: taskID, Attempt: 1, CallID: "call-2", Name: "get_market_reference",
+		Params: json.RawMessage(`{"key":"gainers"}`),
+	})
+	require.Error(t, err)
+}
+
+func mustGridObjectDigest(t *testing.T, at *AutoTrader) string {
+	t.Helper()
+	digest, err := at.gridObjectDigest()
+	require.NoError(t, err)
+	return digest
+}
+
 func TestRunGridCycleSerializesConcurrentSameTraderCycles(t *testing.T) {
 	isolateGridCycle(t)
 	stub := newGridExecutionStub(t)
@@ -796,4 +853,21 @@ func TestRunGridCycleBudgetExhaustionStopsBeforeOrders(t *testing.T) {
 	assert.Contains(t, records[0].ErrorMessage, "max_rounds")
 	require.NotNil(t, records[0].HarnessSummary)
 	assert.Equal(t, "max_rounds", records[0].HarnessSummary.BudgetStopReason)
+}
+
+func TestRunGridCycleRejectsModelOrderSuggestionWithoutProgramWrite(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	fake.finalText = `[{"symbol":"DOGEUSDT","action":"place_buy_limit"}]`
+	at.harnessClient = fake
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Empty(t, stub.placeRequests, "a model suggestion cannot directly create a limit order")
+	records, err := st.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.False(t, records[0].Success)
+	assert.Contains(t, records[0].ErrorMessage, "cannot place")
 }

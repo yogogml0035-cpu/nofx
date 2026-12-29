@@ -277,6 +277,8 @@ func BuildGridHarnessRequest(
 // later tool step without collecting a new model prompt.
 func GridReadOnlyToolRegistry(ctx *GridContext, config *store.GridStrategyConfig) *ReadOnlyToolRegistry {
 	toolCtx := &Context{}
+	var marketReference *MarketReferenceSnapshot
+	principal := 0.0
 	if ctx != nil {
 		toolCtx.CurrentTime = ctx.CurrentTime
 		toolCtx.Account = AccountInfo{
@@ -297,10 +299,12 @@ func GridReadOnlyToolRegistry(ctx *GridContext, config *store.GridStrategyConfig
 			}}
 			toolCtx.Account.PositionCount = 1
 		}
+		marketReference = ctx.MarketReferenceSnapshot
+		principal = ctx.TotalEquity
 	}
 	return NewReadOnlyToolRegistry(ReadOnlyToolDeps{
-		Context: toolCtx, MarketReference: ctx.MarketReferenceSnapshot,
-		Principal: ctx.TotalEquity,
+		Context: toolCtx, MarketReference: marketReference,
+		Principal: principal,
 	})
 }
 

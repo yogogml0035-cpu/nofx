@@ -154,6 +154,10 @@ func (at *AutoTrader) gridObjectDigest() (string, error) {
 	}
 	gridID := at.currentGridID()
 	at.gridState.mu.RLock()
+	if at.gridState.Config == nil {
+		at.gridState.mu.RUnlock()
+		return "", errors.New("grid state configuration is unavailable")
+	}
 	cfg := *at.gridState.Config
 	upper, lower, spacing := at.gridState.UpperPrice, at.gridState.LowerPrice, at.gridState.GridSpacing
 	paused, riskPaused, riskReason := at.gridState.IsPaused, at.gridState.RiskPaused, at.gridState.RiskPauseReason
@@ -301,7 +305,7 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 		if started.IsZero() {
 			started = time.Now().Add(-cfg.Budget.WallTimeout)
 		}
-		return l.readResult(ctx, existing, input, cfg, existing.Deadline, started)
+		return l.readResult(ctx, existing, input, existing.Deadline, started)
 	}
 	if !errors.Is(err, harness.ErrTaskNotFound) {
 		return harness.LoopResult{}, err
@@ -360,14 +364,13 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 		budget = acc.Task.Budget
 		binding.budget = budget
 	}
-	return l.readResult(ctx, acc.Task, input, cfg, deadline, time.Now())
+	return l.readResult(ctx, acc.Task, input, deadline, time.Now())
 }
 
 func (l *gridDecisionLoop) readResult(
 	ctx context.Context,
 	task harness.Task,
 	input harness.GridTaskInput,
-	cfg harness.LoopConfig,
 	deadline time.Time,
 	started time.Time,
 ) (harness.LoopResult, error) {
@@ -379,6 +382,7 @@ func (l *gridDecisionLoop) readResult(
 	var state, reason, content string
 	var tokens, toolCalls int
 	var trace []harness.ToolTrace
+	var rounds []harness.RoundRecord
 	for {
 		events, err := l.client.FetchEvents(ctx, taskID, 1, after)
 		if err != nil {
@@ -398,10 +402,29 @@ func (l *gridDecisionLoop) readResult(
 				state, reason, content = payload.State, payload.Reason, payload.Content
 			case "usage":
 				var payload struct {
-					TotalTokens int `json:"total_tokens"`
+					PromptTokens     int    `json:"prompt_tokens"`
+					CompletionTokens int    `json:"completion_tokens"`
+					TotalTokens      int    `json:"total_tokens"`
+					ReasoningTokens  int    `json:"reasoning_tokens"`
+					CachedTokens     int    `json:"cached_tokens"`
+					RequestID        string `json:"request_id"`
+					FinishReason     string `json:"finish_reason"`
 				}
 				_ = json.Unmarshal(event.Payload, &payload)
 				tokens += payload.TotalTokens
+				rounds = append(rounds, harness.RoundRecord{
+					Round: len(rounds) + 1, StartedAt: event.CreatedAt,
+					Duration: event.CreatedAt.Sub(started),
+					Resp: &mcp.LLMResponse{
+						RequestID: payload.RequestID, FinishReason: payload.FinishReason,
+						Usage: &mcp.UsageDetail{
+							Present:      payload.TotalTokens > 0 || payload.PromptTokens > 0 || payload.CompletionTokens > 0,
+							PromptTokens: payload.PromptTokens, CompletionTokens: payload.CompletionTokens,
+							TotalTokens: payload.TotalTokens, ReasoningTokens: payload.ReasoningTokens,
+							CachedTokens: payload.CachedTokens,
+						},
+					},
+				})
 			case harness.EventToolResult:
 				var payload struct {
 					CallID     string `json:"call_id"`
@@ -445,7 +468,7 @@ func (l *gridDecisionLoop) readResult(
 	}
 	result := harness.LoopResult{
 		Messages: input.Messages, FinalContent: content, LastRawContent: content,
-		ToolCalls: toolCalls, Trace: trace, Tokens: tokens, TaskID: taskID,
+		Rounds: rounds, ToolCalls: toolCalls, Trace: trace, Tokens: tokens, TaskID: taskID,
 		CycleKey: input.CycleKey, ConnectionID: task.ConnectionID,
 		UpstreamAccepts: task.UpstreamAccepts, TaskDeadline: deadline,
 		TaskCompletedAt: task.TerminalCommitted, OfflineSeq: terminalSeq,
@@ -463,6 +486,14 @@ func (l *gridDecisionLoop) readResult(
 		if result.Tokens == 0 {
 			result.Tokens = latest.TokensUsed
 		}
+		if len(result.Rounds) == 0 && latest.RoundsUsed > 0 {
+			result.Rounds = append(result.Rounds, harness.RoundRecord{
+				Round: latest.RoundsUsed, StartedAt: started, Duration: time.Since(started),
+				Resp: &mcp.LLMResponse{Content: content, Usage: &mcp.UsageDetail{
+					Present: latest.TokensUsed > 0, TotalTokens: latest.TokensUsed,
+				}},
+			})
+		}
 	}
 	switch harness.TaskStatus(state) {
 	case harness.TaskCompleted:
@@ -478,12 +509,6 @@ func (l *gridDecisionLoop) readResult(
 		}
 	default:
 		result.CallErr = fmt.Errorf("harness grid task %s ended without a terminal state", taskID)
-	}
-	if cfg.OnRound != nil {
-		for i := 0; i <= max(0, toolCalls); i++ {
-			// no-op: retained for parity with the normal loop contract
-			_ = i
-		}
 	}
 	return result, nil
 }
