@@ -105,13 +105,13 @@ function ConflictCard({
         {conflict.candidates.map((candidate) => (
           <label
             key={candidate.trader_id}
-            className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+            className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
               choice === candidate.trader_id
                 ? 'border-[#295be8] bg-[#edf2ff]'
                 : 'border-[var(--line)] hover:bg-[#f8faff]'
             }`}
           >
-            <span className="flex items-center gap-2">
+            <span className="flex min-w-0 flex-wrap items-center gap-2">
               <input
                 type="radio"
                 name={`recovery-${conflict.account_key}`}
@@ -258,7 +258,9 @@ export function WorkspaceRecoveryPanel({
                 <span className="font-mono text-[10px] text-nofx-text-muted">
                   {item.phase}
                 </span>
-                <span className="text-nofx-text-muted">{item.reason}</span>
+                {item.reason && item.reason !== item.phase && (
+                  <span className="text-nofx-text-muted">{item.reason}</span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {item.impact && (

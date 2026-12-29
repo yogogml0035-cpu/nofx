@@ -375,7 +375,7 @@ export function WorkspaceOverviewView({
       <div className="grid grid-cols-2 gap-3 @[760px]:grid-cols-4">
         <div className="nofx-workspace-card relative overflow-hidden">
           <Wallet className="absolute right-3.5 top-3.5 h-6 w-6 text-[#dce4f2]" />
-          <div className="text-xs font-medium text-nofx-text-muted">
+          <div className="pr-7 text-xs font-medium text-nofx-text-muted">
             {t('totalEquity', language)}
           </div>
           {equityAvailable ? (
@@ -397,7 +397,7 @@ export function WorkspaceOverviewView({
 
         <div className="nofx-workspace-card relative overflow-hidden">
           <TrendingUp className="absolute right-3.5 top-3.5 h-6 w-6 text-[#dce4f2]" />
-          <div className="text-xs font-medium text-nofx-text-muted">
+          <div className="pr-7 text-xs font-medium text-nofx-text-muted">
             {t('workspace.overview.periodPnlCard', language)}
           </div>
           {periodNetText !== null ? (
@@ -421,7 +421,7 @@ export function WorkspaceOverviewView({
 
         <div className="nofx-workspace-card relative overflow-hidden">
           <BarChart3 className="absolute right-3.5 top-3.5 h-6 w-6 text-[#dce4f2]" />
-          <div className="text-xs font-medium text-nofx-text-muted">
+          <div className="pr-7 text-xs font-medium text-nofx-text-muted">
             {t('workspace.overview.actualPositionsCard', language)}
           </div>
           <div className="mt-2 font-mono text-xl font-semibold text-nofx-text-main">
@@ -447,7 +447,7 @@ export function WorkspaceOverviewView({
               summary.alert_count > 0 ? 'text-nofx-danger/35' : 'text-[#dce4f2]'
             }`}
           />
-          <div className="text-xs font-medium text-nofx-text-muted">
+          <div className="pr-7 text-xs font-medium text-nofx-text-muted">
             {t('workspace.overview.needsAttentionCard', language)}
           </div>
           <div
@@ -572,7 +572,7 @@ export function WorkspaceOverviewView({
                         </div>
                       </div>
                     </td>
-                    <td className="py-2.5 pr-3 align-top">
+                    <td className="py-2.5 pr-3 align-middle">
                       <div className="flex flex-col items-start gap-0.5">
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${statusMeta.badgeClass}`}
@@ -672,7 +672,7 @@ export function WorkspaceOverviewView({
                     <td className="py-2.5 pr-3 text-right font-mono whitespace-nowrap text-nofx-text-main">
                       {trader.position_count}
                     </td>
-                    <td className="py-2.5 text-right align-top">
+                    <td className="py-2.5 text-right align-middle">
                       {renderTraderRiskCell(trader, language)}
                     </td>
                   </tr>
