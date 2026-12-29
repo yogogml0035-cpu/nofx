@@ -1481,7 +1481,8 @@ func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int)
 		ms      int64
 		value   *big.Rat
 	}
-	refs := []pointRef{}
+	bySegment := make([][]pointRef, len(segments))
+	refs := make([]pointRef, 0)
 	for si := range segments {
 		for pi := range segments[si].Points {
 			raw := segments[si].Points[pi].Timestamp
@@ -1490,8 +1491,16 @@ func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int)
 				continue
 			}
 			value, _ := workspaceParsedRat(segments[si].Points[pi].Net)
-			refs = append(refs, pointRef{segment: si, point: pi, ms: t.UTC().UnixMilli(), value: value})
+			ref := pointRef{segment: si, point: pi, ms: t.UTC().UnixMilli(), value: value}
+			bySegment[si] = append(bySegment[si], ref)
+			refs = append(refs, ref)
 		}
+		sort.SliceStable(bySegment[si], func(i, j int) bool {
+			if bySegment[si][i].ms != bySegment[si][j].ms {
+				return bySegment[si][i].ms < bySegment[si][j].ms
+			}
+			return bySegment[si][i].point < bySegment[si][j].point
+		})
 	}
 	if len(refs) <= limit {
 		return segments
@@ -1505,155 +1514,137 @@ func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int)
 		}
 		return refs[i].point < refs[j].point
 	})
-	selected := map[[2]int]bool{}
-	add := func(ref pointRef) {
-		if len(selected) >= limit {
-			return
+
+	nonEmptySegments := 0
+	for si := range bySegment {
+		if len(bySegment[si]) > 0 {
+			nonEmptySegments++
 		}
-		selected[[2]int{ref.segment, ref.point}] = true
 	}
-	add(refs[0])
-	add(refs[len(refs)-1])
+	quota := make([]int, len(segments))
+	if nonEmptySegments >= limit {
+		// More than 501 source segments cannot each retain a point under a
+		// 501-point cap. Spread the cap across the ordered source segments.
+		next := 0
+		for si := range bySegment {
+			if len(bySegment[si]) == 0 || next >= limit {
+				continue
+			}
+			position := nonEmptySegments
+			if nonEmptySegments > 0 {
+				position = next * nonEmptySegments / limit
+			}
+			if position >= next {
+				quota[si] = 1
+				next++
+			}
+		}
+	} else {
+		for si := range bySegment {
+			if len(bySegment[si]) > 0 {
+				quota[si] = 1
+			}
+		}
+		remaining := limit - nonEmptySegments
+		for remaining > 0 {
+			best, bestScore := -1, -1.0
+			for si := range bySegment {
+				if len(bySegment[si]) == 0 || quota[si] >= len(bySegment[si]) {
+					continue
+				}
+				score := float64(len(bySegment[si])) / float64(quota[si]+1)
+				if score > bestScore {
+					best, bestScore = si, score
+				}
+			}
+			if best < 0 {
+				break
+			}
+			quota[best]++
+			remaining--
+		}
+	}
+
+	globalFirst, globalLast := refs[0], refs[len(refs)-1]
 	minRef, maxRef := refs[0], refs[0]
 	for _, ref := range refs[1:] {
-		if ref.value != nil && (minRef.value == nil || ref.value.Cmp(minRef.value) < 0) {
+		if ref.value.Cmp(minRef.value) < 0 {
 			minRef = ref
 		}
-		if ref.value != nil && (maxRef.value == nil || ref.value.Cmp(maxRef.value) > 0) {
+		if ref.value.Cmp(maxRef.value) > 0 {
 			maxRef = ref
 		}
 	}
-	add(minRef)
-	add(maxRef)
-	for si := range segments {
-		points := segments[si].Points
-		if len(points) == 0 {
+
+	globalImportant := [][2]int{
+		{globalFirst.segment, globalFirst.point},
+		{globalLast.segment, globalLast.point},
+		{minRef.segment, minRef.point},
+		{maxRef.segment, maxRef.point},
+	}
+	selected := map[[2]int]bool{}
+	for si := range bySegment {
+		if quota[si] == 0 || len(bySegment[si]) == 0 {
 			continue
 		}
-		add(pointRef{segment: si, point: 0})
-		add(pointRef{segment: si, point: len(points) - 1})
-		segMin, segMax := -1, -1
-		for pi := range points {
-			value, _ := workspaceParsedRat(points[pi].Net)
-			if segMin == -1 || value.Cmp(workspaceParsedRatValue(points[segMin].Net)) < 0 {
-				segMin = pi
+		refsForSegment := bySegment[si]
+		priority := make([]int, 0, 8)
+		prioritySeen := map[int]bool{}
+		addPriority := func(point int) {
+			if point < 0 || point >= len(refsForSegment) || prioritySeen[point] {
+				return
 			}
-			if segMax == -1 || value.Cmp(workspaceParsedRatValue(points[segMax].Net)) > 0 {
-				segMax = pi
-			}
+			prioritySeen[point] = true
+			priority = append(priority, point)
 		}
-		if segMin >= 0 {
-			add(pointRef{segment: si, point: segMin})
-		}
-		if segMax >= 0 {
-			add(pointRef{segment: si, point: segMax})
-		}
-	}
-	if len(selected) < limit && len(refs) > 0 {
-		// Bucket each continuous segment by equal time and keep the first,
-		// last, peak and trough of every bucket. Mandatory global/segment
-		// extremes above are never evicted by the budget.
-		bySegment := make([][]pointRef, len(segments))
-		for _, ref := range refs {
-			bySegment[ref.segment] = append(bySegment[ref.segment], ref)
-		}
-		unselected := 0
-		for si := range bySegment {
-			for _, ref := range bySegment[si] {
-				if !selected[[2]int{ref.segment, ref.point}] {
-					unselected++
+		for _, important := range globalImportant {
+			if important[0] == si {
+				ref := pointRef{}
+				for _, candidate := range refsForSegment {
+					if candidate.point == important[1] {
+						ref = candidate
+						break
+					}
 				}
+				addPriority(ref.point)
 			}
 		}
-		remainingSegments := len(segments)
-		for si := range bySegment {
-			remainingSegments--
-			if len(selected) >= limit || unselected == 0 {
+		addPriority(refsForSegment[0].point)
+		addPriority(refsForSegment[len(refsForSegment)-1].point)
+		segMin, segMax := refsForSegment[0], refsForSegment[0]
+		for _, ref := range refsForSegment[1:] {
+			if ref.value.Cmp(segMin.value) < 0 {
+				segMin = ref
+			}
+			if ref.value.Cmp(segMax.value) > 0 {
+				segMax = ref
+			}
+		}
+		addPriority(segMin.point)
+		addPriority(segMax.point)
+
+		chosen := 0
+		for _, point := range priority {
+			if chosen >= quota[si] {
 				break
 			}
-			segRefs := bySegment[si]
-			segUnselected := 0
-			for _, ref := range segRefs {
-				if !selected[[2]int{ref.segment, ref.point}] {
-					segUnselected++
-				}
-			}
-			if segUnselected == 0 {
-				continue
-			}
-			capacity := limit - len(selected)
-			share := capacity * segUnselected / unselected
-			if share < 1 {
-				share = 1
-			}
-			if share > capacity {
-				share = capacity
-			}
-			bucketCount := share / 4
-			if bucketCount < 1 {
-				bucketCount = 1
-			}
-			minMs, maxMs := segRefs[0].ms, segRefs[len(segRefs)-1].ms
-			span := maxMs - minMs
-			if span < 0 {
-				span = 0
-			}
-			buckets := make([][]pointRef, bucketCount)
-			for _, ref := range segRefs {
-				idx := 0
-				if span > 0 {
-					idx = int((ref.ms - minMs) * int64(bucketCount) / span)
-					if idx >= bucketCount {
-						idx = bucketCount - 1
-					}
-				}
-				buckets[idx] = append(buckets[idx], ref)
-			}
-			target := len(selected) + share
-			for _, bucket := range buckets {
-				if len(selected) >= target || len(selected) >= limit || len(bucket) == 0 {
-					break
-				}
-				add(bucket[0])
-				add(bucket[len(bucket)-1])
-				bmin, bmax := bucket[0], bucket[0]
-				for _, ref := range bucket[1:] {
-					if ref.value.Cmp(bmin.value) < 0 {
-						bmin = ref
-					}
-					if ref.value.Cmp(bmax.value) > 0 {
-						bmax = ref
-					}
-				}
-				add(bmin)
-				add(bmax)
-			}
-			for _, ref := range segRefs {
-				if len(selected) >= target || len(selected) >= limit {
-					break
-				}
-				add(ref)
-			}
-			unselected -= segUnselected
-			if remainingSegments > 0 && unselected == 0 {
-				break
-			}
+			selected[[2]int{si, point}] = true
+			chosen++
 		}
-		if len(selected) < limit {
-			remaining := limit - len(selected)
-			step := float64(len(refs)-1) / float64(remaining)
-			for i := 0; i < remaining && len(selected) < limit; i++ {
-				idx := int(float64(i) * step)
-				if idx >= len(refs) {
-					idx = len(refs) - 1
+		if chosen < quota[si] {
+			remainingPoints := make([]int, 0, len(refsForSegment)-chosen)
+			for _, ref := range refsForSegment {
+				if !selected[[2]int{si, ref.point}] {
+					remainingPoints = append(remainingPoints, ref.point)
 				}
-				add(refs[idx])
 			}
-			for _, ref := range refs {
-				if len(selected) >= limit {
-					break
+			need := quota[si] - chosen
+			for i := 0; i < need && i < len(remainingPoints); i++ {
+				position := (2*i + 1) * len(remainingPoints) / (2 * need)
+				if position >= len(remainingPoints) {
+					position = len(remainingPoints) - 1
 				}
-				add(ref)
+				selected[[2]int{si, remainingPoints[position]}] = true
 			}
 		}
 	}
@@ -1670,11 +1661,6 @@ func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int)
 		out[si] = segment
 	}
 	return out
-}
-
-func workspaceParsedRatValue(raw string) *big.Rat {
-	value, _ := workspaceParsedRat(raw)
-	return value
 }
 
 func workspaceExclusivePrincipalReturn(
