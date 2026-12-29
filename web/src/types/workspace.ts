@@ -70,11 +70,9 @@ export interface WorkspaceTraderSummary {
   pending_review: boolean
   gaps: WorkspaceContributionGap[]
   return?: number
-  // Compatibility fields consumed by the pre-28 overview components. The
+  // Compatibility field consumed by the pre-28 overview components. The
   // contribution contract exposes net/known_subtotal/decimal strings above.
   total_equity: number | null
-  total_pnl: number | null
-  total_pnl_pct: number | null
   position_count: number
   margin_used_pct: number | null
   safe_mode: boolean

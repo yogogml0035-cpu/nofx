@@ -234,9 +234,6 @@ Rejects config null, {}, unknown or duplicate market_reference items and schema_
 			s.routeWithSchema(protected, "POST", "/workspace/equity-history-batch", "Batch get contribution series for the current user's traders",
 				`Body: {"trader_ids":["<optional trader_id list; omit for all owned traders>"],"hours":<int, optional; default 168, 0 = all>,"to":"<optional RFC3339 or Unix milliseconds>","revision":<optional int from a previous summary/batch>}. Returns: {"from":"...","to":"...","hours":<int>,"revision":<int>,"traders":{"<trader_id>":{"net":"<decimal|null>","known_subtotal":"<decimal>","complete":<bool>,"gaps":[...],"return":<optional ratio>,"start":"<RFC3339|null>","end":"<RFC3339|null>","segments":[{"start":"...","end":"...","account_key":"...","exchange_name":"...","shared_account":<bool>,"net":"<decimal>","points":[{"timestamp":"...","net":"<decimal>"}]}]}}}. A stale revision returns 409 WORKSPACE_REVISION_STALE with the new revision.`,
 				s.handleWorkspaceEquityHistoryBatch)
-			s.routeWithSchema(protected, "GET", "/equity-history", "Equity history for an owned trader",
-				`Query: ?trader_id=<EXACT trader_id from GET /api/my-traders>`,
-				s.handleEquityHistory)
 
 			// AI trader management
 			s.routeWithSchema(protected, "GET", "/my-traders", "List user's traders with status",
@@ -691,7 +688,6 @@ func (s *Server) Start() error {
 	logger.Infof("  • GET  /api/health           - Health check")
 	logger.Infof("  • GET  /api/workspace/summary - Authenticated workspace overview (zero live exchange REST)")
 	logger.Infof("  • POST /api/workspace/equity-history-batch - Authenticated batch equity history")
-	logger.Infof("  • GET  /api/equity-history?trader_id=xxx - Authenticated return rate historical data")
 	logger.Infof("  • POST /api/traders          - Create new AI trader")
 	logger.Infof("  • DELETE /api/traders/:id    - Delete AI trader")
 	logger.Infof("  • POST /api/traders/:id/start - Start AI trader")
