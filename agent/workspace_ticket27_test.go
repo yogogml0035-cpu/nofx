@@ -250,6 +250,20 @@ func TestWorkspaceTicket27AC15And19EvidenceToolReadOnlyScopedAndNoModelCall(t *t
 	assert.Contains(t, evidence, "to")
 	assert.NotContains(t, raw, "other-order")
 	assert.Equal(t, beforeEvidence, countEvidenceRows(), "evidence query is read-only")
+	require.NoError(t, st.GormDB().Create(&store.TraderOrder{
+		TraderID: "trader-owner", ExchangeID: "ex-owner", ExchangeType: "gate",
+		ExchangeOrderID: "late-evidence-order", Symbol: "DOGEUSDT", Side: "BUY",
+		Type: "MARKET", Status: "FILLED", Quantity: 1, Price: 0.05,
+		AccountKey: "acct-owner", CreatedAt: eventMs + 100,
+		ExecTimeNs: (eventMs + 100) * int64(time.Millisecond),
+	}).Error)
+	staleArgs := fmt.Sprintf(
+		`{"trader_id":"trader-owner","account_key":"acct-owner","from":%q,"to":%q,"revision":%d}`,
+		from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), revision,
+	)
+	stale := a.handleToolCall(context.Background(), "user-a", 1, "zh",
+		toolCall("stale-evidence", "query_trader_evidence", staleArgs))
+	assert.Contains(t, stale, `"code":"WORKSPACE_REVISION_STALE"`)
 
 	denied := a.handleToolCall(context.Background(), "user-a", 1, "zh",
 		toolCall("denied", "query_trader_evidence", `{"trader_id":"trader-other","account_key":"acct-owner"}`))

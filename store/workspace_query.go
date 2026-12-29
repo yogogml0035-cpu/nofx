@@ -283,25 +283,61 @@ func (s *WorkspaceQueryStore) OpenPositionSources(accountKeys, traderIDs []strin
 // scope. Contribution snapshot IDs and equity snapshot IDs are monotonic, so
 // their sum changes whenever either source publishes new evidence.
 func (s *WorkspaceQueryStore) QueryRevision(accountKeys, traderIDs []string) (int64, error) {
-	var contributionID int64
+	revision := int64(0)
 	if len(accountKeys) > 0 {
+		var contributionID int64
 		if err := s.db.Table(workspaceLatestContributionView).
 			Where("account_key IN ?", accountKeys).
 			Select("COALESCE(MAX(id), 0)").
 			Scan(&contributionID).Error; err != nil {
 			return 0, fmt.Errorf("workspace contribution revision: %w", err)
 		}
+		revision += contributionID
 	}
-	var equityID int64
 	if len(traderIDs) > 0 {
+		var equityID int64
 		if err := s.db.Model(&EquitySnapshot{}).
 			Where("trader_id IN ?", traderIDs).
 			Select("COALESCE(MAX(id), 0)").
 			Scan(&equityID).Error; err != nil {
 			return 0, fmt.Errorf("workspace equity revision: %w", err)
 		}
+		revision += equityID
 	}
-	return contributionID + equityID, nil
+	// Raw ledger facts change the revision before the next contribution
+	// recalculation. The assistant evidence read is read-only, so it uses
+	// these monotonic maxima to reject a stale revision without writing.
+	for _, table := range []struct {
+		name     string
+		account  string
+		trader   string
+		revision string
+	}{
+		{"trader_orders", "account_key", "trader_id", "COALESCE(MAX(id), 0)"},
+		{"trader_fills", "account_key", "trader_id", "COALESCE(MAX(id), 0)"},
+		{"trader_funding_entries", "account_key", "", "COALESCE(MAX(id), 0)"},
+		{"position_lifecycles", "account_key", "manager_trader_id", "COALESCE(SUM(revision), 0) + COUNT(*)"},
+		{"position_management_periods", "account_key", "trader_id", "COALESCE(MAX(id), 0)"},
+	} {
+		if !s.db.Migrator().HasTable(table.name) {
+			continue
+		}
+		var maxID int64
+		query := s.db.Table(table.name).Select(table.revision)
+		switch {
+		case len(accountKeys) > 0 && table.account != "":
+			query = query.Where(table.account+" IN ?", accountKeys)
+		case len(traderIDs) > 0 && table.trader != "":
+			query = query.Where(table.trader+" IN ?", traderIDs)
+		default:
+			continue
+		}
+		if err := query.Scan(&maxID).Error; err != nil {
+			return 0, fmt.Errorf("workspace %s revision: %w", table.name, err)
+		}
+		revision += maxID
+	}
+	return revision, nil
 }
 
 // EquitySnapshotsForInterval returns the latest snapshot at or before the
