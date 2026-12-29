@@ -2,6 +2,7 @@ package trader
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"nofx/kernel"
 	"nofx/store"
+	"nofx/trader/types"
 )
 
 func TestGridSettingsAuthorizationRejectsSentIntentWithoutVisibleOrder(t *testing.T) {
@@ -310,4 +312,280 @@ func TestGridCancelFailureRemainsFailedWhileOrderStillOpen(t *testing.T) {
 	require.Len(t, scope.CancelItems, 1)
 	assert.Equal(t, store.GridCancelStatusFailed, scope.CancelItems[0].Status)
 	assert.True(t, scope.InFlightMayStillFill)
+}
+
+// revokedWriteTrader mirrors GateTrader's writeGuard after StopTrader revokes
+// execution authority: reads pass, every write returns ErrExecutionStale.
+type revokedWriteTrader struct {
+	*gridExecutionStub
+	mu            sync.Mutex
+	blockedWrites []string
+}
+
+func (r *revokedWriteTrader) PlaceLimitOrder(*types.LimitOrderRequest) (*types.LimitOrderResult, error) {
+	r.mu.Lock()
+	r.blockedWrites = append(r.blockedWrites, "place_limit")
+	r.mu.Unlock()
+	return nil, fmt.Errorf("%w: PlaceLimitOrder refused", store.ErrExecutionStale)
+}
+
+func (r *revokedWriteTrader) CancelOrder(_, orderID string) error {
+	r.mu.Lock()
+	r.blockedWrites = append(r.blockedWrites, "cancel_order:"+orderID)
+	r.mu.Unlock()
+	return fmt.Errorf("%w: CancelOrder refused", store.ErrExecutionStale)
+}
+
+func (r *revokedWriteTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	r.mu.Lock()
+	r.blockedWrites = append(r.blockedWrites, "update_protection:"+string(req.Kind))
+	r.mu.Unlock()
+	return types.ProtectionUpdateResult{}, fmt.Errorf("%w: UpdateProtection refused", store.ErrExecutionStale)
+}
+
+func (r *revokedWriteTrader) blocked() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.blockedWrites...)
+}
+
+func seedLateFillStopFixture(t *testing.T, shared *gridExecutionStub, nilGridState bool) (*AutoTrader, *store.Store, *revokedWriteTrader) {
+	t.Helper()
+	shared.positionQuantity = 100
+	shared.positionEntry = 100
+	shared.positionSide = "long"
+	shared.orders = []*gridOrderState{
+		{
+			OrderID: "ord-latefill", Symbol: "DOGEUSDT", Side: "BUY",
+			Price: 100, Quantity: 100, Filled: 100, Remaining: 0,
+			Fee: -0.05, Status: "FILLED",
+			Fills: []map[string]interface{}{
+				{
+					"tradeId": "tf-late-1", "price": 100.0, "quantity": 100.0,
+					"rawQuantity": "100", "rawPrice": "100",
+					"fee": -0.05, "rawFee": "-0.05", "feeSign": -1,
+					"execTimeNs": time.Now().UTC().UnixNano(), "role": "maker",
+				},
+			},
+		},
+		{
+			OrderID: "ord-second", Symbol: "DOGEUSDT", Side: "BUY",
+			Price: 95, Quantity: 100, Filled: 0, Remaining: 100,
+			Status: "NEW",
+		},
+	}
+
+	revoked := &revokedWriteTrader{gridExecutionStub: shared}
+	at, st := newGridExecutionTestTrader(t, revoked)
+	grant, err := st.AccountExecution().Get("acct-grid")
+	require.NoError(t, err)
+	require.NotNil(t, grant)
+	require.NoError(t, st.AccountExecution().Revoke("acct-grid", "grid-1", grant.Epoch, "manual_stop"))
+
+	gridID := at.currentGridID()
+	require.NotEmpty(t, gridID)
+	now := time.Now().UTC().UnixMilli()
+	if nilGridState {
+		at.gridState = nil
+		require.NoError(t, st.Grid().SaveGridExecutionRound(&store.GridExecutionRound{
+			RoundID: "rnd-nilgs", AccountKey: "acct-grid", TraderID: "grid-1",
+			RunID: at.RunBatchID(), GridID: gridID, Status: store.GridRoundSucceeded,
+			CreatedAt: now, UpdatedAt: now,
+		}))
+	}
+	_, _, err = st.StopOperation().GetOrCreate(&store.StopOperation{
+		ID: "op-latefill", UserID: "user-grid", TraderID: "grid-1",
+		AccountKey: "acct-grid", RunID: at.RunBatchID(), Status: store.StopOperationSucceeded,
+		IntentWritten: true, AuthorityRevoked: true, CreatedAt: now, UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	seedAction := func(actionID, orderID, intentID string, remaining float64) {
+		require.NoError(t, st.GormDB().Create(&store.ExecutionIntent{
+			ID: intentID, ActionID: actionID, RequestDigest: "dig-" + actionID,
+			AccountKey: "acct-grid", TraderID: "grid-1", UserID: "user-grid",
+			RunID: at.RunBatchID(), Action: "open_long", Symbol: "DOGEUSDT", Side: "BUY",
+			RequestedQuantity: 100, Stage: store.IntentStageSent, ExchangeOrderID: orderID,
+			CreatedAt: now, UpdatedAt: now,
+		}).Error)
+		require.NoError(t, st.GormDB().Create(&store.GridExecutionAction{
+			ActionID: actionID, OperationID: "op-" + actionID, AccountKey: "acct-grid",
+			TraderID: "grid-1", RunID: at.RunBatchID(), GridID: gridID,
+			Symbol: "DOGEUSDT", Side: "BUY", Action: "open_long", Price: 100,
+			RequestedQuantity: 100, RemainingQuantity: remaining,
+			RiskIncreasing: true, ReduceOnly: false,
+			ExchangeOrderID: orderID, Stage: store.GridStageOpen,
+			CreatedAt: now, UpdatedAt: now,
+		}).Error)
+	}
+	seedAction("act-latefill", "ord-latefill", "intent-latefill", 100)
+	seedAction("act-second", "ord-second", "intent-second", 100)
+	return at, st, revoked
+}
+
+func TestCancelGridForStopLateFillProtectsViaUngatedAdapter(t *testing.T) {
+	shared := newGridExecutionStub(t)
+	at, st, revoked := seedLateFillStopFixture(t, shared, false)
+
+	scope, cancelErr := at.CancelGridForStopWithTrader("op-latefill", shared)
+	require.Error(t, cancelErr, "filled order was not cancelled")
+	assert.NotErrorIs(t, cancelErr, errGridProtectionGap)
+	assert.Empty(t, revoked.blocked(), "stop cancel/protection must use the ungated adapter, never revoked at.trader")
+
+	_, revokedErr := at.trader.(types.GridTrader).PlaceLimitOrder(&types.LimitOrderRequest{Symbol: "DOGEUSDT"})
+	assert.ErrorIs(t, revokedErr, store.ErrExecutionStale, "at.trader must remain permanently revoked")
+
+	shared.mu.Lock()
+	protUpdates := len(shared.protectionUpdates)
+	stopLoss, takeProfit, protected := shared.stopLoss, shared.takeProfit, shared.protected
+	cancelReqs := append([][2]string(nil), shared.cancelRequests...)
+	shared.mu.Unlock()
+	assert.Equal(t, 2, protUpdates, "late fill must place both SL and TP via ungated adapter")
+	assert.Positive(t, stopLoss)
+	assert.Positive(t, takeProfit)
+	assert.True(t, protected)
+	assert.Equal(t, [][2]string{{"DOGEUSDT", "ord-second"}}, cancelReqs)
+
+	var fillCount int64
+	require.NoError(t, st.GormDB().Model(&store.TraderFill{}).
+		Where("exchange_order_id = ?", "ord-latefill").Count(&fillCount).Error)
+	assert.Equal(t, int64(1), fillCount)
+
+	actLate, err := st.Grid().LoadGridExecutionAction("act-latefill")
+	require.NoError(t, err)
+	assert.Equal(t, store.GridStageFilled, actLate.Stage)
+	assert.Empty(t, actLate.Reason)
+	actSecond, err := st.Grid().LoadGridExecutionAction("act-second")
+	require.NoError(t, err)
+	assert.Equal(t, store.GridStageCancelled, actSecond.Stage)
+
+	statusByOrder := map[string]store.GridCancelItem{}
+	for _, item := range scope.CancelItems {
+		statusByOrder[item.OrderID] = item
+	}
+	assert.Equal(t, store.GridIssueOrderStatusFilled, statusByOrder["ord-latefill"].Status)
+	assert.Equal(t, "order filled during cancel race", statusByOrder["ord-latefill"].Reason)
+	assert.Equal(t, store.GridCancelStatusCancelled, statusByOrder["ord-second"].Status)
+
+	var checks []store.GridProtectionCheck
+	require.NoError(t, st.GormDB().Where("action_id = ?", "act-latefill").Find(&checks).Error)
+	require.NotEmpty(t, checks)
+	last := checks[len(checks)-1]
+	assert.False(t, last.Gap)
+	assert.Equal(t, store.GridProtectionCheckProtected, last.Status)
+
+	at.gridState.mu.RLock()
+	assert.False(t, at.gridState.ProtectionBlocked)
+	at.gridState.mu.RUnlock()
+
+	shared.mu.Lock()
+	protReadsBefore := 0
+	for _, call := range shared.requests {
+		if call == "position_protection" {
+			protReadsBefore++
+		}
+	}
+	shared.mu.Unlock()
+
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	at.StartStopKeeperWithDone(shared, stopCh, doneCh)
+	require.Eventually(t, func() bool {
+		shared.mu.Lock()
+		defer shared.mu.Unlock()
+		reads := 0
+		for _, call := range shared.requests {
+			if call == "position_protection" {
+				reads++
+			}
+		}
+		return reads > protReadsBefore
+	}, 2*time.Second, 10*time.Millisecond, "keeper must run a protection reconcile pass")
+	close(stopCh)
+	<-doneCh
+
+	shared.mu.Lock()
+	closeCalls := len(shared.closeCalls)
+	shared.mu.Unlock()
+	assert.Zero(t, closeCalls, "keeper must not emergency-close a late fill whose SL/TP was placed via ungated adapter")
+}
+
+func TestCancelGridForStopLateFillProtectionFailureSurfacesGap(t *testing.T) {
+	shared := newGridExecutionStub(t)
+	shared.updateProtectErr = errors.New("exchange refused stop loss")
+	at, st, revoked := seedLateFillStopFixture(t, shared, false)
+
+	scope, cancelErr := at.CancelGridForStopWithTrader("op-latefill", shared)
+	require.ErrorIs(t, cancelErr, errGridProtectionGap, "protection failure must not be swallowed on filled order")
+	assert.Contains(t, cancelErr.Error(), "exchange refused stop loss")
+	assert.Empty(t, revoked.blocked(), "remaining order cancel and protection must use ungated adapter")
+
+	statusByOrder := map[string]store.GridCancelItem{}
+	for _, item := range scope.CancelItems {
+		statusByOrder[item.OrderID] = item
+	}
+	assert.Equal(t, store.GridIssueOrderStatusFilled, statusByOrder["ord-latefill"].Status)
+	assert.Contains(t, statusByOrder["ord-latefill"].Reason, "exchange refused stop loss")
+	assert.Equal(t, store.GridCancelStatusCancelled, statusByOrder["ord-second"].Status)
+
+	shared.mu.Lock()
+	cancelReqs := append([][2]string(nil), shared.cancelRequests...)
+	shared.mu.Unlock()
+	assert.Equal(t, [][2]string{{"DOGEUSDT", "ord-second"}}, cancelReqs)
+
+	var checks []store.GridProtectionCheck
+	require.NoError(t, st.GormDB().Where("action_id = ?", "act-latefill").Find(&checks).Error)
+	require.NotEmpty(t, checks)
+	assert.True(t, checks[len(checks)-1].Gap)
+	assert.Equal(t, store.GridProtectionCheckBlocked, checks[len(checks)-1].Status)
+
+	// Genuinely unprotected fill is still handled by the post-stop keeper.
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	at.StartStopKeeperWithDone(shared, stopCh, doneCh)
+	require.Eventually(t, func() bool {
+		shared.mu.Lock()
+		defer shared.mu.Unlock()
+		return len(shared.closeCalls) >= 1
+	}, 2*time.Second, 10*time.Millisecond, "keeper must emergency-close a genuinely unprotected fill")
+	close(stopCh)
+	<-doneCh
+}
+
+func TestCancelGridForStopLateFillNilGridStateNoPanic(t *testing.T) {
+	t.Run("protection_success", func(t *testing.T) {
+		shared := newGridExecutionStub(t)
+		at, _, revoked := seedLateFillStopFixture(t, shared, true)
+		var (
+			err      error
+			panicked any
+		)
+		func() {
+			defer func() { panicked = recover() }()
+			_, err = at.CancelGridForStopWithTrader("op-latefill", shared)
+		}()
+		require.Nil(t, panicked, "nil gridState must not panic when recording successful protection")
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, errGridProtectionGap)
+		assert.Empty(t, revoked.blocked())
+		shared.mu.Lock()
+		assert.True(t, shared.protected)
+		shared.mu.Unlock()
+	})
+	t.Run("protection_failure", func(t *testing.T) {
+		shared := newGridExecutionStub(t)
+		shared.updateProtectErr = errors.New("exchange refused stop loss")
+		at, _, revoked := seedLateFillStopFixture(t, shared, true)
+		var (
+			err      error
+			panicked any
+		)
+		func() {
+			defer func() { panicked = recover() }()
+			_, err = at.CancelGridForStopWithTrader("op-latefill", shared)
+		}()
+		require.Nil(t, panicked, "nil gridState must not panic when recording a protection gap")
+		require.ErrorIs(t, err, errGridProtectionGap)
+		assert.Empty(t, revoked.blocked())
+	})
 }
