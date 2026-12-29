@@ -570,6 +570,12 @@ export function WorkspaceOverviewView({
                 const accountLine = trader.shared_account
                   ? `${trader.exchange_name} · ${t('workspace.overview.sharedAccountBadge', language)}`
                   : trader.exchange_name
+                const restrictedImpactLabel =
+                  runtimeStatus === 'restricted' && trader.restricted_impact
+                    ? t('workspace.overview.restrictedImpact', language, {
+                        impact: trader.restricted_impact,
+                      })
+                    : null
                 return (
                   <tr
                     key={trader.trader_id}
@@ -625,16 +631,14 @@ export function WorkspaceOverviewView({
                             {trader.reason}
                           </span>
                         )}
-                        {runtimeStatus === 'restricted' &&
-                          trader.restricted_impact && (
-                            <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800">
-                              {t(
-                                'workspace.overview.restrictedImpact',
-                                language,
-                                { impact: trader.restricted_impact }
-                              )}
-                            </span>
-                          )}
+                        {restrictedImpactLabel && (
+                          <span
+                            title={restrictedImpactLabel}
+                            className="max-w-[14rem] truncate rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800"
+                          >
+                            {restrictedImpactLabel}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap text-nofx-text-muted">

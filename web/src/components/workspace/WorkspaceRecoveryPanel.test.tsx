@@ -188,7 +188,7 @@ describe('WorkspaceRecoveryPanel', () => {
       const groups = screen.getAllByRole('group')
       expect(groups).toHaveLength(2)
 
-      const firstRadio = within(groups[0]).getByLabelText(/保留 Alpha/)
+      const firstRadio = within(groups[0]).getByLabelText(/保留「Alpha」/)
       const secondRadio = within(groups[1]).getByLabelText('停止全部候选')
       expect(firstRadio.getAttribute('name')).not.toBe(
         secondRadio.getAttribute('name')

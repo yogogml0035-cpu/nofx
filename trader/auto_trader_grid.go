@@ -130,16 +130,20 @@ const (
 // Returns breakout type and percentage beyond boundary
 func (at *AutoTrader) checkBreakout() (BreakoutType, float64) {
 	gridConfig := at.config.StrategyConfig.GridConfig
+	gs := at.loadGridState()
+	if gs == nil {
+		return BreakoutNone, 0
+	}
 
 	currentPrice, err := at.trader.GetMarketPrice(gridConfig.Symbol)
 	if err != nil {
 		return BreakoutNone, 0
 	}
 
-	at.gridState.mu.RLock()
-	upper := at.gridState.UpperPrice
-	lower := at.gridState.LowerPrice
-	at.gridState.mu.RUnlock()
+	gs.mu.RLock()
+	upper := gs.UpperPrice
+	lower := gs.LowerPrice
+	gs.mu.RUnlock()
 
 	if upper <= 0 || lower <= 0 {
 		return BreakoutNone, 0
@@ -167,6 +171,10 @@ func (at *AutoTrader) checkMaxDrawdown() (bool, float64) {
 	if gridConfig.MaxDrawdownPct <= 0 {
 		return false, 0
 	}
+	gs := at.loadGridState()
+	if gs == nil {
+		return false, 0
+	}
 
 	// Get current equity
 	account, err := types.ReadAccountBalance(at.trader)
@@ -181,12 +189,12 @@ func (at *AutoTrader) checkMaxDrawdown() (bool, float64) {
 	}
 
 	// Update peak equity
-	at.gridState.mu.Lock()
-	if currentEquity > at.gridState.PeakEquity {
-		at.gridState.PeakEquity = currentEquity
+	gs.mu.Lock()
+	if currentEquity > gs.PeakEquity {
+		gs.PeakEquity = currentEquity
 	}
-	peakEquity := at.gridState.PeakEquity
-	at.gridState.mu.Unlock()
+	peakEquity := gs.PeakEquity
+	gs.mu.Unlock()
 
 	if peakEquity <= 0 {
 		return false, 0
@@ -196,11 +204,11 @@ func (at *AutoTrader) checkMaxDrawdown() (bool, float64) {
 	drawdown := (peakEquity - currentEquity) / peakEquity * 100
 
 	// Update max drawdown tracking
-	at.gridState.mu.Lock()
-	if drawdown > at.gridState.MaxDrawdown {
-		at.gridState.MaxDrawdown = drawdown
+	gs.mu.Lock()
+	if drawdown > gs.MaxDrawdown {
+		gs.MaxDrawdown = drawdown
 	}
-	at.gridState.mu.Unlock()
+	gs.mu.Unlock()
 
 	return drawdown >= gridConfig.MaxDrawdownPct, drawdown
 }
@@ -212,17 +220,21 @@ func (at *AutoTrader) checkDailyLossLimit() (bool, float64) {
 	if gridConfig.DailyLossLimitPct <= 0 {
 		return false, 0
 	}
+	gs := at.loadGridState()
+	if gs == nil {
+		return false, 0
+	}
 
-	at.gridState.mu.Lock()
+	gs.mu.Lock()
 	// Reset daily PnL if new day
 	now := time.Now()
-	if now.YearDay() != at.gridState.LastDailyReset.YearDay() ||
-		now.Year() != at.gridState.LastDailyReset.Year() {
-		at.gridState.DailyPnL = 0
-		at.gridState.LastDailyReset = now
+	if now.YearDay() != gs.LastDailyReset.YearDay() ||
+		now.Year() != gs.LastDailyReset.Year() {
+		gs.DailyPnL = 0
+		gs.LastDailyReset = now
 	}
-	dailyPnL := at.gridState.DailyPnL
-	at.gridState.mu.Unlock()
+	dailyPnL := gs.DailyPnL
+	gs.mu.Unlock()
 
 	// Calculate daily loss as percentage of total investment
 	dailyLossPct := 0.0
@@ -235,10 +247,14 @@ func (at *AutoTrader) checkDailyLossLimit() (bool, float64) {
 
 // updateDailyPnL updates the daily PnL tracking
 func (at *AutoTrader) updateDailyPnL(realizedPnL float64) {
-	at.gridState.mu.Lock()
-	at.gridState.DailyPnL += realizedPnL
-	at.gridState.TotalProfit += realizedPnL
-	at.gridState.mu.Unlock()
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
+	gs.mu.Lock()
+	gs.DailyPnL += realizedPnL
+	gs.TotalProfit += realizedPnL
+	gs.mu.Unlock()
 }
 
 // emergencyExit closes all positions and cancels all orders
@@ -269,11 +285,13 @@ func (at *AutoTrader) emergencyExit(reason string) error {
 	}
 
 	// Pause grid
-	at.gridState.mu.Lock()
-	at.gridState.IsPaused = true
-	at.gridState.RiskPaused = true
-	at.gridState.RiskPauseReason = reason
-	at.gridState.mu.Unlock()
+	if gs := at.loadGridState(); gs != nil {
+		gs.mu.Lock()
+		gs.IsPaused = true
+		gs.RiskPaused = true
+		gs.RiskPauseReason = reason
+		gs.mu.Unlock()
+	}
 
 	return nil
 }
@@ -292,11 +310,13 @@ func (at *AutoTrader) handleBreakout(breakoutType BreakoutType, breakoutPct floa
 		}
 
 		// Pause grid trading
-		at.gridState.mu.Lock()
-		at.gridState.IsPaused = true
-		at.gridState.RiskPaused = true
-		at.gridState.RiskPauseReason = fmt.Sprintf("%s breakout %.2f%%", breakoutType, breakoutPct)
-		at.gridState.mu.Unlock()
+		if gs := at.loadGridState(); gs != nil {
+			gs.mu.Lock()
+			gs.IsPaused = true
+			gs.RiskPaused = true
+			gs.RiskPauseReason = fmt.Sprintf("%s breakout %.2f%%", breakoutType, breakoutPct)
+			gs.mu.Unlock()
+		}
 
 		return fmt.Errorf("grid paused due to %s breakout (%.2f%%)", breakoutType, breakoutPct)
 	}
@@ -348,14 +368,16 @@ func (at *AutoTrader) InitializeGrid() error {
 		}
 	} else {
 		// Use manual bounds
-		at.gridState.mu.Lock()
-		at.gridState.UpperPrice = gridConfig.UpperPrice
-		at.gridState.LowerPrice = gridConfig.LowerPrice
-		at.gridState.mu.Unlock()
+		gs.mu.Lock()
+		gs.UpperPrice = gridConfig.UpperPrice
+		gs.LowerPrice = gridConfig.LowerPrice
+		gs.mu.Unlock()
 	}
 
 	// Calculate grid spacing
-	at.gridState.GridSpacing = (at.gridState.UpperPrice - at.gridState.LowerPrice) / float64(gridConfig.GridCount-1)
+	gs.mu.Lock()
+	gs.GridSpacing = (gs.UpperPrice - gs.LowerPrice) / float64(gridConfig.GridCount-1)
+	gs.mu.Unlock()
 
 	// Initialize grid levels
 	at.initializeGridLevels(price, gridConfig)
@@ -368,10 +390,13 @@ func (at *AutoTrader) InitializeGrid() error {
 		return err
 	}
 
-	at.gridState.IsInitialized = true
+	gs.mu.Lock()
+	gs.IsInitialized = true
+	lower, upper, spacing := gs.LowerPrice, gs.UpperPrice, gs.GridSpacing
+	gs.mu.Unlock()
 
 	logger.Infof("[Grid] Initialized: %d levels, $%.2f - $%.2f, spacing $%.2f",
-		gridConfig.GridCount, at.gridState.LowerPrice, at.gridState.UpperPrice, at.gridState.GridSpacing)
+		gridConfig.GridCount, lower, upper, spacing)
 
 	return nil
 }
@@ -453,9 +478,20 @@ func (at *AutoTrader) RunGridCycle() error {
 		return nil
 	}
 
-	if at.gridState == nil || !at.gridState.IsInitialized {
+	gs := at.loadGridState()
+	initialized := false
+	if gs != nil {
+		gs.mu.RLock()
+		initialized = gs.IsInitialized
+		gs.mu.RUnlock()
+	}
+	if !initialized {
 		if err := at.InitializeGrid(); err != nil {
 			return fmt.Errorf("failed to initialize grid: %w", err)
+		}
+		gs = at.loadGridState()
+		if gs == nil {
+			return fmt.Errorf("grid state is unavailable after initialization")
 		}
 	}
 
@@ -477,11 +513,13 @@ func (at *AutoTrader) RunGridCycle() error {
 	dailyExceeded, dailyLossPct := at.checkDailyLossLimit()
 	if dailyExceeded {
 		logger.Errorf("[Grid] Daily loss limit exceeded: %.2f%%", dailyLossPct)
-		at.gridState.mu.Lock()
-		at.gridState.IsPaused = true
-		at.gridState.RiskPaused = true
-		at.gridState.RiskPauseReason = fmt.Sprintf("daily loss limit exceeded: %.2f%%", dailyLossPct)
-		at.gridState.mu.Unlock()
+		if gs := at.loadGridState(); gs != nil {
+			gs.mu.Lock()
+			gs.IsPaused = true
+			gs.RiskPaused = true
+			gs.RiskPauseReason = fmt.Sprintf("daily loss limit exceeded: %.2f%%", dailyLossPct)
+			gs.mu.Unlock()
+		}
 		return fmt.Errorf("daily loss limit exceeded: %.2f%%", dailyLossPct)
 	}
 
@@ -496,9 +534,13 @@ func (at *AutoTrader) RunGridCycle() error {
 	}
 
 	// Check if grid is paused
-	at.gridState.mu.RLock()
-	isPaused := at.gridState.IsPaused
-	at.gridState.mu.RUnlock()
+	gs = at.loadGridState()
+	if gs == nil {
+		return nil
+	}
+	gs.mu.RLock()
+	isPaused := gs.IsPaused
+	gs.mu.RUnlock()
 	if isPaused {
 		logger.Infof("[Grid] Grid is paused, skipping cycle")
 		return nil
@@ -765,10 +807,10 @@ func (at *AutoTrader) RunGridCycle() error {
 	outcome.MarketReference.CycleKey = outcome.HarnessSummary.CycleKey
 
 	var applyErr error
-	if at.gridState != nil {
-		at.gridState.mu.Lock()
-		at.gridState.LastRound = nil
-		at.gridState.mu.Unlock()
+	if gs := at.loadGridState(); gs != nil {
+		gs.mu.Lock()
+		gs.LastRound = nil
+		gs.mu.Unlock()
 	}
 	if outcome.BudgetStopReason == "" && loopErr == nil {
 		for i, suggestion := range outcome.Suggestions {
@@ -929,27 +971,31 @@ func (at *AutoTrader) buildGridContext() (*kernel.GridContext, error) {
 	ctx.MarketData = mktData
 
 	// Add grid state
-	at.gridState.mu.RLock()
-	ctx.Levels = at.gridState.Levels
-	ctx.UpperPrice = at.gridState.UpperPrice
-	ctx.LowerPrice = at.gridState.LowerPrice
-	ctx.GridSpacing = at.gridState.GridSpacing
-	ctx.IsPaused = at.gridState.IsPaused
-	ctx.TotalProfit = at.gridState.TotalProfit
-	ctx.TotalTrades = at.gridState.TotalTrades
-	ctx.WinningTrades = at.gridState.WinningTrades
-	ctx.MaxDrawdown = at.gridState.MaxDrawdown
-	ctx.DailyPnL = at.gridState.DailyPnL
+	gs := at.loadGridState()
+	if gs == nil {
+		return nil, fmt.Errorf("grid state is unavailable")
+	}
+	gs.mu.RLock()
+	ctx.Levels = gs.Levels
+	ctx.UpperPrice = gs.UpperPrice
+	ctx.LowerPrice = gs.LowerPrice
+	ctx.GridSpacing = gs.GridSpacing
+	ctx.IsPaused = gs.IsPaused
+	ctx.TotalProfit = gs.TotalProfit
+	ctx.TotalTrades = gs.TotalTrades
+	ctx.WinningTrades = gs.WinningTrades
+	ctx.MaxDrawdown = gs.MaxDrawdown
+	ctx.DailyPnL = gs.DailyPnL
 
 	// Count active orders and filled levels
-	for _, level := range at.gridState.Levels {
+	for _, level := range gs.Levels {
 		if level.State == "pending" {
 			ctx.ActiveOrderCount++
 		} else if level.State == "filled" {
 			ctx.FilledLevelCount++
 		}
 	}
-	at.gridState.mu.RUnlock()
+	gs.mu.RUnlock()
 
 	// Get account info
 	at.applyGridAccount(ctx)

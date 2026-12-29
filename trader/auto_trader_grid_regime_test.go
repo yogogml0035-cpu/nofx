@@ -45,7 +45,7 @@ func TestGridNilGridStateMethodsDoNotPanic(t *testing.T) {
 
 		at.updateDailyPnL(12.5)
 		assert.NoError(t, at.emergencyExit("nil state test"))
-		assert.NoError(t, at.handleBreakout(BreakoutUpper, 2.5))
+		assert.ErrorContains(t, at.handleBreakout(BreakoutUpper, 2.5), "grid paused due to upper breakout")
 
 		skewed, buyFilled, sellFilled := at.checkGridSkew()
 		assert.False(t, skewed)

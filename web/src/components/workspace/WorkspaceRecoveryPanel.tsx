@@ -31,6 +31,10 @@ function conflictKindLabel(kind: string, language: Language): string {
   }
 }
 
+function conflictKey(conflict: WorkspaceRecoveryConflict): string {
+  return `${conflict.account_key}:${conflict.conflict_kind}`
+}
+
 function ConflictCard({
   conflict,
   language,
@@ -45,6 +49,7 @@ function ConflictCard({
   const [choice, setChoice] = useState<string>('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const cardKey = conflictKey(conflict)
 
   const handleConfirm = async () => {
     if (!choice || submitting || !onResolveConflict) return
@@ -70,7 +75,7 @@ function ConflictCard({
 
   return (
     <div
-      data-testid={`recovery-conflict-${conflict.account_key}`}
+      data-testid={`recovery-conflict-${cardKey}`}
       className="rounded-xl border border-amber-500/35 bg-white p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -114,7 +119,7 @@ function ConflictCard({
             <span className="flex min-w-0 flex-wrap items-center gap-2">
               <input
                 type="radio"
-                name={`recovery-${conflict.account_key}`}
+                name={`recovery-${cardKey}`}
                 value={candidate.trader_id}
                 checked={choice === candidate.trader_id}
                 onChange={() => setChoice(candidate.trader_id)}
@@ -156,7 +161,7 @@ function ConflictCard({
         >
           <input
             type="radio"
-            name={`recovery-${conflict.account_key}`}
+            name={`recovery-${cardKey}`}
             value={STOP_ALL_VALUE}
             checked={choice === STOP_ALL_VALUE}
             onChange={() => setChoice(STOP_ALL_VALUE)}
@@ -236,7 +241,7 @@ export function WorkspaceRecoveryPanel({
 
       {recovery.conflicts.map((conflict) => (
         <ConflictCard
-          key={conflict.account_key}
+          key={conflictKey(conflict)}
           conflict={conflict}
           language={language}
           onResolveConflict={onResolveConflict}
