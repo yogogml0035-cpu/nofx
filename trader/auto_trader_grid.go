@@ -572,7 +572,7 @@ func (at *AutoTrader) RunGridCycle() error {
 				promptContextWindow: input.PromptContextWindow,
 				existingInput:       &input, resumedAudit: savedEvidence.Audit,
 			}
-		case !errors.Is(statusErr, harness.ErrTaskNotFound):
+		case !gridTaskNotFound(statusErr):
 			return fmt.Errorf("query grid harness task %s: %w", taskID, statusErr)
 		}
 	}

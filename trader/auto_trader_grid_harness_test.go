@@ -142,6 +142,7 @@ type fakeGridHarnessSubmitter struct {
 	finalState  harness.TaskStatus
 	finalReason string
 	finalText   string
+	missingErr  error
 }
 
 func newFakeGridHarnessSubmitter() *fakeGridHarnessSubmitter {
@@ -200,6 +201,9 @@ func (f *fakeGridHarnessSubmitter) TaskStatus(_ context.Context, taskID string) 
 	defer f.mu.Unlock()
 	task, ok := f.tasks[taskID]
 	if !ok {
+		if f.missingErr != nil {
+			return harness.Task{}, f.missingErr
+		}
 		return harness.Task{}, harness.ErrTaskNotFound
 	}
 	return task, nil
@@ -273,6 +277,18 @@ func TestRunGridCycleSubmitsOneGridTaskPerRunCycle(t *testing.T) {
 	assert.Equal(t, 1, input.CycleNumber)
 	assert.NotEmpty(t, input.ObjectDigest)
 	assert.NotEmpty(t, input.Evidence)
+}
+
+func TestRunGridCycleRecognizesLegacyTaskNotFoundEnvelope(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	fake.missingErr = &harness.ProtocolError{Code: "INTERNAL", Message: "harness: task not found"}
+	at.harnessClient = fake
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Len(t, fake.submits, 1, "a not-found envelope must be treated as a new task, not a transport failure")
 }
 
 func TestGridHarnessTaskBindingRoutesReadOnlyToolsAndCredential(t *testing.T) {

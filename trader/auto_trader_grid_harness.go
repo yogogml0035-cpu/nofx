@@ -307,7 +307,7 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 		}
 		return l.readResult(ctx, existing, input, existing.Deadline, started)
 	}
-	if !errors.Is(err, harness.ErrTaskNotFound) {
+	if !gridTaskNotFound(err) {
 		return harness.LoopResult{}, err
 	}
 
@@ -365,6 +365,25 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 		binding.budget = budget
 	}
 	return l.readResult(ctx, acc.Task, input, deadline, time.Now())
+}
+
+// gridTaskNotFound accepts both the typed harness error and the legacy
+// INTERNAL envelope returned by older status routes with the same message.
+func gridTaskNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, harness.ErrTaskNotFound) {
+		return true
+	}
+	var protocolErr *harness.ProtocolError
+	if errors.As(err, &protocolErr) {
+		if protocolErr.Code == "TASK_NOT_FOUND" ||
+			strings.Contains(strings.ToLower(protocolErr.Message), "task not found") {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "task not found")
 }
 
 func (l *gridDecisionLoop) readResult(
