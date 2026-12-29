@@ -27,6 +27,7 @@ var (
 	gridFalseBreakoutRecoveryCheck = func(at *AutoTrader) error {
 		return at.checkFalseBreakoutRecovery()
 	}
+	gridRoundBudget = harness.RoleGridBudget
 )
 
 // ============================================================================
@@ -420,7 +421,8 @@ func (at *AutoTrader) RunGridCycle() error {
 	if cycleStarted.IsZero() {
 		cycleStarted = time.Now().UTC()
 	}
-	deadline := cycleStarted.Add(harness.RoleGridBudget().WallTimeout)
+	roundBudget := gridRoundBudget()
+	deadline := cycleStarted.Add(roundBudget.WallTimeout)
 
 	// Check if trader is stopped (early exit to prevent trades after Stop() is called)
 	at.isRunningMutex.RLock()
@@ -573,6 +575,10 @@ func (at *AutoTrader) RunGridCycle() error {
 			}
 			return fmt.Errorf("failed to build grid context: %w", err)
 		}
+		if !at.gridRunning() {
+			logger.Infof("[Grid] Trader stopped after grid preparation, aborting grid cycle")
+			return nil
+		}
 
 		// The same ticket-11 snapshot/summary builder is used for the prompt, the
 		// read-only market-reference tool and the actual-input audit.
@@ -597,6 +603,10 @@ func (at *AutoTrader) RunGridCycle() error {
 			}
 			return at.saveGridCycleWait(gridCtx, selection, "wall_timeout", cycleCtx.Err())
 		}
+		if !at.gridRunning() {
+			logger.Infof("[Grid] Trader stopped after market-reference collection, aborting grid cycle")
+			return nil
+		}
 
 		evidence := kernel.NewGridMarketEvidence(snapshot, summary)
 		evidence.Audit.StrategyVersion = at.strategyRef.Version
@@ -610,9 +620,14 @@ func (at *AutoTrader) RunGridCycle() error {
 		if err != nil {
 			return err
 		}
+		requestBudget := kernel.DefaultHarnessBudget()
+		requestBudget.MaxRounds = roundBudget.MaxRounds
+		requestBudget.MaxToolCalls = roundBudget.MaxToolCalls
+		requestBudget.MaxTotalTokens = roundBudget.MaxTotalTokens
+		requestBudget.WallTimeout = roundBudget.WallTimeout
 		request, err = kernel.BuildGridHarnessRequest(
 			gridCtx, at.currentAIClient(), gridConfig, lang,
-			kernel.DefaultHarnessBudget(), deadline,
+			requestBudget, deadline,
 		)
 		if err != nil {
 			decision := &kernel.FullDecision{
@@ -812,6 +827,22 @@ func (at *AutoTrader) gridCycleContext(deadline time.Time) (context.Context, con
 			case <-ctx.Done():
 			}
 		}()
+	} else {
+		go func() {
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if !at.gridRunning() {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
 	}
 	return ctx, cancel
 }
@@ -852,7 +883,8 @@ func (at *AutoTrader) saveGridCycleWait(gridCtx *kernel.GridContext, selection [
 			Index: 0, Action: "wait", Reason: reason,
 		}},
 	}
-	at.saveGridDecisionRecord(gridCtx, decision, callErr)
+	_ = callErr
+	at.saveGridDecisionRecord(gridCtx, decision, nil)
 	return nil
 }
 

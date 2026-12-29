@@ -186,3 +186,45 @@ func TestGridTaskRunnerResumesOnlyProvenNextStepAfterRestart(t *testing.T) {
 	assert.Equal(t, 2, progress.RoundsUsed)
 	assert.Equal(t, 1, eventTypeCount(t, st2, task.ID, "usage"))
 }
+
+func TestGridTaskRestartDoesNotResetBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "harness.db")
+	st, err := OpenStore(path)
+	require.NoError(t, err)
+	caller := &countingCaller{resp: &mcp.LLMResponse{
+		Content:      `[{"symbol":"BTCUSDT","action":"wait"}]`,
+		FinishReason: "stop",
+		Usage:        &mcp.UsageDetail{Present: true, TotalTokens: 96000},
+	}}
+	svc, err := NewService(ServiceConfig{Store: st, Caller: caller})
+	require.NoError(t, err)
+	input := gridRoleInput(3)
+	task := acceptGridTask(t, svc, input)
+	_, err = svc.RunStep(context.Background(), StepRequest{
+		TaskID: task.ID, Attempt: 1, StepNo: 1, Kind: StepNonStream,
+		Request: &mcp.Request{Messages: input.Messages},
+	})
+	require.NoError(t, err)
+	used, err := st.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 96000, used.TokensUsed)
+	assert.Equal(t, 1, used.RoundsUsed)
+
+	require.NoError(t, st.Close())
+	st2, err := OpenStore(path)
+	require.NoError(t, err)
+	defer st2.Close()
+	caller2 := &countingCaller{}
+	svc2, err := NewService(ServiceConfig{Store: st2, Caller: caller2})
+	require.NoError(t, err)
+	_, err = svc2.RunStep(context.Background(), StepRequest{
+		TaskID: task.ID, Attempt: 1, StepNo: 2, Kind: StepNonStream,
+		Request: &mcp.Request{Messages: input.Messages},
+	})
+	require.ErrorIs(t, err, ErrBudgetExhausted)
+	assert.Zero(t, caller2.calls)
+	after, err := st2.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 96000, after.TokensUsed)
+	assert.Equal(t, 1, after.RoundsUsed)
+}

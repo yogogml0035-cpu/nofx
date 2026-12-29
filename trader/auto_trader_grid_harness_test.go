@@ -21,6 +21,7 @@ import (
 	"nofx/kernel"
 	"nofx/mcp"
 	"nofx/store"
+	"nofx/trader/types"
 )
 
 func TestGridSuggestionRejectsUnsafeActionAndPreservesRiskPause(t *testing.T) {
@@ -138,6 +139,9 @@ type fakeGridHarnessSubmitter struct {
 	active      int32
 	maxInFlight int32
 	wait        <-chan struct{}
+	finalState  harness.TaskStatus
+	finalReason string
+	finalText   string
 }
 
 func newFakeGridHarnessSubmitter() *fakeGridHarnessSubmitter {
@@ -164,17 +168,28 @@ func (f *fakeGridHarnessSubmitter) SubmitTask(_ context.Context, req harness.Acc
 	f.mu.Lock()
 	f.submits = append(f.submits, req)
 	now := time.Now().UTC()
+	finalState := f.finalState
+	if finalState == "" {
+		finalState = harness.TaskCompleted
+	}
+	content := f.finalText
+	if content == "" && finalState == harness.TaskCompleted {
+		content = `[{"symbol":"DOGEUSDT","action":"wait"}]`
+	}
 	task := harness.Task{
 		ID: req.TaskID, Attempt: req.Attempt, Digest: req.Digest, Role: req.Role,
 		Input: req.Input, Budget: req.Budget, Deadline: req.Deadline,
-		Status: harness.TaskCompleted, TerminalState: harness.TaskCompleted,
+		Status: finalState, TerminalState: finalState,
 		TerminalCommitted: now, RoundsUsed: 1, TokensUsed: 10,
 		ConnectionID: "conn-grid-1", UpstreamAccepts: 1, CreatedAt: now, UpdatedAt: now,
 	}
 	f.tasks[req.TaskID] = task
+	terminal, _ := json.Marshal(map[string]any{
+		"state": string(finalState), "reason": f.finalReason, "content": content,
+	})
 	f.events[req.TaskID] = []harness.Event{
 		{Seq: 1, Type: "usage", Payload: json.RawMessage(`{"total_tokens":10}`)},
-		{Seq: 2, Type: harness.EventTerminal, Payload: json.RawMessage(`{"state":"completed","content":"[{\"symbol\":\"DOGEUSDT\",\"action\":\"wait\"}]"}`)},
+		{Seq: 2, Type: harness.EventTerminal, Payload: terminal},
 	}
 	f.mu.Unlock()
 	return harness.Acceptance{Task: task}, nil
@@ -211,6 +226,7 @@ func isolateGridCycle(t *testing.T) {
 	prevContext := gridContextBuilder
 	prevBox := gridBoxBreakoutCheck
 	prevRecovery := gridFalseBreakoutRecoveryCheck
+	prevBudget := gridRoundBudget
 	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
 		return &kernel.GridContext{
 			Symbol:       at.config.StrategyConfig.GridConfig.Symbol,
@@ -228,6 +244,7 @@ func isolateGridCycle(t *testing.T) {
 		gridContextBuilder = prevContext
 		gridBoxBreakoutCheck = prevBox
 		gridFalseBreakoutRecoveryCheck = prevRecovery
+		gridRoundBudget = prevBudget
 	})
 }
 
@@ -612,4 +629,171 @@ func TestGridSingleShotEntryHasNoHits(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, hits, "the single-shot grid entry must have zero Go-source hits")
+}
+
+func TestRunGridCycleUsesSameFrozenSummaryOrderAsNormalTrading(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	at.config.StrategyConfig.GridConfig.Symbol = "BTCUSDT"
+	at.config.StrategyConfig.MarketReference = traderBoards
+	at.strategyEngine = kernel.NewStrategyEngine(at.config.StrategyConfig)
+	src := &traderFrozenSource{calls: map[string]int{}}
+	withFrozenReference(t, src)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+
+	require.NoError(t, at.RunGridCycle())
+	source := &traderFrozenSource{calls: map[string]int{}}
+	snapshot := kernel.CollectMarketReferenceSnapshot(
+		context.Background(), traderBoards, source, traderFrozenAt,
+	)
+	normal := kernel.BuildMarketReferenceSummary(
+		snapshot, traderBoards,
+		kernel.RelevanceFromContext(&kernel.Context{CandidateCoins: []kernel.CandidateCoin{{Symbol: "BTCUSDT"}}}),
+		kernel.MarketReferenceSummaryTokenBudget, kernel.LangEnglish,
+	)
+	grid := kernel.BuildMarketReferenceSummary(
+		snapshot, traderBoards, kernel.GridRelevance("BTCUSDT"),
+		kernel.MarketReferenceSummaryTokenBudget, kernel.LangEnglish,
+	)
+	assert.Equal(t, normal.Text, grid.Text, "normal and grid use the same frozen source and fixed order")
+
+	require.Len(t, fake.submits, 1)
+	var input harness.GridTaskInput
+	require.NoError(t, json.Unmarshal(fake.submits[0].Input, &input))
+	require.GreaterOrEqual(t, len(input.Messages), 2)
+	assert.Contains(t, input.Messages[1].Content, grid.Text)
+	records, err := st.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.NotNil(t, records[0].MarketReference)
+	assert.Equal(t, grid.Text, records[0].MarketReference.SummaryText)
+	assert.Equal(t, grid.Selection, records[0].MarketReference.Selection)
+	assert.Equal(t, 5, src.called("Symbols"), "the grid cycle collects the selected boards exactly once")
+}
+
+func TestRunGridCycleSlowCollectionDoesNotBlockStopOrProtection(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	stub.stopLoss, stub.takeProfit, stub.protected = 80, 120, true
+	at, _ := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+	started := make(chan struct{})
+	release := make(chan struct{})
+	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
+		close(started)
+		<-release
+		return &kernel.GridContext{
+			Symbol:       at.config.StrategyConfig.GridConfig.Symbol,
+			CurrentPrice: 100, Levels: append([]kernel.GridLevelInfo(nil), at.gridState.Levels...),
+		}, nil
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- at.RunGridCycle() }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("grid collection did not start")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		at.RequestStop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatal("stop was blocked by slow grid collection")
+	}
+
+	protectionDone := make(chan struct{})
+	go func() {
+		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{{
+			Symbol: "DOGEUSDT", Side: "long",
+			ProtectionStatus: string(types.ProtectionStatusMissing),
+		}})
+		assert.Len(t, remaining, 1)
+		assert.Zero(t, closed)
+		assert.Empty(t, failures)
+		close(protectionDone)
+	}()
+	select {
+	case <-protectionDone:
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatal("protection was blocked by slow grid collection")
+	}
+	reconcileDone := make(chan error, 1)
+	go func() { reconcileDone <- at.reconcilePersistedGridActionsBeforeResume() }()
+	select {
+	case err := <-reconcileDone:
+		require.NoError(t, err)
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatal("reconciliation was blocked by slow grid collection")
+	}
+
+	close(release)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("grid cycle did not finish after the slow collection returned")
+	}
+	assert.Empty(t, fake.submits, "a stopped grid collection must not submit a model task")
+	assert.Empty(t, stub.placeRequests)
+}
+
+func TestRunGridCycleBudgetIncludesCollectionWait(t *testing.T) {
+	isolateGridCycle(t)
+	gridRoundBudget = func() harness.Budget {
+		budget := harness.RoleGridBudget()
+		budget.WallTimeout = 60 * time.Millisecond
+		return budget
+	}
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
+		time.Sleep(200 * time.Millisecond)
+		return &kernel.GridContext{Symbol: at.config.StrategyConfig.GridConfig.Symbol}, nil
+	}
+	start := time.Now()
+	require.NoError(t, at.RunGridCycle())
+	assert.Less(t, time.Since(start), 150*time.Millisecond, "collection is charged to the round deadline")
+	assert.Empty(t, fake.submits, "an expired collection must not reach the Harness")
+	records, err := st.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.False(t, records[0].Success)
+	assert.Contains(t, records[0].ErrorMessage, "wall_timeout")
+	require.NotNil(t, records[0].MarketReference)
+	assert.Equal(t, store.MarketRequestNotSent, records[0].MarketReference.RequestStatus)
+}
+
+func TestRunGridCycleBudgetExhaustionStopsBeforeOrders(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, st := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	fake.finalState = harness.TaskFailed
+	fake.finalReason = "budget_exhausted:max_rounds"
+	at.harnessClient = fake
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Len(t, fake.submits, 1, "budget exhaustion performs no additional model call")
+	assert.Empty(t, stub.placeRequests)
+	records, err := st.Decision().GetLatestRecords(at.id, 1)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.False(t, records[0].Success)
+	assert.Contains(t, records[0].ErrorMessage, "max_rounds")
+	require.NotNil(t, records[0].HarnessSummary)
+	assert.Equal(t, "max_rounds", records[0].HarnessSummary.BudgetStopReason)
 }
