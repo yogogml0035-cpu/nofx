@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -497,4 +499,31 @@ func TestCreateAndUpdateTraderIgnoreLegacyShowInCompetition(t *testing.T) {
 	var cfg map[string]any
 	require.NoError(t, json.Unmarshal(wCfg.Body.Bytes(), &cfg))
 	assert.NotContains(t, cfg, "show_in_competition")
+}
+
+func TestWorkspaceSummaryEmptyUserPostgres(t *testing.T) {
+	host := os.Getenv("NOFX_TEST_PG_HOST")
+	if host == "" {
+		t.Skip("NOFX_TEST_PG_HOST not set; PostgreSQL empty-user summary test skipped")
+	}
+	gin.SetMode(gin.TestMode)
+	origSecret := append([]byte(nil), auth.JWTSecret...)
+	auth.SetJWTSecret("workspace-test-secret-key-0123456789")
+	t.Cleanup(func() { auth.JWTSecret = origSecret })
+
+	port, _ := strconv.Atoi(os.Getenv("NOFX_TEST_PG_PORT"))
+	st, err := store.NewWithConfig(store.DBConfig{
+		Type: store.DBTypePostgres, Host: host, Port: port,
+		User: os.Getenv("NOFX_TEST_PG_USER"), Password: os.Getenv("NOFX_TEST_PG_PASSWORD"),
+		DBName: os.Getenv("NOFX_TEST_PG_DB"), SSLMode: "disable",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := NewServer(manager.NewTraderManager(), st, nil, 0)
+	token, err := auth.GenerateJWT("empty-user-pg-bridge", "empty@example.com")
+	require.NoError(t, err)
+
+	w := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary", token, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
