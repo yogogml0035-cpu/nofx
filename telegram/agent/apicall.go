@@ -63,6 +63,9 @@ var botAPIAllowlist = []allowedRoute{
 	{"GET", regexp.MustCompile(`^/api/exchanges/account-state$`)},
 	{"GET", regexp.MustCompile(`^/api/strategies(/[^/]+)?$`)},
 	{"GET", regexp.MustCompile(`^/api/strategies/default-config$`)},
+	// Workspace summary accepts ?hours=<0..8760> (168 default). The batch
+	// endpoint accepts trader_ids, hours, to and revision; a stale revision is
+	// returned as 409 with the new revision so the caller can re-fetch whole.
 	{"GET", regexp.MustCompile(`^/api/workspace/summary$`)},
 	{"POST", regexp.MustCompile(`^/api/workspace/equity-history-batch$`)},
 	{"GET", regexp.MustCompile(`^/api/my-traders$`)},
@@ -139,6 +142,7 @@ func (t *apiCallTool) execute(req *apiRequest) string {
 	// trader name) could coerce the LLM into calling sensitive endpoints
 	// like PUT /api/user/password or PUT /api/exchanges with the bot's JWT.
 	method := strings.ToUpper(req.Method)
+	req.Method = method
 	pathOnly := req.Path
 	if i := strings.IndexByte(pathOnly, '?'); i >= 0 {
 		pathOnly = pathOnly[:i]
