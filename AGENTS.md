@@ -92,7 +92,7 @@ NOFXi 负责以下任务：
 
 ### 2. 工作台焦点上下文与后端校验
 
-前端通过 `POST /api/agent/chat/stream`（及 `POST /api/agent/chat`）请求体透传结构化 `workspace_context`：
+前端通过 `POST /api/agent/tasks` 请求体透传结构化 `workspace_context`，并通过 `GET /api/agent/tasks/:id/events` 订阅事件；会话与任务控制端点为 `GET/DELETE /api/agent/session`、`POST /api/agent/tasks/:id/cancel`、`POST /api/agent/proposals/:id/confirm` 与 `POST /api/agent/proposals/:id/cancel`：
 
 ```json
 {
@@ -151,4 +151,4 @@ NOFXi 负责以下任务：
 - 清空对话按钮同步清理本地会话缓存与后端对话记忆及待确认提案
 - API Key、Secret、Passphrase 等敏感凭证默认脱敏，不在对话中复述完整明文
 - 排障回答先给出事实证据，再给原因判断与可执行下一步；行情与策略建议采用条件化表述，不作绝对方向承诺
-- 详细诊断项见 `docs/agent-skills/diagnostic-skills.zh-CN.md`，核心术语与架构决策见 `GLOSSARY.md`、`docs/adr/0002-deterministic-execution-engine-and-bounded-trading-harness.md`、`docs/adr/0003-unified-workspace-and-remove-global-active-strategy.md` 与 `docs/adr/0004-explicit-model-protocol-account-dedup-and-nofxi-model-selection.md`
+- 详细诊断项见 `docs/agent-skills/diagnostic-skills.zh-CN.md`，核心术语与架构决策见 `GLOSSARY.md`、`docs/adr/0002-deterministic-execution-engine-and-bounded-trading-harness.md`、`docs/adr/0003-unified-workspace-and-remove-global-active-strategy.md`、`docs/adr/0004-explicit-model-protocol-account-dedup-and-nofxi-model-selection.md` 与 `docs/adr/0005-independent-agent-harness.md`

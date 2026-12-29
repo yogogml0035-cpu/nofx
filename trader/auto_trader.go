@@ -1,6 +1,8 @@
 package trader
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"nofx/kernel"
 	"nofx/logger"
@@ -17,7 +19,6 @@ import (
 	"nofx/trader/lighter"
 	"nofx/trader/okx"
 	"nofx/trader/types"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -739,7 +740,7 @@ func (at *AutoTrader) Run() error {
 	at.isRunningMutex.Lock()
 	if at.isRunning {
 		at.isRunningMutex.Unlock()
-		// 更新保存时 LoadUserTradersFromStore 会按 is_running 自动拉起，handler 随后又显式 Run；
+		// 更新保存时 LoadUserTradersFromStore 会按 desired_state 自动恢复运行意愿，handler 随后又显式 Run；
 		// 两个 goroutine 必须只有一个进入循环，否则同一个 trader 会并发决策、可能重复下单。
 		logger.Infof("⏭ Trader %s is already running; duplicate Run ignored", at.id)
 		return nil
@@ -1187,16 +1188,32 @@ func (at *AutoTrader) ModelRevision() string {
 	return at.modelRevision
 }
 
-// ModelRevisionOf names a model row by id and last update, so a decision can be
-// traced to the exact model configuration it was rendered with.
+// ModelRevisionOf names a model row by id, nanosecond update time, and a short
+// auth/endpoint fingerprint so same-second or in-place credential edits change
+// the revision.
 func ModelRevisionOf(model *store.AIModel) string {
 	if model == nil || model.ID == "" {
 		return ""
 	}
-	if model.UpdatedAt.IsZero() {
+	if model.UpdatedAt.IsZero() && model.APIKey == "" && model.CustomAPIURL == "" && !model.Enabled {
 		return model.ID
 	}
-	return model.ID + "@" + strconv.FormatInt(model.UpdatedAt.Unix(), 10)
+	h := sha256.New()
+	_, _ = h.Write([]byte(string(model.APIKey)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(model.CustomAPIURL))
+	_, _ = h.Write([]byte{0})
+	if model.Enabled {
+		_, _ = h.Write([]byte("1"))
+	} else {
+		_, _ = h.Write([]byte("0"))
+	}
+	digest := hex.EncodeToString(h.Sum(nil)[:4])
+	var nanos int64
+	if !model.UpdatedAt.IsZero() {
+		nanos = model.UpdatedAt.UnixNano()
+	}
+	return fmt.Sprintf("%s@%d:%s", model.ID, nanos, digest)
 }
 
 // GetStore gets data store (for external access to decision records, etc.)

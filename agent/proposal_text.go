@@ -158,7 +158,7 @@ func formatProposalTextOutcome(res *ProposalExecutionResult, err error, lang str
 	if lang == "en" {
 		switch {
 		case errors.Is(err, ErrProposalNotFound):
-			return "This confirmation proposal was not found."
+			return "This confirmation proposal was not found. If you still want to proceed, please ask NOFXi to propose it again to create a new confirmation card."
 		case errors.Is(err, ErrProposalForbidden):
 			return "You do not have permission to act on this confirmation proposal."
 		case errors.Is(err, ErrProposalExpired):
@@ -178,7 +178,7 @@ func formatProposalTextOutcome(res *ProposalExecutionResult, err error, lang str
 	}
 	switch {
 	case errors.Is(err, ErrProposalNotFound):
-		return "未找到该待确认操作。"
+		return "未找到该待确认操作；如需继续，请重新发起以生成新确认卡。"
 	case errors.Is(err, ErrProposalForbidden):
 		return "无权操作该待确认提案。"
 	case errors.Is(err, ErrProposalExpired):
