@@ -270,52 +270,16 @@ func TestOnChunkCalledWithFinalReply(t *testing.T) {
 	}
 }
 
-// ── Workflow tests ─────────────────────────────────────────────────────────
+// ── Legacy direct-write workflows are now blocked ──────────────────────────
 
-// TestCreateStrategyWorkflow: simulates creating a BTC trend strategy.
-// Verifies: POST strategy → GET verify → final reply shows strategy info.
-func TestCreateStrategyWorkflow(t *testing.T) {
-	srv, port := mockAPIServer(map[string]string{
-		"POST /api/strategies":   `{"id":"s1","name":"BTC趋势"}`,
-		"GET /api/strategies/s1": `{"id":"s1","name":"BTC趋势","config":{"coin_source":{"source_type":"static","static_coins":["BTC/USDT"]},"leverage":5}}`,
-	})
-	defer srv.Close()
-
-	llm := &mockLLM{responses: []*mcp.LLMResponse{
-		toolCall("c1", "POST", "/api/strategies", `{"name":"BTC趋势","config":{}}`),
-		toolCall("c2", "GET", "/api/strategies/s1", "{}"),
-		textReply("策略已创建：BTC趋势，币种 BTC/USDT，杠杆 5x。"),
-	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
-	reply := a.Run("帮我配置个btc趋势交易的策略", nil)
-
-	if llm.calls != 3 {
-		t.Fatalf("expected 3 LLM calls, got %d", llm.calls)
-	}
-	if reply == "" {
-		t.Fatalf("empty final reply")
-	}
-}
-
-// TestFullSetupWorkflow: create strategy → verify → create trader → start trader.
-// This is the "帮我配置策略并跑起来" workflow.
-func TestFullSetupWorkflow(t *testing.T) {
+// TestModelDirectWriteBlocked: the model's api_request tool must never execute
+// POST/PUT/DELETE writes to strategy or trader routes (AC-05).
+func TestModelDirectWriteBlocked(t *testing.T) {
 	calls := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := r.Method + " " + r.URL.Path
-		calls[key]++
-		switch key {
-		case "POST /api/strategies":
-			w.Write([]byte(`{"id":"s1","name":"BTC趋势"}`)) //nolint:errcheck
-		case "GET /api/strategies/s1":
-			w.Write([]byte(`{"id":"s1","name":"BTC趋势","config":{}}`)) //nolint:errcheck
-		case "POST /api/traders":
-			w.Write([]byte(`{"id":"tr1","name":"BTC趋势交易员"}`)) //nolint:errcheck
-		case "POST /api/traders/tr1/start":
-			w.Write([]byte(`{"ok":true}`)) //nolint:errcheck
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
+		calls[r.Method+" "+r.URL.Path]++
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"ok":true}`)) //nolint:errcheck
 	}))
 	defer srv.Close()
 	var port int
@@ -323,63 +287,18 @@ func TestFullSetupWorkflow(t *testing.T) {
 
 	llm := &mockLLM{responses: []*mcp.LLMResponse{
 		toolCall("c1", "POST", "/api/strategies", `{"name":"BTC趋势"}`),
-		toolCall("c2", "GET", "/api/strategies/s1", "{}"),
-		toolCall("c3", "POST", "/api/traders", `{"name":"BTC趋势交易员","strategy_id":"s1"}`),
-		toolCall("c4", "POST", "/api/traders/tr1/start", "{}"),
-		textReply("策略和交易员已创建并启动！BTC趋势交易员正在运行。"),
+		toolCall("c2", "POST", "/api/traders", `{"name":"BTC趋势交易员","strategy_id":"s1"}`),
+		toolCall("c3", "POST", "/api/traders/tr1/start", "{}"),
+		textReply("直接写入已被阻止，请使用起草确认卡片流程。"),
 	}}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
-	reply := a.Run("帮我配置个btc趋势交易的策略交易 跑起来", nil)
+	reply := a.Run("帮我配置个btc趋势策略", nil)
 
-	if llm.calls != 5 {
-		t.Fatalf("expected 5 LLM calls, got %d", llm.calls)
-	}
-	if calls["POST /api/strategies"] != 1 {
-		t.Errorf("expected 1 POST /api/strategies, got %d", calls["POST /api/strategies"])
-	}
-	if calls["POST /api/traders"] != 1 {
-		t.Errorf("expected 1 POST /api/traders, got %d", calls["POST /api/traders"])
-	}
-	if calls["POST /api/traders/tr1/start"] != 1 {
-		t.Errorf("expected 1 POST /api/traders/tr1/start, got %d", calls["POST /api/traders/tr1/start"])
+	if calls["POST /api/strategies"] != 0 || calls["POST /api/traders"] != 0 || calls["POST /api/traders/tr1/start"] != 0 {
+		t.Fatalf("model direct write must produce zero HTTP write calls, got: %v", calls)
 	}
 	if reply == "" {
-		t.Fatalf("empty final reply")
-	}
-}
-
-// TestStartExistingTrader: when trader already exists, just start it.
-func TestStartExistingTrader(t *testing.T) {
-	calls := map[string]int{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := r.Method + " " + r.URL.Path
-		calls[key]++
-		switch key {
-		case "GET /api/my-traders":
-			w.Write([]byte(`[{"trader_id":"tr1","trader_name":"BTC Trader","is_running":false}]`)) //nolint:errcheck
-		case "POST /api/traders/tr1/start":
-			w.Write([]byte(`{"ok":true}`)) //nolint:errcheck
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-	var port int
-	fmt.Sscanf(srv.Listener.Addr().String(), "127.0.0.1:%d", &port)
-
-	llm := &mockLLM{responses: []*mcp.LLMResponse{
-		toolCall("c1", "GET", "/api/my-traders", "{}"),
-		toolCall("c2", "POST", "/api/traders/tr1/start", "{}"),
-		textReply("交易员 BTC Trader 已启动。"),
-	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
-	reply := a.Run("启动交易员", nil)
-
-	if calls["POST /api/traders/tr1/start"] != 1 {
-		t.Errorf("expected trader to be started, got %d start calls", calls["POST /api/traders/tr1/start"])
-	}
-	if reply != "交易员 BTC Trader 已启动。" {
-		t.Fatalf("unexpected reply: %q", reply)
+		t.Fatalf("expected non-empty reply")
 	}
 }
 
