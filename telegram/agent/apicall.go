@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"nofx/logger"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -93,13 +95,25 @@ var botAPIAllowlist = []allowedRoute{
 
 // isPathAllowed returns true when the (method, path) pair is in botAPIAllowlist.
 // The path argument should already be query-stripped.
-func isPathAllowed(method, path string) bool {
+func isPathAllowed(method, rawPath string) bool {
+	unescaped, err := url.PathUnescape(rawPath)
+	if err != nil || strings.Contains(unescaped, "\\") || path.Clean(unescaped) != unescaped {
+		return false
+	}
+	// Reject double-encoded traversal or slash injection (e.g. %252e%252e, %2f).
+	unescaped2, err2 := url.PathUnescape(unescaped)
+	if err2 != nil || strings.Contains(unescaped2, "\\") || path.Clean(unescaped2) != unescaped2 {
+		return false
+	}
 	// Only POST allowed to the model tool is the read-only batch query.
-	if method == http.MethodPost && path != "/api/workspace/equity-history-batch" {
+	if method == http.MethodPost && unescaped2 != "/api/workspace/equity-history-batch" {
 		return false
 	}
 	for _, r := range botAPIAllowlist {
-		if r.method == method && r.pattern.MatchString(path) {
+		if r.method == method &&
+			r.pattern.MatchString(rawPath) &&
+			r.pattern.MatchString(unescaped) &&
+			r.pattern.MatchString(unescaped2) {
 			return true
 		}
 	}
