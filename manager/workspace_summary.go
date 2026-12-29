@@ -67,31 +67,31 @@ type WorkspaceAccountCoverage struct {
 }
 
 type WorkspaceTraderSummary struct {
-	TraderID               string                      `json:"trader_id"`
-	TraderName             string                      `json:"trader_name"`
-	IsRunning              bool                        `json:"is_running"`
-	AIModel                string                      `json:"ai_model"`
-	ExchangeID             string                      `json:"exchange_id"`
-	ExchangeName           string                      `json:"exchange_name"`
-	SharedAccount          bool                        `json:"shared_account"`
-	StrategyID             string                      `json:"strategy_id"`
-	StrategyName           string                      `json:"strategy_name"`
-	Present                bool                        `json:"present"`
-	AmountKnown            bool                        `json:"amount_known"`
-	State                  string                      `json:"state"`
-	Net                    *string                     `json:"net"`
-	KnownSubtotal          string                      `json:"known_subtotal"`
-	Complete               bool                        `json:"complete"`
-	PendingReview          bool                        `json:"pending_review"`
-	Gaps                   []store.ContributionGap     `json:"gaps"`
-	Return                 *float64                    `json:"return,omitempty"`
-	PositionCount          int                         `json:"position_count"`
-	SafeMode               bool                        `json:"safe_mode"`
-	SafeModeReason         string                      `json:"safe_mode_reason,omitempty"`
-	ProtectionAlertLevel   string                      `json:"protection_alert_level,omitempty"`
-	ProtectionAlertMessage string                      `json:"protection_alert_message,omitempty"`
-	OpenBlocked            bool                        `json:"open_blocked"`
-	OpenBlockReason        string                      `json:"open_block_reason,omitempty"`
+	TraderID               string                  `json:"trader_id"`
+	TraderName             string                  `json:"trader_name"`
+	IsRunning              bool                    `json:"is_running"`
+	AIModel                string                  `json:"ai_model"`
+	ExchangeID             string                  `json:"exchange_id"`
+	ExchangeName           string                  `json:"exchange_name"`
+	SharedAccount          bool                    `json:"shared_account"`
+	StrategyID             string                  `json:"strategy_id"`
+	StrategyName           string                  `json:"strategy_name"`
+	Present                bool                    `json:"present"`
+	AmountKnown            bool                    `json:"amount_known"`
+	State                  string                  `json:"state"`
+	Net                    *string                 `json:"net"`
+	KnownSubtotal          string                  `json:"known_subtotal"`
+	Complete               bool                    `json:"complete"`
+	PendingReview          bool                    `json:"pending_review"`
+	Gaps                   []store.ContributionGap `json:"gaps"`
+	Return                 *float64                `json:"return,omitempty"`
+	PositionCount          int                     `json:"position_count"`
+	SafeMode               bool                    `json:"safe_mode"`
+	SafeModeReason         string                  `json:"safe_mode_reason,omitempty"`
+	ProtectionAlertLevel   string                  `json:"protection_alert_level,omitempty"`
+	ProtectionAlertMessage string                  `json:"protection_alert_message,omitempty"`
+	OpenBlocked            bool                    `json:"open_blocked"`
+	OpenBlockReason        string                  `json:"open_block_reason,omitempty"`
 }
 
 type WorkspacePositionSummary struct {
@@ -124,29 +124,29 @@ type WorkspacePositionSummary struct {
 }
 
 type WorkspaceSummary struct {
-	From                  string                          `json:"from"`
-	To                    string                          `json:"to"`
-	Hours                 int                             `json:"hours"`
-	Revision              int64                           `json:"revision"`
-	AccountCoverage       WorkspaceAccountCoverage        `json:"account_coverage"`
-	AccountCount          int                             `json:"account_count"`
-	TotalEquity           float64                         `json:"total_equity"`
-	TotalPnL              float64                         `json:"total_pnl"`
-	EquityAvailable       bool                            `json:"equity_available"`
-	TraderContribution    WorkspaceContributionAmount     `json:"trader_contribution"`
-	KnownUnattributed     WorkspaceContributionAmount     `json:"known_unattributed"`
-	ManualOnly            WorkspaceContributionAmount     `json:"manual_only"`
-	ManualIndependent     WorkspaceContributionAmount     `json:"manual_independent"`
-	Completeness          WorkspaceCompleteness            `json:"completeness"`
-	Conservation          []store.ContributionConservation `json:"conservation"`
-	Traders               []WorkspaceTraderSummary        `json:"traders"`
-	RunningCount          int                             `json:"running_count"`
-	TotalPositions        int                             `json:"total_positions"`
-	ManagedPositionCount  int                             `json:"managed_position_count"`
-	ManualPositionCount   int                             `json:"manual_position_count"`
-	PendingPositionCount  int                             `json:"pending_position_count"`
-	AlertCount            int                             `json:"alert_count"`
-	Positions             []WorkspacePositionSummary      `json:"positions"`
+	From                 string                           `json:"from"`
+	To                   string                           `json:"to"`
+	Hours                int                              `json:"hours"`
+	Revision             int64                            `json:"revision"`
+	AccountCoverage      WorkspaceAccountCoverage         `json:"account_coverage"`
+	AccountCount         int                              `json:"account_count"`
+	TotalEquity          float64                          `json:"total_equity"`
+	TotalPnL             float64                          `json:"total_pnl"`
+	EquityAvailable      bool                             `json:"equity_available"`
+	TraderContribution   WorkspaceContributionAmount      `json:"trader_contribution"`
+	KnownUnattributed    WorkspaceContributionAmount      `json:"known_unattributed"`
+	ManualOnly           WorkspaceContributionAmount      `json:"manual_only"`
+	ManualIndependent    WorkspaceContributionAmount      `json:"manual_independent"`
+	Completeness         WorkspaceCompleteness            `json:"completeness"`
+	Conservation         []store.ContributionConservation `json:"conservation"`
+	Traders              []WorkspaceTraderSummary         `json:"traders"`
+	RunningCount         int                              `json:"running_count"`
+	TotalPositions       int                              `json:"total_positions"`
+	ManagedPositionCount int                              `json:"managed_position_count"`
+	ManualPositionCount  int                              `json:"manual_position_count"`
+	PendingPositionCount int                              `json:"pending_position_count"`
+	AlertCount           int                              `json:"alert_count"`
+	Positions            []WorkspacePositionSummary       `json:"positions"`
 }
 
 type workspaceAccountBucket struct {
@@ -177,6 +177,8 @@ type workspaceReadModel struct {
 	latestByTrader      map[string]*store.EquitySnapshot
 	accountGaps         []store.ContributionGap
 	accountConservation []store.ContributionConservation
+	accountClean        map[string]bool
+	accountTraderIDs    map[string]map[string]bool
 }
 
 func (tm *TraderManager) SetWorkspaceRuntimeLookup(fn func(traderID string) (WorkspaceTraderRuntime, bool)) {
@@ -319,16 +321,18 @@ func loadWorkspaceReadModel(st *store.Store, userID string, window WorkspaceWind
 	}
 
 	model := &workspaceReadModel{
-		userID:          userID,
-		window:          WorkspaceWindow{Hours: window.Hours, FromMs: fromMs, ToMs: toMs},
-		fromMs:          fromMs,
-		toMs:            toMs,
-		buckets:         map[string]*workspaceAccountBucket{},
-		bucketByTrader:  map[string]*workspaceAccountBucket{},
-		traderByID:      map[string]*store.Trader{},
-		exchangeByID:    exchangeByID,
-		strategyNames:   strategyNames,
-		traderSnapshots: map[string][]store.ContributionSnapshot{},
+		userID:           userID,
+		window:           WorkspaceWindow{Hours: window.Hours, FromMs: fromMs, ToMs: toMs},
+		fromMs:           fromMs,
+		toMs:             toMs,
+		buckets:          map[string]*workspaceAccountBucket{},
+		bucketByTrader:   map[string]*workspaceAccountBucket{},
+		traderByID:       map[string]*store.Trader{},
+		exchangeByID:     exchangeByID,
+		strategyNames:    strategyNames,
+		traderSnapshots:  map[string][]store.ContributionSnapshot{},
+		accountClean:     map[string]bool{},
+		accountTraderIDs: map[string]map[string]bool{},
 	}
 	traderIDs := make([]string, 0, len(userTraders))
 	exchangeIDs := make([]string, 0, len(exchangeByID))
@@ -396,11 +400,21 @@ func loadWorkspaceReadModel(st *store.Store, userID string, window WorkspaceWind
 		}
 		model.accountGaps = workspaceMergeGaps(model.accountGaps, summary.Gaps)
 		model.accountConservation = append(model.accountConservation, summary.Conservation...)
+		model.accountTraderIDs[accountKey] = map[string]bool{}
+		clean := len(summary.Gaps) == 0 && !summary.Manual.Present && !summary.Unattributed.Present
+		for _, conservation := range summary.Conservation {
+			clean = clean && conservation.Complete
+		}
 		for _, row := range summary.Traders {
+			model.accountTraderIDs[accountKey][row.TraderID] = true
+			for _, segment := range row.Segments {
+				clean = clean && segment.Complete && segment.AmountKnown
+			}
 			if owned[row.TraderID] {
 				model.traderSnapshots[row.TraderID] = append(model.traderSnapshots[row.TraderID], row.Segments...)
 			}
 		}
+		model.accountClean[accountKey] = clean
 		for _, segment := range summary.Manual.Segments {
 			if segment.SegmentSource == store.ContributionSourceManualIndependent {
 				manualIndependent = append(manualIndependent, segment)
@@ -448,16 +462,16 @@ func loadWorkspaceReadModel(st *store.Store, userID string, window WorkspaceWind
 	}
 
 	model.summary = &WorkspaceSummary{
-		From:                workspaceTimeString(model.fromMs),
-		To:                  workspaceTimeString(model.toMs),
-		Hours:               window.Hours,
-		Revision:            model.revision,
-		Conservation:        append([]store.ContributionConservation{}, model.accountConservation...),
-		Traders:             make([]WorkspaceTraderSummary, 0, len(model.traders)),
-		Positions:           make([]WorkspacePositionSummary, 0),
-		ManualIndependent:   workspaceAmountFromSnapshots(manualIndependent, ""),
-		ManualOnly:          workspaceAmountFromSnapshots(manualOnly, ""),
-		KnownUnattributed:   workspaceAmountFromSnapshots(unattributed, store.ContributionStateKnownUnattributed),
+		From:              workspaceTimeString(model.fromMs),
+		To:                workspaceTimeString(model.toMs),
+		Hours:             window.Hours,
+		Revision:          model.revision,
+		Conservation:      append([]store.ContributionConservation{}, model.accountConservation...),
+		Traders:           make([]WorkspaceTraderSummary, 0, len(model.traders)),
+		Positions:         make([]WorkspacePositionSummary, 0),
+		ManualIndependent: workspaceAmountFromSnapshots(manualIndependent, ""),
+		ManualOnly:        workspaceAmountFromSnapshots(manualOnly, ""),
+		KnownUnattributed: workspaceAmountFromSnapshots(unattributed, store.ContributionStateKnownUnattributed),
 	}
 	return model, nil
 }
@@ -558,12 +572,12 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 	for _, trader := range model.traders {
 		bucket := model.bucketByTrader[trader.ID]
 		item := WorkspaceTraderSummary{
-			TraderID:     trader.ID,
-			TraderName:   trader.Name,
-			IsRunning:    trader.IsRunning,
-			AIModel:      trader.AIModelID,
-			ExchangeID:   trader.ExchangeID,
-			ExchangeName: workspaceDisplayName(model.exchangeByID[trader.ExchangeID], trader.ExchangeID),
+			TraderID:      trader.ID,
+			TraderName:    trader.Name,
+			IsRunning:     trader.IsRunning,
+			AIModel:       trader.AIModelID,
+			ExchangeID:    trader.ExchangeID,
+			ExchangeName:  workspaceDisplayName(model.exchangeByID[trader.ExchangeID], trader.ExchangeID),
 			SharedAccount: bucket != nil && len(bucket.traders) > 1,
 			StrategyID:    trader.StrategyID,
 			StrategyName:  model.strategyNames[trader.StrategyID],
@@ -886,8 +900,10 @@ func buildWorkspacePositions(st *store.Store, tm *TraderManager, model *workspac
 		manager := model.traderByID[managerID]
 		pending := lifecycle.ConflictPending || lifecycle.PendingChoice != "" || !lifecycle.ExposureKnown
 		manual := lifecycle.Origin == store.LifecycleOriginManual ||
-			lifecycle.Restriction == store.LifecycleRestrictionManualOnly ||
-			(managerID == "" && !pending)
+			lifecycle.Restriction == store.LifecycleRestrictionManualOnly
+		if managerID == "" && !pending && !manual {
+			pending = true
+		}
 		status := "trader"
 		if pending {
 			status = "pending"
@@ -899,14 +915,17 @@ func buildWorkspacePositions(st *store.Store, tm *TraderManager, model *workspac
 			status = "pending"
 			pending = true
 		}
+		if manager == nil {
+			managerID = ""
+		}
 		entry := WorkspacePositionSummary{
 			LifecycleID: lifecycle.ID, AccountKey: bucket.accountKey,
 			TraderID: managerID, TraderName: workspaceTraderName(manager),
 			ExchangeID: firstWorkspaceExchangeID(bucket), ExchangeName: firstWorkspaceExchangeName(bucket),
-			SharedAccount: len(bucket.traders) > 1,
+			SharedAccount:    len(bucket.traders) > 1,
 			ManagementStatus: status, Manual: status == "manual", Pending: status == "pending",
 			Origin: lifecycle.Origin, Symbol: canonical.Symbol(lifecycle.Contract),
-			Side: strings.ToLower(canonical.Side(lifecycle.Side)),
+			Side:     strings.ToLower(canonical.Side(lifecycle.Side)),
 			Quantity: lifecycle.Quantity, EntryPrice: lifecycle.EntryPrice, Leverage: 1,
 			EntryTime: lifecycle.StartAt,
 		}
@@ -958,9 +977,9 @@ func buildWorkspacePositions(st *store.Store, tm *TraderManager, model *workspac
 		entry := WorkspacePositionSummary{
 			LifecycleID: "", AccountKey: bucket.accountKey,
 			TraderID: position.TraderID, TraderName: workspaceTraderName(model.traderByID[position.TraderID]),
-			ExchangeID: position.ExchangeID,
-			ExchangeName: workspaceDisplayName(model.exchangeByID[position.ExchangeID], bucketDisplayFallback(bucket)),
-			SharedAccount: len(bucket.traders) > 1,
+			ExchangeID:       position.ExchangeID,
+			ExchangeName:     workspaceDisplayName(model.exchangeByID[position.ExchangeID], bucketDisplayFallback(bucket)),
+			SharedAccount:    len(bucket.traders) > 1,
 			ManagementStatus: status, Manual: status == "manual", Pending: status == "pending",
 			Origin: position.Source, Symbol: symbol, Side: side,
 			Quantity: position.Quantity, EntryPrice: position.EntryPrice,
@@ -1085,4 +1104,637 @@ func applyWorkspaceProtection(tm *TraderManager, traderID string, entry *Workspa
 	entry.ProtectionCapturedAtMs = snap.CapturedAtMs
 	entry.ProtectionStaleAfterMs = snap.StaleAfterMs
 	entry.ProtectionReason = snap.Reason
+}
+
+type WorkspaceContributionPoint struct {
+	Timestamp string `json:"timestamp"`
+	Net       string `json:"net"`
+}
+
+type WorkspaceContributionSegment struct {
+	Start         string                       `json:"start"`
+	End           string                       `json:"end"`
+	AccountKey    string                       `json:"account_key,omitempty"`
+	ExchangeID    string                       `json:"exchange_id,omitempty"`
+	ExchangeName  string                       `json:"exchange_name,omitempty"`
+	SharedAccount bool                         `json:"shared_account"`
+	Complete      bool                         `json:"complete"`
+	AmountKnown   bool                         `json:"amount_known"`
+	State         string                       `json:"state"`
+	Net           string                       `json:"net"`
+	KnownSubtotal string                       `json:"known_subtotal"`
+	Gaps          []store.ContributionGap      `json:"gaps"`
+	Points        []WorkspaceContributionPoint `json:"points"`
+}
+
+type WorkspaceTraderContributionSeries struct {
+	TraderID      string                         `json:"trader_id"`
+	TraderName    string                         `json:"trader_name"`
+	ExchangeID    string                         `json:"exchange_id,omitempty"`
+	ExchangeName  string                         `json:"exchange_name,omitempty"`
+	SharedAccount bool                           `json:"shared_account"`
+	Complete      bool                           `json:"complete"`
+	AmountKnown   bool                           `json:"amount_known"`
+	State         string                         `json:"state"`
+	Net           *string                        `json:"net"`
+	KnownSubtotal string                         `json:"known_subtotal"`
+	Return        *float64                       `json:"return,omitempty"`
+	Start         *string                        `json:"start"`
+	End           *string                        `json:"end"`
+	Gaps          []store.ContributionGap        `json:"gaps"`
+	Segments      []WorkspaceContributionSegment `json:"segments"`
+}
+
+type WorkspaceEquityHistoryBatchResponse struct {
+	From          string                                       `json:"from"`
+	To            string                                       `json:"to"`
+	Hours         int                                          `json:"hours"`
+	Revision      int64                                        `json:"revision"`
+	Count         int                                          `json:"count"`
+	Complete      bool                                         `json:"complete"`
+	KnownSubtotal string                                       `json:"known_subtotal"`
+	PendingReview bool                                         `json:"pending_review"`
+	Gaps          []store.ContributionGap                      `json:"gaps"`
+	Traders       map[string]WorkspaceTraderContributionSeries `json:"traders"`
+}
+
+type WorkspaceRevisionConflict struct {
+	Revision int64 `json:"revision"`
+}
+
+// BuildWorkspaceEquityHistoryBatchForWindow reads the same account-scoped
+// revision model as BuildWorkspaceSummary, filters only after account-level
+// calculation, and returns full series per selected trader.
+func BuildWorkspaceEquityHistoryBatchForWindow(
+	st *store.Store,
+	tm *TraderManager,
+	userID string,
+	selectedTraderIDs []string,
+	window WorkspaceWindow,
+	expectedRevision *int64,
+) (*WorkspaceEquityHistoryBatchResponse, *WorkspaceRevisionConflict, error) {
+	model, err := loadWorkspaceReadModel(st, userID, window)
+	if err != nil {
+		return nil, nil, err
+	}
+	if expectedRevision != nil && *expectedRevision != model.revision {
+		return nil, &WorkspaceRevisionConflict{Revision: model.revision}, nil
+	}
+	selected := append([]string{}, selectedTraderIDs...)
+	if len(selected) == 0 {
+		for _, trader := range model.traders {
+			if trader != nil {
+				selected = append(selected, trader.ID)
+			}
+		}
+		sort.Strings(selected)
+	}
+	selected = workspaceUniqueSorted(selected)
+
+	response := &WorkspaceEquityHistoryBatchResponse{
+		From:          workspaceTimeString(model.fromMs),
+		To:            workspaceTimeString(model.toMs),
+		Hours:         window.Hours,
+		Revision:      model.revision,
+		Traders:       make(map[string]WorkspaceTraderContributionSeries, len(selected)),
+		Gaps:          []store.ContributionGap{},
+		KnownSubtotal: "0",
+	}
+	amounts := make([]WorkspaceContributionAmount, 0, len(selected))
+	for _, traderID := range selected {
+		trader := model.traderByID[traderID]
+		if trader == nil {
+			continue
+		}
+		snapshots := model.traderSnapshots[traderID]
+		amount := workspaceAmountFromSnapshots(snapshots, "")
+		segments, seriesGaps, start, end := workspaceContributionSegments(model, traderID, snapshots, amount)
+		bucket := model.bucketByTrader[traderID]
+		exchangeName := ""
+		shared := false
+		exchangeID := trader.ExchangeID
+		if bucket != nil {
+			shared = len(bucket.traders) > 1
+			if bucket != nil && len(bucket.exchangeNames) > 0 {
+				exchangeName = firstWorkspaceExchangeName(bucket)
+			}
+		}
+		if exchangeName == "" {
+			exchangeName = workspaceDisplayName(model.exchangeByID[exchangeID], exchangeID)
+		}
+		series := WorkspaceTraderContributionSeries{
+			TraderID: trader.ID, TraderName: trader.Name,
+			ExchangeID: exchangeID, ExchangeName: exchangeName,
+			SharedAccount: shared, Complete: amount.Complete,
+			AmountKnown: amount.AmountKnown, State: amount.State,
+			Net: amount.Net, KnownSubtotal: amount.KnownSubtotal,
+			Start: start, End: end, Gaps: workspaceMergeGaps(amount.Gaps, seriesGaps),
+			Segments: segments,
+		}
+		series.Return = workspaceExclusivePrincipalReturn(st, model, traderID, amount, snapshots)
+		response.Traders[traderID] = series
+		response.Count++
+		amounts = append(amounts, WorkspaceContributionAmount{
+			Present: amount.Present, Complete: amount.Complete, AmountKnown: amount.AmountKnown,
+			State: amount.State, Net: amount.Net, KnownSubtotal: amount.KnownSubtotal,
+			PendingReview: amount.PendingReview, Gaps: series.Gaps,
+		})
+		response.Gaps = workspaceMergeGaps(response.Gaps, series.Gaps)
+		response.PendingReview = response.PendingReview || amount.PendingReview
+	}
+	total := workspaceAggregateAmounts(amounts)
+	response.Complete = total.Complete && len(response.Gaps) == 0
+	response.KnownSubtotal = total.KnownSubtotal
+	return response, nil, nil
+}
+
+func workspaceUniqueSorted(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
+}
+
+type workspaceSegmentAccumulator struct {
+	accountKey    string
+	exchangeID    string
+	exchangeName  string
+	sharedAccount bool
+	startMs       int64
+	endMs         int64
+	additions     map[int64]*big.Rat
+}
+
+func workspaceContributionSegments(
+	model *workspaceReadModel,
+	traderID string,
+	snapshots []store.ContributionSnapshot,
+	amount WorkspaceContributionAmount,
+) ([]WorkspaceContributionSegment, []store.ContributionGap, *string, *string) {
+	gaps := []store.ContributionGap{}
+	if len(snapshots) == 0 {
+		if amount.AmountKnown && amount.Net != nil {
+			bucket := model.bucketByTrader[traderID]
+			segments := []WorkspaceContributionSegment{}
+			if value, ok := workspaceParsedRat(*amount.Net); ok && value.Sign() == 0 {
+				segment := workspaceZeroSegment(model, traderID, bucket)
+				segments = append(segments, segment)
+			}
+			start, end := workspaceSeriesEndpoints(segments)
+			return segments, gaps, start, end
+		}
+		return nil, gaps, nil, nil
+	}
+	sorted := append([]store.ContributionSnapshot{}, snapshots...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if a.AccountKey != b.AccountKey {
+			return a.AccountKey < b.AccountKey
+		}
+		if a.FromMs != b.FromMs {
+			return a.FromMs < b.FromMs
+		}
+		if a.ToMs != b.ToMs {
+			return a.ToMs < b.ToMs
+		}
+		return a.SegmentKey < b.SegmentKey
+	})
+
+	var accumulators []*workspaceSegmentAccumulator
+	var current *workspaceSegmentAccumulator
+	for _, snapshot := range sorted {
+		gaps = workspaceMergeGaps(gaps, snapshot.Gaps)
+		net, ok := workspaceParsedRat(snapshot.Net)
+		if !snapshot.AmountKnown || !snapshot.Complete || snapshot.Net == "" || !ok {
+			current = nil
+			continue
+		}
+		bucket := model.bucketByAccountKey(snapshot.AccountKey)
+		if bucket == nil {
+			bucket = model.bucketByTrader[traderID]
+		}
+		accountKey := snapshot.AccountKey
+		exchangeID := snapshot.ExchangeID
+		shared := false
+		if bucket != nil {
+			if accountKey == "" {
+				accountKey = bucket.accountKey
+			}
+			if exchangeID == "" {
+				exchangeID = firstWorkspaceExchangeID(bucket)
+			}
+			shared = len(bucket.traders) > 1
+		}
+		exchangeName := workspaceDisplayName(model.exchangeByID[exchangeID], exchangeID)
+		if bucket != nil {
+			if fallback := bucket.exchangeNames[exchangeID]; fallback != "" {
+				exchangeName = fallback
+			}
+		}
+		if current == nil || current.accountKey != accountKey || snapshot.FromMs > current.endMs {
+			current = &workspaceSegmentAccumulator{
+				accountKey: accountKey, exchangeID: exchangeID, exchangeName: exchangeName,
+				sharedAccount: shared, startMs: snapshot.FromMs, endMs: snapshot.ToMs,
+				additions: map[int64]*big.Rat{},
+			}
+			accumulators = append(accumulators, current)
+		}
+		if snapshot.ToMs > current.endMs {
+			current.endMs = snapshot.ToMs
+		}
+		if snapshot.FromMs < current.startMs {
+			current.startMs = snapshot.FromMs
+		}
+		if current.additions[snapshot.ToMs] == nil {
+			current.additions[snapshot.ToMs] = new(big.Rat)
+		}
+		current.additions[snapshot.ToMs].Add(current.additions[snapshot.ToMs], net)
+	}
+	segments := make([]WorkspaceContributionSegment, 0, len(accumulators))
+	for _, accumulator := range accumulators {
+		segment := workspaceAccumulatorToSegment(accumulator)
+		segments = append(segments, segment)
+	}
+	if len(segments) == 0 && amount.AmountKnown && amount.Net != nil {
+		bucket := model.bucketByTrader[traderID]
+		if value, ok := workspaceParsedRat(*amount.Net); ok && value.Sign() == 0 {
+			segments = append(segments, workspaceZeroSegment(model, traderID, bucket))
+		}
+	}
+	sort.SliceStable(segments, func(i, j int) bool {
+		if segments[i].Start != segments[j].Start {
+			return segments[i].Start < segments[j].Start
+		}
+		if segments[i].End != segments[j].End {
+			return segments[i].End < segments[j].End
+		}
+		return segments[i].AccountKey < segments[j].AccountKey
+	})
+	segments = sampleWorkspaceSegments(segments, WorkspacePointLimit)
+	start, end := workspaceSeriesEndpoints(segments)
+	return segments, gaps, start, end
+}
+
+func workspaceAccumulatorToSegment(accumulator *workspaceSegmentAccumulator) WorkspaceContributionSegment {
+	times := make([]int64, 0, len(accumulator.additions))
+	for timestamp := range accumulator.additions {
+		times = append(times, timestamp)
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	points := make([]WorkspaceContributionPoint, 0, len(times)+1)
+	cumulative := new(big.Rat)
+	if len(times) == 0 || times[0] > accumulator.startMs {
+		points = append(points, WorkspaceContributionPoint{
+			Timestamp: workspaceTimeString(accumulator.startMs), Net: "0",
+		})
+	}
+	for _, timestamp := range times {
+		cumulative.Add(cumulative, accumulator.additions[timestamp])
+		if len(points) > 0 && points[len(points)-1].Timestamp == workspaceTimeString(timestamp) {
+			points[len(points)-1].Net = workspaceFormatRat(cumulative)
+		} else {
+			points = append(points, WorkspaceContributionPoint{
+				Timestamp: workspaceTimeString(timestamp), Net: workspaceFormatRat(cumulative),
+			})
+		}
+	}
+	net := workspaceFormatRat(cumulative)
+	state := store.ContributionStateKnown
+	if cumulative.Sign() == 0 {
+		state = store.ContributionStateKnownZero
+	}
+	endMs := accumulator.endMs
+	if len(times) > 0 && times[len(times)-1] > endMs {
+		endMs = times[len(times)-1]
+	}
+	return WorkspaceContributionSegment{
+		Start: workspaceTimeString(accumulator.startMs), End: workspaceTimeString(endMs),
+		AccountKey: accumulator.accountKey, ExchangeID: accumulator.exchangeID,
+		ExchangeName: accumulator.exchangeName, SharedAccount: accumulator.sharedAccount,
+		Complete: true, AmountKnown: true, State: state, Net: net,
+		KnownSubtotal: net, Gaps: []store.ContributionGap{}, Points: points,
+	}
+}
+
+func workspaceZeroSegment(model *workspaceReadModel, traderID string, bucket *workspaceAccountBucket) WorkspaceContributionSegment {
+	accountKey, exchangeID, exchangeName := "", "", "未知账户"
+	shared := false
+	if bucket != nil {
+		accountKey, exchangeID = bucket.accountKey, firstWorkspaceExchangeID(bucket)
+		if name := firstWorkspaceExchangeName(bucket); name != "" {
+			exchangeName = name
+		}
+		shared = len(bucket.traders) > 1
+	}
+	startMs, endMs := model.fromMs, model.toMs
+	points := []WorkspaceContributionPoint{{Timestamp: workspaceTimeString(endMs), Net: "0"}}
+	if startMs < endMs {
+		points = []WorkspaceContributionPoint{
+			{Timestamp: workspaceTimeString(startMs), Net: "0"},
+			{Timestamp: workspaceTimeString(endMs), Net: "0"},
+		}
+	}
+	return WorkspaceContributionSegment{
+		Start: workspaceTimeString(startMs), End: workspaceTimeString(endMs),
+		AccountKey: accountKey, ExchangeID: exchangeID, ExchangeName: exchangeName,
+		SharedAccount: shared, Complete: true, AmountKnown: true,
+		State: store.ContributionStateKnownZero, Net: "0", KnownSubtotal: "0",
+		Gaps: []store.ContributionGap{}, Points: points,
+	}
+}
+
+func workspaceSeriesEndpoints(segments []WorkspaceContributionSegment) (*string, *string) {
+	if len(segments) == 0 {
+		return nil, nil
+	}
+	start, end := segments[0].Start, segments[0].End
+	for _, segment := range segments[1:] {
+		if segment.Start < start {
+			start = segment.Start
+		}
+		if segment.End > end {
+			end = segment.End
+		}
+	}
+	return &start, &end
+}
+
+func sampleWorkspaceSegments(segments []WorkspaceContributionSegment, limit int) []WorkspaceContributionSegment {
+	if limit <= 0 {
+		return segments
+	}
+	type pointRef struct {
+		segment int
+		point   int
+		ms      int64
+		value   *big.Rat
+	}
+	refs := []pointRef{}
+	for si := range segments {
+		for pi := range segments[si].Points {
+			raw := segments[si].Points[pi].Timestamp
+			t, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil {
+				continue
+			}
+			value, _ := workspaceParsedRat(segments[si].Points[pi].Net)
+			refs = append(refs, pointRef{segment: si, point: pi, ms: t.UTC().UnixMilli(), value: value})
+		}
+	}
+	if len(refs) <= limit {
+		return segments
+	}
+	sort.SliceStable(refs, func(i, j int) bool {
+		if refs[i].ms != refs[j].ms {
+			return refs[i].ms < refs[j].ms
+		}
+		if refs[i].segment != refs[j].segment {
+			return refs[i].segment < refs[j].segment
+		}
+		return refs[i].point < refs[j].point
+	})
+	selected := map[[2]int]bool{}
+	add := func(ref pointRef) {
+		if len(selected) >= limit {
+			return
+		}
+		selected[[2]int{ref.segment, ref.point}] = true
+	}
+	add(refs[0])
+	add(refs[len(refs)-1])
+	minRef, maxRef := refs[0], refs[0]
+	for _, ref := range refs[1:] {
+		if ref.value != nil && (minRef.value == nil || ref.value.Cmp(minRef.value) < 0) {
+			minRef = ref
+		}
+		if ref.value != nil && (maxRef.value == nil || ref.value.Cmp(maxRef.value) > 0) {
+			maxRef = ref
+		}
+	}
+	add(minRef)
+	add(maxRef)
+	for si := range segments {
+		points := segments[si].Points
+		if len(points) == 0 {
+			continue
+		}
+		add(pointRef{segment: si, point: 0})
+		add(pointRef{segment: si, point: len(points) - 1})
+		segMin, segMax := -1, -1
+		for pi := range points {
+			value, _ := workspaceParsedRat(points[pi].Net)
+			if segMin == -1 || value != nil && value.Cmp(workspaceParsedOrZero(points[segMin].Net)) < 0 {
+				segMin = pi
+			}
+			if segMax == -1 || value != nil && value.Cmp(workspaceParsedOrZero(points[segMax].Net)) > 0 {
+				segMax = pi
+			}
+		}
+		if segMin >= 0 {
+			add(pointRef{segment: si, point: segMin})
+		}
+		if segMax >= 0 {
+			add(pointRef{segment: si, point: segMax})
+		}
+	}
+	if len(selected) < limit && len(refs) > 0 {
+		minMs, maxMs := refs[0].ms, refs[len(refs)-1].ms
+		remaining := limit - len(selected)
+		bucketCount := remaining / 4
+		if bucketCount < 1 {
+			bucketCount = 1
+		}
+		span := maxMs - minMs
+		if span < 0 {
+			span = 0
+		}
+		buckets := make([][]pointRef, bucketCount)
+		for _, ref := range refs {
+			idx := 0
+			if span > 0 {
+				idx = int((ref.ms - minMs) * int64(bucketCount) / span)
+				if idx >= bucketCount {
+					idx = bucketCount - 1
+				}
+			}
+			buckets[idx] = append(buckets[idx], ref)
+		}
+		for _, bucket := range buckets {
+			if len(selected) >= limit || len(bucket) == 0 {
+				break
+			}
+			add(bucket[0])
+			add(bucket[len(bucket)-1])
+			bmin, bmax := bucket[0], bucket[0]
+			for _, ref := range bucket[1:] {
+				if ref.value != nil && (bmin.value == nil || ref.value.Cmp(bmin.value) < 0) {
+					bmin = ref
+				}
+				if ref.value != nil && (bmax.value == nil || ref.value.Cmp(bmax.value) > 0) {
+					bmax = ref
+				}
+			}
+			add(bmin)
+			add(bmax)
+		}
+		if len(selected) < limit {
+			step := float64(len(refs)-1) / float64(remaining-1)
+			if remaining <= 1 {
+				step = 0
+			}
+			for i := 0; i < remaining && len(selected) < limit && len(refs) > 0; i++ {
+				idx := 0
+				if step > 0 {
+					idx = int(float64(i) * step)
+				}
+				if idx >= len(refs) {
+					idx = len(refs) - 1
+				}
+				add(refs[idx])
+			}
+			for _, ref := range refs {
+				if len(selected) >= limit {
+					break
+				}
+				add(ref)
+			}
+		}
+	}
+	out := make([]WorkspaceContributionSegment, len(segments))
+	for si := range segments {
+		segment := segments[si]
+		kept := make([]WorkspaceContributionPoint, 0, len(segment.Points))
+		for pi, point := range segment.Points {
+			if selected[[2]int{si, pi}] {
+				kept = append(kept, point)
+			}
+		}
+		segment.Points = kept
+		out[si] = segment
+	}
+	return out
+}
+
+func workspaceParsedOrZero(raw string) *big.Rat {
+	value, _ := workspaceParsedRat(raw)
+	return value
+}
+
+func workspaceExclusivePrincipalReturn(
+	st *store.Store,
+	model *workspaceReadModel,
+	traderID string,
+	amount WorkspaceContributionAmount,
+	snapshots []store.ContributionSnapshot,
+) *float64 {
+	if !amount.AmountKnown || !amount.Complete || amount.Net == nil {
+		return nil
+	}
+	bucket := model.bucketByTrader[traderID]
+	if bucket == nil || !bucket.verified || len(bucket.traders) != 1 {
+		return nil
+	}
+	accountKey := bucket.accountKey
+	if !model.accountClean[accountKey] {
+		return nil
+	}
+	if ids := model.accountTraderIDs[accountKey]; len(ids) > 1 || (len(ids) == 1 && !ids[traderID]) {
+		return nil
+	}
+	for _, snapshot := range snapshots {
+		if snapshot.AccountKey != "" && snapshot.AccountKey != accountKey {
+			return nil
+		}
+	}
+	equity, err := st.WorkspaceQuery().EquitySnapshotsForInterval(traderID, model.fromMs, model.toMs)
+	if err != nil || len(equity) < 2 {
+		return nil
+	}
+	opening := equity[0]
+	openingMs := opening.Timestamp.UTC().UnixMilli()
+	if openingMs != model.fromMs || opening.Balance <= 0 {
+		return nil
+	}
+	closing := equity[len(equity)-1]
+	if closing.Timestamp.UTC().UnixMilli() > model.toMs {
+		return nil
+	}
+	net, ok := workspaceParsedRat(*amount.Net)
+	if !ok {
+		return nil
+	}
+	openingPrincipal := floatingDecimalRat(opening.Balance)
+	if openingPrincipal.Sign() <= 0 {
+		return nil
+	}
+	// Every snapshot in the interval must match cumulative contribution at
+	// that time. This rejects deposits, withdrawals and capital transfers even
+	// when the final balance happens to line up with the trade result.
+	segmentsByTime := append([]store.ContributionSnapshot{}, snapshots...)
+	sort.SliceStable(segmentsByTime, func(i, j int) bool {
+		if segmentsByTime[i].ToMs != segmentsByTime[j].ToMs {
+			return segmentsByTime[i].ToMs < segmentsByTime[j].ToMs
+		}
+		return segmentsByTime[i].SegmentKey < segmentsByTime[j].SegmentKey
+	})
+	for index, snapshot := range equity[1:] {
+		atMs := snapshot.Timestamp.UTC().UnixMilli()
+		expected := new(big.Rat)
+		for _, segment := range segmentsByTime {
+			if segment.ToMs <= atMs && segment.AmountKnown {
+				if value, ok := workspaceParsedRat(segment.Net); ok {
+					expected.Add(expected, value)
+				}
+			}
+		}
+		actual := new(big.Rat).Sub(floatingDecimalRat(snapshot.TotalEquity), floatingDecimalRat(opening.TotalEquity))
+		if !workspaceNearlyEqualRat(actual, expected) {
+			return nil
+		}
+		if index == len(equity[1:])-1 && atMs != model.toMs {
+			// A stale closing snapshot does not prove there was no later
+			// capital movement before the requested cutoff.
+			return nil
+		}
+	}
+	ratio, _ := new(big.Rat).Quo(net, openingPrincipal).Float64()
+	return &ratio
+}
+
+func floatingDecimalRat(value float64) *big.Rat {
+	raw := strconv.FormatFloat(value, 'f', -1, 64)
+	parsed, ok := new(big.Rat).SetString(raw)
+	if !ok {
+		return new(big.Rat)
+	}
+	return parsed
+}
+
+func workspaceNearlyEqualRat(a, b *big.Rat) bool {
+	if a == nil {
+		a = new(big.Rat)
+	}
+	if b == nil {
+		b = new(big.Rat)
+	}
+	diff := new(big.Rat).Sub(a, b)
+	diff.Abs(diff)
+	scale := new(big.Rat).Abs(a)
+	other := new(big.Rat).Abs(b)
+	if other.Cmp(scale) > 0 {
+		scale = other
+	}
+	if scale.Sign() == 0 {
+		return diff.Sign() == 0
+	}
+	limit := new(big.Rat).Mul(scale, big.NewRat(1, 1_000_000))
+	return diff.Cmp(limit) <= 0
 }

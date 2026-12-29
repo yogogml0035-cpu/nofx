@@ -1,8 +1,10 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -202,4 +204,31 @@ func (s *WorkspaceQueryStore) QueryRevision(accountKeys, traderIDs []string) (in
 		}
 	}
 	return contributionID + equityID, nil
+}
+
+// EquitySnapshotsForInterval returns the latest snapshot at or before the
+// lower boundary followed by snapshots inside (from, to]. It is used only to
+// prove the exclusive-principal return condition; a missing opening snapshot
+// returns an empty result rather than a fabricated baseline.
+func (s *WorkspaceQueryStore) EquitySnapshotsForInterval(traderID string, fromMs, toMs int64) ([]EquitySnapshot, error) {
+	if traderID == "" || toMs <= 0 || toMs < fromMs {
+		return []EquitySnapshot{}, nil
+	}
+	from := time.UnixMilli(fromMs).UTC()
+	to := time.UnixMilli(toMs).UTC()
+	var opening EquitySnapshot
+	err := s.db.Where("trader_id = ? AND timestamp <= ?", traderID, from).
+		Order("timestamp DESC, id DESC").First(&opening).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return []EquitySnapshot{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("workspace opening equity snapshot: %w", err)
+	}
+	var rows []EquitySnapshot
+	if err := s.db.Where("trader_id = ? AND timestamp > ? AND timestamp <= ?", traderID, from, to).
+		Order("timestamp ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("workspace interval equity snapshots: %w", err)
+	}
+	return append([]EquitySnapshot{opening}, rows...), nil
 }
