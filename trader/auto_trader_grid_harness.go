@@ -1,13 +1,492 @@
 package trader
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/market"
+	"nofx/mcp"
 	"nofx/store"
 )
+
+const gridHarnessChannel = "grid"
+
+type gridHarnessBinding struct {
+	at           *AutoTrader
+	objectDigest string
+	deadline     time.Time
+	budget       harness.Budget
+	executeTool  func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace)
+}
+
+var gridHarnessBindings = struct {
+	mu     sync.RWMutex
+	byTask map[string]*gridHarnessBinding
+}{byTask: map[string]*gridHarnessBinding{}}
+
+func registerGridHarnessBinding(taskID string, binding *gridHarnessBinding) {
+	gridHarnessBindings.mu.Lock()
+	gridHarnessBindings.byTask[taskID] = binding
+	gridHarnessBindings.mu.Unlock()
+}
+
+func lookupGridHarnessBinding(taskID string) *gridHarnessBinding {
+	gridHarnessBindings.mu.RLock()
+	defer gridHarnessBindings.mu.RUnlock()
+	return gridHarnessBindings.byTask[taskID]
+}
+
+func removeGridHarnessBinding(taskID string) {
+	gridHarnessBindings.mu.Lock()
+	delete(gridHarnessBindings.byTask, taskID)
+	gridHarnessBindings.mu.Unlock()
+}
+
+func (b *gridHarnessBinding) valid() bool {
+	if b == nil || b.at == nil {
+		return false
+	}
+	b.at.isRunningMutex.RLock()
+	running := b.at.isRunning
+	b.at.isRunningMutex.RUnlock()
+	if !running {
+		return false
+	}
+	digest, err := b.at.gridObjectDigest()
+	return err == nil && digest == b.objectDigest
+}
+
+// GetGridHarnessTask resolves a RoleGrid task from the backend binding. The
+// binding is the proof of ownership and is revalidated on every tool/credential
+// request by the mTLS handler.
+func GetGridHarnessTask(taskID string) (HarnessTaskIdentity, error) {
+	binding := lookupGridHarnessBinding(taskID)
+	if binding == nil || binding.at == nil {
+		return HarnessTaskIdentity{}, harness.ErrTaskNotFound
+	}
+	at := binding.at
+	at.isRunningMutex.RLock()
+	running := at.isRunning
+	at.isRunningMutex.RUnlock()
+	stale := !binding.valid()
+	return HarnessTaskIdentity{
+		TaskID: taskID, Attempt: 1, Role: harness.RoleGrid,
+		UserID: at.userID, Channel: gridHarnessChannel,
+		Budget: binding.budget, Deadline: binding.deadline,
+		Status: harness.TaskRunning, CancelRequested: !running || stale,
+	}, nil
+}
+
+// ExecuteGridHarnessTool executes a read-only tool through the frozen grid
+// request closure; it never receives business context from the Harness.
+func ExecuteGridHarnessTool(ctx context.Context, req harness.ToolRequest) (harness.ToolResult, error) {
+	binding := lookupGridHarnessBinding(req.TaskID)
+	if binding == nil || binding.at == nil {
+		return harness.ToolResult{}, harness.ErrTaskNotFound
+	}
+	if !binding.valid() {
+		return harness.ToolResult{}, fmt.Errorf("%w: grid task object changed or trader is stopped", harness.ErrActionNotExecutable)
+	}
+	if binding.executeTool == nil {
+		return harness.ToolResult{}, errors.New("grid task read-only tool executor is unavailable")
+	}
+	call := mcp.ToolCall{
+		ID: req.CallID, Type: "function",
+		Function: mcp.ToolCallFunction{Name: req.Name, Arguments: string(req.Params)},
+	}
+	payload, trace := binding.executeTool(ctx, 1, call)
+	if trace.Error != "" {
+		return harness.ToolResult{CallID: req.CallID, OK: false, Error: trace.Error}, nil
+	}
+	if !json.Valid([]byte(payload)) {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return harness.ToolResult{}, err
+		}
+		payload = string(encoded)
+	}
+	return harness.ToolResult{CallID: req.CallID, OK: true, Payload: json.RawMessage(payload)}, nil
+}
+
+// IssueGridHarnessCredential returns the grid trader's current model
+// credential after revalidating the task binding.
+func IssueGridHarnessCredential(_ context.Context, req harness.CredentialRequest) (harness.Credential, error) {
+	binding := lookupGridHarnessBinding(req.TaskID)
+	if binding == nil || binding.at == nil {
+		return harness.Credential{}, harness.ErrTaskNotFound
+	}
+	if !binding.valid() {
+		return harness.Credential{}, fmt.Errorf("%w: grid task object changed or trader is stopped", harness.ErrActionNotExecutable)
+	}
+	client := binding.at.currentAIClient()
+	embedder, ok := client.(mcp.ClientEmbedder)
+	if !ok {
+		return harness.Credential{}, errors.New("grid model client has no base client")
+	}
+	base := embedder.BaseClient()
+	if base == nil {
+		return harness.Credential{}, errors.New("grid model client is nil")
+	}
+	return harness.Credential{
+		Provider: base.Provider, Model: base.Model, BaseURL: base.BaseURL, APIKey: base.APIKey,
+		Protocol: base.Cfg.Protocol, ExpiresAt: time.Now().Add(10 * time.Minute),
+	}, nil
+}
+
+// gridObjectDigest pins the config, run version, grid cells, risk state and
+// persisted action snapshot used by one grid suggestion. It is compared before
+// every write so a late suggestion cannot act on a changed object.
+func (at *AutoTrader) gridObjectDigest() (string, error) {
+	if at == nil || at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
+		return "", errors.New("grid configuration is unavailable")
+	}
+	if at.gridState == nil {
+		return "", errors.New("grid state is unavailable")
+	}
+	gridID := at.currentGridID()
+	at.gridState.mu.RLock()
+	cfg := *at.gridState.Config
+	upper, lower, spacing := at.gridState.UpperPrice, at.gridState.LowerPrice, at.gridState.GridSpacing
+	paused, riskPaused, riskReason := at.gridState.IsPaused, at.gridState.RiskPaused, at.gridState.RiskPauseReason
+	protectionBlocked, protectionReason := at.gridState.ProtectionBlocked, at.gridState.ProtectionReason
+	levels := append([]kernel.GridLevelInfo(nil), at.gridState.Levels...)
+	at.gridState.mu.RUnlock()
+
+	ref := at.AdoptedStrategy()
+	actions := []gridDigestAction{}
+	if at.store != nil && at.AccountKey() != "" {
+		stored, err := at.store.Grid().ListGridExecutionActions(at.AccountKey(), at.id, at.RunBatchID())
+		if err != nil {
+			return "", fmt.Errorf("read grid actions for object digest: %w", err)
+		}
+		for _, action := range stored {
+			actions = append(actions, gridDigestAction{
+				ActionID: action.ActionID, RunID: action.RunID, GridID: action.GridID,
+				CellIndex: action.CellIndex, Stage: action.Stage,
+				ExchangeOrderID: action.ExchangeOrderID, Price: action.Price,
+				RequestedQuantity: action.RequestedQuantity, FilledQuantity: action.FilledQuantity,
+				RemainingQuantity: action.RemainingQuantity, RiskReserved: action.RiskReserved,
+				ReduceOnly: action.ReduceOnly, RiskIncreasing: action.RiskIncreasing,
+			})
+		}
+	}
+	payload := struct {
+		AccountKey        string
+		TraderID          string
+		RunID             int64
+		StrategyID        string
+		StrategyVersion   int64
+		ModelRevision     string
+		GridID            string
+		Config            store.GridStrategyConfig
+		UpperPrice        float64
+		LowerPrice        float64
+		GridSpacing       float64
+		IsPaused          bool
+		RiskPaused        bool
+		RiskPauseReason   string
+		ProtectionBlocked bool
+		ProtectionReason  string
+		Levels            []kernel.GridLevelInfo
+		Actions           []gridDigestAction
+	}{
+		AccountKey: at.AccountKey(), TraderID: at.id, RunID: at.RunBatchID(),
+		StrategyID: ref.ID, StrategyVersion: ref.Version, ModelRevision: at.ModelRevision(),
+		GridID: gridID, Config: cfg, UpperPrice: upper, LowerPrice: lower, GridSpacing: spacing,
+		IsPaused: paused, RiskPaused: riskPaused, RiskPauseReason: riskReason,
+		ProtectionBlocked: protectionBlocked, ProtectionReason: protectionReason,
+		Levels: levels, Actions: actions,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+type gridDigestAction struct {
+	ActionID          string
+	RunID             int64
+	GridID            string
+	CellIndex         int
+	Stage             string
+	ExchangeOrderID   string
+	Price             float64
+	RequestedQuantity float64
+	FilledQuantity    float64
+	RemainingQuantity float64
+	RiskReserved      float64
+	ReduceOnly        bool
+	RiskIncreasing    bool
+}
+
+type gridCycleState struct {
+	taskID              string
+	cycle               int
+	deadline            time.Time
+	budget              harness.Budget
+	modelRevision       string
+	objectDigest        string
+	evidenceJSON        json.RawMessage
+	promptInputTokens   int
+	promptOutputBudget  int
+	promptContextWindow int
+	existingInput       *harness.GridTaskInput
+	resumedAudit        *store.MarketReferenceAudit
+	staleReason         string
+}
+
+type gridDecisionLoop struct {
+	at     *AutoTrader
+	client harnessTaskSubmitter
+	state  *gridCycleState
+}
+
+func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (harness.LoopResult, error) {
+	if l == nil || l.at == nil || l.client == nil || l.state == nil {
+		return harness.LoopResult{}, errors.New("grid harness loop is not configured")
+	}
+	at, state := l.at, l.state
+	existing, err := l.client.TaskStatus(ctx, state.taskID)
+	if err == nil {
+		input, decodeErr := harness.DecodeGridTaskInput(existing.Input)
+		if decodeErr != nil {
+			return harness.LoopResult{}, decodeErr
+		}
+		if existing.Role != "" && existing.Role != harness.RoleGrid {
+			return harness.LoopResult{}, fmt.Errorf("harness task %s has role %s, want grid", existing.ID, existing.Role)
+		}
+		state.existingInput = &input
+		state.deadline = existing.Deadline
+		state.budget = existing.Budget
+		state.modelRevision = input.ModelRevision
+		state.cycle = input.CycleNumber
+		var evidence kernel.GridMarketEvidence
+		if len(input.Evidence) > 0 {
+			if err := json.Unmarshal(input.Evidence, &evidence); err != nil {
+				return harness.LoopResult{}, fmt.Errorf("decode grid task evidence: %w", err)
+			}
+			state.resumedAudit = evidence.Audit
+		}
+		currentDigest, err := at.gridObjectDigest()
+		if err != nil {
+			return harness.LoopResult{}, err
+		}
+		if currentDigest != input.ObjectDigest {
+			state.staleReason = "grid object changed since task acceptance"
+			return harness.LoopResult{
+				Messages: input.Messages, TaskID: existing.ID, ConnectionID: existing.ConnectionID,
+				CycleKey: input.CycleKey, BudgetStopReason: "stale_object",
+				TaskDeadline: existing.Deadline, TaskCompletedAt: existing.TerminalCommitted,
+				OfflineSeq: 0,
+			}, nil
+		}
+		binding := &gridHarnessBinding{
+			at: at, objectDigest: input.ObjectDigest, deadline: existing.Deadline,
+			budget: existing.Budget, executeTool: cfg.ExecuteTool,
+		}
+		registerGridHarnessBinding(state.taskID, binding)
+		defer removeGridHarnessBinding(state.taskID)
+		started := existing.CreatedAt
+		if started.IsZero() {
+			started = time.Now().Add(-cfg.Budget.WallTimeout)
+		}
+		return l.readResult(ctx, existing, input, cfg, existing.Deadline, started)
+	}
+	if !errors.Is(err, harness.ErrTaskNotFound) {
+		return harness.LoopResult{}, err
+	}
+
+	deadline := cfg.Deadline
+	if deadline.IsZero() {
+		deadline = time.Now().Add(cfg.Budget.WallTimeout)
+	}
+	if !deadline.After(time.Now()) {
+		return harness.LoopResult{
+			Messages: cfg.Messages, TaskID: state.taskID, CycleKey: state.taskID,
+			TaskDeadline: deadline, WallTimedOut: true, BudgetStopReason: "wall_timeout",
+		}, nil
+	}
+	budget := cfg.Budget
+	if state.budget.MaxRounds > 0 {
+		budget = state.budget
+	}
+	budget.OutputBudget = cfg.OutputBudget
+	input := harness.GridTaskInput{
+		Messages: cfg.Messages, Tools: cfg.Tools, ToolChoice: cfg.ToolChoice,
+		TraderID: at.id, CycleKey: state.taskID, RunID: at.RunBatchID(),
+		CycleNumber: state.cycle, ModelRevision: at.ModelRevision(),
+		PromptInputTokens: state.promptInputTokens, PromptOutputBudget: state.promptOutputBudget,
+		PromptContextWindow: state.promptContextWindow,
+		ObjectDigest:        state.objectDigest,
+		Evidence:            state.evidenceJSON,
+	}
+	digest, err := harness.GridTaskDigest(input)
+	if err != nil {
+		return harness.LoopResult{}, err
+	}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return harness.LoopResult{}, err
+	}
+	binding := &gridHarnessBinding{
+		at: at, objectDigest: state.objectDigest, deadline: deadline,
+		budget: budget, executeTool: cfg.ExecuteTool,
+	}
+	registerGridHarnessBinding(state.taskID, binding)
+	defer removeGridHarnessBinding(state.taskID)
+	acc, err := l.client.SubmitTask(ctx, harness.AcceptRequest{
+		ProtocolVersion: harness.ProtocolVersion, TaskID: state.taskID, Attempt: 1,
+		Digest: digest, Role: harness.RoleGrid, Input: raw, Budget: budget, Deadline: deadline,
+	})
+	if err != nil {
+		return harness.LoopResult{}, err
+	}
+	if !acc.Task.Deadline.IsZero() {
+		deadline = acc.Task.Deadline
+		binding.deadline = deadline
+	}
+	if acc.Task.Budget.MaxRounds > 0 {
+		budget = acc.Task.Budget
+		binding.budget = budget
+	}
+	return l.readResult(ctx, acc.Task, input, cfg, deadline, time.Now())
+}
+
+func (l *gridDecisionLoop) readResult(
+	ctx context.Context,
+	task harness.Task,
+	input harness.GridTaskInput,
+	cfg harness.LoopConfig,
+	deadline time.Time,
+	started time.Time,
+) (harness.LoopResult, error) {
+	taskID := input.CycleKey
+	if task.ID != "" {
+		taskID = task.ID
+	}
+	var after, terminalSeq int64
+	var state, reason, content string
+	var tokens, toolCalls int
+	var trace []harness.ToolTrace
+	for {
+		events, err := l.client.FetchEvents(ctx, taskID, 1, after)
+		if err != nil {
+			return harness.LoopResult{}, err
+		}
+		for _, event := range events {
+			after = event.Seq
+			switch event.Type {
+			case harness.EventTerminal:
+				terminalSeq = event.Seq
+				var payload struct {
+					State   string `json:"state"`
+					Reason  string `json:"reason"`
+					Content string `json:"content"`
+				}
+				_ = json.Unmarshal(event.Payload, &payload)
+				state, reason, content = payload.State, payload.Reason, payload.Content
+			case "usage":
+				var payload struct {
+					TotalTokens int `json:"total_tokens"`
+				}
+				_ = json.Unmarshal(event.Payload, &payload)
+				tokens += payload.TotalTokens
+			case harness.EventToolResult:
+				var payload struct {
+					CallID     string `json:"call_id"`
+					Name       string `json:"name"`
+					Args       string `json:"args"`
+					State      string `json:"state"`
+					Result     string `json:"result"`
+					DurationMs int64  `json:"duration_ms"`
+				}
+				_ = json.Unmarshal(event.Payload, &payload)
+				if payload.State == string(harness.ToolCallCompleted) {
+					toolCalls++
+					trace = append(trace, harness.ToolTrace{
+						ToolCallID: payload.CallID, Round: max(1, toolCalls),
+						ToolName: payload.Name, Arguments: payload.Args,
+						ResultSummary: payload.Result, DurationMs: payload.DurationMs,
+						Timestamp: event.CreatedAt.UTC().Format(time.RFC3339),
+					})
+				}
+			}
+		}
+		if state != "" {
+			break
+		}
+		if !deadline.IsZero() && !deadline.After(time.Now()) {
+			state, reason = string(harness.TaskInterrupted), "deadline_exceeded"
+			break
+		}
+		select {
+		case <-ctx.Done():
+			if !deadline.IsZero() && !deadline.After(time.Now()) {
+				state, reason = string(harness.TaskInterrupted), "deadline_exceeded"
+				break
+			}
+			return harness.LoopResult{
+				Messages: input.Messages, TaskID: taskID, CycleKey: input.CycleKey,
+				TaskDeadline: deadline, BudgetStopReason: "stopped",
+			}, nil
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	result := harness.LoopResult{
+		Messages: input.Messages, FinalContent: content, LastRawContent: content,
+		ToolCalls: toolCalls, Trace: trace, Tokens: tokens, TaskID: taskID,
+		CycleKey: input.CycleKey, ConnectionID: task.ConnectionID,
+		UpstreamAccepts: task.UpstreamAccepts, TaskDeadline: deadline,
+		TaskCompletedAt: task.TerminalCommitted, OfflineSeq: terminalSeq,
+	}
+	if latest, err := l.client.TaskStatus(context.WithoutCancel(ctx), taskID); err == nil {
+		if latest.ID != "" {
+			result.TaskID = latest.ID
+		}
+		result.ConnectionID = latest.ConnectionID
+		result.UpstreamAccepts = latest.UpstreamAccepts
+		if !latest.Deadline.IsZero() {
+			result.TaskDeadline = latest.Deadline
+		}
+		result.TaskCompletedAt = latest.TerminalCommitted
+		if result.Tokens == 0 {
+			result.Tokens = latest.TokensUsed
+		}
+	}
+	switch harness.TaskStatus(state) {
+	case harness.TaskCompleted:
+	case harness.TaskFailed, harness.TaskInterrupted, harness.TaskCancelled, harness.TaskCleared:
+		result.BudgetStopReason = reason
+		if reason == "deadline_exceeded" {
+			result.WallTimedOut = true
+			result.BudgetStopReason = "wall_timeout"
+		} else if strings.HasPrefix(reason, "budget_exhausted:") {
+			result.BudgetStopReason = strings.TrimPrefix(reason, "budget_exhausted:")
+		} else if reason != "tool_error" {
+			result.CallErr = fmt.Errorf("harness grid task %s: %s", state, reason)
+		}
+	default:
+		result.CallErr = fmt.Errorf("harness grid task %s ended without a terminal state", taskID)
+	}
+	if cfg.OnRound != nil {
+		for i := 0; i <= max(0, toolCalls); i++ {
+			// no-op: retained for parity with the normal loop contract
+			_ = i
+		}
+	}
+	return result, nil
+}
 
 // applyGridSuggestion is the sole bridge from model suggestions to program
 // actions. It never interprets model prices or quantities and never clears

@@ -1,11 +1,17 @@
 package trader
 
 import (
+	"context"
+	"encoding/json"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/store"
 )
@@ -114,4 +120,157 @@ func TestProgramGridPlanRejectsCellOutsideConfiguredRiskLimit(t *testing.T) {
 	require.NotNil(t, round)
 	assert.Equal(t, store.GridRoundFailed, round.Status)
 	assert.Equal(t, 1, round.RejectedCount)
+}
+
+type fakeGridHarnessSubmitter struct {
+	mu          sync.Mutex
+	submits     []harness.AcceptRequest
+	tasks       map[string]harness.Task
+	events      map[string][]harness.Event
+	delay       time.Duration
+	active      int32
+	maxInFlight int32
+	wait        <-chan struct{}
+}
+
+func newFakeGridHarnessSubmitter() *fakeGridHarnessSubmitter {
+	return &fakeGridHarnessSubmitter{
+		tasks: map[string]harness.Task{}, events: map[string][]harness.Event{},
+	}
+}
+
+func (f *fakeGridHarnessSubmitter) SubmitTask(_ context.Context, req harness.AcceptRequest) (harness.Acceptance, error) {
+	active := atomic.AddInt32(&f.active, 1)
+	for {
+		prev := atomic.LoadInt32(&f.maxInFlight)
+		if active <= prev || atomic.CompareAndSwapInt32(&f.maxInFlight, prev, active) {
+			break
+		}
+	}
+	defer atomic.AddInt32(&f.active, -1)
+	if f.wait != nil {
+		<-f.wait
+	}
+	if f.delay > 0 {
+		time.Sleep(f.delay)
+	}
+	f.mu.Lock()
+	f.submits = append(f.submits, req)
+	now := time.Now().UTC()
+	task := harness.Task{
+		ID: req.TaskID, Attempt: req.Attempt, Digest: req.Digest, Role: req.Role,
+		Input: req.Input, Budget: req.Budget, Deadline: req.Deadline,
+		Status: harness.TaskCompleted, TerminalState: harness.TaskCompleted,
+		TerminalCommitted: now, RoundsUsed: 1, TokensUsed: 10,
+		ConnectionID: "conn-grid-1", UpstreamAccepts: 1, CreatedAt: now, UpdatedAt: now,
+	}
+	f.tasks[req.TaskID] = task
+	f.events[req.TaskID] = []harness.Event{
+		{Seq: 1, Type: "usage", Payload: json.RawMessage(`{"total_tokens":10}`)},
+		{Seq: 2, Type: harness.EventTerminal, Payload: json.RawMessage(`{"state":"completed","content":"[{\"symbol\":\"DOGEUSDT\",\"action\":\"wait\"}]"}`)},
+	}
+	f.mu.Unlock()
+	return harness.Acceptance{Task: task}, nil
+}
+
+func (f *fakeGridHarnessSubmitter) TaskStatus(_ context.Context, taskID string) (harness.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	task, ok := f.tasks[taskID]
+	if !ok {
+		return harness.Task{}, harness.ErrTaskNotFound
+	}
+	return task, nil
+}
+
+func (f *fakeGridHarnessSubmitter) FetchEvents(_ context.Context, taskID string, _ int, after int64) ([]harness.Event, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []harness.Event
+	for _, event := range f.events[taskID] {
+		if event.Seq > after {
+			out = append(out, event)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeGridHarnessSubmitter) AckEvents(_ context.Context, _ string, _ int, seqs []int64) (int64, error) {
+	return int64(len(seqs)), nil
+}
+
+func isolateGridCycle(t *testing.T) {
+	t.Helper()
+	prevContext := gridContextBuilder
+	prevBox := gridBoxBreakoutCheck
+	prevRecovery := gridFalseBreakoutRecoveryCheck
+	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
+		return &kernel.GridContext{
+			Symbol:       at.config.StrategyConfig.GridConfig.Symbol,
+			CurrentTime:  time.Now().UTC().Format(time.RFC3339),
+			CurrentPrice: 100,
+			Levels:       append([]kernel.GridLevelInfo(nil), at.gridState.Levels...),
+			UpperPrice:   at.gridState.UpperPrice, LowerPrice: at.gridState.LowerPrice,
+			GridSpacing: at.gridState.GridSpacing, IsPaused: at.gridState.IsPaused,
+			TotalEquity: 1000, AvailableBalance: 1000,
+		}, nil
+	}
+	gridBoxBreakoutCheck = func(*AutoTrader) error { return nil }
+	gridFalseBreakoutRecoveryCheck = func(*AutoTrader) error { return nil }
+	t.Cleanup(func() {
+		gridContextBuilder = prevContext
+		gridBoxBreakoutCheck = prevBox
+		gridFalseBreakoutRecoveryCheck = prevRecovery
+	})
+}
+
+func TestRunGridCycleSubmitsOneGridTaskPerRunCycle(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+
+	require.NoError(t, at.RunGridCycle())
+	require.Len(t, fake.submits, 1)
+	request := fake.submits[0]
+	assert.Equal(t, harness.GridTaskID("grid-1", 7, 1), request.TaskID)
+	assert.Equal(t, harness.RoleGrid, request.Role)
+	wantBudget := harness.RoleGridBudget()
+	assert.Equal(t, wantBudget.MaxRounds, request.Budget.MaxRounds)
+	assert.Equal(t, wantBudget.MaxToolCalls, request.Budget.MaxToolCalls)
+	assert.Equal(t, wantBudget.MaxTotalTokens, request.Budget.MaxTotalTokens)
+	assert.Equal(t, wantBudget.WallTimeout, request.Budget.WallTimeout)
+	assert.Positive(t, request.Budget.OutputBudget)
+	var input harness.GridTaskInput
+	require.NoError(t, json.Unmarshal(request.Input, &input))
+	assert.Equal(t, "grid-1", input.TraderID)
+	assert.Equal(t, int64(7), input.RunID)
+	assert.Equal(t, 1, input.CycleNumber)
+	assert.NotEmpty(t, input.ObjectDigest)
+	assert.NotEmpty(t, input.Evidence)
+}
+
+func TestRunGridCycleSerializesConcurrentSameTraderCycles(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	fake.delay = 25 * time.Millisecond
+	at.harnessClient = fake
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	errs := make(chan error, 2)
+	go func() { defer wg.Done(); errs <- at.RunGridCycle() }()
+	go func() { defer wg.Done(); errs <- at.RunGridCycle() }()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, int32(1), atomic.LoadInt32(&fake.maxInFlight), "same-trader grid cycles never overlap")
+	require.Len(t, fake.submits, 2)
+	assert.Equal(t, harness.GridTaskID("grid-1", 7, 1), fake.submits[0].TaskID)
+	assert.Equal(t, harness.GridTaskID("grid-1", 7, 2), fake.submits[1].TaskID)
 }

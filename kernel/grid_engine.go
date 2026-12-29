@@ -1,11 +1,14 @@
 package kernel
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"nofx/harness"
 	"nofx/logger"
 	"nofx/market"
 	"nofx/mcp"
+	"nofx/provider/gate"
 	"nofx/store"
 	"strings"
 	"time"
@@ -88,6 +91,11 @@ type GridContext struct {
 	// Grid direction (neutral, long, short, long_bias, short_bias)
 	CurrentDirection string `json:"current_direction,omitempty"`
 
+	// The frozen per-round evidence used by the model prompt, read-only tools
+	// and the actual-input audit. Neither field is part of the model prompt.
+	MarketData              *market.Data             `json:"-"`
+	MarketReferenceSnapshot *MarketReferenceSnapshot `json:"-"`
+
 	// MarketReference is the budget-constrained market reference summary built
 	// from the round's frozen snapshot with the grid symbol as its candidate.
 	// It is appended to the user prompt and audited with the decision.
@@ -113,6 +121,325 @@ type GridSuggestion struct {
 	Direction  string `json:"direction,omitempty"`
 	Confidence int    `json:"confidence,omitempty"`
 	Reasoning  string `json:"reasoning,omitempty"`
+}
+
+// GridHarnessRequest is the rendered, bounded request for one grid role task.
+type GridHarnessRequest struct {
+	SystemPrompt        string
+	UserPrompt          string
+	Messages            []mcp.Message
+	Tools               []mcp.Tool
+	ToolChoice          string
+	PromptInputTokens   int
+	PromptOutputBudget  int
+	PromptContextWindow int
+	Budget              harness.Budget
+	Deadline            time.Time
+	MarketReference     *store.MarketReferenceAudit
+	ExecuteTool         func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace)
+}
+
+// GridMarketEvidence is the serializable frozen ticket-11 evidence retained
+// with a grid task so an API restart can audit and resume the same input.
+type GridMarketEvidence struct {
+	CollectedAt time.Time                       `json:"collected_at"`
+	References  map[string]gate.MarketReference `json:"references,omitempty"`
+	Audit       *store.MarketReferenceAudit     `json:"audit,omitempty"`
+}
+
+func NewGridMarketEvidence(snap *MarketReferenceSnapshot, summary *MarketReferenceSummary) *GridMarketEvidence {
+	evidence := &GridMarketEvidence{
+		Audit: &store.MarketReferenceAudit{Selection: []string{}},
+	}
+	if snap != nil {
+		evidence.CollectedAt = snap.CollectedAt
+		evidence.References = make(map[string]gate.MarketReference, len(snap.References))
+		for key, ref := range snap.References {
+			evidence.References[key] = ref
+		}
+	}
+	if summary != nil {
+		evidence.Audit = summary.Audit()
+	}
+	return evidence
+}
+
+func (e *GridMarketEvidence) Snapshot(source gate.ReferenceSource) *MarketReferenceSnapshot {
+	if e == nil {
+		return nil
+	}
+	snap := &MarketReferenceSnapshot{
+		CollectedAt: e.CollectedAt, Source: source,
+		References: make(map[string]gate.MarketReference, len(e.References)),
+	}
+	for key, ref := range e.References {
+		snap.References[key] = ref
+	}
+	return snap
+}
+
+func (e *GridMarketEvidence) Summary() *MarketReferenceSummary {
+	if e == nil || e.Audit == nil {
+		return nil
+	}
+	a := e.Audit
+	return &MarketReferenceSummary{
+		Selection: append([]string(nil), a.Selection...), CollectedAt: a.CollectedAt,
+		Text: a.SummaryText, Items: a.Items, Trimmed: append([]string(nil), a.Trimmed...),
+		TrimNotes: append([]string(nil), a.TrimNotes...), Tokens: a.Tokens,
+	}
+}
+
+// GridHarnessOutcome is the backend-visible result of one grid task read.
+type GridHarnessOutcome struct {
+	SystemPrompt        string
+	UserPrompt          string
+	RawContent          string
+	Suggestions         []GridSuggestion
+	Rejected            []RejectedDecision
+	ModelUsage          *ModelUsage
+	ToolTrace           []store.ToolTraceEntry
+	HarnessSummary      *store.HarnessRunSummary
+	MarketReference     *store.MarketReferenceAudit
+	PromptInputTokens   int
+	PromptOutputBudget  int
+	PromptContextWindow int
+	AIRequestDurationMs int64
+	BudgetStopReason    string
+	Error               error
+}
+
+// BuildGridHarnessRequest renders the grid role prompt, the shared read-only
+// evidence tool set and the exact bounded harness configuration.
+func BuildGridHarnessRequest(
+	ctx *GridContext,
+	client mcp.AIClient,
+	config *store.GridStrategyConfig,
+	lang string,
+	budget HarnessBudget,
+	deadline time.Time,
+) (*GridHarnessRequest, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("grid context is nil")
+	}
+	if config == nil {
+		return nil, fmt.Errorf("grid configuration is nil")
+	}
+	budget = budget.normalized()
+	systemPrompt := BuildGridSystemPrompt(config, lang)
+	userPrompt := BuildGridUserPrompt(ctx, lang)
+	promptBudget, err := CheckPromptBudget(client, systemPrompt, userPrompt)
+	if err != nil {
+		return nil, err
+	}
+	effectiveMaxTotalTokens := budget.MaxTotalTokens
+	if promptBudget.ContextWindow > 0 {
+		windowCap := promptBudget.ContextWindow * budget.MaxRounds
+		if windowCap > 0 && effectiveMaxTotalTokens > windowCap {
+			effectiveMaxTotalTokens = windowCap
+		}
+	}
+	registry := gridReadOnlyToolRegistry(ctx, config)
+	req := &GridHarnessRequest{
+		SystemPrompt: systemPrompt, UserPrompt: userPrompt,
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage(systemPrompt),
+			mcp.NewUserMessage(userPrompt),
+		},
+		Tools: registry.Definitions(), ToolChoice: "auto",
+		PromptInputTokens:   promptBudget.InputTokens,
+		PromptOutputBudget:  promptBudget.OutputBudget,
+		PromptContextWindow: promptBudget.ContextWindow,
+		Budget: harness.Budget{
+			MaxRounds: budget.MaxRounds, MaxToolCalls: budget.MaxToolCalls,
+			MaxTotalTokens: effectiveMaxTotalTokens,
+			WallTimeout:    budget.WallTimeout, OutputBudget: promptBudget.OutputBudget,
+		},
+		Deadline:        deadline,
+		MarketReference: &store.MarketReferenceAudit{Selection: []string{}},
+		ExecuteTool: func(callCtx context.Context, round int, call mcp.ToolCall) (string, harness.ToolTrace) {
+			payload, trace := registry.Execute(callCtx, round, call)
+			return payload, harness.ToolTrace{
+				ToolCallID: trace.ToolCallID, Round: trace.Round, ToolName: trace.ToolName,
+				Arguments: trace.Arguments, ResultSummary: trace.ResultSummary,
+				Truncated: trace.Truncated, DurationMs: trace.DurationMs,
+				Error: trace.Error, Timestamp: trace.Timestamp,
+			}
+		},
+	}
+	if ctx.MarketReference != nil {
+		req.MarketReference = ctx.MarketReference.Audit()
+	}
+	return req, nil
+}
+
+func gridReadOnlyToolRegistry(ctx *GridContext, config *store.GridStrategyConfig) *ReadOnlyToolRegistry {
+	toolCtx := &Context{}
+	if ctx != nil {
+		toolCtx.CurrentTime = ctx.CurrentTime
+		toolCtx.Account = AccountInfo{
+			Principal: ctx.TotalEquity, TotalEquity: ctx.TotalEquity,
+			AvailableBalance: ctx.AvailableBalance, UnrealizedPnL: ctx.UnrealizedPnL,
+		}
+		if ctx.MarketData != nil && ctx.Symbol != "" {
+			toolCtx.MarketDataMap = map[string]*market.Data{market.Normalize(ctx.Symbol): ctx.MarketData}
+		}
+		if ctx.CurrentPosition != 0 && ctx.Symbol != "" {
+			side, qty := "long", ctx.CurrentPosition
+			if qty < 0 {
+				side, qty = "short", -qty
+			}
+			toolCtx.Positions = []PositionInfo{{
+				Symbol: ctx.Symbol, Side: side, Quantity: qty,
+				MarkPrice: ctx.CurrentPrice, UnrealizedPnL: ctx.UnrealizedPnL,
+			}}
+			toolCtx.Account.PositionCount = 1
+		}
+	}
+	return NewReadOnlyToolRegistry(ReadOnlyToolDeps{
+		Context: toolCtx, MarketReference: ctx.MarketReferenceSnapshot,
+		Principal: ctx.TotalEquity,
+	})
+}
+
+// RunGridHarnessLoop sends the rendered request through the same bounded
+// DecisionLoop contract normal trading uses. The caller owns task identity.
+func RunGridHarnessLoop(ctx context.Context, req *GridHarnessRequest, client mcp.AIClient, loop DecisionLoop) (harness.LoopResult, error) {
+	if req == nil {
+		return harness.LoopResult{}, fmt.Errorf("grid harness request is nil")
+	}
+	if loop.Run == nil {
+		return harness.LoopResult{}, fmt.Errorf("grid decision loop is required")
+	}
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if !req.Deadline.IsZero() {
+		runCtx, cancel = context.WithDeadline(ctx, req.Deadline)
+		defer cancel()
+	}
+	return loop.Run(runCtx, harness.LoopConfig{
+		Budget: req.Budget, Deadline: req.Deadline, Messages: req.Messages,
+		Tools: req.Tools, ToolChoice: req.ToolChoice, Caller: client,
+		OutputBudget: req.PromptOutputBudget, ExecuteTool: req.ExecuteTool,
+	})
+}
+
+// ConsumeGridHarnessResult turns the durable loop result into the bounded
+// suggestion contract and the actual-input audit carried by the decision record.
+func ConsumeGridHarnessResult(req *GridHarnessRequest, result harness.LoopResult, loopErr error, config *store.GridStrategyConfig) *GridHarnessOutcome {
+	out := &GridHarnessOutcome{
+		RawContent: result.FinalContent, BudgetStopReason: result.BudgetStopReason,
+		ModelUsage: &ModelUsage{
+			CallID:      fmt.Sprintf("grid_%d", time.Now().UTC().UnixNano()),
+			TotalTokens: result.Tokens, Attempts: max(1, len(result.Rounds)),
+			UsageSource: "unavailable",
+		},
+		HarnessSummary: &store.HarnessRunSummary{
+			Rounds: len(result.Rounds), ToolCalls: result.ToolCalls,
+			TotalTokens: result.Tokens, TaskID: result.TaskID,
+			ConnectionID: result.ConnectionID, CycleKey: result.CycleKey,
+			TaskDeadline: result.TaskDeadline, TaskCompletedAt: result.TaskCompletedAt,
+			UpstreamAccepts: result.UpstreamAccepts, OfflineSeq: result.OfflineSeq,
+			BudgetStopReason: result.BudgetStopReason,
+			DurationMs:       durationMillis(result.Rounds),
+		},
+	}
+	if req != nil {
+		out.SystemPrompt = req.SystemPrompt
+		out.UserPrompt = req.UserPrompt
+		out.PromptInputTokens = req.PromptInputTokens
+		out.PromptOutputBudget = req.PromptOutputBudget
+		out.PromptContextWindow = req.PromptContextWindow
+		out.MarketReference = req.MarketReference
+	}
+	if len(result.Messages) >= 2 {
+		out.SystemPrompt = result.Messages[0].Content
+		out.UserPrompt = result.Messages[1].Content
+	}
+	for _, trace := range result.Trace {
+		out.ToolTrace = append(out.ToolTrace, store.ToolTraceEntry{
+			ToolCallID: trace.ToolCallID, Round: trace.Round, ToolName: trace.ToolName,
+			Arguments: trace.Arguments, ResultSummary: trace.ResultSummary,
+			Truncated: trace.Truncated, DurationMs: trace.DurationMs,
+			Error: trace.Error, Timestamp: trace.Timestamp,
+		})
+	}
+	out.AIRequestDurationMs = durationMillis(result.Rounds)
+	if loopErr != nil {
+		out.Error = loopErr
+		out.ModelUsage.ErrorMessage = loopErr.Error()
+		out.HarnessSummary.DecisionKind = "failed"
+	}
+	if result.BudgetStopReason != "" {
+		out.ModelUsage.FinishReason = result.BudgetStopReason
+		out.HarnessSummary.BudgetStopReason = result.BudgetStopReason
+		out.Rejected = append(out.Rejected, RejectedDecision{
+			Index: 0, Action: "budget_stop", Reason: result.BudgetStopReason,
+		})
+		return out
+	}
+	if result.FinalContent != "" {
+		suggestions, rejected, err := ParseGridSuggestions(result.FinalContent, config)
+		if err != nil {
+			out.Rejected = append(out.Rejected, RejectedDecision{
+				Index: 0, Action: "invalid_response", Reason: err.Error(),
+			})
+		} else {
+			out.Suggestions = suggestions
+			out.Rejected = append(out.Rejected, rejected...)
+		}
+	}
+	if len(out.Suggestions) == 0 {
+		out.HarnessSummary.DecisionKind = "wait"
+	} else {
+		acted := false
+		for _, s := range out.Suggestions {
+			if s.Action != GridActionWait {
+				acted = true
+			}
+		}
+		if acted {
+			out.HarnessSummary.DecisionKind = "acted"
+		} else {
+			out.HarnessSummary.DecisionKind = "wait"
+		}
+	}
+	return out
+}
+
+func durationMillis(rounds []harness.RoundRecord) int64 {
+	var total time.Duration
+	for _, round := range rounds {
+		total += round.Duration
+	}
+	return total.Milliseconds()
+}
+
+// FullDecision converts the grid outcome to the existing decision-record shape.
+func (o *GridHarnessOutcome) FullDecision() *FullDecision {
+	if o == nil {
+		return nil
+	}
+	out := &FullDecision{
+		SystemPrompt: o.SystemPrompt, UserPrompt: o.UserPrompt,
+		RawResponse: o.RawContent, AIRequestDurationMs: o.AIRequestDurationMs,
+		ModelUsage: o.ModelUsage, ToolTrace: o.ToolTrace,
+		HarnessSummary: o.HarnessSummary, MarketReference: o.MarketReference,
+		PromptInputTokens: o.PromptInputTokens, PromptOutputBudget: o.PromptOutputBudget,
+		PromptContextWindow: o.PromptContextWindow, Timestamp: time.Now(),
+	}
+	out.Rejected = append(out.Rejected, o.Rejected...)
+	for _, suggestion := range o.Suggestions {
+		decision := Decision{
+			Symbol: suggestion.Symbol, Action: suggestion.Action,
+			Confidence: suggestion.Confidence, Reasoning: suggestion.Reasoning,
+		}
+		if suggestion.Direction != "" {
+			decision.Reasoning = "direction=" + suggestion.Direction + "; " + decision.Reasoning
+		}
+		out.Decisions = append(out.Decisions, decision)
+	}
+	return out
 }
 
 // ParseGridSuggestions extracts high-level suggestions from model content. It

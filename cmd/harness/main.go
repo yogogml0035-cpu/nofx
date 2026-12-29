@@ -53,6 +53,7 @@ func run(ctx context.Context, cfg harness.Config) error {
 	// The normal trader's model loop runs here, not in the API process, so an
 	// API replacement keeps the same upstream connection and its tail.
 	harness.NewTraderTaskRunner(svc, st, 500*time.Millisecond).Start(ctx)
+	harness.NewGridTaskRunner(svc, st, 500*time.Millisecond).Start(ctx)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Start(cfg.ListenAddr, serverTLS) }()
@@ -85,7 +86,7 @@ func buildServer(
 		Backend:         backend,
 		Credentials:     credentials,
 		MaxStepAttempts: maxAttempts,
-		BudgetPolicy:    harness.TraderBudgetPolicy{},
+		BudgetPolicy:    harness.GridBudgetPolicy{Base: harness.TraderBudgetPolicy{}},
 		NewCaller: func(cred harness.Credential, budget harness.Budget) (harness.ModelCaller, error) {
 			output := budget.MaxTotalTokens
 			if budget.OutputBudget > 0 {
