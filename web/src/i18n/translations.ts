@@ -439,7 +439,7 @@ export const translations = {
     modelCapability: {
       forceTitle: 'Model change affects running traders',
       forceMessage:
-        'This model change would exceed the rendered prompt budget of {count} running trader(s): {traders}. Applying it will stop them (is_running=false, reason model_capability_reduced). Continue?',
+        'This model change would exceed the rendered prompt budget of {count} running trader(s): {traders}. Applying it will stop them (desired_state=stopped, runtime_status=restricted, reason model_capability_reduced). Continue?',
       forceOk: 'Force apply and stop traders',
       forceCancel: 'Cancel',
       forceSuccess:
@@ -2598,7 +2598,7 @@ export const translations = {
     modelCapability: {
       forceTitle: '模型变更会影响运行中的机器人',
       forceMessage:
-        '这次模型变更会使 {count} 个运行中的机器人超出渲染 prompt 预算：{traders}。继续将停止这些机器人（is_running=false，原因 model_capability_reduced），之后需要手动启动。是否继续？',
+        '这次模型变更会使 {count} 个运行中的机器人超出渲染 prompt 预算：{traders}。继续将停止这些机器人（desired_state=stopped，runtime_status=restricted，原因 model_capability_reduced），之后需要手动启动。是否继续？',
       forceOk: '强制应用并停止机器人',
       forceCancel: '取消',
       forceSuccess:

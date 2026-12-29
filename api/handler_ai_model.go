@@ -74,7 +74,7 @@ type ModelConfigUpdate struct {
 type UpdateModelConfigRequest struct {
 	Models map[string]ModelConfigUpdate `json:"models"`
 	// Force is the explicit opt-in for A3-01: stop affected running traders
-	// (is_running=false, reason model_capability_reduced) and then apply the
+	// (desired_state=stopped, runtime_status=restricted, reason model_capability_reduced) and then apply the
 	// capability change. Without it the request is rejected with 409.
 	Force bool `json:"force,omitempty"`
 }
