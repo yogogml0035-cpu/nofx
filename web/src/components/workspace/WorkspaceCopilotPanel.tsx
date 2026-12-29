@@ -18,7 +18,10 @@ import type {
 import { ChatInput, type ChatInputHandle } from '../agent/ChatInput'
 import { renderMessageContent } from '../agent/MessageRenderer'
 import { UserPreferencesPanel } from '../agent/UserPreferencesPanel'
-import { ActionProposalCard } from './ActionProposalCard'
+import {
+  ActionProposalCard,
+  AccountClarificationCard,
+} from './ActionProposalCard'
 import { CopilotFocusBar } from './CopilotFocusBar'
 import { ToolTraceBar } from './ToolTraceBar'
 import { useCopilotChat, type ModelsState } from './useCopilotChat'
@@ -233,6 +236,7 @@ export function WorkspaceCopilotPanel({
     clearError,
     retryClear,
     handleResolveProposal,
+    handleCheckStopOperation,
   } = useCopilotChat({
     focusContext,
     pendingAsk,
@@ -463,6 +467,14 @@ export function WorkspaceCopilotPanel({
                     {m.streaming && m.text !== '' && (
                       <span className="ml-px inline-block h-[14px] w-0.5 animate-pulse rounded-sm bg-nofx-gold align-text-bottom" />
                     )}
+                    {m.accountClarifications &&
+                      m.accountClarifications.map((clarification, idx) => (
+                        <AccountClarificationCard
+                          key={`${m.id}-clarify-${idx}`}
+                          clarification={clarification}
+                          language={language}
+                        />
+                      ))}
                     {m.proposals &&
                       m.proposals.map((proposal) => (
                         <ActionProposalCard
@@ -471,6 +483,7 @@ export function WorkspaceCopilotPanel({
                           focusContext={focusContext}
                           language={language}
                           onResolve={handleResolveProposal}
+                          onCheckStopOperation={handleCheckStopOperation}
                         />
                       ))}
                     {m.cancelPending && (

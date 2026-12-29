@@ -29,7 +29,10 @@ describe('copilotStream ordered task reducer', () => {
   it('merges duplicate and out-of-order fragments exactly preserving digits, whitespace, and newlines', () => {
     let state = createTaskStreamState('task-1', 0)
 
-    state = applyTaskEvent(state, ev(1, 'delta', JSON.stringify({ text: '0.' })))
+    state = applyTaskEvent(
+      state,
+      ev(1, 'delta', JSON.stringify({ text: '0.' }))
+    )
     state = applyTaskEvent(state, ev(2, 'delta', JSON.stringify({ text: '0' })))
     // Duplicate seq 2 must be ignored.
     state = applyTaskEvent(state, ev(2, 'delta', JSON.stringify({ text: '0' })))
@@ -52,10 +55,16 @@ describe('copilotStream ordered task reducer', () => {
     expect(state.needsBackfill).toBe(false)
 
     // Whitespace-only and repeated character deltas are never stripped or deduped by text prefix.
-    state = applyTaskEvent(state, ev(5, 'delta', JSON.stringify({ text: '  ' })))
+    state = applyTaskEvent(
+      state,
+      ev(5, 'delta', JSON.stringify({ text: '  ' }))
+    )
     state = applyTaskEvent(state, ev(6, 'delta', JSON.stringify({ text: '0' })))
     state = applyTaskEvent(state, ev(7, 'delta', JSON.stringify({ text: '0' })))
-    state = applyTaskEvent(state, ev(8, 'delta', JSON.stringify({ text: '\n' })))
+    state = applyTaskEvent(
+      state,
+      ev(8, 'delta', JSON.stringify({ text: '\n' }))
+    )
     expect(state.text).toBe('0.05 USDT\n  00\n')
     expect(state.lastContiguousSeq).toBe(8)
   })
@@ -162,7 +171,10 @@ describe('copilotStream ordered task reducer', () => {
 
   it('defers a standalone terminal frame across a sequence gap until missing events or snapshot fill it', () => {
     let state = createTaskStreamState('task-1', 0)
-    state = applyTaskEvent(state, ev(1, 'delta', JSON.stringify({ text: '0.' })))
+    state = applyTaskEvent(
+      state,
+      ev(1, 'delta', JSON.stringify({ text: '0.' }))
+    )
     state = applyTaskEvent(
       state,
       ev(3, 'delta', JSON.stringify({ text: ' USDT\n' }))
@@ -185,7 +197,10 @@ describe('copilotStream ordered task reducer', () => {
     expect(state.connectionState).not.toBe('terminal')
 
     // Missing seq 2 drains buffered seq 3 and then promotes the deferred terminal once without duplicating text.
-    state = applyTaskEvent(state, ev(2, 'delta', JSON.stringify({ text: '05' })))
+    state = applyTaskEvent(
+      state,
+      ev(2, 'delta', JSON.stringify({ text: '05' }))
+    )
     expect(state.text).toBe('0.05 USDT\n')
     expect(state.lastContiguousSeq).toBe(4)
     expect(state.buffered.size).toBe(0)
@@ -296,5 +311,42 @@ describe('copilotStream ordered task reducer', () => {
     expect(synthState.lastContiguousSeq).toBe(3)
     expect(synthState.needsBackfill).toBe(false)
     expect(synthState.terminalState).toBe('completed')
+  })
+
+  it('extracts structured account_clarification_required payloads from tool_result events without duplicating', () => {
+    let state = createTaskStreamState('task-1', 0)
+    const clarification = {
+      status: 'account_clarification_required',
+      requires_account_selection: true,
+      message: 'Multiple usable accounts exist. Specify exchange_id.',
+      accounts: [
+        {
+          exchange_id: 'gate-1',
+          exchange: 'gate',
+          name: 'Gate Main',
+          account_name: 'Main',
+          testnet: false,
+        },
+        {
+          exchange_id: 'gate-2',
+          exchange: 'gate',
+          name: 'Gate Test',
+          account_name: 'Paper',
+          testnet: true,
+        },
+      ],
+    }
+    const payload = JSON.stringify({
+      call_id: 'call-clarify',
+      name: 'execute_trade',
+      ok: true,
+      result: JSON.stringify(clarification),
+    })
+
+    state = applyTaskEvent(state, ev(1, 'tool_result', payload))
+    state = applyTaskEvent(state, ev(1, 'tool_result', payload))
+
+    expect(state.accountClarifications).toHaveLength(1)
+    expect(state.accountClarifications[0]).toEqual(clarification)
   })
 })

@@ -29,6 +29,126 @@ interface StopTraderDialogProps {
   onCancel: () => void
 }
 
+export interface StopPreviewListProps {
+  context: StopContextResponse | null
+  contextLoadFailed?: boolean
+  language: Language
+  compact?: boolean
+}
+
+export function StopPreviewList({
+  context,
+  contextLoadFailed,
+  language,
+  compact = false,
+}: StopPreviewListProps) {
+  const gridScope = context?.grid_cancel_scope ?? null
+  const emergencyActions = (context?.emergency_actions ?? []).filter(
+    (action) => action.authorized
+  )
+  const itemClass = compact
+    ? 'rounded-lg border border-[var(--line)] bg-[#f8fafd] px-2.5 py-1.5'
+    : 'rounded-lg border border-[var(--line)] bg-[#f8fafd] px-3 py-2'
+
+  return (
+    <div
+      className={compact ? 'space-y-1.5 text-[11px]' : 'space-y-2.5 text-xs'}
+    >
+      {contextLoadFailed ? (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-1.5 text-amber-900">
+          {t('traders.stop.contextLoadFailed', language)}
+        </div>
+      ) : null}
+
+      <ul
+        className={`${compact ? 'space-y-1.5' : 'space-y-2.5'} text-nofx-text-main`}
+      >
+        <li className={itemClass}>
+          <div className="font-semibold text-nofx-text-main">
+            {t('traders.stop.inFlightLabel', language)}
+          </div>
+          <p className="mt-0.5 break-words text-nofx-text-muted">
+            {t('traders.stop.inFlightBody', language)}
+          </p>
+        </li>
+
+        <li className={itemClass}>
+          <div className="flex items-center gap-1.5 font-semibold text-nofx-text-main">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+            <span>{t('traders.stop.emergencyLabel', language)}</span>
+          </div>
+          {emergencyActions.length > 0 ? (
+            <ul className="mt-1 list-disc space-y-1 pl-4 text-nofx-text-muted">
+              {emergencyActions.map((action, idx) => (
+                <li key={`${action.kind}-${idx}`} className="break-words">
+                  {action.description}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-0.5 break-words text-nofx-text-muted">
+              {t('traders.stop.emergencyNone', language)}
+            </p>
+          )}
+        </li>
+
+        <li className={itemClass}>
+          <div className="font-semibold text-nofx-text-main">
+            {t('traders.stop.gridLabel', language)}
+          </div>
+          {gridScope ? (
+            <div className="mt-0.5 space-y-1 text-nofx-text-muted">
+              {gridScope.analysis_only ? (
+                <p className="break-words text-amber-800">
+                  {t('traders.stop.gridAnalysisOnly', language)}
+                </p>
+              ) : null}
+              {gridScope.cancel_own_unfilled_risk_increasing_order_ids.length >
+              0 ? (
+                <>
+                  <p className="break-words">
+                    {t('traders.stop.gridCountBody', language, {
+                      count:
+                        gridScope.cancel_own_unfilled_risk_increasing_order_ids
+                          .length,
+                    })}
+                  </p>
+                  <div className="max-h-24 overflow-y-auto break-all rounded border border-[var(--line)] bg-white px-2 py-1 font-mono text-[10.5px] text-nofx-text-main">
+                    {gridScope.cancel_own_unfilled_risk_increasing_order_ids.join(
+                      ', '
+                    )}
+                  </div>
+                </>
+              ) : !gridScope.analysis_only ? (
+                <p className="break-words">
+                  {t('traders.stop.gridZeroBody', language)}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <p className="mt-0.5 break-words text-nofx-text-muted">
+              {t('traders.stop.gridGenericBody', language)}
+            </p>
+          )}
+        </li>
+
+        <li className={itemClass}>
+          <div className="font-semibold text-nofx-text-main">
+            {t('traders.stop.positionsLabel', language)}
+          </div>
+          <p className="mt-0.5 break-words text-nofx-text-muted">
+            {t('traders.stop.positionsBody', language)}
+          </p>
+        </li>
+      </ul>
+
+      <p className="break-words text-[10.5px] text-nofx-text-muted">
+        {t('traders.stop.cancelChangesNothing', language)}
+      </p>
+    </div>
+  )
+}
+
 export function StopTraderDialog({
   isOpen,
   traderName,
@@ -39,11 +159,6 @@ export function StopTraderDialog({
   onConfirm,
   onCancel,
 }: StopTraderDialogProps) {
-  const gridScope = context?.grid_cancel_scope ?? null
-  const emergencyActions = (context?.emergency_actions ?? []).filter(
-    (action) => action.authorized
-  )
-
   return (
     <AlertDialog
       open={isOpen}
@@ -72,92 +187,11 @@ export function StopTraderDialog({
             </div>
           </div>
 
-          {contextLoadFailed ? (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/8 px-3 py-2 text-xs text-amber-900">
-              {t('traders.stop.contextLoadFailed', language)}
-            </div>
-          ) : null}
-
-          <ul className="space-y-2.5 text-xs text-nofx-text-main">
-            <li className="rounded-lg border border-[var(--line)] bg-[#f8fafd] px-3 py-2">
-              <div className="font-semibold text-nofx-text-main">
-                {t('traders.stop.inFlightLabel', language)}
-              </div>
-              <p className="mt-0.5 text-nofx-text-muted">
-                {t('traders.stop.inFlightBody', language)}
-              </p>
-            </li>
-
-            <li className="rounded-lg border border-[var(--line)] bg-[#f8fafd] px-3 py-2">
-              <div className="flex items-center gap-1.5 font-semibold text-nofx-text-main">
-                <ShieldAlert className="h-3.5 w-3.5 text-amber-700" />
-                <span>{t('traders.stop.emergencyLabel', language)}</span>
-              </div>
-              {emergencyActions.length > 0 ? (
-                <ul className="mt-1 list-disc space-y-1 pl-4 text-nofx-text-muted">
-                  {emergencyActions.map((action, idx) => (
-                    <li key={`${action.kind}-${idx}`}>{action.description}</li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="mt-0.5 text-nofx-text-muted">
-                  {t('traders.stop.emergencyNone', language)}
-                </p>
-              )}
-            </li>
-
-            <li className="rounded-lg border border-[var(--line)] bg-[#f8fafd] px-3 py-2">
-              <div className="font-semibold text-nofx-text-main">
-                {t('traders.stop.gridLabel', language)}
-              </div>
-              {gridScope ? (
-                <div className="mt-0.5 space-y-1 text-nofx-text-muted">
-                  {gridScope.analysis_only ? (
-                    <p className="text-amber-800">
-                      {t('traders.stop.gridAnalysisOnly', language)}
-                    </p>
-                  ) : null}
-                  {gridScope.cancel_own_unfilled_risk_increasing_order_ids
-                    .length > 0 ? (
-                    <>
-                      <p>
-                        {t('traders.stop.gridCountBody', language, {
-                          count:
-                            gridScope
-                              .cancel_own_unfilled_risk_increasing_order_ids
-                              .length,
-                        })}
-                      </p>
-                      <div className="max-h-24 overflow-y-auto rounded border border-[var(--line)] bg-white px-2 py-1 font-mono text-[11px] text-nofx-text-main">
-                        {gridScope.cancel_own_unfilled_risk_increasing_order_ids.join(
-                          ', '
-                        )}
-                      </div>
-                    </>
-                  ) : (
-                    <p>{t('traders.stop.gridZeroBody', language)}</p>
-                  )}
-                </div>
-              ) : (
-                <p className="mt-0.5 text-nofx-text-muted">
-                  {t('traders.stop.gridGenericBody', language)}
-                </p>
-              )}
-            </li>
-
-            <li className="rounded-lg border border-[var(--line)] bg-[#f8fafd] px-3 py-2">
-              <div className="font-semibold text-nofx-text-main">
-                {t('traders.stop.positionsLabel', language)}
-              </div>
-              <p className="mt-0.5 text-nofx-text-muted">
-                {t('traders.stop.positionsBody', language)}
-              </p>
-            </li>
-          </ul>
-
-          <p className="text-[11px] text-nofx-text-muted">
-            {t('traders.stop.cancelChangesNothing', language)}
-          </p>
+          <StopPreviewList
+            context={context}
+            contextLoadFailed={contextLoadFailed}
+            language={language}
+          />
         </div>
 
         <AlertDialogFooter className="mt-2 flex-col-reverse gap-2 sm:flex-row sm:justify-end">

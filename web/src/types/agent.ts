@@ -1,6 +1,7 @@
 import type {
   ActionProposal,
   AgentToolCallTrace,
+  ManualAccountClarification,
   MessageActionProposal,
   WorkspaceFocusContext,
 } from './workspace'
@@ -30,6 +31,7 @@ export interface AgentMessage {
   steps?: AgentStep[]
   toolCalls?: AgentToolCallTrace[]
   proposals?: MessageActionProposal[]
+  accountClarifications?: ManualAccountClarification[]
   taskId?: string
   sessionVersion?: number
   lastSeq?: number

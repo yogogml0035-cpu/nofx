@@ -26,6 +26,14 @@ vi.mock('../../contexts/AuthContext', () => ({
   }),
 }))
 
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    warning: vi.fn(),
+    error: vi.fn(),
+  },
+}))
+
 vi.mock('../../lib/api', () => ({
   api: {
     createAgentTask: vi.fn(),
@@ -36,9 +44,12 @@ vi.mock('../../lib/api', () => ({
     confirmAgentProposal: vi.fn(),
     cancelAgentProposal: vi.fn(),
     clearAgentSession: vi.fn(),
+    getStopOperation: vi.fn(),
+    getStopContext: vi.fn(),
   },
 }))
 
+import { toast } from 'sonner'
 import { api } from '../../lib/api'
 
 function model(id: string, name: string, usable?: boolean): AIModel {
@@ -226,6 +237,11 @@ beforeEach(() => {
     session_version: 1,
     cancelled_tasks: 0,
   })
+  vi.mocked(api.getStopOperation).mockReset()
+  vi.mocked(api.getStopContext).mockReset()
+  vi.mocked(toast.success).mockReset()
+  vi.mocked(toast.warning).mockReset()
+  vi.mocked(toast.error).mockReset()
 })
 
 describe('useCopilotChat proposal resolution', () => {
@@ -238,7 +254,8 @@ describe('useCopilotChat proposal resolution', () => {
       status: 'confirmed',
       action_kind: proposal.action_kind,
       option: 'confirm',
-      message: 'This action was already processed. Returning the original result.',
+      message:
+        'This action was already processed. Returning the original result.',
       warnings: ['Config saved but the trader did not restart.'],
       result: {
         initial_balance_reset: true,
@@ -393,6 +410,256 @@ describe('useCopilotChat proposal resolution', () => {
       object_version: 8,
     })
   })
+
+  it('persists structured execution results on the original card without calling createAgentTask (AC-02)', async () => {
+    const onRefreshScopes = vi.fn()
+    const { result } = renderChat({ onRefreshScopes })
+    const proposal = proposalFixture({
+      proposal_id: 'prop_trade_1',
+      action_kind: 'trade.execute',
+      options: [
+        { key: 'confirm_large', label: 'Confirm large trade', style: 'danger' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+    })
+    seedProposal(proposal)
+    vi.mocked(api.confirmAgentProposal).mockResolvedValueOnce({
+      proposal_id: 'prop_trade_1',
+      status: 'confirmed',
+      action_kind: 'trade.execute',
+      option: 'confirm_large',
+      message: 'Trade submitted.',
+      operation_id: 'op_trade_1',
+      stage: 'protection_unverified',
+      result: {
+        order_id: 'ord-123',
+        protection: {
+          status: 'unverified',
+          known: false,
+          coverage_valid: false,
+        },
+        verification: { checked: true, resent: false },
+        remaining: { remaining_quantity: 0.5 },
+        emergency_close: { stage: 'sent', order_id: 'em-1' },
+      },
+      refresh_scopes: ['positions', 'account', 'workspace_summary'],
+    })
+
+    await act(async () => {
+      await result.current.handleResolveProposal(proposal, proposal.options[0])
+    })
+
+    expect(api.createAgentTask).not.toHaveBeenCalled()
+    expect(onRefreshScopes).toHaveBeenCalledWith([
+      'positions',
+      'account',
+      'workspace_summary',
+    ])
+    expect(firstProposal()).toMatchObject({
+      status: 'confirmed',
+      operationId: 'op_trade_1',
+      stage: 'protection_unverified',
+      resultPayload: {
+        order_id: 'ord-123',
+        emergency_close: { stage: 'sent', order_id: 'em-1' },
+      },
+    })
+  })
+
+  it('guards duplicate synchronous confirm calls and surfaces PROPOSAL_INVALID_OPTION with re-propose guidance (AC-03)', async () => {
+    const { result } = renderChat()
+    const proposal = proposalFixture({ proposal_id: 'prop_dup' })
+    seedProposal(proposal)
+    let resolveConfirm: ((value: unknown) => void) | undefined
+    vi.mocked(api.confirmAgentProposal).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve
+        }) as never
+    )
+
+    await act(async () => {
+      const p1 = result.current.handleResolveProposal(
+        proposal,
+        proposal.options[0]
+      )
+      const p2 = result.current.handleResolveProposal(
+        proposal,
+        proposal.options[0]
+      )
+      resolveConfirm?.({
+        proposal_id: 'prop_dup',
+        status: 'confirmed',
+        action_kind: 'strategy.update',
+        option: 'confirm',
+        message: 'Strategy updated.',
+      })
+      await Promise.all([p1, p2])
+    })
+    expect(api.confirmAgentProposal).toHaveBeenCalledTimes(1)
+
+    const invalidProposal = proposalFixture({ proposal_id: 'prop_invalid_opt' })
+    act(() => {
+      useAgentChatStore.setState({
+        activeUserId: 'u-1',
+        hydrated: true,
+        messages: [
+          {
+            id: 'bot-invalid',
+            role: 'bot',
+            text: 'Confirm.',
+            time: '12:00',
+            proposals: [invalidProposal],
+          },
+        ],
+      })
+    })
+    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
+      new AgentApiError(
+        'option "bogus" is not valid for this proposal',
+        400,
+        'PROPOSAL_INVALID_OPTION'
+      )
+    )
+
+    await act(async () => {
+      await result.current.handleResolveProposal(invalidProposal, {
+        key: 'bogus',
+        label: 'Bogus',
+      })
+    })
+    expect(firstProposal().errorCode).toBe('PROPOSAL_INVALID_OPTION')
+    expect(firstProposal().errorMessage).toContain('Ask NOFXi again')
+  })
+
+  it('polls pending grid stop cancels by operation_id and updates the original card in place with zero toasts or duplicate warnings (AC-04)', async () => {
+    const onRefreshScopes = vi.fn()
+    const { result } = renderChat({
+      onRefreshScopes,
+      stopPollDelaysMs: [15, 15],
+    } as never)
+    const stopCard = proposalFixture({
+      proposal_id: 'prop_grid_stop',
+      action_kind: 'trader.stop',
+      object_type: 'trader',
+      object_id: 'tr-grid-1',
+      affected_traders: [
+        { trader_id: 'tr-grid-1', trader_name: 'Grid Alpha', is_running: true },
+      ],
+    })
+    seedProposal(stopCard)
+
+    const inFlightWarning =
+      'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.'
+    vi.mocked(api.confirmAgentProposal).mockResolvedValueOnce({
+      proposal_id: 'prop_grid_stop',
+      status: 'confirmed',
+      action_kind: 'trader.stop',
+      option: 'confirm',
+      message: 'Trader stopped.',
+      warnings: [inFlightWarning],
+      operation_id: 'op-grid-77',
+      stage: 'succeeded',
+      result: {
+        object_id: 'tr-grid-1',
+        warning: inFlightWarning,
+        cancel_items: [
+          { order_id: 'g-1', status: 'pending' },
+          { order_id: 'g-2', status: 'cancelled' },
+        ],
+      },
+      refresh_scopes: ['workspace_summary', 'traders', 'trader:tr-grid-1'],
+    })
+
+    vi.mocked(api.getStopOperation).mockResolvedValueOnce({
+      operation_id: 'op-grid-77',
+      trader_id: 'tr-grid-1',
+      status: 'succeeded',
+      reason: 'agent',
+      run_id: 2,
+      intent_written: true,
+      authority_revoked: true,
+      mark_written: false,
+      cancel_items: [
+        { order_id: 'g-1', status: 'filled' },
+        { order_id: 'g-2', status: 'cancelled' },
+      ],
+      created_at: 1,
+      updated_at: 2,
+    })
+
+    await act(async () => {
+      await result.current.handleResolveProposal(stopCard, stopCard.options[0])
+    })
+
+    expect(firstProposal()).toMatchObject({
+      proposal_id: 'prop_grid_stop',
+      operationId: 'op-grid-77',
+      stopPolling: true,
+      stopOutcomeKind: 'warning',
+    })
+    expect(firstProposal().resolutionMessage).toContain(
+      '1 grid cancel(s) pending'
+    )
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.warning).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+
+    await waitFor(() =>
+      expect(api.getStopOperation).toHaveBeenCalledWith(
+        'tr-grid-1',
+        'op-grid-77',
+        true
+      )
+    )
+    await waitFor(() =>
+      expect(firstProposal()).toMatchObject({
+        proposal_id: 'prop_grid_stop',
+        stopPolling: false,
+        stopOutcomeKind: 'success',
+      })
+    )
+    expect(firstProposal().resolutionMessage).toContain(
+      '1 cancelled, 1 filled during race'
+    )
+    // No duplicate warnings or second notification toast emitted.
+    expect(firstProposal().resolutionWarnings ?? []).toHaveLength(0)
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.warning).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(api.createAgentTask).not.toHaveBeenCalled()
+  })
+
+  it('refuses to confirm a proposal invalidated by clear chat or a cross-tab clear epoch bump (AC-07)', async () => {
+    const { result } = renderChat()
+    const pending = proposalFixture({
+      proposal_id: 'prop_clear_1',
+      clearEpoch: 0,
+    })
+    seedProposal(pending)
+
+    act(() => result.current.handleClearChat())
+    expect(useAgentChatStore.getState().messages).toEqual([])
+
+    await act(async () => {
+      await result.current.handleResolveProposal(pending, pending.options[0])
+    })
+    expect(api.confirmAgentProposal).not.toHaveBeenCalled()
+
+    // Cross-tab clear: epoch in localStorage is higher than the card's stamped clearEpoch.
+    const crossTab = proposalFixture({
+      proposal_id: 'prop_crosstab',
+      clearEpoch: 0,
+    })
+    seedProposal(crossTab)
+    localStorage.setItem('nofxi-agent-clear-epoch:u-1', '5')
+
+    await act(async () => {
+      await result.current.handleResolveProposal(crossTab, crossTab.options[0])
+    })
+    expect(api.confirmAgentProposal).not.toHaveBeenCalled()
+    expect(firstProposal().invalidated).toBe(true)
+  })
 })
 
 describe('useCopilotChat model selection', () => {
@@ -527,7 +794,10 @@ describe('useCopilotChat send gate', () => {
     rerender({ models: [alpha], pendingAsk: { ...ask } })
     await waitFor(() => expect(api.createAgentTask).toHaveBeenCalledTimes(1))
     expect(api.createAgentTask).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'Why no entries?', model_id: 'alpha' }),
+      expect.objectContaining({
+        message: 'Why no entries?',
+        model_id: 'alpha',
+      }),
       expect.any(Object)
     )
   })
@@ -1080,7 +1350,8 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
       }),
       expect.any(Object)
     )
-    const subCallsBeforeNextTurn = vi.mocked(api.subscribeAgentTaskEvents).mock.calls
+    const subCallsBeforeNextTurn = vi.mocked(api.subscribeAgentTaskEvents).mock
+      .calls
     for (const [subArg] of subCallsBeforeNextTurn) {
       expect('model_id' in subArg).toBe(false)
     }

@@ -6,7 +6,11 @@ import type {
   AgentTaskState,
   AgentTaskStreamFrame,
 } from '../../types/agent'
-import type { AgentToolCallTrace, MessageActionProposal } from '../../types'
+import type {
+  AgentToolCallTrace,
+  ManualAccountClarification,
+  MessageActionProposal,
+} from '../../types'
 
 export const MUTATING_AGENT_TOOLS = new Set<string>([
   'manage_trader',
@@ -78,6 +82,8 @@ export interface TaskStreamState {
   toolsByCallId: Record<string, AgentToolCallTrace>
   proposals: MessageActionProposal[]
   proposalIds: Set<string>
+  accountClarifications: ManualAccountClarification[]
+  clarificationKeys: Set<string>
   terminalState?: AgentTaskState
   terminalReason?: string
   completedAt?: string
@@ -94,7 +100,8 @@ export function createTaskStreamState(
   initialLastSeq = 0,
   initialText = '',
   existingTools?: AgentToolCallTrace[],
-  existingProposals?: MessageActionProposal[]
+  existingProposals?: MessageActionProposal[],
+  existingClarifications?: ManualAccountClarification[]
 ): TaskStreamState {
   const toolOrder: string[] = []
   const toolsByCallId: Record<string, AgentToolCallTrace> = {}
@@ -115,6 +122,17 @@ export function createTaskStreamState(
       }
     }
   }
+  const accountClarifications: ManualAccountClarification[] = []
+  const clarificationKeys = new Set<string>()
+  if (existingClarifications) {
+    for (const item of existingClarifications) {
+      const key = JSON.stringify(item.accounts.map((a) => a.exchange_id))
+      if (!clarificationKeys.has(key)) {
+        clarificationKeys.add(key)
+        accountClarifications.push(item)
+      }
+    }
+  }
   return {
     taskId,
     sessionVersion,
@@ -127,6 +145,8 @@ export function createTaskStreamState(
     toolsByCallId,
     proposals,
     proposalIds,
+    accountClarifications,
+    clarificationKeys,
     needsBackfill: false,
     connectionState: 'connecting',
     cancelPending: false,
@@ -142,6 +162,47 @@ function cloneState(state: TaskStreamState): TaskStreamState {
     toolsByCallId: { ...state.toolsByCallId },
     proposals: [...state.proposals],
     proposalIds: new Set(state.proposalIds),
+    accountClarifications: [...state.accountClarifications],
+    clarificationKeys: new Set(state.clarificationKeys),
+  }
+}
+
+function parseAccountClarification(
+  raw: unknown
+): ManualAccountClarification | null {
+  const obj = typeof raw === 'string' ? parseJSONObject(raw) : raw
+  if (
+    !obj ||
+    typeof obj !== 'object' ||
+    Array.isArray(obj) ||
+    (obj as Record<string, unknown>).status !==
+      'account_clarification_required' ||
+    (obj as Record<string, unknown>).requires_account_selection !== true
+  ) {
+    return null
+  }
+  const rec = obj as Record<string, unknown>
+  if (!Array.isArray(rec.accounts)) return null
+  const accounts = rec.accounts
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' && item !== null && !Array.isArray(item)
+    )
+    .map((item) => ({
+      exchange_id: typeof item.exchange_id === 'string' ? item.exchange_id : '',
+      exchange: typeof item.exchange === 'string' ? item.exchange : '',
+      name: typeof item.name === 'string' ? item.name : '',
+      account_name:
+        typeof item.account_name === 'string' ? item.account_name : '',
+      testnet: item.testnet === true,
+    }))
+    .filter((acc) => acc.exchange_id.length > 0)
+  if (accounts.length === 0) return null
+  return {
+    status: 'account_clarification_required',
+    requires_account_selection: true,
+    message: typeof rec.message === 'string' ? rec.message : '',
+    accounts,
   }
 }
 
@@ -163,7 +224,10 @@ function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
   if (event.seq > next.highestSeenSeq) {
     next.highestSeenSeq = event.seq
   }
-  if (next.connectionState === 'connecting' || next.connectionState === 'reconnecting') {
+  if (
+    next.connectionState === 'connecting' ||
+    next.connectionState === 'reconnecting'
+  ) {
     next.connectionState = 'streaming'
   }
 
@@ -212,6 +276,14 @@ function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
       if (isMutatingAgentTool(resolvedName)) {
         next.ranMutatingTool = true
       }
+      const clarification = parseAccountClarification(payload?.result)
+      if (clarification) {
+        const key = `${callId}:${JSON.stringify(clarification.accounts.map((a) => a.exchange_id))}`
+        if (!next.clarificationKeys.has(key)) {
+          next.clarificationKeys.add(key)
+          next.accountClarifications.push(clarification)
+        }
+      }
       break
     }
     case 'action_proposal': {
@@ -235,7 +307,9 @@ function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
               status:
                 payload?.status === 'confirmed' ||
                 payload?.status === 'cancelled' ||
-                payload?.status === 'expired'
+                payload?.status === 'expired' ||
+                payload?.status === 'superseded' ||
+                payload?.status === 'failed'
                   ? payload.status
                   : p.status,
               resolvedOption:
@@ -246,6 +320,18 @@ function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
                 typeof payload?.message === 'string'
                   ? payload.message
                   : p.resolutionMessage,
+              operationId:
+                typeof payload?.operation_id === 'string'
+                  ? payload.operation_id
+                  : p.operationId,
+              stage:
+                typeof payload?.stage === 'string' ? payload.stage : p.stage,
+              resultPayload:
+                payload?.result &&
+                typeof payload.result === 'object' &&
+                !Array.isArray(payload.result)
+                  ? (payload.result as Record<string, unknown>)
+                  : p.resultPayload,
             }
           : p
       )
@@ -499,8 +585,11 @@ export function applyTaskStreamStateToMessages(
       connectionState: state.connectionState,
       cancelPending: state.cancelPending,
       toolCalls: toolCalls ?? m.toolCalls,
-      proposals:
-        state.proposals.length > 0 ? state.proposals : m.proposals,
+      proposals: state.proposals.length > 0 ? state.proposals : m.proposals,
+      accountClarifications:
+        state.accountClarifications.length > 0
+          ? state.accountClarifications
+          : m.accountClarifications,
       streaming: !isTerminal,
       time: timeLabel,
     }
