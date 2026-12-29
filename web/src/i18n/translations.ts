@@ -2006,6 +2006,73 @@ export const translations = {
         returnRate: 'Return {value}%',
         gapCount: '{count} gaps',
       },
+      chart: {
+        visibleCount: '{visible}/{total} shown',
+        restoreAll: 'Show all',
+        hideAll: 'Hide all',
+        allHiddenTitle: 'All curves are hidden',
+        allHiddenHint: 'Overview cards and table totals are unchanged.',
+        searchPlaceholder: 'Search trader name or ID...',
+        noSearchMatch: 'No matching traders',
+        pickerLabel: 'Select traders',
+        noData: 'No data',
+        noDataInWindow: 'No contribution records in this window',
+        noDataUnknown: 'Amount unknown in this window',
+        actualRange: 'Range: {start} — {end}',
+        unitUsdt: 'Cumulative net P&L (USDT)',
+        segmentSplitNote:
+          'Split at gaps or account switches; missing ranges are never zero-filled.',
+        accountLabel: 'Account',
+        sharedAccount: 'Shared',
+      },
+    },
+    'traders.stop': {
+      confirmTitle: 'Confirm stopping "{name}"',
+      confirmSubtitle:
+        'Review what happens before confirming. Cancelling sends no stop or cancel request.',
+      contextLoadFailed:
+        'Could not load live pre-stop details. Standard stop safeguards still apply.',
+      inFlightLabel: 'Orders in flight',
+      inFlightBody:
+        'Requests already sent to the exchange cannot be recalled and may still fill.',
+      emergencyLabel: 'Authorized emergency actions',
+      emergencyNone: 'No extra emergency actions are listed for this trader.',
+      gridLabel: 'Grid order cancellation',
+      gridGenericBody:
+        'For grid traders, stopping cancels only this grid’s own unfilled risk-increasing orders. Manual orders, other traders’ orders, and protective orders are never cancelled.',
+      gridCountBody:
+        'Will attempt to cancel {count} unfilled risk-increasing order(s) belonging to this grid only. Manual orders, other traders’ orders, and protective orders are untouched.',
+      gridZeroBody:
+        'No unfilled risk-increasing grid orders are currently listed for cancellation.',
+      gridAnalysisOnly:
+        'Grid cancel scope is analysis-only right now; pending orders require verification.',
+      positionsLabel: 'Positions & protection',
+      positionsBody:
+        'Existing positions are not force-closed. Protection monitoring and fill/funding reconciliation remain active.',
+      cancelChangesNothing:
+        'Cancelling leaves running state, orders, and positions untouched.',
+      confirmOk: 'Confirm Stop',
+      cancelBtn: 'Cancel',
+      submitting: 'Stopping...',
+      resultStoppedFallback:
+        'Stopped. Any request already sent to the exchange cannot be recalled and may still fill.',
+      resultAlreadyStopped: 'Already stopped.',
+      resultUnconfirmed:
+        'Stop unconfirmed (op {opId}). New risk is blocked on this instance while verifying; do not treat as stopped.',
+      resultSevere:
+        'Stop did not take effect (op {opId}). Failed to persist stop intent and mark; new risk is blocked on this instance.',
+      resultFailed: 'Stop failed: {reason}',
+      resultDecisionsStoppedWithCancelPending:
+        'Stopped new decisions, but {pending} grid cancel(s) pending{failedPart} (op {opId}). Polling for updates.',
+      resultDecisionsStoppedWithCancelFailed:
+        'Stopped new decisions, but {failed} grid cancel(s) failed (op {opId}). Check exchange status.',
+      resultCancelFailedPart: ', {failed} failed',
+      resultCancelSummary:
+        'Grid cancels: {cancelled} cancelled, {filled} filled during race.',
+      pendingBannerTitle: 'Stop operation pending verification',
+      pendingBannerRefresh: 'Check now',
+      pendingBannerDismiss: 'Dismiss',
+      pendingBannerOp: 'Operation ID: {opId}',
     },
     strategy: {
       // Strategy version and activation (ticket 08)
@@ -4003,6 +4070,67 @@ export const translations = {
         returnRate: '收益率 {value}%',
         gapCount: '{count} 个缺口',
       },
+      chart: {
+        visibleCount: '显示 {visible}/{total}',
+        restoreAll: '恢复全显',
+        hideAll: '全部隐藏',
+        allHiddenTitle: '当前已隐藏全部曲线',
+        allHiddenHint: '顶部汇总与表格数据不受影响。',
+        searchPlaceholder: '搜索交易员名称或 ID…',
+        noSearchMatch: '没有匹配的交易员',
+        pickerLabel: '选择曲线',
+        noData: '暂无数据',
+        noDataInWindow: '所选区间内暂无贡献记录',
+        noDataUnknown: '所选区间内金额未知',
+        actualRange: '实际范围：{start} — {end}',
+        unitUsdt: '区间累计净盈亏 (USDT)',
+        segmentSplitNote: '断档或换账户处分段显示，缺口不填零、不连线。',
+        accountLabel: '账户',
+        sharedAccount: '共用',
+      },
+    },
+    'traders.stop': {
+      confirmTitle: '确认停止「{name}」',
+      confirmSubtitle: '确认前请核对以下影响；取消不会发起停止或撤单请求。',
+      contextLoadFailed: '暂时无法读取实时停止前详情，仍按标准安全边界执行。',
+      inFlightLabel: '在途订单',
+      inFlightBody: '若已有请求送达交易所，停止无法撤回，仍可能成交。',
+      emergencyLabel: '已授权应急动作',
+      emergencyNone: '当前未列出额外已授权的应急动作。',
+      gridLabel: '网格挂单撤销范围',
+      gridGenericBody:
+        '若为网格交易员，停止只撤销该网格本人未成交的增险挂单，不会撤销人工挂单、其他交易员挂单或已有持仓保护单。',
+      gridCountBody:
+        '将仅尝试撤销属于该网格本人的 {count} 笔未成交增险挂单；人工挂单、其他交易员挂单及保护单均保留。',
+      gridZeroBody: '当前无可撤销的该网格本人未成交增险挂单。',
+      gridAnalysisOnly: '当前网格撤单范围仅可读分析，待核挂单需继续确认。',
+      positionsLabel: '持仓与保护',
+      positionsBody:
+        '不会自动平仓；已有持仓与保护单保持原状，对账与保护监控继续保留。',
+      cancelChangesNothing:
+        '取消操作不会改变运行状态，也不会发送停止或撤单请求。',
+      confirmOk: '确认停止',
+      cancelBtn: '取消',
+      submitting: '正在停止…',
+      resultStoppedFallback:
+        '已停止。若已有请求送达交易所，无法撤回，仍可能成交。',
+      resultAlreadyStopped: '当前已处于停止状态。',
+      resultUnconfirmed:
+        '停止尚未确证（操作 {opId}）。本实例已禁止新增风险，核对完成前请勿视为已停止。',
+      resultSevere:
+        '停止未生效（操作 {opId}）。未能写入停止意愿或标记，本实例已禁止新增风险。',
+      resultFailed: '停止失败：{reason}',
+      resultDecisionsStoppedWithCancelPending:
+        '已停止新增决策，但仍有 {pending} 笔网格撤单未决{failedPart}（操作 {opId}），正在回查更新。',
+      resultDecisionsStoppedWithCancelFailed:
+        '已停止新增决策，但有 {failed} 笔网格撤单失败（操作 {opId}），请核查交易所状态。',
+      resultCancelFailedPart: '、{failed} 笔失败',
+      resultCancelSummary:
+        '网格撤单结果：已撤 {cancelled} 笔，竞态成交 {filled} 笔。',
+      pendingBannerTitle: '停止操作待核查',
+      pendingBannerRefresh: '立即回查',
+      pendingBannerDismiss: '收起',
+      pendingBannerOp: '操作 ID：{opId}',
     },
     strategy: {
       // 策略版本与主动启动生效（工单 08）
@@ -4095,6 +4223,17 @@ export function t(
 
   for (const k of keys) {
     value = value?.[k]
+  }
+
+  // Allow dotted top-level namespaces (e.g. 'traders.stop.*') when the base key
+  // already holds a standalone string (translations[lang].traders).
+  if (typeof value !== 'string' && keys.length >= 2) {
+    const prefix = `${keys[0]}.${keys[1]}`
+    let alt: any = (translations[lang] as Record<string, unknown>)[prefix]
+    for (const k of keys.slice(2)) {
+      alt = alt?.[k]
+    }
+    value = alt
   }
 
   let text = typeof value === 'string' ? value : key

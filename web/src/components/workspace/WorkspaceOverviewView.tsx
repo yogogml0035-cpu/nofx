@@ -30,6 +30,9 @@ interface WorkspaceOverviewViewProps {
   summary: WorkspaceSummary
   language: Language
   onSelectTrader: (traderId: string) => void
+  hours?: number
+  onHoursChange?: (hours: number) => void
+  userId?: string
   recovery?: WorkspaceRecoveryResponse | null
   onResolveConflict?: (
     request: WorkspaceRecoveryResolveRequest
@@ -279,6 +282,9 @@ export function WorkspaceOverviewView({
   summary,
   language,
   onSelectTrader,
+  hours,
+  onHoursChange,
+  userId,
   recovery,
   onResolveConflict,
 }: WorkspaceOverviewViewProps) {
@@ -478,7 +484,14 @@ export function WorkspaceOverviewView({
             {orderedTraders.length} {t('traders', language)}
           </span>
         </div>
-        <ComparisonChart traders={comparisonTraders} />
+        <ComparisonChart
+          traders={comparisonTraders}
+          hours={hours ?? summary.hours}
+          onHoursChange={onHoursChange}
+          summaryRevision={summary.revision}
+          summaryTo={summary.to}
+          userId={userId}
+        />
       </section>
 
       <section className="nofx-workspace-card min-w-0">

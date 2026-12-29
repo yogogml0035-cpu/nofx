@@ -14,18 +14,23 @@ export const TRADER_COLORS = [
   '#fb7185', // rose-400
 ]
 
+function hashTraderId(traderId: string): number {
+  let hash = 2166136261
+  for (let i = 0; i < traderId.length; i += 1) {
+    hash ^= traderId.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
 /**
- * 根据trader的索引位置获取颜色
- * @param traders - trader列表
- * @param traderId - 当前trader的ID
- * @returns 对应的颜色值
+ * Derive a stable chart color strictly from trader_id so start/stop reordering
+ * never changes a trader's line, dot, or tooltip color.
  */
 export function getTraderColor(
-  traders: Array<{ trader_id: string }>,
+  _traders: Array<{ trader_id: string }>,
   traderId: string
 ): string {
-  const traderIndex = traders.findIndex((t) => t.trader_id === traderId)
-  if (traderIndex === -1) return TRADER_COLORS[0] // 默认返回第一个颜色
-  // 如果超出颜色池大小，循环使用
-  return TRADER_COLORS[traderIndex % TRADER_COLORS.length]
+  if (!traderId) return TRADER_COLORS[0]
+  return TRADER_COLORS[hashTraderId(traderId) % TRADER_COLORS.length]
 }
