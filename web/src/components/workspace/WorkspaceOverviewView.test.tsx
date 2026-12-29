@@ -870,4 +870,30 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
       within(capsules[1]).getByTestId('capsule-status-dot').className
     ).not.toContain('bg-nofx-success')
   })
+
+  it('constrains a 64-char sha256 restricted_impact badge and exposes the full value via title', () => {
+    const accountKey = 'a'.repeat(64)
+    const impact = `${accountKey}:new_risk`
+    render(
+      <WorkspaceOverviewView
+        summary={overviewSummary([
+          overviewTrader({
+            trader_id: 'tr-sha',
+            trader_name: 'RestrictedSha',
+            runtime_status: 'restricted',
+            reason: 'version_unverified',
+            restricted_impact: impact,
+          }),
+        ])}
+        language="zh"
+        onSelectTrader={vi.fn()}
+      />
+    )
+
+    const table = screen.getByTestId('overview-traders-table')
+    const badge = within(table).getByText(`受限影响：${impact}`)
+    expect(badge).toHaveAttribute('title', `受限影响：${impact}`)
+    expect(badge.className).toContain('max-w-[14rem]')
+    expect(badge.className).toContain('truncate')
+  })
 })
