@@ -27,7 +27,7 @@
 
 当前 Agent 的运行模型可以概括为：
 
-1. 前端把消息发到 `/api/agent/chat/stream`
+1. 前端通过 `POST /api/agent/tasks` 创建任务，并通过 `GET /api/agent/tasks/:id/events` 订阅事件流（会话读取/清空为 `GET/DELETE /api/agent/session`，取消任务为 `POST /api/agent/tasks/:id/cancel`，提案确认/取消为 `POST /api/agent/proposals/:id/{confirm,cancel}`）
 2. 后端把登录用户身份放进 context
 3. Agent 除 `/clear` 和 `/status` 外，其他消息全部进入 planner
 4. planner 结合多层记忆、动态快照和 tool schema 生成 plan
@@ -42,9 +42,13 @@
 
 - `web/src/pages/AgentChatPage.tsx`
 
-当前聊天使用：
+当前任务接口使用（与 `api/agent_routes.go` 一致）：
 
-- `POST /api/agent/chat/stream`
+- `POST /api/agent/tasks`
+- `GET /api/agent/tasks/:id/events`
+- `GET/DELETE /api/agent/session`
+- `POST /api/agent/tasks/:id/cancel`
+- `POST /api/agent/proposals/:id/{confirm,cancel}`
 
 请求体里会传：
 
@@ -524,7 +528,7 @@ trader 资源：
 
 当前大致流程：
 
-1. 前端请求 `/api/agent/chat/stream`
+1. 前端调用 `POST /api/agent/tasks` 创建任务并订阅 `GET /api/agent/tasks/:id/events`
 2. 后端注入 `store_user_id`
 3. Agent 进入 planner
 4. planner 刷新动态快照：
