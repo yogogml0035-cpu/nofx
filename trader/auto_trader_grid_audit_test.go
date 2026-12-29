@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -170,6 +171,59 @@ func TestGridReferenceAuditRequestStatusMapping(t *testing.T) {
 			if tc.wantStatus != store.MarketRequestSent {
 				assert.NotEqual(t, "ok", audit.Receipt)
 			}
+		})
+	}
+}
+
+func TestGridDecisionLoopStaleObjectPreservesUpstreamAccepts(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name        string
+		accepts     int
+		wantStatus  string
+		wantReceipt string
+	}{
+		{
+			name:        "previously accepted task stays sent",
+			accepts:     1,
+			wantStatus:  store.MarketRequestSent,
+			wantReceipt: "ok",
+		},
+		{
+			name:        "unsent task stays not_sent",
+			accepts:     0,
+			wantStatus:  store.MarketRequestNotSent,
+			wantReceipt: "not sent",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := newGridExecutionStub(t)
+			at, _ := newGridExecutionTestTrader(t, stub)
+			fake := newFakeGridHarnessSubmitter()
+			input := gridAuditTaskInput(t, at)
+			task := seedGridAuditTask(
+				t, fake, input, harness.TaskCompleted, harness.TaskCompleted,
+				"", now.Add(time.Minute), now, tc.accepts,
+			)
+			at.gridState.Levels[0].Price = 101
+
+			state := &gridCycleState{cycle: 1}
+			loop := &gridDecisionLoop{at: at, client: fake, state: state}
+			res, err := loop.Run(context.Background(), harness.LoopConfig{Budget: harness.RoleGridBudget()})
+			require.NoError(t, err)
+			assert.Empty(t, fake.submits)
+			assert.Equal(t, "stale_object", res.BudgetStopReason)
+			assert.Equal(t, "grid object changed since task acceptance", state.staleReason)
+			assert.Equal(t, task.ID, res.TaskID)
+			assert.Equal(t, task.ConnectionID, res.ConnectionID)
+			assert.Equal(t, tc.accepts, res.UpstreamAccepts)
+
+			outcome := kernel.ConsumeGridHarnessResult(nil, res, nil, at.config.StrategyConfig.GridConfig)
+			audit := at.gridReferenceAudit(nil, outcome.FullDecision(), nil)
+			require.NotNil(t, audit)
+			assert.Equal(t, tc.wantStatus, audit.RequestStatus)
+			assert.Equal(t, tc.wantReceipt, audit.Receipt)
 		})
 	}
 }
