@@ -1007,6 +1007,10 @@ func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decisi
 		HarnessSummary:      decision.HarnessSummary,
 		Success:             true,
 	}
+	if callErr != nil {
+		record.Success = false
+		record.ErrorMessage = callErr.Error()
+	}
 	round := at.lastGridRoundSnapshot()
 	if round != nil && round.Status != store.GridRoundSucceeded {
 		record.Success = false
@@ -1147,7 +1151,11 @@ func (at *AutoTrader) gridReferenceAudit(gridCtx *kernel.GridContext, decision *
 		audit.CycleKey = summary.CycleKey
 		switch {
 		case summary.TaskID == "":
-			audit.RequestStatus = store.MarketRequestNotSent
+			if callErr != nil {
+				audit.RequestStatus = kernel.ModelRequestStatus(gridCallUsage(at.currentAIClient()), callErr)
+			} else {
+				audit.RequestStatus = store.MarketRequestNotSent
+			}
 			audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
 		case summary.UpstreamAccepts > 0 || summary.TaskCompletedAt.IsZero() && callErr == nil:
 			audit.RequestStatus = store.MarketRequestSent

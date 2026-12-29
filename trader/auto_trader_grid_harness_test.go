@@ -5,6 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -576,4 +580,36 @@ func TestGridRecoveryKeepsOriginalInputAuditRevisionAfterModelReload(t *testing.
 	assert.Equal(t, "model-old@1", records[0].MarketReference.ModelRevision)
 	assert.Equal(t, int64(3), records[0].MarketReference.StrategyVersion)
 	assert.Equal(t, store.MarketRequestSent, records[0].MarketReference.RequestStatus)
+}
+
+func TestGridSingleShotEntryHasNoHits(t *testing.T) {
+	var hits []string
+	needle := "GetGrid" + "Decisions"
+	root := filepath.Clean("..")
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "scratch", ".audit", "node_modules", "vendor":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(raw), needle) {
+			rel, _ := filepath.Rel(root, path)
+			hits = append(hits, rel)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Empty(t, hits, "the single-shot grid entry must have zero Go-source hits")
 }

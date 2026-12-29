@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"nofx/harness"
-	"nofx/logger"
 	"nofx/market"
 	"nofx/mcp"
 	"nofx/provider/gate"
@@ -372,6 +371,16 @@ func ConsumeGridHarnessResult(req *GridHarnessRequest, result harness.LoopResult
 		out.Error = loopErr
 		out.ModelUsage.ErrorMessage = loopErr.Error()
 		out.HarnessSummary.DecisionKind = "failed"
+	} else if result.CallErr != nil {
+		out.Error = result.CallErr
+		out.ModelUsage.ErrorMessage = result.CallErr.Error()
+		out.HarnessSummary.DecisionKind = "failed"
+		out.HarnessSummary.BudgetStopReason = "model_call_error"
+		out.BudgetStopReason = "model_call_error"
+		out.Rejected = append(out.Rejected, RejectedDecision{
+			Index: 0, Action: "wait", Reason: result.CallErr.Error(),
+		})
+		return out
 	}
 	if result.BudgetStopReason != "" {
 		out.ModelUsage.FinishReason = result.BudgetStopReason
@@ -583,33 +592,28 @@ func buildGridSystemPromptZh(config *store.GridStrategyConfig) string {
 - **趋势市场** (暂停网格): 布林带宽度 > 4%%, EMA20/50 距离 > 2%%, 价格持续突破布林带
 - **高波动市场** (谨慎): ATR异常放大, 价格剧烈波动
 
-### 可执行的操作
-- place_buy_limit: 在指定价格下买入限价单
-- place_sell_limit: 在指定价格下卖出限价单
-- cancel_order: 取消指定订单
-- cancel_all_orders: 取消所有订单
-- pause_grid: 暂停网格交易（趋势市场时）
-- resume_grid: 恢复网格交易（震荡市场时）
-- adjust_grid: 调整网格边界
-- hold: 保持当前状态不操作
+### 允许的建议动作
+- wait: 本轮观望，不新增风险
+- pause_grid: 暂停网格并交由程序撤销本人未成交的增险挂单
+- resume_grid: 请求程序在现有配置和风险校验下恢复/布置网格格位
+- adjust_grid: 请求程序按配置范围重新布置网格格位
+- adjust_direction: 请求程序在启用方向调整时切换方向；direction 仅可为 neutral、long、short、long_bias、short_bias
+
+逐格价格、数量、合约精度、保证金、风险额度、委托、成交和保护全部由程序决定；你不得给出价格、数量、层级或订单，也不得直接下单、撤单或平仓。
 
 ## 输出格式
-输出JSON数组，每个决策包含:
-- symbol: 交易对
-- action: 操作类型
-- price: 价格（限价单用）
-- quantity: 数量
-- level_index: 网格层级索引
-- order_id: 订单ID（取消订单用）
+输出JSON数组，每项只包含:
+- symbol: 配置交易对
+- action: 上述允许动作之一
+- direction: 仅 adjust_direction 使用
 - confidence: 置信度 0-100
-- reasoning: 决策理由
+- reasoning: 建议理由
 
 示例:
 [
-  {"symbol": "BTCUSDT", "action": "place_buy_limit", "price": 94000, "quantity": 0.01, "level_index": 2, "confidence": 85, "reasoning": "第2层价格接近，下买单"},
-  {"symbol": "BTCUSDT", "action": "hold", "confidence": 90, "reasoning": "市场震荡，保持当前网格"}
+  {"symbol": "%s", "action": "wait", "confidence": 90, "reasoning": "市场震荡，等待更好的网格管理条件"}
 ]
-`, config.Symbol, config.Symbol, config.GridCount, config.TotalInvestment, config.Leverage, config.Distribution)
+`, config.Symbol, config.Symbol, config.GridCount, config.TotalInvestment, config.Leverage, config.Distribution, config.Symbol)
 }
 
 func buildGridSystemPromptEn(config *store.GridStrategyConfig) string {
@@ -635,33 +639,28 @@ You are an experienced grid trading expert managing a grid strategy for %s. Your
 - **Trending Market** (pause grid): Bollinger width > 4%%, EMA20/50 distance > 2%%, price breaking bands
 - **High Volatility** (caution): ATR spike, erratic price movement
 
-### Available Actions
-- place_buy_limit: Place buy limit order at specified price
-- place_sell_limit: Place sell limit order at specified price
-- cancel_order: Cancel specific order
-- cancel_all_orders: Cancel all orders
-- pause_grid: Pause grid trading (in trending market)
-- resume_grid: Resume grid trading (in ranging market)
-- adjust_grid: Adjust grid boundaries
-- hold: Maintain current state
+### Allowed Suggestions
+- wait: Do not add risk this round
+- pause_grid: Pause the grid; the program cancels only this grid's own unfilled risk-increasing orders
+- resume_grid: Ask the program to resume or lay out cells under the current configuration and validation
+- adjust_grid: Ask the program to re-layout cells using the configured bounds
+- adjust_direction: Ask the program to change direction when direction adjustment is enabled; direction must be neutral, long, short, long_bias, or short_bias
+
+Per-cell price, quantity, contract precision, margin, risk limits, orders, fills and protection are always decided by the program. Do not provide price, quantity, level or order fields and never place, cancel or close directly.
 
 ## Output Format
-Output JSON array, each decision contains:
-- symbol: Trading pair
-- action: Action type
-- price: Price (for limit orders)
-- quantity: Quantity
-- level_index: Grid level index
-- order_id: Order ID (for cancel)
-- confidence: Confidence 0-100
-- reasoning: Decision reason
+Output a JSON array, each item contains only:
+- symbol: configured trading pair
+- action: one of the allowed suggestions
+- direction: only for adjust_direction
+- confidence: 0-100
+- reasoning: suggestion reason
 
 Example:
 [
-  {"symbol": "BTCUSDT", "action": "place_buy_limit", "price": 94000, "quantity": 0.01, "level_index": 2, "confidence": 85, "reasoning": "Level 2 price approaching, place buy order"},
-  {"symbol": "BTCUSDT", "action": "hold", "confidence": 90, "reasoning": "Market ranging, maintain current grid"}
+  {"symbol": "%s", "action": "wait", "confidence": 90, "reasoning": "Market is ranging; wait for a cleaner grid-management condition"}
 ]
-`, config.Symbol, config.Symbol, config.GridCount, config.TotalInvestment, config.Leverage, config.Distribution)
+`, config.Symbol, config.Symbol, config.GridCount, config.TotalInvestment, config.Leverage, config.Distribution, config.Symbol)
 }
 
 // BuildGridUserPrompt builds the user prompt with current grid context
@@ -785,8 +784,8 @@ func buildGridUserPromptZh(ctx *GridContext) string {
 		sb.WriteString(ctx.MarketReference.Text)
 	}
 
-	sb.WriteString("## 请分析以上数据，做出网格交易决策\n")
-	sb.WriteString("输出JSON数组格式的决策列表。\n")
+	sb.WriteString("## 请分析以上数据，给出受限的网格管理建议\n")
+	sb.WriteString("只输出允许动作的 JSON 数组，不要填写价量或订单字段。\n")
 
 	return sb.String()
 }
@@ -904,87 +903,10 @@ func buildGridUserPromptEn(ctx *GridContext) string {
 		sb.WriteString(ctx.MarketReference.Text)
 	}
 
-	sb.WriteString("## Please analyze the data above and make grid trading decisions\n")
-	sb.WriteString("Output a JSON array of decisions.\n")
+	sb.WriteString("## Please analyze the data above and return bounded grid management suggestions\n")
+	sb.WriteString("Output only a JSON array of allowed actions with no price, quantity, level or order fields.\n")
 
 	return sb.String()
-}
-
-// ============================================================================
-// Grid Decision Functions
-// ============================================================================
-
-// GetGridDecisions gets AI decisions for grid trading
-func GetGridDecisions(ctx *GridContext, mcpClient mcp.AIClient, config *store.GridStrategyConfig, lang string) (*FullDecision, error) {
-	startTime := time.Now()
-
-	// Build prompts
-	systemPrompt := BuildGridSystemPrompt(config, lang)
-	userPrompt := BuildGridUserPrompt(ctx, lang)
-
-	logger.Infof("🤖 [Grid] Calling AI for grid decisions...")
-
-	// Call AI
-	response, err := mcpClient.CallWithMessages(systemPrompt, userPrompt)
-	if err != nil {
-		return nil, fmt.Errorf("AI call failed: %w", err)
-	}
-
-	// Parse decisions from response
-	decisions, err := parseGridDecisions(response, ctx.Symbol)
-	if err != nil {
-		logger.Warnf("Failed to parse grid decisions: %v", err)
-		// Return hold decision as fallback
-		decisions = []Decision{{
-			Symbol:     ctx.Symbol,
-			Action:     "hold",
-			Confidence: 50,
-			Reasoning:  "Failed to parse AI response, holding current state",
-		}}
-	}
-
-	duration := time.Since(startTime).Milliseconds()
-	logger.Infof("⏱️ [Grid] AI call duration: %d ms, decisions: %d", duration, len(decisions))
-
-	// Extract chain of thought from response
-	cotTrace := extractCoTTrace(response)
-
-	return &FullDecision{
-		SystemPrompt:        systemPrompt,
-		UserPrompt:          userPrompt,
-		CoTTrace:            cotTrace,
-		Decisions:           decisions,
-		RawResponse:         response,
-		AIRequestDurationMs: duration,
-		Timestamp:           time.Now(),
-	}, nil
-}
-
-// parseGridDecisions parses AI response into grid decisions
-func parseGridDecisions(response string, symbol string) ([]Decision, error) {
-	// Try to find JSON array in response
-	jsonStr := extractJSONArray(response)
-	if jsonStr == "" {
-		return nil, fmt.Errorf("no JSON array found in response")
-	}
-
-	var decisions []Decision
-	if err := json.Unmarshal([]byte(jsonStr), &decisions); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON: %w", err)
-	}
-
-	// Validate and set default symbol
-	for i := range decisions {
-		if decisions[i].Symbol == "" {
-			decisions[i].Symbol = symbol
-		}
-		// Validate action
-		if !isValidGridAction(decisions[i].Action) {
-			logger.Warnf("Invalid grid action: %s", decisions[i].Action)
-		}
-	}
-
-	return decisions, nil
 }
 
 // extractJSONArray extracts JSON array from AI response
@@ -1002,26 +924,6 @@ func extractJSONArray(response string) string {
 	}
 
 	return ""
-}
-
-// isValidGridAction checks if action is a valid grid action
-func isValidGridAction(action string) bool {
-	validActions := map[string]bool{
-		"place_buy_limit":   true,
-		"place_sell_limit":  true,
-		"cancel_order":      true,
-		"cancel_all_orders": true,
-		"pause_grid":        true,
-		"resume_grid":       true,
-		"adjust_grid":       true,
-		"hold":              true,
-		// Also support standard actions for compatibility
-		"open_long":   true,
-		"open_short":  true,
-		"close_long":  true,
-		"close_short": true,
-	}
-	return validActions[action]
 }
 
 // ============================================================================
