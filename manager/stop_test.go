@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"nofx/store"
 	"nofx/trader"
+	gateadapter "nofx/trader/gate"
 	"nofx/trader/gate/gatefake"
 	"nofx/trader/types"
 )
@@ -470,4 +472,136 @@ func TestStopTraderStaleBatchRaceLeavesNewAuthorityIntact(t *testing.T) {
 	stillRegistered := tm.authorities["trader-race"]
 	tm.mu.RUnlock()
 	assert.Same(t, liveAuth, stillRegistered, "stale stop must never drop the newer batch authority")
+}
+
+type gridStopCancelStub struct {
+	types.Trader
+	mu        sync.Mutex
+	cancelled []string
+	orders    map[string]string
+}
+
+func (s *gridStopCancelStub) GetPositions() ([]map[string]interface{}, error) { return nil, nil }
+func (s *gridStopCancelStub) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]types.OpenOrder, 0, len(s.orders))
+	for id, status := range s.orders {
+		if status == "NEW" {
+			out = append(out, types.OpenOrder{OrderID: id, Symbol: symbol, Status: "NEW"})
+		}
+	}
+	return out, nil
+}
+func (s *gridStopCancelStub) PlaceLimitOrder(*types.LimitOrderRequest) (*types.LimitOrderResult, error) {
+	return nil, nil
+}
+func (s *gridStopCancelStub) GetOrderBook(string, int) ([][]float64, [][]float64, error) {
+	return nil, nil, nil
+}
+func (s *gridStopCancelStub) CancelOrder(_, orderID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelled = append(s.cancelled, orderID)
+	s.orders[orderID] = "CANCELLED"
+	return nil
+}
+func (s *gridStopCancelStub) GetContractSpec(string) (gateadapter.ContractSpec, error) {
+	return gateadapter.ContractSpec{Name: "ETH_USDT", QuantoMultiplier: "1", PriceTick: "0.1"}, nil
+}
+func (s *gridStopCancelStub) GetGridOrderStatus(symbol, orderID string) (map[string]interface{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return map[string]interface{}{
+		"order_id": orderID, "symbol": symbol, "status": s.orders[orderID],
+		"quantity": 0.1, "filled": 0.0, "remaining": 0.0,
+	}, nil
+}
+func (s *gridStopCancelStub) SyncOrdersFromGate(string, string, string, *store.Store) error {
+	return nil
+}
+
+func TestStopTraderGridInvokesCancelGridForStop(t *testing.T) {
+	env := newAuthorityEnv(t)
+	ex := env.addExchange("key-grid-stop", 58000955, "gate")
+	accountKey := env.key("58000955")
+	gridCfg := store.GetDefaultStrategyConfig("zh")
+	gridCfg.StrategyType = "grid_trading"
+	gridCfg.GridConfig = &store.GridStrategyConfig{
+		Symbol: "ETHUSDT", GridCount: 4, TotalInvestment: 200, Leverage: 2,
+		UpperPrice: 4000, LowerPrice: 3000, Distribution: "arithmetic",
+	}
+	gridCfg.CoinSource.StaticCoins = []string{"ETHUSDT"}
+	gridCfg.Indicators.Klines.PrimaryCount = 20
+	gridCfgJSON, err := json.Marshal(gridCfg)
+	require.NoError(t, err)
+	require.NoError(t, env.st.Strategy().Create(&store.Strategy{
+		ID: "strat-grid-stop", UserID: authorityUser, Name: "Grid Stop", Version: 1,
+		Config: string(gridCfgJSON),
+	}))
+	require.NoError(t, env.st.Trader().Create(&store.Trader{
+		ID: "trader-grid-stop", UserID: authorityUser, Name: "Grid Stop Trader",
+		AIModelID: authorityModel, ExchangeID: ex.ID, StrategyID: "strat-grid-stop",
+		InitialBalance: 200, ScanIntervalMinutes: 3, IsRunning: true,
+	}))
+	snapshot, err := env.st.Strategy().Adopt(authorityUser, "strat-grid-stop")
+	require.NoError(t, err)
+	require.NoError(t, env.st.Trader().MarkStartedAdopted(authorityUser, "trader-grid-stop",
+		store.RunStrategyRef{ID: "strat-grid-stop", Version: snapshot.Version}))
+	tm := NewTraderManager()
+	t.Cleanup(tm.StopAll)
+	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
+	waitAuthorityRunning(t, tm, "trader-grid-stop")
+	row, err := env.st.Trader().GetByID("trader-grid-stop")
+	require.NoError(t, err)
+	instance, err := tm.GetTrader("trader-grid-stop")
+	require.NoError(t, err)
+	gatedAdapter := instance.GetUnderlyingTrader()
+
+	activeGridID := instance.GridStopScope().GridID
+	if activeGridID == "" {
+		activeGridID = "grid-live"
+	}
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, env.st.Grid().SaveGridExecutionRound(&store.GridExecutionRound{
+		RoundID: "rnd-stop", AccountKey: accountKey, TraderID: "trader-grid-stop", RunID: row.RunID,
+		GridID: activeGridID, Status: store.GridRoundSucceeded, CreatedAt: now, UpdatedAt: now,
+	}))
+	seed := func(actionID, gridID, orderID string) {
+		require.NoError(t, env.st.GormDB().Create(&store.GridExecutionAction{
+			ActionID: actionID, OperationID: "op-" + actionID, AccountKey: accountKey,
+			TraderID: "trader-grid-stop", RunID: row.RunID, GridID: gridID,
+			Symbol: "ETHUSDT", Side: "buy", Price: 3200,
+			RequestedQuantity: 0.1, RemainingQuantity: 0.1,
+			RiskIncreasing: true, ReduceOnly: false,
+			ExchangeOrderID: orderID, Stage: store.GridStageOpen, CreatedAt: now, UpdatedAt: now,
+		}).Error)
+	}
+	seed("gs-own", activeGridID, "ord-live-own")
+	seed("gs-foreign", "grid-old", "ord-live-foreign")
+
+	stub := &gridStopCancelStub{orders: map[string]string{"ord-live-own": "NEW", "ord-live-foreign": "NEW"}}
+	tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) { return stub, nil })
+
+	op, err := tm.StopTrader(env.st, authorityUser, "trader-grid-stop", StopRequest{
+		OperationID: "op-grid-live-stop", ExpectedRunID: row.RunID,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	assert.Equal(t, store.StopOperationSucceeded, op.Status)
+	assert.True(t, op.IntentWritten)
+	assert.True(t, op.AuthorityRevoked)
+
+	stub.mu.Lock()
+	cancelled := append([]string(nil), stub.cancelled...)
+	stub.mu.Unlock()
+	assert.Equal(t, []string{"ord-live-own"}, cancelled, "only the active grid's own order is cancelled")
+
+	assert.Contains(t, op.CancelItems, `"order_id":"ord-live-own"`)
+	assert.Contains(t, op.CancelItems, `"status":"cancelled"`)
+	assert.NotContains(t, op.CancelItems, "ord-live-foreign")
+
+	// Stopped decision instance remains permanently revoked.
+	err = gatedAdapter.(interface{ CancelProtectiveOrder(string) error }).CancelProtectiveOrder("123")
+	assert.ErrorIs(t, err, store.ErrExecutionStale)
 }

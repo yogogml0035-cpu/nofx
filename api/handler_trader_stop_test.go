@@ -753,3 +753,96 @@ func TestStopTraderReturns503WhenDBReadFails(t *testing.T) {
 	assert.Equal(t, false, payload["intent_written"])
 	assert.Equal(t, false, payload["authority_revoked"])
 }
+
+func TestStopContextGridScopeAndForeignExclusionAndCancelZero(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	ex := env.addExchange(authorityAPIUser, "ex-grid-ctx", "key-grid-ctx", 58000951, "gate")
+	accountKey := env.key("58000951")
+	require.NoError(t, env.s.store.GormDB().Model(&store.Exchange{}).Where("id = ?", ex.ID).Update("account_key", accountKey).Error)
+	require.NoError(t, env.s.store.Strategy().Create(&store.Strategy{
+		ID: "strategy-grid-ctx", UserID: authorityAPIUser, Name: "Grid Ctx", Version: 1,
+		Config: `{"strategy_type":"grid_trading","grid_config":{"symbol":"ETHUSDT","grid_count":4,"total_investment":200,"leverage":2,"upper_price":4000,"lower_price":3000}}`,
+	}))
+	require.NoError(t, env.s.store.Trader().Create(&store.Trader{
+		ID: "trader-grid-zero", UserID: authorityAPIUser, Name: "Grid Zero",
+		AIModelID: "model-" + authorityAPIUser, ExchangeID: ex.ID, StrategyID: "strategy-grid-ctx",
+		DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped, RunID: 4,
+	}))
+	require.NoError(t, env.s.store.Trader().Create(&store.Trader{
+		ID: "trader-grid-active", UserID: authorityAPIUser, Name: "Grid Active",
+		AIModelID: "model-" + authorityAPIUser, ExchangeID: ex.ID, StrategyID: "strategy-grid-ctx",
+		DesiredState: store.TraderDesiredRunning, RuntimeStatus: store.TraderRuntimeRunning, IsRunning: true, RunID: 5,
+	}))
+
+	// 1. Grid trader with 0 unfilled orders returns a non-null empty scope.
+	wZero := callHandlerAs(t, env.s.handleStopContext, authorityAPIUser, http.MethodGet,
+		"/api/traders/trader-grid-zero/stop-context", "", gin.Params{{Key: "id", Value: "trader-grid-zero"}})
+	require.Equal(t, http.StatusOK, wZero.Code, wZero.Body.String())
+	zeroPayload := decodeStopBody(t, wZero)
+	require.NotNil(t, zeroPayload["grid_cancel_scope"], "grid trader must return typed grid_cancel_scope even with 0 orders")
+	zeroScope := zeroPayload["grid_cancel_scope"].(map[string]any)
+	assert.Equal(t, []any{}, zeroScope["cancel_own_unfilled_risk_increasing_order_ids"])
+	assert.Equal(t, []any{}, zeroScope["cancel_items"])
+	assert.Equal(t, true, zeroScope["keeps_positions"])
+	assert.Equal(t, true, zeroScope["keeps_protection"])
+	assert.Equal(t, true, zeroPayload["positions_retained"])
+	assert.Equal(t, true, zeroPayload["protection_retained"])
+	assert.Equal(t, true, zeroPayload["cancel_changes_nothing"])
+
+	// 2. Active grid round filters out foreign grid_id, reduce-only, non-risk, filled, and other-trader orders.
+	now := time.Now().UTC().UnixMilli()
+	require.NoError(t, env.s.store.Grid().SaveGridExecutionRound(&store.GridExecutionRound{
+		RoundID: "rnd-active", AccountKey: accountKey, TraderID: "trader-grid-active", RunID: 5,
+		GridID: "grid-active", Status: store.GridRoundSucceeded, CreatedAt: now, UpdatedAt: now,
+	}))
+	seed := func(actionID, traderID, gridID, orderID, stage string, riskIncreasing, reduceOnly bool, filled, remaining float64) {
+		require.NoError(t, env.s.store.GormDB().Create(&store.GridExecutionAction{
+			ActionID: actionID, OperationID: "op-" + actionID, AccountKey: accountKey, TraderID: traderID,
+			RunID: 5, GridID: gridID, Symbol: "ETHUSDT", Side: "buy", Price: 3200,
+			RequestedQuantity: 0.1, FilledQuantity: filled, RemainingQuantity: remaining,
+			RiskIncreasing: riskIncreasing, ReduceOnly: reduceOnly,
+			ExchangeOrderID: orderID, Stage: stage, CreatedAt: now, UpdatedAt: now,
+		}).Error)
+		if !riskIncreasing {
+			// GORM applies default:true when creating a zero-value bool field.
+			require.NoError(t, env.s.store.GormDB().Model(&store.GridExecutionAction{}).
+				Where("action_id = ?", actionID).Update("risk_increasing", false).Error)
+		}
+	}
+	seed("a-own-open", "trader-grid-active", "grid-active", "ord-own-open", store.GridStageOpen, true, false, 0, 0.1)
+	seed("a-old-grid", "trader-grid-active", "grid-old", "ord-old-grid", store.GridStageOpen, true, false, 0, 0.1)
+	seed("a-reduce", "trader-grid-active", "grid-active", "ord-reduce", store.GridStageOpen, true, true, 0, 0.1)
+	seed("a-nonrisk", "trader-grid-active", "grid-active", "ord-nonrisk", store.GridStageOpen, false, false, 0, 0.1)
+	seed("a-other", "trader-grid-zero", "grid-active", "ord-other-trader", store.GridStageOpen, true, false, 0, 0.1)
+	seed("a-filled", "trader-grid-active", "grid-active", "ord-filled", store.GridStageFilled, true, false, 0.1, 0)
+
+	wActive := callHandlerAs(t, env.s.handleStopContext, authorityAPIUser, http.MethodGet,
+		"/api/traders/trader-grid-active/stop-context", "", gin.Params{{Key: "id", Value: "trader-grid-active"}})
+	require.Equal(t, http.StatusOK, wActive.Code, wActive.Body.String())
+	activePayload := decodeStopBody(t, wActive)
+	require.NotNil(t, activePayload["grid_cancel_scope"])
+	scope := activePayload["grid_cancel_scope"].(map[string]any)
+	assert.Equal(t, "grid-active", scope["grid_id"])
+	assert.Equal(t, []any{"ord-own-open"}, scope["cancel_own_unfilled_risk_increasing_order_ids"])
+	items := scope["cancel_items"].([]any)
+	require.Len(t, items, 1)
+	assert.Equal(t, "ord-own-open", items[0].(map[string]any)["order_id"])
+	assert.Equal(t, store.GridCancelStatusPending, items[0].(map[string]any)["status"])
+	assert.Equal(t, true, scope["keeps_positions"])
+	assert.Equal(t, true, scope["keeps_protection"])
+	assert.Equal(t, true, scope["in_flight_may_still_fill"])
+
+	// 3. Stopping the grid trader records pending cancel status queryable via GET stop-operations.
+	wStop := callHandlerAs(t, env.s.handleStopTrader, authorityAPIUser, http.MethodPost,
+		"/api/traders/trader-grid-active/stop", `{"request_id":"op-grid-api-stop","run_id":5}`,
+		gin.Params{{Key: "id", Value: "trader-grid-active"}})
+	require.Equal(t, http.StatusOK, wStop.Code, wStop.Body.String())
+	wOp := callHandlerAs(t, env.s.handleGetStopOperation, authorityAPIUser, http.MethodGet,
+		"/api/traders/trader-grid-active/stop-operations/op-grid-api-stop", "",
+		gin.Params{{Key: "id", Value: "trader-grid-active"}, {Key: "operation", Value: "op-grid-api-stop"}})
+	require.Equal(t, http.StatusOK, wOp.Code, wOp.Body.String())
+	opItems := decodeStopBody(t, wOp)["cancel_items"].([]any)
+	require.Len(t, opItems, 1)
+	assert.Equal(t, "ord-own-open", opItems[0].(map[string]any)["order_id"])
+	assert.Equal(t, store.GridCancelStatusPending, opItems[0].(map[string]any)["status"])
+}

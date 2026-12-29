@@ -106,28 +106,35 @@ type gridOrderSnapshot struct {
 // capabilities block the corresponding risk-increasing grid action with a
 // stable reason instead of falling back to a protective order.
 func (at *AutoTrader) GridCapabilities() store.GridCapabilities {
+	if at == nil {
+		return store.GridCapabilities{Reasons: []string{"exchange adapter is not configured"}}
+	}
+	return gridCapabilitiesFor(at.trader)
+}
+
+func gridCapabilitiesFor(adapter types.Trader) store.GridCapabilities {
 	caps := store.GridCapabilities{}
-	if at == nil || at.trader == nil {
+	if adapter == nil {
 		caps.Reasons = []string{"exchange adapter is not configured"}
 		return caps
 	}
-	if _, ok := at.trader.(types.GridTrader); ok {
+	if _, ok := adapter.(types.GridTrader); ok {
 		caps.NativeLimit = true
 		caps.TargetedCancel = true
 	} else {
 		caps.Reasons = append(caps.Reasons, "adapter cannot prove native limit order and targeted cancel support")
 	}
-	if _, ok := at.trader.(gridContractSpecProvider); ok {
+	if _, ok := adapter.(gridContractSpecProvider); ok {
 		caps.ContractPrecision = true
 	} else {
 		caps.Reasons = append(caps.Reasons, "adapter cannot prove contract size and price precision")
 	}
-	if _, ok := at.trader.(gridOrderStatusProvider); ok {
+	if _, ok := adapter.(gridOrderStatusProvider); ok {
 		caps.FillReadback = true
 	} else {
 		caps.Reasons = append(caps.Reasons, "adapter cannot read exact fills by exchange order id")
 	}
-	if _, ok := at.trader.(types.ProtectiveOrderManager); ok {
+	if _, ok := adapter.(types.ProtectiveOrderManager); ok {
 		caps.Protection = true
 	} else {
 		caps.Reasons = append(caps.Reasons, "adapter cannot verify and create protective orders")
@@ -328,7 +335,15 @@ func (at *AutoTrader) AuthorizeGridMarginSettings(symbol string, isCross bool, l
 }
 
 func (at *AutoTrader) gridCapabilityError(requireProtection bool) error {
-	caps := at.GridCapabilities()
+	var adapter types.Trader
+	if at != nil {
+		adapter = at.trader
+	}
+	return gridCapabilityErrorFor(adapter, requireProtection)
+}
+
+func gridCapabilityErrorFor(adapter types.Trader, requireProtection bool) error {
+	caps := gridCapabilitiesFor(adapter)
 	var capability, reason string
 	switch {
 	case !caps.NativeLimit || !caps.TargetedCancel:
@@ -859,6 +874,13 @@ func (at *AutoTrader) cancelGridAction(actionID string) error {
 }
 
 func (at *AutoTrader) cancelGridActionMode(actionID string, protect bool) error {
+	return at.cancelGridActionWithTrader(actionID, at.trader, protect)
+}
+
+func (at *AutoTrader) cancelGridActionWithTrader(actionID string, adapter types.Trader, protect bool) error {
+	if adapter == nil {
+		adapter = at.trader
+	}
 	action, err := at.store.Grid().LoadGridExecutionAction(actionID)
 	if err != nil {
 		return err
@@ -873,10 +895,10 @@ func (at *AutoTrader) cancelGridActionMode(actionID string, protect bool) error 
 		action.Stage == store.GridStageRejected || action.Stage == store.GridStageFailed {
 		return nil
 	}
-	if err := at.gridCapabilityError(false); err != nil {
+	if err := gridCapabilityErrorFor(adapter, false); err != nil {
 		return err
 	}
-	openOrders, err := at.trader.GetOpenOrders(action.Symbol)
+	openOrders, err := adapter.GetOpenOrders(action.Symbol)
 	if err != nil {
 		action.Stage = store.GridStageCancelPending
 		action.Reason = "open order lookup failed: " + err.Error()
@@ -895,7 +917,7 @@ func (at *AutoTrader) cancelGridActionMode(actionID string, protect bool) error 
 		}
 	}
 	if !stillOpen {
-		reconcileErr := at.reconcileGridActionMode(actionID, protect)
+		reconcileErr := at.reconcileGridActionWithTrader(actionID, adapter, protect)
 		updated, _ := at.store.Grid().LoadGridExecutionAction(actionID)
 		if updated != nil && (updated.Stage == store.GridStageCancelled || updated.Stage == store.GridStageFilled) {
 			return nil
@@ -919,7 +941,7 @@ func (at *AutoTrader) cancelGridActionMode(actionID string, protect bool) error 
 	if err := at.appendGridAudit(action, store.GridAuditCancelRequested, store.GridCancelStatusPending, ""); err != nil {
 		return err
 	}
-	gridTrader := at.trader.(types.GridTrader)
+	gridTrader := adapter.(types.GridTrader)
 	cancelErr := gridTrader.CancelOrder(action.Symbol, action.ExchangeOrderID)
 	if cancelErr != nil {
 		unknown := isUnknownProtectionOutcome(cancelErr)
@@ -930,7 +952,7 @@ func (at *AutoTrader) cancelGridActionMode(actionID string, protect bool) error 
 			status = store.GridCancelStatusPending
 		}
 		_ = at.appendGridAudit(action, store.GridAuditFinal, status, cancelErr.Error())
-		reconcileErr := at.reconcileGridActionMode(actionID, protect)
+		reconcileErr := at.reconcileGridActionWithTrader(actionID, adapter, protect)
 		updated, _ := at.store.Grid().LoadGridExecutionAction(actionID)
 		if updated != nil && (updated.Stage == store.GridStageCancelled || updated.Stage == store.GridStageFilled) {
 			return nil
@@ -952,7 +974,7 @@ func (at *AutoTrader) cancelGridActionMode(actionID string, protect bool) error 
 	if err := at.appendGridAudit(action, store.GridAuditCancelAccepted, store.GridStageAccepted, ""); err != nil {
 		return err
 	}
-	if reconcileErr := at.reconcileGridActionMode(actionID, protect); reconcileErr != nil {
+	if reconcileErr := at.reconcileGridActionWithTrader(actionID, adapter, protect); reconcileErr != nil {
 		updated, _ := at.store.Grid().LoadGridExecutionAction(actionID)
 		if updated != nil && (updated.Stage == store.GridStageCancelled || updated.Stage == store.GridStageFilled) {
 			return nil
@@ -987,6 +1009,13 @@ func (at *AutoTrader) reconcileGridAction(actionID string) error {
 }
 
 func (at *AutoTrader) reconcileGridActionMode(actionID string, protect bool) error {
+	return at.reconcileGridActionWithTrader(actionID, at.trader, protect)
+}
+
+func (at *AutoTrader) reconcileGridActionWithTrader(actionID string, adapter types.Trader, protect bool) error {
+	if adapter == nil {
+		adapter = at.trader
+	}
 	action, err := at.store.Grid().LoadGridExecutionAction(actionID)
 	if err != nil {
 		return err
@@ -994,10 +1023,10 @@ func (at *AutoTrader) reconcileGridActionMode(actionID string, protect bool) err
 	if action == nil || action.ExchangeOrderID == "" {
 		return fmt.Errorf("grid action %s has no exchange order id", actionID)
 	}
-	if err := at.gridCapabilityError(false); err != nil {
+	if err := gridCapabilityErrorFor(adapter, false); err != nil {
 		return err
 	}
-	provider := at.trader.(gridOrderStatusProvider)
+	provider := adapter.(gridOrderStatusProvider)
 	rawStatus, err := provider.GetGridOrderStatus(action.Symbol, action.ExchangeOrderID)
 	if err != nil {
 		action.Reason = "order readback failed: " + err.Error()
@@ -1795,6 +1824,9 @@ func (at *AutoTrader) GridStopScope() store.GridStopScope {
 		scope.Symbol = at.config.StrategyConfig.GridConfig.Symbol
 	}
 	scope.GridID = at.currentGridID()
+	if scope.GridID == "" && at.store != nil && at.AccountKey() != "" {
+		scope.GridID = store.LatestActiveGridID(at.store, at.AccountKey(), at.id, at.RunBatchID())
+	}
 	if at.store == nil || at.AccountKey() == "" {
 		scope.Reasons = append(scope.Reasons, "store or verified account key is unavailable")
 		scope.AnalysisOnly = true
@@ -1847,6 +1879,16 @@ func (at *AutoTrader) GridStopScope() store.GridStopScope {
 // CancelGridForStop cancels only the scope returned above and persists the
 // per-order result to the existing stop operation.
 func (at *AutoTrader) CancelGridForStop(operationID string) (store.GridStopScope, error) {
+	return at.CancelGridForStopWithTrader(operationID, nil)
+}
+
+// CancelGridForStopWithTrader cancels only the scoped grid orders using adapter
+// (an ungated post-stop adapter when the decision instance's authority has
+// already been revoked), or at.trader when adapter is nil.
+func (at *AutoTrader) CancelGridForStopWithTrader(operationID string, adapter types.Trader) (store.GridStopScope, error) {
+	if adapter == nil {
+		adapter = at.trader
+	}
 	scope := at.GridStopScope()
 	scope.OperationID = strings.TrimSpace(operationID)
 	if at.store == nil || scope.OperationID == "" {
@@ -1860,7 +1902,7 @@ func (at *AutoTrader) CancelGridForStop(operationID string) (store.GridStopScope
 		return scope, fmt.Errorf("stop operation %s does not belong to this grid account and trader", scope.OperationID)
 	}
 	var cancelErrs []error
-	if err := at.gridCapabilityError(false); err != nil {
+	if err := gridCapabilityErrorFor(adapter, false); err != nil {
 		scope.CapabilityReasons = append(scope.CapabilityReasons, err.Error())
 		for i := range scope.CancelItems {
 			scope.CancelItems[i].Status = store.GridCancelStatusPending
@@ -1874,7 +1916,7 @@ func (at *AutoTrader) CancelGridForStop(operationID string) (store.GridStopScope
 	}
 	for i := range scope.CancelItems {
 		item := &scope.CancelItems[i]
-		cancelErr := at.cancelGridAction(item.ActionID)
+		cancelErr := at.cancelGridActionWithTrader(item.ActionID, adapter, true)
 		action, loadErr := at.store.Grid().LoadGridExecutionAction(item.ActionID)
 		if loadErr != nil {
 			item.Status = store.GridCancelStatusPending
