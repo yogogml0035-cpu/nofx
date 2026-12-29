@@ -70,6 +70,11 @@ type WorkspaceTraderSummary struct {
 	TraderID               string                  `json:"trader_id"`
 	TraderName             string                  `json:"trader_name"`
 	IsRunning              bool                    `json:"is_running"`
+	DesiredState           string                  `json:"desired_state,omitempty"`
+	RuntimeStatus          string                  `json:"runtime_status,omitempty"`
+	Reason                 string                  `json:"reason,omitempty"`
+	RestrictedImpact       string                  `json:"restricted_impact,omitempty"`
+	ProtectionMonitorState string                  `json:"protection_monitor_state,omitempty"`
 	AIModel                string                  `json:"ai_model"`
 	ExchangeID             string                  `json:"exchange_id"`
 	ExchangeName           string                  `json:"exchange_name"`
@@ -569,12 +574,21 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 		}
 	}
 
+	recoveryStateByTrader := map[string]store.RecoveryState{}
+	if states, rsErr := st.Recovery().ListStatesByUser(model.userID); rsErr == nil {
+		for _, rs := range states {
+			recoveryStateByTrader[rs.TraderID] = rs
+		}
+	}
 	for _, trader := range model.traders {
 		bucket := model.bucketByTrader[trader.ID]
 		item := WorkspaceTraderSummary{
 			TraderID:      trader.ID,
 			TraderName:    trader.Name,
 			IsRunning:     trader.IsRunning,
+			DesiredState:  trader.DesiredState,
+			RuntimeStatus: trader.RuntimeStatus,
+			Reason:        trader.Reason,
 			AIModel:       trader.AIModelID,
 			ExchangeID:    trader.ExchangeID,
 			ExchangeName:  workspaceDisplayName(model.exchangeByID[trader.ExchangeID], trader.ExchangeID),
@@ -582,6 +596,19 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 			StrategyID:    trader.StrategyID,
 			StrategyName:  model.strategyNames[trader.StrategyID],
 			PositionCount: positionCounts[trader.ID],
+		}
+		if rs, ok := recoveryStateByTrader[trader.ID]; ok {
+			if item.Reason == "" {
+				item.Reason = rs.Reason
+			}
+			item.RestrictedImpact = rs.Impact
+		}
+		if item.RestrictedImpact == "" && (item.RuntimeStatus == store.TraderRuntimeRestricted || item.RuntimeStatus == store.TraderRuntimeFailed) {
+			scope := trader.ID
+			if bucket != nil && bucket.accountKey != "" {
+				scope = bucket.accountKey
+			}
+			item.RestrictedImpact = scope + ":new_risk"
 		}
 		amount := workspaceAmountFromSnapshots(model.traderSnapshots[trader.ID], "")
 		item.Present = amount.Present
@@ -601,10 +628,25 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 			}
 			item.SafeMode, item.SafeModeReason = rt.IsSafeMode()
 			health := rt.ProtectionMonitorHealth()
+			if health.State != "" {
+				item.ProtectionMonitorState = health.State
+			} else {
+				item.ProtectionMonitorState = "unknown"
+			}
 			item.ProtectionAlertLevel = health.AlertLevel
 			item.ProtectionAlertMessage = health.AlertMessage
 			item.OpenBlocked = health.OpenBlocked
 			item.OpenBlockReason = health.OpenBlockReason
+		} else {
+			// Distinguish intentionally unmonitored (stopped, no open positions)
+			// from unknown (running/recovering/restricted/failed or holding open positions without live runtime).
+			if item.PositionCount == 0 &&
+				(item.DesiredState == store.TraderDesiredStopped || item.DesiredState == "") &&
+				(item.RuntimeStatus == store.TraderRuntimeStopped || item.RuntimeStatus == "") {
+				item.ProtectionMonitorState = "unmonitored"
+			} else {
+				item.ProtectionMonitorState = "unknown"
+			}
 		}
 
 		if item.IsRunning {

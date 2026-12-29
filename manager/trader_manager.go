@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"fmt"
 	"nofx/kernel"
 	"nofx/logger"
@@ -36,7 +37,10 @@ type TraderManager struct {
 	adapterFactory func(ex *store.Exchange, userID string) (trader.Trader, error)
 	// keepers tracks each running post-stop keeper and its detached instance.
 	keepers map[string]stopKeeper
-	mu      sync.RWMutex
+	// recovery hooks allow deterministic mid-recovery stop and deferred history sync verification.
+	recoveryReconcileHook   func(traderID string)
+	recoveryHistorySyncHook func(ctx context.Context, traderID string) error
+	mu                      sync.RWMutex
 	// execMu serializes lock, state check and grant so two starts in this
 	// process cannot both conclude that an account is free.
 	execMu sync.Mutex
@@ -641,6 +645,22 @@ func (tm *TraderManager) resolveRunStrategy(traderCfg *store.Trader, st *store.S
 			traderLogTag(traderCfg.ID, traderCfg.Name))
 		if st != nil {
 			_ = st.Trader().MarkRestricted(traderCfg.UserID, traderCfg.ID, store.TraderStopReasonStrategyVersionUnproven)
+			accountKey := ""
+			if ex, exErr := st.Exchange().GetByID(traderCfg.UserID, traderCfg.ExchangeID); exErr == nil && ex != nil {
+				accountKey = strings.TrimSpace(ex.AccountKey)
+			}
+			tm.recordRestrictedRecovery(st, traderCfg, accountKey, nextRecoveryEpoch(st, traderCfg.ID, accountKey), store.TraderStopReasonStrategyVersionUnproven)
+			if accountKey != "" {
+				_, _ = st.Recovery().UpsertOpenConflict(&store.RecoveryConflict{
+					AccountKey:             accountKey,
+					UserID:                 traderCfg.UserID,
+					ConflictKind:           store.RecoveryConflictVersionUnverified,
+					Reason:                 store.TraderStopReasonStrategyVersionUnproven,
+					Impact:                 traderCfg.ID + ":new_risk",
+					AutonomousWritesPaused: true,
+					CandidateTraderIDs:     []string{traderCfg.ID},
+				})
+			}
 		}
 		return nil, nil, store.RunStrategyRef{}, nil
 	}
@@ -684,6 +704,7 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 		ID:               traderCfg.ID,
 		Name:             traderCfg.Name,
 		AIModel:          aiModelCfg.Provider,
+		AIModelID:        aiModelCfg.ID,
 		Exchange:         exchangeCfg.ExchangeType, // Exchange type: binance/bybit/okx/etc
 		ExchangeID:       exchangeCfg.ID,           // Exchange account UUID (for multi-account)
 		BinanceAPIKey:    "",
@@ -824,6 +845,10 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 		// A fresh decision instance replaces any post-stop keeper of the same
 		// trader; a stopped instance keeps the keeper running.
 		tm.stopKeeperLocked(traderCfg.ID)
+		return &restoreCandidate{cfg: traderCfg, at: at}, nil
+	}
+
+	if traderCfg.DesiredState == store.TraderDesiredStopped && !adopt && st != nil {
 		return &restoreCandidate{cfg: traderCfg, at: at}, nil
 	}
 
