@@ -644,12 +644,13 @@ func TestConfirmProposalTradeRejectedStagesMarkFailed(t *testing.T) {
 			require.Len(t, out.DraftedProposals, 1)
 			card := out.DraftedProposals[0]
 
-			outcome, _, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
+			msg, outcome, err := mgr.HandleCallback(context.Background(), 1001, "user-a", card.ProposalID, nofxiagent.ProposalOptionConfirm, "zh")
 			stored, getErr := env.st.ActionProposal().GetForUser(context.Background(), "user-a", card.ProposalID)
 			require.NoError(t, getErr)
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "detail-"+tc.stage)
+				assert.Contains(t, msg, "操作失败")
 				assert.Nil(t, outcome)
 				assert.Equal(t, store.ProposalStatusFailed, stored.Status)
 			} else {

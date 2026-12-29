@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"nofx/kernel"
 	"nofx/store"
 	"nofx/trader"
@@ -813,7 +815,7 @@ func (a *Agent) proposeTraderCreate(ctx context.Context, storeUserID string, use
 		ScanIntervalMinutes: scanInterval,
 		IsCrossMargin:       isCrossMargin,
 		InitialBalance:      initialBalance,
-		TraderID:            fmt.Sprintf("%s_%s_%d", exchangeIDShort, strings.TrimSpace(args.AIModelID), time.Now().Unix()),
+		TraderID:            fmt.Sprintf("%s_%s_%s", exchangeIDShort, strings.TrimSpace(args.AIModelID), uuid.NewString()),
 	}
 	storedArgs, err := json.Marshal(effective)
 	if err != nil {

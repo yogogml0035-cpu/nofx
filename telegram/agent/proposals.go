@@ -1056,11 +1056,21 @@ func (a *Agent) confirmExternalProposal(
 		if tradeErr != nil {
 			execErr = tradeErr
 		} else {
-			result = store.ProposalResult{
-				OperationID:   "op_" + strings.TrimPrefix(claimed.ID, "prop_"),
-				Stage:         "submitted",
-				RefreshScopes: []string{"positions", "account", "orders", "workspace_summary"},
-				Payload:       tradeRes,
+			stage, _ := tradeRes["stage"].(string)
+			switch strings.ToLower(strings.TrimSpace(stage)) {
+			case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled, "rejected":
+				reason, _ := tradeRes["error"].(string)
+				if strings.TrimSpace(reason) == "" {
+					reason = fmt.Sprintf("manual trade %s", stage)
+				}
+				execErr = fmt.Errorf("manual trade %s: %s", stage, reason)
+			default:
+				result = store.ProposalResult{
+					OperationID:   "op_" + strings.TrimPrefix(claimed.ID, "prop_"),
+					Stage:         "submitted",
+					RefreshScopes: []string{"positions", "account", "orders", "workspace_summary"},
+					Payload:       tradeRes,
+				}
 			}
 		}
 	}

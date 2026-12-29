@@ -531,13 +531,21 @@ func TestWorkspaceSummaryEmptyUserPostgres(t *testing.T) {
 func TestCreateTraderSameSecondNoCollision(t *testing.T) {
 	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
 	stubExchangeProbe(t, &apiBalanceStub{balance: map[string]interface{}{
-		types.BalanceKeyPrincipal: 500.0,
+		types.BalanceKeyPrincipal:     500.0,
+		types.BalanceKeyUnrealizedPnL: 0.0,
+		types.BalanceKeyAvailable:     500.0,
 	}})
 
 	body1 := `{"name":"Same Sec A","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-user-a"}`
 	body2 := `{"name":"Same Sec B","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-user-a"}`
+	// Start just after a second boundary so both creates share the same Unix second.
+	now := time.Now()
+	time.Sleep(time.Until(now.Truncate(time.Second).Add(time.Second + 20*time.Millisecond)))
+	secBefore := time.Now().Unix()
 	w1 := performWorkspaceRequest(srv, http.MethodPost, "/api/traders", tokenA, body1)
 	w2 := performWorkspaceRequest(srv, http.MethodPost, "/api/traders", tokenA, body2)
+	secAfter := time.Now().Unix()
+	require.Equal(t, secBefore, secAfter, "both creates must execute in the same Unix second")
 	require.Equal(t, http.StatusCreated, w1.Code, w1.Body.String())
 	require.Equal(t, http.StatusCreated, w2.Code, w2.Body.String())
 
