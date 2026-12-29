@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -519,8 +520,9 @@ func runRecoveryStateMigration(tx *gorm.DB) (int64, error) {
 				affected++
 			}
 		}
-		if t.DesiredState == TraderDesiredRunning && t.RunStrategyVersion <= 0 && accountKey != "" {
-			created, err := ensureOpenConflictTx(tx, accountKey, t.UserID, RecoveryConflictVersionUnverified,
+		conflictAccountKey := firstNonEmpty(accountKey, "trader:"+t.ID)
+		if t.DesiredState == TraderDesiredRunning && t.RunStrategyVersion <= 0 {
+			created, err := ensureOpenConflictTx(tx, conflictAccountKey, t.UserID, RecoveryConflictVersionUnverified,
 				TraderStopReasonStrategyVersionUnproven, "trader:"+t.ID+":new_risk", []string{t.ID}, now)
 			if err != nil {
 				return affected, err
@@ -529,8 +531,8 @@ func runRecoveryStateMigration(tx *gorm.DB) (int64, error) {
 				affected++
 			}
 		}
-		if t.Reason == RecoveryConflictLegacyFlag && accountKey != "" {
-			created, err := ensureOpenConflictTx(tx, accountKey, t.UserID, RecoveryConflictLegacyFlag,
+		if t.Reason == RecoveryConflictLegacyFlag {
+			created, err := ensureOpenConflictTx(tx, conflictAccountKey, t.UserID, RecoveryConflictLegacyFlag,
 				RecoveryConflictLegacyFlag, "trader:"+t.ID+":new_risk", []string{t.ID}, now)
 			if err != nil {
 				return affected, err
@@ -564,14 +566,29 @@ func runRecoveryStateMigration(tx *gorm.DB) (int64, error) {
 }
 
 func ensureOpenConflictTx(tx *gorm.DB, accountKey, userID, kind, reason, impact string, candidates []string, now int64) (bool, error) {
-	var count int64
-	if err := tx.Model(&RecoveryConflict{}).
-		Where("account_key = ? AND conflict_kind = ? AND status = ?", accountKey, kind, RecoveryConflictOpen).
-		Count(&count).Error; err != nil {
-		return false, err
+	incoming := sortedUniqueStrings(candidates)
+	var existing RecoveryConflict
+	err := tx.Where("account_key = ? AND conflict_kind = ? AND status = ?", accountKey, kind, RecoveryConflictOpen).
+		First(&existing).Error
+	if err == nil {
+		merged := sortedUniqueStrings(append(append([]string(nil), existing.CandidateTraderIDs...), incoming...))
+		if slices.Equal(merged, existing.CandidateTraderIDs) {
+			return false, nil
+		}
+		existing.UserID = firstNonEmpty(existing.UserID, userID)
+		existing.CandidateTraderIDs = merged
+		existing.CandidateTraderIDsJSON = marshalStringSlice(merged)
+		if len(merged) > 1 {
+			existing.Impact = accountKey + ":new_risk"
+		}
+		existing.UpdatedAt = now
+		if err := tx.Save(&existing).Error; err != nil {
+			return false, err
+		}
+		return true, nil
 	}
-	if count > 0 {
-		return false, nil
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, err
 	}
 	row := RecoveryConflict{
 		ID:                     "rc-" + uuid.NewString(),
@@ -582,7 +599,7 @@ func ensureOpenConflictTx(tx *gorm.DB, accountKey, userID, kind, reason, impact 
 		Reason:                 reason,
 		Impact:                 impact,
 		AutonomousWritesPaused: true,
-		CandidateTraderIDsJSON: marshalStringSlice(sortedUniqueStrings(candidates)),
+		CandidateTraderIDsJSON: marshalStringSlice(incoming),
 		StoppedTraderIDsJSON:   "[]",
 		CreatedAt:              now,
 		UpdatedAt:              now,

@@ -118,7 +118,7 @@ func (s *EvidenceLedgerStore) ReconstructLegacyReversals(exchangeID, accountKey 
 			return report, err
 		}
 		if len(existingLegs) > 0 {
-			if legsMatchProof(existingLegs, proof) && baseRow.LegCount == 2 {
+			if legsMatchProof(existingLegs, baseRow, proof) && baseRow.LegCount == 2 {
 				report.AlreadyReconstructed++
 				continue
 			}
@@ -207,12 +207,22 @@ type legacyPairProof struct {
 	closeFee    *big.Rat
 	openFee     *big.Rat
 	rawFeeAbs   *big.Rat
+	rawPrice    *big.Rat
 	feeSign     int
 }
 
 func validateLegacyPairStructure(baseRow, openRow TraderFill) *LegacyReversalGap {
 	fail := func(reason, detail string) *LegacyReversalGap {
 		return &LegacyReversalGap{BaseTradeID: baseRow.ExchangeTradeID, OpenTradeID: openRow.ExchangeTradeID, Reason: reason, Detail: detail}
+	}
+	if strings.TrimSpace(openRow.ExchangeID) != strings.TrimSpace(baseRow.ExchangeID) {
+		return fail("exchange_mismatch", fmt.Sprintf("exchange %q != %q", openRow.ExchangeID, baseRow.ExchangeID))
+	}
+	if strings.TrimSpace(openRow.TraderID) != strings.TrimSpace(baseRow.TraderID) {
+		return fail("trader_mismatch", fmt.Sprintf("trader %q != %q", openRow.TraderID, baseRow.TraderID))
+	}
+	if strings.TrimSpace(openRow.AccountKey) != strings.TrimSpace(baseRow.AccountKey) {
+		return fail("account_mismatch", fmt.Sprintf("account %q != %q", openRow.AccountKey, baseRow.AccountKey))
 	}
 	if baseRow.ExchangeOrderID == "" || openRow.ExchangeOrderID != baseRow.ExchangeOrderID {
 		return fail("order_mismatch", fmt.Sprintf("order %q != %q", openRow.ExchangeOrderID, baseRow.ExchangeOrderID))
@@ -222,6 +232,9 @@ func validateLegacyPairStructure(baseRow, openRow TraderFill) *LegacyReversalGap
 	}
 	if !strings.EqualFold(strings.TrimSpace(openRow.Side), strings.TrimSpace(baseRow.Side)) {
 		return fail("side_mismatch", fmt.Sprintf("side %q != %q", openRow.Side, baseRow.Side))
+	}
+	if !strings.EqualFold(strings.TrimSpace(openRow.CommissionAsset), strings.TrimSpace(baseRow.CommissionAsset)) {
+		return fail("commission_asset_mismatch", fmt.Sprintf("commission asset %q != %q", openRow.CommissionAsset, baseRow.CommissionAsset))
 	}
 	if openRow.CreatedAt != baseRow.CreatedAt+1 {
 		return fail("time_offset_mismatch", fmt.Sprintf("open created_at %d != base %d + 1ms", openRow.CreatedAt, baseRow.CreatedAt))
@@ -243,6 +256,12 @@ func proveLegacyPairAgainstRaw(baseRow, openRow TraderFill, raw RawFill) (legacy
 		strings.TrimSpace(raw.RawFee) == "" || raw.ExecTimeNs <= 0 {
 		return fail("incomplete_raw_trade", "raw price, quantity, fee, and exec_time_ns are required; zero is never fabricated")
 	}
+	if strings.TrimSpace(raw.ExchangeID) != "" && strings.TrimSpace(raw.ExchangeID) != strings.TrimSpace(baseRow.ExchangeID) {
+		return fail("raw_exchange_mismatch", fmt.Sprintf("raw exchange %q != %q", raw.ExchangeID, baseRow.ExchangeID))
+	}
+	if rawAcct := strings.TrimSpace(raw.AccountKey); rawAcct != "" && strings.TrimSpace(baseRow.AccountKey) != "" && rawAcct != strings.TrimSpace(baseRow.AccountKey) {
+		return fail("raw_account_mismatch", fmt.Sprintf("raw account %q != %q", raw.AccountKey, baseRow.AccountKey))
+	}
 	if raw.ExchangeOrderID != baseRow.ExchangeOrderID {
 		return fail("raw_order_mismatch", fmt.Sprintf("raw order %q != %q", raw.ExchangeOrderID, baseRow.ExchangeOrderID))
 	}
@@ -251,6 +270,9 @@ func proveLegacyPairAgainstRaw(baseRow, openRow TraderFill, raw RawFill) (legacy
 	}
 	if !strings.EqualFold(strings.TrimSpace(raw.Side), strings.TrimSpace(baseRow.Side)) {
 		return fail("raw_side_mismatch", fmt.Sprintf("raw side %q != %q", raw.Side, baseRow.Side))
+	}
+	if rawAsset := strings.TrimSpace(raw.FeeAsset); rawAsset != "" && !strings.EqualFold(rawAsset, strings.TrimSpace(baseRow.CommissionAsset)) {
+		return fail("commission_asset_mismatch", fmt.Sprintf("raw fee asset %q != %q", raw.FeeAsset, baseRow.CommissionAsset))
 	}
 	if raw.ExecTimeNs/int64(time.Millisecond) != baseRow.CreatedAt {
 		return fail("exec_time_mismatch", fmt.Sprintf("raw exec_time_ms %d != base %d", raw.ExecTimeNs/int64(time.Millisecond), baseRow.CreatedAt))
@@ -310,6 +332,10 @@ func proveLegacyPairAgainstRaw(baseRow, openRow TraderFill, raw RawFill) (legacy
 		} else {
 			feeSign = 1
 		}
+	} else if feeSign != -1 && feeSign != 1 {
+		return fail("fee_sign_mismatch", fmt.Sprintf("invalid raw fee_sign %d", raw.FeeSign))
+	} else if (rawFee.Sign() < 0 && feeSign > 0) || (rawFee.Sign() > 0 && feeSign < 0) {
+		return fail("fee_sign_mismatch", fmt.Sprintf("raw fee %s contradicts fee_sign %d", raw.RawFee, feeSign))
 	}
 
 	var closeAction, openAction string
@@ -330,20 +356,37 @@ func proveLegacyPairAgainstRaw(baseRow, openRow TraderFill, raw RawFill) (legacy
 		closeFee:    closeFee,
 		openFee:     openFee,
 		rawFeeAbs:   rawFeeAbs,
+		rawPrice:    rawPrice,
 		feeSign:     feeSign,
 	}, nil
 }
 
-func legsMatchProof(legs []TraderFillLeg, proof legacyPairProof) bool {
+func legsMatchProof(legs []TraderFillLeg, baseRow TraderFill, proof legacyPairProof) bool {
 	if len(legs) != 2 {
+		return false
+	}
+	if baseRow.FeeSign != proof.feeSign {
+		return false
+	}
+	leg0Price, ok0 := parseLegacyRat(legs[0].RawPrice)
+	leg1Price, ok1 := parseLegacyRat(legs[1].RawPrice)
+	leg0Fee, ok2 := parseLegacyRat(legs[0].RawFee)
+	leg1Fee, ok3 := parseLegacyRat(legs[1].RawFee)
+	wantCloseFee, ok4 := parseLegacyRat(signedLegFeeString(proof.closeFee, proof.feeSign))
+	wantOpenFee, ok5 := parseLegacyRat(signedLegFeeString(proof.openFee, proof.feeSign))
+	if !ok0 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
 		return false
 	}
 	return legs[0].LegIndex == 0 && legs[0].Action == proof.closeAction &&
 		legs[1].LegIndex == 1 && legs[1].Action == proof.openAction &&
+		leg0Price.Cmp(proof.rawPrice) == 0 && leg1Price.Cmp(proof.rawPrice) == 0 &&
+		ratsClose(mustFloatRat(legs[0].Price), proof.rawPrice) &&
+		ratsClose(mustFloatRat(legs[1].Price), proof.rawPrice) &&
 		ratsClose(mustFloatRat(legs[0].Quantity), proof.closeQty) &&
 		ratsClose(mustFloatRat(legs[1].Quantity), proof.openQty) &&
 		ratsClose(mustFloatRat(legs[0].Fee), proof.closeFee) &&
-		ratsClose(mustFloatRat(legs[1].Fee), proof.openFee)
+		ratsClose(mustFloatRat(legs[1].Fee), proof.openFee) &&
+		leg0Fee.Cmp(wantCloseFee) == 0 && leg1Fee.Cmp(wantOpenFee) == 0
 }
 
 func parseLegacyRat(raw string) (*big.Rat, bool) {
