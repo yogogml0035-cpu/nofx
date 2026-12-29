@@ -794,3 +794,109 @@ describe('ComparisonChart segments, extremes, return condition, cutoff sync, and
     )
   })
 })
+
+describe('ComparisonChart net tone colors and gap pluralization', () => {
+  it('colors missing or non-finite net neutral muted in both non-compact pills and compact popover', async () => {
+    h.language = 'en'
+    const pillTraders = [
+      { trader_id: 'tr-pos', trader_name: 'PosBot' },
+      { trader_id: 'tr-zero', trader_name: 'ZeroBot' },
+      { trader_id: 'tr-neg', trader_name: 'NegBot' },
+      { trader_id: 'tr-null', trader_name: 'NullBot' },
+      { trader_id: 'tr-nan', trader_name: 'NanBot' },
+    ]
+    const makeNeutralSeries = (
+      id: string,
+      name: string,
+      net: string | null | undefined,
+      gapCount: number
+    ) =>
+      makeSeries(id, name, [{ timestamp: '2026-12-28T00:00:00Z', net: '0' }], {
+        net: net as string | null,
+        gaps: Array.from({ length: gapCount }, (_, idx) => ({
+          code: `gap_${idx}`,
+          evidence_id: `ev-${id}-${idx}`,
+          message: `Gap ${idx}`,
+        })),
+      })
+
+    vi.mocked(api.getWorkspaceEquityHistoryBatch).mockResolvedValueOnce(
+      makeBatch([
+        makeNeutralSeries('tr-pos', 'PosBot', '5.88', 1),
+        makeNeutralSeries('tr-zero', 'ZeroBot', '0', 2),
+        makeNeutralSeries('tr-neg', 'NegBot', '-3.06', 0),
+        makeNeutralSeries('tr-null', 'NullBot', null, 0),
+        makeNeutralSeries('tr-nan', 'NanBot', 'NaN', 0),
+      ])
+    )
+
+    const { unmount } = renderChart(<ComparisonChart traders={pillTraders} />)
+    await waitFor(() =>
+      expect(screen.getAllByTestId('mock-chart-line')).toHaveLength(5)
+    )
+
+    const posBtn = screen.getByRole('button', { name: /PosBot/ })
+    const zeroBtn = screen.getByRole('button', { name: /ZeroBot/ })
+    const negBtn = screen.getByRole('button', { name: /NegBot/ })
+    const nullBtn = screen.getByRole('button', { name: /NullBot/ })
+    const nanBtn = screen.getByRole('button', { name: /NanBot/ })
+
+    expect(within(posBtn).getByText('+5.88 USDT')).toHaveStyle({
+      color: '#2E8B57',
+    })
+    expect(within(zeroBtn).getByText('+0.00 USDT')).toHaveStyle({
+      color: '#2E8B57',
+    })
+    expect(within(negBtn).getByText('-3.06 USDT')).toHaveStyle({
+      color: '#D6433A',
+    })
+    expect(within(nullBtn).getByText('Unknown')).toHaveStyle({
+      color: '#707e92',
+    })
+    expect(within(nanBtn).getByText('Unknown')).toHaveStyle({
+      color: '#707e92',
+    })
+    expect(posBtn).toHaveTextContent('1 gap')
+    expect(posBtn).not.toHaveTextContent('1 gaps')
+    expect(zeroBtn).toHaveTextContent('2 gaps')
+
+    unmount()
+
+    const compactTraders = Array.from({ length: 7 }, (_, idx) => ({
+      trader_id: `tr-c-${idx}`,
+      trader_name: `Compact-${idx}`,
+    }))
+    vi.mocked(api.getWorkspaceEquityHistoryBatch).mockResolvedValueOnce(
+      makeBatch([
+        makeNeutralSeries('tr-c-0', 'Compact-0', '1.25', 0),
+        makeNeutralSeries('tr-c-1', 'Compact-1', '-2.50', 0),
+        makeNeutralSeries('tr-c-2', 'Compact-2', null, 0),
+        makeNeutralSeries('tr-c-3', 'Compact-3', undefined, 0),
+        makeNeutralSeries('tr-c-4', 'Compact-4', '   ', 0),
+        makeNeutralSeries('tr-c-5', 'Compact-5', 'Infinity', 0),
+        makeNeutralSeries('tr-c-6', 'Compact-6', '0', 0),
+      ])
+    )
+
+    renderChart(<ComparisonChart traders={compactTraders} />)
+    await waitFor(() =>
+      expect(screen.getAllByTestId('mock-chart-line')).toHaveLength(7)
+    )
+    fireEvent.click(screen.getByTestId('chart-legend-picker-trigger'))
+    const popover = screen.getByTestId('chart-legend-picker-popover')
+    expect(within(popover).getByText('+1.25 USDT')).toHaveStyle({
+      color: '#2E8B57',
+    })
+    expect(within(popover).getByText('+0.00 USDT')).toHaveStyle({
+      color: '#2E8B57',
+    })
+    expect(within(popover).getByText('-2.50 USDT')).toHaveStyle({
+      color: '#D6433A',
+    })
+    const unknowns = within(popover).getAllByText('Unknown')
+    expect(unknowns).toHaveLength(4)
+    for (const el of unknowns) {
+      expect(el).toHaveStyle({ color: '#707e92' })
+    }
+  })
+})

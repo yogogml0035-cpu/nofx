@@ -5,7 +5,6 @@ import type {
   AccountInfo,
   Position,
   DecisionRecord,
-  Statistics,
   PositionHistoryResponse,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
@@ -227,18 +226,6 @@ export const dataApi = {
       { silent }
     )
     if (!result.success) throw new Error('Failed to fetch latest decisions')
-    return result.data!
-  },
-
-  async getStatistics(
-    traderId?: string,
-    silent?: boolean
-  ): Promise<Statistics> {
-    const url = traderId
-      ? `${API_BASE}/statistics?trader_id=${traderId}`
-      : `${API_BASE}/statistics`
-    const result = await httpClient.request<Statistics>(url, { silent })
-    if (!result.success) throw new Error('Failed to fetch statistics')
     return result.data!
   },
 

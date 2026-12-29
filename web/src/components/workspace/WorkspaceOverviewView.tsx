@@ -110,23 +110,44 @@ function formatAccountCoverageSubtitle(
   const cov = summary.account_coverage
   const traders = summary.traders.length
   const coverage = cov.coverage || `${cov.covered}/${cov.total}`
+  const isColdStart =
+    cov.cold_start_fallback || (cov.covered === 0 && cov.total > 0)
+  const accountCount = isColdStart ? cov.total : cov.covered
+  const accountWord = t(
+    accountCount === 1
+      ? 'workspace.overview.accountOne'
+      : 'workspace.overview.accountOther',
+    language
+  )
+  const traderWord = t(
+    traders === 1
+      ? 'workspace.overview.traderOne'
+      : 'workspace.overview.traderOther',
+    language
+  )
   let base: string
-  if (cov.cold_start_fallback || (cov.covered === 0 && cov.total > 0)) {
+  if (isColdStart) {
     base = t('workspace.overview.accountsColdStart', language, {
       total: cov.total,
+      accountWord,
       coverage,
       traders,
+      traderWord,
     })
   } else if (cov.covered < cov.total) {
     base = t('workspace.overview.accountsPartial', language, {
       accounts: cov.covered,
+      accountWord,
       coverage,
       traders,
+      traderWord,
     })
   } else {
     base = t('workspace.overview.accountsFull', language, {
       accounts: cov.covered,
+      accountWord,
       traders,
+      traderWord,
     })
   }
   if (cov.unverified > 0) {

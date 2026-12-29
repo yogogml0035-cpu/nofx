@@ -23,6 +23,7 @@ import type {
   Position,
   StartContextResponse,
   SystemStatus,
+  TraderRuntimeStatus,
   WorkspaceTraderSummary,
 } from '../../types'
 import { ChartTabs } from '../charts/ChartTabs'
@@ -127,6 +128,22 @@ function MetricCard({
       )}
     </div>
   )
+}
+
+function runtimeStatusDotClass(status: TraderRuntimeStatus): string {
+  switch (status) {
+    case 'running':
+      return 'bg-nofx-success'
+    case 'recovering':
+      return 'bg-sky-600'
+    case 'restricted':
+      return 'bg-amber-600'
+    case 'failed':
+      return 'bg-nofx-danger'
+    case 'stopped':
+    default:
+      return 'bg-nofx-text-muted/60'
+  }
 }
 
 export function WorkspaceTraderView({
@@ -247,9 +264,9 @@ export function WorkspaceTraderView({
                 className="rounded-xl"
               />
               <span
-                className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-white ${
-                  isRunning ? 'bg-nofx-success' : 'bg-nofx-text-muted/60'
-                }`}
+                data-testid="trader-avatar-status-dot"
+                aria-hidden="true"
+                className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-white ${runtimeStatusDotClass(runtimeStatus)}`}
               />
             </div>
 
