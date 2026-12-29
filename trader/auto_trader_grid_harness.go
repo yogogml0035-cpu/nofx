@@ -21,12 +21,13 @@ import (
 const gridHarnessChannel = "grid"
 
 type gridHarnessBinding struct {
-	at           *AutoTrader
-	objectDigest string
-	objectRunID  int64
-	deadline     time.Time
-	budget       harness.Budget
-	executeTool  func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace)
+	at            *AutoTrader
+	objectDigest  string
+	objectRunID   int64
+	deadline      time.Time
+	budget        harness.Budget
+	modelRevision string
+	executeTool   func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace)
 }
 
 var gridHarnessBindings = struct {
@@ -128,7 +129,17 @@ func IssueGridHarnessCredential(_ context.Context, req harness.CredentialRequest
 	if !binding.valid() {
 		return harness.Credential{}, fmt.Errorf("%w: grid task object changed or trader is stopped", harness.ErrActionNotExecutable)
 	}
-	client := binding.at.currentAIClient()
+	client, model, err := revalidateModelCredential(binding.at, binding.modelRevision)
+	if err != nil {
+		return harness.Credential{}, err
+	}
+	if model != nil {
+		return harness.Credential{
+			Provider: model.Provider, Model: model.CustomModelName, BaseURL: model.CustomAPIURL,
+			APIKey: string(model.APIKey), Protocol: mcp.APIProtocol(model.APIProtocol),
+			ExpiresAt: time.Now().Add(10 * time.Minute),
+		}, nil
+	}
 	embedder, ok := client.(mcp.ClientEmbedder)
 	if !ok {
 		return harness.Credential{}, errors.New("grid model client has no base client")
@@ -319,7 +330,8 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 		}
 		binding := &gridHarnessBinding{
 			at: at, objectDigest: input.ObjectDigest, deadline: existing.Deadline,
-			objectRunID: input.RunID, budget: existing.Budget, executeTool: cfg.ExecuteTool,
+			objectRunID: input.RunID, budget: existing.Budget, modelRevision: input.ModelRevision,
+			executeTool: cfg.ExecuteTool,
 		}
 		registerGridHarnessBinding(state.taskID, binding)
 		defer removeGridHarnessBinding(state.taskID)
@@ -372,7 +384,7 @@ func (l *gridDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (har
 	}
 	binding := &gridHarnessBinding{
 		at: at, objectDigest: state.objectDigest, objectRunID: objectRunID, deadline: deadline,
-		budget: budget, executeTool: cfg.ExecuteTool,
+		budget: budget, modelRevision: input.ModelRevision, executeTool: cfg.ExecuteTool,
 	}
 	registerGridHarnessBinding(state.taskID, binding)
 	defer removeGridHarnessBinding(state.taskID)

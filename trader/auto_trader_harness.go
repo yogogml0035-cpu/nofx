@@ -27,10 +27,11 @@ type harnessTaskSubmitter interface {
 // backend request that produced it. The Harness never sees the business
 // context; the backend executes each tool through the frozen request closure.
 type harnessTaskBinding struct {
-	trader   *AutoTrader
-	config   harness.LoopConfig
-	cycle    int
-	deadline time.Time
+	trader        *AutoTrader
+	config        harness.LoopConfig
+	cycle         int
+	deadline      time.Time
+	modelRevision string
 }
 
 var harnessBindings = struct {
@@ -130,7 +131,7 @@ func (l *traderDecisionLoop) Run(ctx context.Context, cfg harness.LoopConfig) (h
 	l.setCycleState(traderCycleState{
 		taskID: taskID, cycle: cycle, deadline: deadline, budget: budget, modelRevision: modelRevision,
 	})
-	binding := &harnessTaskBinding{trader: at, config: cfg, cycle: cycle, deadline: deadline}
+	binding := &harnessTaskBinding{trader: at, config: cfg, cycle: cycle, deadline: deadline, modelRevision: modelRevision}
 	registerHarnessBinding(taskID, binding)
 	defer removeHarnessBinding(taskID)
 
@@ -225,7 +226,7 @@ func (l *traderDecisionLoop) Repair(ctx context.Context, cfg harness.LoopConfig)
 	if budget.MaxRounds <= 0 || budget.MaxToolCalls <= 0 || budget.MaxTotalTokens <= 0 {
 		return harness.LoopResult{}, errors.New("trader repair budget is incomplete")
 	}
-	binding := &harnessTaskBinding{trader: l.at, config: cfg, cycle: state.cycle, deadline: deadline}
+	binding := &harnessTaskBinding{trader: l.at, config: cfg, cycle: state.cycle, deadline: deadline, modelRevision: state.modelRevision}
 	registerHarnessBinding(repairTaskID, binding)
 	defer removeHarnessBinding(repairTaskID)
 

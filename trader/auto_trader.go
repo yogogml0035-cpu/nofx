@@ -226,7 +226,8 @@ type AutoTraderConfig struct {
 	// Trader identification
 	ID      string // Trader unique identifier (for log directory, etc.)
 	Name    string // Trader display name
-	AIModel string // AI model: "qwen" or "deepseek"
+	AIModel   string // AI model: "qwen" or "deepseek"
+	AIModelID string // Bound AIModel row ID for runtime authorization re-verification
 
 	// Trading platform selection
 	Exchange   string // Exchange type: "binance", "bybit", "okx", "bitget", "gate", "aster" or "lighter"
