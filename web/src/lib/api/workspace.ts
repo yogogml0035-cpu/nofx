@@ -1,5 +1,8 @@
 import type {
   WorkspaceEquityHistoryBatchResponse,
+  WorkspaceRecoveryResolveRequest,
+  WorkspaceRecoveryResolveResponse,
+  WorkspaceRecoveryResponse,
   WorkspaceSummary,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
@@ -68,5 +71,38 @@ export const workspaceApi = {
     throw new Error(
       'Failed to refresh workspace batch equity history after revision change'
     )
+  },
+
+  async getWorkspaceRecovery(
+    silent?: boolean
+  ): Promise<WorkspaceRecoveryResponse | null> {
+    const result = await httpClient.request<WorkspaceRecoveryResponse>(
+      `${API_BASE}/workspace/recovery`,
+      { silent }
+    )
+    if (result.success) return result.data ?? null
+    if (result.statusCode === 404) return null
+    const message =
+      typeof result.details?.error === 'string'
+        ? result.details.error
+        : result.message
+    throw new Error(message || 'Failed to fetch workspace recovery status')
+  },
+
+  async resolveWorkspaceRecoveryConflict(
+    request: WorkspaceRecoveryResolveRequest
+  ): Promise<WorkspaceRecoveryResolveResponse> {
+    const result = await httpClient.post<WorkspaceRecoveryResolveResponse>(
+      `${API_BASE}/workspace/recovery/conflicts/resolve`,
+      request
+    )
+    if (!result.success) {
+      const message =
+        typeof result.details?.error === 'string'
+          ? result.details.error
+          : result.message
+      throw new Error(message || 'Failed to resolve recovery conflict')
+    }
+    return result.data!
   },
 }

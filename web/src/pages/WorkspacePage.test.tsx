@@ -57,6 +57,8 @@ vi.mock('../contexts/LanguageContext', () => ({
 vi.mock('../lib/api', () => ({
   api: {
     getWorkspaceSummary: vi.fn(),
+    getWorkspaceRecovery: vi.fn(),
+    resolveWorkspaceRecoveryConflict: vi.fn(),
     getTraders: vi.fn(),
     getExchangeConfigs: vi.fn(),
     getModelConfigs: vi.fn(),
@@ -481,6 +483,13 @@ beforeEach(() => {
     value: 1440,
   })
   vi.mocked(api.getWorkspaceSummary).mockResolvedValue(sampleSummary)
+  vi.mocked(api.getWorkspaceRecovery).mockResolvedValue(null)
+  vi.mocked(api.resolveWorkspaceRecoveryConflict).mockResolvedValue({
+    account_key: 'acct-a',
+    kept_trader_id: 'tr-a',
+    stopped_trader_ids: ['tr-b'],
+    status: 'recovering',
+  })
   vi.mocked(api.getTraders).mockResolvedValue(sampleTraders)
   vi.mocked(api.getExchangeConfigs).mockResolvedValue(sampleExchanges)
   vi.mocked(api.getModelConfigs).mockResolvedValue([])
@@ -1502,5 +1511,100 @@ describe('WorkspacePage safe start/stop controls', () => {
         positionsBefore
       )
     })
+  })
+
+  it('skips recovery endpoint when no trader is restricted/recovering/failed and renders explicit choice controls with zero autonomous writes when restricted', async () => {
+    const { unmount } = renderWorkspace({ initialPath: '/workspace' })
+    await screen.findByTestId('overview-traders-table')
+    expect(api.getWorkspaceRecovery).not.toHaveBeenCalled()
+    unmount()
+
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [
+        {
+          ...sampleSummary.traders[1],
+          trader_id: 'tr-a',
+          trader_name: 'Alpha',
+          is_running: false,
+          runtime_status: 'restricted',
+          reason: 'multiple_desired_running',
+          restricted_impact: 'acct-a:new_risk',
+        },
+        {
+          ...sampleSummary.traders[0],
+          trader_id: 'tr-b',
+          trader_name: 'Bravo',
+          is_running: false,
+          runtime_status: 'restricted',
+          reason: 'multiple_desired_running',
+          restricted_impact: 'acct-a:new_risk',
+        },
+      ],
+    })
+    vi.mocked(api.getWorkspaceRecovery).mockResolvedValue({
+      status: 'restricted',
+      restricted_count: 2,
+      failed_count: 0,
+      conflict_count: 1,
+      pending_count: 0,
+      items: [],
+      conflicts: [
+        {
+          account_key: 'acct-a',
+          exchange_name: 'Gate（sub）',
+          conflict_kind: 'multiple_desired_running',
+          reason: 'two traders marked running',
+          impact: 'acct-a:new_risk',
+          autonomous_writes_paused: true,
+          candidates: [
+            {
+              trader_id: 'tr-a',
+              trader_name: 'Alpha',
+              desired_state: 'running',
+              runtime_status: 'restricted',
+              run_strategy_version: 2,
+            },
+            {
+              trader_id: 'tr-b',
+              trader_name: 'Bravo',
+              desired_state: 'running',
+              runtime_status: 'restricted',
+              run_strategy_version: 1,
+            },
+          ],
+        },
+      ],
+    })
+
+    renderWorkspace({ initialPath: '/workspace' })
+    const panel = await screen.findByTestId('workspace-recovery-panel')
+    expect(api.getWorkspaceRecovery).toHaveBeenCalledWith(true)
+    expect(panel).toHaveTextContent('Autonomous writes paused')
+    expect(panel).toHaveTextContent('Alpha')
+    expect(panel).toHaveTextContent('Bravo')
+    expect(api.resolveWorkspaceRecoveryConflict).not.toHaveBeenCalled()
+    expect(api.startTrader).not.toHaveBeenCalled()
+    expect(api.stopTrader).not.toHaveBeenCalled()
+
+    const confirmBtn = within(panel).getByTestId('recovery-confirm-btn')
+    expect(confirmBtn).toBeDisabled()
+
+    fireEvent.click(within(panel).getByLabelText(/Keep Alpha and stop others/i))
+    expect(api.resolveWorkspaceRecoveryConflict).not.toHaveBeenCalled()
+    expect(confirmBtn).toBeEnabled()
+
+    fireEvent.click(confirmBtn)
+    await waitFor(() =>
+      expect(api.resolveWorkspaceRecoveryConflict).toHaveBeenCalledTimes(1)
+    )
+    expect(api.resolveWorkspaceRecoveryConflict).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account_key: 'acct-a',
+        keep_trader_id: 'tr-a',
+        stop_trader_ids: ['tr-b'],
+        request_id: expect.stringMatching(/^req-/),
+      })
+    )
   })
 })

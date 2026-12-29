@@ -10,6 +10,8 @@ import { t, type Language } from '../../i18n/translations'
 import type {
   TraderRuntimeStatus,
   WorkspacePositionSummary,
+  WorkspaceRecoveryResolveRequest,
+  WorkspaceRecoveryResponse,
   WorkspaceSummary,
   WorkspaceTraderSummary,
 } from '../../types'
@@ -17,6 +19,7 @@ import { ComparisonChart } from '../charts/ComparisonChart'
 import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
 import { protectionView, type ProtectionTone } from '../trader/positionDisplay'
 import { formatPrice, formatQuantity } from '../../utils/format'
+import { WorkspaceRecoveryPanel } from './WorkspaceRecoveryPanel'
 import {
   formatSignedContribution,
   getEffectiveRuntimeStatus,
@@ -27,6 +30,10 @@ interface WorkspaceOverviewViewProps {
   summary: WorkspaceSummary
   language: Language
   onSelectTrader: (traderId: string) => void
+  recovery?: WorkspaceRecoveryResponse | null
+  onResolveConflict?: (
+    request: WorkspaceRecoveryResolveRequest
+  ) => Promise<void> | void
 }
 
 function protectionToneClass(tone: ProtectionTone): string {
@@ -272,6 +279,8 @@ export function WorkspaceOverviewView({
   summary,
   language,
   onSelectTrader,
+  recovery,
+  onResolveConflict,
 }: WorkspaceOverviewViewProps) {
   const orderedTraders = sortTradersRunningFirst(summary.traders)
   const comparisonTraders = orderedTraders.map((tr) => ({
@@ -354,6 +363,14 @@ export function WorkspaceOverviewView({
           })}
         </div>
       </div>
+
+      {recovery && (
+        <WorkspaceRecoveryPanel
+          recovery={recovery}
+          language={language}
+          onResolveConflict={onResolveConflict}
+        />
+      )}
 
       <div className="grid grid-cols-2 gap-3 @[760px]:grid-cols-4">
         <div className="nofx-workspace-card relative overflow-hidden">

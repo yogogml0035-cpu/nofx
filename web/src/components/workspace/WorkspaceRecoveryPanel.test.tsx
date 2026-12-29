@@ -1,0 +1,122 @@
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { WorkspaceRecoveryPanel } from './WorkspaceRecoveryPanel'
+import type { WorkspaceRecoveryResponse } from '../../types'
+
+const conflictRecovery: WorkspaceRecoveryResponse = {
+  status: 'restricted',
+  restricted_count: 2,
+  failed_count: 0,
+  conflict_count: 1,
+  pending_count: 0,
+  items: [
+    {
+      trader_id: 'tr-a',
+      trader_name: 'Alpha',
+      account_key: 'acct-a',
+      phase: 'reconciling_fills',
+      runtime_status: 'restricted',
+      reason: 'multiple_desired_running',
+      impact: 'acct-a:open',
+      restricted_actions: ['open_long', 'open_short'],
+    },
+  ],
+  conflicts: [
+    {
+      account_key: 'acct-a',
+      exchange_name: 'Gate（sub）',
+      conflict_kind: 'multiple_desired_running',
+      reason: 'two traders marked running',
+      impact: 'acct-a:new_risk',
+      autonomous_writes_paused: true,
+      candidates: [
+        {
+          trader_id: 'tr-a',
+          trader_name: 'Alpha',
+          desired_state: 'running',
+          runtime_status: 'restricted',
+          run_strategy_version: 2,
+        },
+        {
+          trader_id: 'tr-b',
+          trader_name: 'Bravo',
+          desired_state: 'running',
+          runtime_status: 'restricted',
+          run_strategy_version: 1,
+        },
+      ],
+    },
+  ],
+}
+
+describe('WorkspaceRecoveryPanel', () => {
+  it('supports stop-all candidates with zero writes before explicit confirmation and blocks double submit', async () => {
+    let resolveCall: (() => void) | undefined
+    const onResolve = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCall = resolve
+        })
+    )
+
+    render(
+      <WorkspaceRecoveryPanel
+        recovery={conflictRecovery}
+        language="zh"
+        onResolveConflict={onResolve}
+      />
+    )
+
+    const panel = screen.getByTestId('workspace-recovery-panel')
+    expect(panel).toHaveTextContent('自主写入已暂停')
+    expect(panel).toHaveTextContent('受限动作：open_long, open_short')
+    expect(onResolve).not.toHaveBeenCalled()
+
+    const confirmBtn = within(panel).getByTestId('recovery-confirm-btn')
+    expect(confirmBtn).toBeDisabled()
+
+    fireEvent.click(within(panel).getByLabelText('停止全部候选'))
+    expect(onResolve).not.toHaveBeenCalled()
+    expect(confirmBtn).toBeEnabled()
+
+    fireEvent.click(confirmBtn)
+    fireEvent.click(confirmBtn)
+    await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1))
+    expect(onResolve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account_key: 'acct-a',
+        keep_trader_id: null,
+        stop_trader_ids: ['tr-a', 'tr-b'],
+        request_id: expect.stringMatching(/^req-/),
+      })
+    )
+
+    resolveCall?.()
+    await waitFor(() => expect(confirmBtn).toBeEnabled())
+  })
+
+  it('renders nothing when recovery has no conflicts and no restricted/recovering/failed items', () => {
+    const { container } = render(
+      <WorkspaceRecoveryPanel
+        recovery={{
+          status: 'ready',
+          restricted_count: 0,
+          failed_count: 0,
+          conflict_count: 0,
+          pending_count: 0,
+          items: [
+            {
+              trader_id: 'tr-a',
+              phase: 'ready',
+              runtime_status: 'running',
+              reason: '',
+            },
+          ],
+          conflicts: [],
+        }}
+        language="en"
+      />
+    )
+    expect(container.firstChild).toBeNull()
+  })
+})
