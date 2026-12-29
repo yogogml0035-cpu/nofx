@@ -249,4 +249,88 @@ describe('workspace API client', () => {
     expect(result).toEqual(batchPayload(8, '5'))
     expect(result.traders['trader-1'].net).toBe('5')
   })
+
+  it('fetches workspace recovery and returns null on 404 while throwing on server errors', async () => {
+    const payload = {
+      status: 'restricted',
+      restricted_count: 1,
+      failed_count: 0,
+      conflict_count: 1,
+      pending_count: 0,
+      items: [],
+      conflicts: [
+        {
+          account_key: 'acct-a',
+          exchange_name: 'Gate',
+          conflict_kind: 'multiple_desired_running',
+          reason: 'two traders marked running',
+          autonomous_writes_paused: true,
+          candidates: [
+            {
+              trader_id: 'tr-a',
+              trader_name: 'Alpha',
+              desired_state: 'running',
+              runtime_status: 'restricted',
+              run_strategy_version: 2,
+            },
+            {
+              trader_id: 'tr-b',
+              trader_name: 'Bravo',
+              desired_state: 'running',
+              runtime_status: 'restricted',
+              run_strategy_version: 1,
+            },
+          ],
+        },
+      ],
+    }
+
+    vi.mocked(httpClient.request).mockResolvedValueOnce({
+      success: true,
+      data: payload,
+    })
+    expect(await api.getWorkspaceRecovery(true)).toEqual(payload)
+    expect(httpClient.request).toHaveBeenCalledWith('/api/workspace/recovery', {
+      silent: true,
+    })
+
+    vi.mocked(httpClient.request).mockResolvedValueOnce({
+      success: false,
+      statusCode: 404,
+      message: 'not found',
+    })
+    expect(await api.getWorkspaceRecovery(true)).toBeNull()
+
+    vi.mocked(httpClient.request).mockResolvedValueOnce({
+      success: false,
+      statusCode: 500,
+      message: 'boom',
+    })
+    await expect(api.getWorkspaceRecovery(true)).rejects.toThrow('boom')
+  })
+
+  it('posts explicit conflict resolution selection to the ticket 31 recovery endpoint', async () => {
+    const req = {
+      account_key: 'acct-a',
+      keep_trader_id: 'tr-a',
+      stop_trader_ids: ['tr-b'],
+      request_id: 'req-resolve-1',
+    }
+    const resp = {
+      account_key: 'acct-a',
+      kept_trader_id: 'tr-a',
+      stopped_trader_ids: ['tr-b'],
+      status: 'recovering',
+    }
+    vi.mocked(httpClient.post).mockResolvedValueOnce({
+      success: true,
+      data: resp,
+    })
+
+    expect(await api.resolveWorkspaceRecoveryConflict(req)).toEqual(resp)
+    expect(httpClient.post).toHaveBeenCalledWith(
+      '/api/workspace/recovery/conflicts/resolve',
+      req
+    )
+  })
 })

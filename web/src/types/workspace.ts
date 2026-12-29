@@ -1,4 +1,5 @@
 import type {
+  ProtectionMonitorHealth,
   ProtectionStatus,
   TraderDesiredState,
   TraderRuntimeStatus,
@@ -46,6 +47,11 @@ export interface WorkspaceConservation {
   gaps?: WorkspaceContributionGap[]
 }
 
+export type WorkspaceProtectionMonitorState =
+  | ProtectionMonitorHealth['state']
+  | 'unmonitored'
+  | 'unknown'
+
 export interface WorkspaceTraderSummary {
   trader_id: string
   trader_name: string
@@ -53,6 +59,7 @@ export interface WorkspaceTraderSummary {
   desired_state?: TraderDesiredState
   runtime_status?: TraderRuntimeStatus
   reason?: string
+  restricted_impact?: string
   run_id?: number
   run_strategy_id?: string
   ai_model: string
@@ -70,13 +77,14 @@ export interface WorkspaceTraderSummary {
   pending_review: boolean
   gaps: WorkspaceContributionGap[]
   return?: number
-  // Compatibility field consumed by the pre-28 overview components. The
-  // contribution contract exposes net/known_subtotal/decimal strings above.
+  // Compatibility field consumed by non-overview callers. Overview rows
+  // display only the period net contribution above.
   total_equity: number | null
   position_count: number
   margin_used_pct: number | null
   safe_mode: boolean
   safe_mode_reason?: string
+  protection_monitor_state?: WorkspaceProtectionMonitorState
   protection_alert_level?: string
   protection_alert_message?: string
   open_blocked: boolean
@@ -190,6 +198,67 @@ export interface WorkspaceEquityHistoryBatchResponse {
   pending_review: boolean
   gaps: WorkspaceContributionGap[]
   traders: Record<string, WorkspaceTraderContributionSeries>
+}
+
+// Recovery & multi-flag conflict contract (ticket 31 wires GET /api/workspace/recovery
+// and the explicit conflict-resolution stop endpoint; OpenSpec D9/A2c/C3d/C3e).
+export interface WorkspaceRecoveryCandidate {
+  trader_id: string
+  trader_name: string
+  desired_state: TraderDesiredState
+  runtime_status: TraderRuntimeStatus
+  run_strategy_version?: number
+  reason?: string
+}
+
+export interface WorkspaceRecoveryConflict {
+  account_key: string
+  exchange_name?: string
+  conflict_kind:
+    | 'multiple_desired_running'
+    | 'legacy_flag_conflict'
+    | 'version_unverified'
+    | (string & {})
+  reason: string
+  impact?: string
+  autonomous_writes_paused: boolean
+  candidates: WorkspaceRecoveryCandidate[]
+}
+
+export interface WorkspaceRecoveryItem {
+  trader_id: string
+  trader_name?: string
+  account_key?: string
+  phase: string
+  runtime_status: TraderRuntimeStatus
+  reason: string
+  impact?: string
+  restricted_actions?: string[]
+}
+
+export interface WorkspaceRecoveryResponse {
+  status: 'ready' | 'recovering' | 'restricted' | 'failed' | (string & {})
+  restricted_count: number
+  failed_count: number
+  conflict_count: number
+  pending_count: number
+  items: WorkspaceRecoveryItem[]
+  conflicts: WorkspaceRecoveryConflict[]
+}
+
+export interface WorkspaceRecoveryResolveRequest {
+  account_key: string
+  keep_trader_id?: string | null
+  stop_trader_ids: string[]
+  request_id: string
+}
+
+export interface WorkspaceRecoveryResolveResponse {
+  account_key: string
+  kept_trader_id?: string | null
+  stopped_trader_ids: string[]
+  status: string
+  message?: string
 }
 
 export interface WorkspaceFocusContext {

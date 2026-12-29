@@ -40,6 +40,7 @@ import {
 import { formatMoment } from '../trader/positionDisplay'
 import { NofxSelect } from '../ui/select'
 import { WorkspacePositionsTab } from './WorkspacePositionsTab'
+import { getEffectiveRuntimeStatus } from './workspaceRefresh'
 
 type DetailTab = 'positions' | 'decisions' | 'history'
 
@@ -163,6 +164,11 @@ export function WorkspaceTraderView({
 
   const traderName = traderSummary?.trader_name ?? traderId
   const isRunning = status?.is_running ?? traderSummary?.is_running ?? false
+  const runtimeStatus = getEffectiveRuntimeStatus({
+    runtime_status: traderSummary?.runtime_status,
+    is_running: isRunning,
+  })
+  const runtimeReason = traderSummary?.reason
   const displayedRunning = isToggling ? !isRunning : isRunning
   const aiModel = traderSummary?.ai_model ?? ''
   const exchangeId = traderSummary?.exchange_id
@@ -373,14 +379,27 @@ export function WorkspaceTraderView({
           <div className="flex flex-wrap items-center gap-2.5">
             <span
               className={
-                isRunning
+                runtimeStatus === 'running'
                   ? 'font-semibold text-nofx-success'
-                  : 'font-semibold text-nofx-text-muted'
+                  : runtimeStatus === 'recovering'
+                    ? 'font-semibold text-sky-700'
+                    : runtimeStatus === 'restricted'
+                      ? 'font-semibold text-amber-800'
+                      : runtimeStatus === 'failed'
+                        ? 'font-semibold text-nofx-danger'
+                        : 'font-semibold text-nofx-text-muted'
               }
             >
-              {isRunning
+              {runtimeStatus === 'running'
                 ? t('dashboardStatus.running', language)
-                : t('dashboardStatus.stopped', language)}
+                : runtimeStatus === 'recovering'
+                  ? t('workspace.overview.statusRecovering', language)
+                  : runtimeStatus === 'restricted'
+                    ? t('workspace.overview.statusRestricted', language)
+                    : runtimeStatus === 'failed'
+                      ? t('workspace.overview.statusFailed', language)
+                      : t('dashboardStatus.stopped', language)}
+              {runtimeReason ? `: ${runtimeReason}` : ''}
             </span>
 
             {status?.protection_monitor && (

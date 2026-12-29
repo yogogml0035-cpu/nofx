@@ -35,6 +35,8 @@ import type {
   TraderConfigData,
   WorkspaceCopilotSlotProps,
   WorkspaceFocusContext,
+  WorkspaceRecoveryResolveRequest,
+  WorkspaceRecoveryResponse,
   WorkspaceSummary,
 } from '../types'
 import { useConfirmDialog } from '../components/common/ConfirmDialog'
@@ -167,6 +169,40 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     [summary?.traders]
   )
 
+  // Only query ticket 31's recovery endpoint when summary flags an active
+  // recovery/restricted/failed trader, avoiding spurious 404 console errors
+  // on clean stacks before ticket 31 wires the backend route.
+  const hasRecoveryConcern = useMemo(
+    () =>
+      orderedSummaryTraders.some(
+        (tr) =>
+          tr.runtime_status === 'restricted' ||
+          tr.runtime_status === 'recovering' ||
+          tr.runtime_status === 'failed'
+      ),
+    [orderedSummaryTraders]
+  )
+
+  const { data: recovery, mutate: mutateRecovery } =
+    useSWR<WorkspaceRecoveryResponse | null>(
+      isAuthenticated && hasRecoveryConcern ? 'workspace-recovery' : null,
+      () => api.getWorkspaceRecovery(true),
+      {
+        refreshInterval: 15000,
+        revalidateOnFocus: false,
+        shouldRetryOnError: false,
+      }
+    )
+
+  const handleResolveRecoveryConflict = useCallback(
+    async (request: WorkspaceRecoveryResolveRequest) => {
+      await api.resolveWorkspaceRecoveryConflict(request)
+      toast.success(t('workspace.overview.recoveryResolved', language))
+      await Promise.all([mutate('workspace-summary'), mutateRecovery()])
+    },
+    [language, mutate, mutateRecovery]
+  )
+
   const enabledModels = useMemo(
     () => (models ?? []).filter((m) => m.enabled),
     [models]
@@ -186,24 +222,35 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
 
   const viewParam = searchParams.get('view')
   const traderSlugParam = searchParams.get('trader') || undefined
-  const viewMode: 'overview' | 'trader' =
-    viewParam === 'overview' ? 'overview' : 'trader'
-
-  const selectedTraderSummary = useMemo(() => {
-    if (viewMode === 'overview' || orderedSummaryTraders.length === 0) {
+  const resolvedTraderSummary = useMemo(() => {
+    if (
+      viewParam === 'overview' ||
+      !traderSlugParam ||
+      orderedSummaryTraders.length === 0
+    ) {
       return undefined
     }
-    if (traderSlugParam) {
-      return (
-        findTraderBySlug(traderSlugParam, orderedSummaryTraders) ??
-        orderedSummaryTraders[0]
-      )
-    }
-    return orderedSummaryTraders[0]
-  }, [orderedSummaryTraders, traderSlugParam, viewMode])
+    return findTraderBySlug(traderSlugParam, orderedSummaryTraders)
+  }, [orderedSummaryTraders, traderSlugParam, viewParam])
+
+  const viewMode: 'overview' | 'trader' =
+    viewParam !== 'overview' && resolvedTraderSummary ? 'trader' : 'overview'
+  const selectedTraderSummary =
+    viewMode === 'trader' ? resolvedTraderSummary : undefined
 
   const selectedTraderId =
     viewMode === 'trader' ? selectedTraderSummary?.trader_id : undefined
+
+  const invalidTraderLink =
+    summary !== undefined &&
+    viewParam !== 'overview' &&
+    Boolean(traderSlugParam) &&
+    !resolvedTraderSummary
+
+  useEffect(() => {
+    if (!invalidTraderLink) return
+    navigate(buildWorkspacePath({ view: 'overview' }), { replace: true })
+  }, [invalidTraderLink, navigate])
 
   useEffect(() => {
     setActiveSymbol(undefined)
@@ -642,6 +689,8 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
               summary={summary}
               language={language}
               onSelectTrader={handleSelectTrader}
+              recovery={recovery}
+              onResolveConflict={handleResolveRecoveryConflict}
             />
           ) : selectedTraderId ? (
             <WorkspaceTraderView

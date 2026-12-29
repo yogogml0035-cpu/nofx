@@ -9,6 +9,8 @@ import {
 import { t, type Language } from '../../i18n/translations'
 import type { WorkspaceTraderSummary } from '../../types'
 import {
+  formatSignedContribution,
+  getEffectiveRuntimeStatus,
   getTraderAlertSeverity,
   getTraderAlertTooltip,
 } from './workspaceRefresh'
@@ -26,42 +28,41 @@ interface WorkspaceOverviewStripProps {
   onToggleCopilot: () => void
 }
 
-function formatCompactEquity(trader: WorkspaceTraderSummary): string | null {
-  if (
-    !trader.snapshot_available ||
-    trader.total_equity === null ||
-    !Number.isFinite(trader.total_equity)
-  ) {
-    return null
+function capsuleDotClass(trader: WorkspaceTraderSummary): string {
+  switch (getEffectiveRuntimeStatus(trader)) {
+    case 'running':
+      return 'bg-nofx-success'
+    case 'recovering':
+      return 'bg-sky-600'
+    case 'restricted':
+      return 'bg-amber-600'
+    case 'failed':
+      return 'bg-nofx-danger'
+    case 'stopped':
+    default:
+      return 'bg-nofx-text-muted/50'
   }
-  const value = trader.total_equity
-  const abs = Math.abs(value)
-  const sign = value < 0 ? '-' : ''
-  if (abs >= 1_000_000) {
-    return `${sign}$${(abs / 1_000_000).toFixed(1)}M`
-  }
-  if (abs >= 1_000) {
-    return `${sign}$${(abs / 1_000).toFixed(1)}k`
-  }
-  if (abs >= 100) {
-    return `${sign}$${abs.toFixed(0)}`
-  }
-  return `${sign}$${abs.toFixed(2)}`
 }
 
-function formatCapsulePnl(trader: WorkspaceTraderSummary): {
+function formatCapsuleContribution(trader: WorkspaceTraderSummary): {
   text: string
   toneClass: string
 } {
-  if (trader.return === undefined) {
+  if (!trader.amount_known || trader.net === null) {
     return { text: '--', toneClass: 'text-nofx-text-muted' }
   }
-  const pct = trader.return * 100
-  const sign = pct >= 0 ? '+' : ''
-  return {
-    text: `${sign}${pct.toFixed(2)}%`,
-    toneClass: pct >= 0 ? 'text-nofx-success' : 'text-nofx-danger',
+  const formatted = formatSignedContribution(trader.net)
+  const num = Number(trader.net)
+  if (formatted === null || !Number.isFinite(num)) {
+    return { text: '--', toneClass: 'text-nofx-text-muted' }
   }
+  const toneClass =
+    num > 0
+      ? 'text-nofx-success'
+      : num < 0
+        ? 'text-nofx-danger'
+        : 'text-nofx-text-main'
+  return { text: formatted, toneClass }
 }
 
 export function WorkspaceOverviewStrip({
@@ -104,8 +105,7 @@ export function WorkspaceOverviewStrip({
         {traders.map((trader) => {
           const isSelected =
             viewMode === 'trader' && selectedTraderId === trader.trader_id
-          const equity = formatCompactEquity(trader)
-          const pnl = formatCapsulePnl(trader)
+          const net = formatCapsuleContribution(trader)
           const alertSeverity = getTraderAlertSeverity(trader)
           const alertTooltip = getTraderAlertTooltip(trader)
 
@@ -124,28 +124,18 @@ export function WorkspaceOverviewStrip({
               }`}
             >
               <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  trader.is_running
-                    ? 'bg-nofx-success'
-                    : 'bg-nofx-text-muted/50'
-                }`}
+                data-testid="capsule-status-dot"
+                className={`h-2 w-2 shrink-0 rounded-full ${capsuleDotClass(trader)}`}
                 aria-hidden="true"
               />
               <span className="max-w-[132px] truncate font-semibold">
                 {trader.trader_name}
               </span>
-              {equity && (
-                <span
-                  data-testid="capsule-equity"
-                  className="font-mono text-[11px] text-nofx-text-muted"
-                >
-                  {equity}
-                </span>
-              )}
               <span
-                className={`font-mono text-[11px] font-semibold ${pnl.toneClass}`}
+                data-testid="capsule-net"
+                className={`font-mono text-[11px] font-semibold ${net.toneClass}`}
               >
-                {pnl.text}
+                {net.text}
               </span>
               {trader.position_count > 0 && (
                 <span className="rounded-full bg-[#eef2f8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-nofx-text-main">
