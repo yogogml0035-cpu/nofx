@@ -119,4 +119,87 @@ describe('WorkspaceRecoveryPanel', () => {
     )
     expect(container.firstChild).toBeNull()
   })
+
+  it('keeps React keys and radio groups isolated when two conflicts share the same account_key', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const sameAccountRecovery: WorkspaceRecoveryResponse = {
+        status: 'restricted',
+        restricted_count: 2,
+        failed_count: 0,
+        conflict_count: 2,
+        pending_count: 0,
+        items: [],
+        conflicts: [
+          {
+            account_key: 'acct-shared',
+            exchange_name: 'Gate（sub）',
+            conflict_kind: 'multiple_desired_running',
+            reason: 'two traders marked running',
+            impact: 'acct-shared:new_risk',
+            autonomous_writes_paused: true,
+            candidates: [
+              {
+                trader_id: 'tr-a',
+                trader_name: 'Alpha',
+                desired_state: 'running',
+                runtime_status: 'restricted',
+              },
+              {
+                trader_id: 'tr-b',
+                trader_name: 'Bravo',
+                desired_state: 'running',
+                runtime_status: 'restricted',
+              },
+            ],
+          },
+          {
+            account_key: 'acct-shared',
+            exchange_name: 'Gate（sub）',
+            conflict_kind: 'version_unverified',
+            reason: 'strategy version missing',
+            impact: 'acct-shared:new_risk',
+            autonomous_writes_paused: true,
+            candidates: [
+              {
+                trader_id: 'tr-a',
+                trader_name: 'Alpha',
+                desired_state: 'running',
+                runtime_status: 'restricted',
+              },
+            ],
+          },
+        ],
+      }
+
+      render(
+        <WorkspaceRecoveryPanel
+          recovery={sameAccountRecovery}
+          language="zh"
+          onResolveConflict={vi.fn()}
+        />
+      )
+
+      const duplicateKeyLogs = consoleError.mock.calls.filter((args) =>
+        args.join(' ').toLowerCase().includes('same key')
+      )
+      expect(duplicateKeyLogs).toEqual([])
+
+      const groups = screen.getAllByRole('group')
+      expect(groups).toHaveLength(2)
+
+      const firstRadio = within(groups[0]).getByLabelText(/保留「Alpha」/)
+      const secondRadio = within(groups[1]).getByLabelText('停止全部候选')
+      expect(firstRadio.getAttribute('name')).not.toBe(
+        secondRadio.getAttribute('name')
+      )
+
+      fireEvent.click(firstRadio)
+      fireEvent.click(secondRadio)
+      expect(firstRadio).toBeChecked()
+      expect(secondRadio).toBeChecked()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
 })

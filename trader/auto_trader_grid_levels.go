@@ -14,14 +14,22 @@ import (
 
 // calculateDefaultBounds calculates default bounds based on price
 func (at *AutoTrader) calculateDefaultBounds(price float64, config *store.GridStrategyConfig) {
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
 	// Default: +/-3% from current price
 	multiplier := 0.03 * float64(config.GridCount) / 10
-	at.gridState.UpperPrice = price * (1 + multiplier)
-	at.gridState.LowerPrice = price * (1 - multiplier)
+	gs.UpperPrice = price * (1 + multiplier)
+	gs.LowerPrice = price * (1 - multiplier)
 }
 
 // calculateATRBounds calculates bounds using ATR
 func (at *AutoTrader) calculateATRBounds(price float64, mktData *market.Data, config *store.GridStrategyConfig) {
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
 	atr := 0.0
 	if tf, ok := mktData.TimeframeData["4h"]; ok && tf != nil {
 		atr = tf.ATR14
@@ -38,12 +46,16 @@ func (at *AutoTrader) calculateATRBounds(price float64, mktData *market.Data, co
 	}
 
 	halfRange := atr * multiplier
-	at.gridState.UpperPrice = price + halfRange
-	at.gridState.LowerPrice = price - halfRange
+	gs.UpperPrice = price + halfRange
+	gs.LowerPrice = price - halfRange
 }
 
 // initializeGridLevels creates the grid level structure
 func (at *AutoTrader) initializeGridLevels(currentPrice float64, config *store.GridStrategyConfig) {
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
 	levels := make([]kernel.GridLevelInfo, config.GridCount)
 	totalWeight := 0.0
 	weights := make([]float64, config.GridCount)
@@ -67,7 +79,7 @@ func (at *AutoTrader) initializeGridLevels(currentPrice float64, config *store.G
 
 	// Create levels
 	for i := 0; i < config.GridCount; i++ {
-		price := at.gridState.LowerPrice + float64(i)*at.gridState.GridSpacing
+		price := gs.LowerPrice + float64(i)*gs.GridSpacing
 		allocatedUSD := config.TotalInvestment * weights[i] / totalWeight
 
 		// Determine initial side (below current price = buy, above = sell)
@@ -85,7 +97,7 @@ func (at *AutoTrader) initializeGridLevels(currentPrice float64, config *store.G
 		}
 	}
 
-	at.gridState.Levels = levels
+	gs.Levels = levels
 
 	// Apply direction-based side assignment if enabled
 	if config.EnableDirectionAdjust {
@@ -96,8 +108,12 @@ func (at *AutoTrader) initializeGridLevels(currentPrice float64, config *store.G
 // applyGridDirection adjusts grid level sides based on the current direction
 // This redistributes buy/sell levels according to the direction bias ratio
 func (at *AutoTrader) applyGridDirection(currentPrice float64) {
-	config := at.gridState.Config
-	direction := at.gridState.CurrentDirection
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
+	config := gs.Config
+	direction := gs.CurrentDirection
 
 	// Get bias ratio from config, default to 0.7 (70%/30%)
 	biasRatio := config.DirectionBiasRatio
@@ -108,16 +124,16 @@ func (at *AutoTrader) applyGridDirection(currentPrice float64) {
 	buyRatio, _ := direction.GetBuySellRatio(biasRatio)
 
 	// Calculate how many levels should be buy vs sell based on direction
-	totalLevels := len(at.gridState.Levels)
+	totalLevels := len(gs.Levels)
 	targetBuyLevels := int(float64(totalLevels) * buyRatio)
 
 	// For neutral: use price-based assignment (buy below, sell above)
 	if direction == market.GridDirectionNeutral {
-		for i := range at.gridState.Levels {
-			if at.gridState.Levels[i].Price <= currentPrice {
-				at.gridState.Levels[i].Side = "buy"
+		for i := range gs.Levels {
+			if gs.Levels[i].Price <= currentPrice {
+				gs.Levels[i].Side = "buy"
 			} else {
-				at.gridState.Levels[i].Side = "sell"
+				gs.Levels[i].Side = "sell"
 			}
 		}
 		return
@@ -128,14 +144,14 @@ func (at *AutoTrader) applyGridDirection(currentPrice float64) {
 	switch direction {
 	case market.GridDirectionLong:
 		// 100% buy - all levels are buy
-		for i := range at.gridState.Levels {
-			at.gridState.Levels[i].Side = "buy"
+		for i := range gs.Levels {
+			gs.Levels[i].Side = "buy"
 		}
 
 	case market.GridDirectionShort:
 		// 100% sell - all levels are sell
-		for i := range at.gridState.Levels {
-			at.gridState.Levels[i].Side = "sell"
+		for i := range gs.Levels {
+			gs.Levels[i].Side = "sell"
 		}
 
 	case market.GridDirectionLongBias, market.GridDirectionShortBias:
@@ -145,32 +161,32 @@ func (at *AutoTrader) applyGridDirection(currentPrice float64) {
 		buyCount := 0
 		sellCount := 0
 
-		for i := range at.gridState.Levels {
+		for i := range gs.Levels {
 			needMoreBuys := buyCount < targetBuyLevels
 			needMoreSells := sellCount < (totalLevels - targetBuyLevels)
 
-			if at.gridState.Levels[i].Price <= currentPrice {
+			if gs.Levels[i].Price <= currentPrice {
 				// Level below or at current price
 				if needMoreBuys {
-					at.gridState.Levels[i].Side = "buy"
+					gs.Levels[i].Side = "buy"
 					buyCount++
 				} else {
-					at.gridState.Levels[i].Side = "sell"
+					gs.Levels[i].Side = "sell"
 					sellCount++
 				}
 			} else {
 				// Level above current price
 				if needMoreSells && direction == market.GridDirectionShortBias {
-					at.gridState.Levels[i].Side = "sell"
+					gs.Levels[i].Side = "sell"
 					sellCount++
 				} else if needMoreBuys && direction == market.GridDirectionLongBias {
-					at.gridState.Levels[i].Side = "buy"
+					gs.Levels[i].Side = "buy"
 					buyCount++
 				} else if needMoreSells {
-					at.gridState.Levels[i].Side = "sell"
+					gs.Levels[i].Side = "sell"
 					sellCount++
 				} else {
-					at.gridState.Levels[i].Side = "buy"
+					gs.Levels[i].Side = "buy"
 					buyCount++
 				}
 			}
@@ -184,15 +200,19 @@ func (at *AutoTrader) applyGridDirection(currentPrice float64) {
 // checkGridSkew checks if grid is heavily skewed (too many fills on one side)
 // Returns: (skewed bool, buyFilledCount int, sellFilledCount int)
 func (at *AutoTrader) checkGridSkew() (bool, int, int) {
-	at.gridState.mu.RLock()
-	defer at.gridState.mu.RUnlock()
+	gs := at.loadGridState()
+	if gs == nil {
+		return false, 0, 0
+	}
+	gs.mu.RLock()
+	defer gs.mu.RUnlock()
 
 	buyFilled := 0
 	sellFilled := 0
 	buyEmpty := 0
 	sellEmpty := 0
 
-	for _, level := range at.gridState.Levels {
+	for _, level := range gs.Levels {
 		if level.Side == "buy" {
 			if level.State == "filled" {
 				buyFilled++
@@ -226,6 +246,10 @@ func (at *AutoTrader) checkGridSkew() (bool, int, int) {
 
 // autoAdjustGrid automatically adjusts grid when heavily skewed
 func (at *AutoTrader) autoAdjustGrid() {
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
 	skewed, buyFilled, sellFilled := at.checkGridSkew()
 	if !skewed {
 		return
@@ -244,10 +268,10 @@ func (at *AutoTrader) autoAdjustGrid() {
 	}
 
 	// Check if price is near grid boundary
-	at.gridState.mu.RLock()
-	upper := at.gridState.UpperPrice
-	lower := at.gridState.LowerPrice
-	at.gridState.mu.RUnlock()
+	gs.mu.RLock()
+	upper := gs.UpperPrice
+	lower := gs.LowerPrice
+	gs.mu.RUnlock()
 
 	// Only adjust if price has moved significantly (>30% of grid range)
 	gridRange := upper - lower
@@ -267,12 +291,12 @@ func (at *AutoTrader) autoAdjustGrid() {
 	}
 
 	// CRITICAL FIX: Hold lock for the entire adjustment operation to ensure atomicity
-	at.gridState.mu.Lock()
-	defer at.gridState.mu.Unlock()
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
 
 	// Preserve filled positions before reinitializing
 	filledPositions := make(map[int]kernel.GridLevelInfo)
-	for i, level := range at.gridState.Levels {
+	for i, level := range gs.Levels {
 		if level.State == "filled" {
 			filledPositions[i] = level
 		}
@@ -295,10 +319,10 @@ func (at *AutoTrader) autoAdjustGrid() {
 	}
 
 	// Recalculate grid spacing based on new bounds
-	at.gridState.GridSpacing = (at.gridState.UpperPrice - at.gridState.LowerPrice) / float64(gridConfig.GridCount-1)
+	gs.GridSpacing = (gs.UpperPrice - gs.LowerPrice) / float64(gridConfig.GridCount-1)
 
 	logger.Infof("[Grid] New bounds: $%.2f - $%.2f, spacing: $%.2f",
-		at.gridState.LowerPrice, at.gridState.UpperPrice, at.gridState.GridSpacing)
+		gs.LowerPrice, gs.UpperPrice, gs.GridSpacing)
 
 	// Initialize new grid levels (without lock since we already hold it)
 	at.initializeGridLevelsLocked(currentPrice, gridConfig)
@@ -308,7 +332,7 @@ func (at *AutoTrader) autoAdjustGrid() {
 		closestIdx := -1
 		closestDist := math.MaxFloat64
 
-		for i, newLevel := range at.gridState.Levels {
+		for i, newLevel := range gs.Levels {
 			dist := math.Abs(newLevel.Price - filledLevel.PositionEntry)
 			if dist < closestDist {
 				closestDist = dist
@@ -318,12 +342,12 @@ func (at *AutoTrader) autoAdjustGrid() {
 
 		if closestIdx >= 0 {
 			// Restore the filled state to the closest level
-			at.gridState.Levels[closestIdx].State = "filled"
-			at.gridState.Levels[closestIdx].PositionEntry = filledLevel.PositionEntry
-			at.gridState.Levels[closestIdx].PositionSize = filledLevel.PositionSize
-			at.gridState.Levels[closestIdx].UnrealizedPnL = filledLevel.UnrealizedPnL
-			at.gridState.Levels[closestIdx].OrderID = filledLevel.OrderID
-			at.gridState.Levels[closestIdx].OrderQuantity = filledLevel.OrderQuantity
+			gs.Levels[closestIdx].State = "filled"
+			gs.Levels[closestIdx].PositionEntry = filledLevel.PositionEntry
+			gs.Levels[closestIdx].PositionSize = filledLevel.PositionSize
+			gs.Levels[closestIdx].UnrealizedPnL = filledLevel.UnrealizedPnL
+			gs.Levels[closestIdx].OrderID = filledLevel.OrderID
+			gs.Levels[closestIdx].OrderQuantity = filledLevel.OrderQuantity
 			logger.Infof("[Grid] Restored filled position at level %d (entry $%.2f)", closestIdx, filledLevel.PositionEntry)
 		}
 	}
@@ -331,14 +355,22 @@ func (at *AutoTrader) autoAdjustGrid() {
 
 // calculateDefaultBoundsLocked calculates default bounds (caller must hold lock)
 func (at *AutoTrader) calculateDefaultBoundsLocked(price float64, config *store.GridStrategyConfig) {
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
 	// Default: +/-3% from current price, scaled by grid count
 	multiplier := 0.03 * float64(config.GridCount) / 10
-	at.gridState.UpperPrice = price * (1 + multiplier)
-	at.gridState.LowerPrice = price * (1 - multiplier)
+	gs.UpperPrice = price * (1 + multiplier)
+	gs.LowerPrice = price * (1 - multiplier)
 }
 
 // calculateATRBoundsLocked calculates bounds using ATR (caller must hold lock)
 func (at *AutoTrader) calculateATRBoundsLocked(price float64, mktData *market.Data, config *store.GridStrategyConfig) {
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
 	atr := 0.0
 	if tf, ok := mktData.TimeframeData["4h"]; ok && tf != nil {
 		atr = tf.ATR14
@@ -355,12 +387,16 @@ func (at *AutoTrader) calculateATRBoundsLocked(price float64, mktData *market.Da
 	}
 
 	halfRange := atr * multiplier
-	at.gridState.UpperPrice = price + halfRange
-	at.gridState.LowerPrice = price - halfRange
+	gs.UpperPrice = price + halfRange
+	gs.LowerPrice = price - halfRange
 }
 
 // initializeGridLevelsLocked creates the grid level structure (caller must hold lock)
 func (at *AutoTrader) initializeGridLevelsLocked(currentPrice float64, config *store.GridStrategyConfig) {
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
 	levels := make([]kernel.GridLevelInfo, config.GridCount)
 	totalWeight := 0.0
 	weights := make([]float64, config.GridCount)
@@ -384,7 +420,7 @@ func (at *AutoTrader) initializeGridLevelsLocked(currentPrice float64, config *s
 
 	// Create levels
 	for i := 0; i < config.GridCount; i++ {
-		price := at.gridState.LowerPrice + float64(i)*at.gridState.GridSpacing
+		price := gs.LowerPrice + float64(i)*gs.GridSpacing
 		allocatedUSD := config.TotalInvestment * weights[i] / totalWeight
 
 		// Determine initial side (below current price = buy, above = sell)
@@ -402,7 +438,7 @@ func (at *AutoTrader) initializeGridLevelsLocked(currentPrice float64, config *s
 		}
 	}
 
-	at.gridState.Levels = levels
+	gs.Levels = levels
 
 	// Apply direction-based side assignment if enabled (note: caller holds lock)
 	if config.EnableDirectionAdjust {
@@ -412,8 +448,12 @@ func (at *AutoTrader) initializeGridLevelsLocked(currentPrice float64, config *s
 
 // applyGridDirectionLocked adjusts grid level sides based on the current direction (caller must hold lock)
 func (at *AutoTrader) applyGridDirectionLocked(currentPrice float64) {
-	config := at.gridState.Config
-	direction := at.gridState.CurrentDirection
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
+	config := gs.Config
+	direction := gs.CurrentDirection
 
 	// Get bias ratio from config, default to 0.7 (70%/30%)
 	biasRatio := config.DirectionBiasRatio
@@ -425,58 +465,58 @@ func (at *AutoTrader) applyGridDirectionLocked(currentPrice float64) {
 
 	// For neutral: use price-based assignment (buy below, sell above)
 	if direction == market.GridDirectionNeutral {
-		for i := range at.gridState.Levels {
-			if at.gridState.Levels[i].Price <= currentPrice {
-				at.gridState.Levels[i].Side = "buy"
+		for i := range gs.Levels {
+			if gs.Levels[i].Price <= currentPrice {
+				gs.Levels[i].Side = "buy"
 			} else {
-				at.gridState.Levels[i].Side = "sell"
+				gs.Levels[i].Side = "sell"
 			}
 		}
 		return
 	}
 
-	totalLevels := len(at.gridState.Levels)
+	totalLevels := len(gs.Levels)
 	targetBuyLevels := int(float64(totalLevels) * buyRatio)
 
 	switch direction {
 	case market.GridDirectionLong:
-		for i := range at.gridState.Levels {
-			at.gridState.Levels[i].Side = "buy"
+		for i := range gs.Levels {
+			gs.Levels[i].Side = "buy"
 		}
 
 	case market.GridDirectionShort:
-		for i := range at.gridState.Levels {
-			at.gridState.Levels[i].Side = "sell"
+		for i := range gs.Levels {
+			gs.Levels[i].Side = "sell"
 		}
 
 	case market.GridDirectionLongBias, market.GridDirectionShortBias:
 		buyCount := 0
 		sellCount := 0
 
-		for i := range at.gridState.Levels {
+		for i := range gs.Levels {
 			needMoreBuys := buyCount < targetBuyLevels
 			needMoreSells := sellCount < (totalLevels - targetBuyLevels)
 
-			if at.gridState.Levels[i].Price <= currentPrice {
+			if gs.Levels[i].Price <= currentPrice {
 				if needMoreBuys {
-					at.gridState.Levels[i].Side = "buy"
+					gs.Levels[i].Side = "buy"
 					buyCount++
 				} else {
-					at.gridState.Levels[i].Side = "sell"
+					gs.Levels[i].Side = "sell"
 					sellCount++
 				}
 			} else {
 				if needMoreSells && direction == market.GridDirectionShortBias {
-					at.gridState.Levels[i].Side = "sell"
+					gs.Levels[i].Side = "sell"
 					sellCount++
 				} else if needMoreBuys && direction == market.GridDirectionLongBias {
-					at.gridState.Levels[i].Side = "buy"
+					gs.Levels[i].Side = "buy"
 					buyCount++
 				} else if needMoreSells {
-					at.gridState.Levels[i].Side = "sell"
+					gs.Levels[i].Side = "sell"
 					sellCount++
 				} else {
-					at.gridState.Levels[i].Side = "buy"
+					gs.Levels[i].Side = "buy"
 					buyCount++
 				}
 			}

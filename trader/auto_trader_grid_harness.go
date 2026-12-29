@@ -165,21 +165,22 @@ func (at *AutoTrader) gridObjectDigestForRun(runID int64) (string, error) {
 	if at == nil || at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
 		return "", errors.New("grid configuration is unavailable")
 	}
-	if at.gridState == nil {
+	gs := at.loadGridState()
+	if gs == nil {
 		return "", errors.New("grid state is unavailable")
 	}
 	gridID := at.gridIDForDigest(runID)
-	at.gridState.mu.RLock()
-	if at.gridState.Config == nil {
-		at.gridState.mu.RUnlock()
+	gs.mu.RLock()
+	if gs.Config == nil {
+		gs.mu.RUnlock()
 		return "", errors.New("grid state configuration is unavailable")
 	}
-	cfg := *at.gridState.Config
-	upper, lower, spacing := at.gridState.UpperPrice, at.gridState.LowerPrice, at.gridState.GridSpacing
-	paused, riskPaused, riskReason := at.gridState.IsPaused, at.gridState.RiskPaused, at.gridState.RiskPauseReason
-	protectionBlocked, protectionReason := at.gridState.ProtectionBlocked, at.gridState.ProtectionReason
-	levels := append([]kernel.GridLevelInfo(nil), at.gridState.Levels...)
-	at.gridState.mu.RUnlock()
+	cfg := *gs.Config
+	upper, lower, spacing := gs.UpperPrice, gs.LowerPrice, gs.GridSpacing
+	paused, riskPaused, riskReason := gs.IsPaused, gs.RiskPaused, gs.RiskPauseReason
+	protectionBlocked, protectionReason := gs.ProtectionBlocked, gs.ProtectionReason
+	levels := append([]kernel.GridLevelInfo(nil), gs.Levels...)
+	gs.mu.RUnlock()
 
 	ref := at.AdoptedStrategy()
 	actions := []gridDigestAction{}
@@ -238,15 +239,19 @@ func (at *AutoTrader) gridIDForDigest(runID int64) string {
 	if runID == at.RunBatchID() {
 		return at.currentGridID()
 	}
-	at.gridState.mu.RLock()
-	defer at.gridState.mu.RUnlock()
-	if at.gridState.Config == nil {
+	gs := at.loadGridState()
+	if gs == nil {
 		return ""
 	}
-	cfg := at.gridState.Config
+	gs.mu.RLock()
+	defer gs.mu.RUnlock()
+	if gs.Config == nil {
+		return ""
+	}
+	cfg := gs.Config
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x1f%s\x1f%d\x1f%s\x1f%t\x1f%.17g\x1f%.17g\x1f%d\x1f%s",
 		at.AccountKey(), at.id, runID, positionSymbolKey(cfg.Symbol),
-		cfg.UseATRBounds, at.gridState.LowerPrice, at.gridState.UpperPrice, cfg.GridCount, cfg.Distribution)))
+		cfg.UseATRBounds, gs.LowerPrice, gs.UpperPrice, cfg.GridCount, cfg.Distribution)))
 	return "grid_" + fmt.Sprintf("%x", sum[:8])
 }
 
@@ -708,13 +713,13 @@ func (at *AutoTrader) applyGridSuggestion(suggestion kernel.GridSuggestion) erro
 	case kernel.GridActionPause:
 		return at.pauseGrid(suggestion.Reasoning)
 	case kernel.GridActionResume:
-		if at.gridState != nil {
-			at.gridState.mu.RLock()
-			riskPaused := at.gridState.RiskPaused
-			riskReason := at.gridState.RiskPauseReason
-			protectionBlocked := at.gridState.ProtectionBlocked
-			protectionReason := at.gridState.ProtectionReason
-			at.gridState.mu.RUnlock()
+		if gs := at.loadGridState(); gs != nil {
+			gs.mu.RLock()
+			riskPaused := gs.RiskPaused
+			riskReason := gs.RiskPauseReason
+			protectionBlocked := gs.ProtectionBlocked
+			protectionReason := gs.ProtectionReason
+			gs.mu.RUnlock()
 			if riskPaused {
 				return fmt.Errorf("grid risk pause cannot be cleared by a model suggestion: %s", riskReason)
 			}
@@ -727,13 +732,13 @@ func (at *AutoTrader) applyGridSuggestion(suggestion kernel.GridSuggestion) erro
 		}
 		return at.runProgramGridCellPlan()
 	case kernel.GridActionAdjust:
-		if at.gridState != nil {
-			at.gridState.mu.RLock()
-			riskPaused := at.gridState.RiskPaused
-			riskReason := at.gridState.RiskPauseReason
-			protectionBlocked := at.gridState.ProtectionBlocked
-			protectionReason := at.gridState.ProtectionReason
-			at.gridState.mu.RUnlock()
+		if gs := at.loadGridState(); gs != nil {
+			gs.mu.RLock()
+			riskPaused := gs.RiskPaused
+			riskReason := gs.RiskPauseReason
+			protectionBlocked := gs.ProtectionBlocked
+			protectionReason := gs.ProtectionReason
+			gs.mu.RUnlock()
 			if riskPaused {
 				return fmt.Errorf("grid risk pause blocks adjustment: %s", riskReason)
 			}
@@ -746,13 +751,13 @@ func (at *AutoTrader) applyGridSuggestion(suggestion kernel.GridSuggestion) erro
 		}
 		return at.runProgramGridCellPlan()
 	case kernel.GridActionAdjustDirection:
-		if at.gridState != nil {
-			at.gridState.mu.RLock()
-			riskPaused := at.gridState.RiskPaused
-			riskReason := at.gridState.RiskPauseReason
-			protectionBlocked := at.gridState.ProtectionBlocked
-			protectionReason := at.gridState.ProtectionReason
-			at.gridState.mu.RUnlock()
+		if gs := at.loadGridState(); gs != nil {
+			gs.mu.RLock()
+			riskPaused := gs.RiskPaused
+			riskReason := gs.RiskPauseReason
+			protectionBlocked := gs.ProtectionBlocked
+			protectionReason := gs.ProtectionReason
+			gs.mu.RUnlock()
 			if riskPaused {
 				return fmt.Errorf("grid risk pause blocks direction adjustment: %s", riskReason)
 			}
@@ -791,22 +796,23 @@ func (at *AutoTrader) programGridCellDecisions() ([]kernel.Decision, error) {
 		return nil, fmt.Errorf("grid configuration is unavailable")
 	}
 	cfg := at.config.StrategyConfig.GridConfig
-	if at.gridState == nil {
+	gs := at.loadGridState()
+	if gs == nil {
 		return nil, fmt.Errorf("grid state is unavailable")
 	}
-	at.gridState.mu.RLock()
-	defer at.gridState.mu.RUnlock()
-	if at.gridState.RiskPaused {
-		return nil, fmt.Errorf("grid risk pause blocks new cell orders: %s", at.gridState.RiskPauseReason)
+	gs.mu.RLock()
+	defer gs.mu.RUnlock()
+	if gs.RiskPaused {
+		return nil, fmt.Errorf("grid risk pause blocks new cell orders: %s", gs.RiskPauseReason)
 	}
-	if at.gridState.ProtectionBlocked {
-		return nil, fmt.Errorf("%w: %s", errGridProtectionGap, at.gridState.ProtectionReason)
+	if gs.ProtectionBlocked {
+		return nil, fmt.Errorf("%w: %s", errGridProtectionGap, gs.ProtectionReason)
 	}
-	if at.gridState.IsPaused {
+	if gs.IsPaused {
 		return nil, fmt.Errorf("grid is paused; no cell orders are planned")
 	}
-	decisions := make([]kernel.Decision, 0, len(at.gridState.Levels))
-	for _, level := range at.gridState.Levels {
+	decisions := make([]kernel.Decision, 0, len(gs.Levels))
+	for _, level := range gs.Levels {
 		if level.State != "empty" {
 			continue
 		}
