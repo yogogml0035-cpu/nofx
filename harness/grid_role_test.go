@@ -122,3 +122,67 @@ func TestGridBudgetPolicyRejectsWidenedRoleBudget(t *testing.T) {
 	_, err = st.GetTask(context.Background(), GridTaskID(input.TraderID, input.RunID, input.CycleNumber))
 	assert.ErrorIs(t, err, ErrTaskNotFound)
 }
+
+func TestGridTaskRunnerResumesOnlyProvenNextStepAfterRestart(t *testing.T) {
+	path := tempDBPath(t)
+	st, err := OpenStore(path)
+	require.NoError(t, err)
+	input := gridRoleInput(6)
+	firstCaller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{
+			StreamTerminal: true,
+			Usage: &mcp.UsageDetail{
+				Present: true, PromptTokens: 80, CompletionTokens: 20, TotalTokens: 100,
+			},
+			ToolCalls: []mcp.ToolCall{{
+				ID: "grid-call-proven", Type: "function",
+				Function: mcp.ToolCallFunction{Name: "get_market_reference", Arguments: `{"key":"gainers"}`},
+			}},
+		},
+	}}}
+	firstBackend := &fakeBackend{result: ToolResult{OK: true, Payload: json.RawMessage(`{"key":"gainers"}`)}}
+	firstSvc, err := NewService(ServiceConfig{Store: st, Caller: firstCaller})
+	require.NoError(t, err)
+	firstSvc.backend = firstBackend
+	task := acceptGridTask(t, firstSvc, input)
+	require.NoError(t, firstSvc.appendRunEvent(context.Background(), task.ID, 1, EventStepStarted, map[string]any{
+		"step_no": 1, "kind": string(StepNonStream),
+	}))
+	step, err := firstSvc.RunStep(context.Background(), StepRequest{
+		TaskID: task.ID, Attempt: 1, StepNo: 1, Kind: StepNonStream,
+		Request: &mcp.Request{Messages: input.Messages, ToolChoice: input.ToolChoice},
+	})
+	require.NoError(t, err)
+	require.Len(t, step.Response.ToolCalls, 1)
+	require.NoError(t, firstSvc.emitUsage(context.Background(), task.ID, 1, step.Response))
+	_, _, err = firstSvc.ExecuteTool(context.Background(), ToolRequest{
+		TaskID: task.ID, Attempt: 1, CallID: "grid-call-proven",
+		Name: "get_market_reference", Params: json.RawMessage(`{"key":"gainers"}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, firstBackend.grants)
+	require.NoError(t, st.Close())
+
+	st2, err := OpenStore(path)
+	require.NoError(t, err)
+	defer st2.Close()
+	secondCaller := &scriptedCaller{responses: []scriptedResponse{{
+		resp: &mcp.LLMResponse{
+			Content:      `[{"symbol":"BTCUSDT","action":"wait"}]`,
+			FinishReason: "stop", StreamTerminal: true,
+		},
+	}}}
+	secondBackend := &fakeBackend{result: ToolResult{OK: true, Payload: json.RawMessage(`{"wrong":"replayed"}`)}}
+	secondSvc, err := NewService(ServiceConfig{Store: st2, Caller: secondCaller})
+	require.NoError(t, err)
+	secondSvc.backend = secondBackend
+
+	require.NoError(t, NewGridTaskRunner(secondSvc, st2, time.Hour).RunOnce(context.Background()))
+	assert.Equal(t, 1, secondCaller.callCount(), "only the next unproven model step is sent")
+	assert.Zero(t, secondBackend.grants, "a proven grid tool call is replayed, not executed again")
+	progress, err := st2.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, TaskCompleted, progress.TerminalState)
+	assert.Equal(t, 2, progress.RoundsUsed)
+	assert.Equal(t, 1, eventTypeCount(t, st2, task.ID, "usage"))
+}

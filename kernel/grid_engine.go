@@ -239,7 +239,7 @@ func BuildGridHarnessRequest(
 			effectiveMaxTotalTokens = windowCap
 		}
 	}
-	registry := gridReadOnlyToolRegistry(ctx, config)
+	registry := GridReadOnlyToolRegistry(ctx, config)
 	req := &GridHarnessRequest{
 		SystemPrompt: systemPrompt, UserPrompt: userPrompt,
 		Messages: []mcp.Message{
@@ -273,7 +273,10 @@ func BuildGridHarnessRequest(
 	return req, nil
 }
 
-func gridReadOnlyToolRegistry(ctx *GridContext, config *store.GridStrategyConfig) *ReadOnlyToolRegistry {
+// GridReadOnlyToolRegistry builds the shared closed read-only evidence tool
+// set for a grid round. It is exported so an API-resumed task can execute a
+// later tool step without collecting a new model prompt.
+func GridReadOnlyToolRegistry(ctx *GridContext, config *store.GridStrategyConfig) *ReadOnlyToolRegistry {
 	toolCtx := &Context{}
 	if ctx != nil {
 		toolCtx.CurrentTime = ctx.CurrentTime

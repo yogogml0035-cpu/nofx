@@ -488,6 +488,71 @@ func (l *gridDecisionLoop) readResult(
 	return result, nil
 }
 
+// gridHarnessRequestFromExisting rebuilds only the backend-side view of an
+// already accepted task. It does not render a new prompt or collect new market
+// evidence; subsequent tool calls lazily use the shared read-only registry.
+func (at *AutoTrader) gridHarnessRequestFromExisting(
+	input harness.GridTaskInput,
+	task harness.Task,
+	evidence *kernel.GridMarketEvidence,
+) *kernel.GridHarnessRequest {
+	systemPrompt, userPrompt := "", ""
+	if len(input.Messages) > 0 {
+		systemPrompt = input.Messages[0].Content
+	}
+	if len(input.Messages) > 1 {
+		userPrompt = input.Messages[1].Content
+	}
+	budget := task.Budget
+	if budget.MaxRounds <= 0 {
+		budget = harness.RoleGridBudget()
+	}
+	audit := &store.MarketReferenceAudit{Selection: []string{}}
+	if evidence != nil && evidence.Audit != nil {
+		audit = evidence.Audit
+	}
+	return &kernel.GridHarnessRequest{
+		SystemPrompt: systemPrompt, UserPrompt: userPrompt,
+		Messages: input.Messages, Tools: input.Tools, ToolChoice: input.ToolChoice,
+		PromptInputTokens:   input.PromptInputTokens,
+		PromptOutputBudget:  input.PromptOutputBudget,
+		PromptContextWindow: input.PromptContextWindow,
+		Budget:              budget, Deadline: task.Deadline, MarketReference: audit,
+		ExecuteTool: at.lazyGridToolExecutor(input.ObjectDigest, evidence),
+	}
+}
+
+func (at *AutoTrader) lazyGridToolExecutor(
+	objectDigest string,
+	evidence *kernel.GridMarketEvidence,
+) func(context.Context, int, mcp.ToolCall) (string, harness.ToolTrace) {
+	var mu sync.Mutex
+	var registry *kernel.ReadOnlyToolRegistry
+	return func(callCtx context.Context, round int, call mcp.ToolCall) (string, harness.ToolTrace) {
+		mu.Lock()
+		if registry == nil {
+			gridCtx, err := at.buildGridContextBefore(callCtx)
+			if err != nil {
+				mu.Unlock()
+				return "", harness.ToolTrace{ToolCallID: call.ID, ToolName: call.Function.Name, Error: err.Error()}
+			}
+			gridCtx.MarketReferenceSnapshot = evidence.Snapshot(marketReferenceSource())
+			gridCtx.MarketReference = evidence.Summary()
+			registry = kernel.GridReadOnlyToolRegistry(gridCtx, at.config.StrategyConfig.GridConfig)
+			_ = objectDigest
+		}
+		current := registry
+		mu.Unlock()
+		payload, trace := current.Execute(callCtx, round, call)
+		return payload, harness.ToolTrace{
+			ToolCallID: trace.ToolCallID, Round: trace.Round, ToolName: trace.ToolName,
+			Arguments: trace.Arguments, ResultSummary: trace.ResultSummary,
+			Truncated: trace.Truncated, DurationMs: trace.DurationMs,
+			Error: trace.Error, Timestamp: trace.Timestamp,
+		}
+	}
+}
+
 // applyGridSuggestion is the sole bridge from model suggestions to program
 // actions. It never interprets model prices or quantities and never clears
 // program-owned risk state.

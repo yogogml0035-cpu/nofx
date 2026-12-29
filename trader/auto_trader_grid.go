@@ -490,76 +490,148 @@ func (at *AutoTrader) RunGridCycle() error {
 
 	cycleCtx, cycleCancel := at.gridCycleContext(deadline)
 	defer cycleCancel()
-	gridCtx, err := at.buildGridContextBefore(cycleCtx)
-	if err != nil {
-		if !at.gridRunning() {
-			logger.Infof("[Grid] Trader stopped during grid preparation, aborting grid cycle")
-			return nil
+
+	taskID := harness.GridTaskID(at.id, at.RunBatchID(), at.cycleNumber+1)
+	var gridCtx *kernel.GridContext
+	var selection []string
+	var request *kernel.GridHarnessRequest
+	var state *gridCycleState
+
+	// Recovery checks the durable task before collecting any new market data.
+	// A completed or in-flight task is resumed by its original input/evidence.
+	if at.harnessClient != nil {
+		existingTask, statusErr := at.harnessClient.TaskStatus(cycleCtx, taskID)
+		switch {
+		case statusErr == nil:
+			input, decodeErr := harness.DecodeGridTaskInput(existingTask.Input)
+			if decodeErr != nil {
+				return fmt.Errorf("decode existing grid task input: %w", decodeErr)
+			}
+			if existingTask.Role != "" && existingTask.Role != harness.RoleGrid {
+				return fmt.Errorf("existing task %s has role %s, want grid", existingTask.ID, existingTask.Role)
+			}
+			currentDigest, digestErr := at.gridObjectDigest()
+			if digestErr != nil {
+				return digestErr
+			}
+			var savedEvidence kernel.GridMarketEvidence
+			if len(input.Evidence) > 0 {
+				_ = json.Unmarshal(input.Evidence, &savedEvidence)
+			}
+			gridCtx = &kernel.GridContext{Symbol: gridConfig.Symbol}
+			gridCtx.MarketReference = savedEvidence.Summary()
+			if savedEvidence.Audit != nil {
+				selection = append([]string(nil), savedEvidence.Audit.Selection...)
+			}
+			if currentDigest != input.ObjectDigest {
+				reason := "grid object changed since task acceptance"
+				audit := savedEvidence.Audit
+				if audit == nil {
+					audit = &store.MarketReferenceAudit{Selection: selection}
+				}
+				decision := &kernel.FullDecision{
+					MarketReference: audit,
+					HarnessSummary: &store.HarnessRunSummary{
+						TaskID: existingTask.ID, ConnectionID: existingTask.ConnectionID,
+						CycleKey: input.CycleKey, TaskDeadline: existingTask.Deadline,
+						TaskCompletedAt: existingTask.TerminalCommitted,
+						UpstreamAccepts: existingTask.UpstreamAccepts,
+						DecisionKind:    "wait", BudgetStopReason: "stale_object",
+					},
+					Rejected: []kernel.RejectedDecision{{
+						Index: 0, Action: "stale", Reason: reason,
+					}},
+				}
+				at.saveGridDecisionRecord(gridCtx, decision, nil)
+				return nil
+			}
+			request = at.gridHarnessRequestFromExisting(input, existingTask, &savedEvidence)
+			state = &gridCycleState{
+				taskID: taskID, cycle: input.CycleNumber, deadline: existingTask.Deadline,
+				budget: existingTask.Budget, modelRevision: input.ModelRevision,
+				objectDigest: input.ObjectDigest, evidenceJSON: input.Evidence,
+				promptInputTokens:   input.PromptInputTokens,
+				promptOutputBudget:  input.PromptOutputBudget,
+				promptContextWindow: input.PromptContextWindow,
+				existingInput:       &input, resumedAudit: savedEvidence.Audit,
+			}
+		case !errors.Is(statusErr, harness.ErrTaskNotFound):
+			return fmt.Errorf("query grid harness task %s: %w", taskID, statusErr)
 		}
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return at.saveGridCycleWait(&kernel.GridContext{Symbol: gridConfig.Symbol}, at.marketReferenceSelection(), "wall_timeout", err)
-		}
-		return fmt.Errorf("failed to build grid context: %w", err)
 	}
 
-	// The same ticket-11 snapshot/summary builder is used for the prompt, the
-	// read-only market-reference tool and the actual-input audit.
-	selection := at.marketReferenceSelection()
-	var snapshot *kernel.MarketReferenceSnapshot
-	var summary *kernel.MarketReferenceSummary
-	if len(selection) > 0 {
-		snapshot = at.collectMarketReferenceSnapshot(cycleCtx, selection)
-	}
-	if cycleCtx.Err() == nil {
-		summary = kernel.BuildMarketReferenceSummary(
-			snapshot, selection, kernel.GridRelevance(gridConfig.Symbol),
-			kernel.MarketReferenceSummaryTokenBudget, kernel.Language(lang),
+	if request == nil {
+		var err error
+		gridCtx, err = at.buildGridContextBefore(cycleCtx)
+		if err != nil {
+			if !at.gridRunning() {
+				logger.Infof("[Grid] Trader stopped during grid preparation, aborting grid cycle")
+				return nil
+			}
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return at.saveGridCycleWait(&kernel.GridContext{Symbol: gridConfig.Symbol}, at.marketReferenceSelection(), "wall_timeout", err)
+			}
+			return fmt.Errorf("failed to build grid context: %w", err)
+		}
+
+		// The same ticket-11 snapshot/summary builder is used for the prompt, the
+		// read-only market-reference tool and the actual-input audit.
+		selection = at.marketReferenceSelection()
+		var snapshot *kernel.MarketReferenceSnapshot
+		var summary *kernel.MarketReferenceSummary
+		if len(selection) > 0 {
+			snapshot = at.collectMarketReferenceSnapshot(cycleCtx, selection)
+		}
+		if cycleCtx.Err() == nil {
+			summary = kernel.BuildMarketReferenceSummary(
+				snapshot, selection, kernel.GridRelevance(gridConfig.Symbol),
+				kernel.MarketReferenceSummaryTokenBudget, kernel.Language(lang),
+			)
+		}
+		gridCtx.MarketReferenceSnapshot = snapshot
+		gridCtx.MarketReference = summary
+		if cycleCtx.Err() != nil {
+			if !at.gridRunning() {
+				logger.Infof("[Grid] Trader stopped during market-reference collection, aborting grid cycle")
+				return nil
+			}
+			return at.saveGridCycleWait(gridCtx, selection, "wall_timeout", cycleCtx.Err())
+		}
+
+		evidence := kernel.NewGridMarketEvidence(snapshot, summary)
+		evidenceJSON, err := json.Marshal(evidence)
+		if err != nil {
+			return fmt.Errorf("marshal grid evidence: %w", err)
+		}
+		objectDigest, err := at.gridObjectDigest()
+		if err != nil {
+			return err
+		}
+		request, err = kernel.BuildGridHarnessRequest(
+			gridCtx, at.currentAIClient(), gridConfig, lang,
+			kernel.DefaultHarnessBudget(), deadline,
 		)
-	}
-	gridCtx.MarketReferenceSnapshot = snapshot
-	gridCtx.MarketReference = summary
-	if cycleCtx.Err() != nil {
-		if !at.gridRunning() {
-			logger.Infof("[Grid] Trader stopped during market-reference collection, aborting grid cycle")
-			return nil
+		if err != nil {
+			decision := &kernel.FullDecision{
+				MarketReference: gridCtx.MarketReference.Audit(),
+				HarnessSummary: &store.HarnessRunSummary{
+					DecisionKind: "wait", BudgetStopReason: "prompt_budget",
+				},
+				Rejected: []kernel.RejectedDecision{{
+					Index: 0, Action: "wait", Reason: err.Error(),
+				}},
+			}
+			at.saveGridDecisionRecord(gridCtx, decision, err)
+			return err
 		}
-		return at.saveGridCycleWait(gridCtx, selection, "wall_timeout", cycleCtx.Err())
-	}
-
-	evidence := kernel.NewGridMarketEvidence(snapshot, summary)
-	evidenceJSON, err := json.Marshal(evidence)
-	if err != nil {
-		return fmt.Errorf("marshal grid evidence: %w", err)
-	}
-	objectDigest, err := at.gridObjectDigest()
-	if err != nil {
-		return err
-	}
-	request, err := kernel.BuildGridHarnessRequest(
-		gridCtx, at.currentAIClient(), gridConfig, lang,
-		kernel.DefaultHarnessBudget(), deadline,
-	)
-	if err != nil {
-		decision := &kernel.FullDecision{
-			MarketReference: gridCtx.MarketReference.Audit(),
-			HarnessSummary: &store.HarnessRunSummary{
-				DecisionKind: "wait", BudgetStopReason: "prompt_budget",
-			},
-			Rejected: []kernel.RejectedDecision{{
-				Index: 0, Action: "wait", Reason: err.Error(),
-			}},
+		state = &gridCycleState{
+			taskID: taskID, cycle: at.cycleNumber + 1, deadline: deadline, budget: request.Budget,
+			modelRevision: at.ModelRevision(), objectDigest: objectDigest,
+			evidenceJSON:        evidenceJSON,
+			promptInputTokens:   request.PromptInputTokens,
+			promptOutputBudget:  request.PromptOutputBudget,
+			promptContextWindow: request.PromptContextWindow,
 		}
-		at.saveGridDecisionRecord(gridCtx, decision, err)
-		return err
-	}
-	state := &gridCycleState{
-		taskID: harness.GridTaskID(at.id, at.RunBatchID(), at.cycleNumber+1),
-		cycle:  at.cycleNumber + 1, deadline: deadline, budget: request.Budget,
-		modelRevision: at.ModelRevision(), objectDigest: objectDigest,
-		evidenceJSON:        evidenceJSON,
-		promptInputTokens:   request.PromptInputTokens,
-		promptOutputBudget:  request.PromptOutputBudget,
-		promptContextWindow: request.PromptContextWindow,
 	}
 	if at.harnessClient == nil {
 		err := fmt.Errorf("grid harness client is not configured")

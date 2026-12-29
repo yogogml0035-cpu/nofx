@@ -13,6 +13,7 @@ import (
 
 	"nofx/harness"
 	"nofx/kernel"
+	"nofx/mcp"
 	"nofx/store"
 )
 
@@ -273,4 +274,108 @@ func TestRunGridCycleSerializesConcurrentSameTraderCycles(t *testing.T) {
 	require.Len(t, fake.submits, 2)
 	assert.Equal(t, harness.GridTaskID("grid-1", 7, 1), fake.submits[0].TaskID)
 	assert.Equal(t, harness.GridTaskID("grid-1", 7, 2), fake.submits[1].TaskID)
+}
+
+func TestRunGridCycleRecoversExistingTaskWithoutSubmittingAgain(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+
+	objectDigest, err := at.gridObjectDigest()
+	require.NoError(t, err)
+	evidence, err := json.Marshal(kernel.NewGridMarketEvidence(nil, nil))
+	require.NoError(t, err)
+	input := harness.GridTaskInput{
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage("grid system"), mcp.NewUserMessage("grid user"),
+		},
+		ToolChoice: "auto", TraderID: "grid-1",
+		CycleKey: "grid:grid-1:run:7:cycle:1",
+		RunID:    7, CycleNumber: 1, ModelRevision: at.ModelRevision(),
+		PromptInputTokens: 1, PromptOutputBudget: 1000,
+		ObjectDigest: objectDigest, Evidence: evidence,
+	}
+	digest, err := harness.GridTaskDigest(input)
+	require.NoError(t, err)
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	deadline := now.Add(time.Minute)
+	task := harness.Task{
+		ID: input.CycleKey, Attempt: 1, Digest: digest, Role: harness.RoleGrid,
+		Input: raw, Budget: harness.RoleGridBudget(), Deadline: deadline,
+		Status: harness.TaskCompleted, TerminalState: harness.TaskCompleted,
+		TerminalCommitted: now, RoundsUsed: 1, TokensUsed: 10,
+		ConnectionID: "conn-original", UpstreamAccepts: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	fake.mu.Lock()
+	fake.tasks[input.CycleKey] = task
+	fake.events[input.CycleKey] = []harness.Event{
+		{Seq: 1, Type: "usage", Payload: json.RawMessage(`{"total_tokens":10}`)},
+		{Seq: 2, Type: harness.EventTerminal, Payload: json.RawMessage(
+			`{"state":"completed","content":"[{\"symbol\":\"DOGEUSDT\",\"action\":\"resume_grid\"}]"}`,
+		)},
+	}
+	fake.mu.Unlock()
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Empty(t, fake.submits, "recovery reads the original task and never submits a second paid cycle")
+	require.Len(t, stub.placeRequests, 1, "only the proven safe next program step runs once")
+	records, err := at.store.Decision().GetLatestRecords(at.id, 5)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.NotNil(t, records[0].HarnessSummary)
+	assert.Equal(t, "conn-original", records[0].HarnessSummary.ConnectionID)
+	assert.Equal(t, 1, records[0].HarnessSummary.UpstreamAccepts)
+}
+
+func TestRunGridCycleRecoveryReusesExistingTaskWithoutRecollecting(t *testing.T) {
+	isolateGridCycle(t)
+	stub := newGridExecutionStub(t)
+	at, _ := newGridExecutionTestTrader(t, stub)
+	fake := newFakeGridHarnessSubmitter()
+	at.harnessClient = fake
+	collectionCalls := 0
+	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
+		collectionCalls++
+		return &kernel.GridContext{Symbol: at.config.StrategyConfig.GridConfig.Symbol}, nil
+	}
+
+	objectDigest, err := at.gridObjectDigest()
+	require.NoError(t, err)
+	evidence, err := json.Marshal(kernel.NewGridMarketEvidence(nil, nil))
+	require.NoError(t, err)
+	input := harness.GridTaskInput{
+		Messages: []mcp.Message{
+			mcp.NewSystemMessage("grid system"), mcp.NewUserMessage("grid user"),
+		},
+		ToolChoice: "auto", TraderID: "grid-1",
+		CycleKey: "grid:grid-1:run:7:cycle:1",
+		RunID:    7, CycleNumber: 1, ModelRevision: at.ModelRevision(),
+		PromptInputTokens: 1, PromptOutputBudget: 1000,
+		ObjectDigest: objectDigest, Evidence: evidence,
+	}
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	fake.mu.Lock()
+	fake.tasks[input.CycleKey] = harness.Task{
+		ID: input.CycleKey, Attempt: 1, Role: harness.RoleGrid,
+		Input: raw, Budget: harness.RoleGridBudget(), Deadline: now.Add(time.Minute),
+		Status: harness.TaskCompleted, TerminalState: harness.TaskCompleted,
+		TerminalCommitted: now, ConnectionID: "conn-original", UpstreamAccepts: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	fake.events[input.CycleKey] = []harness.Event{{
+		Seq: 1, Type: harness.EventTerminal,
+		Payload: json.RawMessage(`{"state":"completed","content":"[{\"symbol\":\"DOGEUSDT\",\"action\":\"wait\"}]"}`),
+	}}
+	fake.mu.Unlock()
+
+	require.NoError(t, at.RunGridCycle())
+	assert.Zero(t, collectionCalls, "recovery must reuse the original task evidence instead of collecting a new round")
+	assert.Empty(t, fake.submits)
 }
