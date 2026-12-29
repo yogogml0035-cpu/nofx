@@ -662,7 +662,8 @@ func TestDeleteTraderRefusesRunningEmptyTrader(t *testing.T) {
 	require.Equal(t, http.StatusOK, startTraderAs(t, env.s, authorityAPIUser, "trader-delr").Code)
 	waitAPIRunning(t, env.s, "trader-delr")
 	t.Cleanup(func() { env.s.traderManager.RemoveTrader("trader-delr") })
-	require.NoError(t, env.s.store.GormDB().Create(&store.EquitySnapshot{TraderID: "trader-delr", Timestamp: time.Now(), TotalEquity: 7}).Error)
+	sentinel := store.EquitySnapshot{TraderID: "trader-delr", Timestamp: time.Now(), TotalEquity: 7}
+	require.NoError(t, env.s.store.GormDB().Create(&sentinel).Error)
 
 	w := callHandlerAs(t, env.s.handleDeleteTrader, authorityAPIUser, http.MethodDelete,
 		"/api/traders/trader-delr", "", gin.Params{{Key: "id", Value: "trader-delr"}})
@@ -670,9 +671,10 @@ func TestDeleteTraderRefusesRunningEmptyTrader(t *testing.T) {
 	payload := decodeStopBody(t, w)
 	assert.Equal(t, "RESPONSIBILITY_PENDING", payload["code"])
 	assert.Contains(t, fmt.Sprint(payload["blocking"]), "active run")
-	var snaps int64
-	require.NoError(t, env.s.store.GormDB().Model(&store.EquitySnapshot{}).Where("trader_id = ?", "trader-delr").Count(&snaps).Error)
-	assert.Equal(t, int64(1), snaps)
+	// Startup cycle may write additional snapshots concurrently; verify the seeded row survives intact.
+	var kept store.EquitySnapshot
+	require.NoError(t, env.s.store.GormDB().Where("id = ? AND trader_id = ?", sentinel.ID, "trader-delr").First(&kept).Error)
+	assert.InDelta(t, 7.0, kept.TotalEquity, 1e-9)
 	_, err := env.s.store.Trader().GetByID("trader-delr")
 	require.NoError(t, err)
 }

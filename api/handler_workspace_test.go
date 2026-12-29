@@ -127,12 +127,19 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 
 	now := time.Now().UTC().Truncate(time.Second)
 
+	snapA, err := srv.store.Strategy().Adopt("user-a", "strat-user-a")
+	require.NoError(t, err)
+	snapB, err := srv.store.Strategy().Adopt("user-b", "strat-user-b")
+	require.NoError(t, err)
+
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "a-run", UserID: "user-a", Name: "Alpha Runner",
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
-		InitialBalance: 1000, ScanIntervalMinutes: 3, IsRunning: true, ShowInCompetition: false,
+		InitialBalance: 1000, ScanIntervalMinutes: 3, ShowInCompetition: false,
 		CreatedAt: now.Add(-2 * time.Hour),
 	}))
+	require.NoError(t, srv.store.Trader().MarkStartedAdopted("user-a", "a-run",
+		store.RunStrategyRef{ID: snapA.StrategyID, Version: snapA.Version}))
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "a-cold", UserID: "user-a", Name: "Cold Starter",
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
@@ -142,11 +149,12 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "b-secret", UserID: "user-b", Name: "User B Trader",
 		AIModelID: "model-user-b", ExchangeID: "ex-user-b", StrategyID: "strat-user-b",
-		InitialBalance: 5000, ScanIntervalMinutes: 3, IsRunning: true, ShowInCompetition: true,
+		InitialBalance: 5000, ScanIntervalMinutes: 3, ShowInCompetition: true,
 	}))
+	require.NoError(t, srv.store.Trader().MarkStartedAdopted("user-b", "b-secret",
+		store.RunStrategyRef{ID: snapB.StrategyID, Version: snapB.Version}))
 
-	require.NoError(t, srv.traderManager.LoadUserTradersFromStore(srv.store, "user-a"))
-	require.NoError(t, srv.traderManager.LoadUserTradersFromStore(srv.store, "user-b"))
+	// Skip LoadUserTradersFromStore: auto-restore probes live Gate REST with dummy keys and refuses running traders.
 
 	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
 		TraderID: "a-run", Timestamp: now, TotalEquity: 1120, Balance: 1050,

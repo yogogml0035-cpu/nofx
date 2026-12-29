@@ -236,12 +236,12 @@ base 8000 会被 effort floor 抬到 10K/12K/16K/24K/32K；**显式设置 `AI_MA
 8. **模型能力缩窗（A3-01）**：窗口/最大输出/effort 变更前，对每个运行中且绑定该模型的 trader 用同一
    渲染估算 + 最近一次真实运行时输入（覆盖持仓/订单）检查新窗口。默认 409
    `MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS`，列出受影响 trader/模型/窗口/估算，不写模型、不热更新；
-   `force=true` 先停止这些 trader（`is_running=false`、`last_stop_reason=model_capability_reduced`），
+   `force=true` 先停止这些 trader（`desired_state=stopped`、`runtime_status=restricted`、`last_stop_reason=model_capability_reduced`），
    再应用模型更新；停止为非阻塞 detach，运行时全量加载/热更新在后台执行（响应 `reload_pending`），
    legacy provider-slug 绑定也会加载为 stopped 实例。写模型失败时保持 stopped 并返回
    `stopped_traders`/warning，需手动启动。窗口放大或仍可容纳当前渲染值时正常热更新。
 9. **停止状态持久化**：显式停止、禁用/删除模型导致移除、auto-start 被门禁拦截、运行错误都会写入
-   `is_running=false`、`last_stopped_at`、`last_stop_reason`；重新启用模型会重新加载 trader 但保持 stopped，
+   `desired_state=stopped`、`runtime_status`（手动/Agent 停止为 `stopped`，token 门禁/模型缩窗为 `restricted`，其余为 `failed`）、`last_stopped_at`、`last_stop_reason`；重新启用模型会重新加载 trader 但保持 stopped，
    需要用户手动启动。列表不再出现“DB 显示运行中但内存无实例”。`MarkStarted` 在成功启动时清空
    `last_stopped_at/last_stop_reason`；`MarkStopped` 只改写运行中的 trader，不覆盖已停止 trader 的原因（B3-4）。
    手动启动 `Run()` 失败会持久化 `runtime_error`，不再残留 running（A3-06）。
