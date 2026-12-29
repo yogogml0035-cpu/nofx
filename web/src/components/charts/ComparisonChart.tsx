@@ -44,15 +44,23 @@ interface ComparisonChartProps {
   userId?: string
 }
 
+interface SegmentPoint {
+  ts: number
+  timestamp: string
+  value: number
+}
+
 interface ChartLine {
   key: string
   traderId: string
   traderName: string
   color: string
   accountLabel?: string
+  points: SegmentPoint[]
 }
 
 type ChartRow = {
+  ts: number
   timestamp: string
   time: string
 } & Record<string, string | number | undefined>
@@ -82,7 +90,7 @@ function formatRangeTimestamp(timestamp: string): string {
   const d = String(date.getUTCDate()).padStart(2, '0')
   const hh = String(date.getUTCHours()).padStart(2, '0')
   const mm = String(date.getUTCMinutes()).padStart(2, '0')
-  return `${y}/${m}/${d} ${hh}:${mm} UTC`
+  return `${y}/${m}/${d}\u00A0${hh}:${mm}\u00A0UTC`
 }
 
 function formatUsdt(raw: string | null | undefined, unknownLabel: string) {
@@ -319,88 +327,114 @@ export function ComparisonChart({
     setHiddenTraderIds(new Set(plottableTraderIds))
   }
 
-  const { chartData, chartLines, allPointCount, actualStart, actualEnd } =
-    useMemo(() => {
-      const rows = new Map<string, ChartRow>()
-      const lines: ChartLine[] = []
-      let totalPoints = 0
-      let minMs = Infinity
-      let maxMs = -Infinity
-      let minIso: string | null = null
-      let maxIso: string | null = null
+  const {
+    chartData,
+    rowsByTs,
+    chartLines,
+    allPointCount,
+    actualStart,
+    actualEnd,
+    xDomain,
+  } = useMemo(() => {
+    const rows = new Map<string, ChartRow>()
+    const byTs = new Map<number, ChartRow>()
+    const lines: ChartLine[] = []
+    let totalPoints = 0
+    let minMs = Infinity
+    let maxMs = -Infinity
+    let minIso: string | null = null
+    let maxIso: string | null = null
+    let visibleMinTs = Infinity
+    let visibleMaxTs = -Infinity
 
-      for (const trader of traders) {
-        const series = seriesById.get(trader.trader_id)
-        if (!series) continue
-        if (series.start) {
-          const ms = Date.parse(series.start)
-          if (Number.isFinite(ms) && ms < minMs) {
+    for (const trader of traders) {
+      const series = seriesById.get(trader.trader_id)
+      if (!series) continue
+      if (series.start) {
+        const ms = Date.parse(series.start)
+        if (Number.isFinite(ms) && ms < minMs) {
+          minMs = ms
+          minIso = series.start
+        }
+      }
+      if (series.end) {
+        const ms = Date.parse(series.end)
+        if (Number.isFinite(ms) && ms > maxMs) {
+          maxMs = ms
+          maxIso = series.end
+        }
+      }
+      const isHidden = hiddenTraderIds.has(trader.trader_id)
+      const traderColor = getTraderColor(traders, trader.trader_id)
+      series.segments.forEach((segment, segmentIndex) => {
+        totalPoints += segment.points.length
+        if (isHidden) return
+        const dataKey = `${trader.trader_id}__segment_${segmentIndex}`
+        const accountLabel = segment.exchange_name
+          ? segment.shared_account
+            ? `${segment.exchange_name} (${t('workspace.chart.sharedAccount', language)})`
+            : segment.exchange_name
+          : segment.account_key || undefined
+        const linePoints: SegmentPoint[] = []
+        segment.points.forEach((point) => {
+          const date = new Date(point.timestamp)
+          const val = Number(point.net)
+          if (Number.isNaN(date.getTime()) || !Number.isFinite(val)) return
+          const ms = date.getTime()
+          if (ms < minMs) {
             minMs = ms
-            minIso = series.start
+            minIso = date.toISOString()
           }
-        }
-        if (series.end) {
-          const ms = Date.parse(series.end)
-          if (Number.isFinite(ms) && ms > maxMs) {
+          if (ms > maxMs) {
             maxMs = ms
-            maxIso = series.end
+            maxIso = date.toISOString()
           }
-        }
-        const isHidden = hiddenTraderIds.has(trader.trader_id)
-        const traderColor = getTraderColor(traders, trader.trader_id)
-        series.segments.forEach((segment, segmentIndex) => {
-          totalPoints += segment.points.length
-          if (isHidden) return
-          const dataKey = `${trader.trader_id}__segment_${segmentIndex}`
-          const accountLabel = segment.exchange_name
-            ? segment.shared_account
-              ? `${segment.exchange_name} (${t('workspace.chart.sharedAccount', language)})`
-              : segment.exchange_name
-            : segment.account_key || undefined
-          lines.push({
-            key: dataKey,
-            traderId: trader.trader_id,
-            traderName: trader.trader_name,
-            color: traderColor,
-            accountLabel,
-          })
-          segment.points.forEach((point) => {
-            const date = new Date(point.timestamp)
-            const val = Number(point.net)
-            if (Number.isNaN(date.getTime()) || !Number.isFinite(val)) return
-            const ms = date.getTime()
-            if (ms < minMs) {
-              minMs = ms
-              minIso = date.toISOString()
+          if (ms < visibleMinTs) visibleMinTs = ms
+          if (ms > visibleMaxTs) visibleMaxTs = ms
+          const timestamp = date.toISOString()
+          linePoints.push({ ts: ms, timestamp, value: val })
+          let row = rows.get(timestamp)
+          if (!row) {
+            row = {
+              ts: ms,
+              timestamp,
+              time: formatChartTime(timestamp, selectedHours),
             }
-            if (ms > maxMs) {
-              maxMs = ms
-              maxIso = date.toISOString()
-            }
-            const timestamp = date.toISOString()
-            let row = rows.get(timestamp)
-            if (!row) {
-              row = {
-                timestamp,
-                time: formatChartTime(timestamp, selectedHours),
-              }
-              rows.set(timestamp, row)
-            }
-            row[dataKey] = val
-          })
+            rows.set(timestamp, row)
+            byTs.set(ms, row)
+          }
+          row[dataKey] = val
         })
-      }
+        linePoints.sort((a, b) => a.ts - b.ts)
+        lines.push({
+          key: dataKey,
+          traderId: trader.trader_id,
+          traderName: trader.trader_name,
+          color: traderColor,
+          accountLabel,
+          points: linePoints,
+        })
+      })
+    }
 
-      return {
-        chartData: Array.from(rows.values()).sort(
-          (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)
-        ),
-        chartLines: lines,
-        allPointCount: totalPoints,
-        actualStart: minIso,
-        actualEnd: maxIso,
-      }
-    }, [hiddenTraderIds, language, selectedHours, seriesById, traders])
+    const domain: [number, number] | ['auto', 'auto'] = !Number.isFinite(
+      visibleMinTs
+    )
+      ? ['auto', 'auto']
+      : visibleMinTs === visibleMaxTs
+        ? [visibleMinTs - 3600_000, visibleMaxTs + 3600_000]
+        : [visibleMinTs, visibleMaxTs]
+
+    return {
+      chartData: Array.from(rows.values()).sort((a, b) => a.ts - b.ts),
+      rowsByTs: byTs,
+      chartLines: lines,
+      allPointCount: totalPoints,
+      actualStart: minIso,
+      actualEnd: maxIso,
+      xDomain: domain,
+    }
+  }, [hiddenTraderIds, language, selectedHours, seriesById, traders])
 
   const yDomain = useMemo(
     () => computeYDomain(chartData, chartLines),
@@ -857,12 +891,17 @@ export function ComparisonChart({
                 vertical={false}
               />
               <XAxis
-                dataKey="time"
+                dataKey="ts"
+                type="number"
+                scale="time"
+                domain={xDomain}
                 stroke="rgba(25,36,52, 0.14)"
                 tick={{ fill: '#707e92', fontSize: 10 }}
                 tickLine={false}
                 axisLine={{ stroke: 'rgba(25,36,52, 0.14)' }}
-                interval="preserveStartEnd"
+                tickFormatter={(value: number) =>
+                  formatChartTime(new Date(value).toISOString(), selectedHours)
+                }
                 minTickGap={28}
               />
               <YAxis
@@ -877,9 +916,22 @@ export function ComparisonChart({
                 width={72}
               />
               <Tooltip
-                content={({ active, payload }) => {
-                  if (!active || !payload?.length) return null
-                  const row = payload[0].payload as ChartRow
+                content={({ active, payload, label }) => {
+                  if (!active) return null
+                  const rawTs =
+                    typeof label === 'number'
+                      ? label
+                      : Number(
+                          payload?.[0]?.payload?.ts ??
+                            Date.parse(
+                              String(payload?.[0]?.payload?.timestamp ?? '')
+                            )
+                        )
+                  if (!Number.isFinite(rawTs)) return null
+                  const row =
+                    rowsByTs.get(rawTs) ??
+                    (payload?.[0]?.payload as ChartRow | undefined)
+                  if (!row) return null
                   const present = chartLines.filter(
                     (line) => row[line.key] !== undefined
                   )
@@ -934,14 +986,18 @@ export function ComparisonChart({
                 strokeDasharray="8 4"
                 strokeWidth={1}
               />
+              {/* Pass each segment's own point array so another trader's
+                  unaligned timestamps never punch holes into a continuous line. */}
               {chartLines.map((line) => (
                 <Line
                   key={line.key}
+                  data={line.points}
                   type="monotone"
-                  dataKey={line.key}
+                  dataKey="value"
                   stroke={line.color}
                   strokeWidth={2}
-                  dot={chartData.length <= 3 ? { r: 3 } : false}
+                  isAnimationActive={false}
+                  dot={line.points.length <= 2 ? { r: 3 } : false}
                   activeDot={{ r: 5, stroke: '#f6f8fc', strokeWidth: 2 }}
                   name={line.traderName}
                   connectNulls={false}

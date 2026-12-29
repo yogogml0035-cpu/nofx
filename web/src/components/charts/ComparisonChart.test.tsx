@@ -111,6 +111,7 @@ vi.mock('recharts', () => ({
     stroke: string
     name: string
     connectNulls?: boolean
+    data?: Array<{ ts: number; timestamp: string; value: number }>
   }) => {
     h.lastLines.push({
       dataKey: props.dataKey,
@@ -121,10 +122,11 @@ vi.mock('recharts', () => ({
     return (
       <div
         data-testid="mock-chart-line"
-        data-key={props.dataKey}
+        data-key={props.name + ':' + (props.data?.length ?? 0)}
         data-name={props.name}
         data-stroke={props.stroke}
         data-connect-nulls={String(Boolean(props.connectNulls))}
+        data-point-count={String(props.data?.length ?? 0)}
       />
     )
   },
@@ -526,10 +528,16 @@ describe('ComparisonChart segments, extremes, return condition, cutoff sync, and
       21
     )
 
-    // Segment lines stay split with connectNulls=false
-    for (const line of screen.getAllByTestId('mock-chart-line')) {
+    // Segment lines stay split with connectNulls=false and each segment owns its own unpadded points array
+    const lines = screen.getAllByTestId('mock-chart-line')
+    for (const line of lines) {
       expect(line).toHaveAttribute('data-connect-nulls', 'false')
     }
+    expect(lines.map((l) => l.getAttribute('data-point-count'))).toEqual([
+      '3',
+      '2',
+      '2',
+    ])
 
     // Extremes & endpoints preserved verbatim
     const values = h.lastChartData.flatMap((row) =>
