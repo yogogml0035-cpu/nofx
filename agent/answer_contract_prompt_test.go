@@ -150,6 +150,101 @@ func TestAssistantAcceptRequestPairedWhyAndHowAssembly(t *testing.T) {
 	assert.Equal(t, int32(0), upstreamCalls.Load(), "prompt assembly and card context must make zero model HTTP calls")
 }
 
+func TestAssistantAcceptRequestRecentProposalHeaderHonorsS4WhyRules(t *testing.T) {
+	env := newProposalTestEnv(t)
+	st := env.store
+	ag := env.agent
+	ctx := context.Background()
+
+	channel := store.AgentTaskChannelWeb
+	gen, err := st.AgentTask().CurrentGeneration(ctx, "user-a", channel)
+	require.NoError(t, err)
+
+	now := time.Now().UTC().UnixMilli()
+	occupancyReason := "Gate 主账户当时由「长线」使用，同一账户同时只能运行一名交易员。"
+	failedResultRaw, err := json.Marshal(map[string]any{
+		"operation_id": "", "stage": "failed", "processed_at": now,
+		"payload": map[string]any{"error": occupancyReason, "error_user_safe": true, "error_code": "ACCOUNT_BUSY"},
+	})
+	require.NoError(t, err)
+	confirmedResultRaw, err := json.Marshal(map[string]any{
+		"operation_id": "op_long_s4", "stage": "running", "processed_at": now,
+		"payload": map[string]any{"object_id": "trader-long-s4"},
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
+		ID: "prop_s4_long", UserID: "user-a", Channel: channel, SessionGeneration: gen,
+		ObjectType: "trader", ObjectID: "trader-long-s4", ActionKind: ProposalActionTraderStart,
+		Title: "确认启动交易员「长线」", Status: store.ProposalStatusConfirmed,
+		Result: string(confirmedResultRaw), ExpiresAt: now + 300000, CreatedAt: now - 5000, UpdatedAt: now - 5000,
+	}))
+	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
+		ID: "prop_s4_short", UserID: "user-a", Channel: channel, SessionGeneration: gen,
+		ObjectType: "trader", ObjectID: "trader-short-s4", ActionKind: ProposalActionTraderStart,
+		Title: "确认启动交易员「短线」", Status: store.ProposalStatusFailed,
+		Result: string(failedResultRaw), ExpiresAt: now + 300000, CreatedAt: now - 3000, UpdatedAt: now - 3000,
+	}))
+
+	for _, tc := range []struct {
+		name     string
+		lang     string
+		question string
+		ruleWant string
+	}{
+		{"zh why", "zh", "为什么启动失败", "默认不主动附带建议"},
+		{"en why", "en", "why did startup fail", "without unsolicited suggestions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputJSON, err := json.Marshal(agentTaskInput{
+				Message: tc.question, Lang: tc.lang, ModelID: "model-user-a", ReasoningEffort: "max",
+			})
+			require.NoError(t, err)
+			req, err := ag.BuildAssistantAcceptRequest(store.AgentTask{
+				ID: "task-s4-" + tc.lang, UserID: "user-a", Channel: channel, SessionGeneration: gen,
+				RequestDigest: "digest-s4-" + tc.lang, ModelID: "model-user-a", ReasoningEffort: "max",
+				InputJSON: string(inputJSON), DeadlineAt: time.Now().Add(5 * time.Minute),
+			})
+			require.NoError(t, err)
+			var input harness.AssistantTaskInput
+			require.NoError(t, json.Unmarshal(req.Input, &input))
+
+			var sys strings.Builder
+			proposalBlock := ""
+			for _, m := range input.Messages {
+				if m.Role != "system" {
+					continue
+				}
+				sys.WriteString(m.Content)
+				sys.WriteByte('\n')
+				if strings.Contains(m.Content, "本会话确认卡真实状态") ||
+					strings.Contains(m.Content, "Recent action proposal results") {
+					proposalBlock = m.Content
+				}
+			}
+			require.NotEmpty(t, proposalBlock, "recent proposal block must be injected")
+			sysText := sys.String()
+
+			for _, target := range []string{proposalBlock, sysText} {
+				lower := strings.ToLower(target)
+				assert.NotContains(t, lower, "建议先停止占用方", "header must not instruct stopping the occupant on S4 why-questions")
+				assert.NotContains(t, lower, "suggest stopping the occupant", "en header must not suggest stopping the occupant")
+				assert.NotContains(t, lower, "suggest stopping", "header must not suggest stopping another trader")
+				assert.NotContains(t, sysText, "建议先停止", "header must not advise stopping on why-questions")
+			}
+
+			assert.Contains(t, sysText, "确认启动交易员「长线」")
+			assert.Contains(t, sysText, "确认启动交易员「短线」")
+			assert.Contains(t, sysText, "- [confirmed]")
+			assert.Contains(t, sysText, "- [failed]")
+			assert.Contains(t, sysText, occupancyReason)
+			assert.Contains(t, sysText, tc.ruleWant)
+			assert.False(t, harness.ScanCredentials(sysText).Detected, "system context must pass ScanCredentials")
+			assert.False(t, harness.ScanCredentials(string(req.Input)).Detected, "full Accept input must pass ScanCredentials")
+		})
+	}
+}
+
 func TestBackendLogsToolPromptTargetResolutionContract(t *testing.T) {
 	env := newProposalTestEnv(t)
 	bullet := func(t *testing.T, prompt string) string {

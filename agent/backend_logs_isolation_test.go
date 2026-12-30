@@ -211,6 +211,162 @@ func TestToolGetBackendLogsStructuredOwnershipAndSanitizedSummaries(t *testing.T
 	})
 }
 
+func TestToolGetBackendLogsStripsUpstreamBodiesAndPreservesLocalReasons(t *testing.T) {
+	st := newWorkspaceTestStore(t)
+	seedWorkspaceUsersAndResources(t, st)
+
+	tmpDir := t.TempDir()
+	dataDir := filepath.Join(tmpDir, "data")
+	require.NoError(t, os.MkdirAll(dataDir, 0o755))
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(tmpDir))
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	type logCase struct {
+		name    string
+		line    string
+		forbid  []string
+		present []string
+	}
+	cases := []logCase{
+		{
+			name:    "code key before error json in gateway error",
+			line:    `01-02 10:00:01 [ERRO] [trader_id=trader-a1] gateway error: {"code":400,"error":{"message":"SENT_F01_FIRST_KEY"}} failed after model call`,
+			forbid:  []string{"SENT_F01_FIRST_KEY"},
+			present: []string{"gateway error", "failed after model call"},
+		},
+		{
+			name:    "space after opening brace json",
+			line:    `01-02 10:00:02 [ERRO] [trader_id=trader-a1] spaced upstream: { "error": {"message":"SENT_F01_SPACE_BRACE"}} trailing local context`,
+			forbid:  []string{"SENT_F01_SPACE_BRACE"},
+			present: []string{"trailing local context"},
+		},
+		{
+			name:    "legacy Anthropic API error type em-dash message",
+			line:    `01-02 10:00:03 [ERRO] [trader_id=trader-a1] AI decision failed: Anthropic API error: invalid_request_error — SENT_F01_OLD_CLAUDE`,
+			forbid:  []string{"SENT_F01_OLD_CLAUDE"},
+			present: []string{"AI decision failed:", "Anthropic API error"},
+		},
+		{
+			name:    "legacy Responses API error raw message",
+			line:    `01-02 10:00:04 [ERRO] [trader_id=trader-a1] model call failed: Responses API error: SENT_F01_OLD_RESPONSES`,
+			forbid:  []string{"SENT_F01_OLD_RESPONSES"},
+			present: []string{"model call failed:", "Responses API error"},
+		},
+		{
+			name:    "outermost nested json removes inner error residue",
+			line:    `01-02 10:00:05 [ERRO] [trader_id=trader-a1] upstream rejected: {"code":400,"error":{"message":"SENT_F01_OUTER","nested":{"deep":"SENT_F01_INNER"}}} local budget note`,
+			forbid:  []string{"SENT_F01_OUTER", "SENT_F01_INNER"},
+			present: []string{"local budget note"},
+		},
+		{
+			name:    "spaces around keys and colons with suffix text",
+			line:    `01-02 10:00:06 [ERRO] [trader_id=trader-a1] provider failed: {  "message" : "SENT_F01_SPACED_KEYS" , "type" : "invalid_request_error" }  suffix business context`,
+			forbid:  []string{"SENT_F01_SPACED_KEYS"},
+			present: []string{"provider failed:", "suffix business context"},
+		},
+		{
+			name:    "status prefix before spaced json still maps safe code",
+			line:    `01-02 10:00:07 [ERRO] [trader_id=trader-a1] AI API call failed: API returned error (status 400): { "code" : 400, "error" : { "param" : "max_tokens", "message" : "SENT_F01_STATUS_JSON" } } cycle-9 context`,
+			forbid:  []string{"SENT_F01_STATUS_JSON"},
+			present: []string{"MODEL_REQUEST_REJECTED", "cycle-9 context"},
+		},
+		{
+			name:    "OpenAI protocol API error textual message",
+			line:    `01-02 10:00:08 [ERRO] [trader_id=trader-a1] call failed: OpenAI Chat Completions API error: unsupported_value — SENT_F01_OPENAI_TEXT`,
+			forbid:  []string{"SENT_F01_OPENAI_TEXT"},
+			present: []string{"call failed:"},
+		},
+		{
+			name:    "gateway error non-json raw message",
+			line:    `01-02 10:00:09 [ERRO] [trader_id=trader-a1] upstream call failed: gateway error: Bad Gateway from proxy SENT_F01_GATEWAY_TEXT`,
+			forbid:  []string{"SENT_F01_GATEWAY_TEXT"},
+			present: []string{"upstream call failed:", "gateway error"},
+		},
+		{
+			name:    "legacy Anthropic stream error type colon message",
+			line:    `01-02 10:00:10 [ERRO] [trader_id=trader-a1] stream failed: Anthropic stream error: invalid_request_error: SENT_F01_ANTH_STREAM`,
+			forbid:  []string{"SENT_F01_ANTH_STREAM"},
+			present: []string{"Anthropic stream error"},
+		},
+		{
+			name:    "legacy Responses API request failed",
+			line:    `01-02 10:00:11 [ERRO] [trader_id=trader-a1] request failed: Responses API request failed: SENT_F01_RESP_REQ_FAIL`,
+			forbid:  []string{"SENT_F01_RESP_REQ_FAIL"},
+			present: []string{"Responses API request failed"},
+		},
+		{
+			name:    "legacy Responses API stream error",
+			line:    `01-02 10:00:12 [ERRO] [trader_id=trader-a1] stream failed: Responses API stream error: server_error: SENT_F01_RESP_STREAM`,
+			forbid:  []string{"SENT_F01_RESP_STREAM"},
+			present: []string{"Responses API stream error"},
+		},
+		{
+			name:    "API error status non-returned format",
+			line:    `01-02 10:00:13 [ERRO] [trader_id=trader-a1] call failed: API error (status 429): {"error":{"message":"SENT_F01_API_ERR_STATUS"}}`,
+			forbid:  []string{"SENT_F01_API_ERR_STATUS"},
+			present: []string{"MODEL_RATE_LIMITED"},
+		},
+		{
+			name:    "legacy failed to parse Anthropic response raw html body tail",
+			line:    `01-02 10:00:14 [ERRO] [trader_id=trader-a1] parse failed: failed to parse Anthropic response: invalid character '<' — body: <html>SENT_F01_PARSE_BODY_HTML</html>`,
+			forbid:  []string{"SENT_F01_PARSE_BODY_HTML"},
+			present: []string{"parse failed:"},
+		},
+	}
+
+	lines := make([]string, 0, len(cases))
+	for _, tc := range cases {
+		lines = append(lines, tc.line)
+	}
+	positiveLines := []string{
+		`01-02 10:01:01 [ERRO] [trader_id=trader-a1] order placement failed: insufficient margin balance for BTCUSDT`,
+		`01-02 10:01:02 [ERRO] [trader_id=trader-a1] trader start aborted: user stop requested by owner`,
+		`01-02 10:01:03 [ERRO] [trader_id=trader-a1] exchange rejected: Bybit API error: insufficient margin balance (code 110007)`,
+	}
+	lines = append(lines, positiveLines...)
+	logPath := filepath.Join(dataDir, "nofx_20261230.log")
+	require.NoError(t, os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+
+	a := New(nil, st, DefaultConfig(), slog.Default())
+	raw := a.handleToolCall(context.Background(), "user-a", 1, "zh",
+		toolCall("log-f01-residual", "get_backend_logs", `{"trader_id":"trader-a1","limit":50}`))
+	require.True(t, json.Valid([]byte(raw)), raw)
+	var resp struct {
+		OwnershipVerified *bool    `json:"ownership_verified"`
+		Unverifiable      *bool    `json:"unverifiable"`
+		Entries           []string `json:"entries"`
+		Count             int      `json:"count"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &resp), raw)
+	require.NotNil(t, resp.OwnershipVerified)
+	require.NotNil(t, resp.Unverifiable)
+	assert.True(t, *resp.OwnershipVerified, raw)
+	assert.False(t, *resp.Unverifiable, raw)
+	require.Equal(t, len(lines), resp.Count, raw)
+
+	entriesText := strings.Join(resp.Entries, "\n")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, bad := range tc.forbid {
+				assert.NotContains(t, entriesText, bad, "upstream raw body leaked into entries for %s", tc.name)
+				assert.NotContains(t, raw, bad, "upstream raw body leaked into tool JSON for %s", tc.name)
+			}
+			for _, want := range tc.present {
+				assert.Contains(t, entriesText, want, "safe label or local context lost for %s", tc.name)
+			}
+		})
+	}
+	for _, want := range []string{
+		"order placement failed: insufficient margin balance for BTCUSDT",
+		"trader start aborted: user stop requested by owner",
+		"Bybit API error: insufficient margin balance (code 110007)",
+	} {
+		assert.Contains(t, entriesText, want, "ordinary non-upstream business failure text must be preserved")
+	}
+}
+
 func TestToolGetBackendLogsTargetResolutionOrder(t *testing.T) {
 	st := newWorkspaceTestStore(t)
 	seedWorkspaceUsersAndResources(t, st)
