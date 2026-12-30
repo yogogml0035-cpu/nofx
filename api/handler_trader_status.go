@@ -155,8 +155,9 @@ func (s *Server) handlePositionManagement(c *gin.Context) {
 			// AC-02: the period's handover mark is under the same bound as the
 			// start confirmation. A missing or stale mark leaves the position
 			// unattributed; the lift itself still takes effect.
-			if !strategyAllowsNewRisk(strategyConfig, lifecycle.Contract) || !hasSufficientStop(read) ||
-				!handoverMarkUsable(read.MarkPrice, read.MarkTime, time.Now().UTC().UnixMilli()) {
+			// An unowned row must go through /start handover before opening a takeover period.
+			if lifecycle.ManagerTraderID == "" || !strategyAllowsNewRisk(strategyConfig, lifecycle.Contract) ||
+				!hasSufficientStop(read) || !handoverMarkUsable(read.MarkPrice, read.MarkTime, time.Now().UTC().UnixMilli()) {
 				return nil
 			}
 			if open, err := txStore.OpenPeriodForTrader(traderID, lifecycle.Contract, lifecycle.Side); err != nil {
@@ -532,11 +533,9 @@ func quantitiesMatchForClose(requested, current float64) bool {
 var errCloseStateChanged = errors.New("close position state changed")
 
 // resolveCloseLifecycle returns the durable lifecycle the reviewed close
-// commits against. A position the trader never observed (a stopped trader that
-// never ran a cycle) may have no row yet; only when no open row exists for the
-// contract/side is a live read observed, and it must still produce the exact
-// requested lifecycle ID. A stored or already-open row must match the request
-// lifecycle ID, revision and quantity.
+// commits against. A stored or already-open row must match the requested ID.
+// An unobserved position is observed only when its deterministic start yields
+// the exact requested lifecycle ID, never a substituted open row.
 func (s *Server) resolveCloseLifecycle(req closePositionRequest, adapter trader.Trader) (*store.PositionLifecycle, error) {
 	lifecycle, err := s.store.PositionManagement().GetLifecycle(req.LifecycleID)
 	if err != nil {
@@ -555,13 +554,13 @@ func (s *Server) resolveCloseLifecycle(req closePositionRequest, adapter trader.
 	contract, side := canonical.Symbol(req.Symbol), canonical.Side(req.Side)
 	openLc, err := s.store.PositionManagement().OpenLifecycleByKey(req.AccountKey, contract, side)
 	if err != nil {
-		return nil, err
+		return nil, errCloseStateChanged
 	}
 	if openLc != nil {
-		if !closeLifecycleMatchesRequest(openLc, req) {
-			return nil, errCloseStateChanged
+		if closeLifecycleMatchesRequest(openLc, req) {
+			return openLc, nil
 		}
-		return openLc, nil
+		return nil, errCloseStateChanged
 	}
 
 	positions, err := adapter.GetPositions()
@@ -570,8 +569,9 @@ func (s *Server) resolveCloseLifecycle(req closePositionRequest, adapter trader.
 	}
 	records, err := s.store.Position().GetAllOpenPositions()
 	if err != nil {
-		return nil, fmt.Errorf("read open position records: %w", err)
+		return nil, errCloseStateChanged
 	}
+	rec := findOpenTraderPositionRecord(records, contract, side)
 	now := time.Now().UTC().UnixMilli()
 	for _, pos := range positions {
 		posSymbol, _ := pos["symbol"].(string)
@@ -586,30 +586,26 @@ func (s *Server) resolveCloseLifecycle(req closePositionRequest, adapter trader.
 		if quantity <= 0 || !quantitiesMatchForClose(req.Quantity, quantity) {
 			return nil, errCloseStateChanged
 		}
-		var startAt int64
-		for _, candidate := range records {
-			if candidate != nil && candidate.Status == store.PositionStatusOpen &&
-				canonical.Symbol(candidate.Symbol) == contract && canonical.Side(candidate.Side) == side {
-				if candidate.EntryTime > 0 {
-					startAt = candidate.EntryTime
-				}
-				break
-			}
-		}
-		if startAt > 0 && store.LifecycleID(req.AccountKey, contract, side, startAt) != req.LifecycleID {
-			return nil, errCloseStateChanged
-		}
 		entry := closePosNumber(pos["entryPrice"])
 		mark, markTime := handoverMarkOf(pos, now)
-		created, err := s.store.PositionManagement().ObservePosition(req.AccountKey, contract, side,
-			quantity, entry, mark, markTime, store.LifecycleOriginExternal, startAt, now)
-		if err != nil {
-			return nil, err
-		}
-		if !closeLifecycleMatchesRequest(created, req) {
+		startAt := unobservedPositionStartAt(recordEntryOf(rec), posOpenTimeMsOf(pos), entry)
+		expectedID := store.LifecycleID(req.AccountKey, contract, side, startAt)
+		if expectedID != req.LifecycleID {
 			return nil, errCloseStateChanged
 		}
-		return created, nil
+		created, obsErr := s.store.PositionManagement().ObservePosition(req.AccountKey, contract, side,
+			quantity, entry, mark, markTime, store.LifecycleOriginExternal, startAt, now)
+		if obsErr == nil {
+			if created != nil && closeLifecycleMatchesRequest(created, req) {
+				return created, nil
+			}
+			return nil, errCloseStateChanged
+		}
+		existing, getErr := s.store.PositionManagement().GetLifecycle(req.LifecycleID)
+		if getErr == nil && closeLifecycleMatchesRequest(existing, req) {
+			return existing, nil
+		}
+		return nil, errCloseStateChanged
 	}
 	return nil, errCloseStateChanged
 }

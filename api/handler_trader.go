@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -1473,6 +1474,7 @@ type handoverPositionRead struct {
 	EntryPrice    float64
 	MarkPrice     float64
 	MarkTime      int64
+	OpenTimeMs    int64
 	Protection    types.PositionProtection
 	ProtectionErr error
 	Pending       []types.OpenOrder
@@ -1504,6 +1506,7 @@ func readHandoverPositions(adapter trader.Trader, nowMs int64) ([]handoverPositi
 		read := handoverPositionRead{
 			Symbol: symbol, Side: side, Quantity: quantity,
 			EntryPrice: entryPrice, MarkPrice: markPrice, MarkTime: markTime,
+			OpenTimeMs: posOpenTimeMsOf(pos),
 		}
 		if manager, ok := adapter.(types.ProtectiveOrderManager); ok {
 			read.Protection, read.ProtectionErr = manager.PositionProtection(symbol, side)
@@ -1535,6 +1538,52 @@ func handoverMarkOf(pos map[string]interface{}, nowMs int64) (float64, int64) {
 		markTime = int64(value)
 	}
 	return markPrice, markTime
+}
+
+func posOpenTimeMsOf(pos map[string]interface{}) int64 {
+	var ms int64
+	switch v := pos["openTime"].(type) {
+	case int64:
+		ms = v
+	case float64:
+		ms = int64(v)
+	case int:
+		ms = int64(v)
+	}
+	if ms > 0 {
+		return ms
+	}
+	return 0
+}
+
+func recordEntryOf(record *store.TraderPosition) int64 {
+	if record == nil {
+		return 0
+	}
+	return record.EntryTime
+}
+
+func findOpenTraderPositionRecord(records []*store.TraderPosition, contract, side string) *store.TraderPosition {
+	for _, candidate := range records {
+		if candidate != nil && candidate.Status == store.PositionStatusOpen &&
+			canonical.Symbol(candidate.Symbol) == contract && canonical.Side(candidate.Side) == side {
+			return candidate
+		}
+	}
+	return nil
+}
+
+// unobservedPositionStartAt seeds the same lifecycle start for pure start-context
+// reads and close observation. The fallback stays within 1..10^12 ms so
+// observePosition never clamps it to the current clock.
+func unobservedPositionStartAt(recordEntryTimeMs, posOpenTimeMs int64, entryPrice float64) int64 {
+	if posOpenTimeMs > 0 {
+		return posOpenTimeMs
+	}
+	if recordEntryTimeMs > 0 {
+		return recordEntryTimeMs
+	}
+	return 1 + int64(math.Float64bits(entryPrice)%1_000_000_000_000)
 }
 
 // readHandoverMark returns the mark of one open position as read now, for a
@@ -1780,14 +1829,7 @@ func (s *Server) buildStartContext(userID, traderID string, fullCfg *store.Trade
 		side := canonical.Side(read.Side)
 		key := store.PositionLifecycleKey(contract, side)
 		lifecycle, hasLifecycle := lifecycleByKey[key]
-		var record *store.TraderPosition
-		for _, candidate := range records {
-			if candidate != nil && candidate.Status == store.PositionStatusOpen &&
-				canonical.Symbol(candidate.Symbol) == contract && canonical.Side(candidate.Side) == side {
-				record = candidate
-				break
-			}
-		}
+		record := findOpenTraderPositionRecord(records, contract, side)
 
 		position := startContextPosition{
 			Symbol: read.Symbol, Contract: contract, Side: side,
@@ -1819,29 +1861,11 @@ func (s *Server) buildStartContext(userID, traderID string, fullCfg *store.Trade
 				RemainingMs: restrictionRemainingMs(lifecycle.Restriction, lifecycle.RestrictionUntil, nowMs),
 			}
 		} else {
-			startAt := nowMs
-			if record != nil && record.EntryTime > 0 {
-				startAt = record.EntryTime
-			}
-			origin := position.Origin
-			if origin == "" {
-				origin = store.LifecycleOriginExternal
-			}
-			observed, err := s.store.PositionManagement().ObservePosition(
-				accountKey, contract, side, read.Quantity, read.EntryPrice, read.MarkPrice, read.MarkTime,
-				origin, startAt, nowMs,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("observe open position %s %s: %w", side, contract, err)
-			}
-			position.LifecycleID = observed.ID
-			position.Revision = observed.Revision
-			position.startAt = observed.StartAt
-			position.Restriction = startContextRestriction{
-				Type: observed.Restriction, Until: observed.RestrictionUntil,
-				Active:      restrictionActive(observed.Restriction, observed.RestrictionUntil, nowMs),
-				RemainingMs: restrictionRemainingMs(observed.Restriction, observed.RestrictionUntil, nowMs),
-			}
+			startAt := unobservedPositionStartAt(recordEntryOf(record), read.OpenTimeMs, read.EntryPrice)
+			position.startAt = startAt
+			position.LifecycleID = store.LifecycleID(accountKey, contract, side, startAt)
+			position.Revision = 1
+			position.Restriction = startContextRestriction{Type: store.LifecycleRestrictionNone}
 		}
 
 		position.PendingOrders = make([]startContextOrder, 0, len(read.Pending))
