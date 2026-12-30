@@ -235,6 +235,7 @@ func (a *Agent) ExecuteHarnessAssistantTool(ctx context.Context, req harness.Too
 		CanViewSensitiveSecrets: false,
 	})
 	callCtx = WithProposalChannel(callCtx, task.Channel)
+	callCtx = WithProposalTaskBinding(callCtx, task.ID, task.SessionGeneration)
 	if focus != nil {
 		callCtx = WithWorkspaceContext(callCtx, focus)
 	}

@@ -319,7 +319,23 @@ func (s *ExecutionIntentStore) Prepare(in *ExecutionIntent) (*ExecutionIntent, b
 	if err := normalizeIntent(in); err != nil {
 		return nil, false, err
 	}
-	existing, err := s.GetByAccountAction(in.AccountKey, in.ActionID)
+	return s.prepareWithDB(s.db, in)
+}
+
+// PrepareTx runs Prepare on the caller's open transaction so the intent and the
+// surrounding state transition commit or roll back together.
+func (s *ExecutionIntentStore) PrepareTx(tx *gorm.DB, in *ExecutionIntent) (*ExecutionIntent, bool, error) {
+	if tx == nil {
+		return nil, false, errors.New("PrepareTx requires a non-nil transaction")
+	}
+	if err := normalizeIntent(in); err != nil {
+		return nil, false, err
+	}
+	return s.prepareWithDB(tx, in)
+}
+
+func (s *ExecutionIntentStore) prepareWithDB(db *gorm.DB, in *ExecutionIntent) (*ExecutionIntent, bool, error) {
+	existing, err := getByAccountActionWithDB(db, in.AccountKey, in.ActionID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -329,8 +345,8 @@ func (s *ExecutionIntentStore) Prepare(in *ExecutionIntent) (*ExecutionIntent, b
 		}
 		return nil, false, fmt.Errorf("%w: action %s on account %s", ErrIntentConflict, in.ActionID, in.AccountKey)
 	}
-	if err := s.db.Create(in).Error; err != nil {
-		existing, getErr := s.GetByAccountAction(in.AccountKey, in.ActionID)
+	if err := db.Create(in).Error; err != nil {
+		existing, getErr := getByAccountActionWithDB(db, in.AccountKey, in.ActionID)
 		if getErr != nil {
 			return nil, false, err
 		}
@@ -363,8 +379,12 @@ func (s *ExecutionIntentStore) Get(id string) (*ExecutionIntent, error) {
 
 // GetByAccountAction reads the intent of one idempotency key.
 func (s *ExecutionIntentStore) GetByAccountAction(accountKey, actionID string) (*ExecutionIntent, error) {
+	return getByAccountActionWithDB(s.db, accountKey, actionID)
+}
+
+func getByAccountActionWithDB(db *gorm.DB, accountKey, actionID string) (*ExecutionIntent, error) {
 	var row ExecutionIntent
-	err := s.db.Where("account_key = ? AND action_id = ?", strings.TrimSpace(accountKey), strings.TrimSpace(actionID)).
+	err := db.Where("account_key = ? AND action_id = ?", strings.TrimSpace(accountKey), strings.TrimSpace(actionID)).
 		First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil

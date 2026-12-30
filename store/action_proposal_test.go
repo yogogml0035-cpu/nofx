@@ -213,8 +213,11 @@ func TestActionProposalExecutorFailureRollsBackConfigWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 5, cfg.RiskControl.BTCETHMaxLeverage, "the stored config must be untouched")
 
-	_, _, err = st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now, nil, exec)
-	require.ErrorIs(t, err, ErrProposalAlreadyResolved)
+	again, alreadyAgain, err := st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now, nil, exec)
+	require.NoError(t, err, "failed is an idempotent terminal state under AC-03")
+	assert.True(t, alreadyAgain)
+	require.NotNil(t, again)
+	assert.Equal(t, ProposalStatusFailed, again.Status)
 	assert.Equal(t, int32(1), calls.Load(), "a failed row is terminal; the executor does not run again")
 }
 
@@ -337,8 +340,9 @@ func TestActionProposalRejectsChangedAffectedSet(t *testing.T) {
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	seedProposalStrategy(t, st, "strat-1")
 	p := newTestProposal(t, st, "strategy.update", now)
-	p.AffectedSet = `[{"trader_id":"trader-a","trader_name":"A","is_running":false}]`
-	require.NoError(t, st.ActionProposal().Update(context.Background(), p))
+	// Fixture setup: set the card's stored affected set before confirm runs.
+	require.NoError(t, st.GormDB().Model(&ActionProposal{}).Where("id = ?", p.ID).
+		Update("affected_set", `[{"trader_id":"trader-a","trader_name":"A","is_running":false}]`).Error)
 
 	_, _, err := st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now,
 		func(tx *gorm.DB, p *ActionProposal) error {

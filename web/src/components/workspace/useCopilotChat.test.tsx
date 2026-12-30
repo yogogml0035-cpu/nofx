@@ -760,6 +760,36 @@ describe('useCopilotChat send gate', () => {
     expect(api.clearAgentSession).toHaveBeenCalledTimes(1)
   })
 
+  it('refreshes session via getAgentSession on 400 PROPOSAL_TARGET_REQUIRED without retrying task create', async () => {
+    const { result } = renderChat()
+    await waitFor(() => expect(api.getAgentSession).toHaveBeenCalled())
+    vi.mocked(api.getAgentSession).mockClear()
+    const pendingCard = proposalFixture({
+      proposal_id: 'prop_refresh_visible',
+      status: 'pending',
+      session_generation: 0,
+    })
+    vi.mocked(api.getAgentSession).mockResolvedValueOnce({
+      session_version: 0,
+      channel: 'web',
+      tasks: [],
+      pending_proposals: [pendingCard],
+      recent_proposals: [],
+    })
+    vi.mocked(api.createAgentTask).mockRejectedValueOnce(
+      new AgentApiError('target required', 400, 'PROPOSAL_TARGET_REQUIRED')
+    )
+
+    await act(async () => {
+      await result.current.sendMessage('确认')
+    })
+    await waitFor(() => expect(api.getAgentSession).toHaveBeenCalledTimes(1))
+    expect(api.createAgentTask).toHaveBeenCalledTimes(1)
+    expect(result.current.messages.some((m) =>
+      (m.proposals ?? []).some((p) => p.proposal_id === 'prop_refresh_visible')
+    )).toBe(true)
+  })
+
   it('reads the selected model at call time so a stale sendMessage reference cannot send the previous model', async () => {
     const { result, rerender } = renderChat()
     act(() => result.current.selectModel('zeta'))
@@ -1384,6 +1414,53 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
 })
 
 describe('useCopilotChat proposal runtime failure state sync', () => {
+  it('passes card session_generation as session_version on confirm and cancel', async () => {
+    const { result } = renderChat()
+    const card = proposalFixture({
+      proposal_id: 'prop_session_bound',
+      session_generation: 0,
+      status: 'pending',
+    })
+    seedProposal(card)
+    vi.mocked(api.confirmAgentProposal).mockResolvedValueOnce({
+      proposal_id: card.proposal_id,
+      status: 'confirmed',
+      action_kind: card.action_kind,
+      message: 'ok',
+    })
+    await act(async () => {
+      await result.current.handleResolveProposal(card, card.options[0])
+    })
+    expect(api.confirmAgentProposal).toHaveBeenCalledWith(
+      card.proposal_id,
+      expect.objectContaining({ option: 'confirm', session_version: 0 }),
+      expect.any(Object)
+    )
+
+    const cancelCard = proposalFixture({
+      proposal_id: 'prop_cancel_bound',
+      session_generation: 2,
+      status: 'pending',
+    })
+    seedProposal(cancelCard)
+    vi.mocked(api.cancelAgentProposal).mockResolvedValueOnce({
+      proposal_id: cancelCard.proposal_id,
+      status: 'cancelled',
+      action_kind: cancelCard.action_kind,
+      message: 'cancelled',
+    })
+    const cancelOpt =
+      cancelCard.options.find((o) => o.key === 'cancel') ?? cancelCard.options[1]
+    await act(async () => {
+      await result.current.handleResolveProposal(cancelCard, cancelOpt)
+    })
+    expect(api.cancelAgentProposal).toHaveBeenCalledWith(
+      cancelCard.proposal_id,
+      expect.objectContaining({ session_version: 2 }),
+      expect.any(Object)
+    )
+  })
+
   it('moves card to failed terminal status on ACCOUNT_BUSY 409 and hides actionable state', async () => {
     const { result } = renderChat()
     const card = proposalFixture({

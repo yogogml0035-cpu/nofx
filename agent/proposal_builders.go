@@ -775,8 +775,10 @@ func (a *Agent) proposeStrategyCreate(ctx context.Context, storeUserID string, u
 		summary = fmt.Sprintf("Create strategy template %q with %d setting(s). A template cannot run by itself; bind it to a trader and start that trader separately.", name, len(diff))
 		reliability = "Configuration comes from this conversation; no live market or account data was used."
 	}
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		Channel: proposalChannelFromContext(ctx), TaskID: "",
+		TaskID: taskID, SessionGeneration: sessionGeneration,
+		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "strategy", Risk: "low", DataReliability: reliability,
 		ToolName: "manage_strategy", ArgsJSON: string(storedArgs), Lang: lang,
 	}, ActionProposal{
@@ -874,7 +876,9 @@ func (a *Agent) proposeTraderCreate(ctx context.Context, storeUserID string, use
 		summary = fmt.Sprintf("Create trader %q with its model, exchange and strategy bindings. It is created stopped and will not trade; starting it needs a separate confirmation.", name)
 		reliability = fmt.Sprintf("Initial balance comes from a live exchange query (%s UTC); the rest is local configuration.", time.Now().UTC().Format("2006-01-02 15:04"))
 	}
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", Risk: "medium", DataReliability: reliability,
 		ToolName: "manage_trader", ArgsJSON: string(storedArgs), Lang: lang,
@@ -974,7 +978,9 @@ func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, u
 		reliability = "Local saved config; no live market data was used."
 	}
 
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "strategy", ObjectID: prep.existing.ID, ObjectVersion: prep.existing.Version,
 		Risk: "medium", DataReliability: reliability,
@@ -1039,7 +1045,9 @@ func (a *Agent) proposeStrategyDelete(ctx context.Context, storeUserID string, u
 		reliability = "Local saved config; no live market data was used."
 	}
 
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "strategy", ObjectID: existing.ID, ObjectVersion: existing.Version,
 		Risk: "high", DataReliability: reliability,
@@ -1136,7 +1144,9 @@ func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, use
 		reliability = "Local saved config; no live market data was used."
 	}
 
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
 		Risk: "medium", DataReliability: reliability,
@@ -1202,7 +1212,9 @@ func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, user
 		warnings = append(warnings, conflictWarnings...)
 	}
 
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
 		Risk: "high", DataReliability: reliability,
@@ -1351,7 +1363,9 @@ func (a *Agent) proposeTraderStop(ctx context.Context, storeUserID string, userI
 		reliability = "Stop details share the canonical stop contract; cancelling sends zero exchange order cancellations."
 	}
 
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
 		Risk: "high", DataReliability: reliability,
@@ -1406,7 +1420,9 @@ func (a *Agent) proposeTraderDelete(ctx context.Context, storeUserID string, use
 		reliability = "Local saved config; verified stopped with no blocking responsibilities before deletion."
 	}
 
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
 		Risk: "high", DataReliability: reliability,

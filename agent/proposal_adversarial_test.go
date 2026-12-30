@@ -65,7 +65,7 @@ func TestRuntimeFailureErrorPrecedenceOverWrappedStale(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, "PROPOSAL_EXECUTION_FAILED", body["code"])
 	assert.Equal(t, "友好运行失败原因", body["error"])
-	assert.Equal(t, "友好运行失败原因", formatProposalTextOutcome(nil, rf, "zh"))
+	assert.Equal(t, "友好运行失败原因", rf.Error())
 }
 
 func TestStoreConfirmFailurePreservesRefreshScopes(t *testing.T) {

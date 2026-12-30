@@ -44,6 +44,11 @@ type tradeProposalDispatcher interface {
 // prevalidation and the confirm transaction. Production leaves it nil.
 var proposalBeforeConfirmTxHook func()
 
+// proposalAfterClaimBeforeCoordinatorHook is a test fault-injection seam that
+// runs after TX1 ClaimExecuting commits and before the out-of-TX coordinator.
+// Production leaves it nil.
+var proposalAfterClaimBeforeCoordinatorHook func(actionKind, proposalID string)
+
 // preparedProposal carries everything the transaction validator and executor
 // need. Prevalidation reads through the agent's store (outside the
 // transaction); the transaction re-checks the version, ownership and affected
@@ -69,18 +74,22 @@ type preparedProposal struct {
 // confirm on a confirmed row returns the original result; a cancelled or
 // superseded row returns 409; an expired row returns 410. The model is never
 // called again.
-func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, option, targetTraderID, lang string) (*ProposalExecutionResult, error) {
+func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, option, targetTraderID, lang string, expectedSessionVersion ...int64) (*ProposalExecutionResult, error) {
 	if a == nil || a.store == nil {
 		return nil, fmt.Errorf("%w: store unavailable", ErrProposalValidation)
 	}
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	proposals := a.ensureProposals()
-
-	card, ok := proposals.Get(ctx, uid, proposalID)
-	if !ok {
+	// Pure pre-read (no reconcile side effects) so stale session_version requests
+	// mutate nothing before store arbitration under the session lock.
+	row, err := a.store.ActionProposal().GetForUser(ctx, uid, proposalID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(row.Channel) != "" && strings.TrimSpace(row.Channel) != proposalChannelFromContext(ctx) {
 		return nil, ErrProposalNotFound
 	}
-	row, err := a.store.ActionProposal().GetForUser(ctx, uid, card.ProposalID)
+	card, err := wireProposalFromStore(row)
 	if err != nil {
 		return nil, err
 	}
@@ -93,21 +102,12 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		effLang = normalizeProposalLang(row.Lang)
 	}
 
+	var storeOpts []store.ProposalWriteOption
+	if len(expectedSessionVersion) > 0 {
+		storeOpts = append(storeOpts, store.WithExpectedSessionGeneration(expectedSessionVersion[0]))
+	}
+	skipPrevalidate := false
 	switch card.Status {
-	case ProposalStatusConfirmed:
-		if card.ActionKind == ProposalActionTradeExecute {
-			if dispatcher, ok := a.tradeExecutor.(tradeProposalDispatcher); ok {
-				return a.confirmTradeProposalResult(ctx, uid, row, card, option, effLang, true, dispatcher)
-			}
-		}
-		return a.executionResultFromCard(ctx, uid, card, option, effLang, true)
-	case ProposalStatusExpired:
-		return nil, ErrProposalExpired
-	case ProposalStatusFailed:
-		// Terminal failure is idempotent: return the stored failure result
-		// (including its reason) without re-running any side effect or trade
-		// dispatch.
-		return a.executionResultFromCard(ctx, uid, card, option, effLang, true)
 	case ProposalStatusPending:
 		resolvedOption, err := store.ResolveProposalOption(row.Options, option)
 		if err != nil {
@@ -115,41 +115,81 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		}
 		option = resolvedOption
 	default:
-		return nil, ErrProposalAlreadyResolved
+		// Non-pending cards go straight to store lock arbitration so expectedSessionVersion
+		// is checked under the agent_sessions row lock before returning status outcomes.
+		skipPrevalidate = true
 	}
 	var (
-		prep     *preparedProposal
-		prepErr  error
-		staleErr error
+		prep      *preparedProposal
+		prepErr   error
+		staleErr  error
+		validator store.ProposalValidator
 	)
-	if err := a.checkProposalPolicy(ctx, card.ActionKind); err != nil {
-		prepErr = err
-	} else {
-		prep, prepErr = a.prevalidateProposal(ctx, uid, row, card, option, strings.TrimSpace(targetTraderID), effLang)
-	}
-	if prepErr != nil {
-		if !errors.Is(prepErr, ErrProposalStale) {
-			return nil, prepErr
-		}
-		// The object moved after the card was shown. The store still
-		// arbitrates: a row another confirm already committed returns its
-		// result, a pending row is superseded and re-displayed.
-		staleErr = prepErr
+	if skipPrevalidate {
 		prep = &preparedProposal{}
-	}
-	validate := a.txValidateProposal(prep)
-	if staleErr != nil {
-		validate = func(tx *gorm.DB, p *store.ActionProposal) error {
-			return fmt.Errorf("%w: %v", store.ErrProposalStale, staleErr)
+	} else {
+		if err := a.checkProposalPolicy(ctx, card.ActionKind); err != nil {
+			prepErr = err
+		} else {
+			prep, prepErr = a.prevalidateProposal(ctx, uid, row, card, option, strings.TrimSpace(targetTraderID), effLang)
+		}
+		if prepErr != nil {
+			if !errors.Is(prepErr, ErrProposalStale) {
+				return nil, prepErr
+			}
+			// The object moved after the card was shown. The store still
+			// arbitrates: a row another confirm already committed returns its
+			// result, a pending row is superseded and re-displayed.
+			staleErr = prepErr
+			prep = &preparedProposal{}
+		}
+		validator = a.txValidateProposal(prep)
+		if staleErr != nil {
+			validator = func(tx *gorm.DB, p *store.ActionProposal) error {
+				return fmt.Errorf("%w: %v", store.ErrProposalStale, staleErr)
+			}
 		}
 	}
-	if staleErr == nil && (card.ActionKind == ProposalActionTraderStop || card.ActionKind == ProposalActionTraderStart) {
+	isTwoPhaseAction := card.ActionKind == ProposalActionTraderStop ||
+		card.ActionKind == ProposalActionTraderStart || card.ActionKind == ProposalActionTradeExecute
+	if !skipPrevalidate && staleErr == nil && isTwoPhaseAction {
 		if proposalBeforeConfirmTxHook != nil {
 			proposalBeforeConfirmTxHook()
 		}
+		releaseClaim := store.RegisterProposalClaim(card.ProposalID)
+		defer releaseClaim()
+		claimOpts := append([]store.ProposalWriteOption(nil), storeOpts...)
+		claimValidator := validator
+		switch card.ActionKind {
+		case ProposalActionTraderStart, ProposalActionTraderStop:
+			claimValidator = a.txValidateProposalBeforeRuntime(prep)
+		case ProposalActionTradeExecute:
+			if a.tradeExecutor == nil {
+				return nil, fmt.Errorf("%w: trade proposal executor is not wired", ErrProposalExecution)
+			}
+			claimValidator = a.txValidateProposal(prep)
+			claimOpts = append(claimOpts, store.WithClaimInTxHook(func(tx *gorm.DB, p *store.ActionProposal) error {
+				res, err := a.tradeExecutor.ExecuteTradeProposal(ctx, tx, p, option)
+				if err != nil {
+					return err
+				}
+				if res.Stage == "" {
+					res.Stage = store.IntentStagePrepared
+				}
+				if len(res.RefreshScopes) == 0 {
+					res.RefreshScopes = tradeRefreshScopes()
+				}
+				raw, err := json.Marshal(res)
+				if err != nil {
+					return err
+				}
+				p.Result = string(raw)
+				return nil
+			}))
+		}
 		claimed, resolvedOpt, already, claimErr := a.store.ActionProposal().ClaimExecuting(
 			ctx, uid, card.ProposalID, option, proposals.now(),
-			a.txValidateProposalBeforeRuntime(prep),
+			claimValidator, claimOpts...,
 		)
 		if claimErr != nil {
 			if errors.Is(claimErr, ErrProposalStale) && claimErr != ErrProposalStale {
@@ -169,6 +209,14 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 			}
 			return a.executionResultFromCard(ctx, uid, confirmed, resolvedOpt, effLang, true)
 		}
+		if proposalAfterClaimBeforeCoordinatorHook != nil {
+			proposalAfterClaimBeforeCoordinatorHook(card.ActionKind, claimed.ID)
+		}
+		if card.ActionKind == ProposalActionTradeExecute {
+			return a.runTwoPhaseTradeCoordinator(ctx, uid, claimed, resolvedOpt, effLang)
+		}
+		finCtx, finCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer finCancel()
 		var execErr error
 		if card.ActionKind == ProposalActionTraderStop {
 			execErr = a.runStopProposalAction(ctx, uid, prep)
@@ -179,7 +227,6 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		if prep.runtimeResult != nil {
 			result = *prep.runtimeResult
 		}
-		finCtx, finCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if execErr != nil {
 			if len(result.RefreshScopes) == 0 {
 				result.RefreshScopes = refreshScopesForProposal(card.ActionKind, card.ObjectID, nil)
@@ -231,13 +278,19 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		}
 		return a.executionResultFromCard(ctx, uid, confirmed, resolvedOpt, effLang, false)
 	}
-	if proposalBeforeConfirmTxHook != nil {
+	if !skipPrevalidate && proposalBeforeConfirmTxHook != nil {
 		proposalBeforeConfirmTxHook()
 	}
 
+	execFn := a.txExecuteProposal(ctx, prep)
+	if skipPrevalidate {
+		execFn = func(_ *gorm.DB, _ *store.ActionProposal, _ string) (store.ProposalResult, error) {
+			return store.ProposalResult{}, ErrProposalAlreadyResolved
+		}
+	}
 	row, already, err := a.store.ActionProposal().Confirm(
 		ctx, uid, card.ProposalID, option, proposals.now(),
-		validate, a.txExecuteProposal(ctx, prep),
+		validator, execFn, storeOpts...,
 	)
 	if err != nil {
 		if errors.Is(err, store.ErrProposalExecution) && row != nil && row.Status == store.ProposalStatusFailed {
@@ -264,16 +317,11 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	if err != nil {
 		return nil, err
 	}
-	if confirmed.ActionKind == ProposalActionTradeExecute {
-		if dispatcher, ok := a.tradeExecutor.(tradeProposalDispatcher); ok {
-			return a.confirmTradeProposalResult(ctx, uid, row, confirmed, option, effLang, already, dispatcher)
-		}
-	}
 	result, err := a.executionResultFromCard(ctx, uid, confirmed, option, effLang, already)
 	if err != nil {
 		return nil, err
 	}
-	if !already {
+	if !already && confirmed.Status == ProposalStatusConfirmed {
 		extra, warnings := a.afterProposalCommit(ctx, uid, confirmed, prep)
 		if len(extra) > 0 {
 			if result.Result == nil {
@@ -290,23 +338,28 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 
 // CancelProposal resolves a pending card as cancelled. It never writes config
 // and never cancels an exchange order.
-func (a *Agent) CancelProposal(ctx context.Context, storeUserID, proposalID, lang string) (*ProposalExecutionResult, error) {
+func (a *Agent) CancelProposal(ctx context.Context, storeUserID, proposalID, lang string, expectedSessionVersion ...int64) (*ProposalExecutionResult, error) {
 	if a == nil || a.store == nil {
 		return nil, ErrProposalNotFound
 	}
 	proposals := a.ensureProposals()
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	card, ok := proposals.Get(ctx, uid, proposalID)
-	if !ok {
+	row, err := a.store.ActionProposal().GetForUser(ctx, uid, proposalID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(row.Channel) != "" && strings.TrimSpace(row.Channel) != proposalChannelFromContext(ctx) {
 		return nil, ErrProposalNotFound
 	}
 	effLang := normalizeProposalLang(lang)
 	if strings.TrimSpace(lang) == "" {
-		if row, rowErr := a.store.ActionProposal().GetForUser(ctx, uid, card.ProposalID); rowErr == nil {
-			effLang = normalizeProposalLang(row.Lang)
-		}
+		effLang = normalizeProposalLang(row.Lang)
 	}
-	row, err := a.store.ActionProposal().Cancel(ctx, uid, card.ProposalID, proposals.now())
+	var cancelOpts []store.ProposalWriteOption
+	if len(expectedSessionVersion) > 0 {
+		cancelOpts = append(cancelOpts, store.WithExpectedSessionGeneration(expectedSessionVersion[0]))
+	}
+	row, err = a.store.ActionProposal().Cancel(ctx, uid, proposalID, proposals.now(), cancelOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1013,11 +1066,6 @@ func (a *Agent) txExecuteProposal(ctx context.Context, prep *preparedProposal) s
 				return *prep.runtimeResult, nil
 			}
 			return store.ProposalResult{}, fmt.Errorf("%w: runtime action produced no result", ErrProposalExecution)
-		case ProposalActionTradeExecute:
-			if a.tradeExecutor == nil {
-				return store.ProposalResult{}, fmt.Errorf("%w: trade proposal executor is not wired", ErrProposalExecution)
-			}
-			return a.tradeExecutor.ExecuteTradeProposal(ctx, tx, p, option)
 		default:
 			return store.ProposalResult{}, fmt.Errorf("%w: unsupported action kind %q", ErrProposalValidation, p.ActionKind)
 		}
@@ -1354,13 +1402,23 @@ func (a *Agent) executionResultFromCard(ctx context.Context, uid string, card Ac
 	if err != nil {
 		return nil, err
 	}
+	var liveStage string
+	row, liveStage = a.ensureProposals().reconcileTradeRowForRead(ctx, uid, row)
 	result, err := row.DecodeResult()
 	if err != nil {
 		return nil, err
 	}
+	if liveStage != "" {
+		result.Stage = liveStage
+	}
+	if result.OperationID == "" && card.ActionKind == ProposalActionTradeExecute {
+		result.OperationID = manualOperationID(row.ID)
+	}
 	msg := confirmedProposalMessage(card.ActionKind, lang)
 	if row.Status == store.ProposalStatusFailed {
 		msg = proposalFailureDisplayText(row, lang)
+	} else if card.ActionKind == ProposalActionTradeExecute {
+		msg = tradeProposalMessage(lang, result.Stage, result.Payload, already)
 	} else if already {
 		if lang == "en" {
 			msg = "This action was already processed. Returning the original result."
@@ -1380,9 +1438,13 @@ func (a *Agent) executionResultFromCard(ctx context.Context, uid string, card Ac
 		}
 		safeResult["error"] = msg
 	}
+	status := ProposalStatus(row.Status)
+	if liveStage == store.IntentStageNotSent || liveStage == store.IntentStageFailed || liveStage == store.IntentStageCancelled {
+		status = ProposalStatusFailed
+	}
 	return &ProposalExecutionResult{
 		ProposalID:       card.ProposalID,
-		Status:           ProposalStatus(row.Status),
+		Status:           status,
 		ActionKind:       card.ActionKind,
 		Option:           option,
 		Message:          msg,
@@ -1396,62 +1458,240 @@ func (a *Agent) executionResultFromCard(ctx context.Context, uid string, card Ac
 	}, nil
 }
 
-func (a *Agent) confirmTradeProposalResult(
+// runTwoPhaseTradeCoordinator runs the shared manual-trade coordinator ONCE
+// outside TX1 and persists the real outcome in TX2. never returns to pending and
+// never marks failed/not_sent intents confirmed.
+func (a *Agent) runTwoPhaseTradeCoordinator(
 	ctx context.Context,
 	uid string,
-	row *store.ActionProposal,
-	card ActionProposal,
-	option, lang string,
-	already bool,
-	dispatcher tradeProposalDispatcher,
+	claimed *store.ActionProposal,
+	resolvedOpt, effLang string,
 ) (*ProposalExecutionResult, error) {
-	res, err := dispatcher.DispatchTradeProposal(ctx, uid, row)
-	if err != nil {
-		return nil, err
+	proposals := a.ensureProposals()
+	dispatcher, ok := a.tradeExecutor.(tradeProposalDispatcher)
+	coordCtx, coordCancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+	defer coordCancel()
+	var (
+		result      store.ProposalResult
+		dispatchErr error
+	)
+	if ok {
+		result, dispatchErr = dispatcher.DispatchTradeProposal(coordCtx, uid, claimed)
+	} else {
+		dispatchErr = errors.New("trade proposal dispatcher is not wired")
 	}
-	current, err := a.store.ActionProposal().GetForUser(ctx, uid, card.ProposalID)
-	if err != nil {
-		return nil, err
+	stage := strings.TrimSpace(result.Stage)
+	isFailureStage := false
+	switch stage {
+	case store.IntentStageNotSent, "prepared", "":
+		stage = store.IntentStageNotSent
+		isFailureStage = true
+	case store.IntentStageFailed, store.IntentStageCancelled, "rejected":
+		if stage == "rejected" {
+			stage = store.IntentStageFailed
+		}
+		isFailureStage = true
 	}
-	previous, _ := current.DecodeResult()
-	if res.OperationID == "" {
-		res.OperationID = previous.OperationID
+	if result.OperationID == "" {
+		result.OperationID = manualOperationID(claimed.ID)
 	}
-	if res.OperationID == "" {
-		res.OperationID = "op_" + strings.TrimPrefix(current.ID, "prop_")
+	if len(result.RefreshScopes) == 0 {
+		result.RefreshScopes = tradeRefreshScopes()
 	}
-	if res.ProcessedAt == 0 {
-		res.ProcessedAt = previous.ProcessedAt
+	result.Stage = stage
+	finCtx, finCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer finCancel()
+	if isFailureStage {
+		msg := tradeProposalMessage(effLang, result.Stage, result.Payload, false)
+		rf := &proposalRuntimeFailure{
+			Code: "PROPOSAL_EXECUTION_FAILED", HTTPStatus: http.StatusOK, msg: msg, cause: dispatchErr,
+		}
+		finalRow, finErr := a.store.ActionProposal().FinalizeExecuting(
+			finCtx, uid, claimed.ID, proposals.now(), result, rf,
+		)
+		if finErr != nil {
+			if errors.Is(finErr, ErrProposalAlreadyResolved) {
+				if cur, getErr := a.store.ActionProposal().GetForUser(context.WithoutCancel(ctx), uid, claimed.ID); getErr == nil {
+					curCard, _ := wireProposalFromStore(cur)
+					return a.executionResultFromCard(context.WithoutCancel(ctx), uid, curCard, resolvedOpt, effLang, true)
+				}
+			}
+			return nil, finErr
+		}
+		failedCard, wireErr := wireProposalFromStore(finalRow)
+		if wireErr != nil {
+			return nil, wireErr
+		}
+		return a.executionResultFromCard(context.WithoutCancel(ctx), uid, failedCard, resolvedOpt, effLang, false)
 	}
-	if res.ProcessedAt == 0 {
-		res.ProcessedAt = a.ensureProposals().now().UnixMilli()
+	finalRow, finErr := a.store.ActionProposal().FinalizeExecuting(
+		finCtx, uid, claimed.ID, proposals.now(), result, nil,
+	)
+	if finErr != nil {
+		if errors.Is(finErr, ErrProposalAlreadyResolved) {
+			if cur, getErr := a.store.ActionProposal().GetForUser(context.WithoutCancel(ctx), uid, claimed.ID); getErr == nil {
+				curCard, _ := wireProposalFromStore(cur)
+				return a.executionResultFromCard(context.WithoutCancel(ctx), uid, curCard, resolvedOpt, effLang, true)
+			}
+		}
+		return nil, finErr
 	}
-	if len(res.RefreshScopes) == 0 {
-		res.RefreshScopes = tradeRefreshScopes()
+	confirmedCard, wireErr := wireProposalFromStore(finalRow)
+	if wireErr != nil {
+		return nil, wireErr
 	}
-	rawResult, err := json.Marshal(res)
-	if err != nil {
-		return nil, err
-	}
-	current.Result = string(rawResult)
-	current.UpdatedAt = a.ensureProposals().now().UnixMilli()
-	if err := a.store.ActionProposal().Update(ctx, current); err != nil {
-		return nil, err
-	}
+	// Return the in-memory coordinator payload (preserving concrete numeric
+	// types for callers) after TX2 has durably committed the same result.
+	msg := tradeProposalMessage(effLang, result.Stage, result.Payload, false)
 	return &ProposalExecutionResult{
-		ProposalID:       card.ProposalID,
-		Status:           ProposalStatus(current.Status),
-		ActionKind:       card.ActionKind,
-		Option:           option,
-		Message:          tradeProposalMessage(lang, res.Stage, res.Payload, already),
-		Warnings:         dedupeNonEmptyStrings(card.Warnings),
-		Result:           res.Payload,
-		RefreshScopes:    res.RefreshScopes,
-		OperationID:      res.OperationID,
-		Stage:            res.Stage,
-		ProcessedAt:      res.ProcessedAt,
-		AlreadyProcessed: already,
+		ProposalID:    finalRow.ID,
+		Status:        ProposalStatus(finalRow.Status),
+		ActionKind:    finalRow.ActionKind,
+		Option:        resolvedOpt,
+		Message:       msg,
+		Warnings:      dedupeNonEmptyStrings(confirmedCard.Warnings),
+		Result:        result.Payload,
+		RefreshScopes: result.RefreshScopes,
+		OperationID:   result.OperationID,
+		Stage:         result.Stage,
+		ProcessedAt:   finalRow.UpdatedAt,
 	}, nil
+}
+
+func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid string, row *store.ActionProposal) (*store.ActionProposal, string) {
+	if s == nil {
+		return row, ""
+	}
+	return ReconcileTradeProposalRowForRead(ctx, s.st, s.now(), row)
+}
+
+// ReconcileTradeProposalRowForRead joins live execution_intents for executing
+// or non-terminal-snapshot trade proposals. Rows owned by a live coordinator in
+// this process are never written by reads (only non-terminal view overlays);
+// unowned executing+prepared rows are CAS-reconciled to not_sent/failed without
+// ever re-dispatching. Returns the (possibly updated) row and an optional live
+// stage override for the read model.
+func ReconcileTradeProposalRowForRead(ctx context.Context, st *store.Store, now time.Time, row *store.ActionProposal) (*store.ActionProposal, string) {
+	if st == nil || row == nil || row.ActionKind != ProposalActionTradeExecute {
+		return row, ""
+	}
+	result, err := row.DecodeResult()
+	if err != nil {
+		return row, ""
+	}
+	needsJoin := row.Status == store.ProposalStatusExecuting ||
+		result.Stage == "prepared" || result.Stage == "pending_verification" || result.Stage == "dispatching"
+	if !needsJoin {
+		return row, ""
+	}
+	opID := result.OperationID
+	if opID == "" {
+		opID = manualOperationID(row.ID)
+	}
+	intent, err := st.ExecutionIntent().Get(opID)
+	if err != nil || intent == nil {
+		return row, ""
+	}
+	liveClaim := row.Status == store.ProposalStatusExecuting && store.HasActiveProposalClaim(row.ID)
+	switch intent.Stage {
+	case store.IntentStagePrepared:
+		if row.Status != store.ProposalStatusExecuting {
+			// Never surface a prepared intent as confirmed/filled.
+			return row, store.IntentStageNotSent
+		}
+		if liveClaim {
+			return row, ""
+		}
+		payload := make(map[string]any, len(result.Payload)+3)
+		for k, v := range result.Payload {
+			payload[k] = v
+		}
+		notSentMsg := tradeProposalMessage(row.Lang, store.IntentStageNotSent, nil, false)
+		payload["error"] = notSentMsg
+		payload["error_user_safe"] = true
+		payload["operation_id"] = opID
+		scopes := result.RefreshScopes
+		if len(scopes) == 0 {
+			scopes = tradeRefreshScopes()
+		}
+		raw, err := json.Marshal(store.ProposalResult{
+			OperationID: opID, Stage: store.IntentStageNotSent,
+			RefreshScopes: scopes, ProcessedAt: now.UnixMilli(), Payload: payload,
+		})
+		if err != nil {
+			return row, ""
+		}
+		updated, recErr := st.ActionProposal().ReconcileOrphanedExecutingTrade(ctx, row.UserID, row.ID, intent.ID, string(raw), now)
+		if recErr != nil || updated == nil {
+			return row, ""
+		}
+		if updated.Status == store.ProposalStatusExecuting {
+			// Lost race to a live coordinator that already began dispatch.
+			return updated, ""
+		}
+		return updated, store.IntentStageNotSent
+	case store.IntentStageDispatching:
+		// Past CompareAndDispatch: outcome is not provably unsent and not yet
+		// proven accepted. Keep executing and surface in-flight stage only.
+		return row, store.IntentStageDispatching
+	case store.IntentStageSent, store.IntentStageConfirmed:
+		if row.Status == store.ProposalStatusExecuting && !liveClaim {
+			updatedRes := result
+			updatedRes.OperationID = opID
+			updatedRes.Stage = store.IntentStageSent
+			updatedRes.ProcessedAt = now.UnixMilli()
+			if updatedRes.Payload == nil {
+				updatedRes.Payload = map[string]any{}
+			}
+			if intent.ExchangeOrderID != "" {
+				updatedRes.Payload["order_id"] = intent.ExchangeOrderID
+			}
+			fin, finErr := st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), row.UserID, row.ID, now, updatedRes, nil)
+			if finErr == nil && fin != nil {
+				return fin, store.IntentStageSent
+			}
+		}
+		return row, store.IntentStageSent
+	case store.IntentStageUnknown:
+		if row.Status == store.ProposalStatusExecuting && !liveClaim {
+			updatedRes := result
+			updatedRes.OperationID = opID
+			updatedRes.Stage = "pending_verification"
+			updatedRes.ProcessedAt = now.UnixMilli()
+			fin, finErr := st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), row.UserID, row.ID, now, updatedRes, nil)
+			if finErr == nil && fin != nil {
+				return fin, "pending_verification"
+			}
+		}
+		return row, "pending_verification"
+	case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled:
+		stage := intent.Stage
+		if liveClaim {
+			return row, ""
+		}
+		if row.Status == store.ProposalStatusExecuting {
+			updatedRes := result
+			updatedRes.OperationID = opID
+			updatedRes.Stage = stage
+			payload := make(map[string]any, len(result.Payload)+2)
+			for k, v := range result.Payload {
+				payload[k] = v
+			}
+			if intent.LastError != "" {
+				payload["intent_error"] = intent.LastError
+			}
+			updatedRes.Payload = payload
+			msg := tradeProposalMessage(row.Lang, stage, nil, false)
+			safeErr := &proposalRuntimeFailure{Code: "PROPOSAL_EXECUTION_FAILED", HTTPStatus: http.StatusOK, msg: msg}
+			fin, finErr := st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), row.UserID, row.ID, now, updatedRes, safeErr)
+			if finErr == nil && fin != nil {
+				return fin, stage
+			}
+		}
+		return row, stage
+	default:
+		return row, ""
+	}
 }
 
 func affectedRunning(affected []ProposalAffectedTrader, traderID string) bool {

@@ -137,6 +137,55 @@ type ProposalExecutionResult struct {
 type proposalEventEmitterKey struct{}
 type proposalChannelKey struct{}
 
+// ProposalTaskBinding is the explicit (task_id, session_generation) pair a
+// proposal drafted from a task callback is bound to.
+type ProposalTaskBinding struct {
+	TaskID            string
+	SessionGeneration int64
+}
+
+type proposalTaskBindingContextKey struct{}
+
+// WithProposalTaskBinding attaches the explicit task and session generation to
+// a tool-callback context.
+func WithProposalTaskBinding(ctx context.Context, taskID string, generation int64) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, proposalTaskBindingContextKey{}, ProposalTaskBinding{
+		TaskID:            strings.TrimSpace(taskID),
+		SessionGeneration: generation,
+	})
+}
+
+// ProposalTaskBindingFromContext reads the explicit task binding if present.
+func ProposalTaskBindingFromContext(ctx context.Context) (ProposalTaskBinding, bool) {
+	if ctx == nil {
+		return ProposalTaskBinding{}, false
+	}
+	b, ok := ctx.Value(proposalTaskBindingContextKey{}).(ProposalTaskBinding)
+	return b, ok
+}
+
+// proposalMetaBinding resolves the explicit (task_id, session_generation) pair
+// for a new card. Task callbacks carry it on ctx; non-callback callers (legacy
+// in-process turn or post-stale rebuild outside any live task) resolve current
+// generation explicitly at this boundary with no task_id.
+func (a *Agent) proposalMetaBinding(ctx context.Context, storeUserID string) (string, *int64) {
+	if b, ok := ProposalTaskBindingFromContext(ctx); ok {
+		generation := b.SessionGeneration
+		return b.TaskID, &generation
+	}
+	channel := proposalChannelFromContext(ctx)
+	generation := int64(0)
+	if a != nil && a.store != nil {
+		if current, err := a.store.AgentTask().CurrentGeneration(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel); err == nil {
+			generation = current
+		}
+	}
+	return "", &generation
+}
+
 func withProposalEventEmitter(ctx context.Context, onEvent func(event, data string)) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -187,7 +236,7 @@ func proposalChannelFromContext(ctx context.Context) string {
 // proposalMeta is the persistence metadata a card is bound to.
 type proposalMeta struct {
 	Channel           string
-	SessionGeneration int64
+	SessionGeneration *int64
 	TaskID            string
 	ObjectType        string
 	ObjectID          string
@@ -249,17 +298,15 @@ func (s *actionProposalStore) Create(ctx context.Context, storeUserID string, me
 	if s == nil || s.st == nil {
 		return ActionProposal{}, fmt.Errorf("%w: store unavailable", ErrProposalValidation)
 	}
+	if meta.SessionGeneration == nil {
+		return ActionProposal{}, fmt.Errorf("%w: explicit session_generation binding is required", ErrProposalValidation)
+	}
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	channel := strings.TrimSpace(meta.Channel)
 	if channel == "" {
 		channel = proposalChannelFromContext(ctx)
 	}
-	generation := meta.SessionGeneration
-	if generation == 0 {
-		if current, err := s.st.AgentTask().CurrentGeneration(ctx, uid, channel); err == nil {
-			generation = current
-		}
-	}
+	generation := *meta.SessionGeneration
 	now := s.now()
 	expiresAt := int64(0)
 	if !card.ExpiresAt.IsZero() {
@@ -314,6 +361,7 @@ func (s *actionProposalStore) Get(ctx context.Context, storeUserID, proposalID s
 	if err != nil {
 		return ActionProposal{}, false
 	}
+	row, _ = s.reconcileTradeRowForRead(ctx, normalizeWorkspaceStoreUserID(storeUserID), row)
 	card, err := wireProposalFromStore(row)
 	if err != nil {
 		return ActionProposal{}, false
@@ -329,11 +377,6 @@ func (s *actionProposalStore) LatestPendingForUser(ctx context.Context, storeUse
 	if s == nil || s.st == nil {
 		return ActionProposal{}, false
 	}
-	if generation == 0 {
-		if current, err := s.st.AgentTask().CurrentGeneration(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel); err == nil {
-			generation = current
-		}
-	}
 	row, err := s.st.ActionProposal().LatestPending(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel, generation)
 	if err != nil {
 		return ActionProposal{}, false
@@ -343,28 +386,6 @@ func (s *actionProposalStore) LatestPendingForUser(ctx context.Context, storeUse
 		return ActionProposal{}, false
 	}
 	return card, true
-}
-
-func (s *actionProposalStore) ListPendingForUser(ctx context.Context, storeUserID, channel string, generation int64, limit int) []ActionProposal {
-	if s == nil || s.st == nil {
-		return nil
-	}
-	if _, err := s.st.ActionProposal().ExpireDue(ctx, s.now()); err != nil {
-		return nil
-	}
-	rows, err := s.st.ActionProposal().ListPending(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel, generation, limit)
-	if err != nil {
-		return nil
-	}
-	out := make([]ActionProposal, 0, len(rows))
-	for i := range rows {
-		card, err := wireProposalFromStore(&rows[i])
-		if err != nil {
-			continue
-		}
-		out = append(out, card)
-	}
-	return out
 }
 
 // listSessionProposals loads both pending and recent cards for one session
@@ -382,7 +403,12 @@ func (s *actionProposalStore) listSessionProposals(ctx context.Context, storeUse
 	wireRows := func(rows []store.ActionProposal) ([]ActionProposal, error) {
 		out := make([]ActionProposal, 0, len(rows))
 		for i := range rows {
-			card, err := wireProposalFromStore(&rows[i])
+			row := rows[i]
+			updated, _ := s.reconcileTradeRowForRead(ctx, uid, &row)
+			if updated != nil {
+				row = *updated
+			}
+			card, err := wireProposalFromStore(&row)
 			if err != nil {
 				return nil, err
 			}
@@ -407,33 +433,6 @@ func (s *actionProposalStore) listSessionProposals(ctx context.Context, storeUse
 		return nil, nil, err
 	}
 	return pending, recent, nil
-}
-
-// InvalidateSession marks pending cards from older generations superseded.
-// The generation fence in Confirm stays authoritative.
-func (s *actionProposalStore) InvalidateSession(ctx context.Context, storeUserID, channel string, keepGeneration int64) int64 {
-	if s == nil || s.st == nil {
-		return 0
-	}
-	marked, err := s.st.ActionProposal().InvalidateSession(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel, keepGeneration, s.now())
-	if err != nil {
-		return 0
-	}
-	return marked
-}
-
-// CancelByUser keeps the old clear-memory call shape: it invalidates every
-// pending card that belongs to an older generation of the user's web session.
-func (s *actionProposalStore) CancelByUser(ctx context.Context, storeUserID string) {
-	if s == nil || s.st == nil {
-		return
-	}
-	channel := store.AgentTaskChannelWeb
-	generation, err := s.st.AgentTask().CurrentGeneration(ctx, normalizeWorkspaceStoreUserID(storeUserID), channel)
-	if err != nil {
-		return
-	}
-	s.InvalidateSession(ctx, storeUserID, channel, generation)
 }
 
 func marshalProposalJSON[T any](value []T, empty []T) string {

@@ -309,8 +309,12 @@ func TestFix26_B1_ExternalFailureMarksFailedNoDuplicateRetry(t *testing.T) {
 	assert.Equal(t, store.ProposalStatusFailed, row.Status)
 
 	// Re-confirming after an unknown/failed external outcome must NOT re-execute.
-	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", pid, nofxiagent.ProposalOptionConfirm, "zh")
-	require.ErrorIs(t, err, store.ErrProposalAlreadyResolved)
+	// AC-03 makes failed an idempotent terminal outcome rather than 409 already-resolved.
+	_, repeatOut, err := mgr.HandleCallback(context.Background(), 1001, "user-a", pid, nofxiagent.ProposalOptionConfirm, "zh")
+	require.NoError(t, err)
+	require.NotNil(t, repeatOut)
+	assert.Equal(t, nofxiagent.ProposalStatusFailed, repeatOut.Result.Status)
+	assert.True(t, repeatOut.Result.AlreadyProcessed)
 	assert.Equal(t, int64(1), calls.Load())
 }
 

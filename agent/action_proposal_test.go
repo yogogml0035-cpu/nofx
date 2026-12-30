@@ -375,11 +375,4 @@ func TestProposalNotFoundIncludesReproposeGuidance(t *testing.T) {
 	assert.Contains(t, body["error"], "action proposal not found")
 	assert.Contains(t, body["error"], "propose again")
 
-	enText := formatProposalTextOutcome(nil, ErrProposalNotFound, "en")
-	assert.Contains(t, enText, "not found")
-	assert.Contains(t, enText, "propose it again")
-
-	zhText := formatProposalTextOutcome(nil, ErrProposalNotFound, "zh")
-	assert.Contains(t, zhText, "未找到该待确认操作")
-	assert.Contains(t, zhText, "重新发起")
 }

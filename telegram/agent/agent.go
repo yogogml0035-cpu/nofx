@@ -376,6 +376,7 @@ func ExecuteHarnessTool(ctx context.Context, st *store.Store, req harness.ToolRe
 		Type:     "function",
 		Function: mcp.ToolCallFunction{Name: req.Name, Arguments: string(req.Params)},
 	}
+	ctx = nofxiagent.WithProposalTaskBinding(ctx, task.ID, task.SessionGeneration)
 	payload, card := a.executeToolCall(ctx, task.ID, lang, tc)
 	if card != nil {
 		if cb := lookupTaskCallbacks(task.ID); cb != nil {
@@ -444,6 +445,11 @@ func IssueHarnessCredential(ctx context.Context, st *store.Store, req harness.Cr
 // ExecuteToolForHarness lets in-process tests execute a Telegram tool call
 // through the same agent path without a business HTTP hop.
 func (a *Agent) ExecuteToolForHarness(ctx context.Context, taskID, lang string, req harness.ToolRequest) (harness.ToolResult, error) {
+	if a != nil && a.st != nil && strings.TrimSpace(taskID) != "" {
+		if task, err := a.st.AgentTask().GetTask(ctx, taskID); err == nil {
+			ctx = nofxiagent.WithProposalTaskBinding(ctx, task.ID, task.SessionGeneration)
+		}
+	}
 	tc := mcp.ToolCall{
 		ID:       req.CallID,
 		Type:     "function",

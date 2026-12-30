@@ -1609,7 +1609,7 @@ describe('WorkspacePage safe start/stop controls', () => {
     await waitFor(() =>
       expect(api.confirmAgentProposal).toHaveBeenCalledWith(
         'prop_ws_1',
-        { option: 'confirm', target_trader_id: undefined, lang: 'en' },
+        { session_version: 0, option: 'confirm', target_trader_id: undefined, lang: 'en' },
         { token: 'jwt-token' }
       )
     )

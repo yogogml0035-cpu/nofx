@@ -11,6 +11,7 @@ import {
   isAgentApiError,
   isModelGateError,
   isPositionRefStaleError,
+  isProposalTargetRequiredError,
   parseActionProposal,
   subscribeAgentTaskEvents,
 } from './agent'
@@ -319,17 +320,21 @@ describe('agent API client', () => {
 
     const out = await confirmAgentProposal(
       'prop_1',
-      { option: 'fork_for_trader', target_trader_id: 'tr-2', lang: 'en' },
+      { option: 'fork_for_trader', target_trader_id: 'tr-2', lang: 'en', session_version: 0 },
       { token: 'jwt-2' }
     )
     expect(out).toEqual(result)
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      option: 'fork_for_trader',
+      session_version: 0,
+    })
 
     await expect(
-      confirmAgentProposal('prop_expired', { option: 'confirm', lang: 'en' })
+      confirmAgentProposal('prop_expired', { option: 'confirm', lang: 'en', session_version: 0 })
     ).rejects.toMatchObject({ status: 410, code: 'PROPOSAL_EXPIRED' })
 
     await expect(
-      cancelAgentProposal('prop_done', { lang: 'en' })
+      cancelAgentProposal('prop_done', { lang: 'en', session_version: 0 })
     ).rejects.toMatchObject({ status: 409, code: 'PROPOSAL_ALREADY_RESOLVED' })
   })
 
@@ -361,7 +366,7 @@ describe('agent API client', () => {
 
     const out = await confirmAgentProposal(
       'prop_repeat',
-      { option: 'confirm', lang: 'en' },
+      { option: 'confirm', lang: 'en', session_version: 0 },
       { token: 'jwt-2' }
     )
     expect(out).toEqual(result)
@@ -401,16 +406,16 @@ describe('agent API client', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(
-      confirmAgentProposal('prop_stale', { option: 'confirm' })
+      confirmAgentProposal('prop_stale', { option: 'confirm', session_version: 0 })
     ).rejects.toMatchObject({ status: 409, code: 'PROPOSAL_STALE' })
     await expect(
-      confirmAgentProposal('prop_resolved', { option: 'confirm' })
+      confirmAgentProposal('prop_resolved', { option: 'confirm', session_version: 0 })
     ).rejects.toMatchObject({
       status: 409,
       code: 'PROPOSAL_ALREADY_RESOLVED',
     })
     await expect(
-      confirmAgentProposal('prop_missing', { option: 'confirm' })
+      confirmAgentProposal('prop_missing', { option: 'confirm', session_version: 0 })
     ).rejects.toMatchObject({ status: 404, code: 'PROPOSAL_NOT_FOUND' })
   })
 
@@ -459,7 +464,7 @@ describe('agent API client', () => {
       )
     )
 
-    const err = await confirmAgentProposal('prop_old', { option: 'confirm' })
+    const err = await confirmAgentProposal('prop_old', { option: 'confirm', session_version: 0 })
       .catch((e: unknown) => e)
 
     expect(isAgentApiError(err)).toBe(true)
@@ -512,12 +517,13 @@ describe('agent API client', () => {
         )
     )
 
-    const resolved = await confirmAgentProposal('prop_1', { option: 'confirm' })
+    const resolved = await confirmAgentProposal('prop_1', { option: 'confirm', session_version: 0 })
       .catch((e: unknown) => e)
     expect((resolved as AgentApiError).proposal).toBeUndefined()
 
     const malformed = await confirmAgentProposal('prop_2', {
       option: 'confirm',
+      session_version: 0,
     }).catch((e: unknown) => e)
     expect((malformed as AgentApiError).code).toBe('PROPOSAL_STALE')
     expect((malformed as AgentApiError).proposal).toBeUndefined()
@@ -1205,7 +1211,7 @@ describe('agent proposal runtime failure error payloads', () => {
       )
     vi.stubGlobal('fetch', fetchMock)
 
-    const first = await confirmAgentProposal('prop_failed_busy', {}, {}).catch(
+    const first = await confirmAgentProposal('prop_failed_busy', { session_version: 0 }, {}).catch(
       (err: unknown) => err as AgentApiError
     )
     expect(first).toBeInstanceOf(AgentApiError)
@@ -1216,7 +1222,7 @@ describe('agent proposal runtime failure error payloads', () => {
       '这个交易所账户当前由「长线」自主运行。'
     )
 
-    const second = await confirmAgentProposal('prop_failed_busy', {}, {}).catch(
+    const second = await confirmAgentProposal('prop_failed_busy', { session_version: 0 }, {}).catch(
       (err: unknown) => err as AgentApiError
     )
     expect(second.code).toBe('PROPOSAL_EXECUTION_FAILED')
@@ -1260,11 +1266,69 @@ describe('agent proposal runtime failure error payloads', () => {
     }
     vi.stubGlobal('fetch', fetchMock)
     for (const c of cases) {
-      const err = (await confirmAgentProposal('prop_domain_failed', {}, {}).catch(
+      const err = (await confirmAgentProposal('prop_domain_failed', { session_version: 0 }, {}).catch(
         (e: unknown) => e as AgentApiError
       )) as AgentApiError
       expect(err.code).toBe(c.code)
       expect(err.proposal?.status).toBe('failed')
     }
+  })
+
+  it('sends session_version 0 on confirm and non-zero session_version without option/target on cancel', async () => {
+    const result = {
+      proposal_id: 'prop_sv',
+      status: 'confirmed',
+      action_kind: 'strategy.update',
+      message: 'ok',
+    }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(result), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...result, status: 'cancelled' }), { status: 200 })
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await confirmAgentProposal('prop_sv', { option: 'confirm', session_version: 0 })
+    await cancelAgentProposal('prop_sv', { session_version: 3, lang: 'zh' })
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      session_version: 0,
+      option: 'confirm',
+    })
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      session_version: 3,
+      lang: 'zh',
+    })
+  })
+
+  it('surfaces 400 PROPOSAL_TARGET_REQUIRED from createAgentTask as AgentApiError.code', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: 'use the proposal card buttons',
+            code: 'PROPOSAL_TARGET_REQUIRED',
+          }),
+          { status: 400 }
+        )
+      )
+    )
+    const err = await createAgentTask(
+      {
+        request_id: 'req-target-required-1',
+        message: '确认',
+        model_id: 'model-1',
+        lang: 'zh',
+        session_version: 0,
+      },
+      { token: 'jwt-1' }
+    ).catch((e: unknown) => e)
+    expect(isAgentApiError(err)).toBe(true)
+    expect((err as AgentApiError).status).toBe(400)
+    expect((err as AgentApiError).code).toBe('PROPOSAL_TARGET_REQUIRED')
+    expect(isProposalTargetRequiredError(err)).toBe(true)
+    expect(isPositionRefStaleError(err)).toBe(false)
   })
 })
