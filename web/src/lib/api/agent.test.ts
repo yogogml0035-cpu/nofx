@@ -947,3 +947,115 @@ describe('agent API client', () => {
 function caughtStatus(err: unknown): number | undefined {
   return isAgentApiError(err) ? err.status : undefined
 }
+
+describe('agent proposal runtime failure error payloads', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('parses failed proposal from ACCOUNT_BUSY and PROPOSAL_EXECUTION_FAILED error bodies', async () => {
+    const failedCard = {
+      proposal_id: 'prop_failed_busy',
+      error_message: '这个交易所账户当前由「长线」自主运行。',
+      action_kind: 'trader.start',
+      title: 'Confirm starting trader',
+      summary: 'Start trader',
+      diff: [],
+      affected_traders: [],
+      options: [],
+      expires_at: '2026-12-30T05:26:40Z',
+      status: 'failed',
+      channel: 'web',
+      session_generation: 1,
+      object_type: 'trader',
+      object_id: 'tr-short',
+      object_version: 1,
+      risk: 'high',
+    }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: 'Account is busy.',
+            code: 'ACCOUNT_BUSY',
+            proposal: failedCard,
+          }),
+          { status: 409 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: 'Start failed.',
+            code: 'PROPOSAL_EXECUTION_FAILED',
+            proposal: failedCard,
+          }),
+          { status: 500 }
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const first = await confirmAgentProposal('prop_failed_busy', {}, {}).catch(
+      (err: unknown) => err as AgentApiError
+    )
+    expect(first).toBeInstanceOf(AgentApiError)
+    expect(first.code).toBe('ACCOUNT_BUSY')
+    expect(first.proposal?.status).toBe('failed')
+    expect(first.proposal?.proposal_id).toBe('prop_failed_busy')
+    expect(first.proposal?.error_message).toBe(
+      '这个交易所账户当前由「长线」自主运行。'
+    )
+
+    const second = await confirmAgentProposal('prop_failed_busy', {}, {}).catch(
+      (err: unknown) => err as AgentApiError
+    )
+    expect(second.code).toBe('PROPOSAL_EXECUTION_FAILED')
+    expect(second.proposal?.status).toBe('failed')
+  })
+
+  it('parses failed proposal for all runtime domain error codes, not just a whitelist', async () => {
+    const baseCard = {
+      proposal_id: 'prop_domain_failed',
+      action_kind: 'trader.start',
+      title: 'Confirm start',
+      summary: 'Start',
+      diff: [],
+      affected_traders: [],
+      options: [],
+      expires_at: '2026-12-30T05:26:40Z',
+      status: 'failed',
+      channel: 'web',
+      session_generation: 1,
+      object_type: 'trader',
+      object_id: 'tr-1',
+      object_version: 1,
+      risk: 'high',
+    }
+    const cases: Array<{ status: number; code: string }> = [
+      { status: 409, code: 'HANDOVER_REQUIRED' },
+      { status: 409, code: 'ACCOUNT_HANDOFF_REQUIRED' },
+      { status: 400, code: 'ACCOUNT_IDENTITY_UNVERIFIED' },
+      { status: 400, code: 'ACCOUNT_IDENTITY_UNSUPPORTED' },
+      { status: 503, code: 'ACCOUNT_LOCK_UNAVAILABLE' },
+      { status: 503, code: 'ACCOUNT_STATE_UNAVAILABLE' },
+    ]
+    const fetchMock = vi.fn()
+    for (const c of cases) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: 'domain reason', code: c.code, proposal: baseCard }),
+          { status: c.status }
+        )
+      )
+    }
+    vi.stubGlobal('fetch', fetchMock)
+    for (const c of cases) {
+      const err = (await confirmAgentProposal('prop_domain_failed', {}, {}).catch(
+        (e: unknown) => e as AgentApiError
+      )) as AgentApiError
+      expect(err.code).toBe(c.code)
+      expect(err.proposal?.status).toBe('failed')
+    }
+  })
+})

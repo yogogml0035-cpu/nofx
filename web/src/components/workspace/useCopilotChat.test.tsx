@@ -51,6 +51,7 @@ vi.mock('../../lib/api', () => ({
 
 import { toast } from 'sonner'
 import { api } from '../../lib/api'
+import { persistAgentMessages } from '../../lib/agentChatStorage'
 
 function model(id: string, name: string, usable?: boolean): AIModel {
   return { id, name, provider: 'openai', enabled: true, usable }
@@ -1379,5 +1380,344 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
       }),
       expect.any(Object)
     )
+  })
+})
+
+describe('useCopilotChat proposal runtime failure state sync', () => {
+  it('moves card to failed terminal status on ACCOUNT_BUSY 409 and hides actionable state', async () => {
+    const { result } = renderChat()
+    const card = proposalFixture({
+      proposal_id: 'prop_busy_start',
+      action_kind: 'trader.start',
+      status: 'pending',
+    })
+    seedProposal(card)
+    const failedWire = wireProposal('prop_busy_start', {
+      action_kind: 'trader.start',
+      status: 'failed',
+    })
+    const message = 'This account is currently run autonomously by "Alpha".'
+    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
+      new AgentApiError(message, 409, 'ACCOUNT_BUSY', failedWire)
+    )
+
+    await act(async () => {
+      await result.current.handleResolveProposal(card, card.options[0])
+    })
+
+    expect(firstProposal().status).toBe('failed')
+    expect(firstProposal().resolutionMessage).toContain(message)
+    expect(firstProposal().errorCode).toBe('ACCOUNT_BUSY')
+  })
+
+  it('moves card to failed terminal status on PROPOSAL_EXECUTION_FAILED 500 with failed proposal', async () => {
+    const { result } = renderChat()
+    const card = proposalFixture({
+      proposal_id: 'prop_exec_failed_with_card',
+      action_kind: 'trader.start',
+      status: 'pending',
+    })
+    seedProposal(card)
+    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
+      new AgentApiError(
+        'start failed: gate refused',
+        500,
+        'PROPOSAL_EXECUTION_FAILED',
+        wireProposal('prop_exec_failed_with_card', {
+          action_kind: 'trader.start',
+          status: 'failed',
+        })
+      )
+    )
+
+    await act(async () => {
+      await result.current.handleResolveProposal(card, card.options[0])
+    })
+
+    expect(firstProposal().status).toBe('failed')
+    expect(firstProposal().resolutionMessage).toContain(
+      'start failed: gate refused'
+    )
+  })
+
+  it('does NOT fake failed status on bare PROPOSAL_EXECUTION_FAILED without proposal payload', async () => {
+    const { result } = renderChat()
+    const card = proposalFixture({
+      proposal_id: 'prop_exec_failed',
+      action_kind: 'trader.start',
+      status: 'pending',
+    })
+    seedProposal(card)
+    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
+      new AgentApiError('start failed: gate refused', 500, 'PROPOSAL_EXECUTION_FAILED')
+    )
+
+    await act(async () => {
+      await result.current.handleResolveProposal(card, card.options[0])
+    })
+
+    expect(firstProposal().status).toBe('pending')
+    expect(firstProposal().errorMessage).toBe('start failed: gate refused')
+  })
+
+  it('reconciles stale localStorage pending cards with session recent_proposals even when pending_proposals is empty', async () => {
+    const staleFailed = proposalFixture({
+      proposal_id: 'prop_zombie_failed',
+      status: 'pending',
+      clearEpoch: 0,
+    })
+    const staleMissing = proposalFixture({
+      proposal_id: 'prop_zombie_missing',
+      status: 'pending',
+      clearEpoch: 0,
+    })
+    persistAgentMessages(
+      window.localStorage,
+      'u-1',
+      [
+        {
+          id: 'bot-persisted',
+          role: 'bot',
+          text: 'Confirm.',
+          time: '12:00',
+          taskId: 'task-old',
+          taskState: 'completed',
+          completedAt: '12:01',
+          sessionVersion: 0,
+          proposals: [staleFailed, staleMissing],
+        },
+      ],
+      { clearEpoch: 0 }
+    )
+    const serverFailed = {
+      ...wireProposal('prop_zombie_failed', { status: 'failed' }),
+      error_message: '这个交易所账户当前由「Alpha」自主运行。',
+    } as ActionProposal
+    vi.mocked(api.getAgentSession).mockResolvedValueOnce({
+      session_version: 0,
+      channel: 'web',
+      tasks: [],
+      pending_proposals: [],
+      recent_proposals: [serverFailed],
+    } as never)
+
+    renderChat()
+
+    await waitFor(() => {
+      const found = useAgentChatStore
+        .getState()
+        .messages.flatMap((m) => m.proposals ?? [])
+        .find((p) => p.proposal_id === 'prop_zombie_failed')
+      expect(found?.status).toBe('failed')
+    })
+    const proposals = useAgentChatStore
+      .getState()
+      .messages.flatMap((m) => m.proposals ?? [])
+    const failedCard = proposals.find(
+      (p) => p.proposal_id === 'prop_zombie_failed'
+    )
+    expect(
+      failedCard?.resolutionMessage + (failedCard?.errorMessage ?? '')
+    ).toContain('Alpha')
+    expect(failedCard?.alreadyResolved).not.toBe(true)
+
+    const missingCard = proposals.find(
+      (p) => p.proposal_id === 'prop_zombie_missing'
+    )
+    expect(
+      missingCard?.status !== 'pending' || missingCard?.alreadyResolved === true
+    ).toBe(true)
+  })
+
+  it('does not disable a brand-new pending card that arrived while session fetch was in flight', async () => {
+    const staleCard = proposalFixture({
+      proposal_id: 'prop_preexisting_stale',
+      status: 'pending',
+      clearEpoch: 0,
+    })
+    persistAgentMessages(
+      window.localStorage,
+      'u-1',
+      [
+        {
+          id: 'bot-old',
+          role: 'bot',
+          text: 'Old',
+          time: '12:00',
+          proposals: [staleCard],
+        },
+      ],
+      { clearEpoch: 0 }
+    )
+    let resolveSession:
+      | ((value: {
+          session_version: number
+          channel: string
+          tasks: never[]
+          pending_proposals: []
+          recent_proposals: []
+        }) => void)
+      | undefined
+    const sessionPromise = new Promise<{
+      session_version: number
+      channel: string
+      tasks: never[]
+      pending_proposals: []
+      recent_proposals: []
+    }>((resolve) => {
+      resolveSession = resolve
+    })
+    vi.mocked(api.getAgentSession).mockImplementationOnce(
+      () => sessionPromise as never
+    )
+
+    renderChat()
+    // Simulate an SSE card arriving AFTER the session request started.
+    const freshCard = proposalFixture({
+      proposal_id: 'prop_arrived_during_fetch',
+      status: 'pending',
+      clearEpoch: 0,
+    })
+    act(() => {
+      useAgentChatStore.setState({
+        messages: [
+          ...useAgentChatStore.getState().messages,
+          {
+            id: 'bot-live-new',
+            role: 'bot',
+            text: 'New',
+            time: '12:01',
+            proposals: [freshCard],
+          },
+        ],
+      })
+    })
+
+    await act(async () => {
+      resolveSession?.({
+        session_version: 0,
+        channel: 'web',
+        tasks: [],
+        pending_proposals: [],
+        recent_proposals: [],
+      })
+      await sessionPromise
+    })
+
+    await waitFor(() => {
+      const all = useAgentChatStore
+        .getState()
+        .messages.flatMap((m) => m.proposals ?? [])
+      const pre = all.find((p) => p.proposal_id === 'prop_preexisting_stale')
+      expect(pre?.alreadyResolved).toBe(true)
+    })
+    const all = useAgentChatStore
+      .getState()
+      .messages.flatMap((m) => m.proposals ?? [])
+    const fresh = all.find((p) => p.proposal_id === 'prop_arrived_during_fetch')
+    expect(fresh?.status).toBe('pending')
+    expect(fresh?.alreadyResolved ?? false).toBe(false)
+  })
+
+  it('does not downgrade a card confirmed while session fetch was in flight back to pending', async () => {
+    const card = proposalFixture({
+      proposal_id: 'prop_confirm_inflight',
+      status: 'pending',
+      clearEpoch: 0,
+    })
+    persistAgentMessages(
+      window.localStorage,
+      'u-1',
+      [
+        {
+          id: 'bot-c',
+          role: 'bot',
+          text: 'Confirm',
+          time: '12:00',
+          proposals: [card],
+        },
+      ],
+      { clearEpoch: 0 }
+    )
+    let resolveSession:
+      | ((value: {
+          session_version: number
+          channel: string
+          tasks: never[]
+          pending_proposals: ReturnType<typeof wireProposal>[]
+          recent_proposals: ReturnType<typeof wireProposal>[]
+        }) => void)
+      | undefined
+    const sessionPromise = new Promise<{
+      session_version: number
+      channel: string
+      tasks: never[]
+      pending_proposals: ReturnType<typeof wireProposal>[]
+      recent_proposals: ReturnType<typeof wireProposal>[]
+    }>((resolve) => {
+      resolveSession = resolve
+    })
+    vi.mocked(api.getAgentSession).mockImplementationOnce(
+      () => sessionPromise as never
+    )
+    vi.mocked(api.confirmAgentProposal).mockResolvedValueOnce({
+      proposal_id: 'prop_confirm_inflight',
+      status: 'confirmed',
+      action_kind: 'strategy.update',
+      option: 'confirm',
+      message: 'Started and confirmed.',
+      operation_id: 'op_c1',
+      stage: 'running',
+    })
+
+    const { result } = renderChat()
+    await act(async () => {
+      await result.current.handleResolveProposal(card, card.options[0])
+    })
+    expect(firstProposal().status).toBe('confirmed')
+
+    await act(async () => {
+      resolveSession?.({
+        session_version: 0,
+        channel: 'web',
+        tasks: [],
+        pending_proposals: [wireProposal('prop_confirm_inflight', { status: 'pending' })],
+        recent_proposals: [wireProposal('prop_confirm_inflight', { status: 'pending' })],
+      })
+      await sessionPromise
+    })
+    // Give hydrate .then() a tick to apply if scheduled.
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(firstProposal().status).toBe('confirmed')
+    expect(firstProposal().resolutionMessage).toBe('Started and confirmed.')
+  })
+
+  it('marks card failed for HANDOVER_REQUIRED 409 when response carries failed proposal', async () => {
+    const { result } = renderChat()
+    const card = proposalFixture({
+      proposal_id: 'prop_handover_card',
+      action_kind: 'trader.start',
+      status: 'pending',
+    })
+    seedProposal(card)
+    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
+      new AgentApiError(
+        '账户存在持仓，需要先确认持仓交接后再启动。',
+        409,
+        'HANDOVER_REQUIRED',
+        wireProposal('prop_handover_card', {
+          action_kind: 'trader.start',
+          status: 'failed',
+        })
+      )
+    )
+    await act(async () => {
+      await result.current.handleResolveProposal(card, card.options[0])
+    })
+    expect(firstProposal().status).toBe('failed')
+    expect(firstProposal().resolutionMessage).toContain('持仓')
   })
 })

@@ -129,7 +129,27 @@ func extractProposalIDFromPath(path, suffix string) string {
 }
 
 func writeProposalError(rw http.ResponseWriter, err error) {
+	var runtimeFailure *proposalRuntimeFailure
 	switch {
+	case errors.As(err, &runtimeFailure):
+		// Authoritative terminal failure card: precedes every sentinel branch so
+		// wrapped errors or stale causes cannot override the failed card.
+		status := runtimeFailure.HTTPStatus
+		if status <= 0 {
+			status = http.StatusInternalServerError
+		}
+		code := runtimeFailure.Code
+		if code == "" {
+			code = "PROPOSAL_EXECUTION_FAILED"
+		}
+		body := map[string]any{
+			"error": runtimeFailure.Error(),
+			"code":  code,
+		}
+		if runtimeFailure.Card != nil {
+			body["proposal"] = *runtimeFailure.Card
+		}
+		writeJSON(rw, status, body)
 	case errors.Is(err, ErrProposalNotFound):
 		writeJSON(rw, http.StatusNotFound, map[string]string{
 			"error": "action proposal not found; please ask NOFXi to propose again",

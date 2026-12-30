@@ -3,9 +3,11 @@ import type { AgentTaskEvent } from '../../types/agent'
 import {
   applyTaskEvent,
   applyTaskSnapshot,
+  applyTaskStreamStateToMessages,
   applyTaskTerminal,
   createTaskStreamState,
 } from './copilotStream'
+import type { AgentMessage } from '../../types/agent'
 
 function ev(
   seq: number,
@@ -151,6 +153,153 @@ describe('copilotStream ordered task reducer', () => {
     })
     expect(state.proposals).toHaveLength(1)
     expect(state.proposals[0].proposal_id).toBe('p-1')
+  })
+
+  it('applyTaskStreamStateToMessages never downgrades a locally failed proposal back to pending', () => {
+    let state = createTaskStreamState('task-1', 0)
+    const proposal = JSON.stringify({
+      proposal_id: 'p-live-failed',
+      action_kind: 'trader.start',
+      title: 'Start Short',
+      summary: 'Start Short',
+      diff: [],
+      affected_traders: [],
+      options: [
+        { key: 'confirm', label: 'Confirm', style: 'primary' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+      expires_at: '2099-01-01T00:00:00Z',
+      status: 'pending',
+    })
+    state = applyTaskEvent(state, ev(1, 'action_proposal', proposal))
+
+    const messages: AgentMessage[] = [
+      {
+        id: 'bot-live',
+        role: 'bot',
+        text: '',
+        time: '12:00',
+        taskId: 'task-1',
+        proposals: [
+          {
+            ...state.proposals[0],
+            status: 'failed',
+            resolutionMessage: '账户已被「长线」占用，未启动。',
+          },
+        ],
+      },
+    ]
+    const out = applyTaskStreamStateToMessages(
+      messages,
+      'bot-live',
+      state,
+      '12:01'
+    )
+    expect(out[0].proposals?.[0]?.status).toBe('failed')
+    expect(out[0].proposals?.[0]?.resolutionMessage).toBe(
+      '账户已被「长线」占用，未启动。'
+    )
+  })
+
+  it('applyTaskStreamStateToMessages keeps locally hydrated cards missing from streamProposals', () => {
+    let state = createTaskStreamState('task-1', 0)
+    const proposal = JSON.stringify({
+      proposal_id: 'p-in-stream',
+      action_kind: 'trader.start',
+      title: 'Start A',
+      summary: 'Start A',
+      diff: [],
+      affected_traders: [],
+      options: [],
+      expires_at: '2099-01-01T00:00:00Z',
+      status: 'pending',
+    })
+    state = applyTaskEvent(state, ev(1, 'action_proposal', proposal))
+    const messages: AgentMessage[] = [
+      {
+        id: 'bot-1',
+        role: 'bot',
+        text: '',
+        time: '12:00',
+        taskId: 'task-1',
+        proposals: [
+          state.proposals[0],
+          {
+            ...state.proposals[0],
+            proposal_id: 'p-hydrated-only',
+            title: 'Hydrated other card',
+          },
+        ],
+      },
+    ]
+    const out = applyTaskStreamStateToMessages(
+      messages,
+      'bot-1',
+      state,
+      '12:01'
+    )
+    const ids = out[0].proposals?.map((p) => p.proposal_id)
+    expect(ids).toEqual(['p-in-stream', 'p-hydrated-only'])
+  })
+
+  it('stream commits preserve local errorMessage and alreadyResolved on a pending card and stop warning fields', () => {
+    const base = (id: string, kind: string, status: string) => ({
+      proposal_id: id,
+      action_kind: kind,
+      title: 'T',
+      summary: 'S',
+      diff: [],
+      affected_traders: [],
+      options: [],
+      expires_at: '2099-01-01T00:00:00Z',
+      status: status as 'pending',
+    })
+    const state = {
+      ...createTaskStreamState('task-1', 0),
+      proposals: [base('p-err', 'trader.start', 'pending'), base('p-stop', 'trader.stop', 'pending')],
+      proposalIds: new Set(['p-err', 'p-stop']),
+    }
+    const messages: AgentMessage[] = [
+      {
+        id: 'bot-1',
+        role: 'bot',
+        text: '',
+        time: '12:00',
+        proposals: [
+          { ...base('p-err', 'trader.start', 'pending'), errorMessage: 'transient error' },
+          {
+            ...base('p-stop', 'trader.stop', 'confirmed'),
+            status: 'confirmed' as const,
+            stopOutcomeKind: 'warning' as const,
+            stopPolling: true,
+            resolutionMessage: 'partial cancel pending',
+          },
+        ],
+      },
+    ]
+    const out = applyTaskStreamStateToMessages(messages, 'bot-1', state as never, '12:01')
+    const pErr = out[0].proposals?.find((p) => p.proposal_id === 'p-err')
+    const pStop = out[0].proposals?.find((p) => p.proposal_id === 'p-stop')
+    expect(pErr?.errorMessage).toBe('transient error')
+    expect(pStop?.status).toBe('confirmed')
+    expect(pStop?.stopOutcomeKind).toBe('warning')
+    expect(pStop?.stopPolling).toBe(true)
+
+    // alreadyResolved local flag also survives while status remains pending locally.
+    messages[0].proposals![0] = {
+      ...messages[0].proposals![0],
+      errorMessage: undefined,
+      alreadyResolved: true,
+    }
+    const out2 = applyTaskStreamStateToMessages(
+      messages,
+      'bot-1',
+      state as never,
+      '12:02'
+    )
+    expect(
+      out2[0].proposals?.find((p) => p.proposal_id === 'p-err')?.alreadyResolved
+    ).toBe(true)
   })
 
   it('ignores events belonging to another task or session generation', () => {

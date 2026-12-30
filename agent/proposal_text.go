@@ -130,7 +130,8 @@ func (a *Agent) handleActionProposalText(ctx context.Context, storeUserID string
 
 	reply := formatProposalTextOutcome(res, err, effLang)
 	var stale *ProposalStaleError
-	if err != nil && intent.proposalID != "" && !errors.As(err, &stale) {
+	var runtimeFailure *proposalRuntimeFailure
+	if err != nil && intent.proposalID != "" && !errors.As(err, &stale) && !errors.As(err, &runtimeFailure) {
 		// A stale or unknown id re-displays the newest card so the user confirms
 		// current content instead of guessing. A stale confirm already emitted
 		// its re-displayed card, or has nothing it may show.
@@ -154,6 +155,10 @@ func formatProposalTextOutcome(res *ProposalExecutionResult, err error, lang str
 			return res.Message
 		}
 		return res.Message + "\n\n⚠️ " + strings.Join(res.Warnings, "\n⚠️ ")
+	}
+	var runtimeFailure *proposalRuntimeFailure
+	if errors.As(err, &runtimeFailure) {
+		return runtimeFailure.Error()
 	}
 	if lang == "en" {
 		switch {

@@ -68,6 +68,9 @@ type AgentSessionView struct {
 	// PendingProposals are the caller's unexpired cards, so a rebuilt API or a
 	// reloaded page can restore them.
 	PendingProposals []ActionProposal `json:"pending_proposals"`
+	// RecentProposals are the latest cards (any status) in this session
+	// generation, so the client can reconcile stale local pending cards.
+	RecentProposals []ActionProposal `json:"recent_proposals"`
 }
 
 // AgentTaskEventsView is the events read model. Snapshot is set when the
@@ -251,11 +254,15 @@ func (s *TaskService) Session(ctx context.Context, storeUserID string) (AgentSes
 		SessionVersion: generation, Channel: store.AgentTaskChannelWeb,
 		Tasks:            make([]AgentTaskView, 0, len(tasks)),
 		PendingProposals: []ActionProposal{},
+		RecentProposals:  []ActionProposal{},
 	}
 	if s.agent != nil {
-		if pending := s.agent.ensureProposals().ListPendingForUser(ctx, userID, store.AgentTaskChannelWeb, generation, 10); len(pending) > 0 {
-			view.PendingProposals = pending
+		pending, recent, propErr := s.agent.ensureProposals().listSessionProposals(ctx, userID, store.AgentTaskChannelWeb, generation)
+		if propErr != nil {
+			return AgentSessionView{}, propErr
 		}
+		view.PendingProposals = pending
+		view.RecentProposals = recent
 	}
 	for _, task := range tasks {
 		view.Tasks = append(view.Tasks, AgentTaskView{

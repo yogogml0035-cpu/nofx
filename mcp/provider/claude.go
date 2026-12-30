@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"nofx/mcp"
 )
@@ -143,15 +144,16 @@ func (c *ClaudeClient) applyReasoningEffort(body map[string]any, maxTokens int) 
 // API wire format.
 func (c *ClaudeClient) BuildRequestBodyFromRequest(req *mcp.Request) map[string]any {
 	// ── 1. Separate system prompt from conversation messages ──────────────────
-	var systemPrompt string
+	var systemParts []string
 	var convMsgs []mcp.Message
 	for _, m := range req.Messages {
 		if m.Role == "system" {
-			systemPrompt = m.Content
+			systemParts = append(systemParts, m.Content)
 		} else {
 			convMsgs = append(convMsgs, m)
 		}
 	}
+	systemPrompt := strings.Join(systemParts, "\n\n")
 
 	// ── 2. Convert messages to Anthropic format ───────────────────────────────
 	anthropicMsgs := ConvertMessagesToAnthropic(convMsgs)

@@ -1192,6 +1192,16 @@ func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, user
 		reliability = "Start adopts the last saved strategy version; model token gate was checked when generating this card."
 	}
 
+	conflictWarnings := a.traderStartAccountConflictWarnings(ctx, uid, tr, prep.fullCfg.Exchange, lang)
+	if len(conflictWarnings) > 0 {
+		if lang == "en" {
+			summary += " Note: " + conflictWarnings[0]
+		} else {
+			summary += " 注意：" + conflictWarnings[0]
+		}
+		warnings = append(warnings, conflictWarnings...)
+	}
+
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
@@ -1217,6 +1227,99 @@ func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, user
 	}
 	emitActionProposalEvent(ctx, proposal)
 	return marshalPendingProposalToolResult(proposal, lang)
+}
+
+// traderStartAccountConflictWarnings builds non-blocking mutual-exclusion
+// warnings for a start proposal. Occupant names are shown only for traders
+// owned by the same user; cross-user or unverifiable holders get an opaque
+// message with no name or ID.
+func (a *Agent) traderStartAccountConflictWarnings(ctx context.Context, uid string, tr *store.Trader, ex *store.Exchange, lang string) []string {
+	if tr == nil || a.store == nil || a.traderManager == nil {
+		return nil
+	}
+	en := lang == "en"
+	var warnings []string
+
+	targetKey := ""
+	if ex != nil {
+		targetKey = strings.TrimSpace(ex.AccountKey)
+	}
+	holderID := ""
+	if targetKey != "" {
+		holderID = a.traderManager.LiveAuthorityTraderID(targetKey, tr.ID)
+	} else {
+		for id, instance := range a.traderManager.GetAllTraders() {
+			if id == tr.ID || instance == nil {
+				continue
+			}
+			if running, ok := instance.GetStatus()["is_running"].(bool); !ok || !running {
+				continue
+			}
+			otherRow, err := a.store.Trader().GetByID(id)
+			if err == nil && otherRow != nil && otherRow.ExchangeID == tr.ExchangeID {
+				holderID = id
+				break
+			}
+		}
+	}
+	if holderID != "" {
+		occupant, err := a.store.Trader().GetByID(holderID)
+		if err == nil && occupant != nil && occupant.UserID == uid {
+			if en {
+				warnings = append(warnings, fmt.Sprintf("Trader %q is running on this exchange account; only one trader may run per account. Stop it first or confirm only one of the start cards.", occupant.Name))
+			} else {
+				warnings = append(warnings, fmt.Sprintf("交易员「%s」正在该交易所账户运行，同一账户同时只能运行一名交易员；确认前请先停止「%s」，或只确认一张启动卡。", occupant.Name, occupant.Name))
+			}
+		} else {
+			if en {
+				warnings = append(warnings, "This exchange account is currently occupied. Only one trader may run per account; starting while occupied is refused and never stops the occupant.")
+			} else {
+				warnings = append(warnings, "该交易所账户当前已被占用，同一账户同时只能运行一名交易员；若确认时仍被占用，启动将被拒绝且不会停止占用方。")
+			}
+		}
+	}
+
+	channel, generation := a.CurrentProposalSession(ctx, uid)
+	now := a.ensureProposals().now()
+	_, _ = a.store.ActionProposal().ExpireDue(ctx, now)
+	pending, err := a.store.ActionProposal().ListPendingByAction(ctx, uid, channel, ProposalActionTraderStart, generation, tr.ID, 50)
+	if err == nil && len(pending) > 0 {
+		keyCache := map[string]string{}
+		exchangeKey := func(exchangeID string) string {
+			if cached, ok := keyCache[exchangeID]; ok {
+				return cached
+			}
+			exRow, qErr := a.store.Exchange().GetByID(uid, exchangeID)
+			val := ""
+			if qErr == nil && exRow != nil {
+				val = strings.TrimSpace(exRow.AccountKey)
+			}
+			keyCache[exchangeID] = val
+			return val
+		}
+		for _, row := range pending {
+			if row.ObjectID == tr.ID {
+				continue
+			}
+			otherTrader, tErr := a.store.Trader().GetByID(row.ObjectID)
+			if tErr != nil || otherTrader == nil || otherTrader.UserID != uid {
+				continue
+			}
+			otherKey := exchangeKey(otherTrader.ExchangeID)
+			sameAccount := (targetKey != "" && otherKey == targetKey) ||
+				((targetKey == "" || otherKey == "") && tr.ExchangeID != "" && otherTrader.ExchangeID == tr.ExchangeID)
+			if !sameAccount {
+				continue
+			}
+			if en {
+				warnings = append(warnings, fmt.Sprintf("Another pending start card for %q targets the same exchange account; only one can run at a time. Confirm only one card and cancel the other.", otherTrader.Name))
+			} else {
+				warnings = append(warnings, fmt.Sprintf("同一账户已有「%s」的待确认启动卡，同一账户同时只能运行一名交易员；同账户启动卡互斥，请只确认其中一张（另一张可先取消）。", otherTrader.Name))
+			}
+			break
+		}
+	}
+	return warnings
 }
 
 func (a *Agent) proposeTraderStop(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
