@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"nofx/canonical"
 	"nofx/kernel"
+	"nofx/manager"
 	"nofx/market"
 	"nofx/mcp"
 	"nofx/safe"
@@ -165,8 +167,10 @@ func strategyConfigSchema() map[string]any {
 		"type":        "object",
 		"description": "Full or partial strategy config. Only include the fields you want to create or update.",
 		"properties": map[string]any{
-			"strategy_type": map[string]any{"type": "string", "enum": []string{"ai_trading", "grid_trading"}, "description": "Top-level discriminator. ai_trading must use ai_config only. grid_trading must use grid_config only."},
-			"language":      map[string]any{"type": "string", "enum": []string{"zh", "en"}},
+			"schema_version":   map[string]any{"type": "integer", "enum": []int{store.StrategySchemaVersion}, "description": "Required Strategy V2 schema version (always 2)."},
+			"strategy_type":    map[string]any{"type": "string", "enum": []string{"ai_trading", "grid_trading"}, "description": "Top-level discriminator. ai_trading must use ai_config only. grid_trading must use grid_config only."},
+			"language":         map[string]any{"type": "string", "enum": []string{"zh", "en"}},
+			"market_reference": map[string]any{"type": "array", "description": "Optional market reference inputs (fixed 12-item Strategy V2 enum, shared by ai_trading and grid_trading). No duplicates.", "items": map[string]any{"type": "string", "enum": store.MarketReferenceKeys}},
 			"ai_config": map[string]any{
 				"type":        "object",
 				"description": "AI trading only. Do not include this for grid_trading.",
@@ -176,15 +180,6 @@ func strategyConfigSchema() map[string]any {
 						"properties": map[string]any{
 							"static_coins":   stringArraySchema("Hand-picked Gate USDT perpetual symbols such as BTCUSDT or ETHUSDT. Manual page allows at most 10."),
 							"excluded_coins": stringArraySchema("Coin symbols to exclude from the candidate list."),
-						},
-					},
-					"market_context": map[string]any{
-						"type":        "object",
-						"description": "Optional market environment context injected into the AI decision prompt. All default to false (off).",
-						"properties": map[string]any{
-							"overview":       map[string]any{"type": "boolean", "description": "Inject market overview (total cap, volume, BTC price/dominance, altcoin season)."},
-							"fear_greed":     map[string]any{"type": "boolean", "description": "Inject fear & greed index with server-derived 24h change."},
-							"news_sentiment": map[string]any{"type": "boolean", "description": "Inject BTC news headlines and social sentiment score."},
 						},
 					},
 					"indicators": map[string]any{
@@ -777,6 +772,18 @@ func buildAgentTools() []mcp.Tool {
 		{
 			Type: "function",
 			Function: mcp.FunctionDef{
+				Name:        "get_market_reference",
+				Description: "Read one of the twelve market reference inputs (gainers, losers, turnover, funding_positive, funding_negative, liquidations, overview, fear_greed, btc_social, btc_news, market_announcements, gate_announcements) with key, source, as_of, status, items, and extras using the same assembler as the strategy reference detail endpoint.",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"key": map[string]any{"type": "string", "enum": store.MarketReferenceKeys}},
+					"required":   []string{"key"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: mcp.FunctionDef{
 				Name:        "get_market_intelligence",
 				Description: "Get Gate MCP + official Gate REST market intelligence for a coin: time-sorted scored news, 4h hot social topics, 24h viral mention burst, 15m price-move attribution reports, official Gate delisting/maintenance/listing notices, US macro economic calendar (CPI/FOMC/NFP), BTC/ETH institutional ETF/CFTC flows, Gate reserve flows, multi-timeframe TA summary, compressed liquidation heatmap clusters near price, and optional macro market overview + fear/greed index.",
 				Parameters: map[string]any{
@@ -1031,6 +1038,8 @@ func (a *Agent) handleToolCall(ctx context.Context, storeUserID string, userID i
 		return a.toolGetOrderBookAndFlow(ctx, tc.Function.Arguments)
 	case "simulate_trade_plan":
 		return a.toolSimulateTradePlan(ctx, storeUserID, tc.Function.Arguments)
+	case "get_market_reference":
+		return a.toolGetMarketReference(ctx, tc.Function.Arguments)
 	case "get_market_intelligence":
 		return a.toolGetMarketIntelligence(ctx, tc.Function.Arguments)
 	case "manage_watchpoints":
@@ -2738,10 +2747,10 @@ func (a *Agent) traderLivePromptContext(storeUserID, traderID string) (*kernel.P
 	return &live, observed, observedHash
 }
 
-// startTraderRuntime adopts the last saved strategy version, persists the
-// running state and launches the trader. Only the confirmed proposal path
-// calls it, after the card was authorized.
-func (a *Agent) startTraderRuntime(uid, traderID string) (*preparedTraderStart, string) {
+// startTraderRuntime adopts the last saved strategy version, acquires account
+// execution authority via AcquireExecutionIfFlat, persists the running state
+// and launches the trader. Only the confirmed proposal path calls it.
+func (a *Agent) startTraderRuntime(ctx context.Context, uid, traderID string) (*preparedTraderStart, string) {
 	prep, errPayload := a.prepareTraderStart(uid, traderID)
 	if errPayload != "" {
 		return nil, errPayload
@@ -2760,7 +2769,22 @@ func (a *Agent) startTraderRuntime(uid, traderID string) (*preparedTraderStart, 
 		}
 		return nil, marshalToolError("failed to get trader: trader is not loaded")
 	}
+	authority, err := a.traderManager.AcquireExecutionIfFlat(ctx, a.store, prep.fullCfg.Trader, tr)
+	if err != nil {
+		var execErr *manager.ExecutionError
+		if errors.As(err, &execErr) && execErr.Code == manager.ExecutionHandoverRequired {
+			raw, _ := json.Marshal(map[string]any{
+				"error": "account has open positions; please confirm handover in the Workspace UI before starting",
+				"code":  manager.ExecutionHandoverRequired,
+			})
+			return nil, string(raw)
+		}
+		return nil, marshalToolError("failed to acquire account execution: " + err.Error())
+	}
 	if err := a.store.Trader().MarkStartedAdopted(uid, traderID, tr.AdoptedStrategy()); err != nil {
+		if revokeErr := a.traderManager.RevokeAuthority(authority, traderID, "start_persist_failed"); revokeErr != nil && a.logger != nil {
+			a.logger.Warn("failed to revoke execution authority after persist failure", "trader_id", traderID, "error", revokeErr)
+		}
 		return nil, marshalToolError("failed to persist running state: " + err.Error())
 	}
 	if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
@@ -2768,6 +2792,9 @@ func (a *Agent) startTraderRuntime(uid, traderID string) (*preparedTraderStart, 
 	}
 	safe.GoNamed("agent-trader-start-"+traderID, func() {
 		a.runStartedTrader(uid, traderID, tr.Run)
+		if revokeErr := a.traderManager.RevokeAuthority(authority, traderID, "run_exited"); revokeErr != nil && a.logger != nil {
+			a.logger.Warn("failed to revoke execution authority after run exit", "trader_id", traderID, "error", revokeErr)
+		}
 	})
 	return prep, ""
 }

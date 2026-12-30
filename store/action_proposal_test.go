@@ -365,3 +365,60 @@ func TestActionProposalRejectsInvalidOption(t *testing.T) {
 		})
 	require.ErrorIs(t, err, ErrProposalInvalidOption)
 }
+
+func TestActionProposalExecutingGuardsAndClaimFinalize(t *testing.T) {
+	st := newProposalStore(t)
+	now := time.Now().UTC()
+	p := newTestProposal(t, st, "trader.stop", now)
+
+	claimed, opt, already, err := st.ActionProposal().ClaimExecuting(
+		context.Background(), proposalTestUser, p.ID, "confirm", now, nil,
+	)
+	require.NoError(t, err)
+	assert.False(t, already)
+	assert.Equal(t, "confirm", opt)
+	assert.Equal(t, ProposalStatusExecuting, claimed.Status)
+
+	// Cancel, Confirm, and a second ClaimExecuting must all fail closed with ErrProposalAlreadyResolved.
+	_, err = st.ActionProposal().Cancel(context.Background(), proposalTestUser, p.ID, now)
+	require.ErrorIs(t, err, ErrProposalAlreadyResolved)
+
+	_, _, err = st.ActionProposal().Confirm(context.Background(), proposalTestUser, p.ID, "confirm", now, nil, nil)
+	require.ErrorIs(t, err, ErrProposalAlreadyResolved)
+
+	_, _, _, err = st.ActionProposal().ClaimExecuting(context.Background(), proposalTestUser, p.ID, "confirm", now, nil)
+	require.ErrorIs(t, err, ErrProposalAlreadyResolved)
+
+	// FinalizeExecuting moves executing -> confirmed once; a second finalize is rejected.
+	finalRow, err := st.ActionProposal().FinalizeExecuting(
+		context.Background(), proposalTestUser, p.ID, now, ProposalResult{Stage: "succeeded"}, nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, ProposalStatusConfirmed, finalRow.Status)
+
+	_, err = st.ActionProposal().FinalizeExecuting(
+		context.Background(), proposalTestUser, p.ID, now, ProposalResult{Stage: "succeeded"}, nil,
+	)
+	require.ErrorIs(t, err, ErrProposalAlreadyResolved)
+
+	// A validation error that is NOT ErrProposalStale must not supersede the row.
+	p2 := newTestProposal(t, st, "trader.start", now)
+	sentinel := errors.New("model disabled")
+	_, _, _, err = st.ActionProposal().ClaimExecuting(
+		context.Background(), proposalTestUser, p2.ID, "confirm", now,
+		func(_ *gorm.DB, _ *ActionProposal) error { return sentinel },
+	)
+	require.ErrorIs(t, err, sentinel)
+	still, err := st.ActionProposal().GetForUser(context.Background(), proposalTestUser, p2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, ProposalStatusPending, still.Status)
+
+	// An execution failure moves executing -> failed and never reverts to pending.
+	_, _, _, err = st.ActionProposal().ClaimExecuting(context.Background(), proposalTestUser, p2.ID, "confirm", now, nil)
+	require.NoError(t, err)
+	failedRow, err := st.ActionProposal().FinalizeExecuting(
+		context.Background(), proposalTestUser, p2.ID, now, ProposalResult{}, errors.New("boom"),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, ProposalStatusFailed, failedRow.Status)
+}

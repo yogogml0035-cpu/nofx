@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	nofxiagent "nofx/agent"
 	"nofx/kernel"
@@ -25,12 +25,6 @@ const (
 	ChannelTelegram = nofxiagent.ProposalChannelTelegram
 
 	proposalTTL = 5 * time.Minute
-
-	// Internal claim status written in TX1 before external side effects (start/stop/trade)
-	// so concurrent instances cannot execute the same proposal twice. No schema migration
-	// is needed because action_proposals.status is a plain string column, and web callers
-	// reject non-web channels.
-	proposalStatusExecuting = "executing"
 )
 
 var (
@@ -607,6 +601,12 @@ func (a *Agent) draftTraderCreate(ctx context.Context, taskID string, binding Bi
 	if args.ScanIntervalMinutes != nil && *args.ScanIntervalMinutes > 0 {
 		scan = *args.ScanIntervalMinutes
 	}
+	if scan < 3 {
+		scan = 3
+	}
+	if scan > 60 {
+		scan = 60
+	}
 	cross := true
 	if args.IsCrossMargin != nil {
 		cross = *args.IsCrossMargin
@@ -615,7 +615,7 @@ func (a *Agent) draftTraderCreate(ctx context.Context, taskID string, binding Bi
 	if len(exShort) > 8 {
 		exShort = exShort[:8]
 	}
-	tid := fmt.Sprintf("%s_%s_%d", exShort, strings.TrimSpace(args.AIModelID), a.proposalNow().UnixNano())
+	tid := fmt.Sprintf("%s_%s_%s", exShort, strings.TrimSpace(args.AIModelID), uuid.NewString())
 	payload := traderCreatePayload{
 		TraderID: tid, Name: name, AIModelID: strings.TrimSpace(args.AIModelID),
 		ExchangeID: strings.TrimSpace(args.ExchangeID), StrategyID: strings.TrimSpace(args.StrategyID),
@@ -669,9 +669,29 @@ func (a *Agent) draftTraderUpdate(ctx context.Context, taskID string, binding Bi
 	if err := validateTraderRefs(a.st, binding.UserID, modelID, exID, stratID); err != nil {
 		return marshalJSONError(err.Error()), nil
 	}
+	if exID != existing.ExchangeID {
+		accountKey := ""
+		if ex, exErr := a.st.Exchange().GetByID(binding.UserID, existing.ExchangeID); exErr == nil && ex != nil {
+			accountKey = ex.AccountKey
+		}
+		report, repErr := a.st.Trader().Responsibilities(existing.ID, pendingStopMarks(accountKey, binding.UserID, existing.ID))
+		if repErr != nil {
+			return marshalJSONError("failed to inspect trader responsibilities"), nil
+		}
+		report.ActiveRun = existing.ActiveDesire()
+		if report.Blocking() {
+			return marshalJSONError("REBIND_REQUIRES_STOP: trader still holds responsibilities: " + strings.Join(report.Reasons(), ", ")), nil
+		}
+	}
 	scan := existing.ScanIntervalMinutes
 	if args.ScanIntervalMinutes != nil && *args.ScanIntervalMinutes > 0 {
 		scan = *args.ScanIntervalMinutes
+		if scan < 3 {
+			scan = 3
+		}
+		if scan > 60 {
+			scan = 60
+		}
 	}
 	cross := existing.IsCrossMargin
 	if args.IsCrossMargin != nil {
@@ -699,7 +719,7 @@ func (a *Agent) draftTraderUpdate(ctx context.Context, taskID string, binding Bi
 		Title:           labelOr(fmt.Sprintf("确认修改交易员「%s」", existing.Name), fmt.Sprintf("Confirm updating trader %q", existing.Name), lang),
 		Summary:         labelOr(fmt.Sprintf("将更新交易员「%s」的 %d 项绑定或参数。", existing.Name, len(diff)), fmt.Sprintf("Update %d field(s) on trader %q.", len(diff), existing.Name), lang),
 		Diff:            diff,
-		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: isTraderActive(existing)}},
+		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: existing.ActiveDesire(), DesiredState: existing.DesiredState, RuntimeStatus: existing.RuntimeStatus}},
 		Options:         defaultOptions(lang, "primary"), Risk: "medium",
 		DataReliability: labelOr("本地已保存配置；修改不自动启动交易员。", "Local saved config; update never auto-starts the trader.", lang),
 		Lang:            lang,
@@ -719,7 +739,10 @@ func (a *Agent) draftTraderStart(ctx context.Context, taskID string, binding Bin
 	if full.AIModel == nil || !full.AIModel.Enabled {
 		return marshalJSONError("trader start blocked: bound AI model is disabled"), nil
 	}
-	if isTraderActive(full.Trader) {
+	if full.Exchange == nil || !full.Exchange.Enabled {
+		return marshalJSONError("trader start blocked: bound exchange account is disabled"), nil
+	}
+	if full.Trader.ActiveDesire() {
 		return marshalJSONError("trader is already running"), nil
 	}
 	stratVer := int64(0)
@@ -732,7 +755,7 @@ func (a *Agent) draftTraderStart(ctx context.Context, taskID string, binding Bin
 		Title:           labelOr(fmt.Sprintf("确认启动交易员「%s」", full.Trader.Name), fmt.Sprintf("Confirm starting trader %q", full.Trader.Name), lang),
 		Summary:         labelOr(fmt.Sprintf("将单独复核并启动交易员「%s」（采用策略版本 v%d）。", full.Trader.Name, stratVer), fmt.Sprintf("Re-verify and start trader %q (strategy v%d).", full.Trader.Name, stratVer), lang),
 		Diff:            []nofxiagent.ProposalDiffItem{{Field: "desired_state", Label: labelOr("运行状态", "Status", lang), Before: labelOr("已停止", "stopped", lang), After: labelOr("运行中", "running", lang)}},
-		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: full.Trader.ID, TraderName: full.Trader.Name, IsRunning: false}},
+		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: full.Trader.ID, TraderName: full.Trader.Name, IsRunning: false, DesiredState: full.Trader.DesiredState, RuntimeStatus: full.Trader.RuntimeStatus}},
 		Warnings:        []string{labelOr("确认启动时将再次复核绑定、模型可用性与权限。", "Bindings, model status and permissions will be re-verified on confirmation.", lang)},
 		Options:         defaultOptions(lang, "primary"), Risk: "high",
 		DataReliability: labelOr(fmt.Sprintf("策略版本 v%d 与模型状态已读取；最终启动前由后端再次核验账户锁与风险门禁。", stratVer), fmt.Sprintf("Strategy v%d and model status read; backend re-checks account authority and gates on start.", stratVer), lang),
@@ -781,7 +804,7 @@ func (a *Agent) draftTraderStop(ctx context.Context, taskID string, binding Bind
 		Title:           labelOr(fmt.Sprintf("确认停止交易员「%s」", existing.Name), fmt.Sprintf("Confirm stopping trader %q", existing.Name), lang),
 		Summary:         summary,
 		Diff:            []nofxiagent.ProposalDiffItem{{Field: "desired_state", Label: labelOr("运行状态", "Status", lang), Before: labelOr("运行中", "running", lang), After: labelOr("已停止", "stopped", lang)}},
-		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: isTraderActive(existing)}},
+		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: existing.ActiveDesire(), DesiredState: existing.DesiredState, RuntimeStatus: existing.RuntimeStatus}},
 		Warnings:        warnings,
 		Options:         defaultOptions(lang, "danger"), Risk: "high",
 		DataReliability: reliability, Lang: lang,
@@ -798,7 +821,7 @@ func (a *Agent) draftTraderDelete(ctx context.Context, taskID string, binding Bi
 	if err != nil || existing == nil || existing.UserID != binding.UserID {
 		return marshalJSONError("trader not found"), nil
 	}
-	if isTraderActive(existing) {
+	if existing.ActiveDesire() {
 		return marshalJSONError("trader is running; stop it before deleting"), nil
 	}
 	accountKey := ""
@@ -819,7 +842,7 @@ func (a *Agent) draftTraderDelete(ctx context.Context, taskID string, binding Bi
 		Title:           labelOr(fmt.Sprintf("确认删除交易员「%s」", existing.Name), fmt.Sprintf("Confirm deleting trader %q", existing.Name), lang),
 		Summary:         labelOr(fmt.Sprintf("将永久删除交易员「%s」。", existing.Name), fmt.Sprintf("Permanently delete trader %q.", existing.Name), lang),
 		Diff:            []nofxiagent.ProposalDiffItem{{Field: "trader", Label: labelOr("交易员", "Trader", lang), Before: existing.Name, After: labelOr("（已删除）", "(deleted)", lang)}},
-		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: false}},
+		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: false, DesiredState: existing.DesiredState, RuntimeStatus: existing.RuntimeStatus}},
 		Warnings:        []string{labelOr("删除操作不可撤销。", "Deleting a trader cannot be undone.", lang)},
 		Options:         defaultOptions(lang, "danger"), Risk: "high",
 		DataReliability: labelOr("本地已保存配置；已核对无运行态与未决责任。", "Local saved config; verified stopped with no blocking responsibilities.", lang),
@@ -963,12 +986,16 @@ func (a *Agent) confirmExternalProposal(
 	// For trade.execute, preflight first without holding a DB tx across the live equity HTTP call,
 	// then re-check both the 100% cap and the 25% confirm_large tier before claiming in TX1.
 	if row.ActionKind == nofxiagent.ProposalActionTradeExecute {
-		preflight, resolvedOpt, already, err := a.checkOrClaimExternalProposal(ctx, callerUserID, callerChatID, row.ID, option, false)
+		preflight, already, err := a.preflightExternalTrade(ctx, callerUserID, callerChatID, row.ID, option)
 		if err != nil {
 			return nil, err
 		}
 		if already {
 			return confirmedAlreadyOutcome(preflight, option, effLang), nil
+		}
+		resolvedOpt, err := store.ResolveProposalOption(preflight.Options, option)
+		if err != nil {
+			return nil, err
 		}
 		if err := json.Unmarshal(env.Payload, &tradeSpec); err != nil {
 			return nil, err
@@ -989,9 +1016,11 @@ func (a *Agent) confirmExternalProposal(
 		}
 	}
 
-	// TX1: verify channel, live binding, status, expiry, generation, option, object version,
-	// and atomically transition pending -> executing; commit and release before external HTTP.
-	claimed, resolvedOption, already, err := a.checkOrClaimExternalProposal(ctx, callerUserID, callerChatID, row.ID, option, true)
+	// TX1: shared atomic pending -> executing claim in store/action_proposal.go.
+	claimed, resolvedOption, already, err := a.st.ActionProposal().ClaimExecuting(
+		ctx, callerUserID, row.ID, option, a.proposalNow(),
+		a.validateExternalClaimTx(callerUserID, callerChatID),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1011,7 +1040,15 @@ func (a *Agent) confirmExternalProposal(
 		_ = json.Unmarshal(env.Payload, &p)
 		started, startErr := a.execClient.StartTrader(ctx, p.TraderID)
 		if startErr != nil {
-			execErr = startErr
+			if strings.Contains(startErr.Error(), "API error 409") && strings.Contains(startErr.Error(), "HANDOVER_REQUIRED") {
+				execErr = errors.New(labelOr(
+					"该账户当前有持仓，请先前往 Web 工作台确认交接后再启动。",
+					"This account has open positions. Please confirm handover in the Web Workspace before starting.",
+					effLang,
+				))
+			} else {
+				execErr = startErr
+			}
 		} else {
 			result = store.ProposalResult{
 				OperationID:   "op_start_" + p.TraderID,
@@ -1044,6 +1081,7 @@ func (a *Agent) confirmExternalProposal(
 				Payload: map[string]any{
 					"operation_id":      stopResp.OperationID,
 					"status":            stopResp.Status,
+					"reason":            stopResp.Reason,
 					"intent_written":    stopResp.IntentWritten,
 					"authority_revoked": stopResp.AuthorityRevoked,
 					"cancel_items":      stopResp.CancelItems,
@@ -1075,9 +1113,8 @@ func (a *Agent) confirmExternalProposal(
 		}
 	}
 
-	// TX2: finalize executing -> confirmed or executing -> failed.
-	// Never revert to pending after an external call so uncertain outcomes cannot retry blindly.
-	finalRow, finalizeErr := a.finalizeExternalProposal(ctx, callerUserID, claimed.ID, result, execErr)
+	// TX2: shared executing -> confirmed|failed transition in store/action_proposal.go.
+	finalRow, finalizeErr := a.st.ActionProposal().FinalizeExecuting(ctx, callerUserID, claimed.ID, a.proposalNow(), result, execErr)
 	if execErr != nil {
 		return nil, execErr
 	}
@@ -1115,42 +1152,57 @@ func (a *Agent) confirmExternalProposal(
 	}, nil
 }
 
-func (a *Agent) checkOrClaimExternalProposal(
-	ctx context.Context,
-	callerUserID string,
-	callerChatID int64,
-	proposalID string,
-	option string,
-	claim bool,
-) (*store.ActionProposal, string, bool, error) {
-	var (
-		out         *store.ActionProposal
-		resolvedOpt string
-		already     bool
-		claimErr    error
-	)
+func (a *Agent) preflightExternalTrade(ctx context.Context, callerUserID string, callerChatID int64, proposalID, option string) (*store.ActionProposal, bool, error) {
+	p, err := a.st.ActionProposal().GetForUser(ctx, callerUserID, proposalID)
+	if err != nil {
+		return nil, false, err
+	}
+	if p.Channel != ChannelTelegram {
+		return nil, false, ErrCrossChannelProposal
+	}
+	var env proposalEnvelope
+	if err := json.Unmarshal([]byte(p.ArgsJSON), &env); err != nil {
+		return nil, false, ErrBindingChanged
+	}
+	if err := a.verifyLiveBinding(callerUserID, callerChatID, env.Binding, p.ActionKind); err != nil {
+		return nil, false, err
+	}
+	switch p.Status {
+	case store.ProposalStatusConfirmed:
+		return p, true, nil
+	case store.ProposalStatusExpired:
+		return nil, false, store.ErrProposalExpired
+	case store.ProposalStatusPending:
+	default:
+		return nil, false, store.ErrProposalAlreadyResolved
+	}
 	now := a.proposalNow()
-	err := a.st.GormDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		sessionRow := store.AgentSession{
-			UserID: strings.TrimSpace(callerUserID), Channel: ChannelTelegram,
-			Generation: 0, UpdatedAt: now.UTC(),
+	if now.UnixMilli() >= p.ExpiresAt {
+		if err := a.st.GormDB().WithContext(ctx).Model(&store.ActionProposal{}).
+			Where("id = ? AND user_id = ? AND channel = ? AND status = ?",
+				p.ID, strings.TrimSpace(callerUserID), ChannelTelegram, store.ProposalStatusPending).
+			Updates(map[string]any{"status": store.ProposalStatusExpired, "updated_at": now.UnixMilli()}).Error; err != nil {
+			return nil, false, err
 		}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&sessionRow).Error; err != nil {
-			return err
-		}
-		var session store.AgentSession
-		if err := store.ProposalLock(tx).Where("user_id = ? AND channel = ?", strings.TrimSpace(callerUserID), ChannelTelegram).
-			First(&session).Error; err != nil {
-			return err
-		}
-		var p store.ActionProposal
-		if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", strings.TrimSpace(proposalID), strings.TrimSpace(callerUserID)).
-			First(&p).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return store.ErrProposalNotFound
-			}
-			return err
-		}
+		return nil, false, store.ErrProposalExpired
+	}
+	if gen, genErr := a.st.AgentTask().CurrentGeneration(ctx, callerUserID, ChannelTelegram); genErr != nil {
+		return nil, false, genErr
+	} else if gen != p.SessionGeneration {
+		a.supersedeIfPending(ctx, callerUserID, p.ID)
+		return nil, false, store.ErrProposalStale
+	}
+	if _, err := store.ResolveProposalOption(p.Options, option); err != nil {
+		return nil, false, err
+	}
+	if a.tradeExec == nil {
+		return nil, false, ErrTradeExecutorUnavailable
+	}
+	return p, false, nil
+}
+
+func (a *Agent) validateExternalClaimTx(callerUserID string, callerChatID int64) store.ProposalValidator {
+	return func(tx *gorm.DB, p *store.ActionProposal) error {
 		if p.Channel != ChannelTelegram {
 			return ErrCrossChannelProposal
 		}
@@ -1161,43 +1213,6 @@ func (a *Agent) checkOrClaimExternalProposal(
 		if err := a.verifyLiveBindingDB(tx, callerUserID, callerChatID, env.Binding, p.ActionKind); err != nil {
 			return err
 		}
-		switch p.Status {
-		case store.ProposalStatusConfirmed:
-			out = &p
-			already = true
-			return nil
-		case store.ProposalStatusExpired:
-			return store.ErrProposalExpired
-		case store.ProposalStatusPending:
-		default:
-			return store.ErrProposalAlreadyResolved
-		}
-		if now.UnixMilli() >= p.ExpiresAt {
-			if err := tx.Model(&store.ActionProposal{}).
-				Where("id = ? AND status = ?", p.ID, store.ProposalStatusPending).
-				Updates(map[string]any{"status": store.ProposalStatusExpired, "updated_at": now.UnixMilli()}).Error; err != nil {
-				return err
-			}
-			p.Status = store.ProposalStatusExpired
-			out = &p
-			claimErr = store.ErrProposalExpired
-			return nil
-		}
-		if session.Generation != p.SessionGeneration {
-			if err := tx.Model(&store.ActionProposal{}).
-				Where("id = ? AND status = ?", p.ID, store.ProposalStatusPending).
-				Updates(map[string]any{"status": store.ProposalStatusSuperseded, "updated_at": now.UnixMilli()}).Error; err != nil {
-				return err
-			}
-			p.Status = store.ProposalStatusSuperseded
-			out = &p
-			claimErr = store.ErrProposalStale
-			return nil
-		}
-		resolved, err := store.ResolveProposalOption(p.Options, option)
-		if err != nil {
-			return err
-		}
 		switch p.ActionKind {
 		case nofxiagent.ProposalActionTraderStart:
 			if a.execClient == nil {
@@ -1205,13 +1220,7 @@ func (a *Agent) checkOrClaimExternalProposal(
 			}
 			var tr store.Trader
 			if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", p.ObjectID, p.UserID).First(&tr).Error; err != nil || traderVersion(&tr) != p.ObjectVersion {
-				if err := tx.Model(&store.ActionProposal{}).
-					Where("id = ? AND status = ?", p.ID, store.ProposalStatusPending).
-					Updates(map[string]any{"status": store.ProposalStatusSuperseded, "updated_at": now.UnixMilli()}).Error; err != nil {
-					return err
-				}
-				claimErr = fmt.Errorf("%w: trader changed", store.ErrProposalStale)
-				return nil
+				return fmt.Errorf("%w: trader changed", store.ErrProposalStale)
 			}
 			var model store.AIModel
 			if err := tx.Where("id = ? AND user_id = ?", tr.AIModelID, p.UserID).First(&model).Error; err != nil || !model.Enabled {
@@ -1223,93 +1232,15 @@ func (a *Agent) checkOrClaimExternalProposal(
 			}
 			var tr store.Trader
 			if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", p.ObjectID, p.UserID).First(&tr).Error; err != nil || traderVersion(&tr) != p.ObjectVersion {
-				if err := tx.Model(&store.ActionProposal{}).
-					Where("id = ? AND status = ?", p.ID, store.ProposalStatusPending).
-					Updates(map[string]any{"status": store.ProposalStatusSuperseded, "updated_at": now.UnixMilli()}).Error; err != nil {
-					return err
-				}
-				claimErr = fmt.Errorf("%w: trader changed", store.ErrProposalStale)
-				return nil
+				return fmt.Errorf("%w: trader changed", store.ErrProposalStale)
 			}
 		case nofxiagent.ProposalActionTradeExecute:
 			if a.tradeExec == nil {
 				return ErrTradeExecutorUnavailable
 			}
 		}
-		if claim {
-			res := tx.Model(&store.ActionProposal{}).
-				Where("id = ? AND user_id = ? AND channel = ? AND status = ?",
-					p.ID, strings.TrimSpace(callerUserID), ChannelTelegram, store.ProposalStatusPending).
-				Updates(map[string]any{"status": proposalStatusExecuting, "updated_at": now.UnixMilli()})
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected != 1 {
-				return store.ErrProposalAlreadyResolved
-			}
-			p.Status = proposalStatusExecuting
-		}
-		resolvedOpt = resolved
-		out = &p
 		return nil
-	})
-	if err != nil {
-		return nil, "", false, err
 	}
-	if claimErr != nil {
-		return out, "", false, claimErr
-	}
-	return out, resolvedOpt, already, nil
-}
-
-func (a *Agent) finalizeExternalProposal(
-	ctx context.Context,
-	callerUserID string,
-	proposalID string,
-	result store.ProposalResult,
-	execErr error,
-) (*store.ActionProposal, error) {
-	now := a.proposalNow()
-	status := store.ProposalStatusConfirmed
-	if execErr != nil {
-		status = store.ProposalStatusFailed
-		result = store.ProposalResult{
-			OperationID: result.OperationID,
-			Stage:       "failed",
-			ProcessedAt: now.UnixMilli(),
-			Payload:     map[string]any{"error": execErr.Error()},
-		}
-	} else {
-		if result.OperationID == "" {
-			result.OperationID = "op_" + strings.TrimPrefix(proposalID, "prop_")
-		}
-		if result.Stage == "" {
-			result.Stage = "committed"
-		}
-		result.ProcessedAt = now.UnixMilli()
-	}
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return nil, err
-	}
-	var out store.ActionProposal
-	err = a.st.GormDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&store.ActionProposal{}).
-			Where("id = ? AND user_id = ? AND channel = ? AND status = ?",
-				strings.TrimSpace(proposalID), strings.TrimSpace(callerUserID), ChannelTelegram, proposalStatusExecuting).
-			Updates(map[string]any{"status": status, "result": string(raw), "updated_at": now.UnixMilli()})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected != 1 {
-			return store.ErrProposalAlreadyResolved
-		}
-		return tx.Where("id = ? AND user_id = ?", strings.TrimSpace(proposalID), strings.TrimSpace(callerUserID)).First(&out).Error
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
 }
 
 func (a *Agent) supersedeIfPending(ctx context.Context, callerUserID, proposalID string) {
@@ -1360,7 +1291,7 @@ func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerC
 		case store.ProposalStatusExpired:
 			return store.ErrProposalExpired
 		default:
-			// Includes proposalStatusExecuting so an in-flight external action cannot be cancelled.
+			// Includes store.ProposalStatusExecuting so an in-flight external action cannot be cancelled.
 			return store.ErrProposalAlreadyResolved
 		}
 		if now.UnixMilli() >= cancelled.ExpiresAt {
@@ -1455,7 +1386,7 @@ func (a *Agent) precheckObjectState(_ context.Context, row *store.ActionProposal
 		if err != nil || t == nil || t.UserID != row.UserID || traderVersion(t) != row.ObjectVersion {
 			return fmt.Errorf("%w: trader changed", store.ErrProposalStale)
 		}
-		if isTraderActive(t) {
+		if t.ActiveDesire() {
 			return fmt.Errorf("%w: trader is running", store.ErrProposalStale)
 		}
 	}
@@ -1471,6 +1402,13 @@ func validateProposalTx(tx *gorm.DB, p *store.ActionProposal, payloadRaw json.Ra
 		}
 		if cur.Version != p.ObjectVersion {
 			return fmt.Errorf("%w: strategy version changed", store.ErrProposalStale)
+		}
+		affectedJSON, err := affectedSetJSONTx(tx, p.UserID, cur.ID)
+		if err != nil {
+			return err
+		}
+		if affectedJSON != p.AffectedSet {
+			return fmt.Errorf("%w: affected traders changed", store.ErrProposalStale)
 		}
 		if option == nofxiagent.ProposalOptionForkForTrader {
 			if targetTraderID == "" {
@@ -1507,7 +1445,28 @@ func validateProposalTx(tx *gorm.DB, p *store.ActionProposal, payloadRaw json.Ra
 		if traderVersion(&cur) != p.ObjectVersion {
 			return fmt.Errorf("%w: trader changed", store.ErrProposalStale)
 		}
-		if p.ActionKind == nofxiagent.ProposalActionTraderDelete && isTraderActive(&cur) {
+		if p.ActionKind == nofxiagent.ProposalActionTraderUpdate {
+			var pl traderUpdatePayload
+			if err := json.Unmarshal(payloadRaw, &pl); err == nil && pl.ExchangeID != cur.ExchangeID {
+				if cur.ActiveDesire() {
+					return fmt.Errorf("%w: REBIND_REQUIRES_STOP: stop trader before rebinding exchange", store.ErrProposalStale)
+				}
+				accountKey := ""
+				var ex store.Exchange
+				if exErr := tx.Where("id = ? AND user_id = ?", cur.ExchangeID, p.UserID).First(&ex).Error; exErr == nil {
+					accountKey = ex.AccountKey
+				}
+				report, repErr := store.NewTraderStore(tx).Responsibilities(cur.ID, pendingStopMarks(accountKey, p.UserID, cur.ID))
+				if repErr != nil {
+					return repErr
+				}
+				report.ActiveRun = cur.ActiveDesire()
+				if report.Blocking() {
+					return fmt.Errorf("%w: trader still holds responsibilities: %s", store.ErrProposalStale, strings.Join(report.Reasons(), ", "))
+				}
+			}
+		}
+		if p.ActionKind == nofxiagent.ProposalActionTraderDelete && cur.ActiveDesire() {
 			return fmt.Errorf("%w: trader is running", store.ErrProposalStale)
 		}
 	case nofxiagent.ProposalActionStrategyCreate:
@@ -1562,9 +1521,14 @@ func executeConfigProposalTx(tx *gorm.DB, p *store.ActionProposal, payloadRaw js
 			if targetTraderID == "" {
 				targetTraderID = optionTarget(p.Options, option)
 			}
+			var targetTrader store.Trader
+			if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", targetTraderID, p.UserID).First(&targetTrader).Error; err != nil {
+				return store.ProposalResult{}, fmt.Errorf("%w: fork target missing", store.ErrProposalStale)
+			}
+			forkName := pickUniqueForkedStrategyNameTx(tx, p.UserID, pl.Name, targetTrader.Name)
 			fork := &store.Strategy{
-				ID: fmt.Sprintf("strategy_%d", now.UnixNano()), UserID: p.UserID,
-				Name: pl.Name + " (fork)", Description: pl.Description, Config: pl.ConfigJSON, Version: 1,
+				ID: "strategy_" + uuid.NewString(), UserID: p.UserID,
+				Name: forkName, Description: pl.Description, Config: pl.ConfigJSON, Version: 1,
 			}
 			if err := tx.Create(fork).Error; err != nil {
 				return store.ProposalResult{}, err
@@ -1632,22 +1596,50 @@ func executeConfigProposalTx(tx *gorm.DB, p *store.ActionProposal, payloadRaw js
 		if err := json.Unmarshal(payloadRaw, &pl); err != nil {
 			return store.ProposalResult{}, err
 		}
-		res := tx.Model(&store.Trader{}).Where("id = ? AND user_id = ?", pl.TraderID, p.UserID).Updates(map[string]any{
+		var cur store.Trader
+		if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", pl.TraderID, p.UserID).First(&cur).Error; err != nil {
+			return store.ProposalResult{}, fmt.Errorf("%w: trader changed", store.ErrProposalStale)
+		}
+		updates := map[string]any{
 			"ai_model_id": pl.AIModelID, "exchange_id": pl.ExchangeID, "strategy_id": pl.StrategyID,
 			"scan_interval_minutes": pl.ScanIntervalMinutes, "is_cross_margin": pl.IsCrossMargin,
-		})
+		}
+		rebound := pl.ExchangeID != cur.ExchangeID
+		if rebound {
+			updates["initial_balance"] = 0
+		}
+		res := tx.Model(&store.Trader{}).Where("id = ? AND user_id = ?", pl.TraderID, p.UserID).Updates(updates)
 		if res.Error != nil {
 			return store.ProposalResult{}, res.Error
 		}
 		if res.RowsAffected != 1 {
 			return store.ProposalResult{}, fmt.Errorf("%w: trader changed", store.ErrProposalStale)
 		}
+		if rebound {
+			if err := tx.Create(&store.TraderAccountSegment{
+				UserID: p.UserID, TraderID: pl.TraderID,
+				FromExchangeID: cur.ExchangeID, ToExchangeID: pl.ExchangeID,
+				InitialBalanceReset: true, ChangedAt: now.UnixMilli(),
+			}).Error; err != nil {
+				return store.ProposalResult{}, err
+			}
+		}
 		return store.ProposalResult{
 			OperationID: opID, Stage: "saved", RefreshScopes: []string{"traders", "workspace_summary", "trader:" + pl.TraderID},
-			Payload: map[string]any{"trader_id": pl.TraderID},
+			Payload: map[string]any{"trader_id": pl.TraderID, "initial_balance_reset": rebound},
 		}, nil
 	case nofxiagent.ProposalActionTraderDelete:
-		if _, err := store.NewTraderStore(tx).DeleteTx(p.UserID, p.ObjectID, 0); err != nil {
+		var cur store.Trader
+		if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", p.ObjectID, p.UserID).First(&cur).Error; err != nil {
+			return store.ProposalResult{}, fmt.Errorf("%w: trader changed", store.ErrProposalStale)
+		}
+		accountKey := ""
+		var ex store.Exchange
+		if exErr := tx.Where("id = ? AND user_id = ?", cur.ExchangeID, p.UserID).First(&ex).Error; exErr == nil {
+			accountKey = ex.AccountKey
+		}
+		marks := pendingStopMarks(accountKey, p.UserID, p.ObjectID)
+		if _, err := store.NewTraderStore(tx).DeleteTx(p.UserID, p.ObjectID, marks); err != nil {
 			return store.ProposalResult{}, err
 		}
 		return store.ProposalResult{
@@ -1943,18 +1935,34 @@ func traderVersion(t *store.Trader) int64 {
 	raw, _ := json.Marshal(map[string]any{
 		"name": t.Name, "ai_model_id": t.AIModelID, "exchange_id": t.ExchangeID, "strategy_id": t.StrategyID,
 		"scan_interval_minutes": t.ScanIntervalMinutes, "is_cross_margin": t.IsCrossMargin,
-		"initial_balance": t.InitialBalance, "trading_symbols": t.TradingSymbols,
+		"initial_balance": t.InitialBalance, "trading_symbols": t.TradingSymbols, "custom_prompt": t.CustomPrompt,
+		"override_base_prompt": t.OverrideBasePrompt, "system_prompt_template": t.SystemPromptTemplate,
+		"btc_eth_leverage": t.BTCETHLeverage, "altcoin_leverage": t.AltcoinLeverage,
+		"show_in_competition": t.ShowInCompetition, "run_id": t.RunID,
 	})
 	sum := fnv.New64a()
 	_, _ = sum.Write(raw)
 	return int64(sum.Sum64() & 0x7fffffffffffffff)
 }
 
-func isTraderActive(t *store.Trader) bool {
-	if t == nil {
-		return false
+func pickUniqueForkedStrategyNameTx(tx *gorm.DB, userID, sourceName, traderName string) string {
+	var existing []store.Strategy
+	_ = tx.Select("name").Where("user_id = ?", userID).Find(&existing).Error
+	taken := make(map[string]bool, len(existing))
+	for _, s := range existing {
+		taken[strings.ToLower(strings.TrimSpace(s.Name))] = true
 	}
-	return t.DesiredState == store.TraderDesiredRunning || t.RuntimeStatus == store.TraderRuntimeRunning || t.IsRunning
+	base := fmt.Sprintf("%s (%s)", strings.TrimSpace(sourceName), strings.TrimSpace(traderName))
+	if !taken[strings.ToLower(base)] {
+		return base
+	}
+	for i := 2; i <= 50; i++ {
+		candidate := fmt.Sprintf("%s - %d", base, i)
+		if !taken[strings.ToLower(candidate)] {
+			return candidate
+		}
+	}
+	return fmt.Sprintf("%s - %s", base, uuid.NewString()[:8])
 }
 
 func ensureUniqueStrategyName(st *store.Store, userID, name, excludeID string) error {
@@ -2006,22 +2014,38 @@ func listAffectedTraders(st *store.Store, userID, strategyID string) ([]nofxiage
 	if err != nil {
 		return nil, err
 	}
+	return buildAffectedTraders(userID, list), nil
+}
+
+func affectedSetJSONTx(tx *gorm.DB, userID, strategyID string) (string, error) {
+	var list []*store.Trader
+	if err := tx.Where("user_id = ? AND strategy_id = ?", userID, strategyID).Find(&list).Error; err != nil {
+		return "", err
+	}
+	return mustMarshalString(buildAffectedTraders(userID, list), "[]"), nil
+}
+
+func buildAffectedTraders(userID string, list []*store.Trader) []nofxiagent.ProposalAffectedTrader {
 	out := make([]nofxiagent.ProposalAffectedTrader, 0, len(list))
 	for _, tr := range list {
 		if tr == nil || tr.UserID != userID {
 			continue
 		}
 		out = append(out, nofxiagent.ProposalAffectedTrader{
-			TraderID: tr.ID, TraderName: tr.Name, IsRunning: isTraderActive(tr),
+			TraderID: tr.ID, TraderName: tr.Name, IsRunning: tr.ActiveDesire(),
+			DesiredState: tr.DesiredState, RuntimeStatus: tr.RuntimeStatus,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsRunning != out[j].IsRunning {
 			return out[i].IsRunning
 		}
+		if out[i].TraderName != out[j].TraderName {
+			return out[i].TraderName < out[j].TraderName
+		}
 		return out[i].TraderID < out[j].TraderID
 	})
-	return out, nil
+	return out
 }
 
 func containsLegacyMarketContext(cfg map[string]any) bool {

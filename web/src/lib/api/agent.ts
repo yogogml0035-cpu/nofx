@@ -5,6 +5,8 @@ import type {
   ProposalExecutionResult,
   ProposalOption,
   ProposalStatus,
+  TraderDesiredState,
+  TraderRuntimeStatus,
   WorkspaceFocusContext,
 } from '../../types'
 import type {
@@ -114,6 +116,30 @@ function parseOptionStyle(value: unknown): ProposalOption['style'] {
   return undefined
 }
 
+function parseTraderDesiredState(
+  value: unknown
+): TraderDesiredState | undefined {
+  if (value === 'running' || value === 'stopped') {
+    return value
+  }
+  return undefined
+}
+
+function parseTraderRuntimeStatus(
+  value: unknown
+): TraderRuntimeStatus | undefined {
+  if (
+    value === 'stopped' ||
+    value === 'recovering' ||
+    value === 'running' ||
+    value === 'restricted' ||
+    value === 'failed'
+  ) {
+    return value
+  }
+  return undefined
+}
+
 export function parseActionProposal(raw: unknown): ActionProposal | null {
   if (!isRecord(raw)) return null
   const proposalId = readString(raw.proposal_id).trim()
@@ -131,11 +157,18 @@ export function parseActionProposal(raw: unknown): ActionProposal | null {
   const affectedTraders: ProposalAffectedTrader[] = Array.isArray(
     raw.affected_traders
   )
-    ? raw.affected_traders.filter(isRecord).map((item) => ({
-        trader_id: readString(item.trader_id),
-        trader_name: readString(item.trader_name),
-        is_running: Boolean(item.is_running),
-      }))
+    ? raw.affected_traders.filter(isRecord).map((item) => {
+        const trader: ProposalAffectedTrader = {
+          trader_id: readString(item.trader_id),
+          trader_name: readString(item.trader_name),
+          is_running: Boolean(item.is_running),
+        }
+        const desiredState = parseTraderDesiredState(item.desired_state)
+        if (desiredState) trader.desired_state = desiredState
+        const runtimeStatus = parseTraderRuntimeStatus(item.runtime_status)
+        if (runtimeStatus) trader.runtime_status = runtimeStatus
+        return trader
+      })
     : []
 
   const options: ProposalOption[] = Array.isArray(raw.options)

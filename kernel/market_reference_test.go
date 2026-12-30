@@ -371,10 +371,6 @@ func TestStrategyPromptEstimateCountsV2MarketReference(t *testing.T) {
 	require.Greater(t, oneTokens, emptyTokens, "one selected board must be counted")
 	require.Greater(t, allTokens, oneTokens, "twelve selected inputs must cost more than one")
 	require.LessOrEqual(t, oneTokens-emptyTokens, MarketReferenceSummaryTokenBudget, "one board renders inside the summary budget")
-
-	legacy := base
-	legacy.MarketContext = store.MarketContextConfig{Overview: true, FearGreed: true, NewsSentiment: true}
-	assert.Equal(t, emptyTokens, EstimateStrategyPromptTokens(&legacy).InputTokens, "the pre-v2 switches no longer add an estimate")
 }
 
 // AC-10: the request status comes from the client's own evidence. A failure

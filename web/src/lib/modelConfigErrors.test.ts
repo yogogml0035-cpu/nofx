@@ -6,7 +6,7 @@ import type { Language } from '../i18n/translations'
 describe('describeForceWriteFailure', () => {
   it('shows the localized backend warning for a force write failure', () => {
     const warning =
-      '模型写入失败；1 个受影响的运行中机器人已被停止（desired_state=stopped，runtime_status=restricted），需要手动启动。'
+      '模型写入失败；1 个受影响的运行中交易员已被停止（desired_state=stopped，runtime_status=restricted），需要手动启动。'
     const failure = describeForceWriteFailure(
       new ApiError(
         'failed to update model config after stopping traders',

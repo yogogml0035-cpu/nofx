@@ -176,6 +176,9 @@ func (a *Agent) fetchManualEquity(ctx context.Context, ex *store.Exchange, symbo
 	if a.execClient != nil {
 		acct, err := a.execClient.GetAccountState(ctx, ex.ID)
 		if err == nil && acct != nil {
+			if status, ok := acct["status"].(string); ok && status != "" && status != "ok" {
+				return 0, 0, 0, fmt.Errorf("exchange account state unavailable: %s", status)
+			}
 			eq, _ := acct["total_equity"].(float64)
 			avail, _ := acct["available_balance"].(float64)
 			if eq > 0 {

@@ -137,25 +137,51 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 			return fmt.Errorf("%w: %v", store.ErrProposalStale, staleErr)
 		}
 	}
-	// Runtime actions run before the arbitration commit. Stop is idempotent
-	// (ticket 13) and start refuses a second start, so a crash between the
-	// runtime action and the commit cannot duplicate a side effect.
-	if staleErr == nil {
-		switch card.ActionKind {
-		case ProposalActionTraderStop:
-			if err := a.runStopProposalAction(ctx, uid, prep); err != nil {
-				return nil, err
-			}
-		case ProposalActionTraderStart:
-			if err := a.runStartProposalAction(ctx, uid, prep); err != nil {
-				// A concurrent confirm may have started the trader and committed
-				// first; that row then reports the original result below.
-				if current, getErr := a.store.ActionProposal().GetForUser(ctx, uid, card.ProposalID); getErr == nil && current.Status == store.ProposalStatusConfirmed {
-					break
-				}
-				return nil, err
-			}
+	if staleErr == nil && (card.ActionKind == ProposalActionTraderStop || card.ActionKind == ProposalActionTraderStart) {
+		if proposalBeforeConfirmTxHook != nil {
+			proposalBeforeConfirmTxHook()
 		}
+		claimed, resolvedOpt, already, claimErr := a.store.ActionProposal().ClaimExecuting(
+			ctx, uid, card.ProposalID, option, proposals.now(),
+			a.txValidateProposalBeforeRuntime(prep),
+		)
+		if claimErr != nil {
+			if errors.Is(claimErr, ErrProposalStale) && claimErr != ErrProposalStale {
+				return nil, &ProposalStaleError{Card: a.redisplayCard(ctx, uid, claimed, card, claimErr), err: claimErr}
+			}
+			return nil, claimErr
+		}
+		if already {
+			confirmed, err := wireProposalFromStore(claimed)
+			if err != nil {
+				return nil, err
+			}
+			return a.executionResultFromCard(ctx, uid, confirmed, resolvedOpt, effLang, true)
+		}
+		var execErr error
+		if card.ActionKind == ProposalActionTraderStop {
+			execErr = a.runStopProposalAction(ctx, uid, prep)
+		} else {
+			execErr = a.runStartProposalAction(ctx, uid, prep)
+		}
+		var result store.ProposalResult
+		if prep.runtimeResult != nil {
+			result = *prep.runtimeResult
+		}
+		finalRow, finalizeErr := a.store.ActionProposal().FinalizeExecuting(
+			ctx, uid, claimed.ID, proposals.now(), result, execErr,
+		)
+		if execErr != nil {
+			return nil, execErr
+		}
+		if finalizeErr != nil {
+			return nil, finalizeErr
+		}
+		confirmed, err := wireProposalFromStore(finalRow)
+		if err != nil {
+			return nil, err
+		}
+		return a.executionResultFromCard(ctx, uid, confirmed, resolvedOpt, effLang, false)
 	}
 	if proposalBeforeConfirmTxHook != nil {
 		proposalBeforeConfirmTxHook()
@@ -567,6 +593,18 @@ func (a *Agent) prevalidateTraderUpdate(uid, argsJSON string, card ActionProposa
 	if a.isTraderRunningForProposal(update.existing) != affectedRunning(card.AffectedTraders, update.existing.ID) {
 		return fmt.Errorf("%w: trader running state changed", ErrProposalStale)
 	}
+	if update.exchangeID != update.existing.ExchangeID {
+		marks := countStopPendingMarks(a.store, uid, update.existing.ID, update.existing.ExchangeID)
+		report, err := a.store.Trader().Responsibilities(update.existing.ID, marks)
+		if err != nil {
+			return fmt.Errorf("%w: failed to inspect trader responsibilities: %v", ErrProposalValidation, err)
+		}
+		report.ActiveRun = update.existing.ActiveDesire()
+		if report.Blocking() {
+			return fmt.Errorf("%w: REBIND_REQUIRES_STOP: trader still holds responsibilities: %s", ErrProposalStale, strings.Join(report.Reasons(), ", "))
+		}
+		prep.stopPendingMarks = marks
+	}
 	prep.trader = update.existing
 	prep.warnings = append(prep.warnings, update.warnings...)
 	prep.traderRecord = &store.Trader{
@@ -641,33 +679,65 @@ func (a *Agent) prevalidateTraderDelete(uid string, card ActionProposal, prep *p
 	if traderConfigVersion(existing) != card.ObjectVersion {
 		return fmt.Errorf("%w: trader changed", ErrProposalStale)
 	}
-	accountKey := ""
-	if ex, exErr := a.store.Exchange().GetByID(uid, existing.ExchangeID); exErr == nil && ex != nil {
-		accountKey = ex.AccountKey
-	}
-	marks := int64(0)
-	if accountKey != "" {
-		if pending, listErr := store.ListStopPending(accountKey); listErr != nil {
-			marks = 1
-		} else {
-			for _, mark := range pending {
-				if mark.UserID == uid && mark.TraderID == existing.ID {
-					marks++
-				}
-			}
-		}
-	}
+	marks := countStopPendingMarks(a.store, uid, existing.ID, existing.ExchangeID)
 	report, err := a.store.Trader().Responsibilities(existing.ID, marks)
 	if err != nil {
 		return fmt.Errorf("%w: failed to inspect trader responsibilities: %v", ErrProposalValidation, err)
 	}
-	report.ActiveRun = existing.DesiredState == store.TraderDesiredRunning
+	report.ActiveRun = existing.ActiveDesire()
 	if report.Blocking() {
 		return fmt.Errorf("%w: trader still holds responsibilities: %s", ErrProposalStale, strings.Join(report.Reasons(), ", "))
 	}
 	prep.trader = existing
 	prep.stopPendingMarks = marks
 	return nil
+}
+
+func countStopPendingMarks(st *store.Store, uid, traderID, exchangeID string) int64 {
+	if st == nil || exchangeID == "" {
+		return 0
+	}
+	ex, err := st.Exchange().GetByID(uid, exchangeID)
+	if err != nil || ex == nil || ex.AccountKey == "" {
+		return 0
+	}
+	pending, listErr := store.ListStopPending(ex.AccountKey)
+	if listErr != nil {
+		return 1
+	}
+	var marks int64
+	for _, mark := range pending {
+		if mark.UserID == uid && mark.TraderID == traderID {
+			marks++
+		}
+	}
+	return marks
+}
+
+func (a *Agent) txValidateProposalBeforeRuntime(prep *preparedProposal) store.ProposalValidator {
+	return func(tx *gorm.DB, p *store.ActionProposal) error {
+		var current store.Trader
+		if err := store.ProposalLock(tx).Where("id = ? AND user_id = ?", p.ObjectID, p.UserID).First(&current).Error; err != nil {
+			return err
+		}
+		if traderConfigVersion(&current) != p.ObjectVersion {
+			return fmt.Errorf("%w: trader changed", store.ErrProposalStale)
+		}
+		switch p.ActionKind {
+		case ProposalActionTraderStart:
+			if current.ActiveDesire() {
+				return fmt.Errorf("%w: trader is already running", store.ErrProposalStale)
+			}
+		case ProposalActionTraderStop:
+			if !current.ActiveDesire() {
+				return fmt.Errorf("%w: trader is already stopped", store.ErrProposalStale)
+			}
+		}
+		if prep != nil {
+			prep.trader = &current
+		}
+		return nil
+	}
 }
 
 // txValidateProposal re-checks the object inside the confirm transaction. A
@@ -746,13 +816,26 @@ func (a *Agent) txValidateProposal(prep *preparedProposal) store.ProposalValidat
 			// re-checked for those two kinds.
 			switch p.ActionKind {
 			case ProposalActionTraderDelete:
-				if current.DesiredState == store.TraderDesiredRunning || current.RuntimeStatus == store.TraderRuntimeRunning {
+				if current.ActiveDesire() {
 					return fmt.Errorf("%w: trader is running", store.ErrProposalStale)
 				}
 			case ProposalActionTraderUpdate:
-				isRunning := current.DesiredState == store.TraderDesiredRunning || current.RuntimeStatus == store.TraderRuntimeRunning
+				isRunning := current.ActiveDesire()
 				if isRunning != affectedRunning(affectedFromJSON(p.AffectedSet), current.ID) {
 					return fmt.Errorf("%w: trader running state changed", store.ErrProposalStale)
+				}
+				if prep.traderRecord.ExchangeID != current.ExchangeID {
+					if current.ActiveDesire() {
+						return fmt.Errorf("%w: REBIND_REQUIRES_STOP: stop trader before rebinding exchange", store.ErrProposalStale)
+					}
+					report, err := store.NewTraderStore(tx).Responsibilities(current.ID, prep.stopPendingMarks)
+					if err != nil {
+						return err
+					}
+					report.ActiveRun = current.ActiveDesire()
+					if report.Blocking() {
+						return fmt.Errorf("%w: trader still holds responsibilities: %s", store.ErrProposalStale, strings.Join(report.Reasons(), ", "))
+					}
 				}
 			}
 		case ProposalActionTradeExecute:
@@ -971,11 +1054,6 @@ func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card Action
 		return extra, []string{warning}
 	case ProposalActionTraderDelete:
 		a.traderManager.RemoveTrader(card.ObjectID)
-	case ProposalActionStrategyUpdate:
-		if prep.forked != nil && prep.targetTraderID != "" {
-			a.traderManager.RemoveTrader(prep.targetTraderID)
-			_ = a.traderManager.LoadUserTradersFromStore(a.store, uid)
-		}
 	}
 	return nil, nil
 }
@@ -993,7 +1071,7 @@ func traderConfigVersion(t *store.Trader) int64 {
 		"initial_balance": t.InitialBalance, "trading_symbols": t.TradingSymbols, "custom_prompt": t.CustomPrompt,
 		"override_base_prompt": t.OverrideBasePrompt, "system_prompt_template": t.SystemPromptTemplate,
 		"btc_eth_leverage": t.BTCETHLeverage, "altcoin_leverage": t.AltcoinLeverage,
-		"show_in_competition": t.ShowInCompetition,
+		"show_in_competition": t.ShowInCompetition, "run_id": t.RunID,
 	})
 	if err != nil {
 		return 0
@@ -1007,7 +1085,10 @@ func (a *Agent) runStopProposalAction(ctx context.Context, uid string, prep *pre
 	if prep.trader == nil {
 		return fmt.Errorf("%w: trader is missing", ErrProposalValidation)
 	}
-	op, err := a.traderManager.StopTrader(a.store, uid, prep.trader.ID, manager.StopRequest{Reason: store.TraderStopReasonAgent})
+	op, err := a.traderManager.StopTrader(a.store, uid, prep.trader.ID, manager.StopRequest{
+		ExpectedRunID: prep.trader.RunID,
+		Reason:        store.TraderStopReasonAgent,
+	})
 	switch {
 	case errors.Is(err, manager.ErrStopTraderNotFound):
 		return fmt.Errorf("%w: trader not found or inaccessible", ErrProposalValidation)
@@ -1027,6 +1108,7 @@ func (a *Agent) runStopProposalAction(ctx context.Context, uid string, prep *pre
 		RefreshScopes: refreshScopesForProposal(ProposalActionTraderStop, prep.trader.ID, nil),
 		Payload: map[string]any{
 			"object_type": "trader", "object_id": prep.trader.ID, "run_id": op.RunID,
+			"status": op.Status, "reason": op.Reason, "cancel_items": op.CancelItems,
 			"intent_written": op.IntentWritten, "authority_revoked": op.AuthorityRevoked,
 			"mark_written": op.MarkWritten, "warning": kernel.InFlightOrderStopWarning(prep.lang),
 		},
@@ -1038,7 +1120,7 @@ func (a *Agent) runStartProposalAction(ctx context.Context, uid string, prep *pr
 	if prep.trader == nil {
 		return fmt.Errorf("%w: trader is missing", ErrProposalValidation)
 	}
-	started, errPayload := a.startTraderRuntime(uid, prep.trader.ID)
+	started, errPayload := a.startTraderRuntime(ctx, uid, prep.trader.ID)
 	if errPayload != "" {
 		return fmt.Errorf("%w: failed to start trader: %s", ErrProposalExecution, toolErrorText(errPayload))
 	}
@@ -1179,9 +1261,11 @@ func affectedSetJSONTx(tx *gorm.DB, uid, strategyID string) (string, error) {
 			continue
 		}
 		out = append(out, ProposalAffectedTrader{
-			TraderID:   traders[i].ID,
-			TraderName: traders[i].Name,
-			IsRunning:  traders[i].DesiredState == store.TraderDesiredRunning || traders[i].RuntimeStatus == store.TraderRuntimeRunning,
+			TraderID:      traders[i].ID,
+			TraderName:    traders[i].Name,
+			IsRunning:     traders[i].ActiveDesire(),
+			DesiredState:  traders[i].DesiredState,
+			RuntimeStatus: traders[i].RuntimeStatus,
 		})
 	}
 	sortAffectedTraders(out)

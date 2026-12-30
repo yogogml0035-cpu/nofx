@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/manager"
 	"nofx/store"
 
 	"gorm.io/gorm"
@@ -55,6 +56,10 @@ func TestStepwiseCreateCardsAndSharedStrategySave(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, store.TraderDesiredStopped, created.DesiredState)
 		assert.False(t, created.Running())
+
+		// Stop the existing occupant on ex-user-a so the new trader can acquire execution authority.
+		_, err = env.tm.StopTrader(env.store, "user-a", "trader-a-running", manager.StopRequest{Reason: store.TraderStopReasonManual})
+		require.NoError(t, err)
 
 		start := oneProposal(t, env, "manage_trader", `{"action":"start","trader_id":"`+createdID+`"}`)
 		assert.Equal(t, ProposalActionTraderStart, start.ActionKind)

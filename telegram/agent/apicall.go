@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"nofx/logger"
+	"nofx/store"
 	"path"
 	"regexp"
 	"strings"
@@ -77,6 +78,7 @@ var botAPIAllowlist = []allowedRoute{
 	{"GET", regexp.MustCompile(`^/api/traders/[^/]+/stop-context$`)},
 	{"GET", regexp.MustCompile(`^/api/traders/[^/]+/stop-operations/[^/]+$`)},
 	{"GET", regexp.MustCompile(`^/api/klines$`)},
+	{"GET", regexp.MustCompile(`^/api/market/references/(` + strings.Join(store.MarketReferenceKeys, "|") + `)$`)},
 	{"GET", regexp.MustCompile(`^/api/symbols$`)},
 	{"GET", regexp.MustCompile(`^/api/status$`)},
 	{"GET", regexp.MustCompile(`^/api/account$`)},

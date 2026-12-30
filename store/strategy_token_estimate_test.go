@@ -106,10 +106,4 @@ func TestEstimateTokensReservesMarketReferenceForBothTypes(t *testing.T) {
 	if got := grid.EstimateTokens().Total - emptyGrid; got != reserved {
 		t.Fatalf("grid_trading market reference reserve = %d, want %d", got, reserved)
 	}
-
-	legacy := GetDefaultStrategyConfig("en")
-	legacy.MarketContext = MarketContextConfig{Overview: true, FearGreed: true, NewsSentiment: true}
-	if got := legacy.EstimateTokens().Total; got != emptyAI {
-		t.Fatalf("pre-v2 switches must not add to the estimate: got %d, want %d", got, emptyAI)
-	}
 }

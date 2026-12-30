@@ -50,10 +50,23 @@ type BotOption func(*botRuntimeConfig)
 type botRuntimeConfig struct {
 	llmFactory        func(st *store.Store, userID string) mcp.AIClient
 	managerOpts       []agent.ManagerOption
+	hasEquityFetcher  bool
 	asyncUpdates      bool
 	enableStopPolling bool
 	pollInterval      time.Duration
 	maxPolls          int
+}
+
+// WithEquityFetcher wires an EquityFetcher into the Telegram agent managers
+// created by Start / runBotLoop. When omitted and APIServerPort > 0, runBotLoop
+// defaults to querying GET /api/exchanges/account-state (states[exchangeID]).
+func WithEquityFetcher(fn agent.EquityFetcher) BotOption {
+	return func(rc *botRuntimeConfig) {
+		if fn != nil {
+			rc.hasEquityFetcher = true
+			rc.managerOpts = append(rc.managerOpts, agent.WithEquityFetcher(fn))
+		}
+	}
 }
 
 // WithManualTradeExecutor wires a host ManualTradeExecutor into the Telegram
@@ -198,6 +211,9 @@ func runBotLoop(ctx context.Context, bot BotClient, cfg *config.Config, st *stor
 			agent.WithStore(st),
 			agent.WithLangFunc(func() string { return st.TelegramConfig().GetLanguage() }),
 		}, rc.managerOpts...)
+		if !rc.hasEquityFetcher && cfg != nil && cfg.APIServerPort > 0 {
+			mgrOpts = append(mgrOpts, agent.WithEquityFetcher(agent.NewAccountStateEquityFetcher(cfg.APIServerPort, botToken)))
+		}
 		agents = agent.NewManager(cfg.APIServerPort, botToken, botUserEmail, botUserID,
 			func() mcp.AIClient { return rc.llmFactory(st, botUserID) },
 			mgrOpts...,

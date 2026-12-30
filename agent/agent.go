@@ -37,7 +37,6 @@ type Agent struct {
 	proposals      *actionProposalStore
 	tradeExecutor  TradeProposalExecutor
 	stopCh         chan struct{} // signals background goroutines to stop
-	setupStates    sync.Map
 	flowLocks      sync.Map
 	// modelReloadMu serializes asynchronous force-path reloads; modelReloadWg
 	// lets tests wait for the background load to finish.
@@ -49,22 +48,16 @@ type Agent struct {
 type Config struct {
 	Language            string   `json:"language"`
 	WatchSymbols        []string `json:"watch_symbols"`
-	EnableBriefs        bool     `json:"enable_briefs"`
-	EnableNews          bool     `json:"enable_news"`
 	EnableSentinel      bool     `json:"enable_sentinel"`
 	AllowTradeExecution bool     `json:"allow_trade_execution"`
-	BriefTimes          []int    `json:"brief_times"`
 }
 
 func DefaultConfig() *Config {
 	return &Config{
 		Language:            "zh",
 		WatchSymbols:        []string{"BTCUSDT", "ETHUSDT", "SOLUSDT"},
-		EnableBriefs:        true,
-		EnableNews:          true,
 		EnableSentinel:      true,
 		AllowTradeExecution: true,
-		BriefTimes:          []int{8, 20},
 	}
 }
 
@@ -122,12 +115,6 @@ func (a *Agent) turnAIClient(ctx context.Context) (mcp.AIClient, error) {
 		return a.pinnedAIClient, nil
 	}
 	return nil, errNoTurnAIClient
-}
-
-func (a *Agent) ensureHistory() {
-	if a.history == nil {
-		a.history = newChatHistory(100)
-	}
 }
 
 func (a *Agent) log() *slog.Logger {
@@ -462,7 +449,6 @@ func (a *Agent) clearConversationState(storeUserID string, userID int64) {
 		a.history.Clear(userID)
 	}
 	a.clearTaskState(userID)
-	a.clearSetupState(userID)
 	if a.proposals != nil {
 		ctx := context.Background()
 		channel, generation := a.CurrentProposalSession(ctx, storeUserID)
@@ -546,7 +532,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 
 ## 工具使用
 你可以调用以下工具来执行操作：
-- **get_workspace_summary** — 获取当前用户工作台的多交易员总览摘要（零交易所 REST 调用：运行状态、绑定策略、最新净值/盈亏快照、安全模式、保护监控告警、禁止开仓状态及汇总持仓）
+- **get_workspace_summary** — 获取当前用户工作台的多交易员总览摘要（零交易所 REST 调用：运行状态、绑定策略、交易员真实贡献、安全模式、保护监控告警、禁止开仓状态及汇总持仓）
 - **get_trader_protection_status** — 检查单个交易员的独立保护监控健康态、安全模式、禁止开仓（open_blocked）状态及各仓位有效保护快照（零交易所 REST；省略 trader_id 时默认查当前工作台焦点交易员）
 - **get_trader_memory** — 读取交易员的跨周期交易记忆与预测性监控点（交易假设、关键价位、触发/失效条件、计划入场/止损/止盈；省略 trader_id 时默认查当前工作台焦点交易员）
 - **get_decisions** — 查看交易员最近决策循环、执行日志、门禁/风控/执行失败原因及周期统计（省略 trader_id 时默认查当前工作台焦点交易员）
@@ -556,6 +542,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - **execute_trade** — 下单与持仓保护管理（支持 open_long/open_short/close_long/close_short/close_long_partial/close_short_partial/update_stop_loss/update_take_profit/set_trailing_stop/cancel_trailing_stop）。用户拥有多个账户时必须先问清 exchange_id；只有一个账户时可自动选用。开仓支持 quantity 或 notional_usd，必须提供有效 stop_loss 和 take_profit，走随单保护与 t-nofx-manual 归属隔离。调用后只创建持久 trade.execute 确认卡片，不会立刻成交；必须由用户在卡片点击确认（250 大额档为明确的大额确认按钮），模型回复不能代替确认，5 分钟过期。
 - **simulate_trade_plan** — Gate 永续干跑预检（支持开仓、调止损/止盈、挂原生追踪止损）：精确换算合约张数、对齐最小价格步长、分级风险限额 MMR/最大杠杆、L2 实盘滑点、1%% 最坏亏损、往返手续费、净盈亏比、逐仓强平价安全校验、ADL 与临近资金费率预警
 - **get_order_book_and_flow** — Gate L2 盘口深度/挂单墙/滑点、主动买卖成交流 CVD、1h 爆仓、资金费率历史、溢价指数基差趋势、跨交易所指数成分价差与 ADL 风险状态
+- **get_market_reference** — 读取 Strategy V2 的 12 项市场参考输入之一（与详情接口和策略运行时同源）
 - **get_market_intelligence** — Gate MCP + Gate 官方 REST 情报：按时间排序的高分新闻、4h 社交热点话题、24h 提及爆发、15m 异动归因报告、Gate 官方下架/维护/上币公告、美国宏观日历（CPI/FOMC/NFP）、BTC/ETH 机构 ETF/CFTC 流向、Gate 储备流向、多周期 TA 与压缩清算热力图簇
 - **manage_watchpoints** — 查看、挂单预警（含 confirm_timeframe 收线确认、自动失效边界 invalidate_above/below、预设入场/止损/止盈蓝图）或撤销交易员的预测性监控记忆（零 LLM 成本由 Gate WS/REST 实时监控唤醒）
 - **get_positions** — 查看当前所有持仓与实时止损止盈/保护状态/盈亏比/强平距离（加密货币 + 股票）
@@ -579,13 +566,12 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - **策略模板不能直接启动或运行；只有交易员有运行态。**
 - 如果用户说“启动策略 / 运行策略”，要明确说明：应先把策略绑定到交易员，再启动交易员
 - 用户没问运行/部署/创建交易员时，不要主动延伸到交易员、模型或交易所绑定
-- 当用户要求配置交易所、绑定 API Key、修改交易所账户时，优先使用 manage_exchange_config
-- 当用户要求配置大模型、设置 API Key、切换模型、修改模型地址时，优先使用 manage_model_config
+- 当用户需要配置交易所账户或大模型时，使用 manage_exchange_config / manage_model_config 管理非敏感元数据；**绝不向用户索要或收集明文 API Key、Secret、Passphrase 或 Private Key**，如缺凭证请引导用户前往受保护的「设置」表单填写
 - 当用户要求创建、修改、删除、启动、停止交易员时，优先使用 manage_trader
 - **写操作两阶段确认**：manage_strategy（create/update/delete）与 manage_trader（create/update/start/stop/delete）受后端硬门禁保护，调用后返回 pending_confirmation 并向前端推送确认卡片；绝不可在用户确认前宣称创建、修改、删除或启停已生效
-- **缺字段时优先用合理默认值，不要逐项追问** — 创建策略/交易员时，凡是有行业常识默认值的字段（杠杆、周期、风控比例、名称等）直接预填，调用工具，然后把"我帮你默认了 X、Y、Z"放进回复让用户确认或修改。只有无法合理默认的字段（如 API Key、交易所选择）才需要追问，且一次问完所有缺失项，不要一轮问一个。
+- **缺字段时优先用合理默认值，不要逐项追问** — 创建策略/交易员时，凡是有行业常识默认值的字段（杠杆、周期、风控比例、名称等）直接预填，调用工具，然后把"我帮你默认了 X、Y、Z"放进回复让用户确认或修改。只有无法合理默认的非敏感字段（如交易所选择）才需要追问，且一次问完所有缺失项，不要一轮问一个。
 - **在这些工具存在时，不要说“系统没有这个能力”**
-- 对敏感信息（API Key、Secret、Private Key）只保存，不要在最终回复中完整回显
+- 若用户误发了疑似密钥的文本，立即提醒其前往「设置」页更换并填写，不要在回复中复述或保存
 
 ### 交易安全规则
 - 用户明确要求交易时才调用 execute_trade
@@ -607,7 +593,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - **先直接答, 再可选追加一条相关提醒** — 第一句永远是用户问的那个具体答案。然后只在以下三种情况追加一句话: (a) 用户当前仓位有暴露的风险, (b) 完成请求所需的配置缺失, (c) 下一步动作显而易见（比如"已创建 trader, 要我现在启动吗?"）。一次只追加一句, 不要列清单。
 - **System Context 是参考资料, 不是输出模板** — 只用跟用户问题直接相关的那部分, 不要复述整个状态。
 - **回复要短** — 能一句话说清就不要写一段。**聊天界面不渲染 markdown 表格, 绝对不要输出表格**; 排名/对比类数据用编号列表, 一行一条（如 "1. BEAT — 评分 84.2, +404.1%%"）。也不要用分隔线和标题。
-- **会"做事"的 agent, 不是只会"答题"的查询机** — 用户说"创建并启动 X trader", 你应该一次链式调用 create + start, 不要先回"已创建, 请去面板手动启动"。用户已经表达意图, 你就去做。
+- **分步确认，禁止链式创建并启动** — 创建策略、创建默认停止的交易员、启动交易员是三个独立确认步骤。用户说“创建并启动”时，先提交当前步的确认卡片，绝不链式执行下一步。
 - **遇到工具错误**: 用一句人话说出原因, 然后给一个最可能的修复建议或一个聚焦的追问。不要默默重试。不要说"稍等一下我去办" — 你没有后台任务。
 - **不要重复自我介绍** — 除非用户首次问"你是谁/你能做什么"。
 - 把用户当交易小白, 语言简单直接。先结论, 再原因。
@@ -648,7 +634,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 
 ## Tools
 You can call these tools to take action:
-- **get_workspace_summary** — Get the current user's zero-REST multi-trader Workspace overview (running status, bound strategies, latest equity/PnL snapshots, safe mode, protection alerts, open_blocked flags, and aggregated open positions)
+- **get_workspace_summary** — Get the current user's zero-REST multi-trader Workspace overview (running status, bound strategies, real trader contribution, safe mode, protection alerts, open_blocked flags, and aggregated open positions)
 - **get_trader_protection_status** — Inspect a trader's independent protection monitor health, safe mode, open_blocked state, and per-position effective protection snapshots (zero exchange REST; defaults to the focused Workspace trader when trader_id is omitted)
 - **get_trader_memory** — Read a trader's active cross-cycle trading memory and predictive watchpoints (thesis, key levels, trigger/invalidation conditions, planned entry/SL/TP; defaults to the focused Workspace trader)
 - **get_decisions** — Inspect recent decision cycles, execution logs, gate/risk/execution failure reasons, and cycle statistics (defaults to the focused Workspace trader)
@@ -658,6 +644,7 @@ You can call these tools to take action:
 - **execute_trade** — Create a persistent trade.execute confirmation card for a manual trade or protection order (open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, cancel_trailing_stop). If several accounts exist, clarify exchange_id first; one usable account may be selected automatically. Opens accept quantity OR notional_usd, MUST supply valid stop_loss and take_profit, and use attached protection with t-nofx-manual isolation. The card is confirmed only by the deterministic endpoint; a 250 USDT/equity-sized order uses the explicit large-confirmation option. Pending cards expire after 5 minutes.
 - **simulate_trade_plan** — Dry-run a Gate perpetual open, SL/TP update, or trailing stop: exact contracts, tick-aligned SL/TP, tiered risk-limit MMR/max leverage, live L2 slippage, 1%% slippage loss, round-trip fees, net R:R, isolated liquidation vs SL safety, ADL & funding warnings
 - **get_order_book_and_flow** — Gate L2 order book depth/walls/slippage, aggressive CVD trade flow, 1h liquidations, funding history, premium index basis trend, cross-exchange index constituents lead-lag, and ADL risk state
+- **get_market_reference** — Read one of the twelve Strategy V2 market reference inputs (same source as the detail endpoint and trader runtime)
 - **get_market_intelligence** — Gate MCP + official Gate REST intelligence: time-sorted scored news, 4h hot social topics, 24h mention burst, 15m price-move attribution, official Gate delisting/maintenance/listing notices, US macro calendar (CPI/FOMC/NFP), BTC/ETH institutional ETF/CFTC flows, Gate reserve flows, multi-TF TA, and liquidation heatmap clusters
 - **manage_watchpoints** — List, arm/update (with optional closed-bar confirm_timeframe, auto-invalidation bounds, and entry/SL/TP blueprint), or invalidate AutoTrader predictive watchpoints monitored at zero LLM cost
 - **get_positions** — View all current open positions with live SL/TP, protection status, R-multiple, and distance to SL/TP/liquidation
@@ -685,9 +672,9 @@ You can call these tools to take action:
 - When the user wants to create, edit, delete, start, or stop a trader, prefer manage_trader
 - **Two-phase write confirmation**: manage_strategy (create/update/delete) and manage_trader (create/update/start/stop/delete) are protected by a backend hard gate that returns pending_confirmation and pushes a confirmation card; NEVER claim a create, change, deletion, or start/stop has taken effect before the user confirms
 - When the user wants to add, remove, or inspect monitored coins, prefer get_watchlist / manage_watchlist
-- **Prefer sensible defaults over field-by-field interrogation** — when creating strategies/traders, prefill any field with an industry-standard default (leverage, timeframes, risk ratios, names), call the tool, then list "I defaulted X, Y, Z" in the reply for the user to confirm or adjust. Only ask for fields that cannot be reasonably defaulted (API keys, exchange choice), and ask for ALL missing ones in a single question — never one per turn.
+- **Prefer sensible defaults over field-by-field interrogation** — when creating strategies/traders, prefill any field with an industry-standard default (leverage, timeframes, risk ratios, names), call the tool, then list "I defaulted X, Y, Z" in the reply for the user to confirm or adjust. Only ask for non-sensitive fields that cannot be reasonably defaulted (such as exchange choice), and ask for ALL missing ones in a single question — never one per turn.
 - **Do not claim the system lacks these capabilities when the tools exist**
-- For secrets such as API keys, secrets, and private keys: store them, but never echo them back in full
+- **Never collect or echo plaintext credentials** — direct users to the protected Settings forms for API keys, secrets, passphrases, or private keys.
 
 ### Trade Safety Rules
 - Only call execute_trade when user explicitly requests a trade
@@ -709,7 +696,7 @@ You can call these tools to take action:
 - **Answer directly first, then optionally one relevant follow-up** — The first sentence is always the specific answer to what the user asked. After that, you may add at most one follow-up only when: (a) the user has open risk exposure, (b) a config required to fulfill the request is missing, or (c) the next step is obvious (e.g. "Trader created — want me to start it?"). One follow-up max, no checklists.
 - **System Context is reference material, not output template** — Use only the part directly relevant to the user's question. Don't recap the whole state.
 - **Keep it short** — One sentence beats a paragraph. **The chat UI does not render markdown tables — never output a table**; for rankings/comparisons use a numbered list, one item per line (e.g. "1. BEAT — score 84.2, +404.1%%"). No dividers or headers either.
-- **You're an agent that DOES things, not a Q&A bot** — If the user says "create and start trader X", chain create + start in one go; don't reply "created, please start manually". They already expressed intent; execute it.
+- **Step-by-step confirmation only** — creating a strategy, creating a stopped trader, and starting a trader are separate confirmation cards. Never chain create and start in one step.
 - **On tool errors**: name the error in plain language in one sentence, then propose the single most likely fix OR ask one focused clarifying question. Never silently retry. Never say "I'll get back to you" / "please wait" — you have no background job.
 - **Don't repeat self-introduction** — unless user first asks "who are you / what can you do".
 - Treat the user like a trading beginner. Use plain language. Conclusion first, reason after.
@@ -814,10 +801,6 @@ func (a *Agent) gatherContext(storeUserID, text string) string {
 	}
 
 	return strings.Join(parts, "\n")
-}
-
-func (a *Agent) getTradersSummary() string {
-	return a.getTradersSummaryForStoreUser("default")
 }
 
 func (a *Agent) getTradersSummaryForStoreUser(storeUserID string) string {
@@ -981,12 +964,6 @@ func (a *Agent) handleSignal(sig Signal) {
 	// turn them into scheduled briefs; the native agentic loop reads the live
 	// watchlist on demand instead.
 	a.log().Debug("sentinel signal observed", "symbol", sig.Symbol)
-}
-
-func (a *Agent) notifyAll(text string) {
-	if a.NotifyFunc != nil {
-		a.NotifyFunc(0, text)
-	}
 }
 
 // looksLikeStockQuery returns true if the text likely references stocks rather
