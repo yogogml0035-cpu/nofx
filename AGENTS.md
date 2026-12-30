@@ -67,7 +67,7 @@ OpenSpec CLI：`npm i -g @fission-ai/openspec@latest`（项目技能由 1.16.0 �
 
 ## 定位与职责
 
-NOFXi 是位于工作台（`/workspace`）右侧、常驻可折叠的交互式助手。它与按周期运行的交易员决策循环分属不同链路，不替代 Go 确定性执行引擎的下单与保护逻辑。
+NOFXi 是位于工作台（`/workspace`）右侧、常驻可折叠的交互式助手。按 `ADR 0005`，普通交易、网格、NOFXi 与 Telegram 共用独立 Agent Harness 服务，按角色开放工具与权限，但绝不替代 Go 确定性执行引擎的下单与保护逻辑。
 
 NOFXi 负责以下任务：
 
@@ -78,9 +78,9 @@ NOFXi 负责以下任务：
 
 ## 运行时架构
 
-### 1. 主路径：原生有界 `agentic_loop`
+### 1. 主路径：独立 Harness 任务入口与原生有界循环
 
-`agent/agentic_loop.go` 的原生 function-calling 循环是唯一回合入口（`thinkAndActStream` → `runAgenticTurn`），单轮边界如下：
+Web NOFXi 通过 `POST /api/agent/tasks` 与 `GET /api/agent/tasks/:id/events` 提交和订阅 `RoleAssistant` 任务（按 `ADR 0005`，模型连接与有界循环目标部署在独立 Harness 服务；Go 后端 `agent/agentic_loop.go` 定义单轮原生 function-calling 边界，目前 `cmd/harness` 仅启动普通交易与网格 runner，`RoleAssistant` runner 及后端工具/凭证回调仍待接线）。单轮循环边界如下：
 
 - 单轮最多执行 12 次工具调用循环，回放最近 12 条会话历史
 - 单个只读工具超时上限为 20 秒，单次工具输出截断上限为 12288 字节

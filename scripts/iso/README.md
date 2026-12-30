@@ -105,7 +105,7 @@ Writes `scratch/iso/06/evidence/capture-<utc>/`:
 | `upstream-counts.json` | fake `/counts`: total, per-kind, per-key, every accept with timestamp |
 | `upstream-requests.json` | last 200 request records with bodies |
 | `probe.json` | one live model probe and one live Gate read, with HTTP codes |
-| `recovery.json` | `GET /api/workspace/recovery` response (404 until 31) |
+| `recovery.json` | `GET /api/workspace/recovery` recovery status JSON |
 | `logs.txt`, `secret-scan.txt` | all service logs; capture fails if `PRIVATE KEY` appears |
 | `summary.txt` | project, URLs, IDs, health, upstream total, networks, volumes, images |
 
@@ -212,17 +212,19 @@ Gate traffic uses `GATE_API_BASE_PATH`; both bypass the proxy via `NO_PROXY`.
 
 ## Certificates
 
-`scripts/iso/certs.sh` writes to `scratch/iso/<ticket>/certs`:
+`scripts/iso/certs.sh` writes split per-service directories under
+`scratch/iso/<ticket>/certs`:
 
 | File | Role |
 | --- | --- |
-| `ca.crt`, `ca.key` | test CA, `CN=nofx-iso-ca` |
-| `backend.crt`, `backend.key` | `CN=backend`, SAN `DNS:backend,DNS:nofx` |
-| `harness.crt`, `harness.key` | `CN=harness`, SAN `DNS:harness` |
+| `ca.crt`, `ca.key` | test CA, `CN=nofx-iso-ca` (kept outside both runtime mounts) |
+| `backend/{ca.crt,backend.crt,backend.key}` | `CN=backend`, SAN `DNS:backend,DNS:nofx` |
+| `harness/{ca.crt,harness.crt,harness.key}` | `CN=harness`, SAN `DNS:harness,DNS:nofx-harness` |
 
 Private keys are 0600, never printed, committed, baked into an image or
-written to logs. The certificate directories are mounted read-only. To rotate,
-run `clean.sh --purge` (or `certs.sh <ticket> --force`) and restart.
+written to logs. Each service mounts only its own subdirectory read-only. To
+rotate or migrate older flat iso cert directories, run `clean.sh --purge` (or
+`certs.sh <ticket> --force`) and restart.
 
 ## Fake upstream endpoints
 
@@ -284,7 +286,7 @@ trader/account, not per task.
   `connections.json` exports both with the terminal timing.
 - the Harness model caller sends task/step/attempt headers; the fake records
   them on every accepted request.
-- 31 adds `GET /api/workspace/recovery`; `capture.sh` records the current 404.
+- `GET /api/workspace/recovery` is wired; `capture.sh` records its JSON response.
 - 15 inserts the three hook calls at the protection-replacement boundaries.
   Until then, `inject.sh e18-*` proves the env reaches the test-build backend;
   the exit behaviour is proven by `go test -tags test ./faultinject`.

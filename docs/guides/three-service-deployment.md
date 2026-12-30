@@ -62,7 +62,9 @@ and runs `docker compose config` on both files.
 | `NOFX_DEPLOYMENT_ID` | backend, lock volume records | `nofx-main` / `nofx-dev-offline` |
 | `NOFX_EXECUTION_VOLUME` | backend lock directory | `/execution` |
 | `NOFX_HARNESS_IMAGE` | Compose Harness service | `nofx-local/backend:<sha>` |
-| `NOFX_SERVICE_CERT_DIR` | Compose certificate mounts | `./certs` |
+| `NOFX_SERVICE_CERT_DIR` | Compose parent certificate directory (`backend/` and `harness/` subdirs) | `./certs` |
+| `NOFX_HARNESS_URL` | backend task submitter | `https://nofx-harness:8787` (`docker-compose*.yml`, `dev-offline`) / `https://harness:8787` (`main-compose.yml`) |
+| `NOFX_HARNESS_SERVER_NAME` | backend mTLS peer verification | `nofx-harness` (`docker-compose*.yml`, `dev-offline`) / `harness` (`main-compose.yml`) |
 
 Service discovery uses Compose internal names: the Harness reaches the backend
 at `nofx`, and the Harness service itself is `harness` in the main stack and
@@ -71,11 +73,18 @@ of the repository, the image and the logs.
 
 ## Certificates
 
-Each stack has its own CA and service certificates. The Harness listener
-requires a client certificate, and the backend certificate must carry
-`extendedKeyUsage=serverAuth,clientAuth` so the backend can call the Harness
-and the container healthcheck can present it. `NOFX_HARNESS_TLS_LISTEN_ADDR`
-is strictly opt-in: unset means no listener, goroutine or log.
+Each stack has its own CA and service certificates. `NOFX_SERVICE_CERT_DIR` is
+the parent directory holding isolated per-service subdirectories:
+`backend/{ca.crt,backend.crt,backend.key}` and
+`harness/{ca.crt,harness.crt,harness.key}`, with `ca.key` kept outside both
+runtime mounts. The Harness listener requires a client certificate, the backend
+certificate carries `extendedKeyUsage=serverAuth,clientAuth` for calling the
+Harness, and the Harness container healthcheck presents its own
+`harness.crt`/`harness.key`. Existing hosts with flat cert directories must
+migrate to the `backend/` and `harness/` layout and re-render out-of-repo
+`.nofx-local/compose.yml` and `.nofx-local/dev-offline/compose.override.yml`.
+`NOFX_HARNESS_TLS_LISTEN_ADDR` is strictly opt-in: unset means no listener,
+goroutine or log.
 
 ## Lock volume layout
 
@@ -183,7 +192,7 @@ check consumes:
 
 ```json
 {
-  "status": "ok",
+  "status": "ready",
   "phase": "running",
   "expected": 3,
   "recovered": 3,
@@ -197,8 +206,9 @@ check consumes:
 ```
 
 `./scratch/deploy recovery check --url <url> [--token <t>]` passes only when
-`status=ok`, nothing is restarted that the user stopped, conflicts, pending and
-restricted are empty, and `recovered >= expected`. An empty summary
+`status=ready` (legacy `ok` is still accepted by the CLI), nothing is restarted
+that the user stopped, conflicts, pending and restricted are empty, and
+`recovered >= expected`. An empty summary
 (`expected=0`) fails closed: the endpoint is a per-user recovery view, not an
 authoritative statement that nothing was expected. A missing endpoint, a
 non-200 code, invalid JSON, a restricted or failed status, or any
