@@ -98,6 +98,7 @@ function readStringArray(value: unknown): string[] | undefined {
 function parseProposalStatus(value: unknown): ProposalStatus {
   if (
     value === 'pending' ||
+    value === 'executing' ||
     value === 'confirmed' ||
     value === 'cancelled' ||
     value === 'expired' ||

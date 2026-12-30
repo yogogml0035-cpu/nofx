@@ -988,6 +988,20 @@ describe('trader stop, operation query, and responsibility contract', () => {
     expect(
       isTraderActive({
         desired_state: 'stopped',
+        runtime_status: 'restricted',
+        is_running: false,
+      })
+    ).toBe(false)
+    expect(
+      isTraderActive({
+        desired_state: 'stopped',
+        runtime_status: 'recovering',
+        is_running: false,
+      })
+    ).toBe(false)
+    expect(
+      isTraderActive({
+        desired_state: 'stopped',
         runtime_status: 'failed',
         is_running: false,
       })

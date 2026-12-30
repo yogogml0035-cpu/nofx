@@ -140,6 +140,23 @@ describe('ActionProposalCard', () => {
 
     rerender(
       <ActionProposalCard
+        proposal={makeProposal({ status: 'executing' })}
+        focusContext={focusAlpha}
+        language="en"
+        onResolve={vi.fn()}
+      />
+    )
+    card = screen.getByTestId('action-proposal-card-prop-a1')
+    expect(card).toHaveTextContent('Executing')
+    expect(card).not.toHaveTextContent('Pending confirmation')
+    expect(within(card).queryByRole('button', { name: 'Confirm' })).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(card).toHaveTextContent(
+      'This action is currently executing. Wait for the result before retrying.'
+    )
+
+    rerender(
+      <ActionProposalCard
         proposal={makeProposal({ status: 'failed', resolutionMessage: 'boom' })}
         focusContext={focusAlpha}
         language="en"

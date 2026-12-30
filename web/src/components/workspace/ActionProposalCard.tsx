@@ -64,6 +64,12 @@ function statusMeta(
     }
   }
   switch (proposal.status) {
+    case 'executing':
+      return {
+        label: t('workspace.proposal.statusExecuting', language),
+        badgeClass: 'bg-[#edf2ff] text-[#295be8] border-[#c8d7fc]',
+        borderClass: 'border-[#c8d7fc] bg-[#f8faff]',
+      }
     case 'confirmed':
       return {
         label: t('workspace.proposalStatusConfirmed', language),
@@ -268,6 +274,8 @@ function fallbackResolutionMessage(
     return t('workspace.proposal.invalidatedFallback', language)
   }
   switch (proposal.status) {
+    case 'executing':
+      return t('workspace.proposal.executingFallback', language)
     case 'confirmed':
       return t('workspace.proposalConfirmedFallback', language)
     case 'expired':
@@ -771,6 +779,8 @@ export function ActionProposalCard({
               ) : (
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-nofx-success" />
               )
+            ) : proposal.status === 'executing' ? (
+              <RefreshCw className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[#295be8]" />
             ) : proposal.status === 'expired' ||
               proposal.status === 'superseded' ? (
               <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />

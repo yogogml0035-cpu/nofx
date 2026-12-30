@@ -6,7 +6,7 @@
 
 - 前端与后端任务入口在哪里
 - 当前的记忆、提案确认与工具边界是什么
-- 哪些旧模块已经删除，哪些独立 Harness 接线仍未完成
+- 哪些旧模块已经删除，以及独立 Harness 的当前接线实态
 
 主要实现文件：
 
@@ -59,7 +59,7 @@ NOFXi 嵌在工作台 `/workspace` 右侧可折叠面板中：
 
 - `agent/agentic_loop.go` 保留原生有界 function-calling 循环边界（单轮最多 12 次工具调用、回放最近 12 条历史、单个只读工具 20s 超时、单次输出 12288 字节截断、并发只读去重、写工具串行并清空读缓存）。
 - `store/agent_task.go` 与 `agent/task_service.go` 持久化任务、事件与超时（10 分钟任务期限；24 小时或 16 MiB 事件保留）。
-- **待接线项**：`cmd/harness/main.go` 目前仅启动普通交易与网格 runner（未启动 `RoleAssistant` runner），`api/agent_routes.go` 中 `newAgentTaskHarnessConfig` 尚未配置助手工具执行与凭证回调（对应内部回调返回 HTTP `501`）。
+- **独立 Harness 接线**：`cmd/harness/main.go` 已启动普通交易、网格与 `RoleAssistant`（`harness.NewAssistantTaskRunner`）三个 runner，并接入 `harness.AssistantBudgetPolicy`（包在 `GridBudgetPolicy` 与 `TraderBudgetPolicy` 外层）；`api/agent_routes.go` 中 `newAgentTaskHarnessConfig` 已接入 `Tools` 与 `Credentials` 路由（`assistantHarnessRouter` 按任务渠道将 `"web"` 路由至 Web NOFXi、将 `"telegram"` 路由至 Telegram 注册表）。
 
 ## 工作台焦点上下文
 

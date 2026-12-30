@@ -522,7 +522,7 @@ describe('agent API client', () => {
     expect((malformed as AgentApiError).proposal).toBeUndefined()
   })
 
-  it('keeps superseded and failed proposal statuses from the wire', () => {
+  it('keeps executing, superseded, and failed proposal statuses from the wire', () => {
     const base = {
       proposal_id: 'prop_status',
       action_kind: 'strategy.update',
@@ -533,6 +533,9 @@ describe('agent API client', () => {
       options: [{ key: 'confirm', label: 'Confirm' }],
       expires_at: '2099-01-01T00:05:00Z',
     }
+    expect(
+      parseActionProposal({ ...base, status: 'executing' })?.status
+    ).toBe('executing')
     expect(
       parseActionProposal({ ...base, status: 'superseded' })?.status
     ).toBe('superseded')
