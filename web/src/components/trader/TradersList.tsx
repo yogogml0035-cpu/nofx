@@ -11,9 +11,10 @@ import {
   Loader2,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import type { TraderInfo, Exchange } from '../../types'
+import type { TraderInfo, Exchange, TraderRuntimeStatus } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
+import { isTraderActive } from '../../lib/api/traders'
 import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
 import { buildWorkspacePath, getTraderSlug } from '../../router/paths'
 import {
@@ -178,6 +179,40 @@ function TradersEmptyState({
   )
 }
 
+function traderStatusBadge(
+  status: TraderRuntimeStatus,
+  language: Language
+): { className: string; label: string } {
+  switch (status) {
+    case 'running':
+      return {
+        className: 'bg-nofx-success/10 text-nofx-success',
+        label: t('running', language),
+      }
+    case 'recovering':
+      return {
+        className: 'bg-sky-500/12 text-sky-700',
+        label: t('workspace.overview.statusRecovering', language),
+      }
+    case 'restricted':
+      return {
+        className: 'bg-amber-500/15 text-amber-800',
+        label: t('workspace.overview.statusRestricted', language),
+      }
+    case 'failed':
+      return {
+        className: 'bg-nofx-danger/12 text-nofx-danger',
+        label: t('workspace.overview.statusFailed', language),
+      }
+    case 'stopped':
+    default:
+      return {
+        className: 'bg-nofx-danger/10 text-nofx-danger',
+        label: t('stopped', language),
+      }
+  }
+}
+
 function TraderRow({
   trader,
   allExchanges,
@@ -212,9 +247,11 @@ function TraderRow({
   const isPerpDex = isPerpDexExchange(exchange?.exchange_type)
   const isVisible = visibleTraderAddresses.has(trader.trader_id)
   const isCopied = copiedId === trader.trader_id
-  const displayedRunning = isTogglePending
-    ? !trader.is_running
-    : trader.is_running
+  const isActive = isTraderActive(trader)
+  const runtimeStatus: TraderRuntimeStatus =
+    trader.runtime_status ?? (isActive ? 'running' : 'stopped')
+  const statusBadge = traderStatusBadge(runtimeStatus, language)
+  const displayedRunning = isTogglePending ? !isActive : isActive
 
   return (
     <div className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm transition-all hover:-translate-y-px gap-3 md:gap-4 bg-white border border-[rgba(25,36,52,0.14)]">
@@ -294,15 +331,10 @@ function TraderRow({
         {/* Status */}
         <div className="text-center">
           <div
-            className={`whitespace-nowrap rounded px-2 py-1 text-xs font-bold md:px-3 ${
-              trader.is_running
-                ? 'bg-nofx-success/10 text-nofx-success'
-                : 'bg-nofx-danger/10 text-nofx-danger'
-            }`}
+            data-testid={`trader-status-badge-${trader.trader_id}`}
+            className={`whitespace-nowrap rounded px-2 py-1 text-xs font-bold md:px-3 ${statusBadge.className}`}
           >
-            {trader.is_running
-              ? t('running', language)
-              : t('stopped', language)}
+            {statusBadge.label}
           </div>
         </div>
 
@@ -328,20 +360,16 @@ function TraderRow({
             onClick={() => onEditTrader(trader.trader_id)}
             className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap flex items-center gap-1 bg-nofx-gold/10 text-nofx-gold"
           >
-            {trader.is_running ? (
+            {isActive ? (
               <Eye className="w-3 h-3 md:w-4 md:h-4" />
             ) : (
               <Pencil className="w-3 h-3 md:w-4 md:h-4" />
             )}
-            {trader.is_running
-              ? t('viewConfig', language)
-              : t('edit', language)}
+            {isActive ? t('viewConfig', language) : t('edit', language)}
           </button>
 
           <button
-            onClick={() =>
-              onToggleTrader(trader.trader_id, trader.is_running || false)
-            }
+            onClick={() => onToggleTrader(trader.trader_id, isActive)}
             disabled={isTogglePending}
             aria-busy={isTogglePending}
             className={`inline-flex min-w-[4.5rem] items-center justify-center gap-1 px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap disabled:cursor-wait disabled:opacity-70 ${

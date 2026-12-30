@@ -40,6 +40,7 @@ import {
 } from '../trader/model-constants'
 import { formatMoment } from '../trader/positionDisplay'
 import { NofxSelect } from '../ui/select'
+import { isTraderActive } from '../../lib/api/traders'
 import { WorkspacePositionsTab } from './WorkspacePositionsTab'
 import { getEffectiveRuntimeStatus } from './workspaceRefresh'
 
@@ -180,11 +181,18 @@ export function WorkspaceTraderView({
   const chartSectionRef = useRef<HTMLDivElement>(null)
 
   const traderName = traderSummary?.trader_name ?? traderId
-  const isRunning = status?.is_running ?? traderSummary?.is_running ?? false
-  const runtimeStatus = getEffectiveRuntimeStatus({
-    runtime_status: traderSummary?.runtime_status,
-    is_running: isRunning,
-  })
+  const hasTraderRuntimeState =
+    traderSummary?.desired_state !== undefined ||
+    traderSummary?.runtime_status !== undefined
+  const isRunning = hasTraderRuntimeState
+    ? isTraderActive(traderSummary)
+    : Boolean(status?.is_running ?? traderSummary?.is_running)
+  const runtimeStatus: TraderRuntimeStatus = hasTraderRuntimeState
+    ? (traderSummary?.runtime_status ?? (isRunning ? 'running' : 'stopped'))
+    : getEffectiveRuntimeStatus({
+        runtime_status: traderSummary?.runtime_status,
+        is_running: isRunning,
+      })
   const runtimeReason = traderSummary?.reason
   const displayedRunning = isToggling ? !isRunning : isRunning
   const aiModel = traderSummary?.ai_model ?? ''

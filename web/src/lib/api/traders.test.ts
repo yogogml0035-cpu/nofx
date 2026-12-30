@@ -3,6 +3,7 @@ import {
   traderApi,
   isStateChangedError,
   isStopContractError,
+  isTraderActive,
 } from './traders'
 import { httpClient } from '../httpClient'
 
@@ -892,5 +893,113 @@ describe('trader stop, operation query, and responsibility contract', () => {
         details: { code: 'STOP_BATCH_CHANGED' },
       })
     ).toBeNull()
+  })
+
+  it('preserves 409 STATE_CHANGED on closePosition and 409 RESPONSIBILITY_PENDING on deleteTrader', async () => {
+    vi.mocked(httpClient.post).mockResolvedValueOnce({
+      success: false,
+      message: 'The position changed; fetch the positions again',
+      errorKey: 'STATE_CHANGED',
+      statusCode: 409,
+      details: {
+        error: 'The position changed; fetch the positions again',
+        code: 'STATE_CHANGED',
+        error_key: 'STATE_CHANGED',
+      },
+    })
+
+    let closeErr: unknown
+    try {
+      await traderApi.closePosition('tr-1', {
+        account_key: 'gate:9001',
+        lifecycle_id: 'lc-btc',
+        lifecycle_revision: 4,
+        quantity: 0.05,
+        request_id: 'close-1',
+        symbol: 'BTCUSDT',
+        side: 'LONG',
+      })
+    } catch (err) {
+      closeErr = err
+    }
+
+    expect(isStateChangedError(closeErr)).toEqual({
+      reason: 'state_changed',
+      contextId: undefined,
+      message: 'The position changed; fetch the positions again',
+    })
+
+    const responsibilities = {
+      open_position_lifecycles: 1,
+      open_management_periods: 0,
+      open_orders: 0,
+      open_position_records: 0,
+      pending_stop_operations: 0,
+      stop_pending_marks: 0,
+    }
+    vi.mocked(httpClient.delete).mockResolvedValueOnce({
+      success: false,
+      message:
+        'The trader still holds responsibilities that deleting it would drop',
+      errorKey: 'RESPONSIBILITY_PENDING',
+      statusCode: 409,
+      details: {
+        error:
+          'The trader still holds responsibilities that deleting it would drop',
+        code: 'RESPONSIBILITY_PENDING',
+        error_key: 'RESPONSIBILITY_PENDING',
+        blocking: ['open position'],
+        responsibilities,
+      },
+    })
+
+    let deleteErr: unknown
+    try {
+      await traderApi.deleteTrader('tr-1')
+    } catch (err) {
+      deleteErr = err
+    }
+
+    expect(isStopContractError(deleteErr)).toEqual({
+      code: 'RESPONSIBILITY_PENDING',
+      statusCode: 409,
+      message:
+        'The trader still holds responsibilities that deleting it would drop',
+      blocking: ['open position'],
+      responsibilities,
+    })
+  })
+
+  it('derives active state from desired_state and runtime_status before legacy is_running fallback', () => {
+    expect(
+      isTraderActive({
+        desired_state: 'running',
+        runtime_status: 'restricted',
+        is_running: false,
+      })
+    ).toBe(true)
+    expect(
+      isTraderActive({
+        desired_state: 'running',
+        runtime_status: 'recovering',
+        is_running: false,
+      })
+    ).toBe(true)
+    expect(
+      isTraderActive({
+        desired_state: 'stopped',
+        runtime_status: 'failed',
+        is_running: false,
+      })
+    ).toBe(false)
+    expect(
+      isTraderActive({
+        desired_state: 'stopped',
+        runtime_status: 'stopped',
+        is_running: true,
+      })
+    ).toBe(false)
+    expect(isTraderActive({ is_running: true })).toBe(true)
+    expect(isTraderActive({ is_running: false })).toBe(false)
   })
 })

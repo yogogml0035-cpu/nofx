@@ -13,7 +13,8 @@
 | 策略右栏预览/试跑 | `/strategy` 右侧提示词预览与试跑栏 | **已移除**。保留列表、宽幅双语编辑区、说明、Token 用量预估与保存校验 |
 | 顶栏导航 | 含数据、排行榜等多入口 | 仅保留工作台（`/workspace`）、配置（`/traders`）、策略（`/strategy`）、帮助（`/faq`） |
 | 兼容重定向路由 | `/dashboard`、`/competition` | 重定向至 `/workspace`、`/workspace?view=overview` |
-| 历史 hash 路由 | `#competition`、`#traders`、`#trader`、`#details`、`#strategy` | 仍通过 `LEGACY_HASH_ROUTES` 重定向至新路径；已下线的 `#data` 等旧 hash 不再映射，须更新收藏夹与外链 |
+| 独立助手页 | `/agent`、`#agent` | **已移除**。按 `ADR 0003` 取代说明，不再重定向至 `/workspace`，访问返回 404 页面；NOFXi 常驻于 `/workspace` 右栏 |
+| 历史 hash 路由 | `#competition`、`#traders`、`#trader`、`#details`、`#strategy` | 仍通过 `LEGACY_HASH_ROUTES` 重定向至新路径；已下线的 `#data`、`#agent` 等旧 hash 不再映射，须更新收藏夹与外链 |
 
 ## 2. 已下线 API 接口与替代接口
 
@@ -47,11 +48,11 @@
 | `409` | `PROPOSAL_ALREADY_RESOLVED` | 提案已被确认、取消，或清空会话时作废，禁止重复执行 |
 | `410` | `PROPOSAL_EXPIRED` | 提案超过 5 分钟有效期，须重新发起 |
 | `422` | `MODEL_UNAVAILABLE` | NOFXi 所选 `model_id` 不存在、未启用、缺密钥或对当前账户不可用（不再回退默认模型） |
-| 锁域拒绝 | `ACCOUNT_BUSY` / `ACCOUNT_HANDOFF_REQUIRED` | 同账户正被另一部署持锁，或前部署退出后尚未完成显式交接（见[三服务部署与跨环境锁域](three-service-deployment.zh-CN.md)） |
+| `409` | `ACCOUNT_BUSY` / `ACCOUNT_HANDOFF_REQUIRED` | 同账户正被另一部署持锁，或前部署退出后尚未完成显式交接（见[三服务部署与跨环境锁域](three-service-deployment.zh-CN.md)） |
 
 ## 5. 前后端首次协调切换
 
-1. 新版前端与后端存在接口与语义契约变化（`/api/agent/tasks`、`schema_version: 2`、`market_reference`、`/workspace/recovery`），**首次切换必须前后端与 Harness 协调发布**，不得只替换单一服务。
+1. 新版前端与后端存在接口与语义契约变化（`/api/agent/tasks`、`schema_version: 2`、`market_reference`、`/api/workspace/recovery`），**首次切换必须前后端与 Harness 协调发布**，不得只替换单一服务。
 2. 执行前务必完成 SQLite 与 PostgreSQL 一致性备份、责任盘点、隔离旧写入者与共享执行锁卷校验（`./scratch/deploy volume init|check`）。
 3. 切换完成后通过第二个独立数据库连接校验 `schema_migrations`、加密凭据哈希与外键完整性，并调用 `GET /api/workspace/recovery` 或 `./scratch/deploy recovery check` 确认无未决冲突或受限状态。
 4. 首次切换后的单服务独立更新流程见 [三服务部署与跨环境锁域](three-service-deployment.zh-CN.md#单服务更新)；若协议标签（`io.nofx.harness.protocol`）或存储标签（`io.nofx.storage.schema`）变更，仍须协调更新。

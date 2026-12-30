@@ -171,7 +171,15 @@ export const configApi = {
     const result = await httpClient.delete(
       `${API_BASE}/exchanges/${exchangeId}`
     )
-    if (!result.success) throw new Error('Failed to delete exchange account')
+    if (!result.success) {
+      throw new ApiError(
+        result.message || 'Failed to delete exchange account',
+        result.errorKey,
+        result.errorParams,
+        result.statusCode,
+        result.details
+      )
+    }
   },
 
   async updateExchangeConfigsEncrypted(

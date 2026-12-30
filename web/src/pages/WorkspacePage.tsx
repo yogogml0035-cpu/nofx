@@ -14,6 +14,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { t } from '../i18n/translations'
 import { api } from '../lib/api'
+import { isTraderActive } from '../lib/api/traders'
 import {
   buildWorkspacePath,
   findTraderBySlug,
@@ -187,18 +188,16 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     [summary?.traders]
   )
 
-  // Only query ticket 31's recovery endpoint when summary flags an active
-  // recovery/restricted/failed trader, avoiding spurious 404 console errors
-  // on clean stacks before ticket 31 wires the backend route.
   const hasRecoveryConcern = useMemo(
     () =>
+      summary?.recovery_attention_needed === true ||
       orderedSummaryTraders.some(
         (tr) =>
           tr.runtime_status === 'restricted' ||
           tr.runtime_status === 'recovering' ||
           tr.runtime_status === 'failed'
       ),
-    [orderedSummaryTraders]
+    [orderedSummaryTraders, summary?.recovery_attention_needed]
   )
 
   const { data: recovery, mutate: mutateRecovery } =
@@ -469,9 +468,13 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
           traderId: selectedTraderId,
           traderName: selectedTraderSummary?.trader_name ?? selectedTraderId,
           context,
-          isRunning: Boolean(
-            status?.is_running ?? selectedTraderSummary?.is_running
-          ),
+          isRunning:
+            selectedTraderSummary?.desired_state !== undefined ||
+            selectedTraderSummary?.runtime_status !== undefined
+              ? isTraderActive(selectedTraderSummary)
+              : Boolean(
+                  status?.is_running ?? selectedTraderSummary?.is_running
+                ),
           initialChoiceByLifecycle: { [lifecycleId]: 'add_protection' },
         })
       } catch (error) {
@@ -487,8 +490,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     [
       language,
       selectedTraderId,
-      selectedTraderSummary?.is_running,
-      selectedTraderSummary?.trader_name,
+      selectedTraderSummary,
       status?.is_running,
     ]
   )

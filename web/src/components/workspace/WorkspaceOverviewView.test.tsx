@@ -48,14 +48,10 @@ function overviewTrader(
     pending_review: false,
     gaps: [],
     return: 0.2,
-    total_equity: 1200,
     position_count: 0,
-    margin_used_pct: 10,
     safe_mode: false,
     protection_monitor_state: 'running',
     open_blocked: false,
-    snapshot_available: true,
-    last_updated_at: null,
     ...overrides,
   }
 }
@@ -67,21 +63,16 @@ function overviewSummary(
   const uniqueAccounts = new Set(
     traders.map((tr) => tr.exchange_id || tr.trader_id)
   )
-  const coveredAccounts = new Set(
-    traders
-      .filter((tr) => tr.snapshot_available)
-      .map((tr) => tr.exchange_id || tr.trader_id)
-  )
-  const covered = coveredAccounts.size
   const total = uniqueAccounts.size
   const coverage: WorkspaceAccountCoverage = overrides.account_coverage ?? {
-    covered,
+    covered: total,
     total,
-    account_count: covered > 0 ? covered : total,
-    coverage: `${covered}/${total}`,
-    cold_start_fallback: covered === 0 && total > 0,
+    account_count: total,
+    coverage: `${total}/${total}`,
+    cold_start_fallback: false,
     unverified: 0,
   }
+  const covered = coverage.covered
   const totalNet = traders.reduce(
     (sum, trader) => sum + (trader.net === null ? 0 : Number(trader.net)),
     0
@@ -123,10 +114,7 @@ function overviewSummary(
     },
     conservation: [],
     traders,
-    total_equity: traders.reduce(
-      (sum, trader) => sum + (trader.total_equity ?? 0),
-      0
-    ),
+    total_equity: overrides.total_equity ?? 1200,
     total_pnl: totalNet,
     equity_available: covered > 0,
     account_count: coverage.account_count,
@@ -462,19 +450,17 @@ describe('WorkspaceOverviewView cards, coverage, columns, and personal metric bo
   it('shows coverage 1/2 for partial snapshots and bound count without faking data on full cold start', () => {
     const partial = overviewSummary(
       [
-        overviewTrader({ trader_id: 'tr-1', exchange_id: 'ex-a', snapshot_available: true }),
+        overviewTrader({ trader_id: 'tr-1', exchange_id: 'ex-a' }),
         overviewTrader({
           trader_id: 'tr-2',
           trader_name: 'Cold',
           exchange_id: 'ex-b',
           exchange_name: 'Bybit',
           shared_account: false,
-          total_equity: null,
           net: null,
           amount_known: false,
           state: 'unknown',
           return: undefined,
-          snapshot_available: false,
         }),
       ],
       {
@@ -506,23 +492,19 @@ describe('WorkspaceOverviewView cards, coverage, columns, and personal metric bo
         overviewTrader({
           trader_id: 'tr-1',
           exchange_id: 'ex-a',
-          total_equity: null,
           net: null,
           amount_known: false,
           state: 'unknown',
           return: undefined,
-          snapshot_available: false,
         }),
         overviewTrader({
           trader_id: 'tr-2',
           exchange_id: 'ex-b',
           shared_account: false,
-          total_equity: null,
           net: null,
           amount_known: false,
           state: 'unknown',
           return: undefined,
-          snapshot_available: false,
         }),
       ],
       {
@@ -567,8 +549,6 @@ describe('WorkspaceOverviewView cards, coverage, columns, and personal metric bo
             trader_name: 'Alpha',
             exchange_name: 'Gate（sub）',
             shared_account: true,
-            total_equity: 98765.43,
-            margin_used_pct: 42.7,
             net: '12.34',
             known_subtotal: '12.34',
             return: undefined,
@@ -781,28 +761,38 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
         expected: 'Based on 1 account and 2 traders',
       },
       {
-        summary: overviewSummary([
-          overviewTrader({
-            trader_id: 'tr-1',
-            exchange_id: 'ex-1',
-            snapshot_available: true,
-          }),
-          overviewTrader({
-            trader_id: 'tr-2',
-            exchange_id: 'ex-2',
-            snapshot_available: false,
-          }),
-        ]),
+        summary: overviewSummary(
+          [
+            overviewTrader({ trader_id: 'tr-1', exchange_id: 'ex-1' }),
+            overviewTrader({ trader_id: 'tr-2', exchange_id: 'ex-2' }),
+          ],
+          {
+            account_coverage: {
+              covered: 1,
+              total: 2,
+              account_count: 1,
+              coverage: '1/2',
+              cold_start_fallback: false,
+              unverified: 0,
+            },
+          }
+        ),
         expected: 'Based on 1 account with data (coverage 1/2) · 2 traders',
       },
       {
-        summary: overviewSummary([
-          overviewTrader({
-            trader_id: 'tr-1',
-            exchange_id: 'ex-1',
-            snapshot_available: false,
-          }),
-        ]),
+        summary: overviewSummary(
+          [overviewTrader({ trader_id: 'tr-1', exchange_id: 'ex-1' })],
+          {
+            account_coverage: {
+              covered: 0,
+              total: 1,
+              account_count: 1,
+              coverage: '0/1',
+              cold_start_fallback: true,
+              unverified: 0,
+            },
+          }
+        ),
         expected:
           'Based on 1 bound account (no snapshots) · coverage 0/1 · 1 trader',
       },
@@ -832,7 +822,6 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
             runtime_status: 'running',
             net: '5.88',
             known_subtotal: '5.88',
-            total_equity: 99999,
             return: undefined,
           }),
           overviewTrader({
@@ -843,7 +832,6 @@ describe('WorkspaceOverviewView risk reminders, runtime states, and zero green n
             net: null,
             amount_known: false,
             state: 'unknown',
-            total_equity: 88888,
             return: undefined,
           }),
         ]}

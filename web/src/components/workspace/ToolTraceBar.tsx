@@ -54,14 +54,6 @@ function formatToolLabel(name: string, language: Language): string {
   return name
 }
 
-function meaningfulLegacySteps(steps?: AgentStep[]): AgentStep[] {
-  if (!steps || steps.length === 0) return []
-  return steps.filter((step) => {
-    const detail = (step.detail || '').trim().toLowerCase()
-    return detail !== 'central_brain' && step.status !== 'planning'
-  })
-}
-
 export function ToolTraceBar({
   toolCalls,
   steps,
@@ -71,7 +63,7 @@ export function ToolTraceBar({
   const [expanded, setExpanded] = useState(false)
 
   const calls = toolCalls ?? []
-  const legacySteps = calls.length === 0 ? meaningfulLegacySteps(steps) : []
+  const legacySteps = calls.length === 0 ? (steps ?? []) : []
 
   const totalCount =
     calls.length > 0

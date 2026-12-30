@@ -54,7 +54,9 @@
 | `NOFX_DEPLOYMENT_ID` | 后端、锁卷记录 | `nofx-main` / `nofx-dev-offline` |
 | `NOFX_EXECUTION_VOLUME` | 后端锁目录 | `/execution` |
 | `NOFX_HARNESS_IMAGE` | Compose Harness 服务 | `nofx-local/backend:<sha>` |
-| `NOFX_SERVICE_CERT_DIR` | Compose 证书挂载 | `./certs` |
+| `NOFX_SERVICE_CERT_DIR` | Compose 证书父目录（含 `backend/` 与 `harness/` 子目录） | `./certs` |
+| `NOFX_HARNESS_URL` | 后端任务提交客户端 | `https://nofx-harness:8787`（`docker-compose*.yml`、`dev-offline`）/ `https://harness:8787`（`main-compose.yml`） |
+| `NOFX_HARNESS_SERVER_NAME` | 后端 mTLS 服务端证书校验名 | `nofx-harness`（`docker-compose*.yml`、`dev-offline`）/ `harness`（`main-compose.yml`） |
 
 服务发现走 Compose 内网名：Harness 通过 `nofx` 访问后端，Harness 服务本身在主栈
 里叫 `harness`、在送测栈里叫 `nofx-harness`。私钥与实际值不入库、不入镜像、
@@ -62,10 +64,14 @@
 
 ## 证书
 
-每套栈有独立 CA 与服务证书。Harness 监听要求客户端证书，后端证书必须带
-`extendedKeyUsage=serverAuth,clientAuth`，后端才能调用 Harness，容器健康检查
-也才能出示证书。`NOFX_HARNESS_TLS_LISTEN_ADDR` 严格可选：未设置时没有监听、
-协程和日志。
+每套栈有独立 CA 与服务证书。`NOFX_SERVICE_CERT_DIR` 为父目录，下面按服务拆分为
+`backend/{ca.crt,backend.crt,backend.key}` 与
+`harness/{ca.crt,harness.crt,harness.key}`，`ca.key` 必须放在两个运行挂载目录之外。
+Harness 监听要求客户端证书，后端证书带 `extendedKeyUsage=serverAuth,clientAuth`
+用于调用 Harness，Harness 容器健康检查使用自身的 `harness.crt`/`harness.key`。
+存量宿主若仍使用扁平证书目录，须迁移到 `backend/` 与 `harness/` 分目录并重新渲染仓外
+`.nofx-local/compose.yml` 与 `.nofx-local/dev-offline/compose.override.yml`。
+`NOFX_HARNESS_TLS_LISTEN_ADDR` 严格可选：未设置时没有监听、协程和日志。
 
 ## 锁卷布局
 
@@ -156,7 +162,7 @@ make update-service SERVICE=nofx-harness NOFX_UPDATE_STACK=dev-offline
 
 ```json
 {
-  "status": "ok",
+  "status": "ready",
   "phase": "running",
   "expected": 3,
   "recovered": 3,
@@ -170,7 +176,7 @@ make update-service SERVICE=nofx-harness NOFX_UPDATE_STACK=dev-offline
 ```
 
 `./scratch/deploy recovery check --url <url> [--token <t>]` 只有在
-`status=ok`、没有误启用户已停止的交易员、冲突/未决/受限都为空，且
+`status=ready`（CLI 仍兼容旧值 `ok`）、没有误启用户已停止的交易员、冲突/未决/受限都为空，且
 `recovered >= expected` 时才通过。空汇总（`expected=0`）按失败处理：该端点
 是面向用户的恢复视图，不是「无需恢复」的权威声明。缺端点、非 200、JSON 无效、
 受限或失败状态、任何冲突或未决对象都会非零退出并打印汇总，绝不只看 HTTP 200。

@@ -10,9 +10,11 @@ import {
 } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
 import { api } from '../../lib/api'
+import { isTraderActive } from '../../lib/api/traders'
 import type {
   ManualAccountClarification,
   MessageActionProposal,
+  ProposalAffectedTrader,
   ProposalOption,
   StopContextResponse,
   WorkspaceFocusContext,
@@ -401,18 +403,38 @@ export function ActionProposalCard({
     )
   }, [proposal.affected_traders])
 
+  const formatTraderLabel = (tr: ProposalAffectedTrader) =>
+    tr.trader_name
+      ? duplicateTraderNames.has(tr.trader_name)
+        ? `${tr.trader_name} · ${tr.trader_id}`
+        : tr.trader_name
+      : tr.trader_id
+
+  const traderStateLabel = (tr: ProposalAffectedTrader) => {
+    switch (tr.runtime_status) {
+      case 'recovering':
+        return t('workspace.overview.statusRecovering', language)
+      case 'restricted':
+        return t('workspace.overview.statusRestricted', language)
+      case 'failed':
+        return t('workspace.overview.statusFailed', language)
+      case 'running':
+        return t('running', language)
+      case 'stopped':
+        return t('stopped', language)
+      default:
+        return isTraderActive(tr)
+          ? t('running', language)
+          : t('stopped', language)
+    }
+  }
+
   const forkTraderOptions = useMemo<SelectOption[]>(
     () =>
       proposal.affected_traders.map((tr) => ({
         value: tr.trader_id,
-        label: tr.trader_name
-          ? duplicateTraderNames.has(tr.trader_name)
-            ? `${tr.trader_name} · ${tr.trader_id}`
-            : tr.trader_name
-          : tr.trader_id,
-        description: tr.is_running
-          ? t('running', language)
-          : t('stopped', language),
+        label: formatTraderLabel(tr),
+        description: traderStateLabel(tr),
       })),
     [duplicateTraderNames, language, proposal.affected_traders]
   )
@@ -422,11 +444,7 @@ export function ActionProposalCard({
       const match = proposal.affected_traders.find(
         (tr) => tr.trader_id === selectedForkTraderId
       )
-      return match?.trader_name
-        ? duplicateTraderNames.has(match.trader_name)
-          ? `${match.trader_name} · ${match.trader_id}`
-          : match.trader_name
-        : selectedForkTraderId
+      return match ? formatTraderLabel(match) : selectedForkTraderId
     }
     if (proposal.action_kind.startsWith('trader.') && stopTargetTraderId) {
       const match = proposal.affected_traders.find(
@@ -607,26 +625,35 @@ export function ActionProposalCard({
             {t('workspace.proposalAffectedTraders', language)}
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {proposal.affected_traders.map((tr) => (
-              <span
-                key={tr.trader_id}
-                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-[var(--line)] bg-white px-2 py-0.5 text-[11px] font-medium text-nofx-text-main"
-              >
+            {proposal.affected_traders.map((tr) => {
+              const active = isTraderActive(tr)
+              return (
                 <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    tr.is_running ? 'bg-nofx-success' : 'bg-nofx-text-muted/50'
-                  }`}
-                />
-                <span className="min-w-0 break-all">{tr.trader_name}</span>
-                <span className="shrink-0 text-[10px] text-nofx-text-muted">
-                  (
-                  {tr.is_running
-                    ? t('running', language)
-                    : t('stopped', language)}
-                  )
+                  key={tr.trader_id}
+                  className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-[var(--line)] bg-white px-2 py-0.5 text-[11px] font-medium text-nofx-text-main"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      tr.runtime_status === 'recovering'
+                        ? 'bg-sky-600'
+                        : tr.runtime_status === 'restricted'
+                          ? 'bg-amber-600'
+                          : tr.runtime_status === 'failed'
+                            ? 'bg-nofx-danger'
+                            : active
+                              ? 'bg-nofx-success'
+                              : 'bg-nofx-text-muted/50'
+                    }`}
+                  />
+                  <span className="min-w-0 break-all">
+                    {formatTraderLabel(tr)}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-nofx-text-muted">
+                    ({traderStateLabel(tr)})
+                  </span>
                 </span>
-              </span>
-            ))}
+              )
+            })}
           </div>
         </div>
       )}

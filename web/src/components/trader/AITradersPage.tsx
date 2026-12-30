@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import useSWR from 'swr'
 import { api } from '../../lib/api'
+import { isStopContractError, isTraderActive } from '../../lib/api/traders'
 import type {
   TraderInfo,
   CreateTraderRequest,
@@ -214,24 +215,26 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   )
 
   const isModelInUse = (modelId: string) => {
-    return traders?.some((tr) => tr.ai_model === modelId && tr.is_running)
+    return traders?.some((tr) => tr.ai_model === modelId && isTraderActive(tr))
   }
 
   const getModelUsageInfo = (modelId: string) => {
     const usingTraders = traders?.filter((tr) => tr.ai_model === modelId) || []
-    const runningCount = usingTraders.filter((tr) => tr.is_running).length
+    const runningCount = usingTraders.filter((tr) => isTraderActive(tr)).length
     const totalCount = usingTraders.length
     return { runningCount, totalCount, usingTraders }
   }
 
   const isExchangeInUse = (exchangeId: string) => {
-    return traders?.some((tr) => tr.exchange_id === exchangeId && tr.is_running)
+    return traders?.some(
+      (tr) => tr.exchange_id === exchangeId && isTraderActive(tr)
+    )
   }
 
   const getExchangeUsageInfo = (exchangeId: string) => {
     const usingTraders =
       traders?.filter((tr) => tr.exchange_id === exchangeId) || []
-    const runningCount = usingTraders.filter((tr) => tr.is_running).length
+    const runningCount = usingTraders.filter((tr) => isTraderActive(tr)).length
     const totalCount = usingTraders.length
     return { runningCount, totalCount, usingTraders }
   }
@@ -346,7 +349,20 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       await mutateTraders()
     } catch (error) {
       console.error('Failed to delete trader:', error)
-      toast.error(t('deleteTraderFailed', language))
+      const contractErr = isStopContractError(error)
+      if (contractErr?.code === 'RESPONSIBILITY_PENDING') {
+        const detail =
+          contractErr.blocking.length > 0
+            ? ` (${contractErr.blocking.join(', ')})`
+            : ''
+        toast.error(`${contractErr.message}${detail}`)
+        return
+      }
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : t('deleteTraderFailed', language)
+      )
     }
   }
 
@@ -613,7 +629,20 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       setEditingExchange(null)
     } catch (error) {
       console.error('Failed to delete exchange config:', error)
-      toast.error(t('deleteExchangeConfigFailed', language))
+      const contractErr = isStopContractError(error)
+      if (contractErr?.code === 'RESPONSIBILITY_PENDING') {
+        const detail =
+          contractErr.blocking.length > 0
+            ? ` (${contractErr.blocking.join(', ')})`
+            : ''
+        toast.error(`${contractErr.message}${detail}`)
+        return
+      }
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : t('deleteExchangeConfigFailed', language)
+      )
     }
   }
 
@@ -712,7 +741,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     void mutateTraders()
   }
 
-  const runningCount = (traders || []).filter((tr) => tr.is_running).length
+  const runningCount = (traders || []).filter((tr) => isTraderActive(tr)).length
   const tradersStatus = isTradersLoading
     ? t('tradersWorkbench.checkingTraders', language)
     : runningCount === 0

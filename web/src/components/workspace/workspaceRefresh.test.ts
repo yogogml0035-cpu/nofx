@@ -129,13 +129,9 @@ describe('sortTradersRunningFirst', () => {
       complete: true,
       pending_review: false,
       gaps: [],
-      total_equity: null,
       position_count: 0,
-      margin_used_pct: null,
       safe_mode: false,
       open_blocked: false,
-      snapshot_available: false,
-      last_updated_at: null,
     })
 
     const ordered = sortTradersRunningFirst([

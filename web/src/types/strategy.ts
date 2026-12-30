@@ -133,13 +133,6 @@ export interface AIStrategyConfig {
   prompt_sections?: PromptSectionsConfig
 }
 
-// v1 三开关。v2 只用顶层 market_reference；此类型仅为 07 删除旧编辑器前保留。
-export interface MarketContextConfig {
-  overview?: boolean
-  fear_greed?: boolean
-  news_sentiment?: boolean
-}
-
 // Grid trading specific configuration
 export interface GridStrategyConfig {
   // Trading pair (e.g., "BTCUSDT")

@@ -19,6 +19,7 @@ import {
   LockKeyhole,
 } from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
+import { isTraderActive } from '../../lib/api/traders'
 import { NofxSelect } from '../ui/select'
 import { parseInitialBalance } from './traderUpdateRequest'
 import {
@@ -132,7 +133,7 @@ export function TraderConfigModal({
   onSave,
 }: TraderConfigModalProps) {
   const { language } = useLanguage()
-  const isReadOnly = isEditMode && Boolean(traderData?.is_running)
+  const isReadOnly = isEditMode && isTraderActive(traderData ?? undefined)
   // 首屏就按真实配置初始化，避免隐藏中的交易员先闪一下“显示”再被 effect 改成“隐藏”。
   const [formData, setFormData] = useState<FormState>(() =>
     traderData

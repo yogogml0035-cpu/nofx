@@ -156,8 +156,8 @@ describe('WorkspaceRecoveryPanel', () => {
           {
             account_key: 'acct-shared',
             exchange_name: 'Gate（sub）',
-            conflict_kind: 'version_unverified',
-            reason: 'strategy version missing',
+            conflict_kind: 'legacy_flag_conflict',
+            reason: 'legacy running flag conflicts with stop evidence',
             impact: 'acct-shared:new_risk',
             autonomous_writes_paused: true,
             candidates: [
@@ -264,5 +264,48 @@ describe('WorkspaceRecoveryPanel', () => {
     const actionsBadge = screen.getByText(/Blocked actions:/i)
     expect(actionsBadge.className).toContain('max-w-full')
     expect(actionsBadge.className).toContain('break-words')
+  })
+
+  it('renders version_unverified conflicts as non-interactive guidance without submit controls', () => {
+    const onResolve = vi.fn()
+    render(
+      <WorkspaceRecoveryPanel
+        recovery={{
+          status: 'restricted',
+          restricted_count: 1,
+          failed_count: 0,
+          conflict_count: 1,
+          pending_count: 0,
+          items: [],
+          conflicts: [
+            {
+              account_key: 'acct-ver',
+              exchange_name: 'Gate',
+              conflict_kind: 'version_unverified',
+              reason: 'strategy version missing',
+              impact: 'acct-ver:new_risk',
+              autonomous_writes_paused: true,
+              candidates: [
+                {
+                  trader_id: 'tr-a',
+                  trader_name: 'Alpha',
+                  desired_state: 'running',
+                  runtime_status: 'restricted',
+                },
+              ],
+            },
+          ],
+        }}
+        language="en"
+        onResolveConflict={onResolve}
+      />
+    )
+
+    expect(screen.getByTestId('recovery-version-guidance')).toHaveTextContent(
+      /cannot be resolved by keeping or stopping candidates/i
+    )
+    expect(screen.queryByRole('radio')).toBeNull()
+    expect(screen.queryByTestId('recovery-confirm-btn')).toBeNull()
+    expect(onResolve).not.toHaveBeenCalled()
   })
 })

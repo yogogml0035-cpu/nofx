@@ -575,4 +575,37 @@ describe('AITradersPage configuration entries', () => {
     ).toBeTruthy()
     expect(screen.queryByRole('button', { name: '保存修改' })).toBeNull()
   })
+
+  it('counts and controls a desired-running restricted trader as active even when is_running is false', async () => {
+    h.trader = {
+      trader_id: 'trader-1',
+      trader_name: 'demo',
+      ai_model: 'model-1',
+      exchange_id: 'exchange-1',
+      is_running: false,
+      desired_state: 'running',
+      runtime_status: 'restricted',
+    }
+    vi.mocked(api.getTraderConfig).mockResolvedValue({
+      trader_id: 'trader-1',
+      trader_name: 'demo',
+      ai_model: 'model-1',
+      exchange_id: 'exchange-1',
+      is_cross_margin: true,
+      scan_interval_minutes: 3,
+      initial_balance: 100,
+      is_running: false,
+      desired_state: 'running',
+      runtime_status: 'restricted',
+    })
+    render(<AITradersPage />)
+
+    expect(await screen.findByText(/1 个交易员运行中/)).toBeTruthy()
+    expect(screen.getByTestId('trader-status-badge-trader-1')).toHaveTextContent(
+      '受限'
+    )
+    expect(screen.getByRole('button', { name: '停止' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '启动' })).toBeNull()
+    expect(screen.getByRole('button', { name: '查看配置' })).toBeTruthy()
+  })
 })

@@ -105,106 +105,117 @@ function ConflictCard({
         </div>
       )}
 
-      <fieldset className="mt-3 space-y-1.5">
-        <legend className="sr-only">
-          {conflictKindLabel(conflict.conflict_kind, language)}
-        </legend>
-        {conflict.candidates.map((candidate) => (
-          <label
-            key={candidate.trader_id}
-            className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
-              choice === candidate.trader_id
-                ? 'border-[#295be8] bg-[#edf2ff]'
-                : 'border-[var(--line)] hover:bg-[#f8faff]'
-            }`}
-          >
-            <span className="flex min-w-0 flex-wrap items-center gap-2">
+      {conflict.conflict_kind === 'version_unverified' ? (
+        <p
+          data-testid="recovery-version-guidance"
+          className="mt-3 rounded-lg border border-amber-500/25 bg-amber-50/70 px-3 py-2 text-xs text-amber-900"
+        >
+          {t('workspace.overview.recoveryVersionGuidance', language)}
+        </p>
+      ) : (
+        <>
+          <fieldset className="mt-3 space-y-1.5">
+            <legend className="sr-only">
+              {conflictKindLabel(conflict.conflict_kind, language)}
+            </legend>
+            {conflict.candidates.map((candidate) => (
+              <label
+                key={candidate.trader_id}
+                className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                  choice === candidate.trader_id
+                    ? 'border-[#295be8] bg-[#edf2ff]'
+                    : 'border-[var(--line)] hover:bg-[#f8faff]'
+                }`}
+              >
+                <span className="flex min-w-0 flex-wrap items-center gap-2">
+                  <input
+                    type="radio"
+                    name={`recovery-${cardKey}`}
+                    value={candidate.trader_id}
+                    checked={choice === candidate.trader_id}
+                    onChange={() => setChoice(candidate.trader_id)}
+                    disabled={submitting}
+                  />
+                  <span className="font-semibold text-nofx-text-main">
+                    {t('workspace.overview.recoveryKeepOption', language, {
+                      name: candidate.trader_name,
+                    })}
+                  </span>
+                  <span className="font-mono text-[10px] text-nofx-text-muted">
+                    {candidate.trader_id}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1.5 text-[11px] text-nofx-text-muted">
+                  <span>
+                    {t('workspace.overview.recoveryDesiredLabel', language, {
+                      state: candidate.desired_state,
+                    })}
+                  </span>
+                  {candidate.run_strategy_version !== undefined &&
+                    candidate.run_strategy_version > 0 && (
+                      <span className="rounded bg-[#f4f7fc] px-1.5 py-0.5 font-mono text-[10px]">
+                        {t('workspace.overview.recoveryVersionLabel', language, {
+                          version: candidate.run_strategy_version,
+                        })}
+                      </span>
+                    )}
+                </span>
+              </label>
+            ))}
+
+            <label
+              className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                choice === STOP_ALL_VALUE
+                  ? 'border-nofx-danger bg-nofx-danger/5'
+                  : 'border-[var(--line)] hover:bg-[#fff8f8]'
+              }`}
+            >
               <input
                 type="radio"
                 name={`recovery-${cardKey}`}
-                value={candidate.trader_id}
-                checked={choice === candidate.trader_id}
-                onChange={() => setChoice(candidate.trader_id)}
+                value={STOP_ALL_VALUE}
+                checked={choice === STOP_ALL_VALUE}
+                onChange={() => setChoice(STOP_ALL_VALUE)}
                 disabled={submitting}
               />
-              <span className="font-semibold text-nofx-text-main">
-                {t('workspace.overview.recoveryKeepOption', language, {
-                  name: candidate.trader_name,
-                })}
+              <span className="font-semibold text-nofx-danger">
+                {t('workspace.overview.recoveryStopAllOption', language)}
               </span>
-              <span className="font-mono text-[10px] text-nofx-text-muted">
-                {candidate.trader_id}
-              </span>
-            </span>
-            <span className="flex items-center gap-1.5 text-[11px] text-nofx-text-muted">
-              <span>
-                {t('workspace.overview.recoveryDesiredLabel', language, {
-                  state: candidate.desired_state,
-                })}
-              </span>
-              {candidate.run_strategy_version !== undefined &&
-                candidate.run_strategy_version > 0 && (
-                  <span className="rounded bg-[#f4f7fc] px-1.5 py-0.5 font-mono text-[10px]">
-                    {t('workspace.overview.recoveryVersionLabel', language, {
-                      version: candidate.run_strategy_version,
-                    })}
-                  </span>
-                )}
-            </span>
-          </label>
-        ))}
+            </label>
+          </fieldset>
 
-        <label
-          className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
-            choice === STOP_ALL_VALUE
-              ? 'border-nofx-danger bg-nofx-danger/5'
-              : 'border-[var(--line)] hover:bg-[#fff8f8]'
-          }`}
-        >
-          <input
-            type="radio"
-            name={`recovery-${cardKey}`}
-            value={STOP_ALL_VALUE}
-            checked={choice === STOP_ALL_VALUE}
-            onChange={() => setChoice(STOP_ALL_VALUE)}
-            disabled={submitting}
-          />
-          <span className="font-semibold text-nofx-danger">
-            {t('workspace.overview.recoveryStopAllOption', language)}
-          </span>
-        </label>
-      </fieldset>
+          {error && (
+            <p className="mt-2 text-xs font-medium text-nofx-danger" role="alert">
+              {error}
+            </p>
+          )}
 
-      {error && (
-        <p className="mt-2 text-xs font-medium text-nofx-danger" role="alert">
-          {error}
-        </p>
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <span className="text-[11px] text-nofx-text-muted">
+              {!choice
+                ? t('workspace.overview.recoverySelectedNone', language)
+                : null}
+            </span>
+            <button
+              type="button"
+              data-testid="recovery-confirm-btn"
+              disabled={!choice || submitting || !onResolveConflict}
+              onClick={() => void handleConfirm()}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                choice === STOP_ALL_VALUE
+                  ? 'bg-nofx-danger hover:bg-nofx-danger/90'
+                  : 'bg-[#295be8] hover:bg-[#204bc4]'
+              }`}
+            >
+              {submitting
+                ? t('workspace.overview.recoverySubmitting', language)
+                : choice === STOP_ALL_VALUE
+                  ? t('workspace.overview.recoveryConfirmStopAll', language)
+                  : t('workspace.overview.recoveryConfirmKeep', language)}
+            </button>
+          </div>
+        </>
       )}
-
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <span className="text-[11px] text-nofx-text-muted">
-          {!choice
-            ? t('workspace.overview.recoverySelectedNone', language)
-            : null}
-        </span>
-        <button
-          type="button"
-          data-testid="recovery-confirm-btn"
-          disabled={!choice || submitting || !onResolveConflict}
-          onClick={() => void handleConfirm()}
-          className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-            choice === STOP_ALL_VALUE
-              ? 'bg-nofx-danger hover:bg-nofx-danger/90'
-              : 'bg-[#295be8] hover:bg-[#204bc4]'
-          }`}
-        >
-          {submitting
-            ? t('workspace.overview.recoverySubmitting', language)
-            : choice === STOP_ALL_VALUE
-              ? t('workspace.overview.recoveryConfirmStopAll', language)
-              : t('workspace.overview.recoveryConfirmKeep', language)}
-        </button>
-      </div>
     </div>
   )
 }
