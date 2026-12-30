@@ -1819,13 +1819,29 @@ func (s *Server) buildStartContext(userID, traderID string, fullCfg *store.Trade
 				RemainingMs: restrictionRemainingMs(lifecycle.Restriction, lifecycle.RestrictionUntil, nowMs),
 			}
 		} else {
-			position.startAt = nowMs
+			startAt := nowMs
 			if record != nil && record.EntryTime > 0 {
-				position.startAt = record.EntryTime
+				startAt = record.EntryTime
 			}
-			position.LifecycleID = store.LifecycleID(accountKey, contract, side, position.startAt)
-			position.Revision = 1
-			position.Restriction = startContextRestriction{Type: store.LifecycleRestrictionNone}
+			origin := position.Origin
+			if origin == "" {
+				origin = store.LifecycleOriginExternal
+			}
+			observed, err := s.store.PositionManagement().ObservePosition(
+				accountKey, contract, side, read.Quantity, read.EntryPrice, read.MarkPrice, read.MarkTime,
+				origin, startAt, nowMs,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("observe open position %s %s: %w", side, contract, err)
+			}
+			position.LifecycleID = observed.ID
+			position.Revision = observed.Revision
+			position.startAt = observed.StartAt
+			position.Restriction = startContextRestriction{
+				Type: observed.Restriction, Until: observed.RestrictionUntil,
+				Active:      restrictionActive(observed.Restriction, observed.RestrictionUntil, nowMs),
+				RemainingMs: restrictionRemainingMs(observed.Restriction, observed.RestrictionUntil, nowMs),
+			}
 		}
 
 		position.PendingOrders = make([]startContextOrder, 0, len(read.Pending))

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/auth"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/gate/gatefake"
@@ -252,4 +253,248 @@ func TestT05P7ClosePartialFillReturnsRemainingWithoutFullCloseRetry(t *testing.T
 	assert.Equal(t, "close_incomplete", second["stage"])
 	assert.InDelta(t, 0.25, second["remaining_quantity"], 1e-9)
 	assert.Equal(t, 1, stub.closeLongCalls, "retry of partial close request_id sends zero additional orders")
+}
+
+func setupClosePositionJWTRouter(t *testing.T, env *authorityAPIEnv) string {
+	t.Helper()
+	prevSecret := auth.JWTSecret
+	auth.SetJWTSecret("t05-close-lifecycle-jwt-secret-0123456789abcdef")
+	t.Cleanup(func() { auth.SetJWTSecret(string(prevSecret)) })
+	group := env.s.router.Group("/api", env.s.authMiddleware())
+	group.GET("/traders/:id/start-context", env.s.handleStartContext)
+	group.POST("/traders/:id/close-position", env.s.handleClosePosition)
+	token, err := auth.GenerateJWT(authorityAPIUser, "user-a@example.com")
+	require.NoError(t, err)
+	return token
+}
+
+type p7CloseStartPosition struct {
+	LifecycleID string  `json:"lifecycle_id"`
+	Revision    int64   `json:"revision"`
+	Contract    string  `json:"contract"`
+	Side        string  `json:"side"`
+	Quantity    float64 `json:"quantity"`
+	EntryPrice  float64 `json:"entry_price"`
+}
+
+func fetchP7StartContextOverJWT(t *testing.T, env *authorityAPIEnv, token, traderID string) (string, p7CloseStartPosition) {
+	t.Helper()
+	resetStartContextCache()
+	w := performWorkspaceRequest(env.s, http.MethodGet, "/api/traders/"+traderID+"/start-context", token, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp struct {
+		Account struct {
+			AccountKey string `json:"account_key"`
+		} `json:"account"`
+		Positions []p7CloseStartPosition `json:"positions"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Len(t, resp.Positions, 1, "body=%s", w.Body.String())
+	return resp.Account.AccountKey, resp.Positions[0]
+}
+
+func TestT05P7CloseRejectsUnknownLifecycleIDWithOpenRow(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	ex := env.handoverTrader(t, "trader-p7-f1")
+	accountKey := env.key("58000910")
+	require.NoError(t, env.s.store.Exchange().SetAccountKey(authorityAPIUser, ex.ID, accountKey, time.Now()))
+	token := setupClosePositionJWTRouter(t, env)
+
+	stub := &closePositionStub{positions: []map[string]interface{}{
+		{"symbol": "SOL_USDT", "side": "long", "positionAmt": 2.0, "entryPrice": 120.0, "markPrice": 121.0},
+	}}
+	withClosePositionStub(t, stub)
+
+	nowMs := time.Now().UTC().UnixMilli()
+	l2, err := env.s.store.PositionManagement().ObservePosition(
+		accountKey, "SOLUSDT", "LONG", 2.0, 120.0, 121.0, nowMs, store.LifecycleOriginExternal, nowMs-2000, nowMs,
+	)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), l2.Revision)
+
+	body := fmt.Sprintf(
+		`{"account_key":%q,"lifecycle_id":"lc-does-not-exist-in-store","lifecycle_revision":1,"quantity":2.0,"request_id":"close-f1-nonexistent","symbol":"SOLUSDT","side":"LONG"}`,
+		accountKey)
+	w := performWorkspaceRequest(env.s, http.MethodPost, "/api/traders/trader-p7-f1/close-position", token, body)
+	assert.Equal(t, http.StatusConflict, w.Code, "nonexistent lifecycle_id must not close open L2: %s", w.Body.String())
+	var respBody map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &respBody))
+	assert.Equal(t, "STATE_CHANGED", respBody["code"], "body=%s", w.Body.String())
+	assert.Zero(t, stub.closeLongCalls+stub.closeShortCalls, "zero exchange close writes on lifecycle_id mismatch")
+
+	openLc, err := env.s.store.PositionManagement().OpenLifecycleByKey(accountKey, "SOLUSDT", "LONG")
+	require.NoError(t, err)
+	require.NotNil(t, openLc)
+	assert.Equal(t, l2.ID, openLc.ID, "open L2 row keeps its original ID")
+	l2After, err := env.s.store.PositionManagement().GetLifecycle(l2.ID)
+	require.NoError(t, err)
+	require.NotNil(t, l2After)
+	assert.Zero(t, l2After.EndAt, "L2 lifecycle must not be closed")
+}
+
+func TestT05P7CloseRejectsArbitraryLifecycleIDWithoutOpenRow(t *testing.T) {
+	t.Run("no position record rejects after observation without closing", func(t *testing.T) {
+		env := newAuthorityAPIEnv(t)
+		ex := env.handoverTrader(t, "trader-p7-f2")
+		accountKey := env.key("58000910")
+		require.NoError(t, env.s.store.Exchange().SetAccountKey(authorityAPIUser, ex.ID, accountKey, time.Now()))
+		token := setupClosePositionJWTRouter(t, env)
+
+		stub := &closePositionStub{positions: []map[string]interface{}{
+			{"symbol": "DOGE_USDT", "side": "long", "positionAmt": 100.0, "entryPrice": 0.15, "markPrice": 0.151},
+		}}
+		withClosePositionStub(t, stub)
+
+		openBefore, err := env.s.store.PositionManagement().OpenLifecycleByKey(accountKey, "DOGEUSDT", "LONG")
+		require.NoError(t, err)
+		require.Nil(t, openBefore, "precondition: no open lifecycle row in DB")
+
+		body := fmt.Sprintf(
+			`{"account_key":%q,"lifecycle_id":"lc-missing-row-F2","lifecycle_revision":1,"quantity":100,"request_id":"close-f2-arbitrary","symbol":"DOGEUSDT","side":"LONG"}`,
+			accountKey)
+		w := performWorkspaceRequest(env.s, http.MethodPost, "/api/traders/trader-p7-f2/close-position", token, body)
+		assert.Equal(t, http.StatusConflict, w.Code, "arbitrary lifecycle_id must not close unobserved live position: %s", w.Body.String())
+		var respBody map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &respBody))
+		assert.Equal(t, "STATE_CHANGED", respBody["code"], "body=%s", w.Body.String())
+		assert.Zero(t, stub.closeLongCalls+stub.closeShortCalls, "zero exchange close writes on arbitrary lifecycle_id")
+
+		openAfter, err := env.s.store.PositionManagement().OpenLifecycleByKey(accountKey, "DOGEUSDT", "LONG")
+		require.NoError(t, err)
+		if openAfter != nil {
+			assert.Zero(t, openAfter.EndAt, "live position lifecycle observation is left open, never closed")
+		}
+	})
+
+	t.Run("position record with EntryTime rejects before inserting a mismatched row", func(t *testing.T) {
+		env := newAuthorityAPIEnv(t)
+		ex := env.handoverTrader(t, "trader-p7-f2-record")
+		accountKey := env.key("58000910")
+		require.NoError(t, env.s.store.Exchange().SetAccountKey(authorityAPIUser, ex.ID, accountKey, time.Now()))
+		token := setupClosePositionJWTRouter(t, env)
+
+		nowMs := time.Now().UTC().UnixMilli()
+		require.NoError(t, env.s.store.Position().CreateOpenPosition(&store.TraderPosition{
+			TraderID: "trader-p7-f2-record", ExchangeID: ex.ID, Symbol: "SOLUSDT", Side: "LONG",
+			Quantity: 2.0, EntryQuantity: 2.0, EntryPrice: 120.0, EntryTime: nowMs - 60000, Status: store.PositionStatusOpen,
+		}))
+
+		stub := &closePositionStub{positions: []map[string]interface{}{
+			{"symbol": "SOL_USDT", "side": "long", "positionAmt": 2.0, "entryPrice": 120.0, "markPrice": 121.0},
+		}}
+		withClosePositionStub(t, stub)
+
+		body := fmt.Sprintf(
+			`{"account_key":%q,"lifecycle_id":"lc-arbitrary-not-deterministic","lifecycle_revision":1,"quantity":2.0,"request_id":"close-f2-precheck","symbol":"SOLUSDT","side":"LONG"}`,
+			accountKey)
+		w := performWorkspaceRequest(env.s, http.MethodPost, "/api/traders/trader-p7-f2-record/close-position", token, body)
+		assert.Equal(t, http.StatusConflict, w.Code, "body=%s", w.Body.String())
+		var respBody map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &respBody))
+		assert.Equal(t, "STATE_CHANGED", respBody["code"], "body=%s", w.Body.String())
+		assert.Zero(t, stub.closeLongCalls+stub.closeShortCalls)
+		openAfter, err := env.s.store.PositionManagement().OpenLifecycleByKey(accountKey, "SOLUSDT", "LONG")
+		require.NoError(t, err)
+		assert.Nil(t, openAfter, "pre-check rejects mismatched deterministic ID before ObservePosition inserts a row")
+	})
+}
+
+func TestT05P7CloseRejectsStartContextIDAfterReopen(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	env.handoverTrader(t, "trader-p7-f3")
+	token := setupClosePositionJWTRouter(t, env)
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+
+	accountKey, position := fetchP7StartContextOverJWT(t, env, token, "trader-p7-f3")
+	require.NotEmpty(t, position.LifecycleID)
+	require.Equal(t, int64(1), position.Revision)
+	assert.Zero(t, env.fake.WriteCount(handoverAPIKey), "start-context sends no exchange writes")
+
+	nowF3 := time.Now().UTC().UnixMilli()
+	_, err := env.s.store.PositionManagement().CloseMissingLifecycles(
+		accountKey, map[string]bool{}, nowF3-1500, "position_closed")
+	require.NoError(t, err)
+	l2, err := env.s.store.PositionManagement().ObservePosition(
+		accountKey, position.Contract, position.Side, position.Quantity, position.EntryPrice, 50100,
+		nowF3, store.LifecycleOriginExternal, nowF3-1000, nowF3,
+	)
+	require.NoError(t, err)
+	require.NotEqual(t, position.LifecycleID, l2.ID)
+	require.Equal(t, int64(1), l2.Revision)
+
+	stub := &closePositionStub{positions: []map[string]interface{}{
+		{"symbol": "BTC_USDT", "side": "long", "positionAmt": position.Quantity, "entryPrice": position.EntryPrice, "markPrice": 50100.0},
+	}}
+	withClosePositionStub(t, stub)
+
+	body := fmt.Sprintf(
+		`{"account_key":%q,"lifecycle_id":%q,"lifecycle_revision":%d,"quantity":%g,"request_id":"close-f3-reopen","symbol":%q,"side":%q}`,
+		accountKey, position.LifecycleID, position.Revision, position.Quantity, position.Contract, position.Side)
+	w := performWorkspaceRequest(env.s, http.MethodPost, "/api/traders/trader-p7-f3/close-position", token, body)
+	assert.Equal(t, http.StatusConflict, w.Code, "old start-context lifecycle_id must not close reopened L2: %s", w.Body.String())
+	var respBody map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &respBody))
+	assert.Equal(t, "STATE_CHANGED", respBody["code"], "body=%s", w.Body.String())
+	assert.Zero(t, stub.closeLongCalls+stub.closeShortCalls, "zero exchange close writes on L2")
+
+	l2After, err := env.s.store.PositionManagement().GetLifecycle(l2.ID)
+	require.NoError(t, err)
+	require.NotNil(t, l2After)
+	assert.Zero(t, l2After.EndAt, "reopened L2 remains open")
+	openLc, err := env.s.store.PositionManagement().OpenLifecycleByKey(accountKey, position.Contract, position.Side)
+	require.NoError(t, err)
+	require.NotNil(t, openLc)
+	assert.Equal(t, l2.ID, openLc.ID)
+}
+
+func TestT05P7CloseStartContextPersistsDurableLifecycleID(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	env.handoverTrader(t, "trader-p7-close-ok")
+	token := setupClosePositionJWTRouter(t, env)
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+
+	accountKey, firstPos := fetchP7StartContextOverJWT(t, env, token, "trader-p7-close-ok")
+	time.Sleep(5 * time.Millisecond)
+	accountKey2, secondPos := fetchP7StartContextOverJWT(t, env, token, "trader-p7-close-ok")
+	require.Equal(t, accountKey, accountKey2)
+	require.Equal(t, firstPos.LifecycleID, secondPos.LifecycleID,
+		"start-context returns the same durable lifecycle_id across reads")
+	assert.Zero(t, env.fake.WriteCount(handoverAPIKey),
+		"persisting a lifecycle observation in start-context sends zero exchange writes")
+
+	stored, err := env.s.store.PositionManagement().GetLifecycle(firstPos.LifecycleID)
+	require.NoError(t, err)
+	require.NotNil(t, stored, "start-context persists the lifecycle row for the returned ID")
+	assert.Zero(t, stored.EndAt)
+	assert.Equal(t, stored.Revision, firstPos.Revision)
+	assert.Empty(t, stored.ManagerTraderID, "start-context observation does not take over the position")
+
+	stub := &closePositionStub{positions: []map[string]interface{}{
+		{"symbol": "BTC_USDT", "side": "long", "positionAmt": firstPos.Quantity, "entryPrice": firstPos.EntryPrice, "markPrice": 50100.0},
+	}}
+	withClosePositionStub(t, stub)
+
+	body := closeBody(accountKey, closeContextPosition{
+		LifecycleID: firstPos.LifecycleID, Revision: firstPos.Revision,
+		Contract: firstPos.Contract, Side: firstPos.Side, Quantity: firstPos.Quantity,
+	}, "close-p7-durable")
+	w := performWorkspaceRequest(env.s, http.MethodPost, "/api/traders/trader-p7-close-ok/close-position", token, body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var first map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
+	assert.Equal(t, store.IntentStageSent, first["stage"])
+	assert.Equal(t, firstPos.LifecycleID, first["lifecycle_id"], "close response binds exact requested lifecycle_id")
+	assert.Equal(t, 1, stub.closeLongCalls)
+	assert.Zero(t, stub.closeShortCalls)
+
+	w2 := performWorkspaceRequest(env.s, http.MethodPost, "/api/traders/trader-p7-close-ok/close-position", token, body)
+	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+	var replay map[string]any
+	require.NoError(t, json.Unmarshal(w2.Body.Bytes(), &replay))
+	assert.Equal(t, first["operation_id"], replay["operation_id"])
+	assert.Equal(t, 1, stub.closeLongCalls, "idempotent replay sends no second close")
 }

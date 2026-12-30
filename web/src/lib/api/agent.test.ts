@@ -958,6 +958,64 @@ describe('agent API client', () => {
     expect('position_ref' in omittedBody.workspace_context).toBe(false)
   })
 
+  it('returns false from isPositionRefStaleError for non-stale 409 codes and codeless 409', async () => {
+    const cases: Array<{ code?: string; params?: Record<string, unknown> }> = [
+      { code: 'REQUEST_CONFLICT', params: { request_id: 'req-pr-1' } },
+      { code: 'PROPOSAL_STALE', params: { proposal_id: 'prop-1' } },
+      {},
+    ]
+    try {
+      for (const [index, tc] of cases.entries()) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockResolvedValue(
+            new Response(
+              JSON.stringify({
+                error: 'conflict',
+                ...(tc.code ? { code: tc.code } : {}),
+                ...(tc.params ? { params: tc.params } : {}),
+              }),
+              { status: 409 }
+            )
+          )
+        )
+        let caught: unknown
+        try {
+          await createAgentTask(
+            {
+              request_id: `req-pr-non-stale-${index}`,
+              message: '非持仓过期冲突',
+              lang: 'zh',
+              session_version: 0,
+              model_id: 'model-1',
+            },
+            { token: 'jwt-1' }
+          )
+        } catch (err) {
+          caught = err
+        }
+        expect(isAgentApiError(caught)).toBe(true)
+        const err = caught as AgentApiError
+        expect(err.status).toBe(409)
+        expect(err.code).toBe(tc.code)
+        if (tc.params) {
+          expect(err.params).toEqual(tc.params)
+        }
+        expect(isPositionRefStaleError(err)).toBe(false)
+      }
+
+      const stale = new AgentApiError('stale', 409, 'POSITION_REF_STALE', undefined, {
+        lifecycle_id: 'lc-1',
+        revision: 2,
+      })
+      expect(stale.code).toBe('POSITION_REF_STALE')
+      expect(stale.params).toEqual({ lifecycle_id: 'lc-1', revision: 2 })
+      expect(isPositionRefStaleError(stale)).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('sends independent model_id payloads for concurrent createAgentTask requests with no shared mutable client state (AC-12)', async () => {
     const sentBodies: Array<Record<string, unknown>> = []
     const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
