@@ -1342,6 +1342,67 @@ describe('WorkspaceCopilotPanel', () => {
     )
   })
 
+  it('renders safe localized model rejection text instead of raw codes or terminal reason strings', async () => {
+    installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [], {
+          terminalState: 'failed',
+          terminalReason: 'MODEL_REQUEST_REJECTED',
+        }),
+      (id) =>
+        taskSSEResponse(id, [], {
+          terminalState: 'failed',
+          terminalReason:
+            'API returned error (status 400): {"error":{"message":"http://10.99.9.9/raw"}}',
+        }),
+    ])
+    renderPanel({ language: 'en' })
+    const input = screen.getByRole('textbox')
+
+    fireEvent.change(input, { target: { value: 'first' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('copilot-task-failed')).toHaveTextContent(
+        'The model service rejected this request.'
+      )
+    )
+    expect(screen.getByTestId('copilot-task-failed')).not.toHaveTextContent(
+      'MODEL_REQUEST_REJECTED'
+    )
+
+    fireEvent.change(input, { target: { value: 'second' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(screen.getAllByTestId('copilot-task-failed')).toHaveLength(2)
+    )
+    const secondText =
+      screen.getAllByTestId('copilot-task-failed')[1]?.textContent || ''
+    expect(secondText).not.toContain('http://')
+    expect(secondText).not.toContain('10.99.9.9')
+    expect(secondText).not.toContain('API returned error')
+  })
+
+  it('renders reasoning-effort rejection in Chinese business language without enum codes', async () => {
+    installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [], {
+          terminalState: 'failed',
+          terminalReason: 'REASONING_EFFORT_UNSUPPORTED',
+        }),
+    ])
+    renderPanel({ language: 'zh' })
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '为什么失败' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('copilot-task-failed')).toHaveTextContent(
+        '当前模型不支持所选思考强度'
+      )
+    )
+    expect(screen.getByTestId('copilot-task-failed')).not.toHaveTextContent(
+      'REASONING_EFFORT_UNSUPPORTED'
+    )
+  })
+
   it('stops only the currently active task when Stop is clicked in the send slot (AC-04)', async () => {
     let emitSecond: ((chunk: string) => void) | undefined
     const cancelledUrls: string[] = []

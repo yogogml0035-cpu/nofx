@@ -633,7 +633,8 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		}
 
 		classified := ClassifyCallError(callErr)
-		canRetry := !req.skipModelBudget && classified != nil && !classified.Accepted && !classified.Unknown && step.Attempts < s.maxStepAttempts
+		canRetry := !req.skipModelBudget && classified != nil && !classified.Accepted && !classified.Unknown &&
+			!isUpstreamModelRejection(callErr) && step.Attempts < s.maxStepAttempts
 		if canRetry {
 			status, stopErr := s.retryForbidden(ctx, task)
 			if stopErr != nil {
@@ -869,6 +870,9 @@ func redactErrorText(err error) string {
 	}
 	if scan := ScanCredentials(err.Error()); scan.Detected {
 		return credentialDetectedMarker
+	}
+	if code, ok := safeModelErrorCode(err); ok {
+		return code
 	}
 	return err.Error()
 }

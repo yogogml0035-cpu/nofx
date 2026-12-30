@@ -25,29 +25,17 @@ type responsesIncompleteDetail struct {
 }
 
 type responsesError struct {
-	Type    string `json:"type"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Type  string `json:"type"`
+	Code  string `json:"code"`
+	Param string `json:"param"`
+	Field string `json:"field"`
 }
 
-// text renders the upstream error with its code when present, so a 400 from a
-// gateway that rejects an effort level reaches the caller verbatim.
-func (e *responsesError) text() string {
+func (e *responsesError) detail() upstreamErrorDetail {
 	if e == nil {
-		return "unknown upstream error"
+		return upstreamErrorDetail{}
 	}
-	switch {
-	case e.Message != "" && e.Code != "":
-		return e.Code + ": " + e.Message
-	case e.Message != "":
-		return e.Message
-	case e.Code != "":
-		return e.Code
-	case e.Type != "":
-		return e.Type
-	default:
-		return "unknown upstream error"
-	}
+	return upstreamErrorDetail{Param: e.Param, Field: e.Field, Code: e.Code, Type: e.Type}
 }
 
 type responsesOutputItem struct {
@@ -333,21 +321,26 @@ type responsesStreamEvent struct {
 	Item      json.RawMessage `json:"item"`
 	Response  json.RawMessage `json:"response"`
 	Code      string          `json:"code"`
-	Message   string          `json:"message"`
+	Param     string          `json:"param"`
+	Field     string          `json:"field"`
 	Error     *responsesError `json:"error"`
 }
 
-func (e responsesStreamEvent) errorText() string {
+func (e responsesStreamEvent) errorDetail() upstreamErrorDetail {
+	if len(e.Response) > 0 {
+		var env responsesEnvelope
+		if err := json.Unmarshal(e.Response, &env); err == nil && env.Error != nil {
+			return env.Error.detail()
+		}
+	}
 	if e.Error != nil {
-		return e.Error.text()
+		return e.Error.detail()
 	}
-	if e.Message != "" {
-		return e.Message
+	detail := upstreamErrorDetail{Param: e.Param, Field: e.Field, Code: e.Code}
+	if e.Type != "error" && e.Type != "response.failed" {
+		detail.Type = e.Type
 	}
-	if e.Code != "" {
-		return e.Code
-	}
-	return "unknown upstream error"
+	return detail
 }
 
 // parseResponsesSSE reads a Responses API event stream. Text deltas are pushed
@@ -461,7 +454,7 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 				}
 			}
 		case "response.failed":
-			return nil, fmt.Errorf("Responses API stream failed: %s", responsesStreamEnvelopeError(event))
+			return nil, newUpstreamErrorFromDetail(0, event.errorDetail())
 		case "response.incomplete":
 			var env responsesEnvelope
 			if err := json.Unmarshal(event.Response, &env); err == nil &&
@@ -477,7 +470,7 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 			}
 			return nil, fmt.Errorf("Responses API stream incomplete: %s", responsesStreamEnvelopeIncomplete(event))
 		case "error":
-			return nil, fmt.Errorf("Responses API stream error: %s", event.errorText())
+			return nil, newUpstreamErrorFromDetail(0, event.errorDetail())
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -493,20 +486,12 @@ func (client *Client) parseResponsesSSE(body io.Reader, onChunk func(string), on
 	}, nil
 }
 
-func responsesStreamEnvelopeError(event responsesStreamEvent) string {
-	var env responsesEnvelope
-	if len(event.Response) > 0 && json.Unmarshal(event.Response, &env) == nil && env.Error != nil {
-		return env.Error.text()
-	}
-	return event.errorText()
-}
-
 func responsesStreamEnvelopeIncomplete(event responsesStreamEvent) string {
 	var env responsesEnvelope
 	if len(event.Response) > 0 && json.Unmarshal(event.Response, &env) == nil {
 		return responsesIncompleteReason(&env)
 	}
-	return event.errorText()
+	return "unknown reason"
 }
 
 // parseResponsesResponse aggregates output[] into the shared LLMResponse. A
@@ -518,11 +503,11 @@ func (client *Client) parseResponsesResponse(body []byte) (*LLMResponse, error) 
 		return nil, fmt.Errorf("failed to parse Responses API response: %w", err)
 	}
 	if env.Error != nil {
-		return nil, fmt.Errorf("Responses API error: %s", env.Error.text())
+		return nil, newUpstreamErrorFromDetail(0, env.Error.detail())
 	}
 	switch env.Status {
 	case "failed":
-		return nil, fmt.Errorf("Responses API request failed: %s", env.Error.text())
+		return nil, newUpstreamErrorFromDetail(0, env.Error.detail())
 	case "incomplete":
 		if env.IncompleteDetails == nil || env.IncompleteDetails.Reason != "max_output_tokens" {
 			return nil, fmt.Errorf("Responses API response incomplete: %s", responsesIncompleteReason(&env))

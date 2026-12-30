@@ -11,22 +11,22 @@ import (
 	"nofx/store"
 )
 
-func TestForcedStopMessagesUseUnifiedRuntimeState(t *testing.T) {
-	for _, lang := range []string{"zh", "en", "id"} {
-		success := ForcedStopSuccessMessage(lang, 2)
-		assert.NotContains(t, success, "is_running=false", "lang=%s", lang)
-		assert.Contains(t, success, "desired_state=stopped", "lang=%s", lang)
-		assert.Contains(t, success, "runtime_status=restricted", "lang=%s", lang)
+func TestForcedStopNoticesUseStructuredBusinessCodes(t *testing.T) {
+	success := ForcedStopSuccessMessage(2)
+	assert.Equal(t, "MODEL_FORCED_STOP_APPLIED", success.Code)
+	assert.Equal(t, 2, success.Params["stopped_traders"])
 
-		failure := ForcedStopFailureWarning(lang, 2)
-		assert.NotContains(t, failure, "is_running=false", "lang=%s", lang)
-		assert.Contains(t, failure, "desired_state=stopped", "lang=%s", lang)
-		assert.Contains(t, failure, "runtime_status=restricted", "lang=%s", lang)
+	failure := ForcedStopFailureWarning(3)
+	assert.Equal(t, "MODEL_FORCED_STOP_WRITE_FAILED", failure.Code)
+	assert.Equal(t, 3, failure.Params["stopped_traders"])
+
+	for _, notice := range []ModelCapabilityNotice{success, failure} {
+		raw, err := json.Marshal(notice)
+		require.NoError(t, err)
+		for _, forbidden := range []string{"desired_state", "runtime_status", "restricted", "is_running", "model_capability_reduced"} {
+			assert.NotContains(t, string(raw), forbidden)
+		}
 	}
-	assert.Contains(t, ForcedStopSuccessMessage("zh", 2), "运行中交易员")
-	assert.NotContains(t, ForcedStopSuccessMessage("zh", 2), "运行中机器人")
-	assert.Contains(t, ForcedStopFailureWarning("zh", 2), "运行中交易员")
-	assert.NotContains(t, ForcedStopFailureWarning("zh", 2), "运行中机器人")
 }
 
 func TestCheckModelCapabilityChangeIncludesRecoveringAndRestrictedDesiredRunning(t *testing.T) {

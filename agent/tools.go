@@ -1,14 +1,11 @@
 package agent
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -395,12 +392,11 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "get_backend_logs",
-				Description: "Get recent backend log lines for a trader diagnosis. Prefer this when the user asks why a specific trader failed, stopped, or behaved unexpectedly. Returns recent matching log lines for the authenticated user's trader. Defaults to the current workspace focus trader when trader_id and trader_name are omitted.",
+				Description: "Get sanitized backend error summaries for a trader owned by the authenticated user. Matches only exact structured trader_id tags verified against user ownership, never trader names or substrings. Uses explicit trader_id or the verified workspace focus trader_id, strips upstream model response bodies, host log paths, and internal field tags, and reports unverifiable when structured ownership cannot be verified.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"trader_id":   map[string]any{"type": "string", "description": "Trader id to diagnose."},
-						"trader_name": map[string]any{"type": "string", "description": "Trader name to diagnose. Used to look up the trader when id is not known."},
+						"trader_id":   map[string]any{"type": "string", "description": "Exact trader id owned by the current user to diagnose. Falls back only to the verified workspace focus trader_id."},
 						"limit":       map[string]any{"type": "number", "description": "Maximum number of recent log lines to return. Default 30."},
 						"errors_only": map[string]any{"type": "boolean", "description": "When true, only return error-like log lines. Default true."},
 					},
@@ -1343,93 +1339,6 @@ func (a *Agent) toolGetExchangeConfigs(storeUserID string) string {
 	return string(result)
 }
 
-func latestBackendLogFilePath() string {
-	matches, err := filepath.Glob(filepath.Join("data", "nofx_*.log"))
-	if err != nil || len(matches) == 0 {
-		return ""
-	}
-	sort.Strings(matches)
-	return matches[len(matches)-1]
-}
-
-func isBackendErrorLikeLogLine(line string) bool {
-	lower := strings.ToLower(strings.TrimSpace(line))
-	if lower == "" {
-		return false
-	}
-	return strings.Contains(lower, "[erro]") ||
-		strings.Contains(lower, " panic") ||
-		strings.Contains(lower, "🔥") ||
-		strings.Contains(lower, "❌") ||
-		strings.Contains(lower, " failed") ||
-		strings.Contains(lower, " error") ||
-		strings.Contains(lower, "invalid ")
-}
-
-func readBackendLogEntries(limit int, contains string, errorsOnly bool) (string, []string, error) {
-	path := latestBackendLogFilePath()
-	if path == "" {
-		return "", nil, fmt.Errorf("backend log file not found")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return path, nil, err
-	}
-	defer file.Close()
-
-	filter := strings.ToLower(strings.TrimSpace(contains))
-	matches := make([]string, 0, max(limit, 1))
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if errorsOnly && !isBackendErrorLikeLogLine(line) {
-			continue
-		}
-		if filter != "" && !strings.Contains(strings.ToLower(line), filter) {
-			continue
-		}
-		matches = append(matches, line)
-	}
-	if err := scanner.Err(); err != nil {
-		return path, nil, err
-	}
-	if limit <= 0 {
-		limit = 30
-	}
-	if len(matches) > limit {
-		matches = matches[len(matches)-limit:]
-	}
-	return path, matches, nil
-}
-
-func filterBackendLogEntriesAny(entries []string, needles ...string) []string {
-	if len(entries) == 0 {
-		return nil
-	}
-	normalized := make([]string, 0, len(needles))
-	for _, needle := range needles {
-		needle = strings.ToLower(strings.TrimSpace(needle))
-		if needle == "" {
-			continue
-		}
-		normalized = append(normalized, needle)
-	}
-	if len(normalized) == 0 {
-		return entries
-	}
-	filtered := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		lower := strings.ToLower(entry)
-		for _, needle := range normalized {
-			if strings.Contains(lower, needle) {
-				filtered = append(filtered, entry)
-				break
-			}
-		}
-	}
-	return filtered
-}
-
 func (a *Agent) resolveTraderForTool(storeUserID, traderID, traderName string) (*store.Trader, error) {
 	traderID = strings.TrimSpace(traderID)
 	traderName = strings.TrimSpace(traderName)
@@ -1456,56 +1365,6 @@ func (a *Agent) resolveTraderForTool(storeUserID, traderID, traderName string) (
 		}
 	}
 	return nil, fmt.Errorf("trader %q not found", traderName)
-}
-
-func (a *Agent) toolGetBackendLogs(ctx context.Context, storeUserID, argsJSON string) string {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return marshalToolError("tool cancelled: " + err.Error())
-		}
-	}
-	var args struct {
-		TraderID   string `json:"trader_id"`
-		TraderName string `json:"trader_name"`
-		Limit      int    `json:"limit"`
-		ErrorsOnly *bool  `json:"errors_only"`
-	}
-	if strings.TrimSpace(argsJSON) != "" {
-		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return marshalToolError("invalid arguments: " + err.Error())
-		}
-	}
-	if a.store == nil {
-		return marshalToolError("store unavailable")
-	}
-	errorsOnly := true
-	if args.ErrorsOnly != nil {
-		errorsOnly = *args.ErrorsOnly
-	}
-	traderCfg, err := a.resolveDiagnosticTrader(ctx, storeUserID, args.TraderID, args.TraderName)
-	if err != nil {
-		return marshalToolError(err.Error())
-	}
-	path, entries, err := readBackendLogEntries(args.Limit, "", errorsOnly)
-	if err != nil {
-		return marshalToolError("failed to read backend logs: " + err.Error())
-	}
-	entries = filterBackendLogEntriesAny(entries, traderCfg.ID, traderCfg.Name)
-	if args.Limit <= 0 {
-		args.Limit = 30
-	}
-	if len(entries) > args.Limit {
-		entries = entries[len(entries)-args.Limit:]
-	}
-	result, _ := json.Marshal(map[string]any{
-		"trader_id":   traderCfg.ID,
-		"trader_name": traderCfg.Name,
-		"log_file":    path,
-		"entries":     entries,
-		"count":       len(entries),
-		"errors_only": errorsOnly,
-	})
-	return string(result)
 }
 
 func (a *Agent) toolGetDecisions(storeUserID, argsJSON string) string {
@@ -1953,8 +1812,9 @@ func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, up
 		return 0, ""
 	})
 	if checkErr != nil {
+		a.log().Warn("model capability check failed before write", "error", checkErr)
 		payload, _ := json.Marshal(map[string]any{
-			"error":     "failed to check running traders: " + checkErr.Error(),
+			"error":     "failed to check running traders before model update",
 			"error_key": "model.update.capability_check_failed",
 		})
 		return nil, string(payload)
@@ -1968,7 +1828,7 @@ func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, up
 			"blocked":                true,
 			"error":                  kernel.ModelCapabilityImpactMessage(lang, updatedModel.Name, impacts),
 			"error_key":              "model.update.token_over_limit",
-			"code":                   "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
+			"code":                   kernel.CodeModelCapabilityAffectsRunningTraders,
 			"model_id":               updatedModel.ID,
 			"model_name":             updatedModel.Name,
 			"affected_traders":       impacts,
@@ -1984,11 +1844,15 @@ func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, up
 			continue
 		}
 		if markErr := a.store.Trader().MarkStopped(storeUserID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
+			a.log().Warn("failed to stop affected trader before model update", "trader_id", impact.TraderID, "error", markErr)
 			payload, _ := json.Marshal(map[string]any{
-				"error":            fmt.Sprintf("failed to stop affected trader %s: %s", impact.TraderID, markErr),
+				"error":            "failed to stop affected trader before model update",
 				"error_key":        "model.update.stop_failed",
+				"code":             kernel.CodeModelStopFailed,
+				"params":           map[string]int{"stopped_traders": len(stopped)},
 				"affected_traders": impacts,
 				"stopped_traders":  len(stopped),
+				"warning":          kernel.ForcedStopFailureWarning(len(stopped)),
 			})
 			return nil, string(payload)
 		}
@@ -2002,26 +1866,16 @@ func (a *Agent) checkModelCapabilityBeforeWrite(storeUserID string, oldModel, up
 	return impacts, ""
 }
 
-// modelWriteFailedAfterStoppingJson makes the safety-side outcome explicit when
-// a forced model write fails after the affected traders were stopped (A4-05).
 func (a *Agent) modelWriteFailedAfterStoppingJson(action string, affected []kernel.ModelCapabilityImpact, writeErr error) string {
-	lang := a.agentLanguage()
-	var warning string
-	switch lang {
-	case "en":
-		warning = fmt.Sprintf("The model write failed. %d affected running trader(s) were already stopped and must be started manually.", len(affected))
-	case "id":
-		warning = fmt.Sprintf("Penulisan model gagal. %d trader yang berjalan sudah dihentikan dan harus dijalankan ulang secara manual.", len(affected))
-	default:
-		warning = fmt.Sprintf("模型写入失败；%d 个受影响的运行中交易员已被停止，需要手动启动。", len(affected))
-	}
+	a.log().Warn("model write failed after stopping affected traders", "action", action, "stopped_traders", len(affected), "error", writeErr)
 	payload, _ := json.Marshal(map[string]any{
-		"error":            fmt.Sprintf("failed to %s model config after stopping traders: %s", action, writeErr),
+		"error":            "model config write failed after stopping affected traders",
 		"error_key":        "model.write_failed_after_stopping_traders",
-		"code":             "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS",
+		"code":             kernel.CodeModelWriteFailedAfterStoppingTraders,
+		"params":           map[string]int{"stopped_traders": len(affected)},
 		"stopped_traders":  len(affected),
 		"affected_traders": affected,
-		"warning":          warning,
+		"warning":          kernel.ForcedStopFailureWarning(len(affected)),
 	})
 	return string(payload)
 }
@@ -2280,7 +2134,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 					m["stopped_traders"] = len(capabilityAffected)
 					m["reload_pending"] = true
 					m["reload_mode"] = "async_full_load"
-					m["warning"] = kernel.ForcedStopSuccessMessage(a.agentLanguage(), len(capabilityAffected))
+					m["warning"] = kernel.ForcedStopSuccessMessage(len(capabilityAffected))
 				}
 			}
 			result, _ = json.Marshal(stripSensitiveToolFields(payload))
@@ -2436,7 +2290,7 @@ func (a *Agent) toolManageModelConfig(storeUserID, argsJSON string) string {
 			modelPayload["reload_pending"] = reloadPending
 			modelPayload["reload_mode"] = "async_full_load"
 			if reloadWarning == "" {
-				modelPayload["warning"] = kernel.ForcedStopSuccessMessage(a.agentLanguage(), len(capabilityAffected))
+				modelPayload["warning"] = kernel.ForcedStopSuccessMessage(len(capabilityAffected))
 			}
 		}
 		result, _ := json.Marshal(modelPayload)

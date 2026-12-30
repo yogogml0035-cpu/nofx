@@ -743,15 +743,22 @@ func TestAgentForceWriteFailureReportsStoppedTraders(t *testing.T) {
 		`CREATE TRIGGER fail_ai_model_update BEFORE UPDATE ON ai_models BEGIN SELECT RAISE(ABORT, 'injected model write failure'); END;`).Error)
 
 	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":12000,"force":true}`)
+	require.NotContains(t, result, "injected model write failure")
+	require.NotContains(t, result, "desired_state")
+	require.NotContains(t, result, "runtime_status")
 	var payload struct {
 		Code           string `json:"code"`
 		StoppedTraders int    `json:"stopped_traders"`
-		Warning        string `json:"warning"`
+		Warning        struct {
+			Code   string         `json:"code"`
+			Params map[string]int `json:"params"`
+		} `json:"warning"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
 	require.Equal(t, "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS", payload.Code)
 	require.Equal(t, 1, payload.StoppedTraders)
-	require.NotEmpty(t, payload.Warning)
+	require.Equal(t, "MODEL_FORCED_STOP_WRITE_FAILED", payload.Warning.Code)
+	require.Equal(t, 1, payload.Warning.Params["stopped_traders"])
 
 	model, err := st.AIModel().Get("default", "model-1")
 	require.NoError(t, err)

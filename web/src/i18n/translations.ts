@@ -439,16 +439,31 @@ export const translations = {
     modelCapability: {
       forceTitle: 'Model change affects running traders',
       forceMessage:
-        'This model change would exceed the rendered prompt budget of {count} running trader(s): {traders}. Applying it will stop them (desired_state=stopped, runtime_status=restricted, reason model_capability_reduced). Continue?',
+        'This model change would exceed the context budget of {count} running trader(s): {traders}. Continuing stops them and they must be started manually. Continue?',
       forceOk: 'Force apply and stop traders',
       forceCancel: 'Cancel',
       forceSuccess:
         'Model config saved; {count} affected trader(s) were stopped and must be started manually. Runtime hot reload continues in the background.',
       writeFailedAfterStop:
         'Model config was not saved; {count} affected trader(s) were already stopped and must be started manually.',
+      stopFailed:
+        'Some affected traders could not be stopped, so the model config was not saved.',
+      conflict: 'Model config changed in another operation. Reload and try again.',
+      affectsRunning:
+        'This model change would exceed running trader budgets and requires confirmation before stopping them.',
       forceApplyFailed: 'Failed to force-apply model config',
       startBlocked:
         'Trader config saved, but the current configuration was blocked by the start gate and persisted as stopped: {reason}',
+    },
+    modelError: {
+      reasoningEffortUnsupported:
+        'The model does not support the selected thinking effort. The request was not downgraded or retried.',
+      modelRequestRejected:
+        'The model service rejected this request. No parameters were changed automatically and no retry was attempted.',
+      modelAuthFailed: 'Model service authentication failed.',
+      modelRateLimited: 'The model service is rate-limiting requests.',
+      modelUpstreamTimeout: 'The model service timed out before replying.',
+      modelUpstreamUnavailable: 'The model service is temporarily unavailable.',
     },
     deleteTraderFailed: 'Failed to delete trader',
     operationFailed: 'Operation failed',
@@ -2610,16 +2625,30 @@ export const translations = {
     modelCapability: {
       forceTitle: '模型变更会影响运行中的机器人',
       forceMessage:
-        '这次模型变更会使 {count} 个运行中的机器人超出渲染 prompt 预算：{traders}。继续将停止这些机器人（desired_state=stopped，runtime_status=restricted，原因 model_capability_reduced），之后需要手动启动。是否继续？',
+        '这次模型变更会使 {count} 个运行中的交易员超出上下文预算：{traders}。继续将停止这些交易员，之后需要手动启动。是否继续？',
       forceOk: '强制应用并停止机器人',
       forceCancel: '取消',
       forceSuccess:
-        '模型配置已保存；{count} 个受影响的机器人已被停止，需要手动启动。运行时热加载正在后台继续。',
+        '模型配置已保存；{count} 个受影响的运行中交易员已被停止，需要手动启动。运行时热加载正在后台继续。',
       writeFailedAfterStop:
         '模型配置未保存成功；{count} 个受影响的运行中交易员已被停止，需要手动启动。',
+      stopFailed: '部分受影响交易员未能停止，模型配置未保存。',
+      conflict: '模型配置已被其他变更修改，请刷新后重试。',
+      affectsRunning:
+        '模型变更会使运行中的交易员超出上下文预算，需要确认后才能停止并应用。',
       forceApplyFailed: '强制应用模型配置失败',
       startBlocked:
         '机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：{reason}',
+    },
+    modelError: {
+      reasoningEffortUnsupported:
+        '当前模型不支持所选思考强度。本次请求未自动降档或重试。',
+      modelRequestRejected:
+        '模型服务拒绝了本次请求，未自动修改参数或重试。',
+      modelAuthFailed: '模型服务鉴权失败。',
+      modelRateLimited: '模型服务当前请求受限。',
+      modelUpstreamTimeout: '模型服务响应超时，未获得有效回复。',
+      modelUpstreamUnavailable: '模型服务暂时不可用。',
     },
     deleteTraderFailed: '删除交易员失败',
     operationFailed: '操作失败',

@@ -434,7 +434,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		}
 		c.JSON(http.StatusConflict, gin.H{
 			"error":            kernel.ModelCapabilityImpactMessage(lang, modelName, affected),
-			"code":             "MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS",
+			"code":             kernel.CodeModelCapabilityAffectsRunningTraders,
 			"model_id":         affected[0].ModelID,
 			"model_name":       modelName,
 			"affected_traders": affected,
@@ -449,8 +449,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 				continue
 			}
 			if markErr := s.store.Trader().MarkStopped(userID, impact.TraderID, store.TraderStopReasonModelCapabilityReduced); markErr != nil {
-				writeForcedStopFailure(c, lang, http.StatusInternalServerError, "MODEL_STOP_FAILED",
-					fmt.Sprintf("停止受影响 trader %s 失败：%s", impact.TraderID, markErr), affected, len(stopped))
+				writeForcedStopFailure(c, lang, http.StatusInternalServerError, kernel.CodeModelStopFailed, markErr, affected, len(stopped))
 				return
 			}
 			// Signal the loop and remove it without waiting for in-flight
@@ -496,20 +495,18 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		); err != nil {
 			if errors.Is(err, store.ErrModelCapabilityConflict) {
 				if len(affected) > 0 {
-					writeForcedStopFailure(c, lang, http.StatusConflict, "MODEL_CAPABILITY_CONFLICT",
-						fmt.Sprintf("Model %s capability changed concurrently; reload the model list and retry", modelID), affected, len(affected))
+					writeForcedStopFailure(c, lang, http.StatusConflict, kernel.CodeModelCapabilityConflict, err, affected, len(affected))
 					return
 				}
 				c.JSON(http.StatusConflict, gin.H{
 					"error": fmt.Sprintf("Model %s capability changed concurrently; reload the model list and retry", modelID),
-					"code":  "MODEL_CAPABILITY_CONFLICT",
+					"code":  kernel.CodeModelCapabilityConflict,
 					"retry": true,
 				})
 				return
 			}
 			if len(affected) > 0 {
-				writeForcedStopFailure(c, lang, http.StatusInternalServerError, "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS",
-					fmt.Sprintf("Update model %s failed: %s", modelID, err), affected, len(affected))
+				writeForcedStopFailure(c, lang, http.StatusInternalServerError, kernel.CodeModelWriteFailedAfterStoppingTraders, err, affected, len(affected))
 				return
 			}
 			SafeInternalError(c, fmt.Sprintf("Update model %s", modelID), err)
@@ -552,7 +549,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 		response["reload_pending"] = reloadPending
 		response["reload_mode"] = "async_full_load"
 		if reloadWarning == "" {
-			response["warning"] = kernel.ForcedStopSuccessMessage(lang, len(affected))
+			response["warning"] = kernel.ForcedStopSuccessMessage(len(affected))
 		}
 	}
 	c.JSON(http.StatusOK, response)
@@ -580,17 +577,48 @@ func (s *Server) scheduleModelReload(userID string, modelIDs []string) {
 	}()
 }
 
-// writeForcedStopFailure makes the safety-side outcome explicit when the model
-// write fails after affected running traders were already stopped/detached
-// (A4-05): the user must start them manually.
-func writeForcedStopFailure(c *gin.Context, lang string, status int, code, message string, affected []kernel.ModelCapabilityImpact, stopped int) {
+func writeForcedStopFailure(c *gin.Context, lang string, status int, code string, internalErr error, affected []kernel.ModelCapabilityImpact, stopped int) {
+	logger.Warnf("⚠️ Model write after forced capability stop failed (code=%s): %v", code, internalErr)
 	c.JSON(status, gin.H{
-		"error":            message,
+		"error":            forcedStopFailurePublicText(lang, code),
 		"code":             code,
+		"params":           map[string]int{"stopped_traders": stopped},
 		"stopped_traders":  stopped,
 		"affected_traders": affected,
-		"warning":          kernel.ForcedStopFailureWarning(lang, stopped),
+		"warning":          kernel.ForcedStopFailureWarning(stopped),
 	})
+}
+
+func forcedStopFailurePublicText(lang, code string) string {
+	switch code {
+	case kernel.CodeModelStopFailed:
+		switch lang {
+		case "en":
+			return "Some affected traders could not be stopped, so the model config was not saved."
+		case "id":
+			return "Sebagian trader terdampak tidak dapat dihentikan, sehingga konfigurasi model tidak disimpan."
+		default:
+			return "部分受影响交易员未能停止，模型配置未保存。"
+		}
+	case kernel.CodeModelCapabilityConflict:
+		switch lang {
+		case "en":
+			return "Model config changed concurrently and was not saved."
+		case "id":
+			return "Konfigurasi model berubah secara bersamaan dan tidak disimpan."
+		default:
+			return "模型配置已被其他变更并发修改，本次未保存。"
+		}
+	default:
+		switch lang {
+		case "en":
+			return "Model config was not saved after affected traders were stopped."
+		case "id":
+			return "Konfigurasi model tidak disimpan setelah trader terdampak dihentikan."
+		default:
+			return "模型配置未保存成功，受影响交易员已被停止。"
+		}
+	}
 }
 
 // handleGetSupportedModels Get list of AI models supported by the system
