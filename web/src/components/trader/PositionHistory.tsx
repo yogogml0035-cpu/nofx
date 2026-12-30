@@ -4,7 +4,14 @@ import { useLanguage } from '../../contexts/LanguageContext'
 import { t, type Language } from '../../i18n/translations'
 import { MetricTooltip } from '../common/MetricTooltip'
 import { formatPrice, formatQuantity } from '../../utils/format'
-import { NofxSelect } from '../ui/select'
+import {
+  Combobox,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import {
   formatHoldingDuration,
   formatSmallAmount,
@@ -954,9 +961,9 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             >
               {t('positionHistory.symbol', language)}:
             </span>
-            <NofxSelect
+            <Combobox
               value={filterSymbol}
-              onChange={(val) => setFilterSymbol(val)}
+              onValueChange={(val) => setFilterSymbol(val)}
               options={[
                 {
                   value: 'all',
@@ -967,12 +974,14 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
                   label: (s || '').replace('USDT', ''),
                 })),
               ]}
-              className="rounded px-3 py-1.5 text-sm"
-              style={{
-                background: 'var(--color-nofx-bg-lighter)',
-                border: '1px solid var(--line)',
-                color: 'var(--color-nofx-text)',
-              }}
+              aria-label={t('positionHistory.symbol', language)}
+              searchPlaceholder={
+                language === 'zh' ? '搜索币种…' : 'Search symbols…'
+              }
+              emptyText={
+                language === 'zh' ? '无匹配交易对' : 'No matching symbols'
+              }
+              className="w-auto min-w-[8rem]"
             />
           </div>
 
@@ -1016,9 +1025,9 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             >
               {t('positionHistory.sort', language)}:
             </span>
-            <NofxSelect
+            <Select
               value={`${sortBy}-${sortOrder}`}
-              onChange={(val) => {
+              onValueChange={(val) => {
                 const [by, order] = val.split('-') as [
                   'time' | 'pnl' | 'pnl_pct',
                   'asc' | 'desc',
@@ -1026,31 +1035,28 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
                 setSortBy(by)
                 setSortOrder(order)
               }}
-              options={[
-                {
-                  value: 'time-desc',
-                  label: t('positionHistory.latestFirst', language),
-                },
-                {
-                  value: 'time-asc',
-                  label: t('positionHistory.oldestFirst', language),
-                },
-                {
-                  value: 'pnl-desc',
-                  label: t('positionHistory.highestPnL', language),
-                },
-                {
-                  value: 'pnl-asc',
-                  label: t('positionHistory.lowestPnL', language),
-                },
-              ]}
-              className="rounded px-3 py-1.5 text-sm"
-              style={{
-                background: 'var(--color-nofx-bg-lighter)',
-                border: '1px solid var(--line)',
-                color: 'var(--color-nofx-text)',
-              }}
-            />
+            >
+              <SelectTrigger
+                aria-label={t('positionHistory.sort', language)}
+                className="w-auto min-w-[9rem]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="time-desc">
+                  {t('positionHistory.latestFirst', language)}
+                </SelectItem>
+                <SelectItem value="time-asc">
+                  {t('positionHistory.oldestFirst', language)}
+                </SelectItem>
+                <SelectItem value="pnl-desc">
+                  {t('positionHistory.highestPnL', language)}
+                </SelectItem>
+                <SelectItem value="pnl-asc">
+                  {t('positionHistory.lowestPnL', language)}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
@@ -1197,21 +1203,25 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
               >
                 {language === 'zh' ? '每页' : 'Per page'}:
               </span>
-              <NofxSelect
-                value={pageSize}
-                onChange={(val) => setPageSize(Number(val))}
-                options={[
-                  { value: 20, label: '20' },
-                  { value: 50, label: '50' },
-                  { value: 100, label: '100' },
-                ]}
-                className="rounded px-2 py-1 text-sm"
-                style={{
-                  background: 'var(--color-nofx-bg-lighter)',
-                  border: '1px solid var(--line)',
-                  color: 'var(--color-nofx-text)',
-                }}
-              />
+              <Select
+                value={String(pageSize)}
+                onValueChange={(val) => setPageSize(Number(val))}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={language === 'zh' ? '每页' : 'Per page'}
+                  className="w-auto min-w-[4.5rem]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {['20', '50', '100'].map((size) => (
+                    <SelectItem key={size} value={size}>
+                      {size}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             {/* Page navigation */}

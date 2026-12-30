@@ -39,7 +39,13 @@ import {
   truncateAddress,
 } from '../trader/model-constants'
 import { formatMoment } from '../trader/positionDisplay'
-import { NofxSelect } from '../ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { isTraderActive } from '../../lib/api/traders'
 import { WorkspacePositionsTab } from './WorkspacePositionsTab'
 import { getEffectiveRuntimeStatus } from './workspaceRefresh'
@@ -641,19 +647,25 @@ export function WorkspaceTraderView({
                   {t('lastCycles', language, { count: decisions.length })}
                 </span>
               )}
-              <NofxSelect
-                value={decisionsLimit}
-                onChange={(val) => onDecisionsLimitChange(Number(val))}
-                options={[
-                  { value: 5, label: '5' },
-                  { value: 10, label: '10' },
-                  { value: 20, label: '20' },
-                  { value: 50, label: '50' },
-                  { value: 100, label: '100' },
-                ]}
-                size="sm"
-                className="shrink-0 rounded-md border border-[var(--line)] bg-white px-2 py-1 text-xs font-medium text-nofx-text-main"
-              />
+              <Select
+                value={String(decisionsLimit)}
+                onValueChange={(val) => onDecisionsLimitChange(Number(val))}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={t('traderDashboard.perPage', language)}
+                  className="w-auto min-w-[4.5rem] shrink-0"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {[5, 10, 20, 50, 100].map((limit) => (
+                    <SelectItem key={limit} value={String(limit)}>
+                      {limit}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           )}
         </div>

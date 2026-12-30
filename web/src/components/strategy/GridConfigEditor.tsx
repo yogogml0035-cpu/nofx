@@ -1,7 +1,13 @@
 import { Grid, DollarSign, TrendingUp, Shield, Compass } from 'lucide-react'
 import type { GridStrategyConfig } from '../../types'
 import { gridConfig, ts } from '../../i18n/strategy-translations'
-import { NofxSelect } from '../ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 
 interface GridConfigEditorProps {
   config: GridStrategyConfig
@@ -73,20 +79,32 @@ export function GridConfigEditor({
             <p className="mb-2 text-xs text-nofx-text-muted">
               {ts(gridConfig.symbolDesc, language)}
             </p>
-            <NofxSelect
+            <Select
               value={config.symbol}
-              onChange={(val) => updateField('symbol', val)}
+              onValueChange={(val) => updateField('symbol', val)}
               disabled={disabled}
-              className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
-              options={[
-                { value: 'BTCUSDT', label: 'BTC/USDT' },
-                { value: 'ETHUSDT', label: 'ETH/USDT' },
-                { value: 'SOLUSDT', label: 'SOL/USDT' },
-                { value: 'BNBUSDT', label: 'BNB/USDT' },
-                { value: 'XRPUSDT', label: 'XRP/USDT' },
-                { value: 'DOGEUSDT', label: 'DOGE/USDT' },
-              ]}
-            />
+            >
+              <SelectTrigger
+                aria-label={ts(gridConfig.symbol, language)}
+                className="w-full"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[
+                  ['BTCUSDT', 'BTC/USDT'],
+                  ['ETHUSDT', 'ETH/USDT'],
+                  ['SOLUSDT', 'SOL/USDT'],
+                  ['BNBUSDT', 'BNB/USDT'],
+                  ['XRPUSDT', 'XRP/USDT'],
+                  ['DOGEUSDT', 'DOGE/USDT'],
+                ].map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           {/* Investment */}
@@ -175,22 +193,34 @@ export function GridConfigEditor({
             <p className="mb-2 text-xs text-nofx-text-muted">
               {ts(gridConfig.distributionDesc, language)}
             </p>
-            <NofxSelect
+            <Select
               value={config.distribution}
-              onChange={(val) =>
+              onValueChange={(val) =>
                 updateField(
                   'distribution',
                   val as 'uniform' | 'gaussian' | 'pyramid'
                 )
               }
               disabled={disabled}
-              className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
-              options={[
-                { value: 'uniform', label: ts(gridConfig.uniform, language) },
-                { value: 'gaussian', label: ts(gridConfig.gaussian, language) },
-                { value: 'pyramid', label: ts(gridConfig.pyramid, language) },
-              ]}
-            />
+            >
+              <SelectTrigger
+                aria-label={ts(gridConfig.distribution, language)}
+                className="w-full"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="uniform">
+                  {ts(gridConfig.uniform, language)}
+                </SelectItem>
+                <SelectItem value="gaussian">
+                  {ts(gridConfig.gaussian, language)}
+                </SelectItem>
+                <SelectItem value="pyramid">
+                  {ts(gridConfig.pyramid, language)}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
       </div>

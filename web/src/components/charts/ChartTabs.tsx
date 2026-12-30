@@ -4,7 +4,7 @@ import { AdvancedChart } from './AdvancedChart'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
 import { strategyApi } from '../../lib/api/strategies'
-import { NofxSelect } from '../ui/select'
+import { Combobox } from '@/components/ui/select'
 import { BarChart3, CandlestickChart } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 
@@ -159,13 +159,17 @@ export function ChartTabs({
 
         {activeTab === 'kline' && (
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-            <NofxSelect
+            <Combobox
               value={chartSymbol}
-              onChange={(val) => updateChartSymbol(val)}
+              onValueChange={(val) => updateChartSymbol(val)}
               options={symbolOptions.map((s) => ({ value: s, label: s }))}
               size="sm"
               aria-label={t('symbol', language)}
-              className="shrink-0 max-w-[140px] bg-nofx-bg-deeper px-2 py-1 text-[11px] font-bold text-nofx-text-main font-mono"
+              searchPlaceholder={t('symbol', language)}
+              emptyText={
+                language === 'zh' ? '无匹配交易对' : 'No matching symbols'
+              }
+              className="w-auto shrink-0 max-w-[140px] font-mono font-bold"
             />
 
             <div className="flex items-center shrink-0 bg-nofx-bg-deeper rounded border border-[rgba(25,36,52,0.14)] overflow-x-auto no-scrollbar max-w-[200px] md:max-w-none">
