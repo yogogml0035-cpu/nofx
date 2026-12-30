@@ -53,6 +53,16 @@ func sessionPolicyFromContext(ctx context.Context) SessionPolicy {
 // validSymbolRe matches only alphanumeric trading symbols (e.g. BTCUSDT, ETH-USD).
 var validSymbolRe = regexp.MustCompile(`^[A-Za-z0-9\-_]{1,20}$`)
 
+type taskWorkspaceContextBody struct {
+	ViewMode     string          `json:"view_mode"`
+	TraderID     string          `json:"trader_id"`
+	TraderName   string          `json:"trader_name"`
+	StrategyID   string          `json:"strategy_id"`
+	StrategyName string          `json:"strategy_name"`
+	ActiveSymbol string          `json:"active_symbol"`
+	PositionRef  json.RawMessage `json:"position_ref"`
+}
+
 // WebHandler provides HTTP endpoints for the NOFXi agent.
 type WebHandler struct {
 	agent                *Agent
@@ -278,12 +288,12 @@ func (w *WebHandler) HandleCreateTask(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RequestID        string            `json:"request_id"`
-		Message          string            `json:"message"`
-		ModelID          string            `json:"model_id"`
-		Lang             string            `json:"lang"`
-		SessionVersion   *int64            `json:"session_version"`
-		WorkspaceContext *WorkspaceContext `json:"workspace_context"`
+		RequestID        string                    `json:"request_id"`
+		Message          string                    `json:"message"`
+		ModelID          string                    `json:"model_id"`
+		Lang             string                    `json:"lang"`
+		SessionVersion   *int64                    `json:"session_version"`
+		WorkspaceContext *taskWorkspaceContextBody `json:"workspace_context"`
 	}
 	if !decodeTaskBody(rw, r, &body) {
 		return
@@ -294,9 +304,19 @@ func (w *WebHandler) HandleCreateTask(rw http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	var wc *WorkspaceContext
+	var positionRefRaw json.RawMessage
+	if body.WorkspaceContext != nil {
+		wc = &WorkspaceContext{
+			ViewMode: body.WorkspaceContext.ViewMode, TraderID: body.WorkspaceContext.TraderID,
+			TraderName: body.WorkspaceContext.TraderName, StrategyID: body.WorkspaceContext.StrategyID,
+			StrategyName: body.WorkspaceContext.StrategyName, ActiveSymbol: body.WorkspaceContext.ActiveSymbol,
+		}
+		positionRefRaw = body.WorkspaceContext.PositionRef
+	}
 	result, err := w.tasks.Create(r.Context(), storeUserIDFromContext(r.Context()), CreateTaskRequest{
 		RequestID: body.RequestID, Message: body.Message, Lang: body.Lang, ModelID: body.ModelID,
-		SessionVersion: *body.SessionVersion, WorkspaceContext: body.WorkspaceContext,
+		SessionVersion: *body.SessionVersion, WorkspaceContext: wc, PositionRefRaw: positionRefRaw,
 	})
 	if err != nil {
 		w.writeTaskError(rw, err, 0)
@@ -650,6 +670,15 @@ func extractTaskIDFromPath(path, suffix string) string {
 }
 
 func (w *WebHandler) writeTaskError(rw http.ResponseWriter, err error, staleStatus int) {
+	var refErr *PositionRefError
+	if errors.As(err, &refErr) {
+		payload := map[string]any{"error": refErr.Message, "code": refErr.Code}
+		if len(refErr.Params) > 0 {
+			payload["params"] = refErr.Params
+		}
+		writeJSON(rw, refErr.HTTPStatus, payload)
+		return
+	}
 	status, code, message := http.StatusInternalServerError, "AGENT_TASK_FAILED", "failed to process the assistant task"
 	switch {
 	case errors.Is(err, ErrModelNotConfigured):

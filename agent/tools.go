@@ -634,7 +634,7 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "execute_trade",
-				Description: "Create a persistent trade.execute confirmation card for a manual trade or protection order on an explicit exchange account, without requiring a running trader. Supports open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, and cancel_trailing_stop. With multiple usable accounts, omit order execution and ask the user for exchange_id first. Opening positions accepts quantity OR notional_usd, ALWAYS requires valid stop_loss and take_profit (attached protection with tag t-nofx-manual), and applies 249/250/1001 equity-tier rules at equity 1000. The deterministic card endpoint is the only confirmation path; large orders require the explicit confirm_large card option. Cards expire after 5 minutes.",
+				Description: "Create a persistent trade.execute confirmation card for a manual trade or protection order on an explicit exchange account, without requiring a running trader. Supports open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, and cancel_trailing_stop. ALL non-open actions REQUIRE explicit position_side (long or short); never infer side from symbol. Optional lifecycle_id, lifecycle_revision (or revision), and position_quantity from a verified position card must match the current open position or card creation is refused. With multiple usable accounts, omit order execution and ask the user for exchange_id first. Opening positions accepts quantity OR notional_usd, ALWAYS requires valid stop_loss and take_profit (attached protection with tag t-nofx-manual), and applies 249/250/1001 equity-tier rules at equity 1000. The deterministic card endpoint is the only confirmation path; large orders require the explicit confirm_large card option. Cards expire after 5 minutes.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -700,6 +700,23 @@ func buildAgentTools() []mcp.Tool {
 							"type":        "string",
 							"description": "Explicit target exchange account id from get_exchange_configs. Required when the user owns multiple usable accounts; never guess between accounts.",
 						},
+						"position_side": map[string]any{
+							"type":        "string",
+							"enum":        []string{"long", "short"},
+							"description": "Explicit position direction. Required for every non-open action (close, partial close, stop-loss/take-profit update, trailing stop set/cancel).",
+						},
+						"lifecycle_id": map[string]any{
+							"type":        "string",
+							"description": "Optional verified position lifecycle id from the latest position snapshot; rejected if it no longer matches the open position.",
+						},
+						"lifecycle_revision": map[string]any{
+							"type":        "integer",
+							"description": "Optional verified position lifecycle revision; stale revisions are rejected.",
+						},
+						"position_quantity": map[string]any{
+							"type":        "number",
+							"description": "Optional original open position quantity snapshot; must match current position when provided.",
+						},
 					},
 					"required": []string{"action", "symbol"},
 				},
@@ -748,6 +765,7 @@ func buildAgentTools() []mcp.Tool {
 						"action":                    map[string]any{"type": "string", "enum": []string{"open_long", "open_short", "update_stop_loss", "update_take_profit", "set_trailing_stop"}, "description": "Optional action (defaults to open_<side>)."},
 						"symbol":                    map[string]any{"type": "string", "description": "Crypto symbol, e.g. BTC, ETH, BTCUSDT."},
 						"side":                      map[string]any{"type": "string", "enum": []string{"long", "short"}, "description": "Planned direction (for opens)."},
+						"position_side":             map[string]any{"type": "string", "enum": []string{"long", "short"}, "description": "Explicit direction for non-open simulations (update_stop_loss, update_take_profit, set_trailing_stop)."},
 						"quantity":                  map[string]any{"type": "number", "description": "Optional coin quantity (alternative to notional_usd)."},
 						"notional_usd":              map[string]any{"type": "number", "description": "Optional notional value in USDT (alternative to quantity)."},
 						"leverage":                  map[string]any{"type": "number", "description": "Planned leverage multiplier (>= 1, for opens)."},

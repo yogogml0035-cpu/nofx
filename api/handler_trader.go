@@ -1316,9 +1316,10 @@ type startContextPermissions struct {
 }
 
 type startContextRestriction struct {
-	Type   string `json:"type"`
-	Until  int64  `json:"until"`
-	Active bool   `json:"active"`
+	Type        string `json:"type"`
+	Until       int64  `json:"until"`
+	Active      bool   `json:"active"`
+	RemainingMs int64  `json:"remaining_ms"`
 }
 
 type startContextHandover struct {
@@ -1814,7 +1815,8 @@ func (s *Server) buildStartContext(userID, traderID string, fullCfg *store.Trade
 			position.startAt = lifecycle.StartAt
 			position.Restriction = startContextRestriction{
 				Type: lifecycle.Restriction, Until: lifecycle.RestrictionUntil,
-				Active: restrictionActive(lifecycle.Restriction, lifecycle.RestrictionUntil, nowMs),
+				Active:      restrictionActive(lifecycle.Restriction, lifecycle.RestrictionUntil, nowMs),
+				RemainingMs: restrictionRemainingMs(lifecycle.Restriction, lifecycle.RestrictionUntil, nowMs),
 			}
 		} else {
 			position.startAt = nowMs

@@ -638,11 +638,11 @@ func (a *Agent) draftTraderCreate(ctx context.Context, taskID string, binding Bi
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "trader", ObjectID: tid, ObjectVersion: 0,
 		ActionKind: nofxiagent.ProposalActionTraderCreate, ToolName: "draft_trader_action",
-		Title:           labelOr(fmt.Sprintf("确认创建交易员「%s」（默认停止）", name), fmt.Sprintf("Confirm creating trader %q (stopped by default)", name), lang),
-		Summary:         labelOr(fmt.Sprintf("将创建交易员「%s」，创建后默认保持停止；如需启动须另行确认与复核。", name), fmt.Sprintf("Create trader %q in stopped state. Starting it requires a separate confirmation and re-verification.", name), lang),
-		Diff:            diff,
-		Warnings:        []string{labelOr("创建不会自动启动交易员。", "Creation never starts the trader automatically.", lang)},
-		Options:         defaultOptions(lang, "primary"), Risk: "medium", DataReliability: reliability, Lang: lang,
+		Title:    labelOr(fmt.Sprintf("确认创建交易员「%s」（默认停止）", name), fmt.Sprintf("Confirm creating trader %q (stopped by default)", name), lang),
+		Summary:  labelOr(fmt.Sprintf("将创建交易员「%s」，创建后默认保持停止；如需启动须另行确认与复核。", name), fmt.Sprintf("Create trader %q in stopped state. Starting it requires a separate confirmation and re-verification.", name), lang),
+		Diff:     diff,
+		Warnings: []string{labelOr("创建不会自动启动交易员。", "Creation never starts the trader automatically.", lang)},
+		Options:  defaultOptions(lang, "primary"), Risk: "medium", DataReliability: reliability, Lang: lang,
 		Payload: payload,
 	})
 	if err != nil {
@@ -1000,7 +1000,14 @@ func (a *Agent) confirmExternalProposal(
 		if err := json.Unmarshal(env.Payload, &tradeSpec); err != nil {
 			return nil, err
 		}
-		eq, _, _, eqErr := a.fetchManualEquity(ctx, mustGetExchange(a.st, callerUserID, tradeSpec.ExchangeID), tradeSpec.Symbol)
+		ex := mustGetExchange(a.st, callerUserID, tradeSpec.ExchangeID)
+		if !strings.HasPrefix(tradeSpec.Action, "open_") {
+			if err := a.verifyTelegramNonOpenTradeIdentity(tradeSpec, ex); err != nil {
+				a.supersedeIfPending(ctx, callerUserID, row.ID)
+				return nil, fmt.Errorf("%w: %v", store.ErrProposalStale, err)
+			}
+		}
+		eq, _, _, eqErr := a.fetchManualEquity(ctx, ex, tradeSpec.Symbol)
 		if eqErr != nil || eq <= 0 {
 			return nil, errors.New("unable to re-verify live equity before trade execution")
 		}

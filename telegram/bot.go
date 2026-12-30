@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	nofxiagent "nofx/agent"
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	nofxiagent "nofx/agent"
 )
 
 // BotClient abstracts the Telegram transport so tests can record every sent
@@ -101,23 +101,9 @@ func (e *agentManualTradeExecutor) ExecuteManualTrade(
 	if e == nil || e.agent == nil {
 		return nil, agent.ErrTradeExecutorUnavailable
 	}
-	return e.agent.ExecuteExternalManualTrade(ctx, userID, proposalID, option, nofxiagent.ExternalManualTradeRequest{
-		ExchangeID:        spec.ExchangeID,
-		AccountKey:        spec.AccountKey,
-		Action:            spec.Action,
-		Symbol:            spec.Symbol,
-		Quantity:          spec.Quantity,
-		NotionalUSD:       spec.NotionalUSD,
-		ClosePercent:      spec.ClosePercent,
-		Leverage:          spec.Leverage,
-		StopLoss:          spec.StopLoss,
-		TakeProfit:        spec.TakeProfit,
-		EquityAtProposal:  spec.EquityAtProposal,
-		AvailableBalance:  spec.AvailableBalance,
-		ReferencePrice:    spec.ReferencePrice,
-		EstimatedNotional: spec.EstimatedNotional,
-		RequiresLarge:     spec.RequiresLarge,
-	})
+	return e.agent.ExecuteExternalManualTrade(
+		ctx, userID, proposalID, option, nofxiagent.ExternalManualTradeRequestFromSpec(spec),
+	)
 }
 
 // Start initializes and runs the Telegram bot in a blocking supervisor loop.
