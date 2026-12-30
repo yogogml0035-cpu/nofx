@@ -155,21 +155,22 @@ func TestRunAgenticTurnToolRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRunAgenticTurnFirstCallFailureFallsBack(t *testing.T) {
+func TestRunAgenticTurnFirstCallFailureReturnsError(t *testing.T) {
+	upstreamErr := errors.New("upstream 500")
 	client := &scriptedAIClient{
-		fullErrs: []error{errors.New("upstream 500")},
+		fullErrs: []error{upstreamErr},
 	}
 	a := newAgenticTestAgent(client)
 
 	_, handled, err := a.runAgenticTurn(context.Background(), "default", 3, "zh", "hi", nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if !errors.Is(err, upstreamErr) {
+		t.Fatalf("first-round model failure must surface as the turn error, got %v", err)
 	}
-	if handled {
-		t.Fatal("expected fallback (handled=false) when the first LLM call fails")
+	if !handled {
+		t.Fatal("a failed first round must not be handed to the legacy keyword fallback (handled=false)")
 	}
 	if got := a.history.Get(3); len(got) != 0 {
-		t.Fatalf("history should stay empty on fallback, got %+v", got)
+		t.Fatalf("history should stay empty when nothing was answered, got %+v", got)
 	}
 }
 
@@ -191,6 +192,30 @@ func TestRunAgenticTurnMidLoopFailureReportsExecutedTools(t *testing.T) {
 	}
 	if !strings.Contains(answer, "definitely_not_a_tool") {
 		t.Fatalf("answer should mention the executed tool, got %q", answer)
+	}
+}
+
+func TestRunAgenticTurnUsesTurnClientOverPinnedClient(t *testing.T) {
+	turnClient := &scriptedAIClient{fullResponses: []*mcp.LLMResponse{{Content: "answer from this turn's model"}}}
+	pinned := &scriptedAIClient{fullResponses: []*mcp.LLMResponse{{Content: "answer from the pinned client"}}}
+	a := newAgenticTestAgent(pinned)
+
+	ctx := WithTurnAIClient(context.Background(), turnClient)
+	answer, handled, err := a.runAgenticTurn(ctx, "default", 7, "zh", "hi", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !handled {
+		t.Fatal("direct answer must be handled")
+	}
+	if answer != "answer from this turn's model" {
+		t.Fatalf("answer must come from the turn client, got %q", answer)
+	}
+	if turnClient.fullCalls != 1 {
+		t.Fatalf("turn client calls = %d, want 1", turnClient.fullCalls)
+	}
+	if pinned.fullCalls != 0 {
+		t.Fatalf("pinned client must not be used when the turn carries its own client, got %d calls", pinned.fullCalls)
 	}
 }
 
@@ -309,6 +334,25 @@ func TestShouldUseAgenticTurn(t *testing.T) {
 			t.Fatal("active skill session must stay on the legacy stack")
 		}
 	})
+}
+
+func TestShouldUseAgenticTurnReadsTurnClientFromActiveTurnContext(t *testing.T) {
+	t.Setenv("NOFX_AGENT_V2", "")
+
+	a := New(nil, nil, DefaultConfig(), slog.Default())
+	if a.shouldUseAgenticTurn(21) {
+		t.Fatal("no turn client and no pin must not use the agentic turn")
+	}
+
+	a.setActiveTurnContext(21, WithTurnAIClient(context.Background(), &scriptedAIClient{}))
+	if !a.shouldUseAgenticTurn(21) {
+		t.Fatal("a turn client bound on the active turn context must enable the agentic turn")
+	}
+
+	a.clearActiveTurnContext(21)
+	if a.shouldUseAgenticTurn(21) {
+		t.Fatal("a cleared turn context must disable the agentic turn")
+	}
 }
 
 func TestAgentV2Enabled(t *testing.T) {

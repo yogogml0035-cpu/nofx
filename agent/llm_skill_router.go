@@ -22,7 +22,7 @@ type unifiedTurnDecision struct {
 }
 
 func (a *Agent) tryLLMIntentRoute(ctx context.Context, storeUserID string, userID int64, lang, text string, onEvent func(event, data string)) (string, bool, error) {
-	if a.aiClient == nil {
+	if _, err := a.turnAIClient(ctx); err != nil {
 		return "", false, nil
 	}
 
@@ -125,11 +125,15 @@ func (d unifiedTurnDecision) reliable() bool {
 }
 
 func (a *Agent) routeTurnUnifiedWithLLM(ctx context.Context, userID int64, lang, text string) (unifiedTurnDecision, bool, error) {
+	client, err := a.turnAIClient(ctx)
+	if err != nil {
+		return unifiedTurnDecision{}, false, err
+	}
 	systemPrompt, userPrompt := a.buildUnifiedTurnRouterPrompt(userID, lang, text)
 	stageCtx, cancel := withPlannerStageTimeout(ctx, directReplyTimeout)
 	defer cancel()
 
-	raw, err := a.aiClient.CallWithRequest(&mcp.Request{
+	raw, err := client.CallWithRequest(&mcp.Request{
 		Messages: []mcp.Message{
 			mcp.NewSystemMessage(systemPrompt),
 			mcp.NewUserMessage(userPrompt),

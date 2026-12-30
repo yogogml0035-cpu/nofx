@@ -3,7 +3,9 @@ package mcp
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -488,15 +490,115 @@ func TestBuildMCPRequestBody_ReasoningEffortOmittedByDefault(t *testing.T) {
 	}
 }
 
-func TestBuildMCPRequestBody_ReasoningEffortClampedForCappedProviders(t *testing.T) {
+func TestReasoningEffortPassesThroughUnchanged(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	for _, effort := range []string{
+		ReasoningEffortLow,
+		ReasoningEffortMedium,
+		ReasoningEffortHigh,
+		ReasoningEffortXHigh,
+		ReasoningEffortMax,
+	} {
+		t.Run(effort, func(t *testing.T) {
+			responses := NewClient(
+				WithProvider(ProviderOpenAI),
+				WithReasoningEffort(effort),
+				WithAPIProtocol(APIProtocolOpenAIResponses),
+			).(*Client)
+			body := responses.BuildRequestBodyFromRequest(&Request{Messages: []Message{NewUserMessage("hi")}})
+			reasoning, ok := body["reasoning"].(map[string]any)
+			if !ok || reasoning["effort"] != effort {
+				t.Fatalf("openai_responses effort %q: reasoning=%#v, want effort passthrough", effort, body["reasoning"])
+			}
+			if _, ok := body["reasoning_effort"]; ok {
+				t.Fatalf("openai_responses must not send the chat-completions reasoning_effort field: %#v", body)
+			}
+
+			chat := NewClient(
+				WithProvider(ProviderOpenAI),
+				WithReasoningEffort(effort),
+				WithAPIProtocol(APIProtocolOpenAIChatCompletions),
+			).(*Client)
+			body = chat.BuildRequestBodyFromRequest(&Request{Messages: []Message{NewUserMessage("hi")}})
+			if got := body["reasoning_effort"]; got != effort {
+				t.Fatalf("openai_chat_completions effort %q: reasoning_effort=%v, want passthrough", effort, got)
+			}
+			if _, ok := body["reasoning"]; ok {
+				t.Fatalf("openai_chat_completions must not send the Responses reasoning object: %#v", body)
+			}
+		})
+	}
+}
+
+func TestOpenAIChatCompletionsKeepsItsFieldDifferences(t *testing.T) {
+	t.Setenv("AI_MAX_TOKENS", "")
+	openai := NewClient(
+		WithProvider(ProviderOpenAI),
+		WithModel("gpt-test"),
+		WithTemperature(0.3),
+		WithMaxTokens(4321),
+		WithAPIProtocol(APIProtocolOpenAIChatCompletions),
+	).(*Client)
+	body := openai.BuildRequestBodyFromRequest(&Request{Messages: []Message{NewUserMessage("hi")}})
+	if got := body["max_completion_tokens"]; got != 4321 {
+		t.Fatalf("OpenAI chat completions max_completion_tokens = %v, want 4321", got)
+	}
+	if _, ok := body["max_tokens"]; ok {
+		t.Fatalf("OpenAI chat completions must use max_completion_tokens, not max_tokens: %#v", body)
+	}
+	if _, ok := body["temperature"]; ok {
+		t.Fatalf("OpenAI reasoning models reject non-default temperature; it must stay omitted: %#v", body)
+	}
+
+	deepseek := NewClient(
+		WithProvider(ProviderDeepSeek),
+		WithModel("deepseek-chat"),
+		WithTemperature(0.3),
+		WithMaxTokens(4321),
+		WithAPIProtocol(APIProtocolOpenAIChatCompletions),
+	).(*Client)
+	body = deepseek.BuildRequestBodyFromRequest(&Request{Messages: []Message{NewUserMessage("hi")}})
+	if got := body["max_tokens"]; got != 4321 {
+		t.Fatalf("DeepSeek max_tokens = %v, want 4321", got)
+	}
+	if _, ok := body["max_completion_tokens"]; ok {
+		t.Fatalf("DeepSeek must use max_tokens: %#v", body)
+	}
+	if _, ok := body["temperature"]; !ok {
+		t.Fatalf("DeepSeek must keep sending temperature: %#v", body)
+	}
+}
+
+func TestChatCompletionsMaxEffortRejectionIsSurfacedVerbatim(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"max is not supported by this model","type":"invalid_request_error"}}`))
+	}))
+	defer srv.Close()
+
 	client := NewClient(
 		WithProvider(ProviderOpenAI),
+		WithModel("gpt-test"),
+		WithAPIKey("test-key"),
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithLogger(NewNoopLogger()),
+		WithMaxRetries(3),
+		WithRetryWaitBase(time.Millisecond),
 		WithReasoningEffort(ReasoningEffortMax),
+		WithAPIProtocol(APIProtocolOpenAIChatCompletions),
 	).(*Client)
-
-	body := client.BuildMCPRequestBody("system", "user")
-	if got := body["reasoning_effort"]; got != ReasoningEffortHigh {
-		t.Fatalf("OpenAI must cap max at high, got %v", got)
+	_, err := client.CallWithRequest(&Request{Messages: []Message{NewUserMessage("hi")}})
+	if err == nil {
+		t.Fatal("an upstream 400 for max must be surfaced, not swallowed")
+	}
+	if !strings.Contains(err.Error(), "max is not supported by this model") {
+		t.Fatalf("upstream error text must reach the caller verbatim, got: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("a rejected effort level must not trigger a downgrade retry, got %d attempts", got)
 	}
 }
 

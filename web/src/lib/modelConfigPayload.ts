@@ -18,6 +18,7 @@ export function buildModelConfigPayload(
           reasoning_effort: model.reasoningEffort || 'low',
           context_window: model.contextWindow,
           max_output_tokens: model.maxOutputTokens,
+          api_protocol: model.api_protocol,
         },
       ])
     ),

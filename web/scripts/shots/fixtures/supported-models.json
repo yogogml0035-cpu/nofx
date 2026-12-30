@@ -1,30 +1,29 @@
 [
   {
-    "id": "t01_model",
-    "name": "T01 Synthetic Model",
-    "provider": "synthetic",
-    "enabled": true,
-    "has_api_key": true
-  },
-  {
-    "id": "t01_openai",
-    "name": "Synthetic OpenAI Model",
+    "id": "openai",
+    "name": "OpenAI",
     "provider": "openai",
-    "enabled": false,
-    "has_api_key": false
+    "defaultModel": "gpt-5.1",
+    "default_api_protocol": "openai_responses",
+    "contextWindow": 1000000,
+    "maxOutputTokens": 65536
   },
   {
-    "id": "t01_deepseek",
-    "name": "Synthetic DeepSeek Model",
+    "id": "deepseek",
+    "name": "DeepSeek",
     "provider": "deepseek",
-    "enabled": false,
-    "has_api_key": false
+    "defaultModel": "deepseek-chat",
+    "default_api_protocol": "openai_chat_completions",
+    "contextWindow": 1000000,
+    "maxOutputTokens": 65536
   },
   {
-    "id": "t01_claude",
-    "name": "Synthetic Claude Model",
-    "provider": "anthropic",
-    "enabled": false,
-    "has_api_key": false
+    "id": "claude",
+    "name": "Claude",
+    "provider": "claude",
+    "defaultModel": "claude-opus-4-6",
+    "default_api_protocol": "anthropic_messages",
+    "contextWindow": 200000,
+    "maxOutputTokens": 32000
   }
 ]

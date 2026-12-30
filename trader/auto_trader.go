@@ -67,6 +67,7 @@ func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
 	at.config.ReasoningEffort = model.ReasoningEffort
 	at.config.CustomAPIURL = model.CustomAPIURL
 	at.config.CustomModelName = model.CustomModelName
+	at.config.APIProtocol = mcp.APIProtocol(model.APIProtocol)
 	at.mcpClientMu.Unlock()
 
 	capability := model.Capability()
@@ -90,6 +91,18 @@ func (at *AutoTrader) ModelCapability() (contextWindow, maxOutputTokens, outputB
 	}
 	base := embedder.BaseClient()
 	return base.ContextWindow, base.MaxOutputTokens, base.MaxTokens
+}
+
+// AIProtocol reports the wire protocol the current client was built with. It
+// is the observable for hot-reload and restart tests; the protocol itself is
+// never inferred from the provider.
+func (at *AutoTrader) AIProtocol() mcp.APIProtocol {
+	if at == nil {
+		return ""
+	}
+	at.mcpClientMu.RLock()
+	defer at.mcpClientMu.RUnlock()
+	return at.config.APIProtocol
 }
 
 // RecordPromptBudget stores the actual input/output budget of the latest
@@ -265,6 +278,11 @@ type AutoTraderConfig struct {
 	CustomAPIURL    string
 	CustomAPIKey    string
 	CustomModelName string
+	// APIProtocol is the wire protocol of the bound model row. It is passed to
+	// the initial client verbatim, so a process restart keeps the protocol the
+	// user persisted instead of falling back to the provider default. Empty
+	// fails closed at request time.
+	APIProtocol     mcp.APIProtocol
 	ReasoningEffort string
 	// ContextWindow / MaxOutputTokens come from the bound AIModel row. Zero
 	// means "not configured" and resolves to the global defaults.
@@ -422,6 +440,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	}
 	capability := store.ResolveModelCapability(config.ContextWindow, config.MaxOutputTokens)
 	clientOptions := store.CapabilityClientOptions(config.ReasoningEffort, capability)
+	clientOptions = append(clientOptions, mcp.WithAPIProtocol(config.APIProtocol))
 	mcpClient = mcp.NewAIClientByProvider(aiModel, clientOptions...)
 	if mcpClient == nil {
 		mcpClient = mcp.NewClient(clientOptions...)

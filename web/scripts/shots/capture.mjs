@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /* global URL, console, localStorage, process, window */
-// Capture full-page NOFX screenshots at 1440x900.
+// Capture full-page NOFX screenshots at 1440x900 (--viewport WxH overrides).
 // Mock mode intercepts **/api/** and serves JSON fixtures; no backend is needed.
+// Each capture records console.error and pageerror entries in manifest.json
+// and manifest.md; any entry is a warning and fails the run.
 //
 // npm --prefix web run shots -- \
 //   --base-url http://127.0.0.1:3102 \
@@ -16,7 +18,14 @@ import { parseArgs } from 'node:util'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-const VIEWPORT = { width: 1440, height: 900 }
+const DEFAULT_VIEWPORT = { width: 1440, height: 900 }
+
+function parseViewport(value) {
+  if (!value) return DEFAULT_VIEWPORT
+  const match = /^(\d+)x(\d+)$/.exec(value)
+  if (!match) throw new Error(`--viewport must look like 1440x900, got ${value}`)
+  return { width: Number(match[1]), height: Number(match[2]) }
+}
 
 const PAGES = [
   { key: 'setup', path: '/setup', auth: 'guest', expected: '/setup' },
@@ -144,6 +153,7 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/statistics', 'statistics.json'],
   ['GET', '/api/my-traders', 'traders.json'],
   ['GET', '/api/traders', 'traders.json'],
+  ['GET', '/api/workspace/summary', 'workspace/summary.json'],
   ['GET', /^\/api\/traders\/[^/]+\/config$/, 'trader-config.json'],
   ['GET', /^\/api\/traders\/[^/]+\/public-config$/, 'trader-config.json'],
   ['GET', /^\/api\/traders\/[^/]+\/grid-risk$/, 'grid-risk.json'],
@@ -173,6 +183,7 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/telegram', 'telegram.json'],
   ['GET', '/api/prompt-templates', 'prompt-templates.json'],
   ['GET', '/api/equity-history', 'equity-history.json'],
+  ['POST', '/api/workspace/equity-history-batch', 'equity-history-batch.json'],
   ['GET', '/api/klines', 'klines.json'],
   ['GET', '/api/server-ip', 'server-ip.json'],
   ['POST', '/api/strategies/estimate-tokens', 'strategy-estimate-tokens.json'],
@@ -252,7 +263,7 @@ async function installMock(context, mockDir, network, apiOrigin) {
 }
 
 async function clickTab(page, name) {
-  await page.getByRole('button', { name }).first().click()
+  await page.getByRole('tab', { name }).first().click()
   await page.waitForTimeout(500)
 }
 
@@ -282,7 +293,7 @@ const ACTIONS = {
     return null
   },
   async 'settings-telegram'(page) {
-    if ((await page.getByRole('button', { name: /Telegram/i }).count()) === 0) {
+    if ((await page.getByRole('tab', { name: /Telegram/i }).count()) === 0) {
       return 'Telegram tab not present'
     }
     await clickTab(page, /Telegram/i)
@@ -369,6 +380,15 @@ async function registerUser(page, baseUrl, email, password, setupToken) {
 }
 
 async function capture(page, spec, baseUrl, outDir, lang) {
+  const consoleErrors = []
+  const pageErrors = []
+  const onConsole = (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text())
+  }
+  const onPageError = (error) => pageErrors.push(String(error))
+  page.on('console', onConsole)
+  page.on('pageerror', onPageError)
+
   await page.goto(`${baseUrl}${spec.path}`, {
     waitUntil: 'domcontentloaded',
     timeout: 30000,
@@ -416,6 +436,10 @@ async function capture(page, spec, baseUrl, outDir, lang) {
     warnings.push('heading looks like a loading state')
   if (finalPath === '/login' && spec.expected !== '/login')
     warnings.push('landed on login page')
+  page.off('console', onConsole)
+  page.off('pageerror', onPageError)
+  if (consoleErrors.length) warnings.push(`${consoleErrors.length} console.error`)
+  if (pageErrors.length) warnings.push(`${pageErrors.length} pageerror`)
 
   return {
     key: spec.key,
@@ -429,6 +453,8 @@ async function capture(page, spec, baseUrl, outDir, lang) {
     file,
     expectedFinalPath: spec.expected ?? null,
     warnings,
+    consoleErrors,
+    pageErrors,
   }
 }
 
@@ -455,7 +481,22 @@ function writeMarkdown(manifest) {
       `- ${entry.method} ${entry.path} -> ${entry.status}${entry.fixture ? ` (${entry.fixture})` : ''}`
     )
   }
+  lines.push('', '## Console errors and page errors', '')
+  const noisy = manifest.captures.filter(
+    (shot) => shot.consoleErrors.length || shot.pageErrors.length
+  )
+  if (noisy.length === 0) lines.push('- none')
+  for (const shot of noisy) {
+    for (const text of shot.consoleErrors)
+      lines.push(`- ${shot.key}: console.error ${firstLine(text)}`)
+    for (const text of shot.pageErrors)
+      lines.push(`- ${shot.key}: pageerror ${firstLine(text)}`)
+  }
   return `${lines.join('\n')}\n`
+}
+
+function firstLine(text) {
+  return String(text).split('\n')[0].replaceAll('|', '/')
 }
 
 async function main() {
@@ -470,6 +511,7 @@ async function main() {
       'setup-token': { type: 'string' },
       mock: { type: 'string' },
       pages: { type: 'string' },
+      viewport: { type: 'string' },
     },
   })
 
@@ -484,6 +526,7 @@ async function main() {
   const baseUrl = values['base-url'].replace(/\/$/, '')
   const outDir = path.resolve(values.out)
   const mockDir = values.mock ? path.resolve(values.mock) : null
+  const viewport = parseViewport(values.viewport)
   const selected = parsePages(values.pages)
   const specs = PAGES.filter((page) => selected.includes(page.key))
   const guestSpecs = specs.filter((page) => page.auth === 'guest')
@@ -495,7 +538,7 @@ async function main() {
   await mkdir(outDir, { recursive: true })
   const browser = await chromium.launch()
   const contextOptions = {
-    viewport: VIEWPORT,
+    viewport,
     deviceScaleFactor: 1,
     locale: values.lang === 'zh' ? 'zh-CN' : 'en-US',
     extraHTTPHeaders: {
@@ -593,12 +636,20 @@ async function main() {
     baseUrl,
     lang: values.lang,
     mock: mockDir,
-    viewport: { ...VIEWPORT, deviceScaleFactor: 1 },
+    viewport: { ...viewport, deviceScaleFactor: 1 },
     authNote,
     captures,
     network,
     unmatched,
     notFound,
+    consoleErrorCount: captures.reduce(
+      (sum, shot) => sum + shot.consoleErrors.length,
+      0
+    ),
+    pageErrorCount: captures.reduce(
+      (sum, shot) => sum + shot.pageErrors.length,
+      0
+    ),
   }
   await writeFile(
     path.join(outDir, 'manifest.json'),

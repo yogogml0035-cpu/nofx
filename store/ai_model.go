@@ -55,6 +55,10 @@ type AIModel struct {
 	CustomAPIURL    string                 `gorm:"column:custom_api_url;default:''" json:"customApiUrl"`
 	CustomModelName string                 `gorm:"column:custom_model_name;default:''" json:"customModelName"`
 	ReasoningEffort string                 `gorm:"column:reasoning_effort;not null;default:low" json:"reasoningEffort"`
+	// APIProtocol is the wire protocol this row speaks (mcp.APIProtocol*). It is
+	// explicit per row and never inferred from Provider at runtime; empty means
+	// a row that bypassed the write API and has not been backfilled yet.
+	APIProtocol string `gorm:"column:api_protocol;not null;default:''" json:"api_protocol"`
 	// ContextWindow / MaxOutputTokens are the model's capability. A zero value
 	// means "not configured" and resolves to the global defaults through
 	// ResolveModelCapability, so rows created before these columns existed keep
@@ -94,13 +98,53 @@ func (s *AIModelStore) initTables() error {
 					return fmt.Errorf("failed to add ai_models.max_output_tokens: %w", err)
 				}
 			}
+			if !s.db.Migrator().HasColumn(&AIModel{}, "APIProtocol") {
+				if err := s.db.Migrator().AddColumn(&AIModel{}, "APIProtocol"); err != nil {
+					return fmt.Errorf("failed to add ai_models.api_protocol: %w", err)
+				}
+			}
+			if err := s.backfillAPIProtocol(); err != nil {
+				return err
+			}
 			return s.backfillReasoningEffort()
 		}
 	}
 	if err := s.db.AutoMigrate(&AIModel{}); err != nil {
 		return err
 	}
+	if err := s.backfillAPIProtocol(); err != nil {
+		return err
+	}
 	return s.backfillReasoningEffort()
+}
+
+// backfillAPIProtocol gives rows created before the column existed (or by an
+// old binary that omits it) the provider default, once. A row that already
+// carries a value is never touched, so a user's protocol switch survives
+// restarts. openai rows behind a custom relay are counted first: the default
+// sends them to /responses, which the relay may not serve.
+// LOWER(provider) matches mcp.DefaultAPIProtocol: Create never lowercased the
+// provider, so legacy rows can be mixed case.
+func (s *AIModelStore) backfillAPIProtocol() error {
+	var openAIRelayRows int64
+	if err := s.db.Model(&AIModel{}).
+		Where("LOWER(provider) = ? AND custom_api_url <> ''", mcp.ProviderOpenAI).
+		Count(&openAIRelayRows).Error; err != nil {
+		return err
+	}
+	if openAIRelayRows > 0 {
+		logger.Warnf("⚠️ ai_models.api_protocol backfill: count=%d openai rows with custom_api_url will be set to %s; confirm each relay serves /responses or switch them to %s",
+			openAIRelayRows, mcp.APIProtocolOpenAIResponses, mcp.APIProtocolOpenAIChatCompletions)
+	}
+	return s.db.Exec(`UPDATE ai_models SET api_protocol = CASE
+			WHEN LOWER(provider) = ? THEN ?
+			WHEN LOWER(provider) = ? THEN ?
+			ELSE ?
+		END
+		WHERE api_protocol IS NULL OR api_protocol = ''`,
+		mcp.ProviderOpenAI, mcp.APIProtocolOpenAIResponses,
+		mcp.ProviderClaude, mcp.APIProtocolAnthropicMessages,
+		mcp.APIProtocolOpenAIChatCompletions).Error
 }
 
 // backfillReasoningEffort gives legacy rows the same default as new rows. The
@@ -195,6 +239,20 @@ func (s *AIModelStore) Get(userID, modelID string) (*AIModel, error) {
 	return nil, gorm.ErrRecordNotFound
 }
 
+// GetOwned retrieves a model strictly owned by userID. Unlike Get it never
+// falls back to the "default" user, so ownership gates cannot be satisfied by
+// another user's row.
+func (s *AIModelStore) GetOwned(userID, modelID string) (*AIModel, error) {
+	if modelID == "" {
+		return nil, fmt.Errorf("model ID cannot be empty")
+	}
+	var model AIModel
+	if err := s.db.Where("user_id = ? AND id = ?", userID, modelID).First(&model).Error; err != nil {
+		return nil, err
+	}
+	return &model, nil
+}
+
 // ErrAmbiguousModelProvider means a legacy provider slug matches more than one
 // configured model row; callers must ask for the exact id instead of guessing.
 var ErrAmbiguousModelProvider = errors.New("model provider slug matches multiple configured models")
@@ -274,14 +332,14 @@ func (s *AIModelStore) GetDefault(userID string) (*AIModel, error) {
 
 func (s *AIModelStore) firstEnabledUsable(userID string) (*AIModel, error) {
 	var models []AIModel
-	err := s.db.Where("user_id = ? AND enabled = ? AND api_key != ''", userID, true).
+	err := s.db.Where("user_id = ? AND enabled = ?", userID, true).
 		Order("updated_at DESC, id ASC").
 		Find(&models).Error
 	if err != nil {
 		return nil, err
 	}
 	for i := range models {
-		if hasUsableAPIKey(models[i]) {
+		if models[i].Usable() {
 			return &models[i], nil
 		}
 	}
@@ -299,37 +357,66 @@ func (s *AIModelStore) GetAnyEnabled() (*AIModel, error) {
 		return nil, err
 	}
 	for i := range models {
-		if hasUsableAPIKey(models[i]) {
+		if models[i].Usable() {
 			return &models[i], nil
 		}
 	}
 	return nil, gorm.ErrRecordNotFound
 }
 
+// Usable is the single model-availability predicate. Every consumer (the
+// /api/models usable flag, the NOFXi gate, agent tools, firstEnabledUsable)
+// asks this method instead of re-deriving the rule. It reads only this row:
+// no cross-user "default" fallback, no protocol guessed from the provider.
+func (m *AIModel) Usable() bool {
+	if m == nil || !m.Enabled {
+		return false
+	}
+	// Fail closed: a row that never received a valid protocol must not reach a
+	// client, where it would be sent with an empty protocol.
+	if err := mcp.ValidateAPIProtocol(m.Provider, mcp.APIProtocol(m.APIProtocol)); err != nil {
+		return false
+	}
+	return hasUsableAPIKey(*m)
+}
+
+// providerAPIKeyEnvVar maps a provider to the environment variable that may
+// supply its API key when the model row stores none. It is the single source
+// for both the Usable() predicate and every client built for a turn.
+var providerAPIKeyEnvVar = map[string]string{
+	"deepseek": "DEEPSEEK_API_KEY",
+	"openai":   "OPENAI_API_KEY",
+	"claude":   "ANTHROPIC_API_KEY",
+	"gemini":   "GEMINI_API_KEY",
+	"grok":     "XAI_API_KEY",
+	"kimi":     "MOONSHOT_API_KEY",
+	"minimax":  "MINIMAX_API_KEY",
+	"qwen":     "DASHSCOPE_API_KEY",
+}
+
+// ProviderAPIKeyEnvVar returns the environment variable that can supply an API
+// key for provider, or "" when the provider has none. Provider is matched
+// case-insensitively.
+func ProviderAPIKeyEnvVar(provider string) string {
+	return providerAPIKeyEnvVar[strings.ToLower(strings.TrimSpace(provider))]
+}
+
 func hasUsableAPIKey(model AIModel) bool {
 	if strings.TrimSpace(string(model.APIKey)) != "" {
 		return true
 	}
-	envKeyByProvider := map[string]string{
-		"deepseek": "DEEPSEEK_API_KEY",
-		"openai":   "OPENAI_API_KEY",
-		"claude":   "ANTHROPIC_API_KEY",
-		"gemini":   "GEMINI_API_KEY",
-		"grok":     "XAI_API_KEY",
-		"kimi":     "MOONSHOT_API_KEY",
-		"minimax":  "MINIMAX_API_KEY",
-		"qwen":     "DASHSCOPE_API_KEY",
-	}
-	envKey := envKeyByProvider[strings.ToLower(strings.TrimSpace(model.Provider))]
+	envKey := ProviderAPIKeyEnvVar(model.Provider)
 	return envKey != "" && strings.TrimSpace(os.Getenv(envKey)) != ""
 }
 
-// ModelCapabilityUpdate carries optional capability fields. A nil pointer means
-// "keep the stored value" (updates) or "use the database default" (creates);
-// an explicit zero/negative value is rejected so a bad form can never persist.
+// ModelCapabilityUpdate carries optional model fields: the capability pair and
+// the wire protocol. A nil pointer means "keep the stored value" (updates) or
+// "use the default" (creates); an explicit zero/negative capability value or
+// an invalid protocol is rejected so a bad form can never persist.
 type ModelCapabilityUpdate struct {
 	ContextWindow   *int
 	MaxOutputTokens *int
+	APIProtocol     *string
 }
 
 // Update updates AI model, creates if not exists
@@ -413,6 +500,20 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 		}
 		normalizedEffort = normalized
 	}
+	// The same contract holds for the protocol: omitted keeps the stored value
+	// on an existing row and takes the provider default on a new one. An
+	// explicit value is validated against the row's provider before anything
+	// is written.
+	protocol := ""
+	if capability.APIProtocol != nil {
+		protocol = strings.TrimSpace(*capability.APIProtocol)
+	}
+	validateProtocol := func(provider string) error {
+		if capability.APIProtocol == nil {
+			return nil
+		}
+		return mcp.ValidateAPIProtocol(provider, mcp.APIProtocol(protocol))
+	}
 
 	// Validate capability updates for the create path. Existing rows are
 	// validated atomically by applyModelUpdates' conditional UPDATE: a plain
@@ -465,6 +566,9 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 		if explicitProvider != "" && !strings.EqualFold(strings.TrimSpace(existingModel.Provider), explicitProvider) {
 			return "", fmt.Errorf("model %q belongs to provider %q, not %q", existingModel.ID, existingModel.Provider, explicitProvider)
 		}
+		if err := validateProtocol(existingModel.Provider); err != nil {
+			return "", err
+		}
 		if err := s.applyModelUpdates(existingModel, name, enabled, apiKey, customAPIURL, customModelName, normalizedEffort, capability); err != nil {
 			return "", err
 		}
@@ -488,6 +592,12 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 				provider = id
 			}
 		}
+	}
+	if err := validateProtocol(provider); err != nil {
+		return "", err
+	}
+	if capability.APIProtocol == nil {
+		protocol = string(mcp.DefaultAPIProtocol(provider))
 	}
 
 	// Try to get a sensible default name from an existing model with the same provider.
@@ -528,6 +638,7 @@ func (s *AIModelStore) upsertModel(userID, id, explicitProvider, name string, en
 		CustomAPIURL:    customAPIURL,
 		CustomModelName: customModelName,
 		ReasoningEffort: normalizedEffort,
+		APIProtocol:     protocol,
 	}
 	if capability.ContextWindow != nil {
 		newModel.ContextWindow = *capability.ContextWindow
@@ -566,9 +677,12 @@ func (s *AIModelStore) applyModelUpdates(existing *AIModel, name string, enabled
 	if apiKey != "" {
 		updates["api_key"] = crypto.EncryptedString(apiKey)
 	}
+	if capability.APIProtocol != nil {
+		updates["api_protocol"] = strings.TrimSpace(*capability.APIProtocol)
+	}
 
 	if capability.ContextWindow == nil && capability.MaxOutputTokens == nil {
-		return s.db.Model(existing).Updates(updates).Error
+		return s.db.Model(&AIModel{}).Where("user_id = ? AND id = ?", existing.UserID, existing.ID).Updates(updates).Error
 	}
 
 	return s.db.Transaction(func(tx *gorm.DB) error {
@@ -637,6 +751,7 @@ func (s *AIModelStore) Create(userID, id, name, provider string, enabled bool, a
 		APIKey:          crypto.EncryptedString(apiKey),
 		CustomAPIURL:    customAPIURL,
 		ReasoningEffort: DefaultReasoningEffort,
+		APIProtocol:     string(mcp.DefaultAPIProtocol(provider)),
 	}
 	// Use FirstOrCreate to ignore if already exists
 	return s.db.Where("id = ?", id).FirstOrCreate(model).Error

@@ -968,174 +968,51 @@ func TestClearDoesNotCancelOtherUsersPendingProposals(t *testing.T) {
 	assert.Equal(t, ProposalStatusCancelled, stored.Status)
 }
 
-func TestAgenticLoopRoundZeroFallbackDoesNotBypassProposalGate(t *testing.T) {
-	t.Run("fallback to trader_management stop creates proposal instead of stopping trader", func(t *testing.T) {
-		env := newProposalTestEnv(t)
-		env.agent.SetAIClient(&queuedFallbackAIClient{
-			fullErr: errors.New("transient round-0 503"),
-			plainResponses: []string{
-				`{"topic_intent":"start_new","business_action":"new_skill","target_skill":"trader_management:stop","context_mode":"fresh_context","extracted_data":{"target_name":"Alpha Running"},"confidence":0.95}`,
-				`{"route":"execute_skill","extracted_data":{}}`,
-			},
-		})
-
-		var proposals []ActionProposal
-		reply, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", 601, "停止 Alpha Running", func(event, data string) {
-			if event == StreamEventActionProposal {
-				var p ActionProposal
-				require.NoError(t, json.Unmarshal([]byte(data), &p))
-				proposals = append(proposals, p)
+func TestAgenticLoopRoundZeroFailureNeverReachesLegacyRouter(t *testing.T) {
+	cases := []struct {
+		name     string
+		userID   int64
+		text     string
+		traderID string
+		running  bool
+	}{
+		{"stop", 601, "停止 Alpha Running", "trader-a-running", true},
+		{"update", 602, "把 Alpha Stopped 扫描间隔改成 15 分钟", "trader-a-stopped", false},
+		{"strategy update", 603, "把策略 Alpha Trend 的 BTC 杠杆改成 12", "", false},
+		{"strategy delete", 604, "删除 Unused Strategy", "", false},
+		{"start", 605, "启动 Alpha Stopped", "trader-a-stopped", false},
+		{"delete", 606, "删除 Alpha Stopped", "trader-a-stopped", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProposalTestEnv(t)
+			client := &queuedFallbackAIClient{
+				fullErr: errors.New("transient round-0 503"),
+				// A legacy-router route decision. It must never be consumed.
+				plainResponses: []string{`{"topic_intent":"start_new","business_action":"new_skill","target_skill":"trader_management:stop","context_mode":"fresh_context","extracted_data":{},"confidence":0.95}`},
 			}
-		})
-		require.NoError(t, err)
-		assert.NotEmpty(t, reply)
-		require.Len(t, proposals, 1, "fallback write must emit an action_proposal")
-		assert.Equal(t, ProposalActionTraderStop, proposals[0].ActionKind)
+			env.agent.SetAIClient(client)
 
-		tr, err := env.store.Trader().GetByID("trader-a-running")
-		require.NoError(t, err)
-		assert.True(t, tr.IsRunning, "trader must NOT be stopped during fallback before confirmation")
+			var proposals []ActionProposal
+			_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", tc.userID, tc.text, func(event, data string) {
+				if event == StreamEventActionProposal {
+					var p ActionProposal
+					require.NoError(t, json.Unmarshal([]byte(data), &p))
+					proposals = append(proposals, p)
+				}
+			})
+			require.ErrorContains(t, err, "transient round-0 503", "the model failure must surface as the turn error")
+			assert.Empty(t, proposals, "a round-zero failure must not emit a proposal")
+			assert.Equal(t, 0, client.plainCalls, "a round-zero failure must never reach the legacy router")
 
-		res, err := env.agent.ConfirmProposal(context.Background(), "user-a", proposals[0].ProposalID, ProposalOptionConfirm, "", "zh")
-		require.NoError(t, err)
-		assert.Equal(t, ProposalStatusConfirmed, res.Status)
-		tr, err = env.store.Trader().GetByID("trader-a-running")
-		require.NoError(t, err)
-		assert.False(t, tr.IsRunning)
-	})
-
-	t.Run("fallback to trader_management update creates proposal instead of mutating DB", func(t *testing.T) {
-		env := newProposalTestEnv(t)
-		env.agent.SetAIClient(&queuedFallbackAIClient{
-			fullErr: errors.New("transient round-0 503"),
-			plainResponses: []string{
-				`{"topic_intent":"start_new","business_action":"new_skill","target_skill":"trader_management:update","context_mode":"fresh_context","extracted_data":{"target_name":"Alpha Stopped","scan_interval_minutes":15},"confidence":0.95}`,
-				`{"route":"execute_skill","extracted_data":{"scan_interval_minutes":15}}`,
-			},
-		})
-
-		var proposals []ActionProposal
-		_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", 602, "把 Alpha Stopped 扫描间隔改成 15 分钟", func(event, data string) {
-			if event == StreamEventActionProposal {
-				var p ActionProposal
-				require.NoError(t, json.Unmarshal([]byte(data), &p))
-				proposals = append(proposals, p)
+			if tc.traderID == "" {
+				_, err = env.store.Strategy().Get("user-a", "strat-a-unused")
+				require.NoError(t, err, "strategy must remain intact")
+				return
 			}
+			tr, err := env.store.Trader().GetByID(tc.traderID)
+			require.NoError(t, err, "trader must remain intact")
+			assert.Equal(t, tc.running, tr.IsRunning, "trader run state must be untouched")
 		})
-		require.NoError(t, err)
-		require.Len(t, proposals, 1)
-		assert.Equal(t, ProposalActionTraderUpdate, proposals[0].ActionKind)
-
-		tr, err := env.store.Trader().GetByID("trader-a-stopped")
-		require.NoError(t, err)
-		assert.Equal(t, 5, tr.ScanIntervalMinutes, "scan interval must remain unchanged before confirmation")
-	})
-
-	t.Run("fallback to strategy_management update_config creates proposal instead of mutating DB", func(t *testing.T) {
-		env := newProposalTestEnv(t)
-		env.agent.SetAIClient(&queuedFallbackAIClient{
-			fullErr: errors.New("transient round-0 503"),
-			plainResponses: []string{
-				`{"topic_intent":"start_new","business_action":"new_skill","target_skill":"strategy_management:update_config","context_mode":"fresh_context","extracted_data":{"target_name":"Alpha Trend","config_patch":{"risk_control":{"btc_eth_max_leverage":12}}},"confidence":0.95}`,
-				`{"route":"execute_skill","extracted_data":{"config_patch":{"risk_control":{"btc_eth_max_leverage":12}}}}`,
-			},
-		})
-
-		var proposals []ActionProposal
-		_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", 603, "把策略 Alpha Trend 的 BTC 杠杆改成 12", func(event, data string) {
-			if event == StreamEventActionProposal {
-				var p ActionProposal
-				require.NoError(t, json.Unmarshal([]byte(data), &p))
-				proposals = append(proposals, p)
-			}
-		})
-		require.NoError(t, err)
-		require.Len(t, proposals, 1)
-		assert.Equal(t, ProposalActionStrategyUpdate, proposals[0].ActionKind)
-
-		strat, err := env.store.Strategy().Get("user-a", "strat-a1")
-		require.NoError(t, err)
-		cfg, err := strat.ParseConfig()
-		require.NoError(t, err)
-		assert.Equal(t, 5, cfg.RiskControl.BTCETHMaxLeverage, "strategy config must remain unchanged before confirmation")
-	})
-
-	t.Run("fallback to strategy_management delete creates proposal instead of deleting", func(t *testing.T) {
-		env := newProposalTestEnv(t)
-		env.agent.SetAIClient(&queuedFallbackAIClient{
-			fullErr: errors.New("transient round-0 503"),
-			plainResponses: []string{
-				`{"topic_intent":"start_new","business_action":"new_skill","target_skill":"strategy_management:delete","context_mode":"fresh_context","extracted_data":{"target_name":"Unused Strategy"},"confidence":0.95}`,
-				`{"route":"execute_skill","extracted_data":{}}`,
-			},
-		})
-
-		var proposals []ActionProposal
-		_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", 604, "删除 Unused Strategy", func(event, data string) {
-			if event == StreamEventActionProposal {
-				var p ActionProposal
-				require.NoError(t, json.Unmarshal([]byte(data), &p))
-				proposals = append(proposals, p)
-			}
-		})
-		require.NoError(t, err)
-		require.Len(t, proposals, 1)
-		assert.Equal(t, ProposalActionStrategyDelete, proposals[0].ActionKind)
-
-		_, err = env.store.Strategy().Get("user-a", "strat-a-unused")
-		require.NoError(t, err, "strategy must remain intact before confirmation")
-	})
-
-	t.Run("fallback to trader_management start creates proposal instead of starting trader", func(t *testing.T) {
-		env := newProposalTestEnv(t)
-		env.agent.SetAIClient(&queuedFallbackAIClient{
-			fullErr: errors.New("transient round-0 503"),
-			plainResponses: []string{
-				`{"topic_intent":"start_new","business_action":"new_skill","target_skill":"trader_management:start","context_mode":"fresh_context","extracted_data":{"target_name":"Alpha Stopped"},"confidence":0.95}`,
-				`{"route":"execute_skill","extracted_data":{}}`,
-			},
-		})
-
-		var proposals []ActionProposal
-		_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", 605, "启动 Alpha Stopped", func(event, data string) {
-			if event == StreamEventActionProposal {
-				var p ActionProposal
-				require.NoError(t, json.Unmarshal([]byte(data), &p))
-				proposals = append(proposals, p)
-			}
-		})
-		require.NoError(t, err)
-		require.Len(t, proposals, 1)
-		assert.Equal(t, ProposalActionTraderStart, proposals[0].ActionKind)
-
-		tr, err := env.store.Trader().GetByID("trader-a-stopped")
-		require.NoError(t, err)
-		assert.False(t, tr.IsRunning, "trader must remain stopped before confirmation")
-	})
-
-	t.Run("fallback to trader_management delete creates proposal instead of deleting trader", func(t *testing.T) {
-		env := newProposalTestEnv(t)
-		env.agent.SetAIClient(&queuedFallbackAIClient{
-			fullErr: errors.New("transient round-0 503"),
-			plainResponses: []string{
-				`{"topic_intent":"start_new","business_action":"new_skill","target_skill":"trader_management:delete","context_mode":"fresh_context","extracted_data":{"target_name":"Alpha Stopped"},"confidence":0.95}`,
-				`{"route":"execute_skill","extracted_data":{}}`,
-			},
-		})
-
-		var proposals []ActionProposal
-		_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", 606, "删除 Alpha Stopped", func(event, data string) {
-			if event == StreamEventActionProposal {
-				var p ActionProposal
-				require.NoError(t, json.Unmarshal([]byte(data), &p))
-				proposals = append(proposals, p)
-			}
-		})
-		require.NoError(t, err)
-		require.Len(t, proposals, 1)
-		assert.Equal(t, ProposalActionTraderDelete, proposals[0].ActionKind)
-
-		_, err = env.store.Trader().GetByID("trader-a-stopped")
-		require.NoError(t, err, "trader must remain intact before confirmation")
-	})
+	}
 }

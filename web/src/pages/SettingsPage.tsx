@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   User,
@@ -25,13 +26,21 @@ import { ModelConfigModal } from '../components/trader/ModelConfigModal'
 import type {
   Exchange,
   AIModel,
+  APIProtocol,
   ExchangeAccountState,
   ReasoningEffort,
 } from '../types'
 import { formatTokenLimit } from '../lib/tokenLimits'
 import { buildModelConfigPayload } from '../lib/modelConfigPayload'
 
-type Tab = 'account' | 'models' | 'exchanges' | 'telegram'
+const TAB_KEYS = ['account', 'models', 'exchanges', 'telegram'] as const
+type Tab = (typeof TAB_KEYS)[number]
+
+// The URL is the single source of truth so /settings?tab=models and browser
+// navigation land on the same tab; anything unknown opens Account.
+function tabFromParam(value: string | null): Tab {
+  return TAB_KEYS.find((tab) => tab === value) ?? 'account'
+}
 
 // Keep the modals inside the app shell for its typography, but outside
 // `.nofx-settings`, whose `> div` max-width would clip the fixed overlay.
@@ -53,10 +62,31 @@ function configBadge(label: string, active: boolean) {
   )
 }
 
+const PROTOCOL_BADGE_KEYS: Record<APIProtocol, string> = {
+  openai_responses: 'settings.modelProtocolBadgeResponses',
+  openai_chat_completions: 'settings.modelProtocolBadgeChatCompletions',
+  anthropic_messages: 'settings.modelProtocolBadgeMessages',
+}
+
+// Same verdict as NOFXi: an absent usable flag is not usable, so an enabled
+// row never reads as available on its own.
+function missingCredentials(model: AIModel): boolean {
+  return model.enabled && model.usable !== true
+}
+
 export function SettingsPage() {
   const { user } = useAuth()
   const { language } = useLanguage()
-  const [activeTab, setActiveTab] = useState<Tab>('account')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = tabFromParam(searchParams.get('tab'))
+  const selectTab = (tab: Tab) =>
+    setSearchParams(
+      (prev) => {
+        prev.set('tab', tab)
+        return prev
+      },
+      { replace: true }
+    )
 
   // Account state
   const [newPassword, setNewPassword] = useState('')
@@ -177,7 +207,8 @@ export function SettingsPage() {
     customModelName?: string,
     reasoningEffort?: ReasoningEffort,
     contextWindow?: number,
-    maxOutputTokens?: number
+    maxOutputTokens?: number,
+    apiProtocol?: APIProtocol
   ) => {
     // Kept outside the try so the capability-conflict catch can retry with force.
     let pendingRequest: ReturnType<typeof buildModelConfigPayload> | null = null
@@ -202,6 +233,7 @@ export function SettingsPage() {
                 reasoningEffort: reasoningEffort || m.reasoningEffort || 'low',
                 contextWindow: contextWindow ?? m.contextWindow,
                 maxOutputTokens: maxOutputTokens ?? m.maxOutputTokens,
+                api_protocol: apiProtocol ?? m.api_protocol,
                 enabled: true,
               }
             : m
@@ -217,6 +249,7 @@ export function SettingsPage() {
             reasoningEffort: reasoningEffort || 'low',
             contextWindow: contextWindow ?? modelToUpdate.contextWindow,
             maxOutputTokens: maxOutputTokens ?? modelToUpdate.maxOutputTokens,
+            api_protocol: apiProtocol,
             enabled: true,
           },
         ]
@@ -426,11 +459,18 @@ export function SettingsPage() {
         </h1>
 
         {/* Tabs */}
-        <div className="flex gap-1 mb-6 bg-nofx-bg-lighter border border-[rgba(25,36,52,0.14)] rounded-xl p-1">
+        <div
+          role="tablist"
+          className="flex gap-1 mb-6 bg-nofx-bg-lighter border border-[rgba(25,36,52,0.14)] rounded-xl p-1"
+        >
           {tabs.map((tab) => (
             <button
               key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.key}
+              aria-label={tab.label}
+              onClick={() => selectTab(tab.key)}
               className={`flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all
                 ${
                   activeTab === tab.key
@@ -540,6 +580,7 @@ export function SettingsPage() {
                   {configuredModels.map((model) => (
                     <button
                       key={model.id}
+                      data-testid="model-config-row"
                       onClick={() => {
                         setEditingModel(model.id)
                         setShowModelModal(true)
@@ -558,6 +599,14 @@ export function SettingsPage() {
                             <p className="text-xs text-nofx-text-muted">
                               {model.provider}
                             </p>
+                            {model.api_protocol &&
+                              configBadge(
+                                t(
+                                  PROTOCOL_BADGE_KEYS[model.api_protocol],
+                                  language
+                                ),
+                                false
+                              )}
                             {configBadge(
                               t('settings.badgeApiKey', language),
                               !!model.has_api_key
@@ -588,13 +637,21 @@ export function SettingsPage() {
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className={`text-xs px-2 py-0.5 rounded-full ${model.enabled ? 'bg-nofx-success/10 text-nofx-success' : 'bg-nofx-bg-deeper text-nofx-text-muted'}`}
+                          className={`whitespace-nowrap text-xs px-2 py-0.5 rounded-full ${
+                            missingCredentials(model)
+                              ? 'bg-nofx-gold/10 text-nofx-gold'
+                              : model.enabled
+                                ? 'bg-nofx-success/10 text-nofx-success'
+                                : 'bg-nofx-bg-deeper text-nofx-text-muted'
+                          }`}
                         >
-                          {model.enabled
-                            ? t('settings.active', language)
-                            : t('settings.inactive', language)}
+                          {missingCredentials(model)
+                            ? t('settings.modelMissingCredentials', language)
+                            : model.enabled
+                              ? t('settings.active', language)
+                              : t('settings.inactive', language)}
                         </span>
                         <Pencil
                           size={14}

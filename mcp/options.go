@@ -96,11 +96,10 @@ func WithMaxTokens(maxTokens int) ClientOption {
 	}
 }
 
-// WithReasoningEffort sets the provider's native reasoning effort. The five
-// canonical levels are low/medium/high/xhigh/max; each provider receives the
-// closest value it documents (Anthropic gets a thinking-token budget instead of
-// a reasoning_effort field). An empty or unknown value leaves the provider
-// default untouched.
+// WithReasoningEffort sets the reasoning effort. The five canonical levels are
+// low/medium/high/xhigh/max; both OpenAI protocols receive the level verbatim
+// and Anthropic maps it to a thinking-token budget. An empty or unknown value
+// leaves the provider default untouched.
 func WithReasoningEffort(effort string) ClientOption {
 	return func(c *Config) {
 		c.ReasoningEffort = NormalizeReasoningEffort(effort)
@@ -179,6 +178,15 @@ func WithModel(model string) ClientOption {
 func WithProvider(provider string) ClientOption {
 	return func(c *Config) {
 		c.Provider = provider
+	}
+}
+
+// WithAPIProtocol sets the wire protocol the client speaks. An empty value is
+// kept as-is so a stored model row without a protocol fails closed instead of
+// being repaired with the raw default.
+func WithAPIProtocol(p APIProtocol) ClientOption {
+	return func(c *Config) {
+		c.Protocol = p
 	}
 }
 

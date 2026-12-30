@@ -29,6 +29,8 @@ type WorkspaceTraderSummary struct {
 	IsRunning              bool       `json:"is_running"`
 	AIModel                string     `json:"ai_model"`
 	ExchangeID             string     `json:"exchange_id"`
+	ExchangeName           string     `json:"exchange_name"`
+	SharedAccount          bool       `json:"shared_account"`
 	StrategyID             string     `json:"strategy_id"`
 	StrategyName           string     `json:"strategy_name"`
 	TotalEquity            *float64   `json:"total_equity"`
@@ -66,6 +68,24 @@ type WorkspacePositionSummary struct {
 	Invalidation            string  `json:"invalidation,omitempty"`
 }
 
+// workspaceAccountBucket groups the traders that share one exchange account so the
+// overview counts that account's equity once. A trader without an exchange_id gets
+// a bucket of its own instead of being merged with other exchange-less traders.
+type workspaceAccountBucket struct {
+	traders     int
+	latest      *store.EquitySnapshot
+	earliest    *store.EquitySnapshot
+	baseline    float64
+	hasBaseline bool
+}
+
+func workspaceAccountKey(exchangeID, traderID string) string {
+	if exchangeID != "" {
+		return exchangeID
+	}
+	return "trader:" + traderID
+}
+
 type WorkspaceSummary struct {
 	Traders        []WorkspaceTraderSummary   `json:"traders"`
 	TotalEquity    float64                    `json:"total_equity"`
@@ -74,6 +94,11 @@ type WorkspaceSummary struct {
 	TotalPositions int                        `json:"total_positions"`
 	AlertCount     int                        `json:"alert_count"`
 	Positions      []WorkspacePositionSummary `json:"positions"`
+	// EquityAvailable is false when no account has a snapshot; the totals are then not real values.
+	EquityAvailable bool `json:"equity_available"`
+	// AccountCount counts unique exchange accounts with at least one snapshot. When no
+	// account has a snapshot it falls back to the count of unique bound accounts.
+	AccountCount int `json:"account_count"`
 }
 
 func (tm *TraderManager) SetWorkspaceRuntimeLookup(fn func(traderID string) (WorkspaceTraderRuntime, bool)) {
@@ -105,7 +130,8 @@ func (tm *TraderManager) LookupWorkspaceRuntime(traderID string) (WorkspaceTrade
 }
 
 // BuildWorkspaceSummary aggregates workspace status strictly from DB snapshots and
-// in-memory AutoTrader state, guaranteeing zero live exchange REST fan-out.
+// in-memory AutoTrader state, guaranteeing zero live exchange REST fan-out. Equity
+// and PnL totals are summed per exchange account, not per trader.
 func BuildWorkspaceSummary(st *store.Store, tm *TraderManager, userID string) (*WorkspaceSummary, error) {
 	if st == nil {
 		return nil, fmt.Errorf("store is required")
@@ -135,24 +161,77 @@ func BuildWorkspaceSummary(st *store.Store, tm *TraderManager, userID string) (*
 		}
 	}
 
-	latestEquity, err := st.Equity().GetAllTradersLatest()
+	exchanges, err := st.Exchange().List(userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user exchanges: %w", err)
+	}
+	exchangeByID := make(map[string]*store.Exchange, len(exchanges))
+	for _, ex := range exchanges {
+		if ex != nil {
+			exchangeByID[ex.ID] = ex
+		}
+	}
+
+	buckets := make(map[string]*workspaceAccountBucket, len(userTraders))
+	traderIDs := make([]string, 0, len(userTraders))
+	byCreation := make([]*store.Trader, 0, len(userTraders))
+	for _, t := range userTraders {
+		if t == nil {
+			continue
+		}
+		traderIDs = append(traderIDs, t.ID)
+		key := workspaceAccountKey(t.ExchangeID, t.ID)
+		if buckets[key] == nil {
+			buckets[key] = &workspaceAccountBucket{}
+		}
+		if t.ExchangeID != "" {
+			buckets[key].traders++
+		}
+		byCreation = append(byCreation, t)
+	}
+	// The account baseline anchors to its earliest-created trader with a positive initial balance.
+	sort.Slice(byCreation, func(i, j int) bool {
+		if !byCreation[i].CreatedAt.Equal(byCreation[j].CreatedAt) {
+			return byCreation[i].CreatedAt.Before(byCreation[j].CreatedAt)
+		}
+		return byCreation[i].ID < byCreation[j].ID
+	})
+	for _, t := range byCreation {
+		b := buckets[workspaceAccountKey(t.ExchangeID, t.ID)]
+		if !b.hasBaseline && t.InitialBalance > 0 {
+			b.baseline = t.InitialBalance
+			b.hasBaseline = true
+		}
+	}
+
+	latestEquity, err := st.Equity().GetLatestByTraderIDs(traderIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load latest equity snapshots: %w", err)
+	}
+	earliestEquity, err := st.Equity().GetEarliestByTraderIDs(traderIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load earliest equity snapshots: %w", err)
 	}
 
 	for _, t := range userTraders {
 		if t == nil {
 			continue
 		}
+		bucket := buckets[workspaceAccountKey(t.ExchangeID, t.ID)]
 
 		item := WorkspaceTraderSummary{
-			TraderID:     t.ID,
-			TraderName:   t.Name,
-			IsRunning:    t.IsRunning,
-			AIModel:      t.AIModelID,
-			ExchangeID:   t.ExchangeID,
-			StrategyID:   t.StrategyID,
-			StrategyName: strategyNames[t.StrategyID],
+			TraderID:      t.ID,
+			TraderName:    t.Name,
+			IsRunning:     t.IsRunning,
+			AIModel:       t.AIModelID,
+			ExchangeID:    t.ExchangeID,
+			SharedAccount: bucket.traders > 1,
+			StrategyID:    t.StrategyID,
+			StrategyName:  strategyNames[t.StrategyID],
+		}
+		item.ExchangeName = exchangeByID[t.ExchangeID].DisplayName(t.ExchangeID)
+		if item.ExchangeName == "" {
+			item.ExchangeName = "未知账户"
 		}
 
 		var protSnapshots map[string]types.EffectiveProtectionSnapshot
@@ -251,8 +330,16 @@ func BuildWorkspaceSummary(st *store.Store, tm *TraderManager, userID string) (*
 			item.SnapshotAvailable = true
 			item.LastUpdatedAt = &updatedAt
 
-			summary.TotalEquity += equity
-			summary.TotalPnL += pnl
+			if bucket.latest == nil || eq.Timestamp.After(bucket.latest.Timestamp) ||
+				(eq.Timestamp.Equal(bucket.latest.Timestamp) && t.ID > bucket.latest.TraderID) {
+				bucket.latest = eq
+			}
+		}
+		if eq, ok := earliestEquity[t.ID]; ok && eq != nil {
+			if bucket.earliest == nil || eq.Timestamp.Before(bucket.earliest.Timestamp) ||
+				(eq.Timestamp.Equal(bucket.earliest.Timestamp) && t.ID < bucket.earliest.TraderID) {
+				bucket.earliest = eq
+			}
 		}
 
 		if item.IsRunning {
@@ -263,6 +350,31 @@ func BuildWorkspaceSummary(st *store.Store, tm *TraderManager, userID string) (*
 		}
 
 		summary.Traders = append(summary.Traders, item)
+	}
+
+	// Sorted keys keep the floating-point sum identical across requests.
+	accountKeys := make([]string, 0, len(buckets))
+	for key := range buckets {
+		accountKeys = append(accountKeys, key)
+	}
+	sort.Strings(accountKeys)
+	for _, key := range accountKeys {
+		b := buckets[key]
+		// Both edges come from separate queries; a concurrent cleanup can leave one missing.
+		if b.latest == nil || b.earliest == nil {
+			continue
+		}
+		baseline := b.baseline
+		if !b.hasBaseline {
+			baseline = b.earliest.Balance
+		}
+		summary.EquityAvailable = true
+		summary.AccountCount++
+		summary.TotalEquity += b.latest.TotalEquity
+		summary.TotalPnL += b.latest.TotalEquity - baseline
+	}
+	if !summary.EquityAvailable {
+		summary.AccountCount = len(buckets)
 	}
 
 	sort.Slice(summary.Traders, func(i, j int) bool {

@@ -51,7 +51,7 @@ func (dsClient *DeepSeekClient) SetAPIKey(apiKey string, customURL string, custo
 		dsClient.Log.Infof("🔧 [MCP] DeepSeek API Key: %s...%s", apiKey[:4], apiKey[len(apiKey)-4:])
 	}
 	if customURL != "" {
-		dsClient.BaseURL = customURL
+		dsClient.SetBaseURL(customURL)
 		dsClient.Log.Infof("🔧 [MCP] DeepSeek using custom BaseURL: %s", customURL)
 	} else {
 		dsClient.Log.Infof("🔧 [MCP] DeepSeek using default BaseURL: %s", dsClient.BaseURL)

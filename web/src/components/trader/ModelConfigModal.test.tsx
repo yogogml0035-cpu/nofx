@@ -1,8 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { ModelConfigModal } from './ModelConfigModal'
 import { LanguageProvider } from '../../contexts/LanguageContext'
-import type { AIModel } from '../../types'
+import type { AIModel, APIProtocol } from '../../types'
 
 const supportedModels: AIModel[] = [
   {
@@ -13,6 +19,17 @@ const supportedModels: AIModel[] = [
     contextWindow: 1_000_000,
     maxOutputTokens: 65_536,
     reasoningEffort: 'low',
+    default_api_protocol: 'openai_chat_completions',
+  },
+  {
+    id: 'claude',
+    name: 'Claude',
+    provider: 'claude',
+    enabled: false,
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    reasoningEffort: 'low',
+    default_api_protocol: 'anthropic_messages',
   },
 ]
 
@@ -27,6 +44,7 @@ function configuredModel(overrides: Partial<AIModel> = {}): AIModel {
     reasoningEffort: 'low',
     contextWindow: 1_000_000,
     maxOutputTokens: 65_536,
+    api_protocol: 'openai_chat_completions',
     ...overrides,
   }
 }
@@ -121,7 +139,8 @@ describe('ModelConfigModal capability fields', () => {
         'deepseek-chat',
         'low',
         128_000,
-        65_536
+        65_536,
+        'openai_chat_completions'
       )
     )
   })
@@ -220,7 +239,8 @@ describe('ModelConfigModal new model flow', () => {
         undefined,
         'high',
         1_000_000,
-        65_536
+        65_536,
+        undefined
       )
     )
   })
@@ -236,5 +256,157 @@ describe('ModelConfigModal new model flow', () => {
     expect(
       screen.getByPlaceholderText('Saved. Re-enter to replace.')
     ).toBeInTheDocument()
+  })
+})
+
+describe('ModelConfigModal api protocol', () => {
+  const protocolGroup = () =>
+    screen.findByRole('group', { name: 'API Protocol' })
+
+  it('echoes the stored protocol with exactly the two cross-protocol options', async () => {
+    renderModal(vi.fn(), [
+      configuredModel({ api_protocol: 'openai_responses' }),
+    ])
+
+    const options = within(await protocolGroup()).getAllByRole('button')
+    expect(options.map((option) => option.textContent)).toEqual([
+      'Responses API',
+      'Chat Completions',
+    ])
+    expect(
+      screen.getByRole('button', { name: 'Responses API' })
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Chat Completions' })
+    ).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('sends the current selector value when the protocol is switched and saved', async () => {
+    const onSave = vi.fn()
+    renderModal(onSave)
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Responses API' })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }))
+
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        'deepseek',
+        '',
+        undefined,
+        'deepseek-chat',
+        'low',
+        1_000_000,
+        65_536,
+        'openai_responses'
+      )
+    )
+  })
+
+  it('echoes the updated server protocol when reopened', async () => {
+    const onSave = vi.fn()
+    const view = renderModal(onSave)
+    await protocolGroup()
+
+    view.rerender(
+      <LanguageProvider>
+        <ModelConfigModal
+          allModels={supportedModels}
+          configuredModels={[
+            configuredModel({ api_protocol: 'openai_responses' }),
+          ]}
+          editingModelId="deepseek"
+          onSave={onSave}
+          onDelete={() => {}}
+          onClose={() => {}}
+          language="en"
+        />
+      </LanguageProvider>
+    )
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Responses API' })
+      ).toHaveAttribute('aria-pressed', 'true')
+    )
+  })
+
+  it('hides the protocol selector for Claude', async () => {
+    const onSave = vi.fn()
+    render(
+      <LanguageProvider>
+        <ModelConfigModal
+          allModels={supportedModels}
+          configuredModels={[
+            configuredModel({
+              id: 'claude',
+              name: 'Claude AI',
+              provider: 'claude',
+              api_protocol: 'anthropic_messages',
+            }),
+          ]}
+          editingModelId="claude"
+          onSave={onSave}
+          onDelete={() => {}}
+          onClose={() => {}}
+          language="en"
+        />
+      </LanguageProvider>
+    )
+
+    await screen.findByDisplayValue('deepseek-chat')
+    expect(
+      screen.queryByRole('group', { name: 'API Protocol' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Responses API')).not.toBeInTheDocument()
+    expect(screen.queryByText('Chat Completions')).not.toBeInTheDocument()
+  })
+
+  it.each<[string, APIProtocol | undefined]>([
+    ['keeps the provider default', undefined],
+    ['sends the picked protocol', 'openai_responses'],
+  ])('opens a new model on the provider default and %s', async (_, sent) => {
+    const onSave = vi.fn()
+    render(
+      <LanguageProvider>
+        <ModelConfigModal
+          allModels={supportedModels}
+          configuredModels={[]}
+          editingModelId={null}
+          onSave={onSave}
+          onDelete={() => {}}
+          onClose={() => {}}
+          language="en"
+        />
+      </LanguageProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /deepseek/i }))
+    expect(
+      within(await protocolGroup()).getByRole('button', {
+        name: 'Chat Completions',
+      })
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.change(screen.getByPlaceholderText('Enter API Key'), {
+      target: { value: 'sk-test' },
+    })
+    if (sent) {
+      fireEvent.click(screen.getByRole('button', { name: 'Responses API' }))
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }))
+
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        'deepseek',
+        'sk-test',
+        undefined,
+        undefined,
+        'low',
+        1_000_000,
+        65_536,
+        sent
+      )
+    )
   })
 })

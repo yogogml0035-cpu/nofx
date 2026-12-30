@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"nofx/kernel"
 	"nofx/logger"
+	"nofx/mcp"
 	"nofx/store"
 	"nofx/trader"
 	"strings"
@@ -253,7 +254,7 @@ func (tm *TraderManager) ReloadTradersUsingModels(st *store.Store, userID string
 	fallback := make(map[string]struct{})
 	needsLoad := false
 	for _, modelID := range modelIDs {
-		model, err := st.AIModel().Get(userID, modelID)
+		model, err := st.AIModel().GetOwned(userID, modelID)
 		traders, listErr := st.Trader().ListByAIModelID(userID, modelID)
 		if listErr != nil {
 			return fmt.Errorf("failed to list traders for model %s: %w", modelID, listErr)
@@ -545,25 +546,26 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 
 	// Build AutoTraderConfig (strategy config passed for the StrategyEngine)
 	traderConfig := trader.AutoTraderConfig{
-		ID:                traderCfg.ID,
-		Name:              traderCfg.Name,
-		AIModel:           aiModelCfg.Provider,
-		Exchange:          exchangeCfg.ExchangeType, // Exchange type: binance/bybit/okx/etc
-		ExchangeID:        exchangeCfg.ID,           // Exchange account UUID (for multi-account)
-		BinanceAPIKey:     "",
-		BinanceSecretKey:  "",
-		UseQwen:           aiModelCfg.Provider == "qwen",
-		DeepSeekKey:       "",
-		QwenKey:           "",
-		CustomAPIURL:      aiModelCfg.CustomAPIURL,
-		CustomModelName:   aiModelCfg.CustomModelName,
-		ReasoningEffort:   aiModelCfg.ReasoningEffort,
-		ContextWindow:     aiModelCfg.ContextWindow,
-		MaxOutputTokens:   aiModelCfg.MaxOutputTokens,
-		ScanInterval:      time.Duration(traderCfg.ScanIntervalMinutes) * time.Minute,
-		InitialBalance:    traderCfg.InitialBalance,
-		IsCrossMargin:     traderCfg.IsCrossMargin,
-		StrategyConfig:    strategyConfig,
+		ID:               traderCfg.ID,
+		Name:             traderCfg.Name,
+		AIModel:          aiModelCfg.Provider,
+		Exchange:         exchangeCfg.ExchangeType, // Exchange type: binance/bybit/okx/etc
+		ExchangeID:       exchangeCfg.ID,           // Exchange account UUID (for multi-account)
+		BinanceAPIKey:    "",
+		BinanceSecretKey: "",
+		UseQwen:          aiModelCfg.Provider == "qwen",
+		DeepSeekKey:      "",
+		QwenKey:          "",
+		CustomAPIURL:     aiModelCfg.CustomAPIURL,
+		CustomModelName:  aiModelCfg.CustomModelName,
+		APIProtocol:      mcp.APIProtocol(aiModelCfg.APIProtocol),
+		ReasoningEffort:  aiModelCfg.ReasoningEffort,
+		ContextWindow:    aiModelCfg.ContextWindow,
+		MaxOutputTokens:  aiModelCfg.MaxOutputTokens,
+		ScanInterval:     time.Duration(traderCfg.ScanIntervalMinutes) * time.Minute,
+		InitialBalance:   traderCfg.InitialBalance,
+		IsCrossMargin:    traderCfg.IsCrossMargin,
+		StrategyConfig:   strategyConfig,
 	}
 
 	logger.Infof("📊 Loading trader %s: ScanIntervalMinutes=%d (from DB), ScanInterval=%v",

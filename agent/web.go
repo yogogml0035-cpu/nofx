@@ -67,45 +67,63 @@ func (w *WebHandler) HandleHealth(rw http.ResponseWriter, r *http.Request) {
 	writeJSON(rw, 200, map[string]string{"status": "ok", "agent": "NOFXi", "time": time.Now().Format(time.RFC3339)})
 }
 
+// decodeChatRequest reads the request body. user_id and user_key in the body
+// are ignored: the turn's user always comes from the authenticated session.
+func decodeChatRequest(rw http.ResponseWriter, r *http.Request) (*ChatRequest, bool) {
+	var req ChatRequest
+	// Limit request body to 64KB to prevent abuse
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+		writeJSON(rw, 400, map[string]string{"error": "invalid request"})
+		return nil, false
+	}
+	if req.Message == "" {
+		writeJSON(rw, 400, map[string]string{"error": "message required"})
+		return nil, false
+	}
+	return &req, true
+}
+
+// rejectTurn maps PrepareTurn's model gate errors to their HTTP status and
+// code; anything else is an internal failure. A gate rejection is the user's
+// configuration, so it is logged at warn rather than error.
+func (w *WebHandler) rejectTurn(rw http.ResponseWriter, err error) {
+	if errors.Is(err, ErrModelNotConfigured) || errors.Is(err, ErrModelUnavailable) {
+		w.logger.Warn("agent turn rejected by model gate", "error", err)
+	} else {
+		w.logger.Error("agent PrepareTurn failed", "error", err)
+	}
+	status, code, message := http.StatusInternalServerError, "AGENT_TURN_FAILED", "I ran into a problem while handling that message. Please try again."
+	switch {
+	case errors.Is(err, ErrModelNotConfigured):
+		status, code, message = http.StatusUnprocessableEntity, "MODEL_NOT_CONFIGURED", "no usable AI model is configured for this account"
+	case errors.Is(err, ErrModelUnavailable):
+		status, code, message = http.StatusBadRequest, "MODEL_UNAVAILABLE", "the selected AI model is not available for this account"
+	}
+	writeJSON(rw, status, map[string]string{"error": message, "code": code})
+}
+
 // HandleChat handles POST /api/agent/chat.
 func (w *WebHandler) HandleChat(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(rw, "method not allowed", 405)
 		return
 	}
-	var req struct {
-		Message          string            `json:"message"`
-		UserID           int64             `json:"user_id"`
-		UserKey          string            `json:"user_key"`
-		Lang             string            `json:"lang"`
-		WorkspaceContext *WorkspaceContext `json:"workspace_context,omitempty"`
-	}
-	// Limit request body to 64KB to prevent abuse
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-		writeJSON(rw, 400, map[string]string{"error": "invalid request"})
+	req, ok := decodeChatRequest(rw, r)
+	if !ok {
 		return
-	}
-	if req.Message == "" {
-		writeJSON(rw, 400, map[string]string{"error": "message required"})
-		return
-	}
-	if req.UserID == 0 {
-		req.UserID = SessionUserIDFromKey(storeUserIDFromContext(r.Context()))
-	}
-	msg := req.Message
-	if req.Lang != "" {
-		msg = "[lang:" + req.Lang + "] " + msg
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 	defer cancel()
-	if req.WorkspaceContext != nil {
-		ctx = WithWorkspaceContext(ctx, req.WorkspaceContext)
+	turn, err := w.agent.PrepareTurn(ctx, storeUserIDFromContext(r.Context()), req)
+	if err != nil {
+		w.rejectTurn(rw, err)
+		return
 	}
 
-	resp, err := w.agent.HandleMessageForStoreUser(ctx, storeUserIDFromContext(r.Context()), req.UserID, msg)
+	resp, err := w.agent.ExecutePreparedTurn(ctx, turn, nil)
 	if err != nil {
-		w.logger.Error("agent HandleMessage failed", "error", err, "user_id", req.UserID)
+		w.logger.Error("agent HandleMessage failed", "error", err, "user_id", turn.UserID)
 		writeJSON(rw, 500, map[string]string{"error": "I ran into a problem while handling that message. Please try again."})
 		return
 	}
@@ -120,27 +138,19 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "method not allowed", 405)
 		return
 	}
-	var req struct {
-		Message          string            `json:"message"`
-		UserID           int64             `json:"user_id"`
-		UserKey          string            `json:"user_key"`
-		Lang             string            `json:"lang"`
-		WorkspaceContext *WorkspaceContext `json:"workspace_context,omitempty"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-		writeJSON(rw, 400, map[string]string{"error": "invalid request"})
+	req, ok := decodeChatRequest(rw, r)
+	if !ok {
 		return
 	}
-	if req.Message == "" {
-		writeJSON(rw, 400, map[string]string{"error": "message required"})
+
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	// The model gate runs before the first byte so a rejected turn is still a
+	// JSON 4xx, never a 200 text/event-stream.
+	turn, err := w.agent.PrepareTurn(ctx, storeUserIDFromContext(r.Context()), req)
+	if err != nil {
+		w.rejectTurn(rw, err)
 		return
-	}
-	if req.UserID == 0 {
-		req.UserID = SessionUserIDFromKey(storeUserIDFromContext(r.Context()))
-	}
-	msg := req.Message
-	if req.Lang != "" {
-		msg = "[lang:" + req.Lang + "] " + msg
 	}
 
 	// Set SSE headers
@@ -156,13 +166,7 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
-	defer cancel()
-	if req.WorkspaceContext != nil {
-		ctx = WithWorkspaceContext(ctx, req.WorkspaceContext)
-	}
-
-	resp, err := w.agent.HandleMessageStreamForStoreUser(ctx, storeUserIDFromContext(r.Context()), req.UserID, msg, func(event, data string) {
+	resp, err := w.agent.ExecutePreparedTurn(ctx, turn, func(event, data string) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -170,10 +174,10 @@ func (w *WebHandler) HandleChatStream(rw http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-			w.logger.Info("agent stream cancelled", "user_id", req.UserID, "error", err)
+			w.logger.Info("agent stream cancelled", "user_id", turn.UserID, "error", err)
 			return
 		}
-		w.logger.Error("agent HandleMessageStream failed", "error", err, "user_id", req.UserID)
+		w.logger.Error("agent HandleMessageStream failed", "error", err, "user_id", turn.UserID)
 		writeSSE(rw, flusher, "error", "I ran into a problem while handling that message. Please try again.")
 		return
 	}

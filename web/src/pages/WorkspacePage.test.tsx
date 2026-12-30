@@ -156,6 +156,8 @@ const sampleSummary: WorkspaceSummary = {
       is_running: false,
       ai_model: 'qwen',
       exchange_id: 'ex-1',
+      exchange_name: 'Binance',
+      shared_account: true,
       strategy_id: 'strat-2',
       strategy_name: 'MeanRev',
       total_equity: null,
@@ -176,6 +178,8 @@ const sampleSummary: WorkspaceSummary = {
       is_running: true,
       ai_model: 'deepseek',
       exchange_id: 'ex-1',
+      exchange_name: 'Binance',
+      shared_account: true,
       strategy_id: 'strat-1',
       strategy_name: 'Momentum',
       total_equity: 12450.5,
@@ -194,6 +198,8 @@ const sampleSummary: WorkspaceSummary = {
   ],
   total_equity: 12450.5,
   total_pnl: 450.5,
+  equity_available: true,
+  account_count: 1,
   running_count: 1,
   total_positions: 2,
   alert_count: 2,
@@ -480,6 +486,8 @@ describe('WorkspacePage strip, overview, and empty state', () => {
       traders: [],
       total_equity: 0,
       total_pnl: 0,
+      equity_available: false,
+      account_count: 0,
       running_count: 0,
       total_positions: 0,
       alert_count: 0,
@@ -719,6 +727,32 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     })
   })
 
+  it('refuses to send from the real copilot while the workspace has zero usable models', async () => {
+    vi.mocked(api.getModelConfigs).mockResolvedValue([
+      {
+        id: 'no-key',
+        name: 'Qwen',
+        provider: 'qwen',
+        enabled: true,
+        usable: false,
+      },
+      { id: 'legacy', name: 'Legacy', provider: 'openai', enabled: true },
+    ])
+
+    renderWorkspace()
+    const input = (await screen.findByPlaceholderText(
+      /Ask NOFXi anything/i
+    )) as HTMLTextAreaElement
+
+    fireEvent.change(input, { target: { value: 'Hello NOFXi' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(api.getModelConfigs).toHaveBeenCalled()
+    expect(api.streamAgentChat).not.toHaveBeenCalled()
+    expect(useAgentChatStore.getState().messages).toEqual([])
+    expect(input).toHaveValue('Hello NOFXi')
+  })
+
   it('exposes onRefreshScopes that revalidates targeted SWR scopes', async () => {
     let refreshFn: WorkspaceCopilotSlotProps['onRefreshScopes'] | undefined
     renderWorkspace({
@@ -891,6 +925,15 @@ describe('WorkspacePage safe start/stop controls', () => {
       onEvent({ type: 'delta', text: 'Please confirm to stop Alpha.' })
       onEvent({ type: 'done', text: 'Please confirm to stop Alpha.' })
     })
+    vi.mocked(api.getModelConfigs).mockResolvedValue([
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        provider: 'openai',
+        enabled: true,
+        usable: true,
+      },
+    ])
     vi.mocked(api.confirmAgentProposal).mockResolvedValue({
       proposal_id: 'prop_ws_1',
       status: 'confirmed',
@@ -933,6 +976,12 @@ describe('WorkspacePage safe start/stop controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     const card = await screen.findByTestId('action-proposal-card-prop_ws_1')
+    expect(api.streamAgentChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('BTCUSDT'),
+        modelId: 'openai',
+      })
+    )
     const summaryBefore = vi.mocked(api.getWorkspaceSummary).mock.calls.length
     const statusBefore = vi.mocked(api.getStatus).mock.calls.length
     const positionsBefore = vi.mocked(api.getPositions).mock.calls.length

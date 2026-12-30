@@ -16,6 +16,7 @@ import (
 
 	"nofx/auth"
 	"nofx/manager"
+	"nofx/mcp"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/types"
@@ -73,6 +74,7 @@ func newWorkspaceAPITestEnv(t *testing.T) (*Server, string, string) {
 		require.NoError(t, st.GormDB().Create(&store.AIModel{
 			ID: "model-" + u, UserID: u, Name: "Model " + u, Provider: "deepseek",
 			Enabled: true, APIKey: "sk-test", CustomModelName: "deepseek-chat",
+			APIProtocol: string(mcp.DefaultAPIProtocol("deepseek")),
 		}).Error)
 		cfg := store.GetDefaultStrategyConfig("zh")
 		cfg.CoinSource.StaticCoins = []string{"BTCUSDT"}
@@ -127,11 +129,13 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 		ID: "a-run", UserID: "user-a", Name: "Alpha Runner",
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
 		InitialBalance: 1000, ScanIntervalMinutes: 3, IsRunning: true, ShowInCompetition: false,
+		CreatedAt: now.Add(-2 * time.Hour),
 	}))
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "a-cold", UserID: "user-a", Name: "Cold Starter",
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
 		InitialBalance: 500, ScanIntervalMinutes: 3, IsRunning: false, ShowInCompetition: false,
+		CreatedAt: now.Add(-time.Hour),
 	}))
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "b-secret", UserID: "user-b", Name: "User B Trader",
@@ -211,6 +215,8 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 	var resp manager.WorkspaceSummary
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Len(t, resp.Traders, 2)
+	assert.True(t, resp.EquityAvailable)
+	assert.Equal(t, 1, resp.AccountCount, "both traders bind the same account")
 	assert.Equal(t, 1, resp.RunningCount)
 	assert.Equal(t, 1, resp.TotalPositions)
 	assert.Equal(t, 1, resp.AlertCount)
@@ -232,6 +238,99 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 	assert.Equal(t, "both_active", resp.Positions[0].ProtectionStatus)
 	assert.InDelta(t, 58500.0, resp.Positions[0].StopLoss, 1e-9)
 	assert.InDelta(t, 64000.0, resp.Positions[0].TakeProfit, 1e-9)
+}
+
+func TestWorkspaceSummary_SharedAccountDedupContractOverHTTP(t *testing.T) {
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+	forbidExchangeProbes(t)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	require.NoError(t, srv.store.GormDB().Create(&store.Exchange{
+		ID: "ex-user-a-2", UserID: "user-a", Name: "Gate user-a 2", Type: "cex",
+		ExchangeType: "gate", Enabled: true, APIKey: "k", SecretKey: "s",
+	}).Error)
+
+	for _, tr := range []*store.Trader{
+		{ID: "a-early", Name: "Early", AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
+			InitialBalance: 107.27, ScanIntervalMinutes: 3, CreatedAt: now.Add(-2 * time.Hour)},
+		{ID: "a-late", Name: "Late", AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
+			InitialBalance: 107.49, ScanIntervalMinutes: 3, CreatedAt: now.Add(-time.Hour)},
+		{ID: "a-other", Name: "Other", AIModelID: "model-user-a", ExchangeID: "ex-user-a-2", StrategyID: "strat-user-a",
+			InitialBalance: 500, ScanIntervalMinutes: 3, CreatedAt: now},
+	} {
+		tr.UserID = "user-a"
+		require.NoError(t, srv.store.Trader().Create(tr))
+	}
+	require.NoError(t, srv.store.Trader().Create(&store.Trader{
+		ID: "b-secret", UserID: "user-b", Name: "User B Trader",
+		AIModelID: "model-user-b", ExchangeID: "ex-user-b", StrategyID: "strat-user-b",
+		InitialBalance: 5000, ScanIntervalMinutes: 3, CreatedAt: now,
+	}))
+
+	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
+		TraderID: "a-early", Timestamp: now.Add(-time.Minute), TotalEquity: 107.49, Balance: 107.40,
+	}))
+	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
+		TraderID: "a-late", Timestamp: now, TotalEquity: 107.51, Balance: 107.42,
+	}))
+	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
+		TraderID: "a-other", Timestamp: now, TotalEquity: 500, Balance: 500,
+	}))
+	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
+		TraderID: "b-secret", Timestamp: now, TotalEquity: 8888, Balance: 5000,
+	}))
+
+	w := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	assert.InDelta(t, 607.51, raw["total_equity"], 1e-9, "shared account counted once")
+	assert.InDelta(t, 0.24, raw["total_pnl"], 1e-9, "anchored to the earliest trader's 107.27")
+	assert.Equal(t, float64(2), raw["account_count"])
+	assert.Equal(t, true, raw["equity_available"])
+	assert.NotContains(t, w.Body.String(), "8888")
+	assert.NotContains(t, w.Body.String(), "Gate user-b")
+
+	exchangeNames := map[string]any{}
+	shared := map[string]any{}
+	for _, item := range raw["traders"].([]any) {
+		trader := item.(map[string]any)
+		exchangeNames[trader["trader_id"].(string)] = trader["exchange_name"]
+		shared[trader["trader_id"].(string)] = trader["shared_account"]
+	}
+	assert.Equal(t, map[string]any{
+		"a-early": "Gate user-a", "a-late": "Gate user-a", "a-other": "Gate user-a 2",
+	}, exchangeNames)
+	assert.Equal(t, map[string]any{
+		"a-early": true, "a-late": true, "a-other": false,
+	}, shared)
+}
+
+func TestWorkspaceSummary_ColdStartReportsEquityUnavailable(t *testing.T) {
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+	forbidExchangeProbes(t)
+
+	require.NoError(t, srv.store.Trader().Create(&store.Trader{
+		ID: "a-cold", UserID: "user-a", Name: "Cold Starter",
+		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
+		InitialBalance: 500, ScanIntervalMinutes: 3,
+	}))
+
+	w := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary", tokenA, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	assert.Equal(t, false, raw["equity_available"])
+	assert.Equal(t, float64(0), raw["total_equity"])
+	assert.Equal(t, float64(0), raw["total_pnl"])
+	assert.Equal(t, float64(1), raw["account_count"], "falls back to the bound account count")
+
+	trader := raw["traders"].([]any)[0].(map[string]any)
+	assert.Equal(t, "Gate user-a", trader["exchange_name"])
+	assert.Equal(t, false, trader["shared_account"])
+	assert.Equal(t, false, trader["snapshot_available"])
 }
 
 func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {

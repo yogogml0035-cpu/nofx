@@ -39,6 +39,7 @@ func SanitizeModelConfigForLog(models map[string]ModelConfigUpdate) map[string]i
 			"custom_api_url":    cfg.CustomAPIURL,
 			"custom_model_name": cfg.CustomModelName,
 			"reasoning_effort":  reasoningEffort,
+			"api_protocol":      cfg.APIProtocol,
 		}
 		if cfg.ContextWindow != nil {
 			entry["context_window"] = *cfg.ContextWindow

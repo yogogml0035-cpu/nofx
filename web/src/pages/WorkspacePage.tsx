@@ -43,6 +43,7 @@ import { WorkspaceEmptyState } from '../components/workspace/WorkspaceEmptyState
 import { WorkspaceOverviewStrip } from '../components/workspace/WorkspaceOverviewStrip'
 import { WorkspaceOverviewView } from '../components/workspace/WorkspaceOverviewView'
 import { WorkspaceTraderView } from '../components/workspace/WorkspaceTraderView'
+import type { ModelsState } from '../components/workspace/useCopilotChat'
 import { usePollingSWR } from '../components/workspace/usePollingSWR'
 import {
   refreshWorkspaceScopes,
@@ -134,7 +135,11 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     }
   )
 
-  const { data: models } = useSWR<AIModel[]>(
+  const {
+    data: models,
+    error: modelsError,
+    isLoading: modelsLoading,
+  } = useSWR<AIModel[]>(
     isAuthenticated ? 'models-workspace' : null,
     api.getModelConfigs,
     {
@@ -153,6 +158,13 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     () => (models ?? []).filter((m) => m.enabled),
     [models]
   )
+  // Stale data after a failed refresh still counts as loaded; only an empty
+  // loaded list may lock the copilot.
+  const modelsState: ModelsState = models
+    ? 'loaded'
+    : modelsError && !modelsLoading
+      ? 'error'
+      : 'loading'
 
   const enabledExchanges = useMemo(
     () => filterEnabledExchanges(exchanges),
@@ -566,7 +578,15 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
               {renderCopilot ? (
                 renderCopilot(copilotProps)
               ) : (
-                <WorkspaceCopilotPanel {...copilotProps} language={language} />
+                <WorkspaceCopilotPanel
+                  {...copilotProps}
+                  language={language}
+                  models={models ?? []}
+                  modelsState={modelsState}
+                  onRetryModels={() => {
+                    void mutate('models-workspace')
+                  }}
+                />
               )}
             </aside>
           </>

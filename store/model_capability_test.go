@@ -50,8 +50,8 @@ func TestAIModelClientOptionsCarryCapability(t *testing.T) {
 	model := &AIModel{ContextWindow: 128_000, MaxOutputTokens: 16_000, ReasoningEffort: ReasoningEffortHigh}
 	capability := model.Capability()
 	options := model.ClientOptions()
-	if len(options) != 4 {
-		t.Fatalf("client options = %d, want 4 (effort + context + max output + max context)", len(options))
+	if len(options) != 5 {
+		t.Fatalf("client options = %d, want 5 (effort + context + max output + max context + protocol)", len(options))
 	}
 	// The options are opaque; assert through the resolver-facing helper that the
 	// same capability is what callers pass to every client.

@@ -42,6 +42,21 @@ type Exchange struct {
 
 func (Exchange) TableName() string { return "exchanges" }
 
+// DisplayName returns the user-facing account label: "Name（AccountName）", then
+// Name, then fallback when the exchange is nil or has neither.
+func (e *Exchange) DisplayName(fallback string) string {
+	if e == nil {
+		return fallback
+	}
+	if e.AccountName != "" {
+		return fmt.Sprintf("%s（%s）", e.Name, e.AccountName)
+	}
+	if e.Name != "" {
+		return e.Name
+	}
+	return fallback
+}
+
 // NewExchangeStore creates a new ExchangeStore
 func NewExchangeStore(db *gorm.DB) *ExchangeStore {
 	return &ExchangeStore{db: db}

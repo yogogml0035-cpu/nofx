@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import {
   AlertTriangle,
   BarChart3,
@@ -106,6 +107,36 @@ export function WorkspaceOverviewView({
     trader_name: tr.trader_name,
   }))
   const pnlPositive = summary.total_pnl >= 0
+  const equityAvailable = summary.equity_available
+  // Mirrors the backend buckets: a trader without an exchange is its own account.
+  const boundAccountCount = new Set(
+    summary.traders.map((tr) => tr.exchange_id || tr.trader_id)
+  ).size
+  const dataAccountCount = equityAvailable ? summary.account_count : 0
+  const accountSubtitle =
+    dataAccountCount < boundAccountCount
+      ? t('workspace.overviewAccountsPartial', language, {
+          accounts: dataAccountCount,
+          total: boundAccountCount,
+          traders: summary.traders.length,
+        })
+      : t('workspace.overviewAccounts', language, {
+          accounts: dataAccountCount,
+          traders: summary.traders.length,
+        })
+  const renderTotal = (value: ReactNode, toneClass: string) =>
+    equityAvailable ? (
+      <div
+        className={`mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold ${toneClass}`}
+      >
+        {value}
+        <span className="text-xs font-medium text-nofx-text-muted">USDT</span>
+      </div>
+    ) : (
+      <div className="mt-2 font-mono text-xl font-semibold text-nofx-text-muted">
+        --
+      </div>
+    )
 
   return (
     <div className="space-y-4">
@@ -124,11 +155,12 @@ export function WorkspaceOverviewView({
           <div className="text-xs font-medium text-nofx-text-muted">
             {t('totalEquity', language)}
           </div>
-          <div className="mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold text-nofx-text-main">
-            <span>{summary.total_equity.toFixed(2)}</span>
-            <span className="text-xs font-medium text-nofx-text-muted">
-              USDT
-            </span>
+          {renderTotal(
+            <span>{summary.total_equity.toFixed(2)}</span>,
+            'text-nofx-text-main'
+          )}
+          <div className="mt-1 text-xs text-nofx-text-muted">
+            {accountSubtitle}
           </div>
         </div>
 
@@ -137,18 +169,15 @@ export function WorkspaceOverviewView({
           <div className="text-xs font-medium text-nofx-text-muted">
             {t('totalPnL', language)}
           </div>
-          <div
-            className={`mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold ${
-              pnlPositive ? 'text-nofx-success' : 'text-nofx-danger'
-            }`}
-          >
+          {renderTotal(
             <span>
               {pnlPositive ? '+' : ''}
               {summary.total_pnl.toFixed(2)}
-            </span>
-            <span className="text-xs font-medium text-nofx-text-muted">
-              USDT
-            </span>
+            </span>,
+            pnlPositive ? 'text-nofx-success' : 'text-nofx-danger'
+          )}
+          <div className="mt-1 text-xs text-nofx-text-muted">
+            {accountSubtitle}
           </div>
         </div>
 
@@ -253,6 +282,9 @@ export function WorkspaceOverviewView({
                 const pnl = trader.total_pnl
                 const pnlPct = trader.total_pnl_pct
                 const hasSnapshot = trader.snapshot_available
+                const accountLine = trader.shared_account
+                  ? `${trader.exchange_name} · ${t('workspace.overviewSharedAccount', language)}`
+                  : trader.exchange_name
                 return (
                   <tr
                     key={trader.trader_id}
@@ -296,9 +328,17 @@ export function WorkspaceOverviewView({
                           size={24}
                           className="shrink-0 rounded-md"
                         />
-                        <span className="font-semibold text-nofx-text-main">
-                          {trader.trader_name}
-                        </span>
+                        <div className="min-w-0">
+                          <span className="font-semibold text-nofx-text-main">
+                            {trader.trader_name}
+                          </span>
+                          <div
+                            className="max-w-[14rem] truncate text-[11px] text-nofx-text-muted"
+                            title={accountLine}
+                          >
+                            {accountLine}
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap text-nofx-text-muted">

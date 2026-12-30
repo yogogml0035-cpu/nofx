@@ -1,6 +1,13 @@
 import React, { useState, useEffect } from 'react'
-import { Trash2, Brain, ExternalLink, Maximize2, Minimize2 } from 'lucide-react'
-import type { AIModel, ReasoningEffort } from '../../types'
+import {
+  Trash2,
+  Brain,
+  Cable,
+  ExternalLink,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react'
+import type { AIModel, APIProtocol, ReasoningEffort } from '../../types'
 import { REASONING_EFFORTS } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
@@ -15,6 +22,20 @@ const EFFORT_LABEL_KEYS: Record<ReasoningEffort, string> = {
   high: 'effortHigh',
   xhigh: 'effortXHigh',
   max: 'effortMax',
+}
+
+// Claude is fixed to anthropic_messages by the backend, so it never offers a
+// cross-protocol choice.
+const PROTOCOL_OPTIONS: { value: APIProtocol; labelKey: string }[] = [
+  { value: 'openai_responses', labelKey: 'settings.modelProtocolResponses' },
+  {
+    value: 'openai_chat_completions',
+    labelKey: 'settings.modelProtocolChatCompletions',
+  },
+]
+
+function isClaude(model: AIModel): boolean {
+  return model.provider?.trim().toLowerCase() === 'claude'
 }
 
 const FIELD_BORDER = 'border-[rgba(25,36,52,0.14)]'
@@ -34,7 +55,8 @@ interface ModelConfigModalProps {
     modelName?: string,
     reasoningEffort?: ReasoningEffort,
     contextWindow?: number,
-    maxOutputTokens?: number
+    maxOutputTokens?: number,
+    apiProtocol?: APIProtocol
   ) => void
   onDelete: (modelId: string) => void
   onClose: () => void
@@ -59,6 +81,10 @@ export function ModelConfigModal({
   const [contextWindow, setContextWindow] = useState('')
   const [maxOutputTokens, setMaxOutputTokens] = useState('')
   const [capabilityError, setCapabilityError] = useState('')
+  const [apiProtocol, setApiProtocol] = useState<APIProtocol | undefined>()
+  // A new row only sends a protocol the user actually chose; otherwise the
+  // backend applies the provider default.
+  const [apiProtocolTouched, setApiProtocolTouched] = useState(false)
 
   // Always prefer allModels (supportedModels) for provider/id lookup;
   // fall back to configuredModels for edit mode details (apiKey etc.)
@@ -89,6 +115,8 @@ export function ModelConfigModal({
         configured?.maxOutputTokens || selectedModel?.maxOutputTokens
       setContextWindow(configuredContext ? String(configuredContext) : '')
       setMaxOutputTokens(configuredMaxOutput ? String(configuredMaxOutput) : '')
+      setApiProtocol(configured?.api_protocol ?? selectedModel?.api_protocol)
+      setApiProtocolTouched(false)
     }
   }, [editingModelId, selectedModel, configuredModels])
 
@@ -104,6 +132,8 @@ export function ModelConfigModal({
     setMaxOutputTokens(
       template?.maxOutputTokens ? String(template.maxOutputTokens) : ''
     )
+    setApiProtocol(template?.api_protocol ?? template?.default_api_protocol)
+    setApiProtocolTouched(false)
     setCurrentStep(1)
   }
 
@@ -147,6 +177,10 @@ export function ModelConfigModal({
       return
     }
     setCapabilityError('')
+    const sendsProtocol =
+      !!selectedModel &&
+      !isClaude(selectedModel) &&
+      (!!editingModelId || apiProtocolTouched)
     onSave(
       selectedModelId,
       apiKey.trim(),
@@ -154,7 +188,8 @@ export function ModelConfigModal({
       modelName.trim() || undefined,
       reasoningEffort,
       parsedContext,
-      parsedMaxOutput
+      parsedMaxOutput,
+      sendsProtocol ? apiProtocol : undefined
     )
   }
 
@@ -260,6 +295,7 @@ export function ModelConfigModal({
               capabilityError={capabilityError}
               hasStoredKey={hasStoredKey}
               editingModelId={editingModelId}
+              apiProtocol={apiProtocol}
               onApiKeyChange={setApiKey}
               onBaseUrlChange={setBaseUrl}
               onModelNameChange={setModelName}
@@ -271,6 +307,10 @@ export function ModelConfigModal({
               onMaxOutputTokensChange={(value) => {
                 setMaxOutputTokens(value)
                 setCapabilityError('')
+              }}
+              onApiProtocolChange={(value) => {
+                setApiProtocol(value)
+                setApiProtocolTouched(true)
               }}
               onBack={handleBack}
               onSubmit={handleSubmit}
@@ -333,12 +373,14 @@ function StandardProviderConfigForm({
   capabilityError,
   hasStoredKey,
   editingModelId,
+  apiProtocol,
   onApiKeyChange,
   onBaseUrlChange,
   onModelNameChange,
   onReasoningEffortChange,
   onContextWindowChange,
   onMaxOutputTokensChange,
+  onApiProtocolChange,
   onBack,
   onSubmit,
   language,
@@ -353,12 +395,14 @@ function StandardProviderConfigForm({
   capabilityError: string
   hasStoredKey: boolean
   editingModelId: string | null
+  apiProtocol: APIProtocol | undefined
   onApiKeyChange: (value: string) => void
   onBaseUrlChange: (value: string) => void
   onModelNameChange: (value: string) => void
   onReasoningEffortChange: (value: ReasoningEffort) => void
   onContextWindowChange: (value: string) => void
   onMaxOutputTokensChange: (value: string) => void
+  onApiProtocolChange: (value: APIProtocol) => void
   onBack: () => void
   onSubmit: (e: React.FormEvent) => void
   language: Language
@@ -514,6 +558,40 @@ function StandardProviderConfigForm({
           {t('leaveBlankForDefaultModel', language)}
         </div>
       </div>
+
+      {/* API Protocol (Claude is fixed to Messages, so it has no choice here) */}
+      {!isClaude(selectedModel) && (
+        <div className="space-y-2">
+          <label className={labelClass}>
+            <Cable className="w-4 h-4 text-nofx-gold" />
+            {t('settings.modelApiProtocol', language)}
+          </label>
+          <div
+            className="grid grid-cols-2 gap-2"
+            role="group"
+            aria-label={t('settings.modelApiProtocol', language)}
+          >
+            {PROTOCOL_OPTIONS.map((option) => {
+              const selected = apiProtocol === option.value
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onApiProtocolChange(option.value)}
+                  className={`px-2 py-2 rounded-lg text-xs font-semibold border transition-all ${
+                    selected
+                      ? 'bg-nofx-gold/15 border-nofx-gold text-nofx-gold'
+                      : `bg-nofx-bg ${FIELD_BORDER} text-nofx-text-muted`
+                  }`}
+                >
+                  {t(option.labelKey, language)}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Context Window. Number inputs change on wheel while focused; blur on
           wheel so scrolling the modal to the save button cannot alter the value. */}

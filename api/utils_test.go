@@ -57,6 +57,7 @@ func TestSanitizeModelConfigForLog(t *testing.T) {
 			APIKey:          "sk-1234567890abcdefghijklmnopqrstuvwxyz",
 			CustomAPIURL:    "https://api.deepseek.com",
 			CustomModelName: "deepseek-chat",
+			APIProtocol:     "openai_responses",
 		},
 	}
 
@@ -82,6 +83,10 @@ func TestSanitizeModelConfigForLog(t *testing.T) {
 
 	if deepseekConfig["custom_api_url"] != "https://api.deepseek.com" {
 		t.Errorf("custom_api_url should not be masked")
+	}
+
+	if deepseekConfig["api_protocol"] != "openai_responses" {
+		t.Errorf("expected api_protocol='openai_responses', got %v", deepseekConfig["api_protocol"])
 	}
 }
 

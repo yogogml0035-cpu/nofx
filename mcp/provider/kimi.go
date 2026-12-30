@@ -55,7 +55,7 @@ func (c *KimiClient) SetAPIKey(apiKey string, customURL string, customModel stri
 		c.Log.Infof("🔧 [MCP] Kimi API Key: %s...%s", apiKey[:4], apiKey[len(apiKey)-4:])
 	}
 	if customURL != "" {
-		c.BaseURL = customURL
+		c.SetBaseURL(customURL)
 		c.Log.Infof("🔧 [MCP] Kimi using custom BaseURL: %s", customURL)
 	} else {
 		c.Log.Infof("🔧 [MCP] Kimi using default BaseURL: %s", c.BaseURL)

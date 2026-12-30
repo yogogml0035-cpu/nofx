@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 
+	"nofx/crypto"
+	"nofx/mcp"
 	"nofx/security"
 	"nofx/store"
 )
@@ -42,6 +44,7 @@ type modelConfigValidator struct {
 	customAPIURL    string
 	customModelName string
 	modelID         string
+	apiProtocol     string
 }
 
 func (v modelConfigValidator) Validate() error {
@@ -57,8 +60,24 @@ func (v modelConfigValidator) Validate() error {
 			return fmt.Errorf("invalid custom_api_url: %w", err)
 		}
 	}
-	if v.enabled && !modelConfigUsable(provider, v.modelID, strings.TrimSpace(v.apiKey), strings.TrimSpace(v.customAPIURL), strings.TrimSpace(v.customModelName)) {
-		return fmt.Errorf("cannot enable model config before a usable API key, URL, and model are configured")
+	if v.enabled {
+		candidate := store.AIModel{
+			Provider:        provider,
+			Enabled:         true,
+			APIKey:          crypto.EncryptedString(v.apiKey),
+			CustomAPIURL:    v.customAPIURL,
+			CustomModelName: v.customModelName,
+			APIProtocol:     v.apiProtocol,
+		}
+		// A create form has no stored protocol yet; it gets the provider default
+		// exactly like the row the store will create. An existing row must pass
+		// its stored value so a legacy empty protocol fails closed here too.
+		if candidate.APIProtocol == "" {
+			candidate.APIProtocol = string(mcp.DefaultAPIProtocol(provider))
+		}
+		if !candidate.Usable() {
+			return fmt.Errorf("cannot enable model config before a usable API key, URL, and model are configured")
+		}
 	}
 	if provider == "openai" && strings.TrimSpace(v.apiKey) != "" && !openAIAPIKeyPattern.MatchString(strings.TrimSpace(v.apiKey)) {
 		return fmt.Errorf("OpenAI API Key format looks invalid")
@@ -128,14 +147,14 @@ func (v traderBindingValidator) Validate() error {
 	if strings.TrimSpace(v.exchangeID) == "" {
 		return fmt.Errorf("exchange_id is required")
 	}
-	model, err := v.store.AIModel().Get(v.storeUserID, strings.TrimSpace(v.aiModelID))
+	model, err := v.store.AIModel().GetOwned(v.storeUserID, strings.TrimSpace(v.aiModelID))
 	if err != nil {
 		return fmt.Errorf("invalid ai_model_id: %w", err)
 	}
 	if !model.Enabled {
 		return fmt.Errorf("ai model is disabled")
 	}
-	if !modelConfigUsable(model.Provider, model.ID, strings.TrimSpace(string(model.APIKey)), strings.TrimSpace(model.CustomAPIURL), strings.TrimSpace(model.CustomModelName)) {
+	if !model.Usable() {
 		return fmt.Errorf("ai model config is incomplete")
 	}
 	exchange, err := v.store.Exchange().GetByID(v.storeUserID, strings.TrimSpace(v.exchangeID))
@@ -172,12 +191,14 @@ func (a *Agent) validateModelDraft(storeUserID, modelID, provider string, enable
 	if a == nil || a.store == nil {
 		return fmt.Errorf("store unavailable")
 	}
+	apiProtocol := ""
 	if strings.TrimSpace(provider) == "" && strings.TrimSpace(modelID) != "" {
-		model, err := a.store.AIModel().Get(storeUserID, strings.TrimSpace(modelID))
+		model, err := a.store.AIModel().GetOwned(storeUserID, strings.TrimSpace(modelID))
 		if err != nil {
 			return err
 		}
 		provider = model.Provider
+		apiProtocol = model.APIProtocol
 		if strings.TrimSpace(apiKey) == "" {
 			apiKey = strings.TrimSpace(string(model.APIKey))
 		}
@@ -195,6 +216,7 @@ func (a *Agent) validateModelDraft(storeUserID, modelID, provider string, enable
 		customAPIURL:    customAPIURL,
 		customModelName: customModelName,
 		modelID:         modelID,
+		apiProtocol:     apiProtocol,
 	}).Validate()
 }
 

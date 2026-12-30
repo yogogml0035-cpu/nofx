@@ -20,9 +20,32 @@ describe('workspace API client', () => {
 
   it('fetches authenticated workspace summary from /api/workspace/summary', async () => {
     const payload = {
-      traders: [],
-      total_equity: 0,
-      total_pnl: 0,
+      traders: [
+        {
+          trader_id: 'tr-1',
+          trader_name: 'Alpha',
+          is_running: false,
+          ai_model: 'deepseek',
+          exchange_id: 'ex-1',
+          exchange_name: 'Gate（sub）',
+          shared_account: true,
+          strategy_id: 's-1',
+          strategy_name: 'Momentum',
+          total_equity: 107.51,
+          total_pnl: 0.24,
+          total_pnl_pct: 0.22,
+          position_count: 0,
+          margin_used_pct: 0,
+          safe_mode: false,
+          open_blocked: false,
+          snapshot_available: true,
+          last_updated_at: null,
+        },
+      ],
+      total_equity: 107.51,
+      total_pnl: 0.24,
+      equity_available: true,
+      account_count: 1,
       running_count: 0,
       total_positions: 0,
       alert_count: 0,
@@ -39,6 +62,10 @@ describe('workspace API client', () => {
       silent: true,
     })
     expect(result).toEqual(payload)
+    expect(result.account_count).toBe(1)
+    expect(result.equity_available).toBe(true)
+    expect(result.traders[0].exchange_name).toBe('Gate（sub）')
+    expect(result.traders[0].shared_account).toBe(true)
   })
 
   it('posts batch equity history to /api/workspace/equity-history-batch', async () => {

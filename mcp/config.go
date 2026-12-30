@@ -1,14 +1,65 @@
 package mcp
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"nofx/logger"
 	"nofx/security"
 )
+
+// APIProtocol is the wire protocol a model speaks. It is persisted per model
+// row (store.AIModel.APIProtocol) and dispatched by the client; it is never
+// inferred from the provider name at runtime.
+type APIProtocol string
+
+const (
+	APIProtocolOpenAIResponses       APIProtocol = "openai_responses"
+	APIProtocolOpenAIChatCompletions APIProtocol = "openai_chat_completions"
+	APIProtocolAnthropicMessages     APIProtocol = "anthropic_messages"
+)
+
+// ValidateAPIProtocol is the single provider/protocol matrix shared by store
+// writes and the api/agent layers. Empty and unknown values are rejected;
+// anthropic_messages is exclusive to claude and claude accepts nothing else.
+func ValidateAPIProtocol(provider string, p APIProtocol) error {
+	isClaude := strings.EqualFold(strings.TrimSpace(provider), ProviderClaude)
+	switch p {
+	case "":
+		return fmt.Errorf("api_protocol is required")
+	case APIProtocolAnthropicMessages:
+		if !isClaude {
+			return fmt.Errorf("api_protocol %q is only valid for provider %q, not %q", p, ProviderClaude, provider)
+		}
+	case APIProtocolOpenAIResponses, APIProtocolOpenAIChatCompletions:
+		if isClaude {
+			return fmt.Errorf("provider %q only supports api_protocol %q, not %q", ProviderClaude, APIProtocolAnthropicMessages, p)
+		}
+	default:
+		return fmt.Errorf("unknown api_protocol %q: expected %s, %s or %s", p,
+			APIProtocolOpenAIResponses, APIProtocolOpenAIChatCompletions, APIProtocolAnthropicMessages)
+	}
+	return nil
+}
+
+// DefaultAPIProtocol resolves the protocol a row gets when none was supplied:
+// openai -> openai_responses, claude -> anthropic_messages, every other
+// provider -> openai_chat_completions. Creates and the one-shot migration
+// backfill both use it; runtime reads never do.
+func DefaultAPIProtocol(provider string) APIProtocol {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ProviderOpenAI:
+		return APIProtocolOpenAIResponses
+	case ProviderClaude:
+		return APIProtocolAnthropicMessages
+	default:
+		return APIProtocolOpenAIChatCompletions
+	}
+}
 
 // Config client configuration (centralized management of all configurations)
 type Config struct {
@@ -17,6 +68,9 @@ type Config struct {
 	APIKey   string
 	BaseURL  string
 	Model    string
+	// Protocol is the wire protocol for this client. Raw clients default to
+	// chat completions; model-backed clients carry the persisted row value.
+	Protocol APIProtocol
 
 	// Behavior configuration
 	MaxTokens int
@@ -62,6 +116,7 @@ func DefaultConfig() *Config {
 		MaxTokensRequested: maxTokens,
 		MaxTokensIsCap:     maxTokensFromEnv,
 		Temperature:        MCPClientTemperature,
+		Protocol:           APIProtocolOpenAIChatCompletions,
 		MaxRetries:         MaxRetryTimes,
 		RetryWaitBase:      2 * time.Second,
 		Timeout:            DefaultTimeout,

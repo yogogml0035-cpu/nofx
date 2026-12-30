@@ -92,16 +92,7 @@ func isSupportedTraderSymbol(symbol string) bool {
 }
 
 func exchangeDisplayName(exchange *store.Exchange) string {
-	if exchange == nil {
-		return "所选交易所账户"
-	}
-	if exchange.AccountName != "" {
-		return fmt.Sprintf("%s（%s）", exchange.Name, exchange.AccountName)
-	}
-	if exchange.Name != "" {
-		return exchange.Name
-	}
-	return "所选交易所账户"
+	return exchange.DisplayName("所选交易所账户")
 }
 
 func missingExchangeFields(exchange *store.Exchange) []string {

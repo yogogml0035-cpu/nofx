@@ -109,14 +109,17 @@ func (m *AIModel) Capability() ModelCapability {
 }
 
 // ClientOptions returns the options every AI client for this model must carry:
-// reasoning effort plus the resolved context capability. ContextWindow and
-// MaxOutputTokens let kernel.CheckPromptBudget enforce the same numbers, and
-// MaxContext makes the MCP truncation guard use the same window.
+// reasoning effort, the resolved context capability, and the persisted wire
+// protocol. ContextWindow and MaxOutputTokens let kernel.CheckPromptBudget
+// enforce the same numbers, and MaxContext makes the MCP truncation guard use
+// the same window. The protocol is passed through literally, so a row without
+// one reaches the client empty instead of being repaired with a default.
 func (m *AIModel) ClientOptions() []mcp.ClientOption {
 	if m == nil {
 		return DefaultModelClientOptions("")
 	}
-	return CapabilityClientOptions(m.ReasoningEffort, m.Capability())
+	opts := CapabilityClientOptions(m.ReasoningEffort, m.Capability())
+	return append(opts, mcp.WithAPIProtocol(mcp.APIProtocol(m.APIProtocol)))
 }
 
 // DefaultModelClientOptions returns the options for a client that is not backed

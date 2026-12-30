@@ -22,11 +22,12 @@ type RequestBuilder struct {
 // NewRequestBuilder creates request builder
 //
 // Usage example:
-//   request := NewRequestBuilder().
-//       WithSystemPrompt("You are helpful").
-//       WithUserPrompt("Hello").
-//       WithTemperature(0.8).
-//       Build()
+//
+//	request := NewRequestBuilder().
+//	    WithSystemPrompt("You are helpful").
+//	    WithUserPrompt("Hello").
+//	    WithTemperature(0.8).
+//	    Build()
 func NewRequestBuilder() *RequestBuilder {
 	return &RequestBuilder{
 		messages: make([]Message, 0),
@@ -211,7 +212,10 @@ func (b *RequestBuilder) AddFunction(name, description string, parameters map[st
 // WithToolChoice sets tool choice strategy
 // - "auto": automatically choose whether to call tools
 // - "none": don't call tools
-// - Can also specify a specific tool: `{"type": "function", "function": {"name": "my_function"}}`
+// - "required": force a tool call
+//
+// A function-specific object is not accepted: ToolChoice is a string, and the
+// openai_responses wire rejects anything other than the three values above.
 func (b *RequestBuilder) WithToolChoice(choice string) *RequestBuilder {
 	b.toolChoice = choice
 	return b
