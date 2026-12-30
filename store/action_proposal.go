@@ -254,6 +254,48 @@ func (s *ActionProposalStore) ListPending(ctx context.Context, userID, channel s
 	return rows, err
 }
 
+// ListPendingByAction returns pending rows of one action kind for the session,
+// excluding a specific object, so SQL filtering cannot be crowded out by other
+// proposal kinds. Callers should run ExpireDue first.
+func (s *ActionProposalStore) ListPendingByAction(ctx context.Context, userID, channel, actionKind string, generation int64, excludeObjectID string, limit int) ([]ActionProposal, error) {
+	if s == nil || s.db == nil {
+		return nil, ErrProposalInvalid
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	query := s.db.WithContext(ctx).
+		Where("user_id = ? AND channel = ? AND session_generation = ? AND status = ? AND action_kind = ?",
+			strings.TrimSpace(userID), strings.TrimSpace(channel), generation, ProposalStatusPending, strings.TrimSpace(actionKind))
+	if strings.TrimSpace(excludeObjectID) != "" {
+		query = query.Where("object_id <> ?", strings.TrimSpace(excludeObjectID))
+	}
+	var rows []ActionProposal
+	err := query.Order("created_at ASC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// ListRecentByGeneration returns the most recently updated proposals of the
+// exact (user, channel, generation) scope. Session generation changes isolate
+// cleared history from new turns.
+func (s *ActionProposalStore) ListRecentByGeneration(ctx context.Context, userID, channel string, generation int64, limit int) ([]ActionProposal, error) {
+	if s == nil || s.db == nil {
+		return nil, ErrProposalInvalid
+	}
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	var rows []ActionProposal
+	err := s.db.WithContext(ctx).
+		Where("user_id = ? AND channel = ? AND session_generation = ?",
+			strings.TrimSpace(userID), strings.TrimSpace(channel), generation).
+		Order("updated_at DESC, created_at DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 // ExpireDue marks overdue pending proposals expired. It never extends expiry.
 func (s *ActionProposalStore) ExpireDue(ctx context.Context, now time.Time) (int64, error) {
 	if s == nil || s.db == nil {
@@ -412,8 +454,7 @@ func (s *ActionProposalStore) Confirm(
 			if err := tx.RollbackTo("action_proposal_exec").Error; err != nil {
 				return err
 			}
-			result = ProposalResult{Stage: "failed", ProcessedAt: now.UnixMilli(), Payload: map[string]any{"error": execErr.Error()}}
-			raw, err := json.Marshal(result)
+			raw, err := marshalFailedProposalResult(result, execErr, now)
 			if err != nil {
 				return err
 			}
@@ -592,12 +633,6 @@ func (s *ActionProposalStore) FinalizeExecuting(
 	status := ProposalStatusConfirmed
 	if execErr != nil {
 		status = ProposalStatusFailed
-		result = ProposalResult{
-			OperationID: result.OperationID,
-			Stage:       "failed",
-			ProcessedAt: now.UnixMilli(),
-			Payload:     map[string]any{"error": execErr.Error()},
-		}
 	} else {
 		if result.OperationID == "" {
 			result.OperationID = "op_" + strings.TrimPrefix(pid, "prop_")
@@ -607,7 +642,15 @@ func (s *ActionProposalStore) FinalizeExecuting(
 		}
 		result.ProcessedAt = now.UnixMilli()
 	}
-	raw, err := json.Marshal(result)
+	var raw string
+	var err error
+	if execErr != nil {
+		raw, err = marshalFailedProposalResult(result, execErr, now)
+	} else {
+		var encoded []byte
+		encoded, err = json.Marshal(result)
+		raw = string(encoded)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -628,6 +671,33 @@ func (s *ActionProposalStore) FinalizeExecuting(
 		return nil, err
 	}
 	return &out, nil
+}
+
+// marshalFailedProposalResult builds the terminal failed result while keeping
+// refresh scopes. Only typed errors exposing UserSafeMessage are marked safe
+// for verbatim UI/model display; raw errors are retained for audit but masked
+// on read by the wire mapper.
+func marshalFailedProposalResult(result ProposalResult, execErr error, now time.Time) (string, error) {
+	payload := make(map[string]any, len(result.Payload)+2)
+	for key, value := range result.Payload {
+		payload[key] = value
+	}
+	var safe interface{ UserSafeMessage() string }
+	if execErr != nil && errors.As(execErr, &safe) {
+		payload["error"] = safe.UserSafeMessage()
+		payload["error_user_safe"] = true
+	} else if execErr != nil {
+		payload["error"] = execErr.Error()
+	}
+	out := ProposalResult{
+		OperationID:   result.OperationID,
+		Stage:         "failed",
+		RefreshScopes: result.RefreshScopes,
+		ProcessedAt:   now.UnixMilli(),
+		Payload:       payload,
+	}
+	raw, err := json.Marshal(out)
+	return string(raw), err
 }
 
 // InvalidateSession marks every pending proposal from an older generation as

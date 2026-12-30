@@ -11,6 +11,7 @@ import (
 	"nofx/trader/types"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -463,6 +464,35 @@ func (tm *TraderManager) isLive(traderID string) bool {
 	authority := tm.authorities[traderID]
 	tm.mu.RUnlock()
 	return authority.Valid()
+}
+
+// LiveAuthorityTraderID returns a live in-process authority holder trader ID
+// for accountKey (excluding excludeTraderID), or "" when none is live. It is a
+// read-only hint for proposal warnings; authoritative exclusivity is still
+// enforced under file lock and DB transaction by AcquireExecution.
+func (tm *TraderManager) LiveAuthorityTraderID(accountKey, excludeTraderID string) string {
+	if tm == nil || accountKey == "" {
+		return ""
+	}
+	type holderCandidate struct {
+		id        string
+		authority *store.ExecutionAuthority
+	}
+	tm.mu.RLock()
+	candidates := make([]holderCandidate, 0, len(tm.authorities))
+	for id, authority := range tm.authorities {
+		if id != excludeTraderID && authority != nil && authority.AccountKey() == accountKey {
+			candidates = append(candidates, holderCandidate{id: id, authority: authority})
+		}
+	}
+	tm.mu.RUnlock()
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].id < candidates[j].id })
+	for _, c := range candidates {
+		if c.authority.Valid() {
+			return c.id
+		}
+	}
+	return ""
 }
 
 // accountHold is this process's hold on one real account and, when a shared

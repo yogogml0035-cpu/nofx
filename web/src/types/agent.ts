@@ -69,6 +69,7 @@ export interface AgentSessionResponse {
   channel: string
   tasks: AgentTaskSummary[]
   pending_proposals?: ActionProposal[]
+  recent_proposals?: ActionProposal[]
 }
 
 export interface AgentTaskEvent {

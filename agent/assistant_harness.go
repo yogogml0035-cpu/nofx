@@ -54,6 +54,9 @@ func (a *Agent) BuildAssistantAcceptRequest(task store.AgentTask) (harness.Accep
 	if taskCtx := buildTaskStateContext(a.getTaskState(numericUserID)); taskCtx != "" {
 		messages = append(messages, mcp.NewSystemMessage(taskCtx))
 	}
+	if proposalCtx := a.buildRecentProposalsContext(task, lang); proposalCtx != "" {
+		messages = append(messages, mcp.NewSystemMessage(proposalCtx))
+	}
 	messages = append(messages, a.recentHistoryMessages(numericUserID, in.Message)...)
 	messages = append(messages, mcp.NewUserMessage(in.Message))
 
@@ -100,6 +103,87 @@ func (a *Agent) BuildAssistantAcceptRequest(task store.AgentTask) (harness.Accep
 		Budget:          budget,
 		Deadline:        task.DeadlineAt,
 	}, nil
+}
+
+// buildRecentProposalsContext injects authoritative recent proposal outcomes
+// scoped strictly to this task's (user, channel, session generation). Every
+// field is credential-redacted and rune-bounded before entering model messages
+// so it can never trigger Accept's 64-hex credential rejection or blow up size.
+func (a *Agent) buildRecentProposalsContext(task store.AgentTask, lang string) string {
+	if a == nil || a.store == nil {
+		return ""
+	}
+	channel := strings.TrimSpace(task.Channel)
+	if channel == "" {
+		channel = store.AgentTaskChannelWeb
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = a.store.ActionProposal().ExpireDue(ctx, a.ensureProposals().now())
+	rows, err := a.store.ActionProposal().ListRecentByGeneration(ctx, task.UserID, channel, task.SessionGeneration, 8)
+	if err != nil {
+		if a.log() != nil {
+			a.log().Warn("list recent proposals for assistant context failed", "error", err)
+		}
+		return ""
+	}
+	cards := make([]ActionProposal, 0, len(rows))
+	for i := range rows {
+		card, wireErr := wireProposalFromStore(&rows[i])
+		if wireErr != nil {
+			continue
+		}
+		cards = append(cards, card)
+	}
+	if len(cards) == 0 {
+		return ""
+	}
+	en := lang == "en"
+	var lines []string
+	for _, card := range cards {
+		title := strings.TrimSpace(card.Title)
+		if title == "" {
+			title = card.ActionKind
+		}
+		title = safeProposalContextText(title, 120)
+		line := fmt.Sprintf("- [%s] %s", card.Status, title)
+		switch card.Status {
+		case ProposalStatusFailed:
+			reason := safeProposalContextText(card.ErrorMessage, 240)
+			if reason != "" {
+				line += " — " + reason
+			}
+		case ProposalStatusPending:
+			if en {
+				line += " — awaiting user confirmation"
+			} else {
+				line += " — 待用户确认"
+			}
+		case ProposalStatusConfirmed:
+			if en {
+				line += " — confirmed"
+			} else {
+				line += " — 已确认执行"
+			}
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	header := "【本会话确认卡真实状态（数据库记录）】以下是当前会话最近的确认卡及其真实持久化状态，按更新时间倒序列出。回答“刚才为什么报错/确认卡执行结果如何”时优先据此作答，不要盲刷日志。同一真实账户同时只能有一名自主运行者；若因账户占用失败，说明占用关系并建议先停止占用方或明确选择保留哪一个，不要自行停止其他交易员。"
+	if en {
+		header = "[Recent action proposal results in this session (authoritative DB state)] Listed newest first. When the user asks why an earlier action errored or what happened to a confirmation card, answer from these facts first instead of guessing or repeatedly scanning logs. Only one autonomous trader may run per real exchange account; on account-busy failures explain who holds it and suggest stopping the occupant or choosing one explicitly — never stop other traders on your own."
+	}
+	return header + "\n" + strings.Join(lines, "\n")
+}
+
+func safeProposalContextText(raw string, maxRunes int) string {
+	redacted := harness.ScanCredentials(raw).Redacted
+	truncated := truncateRunes(strings.TrimSpace(redacted), maxRunes)
+	// Re-scan after truncation: slicing a >64-hex run can otherwise create a
+	// fresh 64-hex boundary token that trips Accept's credential detector.
+	return harness.ScanCredentials(truncated).Redacted
 }
 
 // ExecuteHarnessAssistantTool re-authorizes a stored Web NOFXi task and runs

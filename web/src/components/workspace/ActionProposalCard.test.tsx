@@ -167,6 +167,7 @@ describe('ActionProposalCard', () => {
     expect(card).toHaveTextContent('Failed')
     expect(card).not.toHaveTextContent('Pending confirmation')
     expect(card).toHaveTextContent('boom')
+    expect(within(card).queryAllByRole('button')).toHaveLength(0)
 
     rerender(
       <ActionProposalCard

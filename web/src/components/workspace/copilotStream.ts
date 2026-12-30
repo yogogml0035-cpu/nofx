@@ -585,7 +585,10 @@ export function applyTaskStreamStateToMessages(
       connectionState: state.connectionState,
       cancelPending: state.cancelPending,
       toolCalls: toolCalls ?? m.toolCalls,
-      proposals: state.proposals.length > 0 ? state.proposals : m.proposals,
+      proposals:
+        state.proposals.length > 0
+          ? mergeStreamProposals(state.proposals, m.proposals)
+          : m.proposals,
       accountClarifications:
         state.accountClarifications.length > 0
           ? state.accountClarifications
@@ -594,4 +597,41 @@ export function applyTaskStreamStateToMessages(
       time: timeLabel,
     }
   })
+}
+
+// mergeStreamProposals never lets a stale pending snapshot from original
+// action_proposal events overwrite a locally resolved card's terminal status
+// and outcome fields (e.g. a card that just failed confirmation).
+function mergeStreamProposals(
+  streamProposals: MessageActionProposal[],
+  existingProposals: MessageActionProposal[] | undefined
+): MessageActionProposal[] {
+  if (streamProposals.length === 0) return existingProposals ?? []
+  if (!existingProposals?.length) return streamProposals
+  const byId = new Map(existingProposals.map((p) => [p.proposal_id, p]))
+  const seen = new Set(streamProposals.map((p) => p.proposal_id))
+  const merged = streamProposals.map((p) => {
+    const existing = byId.get(p.proposal_id)
+    if (!existing) return p
+    if (p.status === 'pending') {
+      // Stream carries only the original creation snapshot. Preserve any
+      // local progress (terminal status, alreadyResolved, errorMessage or
+      // invalidation) that happened while the task kept streaming.
+      const locallyTouched =
+        existing.status !== 'pending' ||
+        Boolean(existing.alreadyResolved) ||
+        Boolean(existing.errorMessage) ||
+        Boolean(existing.invalidated)
+      return locallyTouched ? { ...p, ...existing } : p
+    }
+    // Stream carries a resolution snapshot: apply it while keeping local-only
+    // fields it does not carry (stop polling/outcome kind, etc.).
+    return { ...existing, ...p }
+  })
+  // Cards hydrated into this message that are not part of this task's event
+  // stream must not be dropped by a stream-state commit.
+  for (const existing of existingProposals) {
+    if (!seen.has(existing.proposal_id)) merged.push(existing)
+  }
+  return merged
 }

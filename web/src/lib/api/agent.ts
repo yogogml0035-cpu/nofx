@@ -220,6 +220,8 @@ export function parseActionProposal(raw: unknown): ActionProposal | null {
   if (dataReliability) proposal.data_reliability = dataReliability
   const parameterDigest = readString(raw.parameter_digest)
   if (parameterDigest) proposal.parameter_digest = parameterDigest
+  const errorMessage = readString(raw.error_message).trim()
+  if (errorMessage) proposal.error_message = errorMessage
   return proposal
 }
 
@@ -296,7 +298,11 @@ async function readAgentError(res: Response): Promise<AgentApiError> {
     `Request failed (${res.status})`
   const code = record ? readString(record.code) || undefined : undefined
   let proposal: ActionProposal | undefined
-  if (res.status === 409 && code === 'PROPOSAL_STALE' && record) {
+  if (
+    record &&
+    code !== 'PROPOSAL_ALREADY_RESOLVED' &&
+    code !== 'PROPOSAL_EXPIRED'
+  ) {
     proposal = parseActionProposal(record.proposal) ?? undefined
   }
   return new AgentApiError(message, res.status, code, proposal)
@@ -739,6 +745,11 @@ export async function getAgentSession(
   }
   if (Array.isArray(raw.pending_proposals)) {
     out.pending_proposals = raw.pending_proposals
+      .map(parseActionProposal)
+      .filter((proposal): proposal is ActionProposal => proposal !== null)
+  }
+  if (Array.isArray(raw.recent_proposals)) {
+    out.recent_proposals = raw.recent_proposals
       .map(parseActionProposal)
       .filter((proposal): proposal is ActionProposal => proposal !== null)
   }

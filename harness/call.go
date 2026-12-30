@@ -76,6 +76,10 @@ type StepRequest struct {
 	// OnEvent receives raw protocol deltas for a stream step. When set, the
 	// caller must implement EventModelCaller.
 	OnEvent mcp.StreamObserver
+	// skipModelBudget is set only by the assistant budget wrap-up step to run
+	// one tool-free final summary after round/token budget is spent. It also
+	// disables paid retries so wrap-up performs at most one upstream call.
+	skipModelBudget bool
 }
 
 // StepResult is the proven outcome of a step.

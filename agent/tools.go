@@ -2769,15 +2769,22 @@ func (a *Agent) startTraderRuntime(ctx context.Context, uid, traderID string) (*
 	}
 	authority, err := a.traderManager.AcquireExecutionIfFlat(ctx, a.store, prep.fullCfg.Trader, tr)
 	if err != nil {
+		if a.log() != nil {
+			a.log().Warn("trader start failed to acquire account execution", "trader_id", traderID, "error", err)
+		}
 		var execErr *manager.ExecutionError
-		if errors.As(err, &execErr) && execErr.Code == manager.ExecutionHandoverRequired {
-			raw, _ := json.Marshal(map[string]any{
-				"error": "account has open positions; please confirm handover in the Workspace UI before starting",
-				"code":  manager.ExecutionHandoverRequired,
-			})
+		if errors.As(err, &execErr) {
+			payload := map[string]any{
+				"error": "account execution refused",
+				"code":  execErr.Code,
+			}
+			if execErr.Occupant != nil && execErr.Occupant.TraderID != "" {
+				payload["occupant_trader_id"] = execErr.Occupant.TraderID
+			}
+			raw, _ := json.Marshal(payload)
 			return nil, string(raw)
 		}
-		return nil, marshalToolError("failed to acquire account execution: " + err.Error())
+		return nil, marshalToolError("failed to acquire account execution")
 	}
 	if err := a.store.Trader().MarkStartedAdopted(uid, traderID, tr.AdoptedStrategy()); err != nil {
 		if revokeErr := a.traderManager.RevokeAuthority(authority, traderID, "start_persist_failed"); revokeErr != nil && a.logger != nil {
