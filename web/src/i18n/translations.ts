@@ -1990,6 +1990,8 @@ export const translations = {
         recoveryConflictMultiple: 'Multiple running flags detected',
         recoveryConflictLegacy: 'Legacy flag conflict',
         recoveryConflictVersion: 'Running strategy version unverified',
+        recoveryVersionGuidance:
+          'This conflict cannot be resolved by keeping or stopping candidates here. Verify the deployed strategy version and trader audit records before restarting.',
         recoveryVersionLabel: 'Running strategy v{version}',
         recoveryDesiredLabel: 'Desired: {state}',
         recoveryKeepOption: 'Keep {name} and stop others',
@@ -4099,6 +4101,8 @@ export const translations = {
         recoveryConflictMultiple: '检测到多个运行标志冲突',
         recoveryConflictLegacy: '旧标志与停止证据冲突',
         recoveryConflictVersion: '运行策略版本待核',
+        recoveryVersionGuidance:
+          '此类版本待核冲突无法通过此处保留或停止候选解决。请在重启前先核验已部署的策略版本与交易员审计记录。',
         recoveryVersionLabel: '运行策略 v{version}',
         recoveryDesiredLabel: '意愿：{state}',
         recoveryKeepOption: '保留「{name}」并停止其余',

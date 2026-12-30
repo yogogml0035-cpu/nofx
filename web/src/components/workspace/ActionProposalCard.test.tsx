@@ -464,9 +464,9 @@ describe('ActionProposalCard', () => {
 
     const trigger = screen.getByTestId('proposal-fork-target-prop-a1')
     expect(trigger).toHaveTextContent('DupAlpha · uhta35-alpha')
-    expect(
-      screen.getByTestId('action-proposal-card-prop-a1')
-    ).toHaveTextContent('DupAlpha · uhta35-alpha')
+    const card = screen.getByTestId('action-proposal-card-prop-a1')
+    expect(card).toHaveTextContent('DupAlpha · uhta35-alpha')
+    expect(card).toHaveTextContent('DupAlpha · uhta35-beta')
 
     fireEvent.click(trigger)
     const listbox = screen.getByRole('listbox')
@@ -477,5 +477,26 @@ describe('ActionProposalCard', () => {
       within(listbox).getByText('DupAlpha · uhta35-beta')
     ).toBeInTheDocument()
     expect(within(listbox).getByText('UniqueGamma')).toBeInTheDocument()
+  })
+
+  it('shows runtime_status label when present on affected traders even when is_running is false', () => {
+    renderCard({
+      proposal: makeProposal({
+        affected_traders: [
+          {
+            trader_id: 'tr-res',
+            trader_name: 'RestrictedAlpha',
+            is_running: false,
+            desired_state: 'running',
+            runtime_status: 'restricted',
+          },
+        ],
+      }),
+    })
+
+    const card = screen.getByTestId('action-proposal-card-prop-a1')
+    expect(card).toHaveTextContent('RestrictedAlpha')
+    expect(card).toHaveTextContent('(Restricted)')
+    expect(card).not.toHaveTextContent('(STOPPED)')
   })
 })

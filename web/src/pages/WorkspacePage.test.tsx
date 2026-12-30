@@ -240,15 +240,11 @@ const sampleSummary: WorkspaceSummary = {
       complete: true,
       pending_review: false,
       gaps: [],
-      total_equity: null,
       position_count: 0,
-      margin_used_pct: null,
       safe_mode: false,
       protection_alert_level: 'warning',
       protection_alert_message: 'stale snapshot',
       open_blocked: false,
-      snapshot_available: false,
-      last_updated_at: null,
     },
     {
       trader_id: 'running-2222',
@@ -269,16 +265,12 @@ const sampleSummary: WorkspaceSummary = {
       pending_review: false,
       gaps: [],
       return: 0.0375,
-      total_equity: 12450.5,
       position_count: 2,
-      margin_used_pct: 18.5,
       safe_mode: false,
       protection_alert_level: 'critical',
       protection_alert_message: 'SL missing',
       open_blocked: true,
       open_block_reason: 'protection unreadable',
-      snapshot_available: true,
-      last_updated_at: '2026-12-24T10:00:00Z',
     },
   ],
   total_equity: 12450.5,
@@ -1729,5 +1721,43 @@ describe('WorkspacePage safe start/stop controls', () => {
         request_id: expect.stringMatching(/^req-/),
       })
     )
+  })
+
+  it('fetches recovery endpoint when recovery_attention_needed is true even if all traders are stopped', async () => {
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      recovery_attention_needed: true,
+      traders: [
+        {
+          ...sampleSummary.traders[0],
+          trader_id: 'stopped-1111',
+          is_running: false,
+          runtime_status: 'stopped',
+        },
+      ],
+    })
+    vi.mocked(api.getWorkspaceRecovery).mockResolvedValue({
+      status: 'restricted',
+      restricted_count: 0,
+      failed_count: 0,
+      conflict_count: 1,
+      pending_count: 0,
+      items: [],
+      conflicts: [
+        {
+          account_key: 'acct-ver',
+          exchange_name: 'Gate',
+          conflict_kind: 'version_unverified',
+          reason: 'strategy version missing',
+          autonomous_writes_paused: true,
+          candidates: [],
+        },
+      ],
+    })
+
+    renderWorkspace({ initialPath: '/workspace' })
+    const panel = await screen.findByTestId('workspace-recovery-panel')
+    expect(api.getWorkspaceRecovery).toHaveBeenCalledWith(true)
+    expect(panel).toHaveTextContent(/version/i)
   })
 })

@@ -60,8 +60,6 @@ export interface WorkspaceTraderSummary {
   runtime_status?: TraderRuntimeStatus
   reason?: string
   restricted_impact?: string
-  run_id?: number
-  run_strategy_id?: string
   ai_model: string
   exchange_id: string
   exchange_name: string
@@ -77,11 +75,7 @@ export interface WorkspaceTraderSummary {
   pending_review: boolean
   gaps: WorkspaceContributionGap[]
   return?: number
-  // Compatibility field consumed by non-overview callers. Overview rows
-  // display only the period net contribution above.
-  total_equity: number | null
   position_count: number
-  margin_used_pct: number | null
   safe_mode: boolean
   safe_mode_reason?: string
   protection_monitor_state?: WorkspaceProtectionMonitorState
@@ -89,8 +83,6 @@ export interface WorkspaceTraderSummary {
   protection_alert_message?: string
   open_blocked: boolean
   open_block_reason?: string
-  snapshot_available: boolean
-  last_updated_at: string | null
 }
 
 export interface WorkspacePositionSummary {
@@ -145,6 +137,7 @@ export interface WorkspaceSummary {
   manual_position_count: number
   pending_position_count: number
   alert_count: number
+  recovery_attention_needed?: boolean
   positions: WorkspacePositionSummary[]
 }
 
@@ -307,6 +300,8 @@ export interface ProposalAffectedTrader {
   trader_id: string
   trader_name: string
   is_running: boolean
+  desired_state?: TraderDesiredState
+  runtime_status?: TraderRuntimeStatus
 }
 
 export interface ProposalOption {

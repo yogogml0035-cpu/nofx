@@ -45,14 +45,10 @@ function makeTraderSummary(
     complete: true,
     pending_review: false,
     gaps: [],
-    total_equity: 1000,
     position_count: 0,
-    margin_used_pct: 0,
     safe_mode: false,
     protection_monitor_state: 'running',
     open_blocked: false,
-    snapshot_available: true,
-    last_updated_at: null,
     ...overrides,
   }
 }
@@ -133,4 +129,31 @@ describe('WorkspaceTraderView avatar status dot', () => {
       expect(dot).toHaveClass(tc.expectedClass)
     })
   }
+
+  it('renders restricted desired-running trader as non-editable and stoppable even when is_running is false', () => {
+    render(
+      <WorkspaceTraderView
+        traderId="tr-12345678"
+        traderSummary={makeTraderSummary({
+          desired_state: 'running',
+          runtime_status: 'restricted',
+          is_running: false,
+        })}
+        decisionsLimit={10}
+        onDecisionsLimitChange={vi.fn()}
+        lastUpdate=""
+        language="en"
+        isToggling={false}
+        onToggleTrader={vi.fn()}
+        onEditTrader={vi.fn()}
+        onActiveSymbolChange={vi.fn()}
+        onAskNofxi={vi.fn()}
+      />
+    )
+
+    expect(screen.getByRole('button', { name: 'View Config' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
+  })
 })

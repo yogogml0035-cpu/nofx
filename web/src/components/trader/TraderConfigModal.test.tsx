@@ -732,4 +732,19 @@ describe('TraderConfigModal – running trader', () => {
     expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull()
     expect(onSave).not.toHaveBeenCalled()
   })
+
+  it('treats a desired-running restricted trader as read-only even when is_running is false', async () => {
+    const { onSave } = await renderModal({
+      traderData: {
+        ...existingTrader,
+        is_running: false,
+        desired_state: 'running',
+        runtime_status: 'restricted',
+      },
+    })
+
+    expect(screen.getByRole('textbox')).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull()
+    expect(onSave).not.toHaveBeenCalled()
+  })
 })

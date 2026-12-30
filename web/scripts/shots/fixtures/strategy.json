@@ -2,8 +2,8 @@
   "id": "t01-strategy-0001",
   "name": "Synthetic Momentum",
   "description": "Synthetic strategy used only for screenshots.",
-  "is_active": true,
   "is_default": true,
+  "version": 1,
   "config": {
     "schema_version": 2,
     "strategy_type": "ai_trading",
@@ -14,8 +14,6 @@
       "btc_news"
     ],
     "ai_config": {
-      "strategy_type": "ai_trading",
-      "language": "en",
       "coin_source": {
         "static_coins": [
           "BTCUSDT",
@@ -58,8 +56,7 @@
         ],
         "boll_periods": [
           20
-        ],
-        "external_data_sources": []
+        ]
       },
       "custom_prompt": "Synthetic prompt used only for screenshots.",
       "risk_control": {

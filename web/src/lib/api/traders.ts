@@ -19,6 +19,8 @@ import type {
   StopContractErrorInfo,
   ClosePositionRequest,
   ClosePositionResponse,
+  TraderDesiredState,
+  TraderRuntimeStatus,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
 import { ApiError } from '../httpClient'
@@ -215,6 +217,26 @@ export function isStateChangedError(err: unknown): StateChangedInfo | null {
   return null
 }
 
+export function isTraderActive(trader?: {
+  desired_state?: TraderDesiredState
+  runtime_status?: TraderRuntimeStatus
+  is_running?: boolean
+}): boolean {
+  if (!trader) return false
+  if (
+    trader.desired_state !== undefined ||
+    trader.runtime_status !== undefined
+  ) {
+    return (
+      trader.desired_state === 'running' ||
+      trader.runtime_status === 'running' ||
+      trader.runtime_status === 'recovering' ||
+      trader.runtime_status === 'restricted'
+    )
+  }
+  return Boolean(trader.is_running)
+}
+
 export function newClientRequestId(prefix = 'req'): string {
   const random =
     typeof globalThis.crypto?.randomUUID === 'function'
@@ -261,7 +283,15 @@ export const traderApi = {
 
   async deleteTrader(traderId: string): Promise<void> {
     const result = await httpClient.delete(`${API_BASE}/traders/${traderId}`)
-    if (!result.success) throw new Error('Failed to delete trader')
+    if (!result.success) {
+      throwApiError(
+        result.message || 'Failed to delete trader',
+        result.errorKey,
+        result.errorParams,
+        result.statusCode,
+        result.details
+      )
+    }
   },
 
   async getStartContext(
@@ -376,7 +406,15 @@ export const traderApi = {
       `${API_BASE}/traders/${traderId}/close-position`,
       request
     )
-    if (!result.success) throw new Error('Failed to close position')
+    if (!result.success) {
+      throwApiError(
+        result.message || 'Failed to close position',
+        result.errorKey,
+        result.errorParams,
+        result.statusCode,
+        result.details
+      )
+    }
     return result.data!
   },
 
