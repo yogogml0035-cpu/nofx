@@ -69,8 +69,12 @@ export function BoardTable({
           {emptyText || t('dataPage.noData', language)}
         </div>
       ) : (
-        <div className={scrollable ? 'max-h-[480px] overflow-y-auto' : ''}>
-          <table className="w-full text-xs">
+        <div
+          className={
+            scrollable ? 'max-h-[480px] overflow-auto' : 'overflow-x-auto'
+          }
+        >
+          <table className="w-full nofx-panel-table text-xs">
             <thead>
               <tr>
                 {columns.map((col) => (

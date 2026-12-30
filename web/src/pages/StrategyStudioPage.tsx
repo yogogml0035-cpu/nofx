@@ -433,10 +433,7 @@ export function StrategyStudioPage() {
       } catch {
         payload = null
       }
-      if (
-        !response.ok &&
-        payload?.error_key === 'STRATEGY_VERSION_CONFLICT'
-      ) {
+      if (!response.ok && payload?.error_key === 'STRATEGY_VERSION_CONFLICT') {
         // An older page never overwrites a newer save: reload the latest
         // version and let the user review it.
         await fetchStrategies()
@@ -958,15 +955,14 @@ export function StrategyStudioPage() {
                 </section>
               )}
 
-              <MarketContextEditor
-                key={selectedStrategy.id}
-                config={editingConfig.market_reference ?? []}
-                onChange={(next) => updateConfig('market_reference', next)}
-                disabled={selectedStrategy.is_default}
-                language={language}
-              />
-
               <div className="space-y-2">
+                <MarketContextEditor
+                  key={selectedStrategy.id}
+                  config={editingConfig.market_reference ?? []}
+                  onChange={(next) => updateConfig('market_reference', next)}
+                  disabled={selectedStrategy.is_default}
+                  language={language}
+                />
                 {configSections.map(
                   ({ key, icon: Icon, iconClassName, title, content }) => (
                     <div
@@ -1011,7 +1007,6 @@ export function StrategyStudioPage() {
             </div>
           )}
         </div>
-
       </div>
     </div>
   )

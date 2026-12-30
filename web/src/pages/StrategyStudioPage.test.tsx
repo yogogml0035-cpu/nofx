@@ -174,9 +174,7 @@ function mockFetchHandlers(options?: {
   onSave?: (url: string, init?: RequestInit) => Response
   onDelete?: (url: string) => void
 }) {
-  let strategies = [
-    ...(options?.strategies ?? [builtInStrategy, userStrategy]),
-  ]
+  let strategies = [...(options?.strategies ?? [builtInStrategy, userStrategy])]
 
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -216,9 +214,7 @@ function mockFetchHandlers(options?: {
     if (url.includes('/api/strategies/') && method === 'DELETE') {
       options?.onDelete?.(url)
       const id = url.split('/api/strategies/')[1]
-      strategies = strategies.filter(
-        (s: { id?: string }) => s.id !== id
-      )
+      strategies = strategies.filter((s: { id?: string }) => s.id !== id)
       return jsonResponse({ message: 'Strategy deleted' })
     }
     if (url.endsWith('/api/my-traders') && method === 'GET') {
@@ -237,9 +233,14 @@ function renderPage() {
 }
 
 function queryDirtyIndicator() {
-  return screen.queryByText(
-    h.language === 'en' ? /●\s*Unsaved/ : /●\s*未保存/
-  )
+  return screen.queryByText(h.language === 'en' ? /●\s*Unsaved/ : /●\s*未保存/)
+}
+
+function openMarketReference(language: 'en' | 'zh' = 'en') {
+  const btn = screen.getByRole('button', {
+    name: language === 'zh' ? '市场参考' : 'Market Reference',
+  })
+  if (btn.getAttribute('aria-expanded') !== 'true') fireEvent.click(btn)
 }
 
 beforeEach(() => {
@@ -267,26 +268,71 @@ describe('StrategyStudioPage market reference', () => {
     await screen.findByText('System Built-in')
     fireEvent.click(screen.getByTitle('New Strategy'))
 
-    await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(12))
+    await screen.findByDisplayValue('New Strategy')
+    openMarketReference()
+    await waitFor(() =>
+      expect(screen.getAllByRole('checkbox')).toHaveLength(12)
+    )
     const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[]
     expect(boxes.every((box) => !box.checked)).toBe(true)
   })
 
-  it('shows the same twelve-item section for a grid strategy', async () => {
-    vi.stubGlobal(
-      'fetch',
-      mockFetchHandlers({ strategies: [gridStrategy] })
-    )
+  it('shows the same collapsible twelve-item section for a grid strategy', async () => {
+    vi.stubGlobal('fetch', mockFetchHandlers({ strategies: [gridStrategy] }))
 
     renderPage()
     await screen.findByText('Grid Strategy')
 
-    const heading = screen.getByText('Market Reference')
-    const section = heading.closest('section')
+    const header = screen.getByRole('button', { name: 'Market Reference' })
+    const section = header.parentElement
     expect(section).not.toBeNull()
-    expect(within(section as HTMLElement).getAllByRole('checkbox')).toHaveLength(
-      12
-    )
+    expect(section).toHaveClass('rounded-lg', 'overflow-hidden')
+    expect(header).toHaveAttribute('aria-expanded', 'false')
+    expect(header.firstElementChild?.querySelector('svg')).not.toBeNull()
+    expect(header.querySelectorAll('svg').length).toBe(2)
+    expect(
+      within(section as HTMLElement).queryAllByRole('checkbox')
+    ).toHaveLength(0)
+
+    fireEvent.click(header)
+    expect(header).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      within(section as HTMLElement).getAllByRole('checkbox')
+    ).toHaveLength(12)
+
+    fireEvent.click(header)
+    expect(header).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      within(section as HTMLElement).queryAllByRole('checkbox')
+    ).toHaveLength(0)
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
+  })
+
+  it('collapses and reopens market reference without dirtying config', async () => {
+    const fetchMock = mockFetchHandlers({ strategies: [userStrategy] })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage()
+    await screen.findByText('My Custom Strategy')
+    const header = screen.getByRole('button', { name: 'Market Reference' })
+    expect(header).toHaveAttribute('aria-expanded', 'false')
+
+    openMarketReference()
+    expect(screen.getAllByRole('checkbox')).toHaveLength(12)
+    fireEvent.click(header)
+    expect(header).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
+
+    openMarketReference()
+    expect(header).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getAllByRole('checkbox')).toHaveLength(12)
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
+    const writes = fetchMock.mock.calls.filter(([, init]) => {
+      const method = (init?.method || 'GET').toUpperCase()
+      return method === 'PUT' || method === 'POST'
+    })
+    expect(writes).toHaveLength(0)
   })
 
   it('marks the page dirty when a reference selection changes', async () => {
@@ -294,6 +340,7 @@ describe('StrategyStudioPage market reference', () => {
 
     renderPage()
     await screen.findByText('My Custom Strategy')
+    openMarketReference()
     fireEvent.click(screen.getByRole('checkbox', { name: 'Top Gainers' }))
 
     expect(queryDirtyIndicator()).toBeInTheDocument()
@@ -305,6 +352,7 @@ describe('StrategyStudioPage market reference', () => {
 
     renderPage()
     await screen.findByText('My Custom Strategy')
+    openMarketReference()
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
 
     expect(await screen.findByText('BTC_USDT')).toBeInTheDocument()
@@ -321,6 +369,7 @@ describe('StrategyStudioPage market reference', () => {
     vi.stubGlobal('fetch', fetchMock)
     const { rerender } = renderPage()
     await screen.findByText('My Custom Strategy')
+    openMarketReference()
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
     await screen.findByText('BTC_USDT')
 
@@ -332,6 +381,10 @@ describe('StrategyStudioPage market reference', () => {
     )
 
     expect(screen.getByText('市场参考')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '市场参考' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
     expect(screen.getByText('BTC_USDT')).toBeInTheDocument()
     expect(dataApi.getMarketReference).toHaveBeenCalledTimes(1)
     expect(queryDirtyIndicator()).not.toBeInTheDocument()
@@ -348,12 +401,15 @@ describe('StrategyStudioPage market reference', () => {
 
     renderPage()
     await screen.findByText('System Built-in')
+    openMarketReference()
     expect(screen.getByRole('checkbox', { name: 'Top Gainers' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
 
     expect(await screen.findByText('BTC_USDT')).toBeInTheDocument()
     expect(queryDirtyIndicator()).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Save$/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /^Save$/ })
+    ).not.toBeInTheDocument()
   })
 
   it('shows the failing field from STRATEGY_CONFIG_INVALID', async () => {
@@ -364,7 +420,8 @@ describe('StrategyStudioPage market reference', () => {
         onSave: () =>
           jsonResponse(
             {
-              error: 'invalid strategy config field "schema_version": must be 2',
+              error:
+                'invalid strategy config field "schema_version": must be 2',
               code: 'STRATEGY_CONFIG_INVALID',
               error_key: 'STRATEGY_CONFIG_INVALID',
               error_params: { field: 'schema_version', reason: 'must be 2' },
@@ -376,6 +433,7 @@ describe('StrategyStudioPage market reference', () => {
 
     renderPage()
     await screen.findByText('My Custom Strategy')
+    openMarketReference()
     fireEvent.click(screen.getByRole('checkbox', { name: 'Top Gainers' }))
     fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
 
@@ -385,10 +443,7 @@ describe('StrategyStudioPage market reference', () => {
   })
 
   it('uses the wide two-column layout without the preview or test column', async () => {
-    vi.stubGlobal(
-      'fetch',
-      mockFetchHandlers({ strategies: [userStrategy] })
-    )
+    vi.stubGlobal('fetch', mockFetchHandlers({ strategies: [userStrategy] }))
 
     const { container } = renderPage()
     await screen.findByText('My Custom Strategy')
@@ -398,9 +453,7 @@ describe('StrategyStudioPage market reference', () => {
     ).not.toBeInTheDocument()
     expect(screen.queryByText('Prompt Preview')).not.toBeInTheDocument()
     expect(
-      container.querySelector(
-        '[class*="lg:grid-cols-[224px_minmax(0,1fr)]"]'
-      )
+      container.querySelector('[class*="lg:grid-cols-[224px_minmax(0,1fr)]"]')
     ).not.toBeNull()
     expect(container.querySelector('[class*="xl:grid-cols-"]')).toBeNull()
   })
@@ -417,8 +470,7 @@ describe('StrategyStudioPage global is_active removal', () => {
     })
 
     expect(
-      (screen.getByDisplayValue('My Custom Strategy') as HTMLInputElement)
-        .value
+      (screen.getByDisplayValue('My Custom Strategy') as HTMLInputElement).value
     ).toBe('My Custom Strategy')
 
     expect(screen.queryByRole('button', { name: /Activate/i })).toBeNull()
