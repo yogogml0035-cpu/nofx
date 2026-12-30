@@ -77,7 +77,7 @@ export const strategyApi = {
       config?: StrategyConfig
       // The version the page loaded. A stale page is refused with
       // STRATEGY_VERSION_CONFLICT instead of overwriting a newer save.
-      expected_version?: number
+      expected_version: number
     }
   ): Promise<StrategyUpdateResult> {
     const result = await httpClient.put<StrategyUpdateResult>(

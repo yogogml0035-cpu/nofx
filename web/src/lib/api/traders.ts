@@ -228,10 +228,7 @@ export function isTraderActive(trader?: {
     trader.runtime_status !== undefined
   ) {
     return (
-      trader.desired_state === 'running' ||
-      trader.runtime_status === 'running' ||
-      trader.runtime_status === 'recovering' ||
-      trader.runtime_status === 'restricted'
+      trader.desired_state === 'running' || trader.runtime_status === 'running'
     )
   }
   return Boolean(trader.is_running)

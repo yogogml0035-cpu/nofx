@@ -116,6 +116,7 @@ describe('strategy API client', () => {
     await expect(
       strategyApi.updateStrategy('strategy-1', {
         config: { schema_version: 1 } as any,
+        expected_version: 1,
       })
     ).rejects.toMatchObject({
       errorKey: 'STRATEGY_CONFIG_INVALID',

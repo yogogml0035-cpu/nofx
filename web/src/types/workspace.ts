@@ -281,6 +281,7 @@ export interface WorkspaceCopilotSlotProps {
 
 export type ProposalStatus =
   | 'pending'
+  | 'executing'
   | 'confirmed'
   | 'cancelled'
   | 'expired'

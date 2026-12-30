@@ -129,10 +129,10 @@ Web NOFXi 与 Telegram 通过 `POST /api/agent/tasks`、`GET /api/agent/tasks/:i
 `store/action_proposal.go` 用 `action_proposals` 表持久化每一张确认卡；`agent/proposal_store.go`、`agent/proposal_builders.go`、`agent/proposal_executor.go` 与 `agent/proposal_text.go` 负责建卡、确定性执行与文本确认：
 
 - 纳入提案门禁的动作：`manage_strategy`（`create`、`update`、`delete`）与 `manage_trader`（`create`、`update`、`start`、`stop`、`delete`）。分步授权：创建策略、创建交易员（默认停止）与启动交易员分别成卡，展示完整目标、数据可靠性、影响范围与风险，不得合并为一次确认
-- 每张卡记录真实用户、渠道、会话代、任务、对象类型/ID/版本、影响集合、参数摘要、风险、数据可靠性、字段级 `diff`、`warnings`、`options`、创建时固定的 `expires_at`（5 分钟，API 重建不延长）与状态（`pending → confirmed | cancelled | expired | failed | superseded`）
+- 每张卡记录真实用户、渠道、会话代、任务、对象类型/ID/版本、影响集合、参数摘要、风险、数据可靠性、字段级 `diff`、`warnings`、`options`、创建时固定的 `expires_at`（5 分钟，API 重建不延长）与状态（`pending → executing → confirmed | failed`，纯数据库确认可直达 `confirmed`，另含终态 `cancelled | expired | superseded`）
 - 模型调用上述工具时，后端校验权限、字段合法性、风控夹紧与 Token 上限后落库，并通过 SSE `action_proposal` 事件推送给前端，同时向模型返回 `pending_confirmation`，不提前落库或启停
 - 授权只来自确定性端点：模型自填的 `confirmed`、工具返回、新闻与历史消息均不构成授权；只有 `POST /api/agent/proposals/:id/confirm` 与确定性文本确认路径会调用 `Confirm`，确认不再请求模型
-- 确认由 `store.ActionProposalStore.Confirm` 单点裁决：锁定提案行与 `(user_id, channel)` 会话行，重验状态、期限、会话代、对象版本与影响集合，把配置写入与已处理状态放在同一事务提交，返回稳定 `operation_id`、实际阶段与 `refresh_scopes`；重复确认返回原结果（`already_processed`），确认与取消竞态只有一个结果
+- 确认由 `store.ActionProposalStore` 单点裁决：纯数据库写入走 `Confirm`，锁定提案行与 `(user_id, channel)` 会话行，重验状态、期限、会话代、对象版本与影响集合，把配置写入与已处理状态放在同一事务提交，返回稳定 `operation_id`、实际阶段与 `refresh_scopes`；涉及运行时启停副作用的动作（`trader.start` / `trader.stop`）走 `ClaimExecuting` / `FinalizeExecuting`，在同锁下原子占为 `executing` 并在事务外执行副作用后落终态 `confirmed` 或 `failed`（不回退为 `pending`）；重复确认返回原结果（`already_processed`），确认与取消竞态只有一个结果
 - 拒绝语义：他人提案 404；过期 `410 PROPOSAL_EXPIRED`；已取消或已取代 `409 PROPOSAL_ALREADY_RESOLVED`；对象版本、用户权限、运行实例或影响集合已变化 `409 PROPOSAL_STALE` 并重新展示当前卡片；清空会话推进会话代，迟到确认 409
 - 修改被多个交易员共用的策略时，后端自动给出两个分支选项：`apply_shared`（更新共用策略，影响全部绑定交易员）与 `fork_for_trader`（复制独立策略并仅切绑目标交易员，原策略与其他交易员不变）
 - 停止类提案复用停止持久化契约的非网格停止说明（`InFlightOrderStopWarning`）与结果字段，取消零撤单；交易类提案经 `TradeProposalExecutor` 类型化接缝返回稳定操作 ID
