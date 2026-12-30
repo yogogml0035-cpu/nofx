@@ -2130,6 +2130,7 @@ export const translations = {
       reference: {
         title: 'Market Reference',
         desc: 'Choose market and sentiment inputs for the strategy. Expanding only reads the detail and never changes the config.',
+        selected: 'Selected',
         item: {
           gainers: 'Top Gainers',
           losers: 'Top Losers',
@@ -4235,6 +4236,7 @@ export const translations = {
       reference: {
         title: '市场参考',
         desc: '勾选要附加到策略输入的行情与情绪资料；展开只查看，不会修改配置。',
+        selected: '已选',
         item: {
           gainers: '涨幅榜',
           losers: '跌幅榜',

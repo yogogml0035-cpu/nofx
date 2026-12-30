@@ -71,15 +71,40 @@ beforeEach(() => {
   h.language = 'en'
 })
 
-describe('MarketContextEditor', () => {
-  it('renders the twelve items in the fixed order and all unselected', () => {
-    render(<MarketContextEditor config={[]} onChange={() => {}} language="en" />)
+function expandSection(language: 'en' | 'zh' = 'en') {
+  const btn = screen.getByRole('button', {
+    name: language === 'zh' ? '市场参考' : 'Market Reference',
+  })
+  if (btn.getAttribute('aria-expanded') !== 'true') fireEvent.click(btn)
+}
 
+describe('MarketContextEditor', () => {
+  it('collapses the whole section by default and expands or collapses it on demand', () => {
+    const onChange = vi.fn()
+    render(
+      <MarketContextEditor config={[]} onChange={onChange} language="en" />
+    )
+
+    const header = screen.getByRole('button', { name: 'Market Reference' })
+    expect(header).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+
+    fireEvent.click(header)
+    expect(header).toHaveAttribute('aria-expanded', 'true')
+    expect(header.querySelectorAll('svg').length).toBe(2)
+    expect(header.firstElementChild?.querySelector('svg')).not.toBeNull()
+    expect(screen.getByText('Selected 0/12')).toBeInTheDocument()
     const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[]
     expect(boxes).toHaveLength(12)
     expect(boxes.every((box) => !box.checked)).toBe(true)
     expect(boxes.map((box) => box.getAttribute('aria-label'))).toEqual(enLabels)
     expect(MARKET_REFERENCE_KEYS).toHaveLength(12)
+
+    fireEvent.click(header)
+    expect(header).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(dataApi.getMarketReference).not.toHaveBeenCalled()
   })
 
   it('emits the selection in the fixed order when toggling', () => {
@@ -98,11 +123,13 @@ describe('MarketContextEditor', () => {
       )
     }
     render(<Harness />)
+    expandSection()
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'BTC News' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Top Gainers' }))
 
     expect(onChange).toHaveBeenLastCalledWith(['gainers', 'btc_news'])
+    expect(screen.getByText('Selected 2/12')).toBeInTheDocument()
   })
 
   it('expands an unselected item without changing the selection', async () => {
@@ -110,7 +137,10 @@ describe('MarketContextEditor', () => {
       ranking(['B_USDT', 'A_USDT'])
     )
     const onChange = vi.fn()
-    render(<MarketContextEditor config={[]} onChange={onChange} language="en" />)
+    render(
+      <MarketContextEditor config={[]} onChange={onChange} language="en" />
+    )
+    expandSection()
 
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
 
@@ -128,11 +158,12 @@ describe('MarketContextEditor', () => {
   })
 
   it('refreshes the detail without changing the selection', async () => {
-    vi.mocked(dataApi.getMarketReference).mockResolvedValue(
-      ranking(['B_USDT'])
-    )
+    vi.mocked(dataApi.getMarketReference).mockResolvedValue(ranking(['B_USDT']))
     const onChange = vi.fn()
-    render(<MarketContextEditor config={[]} onChange={onChange} language="en" />)
+    render(
+      <MarketContextEditor config={[]} onChange={onChange} language="en" />
+    )
+    expandSection()
 
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
     await screen.findByText('B_USDT')
@@ -145,11 +176,12 @@ describe('MarketContextEditor', () => {
   })
 
   it('collapses without changing the selection', async () => {
-    vi.mocked(dataApi.getMarketReference).mockResolvedValue(
-      ranking(['B_USDT'])
-    )
+    vi.mocked(dataApi.getMarketReference).mockResolvedValue(ranking(['B_USDT']))
     const onChange = vi.fn()
-    render(<MarketContextEditor config={[]} onChange={onChange} language="en" />)
+    render(
+      <MarketContextEditor config={[]} onChange={onChange} language="en" />
+    )
+    expandSection()
 
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
     await screen.findByText('B_USDT')
@@ -162,13 +194,12 @@ describe('MarketContextEditor', () => {
   })
 
   it('does not refetch or change selection when the language changes', async () => {
-    vi.mocked(dataApi.getMarketReference).mockResolvedValue(
-      ranking(['B_USDT'])
-    )
+    vi.mocked(dataApi.getMarketReference).mockResolvedValue(ranking(['B_USDT']))
     const onChange = vi.fn()
     const { rerender } = render(
       <MarketContextEditor config={[]} onChange={onChange} language="en" />
     )
+    expandSection()
 
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
     await screen.findByText('B_USDT')
@@ -199,7 +230,10 @@ describe('MarketContextEditor', () => {
       return Promise.reject(new Error('unexpected key'))
     })
     const onChange = vi.fn()
-    render(<MarketContextEditor config={[]} onChange={onChange} language="en" />)
+    render(
+      <MarketContextEditor config={[]} onChange={onChange} language="en" />
+    )
+    expandSection()
 
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
     fireEvent.click(screen.getByRole('button', { name: /BTC News/ }))
@@ -233,9 +267,7 @@ describe('MarketContextEditor', () => {
   })
 
   it('lets a read-only template expand but not toggle', async () => {
-    vi.mocked(dataApi.getMarketReference).mockResolvedValue(
-      ranking(['B_USDT'])
-    )
+    vi.mocked(dataApi.getMarketReference).mockResolvedValue(ranking(['B_USDT']))
     const onChange = vi.fn()
     render(
       <MarketContextEditor
@@ -245,10 +277,9 @@ describe('MarketContextEditor', () => {
         disabled
       />
     )
+    expandSection()
 
-    expect(
-      screen.getByRole('checkbox', { name: 'Top Gainers' })
-    ).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Top Gainers' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
 
     expect(await screen.findByText('B_USDT')).toBeInTheDocument()
@@ -298,7 +329,10 @@ describe('MarketContextEditor', () => {
       },
     }
     vi.mocked(dataApi.getMarketReference).mockResolvedValue(social)
-    render(<MarketContextEditor config={[]} onChange={() => {}} language="en" />)
+    render(
+      <MarketContextEditor config={[]} onChange={() => {}} language="en" />
+    )
+    expandSection()
 
     fireEvent.click(screen.getByRole('button', { name: /BTC Social/ }))
 
@@ -325,7 +359,10 @@ describe('MarketContextEditor', () => {
       },
     }
     vi.mocked(dataApi.getMarketReference).mockResolvedValue(failed)
-    render(<MarketContextEditor config={[]} onChange={() => {}} language="en" />)
+    render(
+      <MarketContextEditor config={[]} onChange={() => {}} language="en" />
+    )
+    expandSection()
 
     fireEvent.click(screen.getByRole('button', { name: /Market Overview/ }))
 
@@ -385,7 +422,10 @@ describe('MarketContextEditor', () => {
       },
     }
     vi.mocked(dataApi.getMarketReference).mockResolvedValue(overview)
-    render(<MarketContextEditor config={[]} onChange={() => {}} language="en" />)
+    render(
+      <MarketContextEditor config={[]} onChange={() => {}} language="en" />
+    )
+    expandSection()
 
     fireEvent.click(screen.getByRole('button', { name: /Market Overview/ }))
 
@@ -393,5 +433,59 @@ describe('MarketContextEditor', () => {
     expect(screen.getByText('Macro calendar')).toBeInTheDocument()
     expect(screen.getByText('Gate BTC reserve')).toBeInTheDocument()
     expect(screen.getByText('Stale')).toBeInTheDocument()
+  })
+
+  it('expands and collapses an item by clicking its row chevron', async () => {
+    vi.mocked(dataApi.getMarketReference).mockResolvedValue(ranking(['B_USDT']))
+    const onChange = vi.fn()
+    render(
+      <MarketContextEditor config={[]} onChange={onChange} language="en" />
+    )
+    expandSection()
+
+    const rowBtn = screen.getByRole('button', { name: 'Expand Top Gainers' })
+    const chevron = rowBtn.querySelector('svg')
+    expect(chevron).not.toBeNull()
+
+    fireEvent.click(chevron!)
+    expect(await screen.findByText('B_USDT')).toBeInTheDocument()
+
+    const expandedBtn = screen.getByRole('button', {
+      name: 'Collapse Top Gainers',
+    })
+    const expandedChevron = expandedBtn.querySelector('svg')
+    expect(expandedChevron).not.toBeNull()
+    fireEvent.click(expandedChevron!)
+
+    expect(screen.queryByText('B_USDT')).not.toBeInTheDocument()
+    expect(expandedBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('restores an open item on section reopen without refetching or dirtying config', async () => {
+    vi.mocked(dataApi.getMarketReference).mockResolvedValue(ranking(['B_USDT']))
+    const onChange = vi.fn()
+    render(
+      <MarketContextEditor
+        config={['gainers']}
+        onChange={onChange}
+        language="en"
+      />
+    )
+    expandSection()
+
+    fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
+    expect(await screen.findByText('B_USDT')).toBeInTheDocument()
+    expect(dataApi.getMarketReference).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Market Reference' }))
+    expect(screen.queryByText('B_USDT')).not.toBeInTheDocument()
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+
+    expandSection()
+    expect(screen.getByText('B_USDT')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Top Gainers' })).toBeChecked()
+    expect(dataApi.getMarketReference).toHaveBeenCalledTimes(1)
+    expect(onChange).not.toHaveBeenCalled()
   })
 })

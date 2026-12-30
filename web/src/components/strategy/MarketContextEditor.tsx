@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, ChevronRight, Globe2, RefreshCw } from 'lucide-react'
 import {
   dataApi,
   type ExchangeReserves,
@@ -39,13 +39,14 @@ interface MarketContextEditorProps {
   language: Language
 }
 
-// 市场参考：十二项固定顺序。勾选才写配置；展开、刷新、收起只读详情。
+// 市场参考：整段默认折叠，展开后十二项固定顺序。勾选才写配置；展开、刷新、收起只读详情。
 export function MarketContextEditor({
   config,
   onChange,
   disabled,
   language,
 }: MarketContextEditorProps) {
+  const [sectionOpen, setSectionOpen] = useState(false)
   const [expandedKey, setExpandedKey] = useState<MarketReferenceKey | null>(
     null
   )
@@ -100,93 +101,142 @@ export function MarketContextEditor({
   }
 
   return (
-    <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
-      <div className="mb-3">
-        <h3 className="text-sm font-semibold text-nofx-text">
-          {t('strategy.reference.title', language)}
-        </h3>
-        <p className="mt-1 text-xs leading-5 text-nofx-text-muted">
-          {t('strategy.reference.desc', language)}
-        </p>
-      </div>
+    <div className="overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter">
+      <button
+        type="button"
+        onClick={() => setSectionOpen((prev) => !prev)}
+        aria-expanded={sectionOpen}
+        className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-[var(--panel-bg-hover)]"
+      >
+        <div className="flex items-center gap-2">
+          <Globe2 className="h-4 w-4 text-nofx-gold" />
+          <span className="text-sm font-medium text-nofx-text">
+            {t('strategy.reference.title', language)}
+          </span>
+        </div>
+        {sectionOpen ? (
+          <ChevronDown className="h-4 w-4 text-nofx-text-muted" />
+        ) : (
+          <ChevronRight className="h-4 w-4 text-nofx-text-muted" />
+        )}
+      </button>
 
-      <div className="divide-y divide-[rgba(25,36,52,0.08)]">
-        {MARKET_REFERENCE_KEYS.map((key) => {
-          const selected = config.includes(key)
-          const expanded = expandedKey === key
-          const label = t(`strategy.reference.item.${key}`, language)
-          return (
-            <div key={key} className="py-2 first:pt-0 last:pb-0">
-              <div className="flex items-start gap-3">
-                <input
-                  type="checkbox"
-                  checked={selected}
-                  disabled={disabled}
-                  onChange={() => toggleSelected(key)}
-                  aria-label={label}
-                  className="mt-1 h-4 w-4 accent-nofx-gold"
-                />
-                <button
-                  type="button"
-                  onClick={() => toggleExpand(key)}
-                  aria-expanded={expanded}
-                  aria-label={`${expanded ? t('strategy.reference.collapse', language) : t('strategy.reference.expand', language)} ${label}`}
-                  className="min-w-0 flex-1 text-left"
-                >
-                  <span className="block text-sm font-medium text-nofx-text">
-                    {label}
-                  </span>
-                  <span className="block text-xs leading-5 text-nofx-text-muted">
-                    {t(`strategy.reference.itemDesc.${key}`, language)}
-                  </span>
-                </button>
-                <ChevronDown
-                  className={`mt-1 h-4 w-4 shrink-0 text-nofx-text-muted transition-transform ${expanded ? 'rotate-180' : ''}`}
-                />
-              </div>
-
-              {expanded && (
-                <div className="mt-3 ml-7 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3">
-                  <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px] text-nofx-text-muted">
-                    <span>
-                      {t('strategy.reference.source', language)}:{' '}
-                      {detail?.source ?? '—'}
-                    </span>
-                    <span>
-                      {t('strategy.reference.asOf', language)}:{' '}
-                      {formatAsOf(detail?.as_of, language)}
-                    </span>
-                    <StatusBadge status={detail?.status} language={language} />
-                    <button
-                      type="button"
-                      onClick={() => void load(key)}
-                      disabled={loading}
-                      className="rounded-md border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1 text-[11px] font-semibold text-nofx-text-muted transition hover:border-nofx-gold/40 hover:text-nofx-gold disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      {loading
-                        ? t('strategy.reference.loading', language)
-                        : t('strategy.reference.refresh', language)}
-                    </button>
-                  </div>
-
-                  {loading ? (
-                    <p className="py-4 text-center text-xs text-nofx-text-muted">
-                      {t('strategy.reference.loading', language)}
-                    </p>
-                  ) : error ? (
-                    <p className="py-4 text-center text-xs text-nofx-danger">
-                      {error}
-                    </p>
-                  ) : detail ? (
-                    <ReferenceDetail detail={detail} language={language} />
-                  ) : null}
-                </div>
-              )}
+      {sectionOpen && (
+        <div
+          id="market-reference-body"
+          className="border-t border-[rgba(25,36,52,0.08)] px-4 py-4"
+        >
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <p className="min-w-0 flex-1 text-xs leading-5 text-nofx-text-muted">
+                {t('strategy.reference.desc', language)}
+              </p>
+              <span className="shrink-0 rounded-full bg-nofx-gold/10 px-2.5 py-0.5 text-[11px] font-medium text-nofx-gold">
+                {t('strategy.reference.selected', language)} {config.length}/12
+              </span>
             </div>
-          )
-        })}
-      </div>
-    </section>
+
+            <div className="divide-y divide-[rgba(25,36,52,0.08)] overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter">
+              {MARKET_REFERENCE_KEYS.map((key) => {
+                const selected = config.includes(key)
+                const expanded = expandedKey === key
+                const label = t(`strategy.reference.item.${key}`, language)
+                return (
+                  <div key={key}>
+                    <div
+                      className={`flex items-center gap-3 px-3 py-2.5 transition-colors ${
+                        selected
+                          ? 'bg-nofx-gold/5'
+                          : 'hover:bg-[var(--panel-bg-hover)]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        disabled={disabled}
+                        onChange={() => toggleSelected(key)}
+                        aria-label={label}
+                        className="h-4 w-4 shrink-0 accent-nofx-gold disabled:cursor-not-allowed disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand(key)}
+                        aria-expanded={expanded}
+                        aria-label={`${expanded ? t('strategy.reference.collapse', language) : t('strategy.reference.expand', language)} ${label}`}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-sm font-medium leading-5 text-nofx-text">
+                            {label}
+                          </span>
+                          <span className="mt-0.5 block text-xs leading-5 text-nofx-text-muted">
+                            {t(`strategy.reference.itemDesc.${key}`, language)}
+                          </span>
+                        </span>
+                        <ChevronDown
+                          className={`h-4 w-4 shrink-0 text-nofx-text-muted transition-transform ${expanded ? 'rotate-180 text-nofx-gold' : ''}`}
+                        />
+                      </button>
+                    </div>
+
+                    {expanded && (
+                      <div className="min-w-0 px-3 pb-2.5 sm:ml-7">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-4 text-nofx-text-muted">
+                            <span className="break-all">
+                              {t('strategy.reference.source', language)}:{' '}
+                              {detail?.source ?? '—'}
+                            </span>
+                            <span>
+                              {t('strategy.reference.asOf', language)}:{' '}
+                              {formatAsOf(detail?.as_of, language)}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <StatusBadge
+                              status={detail?.status}
+                              language={language}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void load(key)}
+                              disabled={loading}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-2.5 py-1 text-xs font-medium text-nofx-text transition-colors hover:border-nofx-gold/40 hover:text-nofx-gold disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`}
+                              />
+                              {loading
+                                ? t('strategy.reference.loading', language)
+                                : t('strategy.reference.refresh', language)}
+                            </button>
+                          </div>
+                        </div>
+
+                        {loading ? (
+                          <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter py-8 text-center text-xs text-nofx-text-muted">
+                            {t('strategy.reference.loading', language)}
+                          </div>
+                        ) : error ? (
+                          <div className="rounded-lg border border-nofx-danger/20 bg-nofx-danger/5 py-4 text-center text-xs text-nofx-danger">
+                            {error}
+                          </div>
+                        ) : detail ? (
+                          <ReferenceDetail
+                            detail={detail}
+                            language={language}
+                          />
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -213,7 +263,6 @@ function ReferenceDetail({
           error={error}
           lastSuccessAt={lastSuccessAt}
           mode={detail.key === 'gainers' ? 'gainers' : 'losers'}
-          scrollable={false}
         />
       )
     case 'turnover':
@@ -223,7 +272,6 @@ function ReferenceDetail({
           loading={false}
           error={error}
           lastSuccessAt={lastSuccessAt}
-          scrollable={false}
         />
       )
     case 'funding_positive':
@@ -235,7 +283,6 @@ function ReferenceDetail({
           error={error}
           lastSuccessAt={lastSuccessAt}
           mode={detail.key === 'funding_positive' ? 'positive' : 'negative'}
-          scrollable={false}
         />
       )
     case 'liquidations':
@@ -318,9 +365,7 @@ function ReferenceDetail({
             language={language}
           >
             <MentionBurstSummary
-              item={
-                detail.extras?.mention_burst?.items?.[0] as MentionBurst
-              }
+              item={detail.extras?.mention_burst?.items?.[0] as MentionBurst}
               language={language}
             />
           </ExtraBlock>
@@ -330,10 +375,12 @@ function ReferenceDetail({
     case 'market_announcements':
     case 'gate_announcements':
       return (
-        <NewsList
-          heading={t(`strategy.reference.item.${detail.key}`, language)}
-          items={detail.items as NewsItem[]}
-        />
+        <div className="data-card">
+          <NewsList
+            heading={t(`strategy.reference.item.${detail.key}`, language)}
+            items={detail.items as NewsItem[]}
+          />
+        </div>
       )
     default:
       return null
@@ -384,13 +431,13 @@ function StatusBadge({
   const label = t(`strategy.reference.status.${status}`, language)
   const tone =
     status === 'ok'
-      ? 'text-nofx-success'
+      ? 'bg-nofx-success/10 text-nofx-success'
       : status === 'failed'
-        ? 'text-nofx-danger'
-        : 'text-nofx-gold'
+        ? 'bg-nofx-danger/10 text-nofx-danger'
+        : 'bg-nofx-gold/10 text-nofx-gold'
   return (
     <span
-      className={`rounded-sm bg-nofx-bg-deeper px-1.5 py-0.5 text-[10px] font-semibold ${tone}`}
+      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${tone}`}
     >
       {label}
     </span>
@@ -484,7 +531,10 @@ function HotTopicsList({
   return (
     <ul className="space-y-2">
       {items.map((topic, index) => (
-        <li key={`${topic.topic_key || topic.summary}-${index}`} className="text-xs">
+        <li
+          key={`${topic.topic_key || topic.summary}-${index}`}
+          className="text-xs"
+        >
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-nofx-text">{topic.summary}</span>
             {topic.direction && (
@@ -578,7 +628,10 @@ function asDate(iso: string | null): Date | null {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
-function formatAsOf(iso: string | null | undefined, language: Language): string {
+function formatAsOf(
+  iso: string | null | undefined,
+  language: Language
+): string {
   if (!iso) return t('strategy.reference.unknownTime', language)
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) {
