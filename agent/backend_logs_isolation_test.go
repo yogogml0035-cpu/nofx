@@ -210,3 +210,150 @@ func TestToolGetBackendLogsStructuredOwnershipAndSanitizedSummaries(t *testing.T
 		}
 	})
 }
+
+func TestToolGetBackendLogsTargetResolutionOrder(t *testing.T) {
+	st := newWorkspaceTestStore(t)
+	seedWorkspaceUsersAndResources(t, st)
+	createTrader := func(id, userID, name string) {
+		t.Helper()
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: id, UserID: userID, Name: name,
+			AIModelID: "model-a1", ExchangeID: "ex-a1", StrategyID: "strat-a1",
+			InitialBalance: 500, ScanIntervalMinutes: 5,
+		}))
+	}
+	// seedWorkspaceUsersAndResources creates trader-a1 (user-a) and trader-b1 (user-b).
+	createTrader("trader-a2", "user-a", "Second Alpha Bot")
+	createTrader("trader-solo", "user-solo", "Solo Trader")
+
+	tmpDir := t.TempDir()
+	dataDir := filepath.Join(tmpDir, "data")
+	require.NoError(t, os.MkdirAll(dataDir, 0o755))
+	logLines := []string{
+		"2026-12-30 10:00:01 [ERRO] [user_id=user-a trader_id=trader-a1] ALPHA1_OWNED_ERROR gate request failed",
+		"2026-12-30 10:00:02 [ERRO] [user_id=user-a trader_id=trader-a2] ALPHA2_OWNED_ERROR second trader failed",
+		"2026-12-30 10:00:03 [ERRO] [user_id=user-solo trader_id=trader-solo] SOLO_OWNED_ERROR solo request failed",
+		"2026-12-30 10:00:04 [ERRO] [user_id=user-b trader_id=trader-b1] USER_B_FOREIGN_ERROR secret cross-user error",
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "nofx_20261230.log"), []byte(strings.Join(logLines, "\n")+"\n"), 0o600))
+
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(tmpDir))
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	a := New(nil, st, DefaultConfig(), slog.Default())
+	type logResp struct {
+		TraderID          string   `json:"trader_id"`
+		Error             string   `json:"error"`
+		OwnershipVerified *bool    `json:"ownership_verified"`
+		Unverifiable      *bool    `json:"unverifiable"`
+		Entries           []string `json:"entries"`
+		Count             int      `json:"count"`
+	}
+	call := func(ctx context.Context, uid, args string) (string, logResp) {
+		t.Helper()
+		raw := a.handleToolCall(ctx, uid, 1, "zh", toolCall("log-order", "get_backend_logs", args))
+		require.True(t, json.Valid([]byte(raw)), raw)
+		var resp logResp
+		require.NoError(t, json.Unmarshal([]byte(raw), &resp), raw)
+		return raw, resp
+	}
+	assertRefused := func(t *testing.T, raw string, resp logResp, forbidden ...string) {
+		t.Helper()
+		require.NotNil(t, resp.Unverifiable, raw)
+		assert.True(t, *resp.Unverifiable, raw)
+		assert.NotEmpty(t, resp.Error, raw)
+		assert.Equal(t, 0, resp.Count, raw)
+		assert.Empty(t, resp.Entries, raw)
+		assert.NotContains(t, raw, "log_file")
+		for _, bad := range append([]string{
+			"ALPHA1_OWNED_ERROR", "ALPHA2_OWNED_ERROR", "SOLO_OWNED_ERROR", "USER_B_FOREIGN_ERROR",
+		}, forbidden...) {
+			assert.NotContains(t, raw, bad, "refusal must not leak other targets or echo untrusted input: %s", raw)
+		}
+	}
+	assertOwned := func(t *testing.T, raw string, resp logResp, wantTraderID, wantSummary string, forbidden ...string) {
+		t.Helper()
+		require.NotNil(t, resp.Unverifiable, raw)
+		assert.False(t, *resp.Unverifiable, raw)
+		require.NotNil(t, resp.OwnershipVerified, raw)
+		assert.True(t, *resp.OwnershipVerified, raw)
+		assert.Equal(t, wantTraderID, resp.TraderID, raw)
+		assert.Contains(t, strings.Join(resp.Entries, "\n"), wantSummary, raw)
+		assert.NotContains(t, raw, "log_file")
+		for _, bad := range forbidden {
+			assert.NotContains(t, raw, bad)
+		}
+	}
+
+	t.Run("single owned trader auto-falls back on empty args and no focus", func(t *testing.T) {
+		raw, resp := call(context.Background(), "user-solo", `{}`)
+		assertOwned(t, raw, resp, "trader-solo", "SOLO_OWNED_ERROR solo request failed",
+			"ALPHA1_OWNED_ERROR", "ALPHA2_OWNED_ERROR", "USER_B_FOREIGN_ERROR")
+	})
+
+	t.Run("trader_name only never matches by name or falls back", func(t *testing.T) {
+		t.Run("another user trader name returns unverifiable without echo", func(t *testing.T) {
+			raw, resp := call(context.Background(), "user-solo", `{"trader_name":"User B Secret Trader"}`)
+			assertRefused(t, raw, resp, "User B Secret Trader", "trader-b1", "trader-solo")
+		})
+		t.Run("own trader name on single-trader user without focus returns unverifiable", func(t *testing.T) {
+			raw, resp := call(context.Background(), "user-solo", `{"trader_name":"Solo Trader"}`)
+			assertRefused(t, raw, resp, "Solo Trader", "trader-solo")
+		})
+		t.Run("non-matching trader name never falls back to verified workspace focus", func(t *testing.T) {
+			focusCtx := ensureSanitizedWorkspaceContext(
+				WithWorkspaceContext(context.Background(), &WorkspaceContext{ViewMode: "trader", TraderID: "trader-a1"}),
+				st, "user-a",
+			)
+			raw, resp := call(focusCtx, "user-a", `{"trader_name":"No Such Trader Name"}`)
+			assertRefused(t, raw, resp, "No Such Trader Name")
+		})
+		t.Run("substring of own trader name does not match", func(t *testing.T) {
+			raw, resp := call(context.Background(), "user-solo", `{"trader_name":"Solo"}`)
+			assertRefused(t, raw, resp, "Solo")
+		})
+	})
+
+	t.Run("explicit trader_id takes precedence over mismatched trader_name", func(t *testing.T) {
+		raw, resp := call(context.Background(), "user-a", `{"trader_id":"trader-a1","trader_name":"Second Alpha Bot"}`)
+		assertOwned(t, raw, resp, "trader-a1", "ALPHA1_OWNED_ERROR gate request failed",
+			"ALPHA2_OWNED_ERROR", "Second Alpha Bot", "USER_B_FOREIGN_ERROR")
+	})
+
+	t.Run("foreign explicit trader_id never falls back to matching trader_name", func(t *testing.T) {
+		raw, resp := call(context.Background(), "user-a", `{"trader_id":"trader-b1","trader_name":"Alpha Runner"}`)
+		assertRefused(t, raw, resp, "trader-b1", "trader-a1")
+	})
+
+	t.Run("foreign or unknown context trader_id fails closed without single-trader fallback", func(t *testing.T) {
+		t.Run("foreign context trader_id on single-trader user", func(t *testing.T) {
+			foreignCtx := WithWorkspaceContext(context.Background(), &WorkspaceContext{ViewMode: "trader", TraderID: "trader-b1"})
+			raw, resp := call(foreignCtx, "user-solo", `{}`)
+			assertRefused(t, raw, resp, "trader-b1", "trader-solo")
+		})
+		t.Run("nonexistent context trader_id on single-trader user", func(t *testing.T) {
+			missingCtx := WithWorkspaceContext(context.Background(), &WorkspaceContext{ViewMode: "trader", TraderID: "trader-does-not-exist"})
+			raw, resp := call(missingCtx, "user-solo", `{}`)
+			assertRefused(t, raw, resp, "trader-does-not-exist", "trader-solo")
+		})
+	})
+
+	t.Run("multi-trader user without focus or explicit id reports multiple traders exist", func(t *testing.T) {
+		raw, resp := call(context.Background(), "user-a", `{}`)
+		assertRefused(t, raw, resp)
+		assert.Contains(t, raw, "multiple traders exist")
+		assert.Contains(t, resp.Error, "multiple traders exist")
+	})
+
+	t.Run("user with zero traders reports unverifiable with zero entries", func(t *testing.T) {
+		raw, resp := call(context.Background(), "user-without-traders", `{}`)
+		assertRefused(t, raw, resp)
+	})
+
+	t.Run("whitespace caller user id refuses without querying logs", func(t *testing.T) {
+		raw, resp := call(context.Background(), "   ", `{"trader_id":"trader-solo"}`)
+		assertRefused(t, raw, resp, "trader-solo")
+	})
+}

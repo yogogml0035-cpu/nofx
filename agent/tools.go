@@ -392,11 +392,11 @@ func buildAgentTools() []mcp.Tool {
 			Type: "function",
 			Function: mcp.FunctionDef{
 				Name:        "get_backend_logs",
-				Description: "Get sanitized backend error summaries for a trader owned by the authenticated user. Matches only exact structured trader_id tags verified against user ownership, never trader names or substrings. Uses explicit trader_id or the verified workspace focus trader_id, strips upstream model response bodies, host log paths, and internal field tags, and reports unverifiable when structured ownership cannot be verified.",
+				Description: "Get sanitized backend error summaries for one trader owned by the authenticated user. Resolves target in fixed order: explicit trader_id first, then verified workspace focus trader_id, then single owned trader auto-fallback. Multi-trader without explicit trader_id or focus, or name-only queries, return a clear unverifiable refusal with zero entries; never matches by name or substring. Matches only exact structured trader_id tags verified against user ownership, strips upstream model response bodies, host log paths, and internal field tags, and reports unverifiable when structured ownership cannot be verified.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"trader_id":   map[string]any{"type": "string", "description": "Exact trader id owned by the current user to diagnose. Falls back only to the verified workspace focus trader_id."},
+						"trader_id":   map[string]any{"type": "string", "description": "Exact trader id owned by the current user to diagnose. Highest priority. Omit or leave empty to use verified workspace focus trader_id, then the user's single owned trader; name-only lookup is not supported."},
 						"limit":       map[string]any{"type": "number", "description": "Maximum number of recent log lines to return. Default 30."},
 						"errors_only": map[string]any{"type": "boolean", "description": "When true, only return error-like log lines. Default true."},
 					},
