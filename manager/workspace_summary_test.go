@@ -558,3 +558,107 @@ func TestBuildWorkspaceSummary_RunningCountAndSortUseRuntimeStatus(t *testing.T)
 		"t-stopped-b",
 	}, gotIDs, "sort must follow running < recovering < restricted < failed < stopped with name tie-break")
 }
+
+func TestBuildWorkspaceSummary_TakenOverManualPositionIsAttributedToTrader(t *testing.T) {
+	st := newWorkspaceSummaryTestStore(t)
+	now := time.Now().UTC().UnixMilli()
+	exID, err := st.Exchange().Create("user-a", "gate", "ex1", true, "k", "s", "", false, "", "", "", "", "", "", 0)
+	require.NoError(t, err)
+	require.NoError(t, st.Exchange().SetAccountKey("user-a", exID, "acct-takeover", time.Now().UTC()))
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "t-mgr", UserID: "user-a", Name: "Manager",
+		AIModelID: "m1", ExchangeID: exID, InitialBalance: 100,
+		ScanIntervalMinutes: 3, DesiredState: store.TraderDesiredRunning, RuntimeStatus: store.TraderRuntimeRunning,
+	}))
+
+	lcTaken, err := st.PositionManagement().ObservePosition("acct-takeover", "BTCUSDT", "LONG", 1, 100, 105, now, store.LifecycleOriginManual, now, now)
+	require.NoError(t, err)
+	require.NoError(t, st.PositionManagement().OpenPeriod(&store.PositionManagementPeriod{
+		LifecycleID: lcTaken.ID, AccountKey: "acct-takeover", TraderID: "t-mgr", UserID: "user-a",
+		StartedAt: now, Origin: store.PeriodStartTakeover, Authorization: "manage",
+		MarkPrice: 105, MarkTime: now, MarkQuantity: 1, MarkSource: store.ContributionMarkSourceExchangePositions,
+	}))
+
+	lcManual, err := st.PositionManagement().ObservePosition("acct-takeover", "ETHUSDT", "LONG", 2, 200, 210, now, store.LifecycleOriginManual, now, now)
+	require.NoError(t, err)
+	_, err = st.PositionManagement().SetRestrictionTx(st.GormDB(), lcManual.ID, store.LifecycleRestrictionManualOnly, 0, lcManual.Revision)
+	require.NoError(t, err)
+
+	summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+	require.NoError(t, err)
+	bySym := map[string]WorkspacePositionSummary{}
+	for _, pos := range summary.Positions {
+		bySym[pos.Symbol] = pos
+	}
+	require.Contains(t, bySym, "BTCUSDT")
+	assert.Equal(t, "trader", bySym["BTCUSDT"].ManagementStatus)
+	assert.False(t, bySym["BTCUSDT"].Manual)
+	assert.Equal(t, store.LifecycleOriginManual, bySym["BTCUSDT"].Origin)
+
+	require.Contains(t, bySym, "ETHUSDT")
+	assert.Equal(t, "manual", bySym["ETHUSDT"].ManagementStatus)
+	assert.True(t, bySym["ETHUSDT"].Manual)
+}
+
+func TestBuildWorkspaceSummary_RecoveryAttentionNeeded(t *testing.T) {
+	t.Run("clean_stopped_trader_is_false", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: "t-clean", UserID: "user-a", Name: "Clean",
+			AIModelID: "m1", ExchangeID: "ex1", DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
+		}))
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.False(t, summary.RecoveryAttentionNeeded)
+	})
+
+	t.Run("open_version_unverified_conflict_on_stopped_trader_is_true", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: "t-stop", UserID: "user-a", Name: "Stop",
+			AIModelID: "m1", ExchangeID: "ex1", DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
+		}))
+		_, err := st.Recovery().UpsertOpenConflict(&store.RecoveryConflict{
+			UserID: "user-a", AccountKey: "acct-1", ConflictKind: store.RecoveryConflictVersionUnverified,
+			Reason: "version_unverified", Impact: "acct-1:new_risk", CandidateTraderIDs: []string{"t-stop"},
+		})
+		require.NoError(t, err)
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.True(t, summary.RecoveryAttentionNeeded)
+	})
+
+	t.Run("unfinished_protection_replacement_on_stopped_trader_is_true", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		exID, err := st.Exchange().Create("user-a", "gate", "ex1", true, "k", "s", "", false, "", "", "", "", "", "", 0)
+		require.NoError(t, err)
+		require.NoError(t, st.Exchange().SetAccountKey("user-a", exID, "acct-pr", time.Now().UTC()))
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: "t-pr", UserID: "user-a", Name: "PR",
+			AIModelID: "m1", ExchangeID: exID, DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
+		}))
+		_, err = st.ProtectionReplacement().CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
+			ID: "pr-open", IntentID: "intent-pr-open", AccountKey: "acct-pr", TraderID: "t-pr",
+			Symbol: "BTCUSDT", Side: "LONG", Kind: "stop_loss", Stage: store.ProtectionStagePlanned,
+		})
+		require.NoError(t, err)
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.True(t, summary.RecoveryAttentionNeeded)
+	})
+
+	t.Run("pending_stop_operation_on_stopped_trader_is_true", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: "t-so", UserID: "user-a", Name: "SO",
+			AIModelID: "m1", ExchangeID: "ex1", DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
+		}))
+		_, _, err := st.StopOperation().GetOrCreate(&store.StopOperation{
+			ID: "op-pend", UserID: "user-a", TraderID: "t-so", Status: store.StopOperationPending,
+		})
+		require.NoError(t, err)
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.True(t, summary.RecoveryAttentionNeeded)
+	})
+}

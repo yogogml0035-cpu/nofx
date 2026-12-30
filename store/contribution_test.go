@@ -1356,3 +1356,162 @@ func TestContributionAC19OperationIDTraceability(t *testing.T) {
 	require.Len(t, all, 1)
 	assert.Equal(t, segment.OperationIDs, all[0].OperationIDs)
 }
+
+func TestContributionSkipsReconstructedLegacyOpenRow(t *testing.T) {
+	st := contributionStore(t)
+	account := "acct-legacy-rev"
+	exchange := "ex-legacy-rev"
+	lcLong := contributionCreateLifecycle(t, st, account, "BTCUSDT", "LONG", 100, 1000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lcLong, "t1", 1000, 100, 1000, 2, "")
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: exchange, TraderID: "t1", TradeID: "open-long", OrderID: "o1",
+		Action: "open_long", Quantity: 2, Price: 100, FeeCost: 0.02, ExecMs: 1000,
+	})
+	contributionCloseAt(t, st, account, 2000)
+
+	// Legacy two-row reversal stored as base row (close_long qty=2, fee=0.04) + "-open" row (qty=3, fee=0.06).
+	baseOrder := &TraderOrder{
+		TraderID: "t1", ExchangeID: exchange, ExchangeType: "gate", AccountKey: account,
+		Symbol: "BTCUSDT", ExchangeOrderID: "o-rev", Side: "SELL", Type: "MARKET",
+		OrderAction: "close_long", Status: "FILLED", Quantity: 5, Price: 110, CreatedAt: 2000,
+	}
+	require.NoError(t, st.GormDB().Create(baseOrder).Error)
+	baseFill := &TraderFill{
+		OrderID: baseOrder.ID, TraderID: "t1", ExchangeID: exchange, ExchangeType: "gate", AccountKey: account,
+		Symbol: "BTCUSDT", ExchangeOrderID: "o-rev", ExchangeTradeID: "rev-1", Side: "SELL",
+		Quantity: 2, Price: 110, Commission: 0.04, CommissionAsset: "USDT", CreatedAt: 2000,
+		RawPrice: "110", RawQuantity: "5", RawFee: "-0.04", FeeSign: -1, FeeSigned: -0.04, ExecTimeNs: 2000 * 1_000_000,
+	}
+	require.NoError(t, st.GormDB().Create(baseFill).Error)
+	openRow := &TraderFill{
+		OrderID: 0, TraderID: "t1", ExchangeID: exchange, ExchangeType: "gate", AccountKey: account,
+		Symbol: "BTCUSDT", ExchangeOrderID: "o-rev", ExchangeTradeID: "rev-1-open", Side: "SELL",
+		Quantity: 3, Price: 110, Commission: 0.06, CommissionAsset: "USDT", CreatedAt: 2001,
+		RawPrice: "110", RawQuantity: "3", RawFee: "-0.06", FeeSign: -1, FeeSigned: -0.06, ExecTimeNs: 2001 * 1_000_000,
+	}
+	require.NoError(t, st.GormDB().Create(openRow).Error)
+
+	lcShort := contributionCreateLifecycle(t, st, account, "BTCUSDT", "SHORT", 110, 2000, LifecycleOriginSelf)
+	contributionOpenPeriod(t, st, lcShort, "t1", 2000, 110, 2000, 3, "")
+	require.NoError(t, st.GormDB().Create(&ExecutionIntent{
+		ID: "intent-rev-open", AccountKey: account, ActionID: "intent-rev-open", RequestDigest: "d-rev",
+		Cause: IntentCauseAutoDecision, UserID: "user-contrib", TraderID: "t1",
+		Symbol: "BTCUSDT", Side: "SHORT", Action: "open_short", LifecycleID: lcShort.ID,
+		AuthorizationMode: IntentAuthAutonomous, Stage: IntentStageConfirmed,
+		ExchangeOrderID: "o-rev", CreatedAt: 1999, UpdatedAt: 2001,
+	}).Error)
+	contributionSeedFill(t, st, contributionFillSpec{
+		AccountKey: account, ExchangeID: exchange, TraderID: "t1", TradeID: "close-short", OrderID: "o-close-short",
+		Action: "close_short", Quantity: 3, Price: 100, FeeCost: 0.03, ExecMs: 3000,
+	})
+	contributionCloseAt(t, st, account, 3000)
+
+	report, err := st.EvidenceLedger().ReconstructLegacyReversals(exchange, account, map[string]RawFill{
+		"rev-1": {
+			ExchangeID: exchange, AccountKey: account, ExchangeOrderID: "o-rev", ExchangeTradeID: "rev-1",
+			Symbol: "BTCUSDT", Side: "SELL", Price: 110, RawPrice: "110",
+			Quantity: 5, RawQuantity: "5", Fee: 0.10, RawFee: "-0.10", FeeSign: -1, FeeAsset: "USDT",
+			ExecTimeNs: 2000 * 1_000_000,
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Reconstructed, 1)
+
+	summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+		ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+		NowMs:             4000,
+	})
+	require.NoError(t, err)
+	assert.False(t, summary.Unattributed.Present, "reconstructed -open row must not leak into unattributed")
+	assert.Empty(t, summary.Gaps)
+	row := contributionTraderSummary(t, summary, "t1")
+	// Long: (110-100)*2 - 0.02 - 0.04 = 19.94; Short: (110-100)*3 - 0.06 - 0.03 = 29.91; Total = 49.85.
+	// If rev-1-open is double-counted, open fee 0.06 is charged twice and open short qty doubles to 6.
+	assert.Equal(t, "49.85", row.Net)
+}
+
+func TestContributionPreWindowMultiFillCloseAndZeroEventOpen(t *testing.T) {
+	t.Run("multi_fill_close_uses_start_mark_quantity", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-prewin-multiclose"
+		lc, err := st.PositionManagement().ObservePosition(account, "BTCUSDT", "LONG", 3, 100, 100, 1000, LifecycleOriginSelf, 1000, 1000)
+		require.NoError(t, err)
+		contributionOpenPeriod(t, st, lc, "t1", 1000, 100, 1000, 3, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-p1", TraderID: "t1", TradeID: "c1", OrderID: "oc1",
+			Action: "close_long", Quantity: 1, Price: 110, ExecMs: 2000,
+		})
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-p1", TraderID: "t1", TradeID: "c2", OrderID: "oc2",
+			Action: "close_long", Quantity: 2, Price: 120, ExecMs: 3000,
+		})
+		contributionCloseAt(t, st, account, 3000)
+
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+			NowMs:             4000,
+		})
+		require.NoError(t, err)
+		// (110-100)*1 + (120-100)*2 = 10 + 40 = 50.
+		assert.Equal(t, "50", contributionTraderSummary(t, summary, "t1").Net)
+	})
+
+	t.Run("multi_fill_close_without_start_mark_fails_closed", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-prewin-nomark"
+		lc, err := st.PositionManagement().ObservePosition(account, "BTCUSDT", "LONG", 3, 100, 0, 1000, LifecycleOriginExternal, 0, 1000)
+		require.NoError(t, err)
+		contributionOpenPeriod(t, st, lc, "t1", 1000, 0, 0, 0, "")
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-p2", TraderID: "t1", TradeID: "c1", OrderID: "oc1",
+			Action: "close_long", Quantity: 1, Price: 110, ExecMs: 2000,
+		})
+		contributionSeedFill(t, st, contributionFillSpec{
+			AccountKey: account, ExchangeID: "ex-p2", TraderID: "t1", TradeID: "c2", OrderID: "oc2",
+			Action: "close_long", Quantity: 2, Price: 120, ExecMs: 3000,
+		})
+		contributionCloseAt(t, st, account, 3000)
+
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 4000},
+			NowMs:             4000,
+		})
+		require.NoError(t, err)
+		row := contributionTraderSummary(t, summary, "t1")
+		assert.False(t, row.AmountKnown)
+		assert.Empty(t, row.Net)
+		assert.Equal(t, ContributionStateUnknown, row.State)
+		assert.NotEmpty(t, row.Gaps)
+		assert.Equal(t, "missing_handover_mark", row.Gaps[0].Code)
+	})
+
+	t.Run("zero_event_open_pre_window_position", func(t *testing.T) {
+		st := contributionStore(t)
+		account := "acct-prewin-zeroev"
+		lc, err := st.PositionManagement().ObservePosition(account, "BTCUSDT", "LONG", 3, 100, 112, 1000, LifecycleOriginExternal, 3000, 3000)
+		require.NoError(t, err)
+		contributionOpenPeriod(t, st, lc, "t1", 1000, 105, 1000, 3, "")
+
+		summary, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 3000},
+			NowMs:             3000,
+		})
+		require.NoError(t, err)
+		// (112-105)*3 = 21 floating PnL.
+		assert.Equal(t, "21", contributionTraderSummary(t, summary, "t1").Net)
+
+		// Without fresh end mark, zero-event open position must report unknown rather than 0.
+		require.NoError(t, st.GormDB().Model(&PositionLifecycle{}).Where("id = ?", lc.ID).Updates(map[string]any{
+			"mark_price": 0, "mark_time": 0,
+		}).Error)
+		summaryUnknown, err := st.Contribution().Recalculate(ContributionRecalcRequest{
+			ContributionQuery: ContributionQuery{AccountKey: account, FromMs: 1000, ToMs: 5000},
+			NowMs:             5000,
+		})
+		require.NoError(t, err)
+		row := contributionTraderSummary(t, summaryUnknown, "t1")
+		assert.False(t, row.AmountKnown)
+		assert.Empty(t, row.Net)
+		assert.NotEmpty(t, row.Gaps)
+	})
+}

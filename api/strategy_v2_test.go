@@ -94,7 +94,7 @@ func TestStrategyV2UpdateRejectsLegacyAndInvalidShapes(t *testing.T) {
 	}
 	for name, config := range cases {
 		t.Run(name, func(t *testing.T) {
-			body, err := json.Marshal(map[string]any{"config": json.RawMessage(config)})
+			body, err := json.Marshal(map[string]any{"config": json.RawMessage(config), "expected_version": 1})
 			require.NoError(t, err)
 			w := callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/update-1", string(body),
 				gin.Params{{Key: "id", Value: "update-1"}})
@@ -125,7 +125,7 @@ func TestStrategyV2EntryMatrixRejectsInvalidShapes(t *testing.T) {
 			seedAPIStrategy(t, s, "matrix-update", seededConfig)
 			var seeded store.Strategy
 			require.NoError(t, s.store.GormDB().Where("id = ?", "matrix-update").First(&seeded).Error)
-			body, err := json.Marshal(map[string]any{"config": json.RawMessage(shape)})
+			body, err := json.Marshal(map[string]any{"config": json.RawMessage(shape), "expected_version": 1})
 			require.NoError(t, err)
 			w := callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/matrix-update", string(body),
 				gin.Params{{Key: "id", Value: "matrix-update"}})
@@ -157,7 +157,7 @@ func TestStrategyV2EntryMatrixRejectsInvalidShapes(t *testing.T) {
 				gin.Params{{Key: "id", Value: "matrix-export"}})
 		}},
 		{"estimate", func(t *testing.T, s *Server, shape string) *httptest.ResponseRecorder {
-			body, err := json.Marshal(map[string]any{"config": json.RawMessage(shape)})
+			body, err := json.Marshal(map[string]any{"config": json.RawMessage(shape), "expected_version": 1})
 			require.NoError(t, err)
 			return callHandler(t, s.handleEstimateTokens, http.MethodPost, "/api/strategies/estimate-tokens", string(body), nil)
 		}},
@@ -196,7 +196,7 @@ func TestStrategyV2UpdateOmitKeepsAndArrayReplaces(t *testing.T) {
 	seedAPIStrategy(t, s, "keep-1", `{"schema_version":2,"strategy_type":"ai_trading","market_reference":["overview","fear_greed"],"ai_config":{"coin_source":{"static_coins":["BTCUSDT"]}}}`)
 
 	// Omitted market_reference keeps the current selection.
-	body := `{"config":{"schema_version":2,"ai_config":{"coin_source":{"static_coins":["ETHUSDT"]}}}}`
+	body := `{"expected_version":1,"config":{"schema_version":2,"ai_config":{"coin_source":{"static_coins":["ETHUSDT"]}}}}`
 	w := callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/keep-1", body,
 		gin.Params{{Key: "id", Value: "keep-1"}})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -205,7 +205,7 @@ func TestStrategyV2UpdateOmitKeepsAndArrayReplaces(t *testing.T) {
 	require.Equal(t, []string{"overview", "fear_greed"}, cfg.MarketReference)
 
 	// A submitted array replaces the whole selection.
-	body = `{"config":{"schema_version":2,"market_reference":["btc_news"]}}`
+	body = `{"expected_version":2,"config":{"schema_version":2,"market_reference":["btc_news"]}}`
 	w = callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/keep-1", body,
 		gin.Params{{Key: "id", Value: "keep-1"}})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())

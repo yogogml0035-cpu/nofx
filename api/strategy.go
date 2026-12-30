@@ -249,7 +249,7 @@ func (s *Server) nextStartBlocker(userID string, trader *store.Trader, basis str
 	if estimate.ExceedsAllModelLimits() {
 		return false, []string{strategyTokenRejectionMessage(estimate, lang)}
 	}
-	return true, nil
+	return true, []string{}
 }
 
 func strategyNextStartReason(lang, code string) string {
@@ -622,9 +622,19 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		return
 	}
 
+	if req.ExpectedVersion <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":           "expected_version is required to update a strategy",
+			"code":            "STRATEGY_EXPECTED_VERSION_REQUIRED",
+			"error_key":       "STRATEGY_EXPECTED_VERSION_REQUIRED",
+			"current_version": existing.Version,
+		})
+		return
+	}
+
 	// An old page must not overwrite a newer save. The comparison happens
 	// before anything is written; the conditional UPDATE repeats it.
-	if req.ExpectedVersion > 0 && req.ExpectedVersion != existing.Version {
+	if req.ExpectedVersion != existing.Version {
 		c.JSON(http.StatusConflict, gin.H{
 			"error":           "Strategy was saved by someone else; reload before saving",
 			"code":            "STRATEGY_VERSION_CONFLICT",

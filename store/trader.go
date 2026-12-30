@@ -107,6 +107,12 @@ func (t *Trader) Running() bool {
 	return t.DesiredState == TraderDesiredRunning && t.RuntimeStatus == TraderRuntimeRunning
 }
 
+// ActiveDesire reports whether the trader still holds an active run desire
+// (running, or temporarily recovering/restricted with desired_state=running).
+func (t *Trader) ActiveDesire() bool {
+	return t.DesiredState == TraderDesiredRunning || t.RuntimeStatus == TraderRuntimeRunning
+}
+
 // BeforeSave keeps the derived field honest and maps a caller that only sets the
 // legacy field onto the desire. The old column is never written.
 func (t *Trader) BeforeSave(tx *gorm.DB) error {

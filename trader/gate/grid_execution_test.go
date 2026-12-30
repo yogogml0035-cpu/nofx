@@ -128,6 +128,7 @@ func TestGateNativeLimitOrderAndExactPartialFillReadback(t *testing.T) {
 	require.Len(t, fills, 1)
 	assert.Equal(t, "9001", fills[0]["tradeId"])
 	assert.InDelta(t, 4.0, fills[0]["quantity"], 1e-12)
+	assert.Equal(t, "4", fills[0]["rawQuantity"])
 	assert.InDelta(t, -0.04, fills[0]["fee"], 1e-12)
 
 	require.NoError(t, native.CancelOrder("DOGEUSDT", "501"))
