@@ -210,15 +210,10 @@ func (at *AutoTrader) executeProtectionUpdateWithRecord(decision *kernel.Decisio
 		store.IntentAuthAutonomous, store.IntentCauseProtectionReplacement,
 		actionName, posSymbol, side,
 		func(_ context.Context, intent *store.ExecutionIntent) (any, error) {
+			// The replacement record is created strictly when the two-step
+			// cancel-then-create path starts, so unchanged/amended/rejected
+			// updates never leave orphaned planned rows behind.
 			replacementID := "pr-" + intent.ID
-			if _, recErr := at.store.ProtectionReplacement().CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
-				ID: replacementID, IntentID: intent.ID, AccountKey: at.AccountKey(), TraderID: at.id,
-				LifecycleID: intent.LifecycleID, LifecycleRevision: intent.LifecycleRevision,
-				Symbol: posSymbol, Side: side, Kind: string(kind), Stage: store.ProtectionStagePlanned,
-				TargetPrice: newPrice,
-			}); recErr != nil {
-				return nil, recErr
-			}
 			at.beginProtectionMutation(posSymbol, side)
 			defer at.endProtectionMutation(posSymbol, side)
 			var updateErr error

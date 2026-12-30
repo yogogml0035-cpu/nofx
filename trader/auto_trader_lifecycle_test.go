@@ -537,3 +537,58 @@ func TestPendingOrderRefusesNewRiskOnThatContract(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, stub.openLongs, "no order reached the exchange")
 }
+
+func TestIsOwnPositionChecksRestrictionAndManagerBeforeGridSelfAndDB(t *testing.T) {
+	stub := &lifecycleStub{positions: []map[string]interface{}{
+		lifecyclePosition("BTC_USDT", "long", 1, 50000, 50100),
+	}}
+	at, st := newLifecycleTrader(t, stub)
+	at.config.StrategyConfig.StrategyType = "grid_trading"
+	at.config.StrategyConfig.GridConfig = &store.GridStrategyConfig{Symbol: "BTCUSDT"}
+	at.markSelfOpened("BTC_USDT", "long")
+	at.observePositionLifecycles(stub.positions)
+	lifecycle := openLifecycleFor(t, at, st, "BTC_USDT", "long")
+	now := time.Now().UTC().UnixMilli()
+
+	// Seed an open trader_positions row for at.id as well.
+	require.NoError(t, st.GormDB().Create(&store.TraderPosition{
+		TraderID: at.id, Symbol: "BTCUSDT", Side: "LONG", Status: store.PositionStatusOpen,
+		Quantity: 1, EntryPrice: 50000, EntryTime: now,
+	}).Error)
+
+	// manual_only must override grid mode, selfOpened, and trader_positions.
+	updated, err := st.PositionManagement().SetRestrictionTx(st.GormDB(), lifecycle.ID,
+		store.LifecycleRestrictionManualOnly, 0, lifecycle.Revision)
+	require.NoError(t, err)
+	assert.False(t, at.isOwnPosition("BTC_USDT", "long"), "manual_only must override grid/selfOpened/trader_positions")
+
+	// active no_touch must also override grid mode, selfOpened, and trader_positions.
+	updated, err = st.PositionManagement().SetRestrictionTx(st.GormDB(), updated.ID,
+		store.LifecycleRestrictionNoTouch, now+3_600_000, updated.Revision)
+	require.NoError(t, err)
+	assert.False(t, at.isOwnPosition("BTC_USDT", "long"), "active no_touch must override grid/selfOpened/trader_positions")
+
+	// Lifting restriction and assigning ManagerTraderID to another trader must block at.id
+	// even though selfOpened and trader_positions still point to at.id.
+	_, err = st.PositionManagement().SetRestrictionTx(st.GormDB(), updated.ID,
+		store.LifecycleRestrictionNone, 0, updated.Revision)
+	require.NoError(t, err)
+	require.NoError(t, st.GormDB().Model(&store.PositionLifecycle{}).Where("id = ?", updated.ID).
+		Update("manager_trader_id", "trader-other").Error)
+	assert.False(t, at.isOwnPosition("BTC_USDT", "long"), "lifecycle managed by another trader must not be owned")
+
+	// Even with empty ManagerTraderID and no restriction, an open lifecycle blocks falling back to trader_positions.
+	at.config.StrategyConfig.StrategyType = "ai_trading"
+	at.config.StrategyConfig.GridConfig = nil
+	at.selfOpenedMutex.Lock()
+	at.selfOpenedPositions = nil
+	at.selfOpenedMutex.Unlock()
+	require.NoError(t, st.GormDB().Model(&store.PositionLifecycle{}).Where("id = ?", updated.ID).
+		Updates(map[string]any{"manager_trader_id": "", "origin": store.LifecycleOriginExternal}).Error)
+	assert.False(t, at.isOwnPosition("BTC_USDT", "long"), "must not fall back to trader_positions when an open lifecycle exists")
+}
+
+func TestHandoverMarkUsableRejectsFutureMarkTime(t *testing.T) {
+	now := time.Now().UnixMilli()
+	assert.False(t, handoverMarkUsable(50100, now+1, now))
+}

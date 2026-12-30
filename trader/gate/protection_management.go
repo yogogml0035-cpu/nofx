@@ -950,9 +950,9 @@ func (t *GateTrader) recordProtectionStage(req types.ProtectionUpdateRequest, st
 	}
 }
 
-func (t *GateTrader) createProtectionReplacementRecord(req types.ProtectionUpdateRequest, symbol, side string, oldOrders []TriggerOrderView, oldPrice, newPrice float64) {
+func (t *GateTrader) createProtectionReplacementRecord(req types.ProtectionUpdateRequest, symbol, side string, oldOrders []TriggerOrderView, oldPrice, newPrice float64) bool {
 	if t.protectionStages == nil || req.ReplacementID == "" {
-		return
+		return false
 	}
 	oldIDs := protectionOrderIDsJSON(oldOrders)
 	if _, err := t.protectionStages.CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
@@ -962,9 +962,10 @@ func (t *GateTrader) createProtectionReplacementRecord(req types.ProtectionUpdat
 		OldOrderIDsJSON: oldIDs, OldPrice: oldPrice, TargetPrice: newPrice,
 	}); err != nil {
 		logger.Warnf("  [Gate] Could not persist protection replacement plan: %v", err)
-		return
+		return false
 	}
 	t.recordProtectionStage(req, store.ProtectionStagePlanned, store.ProtectionReplacementUpdate{OldOrderIDsJSON: oldIDs})
+	return true
 }
 
 // replaceProtectionCancelFirst 受控撤旧建新：撤掉同类全部旧单并回读确认 -> 建新 -> 回读确认生效。
@@ -972,8 +973,9 @@ func (t *GateTrader) createProtectionReplacementRecord(req types.ProtectionUpdat
 func (t *GateTrader) replaceProtectionCancelFirst(req types.ProtectionUpdateRequest, symbol, side string, kind ProtectiveKind, oldOrders []TriggerOrderView, oldPrice, newPrice float64) (result types.ProtectionUpdateResult, ok bool, err error) {
 	result = types.ProtectionUpdateResult{}
 	ok = false
+	recordCreated := false
 	defer func() {
-		if !ok {
+		if !ok && recordCreated {
 			reason := "replacement did not complete"
 			if err != nil {
 				reason = err.Error()
@@ -995,7 +997,7 @@ func (t *GateTrader) replaceProtectionCancelFirst(req types.ProtectionUpdateRequ
 	if len(oldOrders) == 0 {
 		return result, false, fmt.Errorf("old %s order disappeared before replacement", protectiveKindLabel(kind))
 	}
-	t.createProtectionReplacementRecord(req, symbol, side, oldOrders, oldPrice, newPrice)
+	recordCreated = t.createProtectionReplacementRecord(req, symbol, side, oldOrders, oldPrice, newPrice)
 	faultinject.BeforeCancelOld()
 
 	replaced := make([]string, 0, len(oldOrders))

@@ -21,9 +21,10 @@ func traderLogTag(traderID, traderName string) string {
 }
 
 type stopKeeper struct {
-	at   *trader.AutoTrader
-	stop chan struct{}
-	done chan struct{}
+	at         *trader.AutoTrader
+	accountKey string
+	stop       chan struct{}
+	done       chan struct{}
 }
 
 // TraderManager manages multiple trader instances
@@ -692,24 +693,59 @@ func (tm *TraderManager) resolveRunStrategy(traderCfg *store.Trader, st *store.S
 	return row, config, store.RunStrategyRef{ID: row.ID, Version: row.Version}, nil
 }
 
-// addTraderFromStore internal method: adds trader from store configuration. A
-// trader flagged running is returned as a restore candidate; it is not run here.
-// adopt loads the last saved strategy version (an explicit start) instead of
-// the adopted snapshot, and never produces a restore candidate: the caller
-// starts the adopted instance itself.
-func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg *store.AIModel, exchangeCfg *store.Exchange, st *store.Store, adopt bool) (*restoreCandidate, error) {
-	if _, exists := tm.traders[traderCfg.ID]; exists {
-		return nil, fmt.Errorf("trader ID '%s' already exists", traderCfg.ID)
+// PrepareAdoptedTrader builds an adopted trader instance on the latest saved
+// strategy version without removing or stopping the currently registered
+// instance. Call InstallAdoptedTrader after handover/authority checks commit.
+func (tm *TraderManager) PrepareAdoptedTrader(st *store.Store, userID, traderID string) (*trader.AutoTrader, error) {
+	if st != nil {
+		if missing, err := st.MissingMigrations(); err != nil {
+			return nil, fmt.Errorf("verify migrations before loading trader: %w", err)
+		} else if len(missing) > 0 {
+			return nil, fmt.Errorf("cannot enter recovery before migrations complete: missing %v", missing)
+		}
 	}
-
-	strategyRow, strategyConfig, strategyRef, err := tm.resolveRunStrategy(traderCfg, st, adopt)
+	fullCfg, err := st.Trader().GetFullConfig(userID, traderID)
 	if err != nil {
 		return nil, err
+	}
+	if fullCfg == nil || fullCfg.Trader == nil || fullCfg.AIModel == nil || !fullCfg.AIModel.Enabled ||
+		fullCfg.Exchange == nil || !fullCfg.Exchange.Enabled {
+		return nil, nil
+	}
+	at, _, _, err := tm.buildTraderFromStore(fullCfg.Trader, fullCfg.AIModel, fullCfg.Exchange, st, true)
+	if err != nil {
+		return nil, err
+	}
+	return at, nil
+}
+
+// InstallAdoptedTrader swaps the loaded instance for traderID after handover
+// checks succeed, stops any keeper for that trader, and returns the previous
+// instance so the caller can stop it outside manager locks.
+func (tm *TraderManager) InstallAdoptedTrader(traderID string, at *trader.AutoTrader) (*trader.AutoTrader, []chan struct{}) {
+	tm.mu.Lock()
+	prev := tm.traders[traderID]
+	tm.traders[traderID] = at
+	delete(tm.loadErrors, traderID)
+	var dones []chan struct{}
+	if done := tm.stopKeeperLocked(traderID); done != nil {
+		dones = append(dones, done)
+	}
+	tm.mu.Unlock()
+	return prev, dones
+}
+
+// buildTraderFromStore constructs an AutoTrader from DB rows without mutating
+// tm.traders, so callers can defer swapping out a live trader until commit.
+func (tm *TraderManager) buildTraderFromStore(traderCfg *store.Trader, aiModelCfg *store.AIModel, exchangeCfg *store.Exchange, st *store.Store, adopt bool) (*trader.AutoTrader, *store.Strategy, *store.StrategyConfig, error) {
+	strategyRow, strategyConfig, strategyRef, err := tm.resolveRunStrategy(traderCfg, st, adopt)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if strategyConfig == nil {
 		// The adopted version cannot be proven: the row was restricted and no
 		// instance is built, so the latest saved config is never used as a stand-in.
-		return nil, nil
+		return nil, nil, nil, nil
 	}
 	logger.Infof("✓ Trader %s loaded strategy %s version %d", traderCfg.Name, strategyRef.ID, strategyRef.Version)
 
@@ -795,7 +831,10 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 	// Create trader instance
 	at, err := trader.NewAutoTrader(traderConfig, st, traderCfg.UserID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create trader: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to create trader: %w", err)
+	}
+	if key := strings.TrimSpace(exchangeCfg.AccountKey); key != "" {
+		at.SetAccountKey(key)
 	}
 	armDenyByDefault(at, traderCfg.ID)
 	// A4-03/A5-02/F1: restore the persisted last real prompt budget only when it
@@ -815,6 +854,25 @@ func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg 
 		} else {
 			logger.Infof("✓ Set custom trading strategy prompt (supplementing base prompt)")
 		}
+	}
+	return at, strategyRow, strategyConfig, nil
+}
+
+// addTraderFromStore internal method: adds trader from store configuration. A
+// trader flagged running is returned as a restore candidate; it is not run here.
+// adopt loads the last saved strategy version (an explicit start) instead of
+// the adopted snapshot, and never produces a restore candidate: the caller
+// starts the adopted instance itself.
+func (tm *TraderManager) addTraderFromStore(traderCfg *store.Trader, aiModelCfg *store.AIModel, exchangeCfg *store.Exchange, st *store.Store, adopt bool) (*restoreCandidate, error) {
+	if _, exists := tm.traders[traderCfg.ID]; exists {
+		return nil, fmt.Errorf("trader ID '%s' already exists", traderCfg.ID)
+	}
+	at, strategyRow, strategyConfig, err := tm.buildTraderFromStore(traderCfg, aiModelCfg, exchangeCfg, st, adopt)
+	if err != nil {
+		return nil, err
+	}
+	if at == nil || strategyConfig == nil {
+		return nil, nil
 	}
 
 	tm.traders[traderCfg.ID] = at

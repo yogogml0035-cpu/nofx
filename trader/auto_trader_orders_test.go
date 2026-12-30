@@ -273,3 +273,49 @@ func TestProtectedOpenCarriesTraderMarginMode(t *testing.T) {
 		})
 	}
 }
+
+type mockProtectManagerStub struct {
+	types.Trader
+	result types.ProtectionUpdateResult
+	err    error
+}
+
+func (m *mockProtectManagerStub) GetPositions() ([]map[string]interface{}, error) {
+	return []map[string]interface{}{
+		{"symbol": "BTC_USDT", "side": "long", "positionAmt": 1.0, "entryPrice": 50000.0, "markPrice": 50100.0},
+	}, nil
+}
+
+func (m *mockProtectManagerStub) GetBalance() (map[string]interface{}, error) {
+	return map[string]interface{}{"availableBalance": 1000.0, "totalWalletBalance": 1000.0, "totalUnrealizedProfit": 0.0, "totalEquity": 1000.0}, nil
+}
+
+func (m *mockProtectManagerStub) PositionProtection(symbol, side string) (types.PositionProtection, error) {
+	return types.PositionProtection{Status: types.ProtectionStatusBothActive, StopLoss: 49000, TakeProfit: 52000, CoverageValid: true, Known: true}, nil
+}
+
+func (m *mockProtectManagerStub) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	return m.result, m.err
+}
+
+func TestUpdateProtectionDoesNotLeavePlannedReplacementOnNonReplacementExit(t *testing.T) {
+	stub := &mockProtectManagerStub{
+		result: types.ProtectionUpdateResult{Status: "unchanged", EffectiveOrderID: "old-1", OldPrice: 49000, NewPrice: 49000, ConfirmSource: "trigger_list+position"},
+	}
+	at := &AutoTrader{
+		id:                    "tr-h3",
+		exchange:              "gate",
+		trader:                stub,
+		positionFirstSeenTime: map[string]int64{},
+	}
+	grantOpenExecution(t, at)
+	at.markSelfOpened("BTC_USDT", "long")
+
+	err := at.executeProtectionUpdateWithRecord(&kernel.Decision{
+		Action: "update_stop_loss", Symbol: "BTCUSDT", StopLoss: 49000,
+	}, &store.DecisionAction{}, types.ProtectionStopLoss)
+	require.NoError(t, err)
+	unfinished, err := at.store.ProtectionReplacement().ListUnfinishedProtectionReplacements(at.AccountKey())
+	require.NoError(t, err)
+	assert.Empty(t, unfinished, "unchanged UpdateProtection must not leave an orphaned planned replacement row")
+}
