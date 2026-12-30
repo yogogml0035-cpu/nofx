@@ -21,6 +21,7 @@ import (
 )
 
 type tgTestEnv struct {
+	t         *testing.T
 	st        *store.Store
 	srv       *httptest.Server
 	port      int
@@ -54,7 +55,7 @@ func newTGTestEnv(t *testing.T) *tgTestEnv {
 		APIKey: "0123456789abcdef0123456789abcdef", SecretKey: "0123456789abcdef0123456789abcdef",
 	}).Error)
 
-	env := &tgTestEnv{st: st, now: time.Now().UTC()}
+	env := &tgTestEnv{t: t, st: st, now: time.Now().UTC()}
 	env.stopResp.Store(&stopOperationResponse{})
 
 	env.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,12 +104,18 @@ func newTGTestEnv(t *testing.T) *tgTestEnv {
 }
 
 func (e *tgTestEnv) newManager(llm *mockLLM, extraOpts ...ManagerOption) *Manager {
+	t := e.t
 	opts := append([]ManagerOption{
 		WithStore(e.st),
 		WithClock(func() time.Time { return e.now }),
 		WithLangFunc(func() string { return "zh" }),
 	}, extraOpts...)
-	return NewManager(e.port, "tok", "alice@example.com", "user-a", mockGetLLM(llm), opts...)
+	mgr := NewManager(e.port, "tok", "alice@example.com", "user-a", mockGetLLM(llm), opts...)
+	SetTaskSubmitterFactory(func(a *Agent) TaskSubmitter {
+		return newTestHarnessSubmitter(t, a)
+	})
+	t.Cleanup(func() { SetTaskSubmitterFactory(nil) })
+	return mgr
 }
 
 func fnCall(id, name, args string) *mcp.LLMResponse {

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
+
 	"nofx/agent"
 	"nofx/harness"
 	"nofx/store"
+	tgagent "nofx/telegram/agent"
 	"nofx/trader"
 
 	"github.com/gin-gonic/gin"
@@ -15,6 +18,9 @@ import (
 // RegisterAgentHandler registers NOFXi agent API routes on the main router.
 // Chat and proposal endpoints require authentication; market data endpoints are public.
 func (s *Server) RegisterAgentHandler(h *agent.WebHandler) {
+	if h != nil && s.store != nil {
+		assistantRouterForStore(s.store).setAgent(h.Agent())
+	}
 	wrapAuthed := func(fn func(http.ResponseWriter, *http.Request)) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			isAdmin := c.GetString("user_id") == "admin"
@@ -44,21 +50,91 @@ func (s *Server) RegisterAgentHandler(h *agent.WebHandler) {
 	s.router.GET("/api/agent/tickers", gin.WrapF(h.HandleTickers))
 }
 
-// newAgentTaskHarnessConfig wires the business task store into the mTLS
-// internal protocol. Normal-trading tasks resolve the backend's in-memory
-// trader binding; assistant tool execution and credentials stay unconfigured
-// (501) here.
+var storeAssistantRouters sync.Map // *store.Store -> *assistantHarnessRouter
+
+func assistantRouterForStore(st *store.Store) *assistantHarnessRouter {
+	if v, ok := storeAssistantRouters.Load(st); ok {
+		return v.(*assistantHarnessRouter)
+	}
+	r := &assistantHarnessRouter{store: st}
+	actual, _ := storeAssistantRouters.LoadOrStore(st, r)
+	return actual.(*assistantHarnessRouter)
+}
+
+// newAgentTaskHarnessConfig wires the business task store and RoleAssistant
+// tool/credential dispatchers into the mTLS internal protocol. Normal and grid
+// trading tasks resolve the trader's in-memory binding; assistant tasks route
+// by stored channel ("web" to Web NOFXi, "telegram" to the Telegram registry).
 func newAgentTaskHarnessConfig(st *store.Store) HarnessInternalConfig {
 	if st == nil {
 		return HarnessInternalConfig{}
 	}
 	tasks := st.AgentTask()
+	router := assistantRouterForStore(st)
 	return HarnessInternalConfig{
 		Tasks: &roleHarnessTaskStore{
 			assistant: &agentTaskHarnessStore{tasks: tasks},
 			trader:    &traderHarnessTaskStore{},
 		},
-		Events: &agentTaskEventSink{tasks: tasks},
+		Tools:       router,
+		Credentials: router,
+		Events:      &agentTaskEventSink{tasks: tasks},
+	}
+}
+
+type assistantHarnessRouter struct {
+	store *store.Store
+	mu    sync.RWMutex
+	web   *agent.Agent
+}
+
+func (r *assistantHarnessRouter) setAgent(a *agent.Agent) {
+	r.mu.Lock()
+	r.web = a
+	r.mu.Unlock()
+}
+
+func (r *assistantHarnessRouter) webAgent() *agent.Agent {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.web
+}
+
+func (r *assistantHarnessRouter) ExecuteTool(ctx context.Context, req harness.ToolRequest, _ harness.Identity) (harness.ToolResult, error) {
+	task, err := r.store.AgentTask().GetTask(ctx, req.TaskID)
+	if err != nil {
+		return harness.ToolResult{}, harness.ErrTaskNotFound
+	}
+	switch task.Channel {
+	case tgagent.ChannelTelegram:
+		return tgagent.ExecuteHarnessTool(ctx, r.store, req)
+	case store.AgentTaskChannelWeb:
+		ag := r.webAgent()
+		if ag == nil {
+			return harness.ToolResult{}, harness.ErrNotImplemented
+		}
+		return ag.ExecuteHarnessAssistantTool(ctx, req)
+	default:
+		return harness.ToolResult{}, harness.ErrNotImplemented
+	}
+}
+
+func (r *assistantHarnessRouter) IssueCredential(ctx context.Context, req harness.CredentialRequest, _ harness.Identity) (harness.Credential, error) {
+	task, err := r.store.AgentTask().GetTask(ctx, req.TaskID)
+	if err != nil {
+		return harness.Credential{}, harness.ErrTaskNotFound
+	}
+	switch task.Channel {
+	case tgagent.ChannelTelegram:
+		return tgagent.IssueHarnessCredential(ctx, r.store, req)
+	case store.AgentTaskChannelWeb:
+		ag := r.webAgent()
+		if ag == nil {
+			return harness.Credential{}, harness.ErrNotImplemented
+		}
+		return ag.IssueHarnessAssistantCredential(ctx, req)
+	default:
+		return harness.Credential{}, harness.ErrNotImplemented
 	}
 }
 

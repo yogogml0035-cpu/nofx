@@ -17,12 +17,13 @@ import (
 // Credential is the temporary model credential issued by the backend for one
 // task. It lives only in memory and is never written to the Harness store.
 type Credential struct {
-	Provider  string          `json:"provider"`
-	Model     string          `json:"model"`
-	BaseURL   string          `json:"base_url"`
-	APIKey    string          `json:"api_key"`
-	Protocol  mcp.APIProtocol `json:"protocol"`
-	ExpiresAt time.Time       `json:"expires_at"`
+	Provider        string          `json:"provider"`
+	Model           string          `json:"model"`
+	BaseURL         string          `json:"base_url"`
+	APIKey          string          `json:"api_key"`
+	Protocol        mcp.APIProtocol `json:"protocol"`
+	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
+	ExpiresAt       time.Time       `json:"expires_at"`
 }
 
 // ValidateCredential rejects a credential that is not a model credential or
@@ -81,8 +82,8 @@ func (c Credential) Redacted() Credential {
 
 // String redacts the API key so accidental logging cannot leak it.
 func (c Credential) String() string {
-	return fmt.Sprintf("Credential{Provider:%q Model:%q BaseURL:%q APIKey:[REDACTED] Protocol:%q}",
-		c.Provider, c.Model, c.BaseURL, c.Protocol)
+	return fmt.Sprintf("Credential{Provider:%q Model:%q BaseURL:%q APIKey:[REDACTED] Protocol:%q ReasoningEffort:%q}",
+		c.Provider, c.Model, c.BaseURL, c.Protocol, c.ReasoningEffort)
 }
 
 // GoString redacts the API key for %#v formatting.

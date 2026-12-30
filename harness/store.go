@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   tokens_used INTEGER NOT NULL DEFAULT 0,
   connection_id TEXT NOT NULL DEFAULT '',
   upstream_accepts INTEGER NOT NULL DEFAULT 0,
+  next_event_seq INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -97,7 +98,13 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 );
 `
 
-const credentialDetectedMarker = "harness: credential-like content detected"
+const (
+	credentialDetectedMarker = "harness: credential-like content detected"
+	DefaultEventMaxAge       = 24 * time.Hour
+	DefaultEventMaxBytes     = 16 << 20
+)
+
+var ErrEventRetentionExceeded = errors.New("harness: event retention exceeded")
 
 func credentialMarker(scan CredentialScan) json.RawMessage {
 	return mustJSON(map[string]any{"credential_detected": true, "kinds": scan.Kinds})
@@ -175,6 +182,7 @@ func ensureTaskColumns(db *sql.DB) error {
 	}{
 		{"connection_id", `ALTER TABLE tasks ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''`},
 		{"upstream_accepts", `ALTER TABLE tasks ADD COLUMN upstream_accepts INTEGER NOT NULL DEFAULT 0`},
+		{"next_event_seq", `ALTER TABLE tasks ADD COLUMN next_event_seq INTEGER NOT NULL DEFAULT 1`},
 	} {
 		if have[col.name] {
 			continue
@@ -387,12 +395,31 @@ func (s *Store) appendEventTx(ctx context.Context, tx *sql.Tx, event Event) (Eve
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = s.now().UTC()
 	}
+	if err := enforceEventByteCapTx(ctx, tx, event.TaskID, event.Attempt, int64(len(event.Payload)), event.Type == EventTerminal); err != nil {
+		return Event{}, err
+	}
 	if event.Seq <= 0 {
+		var maxExisting int64
 		if err := tx.QueryRowContext(ctx, `
-			SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE task_id = ? AND attempt = ?`,
-			event.TaskID, event.Attempt).Scan(&event.Seq); err != nil {
+			SELECT COALESCE(MAX(seq), 0) FROM events WHERE task_id = ? AND attempt = ?`,
+			event.TaskID, event.Attempt).Scan(&maxExisting); err != nil {
 			return Event{}, err
 		}
+		var storedNext int64
+		err := tx.QueryRowContext(ctx, `SELECT next_event_seq FROM tasks WHERE task_id = ?`, event.TaskID).Scan(&storedNext)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Event{}, err
+		}
+		next := maxExisting + 1
+		if storedNext > next {
+			next = storedNext
+		}
+		event.Seq = next
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tasks SET next_event_seq = CASE WHEN next_event_seq <= ? THEN ? ELSE next_event_seq END
+		WHERE task_id = ?`, event.Seq, event.Seq+1, event.TaskID); err != nil {
+		return Event{}, err
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO events (task_id, attempt, seq, type, payload, delivered, created_at)
@@ -528,6 +555,132 @@ func (s *Store) PruneAckedEvents(ctx context.Context, taskID string, attempt int
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+func enforceEventByteCapTx(ctx context.Context, tx *sql.Tx, taskID string, attempt int, addBytes int64, allowDropNonTerminal bool) error {
+	var total int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM events WHERE task_id = ? AND attempt = ?`,
+		taskID, attempt).Scan(&total); err != nil {
+		return err
+	}
+	if total+addBytes <= DefaultEventMaxBytes {
+		return nil
+	}
+	need := total + addBytes - DefaultEventMaxBytes
+	freed, err := pruneOldestEventsTx(ctx, tx, taskID, attempt, need, true)
+	if err != nil {
+		return err
+	}
+	need -= freed
+	if need <= 0 {
+		return nil
+	}
+	if !allowDropNonTerminal {
+		return ErrEventRetentionExceeded
+	}
+	_, err = pruneOldestEventsTx(ctx, tx, taskID, attempt, need, false)
+	return err
+}
+
+func pruneOldestEventsTx(ctx context.Context, tx *sql.Tx, taskID string, attempt int, need int64, deliveredOnly bool) (int64, error) {
+	query := `SELECT seq, LENGTH(payload) FROM events WHERE task_id = ? AND attempt = ? AND type <> ?`
+	if deliveredOnly {
+		query += ` AND delivered = 1`
+	}
+	query += ` ORDER BY seq ASC`
+	rows, err := tx.QueryContext(ctx, query, taskID, attempt, EventTerminal)
+	if err != nil {
+		return 0, err
+	}
+	type item struct {
+		seq  int64
+		size int64
+	}
+	var drop []int64
+	var freed int64
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.seq, &it.size); err != nil {
+			rows.Close()
+			return freed, err
+		}
+		drop = append(drop, it.seq)
+		freed += it.size
+		if freed >= need {
+			break
+		}
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	if rowsErr != nil {
+		return 0, rowsErr
+	}
+	for _, seq := range drop {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE task_id = ? AND attempt = ? AND seq = ?`,
+			taskID, attempt, seq); err != nil {
+			return 0, err
+		}
+	}
+	return freed, nil
+}
+
+// SweepEventRetention enforces the 24h age limit and 16 MiB per-task byte cap
+// across Harness events.
+func (s *Store) SweepEventRetention(ctx context.Context) (int64, error) {
+	cutoff := s.now().UTC().Add(-DefaultEventMaxAge).Format(time.RFC3339Nano)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE created_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	pruned, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT task_id, attempt, SUM(LENGTH(payload)) AS total
+		FROM events GROUP BY task_id, attempt HAVING total > ?`, DefaultEventMaxBytes)
+	if err != nil {
+		return pruned, err
+	}
+	type group struct {
+		taskID  string
+		attempt int
+		total   int64
+	}
+	var over []group
+	for rows.Next() {
+		var g group
+		if err := rows.Scan(&g.taskID, &g.attempt, &g.total); err != nil {
+			rows.Close()
+			return pruned, err
+		}
+		over = append(over, g)
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	if rowsErr != nil {
+		return pruned, rowsErr
+	}
+	for _, g := range over {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return pruned, err
+		}
+		need := g.total - DefaultEventMaxBytes
+		freed, err := pruneOldestEventsTx(ctx, tx, g.taskID, g.attempt, need, false)
+		if err != nil {
+			_ = tx.Rollback()
+			return pruned, err
+		}
+		if err := tx.Commit(); err != nil {
+			return pruned, err
+		}
+		if freed > 0 {
+			pruned++
+		}
+	}
+	return pruned, nil
 }
 
 // BeginStep persists the dispatch marker before the upstream call.

@@ -80,7 +80,7 @@ NOFXi 负责以下任务：
 
 ### 1. 主路径：独立 Harness 任务入口与原生有界循环
 
-Web NOFXi 通过 `POST /api/agent/tasks` 与 `GET /api/agent/tasks/:id/events` 提交和订阅 `RoleAssistant` 任务（按 `ADR 0005`，模型连接与有界循环目标部署在独立 Harness 服务；Go 后端 `agent/agentic_loop.go` 定义单轮原生 function-calling 边界，目前 `cmd/harness` 仅启动普通交易与网格 runner，`RoleAssistant` runner 及后端工具/凭证回调仍待接线）。单轮循环边界如下：
+Web NOFXi 与 Telegram 通过 `POST /api/agent/tasks`、`GET /api/agent/tasks/:id/events` 及内部 Harness 客户端提交和订阅 `RoleAssistant` 任务（按 `ADR 0005`，模型连接与有界循环运行在独立 Harness 服务：`cmd/harness` 同时启动普通交易、网格与 `RoleAssistant` runner，`api/agent_routes.go` 按任务渠道将工具与凭证回调路由至 Web NOFXi 或 Telegram 执行器；Go 后端 `agent/agentic_loop.go` 定义单轮原生 function-calling 边界）。单轮循环边界如下：
 
 - 单轮最多执行 12 次工具调用循环，回放最近 12 条会话历史
 - 单个只读工具超时上限为 20 秒，单次工具输出截断上限为 12288 字节

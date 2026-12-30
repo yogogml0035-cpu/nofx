@@ -72,6 +72,7 @@ func ModelClientOptions(cred Credential, extra ...mcp.ClientOption) []mcp.Client
 		mcp.WithBaseURL(cred.BaseURL),
 		mcp.WithModel(cred.Model),
 		mcp.WithAPIProtocol(cred.Protocol),
+		mcp.WithReasoningEffort(cred.ReasoningEffort),
 		mcp.WithMaxRetries(1),
 		mcp.WithLogger(mcp.NewNoopLogger()),
 	}, extra...)

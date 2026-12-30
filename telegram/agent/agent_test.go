@@ -113,6 +113,7 @@ func mockAPIServer(handlers map[string]string) (*httptest.Server, int) {
 func TestAgentDirectReply(t *testing.T) {
 	llm := &mockLLM{responses: []*mcp.LLMResponse{textReply("Hello! How can I help you?")}}
 	a := New(8080, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 
 	reply := a.Run("hello", nil)
 
@@ -136,6 +137,7 @@ func TestAgentAPICall(t *testing.T) {
 		textReply("You have one trader: BTC Trader."),
 	}}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 
 	reply := a.Run("list my traders", nil)
 
@@ -161,6 +163,7 @@ func TestAgentMultiStep(t *testing.T) {
 		textReply("Account looks healthy and no open positions."),
 	}}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 
 	reply := a.Run("show me account status", nil)
 
@@ -184,6 +187,7 @@ func TestAgentAPIResultInContext(t *testing.T) {
 		textReply("Balance is 1234.56 USDT."),
 	}}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	a.Run("show balance", nil)
 
 	// The last request must contain a tool-result message with the balance data.
@@ -229,6 +233,7 @@ func TestNarrationStructurallyImpossible(t *testing.T) {
 		textReply("你有1个策略：BTC Trend。"),
 	}}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	reply := a.Run("查询我的策略", nil)
 
 	if strings.Contains(reply, "现在我将") {
@@ -251,6 +256,7 @@ func TestOnChunkCalledWithFinalReply(t *testing.T) {
 		textReply("Equity: 500 USDT."),
 	}}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 
 	var chunks []string
 	reply := a.Run("show equity", func(chunk string) {
@@ -292,6 +298,7 @@ func TestModelDirectWriteBlocked(t *testing.T) {
 		textReply("直接写入已被阻止，请使用起草确认卡片流程。"),
 	}}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	reply := a.Run("帮我配置个btc趋势策略", nil)
 
 	if calls["POST /api/strategies"] != 0 || calls["POST /api/traders"] != 0 || calls["POST /api/traders/tr1/start"] != 0 {
@@ -319,6 +326,7 @@ func TestMaxIterations(t *testing.T) {
 
 	llm := &mockLLM{responses: responses}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	reply := a.Run("loop forever", nil)
 
 	if reply == "" {
@@ -342,6 +350,7 @@ func TestToolCallIDPropagated(t *testing.T) {
 		textReply("Balance is 999."),
 	}}
 	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	a.Run("check balance", nil)
 
 	// Find the tool result message and verify ToolCallID matches.

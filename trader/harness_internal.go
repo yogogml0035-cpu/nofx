@@ -4,11 +4,63 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"nofx/harness"
 	"nofx/mcp"
+	"nofx/store"
 )
+
+// CredentialFromModel resolves provider defaults (base URL and model name) and
+// preserves reasoning effort for any stored AI model row.
+func CredentialFromModel(model *store.AIModel, apiKeyOverride string) (harness.Credential, error) {
+	if model == nil {
+		return harness.Credential{}, errors.New("model is nil")
+	}
+	provider := strings.ToLower(strings.TrimSpace(model.Provider))
+	apiKey := strings.TrimSpace(apiKeyOverride)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(string(model.APIKey))
+	}
+	customURL := strings.TrimSpace(model.CustomAPIURL)
+	customModel := strings.TrimSpace(model.CustomModelName)
+	opts := model.ClientOptions()
+	client := mcp.NewAIClientByProvider(provider, opts...)
+	if client == nil {
+		client = mcp.NewClient(opts...)
+	}
+	client.SetAPIKey(apiKey, customURL, customModel)
+	base, err := baseClientOf(client)
+	if err != nil {
+		return harness.Credential{}, err
+	}
+	resolvedProvider := provider
+	if resolvedProvider == "" {
+		resolvedProvider = base.Provider
+	}
+	return harness.Credential{
+		Provider:        resolvedProvider,
+		Model:           base.Model,
+		BaseURL:         base.BaseURL,
+		APIKey:          base.APIKey,
+		Protocol:        mcp.APIProtocol(model.APIProtocol),
+		ReasoningEffort: mcp.NormalizeReasoningEffort(model.ReasoningEffort),
+		ExpiresAt:       time.Now().Add(10 * time.Minute),
+	}, nil
+}
+
+func baseClientOf(client mcp.AIClient) (*mcp.Client, error) {
+	if embedder, ok := client.(mcp.ClientEmbedder); ok {
+		if base := embedder.BaseClient(); base != nil {
+			return base, nil
+		}
+	}
+	if base, ok := client.(*mcp.Client); ok && base != nil {
+		return base, nil
+	}
+	return nil, errors.New("model client has no base client")
+}
 
 // HarnessTaskIdentity is the backend-side identity of a normal-trading task.
 // The mTLS handler re-authorizes it before every tool call and credential
@@ -85,22 +137,15 @@ func IssueHarnessCredential(_ context.Context, req harness.CredentialRequest) (h
 		return harness.Credential{}, err
 	}
 	if model != nil {
-		return harness.Credential{
-			Provider: model.Provider, Model: model.CustomModelName, BaseURL: model.CustomAPIURL,
-			APIKey: string(model.APIKey), Protocol: mcp.APIProtocol(model.APIProtocol),
-			ExpiresAt: time.Now().Add(10 * time.Minute),
-		}, nil
+		return CredentialFromModel(model, "")
 	}
-	embedder, ok := client.(mcp.ClientEmbedder)
-	if !ok {
-		return harness.Credential{}, errors.New("trader model client has no base client")
-	}
-	base := embedder.BaseClient()
-	if base == nil {
-		return harness.Credential{}, errors.New("trader model client is nil")
+	base, err := baseClientOf(client)
+	if err != nil {
+		return harness.Credential{}, err
 	}
 	return harness.Credential{
 		Provider: base.Provider, Model: base.Model, BaseURL: base.BaseURL, APIKey: base.APIKey,
-		Protocol: base.Cfg.Protocol, ExpiresAt: time.Now().Add(10 * time.Minute),
+		Protocol: base.Cfg.Protocol, ReasoningEffort: mcp.NormalizeReasoningEffort(base.Cfg.ReasoningEffort),
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	}, nil
 }

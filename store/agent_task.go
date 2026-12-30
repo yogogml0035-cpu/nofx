@@ -441,11 +441,12 @@ func (s *AgentTaskStore) SealCancelled(ctx context.Context, taskID string, attem
 // AppendAgentTaskEvent is one Harness progress event. SourceSeq is the
 // Harness-local sequence and the resend dedup key; the backend assigns Seq.
 type AppendAgentTaskEvent struct {
-	TaskID    string
-	Attempt   int
-	SourceSeq int64
-	Type      string
-	Payload   string
+	TaskID      string
+	Attempt     int
+	SourceSeq   int64
+	Type        string
+	Payload     string
+	CompletedAt time.Time
 }
 
 // AppendTaskEvent validates the task fence, allocates the next contiguous seq
@@ -483,11 +484,16 @@ func (s *AgentTaskStore) AppendTaskEvent(ctx context.Context, input AppendAgentT
 		return AgentTaskEvent{}, false, ErrAgentTaskStaleGeneration
 	}
 	now := s.now().UTC()
-	if !task.DeadlineAt.After(now) {
+	eventTime := now
+	completedBeforeDeadline := !input.CompletedAt.IsZero() && !input.CompletedAt.UTC().After(task.DeadlineAt.UTC())
+	if !input.CompletedAt.IsZero() {
+		eventTime = input.CompletedAt.UTC()
+	}
+	if !task.DeadlineAt.After(now) && !completedBeforeDeadline {
 		_, _ = s.CommitTerminal(ctx, task.ID, input.Attempt, AgentTaskInterrupted, AgentTaskReasonDeadline)
 		return AgentTaskEvent{}, false, ErrAgentTaskDeadline
 	}
-	if now.Sub(task.CreatedAt) > AgentTaskEventMaxAge {
+	if eventTime.Sub(task.CreatedAt) > AgentTaskEventMaxAge {
 		_, _ = s.CommitTerminal(ctx, task.ID, input.Attempt, AgentTaskFailed, AgentTaskReasonRetentionAge)
 		return AgentTaskEvent{}, false, ErrAgentTaskRetentionAge
 	}
@@ -556,7 +562,7 @@ func (s *AgentTaskStore) AppendTaskEvent(ctx context.Context, input AppendAgentT
 		out = AgentTaskEvent{
 			TaskID: input.TaskID, Seq: current.LastSeq + 1, Attempt: input.Attempt,
 			SourceSeq: input.SourceSeq, Type: input.Type, Payload: input.Payload,
-			SizeBytes: size, CreatedAt: now,
+			SizeBytes: size, CreatedAt: eventTime,
 		}
 		if err := tx.Create(&out).Error; err != nil {
 			var dup AgentTaskEvent
@@ -582,7 +588,7 @@ func (s *AgentTaskStore) AppendTaskEvent(ctx context.Context, input AppendAgentT
 		}
 		res = q.Updates(map[string]any{
 			"status": terminalState, "terminal_reason": terminalReason,
-			"terminal_committed_at": now, "updated_at": now,
+			"terminal_committed_at": eventTime, "updated_at": now,
 		})
 		if res.Error != nil {
 			return res.Error
@@ -603,8 +609,8 @@ func (s *AgentTaskStore) AppendTaskEvent(ctx context.Context, input AppendAgentT
 			return err
 		}
 		if err := tx.Model(&AgentTask{}).Where("id = ?", input.TaskID).Updates(map[string]any{
-			"snapshot_json": string(raw), "snapshot_seq": current.LastSeq, "snapshot_at": now,
-			"dedup_until": now.Add(AgentTaskDedupWindow), "event_bytes": 0,
+			"snapshot_json": string(raw), "snapshot_seq": current.LastSeq, "snapshot_at": eventTime,
+			"dedup_until": eventTime.Add(AgentTaskDedupWindow), "event_bytes": 0,
 		}).Error; err != nil {
 			return err
 		}
@@ -688,6 +694,53 @@ func (s *AgentTaskStore) ListCancelPending(ctx context.Context, limit int) ([]Ag
 		"cancel_requested = ? AND terminal_committed_at IS NULL", true,
 	).Order("updated_at ASC").Limit(limit).Find(&tasks).Error
 	return tasks, err
+}
+
+// ListActiveByChannel returns running non-terminal tasks for one channel.
+func (s *AgentTaskStore) ListActiveByChannel(ctx context.Context, channel string, limit int) ([]AgentTask, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var tasks []AgentTask
+	err := s.db.WithContext(ctx).Where(
+		"channel = ? AND status = ? AND terminal_committed_at IS NULL AND cleared = ?",
+		channel, AgentTaskRunning, false,
+	).Order("created_at ASC").Limit(limit).Find(&tasks).Error
+	return tasks, err
+}
+
+// ListOverdue returns non-terminal tasks whose absolute deadline has passed.
+func (s *AgentTaskStore) ListOverdue(ctx context.Context, limit int) ([]AgentTask, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var tasks []AgentTask
+	err := s.db.WithContext(ctx).Where(
+		"deadline_at < ? AND terminal_committed_at IS NULL", s.now().UTC(),
+	).Order("deadline_at ASC").Limit(limit).Find(&tasks).Error
+	return tasks, err
+}
+
+// SweepRetention deletes event payloads older than AgentTaskEventMaxAge and
+// clears expired terminal snapshots while keeping task rows as dedup records.
+func (s *AgentTaskStore) SweepRetention(ctx context.Context) (deletedEvents, clearedSnapshots int64, err error) {
+	cutoff := s.now().UTC().Add(-AgentTaskEventMaxAge)
+	evRes := s.db.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&AgentTaskEvent{})
+	if evRes.Error != nil {
+		return 0, 0, evRes.Error
+	}
+	snapRes := s.db.WithContext(ctx).Model(&AgentTask{}).Where(
+		"terminal_committed_at IS NOT NULL AND snapshot_json <> '' AND snapshot_at IS NOT NULL AND snapshot_at < ?",
+		cutoff,
+	).Updates(map[string]any{
+		"snapshot_json": "",
+		"event_bytes":   0,
+		"updated_at":    s.now().UTC(),
+	})
+	if snapRes.Error != nil {
+		return evRes.RowsAffected, 0, snapRes.Error
+	}
+	return evRes.RowsAffected, snapRes.RowsAffected, nil
 }
 
 // ExpireOverdue commits interrupted for every non-terminal task whose absolute
