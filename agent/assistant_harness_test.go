@@ -149,8 +149,12 @@ func TestAssistantHarnessEndToEndWebFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Created)
 
-	// Run 1: submit task to Harness.
+	// Run 1: submit task to Harness (Create also kicks async RunOnce, so wait until Harness accepts).
 	taskSvc.RunOnce(ctx)
+	require.Eventually(t, func() bool {
+		_, err := sub.svc.Status(ctx, res.Task.ID)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
 	// Verify credential issuer resolves defaults & preserves high reasoning effort.
 	cred, err := ag.IssueHarnessAssistantCredential(ctx, harness.CredentialRequest{TaskID: res.Task.ID, Attempt: 1})
 	require.NoError(t, err)
@@ -161,8 +165,9 @@ func TestAssistantHarnessEndToEndWebFlow(t *testing.T) {
 
 	// Run Harness RoleAssistant runner -> executes get_strategies tool via backend and commits terminal.
 	require.NoError(t, sub.runner.RunOnce(ctx))
-	assert.Equal(t, 1, backend.tools)
-	assert.Equal(t, 2, caller.calls)
+	require.Equal(t, 1, backend.tools)
+	require.Equal(t, 2, caller.calls)
+	require.NotNil(t, caller.lastReq)
 
 	// Verify tool output and system prompt reached the model call.
 	var sawToolResult bool

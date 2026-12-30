@@ -2612,7 +2612,7 @@ export const translations = {
       forceSuccess:
         '模型配置已保存；{count} 个受影响的机器人已被停止，需要手动启动。运行时热加载正在后台继续。',
       writeFailedAfterStop:
-        '模型配置未保存成功；{count} 个受影响的运行中机器人已被停止，需要手动启动。',
+        '模型配置未保存成功；{count} 个受影响的运行中交易员已被停止，需要手动启动。',
       forceApplyFailed: '强制应用模型配置失败',
       startBlocked:
         '机器人配置已保存，但当前配置未通过启动门禁，已持久化为停止状态：{reason}',

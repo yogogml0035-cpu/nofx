@@ -145,6 +145,7 @@ func TestDefaultEquityFetcherWiringReadsStatesMap(t *testing.T) {
 
 	fake := newFakeBotClient()
 	llm := &scriptedBotLLM{}
+	installTestBotHarness(t, llm, st)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -2013,7 +2013,7 @@ func (a *Agent) modelWriteFailedAfterStoppingJson(action string, affected []kern
 	case "id":
 		warning = fmt.Sprintf("Penulisan model gagal. %d trader yang berjalan sudah dihentikan dan harus dijalankan ulang secara manual.", len(affected))
 	default:
-		warning = fmt.Sprintf("模型写入失败；%d 个受影响的运行中机器人已被停止，需要手动启动。", len(affected))
+		warning = fmt.Sprintf("模型写入失败；%d 个受影响的运行中交易员已被停止，需要手动启动。", len(affected))
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"error":            fmt.Sprintf("failed to %s model config after stopping traders: %s", action, writeErr),

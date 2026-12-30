@@ -216,6 +216,10 @@ func TestWaveC_HandoverRequiredMessageOnTelegramStart(t *testing.T) {
 		fnCall("st1", "draft_trader_action", `{"action":"start","trader_id":"t-ho"}`),
 		textReply("ok"),
 	}}
+	SetTaskSubmitterFactory(func(a *Agent) TaskSubmitter {
+		return newTestHarnessSubmitter(t, a)
+	})
+	t.Cleanup(func() { SetTaskSubmitterFactory(nil) })
 	mgr := NewManager(port, "tok", "alice@example.com", "user-a", mockGetLLM(llm),
 		WithStore(env.st),
 		WithLangFunc(func() string { return "zh" }),
