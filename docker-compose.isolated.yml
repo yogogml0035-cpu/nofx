@@ -81,7 +81,7 @@ services:
       NOFX_FAULT_INJECT: ${NOFX_FAULT_INJECT:-}
     volumes:
       - ./scratch/iso/${NOFX_ISO_TICKET:-06}/data:/app/data
-      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/certs:/certs:ro
+      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/certs/backend:/certs:ro
       # Isolated copy of the shared execution lock volume. Only the backends
       # mount it; the Harness never does.
       - ./scratch/iso/${NOFX_ISO_TICKET:-06}/execution:/execution
@@ -183,14 +183,14 @@ services:
       <<: *runtime-proxy
     volumes:
       - ./scratch/iso/${NOFX_ISO_TICKET:-06}/harness:/data
-      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/certs:/certs:ro
+      - ./scratch/iso/${NOFX_ISO_TICKET:-06}/certs/harness:/certs:ro
     ports:
       - "127.0.0.1:${NOFX_ISO_HARNESS_PORT:-18884}:8787"
     depends_on:
       nofx:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/backend.crt", "--key", "/certs/backend.key", "--cacert", "/certs/ca.crt", "https://harness:8787/healthz"]
+      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/harness.crt", "--key", "/certs/harness.key", "--cacert", "/certs/ca.crt", "https://harness:8787/healthz"]
       interval: 10s
       timeout: 5s
       retries: 12

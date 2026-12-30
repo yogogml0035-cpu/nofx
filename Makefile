@@ -239,13 +239,15 @@ up:
 	@echo "❤️ Waiting for container health (image HEALTHCHECK)..."
 	@for i in $$(seq 1 45); do \
 		B=$$($(COMPOSE_DEV) ps -q nofx | xargs docker inspect -f '{{.State.Health.Status}}' 2>/dev/null || true); \
+		H=$$($(COMPOSE_DEV) ps -q nofx-harness | xargs docker inspect -f '{{.State.Health.Status}}' 2>/dev/null || true); \
 		F=$$($(COMPOSE_DEV) ps -q nofx-frontend | xargs docker inspect -f '{{.State.Health.Status}}' 2>/dev/null || true); \
-		if test "$$B" = "healthy" && test "$$F" = "healthy"; then break; fi; \
+		if test "$$B" = "healthy" && test "$$H" = "healthy" && test "$$F" = "healthy"; then break; fi; \
 		sleep 2; \
 	done; \
 	B=$$($(COMPOSE_DEV) ps -q nofx | xargs docker inspect -f '{{.State.Health.Status}}' 2>/dev/null || true); \
+	H=$$($(COMPOSE_DEV) ps -q nofx-harness | xargs docker inspect -f '{{.State.Health.Status}}' 2>/dev/null || true); \
 	F=$$($(COMPOSE_DEV) ps -q nofx-frontend | xargs docker inspect -f '{{.State.Health.Status}}' 2>/dev/null || true); \
-	test "$$B" = "healthy" && test "$$F" = "healthy" || { echo "❌ 容器未 healthy: nofx=$${B:-unknown} frontend=$${F:-unknown}"; $(COMPOSE_DEV) ps; exit 1; }
+	test "$$B" = "healthy" && test "$$H" = "healthy" && test "$$F" = "healthy" || { echo "❌ 容器未 healthy: nofx=$${B:-unknown} harness=$${H:-unknown} frontend=$${F:-unknown}"; $(COMPOSE_DEV) ps; exit 1; }
 	@echo "✅ up completed (containers healthy)"
 
 # =============================================================================
@@ -317,7 +319,7 @@ update-service:
 	SHA="$(NOFX_UPDATE_SHA)"; REVISION="$$(git rev-parse HEAD)"; \
 	case "$(NOFX_UPDATE_STACK)" in \
 		main) FILES="$(MAIN_STACK_COMPOSE)"; PROJECT=nofx; DEFAULT_IMAGE="nofx-local/backend:$$SHA"; NO_BUILD=1 ;; \
-		dev-offline) FILES="docker-compose.yml,$(NOFX_DEV_OVERRIDE)"; PROJECT=nofx; DEFAULT_IMAGE="nofx-local/backend:$$SHA"; export BUILD_SHA="$${BUILD_SHA:-$$REVISION}" ;; \
+		dev-offline) FILES="docker-compose.yml,$(NOFX_DEV_OVERRIDE)"; PROJECT=nofx-dev-offline; DEFAULT_IMAGE="nofx-local/backend:$$SHA"; export BUILD_SHA="$${BUILD_SHA:-$$REVISION}" ;; \
 		iso) FILES="docker-compose.isolated.yml"; PROJECT="nofx-iso-$${NOFX_ISO_TICKET:-20}"; DEFAULT_IMAGE="nofx-iso-$${NOFX_ISO_TICKET:-20}-backend:$${NOFX_ISO_IMAGE_TAG:-dev}"; \
 			export NOFX_ISO_TICKET="$${NOFX_ISO_TICKET:-20}" NOFX_ISO_PROJECT="$$PROJECT" NOFX_ISO_PORT_BASE="$${NOFX_ISO_PORT_BASE:-18880}"; \
 			eval "$$(NOFX_ISO_TICKET="$$NOFX_ISO_TICKET" NOFX_ISO_PROJECT="$$PROJECT" NOFX_ISO_PORT_BASE="$$NOFX_ISO_PORT_BASE" \

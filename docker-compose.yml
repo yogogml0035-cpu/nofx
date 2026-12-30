@@ -19,7 +19,7 @@ services:
     volumes:
       - ./.env:/app/.env
       - ./data:/app/data
-      - ${NOFX_SERVICE_CERT_DIR:-./certs}:/certs:ro
+      - ${NOFX_SERVICE_CERT_DIR:-./certs}/backend:/certs:ro
       # Shared execution lock volume. The main and dev-offline stacks mount the
       # same controlled volume so one real account has one writer.
       - execution:/execution
@@ -34,6 +34,8 @@ services:
       # shared volume path enables the marker-checked cross-environment mode.
       - NOFX_EXECUTION_VOLUME=${NOFX_EXECUTION_VOLUME:-}
       # Backend half of the Harness mTLS protocol (internal network only).
+      - NOFX_HARNESS_URL=${NOFX_HARNESS_URL:-https://nofx-harness:8787}
+      - NOFX_HARNESS_SERVER_NAME=${NOFX_HARNESS_SERVER_NAME:-nofx-harness}
       - NOFX_HARNESS_TLS_LISTEN_ADDR=0.0.0.0:8788
       - NOFX_HARNESS_CERT_FILE=/certs/backend.crt
       - NOFX_HARNESS_KEY_FILE=/certs/backend.key
@@ -76,13 +78,13 @@ services:
       - HARNESS_BACKEND_URL=https://nofx:8788
     volumes:
       - nofx-harness-data:/data
-      - ${NOFX_SERVICE_CERT_DIR:-./certs}:/certs:ro
+      - ${NOFX_SERVICE_CERT_DIR:-./certs}/harness:/certs:ro
     networks:
       - nofx-network
     depends_on:
       - nofx
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/backend.crt", "--key", "/certs/backend.key", "--cacert", "/certs/ca.crt", "https://nofx-harness:8787/healthz"]
+      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/harness.crt", "--key", "/certs/harness.key", "--cacert", "/certs/ca.crt", "https://nofx-harness:8787/healthz"]
       interval: 30s
       timeout: 10s
       retries: 3

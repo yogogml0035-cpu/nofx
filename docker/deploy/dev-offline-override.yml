@@ -12,6 +12,8 @@ services:
       TZ: {{.Timezone}}
       NOFX_DEPLOYMENT_ID: {{.DevDeploymentID}}
       NOFX_EXECUTION_VOLUME: /execution
+      NOFX_HARNESS_URL: https://nofx-harness:8787
+      NOFX_HARNESS_SERVER_NAME: nofx-harness
       NOFX_HARNESS_TLS_LISTEN_ADDR: 0.0.0.0:8788
       NOFX_HARNESS_CERT_FILE: /certs/backend.crt
       NOFX_HARNESS_KEY_FILE: /certs/backend.key
@@ -19,7 +21,7 @@ services:
     volumes: !override
       - {{.DevEnvFile}}:/app/.env:ro
       - {{.DevDataVolume}}:/app/data
-      - {{.DevCertDir}}:/certs:ro
+      - {{.DevCertDir}}/backend:/certs:ro
       - {{.LockVolume}}:/execution
 
   nofx-frontend:
@@ -43,7 +45,7 @@ services:
       HARNESS_BACKEND_URL: https://nofx:8788
     volumes: !override
       - {{.DevHarnessDataVolume}}:/data
-      - {{.DevCertDir}}:/certs:ro
+      - {{.DevCertDir}}/harness:/certs:ro
 
 volumes:
   {{.DevDataVolume}}:

@@ -47,10 +47,12 @@ func runUpdateService(args []string) error {
 	if !ok {
 		return fmt.Errorf("service %q is not in %s", *service, *composeFiles)
 	}
-	if err := checkUpdateCompatibility(*service, target.Image, *newImage, *coordinated); err != nil {
-		return err
-	}
 	if *dryRun {
+		if *noBuild {
+			if err := checkUpdateCompatibility(*service, target.Image, *newImage, *coordinated); err != nil {
+				return err
+			}
+		}
 		fmt.Printf("dry-run: service=%s image=%s -> %s files=%v project=%s build=%v\n",
 			*service, target.Image, *newImage, files, *project, !*noBuild)
 		return nil
@@ -66,15 +68,24 @@ func runUpdateService(args []string) error {
 	if err != nil {
 		return err
 	}
-	if !*noBuild {
-		if out, err := composeCommand(*project, files, "build", *service); err != nil {
-			return fmt.Errorf("build %s: %v: %s", *service, err, strings.TrimSpace(out))
-		}
-	}
-	if target.Image != "" && target.Image != *newImage {
-		if out, err := exec.Command("docker", "tag", target.Image, *newImage).CombinedOutput(); err != nil {
-			return fmt.Errorf("tag %s as %s: %v: %s", target.Image, *newImage, err, strings.TrimSpace(string(out)))
-		}
+	err = prepareUpdateImage(
+		*service, target.Image, *newImage, *noBuild, *coordinated, targetBefore.Labels,
+		func() error {
+			if out, buildErr := composeCommand(*project, files, "build", *service); buildErr != nil {
+				return fmt.Errorf("build %s: %v: %s", *service, buildErr, strings.TrimSpace(out))
+			}
+			return nil
+		},
+		func() error {
+			if out, tagErr := exec.Command("docker", "tag", target.Image, *newImage).CombinedOutput(); tagErr != nil {
+				return fmt.Errorf("tag %s as %s: %v: %s", target.Image, *newImage, tagErr, strings.TrimSpace(string(out)))
+			}
+			return nil
+		},
+		imageProtocolLabels,
+	)
+	if err != nil {
+		return err
 	}
 	upFiles := files
 	if *writeImageTo != "" {
@@ -208,6 +219,38 @@ func compareTargetState(service string, before, after containerState, coordinate
 		}
 	}
 	return nil
+}
+
+// prepareUpdateImage builds and tags the candidate before inspecting its
+// compatibility labels so an unbuilt --new-image can be checked against the
+// running container's image ID. With --no-build it validates the pre-built
+// --new-image without overwriting it with the old tag.
+func prepareUpdateImage(service, currentImage, newImage string, noBuild, coordinated bool, currentLabels map[string]string, buildFn, tagFn func() error, labelsFn func(string) (string, string, error)) error {
+	if !noBuild {
+		if err := buildFn(); err != nil {
+			return err
+		}
+		if currentImage != "" && currentImage != newImage {
+			if err := tagFn(); err != nil {
+				return err
+			}
+		}
+	}
+	return checkNewImageCompatibility(service, currentLabels, newImage, coordinated, labelsFn)
+}
+
+func checkNewImageCompatibility(service string, currentLabels map[string]string, newImage string, coordinated bool, labelsFn func(string) (string, string, error)) error {
+	if !isHarnessOrBackend(service) {
+		return nil
+	}
+	newProtocol, newStorage, err := labelsFn(newImage)
+	if err != nil {
+		return err
+	}
+	return compareCompatibility(service,
+		strings.TrimSpace(currentLabels[labelHarnessProtocol]),
+		strings.TrimSpace(currentLabels[labelStorageSchema]),
+		newProtocol, newStorage, coordinated)
 }
 
 // checkUpdateCompatibility refuses a protocol or storage change across a
