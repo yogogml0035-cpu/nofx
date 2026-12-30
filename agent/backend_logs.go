@@ -101,29 +101,47 @@ func backendLogsUnverifiableJSON(payload map[string]any) string {
 	return string(raw)
 }
 
-func (a *Agent) resolveBackendLogTrader(ctx context.Context, storeUserID, explicitTraderID string) (*store.Trader, string, bool) {
+func (a *Agent) resolveBackendLogTrader(ctx context.Context, storeUserID, explicitTraderID, explicitTraderName string) (*store.Trader, string, bool) {
 	uid := strings.TrimSpace(storeUserID)
 	if uid == "" {
 		return nil, "backend logs unverifiable: authenticated user identity is missing", false
 	}
-	traderID := strings.TrimSpace(explicitTraderID)
-	if traderID == "" && ctx != nil {
-		if wc := WorkspaceContextFromContext(ctx); wc != nil {
-			traderID = strings.TrimSpace(wc.TraderID)
+	lookupOwned := func(traderID string) (*store.Trader, bool) {
+		traderCfg, err := a.store.Trader().GetByID(strings.TrimSpace(traderID))
+		if err != nil || traderCfg == nil || strings.TrimSpace(traderCfg.UserID) != uid {
+			return nil, false
 		}
+		return traderCfg, true
 	}
-	if traderID == "" {
-		traders, _ := a.store.Trader().List(uid)
-		if len(traders) > 1 {
-			return nil, "backend logs unverifiable: multiple traders exist without an explicit trader_id or verified workspace focus; refusing to guess or match by name", false
+	if traderID := strings.TrimSpace(explicitTraderID); traderID != "" {
+		if traderCfg, ok := lookupOwned(traderID); ok {
+			return traderCfg, "", true
 		}
-		return nil, "backend logs unverifiable: an exact trader_id or verified workspace focus trader_id is required; refusing to match by name", false
-	}
-	traderCfg, err := a.store.Trader().GetByID(traderID)
-	if err != nil || traderCfg == nil || strings.TrimSpace(traderCfg.UserID) != uid {
 		return nil, "backend logs unverifiable: trader ownership could not be verified for the current user", false
 	}
-	return traderCfg, "", true
+	if strings.TrimSpace(explicitTraderName) != "" {
+		return nil, "backend logs unverifiable: lookup by trader_name is not supported; an exact trader_id owned by the current user is required", false
+	}
+	if wc := WorkspaceContextFromContext(ctx); wc != nil && strings.TrimSpace(wc.TraderID) != "" {
+		if traderCfg, ok := lookupOwned(wc.TraderID); ok {
+			return traderCfg, "", true
+		}
+		return nil, "backend logs unverifiable: workspace focus trader ownership could not be verified for the current user", false
+	}
+	traders, err := a.store.Trader().List(uid)
+	if err != nil {
+		return nil, "backend logs unverifiable: failed to list traders for ownership verification", false
+	}
+	if len(traders) > 1 {
+		return nil, "backend logs unverifiable: multiple traders exist without an explicit trader_id or verified workspace focus; refusing to guess or match by name", false
+	}
+	if len(traders) == 1 && traders[0] != nil && strings.TrimSpace(traders[0].UserID) == uid {
+		return traders[0], "", true
+	}
+	if len(traders) == 0 {
+		return nil, "backend logs unverifiable: no traders configured for the current user", false
+	}
+	return nil, "backend logs unverifiable: trader ownership could not be verified for the current user", false
 }
 
 func (a *Agent) toolGetBackendLogs(ctx context.Context, storeUserID, argsJSON string) string {
@@ -134,6 +152,7 @@ func (a *Agent) toolGetBackendLogs(ctx context.Context, storeUserID, argsJSON st
 	}
 	var args struct {
 		TraderID   string `json:"trader_id"`
+		TraderName string `json:"trader_name"`
 		Limit      int    `json:"limit"`
 		ErrorsOnly *bool  `json:"errors_only"`
 	}
@@ -151,7 +170,7 @@ func (a *Agent) toolGetBackendLogs(ctx context.Context, storeUserID, argsJSON st
 			"error": "backend logs unverifiable: store is unavailable", "errors_only": errorsOnly,
 		})
 	}
-	traderCfg, reason, ok := a.resolveBackendLogTrader(ctx, storeUserID, args.TraderID)
+	traderCfg, reason, ok := a.resolveBackendLogTrader(ctx, storeUserID, args.TraderID, args.TraderName)
 	if !ok {
 		return backendLogsUnverifiableJSON(map[string]any{
 			"error": reason, "ownership_verified": false, "errors_only": errorsOnly,
