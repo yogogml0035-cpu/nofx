@@ -80,17 +80,19 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	}
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	proposals := a.ensureProposals()
-
-	card, ok := proposals.Get(ctx, uid, proposalID)
-	if !ok {
-		return nil, ErrProposalNotFound
-	}
-	row, err := a.store.ActionProposal().GetForUser(ctx, uid, card.ProposalID)
+	// Pure pre-read (no reconcile side effects) so stale session_version requests
+	// mutate nothing before store arbitration under the session lock.
+	row, err := a.store.ActionProposal().GetForUser(ctx, uid, proposalID)
 	if err != nil {
 		return nil, err
 	}
-	row, _ = a.ensureProposals().reconcileTradeRowForRead(ctx, uid, row)
-	card.Status = ProposalStatus(row.Status)
+	if strings.TrimSpace(row.Channel) != "" && strings.TrimSpace(row.Channel) != proposalChannelFromContext(ctx) {
+		return nil, ErrProposalNotFound
+	}
+	card, err := wireProposalFromStore(row)
+	if err != nil {
+		return nil, err
+	}
 	targetTraderID = strings.TrimSpace(targetTraderID)
 	if targetTraderID == "" && option == ProposalOptionForkForTrader {
 		targetTraderID = proposalOptionTarget(row.Options, option)
@@ -106,27 +108,16 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	}
 	skipPrevalidate := false
 	switch card.Status {
-	case ProposalStatusConfirmed:
-		return a.executionResultFromCard(ctx, uid, card, option, effLang, true)
-	case ProposalStatusExpired:
-		return nil, ErrProposalExpired
-	case ProposalStatusFailed:
-		// Terminal failure is idempotent: return the stored failure result
-		// (including its reason) without re-running any side effect or trade
-		// dispatch.
-		return a.executionResultFromCard(ctx, uid, card, option, effLang, true)
 	case ProposalStatusPending:
 		resolvedOption, err := store.ResolveProposalOption(row.Options, option)
 		if err != nil {
 			return nil, err
 		}
 		option = resolvedOption
-	case ProposalStatusSuperseded:
-		// Let the store lock decide generation-stale vs already-resolved without
-		// running prevalidation on a superseded row.
-		skipPrevalidate = true
 	default:
-		return nil, ErrProposalAlreadyResolved
+		// Non-pending cards go straight to store lock arbitration so expectedSessionVersion
+		// is checked under the agent_sessions row lock before returning status outcomes.
+		skipPrevalidate = true
 	}
 	var (
 		prep      *preparedProposal
@@ -161,10 +152,12 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	}
 	isTwoPhaseAction := card.ActionKind == ProposalActionTraderStop ||
 		card.ActionKind == ProposalActionTraderStart || card.ActionKind == ProposalActionTradeExecute
-	if staleErr == nil && isTwoPhaseAction {
+	if !skipPrevalidate && staleErr == nil && isTwoPhaseAction {
 		if proposalBeforeConfirmTxHook != nil {
 			proposalBeforeConfirmTxHook()
 		}
+		releaseClaim := store.RegisterProposalClaim(card.ProposalID)
+		defer releaseClaim()
 		claimOpts := append([]store.ProposalWriteOption(nil), storeOpts...)
 		claimValidator := validator
 		switch card.ActionKind {
@@ -285,13 +278,19 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		}
 		return a.executionResultFromCard(ctx, uid, confirmed, resolvedOpt, effLang, false)
 	}
-	if proposalBeforeConfirmTxHook != nil {
+	if !skipPrevalidate && proposalBeforeConfirmTxHook != nil {
 		proposalBeforeConfirmTxHook()
 	}
 
+	execFn := a.txExecuteProposal(ctx, prep)
+	if skipPrevalidate {
+		execFn = func(_ *gorm.DB, _ *store.ActionProposal, _ string) (store.ProposalResult, error) {
+			return store.ProposalResult{}, ErrProposalAlreadyResolved
+		}
+	}
 	row, already, err := a.store.ActionProposal().Confirm(
 		ctx, uid, card.ProposalID, option, proposals.now(),
-		validator, a.txExecuteProposal(ctx, prep), storeOpts...,
+		validator, execFn, storeOpts...,
 	)
 	if err != nil {
 		if errors.Is(err, store.ErrProposalExecution) && row != nil && row.Status == store.ProposalStatusFailed {
@@ -345,21 +344,22 @@ func (a *Agent) CancelProposal(ctx context.Context, storeUserID, proposalID, lan
 	}
 	proposals := a.ensureProposals()
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	card, ok := proposals.Get(ctx, uid, proposalID)
-	if !ok {
+	row, err := a.store.ActionProposal().GetForUser(ctx, uid, proposalID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(row.Channel) != "" && strings.TrimSpace(row.Channel) != proposalChannelFromContext(ctx) {
 		return nil, ErrProposalNotFound
 	}
 	effLang := normalizeProposalLang(lang)
 	if strings.TrimSpace(lang) == "" {
-		if row, rowErr := a.store.ActionProposal().GetForUser(ctx, uid, card.ProposalID); rowErr == nil {
-			effLang = normalizeProposalLang(row.Lang)
-		}
+		effLang = normalizeProposalLang(row.Lang)
 	}
 	var cancelOpts []store.ProposalWriteOption
 	if len(expectedSessionVersion) > 0 {
 		cancelOpts = append(cancelOpts, store.WithExpectedSessionGeneration(expectedSessionVersion[0]))
 	}
-	row, err := a.store.ActionProposal().Cancel(ctx, uid, card.ProposalID, proposals.now(), cancelOpts...)
+	row, err = a.store.ActionProposal().Cancel(ctx, uid, proposalID, proposals.now(), cancelOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1558,13 +1558,21 @@ func (a *Agent) runTwoPhaseTradeCoordinator(
 	}, nil
 }
 
-// reconcileTradeProposalForRead joins live execution_intents for executing or
-// non-terminal-snapshot trade proposals. It overrides stale snapshot stages
-// with real intent truth and reconciles orphaned executing+prepared rows to
-// not_sent/failed without ever re-dispatching. Returns the (possibly updated)
-// row and an optional live stage override for the read model.
 func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid string, row *store.ActionProposal) (*store.ActionProposal, string) {
-	if s == nil || s.st == nil || row == nil || row.ActionKind != ProposalActionTradeExecute {
+	if s == nil {
+		return row, ""
+	}
+	return ReconcileTradeProposalRowForRead(ctx, s.st, s.now(), row)
+}
+
+// ReconcileTradeProposalRowForRead joins live execution_intents for executing
+// or non-terminal-snapshot trade proposals. Rows owned by a live coordinator in
+// this process are never written by reads (only non-terminal view overlays);
+// unowned executing+prepared rows are CAS-reconciled to not_sent/failed without
+// ever re-dispatching. Returns the (possibly updated) row and an optional live
+// stage override for the read model.
+func ReconcileTradeProposalRowForRead(ctx context.Context, st *store.Store, now time.Time, row *store.ActionProposal) (*store.ActionProposal, string) {
+	if st == nil || row == nil || row.ActionKind != ProposalActionTradeExecute {
 		return row, ""
 	}
 	result, err := row.DecodeResult()
@@ -1580,16 +1588,19 @@ func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid 
 	if opID == "" {
 		opID = manualOperationID(row.ID)
 	}
-	intent, err := s.st.ExecutionIntent().Get(opID)
+	intent, err := st.ExecutionIntent().Get(opID)
 	if err != nil || intent == nil {
 		return row, ""
 	}
-	now := s.now()
+	liveClaim := row.Status == store.ProposalStatusExecuting && store.HasActiveProposalClaim(row.ID)
 	switch intent.Stage {
 	case store.IntentStagePrepared:
 		if row.Status != store.ProposalStatusExecuting {
 			// Never surface a prepared intent as confirmed/filled.
 			return row, store.IntentStageNotSent
+		}
+		if liveClaim {
+			return row, ""
 		}
 		payload := make(map[string]any, len(result.Payload)+3)
 		for k, v := range result.Payload {
@@ -1610,7 +1621,7 @@ func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid 
 		if err != nil {
 			return row, ""
 		}
-		updated, recErr := s.st.ActionProposal().ReconcileOrphanedExecutingTrade(ctx, uid, row.ID, intent.ID, string(raw), now)
+		updated, recErr := st.ActionProposal().ReconcileOrphanedExecutingTrade(ctx, row.UserID, row.ID, intent.ID, string(raw), now)
 		if recErr != nil || updated == nil {
 			return row, ""
 		}
@@ -1620,11 +1631,11 @@ func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid 
 		}
 		return updated, store.IntentStageNotSent
 	case store.IntentStageDispatching:
-		// Coordinator is past CompareAndDispatch with an exchange round-trip in
-		// flight. Keep executing; concurrent confirm/cancel get 409 promptly.
-		return row, ""
+		// Past CompareAndDispatch: outcome is not provably unsent and not yet
+		// proven accepted. Keep executing and surface in-flight stage only.
+		return row, store.IntentStageDispatching
 	case store.IntentStageSent, store.IntentStageConfirmed:
-		if row.Status == store.ProposalStatusExecuting {
+		if row.Status == store.ProposalStatusExecuting && !liveClaim {
 			updatedRes := result
 			updatedRes.OperationID = opID
 			updatedRes.Stage = store.IntentStageSent
@@ -1635,19 +1646,19 @@ func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid 
 			if intent.ExchangeOrderID != "" {
 				updatedRes.Payload["order_id"] = intent.ExchangeOrderID
 			}
-			fin, finErr := s.st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), uid, row.ID, now, updatedRes, nil)
+			fin, finErr := st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), row.UserID, row.ID, now, updatedRes, nil)
 			if finErr == nil && fin != nil {
 				return fin, store.IntentStageSent
 			}
 		}
 		return row, store.IntentStageSent
 	case store.IntentStageUnknown:
-		if row.Status == store.ProposalStatusExecuting {
+		if row.Status == store.ProposalStatusExecuting && !liveClaim {
 			updatedRes := result
 			updatedRes.OperationID = opID
 			updatedRes.Stage = "pending_verification"
 			updatedRes.ProcessedAt = now.UnixMilli()
-			fin, finErr := s.st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), uid, row.ID, now, updatedRes, nil)
+			fin, finErr := st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), row.UserID, row.ID, now, updatedRes, nil)
 			if finErr == nil && fin != nil {
 				return fin, "pending_verification"
 			}
@@ -1655,6 +1666,9 @@ func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid 
 		return row, "pending_verification"
 	case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled:
 		stage := intent.Stage
+		if liveClaim {
+			return row, ""
+		}
 		if row.Status == store.ProposalStatusExecuting {
 			updatedRes := result
 			updatedRes.OperationID = opID
@@ -1669,7 +1683,7 @@ func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid 
 			updatedRes.Payload = payload
 			msg := tradeProposalMessage(row.Lang, stage, nil, false)
 			safeErr := &proposalRuntimeFailure{Code: "PROPOSAL_EXECUTION_FAILED", HTTPStatus: http.StatusOK, msg: msg}
-			fin, finErr := s.st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), uid, row.ID, now, updatedRes, safeErr)
+			fin, finErr := st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), row.UserID, row.ID, now, updatedRes, safeErr)
 			if finErr == nil && fin != nil {
 				return fin, stage
 			}

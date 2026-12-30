@@ -891,6 +891,11 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 	if strings.TrimSpace(lang) == "" {
 		effLang = normLang(row.Lang)
 	}
+	if row.Status == store.ProposalStatusExecuting && row.ActionKind == nofxiagent.ProposalActionTradeExecute {
+		// Live in-process claims stay executing and are rejected as already-resolved;
+		// unowned crash leftovers reconcile from real intent before idempotent readback.
+		row, _ = nofxiagent.ReconcileTradeProposalRowForRead(ctx, a.st, a.proposalNow(), row)
+	}
 
 	switch row.Status {
 	case store.ProposalStatusConfirmed:
@@ -1042,41 +1047,11 @@ func (a *Agent) reconciledTelegramTradeStage(row *store.ActionProposal, prev sto
 	if row.Status != store.ProposalStatusExecuting && prev.Stage != "prepared" && prev.Stage != "pending_verification" {
 		return prev.Stage
 	}
-	opID := prev.OperationID
-	if opID == "" {
-		opID = "op_" + strings.TrimPrefix(row.ID, "prop_")
+	_, stage := nofxiagent.ReconcileTradeProposalRowForRead(context.Background(), a.st, a.proposalNow(), row)
+	if stage != "" {
+		return stage
 	}
-	intent, err := a.st.ExecutionIntent().Get(opID)
-	if err != nil || intent == nil {
-		return prev.Stage
-	}
-	switch intent.Stage {
-	case store.IntentStageSent, store.IntentStageConfirmed:
-		return store.IntentStageSent
-	case store.IntentStageUnknown:
-		return "pending_verification"
-	case store.IntentStagePrepared:
-		if row.Status == store.ProposalStatusExecuting {
-			now := a.proposalNow()
-			msg := labelOr("提交前状态未确认已发出，已按未发送收口，不会自动重发。", "Prepared trade found after restart; reconciled as not sent and never resent.", normLang(row.Lang))
-			raw, _ := json.Marshal(store.ProposalResult{
-				OperationID: opID, Stage: store.IntentStageNotSent,
-				RefreshScopes: []string{"positions", "account", "orders", "workspace_summary"},
-				ProcessedAt:   now.UnixMilli(),
-				Payload:       map[string]any{"operation_id": opID, "error": msg, "error_user_safe": true},
-			})
-			updated, recErr := a.st.ActionProposal().ReconcileOrphanedExecutingTrade(context.Background(), row.UserID, row.ID, intent.ID, string(raw), now)
-			if recErr == nil && updated != nil && updated.Status == store.ProposalStatusFailed {
-				return store.IntentStageNotSent
-			}
-			return ""
-		}
-		return store.IntentStageNotSent
-	case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled:
-		return intent.Stage
-	default:
-		return prev.Stage
-	}
+	return prev.Stage
 }
 
 func (a *Agent) confirmExternalProposal(
@@ -1138,6 +1113,8 @@ func (a *Agent) confirmExternalProposal(
 
 	// TX1: shared atomic pending -> executing claim in store/action_proposal.go.
 	// For trade.execute, prepare the unique ExecutionIntent inside the SAME TX.
+	releaseClaim := store.RegisterProposalClaim(row.ID)
+	defer releaseClaim()
 	claimOpts := []store.ProposalWriteOption{}
 	if row.ActionKind == nofxiagent.ProposalActionTradeExecute {
 		claimOpts = append(claimOpts, store.WithClaimInTxHook(func(tx *gorm.DB, p *store.ActionProposal) error {
