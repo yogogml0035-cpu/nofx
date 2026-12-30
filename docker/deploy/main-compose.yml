@@ -13,6 +13,8 @@ services:
       - TZ={{.Timezone}}
       - NOFX_DEPLOYMENT_ID={{.MainDeploymentID}}
       - NOFX_EXECUTION_VOLUME=/execution
+      - NOFX_HARNESS_URL=https://harness:8787
+      - NOFX_HARNESS_SERVER_NAME=harness
       - NOFX_HARNESS_TLS_LISTEN_ADDR=0.0.0.0:8788
       - NOFX_HARNESS_CERT_FILE=/certs/backend.crt
       - NOFX_HARNESS_KEY_FILE=/certs/backend.key
@@ -20,7 +22,7 @@ services:
     volumes:
       - {{.EnvFile}}:/app/.env:ro
       - {{.MainDataDir}}:/app/data
-      - {{.CertDir}}:/certs:ro
+      - {{.CertDir}}/backend:/certs:ro
       - {{.LockVolume}}:/execution
     networks:
       - nofx-network
@@ -55,13 +57,13 @@ services:
       - HARNESS_BACKEND_URL=https://nofx:8788
     volumes:
       - {{.HarnessDataVolume}}:/data
-      - {{.CertDir}}:/certs:ro
+      - {{.CertDir}}/harness:/certs:ro
     networks:
       - nofx-network
     depends_on:
       - nofx
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/backend.crt", "--key", "/certs/backend.key", "--cacert", "/certs/ca.crt", "https://harness:8787/healthz"]
+      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/harness.crt", "--key", "/certs/harness.key", "--cacert", "/certs/ca.crt", "https://harness:8787/healthz"]
       interval: 30s
       timeout: 10s
       retries: 3
