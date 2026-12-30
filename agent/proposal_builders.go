@@ -310,6 +310,17 @@ func (a *Agent) prepareTraderUpdate(storeUserID string, args manageTraderArgs) (
 	if err := a.validateTraderReferences(uid, aiModelID, exchangeID, strategyID); err != nil {
 		return nil, marshalToolError(err.Error())
 	}
+	if exchangeID != existing.ExchangeID {
+		marks := countStopPendingMarks(a.store, uid, existing.ID, existing.ExchangeID)
+		report, err := a.store.Trader().Responsibilities(existing.ID, marks)
+		if err != nil {
+			return nil, marshalToolError("failed to inspect trader responsibilities: " + err.Error())
+		}
+		report.ActiveRun = existing.ActiveDesire()
+		if report.Blocking() {
+			return nil, marshalToolError("REBIND_REQUIRES_STOP: trader still holds responsibilities: " + strings.Join(report.Reasons(), ", "))
+		}
+	}
 
 	var warnings []string
 	if aiModelID != existing.AIModelID || strategyID != existing.StrategyID {
@@ -411,6 +422,23 @@ func (a *Agent) prepareTraderStart(storeUserID, traderID string) (*preparedTrade
 		})
 		return nil, string(result)
 	}
+	if fullCfg.Exchange == nil || !fullCfg.Exchange.Enabled {
+		exchangeName := ""
+		errKey := "trader.start.exchange_not_found"
+		msg := "trader start blocked: the bound exchange account was not found"
+		if fullCfg.Exchange != nil {
+			exchangeName = fullCfg.Exchange.Name
+			errKey = "trader.start.exchange_disabled"
+			msg = "trader start blocked: the bound exchange account is disabled"
+		}
+		result, _ := json.Marshal(map[string]any{
+			"error":         msg,
+			"blocked":       true,
+			"error_key":     errKey,
+			"exchange_name": exchangeName,
+		})
+		return nil, string(result)
+	}
 	live, observed, observedHash := a.traderLivePromptContext(uid, traderID)
 	gate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed, observedHash)
 	if gate.Blocked {
@@ -490,7 +518,7 @@ func (a *Agent) isTraderRunningForProposal(traderCfg *store.Trader) bool {
 	if traderCfg == nil {
 		return false
 	}
-	return traderCfg.DesiredState == store.TraderDesiredRunning || traderCfg.RuntimeStatus == store.TraderRuntimeRunning
+	return traderCfg.ActiveDesire()
 }
 
 func (a *Agent) listOwnedBoundTraders(storeUserID, strategyID string) ([]ProposalAffectedTrader, error) {
@@ -505,9 +533,11 @@ func (a *Agent) listOwnedBoundTraders(storeUserID, strategyID string) ([]Proposa
 			continue
 		}
 		out = append(out, ProposalAffectedTrader{
-			TraderID:   tr.ID,
-			TraderName: tr.Name,
-			IsRunning:  a.isTraderRunningForProposal(tr),
+			TraderID:      tr.ID,
+			TraderName:    tr.Name,
+			IsRunning:     a.isTraderRunningForProposal(tr),
+			DesiredState:  tr.DesiredState,
+			RuntimeStatus: tr.RuntimeStatus,
 		})
 	}
 	sortAffectedTraders(out)
@@ -927,9 +957,9 @@ func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, u
 	} else {
 		if len(affected) == 1 && affected[0].IsRunning {
 			if lang == "en" {
-				warnings = append(warnings, fmt.Sprintf("Trader %s is currently running and will use the updated strategy on its next cycle.", affected[0].TraderName))
+				warnings = append(warnings, fmt.Sprintf("Trader %s is currently running; it keeps its current strategy version until its next explicit start.", affected[0].TraderName))
 			} else {
-				warnings = append(warnings, fmt.Sprintf("交易员「%s」正在运行，确认后将在后续周期使用新策略参数。", affected[0].TraderName))
+				warnings = append(warnings, fmt.Sprintf("交易员「%s」正在运行，本次保存不会影响当前运行版本，将在下次主动启动时生效。", affected[0].TraderName))
 			}
 		}
 		options = defaultConfirmCancelOptions(lang, "primary")
@@ -937,15 +967,17 @@ func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, u
 
 	title := fmt.Sprintf("确认修改策略「%s」", prep.existing.Name)
 	summary := fmt.Sprintf("将修改策略「%s」的 %d 项配置。", prep.existing.Name, len(diff))
+	reliability := "本地已保存配置；未使用实时行情。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm strategy update: %s", prep.existing.Name)
 		summary = fmt.Sprintf("Update %d field(s) on strategy %q.", len(diff), prep.existing.Name)
+		reliability = "Local saved config; no live market data was used."
 	}
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "strategy", ObjectID: prep.existing.ID, ObjectVersion: prep.existing.Version,
-		Risk: "medium", DataReliability: "本地已保存配置；未使用实时行情。",
+		Risk: "medium", DataReliability: reliability,
 		ToolName: "manage_strategy", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
 		ActionKind:      ProposalActionStrategyUpdate,
@@ -997,18 +1029,20 @@ func (a *Agent) proposeStrategyDelete(ctx context.Context, storeUserID string, u
 		Before: existing.Name,
 		After:  "（已删除）",
 	}}
+	reliability := "本地已保存配置；未使用实时行情。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm strategy deletion: %s", existing.Name)
 		summary = fmt.Sprintf("Permanently delete strategy template %q (ID: %s).", existing.Name, existing.ID)
 		warnings = []string{"Deleting a strategy template cannot be undone."}
 		diff[0].Label = "Strategy"
 		diff[0].After = "(deleted)"
+		reliability = "Local saved config; no live market data was used."
 	}
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "strategy", ObjectID: existing.ID, ObjectVersion: existing.Version,
-		Risk: "high", DataReliability: "本地已保存配置；未使用实时行情。",
+		Risk: "high", DataReliability: reliability,
 		ToolName: "manage_strategy", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
 		ActionKind:      ProposalActionStrategyDelete,
@@ -1095,15 +1129,17 @@ func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, use
 
 	title := fmt.Sprintf("确认修改交易员「%s」", existing.Name)
 	summary := fmt.Sprintf("将更新交易员「%s」的 %d 项配置。", existing.Name, len(diff))
+	reliability := "本地已保存配置；未使用实时行情。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm trader update: %s", existing.Name)
 		summary = fmt.Sprintf("Update %d setting(s) on trader %q.", len(diff), existing.Name)
+		reliability = "Local saved config; no live market data was used."
 	}
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
-		Risk: "medium", DataReliability: "本地已保存配置；未使用实时行情。",
+		Risk: "medium", DataReliability: reliability,
 		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
 		ActionKind: ProposalActionTraderUpdate,
@@ -1111,9 +1147,11 @@ func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, use
 		Summary:    summary,
 		Diff:       diff,
 		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:   existing.ID,
-			TraderName: existing.Name,
-			IsRunning:  isRunning,
+			TraderID:      existing.ID,
+			TraderName:    existing.Name,
+			IsRunning:     isRunning,
+			DesiredState:  existing.DesiredState,
+			RuntimeStatus: existing.RuntimeStatus,
 		}},
 		Warnings: dedupeNonEmptyStrings(warnings),
 		Options:  defaultConfirmCancelOptions(lang, "primary"),
@@ -1144,18 +1182,20 @@ func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, user
 		Before: "已停止",
 		After:  "运行中",
 	}}
+	reliability := "启动采用最后保存的策略版本；模型容量门禁已在生成卡片时检查。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm starting trader: %s", tr.Name)
 		summary = fmt.Sprintf("Start trader %q for automated decision cycles.", tr.Name)
 		diff[0].Label = "Status"
 		diff[0].Before = "stopped"
 		diff[0].After = "running"
+		reliability = "Start adopts the last saved strategy version; model token gate was checked when generating this card."
 	}
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
-		Risk: "high", DataReliability: "启动采用最后保存的策略版本；模型容量门禁已在生成卡片时检查。",
+		Risk: "high", DataReliability: reliability,
 		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
 		ActionKind: ProposalActionTraderStart,
@@ -1163,9 +1203,11 @@ func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, user
 		Summary:    summary,
 		Diff:       diff,
 		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:   tr.ID,
-			TraderName: tr.Name,
-			IsRunning:  false,
+			TraderID:      tr.ID,
+			TraderName:    tr.Name,
+			IsRunning:     false,
+			DesiredState:  tr.DesiredState,
+			RuntimeStatus: tr.RuntimeStatus,
 		}},
 		Warnings: dedupeNonEmptyStrings(warnings),
 		Options:  defaultConfirmCancelOptions(lang, "primary"),
@@ -1196,18 +1238,20 @@ func (a *Agent) proposeTraderStop(ctx context.Context, storeUserID string, userI
 		Before: "运行中",
 		After:  "已停止",
 	}}
+	reliability := "停止说明与统一停止契约同源；取消不会撤销任何交易所委托。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm stopping trader: %s", tr.Name)
 		summary = fmt.Sprintf("Stop running trader %q.", tr.Name)
 		diff[0].Label = "Status"
 		diff[0].Before = "running"
 		diff[0].After = "stopped"
+		reliability = "Stop details share the canonical stop contract; cancelling sends zero exchange order cancellations."
 	}
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
-		Risk: "high", DataReliability: "停止说明与 ticket 13 的停止契约同源；取消不会撤销任何交易所委托。",
+		Risk: "high", DataReliability: reliability,
 		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
 		ActionKind: ProposalActionTraderStop,
@@ -1215,9 +1259,11 @@ func (a *Agent) proposeTraderStop(ctx context.Context, storeUserID string, userI
 		Summary:    summary,
 		Diff:       diff,
 		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:   tr.ID,
-			TraderName: tr.Name,
-			IsRunning:  true,
+			TraderID:      tr.ID,
+			TraderName:    tr.Name,
+			IsRunning:     true,
+			DesiredState:  tr.DesiredState,
+			RuntimeStatus: tr.RuntimeStatus,
 		}},
 		Warnings: dedupeNonEmptyStrings(warnings),
 		Options:  defaultConfirmCancelOptions(lang, "danger"),
@@ -1247,18 +1293,20 @@ func (a *Agent) proposeTraderDelete(ctx context.Context, storeUserID string, use
 		Before: existing.Name,
 		After:  "（已删除）",
 	}}
+	reliability := "本地已保存配置；删除前已检查运行状态与遗留责任。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm trader deletion: %s", existing.Name)
 		summary = fmt.Sprintf("Permanently delete trader %q (ID: %s).", existing.Name, existing.ID)
 		warnings = []string{"Deleting a trader cannot be undone."}
 		diff[0].Label = "Trader"
 		diff[0].After = "(deleted)"
+		reliability = "Local saved config; verified stopped with no blocking responsibilities before deletion."
 	}
 
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		Channel:    proposalChannelFromContext(ctx),
 		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
-		Risk: "high", DataReliability: "本地已保存配置；删除前已检查运行状态与遗留责任。",
+		Risk: "high", DataReliability: reliability,
 		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
 	}, ActionProposal{
 		ActionKind: ProposalActionTraderDelete,
@@ -1266,9 +1314,11 @@ func (a *Agent) proposeTraderDelete(ctx context.Context, storeUserID string, use
 		Summary:    summary,
 		Diff:       diff,
 		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:   existing.ID,
-			TraderName: existing.Name,
-			IsRunning:  false,
+			TraderID:      existing.ID,
+			TraderName:    existing.Name,
+			IsRunning:     false,
+			DesiredState:  existing.DesiredState,
+			RuntimeStatus: existing.RuntimeStatus,
 		}},
 		Warnings: warnings,
 		Options:  defaultConfirmCancelOptions(lang, "danger"),

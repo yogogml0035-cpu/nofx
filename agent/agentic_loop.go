@@ -55,6 +55,7 @@ func isReadOnlyAgentTool(name string) bool {
 		"get_order_book_and_flow",
 		"simulate_trade_plan",
 		"get_market_intelligence",
+		"get_market_reference",
 		"analyze_trade_setup":
 		return true
 	default:

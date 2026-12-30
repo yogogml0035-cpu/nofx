@@ -15,6 +15,7 @@ type ProposalStatus string
 
 const (
 	ProposalStatusPending    ProposalStatus = "pending"
+	ProposalStatusExecuting  ProposalStatus = "executing"
 	ProposalStatusConfirmed  ProposalStatus = "confirmed"
 	ProposalStatusCancelled  ProposalStatus = "cancelled"
 	ProposalStatusExpired    ProposalStatus = "expired"
@@ -78,9 +79,11 @@ type ProposalDiffItem struct {
 }
 
 type ProposalAffectedTrader struct {
-	TraderID   string `json:"trader_id"`
-	TraderName string `json:"trader_name"`
-	IsRunning  bool   `json:"is_running"`
+	TraderID      string `json:"trader_id"`
+	TraderName    string `json:"trader_name"`
+	IsRunning     bool   `json:"is_running"`
+	DesiredState  string `json:"desired_state,omitempty"`
+	RuntimeStatus string `json:"runtime_status,omitempty"`
 }
 
 type ProposalOption struct {

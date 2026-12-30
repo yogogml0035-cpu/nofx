@@ -150,11 +150,41 @@ func (c *confirmedActionClient) StopTrader(ctx context.Context, traderID, operat
 	return &out, nil
 }
 
+// NewAccountStateEquityFetcher reads live equity from the authenticated local
+// GET /api/exchanges/account-state endpoint's states[exchangeID] entry.
+func NewAccountStateEquityFetcher(port int, token string) EquityFetcher {
+	client := newConfirmedActionClient(port, token)
+	return func(ctx context.Context, _ string, ex *store.Exchange, _ string) (float64, float64, float64, error) {
+		if ex == nil {
+			return 0, 0, 0, fmt.Errorf("exchange is required")
+		}
+		state, err := client.GetAccountState(ctx, ex.ID)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		if status, ok := state["status"].(string); ok && status != "" && status != "ok" {
+			return 0, 0, 0, fmt.Errorf("exchange account state unavailable: %s", status)
+		}
+		eq, _ := state["total_equity"].(float64)
+		avail, _ := state["available_balance"].(float64)
+		if eq <= 0 {
+			return 0, 0, 0, fmt.Errorf("live account equity is unavailable")
+		}
+		return eq, avail, 0, nil
+	}
+}
+
 func (c *confirmedActionClient) GetAccountState(ctx context.Context, exchangeID string) (map[string]any, error) {
-	var out map[string]any
-	_, _, err := c.doJSON(ctx, http.MethodGet, "/api/exchanges/account-state?exchange_id="+exchangeID, nil, &out)
+	var out struct {
+		States map[string]map[string]any `json:"states"`
+	}
+	_, _, err := c.doJSON(ctx, http.MethodGet, "/api/exchanges/account-state", nil, &out)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	state, ok := out.States[exchangeID]
+	if !ok || state == nil {
+		return nil, fmt.Errorf("exchange account state %q not found", exchangeID)
+	}
+	return state, nil
 }

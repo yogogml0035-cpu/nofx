@@ -109,16 +109,17 @@ func TestAgentStartTraderReusesTokenGate(t *testing.T) {
 }
 
 func TestAgentStartTraderGatePassesOnOneMillionContext(t *testing.T) {
-	a, st := newAgentTokenGateEnv(t, 1_000_000, false)
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
 
 	result, cards := callWriteTool(t, a, "default", 7, "zh", "manage_trader", `{"action":"start","trader_id":"trader-1"}`)
-	// The exchange is intentionally disabled, so the manager cannot load a
-	// runtime instance; the point is that the token gate did not block first.
 	require.False(t, strings.Contains(result, "trader.start.token_over_limit"), result)
 	require.False(t, strings.Contains(result, `"blocked":true`), result)
 	require.Len(t, cards, 1, "a passing gate emits the start card: %s", result)
+
+	// Confirming against a disabled exchange must fail before starting.
+	require.NoError(t, st.GormDB().Model(&store.Exchange{}).Where("id = ?", "exchange-1").Update("enabled", false).Error)
 	_, err := a.ConfirmProposal(context.Background(), "default", cards[0].ProposalID, ProposalOptionConfirm, "", "zh")
-	require.Error(t, err, "the disabled exchange must fail the runtime start instead of silently passing")
+	require.Error(t, err, "the disabled exchange must fail start instead of silently passing")
 
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)

@@ -471,6 +471,9 @@ func (a *Agent) toolGetTraderProtectionStatus(ctx context.Context, storeUserID, 
 		"trader_id":           traderCfg.ID,
 		"trader_name":         traderCfg.Name,
 		"is_running":          isRunning,
+		"desired_state":       traderCfg.DesiredState,
+		"runtime_status":      traderCfg.RuntimeStatus,
+		"run_id":              traderCfg.RunID,
 		"runtime_loaded":      runtimeLoaded,
 		"safe_mode":           safeMode,
 		"safe_mode_reason":    safeModeReason,
@@ -479,6 +482,9 @@ func (a *Agent) toolGetTraderProtectionStatus(ctx context.Context, storeUserID, 
 		"protection_monitor":  monitorHealth,
 		"open_position_count": len(positions),
 		"positions":           positions,
+	}
+	if traderCfg.Reason != "" {
+		payload["reason"] = traderCfg.Reason
 	}
 	if traderCfg.LastStopReason != "" {
 		payload["last_stop_reason"] = traderCfg.LastStopReason

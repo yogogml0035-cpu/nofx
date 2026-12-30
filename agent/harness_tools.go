@@ -14,6 +14,7 @@ import (
 	"nofx/canonical"
 	"nofx/kernel"
 	"nofx/market"
+	"nofx/provider/gate"
 	"nofx/provider/gatemcp"
 	"nofx/store"
 )
@@ -1184,6 +1185,36 @@ func (a *Agent) toolAnalyzeTradeSetup(ctx context.Context, argsJSON string) stri
 		payload["market_intelligence"] = intel
 	}
 	out, _ := json.Marshal(payload)
+	return string(out)
+}
+
+// assistantBuildMarketReference reuses the same market reference assembler as
+// GET /api/market/references/:key and kernel/harness_tools.go.
+var assistantBuildMarketReference = func(ctx context.Context, key string) (gate.MarketReference, error) {
+	return gate.BuildMarketReference(ctx, key, gate.NewClientReferenceSource(gatemcp.Shared()), time.Now())
+}
+
+func (a *Agent) toolGetMarketReference(ctx context.Context, argsJSON string) string {
+	var args struct {
+		Key string `json:"key"`
+	}
+	if strings.TrimSpace(argsJSON) != "" {
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+			return marshalToolError("invalid arguments: " + err.Error())
+		}
+	}
+	key := strings.TrimSpace(args.Key)
+	if !store.IsValidMarketReference(key) {
+		return marshalToolError(fmt.Sprintf("unknown market reference key %q; expected one of: %s", key, strings.Join(store.MarketReferenceKeys, ", ")))
+	}
+	ref, err := assistantBuildMarketReference(ctx, key)
+	if err != nil {
+		return marshalToolError("failed to fetch market reference: " + err.Error())
+	}
+	out, err := json.Marshal(ref)
+	if err != nil {
+		return marshalToolError("failed to encode market reference: " + err.Error())
+	}
 	return string(out)
 }
 

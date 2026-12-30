@@ -160,7 +160,12 @@ func TestValidateTraderDraftRejectsAnotherUsersModel(t *testing.T) {
 	a, st := newModelProtocolAgent(t)
 	require.NoError(t, st.AIModel().Create("default", "default_openai", "OpenAI", "openai", true, "sk-owner-key", ""))
 
-	err := a.validateTraderDraft("user-2", "default_openai", "exchange-1", "")
+	err := (traderBindingValidator{
+		store:       a.store,
+		storeUserID: "user-2",
+		aiModelID:   "default_openai",
+		exchangeID:  "exchange-1",
+	}).Validate()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid ai_model_id")
 }

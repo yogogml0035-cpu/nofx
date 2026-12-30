@@ -40,7 +40,15 @@ describe('agent API client', () => {
       title: 'Confirm strategy update: Momentum',
       summary: 'Update 1 field on Momentum.',
       diff: [],
-      affected_traders: [],
+      affected_traders: [
+        {
+          trader_id: 't-1',
+          trader_name: 'Alpha',
+          is_running: false,
+          desired_state: 'running',
+          runtime_status: 'restricted',
+        },
+      ],
       options: [{ key: 'confirm', label: 'Confirm', style: 'primary' }],
       expires_at: '2099-01-01T00:05:00Z',
       status: 'pending',
@@ -120,6 +128,41 @@ describe('agent API client', () => {
       type: 'event',
       event: { seq: 3, type: 'action_proposal' },
     })
+    expect(
+      parseActionProposal({
+        proposal_id: 'prop_abc123',
+        action_kind: 'strategy.update',
+        affected_traders: [
+          {
+            trader_id: 't-1',
+            trader_name: 'Alpha',
+            is_running: false,
+            desired_state: 'running',
+            runtime_status: 'restricted',
+          },
+          {
+            trader_id: 't-2',
+            trader_name: 'Beta',
+            is_running: true,
+            desired_state: 'invalid',
+            runtime_status: 'unknown',
+          },
+        ],
+      })?.affected_traders
+    ).toEqual([
+      {
+        trader_id: 't-1',
+        trader_name: 'Alpha',
+        is_running: false,
+        desired_state: 'running',
+        runtime_status: 'restricted',
+      },
+      {
+        trader_id: 't-2',
+        trader_name: 'Beta',
+        is_running: true,
+      },
+    ])
     expect(frames[2]).toEqual({
       type: 'terminal',
       task_id: 'task-1',

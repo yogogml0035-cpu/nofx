@@ -3,7 +3,10 @@ package telegram
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -105,6 +108,72 @@ func TestWithManualTradeExecutorWiring(t *testing.T) {
 		Message: &tgbotapi.Message{MessageID: card.MessageID, Chat: &tgbotapi.Chat{ID: 77}},
 	}}
 	require.Eventually(t, func() bool { return spy.calls.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
+
+	close(fake.updates)
+	<-done
+}
+
+func TestDefaultEquityFetcherWiringReadsStatesMap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/exchanges/account-state" {
+			assert.True(t, strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "))
+			_, _ = w.Write([]byte(`{"states":{"ex-w":{"exchange_id":"ex-w","status":"ok","total_equity":1000,"available_balance":850}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	_, portStr, _ := strings.Cut(srv.Listener.Addr().String(), ":")
+	port, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
+	st, err := store.New(filepath.Join(t.TempDir(), "tg-eq-wiring.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.GormDB().Create(&store.User{
+		ID: "user-eq", Email: "eq@example.com", PasswordHash: "x",
+	}).Error)
+	require.NoError(t, st.AIModel().Create("user-eq", "meq", "DS", "deepseek", true, "sk-eq", ""))
+	require.NoError(t, st.GormDB().Create(&store.Exchange{
+		ID: "ex-w", UserID: "user-eq", Name: "Gate", AccountName: "Gate",
+		Type: "cex", ExchangeType: "gate", Enabled: true, AccountKey: "acct-eq",
+		APIKey: "0123456789abcdef0123456789abcdef", SecretKey: "0123456789abcdef0123456789abcdef",
+	}).Error)
+	require.NoError(t, st.TelegramConfig().Save("tok-eq", ""))
+	require.NoError(t, st.TelegramConfig().SetLanguage("zh"))
+
+	fake := newFakeBotClient()
+	llm := &scriptedBotLLM{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runBotLoop(context.Background(), fake, &config.Config{APIServerPort: port}, st,
+			func(rc *botRuntimeConfig) {
+				rc.asyncUpdates = false
+				rc.llmFactory = func(_ *store.Store, _ string) mcp.AIClient { return llm }
+				rc.managerOpts = append(rc.managerOpts,
+					tgagent.WithPermissionProvider(func(_ string, _ int64, _ string) (bool, string) { return true, "" }),
+				)
+			},
+		)
+	}()
+
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 88}, From: &tgbotapi.User{UserName: "eq"}, Text: "/start"}}
+	require.Eventually(t, func() bool {
+		return len(fake.snapshot()) >= 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	llm.set(botToolCall("t1", "draft_manual_trade", `{"action":"open_long","symbol":"BTCUSDT","exchange_id":"ex-w","notional_usd":100,"stop_loss":90000,"take_profit":105000}`),
+		&mcp.LLMResponse{Content: "已起草"})
+	fake.updates <- tgbotapi.Update{Message: &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 88}, Text: "手动开多"}}
+	require.Eventually(t, func() bool {
+		for _, s := range fake.snapshot() {
+			if s.Kind == "message" && len(s.Buttons) == 2 && strings.Contains(s.Text, "BTCUSDT") && strings.Contains(s.Text, "1000.00") {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
 
 	close(fake.updates)
 	<-done

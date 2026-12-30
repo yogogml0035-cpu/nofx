@@ -9,7 +9,7 @@ import (
 	"nofx/store"
 )
 
-// AC-15: clear removes history, task state and onboarding state, and fences pre-clear cards.
+// AC-15: clear removes history and task state, and fences pre-clear cards.
 func TestClearRemovesKeptConversationStateAndFencesCards(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "agent-clear.db")
 	st, err := store.New(dbPath)
@@ -26,7 +26,6 @@ func TestClearRemovesKeptConversationStateAndFencesCards(t *testing.T) {
 	if err := a.saveTaskState(userID, TaskState{CurrentGoal: "配置模型"}); err != nil {
 		t.Fatalf("seed task state: %v", err)
 	}
-	a.saveSetupState(userID, &SetupState{Step: "await_ai_model", AIProvider: "deepseek"})
 	card, err := a.ensureProposals().Create(ctx, "default", proposalMeta{
 		ObjectType: "strategy", ObjectID: "strat-x", ObjectVersion: 1,
 		ToolName: "manage_strategy", ArgsJSON: `{"action":"delete","strategy_id":"strat-x"}`, Lang: "zh",
@@ -51,9 +50,6 @@ func TestClearRemovesKeptConversationStateAndFencesCards(t *testing.T) {
 	}
 	if state := a.getTaskState(userID); state.CurrentGoal != "" || state.ActiveFlow != "" {
 		t.Fatalf("task state not cleared: %+v", state)
-	}
-	if setup := a.getSetupState(userID); setup.Step != "" || setup.AIProvider != "" {
-		t.Fatalf("setup state not cleared: %+v", setup)
 	}
 	stored, ok := a.ensureProposals().Get(ctx, "default", card.ProposalID)
 	if !ok {

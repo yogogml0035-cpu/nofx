@@ -17,10 +17,12 @@ import (
 
 const actionProposalMigrationID = "action_proposal_v1"
 
-// Proposal statuses. pending is the only state a confirm can act on; every
-// other state is terminal and a repeated request reports it without writing.
+// Proposal statuses. pending is the only state a confirm can act on; executing
+// is a transient in-flight claim held while external side effects run outside
+// the transaction; every other state is terminal and reports without writing.
 const (
 	ProposalStatusPending    = "pending"
+	ProposalStatusExecuting  = "executing"
 	ProposalStatusConfirmed  = "confirmed"
 	ProposalStatusCancelled  = "cancelled"
 	ProposalStatusExpired    = "expired"
@@ -277,10 +279,11 @@ func (s *ActionProposalStore) Cancel(ctx context.Context, userID, id string, now
 			return err
 		}
 		switch p.Status {
-		case ProposalStatusConfirmed, ProposalStatusCancelled, ProposalStatusSuperseded, ProposalStatusFailed:
-			return ErrProposalAlreadyResolved
+		case ProposalStatusPending:
 		case ProposalStatusExpired:
 			return ErrProposalExpired
+		default:
+			return ErrProposalAlreadyResolved
 		}
 		if now.UnixMilli() >= p.ExpiresAt {
 			if err := tx.Model(&ActionProposal{}).Where("id = ?", p.ID).
@@ -360,10 +363,11 @@ func (s *ActionProposalStore) Confirm(
 			out = p
 			already = true
 			return nil
-		case ProposalStatusCancelled, ProposalStatusSuperseded, ProposalStatusFailed:
-			return ErrProposalAlreadyResolved
 		case ProposalStatusExpired:
 			return ErrProposalExpired
+		case ProposalStatusPending:
+		default:
+			return ErrProposalAlreadyResolved
 		}
 		if now.UnixMilli() >= p.ExpiresAt {
 			if err := tx.Model(&ActionProposal{}).Where("id = ?", p.ID).
@@ -453,6 +457,177 @@ func (s *ActionProposalStore) Confirm(
 		return out, false, confirmErr
 	}
 	return out, already, nil
+}
+
+// ClaimExecuting atomically transitions a pending proposal to executing under
+// the shared (user, channel) session row lock so external side effects run
+// outside the DB transaction without racing cancel, clear-session, or expiry.
+// When validate returns ErrProposalStale the row is marked superseded; any
+// other validation error is returned directly without mutating status.
+func (s *ActionProposalStore) ClaimExecuting(
+	ctx context.Context,
+	userID, id, option string,
+	now time.Time,
+	validate ProposalValidator,
+) (*ActionProposal, string, bool, error) {
+	if s == nil || s.db == nil {
+		return nil, "", false, ErrProposalInvalid
+	}
+	var (
+		out         *ActionProposal
+		resolvedOpt string
+		already     bool
+		claimErr    error
+	)
+	uid := strings.TrimSpace(userID)
+	pid := strings.TrimSpace(id)
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var peek ActionProposal
+		if err := tx.Where("id = ?", pid).First(&peek).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProposalNotFound
+			}
+			return err
+		}
+		if peek.UserID != uid {
+			return ErrProposalNotFound
+		}
+		if err := ensureProposalSessionRow(tx, peek.UserID, peek.Channel, now); err != nil {
+			return err
+		}
+		var session AgentSession
+		if err := lockProposalRow(tx).Where("user_id = ? AND channel = ?", peek.UserID, peek.Channel).
+			First(&session).Error; err != nil {
+			return err
+		}
+		p, err := loadProposalForUpdate(tx, uid, pid)
+		if err != nil {
+			return err
+		}
+		switch p.Status {
+		case ProposalStatusConfirmed:
+			out = p
+			already = true
+			return nil
+		case ProposalStatusExpired:
+			return ErrProposalExpired
+		case ProposalStatusPending:
+		default:
+			return ErrProposalAlreadyResolved
+		}
+		if now.UnixMilli() >= p.ExpiresAt {
+			if err := tx.Model(&ActionProposal{}).Where("id = ?", p.ID).
+				Updates(map[string]any{"status": ProposalStatusExpired, "updated_at": now.UnixMilli()}).Error; err != nil {
+				return err
+			}
+			p.Status = ProposalStatusExpired
+			out = p
+			claimErr = ErrProposalExpired
+			return nil
+		}
+		if session.Generation != p.SessionGeneration {
+			if err := markProposalSuperseded(tx, p, now); err != nil {
+				return err
+			}
+			out = p
+			claimErr = ErrProposalStale
+			return nil
+		}
+		resolved, err := resolveProposalOption(p.Options, option)
+		if err != nil {
+			return err
+		}
+		if validate != nil {
+			if err := validate(tx, p); err != nil {
+				if errors.Is(err, ErrProposalStale) {
+					if markErr := markProposalSuperseded(tx, p, now); markErr != nil {
+						return markErr
+					}
+					out = p
+					claimErr = err
+					return nil
+				}
+				return err
+			}
+		}
+		res := tx.Model(&ActionProposal{}).
+			Where("id = ? AND user_id = ? AND status = ?", p.ID, uid, ProposalStatusPending).
+			Updates(map[string]any{"status": ProposalStatusExecuting, "updated_at": now.UnixMilli()})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrProposalAlreadyResolved
+		}
+		p.Status = ProposalStatusExecuting
+		p.UpdatedAt = now.UnixMilli()
+		out = p
+		resolvedOpt = resolved
+		return nil
+	})
+	if err != nil {
+		return nil, "", false, err
+	}
+	if claimErr != nil {
+		return out, "", false, claimErr
+	}
+	return out, resolvedOpt, already, nil
+}
+
+// FinalizeExecuting transitions an executing proposal to confirmed (when
+// execErr == nil) or failed (never back to pending, so uncertain outcomes do
+// not retry blindly).
+func (s *ActionProposalStore) FinalizeExecuting(
+	ctx context.Context,
+	userID, id string,
+	now time.Time,
+	result ProposalResult,
+	execErr error,
+) (*ActionProposal, error) {
+	if s == nil || s.db == nil {
+		return nil, ErrProposalInvalid
+	}
+	uid := strings.TrimSpace(userID)
+	pid := strings.TrimSpace(id)
+	status := ProposalStatusConfirmed
+	if execErr != nil {
+		status = ProposalStatusFailed
+		result = ProposalResult{
+			OperationID: result.OperationID,
+			Stage:       "failed",
+			ProcessedAt: now.UnixMilli(),
+			Payload:     map[string]any{"error": execErr.Error()},
+		}
+	} else {
+		if result.OperationID == "" {
+			result.OperationID = "op_" + strings.TrimPrefix(pid, "prop_")
+		}
+		if result.Stage == "" {
+			result.Stage = "committed"
+		}
+		result.ProcessedAt = now.UnixMilli()
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	var out ActionProposal
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&ActionProposal{}).
+			Where("id = ? AND user_id = ? AND status = ?", pid, uid, ProposalStatusExecuting).
+			Updates(map[string]any{"status": status, "result": string(raw), "updated_at": now.UnixMilli()})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrProposalAlreadyResolved
+		}
+		return tx.Where("id = ? AND user_id = ?", pid, uid).First(&out).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // InvalidateSession marks every pending proposal from an older generation as

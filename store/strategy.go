@@ -630,7 +630,6 @@ type StrategyConfig struct {
 	CustomPrompt   string               `json:"-"`
 	RiskControl    RiskControlConfig    `json:"-"`
 	PromptSections PromptSectionsConfig `json:"-"`
-	MarketContext  MarketContextConfig  `json:"-"`
 
 	// Grid trading configuration (only used when StrategyType == "grid_trading")
 	GridConfig *GridStrategyConfig `json:"grid_config,omitempty"`
@@ -643,18 +642,6 @@ type AIStrategyConfig struct {
 	CustomPrompt   string               `json:"custom_prompt,omitempty"`
 	RiskControl    RiskControlConfig    `json:"risk_control"`
 	PromptSections PromptSectionsConfig `json:"prompt_sections,omitempty"`
-	// MarketContext is the pre-v2 three-switch shape. It stays on the Go struct
-	// for engine compatibility but is not part of the v2 JSON contract; the
-	// one-shot migration reads the raw old field and writes market_reference.
-	MarketContext MarketContextConfig `json:"-"`
-}
-
-// MarketContextConfig 市场环境上下文勾选（决策时注入对应 Gate 数据段）。
-// 零值 = 全关 = 不注入（默认关闭是产品语义，非历史兼容）。仅 ai_trading 有效。
-type MarketContextConfig struct {
-	Overview      bool `json:"overview,omitempty"`       // 市场总览
-	FearGreed     bool `json:"fear_greed,omitempty"`     // 恐惧贪婪指数
-	NewsSentiment bool `json:"news_sentiment,omitempty"` // 新闻+社交情绪
 }
 
 // MarshalJSON writes the v2 strategy schema: schema_version, strategy_type,
@@ -691,7 +678,6 @@ func (c StrategyConfig) MarshalJSON() ([]byte, error) {
 			CustomPrompt:   c.CustomPrompt,
 			RiskControl:    c.RiskControl,
 			PromptSections: c.PromptSections,
-			MarketContext:  c.MarketContext,
 		}
 	}
 
