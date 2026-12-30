@@ -1,7 +1,10 @@
 package store
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -40,9 +43,9 @@ type GridConfigModel struct {
 	TrendResumeThreshold int  `json:"trend_resume_threshold" gorm:"default:70"`
 
 	// Box indicator periods (1h candles)
-	ShortBoxPeriod int `json:"short_box_period" gorm:"default:72"`  // 3 days
-	MidBoxPeriod   int `json:"mid_box_period" gorm:"default:240"`   // 10 days
-	LongBoxPeriod  int `json:"long_box_period" gorm:"default:500"`  // 21 days
+	ShortBoxPeriod int `json:"short_box_period" gorm:"default:72"` // 3 days
+	MidBoxPeriod   int `json:"mid_box_period" gorm:"default:240"`  // 10 days
+	LongBoxPeriod  int `json:"long_box_period" gorm:"default:500"` // 21 days
 
 	// Effective leverage limits by regime level
 	NarrowRegimeLeverage   int `json:"narrow_regime_leverage" gorm:"default:2"`
@@ -83,14 +86,14 @@ type GridInstanceModel struct {
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
 	UpdatedAt time.Time  `json:"updated_at" gorm:"autoUpdateTime"`
 
-	CurrentUpperPrice   float64 `json:"current_upper_price"`
-	CurrentLowerPrice   float64 `json:"current_lower_price"`
-	CurrentGridSpacing  float64 `json:"current_grid_spacing"`
-	ActiveLevelCount    int     `json:"active_level_count"`
-	CurrentRegime       string  `json:"current_regime"`
-	RegimeScore         int     `json:"regime_score"`
+	CurrentUpperPrice   float64   `json:"current_upper_price"`
+	CurrentLowerPrice   float64   `json:"current_lower_price"`
+	CurrentGridSpacing  float64   `json:"current_grid_spacing"`
+	ActiveLevelCount    int       `json:"active_level_count"`
+	CurrentRegime       string    `json:"current_regime"`
+	RegimeScore         int       `json:"regime_score"`
 	LastRegimeCheck     time.Time `json:"last_regime_check"`
-	ConsecutiveTrending int     `json:"consecutive_trending"`
+	ConsecutiveTrending int       `json:"consecutive_trending"`
 
 	// Current regime level (narrow/standard/wide/volatile/trending)
 	CurrentRegimeLevel string `json:"current_regime_level" gorm:"default:standard"`
@@ -113,9 +116,9 @@ type GridInstanceModel struct {
 	PositionReductionPct float64 `json:"position_reduction_pct" gorm:"default:0"` // 0 = normal, 50 = reduced
 
 	// Grid direction adjustment state
-	CurrentDirection       string    `json:"current_direction" gorm:"default:neutral"`
-	DirectionChangedAt     time.Time `json:"direction_changed_at"`
-	DirectionChangeCount   int       `json:"direction_change_count" gorm:"default:0"`
+	CurrentDirection     string    `json:"current_direction" gorm:"default:neutral"`
+	DirectionChangedAt   time.Time `json:"direction_changed_at"`
+	DirectionChangeCount int       `json:"direction_change_count" gorm:"default:0"`
 
 	TotalProfit     float64   `json:"total_profit" gorm:"default:0"`
 	TotalFees       float64   `json:"total_fees" gorm:"default:0"`
@@ -204,6 +207,220 @@ type GridRegimeAssessmentModel struct {
 
 func (GridRegimeAssessmentModel) TableName() string {
 	return "grid_regime_assessments"
+}
+
+// Grid execution stages. A placement is requested once, accepted only after a
+// confirmed external order id, and then converges from exchange readback. An
+// error or a missing open order is never converted into a synthetic success.
+const (
+	GridStageRequested       = "requested"
+	GridStageAccepted        = "accepted"
+	GridStageOpen            = "open"
+	GridStagePartiallyFilled = "partially_filled"
+	GridStageFilled          = "filled"
+	GridStageCancelPending   = "cancel_pending"
+	GridStageCancelFailed    = "cancel_failed"
+	GridStageCancelled       = "cancelled"
+	GridStageRejected        = "rejected"
+	GridStageFailed          = "failed"
+	GridStageUnknown         = "unknown"
+)
+
+// Grid action audit phases keep intent, acceptance, cancellation and final
+// readback as separate immutable rows.
+const (
+	GridAuditRequested       = "requested"
+	GridAuditAccepted        = "accepted"
+	GridAuditCancelRequested = "cancel_requested"
+	GridAuditCancelAccepted  = "cancel_accepted"
+	GridAuditFinal           = "final"
+)
+
+const (
+	GridRoundSucceeded     = "succeeded"
+	GridRoundPartialFailed = "partial_failed"
+	GridRoundFailed        = "failed"
+	GridRoundPending       = "pending"
+)
+
+const (
+	GridCancelStatusCancelled    = "cancelled"
+	GridCancelStatusFailed       = "cancel_failed"
+	GridCancelStatusPending      = "cancel_pending"
+	GridIssueOrderStatusFilled   = "filled"
+	GridIssueOrderStatusUnknown  = "unknown"
+	GridProtectionCheckBlocked   = "blocked"
+	GridProtectionCheckProtected = "protected"
+)
+
+const (
+	GridCapabilityNativeLimit       = "native_limit"
+	GridCapabilityTargetedCancel    = "targeted_cancel"
+	GridCapabilityFillReadback      = "fill_readback"
+	GridCapabilityProtection        = "protection"
+	GridCapabilityContractPrecision = "contract_precision"
+)
+
+// GridExecutionAction is the durable state of one stable
+// (run, grid, cell) placement action. OperationID is the execution-intent id.
+type GridExecutionAction struct {
+	ActionID          string  `gorm:"primaryKey;column:action_id" json:"action_id"`
+	AccountKey        string  `gorm:"column:account_key;not null;index:idx_grid_action_account,priority:1" json:"account_key"`
+	TraderID          string  `gorm:"column:trader_id;not null;index:idx_grid_action_account,priority:2" json:"trader_id"`
+	RunID             int64   `gorm:"column:run_id;not null;index:idx_grid_action_run" json:"run_id"`
+	GridID            string  `gorm:"column:grid_id;not null;index" json:"grid_id"`
+	CellIndex         int     `gorm:"column:cell_index;not null" json:"cell_index"`
+	RoundID           string  `gorm:"column:round_id;not null;default:'';index" json:"round_id"`
+	OperationID       string  `gorm:"column:operation_id;not null;default:'';index" json:"operation_id"`
+	IntentID          string  `gorm:"column:intent_id;not null;default:''" json:"intent_id"`
+	ClientOrderID     string  `gorm:"column:client_order_id;not null;default:''" json:"client_order_id"`
+	ExchangeOrderID   string  `gorm:"column:exchange_order_id;not null;default:'';index" json:"exchange_order_id"`
+	Symbol            string  `gorm:"column:symbol;not null" json:"symbol"`
+	Side              string  `gorm:"column:side;not null" json:"side"`
+	Action            string  `gorm:"column:action;not null" json:"action"`
+	Stage             string  `gorm:"column:stage;not null" json:"stage"`
+	Price             float64 `gorm:"column:price;not null;default:0" json:"price"`
+	RequestedQuantity float64 `gorm:"column:requested_quantity;not null;default:0" json:"requested_quantity"`
+	FilledQuantity    float64 `gorm:"column:filled_quantity;not null;default:0" json:"filled_quantity"`
+	RemainingQuantity float64 `gorm:"column:remaining_quantity;not null;default:0" json:"remaining_quantity"`
+	Fee               float64 `gorm:"column:fee;not null;default:0" json:"fee"`
+	FeeCurrency       string  `gorm:"column:fee_currency;not null;default:''" json:"fee_currency"`
+	RiskReserved      float64 `gorm:"column:risk_reserved;not null;default:0" json:"risk_reserved"`
+	ReduceOnly        bool    `gorm:"column:reduce_only;not null;default:false" json:"reduce_only"`
+	RiskIncreasing    bool    `gorm:"column:risk_increasing;not null;default:true" json:"risk_increasing"`
+	Reason            string  `gorm:"column:reason;not null;default:''" json:"reason,omitempty"`
+	CreatedAt         int64   `gorm:"column:created_at;not null;default:0" json:"created_at"`
+	UpdatedAt         int64   `gorm:"column:updated_at;not null;default:0" json:"updated_at"`
+}
+
+func (GridExecutionAction) TableName() string { return "grid_execution_actions" }
+
+// GridActionAudit is append-only evidence for one placement or cancel action.
+type GridActionAudit struct {
+	ID                int64   `gorm:"primaryKey;autoIncrement" json:"id"`
+	ActionID          string  `gorm:"column:action_id;not null;index" json:"action_id"`
+	RoundID           string  `gorm:"column:round_id;not null;default:''" json:"round_id"`
+	OperationID       string  `gorm:"column:operation_id;not null;default:'';index" json:"operation_id"`
+	ExchangeOrderID   string  `gorm:"column:exchange_order_id;not null;default:''" json:"exchange_order_id"`
+	Phase             string  `gorm:"column:phase;not null" json:"phase"`
+	Status            string  `gorm:"column:status;not null" json:"status"`
+	Price             float64 `gorm:"column:price;not null;default:0" json:"price"`
+	Quantity          float64 `gorm:"column:quantity;not null;default:0" json:"quantity"`
+	FilledQuantity    float64 `gorm:"column:filled_quantity;not null;default:0" json:"filled_quantity"`
+	RemainingQuantity float64 `gorm:"column:remaining_quantity;not null;default:0" json:"remaining_quantity"`
+	Fee               float64 `gorm:"column:fee;not null;default:0" json:"fee"`
+	Reason            string  `gorm:"column:reason;not null;default:''" json:"reason,omitempty"`
+	CreatedAt         int64   `gorm:"column:created_at;not null;default:0" json:"created_at"`
+}
+
+func (GridActionAudit) TableName() string { return "grid_action_audits" }
+
+// GridProtectionCheck records the post-fill net-position and protection readback.
+type GridProtectionCheck struct {
+	ID              int64   `gorm:"primaryKey;autoIncrement" json:"id"`
+	ActionID        string  `gorm:"column:action_id;not null;index" json:"action_id"`
+	OperationID     string  `gorm:"column:operation_id;not null;default:'';index" json:"operation_id"`
+	ExchangeOrderID string  `gorm:"column:exchange_order_id;not null;default:''" json:"exchange_order_id"`
+	Symbol          string  `gorm:"column:symbol;not null" json:"symbol"`
+	Side            string  `gorm:"column:side;not null" json:"side"`
+	Status          string  `gorm:"column:status;not null" json:"status"`
+	NetQuantity     float64 `gorm:"column:net_quantity;not null;default:0" json:"net_quantity"`
+	StopLoss        float64 `gorm:"column:stop_loss;not null;default:0" json:"stop_loss"`
+	TakeProfit      float64 `gorm:"column:take_profit;not null;default:0" json:"take_profit"`
+	CoverageValid   bool    `gorm:"column:coverage_valid;not null;default:false" json:"coverage_valid"`
+	Gap             bool    `gorm:"column:gap;not null;default:false" json:"gap"`
+	ActionTaken     string  `gorm:"column:action_taken;not null;default:''" json:"action_taken"`
+	Reason          string  `gorm:"column:reason;not null;default:''" json:"reason,omitempty"`
+	CreatedAt       int64   `gorm:"column:created_at;not null;default:0" json:"created_at"`
+}
+
+func (GridProtectionCheck) TableName() string { return "grid_protection_checks" }
+
+// GridExecutionRound records the counted per-action status of a decision round.
+type GridExecutionRound struct {
+	RoundID       string `gorm:"primaryKey;column:round_id" json:"round_id"`
+	AccountKey    string `gorm:"column:account_key;not null;index" json:"account_key"`
+	TraderID      string `gorm:"column:trader_id;not null;index" json:"trader_id"`
+	RunID         int64  `gorm:"column:run_id;not null;index" json:"run_id"`
+	GridID        string `gorm:"column:grid_id;not null;default:''" json:"grid_id"`
+	Status        string `gorm:"column:status;not null" json:"status"`
+	AcceptedCount int    `gorm:"column:accepted_count;not null;default:0" json:"accepted_count"`
+	RejectedCount int    `gorm:"column:rejected_count;not null;default:0" json:"rejected_count"`
+	UnknownCount  int    `gorm:"column:unknown_count;not null;default:0" json:"unknown_count"`
+	ActionsJSON   string `gorm:"column:actions_json;not null;default:'';type:text" json:"actions_json"`
+	Reason        string `gorm:"column:reason;not null;default:''" json:"reason,omitempty"`
+	CreatedAt     int64  `gorm:"column:created_at;not null;default:0" json:"created_at"`
+	UpdatedAt     int64  `gorm:"column:updated_at;not null;default:0" json:"updated_at"`
+}
+
+func (GridExecutionRound) TableName() string { return "grid_execution_rounds" }
+
+// GridCancelItem is the stop result for one explicit grid order id.
+type GridCancelItem struct {
+	ActionID    string  `json:"action_id,omitempty"`
+	OperationID string  `json:"operation_id,omitempty"`
+	OrderID     string  `json:"order_id"`
+	Symbol      string  `json:"symbol,omitempty"`
+	Side        string  `json:"side,omitempty"`
+	Price       float64 `json:"price,omitempty"`
+	Quantity    float64 `json:"quantity,omitempty"`
+	Status      string  `json:"status"`
+	Reason      string  `json:"reason,omitempty"`
+}
+
+// GridStopScope is the typed contract consumed by stop, proposal, workspace and
+// NOFXi entry points. It never contains a manual, protective or other-trader
+// order id.
+type GridStopScope struct {
+	OperationID                             string           `json:"operation_id,omitempty"`
+	TraderID                                string           `json:"trader_id"`
+	AccountKey                              string           `json:"account_key,omitempty"`
+	RunID                                   int64            `json:"run_id"`
+	GridID                                  string           `json:"grid_id,omitempty"`
+	Symbol                                  string           `json:"symbol,omitempty"`
+	CancelOwnUnfilledRiskIncreasingOrderIDs []string         `json:"cancel_own_unfilled_risk_increasing_order_ids"`
+	CancelItems                             []GridCancelItem `json:"cancel_items"`
+	KeepsPositions                          bool             `json:"keeps_positions"`
+	KeepsProtection                         bool             `json:"keeps_protection"`
+	InFlightMayStillFill                    bool             `json:"in_flight_may_still_fill"`
+	AnalysisOnly                            bool             `json:"analysis_only,omitempty"`
+	Reasons                                 []string         `json:"reasons,omitempty"`
+	CapabilityReasons                       []string         `json:"capability_reasons,omitempty"`
+}
+
+// GridCapabilities makes adapter limitations explicit instead of falling back
+// to a protective order that only simulates a limit order.
+type GridCapabilities struct {
+	NativeLimit       bool     `json:"native_limit"`
+	TargetedCancel    bool     `json:"targeted_cancel"`
+	FillReadback      bool     `json:"fill_readback"`
+	Protection        bool     `json:"protection"`
+	ContractPrecision bool     `json:"contract_precision"`
+	Reasons           []string `json:"reasons,omitempty"`
+}
+
+const gridExecutionMigrationID = "grid_execution_v1"
+
+func migrateGridExecution(tx *gorm.DB) (int64, error) {
+	models := []interface{}{
+		&GridExecutionAction{}, &GridActionAudit{},
+		&GridProtectionCheck{}, &GridExecutionRound{},
+	}
+	created := int64(0)
+	for _, model := range models {
+		if tx.Migrator().HasTable(model) {
+			continue
+		}
+		if err := tx.Migrator().CreateTable(model); err != nil {
+			return created, fmt.Errorf("create %T: %w", model, err)
+		}
+		created++
+	}
+	return created, nil
+}
+
+func init() {
+	RegisterMigration(Migration{ID: gridExecutionMigrationID, Run: migrateGridExecution})
 }
 
 // ==================== Grid Store ====================
@@ -591,4 +808,155 @@ func (s *GridStore) GetGridPerformanceMetrics(instanceID string, from, to time.T
 		"net_pnl":        pnlSum.TotalPnL - pnlSum.TotalFee,
 		"regime_changes": regimeChanges,
 	}, nil
+}
+
+// SaveGridExecutionAction creates or updates one stable per-cell action.
+func (s *GridStore) SaveGridExecutionAction(action *GridExecutionAction) error {
+	if action == nil || strings.TrimSpace(action.ActionID) == "" {
+		return errors.New("grid execution action needs an action id")
+	}
+	now := time.Now().UTC().UnixMilli()
+	if action.CreatedAt == 0 {
+		action.CreatedAt = now
+	}
+	action.UpdatedAt = now
+	return s.db.Save(action).Error
+}
+
+// LoadGridExecutionAction returns nil when the stable action id is unknown.
+func (s *GridStore) LoadGridExecutionAction(actionID string) (*GridExecutionAction, error) {
+	if strings.TrimSpace(actionID) == "" {
+		return nil, nil
+	}
+	var action GridExecutionAction
+	err := s.db.Where("action_id = ?", actionID).First(&action).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &action, nil
+}
+
+// FindGridExecutionActionByOrder resolves an external order id only inside
+// the caller's real account and trader, so a similar remark or another
+// trader's order can never be adopted or cancelled.
+func (s *GridStore) FindGridExecutionActionByOrder(accountKey, traderID, exchangeOrderID string) (*GridExecutionAction, error) {
+	if strings.TrimSpace(accountKey) == "" || strings.TrimSpace(traderID) == "" || strings.TrimSpace(exchangeOrderID) == "" {
+		return nil, nil
+	}
+	var action GridExecutionAction
+	err := s.db.Where("account_key = ? AND trader_id = ? AND exchange_order_id = ?",
+		accountKey, traderID, exchangeOrderID).Order("updated_at DESC").First(&action).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &action, nil
+}
+
+// ListGridExecutionActions returns an account/trader's actions, optionally
+// narrowed to one run batch.
+func (s *GridStore) ListGridExecutionActions(accountKey, traderID string, runID int64) ([]GridExecutionAction, error) {
+	query := s.db.Where("account_key = ? AND trader_id = ?", accountKey, traderID)
+	if runID > 0 {
+		query = query.Where("run_id = ?", runID)
+	}
+	var actions []GridExecutionAction
+	if err := query.Order("created_at ASC, action_id ASC").Find(&actions).Error; err != nil {
+		return nil, err
+	}
+	return actions, nil
+}
+
+// AppendGridActionAudit appends one immutable phase row.
+func (s *GridStore) AppendGridActionAudit(audit *GridActionAudit) error {
+	if audit == nil || strings.TrimSpace(audit.ActionID) == "" || strings.TrimSpace(audit.Phase) == "" {
+		return errors.New("grid action audit needs action id and phase")
+	}
+	if audit.CreatedAt == 0 {
+		audit.CreatedAt = time.Now().UTC().UnixMilli()
+	}
+	return s.db.Create(audit).Error
+}
+
+// ListGridActionAudits returns the phase trail for one action.
+func (s *GridStore) ListGridActionAudits(actionID string) ([]GridActionAudit, error) {
+	var audits []GridActionAudit
+	err := s.db.Where("action_id = ?", actionID).Order("id ASC").Find(&audits).Error
+	return audits, err
+}
+
+// SaveGridProtectionCheck records one post-fill protection verification.
+func (s *GridStore) SaveGridProtectionCheck(check *GridProtectionCheck) error {
+	if check == nil || strings.TrimSpace(check.ActionID) == "" {
+		return errors.New("grid protection check needs an action id")
+	}
+	if check.CreatedAt == 0 {
+		check.CreatedAt = time.Now().UTC().UnixMilli()
+	}
+	return s.db.Create(check).Error
+}
+
+// ListGridProtectionChecks returns a post-fill protection trail for one action.
+func (s *GridStore) ListGridProtectionChecks(actionID string) ([]GridProtectionCheck, error) {
+	var checks []GridProtectionCheck
+	err := s.db.Where("action_id = ?", actionID).Order("id ASC").Find(&checks).Error
+	return checks, err
+}
+
+// SaveGridExecutionRound persists the counted status of one decision round.
+func (s *GridStore) SaveGridExecutionRound(round *GridExecutionRound) error {
+	if round == nil || strings.TrimSpace(round.RoundID) == "" {
+		return errors.New("grid execution round needs an id")
+	}
+	now := time.Now().UTC().UnixMilli()
+	if round.CreatedAt == 0 {
+		round.CreatedAt = now
+	}
+	round.UpdatedAt = now
+	return s.db.Save(round).Error
+}
+
+// LoadGridExecutionRound reads one round by id.
+func (s *GridStore) LoadGridExecutionRound(roundID string) (*GridExecutionRound, error) {
+	var round GridExecutionRound
+	err := s.db.Where("round_id = ?", roundID).First(&round).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &round, nil
+}
+
+// UpdateStopOperationCancelItems writes the per-order grid stop result into
+// the one existing stop operation row.
+func (s *GridStore) UpdateStopOperationCancelItems(operationID string, items []GridCancelItem) error {
+	if strings.TrimSpace(operationID) == "" {
+		return errors.New("stop operation id is empty")
+	}
+	if items == nil {
+		items = []GridCancelItem{}
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return err
+	}
+	res := s.db.Model(&StopOperation{}).Where("id = ?", operationID).
+		Updates(map[string]interface{}{
+			"cancel_items": string(raw),
+			"updated_at":   time.Now().UTC().UnixMilli(),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }

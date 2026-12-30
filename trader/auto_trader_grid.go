@@ -1,15 +1,33 @@
 package trader
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
 	"nofx/trader/types"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
+)
+
+var (
+	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
+		return at.buildGridContext()
+	}
+	gridBoxBreakoutCheck = func(at *AutoTrader) error {
+		return at.checkBoxBreakout()
+	}
+	gridFalseBreakoutRecoveryCheck = func(at *AutoTrader) error {
+		return at.checkFalseBreakoutRecovery()
+	}
+	gridRoundBudget = harness.RoleGridBudget
 )
 
 // ============================================================================
@@ -25,6 +43,7 @@ type GridState struct {
 
 	// Grid levels
 	Levels []kernel.GridLevelInfo
+	GridID string
 
 	// Calculated bounds
 	UpperPrice  float64
@@ -45,7 +64,18 @@ type GridState struct {
 	LastDailyReset time.Time
 
 	// Order tracking
-	OrderBook map[string]int // OrderID -> LevelIndex
+	OrderBook map[string]int                        // OrderID -> LevelIndex
+	Actions   map[string]*store.GridExecutionAction // stable action id -> durable state
+
+	// Protection gap blocks further risk-increasing grid actions until resolved.
+	ProtectionBlocked bool
+	ProtectionReason  string
+	// RiskPaused is sticky program-owned risk state. A model suggestion may
+	// pause a healthy grid, but it can never clear a pause caused by a risk
+	// limit or protection failure.
+	RiskPaused      bool
+	RiskPauseReason string
+	LastRound       *GridRoundResult
 
 	// Box state
 	ShortBoxUpper float64
@@ -78,6 +108,7 @@ func NewGridState(config *store.GridStrategyConfig) *GridState {
 		Config:           config,
 		Levels:           make([]kernel.GridLevelInfo, 0),
 		OrderBook:        make(map[string]int),
+		Actions:          make(map[string]*store.GridExecutionAction),
 		CurrentDirection: market.GridDirectionNeutral,
 	}
 }
@@ -99,16 +130,20 @@ const (
 // Returns breakout type and percentage beyond boundary
 func (at *AutoTrader) checkBreakout() (BreakoutType, float64) {
 	gridConfig := at.config.StrategyConfig.GridConfig
+	gs := at.loadGridState()
+	if gs == nil {
+		return BreakoutNone, 0
+	}
 
 	currentPrice, err := at.trader.GetMarketPrice(gridConfig.Symbol)
 	if err != nil {
 		return BreakoutNone, 0
 	}
 
-	at.gridState.mu.RLock()
-	upper := at.gridState.UpperPrice
-	lower := at.gridState.LowerPrice
-	at.gridState.mu.RUnlock()
+	gs.mu.RLock()
+	upper := gs.UpperPrice
+	lower := gs.LowerPrice
+	gs.mu.RUnlock()
 
 	if upper <= 0 || lower <= 0 {
 		return BreakoutNone, 0
@@ -136,6 +171,10 @@ func (at *AutoTrader) checkMaxDrawdown() (bool, float64) {
 	if gridConfig.MaxDrawdownPct <= 0 {
 		return false, 0
 	}
+	gs := at.loadGridState()
+	if gs == nil {
+		return false, 0
+	}
 
 	// Get current equity
 	account, err := types.ReadAccountBalance(at.trader)
@@ -150,12 +189,12 @@ func (at *AutoTrader) checkMaxDrawdown() (bool, float64) {
 	}
 
 	// Update peak equity
-	at.gridState.mu.Lock()
-	if currentEquity > at.gridState.PeakEquity {
-		at.gridState.PeakEquity = currentEquity
+	gs.mu.Lock()
+	if currentEquity > gs.PeakEquity {
+		gs.PeakEquity = currentEquity
 	}
-	peakEquity := at.gridState.PeakEquity
-	at.gridState.mu.Unlock()
+	peakEquity := gs.PeakEquity
+	gs.mu.Unlock()
 
 	if peakEquity <= 0 {
 		return false, 0
@@ -165,11 +204,11 @@ func (at *AutoTrader) checkMaxDrawdown() (bool, float64) {
 	drawdown := (peakEquity - currentEquity) / peakEquity * 100
 
 	// Update max drawdown tracking
-	at.gridState.mu.Lock()
-	if drawdown > at.gridState.MaxDrawdown {
-		at.gridState.MaxDrawdown = drawdown
+	gs.mu.Lock()
+	if drawdown > gs.MaxDrawdown {
+		gs.MaxDrawdown = drawdown
 	}
-	at.gridState.mu.Unlock()
+	gs.mu.Unlock()
 
 	return drawdown >= gridConfig.MaxDrawdownPct, drawdown
 }
@@ -181,17 +220,21 @@ func (at *AutoTrader) checkDailyLossLimit() (bool, float64) {
 	if gridConfig.DailyLossLimitPct <= 0 {
 		return false, 0
 	}
+	gs := at.loadGridState()
+	if gs == nil {
+		return false, 0
+	}
 
-	at.gridState.mu.Lock()
+	gs.mu.Lock()
 	// Reset daily PnL if new day
 	now := time.Now()
-	if now.YearDay() != at.gridState.LastDailyReset.YearDay() ||
-		now.Year() != at.gridState.LastDailyReset.Year() {
-		at.gridState.DailyPnL = 0
-		at.gridState.LastDailyReset = now
+	if now.YearDay() != gs.LastDailyReset.YearDay() ||
+		now.Year() != gs.LastDailyReset.Year() {
+		gs.DailyPnL = 0
+		gs.LastDailyReset = now
 	}
-	dailyPnL := at.gridState.DailyPnL
-	at.gridState.mu.Unlock()
+	dailyPnL := gs.DailyPnL
+	gs.mu.Unlock()
 
 	// Calculate daily loss as percentage of total investment
 	dailyLossPct := 0.0
@@ -204,14 +247,20 @@ func (at *AutoTrader) checkDailyLossLimit() (bool, float64) {
 
 // updateDailyPnL updates the daily PnL tracking
 func (at *AutoTrader) updateDailyPnL(realizedPnL float64) {
-	at.gridState.mu.Lock()
-	at.gridState.DailyPnL += realizedPnL
-	at.gridState.TotalProfit += realizedPnL
-	at.gridState.mu.Unlock()
+	gs := at.loadGridState()
+	if gs == nil {
+		return
+	}
+	gs.mu.Lock()
+	gs.DailyPnL += realizedPnL
+	gs.TotalProfit += realizedPnL
+	gs.mu.Unlock()
 }
 
-// emergencyExit closes all positions and cancels all orders
+// emergencyExit cancels own grid orders, closes only owned unrestricted
+// positions through ExecutionDispatcher, and pauses the grid.
 func (at *AutoTrader) emergencyExit(reason string) error {
+	at.ensureGridAccountKey()
 	gridConfig := at.config.StrategyConfig.GridConfig
 
 	logger.Errorf("[Grid] EMERGENCY EXIT: %s", reason)
@@ -221,28 +270,78 @@ func (at *AutoTrader) emergencyExit(reason string) error {
 		logger.Errorf("[Grid] Failed to cancel orders in emergency: %v", err)
 	}
 
-	// Close all positions
-	positions, err := at.trader.GetPositions()
-	if err == nil {
-		for _, pos := range positions {
-			if sym, ok := pos["symbol"].(string); ok && sym == gridConfig.Symbol {
-				if size, ok := pos["positionAmt"].(float64); ok && size != 0 {
-					if size > 0 {
-						at.trader.CloseLong(gridConfig.Symbol, size)
-					} else {
-						at.trader.CloseShort(gridConfig.Symbol, -size)
-					}
+	var closeErrs []error
+	targetKey := positionSymbolKey(gridConfig.Symbol)
+	normalizedSymbol := market.Normalize(gridConfig.Symbol)
+	nowMs := time.Now().UTC().UnixMilli()
+	if at.trader != nil {
+		positions, err := at.trader.GetPositions()
+		if err != nil {
+			logger.Errorf("[Grid] Failed to read positions in emergency: %v", err)
+			closeErrs = append(closeErrs, err)
+		} else {
+			for _, pos := range positions {
+				sym, _ := pos["symbol"].(string)
+				if positionSymbolKey(sym) != targetKey {
+					continue
+				}
+				size, ok := pos["positionAmt"].(float64)
+				if !ok || size == 0 {
+					continue
+				}
+				side := "long"
+				if rawSide, ok := pos["side"].(string); ok && strings.EqualFold(rawSide, "short") {
+					side = "short"
+				} else if size < 0 {
+					side = "short"
+				}
+				if at.store == nil || at.AccountKey() == "" {
+					logger.Warnf("[Grid] Skipping emergency close for %s %s: missing store or account key", gridConfig.Symbol, side)
+					continue
+				}
+				pm := at.store.PositionManagement()
+				lifecycle, lcErr := pm.OpenLifecycleByKey(at.AccountKey(), gridConfig.Symbol, side)
+				if lcErr != nil {
+					logger.Errorf("[Grid] Skipping emergency close for %s %s: lifecycle lookup failed: %v", gridConfig.Symbol, side, lcErr)
+					closeErrs = append(closeErrs, lcErr)
+					continue
+				}
+				managed, mErr := pm.ManagedLifecycle(at.id, normalizedSymbol, side)
+				if mErr != nil {
+					logger.Errorf("[Grid] Skipping emergency close for %s %s: managed lifecycle lookup failed: %v", gridConfig.Symbol, side, mErr)
+					closeErrs = append(closeErrs, mErr)
+					continue
+				}
+				if lifecycle == nil {
+					logger.Warnf("[Grid] Skipping emergency close for %s %s: unmanaged position", gridConfig.Symbol, side)
+					continue
+				}
+				if lifecycle.RestrictionActive(nowMs) || (managed != nil && managed.RestrictionActive(nowMs)) {
+					logger.Warnf("[Grid] Skipping emergency close for %s %s: position restriction active", gridConfig.Symbol, side)
+					continue
+				}
+				if lifecycle.ManagerTraderID != at.id && (managed == nil || managed.ID != lifecycle.ID) {
+					logger.Warnf("[Grid] Skipping emergency close for %s %s: owned by %q", gridConfig.Symbol, side, lifecycle.ManagerTraderID)
+					continue
+				}
+				if err := at.emergencyDrawdownClosePosition(gridConfig.Symbol, side); err != nil {
+					logger.Errorf("[Grid] Emergency close failed for %s %s: %v", gridConfig.Symbol, side, err)
+					closeErrs = append(closeErrs, err)
 				}
 			}
 		}
 	}
 
-	// Pause grid
-	at.gridState.mu.Lock()
-	at.gridState.IsPaused = true
-	at.gridState.mu.Unlock()
+	// Pause grid even when a close is skipped or rejected.
+	if gs := at.loadGridState(); gs != nil {
+		gs.mu.Lock()
+		gs.IsPaused = true
+		gs.RiskPaused = true
+		gs.RiskPauseReason = reason
+		gs.mu.Unlock()
+	}
 
-	return nil
+	return errors.Join(closeErrs...)
 }
 
 // handleBreakout handles price breakout from grid range
@@ -259,9 +358,13 @@ func (at *AutoTrader) handleBreakout(breakoutType BreakoutType, breakoutPct floa
 		}
 
 		// Pause grid trading
-		at.gridState.mu.Lock()
-		at.gridState.IsPaused = true
-		at.gridState.mu.Unlock()
+		if gs := at.loadGridState(); gs != nil {
+			gs.mu.Lock()
+			gs.IsPaused = true
+			gs.RiskPaused = true
+			gs.RiskPauseReason = fmt.Sprintf("%s breakout %.2f%%", breakoutType, breakoutPct)
+			gs.mu.Unlock()
+		}
 
 		return fmt.Errorf("grid paused due to %s breakout (%.2f%%)", breakoutType, breakoutPct)
 	}
@@ -281,12 +384,19 @@ func (at *AutoTrader) handleBreakout(breakoutType BreakoutType, breakoutPct floa
 
 // InitializeGrid initializes the grid state and calculates levels
 func (at *AutoTrader) InitializeGrid() error {
+	at.ensureGridAccountKey()
 	if at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
 		return fmt.Errorf("grid configuration not found")
 	}
 
 	gridConfig := at.config.StrategyConfig.GridConfig
-	at.gridState = NewGridState(gridConfig)
+	if _, err := at.trader.GetOpenOrders(gridConfig.Symbol); err != nil {
+		return fmt.Errorf("grid old open orders are unreadable before initialization: %w", err)
+	}
+	gs := NewGridState(gridConfig)
+	at.gridStateMu.Lock()
+	at.gridState = gs
+	at.gridStateMu.Unlock()
 
 	// Get current market price
 	price, err := at.trader.GetMarketPrice(gridConfig.Symbol)
@@ -306,27 +416,50 @@ func (at *AutoTrader) InitializeGrid() error {
 		}
 	} else {
 		// Use manual bounds
-		at.gridState.UpperPrice = gridConfig.UpperPrice
-		at.gridState.LowerPrice = gridConfig.LowerPrice
+		gs.mu.Lock()
+		gs.UpperPrice = gridConfig.UpperPrice
+		gs.LowerPrice = gridConfig.LowerPrice
+		gs.mu.Unlock()
 	}
 
 	// Calculate grid spacing
-	at.gridState.GridSpacing = (at.gridState.UpperPrice - at.gridState.LowerPrice) / float64(gridConfig.GridCount-1)
+	gs.mu.Lock()
+	gs.GridSpacing = (gs.UpperPrice - gs.LowerPrice) / float64(gridConfig.GridCount-1)
+	gs.mu.Unlock()
 
 	// Initialize grid levels
 	at.initializeGridLevels(price, gridConfig)
+	if err := at.restorePersistedGridActions(at.currentGridID()); err != nil {
+		return fmt.Errorf("restore old grid orders before initialization: %w", err)
+	}
 
 	// 保证金模式与杠杆按 trader 的设置生效；没有生效就不把网格标记为已初始化
 	if err := at.applyMarginSettings(gridConfig.Symbol, gridConfig.Leverage); err != nil {
 		return err
 	}
 
-	at.gridState.IsInitialized = true
+	gs.mu.Lock()
+	gs.IsInitialized = true
+	lower, upper, spacing := gs.LowerPrice, gs.UpperPrice, gs.GridSpacing
+	gs.mu.Unlock()
 
 	logger.Infof("[Grid] Initialized: %d levels, $%.2f - $%.2f, spacing $%.2f",
-		gridConfig.GridCount, at.gridState.LowerPrice, at.gridState.UpperPrice, at.gridState.GridSpacing)
+		gridConfig.GridCount, lower, upper, spacing)
 
 	return nil
+}
+
+// ensureGridAccountKey restores the verified account key persisted by the
+// manager before grid authorization. It never guesses or creates a key.
+func (at *AutoTrader) ensureGridAccountKey() {
+	if at == nil || at.AccountKey() != "" || at.store == nil || at.exchangeID == "" {
+		return
+	}
+	ex, err := at.store.Exchange().GetByID(at.userID, at.exchangeID)
+	if err != nil || ex == nil || ex.AccountKey == "" {
+		return
+	}
+	at.SetAccountKey(ex.AccountKey)
 }
 
 // applyMarginSettings 网格开跑前按 trader 界面的设置生效保证金模式与杠杆（D38）。
@@ -334,6 +467,13 @@ func (at *AutoTrader) InitializeGrid() error {
 // 全仓最大杠杆（W2/W3 实测），设置没有生效的网格不应开跑。其余适配器沿用两次调用，设置失败不阻断。
 func (at *AutoTrader) applyMarginSettings(symbol string, leverage int) error {
 	cross := at.config.IsCrossMargin
+	if err := at.gridCapabilityError(true); err != nil {
+		return err
+	}
+	auth := at.AuthorizeGridMarginSettings(symbol, cross, leverage)
+	if !auth.Allowed {
+		return fmt.Errorf("%w: %s", errGridAnalysisOnly, strings.Join(auth.Reasons, "; "))
+	}
 	if applier, ok := at.trader.(types.MarginSettingsApplier); ok {
 		if err := applier.ApplyMarginSettings(symbol, cross, leverage); err != nil {
 			return fmt.Errorf("failed to apply margin settings for %s: %w", symbol, err)
@@ -364,6 +504,19 @@ func (at *AutoTrader) applyMarginSettings(symbol string, leverage int) error {
 
 // RunGridCycle executes one grid trading cycle
 func (at *AutoTrader) RunGridCycle() error {
+	at.cycleMu.Lock()
+	defer at.cycleMu.Unlock()
+	at.ensureGridAccountKey()
+	at.cycleInFlight.Store(true)
+	defer at.cycleInFlight.Store(false)
+	at.beginCycleEvidence()
+	cycleStarted, _, _ := at.cycleEvidence()
+	if cycleStarted.IsZero() {
+		cycleStarted = time.Now().UTC()
+	}
+	roundBudget := gridRoundBudget()
+	deadline := cycleStarted.Add(roundBudget.WallTimeout)
+
 	// Check if trader is stopped (early exit to prevent trades after Stop() is called)
 	at.isRunningMutex.RLock()
 	running := at.isRunning
@@ -373,9 +526,20 @@ func (at *AutoTrader) RunGridCycle() error {
 		return nil
 	}
 
-	if at.gridState == nil || !at.gridState.IsInitialized {
+	gs := at.loadGridState()
+	initialized := false
+	if gs != nil {
+		gs.mu.RLock()
+		initialized = gs.IsInitialized
+		gs.mu.RUnlock()
+	}
+	if !initialized {
 		if err := at.InitializeGrid(); err != nil {
 			return fmt.Errorf("failed to initialize grid: %w", err)
+		}
+		gs = at.loadGridState()
+		if gs == nil {
+			return fmt.Errorf("grid state is unavailable after initialization")
 		}
 	}
 
@@ -397,26 +561,34 @@ func (at *AutoTrader) RunGridCycle() error {
 	dailyExceeded, dailyLossPct := at.checkDailyLossLimit()
 	if dailyExceeded {
 		logger.Errorf("[Grid] Daily loss limit exceeded: %.2f%%", dailyLossPct)
-		at.gridState.mu.Lock()
-		at.gridState.IsPaused = true
-		at.gridState.mu.Unlock()
+		if gs := at.loadGridState(); gs != nil {
+			gs.mu.Lock()
+			gs.IsPaused = true
+			gs.RiskPaused = true
+			gs.RiskPauseReason = fmt.Sprintf("daily loss limit exceeded: %.2f%%", dailyLossPct)
+			gs.mu.Unlock()
+		}
 		return fmt.Errorf("daily loss limit exceeded: %.2f%%", dailyLossPct)
 	}
 
 	// Check multi-period box breakout
-	if err := at.checkBoxBreakout(); err != nil {
+	if err := gridBoxBreakoutCheck(at); err != nil {
 		logger.Infof("Box breakout check error: %v", err)
 	}
 
 	// Check for false breakout recovery
-	if err := at.checkFalseBreakoutRecovery(); err != nil {
+	if err := gridFalseBreakoutRecoveryCheck(at); err != nil {
 		logger.Infof("False breakout recovery check error: %v", err)
 	}
 
 	// Check if grid is paused
-	at.gridState.mu.RLock()
-	isPaused := at.gridState.IsPaused
-	at.gridState.mu.RUnlock()
+	gs = at.loadGridState()
+	if gs == nil {
+		return nil
+	}
+	gs.mu.RLock()
+	isPaused := gs.IsPaused
+	gs.mu.RUnlock()
 	if isPaused {
 		logger.Infof("[Grid] Grid is paused, skipping cycle")
 		return nil
@@ -428,40 +600,290 @@ func (at *AutoTrader) RunGridCycle() error {
 		lang = "en"
 	}
 
-	// Build grid context
-	gridCtx, err := at.buildGridContext()
-	if err != nil {
-		return fmt.Errorf("failed to build grid context: %w", err)
+	cycleCtx, cycleCancel := at.gridCycleContext(deadline)
+	defer cycleCancel()
+
+	cycle := at.cycleNumber + 1
+	taskID := harness.GridTaskID(at.id, at.RunBatchID(), cycle)
+	var gridCtx *kernel.GridContext
+	var selection []string
+	var request *kernel.GridHarnessRequest
+	var state *gridCycleState
+
+	// Recovery checks the durable task before collecting any new market data.
+	// A completed or in-flight task is resumed by its original input/evidence.
+	if at.harnessClient != nil {
+		existingTask, input, statusErr := at.findExistingGridHarnessTask(cycleCtx, at.harnessClient, cycle)
+		switch {
+		case statusErr == nil:
+			taskID = existingTask.ID
+			if existingTask.Role != "" && existingTask.Role != harness.RoleGrid {
+				return fmt.Errorf("existing task %s has role %s, want grid", existingTask.ID, existingTask.Role)
+			}
+			currentDigest, digestErr := at.gridObjectDigestForRun(input.RunID)
+			if digestErr != nil {
+				return digestErr
+			}
+			var savedEvidence kernel.GridMarketEvidence
+			if len(input.Evidence) > 0 {
+				_ = json.Unmarshal(input.Evidence, &savedEvidence)
+			}
+			gridCtx = &kernel.GridContext{Symbol: gridConfig.Symbol}
+			gridCtx.MarketReference = savedEvidence.Summary()
+			if savedEvidence.Audit != nil {
+				selection = append([]string(nil), savedEvidence.Audit.Selection...)
+			}
+			if currentDigest != input.ObjectDigest {
+				reason := "grid object changed since task acceptance"
+				audit := savedEvidence.Audit
+				if audit == nil {
+					audit = &store.MarketReferenceAudit{Selection: selection}
+				}
+				decision := &kernel.FullDecision{
+					MarketReference: audit,
+					HarnessSummary: &store.HarnessRunSummary{
+						TaskID: existingTask.ID, ConnectionID: existingTask.ConnectionID,
+						CycleKey: input.CycleKey, TaskDeadline: existingTask.Deadline,
+						TaskCompletedAt: existingTask.TerminalCommitted,
+						UpstreamAccepts: existingTask.UpstreamAccepts,
+						DecisionKind:    "wait", BudgetStopReason: "stale_object",
+					},
+					Rejected: []kernel.RejectedDecision{{
+						Index: 0, Action: "stale", Reason: reason,
+					}},
+				}
+				at.saveGridDecisionRecord(gridCtx, decision, nil)
+				return nil
+			}
+			request = at.gridHarnessRequestFromExisting(input, existingTask, &savedEvidence)
+			state = &gridCycleState{
+				taskID: taskID, cycle: input.CycleNumber, deadline: existingTask.Deadline,
+				budget: existingTask.Budget, modelRevision: input.ModelRevision,
+				objectDigest: input.ObjectDigest, objectRunID: input.RunID,
+				evidenceJSON:        input.Evidence,
+				promptInputTokens:   input.PromptInputTokens,
+				promptOutputBudget:  input.PromptOutputBudget,
+				promptContextWindow: input.PromptContextWindow,
+				existingInput:       &input, resumedAudit: savedEvidence.Audit,
+			}
+		case !gridTaskNotFound(statusErr):
+			return fmt.Errorf("query grid harness task %s: %w", taskID, statusErr)
+		}
 	}
 
-	// Get AI decisions
-	decision, err := kernel.GetGridDecisions(gridCtx, at.currentAIClient(), gridConfig, lang)
-	if err != nil {
-		return fmt.Errorf("failed to get grid decisions: %w", err)
+	if request == nil {
+		var err error
+		gridCtx, err = at.buildGridContextBefore(cycleCtx)
+		if err != nil {
+			if !at.gridRunning() {
+				logger.Infof("[Grid] Trader stopped during grid preparation, aborting grid cycle")
+				return nil
+			}
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return at.saveGridCycleWait(&kernel.GridContext{Symbol: gridConfig.Symbol}, at.marketReferenceSelection(), "wall_timeout", err)
+			}
+			return fmt.Errorf("failed to build grid context: %w", err)
+		}
+		if !at.gridRunning() {
+			logger.Infof("[Grid] Trader stopped after grid preparation, aborting grid cycle")
+			return nil
+		}
+
+		// The same ticket-11 snapshot/summary builder is used for the prompt, the
+		// read-only market-reference tool and the actual-input audit.
+		selection = at.marketReferenceSelection()
+		var snapshot *kernel.MarketReferenceSnapshot
+		var summary *kernel.MarketReferenceSummary
+		if len(selection) > 0 {
+			snapshot = at.collectMarketReferenceSnapshot(cycleCtx, selection)
+		}
+		if cycleCtx.Err() == nil {
+			summary = kernel.BuildMarketReferenceSummary(
+				snapshot, selection, kernel.GridRelevance(gridConfig.Symbol),
+				kernel.MarketReferenceSummaryTokenBudget, kernel.Language(lang),
+			)
+		}
+		gridCtx.MarketReferenceSnapshot = snapshot
+		gridCtx.MarketReference = summary
+		if cycleCtx.Err() != nil {
+			if !at.gridRunning() {
+				logger.Infof("[Grid] Trader stopped during market-reference collection, aborting grid cycle")
+				return nil
+			}
+			return at.saveGridCycleWait(gridCtx, selection, "wall_timeout", cycleCtx.Err())
+		}
+		if !at.gridRunning() {
+			logger.Infof("[Grid] Trader stopped after market-reference collection, aborting grid cycle")
+			return nil
+		}
+
+		evidence := kernel.NewGridMarketEvidence(snapshot, summary)
+		evidence.Audit.StrategyVersion = at.strategyRef.Version
+		evidence.Audit.ModelRevision = at.ModelRevision()
+		evidence.Audit.RunID = at.RunBatchID()
+		evidenceJSON, err := json.Marshal(evidence)
+		if err != nil {
+			return fmt.Errorf("marshal grid evidence: %w", err)
+		}
+		objectDigest, err := at.gridObjectDigest()
+		if err != nil {
+			return err
+		}
+		requestBudget := kernel.DefaultHarnessBudget()
+		requestBudget.MaxRounds = roundBudget.MaxRounds
+		requestBudget.MaxToolCalls = roundBudget.MaxToolCalls
+		requestBudget.MaxTotalTokens = roundBudget.MaxTotalTokens
+		requestBudget.WallTimeout = roundBudget.WallTimeout
+		request, err = kernel.BuildGridHarnessRequest(
+			gridCtx, at.currentAIClient(), gridConfig, lang,
+			requestBudget, deadline,
+		)
+		if err != nil {
+			decision := &kernel.FullDecision{
+				MarketReference: gridCtx.MarketReference.Audit(),
+				HarnessSummary: &store.HarnessRunSummary{
+					DecisionKind: "wait", BudgetStopReason: "prompt_budget",
+				},
+				Rejected: []kernel.RejectedDecision{{
+					Index: 0, Action: "wait", Reason: err.Error(),
+				}},
+			}
+			at.saveGridDecisionRecord(gridCtx, decision, err)
+			return err
+		}
+		state = &gridCycleState{
+			taskID: taskID, cycle: cycle, deadline: deadline, budget: request.Budget,
+			modelRevision: at.ModelRevision(), objectDigest: objectDigest,
+			objectRunID:         at.RunBatchID(),
+			evidenceJSON:        evidenceJSON,
+			promptInputTokens:   request.PromptInputTokens,
+			promptOutputBudget:  request.PromptOutputBudget,
+			promptContextWindow: request.PromptContextWindow,
+		}
+	}
+	if at.harnessClient == nil {
+		err := fmt.Errorf("grid harness client is not configured")
+		decision := &kernel.FullDecision{
+			MarketReference: gridCtx.MarketReference.Audit(),
+			HarnessSummary: &store.HarnessRunSummary{
+				DecisionKind: "failed", BudgetStopReason: "harness_unavailable",
+			},
+			Rejected: []kernel.RejectedDecision{{
+				Index: 0, Action: "wait", Reason: err.Error(),
+			}},
+		}
+		at.saveGridDecisionRecord(gridCtx, decision, err)
+		return err
+	}
+
+	loop := &gridDecisionLoop{at: at, client: at.harnessClient, state: state}
+	loopResult, loopErr := kernel.RunGridHarnessLoop(
+		cycleCtx, request, at.currentAIClient(),
+		kernel.DecisionLoop{Run: loop.Run, Remote: true},
+	)
+	outcome := kernel.ConsumeGridHarnessResult(request, loopResult, loopErr, gridConfig)
+	if state.existingInput != nil {
+		outcome.SystemPrompt = state.existingInput.Messages[0].Content
+		if len(state.existingInput.Messages) > 1 {
+			outcome.UserPrompt = state.existingInput.Messages[1].Content
+		}
+		outcome.PromptInputTokens = state.existingInput.PromptInputTokens
+		outcome.PromptOutputBudget = state.existingInput.PromptOutputBudget
+		outcome.PromptContextWindow = state.existingInput.PromptContextWindow
+		outcome.MarketReference = state.resumedAudit
+		if len(state.existingInput.Evidence) > 0 {
+			var evidence kernel.GridMarketEvidence
+			if json.Unmarshal(state.existingInput.Evidence, &evidence) == nil {
+				gridCtx.MarketReference = evidence.Summary()
+			}
+		}
 	}
 
 	// Check if trader is stopped before executing any decisions (prevent trades after Stop())
-	at.isRunningMutex.RLock()
-	running = at.isRunning
-	at.isRunningMutex.RUnlock()
+	running = at.gridRunning()
 	if !running {
 		logger.Infof("[Grid] Trader stopped before decision execution, aborting grid cycle")
 		return nil
 	}
 
-	// Execute decisions
-	for _, d := range decision.Decisions {
-		// Check if trader is still running before each decision
-		at.isRunningMutex.RLock()
-		running := at.isRunning
-		at.isRunningMutex.RUnlock()
-		if !running {
-			logger.Infof("[Grid] Trader stopped, skipping remaining %d decisions", len(decision.Decisions))
-			break
+	if state.staleReason != "" {
+		outcome.Suggestions = nil
+		outcome.Rejected = append(outcome.Rejected, kernel.RejectedDecision{
+			Index: 0, Action: "stale", Reason: state.staleReason,
+		})
+		if state.staleReason == "grid suggestion deadline expired" {
+			outcome.BudgetStopReason = "stale_deadline"
+		} else {
+			outcome.BudgetStopReason = "stale_object"
 		}
+	} else if outcome.HarnessSummary != nil && !outcome.HarnessSummary.TaskDeadline.IsZero() {
+		now := time.Now().UTC()
+		deadline := outcome.HarnessSummary.TaskDeadline
+		completed := outcome.HarnessSummary.TaskCompletedAt
+		switch {
+		case !deadline.After(now):
+			state.staleReason = "grid suggestion deadline expired"
+		case !completed.IsZero() && completed.After(deadline):
+			state.staleReason = "grid suggestion completed after its deadline"
+		}
+		if state.staleReason != "" {
+			outcome.Suggestions = nil
+			outcome.Rejected = append(outcome.Rejected, kernel.RejectedDecision{
+				Index: 0, Action: "stale", Reason: state.staleReason,
+			})
+			if state.staleReason == "grid suggestion deadline expired" {
+				outcome.BudgetStopReason = "stale_deadline"
+			} else {
+				outcome.BudgetStopReason = "stale_deadline"
+			}
+		}
+	}
+	if outcome.MarketReference == nil {
+		outcome.MarketReference = &store.MarketReferenceAudit{Selection: append([]string(nil), selection...)}
+	}
+	if outcome.MarketReference.StrategyVersion == 0 {
+		outcome.MarketReference.StrategyVersion = at.strategyRef.Version
+	}
+	if outcome.MarketReference.ModelRevision == "" {
+		outcome.MarketReference.ModelRevision = at.ModelRevision()
+	}
+	if outcome.MarketReference.RunID == 0 {
+		outcome.MarketReference.RunID = at.RunBatchID()
+	}
+	outcome.MarketReference.TaskID = outcome.HarnessSummary.TaskID
+	outcome.MarketReference.ConnectionID = outcome.HarnessSummary.ConnectionID
+	outcome.MarketReference.CycleKey = outcome.HarnessSummary.CycleKey
 
-		if err := at.executeGridDecision(&d); err != nil {
-			logger.Warnf("[Grid] Failed to execute decision %s: %v", d.Action, err)
+	var applyErr error
+	if gs := at.loadGridState(); gs != nil {
+		gs.mu.Lock()
+		gs.LastRound = nil
+		gs.mu.Unlock()
+	}
+	if outcome.BudgetStopReason == "" && loopErr == nil {
+		for i, suggestion := range outcome.Suggestions {
+			currentDigest, digestErr := at.gridObjectDigestForRun(state.objectRunID)
+			if digestErr != nil || currentDigest != state.objectDigest {
+				reason := state.staleReason
+				if reason == "" {
+					reason = "grid object changed before suggestion execution"
+				}
+				outcome.Rejected = append(outcome.Rejected, kernel.RejectedDecision{
+					Index: i, Symbol: suggestion.Symbol, Action: suggestion.Action, Reason: reason,
+				})
+				applyErr = errors.New(reason)
+				break
+			}
+			if err := at.applyGridSuggestion(suggestion); err != nil {
+				outcome.Rejected = append(outcome.Rejected, kernel.RejectedDecision{
+					Index: i, Symbol: suggestion.Symbol, Action: suggestion.Action, Reason: err.Error(),
+				})
+				applyErr = err
+				break
+			}
+			if suggestion.Action != kernel.GridActionWait {
+				break
+			}
 		}
 	}
 
@@ -469,8 +891,116 @@ func (at *AutoTrader) RunGridCycle() error {
 	at.syncGridState()
 
 	// Save decision record
-	at.saveGridDecisionRecord(decision)
+	decision := outcome.FullDecision()
+	if applyErr != nil && decision != nil && decision.HarnessSummary != nil {
+		decision.HarnessSummary.DecisionKind = "failed"
+		decision.HarnessSummary.BudgetStopReason = "suggestion_rejected"
+	}
+	at.saveGridDecisionRecord(gridCtx, decision, loopErr)
+	at.ackHarnessSummary(decision.HarnessSummary)
+	if loopErr != nil {
+		return loopErr
+	}
+	if applyErr != nil {
+		return fmt.Errorf("grid suggestion rejected: %w", applyErr)
+	}
+	if outcome.BudgetStopReason != "" {
+		return nil
+	}
+	if round := at.lastGridRoundSnapshot(); round != nil && round.Status != store.GridRoundSucceeded {
+		return fmt.Errorf("grid round %s ended %s (accepted=%d rejected=%d unknown=%d)",
+			round.RoundID, round.Status, round.AcceptedCount, round.RejectedCount, round.UnknownCount)
+	}
 
+	return nil
+}
+
+func (at *AutoTrader) gridRunning() bool {
+	if at == nil {
+		return false
+	}
+	at.isRunningMutex.RLock()
+	defer at.isRunningMutex.RUnlock()
+	return at.isRunning
+}
+
+func (at *AutoTrader) gridCycleContext(deadline time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	at.isRunningMutex.RLock()
+	running := at.isRunning
+	stopCh := at.stopMonitorCh
+	at.isRunningMutex.RUnlock()
+	if !running {
+		cancel()
+		return ctx, cancel
+	}
+	if stopCh != nil {
+		go func() {
+			select {
+			case <-stopCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	} else {
+		go func() {
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if !at.gridRunning() {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
+	return ctx, cancel
+}
+
+func (at *AutoTrader) buildGridContextBefore(ctx context.Context) (*kernel.GridContext, error) {
+	type result struct {
+		ctx *kernel.GridContext
+		err error
+	}
+	done := make(chan result, 1)
+	builder := gridContextBuilder
+	go func() {
+		gridCtx, err := builder(at)
+		done <- result{ctx: gridCtx, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-done:
+		return res.ctx, res.err
+	}
+}
+
+func (at *AutoTrader) saveGridCycleWait(gridCtx *kernel.GridContext, selection []string, reason string, callErr error) error {
+	if gridCtx == nil {
+		return nil
+	}
+	if gridCtx.MarketReference == nil {
+		gridCtx.MarketReference = &kernel.MarketReferenceSummary{
+			Selection: append([]string(nil), selection...),
+		}
+	}
+	decision := &kernel.FullDecision{
+		MarketReference: gridCtx.MarketReference.Audit(),
+		HarnessSummary: &store.HarnessRunSummary{
+			DecisionKind: "wait", BudgetStopReason: reason,
+		},
+		Rejected: []kernel.RejectedDecision{{
+			Index: 0, Action: "wait", Reason: reason,
+		}},
+	}
+	_ = callErr
+	at.saveGridDecisionRecord(gridCtx, decision, nil)
 	return nil
 }
 
@@ -486,29 +1016,34 @@ func (at *AutoTrader) buildGridContext() (*kernel.GridContext, error) {
 
 	// Build base context from market data
 	ctx := kernel.BuildGridContextFromMarketData(mktData, gridConfig)
+	ctx.MarketData = mktData
 
 	// Add grid state
-	at.gridState.mu.RLock()
-	ctx.Levels = at.gridState.Levels
-	ctx.UpperPrice = at.gridState.UpperPrice
-	ctx.LowerPrice = at.gridState.LowerPrice
-	ctx.GridSpacing = at.gridState.GridSpacing
-	ctx.IsPaused = at.gridState.IsPaused
-	ctx.TotalProfit = at.gridState.TotalProfit
-	ctx.TotalTrades = at.gridState.TotalTrades
-	ctx.WinningTrades = at.gridState.WinningTrades
-	ctx.MaxDrawdown = at.gridState.MaxDrawdown
-	ctx.DailyPnL = at.gridState.DailyPnL
+	gs := at.loadGridState()
+	if gs == nil {
+		return nil, fmt.Errorf("grid state is unavailable")
+	}
+	gs.mu.RLock()
+	ctx.Levels = gs.Levels
+	ctx.UpperPrice = gs.UpperPrice
+	ctx.LowerPrice = gs.LowerPrice
+	ctx.GridSpacing = gs.GridSpacing
+	ctx.IsPaused = gs.IsPaused
+	ctx.TotalProfit = gs.TotalProfit
+	ctx.TotalTrades = gs.TotalTrades
+	ctx.WinningTrades = gs.WinningTrades
+	ctx.MaxDrawdown = gs.MaxDrawdown
+	ctx.DailyPnL = gs.DailyPnL
 
 	// Count active orders and filled levels
-	for _, level := range at.gridState.Levels {
+	for _, level := range gs.Levels {
 		if level.State == "pending" {
 			ctx.ActiveOrderCount++
 		} else if level.State == "filled" {
 			ctx.FilledLevelCount++
 		}
 	}
-	at.gridState.mu.RUnlock()
+	gs.mu.RUnlock()
 
 	// Get account info
 	at.applyGridAccount(ctx)
@@ -575,19 +1110,41 @@ func (at *AutoTrader) executeGridDecision(d *kernel.Decision) error {
 
 // IsGridStrategy returns true if current strategy is grid trading
 func (at *AutoTrader) IsGridStrategy() bool {
-	if at.config.StrategyConfig == nil {
-		return false
+	// strategyType is the construction-time snapshot: the kernel may clamp the
+	// shared config concurrently, so the live StrategyType is only a fallback
+	// for a directly constructed instance that has no snapshot.
+	strategyType := at.strategyType
+	if strategyType == "" && at.config.StrategyConfig != nil {
+		strategyType = at.config.StrategyConfig.StrategyType
 	}
-	return at.config.StrategyConfig.StrategyType == "grid_trading" && at.config.StrategyConfig.GridConfig != nil
+	return strategyType == "grid_trading" && at.config.StrategyConfig != nil && at.config.StrategyConfig.GridConfig != nil
 }
 
-// saveGridDecisionRecord saves the grid decision to database
-func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
+// saveGridDecisionRecord saves the grid decision to database. A failed model
+// call is recorded too, with the audit's receipt status left unknown (AC-10).
+func (at *AutoTrader) saveGridDecisionRecord(gridCtx *kernel.GridContext, decision *kernel.FullDecision, callErr error) {
 	if at.store == nil {
 		return
 	}
 
 	at.cycleNumber++
+
+	if decision == nil {
+		failed := &store.DecisionRecord{
+			TraderID:     at.id,
+			CycleNumber:  at.cycleNumber,
+			Timestamp:    time.Now().UTC(),
+			ErrorMessage: fmt.Sprintf("Failed to get grid decisions: %v", callErr),
+			Success:      false,
+		}
+		failed.ExecutionLog = append(failed.ExecutionLog, failed.ErrorMessage)
+		failed.MarketReference = at.gridReferenceAudit(gridCtx, decision, callErr)
+		at.stampDecisionEvidence(failed)
+		if err := at.store.Decision().LogDecision(failed); err != nil {
+			logger.Warnf("[Grid] Failed to save decision record: %v", err)
+		}
+		return
+	}
 
 	record := &store.DecisionRecord{
 		TraderID:            at.id,
@@ -598,7 +1155,35 @@ func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
 		CoTTrace:            decision.CoTTrace,
 		RawResponse:         decision.RawResponse,
 		AIRequestDurationMs: decision.AIRequestDurationMs,
+		ToolTrace:           decision.ToolTrace,
+		HarnessSummary:      decision.HarnessSummary,
 		Success:             true,
+	}
+	if callErr != nil {
+		record.Success = false
+		record.ErrorMessage = callErr.Error()
+	}
+	round := at.lastGridRoundSnapshot()
+	if round != nil && round.Status != store.GridRoundSucceeded {
+		record.Success = false
+		record.ErrorMessage = roundReason(*round)
+	}
+	if decision.HarnessSummary != nil && decision.HarnessSummary.BudgetStopReason != "" {
+		record.Success = false
+		record.ErrorMessage = "grid wait: " + decision.HarnessSummary.BudgetStopReason
+	}
+	for _, rejected := range decision.Rejected {
+		line := fmt.Sprintf("REJECTED grid suggestion #%d (%s %s): %s",
+			rejected.Index, rejected.Action, rejected.Symbol, rejected.Reason)
+		record.ExecutionLog = append(record.ExecutionLog, line)
+		if len(decision.Decisions) == 0 && record.ErrorMessage == "" {
+			record.Success = false
+			record.ErrorMessage = rejected.Reason
+		} else if decision.HarnessSummary != nil &&
+			strings.HasPrefix(decision.HarnessSummary.BudgetStopReason, "stale") {
+			record.Success = false
+			record.ErrorMessage = rejected.Reason
+		}
 	}
 
 	if len(decision.Decisions) > 0 {
@@ -606,7 +1191,8 @@ func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
 		record.DecisionJSON = string(decisionJSON)
 
 		// Convert kernel.Decision to store.DecisionAction for frontend display
-		for _, d := range decision.Decisions {
+		highLevel := isHighLevelGridAction(decision.Decisions)
+		for i, d := range decision.Decisions {
 			actionRecord := store.DecisionAction{
 				Action:     d.Action,
 				Symbol:     d.Symbol,
@@ -618,17 +1204,131 @@ func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
 				Confidence: d.Confidence,
 				Reasoning:  d.Reasoning,
 				Timestamp:  time.Now().UTC(),
-				Success:    true, // Grid decisions are executed inline
+				Success:    record.Success,
+			}
+			if !highLevel && round != nil && i < len(round.Actions) {
+				outcome := round.Actions[i]
+				actionRecord.Success = outcome.Status == store.GridStageAccepted
+				actionRecord.Error = outcome.Error
+				actionRecord.OrderIDString = outcome.OrderID
+				if id, parseErr := strconv.ParseInt(outcome.OrderID, 10, 64); parseErr == nil {
+					actionRecord.OrderID = id
+				}
 			}
 			record.Decisions = append(record.Decisions, actionRecord)
 		}
+		if highLevel && round != nil {
+			for _, outcome := range round.Actions {
+				actionRecord := store.DecisionAction{
+					Action: outcome.Action, Timestamp: time.Now().UTC(),
+					Success:       outcome.Status == store.GridStageAccepted,
+					Error:         outcome.Error,
+					OrderIDString: outcome.OrderID,
+				}
+				if id, parseErr := strconv.ParseInt(outcome.OrderID, 10, 64); parseErr == nil {
+					actionRecord.OrderID = id
+				}
+				record.Decisions = append(record.Decisions, actionRecord)
+			}
+		}
 	}
 
-	record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions)))
+	roundSummary := fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions))
+	if round != nil {
+		roundSummary = fmt.Sprintf("Grid round %s: accepted=%d rejected=%d unknown=%d",
+			round.Status, round.AcceptedCount, round.RejectedCount, round.UnknownCount)
+	}
+	record.ExecutionLog = append(record.ExecutionLog, roundSummary)
+	record.MarketReference = at.gridReferenceAudit(gridCtx, decision, callErr)
 
+	at.stampDecisionEvidence(record)
+	if record.MarketReference != nil {
+		if record.MarketReference.StrategyVersion > 0 {
+			record.StrategyVersion = record.MarketReference.StrategyVersion
+		}
+		if record.MarketReference.ModelRevision != "" {
+			record.ModelRevision = record.MarketReference.ModelRevision
+		}
+		if record.MarketReference.RunID > 0 {
+			record.RunID = record.MarketReference.RunID
+		}
+	}
 	if err := at.store.Decision().LogDecision(record); err != nil {
 		logger.Warnf("[Grid] Failed to save decision record: %v", err)
 	}
+}
+
+func isHighLevelGridAction(decisions []kernel.Decision) bool {
+	for _, decision := range decisions {
+		switch decision.Action {
+		case kernel.GridActionWait, kernel.GridActionPause, kernel.GridActionResume,
+			kernel.GridActionAdjust, kernel.GridActionAdjustDirection, "hold":
+			return true
+		}
+	}
+	return false
+}
+
+// gridReferenceAudit completes ticket 11's immutable input audit with the
+// Harness task identity and request receipt. Legacy direct-call tests keep the
+// client-attempt classification path when no Harness summary is present.
+func (at *AutoTrader) gridReferenceAudit(gridCtx *kernel.GridContext, decision *kernel.FullDecision, callErr error) *store.MarketReferenceAudit {
+	var audit *store.MarketReferenceAudit
+	switch {
+	case decision != nil && decision.MarketReference != nil:
+		copied := *decision.MarketReference
+		copied.Selection = append([]string(nil), decision.MarketReference.Selection...)
+		copied.Trimmed = append([]string(nil), decision.MarketReference.Trimmed...)
+		copied.TrimNotes = append([]string(nil), decision.MarketReference.TrimNotes...)
+		audit = &copied
+	case gridCtx != nil && gridCtx.MarketReference != nil:
+		audit = gridCtx.MarketReference.Audit()
+	default:
+		audit = &store.MarketReferenceAudit{Selection: []string{}}
+	}
+	_, ref, revision := at.cycleEvidence()
+	if audit.StrategyVersion == 0 {
+		audit.StrategyVersion = ref.Version
+	}
+	if audit.ModelRevision == "" {
+		audit.ModelRevision = revision
+	}
+	if audit.RunID == 0 {
+		audit.RunID = at.RunBatchID()
+	}
+	if decision != nil && decision.HarnessSummary != nil {
+		summary := decision.HarnessSummary
+		audit.TaskID = summary.TaskID
+		audit.ConnectionID = summary.ConnectionID
+		audit.CycleKey = summary.CycleKey
+		switch {
+		case summary.TaskID == "":
+			if callErr != nil {
+				audit.RequestStatus = kernel.ModelRequestStatus(gridCallUsage(at.currentAIClient()), callErr)
+			} else {
+				audit.RequestStatus = store.MarketRequestNotSent
+			}
+			audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
+		case summary.UpstreamAccepts > 0:
+			audit.RequestStatus = store.MarketRequestSent
+			audit.Receipt = "ok"
+		case callErr != nil:
+			audit.RequestStatus = store.MarketRequestReceiptUnknown
+			audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
+		default:
+			audit.RequestStatus = store.MarketRequestNotSent
+			audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
+		}
+		return audit
+	}
+	if callErr != nil {
+		audit.RequestStatus = kernel.ModelRequestStatus(gridCallUsage(at.currentAIClient()), callErr)
+		audit.Receipt = marketRequestReceipt(audit.RequestStatus, callErr)
+	} else if gridCtx != nil && gridCtx.MarketReference != nil {
+		audit.RequestStatus = store.MarketRequestSent
+		audit.Receipt = "ok"
+	}
+	return audit
 }
 
 // GridRiskInfo contains risk information for frontend display
@@ -661,4 +1361,25 @@ type GridRiskInfo struct {
 	CurrentGridDirection  string `json:"current_grid_direction"`
 	DirectionChangeCount  int    `json:"direction_change_count"`
 	EnableDirectionAdjust bool   `json:"enable_direction_adjust"`
+}
+
+// GridActionOutcome is the counted result of one decision in a grid round.
+type GridActionOutcome struct {
+	ActionID    string `json:"action_id,omitempty"`
+	OperationID string `json:"operation_id,omitempty"`
+	OrderID     string `json:"order_id,omitempty"`
+	Action      string `json:"action"`
+	CellIndex   int    `json:"cell_index,omitempty"`
+	Status      string `json:"status"`
+	Error       string `json:"error,omitempty"`
+}
+
+// GridRoundResult is the honest aggregate of one multi-cell decision round.
+type GridRoundResult struct {
+	RoundID       string              `json:"round_id"`
+	Status        string              `json:"status"`
+	AcceptedCount int                 `json:"accepted_count"`
+	RejectedCount int                 `json:"rejected_count"`
+	UnknownCount  int                 `json:"unknown_count"`
+	Actions       []GridActionOutcome `json:"actions"`
 }

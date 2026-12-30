@@ -28,6 +28,15 @@ type SymbolInfo struct {
 	Change24hPct float64 `json:"change_24h_pct,omitempty"`
 	MaxLeverage  int     `json:"maxLeverage,omitempty"`
 	SzDecimals   float64 `json:"sz_decimals,omitempty"` // 最小下单张数（Gate 语义，可为小数：ETH/SOL 为 0.1）
+
+	// Validity flags are internal to the market reference assembler. They keep
+	// "missing/unparseable" distinct from a real zero before the numeric fields
+	// are folded to zero for the legacy /api/symbols response.
+	HasTicker    bool `json:"-"`
+	PriceValid   bool `json:"-"`
+	ChangeValid  bool `json:"-"`
+	FundingValid bool `json:"-"`
+	VolumeValid  bool `json:"-"`
 }
 
 // ListSymbols 结果进程内 TTL 缓存：该端点免鉴权且被前端高频轮询，
@@ -47,18 +56,33 @@ var (
 // 数据源：GET /futures/usdt/contracts + GET /futures/usdt/tickers；
 // 过滤 in_delisting；结果按 24h 成交额降序。
 func ListSymbols(ctx context.Context) ([]SymbolInfo, error) {
+	items, _, err := ListSymbolsSnapshot(ctx)
+	return items, err
+}
+
+// symbolsSnapshot carries the cached rows and the moment they were fetched so
+// the market reference detail can report as_of and freshness.
+type symbolsSnapshot struct {
+	items []SymbolInfo
+	at    time.Time
+}
+
+// ListSymbolsSnapshot is ListSymbols with the source timestamp. The timestamp
+// is the successful cache fill time, not the request time.
+func ListSymbolsSnapshot(ctx context.Context) ([]SymbolInfo, time.Time, error) {
 	symbolsMu.Lock()
 	if symbolsCacheOK && time.Since(symbolsCacheAt) < symbolsCacheTTL {
 		v := symbolsCache
+		at := symbolsCacheAt
 		symbolsMu.Unlock()
-		return v, nil
+		return v, at, nil
 	}
 	symbolsMu.Unlock()
 
 	v, err, _ := symbolsGroup.Do("symbols", func() (any, error) {
 		symbolsMu.Lock()
 		if symbolsCacheOK && time.Since(symbolsCacheAt) < symbolsCacheTTL {
-			r := symbolsCache
+			r := symbolsSnapshot{items: symbolsCache, at: symbolsCacheAt}
 			symbolsMu.Unlock()
 			return r, nil
 		}
@@ -68,15 +92,17 @@ func ListSymbols(ctx context.Context) ([]SymbolInfo, error) {
 		if ferr != nil {
 			return nil, ferr
 		}
+		at := time.Now()
 		symbolsMu.Lock()
-		symbolsCache, symbolsCacheAt, symbolsCacheOK = s, time.Now(), true
+		symbolsCache, symbolsCacheAt, symbolsCacheOK = s, at, true
 		symbolsMu.Unlock()
-		return s, nil
+		return symbolsSnapshot{items: s, at: at}, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return v.([]SymbolInfo), nil
+	snap := v.(symbolsSnapshot)
+	return snap.items, snap.at, nil
 }
 
 // listSymbolsFromGate 直连 Gate 上游拉取（ListSymbols 的缓存后端）
@@ -141,11 +167,13 @@ func SymbolInfoFromContract(contract gateapi.Contract, ticker gateapi.FuturesTic
 	info.SzDecimals = parseFloat(contract.OrderSizeMin)
 
 	if hasTicker {
+		info.HasTicker = true
 		info.MarkPrice = parseFirstFloat(ticker.Last, ticker.MarkPrice)
-		info.Volume24h = parseFloat(ticker.Volume24hSettle)
-		info.Change24hPct = parseFloat(ticker.ChangePercentage)
+		info.PriceValid = info.MarkPrice != 0
+		info.Volume24h, info.VolumeValid = parseFloatStrict(ticker.Volume24hSettle)
+		info.Change24hPct, info.ChangeValid = parseFloatStrict(ticker.ChangePercentage)
 		// Gate 原始小数语义（如 "0.000057"），不 ×100
-		info.FundingRate = parseFloat(ticker.FundingRate)
+		info.FundingRate, info.FundingValid = parseFloatStrict(ticker.FundingRate)
 	}
 
 	return info, true
@@ -172,4 +200,14 @@ func parseFirstFloat(values ...string) float64 {
 func parseFloat(v string) float64 {
 	f, _ := strconv.ParseFloat(strings.TrimSpace(v), 64)
 	return f
+}
+
+// parseFloatStrict keeps a real zero and reports whether the upstream string
+// was parseable at all.
+func parseFloatStrict(v string) (float64, bool) {
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil {
+		return 0, false
+	}
+	return f, true
 }

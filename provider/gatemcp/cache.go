@@ -29,6 +29,14 @@ type cacheResult[T any] struct {
 	at  time.Time
 }
 
+// Snapshot is a cached value with the moment it was fetched and the source's
+// intended freshness window. Consumers use it to report as_of and stale status.
+type Snapshot[T any] struct {
+	Value T
+	At    time.Time
+	TTL   time.Duration
+}
+
 func (e *cacheEntry[T]) get(ctx context.Context) (T, time.Time, error) {
 	e.mu.Lock()
 	if e.valid && time.Since(e.at) < e.ttl {
@@ -75,6 +83,14 @@ func (e *cacheEntry[T]) annotate(err error) error {
 		return fmt.Errorf("%w（缓存中已有过期数据：上次成功刷新 %s）", err, at.Format(time.RFC3339))
 	}
 	return err
+}
+
+func snapshot[T any](ctx context.Context, e *cacheEntry[T]) (Snapshot[T], error) {
+	v, at, err := e.get(ctx)
+	if err != nil {
+		return Snapshot[T]{}, err
+	}
+	return Snapshot[T]{Value: v, At: at, TTL: e.ttl}, nil
 }
 
 // coinCache 按 coin 分键的泛型 TTL 缓存；条目数有上限防内存无界。

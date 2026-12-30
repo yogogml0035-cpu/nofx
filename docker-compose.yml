@@ -4,6 +4,11 @@ services:
     build:
       context: .
       dockerfile: ./docker/Dockerfile.backend
+      args:
+        HARNESS_PROTOCOL_VERSION: "${HARNESS_PROTOCOL_VERSION:-1}"
+        NOFX_STORAGE_SCHEMA: "${NOFX_STORAGE_SCHEMA:-1}"
+        BUILD_SHA: "${BUILD_SHA:-unknown}"
+    image: ${NOFX_BACKEND_IMAGE:-nofx-local/backend:dev}
     container_name: nofx-trading
     restart: unless-stopped
     stop_grace_period: 30s  # Allow the app 30 seconds for graceful shutdown
@@ -14,11 +19,27 @@ services:
     volumes:
       - ./.env:/app/.env
       - ./data:/app/data
+      - ${NOFX_SERVICE_CERT_DIR:-./certs}/backend:/certs:ro
+      # Shared execution lock volume. The main and dev-offline stacks mount the
+      # same controlled volume so one real account has one writer.
+      - execution:/execution
       - /etc/localtime:/etc/localtime:ro
     env_file:
       - .env
     environment:
       - TZ=${TZ:-Asia/Shanghai}
+      # Deployment identity written into the lock volume's ownership record.
+      - NOFX_DEPLOYMENT_ID=${NOFX_DEPLOYMENT_ID:-nofx-local}
+      # Empty keeps the legacy data/execution-locks beside the database; a
+      # shared volume path enables the marker-checked cross-environment mode.
+      - NOFX_EXECUTION_VOLUME=${NOFX_EXECUTION_VOLUME:-}
+      # Backend half of the Harness mTLS protocol (internal network only).
+      - NOFX_HARNESS_URL=${NOFX_HARNESS_URL:-https://nofx-harness:8787}
+      - NOFX_HARNESS_SERVER_NAME=${NOFX_HARNESS_SERVER_NAME:-nofx-harness}
+      - NOFX_HARNESS_TLS_LISTEN_ADDR=0.0.0.0:8788
+      - NOFX_HARNESS_CERT_FILE=/certs/backend.crt
+      - NOFX_HARNESS_KEY_FILE=/certs/backend.key
+      - NOFX_HARNESS_CA_FILE=/certs/ca.crt
       # AI_MAX_TOKENS is an optional deployment upper bound. Leave it unset so
       # the reasoning-effort floor (10K/16K/24K/32K) is not silently pinned to
       # 8000; set it explicitly only when an operator wants a hard cap.
@@ -31,6 +52,43 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+
+  # Independent Harness service (model loops). It never mounts the backend
+  # .env, the business data volume or the execution lock volume, and it has no
+  # host port: the backend reaches it on the internal network.
+  nofx-harness:
+    build:
+      context: .
+      dockerfile: ./docker/Dockerfile.backend
+      args:
+        HARNESS_PROTOCOL_VERSION: "${HARNESS_PROTOCOL_VERSION:-1}"
+        NOFX_STORAGE_SCHEMA: "${NOFX_STORAGE_SCHEMA:-1}"
+        BUILD_SHA: "${BUILD_SHA:-unknown}"
+    image: ${NOFX_HARNESS_IMAGE:-nofx-local/backend:dev}
+    entrypoint: ["/app/harness"]
+    container_name: nofx-harness
+    restart: unless-stopped
+    environment:
+      - HARNESS_LISTEN_ADDR=0.0.0.0:8787
+      - HARNESS_DB_PATH=/data/harness.db
+      - HARNESS_CERT_FILE=/certs/harness.crt
+      - HARNESS_KEY_FILE=/certs/harness.key
+      - HARNESS_CA_FILE=/certs/ca.crt
+      - HARNESS_SERVER_NAME=nofx
+      - HARNESS_BACKEND_URL=https://nofx:8788
+    volumes:
+      - nofx-harness-data:/data
+      - ${NOFX_SERVICE_CERT_DIR:-./certs}/harness:/certs:ro
+    networks:
+      - nofx-network
+    depends_on:
+      - nofx
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/harness.crt", "--key", "/certs/harness.key", "--cacert", "/certs/ca.crt", "https://nofx-harness:8787/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
   # Frontend service (static serving and proxy)
   nofx-frontend:
@@ -50,3 +108,7 @@ services:
 networks:
   nofx-network:
     driver: bridge
+
+volumes:
+  nofx-harness-data:
+  execution:

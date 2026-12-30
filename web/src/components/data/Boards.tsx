@@ -5,11 +5,6 @@ import type { MarketSymbol } from '../../lib/api/data'
 import {
   formatCompactNumber,
   formatFundingRate,
-  sortByChangeAsc,
-  sortByChangeDesc,
-  sortByFundingAsc,
-  sortByFundingDesc,
-  sortByVolumeDesc,
 } from './boardUtils'
 import { BoardTable } from './BoardTable'
 
@@ -39,7 +34,7 @@ function RateCell({ rate }: { rate: number | undefined }) {
 export type ChangeBoardMode = 'gainers' | 'losers'
 export type FundingBoardMode = 'positive' | 'negative'
 
-// ===== 涨跌幅榜（涨/跌切换，按 change_24h_pct 排序，undefined→0）=====
+// ===== 涨跌幅榜（调用方提供最终顺序；详情接口已在服务端排序并截断）=====
 export function ChangeBoard({
   symbols,
   loading,
@@ -59,13 +54,7 @@ export function ChangeBoard({
 }) {
   const { language } = useLanguage()
 
-  const sorted = symbols
-    ? mode === 'gainers'
-      ? sortByChangeDesc(symbols).slice(0, 20)
-      : sortByChangeAsc(symbols).slice(0, 20)
-    : []
-
-  const rows = sorted.map((s) => ({
+  const rows = (symbols ?? []).map((s) => ({
     symbol: s.display || s.symbol,
     price: s.mark_price
       ? s.mark_price.toLocaleString(undefined, { maximumFractionDigits: 6 })
@@ -110,7 +99,7 @@ export function ChangeBoard({
   )
 }
 
-// ===== 成交额榜 top 20 =====
+// ===== 成交额榜（调用方提供最终顺序）=====
 export function VolumeBoard({
   symbols,
   loading,
@@ -126,8 +115,7 @@ export function VolumeBoard({
 }) {
   const { language } = useLanguage()
 
-  const sorted = symbols ? sortByVolumeDesc(symbols).slice(0, 20) : []
-  const rows = sorted.map((s) => ({
+  const rows = (symbols ?? []).map((s) => ({
     symbol: s.display || s.symbol,
     price: s.mark_price
       ? s.mark_price.toLocaleString(undefined, { maximumFractionDigits: 6 })
@@ -167,7 +155,7 @@ export function VolumeBoard({
   )
 }
 
-// ===== 资金费率榜 top 20（正/负切换；展示 ×100 保留 4 位小数）=====
+// ===== 资金费率榜（调用方提供已过滤、已排序的最终顺序）=====
 export function FundingBoard({
   symbols,
   loading,
@@ -187,15 +175,7 @@ export function FundingBoard({
 }) {
   const { language } = useLanguage()
 
-  const filtered = (symbols || []).filter((s) =>
-    mode === 'positive' ? (s.funding_rate ?? 0) > 0 : (s.funding_rate ?? 0) < 0
-  )
-  const sorted =
-    mode === 'positive'
-      ? sortByFundingDesc(filtered).slice(0, 20)
-      : sortByFundingAsc(filtered).slice(0, 20)
-
-  const rows = sorted.map((s) => ({
+  const rows = (symbols ?? []).map((s) => ({
     symbol: s.display || s.symbol,
     rate: <RateCell rate={s.funding_rate} />,
     price: s.mark_price

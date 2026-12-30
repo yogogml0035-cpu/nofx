@@ -217,6 +217,12 @@ func NewPositionStore(db *gorm.DB) *PositionStore {
 	return &PositionStore{db: db}
 }
 
+// Tx binds the same store methods to a caller-owned transaction so a page's
+// position projection commits or rolls back with its evidence.
+func (s *PositionStore) Tx(tx *gorm.DB) *PositionStore {
+	return &PositionStore{db: tx}
+}
+
 // isPostgres checks if the database is PostgreSQL
 func (s *PositionStore) isPostgres() bool {
 	return s.db.Dialector.Name() == "postgres"

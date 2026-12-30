@@ -131,6 +131,17 @@ type ProtectedOpenRequest struct {
 	// 亏损 ≤ 本金 × MaxLossPercent%」，超过时等比收缩名义价值。任一为 0 表示不做这项复核。
 	Principal      float64
 	MaxLossPercent float64
+	// PlannedContracts / PlannedQuantity是意图写入前由 PlanProtectedOpen 产出的最终下单
+	// 张数与基础币数量。发送时适配器只在当前风控上限内沿用这份计划，确保意图的
+	// requested_quantity 与成交回执同为标的币数量。
+	PlannedContracts string
+	PlannedQuantity  float64
+}
+
+// ProtectedOpenPlan 是执行意图写入前确定的随单保护开仓张数与基础币数量。
+type ProtectedOpenPlan struct {
+	Contracts string  // 交易所下单张数（不带符号）
+	Quantity  float64 // 基础币数量（张数 × 每张基础币数量）
 }
 
 // ProtectedOpenResult 随单保护开仓的返回：下单张数与实际成交值用于记录与展示。
@@ -220,6 +231,13 @@ type ProtectedOpener interface {
 
 	// VerifyOrderProtection 开仓成交后核对保护单存在；缺失返回错误（调用方立即平仓）。
 	VerifyOrderProtection(symbol, orderID string) error
+}
+
+// ProtectedOpenPlanner 在下单前解析合约步长、当前价格与风控上限，给出可写入
+// 执行意图的基础币数量。自动交易开仓要求适配器实现它，避免把 USDT 名义价值
+// 写进按基础币数量对账的意图字段。
+type ProtectedOpenPlanner interface {
+	PlanProtectedOpen(req ProtectedOpenRequest, side string) (ProtectedOpenPlan, error)
 }
 
 // OrderSizeChecker 下单数量的前置校验：数量不足交易所合约的一个最小步长时返回错误。
@@ -358,6 +376,17 @@ type ProtectionUpdateRequest struct {
 	Price          float64        // 新的触发价（未对齐）
 	Principal      float64        // 本金（D4 口径）
 	MaxLossPercent float64        // 止损时的亏损上限（百分点）；止盈忽略
+
+	// Protection replacement persistence (ticket 15). The adapter records the
+	// cancel-old -> place-new stages against this id; an empty ReplacementID
+	// disables persistence. The lifecycle revision is the one the caller
+	// prepared the action against.
+	ReplacementID     string
+	IntentID          string
+	AccountKey        string
+	TraderID          string
+	LifecycleID       string
+	LifecycleRevision int64
 }
 
 // ProtectionUpdateResult 改单结果：请求/网关返回/实际生效三层身份（Item #31 / A4）。
@@ -426,6 +455,10 @@ type ProtectionMonitorHealth struct {
 // ErrPositionNotFound 要平的持仓在交易所上已经不存在（例如刚被止损单平掉）。调用方据此把
 // 「平仓失败」识别为「已解决」，而不是当成紧急平仓失败。
 var ErrPositionNotFound = errors.New("position not found")
+
+// ErrCloseIncomplete 平仓单没有把持仓平掉。适配器不自行重发；执行层必须先回读
+// 真实仓位，再以独立意图重新校验授权后决定是否补单。
+var ErrCloseIncomplete = errors.New("close order did not remove the position")
 
 // ErrPositionUnprotected 改单或恢复过程中保护单已无法确认存在：调用方必须立即平仓
 // （保护不变量：持仓从存在那一刻起必须带有止损与止盈）。

@@ -46,6 +46,119 @@ function createSSEBody(chunks: string[]): ReadableStream<Uint8Array> {
   })
 }
 
+function taskSSEResponse(
+  taskId: string,
+  events: Array<{ type: string; payload: unknown }>,
+  options: {
+    sessionVersion?: number
+    terminalState?: string
+    terminalReason?: string
+    completedAt?: string
+  } = {}
+): Response {
+  const sessionVersion = options.sessionVersion ?? 0
+  const terminalState = options.terminalState ?? 'completed'
+  const completedAt = options.completedAt ?? '2026-12-28T10:00:05Z'
+  const chunks = events.map((ev, idx) => {
+    const seq = idx + 1
+    const rawPayload = JSON.stringify(ev.payload)
+    return `id: ${seq}\nevent: ${ev.type}\ndata: ${JSON.stringify({
+      task_id: taskId,
+      session_version: sessionVersion,
+      seq,
+      attempt: 1,
+      source_seq: seq,
+      type: ev.type,
+      payload: rawPayload,
+      size_bytes: rawPayload.length,
+      created_at: '2026-12-28T10:00:00Z',
+    })}\n\n`
+  })
+  const termSeq = events.length + 1
+  chunks.push(
+    `id: ${termSeq}\nevent: terminal\ndata: ${JSON.stringify({
+      task_id: taskId,
+      session_version: sessionVersion,
+      seq: termSeq,
+      state: terminalState,
+      ...(options.terminalReason
+        ? { terminal_reason: options.terminalReason }
+        : {}),
+      terminal_committed_at: completedAt,
+    })}\n\n`
+  )
+  return new Response(createSSEBody(chunks), {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  })
+}
+
+function installTaskFetchMock(
+  turns: Array<
+    (
+      taskId: string,
+      body: Record<string, unknown>,
+      init?: RequestInit
+    ) => Response | Promise<Response>
+  >,
+  extra?: (
+    url: string,
+    init?: RequestInit
+  ) => Response | Promise<Response> | undefined
+) {
+  let seq = 0
+  const createdBodies: Array<Record<string, unknown>> = []
+  const createdById = new Map<string, Record<string, unknown>>()
+  const turnIdxById = new Map<string, number>()
+
+  const mock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+    const custom = extra?.(url, init)
+    if (custom) return custom
+    if (
+      url === '/api/agent/session' &&
+      (!init?.method || init.method === 'GET')
+    ) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+          { status: 200 }
+        )
+      )
+    }
+    if (url === '/api/agent/tasks' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}')) as Record<
+        string,
+        unknown
+      >
+      const taskId = `task-${++seq}`
+      createdBodies.push(body)
+      createdById.set(taskId, body)
+      turnIdxById.set(taskId, seq - 1)
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            task_id: taskId,
+            state: 'queued',
+            session_version: body.session_version ?? 0,
+          }),
+          { status: 202 }
+        )
+      )
+    }
+    const eventsMatch = /^\/api\/agent\/tasks\/([^/]+)\/events/.exec(url)
+    if (eventsMatch) {
+      const taskId = decodeURIComponent(eventsMatch[1])
+      const idx = turnIdxById.get(taskId) ?? 0
+      const body = createdById.get(taskId) ?? {}
+      const responder = turns[Math.min(idx, turns.length - 1)]
+      return Promise.resolve(responder(taskId, body, init))
+    }
+    return Promise.resolve(new Response('{}', { status: 200 }))
+  })
+  vi.stubGlobal('fetch', mock)
+  return { mock, createdBodies }
+}
+
 const traderAFocus: WorkspaceFocusContext = {
   view_mode: 'trader',
   trader_id: 'tr-alpha',
@@ -120,47 +233,48 @@ beforeEach(() => {
     success: true,
     data: { preferences: [] },
   })
+  vi.spyOn(httpClient, 'request').mockResolvedValue({
+    success: false,
+    message: 'not mocked',
+    statusCode: 404,
+  })
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+          { status: 200 }
+        )
+      )
+  )
   useAgentChatStore.setState({
     activeUserId: undefined,
     messages: [],
     draftText: '',
     loading: false,
     hydrated: false,
+    streamController: null,
   })
 })
 
 describe('WorkspaceCopilotPanel', () => {
   it('binds focusContext, detaches focus to omit workspace_context, and preserves thread across trader switches', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          createSSEBody([
-            'event: delta\ndata: "Alpha looks healthy."\n\n',
-            'event: done\ndata: "Alpha looks healthy."\n\n',
-          ]),
-          { status: 200 }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          createSSEBody([
-            'event: delta\ndata: "Global overview checked."\n\n',
-            'event: done\ndata: "Global overview checked."\n\n',
-          ]),
-          { status: 200 }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          createSSEBody([
-            'event: delta\ndata: "Beta checked."\n\n',
-            'event: done\ndata: "Beta checked."\n\n',
-          ]),
-          { status: 200 }
-        )
-      )
-    vi.stubGlobal('fetch', fetchMock)
+    const { createdBodies } = installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [
+          { type: 'delta', payload: { text: 'Alpha looks healthy.' } },
+        ]),
+      (id) =>
+        taskSSEResponse(id, [
+          { type: 'delta', payload: { text: 'Global overview checked.' } },
+        ]),
+      (id) =>
+        taskSSEResponse(id, [
+          { type: 'delta', payload: { text: 'Beta checked.' } },
+        ]),
+    ])
 
     const onOpenChange = vi.fn()
     const onConsumePendingAsk = vi.fn()
@@ -185,8 +299,7 @@ describe('WorkspaceCopilotPanel', () => {
       expect(screen.getByText('Alpha looks healthy.')).toBeInTheDocument()
     )
 
-    const firstBody = JSON.parse(fetchMock.mock.calls[0][1].body)
-    expect(firstBody).toEqual({
+    expect(createdBodies[0]).toMatchObject({
       message: 'Check Alpha status',
       lang: 'en',
       model_id: 'openai',
@@ -207,13 +320,12 @@ describe('WorkspaceCopilotPanel', () => {
       expect(screen.getByText('Global overview checked.')).toBeInTheDocument()
     )
 
-    const secondBody = JSON.parse(fetchMock.mock.calls[1][1].body)
-    expect(secondBody).toEqual({
+    expect(createdBodies[1]).toMatchObject({
       message: 'Compare everything',
       lang: 'en',
       model_id: 'openai',
     })
-    expect('workspace_context' in secondBody).toBe(false)
+    expect('workspace_context' in createdBodies[1]).toBe(false)
 
     rerender(panelElement({ focusContext: traderBFocus }))
 
@@ -228,28 +340,36 @@ describe('WorkspaceCopilotPanel', () => {
     await waitFor(() =>
       expect(screen.getByText('Beta checked.')).toBeInTheDocument()
     )
-    const thirdBody = JSON.parse(fetchMock.mock.calls[2][1].body)
-    expect(thirdBody.workspace_context).toEqual(traderBFocus)
+    expect(createdBodies[2].workspace_context).toEqual(traderBFocus)
   })
 
   it('consumes pendingAsk into chat input, adapts quick prompts to focus, opens preferences popover, and clears chat', async () => {
-    const fetchMock = vi.fn().mockImplementation((url: string) => {
-      if (url === '/api/agent/chat/stream') {
-        return Promise.resolve(
-          new Response(
-            createSSEBody([
-              'event: delta\ndata: "Checked setup."\n\n',
-              'event: done\ndata: "Checked setup."\n\n',
-            ]),
-            { status: 200 }
+    const { mock: fetchMock } = installTaskFetchMock(
+      [
+        (id) =>
+          taskSSEResponse(id, [
+            { type: 'delta', payload: { text: 'Checked setup.' } },
+          ]),
+      ],
+      (url, init) => {
+        if (
+          url === '/api/agent/session?session_version=0' &&
+          init?.method === 'DELETE'
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                cleared: true,
+                session_version: 1,
+                cancelled_tasks: 0,
+              }),
+              { status: 200 }
+            )
           )
-        )
+        }
+        return undefined
       }
-      return Promise.resolve(
-        new Response(JSON.stringify({ response: 'cleared' }), { status: 200 })
-      )
-    })
-    vi.stubGlobal('fetch', fetchMock)
+    )
 
     const onConsumePendingAsk = vi.fn()
     const pendingAsk: AskNofxiPayload = {
@@ -301,8 +421,8 @@ describe('WorkspaceCopilotPanel', () => {
     expect(
       fetchMock.mock.calls.some(
         ([url, init]) =>
-          url === '/api/agent/chat' &&
-          JSON.parse(String(init?.body ?? '{}')).message === '/clear'
+          url === '/api/agent/session?session_version=0' &&
+          init?.method === 'DELETE'
       )
     ).toBe(true)
   })
@@ -334,29 +454,34 @@ describe('WorkspaceCopilotPanel', () => {
     }
 
     let resolveConfirm: ((res: Response) => void) | undefined
-    const fetchMock = vi.fn().mockImplementation((url: string) => {
-      if (url === '/api/agent/chat/stream') {
-        return Promise.resolve(
-          new Response(
-            createSSEBody([
-              'event: tool\ndata: "get_trader_protection_status"\n\n',
-              'event: tool\ndata: "get_positions"\n\n',
-              `event: action_proposal\ndata: ${JSON.stringify(stopProposal)}\n\n`,
-              'event: delta\ndata: "Please confirm stopping Alpha."\n\n',
-              'event: done\ndata: "Please confirm stopping Alpha."\n\n',
-            ]),
-            { status: 200 }
-          )
-        )
+    const { mock: fetchMock } = installTaskFetchMock(
+      [
+        (id) =>
+          taskSSEResponse(id, [
+            {
+              type: 'tool_granted',
+              payload: { call_id: 'c-1', name: 'get_trader_protection_status' },
+            },
+            {
+              type: 'tool_granted',
+              payload: { call_id: 'c-2', name: 'get_positions' },
+            },
+            { type: 'action_proposal', payload: stopProposal },
+            {
+              type: 'delta',
+              payload: { text: 'Please confirm stopping Alpha.' },
+            },
+          ]),
+      ],
+      (url) => {
+        if (url === '/api/agent/proposals/prop_stop_1/confirm') {
+          return new Promise<Response>((resolve) => {
+            resolveConfirm = resolve
+          })
+        }
+        return undefined
       }
-      if (url === '/api/agent/proposals/prop_stop_1/confirm') {
-        return new Promise<Response>((resolve) => {
-          resolveConfirm = resolve
-        })
-      }
-      return Promise.resolve(new Response('{}', { status: 200 }))
-    })
-    vi.stubGlobal('fetch', fetchMock)
+    )
 
     const onRefreshScopes = vi.fn()
     renderPanel({ onRefreshScopes })
@@ -723,19 +848,13 @@ describe('WorkspaceCopilotPanel', () => {
       refresh_scopes: ['workspace_summary', 'traders', 'trader:tr-alpha'],
     }
 
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(
-          createSSEBody([
-            `event: action_proposal_resolved\ndata: ${JSON.stringify(resolvedPayload)}\n\n`,
-            'event: delta\ndata: "Alpha has been stopped."\n\n',
-            'event: done\ndata: "Alpha has been stopped."\n\n',
-          ]),
-          { status: 200 }
-        )
-      )
-    vi.stubGlobal('fetch', fetchMock)
+    installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [
+          { type: 'action_proposal_resolved', payload: resolvedPayload },
+          { type: 'delta', payload: { text: 'Alpha has been stopped.' } },
+        ]),
+    ])
 
     const onRefreshScopes = vi.fn()
     renderPanel({ onRefreshScopes })
@@ -761,19 +880,16 @@ describe('WorkspaceCopilotPanel', () => {
   })
 
   it('triggers workspace hot refresh on stream end when a mutating tool ran', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(
-          createSSEBody([
-            'event: tool\ndata: "manage_trader"\n\n',
-            'event: delta\ndata: "Created trader Gamma."\n\n',
-            'event: done\ndata: "Created trader Gamma."\n\n',
-          ]),
-          { status: 200 }
-        )
-      )
-    vi.stubGlobal('fetch', fetchMock)
+    installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [
+          {
+            type: 'tool_result',
+            payload: { call_id: 'c-mut', name: 'manage_trader', ok: true },
+          },
+          { type: 'delta', payload: { text: 'Created trader Gamma.' } },
+        ]),
+    ])
 
     const onRefreshScopes = vi.fn()
     renderPanel({
@@ -806,21 +922,23 @@ describe('WorkspaceCopilotPanel', () => {
     let user1Signal: AbortSignal | undefined
     let resolveUser1Fetch: ((res: Response) => void) | undefined
     let resolveUser2Fetch: ((res: Response) => void) | undefined
+    let streamCalls = 0
 
-    const fetchMock = vi
-      .fn()
-      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+    installTaskFetchMock([
+      (_id, _body, init) => {
+        streamCalls += 1
         user1Signal = init?.signal ?? undefined
         return new Promise<Response>((resolve) => {
           resolveUser1Fetch = resolve
         })
-      })
-      .mockImplementationOnce(() => {
+      },
+      () => {
+        streamCalls += 1
         return new Promise<Response>((resolve) => {
           resolveUser2Fetch = resolve
         })
-      })
-    vi.stubGlobal('fetch', fetchMock)
+      },
+    ])
 
     const { rerender } = renderPanel()
 
@@ -828,7 +946,7 @@ describe('WorkspaceCopilotPanel', () => {
     fireEvent.change(input, { target: { value: 'User 1 secret question' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(streamCalls).toBe(1))
     expect(user1Signal?.aborted).toBe(false)
 
     h.user = { id: 'u-2', email: 'other@example.com' }
@@ -842,17 +960,13 @@ describe('WorkspaceCopilotPanel', () => {
       target: { value: 'User 2 live question' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(streamCalls).toBe(2))
     expect(useAgentChatStore.getState().loading).toBe(true)
 
     resolveUser1Fetch?.(
-      new Response(
-        createSSEBody([
-          'event: delta\ndata: "Late reply for user 1."\n\n',
-          'event: done\ndata: "Late reply for user 1."\n\n',
-        ]),
-        { status: 200 }
-      )
+      taskSSEResponse('task-1', [
+        { type: 'delta', payload: { text: 'Late reply for user 1.' } },
+      ])
     )
     await new Promise((resolve) => setTimeout(resolve, 20))
 
@@ -869,13 +983,9 @@ describe('WorkspaceCopilotPanel', () => {
     )
 
     resolveUser2Fetch?.(
-      new Response(
-        createSSEBody([
-          'event: delta\ndata: "User 2 reply."\n\n',
-          'event: done\ndata: "User 2 reply."\n\n',
-        ]),
-        { status: 200 }
-      )
+      taskSSEResponse('task-2', [
+        { type: 'delta', payload: { text: 'User 2 reply.' } },
+      ])
     )
     await waitFor(() =>
       expect(screen.getByText('User 2 reply.')).toBeInTheDocument()
@@ -884,18 +994,12 @@ describe('WorkspaceCopilotPanel', () => {
   })
 
   it('shows centered quick prompts only in the empty state, adapts them to focus, and drops them after the first message', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(
-          createSSEBody([
-            'event: delta\ndata: "Checked ETH."\n\n',
-            'event: done\ndata: "Checked ETH."\n\n',
-          ]),
-          { status: 200 }
-        )
-      )
-    vi.stubGlobal('fetch', fetchMock)
+    const { createdBodies } = installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [
+          { type: 'delta', payload: { text: 'Checked ETH.' } },
+        ]),
+    ])
 
     const { rerender } = renderPanel({
       focusContext: { view_mode: 'overview' },
@@ -948,9 +1052,10 @@ describe('WorkspaceCopilotPanel', () => {
       expect(screen.getByText('Checked ETH.')).toBeInTheDocument()
     )
     expect(screen.queryByTestId('copilot-quick-prompts')).toBeNull()
-    const sentBody = JSON.parse(String(fetchMock.mock.calls[0][1].body))
-    expect(sentBody.workspace_context.active_symbol).toBe('ETHUSDT')
-    expect(sentBody.model_id).toBe('openai')
+    expect(createdBodies[0].workspace_context).toMatchObject({
+      active_symbol: 'ETHUSDT',
+    })
+    expect(createdBodies[0].model_id).toBe('openai')
   })
 
   it('locks input, quick prompts and send with zero usable models, offers Check again, and links to the models settings tab', () => {
@@ -991,7 +1096,9 @@ describe('WorkspaceCopilotPanel', () => {
     expect(onRetryModels).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(
+      fetchMock.mock.calls.some(([url]) => url === '/api/agent/tasks')
+    ).toBe(false)
 
     fireEvent.click(
       within(guide).getByRole('button', { name: 'Configure models' })
@@ -1034,18 +1141,10 @@ describe('WorkspaceCopilotPanel', () => {
   })
 
   it('switches the model mid-conversation without clearing the thread or the focus context', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(
-          createSSEBody([
-            'event: delta\ndata: "Reply."\n\n',
-            'event: done\ndata: "Reply."\n\n',
-          ]),
-          { status: 200 }
-        )
-      )
-    vi.stubGlobal('fetch', fetchMock)
+    const { createdBodies } = installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [{ type: 'delta', payload: { text: 'Reply.' } }]),
+    ])
     renderPanel({
       models: [
         usableModel,
@@ -1069,33 +1168,33 @@ describe('WorkspaceCopilotPanel', () => {
     const input = screen.getByRole('textbox')
     fireEvent.change(input, { target: { value: 'first' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(createdBodies).toHaveLength(1))
     await waitFor(() => expect(screen.getAllByText('Reply.')).toHaveLength(1))
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toMatchObject({
+    expect(createdBodies[0]).toMatchObject({
       message: 'first',
       model_id: 'deepseek',
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'DeepSeek' }))
     const options = within(screen.getByRole('listbox')).getAllByRole('option')
-    expect(options.map((option) => option.textContent)).toEqual([
-      'DeepSeek',
-      'OpenAI',
-    ])
+    expect(options).toHaveLength(2)
+    expect(options[0]).toHaveTextContent('DeepSeek')
+    expect(options[0]).toHaveTextContent('deepseek')
+    expect(options[1]).toHaveTextContent('OpenAI')
+    expect(options[1]).toHaveTextContent('openai')
     fireEvent.click(options[1])
     expect(screen.getByRole('button', { name: 'OpenAI' })).toBeInTheDocument()
 
     fireEvent.change(input, { target: { value: 'second' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(createdBodies).toHaveLength(2))
 
-    const [firstBody, secondBody] = fetchMock.mock.calls.map(([, init]) =>
-      JSON.parse(String(init.body))
+    expect(createdBodies[0].model_id).toBe('deepseek')
+    expect(createdBodies[1].model_id).toBe('openai')
+    expect(createdBodies[1].workspace_context).toEqual(
+      createdBodies[0].workspace_context
     )
-    expect(firstBody.model_id).toBe('deepseek')
-    expect(secondBody.model_id).toBe('openai')
-    expect(secondBody.workspace_context).toEqual(firstBody.workspace_context)
-    expect(secondBody.workspace_context).toEqual(traderAFocus)
+    expect(createdBodies[1].workspace_context).toEqual(traderAFocus)
     expect(screen.getByText('first')).toBeInTheDocument()
     expect(screen.getByText('second')).toBeInTheDocument()
     expect(localStorage.getItem('nofxi:selectedModel:u-1')).toBe('openai')
@@ -1103,13 +1202,12 @@ describe('WorkspaceCopilotPanel', () => {
 
   it('disables the model picker while a reply streams and re-enables it for the next turn', async () => {
     let resolveStream: ((res: Response) => void) | undefined
-    const fetchMock = vi.fn().mockImplementation(
+    installTaskFetchMock([
       () =>
         new Promise<Response>((resolve) => {
           resolveStream = resolve
-        })
-    )
-    vi.stubGlobal('fetch', fetchMock)
+        }),
+    ])
     renderPanel()
 
     const trigger = screen.getByRole('button', { name: 'OpenAI' })
@@ -1124,34 +1222,62 @@ describe('WorkspaceCopilotPanel', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
 
     resolveStream?.(
-      new Response(
-        createSSEBody([
-          'event: delta\ndata: "Done streaming."\n\n',
-          'event: done\ndata: "Done streaming."\n\n',
-        ]),
-        { status: 200 }
-      )
+      taskSSEResponse('task-1', [
+        { type: 'delta', payload: { text: 'Done streaming.' } },
+      ])
     )
 
     await waitFor(() => expect(trigger).toBeEnabled())
     expect(screen.getByText('Done streaming.')).toBeInTheDocument()
   })
 
-  it('surfaces a failed backend clear with a Retry that posts /clear again', async () => {
+  it('surfaces a failed backend clear with a Retry that retries DELETE /api/agent/session', async () => {
     localStorage.setItem(
       'nofxi-agent-chat:u-1',
       JSON.stringify([
         { id: 'old-1', role: 'user', text: 'old question', time: '12:00' },
       ])
     )
+    let deleteAttempt = 0
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ error: 'server down' }), { status: 500 })
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ response: 'cleared' }), { status: 200 })
-      )
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url === '/api/agent/session' &&
+          (!init?.method || init.method === 'GET')
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+              { status: 200 }
+            )
+          )
+        }
+        if (
+          url === '/api/agent/session?session_version=0' &&
+          init?.method === 'DELETE'
+        ) {
+          deleteAttempt += 1
+          if (deleteAttempt === 1) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: 'server down' }), {
+                status: 500,
+              })
+            )
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                cleared: true,
+                session_version: 1,
+                cancelled_tasks: 0,
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }))
+      })
     vi.stubGlobal('fetch', fetchMock)
     renderPanel()
     expect(await screen.findByText('old question')).toBeInTheDocument()
@@ -1168,12 +1294,367 @@ describe('WorkspaceCopilotPanel', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
 
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
-    const clearBodies = fetchMock.mock.calls
-      .filter(([url]) => url === '/api/agent/chat')
-      .map(([, init]) => JSON.parse(String(init.body)))
-    expect(clearBodies).toEqual([
-      { message: '/clear', lang: 'en' },
-      { message: '/clear', lang: 'en' },
+    expect(deleteAttempt).toBe(2)
+  })
+
+  it('shows explicit failure alerts for deadline and retention limit terminals', async () => {
+    installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [], {
+          terminalState: 'interrupted',
+          terminalReason: 'deadline_exceeded',
+        }),
+      (id) =>
+        taskSSEResponse(id, [], {
+          terminalState: 'failed',
+          terminalReason: 'event_retention_age',
+        }),
+      (id) =>
+        taskSSEResponse(id, [], {
+          terminalState: 'failed',
+          terminalReason: 'event_retention_bytes',
+        }),
     ])
+    renderPanel()
+    const input = screen.getByRole('textbox')
+
+    fireEvent.change(input, { target: { value: 'one' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByTestId('copilot-interrupted')).toHaveTextContent(
+      'Task exceeded the 10-minute deadline.'
+    )
+
+    fireEvent.change(input, { target: { value: 'two' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('copilot-task-failed')).toHaveTextContent(
+        'Task event history exceeded 24 hours.'
+      )
+    )
+
+    fireEvent.change(input, { target: { value: 'three' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(screen.getAllByTestId('copilot-task-failed')).toHaveLength(2)
+    )
+    expect(screen.getAllByTestId('copilot-task-failed')[1]).toHaveTextContent(
+      'Task event history exceeded 16 MiB.'
+    )
+  })
+
+  it('stops only the currently active task when Stop is clicked in the send slot (AC-04)', async () => {
+    let emitSecond: ((chunk: string) => void) | undefined
+    const cancelledUrls: string[] = []
+    const { mock: fetchMock } = installTaskFetchMock(
+      [
+        (id) =>
+          taskSSEResponse(id, [
+            { type: 'delta', payload: { text: 'First completed reply.' } },
+          ]),
+        (id, _body, init) =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                const enc = new TextEncoder()
+                controller.enqueue(
+                  enc.encode(
+                    `id: 1\nevent: delta\ndata: ${JSON.stringify({
+                      task_id: id,
+                      session_version: 0,
+                      seq: 1,
+                      attempt: 1,
+                      source_seq: 1,
+                      type: 'delta',
+                      payload: JSON.stringify({ text: 'Streaming second...' }),
+                      size_bytes: 30,
+                      created_at: '2026-12-28T10:00:00Z',
+                    })}\n\n`
+                  )
+                )
+                emitSecond = (chunk) => controller.enqueue(enc.encode(chunk))
+                init?.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    try {
+                      controller.close()
+                    } catch {
+                      // stream already closed
+                    }
+                  },
+                  { once: true }
+                )
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+          ),
+      ],
+      (url, init) => {
+        if (url.endsWith('/cancel') && init?.method === 'POST') {
+          cancelledUrls.push(url)
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: 'task-2',
+                state: 'running',
+                cancel_requested: true,
+                pending: true,
+                already_terminal: false,
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        return undefined
+      }
+    )
+
+    renderPanel()
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'first task' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(screen.getByText('First completed reply.')).toBeInTheDocument()
+    )
+
+    fireEvent.change(input, { target: { value: 'second task' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const stopBtn = await screen.findByRole('button', {
+      name: 'Stop current response',
+    })
+    await waitFor(() =>
+      expect(screen.getByText('Streaming second...')).toBeInTheDocument()
+    )
+
+    fireEvent.click(stopBtn)
+    await waitFor(() =>
+      expect(cancelledUrls).toEqual(['/api/agent/tasks/task-2/cancel'])
+    )
+    expect(
+      fetchMock.mock.calls.some(
+        ([url]) => url === '/api/agent/tasks/task-1/cancel'
+      )
+    ).toBe(false)
+    expect(screen.getByText('First completed reply.')).toBeInTheDocument()
+    emitSecond?.(
+      `id: 2\nevent: terminal\ndata: ${JSON.stringify({
+        task_id: 'task-2',
+        session_version: 0,
+        seq: 2,
+        state: 'cancelled',
+        terminal_reason: 'cancelled',
+        terminal_committed_at: '2026-12-28T10:00:08Z',
+      })}\n\n`
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('copilot-task-cancelled')).toBeInTheDocument()
+    )
+  })
+
+  it('shows grid stop preview, sends zero stop/cancel requests on cancel, and updates pending cancels in place on confirm (AC-04, AC-05, AC-07)', async () => {
+    vi.spyOn(httpClient, 'request').mockImplementation(async (url: string) => {
+      if (url.endsWith('/stop-context')) {
+        return {
+          success: true,
+          data: {
+            trader_id: 'tr-grid-1',
+            operation_id: 'op-grid-pre',
+            desired_state: 'running',
+            runtime_status: 'running',
+            reason: '',
+            run_id: 3,
+            is_running: true,
+            in_flight_may_fill: true,
+            in_flight_warning:
+              'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+            emergency_actions: [],
+            positions_retained: true,
+            protection_retained: true,
+            grid_cancel_scope: null,
+            cancel_changes_nothing: true,
+            run_strategy_version: 1,
+          },
+        }
+      }
+      if (url.includes('/stop-operations/op-grid-live')) {
+        return {
+          success: true,
+          data: {
+            operation_id: 'op-grid-live',
+            trader_id: 'tr-grid-1',
+            status: 'succeeded',
+            reason: 'agent',
+            run_id: 3,
+            intent_written: true,
+            authority_revoked: true,
+            mark_written: false,
+            cancel_items: [{ order_id: 'g-1', status: 'cancelled' }],
+            created_at: 1,
+            updated_at: 2,
+          },
+        }
+      }
+      return { success: false, message: 'not mocked', statusCode: 404 }
+    })
+
+    const gridStopProposal: ActionProposal = {
+      proposal_id: 'prop_grid_panel_1',
+      action_kind: 'trader.stop',
+      object_type: 'trader',
+      object_id: 'tr-grid-1',
+      title: 'Confirm stopping Grid Alpha',
+      summary: 'Stop Grid Alpha.',
+      diff: [],
+      affected_traders: [
+        { trader_id: 'tr-grid-1', trader_name: 'Grid Alpha', is_running: true },
+      ],
+      warnings: [
+        'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+      ],
+      options: [
+        { key: 'confirm', label: 'Confirm', style: 'danger' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+      expires_at: '2099-01-01T12:05:00Z',
+      status: 'pending',
+    }
+
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'bot-grid-stop',
+          role: 'bot',
+          text: 'Review before stopping.',
+          time: '12:00',
+          proposals: [gridStopProposal],
+        },
+      ],
+    })
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/agent/proposals/prop_grid_panel_1/cancel') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              proposal_id: 'prop_grid_panel_1',
+              status: 'cancelled',
+              action_kind: 'trader.stop',
+              option: 'cancel',
+              message: 'Cancelled.',
+            }),
+            { status: 200 }
+          )
+        )
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            session_version: 0,
+            channel: 'web',
+            tasks: [],
+          }),
+          { status: 200 }
+        )
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPanel()
+    const card = screen.getByTestId('action-proposal-card-prop_grid_panel_1')
+    expect(
+      await within(card).findByTestId('proposal-stop-preview')
+    ).toBeInTheDocument()
+    expect(card).toHaveTextContent(/manual orders/i)
+    expect(card).not.toHaveTextContent(
+      /no unfilled risk-increasing grid orders/i
+    )
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(card).toHaveTextContent('Cancelled.'))
+    expect(
+      vi
+        .mocked(httpClient.request)
+        .mock.calls.some(
+          ([url]) =>
+            String(url).includes('/stop') &&
+            !String(url).endsWith('/stop-context')
+        )
+    ).toBe(false)
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes('/api/traders/')
+      )
+    ).toBe(false)
+  })
+
+  it('keeps an open pending proposal invalidated and unusable after clear chat (AC-07)', async () => {
+    const pendingProposal: ActionProposal = {
+      proposal_id: 'prop_clear_panel',
+      action_kind: 'strategy.update',
+      title: 'Confirm update before clear',
+      summary: 'Update leverage.',
+      diff: [],
+      affected_traders: [],
+      options: [
+        { key: 'confirm', label: 'Confirm', style: 'primary' },
+        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      ],
+      expires_at: '2099-01-01T12:05:00Z',
+      status: 'pending',
+    }
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'bot-clear',
+          role: 'bot',
+          text: 'Pending confirmation.',
+          time: '12:00',
+          proposals: [pendingProposal],
+        },
+      ],
+    })
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/agent/session') && init?.method === 'DELETE') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                cleared: true,
+                session_version: 1,
+                cancelled_tasks: 0,
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+            { status: 200 }
+          )
+        )
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPanel()
+    expect(
+      screen.getByTestId('action-proposal-card-prop_clear_panel')
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear chat' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('action-proposal-card-prop_clear_panel')
+      ).toBeNull()
+    )
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes('/proposals/prop_clear_panel/confirm')
+      )
+    ).toBe(false)
   })
 })

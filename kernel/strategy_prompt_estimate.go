@@ -207,8 +207,8 @@ func buildSyntheticStrategyContext(cfg *store.StrategyConfig, live *PromptLiveCo
 		MarketDataMap:  dataMap,
 		Account:        AccountInfo{Principal: 10000, TotalEquity: 10000, AvailableBalance: 10000, PositionCount: 0},
 	}
-	if cfg.MarketContext.MarketContextEnabled() {
-		ctx.MarketEnv = syntheticMarketEnvSnapshot()
+	if len(cfg.MarketReference) > 0 {
+		ctx.MarketReference = syntheticMarketReferenceSnapshot(cfg.MarketReference, coins[0])
 	}
 
 	// A4-03: the runtime fetches position symbols and renders a compact market
@@ -314,29 +314,6 @@ func syntheticMarketData(ci int, symbol string, cfg *store.StrategyConfig, timef
 		data.TimeframeData[tf] = series
 	}
 	return data
-}
-
-func syntheticMarketEnvSnapshot() *MarketEnvSnapshot {
-	fearGreedChange := 3.0
-	return &MarketEnvSnapshot{
-		TotalMarketCap:     2_450_000_000_000,
-		MarketCapChange24h: 1.2,
-		TotalVolume24h:     85_000_000_000,
-		BTCPrice:           65000,
-		BTCDominance:       54.3,
-		ETHDominance:       17.1,
-		AltcoinSeasonIndex: 42,
-		FearGreedValue:     61,
-		FearGreedLabel:     "Greed",
-		FearGreedChange24h: &fearGreedChange,
-		NewsTitles: []string{
-			"Bitcoin holds above the weekly support as ETF inflows continue",
-			"Macro calendar points to a quiet session before the next inflation print",
-			"Perpetual funding stays neutral across major venues",
-		},
-		OverallSentiment: 0.18,
-		SentimentLabel:   "slightly bullish",
-	}
 }
 
 // effectiveStrategyCoins mirrors the config-level estimator: static coins minus

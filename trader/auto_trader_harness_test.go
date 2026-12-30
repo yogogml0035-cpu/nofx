@@ -24,7 +24,7 @@ func TestRunCycleSerializesConcurrentTriggers(t *testing.T) {
 	var calls int32
 
 	prevDec, prevHook := requestFullDecision, decisionSavedHook
-	requestFullDecision = func(_ *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
+	requestFullDecision = func(_ *AutoTrader, _ *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
 		cur := atomic.AddInt32(&inFlight, 1)
 		for {
 			prev := atomic.LoadInt32(&maxInFlight)
@@ -67,7 +67,7 @@ func TestRunCyclePersistsToolTraceSummaryAndMemoriesAndInvalidatesOnClose(t *tes
 	at.store = st
 
 	prevDec := requestFullDecision
-	requestFullDecision = func(_ *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
+	requestFullDecision = func(_ *AutoTrader, _ *kernel.Context, _ mcp.AIClient, _ *kernel.StrategyEngine, _ string) (*kernel.FullDecision, error) {
 		return &kernel.FullDecision{
 			SystemPrompt: "sys",
 			UserPrompt:   "usr",

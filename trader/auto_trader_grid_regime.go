@@ -14,8 +14,12 @@ import (
 
 // checkBoxBreakout checks for multi-period box breakouts and takes appropriate action
 func (at *AutoTrader) checkBoxBreakout() error {
+	if at == nil || at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
+		return nil
+	}
 	gridConfig := at.config.StrategyConfig.GridConfig
-	if gridConfig == nil {
+	gs := at.loadGridState()
+	if gs == nil {
 		return nil
 	}
 
@@ -27,34 +31,37 @@ func (at *AutoTrader) checkBoxBreakout() error {
 	}
 
 	// Update grid state with box values
-	at.gridState.mu.Lock()
-	at.gridState.ShortBoxUpper = box.ShortUpper
-	at.gridState.ShortBoxLower = box.ShortLower
-	at.gridState.MidBoxUpper = box.MidUpper
-	at.gridState.MidBoxLower = box.MidLower
-	at.gridState.LongBoxUpper = box.LongUpper
-	at.gridState.LongBoxLower = box.LongLower
-	at.gridState.mu.Unlock()
+	gs.mu.Lock()
+	gs.ShortBoxUpper = box.ShortUpper
+	gs.ShortBoxLower = box.ShortLower
+	gs.MidBoxUpper = box.MidUpper
+	gs.MidBoxLower = box.MidLower
+	gs.LongBoxUpper = box.LongUpper
+	gs.LongBoxLower = box.LongLower
+	gs.mu.Unlock()
 
 	// Detect breakout
 	breakoutLevel, direction := detectBoxBreakout(box)
 
 	// Get current breakout state
+	gs.mu.RLock()
 	state := &BreakoutState{
-		Level:        market.BreakoutLevel(at.gridState.BreakoutLevel),
-		Direction:    at.gridState.BreakoutDirection,
-		ConfirmCount: at.gridState.BreakoutConfirmCount,
+		Level:        market.BreakoutLevel(gs.BreakoutLevel),
+		Direction:    gs.BreakoutDirection,
+		ConfirmCount: gs.BreakoutConfirmCount,
 	}
+	currentDirection := gs.CurrentDirection
+	gs.mu.RUnlock()
 
 	// Check if breakout is confirmed (3 candles)
 	confirmed := confirmBreakout(state, breakoutLevel, direction)
 
 	// Update grid state
-	at.gridState.mu.Lock()
-	at.gridState.BreakoutLevel = string(state.Level)
-	at.gridState.BreakoutDirection = state.Direction
-	at.gridState.BreakoutConfirmCount = state.ConfirmCount
-	at.gridState.mu.Unlock()
+	gs.mu.Lock()
+	gs.BreakoutLevel = string(state.Level)
+	gs.BreakoutDirection = state.Direction
+	gs.BreakoutConfirmCount = state.ConfirmCount
+	gs.mu.Unlock()
 
 	if !confirmed {
 		return nil
@@ -68,7 +75,7 @@ func (at *AutoTrader) checkBoxBreakout() error {
 	// If direction adjustment action, determine the new direction
 	if action == BreakoutActionAdjustDirection {
 		box, _ := market.GetBoxData(gridConfig.Symbol)
-		newDirection := determineGridDirection(box, at.gridState.CurrentDirection, breakoutLevel, direction)
+		newDirection := determineGridDirection(box, currentDirection, breakoutLevel, direction)
 		return at.executeDirectionAdjustment(newDirection)
 	}
 
@@ -77,29 +84,38 @@ func (at *AutoTrader) checkBoxBreakout() error {
 
 // executeBreakoutAction executes the appropriate action for a breakout
 func (at *AutoTrader) executeBreakoutAction(action BreakoutAction) error {
+	gs := at.loadGridState()
+	if gs == nil {
+		return nil
+	}
+
 	switch action {
 	case BreakoutActionReducePosition:
 		// Short box breakout: reduce position to 50%
 		logger.Infof("Short box breakout confirmed, reducing position to 50%%")
-		at.gridState.mu.Lock()
-		at.gridState.PositionReductionPct = 50
-		at.gridState.mu.Unlock()
+		gs.mu.Lock()
+		gs.PositionReductionPct = 50
+		gs.mu.Unlock()
 		return nil
 
 	case BreakoutActionPauseGrid:
 		// Mid box breakout: pause grid + cancel orders
 		logger.Infof("Mid box breakout confirmed, pausing grid and canceling orders")
-		at.gridState.mu.Lock()
-		at.gridState.IsPaused = true
-		at.gridState.mu.Unlock()
+		gs.mu.Lock()
+		gs.IsPaused = true
+		gs.RiskPaused = true
+		gs.RiskPauseReason = "mid box breakout"
+		gs.mu.Unlock()
 		return at.cancelAllGridOrders()
 
 	case BreakoutActionCloseAll:
 		// Long box breakout: pause + cancel + close all
 		logger.Infof("Long box breakout confirmed, closing all positions")
-		at.gridState.mu.Lock()
-		at.gridState.IsPaused = true
-		at.gridState.mu.Unlock()
+		gs.mu.Lock()
+		gs.IsPaused = true
+		gs.RiskPaused = true
+		gs.RiskPauseReason = "long box breakout"
+		gs.mu.Unlock()
 		if err := at.cancelAllGridOrders(); err != nil {
 			logger.Infof("Failed to cancel orders: %v", err)
 		}
@@ -117,9 +133,14 @@ func (at *AutoTrader) executeBreakoutAction(action BreakoutAction) error {
 
 // executeDirectionAdjustment handles grid direction changes based on box breakout
 func (at *AutoTrader) executeDirectionAdjustment(newDirection market.GridDirection) error {
-	at.gridState.mu.RLock()
-	oldDirection := at.gridState.CurrentDirection
-	at.gridState.mu.RUnlock()
+	gs := at.loadGridState()
+	if gs == nil {
+		return nil
+	}
+
+	gs.mu.RLock()
+	oldDirection := gs.CurrentDirection
+	gs.mu.RUnlock()
 
 	if oldDirection == newDirection {
 		return nil // No change needed
@@ -138,46 +159,60 @@ func (at *AutoTrader) executeDirectionAdjustment(newDirection market.GridDirecti
 
 // adjustGridDirection handles runtime direction adjustment when breakout is detected
 func (at *AutoTrader) adjustGridDirection(newDirection market.GridDirection) error {
-	at.gridState.mu.Lock()
-	defer at.gridState.mu.Unlock()
+	gs := at.loadGridState()
+	if gs == nil {
+		return nil
+	}
 
-	oldDirection := at.gridState.CurrentDirection
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+
+	if gs.Config == nil {
+		return fmt.Errorf("grid state configuration is unavailable")
+	}
+
+	oldDirection := gs.CurrentDirection
 	if oldDirection == newDirection {
 		return nil // No change needed
 	}
 
-	at.gridState.CurrentDirection = newDirection
-	at.gridState.DirectionChangedAt = time.Now()
-	at.gridState.DirectionChangeCount++
+	gs.CurrentDirection = newDirection
+	gs.DirectionChangedAt = time.Now()
+	gs.DirectionChangeCount++
 
 	logger.Infof("[Grid] Direction changed: %s -> %s (change count: %d)",
-		oldDirection, newDirection, at.gridState.DirectionChangeCount)
+		oldDirection, newDirection, gs.DirectionChangeCount)
 
 	// Get current price for recalculation
-	currentPrice, err := at.trader.GetMarketPrice(at.gridState.Config.Symbol)
+	currentPrice, err := at.trader.GetMarketPrice(gs.Config.Symbol)
 	if err != nil {
 		return fmt.Errorf("failed to get market price: %w", err)
 	}
 
 	// Reapply direction to grid levels
-	at.applyGridDirection(currentPrice)
+	at.applyGridDirectionLocked(currentPrice)
 
 	return nil
 }
 
 // checkFalseBreakoutRecovery checks if price has returned to box after breakout
 func (at *AutoTrader) checkFalseBreakoutRecovery() error {
+	if at == nil || at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
+		return nil
+	}
 	gridConfig := at.config.StrategyConfig.GridConfig
-	if gridConfig == nil {
+	gs := at.loadGridState()
+	if gs == nil {
 		return nil
 	}
 
-	at.gridState.mu.RLock()
-	breakoutLevel := at.gridState.BreakoutLevel
-	isPaused := at.gridState.IsPaused
-	positionReduction := at.gridState.PositionReductionPct
-	currentDirection := at.gridState.CurrentDirection
-	at.gridState.mu.RUnlock()
+	gs.mu.RLock()
+	breakoutLevel := gs.BreakoutLevel
+	isPaused := gs.IsPaused
+	riskPaused := gs.RiskPaused
+	positionReduction := gs.PositionReductionPct
+	currentDirection := gs.CurrentDirection
+	gs.mu.RUnlock()
 
 	// Only check if we had a breakout or non-neutral direction
 	needsRecoveryCheck := breakoutLevel != string(market.BreakoutNone) ||
@@ -199,13 +234,15 @@ func (at *AutoTrader) checkFalseBreakoutRecovery() error {
 	if box.CurrentPrice >= box.LongLower && box.CurrentPrice <= box.LongUpper {
 		logger.Infof("Price returned to box, recovering with 50%% position")
 
-		at.gridState.mu.Lock()
-		at.gridState.BreakoutLevel = string(market.BreakoutNone)
-		at.gridState.BreakoutDirection = ""
-		at.gridState.BreakoutConfirmCount = 0
-		at.gridState.PositionReductionPct = 50 // Recover at 50%
-		at.gridState.IsPaused = false
-		at.gridState.mu.Unlock()
+		gs.mu.Lock()
+		gs.BreakoutLevel = string(market.BreakoutNone)
+		gs.BreakoutDirection = ""
+		gs.BreakoutConfirmCount = 0
+		gs.PositionReductionPct = 50 // Recover at 50%
+		if !riskPaused {
+			gs.IsPaused = false
+		}
+		gs.mu.Unlock()
 	}
 
 	// Check for direction recovery toward neutral (if direction adjustment is enabled)
@@ -225,13 +262,18 @@ func (at *AutoTrader) checkFalseBreakoutRecovery() error {
 
 // GetGridRiskInfo returns current risk information for frontend display
 func (at *AutoTrader) GetGridRiskInfo() *GridRiskInfo {
+	if at == nil || at.config.StrategyConfig == nil || at.config.StrategyConfig.GridConfig == nil {
+		return &GridRiskInfo{}
+	}
 	gridConfig := at.config.StrategyConfig.GridConfig
-	if gridConfig == nil {
+
+	gs := at.loadGridState()
+	if gs == nil {
 		return &GridRiskInfo{}
 	}
 
-	at.gridState.mu.RLock()
-	defer at.gridState.mu.RUnlock()
+	gs.mu.RLock()
+	defer gs.mu.RUnlock()
 
 	// Get current price
 	currentPrice, _ := at.trader.GetMarketPrice(gridConfig.Symbol)
@@ -260,7 +302,7 @@ func (at *AutoTrader) GetGridRiskInfo() *GridRiskInfo {
 	}
 
 	// Calculate max position based on regime
-	regimeLevel := market.RegimeLevel(at.gridState.CurrentRegimeLevel)
+	regimeLevel := market.RegimeLevel(gs.CurrentRegimeLevel)
 	if regimeLevel == "" {
 		regimeLevel = market.RegimeLevelStandard
 	}
@@ -327,19 +369,19 @@ func (at *AutoTrader) GetGridRiskInfo() *GridRiskInfo {
 
 		RegimeLevel: string(regimeLevel),
 
-		ShortBoxUpper: at.gridState.ShortBoxUpper,
-		ShortBoxLower: at.gridState.ShortBoxLower,
-		MidBoxUpper:   at.gridState.MidBoxUpper,
-		MidBoxLower:   at.gridState.MidBoxLower,
-		LongBoxUpper:  at.gridState.LongBoxUpper,
-		LongBoxLower:  at.gridState.LongBoxLower,
+		ShortBoxUpper: gs.ShortBoxUpper,
+		ShortBoxLower: gs.ShortBoxLower,
+		MidBoxUpper:   gs.MidBoxUpper,
+		MidBoxLower:   gs.MidBoxLower,
+		LongBoxUpper:  gs.LongBoxUpper,
+		LongBoxLower:  gs.LongBoxLower,
 		CurrentPrice:  currentPrice,
 
-		BreakoutLevel:     at.gridState.BreakoutLevel,
-		BreakoutDirection: at.gridState.BreakoutDirection,
+		BreakoutLevel:     gs.BreakoutLevel,
+		BreakoutDirection: gs.BreakoutDirection,
 
-		CurrentGridDirection:  string(at.gridState.CurrentDirection),
-		DirectionChangeCount:  at.gridState.DirectionChangeCount,
+		CurrentGridDirection:  string(gs.CurrentDirection),
+		DirectionChangeCount:  gs.DirectionChangeCount,
 		EnableDirectionAdjust: gridConfig.EnableDirectionAdjust,
 	}
 }

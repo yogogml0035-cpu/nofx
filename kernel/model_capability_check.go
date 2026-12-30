@@ -43,7 +43,7 @@ func CheckModelCapabilityChange(st *store.Store, userID string, oldModel, update
 	}
 	var impacts []ModelCapabilityImpact
 	for _, trader := range traders {
-		if trader == nil || !trader.IsRunning {
+		if trader == nil || !trader.ActiveDesire() {
 			continue
 		}
 		bound, bindErr := traderBoundToModel(st, userID, trader.AIModelID, updatedModel)
@@ -172,11 +172,11 @@ func ModelCapabilityImpactMessage(lang, modelName string, impacts []ModelCapabil
 func ForcedStopSuccessMessage(lang string, stopped int) string {
 	switch lang {
 	case "en":
-		return fmt.Sprintf("%d affected running trader(s) were stopped (is_running=false, reason model_capability_reduced). The model was updated; runtime hot reload continues in the background.", stopped)
+		return fmt.Sprintf("%d affected running trader(s) were stopped (desired_state=stopped, runtime_status=restricted, reason model_capability_reduced). The model was updated; runtime hot reload continues in the background.", stopped)
 	case "id":
-		return fmt.Sprintf("%d trader yang berjalan dihentikan (is_running=false, alasan model_capability_reduced). Model diperbarui; hot reload runtime berlanjut di latar belakang.", stopped)
+		return fmt.Sprintf("%d trader yang berjalan dihentikan (desired_state=stopped, runtime_status=restricted, alasan model_capability_reduced). Model diperbarui; hot reload runtime berlanjut di latar belakang.", stopped)
 	default:
-		return fmt.Sprintf("已强制停止 %d 个受影响的运行中机器人（is_running=false，原因 model_capability_reduced）；模型已更新，运行时热加载正在后台执行", stopped)
+		return fmt.Sprintf("已强制停止 %d 个受影响的运行中交易员（desired_state=stopped、runtime_status=restricted，原因 model_capability_reduced）；模型已更新，运行时热加载正在后台执行", stopped)
 	}
 }
 
@@ -185,11 +185,11 @@ func ForcedStopSuccessMessage(lang string, stopped int) string {
 func ForcedStopFailureWarning(lang string, stopped int) string {
 	switch lang {
 	case "en":
-		return fmt.Sprintf("The model write failed; %d affected running trader(s) were already stopped (is_running=false) and must be started manually.", stopped)
+		return fmt.Sprintf("The model write failed; %d affected running trader(s) were already stopped (desired_state=stopped, runtime_status=restricted) and must be started manually.", stopped)
 	case "id":
-		return fmt.Sprintf("Penulisan model gagal; %d trader yang berjalan sudah dihentikan (is_running=false) dan harus dijalankan ulang secara manual.", stopped)
+		return fmt.Sprintf("Penulisan model gagal; %d trader yang berjalan sudah dihentikan (desired_state=stopped, runtime_status=restricted) dan harus dijalankan ulang secara manual.", stopped)
 	default:
-		return fmt.Sprintf("模型写入失败；%d 个受影响的运行中机器人已被停止（is_running=false），需要手动启动。", stopped)
+		return fmt.Sprintf("模型写入失败；%d 个受影响的运行中交易员已被停止（desired_state=stopped、runtime_status=restricted），需要手动启动。", stopped)
 	}
 }
 

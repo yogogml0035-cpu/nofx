@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"nofx/logger"
 	"nofx/provider/gate"
 	"nofx/provider/gatemcp"
+	"nofx/store"
 )
 
 // Gate 市场数据公开端点（免鉴权只读，姿态与 /api/symbols 一致）。
@@ -90,6 +92,30 @@ func (s *Server) handleMarketLiquidations(c *gin.Context) {
 		resp["updated_at"] = last.Format(time.RFC3339)
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// buildMarketReference is the single assembler entry used by the HTTP detail
+// and by ticket 11's model summary. Tests replace it; production always uses
+// the same source, order, freshness and failure semantics.
+var buildMarketReference = func(ctx context.Context, key string, client *gatemcp.Client) (gate.MarketReference, error) {
+	return gate.BuildMarketReference(ctx, key, gate.NewClientReferenceSource(client), time.Now())
+}
+
+// handleMarketReference GET /api/market/references/:key — one of the twelve
+// strategy market reference inputs, logged-in read-only. A source failure is
+// reported in the body's status so one slow item never blocks the others.
+func (s *Server) handleMarketReference(c *gin.Context) {
+	key := c.Param("key")
+	if !store.IsValidMarketReference(key) {
+		SafeBadRequest(c, "unknown market reference key")
+		return
+	}
+	ref, err := buildMarketReference(c.Request.Context(), key, s.marketClient())
+	if err != nil {
+		SafeBadRequest(c, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, ref)
 }
 
 // marketClient 测试可注入的取数客户端（nil 时用进程单例）

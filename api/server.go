@@ -10,6 +10,7 @@ import (
 	"nofx/logger"
 	"nofx/manager"
 	"nofx/store"
+	"nofx/trader/types"
 	"os"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ type Server struct {
 	exchangeAccountStateCache *ExchangeAccountStateCache
 	gateMCP                   *gatemcp.Client // Gate MCP 取数客户端；nil 时 handler 用进程单例（测试注入点）
 	httpServer                *http.Server
+	harnessServer             *http.Server // env-gated mTLS listener for the Harness protocol
 	port                      int
 	telegramReloadCh          chan<- struct{} // signal Telegram bot to reload
 	authLimiter               *ipRateLimiter  // per-IP throttle for login/register
@@ -62,6 +64,13 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 		// attempt every 6s (10/min) sustained per IP. Generous for a human,
 		// hostile to online password brute-force.
 		authLimiter: newIPRateLimiter(1.0/6.0, 8),
+	}
+	// The stop contract reports what the commit wrote; the post-stop protection
+	// keeper gets its own probe adapter from the same exchange constructors.
+	if traderManager != nil {
+		traderManager.SetAdapterFactory(func(ex *store.Exchange, userID string) (types.Trader, error) {
+			return buildExchangeProbeTrader(ex, userID)
+		})
 	}
 
 	// Setup routes
@@ -119,7 +128,7 @@ func corsMiddleware() gin.HandlerFunc {
 			}
 		}
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
 		c.Writer.Header().Set("Access-Control-Max-Age", "600")
 
 		if c.Request.Method == "OPTIONS" {
@@ -140,6 +149,8 @@ func (s *Server) setupRoutes() {
 
 	// API route group
 	api := s.router.Group("/api")
+	// Harness internal protocol (mTLS only; no user JWT).
+	s.registerHarnessInternalRoutes()
 	{
 		// Health check
 		api.Any("/health", s.handleHealth)
@@ -177,7 +188,10 @@ func (s *Server) setupRoutes() {
 		s.route(api, "GET", "/market/liquidations", "Liquidation hotspots (30min rolling window, top 20)", s.handleMarketLiquidations)
 
 		// Strategy config utilities (no authentication required)
-		s.route(api, "POST", "/strategies/estimate-tokens", "Estimate token usage for a strategy config", s.handleEstimateTokens)
+		s.routeWithSchema(api, "POST", "/strategies/estimate-tokens", "Estimate token usage for a strategy config",
+			`Body: {"config":<StrategyConfig v2 object, required — must contain "schema_version":2 and a top-level "market_reference" array>,"strategy_id":"<optional, EXACT id from GET /api/strategies>"}
+Rejects config null, {}, unknown or duplicate market_reference items and schema_version != 2 with 400 STRATEGY_CONFIG_INVALID.`,
+			s.handleEstimateTokens)
 
 		// Authentication related routes (no authentication required).
 		// These are throttled per-IP to blunt online password brute-force; see
@@ -211,15 +225,21 @@ func (s *Server) setupRoutes() {
 			// Server IP query (requires authentication, for whitelist configuration)
 			s.route(protected, "GET", "/server-ip", "Get server public IP (for exchange whitelist)", s.handleGetServerIP)
 
+			// Market reference detail (logged-in read-only; one of the twelve strategy inputs)
+			s.route(protected, "GET", "/market/references/:key", "Get one market reference detail (key, source, as_of, status, items, extras)", s.handleMarketReference)
+
 			s.routeWithSchema(protected, "GET", "/workspace/summary", "Get authenticated workspace overview across user's traders and open positions",
-				`Returns: {"traders":[{"trader_id":"<string>","exchange_id":"<string>","exchange_name":"<display name>","shared_account":<bool>,...}],"total_equity":<float, each exchange account counted once>,"total_pnl":<float, each exchange account counted once>,"equity_available":<bool, false when no account has a snapshot>,"account_count":<int, accounts with a snapshot; bound accounts when none has one>,"running_count":<int>,"total_positions":<int>,"alert_count":<int>,"positions":[...]}`,
+				`Query: ?hours=<optional int; default 168 (7 days), 0 = all history, max 8760>. Returns: {"from":"<RFC3339>","to":"<RFC3339>","hours":<int>,"revision":<int>,"account_coverage":{"covered":<int>,"total":<int>,"coverage":"x/y","cold_start_fallback":<bool>,...},"total_equity":<float, unique real accounts>,"trader_contribution":{"state":"known|known_zero|unknown","net":"<decimal|null>","known_subtotal":"<decimal>","complete":<bool>,"gaps":[...]},"known_unattributed":{...},"manual_only":{...},"manual_independent":{...},"completeness":{...},"traders":[{"trader_id":"<string>","exchange_id":"<string>","exchange_name":"<display>","shared_account":<bool>,"state":"...","net":"<decimal|null>","known_subtotal":"<decimal>","complete":<bool>,"gaps":[...],...}],"positions":[{"lifecycle_id":"<string>","management_status":"trader|manual|pending",...}]}`,
 				s.handleWorkspaceSummary)
-			s.routeWithSchema(protected, "POST", "/workspace/equity-history-batch", "Batch get equity curves for the current user's traders",
-				`Body: {"trader_ids":["<optional trader_id list; omit for all owned traders>"],"hours":<int, optional; default 24, 0 for all>}`,
+			s.routeWithSchema(protected, "POST", "/workspace/equity-history-batch", "Batch get contribution series for the current user's traders",
+				`Body: {"trader_ids":["<optional trader_id list; omit for all owned traders>"],"hours":<int, optional; default 168, 0 = all>,"to":"<optional RFC3339 or Unix milliseconds>","revision":<optional int from a previous summary/batch>}. Returns: {"from":"...","to":"...","hours":<int>,"revision":<int>,"traders":{"<trader_id>":{"net":"<decimal|null>","known_subtotal":"<decimal>","complete":<bool>,"gaps":[...],"return":<optional ratio>,"start":"<RFC3339|null>","end":"<RFC3339|null>","segments":[{"start":"...","end":"...","account_key":"...","exchange_name":"...","shared_account":<bool>,"net":"<decimal>","points":[{"timestamp":"...","net":"<decimal>"}]}]}}}. A stale revision returns 409 WORKSPACE_REVISION_STALE with the new revision.`,
 				s.handleWorkspaceEquityHistoryBatch)
-			s.routeWithSchema(protected, "GET", "/equity-history", "Equity history for an owned trader",
-				`Query: ?trader_id=<EXACT trader_id from GET /api/my-traders>`,
-				s.handleEquityHistory)
+			s.routeWithSchema(protected, "GET", "/workspace/recovery", "Get authenticated user's layered business recovery status and unresolved account conflicts",
+				`Returns: {"status":"ready|recovering|restricted|failed","phase":"...","expected":<int>,"recovered":<int>,"stopped_by_user":<int>,"wrongly_restarted":<int>,"restricted_count":<int>,"failed_count":<int>,"conflict_count":<int>,"pending_count":<int>,"items":[...],"conflicts":[...],"pending":[...],"restricted":[...],"reasons":[...]}. Owner-scoped; never exposes other users' traders or conflicts.`,
+				s.handleWorkspaceRecovery)
+			s.routeWithSchema(protected, "POST", "/workspace/recovery/conflicts/resolve", "Explicitly resolve a multi-flag recovery conflict by keeping at most one candidate and stopping extras",
+				`Body: {"account_key":"<account_key>","keep_trader_id":"<trader_id|null>","stop_trader_ids":["<trader_id>",...],"request_id":"<stable idempotency key>"}.`,
+				s.handleWorkspaceRecoveryResolve)
 
 			// AI trader management
 			s.routeWithSchema(protected, "GET", "/my-traders", "List user's traders with status",
@@ -245,9 +265,23 @@ name, ai_model_id and exchange_id are required: send their current values when y
 			s.routeWithSchema(protected, "POST", "/traders/:id/start", "Start trader — begins live trading",
 				`:id = trader_id from GET /api/my-traders. No request body needed. The trader must have a valid exchange and AI model configured.`,
 				s.handleStartTrader)
+			// Position handover: the reviewed start snapshot and the per-lifecycle
+			// manual restriction. close-position is owned by the execution ticket.
+			s.routeWithSchema(protected, "GET", "/traders/:id/start-context", "Start context: positions, protection, pending orders and risk on an account that may already hold positions",
+				`:id = trader_id from GET /api/my-traders. Returns context_id, request_id, expires_at (created_at + 60s), strategy version, account exposure and one entry per position with lifecycle_id, origin, protection, pending orders, permissions (visible/manage/add_risk), restriction and handover choices. Confirm with POST /api/traders/:id/start {request_id, context_id, decisions:[{lifecycle_id, choice: take_over|manual_only|add_protection|close, stop_loss}]}. A changed account, strategy version or restriction returns 409 STATE_CHANGED.`,
+				s.handleStartContext)
+			s.routeWithSchema(protected, "POST", "/traders/:id/positions/:lifecycle/management", "Set or lift a per-lifecycle manual-only or timed no-touch restriction",
+				`:id = trader_id, :lifecycle = lifecycle_id from the start context. Body: {request_id, restriction: manual_only|no_touch|none, until (ms, optional; no_touch defaults to one hour), expected_revision (optional)}. The position is re-read first; a changed position or revision returns 409 STATE_CHANGED. Lifting bumps the revision, so old plans never revive.`,
+				s.handlePositionManagement)
 			s.routeWithSchema(protected, "POST", "/traders/:id/stop", "Stop trader — halts live trading",
-				`:id = trader_id from GET /api/my-traders. No request body needed. Gracefully stops the trading loop.`,
+				`:id = trader_id from GET /api/my-traders. Optional body {request_id, run_id, cancel}. The response reports operation_id, status (succeeded|failed|pending|severe) and the two facts the commit wrote: intent_written and authority_revoked. A repeated request_id returns the same result; a stale run_id returns 409 STOP_BATCH_CHANGED; an unconfirmed stop returns 503 STOP_UNCONFIRMED or STOP_SEVERE; cancel changes nothing.`,
 				s.handleStopTrader)
+			s.routeWithSchema(protected, "GET", "/traders/:id/stop-context", "Pre-stop explanation contract",
+				`:id = trader_id from GET /api/my-traders. Read-only: in_flight_may_fill and in_flight_warning, authorized emergency_actions, positions_retained, protection_retained, grid_cancel_scope (null for non-grid traders; typed cancel scope for grid traders) and cancel_changes_nothing.`,
+				s.handleStopContext)
+			s.routeWithSchema(protected, "GET", "/traders/:id/stop-operations/:operation", "Read one stop operation result",
+				`:id = trader_id, :operation = operation_id returned by POST /traders/:id/stop. Repeated queries return the same stored result.`,
+				s.handleGetStopOperation)
 			s.routeWithSchema(protected, "PUT", "/traders/:id/prompt", "Override the trader's AI system prompt",
 				`Body: {"prompt":"<string — the full custom prompt text>"}`,
 				s.handleUpdateTraderPrompt)
@@ -256,7 +290,7 @@ name, ai_model_id and exchange_id are required: send their current values when y
 				s.handleSyncBalance)
 			s.routeWithSchema(protected, "POST", "/traders/:id/close-position", "Force-close an open position",
 				`:id = trader_id from GET /api/my-traders.
-Body: {"symbol":"<string, e.g. BTCUSDT — must match an open position symbol from GET /api/positions>"}`,
+Body: {"account_key":"<account_key from the start context>","lifecycle_id":"<lifecycle_id from the start context>","lifecycle_revision":<revision from the start context>,"quantity":<observed quantity>,"request_id":"<stable client request id>","symbol":"<optional contract>","side":"<optional LONG|SHORT>"}. A changed account, lifecycle, revision or quantity returns 409 STATE_CHANGED; an unproven send returns 202 with stage pending_verification.`,
 				s.handleClosePosition)
 			s.routeWithSchema(protected, "GET", "/traders/:id/grid-risk", "Get grid trading risk info",
 				`:id = trader_id from GET /api/my-traders.`,
@@ -330,49 +364,36 @@ CRITICAL: Always use the "id" field for strategy_id.`,
 			s.routeWithSchema(protected, "GET", "/strategies/default-config", "Get default strategy config with all fields and sensible values — use as reference for building configs",
 				`No parameters needed. Returns a complete StrategyConfig object with all fields populated with recommended defaults. Read this before building a custom config.`,
 				s.handleGetDefaultStrategyConfig)
-			s.route(protected, "POST", "/strategies/preview-prompt", "Preview the AI prompt that will be generated from a config", s.handlePreviewPrompt)
-			s.route(protected, "POST", "/strategies/test-run", "Test-run strategy AI analysis", s.handleStrategyTestRun)
 			s.route(protected, "GET", "/strategies/:id", "Get strategy by ID", s.handleGetStrategy)
 			s.routeWithSchema(protected, "POST", "/strategies", "Create a new trading strategy",
 				`Body: {"name":"<string, required>","description":"<string, optional>","lang":"zh|en","config":<StrategyConfig object, OPTIONAL — if omitted the system applies complete working defaults automatically (static Gate perpetual coin list, all standard indicators, standard risk control)>}
 IMPORTANT: For most use cases just POST {"name":"<name>"} — the backend fills everything in. Only include "config" when the user explicitly requests custom settings (specific coins, custom leverage, custom timeframes).
 
-StrategyConfig fields:
-  coin_source.static_coins: ["BTCUSDT","ETHUSDT"] — hand-picked Gate USDT perpetual symbols (the only coin source)
-  coin_source.excluded_coins: coins to filter out from the candidate list
-  indicators.klines.primary_timeframe: "10s"|"1m"|"5m"|"15m"|"30m"|"1h"|"4h"|"8h"|"1d"|"7d"|"1w"|"30d" (Gate candlestick intervals; D25) — scalping→"5m", trend/swing→"1h"/"4h"
-  indicators.klines.primary_count: number of candles (10-2000, Gate per-query ceiling)
-  indicators.klines.enable_multi_timeframe: true for trend/swing analysis
-  indicators.klines.selected_timeframes: e.g. ["5m","15m","1h","4h"]
-  indicators.enable_raw_klines: ALWAYS true (raw OHLCV required)
-  indicators.enable_ema: true for trend-following (EMA crossover signals)
-  indicators.enable_macd: true for trend + momentum confirmation
-  indicators.enable_rsi: true for overbought/oversold, divergence detection
-  indicators.enable_boll: true for volatility, range trading, breakout strategies
-  indicators.enable_atr: true for volatility measurement and stop-loss sizing
-  indicators.enable_volume: ALWAYS true
-  indicators.enable_oi: ALWAYS true (open interest data)
-  indicators.enable_funding_rate: ALWAYS true
-  indicators.ema_periods: [20,50] default, [9,21] for faster signals
-  indicators.rsi_periods: [7,14] default
-  indicators.atr_periods: [14] default
-  indicators.boll_periods: [20] default
-  risk_control.max_positions: max simultaneous positions (1=single coin, 3=diversified, 5=wide)
-  risk_control.btc_eth_max_leverage: BTC/ETH leverage (conservative:3-5, moderate:5-10, aggressive:10-20)
-  risk_control.altcoin_max_leverage: altcoin leverage (usually lower than BTC leverage)
-  risk_control.position_percent: open notional = principal × percent, computed and enforced by the backend (1-20, step 0.1, default 10); the AI decision JSON has no amount field
-  risk_control.max_margin_usage: 0.5-0.95 (default 0.9 = use up to 90% margin)
-  risk_control.min_risk_reward_ratio: minimum profit/loss ratio (default 3 = 3:1; AI prompt guidance only, not code-enforced)
-  risk_control.min_confidence: minimum AI confidence to open position (default 75, range 60-90)
-  prompt_sections.role_definition: describe the AI's trading persona and goal
-  prompt_sections.trading_frequency: guidelines on how often to trade
-  prompt_sections.entry_standards: conditions that must align before entering a position
-  prompt_sections.decision_process: step-by-step decision-making framework
-  ai_config.market_context: {"overview":bool,"fear_greed":bool,"news_sentiment":bool} — all default false; checked sections inject Gate market environment (overview / fear & greed / BTC news & sentiment) into the AI decision prompt. These keys live INSIDE ai_config; flat top-level market_context is also accepted and normalized into ai_config.`,
+StrategyConfig v2 (config must contain "schema_version":2 and a top-level "market_reference" array; empty array = all off):
+  schema_version: 2 (required)
+  market_reference: subset of ["gainers","losers","turnover","funding_positive","funding_negative","liquidations","overview","fear_greed","btc_social","btc_news","market_announcements","gate_announcements"]
+  ai_config.coin_source.static_coins: ["BTCUSDT","ETHUSDT"] — hand-picked Gate USDT perpetual symbols (the only coin source)
+  ai_config.coin_source.excluded_coins: coins to filter out from the candidate list
+  ai_config.indicators.klines.primary_timeframe: "10s"|"1m"|"5m"|"15m"|"30m"|"1h"|"4h"|"8h"|"1d"|"7d"|"1w"|"30d" (Gate candlestick intervals; D25)
+  ai_config.indicators.klines.primary_count: number of candles (10-2000, Gate per-query ceiling)
+  ai_config.indicators.klines.enable_multi_timeframe: true for trend/swing analysis
+  ai_config.indicators.klines.selected_timeframes: e.g. ["5m","15m","1h","4h"]
+  ai_config.indicators.enable_raw_klines: ALWAYS true (raw OHLCV required)
+  ai_config.indicators.enable_ema / enable_macd / enable_rsi / enable_boll / enable_atr / enable_volume / enable_oi / enable_funding_rate: indicator switches
+  ai_config.indicators.ema_periods / rsi_periods / atr_periods / boll_periods: indicator periods
+  ai_config.risk_control.max_positions: max simultaneous positions (1=single coin, 3=diversified, 5=wide)
+  ai_config.risk_control.btc_eth_max_leverage / altcoin_max_leverage: leverage caps
+  ai_config.risk_control.position_percent: open notional = principal × percent (1-20, step 0.1, default 10)
+  ai_config.risk_control.max_margin_usage: 0.5-0.95 (default 0.9)
+  ai_config.risk_control.min_risk_reward_ratio: minimum profit/loss ratio (default 3)
+  ai_config.risk_control.min_confidence: minimum AI confidence to open position (default 75)
+  ai_config.prompt_sections.role_definition / trading_frequency / entry_standards / decision_process: editable system prompt sections
+  ai_config.custom_prompt: extra free-form instruction
+Rejected with 400 STRATEGY_CONFIG_INVALID: config null, {}, schema_version != 2, unknown or duplicate market_reference items, legacy top-level AI fields and ai_config.market_context.`,
 				s.handleCreateStrategy)
 			s.routeWithSchema(protected, "PUT", "/strategies/:id", "Update an existing strategy — WORKFLOW: 1) GET /api/strategies/:id first to read current config 2) Merge your changes into the full config 3) PUT with complete merged config 4) GET again to verify saved values",
-				`Body: {"name":"<string>","description":"<string>","config":<complete StrategyConfig — same structure as POST /api/strategies>}
-IMPORTANT: config is merged with existing values server-side, but always send the complete section you are modifying.
+				`Body: {"name":"<string>","description":"<string>","config":<complete StrategyConfig v2 — must contain "schema_version":2; omitted market_reference keeps the current selection, a submitted array replaces it>}
+IMPORTANT: config is merged with existing values server-side, but always send the complete section you are modifying. config null, {}, old fields and invalid market_reference are rejected with 400 STRATEGY_CONFIG_INVALID.
 After updating, always GET /api/strategies/:id to verify and show the user actual saved values.`,
 				s.handleUpdateStrategy)
 			s.routeWithSchema(protected, "DELETE", "/strategies/:id", "Delete strategy",
@@ -673,7 +694,6 @@ func (s *Server) Start() error {
 	logger.Infof("  • GET  /api/health           - Health check")
 	logger.Infof("  • GET  /api/workspace/summary - Authenticated workspace overview (zero live exchange REST)")
 	logger.Infof("  • POST /api/workspace/equity-history-batch - Authenticated batch equity history")
-	logger.Infof("  • GET  /api/equity-history?trader_id=xxx - Authenticated return rate historical data")
 	logger.Infof("  • POST /api/traders          - Create new AI trader")
 	logger.Infof("  • DELETE /api/traders/:id    - Delete AI trader")
 	logger.Infof("  • POST /api/traders/:id/start - Start AI trader")
@@ -691,6 +711,9 @@ func (s *Server) Start() error {
 	logger.Infof("  • GET  /api/performance?trader_id=xxx - Specified trader's AI learning performance analysis")
 	logger.Info()
 
+	if err := s.startHarnessTLSListener(); err != nil {
+		return err
+	}
 	s.httpServer = &http.Server{
 		Addr:    addr,
 		Handler: s.router,
@@ -700,12 +723,21 @@ func (s *Server) Start() error {
 
 // Shutdown Gracefully shutdown server
 func (s *Server) Shutdown() error {
-	if s.httpServer == nil {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.httpServer.Shutdown(ctx)
+	var firstErr error
+	if s.harnessServer != nil {
+		if err := s.harnessServer.Shutdown(ctx); err != nil {
+			firstErr = err
+		}
+	}
+	if s.httpServer != nil {
+		if err := s.httpServer.Shutdown(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	waitStartedTraders(s)
+	return firstErr
 }
 
 // SetTelegramReloadCh sets the channel used to signal the Telegram bot to reload

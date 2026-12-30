@@ -11,6 +11,7 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"nofx/logger"
@@ -59,38 +60,50 @@ func slipDisplay(slip string) string {
 	return slip
 }
 
-// openProtected 多空共用的随单保护开仓：side 为 "LONG"/"SHORT"
-func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenResult, error) {
+type preparedProtectedOpen struct {
+	symbol  string
+	spec    ContractSpec
+	price   float64
+	slip    string
+	slValue *big.Rat
+	tpValue *big.Rat
+	slText  string
+	tpText  string
+	quote   SizeQuote
+	order   gateapi.FuturesOrder
+}
+
+func (t *GateTrader) prepareProtectedOpen(req types.ProtectedOpenRequest, side string) (preparedProtectedOpen, error) {
 	if req.NotionalUSD <= 0 {
-		return types.ProtectedOpenResult{}, fmt.Errorf("notional must be positive, got %v", req.NotionalUSD)
+		return preparedProtectedOpen{}, fmt.Errorf("notional must be positive, got %v", req.NotionalUSD)
 	}
 	slip, err := validateSlipRatio(req.SlipRatio)
 	if err != nil {
-		return types.ProtectedOpenResult{}, err
+		return preparedProtectedOpen{}, err
 	}
 
 	symbol := t.convertSymbol(req.Symbol)
 	spec, err := t.GetContractSpec(symbol)
 	if err != nil {
-		return types.ProtectedOpenResult{}, err
+		return preparedProtectedOpen{}, err
 	}
 	if err := spec.ValidateTradableForOpen(); err != nil {
-		return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+		return preparedProtectedOpen{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
 	}
 
 	// 开仓取价的唯一来源：Gate 最新价（D8），并在同一次 ticker 请求中顺带读取 BBO/标记价（零额外 HTTP）。
 	quotePx, err := t.getMarketQuote(symbol)
 	if err != nil {
-		return types.ProtectedOpenResult{}, err
+		return preparedProtectedOpen{}, err
 	}
 	price := quotePx.Last
 
 	quote, err := spec.SizeForNotional(price, req.NotionalUSD)
 	if err != nil {
-		return types.ProtectedOpenResult{}, err
+		return preparedProtectedOpen{}, err
 	}
 	if !quote.Orderable() {
-		return types.ProtectedOpenResult{}, fmt.Errorf(
+		return preparedProtectedOpen{}, fmt.Errorf(
 			"open skipped for %s: %s (notional %.4f USDT, price %v, size step %s)",
 			symbol, quote.Skip, req.NotionalUSD, price, spec.SizeStep)
 	}
@@ -98,7 +111,7 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	// 张数：多正空负；数量换算一律用不带符号的值
 	signedSize, err := signedContracts(quote.Contracts, side)
 	if err != nil {
-		return types.ProtectedOpenResult{}, err
+		return preparedProtectedOpen{}, err
 	}
 
 	orderText := req.OrderText
@@ -106,7 +119,7 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		orderText = aiTraderOpenText
 	}
 	if orderText != aiTraderOpenText && orderText != manualOpenText {
-		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protected open order text %q: must be %q or %q", orderText, aiTraderOpenText, manualOpenText)
+		return preparedProtectedOpen{}, fmt.Errorf("invalid protected open order text %q: must be %q or %q", orderText, aiTraderOpenText, manualOpenText)
 	}
 
 	order := gateapi.FuturesOrder{
@@ -126,25 +139,25 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	}
 	slText, slValue, err := spec.AlignTriggerPrice(req.StopLoss, align)
 	if err != nil {
-		return types.ProtectedOpenResult{}, fmt.Errorf("invalid stop loss for %s: %w", symbol, err)
+		return preparedProtectedOpen{}, fmt.Errorf("invalid stop loss for %s: %w", symbol, err)
 	}
 	tpText, tpValue, err := spec.AlignTriggerPrice(req.TakeProfit, align)
 	if err != nil {
-		return types.ProtectedOpenResult{}, fmt.Errorf("invalid take profit for %s: %w", symbol, err)
+		return preparedProtectedOpen{}, fmt.Errorf("invalid take profit for %s: %w", symbol, err)
 	}
 	if err := validateProtectionSides(side, price, slValue, tpValue); err != nil {
-		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
+		return preparedProtectedOpen{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
 	}
 	// BBO executable-price side guard (zero extra HTTP): prevents market IOC opens across a wide spread
 	// from filling already past their own attached SL or TP.
 	if side == "LONG" && quotePx.LowestAsk > 0 && quotePx.LowestAsk != price {
 		if err := validateProtectionSides(side, quotePx.LowestAsk, slValue, tpValue); err != nil {
-			return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection against live ask %v for %s: %w", quotePx.LowestAsk, symbol, err)
+			return preparedProtectedOpen{}, fmt.Errorf("invalid protection against live ask %v for %s: %w", quotePx.LowestAsk, symbol, err)
 		}
 	}
 	if side == "SHORT" && quotePx.HighestBid > 0 && quotePx.HighestBid != price {
 		if err := validateProtectionSides(side, quotePx.HighestBid, slValue, tpValue); err != nil {
-			return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection against live bid %v for %s: %w", quotePx.HighestBid, symbol, err)
+			return preparedProtectedOpen{}, fmt.Errorf("invalid protection against live bid %v for %s: %w", quotePx.HighestBid, symbol, err)
 		}
 	}
 	// Pre-execution microstructure toxicity guards (zero extra HTTP — reuses same ticker quote):
@@ -153,7 +166,7 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	if quotePx.HighestBid > 0 && quotePx.LowestAsk > quotePx.HighestBid {
 		spreadBps := (quotePx.LowestAsk - quotePx.HighestBid) / quotePx.HighestBid * 10000
 		if spreadBps > 100 {
-			return types.ProtectedOpenResult{}, fmt.Errorf(
+			return preparedProtectedOpen{}, fmt.Errorf(
 				"refusing to open %s: toxic bid-ask spread %.1f bps (bid=%v ask=%v, limit 100 bps)",
 				symbol, spreadBps, quotePx.HighestBid, quotePx.LowestAsk)
 		}
@@ -161,14 +174,14 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	if quotePx.MarkPrice > 0 {
 		dislocationPct := math.Abs(price-quotePx.MarkPrice) / quotePx.MarkPrice * 100
 		if dislocationPct > 2.0 {
-			return types.ProtectedOpenResult{}, fmt.Errorf(
+			return preparedProtectedOpen{}, fmt.Errorf(
 				"refusing to open %s: extreme last-vs-mark dislocation %.2f%% (last=%v mark=%v, limit 2.0%%)",
 				symbol, dislocationPct, price, quotePx.MarkPrice)
 		}
 	}
 	// 校验放在任何有副作用的调用之前：无效保护直接拒绝开仓。
 	if err := ApplyAttachedTPSL(&order, side, slText, tpText); err != nil {
-		return types.ProtectedOpenResult{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
+		return preparedProtectedOpen{}, fmt.Errorf("invalid protection for %s: %w", symbol, err)
 	}
 
 	// Isolated-margin liquidation guard: ensure the stop loss triggers strictly BEFORE
@@ -177,7 +190,7 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 		if worstEntry, wErr := worstCaseEntryPrice(price, side, slip); wErr == nil {
 			if !req.IsCrossMargin {
 				if err := spec.ValidateIsolatedLiquidationSafety(side, worstEntry, slValue, req.Leverage); err != nil {
-					return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+					return preparedProtectedOpen{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
 				}
 			} else if liqErr := spec.ValidateIsolatedLiquidationSafety(side, worstEntry, slValue, req.Leverage); liqErr != nil {
 				logger.Warnf("  [Gate] Cross-margin leverage warning for %s: %v", symbol, liqErr)
@@ -190,20 +203,88 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	if req.Principal > 0 && req.MaxLossPercent > 0 {
 		resized, err := t.capNotionalForWorstCaseLoss(spec, req, side, price, slip, slValue, quote)
 		if err != nil {
-			return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+			return preparedProtectedOpen{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
 		}
 		if resized.Contracts != quote.Contracts {
 			// 名义价值被收缩：下单张数必须跟着重算（多正空负）
 			quote = resized
 			order.Size, err = signedContracts(quote.Contracts, side)
 			if err != nil {
-				return types.ProtectedOpenResult{}, err
+				return preparedProtectedOpen{}, err
 			}
 		}
 	}
 
 	if err := spec.ValidateLeverage(req.Leverage); err != nil {
-		return types.ProtectedOpenResult{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+		return preparedProtectedOpen{}, fmt.Errorf("refusing to open %s: %w", symbol, err)
+	}
+	return preparedProtectedOpen{
+		symbol: symbol, spec: spec, price: price, slip: slip,
+		slValue: slValue, tpValue: tpValue, slText: slText, tpText: tpText, quote: quote, order: order,
+	}, nil
+}
+
+// PlanProtectedOpen resolves the final contract and base-asset quantity before
+// an execution intent is written. The returned plan is reused at send time,
+// subject to the fresh risk cap.
+func (t *GateTrader) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	side = strings.ToUpper(strings.TrimSpace(side))
+	if side != "LONG" && side != "SHORT" {
+		return types.ProtectedOpenPlan{}, fmt.Errorf("invalid protected open side %q", side)
+	}
+	prepared, err := t.prepareProtectedOpen(req, side)
+	if err != nil {
+		return types.ProtectedOpenPlan{}, err
+	}
+	quantity, err := prepared.spec.QuantityFromContracts(prepared.quote.Contracts)
+	if err != nil {
+		return types.ProtectedOpenPlan{}, err
+	}
+	if quantity <= 0 {
+		return types.ProtectedOpenPlan{}, fmt.Errorf("protected open plan for %s has non-positive base quantity", prepared.symbol)
+	}
+	return types.ProtectedOpenPlan{Contracts: prepared.quote.Contracts, Quantity: quantity}, nil
+}
+
+// openProtected 多空共用的随单保护开仓：side 为 "LONG"/"SHORT"
+func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenResult, error) {
+	prepared, err := t.prepareProtectedOpen(req, side)
+	if err != nil {
+		return types.ProtectedOpenResult{}, err
+	}
+	symbol, spec, slip, quote, order := prepared.symbol, prepared.spec, prepared.slip, prepared.quote, prepared.order
+	price, slValue, tpValue := prepared.price, prepared.slValue, prepared.tpValue
+	slText, tpText := prepared.slText, prepared.tpText
+	if req.PlannedContracts != "" {
+		plannedQuantity, err := spec.QuantityFromContracts(req.PlannedContracts)
+		if err != nil {
+			return types.ProtectedOpenResult{}, fmt.Errorf("invalid planned contracts for %s: %w", symbol, err)
+		}
+		if plannedQuantity <= 0 {
+			return types.ProtectedOpenResult{}, fmt.Errorf("planned contracts for %s have non-positive base quantity", symbol)
+		}
+		if req.PlannedQuantity > 0 && !sameProtectedOpenQuantity(plannedQuantity, req.PlannedQuantity) {
+			return types.ProtectedOpenResult{}, fmt.Errorf(
+				"planned contracts for %s changed base quantity %.12g -> %.12g", symbol, req.PlannedQuantity, plannedQuantity)
+		}
+		planned, err := parseDecimal("planned contracts", req.PlannedContracts)
+		if err != nil {
+			return types.ProtectedOpenResult{}, err
+		}
+		current, err := parseDecimal("current contracts", quote.Contracts)
+		if err != nil {
+			return types.ProtectedOpenResult{}, err
+		}
+		if planned.Cmp(current) > 0 {
+			return types.ProtectedOpenResult{}, fmt.Errorf(
+				"refusing to open %s: planned contracts %s exceed current risk-sized maximum %s",
+				symbol, req.PlannedContracts, quote.Contracts)
+		}
+		quote.Contracts = req.PlannedContracts
+		order.Size, err = signedContracts(req.PlannedContracts, side)
+		if err != nil {
+			return types.ProtectedOpenResult{}, err
+		}
 	}
 	// 保证金模式与杠杆按 trader 的设置一并生效并读回，失败不开仓（D38）。
 	// 不显式设置时首次建仓的合约会落到全仓最大杠杆（W2/W3 实测），设置没有生效就不能开仓。
@@ -287,6 +368,11 @@ func (t *GateTrader) openProtected(req types.ProtectedOpenRequest, side string) 
 	logger.Infof("  [Gate] Opened %s position with attached TP/SL: orderId=%s, contracts=%s, refPrice=%.6f, fillPrice=%.6f (slip=%+.1fbps), sl=%s, tp=%s, riskAtStop=%.4f USDT",
 		side, res.OrderID, res.Contracts, price, res.FillPrice, adverseSlipBps, slText, tpText, actualRiskUSD)
 	return res, nil
+}
+
+func sameProtectedOpenQuantity(a, b float64) bool {
+	scale := math.Max(1, math.Max(math.Abs(a), math.Abs(b)))
+	return math.Abs(a-b) <= 1e-12*scale
 }
 
 // orderExpTimeOpts builds Gate's x-gate-exptime header (epoch ms) so orders stalled

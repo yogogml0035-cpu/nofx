@@ -127,3 +127,31 @@ func TestRecordPromptBudgetPersistsOnTrader(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 551_364, stored.LastPromptInputTokens)
 }
+
+func TestTraderRunningVsActiveDesire(t *testing.T) {
+	cases := []struct {
+		name         string
+		desired      string
+		runtime      string
+		wantRunning  bool
+		wantActive   bool
+	}{
+		{"stopped", TraderDesiredStopped, TraderRuntimeStopped, false, false},
+		{"running", TraderDesiredRunning, TraderRuntimeRunning, true, true},
+		{"recovering", TraderDesiredRunning, TraderRuntimeRecovering, false, true},
+		{"restricted", TraderDesiredRunning, TraderRuntimeRestricted, false, true},
+		{"stopped_desire_runtime_running", TraderDesiredStopped, TraderRuntimeRunning, false, true},
+		{"failed", TraderDesiredRunning, TraderRuntimeFailed, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &Trader{DesiredState: tc.desired, RuntimeStatus: tc.runtime}
+			if tr.Running() != tc.wantRunning {
+				t.Fatalf("Running() = %v, want %v", tr.Running(), tc.wantRunning)
+			}
+			if tr.ActiveDesire() != tc.wantActive {
+				t.Fatalf("ActiveDesire() = %v, want %v", tr.ActiveDesire(), tc.wantActive)
+			}
+		})
+	}
+}

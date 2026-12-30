@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { StrategyStudioPage } from './StrategyStudioPage'
 import { ConfirmDialogProvider } from '../components/common/ConfirmDialog'
+import { dataApi } from '../lib/api/data'
+import type { MarketReference, MarketReferenceKey } from '../types'
 
 const h = vi.hoisted(() => ({
   language: 'en' as 'en' | 'zh',
@@ -32,9 +40,17 @@ vi.mock('../components/strategy/TokenEstimateBar', () => ({
   TokenEstimateBar: () => null,
 }))
 
+vi.mock('../lib/api/data', () => ({
+  dataApi: { getMarketReference: vi.fn() },
+}))
+
+const marketReference: MarketReferenceKey[] = []
+
 const baseConfig = {
+  schema_version: 2 as const,
   strategy_type: 'ai_trading' as const,
   language: 'en' as const,
+  market_reference: marketReference,
   ai_config: {
     coin_source: { static_coins: ['BTCUSDT'], excluded_coins: [] },
     indicators: {
@@ -54,6 +70,7 @@ const baseConfig = {
       enable_oi: true,
       enable_funding_rate: true,
     },
+    custom_prompt: 'keep this prompt',
     risk_control: {
       max_positions: 3,
       btc_eth_max_leverage: 5,
@@ -63,6 +80,28 @@ const baseConfig = {
       min_risk_reward_ratio: 3,
       min_confidence: 75,
     },
+  },
+}
+
+const gridConfig = {
+  schema_version: 2 as const,
+  strategy_type: 'grid_trading' as const,
+  language: 'en' as const,
+  market_reference: marketReference,
+  grid_config: {
+    symbol: 'BTCUSDT',
+    grid_count: 10,
+    total_investment: 1000,
+    leverage: 5,
+    upper_price: 0,
+    lower_price: 0,
+    use_atr_bounds: true,
+    atr_multiplier: 2,
+    distribution: 'uniform' as const,
+    max_drawdown_pct: 15,
+    stop_loss_pct: 5,
+    daily_loss_limit_pct: 10,
+    use_maker_only: true,
   },
 }
 
@@ -80,36 +119,64 @@ const userStrategy = {
   id: 'strat-user-1',
   name: 'My Custom Strategy',
   description: 'Custom user strategy',
-  is_active: true,
   is_default: false,
   config: baseConfig,
   created_at: '2026-12-22T00:00:00Z',
   updated_at: '2026-12-23T00:00:00Z',
 }
 
-const sampleModels = [
-  { id: 'm-1', name: 'DeepSeek R1', provider: 'deepseek', enabled: true },
-  { id: 'm-2', name: 'Claude Sonnet', provider: 'anthropic', enabled: true },
-  { id: 'm-off', name: 'Disabled Model', provider: 'openai', enabled: false },
-]
+const gridStrategy = {
+  id: 'strat-grid-1',
+  name: 'Grid Strategy',
+  description: 'Synthetic grid strategy',
+  is_default: false,
+  config: gridConfig,
+  created_at: '2026-12-22T00:00:00Z',
+  updated_at: '2026-12-23T00:00:00Z',
+}
 
-function jsonResponse(body: unknown) {
+const reference: MarketReference = {
+  key: 'gainers',
+  source: 'gate.futures.tickers',
+  as_of: '2026-12-27T10:00:00Z',
+  status: 'ok',
+  items: [
+    {
+      contract: 'BTC_USDT',
+      name: 'BTC',
+      change_24h_pct: 5,
+      mark_price: 65000,
+      volume_24h: 123456,
+      funding_rate: null,
+    },
+  ],
+  extras: {
+    excluded: {
+      source: 'gate.futures.tickers',
+      as_of: '2026-12-27T10:00:00Z',
+      status: 'ok',
+      items: [],
+    },
+  },
+}
+
+function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { 'Content-Type': 'application/json' },
   })
 }
 
 function mockFetchHandlers(options?: {
   strategies?: unknown[]
-  models?: unknown[]
-  traders?: unknown[]
+  defaultConfig?: unknown
+  onCreate?: (body: any) => Response
+  onSave?: (url: string, init?: RequestInit) => Response
   onDelete?: (url: string) => void
-  onTestRun?: (url: string, init?: RequestInit) => Promise<Response>
 }) {
-  let strategies = [...(options?.strategies ?? [builtInStrategy, userStrategy])]
-  const models = options?.models ?? []
-  const traders = options?.traders ?? []
+  let strategies = [
+    ...(options?.strategies ?? [builtInStrategy, userStrategy]),
+  ]
 
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -118,22 +185,46 @@ function mockFetchHandlers(options?: {
     if (url.endsWith('/api/strategies') && method === 'GET') {
       return jsonResponse({ strategies })
     }
-    if (url.endsWith('/api/models') && method === 'GET') {
-      return jsonResponse(models)
+    if (url.includes('/api/strategies/default-config') && method === 'GET') {
+      return jsonResponse(options?.defaultConfig ?? baseConfig)
     }
-    if (url.endsWith('/api/my-traders') && method === 'GET') {
-      return jsonResponse(traders)
+    if (url.endsWith('/api/strategies') && method === 'POST') {
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      if (options?.onCreate) {
+        const response = options.onCreate(body)
+        if (response.ok) {
+          strategies = [
+            ...strategies,
+            {
+              id: 'strat-new',
+              name: body.name,
+              description: body.description || '',
+              is_default: false,
+              config: body.config,
+              created_at: '2026-12-27T00:00:00Z',
+              updated_at: '2026-12-27T00:00:00Z',
+            },
+          ]
+        }
+        return response
+      }
+      return jsonResponse({ id: 'strat-new' })
     }
-    if (url.endsWith('/api/strategies/test-run') && options?.onTestRun) {
-      return options.onTestRun(url, init)
+    if (url.includes('/api/strategies/') && method === 'PUT') {
+      return options?.onSave?.(url, init) ?? jsonResponse({})
     }
     if (url.includes('/api/strategies/') && method === 'DELETE') {
       options?.onDelete?.(url)
       const id = url.split('/api/strategies/')[1]
-      strategies = strategies.filter((s: { id?: string }) => s.id !== id)
+      strategies = strategies.filter(
+        (s: { id?: string }) => s.id !== id
+      )
       return jsonResponse({ message: 'Strategy deleted' })
     }
-    return new Response(JSON.stringify({}), { status: 404 })
+    if (url.endsWith('/api/my-traders') && method === 'GET') {
+      return jsonResponse([])
+    }
+    return jsonResponse({}, 404)
   })
 }
 
@@ -145,80 +236,173 @@ function renderPage() {
   )
 }
 
+function queryDirtyIndicator() {
+  return screen.queryByText(
+    h.language === 'en' ? /●\s*Unsaved/ : /●\s*未保存/
+  )
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   h.language = 'en'
+  vi.mocked(dataApi.getMarketReference).mockResolvedValue(reference)
 })
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('StrategyStudioPage AI test model selector', () => {
-  it('uses NofxSelect for the AI test model selector with zero native select elements, submits the chosen model, and disables during test run', async () => {
-    let resolveTestRun: ((res: Response) => void) | undefined
-    const fetchMock = mockFetchHandlers({
-      strategies: [userStrategy],
-      models: sampleModels,
-      onTestRun: () =>
-        new Promise<Response>((resolve) => {
-          resolveTestRun = resolve
-        }),
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const { container } = renderPage()
-
-    fireEvent.click(await screen.findByRole('button', { name: /AI Test/i }))
-
-    const combobox = await screen.findByRole('combobox', {
-      name: 'Select AI Model',
-    })
-    expect(container.querySelectorAll('select')).toHaveLength(0)
-    expect(combobox.tagName).toBe('BUTTON')
-    expect(combobox).toHaveTextContent('DeepSeek R1 (deepseek)')
-
-    fireEvent.click(combobox)
-    expect(screen.queryByRole('option', { name: /Disabled Model/ })).toBeNull()
-    fireEvent.click(
-      screen.getByRole('option', { name: 'Claude Sonnet (anthropic)' })
-    )
-    expect(combobox).toHaveTextContent('Claude Sonnet (anthropic)')
-
-    fireEvent.click(screen.getByRole('button', { name: /Run AI Test/i }))
-    expect(combobox).toBeDisabled()
-
-    await act(async () => {
-      resolveTestRun?.(jsonResponse({ duration_ms: 1200, ai_response: 'ok' }))
-    })
-
-    await waitFor(() => expect(combobox).not.toBeDisabled())
-
-    const testRunCall = fetchMock.mock.calls.find(([url]) =>
-      String(url).endsWith('/api/strategies/test-run')
-    )
-    expect(testRunCall).toBeDefined()
-    const payload = JSON.parse(String(testRunCall?.[1]?.body))
-    expect(payload.ai_model_id).toBe('m-2')
-  })
-
-  it('shows the empty-models warning when no enabled models exist', async () => {
+describe('StrategyStudioPage market reference', () => {
+  it('starts a new strategy with all twelve items unselected', async () => {
     vi.stubGlobal(
       'fetch',
-      mockFetchHandlers({ strategies: [userStrategy], models: [] })
+      mockFetchHandlers({
+        strategies: [builtInStrategy],
+        defaultConfig: baseConfig,
+        onCreate: () => jsonResponse({ id: 'strat-new' }),
+      })
+    )
+
+    renderPage()
+    await screen.findByText('System Built-in')
+    fireEvent.click(screen.getByTitle('New Strategy'))
+
+    await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(12))
+    const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[]
+    expect(boxes.every((box) => !box.checked)).toBe(true)
+  })
+
+  it('shows the same twelve-item section for a grid strategy', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchHandlers({ strategies: [gridStrategy] })
+    )
+
+    renderPage()
+    await screen.findByText('Grid Strategy')
+
+    const heading = screen.getByText('Market Reference')
+    const section = heading.closest('section')
+    expect(section).not.toBeNull()
+    expect(within(section as HTMLElement).getAllByRole('checkbox')).toHaveLength(
+      12
+    )
+  })
+
+  it('marks the page dirty when a reference selection changes', async () => {
+    vi.stubGlobal('fetch', mockFetchHandlers({ strategies: [userStrategy] }))
+
+    renderPage()
+    await screen.findByText('My Custom Strategy')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Top Gainers' }))
+
+    expect(queryDirtyIndicator()).toBeInTheDocument()
+  })
+
+  it('expands an unselected item without saving or marking dirty', async () => {
+    const fetchMock = mockFetchHandlers({ strategies: [userStrategy] })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage()
+    await screen.findByText('My Custom Strategy')
+    fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
+
+    expect(await screen.findByText('BTC_USDT')).toBeInTheDocument()
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
+    const writes = fetchMock.mock.calls.filter(([, init]) => {
+      const method = (init?.method || 'GET').toUpperCase()
+      return method === 'PUT' || method === 'POST'
+    })
+    expect(writes).toHaveLength(0)
+  })
+
+  it('does not rebuild content or mark dirty when the language changes', async () => {
+    const fetchMock = mockFetchHandlers({ strategies: [userStrategy] })
+    vi.stubGlobal('fetch', fetchMock)
+    const { rerender } = renderPage()
+    await screen.findByText('My Custom Strategy')
+    fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
+    await screen.findByText('BTC_USDT')
+
+    h.language = 'zh'
+    rerender(
+      <ConfirmDialogProvider>
+        <StrategyStudioPage />
+      </ConfirmDialogProvider>
+    )
+
+    expect(screen.getByText('市场参考')).toBeInTheDocument()
+    expect(screen.getByText('BTC_USDT')).toBeInTheDocument()
+    expect(dataApi.getMarketReference).toHaveBeenCalledTimes(1)
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
+    const writes = fetchMock.mock.calls.filter(([, init]) => {
+      const method = (init?.method || 'GET').toUpperCase()
+      return method === 'PUT' || method === 'POST'
+    })
+    expect(writes).toHaveLength(0)
+  })
+
+  it('lets the built-in template expand but not toggle or save', async () => {
+    const fetchMock = mockFetchHandlers({ strategies: [builtInStrategy] })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage()
+    await screen.findByText('System Built-in')
+    expect(screen.getByRole('checkbox', { name: 'Top Gainers' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: /Top Gainers/ }))
+
+    expect(await screen.findByText('BTC_USDT')).toBeInTheDocument()
+    expect(queryDirtyIndicator()).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Save$/ })).not.toBeInTheDocument()
+  })
+
+  it('shows the failing field from STRATEGY_CONFIG_INVALID', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchHandlers({
+        strategies: [userStrategy],
+        onSave: () =>
+          jsonResponse(
+            {
+              error: 'invalid strategy config field "schema_version": must be 2',
+              code: 'STRATEGY_CONFIG_INVALID',
+              error_key: 'STRATEGY_CONFIG_INVALID',
+              error_params: { field: 'schema_version', reason: 'must be 2' },
+            },
+            400
+          ),
+      })
+    )
+
+    renderPage()
+    await screen.findByText('My Custom Strategy')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Top Gainers' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+
+    expect(
+      await screen.findByText('schema_version: must be 2')
+    ).toBeInTheDocument()
+  })
+
+  it('uses the wide two-column layout without the preview or test column', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchHandlers({ strategies: [userStrategy] })
     )
 
     const { container } = renderPage()
-
-    fireEvent.click(await screen.findByRole('button', { name: /AI Test/i }))
+    await screen.findByText('My Custom Strategy')
 
     expect(
-      await screen.findByText('Please configure AI model first')
-    ).toBeInTheDocument()
-    expect(container.querySelectorAll('select')).toHaveLength(0)
+      screen.queryByRole('button', { name: /AI Test/i })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Prompt Preview')).not.toBeInTheDocument()
     expect(
-      screen.queryByRole('combobox', { name: 'Select AI Model' })
-    ).toBeNull()
+      container.querySelector(
+        '[class*="lg:grid-cols-[224px_minmax(0,1fr)]"]'
+      )
+    ).not.toBeNull()
+    expect(container.querySelector('[class*="xl:grid-cols-"]')).toBeNull()
   })
 })
 
@@ -233,7 +417,8 @@ describe('StrategyStudioPage global is_active removal', () => {
     })
 
     expect(
-      (screen.getByDisplayValue('My Custom Strategy') as HTMLInputElement).value
+      (screen.getByDisplayValue('My Custom Strategy') as HTMLInputElement)
+        .value
     ).toBe('My Custom Strategy')
 
     expect(screen.queryByRole('button', { name: /Activate/i })).toBeNull()

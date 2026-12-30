@@ -1,4 +1,6 @@
 export const LEGACY_AGENT_CHAT_STORAGE_KEY = 'nofxi-agent-chat'
+const SESSION_VERSION_STORAGE_PREFIX = 'nofxi-agent-session-version:'
+const CLEAR_EPOCH_STORAGE_PREFIX = 'nofxi-agent-clear-epoch:'
 
 export function normalizeStorageUserId(value: unknown): string | undefined {
   if (typeof value === 'string') {
@@ -17,6 +19,14 @@ export function chatStorageKey(userId?: string) {
 
 export function chatDraftStorageKey(userId?: string) {
   return `nofxi-agent-chat-draft:${userId || 'guest'}`
+}
+
+export function sessionVersionStorageKey(userId?: string) {
+  return `${SESSION_VERSION_STORAGE_PREFIX}${userId || 'guest'}`
+}
+
+export function clearEpochStorageKey(userId?: string) {
+  return `${CLEAR_EPOCH_STORAGE_PREFIX}${userId || 'guest'}`
 }
 
 export function getStoredAuthUserId(storage: Storage = window.localStorage) {
@@ -41,32 +51,61 @@ function loadMessagesFromKey<T>(storage: Storage, key: string): T[] {
   }
 }
 
-function candidateStorageKeys(userId?: string): string[] {
-  const keys = [chatStorageKey(userId)]
-  if (userId) {
-    keys.push(chatStorageKey('guest'))
-  }
-  keys.push(LEGACY_AGENT_CHAT_STORAGE_KEY)
-  return [...new Set(keys)]
+// Each user only reads their own storage key; never fall back to guest or the
+// legacy shared key so account switches cannot leak or backfill history.
+export function loadAgentMessages<T>(storage: Storage, userId?: string) {
+  const key = chatStorageKey(userId)
+  return { messages: loadMessagesFromKey<T>(storage, key), sourceKey: key }
 }
 
-export function loadAgentMessages<T>(storage: Storage, userId?: string) {
-  const keys = candidateStorageKeys(userId)
-  for (const key of keys) {
-    const messages = loadMessagesFromKey<T>(storage, key)
-    if (messages.length > 0) {
-      return { messages, sourceKey: key }
-    }
+export function getAgentClearEpoch(storage: Storage, userId?: string): number {
+  try {
+    const raw = storage.getItem(clearEpochStorageKey(userId))
+    if (!raw) return 0
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+  } catch {
+    return 0
   }
-  return { messages: [] as T[], sourceKey: chatStorageKey(userId) }
 }
 
 export function persistAgentMessages<T>(
   storage: Storage,
   userId: string | undefined,
-  messages: T[]
-) {
+  messages: T[],
+  options?: { clearEpoch?: number }
+): boolean {
+  if (
+    options?.clearEpoch !== undefined &&
+    options.clearEpoch !== getAgentClearEpoch(storage, userId)
+  ) {
+    return false
+  }
   storage.setItem(chatStorageKey(userId), JSON.stringify(messages))
+  return true
+}
+
+export function loadAgentSessionVersion(
+  storage: Storage,
+  userId?: string
+): number | undefined {
+  try {
+    const raw = storage.getItem(sessionVersionStorageKey(userId))
+    if (raw === null || raw === '') return undefined
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function persistAgentSessionVersion(
+  storage: Storage,
+  userId: string | undefined,
+  sessionVersion: number
+) {
+  if (!Number.isFinite(sessionVersion) || sessionVersion < 0) return
+  storage.setItem(sessionVersionStorageKey(userId), String(sessionVersion))
 }
 
 export function loadAgentDraft(storage: Storage, userId?: string) {
@@ -86,11 +125,9 @@ export function persistAgentDraft(
 }
 
 export function clearAgentDraft(storage: Storage, userId?: string) {
-  for (const key of [
-    chatDraftStorageKey(userId),
-    chatDraftStorageKey('guest'),
-  ]) {
-    storage.removeItem(key)
+  storage.removeItem(chatDraftStorageKey(userId))
+  if (!userId) {
+    storage.removeItem(chatDraftStorageKey('guest'))
   }
 }
 
@@ -131,27 +168,18 @@ export function prepareAgentMessagesForPersistence<
   })
 }
 
-export function migrateAgentMessages(storage: Storage, userId?: string) {
-  if (!userId) return
-
-  const targetKey = chatStorageKey(userId)
-  const targetMessages = loadMessagesFromKey(storage, targetKey)
-  if (targetMessages.length > 0) return
-
-  for (const sourceKey of [
-    chatStorageKey('guest'),
-    LEGACY_AGENT_CHAT_STORAGE_KEY,
-  ]) {
-    const sourceMessages = loadMessagesFromKey(storage, sourceKey)
-    if (sourceMessages.length === 0) continue
-    storage.setItem(targetKey, JSON.stringify(sourceMessages))
-    return
-  }
+// Legacy migration from guest/shared keys is retired so another user's cached
+// thread can never be copied into a signed-in account.
+export function migrateAgentMessages(_storage: Storage, _userId?: string) {
+  return
 }
 
 export function clearAgentMessages(storage: Storage, userId?: string) {
-  for (const key of candidateStorageKeys(userId)) {
-    storage.removeItem(key)
-  }
+  const nextEpoch = getAgentClearEpoch(storage, userId) + 1
+  storage.setItem(clearEpochStorageKey(userId), String(nextEpoch))
+  storage.removeItem(chatStorageKey(userId))
+  storage.removeItem(chatStorageKey('guest'))
+  storage.removeItem(LEGACY_AGENT_CHAT_STORAGE_KEY)
   clearAgentDraft(storage, userId)
+  return nextEpoch
 }

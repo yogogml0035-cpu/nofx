@@ -29,6 +29,8 @@ type Store struct {
 	equity         *EquityStore
 	order          *OrderStore
 	grid           *GridStore
+	accountExec    *AccountExecutionStore
+	recovery       *RecoveryStore
 	aiCharge       *AIChargeStore
 	aiUsage        *AIUsageStore
 	traderMemory   *TraderMemoryStore
@@ -172,6 +174,15 @@ func (s *Store) initTables() error {
 	}
 	if err := s.TraderMemory().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize trader memory tables: %w", err)
+	}
+	if err := s.AccountExecution().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize account execution tables: %w", err)
+	}
+	if err := s.Recovery().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize recovery tables: %w", err)
+	}
+	if err := s.RunMigrations(); err != nil {
+		return fmt.Errorf("failed to run database migrations: %w", err)
 	}
 	return nil
 }
@@ -392,6 +403,16 @@ func (s *Store) Grid() *GridStore {
 	return s.grid
 }
 
+// AccountExecution gets per-account autonomous execution authority storage.
+func (s *Store) AccountExecution() *AccountExecutionStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.accountExec == nil {
+		s.accountExec = NewAccountExecutionStore(s.gdb)
+	}
+	return s.accountExec
+}
+
 // AIUsage gets per-call provider usage storage (Item #31 / A8).
 func (s *Store) AIUsage() *AIUsageStore {
 	s.mu.Lock()
@@ -410,6 +431,16 @@ func (s *Store) AICharge() *AIChargeStore {
 		s.aiCharge = NewAIChargeStore(s.gdb)
 	}
 	return s.aiCharge
+}
+
+// Recovery gets recovery state and conflict record storage.
+func (s *Store) Recovery() *RecoveryStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recovery == nil {
+		s.recovery = NewRecoveryStore(s.gdb)
+	}
+	return s.recovery
 }
 
 // TelegramConfig gets Telegram bot configuration storage

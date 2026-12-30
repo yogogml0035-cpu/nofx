@@ -9,6 +9,7 @@ package gate
 // 文档依据：docs/research/gate/gate-price-order-docs.md。
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -17,7 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"nofx/faultinject"
 	"nofx/logger"
+	"nofx/store"
 	"nofx/trader/types"
 
 	"github.com/gate/gateapi-go/v7"
@@ -723,16 +726,14 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 		return types.ProtectionUpdateResult{}, fmt.Errorf(
 			"current protection for %s %s is not readable (%s); refusing to modify", normalized, symbol, current.Reason)
 	}
-	if current.Status == types.ProtectionStatusMissing {
-		return types.ProtectionUpdateResult{}, fmt.Errorf(
-			"current protection for %s %s is missing (%s); refusing to modify", normalized, symbol, current.Reason)
-	}
 	oldOrders := protectiveKindViews(views, gateKind)
 	if len(oldOrders) == 0 {
-		// Recovery path for sl_only: when stop-loss is verified active & covering the position,
-		// allow update_take_profit to cleanly restore the missing take-profit order (healing back to both_active).
-		if gateKind == ProtectiveTakeProfit && current.Status == types.ProtectionStatusSLOnly && current.StopLoss > 0 {
-			order, buildErr := BuildPositionProtectiveOrder(symbol, normalized, ProtectiveTakeProfit, newPrice)
+		// Recovery paths: create the first stop on a position that has none
+		// (a first external no-stop handover), or restore a missing take-profit
+		// on an sl_only position. Both are known states with no order to replace.
+		if current.Status == types.ProtectionStatusMissing ||
+			(gateKind == ProtectiveTakeProfit && current.Status == types.ProtectionStatusSLOnly && current.StopLoss > 0) {
+			order, buildErr := BuildPositionProtectiveOrder(symbol, normalized, gateKind, newPrice)
 			if buildErr != nil {
 				return types.ProtectionUpdateResult{}, buildErr
 			}
@@ -740,18 +741,20 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 			if placeErr != nil {
 				return types.ProtectionUpdateResult{}, placeErr
 			}
-			if verifyErr := t.verifyProtectiveOrder(symbol, normalized, ProtectiveTakeProfit, newOrderID, newPrice); verifyErr != nil {
+			if verifyErr := t.verifyProtectiveOrder(symbol, normalized, gateKind, newOrderID, newPrice); verifyErr != nil {
 				_ = t.CancelProtectiveOrder(newOrderID)
-				return types.ProtectionUpdateResult{}, fmt.Errorf("restored take profit order %s did not appear in trigger order list: %w", newOrderID, verifyErr)
+				return types.ProtectionUpdateResult{}, fmt.Errorf("restored %s order %s did not appear in trigger order list: %w",
+					protectiveKindLabel(gateKind), newOrderID, verifyErr)
 			}
-			if effErr := t.verifyEffectiveProtection(symbol, normalized, ProtectiveTakeProfit, market, newPrice); effErr != nil {
+			if effErr := t.verifyEffectiveProtection(symbol, normalized, gateKind, market, newPrice); effErr != nil {
 				return types.ProtectionUpdateResult{}, effErr
 			}
 			if _, posCheckErr := t.findPosition(symbol, normalized); posCheckErr != nil {
-				return types.ProtectionUpdateResult{}, fmt.Errorf("cannot confirm position after restoring take profit %s: %w", newOrderID, posCheckErr)
+				return types.ProtectionUpdateResult{}, fmt.Errorf("cannot confirm position after restoring %s %s: %w",
+					protectiveKindLabel(gateKind), newOrderID, posCheckErr)
 			}
-			logger.Infof("  [Gate] Restored missing take profit on sl_only position: %s %s tp=%s (id=%s)",
-				normalized, symbol, alignedText, newOrderID)
+			logger.Infof("  [Gate] Restored missing %s on %s position: %s %s price=%s (id=%s)",
+				protectiveKindLabel(gateKind), current.Status, normalized, symbol, alignedText, newOrderID)
 			return types.ProtectionUpdateResult{
 				GatewayOrderID:   newOrderID,
 				EffectiveOrderID: newOrderID,
@@ -855,7 +858,7 @@ func (t *GateTrader) UpdateProtection(req types.ProtectionUpdateRequest) (types.
 	}
 
 	// 2) 受控撤旧建新：撤旧确认 -> 建新 -> 回读确认。
-	result, ok, err := t.replaceProtectionCancelFirst(symbol, normalized, gateKind, oldOrders, oldPrice, newPrice)
+	result, ok, err := t.replaceProtectionCancelFirst(req, symbol, normalized, gateKind, oldOrders, oldPrice, newPrice)
 	base.ReplacedOrderIDs = result.ReplacedOrderIDs
 	base.GatewayOrderID = result.GatewayOrderID
 	base.EffectiveOrderID = result.EffectiveOrderID
@@ -912,10 +915,74 @@ func (t *GateTrader) amendProtection(symbol, side string, kind ProtectiveKind, o
 	}, nil
 }
 
+// ProtectionStageRecorder persists the cancel-old -> place-new stages. The
+// concrete *store.ProtectionReplacementStore satisfies it; a nil recorder
+// disables persistence.
+type ProtectionStageRecorder interface {
+	CreateOrGetProtectionReplacement(*store.ProtectionReplacement) (*store.ProtectionReplacement, error)
+	UpdateProtectionReplacementStage(id, stage string, upd store.ProtectionReplacementUpdate) error
+}
+
+// SetProtectionStageRecorder arms the adapter with the durable stage store.
+// It is set once at construction, before any protection update runs.
+func (t *GateTrader) SetProtectionStageRecorder(rec ProtectionStageRecorder) {
+	t.protectionStages = rec
+}
+
+func protectionOrderIDsJSON(orders []TriggerOrderView) string {
+	ids := make([]string, 0, len(orders))
+	for _, order := range orders {
+		ids = append(ids, order.OrderID())
+	}
+	payload, err := json.Marshal(ids)
+	if err != nil {
+		return "[]"
+	}
+	return string(payload)
+}
+
+func (t *GateTrader) recordProtectionStage(req types.ProtectionUpdateRequest, stage string, upd store.ProtectionReplacementUpdate) {
+	if t.protectionStages == nil || req.ReplacementID == "" {
+		return
+	}
+	if err := t.protectionStages.UpdateProtectionReplacementStage(req.ReplacementID, stage, upd); err != nil {
+		logger.Warnf("  [Gate] Could not persist protection replacement stage %s: %v", stage, err)
+	}
+}
+
+func (t *GateTrader) createProtectionReplacementRecord(req types.ProtectionUpdateRequest, symbol, side string, oldOrders []TriggerOrderView, oldPrice, newPrice float64) bool {
+	if t.protectionStages == nil || req.ReplacementID == "" {
+		return false
+	}
+	oldIDs := protectionOrderIDsJSON(oldOrders)
+	if _, err := t.protectionStages.CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
+		ID: req.ReplacementID, IntentID: req.IntentID, AccountKey: req.AccountKey, TraderID: req.TraderID,
+		LifecycleID: req.LifecycleID, LifecycleRevision: req.LifecycleRevision,
+		Symbol: symbol, Side: side, Kind: string(req.Kind), Stage: store.ProtectionStagePlanned,
+		OldOrderIDsJSON: oldIDs, OldPrice: oldPrice, TargetPrice: newPrice,
+	}); err != nil {
+		logger.Warnf("  [Gate] Could not persist protection replacement plan: %v", err)
+		return false
+	}
+	t.recordProtectionStage(req, store.ProtectionStagePlanned, store.ProtectionReplacementUpdate{OldOrderIDsJSON: oldIDs})
+	return true
+}
+
 // replaceProtectionCancelFirst 受控撤旧建新：撤掉同类全部旧单并回读确认 -> 建新 -> 回读确认生效。
 // 任一失败都尝试按原价恢复保护；保护已无法确认时返回包装 ErrPositionUnprotected 的错误。
-func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind ProtectiveKind, oldOrders []TriggerOrderView, oldPrice, newPrice float64) (types.ProtectionUpdateResult, bool, error) {
-	result := types.ProtectionUpdateResult{}
+func (t *GateTrader) replaceProtectionCancelFirst(req types.ProtectionUpdateRequest, symbol, side string, kind ProtectiveKind, oldOrders []TriggerOrderView, oldPrice, newPrice float64) (result types.ProtectionUpdateResult, ok bool, err error) {
+	result = types.ProtectionUpdateResult{}
+	ok = false
+	recordCreated := false
+	defer func() {
+		if !ok && recordCreated {
+			reason := "replacement did not complete"
+			if err != nil {
+				reason = err.Error()
+			}
+			t.recordProtectionStage(req, store.ProtectionStageFailed, store.ProtectionReplacementUpdate{FailureReason: reason})
+		}
+	}()
 	market, err := t.GetMarketPrice(symbol)
 	if err != nil {
 		return result, false, err
@@ -930,6 +997,8 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 	if len(oldOrders) == 0 {
 		return result, false, fmt.Errorf("old %s order disappeared before replacement", protectiveKindLabel(kind))
 	}
+	recordCreated = t.createProtectionReplacementRecord(req, symbol, side, oldOrders, oldPrice, newPrice)
+	faultinject.BeforeCancelOld()
 
 	replaced := make([]string, 0, len(oldOrders))
 	goneReported := make(map[string]error)
@@ -985,6 +1054,10 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 			fmt.Errorf("old %s order %s still visible after cancellation", protectiveKindLabel(kind), remaining[0].OrderID()),
 			t.restoreReplacement(symbol, side, kind, "", oldPrice, market))
 	}
+	t.recordProtectionStage(req, store.ProtectionStageOldCancelled, store.ProtectionReplacementUpdate{
+		CancelledOrderIDsJSON: protectionOrderIDsJSON(oldOrders),
+	})
+	faultinject.AfterCancelOldBeforeNew()
 
 	order, err := BuildPositionProtectiveOrder(symbol, side, kind, newPrice)
 	if err != nil {
@@ -1000,6 +1073,7 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 			fmt.Errorf("new %s order %s did not appear in the trigger order list: %w", protectiveKindLabel(kind), newOrderID, err),
 			t.restoreReplacement(symbol, side, kind, newOrderID, oldPrice, market))
 	}
+	t.recordProtectionStage(req, store.ProtectionStageNewPlaced, store.ProtectionReplacementUpdate{NewOrderID: newOrderID})
 	if err := t.verifyEffectiveProtection(symbol, side, kind, market, newPrice); err != nil {
 		return result, false, errors.Join(err, t.restoreReplacement(symbol, side, kind, newOrderID, oldPrice, market))
 	}
@@ -1013,6 +1087,11 @@ func (t *GateTrader) replaceProtectionCancelFirst(symbol, side string, kind Prot
 	result.OrderID = newOrderID
 	result.Status = "applied"
 	result.ConfirmSource = "trigger_list+position"
+	t.recordProtectionStage(req, store.ProtectionStageConfirmed, store.ProtectionReplacementUpdate{
+		NewOrderID: newOrderID, EffectiveOrderID: newOrderID, ConfirmSource: result.ConfirmSource,
+	})
+	ok = true
+	faultinject.AfterNewActive()
 	return result, true, nil
 }
 

@@ -1,6 +1,8 @@
 package trader
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"nofx/kernel"
 	"nofx/logger"
@@ -47,6 +49,10 @@ func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
 		provider = model.Provider
 	}
 	opts := model.ClientOptions()
+	// AC-06: a normal-trading model request must not be re-paid by the
+	// transport after the upstream accepted it. The bounded retry belongs to the
+	// Harness step marker, which refuses to redo an accepted step.
+	opts = append(opts, mcp.WithMaxRetries(1))
 	client := mcp.NewAIClientByProvider(provider, opts...)
 	if client == nil {
 		client = mcp.NewClient(opts...)
@@ -68,6 +74,7 @@ func (at *AutoTrader) ReloadAIModel(model *store.AIModel) error {
 	at.config.CustomAPIURL = model.CustomAPIURL
 	at.config.CustomModelName = model.CustomModelName
 	at.config.APIProtocol = mcp.APIProtocol(model.APIProtocol)
+	at.modelRevision = ModelRevisionOf(model)
 	at.mcpClientMu.Unlock()
 
 	capability := model.Capability()
@@ -220,7 +227,8 @@ type AutoTraderConfig struct {
 	// Trader identification
 	ID      string // Trader unique identifier (for log directory, etc.)
 	Name    string // Trader display name
-	AIModel string // AI model: "qwen" or "deepseek"
+	AIModel   string // AI model: "qwen" or "deepseek"
+	AIModelID string // Bound AIModel row ID for runtime authorization re-verification
 
 	// Trading platform selection
 	Exchange   string // Exchange type: "binance", "bybit", "okx", "bitget", "gate", "aster" or "lighter"
@@ -305,6 +313,13 @@ type AutoTraderConfig struct {
 
 	// Strategy configuration (use complete strategy config)
 	StrategyConfig *store.StrategyConfig // Strategy configuration (includes coin sources, indicators, risk control, prompts, etc.)
+	// StrategyRef names the immutable snapshot StrategyConfig was loaded from:
+	// the strategy and the version a run batch adopted. A zero version means the
+	// instance was built from the latest saved config without an adoption.
+	StrategyRef store.RunStrategyRef
+	// ModelRevision identifies the bound model row (id@updatedAt) the client was
+	// built from, so a decision can be traced to the model config it used.
+	ModelRevision string
 }
 
 // AutoTrader automatic trader
@@ -333,10 +348,16 @@ type AutoTrader struct {
 	// stopRequested marks an explicit stop (manual/force detach) so an in-flight
 	// AI decision that has not reached the exchange can be discarded before
 	// submitting an order (A5-09). It is cleared when the trader starts again.
-	stopRequested          bool
-	statusMu               sync.RWMutex     // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
-	startTime              time.Time        // System start time
-	callCount              int              // AI call count
+	stopRequested bool
+	statusMu      sync.RWMutex // Protects startTime/callCount/lastResetTime read by GetStatus while the loop runs
+	startTime     time.Time    // System start time
+	callCount     int          // AI call count
+	// scanInterval is the effective cadence captured at construction. GetStatus
+	// reads it while the decision harness may still normalize the strategy
+	// config, so the status path must not read that mutable config.
+	scanInterval           atomic.Int64
+	strategyType           string
+	gridSymbol             string
 	positionFirstSeenTime  map[string]int64 // Position first seen time (symbol_side -> timestamp in milliseconds)
 	positionFirstSeenMutex sync.RWMutex     // Protects positionFirstSeenTime (API reads it too)
 	// protectionSnapshots 保存本进程每轮实际回读到的有效保护（Item #31 / C2.1 R5）：
@@ -374,9 +395,14 @@ type AutoTrader struct {
 	inFlightProtectionOps         map[string]int
 	cycleMu                       sync.Mutex
 	cycleInFlight                 atomic.Bool
+	cycleEvidenceMu               sync.RWMutex
+	cycleStartedAt                time.Time
+	cycleStrategyRef              store.RunStrategyRef
+	cycleModelRevision            string
 	highPriorityCooldown          time.Duration
 	lastBalanceSyncTime           time.Time
 	userID                        string     // User ID
+	gridStateMu                   sync.RWMutex
 	gridState                     *GridState // Grid trading state (only used when StrategyType == "grid_trading")
 	consecutiveAIFailures         int        // Consecutive AI call failures
 	safeMode                      bool       // Safe mode: no new positions, protect existing ones
@@ -390,6 +416,30 @@ type AutoTrader struct {
 	// lastPromptConfigHash identifies the strategy/model/template configuration
 	// that produced the last real prompt observation (A5-02).
 	lastPromptConfigHash string
+	// strategyRef is the adopted snapshot of this instance (see AutoTraderConfig).
+	strategyRef store.RunStrategyRef
+	// accountKey is the real funding account this instance trades on. It keys
+	// the position lifecycles the instance observes and hands over.
+	accountKeyMu sync.RWMutex
+	accountKey   string
+	// lifecycleRefs is the last cycle's observed lifecycle state per position.
+	// Autonomous actions compare a fresh read against it before the exchange
+	// is touched, so a manual close-and-reopen never receives an old action.
+	lifecycleRefsMu sync.RWMutex
+	lifecycleRefs   map[string]lifecycleRef
+	// runID is the run batch this instance writes decisions for. It is set once
+	// the batch is persisted and never changes afterwards.
+	runID atomic.Int64
+	// modelRevision follows ReloadAIModel under mcpClientMu.
+	modelRevision string
+	// harnessClient/harnessLoop run the normal decision loop through the 04
+	// service kernel. The remote client owns the model connection; a missing
+	// Harness fails closed instead of reviving an in-process loop.
+	harnessMu     sync.RWMutex
+	harnessClient harnessTaskSubmitter
+	harnessLoop   kernel.DecisionLoop
+	harnessClose  func()
+	harnessOnce   sync.Once
 }
 
 // NewAutoTrader creates an automatic trader
@@ -441,6 +491,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	capability := store.ResolveModelCapability(config.ContextWindow, config.MaxOutputTokens)
 	clientOptions := store.CapabilityClientOptions(config.ReasoningEffort, capability)
 	clientOptions = append(clientOptions, mcp.WithAPIProtocol(config.APIProtocol))
+	clientOptions = append(clientOptions, mcp.WithMaxRetries(1))
 	mcpClient = mcp.NewAIClientByProvider(aiModel, clientOptions...)
 	if mcpClient == nil {
 		mcpClient = mcp.NewClient(clientOptions...)
@@ -484,7 +535,11 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		trader = bitget.NewBitgetTrader(config.BitgetAPIKey, config.BitgetSecretKey, config.BitgetPassphrase)
 	case "gate":
 		logger.Infof("🏦 [%s] Using Gate.io Futures trading", config.Name)
-		trader = gate.NewGateTrader(config.GateAPIKey, config.GateSecretKey)
+		gt := gate.NewGateTrader(config.GateAPIKey, config.GateSecretKey)
+		if st != nil {
+			gt.SetProtectionStageRecorder(st.ProtectionReplacement())
+		}
+		trader = gt
 	case "kucoin":
 		logger.Infof("🏦 [%s] Using KuCoin Futures trading", config.Name)
 		trader = kucoin.NewKuCoinTrader(config.KuCoinAPIKey, config.KuCoinSecretKey, config.KuCoinPassphrase)
@@ -537,8 +592,16 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	}
 	strategyEngine := kernel.NewStrategyEngine(config.StrategyConfig)
 	logger.Infof("✓ [%s] Using strategy engine (strategy configuration loaded)", config.Name)
+	config.StrategyConfig.NormalizeProductSchema()
+	strategyType, gridSymbol := "", ""
+	if config.StrategyConfig != nil {
+		strategyType = config.StrategyConfig.StrategyType
+		if config.StrategyConfig.GridConfig != nil {
+			gridSymbol = config.StrategyConfig.GridConfig.Symbol
+		}
+	}
 
-	return &AutoTrader{
+	at := &AutoTrader{
 		id:                    config.ID,
 		name:                  config.Name,
 		aiModel:               config.AIModel,
@@ -550,6 +613,8 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		effectiveAPIKey:       apiKey,
 		store:                 st,
 		strategyEngine:        strategyEngine,
+		strategyRef:           config.StrategyRef,
+		modelRevision:         config.ModelRevision,
 		cycleNumber:           cycleNumber,
 		initialBalance:        config.InitialBalance,
 		lastResetTime:         time.Now(),
@@ -566,7 +631,69 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		selfOpenedMutex:       sync.RWMutex{},
 		lastBalanceSyncTime:   time.Now(),
 		userID:                userID,
-	}, nil
+		strategyType:          strategyType,
+		gridSymbol:            gridSymbol,
+	}
+	at.scanInterval.Store(int64(at.scanCadence()))
+	if client, closeFn, err := newHarnessClient(at); err != nil {
+		logger.Warnf("⚠ [%s] Harness client unavailable: %v", config.Name, err)
+	} else {
+		at.harnessClient = client
+		at.harnessClose = closeFn
+		loop := &traderDecisionLoop{at: at, client: client}
+		at.harnessLoop = kernel.DecisionLoop{Remote: true, Run: loop.Run, Repair: loop.Repair}
+	}
+	return at, nil
+}
+
+// decisionLoop returns the configured Harness loop. Normal trading fails
+// closed when the independent Harness is unavailable.
+func (at *AutoTrader) decisionLoop() kernel.DecisionLoop {
+	if at == nil {
+		return unavailableTraderDecisionLoop()
+	}
+	at.harnessMu.RLock()
+	defer at.harnessMu.RUnlock()
+	if at.harnessLoop.Run == nil {
+		return unavailableTraderDecisionLoop()
+	}
+	return at.harnessLoop
+}
+
+func (at *AutoTrader) cycleEvidence() (time.Time, store.RunStrategyRef, string) {
+	at.cycleEvidenceMu.RLock()
+	started, ref, revision := at.cycleStartedAt, at.cycleStrategyRef, at.cycleModelRevision
+	at.cycleEvidenceMu.RUnlock()
+	if ref.ID == "" && ref.Version == 0 {
+		ref = at.strategyRef
+	}
+	if revision == "" {
+		revision = at.ModelRevision()
+	}
+	return started, ref, revision
+}
+
+func (at *AutoTrader) beginCycleEvidence() {
+	at.cycleEvidenceMu.Lock()
+	at.cycleStartedAt = time.Now().UTC()
+	at.cycleStrategyRef = at.strategyRef
+	at.cycleModelRevision = at.ModelRevision()
+	at.cycleEvidenceMu.Unlock()
+}
+
+func (at *AutoTrader) closeHarness() {
+	if at == nil {
+		return
+	}
+	at.harnessOnce.Do(func() {
+		at.harnessMu.Lock()
+		closeFn := at.harnessClose
+		at.harnessClose = nil
+		at.harnessMu.Unlock()
+		if closeFn != nil {
+			closeFn()
+		}
+	})
 }
 
 // resolveInitialBalance 校验并补齐初始资金。配置里的初始资金大于 0 时照用；不大于 0 是无效值
@@ -608,14 +735,29 @@ func (at *AutoTrader) latestDecisionAt() time.Time {
 	return records[len(records)-1].Timestamp
 }
 
+// PrepareStart clears a prior stop request before launching Run asynchronously,
+// so a Stop arriving before Run acquires isRunningMutex still cancels that start.
+func (at *AutoTrader) PrepareStart() {
+	at.isRunningMutex.Lock()
+	if !at.isRunning {
+		at.stopRequested = false
+	}
+	at.isRunningMutex.Unlock()
+}
+
 // Run runs the automatic trading main loop
 func (at *AutoTrader) Run() error {
 	at.isRunningMutex.Lock()
 	if at.isRunning {
 		at.isRunningMutex.Unlock()
-		// 更新保存时 LoadUserTradersFromStore 会按 is_running 自动拉起，handler 随后又显式 Run；
+		// 更新保存时 LoadUserTradersFromStore 会按 desired_state 自动恢复运行意愿，handler 随后又显式 Run；
 		// 两个 goroutine 必须只有一个进入循环，否则同一个 trader 会并发决策、可能重复下单。
 		logger.Infof("⏭ Trader %s is already running; duplicate Run ignored", at.id)
+		return nil
+	}
+	if at.stopRequested {
+		at.isRunningMutex.Unlock()
+		logger.Infof("⏭ Trader %s stop already requested before Run entered; aborting start", at.id)
 		return nil
 	}
 	// N1: requestStop 在同一把锁内读取并关闭该 channel；本循环只持有局部副本，
@@ -628,9 +770,13 @@ func (at *AutoTrader) Run() error {
 	at.statusMu.Lock()
 	at.startTime = time.Now()
 	at.statusMu.Unlock()
+	// The loop's WaitGroup slot is taken under the same lock that publishes
+	// isRunning, so a Stop that observes the running flag always happens after
+	// this Add. An Add racing with Wait is a WaitGroup misuse (and a race).
+	at.monitorWg.Add(1)
 	at.isRunning = true
-	at.stopRequested = false
 	at.isRunningMutex.Unlock()
+	defer at.monitorWg.Done()
 
 	logger.Info("🚀 AI-driven automatic trading system started")
 	at.logInfof("💰 Initial balance: %.2f USDT", at.initialBalance)
@@ -644,9 +790,6 @@ func (at *AutoTrader) Run() error {
 		at.logInfof("⚙️  Scan every %v, aligned to %s close + %v (UTC)", scanInterval, cadence, scanCloseDelay)
 	}
 	logger.Info("🤖 AI will make full decisions on leverage, position size, stop loss/take profit, etc.")
-
-	at.monitorWg.Add(1)
-	defer at.monitorWg.Done()
 
 	// Start drawdown monitoring
 	at.startDrawdownMonitor(stopMonitorCh)
@@ -739,6 +882,7 @@ func (at *AutoTrader) Run() error {
 		if gateTrader, ok := at.trader.(*gate.GateTrader); ok && at.store != nil && !at.IsGridStrategy() {
 			// 网格不消费 trader_positions，也不按备注区分下单入口：开启同步会把同一个账户上
 			// AI trader 的成交记到网格名下（污染记录）。网格的仓位归属按网格品种判定（D40）。
+			gateTrader.SetRunReference(at.RunBatchID(), at.strategyRef.Version)
 			gateTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopMonitorCh)
 			at.logInfof("🔄 Gate order+position sync enabled (every 30s)")
 		}
@@ -930,12 +1074,15 @@ func (at *AutoTrader) requestStop() bool {
 	return true
 }
 
-// Stop stops the automatic trading and waits for the run/monitor goroutines.
+// Stop stops the automatic trading and waits for the run/monitor goroutines,
+// even when RequestStop already signalled the transition.
 func (at *AutoTrader) Stop() {
-	if at.requestStop() {
-		at.monitorWg.Wait() // Wait for monitoring goroutine to finish
+	stopped := at.requestStop()
+	at.monitorWg.Wait()
+	if stopped {
 		logger.Info("⏹ Automatic trading system stopped")
 	}
+	at.closeHarness()
 }
 
 // RequestStop signals the trader to stop without waiting for an in-flight
@@ -1007,6 +1154,80 @@ func (at *AutoTrader) GetStrategyConfig() *store.StrategyConfig {
 		return at.config.StrategyConfig
 	}
 	return at.strategyEngine.GetConfig()
+}
+
+// AdoptedStrategy returns the immutable snapshot this instance runs: the
+// strategy and the version adopted at its explicit start. A restore keeps it;
+// only a new explicit start changes it.
+func (at *AutoTrader) AdoptedStrategy() store.RunStrategyRef {
+	if at == nil {
+		return store.RunStrategyRef{}
+	}
+	return at.strategyRef
+}
+
+// SetRunBatch binds the instance to the run batch that was persisted for it.
+// Decisions and recent-decision reads are scoped to this batch.
+func (at *AutoTrader) SetRunBatch(runID int64) {
+	if at == nil {
+		return
+	}
+	at.runID.Store(runID)
+}
+
+// RunBatchID returns the run batch this instance writes for (0 before the
+// batch is persisted).
+func (at *AutoTrader) RunBatchID() int64 {
+	if at == nil {
+		return 0
+	}
+	return at.runID.Load()
+}
+
+// ModelID returns the resolved AI model row ID this client was built from.
+func (at *AutoTrader) ModelID() string {
+	if at == nil {
+		return ""
+	}
+	return strings.TrimSpace(at.config.AIModelID)
+}
+
+// ModelRevision identifies the model row the current client was built from.
+func (at *AutoTrader) ModelRevision() string {
+	if at == nil {
+		return ""
+	}
+	at.mcpClientMu.RLock()
+	defer at.mcpClientMu.RUnlock()
+	return at.modelRevision
+}
+
+// ModelRevisionOf names a model row by id, nanosecond update time, and a short
+// auth/endpoint fingerprint so same-second or in-place credential edits change
+// the revision.
+func ModelRevisionOf(model *store.AIModel) string {
+	if model == nil || model.ID == "" {
+		return ""
+	}
+	if model.UpdatedAt.IsZero() && model.APIKey == "" && model.CustomAPIURL == "" && !model.Enabled {
+		return model.ID
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(string(model.APIKey)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(model.CustomAPIURL))
+	_, _ = h.Write([]byte{0})
+	if model.Enabled {
+		_, _ = h.Write([]byte("1"))
+	} else {
+		_, _ = h.Write([]byte("0"))
+	}
+	digest := hex.EncodeToString(h.Sum(nil)[:4])
+	var nanos int64
+	if !model.UpdatedAt.IsZero() {
+		nanos = model.UpdatedAt.UnixNano()
+	}
+	return fmt.Sprintf("%s@%d:%s", model.ID, nanos, digest)
 }
 
 // GetStore gets data store (for external access to decision records, etc.)

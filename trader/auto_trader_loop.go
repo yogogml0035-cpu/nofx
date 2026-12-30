@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/market"
+	"nofx/mcp"
 	"nofx/store"
 	"nofx/trader/types"
 	"strings"
@@ -15,17 +17,55 @@ import (
 
 // 测试缝：决策入口与决策记录的保存钩子（runCycle 的接线用例替换它们，不调用真实模型、不写库）
 var (
-	requestFullDecision = kernel.GetFullDecisionWithStrategy
-	decisionSavedHook   func(at *AutoTrader, record *store.DecisionRecord)
+	requestFullDecision = func(at *AutoTrader, ctx *kernel.Context, client mcp.AIClient, engine *kernel.StrategyEngine, variant string) (*kernel.FullDecision, error) {
+		return kernel.RunDecisionHarnessWithLoop(ctx, client, engine, variant, kernel.DefaultHarnessBudget(), at.decisionLoop())
+	}
+	decisionSavedHook func(at *AutoTrader, record *store.DecisionRecord)
 )
 
 func (at *AutoTrader) runCycle() error {
 	return at.runCycleWithReason("scheduled")
 }
 
+// revalidateHarnessDecision rejects a proposal that is late, belongs to
+// another cycle or arrives after the trader stopped. It runs before any
+// decision reaches execution; the send edge re-checks the account epoch and
+// the lifecycle revision again.
+func (at *AutoTrader) revalidateHarnessDecision(decision *kernel.FullDecision) string {
+	if at == nil || decision == nil {
+		return ""
+	}
+	summary := decision.HarnessSummary
+	if summary == nil {
+		return ""
+	}
+	if summary.CycleKey != "" {
+		want := harness.TraderTaskID(at.id, at.RunBatchID(), at.cycleNumber+1)
+		if summary.CycleKey != want {
+			return fmt.Sprintf("proposal belongs to cycle %s, not %s", summary.CycleKey, want)
+		}
+	}
+	if !summary.TaskDeadline.IsZero() {
+		if !summary.TaskCompletedAt.IsZero() && summary.TaskCompletedAt.After(summary.TaskDeadline) {
+			return "proposal completed after the cycle deadline"
+		}
+		if summary.TaskCompletedAt.IsZero() && time.Now().After(summary.TaskDeadline) {
+			return "proposal arrived after the cycle deadline"
+		}
+	}
+	at.isRunningMutex.RLock()
+	running := at.isRunning
+	at.isRunningMutex.RUnlock()
+	if !running {
+		return "trader is stopped"
+	}
+	return ""
+}
+
 func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	at.cycleMu.Lock()
 	at.cycleInFlight.Store(true)
+	at.beginCycleEvidence()
 	defer func() {
 		at.cycleInFlight.Store(false)
 		at.cycleMu.Unlock()
@@ -97,6 +137,9 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	if strings.TrimSpace(triggerReason) != "" {
 		ctx.TriggerReason = triggerReason
 	}
+	// Before any model call the round's market reference is provably not sent;
+	// the call site below replaces this with the status it proves.
+	at.stampMarketReferenceAudit(record, ctx, nil, at.marketReferenceSelection(), nil)
 
 	// Save equity snapshot independently (decoupled from AI decision, used for drawing profit curve)
 	// NOTE: Must be called BEFORE candidate coins check to ensure equity is always recorded
@@ -112,8 +155,8 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 		ctx.Account.PositionCount = len(remaining)
 	}
 	if len(failures) > 0 {
-		// 平不掉的仓位仍留在 ctx.Positions 里交给模型；本轮禁止开仓，其余动作照常
-		at.setCycleOpenBlockReason("a position lost its stop loss and could not be closed")
+		// 平不掉或读不到保护的仓位仍留在 ctx.Positions 里交给模型；本轮禁止开仓，其余动作照常
+		at.setCycleOpenBlockReason("a position's protection could not be confirmed or restored")
 		for _, failure := range failures {
 			at.logErrorf("🚨 %v", failure)
 			record.ExecutionLog = append(record.ExecutionLog, "PROTECTION LOST: "+failure.Error())
@@ -167,10 +210,13 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 
 	// 5. Use strategy engine to call AI for decision
 	at.logInfof("🤖 Requesting AI analysis and decision... [Strategy Engine]")
-	aiDecision, err := requestFullDecision(ctx, at.currentAIClient(), at.strategyEngine, "balanced")
+	aiDecision, err := requestFullDecision(at, ctx, at.currentAIClient(), at.strategyEngine, "balanced")
 	if aiDecision != nil && aiDecision.PromptInputTokens > 0 {
 		at.RecordPromptBudget(aiDecision.PromptInputTokens, aiDecision.PromptOutputBudget)
 	}
+	// The round's market reference audit: the frozen summary with the request
+	// status this call proves (AC-10/AC-11).
+	at.stampMarketReferenceAudit(record, ctx, aiDecision, at.marketReferenceSelection(), err)
 
 	if aiDecision != nil && aiDecision.SkippedReason != "" {
 		at.logWarnf("⏭️ AI decision skipped: %s", aiDecision.SkippedReason)
@@ -178,6 +224,8 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 		record.ExecutionLog = append(record.ExecutionLog, "AI call skipped: "+aiDecision.SkippedReason)
 		if saveErr := at.saveDecision(record); saveErr != nil {
 			at.logWarnf("⚠ Failed to save decision record: %v", saveErr)
+		} else {
+			at.ackHarnessSummary(record.HarnessSummary)
 		}
 		at.noteRejectedDecisions(nil)
 		return nil
@@ -258,6 +306,7 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 		if saveErr := at.saveDecision(record); saveErr != nil {
 			at.logWarnf("⚠ Failed to save decision record: %v", saveErr)
 		} else {
+			at.ackHarnessSummary(record.HarnessSummary)
 			at.persistModelUsage(record, aiDecision)
 			at.recordAICharge(record.ID)
 		}
@@ -287,6 +336,26 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	}
 	if wasSafeMode {
 		at.logInfof("🛡️ SAFE MODE DEACTIVATED — AI is working again. Resuming normal trading.")
+	}
+
+	// AC-04/AC-09: a late or stale proposal is rejected before any write, and
+	// a cycle without a valid proposal records the wait reason instead of paying
+	// for another model call.
+	if reason := at.revalidateHarnessDecision(aiDecision); reason != "" {
+		at.logWarnf("🚫 Proposal rejected before execution: %s", reason)
+		record.ExecutionLog = append(record.ExecutionLog, "LATE PROPOSAL REJECTED: "+reason)
+		if record.HarnessSummary != nil {
+			record.HarnessSummary.DecisionKind = "wait"
+			record.HarnessSummary.BudgetStopReason = reason
+		}
+		aiDecision.Decisions = nil
+	}
+	if len(aiDecision.Decisions) == 0 {
+		reason := "no valid proposal"
+		if record.HarnessSummary != nil && record.HarnessSummary.BudgetStopReason != "" {
+			reason = record.HarnessSummary.BudgetStopReason
+		}
+		record.ExecutionLog = append(record.ExecutionLog, "WAIT: "+reason)
 	}
 
 	// // 5. Print system prompt
@@ -436,6 +505,7 @@ func (at *AutoTrader) runCycleWithReason(triggerReason string) error {
 	if err := at.saveDecision(record); err != nil {
 		at.logWarnf("⚠ Failed to save decision record: %v", err)
 	} else {
+		at.ackHarnessSummary(record.HarnessSummary)
 		at.persistDecisionAttribution(record, ctx)
 		at.persistModelUsage(record, aiDecision)
 		at.recordAICharge(record.ID)
@@ -736,6 +806,8 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 
 	// 对账：交易所读取成功时清掉已经不存在（或已被别人的仓位取代）的 OPEN 记录（F63）
 	at.reconcileOpenPositionRecords(positions)
+	// 生命周期镜像：本次读到的非零仓位开/刷新生命周期，消失的仓位结束生命周期。
+	at.observePositionLifecycles(positions)
 
 	var positionInfos []kernel.PositionInfo
 	totalMarginUsed := 0.0
@@ -763,7 +835,23 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 
 		// 只把本 trader 开出的仓位交给模型（计划文档 D40）：不是本 trader 开出的持仓对模型
 		// 不可见、不管理、不平仓。归属判定见 isOwnPosition（网格品种 / DB 的 OPEN 记录 / 本进程刚开出）。
-		if !at.isOwnPosition(symbol, side) {
+		own := at.isOwnPosition(symbol, side)
+		if !own && at.canAutoAdoptManualPosition(symbol, side) {
+			// AC-11: a manual position inside the authorized add-risk scope is
+			// recorded as taken over once its protection is verified, and is
+			// judged from the next cycle. A first no-stop position is never
+			// adopted here: it stays manual until the user chooses.
+			if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
+				if protection, err := manager.PositionProtection(symbol, side); err == nil && protection.StopLoss > 0 {
+					if err := at.adoptManualPosition(symbol, side, pos, protection); err != nil {
+						at.logWarnf("⚠️ Manual position adoption skipped for %s %s: %v", side, symbol, err)
+					} else {
+						own = true
+					}
+				}
+			}
+		}
+		if !own {
 			logger.Infof("🙈 [%s] Ignoring %s %s position not opened by this trader (D40)", at.name, side, symbol)
 			continue
 		}
@@ -980,12 +1068,13 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	callCount := at.callCount
 	at.statusMu.RUnlock()
 	ctx := &kernel.Context{
-		CurrentTime:     time.UnixMilli(snapshotMs).UTC().Format("2006-01-02 15:04:05 UTC"),
-		RuntimeMinutes:  int(time.Since(startTime).Minutes()),
-		CallCount:       callCount,
-		BTCETHLeverage:  btcEthLeverage,
-		AltcoinLeverage: altcoinLeverage,
-		IsCrossMargin:   at.config.IsCrossMargin,
+		CurrentTime:       time.UnixMilli(snapshotMs).UTC().Format("2006-01-02 15:04:05 UTC"),
+		DecisionStartedAt: time.UnixMilli(snapshotMs).UTC(),
+		RuntimeMinutes:    int(time.Since(startTime).Minutes()),
+		CallCount:         callCount,
+		BTCETHLeverage:    btcEthLeverage,
+		AltcoinLeverage:   altcoinLeverage,
+		IsCrossMargin:     at.config.IsCrossMargin,
 		Account: kernel.AccountInfo{
 			Principal:        principal,
 			TotalEquity:      totalEquity,
@@ -1000,14 +1089,16 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		Positions:      positionInfos,
 		CandidateCoins: candidateCoins,
 	}
+	if started, _, _ := at.cycleEvidence(); !started.IsZero() {
+		ctx.DecisionStartedAt = started
+	}
 
-	// 6.5 Market environment context (per-strategy opt-in; parallel fetch, fail-soft)
-	if strategyConfig.MarketContext.MarketContextEnabled() && strategyConfig.StrategyType != "grid_trading" {
+	// 6.5 Market reference snapshot: the adopted run version's selection, frozen
+	// once per round for the prompt, the read-only tool and the audit (S2/S3).
+	if selection := strategyConfig.MarketReference; len(selection) > 0 {
 		envCtx, envCancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer envCancel()
-		ctx.MarketEnv = at.fetchMarketEnvSnapshot(envCtx, strategyConfig.MarketContext)
-		logger.Infof("🌐 [%s] Market environment context assembled (overview=%t fear_greed=%t news_sentiment=%t)",
-			at.name, strategyConfig.MarketContext.Overview, strategyConfig.MarketContext.FearGreed, strategyConfig.MarketContext.NewsSentiment)
+		ctx.MarketReference = at.collectMarketReferenceSnapshot(envCtx, selection)
 	}
 
 	// 7. Add recent closed trades (if store is available)
@@ -1107,7 +1198,9 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				})
 			}
 		}
-		if latestRecs, err := at.store.Decision().GetLatestRecords(at.id, 10); err != nil {
+		// A new run batch replays only its own reasoning (AC-14).
+		latestRecs, err := at.store.Decision().GetLatestRecordsForRun(at.id, at.RunBatchID(), 10)
+		if err != nil {
 			at.logWarnf("⚠️ Failed to load recent decision summaries: %v", err)
 		} else {
 			for i := len(latestRecs) - 1; i >= 0; i-- {

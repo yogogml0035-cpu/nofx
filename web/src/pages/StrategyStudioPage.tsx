@@ -14,30 +14,19 @@ import {
   Zap,
   Activity,
   Save,
-  Sparkles,
-  Eye,
-  Play,
-  FileText,
   Loader2,
-  RefreshCw,
-  Clock,
   Bot,
-  Terminal,
-  Send,
   Download,
   Upload,
-  Globe,
 } from 'lucide-react'
 import type {
   Strategy,
   StrategyConfig,
   AIStrategyConfig,
-  AIModel,
   GridStrategyConfig,
 } from '../types'
 import { confirmToast, notify } from '../lib/notify'
 import { CoinSourceEditor } from '../components/strategy/CoinSourceEditor'
-import { MarketContextEditor } from '../components/strategy/MarketContextEditor'
 import { IndicatorEditor } from '../components/strategy/IndicatorEditor'
 import { RiskControlEditor } from '../components/strategy/RiskControlEditor'
 
@@ -45,8 +34,9 @@ import {
   GridConfigEditor,
   defaultGridConfig,
 } from '../components/strategy/GridConfigEditor'
+import { MarketContextEditor } from '../components/strategy/MarketContextEditor'
 import { TokenEstimateBar } from '../components/strategy/TokenEstimateBar'
-import { NofxSelect } from '../components/ui/select'
+import { StrategyVersionHint } from '../components/strategy/StrategyVersionHint'
 import { t } from '../i18n/translations'
 
 const API_BASE = import.meta.env.VITE_API_BASE || ''
@@ -79,15 +69,6 @@ const strategyPromptTemplatesEn = [
 
 const getAIConfig = (config: StrategyConfig): AIStrategyConfig | null => {
   if (config.ai_config) return config.ai_config
-  if (config.coin_source && config.indicators && config.risk_control) {
-    return {
-      coin_source: config.coin_source,
-      indicators: config.indicators,
-      risk_control: config.risk_control,
-      prompt_sections: config.prompt_sections,
-      custom_prompt: config.custom_prompt,
-    }
-  }
   return null
 }
 
@@ -95,8 +76,10 @@ const normalizeStrategyConfig = (config: StrategyConfig): StrategyConfig => {
   const aiConfig = getAIConfig(config)
   const strategyType = config.strategy_type || 'ai_trading'
   return {
+    schema_version: config.schema_version,
     strategy_type: strategyType,
     language: config.language,
+    market_reference: config.market_reference,
     ai_config: aiConfig || undefined,
     grid_config: config.grid_config,
   }
@@ -118,45 +101,15 @@ export function StrategyStudioPage() {
   const [error, setError] = useState<string | null>(null)
   const [hasChanges, setHasChanges] = useState(false)
 
-  // AI Models for test run
-  const [aiModels, setAiModels] = useState<AIModel[]>([])
-  const [selectedModelId, setSelectedModelId] = useState<string>('')
-
   // Accordion states for left panel
   const [expandedSections, setExpandedSections] = useState({
     gridConfig: true,
     coinSource: false,
-    marketContext: false,
     indicators: false,
     riskControl: false,
-    promptSections: false,
     customPrompt: false,
   })
 
-  // Right panel states
-  const [activeRightTab, setActiveRightTab] = useState<'prompt' | 'test'>(
-    'prompt'
-  )
-  const [promptPreview, setPromptPreview] = useState<{
-    system_prompt: string
-    user_prompt?: string
-    prompt_variant: string
-    config_summary: Record<string, unknown>
-  } | null>(null)
-  const [isLoadingPrompt, setIsLoadingPrompt] = useState(false)
-  const selectedVariant = 'balanced'
-
-  // AI Test Run states
-  const [aiTestResult, setAiTestResult] = useState<{
-    system_prompt?: string
-    user_prompt?: string
-    ai_response?: string
-    reasoning?: string
-    decisions?: unknown[]
-    error?: string
-    duration_ms?: number
-  } | null>(null)
-  const [isRunningAiTest, setIsRunningAiTest] = useState(false)
   const gridConfigCacheRef = useRef<Record<string, GridStrategyConfig>>({})
   const aiConfigCacheRef = useRef<Record<string, AIStrategyConfig>>({})
   const selectedStrategyIDRef = useRef<string>('')
@@ -168,28 +121,6 @@ export function StrategyStudioPage() {
       [section]: !prev[section],
     }))
   }
-
-  // Fetch AI Models
-  const fetchAiModels = useCallback(async () => {
-    if (!token) return
-    try {
-      const response = await fetch(`${API_BASE}/api/models`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      if (response.ok) {
-        const data = await response.json()
-        // Backend returns an array, not { models: [] }
-        const allModels = Array.isArray(data) ? data : data.models || []
-        const enabledModels = allModels.filter((m: AIModel) => m.enabled)
-        setAiModels(enabledModels)
-        if (enabledModels.length > 0 && !selectedModelId) {
-          setSelectedModelId(enabledModels[0].id)
-        }
-      }
-    } catch (err) {
-      console.error('Failed to fetch AI models:', err)
-    }
-  }, [token, selectedModelId])
 
   // Fetch strategies
   const fetchStrategies = useCallback(async () => {
@@ -233,8 +164,7 @@ export function StrategyStudioPage() {
 
   useEffect(() => {
     fetchStrategies()
-    fetchAiModels()
-  }, [fetchStrategies, fetchAiModels])
+  }, [fetchStrategies])
 
   useEffect(() => {
     selectedStrategyIDRef.current = selectedStrategy?.id || ''
@@ -277,50 +207,6 @@ export function StrategyStudioPage() {
     }
   }, [selectedStrategy?.id, editingConfig?.ai_config])
 
-  // Track previous language to detect actual changes
-  const prevLanguageRef = useRef(language)
-
-  // When language changes, update prompt sections to match the new language
-  useEffect(() => {
-    const updatePromptSectionsForLanguage = async () => {
-      // Only update if language actually changed (not on initial mount)
-      if (prevLanguageRef.current === language) return
-      prevLanguageRef.current = language
-
-      if (!token) return
-
-      try {
-        // Fetch default config for the new language
-        const response = await fetch(
-          `${API_BASE}/api/strategies/default-config?lang=${language}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        )
-        if (!response.ok) return
-        const defaultConfig = normalizeStrategyConfig(await response.json())
-
-        // Update only the prompt sections and language field
-        setEditingConfig((prev) => {
-          if (!prev) return prev
-          return {
-            ...prev,
-            language: language as 'zh' | 'en',
-            ai_config: prev.ai_config
-              ? {
-                  ...prev.ai_config,
-                  prompt_sections: defaultConfig.ai_config?.prompt_sections,
-                }
-              : prev.ai_config,
-          }
-        })
-        setHasChanges(true)
-      } catch (err) {
-        console.error('Failed to update prompt sections for language:', err)
-      }
-    }
-
-    updatePromptSectionsForLanguage()
-  }, [language, token]) // Only trigger when language changes
-
   // Create new strategy
   const handleCreateStrategy = async () => {
     if (!token) return
@@ -356,6 +242,8 @@ export function StrategyStudioPage() {
           description: '',
           is_default: false,
           config: defaultConfig,
+          version: 1,
+          affected_traders: [],
           created_at: now,
           updated_at: now,
         }
@@ -530,17 +418,39 @@ export function StrategyStudioPage() {
             name: selectedStrategy.name,
             description: selectedStrategy.description,
             config: configWithLanguage,
+            expected_version: selectedStrategy.version,
           }),
         }
       )
-      let payload: { error?: string; warnings?: string[] } | null = null
+      let payload: {
+        error?: string
+        error_key?: string
+        error_params?: { field?: string; reason?: string }
+        warnings?: string[]
+      } | null = null
       try {
         payload = await response.json()
       } catch {
         payload = null
       }
+      if (
+        !response.ok &&
+        payload?.error_key === 'STRATEGY_VERSION_CONFLICT'
+      ) {
+        // An older page never overwrites a newer save: reload the latest
+        // version and let the user review it.
+        await fetchStrategies()
+        setError(t('strategy.version.refreshRequired', language))
+        return
+      }
       if (!response.ok) {
-        throw new Error(payload?.error || 'Failed to save strategy')
+        const field = payload?.error_params?.field
+        const reason = payload?.error_params?.reason
+        throw new Error(
+          field && reason
+            ? `${field}: ${reason}`
+            : payload?.error || 'Failed to save strategy'
+        )
       }
       setHasChanges(false)
       notify.success(tr('strategySaved'))
@@ -636,8 +546,6 @@ export function StrategyStudioPage() {
       }
     })
 
-    setPromptPreview(null)
-    setAiTestResult(null)
     setHasChanges(true)
   }
 
@@ -672,67 +580,6 @@ export function StrategyStudioPage() {
       cancelled = true
     }
   }, [token, language, editingConfig?.strategy_type, editingConfig?.ai_config])
-
-  // Fetch prompt preview
-  const fetchPromptPreview = async () => {
-    if (!token || !editingConfig) return
-    setIsLoadingPrompt(true)
-    try {
-      const response = await fetch(
-        `${API_BASE}/api/strategies/preview-prompt`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            config: editingConfig,
-            account_principal: 1000,
-            prompt_variant: selectedVariant,
-          }),
-        }
-      )
-      if (!response.ok) throw new Error('Failed to fetch prompt preview')
-      const data = await response.json()
-      setPromptPreview(data)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error')
-    } finally {
-      setIsLoadingPrompt(false)
-    }
-  }
-
-  // Run AI test with real AI model
-  const runAiTest = async () => {
-    if (!token || !editingConfig || !selectedModelId) return
-    setIsRunningAiTest(true)
-    setAiTestResult(null)
-    try {
-      const response = await fetch(`${API_BASE}/api/strategies/test-run`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          config: editingConfig,
-          prompt_variant: selectedVariant,
-          ai_model_id: selectedModelId,
-          run_real_ai: true,
-        }),
-      })
-      if (!response.ok) throw new Error('Failed to run AI test')
-      const data = await response.json()
-      setAiTestResult(data)
-    } catch (err) {
-      setAiTestResult({
-        error: err instanceof Error ? err.message : 'Unknown error',
-      })
-    } finally {
-      setIsRunningAiTest(false)
-    }
-  }
 
   const tr = (key: string) => t(`strategyStudio.${key}`, language)
 
@@ -776,23 +623,6 @@ export function StrategyStudioPage() {
         <CoinSourceEditor
           config={currentAIConfig.coin_source}
           onChange={(coinSource) => updateAIConfig('coin_source', coinSource)}
-          disabled={selectedStrategy?.is_default}
-          language={language}
-        />
-      ),
-    },
-    {
-      key: 'marketContext' as const,
-      icon: Globe,
-      iconClassName: 'text-nofx-gold',
-      title: language === 'zh' ? '市场环境上下文' : 'Market Context',
-      forStrategyType: 'ai_trading' as const,
-      content: currentAIConfig && (
-        <MarketContextEditor
-          config={currentAIConfig.market_context || {}}
-          onChange={(marketContext) =>
-            updateAIConfig('market_context', marketContext)
-          }
           disabled={selectedStrategy?.is_default}
           language={language}
         />
@@ -895,7 +725,7 @@ export function StrategyStudioPage() {
         </div>
       )}
 
-      <div className="grid items-start gap-4 lg:grid-cols-[224px_minmax(0,1fr)] xl:grid-cols-[248px_minmax(0,1fr)_400px]">
+      <div className="grid items-start gap-4 lg:grid-cols-[224px_minmax(0,1fr)]">
         {/* Left Column - Strategy List */}
         <aside className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-3">
           <div className="mb-2 flex items-center justify-between px-1">
@@ -934,8 +764,6 @@ export function StrategyStudioPage() {
                   setSelectedStrategy(strategy)
                   setEditingConfig(normalizeStrategyConfig(strategy.config))
                   setHasChanges(false)
-                  setPromptPreview(null)
-                  setAiTestResult(null)
                 }}
                 className={`group cursor-pointer rounded-lg border px-3 py-2.5 transition ${
                   selectedStrategy?.id === strategy.id
@@ -1059,6 +887,12 @@ export function StrategyStudioPage() {
                 </div>
               </section>
 
+              <StrategyVersionHint
+                version={selectedStrategy.version}
+                affected={selectedStrategy.affected_traders}
+                language={language}
+              />
+
               {currentStrategyType === 'ai_trading' && (
                 <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                   <div className="mb-3 text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
@@ -1124,6 +958,14 @@ export function StrategyStudioPage() {
                 </section>
               )}
 
+              <MarketContextEditor
+                key={selectedStrategy.id}
+                config={editingConfig.market_reference ?? []}
+                onChange={(next) => updateConfig('market_reference', next)}
+                disabled={selectedStrategy.is_default}
+                language={language}
+              />
+
               <div className="space-y-2">
                 {configSections.map(
                   ({ key, icon: Icon, iconClassName, title, content }) => (
@@ -1170,221 +1012,6 @@ export function StrategyStudioPage() {
           )}
         </div>
 
-        {/* Right Column - Prompt Preview & AI Test */}
-        <aside className="overflow-hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter lg:col-span-2 xl:col-span-1">
-          <div className="flex border-b border-[rgba(25,36,52,0.14)]">
-            <button
-              type="button"
-              onClick={() => setActiveRightTab('prompt')}
-              className={`inline-flex flex-1 items-center justify-center gap-2 px-4 py-3 text-sm font-medium transition-colors ${
-                activeRightTab === 'prompt'
-                  ? 'bg-nofx-gold/10 text-nofx-gold'
-                  : 'text-nofx-text-muted hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text'
-              }`}
-            >
-              <Eye className="h-4 w-4" />
-              {tr('promptPreview')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveRightTab('test')}
-              className={`inline-flex flex-1 items-center justify-center gap-2 px-4 py-3 text-sm font-medium transition-colors ${
-                activeRightTab === 'test'
-                  ? 'bg-nofx-gold/10 text-nofx-gold'
-                  : 'text-nofx-text-muted hover:bg-[var(--panel-bg-hover)] hover:text-nofx-text'
-              }`}
-            >
-              <Play className="h-4 w-4" />
-              {tr('aiTestRun')}
-            </button>
-          </div>
-
-          <div className="p-4">
-            {activeRightTab === 'prompt' ? (
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  onClick={fetchPromptPreview}
-                  disabled={isLoadingPrompt || !editingConfig}
-                  className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-3 py-2 text-xs font-semibold text-nofx-bg hover:bg-nofx-gold-highlight disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {isLoadingPrompt ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3 w-3" />
-                  )}
-                  {promptPreview ? tr('refreshPrompt') : tr('loadPrompt')}
-                </button>
-
-                {promptPreview ? (
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <FileText className="h-3 w-3 text-nofx-gold" />
-                        <span className="text-xs font-medium text-nofx-text">
-                          {tr('systemPrompt')}
-                        </span>
-                      </div>
-                      <span className="rounded-sm bg-nofx-bg-deeper px-1.5 py-0.5 text-[10px] text-nofx-text-muted">
-                        {promptPreview.system_prompt.length.toLocaleString()}{' '}
-                        chars
-                      </span>
-                    </div>
-                    <pre className="max-h-[400px] overflow-auto rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 font-mono text-[11px] text-nofx-text">
-                      {promptPreview.system_prompt}
-                    </pre>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center justify-center py-12 text-nofx-text-muted">
-                    <Eye className="mb-2 h-10 w-10 opacity-30" />
-                    <p className="text-sm">{tr('generatePromptPreview')}</p>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <Bot className="h-4 w-4 text-nofx-success" />
-                    <label
-                      htmlFor="strategy-test-model-select"
-                      className="text-xs font-medium text-nofx-text"
-                    >
-                      {tr('selectModel')}
-                    </label>
-                  </div>
-                  {aiModels.length > 0 ? (
-                    <NofxSelect
-                      id="strategy-test-model-select"
-                      value={selectedModelId}
-                      onChange={setSelectedModelId}
-                      disabled={isRunningAiTest}
-                      aria-label={tr('selectModel')}
-                      className="w-full bg-nofx-bg"
-                      options={aiModels.map((model) => ({
-                        value: model.id,
-                        label: `${model.name} (${model.provider})`,
-                      }))}
-                    />
-                  ) : (
-                    <div className="rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 px-3 py-2 text-sm text-nofx-danger">
-                      {tr('noModel')}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={runAiTest}
-                    disabled={
-                      isRunningAiTest || !editingConfig || !selectedModelId
-                    }
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-nofx-success px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-success/90 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {isRunningAiTest ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        {tr('running')}
-                      </>
-                    ) : (
-                      <>
-                        <Send className="h-4 w-4" />
-                        {tr('runTest')}
-                      </>
-                    )}
-                  </button>
-                  <p className="text-[10px] text-nofx-text-muted">
-                    {tr('testNote')}
-                  </p>
-                </div>
-
-                {aiTestResult && (
-                  <div className="space-y-3">
-                    {aiTestResult.error ? (
-                      <div className="rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 p-3">
-                        <p className="text-sm text-nofx-danger">
-                          {aiTestResult.error}
-                        </p>
-                      </div>
-                    ) : (
-                      <>
-                        {aiTestResult.duration_ms && (
-                          <div className="flex items-center gap-2">
-                            <Clock className="h-3 w-3 text-nofx-text-muted" />
-                            <span className="text-xs text-nofx-text-muted">
-                              {tr('duration')}:{' '}
-                              {(aiTestResult.duration_ms / 1000).toFixed(2)}s
-                            </span>
-                          </div>
-                        )}
-
-                        {aiTestResult.user_prompt && (
-                          <div>
-                            <div className="mb-1.5 flex items-center gap-1.5">
-                              <Terminal className="h-3 w-3 text-nofx-gold" />
-                              <span className="text-xs font-medium text-nofx-text">
-                                {tr('userPrompt')} (Input)
-                              </span>
-                            </div>
-                            <pre className="max-h-[200px] overflow-auto rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 font-mono text-[10px] text-nofx-text">
-                              {aiTestResult.user_prompt}
-                            </pre>
-                          </div>
-                        )}
-
-                        {aiTestResult.reasoning && (
-                          <div>
-                            <div className="mb-1.5 flex items-center gap-1.5">
-                              <Sparkles className="h-3 w-3 text-nofx-gold" />
-                              <span className="text-xs font-medium text-nofx-text">
-                                {tr('reasoning')}
-                              </span>
-                            </div>
-                            <pre className="max-h-[200px] overflow-auto whitespace-pre-wrap rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 font-mono text-[10px] text-nofx-text">
-                              {aiTestResult.reasoning}
-                            </pre>
-                          </div>
-                        )}
-
-                        {aiTestResult.decisions &&
-                          aiTestResult.decisions.length > 0 && (
-                            <div>
-                              <div className="mb-1.5 flex items-center gap-1.5">
-                                <Activity className="h-3 w-3 text-nofx-success" />
-                                <span className="text-xs font-medium text-nofx-text">
-                                  {tr('decisions')}
-                                </span>
-                              </div>
-                              <pre className="max-h-[200px] overflow-auto rounded-lg border border-nofx-success/25 bg-nofx-bg-deeper p-3 font-mono text-[10px] text-nofx-text">
-                                {JSON.stringify(
-                                  aiTestResult.decisions,
-                                  null,
-                                  2
-                                )}
-                              </pre>
-                            </div>
-                          )}
-
-                        {aiTestResult.ai_response && (
-                          <div>
-                            <div className="mb-1.5 flex items-center gap-1.5">
-                              <FileText className="h-3 w-3 text-nofx-text-muted" />
-                              <span className="text-xs font-medium text-nofx-text">
-                                {tr('aiOutput')} (Raw)
-                              </span>
-                            </div>
-                            <pre className="max-h-[300px] overflow-auto whitespace-pre-wrap rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 font-mono text-[10px] text-nofx-text">
-                              {aiTestResult.ai_response}
-                            </pre>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </aside>
       </div>
     </div>
   )

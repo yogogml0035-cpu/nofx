@@ -7,9 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -217,10 +220,72 @@ func (client *Client) SetTimeout(timeout time.Duration) {
 	client.HTTPClient.Timeout = timeout
 }
 
+// ErrRequestNotSent marks a failure that happened before any byte of the
+// request reached the transport: a missing key, a request that could not be
+// built, or a connection that was never established. A request that was
+// written and then cut or timed out does not carry it, so its receipt stays
+// unknown (AC-10).
+var ErrRequestNotSent = errors.New("mcp: request was not sent")
+
+// NotSent wraps a pre-send failure so callers can tell it from a request that
+// was written without a receipt. The wrapped message is unchanged.
+func NotSent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &notSentError{err: err}
+}
+
+type notSentError struct{ err error }
+
+func (e *notSentError) Error() string        { return e.err.Error() }
+func (e *notSentError) Unwrap() error        { return e.err }
+func (e *notSentError) Is(target error) bool { return target == ErrRequestNotSent }
+
+// sendFailure wraps an error from http.Client.Do. A connection that was never
+// established never wrote the request; a timeout, a reset or an EOF after the
+// write keeps the receipt unknown.
+func sendFailure(format string, err error) error {
+	if isDialFailure(err) {
+		return NotSent(fmt.Errorf(format, err))
+	}
+	return fmt.Errorf(format, err)
+}
+
+// maybeStripNotSent clears ErrRequestNotSent once any earlier attempt in the
+// same logical call may have been written, so a later pre-send failure cannot
+// misclassify the whole call as not_sent.
+func maybeStripNotSent(err error, allAttemptsNotSent bool) error {
+	if err == nil || allAttemptsNotSent || !errors.Is(err, ErrRequestNotSent) {
+		return err
+	}
+	return errors.New(err.Error())
+}
+
+// isDialFailure reports whether err comes from the dial phase, where no
+// request byte can have been written.
+func isDialFailure(err error) bool {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr != nil && opErr.Op == "dial" {
+		return true
+	}
+	// shortcut: the SSRF dial guard in security.SafeHTTPClient returns an
+	// untyped error, so only its dial-stage message prefixes are matched here
+	// (excluding "redirect blocked", which runs after the request was written);
+	// upgrade to a typed error when that package can change.
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) || urlErr == nil || urlErr.Err == nil {
+		return false
+	}
+	msg := urlErr.Err.Error()
+	return strings.HasPrefix(msg, "SSRF protection: failed to resolve host ") ||
+		strings.HasPrefix(msg, "SSRF protection: blocked connection to private IP ")
+}
+
 // CallWithMessages template method - fixed retry flow (cannot be overridden)
 func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string, error) {
 	if client.APIKey == "" {
-		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
+		return "", NotSent(fmt.Errorf("AI API key not set, please call SetAPIKey first"))
 	}
 
 	client.resetCallTrace()
@@ -228,6 +293,7 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 
 	// Fixed retry flow
 	var lastErr error
+	allAttemptsNotSent := true
 	maxRetries := client.Cfg.MaxRetries
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
@@ -251,8 +317,12 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 		}
 
 		lastErr = err
+		if !errors.Is(err, ErrRequestNotSent) {
+			allAttemptsNotSent = false
+		}
 		// Check if error is retryable via hooks (supports custom retry strategy)
 		if !client.Hooks.IsRetryableError(err) {
+			err = maybeStripNotSent(err, allAttemptsNotSent)
 			client.setCallOutcome(attempt, err.Error())
 			return "", err
 		}
@@ -268,7 +338,7 @@ func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string,
 		}
 	}
 
-	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, maybeStripNotSent(lastErr, allAttemptsNotSent))
 	client.setCallOutcome(maxRetries, finalErr.Error())
 	return "", finalErr
 }
@@ -670,7 +740,7 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 // Call single AI API call (fixed flow, cannot be overridden)
 func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	if err := client.requireProtocol(); err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 
 	// Print current AI configuration
@@ -686,7 +756,7 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	// Step 2: Serialize request body (via hooks for dynamic dispatch)
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 
 	// Step 3: Build URL (via hooks for dynamic dispatch)
@@ -696,13 +766,13 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	// Step 4: Create HTTP request (fixed logic)
 	req, err := client.Hooks.BuildRequest(url, jsonData)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return "", NotSent(fmt.Errorf("failed to create request: %w", err))
 	}
 
 	// Step 5: Send HTTP request (fixed logic)
 	resp, err := client.HTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return "", sendFailure("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -790,13 +860,13 @@ func (client *Client) IsRetryableError(err error) bool {
 func (client *Client) CallWithRequest(req *Request) (string, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
-		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
+		return "", NotSent(fmt.Errorf("AI API key not set, please call SetAPIKey first"))
 	}
 	if err := client.requireProtocol(); err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 	if err := client.validateWireRequest(req); err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 
 	// If Model is not set in Request, use Client's Model
@@ -809,6 +879,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 
 	// Fixed retry flow
 	var lastErr error
+	allAttemptsNotSent := true
 	maxRetries := client.Cfg.MaxRetries
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
@@ -832,6 +903,9 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 
 		lastErr = err
+		if !errors.Is(err, ErrRequestNotSent) {
+			allAttemptsNotSent = false
+		}
 		reqCtx := contextFromRequest(req)
 		if ctxErr := reqCtx.Err(); ctxErr != nil {
 			client.setCallOutcome(attempt, ctxErr.Error())
@@ -839,6 +913,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 		// Check if error is retryable
 		if !client.Hooks.IsRetryableError(err) {
+			err = maybeStripNotSent(err, allAttemptsNotSent)
 			client.setCallOutcome(attempt, err.Error())
 			return "", err
 		}
@@ -854,7 +929,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 		}
 	}
 
-	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, maybeStripNotSent(lastErr, allAttemptsNotSent))
 	client.setCallOutcome(maxRetries, finalErr.Error())
 	return "", finalErr
 }
@@ -899,13 +974,13 @@ func (client *Client) prepareRequestForContext(req *Request) *Request {
 func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
-		return nil, fmt.Errorf("AI API key not set, please call SetAPIKey first")
+		return nil, NotSent(fmt.Errorf("AI API key not set, please call SetAPIKey first"))
 	}
 	if err := client.requireProtocol(); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	if err := client.validateWireRequest(req); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	if req.Model == "" {
 		req.Model = client.Model
@@ -915,6 +990,7 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 	requestHash := client.requestHash(req)
 
 	var lastErr error
+	allAttemptsNotSent := true
 	maxRetries := client.Cfg.MaxRetries
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		if attempt > 1 {
@@ -934,12 +1010,16 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 			return result, nil
 		}
 		lastErr = err
+		if !errors.Is(err, ErrRequestNotSent) {
+			allAttemptsNotSent = false
+		}
 		reqCtx := contextFromRequest(req)
 		if ctxErr := reqCtx.Err(); ctxErr != nil {
 			client.setCallOutcome(attempt, ctxErr.Error())
 			return nil, ctxErr
 		}
 		if !client.Hooks.IsRetryableError(err) {
+			err = maybeStripNotSent(err, allAttemptsNotSent)
 			client.setCallOutcome(attempt, err.Error())
 			return nil, err
 		}
@@ -951,7 +1031,7 @@ func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
 			}
 		}
 	}
-	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, lastErr)
+	finalErr := fmt.Errorf("still failed after %d retries: %w", maxRetries, maybeStripNotSent(lastErr, allAttemptsNotSent))
 	client.setCallOutcome(maxRetries, finalErr.Error())
 	return nil, finalErr
 }
@@ -963,18 +1043,18 @@ func (client *Client) callWithRequestFull(req *Request) (*LLMResponse, error) {
 	requestBody := client.Hooks.BuildRequestBodyFromRequest(req)
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 
 	url := client.Hooks.BuildUrl()
 	httpReq, err := client.buildHTTPRequestWithContext(contextFromRequest(req), url, jsonData)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, NotSent(fmt.Errorf("failed to create request: %w", err))
 	}
 
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, sendFailure("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -1005,7 +1085,7 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return "", err
+		return "", NotSent(err)
 	}
 
 	url := client.Hooks.BuildUrl()
@@ -1013,12 +1093,12 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 
 	httpReq, err := client.buildHTTPRequestWithContext(contextFromRequest(req), url, jsonData)
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return "", NotSent(fmt.Errorf("failed to create request: %w", err))
 	}
 
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return "", sendFailure("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -1147,7 +1227,7 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 // CallWithRequestStream has no production caller; it exists for protocol-level
 // verification. Callers that need the full UsageDetail use CallWithRequestStreamFull.
 func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) (string, error) {
-	resp, err := client.streamWithRequest(req, onChunk)
+	resp, err := client.streamWithRequest(req, onChunk, nil)
 	if err != nil {
 		return "", err
 	}
@@ -1160,12 +1240,25 @@ func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) 
 // callers that persist the audit trail get the same UsageDetail as the
 // non-streaming paths.
 func (client *Client) CallWithRequestStreamFull(ctx context.Context, req *Request, onChunk func(string)) (*LLMResponse, error) {
+	return client.callWithRequestStream(ctx, req, onChunk, nil)
+}
+
+// CallWithRequestStreamEvents streams like CallWithRequestStreamFull and also
+// emits every raw protocol delta to onEvent in wire order. onChunk keeps the
+// cumulative-text contract unchanged; the observer is fed from the same parser
+// and sees fragments the cumulative callback never contains. Use this at the
+// Harness boundary; existing callers keep CallWithRequestStreamFull.
+func (client *Client) CallWithRequestStreamEvents(ctx context.Context, req *Request, onChunk func(string), onEvent StreamObserver) (*LLMResponse, error) {
+	return client.callWithRequestStream(ctx, req, onChunk, onEvent)
+}
+
+func (client *Client) callWithRequestStream(ctx context.Context, req *Request, onChunk func(string), onEvent StreamObserver) (*LLMResponse, error) {
 	if ctx != nil {
 		clone := *req
 		clone.Ctx = ctx
 		req = &clone
 	}
-	resp, err := client.streamWithRequest(req, onChunk)
+	resp, err := client.streamWithRequest(req, onChunk, onEvent)
 	if err != nil {
 		return nil, err
 	}
@@ -1177,16 +1270,16 @@ func (client *Client) CallWithRequestStreamFull(ctx context.Context, req *Reques
 	return resp, nil
 }
 
-func (client *Client) streamWithRequest(req *Request, onChunk func(string)) (*LLMResponse, error) {
+func (client *Client) streamWithRequest(req *Request, onChunk func(string), onEvent StreamObserver) (*LLMResponse, error) {
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
-		return nil, fmt.Errorf("AI API key not set")
+		return nil, NotSent(fmt.Errorf("AI API key not set"))
 	}
 	if err := client.requireProtocol(); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	if err := client.validateWireRequest(req); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	if req.Model == "" {
 		req.Model = client.Model
@@ -1196,13 +1289,13 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string)) (*LL
 	requestBody := client.Hooks.BuildRequestBodyFromRequest(req)
 	jsonData, err := client.Hooks.MarshalRequestBody(requestBody)
 	if err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 
 	url := client.Hooks.BuildUrl()
 	httpReq, err := client.buildHTTPRequestWithContext(contextFromRequest(req), url, jsonData)
 	if err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 
 	// Idle-timeout watchdog: cancel the request if no SSE line arrives for 60 seconds.
@@ -1237,7 +1330,7 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string)) (*LL
 	httpReq = httpReq.WithContext(ctx)
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("streaming request failed: %w", err)
+		return nil, sendFailure("streaming request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -1253,7 +1346,15 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string)) (*LL
 		}
 	}
 	if client.Cfg.Protocol == APIProtocolOpenAIResponses {
-		result, err := client.parseResponsesSSE(resp.Body, onChunk, idleReset)
+		result, err := client.parseResponsesSSE(resp.Body, onChunk, idleReset, onEvent)
+		if err != nil {
+			return nil, err
+		}
+		client.fillRequestID(result, resp.Header)
+		return result, nil
+	}
+	if client.Cfg.Protocol == APIProtocolAnthropicMessages {
+		result, err := client.parseAnthropicMessagesSSE(resp.Body, onChunk, idleReset, onEvent)
 		if err != nil {
 			return nil, err
 		}
@@ -1261,7 +1362,7 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string)) (*LL
 		return result, nil
 	}
 
-	result, err := client.parseChatCompletionsSSE(resp.Body, onChunk, idleReset)
+	result, err := client.parseChatCompletionsSSE(resp.Body, onChunk, idleReset, onEvent)
 	if err != nil {
 		return nil, err
 	}
@@ -1271,20 +1372,23 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string)) (*LL
 
 // parseChatCompletionsSSE keeps the existing chat-completions stream shape and
 // wraps it in the shared response model for the Full variant.
-func (client *Client) parseChatCompletionsSSE(body io.Reader, onChunk func(string), onLine func()) (*LLMResponse, error) {
-	text, usage, err := ParseSSEStream(body, onChunk, onLine)
+func (client *Client) parseChatCompletionsSSE(body io.Reader, onChunk func(string), onLine func(), onEvent StreamObserver) (*LLMResponse, error) {
+	stream, err := parseChatCompletionsStream(body, onChunk, onLine, onEvent)
 	if err != nil {
 		return nil, err
 	}
-	result := &LLMResponse{Content: text}
-	if usage != nil {
+	result := &LLMResponse{
+		Content: stream.content, ToolCalls: stream.toolCalls,
+		FinishReason: stream.finish, StreamTerminal: stream.terminal,
+	}
+	if stream.usage != nil {
 		result.Usage = &UsageDetail{
 			Provider:         client.Provider,
 			Model:            client.Model,
-			PromptTokens:     usage.PromptTokens,
-			CompletionTokens: usage.CompletionTokens,
-			TotalTokens:      usage.TotalTokens,
-			Present:          usage.TotalTokens > 0,
+			PromptTokens:     stream.usage.PromptTokens,
+			CompletionTokens: stream.usage.CompletionTokens,
+			TotalTokens:      stream.usage.TotalTokens,
+			Present:          stream.usage.TotalTokens > 0,
 		}
 	}
 	return result, nil
@@ -1301,14 +1405,53 @@ func (client *Client) reportStreamUsage(resp *LLMResponse) {
 	}, client.Provider, client.Model)
 }
 
+// chatStreamResult is the chat-completions stream folded into the shared
+// response fields. terminal is false when the body ended without [DONE] or a
+// finish_reason, so an assembler can refuse to execute half a reply.
+type chatStreamResult struct {
+	content   string
+	toolCalls []ToolCall
+	usage     *TokenUsage
+	finish    string
+	terminal  bool
+}
+
+// chatToolCall is one tool call being assembled by its delta index.
+type chatToolCall struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
 // ParseSSEStream reads an SSE response body, accumulates text deltas,
 // and calls onChunk with the full accumulated text after each chunk.
 // If onLine is non-nil, it is called after each raw SSE line is scanned
 // (useful for resetting idle-timeout watchdogs).
 // Returns the complete accumulated text and any parsed token usage (nil if absent).
 func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string, *TokenUsage, error) {
+	stream, err := parseChatCompletionsStream(body, onChunk, onLine, nil)
+	return stream.content, stream.usage, err
+}
+
+// parseChatCompletionsStream is the single chat-completions stream parser. It
+// feeds both the cumulative callback and the raw observer from the same wire
+// bytes; the observer receives the deltas, the callback the accumulated text.
+func parseChatCompletionsStream(body io.Reader, onChunk func(string), onLine func(), onEvent StreamObserver) (chatStreamResult, error) {
 	var accumulated strings.Builder
-	var usage *TokenUsage
+	var result chatStreamResult
+	calls := map[int]*chatToolCall{}
+	var order []*chatToolCall
+
+	callFor := func(index int) *chatToolCall {
+		if call, ok := calls[index]; ok {
+			return call
+		}
+		call := &chatToolCall{}
+		calls[index] = call
+		order = append(order, call)
+		return call
+	}
+
 	scanner := bufio.NewScanner(body)
 	// A single SSE event can carry a full response payload; the default 64KB
 	// token limit would fail with "token too long" on large completions.
@@ -1325,13 +1468,23 @@ func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string
 		}
 		data := strings.TrimPrefix(line, "data: ")
 		if data == "[DONE]" {
+			result.terminal = true
 			break
 		}
 
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    *int `json:"index"`
+						ID       string
+						Type     string
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
@@ -1346,7 +1499,7 @@ func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string
 		}
 
 		if chunk.Usage != nil && chunk.Usage.TotalTokens > 0 {
-			usage = &TokenUsage{
+			result.usage = &TokenUsage{
 				PromptTokens:     chunk.Usage.PromptTokens,
 				CompletionTokens: chunk.Usage.CompletionTokens,
 				TotalTokens:      chunk.Usage.TotalTokens,
@@ -1356,12 +1509,50 @@ func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string
 		if len(chunk.Choices) == 0 {
 			continue
 		}
+		choice := chunk.Choices[0]
+		if choice.FinishReason != nil && *choice.FinishReason != "" {
+			// Only a finished reply or the output-budget cut is a terminal the
+			// caller may record. A content filter or any other stop is not a
+			// reply, as a non-truncation incomplete status is not one for the
+			// Responses API.
+			switch strings.ToLower(*choice.FinishReason) {
+			case "stop", "tool_calls", "function_call", "length":
+			default:
+				return result, fmt.Errorf("Chat Completions stream terminal is not a reply (finish_reason=%s)", *choice.FinishReason)
+			}
+			result.finish = *choice.FinishReason
+			result.terminal = true
+		}
 
-		delta := chunk.Choices[0].Delta.Content
+		for i, deltaCall := range choice.Delta.ToolCalls {
+			index := i
+			if deltaCall.Index != nil {
+				index = *deltaCall.Index
+			}
+			call := callFor(index)
+			if deltaCall.ID != "" {
+				call.id = deltaCall.ID
+			}
+			if deltaCall.Function.Name != "" {
+				call.name = deltaCall.Function.Name
+			}
+			call.args.WriteString(deltaCall.Function.Arguments)
+			if onEvent != nil && (deltaCall.Function.Arguments != "" || deltaCall.ID != "" || deltaCall.Function.Name != "") {
+				onEvent(StreamEvent{
+					Type: StreamToolCallDelta, CallID: call.id, Name: call.name,
+					Arguments: deltaCall.Function.Arguments,
+				})
+			}
+		}
+
+		delta := choice.Delta.Content
 		if delta == "" {
 			continue
 		}
 
+		if onEvent != nil {
+			onEvent(StreamEvent{Type: StreamTextDelta, Text: delta})
+		}
 		accumulated.WriteString(delta)
 		if onChunk != nil {
 			onChunk(accumulated.String())
@@ -1369,10 +1560,24 @@ func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string
 	}
 
 	if err := scanner.Err(); err != nil {
-		return accumulated.String(), usage, fmt.Errorf("stream interrupted: %w", err)
+		result.content = accumulated.String()
+		return result, fmt.Errorf("stream interrupted: %w", err)
 	}
 
-	return accumulated.String(), usage, nil
+	result.content = accumulated.String()
+	for _, call := range order {
+		arguments := call.args.String()
+		if strings.TrimSpace(arguments) == "" {
+			// Same normalisation as the Responses parser: a lax gateway sends
+			// "" for a no-argument call and the executor needs a JSON object.
+			arguments = "{}"
+		}
+		result.toolCalls = append(result.toolCalls, ToolCall{
+			ID: call.id, Type: "function",
+			Function: ToolCallFunction{Name: call.name, Arguments: arguments},
+		})
+	}
+	return result, nil
 }
 
 // ReportStreamUsage fires TokenUsageCallback with the given usage, provider, and model.

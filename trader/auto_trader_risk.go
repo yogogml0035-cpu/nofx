@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"context"
 	"fmt"
 	"nofx/logger"
 	"nofx/market"
@@ -109,7 +110,7 @@ func (at *AutoTrader) checkPositionDrawdown() {
 				symbol, side, currentPnLPct, peakPnLPct, drawdownPct)
 
 			// Execute close position
-			if err := at.emergencyClosePosition(symbol, side); err != nil {
+			if err := at.emergencyDrawdownClosePosition(symbol, side); err != nil {
 				logger.Errorf("❌ Drawdown close position failed (%s %s): %v", symbol, side, err)
 			} else {
 				logger.Infof("✅ Drawdown close position succeeded: %s %s", symbol, side)
@@ -134,6 +135,48 @@ func (at *AutoTrader) checkPositionDrawdown() {
 //     高风险动作，归属不了就不处理，宁可漏处理也不误平不可归属的仓位。
 func (at *AutoTrader) isOwnPosition(symbol, side string) bool {
 	normalized := market.Normalize(symbol)
+	nowMs := time.Now().UTC().UnixMilli()
+	if at.store != nil {
+		// Check lifecycle restriction and explicit manager ownership before
+		// grid mode, in-memory selfOpened cache, or trader_positions fallback.
+		if key := at.AccountKey(); key != "" {
+			openLC, err := at.store.PositionManagement().OpenLifecycleByKey(key, normalized, side)
+			if err != nil {
+				logger.Warnf("⚠️ Drawdown monitoring: lifecycle ownership check failed for %s %s: %v", symbol, side, err)
+				return false
+			}
+			if openLC != nil {
+				if openLC.RestrictionActive(nowMs) {
+					return false
+				}
+				if openLC.ManagerTraderID != "" {
+					return openLC.ManagerTraderID == at.id
+				}
+				managed, mErr := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side)
+				if mErr != nil {
+					logger.Warnf("⚠️ Drawdown monitoring: managed lifecycle check failed for %s %s: %v", symbol, side, mErr)
+					return false
+				}
+				if managed != nil {
+					return !managed.RestrictionActive(nowMs)
+				}
+				// Normal autonomous opens have no management period row; only allow
+				// in-memory self-opened match when the lifecycle itself is self-origin.
+				if openLC.Origin == store.LifecycleOriginSelf {
+					return at.isSelfOpened(symbol, side)
+				}
+				return false
+			}
+		}
+		// 带仓启动或运行中接手（AC-04/AC-05/AC-11）：本交易员持有该生命周期的开放管理期间
+		// 即为可管理；仅人工和限时禁动期间不算自己的仓位，但已授权的必要保护不受影响。
+		if lifecycle, err := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side); err != nil {
+			logger.Warnf("⚠️ Drawdown monitoring: managed lifecycle check failed for %s %s: %v", symbol, side, err)
+			return false
+		} else if lifecycle != nil {
+			return !lifecycle.RestrictionActive(nowMs)
+		}
+	}
 	if at.IsGridStrategy() &&
 		normalized == market.Normalize(at.config.StrategyConfig.GridConfig.Symbol) {
 		return true
@@ -152,25 +195,50 @@ func (at *AutoTrader) isOwnPosition(symbol, side string) bool {
 	return pos != nil
 }
 
-// emergencyClosePosition emergency close position function
+// emergencyClosePosition executes a pre-authorised protection close through
+// the durable intent boundary, even if the autonomous grant was revoked.
 func (at *AutoTrader) emergencyClosePosition(symbol, side string) error {
+	return at.emergencyClosePositionMode(
+		symbol, side, store.IntentAuthProtection, store.IntentCauseProtectionReplacement,
+		"emergency_close_"+side,
+	)
+}
+
+// emergencyDrawdownClosePosition is an autonomous strategy action, so it
+// requires the live account execution grant at the send edge.
+func (at *AutoTrader) emergencyDrawdownClosePosition(symbol, side string) error {
+	return at.emergencyClosePositionMode(
+		symbol, side, store.IntentAuthAutonomous, store.IntentCauseAutoDecision,
+		"drawdown_close_"+side,
+	)
+}
+
+func (at *AutoTrader) emergencyClosePositionMode(symbol, side, authorizationMode, cause, action string) error {
+	var order map[string]interface{}
+	_, _, err := at.dispatchTraderActionWithIntent(
+		authorizationMode, cause, action, symbol, side,
+		func(context.Context, *store.ExecutionIntent) (any, error) {
+			var closeErr error
+			switch side {
+			case "long":
+				order, closeErr = at.trader.CloseLong(symbol, 0)
+			case "short":
+				order, closeErr = at.trader.CloseShort(symbol, 0)
+			default:
+				return nil, fmt.Errorf("unknown position direction: %s", side)
+			}
+			return order, closeErr
+		},
+	)
+	if err != nil {
+		return err
+	}
 	switch side {
 	case "long":
-		order, err := at.trader.CloseLong(symbol, 0) // 0 = close all
-		if err != nil {
-			return err
-		}
 		logger.Infof("✅ Emergency close long position succeeded, order ID: %v", order["orderId"])
 	case "short":
-		order, err := at.trader.CloseShort(symbol, 0) // 0 = close all
-		if err != nil {
-			return err
-		}
 		logger.Infof("✅ Emergency close short position succeeded, order ID: %v", order["orderId"])
-	default:
-		return fmt.Errorf("unknown position direction: %s", side)
 	}
-
 	return nil
 }
 

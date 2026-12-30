@@ -3,77 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
-	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"nofx/mcp"
-	"nofx/store"
 )
-
-// scriptedAIClient returns queued LLMResponses (or errors) in order for
-// CallWithRequestFull, and queued plain strings for CallWithRequest.
-type scriptedAIClient struct {
-	fullResponses []*mcp.LLMResponse
-	fullErrs      []error
-	fullCalls     int
-	fullRequests  []*mcp.Request
-
-	plainResponse string
-	plainErr      error
-	plainCalls    int
-}
-
-func (c *scriptedAIClient) SetAPIKey(apiKey string, customURL string, customModel string) {}
-func (c *scriptedAIClient) SetTimeout(timeout time.Duration)                              {}
-func (c *scriptedAIClient) CallWithMessages(systemPrompt, userPrompt string) (string, error) {
-	return c.plainResponse, c.plainErr
-}
-func (c *scriptedAIClient) CallWithRequest(req *mcp.Request) (string, error) {
-	c.plainCalls++
-	return c.plainResponse, c.plainErr
-}
-func (c *scriptedAIClient) CallWithRequestStream(req *mcp.Request, onChunk func(string)) (string, error) {
-	if onChunk != nil && c.plainErr == nil {
-		onChunk(c.plainResponse)
-	}
-	return c.plainResponse, c.plainErr
-}
-func (c *scriptedAIClient) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
-	idx := c.fullCalls
-	c.fullCalls++
-	c.fullRequests = append(c.fullRequests, req)
-	var err error
-	if idx < len(c.fullErrs) {
-		err = c.fullErrs[idx]
-	}
-	if err != nil {
-		return nil, err
-	}
-	if idx < len(c.fullResponses) {
-		return c.fullResponses[idx], nil
-	}
-	return &mcp.LLMResponse{Content: "fallthrough"}, nil
-}
-
-func newAgenticTestAgent(client mcp.AIClient) *Agent {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-	a.SetAIClient(client)
-	return a
-}
-
-func toolCall(id, name, args string) mcp.ToolCall {
-	return mcp.ToolCall{
-		ID:   id,
-		Type: "function",
-		Function: mcp.ToolCallFunction{
-			Name:      name,
-			Arguments: args,
-		},
-	}
-}
 
 func TestRunAgenticTurnDirectAnswer(t *testing.T) {
 	client := &scriptedAIClient{
@@ -167,7 +101,7 @@ func TestRunAgenticTurnFirstCallFailureReturnsError(t *testing.T) {
 		t.Fatalf("first-round model failure must surface as the turn error, got %v", err)
 	}
 	if !handled {
-		t.Fatal("a failed first round must not be handed to the legacy keyword fallback (handled=false)")
+		t.Fatal("a failed first round must not be handed to a keyword fallback (handled=false)")
 	}
 	if got := a.history.Get(3); len(got) != 0 {
 		t.Fatalf("history should stay empty when nothing was answered, got %+v", got)
@@ -277,104 +211,27 @@ func TestRunAgenticTurnIncludesRecentHistory(t *testing.T) {
 	}
 }
 
-func TestShouldUseAgenticTurn(t *testing.T) {
-	t.Setenv("NOFX_AGENT_V2", "")
-
-	a := newAgenticTestAgent(&scriptedAIClient{})
-	if !a.shouldUseAgenticTurn(10) {
-		t.Fatal("fresh conversation with AI client should use the agentic turn")
-	}
-
-	t.Run("disabled by env", func(t *testing.T) {
-		t.Setenv("NOFX_AGENT_V2", "off")
-		if a.shouldUseAgenticTurn(10) {
-			t.Fatal("env kill switch must disable the agentic turn")
-		}
-	})
-
-	t.Run("no AI client", func(t *testing.T) {
-		noAI := New(nil, nil, DefaultConfig(), slog.Default())
-		if noAI.shouldUseAgenticTurn(10) {
-			t.Fatal("agentic turn requires an AI client")
-		}
-	})
-
-	t.Run("suspended task snapshot stays on legacy stack", func(t *testing.T) {
-		st, err := store.New(filepath.Join(t.TempDir(), "agentic-snapshot.db"))
-		if err != nil {
-			t.Fatalf("create store: %v", err)
-		}
-		b := New(nil, st, DefaultConfig(), slog.Default())
-		b.SetAIClient(&scriptedAIClient{})
-		if !b.shouldUseAgenticTurn(12) {
-			t.Fatal("fresh conversation should use the agentic turn")
-		}
-		b.SnapshotManager(12).Save(SuspendedTask{
-			SnapshotID: "snap_test",
-			Kind:       "skill",
-			ResumeHint: "continue strategy create",
-		})
-		if b.shouldUseAgenticTurn(12) {
-			t.Fatal("suspended task snapshot must stay on the legacy stack so it can be resumed")
-		}
-	})
-
-	t.Run("active legacy session stays on legacy stack", func(t *testing.T) {
-		st, err := store.New(filepath.Join(t.TempDir(), "agentic-guard.db"))
-		if err != nil {
-			t.Fatalf("create store: %v", err)
-		}
-		b := New(nil, st, DefaultConfig(), slog.Default())
-		b.SetAIClient(&scriptedAIClient{})
-		if !b.shouldUseAgenticTurn(11) {
-			t.Fatal("fresh conversation should use the agentic turn")
-		}
-		b.saveActiveSkillSession(newActiveSkillSession(11, "strategy_management", "create"))
-		if b.shouldUseAgenticTurn(11) {
-			t.Fatal("active skill session must stay on the legacy stack")
-		}
-	})
-}
-
-func TestShouldUseAgenticTurnReadsTurnClientFromActiveTurnContext(t *testing.T) {
-	t.Setenv("NOFX_AGENT_V2", "")
-
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-	if a.shouldUseAgenticTurn(21) {
-		t.Fatal("no turn client and no pin must not use the agentic turn")
-	}
-
-	a.setActiveTurnContext(21, WithTurnAIClient(context.Background(), &scriptedAIClient{}))
-	if !a.shouldUseAgenticTurn(21) {
-		t.Fatal("a turn client bound on the active turn context must enable the agentic turn")
-	}
-
-	a.clearActiveTurnContext(21)
-	if a.shouldUseAgenticTurn(21) {
-		t.Fatal("a cleared turn context must disable the agentic turn")
-	}
-}
-
-func TestAgentV2Enabled(t *testing.T) {
-	cases := []struct {
-		value string
-		want  bool
+// AC-13: the turn path has one entry point. A reply that promises background
+// work is corrected because no background task exists. Ported from the
+// retired unified router guards.
+func TestGuardUnsupportedAsyncPromiseBlocksFakeProgress(t *testing.T) {
+	for _, tc := range []struct {
+		lang  string
+		reply string
 	}{
-		{"", true},
-		{"1", true},
-		{"true", true},
-		{"on", true},
-		{"0", false},
-		{"false", false},
-		{"off", false},
-		{"disabled", false},
+		{"zh", "诊断正在进行中，请稍等，我一两分钟后告诉你亏损原因。"},
+		{"en", "I'm still running the diagnosis, please wait and I'll let you know."},
+	} {
+		guarded, blocked := guardUnsupportedAsyncPromise(tc.lang, tc.reply)
+		if !blocked {
+			t.Fatalf("a fake background promise must be blocked: %q", tc.reply)
+		}
+		if guarded == tc.reply {
+			t.Fatalf("the promise must be replaced with the truth, got %q", guarded)
+		}
 	}
-	for _, tc := range cases {
-		t.Run("value="+tc.value, func(t *testing.T) {
-			t.Setenv("NOFX_AGENT_V2", tc.value)
-			if got := agentV2Enabled(); got != tc.want {
-				t.Errorf("agentV2Enabled() with %q = %v, want %v", tc.value, got, tc.want)
-			}
-		})
+	plain := "当前账户没有开仓。"
+	if guarded, blocked := guardUnsupportedAsyncPromise("zh", plain); blocked || guarded != plain {
+		t.Fatalf("a plain answer must pass through, blocked=%v guarded=%q", blocked, guarded)
 	}
 }

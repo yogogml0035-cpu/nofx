@@ -1,0 +1,24 @@
+{
+  "message": "Trader started",
+  "trader_id": "t01-trader-0001",
+  "context_id": "ctx-shot-handover-001",
+  "request_id": "req-shot-handover-001",
+  "run_id": 2,
+  "desired_state": "running",
+  "runtime_status": "running",
+  "reason": "",
+  "is_running": true,
+  "strategy": {
+    "id": "t01-strategy-0001",
+    "version": 3
+  },
+  "handover": {
+    "taken_over": ["lc-eth-pred"],
+    "manual_only": ["lc-sol-notouch", "lc-avax-manual"],
+    "add_protection": ["lc-btc-pending"],
+    "close": [],
+    "unattributed": [],
+    "protection_results": [],
+    "close_results": []
+  }
+}

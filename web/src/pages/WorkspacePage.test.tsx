@@ -57,20 +57,34 @@ vi.mock('../contexts/LanguageContext', () => ({
 vi.mock('../lib/api', () => ({
   api: {
     getWorkspaceSummary: vi.fn(),
+    getWorkspaceRecovery: vi.fn(),
+    resolveWorkspaceRecoveryConflict: vi.fn(),
     getTraders: vi.fn(),
     getExchangeConfigs: vi.fn(),
     getModelConfigs: vi.fn(),
     getStatus: vi.fn(),
     getAccount: vi.fn(),
     getPositions: vi.fn(),
+    getStartContext: vi.fn(),
+    getStopContext: vi.fn(),
+    getStopOperation: vi.fn(),
     getLatestDecisions: vi.fn(),
     startTrader: vi.fn(),
     stopTrader: vi.fn(),
     closePosition: vi.fn(),
+    updatePositionManagement: vi.fn(),
     getTraderConfig: vi.fn(),
     createTrader: vi.fn(),
     updateTrader: vi.fn(),
-    streamAgentChat: vi.fn(),
+    createAgentTask: vi.fn(),
+    getAgentSession: vi.fn().mockResolvedValue({
+      session_version: 0,
+      channel: 'web',
+      tasks: [],
+    }),
+    subscribeAgentTaskEvents: vi.fn(),
+    getAgentTaskEvents: vi.fn(),
+    cancelAgentTask: vi.fn(),
     confirmAgentProposal: vi.fn(),
     cancelAgentProposal: vi.fn(),
     clearAgentSession: vi.fn(),
@@ -149,6 +163,64 @@ vi.mock('../components/trader/TraderConfigModal', () => ({
 }))
 
 const sampleSummary: WorkspaceSummary = {
+  from: '2026-12-17T10:00:00Z',
+  to: '2026-12-24T10:00:00Z',
+  hours: 168,
+  revision: 4,
+  account_coverage: {
+    covered: 1,
+    total: 1,
+    account_count: 1,
+    coverage: '1/1',
+    cold_start_fallback: false,
+    unverified: 0,
+  },
+  trader_contribution: {
+    present: true,
+    complete: true,
+    amount_known: true,
+    state: 'known',
+    net: '450.5',
+    known_subtotal: '450.5',
+    gaps: [],
+  },
+  known_unattributed: {
+    present: false,
+    complete: true,
+    amount_known: true,
+    state: 'known_zero',
+    net: '0',
+    known_subtotal: '0',
+    gaps: [],
+  },
+  manual_only: {
+    present: false,
+    complete: true,
+    amount_known: true,
+    state: 'known_zero',
+    net: '0',
+    known_subtotal: '0',
+    gaps: [],
+  },
+  manual_independent: {
+    present: false,
+    complete: true,
+    amount_known: true,
+    state: 'known_zero',
+    net: '0',
+    known_subtotal: '0',
+    gaps: [],
+  },
+  completeness: {
+    complete: true,
+    known_subtotal: '450.5',
+    pending_review: false,
+    gaps: [],
+  },
+  conservation: [],
+  managed_position_count: 1,
+  manual_position_count: 0,
+  pending_position_count: 0,
   traders: [
     {
       trader_id: 'stopped-1111',
@@ -160,17 +232,19 @@ const sampleSummary: WorkspaceSummary = {
       shared_account: true,
       strategy_id: 'strat-2',
       strategy_name: 'MeanRev',
-      total_equity: null,
-      total_pnl: null,
-      total_pnl_pct: null,
+      present: false,
+      amount_known: true,
+      state: 'known_zero',
+      net: '0',
+      known_subtotal: '0',
+      complete: true,
+      pending_review: false,
+      gaps: [],
       position_count: 0,
-      margin_used_pct: null,
       safe_mode: false,
       protection_alert_level: 'warning',
       protection_alert_message: 'stale snapshot',
       open_blocked: false,
-      snapshot_available: false,
-      last_updated_at: null,
     },
     {
       trader_id: 'running-2222',
@@ -182,18 +256,21 @@ const sampleSummary: WorkspaceSummary = {
       shared_account: true,
       strategy_id: 'strat-1',
       strategy_name: 'Momentum',
-      total_equity: 12450.5,
-      total_pnl: 450.5,
-      total_pnl_pct: 3.75,
+      present: true,
+      amount_known: true,
+      state: 'known',
+      net: '450.5',
+      known_subtotal: '450.5',
+      complete: true,
+      pending_review: false,
+      gaps: [],
+      return: 0.0375,
       position_count: 2,
-      margin_used_pct: 18.5,
       safe_mode: false,
       protection_alert_level: 'critical',
       protection_alert_message: 'SL missing',
       open_blocked: true,
       open_block_reason: 'protection unreadable',
-      snapshot_available: true,
-      last_updated_at: '2026-12-24T10:00:00Z',
     },
   ],
   total_equity: 12450.5,
@@ -400,12 +477,46 @@ beforeEach(() => {
     value: 1440,
   })
   vi.mocked(api.getWorkspaceSummary).mockResolvedValue(sampleSummary)
+  vi.mocked(api.getWorkspaceRecovery).mockResolvedValue(null)
+  vi.mocked(api.resolveWorkspaceRecoveryConflict).mockResolvedValue({
+    account_key: 'acct-a',
+    kept_trader_id: 'tr-a',
+    stopped_trader_ids: ['tr-b'],
+    status: 'recovering',
+  })
   vi.mocked(api.getTraders).mockResolvedValue(sampleTraders)
   vi.mocked(api.getExchangeConfigs).mockResolvedValue(sampleExchanges)
   vi.mocked(api.getModelConfigs).mockResolvedValue([])
   vi.mocked(api.getStatus).mockResolvedValue(sampleStatus)
   vi.mocked(api.getAccount).mockResolvedValue(sampleAccount)
   vi.mocked(api.getPositions).mockResolvedValue(samplePositions)
+  vi.mocked(api.getStartContext).mockResolvedValue({
+    trader_id: 'running-2222',
+    context_id: 'ctx-empty',
+    request_id: 'req-empty',
+    created_at: Date.now(),
+    expires_at: Date.now() + 60_000,
+    valid_for_seconds: 60,
+    strategy: { id: 'strat-1', version: 1 },
+    positions: [],
+    risk: {
+      exposure_known: true,
+      add_risk_allowed: true,
+      position_notional: 0,
+      pending_worst_case_notional: 0,
+      total_notional: 0,
+      by_symbol: {},
+    },
+    decisions_required: false,
+    account: {
+      account_key: 'gate:1',
+      exposure_known: true,
+      position_notional: 0,
+      pending_worst_case_notional: 0,
+      total_notional: 0,
+      by_symbol: {},
+    },
+  })
   vi.mocked(api.getLatestDecisions).mockResolvedValue(sampleDecisions)
 })
 
@@ -418,10 +529,10 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     expect(capsules).toHaveLength(2)
 
     expect(capsules[0]).toHaveTextContent('Alpha')
-    expect(within(capsules[0]).getByTestId('capsule-equity')).toHaveTextContent(
-      '$12.5k'
+    expect(within(capsules[0]).getByTestId('capsule-net')).toHaveTextContent(
+      '+450.50'
     )
-    expect(capsules[0]).toHaveTextContent('+3.75%')
+    expect(within(capsules[0]).queryByTestId('capsule-equity')).toBeNull()
     expect(capsules[0]).toHaveTextContent('2')
     expect(
       within(capsules[0]).getByTestId('capsule-alert-critical')
@@ -429,7 +540,9 @@ describe('WorkspacePage strip, overview, and empty state', () => {
 
     expect(capsules[1]).toHaveTextContent('Beta')
     expect(within(capsules[1]).queryByTestId('capsule-equity')).toBeNull()
-    expect(capsules[1]).toHaveTextContent('--')
+    expect(within(capsules[1]).getByTestId('capsule-net')).toHaveTextContent(
+      '0.00'
+    )
     expect(
       within(capsules[1]).getByTestId('capsule-alert-warning')
     ).toBeInTheDocument()
@@ -476,13 +589,202 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     fireEvent.click(within(tradersTable).getByText('Beta'))
     await waitFor(() =>
       expect(screen.getByTestId('workspace-location')).toHaveTextContent(
-        '/workspace?trader=Beta-stop'
+        '/workspace?trader=stopped-1111'
       )
     )
   })
 
-  it('renders guided empty state when user has zero traders and opens copilot on Ask NOFXi', async () => {
+  it('defaults /workspace to overview with cleared focus without picking the first trader', async () => {
+    const seenFocus: WorkspaceCopilotSlotProps['focusContext'][] = []
+    renderWorkspace({
+      initialPath: '/workspace',
+      renderCopilot: (props) => {
+        seenFocus.push(props.focusContext)
+        return (
+          <div data-testid="focus-probe">
+            {props.focusContext.view_mode}|
+            {props.focusContext.trader_id ?? 'none'}
+          </div>
+        )
+      },
+    })
+
+    expect(
+      await screen.findByTestId('overview-traders-table')
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent('overview|none')
+    expect(seenFocus.at(-1)?.trader_id).toBeUndefined()
+    expect(api.getStatus).not.toHaveBeenCalled()
+  })
+
+  it('falls back to overview silently and clears focus for deleted, unauthorized, or ambiguous deep links', async () => {
+    const dupSummary: WorkspaceSummary = {
+      ...sampleSummary,
+      traders: [
+        {
+          ...sampleSummary.traders[1],
+          trader_id: 'abcd-1111-first',
+          trader_name: 'DupName',
+          is_running: true,
+        },
+        {
+          ...sampleSummary.traders[0],
+          trader_id: 'abcd-2222-second',
+          trader_name: 'DupName',
+          is_running: false,
+        },
+      ],
+    }
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue(dupSummary)
+
+    for (const badPath of [
+      '/workspace?trader=other-user-secret-999',
+      '/workspace?trader=DupName-abcd',
+    ]) {
+      const { unmount } = renderWorkspace({
+        initialPath: badPath,
+        renderCopilot: (props) => (
+          <div data-testid="focus-probe">
+            {props.focusContext.view_mode}|
+            {props.focusContext.trader_id ?? 'none'}
+          </div>
+        ),
+      })
+
+      expect(
+        await screen.findByTestId('overview-traders-table')
+      ).toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.getByTestId('workspace-location')).toHaveTextContent(
+          '/workspace?view=overview'
+        )
+      )
+      expect(screen.queryByTestId('workspace-trader-stage')).toBeNull()
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+        'overview|none'
+      )
+      const workspaceRoot = screen.getByTestId('workspace-root')
+      expect(
+        within(workspaceRoot).queryByText(/other-user-secret-999/i)
+      ).toBeNull()
+      expect(
+        within(workspaceRoot).queryByText(/not found|unauthorized|forbidden/i)
+      ).toBeNull()
+      unmount()
+    }
+  })
+
+  it('routes duplicate-name traders with the same 4-char ID prefix accurately after start/stop reorder', async () => {
+    const first = {
+      ...sampleSummary.traders[1],
+      trader_id: 'abcd-1111-first',
+      trader_name: 'DupName',
+      strategy_name: 'StrategyOne',
+      is_running: true,
+    }
+    const second = {
+      ...sampleSummary.traders[0],
+      trader_id: 'abcd-2222-second',
+      trader_name: 'DupName',
+      strategy_name: 'StrategyTwo',
+      is_running: false,
+    }
     vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [first, second],
+    })
+    vi.mocked(api.getStatus).mockResolvedValue({
+      ...sampleStatus,
+      trader_id: 'abcd-2222-second',
+      trader_name: 'DupName',
+      is_running: false,
+    })
+
+    const { unmount } = renderWorkspace({
+      initialPath: '/workspace?trader=abcd-2222-second',
+      renderCopilot: (props) => (
+        <div data-testid="focus-probe">
+          {props.focusContext.view_mode}|
+          {props.focusContext.trader_id ?? 'none'}
+        </div>
+      ),
+    })
+
+    expect(
+      await screen.findByTestId('workspace-trader-stage')
+    ).toHaveTextContent('StrategyTwo')
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+      'trader|abcd-2222-second'
+    )
+    unmount()
+
+    // Swap running state to force reorder
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [
+        { ...second, is_running: true },
+        { ...first, is_running: false },
+      ],
+    })
+    vi.mocked(api.getStatus).mockResolvedValue({
+      ...sampleStatus,
+      trader_id: 'abcd-1111-first',
+      trader_name: 'DupName',
+      is_running: false,
+    })
+
+    renderWorkspace({
+      initialPath: '/workspace?trader=abcd-1111-first',
+      renderCopilot: (props) => (
+        <div data-testid="focus-probe">
+          {props.focusContext.view_mode}|
+          {props.focusContext.trader_id ?? 'none'}
+        </div>
+      ),
+    })
+
+    expect(
+      await screen.findByTestId('workspace-trader-stage')
+    ).toHaveTextContent('StrategyOne')
+    expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+      'trader|abcd-1111-first'
+    )
+  })
+
+  it('clears trader focus and active symbol when switching back to All Overview', async () => {
+    renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
+      renderCopilot: (props) => (
+        <div data-testid="focus-probe">
+          {props.focusContext.view_mode}|
+          {props.focusContext.trader_id ?? 'none'}|
+          {props.focusContext.active_symbol ?? 'none'}
+        </div>
+      ),
+    })
+
+    expect(await screen.findByTestId('focus-probe')).toHaveTextContent(
+      'trader|running-2222|none'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-switch-eth' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+        'trader|running-2222|ETHUSDT'
+      )
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /All Overview/i }))
+    await waitFor(() =>
+      expect(screen.getByTestId('focus-probe')).toHaveTextContent(
+        'overview|none|none'
+      )
+    )
+  })
+
+  it('renders guided empty state when user has zero traders with no fabricated curve and opens copilot on Ask NOFXi', async () => {
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
       traders: [],
       total_equity: 0,
       total_pnl: 0,
@@ -507,6 +809,7 @@ describe('WorkspacePage strip, overview, and empty state', () => {
     expect(
       await screen.findByRole('heading', { name: /Create your first trader/i })
     ).toBeInTheDocument()
+    expect(screen.queryByTestId('comparison-chart')).toBeNull()
     expect(screen.getByTestId('custom-copilot')).toHaveTextContent(
       'open | overview | false | none'
     )
@@ -560,6 +863,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
 
     const observedFocus: Array<WorkspaceCopilotSlotProps['focusContext']> = []
     renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
       renderCopilot: (props) => {
         observedFocus.push(props.focusContext)
         return (
@@ -620,6 +924,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     }> = []
 
     renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
       renderCopilot: (props) => {
         if (props.pendingAsk) {
           receivedAsks.push({
@@ -673,7 +978,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
   })
 
   it('toggles copilot panel via Cmd/Ctrl+K and closes narrow drawer on Escape', async () => {
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     expect(await screen.findByTestId('workspace-copilot-panel')).toBeVisible()
 
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
@@ -705,7 +1010,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
   })
 
   it('hot-refreshes workspace summary, exchanges, and models when agent-config-refresh fires', async () => {
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     await screen.findByRole('heading', { name: /Alpha/ })
 
     const summaryBefore = vi.mocked(api.getWorkspaceSummary).mock.calls.length
@@ -739,7 +1044,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
       { id: 'legacy', name: 'Legacy', provider: 'openai', enabled: true },
     ])
 
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     const input = (await screen.findByPlaceholderText(
       /Ask NOFXi anything/i
     )) as HTMLTextAreaElement
@@ -748,7 +1053,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     expect(api.getModelConfigs).toHaveBeenCalled()
-    expect(api.streamAgentChat).not.toHaveBeenCalled()
+    expect(api.createAgentTask).not.toHaveBeenCalled()
     expect(useAgentChatStore.getState().messages).toEqual([])
     expect(input).toHaveValue('Hello NOFXi')
   })
@@ -756,6 +1061,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
   it('exposes onRefreshScopes that revalidates targeted SWR scopes', async () => {
     let refreshFn: WorkspaceCopilotSlotProps['onRefreshScopes'] | undefined
     renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
       renderCopilot: (props) => {
         refreshFn = props.onRefreshScopes
         return <div data-testid="refresh-slot" />
@@ -784,46 +1090,156 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
 })
 
 describe('WorkspacePage safe start/stop controls', () => {
-  it('requires confirmation before stopping a running trader and shows InFlightOrderStopWarning', async () => {
+  it('shows the shared pre-stop notice, sends zero requests on cancel, submits once on double click, and merges InFlightOrderStopWarning into ONE toast', async () => {
     const inFlightWarning =
       'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.'
+    vi.mocked(api.getStopContext).mockResolvedValue({
+      trader_id: 'running-2222',
+      operation_id: 'op-ws-1',
+      desired_state: 'running',
+      runtime_status: 'running',
+      reason: '',
+      run_id: 9,
+      is_running: true,
+      in_flight_may_fill: true,
+      in_flight_warning: inFlightWarning,
+      emergency_actions: [],
+      positions_retained: true,
+      protection_retained: true,
+      grid_cancel_scope: null,
+      cancel_changes_nothing: true,
+      run_strategy_version: 2,
+    })
     vi.mocked(api.stopTrader).mockResolvedValue({
       message: 'Trader stopped',
       warning: inFlightWarning,
-    })
+      operation_id: 'op-ws-1',
+      status: 'succeeded',
+    } as never)
 
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     const stopBtn = await screen.findByRole('button', { name: /^Stop$/i })
 
     fireEvent.click(stopBtn)
-    expect(
-      await screen.findByText(/Stop running trader\?/i)
-    ).toBeInTheDocument()
+    const dialog = await screen.findByTestId('stop-trader-dialog')
+    expect(dialog).toHaveTextContent(/grid traders/i)
+    expect(dialog).toHaveTextContent(/may still fill/i)
+    expect(dialog).toHaveTextContent(/not force-closed/i)
     expect(api.stopTrader).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }))
     await waitFor(() =>
-      expect(screen.queryByText(/Stop running trader\?/i)).toBeNull()
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
     )
     expect(api.stopTrader).not.toHaveBeenCalled()
 
     const summaryCallsBefore = vi.mocked(api.getWorkspaceSummary).mock.calls
       .length
     fireEvent.click(stopBtn)
-    fireEvent.click(
-      await screen.findByRole('button', { name: /^Stop Trader$/i })
-    )
+    await screen.findByTestId('stop-trader-dialog')
+    const confirmBtn = screen.getByRole('button', { name: /^Confirm Stop$/i })
+    fireEvent.click(confirmBtn)
+    fireEvent.click(confirmBtn)
 
+    await waitFor(() => expect(api.stopTrader).toHaveBeenCalledTimes(1))
+    expect(api.stopTrader).toHaveBeenCalledWith('running-2222', {
+      request_id: 'op-ws-1',
+      run_id: 9,
+    })
     await waitFor(() =>
-      expect(api.stopTrader).toHaveBeenCalledWith('running-2222')
+      expect(h.toastSuccess).toHaveBeenCalledWith(inFlightWarning, {
+        id: 'stop-op-op-ws-1',
+      })
     )
-    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('Stopped'))
-    expect(h.toastWarning).toHaveBeenCalledWith(inFlightWarning)
+    expect(h.toastWarning).not.toHaveBeenCalled()
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1)
     await waitFor(() =>
       expect(
         vi.mocked(api.getWorkspaceSummary).mock.calls.length
       ).toBeGreaterThan(summaryCallsBefore)
     )
+  })
+
+  it('polls pending grid cancel by operation_id and updates the SAME toast id without emitting a second toast', async () => {
+    vi.mocked(api.getStopContext).mockResolvedValue({
+      trader_id: 'running-2222',
+      operation_id: 'op-ws-grid',
+      desired_state: 'running',
+      runtime_status: 'running',
+      reason: '',
+      run_id: 4,
+      is_running: true,
+      in_flight_may_fill: true,
+      in_flight_warning:
+        'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+      emergency_actions: [],
+      positions_retained: true,
+      protection_retained: true,
+      grid_cancel_scope: {
+        trader_id: 'running-2222',
+        run_id: 4,
+        cancel_own_unfilled_risk_increasing_order_ids: ['g-1'],
+        cancel_items: [],
+        keeps_positions: true,
+        keeps_protection: true,
+        in_flight_may_still_fill: true,
+      },
+      cancel_changes_nothing: true,
+      run_strategy_version: 1,
+    })
+    vi.mocked(api.stopTrader).mockResolvedValue({
+      operation_id: 'op-ws-grid',
+      status: 'succeeded',
+      cancel_items: [{ order_id: 'g-1', status: 'pending' }],
+      warning:
+        'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+    } as never)
+    vi.mocked(api.getStopOperation).mockResolvedValue({
+      operation_id: 'op-ws-grid',
+      trader_id: 'running-2222',
+      status: 'succeeded',
+      reason: 'manual',
+      run_id: 4,
+      intent_written: true,
+      authority_revoked: true,
+      mark_written: false,
+      cancel_items: [{ order_id: 'g-1', status: 'cancelled' }],
+      created_at: 1,
+      updated_at: 2,
+    })
+
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
+    fireEvent.click(await screen.findByRole('button', { name: /^Stop$/i }))
+    const dialog = await screen.findByTestId('stop-trader-dialog')
+    expect(dialog).toHaveTextContent('g-1')
+    fireEvent.click(screen.getByRole('button', { name: /^Confirm Stop$/i }))
+
+    await waitFor(() =>
+      expect(h.toastWarning).toHaveBeenCalledWith(
+        expect.stringContaining('1 grid cancel(s) pending'),
+        { id: 'stop-op-op-ws-grid' }
+      )
+    )
+    expect(h.toastSuccess).not.toHaveBeenCalled()
+    expect(await screen.findByTestId('pending-stop-banner')).toHaveTextContent(
+      'op-ws-grid'
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Check now/i }))
+    await waitFor(() =>
+      expect(api.getStopOperation).toHaveBeenCalledWith(
+        'running-2222',
+        'op-ws-grid',
+        true
+      )
+    )
+    await waitFor(() =>
+      expect(h.toastSuccess).toHaveBeenCalledWith(
+        expect.stringContaining('1 cancelled'),
+        { id: 'stop-op-op-ws-grid' }
+      )
+    )
+    expect(screen.queryByTestId('pending-stop-banner')).toBeNull()
   })
 
   it('starts a stopped trader, surfaces warnings via toast.warning, and blocks rapid double-click via re-entrancy lock', async () => {
@@ -847,7 +1263,8 @@ describe('WorkspacePage safe start/stop controls', () => {
     fireEvent.click(startBtn)
     fireEvent.click(startBtn)
 
-    expect(api.startTrader).toHaveBeenCalledTimes(1)
+    expect(api.getStartContext).toHaveBeenCalledWith('stopped-1111')
+    await waitFor(() => expect(api.startTrader).toHaveBeenCalledTimes(1))
     expect(api.startTrader).toHaveBeenCalledWith('stopped-1111')
 
     resolveStart?.()
@@ -876,8 +1293,64 @@ describe('WorkspacePage safe start/stop controls', () => {
 
     vi.mocked(api.getStatus).mockResolvedValue(sampleStatus)
     vi.mocked(api.closePosition).mockResolvedValue({ message: 'closed' })
+    vi.mocked(api.getStartContext).mockResolvedValue({
+      trader_id: 'running-2222',
+      context_id: 'ctx-close',
+      request_id: 'req-close',
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+      valid_for_seconds: 60,
+      strategy: { id: 'strat-1', version: 1 },
+      positions: [
+        {
+          lifecycle_id: 'lc-btc-running',
+          revision: 4,
+          symbol: 'BTCUSDT',
+          contract: 'BTCUSDT',
+          side: 'long',
+          quantity: 0.05,
+          entry_price: 96000,
+          mark_price: 97010,
+          mark_time: Date.now(),
+          origin: 'self',
+          protection: {
+            status: 'both_active',
+            stop_loss: 94000,
+            take_profit: 101000,
+            coverage_valid: true,
+            readable: true,
+          },
+          pending_orders: [],
+          permissions: { visible: true, manage: true, add_risk: false },
+          restriction: { type: '', until: 0, active: false },
+          handover: { candidate: false, default: '', choices: [] },
+          exposure_known: true,
+          conflict_pending: false,
+          worst_case_exposure: 4850.5,
+        },
+      ],
+      risk: {
+        exposure_known: true,
+        add_risk_allowed: true,
+        position_notional: 4850.5,
+        pending_worst_case_notional: 0,
+        total_notional: 4850.5,
+        by_symbol: { BTCUSDT: 4850.5 },
+      },
+      decisions_required: false,
+      account: {
+        account_key: 'gate:1',
+        exposure_known: true,
+        position_notional: 4850.5,
+        pending_worst_case_notional: 0,
+        total_notional: 4850.5,
+        by_symbol: { BTCUSDT: 4850.5 },
+      },
+    })
 
-    const { container } = renderWorkspace()
+    const { container } = renderWorkspace({
+      initialPath: '/workspace?trader=running-2222',
+    })
     expect(container.querySelectorAll('select')).toHaveLength(0)
 
     const closeBtn = await screen.findByRole('button', { name: /^Close$/i })
@@ -888,10 +1361,91 @@ describe('WorkspacePage safe start/stop controls', () => {
     await waitFor(() =>
       expect(api.closePosition).toHaveBeenCalledWith(
         'running-2222',
-        'BTCUSDT',
-        'LONG'
+        expect.objectContaining({
+          account_key: 'gate:1',
+          lifecycle_id: 'lc-btc-running',
+          lifecycle_revision: 4,
+          quantity: 0.05,
+          symbol: 'BTCUSDT',
+          side: 'LONG',
+        })
       )
     )
+  })
+
+  it('opens StartHandoverModal with add_protection pre-selected from Positions tab and warns when trader is running', async () => {
+    vi.mocked(api.getStartContext).mockResolvedValue({
+      trader_id: 'running-2222',
+      context_id: 'ctx-add-prot',
+      request_id: 'req-add-prot',
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+      valid_for_seconds: 60,
+      strategy: { id: 'strat-1', version: 2 },
+      positions: [
+        {
+          lifecycle_id: 'lc-btc-running',
+          symbol: 'BTCUSDT',
+          contract: 'BTCUSDT',
+          side: 'long',
+          quantity: 0.05,
+          entry_price: 96000,
+          mark_price: 96500,
+          mark_time: Date.now(),
+          origin: 'external',
+          protection: {
+            status: 'tp_only',
+            stop_loss: 0,
+            take_profit: 101000,
+            coverage_valid: false,
+            readable: true,
+            reason: 'missing stop',
+          },
+          pending_orders: [],
+          permissions: { visible: true, manage: false, add_risk: true },
+          restriction: { type: '', until: 0, active: false },
+          handover: {
+            candidate: true,
+            default: '',
+            choices: ['add_protection', 'close', 'manual_only'],
+          },
+          exposure_known: true,
+          conflict_pending: false,
+          worst_case_exposure: 4825,
+        },
+      ],
+      risk: {
+        exposure_known: true,
+        add_risk_allowed: true,
+        position_notional: 4825,
+        pending_worst_case_notional: 0,
+        total_notional: 4825,
+        by_symbol: { BTCUSDT: 4825 },
+      },
+      decisions_required: true,
+      account: {
+        account_key: 'gate:1',
+        exposure_known: true,
+        position_notional: 4825,
+        pending_worst_case_notional: 0,
+        total_notional: 4825,
+        by_symbol: { BTCUSDT: 4825 },
+      },
+    })
+
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
+    const addProtBtn = await screen.findByRole('button', {
+      name: /^Add protection$/i,
+    })
+    fireEvent.click(addProtBtn)
+
+    const modal = await screen.findByTestId('start-handover-modal')
+    expect(modal).toHaveTextContent(/already running/i)
+    const cancelButtons = within(modal).getAllByRole('button', {
+      name: /^Cancel$/i,
+    })
+    fireEvent.click(cancelButtons[cancelButtons.length - 1])
+    expect(api.startTrader).not.toHaveBeenCalled()
   })
 
   it('opens real WorkspaceCopilotPanel on Ask NOFXi with focus context and revalidates workspace SWR on proposal confirm', async () => {
@@ -919,12 +1473,75 @@ describe('WorkspacePage safe start/stop controls', () => {
       status: 'pending',
     }
 
-    vi.mocked(api.streamAgentChat).mockImplementation(async ({ onEvent }) => {
-      onEvent({ type: 'tool', name: 'get_trader_protection_status' })
-      onEvent({ type: 'action_proposal', proposal })
-      onEvent({ type: 'delta', text: 'Please confirm to stop Alpha.' })
-      onEvent({ type: 'done', text: 'Please confirm to stop Alpha.' })
+    vi.mocked(api.getAgentSession).mockResolvedValue({
+      session_version: 0,
+      channel: 'web',
+      tasks: [],
     })
+    vi.mocked(api.createAgentTask).mockResolvedValue({
+      task_id: 'task-ws-1',
+      state: 'queued',
+      session_version: 0,
+    })
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation(
+      async ({ taskId, onFrame }) => {
+        onFrame({
+          type: 'event',
+          session_version: 0,
+          event: {
+            task_id: taskId,
+            seq: 1,
+            attempt: 1,
+            source_seq: 1,
+            type: 'tool_granted',
+            payload: JSON.stringify({
+              call_id: 'c-1',
+              name: 'get_trader_protection_status',
+            }),
+            size_bytes: 50,
+            created_at: '2026-12-28T10:00:00Z',
+          },
+        })
+        onFrame({
+          type: 'event',
+          session_version: 0,
+          event: {
+            task_id: taskId,
+            seq: 2,
+            attempt: 1,
+            source_seq: 2,
+            type: 'action_proposal',
+            payload: JSON.stringify(proposal),
+            size_bytes: 200,
+            created_at: '2026-12-28T10:00:00Z',
+          },
+        })
+        onFrame({
+          type: 'event',
+          session_version: 0,
+          event: {
+            task_id: taskId,
+            seq: 3,
+            attempt: 1,
+            source_seq: 3,
+            type: 'delta',
+            payload: JSON.stringify({
+              text: 'Please confirm to stop Alpha.',
+            }),
+            size_bytes: 40,
+            created_at: '2026-12-28T10:00:01Z',
+          },
+        })
+        onFrame({
+          type: 'terminal',
+          task_id: taskId,
+          session_version: 0,
+          seq: 4,
+          state: 'completed',
+          terminal_committed_at: '2026-12-28T10:00:02Z',
+        })
+      }
+    )
     vi.mocked(api.getModelConfigs).mockResolvedValue([
       {
         id: 'openai',
@@ -949,7 +1566,7 @@ describe('WorkspacePage safe start/stop controls', () => {
       ],
     })
 
-    renderWorkspace()
+    renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     await screen.findByRole('heading', { name: /Alpha/ })
 
     const strip = screen.getByTestId('workspace-overview-strip')
@@ -976,11 +1593,12 @@ describe('WorkspacePage safe start/stop controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     const card = await screen.findByTestId('action-proposal-card-prop_ws_1')
-    expect(api.streamAgentChat).toHaveBeenCalledWith(
+    expect(api.createAgentTask).toHaveBeenCalledWith(
       expect.objectContaining({
         message: expect.stringContaining('BTCUSDT'),
-        modelId: 'openai',
-      })
+        model_id: 'openai',
+      }),
+      expect.any(Object)
     )
     const summaryBefore = vi.mocked(api.getWorkspaceSummary).mock.calls.length
     const statusBefore = vi.mocked(api.getStatus).mock.calls.length
@@ -1008,5 +1626,138 @@ describe('WorkspacePage safe start/stop controls', () => {
         positionsBefore
       )
     })
+  })
+
+  it('skips recovery endpoint when no trader is restricted/recovering/failed and renders explicit choice controls with zero autonomous writes when restricted', async () => {
+    const { unmount } = renderWorkspace({ initialPath: '/workspace' })
+    await screen.findByTestId('overview-traders-table')
+    expect(api.getWorkspaceRecovery).not.toHaveBeenCalled()
+    unmount()
+
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      traders: [
+        {
+          ...sampleSummary.traders[1],
+          trader_id: 'tr-a',
+          trader_name: 'Alpha',
+          is_running: false,
+          runtime_status: 'restricted',
+          reason: 'multiple_desired_running',
+          restricted_impact: 'acct-a:new_risk',
+        },
+        {
+          ...sampleSummary.traders[0],
+          trader_id: 'tr-b',
+          trader_name: 'Bravo',
+          is_running: false,
+          runtime_status: 'restricted',
+          reason: 'multiple_desired_running',
+          restricted_impact: 'acct-a:new_risk',
+        },
+      ],
+    })
+    vi.mocked(api.getWorkspaceRecovery).mockResolvedValue({
+      status: 'restricted',
+      restricted_count: 2,
+      failed_count: 0,
+      conflict_count: 1,
+      pending_count: 0,
+      items: [],
+      conflicts: [
+        {
+          account_key: 'acct-a',
+          exchange_name: 'Gate（sub）',
+          conflict_kind: 'multiple_desired_running',
+          reason: 'two traders marked running',
+          impact: 'acct-a:new_risk',
+          autonomous_writes_paused: true,
+          candidates: [
+            {
+              trader_id: 'tr-a',
+              trader_name: 'Alpha',
+              desired_state: 'running',
+              runtime_status: 'restricted',
+              run_strategy_version: 2,
+            },
+            {
+              trader_id: 'tr-b',
+              trader_name: 'Bravo',
+              desired_state: 'running',
+              runtime_status: 'restricted',
+              run_strategy_version: 1,
+            },
+          ],
+        },
+      ],
+    })
+
+    renderWorkspace({ initialPath: '/workspace' })
+    const panel = await screen.findByTestId('workspace-recovery-panel')
+    expect(api.getWorkspaceRecovery).toHaveBeenCalledWith(true)
+    expect(panel).toHaveTextContent('Autonomous writes paused')
+    expect(panel).toHaveTextContent('Alpha')
+    expect(panel).toHaveTextContent('Bravo')
+    expect(api.resolveWorkspaceRecoveryConflict).not.toHaveBeenCalled()
+    expect(api.startTrader).not.toHaveBeenCalled()
+    expect(api.stopTrader).not.toHaveBeenCalled()
+
+    const confirmBtn = within(panel).getByTestId('recovery-confirm-btn')
+    expect(confirmBtn).toBeDisabled()
+
+    fireEvent.click(within(panel).getByLabelText(/Keep Alpha and stop others/i))
+    expect(api.resolveWorkspaceRecoveryConflict).not.toHaveBeenCalled()
+    expect(confirmBtn).toBeEnabled()
+
+    fireEvent.click(confirmBtn)
+    await waitFor(() =>
+      expect(api.resolveWorkspaceRecoveryConflict).toHaveBeenCalledTimes(1)
+    )
+    expect(api.resolveWorkspaceRecoveryConflict).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account_key: 'acct-a',
+        keep_trader_id: 'tr-a',
+        stop_trader_ids: ['tr-b'],
+        request_id: expect.stringMatching(/^req-/),
+      })
+    )
+  })
+
+  it('fetches recovery endpoint when recovery_attention_needed is true even if all traders are stopped', async () => {
+    vi.mocked(api.getWorkspaceSummary).mockResolvedValue({
+      ...sampleSummary,
+      recovery_attention_needed: true,
+      traders: [
+        {
+          ...sampleSummary.traders[0],
+          trader_id: 'stopped-1111',
+          is_running: false,
+          runtime_status: 'stopped',
+        },
+      ],
+    })
+    vi.mocked(api.getWorkspaceRecovery).mockResolvedValue({
+      status: 'restricted',
+      restricted_count: 0,
+      failed_count: 0,
+      conflict_count: 1,
+      pending_count: 0,
+      items: [],
+      conflicts: [
+        {
+          account_key: 'acct-ver',
+          exchange_name: 'Gate',
+          conflict_kind: 'version_unverified',
+          reason: 'strategy version missing',
+          autonomous_writes_paused: true,
+          candidates: [],
+        },
+      ],
+    })
+
+    renderWorkspace({ initialPath: '/workspace' })
+    const panel = await screen.findByTestId('workspace-recovery-panel')
+    expect(api.getWorkspaceRecovery).toHaveBeenCalledWith(true)
+    expect(panel).toHaveTextContent(/version/i)
   })
 })

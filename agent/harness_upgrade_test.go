@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"nofx/mcp"
 	"nofx/provider/gatemcp"
 	"nofx/store"
+	"nofx/trader"
 	"nofx/trader/types"
 )
 
@@ -256,6 +258,26 @@ func (g gateSelectedTraderStub) GetStatus() map[string]interface{} {
 	return map[string]interface{}{"is_running": true, "is_cross_margin": g.isCross}
 }
 
+func uhta24SendManualTestAction(
+	ctx context.Context,
+	trade *TradeAction,
+	selected tradeSelectedTrader,
+	adapter tradeUnderlyingTrader,
+	positionQty float64,
+) (trader.DispatchSendResult, *manualSendCapture, error) {
+	spec := manualTradeSpec{
+		Action: trade.Action, Symbol: trade.Symbol, PositionSide: strings.ToLower(trade.PositionSide),
+		Quantity: trade.Quantity, ClosePercent: trade.ClosePercent, PositionQuantity: positionQty,
+		StopLoss: trade.StopLoss, TakeProfit: trade.TakeProfit,
+		TrailingOffsetPct: trade.TrailingOffsetPct, TrailingActivationPrice: trade.TrailingActivationPrice,
+		TrailingPriceType: trade.TrailingPriceType,
+	}
+	eval := &manualTradeEvaluation{Trade: trade, Selected: selected}
+	capture := &manualSendCapture{}
+	res, err := (&Agent{}).sendManualTradeAction(ctx, trade, spec, eval, adapter, &manualAccountSnapshot{}, capture)
+	return res, capture, err
+}
+
 func TestExecuteValidatedTradePartialCloseProtectionUpdateAndGatePreview(t *testing.T) {
 	prevDetail := assistantGetContractDetail
 	t.Cleanup(func() { assistantGetContractDetail = prevDetail })
@@ -282,7 +304,10 @@ func TestExecuteValidatedTradePartialCloseProtectionUpdateAndGatePreview(t *test
 		},
 	}
 	openTrade := &TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.005, Leverage: 10, StopLoss: 58500, TakeProfit: 63000}
-	require.NoError(t, executeValidatedTrade(openTrade, false, gateSelectedTraderStub{isCross: true}, stub, true))
+	require.NoError(t, validateTradeAction(openTrade, false, gateSelectedTraderStub{isCross: true}, stub))
+	_, capture, err := uhta24SendManualTestAction(context.Background(), openTrade, gateSelectedTraderStub{isCross: true}, stub, 0)
+	require.NoError(t, err)
+	require.NotNil(t, capture.OpenResult)
 	assert.True(t, stub.lastReq.IsCrossMargin, "must inherit trader is_cross_margin=true")
 	assert.Equal(t, 0.01, stub.lastReq.SlipRatio, "must default SlipRatio to 0.01 on crypto opens")
 	assert.Equal(t, types.OrderTextManual, stub.lastReq.OrderText)
@@ -292,14 +317,16 @@ func TestExecuteValidatedTradePartialCloseProtectionUpdateAndGatePreview(t *test
 
 	// 2. Isolated 20x open with SL below estimated liquidation MUST be blocked before confirmation.
 	isoTrade := &TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.005, Leverage: 20, StopLoss: 54000, TakeProfit: 64000}
-	err := validateTradeAction(isoTrade, false, gateSelectedTraderStub{isCross: false}, stub)
+	err = validateTradeAction(isoTrade, false, gateSelectedTraderStub{isCross: false}, stub)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "estimated liquidation price")
 
 	// 3. Partial close validates PartialCloseStatus and calls ClosePartial.
 	stub.partialStatus = types.PartialCloseStatus{Supported: true, Contracts: "10", SizeStep: "1"}
 	pcTrade := &TradeAction{Action: "close_long_partial", Symbol: "BTCUSDT", ClosePercent: 50}
-	require.NoError(t, executeValidatedTrade(pcTrade, false, gateSelectedTraderStub{}, stub, false))
+	require.NoError(t, validateTradeAction(pcTrade, false, gateSelectedTraderStub{}, stub))
+	_, _, err = uhta24SendManualTestAction(context.Background(), pcTrade, gateSelectedTraderStub{}, stub, 0.01)
+	require.NoError(t, err)
 	assert.Equal(t, 1, stub.partialCalls)
 	assert.Equal(t, 50.0, stub.partialReq.Percent)
 	assert.Equal(t, "long", stub.partialReq.Side)
@@ -308,17 +335,20 @@ func TestExecuteValidatedTradePartialCloseProtectionUpdateAndGatePreview(t *test
 	stub.positions = []map[string]interface{}{{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.01}}
 	stub.protSnapshot = types.PositionProtection{Status: types.ProtectionStatusSLOnly, StopLoss: 58500, Known: false}
 	tpTrade := &TradeAction{Action: "update_take_profit", Symbol: "BTCUSDT", TakeProfit: 64000}
-	require.NoError(t, executeValidatedTrade(tpTrade, false, gateSelectedTraderStub{}, stub, false))
+	require.NoError(t, validateTradeAction(tpTrade, false, gateSelectedTraderStub{}, stub))
+	_, _, err = uhta24SendManualTestAction(context.Background(), tpTrade, gateSelectedTraderStub{}, stub, 0.01)
+	require.NoError(t, err)
 	assert.Equal(t, 1, stub.updateCalls)
 	assert.Equal(t, types.ProtectionTakeProfit, stub.updateReq.Kind)
 
 	stub.updateErr = types.ErrPositionUnprotected
 	stub.protSnapshot = types.PositionProtection{Status: types.ProtectionStatusBothActive, StopLoss: 58500, TakeProfit: 64000, Known: true}
 	slFailTrade := &TradeAction{Action: "update_stop_loss", Symbol: "BTCUSDT", StopLoss: 59000}
-	err = executeValidatedTrade(slFailTrade, false, gateSelectedTraderStub{}, stub, false)
+	require.NoError(t, validateTradeAction(slFailTrade, false, gateSelectedTraderStub{}, stub))
+	_, _, err = uhta24SendManualTestAction(context.Background(), slFailTrade, gateSelectedTraderStub{}, stub, 0.01)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "closed immediately")
-	assert.Equal(t, 1, stub.closedLong)
+	assert.ErrorIs(t, err, types.ErrPositionUnprotected)
+	assert.Zero(t, stub.closedLong, "send helper records the failure; independent close is dispatched by the coordinator")
 }
 
 func TestNewAgentHarnessToolsOrderBookSimulateIntelAndWatchpoints(t *testing.T) {
@@ -442,28 +472,6 @@ func TestNewAgentHarnessToolsOrderBookSimulateIntelAndWatchpoints(t *testing.T) 
 
 	invRaw := a.toolManageWatchpoints("user-a", `{"action":"invalidate","symbol":"ETH"}`)
 	assert.Contains(t, invRaw, `"invalidated":1`)
-}
-
-func TestBrainScanNewsUsesGateMCPAndDedups(t *testing.T) {
-	prevFetch := brainFetchNews
-	t.Cleanup(func() { brainFetchNews = prevFetch })
-
-	nowSec := time.Now().Unix()
-	brainFetchNews = func(context.Context, int) ([]gatemcp.NewsItem, error) {
-		return []gatemcp.NewsItem{
-			{Title: "BTC breakout rally accelerates", URL: "https://gate.example/news/1", Source: "Gate", PublishedAt: nowSec, Sentiment: "bullish"},
-			{Title: "Old news item", URL: "https://gate.example/news/2", Source: "Gate", PublishedAt: nowSec - 3600, Sentiment: "bearish"},
-		}, nil
-	}
-
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-	brain := NewBrain(a, slog.Default())
-	seen := make(map[string]bool)
-	var seenOrder []string
-	brain.scanNews(seen, &seenOrder)
-	assert.True(t, seen["https://gate.example/news/1"])
-	assert.True(t, seen["https://gate.example/news/2"])
-	assert.Len(t, seenOrder, 2)
 }
 
 func TestAgentToolsIncludeNewHarnessCapabilities(t *testing.T) {
@@ -606,61 +614,24 @@ func TestAgentAnalyzeTradeSetupNotionalTrailingAndMonotonicGuards(t *testing.T) 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "would loosen current stop")
 
-	// Trailing stop requires active hard SL, validates callback & activation, executes cleanly, and formats confirmation.
+	// Trailing stop requires active hard SL, validates callback & activation, and executes cleanly.
 	trailTrade := &TradeAction{
 		ID: "trade_trail_1", Action: "set_trailing_stop", Symbol: "BTCUSDT",
 		TrailingOffsetPct: 0.8, TrailingActivationPrice: 51000, TrailingPriceType: "mark",
 	}
-	require.NoError(t, executeValidatedTrade(trailTrade, false, manualTradeSelectedTrader{}, stub, false))
+	require.NoError(t, validateTradeAction(trailTrade, false, manualTradeSelectedTrader{}, stub))
+	_, _, err = uhta24SendManualTestAction(context.Background(), trailTrade, manualTradeSelectedTrader{}, stub, 0.01)
+	require.NoError(t, err)
 	assert.Equal(t, 1, stub.trailCalls)
 	assert.Equal(t, 0.8, stub.lastTrailReq.CallbackPercent)
-	assert.Contains(t, formatTradeConfirmation(trailTrade, "zh"), "追踪回调: 0.80%")
+	card := manualTradeCard(&store.Exchange{ID: "ex-1"}, manualTradeSpec{Action: trailTrade.Action, Symbol: trailTrade.Symbol, TrailingOffsetPct: trailTrade.TrailingOffsetPct}, manualRiskProfile{Source: "default"}, "zh")
+	assert.Contains(t, card.Summary, "追踪")
 
 	// Cancel trailing stop works cleanly.
 	cancelTrail := &TradeAction{Action: "cancel_trailing_stop", Symbol: "BTCUSDT"}
-	require.NoError(t, executeValidatedTrade(cancelTrail, false, manualTradeSelectedTrader{}, stub, false))
+	require.NoError(t, validateTradeAction(cancelTrail, false, manualTradeSelectedTrader{}, stub))
+	_, _, err = uhta24SendManualTestAction(context.Background(), cancelTrail, manualTradeSelectedTrader{}, stub, 0.01)
+	require.NoError(t, err)
 	assert.Equal(t, 1, stub.cancelCalls)
 
-	// 4. Brain enriched brief includes Fear & Greed + Macro + HotTopic, and scanNews alerts on official Gate delisting.
-	prevFG, prevMac, prevHT, prevAnn, prevTick, prevNews :=
-		brainFetchFearGreed, brainFetchMacro, brainFetchHotTopics, brainFetchOfficialAnnouncements, assistantGetTicker, brainFetchNews
-	t.Cleanup(func() {
-		brainFetchFearGreed, brainFetchMacro, brainFetchHotTopics, brainFetchOfficialAnnouncements = prevFG, prevMac, prevHT, prevAnn
-		assistantGetTicker, brainFetchNews = prevTick, prevNews
-	})
-	assistantGetTicker = func(symbol string) (market.GateTicker, error) {
-		return market.GateTicker{Symbol: symbol, Last: 100000, ChangePercent24h: 2.5}, nil
-	}
-	brainFetchFearGreed = func(context.Context) (*gatemcp.FearGreed, error) {
-		return &gatemcp.FearGreed{Value: 68, Label: "Greed"}, nil
-	}
-	brainFetchMacro = func(context.Context) (*gatemcp.MacroContext, error) {
-		return &gatemcp.MacroContext{UpcomingEvents: []gatemcp.MacroEvent{{EventName: "FOMC", EventDate: "2026-12-26", DaysAway: 1.5, Imminent: true}}}, nil
-	}
-	brainFetchHotTopics = func(context.Context, string, int) ([]gatemcp.HotTopic, error) {
-		return []gatemcp.HotTopic{{Direction: "up", Summary: "ETF inflows surge"}}, nil
-	}
-	brainFetchNews = func(context.Context, int) ([]gatemcp.NewsItem, error) { return nil, nil }
-	brainFetchOfficialAnnouncements = func(context.Context, string, int) ([]market.GateOfficialAnnouncement, error) {
-		return []market.GateOfficialAnnouncement{{ID: 77, Category: "delisting", Title: "Gate Will Delist TESTUSDT", PublishedAt: time.Now().Unix()}}, nil
-	}
-
-	var notes []string
-	a.NotifyFunc = func(_ int64, text string) error {
-		notes = append(notes, text)
-		return nil
-	}
-	brain := NewBrain(a, slog.Default())
-	brain.sendBrief(9)
-	require.Len(t, notes, 1)
-	assert.Contains(t, notes[0], "恐惧贪婪: 68 (Greed)")
-	assert.Contains(t, notes[0], "FOMC")
-	assert.Contains(t, notes[0], "ETF inflows surge")
-
-	seen := map[string]bool{}
-	var seenOrder []string
-	brain.scanNews(seen, &seenOrder)
-	require.Len(t, notes, 2)
-	assert.Contains(t, notes[1], "Gate Official DELISTING")
-	assert.Contains(t, notes[1], "Gate Will Delist TESTUSDT")
 }

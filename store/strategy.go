@@ -2,14 +2,19 @@ package store
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"nofx/mcp"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Product-level limits for AI requests. Candidate/timeframe caps bound the
@@ -39,7 +44,30 @@ const (
 	MaxMarginUsage         = 1.0
 	MinConfidence          = 50
 	MaxConfidence          = 100
+
+	// StrategySchemaVersion is the only strategy config schema accepted at
+	// runtime and at every write entry. Old files and requests are converted
+	// offline by the one-shot migration, never by lenient parsing.
+	StrategySchemaVersion = 2
 )
+
+// MarketReferenceKeys is the fixed order of the twelve market reference
+// inputs. Persisted arrays are deduplicated and sorted by this list; input
+// arrays with duplicates or unknown items are rejected at the boundary.
+var MarketReferenceKeys = []string{
+	"gainers",
+	"losers",
+	"turnover",
+	"funding_positive",
+	"funding_negative",
+	"liquidations",
+	"overview",
+	"fear_greed",
+	"btc_social",
+	"btc_news",
+	"market_announcements",
+	"gate_announcements",
+}
 
 // ClampLimits enforces product-level limits on strategy config to prevent token overflow.
 func (c *StrategyConfig) ClampLimits() {
@@ -134,6 +162,61 @@ func (c *StrategyConfig) NormalizeProductSchema() {
 	if len(c.Indicators.Klines.SelectedTimeframes) > 0 {
 		c.Indicators.Klines.EnableMultiTimeframe = true
 	}
+}
+
+// IsValidMarketReference reports whether key is one of the twelve inputs.
+func IsValidMarketReference(key string) bool {
+	for _, known := range MarketReferenceKeys {
+		if key == known {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeMarketReference returns values deduplicated and in the fixed enum
+// order. It never invents items and always returns a non-nil slice.
+func NormalizeMarketReference(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		seen[value] = true
+	}
+	out := make([]string, 0, len(seen))
+	for _, key := range MarketReferenceKeys {
+		if seen[key] {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// StrategyConfigError names the rejected field and reason at a write boundary.
+type StrategyConfigError struct {
+	Field  string
+	Reason string
+}
+
+func (e *StrategyConfigError) Error() string {
+	if e.Field == "" {
+		return "invalid strategy config: " + e.Reason
+	}
+	return fmt.Sprintf("invalid strategy config field %q: %s", e.Field, e.Reason)
+}
+
+// ValidateMarketReference rejects unknown or duplicate items. Duplicates are
+// never silently collapsed at an input boundary.
+func ValidateMarketReference(values []string) error {
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		if !IsValidMarketReference(value) {
+			return &StrategyConfigError{Field: "market_reference", Reason: fmt.Sprintf("unknown item %q", value)}
+		}
+		if seen[value] {
+			return &StrategyConfigError{Field: "market_reference", Reason: fmt.Sprintf("duplicate item %q", value)}
+		}
+		seen[value] = true
+	}
+	return nil
 }
 
 func normalizeStrategyType(value string) string {
@@ -352,7 +435,10 @@ func normalizeStrategyConfigPatch(patch map[string]any) {
 		}
 	}
 
-	aiKeys := []string{"coin_source", "indicators", "risk_control", "prompt_sections", "market_context", "custom_prompt"}
+	// The assistant's merge path still accepts the pre-v2 flat AI aliases as an
+	// internal patch convenience; HTTP write entries reject them before this
+	// function runs. market_context is not aliased: v2 uses market_reference.
+	aiKeys := []string{"coin_source", "indicators", "risk_control", "prompt_sections", "custom_prompt"}
 	for _, key := range aiKeys {
 		value, ok := patch[key]
 		if !ok {
@@ -415,10 +501,12 @@ func FindUnknownStrategyConfigField(patch map[string]any) (string, bool) {
 
 	// 形状与 StrategyConfig.UnmarshalJSON 接受的嵌套结构一致，键名是否认识由各层结构体的 json 标签决定
 	var shape struct {
-		StrategyType json.RawMessage     `json:"strategy_type"`
-		Language     json.RawMessage     `json:"language"`
-		AIConfig     *AIStrategyConfig   `json:"ai_config"`
-		GridConfig   *GridStrategyConfig `json:"grid_config"`
+		SchemaVersion   json.RawMessage     `json:"schema_version"`
+		StrategyType    json.RawMessage     `json:"strategy_type"`
+		Language        json.RawMessage     `json:"language"`
+		MarketReference json.RawMessage     `json:"market_reference"`
+		AIConfig        *AIStrategyConfig   `json:"ai_config"`
+		GridConfig      *GridStrategyConfig `json:"grid_config"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(probe))
 	dec.DisallowUnknownFields()
@@ -501,27 +589,40 @@ type StrategyStore struct {
 
 // Strategy strategy configuration
 type Strategy struct {
-	ID          string    `gorm:"primaryKey" json:"id"`
-	UserID      string    `gorm:"column:user_id;not null;default:'';index" json:"user_id"`
-	Name        string    `gorm:"not null" json:"name"`
-	Description string    `gorm:"default:''" json:"description"`
-	IsActive    bool      `gorm:"column:is_active;default:false;index" json:"-"`
-	IsDefault   bool      `gorm:"column:is_default;default:false" json:"is_default"`
-	Config      string    `gorm:"not null;default:'{}'" json:"config"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string `gorm:"primaryKey" json:"id"`
+	UserID      string `gorm:"column:user_id;not null;default:'';index" json:"user_id"`
+	Name        string `gorm:"not null" json:"name"`
+	Description string `gorm:"default:''" json:"description"`
+	IsActive    bool   `gorm:"column:is_active;default:false;index" json:"-"`
+	IsDefault   bool   `gorm:"column:is_default;default:false" json:"is_default"`
+	Config      string `gorm:"not null;default:'{}'" json:"config"`
+	// Version is the monotonic revision of the saved (pending) config. Every
+	// successful save increments it; a running trader keeps the version it
+	// adopted until the next explicit start.
+	Version   int64     `gorm:"column:version;not null;default:1" json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (Strategy) TableName() string { return "strategies" }
 
 // StrategyConfig strategy configuration details (JSON structure)
 type StrategyConfig struct {
+	// SchemaVersion is explicit in every v2 config. Old files and requests
+	// without it are rejected instead of being upgraded in place.
+	SchemaVersion int `json:"schema_version"`
+
 	// Strategy type: "ai_trading" (default) or "grid_trading"
 	StrategyType string `json:"strategy_type,omitempty"`
 
 	// language setting: "zh" for Chinese, "en" for English
 	// This determines the language used for data formatting and prompt generation
 	Language string `json:"language,omitempty"`
+
+	// MarketReference is the top-level selection of the twelve market inputs.
+	// An empty array means all off; it is never omitted from a v2 config.
+	MarketReference []string `json:"market_reference"`
+
 	// AI trading configuration fields are kept on the Go struct for engine
 	// compatibility, but JSON persistence nests them under ai_config.
 	CoinSource     CoinSourceConfig     `json:"-"`
@@ -529,7 +630,6 @@ type StrategyConfig struct {
 	CustomPrompt   string               `json:"-"`
 	RiskControl    RiskControlConfig    `json:"-"`
 	PromptSections PromptSectionsConfig `json:"-"`
-	MarketContext  MarketContextConfig  `json:"-"`
 
 	// Grid trading configuration (only used when StrategyType == "grid_trading")
 	GridConfig *GridStrategyConfig `json:"grid_config,omitempty"`
@@ -542,38 +642,31 @@ type AIStrategyConfig struct {
 	CustomPrompt   string               `json:"custom_prompt,omitempty"`
 	RiskControl    RiskControlConfig    `json:"risk_control"`
 	PromptSections PromptSectionsConfig `json:"prompt_sections,omitempty"`
-	MarketContext  MarketContextConfig  `json:"market_context"`
 }
 
-// MarketContextConfig 市场环境上下文勾选（决策时注入对应 Gate 数据段）。
-// 零值 = 全关 = 不注入（默认关闭是产品语义，非历史兼容）。仅 ai_trading 有效。
-type MarketContextConfig struct {
-	Overview      bool `json:"overview,omitempty"`       // 市场总览
-	FearGreed     bool `json:"fear_greed,omitempty"`     // 恐惧贪婪指数
-	NewsSentiment bool `json:"news_sentiment,omitempty"` // 新闻+社交情绪
-}
-
-// MarketContextEnabled 任一勾选即启用
-func (m MarketContextConfig) MarketContextEnabled() bool {
-	return m.Overview || m.FearGreed || m.NewsSentiment
-}
-
-// MarshalJSON writes the product-facing strategy schema:
-// strategy_type + grid_config or ai_config.
+// MarshalJSON writes the v2 strategy schema: schema_version, strategy_type,
+// market_reference and either grid_config or ai_config.
 func (c StrategyConfig) MarshalJSON() ([]byte, error) {
 	strategyType := strings.TrimSpace(c.StrategyType)
 	if strategyType == "" {
 		strategyType = "ai_trading"
 	}
+	if err := ValidateMarketReference(c.MarketReference); err != nil {
+		return nil, err
+	}
 
 	out := struct {
-		StrategyType string              `json:"strategy_type"`
-		Language     string              `json:"language,omitempty"`
-		AIConfig     *AIStrategyConfig   `json:"ai_config,omitempty"`
-		GridConfig   *GridStrategyConfig `json:"grid_config,omitempty"`
+		SchemaVersion   int                 `json:"schema_version"`
+		StrategyType    string              `json:"strategy_type"`
+		Language        string              `json:"language,omitempty"`
+		MarketReference []string            `json:"market_reference"`
+		AIConfig        *AIStrategyConfig   `json:"ai_config,omitempty"`
+		GridConfig      *GridStrategyConfig `json:"grid_config,omitempty"`
 	}{
-		StrategyType: strategyType,
-		Language:     c.Language,
+		SchemaVersion:   c.SchemaVersion,
+		StrategyType:    strategyType,
+		Language:        c.Language,
+		MarketReference: NormalizeMarketReference(c.MarketReference),
 	}
 
 	if strategyType == "grid_trading" {
@@ -585,67 +678,141 @@ func (c StrategyConfig) MarshalJSON() ([]byte, error) {
 			CustomPrompt:   c.CustomPrompt,
 			RiskControl:    c.RiskControl,
 			PromptSections: c.PromptSections,
-			MarketContext:  c.MarketContext,
 		}
 	}
 
 	return json.Marshal(out)
 }
 
-// UnmarshalJSON accepts both the new nested schema and old flat configs. Old
-// top-level AI fields are normalized into the Go compatibility fields.
-func (c *StrategyConfig) UnmarshalJSON(data []byte) error {
-	type rawStrategyConfig struct {
-		StrategyType string              `json:"strategy_type"`
-		Language     string              `json:"language"`
-		AIConfig     *AIStrategyConfig   `json:"ai_config"`
-		GridConfig   *GridStrategyConfig `json:"grid_config"`
+// legacyStrategyConfigFields are the pre-v2 top-level keys. They are rejected
+// at runtime; only the one-shot migration reads them from raw JSON.
+var legacyStrategyConfigFields = []string{
+	"coin_source", "indicators", "custom_prompt", "risk_control", "prompt_sections", "market_context",
+}
 
-		CoinSource     *CoinSourceConfig     `json:"coin_source"`
-		Indicators     *IndicatorConfig      `json:"indicators"`
-		CustomPrompt   *string               `json:"custom_prompt"`
-		RiskControl    *RiskControlConfig    `json:"risk_control"`
-		PromptSections *PromptSectionsConfig `json:"prompt_sections"`
+// UnmarshalJSON accepts only the v2 schema. Old flat fields, the old
+// market_context switch and version-less configs are rejected; the one-shot
+// migration is the only code allowed to read the old shape.
+func (c *StrategyConfig) UnmarshalJSON(data []byte) error {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+	if probe == nil {
+		return fmt.Errorf("strategy config must be a JSON object")
+	}
+	if rawVersion, ok := probe["schema_version"]; ok {
+		var version int
+		if err := json.Unmarshal(rawVersion, &version); err != nil {
+			return fmt.Errorf("strategy config schema_version must be an integer")
+		}
+		if version != StrategySchemaVersion {
+			return fmt.Errorf("unsupported strategy schema_version %d", version)
+		}
+	} else {
+		return fmt.Errorf("strategy config is missing schema_version %d", StrategySchemaVersion)
+	}
+	for _, field := range legacyStrategyConfigFields {
+		if _, ok := probe[field]; ok {
+			return fmt.Errorf("legacy strategy config field %q is not accepted", field)
+		}
+	}
+	if rawAI, ok := probe["ai_config"]; ok {
+		var aiProbe map[string]json.RawMessage
+		if err := json.Unmarshal(rawAI, &aiProbe); err != nil {
+			return fmt.Errorf("ai_config must be a JSON object")
+		}
+		if _, ok := aiProbe["market_context"]; ok {
+			return fmt.Errorf("legacy strategy config field %q is not accepted", "ai_config.market_context")
+		}
+	}
+	if rawRefs, ok := probe["market_reference"]; ok && string(rawRefs) == "null" {
+		return fmt.Errorf("market_reference must not be null")
 	}
 
-	var raw rawStrategyConfig
+	var raw strategyConfigWire
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-
-	c.StrategyType = raw.StrategyType
-	c.Language = raw.Language
-	c.GridConfig = raw.GridConfig
-
-	if raw.AIConfig != nil {
-		c.CoinSource = raw.AIConfig.CoinSource
-		c.Indicators = raw.AIConfig.Indicators
-		c.CustomPrompt = raw.AIConfig.CustomPrompt
-		c.RiskControl = raw.AIConfig.RiskControl
-		c.PromptSections = raw.AIConfig.PromptSections
-		c.MarketContext = raw.AIConfig.MarketContext
-	} else {
-		if raw.CoinSource != nil {
-			c.CoinSource = *raw.CoinSource
-		}
-		if raw.Indicators != nil {
-			c.Indicators = *raw.Indicators
-		}
-		if raw.CustomPrompt != nil {
-			c.CustomPrompt = *raw.CustomPrompt
-		}
-		if raw.RiskControl != nil {
-			c.RiskControl = *raw.RiskControl
-		}
-		if raw.PromptSections != nil {
-			c.PromptSections = *raw.PromptSections
-		}
+	if err := ValidateMarketReference(raw.MarketReference); err != nil {
+		return err
 	}
-
-	if strings.TrimSpace(c.StrategyType) == "" && c.GridConfig != nil {
-		c.StrategyType = "grid_trading"
-	}
+	*c = strategyConfigFromWire(raw)
 	return nil
+}
+
+// strategyConfigWire mirrors the v2 JSON shape so DisallowUnknownFields can
+// enforce the contract at write boundaries.
+type strategyConfigWire struct {
+	SchemaVersion   int                 `json:"schema_version"`
+	StrategyType    string              `json:"strategy_type"`
+	Language        string              `json:"language"`
+	MarketReference []string            `json:"market_reference"`
+	AIConfig        *AIStrategyConfig   `json:"ai_config"`
+	GridConfig      *GridStrategyConfig `json:"grid_config"`
+}
+
+func strategyConfigFromWire(raw strategyConfigWire) StrategyConfig {
+	config := StrategyConfig{
+		SchemaVersion:   raw.SchemaVersion,
+		StrategyType:    raw.StrategyType,
+		Language:        raw.Language,
+		MarketReference: NormalizeMarketReference(raw.MarketReference),
+		GridConfig:      raw.GridConfig,
+	}
+	if raw.AIConfig != nil {
+		config.CoinSource = raw.AIConfig.CoinSource
+		config.Indicators = raw.AIConfig.Indicators
+		config.CustomPrompt = raw.AIConfig.CustomPrompt
+		config.RiskControl = raw.AIConfig.RiskControl
+		config.PromptSections = raw.AIConfig.PromptSections
+	}
+	if strings.TrimSpace(config.StrategyType) == "" && config.GridConfig != nil {
+		config.StrategyType = "grid_trading"
+	}
+	if config.MarketReference == nil {
+		config.MarketReference = []string{}
+	}
+	return config
+}
+
+// ParseStrategyConfigV2 parses and validates a raw v2 strategy config object.
+// It is the single entry validator for create, update, copy and estimate.
+func ParseStrategyConfigV2(data []byte) (*StrategyConfig, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var wire strategyConfigWire
+	if err := decoder.Decode(&wire); err != nil {
+		var field string
+		if _, scanErr := fmt.Sscanf(err.Error(), `json: unknown field %q`, &field); scanErr == nil {
+			return nil, &StrategyConfigError{Field: field, Reason: "unknown field"}
+		}
+		return nil, &StrategyConfigError{Reason: err.Error()}
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return nil, &StrategyConfigError{Reason: "trailing data"}
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return nil, &StrategyConfigError{Reason: err.Error()}
+	}
+	if probe == nil {
+		return nil, &StrategyConfigError{Reason: "must be a JSON object"}
+	}
+	if rawReferences, ok := probe["market_reference"]; ok && string(rawReferences) == "null" {
+		return nil, &StrategyConfigError{Field: "market_reference", Reason: "must not be null"}
+	}
+	if err := ValidateMarketReference(wire.MarketReference); err != nil {
+		return nil, err
+	}
+	config := strategyConfigFromWire(wire)
+	if config.SchemaVersion != StrategySchemaVersion {
+		return nil, &StrategyConfigError{
+			Field:  "schema_version",
+			Reason: fmt.Sprintf("must be %d", StrategySchemaVersion),
+		}
+	}
+	return &config, nil
 }
 
 // GridStrategyConfig grid trading specific configuration
@@ -804,8 +971,10 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 	}
 
 	config := StrategyConfig{
-		Language:   normalizedLang,
-		CoinSource: CoinSourceConfig{},
+		SchemaVersion:   StrategySchemaVersion,
+		Language:        normalizedLang,
+		MarketReference: []string{},
+		CoinSource:      CoinSourceConfig{},
 		Indicators: IndicatorConfig{
 			Klines: KlineConfig{
 				PrimaryTimeframe:     "5m",
@@ -885,21 +1054,67 @@ Only enter positions when multiple signals resonate. Freely use any effective an
 	return config
 }
 
-// Create create a strategy
+// Create create a strategy. The first saved revision is version 1.
 func (s *StrategyStore) Create(strategy *Strategy) error {
+	if strategy.Version <= 0 {
+		strategy.Version = 1
+	}
 	return s.db.Create(strategy).Error
 }
 
-// Update update a strategy
+// ErrStrategyVersionConflict reports a save whose expectation no longer matches
+// the stored revision (an old page, or another writer that saved first).
+var ErrStrategyVersionConflict = errors.New("strategy version conflict")
+
+// Update rewrites a strategy without a version precondition and still opens a
+// new revision, so every write entry keeps the version monotonic. Web saves go
+// through SaveVersion, which carries the caller's expectation.
 func (s *StrategyStore) Update(strategy *Strategy) error {
-	return s.db.Model(&Strategy{}).
+	result := s.db.Model(&Strategy{}).
 		Where("id = ? AND user_id = ?", strategy.ID, strategy.UserID).
 		Updates(map[string]interface{}{
 			"name":        strategy.Name,
 			"description": strategy.Description,
 			"config":      strategy.Config,
+			"version":     gorm.Expr("version + 1"),
 			"updated_at":  time.Now().UTC(),
-		}).Error
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("strategy %s not found for user %s", strategy.ID, strategy.UserID)
+	}
+	return s.db.Model(&Strategy{}).Where("id = ?", strategy.ID).
+		Pluck("version", &strategy.Version).Error
+}
+
+// SaveVersion conditionally writes one new revision: the row is updated only
+// while its version still equals expectedVersion, and the write bumps the
+// version in the same statement. A stale expectation therefore leaves the
+// database exactly as it was and returns ErrStrategyVersionConflict.
+func (s *StrategyStore) SaveVersion(strategy *Strategy, expectedVersion int64) (int64, error) {
+	if expectedVersion <= 0 {
+		return 0, fmt.Errorf("strategy %s: expected version must be positive", strategy.ID)
+	}
+	next := expectedVersion + 1
+	result := s.db.Model(&Strategy{}).
+		Where("id = ? AND user_id = ? AND version = ?", strategy.ID, strategy.UserID, expectedVersion).
+		Updates(map[string]interface{}{
+			"name":        strategy.Name,
+			"description": strategy.Description,
+			"config":      strategy.Config,
+			"version":     next,
+			"updated_at":  time.Now().UTC(),
+		})
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return 0, fmt.Errorf("%w: strategy %s expected version %d", ErrStrategyVersionConflict, strategy.ID, expectedVersion)
+	}
+	strategy.Version = next
+	return next, nil
 }
 
 // Delete delete a strategy
@@ -963,6 +1178,9 @@ func (s *StrategyStore) Duplicate(userID, sourceID, newID, newName string) error
 	if err != nil {
 		return fmt.Errorf("failed to get source strategy: %w", err)
 	}
+	if _, err := ParseStrategyConfigV2([]byte(source.Config)); err != nil {
+		return fmt.Errorf("cannot duplicate strategy %s: %w", sourceID, err)
+	}
 
 	// create new strategy
 	newStrategy := &Strategy{
@@ -975,6 +1193,100 @@ func (s *StrategyStore) Duplicate(userID, sourceID, newID, newName string) error
 	}
 
 	return s.Create(newStrategy)
+}
+
+// StrategyRunSnapshot is the immutable config a trader adopted at an explicit
+// start, keyed by strategy and version. It is written only at adoption and
+// never updated, so a running batch can always re-read what it runs.
+type StrategyRunSnapshot struct {
+	StrategyID string    `gorm:"column:strategy_id;primaryKey" json:"strategy_id"`
+	Version    int64     `gorm:"column:version;primaryKey" json:"version"`
+	UserID     string    `gorm:"column:user_id;not null;default:''" json:"user_id"`
+	Config     string    `gorm:"column:config;not null" json:"config"`
+	ConfigHash string    `gorm:"column:config_hash;not null;default:''" json:"config_hash"`
+	AdoptedAt  time.Time `gorm:"column:adopted_at" json:"adopted_at"`
+}
+
+func (StrategyRunSnapshot) TableName() string { return "strategy_run_snapshots" }
+
+// StrategyConfigHash is the content identity of a saved config. It hashes the
+// normalized form, so key order and whitespace do not change it.
+func StrategyConfigHash(config string) string {
+	var parsed StrategyConfig
+	if json.Unmarshal([]byte(config), &parsed) == nil {
+		if normalized, err := json.Marshal(parsed); err == nil {
+			config = string(normalized)
+		}
+	}
+	sum := sha256.Sum256([]byte(config))
+	return hex.EncodeToString(sum[:])
+}
+
+// EqualStrategyConfigs compares two saved configs by normalized content, so
+// saving back what is already running clears the pending diff instead of
+// showing a fake one (AC-07).
+func EqualStrategyConfigs(left, right string) bool {
+	return StrategyConfigHash(left) == StrategyConfigHash(right)
+}
+
+// Adopt pins the strategy's current revision as a run snapshot. Adopting the
+// same revision again is a no-op; a different config under the same revision
+// is refused so a snapshot can never be rewritten in place.
+func (s *StrategyStore) Adopt(userID, strategyID string) (*StrategyRunSnapshot, error) {
+	row, err := s.Get(userID, strategyID)
+	if err != nil {
+		return nil, fmt.Errorf("adopt strategy %s: %w", strategyID, err)
+	}
+	if row.Version <= 0 {
+		return nil, fmt.Errorf("adopt strategy %s: version %d is not adoptable", strategyID, row.Version)
+	}
+	snapshot := &StrategyRunSnapshot{
+		StrategyID: row.ID,
+		Version:    row.Version,
+		UserID:     row.UserID,
+		Config:     row.Config,
+		ConfigHash: StrategyConfigHash(row.Config),
+		AdoptedAt:  time.Now().UTC(),
+	}
+	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(snapshot).Error; err != nil {
+		return nil, err
+	}
+	kept, err := s.RunSnapshot(userID, row.ID, row.Version)
+	if err != nil {
+		return nil, err
+	}
+	if kept.ConfigHash != snapshot.ConfigHash {
+		return nil, fmt.Errorf("strategy %s version %d: snapshot conflict: the stored snapshot differs from the current config", row.ID, row.Version)
+	}
+	return kept, nil
+}
+
+// RunSnapshot reads one adopted snapshot.
+func (s *StrategyStore) RunSnapshot(userID, strategyID string, version int64) (*StrategyRunSnapshot, error) {
+	var snapshot StrategyRunSnapshot
+	err := s.db.Where("strategy_id = ? AND version = ? AND user_id = ?", strategyID, version, userID).
+		First(&snapshot).Error
+	if err != nil {
+		return nil, err
+	}
+	return &snapshot, nil
+}
+
+// RunSnapshots reads several adopted snapshots in one query, keyed by version.
+func (s *StrategyStore) RunSnapshots(userID, strategyID string, versions []int64) (map[int64]*StrategyRunSnapshot, error) {
+	result := make(map[int64]*StrategyRunSnapshot, len(versions))
+	if len(versions) == 0 {
+		return result, nil
+	}
+	var rows []*StrategyRunSnapshot
+	if err := s.db.Where("strategy_id = ? AND user_id = ? AND version IN ?", strategyID, userID, versions).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.Version] = row
+	}
+	return result, nil
 }
 
 // ParseConfig parse strategy configuration JSON
@@ -1159,8 +1471,8 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 		breakdown.MarketData += numCoins * 25 // OI + funding lines
 	}
 
-	// --- Market Environment Context（勾选即计入，软上限约 600 tokens）---
-	if c.MarketContext.MarketContextEnabled() && c.StrategyType != "grid_trading" {
+	// --- Market Reference（勾选即计入，软上限约 600 tokens；普通与网格都注入）---
+	if len(c.MarketReference) > 0 {
 		breakdown.MarketData += 600
 	}
 
@@ -1282,4 +1594,317 @@ func (c *StrategyConfig) getEffectiveTimeframeCount() int {
 		count++
 	}
 	return count
+}
+
+// ============================================================================
+// One-shot strategy v2 migration
+// ============================================================================
+
+const strategyV2MigrationID = "strategy_v2_market_reference"
+
+func init() {
+	RegisterMigration(Migration{
+		ID:     strategyV2MigrationID,
+		Backup: backupStrategyConfigs,
+		Run:    migrateStrategyConfigsV2,
+	})
+}
+
+type strategyConfigBackup struct {
+	MigrationID string    `gorm:"column:migration_id;primaryKey"`
+	StrategyID  string    `gorm:"column:strategy_id;primaryKey"`
+	Config      string    `gorm:"column:config"`
+	BackedUpAt  time.Time `gorm:"column:backed_up_at"`
+}
+
+func (strategyConfigBackup) TableName() string { return "strategy_config_backup" }
+
+// backupStrategyConfigs copies every raw strategy config before conversion. It
+// runs outside the conversion transaction so the original rows survive a failed
+// or interrupted migration. Re-running inserts no duplicates.
+func backupStrategyConfigs(db *gorm.DB) error {
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS strategy_config_backup (
+		migration_id TEXT NOT NULL,
+		strategy_id TEXT NOT NULL,
+		config TEXT NOT NULL,
+		backed_up_at TIMESTAMP NOT NULL,
+		PRIMARY KEY (migration_id, strategy_id)
+	)`).Error; err != nil {
+		return err
+	}
+	var rows []Strategy
+	if err := db.Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	backups := make([]strategyConfigBackup, 0, len(rows))
+	now := time.Now().UTC()
+	for _, row := range rows {
+		backups = append(backups, strategyConfigBackup{
+			MigrationID: strategyV2MigrationID,
+			StrategyID:  row.ID,
+			Config:      row.Config,
+			BackedUpAt:  now,
+		})
+	}
+	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&backups).Error
+}
+
+// migrateStrategyConfigsV2 converts every stored strategy to v2 and then
+// verifies every row before the transaction commits.
+func migrateStrategyConfigsV2(tx *gorm.DB) (int64, error) {
+	var rows []Strategy
+	if err := tx.Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	var converted int64
+	for _, row := range rows {
+		next, changed, err := migrateStrategyConfigJSON(row.Config)
+		if err != nil {
+			return converted, fmt.Errorf("strategy %s (user %s): %w", row.ID, row.UserID, err)
+		}
+		if !changed {
+			continue
+		}
+		// UpdateColumn keeps updated_at and every non-config field untouched.
+		if err := tx.Model(&Strategy{}).Where("id = ?", row.ID).UpdateColumn("config", next).Error; err != nil {
+			return converted, err
+		}
+		converted++
+	}
+	var after []Strategy
+	if err := tx.Find(&after).Error; err != nil {
+		return converted, err
+	}
+	for _, row := range after {
+		if _, err := ParseStrategyConfigV2([]byte(row.Config)); err != nil {
+			return converted, fmt.Errorf("strategy %s (user %s) failed v2 verification: %w", row.ID, row.UserID, err)
+		}
+	}
+	return converted, nil
+}
+
+// migrateStrategyConfigJSON converts one raw config. It returns changed=false
+// for an already valid v2 row so a re-run leaves it untouched.
+func migrateStrategyConfigJSON(raw string) (string, bool, error) {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+		return "", false, fmt.Errorf("config is not valid JSON: %w", err)
+	}
+	if probe == nil {
+		return "", false, fmt.Errorf("config is null")
+	}
+	if rawVersion, ok := probe["schema_version"]; ok {
+		var version int
+		if err := json.Unmarshal(rawVersion, &version); err != nil {
+			return "", false, fmt.Errorf("schema_version is not an integer")
+		}
+		if version != StrategySchemaVersion {
+			return "", false, fmt.Errorf("unsupported schema_version %d", version)
+		}
+		if _, err := ParseStrategyConfigV2([]byte(raw)); err != nil {
+			return "", false, err
+		}
+		return raw, false, nil
+	}
+	if _, ok := probe["market_reference"]; ok {
+		return "", false, fmt.Errorf("market_reference without schema_version %d", StrategySchemaVersion)
+	}
+
+	strategyType := ""
+	if rawType, ok := probe["strategy_type"]; ok {
+		if err := json.Unmarshal(rawType, &strategyType); err != nil {
+			return "", false, fmt.Errorf("strategy_type is not a string")
+		}
+	}
+	isGrid := strategyType == "grid_trading"
+	if rawGrid, ok := probe["grid_config"]; ok && string(rawGrid) != "null" {
+		if strategyType == "ai_trading" {
+			return "", false, fmt.Errorf("ai strategy also contains grid_config")
+		}
+		isGrid = true
+	}
+
+	if isGrid {
+		if _, ok := probe["ai_config"]; ok {
+			return "", false, fmt.Errorf("grid strategy also contains ai_config")
+		}
+		for _, field := range legacyStrategyConfigFields {
+			if _, ok := probe[field]; ok {
+				return "", false, fmt.Errorf("grid strategy contains AI field %q", field)
+			}
+		}
+		probe["schema_version"] = json.RawMessage("2")
+		probe["market_reference"] = json.RawMessage("[]")
+		probe["strategy_type"] = json.RawMessage(`"grid_trading"`)
+		out, err := json.Marshal(probe)
+		return string(out), true, err
+	}
+	delete(probe, "grid_config")
+
+	aiConfig := map[string]json.RawMessage{}
+	if rawAI, ok := probe["ai_config"]; ok {
+		if err := json.Unmarshal(rawAI, &aiConfig); err != nil {
+			return "", false, fmt.Errorf("ai_config is not an object")
+		}
+		if aiConfig == nil {
+			return "", false, fmt.Errorf("ai_config is null")
+		}
+	}
+	for _, key := range []string{"coin_source", "indicators", "custom_prompt", "risk_control", "prompt_sections"} {
+		value, ok := probe[key]
+		if !ok {
+			continue
+		}
+		if existing, exists := aiConfig[key]; exists {
+			if !bytes.Equal(existing, value) {
+				return "", false, fmt.Errorf("conflicting %s in ai_config and top level", key)
+			}
+		} else {
+			aiConfig[key] = value
+		}
+		delete(probe, key)
+	}
+
+	var references []string
+	if rawContext, ok := probe["market_context"]; ok {
+		converted, err := migrateMarketContext(rawContext)
+		if err != nil {
+			return "", false, err
+		}
+		references = converted
+		delete(probe, "market_context")
+	}
+	if rawContext, ok := aiConfig["market_context"]; ok {
+		converted, err := migrateMarketContext(rawContext)
+		if err != nil {
+			return "", false, err
+		}
+		if len(references) > 0 && !equalStringSets(references, converted) {
+			return "", false, fmt.Errorf("conflicting market_context in ai_config and top level")
+		}
+		references = converted
+		delete(aiConfig, "market_context")
+	}
+	if len(aiConfig) > 0 {
+		rawAI, err := json.Marshal(aiConfig)
+		if err != nil {
+			return "", false, err
+		}
+		probe["ai_config"] = rawAI
+	} else {
+		delete(probe, "ai_config")
+	}
+	probe["schema_version"] = json.RawMessage("2")
+	rawReferences, err := json.Marshal(NormalizeMarketReference(references))
+	if err != nil {
+		return "", false, err
+	}
+	probe["market_reference"] = rawReferences
+	if _, ok := probe["strategy_type"]; !ok {
+		probe["strategy_type"] = json.RawMessage(`"ai_trading"`)
+	}
+	out, err := json.Marshal(probe)
+	return string(out), true, err
+}
+
+// migrateMarketContext converts the pre-v2 three switches into v2 items.
+// news_sentiment maps to exactly btc_news, btc_social and gate_announcements.
+func migrateMarketContext(raw json.RawMessage) ([]string, error) {
+	var context map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &context); err != nil {
+		return nil, fmt.Errorf("market_context is not an object")
+	}
+	if context == nil {
+		return nil, fmt.Errorf("market_context is null")
+	}
+	for key := range context {
+		switch key {
+		case "overview", "fear_greed", "news_sentiment":
+		default:
+			return nil, fmt.Errorf("unknown market_context key %q", key)
+		}
+	}
+	boolField := func(key string) (bool, error) {
+		value, ok := context[key]
+		if !ok {
+			return false, nil
+		}
+		if string(value) == "null" {
+			return false, fmt.Errorf("market_context.%s is null", key)
+		}
+		var enabled bool
+		if err := json.Unmarshal(value, &enabled); err != nil {
+			return false, fmt.Errorf("market_context.%s is not a boolean", key)
+		}
+		return enabled, nil
+	}
+	overview, err := boolField("overview")
+	if err != nil {
+		return nil, err
+	}
+	fearGreed, err := boolField("fear_greed")
+	if err != nil {
+		return nil, err
+	}
+	newsSentiment, err := boolField("news_sentiment")
+	if err != nil {
+		return nil, err
+	}
+	references := []string{}
+	if overview {
+		references = append(references, "overview")
+	}
+	if fearGreed {
+		references = append(references, "fear_greed")
+	}
+	if newsSentiment {
+		references = append(references, "btc_news", "btc_social", "gate_announcements")
+	}
+	return references, nil
+}
+
+func equalStringSets(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	counts := make(map[string]int, len(left))
+	for _, value := range left {
+		counts[value]++
+	}
+	for _, value := range right {
+		counts[value]--
+		if counts[value] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// RestoreStrategyConfigBackup restores the raw configs saved by a migration and
+// clears its completion marker so the next startup converts them again. It
+// refuses to run once any new-writer table contains rows (forward repair only).
+func RestoreStrategyConfigBackup(db *gorm.DB, migrationID string) (int64, error) {
+	safety, err := CheckRollbackSafety(db)
+	if err != nil {
+		return 0, err
+	}
+	if !safety.SafeToRollback {
+		return 0, fmt.Errorf("%w: %v", ErrForwardRepairRequired, safety.NewWrites)
+	}
+	var rows []strategyConfigBackup
+	if err := db.Where("migration_id = ?", migrationID).Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		for _, row := range rows {
+			if err := tx.Model(&Strategy{}).Where("id = ?", row.StrategyID).UpdateColumn("config", row.Config).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Exec("DELETE FROM schema_migrations WHERE id = ?", migrationID).Error
+	})
+	return int64(len(rows)), err
 }

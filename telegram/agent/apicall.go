@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"nofx/logger"
+	"nofx/store"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -38,20 +41,21 @@ type allowedRoute struct {
 	pattern *regexp.Regexp
 }
 
-// botAPIAllowlist enumerates the endpoints the Telegram LLM agent is permitted
-// to call. Keep this LIST SHORT and DEFAULT-DENY. To grant the bot access to a
-// new endpoint, add an explicit entry here — never widen wildcards.
+// botAPIAllowlist enumerates the read-only endpoints the Telegram LLM agent is
+// permitted to call. Keep this LIST SHORT and DEFAULT-DENY. Every mutating
+// action must go through a persistent Telegram action proposal and explicit
+// user confirmation — the LLM tool must never perform direct writes.
 //
-// Explicitly NOT allowed (and must never be added without a human-in-the-loop
-// confirmation flow):
+// Explicitly NOT allowed:
+//   - All trader/strategy write routes (create, update, delete, start, stop,
+//     sync-balance, close-position, prompt, duplicate, activate)
 //   - PUT  /api/user/password   (password takeover)
-//   - PUT  /api/models          (LLM API key + endpoint swap → exfil)
-//   - POST/PUT/DELETE /api/exchanges*  (exchange credential swap → drain)
-//   - account recovery (password reset / account wipe) is intentionally
-//     CLI-only (`nofx reset-password` / `nofx reset-account`) and has no
-//     HTTP endpoint, so the bot cannot reach it
+//   - PUT  /api/models          (LLM API key + endpoint swap -> exfil)
+//   - POST/PUT/DELETE /api/exchanges*  (exchange credential swap -> drain)
 //   - POST /api/wallet/generate, /api/wallet/validate
-//   - POST /api/telegram/* (rebind bot)
+//   - POST/DELETE /api/telegram/* (rebind bot)
+//   - GET /api/equity-history (retired legacy route)
+//   - Cross-channel /api/agent/* task or proposal endpoints
 var botAPIAllowlist = []allowedRoute{
 	// Read-only endpoints that surface state to the user.
 	{"GET", regexp.MustCompile(`^/api/health$`)},
@@ -63,13 +67,18 @@ var botAPIAllowlist = []allowedRoute{
 	{"GET", regexp.MustCompile(`^/api/exchanges/account-state$`)},
 	{"GET", regexp.MustCompile(`^/api/strategies(/[^/]+)?$`)},
 	{"GET", regexp.MustCompile(`^/api/strategies/default-config$`)},
+	// Workspace summary accepts ?hours=<0..8760> (168 default). The batch
+	// endpoint accepts trader_ids, hours, to and revision; a stale revision is
+	// returned as 409 with the new revision so the caller can re-fetch whole.
 	{"GET", regexp.MustCompile(`^/api/workspace/summary$`)},
 	{"POST", regexp.MustCompile(`^/api/workspace/equity-history-batch$`)},
 	{"GET", regexp.MustCompile(`^/api/my-traders$`)},
 	{"GET", regexp.MustCompile(`^/api/traders/[^/]+/config$`)},
 	{"GET", regexp.MustCompile(`^/api/traders/[^/]+/grid-risk$`)},
-	{"GET", regexp.MustCompile(`^/api/equity-history$`)},
+	{"GET", regexp.MustCompile(`^/api/traders/[^/]+/stop-context$`)},
+	{"GET", regexp.MustCompile(`^/api/traders/[^/]+/stop-operations/[^/]+$`)},
 	{"GET", regexp.MustCompile(`^/api/klines$`)},
+	{"GET", regexp.MustCompile(`^/api/market/references/(` + strings.Join(store.MarketReferenceKeys, "|") + `)$`)},
 	{"GET", regexp.MustCompile(`^/api/symbols$`)},
 	{"GET", regexp.MustCompile(`^/api/status$`)},
 	{"GET", regexp.MustCompile(`^/api/account$`)},
@@ -84,33 +93,29 @@ var botAPIAllowlist = []allowedRoute{
 	{"GET", regexp.MustCompile(`^/api/statistics$`)},
 	{"GET", regexp.MustCompile(`^/api/ai-costs$`)},
 	{"GET", regexp.MustCompile(`^/api/ai-costs/summary$`)},
-
-	// Write endpoints — trader and strategy lifecycle. These let the bot create
-	// traders and strategies the user has asked for, and start/stop them. NOT
-	// including any endpoint that mutates credentials, passwords, or pointers
-	// to external services (LLM API URL, exchange API keys, telegram binding).
-	// Strategy configs are server-side-validated for risk caps in the API
-	// layer, so strategy create/update here cannot escape the user's risk
-	// boundary.
-	{"POST", regexp.MustCompile(`^/api/traders$`)},
-	{"PUT", regexp.MustCompile(`^/api/traders/[^/]+$`)},
-	{"DELETE", regexp.MustCompile(`^/api/traders/[^/]+$`)},
-	{"POST", regexp.MustCompile(`^/api/traders/[^/]+/start$`)},
-	{"POST", regexp.MustCompile(`^/api/traders/[^/]+/stop$`)},
-	{"POST", regexp.MustCompile(`^/api/traders/[^/]+/sync-balance$`)},
-	{"POST", regexp.MustCompile(`^/api/traders/[^/]+/close-position$`)},
-	{"PUT", regexp.MustCompile(`^/api/traders/[^/]+/prompt$`)},
-	{"POST", regexp.MustCompile(`^/api/strategies$`)},
-	{"PUT", regexp.MustCompile(`^/api/strategies/[^/]+$`)},
-	{"DELETE", regexp.MustCompile(`^/api/strategies/[^/]+$`)},
-	{"POST", regexp.MustCompile(`^/api/strategies/[^/]+/duplicate$`)},
 }
 
 // isPathAllowed returns true when the (method, path) pair is in botAPIAllowlist.
 // The path argument should already be query-stripped.
-func isPathAllowed(method, path string) bool {
+func isPathAllowed(method, rawPath string) bool {
+	unescaped, err := url.PathUnescape(rawPath)
+	if err != nil || strings.Contains(unescaped, "\\") || path.Clean(unescaped) != unescaped {
+		return false
+	}
+	// Reject double-encoded traversal or slash injection (e.g. %252e%252e, %2f).
+	unescaped2, err2 := url.PathUnescape(unescaped)
+	if err2 != nil || strings.Contains(unescaped2, "\\") || path.Clean(unescaped2) != unescaped2 {
+		return false
+	}
+	// Only POST allowed to the model tool is the read-only batch query.
+	if method == http.MethodPost && unescaped2 != "/api/workspace/equity-history-batch" {
+		return false
+	}
 	for _, r := range botAPIAllowlist {
-		if r.method == method && r.pattern.MatchString(path) {
+		if r.method == method &&
+			r.pattern.MatchString(rawPath) &&
+			r.pattern.MatchString(unescaped) &&
+			r.pattern.MatchString(unescaped2) {
 			return true
 		}
 	}
@@ -139,6 +144,7 @@ func (t *apiCallTool) execute(req *apiRequest) string {
 	// trader name) could coerce the LLM into calling sensitive endpoints
 	// like PUT /api/user/password or PUT /api/exchanges with the bot's JWT.
 	method := strings.ToUpper(req.Method)
+	req.Method = method
 	pathOnly := req.Path
 	if i := strings.IndexByte(pathOnly, '?'); i >= 0 {
 		pathOnly = pathOnly[:i]

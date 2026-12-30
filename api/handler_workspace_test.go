@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,12 +127,19 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 
 	now := time.Now().UTC().Truncate(time.Second)
 
+	snapA, err := srv.store.Strategy().Adopt("user-a", "strat-user-a")
+	require.NoError(t, err)
+	snapB, err := srv.store.Strategy().Adopt("user-b", "strat-user-b")
+	require.NoError(t, err)
+
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "a-run", UserID: "user-a", Name: "Alpha Runner",
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
-		InitialBalance: 1000, ScanIntervalMinutes: 3, IsRunning: true, ShowInCompetition: false,
+		InitialBalance: 1000, ScanIntervalMinutes: 3, ShowInCompetition: false,
 		CreatedAt: now.Add(-2 * time.Hour),
 	}))
+	require.NoError(t, srv.store.Trader().MarkStartedAdopted("user-a", "a-run",
+		store.RunStrategyRef{ID: snapA.StrategyID, Version: snapA.Version}))
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "a-cold", UserID: "user-a", Name: "Cold Starter",
 		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
@@ -140,11 +149,12 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 	require.NoError(t, srv.store.Trader().Create(&store.Trader{
 		ID: "b-secret", UserID: "user-b", Name: "User B Trader",
 		AIModelID: "model-user-b", ExchangeID: "ex-user-b", StrategyID: "strat-user-b",
-		InitialBalance: 5000, ScanIntervalMinutes: 3, IsRunning: true, ShowInCompetition: true,
+		InitialBalance: 5000, ScanIntervalMinutes: 3, ShowInCompetition: true,
 	}))
+	require.NoError(t, srv.store.Trader().MarkStartedAdopted("user-b", "b-secret",
+		store.RunStrategyRef{ID: snapB.StrategyID, Version: snapB.Version}))
 
-	require.NoError(t, srv.traderManager.LoadUserTradersFromStore(srv.store, "user-a"))
-	require.NoError(t, srv.traderManager.LoadUserTradersFromStore(srv.store, "user-b"))
+	// Skip LoadUserTradersFromStore: auto-restore probes live Gate REST with dummy keys and refuses running traders.
 
 	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
 		TraderID: "a-run", Timestamp: now, TotalEquity: 1120, Balance: 1050,
@@ -205,12 +215,10 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 
 	coldMap := rawTraders[1].(map[string]any)
 	assert.Equal(t, "a-cold", coldMap["trader_id"])
-	assert.Equal(t, false, coldMap["snapshot_available"])
-	assert.Nil(t, coldMap["total_equity"])
-	assert.Nil(t, coldMap["total_pnl"])
-	assert.Nil(t, coldMap["total_pnl_pct"])
-	assert.Nil(t, coldMap["margin_used_pct"])
-	assert.Nil(t, coldMap["last_updated_at"])
+	assert.Equal(t, "known_zero", coldMap["state"])
+	assert.Equal(t, "0", coldMap["net"])
+	assert.Equal(t, "0", coldMap["known_subtotal"])
+	assert.NotContains(t, coldMap, "total_pnl_pct")
 
 	var resp manager.WorkspaceSummary
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -221,7 +229,7 @@ func TestWorkspaceSummary_UserIsolationColdStartRuntimeAndZeroREST(t *testing.T)
 	assert.Equal(t, 1, resp.TotalPositions)
 	assert.Equal(t, 1, resp.AlertCount)
 	assert.InDelta(t, 1120.0, resp.TotalEquity, 1e-9)
-	assert.InDelta(t, 120.0, resp.TotalPnL, 1e-9)
+	assert.InDelta(t, 0.0, resp.TotalPnL, 1e-9)
 
 	run := resp.Traders[0]
 	assert.Equal(t, "a-run", run.TraderID)
@@ -286,7 +294,7 @@ func TestWorkspaceSummary_SharedAccountDedupContractOverHTTP(t *testing.T) {
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
 	assert.InDelta(t, 607.51, raw["total_equity"], 1e-9, "shared account counted once")
-	assert.InDelta(t, 0.24, raw["total_pnl"], 1e-9, "anchored to the earliest trader's 107.27")
+	assert.InDelta(t, 0.0, raw["total_pnl"], 1e-9, "snapshot baseline is no longer profit")
 	assert.Equal(t, float64(2), raw["account_count"])
 	assert.Equal(t, true, raw["equity_available"])
 	assert.NotContains(t, w.Body.String(), "8888")
@@ -326,11 +334,14 @@ func TestWorkspaceSummary_ColdStartReportsEquityUnavailable(t *testing.T) {
 	assert.Equal(t, float64(0), raw["total_equity"])
 	assert.Equal(t, float64(0), raw["total_pnl"])
 	assert.Equal(t, float64(1), raw["account_count"], "falls back to the bound account count")
+	coverage := raw["account_coverage"].(map[string]any)
+	assert.Equal(t, true, coverage["cold_start_fallback"])
 
 	trader := raw["traders"].([]any)[0].(map[string]any)
 	assert.Equal(t, "Gate user-a", trader["exchange_name"])
 	assert.Equal(t, false, trader["shared_account"])
-	assert.Equal(t, false, trader["snapshot_available"])
+	assert.Equal(t, "known_zero", trader["state"])
+	assert.Equal(t, "0", trader["net"])
 }
 
 func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
@@ -381,13 +392,12 @@ func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
 	var defaultResp WorkspaceEquityHistoryBatchResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &defaultResp))
 	assert.Equal(t, 2, defaultResp.Count)
-	assert.Equal(t, 24, defaultResp.Hours)
-	assert.NotContains(t, defaultResp.Histories, "b-other")
-	require.Len(t, defaultResp.Histories["a-hidden"], 1)
-	assert.InDelta(t, 1150.0, defaultResp.Histories["a-hidden"][0].TotalEquity, 1e-9)
-	assert.InDelta(t, 15.0, defaultResp.Histories["a-hidden"][0].TotalPnLPct, 1e-9)
-	require.Len(t, defaultResp.Histories["a-shown"], 1)
-	assert.InDelta(t, 10.0, defaultResp.Histories["a-shown"][0].TotalPnLPct, 1e-9)
+	assert.Equal(t, 168, defaultResp.Hours)
+	assert.NotContains(t, defaultResp.Traders, "b-other")
+	require.Contains(t, defaultResp.Traders, "a-hidden")
+	assert.Equal(t, "0", *defaultResp.Traders["a-hidden"].Net)
+	require.Contains(t, defaultResp.Traders, "a-shown")
+	assert.Equal(t, "0", *defaultResp.Traders["a-shown"].Net)
 
 	w = performWorkspaceRequest(srv, http.MethodPost, "/api/workspace/equity-history-batch", tokenA,
 		`{"trader_ids":["a-hidden"],"hours":0}`)
@@ -397,9 +407,7 @@ func TestWorkspaceEquityHistoryBatch_AuthOwnershipAndHours(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &allResp))
 	assert.Equal(t, 1, allResp.Count)
 	assert.Equal(t, 0, allResp.Hours)
-	require.Len(t, allResp.Histories["a-hidden"], 2)
-	assert.InDelta(t, 1050.0, allResp.Histories["a-hidden"][0].TotalEquity, 1e-9)
-	assert.InDelta(t, 1150.0, allResp.Histories["a-hidden"][1].TotalEquity, 1e-9)
+	assert.Equal(t, "0", *allResp.Traders["a-hidden"].Net)
 }
 
 func TestRetiredCompetitionRoutesReturn404(t *testing.T) {
@@ -429,32 +437,15 @@ func TestRetiredCompetitionRoutesReturn404(t *testing.T) {
 	}
 }
 
-func TestEquityHistory_RequiresAuthAndIgnoresShowInCompetition(t *testing.T) {
+func TestEquityHistoryRouteIsRetired(t *testing.T) {
 	srv, tokenA, tokenB := newWorkspaceAPITestEnv(t)
 
-	require.NoError(t, srv.store.Trader().Create(&store.Trader{
-		ID: "a-private", UserID: "user-a", Name: "Private Trader",
-		AIModelID: "model-user-a", ExchangeID: "ex-user-a", StrategyID: "strat-user-a",
-		InitialBalance: 1000, ScanIntervalMinutes: 3, ShowInCompetition: false,
-	}))
-	require.NoError(t, srv.store.Equity().Save(&store.EquitySnapshot{
-		TraderID: "a-private", Timestamp: time.Now().UTC(), TotalEquity: 1250, Balance: 1100,
-	}))
-
-	w := performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", "", "")
-	assert.Equal(t, http.StatusUnauthorized, w.Code)
-
-	w = performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", tokenB, "")
-	assert.NotEqual(t, http.StatusOK, w.Code)
-
-	w = performWorkspaceRequest(srv, http.MethodGet, "/api/equity-history?trader_id=a-private", tokenA, "")
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-
-	var points []map[string]any
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &points))
-	require.Len(t, points, 1)
-	assert.InDelta(t, 1250.0, points[0]["total_equity"], 1e-9)
-	assert.InDelta(t, 25.0, points[0]["total_pnl_pct"], 1e-9)
+	for _, token := range []string{"", tokenA, tokenB} {
+		w := performWorkspaceRequest(srv, http.MethodGet,
+			"/api/equity-history?trader_id=a-private", token, "")
+		assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+		assert.Empty(t, w.Header().Get("X-Equity-Baseline"))
+	}
 }
 
 func TestDecisionRoutesRemainRegisteredUnderAuth(t *testing.T) {
@@ -516,4 +507,62 @@ func TestCreateAndUpdateTraderIgnoreLegacyShowInCompetition(t *testing.T) {
 	var cfg map[string]any
 	require.NoError(t, json.Unmarshal(wCfg.Body.Bytes(), &cfg))
 	assert.NotContains(t, cfg, "show_in_competition")
+}
+
+func TestWorkspaceSummaryEmptyUserPostgres(t *testing.T) {
+	host := os.Getenv("NOFX_TEST_PG_HOST")
+	if host == "" {
+		t.Skip("NOFX_TEST_PG_HOST not set; PostgreSQL empty-user summary test skipped")
+	}
+	gin.SetMode(gin.TestMode)
+	origSecret := append([]byte(nil), auth.JWTSecret...)
+	auth.SetJWTSecret("workspace-test-secret-key-0123456789")
+	t.Cleanup(func() { auth.JWTSecret = origSecret })
+
+	port, _ := strconv.Atoi(os.Getenv("NOFX_TEST_PG_PORT"))
+	st, err := store.NewWithConfig(store.DBConfig{
+		Type: store.DBTypePostgres, Host: host, Port: port,
+		User: os.Getenv("NOFX_TEST_PG_USER"), Password: os.Getenv("NOFX_TEST_PG_PASSWORD"),
+		DBName: os.Getenv("NOFX_TEST_PG_DB"), SSLMode: "disable",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := NewServer(manager.NewTraderManager(), st, nil, 0)
+	token, err := auth.GenerateJWT("empty-user-pg-bridge", "empty@example.com")
+	require.NoError(t, err)
+
+	w := performWorkspaceRequest(srv, http.MethodGet, "/api/workspace/summary", token, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+func TestCreateTraderSameSecondNoCollision(t *testing.T) {
+	srv, tokenA, _ := newWorkspaceAPITestEnv(t)
+	stubExchangeProbe(t, &apiBalanceStub{balance: map[string]interface{}{
+		types.BalanceKeyPrincipal:     500.0,
+		types.BalanceKeyUnrealizedPnL: 0.0,
+		types.BalanceKeyAvailable:     500.0,
+	}})
+
+	body1 := `{"name":"Same Sec A","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-user-a"}`
+	body2 := `{"name":"Same Sec B","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-user-a"}`
+	// Start just after a second boundary so both creates share the same Unix second.
+	now := time.Now()
+	time.Sleep(time.Until(now.Truncate(time.Second).Add(time.Second + 20*time.Millisecond)))
+	secBefore := time.Now().Unix()
+	w1 := performWorkspaceRequest(srv, http.MethodPost, "/api/traders", tokenA, body1)
+	w2 := performWorkspaceRequest(srv, http.MethodPost, "/api/traders", tokenA, body2)
+	secAfter := time.Now().Unix()
+	require.Equal(t, secBefore, secAfter, "both creates must execute in the same Unix second")
+	require.Equal(t, http.StatusCreated, w1.Code, w1.Body.String())
+	require.Equal(t, http.StatusCreated, w2.Code, w2.Body.String())
+
+	var c1, c2 struct {
+		TraderID string `json:"trader_id"`
+	}
+	require.NoError(t, json.Unmarshal(w1.Body.Bytes(), &c1))
+	require.NoError(t, json.Unmarshal(w2.Body.Bytes(), &c2))
+	require.NotEmpty(t, c1.TraderID)
+	require.NotEmpty(t, c2.TraderID)
+	assert.NotEqual(t, c1.TraderID, c2.TraderID)
 }

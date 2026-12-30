@@ -238,7 +238,7 @@ export function NewsCard({
   )
 }
 
-function NewsList({
+export function NewsList({
   heading,
   items,
 }: {

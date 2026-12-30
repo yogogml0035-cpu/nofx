@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"nofx/config"
 	"nofx/crypto"
@@ -262,10 +263,14 @@ func (s *Server) handleUpdateExchangeConfigs(c *gin.Context) {
 			tradersToReload[t.ID] = true
 		}
 
+		credentialsChanged := exchangeData.APIKey != "" || exchangeData.SecretKey != "" || exchangeData.Passphrase != ""
 		err = s.store.Exchange().Update(userID, exchangeID, true, exchangeData.APIKey, exchangeData.SecretKey, exchangeData.Passphrase, exchangeData.Testnet, effectiveAsterUser, effectiveAsterSigner, exchangeData.AsterPrivateKey, effectiveLighterWalletAddr, exchangeData.LighterPrivateKey, exchangeData.LighterAPIKeyPrivateKey, exchangeData.LighterAPIKeyIndex)
 		if err != nil {
 			SafeInternalError(c, fmt.Sprintf("Update exchange %s", exchangeID), err)
 			return
+		}
+		if credentialsChanged {
+			s.rebindIdentityAfterCredentialChange(c, existing, effectiveAPIKey, effectiveSecretKey, effectivePassphrase)
 		}
 	}
 
@@ -286,6 +291,39 @@ func (s *Server) handleUpdateExchangeConfigs(c *gin.Context) {
 
 	logger.Infof("✓ Exchange config updated: %+v", SanitizeExchangeConfigForLog(req.Exchanges))
 	c.JSON(http.StatusOK, gin.H{"message": "Exchange configuration updated"})
+}
+
+// rebindIdentityAfterCredentialChange proves which account the new credential
+// funds. A changed identity revokes the old account's eligibility; an identity
+// that cannot be proven is recorded as unknown so nothing groups with it.
+func (s *Server) rebindIdentityAfterCredentialChange(c *gin.Context, existing *store.Exchange, apiKey, secretKey, passphrase string) {
+	probe := *existing
+	probe.APIKey = crypto.EncryptedString(apiKey)
+	probe.SecretKey = crypto.EncryptedString(secretKey)
+	probe.Passphrase = crypto.EncryptedString(passphrase)
+	adapter, err := buildExchangeProbeTrader(&probe, existing.UserID)
+	if err != nil {
+		s.clearAccountIdentity(c, &probe, err)
+		return
+	}
+	if _, err := s.traderManager.VerifyAndBindAccount(c.Request.Context(), s.store, &probe, adapter); err != nil {
+		s.clearAccountIdentity(c, &probe, err)
+	}
+}
+
+func (s *Server) clearAccountIdentity(c *gin.Context, ex *store.Exchange, cause error) {
+	previous := ex.AccountKey
+	if err := s.store.Exchange().SetAccountKey(ex.UserID, ex.ID, "", time.Now().UTC()); err != nil {
+		logger.Warnf("⚠️ Failed to clear the account identity of exchange %s: %v", ex.ID, err)
+	}
+	// The credential no longer proves the old account, so its grant is retired
+	// too; the running instance must not keep writing on an unproven identity.
+	if previous != "" {
+		if err := s.traderManager.RevokeExchangeGrants(s.store, ex, previous, "identity_unknown"); err != nil {
+			logger.Warnf("⚠️ Failed to revoke the old account grant of exchange %s: %v", ex.ID, err)
+		}
+	}
+	logger.Warnf("⚠️ Exchange %s: the account behind the new credential is unknown, autonomous start stays refused until it is proven: %v", ex.ID, cause)
 }
 
 // handleCreateExchange Create a new exchange account
@@ -407,6 +445,34 @@ func (s *Server) handleDeleteExchange(c *gin.Context) {
 
 	for _, trader := range traders {
 		if trader.ExchangeID == exchangeID {
+			// A4d/AC-11: removing the last credential of an account that still
+			// carries responsibilities would drop its reconciliation and
+			// protection, so it is refused with the blocking list. Stopping the
+			// trader stays available.
+			accountKey := ""
+			if ex, exErr := s.store.Exchange().GetByID(userID, exchangeID); exErr == nil && ex != nil {
+				accountKey = ex.AccountKey
+			}
+			report, reportErr := s.store.Trader().Responsibilities(trader.ID, s.stopPendingMarkCount(userID, trader.ID, accountKey))
+			if reportErr != nil {
+				SafeInternalError(c, "Read trader responsibilities", reportErr)
+				return
+			}
+			blocking := report.Reasons()
+			if trader.DesiredState == store.TraderDesiredRunning {
+				blocking = append(blocking, "active run")
+			}
+			if len(blocking) > 0 {
+				c.JSON(http.StatusConflict, gin.H{
+					"error":            "The exchange account still carries responsibilities for a bound trader; they cannot be preserved after removing this credential",
+					"code":             "RESPONSIBILITY_PENDING",
+					"error_key":        "RESPONSIBILITY_PENDING",
+					"trader_id":        trader.ID,
+					"blocking":         blocking,
+					"responsibilities": report,
+				})
+				return
+			}
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error":       "Cannot delete exchange account that is in use by traders",
 				"trader_id":   trader.ID,

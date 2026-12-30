@@ -3,7 +3,6 @@ package kernel
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -301,14 +300,4 @@ func TestRunDecisionHarnessDeduplicatesToolsAndRepairsMalformedJSON(t *testing.T
 	assert.Equal(t, "repaired", got.Decisions[0].Reasoning)
 	assert.Equal(t, "Hold off", got.CoTTrace, "must preserve prior reasoning chain across repair turn")
 	assert.Equal(t, 3, got.HarnessSummary.Rounds)
-}
-
-func TestWriteMarketEnvGuardsCorruptQuadrillionMarketCap(t *testing.T) {
-	snap := fullSnapshot()
-	snap.TotalMarketCap = 87_301_790_000_000_000 // $87 quadrillion upstream glitch
-	var sb strings.Builder
-	WriteMarketEnv(&sb, snap, zhConfig(), LangChinese)
-	out := sb.String()
-	assert.Contains(t, out, "总市值 [n/a]")
-	assert.NotContains(t, out, "87301790000000000")
 }

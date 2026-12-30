@@ -14,6 +14,7 @@ import (
 	"nofx/canonical"
 	"nofx/kernel"
 	"nofx/market"
+	"nofx/provider/gate"
 	"nofx/provider/gatemcp"
 	"nofx/store"
 )
@@ -440,6 +441,7 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		IsCrossMargin           *bool   `json:"is_cross_margin"`
 		SlipRatio               float64 `json:"slip_ratio"`
 		TraderID                string  `json:"trader_id"`
+		ExchangeID              string  `json:"exchange_id"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return fmt.Sprintf(`{"error":"invalid arguments: %s"}`, err)
@@ -451,7 +453,7 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 	sym := assistantCryptoSymbol(raw)
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	if action == "update_stop_loss" || action == "update_take_profit" || action == "set_trailing_stop" {
-		return a.simulateAgentPositionAction(ctx, storeUserID, action, sym, args.TraderID, args.StopLoss, args.TakeProfit, args.TrailingOffsetPct, args.TrailingActivationPrice, args.TrailingPriceType)
+		return a.simulateAgentPositionAction(ctx, storeUserID, action, sym, args.ExchangeID, args.TraderID, args.StopLoss, args.TakeProfit, args.TrailingOffsetPct, args.TrailingActivationPrice, args.TrailingPriceType)
 	}
 	side := strings.ToLower(strings.TrimSpace(args.Side))
 	if side == "" {
@@ -525,39 +527,44 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 		return fmt.Sprintf(`{"error":"no valid price available for %s"}`, sym)
 	}
 
-	// Resolve optional trader account context (equity, margin mode, leverage caps).
+	// Resolve the explicit or unambiguous manual account context. Never fall
+	// back to the sorted first running trader.
 	var equity, available float64
 	isCross := false
 	maxLev := 5
+	accountError := ""
 	if a.store != nil && strings.TrimSpace(storeUserID) != "" {
-		if traders, err := a.store.Trader().List(storeUserID); err == nil {
-			var picked *store.Trader
-			for _, tc := range traders {
-				if strings.TrimSpace(args.TraderID) != "" {
-					if tc.ID == strings.TrimSpace(args.TraderID) {
-						picked = tc
-						break
-					}
-				} else if picked == nil || (tc.IsRunning && !picked.IsRunning) {
-					picked = tc
+		ex, applicable, resolveErr := a.resolveManualTradeExchange(storeUserID, manualTradeArgs{
+			ExchangeID: args.ExchangeID, TraderID: args.TraderID,
+		})
+		switch {
+		case resolveErr != nil && len(applicable) > 1:
+			accountError = "multiple trading accounts are configured; specify exchange_id"
+		case resolveErr != nil && (strings.TrimSpace(args.ExchangeID) != "" || strings.TrimSpace(args.TraderID) != ""):
+			accountError = resolveErr.Error()
+		case resolveErr == nil && ex != nil:
+			adapter, buildErr := a.buildManualTradeAdapter(ex)
+			if buildErr != nil {
+				accountError = buildErr.Error()
+			} else {
+				accountKey := ex.AccountKey
+				if accountKey == "" {
+					accountKey, buildErr = a.verifyManualAccountIdentity(ctx, ex, adapter)
 				}
-			}
-			if picked != nil {
-				isCross = picked.IsCrossMargin
-				if a.traderManager != nil {
-					if mt, err := a.traderManager.GetTrader(picked.ID); err == nil && mt != nil {
-						if info, err := mt.GetAccountInfo(); err == nil {
-							equity = toFloat(info["total_equity"])
-							available = toFloat(info["available_balance"])
-						}
-						if cfg := mt.GetStrategyConfig(); cfg != nil {
-							if isMajorTradeSymbol(sym) && cfg.RiskControl.BTCETHMaxLeverage > 0 {
-								maxLev = cfg.RiskControl.BTCETHMaxLeverage
-							} else if cfg.RiskControl.AltcoinMaxLeverage > 0 {
-								maxLev = cfg.RiskControl.AltcoinMaxLeverage
-							}
-						}
+				if buildErr != nil {
+					accountError = buildErr.Error()
+				} else if snapshot, snapErr := a.readManualAccountSnapshot(ctx, storeUserID, ex, adapter, accountKey); snapErr == nil {
+					risk := a.manualRiskProfileForAccount(storeUserID, ex, accountKey)
+					equity = snapshot.Balance.Equity
+					available = snapshot.Balance.Available
+					isCross = risk.IsCrossMargin
+					if node := risk.Config.RiskControl; isMajorTradeSymbol(sym) && node.BTCETHMaxLeverage > 0 {
+						maxLev = node.BTCETHMaxLeverage
+					} else if node.AltcoinMaxLeverage > 0 {
+						maxLev = node.AltcoinMaxLeverage
 					}
+				} else if snapErr != nil {
+					accountError = snapErr.Error()
 				}
 			}
 		}
@@ -578,6 +585,9 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 	}
 
 	var blocking, warnings []string
+	if accountError != "" {
+		blocking = append(blocking, accountError)
+	}
 	alignedSL := args.StopLoss
 	alignedTP := args.TakeProfit
 	takerFee := 0.0005
@@ -854,7 +864,7 @@ func (a *Agent) toolSimulateTradePlan(ctx context.Context, storeUserID, argsJSON
 
 func (a *Agent) simulateAgentPositionAction(
 	ctx context.Context,
-	storeUserID, action, sym, traderID string,
+	storeUserID, action, sym, exchangeID, traderID string,
 	stopLoss, takeProfit, trailOffsetPct, trailActivation float64,
 	trailPriceType string,
 ) string {
@@ -868,19 +878,38 @@ func (a *Agent) simulateAgentPositionAction(
 		TrailingPriceType:       trailPriceType,
 		TraderID:                strings.TrimSpace(traderID),
 	}
-	if tid := strings.TrimSpace(traderID); tid != "" && a.store != nil && strings.TrimSpace(storeUserID) != "" {
-		if _, err := a.resolveTraderForTool(storeUserID, tid, ""); err != nil {
-			out, _ := json.Marshal(map[string]any{"symbol": sym, "action": action, "passes_all_gates": false, "blocking_reasons": []string{err.Error()}})
-			return string(out)
-		}
-	}
-	wantStock, selectedTrader, underlyingTrader, err := a.resolveTradeExecutionContext(trade)
+	ex, _, err := a.resolveManualTradeExchange(storeUserID, manualTradeArgs{
+		ExchangeID: strings.TrimSpace(exchangeID), TraderID: strings.TrimSpace(traderID),
+	})
 	if err != nil {
 		out, _ := json.Marshal(map[string]any{"symbol": sym, "action": action, "passes_all_gates": false, "blocking_reasons": []string{err.Error()}})
 		return string(out)
 	}
+	adapter, err := a.buildManualTradeAdapter(ex)
+	if err != nil {
+		out, _ := json.Marshal(map[string]any{"symbol": sym, "action": action, "passes_all_gates": false, "blocking_reasons": []string{err.Error()}})
+		return string(out)
+	}
+	accountKey := ex.AccountKey
+	if accountKey == "" {
+		accountKey, err = a.verifyManualAccountIdentity(ctx, ex, adapter)
+	}
+	if err != nil {
+		out, _ := json.Marshal(map[string]any{"symbol": sym, "action": action, "passes_all_gates": false, "blocking_reasons": []string{err.Error()}})
+		return string(out)
+	}
+	snapshot, err := a.readManualAccountSnapshot(ctx, storeUserID, ex, adapter, accountKey)
+	if err != nil {
+		out, _ := json.Marshal(map[string]any{"symbol": sym, "action": action, "passes_all_gates": false, "blocking_reasons": []string{err.Error()}})
+		return string(out)
+	}
+	risk := a.manualRiskProfileForAccount(storeUserID, ex, accountKey)
+	selected := manualSelectedTrader{
+		cfg: risk.Config, equity: snapshot.Balance.Equity, available: snapshot.Balance.Available,
+		exchange: ex.ExchangeType, cross: risk.IsCrossMargin, riskSource: risk.Source,
+	}
 	var blocking []string
-	if valErr := validateTradeAction(trade, wantStock, selectedTrader, underlyingTrader); valErr != nil {
+	if valErr := validateTradeAction(trade, a.resolveStockSymbol(sym), selected, adapter); valErr != nil {
 		blocking = append(blocking, valErr.Error())
 	}
 	resp := map[string]any{
@@ -1156,6 +1185,36 @@ func (a *Agent) toolAnalyzeTradeSetup(ctx context.Context, argsJSON string) stri
 		payload["market_intelligence"] = intel
 	}
 	out, _ := json.Marshal(payload)
+	return string(out)
+}
+
+// assistantBuildMarketReference reuses the same market reference assembler as
+// GET /api/market/references/:key and kernel/harness_tools.go.
+var assistantBuildMarketReference = func(ctx context.Context, key string) (gate.MarketReference, error) {
+	return gate.BuildMarketReference(ctx, key, gate.NewClientReferenceSource(gatemcp.Shared()), time.Now())
+}
+
+func (a *Agent) toolGetMarketReference(ctx context.Context, argsJSON string) string {
+	var args struct {
+		Key string `json:"key"`
+	}
+	if strings.TrimSpace(argsJSON) != "" {
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+			return marshalToolError("invalid arguments: " + err.Error())
+		}
+	}
+	key := strings.TrimSpace(args.Key)
+	if !store.IsValidMarketReference(key) {
+		return marshalToolError(fmt.Sprintf("unknown market reference key %q; expected one of: %s", key, strings.Join(store.MarketReferenceKeys, ", ")))
+	}
+	ref, err := assistantBuildMarketReference(ctx, key)
+	if err != nil {
+		return marshalToolError("failed to fetch market reference: " + err.Error())
+	}
+	out, err := json.Marshal(ref)
+	if err != nil {
+		return marshalToolError("failed to encode market reference: " + err.Error())
+	}
 	return string(out)
 }
 

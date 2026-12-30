@@ -56,10 +56,7 @@ export function ChartTabs({
       .then((strategy) => {
         if (cancelled) return
         const config = strategy.config ?? {}
-        const coins =
-          config.ai_config?.coin_source?.static_coins ??
-          config.coin_source?.static_coins ??
-          []
+        const coins = config.ai_config?.coin_source?.static_coins ?? []
         // 策略标的统一转紧凑形态（BTC_USDT → BTCUSDT），与图表 kline 请求一致
         const symbols = (
           config.grid_config?.symbol ? [config.grid_config.symbol] : []

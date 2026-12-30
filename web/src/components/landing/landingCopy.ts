@@ -3,7 +3,7 @@ export const landingCopy = {
     eyebrow: 'Open source. Self hosted.',
     headline: 'Intelligence',
     headlineEm: 'that trades.',
-    lead: 'A self-hosted AI trading terminal: chat with NOFXi, read the Gate board, edit strategies and get Telegram alerts.',
+    lead: 'A self-hosted AI trading terminal: chat with NOFXi, review market context, edit strategies and get Telegram alerts.',
     openTerminal: 'Open the terminal',
     signIn: 'Sign in',
     register: 'Create account',
@@ -19,7 +19,7 @@ export const landingCopy = {
     previewLow: '24h low',
     modules: [
       { title: 'Workspace & NOFXi', body: 'Ask NOFXi' },
-      { title: 'Gate data', body: 'Read the board' },
+      { title: 'Market reference', body: 'Read the detail' },
       { title: 'Strategy', body: 'Edit visually' },
       { title: 'Telegram', body: 'Get alerts' },
     ],
@@ -49,11 +49,6 @@ export const landingCopy = {
         link: 'Open Workspace & NOFXi',
       },
       {
-        title: 'Read the Gate board.',
-        body: 'Scan Gate perpetual market data in one dashboard instead of switching exchange tabs.',
-        link: 'Open Gate data',
-      },
-      {
         title: 'Build it. Stay notified.',
         body: 'Edit a strategy in the visual editor and send trading alerts to Telegram when decisions happen.',
         link: 'Open the strategy editor',
@@ -70,7 +65,7 @@ export const landingCopy = {
     eyebrow: '开源。自托管。',
     headline: '能对话的',
     headlineEm: 'AI 交易终端。',
-    lead: '一个自托管的 AI 交易终端：与 NOFXi 对话、查看 Gate 行情、编辑策略，并通过 Telegram 接收提醒。',
+    lead: '一个自托管的 AI 交易终端：与 NOFXi 对话、查看市场参考、编辑策略，并通过 Telegram 接收提醒。',
     openTerminal: '进入终端',
     signIn: '登录',
     register: '注册',
@@ -86,7 +81,7 @@ export const landingCopy = {
     previewLow: '24h 低',
     modules: [
       { title: '工作台与 NOFXi', body: '问 NOFXi' },
-      { title: 'Gate 数据', body: '看行情' },
+      { title: '市场参考', body: '看详情' },
       { title: '策略', body: '可视化编辑' },
       { title: 'Telegram', body: '收提醒' },
     ],
@@ -114,11 +109,6 @@ export const landingCopy = {
         title: '与 NOFXi 对话。',
         body: '询问持仓、市场背景或你的配置。助手基于你当前的配置作答。',
         link: '打开工作台与 NOFXi',
-      },
-      {
-        title: '查看 Gate 看板。',
-        body: '在一个看板里浏览 Gate 永续行情，不用来回切换交易所页面。',
-        link: '打开 Gate 数据',
       },
       {
         title: '编辑策略，及时收到提醒。',

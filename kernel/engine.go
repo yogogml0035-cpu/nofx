@@ -174,25 +174,32 @@ type RecentOrder struct {
 
 // Context trading context (complete information passed to AI)
 type Context struct {
-	CurrentTime     string                             `json:"current_time"`
-	RuntimeMinutes  int                                `json:"runtime_minutes"`
-	CallCount       int                                `json:"call_count"`
-	Account         AccountInfo                        `json:"account"`
-	Positions       []PositionInfo                     `json:"positions"`
-	CandidateCoins  []CandidateCoin                    `json:"candidate_coins"`
-	PromptVariant   string                             `json:"prompt_variant,omitempty"`
-	TradingStats    *TradingStats                      `json:"trading_stats,omitempty"`
-	RecentOrders    []RecentOrder                      `json:"recent_orders,omitempty"`
-	MarketDataMap   map[string]*market.Data            `json:"-"`
-	MultiTFMarket   map[string]map[string]*market.Data `json:"-"`
-	MarketEnv       *MarketEnvSnapshot                 `json:"-"`
-	BTCETHLeverage  int                                `json:"-"`
-	AltcoinLeverage int                                `json:"-"`
-	IsCrossMargin   bool                               `json:"is_cross_margin,omitempty"`
-	Timeframes      []string                           `json:"-"`
-	Memories        []CompactMemory                    `json:"-"`
-	RecentDecisions []RecentDecisionSummary            `json:"-"`
-	TriggerReason   string                             `json:"trigger_reason,omitempty"`
+	CurrentTime    string                             `json:"current_time"`
+	RuntimeMinutes int                                `json:"runtime_minutes"`
+	CallCount      int                                `json:"call_count"`
+	Account        AccountInfo                        `json:"account"`
+	Positions      []PositionInfo                     `json:"positions"`
+	CandidateCoins []CandidateCoin                    `json:"candidate_coins"`
+	PromptVariant  string                             `json:"prompt_variant,omitempty"`
+	TradingStats   *TradingStats                      `json:"trading_stats,omitempty"`
+	RecentOrders   []RecentOrder                      `json:"recent_orders,omitempty"`
+	MarketDataMap  map[string]*market.Data            `json:"-"`
+	MultiTFMarket  map[string]map[string]*market.Data `json:"-"`
+	// MarketReference is the frozen per-round reference snapshot the trader
+	// collected from the adopted run version; MarketReferenceSummary is the
+	// budget-constrained section rendered from it for this request.
+	MarketReference        *MarketReferenceSnapshot `json:"-"`
+	MarketReferenceSummary *MarketReferenceSummary  `json:"-"`
+	BTCETHLeverage         int                      `json:"-"`
+	AltcoinLeverage        int                      `json:"-"`
+	IsCrossMargin          bool                     `json:"is_cross_margin,omitempty"`
+	Timeframes             []string                 `json:"-"`
+	Memories               []CompactMemory          `json:"-"`
+	RecentDecisions        []RecentDecisionSummary  `json:"-"`
+	TriggerReason          string                   `json:"trigger_reason,omitempty"`
+	// DecisionStartedAt anchors the cycle budget at preparation start. It is
+	// deliberately not part of the model prompt.
+	DecisionStartedAt time.Time `json:"-"`
 }
 
 // Decision AI trading decision
@@ -278,6 +285,10 @@ type FullDecision struct {
 	PromptInputTokens   int `json:"prompt_input_tokens,omitempty"`
 	PromptOutputBudget  int `json:"prompt_output_budget,omitempty"`
 	PromptContextWindow int `json:"prompt_context_window,omitempty"`
+	// MarketReference is the frozen audit copy of the market reference section
+	// this request carried (AC-11), including when the prompt gate rejected the
+	// request before it was sent (AC-10).
+	MarketReference *store.MarketReferenceAudit `json:"market_reference,omitempty"`
 }
 
 // ModelUsage 一次实际模型调用的用量与请求留痕（Item #31 / A8）。

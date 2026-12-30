@@ -26,14 +26,14 @@ func modelPayloadForce(modelID string, contextWindow, maxOutputTokens *int, forc
 	return string(out)
 }
 
-func createRunningLargeTrader(t *testing.T, s *Server, traderID, modelID, strategyID string) {
+func createRunningLargeTrader(t *testing.T, s *Server, traderID, modelID, strategyID string, exchangeID ...string) {
 	t.Helper()
-	createHotTrader(t, s, traderID, modelID)
+	createHotTrader(t, s, traderID, modelID, exchangeID...)
 	record, err := s.store.Trader().GetByID(traderID)
 	require.NoError(t, err)
 	record.StrategyID = strategyID
 	require.NoError(t, s.store.Trader().Update(record))
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, traderID, true))
+	adoptHotTrader(t, s, traderID)
 	loadHotTraders(t, s)
 	waitTraderRunning(t, s, traderID)
 }
@@ -135,7 +135,7 @@ func TestModelCapabilityShrinkReportsAllAffectedTraders(t *testing.T) {
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
 	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 	createRunningLargeTrader(t, s, "trader-a", "big", "strategy-large")
-	createRunningLargeTrader(t, s, "trader-b", "big", "strategy-large")
+	createRunningLargeTrader(t, s, "trader-b", "big", "strategy-large", "exchange-hot-2")
 
 	small, smallOut := 14_000, 12_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
@@ -424,7 +424,7 @@ func TestForceShrinkLoadsLegacySlugTraderStopped(t *testing.T) {
 	record.AIModelID = "deepseek"
 	record.StrategyID = "strategy-large"
 	require.NoError(t, s.store.Trader().Update(record))
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-legacy", true))
+	adoptHotTrader(t, s, "trader-legacy")
 	loadHotTraders(t, s)
 	waitTraderRunning(t, s, "trader-legacy")
 
@@ -451,7 +451,7 @@ func TestForceResponseDoesNotWaitForTraderReload(t *testing.T) {
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
 	largeBindingStrategy(t, s, "strategy-large", "large", 2, 3)
 	createRunningLargeTrader(t, s, "trader-a", "big", "strategy-large")
-	createRunningLargeTrader(t, s, "trader-b", "big", "strategy-large")
+	createRunningLargeTrader(t, s, "trader-b", "big", "strategy-large", "exchange-hot-2")
 
 	small, smallOut := 14_000, 12_000
 	start := time.Now()

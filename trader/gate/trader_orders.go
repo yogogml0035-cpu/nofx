@@ -10,6 +10,7 @@ package gate
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"nofx/logger"
 	"nofx/trader/types"
@@ -218,7 +219,7 @@ func (t *GateTrader) closePosition(symbol string, quantity float64, side string)
 	t.clearCache()
 
 	// 成交确认：IOC 市价单可能零成交或部分成交，不能无条件当成已平（见 confirmCloseFilled）
-	if err := t.confirmCloseFilled(symbol, side, quantity, &order, &result); err != nil {
+	if err := t.confirmCloseFilled(symbol, side, &result); err != nil {
 		return nil, err
 	}
 	fillPrice, _ := strconv.ParseFloat(result.FillPrice, 64)
@@ -261,42 +262,25 @@ func (t *GateTrader) positionExists(symbol, side string) (bool, error) {
 
 // confirmCloseFilled 平仓成交确认。IOC 市价单可能零成交或部分成交（finish_as=ioc）；
 // 以前这里无条件报 FILLED，紧急平仓会静默失败——仓位无保护地留在交易所，日志却说已平。
-//   - 部分平（quantity>0）：要求一次成交完，否则报错；
-//   - 全平（quantity=0）：以持仓是否消失为准，没平掉就再提交一次，仍在则报错。
 //
-// 全平不设滑点上限：平仓（尤其是紧急平仓）以成交为优先，价格由交易所撮合。
-func (t *GateTrader) confirmCloseFilled(symbol, side string, quantity float64, order *gateapi.FuturesOrder, result *gateapi.FuturesOrder) error {
-	for attempt := 1; attempt <= 2; attempt++ {
-		fillPrice, _ := strconv.ParseFloat(result.FillPrice, 64)
-		if result.FinishAs == "filled" && fillPrice > 0 {
-			return nil
-		}
-		exists, err := t.positionExists(symbol, side)
-		if err != nil {
-			return fmt.Errorf("close %s %s order %d (finish_as=%q, left=%s) and the position readback failed: %w",
-				side, symbol, result.Id, result.FinishAs, result.Left, err)
-		}
-		if !exists {
-			// 持仓已不存在：已平掉，或已被保护单平掉
-			return nil
-		}
-		if quantity > 0 {
-			return fmt.Errorf("close %s %s order %d was not fully filled (finish_as=%q, left=%s, fillPrice=%q); position still open",
-				side, symbol, result.Id, result.FinishAs, result.Left, result.FillPrice)
-		}
-		if attempt == 2 {
-			return fmt.Errorf("close %s %s did not fill after retry (order %d finish_as=%q, left=%s); position is still open",
-				side, symbol, result.Id, result.FinishAs, result.Left)
-		}
-		logger.Warnf("  [Gate] CloseAll%s %s not filled (order %d finish_as=%s left=%s); retrying",
-			side, symbol, result.Id, result.FinishAs, result.Left)
-		*result, _, err = t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", *order, nil)
-		if err != nil {
-			return fmt.Errorf("failed to retry close %s position: %w", side, err)
-		}
-		t.clearCache()
+// 适配器不自行重发（AC-09）：部分平要求一次成交完；全平以持仓是否消失为准，仍在则
+// 返回 ErrCloseIncomplete。确需后续动作时由执行层回读仓位、以独立意图重新校验授权后补单。
+func (t *GateTrader) confirmCloseFilled(symbol, side string, result *gateapi.FuturesOrder) error {
+	fillPrice, _ := strconv.ParseFloat(result.FillPrice, 64)
+	if result.FinishAs == "filled" && fillPrice > 0 {
+		return nil
 	}
-	return nil
+	exists, err := t.positionExists(symbol, side)
+	if err != nil {
+		return fmt.Errorf("close %s %s order %d (finish_as=%q, left=%s) and the position readback failed: %w",
+			side, symbol, result.Id, result.FinishAs, result.Left, err)
+	}
+	if !exists {
+		// 持仓已不存在：已平掉，或已被保护单平掉
+		return nil
+	}
+	return fmt.Errorf("%w: close %s %s order %d (finish_as=%q, left=%s, fillPrice=%q) left the position open; the adapter does not resend",
+		types.ErrCloseIncomplete, side, symbol, result.Id, result.FinishAs, result.Left, result.FillPrice)
 }
 
 // CloseLong closes a long position (quantity=0 means close all)
@@ -618,3 +602,328 @@ func (t *GateTrader) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
 
 	return result, nil
 }
+
+// PlaceLimitOrder submits a native Gate limit order. Contract size and price
+// precision are recomputed at this boundary; leverage and margin settings are
+// never changed here because the grid execution layer authorizes them first.
+func (t *GateTrader) PlaceLimitOrder(req *types.LimitOrderRequest) (*types.LimitOrderResult, error) {
+	if req == nil {
+		return nil, errors.New("grid limit order request is nil")
+	}
+	side := strings.ToUpper(strings.TrimSpace(req.Side))
+	if side != "BUY" && side != "SELL" {
+		return nil, fmt.Errorf("grid limit order side must be BUY or SELL, got %q", req.Side)
+	}
+	if req.Price <= 0 || math.IsNaN(req.Price) || math.IsInf(req.Price, 0) {
+		return nil, fmt.Errorf("grid limit price must be positive, got %v", req.Price)
+	}
+	if req.Quantity <= 0 || math.IsNaN(req.Quantity) || math.IsInf(req.Quantity, 0) {
+		return nil, fmt.Errorf("grid limit quantity must be positive, got %v", req.Quantity)
+	}
+	symbol := t.convertSymbol(req.Symbol)
+	spec, err := t.GetContractSpec(symbol)
+	if err != nil {
+		return nil, err
+	}
+	if err := spec.ValidateTradableForOpen(); err != nil {
+		return nil, err
+	}
+	if err := spec.ValidateLeverage(req.Leverage); err != nil {
+		return nil, err
+	}
+	align := PriceAlignDown
+	if side == "SELL" {
+		align = PriceAlignUp
+	}
+	priceText, priceRat, err := spec.AlignTriggerPrice(req.Price, align)
+	if err != nil {
+		return nil, err
+	}
+	contracts, err := spec.ContractsFromQuantityFloor(req.Quantity)
+	if err != nil {
+		return nil, err
+	}
+	size := contracts
+	if side == "SELL" {
+		size, err = negateDecimal(contracts)
+		if err != nil {
+			return nil, err
+		}
+	}
+	text, err := gridOrderText(req.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	tif := "gtc"
+	if req.PostOnly {
+		tif = "poc"
+	}
+	order := gateapi.FuturesOrder{
+		Contract:   symbol,
+		Size:       size,
+		Price:      priceText,
+		Tif:        tif,
+		Text:       text,
+		ReduceOnly: req.ReduceOnly,
+	}
+	result, _, err := t.client.FuturesApi.CreateFuturesOrder(t.ctx, "usdt", order, orderExpTimeOpts(30*time.Second))
+	if err != nil {
+		return nil, fmt.Errorf("failed to place native limit order %s %s: %w", side, symbol, err)
+	}
+	if result.Id <= 0 {
+		return nil, fmt.Errorf("native limit order %s %s returned no confirmed exchange order id: timeout/unknown", side, symbol)
+	}
+	if result.Contract != "" && result.Contract != symbol {
+		return nil, fmt.Errorf("native limit order response contract %q does not match %q", result.Contract, symbol)
+	}
+	quantity, err := spec.QuantityFromContracts(contracts)
+	if err != nil {
+		return nil, err
+	}
+	status := gridLimitResultStatus(result)
+	return &types.LimitOrderResult{
+		OrderID: strconv.FormatInt(result.Id, 10), ClientID: req.ClientID,
+		Symbol: t.revertSymbol(symbol), Side: side, PositionSide: req.PositionSide,
+		Price: ratFloat(priceRat), Quantity: quantity, Status: status,
+	}, nil
+}
+
+func gridOrderText(clientID string) (string, error) {
+	payload := strings.TrimSpace(clientID)
+	payload = strings.TrimPrefix(payload, "t-")
+	if payload == "" {
+		return "", errors.New("grid limit order needs a stable client action id")
+	}
+	if len(payload) > 28 {
+		return "", fmt.Errorf("grid limit client id payload exceeds 28 bytes: %q", payload)
+	}
+	for _, r := range payload {
+		if (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') ||
+			r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return "", fmt.Errorf("grid limit client id contains unsupported character %q", r)
+	}
+	return "t-" + payload, nil
+}
+
+func gridLimitResultStatus(order gateapi.FuturesOrder) string {
+	if order.Status == "finished" {
+		switch order.FinishAs {
+		case "filled":
+			return "FILLED"
+		case "cancelled", "canceled":
+			return "CANCELED"
+		default:
+			return "CLOSED"
+		}
+	}
+	if strings.TrimSpace(order.Left) != "" {
+		size, sizeErr := parseDecimal("order size", order.Size)
+		left, leftErr := parseDecimal("order left", order.Left)
+		if sizeErr == nil && leftErr == nil && left.Sign() != 0 {
+			absSize := new(big.Rat).Abs(size)
+			if left.Cmp(absSize) < 0 {
+				return "PARTIALLY_FILLED"
+			}
+		}
+	}
+	return "NEW"
+}
+
+// CancelOrder cancels one confirmed Gate order id only after checking that the
+// order belongs to the requested contract. It never uses the contract-level
+// batch-cancel endpoint or a remark prefix.
+func (t *GateTrader) CancelOrder(symbol, orderID string) error {
+	orderID = strings.TrimSpace(orderID)
+	if orderID == "" {
+		return errors.New("grid cancel needs a confirmed external order id")
+	}
+	symbol = t.convertSymbol(symbol)
+	order, _, err := t.client.FuturesApi.GetFuturesOrder(t.ctx, "usdt", orderID)
+	if err != nil {
+		return fmt.Errorf("failed to verify grid order %s before cancel: %w", orderID, err)
+	}
+	if order.Id <= 0 || strconv.FormatInt(order.Id, 10) != orderID {
+		return fmt.Errorf("grid cancel id %s does not match confirmed exchange order id", orderID)
+	}
+	if order.Contract != symbol {
+		return fmt.Errorf("grid cancel order %s belongs to %s, not %s", orderID, order.Contract, symbol)
+	}
+	cancelled, _, err := t.client.FuturesApi.CancelFuturesOrder(t.ctx, "usdt", orderID, nil)
+	if err != nil {
+		return fmt.Errorf("failed to cancel native limit order %s: %w", orderID, err)
+	}
+	if cancelled.Id != 0 && cancelled.Id != order.Id {
+		return fmt.Errorf("cancel response id %d does not match order %s", cancelled.Id, orderID)
+	}
+	if cancelled.Status != "" && cancelled.Status != "finished" {
+		return fmt.Errorf("cancel of order %s is not confirmed: status=%s", orderID, cancelled.Status)
+	}
+	if cancelled.FinishAs != "" && cancelled.FinishAs != "cancelled" && cancelled.FinishAs != "canceled" {
+		return fmt.Errorf("cancel of order %s ended as %s, not cancelled", orderID, cancelled.FinishAs)
+	}
+	return nil
+}
+
+// GetGridOrderStatus reads one exact order and its per-fill records by
+// confirmed external order id. The returned map is the grid readback seam.
+func (t *GateTrader) GetGridOrderStatus(symbol, orderID string) (map[string]interface{}, error) {
+	orderID = strings.TrimSpace(orderID)
+	if orderID == "" {
+		return nil, errors.New("grid order readback needs a confirmed order id")
+	}
+	symbol = t.convertSymbol(symbol)
+	order, _, err := t.client.FuturesApi.GetFuturesOrder(t.ctx, "usdt", orderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read grid order %s: %w", orderID, err)
+	}
+	if order.Id <= 0 || strconv.FormatInt(order.Id, 10) != orderID {
+		return nil, fmt.Errorf("grid readback order id mismatch for %s", orderID)
+	}
+	if order.Contract != symbol {
+		return nil, fmt.Errorf("grid readback contract %s does not match %s", order.Contract, symbol)
+	}
+	spec, err := t.GetContractSpec(symbol)
+	if err != nil {
+		return nil, err
+	}
+	size, err := parseDecimal("order size", order.Size)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(order.Left) == "" {
+		return nil, fmt.Errorf("grid order %s readback has no left quantity", orderID)
+	}
+	left, err := parseDecimal("order left", order.Left)
+	if err != nil {
+		return nil, err
+	}
+	absSize := new(big.Rat).Abs(size)
+	absLeft := new(big.Rat).Abs(left)
+	if absLeft.Cmp(absSize) > 0 {
+		return nil, fmt.Errorf("grid order %s left %s exceeds size %s", orderID, order.Left, order.Size)
+	}
+	filledContracts := new(big.Rat).Sub(absSize, absLeft)
+	quantity := spec.contractQuantity(absSize)
+	remaining := spec.contractQuantity(absLeft)
+	executed := spec.contractQuantity(filledContracts)
+	price, err := strconv.ParseFloat(order.Price, 64)
+	if err != nil {
+		return nil, fmt.Errorf("grid order %s price %q is invalid: %w", orderID, order.Price, err)
+	}
+	avgPrice, _ := strconv.ParseFloat(order.FillPrice, 64)
+	side := "BUY"
+	if size.Sign() < 0 {
+		side = "SELL"
+	}
+
+	fills := make([]map[string]interface{}, 0)
+	totalFee := 0.0
+	const pageLimit = 100
+	for offset := 0; offset < 10000; offset += pageLimit {
+		trades, _, tradeErr := t.client.FuturesApi.GetMyTrades(t.ctx, "usdt", &gateapi.GetMyTradesOpts{
+			Contract: optional.NewString(symbol),
+			Order:    optional.NewInt64(order.Id),
+			Limit:    optional.NewInt32(pageLimit),
+			Offset:   optional.NewInt32(int32(offset)),
+		})
+		if tradeErr != nil {
+			return nil, fmt.Errorf("failed to read grid fills for order %s: %w", orderID, tradeErr)
+		}
+		for _, trade := range trades {
+			if strings.TrimSpace(trade.OrderId) != orderID {
+				continue
+			}
+			tradeSize, sizeErr := parseDecimal("trade size", trade.Size)
+			if sizeErr != nil {
+				return nil, fmt.Errorf("grid fill %d has invalid size %q: %w", trade.Id, trade.Size, sizeErr)
+			}
+			tradePrice, priceErr := parseDecimal("trade price", trade.Price)
+			if priceErr != nil || tradePrice.Sign() <= 0 {
+				return nil, fmt.Errorf("grid fill %d has invalid price %q: %w", trade.Id, trade.Price, priceErr)
+			}
+			feeValue, feeErr := parseOptionalRat("trade fee", trade.Fee)
+			if feeErr != nil {
+				return nil, fmt.Errorf("grid fill %d has invalid fee %q: %w", trade.Id, trade.Fee, feeErr)
+			}
+			signedFee := ratFloat(feeValue)
+			feeSign := feeValue.Sign()
+			if feeSign == 0 {
+				feeSign = 1
+			}
+			totalFee += signedFee
+			absTradeBase := contractBaseQtyRat(spec, tradeSize)
+			fills = append(fills, map[string]interface{}{
+				"tradeId":  strconv.FormatInt(trade.Id, 10),
+				"price":    ratFloat(tradePrice),
+				"quantity": ratFloat(absTradeBase),
+				"rawPrice": trade.Price, "rawQuantity": ratDecimal(absTradeBase),
+				"rawCloseSize": trade.CloseSize, "rawFee": trade.Fee, "fee": signedFee,
+				"feeSign": feeSign, "feeCurrency": "USDT", "role": trade.Role,
+				"execTimeNs": int64(math.Round(trade.CreateTime * 1e9)),
+			})
+		}
+		if len(trades) < pageLimit {
+			break
+		}
+	}
+
+	status := order.Status
+	finishAs := order.FinishAs
+	switch order.Status {
+	case "open":
+		if executed > 0 {
+			status = "PARTIALLY_FILLED"
+		} else {
+			status = "NEW"
+		}
+	case "finished":
+		switch order.FinishAs {
+		case "filled":
+			status = "FILLED"
+		case "cancelled", "canceled":
+			status = "CANCELED"
+		default:
+			status = strings.ToUpper(order.FinishAs)
+		}
+	}
+	if len(fills) > 0 && avgPrice <= 0 {
+		avgPrice = price
+	}
+	return map[string]interface{}{
+		"orderId": orderID, "symbol": t.revertSymbol(symbol), "side": side,
+		"status": status, "finishAs": finishAs,
+		"price": price, "quantity": quantity, "executedQty": executed, "remainingQty": remaining,
+		"avgPrice": avgPrice, "commission": totalFee, "feeCurrency": "USDT",
+		"fills": fills,
+	}, nil
+}
+
+// GetOrderBook implements the native GridTrader order-book capability.
+func (t *GateTrader) GetOrderBook(symbol string, depth int) (bids, asks [][]float64, err error) {
+	if depth <= 0 {
+		depth = 20
+	}
+	book, _, err := t.client.FuturesApi.ListFuturesOrderBook(t.ctx, "usdt", t.convertSymbol(symbol),
+		&gateapi.ListFuturesOrderBookOpts{Limit: optional.NewInt32(int32(depth))})
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get futures order book: %w", err)
+	}
+	convert := func(items []gateapi.FuturesOrderBookItem) [][]float64 {
+		result := make([][]float64, 0, len(items))
+		for _, item := range items {
+			price, pErr := strconv.ParseFloat(item.P, 64)
+			size, sErr := strconv.ParseFloat(item.S, 64)
+			if pErr != nil || sErr != nil {
+				continue
+			}
+			result = append(result, []float64{price, size})
+		}
+		return result
+	}
+	return convert(book.Bids), convert(book.Asks), nil
+}
+
+// Compile-time proof that Gate supplies the native grid primitive set.
+var _ types.GridTrader = (*GateTrader)(nil)

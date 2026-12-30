@@ -18,26 +18,31 @@ type ExchangeStore struct {
 
 // Exchange exchange configuration
 type Exchange struct {
-	ID                         string                 `gorm:"primaryKey" json:"id"`
-	ExchangeType               string                 `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
-	AccountName                string                 `gorm:"column:account_name;not null;default:''" json:"account_name"`
-	UserID                     string                 `gorm:"column:user_id;not null;default:default;index" json:"user_id"`
-	Name                       string                 `gorm:"not null" json:"name"`
-	Type                       string                 `gorm:"not null" json:"type"` // "cex" or "dex"
-	Enabled                    bool                   `gorm:"default:false" json:"enabled"`
-	APIKey                     crypto.EncryptedString `gorm:"column:api_key;default:''" json:"apiKey"`
-	SecretKey                  crypto.EncryptedString `gorm:"column:secret_key;default:''" json:"secretKey"`
-	Passphrase                 crypto.EncryptedString `gorm:"column:passphrase;default:''" json:"passphrase"`
-	Testnet                    bool                   `gorm:"default:false" json:"testnet"`
-	AsterUser                  string                 `gorm:"column:aster_user;default:''" json:"asterUser"`
-	AsterSigner                string                 `gorm:"column:aster_signer;default:''" json:"asterSigner"`
-	AsterPrivateKey            crypto.EncryptedString `gorm:"column:aster_private_key;default:''" json:"asterPrivateKey"`
-	LighterWalletAddr          string                 `gorm:"column:lighter_wallet_addr;default:''" json:"lighterWalletAddr"`
-	LighterPrivateKey          crypto.EncryptedString `gorm:"column:lighter_private_key;default:''" json:"lighterPrivateKey"`
-	LighterAPIKeyPrivateKey    crypto.EncryptedString `gorm:"column:lighter_api_key_private_key;default:''" json:"lighterAPIKeyPrivateKey"`
-	LighterAPIKeyIndex         int                    `gorm:"column:lighter_api_key_index;default:0" json:"lighterAPIKeyIndex"`
-	CreatedAt                  time.Time              `json:"created_at"`
-	UpdatedAt                  time.Time              `json:"updated_at"`
+	ID                      string                 `gorm:"primaryKey" json:"id"`
+	ExchangeType            string                 `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
+	AccountName             string                 `gorm:"column:account_name;not null;default:''" json:"account_name"`
+	UserID                  string                 `gorm:"column:user_id;not null;default:default;index" json:"user_id"`
+	Name                    string                 `gorm:"not null" json:"name"`
+	Type                    string                 `gorm:"not null" json:"type"` // "cex" or "dex"
+	Enabled                 bool                   `gorm:"default:false" json:"enabled"`
+	APIKey                  crypto.EncryptedString `gorm:"column:api_key;default:''" json:"apiKey"`
+	SecretKey               crypto.EncryptedString `gorm:"column:secret_key;default:''" json:"secretKey"`
+	Passphrase              crypto.EncryptedString `gorm:"column:passphrase;default:''" json:"passphrase"`
+	Testnet                 bool                   `gorm:"default:false" json:"testnet"`
+	AsterUser               string                 `gorm:"column:aster_user;default:''" json:"asterUser"`
+	AsterSigner             string                 `gorm:"column:aster_signer;default:''" json:"asterSigner"`
+	AsterPrivateKey         crypto.EncryptedString `gorm:"column:aster_private_key;default:''" json:"asterPrivateKey"`
+	LighterWalletAddr       string                 `gorm:"column:lighter_wallet_addr;default:''" json:"lighterWalletAddr"`
+	LighterPrivateKey       crypto.EncryptedString `gorm:"column:lighter_private_key;default:''" json:"lighterPrivateKey"`
+	LighterAPIKeyPrivateKey crypto.EncryptedString `gorm:"column:lighter_api_key_private_key;default:''" json:"lighterAPIKeyPrivateKey"`
+	LighterAPIKeyIndex      int                    `gorm:"column:lighter_api_key_index;default:0" json:"lighterAPIKeyIndex"`
+	// AccountKey is the internal key of the real funding account that a signed
+	// exchange response proved for these credentials. It stays empty until the
+	// first verification and keeps this config's reference to that account.
+	AccountKey           string     `gorm:"column:account_key;not null;default:'';index" json:"-"`
+	AccountKeyVerifiedAt *time.Time `gorm:"column:account_key_verified_at" json:"-"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
 func (Exchange) TableName() string { return "exchanges" }
@@ -71,6 +76,13 @@ func (s *ExchangeStore) initTables() error {
 			// Still run schema/data migrations
 			s.migrateToMultiAccount()
 			s.db.Model(&Exchange{}).Where("account_name = '' OR account_name IS NULL").Update("account_name", "Default")
+			for _, column := range []string{"AccountKey", "AccountKeyVerifiedAt"} {
+				if !s.db.Migrator().HasColumn(&Exchange{}, column) {
+					if err := s.db.Migrator().AddColumn(&Exchange{}, column); err != nil {
+						return fmt.Errorf("failed to add exchanges.%s: %w", column, err)
+					}
+				}
+			}
 			if err := s.cleanupIncompleteExchangeConfigs(); err != nil {
 				logger.Warnf("Exchange cleanup migration warning: %v", err)
 			}
@@ -333,6 +345,25 @@ func (s *ExchangeStore) UpdateAccountName(userID, id, accountName string) error 
 		Updates(map[string]interface{}{
 			"account_name": accountName,
 			"updated_at":   time.Now().UTC(),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("exchange not found: id=%s, userID=%s", id, userID)
+	}
+	return nil
+}
+
+// SetAccountKey records the verified real account behind this credential
+// configuration. An empty key marks the identity as unknown.
+func (s *ExchangeStore) SetAccountKey(userID, id, accountKey string, verifiedAt time.Time) error {
+	result := s.db.Model(&Exchange{}).
+		Where("id = ? AND user_id = ?", id, userID).
+		Updates(map[string]interface{}{
+			"account_key":             accountKey,
+			"account_key_verified_at": verifiedAt,
+			"updated_at":              time.Now().UTC(),
 		})
 	if result.Error != nil {
 		return result.Error

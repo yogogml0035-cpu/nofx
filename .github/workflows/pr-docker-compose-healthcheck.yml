@@ -31,9 +31,46 @@ jobs:
           NOFX_BACKEND_PORT=8080
           NOFX_FRONTEND_PORT=3000
           NOFX_TIMEZONE=UTC
+          NOFX_SERVICE_CERT_DIR=./certs
+          NOFX_HARNESS_URL=https://nofx-harness:8787
+          NOFX_HARNESS_SERVER_NAME=nofx-harness
           DATA_ENCRYPTION_KEY=test-key-32-chars-minimum-length
           JWT_SECRET=test-jwt-secret-minimum-32-chars
           EOF
+
+      - name: Generate ephemeral mTLS certificates for testing
+        run: |
+          set -eu
+          umask 077
+          CA_TMP="$(mktemp -d)"
+          trap 'rm -rf "$CA_TMP"' EXIT
+          mkdir -p certs/backend certs/harness
+
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$CA_TMP/ca.key" -out "$CA_TMP/ca.crt" -days 1 \
+            -subj "/CN=nofx-ci-ca" >/dev/null 2>&1
+
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout certs/backend/backend.key -out "$CA_TMP/backend.csr" \
+            -subj "/CN=backend" >/dev/null 2>&1
+          printf 'subjectAltName=DNS:backend,DNS:nofx\nextendedKeyUsage=serverAuth,clientAuth\n' > "$CA_TMP/backend.ext"
+          openssl x509 -req -CA "$CA_TMP/ca.crt" -CAkey "$CA_TMP/ca.key" -CAcreateserial \
+            -in "$CA_TMP/backend.csr" -out certs/backend/backend.crt \
+            -days 1 -sha256 -extfile "$CA_TMP/backend.ext" >/dev/null 2>&1
+
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout certs/harness/harness.key -out "$CA_TMP/harness.csr" \
+            -subj "/CN=harness" >/dev/null 2>&1
+          printf 'subjectAltName=DNS:harness,DNS:nofx-harness\nextendedKeyUsage=serverAuth,clientAuth\n' > "$CA_TMP/harness.ext"
+          openssl x509 -req -CA "$CA_TMP/ca.crt" -CAkey "$CA_TMP/ca.key" -CAcreateserial \
+            -in "$CA_TMP/harness.csr" -out certs/harness/harness.crt \
+            -days 1 -sha256 -extfile "$CA_TMP/harness.ext" >/dev/null 2>&1
+
+          cp "$CA_TMP/ca.crt" certs/backend/ca.crt
+          cp "$CA_TMP/ca.crt" certs/harness/ca.crt
+          chmod 644 certs/backend/ca.crt certs/backend/backend.crt certs/harness/ca.crt certs/harness/harness.crt
+          chmod 600 certs/backend/backend.key certs/harness/harness.key
+          echo "✅ Generated isolated ephemeral certs in certs/backend and certs/harness (no ca.key in runtime dirs)"
 
       - name: Create minimal config.json
         run: |
@@ -76,6 +113,27 @@ jobs:
 
           echo "✅ Backend container is healthy"
 
+      - name: Verify harness healthcheck
+        run: |
+          echo "🔍 Checking harness container health..."
+
+          HARNESS_HEALTH=$(docker inspect nofx-harness --format='{{.State.Health.Status}}')
+          echo "Harness health status: $HARNESS_HEALTH"
+
+          if [ "$HARNESS_HEALTH" != "healthy" ]; then
+            echo "❌ Harness container is not healthy!"
+            echo "Health status: $HARNESS_HEALTH"
+            echo ""
+            echo "Health logs:"
+            docker inspect nofx-harness --format='{{json .State.Health}}' | jq
+            echo ""
+            echo "Container logs:"
+            docker logs nofx-harness
+            exit 1
+          fi
+
+          echo "✅ Harness container is healthy"
+
       - name: Verify frontend healthcheck
         run: |
           echo "🔍 Checking frontend container health..."
@@ -97,35 +155,40 @@ jobs:
 
           echo "✅ Frontend container is healthy"
 
-      - name: Verify healthcheck commands are Alpine-compatible
+      - name: Verify healthcheck commands and cert isolation
         run: |
-          echo "🔍 Verifying healthcheck commands use Alpine-compatible tools..."
+          echo "🔍 Verifying service healthcheck commands in docker-compose.yml..."
 
-          # Check that docker-compose.yml uses wget (not curl)
-          if grep -q 'test:.*curl' docker-compose.yml; then
-            echo "❌ ERROR: docker-compose.yml uses 'curl' which doesn't exist in Alpine!"
-            echo ""
-            echo "Alpine Linux (used by our containers) includes 'wget' but not 'curl'."
-            echo "Please use 'wget --no-verbose --tries=1 --spider' instead."
+          if ! sed -n '/^  nofx:/,/^  nofx-harness:/p' docker-compose.yml | grep -q 'test:.*wget'; then
+            echo "❌ ERROR: nofx healthcheck must use wget"
             exit 1
           fi
 
-          if ! grep -q 'test:.*wget' docker-compose.yml; then
-            echo "⚠️  WARNING: No wget healthcheck found in docker-compose.yml"
-          else
-            echo "✅ Healthcheck uses Alpine-compatible 'wget' command"
+          HARNESS_BLOCK=$(sed -n '/^  nofx-harness:/,/^  nofx-frontend:/p' docker-compose.yml)
+          if ! printf '%s\n' "$HARNESS_BLOCK" | grep -q 'test:.*curl.*--cert.*"/certs/harness.crt".*--key.*"/certs/harness.key"'; then
+            echo "❌ ERROR: nofx-harness healthcheck must use curl with harness.crt/harness.key"
+            exit 1
           fi
+          if printf '%s\n' "$HARNESS_BLOCK" | grep -q 'backend\.'; then
+            echo "❌ ERROR: nofx-harness must not reference backend certificates"
+            exit 1
+          fi
+          echo "✅ Compose healthcheck definitions match installed tools and per-service certs"
 
       - name: Test healthcheck commands inside containers
         run: |
           echo "🧪 Testing healthcheck commands directly..."
 
-          # Test backend healthcheck command
           echo "Testing backend healthcheck..."
           docker exec nofx-trading wget --no-verbose --tries=1 --spider http://localhost:8080/api/health
-          echo "✅ Backend healthcheck command works"
+          docker exec nofx-trading sh -c 'test -r /certs/backend.key && test ! -e /certs/harness.key && test ! -e /certs/ca.key'
+          echo "✅ Backend healthcheck and cert isolation verified"
 
-          # Test frontend healthcheck command
+          echo "Testing harness healthcheck..."
+          docker exec nofx-harness curl --fail --silent --cert /certs/harness.crt --key /certs/harness.key --cacert /certs/ca.crt https://nofx-harness:8787/healthz
+          docker exec nofx-harness sh -c 'test -r /certs/harness.key && test ! -e /certs/backend.key && test ! -e /certs/ca.key'
+          echo "✅ Harness healthcheck and cert isolation verified"
+
           echo "Testing frontend healthcheck..."
           docker exec nofx-frontend wget --no-verbose --tries=1 --spider http://127.0.0.1/health
           echo "✅ Frontend healthcheck command works"
@@ -142,6 +205,9 @@ jobs:
           echo "📋 Backend logs:"
           docker logs nofx-trading
           echo ""
+          echo "📋 Harness logs:"
+          docker logs nofx-harness
+          echo ""
           echo "📋 Frontend logs:"
           docker logs nofx-frontend
 
@@ -149,4 +215,4 @@ jobs:
         if: always()
         run: |
           docker compose down -v
-          rm -f .env config.json
+          rm -rf .env config.json certs

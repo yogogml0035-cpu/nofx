@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,6 +116,9 @@ func (t *GateTrader) SubscribeProtectionEvents(
 	wsEndpoint := t.wsURL
 	if wsEndpoint == "" {
 		wsEndpoint = gateFuturesUsdtWSURL
+		if override := os.Getenv("GATE_WS_URL"); override != "" {
+			wsEndpoint = override
+		}
 	}
 
 	dialer := websocket.Dialer{
@@ -319,13 +323,8 @@ func (t *GateTrader) resolveAccountUserID(ctx context.Context) (string, error) {
 		return cached, nil
 	}
 
-	// Gate's SDK requires ContextGateAPIV4 on the call context; a bare context omits KEY/SIGN headers.
-	authCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	authCtx, cancel := t.signedContext(ctx)
 	defer cancel()
-	authCtx = context.WithValue(authCtx, gateapi.ContextGateAPIV4, gateapi.GateAPIV4{
-		Key:    t.apiKey,
-		Secret: t.secretKey,
-	})
 
 	cacheUID := func(id int64) string {
 		uid := strconv.FormatInt(id, 10)
@@ -369,6 +368,15 @@ func (t *GateTrader) resolveAccountUserID(ctx context.Context) (string, error) {
 		return "", errors.New("gate account detail returned empty user_id for protection WebSocket")
 	}
 	return cacheUID(accountDetail.UserId), nil
+}
+
+// signedContext carries the Gate V4 credentials the SDK needs for signed calls.
+func (t *GateTrader) signedContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	authCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	return context.WithValue(authCtx, gateapi.ContextGateAPIV4, gateapi.GateAPIV4{
+		Key:    t.apiKey,
+		Secret: t.secretKey,
+	}), cancel
 }
 
 // resolveUserIDFromFuturesAccount reads the raw JSON from GET /futures/usdt/accounts because
