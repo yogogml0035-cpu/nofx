@@ -66,7 +66,7 @@ describe('ChartTabs kline symbol selector', () => {
 
     expect(container.querySelectorAll('select')).toHaveLength(0)
 
-    const symbolTrigger = screen.getByRole('combobox', { name: 'Symbol' })
+    const symbolTrigger = screen.getByRole('button', { name: 'Symbol' })
     expect(symbolTrigger.tagName).toBe('BUTTON')
     expect(symbolTrigger).toHaveTextContent('BTCUSDT')
     expect(screen.getByTestId('advanced-chart')).toHaveTextContent(
@@ -102,7 +102,7 @@ describe('ChartTabs kline symbol selector', () => {
       expect(strategyApi.getStrategy).toHaveBeenCalledWith('strat-1', true)
     )
 
-    const symbolTrigger = screen.getByRole('combobox', { name: 'Symbol' })
+    const symbolTrigger = screen.getByRole('button', { name: 'Symbol' })
     fireEvent.click(symbolTrigger)
     fireEvent.click(await screen.findByRole('option', { name: 'SOLUSDT' }))
     expect(onSymbolChange).toHaveBeenCalledWith('SOLUSDT')
@@ -124,10 +124,10 @@ describe('ChartTabs kline symbol selector', () => {
       expect(strategyApi.getStrategy).toHaveBeenCalledWith('strat-1', true)
     )
 
-    const trigger = screen.getByRole('combobox', { name: 'Symbol' })
+    const trigger = screen.getByRole('button', { name: 'Symbol' })
     fireEvent.click(trigger)
 
-    const search = await screen.findByRole('textbox', {
+    const search = await screen.findByRole('combobox', {
       name: 'Symbol',
     })
     await screen.findAllByRole('option')

@@ -70,7 +70,7 @@ describe('TelegramConfigModal', () => {
     fireEvent.change(screen.getByPlaceholderText(TOKEN_PLACEHOLDER), {
       target: { value: ` ${VALID_TOKEN} ` },
     })
-    const modelTrigger = screen.getByRole('combobox', {
+    const modelTrigger = screen.getByRole('button', {
       name: 'Select AI Model (optional)',
     })
     fireEvent.click(modelTrigger)

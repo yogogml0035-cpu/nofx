@@ -653,7 +653,9 @@ export function WorkspaceTraderView({
               >
                 <SelectTrigger
                   size="sm"
-                  aria-label={t('traderDashboard.perPage', language)}
+                  aria-label={t('lastCycles', language, {
+                    count: decisionsLimit,
+                  })}
                   className="w-auto min-w-[4.5rem] shrink-0"
                 >
                   <SelectValue />

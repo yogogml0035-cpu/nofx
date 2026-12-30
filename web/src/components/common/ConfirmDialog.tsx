@@ -18,18 +18,8 @@ import {
 } from '@/components/ui/alert-dialog'
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/cn'
-import { setGlobalConfirm } from '../../lib/notify'
+import { setGlobalConfirm, type ConfirmOptions } from '../../lib/notify'
 import { normalizeLanguage } from '../../i18n/translations'
-
-export interface ConfirmOptions {
-  title?: string
-  message: string
-  okText?: string
-  cancelText?: string
-  danger?: boolean
-  busy?: boolean
-  confirmDisabled?: boolean
-}
 
 interface ConfirmDialogContextType {
   confirm: (options: ConfirmOptions) => Promise<boolean>
