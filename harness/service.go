@@ -803,7 +803,7 @@ func responseTokens(resp *mcp.LLMResponse, req *mcp.Request) int {
 
 // scanToolResult scans a backend tool result before it is returned or persisted.
 func scanToolResult(result ToolResult) CredentialScan {
-	if scan := ScanCredentials(string(result.Payload)); scan.Detected {
+	if scan := ScanToolResultJSON(string(result.Payload)); scan.Detected {
 		return scan
 	}
 	return ScanCredentials(result.Error)

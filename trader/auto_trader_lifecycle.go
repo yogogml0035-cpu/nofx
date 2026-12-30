@@ -82,6 +82,8 @@ func (at *AutoTrader) observePositionLifecycles(positions []map[string]interface
 			} else {
 				origin = store.LifecycleOriginPredecessor
 			}
+		} else if at.isSelfOpened(symbol, side) {
+			origin = store.LifecycleOriginSelf
 		}
 		lifecycle, err := pm.ObservePosition(key, symbol, side, quantity, entryPrice, markPrice, markTime, origin, 0, now)
 		if err != nil {

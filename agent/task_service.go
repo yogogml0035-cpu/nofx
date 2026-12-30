@@ -562,7 +562,21 @@ func (r *TaskRunner) expireOverdue(ctx context.Context) {
 				ht.TerminalState != "" &&
 				!ht.TerminalCommitted.IsZero() &&
 				!ht.TerminalCommitted.After(task.DeadlineAt) {
-				// R1c: completed before the deadline; leave open so pollHarnessEvents delivers it.
+				noPending := true
+				if poller, ok := sub.(harnessEventPoller); ok {
+					events, fetchErr := poller.FetchEvents(ctx, task.ID, 1, 0)
+					noPending = fetchErr == nil && len(events) == 0
+				}
+				if noPending {
+					state, reason := string(ht.TerminalState), "recovered_from_harness"
+					if ht.TerminalState == harness.TaskCancelled && !task.CancelRequested {
+						state, reason = store.AgentTaskInterrupted, store.AgentTaskReasonCancelled
+					}
+					if _, commitErr := r.tasks.CommitTerminal(ctx, task.ID, 1, state, reason); commitErr != nil {
+						r.log.Error("agent task settle terminal from harness failed", "task_id", task.ID, "error", commitErr)
+					}
+				}
+				// R1c: completed before the deadline; leave open when events still await delivery.
 				continue
 			}
 		}

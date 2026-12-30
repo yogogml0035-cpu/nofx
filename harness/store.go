@@ -668,7 +668,7 @@ func (s *Store) SweepEventRetention(ctx context.Context) (int64, error) {
 			return pruned, err
 		}
 		need := g.total - DefaultEventMaxBytes
-		freed, err := pruneOldestEventsTx(ctx, tx, g.taskID, g.attempt, need, false)
+		freed, err := pruneOldestEventsTx(ctx, tx, g.taskID, g.attempt, need, true)
 		if err != nil {
 			_ = tx.Rollback()
 			return pruned, err

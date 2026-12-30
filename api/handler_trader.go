@@ -1202,6 +1202,7 @@ var startedTradersRegistry = struct {
 }{groups: make(map[*Server]*sync.WaitGroup)}
 
 func (s *Server) startTrackedTrader(userID, traderID string, tr *trader.AutoTrader, authority *store.ExecutionAuthority) {
+	tr.PrepareStart()
 	startedTradersRegistry.Lock()
 	wg := startedTradersRegistry.groups[s]
 	if wg == nil {

@@ -735,6 +735,16 @@ func (at *AutoTrader) latestDecisionAt() time.Time {
 	return records[len(records)-1].Timestamp
 }
 
+// PrepareStart clears a prior stop request before launching Run asynchronously,
+// so a Stop arriving before Run acquires isRunningMutex still cancels that start.
+func (at *AutoTrader) PrepareStart() {
+	at.isRunningMutex.Lock()
+	if !at.isRunning {
+		at.stopRequested = false
+	}
+	at.isRunningMutex.Unlock()
+}
+
 // Run runs the automatic trading main loop
 func (at *AutoTrader) Run() error {
 	at.isRunningMutex.Lock()
@@ -743,6 +753,11 @@ func (at *AutoTrader) Run() error {
 		// 更新保存时 LoadUserTradersFromStore 会按 desired_state 自动恢复运行意愿，handler 随后又显式 Run；
 		// 两个 goroutine 必须只有一个进入循环，否则同一个 trader 会并发决策、可能重复下单。
 		logger.Infof("⏭ Trader %s is already running; duplicate Run ignored", at.id)
+		return nil
+	}
+	if at.stopRequested {
+		at.isRunningMutex.Unlock()
+		logger.Infof("⏭ Trader %s stop already requested before Run entered; aborting start", at.id)
 		return nil
 	}
 	// N1: requestStop 在同一把锁内读取并关闭该 channel；本循环只持有局部副本，
@@ -760,7 +775,6 @@ func (at *AutoTrader) Run() error {
 	// this Add. An Add racing with Wait is a WaitGroup misuse (and a race).
 	at.monitorWg.Add(1)
 	at.isRunning = true
-	at.stopRequested = false
 	at.isRunningMutex.Unlock()
 	defer at.monitorWg.Done()
 

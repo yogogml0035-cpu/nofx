@@ -484,10 +484,18 @@ func (s *AgentTaskStore) AppendTaskEvent(ctx context.Context, input AppendAgentT
 		return AgentTaskEvent{}, false, ErrAgentTaskStaleGeneration
 	}
 	now := s.now().UTC()
+	createdAt := task.CreatedAt.UTC()
 	eventTime := now
-	completedBeforeDeadline := !input.CompletedAt.IsZero() && !input.CompletedAt.UTC().After(task.DeadlineAt.UTC())
-	if !input.CompletedAt.IsZero() {
-		eventTime = input.CompletedAt.UTC()
+	completedAt := input.CompletedAt.UTC()
+	// Ignore CompletedAt timestamps before task creation so bogus/epoch clocks
+	// cannot bypass deadlines or backdate retention/dedup windows.
+	completedValid := !input.CompletedAt.IsZero() && !completedAt.Before(createdAt)
+	completedBeforeDeadline := completedValid && !completedAt.After(task.DeadlineAt.UTC())
+	if completedValid {
+		eventTime = completedAt
+	}
+	if eventTime.Before(createdAt) {
+		eventTime = createdAt
 	}
 	if !task.DeadlineAt.After(now) && !completedBeforeDeadline {
 		_, _ = s.CommitTerminal(ctx, task.ID, input.Attempt, AgentTaskInterrupted, AgentTaskReasonDeadline)

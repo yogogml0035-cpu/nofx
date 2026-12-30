@@ -412,6 +412,9 @@ func loadWorkspaceReadModel(st *store.Store, userID string, window WorkspaceWind
 			clean = clean && conservation.Complete
 		}
 		for _, row := range summary.Traders {
+			if strings.TrimSpace(row.TraderID) == "" {
+				continue
+			}
 			model.accountTraderIDs[accountKey][row.TraderID] = true
 			for _, segment := range row.Segments {
 				clean = clean && segment.Complete && segment.AmountKnown

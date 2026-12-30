@@ -399,6 +399,15 @@ func (tm *TraderManager) StartStopKeeperFor(at *trader.AutoTrader, st *store.Sto
 	if st == nil || at == nil {
 		return
 	}
+	tm.execMu.Lock()
+	defer tm.execMu.Unlock()
+	tm.startStopKeeperLocked(at, st, userID, traderID)
+}
+
+func (tm *TraderManager) startStopKeeperLocked(at *trader.AutoTrader, st *store.Store, userID, traderID string) {
+	if st == nil || at == nil {
+		return
+	}
 	row, err := st.Trader().GetByID(traderID)
 	if err != nil || row == nil || row.UserID != userID {
 		return
@@ -415,6 +424,27 @@ func (tm *TraderManager) StartStopKeeperFor(at *trader.AutoTrader, st *store.Sto
 		logger.Warnf("⚠️ Stop keeper for %s not started: exchange configuration is unavailable", traderID)
 		return
 	}
+	accountKey := strings.TrimSpace(ex.AccountKey)
+	if accountKey != "" {
+		grant, grantErr := st.AccountExecution().Get(accountKey)
+		if grantErr != nil {
+			logger.Warnf("⚠️ Stop keeper for %s not started: account execution lookup failed for %s: %v", traderID, accountKey, grantErr)
+			return
+		}
+		if grant != nil && grant.Status == store.AccountExecutionGranted && grant.TraderID != traderID {
+			logger.Warnf("⚠️ Stop keeper for %s not started: account %s is held by trader %s", traderID, accountKey, grant.TraderID)
+			return
+		}
+		tm.mu.RLock()
+		for otherID, auth := range tm.authorities {
+			if otherID != traderID && auth != nil && strings.TrimSpace(auth.AccountKey()) == accountKey {
+				tm.mu.RUnlock()
+				logger.Warnf("⚠️ Stop keeper for %s not started: account %s is held in-process by trader %s", traderID, accountKey, otherID)
+				return
+			}
+		}
+		tm.mu.RUnlock()
+	}
 	adapter, err := factory(ex, userID)
 	if err != nil {
 		logger.Warnf("⚠️ Stop keeper for %s not started: cannot build the probe adapter: %v", traderID, err)
@@ -430,7 +460,7 @@ func (tm *TraderManager) StartStopKeeperFor(at *trader.AutoTrader, st *store.Sto
 		tm.mu.Unlock()
 		return
 	}
-	tm.keepers[traderID] = stopKeeper{at: at, accountKey: strings.TrimSpace(ex.AccountKey), stop: stop, done: done}
+	tm.keepers[traderID] = stopKeeper{at: at, accountKey: accountKey, stop: stop, done: done}
 	tm.mu.Unlock()
 	at.StartStopKeeperWithDone(adapter, stop, done)
 	logger.Infof("🛡️ [%s] Protection keeper started for the stopped trader", at.GetName())

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/harness"
 	"nofx/store"
 )
 
@@ -68,4 +69,60 @@ func TestTaskRunnerSweepExpiresOverdueWithoutRequest(t *testing.T) {
 		return err == nil && got.Status == store.AgentTaskInterrupted &&
 			got.TerminalReason == store.AgentTaskReasonDeadline
 	}, 2*time.Second, 10*time.Millisecond, "the sweep must expire a past-deadline task without any request")
+}
+
+type stubTerminalNoEventsSubmitter struct {
+	task harness.Task
+}
+
+func (s *stubTerminalNoEventsSubmitter) SubmitTask(context.Context, harness.AcceptRequest) (harness.Acceptance, error) {
+	return harness.Acceptance{}, nil
+}
+func (s *stubTerminalNoEventsSubmitter) CancelTask(context.Context, harness.CancelRequest) (harness.CancelResult, error) {
+	return harness.CancelResult{}, nil
+}
+func (s *stubTerminalNoEventsSubmitter) TaskStatus(context.Context, string) (harness.Task, error) {
+	return s.task, nil
+}
+func (s *stubTerminalNoEventsSubmitter) FetchEvents(context.Context, string, int, int64) ([]harness.Event, error) {
+	return nil, nil
+}
+func (s *stubTerminalNoEventsSubmitter) AckEvents(context.Context, string, int, []int64) (int64, error) {
+	return 0, nil
+}
+
+func TestTaskRunnerExpireOverdueSettlesTerminalHarnessWithoutEvents(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "task-r1c-settle.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	tasks := st.AgentTask()
+	ctx := context.Background()
+
+	base := time.Now().UTC().Add(-10 * time.Minute)
+	deadline := base.Add(5 * time.Minute)
+	task, created, err := tasks.CreateTask(ctx, store.CreateAgentTaskRequest{
+		ID: "task-r1c-empty", UserID: "user-a", Channel: store.AgentTaskChannelWeb, SessionGeneration: 0,
+		RequestID: "req-r1c-empty", RequestDigest: "d-r1c-empty", Role: store.AgentTaskRoleAssistant,
+		InputJSON: `{"message":"hi"}`, Deadline: deadline,
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	_, err = tasks.MarkRunning(ctx, task.ID)
+	require.NoError(t, err)
+
+	runner := NewTaskRunner(st, tasks, slog.Default())
+	runner.submitter = &stubTerminalNoEventsSubmitter{
+		task: harness.Task{
+			ID:                task.ID,
+			TerminalState:     harness.TaskCompleted,
+			TerminalCommitted: base.Add(2 * time.Minute),
+		},
+	}
+
+	runner.RunOnce(ctx)
+
+	got, err := tasks.GetTask(ctx, task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.AgentTaskCompleted, got.Status, "terminal Harness with no pending events must settle instead of staying running forever")
+	require.NotNil(t, got.TerminalCommittedAt)
 }

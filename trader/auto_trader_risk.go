@@ -152,19 +152,28 @@ func (at *AutoTrader) isOwnPosition(symbol, side string) bool {
 				if openLC.ManagerTraderID != "" {
 					return openLC.ManagerTraderID == at.id
 				}
-				if managed, mErr := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side); mErr == nil && managed != nil {
+				managed, mErr := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side)
+				if mErr != nil {
+					logger.Warnf("⚠️ Drawdown monitoring: managed lifecycle check failed for %s %s: %v", symbol, side, mErr)
+					return false
+				}
+				if managed != nil {
 					return !managed.RestrictionActive(nowMs)
 				}
-				if at.IsGridStrategy() &&
-					normalized == market.Normalize(at.config.StrategyConfig.GridConfig.Symbol) {
-					return true
+				// Normal autonomous opens have no management period row; only allow
+				// in-memory self-opened match when the lifecycle itself is self-origin.
+				if openLC.Origin == store.LifecycleOriginSelf {
+					return at.isSelfOpened(symbol, side)
 				}
-				return at.isSelfOpened(symbol, side)
+				return false
 			}
 		}
 		// 带仓启动或运行中接手（AC-04/AC-05/AC-11）：本交易员持有该生命周期的开放管理期间
 		// 即为可管理；仅人工和限时禁动期间不算自己的仓位，但已授权的必要保护不受影响。
-		if lifecycle, err := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side); err == nil && lifecycle != nil {
+		if lifecycle, err := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side); err != nil {
+			logger.Warnf("⚠️ Drawdown monitoring: managed lifecycle check failed for %s %s: %v", symbol, side, err)
+			return false
+		} else if lifecycle != nil {
 			return !lifecycle.RestrictionActive(nowMs)
 		}
 	}

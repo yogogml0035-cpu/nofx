@@ -672,10 +672,26 @@ func (s *ProtectionReplacementStore) UpdateProtectionReplacementStage(id, stage 
 }
 
 // ListUnfinishedProtectionReplacements returns the non-terminal replacements
-// a recovery pass must read back before it touches protection again.
+// a recovery pass must read back before it touches protection again. Post-cancel
+// or unprotected failures stay visible unless explicitly resolved or superseded
+// by position_mismatch.
 func (s *ProtectionReplacementStore) ListUnfinishedProtectionReplacements(accountKey string) ([]ProtectionReplacement, error) {
 	var rows []ProtectionReplacement
-	err := s.db.Where("account_key = ? AND stage NOT IN ?", strings.TrimSpace(accountKey), []string{ProtectionStageConfirmed, ProtectionStageFailed}).
-		Order("created_at ASC").Find(&rows).Error
+	// Mirrors trader/types.ErrPositionUnprotected.Error() without a package cycle.
+	err := s.db.Where(
+		"account_key = ? AND ("+
+			"stage NOT IN ? OR ("+
+			"stage = ? AND confirm_source = '' AND ("+
+			"cancelled_order_ids_json <> '' OR new_order_id <> '' OR "+
+			"LOWER(failure_reason) LIKE ? OR LOWER(failure_reason) LIKE ?"+
+			") AND LOWER(failure_reason) NOT LIKE ?"+
+			"))",
+		strings.TrimSpace(accountKey),
+		[]string{ProtectionStageConfirmed, ProtectionStageFailed},
+		ProtectionStageFailed,
+		"%position is not protected%",
+		"%missing_protection_emergency_failed%",
+		"%position_mismatch%",
+	).Order("created_at ASC").Find(&rows).Error
 	return rows, err
 }

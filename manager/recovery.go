@@ -480,8 +480,17 @@ func BuildWorkspaceRecovery(st *store.Store, tm *TraderManager, userID string) (
 		}
 		if unfinished, err := st.ProtectionReplacement().ListUnfinishedProtectionReplacements(accountKey); err == nil {
 			for _, repl := range unfinished {
-				resp.PendingCount++
-				resp.Pending = append(resp.Pending, "protection:"+repl.ID)
+				if repl.Stage == store.ProtectionStageFailed {
+					resp.FailedCount++
+					reason := repl.FailureReason
+					if reason == "" {
+						reason = "post-cancel failure"
+					}
+					resp.Reasons = append(resp.Reasons, "protection:"+repl.ID+": "+reason)
+				} else {
+					resp.PendingCount++
+					resp.Pending = append(resp.Pending, "protection:"+repl.ID)
+				}
 			}
 		}
 	}
@@ -595,6 +604,14 @@ func verifyModelAuthorized(st *store.Store, row *store.Trader, expectedModelID, 
 }
 
 func (tm *TraderManager) ensureStoppedKeeperIfNeeded(st *store.Store, cfg *store.Trader) {
+	tm.ensureStoppedKeeper(st, cfg, false)
+}
+
+func (tm *TraderManager) ensureStoppedKeeperIfNeededLocked(st *store.Store, cfg *store.Trader) {
+	tm.ensureStoppedKeeper(st, cfg, true)
+}
+
+func (tm *TraderManager) ensureStoppedKeeper(st *store.Store, cfg *store.Trader, execLocked bool) {
 	if st == nil || cfg == nil || cfg.DesiredState != store.TraderDesiredStopped {
 		return
 	}
@@ -617,7 +634,13 @@ func (tm *TraderManager) ensureStoppedKeeperIfNeeded(st *store.Store, cfg *store
 	if !needsKeeper {
 		return
 	}
-	tm.StartStopKeeper(st, cfg.UserID, cfg.ID)
+	if execLocked {
+		if at, err := tm.GetTrader(cfg.ID); err == nil && at != nil {
+			tm.startStopKeeperLocked(at, st, cfg.UserID, cfg.ID)
+		}
+	} else {
+		tm.StartStopKeeper(st, cfg.UserID, cfg.ID)
+	}
 	epoch := nextRecoveryEpoch(st, cfg.ID, accountKey)
 	_, _ = st.Recovery().AdvancePhase(cfg.ID, cfg.UserID, accountKey, epoch, store.RecoveryPhaseStoppedOnly, store.RecoveryStatePatch{
 		DesiredState:       store.TraderDesiredStopped,
