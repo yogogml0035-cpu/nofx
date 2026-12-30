@@ -912,6 +912,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		protectionReason := "adapter does not support protective order management"
 		protectionStatus := types.ProtectionStatusNotCaptured
 		protectionCoverageValid := false
+		protSnapshot := types.PositionProtection{}
 		if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
 			protectionReason = ""
 			protection, err := manager.PositionProtection(symbol, side)
@@ -928,6 +929,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 					protectionStatus = types.EvaluateProtectionStatus(stopLoss > 0, takeProfit > 0)
 				}
 				protectionCoverageValid = protection.CoverageValid
+				protSnapshot = protection
 				if protectionStatus != types.ProtectionStatusBothActive {
 					protectionReason = protection.Reason
 				}
@@ -945,7 +947,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			Reason:            protectionReason,
 			CapturedAtMs:      snapshotMs,
 			StaleAfterMs:      types.DefaultProtectionStaleAfterMs,
-		})
+		}.withProtection(protSnapshot))
 
 		holdingSeconds := int64(0)
 		if entryTimeMs > 0 {

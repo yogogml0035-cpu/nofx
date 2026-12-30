@@ -164,6 +164,13 @@ export interface MentionBurst {
   }>
 }
 
+function requireTraderId(traderId?: string): string {
+  if (!traderId || traderId !== traderId.trim()) {
+    throw new Error('trader_id is required')
+  }
+  return traderId
+}
+
 export const dataApi = {
   async getMarketReference(key: MarketReferenceKey): Promise<MarketReference> {
     const result = await httpClient.get<MarketReference>(
@@ -175,36 +182,32 @@ export const dataApi = {
   },
 
   async getStatus(traderId?: string, silent?: boolean): Promise<SystemStatus> {
-    const url = traderId
-      ? `${API_BASE}/status?trader_id=${traderId}`
-      : `${API_BASE}/status`
+    const id = requireTraderId(traderId)
+    const url = `${API_BASE}/status?trader_id=${encodeURIComponent(id)}`
     const result = await httpClient.request<SystemStatus>(url, { silent })
     if (!result.success) throw new Error('Failed to fetch system status')
     return result.data!
   },
 
   async getAccount(traderId?: string, silent?: boolean): Promise<AccountInfo> {
-    const url = traderId
-      ? `${API_BASE}/account?trader_id=${traderId}`
-      : `${API_BASE}/account`
+    const id = requireTraderId(traderId)
+    const url = `${API_BASE}/account?trader_id=${encodeURIComponent(id)}`
     const result = await httpClient.request<AccountInfo>(url, { silent })
     if (!result.success) throw new Error('Failed to fetch account info')
     return result.data!
   },
 
   async getPositions(traderId?: string, silent?: boolean): Promise<Position[]> {
-    const url = traderId
-      ? `${API_BASE}/positions?trader_id=${traderId}`
-      : `${API_BASE}/positions`
+    const id = requireTraderId(traderId)
+    const url = `${API_BASE}/positions?trader_id=${encodeURIComponent(id)}`
     const result = await httpClient.request<Position[]>(url, { silent })
     if (!result.success) throw new Error('Failed to fetch positions')
     return result.data!
   },
 
   async getDecisions(traderId?: string): Promise<DecisionRecord[]> {
-    const url = traderId
-      ? `${API_BASE}/decisions?trader_id=${traderId}`
-      : `${API_BASE}/decisions`
+    const id = requireTraderId(traderId)
+    const url = `${API_BASE}/decisions?trader_id=${encodeURIComponent(id)}`
     const result = await httpClient.get<DecisionRecord[]>(url)
     if (!result.success) throw new Error('Failed to fetch decision logs')
     return result.data!
@@ -215,10 +218,9 @@ export const dataApi = {
     limit: number = 5,
     silent?: boolean
   ): Promise<DecisionRecord[]> {
+    const id = requireTraderId(traderId)
     const params = new URLSearchParams()
-    if (traderId) {
-      params.append('trader_id', traderId)
-    }
+    params.append('trader_id', id)
     params.append('limit', limit.toString())
 
     const result = await httpClient.request<DecisionRecord[]>(

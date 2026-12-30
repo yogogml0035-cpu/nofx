@@ -322,9 +322,11 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			item["first_seen_source"] = "runtime"
 		}
 		protection := positionProtectionSnapshot{
-			Status:       types.ProtectionStatusNotCaptured,
-			StaleAfterMs: types.DefaultProtectionStaleAfterMs,
-			Reason:       "protection not captured yet (runtime cycle has not read this position)",
+			Status:           types.ProtectionStatusNotCaptured,
+			StaleAfterMs:     types.DefaultProtectionStaleAfterMs,
+			Reason:           "protection not captured yet (runtime cycle has not read this position)",
+			PositionQuantity: quantity,
+			Issues:           []types.ProtectionIssue{{Code: "not_captured", Params: map[string]string{}}},
 		}
 		if snapshot, ok := at.positionProtectionSnapshot(posKey); ok {
 			protection = snapshot
@@ -334,7 +336,21 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			if protection.StaleAfterMs <= 0 {
 				protection.StaleAfterMs = types.DefaultProtectionStaleAfterMs
 			}
+			if protection.PositionQuantity <= 0 {
+				protection.PositionQuantity = quantity
+			}
+			if protection.Issues == nil {
+				protection.Issues = []types.ProtectionIssue{}
+			}
 		}
+		item["position_quantity"] = protection.PositionQuantity
+		item["stop_loss_covered_quantity"] = protection.StopLossCoveredQuantity
+		item["take_profit_covered_quantity"] = protection.TakeProfitCoveredQuantity
+		item["observed_stop_loss_price"] = protection.ObservedStopLossPrice
+		item["observed_take_profit_price"] = protection.ObservedTakeProfitPrice
+		item["observed_stop_loss_quantity"] = protection.ObservedStopLossQuantity
+		item["observed_take_profit_quantity"] = protection.ObservedTakeProfitQuantity
+		item["issues"] = protection.Issues
 		item["stop_loss"] = protection.StopLoss
 		item["take_profit"] = protection.TakeProfit
 		item["stop_order_id"] = protection.StopLossOrderID

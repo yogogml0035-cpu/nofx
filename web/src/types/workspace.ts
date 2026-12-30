@@ -1,4 +1,7 @@
 import type {
+  KeeperState,
+  ProtectionCoverageFields,
+  ProtectionIssue,
   ProtectionMonitorHealth,
   ProtectionStatus,
   TraderDesiredState,
@@ -83,9 +86,20 @@ export interface WorkspaceTraderSummary {
   protection_alert_message?: string
   open_blocked: boolean
   open_block_reason?: string
+  instance_generation?: number
+  keeper_state?: KeeperState
+  keeper_checked_at_ms?: number
+  check_interval?: number
+  keeper_reason?: string
+  position_snapshot_known: boolean
+  pending_intents: number
+  pending_stop_ops: number
+  active_protection_replacements: number
+  quiet_stopped: boolean
+  alert_reasons: ProtectionIssue[]
 }
 
-export interface WorkspacePositionSummary {
+export interface WorkspacePositionSummary extends ProtectionCoverageFields {
   lifecycle_id?: string
   account_key?: string
   trader_id: string

@@ -133,7 +133,7 @@ func TestToolGetWorkspaceSummaryZeroRESTAndUserIsolation(t *testing.T) {
 	assert.Equal(t, int32(0), restCalls.Load())
 	assert.Equal(t, 1, summary.RunningCount)
 	assert.Equal(t, 1, summary.TotalPositions)
-	assert.Equal(t, 1, summary.AlertCount)
+	assert.Equal(t, 2, summary.AlertCount, "P1/AC-02: trader-a2 is stopped with an unverified position snapshot and surfaces a visible warning")
 	assert.InDelta(t, 1250.0, summary.TotalEquity, 1e-9)
 	require.Len(t, summary.Traders, 2)
 	assert.Equal(t, "trader-a1", summary.Traders[0].TraderID)

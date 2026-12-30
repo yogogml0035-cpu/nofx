@@ -150,11 +150,12 @@ func isTriggerOnValidMarketSide(side string, kind ProtectiveKind, triggerPrice, 
 func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, posQty float64, spec *ContractSpec) types.PositionProtection {
 	protection := types.PositionProtection{
 		PositionQuantity: posQty,
+		Issues:           []types.ProtectionIssue{},
 	}
 	var slDist, tpDist float64
 	var slFullClose, tpFullClose bool
 	var slWrongSide, tpWrongSide bool
-	var unreadableQty bool
+	var slUnreadableQty, tpUnreadableQty bool
 	var reasons []string
 
 	for _, view := range views {
@@ -171,10 +172,23 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 		}
 		fullClose := triggerCoversFullPosition(view)
 		var coveredQty float64
-		if !fullClose && posQty > 0 && spec != nil {
+		if !fullClose && posQty > 0 {
+			if spec == nil {
+				if view.Kind == ProtectiveStopLoss {
+					slUnreadableQty = true
+				} else {
+					tpUnreadableQty = true
+				}
+				reasons = append(reasons, fmt.Sprintf("unreadable %s trigger order %s quantity: contract spec unavailable", protectiveKindLabel(view.Kind), view.OrderID()))
+				continue
+			}
 			qty, err := triggerOrderQuantity(view, spec)
 			if err != nil {
-				unreadableQty = true
+				if view.Kind == ProtectiveStopLoss {
+					slUnreadableQty = true
+				} else {
+					tpUnreadableQty = true
+				}
 				reasons = append(reasons, fmt.Sprintf("unreadable %s trigger order %s quantity: %v", protectiveKindLabel(view.Kind), view.OrderID(), err))
 				continue
 			}
@@ -191,6 +205,7 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 			}
 			if protection.StopLoss == 0 || distance < slDist {
 				protection.StopLoss, slDist = view.TriggerPrice, distance
+				protection.ObservedStopLossPrice = view.TriggerPrice
 				protection.StopLossOrderID = view.OrderID()
 				protection.StopLossOrderStatus = view.Status
 			}
@@ -203,6 +218,7 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 			}
 			if protection.TakeProfit == 0 || distance < tpDist {
 				protection.TakeProfit, tpDist = view.TriggerPrice, distance
+				protection.ObservedTakeProfitPrice = view.TriggerPrice
 				protection.TakeProfitOrderID = view.OrderID()
 				protection.TakeProfitOrderStatus = view.Status
 			}
@@ -233,6 +249,36 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 		protection.TakeProfitOrderID = ""
 		protection.TakeProfitOrderStatus = ""
 	}
+	protection.ObservedStopLossQuantity = protection.StopLossCoveredQuantity
+	protection.ObservedTakeProfitQuantity = protection.TakeProfitCoveredQuantity
+	if posQty > 0 {
+		for _, sideSpec := range []struct {
+			hasFull    bool
+			covered    float64
+			wrongSide  bool
+			unreadable bool
+			kindParam  string
+		}{
+			{hasSL, protection.StopLossCoveredQuantity, slWrongSide, slUnreadableQty, "stop_loss"},
+			{hasTP, protection.TakeProfitCoveredQuantity, tpWrongSide, tpUnreadableQty, "take_profit"},
+		} {
+			if sideSpec.hasFull {
+				continue
+			}
+			code := "missing"
+			switch {
+			case sideSpec.unreadable:
+				code = "unreadable_quantity"
+			case sideSpec.covered > 0 && sideSpec.covered < posQty*qtyTolerance:
+				code = "coverage_short"
+			case sideSpec.wrongSide:
+				code = "wrong_side"
+			}
+			protection.Issues = append(protection.Issues, types.ProtectionIssue{
+				Code: code, Params: map[string]string{"kind": sideSpec.kindParam},
+			})
+		}
+	}
 
 	if !hasSL && slWrongSide {
 		reasons = append(reasons, "stop-loss trigger price is on the wrong side of market price")
@@ -241,6 +287,7 @@ func evaluateEffectiveProtection(views []TriggerOrderView, side string, market, 
 		reasons = append(reasons, "take-profit trigger price is on the wrong side of market price")
 	}
 
+	unreadableQty := slUnreadableQty || tpUnreadableQty
 	if unreadableQty && (!hasSL || !hasTP) {
 		protection.Status = types.ProtectionStatusUnreadable
 		protection.CoverageValid = false

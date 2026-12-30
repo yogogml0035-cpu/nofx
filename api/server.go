@@ -596,51 +596,47 @@ func isPrivateIP(ip net.IP) bool {
 	return false
 }
 
-// getTraderFromQuery resolves a trader from the ?trader_id= query parameter,
-// strictly scoped to the authenticated caller.
-//
-// Ownership is always enforced against the caller's own trader list in the
-// store. We deliberately never fall back to the global in-memory trader map
-// (TraderManager holds every account's traders): returning an entry from it for
-// a trader the caller does not own is a cross-tenant data leak (IDOR) — a
-// freshly-registered user with no traders of their own could otherwise pass any
-// other account's trader_id and read its balance, positions and AI decisions.
+// getTraderFromQuery requires a single full ?trader_id= owned by the caller.
+// Names, prefixes, empty values, legacy ?trader= parameters and missing values
+// are rejected; there is never a fallback to another trader.
 func (s *Server) getTraderFromQuery(c *gin.Context) (*manager.TraderManager, string, error) {
 	userID := c.GetString("user_id")
-	traderID := c.Query("trader_id")
+	if strings.TrimSpace(userID) == "" {
+		return nil, "", fmt.Errorf("authenticated user is required")
+	}
+	if _, legacy := c.GetQuery("trader"); legacy {
+		return nil, "", fmt.Errorf("legacy trader query parameter is not supported")
+	}
+	vals, ok := c.GetQueryArray("trader_id")
+	if !ok || len(vals) != 1 {
+		return nil, "", fmt.Errorf("exactly one trader_id query parameter is required")
+	}
+	traderID := vals[0]
+	if traderID == "" || traderID != strings.TrimSpace(traderID) {
+		return nil, "", fmt.Errorf("trader_id must be a non-empty full trader ID")
+	}
 
-	// Resolve strictly from the caller's own trader list first so ownership is
-	// always enforced without scanning AI models/exchanges or taking the manager
-	// write lock on hot read paths when the trader is already loaded in memory.
 	userTraders, err := s.store.Trader().List(userID)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to load traders for this account: %w", err)
 	}
-	if len(userTraders) == 0 {
-		return nil, "", fmt.Errorf("No available traders")
-	}
-
-	resolvedID := ""
-	if traderID == "" {
-		resolvedID = userTraders[0].ID
-	} else {
-		for _, t := range userTraders {
-			if t.ID == traderID {
-				resolvedID = traderID
-				break
-			}
+	owned := false
+	for _, t := range userTraders {
+		if t != nil && t.ID == traderID {
+			owned = true
+			break
 		}
 	}
-	if resolvedID == "" {
+	if !owned {
 		return nil, "", fmt.Errorf("trader not found for this account")
 	}
 
-	if _, err := s.traderManager.GetTrader(resolvedID); err != nil {
+	if _, err := s.traderManager.GetTrader(traderID); err != nil {
 		if loadErr := s.traderManager.LoadUserTradersFromStore(s.store, userID); loadErr != nil {
 			logger.Infof("⚠️ Failed to load traders for user %s: %v", userID, loadErr)
 		}
 	}
-	return s.traderManager, resolvedID, nil
+	return s.traderManager, traderID, nil
 }
 
 // authMiddleware JWT authentication middleware
