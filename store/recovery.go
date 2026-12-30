@@ -292,18 +292,24 @@ func (s *RecoveryStore) UpsertOpenConflict(conflict *RecoveryConflict) (*Recover
 	if conflict == nil || strings.TrimSpace(conflict.AccountKey) == "" || strings.TrimSpace(conflict.ConflictKind) == "" {
 		return nil, errors.New("recovery conflict requires account_key and conflict_kind")
 	}
+	userID := strings.TrimSpace(conflict.UserID)
+	accountKey := strings.TrimSpace(conflict.AccountKey)
+	conflictKind := strings.TrimSpace(conflict.ConflictKind)
 	now := time.Now().UTC().UnixMilli()
 	candidates := sortedUniqueStrings(conflict.CandidateTraderIDs)
 	var out RecoveryConflict
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var existing RecoveryConflict
-		err := tx.Where("account_key = ? AND conflict_kind = ? AND status = ?",
-			conflict.AccountKey, conflict.ConflictKind, RecoveryConflictOpen).First(&existing).Error
+		err := tx.Where("user_id = ? AND account_key = ? AND conflict_kind = ? AND status = ?",
+			userID, accountKey, conflictKind, RecoveryConflictOpen).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			row := *conflict
 			if row.ID == "" {
 				row.ID = "rc-" + uuid.NewString()
 			}
+			row.UserID = userID
+			row.AccountKey = accountKey
+			row.ConflictKind = conflictKind
 			row.Status = RecoveryConflictOpen
 			row.CandidateTraderIDs = candidates
 			row.CandidateTraderIDsJSON = marshalStringSlice(candidates)
@@ -568,7 +574,7 @@ func runRecoveryStateMigration(tx *gorm.DB) (int64, error) {
 func ensureOpenConflictTx(tx *gorm.DB, accountKey, userID, kind, reason, impact string, candidates []string, now int64) (bool, error) {
 	incoming := sortedUniqueStrings(candidates)
 	var existing RecoveryConflict
-	err := tx.Where("account_key = ? AND conflict_kind = ? AND status = ?", accountKey, kind, RecoveryConflictOpen).
+	err := tx.Where("user_id = ? AND account_key = ? AND conflict_kind = ? AND status = ?", userID, accountKey, kind, RecoveryConflictOpen).
 		First(&existing).Error
 	if err == nil {
 		merged := sortedUniqueStrings(append(append([]string(nil), existing.CandidateTraderIDs...), incoming...))

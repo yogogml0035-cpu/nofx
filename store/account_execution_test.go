@@ -266,3 +266,61 @@ func TestExchangeAccountKeyRoundTrip(t *testing.T) {
 	assert.Empty(t, cleared.AccountKey)
 	assert.Error(t, st.Exchange().SetAccountKey("someone-else", "exchange-primary", "x", verified), "another user cannot rebind the identity")
 }
+
+func TestGrantAndStopTxInvalidatePreparedIntents(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "m7-intent.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	key := DeriveAccountKey("gate", "live", "m7-acct")
+	now := time.Now().UTC()
+
+	// Seed a trader row so StopTx can run.
+	require.NoError(t, st.Trader().Create(&Trader{
+		ID: "trader-m7-a", UserID: "user-m7", Name: "A", ExchangeID: "ex-m7",
+		DesiredState: TraderDesiredRunning, RuntimeStatus: TraderRuntimeRunning, RunID: 1,
+	}))
+	grant1, err := st.AccountExecution().Grant(key, "user-m7", "trader-m7-a", false, now, 0)
+	require.NoError(t, err)
+
+	prep := func(actionID, traderID string, epoch int64, mode string) *ExecutionIntent {
+		intent, _, pErr := st.ExecutionIntent().Prepare(&ExecutionIntent{
+			AccountKey: key, ActionID: actionID, Cause: IntentCauseAutoDecision,
+			UserID: "user-m7", TraderID: traderID, Epoch: epoch,
+			Symbol: "BTCUSDT", Side: "LONG", Action: "open_long",
+			AuthorizationMode: mode, RequestedQuantity: 0.1, RiskBounded: true,
+		})
+		require.NoError(t, pErr)
+		return intent
+	}
+
+	auto1 := prep("act-stop-tx", "trader-m7-a", grant1.Epoch, IntentAuthAutonomous)
+	op := &StopOperation{ID: "op-m7-stop", UserID: "user-m7", TraderID: "trader-m7-a", AccountKey: key, RunID: 1, Status: StopOperationPending}
+	_, _, err = st.StopOperation().GetOrCreate(op)
+	require.NoError(t, err)
+	outcome, err := st.Trader().StopTx("user-m7", "trader-m7-a", 1, TraderStopReasonManual, op)
+	require.NoError(t, err)
+	assert.True(t, outcome.AuthorityRevoked)
+	got1, err := st.ExecutionIntent().Get(auto1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, IntentStageCancelled, got1.Stage, "StopTx must invalidate prepared intents")
+
+	// Re-grant same trader (fast-path UPDATE) invalidates old-epoch prepared autonomous intent.
+	grant2, err := st.AccountExecution().Grant(key, "user-m7", "trader-m7-a", false, now, 0)
+	require.NoError(t, err)
+	auto2 := prep("act-regrant", "trader-m7-a", grant2.Epoch, IntentAuthAutonomous)
+	grant3, err := st.AccountExecution().Grant(key, "user-m7", "trader-m7-a", false, now, 0)
+	require.NoError(t, err)
+	assert.Greater(t, grant3.Epoch, grant2.Epoch)
+	got2, err := st.ExecutionIntent().Get(auto2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, IntentStageCancelled, got2.Stage, "Grant re-grant must invalidate old-epoch prepared autonomous intents")
+
+	// Takeover by another trader (default branch) invalidates old-epoch prepared autonomous intent.
+	auto3 := prep("act-takeover", "trader-m7-a", grant3.Epoch, IntentAuthAutonomous)
+	grant4, err := st.AccountExecution().Grant(key, "user-m7", "trader-m7-b", true, now, 0)
+	require.NoError(t, err)
+	assert.Greater(t, grant4.Epoch, grant3.Epoch)
+	got3, err := st.ExecutionIntent().Get(auto3.ID)
+	require.NoError(t, err)
+	assert.Equal(t, IntentStageCancelled, got3.Stage, "Grant takeover must invalidate old-epoch prepared autonomous intents")
+}

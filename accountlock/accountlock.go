@@ -103,16 +103,20 @@ func AcquireExclusive(dir, accountKey string) (*Lock, bool, error) {
 // Release drops this process's hold. The production authority never calls it
 // before the process exits; it exists for tests and for a future handover.
 func (l *Lock) Release() error {
-	if l == nil || l.file == nil {
+	if l == nil {
 		return nil
 	}
 	registry.Lock()
+	if l.file == nil {
+		registry.Unlock()
+		return nil
+	}
 	if registry.held[l.Path] == l {
 		delete(registry.held, l.Path)
 	}
-	registry.Unlock()
-	_ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
-	err := l.file.Close()
+	file := l.file
 	l.file = nil
-	return err
+	registry.Unlock()
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	return file.Close()
 }
