@@ -88,7 +88,11 @@ func NewAssistantTaskRunner(svc *Service, store *Store, interval time.Duration) 
 			if choice == "" && len(input.Tools) > 0 {
 				choice = "auto"
 			}
-			return TaskRunConfig{Messages: input.Messages, Tools: input.Tools, ToolChoice: choice}, nil
+			return TaskRunConfig{
+				Messages: input.Messages, Tools: input.Tools, ToolChoice: choice, Lang: input.Lang,
+				// Telegram keeps its maxIterations=10 total model-call hard cap.
+				DisableBudgetWrapUp: input.Channel == "telegram",
+			}, nil
 		},
 	}
 }

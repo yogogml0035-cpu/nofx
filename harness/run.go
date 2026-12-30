@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"nofx/mcp"
@@ -21,6 +23,11 @@ type TaskRunConfig struct {
 	Messages   []mcp.Message
 	Tools      []mcp.Tool
 	ToolChoice string
+	Lang       string
+	// DisableBudgetWrapUp keeps a channel's strict budget-exhaustion failure
+	// contract (Telegram caps total model calls at maxIterations=10 and must not
+	// make an extra wrap-up model call).
+	DisableBudgetWrapUp bool
 }
 
 // RunTask drives one accepted task to exactly one terminal state and appends
@@ -111,6 +118,10 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			if ferr != nil || settled {
 				return ferr
 			}
+			var budgetErr *BudgetError
+			if reloaded.Role == RoleAssistant && !cfg.DisableBudgetWrapUp && errors.As(err, &budgetErr) && budgetErr.Reason != "wall_timeout" {
+				return s.runAssistantWrapUp(ctx, taskID, attempt, stepNo, messages, cfg, false)
+			}
 			state, reason := terminalForStepError(err)
 			if errors.Is(err, ErrActionNotExecutable) {
 				state, reason = fencedTerminal(ctx, s, reloaded)
@@ -181,7 +192,7 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			Role: "assistant", Content: resp.Content, ReasoningContent: resp.ReasoningContent,
 			RawThinkingBlocks: resp.RawThinkingBlocks, ToolCalls: resp.ToolCalls,
 		})
-		for _, call := range resp.ToolCalls {
+		for idx, call := range resp.ToolCalls {
 			var toolResult ToolResult
 			fromCache := false
 			cacheKey := CanonicalToolKey(call.Function.Name, call.Function.Arguments)
@@ -206,6 +217,21 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 					}
 					if settled {
 						return nil
+					}
+					if task.Role == RoleAssistant && !cfg.DisableBudgetWrapUp && errors.Is(err, ErrBudgetExhausted) {
+						// Budget check runs before any tool grant, so calls[idx:] were
+						// not executed and have no tool message yet; calls[:idx] already
+						// have theirs. Append placeholder messages only to the model
+						// context (never fake durable tool_result events).
+						updated := make([]mcp.Message, len(messages), len(messages)+len(resp.ToolCalls)-idx)
+						copy(updated, messages)
+						for _, skipped := range resp.ToolCalls[idx:] {
+							updated = append(updated, mcp.Message{
+								Role: "tool", ToolCallID: skipped.ID,
+								Content: `{"ok":false,"skipped":true,"error":"tool budget exhausted; tool not executed"}`,
+							})
+						}
+						return s.runAssistantWrapUp(ctx, taskID, attempt, stepNo, updated, cfg, true)
 					}
 					state, reason := terminalForToolError(err)
 					if errors.Is(err, ErrActionNotExecutable) {
@@ -234,6 +260,175 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			}
 		}
 	}
+}
+
+func (s *Service) assistantCanWrapUp(task Task, now time.Time) bool {
+	if task.Role != RoleAssistant {
+		return false
+	}
+	now = now.UTC()
+	if !task.Deadline.After(now) {
+		return false
+	}
+	if task.Budget.WallTimeout > 0 && !now.Before(task.CreatedAt.Add(task.Budget.WallTimeout)) {
+		return false
+	}
+	return true
+}
+
+func assistantWrapUpPrompt(lang string) string {
+	if lang == "en" {
+		return "The tool or budget limit for this turn has been reached and unexecuted tools took no effect. Do not call any more tools. Using only the tool results and real proposal states above, write a concise, complete final answer to the user now: what happened, why, and the suggested next step. Do not claim unverified success."
+	}
+	return "本轮工具或预算已达上限，未执行的工具调用均未生效，现在必须停止调用任何工具。请基于以上已经获得的全部工具结果和本会话确认卡真实状态，直接给用户一段简洁完整的中文总结：发生了什么、原因是什么、建议的下一步。不要输出未经证据支持的成功结论。"
+}
+
+func assistantWrapUpFallbackText(lang string, toolsUsed int) string {
+	if lang == "en" {
+		return fmt.Sprintf("Completed %d backend tool call(s) and stopped at the turn budget limit (unexecuted tool calls took no effect). Automatic final summarization was unavailable just now; please review the tool evidence above or ask a narrower follow-up. Confirmation cards show their own persisted status.", toolsUsed)
+	}
+	return fmt.Sprintf("已执行 %d 次后端工具调用并到达本轮预算上限（未执行的后续工具调用均未生效）。自动整理最终结论时模型服务暂不可用，请查看上方已完成的取证结果，或把问题缩小后继续追问；确认卡与操作结果以页面真实状态为准。", toolsUsed)
+}
+
+func (s *Service) runAssistantWrapUp(ctx context.Context, taskID string, attempt, baseStepNo int, messages []mcp.Message, cfg TaskRunConfig, modelStepCompleted bool) error {
+	lang := cfg.Lang
+	if lang != "en" {
+		lang = "zh"
+	}
+	wrapStepNo := baseStepNo
+	if modelStepCompleted {
+		wrapStepNo = baseStepNo + 1
+	}
+
+	commitFallback := func() error {
+		latest, settled, ferr := s.settleAfterStep(ctx, taskID)
+		if ferr != nil || settled {
+			return ferr
+		}
+		text := assistantWrapUpFallbackText(lang, latest.ToolsUsed)
+		before := []Event{{
+			TaskID: taskID, Attempt: attempt, Type: "delta",
+			Payload: mustJSON(map[string]any{"text": text}),
+		}}
+		return s.finishRunResult(ctx, latest, TaskCompleted, "", text, before)
+	}
+
+	// 1. Pre-flight fence and wall-time checks before spending any model call.
+	latest, settled, ferr := s.settleAfterStep(ctx, taskID)
+	if ferr != nil || settled {
+		return ferr
+	}
+
+	wrapMessages := append(append([]mcp.Message(nil), messages...), mcp.NewSystemMessage(assistantWrapUpPrompt(lang)))
+	wrapReq := &mcp.Request{Messages: wrapMessages, Tools: nil, ToolChoice: ""}
+	wantDigest := hashRequest(wrapReq)
+
+	existing, getErr := s.store.GetStep(context.WithoutCancel(ctx), taskID, attempt, wrapStepNo)
+	stepMissing := errors.Is(getErr, ErrStepNotFound)
+	if getErr != nil && !stepMissing {
+		return getErr
+	}
+	if !stepMissing {
+		if existing.State == StepCompleted && existing.Result != nil && existing.RequestDigest == wantDigest {
+			// Proven exact wrap-up request already completed: reuse it at zero
+			// upstream cost (fences re-checked in commitAssistantWrapUpResponse).
+			return s.commitAssistantWrapUpResponse(ctx, taskID, attempt, existing.Result, lang)
+		}
+		if existing.State == StepFailed && existing.NotAccepted && existing.RequestDigest == wantDigest {
+			// Proven never accepted by upstream: safe to deliver local fallback.
+			return commitFallback()
+		}
+		// StepDispatching/Unknown/Retrying or unproven failed/digest mismatch:
+		// upstream acceptance is unknown; never disguise as completed.
+		latest, settled, ferr := s.settleAfterStep(ctx, taskID)
+		if ferr != nil || settled {
+			return ferr
+		}
+		return s.finishRun(ctx, latest, TaskInterrupted, "acceptance_unknown", nil)
+	}
+
+	if !s.assistantCanWrapUp(latest, s.now().UTC()) {
+		return s.finishRun(ctx, latest, TaskFailed, "budget_exhausted:wall_timeout", nil)
+	}
+	if modelStepCompleted {
+		if err := s.appendRunEvent(ctx, taskID, attempt, EventStepStarted, map[string]any{
+			"step_no": wrapStepNo, "kind": string(StepNonStream),
+		}); err != nil {
+			return err
+		}
+	}
+
+	now := s.now().UTC()
+	endAt := latest.Deadline
+	if latest.Budget.WallTimeout > 0 {
+		if wallEnd := latest.CreatedAt.Add(latest.Budget.WallTimeout); wallEnd.Before(endAt) {
+			endAt = wallEnd
+		}
+	}
+	timeout := 60 * time.Second
+	if until := endAt.Sub(now); until < timeout {
+		timeout = until
+	}
+	if timeout <= 0 {
+		return s.finishRun(ctx, latest, TaskFailed, "budget_exhausted:wall_timeout", nil)
+	}
+
+	wrapCtx, cancel := context.WithTimeout(ctx, timeout)
+	wrapReq.Ctx = wrapCtx
+	result, runErr := s.RunStep(wrapCtx, StepRequest{
+		TaskID: taskID, Attempt: attempt, StepNo: wrapStepNo, Kind: StepNonStream,
+		skipModelBudget: true,
+		Request:         wrapReq,
+	})
+	cancel()
+
+	// 2. Fences outrank every local verdict, including safety errors below.
+	latest, settled, ferr = s.settleAfterStep(ctx, taskID)
+	if ferr != nil || settled {
+		return ferr
+	}
+
+	if runErr != nil {
+		var credErr *CredentialDetectedError
+		switch {
+		case errors.As(runErr, &credErr):
+			return s.finishRun(ctx, latest, TaskFailed, "credential_detected", nil)
+		case errors.Is(runErr, ErrAcceptanceUnknown):
+			return s.finishRun(ctx, latest, TaskInterrupted, "acceptance_unknown", nil)
+		case errors.Is(runErr, ErrActionNotExecutable):
+			state, reason := fencedTerminal(ctx, s, latest)
+			return s.finishRun(ctx, latest, state, reason, nil)
+		default:
+			return commitFallback()
+		}
+	}
+
+	resp := result.Response
+	if !result.Replay && resp != nil {
+		if err := s.emitUsage(ctx, taskID, attempt, resp); err != nil {
+			return err
+		}
+	}
+	return s.commitAssistantWrapUpResponse(ctx, taskID, attempt, resp, lang)
+}
+
+func (s *Service) commitAssistantWrapUpResponse(ctx context.Context, taskID string, attempt int, resp *mcp.LLMResponse, lang string) error {
+	latest, settled, ferr := s.settleAfterStep(ctx, taskID)
+	if ferr != nil || settled {
+		return ferr
+	}
+	content := ""
+	if resp != nil && !truncatedResponse(resp) && strings.TrimSpace(resp.Content) != "" && len(resp.ToolCalls) == 0 {
+		content = resp.Content
+	}
+	if content == "" {
+		content = assistantWrapUpFallbackText(lang, latest.ToolsUsed)
+	}
+	before := []Event{{
+		TaskID: taskID, Attempt: attempt, Type: "delta",
+		Payload: mustJSON(map[string]any{"text": content}),
+	}}
+	return s.finishRunResult(ctx, latest, TaskCompleted, "", content, before)
 }
 
 // finishRun commits exactly one terminal state. A completed task releases its

@@ -116,6 +116,7 @@ type ActionProposal struct {
 	Risk              string                   `json:"risk"`
 	DataReliability   string                   `json:"data_reliability,omitempty"`
 	ParameterDigest   string                   `json:"parameter_digest,omitempty"`
+	ErrorMessage      string                   `json:"error_message,omitempty"`
 }
 
 type ProposalExecutionResult struct {
@@ -366,6 +367,48 @@ func (s *actionProposalStore) ListPendingForUser(ctx context.Context, storeUserI
 	return out
 }
 
+// listSessionProposals loads both pending and recent cards for one session
+// generation with a single ExpireDue and returns any DB/decode error to caller.
+// Callers that treat "missing" as "resolved" must never receive silent empty
+// lists caused by swallowed DB errors.
+func (s *actionProposalStore) listSessionProposals(ctx context.Context, storeUserID, channel string, generation int64) ([]ActionProposal, []ActionProposal, error) {
+	if s == nil || s.st == nil {
+		return nil, nil, fmt.Errorf("%w: store unavailable", ErrProposalValidation)
+	}
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	if _, err := s.st.ActionProposal().ExpireDue(ctx, s.now()); err != nil {
+		return nil, nil, err
+	}
+	wireRows := func(rows []store.ActionProposal) ([]ActionProposal, error) {
+		out := make([]ActionProposal, 0, len(rows))
+		for i := range rows {
+			card, err := wireProposalFromStore(&rows[i])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, card)
+		}
+		return out, nil
+	}
+	pendingRows, err := s.st.ActionProposal().ListPending(ctx, uid, channel, generation, 10)
+	if err != nil {
+		return nil, nil, err
+	}
+	pending, err := wireRows(pendingRows)
+	if err != nil {
+		return nil, nil, err
+	}
+	recentRows, err := s.st.ActionProposal().ListRecentByGeneration(ctx, uid, channel, generation, 20)
+	if err != nil {
+		return nil, nil, err
+	}
+	recent, err := wireRows(recentRows)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pending, recent, nil
+}
+
 // InvalidateSession marks pending cards from older generations superseded.
 // The generation fence in Confirm stays authoritative.
 func (s *actionProposalStore) InvalidateSession(ctx context.Context, storeUserID, channel string, keepGeneration int64) int64 {
@@ -447,7 +490,52 @@ func wireProposalFromStore(row *store.ActionProposal) (ActionProposal, error) {
 			return ActionProposal{}, fmt.Errorf("decode proposal options: %w", err)
 		}
 	}
+	if row.Status == store.ProposalStatusFailed {
+		card.ErrorMessage = proposalFailureDisplayText(row, row.Lang)
+	}
 	return card, nil
+}
+
+// proposalFailureDisplayText returns text safe for UI and model context. Only
+// errors explicitly marked error_user_safe are echoed verbatim; legacy or
+// internal errors are replaced with clean localized domain messages so raw
+// trader IDs, account-key hex paths and SQL strings never leak.
+func proposalFailureDisplayText(row *store.ActionProposal, lang string) string {
+	if strings.TrimSpace(lang) == "" && row != nil {
+		lang = row.Lang
+	}
+	effLang := normalizeProposalLang(lang)
+	var rawErr string
+	if row != nil {
+		if result, err := row.DecodeResult(); err == nil && result.Payload != nil {
+			rawErr, _ = result.Payload["error"].(string)
+			safeFlag, _ := result.Payload["error_user_safe"].(bool)
+			if safeFlag && strings.TrimSpace(rawErr) != "" {
+				return truncateRunes(strings.TrimSpace(rawErr), 240)
+			}
+		}
+	}
+	if strings.Contains(rawErr, "ACCOUNT_BUSY") || strings.Contains(rawErr, "account is busy") || strings.Contains(rawErr, "account_busy") {
+		if effLang == "en" {
+			return "This exchange account is currently occupied by another trader. Only one trader may run on the same account; stop the occupying trader before starting this one."
+		}
+		return "这个交易所账户当前已被其他交易员占用，同一账户同时只能运行一名交易员。请先停止占用方后再启动。"
+	}
+	if effLang == "en" {
+		return "Action execution failed and this operation did not take effect. Check the current state before trying again."
+	}
+	return "操作执行失败，本次操作未生效。请核对当前状态后再重试。"
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max])
 }
 
 func normalizeProposalLang(lang string) string {

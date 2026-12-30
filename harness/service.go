@@ -517,10 +517,20 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 	if !task.Deadline.After(now) {
 		return StepResult{}, ErrActionNotExecutable
 	}
-	if err := task.Budget.CheckModelStep(BudgetUsage{
-		Rounds: task.RoundsUsed, ToolCalls: task.ToolsUsed, Tokens: task.TokensUsed, StartedAt: task.CreatedAt,
-	}, now); err != nil {
-		return StepResult{}, err
+	// Replaying a proven completed step (identical request digest) spends zero
+	// new upstream budget, so budget exhaustion on later turns must not block
+	// durable replay before BeginStep.
+	replayOnly := false
+	if existingStep, getErr := s.store.GetStep(context.WithoutCancel(ctx), task.ID, task.Attempt, req.StepNo); getErr == nil &&
+		existingStep.State == StepCompleted && existingStep.RequestDigest == hashRequest(req.Request) {
+		replayOnly = true
+	}
+	if !req.skipModelBudget && !replayOnly {
+		if err := task.Budget.CheckModelStep(BudgetUsage{
+			Rounds: task.RoundsUsed, ToolCalls: task.ToolsUsed, Tokens: task.TokensUsed, StartedAt: task.CreatedAt,
+		}, now); err != nil {
+			return StepResult{}, err
+		}
 	}
 	outputBudget := task.Budget.MaxTotalTokens
 	if task.Budget.OutputBudget > 0 {
@@ -623,7 +633,7 @@ func (s *Service) RunStep(ctx context.Context, req StepRequest) (StepResult, err
 		}
 
 		classified := ClassifyCallError(callErr)
-		canRetry := classified != nil && !classified.Accepted && !classified.Unknown && step.Attempts < s.maxStepAttempts
+		canRetry := !req.skipModelBudget && classified != nil && !classified.Accepted && !classified.Unknown && step.Attempts < s.maxStepAttempts
 		if canRetry {
 			status, stopErr := s.retryForbidden(ctx, task)
 			if stopErr != nil {

@@ -365,6 +365,7 @@ export interface ActionProposal {
   risk?: string
   data_reliability?: string
   parameter_digest?: string
+  error_message?: string
 }
 
 export interface ProposalExecutionResult {

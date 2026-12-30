@@ -259,9 +259,24 @@ function upsertProposal(
       if (existing.proposal_id !== stamped.proposal_id) return existing
       upserted = true
       changed = true
+      const keepExistingResolution =
+        existing.status !== 'pending' && stamped.status === 'pending'
       return {
         ...existing,
         ...stamped,
+        ...(keepExistingResolution
+          ? {
+              status: existing.status,
+              resolutionMessage: existing.resolutionMessage,
+              resolutionWarnings: existing.resolutionWarnings,
+              errorMessage: existing.errorMessage,
+              errorCode: existing.errorCode,
+              operationId: existing.operationId,
+              stage: existing.stage,
+              resultPayload: existing.resultPayload,
+              alreadyProcessed: existing.alreadyProcessed,
+            }
+          : {}),
         ...(existing.boundTargetTraderId
           ? { boundTargetTraderId: existing.boundTargetTraderId }
           : {}),
@@ -300,12 +315,30 @@ function upsertProposal(
   ]
 }
 
-function restorePendingProposals(
+// reconcileSessionProposals aligns local cards with authoritative server state
+// for this session generation. Cards the server says are still pending remain
+// actionable; locally cached pending cards that the server reports in a
+// non-pending status get the server's status; locally pending cards absent from
+// a reconciling server payload become non-actionable without inventing a
+// specific terminal status.
+function reconcileSessionProposals(
   messages: AgentMessage[],
   pending: ActionProposal[],
+  recent: ActionProposal[] | undefined,
   clearedIds: Set<string>,
-  meta: { focusTraderId?: string; clearEpoch: number }
+  preexistingIds: Set<string>,
+  meta: { focusTraderId?: string; clearEpoch: number },
+  language: Language
 ): AgentMessage[] {
+  const supportsRecent = Array.isArray(recent)
+  const serverById = new Map<string, ActionProposal>()
+  for (const proposal of recent ?? []) {
+    serverById.set(proposal.proposal_id, proposal)
+  }
+  for (const proposal of pending) {
+    serverById.set(proposal.proposal_id, proposal)
+  }
+
   let next = messages
   for (const proposal of pending) {
     if (clearedIds.has(proposal.proposal_id)) continue
@@ -314,7 +347,85 @@ function restorePendingProposals(
       : undefined
     next = upsertProposal(next, proposal, taskHost?.id, meta)
   }
-  return next
+
+  return next.map((message) => {
+    if (!message.proposals?.length) return message
+    let changed = false
+    const proposals = message.proposals.map((p) => {
+      if (clearedIds.has(p.proposal_id)) return p
+      if (p.clearEpoch !== undefined && p.clearEpoch < meta.clearEpoch) {
+        return p
+      }
+      const sp = serverById.get(p.proposal_id)
+      if (!sp) {
+        if (
+          p.status === 'pending' &&
+          supportsRecent &&
+          preexistingIds.has(p.proposal_id)
+        ) {
+          changed = true
+          return {
+            ...p,
+            alreadyResolved: true,
+            resolutionMessage: t(
+              'workspace.proposalAlreadyResolvedError',
+              language
+            ),
+            errorMessage: undefined,
+            errorCode: undefined,
+          }
+        }
+        return p
+      }
+      if (
+        sp.status === 'pending' &&
+        (p.status !== 'pending' ||
+          Boolean(p.alreadyResolved) ||
+          Boolean(p.errorMessage) ||
+          Boolean(p.invalidated))
+      ) {
+        // Local card advanced while session fetch was in flight; the older
+        // server snapshot still showing pending must not downgrade it.
+        return p
+      }
+
+      const stamped = stampProposalMetadata(
+        sp,
+        meta.focusTraderId,
+        meta.clearEpoch
+      )
+      const merged: MessageActionProposal = {
+        ...p,
+        ...stamped,
+        status: sp.status,
+        ...(p.clearEpoch !== undefined ? { clearEpoch: p.clearEpoch } : {}),
+        ...(p.boundTargetTraderId
+          ? { boundTargetTraderId: p.boundTargetTraderId }
+          : {}),
+      }
+      if (sp.status === 'failed') {
+        merged.resolutionMessage =
+          sp.error_message ||
+          t('workspace.proposal.failedFallback', language)
+        merged.errorMessage = undefined
+        merged.errorCode = undefined
+        merged.alreadyResolved = false
+        merged.stale = false
+      } else if (sp.status === 'pending') {
+        merged.alreadyResolved = false
+        merged.errorMessage = undefined
+        merged.errorCode = undefined
+      } else {
+        merged.alreadyResolved = false
+        merged.errorMessage = undefined
+        merged.errorCode = undefined
+        merged.stale = sp.status === 'superseded' ? p.stale ?? true : false
+      }
+      changed = true
+      return merged
+    })
+    return changed ? { ...message, proposals } : message
+  })
 }
 
 function proposalHostMessageId(
@@ -1088,6 +1199,12 @@ export function useCopilotChat({
 
     if (!token || !effectiveUserId) return
     const hydrateUserId = effectiveUserId
+    // Snapshot cards that existed when the session request started: cards
+    // arriving over SSE while the request is in flight are absent from the
+    // response snapshot and must not be marked already-resolved by it.
+    const preexistingIds = new Set<string>(
+      loaded.messages.flatMap((m) => (m.proposals ?? []).map((p) => p.proposal_id))
+    )
     void api
       .getAgentSession({ token })
       .then((session) => {
@@ -1099,17 +1216,23 @@ export function useCopilotChat({
           session.session_version
         )
         const pendingProposals = session.pending_proposals
-        if (pendingProposals && pendingProposals.length > 0) {
+        if (
+          Array.isArray(pendingProposals) ||
+          Array.isArray(session.recent_proposals)
+        ) {
           patchGuarded(
             (prev) =>
-              restorePendingProposals(
+              reconcileSessionProposals(
                 prev,
-                pendingProposals,
+                pendingProposals ?? [],
+                session.recent_proposals,
                 clearedProposalIdsRef.current,
+                preexistingIds,
                 {
                   focusTraderId: focusTraderIdRef.current,
                   clearEpoch,
-                }
+                },
+                language
               ),
             hydrateUserId,
             epoch,
@@ -1187,6 +1310,7 @@ export function useCopilotChat({
     effectiveUserId,
     historyHydrated,
     isCurrentContext,
+    language,
     patchGuarded,
     resetForUser,
     setDraftText,
@@ -1705,18 +1829,33 @@ export function useCopilotChat({
                 alreadyProcessed: res.already_processed === true,
                 ...stopPatch.patch,
               }
-            : {
-                status: res.status || 'confirmed',
-                resolvedOption: res.option || option.key,
-                resolutionMessage: res.message,
-                resolutionWarnings: res.warnings,
-                operationId: res.operation_id,
-                stage: res.stage,
-                resultPayload: res.result,
-                alreadyProcessed: res.already_processed === true,
-                errorMessage: undefined,
-                errorCode: undefined,
-              }
+            : res.status === 'failed'
+              ? {
+                  status: 'failed',
+                  resolvedOption: res.option || option.key,
+                  resolutionMessage: res.message,
+                  operationId: res.operation_id,
+                  stage: res.stage,
+                  resultPayload: res.result,
+                  alreadyProcessed: res.already_processed === true,
+                  errorMessage: undefined,
+                  errorCode:
+                    typeof res.result?.error_code === 'string'
+                      ? res.result.error_code
+                      : undefined,
+                }
+              : {
+                  status: res.status || 'confirmed',
+                  resolvedOption: res.option || option.key,
+                  resolutionMessage: res.message,
+                  resolutionWarnings: res.warnings,
+                  operationId: res.operation_id,
+                  stage: res.stage,
+                  resultPayload: res.result,
+                  alreadyProcessed: res.already_processed === true,
+                  errorMessage: undefined,
+                  errorCode: undefined,
+                }
         )
         if (!isCurrentContext(actionUserId, epoch, clearEpoch)) return
         if (stopPatch?.needsPolling && stopPatch.traderId && res.operation_id) {
@@ -1793,6 +1932,32 @@ export function useCopilotChat({
                 clearEpoch
               )
             }
+            return
+          }
+          if (
+            err.proposal?.status === 'failed' ||
+            err.code === 'ACCOUNT_BUSY'
+          ) {
+            applyProposalPatch({
+              status: 'failed',
+              resolutionMessage: err.message,
+              errorMessage: undefined,
+              errorCode: err.code,
+              alreadyResolved: false,
+              stale: false,
+            })
+            void Promise.resolve(
+              onRefreshScopes([
+                'workspace_summary',
+                'traders',
+              'strategies',
+                'status',
+                'account',
+                'positions',
+              'decisions',
+              ])
+            ).catch(() => {})
+            window.dispatchEvent(new CustomEvent('agent-config-refresh'))
             return
           }
           if (err.status === 409 || err.code === 'PROPOSAL_ALREADY_RESOLVED') {

@@ -4,12 +4,27 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"nofx/kernel"
 	"nofx/store"
+	"nofx/trader"
 )
+
+// seedPromptBudgetAfterFirstCycle waits until cycle 1's RecordPromptBudget has
+// landed before seeding: startAgentTestTrader only waits for is_running, so an
+// in-flight first cycle can otherwise overwrite SeedPromptBudget between seed
+// and the shrink gate under parallel ./... load. Cycle 2 is ScanInterval (3m) away.
+func seedPromptBudgetAfterFirstCycle(t *testing.T, instance *trader.AutoTrader, inputTokens int, hash string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		observed, _ := instance.LastPromptObservation()
+		return observed > 0
+	}, 15*time.Second, 10*time.Millisecond, "first cycle prompt observation not recorded")
+	instance.SeedPromptBudget(inputTokens, 10_000, hash)
+}
 
 func setAgentTestStrategyShape(t *testing.T, st *store.Store, klineCount int) store.StrategyConfig {
 	t.Helper()
@@ -55,7 +70,7 @@ func TestAgentModelShrinkIgnoresStaleMemoryObservation(t *testing.T) {
 	startAgentTestTrader(t, a, st)
 	instance, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
-	instance.SeedPromptBudget(995_000, 10_000, agentStaleObservationHash(t, st, 1457))
+	seedPromptBudgetAfterFirstCycle(t, instance, 995_000, agentStaleObservationHash(t, st, 1457))
 
 	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":14000,"max_output_tokens":10000}`)
 	require.Contains(t, result, `"blocked":true`, result)
@@ -79,7 +94,7 @@ func TestAgentModelShrinkAllowsLegitShrinkWithStaleObservation(t *testing.T) {
 	startAgentTestTrader(t, a, st)
 	instance, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
-	instance.SeedPromptBudget(900_000, 10_000, agentStaleObservationHash(t, st, 1457))
+	seedPromptBudgetAfterFirstCycle(t, instance, 900_000, agentStaleObservationHash(t, st, 1457))
 
 	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":800000,"max_output_tokens":65536}`)
 	require.NotContains(t, result, `"blocked":true`, result)
@@ -99,7 +114,7 @@ func TestAgentModelShrinkUsesMatchingObservation(t *testing.T) {
 	startAgentTestTrader(t, a, st)
 	instance, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
-	instance.SeedPromptBudget(900_000, 10_000, agentValidObservationHash(t, st, &cfg))
+	seedPromptBudgetAfterFirstCycle(t, instance, 900_000, agentValidObservationHash(t, st, &cfg))
 
 	result := a.toolManageModelConfig("default", `{"action":"update","model_id":"model-1","context_window":800000,"max_output_tokens":65536}`)
 	require.Contains(t, result, `"blocked":true`, result)
