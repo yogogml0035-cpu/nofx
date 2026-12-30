@@ -282,6 +282,63 @@ func TestReasoningEffortErrorAllowlistAcrossProtocols(t *testing.T) {
 
 func protocolLetter(i int) string { return string(rune('a' + i)) }
 
+func TestReasoningEffortClassifierParamPriorityOverField(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "param max_tokens beats field reasoning_effort",
+			body: `{"error":{"type":"invalid_request_error","param":"max_tokens","field":"reasoning_effort","message":"max_tokens invalid"}}`,
+			want: codeModelRequestRejected,
+		},
+		{
+			name: "param max_tokens beats field thinking.budget_tokens",
+			body: `{"type":"error","error":{"type":"invalid_request_error","param":"max_tokens","field":"thinking.budget_tokens"}}`,
+			want: codeModelRequestRejected,
+		},
+		{
+			name: "param context_length beats field reasoning.effort",
+			body: `{"error":{"param":"context_length","field":"reasoning.effort"}}`,
+			want: codeModelRequestRejected,
+		},
+		{
+			name: "param reasoning_effort beats field max_tokens",
+			body: `{"error":{"type":"invalid_request_error","param":"reasoning_effort","field":"max_tokens","message":"effort rejected"}}`,
+			want: codeReasoningUnsupported,
+		},
+		{
+			name: "param reasoning_effort beats field context_length",
+			body: `{"error":{"param":"reasoning_effort","field":"context_length"}}`,
+			want: codeReasoningUnsupported,
+		},
+		{
+			name: "param reasoning.effort beats field max_tokens",
+			body: `{"type":"error","error":{"param":"reasoning.effort","field":"max_tokens"}}`,
+			want: codeReasoningUnsupported,
+		},
+		{
+			name: "top-level param max_tokens beats field reasoning_effort",
+			body: `{"param":"max_tokens","field":"reasoning_effort"}`,
+			want: codeModelRequestRejected,
+		},
+		{
+			name: "top-level param reasoning_effort beats field max_tokens",
+			body: `{"param":"reasoning_effort","field":"max_tokens"}`,
+			want: codeReasoningUnsupported,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			uerr := mcp.NewUpstreamErrorFromBody(http.StatusBadRequest, []byte(tc.body))
+			require.NotNil(t, uerr)
+			assert.Equal(t, http.StatusBadRequest, uerr.StatusCode)
+			assert.Equal(t, tc.want, uerr.Code, "non-empty param must win over conflicting field")
+		})
+	}
+}
+
 func TestStreamEmbeddedErrorsNeverLeakUpstreamText(t *testing.T) {
 	rawSecret := "RAW_SSE_ERROR_BODY_MARKER"
 	cases := []struct {

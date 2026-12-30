@@ -21,9 +21,9 @@ var (
 	backendLogBracketTag  = regexp.MustCompile(`\s*\[[^\[\]]*trader_id=[^\[\]]*\]`)
 	backendLogBareTagRe   = regexp.MustCompile(`\s*\b(?:trader_id|trader_name|user_id)=[^\s\]]+`)
 	spaceRunRe            = regexp.MustCompile(`[ \t]{2,}`)
-	apiUpstreamStatusRe   = regexp.MustCompile(`API (?:returned )?error \(status (\d+)\):\s*(\{.*\}|.*)$`)
-	upstreamBodyKVRe      = regexp.MustCompile(`(?i)(?:—\s*)?(?:response body|response_body|raw body|raw response|upstream response|body)\s*[:=]\s*[\{\[].*$`)
-	upstreamJSONRe        = regexp.MustCompile(`\{"(?:error|choices|output|type)"\s*:\s*.*$`)
+	apiUpstreamStatusRe   = regexp.MustCompile(`(?:API (?:returned )?error|API返回错误) \(status (\d+)\):\s*`)
+	rawBodyTailRe         = regexp.MustCompile(`(?i)(?:—\s*)?(?:response body|response_body|raw body|raw response|upstream response|body)\s*[:=]\s*(.*)$`)
+	legacyUpstreamTextRe  = regexp.MustCompile(`(?i)\b(Anthropic stream error|Responses API request failed|Responses API stream error|Responses API stream failed|Responses API error|gateway error|(?:OpenAI|Anthropic|Claude|DeepSeek|Gemini|Qwen|Kimi|Grok|MiniMax)(?:\s+(?:Chat Completions|Responses|Messages))?\s+API error)\s*[:：]\s*(.*)$`)
 	urlInLogRe            = regexp.MustCompile(`https?://[^\s\]"'<>]+`)
 	ipPortInLogRe         = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b`)
 	hostLogPathRe         = regexp.MustCompile(`(?:[^\s:"']*/)*data/nofx_[^\s:"']*\.log|(?:[^\s:"']*/)*nofx_\d{8}\.log`)
@@ -71,14 +71,133 @@ func backendLogLineOwnedBy(line, uid, traderID string) bool {
 		tagValuesMatchExactly(backendLogUserTagRe, line, uid, false)
 }
 
-func sanitizeBackendLogSummary(line string) string {
-	if m := apiUpstreamStatusRe.FindStringSubmatch(line); m != nil {
-		status, _ := strconv.Atoi(m[1])
-		code := mcp.NewUpstreamErrorFromBody(status, []byte(m[2])).Code
-		line = line[:strings.Index(line, m[0])] + "API returned error (status " + m[1] + "): " + code + " [upstream body stripped]"
+// jsonObjectSpanEnd returns the offset just past the outermost '}' matching
+// s[start] ('{'), skipping braces inside JSON strings; -1 if unclosed.
+func jsonObjectSpanEnd(s string, start int) int {
+	depth := 0
+	inStr := false
+	esc := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			switch {
+			case esc:
+				esc = false
+			case c == '\\':
+				esc = true
+			case c == '"':
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
 	}
-	line = upstreamBodyKVRe.ReplaceAllString(line, " [upstream response stripped]")
-	line = upstreamJSONRe.ReplaceAllString(line, "[upstream payload stripped]")
+	return -1
+}
+
+func isUpstreamBodyMap(m map[string]any) bool {
+	for _, k := range []string{"error", "message", "type", "code", "choices", "output"} {
+		if _, ok := m[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func stripStatusUpstreamErrors(line string) string {
+	var b strings.Builder
+	rest := line
+	for {
+		loc := apiUpstreamStatusRe.FindStringSubmatchIndex(rest)
+		if loc == nil {
+			b.WriteString(rest)
+			break
+		}
+		b.WriteString(rest[:loc[0]])
+		statusStr := rest[loc[2]:loc[3]]
+		status, err := strconv.Atoi(statusStr)
+		if err != nil {
+			b.WriteString(rest[loc[0]:loc[1]])
+			rest = rest[loc[1]:]
+			continue
+		}
+		label := "API returned error (status " + statusStr + "): "
+		bodyStart := loc[1]
+		if bodyStart < len(rest) && rest[bodyStart] == '{' {
+			if end := jsonObjectSpanEnd(rest, bodyStart); end > bodyStart {
+				span := rest[bodyStart:end]
+				var m map[string]any
+				if json.Unmarshal([]byte(span), &m) == nil && m != nil {
+					code := mcp.NewUpstreamErrorFromBody(status, []byte(span)).Code
+					b.WriteString(label + code + " [upstream response stripped]")
+					rest = rest[end:]
+					continue
+				}
+			}
+		}
+		// Non-JSON or truncated body after a status header: raw body runs to EOL.
+		code := mcp.NewUpstreamErrorFromBody(status, []byte(rest[bodyStart:])).Code
+		b.WriteString(label + code + " [upstream body stripped]")
+		break
+	}
+	return b.String()
+}
+
+func stripUpstreamJSONObjects(line string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(line) {
+		rel := strings.IndexByte(line[i:], '{')
+		if rel < 0 {
+			b.WriteString(line[i:])
+			break
+		}
+		start := i + rel
+		b.WriteString(line[i:start])
+		end := jsonObjectSpanEnd(line, start)
+		if end < 0 {
+			b.WriteString(line[start:])
+			break
+		}
+		span := line[start:end]
+		var m map[string]any
+		if err := json.Unmarshal([]byte(span), &m); err == nil && m != nil && isUpstreamBodyMap(m) {
+			b.WriteString("[upstream response stripped]")
+		} else {
+			b.WriteString(span)
+		}
+		i = end
+	}
+	return b.String()
+}
+
+func sanitizeBackendLogSummary(line string) string {
+	line = stripStatusUpstreamErrors(line)
+	line = stripUpstreamJSONObjects(line)
+	line = rawBodyTailRe.ReplaceAllStringFunc(line, func(m string) string {
+		idx := rawBodyTailRe.FindStringSubmatchIndex(m)
+		if strings.HasPrefix(strings.TrimSpace(m[idx[2]:idx[3]]), "[upstream ") {
+			return m
+		}
+		return strings.TrimRight(m[:idx[2]], " \t") + " [upstream response stripped]"
+	})
+	line = legacyUpstreamTextRe.ReplaceAllStringFunc(line, func(m string) string {
+		idx := legacyUpstreamTextRe.FindStringSubmatchIndex(m)
+		if strings.HasPrefix(strings.TrimSpace(m[idx[4]:idx[5]]), "[upstream ") {
+			return m
+		}
+		return m[idx[2]:idx[3]] + ": [upstream error stripped]"
+	})
 	line = internalFieldKVRe.ReplaceAllString(line, "")
 	line = urlInLogRe.ReplaceAllString(line, "[endpoint]")
 	line = ipPortInLogRe.ReplaceAllString(line, "[endpoint]")

@@ -171,9 +171,9 @@ func (a *Agent) buildRecentProposalsContext(task store.AgentTask, lang string) s
 	if len(lines) == 0 {
 		return ""
 	}
-	header := "【本会话确认卡真实状态（数据库记录）】以下是当前会话最近的确认卡及其真实持久化状态，按更新时间倒序列出。回答“刚才为什么报错/确认卡执行结果如何”时优先据此作答，不要盲刷日志。同一真实账户同时只能有一名自主运行者；若因账户占用失败，说明占用关系并建议先停止占用方或明确选择保留哪一个，不要自行停止其他交易员。"
+	header := "【本会话确认卡真实状态（数据库记录）】以下是当前会话最近的确认卡及其真实持久化状态，按更新时间倒序列出。confirmed 表示授权与执行结果状态，不等于已成交或当前运行；历史失败原因与账户占用只反映发生当时的状态，不代表当前状态。回答“刚才为什么报错/确认卡执行结果如何”时优先据此作答，不要盲刷日志，并按回答依据规则区分问原因与问办法。"
 	if en {
-		header = "[Recent action proposal results in this session (authoritative DB state)] Listed newest first. When the user asks why an earlier action errored or what happened to a confirmation card, answer from these facts first instead of guessing or repeatedly scanning logs. Only one autonomous trader may run per real exchange account; on account-busy failures explain who holds it and suggest stopping the occupant or choosing one explicitly — never stop other traders on your own."
+		header = "[Recent action proposal results in this session (authoritative DB state)] Listed newest first. confirmed reflects authorization and result state, not proof of a fill or current runtime; past failure reasons and account occupancy describe only the state at that time, not current occupancy. When the user asks why an earlier action errored or what happened to a confirmation card, answer from these facts first instead of guessing or repeatedly scanning logs, following the answer-boundary rules above for why versus how questions."
 	}
 	return header + "\n" + strings.Join(lines, "\n")
 }
