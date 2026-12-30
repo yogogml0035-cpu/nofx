@@ -257,8 +257,10 @@ func (at *AutoTrader) updateDailyPnL(realizedPnL float64) {
 	gs.mu.Unlock()
 }
 
-// emergencyExit closes all positions and cancels all orders
+// emergencyExit cancels own grid orders, closes only owned unrestricted
+// positions through ExecutionDispatcher, and pauses the grid.
 func (at *AutoTrader) emergencyExit(reason string) error {
+	at.ensureGridAccountKey()
 	gridConfig := at.config.StrategyConfig.GridConfig
 
 	logger.Errorf("[Grid] EMERGENCY EXIT: %s", reason)
@@ -268,23 +270,69 @@ func (at *AutoTrader) emergencyExit(reason string) error {
 		logger.Errorf("[Grid] Failed to cancel orders in emergency: %v", err)
 	}
 
-	// Close all positions
-	positions, err := at.trader.GetPositions()
-	if err == nil {
-		for _, pos := range positions {
-			if sym, ok := pos["symbol"].(string); ok && sym == gridConfig.Symbol {
-				if size, ok := pos["positionAmt"].(float64); ok && size != 0 {
-					if size > 0 {
-						at.trader.CloseLong(gridConfig.Symbol, size)
-					} else {
-						at.trader.CloseShort(gridConfig.Symbol, -size)
-					}
+	var closeErrs []error
+	targetKey := positionSymbolKey(gridConfig.Symbol)
+	normalizedSymbol := market.Normalize(gridConfig.Symbol)
+	nowMs := time.Now().UTC().UnixMilli()
+	if at.trader != nil {
+		positions, err := at.trader.GetPositions()
+		if err != nil {
+			logger.Errorf("[Grid] Failed to read positions in emergency: %v", err)
+			closeErrs = append(closeErrs, err)
+		} else {
+			for _, pos := range positions {
+				sym, _ := pos["symbol"].(string)
+				if positionSymbolKey(sym) != targetKey {
+					continue
+				}
+				size, ok := pos["positionAmt"].(float64)
+				if !ok || size == 0 {
+					continue
+				}
+				side := "long"
+				if rawSide, ok := pos["side"].(string); ok && strings.EqualFold(rawSide, "short") {
+					side = "short"
+				} else if size < 0 {
+					side = "short"
+				}
+				if at.store == nil || at.AccountKey() == "" {
+					logger.Warnf("[Grid] Skipping emergency close for %s %s: missing store or account key", gridConfig.Symbol, side)
+					continue
+				}
+				pm := at.store.PositionManagement()
+				lifecycle, lcErr := pm.OpenLifecycleByKey(at.AccountKey(), gridConfig.Symbol, side)
+				if lcErr != nil {
+					logger.Errorf("[Grid] Skipping emergency close for %s %s: lifecycle lookup failed: %v", gridConfig.Symbol, side, lcErr)
+					closeErrs = append(closeErrs, lcErr)
+					continue
+				}
+				managed, mErr := pm.ManagedLifecycle(at.id, normalizedSymbol, side)
+				if mErr != nil {
+					logger.Errorf("[Grid] Skipping emergency close for %s %s: managed lifecycle lookup failed: %v", gridConfig.Symbol, side, mErr)
+					closeErrs = append(closeErrs, mErr)
+					continue
+				}
+				if lifecycle == nil {
+					logger.Warnf("[Grid] Skipping emergency close for %s %s: unmanaged position", gridConfig.Symbol, side)
+					continue
+				}
+				if lifecycle.RestrictionActive(nowMs) || (managed != nil && managed.RestrictionActive(nowMs)) {
+					logger.Warnf("[Grid] Skipping emergency close for %s %s: position restriction active", gridConfig.Symbol, side)
+					continue
+				}
+				if lifecycle.ManagerTraderID != at.id && (managed == nil || managed.ID != lifecycle.ID) {
+					logger.Warnf("[Grid] Skipping emergency close for %s %s: owned by %q", gridConfig.Symbol, side, lifecycle.ManagerTraderID)
+					continue
+				}
+				if err := at.emergencyDrawdownClosePosition(gridConfig.Symbol, side); err != nil {
+					logger.Errorf("[Grid] Emergency close failed for %s %s: %v", gridConfig.Symbol, side, err)
+					closeErrs = append(closeErrs, err)
 				}
 			}
 		}
 	}
 
-	// Pause grid
+	// Pause grid even when a close is skipped or rejected.
 	if gs := at.loadGridState(); gs != nil {
 		gs.mu.Lock()
 		gs.IsPaused = true
@@ -293,7 +341,7 @@ func (at *AutoTrader) emergencyExit(reason string) error {
 		gs.mu.Unlock()
 	}
 
-	return nil
+	return errors.Join(closeErrs...)
 }
 
 // handleBreakout handles price breakout from grid range

@@ -888,13 +888,23 @@ func TestRunGridCycleBudgetIncludesCollectionWait(t *testing.T) {
 	at, st := newGridExecutionTestTrader(t, stub)
 	fake := newFakeGridHarnessSubmitter()
 	at.harnessClient = fake
+	release := make(chan struct{})
+	var builderReturned atomic.Bool
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
 	gridContextBuilder = func(at *AutoTrader) (*kernel.GridContext, error) {
-		time.Sleep(200 * time.Millisecond)
+		<-release
+		builderReturned.Store(true)
 		return &kernel.GridContext{Symbol: at.config.StrategyConfig.GridConfig.Symbol}, nil
 	}
-	start := time.Now()
 	require.NoError(t, at.RunGridCycle())
-	assert.Less(t, time.Since(start), 150*time.Millisecond, "collection is charged to the round deadline")
+	assert.False(t, builderReturned.Load(), "collection must time out at the round deadline instead of blocking until collection finishes")
+	close(release)
 	assert.Empty(t, fake.submits, "an expired collection must not reach the Harness")
 	records, err := st.Decision().GetLatestRecords(at.id, 1)
 	require.NoError(t, err)
@@ -903,6 +913,88 @@ func TestRunGridCycleBudgetIncludesCollectionWait(t *testing.T) {
 	assert.Contains(t, records[0].ErrorMessage, "wall_timeout")
 	require.NotNil(t, records[0].MarketReference)
 	assert.Equal(t, store.MarketRequestNotSent, records[0].MarketReference.RequestStatus)
+}
+
+func TestGridEmergencyExitRespectsLifecycleAndDispatchesIntent(t *testing.T) {
+	t.Run("skips_manual_only_position", func(t *testing.T) {
+		stub := newGridExecutionStub(t)
+		stub.positionSide = "long"
+		stub.positionQuantity = 10
+		stub.positionEntry = 100
+		at, st := newGridExecutionTestTrader(t, stub)
+		now := time.Now().UTC().UnixMilli()
+		lc, err := st.PositionManagement().ObservePosition(at.AccountKey(), "DOGEUSDT", "LONG", 10, 100, 100, now, store.LifecycleOriginManual, now, now)
+		require.NoError(t, err)
+		_, err = st.PositionManagement().SetRestrictionTx(st.GormDB(), lc.ID, store.LifecycleRestrictionManualOnly, 0, lc.Revision)
+		require.NoError(t, err)
+
+		require.NoError(t, at.emergencyExit("max drawdown exceeded: 15.00%"))
+		assert.True(t, at.loadGridState().RiskPaused)
+		assert.Empty(t, stub.closeCalls, "manual_only position must never be closed by grid emergencyExit")
+	})
+
+	t.Run("skips_unmanaged_position", func(t *testing.T) {
+		stub := newGridExecutionStub(t)
+		stub.positionSide = "long"
+		stub.positionQuantity = 10
+		stub.positionEntry = 100
+		at, _ := newGridExecutionTestTrader(t, stub)
+
+		require.NoError(t, at.emergencyExit("max drawdown exceeded: 15.00%"))
+		assert.True(t, at.loadGridState().RiskPaused)
+		assert.Empty(t, stub.closeCalls, "unmanaged position must never be blindly closed by symbol match")
+	})
+
+	t.Run("dispatches_owned_unrestricted_position_via_execution_intent", func(t *testing.T) {
+		stub := newGridExecutionStub(t)
+		stub.positionSide = "long"
+		stub.positionQuantity = 10
+		stub.positionEntry = 100
+		at, st := newGridExecutionTestTrader(t, stub)
+		now := time.Now().UTC().UnixMilli()
+		lc, err := st.PositionManagement().ObservePosition(at.AccountKey(), "DOGEUSDT", "LONG", 10, 100, 100, now, store.LifecycleOriginSelf, now, now)
+		require.NoError(t, err)
+		require.NoError(t, st.PositionManagement().OpenPeriod(&store.PositionManagementPeriod{
+			LifecycleID: lc.ID, AccountKey: at.AccountKey(), TraderID: at.id, UserID: at.userID,
+			StartedAt: now, Origin: store.PeriodStartTakeover, Authorization: "manage",
+			MarkPrice: 100, MarkTime: now, MarkQuantity: 10, MarkSource: store.ContributionMarkSourceExchangePositions,
+		}))
+
+		require.NoError(t, at.emergencyExit("max drawdown exceeded: 15.00%"))
+		assert.True(t, at.loadGridState().RiskPaused)
+		assert.Len(t, stub.closeCalls, 1)
+		var intents []store.ExecutionIntent
+		require.NoError(t, st.GormDB().Where("account_key = ? AND action = ?", at.AccountKey(), "drawdown_close_long").Find(&intents).Error)
+		require.Len(t, intents, 1, "grid emergencyExit must route through ExecutionDispatcher")
+		assert.Equal(t, lc.ID, intents[0].LifecycleID)
+		assert.Greater(t, intents[0].Epoch, int64(0))
+	})
+
+	t.Run("refuses_close_when_execution_grant_missing", func(t *testing.T) {
+		stub := newGridExecutionStub(t)
+		stub.positionSide = "long"
+		stub.positionQuantity = 10
+		stub.positionEntry = 100
+		at, st := newGridExecutionTestTrader(t, stub)
+		now := time.Now().UTC().UnixMilli()
+		lc, err := st.PositionManagement().ObservePosition(at.AccountKey(), "DOGEUSDT", "LONG", 10, 100, 100, now, store.LifecycleOriginSelf, now, now)
+		require.NoError(t, err)
+		require.NoError(t, st.PositionManagement().OpenPeriod(&store.PositionManagementPeriod{
+			LifecycleID: lc.ID, AccountKey: at.AccountKey(), TraderID: at.id, UserID: at.userID,
+			StartedAt: now, Origin: store.PeriodStartTakeover, Authorization: "manage",
+			MarkPrice: 100, MarkTime: now, MarkQuantity: 10, MarkSource: store.ContributionMarkSourceExchangePositions,
+		}))
+		grant, err := st.AccountExecution().Get(at.AccountKey())
+		require.NoError(t, err)
+		require.NotNil(t, grant)
+		require.NoError(t, st.AccountExecution().Revoke(at.AccountKey(), at.id, grant.Epoch, "revoked"))
+
+		err = at.emergencyExit("max drawdown exceeded: 15.00%")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, store.ErrIntentStaleAuthority)
+		assert.True(t, at.loadGridState().RiskPaused)
+		assert.Empty(t, stub.closeCalls, "revoked grant must block grid emergencyExit close")
+	})
 }
 
 func TestRunGridCycleBudgetExhaustionStopsBeforeOrders(t *testing.T) {

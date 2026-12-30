@@ -150,8 +150,9 @@ type WorkspaceSummary struct {
 	ManagedPositionCount int                              `json:"managed_position_count"`
 	ManualPositionCount  int                              `json:"manual_position_count"`
 	PendingPositionCount int                              `json:"pending_position_count"`
-	AlertCount           int                              `json:"alert_count"`
-	Positions            []WorkspacePositionSummary       `json:"positions"`
+	AlertCount              int                              `json:"alert_count"`
+	RecoveryAttentionNeeded bool                             `json:"recovery_attention_needed"`
+	Positions               []WorkspacePositionSummary       `json:"positions"`
 }
 
 type workspaceAccountBucket struct {
@@ -686,6 +687,17 @@ func assembleWorkspaceSummary(st *store.Store, tm *TraderManager, model *workspa
 	summary.TotalPnL = workspaceAmountFloat(summary.TraderContribution)
 
 	summary.Completeness = workspaceBuildCompleteness(model, summary)
+	recovery, err := BuildWorkspaceRecovery(st, tm, model.userID)
+	if err != nil {
+		return fmt.Errorf("build workspace recovery attention: %w", err)
+	}
+	var pendingStopCount int64
+	if err := st.GormDB().Model(&store.StopOperation{}).
+		Where("user_id = ? AND status IN ?", model.userID, []string{store.StopOperationPending, store.StopOperationSevere}).
+		Count(&pendingStopCount).Error; err != nil {
+		return fmt.Errorf("count pending stop operations: %w", err)
+	}
+	summary.RecoveryAttentionNeeded = recovery.Status != "ready" || pendingStopCount > 0
 	return nil
 }
 
@@ -957,8 +969,8 @@ func buildWorkspacePositions(st *store.Store, tm *TraderManager, model *workspac
 		}
 		manager := model.traderByID[managerID]
 		pending := lifecycle.ConflictPending || lifecycle.PendingChoice != "" || !lifecycle.ExposureKnown
-		manual := lifecycle.Origin == store.LifecycleOriginManual ||
-			lifecycle.Restriction == store.LifecycleRestrictionManualOnly
+		manual := lifecycle.Restriction == store.LifecycleRestrictionManualOnly ||
+			(managerID == "" && lifecycle.Origin == store.LifecycleOriginManual)
 		if managerID == "" && !pending && !manual {
 			pending = true
 		}

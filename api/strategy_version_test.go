@@ -386,3 +386,33 @@ func TestSaveDoesNotTriggerADecision(t *testing.T) {
 	require.NoError(t, s.store.GormDB().Model(&store.DecisionRecordDB{}).Count(&decisionsAfter).Error)
 	require.Equal(t, decisionsBefore, decisionsAfter, "a save must not trigger a decision")
 }
+
+func TestUpdateStrategyRequiresExpectedVersionAndEmitsNonNullReasons(t *testing.T) {
+	s := newHotReloadEnv(t)
+	createHotModel(t, s, "m_nonnull", "Big", "openai", 1_000_000, 65_536)
+	seedVersionedTrader(t, s, "trader-ok", "m_nonnull", "strategy-hot")
+
+	for name, payload := range map[string]string{
+		"omitted": `{"name":"x","config":` + mustConfigJSON(t, versionedConfig(t, "ETHUSDT")) + `}`,
+		"zero":    `{"name":"x","expected_version":0,"config":` + mustConfigJSON(t, versionedConfig(t, "ETHUSDT")) + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/strategy-hot", payload,
+				gin.Params{{Key: "id", Value: "strategy-hot"}})
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), "STRATEGY_EXPECTED_VERSION_REQUIRED")
+			stored, err := s.store.Strategy().Get(apiTestUser, "strategy-hot")
+			require.NoError(t, err)
+			require.Equal(t, int64(1), stored.Version)
+		})
+	}
+
+	ok := putStrategy(t, s, "strategy-hot", versionedConfig(t, "ETHUSDT"), 1)
+	require.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
+	var raw struct {
+		Affected []map[string]json.RawMessage `json:"affected_traders"`
+	}
+	require.NoError(t, json.Unmarshal(ok.Body.Bytes(), &raw))
+	require.Len(t, raw.Affected, 1)
+	require.Equal(t, "[]", string(raw.Affected[0]["reasons"]), "can_start=true must serialize reasons as [], not null")
+}

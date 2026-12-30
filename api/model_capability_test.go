@@ -220,7 +220,9 @@ func createStrategyViaAPI(t *testing.T, s *Server, name string, cfg store.Strate
 
 func updateStrategyViaAPI(t *testing.T, s *Server, strategyID string, cfg store.StrategyConfig) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"name": "bound", "description": "", "config": cfg})
+	current, err := s.store.Strategy().Get(apiTestUser, strategyID)
+	require.NoError(t, err)
+	body, err := json.Marshal(map[string]any{"name": "bound", "description": "", "config": cfg, "expected_version": current.Version})
 	require.NoError(t, err)
 	return callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/"+strategyID, string(body),
 		gin.Params{{Key: "id", Value: strategyID}})

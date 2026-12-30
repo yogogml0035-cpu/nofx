@@ -49,7 +49,7 @@ func TestUpdateStrategyRejectsOversizedConfigWithoutWriting(t *testing.T) {
 	}))
 
 	s := &Server{store: st}
-	body, err := json.Marshal(map[string]any{"name": "s", "description": "", "config": oversizedAIConfig()})
+	body, err := json.Marshal(map[string]any{"name": "s", "description": "", "config": oversizedAIConfig(), "expected_version": 1})
 	require.NoError(t, err)
 
 	w := callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/strategy-1", string(body),

@@ -20,7 +20,7 @@ func (s *Server) handleTraderList(c *gin.Context) {
 		return
 	}
 
-	result := make([]map[string]interface{}, 0, len(traders))
+	result := make([]gin.H, 0, len(traders))
 	for _, trader := range traders {
 		// Get real-time running status
 		isRunning := trader.IsRunning
@@ -41,18 +41,20 @@ func (s *Server) handleTraderList(c *gin.Context) {
 
 		// Return complete AIModelID (e.g. "admin_deepseek"), don't truncate
 		// Frontend needs complete ID to verify model exists (consistent with handleGetTraderConfig)
-		result = append(result, map[string]interface{}{
+		entry := gin.H{
 			"trader_id":        trader.ID,
 			"trader_name":      trader.Name,
 			"ai_model":         trader.AIModelID, // Use complete ID
 			"exchange_id":      trader.ExchangeID,
-			"is_running":       isRunning,
 			"initial_balance":  trader.InitialBalance,
 			"strategy_id":      trader.StrategyID,
 			"strategy_name":    strategyName,
 			"last_stop_reason": trader.LastStopReason,
 			"last_stopped_at":  trader.LastStoppedAt,
-		})
+		}
+		addTraderRuntimeState(entry, trader)
+		entry["is_running"] = isRunning
+		result = append(result, entry)
 	}
 
 	c.JSON(http.StatusOK, result)
@@ -87,7 +89,7 @@ func (s *Server) handleGetTraderConfig(c *gin.Context) {
 	// Return complete model ID without conversion, consistent with frontend model list
 	aiModelID := traderConfig.AIModelID
 
-	result := map[string]interface{}{
+	result := gin.H{
 		"trader_id":             traderConfig.ID,
 		"trader_name":           traderConfig.Name,
 		"ai_model":              aiModelID,
@@ -101,8 +103,9 @@ func (s *Server) handleGetTraderConfig(c *gin.Context) {
 		"custom_prompt":         traderConfig.CustomPrompt,
 		"override_base_prompt":  traderConfig.OverrideBasePrompt,
 		"is_cross_margin":       traderConfig.IsCrossMargin,
-		"is_running":            isRunning,
 	}
+	addTraderRuntimeState(result, traderConfig)
+	result["is_running"] = isRunning
 
 	c.JSON(http.StatusOK, result)
 }

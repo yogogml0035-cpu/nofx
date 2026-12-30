@@ -189,12 +189,14 @@ func (t *GateTrader) convertTimeRangeTrade(trade gateapi.MyFuturesTradeTimeRange
 		closeAction = "close_long"
 		openAction = "open_short"
 	}
+	absBaseQty := contractBaseQtyRat(spec, absSize)
+	absBaseQtyRaw := ratDecimal(absBaseQty)
 	execNs := int64(math.Round(trade.CreateTime * 1e9))
 	gate := &GateTrade{
 		Symbol: trade.Contract, TradeID: tradeID, OrderID: orderID, Side: side,
 		FillPrice: ratFloat(priceRat), FeeAsset: "USDT", ExecTime: time.Unix(0, execNs).UTC(),
 		OrderType: "MARKET", OrderText: trade.Text, Role: trade.Role,
-		RawPrice: trade.Price, RawQuantity: trade.Size, RawCloseSize: trade.CloseSize, RawFee: trade.Fee,
+		RawPrice: trade.Price, RawQuantity: absBaseQtyRaw, RawCloseSize: trade.CloseSize, RawFee: trade.Fee,
 		FeeSign: feeSign, FeeSigned: ratFloat(feeRat), ExecTimeNs: execNs,
 		CreateTimeRaw: strconv.FormatFloat(trade.CreateTime, 'f', -1, 64),
 	}
@@ -204,41 +206,53 @@ func (t *GateTrader) convertTimeRangeTrade(trade gateapi.MyFuturesTradeTimeRange
 
 	switch {
 	case closeRat.Sign() == 0:
-		gate.FillQty = spec.contractQuantity(absSize)
+		gate.FillQty = ratFloat(absBaseQty)
 		gate.OrderAction = openAction
 		gate.Legs = []GateTradeLeg{{
-			Index: 0, Action: openAction, Quantity: gate.FillQty, RawQuantity: trade.Size,
+			Index: 0, Action: openAction, Quantity: gate.FillQty, RawQuantity: absBaseQtyRaw,
 			Fee: ratFloat(feeCost), RawFee: trade.Fee,
 		}}
 	case absClose.Cmp(absSize) == 0:
-		gate.FillQty = spec.contractQuantity(absSize)
+		gate.FillQty = ratFloat(absBaseQty)
 		gate.OrderAction = closeAction
 		gate.Legs = []GateTradeLeg{{
-			Index: 0, Action: closeAction, Quantity: gate.FillQty, RawQuantity: trade.Size,
+			Index: 0, Action: closeAction, Quantity: gate.FillQty, RawQuantity: absBaseQtyRaw,
 			Fee: ratFloat(feeCost), RawFee: trade.Fee,
 		}}
 	case absClose.Cmp(absSize) < 0:
 		openPart := new(big.Rat).Sub(absSize, absClose)
+		closeBaseQty := contractBaseQtyRat(spec, absClose)
+		openBaseQty := contractBaseQtyRat(spec, openPart)
 		closeRawFee := new(big.Rat).Mul(feeRat, new(big.Rat).Quo(absClose, absSize))
 		openRawFee := new(big.Rat).Sub(feeRat, closeRawFee)
 		closeFee := new(big.Rat).Neg(closeRawFee)
 		openFee := new(big.Rat).Neg(openRawFee)
-		gate.FillQty = spec.contractQuantity(absSize)
+		gate.FillQty = ratFloat(absBaseQty)
 		gate.OrderAction = closeAction
 		gate.Legs = []GateTradeLeg{
 			{
-				Index: 0, Action: closeAction, Quantity: spec.contractQuantity(absClose),
-				RawQuantity: ratDecimal(absClose), Fee: ratFloat(closeFee), RawFee: ratDecimal(closeRawFee),
+				Index: 0, Action: closeAction, Quantity: ratFloat(closeBaseQty),
+				RawQuantity: ratDecimal(closeBaseQty), Fee: ratFloat(closeFee), RawFee: ratDecimal(closeRawFee),
 			},
 			{
-				Index: 1, Action: openAction, Quantity: spec.contractQuantity(openPart),
-				RawQuantity: ratDecimal(openPart), Fee: ratFloat(openFee), RawFee: ratDecimal(openRawFee),
+				Index: 1, Action: openAction, Quantity: ratFloat(openBaseQty),
+				RawQuantity: ratDecimal(openBaseQty), Fee: ratFloat(openFee), RawFee: ratDecimal(openRawFee),
 			},
 		}
 	default:
 		return nil, fmt.Errorf("failed to parse trade %s: unsupported close_size shape", tradeID)
 	}
 	return gate, nil
+}
+
+// contractBaseQtyRat returns |contracts| * quanto_multiplier as an exact rational
+// so RawQuantity matches base-asset units used by fills, lifecycles, and marks.
+func contractBaseQtyRat(spec ContractSpec, contracts *big.Rat) *big.Rat {
+	abs := new(big.Rat).Abs(contracts)
+	if spec.multiplier != nil {
+		return new(big.Rat).Mul(abs, spec.multiplier)
+	}
+	return abs
 }
 
 func ratDecimal(r *big.Rat) string {

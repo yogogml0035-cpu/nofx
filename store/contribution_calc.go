@@ -829,6 +829,25 @@ func contributionEventTimeMs(occurredNs int64) int64 {
 }
 
 func (a *contributionAccountData) expandEvents() []contributionLedgerEvent {
+	reconstructedOpen := make(map[string]string)
+	for _, fill := range a.fills {
+		legs := a.legsByFill[fill.ID]
+		if len(legs) != 2 {
+			continue
+		}
+		hasClose, hasOpen := false, false
+		for _, leg := range legs {
+			if contributionActionIsClose(leg.Action) {
+				hasClose = true
+			}
+			if contributionActionIsOpen(leg.Action) {
+				hasOpen = true
+			}
+		}
+		if hasClose && hasOpen {
+			reconstructedOpen[fill.ExchangeID+"\x1f"+fill.AccountKey+"\x1f"+fill.ExchangeTradeID] = fill.ExchangeOrderID
+		}
+	}
 	var events []contributionLedgerEvent
 	for _, fill := range a.fills {
 		order := a.ordersByID[fill.OrderID]
@@ -851,6 +870,13 @@ func (a *contributionAccountData) expandEvents() []contributionLedgerEvent {
 		}
 		legs := a.legsByFill[fill.ID]
 		if len(legs) == 0 {
+			if strings.HasSuffix(fill.ExchangeTradeID, legacyOpenSuffix) {
+				baseID := strings.TrimSuffix(fill.ExchangeTradeID, legacyOpenSuffix)
+				if baseOrderID, ok := reconstructedOpen[fill.ExchangeID+"\x1f"+fill.AccountKey+"\x1f"+baseID]; ok &&
+					(baseOrderID == "" || baseOrderID == fill.ExchangeOrderID) {
+					continue
+				}
+			}
 			action := order.OrderAction
 			if action == "" && intent != nil {
 				action = intent.Action
@@ -1037,9 +1063,11 @@ func (a *contributionAccountData) matchLifecycle(fill TraderFill, intent *Execut
 }
 
 type contributionLifecycleLedger struct {
-	lifecycle *PositionLifecycle
-	events    []contributionLedgerEvent
-	funding   []FundingEntry
+	lifecycle         *PositionLifecycle
+	events            []contributionLedgerEvent
+	funding           []FundingEntry
+	startQuantity     *big.Rat
+	missingStartState bool
 }
 
 func (a *contributionAccountData) lifecycleLedger(lc *PositionLifecycle, all []contributionLedgerEvent, fundingOwners map[int64]string) *contributionLifecycleLedger {
@@ -1058,9 +1086,48 @@ func (a *contributionAccountData) lifecycleLedger(lc *PositionLifecycle, all []c
 		}
 		return ledger.events[i].LegIndex < ledger.events[j].LegIndex
 	})
+	startMarkQty := a.startingMarkQuantity(lc, ledger.events)
+	if len(ledger.events) > 0 && ledger.events[0].Valid && ledger.events[0].IsClose {
+		if startMarkQty != nil && startMarkQty.Sign() > 0 && lc.EntryPrice > 0 {
+			ledger.startQuantity = startMarkQty
+		} else {
+			ledger.missingStartState = true
+		}
+	} else if len(ledger.events) == 0 && lc.EndAt == 0 && lc.Quantity > 0 {
+		if startMarkQty != nil && startMarkQty.Sign() > 0 {
+			ledger.startQuantity = startMarkQty
+		} else {
+			ledger.startQuantity = contributionFloatRat(lc.Quantity)
+		}
+		if lc.EntryPrice <= 0 {
+			ledger.missingStartState = true
+		}
+	}
 	a.linkFundingToLifecycle(ledger, fundingOwners)
 	ledger.replayGross()
 	return ledger
+}
+
+func (a *contributionAccountData) startingMarkQuantity(lc *PositionLifecycle, events []contributionLedgerEvent) *big.Rat {
+	if stored, ok := a.boundaryByKey[contributionBoundaryKey(lc.ID, lc.StartAt)]; ok {
+		if qty, err := contributionRat(stored.Quantity, 0); err == nil && qty.Sign() > 0 {
+			return qty
+		}
+	}
+	var firstEventMs int64
+	if len(events) > 0 {
+		firstEventMs = contributionEventTimeMs(events[0].OccurredNs)
+	}
+	for _, period := range a.periodsByLifecycle[lc.ID] {
+		if period.MarkSource != ContributionMarkSourceExchangePositions || period.MarkQuantity <= 0 {
+			continue
+		}
+		if len(events) > 0 && period.StartedAt > firstEventMs {
+			continue
+		}
+		return contributionFloatRat(period.MarkQuantity)
+	}
+	return nil
 }
 
 func (a *contributionAccountData) linkFundingToLifecycle(ledger *contributionLifecycleLedger, fundingOwners map[int64]string) {
@@ -1164,11 +1231,8 @@ func (l *contributionLifecycleLedger) replayGross() {
 
 func (l *contributionLifecycleLedger) initialState() contributionPositionState {
 	state := contributionPositionState{Quantity: new(big.Rat), Average: new(big.Rat)}
-	if len(l.events) == 0 {
-		return state
-	}
-	if l.events[0].Valid && l.events[0].IsClose && l.lifecycle.EntryPrice > 0 {
-		state.Quantity = new(big.Rat).Set(l.events[0].Quantity)
+	if l.startQuantity != nil && l.startQuantity.Sign() > 0 && l.lifecycle.EntryPrice > 0 {
+		state.Quantity = new(big.Rat).Set(l.startQuantity)
 		state.Average = contributionFloatRat(l.lifecycle.EntryPrice)
 	}
 	return state
@@ -1336,6 +1400,12 @@ func (a *contributionAccountData) calculateLifecycle(lc *PositionLifecycle, ledg
 		evidence, operations := contributionLifecycleEvidence(events, funding)
 		gaps := append([]ContributionGap{}, fundingGaps...)
 		gaps = contributionMergeGaps(gaps, eventGaps)
+		if ledger.missingStartState {
+			gaps = contributionMergeGaps(gaps, []ContributionGap{{
+				Code: "missing_handover_mark", EvidenceID: "lifecycle:" + lc.ID,
+				Message: "no starting mark quantity for pre-window or external lifecycle",
+			}})
+		}
 		if !startOk {
 			gaps = append(gaps, startGap)
 			if contributionHandoverMarkGap(startGap) {
@@ -1512,7 +1582,8 @@ func (a *contributionAccountData) boundaryUnrealized(lc *PositionLifecycle, ledg
 
 func (a *contributionAccountData) existingBoundaryMark(lc *PositionLifecycle, periods []PositionManagementPeriod, boundaryMs int64) HandoverMark {
 	for _, period := range periods {
-		if period.StartedAt == boundaryMs && boundaryMs > lc.StartAt {
+		if period.StartedAt == boundaryMs &&
+			(boundaryMs > lc.StartAt || (period.MarkPrice > 0 && period.MarkTime > 0 && period.MarkSource == ContributionMarkSourceExchangePositions)) {
 			return HandoverMark{
 				Price:  contributionRatStringFloat(period.MarkPrice),
 				TimeMs: period.MarkTime, Quantity: contributionRatStringFloat(period.MarkQuantity),
@@ -1704,6 +1775,12 @@ func (a *contributionAccountData) wholeLifecycleValue(lc *PositionLifecycle, led
 		return ContributionSnapshot{}
 	}
 	var gaps []ContributionGap
+	if ledger.missingStartState {
+		gaps = append(gaps, ContributionGap{
+			Code: "missing_handover_mark", EvidenceID: "lifecycle:" + lc.ID,
+			Message: "no starting mark quantity for pre-window or external lifecycle",
+		})
+	}
 	startState := ledger.stateAt(start)
 	startUnrealized := new(big.Rat)
 	if startState.Quantity != nil && startState.Quantity.Sign() != 0 {

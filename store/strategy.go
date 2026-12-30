@@ -657,11 +657,6 @@ type MarketContextConfig struct {
 	NewsSentiment bool `json:"news_sentiment,omitempty"` // 新闻+社交情绪
 }
 
-// MarketContextEnabled 任一勾选即启用
-func (m MarketContextConfig) MarketContextEnabled() bool {
-	return m.Overview || m.FearGreed || m.NewsSentiment
-}
-
 // MarshalJSON writes the v2 strategy schema: schema_version, strategy_type,
 // market_reference and either grid_config or ai_config.
 func (c StrategyConfig) MarshalJSON() ([]byte, error) {

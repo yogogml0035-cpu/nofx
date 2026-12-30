@@ -853,11 +853,12 @@ func (t *GateTrader) GetGridOrderStatus(symbol, orderID string) (map[string]inte
 				feeSign = 1
 			}
 			totalFee += signedFee
+			absTradeBase := contractBaseQtyRat(spec, tradeSize)
 			fills = append(fills, map[string]interface{}{
 				"tradeId":  strconv.FormatInt(trade.Id, 10),
 				"price":    ratFloat(tradePrice),
-				"quantity": spec.contractQuantity(new(big.Rat).Abs(tradeSize)),
-				"rawPrice": trade.Price, "rawQuantity": trade.Size,
+				"quantity": ratFloat(absTradeBase),
+				"rawPrice": trade.Price, "rawQuantity": ratDecimal(absTradeBase),
 				"rawCloseSize": trade.CloseSize, "rawFee": trade.Fee, "fee": signedFee,
 				"feeSign": feeSign, "feeCurrency": "USDT", "role": trade.Role,
 				"execTimeNs": int64(math.Round(trade.CreateTime * 1e9)),
