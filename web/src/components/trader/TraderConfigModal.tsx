@@ -19,6 +19,7 @@ import {
   LockKeyhole,
 } from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
+import { isTraderActive } from '../../lib/api/traders'
 import { NofxSelect } from '../ui/select'
 import { parseInitialBalance } from './traderUpdateRequest'
 import {
@@ -35,15 +36,7 @@ function getShortName(fullName: string): string {
 }
 
 function getStrategyAIConfig(strategy: Strategy) {
-  return (
-    strategy.config.ai_config ||
-    (strategy.config.coin_source && strategy.config.risk_control
-      ? {
-          coin_source: strategy.config.coin_source,
-          risk_control: strategy.config.risk_control,
-        }
-      : null)
-  )
+  return strategy.config.ai_config || null
 }
 
 function strategyTimestamp(strategy: Strategy): number {
@@ -140,7 +133,7 @@ export function TraderConfigModal({
   onSave,
 }: TraderConfigModalProps) {
   const { language } = useLanguage()
-  const isReadOnly = isEditMode && Boolean(traderData?.is_running)
+  const isReadOnly = isEditMode && isTraderActive(traderData ?? undefined)
   // 首屏就按真实配置初始化，避免隐藏中的交易员先闪一下“显示”再被 effect 改成“隐藏”。
   const [formData, setFormData] = useState<FormState>(() =>
     traderData

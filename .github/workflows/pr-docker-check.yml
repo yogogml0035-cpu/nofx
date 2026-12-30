@@ -43,6 +43,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Resolve artifact build args
+        id: artifact
+        run: |
+          PROTO=$(sed -n 's/^const ProtocolVersion = "\(.*\)"$/\1/p' harness/protocol.go)
+          echo "harness_protocol_version=${PROTO:-1}" >> "$GITHUB_OUTPUT"
+
       - name: Build ${{ matrix.name }} image (amd64)
         id: build
         uses: docker/build-push-action@v5
@@ -59,6 +65,21 @@ jobs:
             BUILD_DATE=${{ github.event.pull_request.updated_at }}
             VCS_REF=${{ github.event.pull_request.head.sha }}
             VERSION=pr-${{ github.event.pull_request.number }}
+            HARNESS_PROTOCOL_VERSION=${{ steps.artifact.outputs.harness_protocol_version }}
+            NOFX_STORAGE_SCHEMA=1
+            BUILD_SHA=${{ github.event.pull_request.head.sha }}
+
+      - name: Verify three-service backend artifact (amd64)
+        if: matrix.name == 'backend'
+        run: |
+          set -eu
+          BINARIES=$(docker image inspect nofx-backend:pr-test --format '{{index .Config.Labels "io.nofx.image.binaries"}}')
+          PROTO=$(docker image inspect nofx-backend:pr-test --format '{{index .Config.Labels "io.nofx.harness.protocol"}}')
+          SCHEMA=$(docker image inspect nofx-backend:pr-test --format '{{index .Config.Labels "io.nofx.storage.schema"}}')
+          REV=$(docker image inspect nofx-backend:pr-test --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+          test "$BINARIES" = "nofx,harness"
+          test -n "$PROTO" && test -n "$SCHEMA" && test -n "$REV" && test "$REV" != "unknown"
+          docker run --rm --entrypoint /bin/sh nofx-backend:pr-test -c 'test -x /app/nofx && test -x /app/harness'
 
       - name: Test run container (smoke test)
         if: matrix.test_run
@@ -117,6 +138,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Resolve artifact build args
+        id: artifact
+        run: |
+          PROTO=$(sed -n 's/^const ProtocolVersion = "\(.*\)"$/\1/p' harness/protocol.go)
+          echo "harness_protocol_version=${PROTO:-1}" >> "$GITHUB_OUTPUT"
+
       - name: Build backend image (arm64 native)
         uses: docker/build-push-action@v5
         timeout-minutes: 15  # Native builds are faster!
@@ -133,6 +160,20 @@ jobs:
             BUILD_DATE=${{ github.event.pull_request.updated_at }}
             VCS_REF=${{ github.event.pull_request.head.sha }}
             VERSION=pr-${{ github.event.pull_request.number }}
+            HARNESS_PROTOCOL_VERSION=${{ steps.artifact.outputs.harness_protocol_version }}
+            NOFX_STORAGE_SCHEMA=1
+            BUILD_SHA=${{ github.event.pull_request.head.sha }}
+
+      - name: Verify three-service backend artifact (arm64)
+        run: |
+          set -eu
+          BINARIES=$(docker image inspect nofx-backend:pr-test-arm64 --format '{{index .Config.Labels "io.nofx.image.binaries"}}')
+          PROTO=$(docker image inspect nofx-backend:pr-test-arm64 --format '{{index .Config.Labels "io.nofx.harness.protocol"}}')
+          SCHEMA=$(docker image inspect nofx-backend:pr-test-arm64 --format '{{index .Config.Labels "io.nofx.storage.schema"}}')
+          REV=$(docker image inspect nofx-backend:pr-test-arm64 --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+          test "$BINARIES" = "nofx,harness"
+          test -n "$PROTO" && test -n "$SCHEMA" && test -n "$REV" && test "$REV" != "unknown"
+          docker run --rm --entrypoint /bin/sh nofx-backend:pr-test-arm64 -c 'test -x /app/nofx && test -x /app/harness'
 
       - name: Test run ARM64 container
         timeout-minutes: 2

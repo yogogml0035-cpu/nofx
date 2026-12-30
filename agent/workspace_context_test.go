@@ -1,12 +1,9 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -230,47 +227,35 @@ func TestWorkspaceContextRoundTripAndSanitization(t *testing.T) {
 	})
 }
 
-func TestWebHandlerChatAndStreamPropagateAndSanitizeWorkspaceContext(t *testing.T) {
+func TestPrepareTurnPropagatesAndSanitizesWorkspaceContext(t *testing.T) {
 	st := newWorkspaceTestStore(t)
 	seedWorkspaceUsersAndResources(t, st)
 
 	client := &scriptedAIClient{
 		fullResponses: []*mcp.LLMResponse{
-			{Content: "workspace verified chat"},
-			{Content: "workspace verified stream"},
+			{Content: "workspace verified turn 1"},
+			{Content: "workspace verified turn 2"},
 		},
 	}
 
 	a := New(nil, st, DefaultConfig(), slog.Default())
 	a.SetAIClient(client)
-	handler := NewWebHandler(a, slog.Default())
 
-	t.Run("HandleChat forwards verified focus and drops unauthorized strategy", func(t *testing.T) {
-		payload := map[string]any{
-			"message": "分析一下当前交易员",
-			"lang":    "zh",
-			"workspace_context": map[string]any{
-				"view_mode":     "trader",
-				"trader_id":     "trader-a1",
-				"trader_name":   "Forged Trader Name",
-				"strategy_id":   "strat-b1",
-				"strategy_name": "Forged User B Strategy",
-				"active_symbol": "btcusdt",
+	t.Run("forwards verified trader focus and drops unauthorized strategy", func(t *testing.T) {
+		resp, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{
+			Message: "分析一下当前交易员",
+			Lang:    "zh",
+			WorkspaceContext: &WorkspaceContext{
+				ViewMode:     "trader",
+				TraderID:     "trader-a1",
+				TraderName:   "Forged Trader Name",
+				StrategyID:   "strat-b1",
+				StrategyName: "Forged User B Strategy",
+				ActiveSymbol: "btcusdt",
 			},
-		}
-		raw, err := json.Marshal(payload)
+		}, nil)
 		require.NoError(t, err)
-
-		req := httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(raw))
-		req = req.WithContext(WithStoreUserID(req.Context(), "user-a"))
-		rec := httptest.NewRecorder()
-
-		handler.HandleChat(rec, req)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-
-		var resp map[string]string
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.Equal(t, "workspace verified chat", resp["response"])
+		assert.Equal(t, "workspace verified turn 1", resp)
 
 		require.Len(t, client.fullRequests, 1)
 		sysText := collectSystemPromptText(client.fullRequests[0].Messages)
@@ -291,29 +276,26 @@ func TestWebHandlerChatAndStreamPropagateAndSanitizeWorkspaceContext(t *testing.
 		assert.Equal(t, "BTCUSDT", sanitized.ActiveSymbol)
 	})
 
-	t.Run("HandleChatStream forwards verified focus and drops unauthorized trader", func(t *testing.T) {
-		payload := map[string]any{
-			"message": "看下当前状态",
-			"lang":    "zh",
-			"workspace_context": map[string]any{
-				"view_mode":     "trader",
-				"trader_id":     "trader-b1",
-				"trader_name":   "Stolen Trader Name",
-				"strategy_id":   "strat-a1",
-				"active_symbol": "ethusdt",
+	t.Run("forwards verified strategy focus and drops unauthorized trader", func(t *testing.T) {
+		var streamed string
+		resp, err := runPreparedTurn(context.Background(), a, "user-a", &ChatRequest{
+			Message: "看下当前状态",
+			Lang:    "zh",
+			WorkspaceContext: &WorkspaceContext{
+				ViewMode:     "trader",
+				TraderID:     "trader-b1",
+				TraderName:   "Stolen Trader Name",
+				StrategyID:   "strat-a1",
+				ActiveSymbol: "ethusdt",
 			},
-		}
-		raw, err := json.Marshal(payload)
+		}, func(event, data string) {
+			if event == StreamEventDelta {
+				streamed += data
+			}
+		})
 		require.NoError(t, err)
-
-		req := httptest.NewRequest(http.MethodPost, "/api/agent/chat/stream", bytes.NewReader(raw))
-		req = req.WithContext(WithStoreUserID(req.Context(), "user-a"))
-		rec := httptest.NewRecorder()
-
-		handler.HandleChatStream(rec, req)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "event: done")
-		assert.Contains(t, rec.Body.String(), "workspace verified stream")
+		assert.Equal(t, "workspace verified turn 2", resp)
+		assert.Equal(t, "workspace verified turn 2", streamed)
 
 		require.Len(t, client.fullRequests, 2)
 		sysText := collectSystemPromptText(client.fullRequests[1].Messages)

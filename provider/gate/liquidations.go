@@ -9,8 +9,10 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,9 +38,18 @@ const (
 	liqRetryLimit = int32(100)
 	liqOverlap    = 60 * time.Second
 	liqMaxSpan    = 3600 * time.Second // 接口约束 from ≤3600s
-
-	liqEndpoint = "https://api.gateio.ws/api/v4/futures/usdt/liq_orders"
 )
+
+var liqEndpoint = liquidationEndpoint()
+
+// liquidationEndpoint honours NOFX_MARKET_DATA_BASE_PATH so an air-gapped rig
+// or deployment can point public market data at a controlled source.
+func liquidationEndpoint() string {
+	if v := strings.TrimSpace(os.Getenv("NOFX_MARKET_DATA_BASE_PATH")); v != "" {
+		return strings.TrimRight(v, "/") + "/futures/usdt/liq_orders"
+	}
+	return "https://api.gateio.ws/api/v4/futures/usdt/liq_orders"
+}
 
 // Hotspot 清算热点聚合条目（名义额 USDT 近似）
 type Hotspot struct {

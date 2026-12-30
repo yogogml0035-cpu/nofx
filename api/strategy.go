@@ -2,17 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"nofx/auth"
 	"nofx/kernel"
 	"nofx/logger"
-	"nofx/market"
-	"nofx/mcp"
-	_ "nofx/mcp/provider"
 	"nofx/store"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -220,24 +217,180 @@ func strategyTokenRejectionMessage(estimate store.TokenEstimate, lang string) st
 	return estimate.StrategyTokenRejectionMessage(lang)
 }
 
+// basisForModel is the prompt basis a trader on this model would be gated
+// with: its own live basis, else the position-free estimate, else the global.
+func basisForModel(basis strategyPromptBasis, model *store.AIModel) int {
+	if model != nil {
+		if value := basis.ByModel[model.ID]; value > 0 {
+			return value
+		}
+	}
+	if basis.NoLive > 0 {
+		return basis.NoLive
+	}
+	return basis.Global
+}
+
+// nextStartBlocker reports whether an explicit start of this trader would adopt
+// the latest config: the bound model must exist, be enabled, and fit the
+// rendered prompt. It is the per-trader part of the save gate (AC-11).
+func (s *Server) nextStartBlocker(userID string, trader *store.Trader, basis strategyPromptBasis, lang string) (bool, []string) {
+	model, err := s.store.AIModel().ResolveByIDOrProvider(userID, trader.AIModelID)
+	if err != nil || model == nil {
+		return false, []string{strategyNextStartReason(lang, "model_missing")}
+	}
+	if !model.Enabled {
+		return false, []string{strategyNextStartReason(lang, "model_disabled")}
+	}
+	estimate := store.TokenEstimate{}
+	estimate = estimate.WithModelLimitsBasis([]*store.AIModel{model}, func(*store.AIModel) int {
+		return basisForModel(basis, model)
+	})
+	if estimate.ExceedsAllModelLimits() {
+		return false, []string{strategyTokenRejectionMessage(estimate, lang)}
+	}
+	return true, []string{}
+}
+
+func strategyNextStartReason(lang, code string) string {
+	if lang == "zh" {
+		if code == "model_missing" {
+			return "绑定的模型不存在，下次启动前需重新绑定"
+		}
+		return "绑定的模型已禁用，下次启动前需启用"
+	}
+	if code == "model_missing" {
+		return "The bound model no longer exists; rebind a model before the next start"
+	}
+	return "The bound model is disabled; enable it before the next start"
+}
+
+// strategyAffectedTraders lists every trader bound to the strategy with the
+// version it runs, whether the latest save is pending for it, and whether an
+// explicit start now would adopt that save. The same content is returned by
+// the save and by the re-read (AC-06).
+func (s *Server) strategyAffectedTraders(userID, strategyID, latestConfig string, basis strategyPromptBasis, lang string) ([]map[string]any, error) {
+	traders, err := s.store.Trader().ListByStrategyID(userID, strategyID)
+	if err != nil {
+		return nil, err
+	}
+	affected := make([]map[string]any, 0, len(traders))
+	if len(traders) == 0 {
+		return affected, nil
+	}
+	// A trader runs the snapshot its own run reference adopted, which can be
+	// another strategy after a copy switched its pending binding (AC-09).
+	byStrategy := make(map[string][]int64)
+	for _, trader := range traders {
+		if trader.RunStrategyVersion > 0 {
+			byStrategy[trader.RunStrategyID] = append(byStrategy[trader.RunStrategyID], trader.RunStrategyVersion)
+		}
+	}
+	snapshots := make(map[string]map[int64]*store.StrategyRunSnapshot, len(byStrategy))
+	for runStrategyID, versions := range byStrategy {
+		rows, err := s.store.Strategy().RunSnapshots(userID, runStrategyID, versions)
+		if err != nil {
+			return nil, err
+		}
+		snapshots[runStrategyID] = rows
+	}
+	for _, trader := range traders {
+		pending := false
+		if trader.RunStrategyVersion > 0 {
+			snapshot := snapshots[trader.RunStrategyID][trader.RunStrategyVersion]
+			// A missing snapshot cannot prove the running content, so the
+			// latest save is reported as pending rather than silently equal.
+			pending = snapshot == nil || !store.EqualStrategyConfigs(snapshot.Config, latestConfig)
+		}
+		canStart, reasons := s.nextStartBlocker(userID, trader, basis, lang)
+		affected = append(affected, map[string]any{
+			"id":              trader.ID,
+			"name":            trader.Name,
+			"running_version": trader.RunStrategyVersion,
+			"pending":         pending,
+			"can_start":       canStart,
+			"reasons":         reasons,
+			"desired_state":   trader.DesiredState,
+			"runtime_status":  trader.RuntimeStatus,
+			"is_running":      trader.Running(),
+		})
+	}
+	return affected, nil
+}
+
+// affectedForStrategies computes affected_traders for a list of strategies in
+// one pass, so the list view shows the same content as the save response.
+func (s *Server) affectedForStrategies(userID string, rows []*store.Strategy, configs map[string]*store.StrategyConfig) (map[string][]map[string]any, error) {
+	result := make(map[string][]map[string]any, len(rows))
+	bound, err := s.store.Trader().List(userID)
+	if err != nil {
+		return nil, err
+	}
+	byStrategy := make(map[string]int)
+	for _, trader := range bound {
+		byStrategy[trader.StrategyID]++
+	}
+	for _, row := range rows {
+		if configs[row.ID] == nil {
+			continue
+		}
+		if byStrategy[row.ID] == 0 {
+			result[row.ID] = []map[string]any{}
+			continue
+		}
+		basis := s.livePromptBasis(userID, row.ID, configs[row.ID])
+		affected, err := s.strategyAffectedTraders(userID, row.ID, row.Config, basis, configs[row.ID].Language)
+		if err != nil {
+			return nil, err
+		}
+		result[row.ID] = affected
+	}
+	return result, nil
+}
+
+// writeStrategyConfigError returns the stable v2 validation contract. The web
+// client surfaces error_key/error_params instead of a generic failure.
+func writeStrategyConfigError(c *gin.Context, err error) {
+	var configErr *store.StrategyConfigError
+	if !errors.As(err, &configErr) {
+		SafeBadRequestWithDetails(c, "Invalid strategy config", "STRATEGY_CONFIG_INVALID", nil)
+		return
+	}
+	params := map[string]string{"reason": configErr.Reason}
+	if configErr.Field != "" {
+		params["field"] = configErr.Field
+	}
+	c.JSON(http.StatusBadRequest, gin.H{
+		"error":        configErr.Error(),
+		"code":         "STRATEGY_CONFIG_INVALID",
+		"error_key":    "STRATEGY_CONFIG_INVALID",
+		"error_params": params,
+	})
+}
+
 // handleEstimateTokens estimates token usage for a strategy config. No auth is
 // required (pure computation); when a valid token is present the response also
 // carries per-model limits for that user's enabled models.
 func (s *Server) handleEstimateTokens(c *gin.Context) {
 	var req struct {
-		Config     store.StrategyConfig `json:"config" binding:"required"`
-		StrategyID string               `json:"strategy_id,omitempty"`
+		Config     json.RawMessage `json:"config" binding:"required"`
+		StrategyID string          `json:"strategy_id,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		SafeBadRequest(c, "Invalid request parameters")
 		return
 	}
+	config, err := store.ParseStrategyConfigV2(req.Config)
+	if err != nil {
+		writeStrategyConfigError(c, err)
+		return
+	}
 
 	models, allDisabled := s.strategyWarningModels(optionalUserIDFromRequest(c), req.StrategyID)
-	basis := s.livePromptBasis(optionalUserIDFromRequest(c), req.StrategyID, &req.Config)
-	estimate := withPromptBasis(req.Config.EstimateTokens(), basis, models)
+	basis := s.livePromptBasis(optionalUserIDFromRequest(c), req.StrategyID, config)
+	estimate := withPromptBasis(config.EstimateTokens(), basis, models)
 	if allDisabled {
-		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(req.Config.Language))
+		estimate.Notices = append(estimate.Notices, store.AllBoundModelsDisabledNotice(config.Language))
 	}
 	c.JSON(http.StatusOK, estimate)
 }
@@ -256,25 +409,46 @@ func (s *Server) handleGetStrategies(c *gin.Context) {
 		return
 	}
 
-	// Convert to frontend format
+	// A bad row is reported beside the list instead of failing every strategy.
 	result := make([]gin.H, 0, len(strategies))
+	invalid := make([]gin.H, 0)
+	configs := make(map[string]*store.StrategyConfig, len(strategies))
+	valid := make([]*store.Strategy, 0, len(strategies))
 	for _, st := range strategies {
-		var config store.StrategyConfig
-		json.Unmarshal([]byte(st.Config), &config)
-
+		config, err := store.ParseStrategyConfigV2([]byte(st.Config))
+		if err != nil {
+			invalid = append(invalid, gin.H{
+				"id":   st.ID,
+				"name": st.Name,
+				"code": "STRATEGY_CONFIG_INVALID",
+			})
+			continue
+		}
+		configs[st.ID] = config
+		valid = append(valid, st)
+	}
+	affected, err := s.affectedForStrategies(userID, valid, configs)
+	if err != nil {
+		SafeInternalError(c, "Failed to compute affected traders", err)
+		return
+	}
+	for _, st := range valid {
 		result = append(result, gin.H{
-			"id":          st.ID,
-			"name":        st.Name,
-			"description": st.Description,
-			"is_default":  st.IsDefault,
-			"config":      config,
-			"created_at":  st.CreatedAt,
-			"updated_at":  st.UpdatedAt,
+			"id":               st.ID,
+			"name":             st.Name,
+			"description":      st.Description,
+			"is_default":       st.IsDefault,
+			"config":           configs[st.ID],
+			"version":          st.Version,
+			"affected_traders": affected[st.ID],
+			"created_at":       st.CreatedAt,
+			"updated_at":       st.UpdatedAt,
 		})
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"strategies": result,
+		"strategies":         result,
+		"invalid_strategies": invalid,
 	})
 }
 
@@ -294,17 +468,32 @@ func (s *Server) handleGetStrategy(c *gin.Context) {
 		return
 	}
 
-	var config store.StrategyConfig
-	json.Unmarshal([]byte(strategy.Config), &config)
+	config, err := store.ParseStrategyConfigV2([]byte(strategy.Config))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":     fmt.Sprintf("strategy %s has an invalid config", strategy.ID),
+			"code":      "STRATEGY_CONFIG_INVALID",
+			"error_key": "STRATEGY_CONFIG_INVALID",
+		})
+		return
+	}
+	affected, err := s.strategyAffectedTraders(userID, strategy.ID, strategy.Config,
+		s.livePromptBasis(userID, strategy.ID, config), config.Language)
+	if err != nil {
+		SafeInternalError(c, "Failed to compute affected traders", err)
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"id":          strategy.ID,
-		"name":        strategy.Name,
-		"description": strategy.Description,
-		"is_default":  strategy.IsDefault,
-		"config":      config,
-		"created_at":  strategy.CreatedAt,
-		"updated_at":  strategy.UpdatedAt,
+		"id":               strategy.ID,
+		"name":             strategy.Name,
+		"description":      strategy.Description,
+		"is_default":       strategy.IsDefault,
+		"config":           config,
+		"version":          strategy.Version,
+		"affected_traders": affected,
+		"created_at":       strategy.CreatedAt,
+		"updated_at":       strategy.UpdatedAt,
 	})
 }
 
@@ -318,10 +507,10 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string                `json:"name" binding:"required"`
-		Description string                `json:"description"`
-		Lang        string                `json:"lang"`   // "zh" or "en", used when config is omitted
-		Config      *store.StrategyConfig `json:"config"` // optional — uses default if omitted
+		Name        string          `json:"name" binding:"required"`
+		Description string          `json:"description"`
+		Lang        string          `json:"lang"`   // "zh" or "en", used when config is omitted
+		Config      json.RawMessage `json:"config"` // optional — uses default if omitted
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -329,25 +518,34 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 		return
 	}
 
-	// Use default config when none provided
-	if req.Config == nil {
+	// An omitted config uses the v2 default. An explicit null, {} or old file
+	// is validated and rejected instead of being upgraded in place.
+	var reqConfig *store.StrategyConfig
+	if len(req.Config) == 0 {
 		lang := req.Lang
 		if lang == "" {
 			lang = "zh"
 		}
 		defaultCfg := store.GetDefaultStrategyConfig(lang)
-		req.Config = &defaultCfg
+		reqConfig = &defaultCfg
+	} else {
+		parsed, err := store.ParseStrategyConfigV2(req.Config)
+		if err != nil {
+			writeStrategyConfigError(c, err)
+			return
+		}
+		reqConfig = parsed
 	}
-	beforeClamp := *req.Config
-	req.Config.ClampLimits()
+	beforeClamp := *reqConfig
+	reqConfig.ClampLimits()
 
 	// A strategy template has no bound traders yet; evaluate with the conservative
 	// MaxPositions upper bound so a later binding cannot silently overflow.
-	basis := s.livePromptBasis(userID, "", req.Config)
-	estimate := withPromptBasis(req.Config.EstimateTokens(), basis, nil)
+	basis := s.livePromptBasis(userID, "", reqConfig)
+	estimate := withPromptBasis(reqConfig.EstimateTokens(), basis, nil)
 
 	// Serialize configuration
-	configJSON, err := json.Marshal(req.Config)
+	configJSON, err := json.Marshal(reqConfig)
 	if err != nil {
 		SafeInternalError(c, "Serialize configuration", err)
 		return
@@ -368,16 +566,18 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	}
 
 	// Validate configuration and collect warnings
-	warnings := validateStrategyConfig(req.Config)
-	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, *req.Config, req.Config.Language)...)
-	if strategyRequiresAIPrompt(req.Config) {
-		warnings = append(warnings, strategyTokenWarnings(estimate, req.Config.Language)...)
+	warnings := validateStrategyConfig(reqConfig)
+	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, *reqConfig, reqConfig.Language)...)
+	if strategyRequiresAIPrompt(reqConfig) {
+		warnings = append(warnings, strategyTokenWarnings(estimate, reqConfig.Language)...)
 		warnings = append(warnings, estimate.Notices...)
 	}
 
 	response := gin.H{
-		"id":      strategy.ID,
-		"message": "Strategy created successfully",
+		"id":               strategy.ID,
+		"version":          strategy.Version,
+		"affected_traders": []map[string]any{},
+		"message":          "Strategy created successfully",
 	}
 	if len(warnings) > 0 {
 		response["warnings"] = warnings
@@ -411,9 +611,10 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		Config      json.RawMessage `json:"config"` // raw JSON so we can merge
+		Name            string          `json:"name"`
+		Description     string          `json:"description"`
+		Config          json.RawMessage `json:"config"` // raw JSON so we can merge
+		ExpectedVersion int64           `json:"expected_version"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -421,15 +622,48 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		return
 	}
 
+	if req.ExpectedVersion <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":           "expected_version is required to update a strategy",
+			"code":            "STRATEGY_EXPECTED_VERSION_REQUIRED",
+			"error_key":       "STRATEGY_EXPECTED_VERSION_REQUIRED",
+			"current_version": existing.Version,
+		})
+		return
+	}
+
+	// An old page must not overwrite a newer save. The comparison happens
+	// before anything is written; the conditional UPDATE repeats it.
+	if req.ExpectedVersion != existing.Version {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":           "Strategy was saved by someone else; reload before saving",
+			"code":            "STRATEGY_VERSION_CONFLICT",
+			"error_key":       "STRATEGY_VERSION_CONFLICT",
+			"current_version": existing.Version,
+		})
+		return
+	}
+
 	// Start with the existing config as base — preserves all unmentioned fields.
 	var mergedConfig store.StrategyConfig
 	if err := json.Unmarshal([]byte(existing.Config), &mergedConfig); err != nil {
-		// If existing config is corrupt, start from zero
-		mergedConfig = store.StrategyConfig{}
+		// A corrupt row is never merged onto an empty config: that would
+		// silently replace the stored content.
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":     fmt.Sprintf("strategy %s has an invalid config", existing.ID),
+			"code":      "STRATEGY_CONFIG_INVALID",
+			"error_key": "STRATEGY_CONFIG_INVALID",
+		})
+		return
 	}
 
-	// Apply incoming config on top while preserving nested fields that were not sent.
-	if len(req.Config) > 0 && string(req.Config) != "null" {
+	// Apply the incoming v2 config on top while preserving fields that were not
+	// sent. Explicit null, {} and old shapes are rejected before any merge.
+	if len(req.Config) > 0 {
+		if _, err := store.ParseStrategyConfigV2(req.Config); err != nil {
+			writeStrategyConfigError(c, err)
+			return
+		}
 		var patch map[string]any
 		if err := json.Unmarshal(req.Config, &patch); err != nil {
 			SafeBadRequest(c, "Invalid config JSON")
@@ -490,10 +724,23 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		Config:      string(configJSON),
 	}
 
-	if err := s.store.Strategy().Update(strategy); err != nil {
+	// One conditional write opens the new revision; a concurrent save that won
+	// the race leaves the database untouched and is reported as a conflict.
+	version, err := s.store.Strategy().SaveVersion(strategy, existing.Version)
+	if errors.Is(err, store.ErrStrategyVersionConflict) {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":           "Strategy was saved by someone else; reload before saving",
+			"code":            "STRATEGY_VERSION_CONFLICT",
+			"error_key":       "STRATEGY_VERSION_CONFLICT",
+			"current_version": existing.Version,
+		})
+		return
+	}
+	if err != nil {
 		SafeInternalError(c, "Failed to update strategy", err)
 		return
 	}
+	strategy.Version = version
 
 	// Validate merged configuration and collect warnings
 	warnings := validateStrategyConfig(&mergedConfig)
@@ -503,7 +750,16 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		warnings = append(warnings, estimate.Notices...)
 	}
 
-	response := gin.H{"message": "Strategy updated successfully"}
+	affected, err := s.strategyAffectedTraders(userID, strategyID, string(configJSON), basis, mergedConfig.Language)
+	if err != nil {
+		SafeInternalError(c, "Failed to compute affected traders", err)
+		return
+	}
+	response := gin.H{
+		"message":          "Strategy updated successfully",
+		"version":          version,
+		"affected_traders": affected,
+	}
 	if len(warnings) > 0 {
 		response["warnings"] = warnings
 	}
@@ -540,7 +796,8 @@ func (s *Server) handleDuplicateStrategy(c *gin.Context) {
 	}
 
 	var req struct {
-		Name string `json:"name" binding:"required"`
+		Name     string `json:"name" binding:"required"`
+		TraderID string `json:"trader_id"` // switch only this trader's pending binding to the copy
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -550,14 +807,34 @@ func (s *Server) handleDuplicateStrategy(c *gin.Context) {
 
 	newID := uuid.New().String()
 	if err := s.store.Strategy().Duplicate(userID, sourceID, newID, req.Name); err != nil {
+		var configErr *store.StrategyConfigError
+		if errors.As(err, &configErr) {
+			writeStrategyConfigError(c, err)
+			return
+		}
 		SafeInternalError(c, "Failed to duplicate strategy", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	response := gin.H{
 		"id":      newID,
+		"version": int64(1),
 		"message": "Strategy duplicated successfully",
-	})
+	}
+	if strings.TrimSpace(req.TraderID) != "" {
+		// A copy is a new strategy: only the chosen trader's pending binding
+		// follows it, and only after the copy proved readable.
+		if _, err := s.store.Strategy().Get(userID, newID); err != nil {
+			SafeInternalError(c, "Failed to read the copy", err)
+			return
+		}
+		if err := s.store.Trader().UpdateStrategyBinding(userID, strings.TrimSpace(req.TraderID), newID); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": SanitizeError(err, "Failed to switch the trader to the copy")})
+			return
+		}
+		response["switched_trader_id"] = strings.TrimSpace(req.TraderID)
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // handleGetDefaultStrategyConfig Get default strategy configuration template
@@ -571,276 +848,4 @@ func (s *Server) handleGetDefaultStrategyConfig(c *gin.Context) {
 	// Return default configuration with i18n support
 	defaultConfig := store.GetDefaultStrategyConfig(lang)
 	c.JSON(http.StatusOK, defaultConfig)
-}
-
-// handlePreviewPrompt Preview prompt generated by strategy
-func (s *Server) handlePreviewPrompt(c *gin.Context) {
-	userID := c.GetString("user_id")
-	if userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	var req struct {
-		Config store.StrategyConfig `json:"config" binding:"required"`
-		// AccountPrincipal is the simulated account principal that open
-		// positions are sized from (principal × position_percent).
-		AccountPrincipal float64 `json:"account_principal"`
-		PromptVariant    string  `json:"prompt_variant"`
-	}
-
-	if err := c.ShouldBindJSON(&req); err != nil {
-		SafeBadRequest(c, "Invalid request parameters")
-		return
-	}
-
-	// Use default values
-	if req.AccountPrincipal <= 0 {
-		req.AccountPrincipal = 1000.0 // Default simulated account principal
-	}
-	if req.PromptVariant == "" {
-		req.PromptVariant = "balanced"
-	}
-	// The runtime path clamps the strategy before building the prompt; the preview
-	// must show the same numbers (position percent 1%-20%, leverage limits, ...).
-	req.Config.ClampLimits()
-
-	// Create strategy engine to build prompt
-	engine := kernel.NewStrategyEngine(&req.Config)
-
-	// Build system prompt (using built-in method from strategy engine)
-	systemPrompt := engine.BuildSystemPrompt(
-		req.AccountPrincipal,
-		req.PromptVariant,
-	)
-
-	c.JSON(http.StatusOK, gin.H{
-		"system_prompt":  systemPrompt,
-		"prompt_variant": req.PromptVariant,
-		"config_summary": gin.H{
-			"static_coins":     req.Config.CoinSource.StaticCoins,
-			"primary_tf":       req.Config.Indicators.Klines.PrimaryTimeframe,
-			"btc_eth_leverage": req.Config.RiskControl.BTCETHMaxLeverage,
-			"altcoin_leverage": req.Config.RiskControl.AltcoinMaxLeverage,
-			"max_positions":    req.Config.RiskControl.MaxPositions,
-		},
-	})
-}
-
-// handleStrategyTestRun AI test run (does not execute trades, only returns AI analysis results)
-func (s *Server) handleStrategyTestRun(c *gin.Context) {
-	userID := c.GetString("user_id")
-	if userID == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	var req struct {
-		Config        store.StrategyConfig `json:"config" binding:"required"`
-		PromptVariant string               `json:"prompt_variant"`
-		AIModelID     string               `json:"ai_model_id"`
-		RunRealAI     bool                 `json:"run_real_ai"`
-	}
-
-	if err := c.ShouldBindJSON(&req); err != nil {
-		SafeBadRequest(c, "Invalid request parameters")
-		return
-	}
-
-	if req.PromptVariant == "" {
-		req.PromptVariant = "balanced"
-	}
-	// Match the runtime path: clamp the strategy before rendering the prompt.
-	req.Config.ClampLimits()
-
-	// 试运行只提前拒绝所选模型放不下的配置，避免取数和构建注定失败的
-	// 超大提示词；绑定模型的精确预算在真正调用前由 kernel.CheckPromptBudget
-	// 按渲染后的提示词校验，不能用配置级估算替代真实请求口径。
-	// 没有选择模型时按全局默认窗口（1M）判断。
-	var selectedModel *store.AIModel
-	if strings.TrimSpace(req.AIModelID) != "" && s.store != nil {
-		if model, err := s.store.AIModel().Get(userID, req.AIModelID); err == nil {
-			selectedModel = model
-		}
-	}
-	if strategyRequiresAIPrompt(&req.Config) {
-		budget := kernel.EvaluateStrategyPromptBudget(&req.Config, selectedModel, 0)
-		if !budget.Applicable {
-			// Defensive: selectedModel nil cannot happen for the default path,
-			// but keep the global default comparison if it does.
-			budget = kernel.EvaluateStrategyPromptBudget(&req.Config, &store.AIModel{
-				ContextWindow: store.DefaultContextWindow, MaxOutputTokens: store.DefaultMaxOutputTokens,
-			}, 0)
-		}
-		if budget.Blocked {
-			estimate := withRenderedPromptEstimate(req.Config.EstimateTokens(), &req.Config)
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": fmt.Sprintf(
-					"Rendered prompt estimate %d tokens (from the configured coins/timeframes/K-line count with a conservative tokenizer) plus the %d output budget exceeds the context window %d. Reduce coins, timeframes, or K-line count, or raise the model context window.",
-					budget.InputTokens, budget.OutputBudget, budget.ContextWindow),
-				"token_estimate": estimate,
-			})
-			return
-		}
-	}
-
-	// Create strategy engine to build prompt
-	engine := kernel.NewStrategyEngine(&req.Config)
-
-	// Get candidate coins
-	candidates, err := engine.GetCandidateCoins()
-	if err != nil {
-		logger.Errorf("[API Error] Failed to get candidate coins: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":       "Failed to get candidate coins",
-			"ai_response": "",
-		})
-		return
-	}
-
-	// Get timeframe configuration
-	timeframes := req.Config.Indicators.Klines.SelectedTimeframes
-	primaryTimeframe := req.Config.Indicators.Klines.PrimaryTimeframe
-	klineCount := req.Config.Indicators.Klines.PrimaryCount
-
-	// If no timeframes selected, use default values
-	if len(timeframes) == 0 {
-		// Backward compatibility: use primary and longer timeframes
-		if primaryTimeframe != "" {
-			timeframes = append(timeframes, primaryTimeframe)
-		} else {
-			timeframes = append(timeframes, "5m")
-		}
-		if req.Config.Indicators.Klines.LongerTimeframe != "" {
-			timeframes = append(timeframes, req.Config.Indicators.Klines.LongerTimeframe)
-		}
-	}
-	if primaryTimeframe == "" {
-		primaryTimeframe = timeframes[0]
-	}
-
-	fmt.Printf("📊 Using timeframes: %v, primary: %s, kline count: %d\n", timeframes, primaryTimeframe, klineCount)
-
-	// Get real market data (using multiple timeframes)
-	marketDataMap := make(map[string]*market.Data)
-	for _, coin := range candidates {
-		data, err := market.GetWithTimeframes(coin.Symbol, timeframes, primaryTimeframe, klineCount)
-		if err != nil {
-			// If getting data for a coin fails, log but continue
-			fmt.Printf("⚠️  Failed to get market data for %s: %v\n", coin.Symbol, err)
-			continue
-		}
-		marketDataMap[coin.Symbol] = data
-	}
-
-	// Build real context (for generating User Prompt). The simulated account is
-	// flat, so principal = equity = 1000 USDT.
-	testContext := &kernel.Context{
-		CurrentTime:    time.Now().UTC().Format("2006-01-02 15:04:05 UTC"),
-		RuntimeMinutes: 0,
-		CallCount:      1,
-		Account: kernel.AccountInfo{
-			Principal:        1000.0,
-			TotalEquity:      1000.0,
-			AvailableBalance: 1000.0,
-			UnrealizedPnL:    0,
-			TotalPnL:         0,
-			TotalPnLPct:      0,
-			MarginUsed:       0,
-			MarginUsedPct:    0,
-			PositionCount:    0,
-		},
-		Positions:      []kernel.PositionInfo{},
-		CandidateCoins: candidates,
-		PromptVariant:  req.PromptVariant,
-		MarketDataMap:  marketDataMap,
-	}
-
-	// Build System Prompt（模拟账户本金 1000 USDT）
-	systemPrompt := engine.BuildSystemPrompt(1000.0, req.PromptVariant)
-
-	userPrompt := kernel.RenderCompactUserPrompt(testContext, engine.GetConfig(), nil, kernel.DefaultCompactRecentBars)
-
-	// If requesting real AI call
-	if req.RunRealAI && req.AIModelID != "" {
-		aiResponse, aiErr := s.runRealAITest(userID, req.AIModelID, systemPrompt, userPrompt)
-		if aiErr != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"system_prompt":   systemPrompt,
-				"user_prompt":     userPrompt,
-				"candidate_count": len(candidates),
-				"candidates":      candidates,
-				"prompt_variant":  req.PromptVariant,
-				"ai_response":     fmt.Sprintf("❌ AI call failed: %s", aiErr.Error()),
-				"ai_error":        aiErr.Error(),
-				"note":            "AI call error",
-			})
-			return
-		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"system_prompt":   systemPrompt,
-			"user_prompt":     userPrompt,
-			"candidate_count": len(candidates),
-			"candidates":      candidates,
-			"prompt_variant":  req.PromptVariant,
-			"ai_response":     aiResponse,
-			"note":            "✅ Real AI test run successful",
-		})
-		return
-	}
-
-	// Return result (without actually calling AI, only return built prompt)
-	c.JSON(http.StatusOK, gin.H{
-		"system_prompt":   systemPrompt,
-		"user_prompt":     userPrompt,
-		"candidate_count": len(candidates),
-		"candidates":      candidates,
-		"prompt_variant":  req.PromptVariant,
-		"ai_response":     "Please select an AI model and click 'Run Test' to perform real AI analysis.",
-		"note":            "AI model not selected or real AI call not enabled",
-	})
-}
-
-// runRealAITest Execute real AI test call
-func (s *Server) runRealAITest(userID, modelID, systemPrompt, userPrompt string) (string, error) {
-	// Get AI model configuration
-	model, err := s.store.AIModel().Get(userID, modelID)
-	if err != nil {
-		return "", fmt.Errorf("failed to get AI model: %w", err)
-	}
-
-	if !model.Enabled {
-		return "", fmt.Errorf("AI model %s is not enabled", model.Name)
-	}
-
-	if model.APIKey == "" {
-		return "", fmt.Errorf("AI model %s is missing API Key", model.Name)
-	}
-
-	// Create AI client via registry
-	provider := model.Provider
-	apiKey := string(model.APIKey)
-
-	aiClient := mcp.NewAIClientByProvider(provider, model.ClientOptions()...)
-	if aiClient == nil {
-		aiClient = mcp.NewClient(model.ClientOptions()...)
-	}
-
-	aiClient.SetAPIKey(apiKey, model.CustomAPIURL, model.CustomModelName)
-
-	budget, err := kernel.CheckPromptBudget(aiClient, systemPrompt, userPrompt)
-	if err != nil {
-		return "", err
-	}
-	logger.Infof("🧮 AI test prompt budget: %d input + %d output / %d context (%d%%) — %s/%s",
-		budget.InputTokens, budget.OutputBudget, budget.ContextWindow, budget.UsagePercent(), budget.Provider, budget.Model)
-
-	// Call AI API
-	response, err := aiClient.CallWithMessages(systemPrompt, userPrompt)
-	if err != nil {
-		return "", fmt.Errorf("AI API call failed: %w", err)
-	}
-
-	return response, nil
 }

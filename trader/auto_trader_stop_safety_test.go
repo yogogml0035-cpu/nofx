@@ -90,6 +90,7 @@ func TestRequestStopReturnsBeforeInFlightCycleCompletes(t *testing.T) {
 func TestRunningTraderStillSubmitsOrders(t *testing.T) {
 	stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}}
 	at := newOwnershipTrader(stub)
+	grantOpenExecution(t, at)
 	at.markSelfOpened("DOGE_USDT", "long")
 	require.NoError(t, at.executeDecisionWithRecord(
 		&kernel.Decision{Symbol: "DOGEUSDT", Action: "close_long"}, &store.DecisionAction{}))

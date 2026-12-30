@@ -10,14 +10,15 @@ import (
 
 	"nofx/logger"
 	"nofx/store"
+	"nofx/trader/gate"
 	"nofx/trader/types"
 )
 
 const (
 	// DefaultProtectionReconcileInterval 是独立于模型决策周期的 REST 权威对账周期（15–30s 区间内取 20s）。
-	DefaultProtectionReconcileInterval   = 20 * time.Second
-	defaultProtectionWSRetryWait         = 5 * time.Second
-	protectionAnomalyNotifyThrottle      = 5 * time.Minute
+	DefaultProtectionReconcileInterval = 20 * time.Second
+	defaultProtectionWSRetryWait       = 5 * time.Second
+	protectionAnomalyNotifyThrottle    = 5 * time.Minute
 )
 
 func (at *AutoTrader) beginProtectionMutation(symbol, side string) {
@@ -283,7 +284,7 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 		}
 
 		logger.Infof("🛡️ [%s] Started independent protection monitor (REST reconcile=%v, ws=%v)", at.name, interval, hasWS)
-		prevPositions := at.reconcileProtectionOnce(manager, hasWS)
+		prevPositions := at.reconcileProtectionOnce(at.trader, manager, hasWS)
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -303,7 +304,7 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 				return
 			case ev := <-eventCh:
 				at.logInfof("⚡ [%s] Protection event trigger (%s %s %s); running immediate REST reconciliation", at.name, ev.Channel, ev.Event, ev.Symbol)
-				changed := at.reconcileProtectionOnce(manager, hasWS)
+				changed := at.reconcileProtectionOnce(at.trader, manager, hasWS)
 				if changed != nil && prevPositions != nil && !sameBoolMap(prevPositions, changed) {
 					at.syncOrdersNowIfSupported()
 					at.notifyHighPriorityDecisionEvent("position_changed")
@@ -312,7 +313,7 @@ func (at *AutoTrader) startProtectionMonitor(stop <-chan struct{}) {
 					prevPositions = changed
 				}
 			case <-ticker.C:
-				nextPositions := at.reconcileProtectionOnce(manager, hasWS)
+				nextPositions := at.reconcileProtectionOnce(at.trader, manager, hasWS)
 				if nextPositions != nil && prevPositions != nil && !sameBoolMap(prevPositions, nextPositions) {
 					at.syncOrdersNowIfSupported()
 					at.notifyHighPriorityDecisionEvent("position_changed")
@@ -340,17 +341,17 @@ func sameBoolMap(a, b map[string]bool) bool {
 // reconcileProtectionOnce executes a single authoritative REST reconciliation pass across
 // this trader's own open positions (D40), enforcing the deterministic 3-tier policy.
 // Returns the observed own-position key set when GetPositions succeeded, or nil on read failure.
-func (at *AutoTrader) reconcileProtectionOnce(manager types.ProtectiveOrderManager, hasWS bool) map[string]bool {
+func (at *AutoTrader) reconcileProtectionOnce(adapter Trader, manager types.ProtectiveOrderManager, hasWS bool) map[string]bool {
 	nowMs := time.Now().UTC().UnixMilli()
 	staleAfterMs := int64(types.DefaultProtectionStaleAfterMs)
 	if candidate := at.reconcileInterval().Milliseconds() * 3; candidate > staleAfterMs {
 		staleAfterMs = candidate
 	}
 
-	if refresher, ok := at.trader.(interface{ ClearPositionsCache() }); ok {
+	if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
 		refresher.ClearPositionsCache()
 	}
-	positions, err := at.trader.GetPositions()
+	positions, err := adapter.GetPositions()
 	if err != nil {
 		at.recordProtectionReadFailure(fmt.Sprintf("position read failed: %v", err))
 		return nil
@@ -490,10 +491,10 @@ func (at *AutoTrader) reconcileProtectionOnce(manager types.ProtectiveOrderManag
 
 			// Confirm the position itself still exists live on exchange before firing an emergency close,
 			// so a stop-loss fill that already closed the position between reads never latches an incident block.
-			if refresher, ok := at.trader.(interface{ ClearPositionsCache() }); ok {
+			if refresher, ok := adapter.(interface{ ClearPositionsCache() }); ok {
 				refresher.ClearPositionsCache()
 			}
-			if freshPositions, posErr := at.trader.GetPositions(); posErr == nil {
+			if freshPositions, posErr := adapter.GetPositions(); posErr == nil {
 				targetKey := ownPositionKey(symbol, side)
 				stillOpen := false
 				for _, fp := range freshPositions {
@@ -515,7 +516,7 @@ func (at *AutoTrader) reconcileProtectionOnce(manager types.ProtectiveOrderManag
 
 			at.logErrorf("🚨 [%s] Protection monitor confirmed %s %s missing stop loss (status=%s); executing emergency close and blocking new opens",
 				at.name, strings.ToUpper(side), symbol, secondStatus)
-			if closeErr := at.emergencyClosePosition(symbol, side); closeErr != nil {
+			if closeErr := at.emergencyClosePositionWith(adapter, symbol, side); closeErr != nil {
 				if errors.Is(closeErr, types.ErrPositionNotFound) {
 					at.logInfof("  ✅ [%s] %s %s was already closed on exchange", at.name, strings.ToUpper(side), symbol)
 					at.ClearPeakPnLCache(symbol, side)
@@ -644,4 +645,102 @@ func (at *AutoTrader) recordProtectionReadFailure(msg string) {
 	if notify {
 		at.notifyHighPriorityDecisionEvent("protection_unreadable")
 	}
+}
+
+// emergencyClosePositionWith closes one own position through the given adapter.
+// The running monitor passes at.trader (the gated instance); the post-stop
+// keeper passes its separate probe adapter, so the stopped decision instance's
+// revoked authority stays closed.
+func (at *AutoTrader) emergencyClosePositionWith(adapter Trader, symbol, side string) error {
+	switch side {
+	case "long":
+		order, err := adapter.CloseLong(symbol, 0) // 0 = close all
+		if err != nil {
+			return err
+		}
+		logger.Infof("✅ Emergency close long position succeeded, order ID: %v", order["orderId"])
+	case "short":
+		order, err := adapter.CloseShort(symbol, 0) // 0 = close all
+		if err != nil {
+			return err
+		}
+		logger.Infof("✅ Emergency close short position succeeded, order ID: %v", order["orderId"])
+	default:
+		return fmt.Errorf("unknown position direction: %s", side)
+	}
+	return nil
+}
+
+// StopKeeperSyncInterval is how often a stopped trader's keeper reconciles
+// orders and fills. It is a var so tests can shorten the cadence.
+var StopKeeperSyncInterval = 30 * time.Second
+
+// StartStopKeeper keeps a stopped trader's protection duties alive: order and
+// fill reconciliation, protection checks and the already authorized emergency
+// close on a position that lost its stop. It never runs a decision cycle. The
+// adapter is the keeper's own probe instance; the stopped decision instance
+// stays revoked.
+func (at *AutoTrader) StartStopKeeper(adapter Trader, stop <-chan struct{}) {
+	at.StartStopKeeperWithDone(adapter, stop, nil)
+}
+
+// StartStopKeeperWithDone is StartStopKeeper with a channel closed when the
+// keeper goroutine exits, so a removal can wait for its last pass.
+func (at *AutoTrader) StartStopKeeperWithDone(adapter Trader, stop <-chan struct{}, done chan struct{}) {
+	if at == nil || adapter == nil || stop == nil {
+		return
+	}
+	// The keeper may replace protection after the stop; its stages persist on
+	// the same intent family so recovery can read them back (AC-11).
+	if at.store != nil {
+		if setter, ok := adapter.(interface {
+			SetProtectionStageRecorder(gate.ProtectionStageRecorder)
+		}); ok {
+			setter.SetProtectionStageRecorder(at.store.ProtectionReplacement())
+		}
+	}
+	syncer, hasSync := adapter.(interface {
+		SyncOrdersFromGate(traderID, exchangeID, exchangeType string, st *store.Store) error
+	})
+	manager, hasManager := adapter.(types.ProtectiveOrderManager)
+	interval := StopKeeperSyncInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	syncOnce := func() {
+		if !hasSync || at.store == nil {
+			return
+		}
+		if err := syncer.SyncOrdersFromGate(at.id, at.exchangeID, at.exchange, at.store); err != nil {
+			at.logWarnf("⚠️ [%s] Stopped-trader order sync failed: %v", at.name, err)
+		}
+	}
+	at.monitorWg.Add(1)
+	go func() {
+		defer at.monitorWg.Done()
+		if done != nil {
+			defer close(done)
+		}
+		// One immediate pass so a fill that happened before the stop is not
+		// left for the first tick.
+		syncOnce()
+		if hasManager && at.store != nil {
+			at.reconcileProtectionOnce(adapter, manager, false)
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				logger.Infof("⏹ [%s] Stopped post-stop protection keeper", at.name)
+				return
+			case <-ticker.C:
+				if hasManager && at.store != nil {
+					at.reconcileProtectionOnce(adapter, manager, false)
+				}
+				syncOnce()
+			}
+		}
+	}()
+	logger.Infof("🛡️ [%s] Started post-stop protection keeper (reconcile every %v)", at.name, interval)
 }

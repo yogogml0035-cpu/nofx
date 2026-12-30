@@ -74,4 +74,47 @@ describe('TradersList trader configuration', () => {
     expect(screen.queryByTitle('在竞技场显示')).toBeNull()
     expect(screen.queryByTitle('在竞技场隐藏')).toBeNull()
   })
+
+  it('renders restricted desired-running trader as Restricted, non-editable, and stoppable even when is_running is false', () => {
+    const onToggleTrader = vi.fn()
+    render(
+      <TradersList
+        traders={[
+          {
+            ...stoppedTrader,
+            is_running: false,
+            desired_state: 'running',
+            runtime_status: 'restricted',
+          },
+        ]}
+        isLoading={false}
+        allExchanges={[]}
+        configuredModelsCount={1}
+        configuredExchangesCount={1}
+        status="1 个交易员运行中"
+        visibleTraderAddresses={new Set()}
+        copiedId={null}
+        togglingTraderIds={new Set()}
+        language="zh"
+        onNavigate={noop}
+        onEditTrader={noop}
+        onToggleTrader={onToggleTrader}
+        onDeleteTrader={noop}
+        onToggleTraderAddress={noop}
+        onCopyAddress={noop}
+      />
+    )
+
+    expect(screen.getByTestId('trader-status-badge-trader-1')).toHaveTextContent(
+      '受限'
+    )
+    expect(screen.queryByText('已停止')).toBeNull()
+    expect(screen.getByRole('button', { name: '查看配置' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '编辑' })).toBeNull()
+
+    const stopBtn = screen.getByRole('button', { name: '停止' })
+    expect(screen.queryByRole('button', { name: '启动' })).toBeNull()
+    fireEvent.click(stopBtn)
+    expect(onToggleTrader).toHaveBeenCalledWith('trader-1', true)
+  })
 })

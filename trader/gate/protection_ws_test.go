@@ -295,16 +295,21 @@ func TestSubscribeProtectionEventsFailsOnPrivateChannelError(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		var req gateWSRequest
-		if err := conn.ReadJSON(&req); err != nil {
-			return
+		// The client writes every subscribe frame before it reads. Answer each
+		// frame and keep the connection open so the error is always read, never
+		// a broken pipe from a frame the server discarded.
+		for {
+			var req gateWSRequest
+			if err := conn.ReadJSON(&req); err != nil {
+				return
+			}
+			_ = conn.WriteJSON(map[string]interface{}{
+				"time":    req.Time,
+				"channel": req.Channel,
+				"event":   "subscribe",
+				"error":   map[string]interface{}{"code": 2, "message": "invalid auth"},
+			})
 		}
-		_ = conn.WriteJSON(map[string]interface{}{
-			"time":    req.Time,
-			"channel": req.Channel,
-			"event":   "subscribe",
-			"error":   map[string]interface{}{"code": 2, "message": "invalid auth"},
-		})
 	}))
 	t.Cleanup(wsSrv.Close)
 

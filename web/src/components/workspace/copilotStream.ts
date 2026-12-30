@@ -1,6 +1,16 @@
-import type { AgentStreamEvent } from '../../lib/api/agent'
-import type { AgentMessage, AgentStep } from '../../types/agent'
-import type { AgentToolCallTrace } from '../../types'
+import { parseActionProposal } from '../../lib/api/agent'
+import type {
+  AgentMessage,
+  AgentTaskConnectionState,
+  AgentTaskEvent,
+  AgentTaskState,
+  AgentTaskStreamFrame,
+} from '../../types/agent'
+import type {
+  AgentToolCallTrace,
+  ManualAccountClarification,
+  MessageActionProposal,
+} from '../../types'
 
 export const MUTATING_AGENT_TOOLS = new Set<string>([
   'manage_trader',
@@ -27,6 +37,15 @@ export function isMutatingAgentTool(name: string): boolean {
   return MUTATING_AGENT_TOOLS.has(name.trim().toLowerCase())
 }
 
+export function isTerminalTaskState(state?: AgentTaskState): boolean {
+  return (
+    state === 'completed' ||
+    state === 'failed' ||
+    state === 'interrupted' ||
+    state === 'cancelled'
+  )
+}
+
 let msgIdCounter = 0
 
 export function nextMsgId(): string {
@@ -40,291 +59,539 @@ export function nowTimeLabel(): string {
   })
 }
 
-export function mergeStreamText(current: string, incoming: string): string {
-  if (!incoming) return current
-  if (!current) return incoming
-  if (incoming === current) return current
-  if (incoming.startsWith(current)) return incoming
-  if (current.startsWith(incoming)) return current
-  return current + incoming
+export function formatCompletedTimeLabel(iso?: string): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
 }
 
-export function appendToolCall(
-  existing: AgentToolCallTrace[] | undefined,
-  toolName: string
-): AgentToolCallTrace[] {
-  const prev = existing ?? []
-  const last = prev[prev.length - 1]
-  if (last && last.name === toolName) {
-    return prev.map((item, idx) =>
-      idx === prev.length - 1
-        ? { ...item, status: 'running', count: (item.count ?? 1) + 1 }
-        : { ...item, status: 'completed' }
-    )
+export interface TaskStreamState {
+  taskId: string
+  sessionVersion: number
+  lastContiguousSeq: number
+  snapshotAppliedSeq: number
+  highestSeenSeq: number
+  buffered: Map<number, AgentTaskEvent>
+  text: string
+  toolOrder: string[]
+  toolsByCallId: Record<string, AgentToolCallTrace>
+  proposals: MessageActionProposal[]
+  proposalIds: Set<string>
+  accountClarifications: ManualAccountClarification[]
+  clarificationKeys: Set<string>
+  terminalState?: AgentTaskState
+  terminalReason?: string
+  completedAt?: string
+  pendingTerminal?: Extract<AgentTaskStreamFrame, { type: 'terminal' }>
+  needsBackfill: boolean
+  connectionState: AgentTaskConnectionState
+  cancelPending: boolean
+  ranMutatingTool: boolean
+}
+
+export function createTaskStreamState(
+  taskId: string,
+  sessionVersion: number,
+  initialLastSeq = 0,
+  initialText = '',
+  existingTools?: AgentToolCallTrace[],
+  existingProposals?: MessageActionProposal[],
+  existingClarifications?: ManualAccountClarification[]
+): TaskStreamState {
+  const toolOrder: string[] = []
+  const toolsByCallId: Record<string, AgentToolCallTrace> = {}
+  if (existingTools) {
+    existingTools.forEach((tool, idx) => {
+      const key = `existing-${idx}-${tool.name}`
+      toolOrder.push(key)
+      toolsByCallId[key] = { ...tool }
+    })
   }
-  return [
-    ...prev.map((item) =>
-      item.status === 'running'
-        ? { ...item, status: 'completed' as const }
-        : item
-    ),
-    { name: toolName, status: 'running', count: 1 },
-  ]
-}
-
-export function completeToolCalls(
-  existing: AgentToolCallTrace[] | undefined
-): AgentToolCallTrace[] | undefined {
-  if (!existing || existing.length === 0) return existing
-  return existing.map((item) =>
-    item.status === 'running' ? { ...item, status: 'completed' as const } : item
-  )
-}
-
-export function appendStep(
-  existing: AgentStep[] | undefined,
-  step: AgentStep
-): AgentStep[] {
-  const prev = existing ?? []
-  const index = prev.findIndex((item) => item.id === step.id)
-  if (index === -1) return [...prev, step]
-  return prev.map((item, idx) => (idx === index ? { ...item, ...step } : item))
-}
-
-export function parsePlanSteps(data: string): AgentStep[] {
-  const text = data.replace(/^🗺️\s*(Plan|计划):\s*/i, '').trim()
-  if (!text) return []
-  return text.split(/\s*->\s*/).map((part, idx) => ({
-    id: `action-${idx + 1}`,
-    label: part.replace(/^\d+\./, '').trim() || `Step ${idx + 1}`,
-    status: 'pending',
-  }))
-}
-
-export function parseStepEvent(data: string, fallbackIndex: number): AgentStep {
-  const match =
-    data.match(/Step\s+(\d+)\/(\d+):\s+(.+)$/i) ||
-    data.match(/步骤\s+(\d+)\/(\d+):\s+(.+)$/)
-  if (match) {
-    return {
-      id: `action-${match[1]}`,
-      label: match[3].trim(),
-      status: 'running',
-      detail: data,
+  const proposals: MessageActionProposal[] = []
+  const proposalIds = new Set<string>()
+  if (existingProposals) {
+    for (const p of existingProposals) {
+      if (!proposalIds.has(p.proposal_id)) {
+        proposalIds.add(p.proposal_id)
+        proposals.push(p)
+      }
+    }
+  }
+  const accountClarifications: ManualAccountClarification[] = []
+  const clarificationKeys = new Set<string>()
+  if (existingClarifications) {
+    for (const item of existingClarifications) {
+      const key = JSON.stringify(item.accounts.map((a) => a.exchange_id))
+      if (!clarificationKeys.has(key)) {
+        clarificationKeys.add(key)
+        accountClarifications.push(item)
+      }
     }
   }
   return {
-    id: `step-${fallbackIndex}`,
-    label: data,
-    status: 'running',
-    detail: data,
+    taskId,
+    sessionVersion,
+    lastContiguousSeq: initialLastSeq,
+    snapshotAppliedSeq: 0,
+    highestSeenSeq: initialLastSeq,
+    buffered: new Map(),
+    text: initialText,
+    toolOrder,
+    toolsByCallId,
+    proposals,
+    proposalIds,
+    accountClarifications,
+    clarificationKeys,
+    needsBackfill: false,
+    connectionState: 'connecting',
+    cancelPending: false,
+    ranMutatingTool: false,
   }
 }
 
-export function markLatestRunningStepCompleted(
-  existing: AgentStep[] | undefined,
-  detail: string
-): AgentStep[] {
-  const prev = existing ?? []
-  for (let i = prev.length - 1; i >= 0; i -= 1) {
-    if (prev[i].status === 'running') {
-      return prev.map((step, idx) =>
-        idx === i ? { ...step, status: 'completed', detail } : step
-      )
-    }
+function cloneState(state: TaskStreamState): TaskStreamState {
+  return {
+    ...state,
+    buffered: new Map(state.buffered),
+    toolOrder: [...state.toolOrder],
+    toolsByCallId: { ...state.toolsByCallId },
+    proposals: [...state.proposals],
+    proposalIds: new Set(state.proposalIds),
+    accountClarifications: [...state.accountClarifications],
+    clarificationKeys: new Set(state.clarificationKeys),
   }
-  return prev
 }
 
-export interface StreamReducerContext {
-  botId: string
-  finalText: string
-  stepCounter: number
-  timeLabel: string
+function parseAccountClarification(
+  raw: unknown
+): ManualAccountClarification | null {
+  const obj = typeof raw === 'string' ? parseJSONObject(raw) : raw
+  if (
+    !obj ||
+    typeof obj !== 'object' ||
+    Array.isArray(obj) ||
+    (obj as Record<string, unknown>).status !==
+      'account_clarification_required' ||
+    (obj as Record<string, unknown>).requires_account_selection !== true
+  ) {
+    return null
+  }
+  const rec = obj as Record<string, unknown>
+  if (!Array.isArray(rec.accounts)) return null
+  const accounts = rec.accounts
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' && item !== null && !Array.isArray(item)
+    )
+    .map((item) => ({
+      exchange_id: typeof item.exchange_id === 'string' ? item.exchange_id : '',
+      exchange: typeof item.exchange === 'string' ? item.exchange : '',
+      name: typeof item.name === 'string' ? item.name : '',
+      account_name:
+        typeof item.account_name === 'string' ? item.account_name : '',
+      testnet: item.testnet === true,
+    }))
+    .filter((acc) => acc.exchange_id.length > 0)
+  if (accounts.length === 0) return null
+  return {
+    status: 'account_clarification_required',
+    requires_account_selection: true,
+    message: typeof rec.message === 'string' ? rec.message : '',
+    accounts,
+  }
 }
 
-export function applyStreamEventToMessages(
-  messages: AgentMessage[],
-  event: Exclude<
-    AgentStreamEvent,
-    { type: 'error' } | { type: 'action_proposal_resolved' }
-  >,
-  ctx: StreamReducerContext
-): AgentMessage[] {
-  const { botId, finalText, stepCounter, timeLabel } = ctx
+function parseJSONObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+function applyOneContiguousEvent(next: TaskStreamState, event: AgentTaskEvent) {
+  next.lastContiguousSeq = event.seq
+  if (event.seq > next.highestSeenSeq) {
+    next.highestSeenSeq = event.seq
+  }
+  if (
+    next.connectionState === 'connecting' ||
+    next.connectionState === 'reconnecting'
+  ) {
+    next.connectionState = 'streaming'
+  }
+
   switch (event.type) {
-    case 'tool':
-      return messages.map((m) =>
-        m.id === botId
-          ? {
-              ...m,
-              toolCalls: appendToolCall(m.toolCalls, event.name),
-              time: timeLabel,
-            }
-          : m
-      )
-    case 'action_proposal':
-      return messages.map((m) => {
-        if (m.id !== botId) return m
-        const prevProposals = m.proposals ?? []
-        const exists = prevProposals.some(
-          (p) => p.proposal_id === event.proposal.proposal_id
-        )
-        return {
-          ...m,
-          toolCalls: completeToolCalls(m.toolCalls),
-          proposals: exists
-            ? prevProposals
-            : [...prevProposals, event.proposal],
-          time: timeLabel,
-        }
-      })
-    case 'delta':
-      return messages.map((m) =>
-        m.id === botId
-          ? {
-              ...m,
-              text: finalText,
-              toolCalls: completeToolCalls(m.toolCalls),
-              time: timeLabel,
-            }
-          : m
-      )
-    case 'plan': {
-      const parsedSteps = parsePlanSteps(event.text)
-      if (parsedSteps.length === 0) return messages
-      return messages.map((m) =>
-        m.id === botId ? { ...m, steps: parsedSteps, time: timeLabel } : m
-      )
+    case 'delta': {
+      if (next.terminalState) return
+      const payload = parseJSONObject(event.payload)
+      // Preserve whitespace, newlines, and repeated characters verbatim.
+      if (payload && typeof payload.text === 'string') {
+        next.text += payload.text
+      }
+      break
     }
-    case 'step_start':
-      return messages.map((m) =>
-        m.id === botId
+    case 'tool_granted': {
+      const payload = parseJSONObject(event.payload)
+      const callId =
+        payload && typeof payload.call_id === 'string' ? payload.call_id : ''
+      const name =
+        payload && typeof payload.name === 'string' ? payload.name : ''
+      if (!callId || next.toolsByCallId[callId]) return
+      next.toolOrder.push(callId)
+      next.toolsByCallId[callId] = {
+        name: name || 'tool',
+        status: 'running',
+        count: 1,
+      }
+      break
+    }
+    case 'tool_result': {
+      const payload = parseJSONObject(event.payload)
+      const callId =
+        payload && typeof payload.call_id === 'string' ? payload.call_id : ''
+      const name =
+        payload && typeof payload.name === 'string' ? payload.name : ''
+      if (!callId) return
+      const prev = next.toolsByCallId[callId]
+      const resolvedName = name || prev?.name || 'tool'
+      if (!prev) {
+        next.toolOrder.push(callId)
+      }
+      next.toolsByCallId[callId] = {
+        name: resolvedName,
+        status: 'completed',
+        count: 1,
+      }
+      if (isMutatingAgentTool(resolvedName)) {
+        next.ranMutatingTool = true
+      }
+      const clarification = parseAccountClarification(payload?.result)
+      if (clarification) {
+        const key = `${callId}:${JSON.stringify(clarification.accounts.map((a) => a.exchange_id))}`
+        if (!next.clarificationKeys.has(key)) {
+          next.clarificationKeys.add(key)
+          next.accountClarifications.push(clarification)
+        }
+      }
+      break
+    }
+    case 'action_proposal': {
+      const proposal = parseActionProposal(parseJSONObject(event.payload))
+      if (!proposal || next.proposalIds.has(proposal.proposal_id)) return
+      next.proposalIds.add(proposal.proposal_id)
+      next.proposals.push(proposal)
+      break
+    }
+    case 'action_proposal_resolved': {
+      const payload = parseJSONObject(event.payload)
+      const proposalId =
+        payload && typeof payload.proposal_id === 'string'
+          ? payload.proposal_id
+          : ''
+      if (!proposalId) return
+      next.proposals = next.proposals.map((p) =>
+        p.proposal_id === proposalId
           ? {
-              ...m,
-              steps: appendStep(
-                m.steps,
-                parseStepEvent(event.text, stepCounter)
-              ),
-              time: timeLabel,
+              ...p,
+              status:
+                payload?.status === 'confirmed' ||
+                payload?.status === 'cancelled' ||
+                payload?.status === 'expired' ||
+                payload?.status === 'superseded' ||
+                payload?.status === 'failed'
+                  ? payload.status
+                  : p.status,
+              resolvedOption:
+                typeof payload?.option === 'string'
+                  ? payload.option
+                  : p.resolvedOption,
+              resolutionMessage:
+                typeof payload?.message === 'string'
+                  ? payload.message
+                  : p.resolutionMessage,
+              operationId:
+                typeof payload?.operation_id === 'string'
+                  ? payload.operation_id
+                  : p.operationId,
+              stage:
+                typeof payload?.stage === 'string' ? payload.stage : p.stage,
+              resultPayload:
+                payload?.result &&
+                typeof payload.result === 'object' &&
+                !Array.isArray(payload.result)
+                  ? (payload.result as Record<string, unknown>)
+                  : p.resultPayload,
             }
-          : m
+          : p
       )
-    case 'step_complete':
-      return messages.map((m) =>
-        m.id === botId
-          ? {
-              ...m,
-              steps: markLatestRunningStepCompleted(m.steps, event.text),
-              time: timeLabel,
-            }
-          : m
-      )
-    case 'replan':
-      return messages.map((m) =>
-        m.id === botId
-          ? {
-              ...m,
-              steps: appendStep(m.steps, {
-                id: `replan-${Date.now()}`,
-                label: event.text,
-                status: 'replanned',
-                detail: event.text,
-              }),
-              time: timeLabel,
-            }
-          : m
-      )
-    case 'done':
-      return messages.map((m) =>
-        m.id === botId
-          ? {
-              ...m,
-              text: finalText || m.text || event.text,
-              toolCalls: completeToolCalls(m.toolCalls),
-              streaming: false,
-              time: timeLabel,
-            }
-          : m
-      )
+      break
+    }
+    case 'cancel_requested': {
+      if (!next.terminalState) {
+        next.cancelPending = true
+        next.connectionState = 'cancel_pending'
+      }
+      break
+    }
+    case 'terminal': {
+      if (next.terminalState) return
+      const payload = parseJSONObject(event.payload)
+      const rawState =
+        payload && typeof payload.state === 'string' ? payload.state : ''
+      if (
+        rawState === 'completed' ||
+        rawState === 'failed' ||
+        rawState === 'interrupted' ||
+        rawState === 'cancelled'
+      ) {
+        next.terminalState = rawState
+        next.terminalReason =
+          payload && typeof payload.reason === 'string' && payload.reason
+            ? payload.reason
+            : undefined
+        next.cancelPending = false
+        next.connectionState = 'terminal'
+        completeToolsInPlace(next)
+      }
+      break
+    }
+    default:
+      break
   }
 }
 
-export function finalizeStreamingMessage(
-  messages: AgentMessage[],
-  botId: string,
-  finalText: string,
-  noResponseFallback: string,
-  timeLabel: string
-): AgentMessage[] {
-  return messages.map((m) =>
-    m.id === botId && m.streaming
-      ? {
-          ...m,
-          text:
-            finalText ||
-            m.text ||
-            (m.proposals && m.proposals.length > 0 ? '' : noResponseFallback),
-          toolCalls: completeToolCalls(m.toolCalls),
-          streaming: false,
-          time: timeLabel,
-        }
-      : m
-  )
+function completeToolsInPlace(next: TaskStreamState) {
+  for (const callId of next.toolOrder) {
+    const tool = next.toolsByCallId[callId]
+    if (tool && tool.status === 'running') {
+      next.toolsByCallId[callId] = { ...tool, status: 'completed' }
+    }
+  }
 }
 
-export function applyAbortToMessage(
-  messages: AgentMessage[],
-  botId: string,
-  timeLabel: string
-): AgentMessage[] {
-  return messages.map((m) =>
-    m.id === botId
-      ? {
-          ...m,
-          toolCalls: completeToolCalls(m.toolCalls),
-          streaming: false,
-          time: m.time || timeLabel,
-        }
-      : m
-  )
+function flushPendingTerminal(next: TaskStreamState) {
+  const pending = next.pendingTerminal
+  if (!pending) return
+  if (next.terminalState) {
+    if (!next.completedAt && pending.terminal_committed_at) {
+      next.completedAt = pending.terminal_committed_at
+    }
+    next.pendingTerminal = undefined
+    return
+  }
+  if (next.buffered.size > 0 || pending.seq > next.lastContiguousSeq + 1) {
+    return
+  }
+  next.terminalState = pending.state
+  next.terminalReason = pending.terminal_reason
+  next.completedAt = pending.terminal_committed_at
+  if (pending.seq > next.lastContiguousSeq) {
+    next.lastContiguousSeq = pending.seq
+  }
+  next.pendingTerminal = undefined
+  next.cancelPending = false
+  next.connectionState = 'terminal'
+  completeToolsInPlace(next)
 }
 
-export function applyErrorToMessage(
-  messages: AgentMessage[],
-  botId: string,
-  errorText: string,
-  timeLabel: string
-): AgentMessage[] {
-  return messages.map((m) =>
-    m.id === botId
-      ? {
-          ...m,
-          text: `⚠️ Error: ${errorText}`,
-          toolCalls: completeToolCalls(m.toolCalls),
-          streaming: false,
-          time: timeLabel,
-        }
-      : m
-  )
+function drainBuffered(next: TaskStreamState) {
+  while (next.buffered.has(next.lastContiguousSeq + 1)) {
+    const candidate = next.buffered.get(next.lastContiguousSeq + 1)!
+    next.buffered.delete(candidate.seq)
+    applyOneContiguousEvent(next, candidate)
+  }
+  flushPendingTerminal(next)
+  next.needsBackfill = next.buffered.size > 0 || Boolean(next.pendingTerminal)
 }
 
-export function applyStopToStreamingMessages(
+export function applyTaskEvent(
+  state: TaskStreamState,
+  event: AgentTaskEvent,
+  sessionVersion?: number
+): TaskStreamState {
+  if (event.task_id && event.task_id !== state.taskId) {
+    return state
+  }
+  if (sessionVersion !== undefined && sessionVersion !== state.sessionVersion) {
+    return state
+  }
+  if (event.seq <= state.lastContiguousSeq) {
+    if (event.type === 'terminal' && !state.terminalState) {
+      const next = cloneState(state)
+      applyOneContiguousEvent(next, event)
+      return next
+    }
+    return state
+  }
+
+  const next = cloneState(state)
+  if (event.seq > next.highestSeenSeq) {
+    next.highestSeenSeq = event.seq
+  }
+  if (event.seq > next.lastContiguousSeq + 1) {
+    if (!next.buffered.has(event.seq)) {
+      next.buffered.set(event.seq, event)
+    }
+    next.needsBackfill = true
+    return next
+  }
+
+  applyOneContiguousEvent(next, event)
+  drainBuffered(next)
+  return next
+}
+
+export function applyTaskSnapshot(
+  state: TaskStreamState,
+  frame: Extract<AgentTaskStreamFrame, { type: 'snapshot' }>
+): TaskStreamState {
+  if (
+    frame.task_id !== state.taskId ||
+    frame.session_version !== state.sessionVersion
+  ) {
+    return state
+  }
+  if (
+    frame.seq < state.lastContiguousSeq ||
+    (frame.seq === state.snapshotAppliedSeq && state.snapshotAppliedSeq > 0)
+  ) {
+    return state
+  }
+
+  const next = cloneState(state)
+  next.text = frame.snapshot.text
+  next.snapshotAppliedSeq = frame.seq
+  if (frame.seq > next.lastContiguousSeq) {
+    next.lastContiguousSeq = frame.seq
+  }
+  if (frame.seq > next.highestSeenSeq) {
+    next.highestSeenSeq = frame.seq
+  }
+  if (frame.snapshot.tools) {
+    for (const tool of frame.snapshot.tools) {
+      const key = tool.call_id
+      if (!key) continue
+      if (!next.toolsByCallId[key]) {
+        next.toolOrder.push(key)
+      }
+      next.toolsByCallId[key] = {
+        name: tool.name || next.toolsByCallId[key]?.name || 'tool',
+        status: 'completed',
+        count: 1,
+      }
+    }
+  }
+  for (const seq of Array.from(next.buffered.keys())) {
+    if (seq <= next.lastContiguousSeq) {
+      next.buffered.delete(seq)
+    }
+  }
+  drainBuffered(next)
+  return next
+}
+
+export function applyTaskTerminal(
+  state: TaskStreamState,
+  frame: Extract<AgentTaskStreamFrame, { type: 'terminal' }>
+): TaskStreamState {
+  if (
+    frame.task_id !== state.taskId ||
+    frame.session_version !== state.sessionVersion
+  ) {
+    return state
+  }
+  const next = cloneState(state)
+  if (frame.seq > next.highestSeenSeq) {
+    next.highestSeenSeq = frame.seq
+  }
+  const hasGap =
+    frame.seq > next.lastContiguousSeq + 1 || next.buffered.size > 0
+  if (hasGap && !next.terminalState) {
+    // Keep the contiguous frontier intact so missing deltas/snapshots merge before sealing.
+    if (!next.pendingTerminal) {
+      next.pendingTerminal = frame
+    } else if (
+      !next.pendingTerminal.terminal_committed_at &&
+      frame.terminal_committed_at
+    ) {
+      next.pendingTerminal = {
+        ...next.pendingTerminal,
+        terminal_committed_at: frame.terminal_committed_at,
+      }
+    }
+    next.needsBackfill = true
+    return next
+  }
+  if (!next.terminalState) {
+    next.terminalState = frame.state
+    next.terminalReason = frame.terminal_reason
+    next.completedAt = frame.terminal_committed_at
+  } else if (!next.completedAt && frame.terminal_committed_at) {
+    next.completedAt = frame.terminal_committed_at
+  }
+  if (!hasGap && frame.seq > next.lastContiguousSeq) {
+    next.lastContiguousSeq = frame.seq
+  }
+  next.pendingTerminal = undefined
+  next.cancelPending = false
+  next.connectionState = 'terminal'
+  next.needsBackfill = false
+  completeToolsInPlace(next)
+  return next
+}
+
+export function taskStreamToolCalls(
+  state: TaskStreamState
+): AgentToolCallTrace[] | undefined {
+  if (state.toolOrder.length === 0) return undefined
+  return state.toolOrder
+    .map((id) => state.toolsByCallId[id])
+    .filter((item): item is AgentToolCallTrace => Boolean(item))
+}
+
+export function applyTaskStreamStateToMessages(
   messages: AgentMessage[],
-  stoppedText: string,
-  timeLabel: string
+  botId: string,
+  state: TaskStreamState,
+  fallbackTimeLabel: string
 ): AgentMessage[] {
+  const isTerminal = isTerminalTaskState(state.terminalState)
   return messages.map((m) => {
-    if (m.role !== 'bot' || !m.streaming) return m
-    const nextText = m.text.trim()
-      ? `${m.text.trimEnd()}\n\n${stoppedText}`
-      : stoppedText
+    if (m.id !== botId) return m
+    const toolCalls = taskStreamToolCalls(state)
+    const timeLabel = state.completedAt
+      ? formatCompletedTimeLabel(state.completedAt)
+      : m.time || fallbackTimeLabel
     return {
       ...m,
-      text: nextText,
-      toolCalls: completeToolCalls(m.toolCalls),
-      streaming: false,
-      time: m.time || timeLabel,
+      text: state.text,
+      taskId: state.taskId,
+      sessionVersion: state.sessionVersion,
+      lastSeq: state.lastContiguousSeq,
+      taskState: state.terminalState ?? m.taskState ?? 'running',
+      terminalReason: state.terminalReason,
+      completedAt: state.completedAt,
+      connectionState: state.connectionState,
+      cancelPending: state.cancelPending,
+      toolCalls: toolCalls ?? m.toolCalls,
+      proposals: state.proposals.length > 0 ? state.proposals : m.proposals,
+      accountClarifications:
+        state.accountClarifications.length > 0
+          ? state.accountClarifications
+          : m.accountClarifications,
+      streaming: !isTerminal,
+      time: timeLabel,
     }
   })
 }

@@ -38,6 +38,7 @@ func (at *AutoTrader) saveEquitySnapshot(ctx *kernel.Context) {
 
 // saveDecision saves AI decision log to database (only records AI input/output, for debugging)
 func (at *AutoTrader) saveDecision(record *store.DecisionRecord) error {
+	at.stampDecisionEvidence(record)
 	if decisionSavedHook != nil {
 		decisionSavedHook(at, record)
 	}
@@ -60,6 +61,19 @@ func (at *AutoTrader) saveDecision(record *store.DecisionRecord) error {
 
 	logger.Infof("📝 Decision record saved: trader=%s, cycle=%d", at.id, at.cycleNumber)
 	return nil
+}
+
+// stampDecisionEvidence ties a decision to the run batch, the adopted strategy
+// version and the model revision it was rendered with (AC-13).
+func (at *AutoTrader) stampDecisionEvidence(record *store.DecisionRecord) {
+	if at == nil || record == nil {
+		return
+	}
+	_, ref, revision := at.cycleEvidence()
+	record.RunID = at.RunBatchID()
+	record.StrategyID = ref.ID
+	record.StrategyVersion = ref.Version
+	record.ModelRevision = revision
 }
 
 // GetStatus gets system status (for API)
@@ -103,7 +117,7 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"runtime_minutes":         runtimeMinutes,
 		"call_count":              callCount,
 		"initial_balance":         at.initialBalance,
-		"scan_interval":           at.scanCadence().String(),
+		"scan_interval":           time.Duration(at.scanInterval.Load()).String(),
 		"stop_until":              at.stopUntil.Format(time.RFC3339),
 		"last_reset_time":         lastResetTime.Format(time.RFC3339),
 		"ai_provider":             aiProvider,
@@ -127,10 +141,10 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 	}
 
 	// Add strategy info
-	if at.config.StrategyConfig != nil {
-		result["strategy_type"] = at.config.StrategyConfig.StrategyType
-		if at.config.StrategyConfig.GridConfig != nil {
-			result["grid_symbol"] = at.config.StrategyConfig.GridConfig.Symbol
+	if at.strategyType != "" {
+		result["strategy_type"] = at.strategyType
+		if at.gridSymbol != "" {
+			result["grid_symbol"] = at.gridSymbol
 		}
 	}
 
@@ -564,6 +578,8 @@ func (at *AutoTrader) createOrderRecord(orderID, symbol, action, positionSide st
 		ReduceOnly:      reduceOnly,
 		ClosePosition:   reduceOnly,
 		OrderAction:     orderAction,
+		RunID:           at.RunBatchID(),
+		StrategyVersion: at.strategyRef.Version,
 		CreatedAt:       time.Now().UTC().UnixMilli(),
 		UpdatedAt:       time.Now().UTC().UnixMilli(),
 	}

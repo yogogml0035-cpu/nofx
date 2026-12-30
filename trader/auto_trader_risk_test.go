@@ -81,8 +81,10 @@ func newRiskTestTrader(t *testing.T, stub *riskStub) *AutoTrader {
 	t.Helper()
 	return &AutoTrader{
 		id:                "trader-risk-1",
+		userID:            "user-1",
 		config:            AutoTraderConfig{},
 		trader:            stub,
+		accountKey:        "acct-trader-risk-1",
 		peakPnLCache:      make(map[string]float64),
 		peakPnLCacheMutex: sync.RWMutex{},
 	}
@@ -97,6 +99,8 @@ func newRiskTestStore(t *testing.T, positions ...*store.TraderPosition) *store.S
 	require.NoError(t, st.Trader().Create(&store.Trader{
 		ID: "trader-risk-1", UserID: "user-1", Name: "t", AIModelID: "model", ExchangeID: "exchange", InitialBalance: 0,
 	}))
+	_, err = st.AccountExecution().Grant("acct-trader-risk-1", "user-1", "trader-risk-1", false, time.Now(), 0)
+	require.NoError(t, err)
 	nowMs := time.Now().UTC().UnixMilli()
 	for _, pos := range positions {
 		pos.TraderID = "trader-risk-1"
@@ -286,6 +290,7 @@ func TestDrawdownGridTraderOwnsItsGridSymbol(t *testing.T) {
 		},
 	}}
 	at := newRiskTestTrader(t, stub)
+	grantOpenExecution(t, at)
 	at.config.StrategyConfig = &store.StrategyConfig{
 		StrategyType: "grid_trading",
 		GridConfig:   &store.GridStrategyConfig{Symbol: "DOGEUSDT"},

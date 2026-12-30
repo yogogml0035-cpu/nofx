@@ -5,8 +5,8 @@ import { OFFICIAL_LINKS } from '../../constants/branding'
 import type { Language } from '../../i18n/translations'
 import HeaderBar from './HeaderBar'
 
-const enEntries = ['Workspace', 'Config', 'Strategy', 'Data', 'Help']
-const zhEntries = ['工作台', '配置', '策略', '数据', '帮助']
+const enEntries = ['Workspace', 'Config', 'Strategy', 'Help']
+const zhEntries = ['工作台', '配置', '策略', '帮助']
 
 function LocationProbe() {
   const location = useLocation()
@@ -23,7 +23,7 @@ function renderHeader(options?: {
     isLoggedIn = false,
     language = 'en',
     onLoginRequired,
-    initialPath = '/data',
+    initialPath = '/strategy',
   } = options ?? {}
 
   render(
@@ -56,7 +56,7 @@ describe('HeaderBar', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('shows the exact 5 navigation tabs in order in English and removes Agent (Beta) and Realtime', () => {
+  it('shows the exact 4 navigation tabs in order in English and removes Agent (Beta) and Realtime', () => {
     const nav = renderHeader({ language: 'en' })
     const navButtons = Array.from(
       nav.querySelectorAll<HTMLButtonElement>('.nofx-nav-link')
@@ -67,7 +67,7 @@ describe('HeaderBar', () => {
     expect(within(nav).queryByText(/Realtime/i)).toBeNull()
   })
 
-  it('shows the exact 5 navigation tabs in order in Chinese and removes 实时', () => {
+  it('shows the exact 4 navigation tabs in order in Chinese and removes 实时', () => {
     const nav = renderHeader({ language: 'zh' })
     const navButtons = Array.from(
       nav.querySelectorAll<HTMLButtonElement>('.nofx-nav-link')
@@ -80,7 +80,7 @@ describe('HeaderBar', () => {
 
   it('navigates brand logo to /workspace when authenticated and / when logged out', () => {
     const { unmount } = render(
-      <MemoryRouter initialEntries={['/data']}>
+      <MemoryRouter initialEntries={['/strategy']}>
         <HeaderBar
           isLoggedIn={true}
           language="en"
@@ -94,7 +94,7 @@ describe('HeaderBar', () => {
     unmount()
 
     render(
-      <MemoryRouter initialEntries={['/data']}>
+      <MemoryRouter initialEntries={['/strategy']}>
         <HeaderBar isLoggedIn={false} language="en" user={null} />
         <LocationProbe />
       </MemoryRouter>

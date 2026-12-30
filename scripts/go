@@ -2,10 +2,16 @@
 # go 命令转发：宿主机有 Go 就直接用；没有（本机常态）则在 Docker 的 golang:1.25-alpine 里执行。
 # 源码目录挂到 /app，模块与构建缓存在 nofx-gocache 卷，CGO 可用（装 gcc）。
 # 用法与 go 一致：scripts/go test ./...、scripts/go build -o nofx .
+# NOFX_* 环境变量原样转发，NOFX_TEST_PG_* 用例因此能真正命中 PostgreSQL 而不是静默跳过。
+# NOFX_APK_MIRROR 可选：默认 Alpine CDN 不可达时换成可达镜像。
 set -e
 if command -v go >/dev/null 2>&1; then
 	exec go "$@"
 fi
-exec docker run --rm -v "$PWD":/app -v nofx-gocache:/go -w /app \
+NOFX_ENV_FILE="$(mktemp)"
+trap 'rm -f "$NOFX_ENV_FILE"' EXIT INT TERM
+env | grep -E '^NOFX_[A-Za-z0-9_]*=' > "$NOFX_ENV_FILE" || true
+docker run --rm --env-file "$NOFX_ENV_FILE" -v "$PWD":/app -v nofx-gocache:/go -w /app \
 	-e GOPROXY="${GOPROXY:-https://goproxy.cn,direct}" golang:1.25-alpine \
-	sh -c 'apk add --no-cache gcc musl-dev >/dev/null || exit 1; CGO_ENABLED=1 exec go "$@"' go "$@"
+	sh -c 'if [ -n "$NOFX_APK_MIRROR" ]; then sed -i "s#https://dl-cdn.alpinelinux.org#$NOFX_APK_MIRROR#g" /etc/apk/repositories; fi; \
+		apk add --no-cache gcc musl-dev >/dev/null || exit 1; CGO_ENABLED=1 exec go "$@"' go "$@"

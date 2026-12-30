@@ -1,12 +1,42 @@
 import { mutate as globalMutate, type ScopedMutator } from 'swr'
-import type { WorkspaceTraderSummary } from '../../types'
+import type { TraderRuntimeStatus, WorkspaceTraderSummary } from '../../types'
+
+const RUNTIME_STATUS_ORDER: Record<TraderRuntimeStatus, number> = {
+  running: 0,
+  recovering: 1,
+  restricted: 2,
+  failed: 3,
+  stopped: 4,
+}
+
+export function getEffectiveRuntimeStatus(trader: {
+  runtime_status?: TraderRuntimeStatus
+  is_running?: boolean
+}): TraderRuntimeStatus {
+  if (trader.runtime_status) return trader.runtime_status
+  return trader.is_running ? 'running' : 'stopped'
+}
 
 export function sortTradersRunningFirst(
   traders: WorkspaceTraderSummary[]
 ): WorkspaceTraderSummary[] {
   return [...traders].sort(
-    (a, b) => Number(b.is_running) - Number(a.is_running)
+    (a, b) =>
+      RUNTIME_STATUS_ORDER[getEffectiveRuntimeStatus(a)] -
+      RUNTIME_STATUS_ORDER[getEffectiveRuntimeStatus(b)]
   )
+}
+
+export function formatSignedContribution(
+  raw: string | null | undefined,
+  decimals = 2
+): string | null {
+  if (raw === null || raw === undefined || raw.trim() === '') return null
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return null
+  if (num === 0) return (0).toFixed(decimals)
+  const sign = num > 0 ? '+' : '-'
+  return `${sign}${Math.abs(num).toFixed(decimals)}`
 }
 
 export function getTraderAlertSeverity(
@@ -58,6 +88,7 @@ export async function refreshWorkspaceScopes(
       exactKeys.add(`equity-history-${targetId}`)
       keyPrefixes.add(`decisions/latest-${targetId}-`)
       keyPrefixes.add('equity-histories-')
+      keyPrefixes.add('workspace-contributions-')
       continue
     }
 
@@ -65,12 +96,14 @@ export async function refreshWorkspaceScopes(
       case 'workspace_summary':
         exactKeys.add('workspace-summary')
         keyPrefixes.add('equity-histories-')
+        keyPrefixes.add('workspace-contributions-')
         break
       case 'traders':
         exactKeys.add('workspace-summary')
         exactKeys.add('traders')
         exactKeys.add('traders-route')
         keyPrefixes.add('equity-histories-')
+        keyPrefixes.add('workspace-contributions-')
         break
       case 'strategies':
         exactKeys.add('workspace-summary')

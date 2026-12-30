@@ -84,9 +84,9 @@ func createStrategy352(t *testing.T, s *Server, id string) {
 	}))
 }
 
-func bindTraderToStrategy352(t *testing.T, s *Server, traderID, modelID, strategyID string) {
+func bindTraderToStrategy352(t *testing.T, s *Server, traderID, modelID, strategyID string, exchangeID ...string) {
 	t.Helper()
-	createHotTrader(t, s, traderID, modelID)
+	createHotTrader(t, s, traderID, modelID, exchangeID...)
 	record, err := s.store.Trader().GetByID(traderID)
 	require.NoError(t, err)
 	record.StrategyID = strategyID
@@ -191,12 +191,15 @@ func TestModelShrinkCountsRunningTraderPositions(t *testing.T) {
 	createHotModel(t, s, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
 	createStrategy352(t, s, "strategy-352")
 	bindTraderToStrategy352(t, s, "trader-pos", "big", "strategy-352")
+	adoptHotTrader(t, s, "trader-pos")
+	loadHotTraders(t, s)
+	waitTraderRunning(t, s, "trader-pos")
+	// The startup sync reconciles the account once before the first decision
+	// cycle; record the positions after it so the gate counts what is in the DB.
+	time.Sleep(500 * time.Millisecond)
 	insertOpenPosition(t, s, "trader-pos", "BTCUSDT", 0)
 	insertOpenPosition(t, s, "trader-pos", "ETHUSDT", 1)
 	insertOpenPosition(t, s, "trader-pos", "BTCUSDT", 2)
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-pos", true))
-	loadHotTraders(t, s)
-	waitTraderRunning(t, s, "trader-pos")
 
 	small, smallOut := 16_500, 12_000
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
@@ -219,7 +222,7 @@ func TestNoPositionStartGateKeepsA303Windows(t *testing.T) {
 	createHotModel(t, s, "win420", "Win 420K", "deepseek", 420_000, 65_536)
 	createStrategy352(t, s, "strategy-352")
 	bindTraderToStrategy352(t, s, "trader-400", "win400", "strategy-352")
-	bindTraderToStrategy352(t, s, "trader-420", "win420", "strategy-352")
+	bindTraderToStrategy352(t, s, "trader-420", "win420", "strategy-352", "exchange-hot-2")
 	for _, id := range []string{"trader-400", "trader-420"} {
 		w := callHandler(t, s.handleStartTrader, http.MethodPost, "/api/traders/"+id+"/start", "",
 			gin.Params{{Key: "id", Value: id}})
@@ -314,7 +317,7 @@ func TestStartGateUsesPersistedPromptTokens(t *testing.T) {
 	require.Contains(t, w.Body.String(), "900000")
 
 	// The manager auto-start path uses the same persisted lower bound.
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-observed", true))
+	adoptHotTrader(t, s, "trader-observed")
 	loadHotTraders(t, s)
 	stored, err := s.store.Trader().GetByID("trader-observed")
 	require.NoError(t, err)
@@ -331,7 +334,8 @@ func TestModelCapabilityCheckUsesPersistedPromptTokens(t *testing.T) {
 	bindTraderToStrategy352(t, s, "trader-unloaded", "big", "strategy-352")
 	require.NoError(t, s.store.GormDB().Model(&store.Trader{}).Where("id = ?", "trader-unloaded").
 		UpdateColumns(map[string]any{
-			"is_running":                true,
+			"desired_state":             store.TraderDesiredRunning,
+			"runtime_status":            store.TraderRuntimeRunning,
 			"last_prompt_input_tokens":  900_000,
 			"last_prompt_output_budget": 10_000,
 			"last_prompt_config_hash":   traderPromptConfigHash(t, s, "trader-unloaded"),

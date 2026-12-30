@@ -5,7 +5,7 @@ package trader
 import (
 	"errors"
 	"fmt"
-	"strings"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -56,6 +56,11 @@ func (s *ownershipStub) OpenShortProtected(req types.ProtectedOpenRequest) (type
 	return completedOpenResult(req), nil
 }
 
+func (s *ownershipStub) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	result := completedOpenResult(req)
+	return types.ProtectedOpenPlan{Contracts: result.Contracts, Quantity: result.Quantity}, nil
+}
+
 func (s *ownershipStub) VerifyOrderProtection(symbol, orderID string) error { return nil }
 
 // completedOpenResult 一次已成交的随单保护开仓
@@ -92,6 +97,10 @@ func (s *ownershipStub) UpdateProtection(req types.ProtectionUpdateRequest) (typ
 
 func (s *ownershipStub) GetPositions() ([]map[string]interface{}, error) {
 	return s.positions, nil
+}
+
+func (s *ownershipStub) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
+	return nil, nil
 }
 
 func (s *ownershipStub) GetBalance() (map[string]interface{}, error) {
@@ -242,6 +251,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 	t.Run("confirmed missing stop loss is closed", func(t *testing.T) {
 		stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 17)}, protection: unprotected()}
 		at := newOwnershipTrader(stub)
+		grantOpenExecution(t, at)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
 			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusTPOnly), TakeProfit: 0.07},
 			{Symbol: "ETH_USDT", Side: "short", StopLoss: 2000, ProtectionStatus: string(types.ProtectionStatusBothActive), ProtectionCoverageValid: true},
@@ -258,7 +268,9 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
 			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusUnreadable), ProtectionUnavailableReason: "status unavailable: timeout"},
 		})
-		require.Empty(t, failures)
+		// H2c: the failed read is marked unknown and alerted, never closed.
+		require.Len(t, failures, 1)
+		assert.Contains(t, failures[0].Error(), "not closing it")
 		assert.Zero(t, closed)
 		require.Len(t, remaining, 1)
 		assert.Empty(t, stub.closeLongs)
@@ -303,6 +315,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 		stub := &ownershipStub{closeErr: fmt.Errorf("%w: long position not found for DOGE_USDT", types.ErrPositionNotFound),
 			protection: unprotected()}
 		at := newOwnershipTrader(stub)
+		grantOpenExecution(t, at)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
 			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing)},
 		})
@@ -313,6 +326,7 @@ func TestEnforceProtectionInvariant(t *testing.T) {
 	t.Run("failed emergency close keeps the position and reports it", func(t *testing.T) {
 		stub := &ownershipStub{closeErr: errors.New("exchange down"), protection: unprotected()}
 		at := newOwnershipTrader(stub)
+		grantOpenExecution(t, at)
 		remaining, closed, failures := at.enforceProtectionInvariant([]kernel.PositionInfo{
 			{Symbol: "DOGE_USDT", Side: "long", ProtectionStatus: string(types.ProtectionStatusMissing)},
 			{Symbol: "ETH_USDT", Side: "short", StopLoss: 2000, ProtectionStatus: string(types.ProtectionStatusBothActive), ProtectionCoverageValid: true},
@@ -335,25 +349,61 @@ func TestPrepareOpenIsBlockedWhenProtectionCouldNotBeRestored(t *testing.T) {
 	assert.Contains(t, err.Error(), "opening is blocked this cycle")
 }
 
-// 开仓请求报错后交易所上出现了仓位：必须立即平掉，原始错误保留
-func TestClosePositionOpenedByFailedOpen(t *testing.T) {
-	stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 6)}}
+// AC-06: an open-long timeout whose readback only finds an unrelated short
+// position sends no close and marks the short as an independent lifecycle.
+func TestUnknownOpenLeavesIndependentShortUntouched(t *testing.T) {
+	stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "short", 6)}}
+	at := newOwnershipTrader(stub)
+	st, err := store.New(filepath.Join(t.TempDir(), "intent-independent.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	at.store = st
+	at.SetAccountKey("acct-independent")
+	openErr := errors.New("request timed out")
+
+	err = at.reconcileUnknownOpenOutcome("DOGEUSDT", "LONG", openErr, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), openErr.Error())
+	assert.Contains(t, err.Error(), "not closed")
+	assert.Empty(t, stub.closeShorts)
+	assert.Empty(t, stub.closeLongs)
+
+	lifecycle, err := st.PositionManagement().OpenLifecycleByKey("acct-independent", "DOGEUSDT", "SHORT")
+	require.NoError(t, err)
+	require.NotNil(t, lifecycle, "the unrelated short must be recorded as an independent lifecycle")
+	assert.Equal(t, store.LifecycleOriginExternal, lifecycle.Origin)
+}
+
+// AC-07: a same-side same-size position after a timeout is not proof that it
+// came from this request, so there is no close and no protection change.
+func TestUnknownOpenLeavesSameSidePositionUntouched(t *testing.T) {
+	stub := &ownershipStub{positions: []map[string]interface{}{ownPosition("DOGE_USDT", "long", 2)}}
+	at := newOwnershipTrader(stub)
+	st, err := store.New(filepath.Join(t.TempDir(), "intent-same-side.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	at.store = st
+	at.SetAccountKey("acct-same-side")
+	openErr := errors.New("request timed out")
+
+	err = at.reconcileUnknownOpenOutcome("DOGEUSDT", "LONG", openErr, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not proven to come from this request")
+	assert.Empty(t, stub.closeLongs)
+	assert.Empty(t, stub.closeShorts)
+	assert.Empty(t, stub.updates, "a same-side position must not be modified either")
+}
+
+func TestUnknownOpenWithoutPositionKeepsTheOriginalError(t *testing.T) {
+	stub := &ownershipStub{}
 	at := newOwnershipTrader(stub)
 	openErr := errors.New("request timed out")
 
-	err := at.closePositionOpenedByFailedOpen("DOGEUSDT", openErr)
+	err := at.reconcileUnknownOpenOutcome("DOGEUSDT", "LONG", openErr, "")
 	require.Error(t, err)
-	assert.True(t, strings.Contains(err.Error(), openErr.Error()), "the open error must be preserved")
-	assert.Equal(t, []string{"DOGE_USDT"}, stub.closeLongs)
-}
-
-func TestClosePositionOpenedByFailedOpenWithoutPosition(t *testing.T) {
-	stub := &ownershipStub{}
-	at := newOwnershipTrader(stub)
-	openErr := errors.New("rejected")
-
-	assert.Equal(t, openErr, at.closePositionOpenedByFailedOpen("DOGEUSDT", openErr))
+	assert.ErrorIs(t, err, openErr)
 	assert.Empty(t, stub.closeLongs)
+	assert.Empty(t, stub.closeShorts)
 }
 
 func TestNoteRejectedDecisions(t *testing.T) {

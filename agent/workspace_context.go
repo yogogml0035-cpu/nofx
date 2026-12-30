@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 
@@ -129,6 +130,31 @@ func sanitizeWorkspaceContext(st *store.Store, storeUserID string, raw *Workspac
 	return out
 }
 
+// sanitizeWorkspaceContextLogged sanitizes a client focus and records every
+// dropped field. A dropped field is a configuration mistake worth seeing, not a
+// silent fallback to another user's object.
+func sanitizeWorkspaceContextLogged(st *store.Store, storeUserID string, raw *WorkspaceContext, log *slog.Logger) *WorkspaceContext {
+	if raw == nil {
+		return nil
+	}
+	sanitized := sanitizeWorkspaceContext(st, storeUserID, raw)
+	if log != nil {
+		kept := func(pick func(*WorkspaceContext) string) bool {
+			return sanitized != nil && strings.TrimSpace(pick(sanitized)) != ""
+		}
+		drop := func(field, value, reason string, keptNow bool) {
+			if strings.TrimSpace(value) != "" && !keptNow {
+				log.Warn("workspace focus dropped", "field", field, "reason", reason)
+			}
+		}
+		drop("view_mode", raw.ViewMode, "not a supported view mode", kept(func(w *WorkspaceContext) string { return w.ViewMode }))
+		drop("trader_id", raw.TraderID, "trader is not owned by the current user", kept(func(w *WorkspaceContext) string { return w.TraderID }))
+		drop("strategy_id", raw.StrategyID, "strategy is not owned by the current user", kept(func(w *WorkspaceContext) string { return w.StrategyID }))
+		drop("active_symbol", raw.ActiveSymbol, "symbol is not a valid market symbol", kept(func(w *WorkspaceContext) string { return w.ActiveSymbol }))
+	}
+	return sanitized
+}
+
 func formatWorkspaceContextForPrompt(lang string, wc *WorkspaceContext) string {
 	if wc == nil {
 		return ""
@@ -166,4 +192,10 @@ func formatWorkspaceContextForPrompt(lang string, wc *WorkspaceContext) string {
 	return "Current Workspace Focus Context (ownership-verified by backend):\n" +
 		strings.Join(lines, "\n") + "\n" +
 		"Disambiguation rule: use this focus context ONLY to resolve implicit references (e.g. 'this trader', 'it', 'current strategy', 'current symbol'); NEVER override a trader, strategy, or symbol explicitly named by the user."
+}
+
+// FormatWorkspaceContextForPrompt exposes the focus prompt fragment for task
+// input builders and tests.
+func FormatWorkspaceContextForPrompt(lang string, wc *WorkspaceContext) string {
+	return formatWorkspaceContextForPrompt(lang, wc)
 }

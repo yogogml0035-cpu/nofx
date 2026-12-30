@@ -1,31 +1,40 @@
 // Strategy Studio Types
+// One bound trader's relationship to the latest saved version: what it runs,
+// whether the save is pending for it, and whether an explicit start now would
+// adopt that save (with the per-trader blockers when it would not).
+export interface StrategyAffectedTrader {
+  id: string
+  name: string
+  // The version of the current or last run batch; 0 means it never adopted one.
+  running_version: number
+  // The latest save differs from the running version.
+  pending: boolean
+  can_start: boolean
+  reasons: string[]
+  desired_state?: string
+  runtime_status?: string
+  is_running?: boolean
+}
+
 export interface Strategy {
   id: string
   name: string
   description: string
   is_default: boolean
   config: StrategyConfig
+  // Monotonic revision of the saved config; every save increments it.
+  version: number
+  affected_traders?: StrategyAffectedTrader[]
   created_at: string
   updated_at: string
 }
 
-// 策略使用统计
-export interface StrategyStats {
-  clone_count: number // 被克隆次数
-  active_users: number // 当前使用人数
-  top_performers?: StrategyPerformer[] // 收益排行
-}
-
-// 策略使用者收益排行
-export interface StrategyPerformer {
-  user_id: string
-  user_name: string // 脱敏后的用户名
-  total_pnl_pct: number // 总收益率
-  total_pnl: number // 总收益金额
-  win_rate: number // 胜率
-  trade_count: number // 交易次数
-  using_since: string // 使用开始时间
-  rank: number // 排名
+// PUT /api/strategies/:id response.
+export interface StrategyUpdateResult {
+  message: string
+  version: number
+  affected_traders: StrategyAffectedTrader[]
+  warnings?: string[]
 }
 
 export interface PromptSectionsConfig {
@@ -35,20 +44,83 @@ export interface PromptSectionsConfig {
   decision_process?: string
 }
 
+export const MARKET_REFERENCE_KEYS = [
+  'gainers',
+  'losers',
+  'turnover',
+  'funding_positive',
+  'funding_negative',
+  'liquidations',
+  'overview',
+  'fear_greed',
+  'btc_social',
+  'btc_news',
+  'market_announcements',
+  'gate_announcements',
+] as const
+
+export type MarketReferenceKey = (typeof MARKET_REFERENCE_KEYS)[number]
+
+export type MarketReferenceStatus = 'ok' | 'stale' | 'unknown' | 'failed'
+
+// One ranking row. Null means the source had no value; 0 is a real zero.
+export interface RankingItem {
+  contract: string
+  name: string
+  change_24h_pct: number | null
+  mark_price: number | null
+  volume_24h: number | null
+  funding_rate: number | null
+}
+
+export interface ExcludedItem {
+  contract: string
+  reason: string
+}
+
+export interface MarketReferenceExtra {
+  source: string
+  as_of: string | null
+  status: MarketReferenceStatus
+  items?: unknown[]
+  error?: string
+}
+
+// GET /api/market/references/:key. The server assembles the same source,
+// order, freshness and failure semantics that ticket 11's summary uses.
+export interface MarketReference {
+  key: MarketReferenceKey
+  source: string
+  as_of: string | null
+  status: MarketReferenceStatus
+  items: unknown[]
+  extras?: Record<string, MarketReferenceExtra>
+}
+
+export const STRATEGY_CONFIG_INVALID = 'STRATEGY_CONFIG_INVALID' as const
+
+export interface StrategyConfigErrorBody {
+  error: string
+  code: typeof STRATEGY_CONFIG_INVALID
+  error_key: typeof STRATEGY_CONFIG_INVALID
+  error_params: {
+    field?: string
+    reason: string
+  }
+}
+
 export interface StrategyConfig {
+  // v2 is the only accepted schema; the web never adds this to an old file.
+  schema_version: 2
   // Strategy type: "ai_trading" (default) or "grid_trading"
   strategy_type?: 'ai_trading' | 'grid_trading'
   // Language setting: "zh" for Chinese, "en" for English
   // Determines the language used for data formatting and prompt generation
   language?: 'zh' | 'en'
-  // AI trading configuration. Legacy flat fields below are accepted only for
-  // old data returned before the schema was split by strategy type.
+  // Top-level market reference selection; empty array means all off.
+  market_reference: MarketReferenceKey[]
+  // AI trading configuration (nested under ai_config).
   ai_config?: AIStrategyConfig
-  coin_source?: CoinSourceConfig
-  indicators?: IndicatorConfig
-  custom_prompt?: string
-  risk_control?: RiskControlConfig
-  prompt_sections?: PromptSectionsConfig
   // Grid trading configuration (only used when strategy_type is 'grid_trading')
   grid_config?: GridStrategyConfig | null
 }
@@ -59,14 +131,6 @@ export interface AIStrategyConfig {
   custom_prompt?: string
   risk_control: RiskControlConfig
   prompt_sections?: PromptSectionsConfig
-  market_context?: MarketContextConfig
-}
-
-// 市场环境上下文勾选（决策时注入对应 Gate 数据段）；零值 = 全关
-export interface MarketContextConfig {
-  overview?: boolean
-  fear_greed?: boolean
-  news_sentiment?: boolean
 }
 
 // Grid trading specific configuration

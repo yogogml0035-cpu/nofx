@@ -41,7 +41,7 @@ func TestDefaultStrategyConfigPositionFields(t *testing.T) {
 	}
 
 	// 旧配置里的倍数字段与最小下单金额被忽略，不再出现在序列化结果中。
-	legacy := `{"risk_control":{"btc_eth_max_position_value_ratio":5,"altcoin_max_position_value_ratio":1,"min_position_size":12}}`
+	legacy := `{"schema_version":2,"market_reference":[],"ai_config":{"risk_control":{"btc_eth_max_position_value_ratio":5,"altcoin_max_position_value_ratio":1,"min_position_size":12}}}`
 	var parsed StrategyConfig
 	if err := json.Unmarshal([]byte(legacy), &parsed); err != nil {
 		t.Fatalf("unmarshal legacy config: %v", err)

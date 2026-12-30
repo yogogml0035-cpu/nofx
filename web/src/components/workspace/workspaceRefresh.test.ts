@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ScopedMutator } from 'swr'
-import { refreshWorkspaceScopes } from './workspaceRefresh'
+import {
+  refreshWorkspaceScopes,
+  sortTradersRunningFirst,
+} from './workspaceRefresh'
+import type { WorkspaceTraderSummary } from '../../types'
 
 function collectMutateCalls(spy: ReturnType<typeof vi.fn>) {
   const exactKeys: string[] = []
@@ -55,9 +59,12 @@ describe('refreshWorkspaceScopes', () => {
     expect(exactKeys).not.toContain('statistics-tr-1')
     expect(exactKeys).not.toContain('strategies')
 
-    expect(matchers).toHaveLength(2)
+    expect(matchers).toHaveLength(3)
     expect(
       matchers.filter((fn) => fn('equity-histories-tr-1-24'))
+    ).toHaveLength(1)
+    expect(
+      matchers.filter((fn) => fn('workspace-contributions-u1-168-tr-1-3'))
     ).toHaveLength(1)
     expect(
       matchers.filter((fn) => fn('decisions/latest-tr-1-10'))
@@ -91,5 +98,56 @@ describe('refreshWorkspaceScopes', () => {
     expect(
       matchers.filter((fn) => fn('equity-histories-tr-9-24'))
     ).toHaveLength(1)
+    expect(
+      matchers.filter((fn) => fn('workspace-contributions-u1-168-tr-9-3'))
+    ).toHaveLength(1)
+  })
+})
+
+describe('sortTradersRunningFirst', () => {
+  it('places truly running traders ahead of recovering, restricted, failed, and stopped traders', () => {
+    const mk = (
+      trader_id: string,
+      runtime_status: WorkspaceTraderSummary['runtime_status'],
+      is_running: boolean
+    ): WorkspaceTraderSummary => ({
+      trader_id,
+      trader_name: trader_id,
+      is_running,
+      runtime_status,
+      ai_model: 'deepseek',
+      exchange_id: 'ex-1',
+      exchange_name: 'Gate',
+      shared_account: false,
+      strategy_id: 's-1',
+      strategy_name: 'Strat',
+      present: true,
+      amount_known: true,
+      state: 'known_zero',
+      net: '0',
+      known_subtotal: '0',
+      complete: true,
+      pending_review: false,
+      gaps: [],
+      position_count: 0,
+      safe_mode: false,
+      open_blocked: false,
+    })
+
+    const ordered = sortTradersRunningFirst([
+      mk('stopped-1', 'stopped', false),
+      mk('recovering-1', 'recovering', true),
+      mk('restricted-1', 'restricted', false),
+      mk('failed-1', 'failed', false),
+      mk('running-1', 'running', true),
+    ])
+
+    expect(ordered.map((t) => t.trader_id)).toEqual([
+      'running-1',
+      'recovering-1',
+      'restricted-1',
+      'failed-1',
+      'stopped-1',
+    ])
   })
 })

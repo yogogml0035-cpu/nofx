@@ -68,7 +68,8 @@ func (s *protectionStub) CloseShort(symbol string, quantity float64) (map[string
 	return map[string]interface{}{"orderId": "close-2"}, nil
 }
 
-func newProtectionAutoTrader(stub types.Trader) *AutoTrader {
+func newProtectionAutoTrader(t *testing.T, stub types.Trader) *AutoTrader {
+	t.Helper()
 	cfg := store.GetDefaultStrategyConfig("en")
 	engine := kernel.NewStrategyEngine(&cfg)
 	at := &AutoTrader{
@@ -87,6 +88,7 @@ func newProtectionAutoTrader(stub types.Trader) *AutoTrader {
 			at.markSelfOpened(pos["symbol"].(string), pos["side"].(string))
 		}
 	}
+	grantOpenExecution(t, at)
 	return at
 }
 
@@ -125,7 +127,7 @@ func TestExecuteUpdateProtectionRoutesToAdapter(t *testing.T) {
 				positions:    longPosition(),
 				updateResult: types.ProtectionUpdateResult{OrderID: "700001", Kind: tc.wantKind, OldPrice: 0.048, NewPrice: tc.wantPrice, ReplacedOrderIDs: []string{"551"}},
 			}
-			at := newProtectionAutoTrader(stub)
+			at := newProtectionAutoTrader(t, stub)
 			decision := &kernel.Decision{Symbol: "DOGE_USDT", Action: tc.action, StopLoss: tc.stopLoss, TakeProfit: tc.takeProfit}
 			actionRecord := &store.DecisionAction{Action: tc.action, Symbol: decision.Symbol}
 
@@ -155,7 +157,7 @@ func TestExecuteUpdateProtectionRoutesToAdapter(t *testing.T) {
 
 func TestUpdateProtectionRefusedWithoutCapability(t *testing.T) {
 	// 嵌入 Trader 但不实现 ProtectiveOrderManager
-	at := newProtectionAutoTrader(&openRefusalStub{})
+	at := newProtectionAutoTrader(t, &openRefusalStub{})
 	decision := &kernel.Decision{Symbol: "DOGE_USDT", Action: "update_stop_loss", StopLoss: 0.052}
 
 	err := at.executeDecisionWithRecord(decision, &store.DecisionAction{})
@@ -165,7 +167,7 @@ func TestUpdateProtectionRefusedWithoutCapability(t *testing.T) {
 
 func TestUpdateProtectionRefusedWithoutPosition(t *testing.T) {
 	stub := &protectionStub{positions: nil}
-	at := newProtectionAutoTrader(stub)
+	at := newProtectionAutoTrader(t, stub)
 	decision := &kernel.Decision{Symbol: "DOGE_USDT", Action: "update_stop_loss", StopLoss: 0.052}
 
 	err := at.executeDecisionWithRecord(decision, &store.DecisionAction{})
@@ -176,7 +178,7 @@ func TestUpdateProtectionRefusedWithoutPosition(t *testing.T) {
 
 func TestUpdateProtectionRefusesNonPositivePrice(t *testing.T) {
 	stub := &protectionStub{positions: longPosition()}
-	at := newProtectionAutoTrader(stub)
+	at := newProtectionAutoTrader(t, stub)
 	decision := &kernel.Decision{Symbol: "DOGE_USDT", Action: "update_stop_loss"}
 
 	err := at.executeDecisionWithRecord(decision, &store.DecisionAction{})
@@ -190,7 +192,7 @@ func TestUpdateProtectionClosesWhenProtectionLost(t *testing.T) {
 		positions:   longPosition(),
 		updateError: errors.Join(types.ErrPositionUnprotected, errors.New("restore failed")),
 	}
-	at := newProtectionAutoTrader(stub)
+	at := newProtectionAutoTrader(t, stub)
 	decision := &kernel.Decision{Symbol: "DOGE_USDT", Action: "update_stop_loss", StopLoss: 0.052}
 
 	err := at.executeDecisionWithRecord(decision, &store.DecisionAction{})
@@ -204,7 +206,7 @@ func TestUpdateProtectionReportsEmergencyCloseFailure(t *testing.T) {
 		positions:   longPosition(),
 		updateError: types.ErrPositionUnprotected,
 	}}
-	at := newProtectionAutoTrader(stub)
+	at := newProtectionAutoTrader(t, stub)
 	decision := &kernel.Decision{Symbol: "DOGE_USDT", Action: "update_stop_loss", StopLoss: 0.052}
 
 	err := at.executeDecisionWithRecord(decision, &store.DecisionAction{})
@@ -237,7 +239,7 @@ func TestBuildTradingContextReadsProtection(t *testing.T) {
 			"ETH_USDT_long":  {TakeProfit: 3300, Status: types.ProtectionStatusTPOnly, Reason: "no open stop-loss order for this side"},
 		},
 	}
-	at := newProtectionAutoTrader(stub)
+	at := newProtectionAutoTrader(t, stub)
 
 	ctx, err := at.buildTradingContext()
 	require.NoError(t, err)
@@ -271,7 +273,7 @@ func (s *noProtectionManagerStub) GetBalance() (map[string]interface{}, error) {
 }
 
 func TestBuildTradingContextMarksUnsupportedProtectionManager(t *testing.T) {
-	at := newProtectionAutoTrader(&noProtectionManagerStub{})
+	at := newProtectionAutoTrader(t, &noProtectionManagerStub{})
 	ctx, err := at.buildTradingContext()
 	require.NoError(t, err)
 	require.Len(t, ctx.Positions, 1)
@@ -284,7 +286,7 @@ func TestBuildTradingContextMarksProtectionReadFailure(t *testing.T) {
 		positions:        longPosition(),
 		protectionErrors: map[string]error{"DOGE_USDT_long": errors.New("trigger order list unavailable")},
 	}
-	at := newProtectionAutoTrader(stub)
+	at := newProtectionAutoTrader(t, stub)
 	ctx, err := at.buildTradingContext()
 	require.NoError(t, err)
 	require.Len(t, ctx.Positions, 1)
@@ -301,7 +303,7 @@ func TestUpdateProtectionSymbolVariantsReachAdapter(t *testing.T) {
 				positions:    longPosition(),
 				updateResult: types.ProtectionUpdateResult{OrderID: "700001", NewPrice: 0.052},
 			}
-			at := newProtectionAutoTrader(stub)
+			at := newProtectionAutoTrader(t, stub)
 			decision := &kernel.Decision{Symbol: symbol, Action: "update_stop_loss", StopLoss: 0.052}
 			require.NoError(t, at.executeDecisionWithRecord(decision, &store.DecisionAction{}))
 			require.Len(t, stub.updateRequests, 1)
@@ -331,7 +333,7 @@ func TestSortDecisionsPutsProtectionUpdatesBeforeOpen(t *testing.T) {
 // Item #31 / A4 V6：传输/超时等结果未知先标 pending（状态待确认），不凭入参记成功/拒绝。
 func TestUpdateProtectionUnknownOutcomeIsPending(t *testing.T) {
 	stub := &protectionStub{positions: longPosition(), updateError: context.DeadlineExceeded}
-	at := newProtectionAutoTrader(stub)
+	at := newProtectionAutoTrader(t, stub)
 	action := &store.DecisionAction{}
 
 	err := at.executeDecisionWithRecord(&kernel.Decision{

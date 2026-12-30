@@ -177,16 +177,47 @@ read_env_vars() {
     if [ -f ".env" ]; then
         NOFX_FRONTEND_PORT=$(grep "^NOFX_FRONTEND_PORT=" .env 2>/dev/null | cut -d'=' -f2 || echo "3000")
         NOFX_BACKEND_PORT=$(grep "^NOFX_BACKEND_PORT=" .env 2>/dev/null | cut -d'=' -f2 || echo "8080")
+        NOFX_SERVICE_CERT_DIR=$(grep "^NOFX_SERVICE_CERT_DIR=" .env 2>/dev/null | cut -d'=' -f2- || echo "./certs")
+        NOFX_HARNESS_URL=$(grep "^NOFX_HARNESS_URL=" .env 2>/dev/null | cut -d'=' -f2- || echo "https://nofx-harness:8787")
 
         NOFX_FRONTEND_PORT=$(echo "$NOFX_FRONTEND_PORT" | tr -d '"'"'" | tr -d ' ')
         NOFX_BACKEND_PORT=$(echo "$NOFX_BACKEND_PORT" | tr -d '"'"'" | tr -d ' ')
+        NOFX_SERVICE_CERT_DIR=$(echo "$NOFX_SERVICE_CERT_DIR" | tr -d '"'"'" | tr -d ' ')
+        NOFX_HARNESS_URL=$(echo "$NOFX_HARNESS_URL" | tr -d '"'"'" | tr -d ' ')
 
         NOFX_FRONTEND_PORT=${NOFX_FRONTEND_PORT:-3000}
         NOFX_BACKEND_PORT=${NOFX_BACKEND_PORT:-8080}
+        NOFX_SERVICE_CERT_DIR=${NOFX_SERVICE_CERT_DIR:-./certs}
+        NOFX_HARNESS_URL=${NOFX_HARNESS_URL:-https://nofx-harness:8787}
     else
         NOFX_FRONTEND_PORT=3000
         NOFX_BACKEND_PORT=8080
+        NOFX_SERVICE_CERT_DIR=./certs
+        NOFX_HARNESS_URL=https://nofx-harness:8787
     fi
+}
+
+# ------------------------------------------------------------------------
+# Validation: Three-service mTLS certificate directories
+# ------------------------------------------------------------------------
+check_certs() {
+    read_env_vars
+    local missing=false
+    for rel in backend/ca.crt backend/backend.crt backend/backend.key harness/ca.crt harness/harness.crt harness/harness.key; do
+        if [ ! -f "${NOFX_SERVICE_CERT_DIR}/${rel}" ]; then
+            missing=true
+            break
+        fi
+    done
+    if [ "$missing" = true ]; then
+        print_warning "Missing per-service mTLS certificates under ${NOFX_SERVICE_CERT_DIR}"
+        print_info "  Expected: ${NOFX_SERVICE_CERT_DIR}/backend/{ca.crt,backend.crt,backend.key}"
+        print_info "  Expected: ${NOFX_SERVICE_CERT_DIR}/harness/{ca.crt,harness.crt,harness.key}"
+        print_info "  Keep ca.key outside both runtime subdirectories."
+    else
+        print_success "Per-service mTLS certificates OK (${NOFX_SERVICE_CERT_DIR})"
+    fi
+    print_info "  • NOFX_HARNESS_URL: ${NOFX_HARNESS_URL}"
 }
 
 # ------------------------------------------------------------------------
@@ -236,8 +267,9 @@ start() {
     echo "  2. Add an AI model and exchange in Settings"
     echo "  3. (Optional) Add a Telegram bot token in Settings → Telegram"
     echo ""
+    echo "  Services:      nofx, nofx-harness, nofx-frontend"
     echo -e "  Web dashboard: ${BLUE}http://localhost:${NOFX_FRONTEND_PORT}${NC}"
-    echo -e "  View logs:     ${YELLOW}./start.sh logs${NC}"
+    echo -e "  View logs:     ${YELLOW}./start.sh logs [nofx|nofx-harness|nofx-frontend]${NC}"
     echo -e "  Stop:          ${YELLOW}./start.sh stop${NC}"
     echo ""
 }
@@ -280,8 +312,15 @@ status() {
     print_info "Service status:"
     $COMPOSE_CMD ps
     echo ""
-    print_info "Health check:"
+    print_info "Health check (backend):"
     curl -s "http://localhost:${NOFX_BACKEND_PORT}/api/health" | jq '.' || echo "Backend not responding"
+    local harness_cid
+    harness_cid=$($COMPOSE_CMD ps -q nofx-harness 2>/dev/null || true)
+    if [ -n "$harness_cid" ]; then
+        print_info "Health check (nofx-harness): $(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$harness_cid" 2>/dev/null || echo unknown)"
+    else
+        print_warning "nofx-harness container is not running"
+    fi
 }
 
 # ------------------------------------------------------------------------
@@ -357,7 +396,7 @@ show_help() {
     echo "  start [--build]    Start services (optional: rebuild images)"
     echo "  stop               Stop services"
     echo "  restart            Restart services"
-    echo "  logs [service]     View logs (optional: backend / frontend)"
+    echo "  logs [service]     View logs (optional: nofx / nofx-harness / nofx-frontend)"
     echo "  status             Show service status"
     echo "  clean              Remove all containers and data"
     echo "  update             Pull latest code and rebuild"
@@ -384,6 +423,7 @@ main() {
             check_env
             check_encryption
             check_database
+            check_certs
             start "$2"
             ;;
         stop)

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -109,9 +110,13 @@ func TestAgentModelShrinkUsesMatchingObservation(t *testing.T) {
 func TestAgentStopResponseWarnsInFlightOrders(t *testing.T) {
 	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
 	startAgentTestTrader(t, a, st)
-	result := a.toolStopTrader("default", "trader-1")
-	require.Contains(t, result, `"status":"ok"`, result)
-	require.Contains(t, result, "无法撤回", result)
+	card, res, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_trader", `{"action":"stop","trader_id":"trader-1"}`)
+	require.NotContains(t, result, `"error"`, result)
+	require.Equal(t, ProposalActionTraderStop, card.ActionKind)
+	require.Contains(t, strings.Join(card.Warnings, "\n"), "无法撤回", "the card must show the in-flight warning before confirm")
+	require.Equal(t, ProposalStatusConfirmed, res.Status, "%+v", res)
+	warning, _ := res.Result["warning"].(string)
+	require.Contains(t, warning, "无法撤回", "the confirmed stop result carries the same warning")
 }
 
 // B P3: provider-only create with multiple same-provider rows must be rejected

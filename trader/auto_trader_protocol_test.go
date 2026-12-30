@@ -3,12 +3,16 @@ package trader
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"nofx/harness"
 	"nofx/kernel"
 	"nofx/market"
 	"nofx/mcp"
@@ -130,7 +134,7 @@ func TestNewAutoTraderSpeaksTheConfiguredProtocol(t *testing.T) {
 			srv, rec := newProtocolUpstream(t)
 			cfg := protocolStrategyConfig()
 			at, err := NewAutoTrader(AutoTraderConfig{
-				ID: "trader-protocol", Name: "trader-protocol", AIModel: "openai",
+				ID: "trader-protocol-" + strings.ToLower(tc.name), Name: "trader-protocol", AIModel: "openai",
 				Exchange: "gate", GateAPIKey: "k", GateSecretKey: "s",
 				CustomAPIKey: "sk-test", CustomAPIURL: srv.URL, CustomModelName: "gpt-test",
 				APIProtocol: tc.protocol, ContextWindow: 128_000, MaxOutputTokens: 32_000,
@@ -138,9 +142,11 @@ func TestNewAutoTraderSpeaksTheConfiguredProtocol(t *testing.T) {
 			}, nil, "user-1")
 			require.NoError(t, err)
 			require.Equal(t, tc.protocol, at.AIProtocol())
+			at.harnessLoop = kernel.InProcessDecisionLoop()
+			at.cycleNumber++ // one cycle per subtest, so the schedule key differs
 
 			useUpstream(t, at, srv)
-			_, err = requestFullDecision(protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
+			_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 			require.NoError(t, err)
 			require.Equal(t, []string{tc.wantPath}, rec.hits())
 		})
@@ -166,8 +172,9 @@ func TestReloadAIModelSwitchesTheWireProtocol(t *testing.T) {
 		),
 		strategyEngine: kernel.NewStrategyEngine(&cfg),
 	}
+	at.harnessLoop = kernel.InProcessDecisionLoop()
 	useUpstream(t, at, srv)
-	_, err := requestFullDecision(protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
+	_, err := requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)
 	require.Equal(t, []string{"/chat/completions"}, rec.hits())
 
@@ -179,9 +186,93 @@ func TestReloadAIModelSwitchesTheWireProtocol(t *testing.T) {
 	}
 	require.NoError(t, at.ReloadAIModel(model))
 	require.Equal(t, mcp.APIProtocolOpenAIResponses, at.AIProtocol())
+	at.harnessLoop = kernel.InProcessDecisionLoop()
 
 	useUpstream(t, at, srv)
-	_, err = requestFullDecision(protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
+	_, err = requestFullDecision(at, protocolDecisionContext(), at.currentAIClient(), at.strategyEngine, "balanced")
 	require.NoError(t, err)
 	require.Equal(t, []string{"/chat/completions", "/responses"}, rec.hits())
+}
+
+// AC-06: the normal trader's model client makes one transport attempt. A lost
+// response after the upstream accepted is left to the Harness step marker,
+// which never redoes an accepted paid step.
+func TestNormalTraderModelClientPinsOneTransportAttempt(t *testing.T) {
+	srv, _ := newProtocolUpstream(t)
+	cfg := protocolStrategyConfig()
+	at, err := NewAutoTrader(AutoTraderConfig{
+		ID: "trader-retry", Name: "trader-retry", AIModel: "openai",
+		Exchange: "gate", GateAPIKey: "k", GateSecretKey: "s",
+		CustomAPIKey: "sk-test", CustomAPIURL: srv.URL, CustomModelName: "gpt-test",
+		APIProtocol: mcp.APIProtocolOpenAIChatCompletions, ContextWindow: 128_000, MaxOutputTokens: 32_000,
+		InitialBalance: 100, StrategyConfig: &cfg,
+	}, nil, "user-1")
+	require.NoError(t, err)
+	embedder, ok := at.currentAIClient().(mcp.ClientEmbedder)
+	require.True(t, ok)
+	assert.Equal(t, 1, embedder.BaseClient().Cfg.MaxRetries)
+}
+
+func TestHarnessModelCallerPinsOneTransportAttempt(t *testing.T) {
+	caller, err := harness.NewMCPModelCaller(harness.Credential{
+		Provider: "openai", Model: "gpt-test", BaseURL: "http://127.0.0.1:1",
+		APIKey: "sk-test", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, caller.Client.Cfg.MaxRetries)
+}
+
+func lostAcceptedResponseServer(t *testing.T, hits *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+}
+
+// AC-06: although mcp.MaxRetryTimes remains the global default 3 for other
+// callers, a normal trader client makes exactly one transport attempt per
+// request, including after a reload. A lost response is left for the Harness
+// step marker rather than re-paid by the API transport.
+func TestNormalTraderClientDoesNotRetryLostAcceptedResponse(t *testing.T) {
+	var hits atomic.Int32
+	srv := lostAcceptedResponseServer(t, &hits)
+	defer srv.Close()
+	cfg := protocolStrategyConfig()
+	at, err := NewAutoTrader(AutoTraderConfig{
+		ID: "trader-no-retry", Name: "trader-no-retry", AIModel: "openai",
+		Exchange: "gate", GateAPIKey: "k", GateSecretKey: "s",
+		CustomAPIKey: "sk-test", CustomAPIURL: srv.URL, CustomModelName: "gpt-test",
+		APIProtocol: mcp.APIProtocolOpenAIChatCompletions, ContextWindow: 128_000, MaxOutputTokens: 32_000,
+		InitialBalance: 100, StrategyConfig: &cfg,
+	}, nil, "user-1")
+	require.NoError(t, err)
+	useUpstream(t, at, srv)
+
+	_, err = at.currentAIClient().CallWithRequestFull(&mcp.Request{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze")},
+	})
+	require.Error(t, err)
+	assert.Equal(t, int32(1), hits.Load(), "the initial normal client must make one transport attempt")
+
+	require.NoError(t, at.ReloadAIModel(&store.AIModel{
+		ID: "reload-no-retry", Name: "reload", Provider: "openai", APIKey: "sk-test",
+		CustomAPIURL: srv.URL, CustomModelName: "gpt-test",
+		APIProtocol:   string(mcp.APIProtocolOpenAIChatCompletions),
+		ContextWindow: 128_000, MaxOutputTokens: 32_000, ReasoningEffort: "low",
+	}))
+	useUpstream(t, at, srv)
+	_, err = at.currentAIClient().CallWithRequestFull(&mcp.Request{
+		Messages: []mcp.Message{mcp.NewUserMessage("analyze after reload")},
+	})
+	require.Error(t, err)
+	assert.Equal(t, int32(2), hits.Load(), "a reloaded normal client must also make one attempt")
 }

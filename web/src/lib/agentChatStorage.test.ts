@@ -3,9 +3,13 @@ import {
   LEGACY_AGENT_CHAT_STORAGE_KEY,
   chatStorageKey,
   clearAgentMessages,
+  getAgentClearEpoch,
   loadAgentMessages,
+  loadAgentSessionVersion,
   migrateAgentMessages,
   normalizeStorageUserId,
+  persistAgentMessages,
+  persistAgentSessionVersion,
   prepareAgentMessagesForPersistence,
 } from './agentChatStorage'
 
@@ -40,32 +44,64 @@ describe('agentChatStorage', () => {
     expect(normalizeStorageUserId('')).toBeUndefined()
   })
 
-  it('falls back to guest history for a logged-in user when user history is empty', () => {
+  it('never falls back to guest or legacy history for an authenticated user', () => {
     const storage = createStorage()
-    const guestMessages = [{ id: '1', text: 'hello' }]
-    storage.setItem(chatStorageKey('guest'), JSON.stringify(guestMessages))
+    storage.setItem(chatStorageKey('guest'), JSON.stringify([{ id: 'g1', text: 'guest' }]))
+    storage.setItem(
+      LEGACY_AGENT_CHAT_STORAGE_KEY,
+      JSON.stringify([{ id: 'l1', text: 'legacy' }])
+    )
+    storage.setItem(chatStorageKey('user-a'), JSON.stringify([{ id: 'a1', text: 'user-a' }]))
 
-    expect(loadAgentMessages(storage, 'user-1')).toEqual({
-      messages: guestMessages,
-      sourceKey: chatStorageKey('guest'),
+    expect(loadAgentMessages(storage, 'user-b')).toEqual({
+      messages: [],
+      sourceKey: chatStorageKey('user-b'),
+    })
+    expect(loadAgentMessages(storage, 'user-a')).toEqual({
+      messages: [{ id: 'a1', text: 'user-a' }],
+      sourceKey: chatStorageKey('user-a'),
     })
   })
 
-  it('migrates guest history into the user-specific key after login', () => {
+  it('does not copy guest or legacy history into a logged-in user key', () => {
     const storage = createStorage()
-    const guestMessages = [{ id: '1', text: 'hello' }]
-    storage.setItem(chatStorageKey('guest'), JSON.stringify(guestMessages))
+    storage.setItem(chatStorageKey('guest'), JSON.stringify([{ id: '1', text: 'hello' }]))
+    storage.setItem(
+      LEGACY_AGENT_CHAT_STORAGE_KEY,
+      JSON.stringify([{ id: '2', text: 'legacy' }])
+    )
 
     migrateAgentMessages(storage, 'user-1')
 
-    expect(storage.getItem(chatStorageKey('user-1'))).toBe(
-      JSON.stringify(guestMessages)
-    )
+    expect(storage.getItem(chatStorageKey('user-1'))).toBeNull()
   })
 
-  it('clears primary and fallback chat storage keys', () => {
+  it('blocks stale cache backfills after clear via clear epoch and session version', () => {
+    const storage = createStorage()
+    persistAgentSessionVersion(storage, 'user-1', 0)
+    const epochBefore = getAgentClearEpoch(storage, 'user-1')
+    expect(persistAgentMessages(storage, 'user-1', [{ id: '1' }], { clearEpoch: epochBefore })).toBe(true)
+
+    clearAgentMessages(storage, 'user-1')
+    expect(storage.getItem(chatStorageKey('user-1'))).toBeNull()
+    const epochAfter = getAgentClearEpoch(storage, 'user-1')
+    expect(epochAfter).toBeGreaterThan(epochBefore)
+
+    // Stale write carrying pre-clear epoch must be rejected.
+    expect(persistAgentMessages(storage, 'user-1', [{ id: 'stale' }], { clearEpoch: epochBefore })).toBe(false)
+    expect(storage.getItem(chatStorageKey('user-1'))).toBeNull()
+
+    // New write with current epoch succeeds.
+    persistAgentSessionVersion(storage, 'user-1', 1)
+    expect(loadAgentSessionVersion(storage, 'user-1')).toBe(1)
+    expect(persistAgentMessages(storage, 'user-1', [{ id: 'fresh' }], { clearEpoch: epochAfter })).toBe(true)
+    expect(loadAgentMessages(storage, 'user-1').messages).toEqual([{ id: 'fresh' }])
+  })
+
+  it('clears user, guest, and legacy keys only on explicit clear for that user', () => {
     const storage = createStorage()
     storage.setItem(chatStorageKey('user-1'), JSON.stringify([{ id: '1' }]))
+    storage.setItem(chatStorageKey('user-2'), JSON.stringify([{ id: 'u2' }]))
     storage.setItem(chatStorageKey('guest'), JSON.stringify([{ id: '2' }]))
     storage.setItem(
       LEGACY_AGENT_CHAT_STORAGE_KEY,
@@ -75,16 +111,21 @@ describe('agentChatStorage', () => {
     clearAgentMessages(storage, 'user-1')
 
     expect(storage.getItem(chatStorageKey('user-1'))).toBeNull()
+    expect(storage.getItem(chatStorageKey('user-2'))).toBe(JSON.stringify([{ id: 'u2' }]))
     expect(storage.getItem(chatStorageKey('guest'))).toBeNull()
     expect(storage.getItem(LEGACY_AGENT_CHAT_STORAGE_KEY)).toBeNull()
   })
 
-  it('persists streaming messages as non-streaming snapshots and completes running tool calls', () => {
+  it('persists streaming messages as non-streaming snapshots while keeping task resume metadata', () => {
     const messages = [
       {
         id: '1',
         text: 'hello',
         streaming: true,
+        taskId: 'task-1',
+        sessionVersion: 2,
+        lastSeq: 5,
+        taskState: 'running' as const,
         steps: [{ id: 's1' }],
         toolCalls: [
           { name: 'get_workspace_summary', status: 'running' as const },
@@ -98,6 +139,10 @@ describe('agentChatStorage', () => {
         id: '1',
         text: 'hello',
         streaming: false,
+        taskId: 'task-1',
+        sessionVersion: 2,
+        lastSeq: 5,
+        taskState: 'running',
         steps: [{ id: 's1' }],
         toolCalls: [{ name: 'get_workspace_summary', status: 'completed' }],
         time: '',

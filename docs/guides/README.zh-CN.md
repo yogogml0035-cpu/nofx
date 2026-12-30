@@ -14,6 +14,8 @@
 |------|------|------|
 | [FAQ (中文)](faq.zh-CN.md) | 常见问题解答 | ✅ 可用 |
 | [FAQ (English)](faq.en.md) | Frequently asked questions | ✅ 可用 |
+| [三服务部署与跨环境锁域](three-service-deployment.zh-CN.md) | 主栈/送测三服务部署、锁卷与显式交接 | ✅ 可用 |
+| [首次切换 Runbook](first-switch-runbook.zh-CN.md) | 双库迁移、盘点隔离、验证、回退与前向修复 | ✅ 可用 |
 | 配置指南 | 高级设置和选项 | 🚧 即将推出 |
 | 交易策略 | AI 交易策略示例 | 🚧 即将推出 |
 

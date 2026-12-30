@@ -90,12 +90,6 @@ export default function HeaderBar({
       auth: true,
     },
     {
-      page: 'data',
-      path: ROUTES.data,
-      label: t('dataNav', language),
-      auth: false,
-    },
-    {
       page: 'faq',
       path: ROUTES.faq,
       label: t('faqNav', language),

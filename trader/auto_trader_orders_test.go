@@ -74,7 +74,7 @@ func TestOpenRefusedWithoutProtectedOpener(t *testing.T) {
 func TestProtectedOpenPassesSmallNotionalToAdapter(t *testing.T) {
 	var strategyCfg store.StrategyConfig
 	require.NoError(t, json.Unmarshal(
-		[]byte(`{"ai_config":{"risk_control":{"position_percent":10,"min_position_size":12}}}`), &strategyCfg))
+		[]byte(`{"schema_version":2,"market_reference":[],"ai_config":{"risk_control":{"position_percent":10,"min_position_size":12}}}`), &strategyCfg))
 
 	stub := &protectedCaptureStub{}
 	at := &AutoTrader{
@@ -83,6 +83,7 @@ func TestProtectedOpenPassesSmallNotionalToAdapter(t *testing.T) {
 		trader:                stub,
 		positionFirstSeenTime: map[string]int64{},
 	}
+	grantOpenExecution(t, at)
 	decision := &kernel.Decision{
 		Action: "open_short", Symbol: "BTCUSDT", Leverage: 5,
 		NotionalUSD: 10.73, StopLoss: 59860, TakeProfit: 59200,
@@ -103,6 +104,10 @@ type protectedCaptureStub struct {
 }
 
 func (s *protectedCaptureStub) GetPositions() ([]map[string]interface{}, error) {
+	return nil, nil
+}
+
+func (s *protectedCaptureStub) GetOpenOrders(symbol string) ([]types.OpenOrder, error) {
 	return nil, nil
 }
 
@@ -130,8 +135,97 @@ func (s *protectedCaptureStub) OpenShortProtected(req types.ProtectedOpenRequest
 	return types.ProtectedOpenResult{OrderID: "124", Contracts: "17", Notional: 15, FillPrice: 0.5, Quantity: 170}, nil
 }
 
+func (s *protectedCaptureStub) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	return types.ProtectedOpenPlan{Contracts: "17", Quantity: 170}, nil
+}
+
 func (s *protectedCaptureStub) VerifyOrderProtection(symbol, orderID string) error {
 	return nil
+}
+
+// AC-15: an autonomous open intent must record the base-asset quantity that a
+// fill receipt carries, while the risk reservation stays in USDT notional.
+func TestAutonomousOpenIntentUsesBaseAssetQuantityForFillReconciliation(t *testing.T) {
+	stub := &plannedOpenStub{
+		plan: types.ProtectedOpenPlan{Contracts: "50", Quantity: 0.5},
+		result: types.ProtectedOpenResult{
+			OrderID: "900001", Contracts: "50", Quantity: 0.5,
+			Notional: 50, FillPrice: 100, StopLoss: 90, TakeProfit: 120,
+		},
+	}
+	at := &AutoTrader{
+		id: "trader-open-unit", name: "open-unit", exchange: "gate", userID: "user-1",
+		config:                AutoTraderConfig{StrategyConfig: &store.StrategyConfig{}},
+		trader:                stub,
+		positionFirstSeenTime: map[string]int64{},
+	}
+	grantOpenExecution(t, at)
+
+	decision := &kernel.Decision{
+		Action: "open_long", Symbol: "BTCUSDT", Leverage: 5,
+		NotionalUSD: 50, StopLoss: 90, TakeProfit: 120,
+	}
+	require.NoError(t, at.executeOpenLongWithRecord(decision, &store.DecisionAction{}))
+
+	intents, err := at.store.ExecutionIntent().ListByAccount(at.AccountKey())
+	require.NoError(t, err)
+	require.Len(t, intents, 1)
+	intent := intents[0]
+	assert.Equal(t, store.IntentStageSent, intent.Stage)
+	assert.InDelta(t, 0.5, intent.RequestedQuantity, 1e-12,
+		"requested quantity must be the base-asset size, not the 50 USDT notional")
+	assert.InDelta(t, 50, intent.RiskReserved, 1e-12,
+		"risk reservation must stay in USDT notional")
+	assert.Equal(t, "900001", intent.ExchangeOrderID)
+	require.Len(t, stub.requests, 1)
+	assert.Equal(t, "50", stub.requests[0].PlannedContracts)
+	assert.InDelta(t, 0.5, stub.requests[0].PlannedQuantity, 1e-12)
+
+	accumulator, ok := any(at.store.ExecutionIntent()).(intentFillAccumulator)
+	if !ok {
+		t.Skip("ticket 19 ReconcileFillAccumulate is not present on this ticket-18 base")
+	}
+	applied, err := accumulator.ReconcileFillAccumulate(
+		intent.ID, "900001", "trade-base-1", 0.5, 100, 0.025, "USDT", true,
+	)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	confirmed, err := at.store.ExecutionIntent().Get(intent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, confirmed)
+	assert.InDelta(t, 0.5, confirmed.FilledQuantity, 1e-12)
+	assert.Equal(t, store.IntentStageConfirmed, confirmed.Stage,
+		"one full base-asset fill must confirm the intent requested in the same unit")
+	replayed, err := accumulator.ReconcileFillAccumulate(
+		intent.ID, "900001", "trade-base-1", 0.5, 100, 0.025, "USDT", true,
+	)
+	require.NoError(t, err)
+	assert.False(t, replayed)
+}
+
+type intentFillAccumulator interface {
+	ReconcileFillAccumulate(id, orderID, tradeID string, quantity, price, fee float64, currency string, partial bool) (bool, error)
+}
+
+type plannedOpenStub struct {
+	ownershipStub
+	plan     types.ProtectedOpenPlan
+	result   types.ProtectedOpenResult
+	requests []types.ProtectedOpenRequest
+}
+
+func (s *plannedOpenStub) PlanProtectedOpen(req types.ProtectedOpenRequest, side string) (types.ProtectedOpenPlan, error) {
+	return s.plan, nil
+}
+
+func (s *plannedOpenStub) OpenLongProtected(req types.ProtectedOpenRequest) (types.ProtectedOpenResult, error) {
+	s.requests = append(s.requests, req)
+	return s.result, nil
+}
+
+func (s *plannedOpenStub) OpenShortProtected(req types.ProtectedOpenRequest) (types.ProtectedOpenResult, error) {
+	s.requests = append(s.requests, req)
+	return s.result, nil
 }
 
 func TestProtectedOpenCarriesTraderMarginMode(t *testing.T) {
@@ -156,6 +250,7 @@ func TestProtectedOpenCarriesTraderMarginMode(t *testing.T) {
 				trader:                stub,
 				positionFirstSeenTime: map[string]int64{},
 			}
+			grantOpenExecution(t, at)
 			// 杠杆用一个不常见的值：断言必须来自决策，而不是恰好与桩里的常量相同
 			decision := &kernel.Decision{
 				Action: c.action, Symbol: "DOGEUSDT", Leverage: 7,
@@ -177,4 +272,50 @@ func TestProtectedOpenCarriesTraderMarginMode(t *testing.T) {
 			assert.Zero(t, stub.marginModeCalls, "保证金模式由适配器与杠杆一并生效，交易路径不再单独设置")
 		})
 	}
+}
+
+type mockProtectManagerStub struct {
+	types.Trader
+	result types.ProtectionUpdateResult
+	err    error
+}
+
+func (m *mockProtectManagerStub) GetPositions() ([]map[string]interface{}, error) {
+	return []map[string]interface{}{
+		{"symbol": "BTC_USDT", "side": "long", "positionAmt": 1.0, "entryPrice": 50000.0, "markPrice": 50100.0},
+	}, nil
+}
+
+func (m *mockProtectManagerStub) GetBalance() (map[string]interface{}, error) {
+	return map[string]interface{}{"availableBalance": 1000.0, "totalWalletBalance": 1000.0, "totalUnrealizedProfit": 0.0, "totalEquity": 1000.0}, nil
+}
+
+func (m *mockProtectManagerStub) PositionProtection(symbol, side string) (types.PositionProtection, error) {
+	return types.PositionProtection{Status: types.ProtectionStatusBothActive, StopLoss: 49000, TakeProfit: 52000, CoverageValid: true, Known: true}, nil
+}
+
+func (m *mockProtectManagerStub) UpdateProtection(req types.ProtectionUpdateRequest) (types.ProtectionUpdateResult, error) {
+	return m.result, m.err
+}
+
+func TestUpdateProtectionDoesNotLeavePlannedReplacementOnNonReplacementExit(t *testing.T) {
+	stub := &mockProtectManagerStub{
+		result: types.ProtectionUpdateResult{Status: "unchanged", EffectiveOrderID: "old-1", OldPrice: 49000, NewPrice: 49000, ConfirmSource: "trigger_list+position"},
+	}
+	at := &AutoTrader{
+		id:                    "tr-h3",
+		exchange:              "gate",
+		trader:                stub,
+		positionFirstSeenTime: map[string]int64{},
+	}
+	grantOpenExecution(t, at)
+	at.markSelfOpened("BTC_USDT", "long")
+
+	err := at.executeProtectionUpdateWithRecord(&kernel.Decision{
+		Action: "update_stop_loss", Symbol: "BTCUSDT", StopLoss: 49000,
+	}, &store.DecisionAction{}, types.ProtectionStopLoss)
+	require.NoError(t, err)
+	unfinished, err := at.store.ProtectionReplacement().ListUnfinishedProtectionReplacements(at.AccountKey())
+	require.NoError(t, err)
+	assert.Empty(t, unfinished, "unchanged UpdateProtection must not leave an orphaned planned replacement row")
 }

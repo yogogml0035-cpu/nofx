@@ -5,14 +5,14 @@ import { api } from '../../lib/api'
 import { httpClient } from '../../lib/httpClient'
 import type { AIModel, TraderInfo } from '../../types'
 
-// N2: the stop endpoint returns a localized InFlightOrderStopWarning; the page
-// must show it next to (not instead of) the "Stopped" toast. The start endpoint
-// returns `warnings[]` the same way.
+// AC-08/09/10: stopping opens the shared StopTraderDialog (cancel = zero stop
+// calls) and emits ONE localized toast merging InFlightOrderStopWarning.
 
 const h = vi.hoisted(() => ({
   language: 'zh' as 'zh' | 'en',
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
+  toastError: vi.fn(),
   trader: {
     trader_id: 'trader-1',
     trader_name: 'demo',
@@ -26,7 +26,7 @@ vi.mock('sonner', () => ({
   toast: {
     success: (...args: unknown[]) => h.toastSuccess(...args),
     warning: (...args: unknown[]) => h.toastWarning(...args),
-    error: vi.fn(),
+    error: (...args: unknown[]) => h.toastError(...args),
     info: vi.fn(),
   },
 }))
@@ -34,6 +34,9 @@ vi.mock('sonner', () => ({
 vi.mock('../../lib/api', () => ({
   api: {
     getTraders: vi.fn(),
+    getStartContext: vi.fn(),
+    getStopContext: vi.fn(),
+    getStopOperation: vi.fn(),
     stopTrader: vi.fn(),
     startTrader: vi.fn(),
     getModelConfigs: vi.fn(),
@@ -78,11 +81,6 @@ vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'user-1' }, token: 'token-1' }),
 }))
 
-const stoppedLabel: Record<'zh' | 'en', string> = {
-  zh: '已停止',
-  en: 'Stopped',
-}
-
 const runningTrader = h.trader
 
 const stopButtonLabel: Record<'zh' | 'en', string> = {
@@ -94,6 +92,51 @@ beforeEach(() => {
   vi.clearAllMocks()
   h.language = 'zh'
   h.trader = runningTrader
+  vi.mocked(api.getStartContext).mockResolvedValue({
+    trader_id: 'trader-1',
+    context_id: 'ctx-empty',
+    request_id: 'req-empty',
+    created_at: Date.now(),
+    expires_at: Date.now() + 60_000,
+    valid_for_seconds: 60,
+    strategy: { id: 'strat-1', version: 1 },
+    positions: [],
+    risk: {
+      exposure_known: true,
+      add_risk_allowed: true,
+      position_notional: 0,
+      pending_worst_case_notional: 0,
+      total_notional: 0,
+      by_symbol: {},
+    },
+    decisions_required: false,
+    account: {
+      account_key: 'gate:1',
+      exposure_known: true,
+      position_notional: 0,
+      pending_worst_case_notional: 0,
+      total_notional: 0,
+      by_symbol: {},
+    },
+  })
+  vi.mocked(api.getStopContext).mockResolvedValue({
+    trader_id: 'trader-1',
+    operation_id: 'op-cfg-1',
+    desired_state: 'running',
+    runtime_status: 'running',
+    reason: '',
+    run_id: 2,
+    is_running: true,
+    in_flight_may_fill: true,
+    in_flight_warning:
+      '已停止。检查点之后已经送达交易所的订单/请求无法撤回，可能仍会成交。',
+    emergency_actions: [],
+    positions_retained: true,
+    protection_retained: true,
+    grid_cancel_scope: null,
+    cancel_changes_nothing: true,
+    run_strategy_version: 1,
+  })
   vi.mocked(api.getModelConfigs).mockResolvedValue([])
   vi.mocked(api.getExchangeConfigs).mockResolvedValue([])
   vi.mocked(api.getSupportedModels).mockResolvedValue([])
@@ -146,43 +189,123 @@ describe('AITradersPage model protocol', () => {
   })
 })
 
+const confirmStopButtonLabel: Record<'zh' | 'en', string> = {
+  zh: '确认停止',
+  en: 'Confirm Stop',
+}
+
 async function stopTraderThroughUI(language: 'zh' | 'en', warning?: string) {
   h.language = language
   vi.mocked(api.stopTrader).mockResolvedValue(
-    warning ? { message: 'Trader stopped', warning } : {}
+    warning
+      ? ({
+          message: 'Trader stopped',
+          warning,
+          operation_id: 'op-cfg-1',
+        } as never)
+      : ({ operation_id: 'op-cfg-1' } as never)
   )
   render(<AITradersPage />)
   fireEvent.click(await screen.findByText(stopButtonLabel[language]))
-  await waitFor(() => expect(api.stopTrader).toHaveBeenCalledWith('trader-1'))
+  await screen.findByTestId('stop-trader-dialog')
+  expect(api.stopTrader).not.toHaveBeenCalled()
+  fireEvent.click(
+    screen.getByRole('button', { name: confirmStopButtonLabel[language] })
+  )
+  await waitFor(() =>
+    expect(api.stopTrader).toHaveBeenCalledWith('trader-1', {
+      request_id: 'op-cfg-1',
+      run_id: 2,
+    })
+  )
 }
 
 describe('AITradersPage stop warning', () => {
-  it('shows the localized in-flight warning in zh', async () => {
+  it('shows the shared pre-stop notice, sends zero requests on cancel, and emits ONE merged toast in zh', async () => {
     const warning =
       '已停止。检查点之后已经送达交易所的订单/请求无法撤回，可能仍会成交。'
-    await stopTraderThroughUI('zh', warning)
+    render(<AITradersPage />)
+    fireEvent.click(await screen.findByText(stopButtonLabel.zh))
+    const dialog = await screen.findByTestId('stop-trader-dialog')
+    expect(dialog).toHaveTextContent('若已有请求送达交易所')
+    expect(dialog).toHaveTextContent('网格交易员')
+    expect(dialog).toHaveTextContent('不会自动平仓')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await waitFor(() =>
-      expect(h.toastSuccess).toHaveBeenCalledWith(stoppedLabel.zh)
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
     )
-    expect(h.toastWarning).toHaveBeenCalledWith(warning)
+    expect(api.stopTrader).not.toHaveBeenCalled()
+
+    vi.mocked(api.stopTrader).mockResolvedValue({
+      message: 'Trader stopped',
+      warning,
+      operation_id: 'op-cfg-1',
+    } as never)
+    fireEvent.click(screen.getByText(stopButtonLabel.zh))
+    await screen.findByTestId('stop-trader-dialog')
+    const confirmBtn = screen.getByRole('button', {
+      name: confirmStopButtonLabel.zh,
+    })
+    fireEvent.click(confirmBtn)
+    fireEvent.click(confirmBtn)
+
+    await waitFor(() => expect(api.stopTrader).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(h.toastSuccess).toHaveBeenCalledWith(warning, {
+        id: 'stop-op-op-cfg-1',
+      })
+    )
+    expect(h.toastWarning).not.toHaveBeenCalled()
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the localized in-flight warning in en', async () => {
+  it('emits ONE merged toast in en', async () => {
     const warning =
       'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.'
     await stopTraderThroughUI('en', warning)
     await waitFor(() =>
-      expect(h.toastSuccess).toHaveBeenCalledWith(stoppedLabel.en)
-    )
-    expect(h.toastWarning).toHaveBeenCalledWith(warning)
-  })
-
-  it('keeps the plain Stopped toast without a warning', async () => {
-    await stopTraderThroughUI('zh')
-    await waitFor(() =>
-      expect(h.toastSuccess).toHaveBeenCalledWith(stoppedLabel.zh)
+      expect(h.toastSuccess).toHaveBeenCalledWith(warning, {
+        id: 'stop-op-op-cfg-1',
+      })
     )
     expect(h.toastWarning).not.toHaveBeenCalled()
+    expect(h.toastSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the single localized fallback when server omits warning', async () => {
+    await stopTraderThroughUI('zh')
+    await waitFor(() =>
+      expect(h.toastSuccess).toHaveBeenCalledWith(
+        '已停止。若已有请求送达交易所，无法撤回，仍可能成交。',
+        { id: 'stop-op-op-cfg-1' }
+      )
+    )
+    expect(h.toastWarning).not.toHaveBeenCalled()
+  })
+
+  it('treats pending/unconfirmed stop as non-stopped and never calls toast.success', async () => {
+    vi.mocked(api.stopTrader).mockResolvedValue({
+      operation_id: 'op-cfg-pend',
+      status: 'pending',
+      intent_written: false,
+      authority_revoked: false,
+    } as never)
+    render(<AITradersPage />)
+    fireEvent.click(await screen.findByText(stopButtonLabel.zh))
+    await screen.findByTestId('stop-trader-dialog')
+    fireEvent.click(
+      screen.getByRole('button', { name: confirmStopButtonLabel.zh })
+    )
+    await waitFor(() =>
+      expect(h.toastWarning).toHaveBeenCalledWith(
+        expect.stringContaining('停止尚未确证'),
+        expect.objectContaining({ id: 'stop-op-op-cfg-1' })
+      )
+    )
+    expect(h.toastSuccess).not.toHaveBeenCalled()
+    expect(await screen.findByTestId('pending-stop-banner')).toHaveTextContent(
+      'op-cfg-pend'
+    )
   })
 })
 
@@ -211,26 +334,37 @@ describe('AITradersPage start warning', () => {
 })
 
 describe('AITradersPage trader toggle feedback', () => {
-  it('flips the action immediately and ignores repeat clicks while stopping', async () => {
+  it('disables confirm while stopping and ignores repeat clicks', async () => {
     let resolveStop: (() => void) | undefined
     vi.mocked(api.stopTrader).mockReturnValue(
       new Promise((resolve) => {
-        resolveStop = () => resolve({ message: 'Trader stopped' })
+        resolveStop = () =>
+          resolve({
+            message: 'Trader stopped',
+            operation_id: 'op-cfg-1',
+          } as never)
       })
     )
     render(<AITradersPage />)
 
     fireEvent.click(await screen.findByRole('button', { name: '停止' }))
+    await screen.findByTestId('stop-trader-dialog')
+    const confirmBtn = screen.getByRole('button', { name: '确认停止' })
+    fireEvent.click(confirmBtn)
 
-    const startButton = screen.getByRole('button', { name: '启动' })
-    expect(startButton).toBeDisabled()
-    expect(startButton).toHaveAttribute('aria-busy', 'true')
-
-    fireEvent.click(startButton)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /正在停止/ })).toBeDisabled()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /正在停止/ }))
     expect(api.stopTrader).toHaveBeenCalledTimes(1)
 
     resolveStop?.()
-    await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('已停止'))
+    await waitFor(() =>
+      expect(h.toastSuccess).toHaveBeenCalledWith(
+        '已停止。若已有请求送达交易所，无法撤回，仍可能成交。',
+        { id: 'stop-op-op-cfg-1' }
+      )
+    )
   })
 
   it('flips the action immediately and ignores repeat clicks while starting', async () => {
@@ -250,10 +384,115 @@ describe('AITradersPage trader toggle feedback', () => {
     expect(stopButton).toHaveAttribute('aria-busy', 'true')
 
     fireEvent.click(stopButton)
-    expect(api.startTrader).toHaveBeenCalledTimes(1)
+    expect(api.getStartContext).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(api.startTrader).toHaveBeenCalledTimes(1))
 
     resolveStart?.()
     await waitFor(() => expect(h.toastSuccess).toHaveBeenCalledWith('已启动'))
+  })
+})
+
+describe('AITradersPage handover modal entry', () => {
+  it('opens StartHandoverModal when start-context reports positions, cancel sends zero start requests, confirm sends context_id and decisions', async () => {
+    h.trader = { ...runningTrader, is_running: false }
+    vi.mocked(api.getStartContext).mockResolvedValue({
+      trader_id: 'trader-1',
+      context_id: 'ctx-pos-1',
+      request_id: 'req-pos-1',
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+      valid_for_seconds: 60,
+      strategy: { id: 'strat-1', version: 2 },
+      positions: [
+        {
+          lifecycle_id: 'lc-eth-1',
+          symbol: 'ETHUSDT',
+          contract: 'ETHUSDT',
+          side: 'long',
+          quantity: 1,
+          entry_price: 3000,
+          mark_price: 3050,
+          mark_time: Date.now(),
+          origin: 'external',
+          protection: {
+            status: 'sl_only',
+            stop_loss: 2800,
+            take_profit: 0,
+            coverage_valid: true,
+            readable: true,
+          },
+          pending_orders: [],
+          permissions: { visible: true, manage: true, add_risk: true },
+          restriction: { type: '', until: 0, active: false },
+          handover: {
+            candidate: true,
+            default: 'take_over',
+            choices: ['take_over', 'manual_only', 'close'],
+          },
+          exposure_known: true,
+          conflict_pending: false,
+          worst_case_exposure: 3050,
+        },
+      ],
+      risk: {
+        exposure_known: true,
+        add_risk_allowed: true,
+        position_notional: 3050,
+        pending_worst_case_notional: 0,
+        total_notional: 3050,
+        by_symbol: { ETHUSDT: 3050 },
+      },
+      decisions_required: true,
+      account: {
+        account_key: 'gate:1',
+        exposure_known: true,
+        position_notional: 3050,
+        pending_worst_case_notional: 0,
+        total_notional: 3050,
+        by_symbol: { ETHUSDT: 3050 },
+      },
+    })
+    vi.mocked(api.startTrader).mockResolvedValue({
+      desired_state: 'running',
+      runtime_status: 'running',
+      reason: '',
+      run_id: 2,
+      is_running: true,
+      handover: { taken_over: ['lc-eth-1'] },
+    })
+
+    render(<AITradersPage />)
+    fireEvent.click(await screen.findByRole('button', { name: '启动' }))
+    expect(
+      await screen.findByTestId('start-handover-modal')
+    ).toBeInTheDocument()
+
+    // Cancel sends zero POST /start calls.
+    const cancelBtns = screen.getAllByRole('button', { name: '取消' })
+    fireEvent.click(cancelBtns[cancelBtns.length - 1])
+    expect(screen.queryByTestId('start-handover-modal')).toBeNull()
+    expect(api.startTrader).not.toHaveBeenCalled()
+
+    // Reopen and confirm.
+    fireEvent.click(screen.getByRole('button', { name: '启动' }))
+    expect(
+      await screen.findByTestId('start-handover-modal')
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确认并启动' }))
+
+    await waitFor(() => expect(api.startTrader).toHaveBeenCalledTimes(1))
+    expect(api.startTrader).toHaveBeenCalledWith(
+      'trader-1',
+      expect.objectContaining({
+        context_id: 'ctx-pos-1',
+        decisions: [{ lifecycle_id: 'lc-eth-1', choice: 'take_over' }],
+      })
+    )
+    await waitFor(() =>
+      expect(h.toastSuccess).toHaveBeenCalledWith(
+        expect.stringContaining('已接管：1')
+      )
+    )
   })
 })
 
@@ -335,5 +574,38 @@ describe('AITradersPage configuration entries', () => {
       await screen.findByText('该交易员正在运行，配置仅可查看；停止后可修改。')
     ).toBeTruthy()
     expect(screen.queryByRole('button', { name: '保存修改' })).toBeNull()
+  })
+
+  it('counts and controls a desired-running restricted trader as active even when is_running is false', async () => {
+    h.trader = {
+      trader_id: 'trader-1',
+      trader_name: 'demo',
+      ai_model: 'model-1',
+      exchange_id: 'exchange-1',
+      is_running: false,
+      desired_state: 'running',
+      runtime_status: 'restricted',
+    }
+    vi.mocked(api.getTraderConfig).mockResolvedValue({
+      trader_id: 'trader-1',
+      trader_name: 'demo',
+      ai_model: 'model-1',
+      exchange_id: 'exchange-1',
+      is_cross_margin: true,
+      scan_interval_minutes: 3,
+      initial_balance: 100,
+      is_running: false,
+      desired_state: 'running',
+      runtime_status: 'restricted',
+    })
+    render(<AITradersPage />)
+
+    expect(await screen.findByText(/1 个交易员运行中/)).toBeTruthy()
+    expect(screen.getByTestId('trader-status-badge-trader-1')).toHaveTextContent(
+      '受限'
+    )
+    expect(screen.getByRole('button', { name: '停止' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '启动' })).toBeNull()
+    expect(screen.getByRole('button', { name: '查看配置' })).toBeTruthy()
   })
 })

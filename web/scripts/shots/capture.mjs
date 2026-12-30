@@ -15,7 +15,7 @@
 
 import { chromium } from 'playwright'
 import { parseArgs } from 'node:util'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 const DEFAULT_VIEWPORT = { width: 1440, height: 900 }
@@ -28,7 +28,13 @@ function parseViewport(value) {
 }
 
 const PAGES = [
-  { key: 'setup', path: '/setup', auth: 'guest', expected: '/setup' },
+  {
+    key: 'setup',
+    path: '/setup',
+    auth: 'guest',
+    expected: '/setup',
+    mockExpected: '/login',
+  },
   { key: 'landing', path: '/', auth: 'guest', expected: '/' },
   { key: 'login', path: '/login', auth: 'guest', expected: '/login' },
   { key: 'register', path: '/register', auth: 'guest', expected: '/register' },
@@ -49,7 +55,7 @@ const PAGES = [
     key: 'dashboard-guest',
     path: '/dashboard',
     auth: 'guest',
-    expected: '/dashboard',
+    expected: '/workspace',
   },
   {
     key: 'strategy-guest',
@@ -61,7 +67,7 @@ const PAGES = [
     key: 'competition-guest',
     path: '/competition',
     auth: 'guest',
-    expected: '/competition',
+    expected: '/workspace',
   },
   {
     key: 'settings-guest',
@@ -69,30 +75,27 @@ const PAGES = [
     auth: 'guest',
     expected: '/login',
   },
-  { key: 'data', path: '/data', auth: 'guest', expected: '/data' },
-  { key: 'agent', path: '/agent', auth: 'guest', expected: '/agent' },
-  { key: 'agent-chat', path: '/agent', auth: 'user', expected: '/agent' },
   { key: 'not-found', path: '/t01-page-not-found', auth: 'guest' },
   { key: 'traders', path: '/traders', auth: 'user', expected: '/traders' },
-  {
-    key: 'traders-autopilot',
-    path: '/traders',
-    auth: 'user',
-    expected: '/traders',
-    action: 'autopilot-view',
-  },
   {
     key: 'dashboard',
     path: '/dashboard',
     auth: 'user',
-    expected: '/dashboard',
+    expected: '/workspace',
   },
   { key: 'strategy', path: '/strategy', auth: 'user', expected: '/strategy' },
+  {
+    key: 'strategy-coins',
+    path: '/strategy',
+    auth: 'user',
+    expected: '/strategy',
+    action: 'strategy-coins',
+  },
   {
     key: 'competition',
     path: '/competition',
     auth: 'user',
-    expected: '/competition',
+    expected: '/workspace',
   },
   { key: 'settings', path: '/settings', auth: 'user', expected: '/settings' },
   {
@@ -117,6 +120,13 @@ const PAGES = [
     action: 'settings-telegram',
   },
   {
+    key: 'telegram-modal',
+    path: '/settings',
+    auth: 'user',
+    expected: '/settings',
+    action: 'telegram-modal',
+  },
+  {
     key: 'trader-config',
     path: '/traders',
     auth: 'user',
@@ -137,6 +147,32 @@ const PAGES = [
     expected: '/settings',
     action: 'add-exchange',
   },
+  {
+    key: 'handover-modal',
+    path: '/traders',
+    auth: 'user',
+    expected: '/traders',
+    action: 'open-handover-modal',
+  },
+  {
+    key: 'workspace-positions',
+    path: '/workspace',
+    auth: 'user',
+    expected: '/workspace',
+  },
+  {
+    key: 'workspace-trader',
+    path: '/workspace?trader=t01-trader-0001',
+    auth: 'user',
+    expected: '/workspace',
+  },
+  {
+    key: 'workspace-notouch-modal',
+    path: '/workspace?trader=t01-trader-0001',
+    auth: 'user',
+    expected: '/workspace',
+    action: 'open-notouch-modal',
+  },
 ]
 
 const FIXTURE_ROUTES = [
@@ -150,10 +186,16 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/positions', 'positions.json'],
   ['GET', '/api/decisions/latest', 'decisions-latest.json'],
   ['GET', '/api/decisions', 'decisions.json'],
-  ['GET', '/api/statistics', 'statistics.json'],
   ['GET', '/api/my-traders', 'traders.json'],
   ['GET', '/api/traders', 'traders.json'],
   ['GET', '/api/workspace/summary', 'workspace/summary.json'],
+  ['GET', /^\/api\/traders\/[^/]+\/start-context$/, 'start-context.json'],
+  ['POST', /^\/api\/traders\/[^/]+\/start$/, 'start-confirm.json'],
+  [
+    'POST',
+    /^\/api\/traders\/[^/]+\/positions\/[^/]+\/management$/,
+    'position-management.json',
+  ],
   ['GET', /^\/api\/traders\/[^/]+\/config$/, 'trader-config.json'],
   ['GET', /^\/api\/traders\/[^/]+\/public-config$/, 'trader-config.json'],
   ['GET', /^\/api\/traders\/[^/]+\/grid-risk$/, 'grid-risk.json'],
@@ -163,31 +205,19 @@ const FIXTURE_ROUTES = [
   ['GET', '/api/models', 'models.json'],
   ['GET', '/api/supported-models', 'supported-models.json'],
   ['GET', '/api/strategies', 'strategies.json'],
-  ['GET', '/api/strategies/active', 'strategy-active.json'],
   ['GET', '/api/strategies/default-config', 'strategy-default-config.json'],
   ['GET', /^\/api\/strategies\/[^/]+$/, 'strategy.json'],
-  ['GET', '/api/ai-usage', 'ai-usage.json'],
-  ['GET', '/api/market/overview', 'market/overview.json'],
-  ['GET', '/api/market/fear-greed', 'market/fear-greed.json'],
-  ['GET', '/api/market/news', 'market/news.json'],
-  ['GET', '/api/market/announcements', 'market/announcements.json'],
-  ['GET', '/api/market/sentiment', 'market/sentiment.json'],
-  ['GET', '/api/market/liquidations', 'market/liquidations.json'],
   ['GET', '/api/symbols', 'symbols.json'],
-  ['GET', '/api/agent/tickers', 'agent/tickers.json'],
+  ['GET', '/api/agent/session', 'agent/session.json'],
   ['GET', '/api/agent/preferences', 'agent/preferences.json'],
   ['POST', '/api/agent/preferences', 'agent/preferences.json'],
   ['DELETE', /^\/api\/agent\/preferences\/[^/]+$/, 'agent/preferences.json'],
-  ['GET', '/api/competition', 'competition.json'],
-  ['GET', '/api/top-traders', 'top-traders.json'],
   ['GET', '/api/telegram', 'telegram.json'],
   ['GET', '/api/prompt-templates', 'prompt-templates.json'],
-  ['GET', '/api/equity-history', 'equity-history.json'],
   ['POST', '/api/workspace/equity-history-batch', 'equity-history-batch.json'],
   ['GET', '/api/klines', 'klines.json'],
   ['GET', '/api/server-ip', 'server-ip.json'],
   ['POST', '/api/strategies/estimate-tokens', 'strategy-estimate-tokens.json'],
-  ['POST', '/api/equity-history-batch', 'equity-history-batch.json'],
 ]
 
 function parsePages(value) {
@@ -277,10 +307,22 @@ async function clickIfEnabled(page, name) {
 }
 
 const ACTIONS = {
-  async 'autopilot-view'(page) {
-    const autopilot = page.getByRole('button', { name: /Autopilot/i }).first()
-    if (!(await autopilot.count())) return 'no Autopilot view on this build'
-    await autopilot.click()
+  async 'strategy-coins'(page) {
+    const btn = page
+      .getByRole('button', { name: /Coin Source|币种来源/i })
+      .first()
+    await btn.waitFor({ state: 'visible', timeout: 5000 })
+    await btn.click()
+    await page.waitForTimeout(700)
+    return null
+  },
+  async 'telegram-modal'(page) {
+    await clickTab(page, /Telegram/i)
+    const btn = page
+      .getByRole('button', { name: /Configure Telegram|配置 Telegram/i })
+      .first()
+    await btn.waitFor({ state: 'visible', timeout: 5000 })
+    await btn.click()
     await page.waitForTimeout(700)
     return null
   },
@@ -328,6 +370,28 @@ const ACTIONS = {
   async 'add-exchange'(page) {
     await clickTab(page, /Exchanges|交易所/i)
     return clickIfEnabled(page, /Add Exchange|添加交易所/i)
+  },
+  async 'open-handover-modal'(page) {
+    const startBtn = page.getByRole('button', { name: /^(Start|启动)$/i }).first()
+    await startBtn.waitFor({ state: 'visible', timeout: 5000 })
+    await startBtn.click()
+    await page.getByTestId('start-handover-modal').waitFor({
+      state: 'visible',
+      timeout: 5000,
+    })
+    return null
+  },
+  async 'open-notouch-modal'(page) {
+    const btn = page
+      .getByRole('button', { name: /^(No-touch|限时禁动)$/i })
+      .first()
+    await btn.waitFor({ state: 'visible', timeout: 5000 })
+    await btn.click()
+    await page.getByTestId('notouch-dialog').waitFor({
+      state: 'visible',
+      timeout: 5000,
+    })
+    return null
   },
 }
 
@@ -379,7 +443,19 @@ async function registerUser(page, baseUrl, email, password, setupToken) {
   return null
 }
 
-async function capture(page, spec, baseUrl, outDir, lang) {
+async function listFixtureFiles(dir, prefix = '') {
+  const entries = await readdir(dir, { withFileTypes: true })
+  const out = []
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...(await listFixtureFiles(full, rel)))
+    else if (entry.isFile() && entry.name !== 'README.md') out.push(rel)
+  }
+  return out.sort()
+}
+
+async function capture(page, spec, baseUrl, outDir, lang, isMock) {
   const consoleErrors = []
   const pageErrors = []
   const onConsole = (message) => {
@@ -418,15 +494,36 @@ async function capture(page, spec, baseUrl, outDir, lang) {
     .first()
     .innerText({ timeout: 2000 })
     .catch(() => '')
+  const dom = await page.evaluate(() => {
+    const root = document.getElementById('root')
+    const text = (document.body?.innerText || '').trim()
+    const scrollWidth = document.documentElement.scrollWidth
+    const clientWidth = document.documentElement.clientWidth
+    const hasErrorBoundary = /something went wrong|unexpected application error/i.test(
+      text
+    )
+    return {
+      rootChildren: root ? root.children.length : 0,
+      bodyTextLen: text.length,
+      scrollWidth,
+      clientWidth,
+      hasOverflow: scrollWidth > clientWidth + 1,
+      hasErrorBoundary,
+    }
+  })
   const file = `${spec.key}--${auth ? 'auth' : 'guest'}--${lang}.png`
+  const filePath = path.join(outDir, file)
   await page.screenshot({
-    path: path.join(outDir, file),
+    path: filePath,
     fullPage: true,
     animations: 'disabled',
   })
+  const screenshotBytes = (await stat(filePath)).size
 
-  if (spec.expected && finalPath !== spec.expected) {
-    warnings.push(`expected ${spec.expected}, got ${finalPath}`)
+  const expectedFinalPath =
+    (isMock && spec.mockExpected ? spec.mockExpected : spec.expected) ?? null
+  if (expectedFinalPath && finalPath !== expectedFinalPath) {
+    warnings.push(`expected ${expectedFinalPath}, got ${finalPath}`)
   }
   if (spec.auth === 'user' && !auth)
     warnings.push('expected logged-in state, no auth_token')
@@ -434,8 +531,16 @@ async function capture(page, spec, baseUrl, outDir, lang) {
     warnings.push('expected guest state, found auth_token')
   if (/loading/i.test(heading))
     warnings.push('heading looks like a loading state')
-  if (finalPath === '/login' && spec.expected !== '/login')
+  if (finalPath === '/login' && expectedFinalPath !== '/login')
     warnings.push('landed on login page')
+  if (screenshotBytes <= 0) warnings.push('screenshot file is empty')
+  if (dom.rootChildren === 0 || dom.bodyTextLen === 0)
+    warnings.push('empty DOM root or body')
+  if (dom.hasErrorBoundary) warnings.push('error boundary text detected')
+  if (dom.hasOverflow)
+    warnings.push(
+      `horizontal overflow (${dom.scrollWidth} > ${dom.clientWidth})`
+    )
   page.off('console', onConsole)
   page.off('pageerror', onPageError)
   if (consoleErrors.length) warnings.push(`${consoleErrors.length} console.error`)
@@ -451,7 +556,9 @@ async function capture(page, spec, baseUrl, outDir, lang) {
     auth,
     lang,
     file,
-    expectedFinalPath: spec.expected ?? null,
+    screenshotBytes,
+    dom,
+    expectedFinalPath,
     warnings,
     consoleErrors,
     pageErrors,
@@ -577,7 +684,14 @@ async function main() {
       const setupContext = await newContext()
       const setupPage = await setupContext.newPage()
       captures.push(
-        await capture(setupPage, setupSpec, baseUrl, outDir, values.lang)
+        await capture(
+          setupPage,
+          setupSpec,
+          baseUrl,
+          outDir,
+          values.lang,
+          Boolean(mockDir)
+        )
       )
       await setupContext.close()
     }
@@ -594,11 +708,27 @@ async function main() {
     const guestPage = await guestContext.newPage()
     for (const spec of guestSpecs.filter((page) => page.key !== 'setup')) {
       captures.push(
-        await capture(guestPage, spec, baseUrl, outDir, values.lang)
+        await capture(
+          guestPage,
+          spec,
+          baseUrl,
+          outDir,
+          values.lang,
+          Boolean(mockDir)
+        )
       )
     }
     for (const spec of userSpecs) {
-      captures.push(await capture(userPage, spec, baseUrl, outDir, values.lang))
+      captures.push(
+        await capture(
+          userPage,
+          spec,
+          baseUrl,
+          outDir,
+          values.lang,
+          Boolean(mockDir)
+        )
+      )
     }
     await guestContext.close()
     await userContext.close()
@@ -607,7 +737,14 @@ async function main() {
     const guestPage = await guestContext.newPage()
     for (const spec of guestSpecs) {
       captures.push(
-        await capture(guestPage, spec, baseUrl, outDir, values.lang)
+        await capture(
+          guestPage,
+          spec,
+          baseUrl,
+          outDir,
+          values.lang,
+          Boolean(mockDir)
+        )
       )
     }
     await guestContext.close()
@@ -620,7 +757,14 @@ async function main() {
       await loginUser(userPage, baseUrl, values.email, values.password)
       for (const spec of userSpecs) {
         captures.push(
-          await capture(userPage, spec, baseUrl, outDir, values.lang)
+          await capture(
+            userPage,
+            spec,
+            baseUrl,
+            outDir,
+            values.lang,
+            Boolean(mockDir)
+          )
         )
       }
       await userContext.close()
@@ -631,17 +775,44 @@ async function main() {
 
   const notFound = network.filter((entry) => entry.status === 404)
   const unmatched = mockDir ? notFound : []
+  const fixtureErrors = mockDir
+    ? network.filter((entry) => entry.status >= 500 || entry.error)
+    : []
+  const expectedFixtures = mockDir
+    ? [...new Set(FIXTURE_ROUTES.map(([, , fixture]) => fixture))].sort()
+    : []
+  const diskFixtures = mockDir ? await listFixtureFiles(mockDir) : []
+  const missingFixtures = mockDir
+    ? expectedFixtures.filter((fixture) => !diskFixtures.includes(fixture))
+    : []
+  const unmappedFixtures = mockDir
+    ? diskFixtures.filter((fixture) => !expectedFixtures.includes(fixture))
+    : []
+  const fixturesHit = mockDir
+    ? [...new Set(network.map((entry) => entry.fixture).filter(Boolean))].sort()
+    : []
+  const fixturesUnhit = mockDir
+    ? expectedFixtures.filter((fixture) => !fixturesHit.includes(fixture))
+    : []
   const manifest = {
     generatedAt: new Date().toISOString(),
     baseUrl,
     lang: values.lang,
     mock: mockDir,
     viewport: { ...viewport, deviceScaleFactor: 1 },
+    expectedCaptureCount: specs.length,
+    actualCaptureCount: captures.length,
     authNote,
     captures,
     network,
     unmatched,
     notFound,
+    fixtureErrors,
+    expectedFixtures,
+    missingFixtures,
+    unmappedFixtures,
+    fixturesHit,
+    fixturesUnhit,
     consoleErrorCount: captures.reduce(
       (sum, shot) => sum + shot.consoleErrors.length,
       0
@@ -661,11 +832,22 @@ async function main() {
   )
   await writeFile(path.join(outDir, 'manifest.md'), writeMarkdown(manifest))
 
-  console.log(`Captured ${captures.length} page(s) in ${outDir}`)
+  console.log(`Captured ${captures.length}/${specs.length} page(s) in ${outDir}`)
   for (const shot of captures) {
     console.log(
-      `- ${shot.file} ${shot.finalPath}${shot.warnings.length ? ` [${shot.warnings.join('; ')}]` : ''}`
+      `- ${shot.file} ${shot.finalPath} (${shot.screenshotBytes}B)${shot.warnings.length ? ` [${shot.warnings.join('; ')}]` : ''}`
     )
+  }
+  if (mockDir) {
+    console.log(
+      `Fixtures: hit=${fixturesHit.length}/${expectedFixtures.length} missing=${missingFixtures.length} unmapped=${unmappedFixtures.length} errors=${fixtureErrors.length}`
+    )
+    if (missingFixtures.length)
+      console.warn(`Missing fixtures: ${missingFixtures.join(', ')}`)
+    if (unmappedFixtures.length)
+      console.warn(`Unmapped fixtures: ${unmappedFixtures.join(', ')}`)
+    if (fixtureErrors.length)
+      console.warn(`Fixture read errors: ${fixtureErrors.length}`)
   }
   if (unmatched.length) {
     console.warn(`Unmatched mocked API requests: ${unmatched.length}`)
@@ -676,7 +858,18 @@ async function main() {
     console.log(`API 404s: ${notFound.length}`)
     for (const entry of notFound) console.log(`- ${entry.method} ${entry.path}`)
   }
-  if (captures.some((shot) => shot.warnings.length)) process.exitCode = 1
+  if (
+    captures.length !== specs.length ||
+    captures.some((shot) => shot.warnings.length) ||
+    unmatched.length > 0 ||
+    fixtureErrors.length > 0 ||
+    missingFixtures.length > 0 ||
+    unmappedFixtures.length > 0 ||
+    manifest.consoleErrorCount > 0 ||
+    manifest.pageErrorCount > 0
+  ) {
+    process.exitCode = 1
+  }
 }
 
 main().catch((error) => {

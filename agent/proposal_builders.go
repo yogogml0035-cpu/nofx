@@ -8,6 +8,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"nofx/kernel"
 	"nofx/store"
@@ -21,8 +24,43 @@ type manageStrategyArgs struct {
 	Description  string         `json:"description"`
 	Lang         string         `json:"lang"`
 	AllowClamped bool           `json:"allow_clamped_update"`
-	Confirmed    bool           `json:"confirmed"`
 	Config       map[string]any `json:"config"`
+}
+
+// proposalTraderCreateArgs is the effective create payload a card is bound to.
+// InitialBalance and TraderID are resolved at creation so a confirm replays
+// exactly the content the user saw, including a stable trader id.
+type proposalTraderCreateArgs struct {
+	Name                string  `json:"name"`
+	AIModelID           string  `json:"ai_model_id"`
+	ExchangeID          string  `json:"exchange_id"`
+	StrategyID          string  `json:"strategy_id"`
+	ScanIntervalMinutes int     `json:"scan_interval_minutes"`
+	IsCrossMargin       bool    `json:"is_cross_margin"`
+	InitialBalance      float64 `json:"initial_balance"`
+	TraderID            string  `json:"trader_id"`
+}
+
+func proposalTraderRecord(uid string, args proposalTraderCreateArgs) *store.Trader {
+	btcEthLeverage := 10
+	altcoinLeverage := 5
+	return &store.Trader{
+		ID:                   strings.TrimSpace(args.TraderID),
+		UserID:               uid,
+		Name:                 strings.TrimSpace(args.Name),
+		AIModelID:            strings.TrimSpace(args.AIModelID),
+		ExchangeID:           strings.TrimSpace(args.ExchangeID),
+		StrategyID:           strings.TrimSpace(args.StrategyID),
+		InitialBalance:       args.InitialBalance,
+		ScanIntervalMinutes:  args.ScanIntervalMinutes,
+		DesiredState:         store.TraderDesiredStopped,
+		RuntimeStatus:        store.TraderRuntimeStopped,
+		IsCrossMargin:        args.IsCrossMargin,
+		ShowInCompetition:    true,
+		BTCETHLeverage:       btcEthLeverage,
+		AltcoinLeverage:      altcoinLeverage,
+		SystemPromptTemplate: "default",
+	}
 }
 
 var (
@@ -272,6 +310,17 @@ func (a *Agent) prepareTraderUpdate(storeUserID string, args manageTraderArgs) (
 	if err := a.validateTraderReferences(uid, aiModelID, exchangeID, strategyID); err != nil {
 		return nil, marshalToolError(err.Error())
 	}
+	if exchangeID != existing.ExchangeID {
+		marks := countStopPendingMarks(a.store, uid, existing.ID, existing.ExchangeID)
+		report, err := a.store.Trader().Responsibilities(existing.ID, marks)
+		if err != nil {
+			return nil, marshalToolError("failed to inspect trader responsibilities: " + err.Error())
+		}
+		report.ActiveRun = existing.ActiveDesire()
+		if report.Blocking() {
+			return nil, marshalToolError("REBIND_REQUIRES_STOP: trader still holds responsibilities: " + strings.Join(report.Reasons(), ", "))
+		}
+	}
 
 	var warnings []string
 	if aiModelID != existing.AIModelID || strategyID != existing.StrategyID {
@@ -373,6 +422,23 @@ func (a *Agent) prepareTraderStart(storeUserID, traderID string) (*preparedTrade
 		})
 		return nil, string(result)
 	}
+	if fullCfg.Exchange == nil || !fullCfg.Exchange.Enabled {
+		exchangeName := ""
+		errKey := "trader.start.exchange_not_found"
+		msg := "trader start blocked: the bound exchange account was not found"
+		if fullCfg.Exchange != nil {
+			exchangeName = fullCfg.Exchange.Name
+			errKey = "trader.start.exchange_disabled"
+			msg = "trader start blocked: the bound exchange account is disabled"
+		}
+		result, _ := json.Marshal(map[string]any{
+			"error":         msg,
+			"blocked":       true,
+			"error_key":     errKey,
+			"exchange_name": exchangeName,
+		})
+		return nil, string(result)
+	}
 	live, observed, observedHash := a.traderLivePromptContext(uid, traderID)
 	gate := kernel.CheckStrategyTokenGateWithContext(fullCfg, live, observed, observedHash)
 	if gate.Blocked {
@@ -452,12 +518,7 @@ func (a *Agent) isTraderRunningForProposal(traderCfg *store.Trader) bool {
 	if traderCfg == nil {
 		return false
 	}
-	if rt, ok := a.lookupTraderRuntime(traderCfg.ID); ok && rt != nil {
-		if running, ok := rt.GetStatus()["is_running"].(bool); ok {
-			return running
-		}
-	}
-	return traderCfg.IsRunning
+	return traderCfg.ActiveDesire()
 }
 
 func (a *Agent) listOwnedBoundTraders(storeUserID, strategyID string) ([]ProposalAffectedTrader, error) {
@@ -472,11 +533,18 @@ func (a *Agent) listOwnedBoundTraders(storeUserID, strategyID string) ([]Proposa
 			continue
 		}
 		out = append(out, ProposalAffectedTrader{
-			TraderID:   tr.ID,
-			TraderName: tr.Name,
-			IsRunning:  a.isTraderRunningForProposal(tr),
+			TraderID:      tr.ID,
+			TraderName:    tr.Name,
+			IsRunning:     a.isTraderRunningForProposal(tr),
+			DesiredState:  tr.DesiredState,
+			RuntimeStatus: tr.RuntimeStatus,
 		})
 	}
+	sortAffectedTraders(out)
+	return out, nil
+}
+
+func sortAffectedTraders(out []ProposalAffectedTrader) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsRunning != out[j].IsRunning {
 			return out[i].IsRunning
@@ -486,7 +554,6 @@ func (a *Agent) listOwnedBoundTraders(storeUserID, strategyID string) ([]Proposa
 		}
 		return out[i].TraderID < out[j].TraderID
 	})
-	return out, nil
 }
 
 func (a *Agent) findOwnedTrader(storeUserID, traderID string) (*store.Trader, error) {
@@ -530,6 +597,19 @@ func isPendingProposalToolResult(raw string) bool {
 	return parsed.Status == "pending_confirmation" && parsed.PendingAction
 }
 
+func pendingProposalFromToolResult(raw string) (ActionProposal, bool) {
+	if !isPendingProposalToolResult(raw) {
+		return ActionProposal{}, false
+	}
+	var parsed struct {
+		Proposal ActionProposal `json:"proposal"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.Proposal.ProposalID == "" {
+		return ActionProposal{}, false
+	}
+	return parsed.Proposal, true
+}
+
 func formatPendingProposalReply(raw, lang string) string {
 	var parsed struct {
 		Proposal ActionProposal `json:"proposal"`
@@ -559,6 +639,10 @@ func (a *Agent) maybeGateStrategyWriteTool(ctx context.Context, storeUserID stri
 		return marshalToolError("invalid arguments: " + err.Error()), true
 	}
 	switch strings.TrimSpace(args.Action) {
+	case "create":
+		return a.proposeStrategyCreate(ctx, storeUserID, userID, lang, argsJSON, args), true
+	case "duplicate":
+		return a.proposeStrategyDuplicate(ctx, storeUserID, userID, lang, args), true
 	case "update":
 		return a.proposeStrategyUpdate(ctx, storeUserID, userID, lang, argsJSON, args), true
 	case "delete":
@@ -577,6 +661,8 @@ func (a *Agent) maybeGateTraderWriteTool(ctx context.Context, storeUserID string
 		return marshalToolError("invalid arguments: " + err.Error()), true
 	}
 	switch strings.TrimSpace(args.Action) {
+	case "create":
+		return a.proposeTraderCreate(ctx, storeUserID, userID, lang, argsJSON, args), true
 	case "update":
 		return a.proposeTraderUpdate(ctx, storeUserID, userID, lang, argsJSON, args), true
 	case "start":
@@ -588,6 +674,223 @@ func (a *Agent) maybeGateTraderWriteTool(ctx context.Context, storeUserID string
 	default:
 		return "", false
 	}
+}
+
+// proposeStrategyDuplicate shows a create card for a copy of an owned
+// strategy, so the duplicate action cannot create a template without the
+// user seeing and confirming the full target.
+func (a *Agent) proposeStrategyDuplicate(ctx context.Context, storeUserID string, userID int64, lang string, args manageStrategyArgs) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return marshalToolError("name is required for duplicate")
+	}
+	source, err := a.store.Strategy().Get(uid, strings.TrimSpace(args.StrategyID))
+	if err != nil || source == nil {
+		return marshalToolError("strategy not found")
+	}
+	var config map[string]any
+	if err := json.Unmarshal([]byte(source.Config), &config); err != nil {
+		return marshalToolError("failed to load source strategy config: " + err.Error())
+	}
+	// System enforced fields ride along in a stored config but are not
+	// editable input; the merged defaults already carry them.
+	for _, scope := range []map[string]any{config, mapValue(config, "ai_config")} {
+		if risk, ok := scope["risk_control"].(map[string]any); ok {
+			delete(risk, "max_positions")
+			delete(risk, "max_margin_usage")
+		}
+	}
+	createArgs := manageStrategyArgs{
+		Action: "create", Name: name, Description: source.Description, Lang: lang,
+		Config: config, AllowClamped: true,
+	}
+	raw, err := json.Marshal(createArgs)
+	if err != nil {
+		return marshalToolError("failed to serialize strategy arguments: " + err.Error())
+	}
+	return a.proposeStrategyCreate(ctx, uid, userID, lang, string(raw), createArgs)
+}
+
+func mapValue(m map[string]any, key string) map[string]any {
+	if m == nil {
+		return nil
+	}
+	value, _ := m[key].(map[string]any)
+	return value
+}
+
+// proposeStrategyCreate shows the full target (name, type, key config), the
+// data reliability and the fact that a template cannot trade on its own. The
+// model-supplied `confirmed` flag is ignored: only the card authorizes.
+func (a *Agent) proposeStrategyCreate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageStrategyArgs) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang = normalizeProposalLang(lang)
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return marshalToolError("name is required for create")
+	}
+	if lockedField, ok := strategyConfigContainsLockedField(args.Config); ok {
+		return marshalToolError(strategyLockedFieldError(lang, lockedField))
+	}
+	if errPayload := strategyConfigUnknownFieldError(args.Config); errPayload != "" {
+		return errPayload
+	}
+	if err := a.ensureUniqueStrategyName(uid, name, ""); err != nil {
+		return marshalToolError(err.Error())
+	}
+	defaultConfig := store.GetDefaultStrategyConfig(lang)
+	var cfg any = defaultConfig
+	var warnings []string
+	if len(args.Config) > 0 {
+		merged, err := store.MergeStrategyConfig(defaultConfig, args.Config)
+		if err != nil {
+			return marshalToolError("invalid strategy config: " + err.Error())
+		}
+		before := merged
+		merged.ClampLimits()
+		cfgLang := strings.TrimSpace(merged.Language)
+		if cfgLang == "" {
+			cfgLang = lang
+		}
+		warnings = store.StrategyClampWarnings(before, merged, cfgLang)
+		if len(warnings) > 0 && !args.AllowClamped {
+			return marshalToolError(formatRiskControlRefusalPrompt(cfgLang, warnings, riskControlConfirmPhrase(cfgLang)))
+		}
+		cfg = merged
+	}
+	strategyID := fmt.Sprintf("strategy_%d", time.Now().UnixNano())
+	args.StrategyID = strategyID
+	storedArgs, err := json.Marshal(args)
+	if err != nil {
+		return marshalToolError("failed to serialize strategy arguments: " + err.Error())
+	}
+
+	diff := diffStrategyConfigs(defaultConfig, cfg.(store.StrategyConfig), lang)
+	title := fmt.Sprintf("确认创建策略「%s」", name)
+	summary := fmt.Sprintf("将创建策略模板「%s」，包含 %d 项配置。模板本身不会运行，需要绑定交易员后单独启动。", name, len(diff))
+	reliability := "配置来自本次对话；未使用实时行情或账户数据。"
+	if lang == "en" {
+		title = fmt.Sprintf("Confirm creating strategy %q", name)
+		summary = fmt.Sprintf("Create strategy template %q with %d setting(s). A template cannot run by itself; bind it to a trader and start that trader separately.", name, len(diff))
+		reliability = "Configuration comes from this conversation; no live market or account data was used."
+	}
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		Channel: proposalChannelFromContext(ctx), TaskID: "",
+		ObjectType: "strategy", Risk: "low", DataReliability: reliability,
+		ToolName: "manage_strategy", ArgsJSON: string(storedArgs), Lang: lang,
+	}, ActionProposal{
+		ActionKind:      ProposalActionStrategyCreate,
+		Title:           title,
+		Summary:         summary,
+		Diff:            diff,
+		AffectedTraders: []ProposalAffectedTrader{},
+		Warnings:        dedupeNonEmptyStrings(warnings),
+		Options:         defaultConfirmCancelOptions(lang, "primary"),
+	})
+	if err != nil {
+		return marshalToolError("failed to persist strategy proposal: " + err.Error())
+	}
+	emitActionProposalEvent(ctx, proposal)
+	return marshalPendingProposalToolResult(proposal, lang)
+}
+
+// proposeTraderCreate shows the complete target (bindings, scan interval,
+// margin mode, initial balance) and states that the trader is created stopped.
+// Starting it is a separate card.
+func (a *Agent) proposeTraderCreate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageTraderArgs) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang = normalizeProposalLang(lang)
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return marshalToolError("name is required for create")
+	}
+	if err := a.ensureUniqueTraderName(uid, name, ""); err != nil {
+		return marshalToolError(err.Error())
+	}
+	if err := a.validateTraderReferences(uid, args.AIModelID, args.ExchangeID, args.StrategyID); err != nil {
+		return marshalToolError(err.Error())
+	}
+	exchangeCfg, err := a.store.Exchange().GetByID(uid, strings.TrimSpace(args.ExchangeID))
+	if err != nil {
+		return marshalToolError("failed to load exchange config: " + err.Error())
+	}
+	scanInterval := manualTraderScanIntervalMin
+	if args.ScanIntervalMinutes != nil && *args.ScanIntervalMinutes > 0 {
+		scanInterval = *args.ScanIntervalMinutes
+		if scanInterval < manualTraderScanIntervalMin {
+			scanInterval = manualTraderScanIntervalMin
+		}
+		if scanInterval > manualTraderScanIntervalMax {
+			scanInterval = manualTraderScanIntervalMax
+		}
+	}
+	initialBalance, err := traderInitialBalanceFetcher(exchangeCfg, uid)
+	if err != nil {
+		return marshalToolError("failed to auto-read trader initial balance from exchange: " + err.Error())
+	}
+	isCrossMargin := true
+	if args.IsCrossMargin != nil {
+		isCrossMargin = *args.IsCrossMargin
+	}
+	exchangeIDShort := strings.TrimSpace(args.ExchangeID)
+	if len(exchangeIDShort) > 8 {
+		exchangeIDShort = exchangeIDShort[:8]
+	}
+	effective := proposalTraderCreateArgs{
+		Name:                name,
+		AIModelID:           strings.TrimSpace(args.AIModelID),
+		ExchangeID:          strings.TrimSpace(args.ExchangeID),
+		StrategyID:          strings.TrimSpace(args.StrategyID),
+		ScanIntervalMinutes: scanInterval,
+		IsCrossMargin:       isCrossMargin,
+		InitialBalance:      initialBalance,
+		TraderID:            fmt.Sprintf("%s_%s_%s", exchangeIDShort, strings.TrimSpace(args.AIModelID), uuid.NewString()),
+	}
+	storedArgs, err := json.Marshal(effective)
+	if err != nil {
+		return marshalToolError("failed to serialize trader arguments: " + err.Error())
+	}
+	diff := []ProposalDiffItem{
+		{Field: "name", Label: traderDiffFieldLabel("name", lang), Before: "（无）", After: name},
+		{Field: "ai_model_id", Label: traderDiffFieldLabel("ai_model_id", lang), Before: "（无）", After: a.formatModelLabel(uid, effective.AIModelID)},
+		{Field: "exchange_id", Label: traderDiffFieldLabel("exchange_id", lang), Before: "（无）", After: a.formatExchangeLabel(uid, effective.ExchangeID)},
+		{Field: "strategy_id", Label: traderDiffFieldLabel("strategy_id", lang), Before: "（无）", After: a.formatStrategyLabel(uid, effective.StrategyID)},
+		{Field: "scan_interval_minutes", Label: traderDiffFieldLabel("scan_interval_minutes", lang), Before: "（无）", After: fmt.Sprintf("%d min", scanInterval)},
+		{Field: "is_cross_margin", Label: traderDiffFieldLabel("is_cross_margin", lang), Before: "（无）", After: formatMarginMode(isCrossMargin, lang)},
+		{Field: "initial_balance", Label: "初始余额", Before: "（无）", After: fmt.Sprintf("%.2f", initialBalance)},
+	}
+	if lang == "en" {
+		for i := range diff {
+			diff[i].Before = "(none)"
+		}
+		diff[6].Label = "Initial Balance"
+	}
+	title := fmt.Sprintf("确认创建交易员「%s」（默认停止）", name)
+	summary := fmt.Sprintf("将创建交易员「%s」并绑定模型、交易所与策略。创建后默认停止，不会自动交易；启动需要另行确认。", name)
+	reliability := fmt.Sprintf("初始余额来自交易所实时查询（%s UTC）；其余为本地配置。", time.Now().UTC().Format("2006-01-02 15:04"))
+	if lang == "en" {
+		title = fmt.Sprintf("Confirm creating trader %q (stopped by default)", name)
+		summary = fmt.Sprintf("Create trader %q with its model, exchange and strategy bindings. It is created stopped and will not trade; starting it needs a separate confirmation.", name)
+		reliability = fmt.Sprintf("Initial balance comes from a live exchange query (%s UTC); the rest is local configuration.", time.Now().UTC().Format("2006-01-02 15:04"))
+	}
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "trader", Risk: "medium", DataReliability: reliability,
+		ToolName: "manage_trader", ArgsJSON: string(storedArgs), Lang: lang,
+	}, ActionProposal{
+		ActionKind:      ProposalActionTraderCreate,
+		Title:           title,
+		Summary:         summary,
+		Diff:            diff,
+		AffectedTraders: []ProposalAffectedTrader{},
+		Options:         defaultConfirmCancelOptions(lang, "primary"),
+	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
+	emitActionProposalEvent(ctx, proposal)
+	return marshalPendingProposalToolResult(proposal, lang)
 }
 
 func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageStrategyArgs) string {
@@ -654,9 +957,9 @@ func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, u
 	} else {
 		if len(affected) == 1 && affected[0].IsRunning {
 			if lang == "en" {
-				warnings = append(warnings, fmt.Sprintf("Trader %s is currently running and will use the updated strategy on its next cycle.", affected[0].TraderName))
+				warnings = append(warnings, fmt.Sprintf("Trader %s is currently running; it keeps its current strategy version until its next explicit start.", affected[0].TraderName))
 			} else {
-				warnings = append(warnings, fmt.Sprintf("交易员「%s」正在运行，确认后将在后续周期使用新策略参数。", affected[0].TraderName))
+				warnings = append(warnings, fmt.Sprintf("交易员「%s」正在运行，本次保存不会影响当前运行版本，将在下次主动启动时生效。", affected[0].TraderName))
 			}
 		}
 		options = defaultConfirmCancelOptions(lang, "primary")
@@ -664,12 +967,19 @@ func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, u
 
 	title := fmt.Sprintf("确认修改策略「%s」", prep.existing.Name)
 	summary := fmt.Sprintf("将修改策略「%s」的 %d 项配置。", prep.existing.Name, len(diff))
+	reliability := "本地已保存配置；未使用实时行情。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm strategy update: %s", prep.existing.Name)
 		summary = fmt.Sprintf("Update %d field(s) on strategy %q.", len(diff), prep.existing.Name)
+		reliability = "Local saved config; no live market data was used."
 	}
 
-	proposal := a.ensureProposals().Create(uid, userID, lang, "manage_strategy", argsJSON, defaultTargetID, ActionProposal{
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "strategy", ObjectID: prep.existing.ID, ObjectVersion: prep.existing.Version,
+		Risk: "medium", DataReliability: reliability,
+		ToolName: "manage_strategy", ArgsJSON: argsJSON, Lang: lang,
+	}, ActionProposal{
 		ActionKind:      ProposalActionStrategyUpdate,
 		Title:           title,
 		Summary:         summary,
@@ -678,6 +988,9 @@ func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, u
 		Warnings:        dedupeNonEmptyStrings(warnings),
 		Options:         options,
 	})
+	if err != nil {
+		return marshalToolError("failed to persist strategy proposal: " + err.Error())
+	}
 	emitActionProposalEvent(ctx, proposal)
 	return marshalPendingProposalToolResult(proposal, lang)
 }
@@ -716,15 +1029,22 @@ func (a *Agent) proposeStrategyDelete(ctx context.Context, storeUserID string, u
 		Before: existing.Name,
 		After:  "（已删除）",
 	}}
+	reliability := "本地已保存配置；未使用实时行情。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm strategy deletion: %s", existing.Name)
 		summary = fmt.Sprintf("Permanently delete strategy template %q (ID: %s).", existing.Name, existing.ID)
 		warnings = []string{"Deleting a strategy template cannot be undone."}
 		diff[0].Label = "Strategy"
 		diff[0].After = "(deleted)"
+		reliability = "Local saved config; no live market data was used."
 	}
 
-	proposal := a.ensureProposals().Create(uid, userID, lang, "manage_strategy", argsJSON, "", ActionProposal{
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "strategy", ObjectID: existing.ID, ObjectVersion: existing.Version,
+		Risk: "high", DataReliability: reliability,
+		ToolName: "manage_strategy", ArgsJSON: argsJSON, Lang: lang,
+	}, ActionProposal{
 		ActionKind:      ProposalActionStrategyDelete,
 		Title:           title,
 		Summary:         summary,
@@ -733,6 +1053,9 @@ func (a *Agent) proposeStrategyDelete(ctx context.Context, storeUserID string, u
 		Warnings:        warnings,
 		Options:         defaultConfirmCancelOptions(lang, "danger"),
 	})
+	if err != nil {
+		return marshalToolError("failed to persist strategy proposal: " + err.Error())
+	}
 	emitActionProposalEvent(ctx, proposal)
 	return marshalPendingProposalToolResult(proposal, lang)
 }
@@ -806,24 +1129,36 @@ func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, use
 
 	title := fmt.Sprintf("确认修改交易员「%s」", existing.Name)
 	summary := fmt.Sprintf("将更新交易员「%s」的 %d 项配置。", existing.Name, len(diff))
+	reliability := "本地已保存配置；未使用实时行情。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm trader update: %s", existing.Name)
 		summary = fmt.Sprintf("Update %d setting(s) on trader %q.", len(diff), existing.Name)
+		reliability = "Local saved config; no live market data was used."
 	}
 
-	proposal := a.ensureProposals().Create(uid, userID, lang, "manage_trader", argsJSON, existing.ID, ActionProposal{
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
+		Risk: "medium", DataReliability: reliability,
+		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
+	}, ActionProposal{
 		ActionKind: ProposalActionTraderUpdate,
 		Title:      title,
 		Summary:    summary,
 		Diff:       diff,
 		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:   existing.ID,
-			TraderName: existing.Name,
-			IsRunning:  isRunning,
+			TraderID:      existing.ID,
+			TraderName:    existing.Name,
+			IsRunning:     isRunning,
+			DesiredState:  existing.DesiredState,
+			RuntimeStatus: existing.RuntimeStatus,
 		}},
 		Warnings: dedupeNonEmptyStrings(warnings),
 		Options:  defaultConfirmCancelOptions(lang, "primary"),
 	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
 	emitActionProposalEvent(ctx, proposal)
 	return marshalPendingProposalToolResult(proposal, lang)
 }
@@ -847,27 +1182,39 @@ func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, user
 		Before: "已停止",
 		After:  "运行中",
 	}}
+	reliability := "启动采用最后保存的策略版本；模型容量门禁已在生成卡片时检查。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm starting trader: %s", tr.Name)
 		summary = fmt.Sprintf("Start trader %q for automated decision cycles.", tr.Name)
 		diff[0].Label = "Status"
 		diff[0].Before = "stopped"
 		diff[0].After = "running"
+		reliability = "Start adopts the last saved strategy version; model token gate was checked when generating this card."
 	}
 
-	proposal := a.ensureProposals().Create(uid, userID, lang, "manage_trader", argsJSON, tr.ID, ActionProposal{
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
+		Risk: "high", DataReliability: reliability,
+		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
+	}, ActionProposal{
 		ActionKind: ProposalActionTraderStart,
 		Title:      title,
 		Summary:    summary,
 		Diff:       diff,
 		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:   tr.ID,
-			TraderName: tr.Name,
-			IsRunning:  false,
+			TraderID:      tr.ID,
+			TraderName:    tr.Name,
+			IsRunning:     false,
+			DesiredState:  tr.DesiredState,
+			RuntimeStatus: tr.RuntimeStatus,
 		}},
 		Warnings: dedupeNonEmptyStrings(warnings),
 		Options:  defaultConfirmCancelOptions(lang, "primary"),
 	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
 	emitActionProposalEvent(ctx, proposal)
 	return marshalPendingProposalToolResult(proposal, lang)
 }
@@ -891,27 +1238,39 @@ func (a *Agent) proposeTraderStop(ctx context.Context, storeUserID string, userI
 		Before: "运行中",
 		After:  "已停止",
 	}}
+	reliability := "停止说明与统一停止契约同源；取消不会撤销任何交易所委托。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm stopping trader: %s", tr.Name)
 		summary = fmt.Sprintf("Stop running trader %q.", tr.Name)
 		diff[0].Label = "Status"
 		diff[0].Before = "running"
 		diff[0].After = "stopped"
+		reliability = "Stop details share the canonical stop contract; cancelling sends zero exchange order cancellations."
 	}
 
-	proposal := a.ensureProposals().Create(uid, userID, lang, "manage_trader", argsJSON, tr.ID, ActionProposal{
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
+		Risk: "high", DataReliability: reliability,
+		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
+	}, ActionProposal{
 		ActionKind: ProposalActionTraderStop,
 		Title:      title,
 		Summary:    summary,
 		Diff:       diff,
 		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:   tr.ID,
-			TraderName: tr.Name,
-			IsRunning:  true,
+			TraderID:      tr.ID,
+			TraderName:    tr.Name,
+			IsRunning:     true,
+			DesiredState:  tr.DesiredState,
+			RuntimeStatus: tr.RuntimeStatus,
 		}},
 		Warnings: dedupeNonEmptyStrings(warnings),
 		Options:  defaultConfirmCancelOptions(lang, "danger"),
 	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
 	emitActionProposalEvent(ctx, proposal)
 	return marshalPendingProposalToolResult(proposal, lang)
 }
@@ -934,27 +1293,39 @@ func (a *Agent) proposeTraderDelete(ctx context.Context, storeUserID string, use
 		Before: existing.Name,
 		After:  "（已删除）",
 	}}
+	reliability := "本地已保存配置；删除前已检查运行状态与遗留责任。"
 	if lang == "en" {
 		title = fmt.Sprintf("Confirm trader deletion: %s", existing.Name)
 		summary = fmt.Sprintf("Permanently delete trader %q (ID: %s).", existing.Name, existing.ID)
 		warnings = []string{"Deleting a trader cannot be undone."}
 		diff[0].Label = "Trader"
 		diff[0].After = "(deleted)"
+		reliability = "Local saved config; verified stopped with no blocking responsibilities before deletion."
 	}
 
-	proposal := a.ensureProposals().Create(uid, userID, lang, "manage_trader", argsJSON, existing.ID, ActionProposal{
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
+		Risk: "high", DataReliability: reliability,
+		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
+	}, ActionProposal{
 		ActionKind: ProposalActionTraderDelete,
 		Title:      title,
 		Summary:    summary,
 		Diff:       diff,
 		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:   existing.ID,
-			TraderName: existing.Name,
-			IsRunning:  false,
+			TraderID:      existing.ID,
+			TraderName:    existing.Name,
+			IsRunning:     false,
+			DesiredState:  existing.DesiredState,
+			RuntimeStatus: existing.RuntimeStatus,
 		}},
 		Warnings: warnings,
 		Options:  defaultConfirmCancelOptions(lang, "danger"),
 	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
 	emitActionProposalEvent(ctx, proposal)
 	return marshalPendingProposalToolResult(proposal, lang)
 }

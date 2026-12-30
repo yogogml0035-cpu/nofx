@@ -11,6 +11,29 @@ import (
 	"gorm.io/gorm"
 )
 
+const decisionMarketReferenceMigrationID = "decision_market_reference_v1"
+
+func init() {
+	RegisterMigration(Migration{ID: decisionMarketReferenceMigrationID, Run: migrateDecisionMarketReference})
+}
+
+// migrateDecisionMarketReference adds the per-round market reference audit
+// column. Existing rows keep the empty default: a decision rendered before
+// this column existed has no provable input and must not be backfilled from
+// live data (AC-12).
+func migrateDecisionMarketReference(tx *gorm.DB) (int64, error) {
+	if !tx.Migrator().HasTable(&DecisionRecordDB{}) {
+		return 0, nil
+	}
+	if tx.Migrator().HasColumn(&DecisionRecordDB{}, "MarketReferenceJSON") {
+		return 0, nil
+	}
+	if err := tx.Migrator().AddColumn(&DecisionRecordDB{}, "MarketReferenceJSON"); err != nil {
+		return 0, fmt.Errorf("add decision_records.market_reference_json: %w", err)
+	}
+	return 0, nil
+}
+
 // DecisionStore decision log storage
 type DecisionStore struct {
 	db *gorm.DB
@@ -35,6 +58,15 @@ type DecisionRecordDB struct {
 	AIRequestDurationMs int64     `gorm:"column:ai_request_duration_ms;default:0"`
 	ToolTraceJSON       string    `gorm:"column:tool_trace_json;default:'[]'"`
 	HarnessSummaryJSON  string    `gorm:"column:harness_summary_json;default:''"`
+	RunID               int64     `gorm:"column:run_id;not null;default:0"`
+	// StrategyID / StrategyVersion name the immutable snapshot this decision
+	// was rendered from; ModelRevision names the bound model row at call time.
+	StrategyID      string `gorm:"column:strategy_id;not null;default:''"`
+	StrategyVersion int64  `gorm:"column:strategy_version;not null;default:0"`
+	ModelRevision   string `gorm:"column:model_revision;not null;default:''"`
+	// MarketReferenceJSON is the frozen copy of the market reference summary
+	// this round actually rendered into the model request (AC-11/AC-12).
+	MarketReferenceJSON string    `gorm:"column:market_reference_json;default:''" json:"-"`
 	CreatedAt           time.Time `json:"created_at"`
 }
 
@@ -55,40 +87,106 @@ type ToolTraceEntry struct {
 
 // HarnessRunSummary aggregates multi-round bounded decision loop telemetry for a cycle.
 type HarnessRunSummary struct {
-	Rounds             int    `json:"rounds"`
-	ToolCalls          int    `json:"tool_calls"`
-	PromptTokens       int    `json:"prompt_tokens"`
-	CompletionTokens   int    `json:"completion_tokens"`
-	TotalTokens        int    `json:"total_tokens"`
-	CachedTokens       int    `json:"cached_tokens"`
-	ReasoningTokens    int    `json:"reasoning_tokens"`
-	CompactInputChars  int    `json:"compact_input_chars"`
-	BudgetStopReason   string `json:"budget_stop_reason,omitempty"`
-	DurationMs         int64  `json:"duration_ms"`
-	DecisionKind       string `json:"decision_kind,omitempty"` // wait | acted | partial_failed | failed
+	Rounds            int    `json:"rounds"`
+	ToolCalls         int    `json:"tool_calls"`
+	PromptTokens      int    `json:"prompt_tokens"`
+	CompletionTokens  int    `json:"completion_tokens"`
+	TotalTokens       int    `json:"total_tokens"`
+	CachedTokens      int    `json:"cached_tokens"`
+	ReasoningTokens   int    `json:"reasoning_tokens"`
+	CompactInputChars int    `json:"compact_input_chars"`
+	BudgetStopReason  string `json:"budget_stop_reason,omitempty"`
+	DurationMs        int64  `json:"duration_ms"`
+	DecisionKind      string `json:"decision_kind,omitempty"` // wait | acted | partial_failed | failed
+	// TaskID/ConnectionID/CycleKey tie the decision to the durable Harness task
+	// and its original model connection (AC-12/AC-15).
+	TaskID             string    `json:"task_id,omitempty"`
+	ConnectionID       string    `json:"connection_id,omitempty"`
+	CycleKey           string    `json:"cycle_key,omitempty"`
+	TaskDeadline       time.Time `json:"task_deadline,omitempty"`
+	TaskCompletedAt    time.Time `json:"task_completed_at,omitempty"`
+	UpstreamAccepts    int       `json:"upstream_accepts,omitempty"`
+	OfflineSeq         int64     `json:"offline_seq,omitempty"`
+	RepairTaskID       string    `json:"repair_task_id,omitempty"`
+	RepairConnectionID string    `json:"repair_connection_id,omitempty"`
+	RepairOfflineSeq   int64     `json:"repair_offline_seq,omitempty"`
+}
+
+// Request status of the model call that carried a round's market reference.
+// A failure before the request is sent is not_sent; a request whose receipt
+// could not be confirmed is receipt_unknown; neither counts as a successful
+// call (AC-10).
+const (
+	MarketRequestNotSent        = "not_sent"
+	MarketRequestSent           = "sent"
+	MarketRequestReceiptUnknown = "receipt_unknown"
+)
+
+// MarketReferenceAudit is the immutable record of the market reference input
+// of one decision round: what was selected, when it was collected, the safe
+// summary text that was actually sent, which items were trimmed, and whether
+// the request reached the model. It records what was sent, never whether the
+// model adopted it (AC-11/AC-12).
+type MarketReferenceAudit struct {
+	Selection       []string                            `json:"selection"`
+	StrategyVersion int64                               `json:"strategy_version"`
+	CollectedAt     time.Time                           `json:"collected_at"`
+	SummaryHash     string                              `json:"summary_hash"`
+	SummaryText     string                              `json:"summary_text"`
+	Items           map[string]MarketReferenceItemState `json:"items"`
+	Trimmed         []string                            `json:"trimmed,omitempty"`
+	TrimNotes       []string                            `json:"trim_notes,omitempty"`
+	Tokens          int                                 `json:"tokens"`
+	RequestStatus   string                              `json:"request_status"`
+	Receipt         string                              `json:"receipt,omitempty"`
+	// ModelRevision/TaskID/ConnectionID/CycleKey/RunID complete the actual
+	// input audit of one cycle (AC-12/AC-15). They extend ticket 11's shape
+	// instead of adding a second audit record.
+	ModelRevision string `json:"model_revision,omitempty"`
+	TaskID        string `json:"task_id,omitempty"`
+	ConnectionID  string `json:"connection_id,omitempty"`
+	CycleKey      string `json:"cycle_key,omitempty"`
+	RunID         int64  `json:"run_id,omitempty"`
+}
+
+// MarketReferenceItemState is one selected key's availability in the round:
+// the assembler status, the source time, the rank of every relevant contract
+// in that board, the public failure reason and the trim scope.
+type MarketReferenceItemState struct {
+	Status string         `json:"status"` // ok | stale | unknown | failed | not_collected
+	AsOf   *time.Time     `json:"as_of,omitempty"`
+	Source string         `json:"source,omitempty"`
+	Ranks  map[string]int `json:"ranks,omitempty"`
+	Reason string         `json:"reason,omitempty"`
+	Trim   string         `json:"trim,omitempty"`
 }
 
 // DecisionRecord decision record (external API struct)
 type DecisionRecord struct {
-	ID                  int64              `json:"id"`
-	TraderID            string             `json:"trader_id"`
-	CycleNumber         int                `json:"cycle_number"`
-	Timestamp           time.Time          `json:"timestamp"`
-	SystemPrompt        string             `json:"system_prompt"`
-	InputPrompt         string             `json:"input_prompt"`
-	CoTTrace            string             `json:"cot_trace"`
-	DecisionJSON        string             `json:"decision_json"`
-	RawResponse         string             `json:"raw_response"` // Raw AI response for debugging
-	CandidateCoins      []string           `json:"candidate_coins"`
-	ExecutionLog        []string           `json:"execution_log"`
-	Success             bool               `json:"success"`
-	ErrorMessage        string             `json:"error_message"`
-	AIRequestDurationMs int64              `json:"ai_request_duration_ms"`
-	ToolTrace           []ToolTraceEntry   `json:"tool_trace,omitempty"`
-	HarnessSummary      *HarnessRunSummary `json:"harness_summary,omitempty"`
-	AccountState        AccountSnapshot    `json:"account_state"`
-	Positions           []PositionSnapshot `json:"positions"`
-	Decisions           []DecisionAction   `json:"decisions"`
+	ID                  int64                 `json:"id"`
+	TraderID            string                `json:"trader_id"`
+	CycleNumber         int                   `json:"cycle_number"`
+	Timestamp           time.Time             `json:"timestamp"`
+	SystemPrompt        string                `json:"system_prompt"`
+	InputPrompt         string                `json:"input_prompt"`
+	CoTTrace            string                `json:"cot_trace"`
+	DecisionJSON        string                `json:"decision_json"`
+	RawResponse         string                `json:"raw_response"` // Raw AI response for debugging
+	CandidateCoins      []string              `json:"candidate_coins"`
+	ExecutionLog        []string              `json:"execution_log"`
+	Success             bool                  `json:"success"`
+	ErrorMessage        string                `json:"error_message"`
+	AIRequestDurationMs int64                 `json:"ai_request_duration_ms"`
+	ToolTrace           []ToolTraceEntry      `json:"tool_trace,omitempty"`
+	HarnessSummary      *HarnessRunSummary    `json:"harness_summary,omitempty"`
+	AccountState        AccountSnapshot       `json:"account_state"`
+	Positions           []PositionSnapshot    `json:"positions"`
+	Decisions           []DecisionAction      `json:"decisions"`
+	RunID               int64                 `json:"run_id"`
+	StrategyID          string                `json:"strategy_id,omitempty"`
+	StrategyVersion     int64                 `json:"strategy_version,omitempty"`
+	ModelRevision       string                `json:"model_revision,omitempty"`
+	MarketReference     *MarketReferenceAudit `json:"market_reference,omitempty"`
 }
 
 // AccountSnapshot account state snapshot
@@ -175,6 +273,18 @@ func (s *DecisionStore) initTables() error {
 			if err := s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS harness_summary_json TEXT DEFAULT ''`).Error; err != nil {
 				return fmt.Errorf("failed to add decision_records.harness_summary_json column: %w", err)
 			}
+			if err := s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS run_id BIGINT NOT NULL DEFAULT 0`).Error; err != nil {
+				return fmt.Errorf("failed to add decision_records.run_id column: %w", err)
+			}
+			for _, column := range []struct{ ddl, name string }{
+				{"ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS strategy_id TEXT NOT NULL DEFAULT ''", "strategy_id"},
+				{"ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS strategy_version BIGINT NOT NULL DEFAULT 0", "strategy_version"},
+				{"ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS model_revision TEXT NOT NULL DEFAULT ''", "model_revision"},
+			} {
+				if err := s.db.Exec(column.ddl).Error; err != nil {
+					return fmt.Errorf("failed to add decision_records.%s column: %w", column.name, err)
+				}
+			}
 			return s.migrateDecisionActionIDs()
 		}
 	}
@@ -242,6 +352,18 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 		Success:             db.Success,
 		ErrorMessage:        db.ErrorMessage,
 		AIRequestDurationMs: db.AIRequestDurationMs,
+		RunID:               db.RunID,
+		StrategyID:          db.StrategyID,
+		StrategyVersion:     db.StrategyVersion,
+		ModelRevision:       db.ModelRevision,
+	}
+	if db.MarketReferenceJSON != "" {
+		var audit MarketReferenceAudit
+		if err := json.Unmarshal([]byte(db.MarketReferenceJSON), &audit); err == nil {
+			// The stored copy is the historical input; it is returned as written
+			// and never re-rendered from live data (AC-12).
+			record.MarketReference = &audit
+		}
 	}
 	json.Unmarshal([]byte(db.CandidateCoins), &record.CandidateCoins)
 	json.Unmarshal([]byte(db.ExecutionLog), &record.ExecutionLog)
@@ -286,6 +408,12 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 			harnessSummaryJSON = string(b)
 		}
 	}
+	marketReferenceJSON := ""
+	if record.MarketReference != nil {
+		if b, err := json.Marshal(record.MarketReference); err == nil {
+			marketReferenceJSON = string(b)
+		}
+	}
 
 	dbRecord := &DecisionRecordDB{
 		TraderID:            record.TraderID,
@@ -304,6 +432,11 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 		AIRequestDurationMs: record.AIRequestDurationMs,
 		ToolTraceJSON:       toolTraceJSON,
 		HarnessSummaryJSON:  harnessSummaryJSON,
+		RunID:               record.RunID,
+		StrategyID:          record.StrategyID,
+		StrategyVersion:     record.StrategyVersion,
+		ModelRevision:       record.ModelRevision,
+		MarketReferenceJSON: marketReferenceJSON,
 	}
 
 	if err := s.db.Create(dbRecord).Error; err != nil {
@@ -334,6 +467,28 @@ func (s *DecisionStore) GetLatestRecords(traderID string, n int) ([]*DecisionRec
 		records[i], records[j] = records[j], records[i]
 	}
 
+	return records, nil
+}
+
+// GetLatestRecordsForRun gets the latest N records of one run batch. A new
+// batch replays only its own reasoning; the previous batch's records stay in
+// the table as history (AC-14).
+func (s *DecisionStore) GetLatestRecordsForRun(traderID string, runID int64, n int) ([]*DecisionRecord, error) {
+	var dbRecords []*DecisionRecordDB
+	err := s.db.Where("trader_id = ? AND run_id = ?", traderID, runID).
+		Order("timestamp DESC").
+		Limit(n).
+		Find(&dbRecords).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to query decision records: %w", err)
+	}
+	records := make([]*DecisionRecord, len(dbRecords))
+	for i, db := range dbRecords {
+		records[i] = db.toRecord()
+	}
+	for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {
+		records[i], records[j] = records[j], records[i]
+	}
 	return records, nil
 }
 

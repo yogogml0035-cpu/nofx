@@ -3,13 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"nofx/harness"
 	"nofx/mcp"
 )
 
@@ -38,6 +39,7 @@ func isReadOnlyAgentTool(name string) bool {
 		"get_trader_memory",
 		"get_backend_logs",
 		"get_decisions",
+		"query_trader_evidence",
 		"get_exchange_configs",
 		"get_model_configs",
 		"get_strategies",
@@ -53,6 +55,7 @@ func isReadOnlyAgentTool(name string) bool {
 		"get_order_book_and_flow",
 		"simulate_trade_plan",
 		"get_market_intelligence",
+		"get_market_reference",
 		"analyze_trade_setup":
 		return true
 	default:
@@ -110,55 +113,26 @@ func capAgentToolResult(raw string, maxBytes int) string {
 	return string(b)
 }
 
-// agentV2Enabled reports whether the native function-calling loop is the
-// primary brain. Enabled by default; set NOFX_AGENT_V2=0/false/off/disabled
-// to fall back to the legacy routing stack.
-func agentV2Enabled() bool {
-	switch strings.TrimSpace(strings.ToLower(os.Getenv("NOFX_AGENT_V2"))) {
-	case "0", "false", "off", "disabled":
-		return false
-	}
-	return true
-}
+// thinkAndActStream runs one user turn through the native function-calling
+// loop. There is no legacy fallback: a model or protocol failure is returned to
+// the caller instead of being re-routed without tools.
+func (a *Agent) thinkAndActStream(ctx context.Context, storeUserID string, userID int64, lang, text string, onEvent func(event, data string)) (string, error) {
+	lock := a.flowLock(userID)
+	lock.Lock()
+	defer lock.Unlock()
 
-// shouldUseAgenticTurn reports whether this turn should go through the native
-// function-calling loop. In-flight legacy flows (skill sessions, workflows,
-// execution states, pending proposals) stay on the legacy stack so they finish
-// with the state machine that started them.
-func (a *Agent) shouldUseAgenticTurn(userID int64) bool {
-	if !agentV2Enabled() {
-		return false
+	turnCtx := ensureSanitizedWorkspaceContext(ctx, a.store, storeUserID)
+	if onEvent != nil {
+		turnCtx = withProposalEventEmitter(turnCtx, onEvent)
 	}
-	// thinkAndAct installs the turn's context (carrying this turn's client)
-	// for the user right before routing; direct callers fall back to the pin.
-	if _, err := a.turnAIClient(a.activeTurnContext(userID)); err != nil {
-		return false
+	answer, handled, err := a.runAgenticTurn(turnCtx, storeUserID, userID, lang, text, onEvent)
+	if !handled {
+		return "", errNoTurnAIClient
 	}
-	if a.hasAnyActiveContext(userID) {
-		return false
+	if err != nil {
+		return "", errors.New(aiServiceFailureMessage(lang, err))
 	}
-	if _, ok := a.getPendingProposalSession(userID); ok {
-		return false
-	}
-	// Suspended tasks are parked on the snapshot stack with all active
-	// contexts cleared; only the legacy router knows how to resume them.
-	if len(a.SnapshotManager(userID).Stack()) > 0 {
-		return false
-	}
-	return true
-}
-
-// activeTurnContext returns the context thinkAndAct installed for the user's
-// in-flight turn, or Background when no turn is active.
-func (a *Agent) activeTurnContext(userID int64) context.Context {
-	if a != nil {
-		if raw, ok := a.turnContexts.Load(userID); ok {
-			if state, ok := raw.(*activeTurnState); ok && state != nil && state.ctx != nil {
-				return state.ctx
-			}
-		}
-	}
-	return context.Background()
+	return answer, nil
 }
 
 // runAgenticTurn drives one user turn through a native function-calling loop:
@@ -173,6 +147,9 @@ func (a *Agent) activeTurnContext(userID int64) context.Context {
 // retried without tools through the legacy router. handled=false is reserved
 // for a missing turn client.
 func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID int64, lang, text string, onEvent func(event, data string)) (string, bool, error) {
+	if scan := harness.ScanCredentials(text); scan.Detected {
+		return a.finishAgenticTurn(userID, lang, "credential configuration request", credentialConfigReply(lang), onEvent), true, nil
+	}
 	client, err := a.turnAIClient(ctx)
 	if err != nil {
 		return "", false, err
@@ -338,6 +315,15 @@ func (a *Agent) runAgenticTurn(ctx context.Context, storeUserID string, userID i
 	return a.finishAgenticTurn(userID, lang, text, final, onEvent), true, nil
 }
 
+// credentialConfigReply redirects a credential-bearing message to the
+// protected exchange configuration entry without echoing the value.
+func credentialConfigReply(lang string) string {
+	if lang == "zh" {
+		return "消息中包含交易所 API Key、Secret 或 Passphrase。请到「交易所配置」页面通过受保护的表单填写，不要在对话中发送。"
+	}
+	return "Your message contains an exchange API key, secret, or passphrase. Use the protected Exchange configuration page instead of sending it in chat."
+}
+
 func (a *Agent) runBoundedReadOnlyTool(ctx context.Context, storeUserID string, userID int64, lang string, tc mcp.ToolCall) string {
 	toolCtx, cancel := context.WithTimeout(ctx, agenticPerToolTimeout)
 	defer cancel()
@@ -372,7 +358,9 @@ func (a *Agent) finishAgenticTurn(userID int64, lang, text, reply string, onEven
 		a.history.Add(userID, "user", text)
 		a.history.Add(userID, "assistant", reply)
 	}
-	emitStreamText(onEvent, reply)
+	if onEvent != nil && reply != "" {
+		onEvent(StreamEventDelta, reply)
+	}
 	return reply
 }
 
@@ -429,4 +417,38 @@ func agenticWrapUpInstruction(lang string) string {
 		return "工具调用轮次已达上限。请基于以上已获得的全部结果，直接给用户一个完整的中文总结回复：说明已完成什么、未完成什么、建议的下一步。不要再请求调用工具。"
 	}
 	return "Tool-call round limit reached. Using everything gathered above, write the final reply for the user now: what was completed, what was not, and the suggested next step. Do not request more tool calls."
+}
+
+// guardUnsupportedAsyncPromise replaces a claim of background work with the
+// truth: this assistant has no background task, so work happens in the turn.
+func guardUnsupportedAsyncPromise(lang, reply string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(reply))
+	if lower == "" {
+		return "", false
+	}
+	promiseSignals := []string{
+		"请稍等", "稍等片刻", "再稍等", "马上", "稍后", "立刻告诉", "数据一出来", "一两分钟",
+		"还在进行", "正在进行", "正在为", "正在帮", "一直在帮", "诊断中", "分析中",
+		"please wait", "give me a moment", "still running", "i'll let you know", "i will let you know",
+	}
+	taskSignals := []string{
+		"诊断", "分析", "历史交易", "历史表现", "亏损原因", "创建", "修改", "删除", "启动", "停止",
+		"diagnos", "analyz", "history", "performance", "loss", "create", "update", "delete", "start", "stop",
+	}
+	if !containsAnySubstring(lower, promiseSignals) || !containsAnySubstring(lower, taskSignals) {
+		return reply, false
+	}
+	if lang == "zh" {
+		return "我需要纠正一下：我没有后台异步任务在运行，也不会自动推送后续结果。诊断/创建/修改/启动这类任务必须在当前回复里实际执行并给出真实结果；如果还不能执行，我应该直接说明缺少哪个对象、时间范围或数据。", true
+	}
+	return "I need to correct that: there is no background task running, and I will not automatically push a later result. Diagnosis/create/update/start tasks must actually execute and return a real result in the current response; if execution is not possible, I should state which target, range, or data is missing.", true
+}
+
+func containsAnySubstring(lower string, signals []string) bool {
+	for _, signal := range signals {
+		if strings.Contains(lower, signal) {
+			return true
+		}
+	}
+	return false
 }

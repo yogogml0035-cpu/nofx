@@ -2,18 +2,12 @@ package agent
 
 import (
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 )
 
 func TestAIServiceFailureHighlightsHTMLGatewayResponse(t *testing.T) {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-
-	msg, err := a.aiServiceFailure("zh", errors.New("fail to parse AI server response: failed to parse response: invalid character '<' looking for beginning of value"))
-	if err != nil {
-		t.Fatalf("aiServiceFailure returned error: %v", err)
-	}
+	msg := aiServiceFailureMessage("zh", errors.New("fail to parse AI server response: failed to parse response: invalid character '<' looking for beginning of value"))
 
 	for _, want := range []string{
 		"当前 AI 服务调用失败",
@@ -31,12 +25,7 @@ func TestAIServiceFailureHighlightsHTMLGatewayResponse(t *testing.T) {
 }
 
 func TestAIServiceFailureHighlightsUpstreamEmptyOutputRateLimit(t *testing.T) {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-
-	msg, err := a.aiServiceFailure("zh", errors.New(`API returned error (status 429): {"error":{"code":"upstream_empty_output","message":"Upstream model returned empty output.","param":null,"type":"rate_limit_error"}}`))
-	if err != nil {
-		t.Fatalf("aiServiceFailure returned error: %v", err)
-	}
+	msg := aiServiceFailureMessage("zh", errors.New(`API returned error (status 429): {"error":{"code":"upstream_empty_output","message":"Upstream model returned empty output.","param":null,"type":"rate_limit_error"}}`))
 
 	for _, want := range []string{
 		"当前 AI 服务调用失败",
@@ -54,12 +43,7 @@ func TestAIServiceFailureHighlightsUpstreamEmptyOutputRateLimit(t *testing.T) {
 }
 
 func TestAIServiceFailureHighlightsBannedAccountAuthFailure(t *testing.T) {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-
-	msg, err := a.aiServiceFailure("zh", errors.New(`API returned error (status 401): {"error":{"code":"authentication_failed","message":"login failed: USER_IS_BANNED","param":null,"type":"authentication_error"}}`))
-	if err != nil {
-		t.Fatalf("aiServiceFailure returned error: %v", err)
-	}
+	msg := aiServiceFailureMessage("zh", errors.New(`API returned error (status 401): {"error":{"code":"authentication_failed","message":"login failed: USER_IS_BANNED","param":null,"type":"authentication_error"}}`))
 
 	for _, want := range []string{
 		"当前 AI 服务调用失败",
@@ -79,61 +63,8 @@ func TestAIServiceFailureHighlightsBannedAccountAuthFailure(t *testing.T) {
 	}
 }
 
-func TestCompletedPlanFallbackDoesNotExposeFinalSummaryFailure(t *testing.T) {
-	msg := formatCompletedPlanFallback("zh", []PlanStep{
-		{
-			Type:   planStepTypeTool,
-			Status: planStepStatusCompleted,
-			Title:  "创建名为 eeg 的策略",
-		},
-	})
-	if msg == "" {
-		t.Fatalf("expected fallback message")
-	}
-	for _, bad := range []string{"失败", "AI", "稍后"} {
-		if strings.Contains(msg, bad) {
-			t.Fatalf("fallback should not expose final summary failure %q: %s", bad, msg)
-		}
-	}
-	if !strings.Contains(msg, "已完成") || !strings.Contains(msg, "创建名为 eeg 的策略") {
-		t.Fatalf("fallback should summarize completed work, got: %s", msg)
-	}
-}
-
-func TestDeterministicCompletedPlanResponseSkipsLLMForSimpleConfirmation(t *testing.T) {
-	state := ExecutionState{
-		Steps: []PlanStep{
-			{
-				ID:     "create_strategy",
-				Type:   planStepTypeTool,
-				Status: planStepStatusCompleted,
-				Title:  "创建名为 eeg 的策略",
-			},
-			{
-				ID:          "respond",
-				Type:        planStepTypeRespond,
-				Status:      planStepStatusRunning,
-				Title:       "策略创建成功",
-				Instruction: "确认策略创建成功",
-			},
-		},
-	}
-	msg := deterministicCompletedPlanResponse("zh", state, state.Steps[1])
-	if msg == "" {
-		t.Fatalf("expected deterministic response")
-	}
-	if !strings.Contains(msg, "已完成") || !strings.Contains(msg, "创建名为 eeg 的策略") {
-		t.Fatalf("unexpected deterministic response: %s", msg)
-	}
-}
-
 func TestAIServiceFailureHighlightsOutputBudget(t *testing.T) {
-	a := New(nil, nil, DefaultConfig(), slog.Default())
-
-	msg, err := a.aiServiceFailure("zh", errors.New("fail to parse AI server response: AI response truncated before any content (finish_reason=length); increase the output token budget"))
-	if err != nil {
-		t.Fatalf("aiServiceFailure returned error: %v", err)
-	}
+	msg := aiServiceFailureMessage("zh", errors.New("fail to parse AI server response: AI response truncated before any content (finish_reason=length); increase the output token budget"))
 
 	for _, want := range []string{
 		"当前 AI 服务调用失败",

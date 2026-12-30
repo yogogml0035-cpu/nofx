@@ -8,14 +8,34 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/store"
+	"nofx/trader/gate/gatefake"
 )
+
+// hotReloadGate is the fake the current hot-reload test runs against. Tests
+// are sequential, so one package-level reference is enough.
+var hotReloadGate *gatefake.Server
 
 func newHotReloadEnv(t *testing.T) *Server {
 	t.Helper()
 	s := newModelCapabilityTestServer(t)
+	// The hot-reload suites start flagged-running traders, and a start now has
+	// to prove the real account before it can run. Point the adapter at a
+	// controlled Gate and register the fixture key.
+	fake := gatefake.New()
+	t.Cleanup(fake.Close)
+	hotReloadGate = fake
+	t.Setenv("GATE_API_BASE_PATH", fake.URL)
+	t.Setenv("GATE_WS_URL", fake.WSURL)
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
+	fake.SetAccount("k", 58000903)
+	fake.SetAccount("k2", 58000904)
 	require.NoError(t, s.store.GormDB().Create(&store.Exchange{
 		ID: "exchange-hot", UserID: apiTestUser, Name: "Gate fake", Type: "cex",
 		ExchangeType: "gate", Enabled: true, APIKey: "k", SecretKey: "s",
+	}).Error)
+	require.NoError(t, s.store.GormDB().Create(&store.Exchange{
+		ID: "exchange-hot-2", UserID: apiTestUser, Name: "Gate fake 2", Type: "cex",
+		ExchangeType: "gate", Enabled: true, APIKey: "k2", SecretKey: "s2",
 	}).Error)
 
 	cfg := store.GetDefaultStrategyConfig("zh")
@@ -36,11 +56,15 @@ func createHotModel(t *testing.T, s *Server, id, name, provider string, contextW
 		UpdateColumns(map[string]any{"context_window": contextWindow, "max_output_tokens": maxOutput}).Error)
 }
 
-func createHotTrader(t *testing.T, s *Server, traderID, modelID string) {
+func createHotTrader(t *testing.T, s *Server, traderID, modelID string, exchangeID ...string) {
 	t.Helper()
+	exID := "exchange-hot"
+	if len(exchangeID) > 0 {
+		exID = exchangeID[0]
+	}
 	require.NoError(t, s.store.Trader().Create(&store.Trader{
 		ID: traderID, UserID: apiTestUser, Name: traderID, AIModelID: modelID,
-		ExchangeID: "exchange-hot", StrategyID: "strategy-hot",
+		ExchangeID: exID, StrategyID: "strategy-hot",
 		InitialBalance: 100, ScanIntervalMinutes: 3, IsRunning: false,
 	}))
 }
@@ -48,6 +72,19 @@ func createHotTrader(t *testing.T, s *Server, traderID, modelID string) {
 func loadHotTraders(t *testing.T, s *Server) {
 	t.Helper()
 	require.NoError(t, s.traderManager.LoadUserTradersFromStore(s.store, apiTestUser))
+}
+
+// adoptHotTrader pins the strategy's current version and opens a batch, the
+// way an explicit start does. A flagged-running fixture needs it because a
+// restore continues the adopted snapshot and never the latest saved config.
+func adoptHotTrader(t *testing.T, s *Server, traderID string) {
+	t.Helper()
+	row, err := s.store.Trader().GetByID(traderID)
+	require.NoError(t, err)
+	snapshot, err := s.store.Strategy().Adopt(apiTestUser, row.StrategyID)
+	require.NoError(t, err)
+	require.NoError(t, s.store.Trader().MarkStartedAdopted(apiTestUser, traderID,
+		store.RunStrategyRef{ID: row.StrategyID, Version: snapshot.Version}))
 }
 
 func modelCapabilityOf(t *testing.T, s *Server, traderID string) (int, int, int) {
@@ -192,7 +229,7 @@ func TestDisableModelPersistsStoppedAndReenableLoadsStopped(t *testing.T) {
 	createHotModel(t, s, "a_deepseek", "A", "deepseek", 1_000_000, 65_536)
 	createHotTrader(t, s, "trader-a", "a_deepseek")
 	loadHotTraders(t, s)
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-a", true))
+	adoptHotTrader(t, s, "trader-a")
 
 	// Disable the bound model: the trader leaves memory and the DB must stop it.
 	disableBody := `{"models":{"a_deepseek":{"enabled":false,"api_key":"","custom_api_url":"","custom_model_name":"","reasoning_effort":"low"}}}`
@@ -247,7 +284,7 @@ func TestManagerAutoStartTokenGateBlocksBlockedConfig(t *testing.T) {
 	record.StrategyID = "strategy-auto-blocked"
 	record.IsRunning = true
 	require.NoError(t, s.store.Trader().Update(record))
-	require.NoError(t, s.store.Trader().UpdateStatus(apiTestUser, "trader-auto", true))
+	adoptHotTrader(t, s, "trader-auto")
 
 	require.NoError(t, s.traderManager.LoadUserTradersFromStore(s.store, apiTestUser))
 	stored, err := s.store.Trader().GetByID("trader-auto")

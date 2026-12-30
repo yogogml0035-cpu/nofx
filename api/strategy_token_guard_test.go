@@ -28,29 +28,6 @@ func oversizedAIConfig() store.StrategyConfig {
 	return cfg
 }
 
-func TestStrategyTestRunRejectsOversizedPrompt(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	st, err := store.New(filepath.Join(t.TempDir(), "testrun.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.AIModel().Create(apiTestUser, "tiny", "Tiny 14K", "deepseek", true, "sk-test", ""))
-	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "tiny").
-		UpdateColumns(map[string]any{"context_window": 14_000, "max_output_tokens": 12_000}).Error)
-
-	s := &Server{store: st}
-	body, err := json.Marshal(map[string]any{"config": oversizedAIConfig(), "ai_model_id": "tiny"})
-	require.NoError(t, err)
-
-	w := callHandler(t, s.handleStrategyTestRun, http.MethodPost, "/api/strategies/test-run", string(body), nil)
-
-	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	var resp struct {
-		TokenEstimate store.TokenEstimate `json:"token_estimate"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	require.Greater(t, resp.TokenEstimate.Total, 0)
-}
-
 func TestUpdateStrategyRejectsOversizedConfigWithoutWriting(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	st, err := store.New(filepath.Join(t.TempDir(), "api.db"))
@@ -72,7 +49,7 @@ func TestUpdateStrategyRejectsOversizedConfigWithoutWriting(t *testing.T) {
 	}))
 
 	s := &Server{store: st}
-	body, err := json.Marshal(map[string]any{"name": "s", "description": "", "config": oversizedAIConfig()})
+	body, err := json.Marshal(map[string]any{"name": "s", "description": "", "config": oversizedAIConfig(), "expected_version": 1})
 	require.NoError(t, err)
 
 	w := callHandler(t, s.handleUpdateStrategy, http.MethodPut, "/api/strategies/strategy-1", string(body),

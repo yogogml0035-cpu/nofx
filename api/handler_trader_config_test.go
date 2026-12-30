@@ -82,3 +82,48 @@ func TestGetTraderConfigOmitsCompetitionVisibility(t *testing.T) {
 	_, hasFlag := body["show_in_competition"]
 	assert.False(t, hasFlag, "GET trader config must not expose show_in_competition")
 }
+
+func TestTraderListAndConfigEmitRuntimeStateContract(t *testing.T) {
+	s := newInitialBalanceAPITestEnv(t)
+	createStoredTrader(t, s, 100)
+	require.NoError(t, s.store.GormDB().Model(&store.Trader{}).
+		Where("id = ?", apiTestTraderID).
+		Updates(map[string]any{
+			"desired_state":        store.TraderDesiredRunning,
+			"runtime_status":       store.TraderRuntimeRestricted,
+			"reason":               "manual_review",
+			"run_id":               int64(7),
+			"run_strategy_id":      apiTestStrategy,
+			"run_strategy_version": int64(3),
+		}).Error)
+
+	assertState := func(t *testing.T, body map[string]any) {
+		t.Helper()
+		assert.Equal(t, store.TraderDesiredRunning, body["desired_state"])
+		assert.Equal(t, store.TraderRuntimeRestricted, body["runtime_status"])
+		assert.Equal(t, "manual_review", body["reason"])
+		assert.Equal(t, float64(7), body["run_id"])
+		assert.Equal(t, apiTestStrategy, body["run_strategy_id"])
+		assert.Equal(t, float64(3), body["run_strategy_version"])
+	}
+
+	listW := callHandler(t, s.handleTraderList, http.MethodGet, "/api/traders", "", nil)
+	require.Equal(t, http.StatusOK, listW.Code, listW.Body.String())
+	var list []map[string]any
+	require.NoError(t, json.Unmarshal(listW.Body.Bytes(), &list))
+	require.Len(t, list, 1)
+	assertState(t, list[0])
+
+	myW := callHandler(t, s.handleTraderList, http.MethodGet, "/api/my-traders", "", nil)
+	require.Equal(t, http.StatusOK, myW.Code, myW.Body.String())
+	var myList []map[string]any
+	require.NoError(t, json.Unmarshal(myW.Body.Bytes(), &myList))
+	require.Len(t, myList, 1)
+	assertState(t, myList[0])
+
+	cfgW := callHandler(t, s.handleGetTraderConfig, http.MethodGet, "/api/traders/"+apiTestTraderID+"/config", "", traderPathParams)
+	require.Equal(t, http.StatusOK, cfgW.Code, cfgW.Body.String())
+	var cfg map[string]any
+	require.NoError(t, json.Unmarshal(cfgW.Body.Bytes(), &cfg))
+	assertState(t, cfg)
+}

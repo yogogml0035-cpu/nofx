@@ -5,8 +5,9 @@
 
 # Docker
 Dockerfile
-docker-compose.yml
+docker-compose*.yml
 .dockerignore
+docker/deploy/
 
 # IDE
 .idea
@@ -38,6 +39,11 @@ decision_logs/
 
 # Config files (should be mounted)
 config.json
+
+# Service certificates and private keys (mounted per service, never baked in)
+certs/
+*.key
+*.pem
 
 # Local deployment state & scratch evidence (never in build context)
 .nofx-local/

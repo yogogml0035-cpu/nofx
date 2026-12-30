@@ -55,12 +55,15 @@ func (at *AutoTrader) forgetClosedSelfOpened(stillOpen func(ownPositionKey strin
 // requireOwnOpenPosition 按决策标的找到交易所持仓，校验方向与归属（D40），返回交易所的符号。
 // wantSide 是交易所返回的小写方向（long / short）。
 func (at *AutoTrader) requireOwnOpenPosition(symbol, wantSide string) (string, error) {
-	_, side, posSymbol, err := at.findOpenPosition(symbol)
+	pos, side, posSymbol, err := at.findOpenPosition(symbol)
 	if err != nil {
 		return "", err
 	}
 	if side != wantSide {
 		return "", fmt.Errorf("%s has a %s position, not %s; refusing to touch it", symbol, side, wantSide)
+	}
+	if err := at.requireLifecycleCurrent(posSymbol, side, pos); err != nil {
+		return "", err
 	}
 	if err := at.requireOwnPosition(posSymbol, side); err != nil {
 		return "", err
@@ -80,8 +83,11 @@ func (at *AutoTrader) requireOwnPosition(symbol, side string) error {
 // findOpenPositionOwned 按决策标的找到交易所持仓并校验归属（D40），返回交易所的符号与小写方向。
 // 用于动作本身不带方向的情况（修改止损止盈）。
 func (at *AutoTrader) findOpenPositionOwned(symbol string) (string, string, error) {
-	_, side, posSymbol, err := at.findOpenPosition(symbol)
+	pos, side, posSymbol, err := at.findOpenPosition(symbol)
 	if err != nil {
+		return "", "", err
+	}
+	if err := at.requireLifecycleCurrent(posSymbol, side, pos); err != nil {
 		return "", "", err
 	}
 	if err := at.requireOwnPosition(posSymbol, side); err != nil {
@@ -107,6 +113,17 @@ func (at *AutoTrader) enforceProtectionInvariant(positions []kernel.PositionInfo
 	manager, hasManager := at.trader.(types.ProtectiveOrderManager)
 	remaining = make([]kernel.PositionInfo, 0, len(positions))
 	for _, position := range positions {
+		// AC-09: an unreadable protection is marked unknown, alerted and
+		// re-checked next cycle. It is never closed on a timeout or a failed read.
+		if position.ProtectionStatus == string(types.ProtectionStatusUnreadable) ||
+			position.ProtectionStatus == string(types.ProtectionStatusNotCaptured) {
+			logger.Errorf("🚨 [%s] %s %s protection status is %s (%s); marking it unknown and re-checking next cycle",
+				at.name, strings.ToUpper(position.Side), position.Symbol, position.ProtectionStatus, position.ProtectionUnavailableReason)
+			failures = append(failures, fmt.Errorf("%s %s protection could not be read (%s); not closing it, re-checking next cycle",
+				strings.ToUpper(position.Side), position.Symbol, position.ProtectionUnavailableReason))
+			remaining = append(remaining, position)
+			continue
+		}
 		if !isMissingStopLossStatus(position.ProtectionStatus) || position.StopLoss > 0 || at.isProtectionMutationInFlight(position.Symbol, position.Side) {
 			remaining = append(remaining, position)
 			continue
@@ -168,47 +185,64 @@ func (at *AutoTrader) noteRejectedDecisions(rejected []kernel.RejectedDecision) 
 	}
 }
 
-// closePositionOpenedByFailedOpen 开仓请求报错后的兜底：若交易所上出现了这个合约的仓位
-// （请求超时但已成交、或部分成交后报错），立即平掉，避免留下没核对过保护的仓位。
-// 成交后持仓读数可能有延迟，所以每次读数前清掉持仓缓存并最多读 3 次（间隔 300ms）。
-// 原始错误与平仓错误都保留在返回值里。
-func (at *AutoTrader) closePositionOpenedByFailedOpen(symbol string, openErr error) error {
+// reconcileUnknownOpenOutcome handles an open whose send outcome is unknown.
+// It queries the real orders and positions first, never resends, and never
+// closes a position it cannot prove came from this request: a same-side
+// same-size position is not proof (A8a/A8c). The intent stays pending
+// verification for recovery (ticket 31). An opposite-side position is marked
+// as an independent lifecycle so no later decision treats it as this request.
+func (at *AutoTrader) reconcileUnknownOpenOutcome(symbol, side string, openErr error, intentID string) error {
+	if at.store != nil && intentID != "" {
+		_ = at.store.ExecutionIntent().MarkPendingVerification(intentID, "", openErr.Error())
+	}
+	refresher, canRefresh := at.trader.(interface{ ClearPositionsCache() })
+	if canRefresh {
+		refresher.ClearPositionsCache()
+	}
+	positions, err := at.trader.GetPositions()
+	if err != nil {
+		return fmt.Errorf("protected open failed (%w) and the position readback failed (%v); nothing was closed", openErr, err)
+	}
+	openOrders, ordersErr := at.trader.GetOpenOrders(symbol)
 	key := positionSymbolKey(symbol)
 	base := positionSymbolBaseKey(symbol)
-	refresher, canRefresh := at.trader.(interface{ ClearPositionsCache() })
-	for attempt := 1; attempt <= 3; attempt++ {
-		if canRefresh {
-			refresher.ClearPositionsCache()
+	for _, pos := range positions {
+		posSymbol, _ := pos["symbol"].(string)
+		posSide, _ := pos["side"].(string)
+		if posSymbol != symbol && (key == "" || positionSymbolKey(posSymbol) != key) &&
+			(base == "" || positionSymbolBaseKey(posSymbol) != base) {
+			continue
 		}
-		positions, err := at.trader.GetPositions()
-		if err != nil {
-			return fmt.Errorf("protected open failed (%v) and the position readback failed: %w", openErr, err)
+		quantity, _ := pos["positionAmt"].(float64)
+		if quantity < 0 {
+			quantity = -quantity
 		}
-		for _, pos := range positions {
-			posSymbol, _ := pos["symbol"].(string)
-			posSide, _ := pos["side"].(string)
-			if posSymbol != symbol && (key == "" || positionSymbolKey(posSymbol) != key) &&
-				(base == "" || positionSymbolBaseKey(posSymbol) != base) {
-				continue
+		if at.store != nil && at.AccountKey() != "" && quantity > 0 {
+			now := time.Now().UTC().UnixMilli()
+			entry, _ := pos["entryPrice"].(float64)
+			mark, markTime := positionMark(pos, now)
+			if _, obsErr := at.store.PositionManagement().ObservePosition(
+				at.AccountKey(), posSymbol, posSide, quantity, entry, mark, markTime,
+				store.LifecycleOriginExternal, 0, now); obsErr != nil {
+				at.logWarnf("⚠️ Could not mark the independent %s %s position: %v", posSide, posSymbol, obsErr)
 			}
-			logger.Errorf("🚨 [%s] protected open failed and %s %s now has a position; closing it (unverified protection)",
-				at.name, posSide, posSymbol)
-			var closeErr error
-			if posSide == "short" {
-				_, closeErr = at.trader.CloseShort(posSymbol, 0)
-			} else {
-				_, closeErr = at.trader.CloseLong(posSymbol, 0)
-			}
-			if closeErr != nil {
-				return fmt.Errorf("protected open failed (%v), the emergency close FAILED: %w", openErr, closeErr)
-			}
-			return fmt.Errorf("protected open failed; the position that appeared was closed immediately: %w", openErr)
 		}
-		if attempt < 3 {
-			time.Sleep(300 * time.Millisecond)
+		orders := 0
+		if ordersErr == nil {
+			orders = len(openOrders)
 		}
+		protection := "unknown"
+		if manager, ok := at.trader.(types.ProtectiveOrderManager); ok {
+			if snapshot, protErr := manager.PositionProtection(posSymbol, posSide); protErr == nil {
+				protection = string(snapshot.Status)
+			}
+		}
+		logger.Warnf("⚠️ [%s] protected open failed and %s %s now has a position; it was not proven to come from this request and was not closed (pending verification, %d open orders)",
+			at.name, posSide, posSymbol, orders)
+		return fmt.Errorf("protected open failed (%w); readback found %s %s with %d open orders; it was not proven to come from this request and was not closed (protection=%s, pending verification)",
+			openErr, posSide, posSymbol, orders, protection)
 	}
-	return openErr
+	return fmt.Errorf("protected open failed (%w); no position was found on readback, the request stays pending verification", openErr)
 }
 
 // reconcileOpenPositionRecords 把本地 OPEN 持仓记录与交易所对账（D40/F63）。

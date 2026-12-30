@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"time"
 )
 
@@ -32,4 +33,12 @@ type AIClient interface {
 	// either a plain text reply (LLMResponse.Content) or tool invocations
 	// (LLMResponse.ToolCalls), but not both.
 	CallWithRequestFull(req *Request) (*LLMResponse, error)
+}
+
+// StreamFullAIClient is implemented by clients that can stream and return the
+// full response (content, tool calls and usage). It is optional so existing
+// AIClient fakes do not have to implement streaming.
+type StreamFullAIClient interface {
+	AIClient
+	CallWithRequestStreamFull(ctx context.Context, req *Request, onChunk func(string)) (*LLMResponse, error)
 }

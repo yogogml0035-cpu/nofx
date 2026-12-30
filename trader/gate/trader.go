@@ -6,9 +6,11 @@ import (
 	"math/big"
 	"net/http"
 	"nofx/trader/types"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gate/gateapi-go/v7"
@@ -37,6 +39,19 @@ type GateTrader struct {
 	feeCache            map[string]cachedContractFee
 	feeCacheMu          sync.RWMutex
 	wsURL               string // optional override for tests; defaults to Gate Futures USDT WS v4
+	authority           *writeGuard
+	runRefMu            sync.RWMutex
+	runID               int64
+	strategyVersion     int64
+	protectionStages    ProtectionStageRecorder
+}
+
+// SetRunReference stamps every order the background sync records with the run
+// batch and adopted strategy version that produced it.
+func (t *GateTrader) SetRunReference(runID, strategyVersion int64) {
+	t.runRefMu.Lock()
+	t.runID, t.strategyVersion = runID, strategyVersion
+	t.runRefMu.Unlock()
 }
 
 type cachedContractFee struct {
@@ -74,6 +89,10 @@ func parseOptionalRat(field, raw string) (*big.Rat, error) {
 // NewGateTrader creates a new Gate trader instance
 func NewGateTrader(apiKey, secretKey string) *GateTrader {
 	config := gateapi.NewConfiguration()
+	// An egress proxy or test harness can point the adapter at another APIv4 host.
+	if basePath := os.Getenv("GATE_API_BASE_PATH"); basePath != "" {
+		config.BasePath = basePath
+	}
 	config.AddDefaultHeader("X-Gate-Channel-Id", "nofx")
 	config.AddDefaultHeader("X-Gate-Size-Decimal", "1")
 	// The SDK default HTTP client has no timeout — a hung connection would
@@ -82,9 +101,10 @@ func NewGateTrader(apiKey, secretKey string) *GateTrader {
 	transport.MaxIdleConns = 32
 	transport.MaxIdleConnsPerHost = 16
 	transport.IdleConnTimeout = 90 * time.Second
+	authority := &writeGuard{base: transport}
 	config.HTTPClient = &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: transport,
+		Transport: authority,
 	}
 	client := gateapi.NewAPIClient(config)
 
@@ -102,7 +122,32 @@ func NewGateTrader(apiKey, secretKey string) *GateTrader {
 		client:        client,
 		ctx:           ctx,
 		cacheDuration: 15 * time.Second,
+		authority:     authority,
 	}
+}
+
+// SetExecutionAuthority arms the adapter's write guard with the grant of the
+// running instance. An adapter without an authority is not gated.
+func (t *GateTrader) SetExecutionAuthority(a types.ExecutionAuthority) {
+	t.authority.current.Store(&a)
+}
+
+// writeGuard refuses every mutating Gate request once the instance lost its
+// execution epoch. Reads always pass so a dead instance can still reconcile.
+type writeGuard struct {
+	base    http.RoundTripper
+	current atomic.Pointer[types.ExecutionAuthority]
+}
+
+func (g *writeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		if authority := g.current.Load(); authority != nil {
+			if err := (*authority).AuthorizeWrite(req.Method + " " + req.URL.Path); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return g.base.RoundTrip(req)
 }
 
 // convertSymbol converts symbol format (e.g., BTCUSDT -> BTC_USDT)

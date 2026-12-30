@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,7 +166,10 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	assert.Equal(t, 3, summary.TotalPositions)
 	assert.Equal(t, 1, summary.AlertCount)
 	assert.InDelta(t, 1650.0, summary.TotalEquity, 1e-9)
-	assert.InDelta(t, 150.0, summary.TotalPnL, 1e-9)
+	assert.InDelta(t, 0.0, summary.TotalPnL, 1e-9, "deposits/snapshot deltas are not trader contribution")
+	require.NotNil(t, summary.TraderContribution.Net)
+	assert.Equal(t, "0", *summary.TraderContribution.Net)
+	assert.Equal(t, "known_zero", summary.TraderContribution.State)
 
 	assert.Equal(t, "t-a-running", summary.Traders[0].TraderID)
 	assert.Equal(t, "t-a-stopped", summary.Traders[1].TraderID)
@@ -174,17 +178,10 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	run := summary.Traders[0]
 	assert.True(t, run.IsRunning)
 	assert.Equal(t, "Trend Alpha", run.StrategyName)
-	assert.True(t, run.SnapshotAvailable)
-	require.NotNil(t, run.TotalEquity)
-	assert.InDelta(t, 1200.0, *run.TotalEquity, 1e-9)
-	require.NotNil(t, run.TotalPnL)
-	assert.InDelta(t, 200.0, *run.TotalPnL, 1e-9)
-	require.NotNil(t, run.TotalPnLPct)
-	assert.InDelta(t, 20.0, *run.TotalPnLPct, 1e-9)
-	require.NotNil(t, run.MarginUsedPct)
-	assert.InDelta(t, 25.0, *run.MarginUsedPct, 1e-9)
-	require.NotNil(t, run.LastUpdatedAt)
-	assert.True(t, run.LastUpdatedAt.Equal(now))
+	require.NotNil(t, run.Net)
+	assert.Equal(t, "0", *run.Net)
+	assert.Equal(t, "known_zero", run.State)
+	assert.True(t, run.Complete)
 	assert.Equal(t, 3, run.PositionCount)
 	assert.True(t, run.SafeMode)
 	assert.Equal(t, "AI failed 3 consecutive times", run.SafeModeReason)
@@ -195,19 +192,14 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 
 	stopped := summary.Traders[1]
 	assert.False(t, stopped.IsRunning)
-	assert.True(t, stopped.SnapshotAvailable)
-	require.NotNil(t, stopped.TotalPnL)
-	assert.InDelta(t, -50.0, *stopped.TotalPnL, 1e-9)
-	require.NotNil(t, stopped.TotalPnLPct)
-	assert.InDelta(t, -10.0, *stopped.TotalPnLPct, 1e-9)
+	require.NotNil(t, stopped.Net)
+	assert.Equal(t, "0", *stopped.Net)
+	assert.Equal(t, "known_zero", stopped.State)
 
 	cold := summary.Traders[2]
-	assert.False(t, cold.SnapshotAvailable)
-	assert.Nil(t, cold.TotalEquity)
-	assert.Nil(t, cold.TotalPnL)
-	assert.Nil(t, cold.TotalPnLPct)
-	assert.Nil(t, cold.MarginUsedPct)
-	assert.Nil(t, cold.LastUpdatedAt)
+	require.NotNil(t, cold.Net)
+	assert.Equal(t, "0", *cold.Net)
+	assert.Equal(t, "known_zero", cold.State)
 	assert.Equal(t, 0, cold.PositionCount)
 
 	require.Len(t, summary.Positions, 3)
@@ -315,9 +307,10 @@ func TestBuildWorkspaceSummary_SharedAccountCountsOnceWithStableBaseline(t *test
 	require.NotNil(t, summary)
 
 	assert.InDelta(t, 607.51, summary.TotalEquity, 1e-9, "shared account equity counted once plus the second account")
-	assert.InDelta(t, 0.24, summary.TotalPnL, 1e-9, "shared account pnl = 107.51-107.27; second account is flat")
+	assert.InDelta(t, 0.0, summary.TotalPnL, 1e-9, "snapshot deltas are not trader contribution")
 	assert.True(t, summary.EquityAvailable)
 	assert.Equal(t, 2, summary.AccountCount)
+	assert.Equal(t, "2/2", summary.AccountCoverage.Coverage)
 	assert.Equal(t, 1, summary.TotalPositions)
 	require.Len(t, summary.Positions, 1)
 	assert.Equal(t, "t-early", summary.Positions[0].TraderID)
@@ -352,7 +345,7 @@ func saveWorkspaceEquity(t *testing.T, st *store.Store, traderID string, at time
 func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *testing.T) {
 	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
 
-	t.Run("stopped earliest trader anchors the baseline without a snapshot", func(t *testing.T) {
+	t.Run("initial balance never anchors contribution totals", func(t *testing.T) {
 		st := newWorkspaceSummaryTestStore(t)
 		createWorkspaceTrader(t, st, "t-stopped", "ex-a", 200, now.Add(-2*time.Hour))
 		createWorkspaceTrader(t, st, "t-live", "ex-a", 150, now.Add(-time.Hour))
@@ -366,10 +359,10 @@ func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *test
 		assert.True(t, summary.EquityAvailable)
 		assert.Equal(t, 2, summary.AccountCount)
 		assert.InDelta(t, 317.51, summary.TotalEquity, 1e-9)
-		assert.InDelta(t, 10.24, summary.TotalPnL, 1e-9, "210-200 plus 107.51-107.27, not the snapshot owner's own balance")
+		assert.InDelta(t, 0.0, summary.TotalPnL, 1e-9)
 	})
 
-	t.Run("non-positive initial balances fall back to the earliest snapshot balance", func(t *testing.T) {
+	t.Run("non-positive initial balances do not create profit", func(t *testing.T) {
 		st := newWorkspaceSummaryTestStore(t)
 		createWorkspaceTrader(t, st, "t-zero", "ex-fallback", 0, now.Add(-2*time.Hour))
 		createWorkspaceTrader(t, st, "t-negative", "ex-fallback", -5, now.Add(-time.Hour))
@@ -380,10 +373,10 @@ func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *test
 		require.NoError(t, err)
 		assert.Equal(t, 1, summary.AccountCount)
 		assert.InDelta(t, 330, summary.TotalEquity, 1e-9)
-		assert.InDelta(t, 40, summary.TotalPnL, 1e-9, "330 minus the earliest snapshot balance 290")
+		assert.InDelta(t, 0, summary.TotalPnL, 1e-9)
 	})
 
-	t.Run("tied timestamps resolve by trader id and stay stable across calls", func(t *testing.T) {
+	t.Run("tied timestamps resolve by stable snapshot record id", func(t *testing.T) {
 		st := newWorkspaceSummaryTestStore(t)
 		createWorkspaceTrader(t, st, "t-a", "ex-tie", 0, now.Add(-2*time.Hour))
 		createWorkspaceTrader(t, st, "t-b", "ex-tie", 0, now.Add(-time.Hour))
@@ -394,8 +387,8 @@ func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *test
 			summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
 			require.NoError(t, err)
 			assert.Equal(t, 1, summary.AccountCount)
-			assert.InDelta(t, 130, summary.TotalEquity, 1e-9, "latest tie goes to the higher trader id")
-			assert.InDelta(t, 40, summary.TotalPnL, 1e-9, "earliest tie goes to the lower trader id: 130-90")
+			assert.InDelta(t, 130, summary.TotalEquity, 1e-9, "latest tie goes to the newer snapshot record")
+			assert.InDelta(t, 0, summary.TotalPnL, 1e-9)
 		}
 	})
 
@@ -411,6 +404,8 @@ func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *test
 		assert.Zero(t, summary.TotalEquity)
 		assert.Zero(t, summary.TotalPnL)
 		assert.Equal(t, 2, summary.AccountCount, "falls back to the number of bound accounts")
+		assert.True(t, summary.AccountCoverage.ColdStartFallback)
+		assert.Equal(t, "0/2", summary.AccountCoverage.Coverage)
 	})
 
 	t.Run("partial cold start counts only snapshotted accounts", func(t *testing.T) {
@@ -425,6 +420,7 @@ func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *test
 		require.NoError(t, err)
 		assert.True(t, summary.EquityAvailable)
 		assert.Equal(t, 1, summary.AccountCount)
+		assert.Equal(t, "1/3", summary.AccountCoverage.Coverage)
 		assert.InDelta(t, 1000, summary.TotalEquity, 1e-9)
 		assert.Zero(t, summary.TotalPnL)
 	})
@@ -463,5 +459,206 @@ func TestBuildWorkspaceSummary_ColdStartBaselinesTiesAndAccountFallbacks(t *test
 		assert.Equal(t, "ex-blank", byID["t-blank"].ExchangeName)
 		assert.Equal(t, "ex-gone", byID["t-gone"].ExchangeName)
 		assert.False(t, byID["t-gone"].SharedAccount)
+	})
+}
+
+func TestSampleWorkspaceSegmentsSpreadsOverLimitAndKeepsEnds(t *testing.T) {
+	base := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	segments := make([]WorkspaceContributionSegment, 0, 602)
+	for i := 0; i < 600; i++ {
+		if i == 10 || i == 550 {
+			// Empty segments must not shift non-empty segment indexing.
+			segments = append(segments, WorkspaceContributionSegment{
+				Start: base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano),
+				End:   base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano),
+			})
+		}
+		ts := base.Add(time.Duration(i) * time.Minute).Format(time.RFC3339Nano)
+		segments = append(segments, WorkspaceContributionSegment{
+			Start: ts,
+			End:   ts,
+			Points: []WorkspaceContributionPoint{{
+				Timestamp: ts,
+				Net:       fmt.Sprintf("%d", i),
+			}},
+		})
+	}
+
+	sampled := sampleWorkspaceSegments(segments, WorkspacePointLimit)
+	require.Len(t, sampled, len(segments))
+
+	keptIndices := make([]int, 0, WorkspacePointLimit)
+	for i, seg := range sampled {
+		if len(seg.Points) > 0 {
+			keptIndices = append(keptIndices, i)
+		}
+	}
+	require.Len(t, keptIndices, WorkspacePointLimit)
+	assert.Equal(t, 0, keptIndices[0], "first non-empty segment must be kept")
+	assert.Equal(t, len(segments)-1, keptIndices[len(keptIndices)-1], "last non-empty segment must be kept")
+	trailing := 0
+	for _, idx := range keptIndices {
+		if idx >= WorkspacePointLimit {
+			trailing++
+		}
+	}
+	assert.Greater(t, trailing, 50, "trailing segments past 501 must be proportionally preserved")
+}
+
+func TestBuildWorkspaceSummary_RunningCountAndSortUseRuntimeStatus(t *testing.T) {
+	st := newWorkspaceSummaryTestStore(t)
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+
+	seed := []struct {
+		id, name, desired, status string
+	}{
+		{"t-stopped-b", "Alpha Stopped B", store.TraderDesiredStopped, store.TraderRuntimeStopped},
+		{"t-stopped-a", "Alpha Stopped A", store.TraderDesiredStopped, store.TraderRuntimeStopped},
+		{"t-failed", "Bravo Failed", store.TraderDesiredRunning, store.TraderRuntimeFailed},
+		{"t-restricted", "Charlie Restricted", store.TraderDesiredRunning, store.TraderRuntimeRestricted},
+		{"t-recovering", "Delta Recovering", store.TraderDesiredRunning, store.TraderRuntimeRecovering},
+		{"t-running", "Echo Running", store.TraderDesiredRunning, store.TraderRuntimeRunning},
+	}
+	for _, tc := range seed {
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: tc.id, UserID: "user-a", Name: tc.name,
+			AIModelID: "m1", ExchangeID: "ex1", InitialBalance: 100,
+			ScanIntervalMinutes: 3, DesiredState: tc.desired, RuntimeStatus: tc.status,
+			CreatedAt: now,
+		}))
+	}
+
+	// Disagreeing live is_running flags prove RunningCount and sort use RuntimeStatus.
+	tm := NewTraderManager()
+	tm.SetWorkspaceRuntimeLookup(func(traderID string) (WorkspaceTraderRuntime, bool) {
+		switch traderID {
+		case "t-running":
+			return &stubWorkspaceRuntime{isRunning: false}, true
+		case "t-recovering", "t-restricted":
+			return &stubWorkspaceRuntime{isRunning: true}, true
+		default:
+			return nil, false
+		}
+	})
+
+	summary, err := BuildWorkspaceSummary(st, tm, "user-a")
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.RunningCount, "RunningCount must count strictly RuntimeStatus == running")
+
+	gotIDs := make([]string, 0, len(summary.Traders))
+	for _, tr := range summary.Traders {
+		gotIDs = append(gotIDs, tr.TraderID)
+	}
+	assert.Equal(t, []string{
+		"t-running",
+		"t-recovering",
+		"t-restricted",
+		"t-failed",
+		"t-stopped-a",
+		"t-stopped-b",
+	}, gotIDs, "sort must follow running < recovering < restricted < failed < stopped with name tie-break")
+}
+
+func TestBuildWorkspaceSummary_TakenOverManualPositionIsAttributedToTrader(t *testing.T) {
+	st := newWorkspaceSummaryTestStore(t)
+	now := time.Now().UTC().UnixMilli()
+	exID, err := st.Exchange().Create("user-a", "gate", "ex1", true, "k", "s", "", false, "", "", "", "", "", "", 0)
+	require.NoError(t, err)
+	require.NoError(t, st.Exchange().SetAccountKey("user-a", exID, "acct-takeover", time.Now().UTC()))
+	require.NoError(t, st.Trader().Create(&store.Trader{
+		ID: "t-mgr", UserID: "user-a", Name: "Manager",
+		AIModelID: "m1", ExchangeID: exID, InitialBalance: 100,
+		ScanIntervalMinutes: 3, DesiredState: store.TraderDesiredRunning, RuntimeStatus: store.TraderRuntimeRunning,
+	}))
+
+	lcTaken, err := st.PositionManagement().ObservePosition("acct-takeover", "BTCUSDT", "LONG", 1, 100, 105, now, store.LifecycleOriginManual, now, now)
+	require.NoError(t, err)
+	require.NoError(t, st.PositionManagement().OpenPeriod(&store.PositionManagementPeriod{
+		LifecycleID: lcTaken.ID, AccountKey: "acct-takeover", TraderID: "t-mgr", UserID: "user-a",
+		StartedAt: now, Origin: store.PeriodStartTakeover, Authorization: "manage",
+		MarkPrice: 105, MarkTime: now, MarkQuantity: 1, MarkSource: store.ContributionMarkSourceExchangePositions,
+	}))
+
+	lcManual, err := st.PositionManagement().ObservePosition("acct-takeover", "ETHUSDT", "LONG", 2, 200, 210, now, store.LifecycleOriginManual, now, now)
+	require.NoError(t, err)
+	_, err = st.PositionManagement().SetRestrictionTx(st.GormDB(), lcManual.ID, store.LifecycleRestrictionManualOnly, 0, lcManual.Revision)
+	require.NoError(t, err)
+
+	summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+	require.NoError(t, err)
+	bySym := map[string]WorkspacePositionSummary{}
+	for _, pos := range summary.Positions {
+		bySym[pos.Symbol] = pos
+	}
+	require.Contains(t, bySym, "BTCUSDT")
+	assert.Equal(t, "trader", bySym["BTCUSDT"].ManagementStatus)
+	assert.False(t, bySym["BTCUSDT"].Manual)
+	assert.Equal(t, store.LifecycleOriginManual, bySym["BTCUSDT"].Origin)
+
+	require.Contains(t, bySym, "ETHUSDT")
+	assert.Equal(t, "manual", bySym["ETHUSDT"].ManagementStatus)
+	assert.True(t, bySym["ETHUSDT"].Manual)
+}
+
+func TestBuildWorkspaceSummary_RecoveryAttentionNeeded(t *testing.T) {
+	t.Run("clean_stopped_trader_is_false", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: "t-clean", UserID: "user-a", Name: "Clean",
+			AIModelID: "m1", ExchangeID: "ex1", DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
+		}))
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.False(t, summary.RecoveryAttentionNeeded)
+	})
+
+	t.Run("open_version_unverified_conflict_on_stopped_trader_is_true", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: "t-stop", UserID: "user-a", Name: "Stop",
+			AIModelID: "m1", ExchangeID: "ex1", DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
+		}))
+		_, err := st.Recovery().UpsertOpenConflict(&store.RecoveryConflict{
+			UserID: "user-a", AccountKey: "acct-1", ConflictKind: store.RecoveryConflictVersionUnverified,
+			Reason: "version_unverified", Impact: "acct-1:new_risk", CandidateTraderIDs: []string{"t-stop"},
+		})
+		require.NoError(t, err)
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.True(t, summary.RecoveryAttentionNeeded)
+	})
+
+	t.Run("unfinished_protection_replacement_on_stopped_trader_is_true", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		exID, err := st.Exchange().Create("user-a", "gate", "ex1", true, "k", "s", "", false, "", "", "", "", "", "", 0)
+		require.NoError(t, err)
+		require.NoError(t, st.Exchange().SetAccountKey("user-a", exID, "acct-pr", time.Now().UTC()))
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: "t-pr", UserID: "user-a", Name: "PR",
+			AIModelID: "m1", ExchangeID: exID, DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
+		}))
+		_, err = st.ProtectionReplacement().CreateOrGetProtectionReplacement(&store.ProtectionReplacement{
+			ID: "pr-open", IntentID: "intent-pr-open", AccountKey: "acct-pr", TraderID: "t-pr",
+			Symbol: "BTCUSDT", Side: "LONG", Kind: "stop_loss", Stage: store.ProtectionStagePlanned,
+		})
+		require.NoError(t, err)
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.True(t, summary.RecoveryAttentionNeeded)
+	})
+
+	t.Run("pending_stop_operation_on_stopped_trader_is_true", func(t *testing.T) {
+		st := newWorkspaceSummaryTestStore(t)
+		require.NoError(t, st.Trader().Create(&store.Trader{
+			ID: "t-so", UserID: "user-a", Name: "SO",
+			AIModelID: "m1", ExchangeID: "ex1", DesiredState: store.TraderDesiredStopped, RuntimeStatus: store.TraderRuntimeStopped,
+		}))
+		_, _, err := st.StopOperation().GetOrCreate(&store.StopOperation{
+			ID: "op-pend", UserID: "user-a", TraderID: "t-so", Status: store.StopOperationPending,
+		})
+		require.NoError(t, err)
+		summary, err := BuildWorkspaceSummary(st, NewTraderManager(), "user-a")
+		require.NoError(t, err)
+		assert.True(t, summary.RecoveryAttentionNeeded)
 	})
 }

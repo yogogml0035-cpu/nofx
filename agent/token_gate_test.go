@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +15,7 @@ import (
 	"nofx/manager"
 	"nofx/mcp"
 	"nofx/store"
+	"nofx/trader/gate/gatefake"
 )
 
 func waitAgentTraderRunning(t *testing.T, a *Agent, traderID string) {
@@ -30,8 +30,29 @@ func waitAgentTraderRunning(t *testing.T, a *Agent, traderID string) {
 	}, 3*time.Second, 10*time.Millisecond, "trader %s must enter the running state", traderID)
 }
 
+// adoptAgentTrader pins the strategy's current version and opens a batch, the
+// way an explicit start does. A flagged-running fixture needs it because a
+// restore continues the adopted snapshot (08).
+func adoptAgentTrader(t *testing.T, st *store.Store, traderID string) {
+	t.Helper()
+	row, err := st.Trader().GetByID(traderID)
+	require.NoError(t, err)
+	snapshot, err := st.Strategy().Adopt(row.UserID, row.StrategyID)
+	require.NoError(t, err)
+	require.NoError(t, st.Trader().MarkStartedAdopted(row.UserID, traderID,
+		store.RunStrategyRef{ID: row.StrategyID, Version: snapshot.Version}))
+}
+
 func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool) (*Agent, *store.Store) {
 	t.Helper()
+	// Starts go through the account authority, which proves the real account
+	// before a trader may run. Point the adapter at a controlled Gate.
+	fake := gatefake.New()
+	t.Cleanup(fake.Close)
+	t.Setenv("GATE_API_BASE_PATH", fake.URL)
+	t.Setenv("GATE_WS_URL", fake.WSURL)
+	t.Setenv("NOFX_EXECUTION_LOCK_DIR", t.TempDir())
+	fake.SetAccount("0123456789abcdef0123456789abcdef", 58000901)
 	st, err := store.New(filepath.Join(t.TempDir(), "agent-gate.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
@@ -72,7 +93,8 @@ func newAgentTokenGateEnv(t *testing.T, contextWindow int, exchangeEnabled bool)
 func TestAgentStartTraderReusesTokenGate(t *testing.T) {
 	a, st := newAgentTokenGateEnv(t, 14_000, true)
 
-	result := a.toolStartTrader("default", "trader-1")
+	result, cards := callWriteTool(t, a, "default", 7, "zh", "manage_trader", `{"action":"start","trader_id":"trader-1"}`)
+	require.Empty(t, cards, "a blocked start must not leave a card: %s", result)
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal([]byte(result), &payload))
 	require.Equal(t, true, payload["blocked"])
@@ -87,13 +109,17 @@ func TestAgentStartTraderReusesTokenGate(t *testing.T) {
 }
 
 func TestAgentStartTraderGatePassesOnOneMillionContext(t *testing.T) {
-	a, st := newAgentTokenGateEnv(t, 1_000_000, false)
+	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
 
-	result := a.toolStartTrader("default", "trader-1")
-	// The exchange is intentionally disabled, so the manager cannot load a
-	// runtime instance; the point is that the token gate did not block first.
+	result, cards := callWriteTool(t, a, "default", 7, "zh", "manage_trader", `{"action":"start","trader_id":"trader-1"}`)
 	require.False(t, strings.Contains(result, "trader.start.token_over_limit"), result)
 	require.False(t, strings.Contains(result, `"blocked":true`), result)
+	require.Len(t, cards, 1, "a passing gate emits the start card: %s", result)
+
+	// Confirming against a disabled exchange must fail before starting.
+	require.NoError(t, st.GormDB().Model(&store.Exchange{}).Where("id = ?", "exchange-1").Update("enabled", false).Error)
+	_, err := a.ConfirmProposal(context.Background(), "default", cards[0].ProposalID, ProposalOptionConfirm, "", "zh")
+	require.Error(t, err, "the disabled exchange must fail start instead of silently passing")
 
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
@@ -134,7 +160,7 @@ func TestAgentModelDeleteRemovesBoundTraderFromMemory(t *testing.T) {
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	_, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
-	require.NoError(t, st.Trader().UpdateStatus("default", "trader-1", true))
+	adoptAgentTrader(t, st, "trader-1")
 
 	result := a.toolManageModelConfig("default", `{"action":"delete","model_id":"model-1"}`)
 	require.NotContains(t, string(result), `"error"`, string(result))
@@ -158,16 +184,17 @@ func TestAgentUpdateTraderBindingBlockedKeepsOriginalState(t *testing.T) {
 		ExchangeID: "exchange-1", StrategyID: "strategy-1",
 		InitialBalance: 100, ScanIntervalMinutes: 3, IsRunning: false,
 	}))
-	require.NoError(t, st.Trader().UpdateStatus("default", "trader-1", true))
+	adoptAgentTrader(t, st, "trader-1")
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	before, err := a.traderManager.GetTrader("trader-1")
 	require.NoError(t, err)
 	waitAgentTraderRunning(t, a, "trader-1")
 	require.True(t, before.GetStatus()["is_running"].(bool), "test setup: trader must be running on the 1M model")
 
-	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","ai_model_id":"model-1","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
+	result, cards := callWriteTool(t, a, "default", 7, "zh", "manage_trader", `{"action":"update","trader_id":"trader-1","ai_model_id":"model-1","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
 	require.Contains(t, result, `"blocked":true`, result)
 	require.Contains(t, result, `"error_key":"trader.update.token_over_limit"`, result)
+	require.Empty(t, cards, "a blocked update must not leave a card")
 
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
@@ -193,9 +220,12 @@ func TestAgentUpdateTraderBindingAllowedAppliesUpdate(t *testing.T) {
 		InitialBalance: 100, ScanIntervalMinutes: 3, IsRunning: false,
 	}))
 
-	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","ai_model_id":"big","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
+	_, res, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_trader", `{"action":"update","trader_id":"trader-1","ai_model_id":"big","exchange_id":"exchange-1","strategy_id":"strategy-1"}`)
 	require.NotContains(t, result, `"blocked":true`, result)
 	require.NotContains(t, result, `"error"`, result)
+	updated, ok := res.Result["trader"].(map[string]any)
+	require.True(t, ok, "%+v", res.Result)
+	require.Equal(t, "big", updated["ai_model_id"], "%+v", res.Result)
 
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
@@ -205,16 +235,39 @@ func TestAgentUpdateTraderBindingAllowedAppliesUpdate(t *testing.T) {
 func TestAgentStartTraderDisabledModelReturnsModelDisabled(t *testing.T) {
 	a, st := newAgentTokenGateEnv(t, 128_000, true)
 	require.NoError(t, st.AIModel().Update("default", "model-1", false, "", "", "", ""))
-	result := a.toolStartTrader("default", "trader-1")
+	result, cards := callWriteTool(t, a, "default", 7, "zh", "manage_trader", `{"action":"start","trader_id":"trader-1"}`)
 	require.Contains(t, result, `"error_key":"trader.start.model_disabled"`, result)
 	require.NotContains(t, result, `"error_key":"trader.start.token_over_limit"`, result)
+	require.Empty(t, cards)
 }
 
 func startAgentTestTrader(t *testing.T, a *Agent, st *store.Store) {
 	t.Helper()
-	require.NoError(t, st.Trader().UpdateStatus("default", "trader-1", true))
+	adoptAgentTrader(t, st, "trader-1")
 	require.NoError(t, a.traderManager.LoadUserTradersFromStore(st, "default"))
 	waitAgentTraderRunning(t, a, "trader-1")
+
+	// Stop joins the loop and its monitors, but the restore goroutine writes the
+	// run-exited revoke only after Run returns. Under a loaded -race run that
+	// write can land after the store closed and the temp dir is being removed,
+	// so the fixture waits for it before its cleanups run. An update may have
+	// restarted the trader under a new instance and epoch, so the current one
+	// is resolved at cleanup time.
+	t.Cleanup(func() {
+		instance, err := a.traderManager.GetTrader("trader-1")
+		if err != nil {
+			return
+		}
+		instance.Stop()
+		cfg, err := st.Trader().GetFullConfig("default", "trader-1")
+		if err != nil || cfg.Exchange.AccountKey == "" {
+			return
+		}
+		require.Eventually(t, func() bool {
+			grant, err := st.AccountExecution().Get(cfg.Exchange.AccountKey)
+			return err == nil && grant != nil && grant.Status == store.AccountExecutionRevoked
+		}, 10*time.Second, 10*time.Millisecond, "the run-exited revoke was not written")
+	})
 }
 
 func TestAgentUpdateTraderScanIntervalDoesNotBypassLoadGate(t *testing.T) {
@@ -226,14 +279,15 @@ func TestAgentUpdateTraderScanIntervalDoesNotBypassLoadGate(t *testing.T) {
 	require.NoError(t, st.GormDB().Model(&store.AIModel{}).Where("id = ?", "model-1").
 		UpdateColumns(map[string]any{"context_window": 14_000, "max_output_tokens": 12_000}).Error)
 
-	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","scan_interval_minutes":5}`)
-	var payload struct {
-		Trader map[string]any `json:"trader"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
-	require.Equal(t, false, payload.Trader["is_running"], "Agent must report the persisted stopped state: %s", result)
-	require.Contains(t, result, `"start_blocked":true`)
-	require.Contains(t, result, store.TraderStopReasonTokenGate)
+	_, res, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_trader", `{"action":"update","trader_id":"trader-1","scan_interval_minutes":5}`)
+	traderPayload, ok := res.Result["trader"].(map[string]any)
+	require.True(t, ok, "Agent must report the persisted trader state: %s / %+v", result, res.Result)
+	require.Equal(t, false, traderPayload["is_running"], "Agent must report the persisted stopped state: %s", result)
+	require.Equal(t, true, res.Result["start_blocked"], "%+v", res.Result)
+	require.Contains(t, res.Result["last_stop_reason"], store.TraderStopReasonTokenGate, "%+v", res.Result)
+	warning, ok := res.Result["warning"].(string)
+	require.True(t, ok, "%+v", res.Result)
+	require.Contains(t, res.Warnings, warning, "%+v", res)
 
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
@@ -248,12 +302,11 @@ func TestAgentUpdateTraderReportsActualRunningState(t *testing.T) {
 	a, st := newAgentTokenGateEnv(t, 1_000_000, true)
 	startAgentTestTrader(t, a, st)
 
-	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","scan_interval_minutes":5}`)
-	var payload struct {
-		Trader map[string]any `json:"trader"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(result), &payload), result)
-	require.Equal(t, true, payload.Trader["is_running"], result)
+	_, res, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_trader", `{"action":"update","trader_id":"trader-1","scan_interval_minutes":5}`)
+	traderPayload, ok := res.Result["trader"].(map[string]any)
+	require.True(t, ok, "%s / %+v", result, res.Result)
+	require.Equal(t, true, traderPayload["is_running"], "%+v", res.Result)
+	require.NotContains(t, res.Result, "start_blocked", "%+v", res.Result)
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
 	require.True(t, trader.IsRunning)
@@ -380,8 +433,9 @@ func TestAgentUpdateTraderLegacySlugHealsBinding(t *testing.T) {
 	trader.AIModelID = "deepseek"
 	require.NoError(t, st.Trader().Update(trader))
 
-	result := a.toolManageTrader("default", `{"action":"update","trader_id":"trader-1","strategy_id":"strategy-1"}`)
+	_, res, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_trader", `{"action":"update","trader_id":"trader-1","strategy_id":"strategy-1"}`)
 	require.NotContains(t, result, `"error"`, result)
+	_ = res
 	updated, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)
 	require.Equal(t, "model-1", updated.AIModelID, "legacy slug must heal to the exact model id")
@@ -655,7 +709,7 @@ func TestAgentStrategySaveIgnoresObservedFromOldConfig(t *testing.T) {
 		}).Error)
 
 	// Control: the unchanged config still uses the observation and is rejected.
-	control := a.toolManageStrategy("default", `{"action":"update","strategy_id":"strategy-1","config":{"ai_config":{"indicators":{"klines":{"primary_count":1457}}}},"allow_clamped_update":true}`)
+	control, _ := callWriteTool(t, a, "default", 7, "zh", "manage_strategy", `{"action":"update","strategy_id":"strategy-1","config":{"ai_config":{"indicators":{"klines":{"primary_count":1457}}}},"allow_clamped_update":true}`)
 	require.Contains(t, control, "STRATEGY_TOKEN_OVER_LIMIT", control)
 	require.Contains(t, control, "最近真实运行时观测的 prompt 输入 995000", control)
 	require.NotContains(t, control, "策略渲染 prompt 估算", control)
@@ -669,7 +723,7 @@ func TestAgentStrategySaveIgnoresObservedFromOldConfig(t *testing.T) {
 
 	// Shrinking the strategy changes the fingerprint, so the stale observation
 	// no longer blocks the save.
-	result := a.toolManageStrategy("default", `{"action":"update","strategy_id":"strategy-1","config":{"ai_config":{"indicators":{"klines":{"primary_count":300}}}},"allow_clamped_update":true}`)
+	_, _, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_strategy", `{"action":"update","strategy_id":"strategy-1","config":{"ai_config":{"indicators":{"klines":{"primary_count":300}}}},"allow_clamped_update":true}`)
 	require.NotContains(t, result, "STRATEGY_TOKEN_OVER_LIMIT", result)
 	require.NotContains(t, result, `"error"`, result)
 
@@ -678,32 +732,6 @@ func TestAgentStrategySaveIgnoresObservedFromOldConfig(t *testing.T) {
 	var saved store.StrategyConfig
 	require.NoError(t, json.Unmarshal([]byte(updated.Config), &saved))
 	require.Equal(t, 300, saved.Indicators.Klines.PrimaryCount)
-}
-
-// A5-08: the hard-skill executor cannot collect or apply capability fields or a
-// force confirmation, so the skill definition must not advertise them. The tool
-// schema remains the only path that exposes force (A4-02).
-func TestModelManagementSkillDoesNotAdvertiseUnreachableForce(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("skills", "model_management.json"))
-	require.NoError(t, err)
-	var def struct {
-		FieldConstraints map[string]any `json:"field_constraints"`
-		Actions          map[string]struct {
-			OptionalSlots []string `json:"optional_slots"`
-		} `json:"actions"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &def))
-	_, hasForceField := def.FieldConstraints["force"]
-	require.False(t, hasForceField, "the hard skill must not document an unreachable force field")
-	for _, action := range []string{"create", "update"} {
-		for _, slot := range def.Actions[action].OptionalSlots {
-			require.NotEqual(t, "force", slot, "%s must not advertise force", action)
-		}
-	}
-	for _, slot := range def.Actions["update"].OptionalSlots {
-		require.NotContains(t, []string{"context_window", "max_output_tokens", "reasoning_effort"}, slot,
-			"the hard skill cannot collect capability fields; leave them to the tool path")
-	}
 }
 
 // A4-05: an Agent force write failure must report that affected traders were

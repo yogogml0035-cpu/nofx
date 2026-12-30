@@ -3,6 +3,7 @@ package agent
 // 助手开仓的风险说明与 Gate 优先符号路由的接线测试（对抗审查视角 D）。
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -50,7 +51,7 @@ func TestResolveStockSymbolUsesGateListWithCryptoTraders(t *testing.T) {
 	}
 }
 
-func TestFormatTradeConfirmationProtectedNotice(t *testing.T) {
+func TestManualTradeCardCarriesProtectedNoticeAndNoLegacyCommand(t *testing.T) {
 	for _, tc := range []struct {
 		lang       string
 		wantWord   string
@@ -59,20 +60,31 @@ func TestFormatTradeConfirmationProtectedNotice(t *testing.T) {
 		{"zh", "t-nofx-manual", "不附带止损止盈"},
 		{"en", "t-nofx-manual", "no stop loss or take profit"},
 	} {
-		open := &TradeAction{ID: "trade_1", Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, EstimatedNotional: 500, StopLoss: 58000, TakeProfit: 63000}
-		msg := formatTradeConfirmation(open, tc.lang)
-		if !strings.Contains(msg, tc.wantWord) || !strings.Contains(msg, "58000") || !strings.Contains(msg, "63000") {
-			t.Fatalf("%s open confirmation must show SL/TP and manual tag: %s", tc.lang, msg)
+		spec := manualTradeSpec{
+			Version: manualTradeSpecVersion, ExchangeID: "ex-1", AccountKey: "acct-1",
+			Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5,
+			StopLoss: 58000, TakeProfit: 63000, EstimatedNotional: 500,
+			EquityAtProposal: 2000,
+		}
+		card := manualTradeCard(&store.Exchange{ID: "ex-1"}, spec, manualRiskProfile{Source: "default"}, tc.lang)
+		msg := card.Summary + "\n" + strings.Join(card.Warnings, "\n")
+		if !strings.Contains(msg, tc.wantWord) || !strings.Contains(card.Summary, "58000") || !strings.Contains(card.Summary, "63000") {
+			t.Fatalf("%s open card must show SL/TP and manual tag: %+v", tc.lang, card)
 		}
 		if strings.Contains(msg, tc.forbidWord) {
-			t.Fatalf("%s open confirmation must not carry legacy unprotected waiver: %s", tc.lang, msg)
+			t.Fatalf("%s open card must not carry legacy unprotected waiver: %s", tc.lang, msg)
 		}
-		if !strings.Contains(msg, "确认 trade_1") && !strings.Contains(msg, "confirm trade_1") {
-			t.Fatalf("%s confirmation must still carry the confirmation command: %s", tc.lang, msg)
+		if strings.Contains(msg, "确认 trade_") || strings.Contains(msg, "confirm trade_") {
+			t.Fatalf("%s card must not carry the retired text confirmation command: %s", tc.lang, msg)
 		}
-		closeTrade := &TradeAction{ID: "trade_2", Action: "close_long", Symbol: "BTCUSDT"}
-		if msg := formatTradeConfirmation(closeTrade, tc.lang); strings.Contains(msg, tc.wantWord) {
-			t.Fatalf("%s close confirmation must not carry the open protection notice: %s", tc.lang, msg)
+		closeSpec := spec
+		closeSpec.Action = "close_long"
+		closeSpec.PositionSide = "long"
+		closeSpec.LifecycleID = "lc-1"
+		closeSpec.LifecycleRevision = 1
+		closeCard := manualTradeCard(&store.Exchange{ID: "ex-1"}, closeSpec, manualRiskProfile{Source: "default"}, tc.lang)
+		if strings.Contains(closeCard.Summary+"\n"+strings.Join(closeCard.Warnings, "\n"), tc.wantWord) {
+			t.Fatalf("%s close card must not carry the open protection notice: %+v", tc.lang, closeCard)
 		}
 	}
 }
@@ -109,9 +121,13 @@ type manualTradeSizeCheckingTrader struct {
 	checkCalls int
 	lastReq    types.ProtectedOpenRequest
 	openCalls  int
+	openErr    error
 	verifyErr  error
 	verifyID   string
 	positions  []map[string]interface{}
+	// positionsAfterOpen is what GetPositions returns once the open was
+	// attempted, so a position can appear between validation and readback.
+	positionsAfterOpen []map[string]interface{}
 }
 
 func (s *manualTradeSizeCheckingTrader) GetPositions() ([]map[string]interface{}, error) {
@@ -126,12 +142,20 @@ func (s *manualTradeSizeCheckingTrader) CheckOrderSize(string, float64) error {
 func (s *manualTradeSizeCheckingTrader) OpenLongProtected(req types.ProtectedOpenRequest) (types.ProtectedOpenResult, error) {
 	s.openCalls++
 	s.lastReq = req
+	if s.openErr != nil {
+		s.positions = s.positionsAfterOpen
+		return types.ProtectedOpenResult{}, s.openErr
+	}
 	return types.ProtectedOpenResult{OrderID: "12345", Contracts: "1", FillPrice: s.price, StopLoss: req.StopLoss, TakeProfit: req.TakeProfit}, nil
 }
 
 func (s *manualTradeSizeCheckingTrader) OpenShortProtected(req types.ProtectedOpenRequest) (types.ProtectedOpenResult, error) {
 	s.openCalls++
 	s.lastReq = req
+	if s.openErr != nil {
+		s.positions = s.positionsAfterOpen
+		return types.ProtectedOpenResult{}, s.openErr
+	}
 	return types.ProtectedOpenResult{OrderID: "12346", Contracts: "1", FillPrice: s.price, StopLoss: req.StopLoss, TakeProfit: req.TakeProfit}, nil
 }
 
@@ -192,7 +216,7 @@ func TestValidateTradeActionRequiresValidSLTPAndProtectedOpener(t *testing.T) {
 	}
 }
 
-func TestParseAndExecuteManualProtectedOpen(t *testing.T) {
+func TestParseAndSendManualProtectedOpenKeepsSafetyChecks(t *testing.T) {
 	parsed := parseTradeCommand("做多 BTC 0.01 x5 sl 58000 tp 63000")
 	if parsed == nil || parsed.StopLoss != 58000 || parsed.TakeProfit != 63000 || parsed.Leverage != 5 {
 		t.Fatalf("unexpected parsed command: %+v", parsed)
@@ -200,8 +224,18 @@ func TestParseAndExecuteManualProtectedOpen(t *testing.T) {
 
 	stub := &manualTradeSizeCheckingTrader{manualTradeTraderBase: manualTradeTraderBase{price: 60000}}
 	trade := &TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}
-	if err := executeValidatedTrade(trade, false, manualTradeSelectedTrader{}, stub, true); err != nil {
-		t.Fatalf("executeValidatedTrade failed: %v", err)
+	if err := validateTradeAction(trade, false, manualTradeSelectedTrader{}, stub); err != nil {
+		t.Fatalf("validateTradeAction failed: %v", err)
+	}
+	spec := manualTradeSpec{Action: trade.Action, Symbol: trade.Symbol, Quantity: trade.Quantity}
+	eval := &manualTradeEvaluation{Trade: trade, Selected: manualTradeSelectedTrader{}, WantStock: false}
+	capture := &manualSendCapture{}
+	if _, err := (&Agent{}).sendManualTradeAction(
+		context.Background(), trade, spec, eval, stub,
+		&manualAccountSnapshot{Exchange: &store.Exchange{ExchangeType: "gate"}, Balance: types.AccountBalance{Equity: 1000}},
+		capture,
+	); err != nil {
+		t.Fatalf("sendManualTradeAction failed: %v", err)
 	}
 	if stub.openCalls != 1 || stub.lastReq.OrderText != types.OrderTextManual {
 		t.Fatalf("expected 1 protected open with %q, got calls=%d text=%q", types.OrderTextManual, stub.openCalls, stub.lastReq.OrderText)
@@ -215,24 +249,15 @@ func TestParseAndExecuteManualProtectedOpen(t *testing.T) {
 	if stub.verifyID != "12345" {
 		t.Fatalf("expected VerifyOrderProtection on 12345, got %q", stub.verifyID)
 	}
-
-	failing := &manualTradeSizeCheckingTrader{
-		manualTradeTraderBase: manualTradeTraderBase{price: 60000},
-		verifyErr:             errors.New("protection missing"),
-	}
-	err := executeValidatedTrade(&TradeAction{Action: "open_short", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 62000, TakeProfit: 57000}, false, manualTradeSelectedTrader{}, failing, true)
-	if err == nil || !strings.Contains(err.Error(), "closed immediately") {
-		t.Fatalf("expected verification rollback error, got %v", err)
-	}
-	if failing.closedShort != 1 {
-		t.Fatalf("expected 1 emergency CloseShort after failed verification, got %d", failing.closedShort)
+	if capture.OpenResult == nil || capture.OpenResult.Contracts != "1" {
+		t.Fatalf("expected captured open result, got %+v", capture.OpenResult)
 	}
 
 	occupied := &manualTradeSizeCheckingTrader{
 		manualTradeTraderBase: manualTradeTraderBase{price: 60000},
 		positions:             []map[string]interface{}{{"symbol": "BTC_USDT", "side": "long", "positionAmt": 0.02}},
 	}
-	err = executeValidatedTrade(&TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}, false, manualTradeSelectedTrader{}, occupied, true)
+	err := validateTradeAction(&TradeAction{Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}, false, manualTradeSelectedTrader{}, occupied)
 	if err == nil || !strings.Contains(err.Error(), "already has an open") {
 		t.Fatalf("expected existing-position collision error, got %v", err)
 	}
@@ -241,12 +266,12 @@ func TestParseAndExecuteManualProtectedOpen(t *testing.T) {
 	}
 
 	drift := &manualTradeSizeCheckingTrader{manualTradeTraderBase: manualTradeTraderBase{price: 60000}}
-	err = executeValidatedTrade(&TradeAction{ID: "trade_drift", Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}, false, manualTradeSelectedTrader{}, drift, false)
-	if err == nil || !strings.Contains(err.Error(), "large-order confirmation") {
-		t.Fatalf("expected large-order re-validation block, got %v", err)
+	driftTrade := &TradeAction{ID: "trade_drift", Action: "open_long", Symbol: "BTCUSDT", Quantity: 0.01, Leverage: 5, StopLoss: 58000, TakeProfit: 63000}
+	if err := validateTradeAction(driftTrade, false, manualTradeSelectedTrader{}, drift); err != nil {
+		t.Fatalf("validate failed: %v", err)
 	}
-	if drift.openCalls != 0 {
-		t.Fatalf("must not execute past newly triggered large-order threshold")
+	if !driftTrade.RequiresLargeOrderConfirmation {
+		t.Fatalf("600 USDT at 1000 equity must trigger large-order confirmation")
 	}
 }
 

@@ -101,6 +101,12 @@ jobs:
             type=semver,pattern={{major}},suffix=-${{ matrix.arch_tag }}
             type=sha,prefix={{branch}}-,suffix=-${{ matrix.arch_tag }}
 
+      - name: Resolve artifact build args
+        id: artifact
+        run: |
+          PROTO=$(sed -n 's/^const ProtocolVersion = "\(.*\)"$/\1/p' harness/protocol.go)
+          echo "harness_protocol_version=${PROTO:-1}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push ${{ matrix.name }}-${{ matrix.arch_tag }} image
         uses: docker/build-push-action@v5
         with:
@@ -116,6 +122,9 @@ jobs:
             BUILD_DATE=${{ github.event.head_commit.timestamp }}
             VCS_REF=${{ github.sha }}
             VERSION=${{ github.ref_name }}
+            HARNESS_PROTOCOL_VERSION=${{ steps.artifact.outputs.harness_protocol_version }}
+            NOFX_STORAGE_SCHEMA=1
+            BUILD_SHA=${{ github.sha }}
 
       - name: Image digest
         run: |

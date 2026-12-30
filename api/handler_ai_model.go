@@ -74,7 +74,7 @@ type ModelConfigUpdate struct {
 type UpdateModelConfigRequest struct {
 	Models map[string]ModelConfigUpdate `json:"models"`
 	// Force is the explicit opt-in for A3-01: stop affected running traders
-	// (is_running=false, reason model_capability_reduced) and then apply the
+	// (desired_state=stopped, runtime_status=restricted, reason model_capability_reduced) and then apply the
 	// capability change. Without it the request is rejected with 409.
 	Force bool `json:"force,omitempty"`
 }
@@ -456,7 +456,11 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			// Signal the loop and remove it without waiting for in-flight
 			// exchange calls; the DB stopped state above is authoritative
 			// (A4-04/P3-2: the force response must not block on network timeouts).
-			s.traderManager.DetachTrader(impact.TraderID)
+			if detached := s.traderManager.DetachTrader(impact.TraderID); detached != nil {
+				// AC-16: a forced stop only takes the decision authority away;
+				// the detached instance keeps its protection and reconciliation.
+				s.traderManager.StartStopKeeperFor(detached, s.store, userID, impact.TraderID)
+			}
 			stopped[impact.TraderID] = true
 			logger.Infof("⏹ Stopped trader %s before applying model capability change (reason=%s)",
 				impact.TraderID, store.TraderStopReasonModelCapabilityReduced)

@@ -1,7 +1,8 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import useSWR from 'swr'
 import { api } from '../../lib/api'
+import { isStopContractError, isTraderActive } from '../../lib/api/traders'
 import type {
   TraderInfo,
   CreateTraderRequest,
@@ -10,6 +11,7 @@ import type {
   ExchangeAccountState,
   ReasoningEffort,
   APIProtocol,
+  Strategy,
 } from '../../types'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
@@ -23,10 +25,19 @@ import { ModelConfigModal } from './ModelConfigModal'
 import { buildModelConfigPayload } from '../../lib/modelConfigPayload'
 import { ConfigStatusGrid } from './ConfigStatusGrid'
 import { TradersList } from './TradersList'
+import { StrategyVersionHint } from '../strategy/StrategyVersionHint'
+import { StartHandoverModal } from './StartHandoverModal'
+import {
+  PendingStopBanner,
+  StopTraderDialog,
+  useStopTraderFlow,
+} from './StopTraderDialog'
+import { summarizeHandoverOutcome } from './handoverDisplay'
 import { Plus, MessageCircle, RefreshCw } from 'lucide-react'
 import './ConfigPage.css'
 import { confirmToast } from '../../lib/notify'
 import { toast } from 'sonner'
+import type { StartConfirmRequest, StartContextResponse } from '../../types'
 
 interface AITradersPageProps {
   onTraderSelect?: (traderId: string) => void
@@ -63,6 +74,11 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   const [togglingTraderIds, setTogglingTraderIds] = useState<Set<string>>(
     () => new Set()
   )
+  const [handoverState, setHandoverState] = useState<{
+    traderId: string
+    traderName: string
+    context: StartContextResponse
+  } | null>(null)
 
   const loadConfigs = async () => {
     if (!user || !token) {
@@ -133,6 +149,29 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   } = useSWR<TraderInfo[]>(user && token ? 'traders' : null, api.getTraders, {
     refreshInterval: 5000,
   })
+  // The pending-strategy hint reads the same affected_traders content the
+  // strategy editor shows, so both pages say the same thing.
+  const { data: strategies } = useSWR<Strategy[]>(
+    user && token ? 'strategy-versions' : null,
+    api.getStrategies
+  )
+  const strategyHints = useMemo(() => {
+    const byTrader = new Map<
+      string,
+      { version: number; affected: Strategy['affected_traders'] }
+    >()
+    for (const strategy of strategies ?? []) {
+      for (const affected of strategy.affected_traders ?? []) {
+        if (affected.pending || !affected.can_start) {
+          byTrader.set(affected.id, {
+            version: strategy.version,
+            affected: [affected],
+          })
+        }
+      }
+    }
+    return byTrader
+  }, [strategies])
 
   useEffect(() => {
     loadConfigs().catch((error) => {
@@ -176,24 +215,26 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   )
 
   const isModelInUse = (modelId: string) => {
-    return traders?.some((tr) => tr.ai_model === modelId && tr.is_running)
+    return traders?.some((tr) => tr.ai_model === modelId && isTraderActive(tr))
   }
 
   const getModelUsageInfo = (modelId: string) => {
     const usingTraders = traders?.filter((tr) => tr.ai_model === modelId) || []
-    const runningCount = usingTraders.filter((tr) => tr.is_running).length
+    const runningCount = usingTraders.filter((tr) => isTraderActive(tr)).length
     const totalCount = usingTraders.length
     return { runningCount, totalCount, usingTraders }
   }
 
   const isExchangeInUse = (exchangeId: string) => {
-    return traders?.some((tr) => tr.exchange_id === exchangeId && tr.is_running)
+    return traders?.some(
+      (tr) => tr.exchange_id === exchangeId && isTraderActive(tr)
+    )
   }
 
   const getExchangeUsageInfo = (exchangeId: string) => {
     const usingTraders =
       traders?.filter((tr) => tr.exchange_id === exchangeId) || []
-    const runningCount = usingTraders.filter((tr) => tr.is_running).length
+    const runningCount = usingTraders.filter((tr) => isTraderActive(tr)).length
     const totalCount = usingTraders.length
     return { runningCount, totalCount, usingTraders }
   }
@@ -308,32 +349,64 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       await mutateTraders()
     } catch (error) {
       console.error('Failed to delete trader:', error)
-      toast.error(t('deleteTraderFailed', language))
+      const contractErr = isStopContractError(error)
+      if (contractErr?.code === 'RESPONSIBILITY_PENDING') {
+        const detail =
+          contractErr.blocking.length > 0
+            ? ` (${contractErr.blocking.join(', ')})`
+            : ''
+        toast.error(`${contractErr.message}${detail}`)
+        return
+      }
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : t('deleteTraderFailed', language)
+      )
     }
   }
 
+  const handleAfterStop = useCallback(async () => {
+    await mutateTraders()
+  }, [mutateTraders])
+
+  const stopFlow = useStopTraderFlow({
+    language,
+    onAfterStop: handleAfterStop,
+  })
+
   const handleToggleTrader = async (traderId: string, running: boolean) => {
+    if (running) {
+      const targetTrader = traders?.find((tr) => tr.trader_id === traderId)
+      await stopFlow.requestStop(
+        traderId,
+        targetTrader?.trader_name ?? traderId
+      )
+      return
+    }
     if (pendingTraderToggles.current.has(traderId)) return
     pendingTraderToggles.current.add(traderId)
     setTogglingTraderIds(new Set(pendingTraderToggles.current))
 
     try {
-      if (running) {
-        // N2: the stop endpoint returns a localized InFlightOrderStopWarning
-        // (zh/en/id) because requests already sent to the exchange cannot be
-        // recalled. Keep the original "Stopped" toast and surface the warning.
-        const stopped = await api.stopTrader(traderId)
-        toast.success(t('aiTradersToast.stopped', language))
-        if (stopped?.warning) {
-          toast.warning(stopped.warning)
-        }
+      const context = await api.getStartContext(traderId)
+      if (
+        context &&
+        (context.decisions_required || context.positions.length > 0)
+      ) {
+        const targetTrader = traders?.find((tr) => tr.trader_id === traderId)
+        setHandoverState({
+          traderId,
+          traderName: targetTrader?.trader_name ?? traderId,
+          context,
+        })
+        return
+      }
+      const started = await api.startTrader(traderId)
+      if (started.warnings && started.warnings.length > 0) {
+        toast.warning(started.warnings.join('；'))
       } else {
-        const started = await api.startTrader(traderId)
-        if (started.warnings && started.warnings.length > 0) {
-          toast.warning(started.warnings.join('；'))
-        } else {
-          toast.success(t('aiTradersToast.started', language))
-        }
+        toast.success(t('aiTradersToast.started', language))
       }
 
       await mutateTraders()
@@ -348,6 +421,29 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       pendingTraderToggles.current.delete(traderId)
       setTogglingTraderIds(new Set(pendingTraderToggles.current))
     }
+  }
+
+  const handleConfirmHandover = async (
+    request: StartConfirmRequest,
+    reviewedContext: StartContextResponse
+  ) => {
+    if (!handoverState) return
+    const started = await api.startTrader(handoverState.traderId, request)
+    const { warnings, summary } = summarizeHandoverOutcome(
+      reviewedContext,
+      request.decisions,
+      started.handover,
+      language
+    )
+    const allWarnings = [...(started.warnings ?? []), ...warnings]
+    if (allWarnings.length > 0) {
+      toast.warning(allWarnings.join('；'))
+    } else {
+      const detail = summary.length > 0 ? ` (${summary.join(' · ')})` : ''
+      toast.success(`${t('aiTradersToast.started', language)}${detail}`)
+    }
+    setHandoverState(null)
+    await mutateTraders()
   }
 
   const handleModelClick = (modelId: string) => {
@@ -533,7 +629,20 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       setEditingExchange(null)
     } catch (error) {
       console.error('Failed to delete exchange config:', error)
-      toast.error(t('deleteExchangeConfigFailed', language))
+      const contractErr = isStopContractError(error)
+      if (contractErr?.code === 'RESPONSIBILITY_PENDING') {
+        const detail =
+          contractErr.blocking.length > 0
+            ? ` (${contractErr.blocking.join(', ')})`
+            : ''
+        toast.error(`${contractErr.message}${detail}`)
+        return
+      }
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : t('deleteExchangeConfigFailed', language)
+      )
     }
   }
 
@@ -632,7 +741,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     void mutateTraders()
   }
 
-  const runningCount = (traders || []).filter((tr) => tr.is_running).length
+  const runningCount = (traders || []).filter((tr) => isTraderActive(tr)).length
   const tradersStatus = isTradersLoading
     ? t('tradersWorkbench.checkingTraders', language)
     : runningCount === 0
@@ -655,6 +764,16 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         </div>
       </header>
       <div className="config-content">
+        {stopFlow.pendingOps.length > 0 ? (
+          <div className="mb-3">
+            <PendingStopBanner
+              items={stopFlow.pendingOps}
+              language={language}
+              onCheckNow={stopFlow.checkPendingNow}
+              onDismiss={stopFlow.dismissPending}
+            />
+          </div>
+        ) : null}
         <ConfigStatusGrid
           configuredModels={configuredModels}
           configuredExchanges={configuredExchanges}
@@ -701,6 +820,24 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
             </button>
           </div>
         </div>
+
+        {traders?.some((trader) => strategyHints.has(trader.trader_id)) && (
+          <div className="mb-3 rounded-lg border border-nofx-gold/25 bg-nofx-gold/5 px-4 py-3">
+            {traders
+              .filter((trader) => strategyHints.has(trader.trader_id))
+              .map((trader) => {
+                const hint = strategyHints.get(trader.trader_id)!
+                return (
+                  <StrategyVersionHint
+                    key={trader.trader_id}
+                    version={hint.version}
+                    affected={hint.affected}
+                    language={language}
+                  />
+                )
+              })}
+          </div>
+        )}
 
         {/* Traders List */}
         <TradersList
@@ -807,6 +944,35 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         <TelegramConfigModal
           onClose={() => setShowTelegramModal(false)}
           language={language}
+        />
+      )}
+
+      {handoverState && (
+        <StartHandoverModal
+          isOpen={true}
+          traderName={handoverState.traderName}
+          context={handoverState.context}
+          language={language}
+          onConfirm={handleConfirmHandover}
+          onRefreshContext={() => api.getStartContext(handoverState.traderId)}
+          onClose={() => setHandoverState(null)}
+        />
+      )}
+
+      {stopFlow.dialogState && (
+        <StopTraderDialog
+          isOpen={true}
+          traderName={stopFlow.dialogState.traderName}
+          context={stopFlow.dialogState.context}
+          contextLoadFailed={stopFlow.dialogState.contextLoadFailed}
+          language={language}
+          isSubmitting={
+            stopFlow.submittingTraderId === stopFlow.dialogState.traderId
+          }
+          onConfirm={() => {
+            void stopFlow.confirmStop()
+          }}
+          onCancel={stopFlow.cancelStop}
         />
       )}
     </div>

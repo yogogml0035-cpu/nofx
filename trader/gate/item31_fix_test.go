@@ -71,6 +71,8 @@ func TestSyncOrdersPersistsStopTriggerOrderID(t *testing.T) {
 	}
 	mock.mu.Unlock()
 
+	seedOrderDecision(t, st, "trader-1", "open_long", "DOGEUSDT", 910)
+	seedOrderDecision(t, st, "trader-1", "close_long", "DOGEUSDT", 920)
 	require.NoError(t, gt.SyncOrdersFromGate("trader-1", "exchange-1", "gate", st))
 	var pos store.TraderPosition
 	require.NoError(t, st.GormDB().Where("trader_id = ?", "trader-1").First(&pos).Error)

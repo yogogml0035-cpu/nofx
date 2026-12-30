@@ -1,11 +1,9 @@
 export type Page =
   | 'workspace'
-  | 'agent'
   | 'competition'
   | 'traders'
   | 'trader'
   | 'strategy'
-  | 'data'
   | 'faq'
   | 'login'
   | 'register'
@@ -13,14 +11,12 @@ export type Page =
 export const ROUTES = {
   home: '/',
   workspace: '/workspace',
-  agent: '/agent',
   login: '/login',
   register: '/register',
   setup: '/setup',
   faq: '/faq',
   resetPassword: '/reset-password',
   settings: '/settings',
-  data: '/data',
   competition: '/competition',
   traders: '/traders',
   dashboard: '/dashboard',
@@ -29,31 +25,26 @@ export const ROUTES = {
 
 export const PAGE_PATHS: Record<Page, string> = {
   workspace: ROUTES.workspace,
-  agent: ROUTES.workspace,
   competition: `${ROUTES.workspace}?view=overview`,
   traders: ROUTES.traders,
   trader: ROUTES.workspace,
   strategy: ROUTES.strategy,
-  data: ROUTES.data,
   faq: ROUTES.faq,
   login: ROUTES.login,
   register: ROUTES.register,
 }
 
 export const LEGACY_HASH_ROUTES: Record<string, string> = {
-  agent: ROUTES.workspace,
   competition: `${ROUTES.workspace}?view=overview`,
   traders: ROUTES.traders,
   trader: ROUTES.workspace,
   details: ROUTES.workspace,
   strategy: ROUTES.strategy,
-  data: ROUTES.data,
 }
 
 export function getCurrentPageForPath(pathname: string): Page | undefined {
   switch (pathname) {
     case ROUTES.workspace:
-    case ROUTES.agent:
     case ROUTES.dashboard:
     case ROUTES.competition:
       return 'workspace'
@@ -61,8 +52,6 @@ export function getCurrentPageForPath(pathname: string): Page | undefined {
       return 'traders'
     case ROUTES.strategy:
       return 'strategy'
-    case ROUTES.data:
-      return 'data'
     case ROUTES.faq:
       return 'faq'
     case ROUTES.login:
@@ -91,22 +80,36 @@ export function getTraderSlug(trader: {
   trader_id: string
   trader_name: string
 }): string {
-  const idPrefix = trader.trader_id.slice(0, 4)
-  return `${trader.trader_name}-${idPrefix}`
+  return trader.trader_id
 }
 
 export function findTraderBySlug<
   T extends { trader_id: string; trader_name: string },
 >(slug: string, traderList: T[]): T | undefined {
-  const lastDashIndex = slug.lastIndexOf('-')
+  const normalized = slug.trim()
+  if (!normalized) return undefined
+
+  const exactMatches = traderList.filter(
+    (trader) => trader.trader_id === normalized
+  )
+  if (exactMatches.length === 1) return exactMatches[0]
+  if (exactMatches.length > 1) return undefined
+
+  const lastDashIndex = normalized.lastIndexOf('-')
   if (lastDashIndex === -1) {
-    return traderList.find((trader) => trader.trader_name === slug)
+    const nameMatches = traderList.filter(
+      (trader) => trader.trader_name === normalized
+    )
+    return nameMatches.length === 1 ? nameMatches[0] : undefined
   }
 
-  const name = slug.slice(0, lastDashIndex)
-  const idPrefix = slug.slice(lastDashIndex + 1)
-  return traderList.find(
+  const name = normalized.slice(0, lastDashIndex)
+  const idPrefix = normalized.slice(lastDashIndex + 1)
+  if (!name || !idPrefix) return undefined
+
+  const prefixMatches = traderList.filter(
     (trader) =>
       trader.trader_name === name && trader.trader_id.startsWith(idPrefix)
   )
+  return prefixMatches.length === 1 ? prefixMatches[0] : undefined
 }

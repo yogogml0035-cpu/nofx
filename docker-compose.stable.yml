@@ -11,11 +11,21 @@ services:
       - "${NOFX_BACKEND_PORT:-8080}:8080"
     volumes:
       - ./data:/app/data
+      - ${NOFX_SERVICE_CERT_DIR:-./certs}/backend:/certs:ro
+      - execution:/execution
       - /etc/localtime:/etc/localtime:ro
     env_file:
       - .env
     environment:
       - TZ=${TZ:-Asia/Shanghai}
+      - NOFX_DEPLOYMENT_ID=${NOFX_DEPLOYMENT_ID:-nofx-stable}
+      - NOFX_EXECUTION_VOLUME=${NOFX_EXECUTION_VOLUME:-}
+      - NOFX_HARNESS_URL=${NOFX_HARNESS_URL:-https://nofx-harness:8787}
+      - NOFX_HARNESS_SERVER_NAME=${NOFX_HARNESS_SERVER_NAME:-nofx-harness}
+      - NOFX_HARNESS_TLS_LISTEN_ADDR=0.0.0.0:8788
+      - NOFX_HARNESS_CERT_FILE=/certs/backend.crt
+      - NOFX_HARNESS_KEY_FILE=/certs/backend.key
+      - NOFX_HARNESS_CA_FILE=/certs/ca.crt
       # AI_MAX_TOKENS is an optional deployment upper bound. Leave it unset so
       # the reasoning-effort floor (10K/16K/24K/32K) is not silently pinned to
       # 8000; set it explicitly only when an operator wants a hard cap.
@@ -28,6 +38,33 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+
+  nofx-harness:
+    image: ${NOFX_HARNESS_IMAGE:-ghcr.io/nofxaios/nofx/nofx-backend:stable}
+    entrypoint: ["/app/harness"]
+    container_name: nofx-harness
+    restart: unless-stopped
+    environment:
+      - HARNESS_LISTEN_ADDR=0.0.0.0:8787
+      - HARNESS_DB_PATH=/data/harness.db
+      - HARNESS_CERT_FILE=/certs/harness.crt
+      - HARNESS_KEY_FILE=/certs/harness.key
+      - HARNESS_CA_FILE=/certs/ca.crt
+      - HARNESS_SERVER_NAME=nofx
+      - HARNESS_BACKEND_URL=https://nofx:8788
+    volumes:
+      - nofx-harness-data:/data
+      - ${NOFX_SERVICE_CERT_DIR:-./certs}/harness:/certs:ro
+    networks:
+      - nofx-network
+    depends_on:
+      - nofx
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--cert", "/certs/harness.crt", "--key", "/certs/harness.key", "--cacert", "/certs/ca.crt", "https://nofx-harness:8787/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
   nofx-frontend:
     image: ghcr.io/nofxaios/nofx/nofx-frontend:stable
@@ -49,3 +86,7 @@ services:
 networks:
   nofx-network:
     driver: bridge
+
+volumes:
+  nofx-harness-data:
+  execution:

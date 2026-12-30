@@ -21,7 +21,9 @@ import type {
   DecisionRecord,
   Exchange,
   Position,
+  StartContextResponse,
   SystemStatus,
+  TraderRuntimeStatus,
   WorkspaceTraderSummary,
 } from '../../types'
 import { ChartTabs } from '../charts/ChartTabs'
@@ -38,7 +40,9 @@ import {
 } from '../trader/model-constants'
 import { formatMoment } from '../trader/positionDisplay'
 import { NofxSelect } from '../ui/select'
+import { isTraderActive } from '../../lib/api/traders'
 import { WorkspacePositionsTab } from './WorkspacePositionsTab'
+import { getEffectiveRuntimeStatus } from './workspaceRefresh'
 
 type DetailTab = 'positions' | 'decisions' | 'history'
 
@@ -50,6 +54,7 @@ interface WorkspaceTraderViewProps {
   accountFailed?: boolean
   positions?: Position[]
   positionsFailed?: boolean
+  startContext?: StartContextResponse | null
   decisions?: DecisionRecord[]
   decisionsFailed?: boolean
   decisionsLimit: number
@@ -62,6 +67,8 @@ interface WorkspaceTraderViewProps {
   onEditTrader: (traderId: string) => void
   onActiveSymbolChange: (symbol: string) => void
   onAskNofxi: (payload: AskNofxiPayload) => void
+  onRefreshStartContext?: () => Promise<StartContextResponse | undefined>
+  onRequestAddProtection?: (lifecycleId: string) => void
 }
 
 function MetricCard({
@@ -124,6 +131,22 @@ function MetricCard({
   )
 }
 
+function runtimeStatusDotClass(status: TraderRuntimeStatus): string {
+  switch (status) {
+    case 'running':
+      return 'bg-nofx-success'
+    case 'recovering':
+      return 'bg-sky-600'
+    case 'restricted':
+      return 'bg-amber-600'
+    case 'failed':
+      return 'bg-nofx-danger'
+    case 'stopped':
+    default:
+      return 'bg-nofx-text-muted/60'
+  }
+}
+
 export function WorkspaceTraderView({
   traderId,
   traderSummary,
@@ -132,6 +155,7 @@ export function WorkspaceTraderView({
   accountFailed,
   positions,
   positionsFailed,
+  startContext,
   decisions,
   decisionsFailed,
   decisionsLimit,
@@ -144,6 +168,8 @@ export function WorkspaceTraderView({
   onEditTrader,
   onActiveSymbolChange,
   onAskNofxi,
+  onRefreshStartContext,
+  onRequestAddProtection,
 }: WorkspaceTraderViewProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>('positions')
   const [selectedChartSymbol, setSelectedChartSymbol] = useState<
@@ -155,7 +181,19 @@ export function WorkspaceTraderView({
   const chartSectionRef = useRef<HTMLDivElement>(null)
 
   const traderName = traderSummary?.trader_name ?? traderId
-  const isRunning = status?.is_running ?? traderSummary?.is_running ?? false
+  const hasTraderRuntimeState =
+    traderSummary?.desired_state !== undefined ||
+    traderSummary?.runtime_status !== undefined
+  const isRunning = hasTraderRuntimeState
+    ? isTraderActive(traderSummary)
+    : Boolean(status?.is_running ?? traderSummary?.is_running)
+  const runtimeStatus: TraderRuntimeStatus = hasTraderRuntimeState
+    ? (traderSummary?.runtime_status ?? (isRunning ? 'running' : 'stopped'))
+    : getEffectiveRuntimeStatus({
+        runtime_status: traderSummary?.runtime_status,
+        is_running: isRunning,
+      })
+  const runtimeReason = traderSummary?.reason
   const displayedRunning = isToggling ? !isRunning : isRunning
   const aiModel = traderSummary?.ai_model ?? ''
   const exchangeId = traderSummary?.exchange_id
@@ -234,9 +272,9 @@ export function WorkspaceTraderView({
                 className="rounded-xl"
               />
               <span
-                className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-white ${
-                  isRunning ? 'bg-nofx-success' : 'bg-nofx-text-muted/60'
-                }`}
+                data-testid="trader-avatar-status-dot"
+                aria-hidden="true"
+                className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-white ${runtimeStatusDotClass(runtimeStatus)}`}
               />
             </div>
 
@@ -366,14 +404,27 @@ export function WorkspaceTraderView({
           <div className="flex flex-wrap items-center gap-2.5">
             <span
               className={
-                isRunning
+                runtimeStatus === 'running'
                   ? 'font-semibold text-nofx-success'
-                  : 'font-semibold text-nofx-text-muted'
+                  : runtimeStatus === 'recovering'
+                    ? 'font-semibold text-sky-700'
+                    : runtimeStatus === 'restricted'
+                      ? 'font-semibold text-amber-800'
+                      : runtimeStatus === 'failed'
+                        ? 'font-semibold text-nofx-danger'
+                        : 'font-semibold text-nofx-text-muted'
               }
             >
-              {isRunning
+              {runtimeStatus === 'running'
                 ? t('dashboardStatus.running', language)
-                : t('dashboardStatus.stopped', language)}
+                : runtimeStatus === 'recovering'
+                  ? t('workspace.overview.statusRecovering', language)
+                  : runtimeStatus === 'restricted'
+                    ? t('workspace.overview.statusRestricted', language)
+                    : runtimeStatus === 'failed'
+                      ? t('workspace.overview.statusFailed', language)
+                      : t('dashboardStatus.stopped', language)}
+              {runtimeReason ? `: ${runtimeReason}` : ''}
             </span>
 
             {status?.protection_monitor && (
@@ -612,9 +663,12 @@ export function WorkspaceTraderView({
             traderId={traderId}
             positions={positions}
             positionsFailed={positionsFailed}
+            startContext={startContext}
             language={language}
             onSelectSymbol={handleSelectSymbol}
             onAskNofxi={onAskNofxi}
+            onRefreshStartContext={onRefreshStartContext}
+            onRequestAddProtection={onRequestAddProtection}
           />
         )}
 
