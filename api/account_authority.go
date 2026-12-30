@@ -104,6 +104,14 @@ func (s *Server) writeExecutionError(c *gin.Context, traderName string, err erro
 		c.JSON(http.StatusConflict, gin.H{
 			"error": accountHandoffRequiredMessage(lang), "code": execErr.Code, "error_key": execErr.Code,
 		})
+	case manager.ExecutionHandoverRequired:
+		logger.Warnf("[API Error] trader %s: handover required: %v", traderName, execErr.Err)
+		c.JSON(http.StatusConflict, gin.H{
+			"error":              "Open positions require handover review before starting",
+			"code":               execErr.Code,
+			"error_key":          execErr.Code,
+			"decisions_required": true,
+		})
 	default:
 		SafeInternalError(c, "Acquire account execution", execErr)
 	}

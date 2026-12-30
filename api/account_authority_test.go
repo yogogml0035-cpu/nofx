@@ -58,7 +58,10 @@ func newAuthorityAPIEnv(t *testing.T) *authorityAPIEnv {
 		store:                     st,
 		exchangeAccountStateCache: NewExchangeAccountStateCache(),
 	}
-	t.Cleanup(s.traderManager.StopAll)
+	t.Cleanup(func() {
+		s.traderManager.StopAll()
+		waitStartedTraders(s)
+	})
 	s.traderManager.SetAdapterFactory(func(ex *store.Exchange, userID string) (trader.Trader, error) {
 		return buildExchangeProbeTrader(ex, userID)
 	})
