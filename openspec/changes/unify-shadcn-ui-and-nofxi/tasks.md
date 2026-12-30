@@ -5,7 +5,7 @@
 ## 1. 组件基础和规则
 
 - [x] 1.1 接入官方 shadcn CLI、配置 `web/components.json`（显式 `"utils": "@/lib/cn"`）、补齐 `tsconfig.json`/`vite.config.ts`/`vitest.config.ts`（`mergeConfig`）统一 `@/` 别名、固定单一 Tailwind v4 管线与 `tw-animate-css`（按需）及语义色，迁出品牌基线，补齐依赖锁定与团队使用说明。用 `npm --prefix web ci`、`npm --prefix web run build` 和 `npm --prefix web run test -- src/components/ui` 核对 U1–U2 的渲染与焦点。
-- [ ] 1.2 用同一套表单、弹层、选择器、按钮、提示和表格承接已有控件，在替换 `web/src/components/ui/select.tsx`（`NofxSelect`）的同一提交内同步迁移全部调用方与 `select.test.tsx`，保留可搜索选择器的输入过滤、普通选择器的键盘语义、命名、加载、错误与禁用状态。用 `npm --prefix web run build`、`npm --prefix web run test -- src/components/ui src/components/common` 及 V1 中英文键盘、触屏用例验证。
+- [x] 1.2 用同一套表单、弹层、选择器、按钮、提示和表格承接已有控件，在替换 `web/src/components/ui/select.tsx`（`NofxSelect`）的同一提交内同步迁移全部调用方与 `select.test.tsx`，保留可搜索选择器的输入过滤、普通选择器的键盘语义、命名、加载、错误与禁用状态。用 `npm --prefix web run build`、`npm --prefix web run test -- src/components/ui src/components/common` 及 V1 中英文键盘、触屏用例验证。
 
 ## 2. 业务事实、确认与升级（格式切换层）
 
