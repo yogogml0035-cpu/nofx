@@ -242,16 +242,6 @@ func (e *notSentError) Error() string        { return e.err.Error() }
 func (e *notSentError) Unwrap() error        { return e.err }
 func (e *notSentError) Is(target error) bool { return target == ErrRequestNotSent }
 
-// sendFailure wraps an error from http.Client.Do. A connection that was never
-// established never wrote the request; a timeout, a reset or an EOF after the
-// write keeps the receipt unknown.
-func sendFailure(format string, err error) error {
-	if isDialFailure(err) {
-		return NotSent(fmt.Errorf(format, err))
-	}
-	return fmt.Errorf(format, err)
-}
-
 // maybeStripNotSent clears ErrRequestNotSent once any earlier attempt in the
 // same logical call may have been written, so a later pre-send failure cannot
 // misclassify the whole call as not_sent.
@@ -772,7 +762,7 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	// Step 5: Send HTTP request (fixed logic)
 	resp, err := client.HTTPClient.Do(req)
 	if err != nil {
-		return "", sendFailure("failed to send request: %w", err)
+		return "", sendFailure("failed to send request", err)
 	}
 	defer resp.Body.Close()
 
@@ -784,7 +774,7 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 
 	// Step 7: Check HTTP status code (fixed logic)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("API returned error (status %d): %s", resp.StatusCode, string(body))
+		return "", NewUpstreamHTTPError(resp.StatusCode, resp.Header, body)
 	}
 
 	// Step 8: Parse response (via hooks for dynamic dispatch)
@@ -841,6 +831,14 @@ func (client *Client) IsRetryableError(err error) bool {
 		return false
 	}
 	errStr := strings.ToLower(err.Error())
+	var upstreamErr *UpstreamError
+	if errors.As(err, &upstreamErr) {
+		return upstreamErr.StatusCode == http.StatusTooManyRequests || upstreamErr.StatusCode >= 500
+	}
+	var transportErr *TransportError
+	if errors.As(err, &transportErr) && transportErr.err != nil {
+		errStr = strings.ToLower(transportErr.err.Error())
+	}
 	for _, retryable := range client.Cfg.RetryableErrors {
 		if retryable != "" && strings.Contains(errStr, strings.ToLower(retryable)) {
 			return true
@@ -1054,7 +1052,7 @@ func (client *Client) callWithRequestFull(req *Request) (*LLMResponse, error) {
 
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, sendFailure("failed to send request: %w", err)
+		return nil, sendFailure("failed to send request", err)
 	}
 	defer resp.Body.Close()
 
@@ -1063,7 +1061,7 @@ func (client *Client) callWithRequestFull(req *Request) (*LLMResponse, error) {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API returned error (status %d): %s", resp.StatusCode, string(body))
+		return nil, NewUpstreamHTTPError(resp.StatusCode, resp.Header, body)
 	}
 
 	result, err := client.Hooks.ParseMCPResponseFull(body)
@@ -1098,7 +1096,7 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return "", sendFailure("failed to send request: %w", err)
+		return "", sendFailure("failed to send request", err)
 	}
 	defer resp.Body.Close()
 
@@ -1108,7 +1106,7 @@ func (client *Client) callWithRequest(req *Request) (string, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("API returned error (status %d): %s", resp.StatusCode, string(body))
+		return "", NewUpstreamHTTPError(resp.StatusCode, resp.Header, body)
 	}
 
 	result, err := client.Hooks.ParseMCPResponseFull(body)
@@ -1271,6 +1269,7 @@ func (client *Client) callWithRequestStream(ctx context.Context, req *Request, o
 }
 
 func (client *Client) streamWithRequest(req *Request, onChunk func(string), onEvent StreamObserver) (*LLMResponse, error) {
+	client.resetCallTrace()
 	req = client.prepareRequestForContext(req)
 	if client.APIKey == "" {
 		return nil, NotSent(fmt.Errorf("AI API key not set"))
@@ -1330,13 +1329,15 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string), onEv
 	httpReq = httpReq.WithContext(ctx)
 	resp, err := client.HTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, sendFailure("streaming request failed: %w", err)
+		return nil, sendFailure("streaming request failed", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		uerr := NewUpstreamHTTPError(resp.StatusCode, resp.Header, body)
+		client.setCallOutcome(1, uerr.Error())
+		return nil, uerr
 	}
 
 	idleReset := func() {
@@ -1348,25 +1349,31 @@ func (client *Client) streamWithRequest(req *Request, onChunk func(string), onEv
 	if client.Cfg.Protocol == APIProtocolOpenAIResponses {
 		result, err := client.parseResponsesSSE(resp.Body, onChunk, idleReset, onEvent)
 		if err != nil {
+			client.setCallOutcome(1, err.Error())
 			return nil, err
 		}
 		client.fillRequestID(result, resp.Header)
+		client.setCallOutcome(1, "")
 		return result, nil
 	}
 	if client.Cfg.Protocol == APIProtocolAnthropicMessages {
 		result, err := client.parseAnthropicMessagesSSE(resp.Body, onChunk, idleReset, onEvent)
 		if err != nil {
+			client.setCallOutcome(1, err.Error())
 			return nil, err
 		}
 		client.fillRequestID(result, resp.Header)
+		client.setCallOutcome(1, "")
 		return result, nil
 	}
 
 	result, err := client.parseChatCompletionsSSE(resp.Body, onChunk, idleReset, onEvent)
 	if err != nil {
+		client.setCallOutcome(1, err.Error())
 		return nil, err
 	}
 	client.fillRequestID(result, resp.Header)
+	client.setCallOutcome(1, "")
 	return result, nil
 }
 

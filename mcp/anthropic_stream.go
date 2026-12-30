@@ -42,8 +42,9 @@ type anthropicStreamEvent struct {
 		OutputTokens int `json:"output_tokens"`
 	} `json:"usage"`
 	Error *struct {
-		Type    string `json:"type"`
-		Message string `json:"message"`
+		Type  string `json:"type"`
+		Param string `json:"param"`
+		Field string `json:"field"`
 	} `json:"error"`
 }
 
@@ -199,7 +200,12 @@ func (client *Client) parseAnthropicMessagesSSE(body io.Reader, onChunk func(str
 		case "message_stop":
 			terminal = true
 		case "error":
-			return nil, fmt.Errorf("Anthropic stream error: %s: %s", event.Error.Type, event.Error.Message)
+			if event.Error == nil {
+				return nil, &UpstreamError{Code: CodeModelRequestRejected}
+			}
+			return nil, newUpstreamErrorFromDetail(0, upstreamErrorDetail{
+				Param: event.Error.Param, Field: event.Error.Field, Type: event.Error.Type,
+			})
 		case "ping":
 			// keep-alive, no content
 		}

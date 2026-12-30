@@ -449,9 +449,10 @@ func TestValidateLLMResponseAcceptsMaxOutputTokensTruncation(t *testing.T) {
 
 func TestResponsesOtherIncompleteAndFailedBodiesAreExplicit(t *testing.T) {
 	cases := []struct {
-		name string
-		body string
-		want string
+		name   string
+		body   string
+		want   string
+		forbid string
 	}{
 		{
 			name: "incomplete for another reason",
@@ -459,14 +460,16 @@ func TestResponsesOtherIncompleteAndFailedBodiesAreExplicit(t *testing.T) {
 			want: "content_filter",
 		},
 		{
-			name: "failed status",
-			body: `{"id":"r2","status":"failed","error":{"code":"server_error","message":"upstream exploded"},"output":[]}`,
-			want: "upstream exploded",
+			name:   "failed status",
+			body:   `{"id":"r2","status":"failed","error":{"code":"server_error","message":"upstream exploded"},"output":[]}`,
+			want:   "MODEL_REQUEST_REJECTED",
+			forbid: "upstream exploded",
 		},
 		{
-			name: "top-level error object",
-			body: `{"error":{"type":"invalid_request_error","code":"unsupported_effort","message":"max is not supported"}}`,
-			want: "max is not supported",
+			name:   "top-level error object",
+			body:   `{"error":{"type":"invalid_request_error","code":"unsupported_effort","message":"max is not supported"}}`,
+			want:   "MODEL_REQUEST_REJECTED",
+			forbid: "max is not supported",
 		},
 	}
 	for _, tc := range cases {
@@ -483,6 +486,9 @@ func TestResponsesOtherIncompleteAndFailedBodiesAreExplicit(t *testing.T) {
 			})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
+			if tc.forbid != "" {
+				assert.NotContains(t, err.Error(), tc.forbid)
+			}
 			assert.NotContains(t, err.Error(), "AI returned empty content")
 		})
 	}
@@ -643,14 +649,16 @@ func TestResponsesStreamBlankItemArgumentsBecomeEmptyObject(t *testing.T) {
 
 func TestResponsesStreamFailureEventsAreExplicit(t *testing.T) {
 	cases := []struct {
-		name string
-		sse  string
-		want string
+		name   string
+		sse    string
+		want   string
+		forbid string
 	}{
 		{
-			name: "response.failed",
-			sse:  "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream exploded\"}}}\n\n",
-			want: "upstream exploded",
+			name:   "response.failed",
+			sse:    "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream exploded\"}}}\n\n",
+			want:   "MODEL_REQUEST_REJECTED",
+			forbid: "upstream exploded",
 		},
 		{
 			name: "response.incomplete",
@@ -658,9 +666,10 @@ func TestResponsesStreamFailureEventsAreExplicit(t *testing.T) {
 			want: "content_filter",
 		},
 		{
-			name: "error event",
-			sse:  "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}\n\n",
-			want: "slow down",
+			name:   "error event",
+			sse:    "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"slow down\"}\n\n",
+			want:   "MODEL_RATE_LIMITED",
+			forbid: "slow down",
 		},
 	}
 	for _, tc := range cases {
@@ -678,6 +687,9 @@ func TestResponsesStreamFailureEventsAreExplicit(t *testing.T) {
 			}, nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
+			if tc.forbid != "" {
+				assert.NotContains(t, err.Error(), tc.forbid)
+			}
 		})
 	}
 }

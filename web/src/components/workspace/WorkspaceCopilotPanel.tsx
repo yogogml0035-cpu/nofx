@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
+import { describeModelErrorCode } from '../../lib/modelConfigErrors'
 import { ROUTES } from '../../router/paths'
 import type {
   AIModel,
@@ -192,7 +193,7 @@ function formatTerminalReason(
     case 'acceptance_unknown':
       return t('workspace.copilotReasonAcceptanceUnknown', language)
     default:
-      return reason || ''
+      return describeModelErrorCode(reason || '', language) || ''
   }
 }
 

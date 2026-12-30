@@ -297,18 +297,15 @@ func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, erro
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
-		StopReason string `json:"stop_reason"`
-		Error      *struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
+		StopReason string          `json:"stop_reason"`
+		Error      json.RawMessage `json:"error"`
 	}
 
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, fmt.Errorf("failed to parse Anthropic response: %w — body: %s", err, body)
+		return nil, fmt.Errorf("failed to parse Anthropic response: %w", err)
 	}
-	if raw.Error != nil {
-		return nil, fmt.Errorf("Anthropic API error: %s — %s", raw.Error.Type, raw.Error.Message)
+	if len(raw.Error) > 0 && string(raw.Error) != "null" {
+		return nil, mcp.NewUpstreamErrorFromBody(0, body)
 	}
 
 	total := raw.Usage.InputTokens + raw.Usage.OutputTokens

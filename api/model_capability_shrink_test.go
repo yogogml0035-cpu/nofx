@@ -478,15 +478,50 @@ func TestForceWriteFailureReportsStoppedTraders(t *testing.T) {
 	w := callHandler(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
 		modelPayloadForce("big", &small, &smallOut, true), nil)
 	require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+	require.NotContains(t, w.Body.String(), "injected model write failure")
+	require.NotContains(t, w.Body.String(), "desired_state")
+	require.NotContains(t, w.Body.String(), "runtime_status")
+	require.NotContains(t, w.Body.String(), "restricted")
 	var payload struct {
-		Code           string `json:"code"`
-		StoppedTraders int    `json:"stopped_traders"`
-		Warning        string `json:"warning"`
+		Code           string         `json:"code"`
+		StoppedTraders int            `json:"stopped_traders"`
+		Params         map[string]int `json:"params"`
+		Error          string         `json:"error"`
+		Warning        struct {
+			Code   string         `json:"code"`
+			Params map[string]int `json:"params"`
+		} `json:"warning"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload), w.Body.String())
 	require.Equal(t, "MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS", payload.Code)
 	require.Equal(t, 1, payload.StoppedTraders)
-	require.NotEmpty(t, payload.Warning)
+	require.Equal(t, 1, payload.Params["stopped_traders"])
+	require.Equal(t, "MODEL_FORCED_STOP_WRITE_FAILED", payload.Warning.Code)
+	require.Equal(t, 1, payload.Warning.Params["stopped_traders"])
+	require.NotEmpty(t, payload.Error)
+
+	sStop := newHotReloadEnv(t)
+	createHotModel(t, sStop, "big", "Big 1M", "deepseek", 1_000_000, 65_536)
+	largeBindingStrategy(t, sStop, "strategy-large", "large", 2, 3)
+	createRunningLargeTrader(t, sStop, "trader-stop-fail", "big", "strategy-large")
+	triggerStopFail := sStop.store.GormDB().Exec(
+		`CREATE TRIGGER fail_trader_stop BEFORE UPDATE ON traders BEGIN SELECT RAISE(ABORT, 'injected stop failure secret'); END;`)
+	require.NoError(t, triggerStopFail.Error)
+	wStop := callHandler(t, sStop.handleUpdateModelConfigs, http.MethodPut, "/api/models",
+		modelPayloadForce("big", &small, &smallOut, true), nil)
+	require.Equal(t, http.StatusInternalServerError, wStop.Code, wStop.Body.String())
+	var stopPayload struct {
+		Code    string `json:"code"`
+		Warning struct {
+			Code string `json:"code"`
+		} `json:"warning"`
+	}
+	require.NoError(t, json.Unmarshal(wStop.Body.Bytes(), &stopPayload))
+	require.Equal(t, "MODEL_STOP_FAILED", stopPayload.Code)
+	require.Equal(t, "MODEL_FORCED_STOP_WRITE_FAILED", stopPayload.Warning.Code)
+	require.NotContains(t, wStop.Body.String(), "injected stop failure secret")
+	require.NotContains(t, wStop.Body.String(), "desired_state")
+	require.NotContains(t, wStop.Body.String(), "runtime_status")
 
 	model, err := s.store.AIModel().Get(apiTestUser, "big")
 	require.NoError(t, err)
@@ -512,15 +547,14 @@ func callHandlerWithLanguage(t *testing.T, handler gin.HandlerFunc, method, path
 
 // A4-06: the model-capability 409 and force warnings follow the request
 // language (zh/en/id), not a fixed Chinese string.
-func TestModelCapabilityMessagesFollowRequestLanguage(t *testing.T) {
+func TestModelCapabilityConflictFollowsLanguageAndForceSuccessUsesCodes(t *testing.T) {
 	cases := []struct {
 		lang          string
 		blockedPhrase string
-		successPhrase string
 	}{
-		{"en", "would push", "were stopped"},
-		{"id", "Kapasitas baru", "dihentikan"},
-		{"zh", "会让", "已强制停止"},
+		{"en", "would push"},
+		{"id", "Kapasitas baru"},
+		{"zh", "会让"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.lang, func(t *testing.T) {
@@ -538,7 +572,17 @@ func TestModelCapabilityMessagesFollowRequestLanguage(t *testing.T) {
 			w = callHandlerWithLanguage(t, s.handleUpdateModelConfigs, http.MethodPut, "/api/models",
 				modelPayloadForce("big", &small, &smallOut, true), nil, tc.lang)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-			require.Contains(t, w.Body.String(), tc.successPhrase, w.Body.String())
+			var okBody struct {
+				Warning struct {
+					Code   string         `json:"code"`
+					Params map[string]int `json:"params"`
+				} `json:"warning"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &okBody))
+			require.Equal(t, "MODEL_FORCED_STOP_APPLIED", okBody.Warning.Code, w.Body.String())
+			require.Equal(t, 1, okBody.Warning.Params["stopped_traders"])
+			require.NotContains(t, w.Body.String(), "desired_state")
+			require.NotContains(t, w.Body.String(), "runtime_status")
 			s.modelReloadWg.Wait()
 		})
 	}

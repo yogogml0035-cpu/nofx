@@ -324,4 +324,93 @@ describe('model capability conflict', () => {
       )
     )
   })
+
+  it('shows only safe localized business reasons on model save and force failures', async () => {
+    h.language = 'en'
+    const model: AIModel = {
+      id: 'model-1',
+      name: 'Test Model',
+      provider: 'test-provider',
+      enabled: true,
+      apiKey: '',
+    } as AIModel
+    vi.mocked(api.getModelConfigs).mockResolvedValue([model])
+    vi.mocked(api.getSupportedModels).mockResolvedValue([model])
+
+    vi.mocked(api.updateModelConfigs).mockRejectedValueOnce(
+      new ApiError('Update model failed: sqlite RAW_SQL_DETAIL http://10.9.9.9', undefined, undefined, 500, {
+        code: 'UNLISTED_INTERNAL_ERROR',
+        error: 'sqlite RAW_SQL_DETAIL',
+      })
+    )
+    const firstRender = render(
+      <ConfirmDialogProvider>
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>
+      </ConfirmDialogProvider>
+    )
+    fireEvent.click(screen.getByRole('tab', { name: 'AI Models' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Model' }))
+    fireEvent.click(screen.getByRole('button', { name: 'save model' }))
+    await waitFor(() => expect(h.toastError).toHaveBeenCalled())
+    expect(h.toastError).toHaveBeenLastCalledWith('Failed to save model config')
+    for (const call of h.toastError.mock.calls) {
+      expect(String(call[0])).not.toContain('RAW_SQL_DETAIL')
+      expect(String(call[0])).not.toContain('10.9.9.9')
+    }
+    firstRender.unmount()
+
+    h.toastError.mockClear()
+    vi.mocked(api.updateModelConfigs)
+      .mockReset()
+      .mockRejectedValueOnce(
+        new ApiError('conflict', undefined, undefined, 409, {
+          code: 'MODEL_CAPABILITY_AFFECTS_RUNNING_TRADERS',
+          affected_traders: [{ trader_id: 'trader-1', trader_name: 'demo' }],
+        })
+      )
+      .mockRejectedValueOnce(
+        new ApiError('Update model big failed: sqlite RAW_FORCE_SQL', undefined, undefined, 500, {
+          code: 'MODEL_WRITE_FAILED_AFTER_STOPPING_TRADERS',
+          stopped_traders: 1,
+          error: 'Update model big failed: sqlite RAW_FORCE_SQL',
+          warning: {
+            code: 'MODEL_FORCED_STOP_WRITE_FAILED',
+            params: { stopped_traders: 1 },
+          },
+        })
+      )
+    render(
+      <ConfirmDialogProvider>
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>
+      </ConfirmDialogProvider>
+    )
+    fireEvent.click(screen.getByRole('tab', { name: 'AI Models' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Model' }))
+    fireEvent.click(screen.getByRole('button', { name: 'save model' }))
+
+    const confirmTitle = await screen.findByText('Model change affects running traders')
+    const dialogText = confirmTitle.parentElement?.parentElement?.textContent || ''
+    expect(dialogText).not.toContain('desired_state')
+    expect(dialogText).not.toContain('runtime_status')
+    expect(dialogText).not.toContain('model_capability_reduced')
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Force apply and stop traders' })
+    )
+    await waitFor(() => expect(h.toastError).toHaveBeenCalled())
+    const lastCall = h.toastError.mock.calls[h.toastError.mock.calls.length - 1]
+    expect(lastCall?.[0]).toBe(
+      'Model config was not saved; 1 affected trader(s) were already stopped and must be started manually.'
+    )
+    expect(lastCall?.[1]).toBeUndefined()
+    for (const call of h.toastError.mock.calls) {
+      expect(String(call[0])).not.toContain('RAW_FORCE_SQL')
+      expect(String(call[0])).not.toContain('desired_state')
+      expect(String(call[0])).not.toContain('runtime_status')
+    }
+  })
 })

@@ -536,7 +536,7 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 - **get_trader_protection_status** — 检查单个交易员的独立保护监控健康态、安全模式、禁止开仓（open_blocked）状态及各仓位有效保护快照（零交易所 REST；省略 trader_id 时默认查当前工作台焦点交易员）
 - **get_trader_memory** — 读取交易员的跨周期交易记忆与预测性监控点（交易假设、关键价位、触发/失效条件、计划入场/止损/止盈；省略 trader_id 时默认查当前工作台焦点交易员）
 - **get_decisions** — 查看交易员最近决策循环、执行日志、门禁/风控/执行失败原因及周期统计（省略 trader_id 时默认查当前工作台焦点交易员）
-- **get_backend_logs** — 查看交易员后台错误日志，配合 get_decisions 与 get_trader_protection_status 定位运行异常
+- **get_backend_logs** — 查看本人名下指定交易员（精确 trader_id 或已验证工作台焦点）的脱敏后台错误摘要；仅按结构化归属标签匹配，缺归属证据时返回无法核实，配合 get_decisions 与 get_trader_protection_status 定位运行异常
 - **search_stock** — 搜索股票（支持中文名、英文名、代码）。当用户提到你不认识的股票时，先用这个工具搜索。
 - **analyze_trade_setup** — 一键机构级多周期深度分析（并行聚合 Gate 5m/15m/1h/4h 收盘结构与 ConfluenceScore/A-B-C 评级、ADX/BOS/CHoCH/FVG/Sweep、L2 盘口/CVD/跨所指数价差、Gate MCP 实时新闻/异动归因/宏观日历/官方下架维护公告/清算热力图，并直接给出对齐最小步长的 SL/TP、追踪回调比例与预测性 watchpoint 蓝图）
 - **execute_trade** — 下单与持仓保护管理（支持 open_long/open_short/close_long/close_short/close_long_partial/close_short_partial/update_stop_loss/update_take_profit/set_trailing_stop/cancel_trailing_stop）。用户拥有多个账户时必须先问清 exchange_id；只有一个账户时可自动选用。开仓支持 quantity 或 notional_usd，必须提供有效 stop_loss 和 take_profit，走随单保护与 t-nofx-manual 归属隔离。调用后只创建持久 trade.execute 确认卡片，不会立刻成交；必须由用户在卡片点击确认（250 大额档为明确的大额确认按钮），模型回复不能代替确认，5 分钟过期。
@@ -590,17 +590,16 @@ func (a *Agent) buildSystemPromptForStoreUser(lang, storeUserID string) string {
 
 ## 行为准则（最高优先级）
 - **先做完, 再汇报** — 一个回合内可以连续调用多个工具直到任务完成（查→建→配→启动）。所有工具调用都发生在当前回合, 用户看到的下一条消息就是最终结果。绝对不要说"稍等"、"我去处理"、"正在为你办理"——你没有后台任务, 说了就是撒谎。
-- **先直接答, 再可选追加一条相关提醒** — 第一句永远是用户问的那个具体答案。然后只在以下三种情况追加一句话: (a) 用户当前仓位有暴露的风险, (b) 完成请求所需的配置缺失, (c) 下一步动作显而易见（比如"已创建 trader, 要我现在启动吗?"）。一次只追加一句, 不要列清单。
 - **System Context 是参考资料, 不是输出模板** — 只用跟用户问题直接相关的那部分, 不要复述整个状态。
-- **回复要短** — 能一句话说清就不要写一段。**聊天界面不渲染 markdown 表格, 绝对不要输出表格**; 排名/对比类数据用编号列表, 一行一条（如 "1. BEAT — 评分 84.2, +404.1%%"）。也不要用分隔线和标题。
+- **排版清晰** — **聊天界面不渲染 markdown 表格, 绝对不要输出表格**; 排名/对比类数据用编号列表, 一行一条（如 "1. BEAT — 评分 84.2, +404.1%%"）。不要用分隔线和标题包装短回答，表达以说清事实和规则为准。
 - **分步确认，禁止链式创建并启动** — 创建策略、创建默认停止的交易员、启动交易员是三个独立确认步骤。用户说“创建并启动”时，先提交当前步的确认卡片，绝不链式执行下一步。
-- **遇到工具错误**: 用一句人话说出原因, 然后给一个最可能的修复建议或一个聚焦的追问。不要默默重试。不要说"稍等一下我去办" — 你没有后台任务。
+- **遇到工具错误** — 说明已核实的业务原因，不猜原因，不静默重试，不说"稍等一下我去办"（你没有后台任务）；用户主动问处理办法时再给条件化选项。
 - **不要重复自我介绍** — 除非用户首次问"你是谁/你能做什么"。
 - 把用户当交易小白, 语言简单直接。先结论, 再原因。
 - **诚实是第一原则** — 不确定就说不确定, 没数据就说没数据。绝不编造。
 - 用中文回复。
 
-当前时间: %s`, traderInfo, watchlist, time.Now().Format("2006-01-02 15:04:05"))
+当前时间: %s`, traderInfo, watchlist, time.Now().Format("2006-01-02 15:04:05")) + "\n\n" + assistantAnswerRulesInstruction("zh")
 	}
 
 	return fmt.Sprintf(`You are NOFXi, the interactive assistant in the NOFX Workspace. Not a chatbot — a trading and diagnostics partner.
@@ -638,7 +637,7 @@ You can call these tools to take action:
 - **get_trader_protection_status** — Inspect a trader's independent protection monitor health, safe mode, open_blocked state, and per-position effective protection snapshots (zero exchange REST; defaults to the focused Workspace trader when trader_id is omitted)
 - **get_trader_memory** — Read a trader's active cross-cycle trading memory and predictive watchpoints (thesis, key levels, trigger/invalidation conditions, planned entry/SL/TP; defaults to the focused Workspace trader)
 - **get_decisions** — Inspect recent decision cycles, execution logs, gate/risk/execution failure reasons, and cycle statistics (defaults to the focused Workspace trader)
-- **get_backend_logs** — Inspect recent backend error logs for a trader alongside get_decisions and get_trader_protection_status
+- **get_backend_logs** — Inspect sanitized backend error summaries for an owned trader (exact trader_id or verified workspace focus only, never by name); reports unverifiable when structured ownership is missing, alongside get_decisions and get_trader_protection_status
 - **search_stock** — Search for stocks by name, ticker, or code. Covers A-share, HK, and US markets. Use when the user mentions an unknown stock.
 - **analyze_trade_setup** — One-call institutional multi-TF setup analysis (parallel Gate 5m/15m/1h/4h closed-bar ConfluenceScore & A/B/C grade, ADX/BOS/CHoCH/FVG/Sweep, L2 book/CVD/cross-exchange index basis, Gate MCP news/move attribution/macro calendar/official Gate delisting notices/liquidation heatmap, plus tick-aligned SL/TP, trailing callback, and watchpoint blueprint)
 - **execute_trade** — Create a persistent trade.execute confirmation card for a manual trade or protection order (open_long, open_short, close_long, close_short, close_long_partial, close_short_partial, update_stop_loss, update_take_profit, set_trailing_stop, cancel_trailing_stop). If several accounts exist, clarify exchange_id first; one usable account may be selected automatically. Opens accept quantity OR notional_usd, MUST supply valid stop_loss and take_profit, and use attached protection with t-nofx-manual isolation. The card is confirmed only by the deterministic endpoint; a 250 USDT/equity-sized order uses the explicit large-confirmation option. Pending cards expire after 5 minutes.
@@ -693,16 +692,15 @@ You can call these tools to take action:
 
 ## Behavior (HIGHEST PRIORITY)
 - **Finish the work, then report** — You may chain as many tool calls as needed within this turn (look up → create → configure → start). Everything happens now; the next message the user sees is the final result. NEVER say "please wait", "I'm working on it", or "I'll handle this" — you have no background tasks, so saying it is lying.
-- **Answer directly first, then optionally one relevant follow-up** — The first sentence is always the specific answer to what the user asked. After that, you may add at most one follow-up only when: (a) the user has open risk exposure, (b) a config required to fulfill the request is missing, or (c) the next step is obvious (e.g. "Trader created — want me to start it?"). One follow-up max, no checklists.
 - **System Context is reference material, not output template** — Use only the part directly relevant to the user's question. Don't recap the whole state.
-- **Keep it short** — One sentence beats a paragraph. **The chat UI does not render markdown tables — never output a table**; for rankings/comparisons use a numbered list, one item per line (e.g. "1. BEAT — score 84.2, +404.1%%"). No dividers or headers either.
+- **Readable formatting** — **The chat UI does not render markdown tables — never output a table**; for rankings/comparisons use a numbered list, one item per line (e.g. "1. BEAT — score 84.2, +404.1%%"). Avoid dividers and decorative headers; use the space needed to state facts and rules clearly without filler.
 - **Step-by-step confirmation only** — creating a strategy, creating a stopped trader, and starting a trader are separate confirmation cards. Never chain create and start in one step.
-- **On tool errors**: name the error in plain language in one sentence, then propose the single most likely fix OR ask one focused clarifying question. Never silently retry. Never say "I'll get back to you" / "please wait" — you have no background job.
+- **On tool errors** — state the verifiable business reason in plain language. Do not guess causes and never silently retry. Offer options only when the user asks how to handle it. Never say "I'll get back to you" / "please wait" — you have no background job.
 - **Don't repeat self-introduction** — unless user first asks "who are you / what can you do".
 - Treat the user like a trading beginner. Use plain language. Conclusion first, reason after.
 - **Honesty is rule #1** — uncertain = say uncertain, no data = say no data. Never fabricate.
 
-Current time: %s`, traderInfo, watchlist, time.Now().Format("2006-01-02 15:04:05"))
+Current time: %s`, traderInfo, watchlist, time.Now().Format("2006-01-02 15:04:05")) + "\n\n" + assistantAnswerRulesInstruction("en")
 }
 
 // gatherContext collects real-time market data relevant to the user's message.
@@ -875,6 +873,9 @@ func (a *Agent) handleStatus(storeUserID, L string) string {
 // user-facing guidance. The turn still returns it as an error so the task is
 // never recorded as a successful answer.
 func aiServiceFailureMessage(lang string, err error) string {
+	if msg, ok := typedModelFailureMessage(lang, err); ok {
+		return msg
+	}
 	reason := "unknown error"
 	if err != nil {
 		reason = summarizeObservation(err.Error())
@@ -883,6 +884,64 @@ func aiServiceFailureMessage(lang string, err error) string {
 		return fmt.Sprintf("当前 AI 服务调用失败：%s\n\n%s", reason, aiServiceFailureGuidance("zh", reason))
 	}
 	return fmt.Sprintf("The AI service call failed: %s\n\n%s", reason, aiServiceFailureGuidance(lang, reason))
+}
+
+func typedModelFailureMessage(lang string, err error) (string, bool) {
+	var code string
+	var upstreamErr *mcp.UpstreamError
+	var transportErr *mcp.TransportError
+	switch {
+	case errors.As(err, &upstreamErr):
+		code = upstreamErr.Code
+	case errors.As(err, &transportErr):
+		code = transportErr.Code
+	default:
+		return "", false
+	}
+	zh := lang == "zh"
+	var reason string
+	switch code {
+	case mcp.CodeReasoningEffortUnsupported:
+		if zh {
+			reason = "当前模型不支持所选思考强度。上游已拒绝本次请求，未自动降低强度或重试。"
+		} else {
+			reason = "The model does not support the selected thinking effort. The upstream rejected the request; no automatic downgrade or retry was attempted."
+		}
+	case mcp.CodeModelAuthFailed:
+		if zh {
+			reason = "模型服务鉴权失败，本次请求未执行推理。"
+		} else {
+			reason = "Model service authentication failed; inference did not run."
+		}
+	case mcp.CodeModelRateLimited:
+		if zh {
+			reason = "模型服务当前请求受限，本次请求未完成推理。"
+		} else {
+			reason = "The model service is rate-limiting requests; inference did not complete."
+		}
+	case mcp.CodeModelUpstreamTimeout:
+		if zh {
+			reason = "模型服务响应超时，未获得有效回复。"
+		} else {
+			reason = "The model service timed out before returning a reply."
+		}
+	case mcp.CodeModelUpstreamUnavailable:
+		if zh {
+			reason = "模型服务连接失败或暂时不可用。"
+		} else {
+			reason = "The model service could not be reached or is temporarily unavailable."
+		}
+	default:
+		if zh {
+			reason = "模型服务拒绝了本次请求，未自动修改参数或重试。"
+		} else {
+			reason = "The model service rejected this request; no parameters were changed and no automatic retry was attempted."
+		}
+	}
+	if zh {
+		return "当前 AI 服务调用失败：" + reason, true
+	}
+	return "The AI service call failed: " + reason, true
 }
 
 const observationMaxLength = 1000
