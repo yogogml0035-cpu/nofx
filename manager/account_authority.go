@@ -10,6 +10,7 @@ import (
 	"nofx/trader"
 	"nofx/trader/types"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ const (
 	ExecutionStateUnavailable    = "ACCOUNT_STATE_UNAVAILABLE"
 	ExecutionBusy                = "ACCOUNT_BUSY"
 	ExecutionHandoffRequired     = "ACCOUNT_HANDOFF_REQUIRED"
+	ExecutionHandoverRequired    = "HANDOVER_REQUIRED"
 )
 
 // Reasons an account is left restricted.
@@ -143,10 +145,24 @@ func (tm *TraderManager) RevokeExchangeGrants(st *store.Store, ex *store.Exchang
 // real account: it proves the account identity, takes the account's cross-process
 // lock, checks the account state under that lock and grants a new epoch.
 func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, cfg *store.Trader, at *trader.AutoTrader) (*store.ExecutionAuthority, error) {
+	return tm.acquireExecution(ctx, st, cfg, at, false)
+}
+
+// AcquireExecutionIfFlat is AcquireExecution for empty-body starts: after
+// taking the account lock and reading live positions, it refuses to grant
+// when any open position exists so handover review cannot be bypassed.
+func (tm *TraderManager) AcquireExecutionIfFlat(ctx context.Context, st *store.Store, cfg *store.Trader, at *trader.AutoTrader) (*store.ExecutionAuthority, error) {
+	return tm.acquireExecution(ctx, st, cfg, at, true)
+}
+
+func (tm *TraderManager) acquireExecution(ctx context.Context, st *store.Store, cfg *store.Trader, at *trader.AutoTrader, requireFlat bool) (*store.ExecutionAuthority, error) {
 	key, adapter, err := tm.verifyBoundAccount(ctx, st, cfg, at)
 	if err != nil {
 		return nil, err
 	}
+
+	var keeperDones []chan struct{}
+	defer func() { waitKeeperDones(keeperDones) }()
 
 	tm.execMu.Lock()
 	defer tm.execMu.Unlock()
@@ -174,13 +190,20 @@ func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, 
 		hold.release()
 		return nil, &ExecutionError{Code: ExecutionStateUnavailable, Err: err}
 	}
+	if requireFlat && openPositions > 0 {
+		hold.release()
+		return nil, &ExecutionError{
+			Code: ExecutionHandoverRequired,
+			Err:  fmt.Errorf("account has %d open position(s); handover confirmation required", openPositions),
+		}
+	}
 	grant, err := tm.grantUnderLock(st, cfg, key, openPositions)
 	if err != nil {
 		hold.release()
 		return nil, err
 	}
 	if err := hold.recordOwner(cfg.UserID, cfg.ID, grant.Epoch); err != nil {
-		_ = tm.RevokeAuthority(st.AccountExecution().Authority(grant), cfg.ID, "environment_record_failed")
+		_ = tm.revokeAuthorityLocked(st.AccountExecution().Authority(grant), cfg.ID, "environment_record_failed")
 		hold.release()
 		logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not granted: %v", key, cfg.ID, err)
 		return nil, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
@@ -191,6 +214,8 @@ func (tm *TraderManager) AcquireExecution(ctx context.Context, st *store.Store, 
 	if row, rowErr := st.Trader().GetByID(cfg.ID); rowErr == nil && row != nil {
 		tm.clearConfirmedStopMarks(st, cfg.UserID, key, row)
 	}
+	at.SetAccountKey(key)
+	keeperDones = tm.stopAccountKeepers(key)
 	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
 		bearer.SetExecutionAuthority(authority)
 	}
@@ -253,6 +278,9 @@ func (tm *TraderManager) StartHandover(ctx context.Context, st *store.Store, cfg
 		return nil, err
 	}
 
+	var keeperDones []chan struct{}
+	defer func() { waitKeeperDones(keeperDones) }()
+
 	tm.execMu.Lock()
 	defer tm.execMu.Unlock()
 
@@ -265,6 +293,8 @@ func (tm *TraderManager) StartHandover(ctx context.Context, st *store.Store, cfg
 		hold.release()
 		return nil, err
 	}
+	prevOwner, _ := hold.readOwner()
+	ownerWritten := false
 
 	var (
 		grant *store.AccountExecution
@@ -280,8 +310,19 @@ func (tm *TraderManager) StartHandover(ctx context.Context, st *store.Store, cfg
 		if busy != nil {
 			return busy
 		}
-		return apply(tx, key, openPositions)
+		if err := apply(tx, key, openPositions); err != nil {
+			return err
+		}
+		if err := hold.recordOwner(cfg.UserID, cfg.ID, grant.Epoch); err != nil {
+			logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not granted: %v", key, cfg.ID, err)
+			return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+		}
+		ownerWritten = true
+		return nil
 	})
+	if err != nil && ownerWritten {
+		hold.restoreOwner(prevOwner)
+	}
 	if busy != nil {
 		hold.release()
 		_ = st.AccountExecution().Audit(key, cfg.UserID, cfg.ID, 0, store.AccountAuditStartRejected, "",
@@ -298,14 +339,10 @@ func (tm *TraderManager) StartHandover(ctx context.Context, st *store.Store, cfg
 		hold.release()
 		return nil, err
 	}
-	if err := hold.recordOwner(cfg.UserID, cfg.ID, grant.Epoch); err != nil {
-		_ = tm.RevokeAuthority(st.AccountExecution().Authority(grant), cfg.ID, "environment_record_failed")
-		hold.release()
-		logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not granted: %v", key, cfg.ID, err)
-		return nil, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
-	}
 
 	authority := st.AccountExecution().Authority(grant)
+	at.SetAccountKey(key)
+	keeperDones = tm.stopAccountKeepers(key)
 	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
 		bearer.SetExecutionAuthority(authority)
 	}
@@ -354,10 +391,19 @@ func (tm *TraderManager) grantUnderLock(st *store.Store, cfg *store.Trader, key 
 }
 
 // RevokeAuthority ends one exact grant when its run returns, so a late exit
-// never revokes a newer instance of the same trader. The kernel lock is
-// released only when this grant is the account's last holder in this process:
-// a stale revoke must leave the newer grant's lock alone.
+// never revokes a newer instance of the same trader. It serializes with
+// AcquireExecution, StartHandover and restoreOne on execMu so a concurrent
+// start can never lose its kernel flock to an exiting older holder.
 func (tm *TraderManager) RevokeAuthority(authority *store.ExecutionAuthority, traderID, reason string) error {
+	if authority == nil {
+		return nil
+	}
+	tm.execMu.Lock()
+	defer tm.execMu.Unlock()
+	return tm.revokeAuthorityLocked(authority, traderID, reason)
+}
+
+func (tm *TraderManager) revokeAuthorityLocked(authority *store.ExecutionAuthority, traderID, reason string) error {
 	if authority == nil {
 		return nil
 	}
@@ -463,16 +509,43 @@ func (h *accountHold) checkEnvironmentOwner() error {
 	return nil
 }
 
+// beforeRecordOwner is a test seam run immediately before writing the
+// environment ownership record so rollback paths can be exercised reliably.
+var beforeRecordOwner func(accountKey string) error
+
 // recordOwner persists the environment assignment before the holder may write.
 func (h *accountHold) recordOwner(userID, traderID string, epoch int64) error {
 	if h.domain == nil {
 		return nil
+	}
+	if beforeRecordOwner != nil {
+		if err := beforeRecordOwner(h.key); err != nil {
+			return err
+		}
 	}
 	return h.domain.RecordOwner(accountlock.Owner{
 		AccountKey: h.key, DeploymentID: h.domain.DeploymentID,
 		HolderUserID: userID, HolderTraderID: traderID, Epoch: epoch,
 		State: accountlock.OwnerAssigned, GrantedAt: time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+func (h *accountHold) readOwner() (*accountlock.Owner, error) {
+	if h == nil || h.domain == nil {
+		return nil, nil
+	}
+	return h.domain.Owner(h.key)
+}
+
+func (h *accountHold) restoreOwner(prev *accountlock.Owner) {
+	if h == nil || h.domain == nil {
+		return
+	}
+	if prev == nil {
+		_ = os.Remove(filepath.Join(h.domain.Dir, accountlock.OwnersDir, h.key+".json"))
+		return
+	}
+	_ = h.domain.RecordOwner(*prev)
 }
 
 // release drops this process's hold. A shared hold that another live trader in
@@ -550,6 +623,9 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		lockKey = unverifiedAccountKey(ex.ID)
 	}
 
+	var keeperDones []chan struct{}
+	defer func() { waitKeeperDones(keeperDones) }()
+
 	tm.execMu.Lock()
 	defer tm.execMu.Unlock()
 
@@ -593,9 +669,6 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		var execErr *ExecutionError
 		if errors.As(err, &execErr) {
 			reason = execErr.Code
-			if execErr.Code == ExecutionIdentityUnsupported {
-				markTraderStoppedIfRunning(st, cfg, store.TraderStopReasonAccountIdentityUnsupported)
-			}
 		}
 		if reason == ExecutionIdentityUnsupported {
 			markTraderStoppedIfRunning(st, cfg, store.TraderStopReasonAccountIdentityUnsupported)
@@ -938,26 +1011,63 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 			"account busy: held by trader "+current.TraderID)
 		return &ExecutionError{Code: ExecutionBusy, Err: fmt.Errorf("held by trader %s", current.TraderID)}
 	}
-	grant, err := tm.grantUnderLock(st, finalRow, key, openPositions)
+	takeover, err := tm.takeoverUnderLock(st, finalRow, key)
+	if err != nil {
+		return err
+	}
+	prevOwner, _ := hold.readOwner()
+	ownerWritten := false
+	var (
+		grant    *store.AccountExecution
+		busy     *store.AccountBusyError
+		restored *store.Trader
+	)
+	err = st.GormDB().Transaction(func(tx *gorm.DB) error {
+		var grantErr error
+		grant, _, busy, grantErr = store.NewAccountExecutionStore(tx).GrantTx(tx, key, finalRow.UserID, finalRow.ID,
+			takeover, time.Now().UTC(), openPositions)
+		if grantErr != nil {
+			return grantErr
+		}
+		if busy != nil {
+			return busy
+		}
+		if err := store.NewTraderStore(tx).MarkStarted(finalRow.UserID, finalRow.ID); err != nil {
+			return err
+		}
+		restored, err = store.NewTraderStore(tx).GetByID(finalRow.ID)
+		if err != nil {
+			return err
+		}
+		if err := hold.recordOwner(finalRow.UserID, finalRow.ID, grant.Epoch); err != nil {
+			logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not restored: %v", key, finalRow.ID, err)
+			return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+		}
+		ownerWritten = true
+		return nil
+	})
+	if err != nil && ownerWritten {
+		hold.restoreOwner(prevOwner)
+	}
+	if busy != nil {
+		_ = st.AccountExecution().Audit(key, finalRow.UserID, finalRow.ID, 0, store.AccountAuditStartRejected, "restore",
+			"account busy: held by trader "+busy.Occupant.TraderID)
+		var occupant *store.AccountOccupant
+		if busy.Occupant.UserID == finalRow.UserID {
+			occupant = &busy.Occupant
+		}
+		return &ExecutionError{Code: ExecutionBusy, Err: busy, Occupant: occupant}
+	}
 	if err != nil {
 		return err
 	}
 	authority := st.AccountExecution().Authority(grant)
-	if err := st.Trader().MarkStarted(finalRow.UserID, finalRow.ID); err != nil {
-		_ = authority.Revoke("restore_persist_failed")
-		return err
-	}
-	if restored, err := st.Trader().GetByID(finalRow.ID); err == nil && restored != nil {
+	if restored != nil {
 		tm.clearConfirmedStopMarks(st, finalRow.UserID, key, restored)
+		at.SetRunBatch(restored.RunID)
 	}
-	if err := hold.recordOwner(finalRow.UserID, finalRow.ID, grant.Epoch); err != nil {
-		_ = authority.Revoke("environment_record_failed")
-		logger.Errorf("⛔ account %s: environment ownership not recorded, trader %s not restored: %v", key, finalRow.ID, err)
-		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
-	}
-	if row, err := st.Trader().GetByID(finalRow.ID); err == nil && row != nil {
-		at.SetRunBatch(row.RunID)
-	}
+	at.SetAccountKey(key)
+	keeperDones = tm.stopAccountKeepers(key)
 	if bearer, ok := adapter.(types.ExecutionAuthorityBearer); ok {
 		bearer.SetExecutionAuthority(authority)
 	}

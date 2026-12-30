@@ -157,7 +157,7 @@ func (tm *TraderManager) StopTrader(st *store.Store, userID, traderID string, re
 
 	if errors.Is(txErr, store.ErrStaleRunBatch) {
 		_ = store.ClearStopPending(accountKey, op.ID)
-		tm.dropFrozenAuthority(traderID, authority)
+		tm.dropFrozenAuthority(traderID, authority, false)
 		return tm.recordStaleStop(st, opID, userID, traderID, accountKey, row.RunID)
 	}
 
@@ -174,8 +174,10 @@ func (tm *TraderManager) StopTrader(st *store.Store, userID, traderID string, re
 	if opErr == nil {
 		_ = st.StopOperation().Update(op)
 	}
-	tm.dropFrozenAuthority(traderID, authority)
-	if at, getErr := tm.GetTrader(traderID); getErr == nil && at != nil && at.RunBatchID() == row.RunID {
+	at, getErr := tm.GetTrader(traderID)
+	running := getErr == nil && isAutoTraderRunning(at)
+	tm.dropFrozenAuthority(traderID, authority, markWritten && !running)
+	if getErr == nil && at != nil && at.RunBatchID() == row.RunID {
 		at.RequestStop()
 	}
 	logger.Errorf("⛔ Stop %s (operation %s) not confirmed: %v", traderID, op.ID, txErr)
@@ -337,17 +339,29 @@ func (tm *TraderManager) releaseStoppedAuthority(traderID string, authority *sto
 	}
 }
 
+func isAutoTraderRunning(at *trader.AutoTrader) bool {
+	if at == nil {
+		return false
+	}
+	running, _ := at.GetStatus()["is_running"].(bool)
+	return running
+}
+
 // dropFrozenAuthority removes a frozen grant from this process's registry
 // without writing the database, used when the stop transaction did not commit.
-func (tm *TraderManager) dropFrozenAuthority(traderID string, authority *store.ExecutionAuthority) {
+// The kernel flock stays held whenever markWritten is false or the loop has
+// not stopped; run exit releases it under execMu via RevokeAuthority.
+func (tm *TraderManager) dropFrozenAuthority(traderID string, authority *store.ExecutionAuthority, releaseFlock bool) {
 	if authority == nil {
 		return
 	}
+	tm.execMu.Lock()
+	defer tm.execMu.Unlock()
 	tm.mu.Lock()
 	if tm.authorities[traderID] == authority {
 		delete(tm.authorities, traderID)
 	}
-	if !tm.accountHeld(authority.AccountKey()) {
+	if releaseFlock && !tm.accountHeld(authority.AccountKey()) {
 		releaseAccountLock(authority.AccountKey())
 	}
 	tm.mu.Unlock()
@@ -416,10 +430,51 @@ func (tm *TraderManager) StartStopKeeperFor(at *trader.AutoTrader, st *store.Sto
 		tm.mu.Unlock()
 		return
 	}
-	tm.keepers[traderID] = stopKeeper{at: at, stop: stop, done: done}
+	tm.keepers[traderID] = stopKeeper{at: at, accountKey: strings.TrimSpace(ex.AccountKey), stop: stop, done: done}
 	tm.mu.Unlock()
 	at.StartStopKeeperWithDone(adapter, stop, done)
 	logger.Infof("🛡️ [%s] Protection keeper started for the stopped trader", at.GetName())
+}
+
+// stopAccountKeepers stops every post-stop protection keeper bound to
+// accountKey and returns their done channels so callers can wait outside locks.
+func (tm *TraderManager) stopAccountKeepers(accountKey string) []chan struct{} {
+	accountKey = strings.TrimSpace(accountKey)
+	if accountKey == "" {
+		return nil
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	var dones []chan struct{}
+	for id, keeper := range tm.keepers {
+		keeperKey := strings.TrimSpace(keeper.accountKey)
+		if keeperKey == "" && keeper.at != nil {
+			keeperKey = strings.TrimSpace(keeper.at.AccountKey())
+		}
+		if keeperKey != accountKey {
+			continue
+		}
+		delete(tm.keepers, id)
+		close(keeper.stop)
+		dones = append(dones, keeper.done)
+	}
+	return dones
+}
+
+func waitKeeperDones(doneChs []chan struct{}) {
+	if len(doneChs) == 0 {
+		return
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for _, done := range doneChs {
+		select {
+		case <-done:
+		case <-deadline.C:
+			logger.Warnf("⚠️ Post-stop keeper did not finish before rotation timeout")
+			return
+		}
+	}
 }
 
 // stopKeeperLocked closes the keeper's stop channel and returns its done

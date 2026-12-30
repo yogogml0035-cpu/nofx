@@ -94,6 +94,9 @@ func (s *TraderStore) StopTx(userID, traderID string, expectedRunID int64, reaso
 			}
 			if revoke.RowsAffected > 0 {
 				outcome.AuthorityRevoked = true
+				if _, err := NewExecutionIntentStore(tx).invalidatePrepared(grant.AccountKey, "", "", "authority_revoked: "+reason); err != nil {
+					return err
+				}
 				if err := NewAccountExecutionStore(tx).Audit(grant.AccountKey, "", traderID, grant.Epoch, AccountAuditRevoked, "", reason); err != nil {
 					return err
 				}

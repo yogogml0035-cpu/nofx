@@ -1158,8 +1158,9 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 	}
 
 	// The account's execution right is proven and taken before anything is
-	// persisted or started: a busy or unprovable account leaves the trader stopped.
-	authority, err := s.traderManager.AcquireExecution(c.Request.Context(), s.store, fullCfg.Trader, trader)
+	// persisted or started: a busy, unprovable or position-holding account
+	// leaves the trader stopped.
+	authority, err := s.traderManager.AcquireExecutionIfFlat(c.Request.Context(), s.store, fullCfg.Trader, trader)
 	if err != nil {
 		s.writeExecutionError(c, traderName, err)
 		return
@@ -1179,7 +1180,7 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 	if row, err := s.store.Trader().GetByID(traderID); err == nil && row != nil {
 		trader.SetRunBatch(row.RunID)
 	}
-	go s.runStartedTrader(userID, traderID, trader, authority)
+	s.startTrackedTrader(userID, traderID, trader, authority)
 
 	logger.Infof("✓ Trader %s started", trader.GetName())
 	response := gin.H{"message": "Trader started"}
@@ -1193,6 +1194,40 @@ func (s *Server) handleStartTrader(c *gin.Context) {
 	})
 	addTraderRuntimeState(response, started)
 	c.JSON(http.StatusOK, response)
+}
+
+var startedTradersRegistry = struct {
+	sync.Mutex
+	groups map[*Server]*sync.WaitGroup
+}{groups: make(map[*Server]*sync.WaitGroup)}
+
+func (s *Server) startTrackedTrader(userID, traderID string, tr *trader.AutoTrader, authority *store.ExecutionAuthority) {
+	startedTradersRegistry.Lock()
+	wg := startedTradersRegistry.groups[s]
+	if wg == nil {
+		wg = &sync.WaitGroup{}
+		startedTradersRegistry.groups[s] = wg
+	}
+	wg.Add(1)
+	startedTradersRegistry.Unlock()
+	go func() {
+		defer wg.Done()
+		s.runStartedTrader(userID, traderID, tr, authority)
+	}()
+}
+
+func waitStartedTraders(s *Server) {
+	startedTradersRegistry.Lock()
+	wg := startedTradersRegistry.groups[s]
+	startedTradersRegistry.Unlock()
+	if wg != nil {
+		wg.Wait()
+		startedTradersRegistry.Lock()
+		if startedTradersRegistry.groups[s] == wg {
+			delete(startedTradersRegistry.groups, s)
+		}
+		startedTradersRegistry.Unlock()
+	}
 }
 
 // runStartedTrader executes a started trader and persists a stopped state if
@@ -1393,17 +1428,21 @@ func getStartContext(contextID string) (*startContextSnapshot, bool) {
 	return snapshot, ok
 }
 
-func getStartConfirmResult(requestID string) (startConfirmResult, bool) {
+func startConfirmResultKey(userID, traderID, requestID string) string {
+	return userID + ":" + traderID + ":" + requestID
+}
+
+func getStartConfirmResult(userID, traderID, requestID string) (startConfirmResult, bool) {
 	startContextCache.Lock()
 	defer startContextCache.Unlock()
-	result, ok := startContextCache.results[requestID]
+	result, ok := startContextCache.results[startConfirmResultKey(userID, traderID, requestID)]
 	return result, ok
 }
 
-func putStartConfirmResult(requestID string, result startConfirmResult) {
+func putStartConfirmResult(userID, traderID, requestID string, result startConfirmResult) {
 	startContextCache.Lock()
 	defer startContextCache.Unlock()
-	startContextCache.results[requestID] = result
+	startContextCache.results[startConfirmResultKey(userID, traderID, requestID)] = result
 }
 
 // resetStartContextCache clears the in-memory start snapshots. Tests use it to
@@ -1831,7 +1870,7 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 			"trader.start.handover_context_required", nil)
 		return
 	}
-	if result, ok := getStartConfirmResult(req.RequestID); ok {
+	if result, ok := getStartConfirmResult(userID, traderID, req.RequestID); ok {
 		c.JSON(result.Status, result.Body)
 		return
 	}
@@ -1840,18 +1879,18 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 		s.writeStateChanged(c, "expired", req.ContextID, "The start context is no longer available; fetch it again")
 		return
 	}
+	if snapshot.UserID != userID || snapshot.TraderID != traderID {
+		s.writeStateChanged(c, "scope_changed", snapshot.ContextID, "The start context belongs to another trader")
+		return
+	}
 	if time.Since(snapshot.CreatedAt) > startContextTTL {
 		s.writeStateChanged(c, "expired", snapshot.ContextID, "The start context expired; fetch it again")
 		return
 	}
 	if req.Cancel {
 		body := gin.H{"cancelled": true, "context_id": snapshot.ContextID, "request_id": req.RequestID}
-		putStartConfirmResult(req.RequestID, startConfirmResult{Status: http.StatusOK, Body: body, At: time.Now()})
+		putStartConfirmResult(userID, traderID, req.RequestID, startConfirmResult{Status: http.StatusOK, Body: body, At: time.Now()})
 		c.JSON(http.StatusOK, body)
-		return
-	}
-	if snapshot.UserID != userID || snapshot.TraderID != traderID {
-		s.writeStateChanged(c, "scope_changed", snapshot.ContextID, "The start context belongs to another trader")
 		return
 	}
 
@@ -1886,7 +1925,7 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 		return
 	}
 
-	trader, loadErr := s.traderManager.AdoptUserTraderFromStore(s.store, userID, traderID)
+	trader, loadErr := s.traderManager.PrepareAdoptedTrader(s.store, userID, traderID)
 	if loadErr != nil {
 		SafeErrorWithDetails(c, http.StatusInternalServerError, describeTraderStartError(traderName, loadErr),
 			"trader.start.load_failed", traderSetupReasonParams(loadErr, "", "trader_name", traderName), loadErr)
@@ -1899,6 +1938,20 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 	}
 
 	readIndex := indexHandoverReads(reads)
+	// Re-fetch any stale/missing takeover mark once before opening the handover
+	// transaction, so network I/O never runs inside the database transaction.
+	resolvedMarks := make(map[string]resolvedHandoverMark, len(snapshot.Positions))
+	for _, position := range snapshot.Positions {
+		if choices[position.LifecycleID] != handoverTakeOver {
+			continue
+		}
+		key := store.PositionLifecycleKey(position.Contract, position.Side)
+		read := readIndex[key]
+		markPrice, markTime, qty, checkedAt, ok := resolveHandoverMark(adapter, position, read.MarkPrice, read.MarkTime, read.Quantity, time.Now().UTC().UnixMilli())
+		resolvedMarks[position.LifecycleID] = resolvedHandoverMark{
+			MarkPrice: markPrice, MarkTime: markTime, Quantity: qty, CheckedAt: checkedAt, OK: ok,
+		}
+	}
 	outcome := &startConfirmOutcome{}
 	var runID int64
 	apply := func(tx *gorm.DB, accountKey string, openPositions int) error {
@@ -1936,16 +1989,19 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 			}
 			switch choices[position.LifecycleID] {
 			case handoverTakeOver:
-				// Checked against the commit time: the reads before the
-				// transaction may have taken longer than the mark bound.
-				if !handoverMarkUsable(read.MarkPrice, read.MarkTime, time.Now().UTC().UnixMilli()) {
+				mark := resolvedMarks[position.LifecycleID]
+				commitNow := time.Now().UTC().UnixMilli()
+				if !mark.OK || !handoverMarkUsable(mark.MarkPrice, mark.MarkTime, commitNow) {
+					if err := recordMissingHandoverPeriodTx(tx, pm, lifecycle, mark.Quantity, commitNow); err != nil {
+						return err
+					}
 					outcome.Unattributed = append(outcome.Unattributed, lifecycle.ID)
 					continue
 				}
 				if err := pm.OpenPeriodTx(tx, &store.PositionManagementPeriod{
 					LifecycleID: lifecycle.ID, AccountKey: accountKey, TraderID: traderID, UserID: userID,
 					StartedAt: nowMs, Origin: store.PeriodStartTakeover, Authorization: "manage",
-					MarkPrice: read.MarkPrice, MarkTime: read.MarkTime, MarkQuantity: read.Quantity,
+					MarkPrice: mark.MarkPrice, MarkTime: mark.MarkTime, MarkQuantity: mark.Quantity,
 					MarkSource: "exchange_positions",
 				}); err != nil {
 					return err
@@ -2001,6 +2057,17 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 		s.writeExecutionError(c, traderName, err)
 		return
 	}
+	prevTrader, keeperDones := s.traderManager.InstallAdoptedTrader(traderID, trader)
+	if prevTrader != nil && prevTrader != trader {
+		prevTrader.Stop()
+	}
+	for _, done := range keeperDones {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			logger.Warnf("⚠️ Post-stop keeper for %s did not finish before handover start", traderID)
+		}
+	}
 	trader.SetRunBatch(runID)
 	if row, err := s.store.Exchange().GetByID(userID, fullCfg.Trader.ExchangeID); err == nil && row != nil {
 		trader.SetAccountKey(row.AccountKey)
@@ -2017,7 +2084,7 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 			s.applyPendingClose(pm, adapter, position, readIndex, nowMs, outcome)
 		}
 	}
-	go s.runStartedTrader(userID, traderID, trader, authority)
+	s.startTrackedTrader(userID, traderID, trader, authority)
 
 	started := s.persistedTraderState(traderID, &store.Trader{
 		DesiredState:  store.TraderDesiredRunning,
@@ -2031,7 +2098,7 @@ func (s *Server) handleStartConfirmation(c *gin.Context, userID, traderID, trade
 		"handover": outcome,
 	}
 	addTraderRuntimeState(response, started)
-	putStartConfirmResult(req.RequestID, startConfirmResult{Status: http.StatusOK, Body: response, At: time.Now()})
+	putStartConfirmResult(userID, traderID, req.RequestID, startConfirmResult{Status: http.StatusOK, Body: response, At: time.Now()})
 	c.JSON(http.StatusOK, response)
 }
 
@@ -2173,11 +2240,73 @@ func resolveHandoverChoices(snapshot *startContextSnapshot, decisions []startCon
 	return choices, stops, nil
 }
 
+type resolvedHandoverMark struct {
+	MarkPrice float64
+	MarkTime  int64
+	Quantity  float64
+	CheckedAt int64
+	OK        bool
+}
+
+// resolveHandoverMark re-fetches the mark once when the initial read is stale
+// or missing, keeping the confirmed 30-second bound.
+func resolveHandoverMark(adapter trader.Trader, position startContextPosition, markPrice float64, markTime int64, quantity float64, nowMs int64) (float64, int64, float64, int64, bool) {
+	if handoverMarkUsable(markPrice, markTime, nowMs) {
+		return markPrice, markTime, quantity, nowMs, true
+	}
+	retryMs := time.Now().UTC().UnixMilli()
+	freshPrice, freshTime, freshQty, err := readHandoverMark(adapter, position, retryMs)
+	if err == nil && handoverMarkUsable(freshPrice, freshTime, retryMs) {
+		return freshPrice, freshTime, freshQty, retryMs, true
+	}
+	if freshQty <= 0 {
+		freshQty = quantity
+	}
+	return 0, 0, freshQty, retryMs, false
+}
+
+// recordMissingHandoverPeriodTx closes any predecessor's open management
+// period and opens an unattributed missing-mark boundary period so subsequent
+// PnL is never credited to the predecessor.
+func recordMissingHandoverPeriodTx(tx *gorm.DB, pm *store.PositionManagementStore, lifecycle *store.PositionLifecycle, quantity float64, nowMs int64) error {
+	var open store.PositionManagementPeriod
+	err := tx.Where("lifecycle_id = ? AND ended_at = 0", lifecycle.ID).Order("started_at DESC").First(&open).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	periodStart := nowMs
+	if periodStart <= lifecycle.StartAt {
+		periodStart = lifecycle.StartAt + 1
+	}
+	if periodStart <= open.StartedAt {
+		periodStart = open.StartedAt + 1
+	}
+	if err := pm.CloseOpenPeriodTx(tx, lifecycle.ID, "", periodStart, store.PeriodEndRotated); err != nil {
+		return err
+	}
+	if err := pm.OpenPeriodTx(tx, &store.PositionManagementPeriod{
+		LifecycleID: lifecycle.ID, AccountKey: lifecycle.AccountKey,
+		TraderID: "", UserID: "", StartedAt: periodStart,
+		Origin: store.PeriodStartTakeover, Authorization: "unattributed",
+		MarkPrice: 0, MarkTime: 0, MarkQuantity: quantity,
+		MarkSource: "missing_handover_mark",
+	}); err != nil {
+		return err
+	}
+	return tx.Model(&store.PositionLifecycle{}).Where("id = ?", lifecycle.ID).Updates(map[string]interface{}{
+		"manager_trader_id": "", "can_manage": false, "pending_choice": "", "updated_at": periodStart,
+	}).Error
+}
+
 // handoverMarkUsable reports whether a mark may anchor a handover: it must
-// exist and be no older than the confirmed staleness bound. A missing or stale
-// mark leaves the position unattributed; a segment is never fabricated.
+// exist, not be in the future, and be no older than the confirmed staleness
+// bound. A missing or stale mark leaves the position unattributed; a segment
+// is never fabricated.
 func handoverMarkUsable(markPrice float64, markTime, nowMs int64) bool {
-	return markPrice > 0 && markTime > 0 && nowMs-markTime <= handoverMarkMaxStalenessMs
+	return markPrice > 0 && markTime > 0 && markTime <= nowMs && nowMs-markTime <= handoverMarkMaxStalenessMs
 }
 
 func findContextPosition(snapshot *startContextSnapshot, lifecycleID string) (startContextPosition, bool) {
@@ -2248,7 +2377,25 @@ func (s *Server) applyPendingProtection(pm *store.PositionManagementStore, fullC
 	// that is missing or stale leaves the position unattributed, never at 0.
 	handoverMs := time.Now().UTC().UnixMilli()
 	markPrice, markTime, quantity, err := readHandoverMark(adapter, position, handoverMs)
-	if err != nil || !handoverMarkUsable(markPrice, markTime, handoverMs) {
+	markOK := err == nil && handoverMarkUsable(markPrice, markTime, handoverMs)
+	if !markOK {
+		retryMs := time.Now().UTC().UnixMilli()
+		var retryErr error
+		markPrice, markTime, quantity, retryErr = readHandoverMark(adapter, position, retryMs)
+		handoverMs = retryMs
+		if retryErr == nil && handoverMarkUsable(markPrice, markTime, retryMs) {
+			markOK = true
+		} else if retryErr != nil {
+			err = retryErr
+		}
+	}
+	if !markOK {
+		if txErr := s.store.GormDB().Transaction(func(tx *gorm.DB) error {
+			return recordMissingHandoverPeriodTx(tx, store.NewPositionManagementStore(tx), lifecycle, quantity, handoverMs)
+		}); txErr != nil {
+			outcome.Protections = append(outcome.Protections, position.LifecycleID+": "+txErr.Error())
+			return
+		}
 		outcome.Unattributed = append(outcome.Unattributed, lifecycle.ID)
 		reason := "no mark younger than 30 seconds"
 		if err != nil {

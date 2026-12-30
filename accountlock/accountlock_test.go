@@ -118,3 +118,21 @@ func TestAcquireIsSafeForConcurrentCallers(t *testing.T) {
 		assert.Same(t, locks[0], lock)
 	}
 }
+
+func TestLockReleaseConcurrentSafety(t *testing.T) {
+	dir := t.TempDir()
+	lock, err := Acquire(dir, "account-release-race")
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = lock.Release()
+		}()
+	}
+	wg.Wait()
+	reacquired, err := Acquire(dir, "account-release-race")
+	require.NoError(t, err)
+	require.NoError(t, reacquired.Release())
+}

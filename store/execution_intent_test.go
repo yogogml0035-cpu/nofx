@@ -293,3 +293,31 @@ func TestProtectionReplacementStageCannotRegress(t *testing.T) {
 	err = replacements.UpdateProtectionReplacementStage("pr-regress", ProtectionStagePlanned, ProtectionReplacementUpdate{})
 	require.ErrorIs(t, err, ErrProtectionStageRegression)
 }
+
+func TestListUnfinishedExcludesTerminalFailedReplacements(t *testing.T) {
+	st, _ := openTestIntentStore(t)
+	replacements := st.ProtectionReplacement()
+	for _, item := range []struct {
+		id    string
+		stage string
+	}{
+		{"pr-planned", ProtectionStagePlanned},
+		{"pr-cancelled", ProtectionStageOldCancelled},
+		{"pr-new", ProtectionStageNewPlaced},
+		{"pr-confirmed", ProtectionStageConfirmed},
+		{"pr-failed", ProtectionStageFailed},
+	} {
+		_, err := replacements.CreateOrGetProtectionReplacement(&ProtectionReplacement{
+			ID: item.id, IntentID: "intent-" + item.id, AccountKey: "acct-h3",
+			Symbol: "BTCUSDT", Side: "LONG", Kind: "stop_loss", Stage: item.stage,
+		})
+		require.NoError(t, err)
+	}
+	unfinished, err := replacements.ListUnfinishedProtectionReplacements("acct-h3")
+	require.NoError(t, err)
+	ids := make([]string, 0, len(unfinished))
+	for _, row := range unfinished {
+		ids = append(ids, row.ID)
+	}
+	assert.ElementsMatch(t, []string{"pr-planned", "pr-cancelled", "pr-new"}, ids)
+}

@@ -135,6 +135,39 @@ func (at *AutoTrader) checkPositionDrawdown() {
 //     高风险动作，归属不了就不处理，宁可漏处理也不误平不可归属的仓位。
 func (at *AutoTrader) isOwnPosition(symbol, side string) bool {
 	normalized := market.Normalize(symbol)
+	nowMs := time.Now().UTC().UnixMilli()
+	if at.store != nil {
+		// Check lifecycle restriction and explicit manager ownership before
+		// grid mode, in-memory selfOpened cache, or trader_positions fallback.
+		if key := at.AccountKey(); key != "" {
+			openLC, err := at.store.PositionManagement().OpenLifecycleByKey(key, normalized, side)
+			if err != nil {
+				logger.Warnf("⚠️ Drawdown monitoring: lifecycle ownership check failed for %s %s: %v", symbol, side, err)
+				return false
+			}
+			if openLC != nil {
+				if openLC.RestrictionActive(nowMs) {
+					return false
+				}
+				if openLC.ManagerTraderID != "" {
+					return openLC.ManagerTraderID == at.id
+				}
+				if managed, mErr := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side); mErr == nil && managed != nil {
+					return !managed.RestrictionActive(nowMs)
+				}
+				if at.IsGridStrategy() &&
+					normalized == market.Normalize(at.config.StrategyConfig.GridConfig.Symbol) {
+					return true
+				}
+				return at.isSelfOpened(symbol, side)
+			}
+		}
+		// 带仓启动或运行中接手（AC-04/AC-05/AC-11）：本交易员持有该生命周期的开放管理期间
+		// 即为可管理；仅人工和限时禁动期间不算自己的仓位，但已授权的必要保护不受影响。
+		if lifecycle, err := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side); err == nil && lifecycle != nil {
+			return !lifecycle.RestrictionActive(nowMs)
+		}
+	}
 	if at.IsGridStrategy() &&
 		normalized == market.Normalize(at.config.StrategyConfig.GridConfig.Symbol) {
 		return true
@@ -143,14 +176,6 @@ func (at *AutoTrader) isOwnPosition(symbol, side string) bool {
 		return true
 	}
 	if at.store == nil {
-		return false
-	}
-	// 带仓启动或运行中接手（AC-04/AC-05/AC-11）：本交易员持有该生命周期的开放管理期间
-	// 即为可管理；仅人工和限时禁动期间不算自己的仓位，但已授权的必要保护不受影响。
-	if lifecycle, err := at.store.PositionManagement().ManagedLifecycle(at.id, normalized, side); err == nil && lifecycle != nil {
-		if !lifecycle.RestrictionActive(time.Now().UTC().UnixMilli()) {
-			return true
-		}
 		return false
 	}
 	pos, err := at.store.Position().GetOpenPositionBySymbol(at.id, normalized, strings.ToUpper(side))

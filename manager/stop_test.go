@@ -1,17 +1,22 @@
 package manager
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	"nofx/accountlock"
 	"nofx/store"
 	"nofx/trader"
 	gateadapter "nofx/trader/gate"
@@ -605,4 +610,174 @@ func TestStopTraderGridInvokesCancelGridForStop(t *testing.T) {
 	// Stopped decision instance remains permanently revoked.
 	err = gatedAdapter.(interface{ CancelProtectiveOrder(string) error }).CancelProtectiveOrder("123")
 	assert.ErrorIs(t, err, store.ErrExecutionStale)
+}
+
+func probeFlockHeld(t *testing.T, lockDir, accountKey string) bool {
+	t.Helper()
+	path := filepath.Join(lockDir, accountKey+".lock")
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+func TestDropFrozenAuthorityKeepsFlockWhenMarkNotWrittenOrRunning(t *testing.T) {
+	env := newAuthorityEnv(t)
+	tm := NewTraderManager()
+	t.Cleanup(tm.StopAll)
+	row, auth := restoredRunner(t, env, tm, "trader-h4-drop", 58000981)
+	key := env.key("58000981")
+	lockDir := os.Getenv("NOFX_EXECUTION_LOCK_DIR")
+	require.True(t, probeFlockHeld(t, lockDir, key))
+
+	// Force StopTx to fail and stop-pending mark write to fail (markWritten=false).
+	require.NoError(t, env.st.GormDB().Exec(`CREATE TRIGGER stop_h4_fail BEFORE UPDATE ON stop_operations
+		BEGIN SELECT RAISE(ABORT, 'injected stop failure'); END`).Error)
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "stop-pending"), []byte("blocked"), 0o600))
+
+	op, err := tm.StopTrader(env.st, authorityUser, "trader-h4-drop", StopRequest{
+		OperationID: "op-h4-drop", ExpectedRunID: row.RunID,
+	})
+	require.ErrorIs(t, err, ErrStopDBUnconfirmed)
+	require.False(t, op.MarkWritten)
+	assert.True(t, probeFlockHeld(t, lockDir, key), "flock must stay held while markWritten=false or trader is still running")
+
+	require.NoError(t, tm.RevokeAuthority(auth, "trader-h4-drop", "run_exited"))
+	assert.False(t, probeFlockHeld(t, lockDir, key), "flock releases once RevokeAuthority runs")
+}
+
+func TestAcquireAndStartHandoverSetAccountKeyStopKeeperAndRollbackOnRecordOwnerFail(t *testing.T) {
+	t.Run("AcquireExecution sets AccountKey and stops prior keeper", func(t *testing.T) {
+		env := newAuthorityEnv(t)
+		ex := env.addExchange("key-b1-acq", 58000982, "gate")
+		key := env.key("58000982")
+		require.NoError(t, env.st.Exchange().SetAccountKey(authorityUser, ex.ID, key, time.Now()))
+		env.addTrader("trader-old", ex.ID, false)
+		env.addTrader("trader-new", ex.ID, false)
+		tm := NewTraderManager()
+		t.Cleanup(tm.StopAll)
+		tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) {
+			return &gridStopCancelStub{}, nil
+		})
+		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
+		tm.StartStopKeeper(env.st, authorityUser, "trader-old")
+		tm.mu.RLock()
+		_, keeperBefore := tm.keepers["trader-old"]
+		tm.mu.RUnlock()
+		require.True(t, keeperBefore)
+
+		cfgNew, err := env.st.Trader().GetByID("trader-new")
+		require.NoError(t, err)
+		atNew, err := tm.GetTrader("trader-new")
+		require.NoError(t, err)
+		auth, err := tm.AcquireExecution(context.Background(), env.st, cfgNew, atNew)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tm.RevokeAuthority(auth, "trader-new", "test_done") })
+
+		assert.Equal(t, key, atNew.AccountKey(), "AcquireExecution must set AutoTrader.accountKey")
+		tm.mu.RLock()
+		_, keeperAfter := tm.keepers["trader-old"]
+		tm.mu.RUnlock()
+		assert.False(t, keeperAfter, "AcquireExecution must stop prior trader's keeper for the same accountKey")
+	})
+
+	t.Run("StartHandover sets AccountKey, stops prior keeper, and rolls back on recordOwner failure", func(t *testing.T) {
+		env := newAuthorityEnv(t)
+		volDir := t.TempDir()
+		require.NoError(t, accountlock.InitVolume(volDir, "vol-h7-ho", "main"))
+		t.Setenv("NOFX_EXECUTION_VOLUME", volDir)
+		t.Setenv("NOFX_DEPLOYMENT_ID", "main")
+		ex := env.addExchange("key-h7-ho", 58000983, "gate")
+		key := env.key("58000983")
+		require.NoError(t, env.st.Exchange().SetAccountKey(authorityUser, ex.ID, key, time.Now()))
+		env.addTrader("trader-ho-old", ex.ID, false)
+		env.addTrader("trader-ho-new", ex.ID, false)
+		tm := NewTraderManager()
+		t.Cleanup(tm.StopAll)
+		tm.SetAdapterFactory(func(*store.Exchange, string) (trader.Trader, error) {
+			return &gridStopCancelStub{}, nil
+		})
+		require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
+		tm.StartStopKeeper(env.st, authorityUser, "trader-ho-old")
+
+		cfgNew, err := env.st.Trader().GetByID("trader-ho-new")
+		require.NoError(t, err)
+		atNew, err := tm.PrepareAdoptedTrader(env.st, authorityUser, "trader-ho-new")
+		require.NoError(t, err)
+		require.NotNil(t, atNew)
+
+		// First fail recordOwner inside the commit transaction.
+		prevHook := beforeRecordOwner
+		beforeRecordOwner = func(string) error { return errors.New("injected recordOwner failure") }
+		t.Cleanup(func() { beforeRecordOwner = prevHook })
+
+		_, err = tm.StartHandover(context.Background(), env.st, cfgNew, atNew, func(tx *gorm.DB, accountKey string, _ int) error {
+			return store.NewTraderStore(tx).MarkStartedAdopted(authorityUser, cfgNew.ID, atNew.AdoptedStrategy())
+		})
+		require.Error(t, err)
+		row, err := env.st.Trader().GetByID("trader-ho-new")
+		require.NoError(t, err)
+		assert.Equal(t, store.TraderDesiredStopped, row.DesiredState, "StartHandover must roll back desired_state when recordOwner fails")
+		grant, err := env.st.AccountExecution().Get(key)
+		require.NoError(t, err)
+		assert.Nil(t, grant, "StartHandover must roll back grant when recordOwner fails")
+
+		// Restore recordOwner and verify success sets AccountKey and stops prior keeper.
+		beforeRecordOwner = prevHook
+		auth, err := tm.StartHandover(context.Background(), env.st, cfgNew, atNew, func(tx *gorm.DB, accountKey string, _ int) error {
+			return store.NewTraderStore(tx).MarkStartedAdopted(authorityUser, cfgNew.ID, atNew.AdoptedStrategy())
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tm.RevokeAuthority(auth, "trader-ho-new", "test_done") })
+		assert.Equal(t, key, atNew.AccountKey(), "StartHandover must set AutoTrader.accountKey")
+		tm.mu.RLock()
+		_, keeperAfter := tm.keepers["trader-ho-old"]
+		tm.mu.RUnlock()
+		assert.False(t, keeperAfter, "StartHandover must stop prior trader's keeper for the same accountKey")
+	})
+}
+
+func TestRevokeAuthoritySerializedWithAcquireExecution(t *testing.T) {
+	env := newAuthorityEnv(t)
+	ex := env.addExchange("key-h4-race", 58000984, "gate")
+	key := env.key("58000984")
+	lockDir := os.Getenv("NOFX_EXECUTION_LOCK_DIR")
+	env.addTrader("trader-r1", ex.ID, false)
+	env.addTrader("trader-r2", ex.ID, false)
+	tm := NewTraderManager()
+	t.Cleanup(tm.StopAll)
+	require.NoError(t, tm.LoadUserTradersFromStore(env.st, authorityUser))
+	cfg1, _ := env.st.Trader().GetByID("trader-r1")
+	cfg2, _ := env.st.Trader().GetByID("trader-r2")
+	at1, _ := tm.GetTrader("trader-r1")
+	at2, _ := tm.GetTrader("trader-r2")
+
+	for i := 0; i < 20; i++ {
+		auth1, err := tm.AcquireExecution(context.Background(), env.st, cfg1, at1)
+		require.NoError(t, err)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var auth2 *store.ExecutionAuthority
+		var err2 error
+		go func() {
+			defer wg.Done()
+			_ = tm.RevokeAuthority(auth1, "trader-r1", "exit")
+		}()
+		go func() {
+			defer wg.Done()
+			auth2, err2 = tm.AcquireExecution(context.Background(), env.st, cfg2, at2)
+		}()
+		wg.Wait()
+		if err2 == nil {
+			assert.True(t, probeFlockHeld(t, lockDir, key), "winning trader must still hold kernel flock (iter %d)", i)
+			require.NoError(t, tm.RevokeAuthority(auth2, "trader-r2", "cleanup"))
+		}
+	}
 }

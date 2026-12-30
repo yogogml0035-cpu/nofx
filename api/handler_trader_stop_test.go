@@ -358,19 +358,12 @@ func TestStoppedTraderKeepsReconciliationAndEmergencyClose(t *testing.T) {
 		running, _ := instance.GetStatus()["is_running"].(bool)
 		return !running
 	}, 5*time.Second, 5*time.Millisecond)
+	waitStartedTraders(env.s)
 	countDecisions := func() int {
 		records, _ := env.s.store.Decision().GetLatestRecords("trader-keep", 100)
 		return len(records)
 	}
-	decisionsSettled := -1
-	require.Eventually(t, func() bool {
-		current := countDecisions()
-		if current == decisionsSettled {
-			return true
-		}
-		decisionsSettled = current
-		return false
-	}, 2*time.Second, 100*time.Millisecond, "the in-flight decision cycle settles")
+	decisionsSettled := countDecisions()
 
 	require.Eventually(t, func() bool { return stub.closeCalls() >= 1 }, 5*time.Second, 5*time.Millisecond,
 		"the stopped trader's keeper fires the authorized emergency close on a lost stop")

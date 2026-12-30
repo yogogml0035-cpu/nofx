@@ -71,6 +71,7 @@ func OperationLock(actionID string) LockKey {
 func (k LockKey) String() string { return fmt.Sprintf("%d:%s", k.kind, k.key) }
 
 type lockEntry struct {
+	key  string
 	ch   chan struct{}
 	refs int
 }
@@ -125,16 +126,20 @@ func (c *ExecutionCoordinator) AcquireOrdered(ctx context.Context, keys ...LockK
 		c.mu.Lock()
 		for _, entry := range acquired {
 			entry.refs--
+			if entry.refs == 0 && c.locks[entry.key] == entry {
+				delete(c.locks, entry.key)
+			}
 		}
 		c.mu.Unlock()
 		acquired = nil
 	}
 	for _, key := range ordered {
+		keyStr := key.String()
 		c.mu.Lock()
-		entry := c.locks[key.String()]
+		entry := c.locks[keyStr]
 		if entry == nil {
-			entry = &lockEntry{ch: make(chan struct{}, 1)}
-			c.locks[key.String()] = entry
+			entry = &lockEntry{key: keyStr, ch: make(chan struct{}, 1)}
+			c.locks[keyStr] = entry
 		}
 		entry.refs++
 		c.mu.Unlock()
@@ -144,10 +149,13 @@ func (c *ExecutionCoordinator) AcquireOrdered(ctx context.Context, keys ...LockK
 		case <-waitCtx.Done():
 			c.mu.Lock()
 			entry.refs--
+			if entry.refs == 0 && c.locks[entry.key] == entry {
+				delete(c.locks, entry.key)
+			}
 			c.mu.Unlock()
 			release()
 			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-				return nil, fmt.Errorf("%w: %s", ErrLockTimeout, key.String())
+				return nil, fmt.Errorf("%w: %s", ErrLockTimeout, keyStr)
 			}
 			return nil, waitCtx.Err()
 		}
@@ -288,7 +296,7 @@ func (c *ExecutionCoordinator) Dispatch(ctx context.Context, req IntentDispatchR
 
 	result, sendErr := send(ctx, dispatched)
 	if sendErr != nil {
-		if isUnknownProtectionOutcome(sendErr) {
+		if result.UnknownOutcome || isUnknownProtectionOutcome(sendErr) {
 			_ = req.Store.ExecutionIntent().MarkPendingVerification(dispatched.ID, result.ExchangeOrderID, sendErr.Error())
 			updated, _ := req.Store.ExecutionIntent().Get(dispatched.ID)
 			return IntentDispatchOutcome{Intent: updated, Dispatched: true},
@@ -297,6 +305,12 @@ func (c *ExecutionCoordinator) Dispatch(ctx context.Context, req IntentDispatchR
 		_ = req.Store.ExecutionIntent().MarkFailed(dispatched.ID, sendErr.Error())
 		updated, _ := req.Store.ExecutionIntent().Get(dispatched.ID)
 		return IntentDispatchOutcome{Intent: updated, Dispatched: true}, sendErr
+	}
+	if result.UnknownOutcome {
+		_ = req.Store.ExecutionIntent().MarkPendingVerification(dispatched.ID, result.ExchangeOrderID, "sender reported unknown outcome")
+		updated, _ := req.Store.ExecutionIntent().Get(dispatched.ID)
+		return IntentDispatchOutcome{Intent: updated, Dispatched: true},
+			fmt.Errorf("%w: %s", store.ErrIntentPendingVerification, dispatched.ID)
 	}
 	if !result.Accepted {
 		_ = req.Store.ExecutionIntent().MarkNotSent(dispatched.ID, "sender returned without acceptance")

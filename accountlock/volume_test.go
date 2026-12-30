@@ -91,3 +91,30 @@ func TestReleaseHeldLeavesAnUnknownKeyAlone(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, ReleaseHeld(dir, "never-held"))
 }
+
+func TestCheckOwnerEnforcesHandoffRecipientAndHandoffRequiresUnlocked(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, InitVolume(dir, "vol-a", "main", "peer", "other"))
+	mainDomain, err := Open(dir, "main")
+	require.NoError(t, err)
+	lock, created, err := mainDomain.AcquireExclusive("account-ho")
+	require.NoError(t, err)
+	require.True(t, created)
+	require.NoError(t, mainDomain.RecordOwner(Owner{
+		AccountKey: "account-ho", DeploymentID: "main", State: OwnerAssigned,
+	}))
+
+	// Cannot hand off while kernel flock is still held.
+	require.ErrorIs(t, Handoff(dir, "account-ho", "main", "peer", "h-busy", "still running"), ErrBusy)
+
+	require.NoError(t, lock.Release())
+	require.NoError(t, Handoff(dir, "account-ho", "main", "peer", "h-ok", "stopped"))
+
+	otherDomain, err := Open(dir, "other")
+	require.NoError(t, err)
+	require.ErrorIs(t, otherDomain.CheckOwner("account-ho"), ErrHandoffRequired)
+
+	peerDomain, err := Open(dir, "peer")
+	require.NoError(t, err)
+	require.NoError(t, peerDomain.CheckOwner("account-ho"))
+}

@@ -429,3 +429,31 @@ func TestExecutionDispatcherPendingConflictIsScoped(t *testing.T) {
 	require.ErrorIs(t, err, ErrPendingIntentConflict)
 	assert.Zero(t, conflictSends.Load())
 }
+
+func TestExecutionDispatcherHandlesUnknownOutcomeWithoutErrorAndPrunesLocks(t *testing.T) {
+	st := openDispatcherTestStore(t)
+	coord := NewExecutionCoordinator()
+
+	accountKey := "acct-l1"
+	execRow, err := st.AccountExecution().Grant(accountKey, "user-1", "trader-1", false, time.Now(), 0)
+	require.NoError(t, err)
+
+	req := IntentDispatchRequest{
+		Store: st, AccountKey: accountKey, ActionID: "act-l1-unknown-nil-err",
+		Cause: store.IntentCauseAutoDecision, UserID: "user-1", TraderID: "trader-1",
+		Epoch: execRow.Epoch, Symbol: "BTCUSDT", Side: "LONG", Action: "open_long",
+		AuthorizationMode: store.IntentAuthAutonomous, Quantity: 0.1, RiskBounded: true,
+	}
+	out, err := coord.Dispatch(context.Background(), req, func(context.Context, *store.ExecutionIntent) (DispatchSendResult, error) {
+		return DispatchSendResult{ExchangeOrderID: "ord-unk", UnknownOutcome: true}, nil
+	})
+	require.ErrorIs(t, err, store.ErrIntentPendingVerification)
+	require.NotNil(t, out.Intent)
+	assert.Equal(t, store.IntentStageUnknown, out.Intent.Stage)
+	assert.Equal(t, "ord-unk", out.Intent.ExchangeOrderID)
+
+	coord.mu.Lock()
+	remaining := len(coord.locks)
+	coord.mu.Unlock()
+	assert.Zero(t, remaining, "zero-ref lock entries must be pruned")
+}

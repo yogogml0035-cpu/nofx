@@ -671,11 +671,11 @@ func (s *ProtectionReplacementStore) UpdateProtectionReplacementStage(id, stage 
 	return nil
 }
 
-// ListUnfinishedProtectionReplacements returns the replacements a recovery
-// pass must read back before it touches protection again.
+// ListUnfinishedProtectionReplacements returns the non-terminal replacements
+// a recovery pass must read back before it touches protection again.
 func (s *ProtectionReplacementStore) ListUnfinishedProtectionReplacements(accountKey string) ([]ProtectionReplacement, error) {
 	var rows []ProtectionReplacement
-	err := s.db.Where("account_key = ? AND stage <> ?", strings.TrimSpace(accountKey), ProtectionStageConfirmed).
+	err := s.db.Where("account_key = ? AND stage NOT IN ?", strings.TrimSpace(accountKey), []string{ProtectionStageConfirmed, ProtectionStageFailed}).
 		Order("created_at ASC").Find(&rows).Error
 	return rows, err
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -218,6 +219,21 @@ func (d *Domain) CheckOwner(accountKey string) error {
 	if owner != nil && owner.State == OwnerAssigned && owner.DeploymentID != d.DeploymentID {
 		return fmt.Errorf("%w: assigned to %s", ErrHandoffRequired, owner.DeploymentID)
 	}
+	if owner != nil && owner.State == OwnerReleased {
+		if raw, readErr := os.ReadFile(filepath.Join(d.Dir, OwnersDir, accountKey+".handoff.json")); readErr == nil {
+			var handoff struct {
+				To string `json:"to"`
+			}
+			if err := json.Unmarshal(raw, &handoff); err != nil {
+				return fmt.Errorf("invalid handoff record for %s: %w", accountKey, err)
+			}
+			if to := strings.TrimSpace(handoff.To); to != "" && to != d.DeploymentID {
+				return fmt.Errorf("%w: handed off to %s", ErrHandoffRequired, to)
+			}
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			return readErr
+		}
+	}
 	return nil
 }
 
@@ -274,6 +290,9 @@ func Handoff(dir, accountKey, fromDeployment, toDeployment, handoffID, reason st
 	if owner.State != OwnerAssigned || owner.DeploymentID != fromDeployment {
 		return fmt.Errorf("account %s is %s to %q, not assigned to %q", accountKey, owner.State, owner.DeploymentID, fromDeployment)
 	}
+	if err := ensureLockFree(dir, accountKey); err != nil {
+		return err
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	owner.State = OwnerReleased
 	owner.ReleasedAt = now
@@ -288,6 +307,28 @@ func Handoff(dir, accountKey, fromDeployment, toDeployment, handoffID, reason st
 		"account_key": accountKey, "from": fromDeployment, "to": toDeployment,
 		"handoff_id": handoffID, "released_at": now, "reason": owner.ReleaseReason,
 	}, 0o644)
+}
+
+// ensureLockFree probes the kernel flock so a handoff cannot proceed while
+// the previous writer still holds the account lock.
+func ensureLockFree(dir, accountKey string) error {
+	path := filepath.Join(dir, accountKey+".lock")
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("%w: cannot probe %s: %v", ErrDirUnavailable, path, err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("%w: %s", ErrBusy, path)
+		}
+		return fmt.Errorf("%w: cannot probe lock %s: %v", ErrDirUnavailable, path, err)
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return nil
 }
 
 // ReleaseHeld drops this process's hold on accountKey without changing the

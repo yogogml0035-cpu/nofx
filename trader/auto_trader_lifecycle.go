@@ -161,7 +161,7 @@ func positionMark(pos map[string]interface{}, now int64) (float64, int64) {
 // handoverMarkUsable reports whether a mark read by this cycle may anchor a
 // handover: it must exist and be no older than the confirmed bound.
 func handoverMarkUsable(markPrice float64, markTime, nowMs int64) bool {
-	return markPrice > 0 && markTime > 0 && nowMs-markTime <= handoverMarkMaxStalenessMs
+	return markPrice > 0 && markTime > 0 && markTime <= nowMs && nowMs-markTime <= handoverMarkMaxStalenessMs
 }
 
 // pendingOrdinaryOrder returns the first open order that can still change the

@@ -249,6 +249,9 @@ func grantInTx(tx *gorm.DB, accountKey, userID, traderID string, takeover bool, 
 		if err := tx.Where("account_key = ?", accountKey).First(&granted).Error; err != nil {
 			return granted, nil, nil, err
 		}
+		if _, err := NewExecutionIntentStore(tx).InvalidatePreparedByMode(accountKey, "", IntentAuthAutonomous, "authority_superseded"); err != nil {
+			return granted, nil, nil, err
+		}
 		return granted, nil, nil, nil
 	}
 
@@ -275,6 +278,9 @@ func grantInTx(tx *gorm.DB, accountKey, userID, traderID string, takeover bool, 
 			StateCheckedAt: &checked, OpenPositions: openPositions, GrantedAt: &now, UpdatedAt: now,
 		}
 		if err := tx.Save(&granted).Error; err != nil {
+			return granted, nil, nil, err
+		}
+		if _, err := NewExecutionIntentStore(tx).InvalidatePreparedByMode(accountKey, "", IntentAuthAutonomous, "authority_superseded"); err != nil {
 			return granted, nil, nil, err
 		}
 	}

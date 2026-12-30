@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -269,4 +270,49 @@ func TestRecoveryStateMigrationMergesMultipleLegacyFlagConflictsAndEmptyAccountK
 	conflictsAfter, err := st.Recovery().ListOpenConflictsByUser("user-cf")
 	require.NoError(t, err)
 	assert.Len(t, conflictsAfter, len(conflicts))
+}
+
+func TestUpsertOpenConflictScopedByUserID(t *testing.T) {
+	st := newRecoveryTestStore(t)
+	first, err := st.Recovery().UpsertOpenConflict(&RecoveryConflict{
+		AccountKey: "shared-acct", UserID: "user-a",
+		ConflictKind: RecoveryConflictMultipleDesiredRunning,
+		Reason: "reason-a", CandidateTraderIDs: []string{"tr-a1", "tr-a2"},
+	})
+	require.NoError(t, err)
+	second, err := st.Recovery().UpsertOpenConflict(&RecoveryConflict{
+		AccountKey: "shared-acct", UserID: "user-b",
+		ConflictKind: RecoveryConflictMultipleDesiredRunning,
+		Reason: "reason-b", CandidateTraderIDs: []string{"tr-b1", "tr-b2"},
+	})
+	require.NoError(t, err)
+	assert.NotEqual(t, first.ID, second.ID, "different users must not share/overwrite one conflict row")
+
+	listA, err := st.Recovery().ListOpenConflictsByUser("user-a")
+	require.NoError(t, err)
+	require.Len(t, listA, 1)
+	assert.Equal(t, "reason-a", listA[0].Reason)
+	assert.Equal(t, []string{"tr-a1", "tr-a2"}, listA[0].CandidateTraderIDs)
+
+	listB, err := st.Recovery().ListOpenConflictsByUser("user-b")
+	require.NoError(t, err)
+	require.Len(t, listB, 1)
+	assert.Equal(t, "reason-b", listB[0].Reason)
+	assert.Equal(t, []string{"tr-b1", "tr-b2"}, listB[0].CandidateTraderIDs)
+
+	// Migration helper ensureOpenConflictTx must also scope by user_id.
+	created, err := ensureOpenConflictTx(st.GormDB(), "shared-acct", "user-c", RecoveryConflictLegacyFlag, "reason-c", "impact-c", []string{"tr-c1"}, time.Now().UTC().UnixMilli())
+	require.NoError(t, err)
+	assert.True(t, created)
+	created, err = ensureOpenConflictTx(st.GormDB(), "shared-acct", "user-d", RecoveryConflictLegacyFlag, "reason-d", "impact-d", []string{"tr-d1"}, time.Now().UTC().UnixMilli())
+	require.NoError(t, err)
+	assert.True(t, created)
+	listC, err := st.Recovery().ListOpenConflictsByUser("user-c")
+	require.NoError(t, err)
+	require.Len(t, listC, 1)
+	assert.Equal(t, []string{"tr-c1"}, listC[0].CandidateTraderIDs)
+	listD, err := st.Recovery().ListOpenConflictsByUser("user-d")
+	require.NoError(t, err)
+	require.Len(t, listD, 1)
+	assert.Equal(t, []string{"tr-d1"}, listD[0].CandidateTraderIDs)
 }

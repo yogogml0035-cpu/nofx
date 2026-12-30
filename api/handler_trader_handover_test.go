@@ -797,6 +797,7 @@ func TestHandoverMarkStaleness(t *testing.T) {
 	assert.False(t, handoverMarkUsable(50100, now-30_001, now), "a stale mark is not used")
 	assert.False(t, handoverMarkUsable(0, now, now), "a missing mark is not used")
 	assert.False(t, handoverMarkUsable(50100, 0, now), "an unknown mark time is not used")
+	assert.False(t, handoverMarkUsable(50100, now+1, now), "a future mark time is not used")
 }
 
 // AC-12: a timed no-touch survives a re-read, can be lifted early, and the
@@ -1092,4 +1093,158 @@ func TestNoTouchSurvivesTraderRotation(t *testing.T) {
 		assert.Zero(t, lifecycle.RestrictionUntil)
 		stopStartedTrader(t, r.env, "trader-second")
 	})
+}
+
+func TestStartConfirmResultIsolationAndOwnerCheckBeforeCancel(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	resetStartContextCache()
+	env.hermeticModel(t)
+	exA := env.addExchange(authorityAPIUser, "ex-h6-a", "key-h6-a", 58000991, "gate")
+	exB := env.addExchange(authorityOtherUser, "ex-h6-b", "key-h6-b", 58000992, "gate")
+	env.addTrader(authorityAPIUser, "trader-h6-a", exA.ID, "A")
+	env.addTrader(authorityOtherUser, "trader-h6-b", exB.ID, "B")
+	env.fake.SetPositions("key-h6-a", []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders("key-h6-a", []map[string]interface{}{
+		fullStopOrder(9951, "BTC_USDT", "49000"), fullTakeProfitOrder(9952, "BTC_USDT", "52000"),
+	})
+
+	ctxA := fetchStartContext(t, env, "trader-h6-a")
+	// User B tries to cancel User A's context using the same request_id.
+	cancelW := callHandlerAs(t, env.s.handleStartTrader, authorityOtherUser, http.MethodPost,
+		"/api/traders/trader-h6-b/start",
+		fmt.Sprintf(`{"request_id":"shared-req-id","context_id":%q,"cancel":true}`, ctxA.ContextID),
+		gin.Params{{Key: "id", Value: "trader-h6-b"}})
+	require.Equal(t, http.StatusConflict, cancelW.Code, cancelW.Body.String())
+	assert.Contains(t, cancelW.Body.String(), "scope_changed")
+
+	// User A confirms with the exact same request_id and must succeed (not poisoned by B).
+	confirmW := callHandlerAs(t, env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+		"/api/traders/trader-h6-a/start",
+		fmt.Sprintf(`{"request_id":"shared-req-id","context_id":%q,"decisions":[]}`, ctxA.ContextID),
+		gin.Params{{Key: "id", Value: "trader-h6-a"}})
+	require.Equal(t, http.StatusOK, confirmW.Code, confirmW.Body.String())
+	assert.Contains(t, confirmW.Body.String(), "trader-h6-a")
+
+	// User B replaying User A's request_id must NOT receive User A's cached start result.
+	leakW := callHandlerAs(t, env.s.handleStartTrader, authorityOtherUser, http.MethodPost,
+		"/api/traders/trader-h6-b/start",
+		fmt.Sprintf(`{"request_id":"shared-req-id","context_id":"nonexistent","decisions":[]}`),
+		gin.Params{{Key: "id", Value: "trader-h6-b"}})
+	require.Equal(t, http.StatusConflict, leakW.Code, leakW.Body.String())
+	assert.NotContains(t, leakW.Body.String(), "trader-h6-a")
+	stopStartedTrader(t, env, "trader-h6-a")
+}
+
+func TestStartConfirmDoesNotRemoveRunningTraderOnFailure(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	resetStartContextCache()
+	env.hermeticModel(t)
+	ex := env.addExchange(authorityAPIUser, "ex-h6-run", handoverAPIKey, 58000910, "gate")
+	env.addTrader(authorityAPIUser, "trader-h6-run", ex.ID, "Run")
+	require.Equal(t, http.StatusOK, startTraderAs(t, env.s, authorityAPIUser, "trader-h6-run").Code)
+	waitAPIRunning(t, env.s, "trader-h6-run")
+
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+		fullStopOrder(9961, "BTC_USDT", "49000"), fullTakeProfitOrder(9962, "BTC_USDT", "52000"),
+	})
+	ctx := fetchStartContext(t, env, "trader-h6-run")
+	// Tamper snapshot.AccountKey so StartHandover fails with errHandoverAccountChanged.
+	snap, ok := getStartContext(ctx.ContextID)
+	require.True(t, ok)
+	snap.AccountKey = "different-account-key"
+
+	w := callHandlerAs(t, env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+		"/api/traders/trader-h6-run/start",
+		fmt.Sprintf(`{"request_id":"req-h6-fail","context_id":%q,"decisions":[]}`, ctx.ContextID),
+		gin.Params{{Key: "id", Value: "trader-h6-run"}})
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+
+	inst, err := env.s.traderManager.GetTrader("trader-h6-run")
+	require.NoError(t, err)
+	assert.True(t, inst.GetStatus()["is_running"].(bool), "failed handover confirmation must not kill the running trader")
+	stopStartedTrader(t, env, "trader-h6-run")
+}
+
+func TestHandoverStaleMarkRefetchesAndClosesPredecessorWhenStillUnusable(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	resetStartContextCache()
+	env.hermeticModel(t)
+	ex := env.addExchange(authorityAPIUser, "ex-w4", handoverAPIKey, 58000910, "gate")
+	env.addTrader(authorityAPIUser, "trader-w4-prev", ex.ID, "Prev")
+	env.addTrader(authorityAPIUser, "trader-w4-next", ex.ID, "Next")
+	key := env.key("58000910")
+	require.NoError(t, env.s.store.Exchange().SetAccountKey(authorityAPIUser, ex.ID, key, time.Now()))
+
+	startMs := time.Now().Add(-5 * time.Minute).UnixMilli()
+	lc, err := env.s.store.PositionManagement().ObservePosition(key, "BTC_USDT", "long", 1, 50000, 50100, startMs, store.LifecycleOriginSelf, startMs, startMs)
+	require.NoError(t, err)
+	require.NoError(t, env.s.store.PositionManagement().OpenPeriod(&store.PositionManagementPeriod{
+		LifecycleID: lc.ID, AccountKey: key, TraderID: "trader-w4-prev", UserID: authorityAPIUser,
+		StartedAt: startMs, Origin: store.PeriodStartTakeover, Authorization: "manage",
+		MarkPrice: 50100, MarkTime: startMs, MarkQuantity: 1, MarkSource: "exchange_positions",
+	}))
+
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+		fullStopOrder(9971, "BTC_USDT", "49000"), fullTakeProfitOrder(9972, "BTC_USDT", "52000"),
+	})
+	ctx := fetchStartContext(t, env, "trader-w4-next")
+	require.Len(t, ctx.Positions, 1)
+
+	// Stub returns a persistently stale mark (31s old) on both initial read and retry.
+	staleTime := time.Now().Add(-31 * time.Second).UnixMilli()
+	stub := &handoverMarkStub{
+		positions: []map[string]interface{}{{
+			"symbol": "BTC_USDT", "side": "long", "positionAmt": 1.0, "entryPrice": 50000.0,
+			"markPrice": 50200.0, "markTime": staleTime,
+		}},
+		protection: types.PositionProtection{
+			StopLoss: 49000, TakeProfit: 52000, CoverageValid: true, Known: true,
+			Status: types.ProtectionStatusBothActive, PositionQuantity: 1, StopLossCoveredQuantity: 1,
+		},
+		placed: true,
+	}
+	restore := withHandoverMarkStub(t, stub)
+	defer restore()
+
+	w := callHandlerAs(t, env.s.handleStartTrader, authorityAPIUser, http.MethodPost,
+		"/api/traders/trader-w4-next/start",
+		fmt.Sprintf(`{"request_id":"req-w4-stale","context_id":%q,"decisions":[{"lifecycle_id":%q,"choice":"take_over"}]}`,
+			ctx.ContextID, ctx.Positions[0].LifecycleID),
+		gin.Params{{Key: "id", Value: "trader-w4-next"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	periods, err := env.s.store.PositionManagement().ListPeriods(lc.ID)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(periods), 2, "must close predecessor period and open a missing-mark handover period")
+	assert.NotZero(t, periods[0].EndedAt, "predecessor open period must be closed on stale-mark handover")
+	assert.Equal(t, store.PeriodEndRotated, periods[0].EndReason)
+	assert.Equal(t, "", periods[1].TraderID, "missing-mark period must not attribute subsequent PnL to predecessor or successor")
+	assert.Zero(t, periods[1].MarkPrice, "must not fabricate a mark price")
+	stopStartedTrader(t, env, "trader-w4-next")
+}
+
+func TestEmptyBodyStartRequiresHandoverWhenAccountHasOpenPositions(t *testing.T) {
+	env := newAuthorityAPIEnv(t)
+	env.handoverTrader(t, "trader-w1-empty")
+	env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
+		{Contract: "BTC_USDT", Size: "10000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
+	})
+	env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{
+		fullStopOrder(9981, "BTC_USDT", "49000"), fullTakeProfitOrder(9982, "BTC_USDT", "52000"),
+	})
+
+	w := startTraderAs(t, env.s, authorityAPIUser, "trader-w1-empty")
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "HANDOVER_REQUIRED")
+	row, err := env.s.store.Trader().GetByID("trader-w1-empty")
+	require.NoError(t, err)
+	assert.Equal(t, store.TraderDesiredStopped, row.DesiredState, "empty-body start must not bypass handover when positions exist")
 }

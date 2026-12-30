@@ -480,11 +480,6 @@ func BuildWorkspaceRecovery(st *store.Store, tm *TraderManager, userID string) (
 		}
 		if unfinished, err := st.ProtectionReplacement().ListUnfinishedProtectionReplacements(accountKey); err == nil {
 			for _, repl := range unfinished {
-				if repl.Stage == store.ProtectionStageFailed {
-					resp.FailedCount++
-					resp.Reasons = append(resp.Reasons, "protection replacement failed "+repl.ID)
-					continue
-				}
 				resp.PendingCount++
 				resp.Pending = append(resp.Pending, "protection:"+repl.ID)
 			}
