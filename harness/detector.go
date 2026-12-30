@@ -33,7 +33,9 @@ var (
 
 // internalDigestKeys holds exact structured metadata field names emitted by
 // trusted backend tool results that legitimately carry 64-character SHA-256 hex digests.
-// Generic "digest" and user-facing ScanCredentials intentionally have no exemption.
+// account_key is DeriveAccountKey's SHA-256 account identity digest (an object reference
+// emitted by read-only tools, never an API secret). Generic "digest" and user-facing
+// ScanCredentials intentionally have no exemption.
 var internalDigestKeys = map[string]bool{
 	"object_digest":    true,
 	"parameter_digest": true,
@@ -41,6 +43,7 @@ var internalDigestKeys = map[string]bool{
 	"request_digest":   true,
 	"payload_digest":   true,
 	"content_digest":   true,
+	"account_key":      true,
 }
 
 type credentialMatch struct {
