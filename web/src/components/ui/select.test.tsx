@@ -216,20 +216,38 @@ describe('Combobox (searchable shadcn pattern)', () => {
     const onValueChange = vi.fn()
     render(<ControlledCombobox onValueChange={onValueChange} />)
 
-    const trigger = screen.getByRole('combobox', { name: 'Asset' })
+    const trigger = screen.getByTestId('asset-combobox')
     expect(trigger.tagName).toBe('BUTTON')
     expect(trigger).toHaveAttribute('data-testid', 'asset-combobox')
     expect(trigger).toHaveTextContent('Bitcoin (BTC)')
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(trigger).not.toHaveAttribute('role', 'combobox')
+    expect(trigger).not.toHaveAttribute('aria-activedescendant')
+    expect(trigger).toHaveAttribute('aria-haspopup', 'listbox')
 
     fireEvent.click(trigger)
     const listbox = await screen.findByRole('listbox')
-    const input = await screen.findByRole('textbox', { name: 'Search assets' })
+    const input = screen.getByLabelText('Search assets')
     await waitFor(() => expect(input).toHaveFocus())
+
+    expect(input).toHaveAttribute('role', 'combobox')
+    expect(input.tagName).toBe('INPUT')
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+    expect(input).toHaveAttribute('aria-controls', listbox.id)
+    expect(input).toHaveAttribute('aria-autocomplete', 'list')
+    expect(document.getElementById(input.getAttribute('aria-controls')!)).toBe(
+      listbox
+    )
+    expect(listbox.id).toBeTruthy()
+    expect(screen.getAllByRole('combobox')).toHaveLength(1)
+    expect(screen.getByRole('combobox')).toBe(input)
+    expect(document.activeElement).toBe(input)
+    expect(screen.getByRole('button', { name: 'Asset' })).toBe(trigger)
 
     const disabledOption = screen.getByRole('option', {
       name: /Ethereum \(ETH\)/,
     })
+    expect(disabledOption.id).toBeTruthy()
     expect(disabledOption).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(disabledOption)
     expect(onValueChange).not.toHaveBeenCalled()
@@ -243,63 +261,72 @@ describe('Combobox (searchable shadcn pattern)', () => {
   })
 
   it('filters options by typed query case-insensitively and shows empty state for non-matching query', async () => {
-    render(<ControlledCombobox />)
-    fireEvent.click(screen.getByRole('combobox', { name: 'Asset' }))
+    const onValueChange = vi.fn()
+    render(<ControlledCombobox onValueChange={onValueChange} />)
+    fireEvent.click(screen.getByTestId('asset-combobox'))
 
-    const input = await screen.findByRole('textbox', { name: 'Search assets' })
+    const input = screen.getByLabelText('Search assets')
     await screen.findAllByRole('option')
     expect(screen.getAllByRole('option')).toHaveLength(4)
+    expect(input).toHaveAttribute('role', 'combobox')
 
     fireEvent.change(input, { target: { value: 'sol' } })
     await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
     expect(screen.getByRole('option')).toHaveTextContent('Solana (SOL)')
+    expect(screen.getByRole('option')).toHaveAttribute('aria-selected', 'false')
     expect(screen.queryByText('No matching assets')).toBeNull()
 
     fireEvent.change(input, { target: { value: 'ZZZ-NONE' } })
     await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
     expect(screen.getByText('No matching assets')).toBeInTheDocument()
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onValueChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
   })
 
-  it('moves highlight with ArrowDown/ArrowUp skipping disabled options and selects filtered option with Enter', async () => {
+  it('moves highlight with ArrowDown/ArrowUp skipping disabled options and tracks input aria-activedescendant to the exact active option id', async () => {
     const onValueChange = vi.fn()
     render(<ControlledCombobox onValueChange={onValueChange} />)
-    fireEvent.click(screen.getByRole('combobox', { name: 'Asset' }))
+    const trigger = screen.getByTestId('asset-combobox')
+    fireEvent.click(trigger)
 
-    const input = await screen.findByRole('textbox', { name: 'Search assets' })
+    const input = screen.getByLabelText('Search assets')
     await screen.findAllByRole('option')
     await waitFor(() => expect(input).toHaveFocus())
 
-    const trigger = screen.getByRole('combobox', { name: 'Asset' })
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
-    await waitFor(() =>
-      expect(trigger.getAttribute('aria-activedescendant')).toBeTruthy()
-    )
-    const firstActiveId = trigger.getAttribute('aria-activedescendant')!
-    expect(document.getElementById(firstActiveId)!.textContent).toContain(
-      'Bitcoin (BTC)'
-    )
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+    const btcOption = screen.getByRole('option', { name: /Bitcoin \(BTC\)/ })
+    const solOption = screen.getByRole('option', { name: /Solana \(SOL\)/ })
 
     fireEvent.keyDown(input, { key: 'ArrowDown' })
-    await waitFor(() => {
-      const activeId = trigger.getAttribute('aria-activedescendant')!
-      expect(document.getElementById(activeId)!.textContent).toContain(
-        'Solana (SOL)'
-      )
-    })
+    const firstActiveId = input.getAttribute('aria-activedescendant')
+    expect(firstActiveId).toBe(btcOption.id)
+    expect(btcOption.id).not.toBe('')
+    expect(document.getElementById(btcOption.id)).toBe(btcOption)
+    expect(btcOption).toHaveAttribute('role', 'option')
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    const secondActiveId = input.getAttribute('aria-activedescendant')
+    expect(secondActiveId).toBe(solOption.id)
+    expect(secondActiveId).not.toBe(firstActiveId)
+    expect(document.getElementById(solOption.id)).toBe(solOption)
 
     fireEvent.keyDown(input, { key: 'ArrowUp' })
-    await waitFor(() => {
-      const activeId = trigger.getAttribute('aria-activedescendant')!
-      expect(document.getElementById(activeId)!.textContent).toContain(
-        'Bitcoin (BTC)'
-      )
-    })
+    expect(input.getAttribute('aria-activedescendant')).toBe(btcOption.id)
+    expect(input.getAttribute('aria-activedescendant')).not.toBe(solOption.id)
+    expect(trigger).not.toHaveAttribute('role', 'combobox')
+    expect(trigger).not.toHaveAttribute('aria-activedescendant')
+    expect(input).toHaveAttribute('role', 'combobox')
 
     fireEvent.change(input, { target: { value: 'arbitrum' } })
     await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
     fireEvent.keyDown(input, { key: 'Enter' })
 
     expect(onValueChange).toHaveBeenCalledWith('arb')
+    expect(onValueChange).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
     await waitFor(() => expect(trigger).toHaveFocus())
     expect(trigger).toHaveTextContent('Arbitrum (ARB)')
@@ -321,12 +348,14 @@ describe('Combobox (searchable shadcn pattern)', () => {
     fireEvent.click(dialogTrigger)
     await screen.findByRole('dialog', { name: 'Strategy settings' })
 
-    const comboTrigger = screen.getByRole('combobox', { name: 'Asset' })
+    const comboTrigger = screen.getByTestId('asset-combobox')
     expect(comboTrigger).toHaveTextContent('Choose asset')
     fireEvent.click(comboTrigger)
 
-    const input = await screen.findByRole('textbox', { name: 'Search assets' })
+    const input = screen.getByLabelText('Search assets')
     await screen.findAllByRole('option')
+    expect(input).toHaveAttribute('role', 'combobox')
+    await waitFor(() => expect(document.activeElement).toBe(input))
     fireEvent.change(input, { target: { value: 'sol' } })
 
     fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' })
@@ -339,11 +368,13 @@ describe('Combobox (searchable shadcn pattern)', () => {
 
     fireEvent.keyDown(comboTrigger, { key: 'ArrowDown' })
     await screen.findByRole('listbox')
-    const searchAgain = await screen.findByRole('textbox', {
-      name: 'Search assets',
-    })
+    const searchAgain = screen.getByLabelText('Search assets')
     await waitFor(() => expect(searchAgain).toHaveFocus())
+    expect(searchAgain).toHaveAttribute('role', 'combobox')
     fireEvent.keyDown(searchAgain, { key: 'ArrowDown' })
+    expect(searchAgain.getAttribute('aria-activedescendant')).toBe(
+      screen.getByRole('option', { name: /Bitcoin \(BTC\)/ }).id
+    )
     fireEvent.keyDown(searchAgain, { key: 'Enter' })
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
     expect(
@@ -393,7 +424,7 @@ describe('Combobox (searchable shadcn pattern)', () => {
 
   it('blocks opening when disabled', () => {
     render(<ControlledCombobox disabled />)
-    const trigger = screen.getByRole('combobox', { name: 'Asset' })
+    const trigger = screen.getByTestId('asset-combobox')
     expect(trigger).toBeDisabled()
     fireEvent.click(trigger)
     fireEvent.keyDown(trigger, { key: 'ArrowDown' })

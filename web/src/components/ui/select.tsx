@@ -314,11 +314,9 @@ export function Combobox({
       <PopoverTrigger asChild>
         <button
           type="button"
-          role="combobox"
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-controls={open ? listboxId : undefined}
-          aria-activedescendant={activeDescendantId}
           aria-label={ariaLabel}
           data-testid={dataTestId}
           disabled={disabled}
@@ -370,7 +368,11 @@ export function Combobox({
               setActiveIndex(-1)
             }}
             onKeyDown={handleInputKeyDown}
-            aria-label={searchPlaceholder}
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-activedescendant={activeDescendantId}
+            aria-label={searchPlaceholder || ariaLabel}
             aria-controls={listboxId}
             placeholder={searchPlaceholder}
             className="h-8 text-sm"

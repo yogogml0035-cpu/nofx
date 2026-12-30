@@ -642,7 +642,7 @@ describe('TraderConfigModal – create-mode default strategy selection', () => {
     })
 
     // 打开策略下拉并明确选择“手动配置”（空值）
-    const strategyTrigger = screen.getByRole('combobox', {
+    const strategyTrigger = screen.getByRole('button', {
       name: 'Use Strategy',
     })
     fireEvent.click(strategyTrigger)

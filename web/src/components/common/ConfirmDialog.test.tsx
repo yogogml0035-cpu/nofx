@@ -1,8 +1,9 @@
 import '../ui/test-dom'
 import { useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, expectTypeOf, it } from 'vitest'
 import { ConfirmDialogProvider, useConfirmDialog } from './ConfirmDialog'
+import { confirmToast, type ConfirmOptions } from '../../lib/notify'
 
 afterEach(() => {
   localStorage.clear()
@@ -183,5 +184,59 @@ describe('ConfirmDialog', () => {
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     )
     await waitFor(() => expect(entry).toHaveFocus())
+  })
+
+  it('shares a single ConfirmOptions type with required message', () => {
+    type DialogConfirmOptions = Parameters<
+      ReturnType<typeof useConfirmDialog>['confirm']
+    >[0]
+    expectTypeOf<ConfirmOptions['message']>().toEqualTypeOf<string>()
+    expectTypeOf<DialogConfirmOptions>().toEqualTypeOf<ConfirmOptions>()
+    expectTypeOf<Parameters<typeof confirmToast>[1]>().toEqualTypeOf<
+      Omit<ConfirmOptions, 'message'> | undefined
+    >()
+  })
+
+  it('forwards canonical options unchanged through the confirmToast bridge', async () => {
+    function BridgeHost() {
+      const [result, setResult] = useState('pending')
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              void confirmToast('删除策略 Alpha？', {
+                title: '删除策略',
+                okText: '确认删除',
+                cancelText: '保留策略',
+                danger: true,
+                confirmDisabled: false,
+                busy: false,
+              }).then((ok) => setResult(ok ? 'yes' : 'no'))
+            }}
+          >
+            打开桥接确认
+          </button>
+          <span data-testid="bridge-result">{result}</span>
+        </>
+      )
+    }
+
+    render(
+      <ConfirmDialogProvider>
+        <BridgeHost />
+      </ConfirmDialogProvider>
+    )
+    fireEvent.click(screen.getByRole('button', { name: '打开桥接确认' }))
+
+    const dialog = await screen.findByRole('alertdialog', { name: '删除策略' })
+    expect(dialog).toHaveTextContent('删除策略 Alpha？')
+    expect(dialog.querySelector('[data-danger-cue]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: '确认删除' })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '保留策略' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('bridge-result')).toHaveTextContent('no')
+    )
   })
 })

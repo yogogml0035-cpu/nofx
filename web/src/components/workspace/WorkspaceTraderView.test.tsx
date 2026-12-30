@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import '../ui/test-dom'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { WorkspaceTraderView } from './WorkspaceTraderView'
 import type { TraderRuntimeStatus, WorkspaceTraderSummary } from '../../types'
 
@@ -156,4 +157,53 @@ describe('WorkspaceTraderView avatar status dot', () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
   })
+})
+
+describe('WorkspaceTraderView decisions limit accessible name', () => {
+  for (const tc of [
+    {
+      language: 'zh' as const,
+      tabName: '最近决策',
+      expectedName: '最近 10 个交易周期',
+      wrongName: '每页',
+    },
+    {
+      language: 'en' as const,
+      tabName: 'Recent Decisions',
+      expectedName: 'Last 10 trading cycles',
+      wrongName: 'Per page',
+    },
+  ]) {
+    it(`uses cycles meaning (${tc.language}) rather than generic per-page label`, async () => {
+      const onDecisionsLimitChange = vi.fn()
+      render(
+        <WorkspaceTraderView
+          traderId="tr-12345678"
+          traderSummary={makeTraderSummary()}
+          decisionsLimit={10}
+          onDecisionsLimitChange={onDecisionsLimitChange}
+          lastUpdate=""
+          language={tc.language}
+          isToggling={false}
+          onToggleTrader={vi.fn()}
+          onEditTrader={vi.fn()}
+          onActiveSymbolChange={vi.fn()}
+          onAskNofxi={vi.fn()}
+        />
+      )
+
+      fireEvent.click(screen.getByRole('tab', { name: tc.tabName }))
+      const controls = screen.getAllByRole('combobox')
+      expect(controls).toHaveLength(1)
+      const limitControl = controls[0]
+      expect(limitControl).toHaveAccessibleName(tc.expectedName)
+      expect(limitControl).not.toHaveAccessibleName(tc.wrongName)
+      expect(limitControl.getAttribute('aria-label')).not.toContain('{count}')
+
+      fireEvent.click(limitControl)
+      fireEvent.click(await screen.findByRole('option', { name: '50' }))
+      expect(onDecisionsLimitChange).toHaveBeenCalledWith(50)
+      expect(onDecisionsLimitChange).toHaveBeenCalledTimes(1)
+    })
+  }
 })
