@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -147,4 +148,55 @@ func TestAssistantAcceptRequestPairedWhyAndHowAssembly(t *testing.T) {
 		assert.False(t, harness.ScanCredentials(sysText).Detected, "assembled system context must pass credential scan")
 	}
 	assert.Equal(t, int32(0), upstreamCalls.Load(), "prompt assembly and card context must make zero model HTTP calls")
+}
+
+func TestBackendLogsToolPromptTargetResolutionContract(t *testing.T) {
+	env := newProposalTestEnv(t)
+	bullet := func(t *testing.T, prompt string) string {
+		t.Helper()
+		for _, line := range strings.Split(prompt, "\n") {
+			if strings.Contains(line, "**get_backend_logs**") {
+				return line
+			}
+		}
+		require.FailNow(t, "system prompt missing get_backend_logs tool bullet")
+		return ""
+	}
+
+	zhLine := bullet(t, env.agent.buildSystemPromptForStoreUser("zh", "user-a"))
+	assert.Contains(t, zhLine, "trader_id")
+	assert.Contains(t, zhLine, "焦点")
+	assert.Regexp(t, `仅有一个(自有)?交易员`, zhLine)
+	assert.Contains(t, zhLine, "多个交易员")
+	assert.Contains(t, zhLine, "无法核实")
+	assert.Regexp(t, `(绝不|从不|不按|禁止按).*trader_name`, zhLine)
+	assert.NotContains(t, zhLine, "精确 trader_id 或已验证工作台焦点")
+
+	enLine := strings.ToLower(bullet(t, env.agent.buildSystemPromptForStoreUser("en", "user-a")))
+	assert.Contains(t, enLine, "trader_id")
+	assert.Contains(t, enLine, "focus")
+	assert.Contains(t, enLine, "single owned trader")
+	assert.Contains(t, enLine, "multiple traders")
+	assert.Contains(t, enLine, "unverifiable")
+	assert.Contains(t, enLine, "never match by name")
+	assert.NotContains(t, enLine, "focus only")
+	assert.NotRegexp(t, `exact trader_id or verified workspace focus\)?\s*;`, enLine)
+
+	for _, tc := range []struct {
+		name     string
+		line     string
+		focusKey string
+		singleRe string
+	}{
+		{"zh", zhLine, "焦点", `仅有一个(自有)?交易员`},
+		{"en", enLine, "focus", `single owned trader`},
+	} {
+		idPos := strings.Index(tc.line, "trader_id")
+		focusPos := strings.Index(tc.line, tc.focusKey)
+		singleMatch := regexp.MustCompile(tc.singleRe).FindStringIndex(tc.line)
+		require.GreaterOrEqual(t, idPos, 0, tc.name)
+		require.Greater(t, focusPos, idPos, "%s bullet must put explicit trader_id before focus", tc.name)
+		require.NotNil(t, singleMatch, tc.name)
+		require.Greater(t, singleMatch[0], focusPos, "%s bullet must put single-trader fallback after focus", tc.name)
+	}
 }
