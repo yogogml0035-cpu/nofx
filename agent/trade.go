@@ -223,6 +223,11 @@ func validateTradeAction(
 		return fmt.Errorf("quantity must be a finite number")
 	}
 	if !strings.HasPrefix(trade.Action, "open_") {
+		side, sideErr := ValidateNonOpenPositionSide(trade.Action, trade.PositionSide)
+		if sideErr != nil {
+			return sideErr
+		}
+		trade.PositionSide = side
 		switch trade.Action {
 		case "close_long_partial", "close_short_partial":
 			if math.IsNaN(trade.ClosePercent) || math.IsInf(trade.ClosePercent, 0) || trade.ClosePercent <= 0 || trade.ClosePercent >= 100 {
@@ -232,10 +237,6 @@ func validateTradeAction(
 			if !ok {
 				return fmt.Errorf("partial close rejected: exchange adapter does not support partial close")
 			}
-			side := "long"
-			if trade.Action == "close_short_partial" {
-				side = "short"
-			}
 			st, err := closer.PartialCloseStatus(trade.Symbol, side)
 			if err != nil {
 				return fmt.Errorf("failed to inspect partial close eligibility for %s %s: %w", trade.Symbol, side, err)
@@ -243,7 +244,6 @@ func validateTradeAction(
 			if !st.Supported {
 				return fmt.Errorf("partial close unavailable for %s %s: %s", trade.Symbol, side, st.Reason)
 			}
-			trade.PositionSide = side
 		case "update_stop_loss", "update_take_profit":
 			mgr, ok := underlyingTrader.(types.ProtectiveOrderManager)
 			if !ok {
@@ -256,15 +256,6 @@ func validateTradeAction(
 			if math.IsNaN(targetPrice) || math.IsInf(targetPrice, 0) || targetPrice <= 0 {
 				return fmt.Errorf("%s requires a positive target price", trade.Action)
 			}
-			side, exists, err := findOpenPositionForSymbol(underlyingTrader, trade.Symbol)
-			if err != nil {
-				return fmt.Errorf("failed to check open position for %s: %w", trade.Symbol, err)
-			}
-			if !exists {
-				return fmt.Errorf("no open position found for %s", trade.Symbol)
-			}
-			side = strings.ToLower(strings.TrimSpace(side))
-			trade.PositionSide = side
 			price, err := underlyingTrader.GetMarketPrice(trade.Symbol)
 			if err != nil || price <= 0 {
 				return fmt.Errorf("failed to fetch market price for %s: %w", trade.Symbol, err)
@@ -290,7 +281,8 @@ func validateTradeAction(
 				return fmt.Errorf("failed to read current protection for %s %s: %w", trade.Symbol, side, err)
 			}
 			allowSLOnlyRestore := trade.Action == "update_take_profit" && prot.Status == types.ProtectionStatusSLOnly && prot.StopLoss > 0
-			if !prot.Known && !allowSLOnlyRestore {
+			allowSLWhenTPPartial := trade.Action == "update_stop_loss" && prot.StopLoss > 0
+			if !prot.Known && !allowSLOnlyRestore && !allowSLWhenTPPartial {
 				return fmt.Errorf("current protection for %s %s is %s (%s); refusing blind protection update", trade.Symbol, side, prot.Status, prot.Reason)
 			}
 			// Pre-validate monotonic tightening before asking the user to confirm (matching Gate adapter):
@@ -329,15 +321,6 @@ func validateTradeAction(
 			default:
 				return fmt.Errorf("invalid trailing_price_type %q: must be mark, last, or index", trade.TrailingPriceType)
 			}
-			side, exists, err := findOpenPositionForSymbol(underlyingTrader, trade.Symbol)
-			if err != nil {
-				return fmt.Errorf("failed to check open position for %s: %w", trade.Symbol, err)
-			}
-			if !exists {
-				return fmt.Errorf("no open position found for %s", trade.Symbol)
-			}
-			side = strings.ToLower(strings.TrimSpace(side))
-			trade.PositionSide = side
 			// Safety invariant: hard SL MUST be verified active before arming a trailing stop overlay.
 			if mgr, ok := underlyingTrader.(types.ProtectiveOrderManager); ok {
 				prot, err := mgr.PositionProtection(trade.Symbol, side)
@@ -360,14 +343,6 @@ func validateTradeAction(
 			if _, ok := underlyingTrader.(types.TrailingStopManager); !ok {
 				return fmt.Errorf("cancel trailing stop rejected: exchange adapter does not support native trailing stops")
 			}
-			side, exists, err := findOpenPositionForSymbol(underlyingTrader, trade.Symbol)
-			if err != nil {
-				return fmt.Errorf("failed to check open position for %s: %w", trade.Symbol, err)
-			}
-			if !exists {
-				return fmt.Errorf("no open position found for %s", trade.Symbol)
-			}
-			trade.PositionSide = strings.ToLower(strings.TrimSpace(side))
 		}
 		return nil
 	}

@@ -39,6 +39,23 @@ export interface AgentRequestOptions {
   signal?: AbortSignal
 }
 
+export interface AgentPositionRef {
+  position_side: 'long' | 'short'
+  lifecycle_id: string
+  revision: number
+}
+
+export type CreateAgentTaskRequest = Omit<
+  CreateAgentTaskPayload,
+  'workspace_context'
+> & {
+  workspace_context?: WorkspaceFocusContext & {
+    position_ref?: AgentPositionRef
+  }
+}
+
+export const POSITION_REF_STALE_CODE = 'POSITION_REF_STALE'
+
 export interface SubscribeAgentTaskEventsParams {
   taskId: string
   lastEventId?: number
@@ -52,18 +69,21 @@ export class AgentApiError extends Error {
   readonly status: number
   readonly code?: string
   readonly proposal?: ActionProposal
+  readonly params?: Record<string, unknown>
 
   constructor(
     message: string,
     status: number,
     code?: string,
-    proposal?: ActionProposal
+    proposal?: ActionProposal,
+    params?: Record<string, unknown>
   ) {
     super(message)
     this.name = 'AgentApiError'
     this.status = status
     this.code = code
     this.proposal = proposal
+    this.params = params
   }
 }
 
@@ -75,6 +95,14 @@ export function isModelGateError(err: unknown): boolean {
   return (
     isAgentApiError(err) &&
     (err.code === 'MODEL_NOT_CONFIGURED' || err.code === 'MODEL_UNAVAILABLE')
+  )
+}
+
+export function isPositionRefStaleError(err: unknown): err is AgentApiError {
+  return (
+    isAgentApiError(err) &&
+    err.status === 409 &&
+    err.code === POSITION_REF_STALE_CODE
   )
 }
 
@@ -273,15 +301,18 @@ function getAgentRequestHeaders(
 }
 
 function cleanWorkspaceContext(
-  ctx?: WorkspaceFocusContext
-): WorkspaceFocusContext | undefined {
+  ctx?: WorkspaceFocusContext & { position_ref?: AgentPositionRef }
+): (WorkspaceFocusContext & { position_ref?: AgentPositionRef }) | undefined {
   if (!ctx) return undefined
-  const out: WorkspaceFocusContext = { view_mode: ctx.view_mode }
+  const out: WorkspaceFocusContext & { position_ref?: AgentPositionRef } = {
+    view_mode: ctx.view_mode,
+  }
   if (ctx.trader_id) out.trader_id = ctx.trader_id
   if (ctx.trader_name) out.trader_name = ctx.trader_name
   if (ctx.strategy_id) out.strategy_id = ctx.strategy_id
   if (ctx.strategy_name) out.strategy_name = ctx.strategy_name
   if (ctx.active_symbol) out.active_symbol = ctx.active_symbol
+  if (ctx.position_ref !== undefined) out.position_ref = ctx.position_ref
   return out
 }
 
@@ -305,7 +336,8 @@ async function readAgentError(res: Response): Promise<AgentApiError> {
   ) {
     proposal = parseActionProposal(record.proposal) ?? undefined
   }
-  return new AgentApiError(message, res.status, code, proposal)
+  const params = record && isRecord(record.params) ? record.params : undefined
+  return new AgentApiError(message, res.status, code, proposal, params)
 }
 
 function parseAgentTaskState(value: unknown): AgentTaskState {
@@ -680,10 +712,10 @@ export async function clearAgentSession(
 }
 
 export async function createAgentTask(
-  payload: CreateAgentTaskPayload,
+  payload: CreateAgentTaskRequest,
   options?: AgentRequestOptions
 ): Promise<CreateAgentTaskResponse> {
-  const body: CreateAgentTaskPayload = {
+  const body: CreateAgentTaskRequest = {
     request_id: payload.request_id,
     message: payload.message,
     lang: payload.lang,

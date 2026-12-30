@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ type CreateTaskRequest struct {
 	ModelID          string
 	SessionVersion   int64
 	WorkspaceContext *WorkspaceContext
+	PositionRefRaw   json.RawMessage
 }
 
 // CreateTaskResult is the create response body source.
@@ -201,7 +203,31 @@ func (s *TaskService) Create(ctx context.Context, storeUserID string, req Create
 	if err != nil || model == nil || !model.Usable() {
 		return CreateTaskResult{}, ErrModelUnavailable
 	}
-	focus := sanitizeWorkspaceContextLogged(s.agent.store, userID, req.WorkspaceContext, s.log)
+	var rawRef *PositionRef
+	if req.PositionRefRaw != nil {
+		parsed, perr := parsePositionRefRaw(req.PositionRefRaw)
+		if perr != nil {
+			return CreateTaskResult{}, perr
+		}
+		rawRef = parsed
+	} else if req.WorkspaceContext != nil && req.WorkspaceContext.PositionRef != nil {
+		cp := *req.WorkspaceContext.PositionRef
+		rawRef = &cp
+	}
+	wcForFocus := req.WorkspaceContext
+	if rawRef != nil {
+		verifiedRef, lc, verr := validatePositionRef(s.agent.store, userID, req.WorkspaceContext, rawRef)
+		if verr != nil {
+			return CreateTaskResult{}, verr
+		}
+		if wcForFocus != nil {
+			cp := *wcForFocus
+			cp.ActiveSymbol = lc.Contract
+			cp.PositionRef = verifiedRef
+			wcForFocus = &cp
+		}
+	}
+	focus := sanitizeWorkspaceContextLogged(s.agent.store, userID, wcForFocus, s.log)
 	revision := modelRevision(model)
 	input, err := json.Marshal(agentTaskInput{
 		Message: text, Lang: lang, ModelID: model.ID, ModelRevision: revision,
@@ -396,6 +422,12 @@ func taskRequestDigest(message, lang, modelID string, focus *WorkspaceContext) s
 	focusKey := ""
 	if focus != nil {
 		focusKey = strings.Join([]string{focus.ViewMode, focus.TraderID, focus.StrategyID, focus.ActiveSymbol}, "\x1f")
+		if focus.PositionRef != nil {
+			focusKey = strings.Join([]string{
+				focusKey, focus.PositionRef.PositionSide, focus.PositionRef.LifecycleID,
+				strconv.FormatInt(focus.PositionRef.Revision, 10),
+			}, "\x1f")
+		}
 	}
 	raw, _ := json.Marshal(agentTaskDigest{Message: message, Lang: lang, ModelID: modelID, Focus: focusKey})
 	sum := sha256.Sum256(raw)

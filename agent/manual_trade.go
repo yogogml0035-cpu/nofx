@@ -12,12 +12,19 @@ import (
 	"gorm.io/gorm"
 
 	"nofx/canonical"
+	"nofx/kernel"
 	"nofx/store"
 	"nofx/trader"
 	"nofx/trader/types"
 )
 
 const manualTradeSpecVersion = 1
+
+// ManualTradeSpecVersion is the canonical version persisted in trade.execute specs.
+const ManualTradeSpecVersion = manualTradeSpecVersion
+
+// ManualTradeSpec is the exported canonical spec shared by Web and Telegram.
+type ManualTradeSpec = manualTradeSpec
 
 // manualTradeSpec is the canonical content persisted in
 // action_proposals.args_json for trade.execute. It binds the confirmation card
@@ -65,6 +72,12 @@ type manualTradeSpec struct {
 
 	LifecycleID       string `json:"lifecycle_id,omitempty"`
 	LifecycleRevision int64  `json:"lifecycle_revision,omitempty"`
+
+	ProtectionImpact           string  `json:"protection_impact,omitempty"`
+	ObservedStopLossPrice      float64 `json:"observed_stop_loss_price,omitempty"`
+	ObservedTakeProfitPrice    float64 `json:"observed_take_profit_price,omitempty"`
+	ObservedStopLossQuantity   float64 `json:"observed_stop_loss_quantity,omitempty"`
+	ObservedTakeProfitQuantity float64 `json:"observed_take_profit_quantity,omitempty"`
 }
 
 type manualTradeArgs struct {
@@ -83,6 +96,11 @@ type manualTradeArgs struct {
 	TrailingPriceType       string  `json:"trailing_price_type"`
 	TraderID                string  `json:"trader_id"`
 	ExchangeID              string  `json:"exchange_id"`
+	PositionSide            string  `json:"position_side"`
+	LifecycleID             string  `json:"lifecycle_id"`
+	LifecycleRevision       int64   `json:"lifecycle_revision"`
+	Revision                int64   `json:"revision"`
+	PositionQuantity        float64 `json:"position_quantity"`
 }
 
 type manualSelectedTrader struct {
@@ -123,6 +141,22 @@ func manualActionSide(action string) string {
 	default:
 		return ""
 	}
+}
+
+// ManualActionSide returns the fixed side implied by an action, or "" for side-agnostic actions.
+func ManualActionSide(action string) string { return manualActionSide(action) }
+
+// ValidateNonOpenPositionSide requires an explicit canonical long/short side for
+// every non-open manual trade action and rejects sides that contradict the action.
+func ValidateNonOpenPositionSide(action, positionSide string) (string, error) {
+	side := strings.ToLower(strings.TrimSpace(positionSide))
+	if side != "long" && side != "short" {
+		return "", fmt.Errorf("position_side (long or short) is required for non-open manual trade action %s", action)
+	}
+	if fixed := manualActionSide(action); fixed != "" && fixed != side {
+		return "", fmt.Errorf("position_side %s conflicts with manual trade action %s", side, action)
+	}
+	return side, nil
 }
 
 func manualActionName(action, lang string) string {
@@ -290,6 +324,21 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 	if (args.Action == "open_long" || args.Action == "open_short") && args.Quantity <= 0 && args.NotionalUSD <= 0 {
 		return marshalToolError("quantity or notional_usd must be > 0 for opening positions")
 	}
+	nonOpenSide := ""
+	requestedRevision := args.LifecycleRevision
+	if args.LifecycleRevision != 0 && args.Revision != 0 && args.LifecycleRevision != args.Revision {
+		return marshalToolError("lifecycle_revision and revision disagree")
+	}
+	if requestedRevision == 0 {
+		requestedRevision = args.Revision
+	}
+	if !strings.HasPrefix(args.Action, "open_") {
+		side, sideErr := ValidateNonOpenPositionSide(args.Action, args.PositionSide)
+		if sideErr != nil {
+			return marshalToolError(sideErr.Error())
+		}
+		nonOpenSide = side
+	}
 
 	ex, applicable, err := a.resolveManualTradeExchange(storeUserID, args)
 	if err != nil {
@@ -346,7 +395,10 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 		TrailingOffsetPct:       args.TrailingOffsetPct,
 		TrailingActivationPrice: args.TrailingActivationPrice,
 		TrailingPriceType:       args.TrailingPriceType,
-		PositionSide:            manualActionSide(args.Action),
+		PositionSide:            nonOpenSide,
+	}
+	if strings.HasPrefix(args.Action, "open_") {
+		trade.PositionSide = manualActionSide(args.Action)
 	}
 	isCross := risk.IsCrossMargin
 	if args.IsCrossMargin != nil {
@@ -381,9 +433,7 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 	}
 
 	if !strings.HasPrefix(args.Action, "open_") {
-		if spec.PositionSide == "" {
-			spec.PositionSide = manualActionSide(args.Action)
-		}
+		spec.PositionSide = nonOpenSide
 		pos, ok := snapshot.findPosition(spec.Symbol, spec.PositionSide)
 		if !ok {
 			return marshalToolError(fmt.Sprintf("no open %s position found for %s", spec.PositionSide, spec.Symbol))
@@ -416,6 +466,37 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 		}
 		spec.LifecycleID = lc.ID
 		spec.LifecycleRevision = lc.Revision
+		if lc.EndAt != 0 {
+			return marshalToolError("position lifecycle already ended")
+		}
+		if trimmed := strings.TrimSpace(args.LifecycleID); trimmed != "" && trimmed != lc.ID {
+			return marshalToolError(fmt.Sprintf("lifecycle_id %s does not match current open position lifecycle %s", trimmed, lc.ID))
+		}
+		if requestedRevision > 0 && requestedRevision != lc.Revision {
+			return marshalToolError(fmt.Sprintf("position revision %d is stale (current revision %d)", requestedRevision, lc.Revision))
+		}
+		if args.PositionQuantity > 0 && !manualNumbersEqual(args.PositionQuantity, pos.Quantity) {
+			return marshalToolError(fmt.Sprintf("position_quantity %.8g does not match current position quantity %.8g", args.PositionQuantity, pos.Quantity))
+		}
+		if args.Action == "update_stop_loss" || args.Action == "update_take_profit" {
+			if mgr, ok := adapter.(types.ProtectiveOrderManager); ok {
+				prot, pErr := mgr.PositionProtection(spec.Symbol, spec.PositionSide)
+				if pErr != nil {
+					return marshalToolError("read current protection for impact disclosure: " + pErr.Error())
+				}
+				spec.ObservedStopLossPrice = prot.ObservedStopLossPrice
+				spec.ObservedTakeProfitPrice = prot.ObservedTakeProfitPrice
+				spec.ObservedStopLossQuantity = prot.ObservedStopLossQuantity
+				spec.ObservedTakeProfitQuantity = prot.ObservedTakeProfitQuantity
+				targetKind := types.ProtectionStopLoss
+				if args.Action == "update_take_profit" {
+					targetKind = types.ProtectionTakeProfit
+				}
+				if !prot.KindCoversFullPosition(targetKind) {
+					spec.ProtectionImpact = "cancel_all_partial_and_replace_full"
+				}
+			}
+		}
 	}
 
 	argsJSONSpec, err := manualTradeSpecJSON(spec)
@@ -516,6 +597,9 @@ func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskPr
 		if spec.Action == "set_trailing_stop" {
 			summary += fmt.Sprintf(" Trailing callback %.2f%%, activation %.8g, price type %s.", spec.TrailingOffsetPct, spec.TrailingActivationPrice, spec.TrailingPriceType)
 		}
+		if spec.PositionSide != "" {
+			summary += fmt.Sprintf(" Side %s, position quantity %.8g.", spec.PositionSide, spec.PositionQuantity)
+		}
 		if spec.MaxLossAtStopUSD > 0 {
 			summary += fmt.Sprintf(" Estimated risk: max loss at stop %.2f USDT, round-trip fee %.2f USDT, net R:R %.2fR.",
 				spec.MaxLossAtStopUSD, spec.RoundTripFeeUSD, spec.NetRR)
@@ -536,6 +620,9 @@ func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskPr
 		}
 		if spec.Action == "set_trailing_stop" {
 			summary += fmt.Sprintf(" 追踪回调 %.2f%%，激活价 %.8g，触发类型 %s。", spec.TrailingOffsetPct, spec.TrailingActivationPrice, spec.TrailingPriceType)
+		}
+		if spec.PositionSide != "" {
+			summary += fmt.Sprintf(" 方向 %s，原仓数量 %.8g。", spec.PositionSide, spec.PositionQuantity)
 		}
 		if spec.MaxLossAtStopUSD > 0 {
 			summary += fmt.Sprintf(" 止损最大亏损 %.2f USDT，估算往返手续费 %.2f USDT，净盈亏比 %.2fR。",
@@ -575,6 +662,39 @@ func manualTradeCard(ex *store.Exchange, spec manualTradeSpec, risk manualRiskPr
 			Field: "protection", Label: "随单保护", Before: "无保护不提交",
 			After: fmt.Sprintf("SL %.8g / TP %.8g", spec.StopLoss, spec.TakeProfit),
 		})
+	} else if spec.Action == "update_stop_loss" || spec.Action == "update_take_profit" {
+		target := spec.StopLoss
+		if spec.Action == "update_take_profit" {
+			target = spec.TakeProfit
+		}
+		labelTarget := "目标触发价"
+		if en {
+			labelTarget = "Target trigger price"
+		}
+		diff = append(diff, ProposalDiffItem{
+			Field: "target_price", Label: labelTarget, Before: "-", After: fmt.Sprintf("%.8g", target),
+		})
+		if spec.Action == "update_take_profit" && (spec.ObservedTakeProfitPrice > 0 || spec.ObservedTakeProfitQuantity > 0) {
+			if en {
+				summary += fmt.Sprintf(" Observed take-profit %.8g covering %.8g of %.8g.", spec.ObservedTakeProfitPrice, spec.ObservedTakeProfitQuantity, spec.PositionQuantity)
+			} else {
+				summary += fmt.Sprintf(" 已观测止盈保护价 %.8g（覆盖 %.8g / 持仓 %.8g）。", spec.ObservedTakeProfitPrice, spec.ObservedTakeProfitQuantity, spec.PositionQuantity)
+			}
+		}
+		if spec.Action == "update_stop_loss" && spec.ObservedTakeProfitQuantity > 0 && spec.ObservedTakeProfitPrice > 0 {
+			if en {
+				summary += fmt.Sprintf(" Observed partial take-profit %.8g covering %.8g of %.8g.", spec.ObservedTakeProfitPrice, spec.ObservedTakeProfitQuantity, spec.PositionQuantity)
+			} else {
+				summary += fmt.Sprintf(" 已观测部分止盈触发价 %.8g（覆盖 %.8g / 持仓 %.8g）。", spec.ObservedTakeProfitPrice, spec.ObservedTakeProfitQuantity, spec.PositionQuantity)
+			}
+		}
+		if spec.ProtectionImpact == "cancel_all_partial_and_replace_full" {
+			if en {
+				summary += " Impact: cancel partial protection orders first, then place full-position replacement (cancel_all_partial_and_replace_full)."
+			} else {
+				summary += " 影响：先撤部分保护单再按全仓数量替换（cancel_all_partial_and_replace_full）。"
+			}
+		}
 	}
 	if en {
 		diff[0] = ProposalDiffItem{Field: "account", Label: "Account", Before: "not selected", After: manualAccountLabel(ex)}
@@ -654,6 +774,14 @@ func decodeManualTradeSpec(argsJSON string) (manualTradeSpec, error) {
 	if strings.TrimSpace(spec.ExchangeID) == "" || strings.TrimSpace(spec.AccountKey) == "" ||
 		strings.TrimSpace(spec.Action) == "" || strings.TrimSpace(spec.Symbol) == "" {
 		return spec, fmt.Errorf("stored manual trade specification is incomplete")
+	}
+	if spec.LifecycleRevision == 0 {
+		var alias struct {
+			Revision int64 `json:"revision"`
+		}
+		if err := json.Unmarshal([]byte(argsJSON), &alias); err == nil && alias.Revision != 0 {
+			spec.LifecycleRevision = alias.Revision
+		}
 	}
 	return spec, nil
 }
@@ -867,6 +995,14 @@ func (a *Agent) evaluateManualTradeState(
 	}
 	side := manualSpecSide(spec)
 	if !strings.HasPrefix(spec.Action, "open_") {
+		explicitSide, sideErr := ValidateNonOpenPositionSide(spec.Action, spec.PositionSide)
+		if sideErr != nil {
+			return nil, sideErr
+		}
+		side = explicitSide
+		if spec.PositionQuantity <= 0 {
+			return nil, fmt.Errorf("position_quantity must be positive for non-open manual trade")
+		}
 		pos, ok := snapshot.findPosition(spec.Symbol, side)
 		if !ok {
 			a.invalidateManualPositionLifecycle(spec, snapshot, nil, "manual_intervention")
@@ -889,6 +1025,10 @@ func (a *Agent) evaluateManualTradeState(
 			lc.AccountKey != spec.AccountKey || canonical.Symbol(lc.Contract) != canonical.Symbol(spec.Symbol) ||
 			canonical.Side(lc.Side) != canonical.Side(side) {
 			return nil, fmt.Errorf("position lifecycle changed since the card was shown")
+		}
+		openLc, openErr := a.store.PositionManagement().OpenLifecycleByKey(spec.AccountKey, canonical.Symbol(spec.Symbol), canonical.Side(side))
+		if openErr != nil || openLc == nil || openLc.ID != lc.ID {
+			return nil, fmt.Errorf("position lifecycle was replaced since the card was shown")
 		}
 		trade.PositionSide = side
 		if spec.Quantity > 0 {
@@ -1088,9 +1228,14 @@ func (a *Agent) sendManualTradeAction(
 			kind = types.ProtectionTakeProfit
 			target = trade.TakeProfit
 		}
+		principal := 0.0
+		if kind == types.ProtectionStopLoss && snapshot != nil {
+			principal = snapshot.Balance.Principal
+		}
 		res, err := mgr.UpdateProtection(types.ProtectionUpdateRequest{
 			Symbol: trade.Symbol, Side: manualSpecSide(spec), Kind: kind, Price: target,
 			AccountKey: spec.AccountKey, LifecycleID: spec.LifecycleID, LifecycleRevision: spec.LifecycleRevision,
+			Principal: principal, MaxLossPercent: kernel.MaxLossPercentOfPrincipal,
 		})
 		if err != nil {
 			if errors.Is(err, types.ErrPositionUnprotected) {

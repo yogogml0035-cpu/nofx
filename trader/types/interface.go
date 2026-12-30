@@ -380,6 +380,24 @@ type PositionProtection struct {
 	Reason                     string            // 非 both_active 时的原因（英文，给日志与提示词）
 }
 
+// ProtectionCoverageTolerance 是保护数量足额覆盖的相对容差（与 evaluateEffectiveProtection 同一口径）。
+const ProtectionCoverageTolerance = 1 - 1e-6
+
+// KindCoversFullPosition 报告指定保护类型的有效触发价存在且已覆盖全仓数量。
+func (p PositionProtection) KindCoversFullPosition(kind ProtectionKind) bool {
+	if p.PositionQuantity <= 0 {
+		return false
+	}
+	switch kind {
+	case ProtectionStopLoss:
+		return p.StopLoss > 0 && p.StopLossCoveredQuantity >= p.PositionQuantity*ProtectionCoverageTolerance
+	case ProtectionTakeProfit:
+		return p.TakeProfit > 0 && p.TakeProfitCoveredQuantity >= p.PositionQuantity*ProtectionCoverageTolerance
+	default:
+		return false
+	}
+}
+
 // ProtectionIssue 是供界面本地化的结构化业务问题码与参数（如 code=coverage_short、params.kind=take_profit）。
 type ProtectionIssue struct {
 	Code   string            `json:"code"`
@@ -428,6 +446,8 @@ type ProtectionUpdateResult struct {
 	Status string
 	// NoChange 目标价与已确认有效价相同，未改单。
 	NoChange bool
+	// ProtectionImpact 说明保护调整方式（如 cancel_all_partial_and_replace_full）。
+	ProtectionImpact string
 }
 
 // ProtectiveOrderManager 止损止盈管理能力：每轮读取持仓当前的止损止盈，按需撤旧建新。

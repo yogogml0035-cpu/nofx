@@ -10,6 +10,7 @@ import {
   getAgentTaskEvents,
   isAgentApiError,
   isModelGateError,
+  isPositionRefStaleError,
   parseActionProposal,
   subscribeAgentTaskEvents,
 } from './agent'
@@ -805,6 +806,156 @@ describe('agent API client', () => {
 
     const cancelled = await cancelAgentTask('task-1', { token: 'jwt-1' })
     expect(cancelled.pending).toBe(true)
+  })
+
+  it('sends position_ref on task create and surfaces 409 POSITION_REF_STALE as a typed AgentApiError', async () => {
+    const sentBodies: Array<Record<string, unknown>> = []
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        sentBodies.push(JSON.parse(String(init?.body || '{}')))
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              task_id: 'task-pr-1',
+              state: 'queued',
+              session_version: 0,
+            }),
+            { status: 202 }
+          )
+        )
+      })
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        sentBodies.push(JSON.parse(String(init?.body || '{}')))
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              code: 'POSITION_REF_STALE',
+              error: 'position reference is stale',
+              params: { lifecycle_id: 'lc-1', revision: 2, current_revision: 3 },
+            }),
+            { status: 409 }
+          )
+        )
+      })
+      .mockImplementationOnce(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              code: 'POSITION_REF_INVALID',
+              error: 'position_ref is invalid',
+            }),
+            { status: 400 }
+          )
+        )
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const created = await createAgentTask(
+      {
+        request_id: 'req-pr-1',
+        message: '这个仓止盈够吗',
+        lang: 'zh',
+        session_version: 0,
+        model_id: 'model-1',
+        workspace_context: {
+          view_mode: 'trader',
+          trader_id: 'trader-1',
+          active_symbol: 'ETHUSDT',
+          position_ref: {
+            position_side: 'short',
+            lifecycle_id: 'lc-1',
+            revision: 2,
+          },
+        },
+      },
+      { token: 'jwt-1' }
+    )
+    expect(created.task_id).toBe('task-pr-1')
+    const firstWC = sentBodies[0].workspace_context as Record<string, unknown>
+    expect(firstWC.position_ref).toEqual({
+      position_side: 'short',
+      lifecycle_id: 'lc-1',
+      revision: 2,
+    })
+
+    let staleErr: unknown
+    try {
+      await createAgentTask(
+        {
+          request_id: 'req-pr-2',
+          message: '重试旧仓',
+          lang: 'zh',
+          session_version: 0,
+          model_id: 'model-1',
+          workspace_context: {
+            view_mode: 'trader',
+            trader_id: 'trader-1',
+            active_symbol: 'ETHUSDT',
+            position_ref: {
+              position_side: 'short',
+              lifecycle_id: 'lc-1',
+              revision: 2,
+            },
+          },
+        },
+        { token: 'jwt-1' }
+      )
+    } catch (err) {
+      staleErr = err
+    }
+    expect(isAgentApiError(staleErr)).toBe(true)
+    const typedStale = staleErr as AgentApiError
+    expect(typedStale.status).toBe(409)
+    expect(typedStale.code).toBe('POSITION_REF_STALE')
+    expect(typedStale.params).toEqual({
+      lifecycle_id: 'lc-1',
+      revision: 2,
+      current_revision: 3,
+    })
+    expect(isPositionRefStaleError(typedStale)).toBe(true)
+
+    let invalidErr: unknown
+    try {
+      await createAgentTask(
+        {
+          request_id: 'req-pr-3',
+          message: '坏引用',
+          lang: 'zh',
+          session_version: 0,
+          model_id: 'model-1',
+        },
+        { token: 'jwt-1' }
+      )
+    } catch (err) {
+      invalidErr = err
+    }
+    expect(isAgentApiError(invalidErr)).toBe(true)
+    expect((invalidErr as AgentApiError).code).toBe('POSITION_REF_INVALID')
+    expect(isPositionRefStaleError(invalidErr)).toBe(false)
+
+    const omittedFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ task_id: 'task-pr-4', state: 'queued', session_version: 0 }),
+        { status: 202 }
+      )
+    )
+    vi.stubGlobal('fetch', omittedFetch)
+    await createAgentTask(
+      {
+        request_id: 'req-pr-4',
+        message: '普通对话',
+        lang: 'zh',
+        session_version: 0,
+        model_id: 'model-1',
+        workspace_context: { view_mode: 'trader', trader_id: 'trader-1' },
+      },
+      { token: 'jwt-1' }
+    )
+    const omittedBody = JSON.parse(
+      String(omittedFetch.mock.calls[0][1]?.body || '{}')
+    )
+    expect('position_ref' in omittedBody.workspace_context).toBe(false)
   })
 
   it('sends independent model_id payloads for concurrent createAgentTask requests with no shared mutable client state (AC-12)', async () => {

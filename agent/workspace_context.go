@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
 
+	"nofx/canonical"
 	"nofx/store"
 )
 
@@ -19,13 +22,32 @@ type workspaceContextValue struct {
 
 var validWorkspaceSymbolRe = regexp.MustCompile(`^[A-Z0-9_-]{1,32}$`)
 
+// PositionRef binds one verified open position lifecycle inside workspace_context.
+type PositionRef struct {
+	PositionSide string `json:"position_side"`
+	LifecycleID  string `json:"lifecycle_id"`
+	Revision     int64  `json:"revision"`
+}
+
+// PositionRefError carries the HTTP status, stable business code and safe params
+// for a rejected position_ref binding.
+type PositionRefError struct {
+	HTTPStatus int
+	Code       string
+	Message    string
+	Params     map[string]any
+}
+
+func (e *PositionRefError) Error() string { return e.Message }
+
 type WorkspaceContext struct {
-	ViewMode     string `json:"view_mode,omitempty"`
-	TraderID     string `json:"trader_id,omitempty"`
-	TraderName   string `json:"trader_name,omitempty"`
-	StrategyID   string `json:"strategy_id,omitempty"`
-	StrategyName string `json:"strategy_name,omitempty"`
-	ActiveSymbol string `json:"active_symbol,omitempty"`
+	ViewMode     string       `json:"view_mode,omitempty"`
+	TraderID     string       `json:"trader_id,omitempty"`
+	TraderName   string       `json:"trader_name,omitempty"`
+	StrategyID   string       `json:"strategy_id,omitempty"`
+	StrategyName string       `json:"strategy_name,omitempty"`
+	ActiveSymbol string       `json:"active_symbol,omitempty"`
+	PositionRef  *PositionRef `json:"position_ref,omitempty"`
 }
 
 func normalizeWorkspaceStoreUserID(storeUserID string) string {
@@ -45,6 +67,10 @@ func WithWorkspaceContext(ctx context.Context, wc *WorkspaceContext) context.Con
 		return context.WithValue(ctx, workspaceContextKey{}, workspaceContextValue{})
 	}
 	cp := *wc
+	if wc.PositionRef != nil {
+		pr := *wc.PositionRef
+		cp.PositionRef = &pr
+	}
 	return context.WithValue(ctx, workspaceContextKey{}, workspaceContextValue{wc: &cp})
 }
 
@@ -58,7 +84,109 @@ func WorkspaceContextFromContext(ctx context.Context) *WorkspaceContext {
 		return nil
 	}
 	cp := *v.wc
+	if v.wc.PositionRef != nil {
+		pr := *v.wc.PositionRef
+		cp.PositionRef = &pr
+	}
 	return &cp
+}
+
+func positionRefInvalid(field, message string) *PositionRefError {
+	params := map[string]any{}
+	if field != "" {
+		params["field"] = field
+	}
+	return &PositionRefError{
+		HTTPStatus: 400, Code: "POSITION_REF_INVALID", Message: message, Params: params,
+	}
+}
+
+func positionRefNotFound() *PositionRefError {
+	return &PositionRefError{
+		HTTPStatus: 404, Code: "POSITION_REF_NOT_FOUND", Message: "position reference target not found",
+	}
+}
+
+func parsePositionRefRaw(raw json.RawMessage) (*PositionRef, *PositionRefError) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, positionRefInvalid("position_ref", "position_ref must be an object")
+	}
+	var ref PositionRef
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ref); err != nil {
+		return nil, positionRefInvalid("position_ref", "position_ref has invalid fields")
+	}
+	return &ref, nil
+}
+
+func validatePositionRef(st *store.Store, storeUserID string, wc *WorkspaceContext, ref *PositionRef) (*PositionRef, *store.PositionLifecycle, error) {
+	if ref == nil {
+		return nil, nil, positionRefInvalid("position_ref", "position_ref must be an object")
+	}
+	if wc == nil || strings.TrimSpace(wc.TraderID) == "" {
+		return nil, nil, positionRefInvalid("trader_id", "trader_id is required with position_ref")
+	}
+	symRaw := strings.ToUpper(strings.TrimSpace(wc.ActiveSymbol))
+	if symRaw == "" || !validWorkspaceSymbolRe.MatchString(symRaw) {
+		return nil, nil, positionRefInvalid("active_symbol", "active_symbol must be a valid symbol with position_ref")
+	}
+	side := strings.ToLower(strings.TrimSpace(ref.PositionSide))
+	if side != "long" && side != "short" {
+		return nil, nil, positionRefInvalid("position_side", "position_ref.position_side must be long or short")
+	}
+	lifecycleID := strings.TrimSpace(ref.LifecycleID)
+	if lifecycleID == "" {
+		return nil, nil, positionRefInvalid("lifecycle_id", "position_ref.lifecycle_id is required")
+	}
+	if ref.Revision <= 0 {
+		return nil, nil, positionRefInvalid("revision", "position_ref.revision must be a positive integer")
+	}
+
+	userID := normalizeWorkspaceStoreUserID(storeUserID)
+	traderRow, err := st.Trader().GetByID(strings.TrimSpace(wc.TraderID))
+	if err != nil || traderRow == nil || traderRow.UserID != userID {
+		return nil, nil, positionRefNotFound()
+	}
+	ex, exErr := st.Exchange().GetByID(userID, traderRow.ExchangeID)
+	if exErr != nil || ex == nil || strings.TrimSpace(ex.AccountKey) == "" {
+		return nil, nil, positionRefNotFound()
+	}
+	lc, lcErr := st.PositionManagement().GetLifecycle(lifecycleID)
+	if lcErr != nil {
+		return nil, nil, lcErr
+	}
+	if lc == nil || lc.AccountKey != ex.AccountKey {
+		return nil, nil, positionRefNotFound()
+	}
+	contract := canonical.Symbol(lc.Contract)
+	if canonical.Symbol(symRaw) != contract {
+		return nil, nil, positionRefInvalid("active_symbol", "active_symbol does not match position_ref lifecycle symbol")
+	}
+	if canonical.Side(side) != lc.Side {
+		return nil, nil, positionRefInvalid("position_side", "position_side does not match position_ref lifecycle side")
+	}
+
+	openLc, openErr := st.PositionManagement().OpenLifecycleByKey(ex.AccountKey, contract, lc.Side)
+	if openErr != nil {
+		return nil, nil, openErr
+	}
+	if lc.EndAt != 0 || lc.Revision != ref.Revision || openLc == nil || openLc.ID != lc.ID {
+		currentRevision := lc.Revision
+		if openLc != nil {
+			currentRevision = openLc.Revision
+		}
+		return nil, nil, &PositionRefError{
+			HTTPStatus: 409,
+			Code:       "POSITION_REF_STALE",
+			Message:    "position reference is stale; refresh the position and rebind",
+			Params: map[string]any{
+				"lifecycle_id": lc.ID, "revision": ref.Revision, "current_revision": currentRevision,
+			},
+		}
+	}
+	return &PositionRef{PositionSide: side, LifecycleID: lc.ID, Revision: lc.Revision}, lc, nil
 }
 
 func ensureSanitizedWorkspaceContext(ctx context.Context, st *store.Store, storeUserID string) context.Context {
@@ -97,6 +225,10 @@ func sanitizeWorkspaceContext(st *store.Store, storeUserID string, raw *Workspac
 	if validWorkspaceSymbolRe.MatchString(sym) {
 		out.ActiveSymbol = sym
 	}
+	if raw.PositionRef != nil {
+		pr := *raw.PositionRef
+		out.PositionRef = &pr
+	}
 
 	var ownedTrader *store.Trader
 	if traderID := strings.TrimSpace(raw.TraderID); traderID != "" && st != nil {
@@ -124,7 +256,7 @@ func sanitizeWorkspaceContext(st *store.Store, storeUserID string, raw *Workspac
 		}
 	}
 
-	if out.ViewMode == "" && out.TraderID == "" && out.StrategyID == "" && out.ActiveSymbol == "" {
+	if out.ViewMode == "" && out.TraderID == "" && out.StrategyID == "" && out.ActiveSymbol == "" && out.PositionRef == nil {
 		return nil
 	}
 	return out

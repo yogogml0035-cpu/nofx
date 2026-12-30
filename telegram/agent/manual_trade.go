@@ -10,6 +10,7 @@ import (
 	"time"
 
 	nofxiagent "nofx/agent"
+	"nofx/canonical"
 	"nofx/store"
 )
 
@@ -63,27 +64,21 @@ type ManualTradeArgs struct {
 	StopLoss     float64 `json:"stop_loss"`
 	TakeProfit   float64 `json:"take_profit"`
 	Confirmed    bool    `json:"confirmed,omitempty"` // ignored structurally
+
+	PositionSide            string  `json:"position_side,omitempty"`
+	LifecycleID             string  `json:"lifecycle_id,omitempty"`
+	LifecycleRevision       int64   `json:"lifecycle_revision,omitempty"`
+	Revision                int64   `json:"revision,omitempty"`
+	PositionQuantity        float64 `json:"position_quantity,omitempty"`
+	TrailingOffsetPct       float64 `json:"trailing_offset_pct,omitempty"`
+	TrailingActivationPrice float64 `json:"trailing_activation_price,omitempty"`
+	TrailingPriceType       string  `json:"trailing_price_type,omitempty"`
+	IsCrossMargin           *bool   `json:"is_cross_margin,omitempty"`
+	SlipRatio               float64 `json:"slip_ratio,omitempty"`
 }
 
-// ManualTradeSpec is the canonical snapshot stored inside a Telegram
-// trade.execute proposal envelope.
-type ManualTradeSpec struct {
-	ExchangeID        string  `json:"exchange_id"`
-	AccountKey        string  `json:"account_key"`
-	Action            string  `json:"action"`
-	Symbol            string  `json:"symbol"`
-	Quantity          float64 `json:"quantity,omitempty"`
-	NotionalUSD       float64 `json:"notional_usd,omitempty"`
-	ClosePercent      float64 `json:"close_percent,omitempty"`
-	Leverage          int     `json:"leverage,omitempty"`
-	StopLoss          float64 `json:"stop_loss,omitempty"`
-	TakeProfit        float64 `json:"take_profit,omitempty"`
-	EquityAtProposal  float64 `json:"equity_at_proposal"`
-	AvailableBalance  float64 `json:"available_at_proposal"`
-	ReferencePrice    float64 `json:"reference_price,omitempty"`
-	EstimatedNotional float64 `json:"estimated_notional"`
-	RequiresLarge     bool    `json:"requires_large_order_confirmation,omitempty"`
-}
+// ManualTradeSpec aliases the canonical manual trade spec shared with Web NOFXi.
+type ManualTradeSpec = nofxiagent.ManualTradeSpec
 
 var (
 	// ErrTradeExecutorUnavailable is returned when confirming a trade.execute
@@ -201,6 +196,18 @@ func (a *Agent) draftManualTrade(ctx context.Context, taskID, lang, argsJSON str
 	if !validManualActions[args.Action] {
 		return marshalJSONError("invalid manual trade action: " + args.Action), nil
 	}
+	isOpen := strings.HasPrefix(args.Action, "open_")
+	nonOpenSide := ""
+	if args.LifecycleRevision != 0 && args.Revision != 0 && args.LifecycleRevision != args.Revision {
+		return marshalJSONError("lifecycle_revision and revision disagree"), nil
+	}
+	if !isOpen {
+		side, sideErr := nofxiagent.ValidateNonOpenPositionSide(args.Action, args.PositionSide)
+		if sideErr != nil {
+			return marshalJSONError(sideErr.Error()), nil
+		}
+		nonOpenSide = side
+	}
 	symbol := strings.ToUpper(strings.TrimSpace(args.Symbol))
 	if symbol == "" {
 		return marshalJSONError("symbol is required"), nil
@@ -235,7 +242,6 @@ func (a *Agent) draftManualTrade(ctx context.Context, taskID, lang, argsJSON str
 		return marshalJSONError(err.Error()), nil
 	}
 
-	isOpen := strings.HasPrefix(args.Action, "open_")
 	if isOpen {
 		if args.Quantity <= 0 && args.NotionalUSD <= 0 {
 			return marshalJSONError("quantity or notional_usd must be > 0 for opening positions"), nil
@@ -271,21 +277,93 @@ func (a *Agent) draftManualTrade(ctx context.Context, taskID, lang, argsJSON str
 	}
 
 	spec := ManualTradeSpec{
-		ExchangeID:        ex.ID,
-		AccountKey:        ex.AccountKey,
-		Action:            args.Action,
-		Symbol:            symbol,
-		Quantity:          args.Quantity,
-		NotionalUSD:       args.NotionalUSD,
-		ClosePercent:      args.ClosePercent,
-		Leverage:          args.Leverage,
-		StopLoss:          args.StopLoss,
-		TakeProfit:        args.TakeProfit,
-		EquityAtProposal:  equity,
-		AvailableBalance:  available,
-		ReferencePrice:    price,
-		EstimatedNotional: notional,
-		RequiresLarge:     requiresLarge,
+		Version:                 nofxiagent.ManualTradeSpecVersion,
+		ExchangeID:              ex.ID,
+		AccountKey:              ex.AccountKey,
+		Action:                  args.Action,
+		Symbol:                  canonical.Symbol(symbol),
+		Quantity:                args.Quantity,
+		NotionalUSD:             args.NotionalUSD,
+		ClosePercent:            args.ClosePercent,
+		Leverage:                args.Leverage,
+		IsCrossMargin:           args.IsCrossMargin,
+		SlipRatio:               args.SlipRatio,
+		StopLoss:                args.StopLoss,
+		TakeProfit:              args.TakeProfit,
+		TrailingOffsetPct:       args.TrailingOffsetPct,
+		TrailingActivationPrice: args.TrailingActivationPrice,
+		TrailingPriceType:       strings.ToLower(strings.TrimSpace(args.TrailingPriceType)),
+		EquityAtProposal:        equity,
+		AvailableAtProposal:     available,
+		ReferencePrice:          price,
+		EstimatedNotional:       notional,
+		RequiresLarge:           requiresLarge,
+	}
+	if !isOpen {
+		if strings.TrimSpace(ex.AccountKey) == "" {
+			return marshalJSONError("trading account identity is unverified"), nil
+		}
+		switch args.Action {
+		case "close_long_partial", "close_short_partial":
+			if args.ClosePercent <= 0 || args.ClosePercent >= 100 {
+				return marshalJSONError("close_percent must be strictly between 0 and 100 for partial close"), nil
+			}
+		case "update_stop_loss":
+			if args.StopLoss <= 0 {
+				return marshalJSONError("stop_loss must be positive for update_stop_loss"), nil
+			}
+		case "update_take_profit":
+			if args.TakeProfit <= 0 {
+				return marshalJSONError("take_profit must be positive for update_take_profit"), nil
+			}
+		case "set_trailing_stop":
+			if args.TrailingOffsetPct < 0.2 || args.TrailingOffsetPct > 10 {
+				return marshalJSONError("trailing_offset_pct must be in [0.2, 10.0] for set_trailing_stop"), nil
+			}
+		}
+		contract := canonical.Symbol(symbol)
+		openLc, lcErr := a.st.PositionManagement().OpenLifecycleByKey(ex.AccountKey, contract, nonOpenSide)
+		if lcErr != nil {
+			return marshalJSONError("failed to read position lifecycle: " + lcErr.Error()), nil
+		}
+		if openLc == nil || openLc.EndAt != 0 {
+			return marshalJSONError(fmt.Sprintf("no open %s position lifecycle found for %s", nonOpenSide, contract)), nil
+		}
+		if trimmed := strings.TrimSpace(args.LifecycleID); trimmed != "" && trimmed != openLc.ID {
+			return marshalJSONError("position lifecycle_id does not match the current open position"), nil
+		}
+		reqRev := args.LifecycleRevision
+		if reqRev == 0 {
+			reqRev = args.Revision
+		}
+		if reqRev > 0 && reqRev != openLc.Revision {
+			return marshalJSONError(fmt.Sprintf("position revision %d is stale (current revision %d)", reqRev, openLc.Revision)), nil
+		}
+		if args.PositionQuantity > 0 && math.Abs(args.PositionQuantity-openLc.Quantity) > math.Max(1, openLc.Quantity)*1e-9 {
+			return marshalJSONError(fmt.Sprintf("position_quantity %.8g does not match current position %.8g", args.PositionQuantity, openLc.Quantity)), nil
+		}
+		spec.PositionSide = nonOpenSide
+		spec.LifecycleID = openLc.ID
+		spec.LifecycleRevision = openLc.Revision
+		spec.PositionQuantity = openLc.Quantity
+		spec.PositionEntryPrice = openLc.EntryPrice
+		spec.PositionMarkPrice = openLc.MarkPrice
+		if spec.ReferencePrice <= 0 {
+			spec.ReferencePrice = openLc.MarkPrice
+			if spec.ReferencePrice <= 0 {
+				spec.ReferencePrice = openLc.EntryPrice
+			}
+		}
+		if (args.Action == "close_long" || args.Action == "close_short") && spec.Quantity <= 0 {
+			spec.Quantity = spec.PositionQuantity
+		}
+		notionalQty := spec.PositionQuantity
+		if args.Action == "close_long_partial" || args.Action == "close_short_partial" {
+			notionalQty = spec.PositionQuantity * spec.ClosePercent / 100
+		} else if spec.Quantity > 0 && spec.Quantity < spec.PositionQuantity {
+			notionalQty = spec.Quantity
+		}
+		spec.EstimatedNotional = notionalQty * spec.ReferencePrice
 	}
 
 	options := defaultOptions(lang, "primary")
@@ -325,6 +403,12 @@ func (a *Agent) draftManualTrade(ctx context.Context, taskID, lang, argsJSON str
 			summary += fmt.Sprintf(" Stop-loss %.8g / take-profit %.8g.", args.StopLoss, args.TakeProfit)
 		} else {
 			summary += fmt.Sprintf(" 随单止损 %.8g / 止盈 %.8g。", args.StopLoss, args.TakeProfit)
+		}
+	} else {
+		if isEnglish(lang) {
+			summary += fmt.Sprintf(" Side %s, position quantity %.8g, lifecycle revision %d.", spec.PositionSide, spec.PositionQuantity, spec.LifecycleRevision)
+		} else {
+			summary += fmt.Sprintf(" 方向 %s，原仓数量 %.8g，生命周期修订 %d。", spec.PositionSide, spec.PositionQuantity, spec.LifecycleRevision)
 		}
 	}
 
@@ -375,4 +459,34 @@ func (a *Agent) draftManualTrade(ctx context.Context, taskID, lang, argsJSON str
 		}
 	}
 	return raw, &card
+}
+
+func (a *Agent) verifyTelegramNonOpenTradeIdentity(spec ManualTradeSpec, ex *store.Exchange) error {
+	side, err := nofxiagent.ValidateNonOpenPositionSide(spec.Action, spec.PositionSide)
+	if err != nil {
+		return err
+	}
+	if ex == nil || strings.TrimSpace(ex.AccountKey) == "" || spec.AccountKey != ex.AccountKey {
+		return fmt.Errorf("trading account identity changed")
+	}
+	if strings.TrimSpace(spec.LifecycleID) == "" || spec.LifecycleRevision <= 0 || spec.PositionQuantity <= 0 {
+		return fmt.Errorf("stored position identity is incomplete")
+	}
+	contract := canonical.Symbol(spec.Symbol)
+	lc, lcErr := a.st.PositionManagement().GetLifecycle(spec.LifecycleID)
+	if lcErr != nil || lc == nil {
+		return fmt.Errorf("position lifecycle no longer exists")
+	}
+	if lc.EndAt != 0 || lc.Revision != spec.LifecycleRevision || lc.AccountKey != spec.AccountKey ||
+		canonical.Symbol(lc.Contract) != contract || lc.Side != canonical.Side(side) {
+		return fmt.Errorf("position lifecycle or revision changed since the card was shown")
+	}
+	openLc, openErr := a.st.PositionManagement().OpenLifecycleByKey(spec.AccountKey, contract, side)
+	if openErr != nil || openLc == nil || openLc.ID != lc.ID {
+		return fmt.Errorf("position was replaced by a new lifecycle")
+	}
+	if math.Abs(openLc.Quantity-spec.PositionQuantity) > math.Max(1, spec.PositionQuantity)*1e-9 {
+		return fmt.Errorf("position quantity changed since the card was shown")
+	}
+	return nil
 }
