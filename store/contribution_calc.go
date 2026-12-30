@@ -1886,7 +1886,9 @@ func contributionBuildSummary(rows []contributionSnapshotRecord, q ContributionQ
 	for _, snapshot := range snapshots {
 		switch snapshot.SegmentKind {
 		case ContributionSegmentTrader:
-			traderMap[snapshot.TraderID] = append(traderMap[snapshot.TraderID], snapshot)
+			if strings.TrimSpace(snapshot.TraderID) != "" {
+				traderMap[snapshot.TraderID] = append(traderMap[snapshot.TraderID], snapshot)
+			}
 		case ContributionSegmentManual:
 			manualSegments = append(manualSegments, snapshot)
 		case ContributionSegmentUnattributed:

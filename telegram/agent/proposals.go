@@ -1114,7 +1114,9 @@ func (a *Agent) confirmExternalProposal(
 	}
 
 	// TX2: shared executing -> confirmed|failed transition in store/action_proposal.go.
-	finalRow, finalizeErr := a.st.ActionProposal().FinalizeExecuting(ctx, callerUserID, claimed.ID, a.proposalNow(), result, execErr)
+	finCtx, finCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	finalRow, finalizeErr := a.st.ActionProposal().FinalizeExecuting(finCtx, callerUserID, claimed.ID, a.proposalNow(), result, execErr)
+	finCancel()
 	if execErr != nil {
 		return nil, execErr
 	}

@@ -293,7 +293,11 @@ func (tm *TraderManager) StartHandover(ctx context.Context, st *store.Store, cfg
 		hold.release()
 		return nil, err
 	}
-	prevOwner, _ := hold.readOwner()
+	prevOwner, prevOwnerExisted, err := hold.readOwner()
+	if err != nil {
+		hold.release()
+		return nil, &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
 	ownerWritten := false
 
 	var (
@@ -321,7 +325,7 @@ func (tm *TraderManager) StartHandover(ctx context.Context, st *store.Store, cfg
 		return nil
 	})
 	if err != nil && ownerWritten {
-		hold.restoreOwner(prevOwner)
+		hold.restoreOwner(prevOwner, prevOwnerExisted)
 	}
 	if busy != nil {
 		hold.release()
@@ -530,22 +534,31 @@ func (h *accountHold) recordOwner(userID, traderID string, epoch int64) error {
 	})
 }
 
-func (h *accountHold) readOwner() (*accountlock.Owner, error) {
+func (h *accountHold) readOwner() (*accountlock.Owner, bool, error) {
 	if h == nil || h.domain == nil {
-		return nil, nil
+		return nil, false, nil
 	}
-	return h.domain.Owner(h.key)
+	owner, err := h.domain.Owner(h.key)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return owner, owner != nil, nil
 }
 
-func (h *accountHold) restoreOwner(prev *accountlock.Owner) {
+func (h *accountHold) restoreOwner(prev *accountlock.Owner, existed bool) {
 	if h == nil || h.domain == nil {
 		return
 	}
-	if prev == nil {
+	if !existed {
 		_ = os.Remove(filepath.Join(h.domain.Dir, accountlock.OwnersDir, h.key+".json"))
 		return
 	}
-	_ = h.domain.RecordOwner(*prev)
+	if prev != nil {
+		_ = h.domain.RecordOwner(*prev)
+	}
 }
 
 // release drops this process's hold. A shared hold that another live trader in
@@ -734,7 +747,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 				Reason:             freshRow.Reason,
 				SetRestrictions:    true,
 			})
-			tm.ensureStoppedKeeperIfNeeded(st, freshRow)
+			tm.ensureStoppedKeeperIfNeededLocked(st, freshRow)
 		}
 		return nil
 	}
@@ -890,7 +903,13 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 				}
 			}
 			if reconcileHook != nil {
-				reconcileHook(freshRow.ID)
+				// Release execMu around the test hook so a synchronous StopTrader
+				// simulating a concurrent user stop can serialize its keeper start.
+				func() {
+					tm.execMu.Unlock()
+					defer tm.execMu.Lock()
+					reconcileHook(freshRow.ID)
+				}()
 			}
 			return nil
 		},
@@ -933,7 +952,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 				Reason:             latestRow.Reason,
 				SetRestrictions:    true,
 			})
-			tm.ensureStoppedKeeperIfNeeded(st, latestRow)
+			tm.ensureStoppedKeeperIfNeededLocked(st, latestRow)
 		}
 		logger.Infof("%s ⏹ user stop won mid-recovery; keeping stopped", traderLogTag(freshRow.ID, freshRow.Name))
 		return nil
@@ -982,7 +1001,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 				Reason:             finalRow.Reason,
 				SetRestrictions:    true,
 			})
-			tm.ensureStoppedKeeperIfNeeded(st, finalRow)
+			tm.ensureStoppedKeeperIfNeededLocked(st, finalRow)
 		}
 		return nil
 	}
@@ -1015,7 +1034,10 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 	if err != nil {
 		return err
 	}
-	prevOwner, _ := hold.readOwner()
+	prevOwner, prevOwnerExisted, err := hold.readOwner()
+	if err != nil {
+		return &ExecutionError{Code: ExecutionLockUnavailable, Err: err}
+	}
 	ownerWritten := false
 	var (
 		grant    *store.AccountExecution
@@ -1047,7 +1069,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 		return nil
 	})
 	if err != nil && ownerWritten {
-		hold.restoreOwner(prevOwner)
+		hold.restoreOwner(prevOwner, prevOwnerExisted)
 	}
 	if busy != nil {
 		_ = st.AccountExecution().Audit(key, finalRow.UserID, finalRow.ID, 0, store.AccountAuditStartRejected, "restore",
@@ -1085,6 +1107,7 @@ func (tm *TraderManager) restoreOne(st *store.Store, candidate restoreCandidate,
 	})
 	logger.Infof("%s 🔄 Auto-restored with account epoch %d", traderLogTag(finalRow.ID, finalRow.Name), grant.Epoch)
 	keep = true
+	at.PrepareStart()
 	go tm.runGranted(st, finalRow, at, authority)
 	return nil
 }

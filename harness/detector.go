@@ -31,10 +31,10 @@ var (
 	bareHex64Pattern = regexp.MustCompile(`(^|[^A-Za-z0-9_])([0-9a-fA-F]{64})($|[^A-Za-z0-9_])`)
 )
 
-// safeHexDigestKeys holds exact structured metadata field names that legitimately
-// carry 64-character SHA-256 hex digests inside Harness JSON envelopes.
-var safeHexDigestKeys = map[string]bool{
-	"digest":           true,
+// internalDigestKeys holds exact structured metadata field names emitted by
+// trusted backend tool results that legitimately carry 64-character SHA-256 hex digests.
+// Generic "digest" and user-facing ScanCredentials intentionally have no exemption.
+var internalDigestKeys = map[string]bool{
 	"object_digest":    true,
 	"parameter_digest": true,
 	"model_revision":   true,
@@ -54,9 +54,21 @@ type credentialMatch struct {
 // 64-hex exchange secrets), passphrases, line-split fragments, and escaped
 // credentials inside JSON payloads.
 func ScanCredentials(input string) CredentialScan {
+	return scanCredentials(input, nil)
+}
+
+// ScanToolResultJSON scans a trusted backend tool result payload, allowing
+// structured SHA-256 metadata keys emitted by backend tools (e.g.
+// parameter_digest, object_digest, model_revision) while still flagging bare
+// 64-hex values under generic keys such as "digest".
+func ScanToolResultJSON(input string) CredentialScan {
+	return scanCredentials(input, internalDigestKeys)
+}
+
+func scanCredentials(input string, safeKeys map[string]bool) CredentialScan {
 	trimmed := strings.TrimSpace(input)
 	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
-		if jsonScan, handled := scanJSONCredentials(input, 0); handled {
+		if jsonScan, handled := scanJSONCredentials(input, 0, safeKeys); handled {
 			if jsonScan.Detected {
 				return jsonScan
 			}
@@ -128,7 +140,7 @@ func scanPlainCredentials(input string, checkHex64 bool) CredentialScan {
 
 const maxJSONScanDepth = 4
 
-func scanJSONCredentials(input string, depth int) (CredentialScan, bool) {
+func scanJSONCredentials(input string, depth int, safeKeys map[string]bool) (CredentialScan, bool) {
 	if depth > maxJSONScanDepth {
 		return CredentialScan{}, false
 	}
@@ -146,7 +158,7 @@ func scanJSONCredentials(input string, depth int) (CredentialScan, bool) {
 			}
 		}
 	}
-	redacted, found := redactJSONNode(parsed, "", depth, addKinds)
+	redacted, found := redactJSONNode(parsed, "", depth, safeKeys, addKinds)
 	if !found {
 		return CredentialScan{}, true
 	}
@@ -157,12 +169,12 @@ func scanJSONCredentials(input string, depth int) (CredentialScan, bool) {
 	return CredentialScan{Detected: true, Kinds: kinds, Redacted: string(raw)}, true
 }
 
-func redactJSONNode(v any, key string, depth int, addKinds func([]CredentialKind)) (any, bool) {
+func redactJSONNode(v any, key string, depth int, safeKeys map[string]bool, addKinds func([]CredentialKind)) (any, bool) {
 	switch val := v.(type) {
 	case string:
 		trimmed := strings.TrimSpace(val)
 		if depth < maxJSONScanDepth && len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
-			if nested, handled := scanJSONCredentials(val, depth+1); handled {
+			if nested, handled := scanJSONCredentials(val, depth+1, safeKeys); handled {
 				if nested.Detected {
 					addKinds(nested.Kinds)
 					return nested.Redacted, true
@@ -170,7 +182,7 @@ func redactJSONNode(v any, key string, depth int, addKinds func([]CredentialKind
 				return val, false
 			}
 		}
-		checkHex64 := !safeHexDigestKeys[strings.ToLower(strings.TrimSpace(key))]
+		checkHex64 := !safeKeys[strings.ToLower(strings.TrimSpace(key))]
 		if s := scanPlainCredentials(val, checkHex64); s.Detected {
 			addKinds(s.Kinds)
 			return s.Redacted, true
@@ -179,7 +191,7 @@ func redactJSONNode(v any, key string, depth int, addKinds func([]CredentialKind
 	case []any:
 		found := false
 		for i, item := range val {
-			if next, hit := redactJSONNode(item, "", depth, addKinds); hit {
+			if next, hit := redactJSONNode(item, "", depth, safeKeys, addKinds); hit {
 				val[i] = next
 				found = true
 			}
@@ -187,13 +199,15 @@ func redactJSONNode(v any, key string, depth int, addKinds func([]CredentialKind
 		return val, found
 	case map[string]any:
 		found := false
+		var keyRenames [][2]string
 		for k, item := range val {
 			if ks := scanPlainCredentials(k, true); ks.Detected {
 				addKinds(ks.Kinds)
+				keyRenames = append(keyRenames, [2]string{k, ks.Redacted})
 				found = true
 			}
 			if str, ok := item.(string); ok {
-				checkHex64 := !safeHexDigestKeys[strings.ToLower(strings.TrimSpace(k))]
+				checkHex64 := !safeKeys[strings.ToLower(strings.TrimSpace(k))]
 				if pair := scanPlainCredentials(k+"="+str, checkHex64); pair.Detected {
 					addKinds(pair.Kinds)
 					val[k] = "[REDACTED:" + string(pair.Kinds[0]) + "]"
@@ -201,10 +215,15 @@ func redactJSONNode(v any, key string, depth int, addKinds func([]CredentialKind
 					continue
 				}
 			}
-			if next, hit := redactJSONNode(item, k, depth, addKinds); hit {
+			if next, hit := redactJSONNode(item, k, depth, safeKeys, addKinds); hit {
 				val[k] = next
 				found = true
 			}
+		}
+		for _, rename := range keyRenames {
+			v := val[rename[0]]
+			delete(val, rename[0])
+			val[rename[1]] = v
 		}
 		return val, found
 	default:

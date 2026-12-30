@@ -321,3 +321,56 @@ func TestListUnfinishedExcludesTerminalFailedReplacements(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"pr-planned", "pr-cancelled", "pr-new"}, ids)
 }
+
+func TestListUnfinishedKeepsPostCancelAndUnprotectedFailures(t *testing.T) {
+	st, _ := openTestIntentStore(t)
+	replacements := st.ProtectionReplacement()
+	rows := []*ProtectionReplacement{
+		{
+			ID: "pr-fail-pre", IntentID: "int-fail-pre", AccountKey: "acct-n1",
+			Symbol: "BTCUSDT", Side: "LONG", Kind: "stop_loss",
+			Stage: ProtectionStageFailed, FailureReason: "cancel failed before old cancelled",
+		},
+		{
+			ID: "pr-fail-mismatch", IntentID: "int-fail-mismatch", AccountKey: "acct-n1",
+			Symbol: "BTCUSDT", Side: "LONG", Kind: "stop_loss",
+			Stage: ProtectionStageFailed, CancelledOrderIDsJSON: `["old-1"]`,
+			FailureReason: "position_mismatch_new_position_untouched: lifecycle=lc-1",
+		},
+		{
+			ID: "pr-fail-resolved", IntentID: "int-fail-resolved", AccountKey: "acct-n1",
+			Symbol: "BTCUSDT", Side: "LONG", Kind: "stop_loss",
+			Stage: ProtectionStageFailed, CancelledOrderIDsJSON: `["old-2"]`,
+			ConfirmSource: "operator_resolved", FailureReason: "resolved after manual stop restore",
+		},
+		{
+			ID: "pr-fail-post-cancel", IntentID: "int-fail-post-cancel", AccountKey: "acct-n1",
+			Symbol: "BTCUSDT", Side: "LONG", Kind: "stop_loss",
+			Stage: ProtectionStageFailed, CancelledOrderIDsJSON: `["old-3"]`,
+			FailureReason: "place new failed: exchange timeout",
+		},
+		{
+			ID: "pr-fail-unprotected", IntentID: "int-fail-unprotected", AccountKey: "acct-n1",
+			Symbol: "ETHUSDT", Side: "SHORT", Kind: "stop_loss",
+			Stage: ProtectionStageFailed,
+			FailureReason: "restore stop loss protection failed (position is not protected)",
+		},
+		{
+			ID: "pr-fail-emergency", IntentID: "int-fail-emergency", AccountKey: "acct-n1",
+			Symbol: "SOLUSDT", Side: "LONG", Kind: "stop_loss",
+			Stage: ProtectionStageFailed,
+			FailureReason: "missing_protection_emergency_failed: close rejected",
+		},
+	}
+	for _, r := range rows {
+		_, err := replacements.CreateOrGetProtectionReplacement(r)
+		require.NoError(t, err)
+	}
+	unfinished, err := replacements.ListUnfinishedProtectionReplacements("acct-n1")
+	require.NoError(t, err)
+	ids := make([]string, 0, len(unfinished))
+	for _, row := range unfinished {
+		ids = append(ids, row.ID)
+	}
+	assert.ElementsMatch(t, []string{"pr-fail-post-cancel", "pr-fail-unprotected", "pr-fail-emergency"}, ids)
+}

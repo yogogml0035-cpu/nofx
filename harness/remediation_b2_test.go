@@ -41,9 +41,6 @@ func TestScanCredentialsCoversPromotedTelegramDetections(t *testing.T) {
 	safe := []string{
 		"tx 0x" + bareHex,
 		"确认 prop_0123456789abcdef01234567",
-		`{"object_digest":"` + bareHex + `","message":"hello"}`,
-		`{"parameter_digest":"` + bareHex + `","title":"confirm"}`,
-		`{"model_revision":"` + bareHex + `","message":"hello"}`,
 		"api_something_very_long_identifier_name",
 	}
 	for _, input := range safe {
@@ -51,6 +48,37 @@ func TestScanCredentialsCoversPromotedTelegramDetections(t *testing.T) {
 		assert.False(t, scan.Detected, "benign input %q must not be flagged", input)
 		assert.Equal(t, input, scan.Redacted)
 	}
+
+	// N4: user-facing ScanCredentials must NOT exempt JSON digest keys.
+	for _, userDigestJSON := range []string{
+		`{"digest":"` + bareHex + `"}`,
+		`{"object_digest":"` + bareHex + `","message":"hello"}`,
+		`{"parameter_digest":"` + bareHex + `","title":"confirm"}`,
+		`{"model_revision":"` + bareHex + `","message":"hello"}`,
+	} {
+		scan := ScanCredentials(userDigestJSON)
+		assert.True(t, scan.Detected, "user-facing ScanCredentials must flag %s", userDigestJSON)
+		assert.NotContains(t, scan.Redacted, bareHex)
+	}
+
+	// N4: trusted backend tool results still pass structured ActionProposal digest fields,
+	// while generic "digest" stays flagged even in tool results.
+	toolRes := ToolResult{
+		OK: true,
+		Payload: json.RawMessage(`{"parameter_digest":"` + bareHex + `","object_digest":"` + bareHex + `","model_revision":"` + bareHex + `"}`),
+	}
+	assert.False(t, scanToolResult(toolRes).Detected, "scanToolResult must allow trusted digest metadata fields")
+	assert.True(t, scanToolResult(ToolResult{
+		OK:      true,
+		Payload: json.RawMessage(`{"digest":"` + bareHex + `"}`),
+	}).Detected, "scanToolResult must still reject generic digest field")
+
+	// N4: credential-bearing JSON object keys must be redacted in Redacted output.
+	keyScan := ScanCredentials(`{"sk-proj-abc123def456ghi789_xyz99":"val","api_key=abcd1234efgh5678":"x"}`)
+	require.True(t, keyScan.Detected)
+	assert.NotContains(t, keyScan.Redacted, "sk-proj-abc123def456ghi789_xyz99")
+	assert.NotContains(t, keyScan.Redacted, "abcd1234efgh5678")
+	assert.Contains(t, keyScan.Redacted, "[REDACTED:")
 }
 
 func TestModelClientOptionsPropagatesReasoningEffort(t *testing.T) {
@@ -154,4 +182,45 @@ func TestStoreEventSeqRemainsMonotonicAfterPruneAckedEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	assert.Equal(t, int64(2), pending[0].Seq)
+}
+
+func TestSweepEventRetentionDoesNotDropUndeliveredBurst(t *testing.T) {
+	st, err := OpenStore(tempDBPath(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+
+	base := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return base }
+
+	_, _, err = st.AcceptTask(ctx, Task{
+		ID: "ret-undelivered", Attempt: 1, Digest: "d-ret-u", Role: RoleAssistant,
+		Input: json.RawMessage(`{"messages":[{"role":"user","content":"hi"}]}`),
+		Budget: RoleAssistantBudget(), Deadline: base.Add(10 * time.Minute), Status: TaskAccepted,
+	})
+	require.NoError(t, err)
+
+	// Force undelivered rows slightly over the 16 MiB cap to simulate a burst
+	// arriving between sweeps.
+	chunk := `{"text":"` + strings.Repeat("b", 4<<20) + `"}`
+	for i := 0; i < 4; i++ {
+		_, err = st.db.ExecContext(ctx, `
+			INSERT INTO events (task_id, attempt, seq, type, payload, delivered, created_at)
+			VALUES (?, 1, ?, 'delta', ?, 0, ?)`,
+			"ret-undelivered", i+1, chunk, base.Format(time.RFC3339Nano))
+		require.NoError(t, err)
+	}
+
+	_, err = st.SweepEventRetention(ctx)
+	require.NoError(t, err)
+
+	pending, err := st.PendingEvents(ctx, "ret-undelivered", 1, 0)
+	require.NoError(t, err)
+	assert.Len(t, pending, 4, "SweepEventRetention must not silently drop undelivered events")
+
+	// Next append must fail with ErrEventRetentionExceeded instead of dropping undelivered data.
+	_, err = st.AppendEvent(ctx, Event{
+		TaskID: "ret-undelivered", Attempt: 1, Type: "delta", Payload: json.RawMessage(chunk),
+	})
+	require.ErrorIs(t, err, ErrEventRetentionExceeded)
 }

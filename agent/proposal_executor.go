@@ -168,9 +168,11 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		if prep.runtimeResult != nil {
 			result = *prep.runtimeResult
 		}
+		finCtx, finCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		finalRow, finalizeErr := a.store.ActionProposal().FinalizeExecuting(
-			ctx, uid, claimed.ID, proposals.now(), result, execErr,
+			finCtx, uid, claimed.ID, proposals.now(), result, execErr,
 		)
+		finCancel()
 		if execErr != nil {
 			return nil, execErr
 		}

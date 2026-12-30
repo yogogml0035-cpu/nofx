@@ -2755,11 +2755,9 @@ func (a *Agent) startTraderRuntime(ctx context.Context, uid, traderID string) (*
 	if errPayload != "" {
 		return nil, errPayload
 	}
-	if _, err := a.traderManager.GetTrader(traderID); err == nil {
-		a.traderManager.RemoveTrader(traderID)
-	}
-	// An explicit start adopts the last saved strategy version.
-	tr, err := a.traderManager.AdoptUserTraderFromStore(a.store, uid, traderID)
+	// Build the adopted instance without tearing down any registered stopped
+	// instance or its protection keeper until authority and persistence commit.
+	tr, err := a.traderManager.PrepareAdoptedTrader(a.store, uid, traderID)
 	if err != nil {
 		return nil, marshalToolError("failed to load trader config: " + err.Error())
 	}
@@ -2787,9 +2785,27 @@ func (a *Agent) startTraderRuntime(ctx context.Context, uid, traderID string) (*
 		}
 		return nil, marshalToolError("failed to persist running state: " + err.Error())
 	}
+	prev, keeperDones := a.traderManager.InstallAdoptedTrader(traderID, tr)
+	if prev != nil && prev != tr {
+		prev.RequestStop()
+	}
+	if len(keeperDones) > 0 {
+		deadline := time.NewTimer(5 * time.Second)
+		for _, done := range keeperDones {
+			select {
+			case <-done:
+			case <-deadline.C:
+				deadline.Stop()
+				goto afterKeeperWait
+			}
+		}
+		deadline.Stop()
+	}
+afterKeeperWait:
 	if row, err := a.store.Trader().GetByID(traderID); err == nil && row != nil {
 		tr.SetRunBatch(row.RunID)
 	}
+	tr.PrepareStart()
 	safe.GoNamed("agent-trader-start-"+traderID, func() {
 		a.runStartedTrader(uid, traderID, tr.Run)
 		if revokeErr := a.traderManager.RevokeAuthority(authority, traderID, "run_exited"); revokeErr != nil && a.logger != nil {

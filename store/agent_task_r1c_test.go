@@ -101,3 +101,64 @@ func TestAgentTaskR1cLatePreDeadlineCompletionAndRetentionSweep(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, lateAfterSweep.SnapshotJSON)
 }
+
+func TestAgentTaskR1cRejectsCompletedAtBeforeCreatedAt(t *testing.T) {
+	st, err := New(filepath.Join(t.TempDir(), "r1c-lower.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	tasks := st.AgentTask()
+	ctx := context.Background()
+
+	base := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	deadline := base.Add(10 * time.Minute)
+	beforeCreated := base.Add(-24 * time.Hour)
+	deliveredAt := base.Add(12 * time.Minute)
+
+	// 1) Past deadline, bogus CompletedAt before CreatedAt must NOT trigger R1c grace.
+	tasks.now = func() time.Time { return base }
+	_, _, err = tasks.CreateTask(ctx, CreateAgentTaskRequest{
+		ID: "task-bogus-late", UserID: "user-a", Channel: AgentTaskChannelWeb, SessionGeneration: 0,
+		RequestID: "req-bogus-late", RequestDigest: "d-bogus-late", Role: AgentTaskRoleAssistant,
+		ModelID: "m1", InputJSON: `{"message":"bogus"}`, Deadline: deadline,
+	})
+	require.NoError(t, err)
+	_, err = tasks.MarkRunning(ctx, "task-bogus-late")
+	require.NoError(t, err)
+
+	tasks.now = func() time.Time { return deliveredAt }
+	_, _, err = tasks.AppendTaskEvent(ctx, AppendAgentTaskEvent{
+		TaskID: "task-bogus-late", Attempt: 1, SourceSeq: 1, Type: "terminal",
+		Payload: `{"state":"completed"}`, CompletedAt: beforeCreated,
+	})
+	require.ErrorIs(t, err, ErrAgentTaskDeadline)
+	gotLate, err := tasks.GetTask(ctx, "task-bogus-late")
+	require.NoError(t, err)
+	assert.Equal(t, AgentTaskInterrupted, gotLate.Status)
+	assert.Equal(t, AgentTaskReasonDeadline, gotLate.TerminalReason)
+
+	// 2) Before deadline, bogus CompletedAt before CreatedAt must be ignored so
+	// snapshot_at and dedup_until are never pushed into the past.
+	tasks.now = func() time.Time { return base }
+	_, _, err = tasks.CreateTask(ctx, CreateAgentTaskRequest{
+		ID: "task-bogus-early", UserID: "user-a", Channel: AgentTaskChannelWeb, SessionGeneration: 0,
+		RequestID: "req-bogus-early", RequestDigest: "d-bogus-early", Role: AgentTaskRoleAssistant,
+		ModelID: "m1", InputJSON: `{"message":"early"}`, Deadline: deadline,
+	})
+	require.NoError(t, err)
+	_, err = tasks.MarkRunning(ctx, "task-bogus-early")
+	require.NoError(t, err)
+
+	commitAt := base.Add(2 * time.Minute)
+	tasks.now = func() time.Time { return commitAt }
+	_, _, err = tasks.AppendTaskEvent(ctx, AppendAgentTaskEvent{
+		TaskID: "task-bogus-early", Attempt: 1, SourceSeq: 1, Type: "terminal",
+		Payload: `{"state":"completed"}`, CompletedAt: beforeCreated,
+	})
+	require.NoError(t, err)
+	gotEarly, err := tasks.GetTask(ctx, "task-bogus-early")
+	require.NoError(t, err)
+	require.NotNil(t, gotEarly.SnapshotAt)
+	assert.False(t, gotEarly.SnapshotAt.Before(commitAt), "snapshot_at must not be backdated before CreatedAt/now")
+	require.NotNil(t, gotEarly.DedupUntil)
+	assert.False(t, gotEarly.DedupUntil.Before(commitAt.Add(AgentTaskDedupWindow)), "dedup_until must not expire prematurely")
+}

@@ -41,12 +41,10 @@ var telegramAgentRegistry = struct {
 	mu      sync.RWMutex
 	byKey   map[telegramAgentKey]*Agent
 	byTask  map[string]*taskCallbackState
-	mgrSubs map[*Manager]TaskSubmitter
 	factory func(*Agent) TaskSubmitter
 }{
-	byKey:   map[telegramAgentKey]*Agent{},
-	byTask:  map[string]*taskCallbackState{},
-	mgrSubs: map[*Manager]TaskSubmitter{},
+	byKey:  map[telegramAgentKey]*Agent{},
+	byTask: map[string]*taskCallbackState{},
 }
 
 type taskCallbackState struct {
@@ -120,16 +118,17 @@ func (m *Manager) SetTaskSubmitter(sub TaskSubmitter) {
 	if m == nil {
 		return
 	}
-	telegramAgentRegistry.mu.Lock()
-	if sub == nil {
-		delete(telegramAgentRegistry.mgrSubs, m)
-	} else {
-		telegramAgentRegistry.mgrSubs[m] = sub
-	}
+	m.mu.Lock()
+	agents := make([]*Agent, 0, len(m.agents))
 	for _, a := range m.agents {
+		if a != nil {
+			agents = append(agents, a)
+		}
+	}
+	m.mu.Unlock()
+	for _, a := range agents {
 		a.SetTaskSubmitter(sub)
 	}
-	telegramAgentRegistry.mu.Unlock()
 }
 
 // RunHooks receives progressive UI callbacks during one Telegram agent turn.
@@ -552,16 +551,15 @@ func (a *Agent) buildAccountContext() string {
 	tradersRaw := a.apiTool.execute(&apiRequest{Method: "GET", Path: "/api/my-traders"})
 	sb.WriteString("## Traders\n")
 	var traders []struct {
-		TraderID  string `json:"trader_id"`
-		Name      string `json:"trader_name"`
-		IsRunning bool   `json:"is_running"`
+		TraderID      string `json:"trader_id"`
+		Name          string `json:"trader_name"`
+		IsRunning     bool   `json:"is_running"`
+		DesiredState  string `json:"desired_state"`
+		RuntimeStatus string `json:"runtime_status"`
 	}
 	if err := json.Unmarshal([]byte(tradersRaw), &traders); err == nil && len(traders) > 0 {
 		for _, t := range traders {
-			status := "stopped"
-			if t.IsRunning {
-				status = "RUNNING"
-			}
+			status := formatTraderContextStatus(t.IsRunning, t.DesiredState, t.RuntimeStatus)
 			sb.WriteString(fmt.Sprintf("  • trader_id=\"%s\"  name=%s  [%s]\n", t.TraderID, t.Name, status))
 		}
 	} else {
@@ -570,7 +568,7 @@ func (a *Agent) buildAccountContext() string {
 	sb.WriteString("\n")
 
 	for _, t := range traders {
-		if !t.IsRunning {
+		if !t.IsRunning && strings.ToLower(strings.TrimSpace(t.DesiredState)) != store.TraderDesiredRunning {
 			continue
 		}
 		acct := a.apiTool.execute(&apiRequest{Method: "GET", Path: "/api/account?trader_id=" + t.TraderID})
@@ -579,6 +577,32 @@ func (a *Agent) buildAccountContext() string {
 		sb.WriteString(fmt.Sprintf("Statistics [%s]:\n%s\n\n", t.Name, stats))
 	}
 	return sb.String()
+}
+
+func formatTraderContextStatus(isRunning bool, desiredState, runtimeStatus string) string {
+	desired := strings.ToLower(strings.TrimSpace(desiredState))
+	runtime := strings.ToLower(strings.TrimSpace(runtimeStatus))
+	switch {
+	case runtime == store.TraderRuntimeRecovering:
+		if desired != "" {
+			return "RECOVERING (desired=" + desired + ")"
+		}
+		return "RECOVERING"
+	case runtime == store.TraderRuntimeRestricted:
+		if desired != "" {
+			return "RESTRICTED (desired=" + desired + ")"
+		}
+		return "RESTRICTED"
+	case isRunning:
+		return "RUNNING"
+	case desired == store.TraderDesiredRunning:
+		if runtime != "" {
+			return strings.ToUpper(runtime) + " (desired=running)"
+		}
+		return "DESIRED_RUNNING"
+	default:
+		return "stopped"
+	}
 }
 
 // Run processes one Telegram message and returns the plain final reply.
@@ -629,8 +653,15 @@ func (a *Agent) RunWithHooks(ctx context.Context, userMessage string, hooks RunH
 	// 4. Persist task on the isolated "telegram" channel (never touching "web").
 	taskID, modelID, modelRev, effort, deadline := a.createTelegramTask(ctx, userMessage, lang)
 	if taskID == "" {
-		taskID = store.NewAgentTaskID()
-		deadline = a.proposalNow().Add(store.AgentTaskTimeout)
+		reply := labelOr(
+			"AI 助手暂时不可用，任务持久化失败，请稍后重试。",
+			"AI assistant temporarily unavailable: failed to persist task. Please try again.",
+			lang,
+		)
+		if hooks.OnChunk != nil {
+			hooks.OnChunk(reply)
+		}
+		return RunOutcome{Reply: reply}
 	}
 	finishTask := func(state, reason string) {
 		if a.st == nil || taskID == "" {
@@ -755,9 +786,12 @@ func (a *Agent) RunWithHooks(ctx context.Context, userMessage string, hooks RunH
 	}
 }
 
+const maxR1cGraceRetries = 5
+
 func (a *Agent) pollHarnessTask(ctx context.Context, sub TaskSubmitter, taskID string, deadline time.Time, hooks RunHooks) (state, reason, content string) {
 	var after int64
 	sentProgress := false
+	graceRetries := 0
 	for {
 		events, err := sub.FetchEvents(ctx, taskID, 1, after)
 		if err != nil {
@@ -789,7 +823,8 @@ func (a *Agent) pollHarnessTask(ctx context.Context, sub TaskSubmitter, taskID s
 				if appendErr == nil ||
 					errors.Is(appendErr, store.ErrAgentTaskTerminal) ||
 					errors.Is(appendErr, store.ErrAgentTaskCancelled) ||
-					errors.Is(appendErr, store.ErrAgentTaskCleared) {
+					errors.Is(appendErr, store.ErrAgentTaskCleared) ||
+					errors.Is(appendErr, store.ErrAgentTaskStaleGeneration) {
 					acked = append(acked, ev.Seq)
 				}
 			} else {
@@ -834,6 +869,18 @@ func (a *Agent) pollHarnessTask(ctx context.Context, sub TaskSubmitter, taskID s
 				ht.TerminalState != "" &&
 				!ht.TerminalCommitted.IsZero() &&
 				!ht.TerminalCommitted.After(deadline) {
+				if len(events) > 0 {
+					graceRetries = 0
+				} else if graceRetries >= maxR1cGraceRetries {
+					return string(ht.TerminalState), "recovered_from_harness", content
+				} else {
+					graceRetries++
+				}
+				select {
+				case <-ctx.Done():
+					return string(harness.TaskCancelled), store.AgentTaskReasonCancelled, content
+				case <-time.After(20 * time.Millisecond):
+				}
 				continue
 			}
 			return string(harness.TaskInterrupted), store.AgentTaskReasonDeadline, content
@@ -872,7 +919,7 @@ func (a *Agent) createTelegramTask(ctx context.Context, message, lang string) (t
 	})
 	sum := sha256.Sum256(inputJSON)
 	taskID = store.NewAgentTaskID()
-	reqID := fmt.Sprintf("tg_%d_%d", a.chatID, a.proposalNow().UnixNano())
+	reqID := fmt.Sprintf("tg_%d_%s", a.chatID, taskID)
 	_, _, err = a.st.AgentTask().CreateTask(ctx, store.CreateAgentTaskRequest{
 		ID:                taskID,
 		UserID:            a.userID,

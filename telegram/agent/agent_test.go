@@ -4,12 +4,25 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"nofx/mcp"
+	"nofx/store"
 )
+
+func attachTestStore(t *testing.T, a *Agent) *Agent {
+	t.Helper()
+	st, err := store.New(filepath.Join(t.TempDir(), "tg-agent-test.db"))
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	a.st = st
+	return a
+}
 
 // mockLLM implements mcp.AIClient using pre-programmed LLMResponse objects.
 // Native function calling: CallWithRequestFull is the primary method;
@@ -112,7 +125,7 @@ func mockAPIServer(handlers map[string]string) (*httptest.Server, int) {
 // TestAgentDirectReply: LLM replies with text (no tool calls) — one LLM call.
 func TestAgentDirectReply(t *testing.T) {
 	llm := &mockLLM{responses: []*mcp.LLMResponse{textReply("Hello! How can I help you?")}}
-	a := New(8080, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(8080, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 
 	reply := a.Run("hello", nil)
@@ -136,7 +149,7 @@ func TestAgentAPICall(t *testing.T) {
 		toolCall("c1", "GET", "/api/my-traders", "{}"),
 		textReply("You have one trader: BTC Trader."),
 	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(port, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 
 	reply := a.Run("list my traders", nil)
@@ -162,7 +175,7 @@ func TestAgentMultiStep(t *testing.T) {
 		toolCall("c2", "GET", "/api/positions", "{}"),
 		textReply("Account looks healthy and no open positions."),
 	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(port, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 
 	reply := a.Run("show me account status", nil)
@@ -186,7 +199,7 @@ func TestAgentAPIResultInContext(t *testing.T) {
 		toolCall("c1", "GET", "/api/account", "{}"),
 		textReply("Balance is 1234.56 USDT."),
 	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(port, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	a.Run("show balance", nil)
 
@@ -232,7 +245,7 @@ func TestNarrationStructurallyImpossible(t *testing.T) {
 		malformed,
 		textReply("你有1个策略：BTC Trend。"),
 	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(port, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	reply := a.Run("查询我的策略", nil)
 
@@ -255,7 +268,7 @@ func TestOnChunkCalledWithFinalReply(t *testing.T) {
 		toolCall("c1", "GET", "/api/account", "{}"),
 		textReply("Equity: 500 USDT."),
 	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(port, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 
 	var chunks []string
@@ -297,7 +310,7 @@ func TestModelDirectWriteBlocked(t *testing.T) {
 		toolCall("c3", "POST", "/api/traders/tr1/start", "{}"),
 		textReply("直接写入已被阻止，请使用起草确认卡片流程。"),
 	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(port, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	reply := a.Run("帮我配置个btc趋势策略", nil)
 
@@ -325,7 +338,7 @@ func TestMaxIterations(t *testing.T) {
 	}
 
 	llm := &mockLLM{responses: responses}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(port, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	reply := a.Run("loop forever", nil)
 
@@ -349,7 +362,7 @@ func TestToolCallIDPropagated(t *testing.T) {
 		toolCall("call-xyz-123", "GET", "/api/account", "{}"),
 		textReply("Balance is 999."),
 	}}
-	a := New(port, "tok", "test-user", mockGetLLM(llm), testPrompt)
+	a := attachTestStore(t, New(port, "tok", "test-user", mockGetLLM(llm), testPrompt))
 	a.SetTaskSubmitter(newTestHarnessSubmitter(t, a))
 	a.Run("check balance", nil)
 
