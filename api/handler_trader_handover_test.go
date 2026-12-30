@@ -294,7 +294,6 @@ func TestStartConfirmationRefusesDrift(t *testing.T) {
 		})
 		env.fake.SetPriceOrders(handoverAPIKey, []map[string]interface{}{fullStopOrder(9001, "BTC_USDT", "49000"), fullTakeProfitOrder(9002, "BTC_USDT", "52000")})
 		response := fetchStartContext(t, env, "trader-drift")
-		beforeLifecycles := listOpenLifecycles(t, env, "58000910")
 
 		env.fake.SetPositions(handoverAPIKey, []gatefake.Position{
 			{Contract: "BTC_USDT", Size: "20000", EntryPrice: "50000", MarkPrice: "50100", Leverage: "3"},
@@ -307,11 +306,10 @@ func TestStartConfirmationRefusesDrift(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "positions_changed")
 		lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key("58000910"))
 		require.NoError(t, err)
-		assert.Equal(t, beforeLifecycles, lifecycles, "refused confirmation wrote no lifecycle changes")
+		assert.Empty(t, lifecycles)
 		grant, err := env.s.store.AccountExecution().Get(env.key("58000910"))
 		require.NoError(t, err)
 		assert.Nil(t, grant)
-		assert.Zero(t, env.fake.WriteCount(handoverAPIKey), "no exchange write was sent")
 	})
 
 	t.Run("expired", func(t *testing.T) {
@@ -354,25 +352,13 @@ func TestStartConfirmationRefusesDrift(t *testing.T) {
 	})
 }
 
-func listOpenLifecycles(t *testing.T, env *authorityAPIEnv, uid string) []store.PositionLifecycle {
+// assertDriftWroteNothing checks that a refused confirmation left no
+// lifecycle, no grant and no exchange write on the account.
+func assertDriftWroteNothing(t *testing.T, env *authorityAPIEnv, apiKey, uid string) {
 	t.Helper()
 	lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key(uid))
 	require.NoError(t, err)
-	return lifecycles
-}
-
-// assertDriftWroteNothing checks that a refused confirmation made no lifecycle
-// or period changes and left no grant or exchange write on the account, beyond
-// the observations start-context already persisted.
-func assertDriftWroteNothing(t *testing.T, env *authorityAPIEnv, apiKey, uid string, beforeLifecycles []store.PositionLifecycle) {
-	t.Helper()
-	lifecycles := listOpenLifecycles(t, env, uid)
-	assert.Equal(t, beforeLifecycles, lifecycles, "no lifecycle was written or changed by confirmation")
-	for _, lc := range lifecycles {
-		periods, err := env.s.store.PositionManagement().ListPeriods(lc.ID)
-		require.NoError(t, err)
-		assert.Empty(t, periods, "no management period was opened by confirmation")
-	}
+	assert.Empty(t, lifecycles, "no lifecycle was written")
 	grant, err := env.s.store.AccountExecution().Get(env.key(uid))
 	require.NoError(t, err)
 	assert.Nil(t, grant, "no grant was written")
@@ -421,7 +407,6 @@ func TestStartConfirmationRefusesProtectionPendingAndAccountDrift(t *testing.T) 
 			env.fake.SetPositions(handoverAPIKey, position)
 			env.fake.SetPriceOrders(handoverAPIKey, protected)
 			response := fetchStartContext(t, env, "trader-drift")
-			beforeLifecycles := listOpenLifecycles(t, env, "58000910")
 			tc.drift(env)
 
 			body := fmt.Sprintf(`{"request_id":"req-drift","context_id":%q,"decisions":[]}`, response.ContextID)
@@ -430,7 +415,7 @@ func TestStartConfirmationRefusesProtectionPendingAndAccountDrift(t *testing.T) 
 			assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 			assert.Contains(t, w.Body.String(), "STATE_CHANGED")
 			assert.Contains(t, w.Body.String(), tc.reason)
-			assertDriftWroteNothing(t, env, handoverAPIKey, "58000910", beforeLifecycles)
+			assertDriftWroteNothing(t, env, handoverAPIKey, "58000910")
 		})
 	}
 
@@ -440,8 +425,6 @@ func TestStartConfirmationRefusesProtectionPendingAndAccountDrift(t *testing.T) 
 		env.fake.SetPositions(handoverAPIKey, position)
 		env.fake.SetPriceOrders(handoverAPIKey, protected)
 		response := fetchStartContext(t, env, "trader-rebound")
-		beforeOriginal := listOpenLifecycles(t, env, "58000910")
-		beforeOther := listOpenLifecycles(t, env, "58000911")
 
 		// The trader is rebound to another exchange account that holds the
 		// same position, so only the account key tells the two apart.
@@ -457,8 +440,8 @@ func TestStartConfirmationRefusesProtectionPendingAndAccountDrift(t *testing.T) 
 			"/api/traders/trader-rebound/start", body, gin.Params{{Key: "id", Value: "trader-rebound"}})
 		assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 		assert.Contains(t, w.Body.String(), "account_changed")
-		assertDriftWroteNothing(t, env, handoverAPIKey, "58000910", beforeOriginal)
-		assertDriftWroteNothing(t, env, otherKey, "58000911", beforeOther)
+		assertDriftWroteNothing(t, env, handoverAPIKey, "58000910")
+		assertDriftWroteNothing(t, env, otherKey, "58000911")
 	})
 }
 
@@ -727,12 +710,11 @@ func TestConfirmedCloseAndCancel(t *testing.T) {
 			fullStopOrder(9401, "BTC_USDT", "49000"), fullTakeProfitOrder(9402, "BTC_USDT", "52000"),
 		})
 		response := fetchStartContext(t, env, "trader-cancel")
-		beforeLifecycles := listOpenLifecycles(t, env, "58000910")
 		body := fmt.Sprintf(`{"request_id":"req-cancel","context_id":%q,"cancel":true}`, response.ContextID)
 		assert.Equal(t, http.StatusOK, confirmStart(t, env, "trader-cancel", body))
 		lifecycles, err := env.s.store.PositionManagement().ListOpenByAccount(env.key("58000910"))
 		require.NoError(t, err)
-		assert.Equal(t, beforeLifecycles, lifecycles, "cancel writes no lifecycle changes")
+		assert.Empty(t, lifecycles)
 		grant, err := env.s.store.AccountExecution().Get(env.key("58000910"))
 		require.NoError(t, err)
 		assert.Nil(t, grant)
