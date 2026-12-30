@@ -1428,11 +1428,14 @@ func (a *Agent) executionResultFromCard(ctx context.Context, uid string, card Ac
 	}
 	safeResult := result.Payload
 	if row.Status == store.ProposalStatusFailed {
-		// Never return stored raw error strings to clients; overwrite with the
-		// cleaned display message while keeping non-sensitive metadata.
-		safeResult = make(map[string]any, len(result.Payload)+1)
-		for key, value := range result.Payload {
-			if key != "error" && key != "error_user_safe" {
+		// Allowlist flat metadata keys so raw error strings, *_error keys, and
+		// nested audit maps from stored payloads never reach clients.
+		safeResult = make(map[string]any, 11)
+		for _, key := range []string{
+			"operation_id", "action", "symbol", "side", "exchange_id", "object_id",
+			"lifecycle_id", "lifecycle_revision", "quantity", "estimated_notional",
+		} {
+			if value, ok := result.Payload[key]; ok {
 				safeResult[key] = value
 			}
 		}

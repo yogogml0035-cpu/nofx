@@ -1249,6 +1249,16 @@ func (a *Agent) sendManualTradeAction(
 		if kind == types.ProtectionStopLoss && snapshot != nil {
 			principal = snapshot.Balance.Principal
 		}
+		if kind == types.ProtectionStopLoss && snapshot != nil && principal > 0 {
+			if pos, ok := snapshot.findPosition(trade.Symbol, manualSpecSide(spec)); ok {
+				// Gate 上限错误是无类型字符串；先用本地数值上限校验返回可识别的类型化拒绝。
+				if capErr := kernel.ValidatePositionStopLossLoss(kernel.PositionInfo{
+					Side: manualSpecSide(spec), EntryPrice: pos.EntryPrice, Quantity: pos.Quantity,
+				}, target, principal); capErr != nil {
+					return trader.DispatchSendResult{}, capErr
+				}
+			}
+		}
 		res, err := mgr.UpdateProtection(types.ProtectionUpdateRequest{
 			Symbol: trade.Symbol, Side: manualSpecSide(spec), Kind: kind, Price: target,
 			AccountKey: spec.AccountKey, LifecycleID: spec.LifecycleID, LifecycleRevision: spec.LifecycleRevision,
@@ -1504,6 +1514,10 @@ func (e *manualTradeExecutor) resultFromIntent(row *store.ActionProposal, spec m
 	}
 	if cause != nil {
 		payload["error"] = cause.Error()
+		var capErr *kernel.LossAtStopCapError
+		if errors.As(cause, &capErr) {
+			payload["safe_reason"] = capErr.UserSafeMessage()
+		}
 	}
 	if capture != nil {
 		if capture.OpenResult != nil {
@@ -1864,7 +1878,7 @@ func tradeProposalMessage(lang, stage string, payload map[string]any, already bo
 	en := normalizeProposalLang(lang) == "en"
 	reason := ""
 	if payload != nil {
-		if raw, ok := payload["error"].(string); ok {
+		if raw, ok := payload["safe_reason"].(string); ok {
 			reason = strings.TrimSpace(raw)
 		}
 	}
