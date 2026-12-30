@@ -20,7 +20,14 @@ import {
 } from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
 import { isTraderActive } from '../../lib/api/traders'
-import { NofxSelect } from '../ui/select'
+import {
+  Combobox,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { parseInitialBalance } from './traderUpdateRequest'
 import {
   MAX_SCAN_INTERVAL_MINUTES,
@@ -362,11 +369,19 @@ export function TraderConfigModal({
                   <label className="text-sm text-nofx-text block mb-2">
                     {t('aiModelRequired', language)}
                   </label>
-                  <NofxSelect
+                  <Combobox
                     value={formData.ai_model}
-                    onChange={(val) => handleInputChange('ai_model', val)}
+                    onValueChange={(val) => handleInputChange('ai_model', val)}
                     disabled={isReadOnly}
-                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
+                    placeholder={t('aiModelRequired', language)}
+                    searchPlaceholder={
+                      language === 'zh' ? '搜索模型…' : 'Search models…'
+                    }
+                    emptyText={
+                      language === 'zh' ? '无匹配模型' : 'No matching models'
+                    }
+                    aria-label={t('aiModelRequired', language)}
+                    className="w-full"
                     options={availableModels.map((model) => ({
                       value: model.id,
                       label: getShortName(model.name || model.id).toUpperCase(),
@@ -377,22 +392,34 @@ export function TraderConfigModal({
                   <label className="text-sm text-nofx-text block mb-2">
                     {t('exchangeRequired', language)}
                   </label>
-                  <NofxSelect
+                  <Select
                     value={formData.exchange_id}
-                    onChange={handleExchangeChange}
+                    onValueChange={handleExchangeChange}
                     disabled={isReadOnly}
-                    className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
-                    options={availableExchanges.map((exchange) => ({
-                      value: exchange.id,
-                      label:
-                        getShortName(
-                          exchange.name || exchange.exchange_type || exchange.id
-                        ).toUpperCase() +
-                        (exchange.account_name
-                          ? ` - ${exchange.account_name}`
-                          : ''),
-                    }))}
-                  />
+                  >
+                    <SelectTrigger
+                      aria-label={t('exchangeRequired', language)}
+                      className="w-full"
+                    >
+                      <SelectValue
+                        placeholder={t('exchangeRequired', language)}
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {availableExchanges.map((exchange) => (
+                        <SelectItem key={exchange.id} value={exchange.id}>
+                          {getShortName(
+                            exchange.name ||
+                              exchange.exchange_type ||
+                              exchange.id
+                          ).toUpperCase() +
+                            (exchange.account_name
+                              ? ` - ${exchange.account_name}`
+                              : '')}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   {/* Exchange Registration Link */}
                   {formData.exchange_id &&
                     (() => {
@@ -439,14 +466,22 @@ export function TraderConfigModal({
                 <label className="text-sm text-nofx-text block mb-2">
                   {t('useStrategy', language)}
                 </label>
-                <NofxSelect
+                <Combobox
                   value={formData.strategy_id}
-                  onChange={(val) => {
+                  onValueChange={(val) => {
                     strategyTouched.current = true
                     handleInputChange('strategy_id', val)
                   }}
                   disabled={isReadOnly}
-                  className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text"
+                  placeholder={t('noStrategyManual', language)}
+                  searchPlaceholder={
+                    language === 'zh' ? '搜索策略…' : 'Search strategies…'
+                  }
+                  emptyText={
+                    language === 'zh' ? '无匹配策略' : 'No matching strategies'
+                  }
+                  aria-label={t('useStrategy', language)}
+                  className="w-full"
                   options={[
                     { value: '', label: t('noStrategyManual', language) },
                     ...strategies.map((strategy) => ({

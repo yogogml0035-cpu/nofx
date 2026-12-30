@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { toast } from 'sonner'
 import { TelegramConfigModal } from './TelegramConfigModal'
 import { api } from '../../lib/api'
@@ -64,8 +70,18 @@ describe('TelegramConfigModal', () => {
     fireEvent.change(screen.getByPlaceholderText(TOKEN_PLACEHOLDER), {
       target: { value: ` ${VALID_TOKEN} ` },
     })
-    fireEvent.click(screen.getByText('— Auto-select (recommended)'))
-    fireEvent.click(screen.getByText('T01 Model (synthetic)'))
+    const modelTrigger = screen.getByRole('combobox', {
+      name: 'Select AI Model (optional)',
+    })
+    fireEvent.click(modelTrigger)
+    const listbox = await screen.findByRole('listbox')
+    fireEvent.click(
+      within(listbox).getByRole('option', {
+        name: 'T01 Model (synthetic)',
+      })
+    )
+    expect(modelTrigger).toHaveTextContent('T01 Model (synthetic)')
+    await waitFor(() => expect(modelTrigger).toHaveFocus())
     fireEvent.click(screen.getByRole('button', { name: /Save & Continue/i }))
 
     await waitFor(() =>

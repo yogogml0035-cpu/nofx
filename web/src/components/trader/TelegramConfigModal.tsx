@@ -11,7 +11,7 @@ import { toast } from 'sonner'
 import { api } from '../../lib/api'
 import type { TelegramConfig, AIModel } from '../../types'
 import { t, type Language } from '../../i18n/translations'
-import { NofxSelect } from '../ui/select'
+import { Combobox } from '@/components/ui/select'
 import { ModelStepIndicator } from './ModelStepIndicator'
 
 const FIELD_BORDER = 'border-[rgba(25,36,52,0.14)]'
@@ -111,7 +111,7 @@ export function TelegramConfigModal({
   ]
 
   // Model selector shared between steps
-  const ModelSelector = () => (
+  const renderModelSelector = () => (
     <div className="space-y-2">
       <label className="text-sm font-semibold text-nofx-text">
         {t('telegram.selectAiModel', language)}
@@ -121,9 +121,9 @@ export function TelegramConfigModal({
           {t('telegram.noEnabledModels', language)}
         </div>
       ) : (
-        <NofxSelect
+        <Combobox
           value={selectedModelId}
-          onChange={(val) => setSelectedModelId(val)}
+          onValueChange={(val) => setSelectedModelId(val)}
           options={[
             { value: '', label: t('telegram.autoSelect', language) },
             ...models.map((m) => ({
@@ -131,8 +131,10 @@ export function TelegramConfigModal({
               label: `${m.name} (${m.provider}${m.customModelName ? ` · ${m.customModelName}` : ''})`,
             })),
           ]}
-          className={`w-full px-4 py-3 text-sm ${inputClass}`}
-          style={{ color: selectedModelId ? undefined : 'var(--muted)' }}
+          aria-label={t('telegram.selectAiModel', language)}
+          searchPlaceholder={language === 'zh' ? '搜索模型…' : 'Search models…'}
+          emptyText={language === 'zh' ? '无匹配模型' : 'No matching models'}
+          className="w-full"
         />
       )}
       <div className="text-xs text-nofx-text-muted">
@@ -240,7 +242,7 @@ export function TelegramConfigModal({
                     </div>
                   </div>
 
-                  <ModelSelector />
+                  {renderModelSelector()}
 
                   <button
                     onClick={handleSaveToken}
@@ -484,9 +486,9 @@ function BoundModelSelector({
         {t('telegram.aiModelLabel', language)}
       </label>
       <div className="flex gap-2">
-        <NofxSelect
+        <Combobox
           value={modelId}
-          onChange={(val) => setModelId(val)}
+          onValueChange={(val) => setModelId(val)}
           options={[
             { value: '', label: t('telegram.aiModelAutoSelect', language) },
             ...models.map((m) => ({
@@ -494,8 +496,10 @@ function BoundModelSelector({
               label: `${m.name}${m.customModelName ? ` · ${m.customModelName}` : ''}`,
             })),
           ]}
-          className={`flex-1 px-3 py-2.5 text-sm ${inputClass}`}
-          style={{ color: modelId ? undefined : 'var(--muted)' }}
+          aria-label={t('telegram.aiModelLabel', language)}
+          searchPlaceholder={language === 'zh' ? '搜索模型…' : 'Search models…'}
+          emptyText={language === 'zh' ? '无匹配模型' : 'No matching models'}
+          className="flex-1"
         />
         <button
           onClick={handleSave}

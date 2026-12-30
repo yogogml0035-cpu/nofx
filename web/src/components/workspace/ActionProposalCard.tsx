@@ -20,7 +20,7 @@ import type {
   WorkspaceFocusContext,
 } from '../../types'
 import { StopPreviewList } from '../trader/StopTraderDialog'
-import { NofxSelect, type SelectOption } from '../ui/select'
+import { Combobox, type SelectOption } from '@/components/ui/select'
 
 export interface ActionProposalCardProps {
   proposal: MessageActionProposal
@@ -696,13 +696,19 @@ export function ActionProposalCard({
           <div className="break-words text-[11px] font-medium text-nofx-text-main">
             {t('workspace.proposalForkTargetLabel', language)}
           </div>
-          <NofxSelect
+          <Combobox
             value={selectedForkTraderId}
-            onChange={setSelectedForkTraderId}
+            onValueChange={setSelectedForkTraderId}
             options={forkTraderOptions}
             size="sm"
             disabled={submittingKey !== null}
             placeholder={t('workspace.proposalForkTargetPlaceholder', language)}
+            searchPlaceholder={
+              language === 'zh' ? '搜索交易员…' : 'Search traders…'
+            }
+            emptyText={
+              language === 'zh' ? '无匹配交易员' : 'No matching traders'
+            }
             aria-label={t('workspace.proposalForkTargetLabel', language)}
             data-testid={`proposal-fork-target-${proposal.proposal_id}`}
             className="w-full"

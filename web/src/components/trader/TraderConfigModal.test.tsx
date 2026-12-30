@@ -642,13 +642,19 @@ describe('TraderConfigModal – create-mode default strategy selection', () => {
     })
 
     // 打开策略下拉并明确选择“手动配置”（空值）
+    const strategyTrigger = screen.getByRole('combobox', {
+      name: 'Use Strategy',
+    })
+    fireEvent.click(strategyTrigger)
+    const listbox = await screen.findByRole('listbox')
     fireEvent.click(
-      screen.getByText('-- No Strategy (Manual Configuration) --')
+      within(listbox).getByRole('option', {
+        name: '-- No Strategy (Manual Configuration) --',
+      })
     )
-    const options = screen.getAllByText(
+    expect(strategyTrigger).toHaveTextContent(
       '-- No Strategy (Manual Configuration) --'
     )
-    fireEvent.click(options[options.length - 1])
 
     await act(async () => {
       resolveStrategies?.({

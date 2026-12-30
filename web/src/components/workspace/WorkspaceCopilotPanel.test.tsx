@@ -684,7 +684,7 @@ describe('WorkspaceCopilotPanel', () => {
     expect(within(resolvedCard).queryByRole('button')).toBeNull()
   })
 
-  it('supports shared-strategy apply_shared and fork_for_trader with NofxSelect target trader picker', async () => {
+  it('supports shared-strategy apply_shared and fork_for_trader with target trader picker', async () => {
     const sharedProposal: ActionProposal = {
       proposal_id: 'prop_shared_1',
       action_kind: 'strategy.update',
@@ -1391,7 +1391,9 @@ describe('WorkspaceCopilotPanel', () => {
         }),
     ])
     renderPanel({ language: 'zh' })
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '为什么失败' } })
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: '为什么失败' },
+    })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
     await waitFor(() =>
       expect(screen.getByTestId('copilot-task-failed')).toHaveTextContent(

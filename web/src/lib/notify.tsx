@@ -6,6 +6,9 @@ export interface ConfirmOptions {
   message?: string
   okText?: string
   cancelText?: string
+  danger?: boolean
+  busy?: boolean
+  confirmDisabled?: boolean
 }
 
 // 全局 confirm 函数的引用，将在 ConfirmDialogProvider 中设置

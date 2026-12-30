@@ -15,7 +15,13 @@ import { api } from '../../lib/api'
 import { isStateChangedError, newClientRequestId } from '../../lib/api/traders'
 import { notify } from '../../lib/notify'
 import { useConfirmDialog } from '../common/ConfirmDialog'
-import { NofxSelect } from '../ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { formatPrice, formatQuantity } from '../../utils/format'
 import {
   entrySourceLabel,
@@ -91,7 +97,9 @@ export function WorkspacePositionsTab({
   )
   const [revisions, setRevisions] = useState<Record<string, number>>({})
   const [noTouchTarget, setNoTouchTarget] = useState<NoTouchTarget | null>(null)
-  const [noTouchPreset, setNoTouchPreset] = useState<'30m' | '1h' | '4h' | 'custom'>('1h')
+  const [noTouchPreset, setNoTouchPreset] = useState<
+    '30m' | '1h' | '4h' | 'custom'
+  >('1h')
   const [noTouchCustomMinutes, setNoTouchCustomMinutes] = useState('')
   const [noTouchError, setNoTouchError] = useState<string | null>(null)
   const [pageSize, setPageSize] = useState<number>(20)
@@ -244,9 +252,7 @@ export function WorkspacePositionsTab({
         await refreshAfterMutation()
       } else {
         notify.error(
-          err instanceof Error
-            ? err.message
-            : t('operationFailed', language)
+          err instanceof Error ? err.message : t('operationFailed', language)
         )
       }
       return false
@@ -303,7 +309,9 @@ export function WorkspacePositionsTab({
     if (noTouchPreset === 'custom') {
       const minutes = Number(noTouchCustomMinutes)
       if (!Number.isFinite(minutes) || minutes < 1 || minutes > 10080) {
-        setNoTouchError(t('workspace.positions.noTouchInvalidMinutes', language))
+        setNoTouchError(
+          t('workspace.positions.noTouchInvalidMinutes', language)
+        )
         return
       }
       until = Date.now() + Math.round(minutes) * 60_000
@@ -316,7 +324,11 @@ export function WorkspacePositionsTab({
     }
 
     setNoTouchError(null)
-    const ok = await applyManagement(noTouchTarget.lifecycleId, 'no_touch', until)
+    const ok = await applyManagement(
+      noTouchTarget.lifecycleId,
+      'no_touch',
+      until
+    )
     if (ok) {
       setNoTouchTarget(null)
       setNoTouchCustomMinutes('')
@@ -434,7 +446,10 @@ export function WorkspacePositionsTab({
                           <span
                             data-testid={`badge-manual-${lifecyclePos.lifecycle_id}`}
                             className="whitespace-nowrap rounded bg-slate-200 px-1.5 py-0.5 font-semibold text-slate-800"
-                            title={t('workspace.positions.restrictionManualOnly', language)}
+                            title={t(
+                              'workspace.positions.restrictionManualOnly',
+                              language
+                            )}
                           >
                             {t('workspace.positions.badgeManualOnly', language)}
                           </span>
@@ -449,16 +464,23 @@ export function WorkspacePositionsTab({
                             }`}
                           >
                             {activeNoTouch
-                              ? t('workspace.positions.badgeNoTouch', language, {
-                                  time:
-                                    lifecyclePos.restriction.until > 0
-                                      ? formatMoment(
-                                          lifecyclePos.restriction.until,
-                                          language
-                                        )
-                                      : '—',
-                                })
-                              : t('workspace.positions.badgeNoTouchExpired', language)}
+                              ? t(
+                                  'workspace.positions.badgeNoTouch',
+                                  language,
+                                  {
+                                    time:
+                                      lifecyclePos.restriction.until > 0
+                                        ? formatMoment(
+                                            lifecyclePos.restriction.until,
+                                            language
+                                          )
+                                        : '—',
+                                  }
+                                )
+                              : t(
+                                  'workspace.positions.badgeNoTouchExpired',
+                                  language
+                                )}
                           </span>
                         )}
                         {!lifecyclePos.permissions.add_risk && (
@@ -468,14 +490,21 @@ export function WorkspacePositionsTab({
                         )}
                         {lifecyclePos.conflict_pending && (
                           <span className="whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-800">
-                            {t('workspace.positions.badgePendingConflict', language, {
-                              count: lifecyclePos.pending_orders.length,
-                            })}
+                            {t(
+                              'workspace.positions.badgePendingConflict',
+                              language,
+                              {
+                                count: lifecyclePos.pending_orders.length,
+                              }
+                            )}
                           </span>
                         )}
                         {!lifecyclePos.exposure_known && (
                           <span className="whitespace-nowrap rounded bg-nofx-danger/10 px-1.5 py-0.5 font-semibold text-nofx-danger">
-                            {t('workspace.positions.badgeExposureUnknown', language)}
+                            {t(
+                              'workspace.positions.badgeExposureUnknown',
+                              language
+                            )}
                           </span>
                         )}
                         {!lifecyclePos.protection.coverage_valid && (
@@ -483,7 +512,10 @@ export function WorkspacePositionsTab({
                             className="rounded bg-nofx-danger/10 px-1.5 py-0.5 font-semibold text-nofx-danger"
                             title={lifecyclePos.protection.reason || undefined}
                           >
-                            {t('workspace.positions.badgePendingProtection', language)}
+                            {t(
+                              'workspace.positions.badgePendingProtection',
+                              language
+                            )}
                             {lifecyclePos.protection.reason
                               ? `: ${lifecyclePos.protection.reason}`
                               : ''}
@@ -505,19 +537,25 @@ export function WorkspacePositionsTab({
                   </td>
                   <td className="min-w-[152px] py-2.5 px-2 text-center align-top">
                     <div className="inline-flex max-w-[220px] flex-wrap items-center justify-center gap-1">
-                      {lifecyclePos && !lifecyclePos.protection.coverage_valid && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onRequestAddProtection?.(lifecyclePos.lifecycle_id)
-                          }}
-                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-800 transition-colors hover:bg-amber-500/20"
-                        >
-                          <ShieldPlus className="h-3 w-3" />
-                          {t('workspace.positions.actionAddProtection', language)}
-                        </button>
-                      )}
+                      {lifecyclePos &&
+                        !lifecyclePos.protection.coverage_valid && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onRequestAddProtection?.(
+                                lifecyclePos.lifecycle_id
+                              )
+                            }}
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-800 transition-colors hover:bg-amber-500/20"
+                          >
+                            <ShieldPlus className="h-3 w-3" />
+                            {t(
+                              'workspace.positions.actionAddProtection',
+                              language
+                            )}
+                          </button>
+                        )}
 
                       <button
                         type="button"
@@ -578,7 +616,10 @@ export function WorkspacePositionsTab({
                           className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-nofx-success/30 bg-nofx-success/10 px-2 py-1 text-[10px] font-semibold text-nofx-success transition-colors hover:bg-nofx-success/20 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <Unlock className="h-3 w-3" />
-                          {t('workspace.positions.actionLiftRestriction', language)}
+                          {t(
+                            'workspace.positions.actionLiftRestriction',
+                            language
+                          )}
                         </button>
                       )}
 
@@ -719,17 +760,25 @@ export function WorkspacePositionsTab({
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2">
               <span>{t('traderDashboard.perPage', language)}:</span>
-              <NofxSelect
-                value={pageSize}
-                onChange={(val) => setPageSize(Number(val))}
-                options={[
-                  { value: 20, label: '20' },
-                  { value: 50, label: '50' },
-                  { value: 100, label: '100' },
-                ]}
-                size="sm"
-                className="rounded border border-[var(--line)] bg-white px-2 py-1 text-xs text-nofx-text-main"
-              />
+              <Select
+                value={String(pageSize)}
+                onValueChange={(val) => setPageSize(Number(val))}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={t('traderDashboard.perPage', language)}
+                  className="w-auto min-w-[4.5rem]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {['20', '50', '100'].map((size) => (
+                    <SelectItem key={size} value={size}>
+                      {size}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             {totalPages > 1 && (
               <div className="flex items-center gap-1">
@@ -816,9 +865,18 @@ export function WorkspacePositionsTab({
             <div className="mt-3 flex flex-wrap gap-2">
               {(
                 [
-                  { id: '30m', label: t('workspace.positions.noTouchPreset30m', language) },
-                  { id: '1h', label: t('workspace.positions.noTouchPreset1h', language) },
-                  { id: '4h', label: t('workspace.positions.noTouchPreset4h', language) },
+                  {
+                    id: '30m',
+                    label: t('workspace.positions.noTouchPreset30m', language),
+                  },
+                  {
+                    id: '1h',
+                    label: t('workspace.positions.noTouchPreset1h', language),
+                  },
+                  {
+                    id: '4h',
+                    label: t('workspace.positions.noTouchPreset4h', language),
+                  },
                 ] as const
               ).map((preset) => (
                 <button
@@ -866,7 +924,10 @@ export function WorkspacePositionsTab({
                     void handleSubmitNoTouch()
                   }
                 }}
-                placeholder={t('workspace.positions.noTouchCustomPlaceholder', language)}
+                placeholder={t(
+                  'workspace.positions.noTouchCustomPlaceholder',
+                  language
+                )}
                 className="mt-1 w-full rounded-md border border-[var(--line)] bg-white px-2.5 py-1.5 font-mono text-xs text-nofx-text-main focus:border-[#295be8] focus:outline-none"
               />
             </div>

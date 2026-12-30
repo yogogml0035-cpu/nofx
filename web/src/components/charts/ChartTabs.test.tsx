@@ -51,7 +51,7 @@ describe('ChartTabs kline symbol selector', () => {
     } as never)
   })
 
-  it('renders the kline symbol selector via NofxSelect without native select and switches symbols', async () => {
+  it('renders the kline symbol selector as an accessible combobox without native select and switches symbols', async () => {
     const { container } = render(
       <LanguageProvider>
         <ChartTabs traderId="trader-1" strategyId="strat-1" />
@@ -111,5 +111,46 @@ describe('ChartTabs kline symbol selector', () => {
     fireEvent.change(input, { target: { value: 'doge' } })
     fireEvent.submit(input.closest('form')!)
     expect(onSymbolChange).toHaveBeenCalledWith('DOGEUSDT')
+  })
+
+  it('filters kline symbols by typed search with empty state and selects with ArrowDown/Enter', async () => {
+    render(
+      <LanguageProvider>
+        <ChartTabs traderId="trader-1" strategyId="strat-1" />
+      </LanguageProvider>
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Market Chart/i }))
+    await waitFor(() =>
+      expect(strategyApi.getStrategy).toHaveBeenCalledWith('strat-1', true)
+    )
+
+    const trigger = screen.getByRole('combobox', { name: 'Symbol' })
+    fireEvent.click(trigger)
+
+    const search = await screen.findByRole('textbox', {
+      name: 'Symbol',
+    })
+    await screen.findAllByRole('option')
+
+    fireEvent.change(search, { target: { value: 'SOL' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    expect(screen.getByRole('option')).toHaveTextContent('SOLUSDT')
+
+    fireEvent.change(search, { target: { value: 'DOES-NOT-EXIST' } })
+    await waitFor(() => expect(screen.queryAllByRole('option')).toHaveLength(0))
+    expect(screen.getByText('No matching symbols')).toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: 'ETH' } })
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    fireEvent.keyDown(search, { key: 'Enter' })
+
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await waitFor(() => expect(trigger).toHaveFocus())
+    await waitFor(() =>
+      expect(screen.getByTestId('advanced-chart')).toHaveTextContent(
+        'ETHUSDT (5m)'
+      )
+    )
   })
 })
