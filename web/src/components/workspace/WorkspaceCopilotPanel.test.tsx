@@ -526,6 +526,7 @@ describe('WorkspaceCopilotPanel', () => {
     expect(JSON.parse(String(confirmCalls[0][1].body))).toEqual({
       option: 'confirm',
       lang: 'en',
+      session_version: 0,
     })
 
     const inFlightWarning =
@@ -792,6 +793,7 @@ describe('WorkspaceCopilotPanel', () => {
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({
+          session_version: 0,
           option: 'fork_for_trader',
           target_trader_id: 'tr-beta',
           lang: 'en',

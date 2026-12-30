@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"nofx/manager"
+	"nofx/mcp"
 	"nofx/store"
 
 	"gorm.io/gorm"
@@ -129,10 +130,14 @@ type fakeTradeExecutor struct {
 }
 
 func (f *fakeTradeExecutor) ExecuteTradeProposal(ctx context.Context, tx *gorm.DB, p *store.ActionProposal, option string) (store.ProposalResult, error) {
+	return store.ProposalResult{OperationID: manualOperationID(p.ID), Stage: store.IntentStagePrepared, RefreshScopes: tradeRefreshScopes()}, nil
+}
+
+func (f *fakeTradeExecutor) DispatchTradeProposal(ctx context.Context, uid string, row *store.ActionProposal) (store.ProposalResult, error) {
 	f.mu.Lock()
 	f.calls = f.calls + 1
 	f.mu.Unlock()
-	return store.ProposalResult{OperationID: "op_trade_stable", Stage: "accepted", RefreshScopes: []string{"positions", "account"}}, nil
+	return store.ProposalResult{OperationID: manualOperationID(row.ID), Stage: store.IntentStageSent, RefreshScopes: []string{"positions", "account"}}, nil
 }
 
 // AC-09: a trade card returns a stable operation id and its actual stage,
@@ -142,7 +147,8 @@ func TestTradeProposalReturnsStableOperationID(t *testing.T) {
 	fake := &fakeTradeExecutor{}
 	env.agent.SetTradeProposalExecutor(fake)
 	p, err := env.agent.ensureProposals().Create(context.Background(), "user-a", proposalMeta{
-		ObjectType: "trade", Risk: "high", ToolName: "execute_trade",
+		SessionGeneration: generationPtr(0),
+		ObjectType:        "trade", Risk: "high", ToolName: "execute_trade",
 		ArgsJSON: `{"action":"open_long","symbol":"BTCUSDT","quantity":0.01}`,
 	}, ActionProposal{
 		ActionKind: ProposalActionTradeExecute, Title: "确认开多 BTC",
@@ -152,11 +158,11 @@ func TestTradeProposalReturnsStableOperationID(t *testing.T) {
 	tradeCtx := WithSessionPolicy(context.Background(), SessionPolicy{Authenticated: true, CanExecuteTrade: true})
 	res, err := env.agent.ConfirmProposal(tradeCtx, "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, err)
-	assert.Equal(t, "op_trade_stable", res.OperationID)
-	assert.Equal(t, "accepted", res.Stage)
+	assert.NotEmpty(t, res.OperationID)
+	assert.Equal(t, store.IntentStageSent, res.Stage)
 	again, err := env.agent.ConfirmProposal(tradeCtx, "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, err)
-	assert.Equal(t, "op_trade_stable", again.OperationID)
+	assert.Equal(t, res.OperationID, again.OperationID)
 	assert.True(t, again.AlreadyProcessed)
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -182,43 +188,64 @@ func TestToolSchemasExposeNoCredentials(t *testing.T) {
 	assert.Contains(t, raw, "has_api_key")
 }
 
-// AC-06: an ambiguous text confirm re-displays the actual cards instead of
-// guessing one.
-func TestAmbiguousTextConfirmRedisplaysCards(t *testing.T) {
+// After text-confirm removal, a bare 确认 is a normal conversational message:
+// with a scripted model it reaches the model and never resolves any card.
+func TestBareConfirmTextNeverExecutesProposals(t *testing.T) {
 	env := newProposalTestEnv(t)
 	_ = oneProposal(t, env, "manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
 	_ = oneProposal(t, env, "manage_trader", `{"action":"update","trader_id":"trader-a-stopped","scan_interval_minutes":12}`)
 
-	var cards int
-	reply, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", SessionUserIDFromKey("user-a"), "确认", func(event, data string) {
-		if event == StreamEventActionProposal {
-			cards++
+	env.agent.SetAIClient(&scriptedAIClient{
+		fullResponses: []*mcp.LLMResponse{{Content: "请点击具体确认卡上的按钮。"}},
+	})
+	var resolvedEvents int
+	reply, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", SessionUserIDFromKey("user-a"), "确认", func(event, _ string) {
+		if event == "action_proposal_resolved" {
+			resolvedEvents++
 		}
 	})
 	require.NoError(t, err)
-	assert.Contains(t, reply, "多个待确认")
-	assert.Equal(t, 1, cards, "the newest card is re-displayed")
-	tr, err := env.store.Trader().GetByID("trader-a-stopped")
+	assert.Contains(t, reply, "按钮")
+	assert.Equal(t, 0, resolvedEvents)
+	pendings, err := env.store.ActionProposal().ListPending(context.Background(), "user-a", "web", 0, 10)
 	require.NoError(t, err)
-	assert.Equal(t, 5, tr.ScanIntervalMinutes, "ambiguity must not execute anything")
+	assert.Len(t, pendings, 2, "bare 确认 must leave all pending cards untouched")
 }
 
-// AC-02/AC-06: an explicit text confirm resolves the card and emits the
-// resolved event without a model.
-func TestTextConfirmResolvesWithoutModel(t *testing.T) {
+// Explicit "确认 prop_..." text never authorizes a proposal and never bypasses
+// the model gate.
+func TestExplicitTextConfirmNeverResolvesWithoutModel(t *testing.T) {
 	env := newProposalTestEnv(t)
 	p := oneProposal(t, env, "manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
 
-	var resolved string
-	_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", SessionUserIDFromKey("user-a"), "确认 "+p.ProposalID, func(event, data string) {
-		if event == StreamEventActionProposalResolved {
-			resolved = data
-		}
-	})
-	require.NoError(t, err)
-	assert.Contains(t, resolved, p.ProposalID)
+	// With zero models, "确认 <id>" goes through the normal model gate and fails.
+	models, listErr := env.store.AIModel().List("user-a")
+	require.NoError(t, listErr)
+	for _, m := range models {
+		_ = env.store.AIModel().Delete("user-a", m.ID)
+	}
+	env.agent.SetAIClient(nil)
+	_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", SessionUserIDFromKey("user-a"), "确认 "+p.ProposalID, nil)
+	require.ErrorIs(t, err, ErrModelNotConfigured)
 	_, err = env.store.Strategy().Get("user-a", "strat-a-unused")
-	require.Error(t, err)
+	require.NoError(t, err, "text confirm must not delete the strategy")
+	stored, getErr := env.store.ActionProposal().GetForUser(context.Background(), "user-a", p.ProposalID)
+	require.NoError(t, getErr)
+	assert.Equal(t, store.ProposalStatusPending, stored.Status)
+}
+
+func TestSinglePendingCardTextConfirmDoesNotExecute(t *testing.T) {
+	env := newProposalTestEnv(t)
+	p := oneProposal(t, env, "manage_strategy", `{"action":"delete","strategy_id":"strat-a-unused"}`)
+	env.agent.SetAIClient(&scriptedAIClient{
+		fullResponses: []*mcp.LLMResponse{{Content: "请点击按钮确认。"}},
+	})
+	_, err := env.agent.HandleMessageStreamForStoreUser(context.Background(), "user-a", SessionUserIDFromKey("user-a"), "确认", nil)
+	require.NoError(t, err)
+	_, err = env.store.Strategy().Get("user-a", "strat-a-unused")
+	require.NoError(t, err, "even with a single pending card text confirm must not execute")
+	stored, _ := env.store.ActionProposal().GetForUser(context.Background(), "user-a", p.ProposalID)
+	assert.Equal(t, store.ProposalStatusPending, stored.Status)
 }
 
 // AC-13: the native loop is the only turn path; a first-round model failure is

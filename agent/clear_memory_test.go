@@ -27,7 +27,8 @@ func TestClearRemovesKeptConversationStateAndFencesCards(t *testing.T) {
 		t.Fatalf("seed task state: %v", err)
 	}
 	card, err := a.ensureProposals().Create(ctx, "default", proposalMeta{
-		ObjectType: "strategy", ObjectID: "strat-x", ObjectVersion: 1,
+		SessionGeneration: generationPtr(0),
+		ObjectType:        "strategy", ObjectID: "strat-x", ObjectVersion: 1,
 		ToolName: "manage_strategy", ArgsJSON: `{"action":"delete","strategy_id":"strat-x"}`, Lang: "zh",
 	}, ActionProposal{
 		ActionKind: ProposalActionStrategyDelete, Title: "删除策略", Summary: "删除策略",

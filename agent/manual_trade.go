@@ -504,7 +504,9 @@ func (a *Agent) proposeManualTrade(ctx context.Context, storeUserID string, user
 		return marshalToolError(err.Error())
 	}
 	card := manualTradeCard(ex, spec, risk, lang)
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, storeUserID)
 	proposal, err := a.ensureProposals().Create(ctx, storeUserID, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
 		ObjectType: "trade", ObjectID: ex.ID, ToolName: "execute_trade",
 		ArgsJSON: argsJSONSpec, Lang: lang,
 		Risk:            cardRisk(spec),
@@ -955,8 +957,22 @@ func (e *manualTradeExecutor) ExecuteTradeProposal(ctx context.Context, tx *gorm
 	if err != nil {
 		return store.ProposalResult{}, fmt.Errorf("%w: %v", ErrProposalExecution, err)
 	}
+	return prepareManualTradeProposalIntentTx(tx, p, spec)
+}
+
+// PrepareManualTradeProposalIntentTx prepares the unique ExecutionIntent for a
+// canonical manual trade spec on the caller's TX1 transaction and returns the
+// initial prepared ProposalResult to persist on the proposal row in TX1.
+func PrepareManualTradeProposalIntentTx(tx *gorm.DB, p *store.ActionProposal, spec ManualTradeSpec) (store.ProposalResult, error) {
+	return prepareManualTradeProposalIntentTx(tx, p, spec)
+}
+
+func prepareManualTradeProposalIntentTx(tx *gorm.DB, p *store.ActionProposal, spec manualTradeSpec) (store.ProposalResult, error) {
+	if tx == nil || p == nil {
+		return store.ProposalResult{}, fmt.Errorf("%w: tx and proposal are required for manual trade prepare", ErrProposalExecution)
+	}
 	intent := manualExecutionIntent(p, spec)
-	prepared, _, err := store.NewExecutionIntentStore(tx).Prepare(intent)
+	prepared, _, err := store.NewExecutionIntentStore(tx).PrepareTx(tx, intent)
 	if err != nil {
 		return store.ProposalResult{}, err
 	}
@@ -965,11 +981,12 @@ func (e *manualTradeExecutor) ExecuteTradeProposal(ctx context.Context, tx *gorm
 		Stage:         prepared.Stage,
 		RefreshScopes: tradeRefreshScopes(),
 		Payload: map[string]any{
-			"exchange_id": spec.ExchangeID,
-			"account_key": spec.AccountKey,
-			"action":      spec.Action,
-			"symbol":      canonical.Symbol(spec.Symbol),
-			"side":        strings.ToLower(manualSpecSide(spec)),
+			"operation_id": intent.ID,
+			"exchange_id":  spec.ExchangeID,
+			"account_key":  spec.AccountKey,
+			"action":       spec.Action,
+			"symbol":       canonical.Symbol(spec.Symbol),
+			"side":         strings.ToLower(manualSpecSide(spec)),
 		},
 	}, nil
 }
@@ -1377,6 +1394,12 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 	if current == nil {
 		current = outcome.Intent
 	}
+	if current != nil && current.Stage == store.IntentStagePrepared && dispatchErr != nil {
+		// Coordinator stopped before the conditional dispatch commit (for example
+		// account lock context cancellation): provably nothing was sent.
+		_ = e.agent.store.ExecutionIntent().MarkNotSent(intent.ID, dispatchErr.Error())
+		current, _ = e.agent.store.ExecutionIntent().Get(intent.ID)
+	}
 	var payloadErr error
 	switch {
 	case preSendFailure != nil:
@@ -1409,6 +1432,14 @@ func (e *manualTradeExecutor) DispatchTradeProposal(ctx context.Context, uid str
 		result.Stage = "pending_verification"
 		result.Payload["verification"] = e.manualVerifyUnknownOutcome(adapter, spec)
 		result.Payload["error"] = dispatchErr.Error()
+	}
+	if result.Stage == "" || result.Stage == "prepared" {
+		result.Stage = store.IntentStageNotSent
+		if result.Payload != nil {
+			if _, hasErr := result.Payload["error"]; !hasErr {
+				result.Payload["error"] = "trade stopped before dispatch"
+			}
+		}
 	}
 	if capture.VerifyErr != nil {
 		result.Stage = "protection_unverified"

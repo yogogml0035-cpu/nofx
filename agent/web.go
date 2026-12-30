@@ -234,6 +234,7 @@ func (w *WebHandler) HandleConfirmProposal(rw http.ResponseWriter, r *http.Reque
 		Option         string `json:"option"`
 		TargetTraderID string `json:"target_trader_id"`
 		Lang           string `json:"lang"`
+		SessionVersion *int64 `json:"session_version"`
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -242,7 +243,20 @@ func (w *WebHandler) HandleConfirmProposal(rw http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	res, err := w.agent.ConfirmProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Option, req.TargetTraderID, req.Lang)
+	if req.SessionVersion == nil || *req.SessionVersion < 0 {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": "session_version is required and must be >= 0", "code": "SESSION_VERSION_REQUIRED",
+		})
+		return
+	}
+	if strings.TrimSpace(req.Option) == "" {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": "option is required on confirm", "code": "PROPOSAL_INVALID_OPTION",
+		})
+		return
+	}
+
+	res, err := w.agent.ConfirmProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Option, req.TargetTraderID, req.Lang, *req.SessionVersion)
 	if err != nil {
 		writeProposalError(rw, err)
 		return
@@ -263,7 +277,10 @@ func (w *WebHandler) HandleCancelProposal(rw http.ResponseWriter, r *http.Reques
 	}
 
 	var req struct {
-		Lang string `json:"lang"`
+		Lang           string          `json:"lang"`
+		SessionVersion *int64          `json:"session_version"`
+		Option         json.RawMessage `json:"option"`
+		TargetTraderID json.RawMessage `json:"target_trader_id"`
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -272,12 +289,37 @@ func (w *WebHandler) HandleCancelProposal(rw http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	res, err := w.agent.CancelProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Lang)
+	if req.SessionVersion == nil || *req.SessionVersion < 0 {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": "session_version is required and must be >= 0", "code": "SESSION_VERSION_REQUIRED",
+		})
+		return
+	}
+	if nonEmptyJSONValue(req.Option) || nonEmptyJSONValue(req.TargetTraderID) {
+		writeJSON(rw, http.StatusBadRequest, map[string]string{
+			"error": "cancel does not accept option or target_trader_id", "code": "PROPOSAL_VALIDATION_FAILED",
+		})
+		return
+	}
+
+	res, err := w.agent.CancelProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Lang, *req.SessionVersion)
 	if err != nil {
 		writeProposalError(rw, err)
 		return
 	}
 	writeJSON(rw, http.StatusOK, res)
+}
+
+func nonEmptyJSONValue(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return false
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil && s == "" {
+		return false
+	}
+	return true
 }
 
 // HandleCreateTask handles POST /api/agent/tasks. The create is idempotent on
@@ -681,6 +723,8 @@ func (w *WebHandler) writeTaskError(rw http.ResponseWriter, err error, staleStat
 	}
 	status, code, message := http.StatusInternalServerError, "AGENT_TASK_FAILED", "failed to process the assistant task"
 	switch {
+	case errors.Is(err, ErrProposalTargetRequired):
+		status, code, message = http.StatusBadRequest, "PROPOSAL_TARGET_REQUIRED", "confirm or cancel through the buttons on a specific proposal card"
 	case errors.Is(err, ErrModelNotConfigured):
 		status, code, message = http.StatusBadRequest, "MODEL_NOT_CONFIGURED", "no usable AI model is configured for this account"
 	case errors.Is(err, ErrModelUnavailable):

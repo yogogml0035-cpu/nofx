@@ -193,8 +193,16 @@ func (a *Agent) ExecuteExternalManualTrade(
 	}
 	row := &store.ActionProposal{ID: proposalID, UserID: uid, ArgsJSON: argsJSONSpec}
 	executor := newManualTradeExecutor(a)
-	if _, _, err := a.store.ExecutionIntent().Prepare(manualExecutionIntent(row, spec)); err != nil {
+	// In two-phase flow TX1 already prepared the intent atomically. Only prepare
+	// here when a direct caller arrives without a prior TX1 row; never re-stage.
+	existingIntent, err := a.store.ExecutionIntent().GetByAccountAction(spec.AccountKey, manualOperationID(row.ID))
+	if err != nil {
 		return nil, err
+	}
+	if existingIntent == nil {
+		if _, _, err := a.store.ExecutionIntent().Prepare(manualExecutionIntent(row, spec)); err != nil {
+			return nil, err
+		}
 	}
 	result, err := executor.DispatchTradeProposal(ctx, uid, row)
 	if err != nil {

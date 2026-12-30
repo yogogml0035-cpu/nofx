@@ -17,7 +17,8 @@ func TestProposalPermissionLossIsStaleSupersededAndDoesNotExecute(t *testing.T) 
 	fake := &fakeTradeExecutor{}
 	env.agent.SetTradeProposalExecutor(fake)
 	p, err := env.agent.ensureProposals().Create(context.Background(), "user-a", proposalMeta{
-		ObjectType: "trade", Risk: "high", ToolName: "execute_trade",
+		SessionGeneration: generationPtr(0),
+		ObjectType:        "trade", Risk: "high", ToolName: "execute_trade",
 		ArgsJSON: `{"action":"open_long","symbol":"BTCUSDT","quantity":0.01}`,
 	}, ActionProposal{
 		ActionKind: ProposalActionTradeExecute, Title: "确认开多 BTC",

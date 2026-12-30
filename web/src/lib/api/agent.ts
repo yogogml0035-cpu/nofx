@@ -28,10 +28,12 @@ export interface ConfirmAgentProposalPayload {
   option?: string
   target_trader_id?: string
   lang?: 'zh' | 'en'
+  session_version: number
 }
 
 export interface CancelAgentProposalPayload {
   lang?: 'zh' | 'en'
+  session_version: number
 }
 
 export interface AgentRequestOptions {
@@ -55,6 +57,7 @@ export type CreateAgentTaskRequest = Omit<
 }
 
 export const POSITION_REF_STALE_CODE = 'POSITION_REF_STALE'
+export const PROPOSAL_TARGET_REQUIRED_CODE = 'PROPOSAL_TARGET_REQUIRED'
 
 export interface SubscribeAgentTaskEventsParams {
   taskId: string
@@ -103,6 +106,16 @@ export function isPositionRefStaleError(err: unknown): err is AgentApiError {
     isAgentApiError(err) &&
     err.status === 409 &&
     err.code === POSITION_REF_STALE_CODE
+  )
+}
+
+export function isProposalTargetRequiredError(
+  err: unknown
+): err is AgentApiError {
+  return (
+    isAgentApiError(err) &&
+    err.status === 400 &&
+    err.code === PROPOSAL_TARGET_REQUIRED_CODE
   )
 }
 
@@ -654,10 +667,11 @@ async function postProposalAction(
 
 export async function confirmAgentProposal(
   proposalId: string,
-  payload: ConfirmAgentProposalPayload = {},
+  payload: ConfirmAgentProposalPayload,
   options?: AgentRequestOptions
 ): Promise<ProposalExecutionResult> {
   const body: Record<string, unknown> = {}
+  body.session_version = payload.session_version
   if (payload.option) body.option = payload.option
   if (payload.target_trader_id) body.target_trader_id = payload.target_trader_id
   if (payload.lang) body.lang = payload.lang
@@ -666,10 +680,11 @@ export async function confirmAgentProposal(
 
 export async function cancelAgentProposal(
   proposalId: string,
-  payload: CancelAgentProposalPayload = {},
+  payload: CancelAgentProposalPayload,
   options?: AgentRequestOptions
 ): Promise<ProposalExecutionResult> {
   const body: Record<string, unknown> = {}
+  body.session_version = payload.session_version
   if (payload.lang) body.lang = payload.lang
   return postProposalAction(proposalId, 'cancel', body, options)
 }

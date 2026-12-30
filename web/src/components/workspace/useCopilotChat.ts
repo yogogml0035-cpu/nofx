@@ -15,7 +15,11 @@ import {
   prepareAgentMessagesForPersistence,
 } from '../../lib/agentChatStorage'
 import { api } from '../../lib/api'
-import { isAgentApiError, isModelGateError } from '../../lib/api/agent'
+import {
+  isAgentApiError,
+  isModelGateError,
+  isProposalTargetRequiredError,
+} from '../../lib/api/agent'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import type { AgentMessage, AgentTaskState } from '../../types/agent'
 import { countGridCancelItems, formatStopResult } from '../trader/stopResult'
@@ -1572,6 +1576,75 @@ export function useCopilotChat({
         })
       } catch (err) {
         if (!isCurrentContext(streamUserId, epoch, clearEpoch)) return
+        if (isProposalTargetRequiredError(err)) {
+          // Server intercepted a standalone confirm directive: do NOT retry
+          // createAgentTask or call the model; refresh session to show real cards.
+          const preexistingIds = new Set<string>(
+            useAgentChatStore
+              .getState()
+              .messages.flatMap((m) =>
+                (m.proposals ?? []).map((p) => p.proposal_id)
+              )
+          )
+          patchGuarded(
+            (prev) =>
+              prev.map((m) =>
+                m.id === botId
+                  ? {
+                      ...m,
+                      text:
+                        language === 'en'
+                          ? 'Use the confirm or cancel buttons on a specific proposal card.'
+                          : '请点击具体确认卡上的确认或取消按钮。',
+                      streaming: false,
+                      connectionState: 'interrupted',
+                      time: nowTimeLabel(),
+                    }
+                  : m
+              ),
+            streamUserId,
+            epoch,
+            clearEpoch
+          )
+          useAgentChatStore.getState().setLoading(false)
+          onFocusInputRef.current?.()
+          try {
+            const session = await api.getAgentSession({ token })
+            if (!isCurrentContext(streamUserId, epoch, clearEpoch)) return
+            sessionVersionRef.current = session.session_version
+            persistAgentSessionVersion(
+              window.localStorage,
+              streamUserId,
+              session.session_version
+            )
+            if (
+              Array.isArray(session.pending_proposals) ||
+              Array.isArray(session.recent_proposals)
+            ) {
+              patchGuarded(
+                (prev) =>
+                  reconcileSessionProposals(
+                    prev,
+                    session.pending_proposals ?? [],
+                    session.recent_proposals,
+                    clearedProposalIdsRef.current,
+                    preexistingIds,
+                    {
+                      focusTraderId: focusTraderIdRef.current,
+                      clearEpoch,
+                    },
+                    language
+                  ),
+                streamUserId,
+                epoch,
+                clearEpoch
+              )
+            }
+          } catch {
+            // Session refresh is best-effort; existing local cards stay intact.
+          }
+          return
+        }
         if (isModelGateError(err)) {
           setGuideRequested(true)
           window.dispatchEvent(new CustomEvent('agent-config-refresh'))
@@ -1774,9 +1847,11 @@ export function useCopilotChat({
 
       try {
         if (option.key === 'cancel') {
+          const cancelSessionVersion =
+            proposal.session_generation ?? sessionVersionRef.current ?? 0
           const res = await api.cancelAgentProposal(
             proposal.proposal_id,
-            { lang: language },
+            { session_version: cancelSessionVersion, lang: language },
             { token }
           )
           applyProposalPatch({
@@ -1802,6 +1877,8 @@ export function useCopilotChat({
         const res = await api.confirmAgentProposal(
           proposal.proposal_id,
           {
+            session_version:
+              proposal.session_generation ?? sessionVersionRef.current ?? 0,
             option: option.key,
             target_trader_id: effectiveTargetTraderId,
             lang: language,

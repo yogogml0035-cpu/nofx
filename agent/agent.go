@@ -150,7 +150,6 @@ const (
 	TurnConversational TurnKind = iota
 	TurnStatus
 	TurnClear
-	TurnProposalText
 )
 
 // PreparedTurn is the classified, gated half of a turn. PrepareTurn builds it
@@ -176,7 +175,7 @@ var (
 
 // PrepareTurn strips the "[lang:xx] " prefix, classifies the message, and for a
 // conversational turn resolves the owner-scoped model. Deterministic commands
-// skip the model gate so /clear, /status and confirmations work with zero models.
+// skip the model gate so /clear and /status work with zero models.
 func (a *Agent) PrepareTurn(ctx context.Context, storeUserID string, req *ChatRequest) (*PreparedTurn, error) {
 	if req == nil {
 		return nil, errors.New("chat request is required")
@@ -204,14 +203,6 @@ func (a *Agent) PrepareTurn(ctx context.Context, storeUserID string, req *ChatRe
 	case "/clear":
 		turn.Kind = TurnClear
 		return turn, nil
-	}
-	intent, isProposal := parseProposalTextIntent(turn.Text)
-	if isProposal && a.proposals != nil {
-		channel, generation := a.CurrentProposalSession(ctx, turn.StoreUserID)
-		if _, pending := a.proposals.LatestPendingForUser(ctx, turn.StoreUserID, channel, generation); intent.proposalID != "" || pending {
-			turn.Kind = TurnProposalText
-			return turn, nil
-		}
 	}
 	turn.Kind = TurnConversational
 	// shortcut: a pinned test client skips the store gate; production never pins.
@@ -247,22 +238,6 @@ func (a *Agent) ExecutePreparedTurn(ctx context.Context, turn *PreparedTurn, onE
 			return "🧹 对话记忆已清除。", nil
 		}
 		return "🧹 Conversation history cleared.", nil
-	case TurnProposalText:
-		// A bare confirm with several pending cards re-displays a card through
-		// the context emitter, so the turn's stream must be bound here too.
-		ctx = withProposalEventEmitter(ctx, onEvent)
-		reply, res, _ := a.handleActionProposalText(ctx, turn.StoreUserID, turn.UserID, turn.Text, turn.Lang)
-		if onEvent != nil {
-			if res != nil {
-				if raw, err := json.Marshal(res); err == nil {
-					onEvent(StreamEventActionProposalResolved, string(raw))
-				}
-			}
-			if reply != "" {
-				onEvent(StreamEventDelta, reply)
-			}
-		}
-		return reply, nil
 	}
 
 	return a.thinkAndActStream(WithTurnAIClient(ctx, turn.AIClient), turn.StoreUserID, turn.UserID, turn.Lang, turn.Text, onEvent)
@@ -449,16 +424,10 @@ func (a *Agent) clearConversationState(storeUserID string, userID int64) {
 		a.history.Clear(userID)
 	}
 	a.clearTaskState(userID)
-	if a.proposals != nil {
-		ctx := context.Background()
-		channel, generation := a.CurrentProposalSession(ctx, storeUserID)
-		a.proposals.InvalidateSession(ctx, storeUserID, channel, generation)
-	}
 }
 
-// advanceProposalSession bumps the session generation so a late confirm of a
-// pre-clear card is fenced, then clearConversationState marks the pending rows
-// superseded for display.
+// advanceProposalSession advances the session generation once; ClearSession
+// atomically supersedes older pending proposals in the same transaction.
 func (a *Agent) advanceProposalSession(storeUserID string) {
 	if a == nil || a.store == nil {
 		return
@@ -474,17 +443,16 @@ func (a *Agent) advanceProposalSession(storeUserID string) {
 
 // StreamEvent types sent via SSE to the frontend.
 const (
-	StreamEventPlanning               = "planning"
-	StreamEventPlan                   = "plan"
-	StreamEventStepStart              = "step_start"
-	StreamEventStepComplete           = "step_complete"
-	StreamEventReplan                 = "replan"
-	StreamEventTool                   = "tool" // Tool is being called (shows status to user)
-	StreamEventActionProposal         = "action_proposal"
-	StreamEventActionProposalResolved = "action_proposal_resolved"
-	StreamEventDelta                  = "delta" // Text chunk from LLM streaming
-	StreamEventDone                   = "done"  // Stream complete
-	StreamEventError                  = "error" // Error occurred
+	StreamEventPlanning       = "planning"
+	StreamEventPlan           = "plan"
+	StreamEventStepStart      = "step_start"
+	StreamEventStepComplete   = "step_complete"
+	StreamEventReplan         = "replan"
+	StreamEventTool           = "tool" // Tool is being called (shows status to user)
+	StreamEventActionProposal = "action_proposal"
+	StreamEventDelta          = "delta" // Text chunk from LLM streaming
+	StreamEventDone           = "done"  // Stream complete
+	StreamEventError          = "error" // Error occurred
 )
 
 // buildSystemPrompt creates the system prompt that makes NOFXi behave like a real agent.

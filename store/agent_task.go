@@ -783,14 +783,11 @@ func (s *AgentTaskStore) ClearSession(ctx context.Context, userID, channel strin
 	now := s.now().UTC()
 	var result ClearAgentSessionResult
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := ensureProposalSessionRow(tx, userID, channel, now); err != nil {
+			return err
+		}
 		var session AgentSession
-		err := tx.Where("user_id = ? AND channel = ?", userID, channel).First(&session).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			session = AgentSession{UserID: userID, Channel: channel, Generation: 0, UpdatedAt: now}
-			if err := tx.Create(&session).Error; err != nil {
-				return err
-			}
-		} else if err != nil {
+		if err := lockProposalRow(tx).Where("user_id = ? AND channel = ?", userID, channel).First(&session).Error; err != nil {
 			return err
 		}
 		if expected >= 0 && session.Generation != expected {
@@ -839,6 +836,9 @@ func (s *AgentTaskStore) ClearSession(ctx context.Context, userID, channel strin
 			}).Error; err != nil {
 				return err
 			}
+		}
+		if _, err := invalidateSessionTx(tx, userID, channel, newGeneration, now); err != nil {
+			return err
 		}
 		result.Generation = newGeneration
 		return nil

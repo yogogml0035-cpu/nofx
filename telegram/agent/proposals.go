@@ -218,9 +218,21 @@ func (a *Agent) persistProposal(ctx context.Context, taskID string, binding Bind
 	if err != nil {
 		return nofxiagent.ActionProposal{}, err
 	}
-	generation, err := a.st.AgentTask().CurrentGeneration(ctx, binding.UserID, ChannelTelegram)
-	if err != nil {
-		return nofxiagent.ActionProposal{}, err
+	var generation int64
+	if b, ok := nofxiagent.ProposalTaskBindingFromContext(ctx); ok && strings.TrimSpace(b.TaskID) != "" {
+		generation = b.SessionGeneration
+	} else if strings.TrimSpace(taskID) != "" {
+		task, terr := a.st.AgentTask().GetTaskForUser(ctx, binding.UserID, ChannelTelegram, strings.TrimSpace(taskID))
+		if terr != nil {
+			return nofxiagent.ActionProposal{}, fmt.Errorf("bind telegram proposal task %s: %w", taskID, terr)
+		}
+		generation = task.SessionGeneration
+	} else {
+		current, cerr := a.st.AgentTask().CurrentGeneration(ctx, binding.UserID, ChannelTelegram)
+		if cerr != nil {
+			return nofxiagent.ActionProposal{}, cerr
+		}
+		generation = current
 	}
 	now := a.proposalNow()
 	expiresAt := in.ExpiresAt
@@ -882,17 +894,14 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 
 	switch row.Status {
 	case store.ProposalStatusConfirmed:
-		prev, _ := row.DecodeResult()
-		res := &nofxiagent.ProposalExecutionResult{
-			ProposalID: row.ID, Status: nofxiagent.ProposalStatusConfirmed, ActionKind: row.ActionKind,
-			Option: option, Message: labelOr("该操作已处理，返回原结果。", "Already processed; returning original result.", effLang),
-			Result: prev.Payload, RefreshScopes: prev.RefreshScopes, OperationID: prev.OperationID,
-			Stage: prev.Stage, ProcessedAt: prev.ProcessedAt, AlreadyProcessed: true,
-		}
-		return &ConfirmOutcome{Result: res, DisplayText: res.Message}, nil
+		return a.alreadyExternalOutcome(ctx, row, option, effLang), nil
+	case store.ProposalStatusFailed:
+		return a.alreadyExternalOutcome(ctx, row, option, effLang), nil
 	case store.ProposalStatusExpired:
 		return nil, store.ErrProposalExpired
 	case store.ProposalStatusPending:
+	case store.ProposalStatusSuperseded:
+		// Store arbitration decides generation-stale vs already-resolved under lock.
 	default:
 		return nil, store.ErrProposalAlreadyResolved
 	}
@@ -901,12 +910,16 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 		return a.confirmExternalProposal(ctx, callerUserID, callerChatID, row, env, option, effLang)
 	}
 
-	resolvedOption, err := store.ResolveProposalOption(row.Options, option)
-	if err != nil {
-		return nil, err
-	}
-	if err := a.precheckObjectState(ctx, row, env, resolvedOption, targetTraderID); err != nil {
-		return nil, err
+	resolvedOption := option
+	if row.Status == store.ProposalStatusPending {
+		resolvedOpt, err := store.ResolveProposalOption(row.Options, option)
+		if err != nil {
+			return nil, err
+		}
+		resolvedOption = resolvedOpt
+		if err := a.precheckObjectState(ctx, row, env, resolvedOption, targetTraderID); err != nil {
+			return nil, err
+		}
 	}
 
 	validate := func(tx *gorm.DB, p *store.ActionProposal) error {
@@ -926,11 +939,14 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 	if err != nil {
 		return nil, err
 	}
+	if committed.Status == store.ProposalStatusFailed {
+		return a.alreadyExternalOutcome(ctx, committed, resolvedOption, effLang), nil
+	}
 	storedRes, _ := committed.DecodeResult()
 	msg := formatConfirmSuccess(row.ActionKind, effLang, already)
 	res := &nofxiagent.ProposalExecutionResult{
 		ProposalID:       committed.ID,
-		Status:           nofxiagent.ProposalStatusConfirmed,
+		Status:           nofxiagent.ProposalStatus(committed.Status),
 		ActionKind:       committed.ActionKind,
 		Option:           resolvedOption,
 		Message:          msg,
@@ -956,9 +972,33 @@ func isExternalProposalAction(kind string) bool {
 	}
 }
 
-func confirmedAlreadyOutcome(row *store.ActionProposal, option, effLang string) *ConfirmOutcome {
+func (a *Agent) alreadyExternalOutcome(ctx context.Context, row *store.ActionProposal, option, effLang string) *ConfirmOutcome {
 	prev, _ := row.DecodeResult()
+	if row.Status == store.ProposalStatusFailed {
+		msg := cleanTelegramFailureText(row, effLang)
+		payload := make(map[string]any, len(prev.Payload)+1)
+		for k, v := range prev.Payload {
+			if k != "error" && k != "error_user_safe" {
+				payload[k] = v
+			}
+		}
+		payload["error"] = msg
+		res := &nofxiagent.ProposalExecutionResult{
+			ProposalID: row.ID, Status: nofxiagent.ProposalStatusFailed, ActionKind: row.ActionKind,
+			Option: option, Message: msg,
+			Result: payload, RefreshScopes: prev.RefreshScopes, OperationID: prev.OperationID,
+			Stage: prev.Stage, ProcessedAt: prev.ProcessedAt, AlreadyProcessed: true,
+		}
+		return &ConfirmOutcome{Result: res, DisplayText: msg}
+	}
+	stage := a.reconciledTelegramTradeStage(row, prev)
+	if stage != "" {
+		prev.Stage = stage
+	}
 	msg := labelOr("该操作已处理，返回原结果。", "Already processed; returning original result.", effLang)
+	if row.ActionKind == nofxiagent.ProposalActionTradeExecute && stage == "pending_verification" {
+		msg = labelOr("该操作已处理：交易结果待核，未盲目重发，不代表已成交。", "Already processed: trade outcome is pending verification and was not resent.", effLang)
+	}
 	res := &nofxiagent.ProposalExecutionResult{
 		ProposalID: row.ID, Status: nofxiagent.ProposalStatusConfirmed, ActionKind: row.ActionKind,
 		Option: option, Message: msg,
@@ -966,6 +1006,77 @@ func confirmedAlreadyOutcome(row *store.ActionProposal, option, effLang string) 
 		Stage: prev.Stage, ProcessedAt: prev.ProcessedAt, AlreadyProcessed: true,
 	}
 	return &ConfirmOutcome{Result: res, DisplayText: msg}
+}
+
+func cleanTelegramFailureText(row *store.ActionProposal, lang string) string {
+	if row != nil {
+		if res, err := row.DecodeResult(); err == nil && res.Payload != nil {
+			if s, ok := res.Payload["error"].(string); ok && strings.TrimSpace(s) != "" {
+				if safe, _ := res.Payload["error_user_safe"].(bool); safe {
+					return truncateRunesSimple(strings.TrimSpace(s), 240)
+				}
+			}
+		}
+	}
+	return labelOr(
+		"操作执行失败，本次操作未生效。请核对当前状态后再重试。",
+		"Action execution failed and did not take effect. Check current state before retrying.",
+		lang,
+	)
+}
+
+func truncateRunesSimple(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+// reconciledTelegramTradeStage joins live execution_intents on Telegram readback
+// for executing or prepared/pending_verification snapshot stages.
+func (a *Agent) reconciledTelegramTradeStage(row *store.ActionProposal, prev store.ProposalResult) string {
+	if a == nil || a.st == nil || row == nil || row.ActionKind != nofxiagent.ProposalActionTradeExecute {
+		return prev.Stage
+	}
+	if row.Status != store.ProposalStatusExecuting && prev.Stage != "prepared" && prev.Stage != "pending_verification" {
+		return prev.Stage
+	}
+	opID := prev.OperationID
+	if opID == "" {
+		opID = "op_" + strings.TrimPrefix(row.ID, "prop_")
+	}
+	intent, err := a.st.ExecutionIntent().Get(opID)
+	if err != nil || intent == nil {
+		return prev.Stage
+	}
+	switch intent.Stage {
+	case store.IntentStageSent, store.IntentStageConfirmed:
+		return store.IntentStageSent
+	case store.IntentStageUnknown:
+		return "pending_verification"
+	case store.IntentStagePrepared:
+		if row.Status == store.ProposalStatusExecuting {
+			now := a.proposalNow()
+			msg := labelOr("提交前状态未确认已发出，已按未发送收口，不会自动重发。", "Prepared trade found after restart; reconciled as not sent and never resent.", normLang(row.Lang))
+			raw, _ := json.Marshal(store.ProposalResult{
+				OperationID: opID, Stage: store.IntentStageNotSent,
+				RefreshScopes: []string{"positions", "account", "orders", "workspace_summary"},
+				ProcessedAt:   now.UnixMilli(),
+				Payload:       map[string]any{"operation_id": opID, "error": msg, "error_user_safe": true},
+			})
+			updated, recErr := a.st.ActionProposal().ReconcileOrphanedExecutingTrade(context.Background(), row.UserID, row.ID, intent.ID, string(raw), now)
+			if recErr == nil && updated != nil && updated.Status == store.ProposalStatusFailed {
+				return store.IntentStageNotSent
+			}
+			return ""
+		}
+		return store.IntentStageNotSent
+	case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled:
+		return intent.Stage
+	default:
+		return prev.Stage
+	}
 }
 
 func (a *Agent) confirmExternalProposal(
@@ -986,18 +1097,20 @@ func (a *Agent) confirmExternalProposal(
 	// For trade.execute, preflight first without holding a DB tx across the live equity HTTP call,
 	// then re-check both the 100% cap and the 25% confirm_large tier before claiming in TX1.
 	if row.ActionKind == nofxiagent.ProposalActionTradeExecute {
+		if err := json.Unmarshal(env.Payload, &tradeSpec); err != nil {
+			return nil, err
+		}
+	}
+	if row.ActionKind == nofxiagent.ProposalActionTradeExecute && row.Status == store.ProposalStatusPending {
 		preflight, already, err := a.preflightExternalTrade(ctx, callerUserID, callerChatID, row.ID, option)
 		if err != nil {
 			return nil, err
 		}
 		if already {
-			return confirmedAlreadyOutcome(preflight, option, effLang), nil
+			return a.alreadyExternalOutcome(ctx, preflight, option, effLang), nil
 		}
 		resolvedOpt, err := store.ResolveProposalOption(preflight.Options, option)
 		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(env.Payload, &tradeSpec); err != nil {
 			return nil, err
 		}
 		ex := mustGetExchange(a.st, callerUserID, tradeSpec.ExchangeID)
@@ -1024,15 +1137,31 @@ func (a *Agent) confirmExternalProposal(
 	}
 
 	// TX1: shared atomic pending -> executing claim in store/action_proposal.go.
+	// For trade.execute, prepare the unique ExecutionIntent inside the SAME TX.
+	claimOpts := []store.ProposalWriteOption{}
+	if row.ActionKind == nofxiagent.ProposalActionTradeExecute {
+		claimOpts = append(claimOpts, store.WithClaimInTxHook(func(tx *gorm.DB, p *store.ActionProposal) error {
+			res, perr := nofxiagent.PrepareManualTradeProposalIntentTx(tx, p, tradeSpec)
+			if perr != nil {
+				return perr
+			}
+			raw, merr := json.Marshal(res)
+			if merr != nil {
+				return merr
+			}
+			p.Result = string(raw)
+			return nil
+		}))
+	}
 	claimed, resolvedOption, already, err := a.st.ActionProposal().ClaimExecuting(
 		ctx, callerUserID, row.ID, option, a.proposalNow(),
-		a.validateExternalClaimTx(callerUserID, callerChatID),
+		a.validateExternalClaimTx(callerUserID, callerChatID), claimOpts...,
 	)
 	if err != nil {
 		return nil, err
 	}
 	if already {
-		return confirmedAlreadyOutcome(claimed, resolvedOption, effLang), nil
+		return a.alreadyExternalOutcome(ctx, claimed, resolvedOption, effLang), nil
 	}
 
 	var (
@@ -1098,25 +1227,37 @@ func (a *Agent) confirmExternalProposal(
 		}
 	case nofxiagent.ProposalActionTradeExecute:
 		tradeRes, tradeErr := a.tradeExec.ExecuteManualTrade(ctx, callerUserID, claimed.ID, resolvedOption, tradeSpec)
+		stage := ""
+		if tradeRes != nil {
+			if s, ok := tradeRes["stage"].(string); ok {
+				stage = strings.ToLower(strings.TrimSpace(s))
+			}
+		}
+		opID := "op_" + strings.TrimPrefix(claimed.ID, "prop_")
 		if tradeErr != nil {
 			execErr = tradeErr
-		} else {
-			stage, _ := tradeRes["stage"].(string)
-			switch strings.ToLower(strings.TrimSpace(stage)) {
-			case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled, "rejected":
+			if stage == "" {
+				stage = store.IntentStageFailed
+			}
+		}
+		if stage == "" {
+			stage = store.IntentStageSent
+		}
+		switch stage {
+		case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled, "rejected":
+			if execErr == nil {
 				reason, _ := tradeRes["error"].(string)
 				if strings.TrimSpace(reason) == "" {
 					reason = fmt.Sprintf("manual trade %s", stage)
 				}
 				execErr = fmt.Errorf("manual trade %s: %s", stage, reason)
-			default:
-				result = store.ProposalResult{
-					OperationID:   "op_" + strings.TrimPrefix(claimed.ID, "prop_"),
-					Stage:         "submitted",
-					RefreshScopes: []string{"positions", "account", "orders", "workspace_summary"},
-					Payload:       tradeRes,
-				}
 			}
+		}
+		result = store.ProposalResult{
+			OperationID:   opID,
+			Stage:         stage,
+			RefreshScopes: []string{"positions", "account", "orders", "workspace_summary"},
+			Payload:       tradeRes,
 		}
 	}
 
@@ -1124,14 +1265,17 @@ func (a *Agent) confirmExternalProposal(
 	finCtx, finCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	finalRow, finalizeErr := a.st.ActionProposal().FinalizeExecuting(finCtx, callerUserID, claimed.ID, a.proposalNow(), result, execErr)
 	finCancel()
-	if execErr != nil {
-		return nil, execErr
-	}
 	if finalizeErr != nil {
 		return nil, finalizeErr
 	}
+	if execErr != nil {
+		return nil, execErr
+	}
 	storedRes, _ := finalRow.DecodeResult()
 	msg := formatConfirmSuccess(finalRow.ActionKind, effLang, false)
+	if finalRow.ActionKind == nofxiagent.ProposalActionTradeExecute && storedRes.Stage == "pending_verification" {
+		msg = labelOr("交易结果待核：已核对真实委托与持仓，未盲目重发，不代表已成交。", "Trade outcome is pending verification; orders and positions were checked and not resent.", effLang)
+	}
 	if stopResp != nil {
 		extra := []string{}
 		if stopResp.Warning != "" {
@@ -1178,6 +1322,8 @@ func (a *Agent) preflightExternalTrade(ctx context.Context, callerUserID string,
 	}
 	switch p.Status {
 	case store.ProposalStatusConfirmed:
+		return p, true, nil
+	case store.ProposalStatusFailed:
 		return p, true, nil
 	case store.ProposalStatusExpired:
 		return nil, false, store.ErrProposalExpired
@@ -1253,11 +1399,7 @@ func (a *Agent) validateExternalClaimTx(callerUserID string, callerChatID int64)
 }
 
 func (a *Agent) supersedeIfPending(ctx context.Context, callerUserID, proposalID string) {
-	now := a.proposalNow()
-	_ = a.st.GormDB().WithContext(ctx).Model(&store.ActionProposal{}).
-		Where("id = ? AND user_id = ? AND channel = ? AND status = ?",
-			strings.TrimSpace(proposalID), strings.TrimSpace(callerUserID), ChannelTelegram, store.ProposalStatusPending).
-		Updates(map[string]any{"status": store.ProposalStatusSuperseded, "updated_at": now.UnixMilli()}).Error
+	_ = a.st.ActionProposal().SupersedePending(ctx, callerUserID, proposalID, a.proposalNow())
 }
 
 // CancelProposal cancels a pending Telegram proposal with zero side effects and
@@ -1267,70 +1409,22 @@ func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerC
 		return nil, errors.New("store unavailable")
 	}
 	now := a.proposalNow()
-	var (
-		cancelled store.ActionProposal
-		cancelErr error
-		effLang   string
-	)
-	err := a.st.GormDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := store.ProposalLock(tx).
-			Where("id = ? AND user_id = ?", strings.TrimSpace(proposalID), strings.TrimSpace(callerUserID)).
-			First(&cancelled).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return store.ErrProposalNotFound
-			}
-			return err
-		}
-		if cancelled.Channel != ChannelTelegram {
+	cancelled, err := a.st.ActionProposal().Cancel(ctx, callerUserID, proposalID, now, store.WithProposalTxValidation(func(tx *gorm.DB, p *store.ActionProposal) error {
+		if p.Channel != ChannelTelegram {
 			return ErrCrossChannelProposal
 		}
 		var env proposalEnvelope
-		if err := json.Unmarshal([]byte(cancelled.ArgsJSON), &env); err != nil {
+		if err := json.Unmarshal([]byte(p.ArgsJSON), &env); err != nil {
 			return ErrBindingChanged
 		}
-		if err := a.verifyLiveBindingDB(tx, callerUserID, callerChatID, env.Binding, cancelled.ActionKind); err != nil {
-			return err
-		}
-		effLang = normLang(lang)
-		if strings.TrimSpace(lang) == "" {
-			effLang = normLang(cancelled.Lang)
-		}
-		switch cancelled.Status {
-		case store.ProposalStatusPending:
-		case store.ProposalStatusExpired:
-			return store.ErrProposalExpired
-		default:
-			// Includes store.ProposalStatusExecuting so an in-flight external action cannot be cancelled.
-			return store.ErrProposalAlreadyResolved
-		}
-		if now.UnixMilli() >= cancelled.ExpiresAt {
-			if err := tx.Model(&store.ActionProposal{}).
-				Where("id = ? AND status = ?", cancelled.ID, store.ProposalStatusPending).
-				Updates(map[string]any{"status": store.ProposalStatusExpired, "updated_at": now.UnixMilli()}).Error; err != nil {
-				return err
-			}
-			cancelErr = store.ErrProposalExpired
-			return nil
-		}
-		res := tx.Model(&store.ActionProposal{}).
-			Where("id = ? AND user_id = ? AND channel = ? AND status = ?",
-				cancelled.ID, strings.TrimSpace(callerUserID), ChannelTelegram, store.ProposalStatusPending).
-			Updates(map[string]any{"status": store.ProposalStatusCancelled, "updated_at": now.UnixMilli()})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected != 1 {
-			return store.ErrProposalAlreadyResolved
-		}
-		cancelled.Status = store.ProposalStatusCancelled
-		cancelled.UpdatedAt = now.UnixMilli()
-		return nil
-	})
+		return a.verifyLiveBindingDB(tx, callerUserID, callerChatID, env.Binding, p.ActionKind)
+	}))
 	if err != nil {
 		return nil, err
 	}
-	if cancelErr != nil {
-		return nil, cancelErr
+	effLang := normLang(lang)
+	if strings.TrimSpace(lang) == "" {
+		effLang = normLang(cancelled.Lang)
 	}
 	msg := labelOr("已取消该操作，未执行任何修改，零撤单。", "Action cancelled. No changes were made and zero order cancellations were sent.", effLang)
 	return &nofxiagent.ProposalExecutionResult{
@@ -1340,7 +1434,7 @@ func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerC
 		Option:        nofxiagent.ProposalOptionCancel,
 		Message:       msg,
 		RefreshScopes: []string{"workspace_summary", "traders", "strategies"},
-		ProcessedAt:   now.UnixMilli(),
+		ProcessedAt:   cancelled.UpdatedAt,
 	}, nil
 }
 

@@ -35,14 +35,15 @@ func TestActionProposalRejectsCrossChannelConfirmAndCancel(t *testing.T) {
 
 	// Telegram proposal confirmed/cancelled from web must be rejected with no mutation.
 	tgCard, err := env.agent.ensureProposals().Create(tgCtx, "user-a", proposalMeta{
-		Channel:       "telegram",
-		ObjectType:    "strategy",
-		ObjectID:      "strat-a1",
-		ObjectVersion: 1,
-		Risk:          "medium",
-		ToolName:      "manage_strategy",
-		ArgsJSON:      `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"btc_eth_max_leverage":8}}}`,
-		Lang:          "zh",
+		SessionGeneration: generationPtr(0),
+		Channel:           "telegram",
+		ObjectType:        "strategy",
+		ObjectID:          "strat-a1",
+		ObjectVersion:     1,
+		Risk:              "medium",
+		ToolName:          "manage_strategy",
+		ArgsJSON:          `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"btc_eth_max_leverage":8}}}`,
+		Lang:              "zh",
 	}, ActionProposal{
 		ActionKind: ProposalActionStrategyUpdate,
 		Title:      "Telegram proposal",

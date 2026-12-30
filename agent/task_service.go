@@ -26,7 +26,41 @@ var (
 	ErrInvalidTaskRequest = errors.New("invalid assistant task request")
 	// ErrTaskStoreUnavailable means the task domain is not wired.
 	ErrTaskStoreUnavailable = errors.New("assistant task store is not configured")
+	// ErrProposalTargetRequired rejects standalone confirm directives that do
+	// not point to a specific confirmation card.
+	ErrProposalTargetRequired = errors.New("standalone confirm directive requires a specific proposal card")
 )
+
+// isStandaloneProposalDirective matches narrow standalone directives only:
+// exact 确认, case-insensitive confirm, or anchored prop_<id> (after trimming and
+// stripping at most one trailing ./。/!/！). Normal questions never match.
+func isStandaloneProposalDirective(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return false
+	}
+	r := []rune(s)
+	switch r[len(r)-1] {
+	case '.', '。', '!', '！':
+		s = strings.TrimSpace(string(r[:len(r)-1]))
+	}
+	if s == "确认" || strings.EqualFold(s, "confirm") {
+		return true
+	}
+	if !strings.HasPrefix(s, "prop_") {
+		return false
+	}
+	rest := s[len("prop_"):]
+	if rest == "" {
+		return false
+	}
+	for _, c := range rest {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // CreateTaskRequest is the validated public create payload.
 type CreateTaskRequest struct {
@@ -189,6 +223,9 @@ func (s *TaskService) Create(ctx context.Context, storeUserID string, req Create
 		return CreateTaskResult{
 			Cleared: true, SessionVersion: result.Generation, CancelledTasks: result.Cancelled,
 		}, nil
+	}
+	if isStandaloneProposalDirective(text) {
+		return CreateTaskResult{}, ErrProposalTargetRequired
 	}
 	if strings.TrimSpace(text) == "" {
 		return CreateTaskResult{}, fmt.Errorf("%w: message is required", ErrInvalidTaskRequest)
