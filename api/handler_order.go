@@ -3,8 +3,10 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"nofx/logger"
+	"nofx/manager"
 	"nofx/market"
 	traderpkg "nofx/trader"
 
@@ -125,6 +127,28 @@ func (s *Server) handleStatus(c *gin.Context) {
 	}
 
 	status := trader.GetStatus()
+	row, rowErr := s.store.Trader().GetByID(traderID)
+	if rowErr == nil && row != nil {
+		accountKey := ""
+		if ex, exErr := s.store.Exchange().GetByID(c.GetString("user_id"), row.ExchangeID); exErr == nil && ex != nil {
+			accountKey = ex.AccountKey
+		}
+		positionCount := 0
+		if openPos, pErr := s.store.Position().GetOpenPositions(traderID); pErr == nil {
+			positionCount = len(openPos)
+		}
+		isRunning := false
+		if running, ok := status["is_running"].(bool); ok {
+			isRunning = running
+		}
+		ps := manager.BuildTraderProtectionRuntime(s.store, s.traderManager, row, accountKey, positionCount, isRunning, time.Now().UTC().UnixMilli())
+		fields := ps.Fields()
+		delete(fields, "safe_mode")
+		delete(fields, "safe_mode_reason")
+		for k, v := range fields {
+			status[k] = v
+		}
+	}
 	c.JSON(http.StatusOK, status)
 }
 

@@ -164,7 +164,7 @@ func TestBuildWorkspaceSummary_IsolatesUsersAndAggregatesSnapshotsAndRuntime(t *
 	require.Len(t, summary.Traders, 3)
 	assert.Equal(t, 1, summary.RunningCount)
 	assert.Equal(t, 3, summary.TotalPositions)
-	assert.Equal(t, 1, summary.AlertCount)
+	assert.Equal(t, 3, summary.AlertCount, "P1/AC-02: stopped traders with unverified position snapshots surface warnings alongside the running alert")
 	assert.InDelta(t, 1650.0, summary.TotalEquity, 1e-9)
 	assert.InDelta(t, 0.0, summary.TotalPnL, 1e-9, "deposits/snapshot deltas are not trader contribution")
 	require.NotNil(t, summary.TraderContribution.Net)

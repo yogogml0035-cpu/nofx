@@ -3006,6 +3006,15 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 				"protection_status":         pf.ProtectionStatus,
 				"protection_coverage_valid": pf.ProtectionCoverageValid,
 			}
+			for _, k := range []string{
+				"position_quantity", "stop_loss_covered_quantity", "take_profit_covered_quantity",
+				"observed_stop_loss_price", "observed_take_profit_price",
+				"observed_stop_loss_quantity", "observed_take_profit_quantity", "issues",
+			} {
+				if v, ok := p[k]; ok {
+					item[k] = v
+				}
+			}
 			if pf.StopOrderID != "" {
 				item["stop_order_id"] = pf.StopOrderID
 			}
@@ -3098,6 +3107,18 @@ func (a *Agent) toolGetPositions(storeUserID string) string {
 					item["protection_coverage_valid"] = snap.CoverageValid
 					item["stop_loss"] = snap.StopLoss
 					item["take_profit"] = snap.TakeProfit
+					item["position_quantity"] = snap.PositionQuantity
+					item["stop_loss_covered_quantity"] = snap.StopLossCoveredQuantity
+					item["take_profit_covered_quantity"] = snap.TakeProfitCoveredQuantity
+					item["observed_stop_loss_price"] = snap.ObservedStopLossPrice
+					item["observed_take_profit_price"] = snap.ObservedTakeProfitPrice
+					item["observed_stop_loss_quantity"] = snap.ObservedStopLossQuantity
+					item["observed_take_profit_quantity"] = snap.ObservedTakeProfitQuantity
+					issues := snap.Issues
+					if issues == nil {
+						issues = []types.ProtectionIssue{}
+					}
+					item["issues"] = issues
 				}
 			}
 			positions = append(positions, item)

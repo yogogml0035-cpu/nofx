@@ -1280,14 +1280,22 @@ const (
 )
 
 type startContextProtection struct {
-	Status            string  `json:"status"`
-	StopLoss          float64 `json:"stop_loss"`
-	TakeProfit        float64 `json:"take_profit"`
-	CoverageValid     bool    `json:"coverage_valid"`
-	StopLossOrderID   string  `json:"stop_loss_order_id,omitempty"`
-	TakeProfitOrderID string  `json:"take_profit_order_id,omitempty"`
-	Readable          bool    `json:"readable"`
-	Reason            string  `json:"reason,omitempty"`
+	Status                     string                  `json:"status"`
+	StopLoss                   float64                 `json:"stop_loss"`
+	TakeProfit                 float64                 `json:"take_profit"`
+	CoverageValid              bool                    `json:"coverage_valid"`
+	StopLossOrderID            string                  `json:"stop_loss_order_id,omitempty"`
+	TakeProfitOrderID          string                  `json:"take_profit_order_id,omitempty"`
+	Readable                   bool                    `json:"readable"`
+	Reason                     string                  `json:"reason,omitempty"`
+	PositionQuantity           float64                 `json:"position_quantity"`
+	StopLossCoveredQuantity    float64                 `json:"stop_loss_covered_quantity"`
+	TakeProfitCoveredQuantity  float64                 `json:"take_profit_covered_quantity"`
+	ObservedStopLossPrice      float64                 `json:"observed_stop_loss_price"`
+	ObservedTakeProfitPrice    float64                 `json:"observed_take_profit_price"`
+	ObservedStopLossQuantity   float64                 `json:"observed_stop_loss_quantity"`
+	ObservedTakeProfitQuantity float64                 `json:"observed_take_profit_quantity"`
+	Issues                     []types.ProtectionIssue `json:"issues"`
 }
 
 type startContextOrder struct {
@@ -1612,7 +1620,7 @@ func strategyAllowsNewRisk(config *store.StrategyConfig, contract string) bool {
 }
 
 func protectionView(read handoverPositionRead) startContextProtection {
-	view := startContextProtection{Readable: read.ProtectionErr == nil}
+	view := startContextProtection{Readable: read.ProtectionErr == nil, Issues: []types.ProtectionIssue{}}
 	if read.ProtectionErr != nil {
 		view.Status = string(types.ProtectionStatusUnreadable)
 		view.Reason = read.ProtectionErr.Error()
@@ -1630,6 +1638,20 @@ func protectionView(read handoverPositionRead) startContextProtection {
 	}
 	if !protection.CoverageValid {
 		view.Reason = protection.Reason
+	}
+	view.PositionQuantity = protection.PositionQuantity
+	if view.PositionQuantity <= 0 {
+		view.PositionQuantity = read.Quantity
+	}
+	view.StopLossCoveredQuantity = protection.StopLossCoveredQuantity
+	view.TakeProfitCoveredQuantity = protection.TakeProfitCoveredQuantity
+	view.ObservedStopLossPrice = protection.ObservedStopLossPrice
+	view.ObservedTakeProfitPrice = protection.ObservedTakeProfitPrice
+	view.ObservedStopLossQuantity = protection.ObservedStopLossQuantity
+	view.ObservedTakeProfitQuantity = protection.ObservedTakeProfitQuantity
+	view.Issues = []types.ProtectionIssue{}
+	if protection.Issues != nil {
+		view.Issues = append(view.Issues, protection.Issues...)
 	}
 	return view
 }
@@ -1671,13 +1693,13 @@ func (s *Server) handleStartContext(c *gin.Context) {
 		return
 	}
 	putStartContext(snapshot)
-	c.JSON(http.StatusOK, s.startContextResponse(snapshot))
+	c.JSON(http.StatusOK, s.startContextResponse(snapshot, fullCfg.Trader))
 }
 
-func (s *Server) startContextResponse(snapshot *startContextSnapshot) gin.H {
+func (s *Server) startContextResponse(snapshot *startContextSnapshot, row *store.Trader) gin.H {
 	positions := make([]startContextPosition, len(snapshot.Positions))
 	copy(positions, snapshot.Positions)
-	return gin.H{
+	out := gin.H{
 		"trader_id":          snapshot.TraderID,
 		"context_id":         snapshot.ContextID,
 		"request_id":         snapshot.RequestID,
@@ -1697,6 +1719,29 @@ func (s *Server) startContextResponse(snapshot *startContextSnapshot) gin.H {
 			"by_symbol":                   snapshot.Risk.BySymbol,
 		},
 	}
+	if row != nil {
+		accountKey := snapshot.AccountKey
+		positionCount := 0
+		if openPos, err := s.store.Position().GetOpenPositions(row.ID); err == nil {
+			positionCount = len(openPos)
+		}
+		isRunning := row.IsRunning
+		if rt, ok := s.traderManager.LookupWorkspaceRuntime(row.ID); ok && rt != nil {
+			if stMap := rt.GetStatus(); stMap != nil {
+				if running, ok := stMap["is_running"].(bool); ok {
+					isRunning = running
+				}
+			}
+		}
+		ps := manager.BuildTraderProtectionRuntime(s.store, s.traderManager, row, accountKey, positionCount, isRunning, time.Now().UTC().UnixMilli())
+		fields := ps.Fields()
+		delete(fields, "safe_mode")
+		delete(fields, "safe_mode_reason")
+		for k, v := range fields {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func (s *Server) buildStartContext(userID, traderID string, fullCfg *store.TraderFullConfig, adapter trader.Trader, accountKey string, now time.Time) (*startContextSnapshot, error) {
@@ -2151,9 +2196,11 @@ func (s *Server) compareContextPositions(snapshot *startContextSnapshot, reads [
 // fresh read. Order ids are left out: a stop re-placed at the same price is
 // the same protection for the decision.
 func protectionStateChanged(reviewed, fresh startContextProtection) bool {
-	reviewed.StopLossOrderID, reviewed.TakeProfitOrderID, reviewed.Reason = "", "", ""
-	fresh.StopLossOrderID, fresh.TakeProfitOrderID, fresh.Reason = "", "", ""
-	return reviewed != fresh
+	return reviewed.Status != fresh.Status ||
+		reviewed.StopLoss != fresh.StopLoss ||
+		reviewed.TakeProfit != fresh.TakeProfit ||
+		reviewed.CoverageValid != fresh.CoverageValid ||
+		reviewed.Readable != fresh.Readable
 }
 
 // pendingOrdersChanged compares the ordinary pending orders of one contract

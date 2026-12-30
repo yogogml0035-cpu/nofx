@@ -264,7 +264,8 @@ func TestWorkspaceSummaryExposesRecoveryFieldsAndMonitorStates(t *testing.T) {
 	}
 	assert.Equal(t, store.TraderDesiredStopped, byID["ws-stopped"].DesiredState)
 	assert.Equal(t, store.TraderRuntimeStopped, byID["ws-stopped"].RuntimeStatus)
-	assert.Equal(t, "unmonitored", byID["ws-stopped"].ProtectionMonitorState)
+	assert.Equal(t, "unknown", byID["ws-stopped"].ProtectionMonitorState, "P1/AC-02: no live position read means snapshot unknown, not silent unmonitored")
+	assert.False(t, byID["ws-stopped"].QuietStopped)
 
 	assert.Equal(t, "unknown", byID["ws-open-unknown"].ProtectionMonitorState)
 	assert.Equal(t, "ws-open-unknown:new_risk", byID["ws-open-unknown"].RestrictedImpact)

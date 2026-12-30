@@ -37,7 +37,10 @@ type TraderManager struct {
 	// trader's protection keeper uses. api.NewServer installs it.
 	adapterFactory func(ex *store.Exchange, userID string) (trader.Trader, error)
 	// keepers tracks each running post-stop keeper and its detached instance.
-	keepers map[string]stopKeeper
+	keepers             map[string]stopKeeper
+	keeperTelemetry     map[string]keeperTelemetryRecord
+	keeperGenerationSeq uint64
+	keeperNowMs         func() int64
 	// recovery hooks allow deterministic mid-recovery stop and deferred history sync verification.
 	recoveryReconcileHook   func(traderID string)
 	recoveryHistorySyncHook func(ctx context.Context, traderID string) error
@@ -50,10 +53,12 @@ type TraderManager struct {
 // NewTraderManager creates a trader manager
 func NewTraderManager() *TraderManager {
 	return &TraderManager{
-		traders:     make(map[string]*trader.AutoTrader),
-		loadErrors:  make(map[string]error),
-		authorities: make(map[string]*store.ExecutionAuthority),
-		keepers:     make(map[string]stopKeeper),
+		traders:         make(map[string]*trader.AutoTrader),
+		loadErrors:      make(map[string]error),
+		authorities:     make(map[string]*store.ExecutionAuthority),
+		keepers:         make(map[string]stopKeeper),
+		keeperTelemetry: make(map[string]keeperTelemetryRecord),
+		keeperNowMs:     func() int64 { return time.Now().UTC().UnixMilli() },
 	}
 }
 
