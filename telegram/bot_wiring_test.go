@@ -66,6 +66,7 @@ func TestWithManualTradeExecutorWiring(t *testing.T) {
 	spy := &spyManualTradeExecutor{}
 	fake := newFakeBotClient()
 	llm := &scriptedBotLLM{}
+	installTestBotHarness(t, llm, st)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -134,23 +134,16 @@ func IssueGridHarnessCredential(_ context.Context, req harness.CredentialRequest
 		return harness.Credential{}, err
 	}
 	if model != nil {
-		return harness.Credential{
-			Provider: model.Provider, Model: model.CustomModelName, BaseURL: model.CustomAPIURL,
-			APIKey: string(model.APIKey), Protocol: mcp.APIProtocol(model.APIProtocol),
-			ExpiresAt: time.Now().Add(10 * time.Minute),
-		}, nil
+		return CredentialFromModel(model, "")
 	}
-	embedder, ok := client.(mcp.ClientEmbedder)
-	if !ok {
-		return harness.Credential{}, errors.New("grid model client has no base client")
-	}
-	base := embedder.BaseClient()
-	if base == nil {
-		return harness.Credential{}, errors.New("grid model client is nil")
+	base, err := baseClientOf(client)
+	if err != nil {
+		return harness.Credential{}, err
 	}
 	return harness.Credential{
 		Provider: base.Provider, Model: base.Model, BaseURL: base.BaseURL, APIKey: base.APIKey,
-		Protocol: base.Cfg.Protocol, ExpiresAt: time.Now().Add(10 * time.Minute),
+		Protocol: base.Cfg.Protocol, ReasoningEffort: mcp.NormalizeReasoningEffort(base.Cfg.ReasoningEffort),
+		ExpiresAt: time.Now().Add(10 * time.Minute),
 	}, nil
 }
 

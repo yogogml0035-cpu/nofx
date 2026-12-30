@@ -204,6 +204,10 @@ func TestFix26_B1_ConcurrentDualAgentClaimExecutesAtMostOnce(t *testing.T) {
 		fnCall("m1", "draft_manual_trade", `{"action":"open_long","symbol":"BTCUSDT","exchange_id":"ex-1","notional_usd":100,"stop_loss":90000,"take_profit":105000}`),
 		textReply("ok"),
 	}}
+	SetTaskSubmitterFactory(func(a *Agent) TaskSubmitter {
+		return newTestHarnessSubmitter(t, a)
+	})
+	t.Cleanup(func() { SetTaskSubmitterFactory(nil) })
 	mgr := NewManager(racePort, "tok", "alice@example.com", "user-a", mockGetLLM(llm),
 		WithStore(env.st),
 		WithClock(func() time.Time { return env.now }),

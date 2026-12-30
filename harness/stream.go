@@ -26,7 +26,7 @@ var writeConclusionPattern = regexp.MustCompile(`(?i)\b(?:order|trade|position|w
 
 // credentialLabelTrigger is the label part of the shared credential pattern,
 // with its separator, so a split value can be held before it completes.
-var credentialLabelTrigger = regexp.MustCompile(`(?i)(api[\s_-]*key|api[\s_-]*secret|secret|passphrase|private[\s_-]*key)["']?\s*[:=：]`)
+var credentialLabelTrigger = regexp.MustCompile(`(?i)(api[\s_-]*secret[\s_-]*key|api[\s_-]*key|api[\s_-]*secret|secret[\s_-]*key|access[\s_-]*key|secret|passphrase|private[\s_-]*key)["']?\s*[:=：]`)
 
 // labelTriggerPrefixes covers every prefix of a label word, so a label split
 // across deltas is held before the separator arrives.
@@ -34,7 +34,8 @@ var labelTriggerPrefixes = buildLabelTriggerPrefixes()
 
 func buildLabelTriggerPrefixes() []string {
 	bases := []string{
-		"api key", "apikey", "api secret", "apisecret",
+		"api secret key", "apisecretkey", "api key", "apikey", "api secret", "apisecret",
+		"secret key", "secretkey", "access key", "accesskey",
 		"secret", "passphrase", "private key", "privatekey",
 	}
 	var out []string
@@ -203,6 +204,11 @@ func firstCredentialMatch(s string) (int, int, CredentialKind, bool) {
 	kind := CredentialKindAPIKey
 	if loc := bareCredentialPattern.FindStringIndex(s); loc != nil {
 		start, end = loc[0], loc[1]
+	}
+	if loc := bareHyphenTokenPattern.FindStringIndex(s); loc != nil {
+		if start < 0 || loc[0] < start || (loc[0] == start && loc[1] > end) {
+			start, end = loc[0], loc[1]
+		}
 	}
 	for _, m := range credentialLabelTrigger.FindAllStringIndex(s, -1) {
 		valueStart, valueEnd, terminated := labelledValueSpan(s, m[1])

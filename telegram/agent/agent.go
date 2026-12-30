@@ -8,17 +8,129 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	nofxiagent "nofx/agent"
 	"nofx/auth"
+	"nofx/harness"
 	"nofx/logger"
 	"nofx/mcp"
 	"nofx/store"
 	"nofx/telegram/session"
+	"nofx/trader"
 )
 
 const maxIterations = 10
+
+// TaskSubmitter is the Harness boundary used by Telegram turns. Production uses
+// *harness.TaskClient via harness.NewTaskClientFromEnv(); there is no embedded
+// in-process LLM loop fallback.
+type TaskSubmitter interface {
+	harness.TaskSubmitter
+	FetchEvents(ctx context.Context, taskID string, attempt int, after int64) ([]harness.Event, error)
+	AckEvents(ctx context.Context, taskID string, attempt int, seqs []int64) (int64, error)
+}
+
+type telegramAgentKey struct {
+	userID string
+	chatID int64
+}
+
+var telegramAgentRegistry = struct {
+	mu      sync.RWMutex
+	byKey   map[telegramAgentKey]*Agent
+	byTask  map[string]*taskCallbackState
+	mgrSubs map[*Manager]TaskSubmitter
+	factory func(*Agent) TaskSubmitter
+}{
+	byKey:   map[telegramAgentKey]*Agent{},
+	byTask:  map[string]*taskCallbackState{},
+	mgrSubs: map[*Manager]TaskSubmitter{},
+}
+
+type taskCallbackState struct {
+	mu      sync.Mutex
+	agent   *Agent
+	drafted []nofxiagent.ActionProposal
+	onCard  func(nofxiagent.ActionProposal)
+}
+
+func registerTelegramAgent(a *Agent) {
+	if a == nil || a.userID == "" {
+		return
+	}
+	key := telegramAgentKey{userID: a.userID, chatID: a.chatID}
+	telegramAgentRegistry.mu.Lock()
+	telegramAgentRegistry.byKey[key] = a
+	telegramAgentRegistry.mu.Unlock()
+}
+
+func unregisterTelegramAgent(a *Agent) {
+	if a == nil || a.userID == "" {
+		return
+	}
+	key := telegramAgentKey{userID: a.userID, chatID: a.chatID}
+	telegramAgentRegistry.mu.Lock()
+	if cur, ok := telegramAgentRegistry.byKey[key]; ok && cur == a {
+		delete(telegramAgentRegistry.byKey, key)
+	}
+	telegramAgentRegistry.mu.Unlock()
+}
+
+func lookupTelegramAgent(userID string, chatID int64) *Agent {
+	telegramAgentRegistry.mu.RLock()
+	defer telegramAgentRegistry.mu.RUnlock()
+	return telegramAgentRegistry.byKey[telegramAgentKey{userID: userID, chatID: chatID}]
+}
+
+func registerTaskCallbacks(taskID string, a *Agent, onCard func(nofxiagent.ActionProposal)) *taskCallbackState {
+	state := &taskCallbackState{agent: a, onCard: onCard}
+	telegramAgentRegistry.mu.Lock()
+	telegramAgentRegistry.byTask[taskID] = state
+	telegramAgentRegistry.mu.Unlock()
+	return state
+}
+
+func unregisterTaskCallbacks(taskID string, state *taskCallbackState) {
+	telegramAgentRegistry.mu.Lock()
+	if cur, ok := telegramAgentRegistry.byTask[taskID]; ok && cur == state {
+		delete(telegramAgentRegistry.byTask, taskID)
+	}
+	telegramAgentRegistry.mu.Unlock()
+}
+
+func lookupTaskCallbacks(taskID string) *taskCallbackState {
+	telegramAgentRegistry.mu.RLock()
+	defer telegramAgentRegistry.mu.RUnlock()
+	return telegramAgentRegistry.byTask[taskID]
+}
+
+// SetTaskSubmitterFactory registers a test/host factory used when an Agent has
+// no explicit submitter. Production leaves it nil and uses
+// harness.NewTaskClientFromEnv().
+func SetTaskSubmitterFactory(fn func(*Agent) TaskSubmitter) {
+	telegramAgentRegistry.mu.Lock()
+	telegramAgentRegistry.factory = fn
+	telegramAgentRegistry.mu.Unlock()
+}
+
+// SetTaskSubmitter pins the Harness submitter for all chats under m.
+func (m *Manager) SetTaskSubmitter(sub TaskSubmitter) {
+	if m == nil {
+		return
+	}
+	telegramAgentRegistry.mu.Lock()
+	if sub == nil {
+		delete(telegramAgentRegistry.mgrSubs, m)
+	} else {
+		telegramAgentRegistry.mgrSubs[m] = sub
+	}
+	for _, a := range m.agents {
+		a.SetTaskSubmitter(sub)
+	}
+	telegramAgentRegistry.mu.Unlock()
+}
 
 // RunHooks receives progressive UI callbacks during one Telegram agent turn.
 type RunHooks struct {
@@ -129,21 +241,24 @@ var telegramTools = []mcp.Tool{
 }
 
 // Agent handles one Telegram chat session on the isolated "telegram" channel.
-// It exposes only read-only API queries and proposal-drafting tools.
+// It exposes only read-only API queries and proposal-drafting tools and runs
+// every LLM turn through the independent Harness RoleAssistant loop.
 type Agent struct {
-	apiTool      *apiCallTool
-	execClient   *confirmedActionClient
-	st           *store.Store
-	getLLM       func() mcp.AIClient
-	memory       *session.Memory
-	systemPrompt string
-	userID       string
-	chatID       int64
-	permCheck    PermissionProvider
-	tradeExec    ManualTradeExecutor
-	equityFn     EquityFetcher
-	langFn       func() string
-	nowFn        func() time.Time
+	apiTool       *apiCallTool
+	execClient    *confirmedActionClient
+	st            *store.Store
+	getLLM        func() mcp.AIClient
+	memory        *session.Memory
+	systemPrompt  string
+	userID        string
+	chatID        int64
+	permCheck     PermissionProvider
+	tradeExec     ManualTradeExecutor
+	equityFn      EquityFetcher
+	langFn        func() string
+	nowFn         func() time.Time
+	subMu         sync.RWMutex
+	taskSubmitter TaskSubmitter
 }
 
 // New creates an Agent for one Telegram chat session.
@@ -152,7 +267,7 @@ func New(apiPort int, botToken, userID string, getLLM func() mcp.AIClient, syste
 	if getLLM != nil {
 		llm = getLLM()
 	}
-	return &Agent{
+	a := &Agent{
 		apiTool:      newAPICallTool(apiPort, botToken),
 		execClient:   newConfirmedActionClient(apiPort, botToken),
 		getLLM:       getLLM,
@@ -161,6 +276,190 @@ func New(apiPort int, botToken, userID string, getLLM func() mcp.AIClient, syste
 		userID:       userID,
 		nowFn:        time.Now,
 	}
+	if client, err := harness.NewTaskClientFromEnv(); err != nil {
+		logger.Warnf("Telegram agent: harness task client unavailable: %v", err)
+	} else if client != nil {
+		a.taskSubmitter = client
+	}
+	return a
+}
+
+// SetTaskSubmitter overrides the Harness submitter for this Agent.
+func (a *Agent) SetTaskSubmitter(sub TaskSubmitter) {
+	if a == nil {
+		return
+	}
+	a.subMu.Lock()
+	a.taskSubmitter = sub
+	a.subMu.Unlock()
+}
+
+// Close removes this Agent from the Telegram Harness callback registry.
+func (a *Agent) Close() {
+	unregisterTelegramAgent(a)
+}
+
+func (a *Agent) resolveTaskSubmitter() TaskSubmitter {
+	if a == nil {
+		return nil
+	}
+	a.subMu.RLock()
+	sub := a.taskSubmitter
+	a.subMu.RUnlock()
+	if sub != nil {
+		return sub
+	}
+	telegramAgentRegistry.mu.RLock()
+	factory := telegramAgentRegistry.factory
+	telegramAgentRegistry.mu.RUnlock()
+	if factory != nil {
+		if created := factory(a); created != nil {
+			a.SetTaskSubmitter(created)
+			return created
+		}
+	}
+	if client, err := harness.NewTaskClientFromEnv(); err != nil {
+		logger.Warnf("Telegram agent: harness task client unavailable: %v", err)
+	} else if client != nil {
+		a.SetTaskSubmitter(client)
+		return client
+	}
+	return nil
+}
+
+// ExecuteHarnessTool dispatches a RoleAssistant tool call for a Telegram task
+// after re-authorizing the stored task identity, channel, cancel/clear flags,
+// and session generation.
+func ExecuteHarnessTool(ctx context.Context, st *store.Store, req harness.ToolRequest) (harness.ToolResult, error) {
+	if st == nil {
+		return harness.ToolResult{}, harness.ErrNotImplemented
+	}
+	tasks := st.AgentTask()
+	task, err := tasks.GetTask(ctx, req.TaskID)
+	if err != nil {
+		if errors.Is(err, store.ErrAgentTaskNotFound) {
+			return harness.ToolResult{}, harness.ErrTaskNotFound
+		}
+		return harness.ToolResult{}, err
+	}
+	if task.Channel != ChannelTelegram || task.Cleared || task.CancelRequested || task.TerminalCommittedAt != nil {
+		return harness.ToolResult{}, harness.ErrActionNotExecutable
+	}
+	gen, err := tasks.CurrentGeneration(ctx, task.UserID, ChannelTelegram)
+	if err != nil {
+		return harness.ToolResult{}, err
+	}
+	if gen != task.SessionGeneration {
+		return harness.ToolResult{}, harness.ErrActionNotExecutable
+	}
+	var meta struct {
+		Lang   string `json:"lang"`
+		ChatID int64  `json:"chat_id"`
+	}
+	_ = json.Unmarshal([]byte(task.InputJSON), &meta)
+	a := lookupTelegramAgent(task.UserID, meta.ChatID)
+	if a == nil {
+		return harness.ToolResult{}, harness.ErrTaskNotFound
+	}
+	lang := normLang(meta.Lang)
+	tc := mcp.ToolCall{
+		ID:       req.CallID,
+		Type:     "function",
+		Function: mcp.ToolCallFunction{Name: req.Name, Arguments: string(req.Params)},
+	}
+	payload, card := a.executeToolCall(ctx, task.ID, lang, tc)
+	if card != nil {
+		if cb := lookupTaskCallbacks(task.ID); cb != nil {
+			cb.mu.Lock()
+			cb.drafted = append(cb.drafted, *card)
+			onCard := cb.onCard
+			cb.mu.Unlock()
+			if onCard != nil {
+				onCard(*card)
+			}
+		}
+	}
+	if !json.Valid([]byte(payload)) {
+		encoded, err := json.Marshal(map[string]string{"result": payload})
+		if err != nil {
+			return harness.ToolResult{}, err
+		}
+		payload = string(encoded)
+	}
+	return harness.ToolResult{CallID: req.CallID, OK: true, Payload: json.RawMessage(payload)}, nil
+}
+
+// IssueHarnessCredential re-authorizes a stored Telegram task and issues its
+// bound model credential with provider defaults and reasoning effort.
+func IssueHarnessCredential(ctx context.Context, st *store.Store, req harness.CredentialRequest) (harness.Credential, error) {
+	if st == nil {
+		return harness.Credential{}, harness.ErrNotImplemented
+	}
+	tasks := st.AgentTask()
+	task, err := tasks.GetTask(ctx, req.TaskID)
+	if err != nil {
+		if errors.Is(err, store.ErrAgentTaskNotFound) {
+			return harness.Credential{}, harness.ErrTaskNotFound
+		}
+		return harness.Credential{}, err
+	}
+	if task.Channel != ChannelTelegram || task.Cleared || task.CancelRequested || task.TerminalCommittedAt != nil {
+		return harness.Credential{}, harness.ErrActionNotExecutable
+	}
+	gen, err := tasks.CurrentGeneration(ctx, task.UserID, ChannelTelegram)
+	if err != nil {
+		return harness.Credential{}, err
+	}
+	if gen != task.SessionGeneration {
+		return harness.Credential{}, harness.ErrActionNotExecutable
+	}
+	modelID := strings.TrimSpace(task.ModelID)
+	if modelID == "" {
+		if cfg, err := st.TelegramConfig().Get(); err == nil && cfg != nil {
+			modelID = strings.TrimSpace(cfg.ModelID)
+		}
+	}
+	if modelID == "" {
+		return harness.Credential{}, errors.New("telegram model is not configured")
+	}
+	model, err := st.AIModel().GetOwned(task.UserID, modelID)
+	if err != nil || model == nil || !model.Usable() {
+		return harness.Credential{}, fmt.Errorf("telegram model %s is unavailable", modelID)
+	}
+	if task.ModelRevision != "" && trader.ModelRevisionOf(model) != task.ModelRevision {
+		return harness.Credential{}, fmt.Errorf("telegram model revision changed for %s", modelID)
+	}
+	return trader.CredentialFromModel(model, "")
+}
+
+// ExecuteToolForHarness lets in-process tests execute a Telegram tool call
+// through the same agent path without a business HTTP hop.
+func (a *Agent) ExecuteToolForHarness(ctx context.Context, taskID, lang string, req harness.ToolRequest) (harness.ToolResult, error) {
+	tc := mcp.ToolCall{
+		ID:       req.CallID,
+		Type:     "function",
+		Function: mcp.ToolCallFunction{Name: req.Name, Arguments: string(req.Params)},
+	}
+	payload, card := a.executeToolCall(ctx, taskID, normLang(lang), tc)
+	if card != nil {
+		if cb := lookupTaskCallbacks(taskID); cb != nil {
+			cb.mu.Lock()
+			cb.drafted = append(cb.drafted, *card)
+			onCard := cb.onCard
+			cb.mu.Unlock()
+			if onCard != nil {
+				onCard(*card)
+			}
+		}
+	}
+	if !json.Valid([]byte(payload)) {
+		encoded, err := json.Marshal(map[string]string{"result": payload})
+		if err != nil {
+			return harness.ToolResult{}, err
+		}
+		payload = string(encoded)
+	}
+	return harness.ToolResult{CallID: req.CallID, OK: true, Payload: json.RawMessage(payload)}, nil
 }
 
 // GenerateBotToken creates a JWT for local backend API calls.
@@ -287,13 +586,14 @@ func (a *Agent) Run(userMessage string, onChunk func(string)) string {
 	return a.RunWithHooks(context.Background(), userMessage, RunHooks{OnChunk: onChunk}).Reply
 }
 
-// RunWithHooks executes one Telegram turn with credential interception,
-// cross-channel checks, chained create+start rejection, task persistence on
-// the isolated "telegram" channel, and structured proposal drafting.
+// RunWithHooks executes one Telegram turn through Harness RoleAssistant with
+// credential interception, cross-channel checks, chained create+start
+// rejection, task persistence on the isolated "telegram" channel, and
+// structured proposal drafting.
 func (a *Agent) RunWithHooks(ctx context.Context, userMessage string, hooks RunHooks) RunOutcome {
 	lang := a.currentLang()
 
-	// 1. Intercept credentials BEFORE any task row, memory, log, or LLM call (AC-11).
+	// 1. Intercept credentials BEFORE any task row, memory, log, or Harness call (AC-11).
 	if scan := ScanCredentials(userMessage); scan.Detected {
 		reply := CredentialRedirectMessage(lang)
 		if hooks.OnChunk != nil {
@@ -320,13 +620,18 @@ func (a *Agent) RunWithHooks(ctx context.Context, userMessage string, hooks RunH
 		return outcome
 	}
 
-	llm := a.getLLM()
-	if llm == nil {
-		return RunOutcome{Reply: "AI assistant unavailable. Please configure an AI model in the Web UI."}
+	sub := a.resolveTaskSubmitter()
+	if sub == nil {
+		return RunOutcome{Reply: "AI assistant unavailable. Harness is not configured."}
 	}
+	registerTelegramAgent(a)
 
 	// 4. Persist task on the isolated "telegram" channel (never touching "web").
-	taskID := a.createTelegramTask(ctx, userMessage, lang)
+	taskID, modelID, modelRev, effort, deadline := a.createTelegramTask(ctx, userMessage, lang)
+	if taskID == "" {
+		taskID = store.NewAgentTaskID()
+		deadline = a.proposalNow().Add(store.AgentTaskTimeout)
+	}
 	finishTask := func(state, reason string) {
 		if a.st == nil || taskID == "" {
 			return
@@ -334,103 +639,230 @@ func (a *Agent) RunWithHooks(ctx context.Context, userMessage string, hooks RunH
 		_, _ = a.st.AgentTask().CommitTerminal(ctx, taskID, 1, state, reason)
 	}
 
+	cbState := registerTaskCallbacks(taskID, a, hooks.OnProposal)
+	defer unregisterTaskCallbacks(taskID, cbState)
+	snapshotDrafted := func() []nofxiagent.ActionProposal {
+		cbState.mu.Lock()
+		defer cbState.mu.Unlock()
+		return append([]nofxiagent.ActionProposal(nil), cbState.drafted...)
+	}
+
 	histCtx := a.memory.BuildContext()
 	var firstUserContent string
 	if histCtx == "" {
-		accountCtx := a.buildAccountContext()
-		firstUserContent = accountCtx + "\n[User Message]\n" + userMessage
+		firstUserContent = a.buildAccountContext() + "\n[User Message]\n" + userMessage
 	} else {
 		firstUserContent = histCtx + "\n---\nUser: " + userMessage
 	}
-	turnMsgs := []mcp.Message{mcp.NewUserMessage(firstUserContent)}
-	var drafted []nofxiagent.ActionProposal
-
-	for i := 0; i < maxIterations; i++ {
-		rb := mcp.NewRequestBuilder().
-			WithSystemPrompt(a.systemPrompt).
-			AddConversationHistory(turnMsgs).
-			WithToolChoice("auto")
-		for _, tool := range telegramTools {
-			rb = rb.AddTool(tool)
+	messages := []mcp.Message{
+		mcp.NewSystemMessage(a.systemPrompt),
+		mcp.NewUserMessage(firstUserContent),
+	}
+	budget := harness.Budget{
+		MaxRounds:      maxIterations,
+		MaxToolCalls:   12,
+		MaxTotalTokens: 96000,
+		WallTimeout:    store.AgentTaskTimeout,
+	}
+	if a.st != nil && modelID != "" {
+		if model, err := a.st.AIModel().GetOwned(a.userID, modelID); err == nil && model != nil {
+			out := mcp.EffectiveOutputTokenBudget(model.ReasoningEffort, model.Capability().MaxOutputTokens)
+			if out > budget.MaxTotalTokens {
+				out = budget.MaxTotalTokens
+			}
+			budget.OutputBudget = out
 		}
-		req, err := rb.Build()
-		if err != nil {
-			logger.Errorf("Telegram agent: failed to build request: %v", err)
-			finishTask(store.AgentTaskFailed, "request_build_failed")
-			break
+	}
+	rawInput, err := json.Marshal(harness.AssistantTaskInput{
+		Messages:        messages,
+		Tools:           telegramTools,
+		ToolChoice:      "auto",
+		Lang:            lang,
+		ModelID:         modelID,
+		ModelRevision:   modelRev,
+		ReasoningEffort: effort,
+		Channel:         ChannelTelegram,
+	})
+	if err != nil {
+		finishTask(store.AgentTaskFailed, "request_build_failed")
+		return RunOutcome{Reply: "AI assistant temporarily unavailable. Please try again.", TaskID: taskID}
+	}
+	digestSum := sha256.Sum256(rawInput)
+	digest := hex.EncodeToString(digestSum[:])
+	if _, err := sub.SubmitTask(ctx, harness.AcceptRequest{
+		ProtocolVersion: harness.ProtocolVersion,
+		TaskID:          taskID,
+		Attempt:         1,
+		Digest:          digest,
+		Role:            harness.RoleAssistant,
+		Input:           rawInput,
+		Budget:          budget,
+		Deadline:        deadline,
+	}); err != nil {
+		if _, statusErr := sub.TaskStatus(ctx, taskID); statusErr != nil {
+			logger.Errorf("Telegram agent: harness submit failed: %v", err)
+			finishTask(store.AgentTaskInterrupted, store.AgentTaskReasonSubmitUnknown)
+			return RunOutcome{Reply: "AI assistant temporarily unavailable. Please try again.", TaskID: taskID}
 		}
+	}
 
-		resp, err := llm.CallWithRequestFull(req)
-		if err != nil {
-			logger.Errorf("Telegram agent: LLM call failed (iteration %d): %v", i+1, err)
-			finishTask(store.AgentTaskFailed, "llm_call_failed")
-			return RunOutcome{Reply: "AI assistant temporarily unavailable. Please try again.", TaskID: taskID, DraftedProposals: drafted}
+	state, reason, content := a.pollHarnessTask(ctx, sub, taskID, deadline, hooks)
+	drafted := snapshotDrafted()
+
+	switch harness.TaskStatus(state) {
+	case harness.TaskCompleted:
+		reply := strings.TrimSpace(content)
+		if len(drafted) > 0 {
+			note := labelOr(
+				"（以上操作尚未生效，请在确认卡片上点击按钮或明确回复「确认 prop_xxx」/「取消 prop_xxx」。）",
+				"(No action has taken effect yet. Confirm or cancel via the card buttons or reply \"confirm prop_xxx\" / \"cancel prop_xxx\".)",
+				lang,
+			)
+			if !strings.Contains(reply, "尚未生效") && !strings.Contains(strings.ToLower(reply), "not taken effect") {
+				reply = strings.TrimSpace(reply + "\n\n" + note)
+			}
 		}
-
-		if len(resp.ToolCalls) == 0 {
-			reply := strings.TrimSpace(resp.Content)
+		if hooks.OnChunk != nil {
+			hooks.OnChunk(reply)
+		}
+		a.memory.Add("user", userMessage)
+		a.memory.Add("assistant", reply)
+		finishTask(store.AgentTaskCompleted, "")
+		return RunOutcome{Reply: reply, TaskID: taskID, DraftedProposals: drafted}
+	case harness.TaskFailed:
+		if strings.Contains(reason, "max_rounds") {
+			reply := "Operation completed. Please check your account for the latest status. / 操作已完成，请检查您的账户查看最新状态。"
 			if len(drafted) > 0 {
-				note := labelOr(
-					"（以上操作尚未生效，请在确认卡片上点击按钮或明确回复「确认 prop_xxx」/「取消 prop_xxx」。）",
-					"(No action has taken effect yet. Confirm or cancel via the card buttons or reply \"confirm prop_xxx\" / \"cancel prop_xxx\".)",
+				reply = labelOr(
+					"已生成待确认卡片，尚未执行任何变更。请核对卡片后确认或取消。",
+					"Confirmation card(s) drafted; no change has executed yet. Review and confirm or cancel.",
 					lang,
 				)
-				if !strings.Contains(reply, "尚未生效") && !strings.Contains(strings.ToLower(reply), "not taken effect") {
-					reply = strings.TrimSpace(reply + "\n\n" + note)
-				}
-			}
-			if hooks.OnChunk != nil {
-				hooks.OnChunk(reply)
 			}
 			a.memory.Add("user", userMessage)
 			a.memory.Add("assistant", reply)
-			finishTask(store.AgentTaskCompleted, "")
+			finishTask(store.AgentTaskCompleted, "max_iterations")
 			return RunOutcome{Reply: reply, TaskID: taskID, DraftedProposals: drafted}
 		}
-
-		if hooks.OnChunk != nil {
-			hooks.OnChunk("⏳")
-		}
-		turnMsgs = append(turnMsgs, mcp.Message{Role: "assistant", ToolCalls: resp.ToolCalls})
-
-		for _, tc := range resp.ToolCalls {
-			result, card := a.executeToolCall(ctx, taskID, lang, tc)
-			if card != nil {
-				drafted = append(drafted, *card)
-				if hooks.OnProposal != nil {
-					hooks.OnProposal(*card)
-				}
-			}
-			turnMsgs = append(turnMsgs, mcp.Message{
-				Role:       "tool",
-				ToolCallID: tc.ID,
-				Content:    result,
-			})
-		}
+		finishTask(store.AgentTaskFailed, reason)
+		return RunOutcome{Reply: "AI assistant temporarily unavailable. Please try again.", TaskID: taskID, DraftedProposals: drafted}
+	case harness.TaskCancelled:
+		finishTask(store.AgentTaskCancelled, reason)
+		return RunOutcome{Reply: "Request cancelled.", TaskID: taskID, DraftedProposals: drafted}
+	default:
+		finishTask(store.AgentTaskInterrupted, reason)
+		return RunOutcome{Reply: "AI assistant temporarily unavailable. Please try again.", TaskID: taskID, DraftedProposals: drafted}
 	}
-
-	logger.Warnf("Telegram agent: max iterations (%d) reached", maxIterations)
-	reply := "Operation completed. Please check your account for the latest status. / 操作已完成，请检查您的账户查看最新状态。"
-	if len(drafted) > 0 {
-		reply = labelOr(
-			"已生成待确认卡片，尚未执行任何变更。请核对卡片后确认或取消。",
-			"Confirmation card(s) drafted; no change has executed yet. Review and confirm or cancel.",
-			lang,
-		)
-	}
-	a.memory.Add("user", userMessage)
-	a.memory.Add("assistant", reply)
-	finishTask(store.AgentTaskCompleted, "max_iterations")
-	return RunOutcome{Reply: reply, TaskID: taskID, DraftedProposals: drafted}
 }
 
-func (a *Agent) createTelegramTask(ctx context.Context, message, lang string) string {
+func (a *Agent) pollHarnessTask(ctx context.Context, sub TaskSubmitter, taskID string, deadline time.Time, hooks RunHooks) (state, reason, content string) {
+	var after int64
+	sentProgress := false
+	for {
+		events, err := sub.FetchEvents(ctx, taskID, 1, after)
+		if err != nil {
+			return string(harness.TaskInterrupted), "harness_fetch_failed", content
+		}
+		var completedAt time.Time
+		if !deadline.After(a.proposalNow()) && len(events) > 0 {
+			if ht, statusErr := sub.TaskStatus(ctx, taskID); statusErr == nil &&
+				ht.TerminalState != "" &&
+				!ht.TerminalCommitted.IsZero() &&
+				!ht.TerminalCommitted.After(deadline) {
+				completedAt = ht.TerminalCommitted.UTC()
+			}
+		}
+		var acked []int64
+		for _, ev := range events {
+			after = ev.Seq
+			if a.st != nil {
+				evTime := completedAt
+				if evTime.IsZero() && ev.Type == harness.EventTerminal {
+					if ht, statusErr := sub.TaskStatus(ctx, taskID); statusErr == nil && !ht.TerminalCommitted.IsZero() {
+						evTime = ht.TerminalCommitted.UTC()
+					}
+				}
+				_, _, appendErr := a.st.AgentTask().AppendTaskEvent(ctx, store.AppendAgentTaskEvent{
+					TaskID: taskID, Attempt: ev.Attempt, SourceSeq: ev.Seq,
+					Type: ev.Type, Payload: string(ev.Payload), CompletedAt: evTime,
+				})
+				if appendErr == nil ||
+					errors.Is(appendErr, store.ErrAgentTaskTerminal) ||
+					errors.Is(appendErr, store.ErrAgentTaskCancelled) ||
+					errors.Is(appendErr, store.ErrAgentTaskCleared) {
+					acked = append(acked, ev.Seq)
+				}
+			} else {
+				acked = append(acked, ev.Seq)
+			}
+			switch ev.Type {
+			case harness.EventToolGranted:
+				if !sentProgress && hooks.OnChunk != nil {
+					sentProgress = true
+					hooks.OnChunk("⏳")
+				}
+			case "delta":
+				var p struct {
+					Text string `json:"text"`
+				}
+				if json.Unmarshal(ev.Payload, &p) == nil {
+					content += p.Text
+				}
+			case harness.EventTerminal:
+				var p struct {
+					State   string `json:"state"`
+					Reason  string `json:"reason"`
+					Content string `json:"content"`
+				}
+				if json.Unmarshal(ev.Payload, &p) == nil {
+					state = p.State
+					reason = p.Reason
+					if p.Content != "" {
+						content = p.Content
+					}
+				}
+			}
+		}
+		if len(acked) > 0 {
+			_, _ = sub.AckEvents(ctx, taskID, 1, acked)
+		}
+		if state != "" {
+			return state, reason, content
+		}
+		if !deadline.After(a.proposalNow()) {
+			if ht, statusErr := sub.TaskStatus(ctx, taskID); statusErr == nil &&
+				ht.TerminalState != "" &&
+				!ht.TerminalCommitted.IsZero() &&
+				!ht.TerminalCommitted.After(deadline) {
+				continue
+			}
+			return string(harness.TaskInterrupted), store.AgentTaskReasonDeadline, content
+		}
+		select {
+		case <-ctx.Done():
+			return string(harness.TaskCancelled), store.AgentTaskReasonCancelled, content
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func (a *Agent) createTelegramTask(ctx context.Context, message, lang string) (taskID, modelID, modelRev, effort string, deadline time.Time) {
+	deadline = a.proposalNow().Add(store.AgentTaskTimeout)
 	if a.st == nil || a.userID == "" {
-		return ""
+		return "", "", "", "", deadline
 	}
 	gen, err := a.st.AgentTask().CurrentGeneration(ctx, a.userID, ChannelTelegram)
 	if err != nil {
-		return ""
+		return "", "", "", "", deadline
+	}
+	if cfg, err := a.st.TelegramConfig().Get(); err == nil && cfg != nil {
+		if cfgModelID := strings.TrimSpace(cfg.ModelID); cfgModelID != "" {
+			if model, err := a.st.AIModel().GetOwned(a.userID, cfgModelID); err == nil && model != nil && model.Usable() {
+				modelID = model.ID
+				modelRev = trader.ModelRevisionOf(model)
+				effort = model.ReasoningEffort
+			}
+		}
 	}
 	inputJSON, _ := json.Marshal(map[string]any{
 		"message": message,
@@ -439,7 +871,7 @@ func (a *Agent) createTelegramTask(ctx context.Context, message, lang string) st
 		"chat_id": a.chatID,
 	})
 	sum := sha256.Sum256(inputJSON)
-	taskID := store.NewAgentTaskID()
+	taskID = store.NewAgentTaskID()
 	reqID := fmt.Sprintf("tg_%d_%d", a.chatID, a.proposalNow().UnixNano())
 	_, _, err = a.st.AgentTask().CreateTask(ctx, store.CreateAgentTaskRequest{
 		ID:                taskID,
@@ -449,14 +881,17 @@ func (a *Agent) createTelegramTask(ctx context.Context, message, lang string) st
 		RequestID:         reqID,
 		RequestDigest:     hex.EncodeToString(sum[:]),
 		Role:              store.AgentTaskRoleAssistant,
+		ModelID:           modelID,
+		ModelRevision:     modelRev,
+		ReasoningEffort:   effort,
 		InputJSON:         string(inputJSON),
-		Deadline:          a.proposalNow().Add(store.AgentTaskTimeout),
+		Deadline:          deadline,
 	})
 	if err != nil {
-		return ""
+		return "", "", "", "", deadline
 	}
 	_, _ = a.st.AgentTask().MarkRunning(ctx, taskID)
-	return taskID
+	return taskID, modelID, modelRev, effort, deadline
 }
 
 func (a *Agent) executeToolCall(ctx context.Context, taskID, lang string, tc mcp.ToolCall) (string, *nofxiagent.ActionProposal) {

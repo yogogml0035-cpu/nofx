@@ -736,6 +736,7 @@ func (s *Server) Shutdown() error {
 			firstErr = err
 		}
 	}
+	waitStartedTraders(s)
 	return firstErr
 }
 

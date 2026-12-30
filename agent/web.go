@@ -88,6 +88,14 @@ func NewWebHandler(agent *Agent, logger *slog.Logger) *WebHandler {
 	return &WebHandler{agent: agent, logger: logger, tasks: tasks}
 }
 
+// Agent returns the underlying NOFXi agent core.
+func (w *WebHandler) Agent() *Agent {
+	if w == nil {
+		return nil
+	}
+	return w.agent
+}
+
 // SetTaskSubmitter wires the Harness boundary for tests and deployment.
 func (w *WebHandler) SetTaskSubmitter(sub harness.TaskSubmitter) {
 	if w != nil && w.tasks != nil {

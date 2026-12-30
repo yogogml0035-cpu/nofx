@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"encoding/json"
 	"regexp"
 	"sort"
 	"strings"
@@ -23,9 +24,24 @@ type CredentialScan struct {
 }
 
 var (
-	credentialPattern     = regexp.MustCompile(`(?i)(api[\s_-]*key|api[\s_-]*secret|secret|passphrase|private[\s_-]*key)["']?\s*[:=：]\s*["']?((?:[A-Za-z0-9+/=_.-]+\s+)*[A-Za-z0-9+/=_.-]{4,})["']?`)
-	bareCredentialPattern = regexp.MustCompile(`\b(?:sk|pk|api)[-_][A-Za-z0-9]{16,}\b`)
+	credentialPattern      = regexp.MustCompile(`(?i)(api[\s_-]*secret[\s_-]*key|api[\s_-]*key|api[\s_-]*secret|secret[\s_-]*key|access[\s_-]*key|secret|passphrase|private[\s_-]*key)["']?\s*[:=：]\s*["']?((?:[A-Za-z0-9+/=_.-]+\s+)*[A-Za-z0-9+/=_.-]{4,})["']?`)
+	bareCredentialPattern  = regexp.MustCompile(`\b(?:sk|pk|api)[-_][A-Za-z0-9]{16,}\b`)
+	bareHyphenTokenPattern = regexp.MustCompile(`\b(?:sk|pk)[-_][A-Za-z0-9_-]{16,}\b`)
+	// RE2 has no lookbehind, so boundary characters are captured and checked.
+	bareHex64Pattern = regexp.MustCompile(`(^|[^A-Za-z0-9_])([0-9a-fA-F]{64})($|[^A-Za-z0-9_])`)
 )
+
+// safeHexDigestKeys holds exact structured metadata field names that legitimately
+// carry 64-character SHA-256 hex digests inside Harness JSON envelopes.
+var safeHexDigestKeys = map[string]bool{
+	"digest":           true,
+	"object_digest":    true,
+	"parameter_digest": true,
+	"model_revision":   true,
+	"request_digest":   true,
+	"payload_digest":   true,
+	"content_digest":   true,
+}
 
 type credentialMatch struct {
 	start int
@@ -33,10 +49,24 @@ type credentialMatch struct {
 	kind  CredentialKind
 }
 
-// ScanCredentials detects exchange key, secret and passphrase patterns in
-// plain text and across line/whitespace fragments. It is pure so the Telegram
-// entry can reuse the same interception later.
+// ScanCredentials detects API keys (including hyphenated sk-proj-/sk-ant-
+// tokens), secrets (including secret_key/access_key/api_secret_key and bare
+// 64-hex exchange secrets), passphrases, line-split fragments, and escaped
+// credentials inside JSON payloads.
 func ScanCredentials(input string) CredentialScan {
+	trimmed := strings.TrimSpace(input)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		if jsonScan, handled := scanJSONCredentials(input, 0); handled {
+			if jsonScan.Detected {
+				return jsonScan
+			}
+			return CredentialScan{Redacted: input}
+		}
+	}
+	return scanPlainCredentials(input, true)
+}
+
+func scanPlainCredentials(input string, checkHex64 bool) CredentialScan {
 	scan := CredentialScan{Redacted: input}
 	var matches []credentialMatch
 	for _, m := range credentialPattern.FindAllStringSubmatchIndex(input, -1) {
@@ -52,6 +82,24 @@ func ScanCredentials(input string) CredentialScan {
 			continue
 		}
 		matches = append(matches, credentialMatch{start: loc[0], end: loc[1], kind: CredentialKindAPIKey})
+	}
+	for _, loc := range bareHyphenTokenPattern.FindAllStringIndex(input, -1) {
+		if overlaps(matches, loc[0], loc[1]) {
+			continue
+		}
+		matches = append(matches, credentialMatch{start: loc[0], end: loc[1], kind: CredentialKindAPIKey})
+	}
+	if checkHex64 {
+		for _, m := range bareHex64Pattern.FindAllStringSubmatchIndex(input, -1) {
+			start, end := m[4], m[5]
+			if start >= 2 && (input[start-2:start] == "0x" || input[start-2:start] == "0X") {
+				continue
+			}
+			if overlaps(matches, start, end) {
+				continue
+			}
+			matches = append(matches, credentialMatch{start: start, end: end, kind: CredentialKindSecret})
+		}
 	}
 	if len(matches) == 0 {
 		return scan
@@ -76,6 +124,92 @@ func ScanCredentials(input string) CredentialScan {
 	scan.Detected = true
 	scan.Redacted = b.String()
 	return scan
+}
+
+const maxJSONScanDepth = 4
+
+func scanJSONCredentials(input string, depth int) (CredentialScan, bool) {
+	if depth > maxJSONScanDepth {
+		return CredentialScan{}, false
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(input), &parsed); err != nil {
+		return CredentialScan{}, false
+	}
+	seen := map[CredentialKind]bool{}
+	var kinds []CredentialKind
+	addKinds := func(ks []CredentialKind) {
+		for _, k := range ks {
+			if !seen[k] {
+				seen[k] = true
+				kinds = append(kinds, k)
+			}
+		}
+	}
+	redacted, found := redactJSONNode(parsed, "", depth, addKinds)
+	if !found {
+		return CredentialScan{}, true
+	}
+	raw, err := json.Marshal(redacted)
+	if err != nil {
+		return CredentialScan{Detected: true, Kinds: kinds, Redacted: "[REDACTED:credential]"}, true
+	}
+	return CredentialScan{Detected: true, Kinds: kinds, Redacted: string(raw)}, true
+}
+
+func redactJSONNode(v any, key string, depth int, addKinds func([]CredentialKind)) (any, bool) {
+	switch val := v.(type) {
+	case string:
+		trimmed := strings.TrimSpace(val)
+		if depth < maxJSONScanDepth && len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+			if nested, handled := scanJSONCredentials(val, depth+1); handled {
+				if nested.Detected {
+					addKinds(nested.Kinds)
+					return nested.Redacted, true
+				}
+				return val, false
+			}
+		}
+		checkHex64 := !safeHexDigestKeys[strings.ToLower(strings.TrimSpace(key))]
+		if s := scanPlainCredentials(val, checkHex64); s.Detected {
+			addKinds(s.Kinds)
+			return s.Redacted, true
+		}
+		return val, false
+	case []any:
+		found := false
+		for i, item := range val {
+			if next, hit := redactJSONNode(item, "", depth, addKinds); hit {
+				val[i] = next
+				found = true
+			}
+		}
+		return val, found
+	case map[string]any:
+		found := false
+		for k, item := range val {
+			if ks := scanPlainCredentials(k, true); ks.Detected {
+				addKinds(ks.Kinds)
+				found = true
+			}
+			if str, ok := item.(string); ok {
+				checkHex64 := !safeHexDigestKeys[strings.ToLower(strings.TrimSpace(k))]
+				if pair := scanPlainCredentials(k+"="+str, checkHex64); pair.Detected {
+					addKinds(pair.Kinds)
+					val[k] = "[REDACTED:" + string(pair.Kinds[0]) + "]"
+					found = true
+					continue
+				}
+			}
+			if next, hit := redactJSONNode(item, k, depth, addKinds); hit {
+				val[k] = next
+				found = true
+			}
+		}
+		return val, found
+	default:
+		return v, false
+	}
 }
 
 func kindForLabel(label string) CredentialKind {

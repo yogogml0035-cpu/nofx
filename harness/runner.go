@@ -41,6 +41,7 @@ func (r *TaskRunner) RunOnce(ctx context.Context) error {
 	if r == nil || r.service == nil || r.store == nil {
 		return nil
 	}
+	_, _ = r.store.SweepEventRetention(ctx)
 	tasks, err := r.store.ListRunnableTasks(ctx, r.role, 50)
 	if err != nil {
 		return err

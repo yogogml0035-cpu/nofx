@@ -242,7 +242,7 @@ func (h *HarnessInternalHandler) HandleToolExecute(c *gin.Context) {
 		result, err = h.cfg.Tools.ExecuteTool(c.Request.Context(), req, task.Identity)
 	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeHarnessExecutorError(c, err)
 		return
 	}
 	writeHarnessEnvelope(c, http.StatusOK, harness.Envelope{
@@ -274,7 +274,8 @@ func (h *HarnessInternalHandler) HandleCredentialIssue(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
 		return
 	}
-	if task.Attempt != req.Attempt || task.Status.Terminal() || task.CancelRequested || task.Cleared ||
+	if task.Attempt != req.Attempt || (env.Role != "" && task.Role != env.Role) ||
+		task.Status.Terminal() || task.CancelRequested || task.Cleared ||
 		!task.Deadline.After(time.Now()) {
 		c.JSON(http.StatusConflict, gin.H{"error": "task is not executable"})
 		return
@@ -295,7 +296,7 @@ func (h *HarnessInternalHandler) HandleCredentialIssue(c *gin.Context) {
 		cred, err = h.cfg.Credentials.IssueCredential(c.Request.Context(), req, task.Identity)
 	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeHarnessExecutorError(c, err)
 		return
 	}
 	if err := harness.ValidateCredential(cred); err != nil {
@@ -471,6 +472,19 @@ func writeHarnessProtocolError(c *gin.Context, err error) {
 		return
 	}
 	c.JSON(status, gin.H{"error": err.Error()})
+}
+
+func writeHarnessExecutorError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, harness.ErrNotImplemented):
+		c.JSON(http.StatusNotImplemented, gin.H{"error": err.Error()})
+	case errors.Is(err, harness.ErrTaskNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	case errors.Is(err, harness.ErrActionNotExecutable):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	}
 }
 
 func mustHarnessJSON(v any) json.RawMessage {

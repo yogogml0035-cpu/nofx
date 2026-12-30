@@ -58,9 +58,10 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 
 	emitter := newStreamEmitter(s.store, taskID, attempt, context.WithoutCancel(ctx))
 	messages := append([]mcp.Message(nil), cfg.Messages...)
-	var traderToolCache *ToolResultCache
-	if task.Role == RoleTrader || task.Role == RoleGrid {
-		traderToolCache = NewToolResultCache()
+	strictToolErrors := task.Role == RoleTrader || task.Role == RoleGrid
+	var toolReadCache *ToolResultCache
+	if strictToolErrors || task.Role == RoleAssistant {
+		toolReadCache = NewToolResultCache()
 	}
 	for stepNo := 1; ; stepNo++ {
 		latest, err := s.store.GetTask(ctx, taskID)
@@ -185,8 +186,8 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			fromCache := false
 			cacheKey := CanonicalToolKey(call.Function.Name, call.Function.Arguments)
 			readOnly := harnessToolReadOnly(call.Function.Name)
-			if traderToolCache != nil && readOnly {
-				if cached, ok := traderToolCache.Get(cacheKey); ok {
+			if toolReadCache != nil && readOnly {
+				if cached, ok := toolReadCache.Get(cacheKey); ok {
 					toolResult = ToolResult{CallID: call.ID, OK: true, Payload: json.RawMessage(cached)}
 					fromCache = true
 				}
@@ -212,11 +213,11 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 					}
 					return s.finishRun(ctx, reloaded, state, reason, nil)
 				}
-				if traderToolCache != nil {
+				if toolReadCache != nil {
 					if !readOnly {
-						traderToolCache.Clear()
+						toolReadCache.Clear()
 					} else if toolResult.OK && toolResult.Error == "" {
-						traderToolCache.Put(cacheKey, string(toolResult.Payload))
+						toolReadCache.Put(cacheKey, string(toolResult.Payload))
 					}
 				}
 			}
@@ -227,7 +228,7 @@ func (s *Service) RunTask(ctx context.Context, taskID string, attempt int, cfg T
 			messages = append(messages, mcp.Message{
 				Role: "tool", ToolCallID: call.ID, Content: capToolResult(payload, maxToolResultBytes),
 			})
-			if traderToolCache != nil && (!toolResult.OK || toolResult.Error != "") {
+			if strictToolErrors && (!toolResult.OK || toolResult.Error != "") {
 				emitter.DropConclusion()
 				return s.finishRun(ctx, latest, TaskFailed, "tool_error", nil)
 			}
@@ -410,6 +411,9 @@ func capToolResult(raw string, maxBytes int) string {
 
 func harnessToolReadOnly(name string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "api_request" {
+		return true
+	}
 	for _, prefix := range []string{"get_", "read_", "list_", "search_", "query_", "simulate_", "analyze_"} {
 		if strings.HasPrefix(name, prefix) {
 			return true

@@ -19,10 +19,97 @@ import (
 
 	nofxiagent "nofx/agent"
 	"nofx/config"
+	"nofx/harness"
 	"nofx/mcp"
 	"nofx/store"
 	tgagent "nofx/telegram/agent"
 )
+
+type botHarnessSubmitter struct {
+	svc    *harness.Service
+	runner *harness.TaskRunner
+	wg     sync.WaitGroup
+}
+
+func (s *botHarnessSubmitter) SubmitTask(ctx context.Context, req harness.AcceptRequest) (harness.Acceptance, error) {
+	acc, err := s.svc.Accept(ctx, req)
+	if err != nil {
+		return harness.Acceptance{}, err
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		_ = s.runner.RunOnce(context.Background())
+	}()
+	return acc, nil
+}
+func (s *botHarnessSubmitter) CancelTask(ctx context.Context, req harness.CancelRequest) (harness.CancelResult, error) {
+	return s.svc.Cancel(ctx, req)
+}
+func (s *botHarnessSubmitter) TaskStatus(ctx context.Context, taskID string) (harness.Task, error) {
+	return s.svc.Status(ctx, taskID)
+}
+func (s *botHarnessSubmitter) FetchEvents(ctx context.Context, taskID string, attempt int, after int64) ([]harness.Event, error) {
+	return s.svc.PendingEvents(ctx, taskID, attempt, after)
+}
+func (s *botHarnessSubmitter) AckEvents(ctx context.Context, taskID string, attempt int, seqs []int64) (int64, error) {
+	acked, err := s.svc.AckEvents(ctx, taskID, attempt, seqs)
+	if err != nil {
+		return 0, err
+	}
+	var maxSeq int64
+	for _, seq := range seqs {
+		if seq > maxSeq {
+			maxSeq = seq
+		}
+	}
+	_, _ = s.svc.PruneAckedEvents(ctx, taskID, attempt, maxSeq)
+	return acked, nil
+}
+
+type botCaller struct{ llm mcp.AIClient }
+
+func (c botCaller) CallWithRequestFull(req *mcp.Request) (*mcp.LLMResponse, error) {
+	return c.llm.CallWithRequestFull(req)
+}
+
+type botBackend struct {
+	ag   *tgagent.Agent
+	lang func() string
+}
+
+func (b botBackend) ExecuteTool(ctx context.Context, _ harness.TaskRole, req harness.ToolRequest) (harness.ToolResult, error) {
+	return b.ag.ExecuteToolForHarness(ctx, req.TaskID, b.lang(), req)
+}
+func (b botBackend) IssueCredential(context.Context, harness.TaskRole, harness.CredentialRequest) (harness.Credential, error) {
+	return harness.Credential{
+		Provider: "deepseek", Model: "deepseek-chat", BaseURL: "https://model.invalid/v1",
+		APIKey: "sk-bot-test", Protocol: mcp.APIProtocolOpenAIChatCompletions,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, nil
+}
+func (b botBackend) ReturnEvent(context.Context, harness.TaskRole, harness.Event) error { return nil }
+
+func installTestBotHarness(t *testing.T, llm mcp.AIClient, st *store.Store) {
+	t.Helper()
+	tgagent.SetTaskSubmitterFactory(func(a *tgagent.Agent) tgagent.TaskSubmitter {
+		hs, err := harness.OpenStore(filepath.Join(t.TempDir(), "bot-harness.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = hs.Close() })
+		svc, err := harness.NewService(harness.ServiceConfig{
+			Store:        hs,
+			Caller:       botCaller{llm: llm},
+			Backend:      botBackend{ag: a, lang: func() string { return st.TelegramConfig().GetLanguage() }},
+			BudgetPolicy: harness.AssistantBudgetPolicy{},
+			AllowedRoles: map[harness.TaskRole]bool{harness.RoleAssistant: true},
+		})
+		require.NoError(t, err)
+		sub := &botHarnessSubmitter{svc: svc, runner: harness.NewAssistantTaskRunner(svc, hs, 10*time.Millisecond)}
+		t.Cleanup(func() { sub.wg.Wait() })
+		return sub
+	})
+	t.Cleanup(func() { tgagent.SetTaskSubmitterFactory(nil) })
+}
 
 type recordedSend struct {
 	Kind      string // "message" | "edit" | "callback"
@@ -212,6 +299,7 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 
 	fake := newFakeBotClient()
 	llm := &scriptedBotLLM{}
+	installTestBotHarness(t, llm, st)
 	var allowPerm atomic.Bool
 	allowPerm.Store(true)
 

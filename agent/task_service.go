@@ -14,6 +14,7 @@ import (
 
 	"nofx/harness"
 	"nofx/store"
+	"nofx/trader"
 )
 
 var (
@@ -120,6 +121,7 @@ func NewTaskService(a *Agent, logger *slog.Logger) *TaskService {
 	if a != nil && a.store != nil {
 		svc.tasks = a.store.AgentTask()
 		svc.runner = NewTaskRunner(a.store, svc.tasks, logger)
+		svc.runner.agent = a
 		svc.runner.done = a.stopCh
 		svc.runner.Start()
 	}
@@ -231,7 +233,9 @@ func (s *TaskService) Session(ctx context.Context, storeUserID string) (AgentSes
 	if s == nil || s.tasks == nil {
 		return AgentSessionView{}, ErrTaskStoreUnavailable
 	}
-	if _, err := s.tasks.ExpireOverdue(ctx); err != nil {
+	if s.runner != nil {
+		s.runner.expireOverdue(ctx)
+	} else if _, err := s.tasks.ExpireOverdue(ctx); err != nil {
 		return AgentSessionView{}, err
 	}
 	userID := normalizeWorkspaceStoreUserID(storeUserID)
@@ -270,7 +274,9 @@ func (s *TaskService) Events(ctx context.Context, storeUserID, taskID string, af
 	if s == nil || s.tasks == nil {
 		return AgentTaskEventsView{}, ErrTaskStoreUnavailable
 	}
-	if _, err := s.tasks.ExpireOverdue(ctx); err != nil {
+	if s.runner != nil {
+		s.runner.expireOverdue(ctx)
+	} else if _, err := s.tasks.ExpireOverdue(ctx); err != nil {
 		return AgentTaskEventsView{}, err
 	}
 	return s.ReadEventsAfter(ctx, storeUserID, taskID, after)
@@ -376,17 +382,7 @@ func (s *TaskService) defaultLang(lang string) string {
 // modelRevision binds the task to the exact model row it was created with. A
 // later model edit changes the revision; the task keeps the original.
 func modelRevision(model *store.AIModel) string {
-	if model == nil {
-		return ""
-	}
-	raw, _ := json.Marshal(map[string]any{
-		"id": model.ID, "provider": model.Provider, "protocol": model.APIProtocol,
-		"base_url": model.CustomAPIURL, "model": model.CustomModelName,
-		"effort": model.ReasoningEffort, "context": model.ContextWindow,
-		"max_output": model.MaxOutputTokens, "updated_at": model.UpdatedAt.UTC(),
-	})
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return trader.ModelRevisionOf(model)
 }
 
 func taskRequestDigest(message, lang, modelID string, focus *WorkspaceContext) string {
@@ -399,11 +395,18 @@ func taskRequestDigest(message, lang, modelID string, focus *WorkspaceContext) s
 	return hex.EncodeToString(sum[:])
 }
 
-// TaskRunner submits queued tasks, seals cancels and expires overdue tasks.
-// It holds no model client and no per-task state beyond the single-flight flag.
+type harnessEventPoller interface {
+	FetchEvents(ctx context.Context, taskID string, attempt int, after int64) ([]harness.Event, error)
+	AckEvents(ctx context.Context, taskID string, attempt int, seqs []int64) (int64, error)
+}
+
+// TaskRunner submits queued tasks, polls Harness events, seals cancels,
+// enforces retention, and expires overdue tasks. It holds no model client and
+// no per-task state beyond the single-flight flag.
 type TaskRunner struct {
 	store     *store.Store
 	tasks     *store.AgentTaskStore
+	agent     *Agent
 	log       *slog.Logger
 	mu        sync.Mutex
 	submitter harness.TaskSubmitter
@@ -411,6 +414,7 @@ type TaskRunner struct {
 	pending   bool
 
 	sweepEvery time.Duration
+	pollEvery  time.Duration
 	done       <-chan struct{}
 	stopCh     chan struct{}
 	stopOnce   sync.Once
@@ -423,12 +427,13 @@ func NewTaskRunner(st *store.Store, tasks *store.AgentTaskStore, logger *slog.Lo
 	}
 	return &TaskRunner{
 		store: st, tasks: tasks, log: logger,
-		sweepEvery: 30 * time.Second, stopCh: make(chan struct{}),
+		sweepEvery: 30 * time.Second, pollEvery: 200 * time.Millisecond, stopCh: make(chan struct{}),
 	}
 }
 
-// Start begins the periodic expiry sweep. It also covers a running task whose
-// deadline passes while no request touches it.
+// Start begins the periodic sweep and event relay loop. It covers running
+// tasks whose events arrive from Harness and tasks whose deadline passes while
+// no request touches them.
 func (r *TaskRunner) Start() {
 	if r == nil || r.tasks == nil {
 		return
@@ -437,6 +442,12 @@ func (r *TaskRunner) Start() {
 		go func() {
 			ticker := time.NewTicker(r.sweepEvery)
 			defer ticker.Stop()
+			pollEvery := r.pollEvery
+			if pollEvery <= 0 {
+				pollEvery = 200 * time.Millisecond
+			}
+			poller := time.NewTicker(pollEvery)
+			defer poller.Stop()
 			for {
 				select {
 				case <-r.stopCh:
@@ -446,6 +457,13 @@ func (r *TaskRunner) Start() {
 				case <-ticker.C:
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					r.RunOnce(ctx)
+					cancel()
+				case <-poller.C:
+					if sub := r.submitterSnapshot(); sub == nil {
+						continue
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					r.pollHarnessEvents(ctx)
 					cancel()
 				}
 			}
@@ -511,16 +529,144 @@ func (r *TaskRunner) Kick() {
 	}()
 }
 
-// RunOnce performs one submission/cancel/expire pass.
+// RunOnce performs one event relay, expiry, retention, submit, and cancel pass.
 func (r *TaskRunner) RunOnce(ctx context.Context) {
 	if r == nil || r.tasks == nil {
 		return
 	}
-	if _, err := r.tasks.ExpireOverdue(ctx); err != nil {
-		r.log.Error("agent task expiry failed", "error", err)
+	r.pollHarnessEvents(ctx)
+	r.expireOverdue(ctx)
+	if _, _, err := r.tasks.SweepRetention(ctx); err != nil {
+		r.log.Warn("agent task retention sweep failed", "error", err)
 	}
 	r.submitPending(ctx)
 	r.cancelPending(ctx)
+}
+
+func (r *TaskRunner) expireOverdue(ctx context.Context) {
+	sub := r.submitterSnapshot()
+	if sub == nil {
+		if _, err := r.tasks.ExpireOverdue(ctx); err != nil {
+			r.log.Error("agent task expiry failed", "error", err)
+		}
+		return
+	}
+	overdue, err := r.tasks.ListOverdue(ctx, 50)
+	if err != nil {
+		r.log.Error("agent task list overdue failed", "error", err)
+		return
+	}
+	for _, task := range overdue {
+		if task.Status == store.AgentTaskRunning {
+			if ht, err := sub.TaskStatus(ctx, task.ID); err == nil &&
+				ht.TerminalState != "" &&
+				!ht.TerminalCommitted.IsZero() &&
+				!ht.TerminalCommitted.After(task.DeadlineAt) {
+				// R1c: completed before the deadline; leave open so pollHarnessEvents delivers it.
+				continue
+			}
+		}
+		if _, err := r.tasks.CommitTerminal(ctx, task.ID, 1, store.AgentTaskInterrupted, store.AgentTaskReasonDeadline); err != nil {
+			r.log.Error("agent task overdue seal failed", "task_id", task.ID, "error", err)
+		}
+	}
+}
+
+func (r *TaskRunner) pollHarnessEvents(ctx context.Context) {
+	sub := r.submitterSnapshot()
+	poller, ok := sub.(harnessEventPoller)
+	if !ok || sub == nil {
+		return
+	}
+	active, err := r.tasks.ListActiveByChannel(ctx, store.AgentTaskChannelWeb, 50)
+	if err != nil {
+		r.log.Warn("agent task list active failed", "error", err)
+		return
+	}
+	for _, task := range active {
+		if task.Role != store.AgentTaskRoleAssistant {
+			continue
+		}
+		events, err := poller.FetchEvents(ctx, task.ID, 1, 0)
+		if err != nil || len(events) == 0 {
+			continue
+		}
+		var completedAt time.Time
+		if !task.DeadlineAt.After(time.Now().UTC()) {
+			if ht, err := sub.TaskStatus(ctx, task.ID); err == nil &&
+				ht.TerminalState != "" &&
+				!ht.TerminalCommitted.IsZero() &&
+				!ht.TerminalCommitted.After(task.DeadlineAt) {
+				completedAt = ht.TerminalCommitted.UTC()
+			}
+		}
+		var acked []int64
+		var terminalContent string
+		completed := false
+		for _, ev := range events {
+			evTime := completedAt
+			if evTime.IsZero() && ev.Type == harness.EventTerminal {
+				if ht, err := sub.TaskStatus(ctx, task.ID); err == nil && !ht.TerminalCommitted.IsZero() {
+					evTime = ht.TerminalCommitted.UTC()
+				}
+			}
+			_, _, appendErr := r.tasks.AppendTaskEvent(ctx, store.AppendAgentTaskEvent{
+				TaskID: task.ID, Attempt: ev.Attempt, SourceSeq: ev.Seq,
+				Type: ev.Type, Payload: string(ev.Payload), CompletedAt: evTime,
+			})
+			if appendErr == nil {
+				acked = append(acked, ev.Seq)
+				if ev.Type == harness.EventTerminal {
+					var p struct {
+						State   string `json:"state"`
+						Content string `json:"content"`
+					}
+					if json.Unmarshal(ev.Payload, &p) == nil && p.State == store.AgentTaskCompleted {
+						completed = true
+						terminalContent = p.Content
+					}
+				}
+				continue
+			}
+			if errors.Is(appendErr, store.ErrAgentTaskTerminal) ||
+				errors.Is(appendErr, store.ErrAgentTaskCancelled) ||
+				errors.Is(appendErr, store.ErrAgentTaskCleared) ||
+				errors.Is(appendErr, store.ErrAgentTaskStaleGeneration) {
+				acked = append(acked, ev.Seq)
+				continue
+			}
+			r.log.Warn("agent task append harness event failed", "task_id", task.ID, "seq", ev.Seq, "error", appendErr)
+			break
+		}
+		if len(acked) > 0 {
+			if _, err := poller.AckEvents(ctx, task.ID, 1, acked); err != nil {
+				r.log.Warn("agent task ack harness events failed", "task_id", task.ID, "error", err)
+			}
+		}
+		if completed && r.agent != nil && r.agent.history != nil {
+			r.recordWebCompletionHistory(ctx, task, terminalContent)
+		}
+	}
+}
+
+func (r *TaskRunner) recordWebCompletionHistory(ctx context.Context, task store.AgentTask, fallbackContent string) {
+	var in agentTaskInput
+	if err := json.Unmarshal([]byte(task.InputJSON), &in); err != nil || strings.TrimSpace(in.Message) == "" {
+		return
+	}
+	reply := strings.TrimSpace(fallbackContent)
+	if fresh, err := r.tasks.GetTask(ctx, task.ID); err == nil && fresh.SnapshotJSON != "" {
+		var snap store.AgentTaskSnapshot
+		if json.Unmarshal([]byte(fresh.SnapshotJSON), &snap) == nil && strings.TrimSpace(snap.Text) != "" {
+			reply = strings.TrimSpace(snap.Text)
+		}
+	}
+	if reply == "" {
+		return
+	}
+	uid := SessionUserIDFromKey(task.UserID)
+	r.agent.history.Add(uid, "user", in.Message)
+	r.agent.history.Add(uid, "assistant", reply)
 }
 
 func (r *TaskRunner) submitPending(ctx context.Context) {
@@ -546,7 +692,12 @@ func (r *TaskRunner) submitPending(ctx context.Context) {
 		if err != nil || !ok {
 			continue
 		}
-		if _, err := sub.SubmitTask(ctx, buildAcceptRequest(task)); err != nil {
+		req, err := buildAcceptRequestForAgent(r.agent, task)
+		if err != nil {
+			_, _ = r.tasks.CommitTerminal(ctx, task.ID, 1, store.AgentTaskFailed, store.AgentTaskReasonSubmitFailed)
+			continue
+		}
+		if _, err := sub.SubmitTask(ctx, req); err != nil {
 			if _, statusErr := sub.TaskStatus(ctx, task.ID); statusErr != nil {
 				// Acceptance is unknown: never auto-resubmit a possibly paid call.
 				_, _ = r.tasks.CommitTerminal(ctx, task.ID, 1, store.AgentTaskInterrupted, store.AgentTaskReasonSubmitUnknown)
@@ -584,6 +735,13 @@ func (r *TaskRunner) cancelPending(ctx context.Context) {
 	}
 }
 
+func buildAcceptRequestForAgent(a *Agent, task store.AgentTask) (harness.AcceptRequest, error) {
+	if a != nil {
+		return a.BuildAssistantAcceptRequest(task)
+	}
+	return buildAcceptRequest(task), nil
+}
+
 func buildAcceptRequest(task store.AgentTask) harness.AcceptRequest {
 	return harness.AcceptRequest{
 		ProtocolVersion: harness.ProtocolVersion,
@@ -592,10 +750,7 @@ func buildAcceptRequest(task store.AgentTask) harness.AcceptRequest {
 		Digest:          task.RequestDigest,
 		Role:            harness.RoleAssistant,
 		Input:           json.RawMessage(task.InputJSON),
-		Budget: harness.Budget{
-			MaxRounds: 12, MaxToolCalls: 12, MaxTotalTokens: 96000,
-			WallTimeout: store.AgentTaskTimeout,
-		},
-		Deadline: task.DeadlineAt,
+		Budget:          harness.RoleAssistantBudget(),
+		Deadline:        task.DeadlineAt,
 	}
 }
