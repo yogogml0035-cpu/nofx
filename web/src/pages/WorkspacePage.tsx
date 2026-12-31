@@ -718,7 +718,7 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   const panelLayout = computeDesktopPanelLayout(groupWidthPx)
 
   const mainContent = (
-    <div className="@container min-w-0 px-3 py-4 md:px-5 md:py-5">
+    <div className="@container min-w-0 flex-1 px-3 py-4 md:px-5 md:py-5">
       {stopFlow.pendingOps.length > 0 ? (
         <div className="mb-4">
           <PendingStopBanner
