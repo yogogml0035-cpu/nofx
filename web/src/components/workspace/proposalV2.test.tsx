@@ -607,3 +607,286 @@ describe('T10 copilotUi whitelist maps and template completeness', () => {
     }
   })
 })
+
+describe('T10 R2 C9 stage truth under status=failed (buildCardOutcomeView)', () => {
+  it('renders not_sent and non-executing prepared stages with not-sent semantics and warning tone, never success', async () => {
+    const { buildCardOutcomeView } = await import('./proposalV2Labels')
+    for (const lang of ['zh', 'en'] as const) {
+      for (const st of ['not_sent', 'prepared']) {
+        const view = buildCardOutcomeView(
+          cardV2({
+            action_kind: 'trade.execute',
+            target_name: 'ETHUSDT',
+            status: 'failed',
+            stage: st,
+            code: 'PROPOSAL_EXECUTION_FAILED',
+            params: {},
+            result: { stage: st, operation_id: 'op-stage-1' },
+            resultPayload: { stage: st, operation_id: 'op-stage-1' },
+          }),
+          lang
+        )
+        expect(view.title).toBe(
+          t('copilotUi.card.outcome.notSentTitle', lang)
+        )
+        expect(view.body).toBe(t('copilotUi.card.outcome.notSentBody', lang))
+        expect(view.tone).toBe('warning')
+        expect(view.tone).not.toBe('success')
+        expect(view.isProtectionOrVerifyPending).toBe(false)
+        expect(`${view.title}${view.body}`).not.toContain('已成交')
+        expect(`${view.title}${view.body}`).not.toContain('已提交委托')
+      }
+    }
+  })
+
+  it('keeps generic failed stage and ACCOUNT_BUSY reasons intact under status=failed', async () => {
+    const { buildCardOutcomeView } = await import('./proposalV2Labels')
+    for (const lang of ['zh', 'en'] as const) {
+      const view = buildCardOutcomeView(
+        cardV2({
+          status: 'failed',
+          stage: 'failed',
+          code: 'ACCOUNT_BUSY',
+          params: { occupant_name: '长线' },
+          resultPayload: { stage: 'failed', operation_id: 'op-busy-1' },
+        }),
+        lang
+      )
+      expect(view.tone).toBe('error')
+      expect(view.role).toBe('alert')
+      expect(view.body).toContain('长线')
+      expect(view.isProtectionOrVerifyPending).toBe(false)
+    }
+  })
+})
+
+describe('T10 R2 real SSE action_proposal through parseActionProposal into WorkspaceCopilotPanel', () => {
+  function sseBody(
+    taskId: string,
+    cards: Array<Record<string, unknown>>
+  ): string {
+    const lines: string[] = []
+    cards.forEach((wireCard, i) => {
+      const seq = i + 1
+      const payload = JSON.stringify(wireCard)
+      lines.push(
+        `id: ${seq}\nevent: action_proposal\ndata: ${JSON.stringify({
+          task_id: taskId,
+          session_version: 0,
+          seq,
+          attempt: 1,
+          source_seq: seq,
+          type: 'action_proposal',
+          payload,
+          size_bytes: payload.length,
+          created_at: '2026-12-31T00:00:00Z',
+        })}\n\n`
+      )
+    })
+    const termSeq = cards.length + 1
+    lines.push(
+      `id: ${termSeq}\nevent: terminal\ndata: ${JSON.stringify({
+        task_id: taskId,
+        session_version: 0,
+        seq: termSeq,
+        state: 'completed',
+        terminal_committed_at: '2026-12-31T00:00:02Z',
+      })}\n\n`
+    )
+    return lines.join('')
+  }
+
+  async function renderPanelWithSse(
+    cards: Array<Record<string, unknown>>,
+    initialLang: 'zh' | 'en' = 'zh'
+  ) {
+    const [{ WorkspaceCopilotPanel }, { MemoryRouter }, { SWRConfig }, agentMod] =
+      await Promise.all([
+        import('./WorkspaceCopilotPanel'),
+        import('react-router-dom'),
+        import('swr'),
+        import('../../lib/api/agent'),
+      ])
+    const taskId = 'task-1'
+    const sseText = sseBody(taskId, cards)
+    const fetchMock = vi.fn().mockImplementation((url: unknown) => {
+      const u = String(url)
+      if (u.includes('/events')) {
+        return Promise.resolve(
+          new Response(sseText, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        )
+      }
+      return Promise.resolve(
+        new Response('{}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(api.subscribeAgentTaskEvents).mockImplementation((params) =>
+      agentMod.subscribeAgentTaskEvents(params)
+    )
+    vi.mocked(api.getAgentTaskEvents).mockResolvedValue({
+      task_id: taskId,
+      events: [],
+      next_after: 99,
+      session_version: 0,
+      state: 'completed',
+    } as never)
+
+    const props = {
+      open: true,
+      onOpenChange: vi.fn(),
+      focusContext: { view_mode: 'overview' as const },
+      hasTraders: true,
+      pendingAsk: null,
+      onConsumePendingAsk: vi.fn(),
+      onRefreshScopes: vi.fn().mockResolvedValue(undefined),
+      language: initialLang,
+      models: [
+        {
+          id: 'm1',
+          name: 'M1',
+          provider: 'openai',
+          enabled: true,
+          usable: true,
+        },
+      ],
+      modelsState: 'loaded' as const,
+      onRetryModels: vi.fn(),
+    }
+    const view = render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <MemoryRouter>
+          <WorkspaceCopilotPanel {...props} />
+        </MemoryRouter>
+      </SWRConfig>
+    )
+    const textarea = await screen.findByRole('textbox')
+    fireEvent.change(textarea, { target: { value: '测试卡片详情与阶段' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', code: 'Enter' })
+    return { ...view, props, fetchMock }
+  }
+
+  it('exposes safe 详情 from wire code and result.operation_id via real SSE, expands with 0 requests, localizes with 0 requests', async () => {
+    const wireCard = {
+      proposal_id: 'prop-t10r2-sse-code',
+      action_kind: 'trader.start',
+      target_name: '短线',
+      diff: [{ field: 'is_running', before: 'stopped', after: 'running' }],
+      affected_traders: [],
+      warnings: [],
+      options: [{ key: 'confirm' }, { key: 'cancel' }],
+      expires_at: new Date(Date.now() + 280_000).toISOString(),
+      created_at: new Date(Date.now() - 10_000).toISOString(),
+      status: 'failed',
+      channel: 'web',
+      session_generation: 0,
+      task_id: 'task-1',
+      object_type: 'trader',
+      object_id: 'tr-secret-obj-123',
+      object_version: 1,
+      risk: 'high',
+      code: 'ACCOUNT_BUSY',
+      params: { occupant_name: '长线' },
+      result: { stage: 'failed', operation_id: 'op-1' },
+    }
+    const { rerender, props, fetchMock } = await renderPanelWithSse([wireCard])
+    const card = await screen.findByTestId(
+      'action-proposal-card-prop-t10r2-sse-code',
+      undefined,
+      { timeout: 5000 }
+    )
+    expect(card.textContent).toContain('长线')
+    expect(card.textContent).not.toContain('tr-secret-obj-123')
+    expect(card.textContent).not.toContain('prop-t10r2-sse-code')
+    expect(within(card).queryByRole('button', { name: '确认执行' })).toBeNull()
+
+    const toggle = within(card).queryByRole('button', { name: '详情' })
+    expect(toggle).not.toBeNull()
+    const callsBeforeExpand = fetchMock.mock.calls.length
+    fireEvent.click(toggle!)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const dl = card.querySelector('dl')
+    expect(dl?.textContent).toContain('ACCOUNT_BUSY')
+    expect(dl?.textContent).toContain('op-1')
+    expect(dl?.textContent).not.toContain('occupant_name')
+    expect(dl?.textContent).not.toContain('prop-t10r2-sse-code')
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeExpand)
+    expect(api.confirmAgentProposal).not.toHaveBeenCalled()
+
+    rerender(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <MemoryRouter>
+          <WorkspaceCopilotPanel {...props} language="en" />
+        </MemoryRouter>
+      </SWRConfig>
+    )
+    const enDetails = within(card).getByRole('button', { name: 'Details' })
+    expect(enDetails).toHaveAttribute('aria-expanded', 'true')
+    expect(card.textContent).toContain('Error code')
+    expect(card.textContent).toContain('ACCOUNT_BUSY')
+    expect(card.textContent).toContain('op-1')
+    expect(card.textContent).toContain('长线')
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeExpand)
+  })
+
+  it('renders real wire status=failed with result.stage not_sent as 未发出 / Not sent without buttons or countdown', async () => {
+    const wireCard = {
+      proposal_id: 'prop-t10r2-sse-ns',
+      action_kind: 'trade.execute',
+      target_name: 'ETHUSDT',
+      diff: [
+        { field: 'action', before: '', after: 'open_long' },
+        { field: 'symbol', before: '', after: 'ETHUSDT' },
+        { field: 'quantity', before: '', after: '0.5' },
+      ],
+      affected_traders: [],
+      warnings: [],
+      options: [{ key: 'confirm' }, { key: 'cancel' }],
+      expires_at: new Date(Date.now() + 280_000).toISOString(),
+      created_at: new Date(Date.now() - 10_000).toISOString(),
+      status: 'failed',
+      channel: 'web',
+      session_generation: 0,
+      task_id: 'task-1',
+      object_type: 'trader',
+      object_id: '',
+      object_version: 1,
+      risk: 'medium',
+      code: 'PROPOSAL_EXECUTION_FAILED',
+      params: {},
+      result: { stage: 'not_sent', operation_id: 'op-ns-panel' },
+    }
+    const { rerender, props } = await renderPanelWithSse([wireCard])
+    const card = await screen.findByTestId(
+      'action-proposal-card-prop-t10r2-sse-ns',
+      undefined,
+      { timeout: 5000 }
+    )
+    expect(card.textContent).toMatch(/未发出|未送达|未发送/)
+    expect(card.textContent).not.toContain('已成交')
+    expect(
+      within(card).queryByRole('button', { name: '确认执行' })
+    ).toBeNull()
+    expect(within(card).queryByRole('button', { name: '取消' })).toBeNull()
+    expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+    expect(card.querySelector('svg.lucide-check-circle-2')).toBeNull()
+
+    rerender(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <MemoryRouter>
+          <WorkspaceCopilotPanel {...props} language="en" />
+        </MemoryRouter>
+      </SWRConfig>
+    )
+    expect(card.textContent.toLowerCase()).toContain('not sent')
+    expect(within(card).queryByRole('button', { name: 'Confirm' })).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+  })
+})
