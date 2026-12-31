@@ -157,6 +157,29 @@ describe('WorkspaceTraderView avatar status dot', () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
   })
+
+  it('renders trader name and PunkAvatar status dot without the 8-char short ID', () => {
+    render(
+      <WorkspaceTraderView
+        traderId="tr-12345678"
+        traderSummary={makeTraderSummary()}
+        decisionsLimit={10}
+        onDecisionsLimitChange={vi.fn()}
+        lastUpdate=""
+        language="en"
+        isToggling={false}
+        onToggleTrader={vi.fn()}
+        onEditTrader={vi.fn()}
+        onActiveSymbolChange={vi.fn()}
+        onAskNofxi={vi.fn()}
+      />
+    )
+
+    expect(screen.getByRole('heading', { name: 'Alpha' })).toBeInTheDocument()
+    expect(screen.getByTestId('trader-avatar-status-dot')).toBeInTheDocument()
+    expect(screen.queryByText('tr-12345')).toBeNull()
+    expect(screen.queryByText('tr-12345678')).toBeNull()
+  })
 })
 
 describe('WorkspaceTraderView decisions limit accessible name', () => {

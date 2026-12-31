@@ -1,8 +1,28 @@
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { ChatInput, type ChatInputProps } from './ChatInput'
 import type { AIModel } from '../../types'
+
+beforeAll(() => {
+  if (!window.ResizeObserver) {
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    window.ResizeObserver =
+      ResizeObserverStub as unknown as typeof window.ResizeObserver
+    globalThis.ResizeObserver = window.ResizeObserver
+  }
+})
 
 const alpha: AIModel = {
   id: 'alpha',
@@ -27,21 +47,38 @@ const noKey: AIModel = {
   usable: false,
 }
 
-type HarnessProps = Omit<ChatInputProps, 'value' | 'onChange'> & {
+type HarnessProps = Omit<
+  Partial<ChatInputProps>,
+  'value' | 'onChange' | 'modelPicker'
+> & {
   onSend: (text: string) => void
+  modelPicker?: Partial<ChatInputProps['modelPicker']>
 }
 
-function Harness({ onSend, onStop, modelPicker, ...rest }: HarnessProps) {
+function Harness({
+  onSend,
+  onStop,
+  modelPicker,
+  language,
+  loading,
+  locked,
+  canSend,
+  header,
+  notice,
+}: HarnessProps) {
   const [value, setValue] = useState('')
   return (
     <ChatInput
-      language="en"
-      loading={false}
+      language={language ?? 'en'}
+      loading={loading ?? false}
       value={value}
       onChange={setValue}
       onSend={onSend}
       onStop={onStop ?? vi.fn()}
-      canSend
+      locked={locked}
+      canSend={canSend ?? true}
+      header={header}
+      notice={notice}
       modelPicker={{
         models: [alpha, zeta, noKey],
         selectedModelId: 'alpha',
@@ -49,7 +86,6 @@ function Harness({ onSend, onStop, modelPicker, ...rest }: HarnessProps) {
         state: 'loaded',
         ...modelPicker,
       }}
-      {...rest}
     />
   )
 }
@@ -185,7 +221,7 @@ describe('ChatInput composer', () => {
 })
 
 describe('ChatInput model picker', () => {
-  it('opens the listbox upward above the whole composer with full non-truncated config and model names and switches selection', () => {
+  it('opens the listbox in a portalled upward Popover outside composer overflow with full non-truncated names and switches selection', async () => {
     const onSelect = vi.fn()
     renderInput({
       modelPicker: { models: [alpha, zeta], onSelect },
@@ -199,16 +235,20 @@ describe('ChatInput model picker', () => {
 
     fireEvent.click(trigger)
 
-    const list = screen.getByRole('listbox')
+    const list = await screen.findByRole('listbox')
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    expect(list.className).toContain('bottom-full')
-    expect(list.className).toContain('left-0')
-    expect(list.className).toContain('right-0')
     expect(list.className).toContain('max-h-')
     expect(list.className).toContain('overflow-y-auto')
-    // Listbox must anchor to the composer card, not to the narrower trigger wrapper.
-    expect(list.parentElement?.className).not.toContain('relative')
-    expect(composer.className).toContain('relative')
+    expect(composer.contains(list)).toBe(false)
+    expect(document.body.contains(list)).toBe(true)
+    const popperWrapper = list.closest('[data-side]')
+    expect(popperWrapper).not.toBeNull()
+    expect(popperWrapper?.getAttribute('data-side')).toBe('top')
+    const popoverDialog = list.closest('[role="dialog"]') as HTMLElement | null
+    expect(popoverDialog).not.toBeNull()
+    expect(popoverDialog?.className).toContain('z-[60]')
+    expect(popoverDialog?.className).toContain('max-w-[calc(100vw-16px)]')
+    expect(popoverDialog).toHaveClass('border-border')
 
     const options = within(list).getAllByRole('option')
     expect(options[0]).toHaveTextContent('Alpha')
@@ -226,9 +266,11 @@ describe('ChatInput model picker', () => {
     fireEvent.click(options[1])
 
     expect(onSelect).toHaveBeenCalledWith('zeta')
-    expect(screen.queryByRole('listbox')).toBeNull()
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
-    expect(document.activeElement).toBe(trigger)
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await waitFor(() =>
+      expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    )
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
   })
 
   it('keeps long-prefix and duplicate-named models distinguishable in the collapsed trigger and shows full names when expanded', () => {
@@ -400,7 +442,7 @@ describe('ChatInput model picker', () => {
     expect(sharedBText).not.toBe(sharedAText)
   })
 
-  it('moves with Arrow, Home and End, selects with Enter or Space, and closes on Escape without leaking the keypress', () => {
+  it('moves with Arrow, Home and End, selects with Enter or Space, and closes on Escape without leaking the keypress', async () => {
     const onSelect = vi.fn()
     renderInput({ modelPicker: { models: [alpha, zeta], onSelect } })
     const trigger = screen.getByRole('button', { name: 'Alpha' })
@@ -423,14 +465,15 @@ describe('ChatInput model picker', () => {
     fireEvent.keyDown(list, { key: 'End' })
     fireEvent.keyDown(list, { key: 'Enter' })
     expect(onSelect).toHaveBeenLastCalledWith('zeta')
-    expect(screen.queryByRole('listbox')).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
     expect(document.activeElement).toBe(trigger)
 
     fireEvent.click(trigger)
-    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'ArrowDown' })
-    fireEvent.keyDown(screen.getByRole('listbox'), { key: ' ' })
+    const secondList = await screen.findByRole('listbox')
+    fireEvent.keyDown(secondList, { key: 'ArrowDown' })
+    fireEvent.keyDown(secondList, { key: ' ' })
     expect(onSelect).toHaveBeenLastCalledWith('zeta')
-    expect(screen.queryByRole('listbox')).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
 
     fireEvent.click(trigger)
     const leaked = vi.fn()
@@ -446,19 +489,42 @@ describe('ChatInput model picker', () => {
 
     expect(escape.defaultPrevented).toBe(true)
     expect(leaked).not.toHaveBeenCalled()
-    expect(screen.queryByRole('listbox')).toBeNull()
-    expect(document.activeElement).toBe(trigger)
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
     expect(onSelect).toHaveBeenCalledTimes(2)
   })
 
-  it('closes the list when the pointer goes elsewhere', () => {
+  it('closes the list when the pointer goes elsewhere', async () => {
     renderInput()
     fireEvent.click(screen.getByRole('button', { name: 'Alpha' }))
-    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    expect(await screen.findByRole('listbox')).toBeInTheDocument()
 
-    fireEvent.mouseDown(document.body)
+    fireEvent.pointerDown(document.body)
 
-    expect(screen.queryByRole('listbox')).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+  })
+
+  it('omits bottom generic disclaimer, uses semantic primary send button and aria-hidden icons', () => {
+    renderInput()
+    expect(
+      screen.queryByText(/NOFXi may make mistakes/i)
+    ).toBeNull()
+
+    const sendBtn = screen.getByRole('button', { name: 'Send' })
+    expect(sendBtn.className).toContain('bg-muted')
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'hello' },
+    })
+    expect(sendBtn.className).toContain('bg-primary')
+    expect(sendBtn.className).not.toContain('bg-nofx-gold')
+    expect(sendBtn.querySelector('svg')?.getAttribute('aria-hidden')).toBe(
+      'true'
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Alpha' })
+    expect(trigger.querySelector('svg')?.getAttribute('aria-hidden')).toBe(
+      'true'
+    )
   })
 
   it('names the trigger after the picker state when no usable model is selected', () => {

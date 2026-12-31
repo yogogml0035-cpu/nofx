@@ -435,3 +435,110 @@ describe('WorkspacePositionsTab lifecycle badges and actions', () => {
     expect(api.closePosition).not.toHaveBeenCalled()
   })
 })
+
+describe('WorkspacePositionsTab Ask NOFXi draft target payload', () => {
+  const ethShortPos: Position = {
+    ...positions[0],
+    symbol: 'ETHUSDT',
+    side: 'short',
+    entry_price: 3200,
+    mark_price: 3180,
+    quantity: 1.285,
+    leverage: 5,
+    unrealized_pnl: 25.7,
+    unrealized_pnl_pct: 0.62,
+    liquidation_price: 3600,
+    margin_used: 640,
+    protection_status: 'both_active',
+    protection_coverage_valid: true,
+  }
+
+  const ethLifecycle: StartContextResponse['positions'][number] = {
+    ...startContext.positions[0],
+    lifecycle_id: 'lc-eth-short-42',
+    revision: 4,
+    symbol: 'ETHUSDT',
+    contract: 'ETHUSDT',
+    side: 'short',
+    quantity: 1.285,
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('passes exact 3-key positionRef with account traderId and upper symbol on ETH short prefill with zero network calls', () => {
+    const onAskNofxi = vi.fn()
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+
+    renderTab({
+      positions: [ethShortPos],
+      startContext: { ...startContext, positions: [ethLifecycle] },
+      onAskNofxi,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '问 NOFXi' }))
+
+    expect(onAskNofxi).toHaveBeenCalledTimes(1)
+    const payload = onAskNofxi.mock.calls[0][0]
+    expect(payload.prompt).toContain('ETHUSDT')
+    expect(payload.focus).toEqual({ active_symbol: 'ETHUSDT' })
+    expect(payload.target).toMatchObject({
+      traderId: 'tr-1',
+      symbol: 'ETHUSDT',
+      side: 'short',
+    })
+    expect(payload.target?.positionRef).toEqual({
+      position_side: 'short',
+      lifecycle_id: 'lc-eth-short-42',
+      revision: 4,
+    })
+    expect(Object.keys(payload.target!.positionRef).sort()).toEqual([
+      'lifecycle_id',
+      'position_side',
+      'revision',
+    ])
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(api.closePosition).not.toHaveBeenCalled()
+    expect(api.updatePositionManagement).not.toHaveBeenCalled()
+  })
+
+  it('omits target instead of fabricating lifecycle identity when lifecyclePos or revision is missing', () => {
+    const onAskNofxi = vi.fn()
+    const { rerender } = renderTab({
+      positions: [ethShortPos],
+      startContext: { ...startContext, positions: [] },
+      onAskNofxi,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '问 NOFXi' }))
+    expect(onAskNofxi).toHaveBeenCalledTimes(1)
+    expect('target' in onAskNofxi.mock.calls[0][0]).toBe(false)
+    expect(onAskNofxi.mock.calls[0][0].focus).toEqual({
+      active_symbol: 'ETHUSDT',
+    })
+
+    onAskNofxi.mockClear()
+    rerender(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <ConfirmDialogProvider>
+          <WorkspacePositionsTab
+            traderId="tr-1"
+            positions={[ethShortPos]}
+            startContext={{
+              ...startContext,
+              positions: [{ ...ethLifecycle, revision: 0 }],
+            }}
+            language="zh"
+            onSelectSymbol={vi.fn()}
+            onAskNofxi={onAskNofxi}
+          />
+        </ConfirmDialogProvider>
+      </SWRConfig>
+    )
+    fireEvent.click(screen.getByRole('button', { name: '问 NOFXi' }))
+    expect(onAskNofxi).toHaveBeenCalledTimes(1)
+    expect('target' in onAskNofxi.mock.calls[0][0]).toBe(false)
+  })
+})

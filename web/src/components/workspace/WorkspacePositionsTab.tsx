@@ -627,12 +627,40 @@ export function WorkspacePositionsTab({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
+                          const side: 'long' | 'short' =
+                            pos.side.trim().toLowerCase() === 'short'
+                              ? 'short'
+                              : 'long'
+                          const hasLifecycleRef = Boolean(
+                            lifecyclePos &&
+                              typeof lifecyclePos.lifecycle_id === 'string' &&
+                              lifecyclePos.lifecycle_id.trim() &&
+                              Number.isFinite(lifecyclePos.revision) &&
+                              lifecyclePos.revision > 0
+                          )
                           onAskNofxi({
                             prompt: t('workspace.askPositionPrompt', language, {
                               symbol: pos.symbol,
                               side: pos.side.toUpperCase(),
                             }),
                             focus: { active_symbol: pos.symbol },
+                            ...(hasLifecycleRef && lifecyclePos
+                              ? {
+                                  target: {
+                                    traderId,
+                                    symbol: pos.symbol.trim().toUpperCase(),
+                                    side,
+                                    positionRef: {
+                                      position_side: side,
+                                      lifecycle_id:
+                                        lifecyclePos.lifecycle_id,
+                                      revision: lifecyclePos.revision,
+                                    },
+                                    quantity:
+                                      lifecyclePos.quantity ?? pos.quantity,
+                                  },
+                                }
+                              : {}),
                           })
                         }}
                         className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-[#c8d7fc] bg-[#f4f7ff] px-2 py-1 text-[10px] font-semibold text-[#295be8] transition-colors hover:bg-[#e5eeff]"

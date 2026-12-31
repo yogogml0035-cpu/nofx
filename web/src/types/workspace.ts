@@ -277,10 +277,26 @@ export interface WorkspaceFocusContext {
   active_symbol?: string
 }
 
+import type { AgentPositionRef } from '../lib/api/agent'
+
+export interface PositionDraftTarget {
+  traderId: string
+  traderName?: string
+  symbol: string
+  side: 'long' | 'short'
+  positionRef: AgentPositionRef
+  quantity?: string | number
+}
+
+export interface PositionRefIssue {
+  kind: 'stale' | 'not_found' | 'invalid'
+  params?: Record<string, unknown>
+}
+
 export interface AskNofxiPayload {
   prompt: string
   focus?: Partial<WorkspaceFocusContext>
-  autoSend?: boolean
+  target?: PositionDraftTarget
 }
 
 export interface WorkspaceCopilotSlotProps {

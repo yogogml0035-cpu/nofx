@@ -1673,6 +1673,29 @@ export const translations = {
       entry: 'Entry',
       hold: 'HOLD',
     },
+    copilotShell: {
+      resizeHandle: 'Resize assistant panel',
+      draftTargetLabel: 'Target: {target}',
+      clearTargetAria: 'Clear position target and keep draft',
+      clearTarget: 'Clear target',
+      targetFallbackLabel: 'Original trader',
+      sideLong: 'Long',
+      sideShort: 'Short',
+      conflictTitle: 'Composer already has a draft',
+      conflictDesc:
+        'Keep the current draft, or replace it and its target with the new prompt.',
+      keepDraft: 'Keep current draft',
+      replaceDraft: 'Replace with new prompt',
+      positionStaleTitle:
+        'The position changed. Your draft is kept.',
+      positionMissingTitle:
+        'The position is closed or not bindable yet. Your draft is kept.',
+      positionInvalidTitle:
+        'The position reference is invalid. Your draft is kept.',
+      rebindTarget: 'Re-bind target',
+      rebindingTarget: 'Checking…',
+      sendFailed: 'Message was not sent. Your draft is kept. Please retry.',
+    },
     workspace: {
       allOverview: 'All Overview',
       quickCreateTrader: 'Create trader',
@@ -4131,6 +4154,27 @@ export const translations = {
       qty: '数量',
       entry: '入场价',
       hold: '持有',
+    },
+    copilotShell: {
+      resizeHandle: '调整助手面板宽度',
+      draftTargetLabel: '提问对象：{target}',
+      clearTargetAria: '清除持仓目标并保留草稿',
+      clearTarget: '清除目标',
+      targetFallbackLabel: '原交易员',
+      sideLong: '多头',
+      sideShort: '空头',
+      conflictTitle: '输入框已有草稿',
+      conflictDesc:
+        '保留现有草稿，或用新的预填问题替换草稿及其绑定目标。',
+      keepDraft: '保留现有草稿',
+      replaceDraft: '替换为新问题',
+      positionStaleTitle: '原持仓已变更，草稿已保留。',
+      positionMissingTitle:
+        '原持仓已关闭或暂不可绑定，草稿已保留。',
+      positionInvalidTitle: '持仓绑定信息已失效，草稿已保留。',
+      rebindTarget: '重新绑定目标',
+      rebindingTarget: '正在核对…',
+      sendFailed: '发送失败，草稿已保留，请重试。',
     },
     workspace: {
       allOverview: '全部总览',

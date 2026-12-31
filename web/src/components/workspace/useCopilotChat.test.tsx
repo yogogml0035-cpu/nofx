@@ -47,6 +47,7 @@ vi.mock('../../lib/api', () => ({
     clearAgentSession: vi.fn(),
     getStopOperation: vi.fn(),
     getStopContext: vi.fn(),
+    getStartContext: vi.fn(),
   },
 }))
 
@@ -243,6 +244,11 @@ beforeEach(() => {
   })
   vi.mocked(api.getStopOperation).mockReset()
   vi.mocked(api.getStopContext).mockReset()
+  vi.mocked(api.getStartContext).mockReset()
+  vi.mocked(api.getStartContext).mockResolvedValue({
+    trader_id: 'tr-alpha',
+    positions: [],
+  } as never)
   vi.mocked(toast.success).mockReset()
   vi.mocked(toast.warning).mockReset()
   vi.mocked(toast.error).mockReset()
@@ -791,9 +797,22 @@ describe('useCopilotChat send gate', () => {
     )
   })
 
-  it('only prefills and focuses an autoSend pendingAsk while no model is usable', async () => {
+  it('prefills draft target without network requests and never auto-sends when model becomes usable or language changes', async () => {
     const onFocusInput = vi.fn()
-    const ask: AskNofxiPayload = { prompt: 'Why no entries?', autoSend: true }
+    const ask: AskNofxiPayload = {
+      prompt: 'Why no entries?',
+      target: {
+        traderId: 'tr-alpha',
+        traderName: 'Alpha',
+        symbol: 'ETHUSDT',
+        side: 'short',
+        positionRef: {
+          position_side: 'short',
+          lifecycle_id: 'lc-eth-1',
+          revision: 4,
+        },
+      },
+    }
     const { result, rerender } = renderChat({
       models: [],
       modelsState: 'loaded',
@@ -804,17 +823,18 @@ describe('useCopilotChat send gate', () => {
     await waitFor(() =>
       expect(result.current.draftText).toBe('Why no entries?')
     )
+    await waitFor(() =>
+      expect(result.current.draftTarget?.traderId).toBe('tr-alpha')
+    )
     expect(api.createAgentTask).not.toHaveBeenCalled()
 
     rerender({ models: [alpha], pendingAsk: { ...ask } })
-    await waitFor(() => expect(api.createAgentTask).toHaveBeenCalledTimes(1))
-    expect(api.createAgentTask).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: 'Why no entries?',
-        model_id: 'alpha',
-      }),
-      expect.any(Object)
-    )
+    rerender({ models: [alpha], language: 'zh', pendingAsk: null })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(api.createAgentTask).not.toHaveBeenCalled()
+    expect(result.current.draftText).toBe('Why no entries?')
   })
 
   it('surfaces the guide and asks for a model refresh on a backend model-gate rejection', async () => {
