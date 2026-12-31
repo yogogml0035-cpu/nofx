@@ -59,7 +59,7 @@
    - SQLite 文件库：对 `<DB_PATH>.migration.lock` 旁路文件加 `flock(LOCK_EX)` 跨进程锁；同时打开**仅本次迁移使用的单连接 GORM 句柄**，DSN 带 `_txlock=immediate&_busy_timeout=30000&_foreign_keys=on`，使 GORM `Transaction` 以真正的 `BEGIN IMMEDIATE` 开启事务（不在已开启的事务内嵌套 `BEGIN`，也不污染普通业务连接的延迟事务行为）。PG 在同一事务内通过 `tx.Exec("SELECT pg_advisory_xact_lock(?)")` 获取事务级咨询锁（用 `Exec` 而非 `Scan`，避免扫描 `void` 列）。
    - **同一事务内复查** `migrationApplied(tx, id)`：若已被另一进程写入完成标志，直接 `return nil`，跳过迁移体且不重复插入标志行。迁移体的所有 DDL/DML 都只使用该事务的 `tx` / `tx.Migrator()`，最后把 `INSERT INTO schema_migrations` 与业务写入放在**同一事务**提交；任一步报错（含中途坏 JSON 或外键违规）全部回滚（含已执行的加列与数据改写），不留半迁移状态。
 3. **`structured_v2_cutover_v1` 在单事务内按固定表序执行**：
-   - `telegram_configs`（先 `HasTable` 守卫）：幂等补 `bound_sender_id` 与 `bound_nonce`（`TEXT NOT NULL DEFAULT ''`，探测 `information_schema.columns` / `pragma_table_info(?)` 固定返回列，不用 `SELECT * LIMIT 0`）；按谓词 `WHERE bound_sender_id IS NOT NULL AND (bound_nonce IS NULL OR bound_nonce = '')` 为已绑定但无 nonce 的行逐行回填加密随机 32 位十六进制 nonce；已有非空 `bound_nonce` 与未绑定行的语义保持不变。`telegram_message_id` 与 `bound_sender_id` 保留不删。
+   - `telegram_configs`（先 `HasTable` 守卫）：幂等补 `bound_sender_id` 与 `bound_nonce`（`TEXT NOT NULL DEFAULT ''`，探测 `information_schema.columns` / `pragma_table_info(?)` 固定返回列，不用 `SELECT * LIMIT 0`）；按谓词 `WHERE bound_sender_id IS NOT NULL AND (bound_nonce IS NULL OR bound_nonce = '')` 为已绑定但无 nonce 的行逐行回填加密随机 32 位十六进制 nonce；已有非空 `bound_nonce` 原值保留，未绑定行保持不伪造。`bound_sender_id` 与 `bound_nonce` 保留不删；`telegram_message_id` 属于 `action_proposals` 表，不在 `telegram_configs` 表。
    - `action_proposals`：幂等加 `target_name`、`telegram_message_id`；从 `args_json`（解包 `payload.symbol`/`payload.name` 等业务字段，其次已有 `target_name` 或旧 `title` 内目标名，绝不查当前 DB 改名后的交易员名）填充 `target_name`；把 `diff`、`warnings`、`options` 与 `result` 原位改写为 v2 结构（`result` 经安全白名单清洗，内部 A9 归属字段只留库内 `result`）。含旧 `title` 列时把两渠道所有 `pending` 行更新为 `superseded`，不改 `expires_at`/`created_at`/`updated_at`，不动 `executing` 与终态状态；行数与非 pending 状态集合事务内自检。最后对仍存在的 `title`/`summary`/`data_reliability`/`lang` 四列执行原生 `ALTER TABLE ... DROP COLUMN`（不删 `args_json`、`parameter_digest`、`options`、`telegram_message_id`）。标记删除后在已是 v2 的库上重跑不会把新 `pending` 卡再次作废（有 `title` 列存在性守卫，且 `RunMigrations` 正常按完成标志跳过）。
    - `agent_task_events`：**只原位 `UPDATE payload, size_bytes` 工具事件**，绝不删除或重插事件行，`seq`/`source_seq`/`type` 连续不变；`action_proposal` 历史事件原位转换为 v2 卡片 JSON（找不到对应提案行时写只读墓碑 `proposal_id` + `read_only:true`，不带 `status`）。
    - `agent_tasks`：把已压缩快照原位转换为 v2 `AgentTaskSnapshot`（`tools` 仅 `seq/call_id/kind/state/target_label?/account_choices?`，保留原工具 `state`，已压缩旧快照缺失 `state` 时确定性回退 `OK==nil -> unknown`、`false -> failed`、`true -> completed`；`proposals` 只含按创建时间排序去重的 `proposal_id` 引用；`task_id`/`state`/`terminal_reason`/`text`/`prompt_tokens`/`completion_tokens`/`event_count`/`last_seq`/`snapshot_seq` 原样保留），同步重算未压缩事件的字节统计，不改 `updated_at`。
@@ -77,10 +77,76 @@
 
 1. **双库一致性**：使用**第二个独立数据库连接**核对迁移清单：
    - 全新库 `schema_migrations` 恰好有 **17** 个不同迁移 ID，`structured_v2_cutover_v1` 恰好 1 行；从旧版升级的库原 16 个完成标志行保持不变，`structured_v2_cutover_v1` 恰好新增 1 行。
-   - `action_proposals` 存在 `target_name` 与 `telegram_message_id` 列，不再存在 `title`、`summary`、`data_reliability`、`lang` 四列；`args_json`、`parameter_digest`、`expires_at` 列仍在。`telegram_configs` 存在 `bound_sender_id`、`bound_nonce`、`telegram_message_id` 列，已绑定行的 `bound_nonce` 均为非空唯一随机值。
+   - `action_proposals` 存在 `target_name` 与 `telegram_message_id` 列，不再存在 `title`、`summary`、`data_reliability`、`lang` 四列；`args_json`、`parameter_digest`、`expires_at` 列仍在。`telegram_configs` 存在 `bound_sender_id`、`bound_nonce` 两列（`telegram_message_id` 属于 `action_proposals`，**不在** `telegram_configs`）。已绑定行（`bound_sender_id IS NOT NULL`）的 `bound_nonce` 均非空：迁移前已有非空 nonce 原值保留（可为非随机格式），迁移前为空的已绑定行回填互不相同的 32 位十六进制随机 nonce。
    - `agent_task_events` 行数与 `seq` 序列与迁移前完全一致（无删除、无空洞）；`tool_granted`/`tool_result` 行的 `payload` 只含 `call_id`/`kind`/`state` 及可选 `target_label`/`account_choices`（`account_choices` 元素只有 `exchange_id`/`exchange`/`name`/`account_name`/`testnet` 五个字段），不含 `args`、`result` 原文或 `name`/`ok`。
    - SQLite 执行 `PRAGMA foreign_key_check;` 返回 **0 行**；`foreign_key_check` 无孤儿外键。关键唯一索引（`idx_orders_exchange_unique`、`idx_fills_exchange_unique`、`idx_funding_flow_unique`、`idx_recalc_pending_unique` 等）完整。`exchanges` 与 `ai_models` 原始加密凭据与迁移前哈希一致，日志零明文秘密。
    - 重复执行 `RunMigrations()` 或正常重启后端 `store.New`：`MissingMigrations()` 返回 `len==0 && err==nil`，迁移后新建的 `pending` 提案状态与**原始 `expires_at`** 完全不变，不重复作废、不延长有效期。
+
+   下面每条 SQL 都是**单语句违规查询**：在迁移后的库上用另一独立连接逐字执行（SQLite 用 `sqlite3 <DB_PATH> "<SQL>"`，PostgreSQL 用 `psql "<PG_DSN>" -v ON_ERROR_STOP=1 -Atc "<SQL>"`），**通过标准是退出码为 0 且标准输出为 0 行（空结果）**；返回任何一行即代表该项核对失败，`detail` 列给出具体问题。切勿只看客户端退出码而忽略非空结果（只读 SELECT 本身总是退出 0）。脚本化封装须同时断言输出为空串，非空则退出非 0 阻断流程。缺列/错表列负面对照（在隔离副本事务内回滚）：删去 `action_proposals.telegram_message_id`、加回 `action_proposals.title`、向 `telegram_configs` 错加 `telegram_message_id` 或把已绑定行 `bound_nonce` 置空时，对应 SQL 必须返回非 0 行。
+
+   SQLite 列核对（`action_proposals` 与 `telegram_configs` 两表分别核对）：
+
+   ```sql
+   /* dialect: sqlite */
+   SELECT 'missing_action_proposals_column' AS problem, req.col AS detail
+   FROM (SELECT 'target_name' AS col UNION ALL SELECT 'telegram_message_id' UNION ALL SELECT 'args_json' UNION ALL SELECT 'parameter_digest' UNION ALL SELECT 'expires_at') req
+   WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('action_proposals') p WHERE p.name = req.col)
+   UNION ALL
+   SELECT 'forbidden_action_proposals_column', p.name
+   FROM pragma_table_info('action_proposals') p
+   WHERE p.name IN ('title', 'summary', 'data_reliability', 'lang')
+   UNION ALL
+   SELECT 'missing_telegram_configs_column', req.col
+   FROM (SELECT 'bound_sender_id' AS col UNION ALL SELECT 'bound_nonce') req
+   WHERE NOT EXISTS (SELECT 1 FROM pragma_table_info('telegram_configs') t WHERE t.name = req.col)
+   UNION ALL
+   SELECT 'wrong_table_column_telegram_message_id_on_telegram_configs', t.name
+   FROM pragma_table_info('telegram_configs') t
+   WHERE t.name = 'telegram_message_id';
+   ```
+
+   PostgreSQL 列核对（同样两表分别核对，`table_schema = current_schema()`）：
+
+   ```sql
+   /* dialect: postgres */
+   SELECT 'missing_action_proposals_column' AS problem, req.col AS detail
+   FROM (SELECT 'target_name' AS col UNION ALL SELECT 'telegram_message_id' UNION ALL SELECT 'args_json' UNION ALL SELECT 'parameter_digest' UNION ALL SELECT 'expires_at') req
+   WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = current_schema() AND c.table_name = 'action_proposals' AND c.column_name = req.col)
+   UNION ALL
+   SELECT 'forbidden_action_proposals_column', c.column_name
+   FROM information_schema.columns c
+   WHERE c.table_schema = current_schema() AND c.table_name = 'action_proposals' AND c.column_name IN ('title', 'summary', 'data_reliability', 'lang')
+   UNION ALL
+   SELECT 'missing_telegram_configs_column', req.col
+   FROM (SELECT 'bound_sender_id' AS col UNION ALL SELECT 'bound_nonce') req
+   WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = current_schema() AND c.table_name = 'telegram_configs' AND c.column_name = req.col)
+   UNION ALL
+   SELECT 'wrong_table_column_telegram_message_id_on_telegram_configs', c.column_name
+   FROM information_schema.columns c
+   WHERE c.table_schema = current_schema() AND c.table_name = 'telegram_configs' AND c.column_name = 'telegram_message_id';
+   ```
+
+   迁移标记与 `bound_nonce` 行核对（两库通用）：
+
+   ```sql
+   /* dialect: both */
+   SELECT 'migration_count_not_17' AS problem, CAST(cnt AS TEXT) AS detail
+   FROM (SELECT COUNT(*) AS cnt FROM schema_migrations) m WHERE m.cnt <> 17
+   UNION ALL
+   SELECT 'structured_v2_cutover_marker_not_1', CAST(cnt AS TEXT)
+   FROM (SELECT COALESCE(SUM(CASE WHEN id = 'structured_v2_cutover_v1' THEN 1 ELSE 0 END), 0) AS cnt FROM schema_migrations) s WHERE s.cnt <> 1
+   UNION ALL
+   SELECT 'bound_row_empty_nonce', CAST(cnt AS TEXT)
+   FROM (SELECT COUNT(*) AS cnt FROM telegram_configs WHERE bound_sender_id IS NOT NULL AND (bound_nonce IS NULL OR bound_nonce = '')) b
+   WHERE b.cnt <> 0;
+   ```
+
+   SQLite 外键完整性（仅 SQLite 执行）：
+
+   ```sql
+   /* dialect: sqlite */
+   PRAGMA foreign_key_check;
+   ```
 2. **就绪门禁与恢复状态**：
    - 迁移完整时 `GET /api/health` 返回 HTTP `200`（`{"status":"ok"}`）。在隔离副本上临时删除 `structured_v2_cutover_v1` 的 `schema_migrations` 行或用故障注入令 `MissingMigrations()` 返回错误，确认 `GET /api/health` 与 mTLS 回调均返回 `503`（验证后恢复该标志行再重测）。
    - 调用鉴权 `GET /api/workspace/recovery` 或 `./scratch/deploy recovery check --url <url> [--token <t>]`，核对受限/恢复原因；不得以 HTTP 200 误判为可放行。
@@ -95,10 +161,19 @@
 
 `VerifyUpgradeWatermark` 只在以下全部成立时判定可回退，且**通过条件必须同时满足 `err == nil` 与 `report.SafeToRollback == true`**（`report.Action == "rollback_to_backup"`）：
 
-- `baseline.Version == 1` 且各映射字段非空（`TableCounts`、`Proposals`、`TaskCursors`、`AccountGrants` 均非 nil）；`db` 非 nil；`action_proposals`、`agent_tasks`、`account_execution` 等必需表存在且所有读取查询成功。**任何查询失败、表缺失、`nil` 句柄、零值或版本不符的基线都返回非 nil `error` 且 `SafeToRollback=false`、`Action="forward_repair_only"`（宁可不可回退，不可误放行）。**
-- 水位基线中的表集合与表行数未变；基线内每张提案的 `status`、`parameter_digest` 与 `operation_id` 未变，**唯一豁免**是迁移自身的 `pending -> superseded`（且 `parameter_digest` 与 `operation_id` 必须一致）；不存在新增提案 ID，也不存在基线提案被删除。
+- `baseline.Version == 1` 且各映射字段非 nil（`TableCounts`、`Proposals`、`TaskCursors`、`AccountGrants`、`ExecutionIntents`、`ProposalResults` 均非 nil，`PresentTables` 非空）；`db` 非 nil；`action_proposals`、`agent_tasks`、`account_execution` 等必需表存在且所有读取查询成功。基线内部自洽校验：`Proposals`/`TaskCursors`/`AccountGrants` 键数与 `TableCounts` 中对应表行数一致，`ProposalResults` 键集与 `Proposals` 完全一致，`ExecutionIntents` 键数与 `execution_intents` 行数一致。**任何查询失败、表缺失、`nil` 句柄、零值、缺失/null 的新 map 字段或伪造空 map 基线都返回非 nil `error` 且 `SafeToRollback=false`、`Action="forward_repair_only"`（`Differences["baseline"]` 标明 `unprovable_baseline` 原因，宁可不可回退，不可误放行）。**
+- 水位基线中的表集合与表行数未变；基线内每张提案的 `status`、`parameter_digest`、`operation_id`、`updated_at` 与脱敏后规范化 `result` 指纹（`SanitizeStoredProposalResult` 后 JSON 的 sha256）均未变。**唯一豁免**是迁移自身的 `pending -> superseded`（且 `parameter_digest`、`operation_id` 与脱敏 `result` 指纹必须完全一致）；不存在新增提案 ID，也不存在基线提案被删除或同数替换 ID。
+- `execution_intents` 逐行整列内容哈希（`ExecutionIntents` map，键为 `id`）必须完全一致：既有意图哪怕只在原地推进 `stage`（如 `prepared -> sent`）、写入 `exchange_order_id`、改变 `filled_quantity` 或 `epoch`，或者改后回填原 `updated_at` 时间戳，都会被检出；新增意图（含回填一周前 `created_at` 的 `prepared` 意图）、删除意图、或删除一行的同时补另一 ID 保持总行数不变同样判为不可回退。
 - 每个任务的 `last_seq|event_count|status|cleared|session_generation` 完全一致，无新增任务；`account_execution` 授权键、`user_id`、`trader_id`、`epoch`、`status` 完全一致，无新增授权、代次变更、状态变更或授权撤销。
-- 因此，迁移后哪怕只发生一次新提案建卡、一次未发单的 `prepared` `execution_intents` 意图写入、一次账户授权/epoch/撤销变更、一次新任务事件游标推进或会话清除代次推进、或历史提案状态被篡改，都会使 `SafeToRollback=false`、`Action="forward_repair_only"`、`Differences` 非空（此时 `err == nil`）。
+- 因此，迁移后哪怕只发生一次新提案建卡、一次未发单的 `prepared` `execution_intents` 意图写入、一次既有意图原地推进（如 `prepared -> sent` 或成交量变化）、一次 `executing` 提案在 `status`/`operation_id` 不变下向 `result` 写入成交数量、一次账户授权/epoch/撤销变更、一次新任务事件游标推进或会话清除代次推进、或历史提案状态/结果被篡改，都会使 `SafeToRollback=false`、`Action="forward_repair_only"`、`Differences` 非空（真实差异场景 `err == nil`，基线不可证或查询失败场景同时返回非 nil `err`）。
+
+**部署窗口与回退核对的固定时序**（`capture` 与 `verify` 都是纯只读、绝不触发迁移）：
+
+1. 按 §3 完全停止并隔离全部旧写入者（旧后端、旧 Harness、旧前端写入口），确认无任何进程持有数据库写连接。
+2. 按 §1 对数据库做一致性备份并核对 SHA/可读性。**备份与基线都在同一“零写窗口”内完成**（备份在停写后抓，基线也在同一停写窗口抓）。
+3. 在**尚未迁移的预升级库**上运行下方片段的 `capture`，保存 `<baseline.json>`（权限 `0600`）。`capture` 直接用 `gorm.Open` 打开底层数据库并在事务内执行只读查询后 `ROLLBACK`，绝不调用 `store.New`、`store.NewWithConfig`、`InitGorm*`、`AutoMigrate` 或 `RunMigrations`，因此不会改 `schema_migrations`、不会删列、不会作废 `pending` 卡。捕获后用只读查询确认 `has_title` 仍为 `true`、`schema_migrations` 仍为 16 行。
+4. 使用新版制品启动后端（或执行正式迁移命令），由 `store.RunMigrations()` 完成一次性 v2 迁移；确认 `MissingMigrations()` 为 `len==0 && err==nil`、`GET /api/health` 返回 HTTP `200`（门禁恢复）。迁移期间无任何新业务写入时，后续 `verify` 对迁移后库核对预升级基线必须仍返回 `SafeToRollback=true`（迁移自身的 `pending -> superseded`、四列删除与字段规范化已按上述白名单豁免）。
+5. 需要判断能否回退时，先按 §6 第 2–3 步停止全部新写入者；对**迁移后目标库**（或恢复到独立隔离库的切换前备份副本）运行下方 `verify`（同样只读、绝不迁移被核对库），并以其**退出码为 0 且 stdout JSON 中 `safe_to_rollback` 为 `true`** 作为继续回退演练的必要条件。`SafeToRollback=false`、退出码非 `0`、基线缺失/不可证或有任何未解释差异时，**严禁覆盖备份或降版回退，只做 §7 前向修复**。
 
 允许回退前还必须逐项人工核实并演练：
 
@@ -108,7 +183,7 @@
 4. **回退不等于撤单，也不等于撤销账户授权**：回退数据库快照不会取消交易所已成交订单，也不会恢复已被新系统撤销的交易所权限或账户运行资格；严禁借回退把已撤销的权限重新写回或覆盖切换后已发生的新交易/外部成交。
 5. **恢复旧进程前必须重新核对交易所外部事实**：用只读接口/交易所查询核对当前真实持仓、止损/止盈保护挂单、普通/网格挂单与切换窗口内的成交、撤单和资金费，确认外部事实与恢复后的账本一致、无漏单与重复下单风险后，再按原恢复清单逐个放行自主交易。
 
-可复用的 Go 校验片段（放入临时目录运行，只读目标库副本或已停止写入的目标库；`<PG_DSN>` 通过环境变量传入，禁止把密码写进命令历史或文档）：
+可复用的只读 Go 校验片段（只用 `gorm.Open` 打开底层连接并在事务内只读后回滚，绝不调用 `store.New`/`NewWithConfig`/`AutoMigrate`/`RunMigrations`；连接参数从环境变量传入，禁止把密码写进命令历史或文档）：
 
 ```go
 //go:build ignore
@@ -117,12 +192,17 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"strconv"
 
 	"nofx/store"
+	"gorm.io/driver/postgres"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
+
+var errReadOnlyRollback = errors.New("watermark read-only transaction rollback")
 
 func must(err error) {
 	if err != nil {
@@ -131,56 +211,103 @@ func must(err error) {
 	}
 }
 
-func openStore() *store.Store {
+func openDB() *gorm.DB {
 	if dbPath := os.Getenv("WATERMARK_SQLITE_PATH"); dbPath != "" {
-		st, err := store.New(dbPath)
+		gdb, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
 		must(err)
-		return st
+		return gdb
 	}
-	port, err := strconv.Atoi(os.Getenv("NOFX_TEST_PG_PORT"))
-	must(err)
-	cfg := store.DBConfig{
-		Type: store.DBTypePostgres, Host: os.Getenv("NOFX_TEST_PG_HOST"), Port: port,
-		User: os.Getenv("NOFX_TEST_PG_USER"), Password: os.Getenv("NOFX_TEST_PG_PASSWORD"),
-		DBName: os.Getenv("NOFX_TEST_PG_DB"), SSLMode: "disable",
+	dsn := os.Getenv("WATERMARK_PG_DSN")
+	if dsn == "" {
+		port := os.Getenv("NOFX_TEST_PG_PORT")
+		if port == "" {
+			port = "5432"
+		}
+		sslmode := os.Getenv("NOFX_TEST_PG_SSLMODE")
+		if sslmode == "" {
+			sslmode = "disable"
+		}
+		dsn = fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
+			os.Getenv("NOFX_TEST_PG_HOST"), port, os.Getenv("NOFX_TEST_PG_USER"),
+			os.Getenv("NOFX_TEST_PG_PASSWORD"), os.Getenv("NOFX_TEST_PG_DB"), sslmode)
 	}
-	st, err := store.NewWithConfig(cfg)
+	gdb, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{})
 	must(err)
-	return st
+	return gdb
 }
 
 // Usage:
-//   capture: WATERMARK_SQLITE_PATH=<DB_PATH> go run watermark_cli.go capture <baseline.json>
-//            (or source PG env for <PG_DB>) go run watermark_cli.go capture <baseline.json>
-//   verify:  same env, subcommand verify <baseline.json>; exit 0 ONLY when rollback is allowed.
+//   capture (pre-upgrade DB, before starting new binary):
+//     WATERMARK_SQLITE_PATH=<DB_PATH> go run watermark_cli.go capture <baseline.json>
+//     (or PG env NOFX_TEST_PG_HOST/PORT/USER/PASSWORD/DB or WATERMARK_PG_DSN) go run watermark_cli.go capture <baseline.json>
+//   verify (after migration, or on isolated backup copy):
+//     same env, subcommand verify <baseline.json>; exit 0 ONLY when rollback is allowed.
 func main() {
+	if len(os.Args) != 3 || (os.Args[1] != "capture" && os.Args[1] != "verify") {
+		fmt.Fprintln(os.Stderr, "usage: watermark_cli capture|verify <baseline.json>")
+		os.Exit(1)
+	}
 	mode, file := os.Args[1], os.Args[2]
-	st := openStore()
-	defer st.Close()
+	gdb := openDB()
+	sqlDB, err := gdb.DB()
+	must(err)
+	defer sqlDB.Close()
+
+	var wm store.UpgradeWatermark
+	var rep store.UpgradeWatermarkReport
+	var verifyErr error
+	txErr := gdb.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SET TRANSACTION READ ONLY").Error; err != nil {
+				return err
+			}
+		}
+		switch mode {
+		case "capture":
+			var err error
+			wm, err = store.CaptureUpgradeWatermark(tx)
+			if err != nil {
+				return err
+			}
+		case "verify":
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &wm); err != nil {
+				return err
+			}
+			rep, verifyErr = store.VerifyUpgradeWatermark(tx, wm)
+		}
+		return errReadOnlyRollback
+	})
+	if txErr != nil && !errors.Is(txErr, errReadOnlyRollback) {
+		must(txErr)
+	}
+
 	if mode == "capture" {
-		wm, err := store.CaptureUpgradeWatermark(st.GormDB())
-		must(err)
 		b, err := json.MarshalIndent(wm, "", "  ")
 		must(err)
 		must(os.WriteFile(file, b, 0o600))
 		fmt.Println("captured watermark version", wm.Version)
 		return
 	}
-	raw, err := os.ReadFile(file)
-	must(err)
-	var wm store.UpgradeWatermark
-	must(json.Unmarshal(raw, &wm))
-	rep, err := store.VerifyUpgradeWatermark(st.GormDB(), wm)
 	out, _ := json.Marshal(rep)
 	fmt.Println(string(out))
-	// Exact pass rule: err == nil && rep.SafeToRollback == true. Anything else forbids rollback.
-	if err != nil || !rep.SafeToRollback {
+	// Exact pass rule: err == nil && rep.SafeToRollback == true. Anything else forbids rollback (exit 2).
+	if verifyErr != nil || !rep.SafeToRollback {
 		os.Exit(2)
 	}
 }
 ```
 
-注：将该片段保存为仓库根目录下的临时文件（带 `//go:build ignore` 以免被 `go build ./...` 收录，用 `go run <临时文件> capture|verify <JSON路径>` 运行，用完删除）；连接参数全部从环境变量或 `<DB_PATH>` 传入，不要把密码写进 shell 历史。
+注：将该片段保存为仓库根目录下的临时文件 `watermark_cli.go`（带 `//go:build ignore` 以免被 `go build ./...` 收录，用完删除）；连接参数全部从环境变量（`WATERMARK_SQLITE_PATH`、`WATERMARK_PG_DSN` 或 `NOFX_TEST_PG_*`）传入，不要把密码写进 shell 历史。
+
+**`capture` / `verify` 退出码语义**：
+
+- `capture`：仅在只读抓取成功并写出 `<baseline.json>` 时退出码 `0`；任何读取或写文件失败退出非 `0`。`capture` 永不迁移库，也不输出 `Database initialized`。
+- `verify`：仅当 `verifyErr == nil` 且 `report.SafeToRollback == true` 时退出码 `0`；其余一切情况（`SafeToRollback == false`、`Action == "forward_repair_only"`、基线不可证返回非 nil `err`、参数或文件错误）程序内部均以非 `0` 退出（正常跑完核对但不可回退时 `os.Exit(2)`，stdout 仍打印完整 JSON 报告供排障）。
+- **`go run` 包装器的退出码注意**：`go run` 在子进程 `os.Exit(2)` 时会在 stderr 打印 `exit status 2`，但外层 `go run` 进程自身返回的退出码是 `1`（非 `0` 可正确阻断脚本化回退，但若脚本写死 `== 2` 比较需先编译二进制）。如需精确区分退出码 `2`（水位不可回退）与 `1`（用法/IO/SQL 错误），用 `go build -o <临时目录>/watermark_cli watermark_cli.go` 编译后直接执行该二进制。自动化脚本一律以“退出码非 `0` 即禁止回退”为准，绝不用 `|| true` 吞掉退出码。
 
 ## 7. 前向修复（不满足水位回退条件或存在新写入时严禁回退）
 

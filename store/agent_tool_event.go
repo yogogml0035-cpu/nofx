@@ -212,7 +212,6 @@ func NormalizeAgentToolEventPayload(eventType string, raw []byte) ([]byte, bool)
 		return fallback(), true
 	}
 	callID, _ := in["call_id"].(string)
-	callID = toolSafeShortLabel(callID, 128)
 	out := map[string]any{"call_id": callID}
 
 	name, _ := in["name"].(string)

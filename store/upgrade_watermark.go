@@ -1,10 +1,13 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +26,10 @@ type UpgradeWatermark struct {
 	Proposals     map[string]string `json:"proposals"`
 	TaskCursors   map[string]string `json:"task_cursors"`
 	AccountGrants map[string]string `json:"account_grants"`
+	// ExecutionIntents maps execution_intents.id to a sha256 hash of its full row content.
+	ExecutionIntents map[string]string `json:"execution_intents"`
+	// ProposalResults maps action_proposals.id to a sha256 hash of its sanitized canonical result.
+	ProposalResults map[string]string `json:"proposal_results"`
 }
 
 type UpgradeWatermarkReport struct {
@@ -62,15 +69,126 @@ func decodeProposalOperationID(raw string) string {
 	return ""
 }
 
+func proposalResultSanitizedHash(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		sum := sha256.Sum256(nil)
+		return hex.EncodeToString(sum[:])
+	}
+	var pr ProposalResult
+	if err := json.Unmarshal([]byte(trimmed), &pr); err != nil {
+		sum := sha256.Sum256([]byte("corrupt:" + trimmed))
+		return "corrupt:" + hex.EncodeToString(sum[:])
+	}
+	b, err := json.Marshal(SanitizeStoredProposalResult(pr))
+	if err != nil {
+		sum := sha256.Sum256([]byte("marshal_error:" + trimmed))
+		return "err:" + hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func hashExecutionIntentRows(db *gorm.DB, into map[string]string) error {
+	rows, err := db.Raw(`SELECT * FROM execution_intents`).Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+	hasID := false
+	for _, c := range cols {
+		if c == "id" {
+			hasID = true
+			break
+		}
+	}
+	if !hasID {
+		return errors.New("execution_intents missing id column")
+	}
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if serr := rows.Scan(ptrs...); serr != nil {
+			return serr
+		}
+		m := make(map[string]any, len(cols))
+		for i, c := range cols {
+			v := vals[i]
+			if b, ok := v.([]byte); ok {
+				v = string(b)
+			}
+			m[c] = v
+		}
+		b, merr := json.Marshal(m)
+		if merr != nil {
+			return merr
+		}
+		sum := sha256.Sum256(b)
+		into[fmt.Sprint(m["id"])] = hex.EncodeToString(sum[:])
+	}
+	return rows.Err()
+}
+
+func validWatermarkBaseline(baseline UpgradeWatermark) bool {
+	if baseline.Version != 1 || baseline.TableCounts == nil || baseline.Proposals == nil ||
+		baseline.TaskCursors == nil || baseline.AccountGrants == nil ||
+		baseline.ExecutionIntents == nil || baseline.ProposalResults == nil ||
+		len(baseline.PresentTables) == 0 {
+		return false
+	}
+	present := map[string]bool{}
+	for _, t := range baseline.PresentTables {
+		present[t] = true
+	}
+	for _, req := range []string{"action_proposals", "agent_tasks", "account_execution"} {
+		if !present[req] {
+			return false
+		}
+		if _, ok := baseline.TableCounts[req]; !ok {
+			return false
+		}
+	}
+	if int64(len(baseline.Proposals)) != baseline.TableCounts["action_proposals"] ||
+		int64(len(baseline.TaskCursors)) != baseline.TableCounts["agent_tasks"] ||
+		int64(len(baseline.AccountGrants)) != baseline.TableCounts["account_execution"] {
+		return false
+	}
+	if len(baseline.ProposalResults) != len(baseline.Proposals) {
+		return false
+	}
+	for id := range baseline.Proposals {
+		if _, ok := baseline.ProposalResults[id]; !ok {
+			return false
+		}
+	}
+	if cnt, ok := baseline.TableCounts["execution_intents"]; ok {
+		if int64(len(baseline.ExecutionIntents)) != cnt {
+			return false
+		}
+	} else if len(baseline.ExecutionIntents) != 0 {
+		return false
+	}
+	return true
+}
+
 func CaptureUpgradeWatermark(db *gorm.DB) (UpgradeWatermark, error) {
 	wm := UpgradeWatermark{
-		Version:       1,
-		CapturedAt:    time.Now().UTC(),
-		PresentTables: []string{},
-		TableCounts:   map[string]int64{},
-		Proposals:     map[string]string{},
-		TaskCursors:   map[string]string{},
-		AccountGrants: map[string]string{},
+		Version:          1,
+		CapturedAt:       time.Now().UTC(),
+		PresentTables:    []string{},
+		TableCounts:      map[string]int64{},
+		Proposals:        map[string]string{},
+		TaskCursors:      map[string]string{},
+		AccountGrants:    map[string]string{},
+		ExecutionIntents: map[string]string{},
+		ProposalResults:  map[string]string{},
 	}
 	if db == nil {
 		return wm, errors.New("capture upgrade watermark: nil database handle")
@@ -109,12 +227,22 @@ func CaptureUpgradeWatermark(db *gorm.DB) (UpgradeWatermark, error) {
 			Status          string
 			ParameterDigest string
 			Result          string
+			UpdatedAt       int64
 		}{}
-		if err := db.Table("action_proposals").Select("id, status, parameter_digest, COALESCE(result, '') AS result").Scan(&rows).Error; err != nil {
+		if err := db.Table("action_proposals").Select("id, status, parameter_digest, COALESCE(result, '') AS result, COALESCE(updated_at, 0) AS updated_at").Scan(&rows).Error; err != nil {
 			return wm, fmt.Errorf("capture proposals watermark: %w", err)
 		}
 		for _, r := range rows {
-			wm.Proposals[r.ID] = r.Status + "\x1f" + r.ParameterDigest + "\x1f" + decodeProposalOperationID(r.Result)
+			wm.Proposals[r.ID] = r.Status + "\x1f" + r.ParameterDigest + "\x1f" + decodeProposalOperationID(r.Result) + "\x1f" + strconv.FormatInt(r.UpdatedAt, 10)
+			wm.ProposalResults[r.ID] = proposalResultSanitizedHash(r.Result)
+		}
+	}
+
+	if has, err := wmHasTable(db, "execution_intents"); err != nil {
+		return wm, err
+	} else if has {
+		if err := hashExecutionIntentRows(db, wm.ExecutionIntents); err != nil {
+			return wm, fmt.Errorf("capture execution intents watermark: %w", err)
 		}
 	}
 
@@ -187,7 +315,7 @@ func VerifyUpgradeWatermark(db *gorm.DB, baseline UpgradeWatermark) (UpgradeWate
 	if db == nil {
 		return watermarkInvalidReport("nil_database"), errors.New("verify upgrade watermark: nil database handle")
 	}
-	if baseline.Version != 1 || baseline.TableCounts == nil || baseline.Proposals == nil || baseline.TaskCursors == nil || baseline.AccountGrants == nil {
+	if !validWatermarkBaseline(baseline) {
 		return watermarkInvalidReport("invalid_or_unprovable_baseline"), errors.New("verify upgrade watermark: unprovable baseline")
 	}
 	current, err := CaptureUpgradeWatermark(db)
@@ -233,26 +361,45 @@ func VerifyUpgradeWatermark(db *gorm.DB, baseline UpgradeWatermark) (UpgradeWate
 		}
 		bp := strings.Split(baseVal, "\x1f")
 		cp := strings.Split(curVal, "\x1f")
-		for len(bp) < 3 {
+		for len(bp) < 4 {
 			bp = append(bp, "")
 		}
-		for len(cp) < 3 {
+		for len(cp) < 4 {
 			cp = append(cp, "")
 		}
+		bRes, bResOK := baseline.ProposalResults[id]
+		cRes, cResOK := current.ProposalResults[id]
+		resUnchanged := bResOK && cResOK && bRes == cRes
 		if bp[0] == ProposalStatusPending && cp[0] == ProposalStatusSuperseded {
-			// Expected cutover transition only when digest and operation id unchanged.
-			if bp[1] != cp[1] || bp[2] != cp[2] {
-				diffs["proposal_changed:"+id] = "pending->superseded altered digest or operation_id"
+			// Expected cutover transition only when digest, operation_id and sanitized result are unchanged.
+			if bp[1] != cp[1] || bp[2] != cp[2] || !resUnchanged {
+				diffs["proposal_changed:"+id] = "pending->superseded altered digest, operation_id or sanitized result"
 			}
 			continue
 		}
-		if baseVal != curVal {
-			diffs["proposal_changed:"+id] = "status, digest or operation_id changed after cutover"
+		if baseVal != curVal || !resUnchanged {
+			diffs["proposal_changed:"+id] = "status, digest, operation_id, updated_at or sanitized result changed after cutover"
 		}
 	}
 	for id := range current.Proposals {
 		if _, ok := baseline.Proposals[id]; !ok {
 			diffs["proposal_added:"+id] = "new proposal created after cutover"
+		}
+	}
+
+	for id, baseVal := range baseline.ExecutionIntents {
+		curVal, ok := current.ExecutionIntents[id]
+		if !ok {
+			diffs["execution_intent_missing:"+id] = "baseline execution intent deleted after cutover"
+			continue
+		}
+		if baseVal != curVal {
+			diffs["execution_intent_changed:"+id] = "execution intent row content changed after baseline"
+		}
+	}
+	for id := range current.ExecutionIntents {
+		if _, ok := baseline.ExecutionIntents[id]; !ok {
+			diffs["execution_intent_added:"+id] = "new execution intent row after baseline"
 		}
 	}
 
