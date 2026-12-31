@@ -289,9 +289,6 @@ export function WorkspaceTraderView({
                 <h1 className="truncate text-lg font-semibold tracking-tight text-nofx-text-main">
                   {traderName}
                 </h1>
-                <span className="rounded-md bg-[#f4f7fc] px-2 py-0.5 font-mono text-[11px] text-nofx-text-muted">
-                  {traderId.slice(0, 8)}
-                </span>
               </div>
 
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-nofx-text-muted">

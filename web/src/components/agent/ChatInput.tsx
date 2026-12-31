@@ -13,6 +13,11 @@ import { ArrowUp, Check, ChevronDown, Loader2, Square } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
 import type { AIModel } from '../../types'
 import type { ModelsState } from '../workspace/useCopilotChat'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 
 export interface ChatInputHandle {
   focus: () => void
@@ -27,7 +32,7 @@ export interface ChatInputModelPickerProps {
   state: ModelsState
 }
 
-interface ChatInputProps {
+export interface ChatInputProps {
   language: Language
   loading: boolean
   value: string
@@ -136,23 +141,6 @@ function ModelSwitcher({
       ?.scrollIntoView?.({ block: 'nearest' })
   }, [activeIndex, listId, open])
 
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target
-      if (!(target instanceof Node)) return
-      if (
-        listRef.current?.contains(target) ||
-        triggerRef.current?.contains(target)
-      ) {
-        return
-      }
-      setOpen(false)
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    return () => document.removeEventListener('mousedown', onPointerDown)
-  }, [open])
-
   const close = (restoreFocus: boolean) => {
     setOpen(false)
     if (restoreFocus) triggerRef.current?.focus()
@@ -203,95 +191,126 @@ function ModelSwitcher({
 
   return (
     <div className="min-w-0 flex-1">
-      <button
-        ref={triggerRef}
-        type="button"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        title={label}
-        disabled={disabled || !selected}
-        onClick={() => setOpen((prev) => !prev)}
-        className="flex h-7 w-full min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-md px-1.5 text-xs font-medium text-nofx-text-main transition-colors hover:bg-[#edf2ff] disabled:cursor-not-allowed disabled:text-nofx-text-muted disabled:hover:bg-transparent"
-      >
-        {!selected && state === 'loading' ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#295be8]" />
-        ) : (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-nofx-text-muted" />
-        )}
-        {selected ? (
-          <>
-            <span className="min-w-0 truncate">{selected.name}</span>
-            {selectedCustomName && (
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            ref={triggerRef}
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            aria-controls={open ? listId : undefined}
+            title={label}
+            disabled={disabled || !selected}
+            className="flex h-7 w-full min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-md px-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:text-muted-foreground disabled:hover:bg-transparent"
+          >
+            {!selected && state === 'loading' ? (
+              <Loader2
+                className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
+                aria-hidden="true"
+              />
+            ) : (
+              <ChevronDown
+                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+            )}
+            {selected ? (
               <>
-                <span aria-hidden="true" className="shrink-0 text-nofx-text-muted">
-                  ·
-                </span>
-                <span
-                  className={`truncate text-nofx-text-muted ${
-                    selectedDup
-                      ? 'min-w-0 max-w-[40%] shrink'
-                      : 'max-w-[52%] shrink-0'
+                <span className="min-w-0 truncate">{selected.name}</span>
+                {selectedCustomName && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="shrink-0 text-muted-foreground"
+                    >
+                      ·
+                    </span>
+                    <span
+                      className={`truncate text-muted-foreground ${
+                        selectedDup
+                          ? 'min-w-0 max-w-[40%] shrink'
+                          : 'max-w-[52%] shrink-0'
+                      }`}
+                    >
+                      {selectedCustomName}
+                    </span>
+                  </>
+                )}
+                {selectedDup && (
+                  <span className="max-w-[40%] shrink-0 truncate text-[11px] font-normal text-muted-foreground">
+                    ({shortModelId(selected.id, selectedPeers)})
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="min-w-0 truncate">{label}</span>
+            )}
+          </button>
+        </PopoverTrigger>
+
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          aria-label={t('workspace.copilotModelList', language)}
+          className="z-[60] w-72 max-w-[calc(100vw-16px)] rounded-xl border-border bg-popover p-1 text-popover-foreground shadow-md"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault()
+            listRef.current?.focus()
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            triggerRef.current?.focus()
+          }}
+          onFocusOutside={(e) => e.preventDefault()}
+        >
+          <ul
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            tabIndex={-1}
+            aria-label={t('workspace.copilotModelList', language)}
+            aria-activedescendant={`${listId}-${activeIndex}`}
+            onKeyDown={handleListKeyDown}
+            className="max-h-[min(15rem,45vh)] overflow-y-auto rounded-lg outline-none"
+          >
+            {models.map((model, index) => {
+              const dup = isDuplicateModel(model)
+              const detail = modelDetailText(model, dup)
+              return (
+                <li
+                  key={model.id}
+                  id={`${listId}-${index}`}
+                  role="option"
+                  aria-selected={model.id === selectedModelId}
+                  title={modelTitle(model, dup)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => choose(model)}
+                  className={`flex cursor-pointer items-start gap-2 rounded-md px-3 py-2 text-xs text-foreground ${
+                    index === activeIndex ? 'bg-accent' : ''
                   }`}
                 >
-                  {selectedCustomName}
-                </span>
-              </>
-            )}
-            {selectedDup && (
-              <span className="max-w-[40%] shrink-0 truncate text-[11px] font-normal text-nofx-text-muted">
-                ({shortModelId(selected.id, selectedPeers)})
-              </span>
-            )}
-          </>
-        ) : (
-          <span className="min-w-0 truncate">{label}</span>
-        )}
-      </button>
-
-      {open && (
-        <ul
-          ref={listRef}
-          id={listId}
-          role="listbox"
-          tabIndex={-1}
-          aria-label={t('workspace.copilotModelList', language)}
-          aria-activedescendant={`${listId}-${activeIndex}`}
-          onKeyDown={handleListKeyDown}
-          className="absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-[min(15rem,45vh)] overflow-y-auto rounded-xl border border-[var(--line)] bg-white py-1 shadow-lg outline-none"
-        >
-          {models.map((model, index) => {
-            const dup = isDuplicateModel(model)
-            const detail = modelDetailText(model, dup)
-            return (
-              <li
-                key={model.id}
-                id={`${listId}-${index}`}
-                role="option"
-                aria-selected={model.id === selectedModelId}
-                title={modelTitle(model, dup)}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => choose(model)}
-                className={`flex cursor-pointer items-start gap-2 px-3 py-2 text-xs text-nofx-text-main ${
-                  index === activeIndex ? 'bg-[#edf2ff]' : ''
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <span className="block whitespace-normal break-words font-medium leading-snug">
-                    {model.name}
-                  </span>
-                  <span className="block whitespace-normal break-all text-[11px] leading-snug text-nofx-text-muted">
-                    {detail}
-                  </span>
-                </div>
-                {model.id === selectedModelId && (
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#295be8]" />
-                )}
-              </li>
-            )
-          })}
-        </ul>
-      )}
+                  <div className="min-w-0 flex-1">
+                    <span className="block whitespace-normal break-words font-medium leading-snug">
+                      {model.name}
+                    </span>
+                    <span className="block whitespace-normal break-all text-[11px] leading-snug text-muted-foreground">
+                      {detail}
+                    </span>
+                  </div>
+                  {model.id === selectedModelId && (
+                    <Check
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </PopoverContent>
+      </Popover>
     </div>
   )
 }
@@ -365,7 +384,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       <div className="shrink-0 px-3 pb-3 pt-1">
         <div
           data-testid="copilot-composer"
-          className="agent-chat-input relative rounded-xl border border-[#dce4f1] bg-white shadow-[var(--shadow-sm)] transition"
+          className="agent-chat-input relative rounded-xl border border-border bg-white shadow-[var(--shadow-sm)] transition"
         >
           {header}
           {notice}
@@ -396,7 +415,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             }}
             placeholder={t('agent.composer.placeholder', language)}
             rows={1}
-            className="block max-h-[150px] min-h-[44px] w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2.5 text-[13px] leading-normal text-nofx-text outline-none disabled:cursor-not-allowed disabled:text-nofx-text-muted"
+            className="block max-h-[150px] min-h-[44px] w-full resize-none border-0 bg-transparent px-3 pb-1 pt-2.5 text-[13px] leading-normal text-foreground outline-none disabled:cursor-not-allowed disabled:text-muted-foreground"
           />
           <div className="flex items-center justify-between gap-2 pb-1.5 pl-1.5 pr-1.5">
             <ModelSwitcher
@@ -415,22 +434,28 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               title={actionLabel}
               className={`grid h-8 w-8 shrink-0 place-items-center rounded-full transition ${
                 loading
-                  ? 'bg-[rgba(214,67,58,0.12)] text-[#d6433a] hover:bg-[rgba(214,67,58,0.18)]'
+                  ? 'bg-secondary text-foreground hover:bg-secondary/80'
                   : sendDisabled
-                    ? 'bg-nofx-bg-deeper text-[#a3adbd]'
-                    : 'bg-nofx-gold text-white hover:bg-[#204bc4]'
+                    ? 'bg-muted text-muted-foreground'
+                    : 'bg-primary text-primary-foreground hover:bg-primary/90'
               } ${sendDisabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
             >
               {loading ? (
-                <Square size={12} strokeWidth={2.6} fill="currentColor" />
+                <Square
+                  size={12}
+                  strokeWidth={2.6}
+                  fill="currentColor"
+                  aria-hidden="true"
+                />
               ) : (
-                <ArrowUp size={15} strokeWidth={2.5} />
+                <ArrowUp
+                  size={15}
+                  strokeWidth={2.5}
+                  aria-hidden="true"
+                />
               )}
             </button>
           </div>
-        </div>
-        <div className="mt-1.5 text-center text-[10px] text-nofx-text-muted">
-          {t('agentChat.disclaimer', language)}
         </div>
       </div>
     )

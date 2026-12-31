@@ -1,5 +1,6 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -13,11 +14,32 @@ import {
 } from './WorkspaceCopilotPanel'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import { httpClient } from '../../lib/httpClient'
+import { api } from '../../lib/api'
+import { Sheet, SheetContent, SheetTitle } from '../ui/sheet'
+import { SWRConfig } from 'swr'
+import { ConfirmDialogProvider } from '../common/ConfirmDialog'
+import { WorkspacePage } from '../../pages/WorkspacePage'
+import { LanguageProvider } from '../../contexts/LanguageContext'
+import {
+  buildWorkspacePath,
+  getTraderSlug,
+} from '../../router/paths'
+
+vi.mock('../charts/ChartTabs', () => ({
+  ChartTabs: () => <div data-testid="mock-chart-tabs" />,
+}))
+vi.mock('../trader/PositionHistory', () => ({
+  PositionHistory: () => <div data-testid="mock-position-history" />,
+}))
+vi.mock('../strategy/GridRiskPanel', () => ({
+  GridRiskPanel: () => <div data-testid="mock-grid-risk" />,
+}))
 import { formatProposalReason } from './proposalV2Labels'
 import type {
   ActionProposal,
   AskNofxiPayload,
   AIModel,
+  StartContextResponse,
   WorkspaceFocusContext,
 } from '../../types'
 
@@ -223,6 +245,16 @@ function renderPanel(props: Partial<WorkspaceCopilotPanelProps> = {}) {
 
 beforeAll(() => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
+  if (!window.ResizeObserver) {
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    window.ResizeObserver =
+      ResizeObserverStub as unknown as typeof window.ResizeObserver
+    globalThis.ResizeObserver = window.ResizeObserver
+  }
 })
 
 beforeEach(() => {
@@ -1717,5 +1749,1918 @@ describe('WorkspaceCopilotPanel', () => {
         String(url).includes('/proposals/prop_clear_panel/confirm')
       )
     ).toBe(false)
+  })
+})
+
+describe('T09 position draft target binding and cross-account protection', () => {
+  const targetA = {
+    traderId: 'tr-alpha',
+    traderName: 'Account A Alpha',
+    symbol: 'ETHUSDT',
+    side: 'short' as const,
+    positionRef: {
+      position_side: 'short' as const,
+      lifecycle_id: 'lc-alpha-eth-short',
+      revision: 7,
+    },
+    quantity: 1.285,
+  }
+
+  it('shows original target chip with no UUID, keeps account A binding after switching focus to account B and switching language, with zero POST until Send', async () => {
+    const { createdBodies, mock: fetchMock } = installTaskFetchMock([
+      (id) => taskSSEResponse(id, [{ type: 'delta', payload: { text: 'Done A.' } }]),
+    ])
+
+    const { rerender } = renderPanel({
+      focusContext: {
+        view_mode: 'trader',
+        trader_id: 'tr-alpha',
+        trader_name: 'Account A Alpha',
+        active_symbol: 'ETHUSDT',
+      },
+      pendingAsk: { prompt: 'Help tune ETH take profit', target: targetA },
+    })
+
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('Help tune ETH take profit'))
+
+    const targetBar = screen.getByTestId('copilot-draft-target')
+    expect(targetBar).toHaveTextContent('Account A Alpha')
+    expect(targetBar).toHaveTextContent('ETHUSDT')
+    expect(targetBar.textContent).toMatch(/short/i)
+    expect(targetBar).not.toHaveTextContent('tr-alpha')
+    expect(screen.getByTestId('copilot-focus-bar')).toBeInTheDocument()
+    expect(createdBodies).toHaveLength(0)
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          url === '/api/agent/tasks' && init?.method === 'POST'
+      )
+    ).toHaveLength(0)
+
+    rerender(
+      panelElement({
+        focusContext: traderBFocus,
+        pendingAsk: null,
+        language: 'zh',
+      })
+    )
+    const zhTargetBar = screen.getByTestId('copilot-draft-target')
+    expect(zhTargetBar).toHaveTextContent('提问对象')
+    expect(zhTargetBar).toHaveTextContent('Account A Alpha')
+    expect(zhTargetBar).not.toHaveTextContent('Beta')
+    expect(zhTargetBar.textContent).toContain('空头')
+    expect(input.value).toBe('Help tune ETH take profit')
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(createdBodies).toHaveLength(1))
+
+    const body = createdBodies[0]
+    const wc = body.workspace_context as Record<string, unknown>
+    expect(wc.trader_id).toBe('tr-alpha')
+    expect(wc.active_symbol).toBe('ETHUSDT')
+    expect(wc.position_ref).toEqual({
+      position_side: 'short',
+      lifecycle_id: 'lc-alpha-eth-short',
+      revision: 7,
+    })
+    expect(Object.keys(wc.position_ref as object).sort()).toEqual([
+      'lifecycle_id',
+      'position_side',
+      'revision',
+    ])
+  })
+
+  it('keeps bound position_ref to account A even when environment focus chip is detached', async () => {
+    const { createdBodies } = installTaskFetchMock([
+      (id) => taskSSEResponse(id, [{ type: 'delta', payload: { text: 'OK' } }]),
+    ])
+
+    renderPanel({
+      focusContext: traderBFocus,
+      pendingAsk: { prompt: 'Check ETH short protection', target: targetA },
+    })
+
+    const input = screen.getByPlaceholderText(/Ask NOFXi anything/i)
+    await waitFor(() => expect(input).toHaveValue('Check ETH short protection'))
+
+    const focusBar = screen.getByTestId('copilot-focus-bar')
+    fireEvent.click(
+      within(focusBar).getByRole('button', { name: /Detach focus/i })
+    )
+    expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent(
+      /Global scope/i
+    )
+    expect(screen.getByTestId('copilot-draft-target')).toHaveTextContent(
+      'Account A Alpha'
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(createdBodies).toHaveLength(1))
+    const wc = createdBodies[0].workspace_context as Record<string, unknown>
+    expect(wc.trader_id).toBe('tr-alpha')
+    expect(wc.position_ref).toEqual(targetA.positionRef)
+  })
+
+  it('clears target keeping draft verbatim and omits position_ref key on next send with normal focus context', async () => {
+    const { createdBodies } = installTaskFetchMock([
+      (id) => taskSSEResponse(id, [{ type: 'delta', payload: { text: 'Plain reply' } }]),
+    ])
+
+    const { rerender } = renderPanel({
+      focusContext: traderAFocus,
+      pendingAsk: { prompt: '原始止盈草稿一字不动', target: targetA },
+    })
+
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('原始止盈草稿一字不动'))
+
+    rerender(panelElement({ focusContext: traderBFocus, pendingAsk: null }))
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Clear position target and keep draft',
+      })
+    )
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('copilot-draft-target')).toBeNull()
+    )
+    expect(input.value).toBe('原始止盈草稿一字不动')
+    expect(createdBodies).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(createdBodies).toHaveLength(1))
+
+    const body = createdBodies[0]
+    expect(body.message).toBe('原始止盈草稿一字不动')
+    const wc = (body.workspace_context ?? {}) as Record<string, unknown>
+    expect('position_ref' in wc).toBe(false)
+    expect(wc.trader_id).toBe('tr-beta')
+  })
+})
+
+describe('T09 draft conflict AlertDialog (N7)', () => {
+  const targetA = {
+    traderId: 'tr-alpha',
+    traderName: 'Account A Alpha',
+    symbol: 'ETHUSDT',
+    side: 'short' as const,
+    positionRef: {
+      position_side: 'short' as const,
+      lifecycle_id: 'lc-alpha-eth-short',
+      revision: 7,
+    },
+  }
+  const targetB = {
+    traderId: 'tr-beta',
+    traderName: 'Account B Beta',
+    symbol: 'ETHUSDT',
+    side: 'long' as const,
+    positionRef: {
+      position_side: 'long' as const,
+      lifecycle_id: 'lc-beta-eth-long',
+      revision: 2,
+    },
+  }
+
+  it('never overwrites non-empty draft without choice: Keep, Escape and Replace handle text and target atomically', async () => {
+    const { createdBodies } = installTaskFetchMock([
+      (id) => taskSSEResponse(id, [{ type: 'delta', payload: { text: 'OK' } }]),
+    ])
+    const onConsumePendingAsk = vi.fn()
+
+    const { rerender } = renderPanel({
+      focusContext: traderAFocus,
+      pendingAsk: { prompt: 'First position prompt', target: targetA },
+      onConsumePendingAsk,
+    })
+
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('First position prompt'))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+
+    fireEvent.change(input, {
+      target: { value: '用户手动写了一半的草稿' },
+    })
+
+    const decisionAsk = {
+      prompt: 'Explain decision cycle 15',
+      focus: { active_symbol: 'BTCUSDT' },
+    }
+    rerender(
+      panelElement({
+        pendingAsk: decisionAsk,
+        onConsumePendingAsk,
+      })
+    )
+
+    const firstDialog = await screen.findByRole('alertdialog', {
+      name: 'Composer already has a draft',
+    })
+    expect(firstDialog).toHaveTextContent(/Keep the current draft/i)
+    expect(input.value).toBe('用户手动写了一半的草稿')
+    expect(onConsumePendingAsk).toHaveBeenCalled()
+
+    fireEvent.click(
+      within(firstDialog).getByRole('button', {
+        name: 'Keep current draft',
+      })
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    )
+    expect(input.value).toBe('用户手动写了一半的草稿')
+    expect(screen.getByTestId('copilot-draft-target')).toHaveTextContent(
+      'Account A Alpha'
+    )
+    expect(createdBodies).toHaveLength(0)
+
+    rerender(panelElement({ pendingAsk: null, onConsumePendingAsk }))
+    const positionAskB = { prompt: 'Replace with B prompt', target: targetB }
+    rerender(
+      panelElement({ pendingAsk: positionAskB, onConsumePendingAsk })
+    )
+    await screen.findByRole('alertdialog')
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    )
+    expect(input.value).toBe('用户手动写了一半的草稿')
+    expect(screen.getByTestId('copilot-draft-target')).toHaveTextContent(
+      'Account A Alpha'
+    )
+    expect(createdBodies).toHaveLength(0)
+
+    rerender(panelElement({ pendingAsk: null, onConsumePendingAsk }))
+    rerender(
+      panelElement({
+        pendingAsk: { ...positionAskB },
+        onConsumePendingAsk,
+      })
+    )
+    const thirdDialog = await screen.findByRole('alertdialog')
+    fireEvent.click(
+      within(thirdDialog).getByRole('button', {
+        name: 'Replace with new prompt',
+      })
+    )
+    await waitFor(() =>
+      expect(input.value).toBe('Replace with B prompt')
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    )
+    const newTargetBar = screen.getByTestId('copilot-draft-target')
+    expect(newTargetBar).toHaveTextContent('Account B Beta')
+    expect(newTargetBar).not.toHaveTextContent('Account A Alpha')
+    expect(createdBodies).toHaveLength(0)
+    await waitFor(() => expect(document.activeElement).toBe(input))
+  })
+
+  it('replacing a position draft with a target-less decision prefill clears old draftTarget and position_ref; whitespace draft applies directly', async () => {
+    const { createdBodies } = installTaskFetchMock([
+      (id) => taskSSEResponse(id, [{ type: 'delta', payload: { text: 'OK' } }]),
+    ])
+    const onConsumePendingAsk = vi.fn()
+
+    const { rerender } = renderPanel({
+      focusContext: traderAFocus,
+      pendingAsk: { prompt: 'Position prompt with ref', target: targetA },
+      onConsumePendingAsk,
+    })
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('Position prompt with ref'))
+
+    rerender(
+      panelElement({
+        pendingAsk: { prompt: 'Decision prompt without target' },
+        onConsumePendingAsk,
+      })
+    )
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(
+      within(dialog).getByRole('button', {
+        name: 'Replace with new prompt',
+      })
+    )
+    await waitFor(() =>
+      expect(input.value).toBe('Decision prompt without target')
+    )
+    expect(screen.queryByTestId('copilot-draft-target')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(createdBodies).toHaveLength(1))
+    const wc = (createdBodies[0].workspace_context ?? {}) as Record<
+      string,
+      unknown
+    >
+    expect('position_ref' in wc).toBe(false)
+
+    fireEvent.change(input, { target: { value: '   ' } })
+    rerender(panelElement({ pendingAsk: null, onConsumePendingAsk }))
+    rerender(
+      panelElement({
+        pendingAsk: { prompt: 'Fresh ask on blank draft', target: targetA },
+        onConsumePendingAsk,
+      })
+    )
+    await waitFor(() => expect(input.value).toBe('Fresh ask on blank draft'))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+})
+
+describe('T09 position_ref recovery and send failure rollback (D2 / N6)', () => {
+  const targetA = {
+    traderId: 'tr-alpha',
+    traderName: 'Account A Alpha',
+    symbol: 'ETHUSDT',
+    side: 'short' as const,
+    positionRef: {
+      position_side: 'short' as const,
+      lifecycle_id: 'lc-old-eth',
+      revision: 7,
+    },
+  }
+
+  function makeStartPosition(
+    overrides: Partial<StartContextResponse['positions'][number]> = {}
+  ): StartContextResponse['positions'][number] {
+    return {
+      lifecycle_id: 'lc-new-eth-opened',
+      revision: 5,
+      symbol: 'ETHUSDT',
+      contract: 'ETHUSDT',
+      side: 'short',
+      quantity: 1.285,
+      entry_price: 3200,
+      mark_price: 3180,
+      mark_time: 1766916000000,
+      origin: 'external',
+      protection: {
+        status: 'both_active',
+        stop_loss: 3350,
+        take_profit: 2950,
+        coverage_valid: true,
+        readable: true,
+      },
+      pending_orders: [],
+      permissions: { visible: true, manage: true, add_risk: false },
+      restriction: { type: '', until: 0, active: false },
+      handover: { candidate: false, default: '', choices: [] },
+      exposure_known: true,
+      conflict_pending: false,
+      worst_case_exposure: 3180,
+      ...overrides,
+    } as StartContextResponse['positions'][number]
+  }
+
+  function installControllableTaskFetch(
+    taskResponses: Array<Response | Promise<Response>>
+  ) {
+    let seq = 0
+    const taskPosts: Array<Record<string, unknown>> = []
+    const mock = vi.fn().mockImplementation(
+      (url: string, init?: RequestInit): Promise<Response> | Response => {
+        if (url === '/api/agent/session' && (!init?.method || init.method === 'GET')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+              { status: 200 }
+            )
+          )
+        }
+        if (url === '/api/agent/tasks' && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+          taskPosts.push(body)
+          const queued = taskResponses.shift()
+          if (queued) return queued
+          seq += 1
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: `task-ok-${seq}`,
+                state: 'queued',
+                session_version: 0,
+              }),
+              { status: 202 }
+            )
+          )
+        }
+        const eventsMatch = /^\/api\/agent\/tasks\/([^/]+)\/events/.exec(url)
+        if (eventsMatch) {
+          return Promise.resolve(
+            taskSSEResponse(decodeURIComponent(eventsMatch[1]), [
+              { type: 'delta', payload: { text: 'Sent ok.' } },
+            ])
+          )
+        }
+        if (url.includes('/cancel')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: 'task-cancel',
+                state: 'running',
+                cancel_requested: true,
+                pending: true,
+                already_terminal: false,
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }))
+      }
+    )
+    vi.stubGlobal('fetch', mock)
+    return { mock, taskPosts }
+  }
+
+  function jsonError(status: number, code: string, params?: Record<string, unknown>) {
+    return new Response(JSON.stringify({ code, ...(params ? { params } : {}) }), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
+  it('409 STALE restores draft verbatim, removes optimistic bubbles, blocks repeat send, rebinds via one getStartContext GET on A without POST or draft change, and sends new ref on explicit Send', async () => {
+    const { taskPosts } = installControllableTaskFetch([
+      jsonError(409, 'POSITION_REF_STALE', {
+        lifecycle_id: 'lc-old-eth',
+        revision: 7,
+        current_revision: 8,
+      }),
+    ])
+    const getStartContextSpy = vi
+      .spyOn(api, 'getStartContext')
+      .mockResolvedValue({
+        positions: [
+          makeStartPosition({
+            lifecycle_id: 'lc-new-eth-opened',
+            revision: 5,
+            contract: 'ETH_USDT',
+            symbol: 'ETHUSDT',
+            side: 'SHORT',
+          }),
+        ],
+      } as unknown as StartContextResponse)
+
+    renderPanel({
+      focusContext: traderBFocus,
+      pendingAsk: { prompt: '帮我看看止盈要不要调', target: targetA },
+    })
+
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('帮我看看止盈要不要调'))
+    expect(getStartContextSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('position-ref-issue-banner')
+      ).toBeInTheDocument()
+    )
+
+    expect(taskPosts).toHaveLength(1)
+    expect(getStartContextSpy).not.toHaveBeenCalled()
+    await waitFor(() => expect(input.value).toBe('帮我看看止盈要不要调'))
+
+    const banner = screen.getByTestId('position-ref-issue-banner')
+    expect(banner).toHaveAttribute('role', 'alert')
+    expect(banner).toHaveTextContent('The position changed. Your draft is kept.')
+    expect(banner).not.toHaveTextContent(/position reference is stale|Request failed/i)
+    expect(
+      screen
+        .queryAllByText('帮我看看止盈要不要调')
+        .filter((el) => el.tagName !== 'TEXTAREA')
+    ).toHaveLength(0)
+    expect(screen.queryByText(/⚠️|Request failed/i)).toBeNull()
+    expect(screen.getByTestId('copilot-draft-target')).toHaveTextContent(
+      'Account A Alpha'
+    )
+
+    const sendBtn = screen.getByRole('button', { name: 'Send' })
+    expect(sendBtn).toBeDisabled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(taskPosts).toHaveLength(1)
+    for (const chip of within(
+      screen.getByTestId('copilot-quick-prompts')
+    ).getAllByRole('button')) {
+      expect(chip).toBeDisabled()
+    }
+
+    const rebindBtn = within(banner).getByRole('button', {
+      name: 'Re-bind target',
+    })
+    expect(rebindBtn).toBeEnabled()
+    fireEvent.click(rebindBtn)
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('position-ref-issue-banner')).toBeNull()
+    )
+    expect(getStartContextSpy).toHaveBeenCalledTimes(1)
+    expect(getStartContextSpy).toHaveBeenCalledWith('tr-alpha', true)
+    expect(input.value).toBe('帮我看看止盈要不要调')
+    expect(taskPosts).toHaveLength(1)
+    expect(
+      JSON.parse(localStorage.getItem('nofxi-agent-draft-target:u-1') || '{}')
+        .positionRef
+    ).toEqual({
+      position_side: 'short',
+      lifecycle_id: 'lc-new-eth-opened',
+      revision: 5,
+    })
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(taskPosts).toHaveLength(2))
+    await waitFor(() => expect(screen.getByText('Sent ok.')).toBeInTheDocument())
+
+    expect(taskPosts[1].message).toBe('帮我看看止盈要不要调')
+    const wc2 = taskPosts[1].workspace_context as Record<string, unknown>
+    expect(wc2.trader_id).toBe('tr-alpha')
+    expect(wc2.position_ref).toEqual({
+      position_side: 'short',
+      lifecycle_id: 'lc-new-eth-opened',
+      revision: 5,
+    })
+  })
+
+  it('rebind not-found sets not_found guidance and network failure keeps issue; Clear target keeps draft verbatim and omits position_ref on next send', async () => {
+    const { taskPosts } = installControllableTaskFetch([
+      jsonError(409, 'POSITION_REF_STALE'),
+    ])
+    let resolvePendingRebind: ((v: StartContextResponse) => void) | undefined
+    const getStartContextSpy = vi
+      .spyOn(api, 'getStartContext')
+      .mockImplementationOnce(
+        () =>
+          new Promise<StartContextResponse>((resolve) => {
+            resolvePendingRebind = resolve
+          })
+      )
+      .mockRejectedValueOnce(new Error('offline rebind'))
+
+    renderPanel({
+      focusContext: traderBFocus,
+      pendingAsk: { prompt: 'Keep this exact draft text 123', target: targetA },
+    })
+
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() =>
+      expect(input.value).toBe('Keep this exact draft text 123')
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const banner = await screen.findByTestId('position-ref-issue-banner')
+
+    fireEvent.click(
+      within(banner).getByRole('button', { name: 'Re-bind target' })
+    )
+    await waitFor(() => {
+      const btn = within(
+        screen.getByTestId('position-ref-issue-banner')
+      ).getByRole('button', { name: /Checking…|Re-bind target/ })
+      expect(btn).toBeDisabled()
+      expect(btn).toHaveAttribute('aria-busy', 'true')
+    })
+
+    resolvePendingRebind?.({
+      positions: [],
+    } as unknown as StartContextResponse)
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('position-ref-issue-banner')
+      ).toHaveTextContent(
+        'The position is closed or not bindable yet. Your draft is kept.'
+      )
+    )
+    expect(input.value).toBe('Keep this exact draft text 123')
+    expect(taskPosts).toHaveLength(1)
+
+    fireEvent.click(
+      within(screen.getByTestId('position-ref-issue-banner')).getByRole(
+        'button',
+        { name: 'Re-bind target' }
+      )
+    )
+    await waitFor(() => expect(getStartContextSpy).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(
+      screen.getByTestId('position-ref-issue-banner')
+    ).toHaveTextContent('The position is closed or not bindable yet.')
+    expect(input.value).toBe('Keep this exact draft text 123')
+    expect(taskPosts).toHaveLength(1)
+
+    fireEvent.click(
+      within(screen.getByTestId('position-ref-issue-banner')).getByRole(
+        'button',
+        { name: 'Clear target' }
+      )
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('position-ref-issue-banner')).toBeNull()
+    )
+    expect(screen.queryByTestId('copilot-draft-target')).toBeNull()
+    expect(input.value).toBe('Keep this exact draft text 123')
+    expect(taskPosts).toHaveLength(1)
+    expect(localStorage.getItem('nofxi-agent-draft-target:u-1')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(taskPosts).toHaveLength(2))
+    const wc2 = taskPosts[1].workspace_context as Record<string, unknown>
+    expect('position_ref' in wc2).toBe(false)
+    expect(wc2.trader_id).toBe('tr-beta')
+    expect(taskPosts[1].message).toBe('Keep this exact draft text 123')
+  })
+
+  it.each([
+    {
+      status: 404,
+      code: 'POSITION_REF_NOT_FOUND',
+      title: 'The position is closed or not bindable yet. Your draft is kept.',
+    },
+    {
+      status: 400,
+      code: 'POSITION_REF_INVALID',
+      title: 'The position reference is invalid. Your draft is kept.',
+    },
+  ])(
+    '$status $code keeps draft and shows typed recovery banner',
+    async ({ status, code, title }) => {
+      const { taskPosts } = installControllableTaskFetch([
+        jsonError(status, code),
+      ])
+      const getStartContextSpy = vi.spyOn(api, 'getStartContext')
+
+      renderPanel({
+        focusContext: traderBFocus,
+        pendingAsk: { prompt: 'Bound position question', target: targetA },
+      })
+
+      const input = screen.getByPlaceholderText(
+        /Ask NOFXi anything/i
+      ) as HTMLTextAreaElement
+      await waitFor(() => expect(input.value).toBe('Bound position question'))
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      const banner = await screen.findByTestId('position-ref-issue-banner')
+      expect(banner).toHaveAttribute('role', 'alert')
+      expect(banner).toHaveTextContent(title)
+      await waitFor(() => expect(input.value).toBe('Bound position question'))
+      expect(
+        screen
+          .queryAllByText('Bound position question')
+          .filter((el) => el.tagName !== 'TEXTAREA')
+      ).toHaveLength(0)
+      expect(getStartContextSpy).not.toHaveBeenCalled()
+      expect(taskPosts).toHaveLength(1)
+    }
+  )
+
+  it('generic 400 INVALID_TASK_REQUEST with position_ref is NOT misclassified as position_ref issue and uses localized send alert', async () => {
+    installControllableTaskFetch([jsonError(400, 'INVALID_TASK_REQUEST')])
+
+    renderPanel({
+      focusContext: traderAFocus,
+      pendingAsk: { prompt: 'Draft survives generic 400', target: targetA },
+    })
+
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() =>
+      expect(input.value).toBe('Draft survives generic 400')
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    const alertBox = await screen.findByTestId('copilot-send-error')
+    expect(alertBox).toHaveAttribute('role', 'alert')
+    expect(alertBox).toHaveTextContent(
+      'Message was not sent. Your draft is kept. Please retry.'
+    )
+    expect(screen.queryByTestId('position-ref-issue-banner')).toBeNull()
+    expect(screen.queryByText(/INVALID_TASK_REQUEST|Request failed/)).toBeNull()
+    expect(input.value).toBe('Draft survives generic 400')
+  })
+
+  it('network rejection during task creation rolls back optimistic bubbles, restores draft, shows localized alert and never auto-retries', async () => {
+    let calls = 0
+    const taskPosts: Array<Record<string, unknown>> = []
+    const mock = vi.fn().mockImplementation(
+      (url: string, init?: RequestInit): Promise<Response> => {
+        if (url === '/api/agent/tasks' && init?.method === 'POST') {
+          calls += 1
+          taskPosts.push(JSON.parse(String(init.body || '{}')))
+          if (calls === 1) {
+            return Promise.reject(new Error('socket hang up secret detail'))
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: 'task-recovered',
+                state: 'queued',
+                session_version: 0,
+              }),
+              { status: 202 }
+            )
+          )
+        }
+        if (url.includes('/api/agent/tasks/task-recovered/events')) {
+          return Promise.resolve(
+            taskSSEResponse('task-recovered', [
+              { type: 'delta', payload: { text: 'Recovered reply.' } },
+            ])
+          )
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+            { status: 200 }
+          )
+        )
+      }
+    )
+    vi.stubGlobal('fetch', mock)
+
+    renderPanel()
+    const input = screen.getByPlaceholderText(
+      /Ask NOFXi anything/i
+    ) as HTMLTextAreaElement
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
+
+    fireEvent.change(input, { target: { value: '网络异常时别丢我的草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    const alertBox = await screen.findByTestId('copilot-send-error')
+    expect(alertBox).toHaveAttribute('role', 'alert')
+    expect(input.value).toBe('网络异常时别丢我的草稿')
+    expect(
+      screen
+        .queryAllByText('网络异常时别丢我的草稿')
+        .filter((el) => el.tagName !== 'TEXTAREA')
+    ).toHaveLength(0)
+    expect(screen.queryByText(/socket hang up secret detail/)).toBeNull()
+    expect(calls).toBe(1)
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(calls).toBe(1)
+    expect(useAgentChatStore.getState().loading).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(screen.getByText('Recovered reply.')).toBeInTheDocument()
+    )
+    expect(calls).toBe(2)
+    expect(screen.queryByTestId('copilot-send-error')).toBeNull()
+    expect(taskPosts).toHaveLength(2)
+  })
+})
+
+describe('T09 no-model round-trip, user isolation and logout memory (N7)', () => {
+  const targetA = {
+    traderId: 'tr-alpha',
+    traderName: 'Account A Alpha',
+    symbol: 'ETHUSDT',
+    side: 'short' as const,
+    positionRef: {
+      position_side: 'short' as const,
+      lifecycle_id: 'lc-alpha-eth-short',
+      revision: 7,
+    },
+  }
+
+  it('locks send and quick prompts with zero usable models, keeps ModelGuide settings link, restores draft and target after route unmount/remount with zero POST', async () => {
+    const { mock: fetchMock, createdBodies } = installTaskFetchMock([
+      (id) => taskSSEResponse(id, [{ type: 'delta', payload: { text: 'Should not run' } }]),
+    ])
+
+    const first = renderPanel({
+      models: [],
+      modelsState: 'loaded',
+      pendingAsk: { prompt: '无模型时的止盈草稿', target: targetA },
+    })
+
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('无模型时的止盈草稿'))
+    expect(input).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    for (const chip of within(
+      screen.getByTestId('copilot-quick-prompts')
+    ).getAllByRole('button')) {
+      expect(chip).toBeDisabled()
+    }
+    expect(screen.getByTestId('copilot-draft-target')).toHaveTextContent(
+      'Account A Alpha'
+    )
+
+    const guide = screen.getByTestId('copilot-model-guide')
+    fireEvent.click(
+      within(guide).getByRole('button', { name: 'Configure models' })
+    )
+    expect(screen.getByTestId('panel-location')).toHaveTextContent(
+      '/settings?tab=models'
+    )
+    expect(createdBodies).toHaveLength(0)
+    await waitFor(() =>
+      expect(localStorage.getItem('nofxi-agent-chat-draft:u-1')).toBe(
+        '无模型时的止盈草稿'
+      )
+    )
+    expect(localStorage.getItem('nofxi-agent-draft-target:u-1')).toContain(
+      'lc-alpha-eth-short'
+    )
+
+    first.unmount()
+
+    const second = renderPanel({
+      models: [usableModel],
+      modelsState: 'loaded',
+      pendingAsk: null,
+      language: 'zh',
+    })
+    const restoredInput = screen.getByRole('textbox') as HTMLTextAreaElement
+    await waitFor(() =>
+      expect(restoredInput.value).toBe('无模型时的止盈草稿')
+    )
+    const restoredTarget = screen.getByTestId('copilot-draft-target')
+    expect(restoredTarget).toHaveTextContent('Account A Alpha')
+    expect(restoredTarget).toHaveTextContent('ETHUSDT')
+    expect(restoredTarget.textContent).toContain('空头')
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(createdBodies).toHaveLength(0)
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          url === '/api/agent/tasks' && init?.method === 'POST'
+      )
+    ).toHaveLength(0)
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
+    second.unmount()
+  })
+
+  it('keeps user B isolated from user A draft and target, and clears memory draft, messages, focus and target on clearAllSessionMemory + logout', async () => {
+    installTaskFetchMock([
+      (id) => taskSSEResponse(id, [{ type: 'delta', payload: { text: 'Reply' } }]),
+    ])
+    const { rerender } = renderPanel({
+      pendingAsk: { prompt: 'User A secret draft', target: targetA },
+    })
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('User A secret draft'))
+    await waitFor(() =>
+      expect(localStorage.getItem('nofxi-agent-draft-target:u-1')).toContain(
+        'lc-alpha-eth-short'
+      )
+    )
+
+    fireEvent.click(
+      within(screen.getByTestId('copilot-focus-bar')).getByRole('button', {
+        name: /Detach focus/i,
+      })
+    )
+    expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent(
+      /Global scope/i
+    )
+
+    h.user = { id: 'u-2', email: 'user-b@example.com' }
+    rerender(panelElement({ pendingAsk: null }))
+
+    await waitFor(() => expect(input.value).toBe(''))
+    expect(screen.queryByTestId('copilot-draft-target')).toBeNull()
+    expect(useAgentChatStore.getState().messages).toHaveLength(0)
+
+    fireEvent.change(input, { target: { value: 'User B private draft' } })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+
+    h.user = { id: 'u-1', email: 'trader@example.com' }
+    rerender(panelElement({ pendingAsk: null }))
+    await waitFor(() => expect(input.value).toBe('User A secret draft'))
+    await waitFor(() =>
+      expect(screen.getByTestId('copilot-draft-target')).toHaveTextContent(
+        'Account A Alpha'
+      )
+    )
+    expect(input.value).not.toContain('User B')
+
+    act(() => {
+      useAgentChatStore.getState().clearAllSessionMemory()
+      h.user = undefined as unknown as { id: string; email: string }
+      h.token = ''
+      rerender(panelElement({ pendingAsk: null }))
+    })
+    await waitFor(() => expect(input.value).toBe(''))
+    expect(screen.queryByTestId('copilot-draft-target')).toBeNull()
+    expect(useAgentChatStore.getState().messages).toHaveLength(0)
+    expect(screen.getByTestId('copilot-focus-bar')).not.toHaveTextContent(
+      /Global scope/i
+    )
+
+    const storeMap = (localStorage as unknown as { _store: Record<string, string> })
+      ._store
+    for (const key of Object.keys(storeMap)) {
+      expect(key).not.toBe('nofxi-agent-draft-target:')
+    }
+  })
+
+  it('clear chat removes draftTarget and its storage key while keeping quick prompt chips immediate-send when model is usable', async () => {
+    const { createdBodies } = installTaskFetchMock([
+      (id) =>
+        taskSSEResponse(id, [
+          { type: 'delta', payload: { text: 'Checked setup.' } },
+        ]),
+    ])
+    renderPanel({
+      pendingAsk: { prompt: 'Prefill with target', target: targetA },
+    })
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('Prefill with target'))
+    expect(screen.getByTestId('copilot-draft-target')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear chat' }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('copilot-draft-target')).toBeNull()
+    )
+    await waitFor(() => expect(input.value).toBe(''))
+    expect(localStorage.getItem('nofxi-agent-draft-target:u-1')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Analyze setup/i }))
+    await waitFor(() => expect(createdBodies).toHaveLength(1))
+    expect(createdBodies[0].message).not.toBe('Prefill with target')
+  })
+})
+
+describe('T09 preferences Popover, IME guard and scroll-up protection (AC-03 / N5)', () => {
+  it('renders preferences in a portalled Popover inside Sheet, guards IME Enter, and Escape closes only Popover returning focus to trigger', async () => {
+    const postSpy = vi.spyOn(httpClient, 'post').mockResolvedValue({
+      success: true,
+      data: { preferences: [] },
+    })
+    const sheetOpenChange = vi.fn()
+
+    render(
+      <MemoryRouter>
+        <Sheet open onOpenChange={sheetOpenChange}>
+          <SheetContent aria-describedby={undefined}>
+            <SheetTitle>NOFXi</SheetTitle>
+            <WorkspaceCopilotPanel
+              open={true}
+              onOpenChange={vi.fn()}
+              focusContext={traderAFocus}
+              pendingAsk={null}
+              onConsumePendingAsk={vi.fn()}
+              onRefreshScopes={vi.fn()}
+              language="en"
+              models={[usableModel]}
+              modelsState="loaded"
+              onRetryModels={vi.fn()}
+            />
+          </SheetContent>
+        </Sheet>
+      </MemoryRouter>
+    )
+
+    await screen.findByRole('dialog', { name: 'NOFXi' })
+    const prefTrigger = screen.getByRole('button', {
+      name: 'Preferences',
+    })
+    fireEvent.click(prefTrigger)
+
+    const popover = await screen.findByTestId(
+      'copilot-preferences-popover'
+    )
+    expect(popover.getAttribute('role')).toBe('dialog')
+    expect(
+      screen
+        .getByTestId('workspace-copilot-inner')
+        .contains(popover)
+    ).toBe(false)
+    expect(screen.getByRole('dialog', { name: 'NOFXi' })).toBeInTheDocument()
+
+    const prefInput = popover.querySelector<HTMLInputElement>(
+      '[data-agent-preferences-input="true"]'
+    )!
+    expect(prefInput).not.toBeNull()
+    fireEvent.change(prefInput, { target: { value: '默认用中文回答' } })
+
+    fireEvent.compositionStart(prefInput)
+    fireEvent.keyDown(prefInput, { key: 'Enter' })
+    fireEvent.compositionEnd(prefInput)
+    fireEvent.keyDown(prefInput, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(prefInput, { key: 'Enter', keyCode: 229 })
+    expect(postSpy).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(prefInput, { key: 'Enter' })
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1))
+    expect(postSpy).toHaveBeenCalledWith('/api/agent/preferences', {
+      text: '默认用中文回答',
+    })
+
+    const buttons = Array.from(popover.querySelectorAll('button'))
+    expect(buttons.length).toBeGreaterThan(0)
+    for (const btn of buttons) {
+      expect(btn.getAttribute('type')).toBe('button')
+    }
+
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('copilot-preferences-popover')
+      ).toBeNull()
+    )
+    expect(screen.getByRole('dialog', { name: 'NOFXi' })).toBeInTheDocument()
+    expect(sheetOpenChange).not.toHaveBeenCalledWith(false)
+    await waitFor(() => expect(prefTrigger).toHaveFocus())
+  })
+
+  it('does not force-scroll message list to bottom when user scrolls up, and scrolls again once back near bottom', async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null =
+      null
+    const encoder = new TextEncoder()
+    const sseDelta = (taskId: string, seq: number, text: string) => {
+      const raw = JSON.stringify({ text })
+      return `id: ${seq}\nevent: delta\ndata: ${JSON.stringify({
+        task_id: taskId,
+        session_version: 0,
+        seq,
+        attempt: 1,
+        source_seq: seq,
+        type: 'delta',
+        payload: raw,
+        size_bytes: raw.length,
+        created_at: '2026-12-28T10:00:00Z',
+      })}\n\n`
+    }
+    const sseTerminal = (taskId: string, seq: number) =>
+      `id: ${seq}\nevent: terminal\ndata: ${JSON.stringify({
+        task_id: taskId,
+        session_version: 0,
+        seq,
+        state: 'completed',
+        terminal_committed_at: '2026-12-28T10:00:05Z',
+      })}\n\n`
+
+    installTaskFetchMock([
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }
+        ),
+    ])
+
+    renderPanel()
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'stream please' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(streamController).not.toBeNull())
+
+    const scrollBox = screen.getByTestId('copilot-messages-scroll')
+    Object.defineProperty(scrollBox, 'scrollHeight', {
+      value: 1000,
+      configurable: true,
+    })
+    Object.defineProperty(scrollBox, 'clientHeight', {
+      value: 300,
+      configurable: true,
+    })
+    const scrollIntoViewSpy = vi.mocked(
+      window.HTMLElement.prototype.scrollIntoView
+    )
+    scrollIntoViewSpy.mockClear()
+
+    scrollBox.scrollTop = 100
+    fireEvent.scroll(scrollBox)
+
+    act(() => {
+      streamController!.enqueue(
+        encoder.encode(sseDelta('task-1', 1, 'First chunk'))
+      )
+    })
+    await waitFor(() =>
+      expect(screen.getByText('First chunk')).toBeInTheDocument()
+    )
+    expect(scrollBox.scrollTop).toBe(100)
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled()
+
+    scrollBox.scrollTop = 700
+    fireEvent.scroll(scrollBox)
+
+    act(() => {
+      streamController!.enqueue(
+        encoder.encode(sseDelta('task-1', 2, 'Second chunk'))
+      )
+    })
+    await waitFor(() =>
+      expect(screen.getByText(/First chunk\s*Second chunk/)).toBeInTheDocument()
+    )
+    await waitFor(() => expect(scrollBox.scrollTop).toBe(1000))
+
+    act(() => {
+      streamController!.enqueue(encoder.encode(sseTerminal('task-1', 3)))
+      streamController!.close()
+    })
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().loading).toBe(false)
+    )
+  })
+})
+
+describe('T09 single SSE owner across shell switches (AC-02 / N3 / N4 / N5)', () => {
+  const openaiModel: AIModel = {
+    id: 'openai',
+    name: 'OpenAI',
+    provider: 'openai',
+    enabled: true,
+    usable: true,
+  }
+  const deepseekModel: AIModel = {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    provider: 'deepseek',
+    enabled: true,
+    usable: true,
+  }
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerWidth', {
+      writable: true,
+      configurable: true,
+      value: 1440,
+    })
+  })
+
+  function setInnerWidth(width: number) {
+    Object.defineProperty(window, 'innerWidth', {
+      writable: true,
+      configurable: true,
+      value: width,
+    })
+  }
+
+  function sseFrame(
+    taskId: string,
+    seq: number,
+    type: string,
+    payload?: unknown
+  ): string {
+    if (type === 'terminal') {
+      const body = JSON.stringify({
+        task_id: taskId,
+        session_version: 0,
+        seq,
+        state: payload,
+        terminal_committed_at: '2026-12-28T10:00:05Z',
+      })
+      return `id: ${seq}\nevent: terminal\ndata: ${body}\n\n`
+    }
+    const raw = JSON.stringify(payload)
+    return `id: ${seq}\nevent: ${type}\ndata: ${JSON.stringify({
+      task_id: taskId,
+      session_version: 0,
+      seq,
+      attempt: 1,
+      source_seq: seq,
+      type,
+      payload: raw,
+      size_bytes: raw.length,
+      created_at: '2026-12-28T10:00:00Z',
+    })}\n\n`
+  }
+
+  function setupRealWorkspaceNetwork(taskId: string) {
+    vi.mocked(httpClient.get).mockImplementation((url: string) =>
+      Promise.resolve({
+        success: true,
+        data: String(url).includes('/api/models')
+          ? [deepseekModel, openaiModel]
+          : [],
+      })
+    )
+    vi.mocked(httpClient.request).mockImplementation((url: string) =>
+      Promise.resolve({
+        success: true,
+        data: String(url).includes('/workspace/summary')
+          ? { traders: [], running_count: 0, total_equity: 0 }
+          : [],
+      })
+    )
+
+    const taskPosts: Array<Record<string, unknown>> = []
+    const cancelPosts: string[] = []
+    const stopOrCloseRequests: string[] = []
+    const sseSignals: AbortSignal[] = []
+    let sseFetchCount = 0
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null =
+      null
+
+    const mock = vi.fn().mockImplementation(
+      (url: string, init?: RequestInit): Promise<Response> => {
+        if (String(url).includes('/traders/') || String(url).includes('close-position')) {
+          stopOrCloseRequests.push(`${init?.method || 'GET'} ${url}`)
+        }
+        if (url === '/api/agent/session' && (!init?.method || init.method === 'GET')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+              { status: 200 }
+            )
+          )
+        }
+        if (url === '/api/agent/tasks' && init?.method === 'POST') {
+          taskPosts.push(JSON.parse(String(init.body || '{}')))
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: taskId,
+                state: 'running',
+                session_version: 0,
+              }),
+              { status: 202 }
+            )
+          )
+        }
+        if (url === `/api/agent/tasks/${taskId}/cancel` && init?.method === 'POST') {
+          cancelPosts.push(url)
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: taskId,
+                state: 'running',
+                cancel_requested: true,
+                pending: true,
+                already_terminal: false,
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        if (url === `/api/agent/tasks/${taskId}/events`) {
+          sseFetchCount += 1
+          if (init?.signal) sseSignals.push(init.signal)
+          return Promise.resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  streamController = controller
+                },
+              }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'text/event-stream' },
+              }
+            )
+          )
+        }
+        if (url.includes(`/api/agent/tasks/${taskId}/events`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: taskId,
+                session_version: 0,
+                state: 'running',
+                cancel_requested: false,
+                last_seq: 0,
+                snapshot_seq: 0,
+                resume_from: 0,
+                events: [],
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        return Promise.resolve(
+          new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        )
+      }
+    )
+    vi.stubGlobal('fetch', mock)
+
+    const encoder = new TextEncoder()
+    return {
+      taskPosts,
+      cancelPosts,
+      stopOrCloseRequests,
+      sseSignals,
+      getSseFetchCount: () => sseFetchCount,
+      push: (chunk: string) => {
+        if (!streamController) throw new Error('SSE stream not started')
+        streamController.enqueue(encoder.encode(chunk))
+      },
+      close: () => {
+        streamController?.close()
+      },
+    }
+  }
+
+  function renderRealWorkspace() {
+    return render(
+      <LanguageProvider>
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <MemoryRouter initialEntries={['/workspace?view=overview']}>
+            <ConfirmDialogProvider>
+              <WorkspacePage />
+            </ConfirmDialogProvider>
+          </MemoryRouter>
+        </SWRConfig>
+      </LanguageProvider>
+    )
+  }
+
+  it('keeps one live ReadableStream task, draft, focus detach, selected model and proposal card across 1024->1023->1024 and drawer close/reopen without extra POST', async () => {
+    setInnerWidth(1024)
+    const net = setupRealWorkspaceNetwork('task-live-1')
+
+    renderRealWorkspace()
+    await screen.findByTestId('workspace-copilot-panel')
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
+
+    const modelTrigger = await screen.findByRole('button', { name: 'DeepSeek' })
+    fireEvent.click(modelTrigger)
+    const listbox = await screen.findByRole('listbox')
+    fireEvent.click(
+      within(listbox).getByRole('option', { name: /OpenAI/ })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'OpenAI' })).toBeInTheDocument()
+    )
+
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'first question' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => expect(net.taskPosts).toHaveLength(1))
+    await waitFor(() => expect(net.getSseFetchCount()).toBe(1))
+    expect(net.taskPosts[0].model_id).toBe('openai')
+    const signal = net.sseSignals[0]
+    expect(signal?.aborted).toBe(false)
+
+    act(() => {
+      net.push(
+        sseFrame('task-live-1', 1, 'action_proposal', {
+          proposal_id: 'prop-live-1',
+          action_kind: 'strategy.update',
+          target_name: 'Momentum',
+          status: 'pending',
+          session_generation: 0,
+          expires_at: '2099-01-01T12:05:00Z',
+          diff: [],
+          warnings: [],
+          affected_traders: [],
+          options: [
+            { key: 'confirm', style: 'primary' },
+            { key: 'cancel', style: 'secondary' },
+          ],
+        })
+      )
+      net.push(sseFrame('task-live-1', 2, 'delta', { text: 'Partial ' }))
+    })
+    await screen.findByTestId('action-proposal-card-prop-live-1')
+    await screen.findByText(/Partial/)
+
+    fireEvent.change(input, { target: { value: 'unsent next draft' } })
+    fireEvent.click(
+      within(screen.getByTestId('copilot-focus-bar')).getByRole('button', {
+        name: /Detach focus/i,
+      })
+    )
+    expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent(
+      /Global scope/i
+    )
+
+    setInnerWidth(1023)
+    fireEvent(window, new Event('resize'))
+
+    const sheetDialog = await screen.findByRole('dialog', { name: 'NOFXi' })
+    expect(sheetDialog).toBeInTheDocument()
+    expect((within(sheetDialog).getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+      'unsent next draft'
+    )
+    expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent(
+      /Global scope/i
+    )
+    expect(screen.getByRole('button', { name: 'OpenAI' })).toBeInTheDocument()
+    expect(screen.getAllByTestId('action-proposal-card-prop-live-1')).toHaveLength(1)
+
+    fireEvent.click(
+      within(sheetDialog).getByRole('button', { name: 'Close NOFXi' })
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+    )
+    expect(signal.aborted).toBe(false)
+    expect(net.getSseFetchCount()).toBe(1)
+
+    act(() => {
+      net.push(sseFrame('task-live-1', 3, 'delta', { text: 'in background ' }))
+    })
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().messages.some((m) => m.text.includes('in background'))).toBe(true)
+    )
+
+    const strip = screen.getByTestId('workspace-overview-strip')
+    fireEvent.click(within(strip).getByRole('button', { name: 'Open NOFXi' }))
+    await screen.findByRole('dialog', { name: 'NOFXi' })
+
+    const reopenedInput = screen.getByRole('textbox') as HTMLTextAreaElement
+    expect(reopenedInput.value).toBe('unsent next draft')
+    expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent(
+      /Global scope/i
+    )
+    expect(screen.getByRole('button', { name: 'OpenAI' })).toBeInTheDocument()
+    expect(screen.getAllByTestId('action-proposal-card-prop-live-1')).toHaveLength(1)
+    expect(useAgentChatStore.getState().messages.filter((m) => m.role === 'bot')).toHaveLength(1)
+
+    setInnerWidth(1024)
+    fireEvent(window, new Event('resize'))
+    const backAside = await screen.findByTestId('workspace-copilot-panel')
+    await waitFor(() => expect(backAside.tagName).toBe('ASIDE'))
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+      'unsent next draft'
+    )
+    expect(signal.aborted).toBe(false)
+    expect(net.sseSignals).toHaveLength(1)
+    expect(net.getSseFetchCount()).toBe(1)
+    expect(net.taskPosts).toHaveLength(1)
+
+    act(() => {
+      net.push(sseFrame('task-live-1', 4, 'delta', { text: 'and more' }))
+      net.push(sseFrame('task-live-1', 5, 'terminal', 'completed'))
+      net.close()
+    })
+    await waitFor(() =>
+      expect(useAgentChatStore.getState().loading).toBe(false)
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/Partial\s*in background\s*and more/)).toBeInTheDocument()
+    )
+    expect(useAgentChatStore.getState().messages.filter((m) => m.role === 'bot')).toHaveLength(1)
+    expect(net.taskPosts).toHaveLength(1)
+    expect(net.getSseFetchCount()).toBe(1)
+  })
+
+  it('Stop after 1024->1023->1024 and drawer close/reopen cancels the original task once and never stops traders or closes positions', async () => {
+    setInnerWidth(1024)
+    const net = setupRealWorkspaceNetwork('task-stop-1')
+
+    renderRealWorkspace()
+    await screen.findByTestId('workspace-copilot-panel')
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
+
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'start long task' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(net.getSseFetchCount()).toBe(1))
+
+    setInnerWidth(1023)
+    fireEvent(window, new Event('resize'))
+    const sheetDialog = await screen.findByRole('dialog', { name: 'NOFXi' })
+    fireEvent.click(
+      within(sheetDialog).getByRole('button', { name: 'Close NOFXi' })
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
+    )
+
+    const strip = screen.getByTestId('workspace-overview-strip')
+    fireEvent.click(within(strip).getByRole('button', { name: 'Open NOFXi' }))
+    await screen.findByRole('dialog', { name: 'NOFXi' })
+
+    setInnerWidth(1024)
+    fireEvent(window, new Event('resize'))
+    await screen.findByTestId('workspace-copilot-panel')
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Stop current response' })
+    )
+    const httpPostSpy = vi.spyOn(httpClient, 'post')
+    await waitFor(() => expect(net.cancelPosts).toHaveLength(1))
+    expect(net.cancelPosts[0]).toBe('/api/agent/tasks/task-stop-1/cancel')
+    expect(net.stopOrCloseRequests).toHaveLength(0)
+    expect(
+      httpPostSpy.mock.calls.filter(
+        ([url]) =>
+          String(url).includes('/stop') ||
+          String(url).includes('close-position')
+      )
+    ).toHaveLength(0)
+    expect(screen.getByTestId('copilot-cancel-pending')).toBeInTheDocument()
+
+    act(() => {
+      net.push(sseFrame('task-stop-1', 1, 'terminal', 'cancelled'))
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('copilot-task-cancelled')).toBeInTheDocument()
+    )
+    expect(net.cancelPosts).toHaveLength(1)
+    expect(net.stopOrCloseRequests).toHaveLength(0)
+  })
+
+  it('inside narrow Sheet, model Popover Escape closes only the listbox and returns focus to model trigger while Sheet stays open', async () => {
+    setInnerWidth(390)
+    setupRealWorkspaceNetwork('task-unused')
+    renderRealWorkspace()
+
+    const strip = screen.getByTestId('workspace-overview-strip')
+    fireEvent.click(within(strip).getByRole('button', { name: 'Open NOFXi' }))
+    const sheetDialog = await screen.findByRole('dialog', { name: 'NOFXi' })
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'DeepSeek' })).toBeEnabled()
+    )
+    const modelTrigger = screen.getByRole('button', { name: 'DeepSeek' })
+    fireEvent.click(modelTrigger)
+    const listbox = await screen.findByRole('listbox')
+    expect(sheetDialog.contains(listbox)).toBe(false)
+
+    fireEvent.keyDown(listbox, { key: 'Escape', code: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(screen.getByRole('dialog', { name: 'NOFXi' })).toBeInTheDocument()
+    await waitFor(() => expect(modelTrigger).toHaveFocus())
+  })
+})
+
+describe('T09 end-to-end Ask NOFXi, empty-state conflict and standalone fallback', () => {
+  it('standalone fallback without Provider preserves draft, detached focus and active stream across open prop toggle and still stops original task', async () => {
+    let resolveStream: ((res: Response) => void) | undefined
+    const cancelUrls: string[] = []
+    const createBodies: Array<Record<string, unknown>> = []
+    const mock = vi.fn().mockImplementation(
+      (url: string, init?: RequestInit): Promise<Response> => {
+        if (url === '/api/agent/tasks' && init?.method === 'POST') {
+          createBodies.push(JSON.parse(String(init.body || '{}')))
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ task_id: 'task-standalone-1', state: 'queued', session_version: 0 }),
+              { status: 202 }
+            )
+          )
+        }
+        if (url === '/api/agent/tasks/task-standalone-1/cancel') {
+          cancelUrls.push(url)
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                task_id: 'task-standalone-1',
+                state: 'running',
+                cancel_requested: true,
+                pending: true,
+                already_terminal: false,
+              }),
+              { status: 200 }
+            )
+          )
+        }
+        if (url.includes('/api/agent/tasks/task-standalone-1/events')) {
+          return new Promise<Response>((resolve) => {
+            resolveStream = resolve
+          })
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }),
+            { status: 200 }
+          )
+        )
+      }
+    )
+    vi.stubGlobal('fetch', mock)
+
+    const { rerender } = renderPanel({ open: true })
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'run stream' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(resolveStream).toBeDefined())
+
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'fallback draft preserved' },
+    })
+    fireEvent.click(
+      within(screen.getByTestId('copilot-focus-bar')).getByRole('button', {
+        name: /Detach focus/i,
+      })
+    )
+
+    rerender(panelElement({ open: false }))
+    rerender(panelElement({ open: true }))
+
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    expect(input.value).toBe('fallback draft preserved')
+    expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent(
+      /Global scope/i
+    )
+    expect(createBodies).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop current response' }))
+    await waitFor(() => expect(cancelUrls).toEqual(['/api/agent/tasks/task-standalone-1/cancel']))
+  })
+
+  function makeSummaryTrader(
+    traderId: string,
+    traderName: string,
+    exchangeName: string
+  ) {
+    return {
+      trader_id: traderId,
+      trader_name: traderName,
+      is_running: true,
+      ai_model: 'deepseek',
+      exchange_id: `ex-${traderId}`,
+      exchange_name: exchangeName,
+      shared_account: false,
+      strategy_id: `strat-${traderId}`,
+      strategy_name: 'Momentum',
+      present: true,
+      amount_known: true,
+      state: 'known',
+      net: '10',
+      known_subtotal: '10',
+      complete: true,
+      pending_review: false,
+      gaps: [],
+      position_count: 1,
+      safe_mode: false,
+    }
+  }
+
+  it('position Ask NOFXi on account A ETH short -> switch to same-symbol B via strip capsule -> keeps A target and ref -> 409 -> clear target -> sends with B normal focus and no position_ref', async () => {
+    const traderA = makeSummaryTrader('tr-A-1111', 'Account A Alpha', 'Gate-A')
+    const traderB = makeSummaryTrader('tr-B-2222', 'Account B Beta', 'Gate-B')
+    const summary = { traders: [traderA, traderB], running_count: 2 }
+
+    const posRow = {
+      symbol: 'ETHUSDT',
+      side: 'short',
+      entry_price: 3200,
+      mark_price: 3180,
+      quantity: 1.285,
+      leverage: 5,
+      unrealized_pnl: 25.7,
+      unrealized_pnl_pct: 0.8,
+      liquidation_price: 3600,
+      margin_used: 640,
+      protection_status: 'both_active',
+      protection_coverage_valid: true,
+    }
+    const startPos = {
+      lifecycle_id: 'lc-A-eth-short-9',
+      revision: 3,
+      symbol: 'ETHUSDT',
+      contract: 'ETHUSDT',
+      side: 'short',
+      quantity: 1.285,
+      entry_price: 3200,
+      mark_price: 3180,
+      mark_time: Date.now(),
+      origin: 'external',
+      protection: {
+        status: 'both_active',
+        stop_loss: 3350,
+        take_profit: 2950,
+        coverage_valid: true,
+        readable: true,
+      },
+      pending_orders: [],
+      permissions: { visible: true, manage: true, add_risk: false },
+      restriction: { type: '', until: 0, active: false },
+      handover: { candidate: false, default: '', choices: [] },
+      exposure_known: true,
+      conflict_pending: false,
+      worst_case_exposure: 3180,
+    }
+
+    vi.mocked(httpClient.get).mockImplementation((url: string) =>
+      Promise.resolve({
+        success: true,
+        data: String(url).includes('/api/models') ? [usableModel] : [],
+      })
+    )
+    vi.mocked(httpClient.request).mockImplementation((url: string) => {
+      const u = String(url)
+      if (u.includes('/workspace/summary')) return Promise.resolve({ success: true, data: summary })
+      if (u.includes('/positions')) return Promise.resolve({ success: true, data: [posRow] })
+      if (u.includes('/status')) return Promise.resolve({ success: true, data: { is_running: true, trader_id: u.split('trader_id=')[1] } })
+      if (u.includes('/account')) return Promise.resolve({ success: true, data: { total_equity: 1000, balance: 1000, available_balance: 500, unrealized_pnl: 10 } })
+      if (u.includes('/decisions/latest')) return Promise.resolve({ success: true, data: [] })
+      return Promise.resolve({ success: true, data: [] })
+    })
+    const getStartContextSpy = vi
+      .spyOn(api, 'getStartContext')
+      .mockImplementation((traderId: string) =>
+        Promise.resolve({
+          trader_id: traderId,
+          positions: traderId === 'tr-A-1111' ? [startPos] : [{ ...startPos, lifecycle_id: 'lc-B-eth-short-1', revision: 8 }],
+        } as unknown as StartContextResponse)
+      )
+
+    const taskPosts: Array<Record<string, unknown>> = []
+    let rejectWith409 = true
+    const mock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/agent/session') {
+        return Promise.resolve(new Response(JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }), { status: 200 }))
+      }
+      if (url === '/api/agent/tasks' && init?.method === 'POST') {
+        taskPosts.push(JSON.parse(String(init.body || '{}')))
+        if (rejectWith409) {
+          rejectWith409 = false
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ code: 'POSITION_REF_STALE', params: { revision: 3, current_revision: 4 } }),
+              { status: 409, headers: { 'Content-Type': 'application/json' } }
+            )
+          )
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ task_id: 'task-plain-b', state: 'queued', session_version: 0 }), { status: 202 })
+        )
+      }
+      if (url.includes('/events')) {
+        return Promise.resolve(
+          taskSSEResponse('task-plain-b', [{ type: 'delta', payload: { text: 'Plain answer.' } }])
+        )
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    vi.stubGlobal('fetch', mock)
+
+    const initialPath = buildWorkspacePath({
+      traderSlug: getTraderSlug(traderA as never),
+    })
+    render(
+      <LanguageProvider>
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <MemoryRouter initialEntries={[initialPath]}>
+            <ConfirmDialogProvider>
+              <WorkspacePage />
+            </ConfirmDialogProvider>
+          </MemoryRouter>
+        </SWRConfig>
+      </LanguageProvider>
+    )
+
+    const askButtons = await screen.findAllByRole('button', { name: 'Ask NOFXi' })
+    fireEvent.click(askButtons[0])
+
+    const targetBar = await screen.findByTestId('copilot-draft-target')
+    expect(targetBar).toHaveTextContent('Account A Alpha')
+    expect(targetBar).toHaveTextContent('ETHUSDT')
+    expect(targetBar).not.toHaveTextContent('tr-A-1111')
+    expect(taskPosts).toHaveLength(0)
+
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toContain('ETHUSDT'))
+    const originalDraft = input.value
+
+    // Switch focus to account B (same ETHUSDT symbol) via second-layer strip capsule.
+    const capsules = screen.getAllByTestId('workspace-trader-capsule')
+    const capsuleB = capsules.find((el) => el.textContent?.includes('Account B Beta'))!
+    expect(capsuleB).toBeTruthy()
+    fireEvent.click(capsuleB)
+    await waitFor(() =>
+      expect(screen.getByTestId('copilot-focus-bar')).toHaveTextContent('Account B Beta')
+    )
+    expect(screen.getByTestId('copilot-draft-target')).toHaveTextContent('Account A Alpha')
+    expect(input.value).toBe(originalDraft)
+
+    // First send gets 409 from server -> draft and original target preserved.
+    getStartContextSpy.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const banner = await screen.findByTestId('position-ref-issue-banner')
+    expect(banner).toHaveTextContent('The position changed. Your draft is kept.')
+    await waitFor(() => expect(input.value).toBe(originalDraft))
+    expect(taskPosts).toHaveLength(1)
+    expect(
+      getStartContextSpy.mock.calls.filter(
+        ([traderIdArg]) => traderIdArg === 'tr-A-1111'
+      )
+    ).toHaveLength(0)
+    const firstWc = taskPosts[0].workspace_context as Record<string, unknown>
+    expect(firstWc.trader_id).toBe('tr-A-1111')
+    expect(firstWc.position_ref).toEqual({
+      position_side: 'short',
+      lifecycle_id: 'lc-A-eth-short-9',
+      revision: 3,
+    })
+    expect(Object.keys(firstWc.position_ref as object).sort()).toEqual([
+      'lifecycle_id',
+      'position_side',
+      'revision',
+    ])
+
+    // Explicitly clear target -> second send omits position_ref and uses normal focus B.
+    fireEvent.click(
+      within(banner).getByRole('button', { name: 'Clear target' })
+    )
+    await waitFor(() => expect(screen.queryByTestId('position-ref-issue-banner')).toBeNull())
+    expect(input.value).toBe(originalDraft)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(taskPosts).toHaveLength(2))
+    const secondWc = taskPosts[1].workspace_context as Record<string, unknown>
+    expect('position_ref' in secondWc).toBe(false)
+    expect(secondWc.trader_id).toBe('tr-B-2222')
+    expect(taskPosts[1].message).toBe(originalDraft)
+    await waitFor(() => expect(screen.getByText('Plain answer.')).toBeInTheDocument())
+  })
+
+  it('empty-state Ask NOFXi button triggers draft-conflict dialog over existing text with zero task POST until choice and after choice', async () => {
+    const netPosts: Array<Record<string, unknown>> = []
+    vi.mocked(httpClient.get).mockImplementation((url: string) =>
+      Promise.resolve({
+        success: true,
+        data: String(url).includes('/api/models') ? [usableModel] : [],
+      })
+    )
+    vi.mocked(httpClient.request).mockImplementation((url: string) =>
+      Promise.resolve({
+        success: true,
+        data: String(url).includes('/workspace/summary')
+          ? { traders: [], running_count: 0 }
+          : [],
+      })
+    )
+    const mock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/agent/tasks' && init?.method === 'POST') {
+        netPosts.push(JSON.parse(String(init.body || '{}')))
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ session_version: 0, channel: 'web', tasks: [] }), { status: 200 })
+      )
+    })
+    vi.stubGlobal('fetch', mock)
+
+    render(
+      <LanguageProvider>
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <MemoryRouter initialEntries={['/workspace?view=overview']}>
+            <ConfirmDialogProvider>
+              <WorkspacePage />
+            </ConfirmDialogProvider>
+          </MemoryRouter>
+        </SWRConfig>
+      </LanguageProvider>
+    )
+
+    const input = (await screen.findByRole('textbox')) as HTMLTextAreaElement
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
+    fireEvent.change(input, { target: { value: '已有未发送草稿' } })
+
+    const emptyStateAsk = screen.getByRole('button', { name: /Ask NOFXi/i })
+    fireEvent.click(emptyStateAsk)
+
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Composer already has a draft',
+    })
+    expect(input.value).toBe('已有未发送草稿')
+    expect(netPosts).toHaveLength(0)
+
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Keep current draft' })
+    )
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(input.value).toBe('已有未发送草稿')
+
+    fireEvent.click(screen.getByRole('button', { name: /Ask NOFXi/i }))
+    const dialog2 = await screen.findByRole('alertdialog')
+    fireEvent.click(
+      within(dialog2).getByRole('button', { name: 'Replace with new prompt' })
+    )
+    await waitFor(() =>
+      expect(input.value).toContain('Help me set up my first trader')
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(netPosts).toHaveLength(0)
   })
 })

@@ -9,15 +9,19 @@ import {
   loadAgentDraft,
   loadAgentMessages,
   loadAgentSessionVersion,
+  loadAgentDraftTarget,
   persistAgentDraft,
   persistAgentMessages,
   persistAgentSessionVersion,
+  clearAgentDraftTarget,
+  persistAgentDraftTarget,
   prepareAgentMessagesForPersistence,
 } from '../../lib/agentChatStorage'
 import { api } from '../../lib/api'
 import {
   isAgentApiError,
   isModelGateError,
+  isPositionRefStaleError,
   isProposalTargetRequiredError,
   parseProposalWarnings,
   sanitizeProposalResult,
@@ -25,11 +29,14 @@ import {
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import type { AgentMessage, AgentTaskState } from '../../types/agent'
 import { countGridCancelItems } from '../trader/stopResult'
+import { canonicalPositionKey } from '../trader/handoverDisplay'
 import type {
   ActionProposal,
   AIModel,
   AskNofxiPayload,
   MessageActionProposal,
+  PositionDraftTarget,
+  PositionRefIssue,
   ProposalOption,
   ProposalWarning,
   StopCancelItem,
@@ -65,6 +72,23 @@ const STOP_OPERATION_STATUSES = new Set<string>([
 const NON_RETRYABLE_SUBSCRIPTION_STATUSES = new Set([
   400, 401, 403, 404, 410, 413,
 ])
+
+function classifyPositionRefError(
+  err: unknown,
+  hadPositionRef: boolean
+): PositionRefIssue | null {
+  if (isPositionRefStaleError(err)) {
+    return { kind: 'stale', params: err.params }
+  }
+  if (!hadPositionRef || !isAgentApiError(err)) return null
+  if (err.status === 404 && err.code === 'POSITION_REF_NOT_FOUND') {
+    return { kind: 'not_found', params: err.params }
+  }
+  if (err.status === 400 && err.code === 'POSITION_REF_INVALID') {
+    return { kind: 'invalid', params: err.params }
+  }
+  return null
+}
 
 function readStoredModelId(userId?: string): string | undefined {
   if (!userId) return undefined
@@ -480,6 +504,25 @@ export function useCopilotChat({
   const setDraftText = useAgentChatStore((state) => state.setDraftText)
 
   const [focusDetached, setFocusDetached] = useState(false)
+  const [draftTarget, setDraftTargetState] =
+    useState<PositionDraftTarget | null>(() => {
+      try {
+        return loadAgentDraftTarget(window.localStorage, effectiveUserId)
+      } catch {
+        return null
+      }
+    })
+  const draftTargetRef = useRef<PositionDraftTarget | null>(null)
+  draftTargetRef.current = draftTarget
+  const [pendingConflictAsk, setPendingConflictAsk] =
+    useState<AskNofxiPayload | null>(null)
+  const pendingConflictAskRef = useRef<AskNofxiPayload | null>(null)
+  const [positionRefIssue, setPositionRefIssue] =
+    useState<PositionRefIssue | null>(null)
+  const positionRefIssueRef = useRef<PositionRefIssue | null>(null)
+  positionRefIssueRef.current = positionRefIssue
+  const [sendFailed, setSendFailed] = useState(false)
+  const [rebindLoading, setRebindLoading] = useState(false)
   const [guideRequested, setGuideRequested] = useState(false)
   const [clearError, setClearError] = useState<string | undefined>()
   const focusIdentity = `${focusContext.view_mode}:${focusContext.trader_id ?? ''}`
@@ -1152,6 +1195,12 @@ export function useCopilotChat({
       ) {
         st.clearAllSessionMemory()
       }
+      setDraftTargetState(null)
+      pendingConflictAskRef.current = null
+      setPendingConflictAsk(null)
+      setPositionRefIssue(null)
+      setSendFailed(false)
+      setRebindLoading(false)
       connectionEpochRef.current += 1
       cancelReconnectTimer()
       clearStopPollTimers()
@@ -1187,6 +1236,13 @@ export function useCopilotChat({
     )
     resetForUser(effectiveUserId, loaded.messages)
     setDraftText(loadAgentDraft(window.localStorage, effectiveUserId))
+    setDraftTargetState(
+      loadAgentDraftTarget(window.localStorage, effectiveUserId)
+    )
+    pendingConflictAskRef.current = null
+    setPendingConflictAsk(null)
+    setPositionRefIssue(null)
+    setSendFailed(false)
 
     if (!token) return
     const hydrateUserId = effectiveUserId
@@ -1323,6 +1379,21 @@ export function useCopilotChat({
   }, [activeUserId, draftText, effectiveUserId, historyHydrated])
 
   useEffect(() => {
+    if (!historyHydrated || !effectiveUserId || activeUserId !== effectiveUserId) {
+      return
+    }
+    try {
+      persistAgentDraftTarget(
+        window.localStorage,
+        effectiveUserId,
+        draftTarget
+      )
+    } catch {
+      return
+    }
+  }, [activeUserId, draftTarget, effectiveUserId, historyHydrated])
+
+  useEffect(() => {
     if (prevFocusIdentityRef.current !== focusIdentity) {
       prevFocusIdentityRef.current = focusIdentity
       setFocusDetached(false)
@@ -1444,6 +1515,17 @@ export function useCopilotChat({
     store.setLoading(false)
     store.setMessages([])
     setDraftText('')
+    draftTargetRef.current = null
+    setDraftTargetState(null)
+    pendingConflictAskRef.current = null
+    setPendingConflictAsk(null)
+    setPositionRefIssue(null)
+    setSendFailed(false)
+    try {
+      clearAgentDraftTarget(window.localStorage, effectiveUserId)
+    } catch {
+      // Storage cleanup failure must not block in-memory clear.
+    }
     try {
       const nextEpoch = clearAgentMessages(
         window.localStorage,
@@ -1468,6 +1550,7 @@ export function useCopilotChat({
       const text = rawText.trim()
       const store = useAgentChatStore.getState()
       if (!text || store.loading) return
+    if (positionRefIssueRef.current) return
       if (text === '/clear') {
         handleClearChat()
         return
@@ -1505,6 +1588,29 @@ export function useCopilotChat({
       store.setMessages(initialMessages)
       persistSnapshot(streamUserId, clearEpoch)
       store.setLoading(true)
+      setSendFailed(false)
+
+      const currentDraftTarget = draftTargetRef.current
+      const workspaceContext =
+        currentDraftTarget && overrideFocus === undefined
+          ? {
+              view_mode: 'trader' as const,
+              trader_id: currentDraftTarget.traderId,
+              active_symbol: currentDraftTarget.symbol,
+              position_ref: {
+                position_side: currentDraftTarget.positionRef.position_side,
+                lifecycle_id: currentDraftTarget.positionRef.lifecycle_id,
+                revision: currentDraftTarget.positionRef.revision,
+              },
+            }
+          : overrideFocus !== undefined
+            ? overrideFocus
+            : activeFocus
+      const hadPositionRef = Boolean(
+        workspaceContext &&
+          'position_ref' in workspaceContext &&
+          workspaceContext.position_ref
+      )
 
       try {
         let sessionVersion = sessionVersionRef.current
@@ -1527,8 +1633,7 @@ export function useCopilotChat({
             lang: language,
             session_version: sessionVersion,
             model_id: modelId,
-            workspace_context:
-              overrideFocus !== undefined ? overrideFocus : activeFocus,
+            workspace_context: workspaceContext,
           },
           { token }
         )
@@ -1635,32 +1740,30 @@ export function useCopilotChat({
           }
           return
         }
-        if (isModelGateError(err)) {
-          setGuideRequested(true)
-          window.dispatchEvent(new CustomEvent('agent-config-refresh'))
-        }
-        const message = isAgentApiError(err)
-          ? formatProposalReason(err.code, err.params, language)
-          : formatProposalReason('PROPOSAL_INTERNAL_ERROR', {}, language)
+        // Task was never created on the backend: remove optimistic user/bot
+        // placeholders so no fake conversation turn is left behind.
         patchGuarded(
           (prev) =>
-            prev.map((m) =>
-              m.id === botId
-                ? {
-                    ...m,
-                    text: `⚠️ Error: ${message}`,
-                    streaming: false,
-                    connectionState: 'interrupted',
-                    errorText: message,
-                    time: nowTimeLabel(),
-                  }
-                : m
-            ),
+            prev.filter((m) => m.id !== userMsg.id && m.id !== botId),
           streamUserId,
           epoch,
           clearEpoch
         )
         useAgentChatStore.getState().setLoading(false)
+        if (!useAgentChatStore.getState().draftText) {
+          setDraftText(rawText)
+        }
+        const refIssue = classifyPositionRefError(err, hadPositionRef)
+        if (refIssue) {
+          setPositionRefIssue(refIssue)
+          setSendFailed(false)
+        } else if (isModelGateError(err)) {
+          setGuideRequested(true)
+          window.dispatchEvent(new CustomEvent('agent-config-refresh'))
+          setSendFailed(false)
+        } else {
+          setSendFailed(true)
+        }
         onFocusInputRef.current?.()
       }
     },
@@ -1671,10 +1774,92 @@ export function useCopilotChat({
       isCurrentContext,
       language,
       patchGuarded,
+      setDraftText,
       subscribeToTask,
       token,
     ]
   )
+
+  const clearDraftTargetAndKeepDraft = useCallback(() => {
+    draftTargetRef.current = null
+    setDraftTargetState(null)
+    setPositionRefIssue(null)
+    setSendFailed(false)
+    if (effectiveUserId) {
+      try {
+        clearAgentDraftTarget(window.localStorage, effectiveUserId)
+      } catch {
+        // Ignore storage removal failures; in-memory target is already cleared.
+      }
+    }
+  }, [effectiveUserId])
+
+  const rebindDraftTarget = useCallback(async (): Promise<
+    'rebound' | 'not_found' | 'unavailable'
+  > => {
+    const target = draftTargetRef.current
+    if (!target) return 'unavailable'
+    setRebindLoading(true)
+    try {
+      const ctx = await api.getStartContext(target.traderId, true)
+      if (draftTargetRef.current !== target) return 'unavailable'
+      const wantedKey = canonicalPositionKey(target.symbol, target.side)
+      const positions = Array.isArray(ctx?.positions) ? ctx.positions : []
+      const match = positions.find((p) => {
+        const contractKey = canonicalPositionKey(
+          p.contract || p.symbol || '',
+          p.side || ''
+        )
+        const symbolKey = canonicalPositionKey(
+          p.symbol || '',
+          p.side || ''
+        )
+        return contractKey === wantedKey || symbolKey === wantedKey
+      })
+      if (
+        !match ||
+        typeof match.lifecycle_id !== 'string' ||
+        !match.lifecycle_id.trim() ||
+        typeof match.revision !== 'number' ||
+        !Number.isFinite(match.revision) ||
+        match.revision <= 0
+      ) {
+        setPositionRefIssue((prev) => ({
+          kind: 'not_found',
+          params: prev?.params,
+        }))
+        return 'not_found'
+      }
+      const nextTarget: PositionDraftTarget = {
+        ...target,
+        symbol: target.symbol.trim().toUpperCase(),
+        positionRef: {
+          position_side: target.side,
+          lifecycle_id: match.lifecycle_id,
+          revision: match.revision,
+        },
+      }
+      draftTargetRef.current = nextTarget
+      setDraftTargetState(nextTarget)
+      setPositionRefIssue(null)
+      setSendFailed(false)
+      try {
+        persistAgentDraftTarget(
+          window.localStorage,
+          effectiveUserId,
+          nextTarget
+        )
+      } catch {
+        // State update already succeeded; storage write is best-effort.
+      }
+      onFocusInputRef.current?.()
+      return 'rebound'
+    } catch {
+      return 'unavailable'
+    } finally {
+      setRebindLoading(false)
+    }
+  }, [effectiveUserId])
 
   const handleStopStream = useCallback(() => {
     const active = activeTaskRef.current
@@ -2110,6 +2295,33 @@ export function useCopilotChat({
     ]
   )
 
+  const applyAskDraft = useCallback(
+    (ask: AskNofxiPayload) => {
+      const nextTarget = ask.target ?? null
+      draftTargetRef.current = nextTarget
+      setDraftTargetState(nextTarget)
+      setDraftText(ask.prompt)
+      setFocusDetached(false)
+      setPositionRefIssue(null)
+      setSendFailed(false)
+    },
+    [setDraftText]
+  )
+
+  const resolveDraftConflict = useCallback(
+    (choice: 'keep' | 'replace') => {
+      const conflict = pendingConflictAskRef.current
+      if (!conflict) return
+      pendingConflictAskRef.current = null
+      setPendingConflictAsk(null)
+      if (choice === 'replace') {
+        applyAskDraft(conflict)
+      }
+      requestAnimationFrame(() => onFocusInputRef.current?.())
+    },
+    [applyAskDraft]
+  )
+
   useEffect(() => {
     if (!pendingAsk) {
       lastConsumedAskRef.current = null
@@ -2117,27 +2329,36 @@ export function useCopilotChat({
     }
     if (!historyHydrated || lastConsumedAskRef.current === pendingAsk) return
     lastConsumedAskRef.current = pendingAsk
-    setFocusDetached(false)
     onConsumePendingAsk()
-    if (pendingAsk.autoSend && selectedModelIdRef.current) {
-      void sendMessage(pendingAsk.prompt, focusContext)
+    if (draftText.trim()) {
+      pendingConflictAskRef.current = pendingAsk
+      setPendingConflictAsk(pendingAsk)
       return
     }
-    setDraftText(pendingAsk.prompt)
+    applyAskDraft(pendingAsk)
     requestAnimationFrame(() => onFocusInputRef.current?.())
   }, [
-    focusContext,
+    applyAskDraft,
+    draftText,
     historyHydrated,
     onConsumePendingAsk,
     pendingAsk,
-    sendMessage,
-    setDraftText,
   ])
 
   return {
     token,
     messages,
     draftText,
+    draftTarget,
+    clearDraftTargetAndKeepDraft,
+    pendingConflictAsk,
+    resolveDraftConflict,
+    positionRefIssue,
+    sendError: sendFailed
+      ? t('copilotShell.sendFailed', language)
+      : null,
+    rebindLoading,
+    rebindDraftTarget,
     loading,
     focusDetached,
     setFocusDetached,

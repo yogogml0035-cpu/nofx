@@ -30,6 +30,7 @@ import type {
   Exchange,
   HandoverChoice,
   Position,
+  PositionDraftTarget,
   StartConfirmRequest,
   StartContextResponse,
   SystemStatus,
@@ -50,7 +51,20 @@ import { StartHandoverModal } from '../components/trader/StartHandoverModal'
 import { summarizeHandoverOutcome } from '../components/trader/handoverDisplay'
 import { filterEnabledExchanges } from '../components/trader/exchangeFilters'
 import { buildTraderUpdateRequest } from '../components/trader/traderUpdateRequest'
-import { WorkspaceCopilotPanel } from '../components/workspace/WorkspaceCopilotPanel'
+import {
+  CopilotChatProvider,
+  WorkspaceCopilotPanel,
+} from '../components/workspace/WorkspaceCopilotPanel'
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '@/components/ui/resizable'
+import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+} from '@/components/ui/sheet'
 import { WorkspaceEmptyState } from '../components/workspace/WorkspaceEmptyState'
 import { WorkspaceOverviewStrip } from '../components/workspace/WorkspaceOverviewStrip'
 import { WorkspaceOverviewView } from '../components/workspace/WorkspaceOverviewView'
@@ -62,12 +76,38 @@ import {
   sortTradersRunningFirst,
 } from '../components/workspace/workspaceRefresh'
 
-const DESKTOP_BREAKPOINT = 1100
+const DESKTOP_BREAKPOINT = 1024
+const RESIZE_HANDLE_PX = 8
+const ASIDE_MIN_PX = 320
+const ASIDE_MAX_PX = 640
+const MAIN_MIN_PX = 560
+const ASIDE_HORIZONTAL_MARGIN_PX = 24
 
 function isDesktopViewport(): boolean {
   return typeof window === 'undefined'
     ? true
     : window.innerWidth >= DESKTOP_BREAKPOINT
+}
+
+function computeDesktopPanelLayout(groupWidthPx: number) {
+  const groupPx = Math.max(
+    DESKTOP_BREAKPOINT,
+    groupWidthPx || DESKTOP_BREAKPOINT
+  )
+  const flexWidthPx = Math.max(1, groupPx - RESIZE_HANDLE_PX)
+  const minSlotPx = ASIDE_MIN_PX + ASIDE_HORIZONTAL_MARGIN_PX
+  const maxSlotPx = Math.max(
+    minSlotPx,
+    Math.min(ASIDE_MAX_PX + ASIDE_HORIZONTAL_MARGIN_PX, flexWidthPx - MAIN_MIN_PX)
+  )
+  const defaultSlotPx = Math.min(Math.max(minSlotPx, 424), maxSlotPx)
+  return {
+    minSizePct: (minSlotPx / flexWidthPx) * 100,
+    maxSizePct: (maxSlotPx / flexWidthPx) * 100,
+    mainMinPct: (MAIN_MIN_PX / flexWidthPx) * 100,
+    defaultSizePct: (defaultSlotPx / flexWidthPx) * 100,
+    keyboardResizeBy: (24 / flexWidthPx) * 100,
+  }
 }
 
 export interface WorkspacePageProps {
@@ -104,6 +144,11 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   const [togglingTraderIds, setTogglingTraderIds] = useState<Set<string>>(
     () => new Set()
   )
+  const groupContainerRef = useRef<HTMLDivElement>(null)
+  const stripWrapperRef = useRef<HTMLDivElement>(null)
+  const [groupWidthPx, setGroupWidthPx] = useState<number>(() =>
+    typeof window === 'undefined' ? DESKTOP_BREAKPOINT : window.innerWidth
+  )
   const [handoverState, setHandoverState] = useState<{
     traderId: string
     traderName: string
@@ -116,14 +161,29 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
   useEffect(() => {
     const onResize = () => {
       setIsNarrow(!isDesktopViewport())
+      const rect = groupContainerRef.current?.getBoundingClientRect()
+      setGroupWidthPx(rect && rect.width > 0 ? rect.width : window.innerWidth)
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
   useEffect(() => {
+    const el = groupContainerRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const rect = el.getBoundingClientRect()
+      if (rect.width > 0) setGroupWidthPx(rect.width)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [isNarrow])
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+        return
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setCopilotOpen((prev) => !prev)
@@ -355,13 +415,29 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     [navigate, orderedSummaryTraders]
   )
 
-  const handleAskNofxi = useCallback((payload: AskNofxiPayload) => {
-    if (payload.focus?.active_symbol) {
-      setActiveSymbol(payload.focus.active_symbol)
-    }
-    setPendingAsk(payload)
-    setCopilotOpen(true)
-  }, [])
+  const handleAskNofxi = useCallback(
+    (payload: AskNofxiPayload) => {
+      if (payload.focus?.active_symbol) {
+        setActiveSymbol(payload.focus.active_symbol)
+      }
+      if (payload.target) {
+        const matched = orderedSummaryTraders.find(
+          (tr) => tr.trader_id === payload.target!.traderId
+        )
+        const traderName =
+          payload.target.traderName || matched?.trader_name || undefined
+        const enrichedTarget: PositionDraftTarget = {
+          ...payload.target,
+          ...(traderName ? { traderName } : {}),
+        }
+        setPendingAsk({ ...payload, target: enrichedTarget })
+      } else {
+        setPendingAsk(payload)
+      }
+      setCopilotOpen(true)
+    },
+    [orderedSummaryTraders]
+  )
 
   const handleConsumePendingAsk = useCallback(() => {
     setPendingAsk(null)
@@ -639,153 +715,246 @@ export function WorkspacePage({ renderCopilot }: WorkspacePageProps) {
     onRefreshScopes: handleRefreshScopes,
   }
 
+  const panelLayout = computeDesktopPanelLayout(groupWidthPx)
+
+  const mainContent = (
+    <div className="@container min-w-0 px-3 py-4 md:px-5 md:py-5">
+      {stopFlow.pendingOps.length > 0 ? (
+        <div className="mb-4">
+          <PendingStopBanner
+            items={stopFlow.pendingOps}
+            language={language}
+            onCheckNow={stopFlow.checkPendingNow}
+            onDismiss={stopFlow.dismissPending}
+          />
+        </div>
+      ) : null}
+      {summaryError && !summary ? (
+        <div className="flex min-h-[60vh] items-center justify-center p-4">
+          <div className="nofx-workspace-card max-w-md p-6 text-center">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-nofx-danger/10 text-nofx-danger">
+              <TriangleAlert className="h-6 w-6" />
+            </div>
+            <h2 className="text-lg font-semibold text-nofx-text-main">
+              {t('traderDashboard.connectionFailed', language)}
+            </h2>
+            <p className="mt-1.5 text-xs text-nofx-text-muted">
+              {t('traderDashboard.connectionFailedDesc', language)}
+            </p>
+            <button
+              type="button"
+              onClick={() => void mutate('workspace-summary')}
+              className="mt-4 rounded-lg bg-[#295be8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#204bc4]"
+            >
+              {t('traderDashboard.retry', language)}
+            </button>
+          </div>
+        </div>
+      ) : !isSummaryLoaded ? (
+        <div className="space-y-4 animate-pulse">
+          <div className="h-24 rounded-2xl border border-[var(--line)] bg-white" />
+          <div className="grid grid-cols-2 gap-3 @[760px]:grid-cols-4">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="h-24 rounded-2xl border border-[var(--line)] bg-white"
+              />
+            ))}
+          </div>
+          <div className="h-96 rounded-2xl border border-[var(--line)] bg-white" />
+        </div>
+      ) : hasZeroTraders ? (
+        <WorkspaceEmptyState
+          language={language}
+          onCreateTrader={() => setShowCreateModal(true)}
+          onAskNofxi={() =>
+            handleAskNofxi({
+              prompt: t('workspace.askOnboardingPrompt', language),
+              focus: { view_mode: 'overview' },
+            })
+          }
+          onGoToConfig={() => navigate(ROUTES.traders)}
+        />
+      ) : viewMode === 'overview' ? (
+        <WorkspaceOverviewView
+          summary={summary}
+          language={language}
+          onSelectTrader={handleSelectTrader}
+          hours={summaryHours}
+          onHoursChange={handleSummaryHoursChange}
+          userId={user?.id}
+          recovery={recovery}
+          onResolveConflict={handleResolveRecoveryConflict}
+        />
+      ) : selectedTraderId ? (
+        <WorkspaceTraderView
+          traderId={selectedTraderId}
+          traderSummary={selectedTraderSummary}
+          status={status}
+          account={account}
+          accountFailed={accountPollOff}
+          positions={positions}
+          positionsFailed={positionsPollOff}
+          startContext={startContext}
+          decisions={decisions}
+          decisionsFailed={decisionsPollOff}
+          decisionsLimit={decisionsLimit}
+          onDecisionsLimitChange={setDecisionsLimit}
+          lastUpdate={lastUpdate}
+          exchanges={exchanges}
+          language={language}
+          isToggling={togglingTraderIds.has(selectedTraderId)}
+          onToggleTrader={handleToggleTrader}
+          onEditTrader={handleOpenEditTrader}
+          onActiveSymbolChange={setActiveSymbol}
+          onAskNofxi={handleAskNofxi}
+          onRefreshStartContext={() => mutateStartContext()}
+          onRequestAddProtection={(lifecycleId) => {
+            void handleRequestAddProtection(lifecycleId)
+          }}
+        />
+      ) : null}
+    </div>
+  )
+
+  const copilotContent = renderCopilot ? (
+    renderCopilot(copilotProps)
+  ) : (
+    <WorkspaceCopilotPanel
+      {...copilotProps}
+      variant={isNarrow ? 'sheet' : 'desktop'}
+      language={language}
+      models={models ?? []}
+      modelsState={modelsState}
+      onRetryModels={() => {
+        void mutate('models-workspace')
+      }}
+    />
+  )
+
+  const shellBody = (
+    <>
+      <div ref={stripWrapperRef} className="contents">
+        <WorkspaceOverviewStrip
+          traders={orderedSummaryTraders}
+          runningCount={summary?.running_count ?? 0}
+          viewMode={viewMode}
+          selectedTraderId={selectedTraderId}
+          copilotOpen={copilotOpen}
+          language={language}
+          onSelectOverview={handleSelectOverview}
+          onSelectTrader={handleSelectTrader}
+          onQuickCreateTrader={() => setShowCreateModal(true)}
+          onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
+        />
+      </div>
+
+      <div className="relative flex min-h-0 flex-1">
+        {isNarrow ? (
+          <>
+            {mainContent}
+            <Sheet open={copilotOpen} onOpenChange={setCopilotOpen}>
+              <SheetContent
+                side="right"
+                data-testid="workspace-copilot-panel"
+                aria-modal="true"
+                aria-describedby={undefined}
+                className="inset-y-2 right-2 flex h-[calc(100dvh-16px)] w-[min(400px,calc(100vw-16px))] max-w-none flex-col gap-0 rounded-2xl border border-border bg-card p-0 text-card-foreground shadow-lg sm:max-w-none [&>button.absolute]:hidden"
+                onOpenAutoFocus={(e) => {
+                  e.preventDefault()
+                  const content = e.currentTarget as HTMLElement | null
+                  if (!content) return
+                  const input =
+                    content.querySelector<HTMLTextAreaElement>('textarea')
+                  if (input && !input.disabled) input.focus()
+                  else content.focus()
+                }}
+                onCloseAutoFocus={(e) => {
+                  e.preventDefault()
+                  stripWrapperRef.current
+                    ?.querySelector<HTMLButtonElement>('button[aria-expanded]')
+                    ?.focus()
+                }}
+              >
+                {renderCopilot ? (
+                  <SheetTitle className="sr-only">
+                    {t('workspace.copilotTitle', language)}
+                  </SheetTitle>
+                ) : null}
+                {copilotContent}
+              </SheetContent>
+            </Sheet>
+          </>
+        ) : (
+          <div ref={groupContainerRef} className="w-full min-w-0 flex-1">
+            <ResizablePanelGroup
+              direction="horizontal"
+              className="h-auto w-full items-stretch"
+              style={{ height: 'auto', overflow: 'visible' }}
+              keyboardResizeBy={panelLayout.keyboardResizeBy}
+            >
+              <ResizablePanel
+                id="workspace-main"
+                order={0}
+                minSize={panelLayout.mainMinPct}
+                style={{ overflow: 'visible', minWidth: 0 }}
+              >
+                {mainContent}
+              </ResizablePanel>
+              {copilotOpen && (
+                <>
+                  <ResizableHandle
+                    id="workspace-copilot-handle"
+                    aria-label={t('copilotShell.resizeHandle', language)}
+                    className="w-2 bg-transparent hover:bg-border/70 focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  <ResizablePanel
+                    id="workspace-copilot-panel-slot"
+                    order={1}
+                    defaultSize={panelLayout.defaultSizePct}
+                    minSize={panelLayout.minSizePct}
+                    maxSize={panelLayout.maxSizePct}
+                    style={{ overflow: 'visible', minWidth: 0 }}
+                  >
+                    <div className="sticky top-[124px] flow-root">
+                      <aside
+                        data-testid="workspace-copilot-panel"
+                        aria-label={t('workspace.copilotTitle', language)}
+                        className="m-3 flex h-[calc(100dvh-148px)] flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow"
+                      >
+                        {copilotContent}
+                      </aside>
+                    </div>
+                  </ResizablePanel>
+                </>
+              )}
+            </ResizablePanelGroup>
+          </div>
+        )}
+      </div>
+    </>
+  )
+
   return (
     <div
       data-testid="workspace-root"
       className="flex min-h-[calc(100vh-72px)] w-full max-w-full flex-col overflow-x-clip bg-[var(--canvas)]"
     >
-      <WorkspaceOverviewStrip
-        traders={orderedSummaryTraders}
-        runningCount={summary?.running_count ?? 0}
-        viewMode={viewMode}
-        selectedTraderId={selectedTraderId}
-        copilotOpen={copilotOpen}
-        language={language}
-        onSelectOverview={handleSelectOverview}
-        onSelectTrader={handleSelectTrader}
-        onQuickCreateTrader={() => setShowCreateModal(true)}
-        onToggleCopilot={() => setCopilotOpen((prev) => !prev)}
-      />
-
-      <div className="relative flex min-h-0 flex-1">
-        <div className="@container min-w-0 flex-1 px-3 py-4 md:px-5 md:py-5">
-          {stopFlow.pendingOps.length > 0 ? (
-            <div className="mb-4">
-              <PendingStopBanner
-                items={stopFlow.pendingOps}
-                language={language}
-                onCheckNow={stopFlow.checkPendingNow}
-                onDismiss={stopFlow.dismissPending}
-              />
-            </div>
-          ) : null}
-          {summaryError && !summary ? (
-            <div className="flex min-h-[60vh] items-center justify-center p-4">
-              <div className="nofx-workspace-card max-w-md p-6 text-center">
-                <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-nofx-danger/10 text-nofx-danger">
-                  <TriangleAlert className="h-6 w-6" />
-                </div>
-                <h2 className="text-lg font-semibold text-nofx-text-main">
-                  {t('traderDashboard.connectionFailed', language)}
-                </h2>
-                <p className="mt-1.5 text-xs text-nofx-text-muted">
-                  {t('traderDashboard.connectionFailedDesc', language)}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void mutate('workspace-summary')}
-                  className="mt-4 rounded-lg bg-[#295be8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#204bc4]"
-                >
-                  {t('traderDashboard.retry', language)}
-                </button>
-              </div>
-            </div>
-          ) : !isSummaryLoaded ? (
-            <div className="space-y-4 animate-pulse">
-              <div className="h-24 rounded-2xl border border-[var(--line)] bg-white" />
-              <div className="grid grid-cols-2 gap-3 @[760px]:grid-cols-4">
-                {[0, 1, 2, 3].map((idx) => (
-                  <div
-                    key={idx}
-                    className="h-24 rounded-2xl border border-[var(--line)] bg-white"
-                  />
-                ))}
-              </div>
-              <div className="h-96 rounded-2xl border border-[var(--line)] bg-white" />
-            </div>
-          ) : hasZeroTraders ? (
-            <WorkspaceEmptyState
-              language={language}
-              onCreateTrader={() => setShowCreateModal(true)}
-              onAskNofxi={() =>
-                handleAskNofxi({
-                  prompt: t('workspace.askOnboardingPrompt', language),
-                  focus: { view_mode: 'overview' },
-                })
-              }
-              onGoToConfig={() => navigate(ROUTES.traders)}
-            />
-          ) : viewMode === 'overview' ? (
-            <WorkspaceOverviewView
-              summary={summary}
-              language={language}
-              onSelectTrader={handleSelectTrader}
-              hours={summaryHours}
-              onHoursChange={handleSummaryHoursChange}
-              userId={user?.id}
-              recovery={recovery}
-              onResolveConflict={handleResolveRecoveryConflict}
-            />
-          ) : selectedTraderId ? (
-            <WorkspaceTraderView
-              traderId={selectedTraderId}
-              traderSummary={selectedTraderSummary}
-              status={status}
-              account={account}
-              accountFailed={accountPollOff}
-              positions={positions}
-              positionsFailed={positionsPollOff}
-              startContext={startContext}
-              decisions={decisions}
-              decisionsFailed={decisionsPollOff}
-              decisionsLimit={decisionsLimit}
-              onDecisionsLimitChange={setDecisionsLimit}
-              lastUpdate={lastUpdate}
-              exchanges={exchanges}
-              language={language}
-              isToggling={togglingTraderIds.has(selectedTraderId)}
-              onToggleTrader={handleToggleTrader}
-              onEditTrader={handleOpenEditTrader}
-              onActiveSymbolChange={setActiveSymbol}
-              onAskNofxi={handleAskNofxi}
-              onRefreshStartContext={() => mutateStartContext()}
-              onRequestAddProtection={(lifecycleId) => {
-                void handleRequestAddProtection(lifecycleId)
-              }}
-            />
-          ) : null}
-        </div>
-
-        {copilotOpen && (
-          <>
-            <div
-              data-testid="workspace-copilot-backdrop"
-              onClick={() => setCopilotOpen(false)}
-              className="fixed inset-0 top-[72px] z-40 bg-[#192434]/30 min-[1100px]:hidden"
-              aria-hidden="true"
-            />
-            <aside
-              data-testid="workspace-copilot-panel"
-              aria-label={t('workspace.copilotTitle', language)}
-              className="fixed bottom-0 right-0 top-[72px] z-40 w-[min(400px,calc(100vw-24px))] border-l border-[var(--line)] bg-white shadow-xl min-[1100px]:sticky min-[1100px]:top-[124px] min-[1100px]:z-auto min-[1100px]:h-[calc(100vh-124px)] min-[1100px]:w-[380px] min-[1100px]:shrink-0 min-[1100px]:shadow-none xl:w-[400px]"
-            >
-              {renderCopilot ? (
-                renderCopilot(copilotProps)
-              ) : (
-                <WorkspaceCopilotPanel
-                  {...copilotProps}
-                  language={language}
-                  models={models ?? []}
-                  modelsState={modelsState}
-                  onRetryModels={() => {
-                    void mutate('models-workspace')
-                  }}
-                />
-              )}
-            </aside>
-          </>
-        )}
-      </div>
+      {renderCopilot ? (
+        shellBody
+      ) : (
+        <CopilotChatProvider
+          focusContext={focusContext}
+          pendingAsk={pendingAsk}
+          onConsumePendingAsk={handleConsumePendingAsk}
+          onRefreshScopes={handleRefreshScopes}
+          language={language}
+          models={models ?? []}
+          modelsState={modelsState}
+        >
+          {shellBody}
+        </CopilotChatProvider>
+      )}
 
       {showCreateModal && (
         <TraderConfigModal

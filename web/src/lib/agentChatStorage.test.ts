@@ -155,3 +155,98 @@ describe('agentChatStorage', () => {
     ])
   })
 })
+
+describe('per-user agent draft target storage helpers', () => {
+  const sampleTarget = {
+    traderId: 'tr-eth-account-a',
+    traderName: 'Alpha ETH',
+    symbol: 'ETHUSDT',
+    side: 'short' as const,
+    positionRef: {
+      position_side: 'short' as const,
+      lifecycle_id: 'lc-eth-short-1',
+      revision: 4,
+    },
+    quantity: 1.285,
+  }
+
+  it('performs zero Storage calls when userId is missing, empty or whitespace', async () => {
+    const { vi } = await import('vitest')
+    const storageMod = await import('./agentChatStorage')
+    expect(typeof storageMod.loadAgentDraftTarget).toBe('function')
+    expect(typeof storageMod.persistAgentDraftTarget).toBe('function')
+    expect(typeof storageMod.clearAgentDraftTarget).toBe('function')
+
+    const spyStorage = {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+    }
+    const storage = spyStorage as unknown as Storage
+
+    for (const uid of [undefined, '', '   ', null] as Array<
+      string | undefined | null
+    >) {
+      storageMod.persistAgentDraftTarget(
+        storage,
+        uid as string | undefined,
+        sampleTarget
+      )
+      storageMod.persistAgentDraftTarget(
+        storage,
+        uid as string | undefined,
+        null
+      )
+      expect(storageMod.loadAgentDraftTarget(storage, uid as string | undefined)).toBeNull()
+      storageMod.clearAgentDraftTarget(storage, uid as string | undefined)
+    }
+
+    expect(spyStorage.getItem).not.toHaveBeenCalled()
+    expect(spyStorage.setItem).not.toHaveBeenCalled()
+    expect(spyStorage.removeItem).not.toHaveBeenCalled()
+    expect(spyStorage.clear).not.toHaveBeenCalled()
+  })
+
+  it('isolates draft targets per user and tolerates corrupt or invalid JSON', async () => {
+    const storageMod = await import('./agentChatStorage')
+    expect(typeof storageMod.loadAgentDraftTarget).toBe('function')
+    const storage = createStorage()
+
+    storageMod.persistAgentDraftTarget(storage, 'u-a', sampleTarget)
+    expect(storageMod.loadAgentDraftTarget(storage, 'u-a')).toEqual(sampleTarget)
+    expect(storageMod.loadAgentDraftTarget(storage, 'u-b')).toBeNull()
+
+    storageMod.clearAgentDraftTarget(storage, 'u-a')
+    expect(storageMod.loadAgentDraftTarget(storage, 'u-a')).toBeNull()
+
+    storageMod.persistAgentDraftTarget(storage, 'u-a', sampleTarget)
+    storageMod.persistAgentDraftTarget(storage, 'u-a', null)
+    expect(storageMod.loadAgentDraftTarget(storage, 'u-a')).toBeNull()
+
+    const rawKey = 'nofxi-agent-draft-target:u-a'
+    storage.setItem(rawKey, '{broken json')
+    expect(storageMod.loadAgentDraftTarget(storage, 'u-a')).toBeNull()
+
+    storage.setItem(
+      rawKey,
+      JSON.stringify({ ...sampleTarget, side: 'up' })
+    )
+    expect(storageMod.loadAgentDraftTarget(storage, 'u-a')).toBeNull()
+
+    storage.setItem(
+      rawKey,
+      JSON.stringify({
+        ...sampleTarget,
+        positionRef: { ...sampleTarget.positionRef, revision: 0 },
+      })
+    )
+    expect(storageMod.loadAgentDraftTarget(storage, 'u-a')).toBeNull()
+
+    storage.setItem(
+      rawKey,
+      JSON.stringify({ ...sampleTarget, traderId: '' })
+    )
+    expect(storageMod.loadAgentDraftTarget(storage, 'u-a')).toBeNull()
+  })
+})

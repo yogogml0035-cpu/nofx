@@ -1,3 +1,5 @@
+import type { PositionDraftTarget } from '../types/workspace'
+
 export const LEGACY_AGENT_CHAT_STORAGE_KEY = 'nofxi-agent-chat'
 const SESSION_VERSION_STORAGE_PREFIX = 'nofxi-agent-session-version:'
 const CLEAR_EPOCH_STORAGE_PREFIX = 'nofxi-agent-clear-epoch:'
@@ -201,4 +203,101 @@ export function clearAgentMessages(storage: Storage, userId?: string): number {
   storage.removeItem(LEGACY_AGENT_CHAT_STORAGE_KEY)
   clearAgentDraft(storage, userId)
   return nextEpoch
+}
+
+const DRAFT_TARGET_STORAGE_PREFIX = 'nofxi-agent-draft-target:'
+
+export function draftTargetStorageKey(
+  userId?: string | null
+): string | undefined {
+  const uid = normalizeStorageUserId(userId)
+  return uid ? `${DRAFT_TARGET_STORAGE_PREFIX}${uid}` : undefined
+}
+
+function isValidDraftTarget(value: unknown): value is PositionDraftTarget {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  if (typeof record.traderId !== 'string' || !record.traderId.trim()) return false
+  if (typeof record.symbol !== 'string' || !record.symbol.trim()) return false
+  if (record.side !== 'long' && record.side !== 'short') return false
+  const ref = record.positionRef
+  if (typeof ref !== 'object' || ref === null) return false
+  const refRecord = ref as Record<string, unknown>
+  if (refRecord.position_side !== 'long' && refRecord.position_side !== 'short') {
+    return false
+  }
+  if (
+    typeof refRecord.lifecycle_id !== 'string' ||
+    !refRecord.lifecycle_id.trim()
+  ) {
+    return false
+  }
+  if (
+    typeof refRecord.revision !== 'number' ||
+    !Number.isInteger(refRecord.revision) ||
+    refRecord.revision <= 0
+  ) {
+    return false
+  }
+  if (
+    record.quantity !== undefined &&
+    typeof record.quantity !== 'string' &&
+    typeof record.quantity !== 'number'
+  ) {
+    return false
+  }
+  return true
+}
+
+export function loadAgentDraftTarget(
+  storage: Storage,
+  userId?: string | null
+): PositionDraftTarget | null {
+  const key = draftTargetStorageKey(userId)
+  if (!key) return null
+  try {
+    const raw = storage.getItem(key)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (!isValidDraftTarget(parsed)) return null
+    return {
+      traderId: parsed.traderId,
+      ...(typeof parsed.traderName === 'string' && parsed.traderName
+        ? { traderName: parsed.traderName }
+        : {}),
+      symbol: parsed.symbol,
+      side: parsed.side,
+      positionRef: {
+        position_side: parsed.positionRef.position_side,
+        lifecycle_id: parsed.positionRef.lifecycle_id,
+        revision: parsed.positionRef.revision,
+      },
+      ...(parsed.quantity !== undefined ? { quantity: parsed.quantity } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function persistAgentDraftTarget(
+  storage: Storage,
+  userId: string | undefined | null,
+  target: PositionDraftTarget | null
+): void {
+  const key = draftTargetStorageKey(userId)
+  if (!key) return
+  if (!target) {
+    storage.removeItem(key)
+    return
+  }
+  storage.setItem(key, JSON.stringify(target))
+}
+
+export function clearAgentDraftTarget(
+  storage: Storage,
+  userId?: string | null
+): void {
+  const key = draftTargetStorageKey(userId)
+  if (!key) return
+  storage.removeItem(key)
 }

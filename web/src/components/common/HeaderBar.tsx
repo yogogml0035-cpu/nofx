@@ -4,15 +4,12 @@ import {
   ChevronDown,
   Settings,
   LogOut,
-  ExternalLink,
   Menu,
   X,
 } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
-import { OFFICIAL_LINKS } from '../../constants/branding'
 import { getCurrentPageForPath, ROUTES, type Page } from '../../router/paths'
 import { BrandLogo } from './BrandLogo'
-import { CommunityLinks } from './CommunityLinks'
 
 interface HeaderBarProps {
   onLoginClick?: () => void
@@ -128,12 +125,8 @@ export default function HeaderBar({
               {tab.label}
             </button>
           ))}
-          <div className="nofx-nav-mobile-community lg:hidden">
-            <CommunityLinks />
-          </div>
         </div>
         <div className="nofx-navigation-actions">
-          <CommunityLinks />
           <div className="nofx-nav-language" aria-label="Language">
             {(['zh', 'en'] as const).map((code) => (
               <button
@@ -173,20 +166,6 @@ export default function HeaderBar({
                   >
                     <Settings size={16} /> {t('accountSettings', language)}
                   </button>
-                  {[
-                    { name: 'GitHub', href: OFFICIAL_LINKS.github },
-                    { name: 'Telegram', href: OFFICIAL_LINKS.telegram },
-                  ].map((link) => (
-                    <a
-                      key={link.name}
-                      href={link.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {link.name}
-                      <ExternalLink size={14} />
-                    </a>
-                  ))}
                   {onLogout && (
                     <button
                       className="nofx-sign-out"
