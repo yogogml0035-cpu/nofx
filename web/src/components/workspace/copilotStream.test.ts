@@ -524,3 +524,70 @@ describe('copilotStream ordered task reducer', () => {
     })
   })
 })
+
+describe('copilotStream call_id correlation preservation', () => {
+  it('preserves UUID and 64-hex call_id verbatim across stream replay, live snapshot and snapshot-only reload', () => {
+    const uuidA = '550e8400-e29b-41d4-a716-446655440000'
+    const uuidB = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+    const hexA = '0123456789abcdef'.repeat(4)
+    const hexB = 'fedcba9876543210'.repeat(4)
+    const ids = [uuidA, uuidB, hexA, hexB]
+    const snapTools = ids.map((id, i) => ({
+      seq: i + 1,
+      call_id: id,
+      kind: 'positions',
+      state: (i === 1 ? 'failed' : 'completed') as 'failed' | 'completed',
+    }))
+
+    let live = createTaskStreamState('task-1', 0)
+    ids.forEach((id, i) => {
+      live = applyTaskEvent(
+        live,
+        ev(i * 2 + 1, 'tool_granted', JSON.stringify({ call_id: id, kind: 'positions', state: 'running' }))
+      )
+      live = applyTaskEvent(
+        live,
+        ev(
+          i * 2 + 2,
+          'tool_result',
+          JSON.stringify({ call_id: id, kind: 'positions', state: i === 1 ? 'failed' : 'completed' })
+        )
+      )
+    })
+    live = applyTaskEvent(
+      live,
+      ev(20, 'tool_result', JSON.stringify({ call_id: uuidA, kind: 'positions', state: 'completed' }))
+    )
+    expect(live.toolOrder).toEqual(ids)
+
+    const frame = {
+      type: 'snapshot' as const,
+      task_id: 'task-1',
+      session_version: 0,
+      seq: 21,
+      state: 'completed' as const,
+      terminal_committed_at: '2026-12-31T00:00:00.000Z',
+      snapshot: {
+        task_id: 'task-1',
+        state: 'completed' as const,
+        text: '',
+        tools: snapTools,
+        proposals: [],
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        event_count: 21,
+        last_seq: 21,
+      },
+    }
+    const merged = applyTaskSnapshot(live, frame)
+    expect(merged.toolOrder).toEqual(ids)
+    expect(merged.toolsByCallId[uuidA].state).toBe('completed')
+    expect(merged.toolsByCallId[uuidB].state).toBe('failed')
+    expect(merged.toolsByCallId[hexA].call_id).toBe(hexA)
+    expect(merged.toolsByCallId[hexB].call_id).toBe(hexB)
+
+    const reloaded = applyTaskSnapshot(createTaskStreamState('task-1', 0), frame)
+    expect(reloaded.toolOrder).toEqual(ids)
+    expect(Object.keys(reloaded.toolsByCallId).sort()).toEqual([...ids].sort())
+  })
+})

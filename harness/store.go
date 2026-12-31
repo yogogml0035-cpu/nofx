@@ -389,7 +389,7 @@ func (s *Store) appendEventTx(ctx context.Context, tx *sql.Tx, event Event) (Eve
 	if len(event.Payload) == 0 {
 		event.Payload = json.RawMessage(`{}`)
 	}
-	if scan := ScanCredentials(string(event.Payload)); scan.Detected {
+	if scan := scanCorrelationEnvelopeJSON(string(event.Payload)); scan.Detected {
 		event.Payload = credentialMarker(scan)
 	}
 	if event.CreatedAt.IsZero() {
@@ -754,7 +754,7 @@ func (s *Store) UpdateStep(ctx context.Context, step Step) error {
 		if err != nil {
 			return err
 		}
-		if scan := ScanCredentials(string(data)); scan.Detected {
+		if scan := scanLLMResponse(step.Result); scan.Detected {
 			resultJSON = string(credentialMarker(scan))
 			step.Result = nil
 			step.State = StepFailed
@@ -1043,7 +1043,8 @@ func (s *Store) UpdateToolCall(ctx context.Context, call ToolCall) error {
 		if err != nil {
 			return err
 		}
-		if scan := ScanCredentials(string(data)); scan.Detected {
+		// Same content policy as ExecuteTool's scanToolResult: scan Payload/Error, not correlation CallID.
+		if scan := scanToolResult(*call.Result); scan.Detected {
 			resultJSON = string(credentialMarker(scan))
 			call.Result = nil
 			call.State = ToolCallUnknown

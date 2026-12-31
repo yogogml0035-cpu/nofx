@@ -243,6 +243,26 @@ describe('T08 ToolTraceBar v2 kind grouping, failure badges and language switch'
     expect(trace.textContent?.toLowerCase()).toContain('fail')
     expect(trace).not.toHaveTextContent('weird_unregistered_tool_xyz')
   })
+
+  it('keeps distinct UUID and 64-hex call_id items and dedups exact call_id replay without rendering call_id text', () => {
+    const uuidA = '550e8400-e29b-41d4-a716-446655440000'
+    const uuidB = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+    const hexA = '0123456789abcdef'.repeat(4)
+    const hexB = 'fedcba9876543210'.repeat(4)
+    const tools = [
+      { call_id: uuidA, kind: 'positions', state: 'completed' },
+      { call_id: uuidB, kind: 'positions', state: 'completed' },
+      { call_id: hexA, kind: 'positions', state: 'completed' },
+      { call_id: hexB, kind: 'positions', state: 'completed' },
+      { call_id: uuidA, kind: 'positions', state: 'completed' },
+    ] as never
+    render(<ToolTraceBar toolCalls={tools} language="zh" />)
+    const trace = screen.getByTestId('copilot-tool-trace')
+    fireEvent.click(trace.querySelector('button')!)
+    expect(trace).toHaveTextContent('×4')
+    expect(trace).not.toHaveTextContent(uuidA)
+    expect(trace).not.toHaveTextContent(hexA)
+  })
 })
 
 describe('T08 useCopilotChat language switch isolation and structured error recovery', () => {

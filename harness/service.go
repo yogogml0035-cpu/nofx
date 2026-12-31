@@ -858,7 +858,18 @@ func scanLLMResponse(resp *mcp.LLMResponse) CredentialScan {
 	if resp == nil {
 		return CredentialScan{}
 	}
-	data, err := json.Marshal(resp)
+	clone := *resp
+	ids := make([]string, len(resp.ToolCalls))
+	if len(resp.ToolCalls) > 0 {
+		// Tool-call IDs are opaque correlation keys, not model prose: bare 64-hex provider
+		// IDs are allowed while sk-/labelled credentials in IDs are still rejected below.
+		clone.ToolCalls = append([]mcp.ToolCall(nil), resp.ToolCalls...)
+		for i, tc := range resp.ToolCalls {
+			ids[i] = tc.ID
+			clone.ToolCalls[i].ID = ""
+		}
+	}
+	data, err := json.Marshal(clone)
 	if err != nil {
 		return CredentialScan{}
 	}
@@ -892,6 +903,17 @@ func scanLLMResponse(resp *mcp.LLMResponse) CredentialScan {
 		}
 	}
 	walk(decoded)
+	for _, id := range ids {
+		if s := scanPlainCredentials(id, false); s.Detected {
+			scan.Detected = true
+			for _, kind := range s.Kinds {
+				if !seen[kind] {
+					seen[kind] = true
+					scan.Kinds = append(scan.Kinds, kind)
+				}
+			}
+		}
+	}
 	return scan
 }
 
