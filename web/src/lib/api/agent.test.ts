@@ -1356,3 +1356,80 @@ describe('agent proposal runtime failure error payloads', () => {
     expect(isPositionRefStaleError(err)).toBe(false)
   })
 })
+
+describe('T10 R2 parseActionProposal account_contexts pass-through', () => {
+  function baseRaw(overrides: Record<string, unknown> = {}) {
+    return {
+      proposal_id: 'prop-ac-1',
+      action_kind: 'trader.start',
+      target_name: '同名交易员',
+      diff: [],
+      affected_traders: [],
+      warnings: [],
+      options: [{ key: 'confirm', style: 'primary' }],
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      status: 'pending',
+      params: {},
+      ...overrides,
+    }
+  }
+
+  it('passes through valid account_label and boolean testnet and preserves code and result.operation_id', () => {
+    const p = parseActionProposal(
+      baseRaw({
+        status: 'failed',
+        code: 'ACCOUNT_BUSY',
+        params: { occupant_name: '长线' },
+        result: { stage: 'not_sent', operation_id: 'op-1' },
+        account_contexts: {
+          'tr-1': { account_label: '  Gate（账户甲）  ', testnet: true },
+          'tr-2': { account_label: 'Gate Sub B', testnet: false },
+          'tr-3': { testnet: true },
+        },
+      })
+    )
+    expect(p).not.toBeNull()
+    expect(p?.code).toBe('ACCOUNT_BUSY')
+    expect(p?.result?.operation_id).toBe('op-1')
+    expect(p?.result?.stage).toBe('not_sent')
+    expect(p?.account_contexts).toEqual({
+      'tr-1': { account_label: 'Gate（账户甲）', testnet: true },
+      'tr-2': { account_label: 'Gate Sub B', testnet: false },
+      'tr-3': { testnet: true },
+    })
+  })
+
+  it('caps account_label at 120 runes and skips non-object or empty entries', () => {
+    const p = parseActionProposal(
+      baseRaw({
+        account_contexts: {
+          'tr-long': { account_label: '名'.repeat(150), testnet: 'yes' },
+          bad1: 'not-an-object',
+          bad2: null,
+          bad3: 42,
+          bad4: [],
+          empty1: {},
+          empty2: { account_label: '   ', testnet: 'invalid' },
+        },
+      })
+    )
+    expect(p?.account_contexts).toEqual({
+      'tr-long': { account_label: '名'.repeat(120) },
+    })
+  })
+
+  it('omits account_contexts when missing, non-object, or all entries invalid', () => {
+    expect(parseActionProposal(baseRaw())?.account_contexts).toBeUndefined()
+    expect(
+      parseActionProposal(baseRaw({ account_contexts: 'bad' }))?.account_contexts
+    ).toBeUndefined()
+    expect(
+      parseActionProposal(baseRaw({ account_contexts: [] }))?.account_contexts
+    ).toBeUndefined()
+    expect(
+      parseActionProposal(
+        baseRaw({ account_contexts: { a: null, b: {}, c: 'x' } })
+      )?.account_contexts
+    ).toBeUndefined()
+  })
+})

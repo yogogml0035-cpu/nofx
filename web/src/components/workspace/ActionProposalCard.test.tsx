@@ -170,7 +170,13 @@ describe('ActionProposalCard', () => {
     expect(card).toHaveTextContent('Failed')
     expect(card).not.toHaveTextContent('Pending confirmation')
     expect(card).toHaveTextContent('Starting the trader failed')
-    expect(within(card).queryAllByRole('button')).toHaveLength(0)
+    expect(
+      within(card).queryByRole('button', { name: /Confirm|Cancel/ })
+    ).toBeNull()
+    expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+    for (const b of within(card).queryAllByRole('button')) {
+      expect(b).toHaveTextContent('Details')
+    }
 
     rerender(
       <ActionProposalCard
@@ -1916,5 +1922,530 @@ describe('T10 AC-03 countdown, controlled details, and C9 outcome views', () => 
     expect(card.textContent).toContain('Only one trader')
     expect(card.textContent).not.toContain('occupant_name')
     expect(card.textContent).not.toContain('ACCOUNT_BUSY')
+  })
+})
+
+describe('T10 R2 AC-02 trade size guard and same-name account disambiguation', () => {
+  function renderCardWithEl(props: Partial<ActionProposalCardProps> = {}) {
+    const r = renderCard(props)
+    const card = r.container.querySelector(
+      '[data-testid^="action-proposal-card-"]'
+    ) as HTMLElement
+    return { ...r, card }
+  }
+
+  function tradeDiff(extra: Array<{ field: string; before: string; after: string; unit?: string }>) {
+    return [
+      { field: 'account', before: '', after: '账户甲 · gate · live' },
+      { field: 'symbol', before: '', after: 'BTCUSDT' },
+      ...extra,
+    ]
+  }
+
+  it('blocks open trade confirm when quantity and notional are both missing or non-positive despite positive leverage/equity', () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined)
+    const { card } = renderCardWithEl({
+      proposal: makeProposal({
+        action_kind: 'trade.execute',
+        target_name: 'BTCUSDT',
+        diff: tradeDiff([
+          { field: 'action', before: '', after: 'open_long' },
+          { field: 'notional', before: '', after: '0.00', unit: 'USDT' },
+          { field: 'leverage', before: '', after: '5', unit: 'x' },
+          { field: 'equity', before: '', after: '8000.00', unit: 'USDT' },
+          { field: 'stop_loss', before: '', after: '28000' },
+        ]),
+      }),
+      onResolve,
+    })
+    expect(within(card).queryByRole('button', { name: '确认执行' })).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Confirm' })).toBeNull()
+    expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+    expect(onResolve).not.toHaveBeenCalled()
+  })
+
+  it('blocks open trade confirm when quantity is 0 and notional is 0', () => {
+    const { card } = renderCardWithEl({
+      proposal: makeProposal({
+        action_kind: 'trade.execute',
+        target_name: 'BTCUSDT',
+        diff: tradeDiff([
+          { field: 'action', before: '', after: 'open_short' },
+          { field: 'quantity', before: '', after: '0' },
+          { field: 'notional', before: '', after: '0.00', unit: 'USDT' },
+          { field: 'leverage', before: '', after: '5', unit: 'x' },
+        ]),
+      }),
+      language: 'zh',
+    })
+    expect(within(card).queryByRole('button', { name: '确认执行' })).toBeNull()
+  })
+
+  it('allows real-shaped open trade with positive quantity and notional, or positive notional alone', async () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined)
+    const realOpen = renderCardWithEl({
+      proposal: makeProposal({
+        proposal_id: 'prop-open-real-q',
+        action_kind: 'trade.execute',
+        target_name: 'BTCUSDT',
+        diff: tradeDiff([
+          { field: 'action', before: '', after: 'open_long' },
+          { field: 'notional', before: '', after: '6000.00', unit: 'USDT' },
+          { field: 'quantity', before: '', after: '0.2' },
+          { field: 'leverage', before: '', after: '5', unit: 'x' },
+          { field: 'equity', before: '', after: '8000.00', unit: 'USDT' },
+        ]),
+      }),
+      language: 'zh',
+      onResolve,
+    })
+    const confirmBtn = within(realOpen.card).getByRole('button', {
+      name: '确认执行',
+    })
+    fireEvent.click(confirmBtn)
+    await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1))
+
+    const notionalOnly = renderCardWithEl({
+      proposal: makeProposal({
+        proposal_id: 'prop-open-notional-only',
+        action_kind: 'trade.execute',
+        target_name: 'BTCUSDT',
+        diff: tradeDiff([
+          { field: 'action', before: '', after: 'open_long' },
+          { field: 'notional', before: '', after: '250.00', unit: 'USDT' },
+          { field: 'leverage', before: '', after: '5', unit: 'x' },
+        ]),
+      }),
+      language: 'zh',
+    })
+    expect(
+      within(notionalOnly.card).getByRole('button', { name: '确认执行' })
+    ).toHaveProperty('disabled', false)
+  })
+
+  it('does not apply open-size guard to close trades with position_quantity', () => {
+    const { card } = renderCardWithEl({
+      proposal: makeProposal({
+        action_kind: 'trade.execute',
+        target_name: 'ETHUSDT',
+        diff: [
+          { field: 'action', before: '', after: 'close_long' },
+          { field: 'position_quantity', before: '', after: '1.285' },
+          { field: 'notional', before: '', after: '0.00', unit: 'USDT' },
+        ],
+      }),
+      language: 'zh',
+    })
+    expect(
+      within(card).getByRole('button', { name: '确认执行' })
+    ).toHaveProperty('disabled', false)
+  })
+
+  // Fixture fields below mirror real Go manualTradeCard / proposeTraderStart / proposeStrategyUpdate
+  // and ProjectProposalWire account_contexts (DisplayName = "Name（AccountName）").
+  function wireStartCard(
+    proposalId: string,
+    traderId: string,
+    accountLabel: string,
+    testnet?: boolean
+  ) {
+    return {
+      proposal_id: proposalId,
+      action_kind: 'trader.start',
+      target_name: '同名交易员',
+      diff: [
+        { field: 'is_running', before: 'stopped', after: 'running' },
+        { field: 'strategy_version', before: '', after: '1' },
+      ],
+      affected_traders: [
+        {
+          trader_id: traderId,
+          trader_name: '同名交易员',
+          is_running: false,
+          desired_state: 'stopped',
+          runtime_status: 'stopped',
+        },
+      ],
+      warnings: [],
+      options: [
+        { key: 'confirm', style: 'primary' },
+        { key: 'cancel', style: 'secondary' },
+      ],
+      expires_at: new Date(Date.now() + 290_000).toISOString(),
+      created_at: new Date(Date.now() - 5_000).toISOString(),
+      status: 'pending',
+      channel: 'web',
+      session_generation: 0,
+      object_type: 'trader',
+      object_id: traderId,
+      object_version: 2,
+      risk: 'high',
+      params: {},
+      account_contexts: {
+        [traderId]: {
+          account_label: accountLabel,
+          ...(testnet !== undefined ? { testnet } : {}),
+        },
+      },
+    }
+  }
+
+  it('renders distinct account context on same-name start cards even when showAffected is false and leaks no IDs', async () => {
+    const { parseActionProposal } = await import('../../lib/api/agent')
+    const p1 = parseActionProposal(
+      wireStartCard('prop-t10r2-s1', 'tr-dup-alpha-1', 'Gate Sub A（账户甲）')
+    )! as MessageActionProposal
+    const p2 = parseActionProposal(
+      wireStartCard('prop-t10r2-s2', 'tr-dup-beta-2', 'Gate Sub B（账户乙）')
+    )! as MessageActionProposal
+
+    const a = render(
+      <ActionProposalCard
+        proposal={p1}
+        focusContext={{ view_mode: 'trader', trader_id: 'tr-dup-alpha-1' }}
+        language="zh"
+        onResolve={vi.fn().mockResolvedValue(undefined)}
+      />
+    )
+    const b = render(
+      <ActionProposalCard
+        proposal={p2}
+        focusContext={{ view_mode: 'trader', trader_id: 'tr-dup-beta-2' }}
+        language="zh"
+        onResolve={vi.fn().mockResolvedValue(undefined)}
+      />
+    )
+    const ca = a.getByTestId('action-proposal-card-prop-t10r2-s1')
+    const cb = b.getByTestId('action-proposal-card-prop-t10r2-s2')
+    expect(within(ca).queryByTestId('proposal-affected-traders')).toBeNull()
+    expect(within(cb).queryByTestId('proposal-affected-traders')).toBeNull()
+    expect(ca.textContent).toContain('Gate Sub A（账户甲）')
+    expect(cb.textContent).toContain('Gate Sub B（账户乙）')
+    expect(ca.textContent).toContain('账户')
+    expect(ca.textContent).not.toContain('账户乙')
+    expect(cb.textContent).not.toContain('账户甲')
+    expect(ca.textContent).not.toContain('tr-dup-alpha-1')
+    expect(cb.textContent).not.toContain('tr-dup-beta-2')
+    expect((ca.textContent || '').split('同名交易员').length - 1).toBe(1)
+    expect(ca.textContent).not.toBe(cb.textContent)
+  })
+
+  it('localizes testnet badge in account context and renders nothing extra without account_contexts', () => {
+    const p = {
+      ...makeProposal({
+        action_kind: 'trader.start',
+        target_name: 'Alpha',
+        affected_traders: [
+          { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: false },
+        ],
+      }),
+      account_contexts: {
+        'tr-alpha': { account_label: 'Gate（模拟甲）', testnet: true },
+      },
+    } as MessageActionProposal
+    const view = render(
+      <ActionProposalCard
+        proposal={p}
+        focusContext={{ view_mode: 'trader', trader_id: 'tr-alpha' }}
+        language="zh"
+        onResolve={vi.fn()}
+      />
+    )
+    const card = view.getByTestId('action-proposal-card-prop-a1')
+    expect(card.textContent).toContain('Gate（模拟甲）')
+    expect(card.textContent).toContain('测试网')
+    view.rerender(
+      <ActionProposalCard
+        proposal={p}
+        focusContext={{ view_mode: 'trader', trader_id: 'tr-alpha' }}
+        language="en"
+        onResolve={vi.fn()}
+      />
+    )
+    expect(card.textContent).toContain('Testnet')
+    expect(card.textContent).toContain('Account')
+    expect(card.textContent).not.toContain('测试网')
+    view.unmount()
+
+    const legacy = renderCardWithEl({
+      proposal: makeProposal({
+        action_kind: 'trader.start',
+        target_name: 'Alpha',
+        affected_traders: [
+          { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: false },
+        ],
+      }),
+    })
+    expect(
+      within(legacy.card).queryByTestId('proposal-account-context')
+    ).toBeNull()
+  })
+
+  function sharedForkCard(withAccountContexts: boolean, identicalAccountLabel = false) {
+    const ac: Record<string, { account_label: string }> = identicalAccountLabel
+      ? {
+          'tr-dup-alpha-1': { account_label: '同名账户（同名）' },
+          'tr-dup-beta-2': { account_label: '同名账户（同名）' },
+        }
+      : {
+          'tr-dup-alpha-1': { account_label: 'Gate Sub A（账户甲）' },
+          'tr-dup-beta-2': { account_label: 'Gate Sub B（账户乙）' },
+        }
+    return makeProposal({
+      proposal_id: 'prop-shared-fork-r2',
+      action_kind: 'strategy.update',
+      target_name: '同名共用策略',
+      diff: [
+        { field: 'ai_config.risk_control.btc_eth_max_leverage', before: '5', after: '7' },
+      ],
+      affected_traders: [
+        {
+          trader_id: 'tr-dup-alpha-1',
+          trader_name: '同名交易员',
+          is_running: false,
+          desired_state: 'stopped',
+          runtime_status: 'stopped',
+        },
+        {
+          trader_id: 'tr-dup-beta-2',
+          trader_name: '同名交易员',
+          is_running: false,
+          runtime_status: 'stopped',
+        },
+      ],
+      warnings: [],
+      options: [
+        { key: 'apply_shared', style: 'danger' },
+        { key: 'fork_for_trader', style: 'primary' },
+        { key: 'cancel', style: 'secondary' },
+      ],
+      risk: 'medium',
+      ...(withAccountContexts ? { account_contexts: ac } : {}),
+    })
+  }
+
+  it('fork dropdown options and selected trigger/button distinguish same-name traders by account and enable explicit fork', async () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined)
+    const p = sharedForkCard(true)
+    const { card } = renderCardWithEl({
+      proposal: p,
+      focusContext: { view_mode: 'overview' },
+      language: 'zh',
+      onResolve,
+    })
+    expect(card.textContent).not.toContain('tr-dup-alpha-1')
+    expect(card.textContent).not.toContain('tr-dup-beta-2')
+    const trigger = within(card).getByTestId('proposal-fork-target-prop-shared-fork-r2')
+    expect(trigger.textContent).toContain('请选择交易员')
+    const forkBtn = within(card).getByRole('button', { name: /复制独立策略/ })
+    expect(forkBtn).toHaveProperty('disabled', true)
+    fireEvent.click(forkBtn)
+    expect(onResolve).not.toHaveBeenCalled()
+
+    fireEvent.click(trigger)
+    const options = await screen.findAllByRole('option')
+    expect(options).toHaveLength(2)
+    const labels = options.map((o) => o.textContent || '')
+    expect(new Set(labels).size).toBe(2)
+    expect(labels[0]).toContain('Gate Sub A（账户甲）')
+    expect(labels[1]).toContain('Gate Sub B（账户乙）')
+    for (const l of labels) {
+      expect(l).not.toContain('tr-dup-alpha-1')
+      expect(l).not.toContain('tr-dup-beta-2')
+    }
+    fireEvent.click(options[1])
+    expect(trigger.textContent).toContain('Gate Sub B（账户乙）')
+    expect(trigger.textContent).not.toContain('Gate Sub A（账户甲）')
+    expect(forkBtn).toHaveProperty('disabled', false)
+    expect(forkBtn.textContent).toContain('账户乙')
+    fireEvent.click(forkBtn)
+    await waitFor(() =>
+      expect(onResolve).toHaveBeenCalledWith(
+        expect.objectContaining({ proposal_id: 'prop-shared-fork-r2' }),
+        expect.objectContaining({ key: 'fork_for_trader' }),
+        'tr-dup-beta-2'
+      )
+    )
+  })
+
+  it('keeps fork disabled after selection and shows sameNameHint when labels still collide, never calling onResolve', () => {
+    for (const mode of ['absent', 'colliding-account'] as const) {
+      const onResolve = vi.fn().mockResolvedValue(undefined)
+      const p = mode === 'absent' ? sharedForkCard(false) : sharedForkCard(true, true)
+      const { card, unmount } = renderCardWithEl({
+        proposal: p,
+        focusContext: { view_mode: 'overview' },
+        language: 'zh',
+        onResolve,
+      })
+      const trigger = within(card).getByTestId('proposal-fork-target-prop-shared-fork-r2')
+      expect(trigger.textContent).toContain('请选择交易员')
+      const forkBtn = within(card).getByRole('button', { name: /复制独立策略/ })
+      expect(forkBtn).toHaveProperty('disabled', true)
+      expect(card.textContent).toContain('同名')
+
+      fireEvent.click(trigger)
+      const options = screen.getAllByRole('option')
+      expect(options).toHaveLength(2)
+      fireEvent.click(options[1])
+      expect(forkBtn).toHaveProperty('disabled', true)
+      expect(card.textContent).toContain('同名')
+      fireEvent.click(forkBtn)
+      expect(onResolve).not.toHaveBeenCalled()
+      expect(card.textContent).not.toContain('tr-dup-alpha-1')
+      expect(card.textContent).not.toContain('tr-dup-beta-2')
+      unmount()
+    }
+  })
+})
+
+describe('T10 R2 AC-03 wire code and result.operation_id 详情 guard', () => {
+  function renderCardWithEl(props: Partial<ActionProposalCardProps> = {}) {
+    const r = renderCard(props)
+    const card = r.container.querySelector(
+      '[data-testid^="action-proposal-card-"]'
+    ) as HTMLElement
+    return { ...r, card }
+  }
+
+  function parseFailed(overrides: Record<string, unknown>) {
+    return import('../../lib/api/agent').then(({ parseActionProposal }) =>
+      parseActionProposal({
+        proposal_id: 'prop-wire-details-r2',
+        action_kind: 'trader.start',
+        target_name: '短线',
+        diff: [{ field: 'is_running', before: 'stopped', after: 'running' }],
+        affected_traders: [],
+        warnings: [],
+        options: [{ key: 'confirm' }, { key: 'cancel' }],
+        expires_at: new Date(Date.now() + 290_000).toISOString(),
+        created_at: new Date(Date.now() - 10_000).toISOString(),
+        status: 'failed',
+        channel: 'web',
+        session_generation: 0,
+        object_type: 'trader',
+        object_id: 'tr-secret-999',
+        object_version: 1,
+        risk: 'high',
+        params: {},
+        ...overrides,
+      })! as MessageActionProposal
+    )
+  }
+
+  it('shows 详情 from wire code + result.operation_id, expands safely with 0 fetch, localizes with 0 fetch', async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const p = await parseFailed({
+      code: 'ACCOUNT_BUSY',
+      params: { occupant_name: '长线' },
+      result: { stage: 'failed', operation_id: 'op-1' },
+    })
+    expect(p.code).toBe('ACCOUNT_BUSY')
+    expect(p.errorCode).toBeUndefined()
+    const { card, rerender } = renderCardWithEl({ proposal: p, language: 'zh' })
+    expect(card.textContent).toContain('长线')
+    const toggle = within(card).queryByRole('button', { name: '详情' })
+    expect(toggle).not.toBeNull()
+    fireEvent.click(toggle!)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const dl = card.querySelector('dl')
+    expect(dl?.textContent).toContain('ACCOUNT_BUSY')
+    expect(dl?.textContent).toContain('op-1')
+    expect(dl?.textContent).not.toContain('occupant_name')
+    expect(dl?.textContent).not.toContain('tr-secret-999')
+    expect(dl?.textContent).not.toContain('prop-wire-details-r2')
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    rerender(
+      <ActionProposalCard
+        proposal={p}
+        focusContext={focusAlpha}
+        language="en"
+        onResolve={vi.fn()}
+      />
+    )
+    expect(within(card).getByRole('button', { name: 'Details' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+    expect(card.textContent).toContain('Error code')
+    expect(card.textContent).toContain('ACCOUNT_BUSY')
+    expect(card.textContent).toContain('op-1')
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows 详情 when only wire result.operation_id is present and shows only operation row', async () => {
+    const p = await parseFailed({
+      code: undefined,
+      result: { stage: 'failed', operation_id: 'op_only_wire_9' },
+    })
+    const { card } = renderCardWithEl({ proposal: p, language: 'en' })
+    const toggle = within(card).queryByRole('button', { name: 'Details' })
+    expect(toggle).not.toBeNull()
+    fireEvent.click(toggle!)
+    const dl = card.querySelector('dl')
+    expect(dl?.textContent).toContain('op_only_wire_9')
+    expect(dl?.textContent).not.toContain('Error code')
+  })
+
+  it('hides 详情 for unsafe wire code/operation_id and for normal confirmed success with operation_id', async () => {
+    for (const badCode of ['raw sql error', 'lower_case', 'A'.repeat(65)]) {
+      const p = await parseFailed({
+        code: badCode,
+        result: { stage: 'failed', operation_id: '../etc/passwd' },
+      })
+      const { card, unmount } = renderCardWithEl({ proposal: p, language: 'zh' })
+      expect(
+        within(card).queryByRole('button', { name: /详情|Details/ })
+      ).toBeNull()
+      unmount()
+    }
+    const ok = await parseFailed({
+      status: 'confirmed',
+      code: undefined,
+      result: { stage: 'saved', operation_id: 'op-ok-1' },
+    })
+    const { card } = renderCardWithEl({ proposal: ok, language: 'zh' })
+    expect(
+      within(card).queryByRole('button', { name: /详情|Details/ })
+    ).toBeNull()
+    expect(card.textContent).not.toContain('op-ok-1')
+  })
+
+  it('renders failed+not_sent and failed+prepared cards without confirm/cancel/countdown or green check in zh and en', () => {
+    for (const st of ['not_sent', 'prepared']) {
+      for (const lang of ['zh', 'en'] as const) {
+        const { card, unmount } = renderCardWithEl({
+          proposal: makeProposal({
+            action_kind: 'trade.execute',
+            target_name: 'ETHUSDT',
+            status: 'failed',
+            stage: st,
+            code: 'PROPOSAL_EXECUTION_FAILED',
+            params: {},
+            result: { stage: st, operation_id: 'op-ns-real' },
+            resultPayload: { stage: st, operation_id: 'op-ns-real' },
+          }),
+          language: lang,
+        })
+        if (lang === 'zh') {
+          expect(card.textContent).toMatch(/未发出|未送达|未发送/)
+        } else {
+          expect((card.textContent || '').toLowerCase()).toContain('not sent')
+        }
+        expect(card.textContent).not.toContain('已成交')
+        expect(card.textContent).not.toContain('已提交委托')
+        expect(
+          within(card).queryByRole('button', { name: /确认|Confirm/ })
+        ).toBeNull()
+        expect(
+          within(card).queryByRole('button', { name: /取消|Cancel/ })
+        ).toBeNull()
+        expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+        expect(card.querySelector('svg.lucide-check-circle-2')).toBeNull()
+        unmount()
+      }
+    }
   })
 })

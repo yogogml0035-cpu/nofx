@@ -1532,6 +1532,20 @@ export function buildCardOutcomeView(
       isProtectionOrVerifyPending: false,
     }
   }
+  if (st === 'not_sent' || (st === 'prepared' && proposal.status !== 'executing')) {
+    const facts: CardOutcomeFact[] = []
+    const sf = symbolFact(payload, language)
+    if (sf) facts.push(sf)
+    return {
+      tone: 'warning',
+      role: 'status',
+      title: t('copilotUi.card.outcome.notSentTitle', language),
+      body: t('copilotUi.card.outcome.notSentBody', language),
+      facts,
+      includesInFlight: false,
+      isProtectionOrVerifyPending: false,
+    }
+  }
   if (proposal.status === 'failed') {
     return {
       tone: 'error',
@@ -1656,20 +1670,6 @@ export function buildCardOutcomeView(
       facts,
       includesInFlight: false,
       isProtectionOrVerifyPending: true,
-    }
-  }
-  if (st === 'not_sent' || (st === 'prepared' && proposal.status !== 'executing')) {
-    const facts: CardOutcomeFact[] = []
-    const sf = symbolFact(payload, language)
-    if (sf) facts.push(sf)
-    return {
-      tone: 'warning',
-      role: 'status',
-      title: t('copilotUi.card.outcome.notSentTitle', language),
-      body: t('copilotUi.card.outcome.notSentBody', language),
-      facts,
-      includesInFlight: false,
-      isProtectionOrVerifyPending: false,
     }
   }
   if (proposal.status === 'executing' || st === 'dispatching') {

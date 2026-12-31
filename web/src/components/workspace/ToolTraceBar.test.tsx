@@ -529,3 +529,83 @@ describe('ToolTraceBar groupToolTrace and AC-01 tool trace', () => {
     }
   })
 })
+
+describe('T10 R2 legacy steps budget placeholder truth (S3)', () => {
+  it('excludes budget placeholder steps from legacy rows and summary counts while keeping real tools', () => {
+    const steps: AgentStep[] = [
+      { id: 's1', label: 'get_positions', status: 'completed' },
+      { id: 's2', label: 'get_balance', status: 'completed' },
+      {
+        id: 's3',
+        label: 'budget_exhausted skipped placeholder',
+        status: 'pending',
+      },
+    ]
+    render(
+      <ToolTraceBar
+        toolCalls={[]}
+        steps={steps}
+        streaming={false}
+        language="zh"
+      />
+    )
+    const trigger = screen.getByRole('button')
+    fireEvent.click(trigger)
+    const trace = screen.getByTestId('copilot-tool-trace')
+    expect(screen.getAllByTestId('copilot-tool-row')).toHaveLength(2)
+    expect(trace.textContent).toContain(formatToolKindLabel('positions', 'zh'))
+    expect(trace.textContent).toContain(formatToolKindLabel('balance', 'zh'))
+    expect(trace.textContent).not.toContain('budget_exhausted')
+    expect(trace.textContent).not.toContain('placeholder')
+    expect(trace.textContent).not.toContain('未知')
+    expect(trigger.textContent).toContain('2')
+    expect(trigger.textContent).not.toContain('3')
+  })
+
+  it('renders no tool trace bar when legacy steps contain only budget placeholders', () => {
+    const steps = [
+      { id: 'b1', label: 'budget', status: 'pending', type: 'budget' },
+      {
+        id: 'b2',
+        label: 'budget_exhausted skipped placeholder',
+        status: 'pending',
+      },
+    ] as unknown as AgentStep[]
+    render(
+      <ToolTraceBar
+        toolCalls={[]}
+        steps={steps}
+        streaming={false}
+        language="en"
+      />
+    )
+    expect(screen.queryByTestId('copilot-tool-trace')).toBeNull()
+  })
+
+  it('keeps structured toolCalls dedup and failed count authoritative over legacy budget steps', () => {
+    render(
+      <ToolTraceBar
+        toolCalls={[
+          call('c1', 'positions', 'completed'),
+          call('c2', 'decisions', 'failed'),
+          call('c2', 'decisions', 'failed'),
+          call('c3', 'decisions', 'completed'),
+        ]}
+        steps={[
+          {
+            id: 's3',
+            label: 'budget_exhausted skipped placeholder',
+            status: 'pending',
+          },
+        ]}
+        streaming={false}
+        language="zh"
+      />
+    )
+    fireEvent.click(screen.getByRole('button'))
+    expect(screen.getAllByTestId('copilot-tool-row')).toHaveLength(2)
+    expect(screen.getByTestId('copilot-tool-trace').textContent).toContain(
+      '失败 1'
+    )
+  })
+})

@@ -131,6 +131,12 @@ function hasMissingTradeInfo(
       diff.find((d) => d.field === 'target_price')?.after
     )
   }
+  if (actionCode.startsWith('open_')) {
+    return !(
+      isPositiveFiniteText(diff.find((d) => d.field === 'quantity')?.after) ||
+      isPositiveFiniteText(diff.find((d) => d.field === 'notional')?.after)
+    )
+  }
   return !diff.some(
     (d) =>
       !TRADE_META_FIELDS.has(d.field) && isPositiveFiniteText(d.after)
@@ -368,11 +374,27 @@ export function ActionProposalCard({
     )
   }, [uniqueAffected])
 
+  const traderAccountLabel = (tr: ProposalAffectedTrader) => {
+    const entry = proposal.account_contexts?.[tr.trader_id]
+    return entry && typeof entry.account_label === 'string'
+      ? entry.account_label.trim()
+      : ''
+  }
+
+  const formatForkTargetName = (tr: ProposalAffectedTrader) => {
+    const rawName = (tr.trader_name || '').trim()
+    const name = rawName || t('copilotUi.card.unnamedTrader', language)
+    const accountLabel = traderAccountLabel(tr)
+    return duplicateTraderNames.has(rawName) && accountLabel
+      ? `${name} · ${accountLabel}`
+      : name
+  }
+
   const formatTraderLabel = (tr: ProposalAffectedTrader) => {
     const name = (tr.trader_name || '').trim()
     if (!name) return t('copilotUi.card.unnamedTrader', language)
     return duplicateTraderNames.has(name)
-      ? `${name} · ${traderStateLabel(tr)}`
+      ? `${formatForkTargetName(tr)} · ${traderStateLabel(tr)}`
       : name
   }
 
@@ -389,7 +411,7 @@ export function ActionProposalCard({
         }
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [duplicateTraderNames, language, uniqueAffected]
+    [duplicateTraderNames, language, proposal.account_contexts, uniqueAffected]
   )
 
   const hasDuplicateLabels =
@@ -400,8 +422,15 @@ export function ActionProposalCard({
     const match = uniqueAffected.find(
       (tr) => tr.trader_id === selectedForkTraderId
     )
-    return match?.trader_name
-  }, [uniqueAffected, selectedForkTraderId])
+    return match ? formatForkTargetName(match) : undefined
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    uniqueAffected,
+    selectedForkTraderId,
+    duplicateTraderNames,
+    language,
+    proposal.account_contexts,
+  ])
 
   const errorCodeForReason =
     typeof proposal.errorCode === 'string'
@@ -486,6 +515,7 @@ export function ActionProposalCard({
   const handleOptionClick = async (option: ProposalOption) => {
     if (!canSubmit || submittingRef.current) return
     if (option.key === 'fork_for_trader') {
+      if (hasDuplicateLabels) return
       const target =
         option.target_trader_id || selectedForkTraderId || undefined
       if (!target) return
@@ -534,8 +564,50 @@ export function ActionProposalCard({
     [language, proposal]
   )
 
-  const safeCode = safeCardErrorCode(proposal.errorCode)
-  const safeOperationId = safeCardOperationId(proposal.operationId)
+  const accountContextItems = useMemo(() => {
+    const ac = proposal.account_contexts
+    if (!ac || typeof ac !== 'object') {
+      return [] as Array<{ label: string; testnet: boolean }>
+    }
+    const ids: string[] = []
+    const seenIds = new Set<string>()
+    const pushId = (id: unknown) => {
+      if (typeof id !== 'string') return
+      const trimmed = id.trim()
+      if (!trimmed || seenIds.has(trimmed)) return
+      seenIds.add(trimmed)
+      ids.push(trimmed)
+    }
+    for (const tr of uniqueAffected) pushId(tr.trader_id)
+    pushId(proposal.object_id)
+    const out: Array<{ label: string; testnet: boolean }> = []
+    const seenLabels = new Set<string>()
+    for (const id of ids) {
+      const entry = ac[id]
+      if (!entry || typeof entry !== 'object') continue
+      const label =
+        typeof entry.account_label === 'string'
+          ? entry.account_label.trim()
+          : ''
+      if (!label) continue
+      const testnet = entry.testnet === true
+      const dedupeKey = `${label}|${testnet}`
+      if (seenLabels.has(dedupeKey)) continue
+      seenLabels.add(dedupeKey)
+      out.push({ label, testnet })
+    }
+    return out
+  }, [proposal.account_contexts, proposal.object_id, uniqueAffected])
+
+  const safeCode =
+    safeCardErrorCode(proposal.errorCode) ||
+    safeCardErrorCode(proposal.code) ||
+    safeCardErrorCode(proposal.result?.code) ||
+    safeCardErrorCode(proposal.resultPayload?.code)
+  const safeOperationId =
+    safeCardOperationId(proposal.operationId) ||
+    safeCardOperationId(proposal.result?.operation_id) ||
+    safeCardOperationId(proposal.resultPayload?.operation_id)
   const hasError =
     proposal.status === 'failed' ||
     Boolean(safeCode) ||
@@ -584,6 +656,36 @@ export function ActionProposalCard({
           <div className="min-w-0 break-all text-[13px] font-semibold leading-snug text-foreground">
             {formatCardTitle(proposal, hasLargeOrderOption, language)}
           </div>
+          {accountContextItems.length > 0 && (
+            <div
+              data-testid="proposal-account-context"
+              className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground"
+            >
+              <span>
+                {t('copilotUi.card.accountContext', language)}
+                {' · '}
+              </span>
+              {accountContextItems.map((item, idx) => (
+                <span
+                  key={idx}
+                  className="inline-flex min-w-0 flex-wrap items-center gap-1"
+                >
+                  {idx > 0 && <span aria-hidden="true">·</span>}
+                  <span className="break-words text-foreground">
+                    {item.label}
+                  </span>
+                  {item.testnet && (
+                    <Badge
+                      variant="outline"
+                      className="border-border px-1.5 py-0 text-[11px] font-medium text-foreground"
+                    >
+                      {t('copilotUi.card.testnetBadge', language)}
+                    </Badge>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <Badge
           data-testid="proposal-status-badge"
@@ -664,8 +766,7 @@ export function ActionProposalCard({
                 className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs"
               >
                 <span className="min-w-0 break-all text-foreground">
-                  {(tr.trader_name || '').trim() ||
-                    t('copilotUi.card.unnamedTrader', language)}
+                  {formatForkTargetName(tr)}
                 </span>
                 <span className="text-xs text-muted-foreground">
                   ({traderStateLabel(tr)})
@@ -808,7 +909,8 @@ export function ActionProposalCard({
                   undefined
                 const disabled =
                   submittingKey !== null ||
-                  (option.key === 'fork_for_trader' && !forkTarget)
+                  (option.key === 'fork_for_trader' &&
+                    (!forkTarget || hasDuplicateLabels))
                 return (
                   <div key={option.key} className="min-w-0 space-y-0.5">
                     <Button
