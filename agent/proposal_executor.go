@@ -89,7 +89,7 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	if strings.TrimSpace(row.Channel) != "" && strings.TrimSpace(row.Channel) != proposalChannelFromContext(ctx) {
 		return nil, ErrProposalNotFound
 	}
-	card, err := wireProposalFromStore(row)
+	card, err := ProjectProposalWire(a.store, row, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -98,9 +98,6 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		targetTraderID = proposalOptionTarget(row.Options, option)
 	}
 	effLang := normalizeProposalLang(lang)
-	if strings.TrimSpace(lang) == "" {
-		effLang = normalizeProposalLang(row.Lang)
-	}
 
 	var storeOpts []store.ProposalWriteOption
 	if len(expectedSessionVersion) > 0 {
@@ -193,7 +190,7 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		)
 		if claimErr != nil {
 			if errors.Is(claimErr, ErrProposalStale) && claimErr != ErrProposalStale {
-				return nil, &ProposalStaleError{Card: a.redisplayCard(ctx, uid, claimed, card, claimErr), err: claimErr}
+				return nil, &ProposalStaleError{Card: a.redisplayCard(ctx, uid, claimed, card, claimErr, effLang), err: claimErr}
 			}
 			if errors.Is(claimErr, ErrProposalAlreadyResolved) {
 				if current, getErr := a.store.ActionProposal().GetForUser(ctx, uid, card.ProposalID); getErr == nil && current.Status == store.ProposalStatusFailed {
@@ -203,7 +200,7 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 			return nil, claimErr
 		}
 		if already {
-			confirmed, err := wireProposalFromStore(claimed)
+			confirmed, err := ProjectProposalWire(a.store, claimed, uid)
 			if err != nil {
 				return nil, err
 			}
@@ -249,11 +246,27 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 			if rf.HTTPStatus <= 0 {
 				rf.HTTPStatus = http.StatusInternalServerError
 			}
+			if rf.Params == nil {
+				rf.Params = map[string]any{}
+			}
 			payload := make(map[string]any, len(result.Payload)+1)
 			for key, value := range result.Payload {
 				payload[key] = value
 			}
-			payload["error_code"] = rf.Code
+			if rf.Code != "" {
+				result.Code = rf.Code
+				payload["code"] = rf.Code
+			}
+			if sp := store.SanitizeSafeParamsMap(rf.Params); len(sp) > 0 {
+				payload["params"] = sp
+			}
+			if rf.occupantMeta != nil {
+				for _, k := range []string{"occupant_owner_user_id", "occupant_name_at_failure", "occupant_trader_id", "with_positions"} {
+					if v, ok := rf.occupantMeta[k]; ok {
+						payload[k] = v
+					}
+				}
+			}
 			result.Payload = payload
 			execArg = rf
 		}
@@ -265,14 +278,15 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 			return nil, finalizeErr
 		}
 		if execErr != nil {
-			failedCard, wireErr := wireProposalFromStore(finalRow)
+			failedCard, wireErr := ProjectProposalWire(a.store, finalRow, uid)
 			if wireErr != nil {
 				return nil, wireErr
 			}
+			rf.Params = failedCard.Params
 			rf.Card = &failedCard
 			return nil, rf
 		}
-		confirmed, err := wireProposalFromStore(finalRow)
+		confirmed, err := ProjectProposalWire(a.store, finalRow, uid)
 		if err != nil {
 			return nil, err
 		}
@@ -294,14 +308,11 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 	)
 	if err != nil {
 		if errors.Is(err, store.ErrProposalExecution) && row != nil && row.Status == store.ProposalStatusFailed {
-			if failedCard, wireErr := wireProposalFromStore(row); wireErr == nil {
-				msg := failedCard.ErrorMessage
-				if msg == "" {
-					msg = localizedProposalGenericFailure(effLang)
-				}
+			if failedCard, wireErr := ProjectProposalWire(a.store, row, uid); wireErr == nil {
+				msg := RenderProposalCodeText(failedCard.Code, failedCard.Params, effLang)
 				return nil, &proposalRuntimeFailure{
 					Code: "PROPOSAL_EXECUTION_FAILED", HTTPStatus: http.StatusInternalServerError,
-					Card: &failedCard, msg: msg, cause: err,
+					Card: &failedCard, msg: msg, Params: failedCard.Params, cause: err,
 				}
 			}
 		}
@@ -309,11 +320,11 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		// sentinel is the generation fence: the session was cleared, so
 		// nothing is shown.
 		if errors.Is(err, ErrProposalStale) && (staleErr != nil || err != ErrProposalStale) {
-			return nil, &ProposalStaleError{Card: a.redisplayCard(ctx, uid, row, card, staleErr), err: err}
+			return nil, &ProposalStaleError{Card: a.redisplayCard(ctx, uid, row, card, staleErr, effLang), err: err}
 		}
 		return nil, err
 	}
-	confirmed, err := wireProposalFromStore(row)
+	confirmed, err := ProjectProposalWire(a.store, row, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -322,16 +333,22 @@ func (a *Agent) ConfirmProposal(ctx context.Context, storeUserID, proposalID, op
 		return nil, err
 	}
 	if !already && confirmed.Status == ProposalStatusConfirmed {
-		extra, warnings := a.afterProposalCommit(ctx, uid, confirmed, prep)
+		extra, commitWarnings := a.afterProposalCommit(ctx, uid, confirmed, prep)
 		if len(extra) > 0 {
 			if result.Result == nil {
 				result.Result = map[string]interface{}{}
 			}
-			for key, value := range extra {
+			for _, key := range []string{"trader", "start_blocked", "last_stop_reason"} {
+				value, ok := extra[key]
+				if !ok {
+					continue
+				}
 				result.Result[key] = value
 			}
 		}
-		result.Warnings = dedupeNonEmptyStrings(append(result.Warnings, warnings...))
+		if len(commitWarnings) > 0 {
+			result.Warnings = dedupeProposalWarnings(append(append([]ProposalWarning{}, result.Warnings...), commitWarnings...))
+		}
 	}
 	return result, nil
 }
@@ -351,10 +368,6 @@ func (a *Agent) CancelProposal(ctx context.Context, storeUserID, proposalID, lan
 	if strings.TrimSpace(row.Channel) != "" && strings.TrimSpace(row.Channel) != proposalChannelFromContext(ctx) {
 		return nil, ErrProposalNotFound
 	}
-	effLang := normalizeProposalLang(lang)
-	if strings.TrimSpace(lang) == "" {
-		effLang = normalizeProposalLang(row.Lang)
-	}
 	var cancelOpts []store.ProposalWriteOption
 	if len(expectedSessionVersion) > 0 {
 		cancelOpts = append(cancelOpts, store.WithExpectedSessionGeneration(expectedSessionVersion[0]))
@@ -363,20 +376,15 @@ func (a *Agent) CancelProposal(ctx context.Context, storeUserID, proposalID, lan
 	if err != nil {
 		return nil, err
 	}
-	cancelled, err := wireProposalFromStore(row)
+	cancelled, err := ProjectProposalWire(a.store, row, uid)
 	if err != nil {
 		return nil, err
-	}
-	msg := "已取消该操作，未执行任何修改。"
-	if effLang == "en" {
-		msg = "Action proposal cancelled. No change was made."
 	}
 	return &ProposalExecutionResult{
 		ProposalID:    cancelled.ProposalID,
 		Status:        ProposalStatusCancelled,
 		ActionKind:    cancelled.ActionKind,
 		Option:        ProposalOptionCancel,
-		Message:       msg,
 		RefreshScopes: []string{"workspace_summary", "traders", "strategies"},
 		ProcessedAt:   proposals.now().UnixMilli(),
 	}, nil
@@ -467,11 +475,11 @@ func (a *Agent) checkProposalObjectReadable(uid string, card ActionProposal) err
 // redisplayCard is the card a 409 shows. The current state is rebuilt through
 // the same builder the model's tool call used; a readable object the builder
 // can no longer turn into a card falls back to the superseded card.
-func (a *Agent) redisplayCard(ctx context.Context, uid string, row *store.ActionProposal, shown ActionProposal, cause error) *ActionProposal {
+func (a *Agent) redisplayCard(ctx context.Context, uid string, row *store.ActionProposal, shown ActionProposal, cause error, lang string) *ActionProposal {
 	if errors.Is(cause, errProposalObjectUnreadable) {
 		return nil
 	}
-	if card, ok := a.rebuildProposalCard(ctx, uid, row); ok {
+	if card, ok := a.rebuildProposalCard(ctx, uid, row, lang); ok {
 		return &card
 	}
 	shown.Status = ProposalStatusSuperseded
@@ -480,12 +488,12 @@ func (a *Agent) redisplayCard(ctx context.Context, uid string, row *store.Action
 
 // rebuildProposalCard re-runs the card builder on the stored arguments, so the
 // re-display shows the current object as a new pending card with its own id.
-func (a *Agent) rebuildProposalCard(ctx context.Context, uid string, row *store.ActionProposal) (ActionProposal, bool) {
+func (a *Agent) rebuildProposalCard(ctx context.Context, uid string, row *store.ActionProposal, lang string) (ActionProposal, bool) {
 	if row == nil {
 		return ActionProposal{}, false
 	}
 	ctx = WithProposalChannel(ctx, row.Channel)
-	lang := normalizeProposalLang(row.Lang)
+	lang = normalizeProposalLang(lang)
 	var raw string
 	switch row.ActionKind {
 	case ProposalActionStrategyUpdate, ProposalActionStrategyDelete:
@@ -1118,7 +1126,7 @@ func (a *Agent) executeForkStrategyTx(tx *gorm.DB, p *store.ActionProposal, prep
 // afterProposalCommit applies the runtime side of a committed config write.
 // It returns result fields and warnings the stored row cannot carry because
 // they are only known after the trader manager reloaded the new config.
-func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card ActionProposal, prep *preparedProposal) (map[string]any, []string) {
+func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card ActionProposal, prep *preparedProposal) (map[string]any, []ProposalWarning) {
 	if a.traderManager == nil {
 		return nil, nil
 	}
@@ -1155,11 +1163,9 @@ func (a *Agent) afterProposalCommit(ctx context.Context, uid string, card Action
 		if stopReason == "" {
 			stopReason = persisted.LastStopReason
 		}
-		warning := fmt.Sprintf("机器人配置已更新，但当前配置未通过启动门禁，已持久化为停止状态：%s", stopReason)
 		extra["start_blocked"] = true
 		extra["last_stop_reason"] = stopReason
-		extra["warning"] = warning
-		return extra, []string{warning}
+		return extra, []ProposalWarning{{Code: "trader_update_start_blocked", Params: map[string]any{"trader_name": persisted.Name}}}
 	case ProposalActionTraderDelete:
 		a.traderManager.RemoveTrader(card.ObjectID)
 	}
@@ -1218,7 +1224,7 @@ func (a *Agent) runStopProposalAction(ctx context.Context, uid string, prep *pre
 			"object_type": "trader", "object_id": prep.trader.ID, "run_id": op.RunID,
 			"status": op.Status, "reason": op.Reason, "cancel_items": op.CancelItems,
 			"intent_written": op.IntentWritten, "authority_revoked": op.AuthorityRevoked,
-			"mark_written": op.MarkWritten, "warning": kernel.InFlightOrderStopWarning(prep.lang),
+			"mark_written": op.MarkWritten, "in_flight_cancel_risk": true,
 		},
 	}
 	return nil
@@ -1239,7 +1245,6 @@ func (a *Agent) runStartProposalAction(ctx context.Context, uid string, prep *pr
 		RefreshScopes: refreshScopesForProposal(ProposalActionTraderStart, prep.trader.ID, nil),
 		Payload: map[string]any{
 			"object_type": "trader", "object_id": prep.trader.ID,
-			"warnings": dedupeNonEmptyStrings(prep.warnings),
 		},
 	}
 	return nil
@@ -1248,15 +1253,46 @@ func (a *Agent) runStartProposalAction(ctx context.Context, uid string, prep *pr
 // proposalRuntimeFailure carries a terminal persisted proposal failure with a
 // domain code, HTTP status and user-safe localized message.
 type proposalRuntimeFailure struct {
-	Code       string
-	HTTPStatus int
-	Card       *ActionProposal
-	msg        string
-	cause      error
+	Code         string
+	HTTPStatus   int
+	Card         *ActionProposal
+	Params       map[string]any
+	occupantMeta map[string]any
+	msg          string
+	internalMsg  string
+	cause        error
 }
 
-func (f *proposalRuntimeFailure) Error() string           { return truncateRunes(f.msg, 240) }
-func (f *proposalRuntimeFailure) UserSafeMessage() string { return f.Error() }
+func (f *proposalRuntimeFailure) Error() string {
+	if strings.TrimSpace(f.internalMsg) != "" {
+		return truncateRunes(f.internalMsg, 240)
+	}
+	return truncateRunes(f.msg, 240)
+}
+func (f *proposalRuntimeFailure) UserSafeMessage() string { return f.msg }
+func (f *proposalRuntimeFailure) SafeErrorCode() string   { return f.Code }
+
+// NewProposalRuntimeError constructs a typed failed-proposal error for channel
+// executors. UserSafeMessage, persisted results, HTTP bodies and callback text
+// only ever read safeMsg/code/params; internalMsg is for Go error logs only.
+func NewProposalRuntimeError(code string, httpStatus int, params map[string]any, safeMsg, internalMsg string, card *ActionProposal, cause error) error {
+	if strings.TrimSpace(code) == "" {
+		code = "PROPOSAL_EXECUTION_FAILED"
+	}
+	if httpStatus <= 0 {
+		httpStatus = http.StatusInternalServerError
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	if strings.TrimSpace(safeMsg) == "" {
+		safeMsg = RenderProposalCodeText(code, params, "zh")
+	}
+	return &proposalRuntimeFailure{
+		Code: code, HTTPStatus: httpStatus, Params: params, Card: card,
+		msg: safeMsg, internalMsg: internalMsg, cause: cause,
+	}
+}
 
 // Unwrap exposes only the execution-failure sentinel, never pre-check sentinels
 // from cause (e.g. ErrProposalStale), because the proposal is already in
@@ -1265,7 +1301,6 @@ func (f *proposalRuntimeFailure) Unwrap() error { return store.ErrProposalExecut
 
 func (a *Agent) buildStartRuntimeFailure(uid string, prep *preparedProposal, errPayload string) error {
 	lang := normalizeProposalLang(prep.lang)
-	en := lang == "en"
 	var parsed struct {
 		Code             string `json:"code"`
 		ErrorKey         string `json:"error_key"`
@@ -1276,118 +1311,96 @@ func (a *Agent) buildStartRuntimeFailure(uid string, prep *preparedProposal, err
 		a.log().Warn("trader start proposal runtime failure", "uid", uid, "trader_id", prep.trader.ID, "code", parsed.Code, "payload", errPayload)
 	}
 
-	occupantName := ""
-	if parsed.OccupantTraderID != "" {
-		if row, err := a.store.Trader().GetByID(parsed.OccupantTraderID); err == nil && row != nil && row.UserID == uid {
-			occupantName = row.Name
+	newFailure := func(status int, code, reasonKey string, withPos bool, occTraderID string, occOwnerID string, occName string) *proposalRuntimeFailure {
+		params := map[string]any{}
+		if reasonKey != "" {
+			params["reason_key"] = reasonKey
 		}
-	}
-	newFailure := func(status int, code, msg string) *proposalRuntimeFailure {
-		return &proposalRuntimeFailure{Code: code, HTTPStatus: status, msg: msg}
+		if withPos {
+			params["with_positions"] = true
+		}
+		if code == "ACCOUNT_BUSY" && occName != "" {
+			params["occupant_name"] = occName
+		}
+		occMeta := map[string]any{}
+		if occTraderID != "" {
+			occMeta["occupant_trader_id"] = occTraderID
+		}
+		if occOwnerID != "" {
+			occMeta["occupant_owner_user_id"] = occOwnerID
+		}
+		if occName != "" && code == "ACCOUNT_BUSY" {
+			occMeta["occupant_name_at_failure"] = occName
+		}
+		if withPos {
+			occMeta["with_positions"] = true
+		}
+		if len(occMeta) == 0 {
+			occMeta = nil
+		}
+		return &proposalRuntimeFailure{
+			Code: code, HTTPStatus: status, Params: params, occupantMeta: occMeta,
+			msg: RenderProposalCodeText(code, params, lang),
+		}
 	}
 
 	switch parsed.Code {
 	case manager.ExecutionBusy:
-		return newFailure(http.StatusConflict, manager.ExecutionBusy, proposalAccountBusyText(lang, occupantName, false))
+		occOwner, occName := "", ""
+		if parsed.OccupantTraderID != "" {
+			if row, err := a.store.Trader().GetByID(parsed.OccupantTraderID); err == nil && row != nil {
+				occOwner = row.UserID
+				if row.UserID == uid {
+					occName = row.Name
+				}
+			}
+		}
+		return newFailure(http.StatusConflict, manager.ExecutionBusy, "", false, parsed.OccupantTraderID, occOwner, occName)
 	case manager.ExecutionHandoverRequired:
-		// AcquireExecutionIfFlat checks open positions before live authority:
-		// if a same-user live occupant exists on this account, surface the
-		// occupancy fact instead of a generic handover prompt.
 		accountKey := ""
 		if prep.traderFull != nil && prep.traderFull.Exchange != nil {
 			accountKey = prep.traderFull.Exchange.AccountKey
 		}
+		holderID := ""
 		if accountKey != "" && a.traderManager != nil {
-			if holderID := a.traderManager.LiveAuthorityTraderID(accountKey, prep.trader.ID); holderID != "" {
-				if row, err := a.store.Trader().GetByID(holderID); err == nil && row != nil && row.UserID == uid {
-					return newFailure(http.StatusConflict, manager.ExecutionBusy, proposalAccountBusyText(lang, row.Name, true))
+			holderID = a.traderManager.LiveAuthorityTraderID(accountKey, prep.trader.ID)
+		}
+		if holderID == "" && accountKey != "" {
+			holderID = BuildPersistedLiveOccupantHolder(a.store, accountKey)
+		}
+		if holderID != "" {
+			occOwner, occName := "", ""
+			if row, err := a.store.Trader().GetByID(holderID); err == nil && row != nil {
+				occOwner = row.UserID
+				if row.UserID == uid {
+					occName = row.Name
 				}
 			}
+			return newFailure(http.StatusConflict, manager.ExecutionBusy, "", true, holderID, occOwner, occName)
 		}
-		msg := "该交易所账户当前存在持仓，需要先在页面确认持仓交接后才能启动；本次启动未生效，请先在工作台处理持仓交接。"
-		if en {
-			msg = "This exchange account has open positions that require handover review before starting. Nothing was started; review position handover in the workspace first."
-		}
-		return newFailure(http.StatusConflict, manager.ExecutionHandoverRequired, msg)
+		return newFailure(http.StatusConflict, manager.ExecutionHandoverRequired, "handover_required", false, "", "", "")
 	case manager.ExecutionHandoffRequired:
-		msg := "这个交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。"
-		if en {
-			msg = "This exchange account is assigned to another environment. Complete explicit handoff there before starting here; nothing was started."
-		}
-		return newFailure(http.StatusConflict, manager.ExecutionHandoffRequired, msg)
+		return newFailure(http.StatusConflict, manager.ExecutionHandoffRequired, "account_handoff_required", false, "", "", "")
 	case manager.ExecutionIdentityUnverified:
-		msg := "暂时无法通过交易所确认账户真实身份，未授予自主运行资格；请检查密钥权限后重试。"
-		if en {
-			msg = "The exchange could not confirm which account these credentials control, so autonomous start was refused. Check API key permissions and try again."
-		}
-		return newFailure(http.StatusBadRequest, manager.ExecutionIdentityUnverified, msg)
+		return newFailure(http.StatusBadRequest, manager.ExecutionIdentityUnverified, "identity_unverified", false, "", "", "")
 	case manager.ExecutionIdentityUnsupported:
-		msg := "该交易所适配器暂不支持核验真实账户身份，无法授予自主运行资格。"
-		if en {
-			msg = "This exchange adapter cannot prove account identity, so autonomous start is unavailable."
-		}
-		return newFailure(http.StatusBadRequest, manager.ExecutionIdentityUnsupported, msg)
+		return newFailure(http.StatusBadRequest, manager.ExecutionIdentityUnsupported, "identity_unsupported", false, "", "", "")
 	case manager.ExecutionLockUnavailable:
-		msg := "账户运行锁目录暂不可用，为避免同一账户被重复运行已拒绝启动；请稍后重试或联系管理员检查。"
-		if en {
-			msg = "The account execution lock directory is unavailable, so start was refused to protect account exclusivity. Try again later."
-		}
-		return newFailure(http.StatusServiceUnavailable, manager.ExecutionLockUnavailable, msg)
+		return newFailure(http.StatusServiceUnavailable, manager.ExecutionLockUnavailable, "lock_unavailable", false, "", "", "")
 	case manager.ExecutionStateUnavailable:
-		msg := "暂时无法核对账户持仓与状态，未授予自主运行资格；请稍后重试。"
-		if en {
-			msg = "Account positions and state could not be checked right now, so autonomous start was refused. Try again later."
-		}
-		return newFailure(http.StatusServiceUnavailable, manager.ExecutionStateUnavailable, msg)
+		return newFailure(http.StatusServiceUnavailable, manager.ExecutionStateUnavailable, "state_unavailable", false, "", "", "")
 	}
 
 	switch parsed.ErrorKey {
 	case "trader.start.model_disabled":
-		msg := "绑定的 AI 模型当前已停用，启动未生效；请先启用模型后重新发起启动。"
-		if en {
-			msg = "The bound AI model is disabled, so start did not take effect. Enable the model first and propose start again."
-		}
-		return newFailure(http.StatusConflict, "PROPOSAL_EXECUTION_FAILED", msg)
+		return newFailure(http.StatusConflict, "PROPOSAL_EXECUTION_FAILED", "model_disabled", false, "", "", "")
 	case "trader.start.exchange_not_found", "trader.start.exchange_disabled":
-		msg := "绑定的交易所配置不存在或未启用，启动未生效；请检查交易所配置。"
-		if en {
-			msg = "The bound exchange configuration is missing or disabled, so start did not take effect."
-		}
-		return newFailure(http.StatusConflict, "PROPOSAL_EXECUTION_FAILED", msg)
+		return newFailure(http.StatusConflict, "PROPOSAL_EXECUTION_FAILED", "exchange_disabled", false, "", "", "")
 	case "trader.start.token_over_limit":
-		msg := "启动预检超出模型上下文容量限制，本次启动未生效；请检查策略提示词或模型配置。"
-		if en {
-			msg = "Start pre-check exceeded the model context budget; nothing was started."
-		}
-		return newFailure(http.StatusConflict, "PROPOSAL_EXECUTION_FAILED", msg)
+		return newFailure(http.StatusConflict, "PROPOSAL_EXECUTION_FAILED", "token_over_limit", false, "", "", "")
 	}
 
-	msg := "启动交易员失败，本次启动未生效。请检查模型、账户配置与后端运行状态后重试，或让 NOFXi 重新发起启动卡。"
-	if en {
-		msg = "Starting the trader failed and nothing was started. Check model, account and backend state, or ask NOFXi to prepare a new start card."
-	}
-	return newFailure(http.StatusInternalServerError, "PROPOSAL_EXECUTION_FAILED", msg)
-}
-
-func proposalAccountBusyText(lang, occupantName string, withPositions bool) string {
-	en := lang == "en"
-	if occupantName != "" {
-		occupantName = truncateRunes(occupantName, 48)
-		if withPositions {
-			if en {
-				return fmt.Sprintf("This exchange account is currently run autonomously by %q and has open positions. Only one trader may run on an account; stop %q first (or review handover in the workspace if needed). Nothing was started.", occupantName, occupantName)
-			}
-			return fmt.Sprintf("这个交易所账户当前由「%s」自主运行且账户存在持仓，同一账户同时只能有一名交易员运行。请先停止「%s」（持仓交接请在工作台处理），本次启动未生效。", occupantName, occupantName)
-		}
-		if en {
-			return fmt.Sprintf("This exchange account is currently run autonomously by %q. Only one trader may run on an account; stop %q first or keep %q running. Nothing new was started.", occupantName, occupantName, occupantName)
-		}
-		return fmt.Sprintf("这个交易所账户当前由「%s」自主运行，同一账户同时只能有一名交易员运行。请先停止「%s」后再启动，或选择继续由「%s」运行。", occupantName, occupantName, occupantName)
-	}
-	if en {
-		return "This exchange account is currently in use by another occupant. Only one trader may run on an account; start was refused and no occupant was stopped."
-	}
-	return "这个交易所账户当前已被其他占用方使用，同一账户同时只能有一名交易员运行。本次启动被拒绝，未停止任何占用方。"
+	return newFailure(http.StatusInternalServerError, "PROPOSAL_EXECUTION_FAILED", "start_failed", false, "", "", "")
 }
 
 func localizedProposalGenericFailure(lang string) string {
@@ -1415,43 +1428,44 @@ func (a *Agent) executionResultFromCard(ctx context.Context, uid string, card Ac
 		result.OperationID = manualOperationID(row.ID)
 	}
 	msg := confirmedProposalMessage(card.ActionKind, lang)
-	if row.Status == store.ProposalStatusFailed {
-		msg = proposalFailureDisplayText(row, lang)
-	} else if card.ActionKind == ProposalActionTradeExecute {
-		msg = tradeProposalMessage(lang, result.Stage, result.Payload, already)
-	} else if already {
-		if lang == "en" {
-			msg = "This action was already processed. Returning the original result."
-		} else {
-			msg = "该操作已处理，返回原结果。"
-		}
+	projectRow := *row
+	if rawRes, mErr := json.Marshal(result); mErr == nil {
+		projectRow.Result = string(rawRes)
 	}
-	safeResult := result.Payload
-	if row.Status == store.ProposalStatusFailed {
-		// Allowlist flat metadata keys so raw error strings, *_error keys, and
-		// nested audit maps from stored payloads never reach clients.
-		safeResult = make(map[string]any, 11)
-		for _, key := range []string{
-			"operation_id", "action", "symbol", "side", "exchange_id", "object_id",
-			"lifecycle_id", "lifecycle_revision", "quantity", "estimated_notional",
-		} {
-			if value, ok := result.Payload[key]; ok {
-				safeResult[key] = value
-			}
+	projectedCard, projErr := ProjectProposalWire(a.store, &projectRow, uid)
+	if projErr != nil {
+		return nil, projErr
+	}
+	safeResult := store.ProjectSafeProposalResultMap(result)
+	code := projectedCard.Code
+	params := projectedCard.Params
+	if params == nil {
+		params = map[string]any{}
+	}
+	isFailedView := row.Status == store.ProposalStatusFailed || liveStage == store.IntentStageNotSent || liveStage == store.IntentStageFailed || liveStage == store.IntentStageCancelled
+	if isFailedView {
+		if code == "" {
+			code = "PROPOSAL_EXECUTION_FAILED"
 		}
+		msg = proposalFailedViewReason(card.ActionKind, result.Stage, code, params, result.Payload, lang)
 		safeResult["error"] = msg
 	}
 	status := ProposalStatus(row.Status)
 	if liveStage == store.IntentStageNotSent || liveStage == store.IntentStageFailed || liveStage == store.IntentStageCancelled {
 		status = ProposalStatusFailed
 	}
+	warns := projectedCard.Warnings
+	if len(warns) == 0 {
+		warns = card.Warnings
+	}
 	return &ProposalExecutionResult{
 		ProposalID:       card.ProposalID,
 		Status:           status,
 		ActionKind:       card.ActionKind,
 		Option:           option,
-		Message:          msg,
-		Warnings:         dedupeNonEmptyStrings(card.Warnings),
+		Code:             code,
+		Params:           params,
+		Warnings:         warns,
 		Result:           safeResult,
 		RefreshScopes:    result.RefreshScopes,
 		OperationID:      result.OperationID,
@@ -1515,13 +1529,13 @@ func (a *Agent) runTwoPhaseTradeCoordinator(
 		if finErr != nil {
 			if errors.Is(finErr, ErrProposalAlreadyResolved) {
 				if cur, getErr := a.store.ActionProposal().GetForUser(context.WithoutCancel(ctx), uid, claimed.ID); getErr == nil {
-					curCard, _ := wireProposalFromStore(cur)
+					curCard, _ := ProjectProposalWire(a.store, cur, uid)
 					return a.executionResultFromCard(context.WithoutCancel(ctx), uid, curCard, resolvedOpt, effLang, true)
 				}
 			}
 			return nil, finErr
 		}
-		failedCard, wireErr := wireProposalFromStore(finalRow)
+		failedCard, wireErr := ProjectProposalWire(a.store, finalRow, uid)
 		if wireErr != nil {
 			return nil, wireErr
 		}
@@ -1533,32 +1547,17 @@ func (a *Agent) runTwoPhaseTradeCoordinator(
 	if finErr != nil {
 		if errors.Is(finErr, ErrProposalAlreadyResolved) {
 			if cur, getErr := a.store.ActionProposal().GetForUser(context.WithoutCancel(ctx), uid, claimed.ID); getErr == nil {
-				curCard, _ := wireProposalFromStore(cur)
+				curCard, _ := ProjectProposalWire(a.store, cur, uid)
 				return a.executionResultFromCard(context.WithoutCancel(ctx), uid, curCard, resolvedOpt, effLang, true)
 			}
 		}
 		return nil, finErr
 	}
-	confirmedCard, wireErr := wireProposalFromStore(finalRow)
+	confirmedCard, wireErr := ProjectProposalWire(a.store, finalRow, uid)
 	if wireErr != nil {
 		return nil, wireErr
 	}
-	// Return the in-memory coordinator payload (preserving concrete numeric
-	// types for callers) after TX2 has durably committed the same result.
-	msg := tradeProposalMessage(effLang, result.Stage, result.Payload, false)
-	return &ProposalExecutionResult{
-		ProposalID:    finalRow.ID,
-		Status:        ProposalStatus(finalRow.Status),
-		ActionKind:    finalRow.ActionKind,
-		Option:        resolvedOpt,
-		Message:       msg,
-		Warnings:      dedupeNonEmptyStrings(confirmedCard.Warnings),
-		Result:        result.Payload,
-		RefreshScopes: result.RefreshScopes,
-		OperationID:   result.OperationID,
-		Stage:         result.Stage,
-		ProcessedAt:   finalRow.UpdatedAt,
-	}, nil
+	return a.executionResultFromCard(context.WithoutCancel(ctx), uid, confirmedCard, resolvedOpt, effLang, false)
 }
 
 func (s *actionProposalStore) reconcileTradeRowForRead(ctx context.Context, uid string, row *store.ActionProposal) (*store.ActionProposal, string) {
@@ -1600,7 +1599,7 @@ func ReconcileTradeProposalRowForRead(ctx context.Context, st *store.Store, now 
 	case store.IntentStagePrepared:
 		if row.Status != store.ProposalStatusExecuting {
 			// Never surface a prepared intent as confirmed/filled.
-			return row, store.IntentStageNotSent
+			return syncConfirmedStageColumn(st, row, result, store.IntentStageNotSent), store.IntentStageNotSent
 		}
 		if liveClaim {
 			return row, ""
@@ -1609,7 +1608,7 @@ func ReconcileTradeProposalRowForRead(ctx context.Context, st *store.Store, now 
 		for k, v := range result.Payload {
 			payload[k] = v
 		}
-		notSentMsg := tradeProposalMessage(row.Lang, store.IntentStageNotSent, nil, false)
+		notSentMsg := tradeProposalMessage("zh", store.IntentStageNotSent, nil, false)
 		payload["error"] = notSentMsg
 		payload["error_user_safe"] = true
 		payload["operation_id"] = opID
@@ -1654,7 +1653,7 @@ func ReconcileTradeProposalRowForRead(ctx context.Context, st *store.Store, now 
 				return fin, store.IntentStageSent
 			}
 		}
-		return row, store.IntentStageSent
+		return syncConfirmedStageColumn(st, row, result, store.IntentStageSent), store.IntentStageSent
 	case store.IntentStageUnknown:
 		if row.Status == store.ProposalStatusExecuting && !liveClaim {
 			updatedRes := result
@@ -1666,7 +1665,7 @@ func ReconcileTradeProposalRowForRead(ctx context.Context, st *store.Store, now 
 				return fin, "pending_verification"
 			}
 		}
-		return row, "pending_verification"
+		return syncConfirmedStageColumn(st, row, result, "pending_verification"), "pending_verification"
 	case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled:
 		stage := intent.Stage
 		if liveClaim {
@@ -1684,17 +1683,41 @@ func ReconcileTradeProposalRowForRead(ctx context.Context, st *store.Store, now 
 				payload["intent_error"] = intent.LastError
 			}
 			updatedRes.Payload = payload
-			msg := tradeProposalMessage(row.Lang, stage, nil, false)
+			msg := tradeProposalMessage("zh", stage, nil, false)
 			safeErr := &proposalRuntimeFailure{Code: "PROPOSAL_EXECUTION_FAILED", HTTPStatus: http.StatusOK, msg: msg}
 			fin, finErr := st.ActionProposal().FinalizeExecuting(context.WithoutCancel(ctx), row.UserID, row.ID, now, updatedRes, safeErr)
 			if finErr == nil && fin != nil {
 				return fin, stage
 			}
 		}
-		return row, stage
+		return syncConfirmedStageColumn(st, row, result, stage), stage
 	default:
 		return row, ""
 	}
+}
+
+// syncConfirmedStageColumn narrows T06 read convergence for already-confirmed
+// rows whose stored result.stage drifted from verified live intent stage. It CAS
+// updates ONLY the result JSON column (never status, expires_at or updated_at)
+// and never re-dispatches any order or trader action.
+func syncConfirmedStageColumn(st *store.Store, row *store.ActionProposal, result store.ProposalResult, liveStage string) *store.ActionProposal {
+	if st == nil || row == nil || row.Status != store.ProposalStatusConfirmed || liveStage == "" || result.Stage == liveStage {
+		return row
+	}
+	updated := store.SanitizeStoredProposalResult(result)
+	updated.Stage = liveStage
+	raw, err := json.Marshal(updated)
+	if err != nil {
+		return row
+	}
+	res := st.GormDB().Exec(`UPDATE action_proposals SET result = ? WHERE id = ? AND status = ? AND result = ?`,
+		string(raw), row.ID, store.ProposalStatusConfirmed, row.Result)
+	if res.Error != nil || res.RowsAffected != 1 {
+		return row
+	}
+	cp := *row
+	cp.Result = string(raw)
+	return &cp
 }
 
 func affectedRunning(affected []ProposalAffectedTrader, traderID string) bool {

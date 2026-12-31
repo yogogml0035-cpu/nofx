@@ -56,19 +56,16 @@ type ActionProposal struct {
 	ActionKind        string `gorm:"column:action_kind;not null" json:"action_kind"`
 	ToolName          string `gorm:"column:tool_name;not null;default:''" json:"-"`
 	ArgsJSON          string `gorm:"column:args_json;not null;default:'{}'" json:"-"`
-	Lang              string `gorm:"column:lang;not null;default:'zh'" json:"lang"`
-	Title             string `gorm:"column:title;not null;default:''" json:"title"`
-	Summary           string `gorm:"column:summary;not null;default:''" json:"summary"`
+	TargetName        string `gorm:"column:target_name;not null;default:''" json:"target_name"`
 	Diff              string `gorm:"column:diff;not null;default:'[]'" json:"diff"`
 	Warnings          string `gorm:"column:warnings;not null;default:'[]'" json:"warnings"`
 	Options           string `gorm:"column:options;not null;default:'[]'" json:"options"`
 	AffectedSet       string `gorm:"column:affected_set;not null;default:'[]'" json:"affected_traders"`
-	ParameterDigest   string `gorm:"column:parameter_digest;not null;default:''" json:"parameter_digest,omitempty"`
+	ParameterDigest   string `gorm:"column:parameter_digest;not null;default:''" json:"-"`
 	Risk              string `gorm:"column:risk;not null;default:'medium'" json:"risk"`
-	DataReliability   string `gorm:"column:data_reliability;not null;default:''" json:"data_reliability,omitempty"`
 	ExpiresAt         int64  `gorm:"column:expires_at;not null" json:"expires_at"`
 	Status            string `gorm:"column:status;not null;index:idx_action_proposal_user,priority:2" json:"status"`
-	Result            string `gorm:"column:result;not null;default:''" json:"result,omitempty"`
+	Result            string `gorm:"column:result;not null;default:''" json:"-"`
 	CreatedAt         int64  `gorm:"column:created_at;not null" json:"created_at"`
 	UpdatedAt         int64  `gorm:"column:updated_at;not null" json:"updated_at"`
 	TelegramMessageID *int64 `gorm:"column:telegram_message_id" json:"-"`
@@ -364,7 +361,7 @@ func (s *ActionProposalStore) ListRecentByGeneration(ctx context.Context, userID
 	err := s.db.WithContext(ctx).
 		Where("user_id = ? AND channel = ? AND session_generation = ?",
 			strings.TrimSpace(userID), strings.TrimSpace(channel), generation).
-		Order("updated_at DESC, created_at DESC").Limit(limit).Find(&rows).Error
+		Order("updated_at DESC, created_at DESC, id DESC").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
@@ -667,6 +664,7 @@ func (s *ActionProposalStore) Confirm(
 			result.Stage = "committed"
 		}
 		result.ProcessedAt = now.UnixMilli()
+		result = SanitizeStoredProposalResult(result)
 		raw, err := json.Marshal(result)
 		if err != nil {
 			return err
@@ -871,6 +869,7 @@ func (s *ActionProposalStore) FinalizeExecuting(
 	if execErr != nil {
 		raw, err = marshalFailedProposalResult(result, execErr, now)
 	} else {
+		result = SanitizeStoredProposalResult(result)
 		var encoded []byte
 		encoded, err = json.Marshal(result)
 		raw = string(encoded)
@@ -902,21 +901,24 @@ func (s *ActionProposalStore) FinalizeExecuting(
 	return &out, nil
 }
 
-// marshalFailedProposalResult builds the terminal failed result while keeping
-// refresh scopes. Only typed errors exposing UserSafeMessage are marked safe
-// for verbatim UI/model display; raw errors are retained for audit but masked
-// on read by the wire mapper.
+// marshalFailedProposalResult builds the terminal failed result with only
+// allowlisted business fields and vetted safe failure reasons. Raw execErr
+// strings are never persisted into result payloads.
 func marshalFailedProposalResult(result ProposalResult, execErr error, now time.Time) (string, error) {
 	payload := make(map[string]any, len(result.Payload)+2)
 	for key, value := range result.Payload {
 		payload[key] = value
 	}
-	var safe interface{ UserSafeMessage() string }
-	if execErr != nil && errors.As(execErr, &safe) {
-		payload["error"] = safe.UserSafeMessage()
-		payload["error_user_safe"] = true
-	} else if execErr != nil {
-		payload["error"] = execErr.Error()
+	if execErr != nil {
+		// Drop untrusted raw error text first; only explicit vetted safe
+		// reasons (typed UserSafeMessage or typed safe_reason) survive.
+		delete(payload, "error")
+		delete(payload, "error_user_safe")
+		var safe interface{ UserSafeMessage() string }
+		if errors.As(execErr, &safe) && strings.TrimSpace(safe.UserSafeMessage()) != "" {
+			payload["error"] = safe.UserSafeMessage()
+			payload["error_user_safe"] = true
+		}
 	}
 	stage := strings.TrimSpace(result.Stage)
 	if stage == "" {
@@ -925,10 +927,18 @@ func marshalFailedProposalResult(result ProposalResult, execErr error, now time.
 	out := ProposalResult{
 		OperationID:   result.OperationID,
 		Stage:         stage,
+		Code:          result.Code,
 		RefreshScopes: result.RefreshScopes,
 		ProcessedAt:   now.UnixMilli(),
 		Payload:       payload,
 	}
+	if out.Code == "" && execErr != nil {
+		var coded interface{ SafeErrorCode() string }
+		if errors.As(execErr, &coded) {
+			out.Code = coded.SafeErrorCode()
+		}
+	}
+	out = SanitizeStoredProposalResult(out)
 	raw, err := json.Marshal(out)
 	return string(raw), err
 }

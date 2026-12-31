@@ -273,11 +273,9 @@ func TestTelegramFinalizeExecutingSucceedsWithCancelledContext(t *testing.T) {
 		ObjectVersion: traderVersion(trRow),
 		ActionKind:    nofxiagent.ProposalActionTraderStop,
 		ToolName:      "draft_trader_action",
-		Title:         "Stop N5",
-		Summary:       "Stop N5",
-		Options:       []nofxiagent.ProposalOption{{Key: nofxiagent.ProposalOptionConfirm, Label: "Confirm", Style: "primary"}},
+		TargetName:    "N5",
+		Options:       []nofxiagent.ProposalOption{{Key: nofxiagent.ProposalOptionConfirm, Style: "primary"}},
 		Risk:          "high",
-		Lang:          "en",
 		Payload:       map[string]any{"action": "stop", "trader_id": "tr-n5"},
 		ExpiresAt:     time.Now().UTC().Add(5 * time.Minute),
 	})

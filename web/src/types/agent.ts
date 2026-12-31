@@ -1,6 +1,8 @@
 import type {
   ActionProposal,
   AgentToolCallTrace,
+  AgentToolState,
+  ManualAccountChoice,
   ManualAccountClarification,
   MessageActionProposal,
   WorkspaceFocusContext,
@@ -91,8 +93,10 @@ export interface AgentTaskSnapshotStep {
 export interface AgentTaskSnapshotTool {
   seq: number
   call_id: string
-  name?: string
-  ok?: boolean
+  kind: string
+  state: AgentToolState
+  target_label?: string
+  account_choices?: ManualAccountChoice[]
 }
 
 export interface AgentTaskSnapshot {
@@ -102,6 +106,7 @@ export interface AgentTaskSnapshot {
   text: string
   steps?: AgentTaskSnapshotStep[]
   tools?: AgentTaskSnapshotTool[]
+  proposals?: Array<{ proposal_id: string }>
   prompt_tokens: number
   completion_tokens: number
   event_count: number

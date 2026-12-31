@@ -21,6 +21,20 @@ import type {
 } from '../../types'
 import { StopPreviewList } from '../trader/StopTraderDialog'
 import { Combobox, type SelectOption } from '@/components/ui/select'
+import {
+  buildProposalOutcome,
+  formatDiffFieldLabel,
+  formatDiffValue,
+  formatProtectionStatusLabel,
+  formatProposalCardReason,
+  formatProposalOptionDescription,
+  formatProposalOptionLabel,
+  formatProposalTitle,
+  formatProposalWarning,
+  formatStageLabel,
+  isKnownProposalOptionKey,
+} from './proposalV2Labels'
+import type { ProposalWarning } from '../../types'
 
 export interface ActionProposalCardProps {
   proposal: MessageActionProposal
@@ -111,11 +125,16 @@ function statusMeta(
         borderClass: 'border-nofx-danger/35 bg-[#fdf8f8]',
       }
     case 'pending':
-    default:
       return {
         label: t('workspace.proposalStatusPending', language),
         badgeClass: 'bg-[#edf2ff] text-[#295be8] border-[#c8d7fc]',
         borderClass: 'border-[#c8d7fc] bg-white',
+      }
+    default:
+      return {
+        label: t('workspace.proposalV2.statusUnknown', language),
+        badgeClass: 'bg-[#eef2f8] text-nofx-text-muted border-[var(--line)]',
+        borderClass: 'border-[var(--line)] bg-[#f8fafd]',
       }
   }
 }
@@ -131,32 +150,14 @@ function riskMeta(
         label: t('workspace.proposal.riskHigh', language),
         className: 'border-nofx-danger/30 bg-nofx-danger/10 text-nofx-danger',
       }
-    case 'low':
-      return {
-        label: t('workspace.proposal.riskLow', language),
-        className:
-          'border-nofx-success/30 bg-nofx-success/10 text-nofx-success',
-      }
     case 'medium':
       return {
         label: t('workspace.proposal.riskMedium', language),
         className: 'border-amber-500/30 bg-amber-500/10 text-amber-800',
       }
     default:
-      return {
-        label: risk,
-        className: 'border-[var(--line)] bg-[#f4f7fc] text-nofx-text-muted',
-      }
+      return null
   }
-}
-
-function isInFlightStopWarning(text: string): boolean {
-  const normalized = text.toLowerCase()
-  return (
-    text.includes('无法撤回') ||
-    text.includes('送达交易所') ||
-    normalized.includes('cannot be recalled')
-  )
 }
 
 function optionButtonClass(option: ProposalOption): string {
@@ -173,41 +174,57 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+const ORDINARY_STAGES = new Set([
+  'sent',
+  'confirmed',
+  'committed',
+  'saved',
+  'created',
+  'forked',
+  'running',
+  'succeeded',
+])
+
+const DRAFT_OCCUPANCY_CODES = new Set([
+  'account_occupied_running',
+  'account_occupied_opaque',
+  'account_start_card_mutex',
+])
+
+function warningKey(w: ProposalWarning): string {
+  const p = w.params && typeof w.params === 'object' ? w.params : {}
+  const sorted = Object.keys(p)
+    .sort()
+    .map((k) => `${k}=${JSON.stringify(p[k])}`)
+    .join(',')
+  return `${w.code}:{${sorted}}`
+}
+
 function readResultSummaryRows(
   proposal: MessageActionProposal,
   language: Language
 ): Array<{ label: string; value: string; mono?: boolean }> {
   const rows: Array<{ label: string; value: string; mono?: boolean }> = []
-  const payload = proposal.resultPayload
-  if (proposal.operationId) {
-    rows.push({
-      label: t('workspace.proposal.resultOperationId', language),
-      value: proposal.operationId,
-      mono: true,
-    })
-  }
-  if (proposal.stage) {
+  const payload = proposal.resultPayload ?? proposal.result
+  const payloadStage =
+    payload && typeof payload.stage === 'string' ? payload.stage : ''
+  const stage = proposal.stage || payloadStage
+  if (stage && !ORDINARY_STAGES.has(stage)) {
     rows.push({
       label: t('workspace.proposal.resultStage', language),
-      value: proposal.stage,
-      mono: true,
+      value: formatStageLabel(stage, language),
     })
   }
-  if (payload && typeof payload.order_id === 'string' && payload.order_id) {
-    rows.push({
-      label: t('workspace.proposal.resultOrderId', language),
-      value: payload.order_id,
-      mono: true,
-    })
-  }
+
   if (payload && isRecord(payload.protection)) {
+    const protection = payload.protection
     const status =
-      typeof payload.protection.status === 'string'
-        ? payload.protection.status
+      typeof protection.status === 'string'
+        ? formatProtectionStatusLabel(protection.status, language)
         : ''
     const valid =
-      typeof payload.protection.coverage_valid === 'boolean'
-        ? payload.protection.coverage_valid
+      typeof protection.coverage_valid === 'boolean'
+        ? protection.coverage_valid
           ? t('workspace.proposal.resultYes', language)
           : t('workspace.proposal.resultNo', language)
         : ''
@@ -215,78 +232,59 @@ function readResultSummaryRows(
       rows.push({
         label: t('workspace.proposal.resultProtection', language),
         value: [status, valid].filter(Boolean).join(' · '),
-        mono: true,
       })
     }
   }
+
   if (payload && isRecord(payload.verification)) {
-    const checked = payload.verification.checked === true
-    const resent = payload.verification.resent === true
-    const parts = [
-      checked
-        ? `${t('workspace.proposal.resultYes', language)}`
-        : `${t('workspace.proposal.resultNo', language)}`,
-    ]
-    if (typeof payload.verification.resent === 'boolean') {
-      parts.push(`resent=${resent ? 'true' : 'false'}`)
+    const verification = payload.verification
+    const checkedText = verification.checked
+      ? t('workspace.proposal.resultYes', language)
+      : t('workspace.proposal.resultNo', language)
+    const parts = [checkedText]
+    if (typeof verification.resent === 'boolean') {
+      parts.push(
+        `${t('workspace.proposalV2.resentLabel', language)}: ${
+          verification.resent
+            ? t('workspace.proposal.resultYes', language)
+            : t('workspace.proposal.resultNo', language)
+        }`
+      )
     }
     rows.push({
       label: t('workspace.proposal.resultVerification', language),
       value: parts.join(' · '),
+    })
+  }
+
+  let remainingQty: unknown
+  if (payload && (typeof payload.remaining_quantity === 'number' || typeof payload.remaining_quantity === 'string')) {
+    remainingQty = payload.remaining_quantity
+  } else if (payload && isRecord(payload.remaining)) {
+    const rq = payload.remaining.remaining_quantity
+    if (typeof rq === 'number' || typeof rq === 'string') remainingQty = rq
+  }
+  if (remainingQty !== undefined && remainingQty !== '') {
+    rows.push({
+      label: t('workspace.proposal.resultRemaining', language),
+      value: String(remainingQty),
       mono: true,
     })
   }
-  if (payload && isRecord(payload.remaining)) {
-    const qty = payload.remaining.remaining_quantity
-    if (typeof qty === 'number' || typeof qty === 'string') {
-      rows.push({
-        label: t('workspace.proposal.resultRemaining', language),
-        value: String(qty),
-        mono: true,
-      })
-    }
-  }
+
   if (payload && isRecord(payload.emergency_close)) {
-    const stage =
+    const ecStage =
       typeof payload.emergency_close.stage === 'string'
         ? payload.emergency_close.stage
         : ''
-    const orderId =
-      typeof payload.emergency_close.order_id === 'string'
-        ? payload.emergency_close.order_id
-        : ''
-    if (stage || orderId) {
+    if (ecStage) {
       rows.push({
         label: t('workspace.proposal.resultEmergencyClose', language),
-        value: [stage, orderId].filter(Boolean).join(' · '),
-        mono: true,
+        value: formatStageLabel(ecStage, language),
       })
     }
   }
   return rows
-}
-
-function fallbackResolutionMessage(
-  proposal: MessageActionProposal,
-  language: Language
-): string {
-  if (proposal.invalidated) {
-    return t('workspace.proposal.invalidatedFallback', language)
-  }
-  switch (proposal.status) {
-    case 'executing':
-      return t('workspace.proposal.executingFallback', language)
-    case 'confirmed':
-      return t('workspace.proposalConfirmedFallback', language)
-    case 'expired':
-      return t('workspace.proposalExpiredError', language)
-    case 'superseded':
-      return t('workspace.proposal.supersededFallback', language)
-    case 'failed':
-      return t('workspace.proposal.failedFallback', language)
-    default:
-      return t('workspace.proposalCancelledFallback', language)
-  }
 }
 
 export function ActionProposalCard({
@@ -298,18 +296,31 @@ export function ActionProposalCard({
 }: ActionProposalCardProps) {
   const [submittingKey, setSubmittingKey] = useState<string | null>(null)
   const submittingRef = useRef(false)
-  // Capture mount-time focus once so switching traders never transfers an open card.
   const initialFocusTraderIdRef = useRef(focusContext.trader_id)
 
-  const forkOption = useMemo(
-    () => proposal.options.find((opt) => opt.key === 'fork_for_trader'),
+  const diffItems = useMemo(
+    () => (Array.isArray(proposal.diff) ? proposal.diff : []),
+    [proposal.diff]
+  )
+  const options = useMemo(
+    () => (Array.isArray(proposal.options) ? proposal.options : []),
     [proposal.options]
+  )
+  const forkOption = useMemo(
+    () => options.find((opt) => opt.key === 'fork_for_trader'),
+    [options]
   )
 
   const isActionable =
     proposal.status === 'pending' &&
     !proposal.alreadyResolved &&
-    !proposal.invalidated
+    !proposal.invalidated &&
+    !proposal.reconcileRequired &&
+    Boolean(proposal.expires_at) &&
+    ((proposal.target_name || '').trim() !== '' || diffItems.length > 0) &&
+    options.some(
+      (opt) => isKnownProposalOptionKey(opt.key) && opt.key !== 'cancel'
+    )
 
   const needsForkTargetSelect =
     isActionable &&
@@ -444,21 +455,31 @@ export function ActionProposalCard({
         label: formatTraderLabel(tr),
         description: traderStateLabel(tr),
       })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [duplicateTraderNames, language, proposal.affected_traders]
   )
+
+  const selectedForkTraderName = useMemo(() => {
+    const match = proposal.affected_traders.find(
+      (tr) => tr.trader_id === selectedForkTraderId
+    )
+    return match?.trader_name
+  }, [proposal.affected_traders, selectedForkTraderId])
 
   const boundTargetLabel = useMemo(() => {
     if (needsForkTargetSelect && selectedForkTraderId) {
       const match = proposal.affected_traders.find(
         (tr) => tr.trader_id === selectedForkTraderId
       )
-      return match ? formatTraderLabel(match) : selectedForkTraderId
+      return match
+        ? formatTraderLabel(match)
+        : (proposal.target_name || '')
     }
-    if (proposal.action_kind.startsWith('trader.') && stopTargetTraderId) {
+    if (proposal.action_kind.startsWith('trader.')) {
       const match = proposal.affected_traders.find(
         (tr) => tr.trader_id === stopTargetTraderId
       )
-      return match?.trader_name || stopTargetTraderId
+      return match?.trader_name || proposal.target_name || ''
     }
     return ''
   }, [
@@ -466,62 +487,87 @@ export function ActionProposalCard({
     needsForkTargetSelect,
     proposal.action_kind,
     proposal.affected_traders,
+    proposal.target_name,
     selectedForkTraderId,
     stopTargetTraderId,
   ])
 
-  const hasLargeOrderOption = proposal.options.some(
+  const hasLargeOrderOption = options.some(
     (opt) => opt.key === 'confirm_large'
   )
 
-  const visibleWarnings = useMemo(() => {
-    const raw = proposal.warnings ?? []
-    if (proposal.action_kind !== 'trader.stop') return raw
-    return raw.filter((warning) => !isInFlightStopWarning(warning))
-  }, [proposal.action_kind, proposal.warnings])
+  const outcome = useMemo(
+    () => buildProposalOutcome(proposal, language),
+    [language, proposal]
+  )
 
-  const baseResolvedMessage =
-    proposal.resolutionMessage || fallbackResolutionMessage(proposal, language)
-  const needsReproposeHint =
-    !proposal.invalidated &&
-    (proposal.errorCode === 'PROPOSAL_ALREADY_RESOLVED' ||
-      proposal.errorCode === 'PROPOSAL_EXPIRED' ||
-      proposal.errorCode === 'PROPOSAL_STALE' ||
-      proposal.errorCode === 'PROPOSAL_NOT_FOUND' ||
-      proposal.status === 'expired' ||
-      proposal.status === 'superseded' ||
-      proposal.alreadyResolved === true) &&
-    !baseResolvedMessage.includes('NOFXi')
-  const resolvedMessage = needsReproposeHint
-    ? `${baseResolvedMessage} ${t('workspace.proposal.reproposeHint', language)}`
-    : baseResolvedMessage
+  const visibleWarnings = useMemo(() => {
+    const raw = (proposal.warnings ?? []).filter(
+      (w) =>
+        w &&
+        typeof w.code === 'string' &&
+        (proposal.status === 'pending'
+          ? true
+          : !DRAFT_OCCUPANCY_CODES.has(w.code))
+    )
+    const seen = new Set<string>()
+    const out: ProposalWarning[] = []
+    for (const w of raw) {
+      if (w.code === 'in_flight_order_stop' && (isStopPreview || outcome.includesInFlight)) {
+        continue
+      }
+      const key = warningKey(w)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(w)
+    }
+    return out
+  }, [isStopPreview, outcome.includesInFlight, proposal.status, proposal.warnings])
 
   const visibleResolutionWarnings = useMemo(() => {
     const raw = proposal.resolutionWarnings ?? []
-    const normalizedMsg = resolvedMessage.trim()
-    return raw.filter((warning) => {
-      const trimmed = warning.trim()
-      if (!trimmed) return false
-      if (normalizedMsg.includes(trimmed)) return false
-      if (
-        proposal.stopOutcomeKind &&
-        isInFlightStopWarning(trimmed) &&
-        isInFlightStopWarning(normalizedMsg)
-      ) {
-        return false
+    const shownKeys = new Set(visibleWarnings.map(warningKey))
+    const seen = new Set<string>()
+    const out: ProposalWarning[] = []
+    for (const w of raw) {
+      if (!w || typeof w.code !== 'string' || !w.code.trim()) continue
+      if (w.code === 'in_flight_order_stop' && outcome.includesInFlight) {
+        continue
       }
-      return true
-    })
-  }, [proposal.resolutionWarnings, proposal.stopOutcomeKind, resolvedMessage])
+      const key = warningKey(w)
+      if (seen.has(key) || shownKeys.has(key)) continue
+      seen.add(key)
+      out.push(w)
+    }
+    return out
+  }, [proposal.resolutionWarnings, outcome.includesInFlight, visibleWarnings])
 
   const resultRows = useMemo(
     () => readResultSummaryRows(proposal, language),
     [language, proposal]
   )
 
+  const showReasonAlert =
+    proposal.status === 'failed' ||
+    Boolean(proposal.errorCode) ||
+    Boolean(
+      proposal.code &&
+        proposal.status !== 'confirmed' &&
+        proposal.status !== 'cancelled'
+    )
+  const reasonText = useMemo(
+    () => (showReasonAlert ? formatProposalCardReason(proposal, language) : ''),
+    [language, proposal, showReasonAlert]
+  )
+
   const meta = statusMeta(proposal, language)
   const risk = riskMeta(proposal.risk, language)
   const expiryLabel = formatExpiryTime(proposal.expires_at)
+
+  const showAffected =
+    proposal.affected_traders.length > 1 ||
+    (proposal.affected_traders.length === 1 &&
+      proposal.affected_traders[0].trader_id !== focusContext.trader_id)
 
   const handleOptionClick = async (option: ProposalOption) => {
     if (!isActionable || submittingRef.current) return
@@ -539,6 +585,19 @@ export function ActionProposalCard({
     }
   }
 
+  const actionableOptions = options.filter((opt) =>
+    isKnownProposalOptionKey(opt.key)
+  )
+  const hasDescriptions = actionableOptions.some(
+    (opt) =>
+      formatProposalOptionDescription(
+        opt,
+        proposal.affected_traders.length,
+        selectedForkTraderName,
+        language
+      ).length > 0
+  )
+
   return (
     <div
       data-testid={`action-proposal-card-${proposal.proposal_id}`}
@@ -547,9 +606,6 @@ export function ActionProposalCard({
       <div className="flex min-w-0 items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="break-all font-mono text-[10px] uppercase tracking-wide text-nofx-text-muted">
-              {proposal.action_kind}
-            </span>
             {risk && (
               <span
                 className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${risk.className}`}
@@ -564,7 +620,7 @@ export function ActionProposalCard({
             )}
           </div>
           <div className="mt-0.5 break-words text-[13px] font-semibold leading-snug text-nofx-text-main">
-            {proposal.title}
+            {formatProposalTitle(proposal, hasLargeOrderOption, language)}
           </div>
         </div>
         <span
@@ -582,43 +638,39 @@ export function ActionProposalCard({
         </div>
       )}
 
-      {proposal.summary && (
-        <p className="mt-1.5 break-words text-xs leading-relaxed text-nofx-text-muted">
-          {proposal.summary}
-        </p>
-      )}
-
-      {proposal.data_reliability && (
-        <div className="mt-1.5 break-words rounded-md border border-[var(--line)] bg-[#f8fafd] px-2 py-1 text-[10.5px] text-nofx-text-muted">
-          <span className="font-semibold text-nofx-text-main">
-            {t('workspace.proposal.reliabilityLabel', language)}:{' '}
-          </span>
-          {proposal.data_reliability}
-        </div>
-      )}
-
-      {proposal.diff.length > 0 && (
+      {diffItems.length > 0 && (
         <div className="mt-2.5 min-w-0 rounded-lg border border-[var(--line)] bg-[#f8fafd] p-2">
           <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-nofx-text-muted">
             {t('workspace.proposalDiffTitle', language)}
           </div>
           <div className="space-y-1.5">
-            {proposal.diff.map((item, idx) => (
+            {diffItems.map((item, idx) => (
               <div
                 key={`${item.field}-${idx}`}
                 className="min-w-0 rounded-md bg-white px-2 py-1.5 text-[11px]"
               >
                 <div className="break-words font-medium text-nofx-text-main">
-                  {item.label || item.field}
+                  {formatDiffFieldLabel(item.field, language)}
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="max-w-full break-all rounded bg-[#f4f6fa] px-1.5 py-0.5 text-nofx-text-muted line-through">
-                    {item.before ||
-                      t('workspace.proposalEmptyBefore', language)}
+                    {item.before
+                      ? formatDiffValue(
+                          item.field,
+                          item.before,
+                          item.unit,
+                          language
+                        )
+                      : t('workspace.proposalEmptyBefore', language)}
                   </span>
                   <ArrowRight className="h-3 w-3 shrink-0 text-nofx-text-muted" />
                   <span className="max-w-full break-all rounded bg-[#edf2ff] px-1.5 py-0.5 font-semibold text-[#204bc4]">
-                    {item.after}
+                    {formatDiffValue(
+                      item.field,
+                      item.after,
+                      item.unit,
+                      language
+                    )}
                   </span>
                 </div>
               </div>
@@ -627,7 +679,7 @@ export function ActionProposalCard({
         </div>
       )}
 
-      {proposal.affected_traders.length > 0 && (
+      {showAffected && (
         <div className="mt-2.5 min-w-0">
           <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-nofx-text-muted">
             {t('workspace.proposalAffectedTraders', language)}
@@ -681,11 +733,13 @@ export function ActionProposalCard({
         <div className="mt-2.5 space-y-1 rounded-lg border border-amber-200 bg-amber-50/80 p-2 text-[11px] text-amber-900">
           {visibleWarnings.map((warning, idx) => (
             <div
-              key={idx}
+              key={`${warning.code}-${idx}`}
               className="flex min-w-0 items-start gap-1.5 leading-snug"
             >
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span className="min-w-0 break-words">{warning}</span>
+              <span className="min-w-0 break-words">
+                {formatProposalWarning(warning, language)}
+              </span>
             </div>
           ))}
         </div>
@@ -716,13 +770,13 @@ export function ActionProposalCard({
         </div>
       )}
 
-      {proposal.errorMessage && (
+      {showReasonAlert && reasonText && (
         <div
           role="alert"
           className="mt-2.5 flex min-w-0 items-start gap-1.5 rounded-lg border border-nofx-danger/30 bg-nofx-danger/8 p-2 text-[11px] text-nofx-danger"
         >
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 break-words">{proposal.errorMessage}</span>
+          <span className="min-w-0 break-words">{reasonText}</span>
         </div>
       )}
 
@@ -730,38 +784,44 @@ export function ActionProposalCard({
         <div className="mt-3 space-y-2">
           <div
             className={
-              proposal.options.some((opt) => Boolean(opt.description))
-                ? 'flex flex-col gap-1.5'
-                : 'flex flex-wrap gap-1.5'
+              hasDescriptions ? 'flex flex-col gap-1.5' : 'flex flex-wrap gap-1.5'
             }
           >
-            {proposal.options.map((option) => (
-              <button
-                key={option.key}
-                type="button"
-                disabled={submittingKey !== null}
-                title={option.description}
-                onClick={() => void handleOptionClick(option)}
-                className={`max-w-full rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${optionButtonClass(option)}`}
-              >
-                <span className="block break-words">
-                  {submittingKey === option.key
-                    ? t('workspace.proposalSubmitting', language)
-                    : option.label}
-                </span>
-                {option.description && (
-                  <span
-                    className={`mt-0.5 block break-words text-[10.5px] font-normal leading-snug ${
-                      option.style === 'danger' || option.style === 'primary'
-                        ? 'text-white/85'
-                        : 'text-nofx-text-muted'
-                    }`}
+            {actionableOptions.map((option) => {
+              const description = formatProposalOptionDescription(
+                option,
+                proposal.affected_traders.length,
+                selectedForkTraderName,
+                language
+              )
+              return (
+                <div key={option.key} className="min-w-0 space-y-0.5">
+                  <button
+                    type="button"
+                    disabled={submittingKey !== null}
+                    title={description || undefined}
+                    onClick={() => void handleOptionClick(option)}
+                    className={`max-w-full rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${optionButtonClass(option)}`}
                   >
-                    {option.description}
-                  </span>
-                )}
-              </button>
-            ))}
+                    <span className="block break-words">
+                      {submittingKey === option.key
+                        ? t('workspace.proposalSubmitting', language)
+                        : formatProposalOptionLabel(
+                            option,
+                            proposal.affected_traders.length,
+                            selectedForkTraderName,
+                            language
+                          )}
+                    </span>
+                  </button>
+                  {description && (
+                    <p className="break-words px-0.5 text-[10.5px] font-normal leading-snug text-nofx-text-muted">
+                      {description}
+                    </p>
+                  )}
+                </div>
+              )
+            })}
           </div>
 
           {expiryLabel && (
@@ -794,7 +854,9 @@ export function ActionProposalCard({
               <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-nofx-text-muted" />
             )}
             <div className="min-w-0 flex-1 space-y-1">
-              <span className="block break-words">{resolvedMessage}</span>
+              {!showReasonAlert && outcome.text && (
+                <span className="block break-words">{outcome.text}</span>
+              )}
               {proposal.alreadyProcessed && (
                 <span className="inline-block rounded-full border border-[var(--line)] bg-[#eef2f8] px-1.5 py-0.5 text-[10px] font-medium text-nofx-text-muted">
                   {t('workspace.proposal.alreadyProcessedBadge', language)}
@@ -848,11 +910,13 @@ export function ActionProposalCard({
             <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50/90 p-2 text-[11px] text-amber-900">
               {visibleResolutionWarnings.map((warning, idx) => (
                 <div
-                  key={idx}
+                  key={`${warning.code}-${idx}`}
                   className="flex min-w-0 items-start gap-1.5 leading-snug"
                 >
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                  <span className="min-w-0 break-words">{warning}</span>
+                  <span className="min-w-0 break-words">
+                    {formatProposalWarning(warning, language)}
+                  </span>
                 </div>
               ))}
             </div>

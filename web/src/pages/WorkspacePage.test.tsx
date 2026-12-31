@@ -1452,22 +1452,22 @@ describe('WorkspacePage safe start/stop controls', () => {
     const proposal: ActionProposal = {
       proposal_id: 'prop_ws_1',
       action_kind: 'trader.stop',
-      title: 'Confirm stop trader: Alpha',
-      summary: 'Stop Alpha.',
+      target_name: 'Alpha',
       diff: [
         {
           field: 'is_running',
-          label: 'Run Status',
-          before: 'Running',
-          after: 'Stopped',
+          before: 'running',
+          after: 'stopped',
         },
       ],
+      warnings: [],
+      params: {},
       affected_traders: [
         { trader_id: 'running-2222', trader_name: 'Alpha', is_running: true },
       ],
       options: [
-        { key: 'confirm', label: 'Confirm', style: 'danger' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'confirm', style: 'danger' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',
@@ -1496,7 +1496,8 @@ describe('WorkspacePage safe start/stop controls', () => {
             type: 'tool_granted',
             payload: JSON.stringify({
               call_id: 'c-1',
-              name: 'get_trader_protection_status',
+              kind: 'protection_status',
+              state: 'running',
             }),
             size_bytes: 50,
             created_at: '2026-12-28T10:00:00Z',
@@ -1556,7 +1557,6 @@ describe('WorkspacePage safe start/stop controls', () => {
       status: 'confirmed',
       action_kind: 'trader.stop',
       option: 'confirm',
-      message: 'Trader stopped.',
       refresh_scopes: [
         'workspace_summary',
         'traders',
@@ -1613,7 +1613,7 @@ describe('WorkspacePage safe start/stop controls', () => {
         { token: 'jwt-token' }
       )
     )
-    await waitFor(() => expect(card).toHaveTextContent('Trader stopped.'))
+    await waitFor(() => expect(card).toHaveTextContent('Stopped'))
 
     await waitFor(() => {
       expect(

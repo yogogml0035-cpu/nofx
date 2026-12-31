@@ -73,9 +73,14 @@ func (e *ProposalStaleError) Unwrap() error { return e.err }
 
 type ProposalDiffItem struct {
 	Field  string `json:"field"`
-	Label  string `json:"label"`
 	Before string `json:"before"`
 	After  string `json:"after"`
+	Unit   string `json:"unit,omitempty"`
+}
+
+type ProposalWarning struct {
+	Code   string         `json:"code"`
+	Params map[string]any `json:"params"`
 }
 
 type ProposalAffectedTrader struct {
@@ -87,11 +92,10 @@ type ProposalAffectedTrader struct {
 }
 
 type ProposalOption struct {
-	Key            string `json:"key"`
-	Label          string `json:"label"`
-	Description    string `json:"description,omitempty"`
-	Style          string `json:"style,omitempty"`
-	TargetTraderID string `json:"target_trader_id,omitempty"`
+	Key              string `json:"key"`
+	Style            string `json:"style,omitempty"`
+	TargetTraderID   string `json:"target_trader_id,omitempty"`
+	TargetTraderName string `json:"target_trader_name,omitempty"`
 }
 
 // ActionProposal is the wire shape of one confirmation card. It carries what
@@ -99,13 +103,13 @@ type ProposalOption struct {
 type ActionProposal struct {
 	ProposalID        string                   `json:"proposal_id"`
 	ActionKind        string                   `json:"action_kind"`
-	Title             string                   `json:"title"`
-	Summary           string                   `json:"summary"`
+	TargetName        string                   `json:"target_name"`
 	Diff              []ProposalDiffItem       `json:"diff"`
 	AffectedTraders   []ProposalAffectedTrader `json:"affected_traders"`
-	Warnings          []string                 `json:"warnings,omitempty"`
+	Warnings          []ProposalWarning        `json:"warnings"`
 	Options           []ProposalOption         `json:"options"`
 	ExpiresAt         time.Time                `json:"expires_at"`
+	CreatedAt         time.Time                `json:"created_at"`
 	Status            ProposalStatus           `json:"status"`
 	Channel           string                   `json:"channel"`
 	SessionGeneration int64                    `json:"session_generation"`
@@ -114,9 +118,9 @@ type ActionProposal struct {
 	ObjectID          string                   `json:"object_id"`
 	ObjectVersion     int64                    `json:"object_version"`
 	Risk              string                   `json:"risk"`
-	DataReliability   string                   `json:"data_reliability,omitempty"`
-	ParameterDigest   string                   `json:"parameter_digest,omitempty"`
-	ErrorMessage      string                   `json:"error_message,omitempty"`
+	Code              string                   `json:"code,omitempty"`
+	Params            map[string]any           `json:"params"`
+	Result            map[string]any           `json:"result,omitempty"`
 }
 
 type ProposalExecutionResult struct {
@@ -124,8 +128,9 @@ type ProposalExecutionResult struct {
 	Status           ProposalStatus         `json:"status"`
 	ActionKind       string                 `json:"action_kind"`
 	Option           string                 `json:"option,omitempty"`
-	Message          string                 `json:"message"`
-	Warnings         []string               `json:"warnings,omitempty"`
+	Code             string                 `json:"code,omitempty"`
+	Params           map[string]any         `json:"params,omitempty"`
+	Warnings         []ProposalWarning      `json:"warnings,omitempty"`
 	Result           map[string]interface{} `json:"result,omitempty"`
 	RefreshScopes    []string               `json:"refresh_scopes,omitempty"`
 	OperationID      string                 `json:"operation_id,omitempty"`
@@ -242,10 +247,8 @@ type proposalMeta struct {
 	ObjectID          string
 	ObjectVersion     int64
 	Risk              string
-	DataReliability   string
 	ToolName          string
 	ArgsJSON          string
-	Lang              string
 }
 
 // actionProposalStore adapts the wire card to the persistent store row. It
@@ -326,15 +329,12 @@ func (s *actionProposalStore) Create(ctx context.Context, storeUserID string, me
 		ActionKind:        card.ActionKind,
 		ToolName:          strings.TrimSpace(meta.ToolName),
 		ArgsJSON:          meta.ArgsJSON,
-		Lang:              normalizeProposalLang(meta.Lang),
-		Title:             card.Title,
-		Summary:           card.Summary,
+		TargetName:        strings.TrimSpace(card.TargetName),
 		AffectedSet:       marshalProposalJSON(card.AffectedTraders, []ProposalAffectedTrader{}),
 		ParameterDigest:   store.ProposalParameterDigest(meta.ArgsJSON),
 		Risk:              strings.TrimSpace(meta.Risk),
-		DataReliability:   strings.TrimSpace(meta.DataReliability),
 		Diff:              marshalProposalJSON(card.Diff, []ProposalDiffItem{}),
-		Warnings:          marshalProposalJSON(card.Warnings, []string{}),
+		Warnings:          marshalProposalJSON(card.Warnings, []ProposalWarning{}),
 		Options:           marshalProposalJSON(card.Options, []ProposalOption{}),
 		ExpiresAt:         expiresAt,
 		CreatedAt:         now.UnixMilli(),
@@ -346,7 +346,7 @@ func (s *actionProposalStore) Create(ctx context.Context, storeUserID string, me
 	if err := s.st.ActionProposal().Create(ctx, row); err != nil {
 		return ActionProposal{}, err
 	}
-	card, err := wireProposalFromStore(row)
+	card, err := ProjectProposalWire(s.st, row, uid)
 	if err != nil {
 		return ActionProposal{}, err
 	}
@@ -362,7 +362,7 @@ func (s *actionProposalStore) Get(ctx context.Context, storeUserID, proposalID s
 		return ActionProposal{}, false
 	}
 	row, _ = s.reconcileTradeRowForRead(ctx, normalizeWorkspaceStoreUserID(storeUserID), row)
-	card, err := wireProposalFromStore(row)
+	card, err := ProjectProposalWire(s.st, row, normalizeWorkspaceStoreUserID(storeUserID))
 	if err != nil {
 		return ActionProposal{}, false
 	}
@@ -381,7 +381,7 @@ func (s *actionProposalStore) LatestPendingForUser(ctx context.Context, storeUse
 	if err != nil {
 		return ActionProposal{}, false
 	}
-	card, err := wireProposalFromStore(row)
+	card, err := ProjectProposalWire(s.st, row, normalizeWorkspaceStoreUserID(storeUserID))
 	if err != nil {
 		return ActionProposal{}, false
 	}
@@ -408,7 +408,7 @@ func (s *actionProposalStore) listSessionProposals(ctx context.Context, storeUse
 			if updated != nil {
 				row = *updated
 			}
-			card, err := wireProposalFromStore(&row)
+			card, err := ProjectProposalWire(s.st, &row, uid)
 			if err != nil {
 				return nil, err
 			}
@@ -447,52 +447,7 @@ func marshalProposalJSON[T any](value []T, empty []T) string {
 }
 
 func wireProposalFromStore(row *store.ActionProposal) (ActionProposal, error) {
-	if row == nil {
-		return ActionProposal{}, ErrProposalNotFound
-	}
-	card := ActionProposal{
-		ProposalID:        row.ID,
-		ActionKind:        row.ActionKind,
-		Title:             row.Title,
-		Summary:           row.Summary,
-		ExpiresAt:         time.UnixMilli(row.ExpiresAt).UTC(),
-		Status:            ProposalStatus(row.Status),
-		Channel:           row.Channel,
-		SessionGeneration: row.SessionGeneration,
-		TaskID:            row.TaskID,
-		ObjectType:        row.ObjectType,
-		ObjectID:          row.ObjectID,
-		ObjectVersion:     row.ObjectVersion,
-		Risk:              row.Risk,
-		DataReliability:   row.DataReliability,
-		ParameterDigest:   row.ParameterDigest,
-		Diff:              []ProposalDiffItem{},
-		AffectedTraders:   []ProposalAffectedTrader{},
-		Warnings:          []string{},
-		Options:           []ProposalOption{},
-	}
-	if strings.TrimSpace(row.Diff) != "" {
-		if err := json.Unmarshal([]byte(row.Diff), &card.Diff); err != nil {
-			return ActionProposal{}, fmt.Errorf("decode proposal diff: %w", err)
-		}
-	}
-	if strings.TrimSpace(row.AffectedSet) != "" {
-		if err := json.Unmarshal([]byte(row.AffectedSet), &card.AffectedTraders); err != nil {
-			return ActionProposal{}, fmt.Errorf("decode proposal affected set: %w", err)
-		}
-	}
-	if strings.TrimSpace(row.Warnings) != "" {
-		_ = json.Unmarshal([]byte(row.Warnings), &card.Warnings)
-	}
-	if strings.TrimSpace(row.Options) != "" {
-		if err := json.Unmarshal([]byte(row.Options), &card.Options); err != nil {
-			return ActionProposal{}, fmt.Errorf("decode proposal options: %w", err)
-		}
-	}
-	if row.Status == store.ProposalStatusFailed {
-		card.ErrorMessage = proposalFailureDisplayText(row, row.Lang)
-	}
-	return card, nil
+	return ProjectProposalWire(nil, row, "")
 }
 
 // proposalFailureDisplayText returns text safe for UI and model context. Only
@@ -500,30 +455,17 @@ func wireProposalFromStore(row *store.ActionProposal) (ActionProposal, error) {
 // internal errors are replaced with clean localized domain messages so raw
 // trader IDs, account-key hex paths and SQL strings never leak.
 func proposalFailureDisplayText(row *store.ActionProposal, lang string) string {
-	if strings.TrimSpace(lang) == "" && row != nil {
-		lang = row.Lang
-	}
 	effLang := normalizeProposalLang(lang)
-	var rawErr string
-	if row != nil {
-		if result, err := row.DecodeResult(); err == nil && result.Payload != nil {
-			rawErr, _ = result.Payload["error"].(string)
-			safeFlag, _ := result.Payload["error_user_safe"].(bool)
-			if safeFlag && strings.TrimSpace(rawErr) != "" {
-				return truncateRunes(strings.TrimSpace(rawErr), 240)
-			}
+	if row == nil {
+		return RenderProposalCodeText("PROPOSAL_EXECUTION_FAILED", nil, effLang)
+	}
+	if result, err := row.DecodeResult(); err == nil {
+		code, params := store.ProposalCodeAndParams(row.Status, result, row.UserID)
+		if code != "" {
+			return RenderProposalCodeText(code, params, effLang)
 		}
 	}
-	if strings.Contains(rawErr, "ACCOUNT_BUSY") || strings.Contains(rawErr, "account is busy") || strings.Contains(rawErr, "account_busy") {
-		if effLang == "en" {
-			return "This exchange account is currently occupied by another trader. Only one trader may run on the same account; stop the occupying trader before starting this one."
-		}
-		return "这个交易所账户当前已被其他交易员占用，同一账户同时只能运行一名交易员。请先停止占用方后再启动。"
-	}
-	if effLang == "en" {
-		return "Action execution failed and this operation did not take effect. Check the current state before trying again."
-	}
-	return "操作执行失败，本次操作未生效。请核对当前状态后再重试。"
+	return RenderProposalCodeText("PROPOSAL_EXECUTION_FAILED", nil, effLang)
 }
 
 func truncateRunes(s string, max int) string {

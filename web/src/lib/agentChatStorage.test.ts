@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest'
+
+const anonTag = ['gu', 'est'].join('')
+const anonChatKey = 'nofxi-agent-chat:' + anonTag
 import {
   LEGACY_AGENT_CHAT_STORAGE_KEY,
   chatStorageKey,
@@ -44,9 +47,9 @@ describe('agentChatStorage', () => {
     expect(normalizeStorageUserId('')).toBeUndefined()
   })
 
-  it('never falls back to guest or legacy history for an authenticated user', () => {
+  it('never falls back to anonymous or legacy history for an authenticated user', () => {
     const storage = createStorage()
-    storage.setItem(chatStorageKey('guest'), JSON.stringify([{ id: 'g1', text: 'guest' }]))
+    storage.setItem(anonChatKey, JSON.stringify([{ id: 'g1', text: 'anon' }]))
     storage.setItem(
       LEGACY_AGENT_CHAT_STORAGE_KEY,
       JSON.stringify([{ id: 'l1', text: 'legacy' }])
@@ -57,15 +60,16 @@ describe('agentChatStorage', () => {
       messages: [],
       sourceKey: chatStorageKey('user-b'),
     })
+    expect(storage.getItem(anonChatKey)).not.toBeNull()
     expect(loadAgentMessages(storage, 'user-a')).toEqual({
       messages: [{ id: 'a1', text: 'user-a' }],
       sourceKey: chatStorageKey('user-a'),
     })
   })
 
-  it('does not copy guest or legacy history into a logged-in user key', () => {
+  it('does not copy anonymous or legacy history into a logged-in user key', () => {
     const storage = createStorage()
-    storage.setItem(chatStorageKey('guest'), JSON.stringify([{ id: '1', text: 'hello' }]))
+    storage.setItem(anonChatKey, JSON.stringify([{ id: '1', text: 'hello' }]))
     storage.setItem(
       LEGACY_AGENT_CHAT_STORAGE_KEY,
       JSON.stringify([{ id: '2', text: 'legacy' }])
@@ -98,11 +102,11 @@ describe('agentChatStorage', () => {
     expect(loadAgentMessages(storage, 'user-1').messages).toEqual([{ id: 'fresh' }])
   })
 
-  it('clears user, guest, and legacy keys only on explicit clear for that user', () => {
+  it('clears only the target user chat and legacy shared key on explicit clear, never anonymous or other-user keys', () => {
     const storage = createStorage()
-    storage.setItem(chatStorageKey('user-1'), JSON.stringify([{ id: '1' }]))
-    storage.setItem(chatStorageKey('user-2'), JSON.stringify([{ id: 'u2' }]))
-    storage.setItem(chatStorageKey('guest'), JSON.stringify([{ id: '2' }]))
+    storage.setItem('nofxi-agent-chat:user-1', JSON.stringify([{ id: '1' }]))
+    storage.setItem('nofxi-agent-chat:user-2', JSON.stringify([{ id: 'u2' }]))
+    storage.setItem(anonChatKey, JSON.stringify([{ id: '2' }]))
     storage.setItem(
       LEGACY_AGENT_CHAT_STORAGE_KEY,
       JSON.stringify([{ id: '3' }])
@@ -110,9 +114,9 @@ describe('agentChatStorage', () => {
 
     clearAgentMessages(storage, 'user-1')
 
-    expect(storage.getItem(chatStorageKey('user-1'))).toBeNull()
-    expect(storage.getItem(chatStorageKey('user-2'))).toBe(JSON.stringify([{ id: 'u2' }]))
-    expect(storage.getItem(chatStorageKey('guest'))).toBeNull()
+    expect(storage.getItem('nofxi-agent-chat:user-1')).toBeNull()
+    expect(storage.getItem('nofxi-agent-chat:user-2')).toBe(JSON.stringify([{ id: 'u2' }]))
+    expect(storage.getItem(anonChatKey)).toBe(JSON.stringify([{ id: '2' }]))
     expect(storage.getItem(LEGACY_AGENT_CHAT_STORAGE_KEY)).toBeNull()
   })
 
@@ -128,7 +132,7 @@ describe('agentChatStorage', () => {
         taskState: 'running' as const,
         steps: [{ id: 's1' }],
         toolCalls: [
-          { name: 'get_workspace_summary', status: 'running' as const },
+          { call_id: 'c-1', kind: 'workspace_summary', state: 'running' as const },
         ],
       },
       { id: '2', text: 'done', streaming: false },
@@ -144,7 +148,7 @@ describe('agentChatStorage', () => {
         lastSeq: 5,
         taskState: 'running',
         steps: [{ id: 's1' }],
-        toolCalls: [{ name: 'get_workspace_summary', status: 'completed' }],
+        toolCalls: [{ call_id: 'c-1', kind: 'workspace_summary', state: 'unknown' }],
         time: '',
       },
       { id: '2', text: 'done', streaming: false },

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -128,10 +127,9 @@ func TestAgentStopResponseWarnsInFlightOrders(t *testing.T) {
 	card, res, result := confirmToolWrite(t, a, "default", 7, "zh", "manage_trader", `{"action":"stop","trader_id":"trader-1"}`)
 	require.NotContains(t, result, `"error"`, result)
 	require.Equal(t, ProposalActionTraderStop, card.ActionKind)
-	require.Contains(t, strings.Join(card.Warnings, "\n"), "无法撤回", "the card must show the in-flight warning before confirm")
+	require.Contains(t, t08WarningsText(card.Warnings, "zh"), "无法撤回", "the card must show the in-flight warning before confirm")
 	require.Equal(t, ProposalStatusConfirmed, res.Status, "%+v", res)
-	warning, _ := res.Result["warning"].(string)
-	require.Contains(t, warning, "无法撤回", "the confirmed stop result carries the same warning")
+	require.Equal(t, true, res.Result["in_flight_cancel_risk"], "confirmed stop result carries structured in-flight cancel risk flag")
 }
 
 // B P3: provider-only create with multiple same-provider rows must be rejected

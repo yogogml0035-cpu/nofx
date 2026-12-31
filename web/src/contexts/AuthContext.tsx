@@ -6,6 +6,7 @@ import { reset401Flag, httpClient } from '../lib/httpClient'
 import { normalizeLanguage } from '../i18n/translations'
 import { ROUTES } from '../router/paths'
 import { useLanguage } from './LanguageContext'
+import { useAgentChatStore } from '../stores/agentChatStore'
 
 interface User {
   id: string
@@ -79,6 +80,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Listen for unauthorized events from httpClient (401 responses)
   useEffect(() => {
     const handleUnauthorized = () => {
+      useAgentChatStore.getState().clearAllSessionMemory()
       console.log('Unauthorized event received - clearing auth state')
       // Clear auth state when 401 is detected
       setUser(null)
@@ -94,6 +96,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const handlePostAuthSuccess = (authToken: string, userInfo: User) => {
+    if (useAgentChatStore.getState().activeUserId !== userInfo.id) {
+      useAgentChatStore.getState().clearAllSessionMemory()
+    }
     reset401Flag()
 
     localStorage.setItem('auth_token', authToken)
@@ -164,6 +169,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const userInfo = {
           id: data.user_id || 'admin',
           email: data.email || 'admin@localhost',
+        }
+        if (useAgentChatStore.getState().activeUserId !== userInfo.id) {
+          useAgentChatStore.getState().clearAllSessionMemory()
         }
         localStorage.setItem('auth_token', data.token)
         localStorage.setItem('auth_user', JSON.stringify(userInfo))
@@ -250,6 +258,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // remotely. The reset-password page shows the operator how to run it.
 
   const logout = () => {
+    useAgentChatStore.getState().clearAllSessionMemory()
     const savedToken = localStorage.getItem('auth_token')
     if (savedToken) {
       fetch('/api/logout', {

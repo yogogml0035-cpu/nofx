@@ -1,10 +1,14 @@
 import type {
   ActionProposal,
+  AgentToolState,
+  ManualAccountChoice,
   ProposalAffectedTrader,
   ProposalDiffItem,
   ProposalExecutionResult,
+  ProposalExecutionResultPayload,
   ProposalOption,
   ProposalStatus,
+  ProposalWarning,
   TraderDesiredState,
   TraderRuntimeStatus,
   WorkspaceFocusContext,
@@ -14,6 +18,7 @@ import type {
   AgentTaskEvent,
   AgentTaskEventsResponse,
   AgentTaskSnapshot,
+  AgentTaskSnapshotTool,
   AgentTaskState,
   AgentTaskStreamFrame,
   AgentTaskSummary,
@@ -73,13 +78,15 @@ export class AgentApiError extends Error {
   readonly code?: string
   readonly proposal?: ActionProposal
   readonly params?: Record<string, unknown>
+  readonly operationId?: string
 
   constructor(
     message: string,
     status: number,
     code?: string,
     proposal?: ActionProposal,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    operationId?: string
   ) {
     super(message)
     this.name = 'AgentApiError'
@@ -87,6 +94,7 @@ export class AgentApiError extends Error {
     this.code = code
     this.proposal = proposal
     this.params = params
+    this.operationId = operationId
   }
 }
 
@@ -136,7 +144,7 @@ function readStringArray(value: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined
 }
 
-function parseProposalStatus(value: unknown): ProposalStatus {
+export function parseProposalStatus(value: unknown): ProposalStatus | null {
   if (
     value === 'pending' ||
     value === 'executing' ||
@@ -148,7 +156,188 @@ function parseProposalStatus(value: unknown): ProposalStatus {
   ) {
     return value
   }
-  return 'pending'
+  return null
+}
+
+export function parseToolState(value: unknown): AgentToolState {
+  if (
+    value === 'running' ||
+    value === 'completed' ||
+    value === 'failed' ||
+    value === 'unknown' ||
+    value === 'pending_confirmation'
+  ) {
+    return value
+  }
+  return 'unknown'
+}
+
+function capRunes(value: string, maxRunes: number): string {
+  return Array.from(value).slice(0, maxRunes).join('')
+}
+
+function scalarValue(value: unknown): string | number | boolean | undefined {
+  if (typeof value === 'string') return capRunes(value.trim(), 200)
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  return undefined
+}
+
+const SAFE_PARAM_KEYS = new Set([
+  'occupant_name', 'with_positions', 'reason_key', 'safe_reason',
+  'other_trader_name', 'count', 'notional', 'unit', 'field',
+  'before', 'after', 'basis', 'symbol', 'kind', 'trader_name',
+  'lifecycle_id', 'revision', 'current_revision', 'tag', 'order_ids',
+])
+
+export function sanitizeProposalParams(value: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (!isRecord(value)) return out
+  for (const [k, v] of Object.entries(value)) {
+    if (!SAFE_PARAM_KEYS.has(k)) continue
+    if (k === 'order_ids') {
+      if (!Array.isArray(v)) continue
+      const ids = v
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => capRunes(x.trim(), 64))
+        .filter(Boolean)
+        .slice(0, 50)
+      if (ids.length > 0) out[k] = ids
+      continue
+    }
+    const sv = scalarValue(v)
+    if (sv !== undefined) out[k] = sv
+  }
+  return out
+}
+
+const SAFE_RESULT_SCALARS = new Set([
+  'operation_id', 'object_type', 'object_id', 'trader_id', 'strategy_id',
+  'exchange_id', 'forked', 'version', 'initial_balance_reset', 'start_blocked',
+  'last_stop_reason', 'desired_state', 'runtime_status', 'name', 'action',
+  'symbol', 'side', 'quantity', 'estimated_notional', 'large_order_confirmed',
+  'order_id', 'filled_quantity', 'fill_price', 'contracts', 'remaining_quantity',
+  'requested_quantity', 'lifecycle_id', 'lifecycle_revision', 'lifecycle_closed',
+  'risk_source', 'protection_status', 'protection_known', 'stop_loss', 'take_profit',
+  'status', 'run_id', 'intent_written', 'authority_revoked', 'mark_written',
+  'already_stopped', 'in_flight_cancel_risk', 'in_flight_may_fill', 'reason',
+  'expected_run_id',
+])
+
+const REMAINING_KEYS = new Set([
+  'quantity_known', 'remaining_quantity', 'filled_quantity', 'quantity',
+])
+const VERIFICATION_KEYS = new Set([
+  'checked', 'resent', 'position_attribution', 'orders_readable',
+  'open_orders_count', 'positions_readable', 'matching_positions', 'matching_quantity',
+])
+const PROTECTION_KEYS = new Set([
+  'status', 'known', 'coverage_valid', 'stop_loss', 'take_profit',
+  'stop_loss_order_id', 'take_profit_order_id',
+])
+const EMERGENCY_KEYS = new Set([
+  'resent', 'stage', 'operation_id', 'order_id', 'status',
+])
+const TRADER_KEYS = new Set([
+  'id', 'name', 'ai_model_id', 'exchange_id', 'strategy_id', 'initial_balance',
+  'scan_interval_minutes', 'desired_state', 'runtime_status', 'reason', 'run_id',
+  'run_strategy_id', 'is_running', 'is_cross_margin',
+])
+const CANCEL_ITEM_KEYS = new Set(['order_id', 'symbol', 'status'])
+
+function sanitizeSubRecord(
+  value: unknown,
+  allowed: Set<string>
+): Record<string, unknown> {
+  if (!isRecord(value)) return {}
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (!allowed.has(k)) continue
+    const sv = scalarValue(v)
+    if (sv !== undefined) out[k] = sv
+  }
+  return out
+}
+
+export function sanitizeProposalResult(
+  value: unknown
+): ProposalExecutionResultPayload | undefined {
+  if (!isRecord(value)) return undefined
+  const out: ProposalExecutionResultPayload = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (SAFE_RESULT_SCALARS.has(k)) {
+      const sv = scalarValue(v)
+      if (sv !== undefined) out[k] = sv
+      continue
+    }
+    if (k === 'stage' || k === 'code') {
+      if (typeof v === 'string' && v.trim()) out[k] = capRunes(v.trim(), 80)
+      continue
+    }
+    if (k === 'refresh_scopes' && Array.isArray(v)) {
+      const scopes = v
+        .filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+        .map((x) => x.trim())
+      if (scopes.length > 0) out[k] = scopes
+      continue
+    }
+    if (k === 'remaining' || k === 'verification' || k === 'protection' || k === 'trader' || k === 'emergency_close') {
+      const keys =
+        k === 'remaining'
+          ? REMAINING_KEYS
+          : k === 'verification'
+            ? VERIFICATION_KEYS
+            : k === 'protection'
+              ? PROTECTION_KEYS
+              : k === 'trader'
+                ? TRADER_KEYS
+                : EMERGENCY_KEYS
+      const sub = sanitizeSubRecord(v, keys)
+      if (Object.keys(sub).length > 0) out[k] = sub
+      continue
+    }
+    if (k === 'cancel_items' && Array.isArray(v)) {
+      const items = v
+        .map((item) => sanitizeSubRecord(item, CANCEL_ITEM_KEYS))
+        .filter((sub) => Object.keys(sub).length > 0)
+      out[k] = items
+    }
+  }
+  return out
+}
+
+export function parseProposalWarnings(
+  value: unknown
+): ProposalWarning[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: ProposalWarning[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const code = readString(item.code).trim()
+    if (!code) continue
+    out.push({ code, params: sanitizeProposalParams(item.params) })
+  }
+  return out
+}
+
+export function parseAccountChoices(
+  value: unknown
+): ManualAccountChoice[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: ManualAccountChoice[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const exchangeId = readString(item.exchange_id).trim()
+    if (!exchangeId) continue
+    out.push({
+      exchange_id: exchangeId,
+      exchange: readString(item.exchange),
+      name: readString(item.name),
+      account_name: readString(item.account_name),
+      testnet: item.testnet === true,
+    })
+  }
+  return out.length > 0 ? out : undefined
 }
 
 function parseOptionStyle(value: unknown): ProposalOption['style'] {
@@ -185,15 +374,20 @@ function parseTraderRuntimeStatus(
 export function parseActionProposal(raw: unknown): ActionProposal | null {
   if (!isRecord(raw)) return null
   const proposalId = readString(raw.proposal_id).trim()
-  if (!proposalId) return null
+  const status = parseProposalStatus(raw.status)
+  if (!proposalId || !status) return null
 
   const diff: ProposalDiffItem[] = Array.isArray(raw.diff)
-    ? raw.diff.filter(isRecord).map((item) => ({
-        field: readString(item.field),
-        label: readString(item.label) || readString(item.field),
-        before: readString(item.before),
-        after: readString(item.after),
-      }))
+    ? raw.diff.filter(isRecord).map((item) => {
+        const d: ProposalDiffItem = {
+          field: readString(item.field),
+          before: readString(item.before),
+          after: readString(item.after),
+        }
+        const unit = readString(item.unit)
+        if (unit) d.unit = unit
+        return d
+      })
     : []
 
   const affectedTraders: ProposalAffectedTrader[] = Array.isArray(
@@ -217,70 +411,77 @@ export function parseActionProposal(raw: unknown): ActionProposal | null {
     ? raw.options
         .filter(isRecord)
         .map((item) => {
-          const opt: ProposalOption = {
-            key: readString(item.key),
-            label: readString(item.label),
-          }
-          const description = readString(item.description)
-          if (description) opt.description = description
+          const opt: ProposalOption = { key: readString(item.key) }
           const style = parseOptionStyle(item.style)
           if (style) opt.style = style
           const targetTraderId = readString(item.target_trader_id)
           if (targetTraderId) opt.target_trader_id = targetTraderId
+          const targetTraderName = readString(item.target_trader_name)
+          if (targetTraderName) opt.target_trader_name = targetTraderName
           return opt
         })
         .filter((opt) => opt.key.length > 0)
     : []
 
-  const warnings = readStringArray(raw.warnings)
   const proposal: ActionProposal = {
     proposal_id: proposalId,
     action_kind: readString(raw.action_kind),
-    title: readString(raw.title),
-    summary: readString(raw.summary),
+    target_name: readString(raw.target_name),
     diff,
     affected_traders: affectedTraders,
+    warnings: parseProposalWarnings(raw.warnings) ?? [],
     options,
     expires_at: readString(raw.expires_at),
-    status: parseProposalStatus(raw.status),
-    channel: readString(raw.channel),
-    session_generation:
-      typeof raw.session_generation === 'number' ? raw.session_generation : 0,
-    object_type: readString(raw.object_type),
-    object_id: readString(raw.object_id),
-    object_version:
-      typeof raw.object_version === 'number' ? raw.object_version : 0,
-    risk: readString(raw.risk),
+    status,
+    params: sanitizeProposalParams(raw.params),
   }
-  if (warnings) {
-    proposal.warnings = warnings
+  const createdAt = readString(raw.created_at)
+  if (createdAt) proposal.created_at = createdAt
+  const channel = readString(raw.channel)
+  if (channel) proposal.channel = channel
+  if (typeof raw.session_generation === 'number') {
+    proposal.session_generation = raw.session_generation
   }
+  const objectType = readString(raw.object_type)
+  if (objectType) proposal.object_type = objectType
+  const objectId = readString(raw.object_id)
+  if (objectId) proposal.object_id = objectId
+  if (typeof raw.object_version === 'number') {
+    proposal.object_version = raw.object_version
+  }
+  const risk = readString(raw.risk)
+  if (risk) proposal.risk = risk
   const taskId = readString(raw.task_id)
   if (taskId) proposal.task_id = taskId
-  const dataReliability = readString(raw.data_reliability)
-  if (dataReliability) proposal.data_reliability = dataReliability
-  const parameterDigest = readString(raw.parameter_digest)
-  if (parameterDigest) proposal.parameter_digest = parameterDigest
-  const errorMessage = readString(raw.error_message).trim()
-  if (errorMessage) proposal.error_message = errorMessage
+  const code = readString(raw.code).trim()
+  if (code) proposal.code = code
+  const result = sanitizeProposalResult(raw.result)
+  if (result && Object.keys(result).length > 0) proposal.result = result
   return proposal
 }
 
 function parseExecutionResult(raw: unknown): ProposalExecutionResult {
   if (!isRecord(raw)) {
-    throw new AgentApiError('Invalid proposal response', 500)
+    throw new AgentApiError('Invalid proposal response', 502, 'INVALID_PROPOSAL_STATUS')
+  }
+  const status = parseProposalStatus(raw.status)
+  if (!status) {
+    throw new AgentApiError('Invalid proposal response', 502, 'INVALID_PROPOSAL_STATUS')
   }
   const result: ProposalExecutionResult = {
     proposal_id: readString(raw.proposal_id).trim(),
-    status: parseProposalStatus(raw.status),
+    status,
     action_kind: readString(raw.action_kind),
-    message: readString(raw.message),
   }
   const option = readString(raw.option)
   if (option) result.option = option
-  const warnings = readStringArray(raw.warnings)
-  if (warnings) result.warnings = warnings
-  if (isRecord(raw.result)) result.result = raw.result
+  const code = readString(raw.code).trim()
+  if (code) result.code = code
+  if (isRecord(raw.params)) result.params = sanitizeProposalParams(raw.params)
+  const warnings = parseProposalWarnings(raw.warnings)
+  if (warnings && warnings.length > 0) result.warnings = warnings
+  const resultMap = sanitizeProposalResult(raw.result)
+  if (resultMap && Object.keys(resultMap).length > 0) result.result = resultMap
   const refreshScopes = readStringArray(raw.refresh_scopes)
   if (refreshScopes) result.refresh_scopes = refreshScopes
   const operationId = readString(raw.operation_id)
@@ -337,10 +538,8 @@ async function readAgentError(res: Response): Promise<AgentApiError> {
   } catch {
     record = null
   }
-  const message =
-    (record && (readString(record.error) || readString(record.message))) ||
-    `Request failed (${res.status})`
-  const code = record ? readString(record.code) || undefined : undefined
+  const message = `Request failed (${res.status})`
+  const code = record ? readString(record.code).trim() || undefined : undefined
   let proposal: ActionProposal | undefined
   if (
     record &&
@@ -349,8 +548,12 @@ async function readAgentError(res: Response): Promise<AgentApiError> {
   ) {
     proposal = parseActionProposal(record.proposal) ?? undefined
   }
-  const params = record && isRecord(record.params) ? record.params : undefined
-  return new AgentApiError(message, res.status, code, proposal, params)
+  const params =
+    record && isRecord(record.params)
+      ? sanitizeProposalParams(record.params)
+      : undefined
+  const operationId = record ? readString(record.operation_id).trim() || undefined : undefined
+  return new AgentApiError(message, res.status, code, proposal, params, operationId)
 }
 
 function parseAgentTaskState(value: unknown): AgentTaskState {
@@ -416,13 +619,37 @@ function parseAgentTaskSnapshot(raw: unknown): AgentTaskSnapshot | undefined {
       }))
     : undefined
   const tools = Array.isArray(raw.tools)
-    ? raw.tools.filter(isRecord).map((tool) => ({
-        seq: typeof tool.seq === 'number' ? tool.seq : 0,
-        call_id: readString(tool.call_id),
-        name: readString(tool.name) || undefined,
-        ok: typeof tool.ok === 'boolean' ? tool.ok : undefined,
-      }))
+    ? raw.tools
+        .filter(isRecord)
+        .map((tool) => {
+          const callId = readString(tool.call_id).trim()
+          if (!callId) return null
+          const item: AgentTaskSnapshotTool = {
+            seq: typeof tool.seq === 'number' ? tool.seq : 0,
+            call_id: callId,
+            kind: readString(tool.kind).trim() || 'other',
+            state: parseToolState(tool.state),
+          }
+          const targetLabel = readString(tool.target_label).trim()
+          if (targetLabel) item.target_label = targetLabel
+          const choices = parseAccountChoices(tool.account_choices)
+          if (choices) item.account_choices = choices
+          return item
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
     : undefined
+  let proposals: Array<{ proposal_id: string }> | undefined
+  if (Array.isArray(raw.proposals)) {
+    const seen = new Set<string>()
+    proposals = []
+    for (const item of raw.proposals) {
+      if (!isRecord(item)) continue
+      const pid = readString(item.proposal_id).trim()
+      if (!pid || seen.has(pid)) continue
+      seen.add(pid)
+      proposals.push({ proposal_id: pid })
+    }
+  }
   return {
     task_id: readString(raw.task_id),
     state: parseAgentTaskState(raw.state),
@@ -430,6 +657,7 @@ function parseAgentTaskSnapshot(raw: unknown): AgentTaskSnapshot | undefined {
     text: readString(raw.text),
     steps,
     tools,
+    proposals,
     prompt_tokens:
       typeof raw.prompt_tokens === 'number' ? raw.prompt_tokens : 0,
     completion_tokens:

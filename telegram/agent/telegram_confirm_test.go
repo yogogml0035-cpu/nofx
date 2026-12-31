@@ -163,8 +163,8 @@ func TestTelegramChannelIsolationDraftCreateStoppedAndSeparateStart(t *testing.T
 	require.Len(t, out.DraftedProposals, 1)
 	stratCard := out.DraftedProposals[0]
 	assert.Equal(t, ChannelTelegram, stratCard.Channel)
-	assert.NotEmpty(t, stratCard.DataReliability)
-	assert.NotEmpty(t, stratCard.Summary)
+	assert.NotEmpty(t, stratCard.TargetName)
+	assert.NotEmpty(t, stratCard.Diff)
 	assert.NotEmpty(t, stratCard.Risk)
 	assert.NotEmpty(t, out.TaskID)
 
@@ -195,7 +195,8 @@ func TestTelegramChannelIsolationDraftCreateStoppedAndSeparateStart(t *testing.T
 	out = mgr.RunWithHooks(context.Background(), 1001, "起草交易员 TG Bot", RunHooks{})
 	require.Len(t, out.DraftedProposals, 1)
 	traderCard := out.DraftedProposals[0]
-	assert.Contains(t, traderCard.Title, "默认停止")
+	assert.Contains(t, FormatProposalCard(traderCard, "zh"), "默认停止")
+	assert.Equal(t, "TG Bot", traderCard.TargetName)
 	assert.Zero(t, env.startHits.Load())
 
 	_, _, err = mgr.HandleCallback(context.Background(), 1001, "user-a", traderCard.ProposalID, nofxiagent.ProposalOptionConfirm, "zh", tgTestAuth(env.st, 1001, traderCard.ProposalID))
@@ -350,7 +351,23 @@ func TestTelegramGridStopPreviewCancelZeroAndPendingInPlaceUpdate(t *testing.T) 
 	out := mgr.RunWithHooks(context.Background(), 1001, "停止网格交易员", RunHooks{})
 	require.Len(t, out.DraftedProposals, 1)
 	stopCard := out.DraftedProposals[0]
-	joined := strings.Join(stopCard.Warnings, "\n")
+	warnTextParts := make([]string, 0, len(stopCard.Warnings))
+	codes := map[string]bool{}
+	gridCount := ""
+	for _, w := range stopCard.Warnings {
+		codes[w.Code] = true
+		warnTextParts = append(warnTextParts, nofxiagent.RenderProposalWarning(w, "zh"))
+		if w.Code == "grid_cancel_scope" {
+			gridCount = fmt.Sprint(w.Params["count"])
+		}
+	}
+	joined := strings.Join(warnTextParts, "\n")
+	assert.True(t, codes["grid_cancel_scope"], "grid cancel scope warning code required")
+	assert.Equal(t, "1", gridCount, "only the 1 own unfilled risk-increasing order is in scope (reduce-only, filled and other-trader orders excluded)")
+	assert.True(t, codes["positions_protection_retained"])
+	assert.True(t, codes["in_flight_order_stop"])
+	assert.True(t, codes["emergency_action_notice"])
+	assert.True(t, codes["cancel_confirmation_noop"])
 	assert.Contains(t, joined, "ord-own-1", "preview must list own unfilled risk-increasing order")
 	assert.NotContains(t, joined, "ord-reduce-1", "preview must exclude reduce-only/protective order")
 	assert.NotContains(t, joined, "ord-filled-1", "preview must exclude filled order")

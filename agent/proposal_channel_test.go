@@ -43,10 +43,9 @@ func TestActionProposalRejectsCrossChannelConfirmAndCancel(t *testing.T) {
 		Risk:              "medium",
 		ToolName:          "manage_strategy",
 		ArgsJSON:          `{"action":"update","strategy_id":"strat-a1","config":{"risk_control":{"btc_eth_max_leverage":8}}}`,
-		Lang:              "zh",
 	}, ActionProposal{
 		ActionKind: ProposalActionStrategyUpdate,
-		Title:      "Telegram proposal",
+		TargetName: "Telegram proposal",
 		Options:    defaultConfirmCancelOptions("zh", "primary"),
 	})
 	require.NoError(t, err)

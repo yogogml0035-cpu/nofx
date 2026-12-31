@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -43,11 +44,11 @@ func newTestProposal(t *testing.T, st *Store, actionKind string, now time.Time) 
 		UserID: proposalTestUser, Channel: AgentTaskChannelWeb,
 		ActionKind: actionKind, ObjectType: "strategy", ObjectID: "strat-1", ObjectVersion: 1,
 		ToolName: "manage_strategy", ArgsJSON: `{"action":"update","strategy_id":"strat-1"}`,
-		Lang: "zh", Title: "确认修改策略", Summary: "修改杠杆",
-		Diff:        `[{"field":"risk_control.btc_eth_max_leverage","label":"BTC/ETH 最大杠杆","before":"5","after":"12"}]`,
-		Options:     `[{"key":"confirm","label":"确认"},{"key":"cancel","label":"取消"}]`,
+		TargetName:  "动量策略",
+		Diff:        `[{"field":"risk_control.btc_eth_max_leverage","before":"5","after":"12"}]`,
+		Options:     `[{"key":"confirm"},{"key":"cancel"}]`,
 		AffectedSet: `[]`, ParameterDigest: "digest-1", Risk: "medium",
-		DataReliability: "本地配置", ExpiresAt: now.Add(5 * time.Minute).UnixMilli(),
+		ExpiresAt: now.Add(5 * time.Minute).UnixMilli(),
 	}
 	require.NoError(t, st.ActionProposal().Create(context.Background(), p))
 	return p
@@ -204,7 +205,8 @@ func TestActionProposalExecutorFailureRollsBackConfigWrite(t *testing.T) {
 	result, err := got.DecodeResult()
 	require.NoError(t, err)
 	assert.Equal(t, "failed", result.Stage)
-	assert.Contains(t, result.Payload["error"], "injected executor failure")
+	assert.NotContains(t, fmt.Sprint(result.Payload["error"]), "injected executor failure")
+	assert.NotContains(t, got.Result, "injected executor failure")
 
 	untouched, err := st.Strategy().Get(proposalTestUser, "strat-1")
 	require.NoError(t, err)

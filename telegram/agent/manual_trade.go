@@ -366,78 +366,26 @@ func (a *Agent) draftManualTrade(ctx context.Context, taskID, lang, argsJSON str
 		spec.EstimatedNotional = notionalQty * spec.ReferencePrice
 	}
 
-	options := defaultOptions(lang, "primary")
+	options := nofxiagent.BuildManualTradeProposalOptions(requiresLarge)
 	risk := "medium"
-	title := fmt.Sprintf("确认手动交易 %s %s · %s", args.Action, symbol, ex.ID)
-	summary := fmt.Sprintf("账户 %s；估算名义 %.2f USDT，当前权益 %.2f USDT。", ex.DisplayName(ex.ID), notional, equity)
-	warnings := []string{}
-	if isEnglish(lang) {
-		title = fmt.Sprintf("Confirm manual trade %s %s · %s", args.Action, symbol, ex.ID)
-		summary = fmt.Sprintf("Account %s; estimated notional %.2f USDT, equity %.2f USDT.", ex.DisplayName(ex.ID), notional, equity)
-	}
 	if requiresLarge {
 		risk = "high"
-		confirmOpt := nofxiagent.ProposalOption{
-			Key:         nofxiagent.ProposalOptionConfirmLarge,
-			Label:       "确认大额执行",
-			Style:       "danger",
-			Description: "名义金额达到大额复核阈值，需明确选择大额确认。",
-		}
-		cancelLabel := "取消"
-		if isEnglish(lang) {
-			title = fmt.Sprintf("Confirm large manual trade %s %s · %s", args.Action, symbol, ex.ID)
-			confirmOpt.Label = "Confirm large trade"
-			confirmOpt.Description = "Notional reached the large-order threshold; explicit large confirmation is required."
-			cancelLabel = "Cancel"
-			warnings = append(warnings, fmt.Sprintf("Large order review triggered (notional %.2f USDT).", notional))
-		} else {
-			warnings = append(warnings, fmt.Sprintf("已触发大额复核（名义 %.2f USDT），普通确认不会发单。", notional))
-		}
-		options = []nofxiagent.ProposalOption{
-			confirmOpt,
-			{Key: nofxiagent.ProposalOptionCancel, Label: cancelLabel, Style: "secondary"},
-		}
 	}
-	if isOpen {
-		if isEnglish(lang) {
-			summary += fmt.Sprintf(" Stop-loss %.8g / take-profit %.8g.", args.StopLoss, args.TakeProfit)
-		} else {
-			summary += fmt.Sprintf(" 随单止损 %.8g / 止盈 %.8g。", args.StopLoss, args.TakeProfit)
-		}
-	} else {
-		if isEnglish(lang) {
-			summary += fmt.Sprintf(" Side %s, position quantity %.8g, lifecycle revision %d.", spec.PositionSide, spec.PositionQuantity, spec.LifecycleRevision)
-		} else {
-			summary += fmt.Sprintf(" 方向 %s，原仓数量 %.8g，生命周期修订 %d。", spec.PositionSide, spec.PositionQuantity, spec.LifecycleRevision)
-		}
-	}
-
-	diff := []nofxiagent.ProposalDiffItem{
-		{Field: "account", Label: labelOr("交易账户", "Account", lang), Before: labelOr("未选择", "none", lang), After: ex.DisplayName(ex.ID) + " (" + ex.ID + ")"},
-		{Field: "action", Label: labelOr("动作", "Action", lang), Before: labelOr("未提交", "none", lang), After: args.Action + " " + symbol},
-		{Field: "notional", Label: labelOr("名义金额", "Notional", lang), Before: labelOr("未提交", "none", lang), After: fmt.Sprintf("%.2f USDT", notional)},
-	}
-	reliability := labelOr(
-		"实时账户权益与仓位核验；未启动自动交易员，不占用自主运行资格。",
-		"Live account equity check; no autonomous trader is started or consumed.",
-		lang,
-	)
+	diff := nofxiagent.BuildManualTradeProposalDiff(ex, spec)
+	warnings := nofxiagent.BuildManualTradeProposalWarnings(spec)
 
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
-		ObjectType:      "trade",
-		ObjectID:        ex.ID,
-		ActionKind:      nofxiagent.ProposalActionTradeExecute,
-		ToolName:        "draft_manual_trade",
-		Title:           title,
-		Summary:         summary,
-		Diff:            diff,
-		Warnings:        warnings,
-		Options:         options,
-		Risk:            risk,
-		DataReliability: reliability,
-		Lang:            lang,
-		Payload:         spec,
-		ExpiresAt:       time.Now().UTC().Add(proposalTTL),
+		ObjectType: "trade",
+		ObjectID:   ex.ID,
+		ActionKind: nofxiagent.ProposalActionTradeExecute,
+		ToolName:   "draft_manual_trade",
+		TargetName: canonical.Symbol(symbol),
+		Diff:       diff,
+		Warnings:   warnings,
+		Options:    options,
+		Risk:       risk,
+		Payload:    spec,
+		ExpiresAt:  time.Now().UTC().Add(proposalTTL),
 	})
 	if err != nil {
 		return marshalJSONError("failed to persist manual trade proposal: " + err.Error()), nil
@@ -447,7 +395,6 @@ func (a *Agent) draftManualTrade(ctx context.Context, taskID, lang, argsJSON str
 	var enriched map[string]any
 	if json.Unmarshal([]byte(raw), &enriched) == nil {
 		enriched["exchange_id"] = spec.ExchangeID
-		enriched["account_key"] = spec.AccountKey
 		enriched["requires_large_order_confirmation"] = spec.RequiresLarge
 		if spec.RequiresLarge {
 			enriched["confirmation_option"] = nofxiagent.ProposalOptionConfirmLarge

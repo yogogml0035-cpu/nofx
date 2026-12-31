@@ -481,12 +481,43 @@ func (s *Service) ExecuteTool(ctx context.Context, req ToolRequest) (ToolResult,
 		TaskID: task.ID, Attempt: task.Attempt, Type: EventToolResult,
 		Payload: mustJSON(map[string]any{
 			"call_id": req.CallID, "name": req.Name, "args": string(req.Params),
-			"state": string(ToolCallCompleted), "ok": result.OK,
+			"state": harnessToolResultEventState(result), "ok": result.OK,
 			"result":      capToolResult(string(result.Payload), maxToolResultBytes),
 			"duration_ms": time.Since(started).Milliseconds(),
 		}),
 	})
 	return result, false, nil
+}
+
+// harnessToolResultEventState maps transport/business outcome to S2 tool state
+// without importing store (store depends on harness for credential scanning).
+func harnessToolResultEventState(result ToolResult) string {
+	if !result.OK || strings.TrimSpace(result.Error) != "" {
+		return "failed"
+	}
+	trimmed := strings.TrimSpace(string(result.Payload))
+	if trimmed == "" || trimmed[0] != '{' {
+		return "completed"
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(trimmed), &m) != nil || m == nil {
+		return "completed"
+	}
+	if raw, exists := m["error"]; exists && raw != nil {
+		switch v := raw.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return "failed"
+			}
+		case bool:
+			if v {
+				return "failed"
+			}
+		default:
+			return "failed"
+		}
+	}
+	return "completed"
 }
 
 // RunStep executes one bounded model step with a durable dispatch marker.

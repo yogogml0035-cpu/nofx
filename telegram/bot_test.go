@@ -378,7 +378,8 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 		}
 	}
 	require.NotZero(t, stratCard.MessageID, "expected inline proposal card for BotStrat")
-	assert.Contains(t, stratCard.Text, "数据可靠性")
+	assert.Contains(t, stratCard.Text, "确认创建策略")
+	assert.NotContains(t, stratCard.Text, "数据可靠性", "v2 cards omit generic data reliability block")
 	fake.updates <- tgbotapi.Update{CallbackQuery: &tgbotapi.CallbackQuery{
 		ID: "cb-1", Data: *stratCard.Buttons[0].CallbackData, From: &tgbotapi.User{ID: 42},
 		Message: &tgbotapi.Message{MessageID: stratCard.MessageID, Chat: &tgbotapi.Chat{ID: 42, Type: "private"}, From: &tgbotapi.User{ID: fake.SelfID()}},

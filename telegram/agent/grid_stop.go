@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	nofxiagent "nofx/agent"
 	"nofx/kernel"
 	"nofx/store"
 )
@@ -177,4 +178,36 @@ func FormatStopWarnings(p StopPreview, lang string) []string {
 
 func isEnglish(lang string) bool {
 	return strings.EqualFold(strings.TrimSpace(lang), "en")
+}
+
+// StopProposalWarningItems converts the canonical stop preview into structured
+// v2 warning codes and safe scalar params (no pre-baked strings).
+func StopProposalWarningItems(p StopPreview) []nofxiagent.ProposalWarning {
+	out := []nofxiagent.ProposalWarning{}
+	if p.IsGrid && p.GridScope != nil {
+		ids := make([]string, 0, len(p.GridScope.CancelItems))
+		for _, item := range p.GridScope.CancelItems {
+			if strings.TrimSpace(item.OrderID) != "" {
+				ids = append(ids, strings.TrimSpace(item.OrderID))
+			}
+		}
+		params := map[string]any{"count": len(p.GridScope.CancelItems)}
+		if len(ids) > 0 {
+			params["order_ids"] = ids
+		}
+		out = append(out, nofxiagent.ProposalWarning{
+			Code: "grid_cancel_scope", Params: params,
+		})
+	}
+	out = append(out,
+		nofxiagent.ProposalWarning{Code: "positions_protection_retained", Params: map[string]any{}},
+		nofxiagent.ProposalWarning{Code: "in_flight_order_stop", Params: map[string]any{}},
+	)
+	if len(p.EmergencyActions) > 0 {
+		out = append(out, nofxiagent.ProposalWarning{
+			Code: "emergency_action_notice", Params: map[string]any{"count": len(p.EmergencyActions)},
+		})
+	}
+	out = append(out, nofxiagent.ProposalWarning{Code: "cancel_confirmation_noop", Params: map[string]any{}})
+	return out
 }

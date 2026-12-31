@@ -263,8 +263,8 @@ func TestT07WebHTTPChannelIsolationAndTelegramCallbackRefusal(t *testing.T) {
 			p := &store.ActionProposal{
 				UserID: "user-a", Channel: channel, SessionGeneration: tgGen,
 				ObjectType: "strategy", ObjectID: name, ActionKind: nofxiagent.ProposalActionStrategyCreate,
-				ArgsJSON: string(env), Lang: "zh", Title: name, Summary: name,
-				Options:   `[{"key":"confirm","label":"确认"},{"key":"cancel","label":"取消"}]`,
+				ArgsJSON: string(env), TargetName: name,
+				Options:   `[{"key":"confirm"},{"key":"cancel"}]`,
 				ExpiresAt: time.Now().Add(5 * time.Minute).UnixMilli(),
 			}
 			if channel == store.AgentTaskChannelWeb {

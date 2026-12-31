@@ -346,7 +346,11 @@ func TestStopProposalSameSourceAndCancelZeroCancellations(t *testing.T) {
 	env := newProposalTestEnv(t)
 	p := oneProposal(t, env, "manage_trader", `{"action":"stop","trader_id":"trader-a-running"}`)
 	assert.Equal(t, ProposalActionTraderStop, p.ActionKind)
-	assert.Contains(t, p.Warnings, kernel.InFlightOrderStopWarning("zh"))
+	renderedStopWarnings := make([]string, 0, len(p.Warnings))
+	for _, w := range p.Warnings {
+		renderedStopWarnings = append(renderedStopWarnings, RenderProposalWarning(w, "zh"))
+	}
+	assert.Contains(t, renderedStopWarnings, kernel.InFlightOrderStopWarning("zh"))
 
 	_, err := env.agent.CancelProposal(context.Background(), "user-a", p.ProposalID, "zh")
 	require.NoError(t, err)
@@ -369,10 +373,13 @@ func TestProposalNotFoundIncludesReproposeGuidance(t *testing.T) {
 	writeProposalError(rw, ErrProposalNotFound)
 	require.Equal(t, http.StatusNotFound, rw.Code)
 
-	var body map[string]string
+	var body map[string]any
 	require.NoError(t, json.Unmarshal(rw.Body.Bytes(), &body))
 	assert.Equal(t, "PROPOSAL_NOT_FOUND", body["code"])
-	assert.Contains(t, body["error"], "action proposal not found")
-	assert.Contains(t, body["error"], "propose again")
+	assert.NotContains(t, body, "error", "v2 wire errors never carry raw error strings")
+	assert.Contains(t, body, "params")
+	params, _ := body["params"].(map[string]any)
+	assert.Contains(t, RenderProposalCodeText("PROPOSAL_NOT_FOUND", params, "zh"), "重新发起")
+	assert.Contains(t, RenderProposalCodeText("PROPOSAL_NOT_FOUND", params, "en"), "propose again")
 
 }

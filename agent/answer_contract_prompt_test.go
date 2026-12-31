@@ -91,16 +91,15 @@ func TestAssistantAcceptRequestPairedWhyAndHowAssembly(t *testing.T) {
 	gen, err := st.AgentTask().CurrentGeneration(ctx, "user-a", channel)
 	require.NoError(t, err)
 	now := time.Now().UTC().UnixMilli()
-	occupancyReason := "这个交易所账户当时由「长线」自主运行，同一账户同时只能有一名交易员运行。"
 	failedResultRaw, err := json.Marshal(map[string]any{
 		"operation_id": "", "stage": "failed", "processed_at": now,
-		"payload": map[string]any{"error": occupancyReason, "error_user_safe": true, "error_code": "ACCOUNT_BUSY"},
+		"payload": map[string]any{"code": "ACCOUNT_BUSY", "occupant_owner_user_id": "user-a", "occupant_name_at_failure": "长线"},
 	})
 	require.NoError(t, err)
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_pair_short", UserID: "user-a", Channel: channel, SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "trader-card-short", ActionKind: ProposalActionTraderStart,
-		Title: "确认启动交易员「短线」", Status: store.ProposalStatusFailed,
+		TargetName: "短线", Status: store.ProposalStatusFailed,
 		Result: string(failedResultRaw), ExpiresAt: now + 300000, CreatedAt: now - 3000, UpdatedAt: now - 3000,
 	}))
 
@@ -141,7 +140,9 @@ func TestAssistantAcceptRequestPairedWhyAndHowAssembly(t *testing.T) {
 			}
 		}
 		sysText := sys.String()
-		assert.Contains(t, sysText, occupancyReason, "failed card's verifiable business reason must enter model context")
+		assert.Contains(t, sysText, "长线", "failed card's verifiable occupancy fact must enter model context")
+		assert.Contains(t, sysText, "同一账户")
+		assert.NotContains(t, sysText, "请先停止")
 		assert.Contains(t, sysText, "确认启动交易员「短线」")
 		assert.Contains(t, sysText, "发生时点")
 		assert.Contains(t, sysText, "不主动附带建议")
@@ -161,10 +162,9 @@ func TestAssistantAcceptRequestRecentProposalHeaderHonorsS4WhyRules(t *testing.T
 	require.NoError(t, err)
 
 	now := time.Now().UTC().UnixMilli()
-	occupancyReason := "Gate 主账户当时由「长线」使用，同一账户同时只能运行一名交易员。"
 	failedResultRaw, err := json.Marshal(map[string]any{
 		"operation_id": "", "stage": "failed", "processed_at": now,
-		"payload": map[string]any{"error": occupancyReason, "error_user_safe": true, "error_code": "ACCOUNT_BUSY"},
+		"payload": map[string]any{"code": "ACCOUNT_BUSY", "occupant_owner_user_id": "user-a", "occupant_name_at_failure": "长线"},
 	})
 	require.NoError(t, err)
 	confirmedResultRaw, err := json.Marshal(map[string]any{
@@ -176,13 +176,13 @@ func TestAssistantAcceptRequestRecentProposalHeaderHonorsS4WhyRules(t *testing.T
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_s4_long", UserID: "user-a", Channel: channel, SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "trader-long-s4", ActionKind: ProposalActionTraderStart,
-		Title: "确认启动交易员「长线」", Status: store.ProposalStatusConfirmed,
+		TargetName: "长线", Status: store.ProposalStatusConfirmed,
 		Result: string(confirmedResultRaw), ExpiresAt: now + 300000, CreatedAt: now - 5000, UpdatedAt: now - 5000,
 	}))
 	require.NoError(t, st.ActionProposal().Create(ctx, &store.ActionProposal{
 		ID: "prop_s4_short", UserID: "user-a", Channel: channel, SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "trader-short-s4", ActionKind: ProposalActionTraderStart,
-		Title: "确认启动交易员「短线」", Status: store.ProposalStatusFailed,
+		TargetName: "短线", Status: store.ProposalStatusFailed,
 		Result: string(failedResultRaw), ExpiresAt: now + 300000, CreatedAt: now - 3000, UpdatedAt: now - 3000,
 	}))
 
@@ -233,11 +233,22 @@ func TestAssistantAcceptRequestRecentProposalHeaderHonorsS4WhyRules(t *testing.T
 				assert.NotContains(t, sysText, "建议先停止", "header must not advise stopping on why-questions")
 			}
 
-			assert.Contains(t, sysText, "确认启动交易员「长线」")
-			assert.Contains(t, sysText, "确认启动交易员「短线」")
+			if tc.lang == "en" {
+				assert.Contains(t, sysText, "Confirm starting trader: 长线")
+				assert.Contains(t, sysText, "Confirm starting trader: 短线")
+			} else {
+				assert.Contains(t, sysText, "确认启动交易员「长线」")
+				assert.Contains(t, sysText, "确认启动交易员「短线」")
+			}
 			assert.Contains(t, sysText, "- [confirmed]")
 			assert.Contains(t, sysText, "- [failed]")
-			assert.Contains(t, sysText, occupancyReason)
+			assert.Contains(t, sysText, "长线")
+			if tc.lang == "en" {
+				assert.Contains(t, sysText, "only one trader may run per account")
+			} else {
+				assert.Contains(t, sysText, "同一账户")
+			}
+			assert.NotContains(t, sysText, "请先停止")
 			assert.Contains(t, sysText, tc.ruleWant)
 			assert.False(t, harness.ScanCredentials(sysText).Detected, "system context must pass ScanCredentials")
 			assert.False(t, harness.ScanCredentials(string(req.Input)).Detected, "full Accept input must pass ScanCredentials")

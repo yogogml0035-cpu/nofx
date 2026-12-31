@@ -285,9 +285,13 @@ func TestAgentUpdateTraderScanIntervalDoesNotBypassLoadGate(t *testing.T) {
 	require.Equal(t, false, traderPayload["is_running"], "Agent must report the persisted stopped state: %s", result)
 	require.Equal(t, true, res.Result["start_blocked"], "%+v", res.Result)
 	require.Contains(t, res.Result["last_stop_reason"], store.TraderStopReasonTokenGate, "%+v", res.Result)
-	warning, ok := res.Result["warning"].(string)
-	require.True(t, ok, "%+v", res.Result)
-	require.Contains(t, res.Warnings, warning, "%+v", res)
+	foundBlockedWarning := false
+	for _, w := range res.Warnings {
+		if w.Code == "trader_update_start_blocked" {
+			foundBlockedWarning = true
+		}
+	}
+	require.True(t, foundBlockedWarning, "start-blocked update must report structured warning code: %+v", res.Warnings)
 
 	trader, err := st.Trader().GetByID("trader-1")
 	require.NoError(t, err)

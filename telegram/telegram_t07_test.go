@@ -212,15 +212,15 @@ func t07SeedPendingStrategyCard(t *testing.T, st *store.Store, userID string, ch
 	require.NoError(t, err)
 	optObjs := make([]map[string]string, 0, len(opts))
 	for _, k := range opts {
-		optObjs = append(optObjs, map[string]string{"key": k, "label": k})
+		optObjs = append(optObjs, map[string]string{"key": k})
 	}
 	optRaw, err := json.Marshal(optObjs)
 	require.NoError(t, err)
 	row := &store.ActionProposal{
 		UserID: userID, Channel: "telegram", SessionGeneration: gen,
 		ObjectType: "strategy", ObjectID: stratID, ActionKind: nofxiagent.ProposalActionStrategyCreate,
-		ToolName: "draft_strategy_action", ArgsJSON: string(envRaw), Lang: "zh",
-		Title: name, Summary: "t07 summary " + name, Diff: `[]`, Warnings: `[]`,
+		ToolName: "draft_strategy_action", ArgsJSON: string(envRaw), TargetName: name,
+		Diff: `[]`, Warnings: `[]`,
 		Options: string(optRaw), AffectedSet: `[]`, Risk: "low",
 		ExpiresAt: expiresAt.UnixMilli(),
 	}
@@ -246,7 +246,7 @@ func t07WireCard(row *store.ActionProposal) nofxiagent.ActionProposal {
 	var opts []nofxiagent.ProposalOption
 	_ = json.Unmarshal([]byte(row.Options), &opts)
 	return nofxiagent.ActionProposal{
-		ProposalID: row.ID, Title: row.Title, Summary: row.Summary, Options: opts,
+		ProposalID: row.ID, TargetName: row.TargetName, Options: opts,
 		Channel: row.Channel, Status: nofxiagent.ProposalStatus(row.Status), ExpiresAt: time.UnixMilli(row.ExpiresAt).UTC(),
 	}
 }
