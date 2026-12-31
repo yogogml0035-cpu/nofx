@@ -167,12 +167,7 @@ export function StopTraderDialog({
   onConfirm,
   onCancel,
 }: StopTraderDialogProps) {
-  const [returnFocusEl] = useState<HTMLElement | null>(() =>
-    typeof document !== 'undefined' &&
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
-  )
+  const returnFocusRef = useRef<HTMLElement | null>(null)
 
   return (
     <AlertDialog
@@ -183,13 +178,28 @@ export function StopTraderDialog({
     >
       <AlertDialogContent
         data-testid="stop-trader-dialog"
+        onOpenAutoFocus={() => {
+          const active = document.activeElement
+          returnFocusRef.current =
+            active instanceof HTMLElement &&
+            active !== document.body &&
+            active !== document.documentElement
+              ? active
+              : null
+        }}
         onEscapeKeyDown={(e) => {
           if (isSubmitting) e.preventDefault()
         }}
         onCloseAutoFocus={(e) => {
-          if (returnFocusEl && returnFocusEl.isConnected) {
+          const el = returnFocusRef.current
+          if (
+            el &&
+            el !== document.body &&
+            el !== document.documentElement &&
+            el.isConnected
+          ) {
             e.preventDefault()
-            returnFocusEl.focus()
+            el.focus()
           }
         }}
         className="max-h-[85vh] w-[calc(100vw-24px)] max-w-lg overflow-y-auto border border-border bg-card p-5 text-card-foreground sm:p-6"

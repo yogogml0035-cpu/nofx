@@ -153,12 +153,7 @@ export function StartHandoverModal({
   const [nowMs, setNowMs] = useState(() => Date.now())
   const submittingRef = useRef(false)
   const refreshingRef = useRef(false)
-  const [returnFocusEl] = useState<HTMLElement | null>(() =>
-    typeof document !== 'undefined' &&
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
-  )
+  const returnFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     setContext(initialContext)
@@ -291,13 +286,28 @@ export function StartHandoverModal({
     >
       <DialogContent
         data-testid="start-handover-modal"
+        onOpenAutoFocus={() => {
+          const active = document.activeElement
+          returnFocusRef.current =
+            active instanceof HTMLElement &&
+            active !== document.body &&
+            active !== document.documentElement
+              ? active
+              : null
+        }}
         onEscapeKeyDown={(e) => {
           if (submitting) e.preventDefault()
         }}
         onCloseAutoFocus={(e) => {
-          if (returnFocusEl && returnFocusEl.isConnected) {
+          const el = returnFocusRef.current
+          if (
+            el &&
+            el !== document.body &&
+            el !== document.documentElement &&
+            el.isConnected
+          ) {
             e.preventDefault()
-            returnFocusEl.focus()
+            el.focus()
           }
         }}
         className="flex max-h-[92vh] w-[calc(100vw-24px)] max-w-3xl flex-col overflow-hidden gap-0 border border-border bg-card p-0 text-card-foreground [&>button:last-of-type]:hidden"

@@ -37,6 +37,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { cn } from '@/lib/cn'
 import { formatPrice, formatQuantity } from '../../utils/format'
 import {
   entrySourceLabel,
@@ -66,6 +67,24 @@ import {
   positionBaseUnit,
   type SideCoverageState,
 } from './positionCoverageDisplay'
+
+const COL_VISIBILITY = {
+  symbol: '',
+  side: 'hidden @[640px]:table-cell',
+  action: '',
+  entry: 'hidden @[900px]:table-cell',
+  mark: 'hidden @[900px]:table-cell',
+  qty: 'hidden @[760px]:table-cell',
+  value: 'hidden @[1100px]:table-cell',
+  lev: 'hidden @[1100px]:table-cell',
+  uPnL: 'hidden @[900px]:table-cell',
+  fees: 'hidden @[1100px]:table-cell',
+  protection: 'hidden @[510px]:table-cell',
+  margin: 'hidden @[1400px]:table-cell',
+  firstSeen: 'hidden @[1400px]:table-cell',
+  duration: 'hidden @[1400px]:table-cell',
+  liq: 'hidden @[1400px]:table-cell',
+} as const
 
 function safePrice(value?: number): string {
   return typeof value === 'number' && Number.isFinite(value)
@@ -471,54 +490,54 @@ export function WorkspacePositionsTab({
   }
 
   return (
-    <div className="min-w-0 max-w-full">
+    <div className="@container min-w-0 max-w-full">
       <div className="max-w-full overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead>
             <tr className="border-b border-border text-muted-foreground">
-              <th className="py-2 pr-3 font-semibold whitespace-nowrap">
+              <th className={cn(COL_VISIBILITY.symbol, 'py-2 pr-1.5 font-semibold whitespace-nowrap')}>
                 {t('symbol', language)}
               </th>
-              <th className="py-2 px-2 text-center font-semibold whitespace-nowrap">
+              <th className={cn(COL_VISIBILITY.side, 'py-2 px-1.5 text-center font-semibold whitespace-nowrap')}>
                 {t('side', language)}
               </th>
-              <th className="py-2 px-2 text-center font-semibold whitespace-nowrap">
+              <th className={cn(COL_VISIBILITY.action, 'py-2 px-1.5 text-center font-semibold whitespace-nowrap')}>
                 {t('traderDashboard.action', language)}
               </th>
-              <th className="hidden py-2 px-2 text-right font-semibold whitespace-nowrap md:table-cell">
+              <th className={cn(COL_VISIBILITY.entry, 'py-2 px-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('traderDashboard.entry', language)}
               </th>
-              <th className="hidden py-2 px-2 text-right font-semibold whitespace-nowrap md:table-cell">
+              <th className={cn(COL_VISIBILITY.mark, 'py-2 px-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('traderDashboard.mark', language)}
               </th>
-              <th className="py-2 px-2 text-right font-semibold whitespace-nowrap">
+              <th className={cn(COL_VISIBILITY.qty, 'py-2 px-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('traderDashboard.qty', language)}
               </th>
-              <th className="hidden py-2 px-2 text-right font-semibold whitespace-nowrap md:table-cell">
+              <th className={cn(COL_VISIBILITY.value, 'py-2 px-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('traderDashboard.value', language)}
               </th>
-              <th className="hidden py-2 px-2 text-center font-semibold whitespace-nowrap md:table-cell">
+              <th className={cn(COL_VISIBILITY.lev, 'py-2 px-1.5 text-center font-semibold whitespace-nowrap')}>
                 {t('traderDashboard.lev', language)}
               </th>
-              <th className="py-2 px-2 text-right font-semibold whitespace-nowrap">
+              <th className={cn(COL_VISIBILITY.uPnL, 'py-2 px-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('traderDashboard.uPnL', language)}
               </th>
-              <th className="hidden py-2 px-2 text-right font-semibold whitespace-nowrap lg:table-cell">
+              <th className={cn(COL_VISIBILITY.fees, 'py-2 px-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('currentPositionFields.fees', language)}
               </th>
-              <th className="hidden py-2 px-2 text-center font-semibold whitespace-nowrap md:table-cell">
+              <th className={cn(COL_VISIBILITY.protection, 'py-2 px-1.5 text-left font-semibold whitespace-nowrap')}>
                 {t('currentPositionFields.protection', language)}
               </th>
-              <th className="hidden py-2 px-2 text-right font-semibold whitespace-nowrap xl:table-cell">
+              <th className={cn(COL_VISIBILITY.margin, 'py-2 px-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('currentPositionFields.margin', language)}
               </th>
-              <th className="hidden py-2 px-2 text-right font-semibold whitespace-nowrap xl:table-cell">
+              <th className={cn(COL_VISIBILITY.firstSeen, 'py-2 px-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('currentPositionFields.firstSeen', language)}
               </th>
-              <th className="hidden py-2 px-2 text-center font-semibold whitespace-nowrap lg:table-cell">
+              <th className={cn(COL_VISIBILITY.duration, 'py-2 px-1.5 text-center font-semibold whitespace-nowrap')}>
                 {t('positionHistory.duration', language)}
               </th>
-              <th className="hidden py-2 pl-2 text-right font-semibold whitespace-nowrap lg:table-cell">
+              <th className={cn(COL_VISIBILITY.liq, 'py-2 pl-2 pr-1.5 text-right font-semibold whitespace-nowrap')}>
                 {t('traderDashboard.liq', language)}
               </th>
             </tr>
@@ -553,7 +572,7 @@ export function WorkspacePositionsTab({
                   onClick={() => onSelectSymbol(pos.symbol)}
                   className="cursor-pointer border-b border-border transition-colors hover:bg-accent/50"
                 >
-                  <td className="min-w-[168px] py-2.5 pr-3 align-top">
+                  <td className={cn(COL_VISIBILITY.symbol, 'py-2 pr-1.5 align-top')}>
                     <div className="font-mono font-semibold whitespace-nowrap text-foreground">
                       {pos.symbol}
                     </div>
@@ -631,29 +650,50 @@ export function WorkspacePositionsTab({
                       coverage.sl.state === 'wrong_side' ||
                       coverage.tp.state === 'short'
                     ) && (
-                      <div className="mt-1 flex max-w-[240px] flex-wrap items-center gap-1 text-[10px]">
+                      <div
+                        data-testid="mobile-shortfall-box"
+                        className="mt-1 flex flex-col items-start gap-0.5 text-[10px] @[510px]:hidden"
+                      >
                         {(coverage.sl.state === 'short' ||
                           coverage.sl.state === 'missing' ||
                           coverage.sl.state === 'wrong_side') && (
                           <span
-                            data-testid="sl-gap-badge"
-                            className="max-w-full whitespace-normal break-words rounded bg-destructive/10 px-1.5 py-0.5 font-semibold text-foreground"
+                            data-testid="sl-gap-mobile"
+                            className={cn(
+                              coverageBadgeClass(coverage.sl.state),
+                              'max-w-full whitespace-normal break-words'
+                            )}
                           >
                             {coverage.sl.label}
                           </span>
                         )}
-                        {coverage.tp.state === 'short' && (
-                          <span
-                            data-testid="tp-shortfall-badge"
-                            className="max-w-full whitespace-normal break-words rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-foreground"
-                          >
-                            {coverage.tp.label}
+                        {coverage.sl.state === 'short' && coverage.sl.priceText ? (
+                          <span className="max-w-full whitespace-nowrap text-muted-foreground">
+                            {coverage.sl.priceText}
                           </span>
+                        ) : null}
+                        {coverage.tp.state === 'short' && (
+                          <>
+                            <span
+                              data-testid="tp-shortfall-mobile"
+                              className={cn(
+                                coverageBadgeClass(coverage.tp.state),
+                                'max-w-full whitespace-normal'
+                              )}
+                            >
+                              {coverage.tp.label}
+                            </span>
+                            {coverage.tp.priceText ? (
+                              <span className="max-w-full whitespace-nowrap text-muted-foreground">
+                                {coverage.tp.priceText}
+                              </span>
+                            ) : null}
+                          </>
                         )}
                       </div>
                     )}
                   </td>
-                  <td className="py-2.5 px-2 text-center align-top whitespace-nowrap">
+                  <td className={cn(COL_VISIBILITY.side, 'py-2 px-1.5 text-center align-top whitespace-nowrap')}>
                     <span
                       className={`rounded-sm px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
                         isLong
@@ -664,8 +704,8 @@ export function WorkspacePositionsTab({
                       {t(isLong ? 'long' : 'short', language)}
                     </span>
                   </td>
-                  <td className="min-w-[164px] py-2.5 px-2 text-center align-top">
-                    <div className="inline-flex max-w-[240px] flex-wrap items-center justify-center gap-1.5">
+                  <td className={cn(COL_VISIBILITY.action, 'py-2 px-1 text-center align-top')}>
+                    <div className="inline-flex flex-nowrap items-center justify-center gap-1">
                       <Button
                         type="button"
                         size="sm"
@@ -676,12 +716,12 @@ export function WorkspacePositionsTab({
                         }}
                         disabled={closingPosition === lockKey}
                         title={t('traderDashboard.closePosition', language)}
-                        className="h-7 gap-1 border-border bg-card px-2 text-[11px] font-semibold text-foreground hover:bg-accent hover:text-accent-foreground"
+                        className="h-7 gap-1 border-border bg-card px-1.5 text-[11px] font-semibold text-foreground hover:bg-accent hover:text-accent-foreground"
                       >
                         {closingPosition === lockKey ? (
                           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                         ) : (
-                          <LogOut className="h-3 w-3" aria-hidden="true" />
+                          <LogOut className="hidden h-3 w-3 @[1100px]:block" aria-hidden="true" />
                         )}
                         {t('traderDashboard.close', language)}
                       </Button>
@@ -697,9 +737,9 @@ export function WorkspacePositionsTab({
                               lifecyclePos.lifecycle_id
                             )
                           }}
-                          className="h-7 gap-1 border-primary/30 bg-accent px-2 text-[11px] font-semibold text-accent-foreground hover:bg-accent/80"
+                          className="h-auto min-h-7 w-[72px] gap-1 whitespace-normal border-primary/30 bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-tight text-accent-foreground hover:bg-accent/80 @[510px]:h-7 @[510px]:w-auto @[510px]:whitespace-nowrap"
                         >
-                          <ShieldPlus className="h-3 w-3" aria-hidden="true" />
+                          <ShieldPlus className="hidden h-3 w-3 @[1100px]:block" aria-hidden="true" />
                           {t(
                             'workspace.positions.actionAddProtection',
                             language
@@ -831,10 +871,10 @@ export function WorkspacePositionsTab({
                       </DropdownMenu>
                     </div>
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono whitespace-nowrap text-foreground md:table-cell">
+                  <td className={cn(COL_VISIBILITY.entry, 'py-2 px-1.5 text-right font-mono whitespace-nowrap text-foreground')}>
                     {safePrice(pos.entry_price)}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono whitespace-nowrap text-foreground md:table-cell">
+                  <td className={cn(COL_VISIBILITY.mark, 'py-2 px-1.5 text-right font-mono whitespace-nowrap text-foreground')}>
                     {safePrice(pos.mark_price)}
                     {pos.snapshot_time_ms ? (
                       <div className="text-[9px] font-normal text-muted-foreground">
@@ -842,23 +882,23 @@ export function WorkspacePositionsTab({
                       </div>
                     ) : null}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap text-foreground">
+                  <td className={cn(COL_VISIBILITY.qty, 'py-2 px-1.5 text-right font-mono whitespace-nowrap text-foreground')}>
                     {safeQuantity(pos.quantity)}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono font-semibold whitespace-nowrap text-foreground md:table-cell">
+                  <td className={cn(COL_VISIBILITY.value, 'py-2 px-1.5 text-right font-mono font-semibold whitespace-nowrap text-foreground')}>
                     {Number.isFinite(pos.quantity) && Number.isFinite(pos.mark_price)
                       ? (pos.quantity * pos.mark_price).toFixed(2)
                       : '—'}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-center font-mono whitespace-nowrap text-primary md:table-cell">
+                  <td className={cn(COL_VISIBILITY.lev, 'py-2 px-1.5 text-center font-mono whitespace-nowrap text-primary')}>
                     {Number.isFinite(pos.leverage) ? `${pos.leverage}x` : '—'}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap">
+                  <td className={cn(COL_VISIBILITY.uPnL, 'py-2 px-1.5 text-right font-mono whitespace-nowrap')}>
                     <span className="font-semibold text-foreground">
                       {formatUnrealizedPnl(pos.unrealized_pnl)}
                     </span>
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono text-[10px] whitespace-nowrap text-muted-foreground lg:table-cell">
+                  <td className={cn(COL_VISIBILITY.fees, 'py-2 px-1.5 text-right font-mono text-[10px] whitespace-nowrap text-muted-foreground')}>
                     <div>{fees.entry}</div>
                     <div>{fees.exit}</div>
                     <div title={pos.funding_note || ''}>{fees.funding}</div>
@@ -867,56 +907,57 @@ export function WorkspacePositionsTab({
                         t('modelUsage.unavailable', language)}
                     </div>
                   </td>
-                  <td className="hidden py-2.5 px-2 text-center font-mono text-[10px] text-foreground md:table-cell">
-                    <div className="whitespace-nowrap">
+                  <td className={cn(COL_VISIBILITY.protection, 'py-2 px-1.5 text-left align-top text-[10px] text-foreground')}>
+                    <div className="whitespace-nowrap text-muted-foreground">
                       {t('currentPositionFields.stopLoss', language)}{' '}
-                      {coverage.slEffectivePrice}
+                      <span className="font-mono text-foreground">{coverage.slEffectivePrice}</span>
                     </div>
-                    <div className="whitespace-nowrap">
+                    <div className="whitespace-nowrap text-muted-foreground">
                       {t('currentPositionFields.takeProfit', language)}{' '}
-                      {coverage.tpEffectivePrice}
+                      <span className="font-mono text-foreground">{coverage.tpEffectivePrice}</span>
                     </div>
-                    <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
-                      <span className="text-muted-foreground">
-                        SL
-                      </span>
+                    <div className="mt-0.5 flex flex-nowrap items-center justify-start gap-1 whitespace-nowrap">
+                      <span className="shrink-0 text-muted-foreground">SL</span>
                       <span className={coverageBadgeClass(coverage.sl.state)}>
                         {coverage.sl.label}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1">
-                      <span className="text-muted-foreground">
-                        TP
-                      </span>
-                      <span className={coverageBadgeClass(coverage.tp.state)}>
+                    <div className="mt-0.5 flex flex-nowrap items-center justify-start gap-1 whitespace-nowrap">
+                      {coverage.tp.state === 'short' ? null : (
+                        <span className="shrink-0 text-muted-foreground">TP</span>
+                      )}
+                      <span
+                        data-testid={coverage.tp.state === 'short' ? 'tp-shortfall-badge' : undefined}
+                        className={coverageBadgeClass(coverage.tp.state)}
+                      >
                         {coverage.tp.label}
                       </span>
                     </div>
                     {coverage.sl.state === 'short' && coverage.sl.priceText ? (
-                      <div className="mt-0.5 text-muted-foreground">
+                      <div className="mt-0.5 whitespace-nowrap text-muted-foreground">
                         {coverage.sl.priceText}
                       </div>
                     ) : null}
                     {coverage.tp.state === 'short' && coverage.tp.priceText ? (
-                      <div className="mt-0.5 text-muted-foreground">
+                      <div className="mt-0.5 whitespace-nowrap text-muted-foreground">
                         {coverage.tp.priceText}
                       </div>
                     ) : null}
                     {pos.protection_captured_at_ms ? (
-                      <div className="mt-0.5 text-[9px] text-muted-foreground">
+                      <div className="mt-0.5 whitespace-nowrap text-[9px] text-muted-foreground">
                         {t('currentPositionFields.capturedAt', language)}{' '}
                         {formatMoment(pos.protection_captured_at_ms, language)}
                       </div>
                     ) : null}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono text-[10px] whitespace-nowrap text-muted-foreground xl:table-cell">
+                  <td className={cn(COL_VISIBILITY.margin, 'py-2 px-1.5 text-right font-mono text-[10px] whitespace-nowrap text-muted-foreground')}>
                     {marginBasisLabel(pos, language)}
                   </td>
-                  <td className="hidden py-2.5 px-2 text-right font-mono text-[9px] whitespace-nowrap text-muted-foreground xl:table-cell">
+                  <td className={cn(COL_VISIBILITY.firstSeen, 'py-2 px-1.5 text-right font-mono text-[9px] whitespace-nowrap text-muted-foreground')}>
                     {firstSeenLabel(pos, language)}
                   </td>
                   <td
-                    className="hidden py-2.5 px-2 text-center font-mono whitespace-nowrap text-muted-foreground lg:table-cell"
+                    className={cn(COL_VISIBILITY.duration, 'py-2 px-1.5 text-center font-mono whitespace-nowrap text-muted-foreground')}
                     title={
                       pos.entry_time_ms
                         ? t('dashboardPage.entryOpened', language, {
@@ -936,7 +977,7 @@ export function WorkspacePositionsTab({
                       {entrySourceLabel(pos)}
                     </div>
                   </td>
-                  <td className="hidden py-2.5 pl-2 text-right font-mono whitespace-nowrap text-muted-foreground lg:table-cell">
+                  <td className={cn(COL_VISIBILITY.liq, 'py-2 pl-2 pr-1.5 text-right font-mono whitespace-nowrap text-muted-foreground')}>
                     {safePrice(pos.liquidation_price)}
                   </td>
                 </tr>

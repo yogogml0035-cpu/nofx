@@ -859,3 +859,181 @@ describe('WorkspacePositionsTab T11 AC-03 per-side coverage, DropdownMenu, permi
     }
   })
 })
+
+describe('WorkspacePositionsTab R2 SL/TP layout and shortfall dedup contract', () => {
+  const partialPos: Position = {
+    ...positions[0],
+    symbol: 'ETHUSDT',
+    side: 'short',
+    entry_price: 3100,
+    mark_price: 3050,
+    quantity: 1.285,
+    stop_loss: 3300,
+    take_profit: 0,
+    position_quantity: 1.285,
+    stop_loss_covered_quantity: 1.285,
+    take_profit_covered_quantity: 0.64,
+    observed_stop_loss_price: 3300,
+    observed_take_profit_price: 2900,
+    protection_status: 'sl_only',
+    protection_coverage_valid: false,
+    issues: [{ code: 'coverage_short', params: { kind: 'take_profit' } }],
+  }
+  const partialLp: StartContextResponse['positions'][number] = {
+    ...startContext.positions[0],
+    lifecycle_id: 'lc-eth-r2',
+    symbol: 'ETHUSDT',
+    contract: 'ETHUSDT',
+    side: 'short',
+    quantity: 1.285,
+    handover: {
+      candidate: true,
+      default: 'take_over',
+      choices: ['take_over', 'manual_only'],
+    },
+  }
+  const partialCtx: StartContextResponse = {
+    ...startContext,
+    positions: [partialLp],
+  }
+  const visTokens = (el: Element) =>
+    (el.getAttribute('class') || '')
+      .split(/\s+/)
+      .filter((c) =>
+        /(^|:)(hidden|table-cell|block|inline-block|inline)$/.test(c)
+      )
+      .sort()
+  const getProtTd = (badge: HTMLElement) => badge.closest('td') as HTMLElement
+
+  it('P4 zh: single visible shortfall per tier via exact complementary classes with partial price in both', () => {
+    renderTab({ positions: [partialPos], startContext: partialCtx })
+    expect(screen.getAllByTestId('tp-shortfall-badge')).toHaveLength(1)
+    const badge = screen.getByTestId('tp-shortfall-badge')
+    expect(badge.textContent).toBe('止盈覆盖不足 0.64 / 1.285 ETH')
+    expect(badge.classList.contains('whitespace-nowrap')).toBe(true)
+    const protTd = getProtTd(badge)
+    const row = protTd.closest('tr') as HTMLElement
+    const symbolTd = row.querySelector('td') as HTMLElement
+    expect(protTd).not.toBe(symbolTd)
+    expect(visTokens(protTd)).toEqual(['@[510px]:table-cell', 'hidden'])
+    const mobileBox = screen.getByTestId('mobile-shortfall-box')
+    expect(mobileBox.closest('td')).toBe(symbolTd)
+    expect(visTokens(mobileBox)).toEqual(['@[510px]:hidden'])
+    expect(mobileBox.textContent).toContain('止盈覆盖不足 0.64 / 1.285 ETH')
+    expect(mobileBox.textContent).toContain('部分止盈价 2900.00')
+    const priceDiv = Array.from(protTd.querySelectorAll('div')).find(
+      (d) => d.textContent === '部分止盈价 2900.00'
+    )
+    expect(priceDiv).toBeTruthy()
+    expect(priceDiv!.children.length).toBe(0)
+    expect(priceDiv!.classList.contains('hidden')).toBe(false)
+    expect(priceDiv!.classList.contains('whitespace-nowrap')).toBe(true)
+    expect(row.textContent).not.toContain('待补止损')
+    expect(screen.queryByRole('button', { name: '补止损并接管' })).toBeNull()
+  })
+
+  it('P4 en: exact complementary shortfall blocks carry ETH unit and 2900.00 partial price', () => {
+    renderTab({
+      language: 'en',
+      positions: [partialPos],
+      startContext: partialCtx,
+    })
+    expect(screen.getAllByTestId('tp-shortfall-badge')).toHaveLength(1)
+    const badge = screen.getByTestId('tp-shortfall-badge')
+    expect(badge.textContent).toBe('TP coverage shortfall 0.64 / 1.285 ETH')
+    const protTd = getProtTd(badge)
+    expect(visTokens(protTd)).toEqual(['@[510px]:table-cell', 'hidden'])
+    const mobileBox = screen.getByTestId('mobile-shortfall-box')
+    expect(visTokens(mobileBox)).toEqual(['@[510px]:hidden'])
+    expect(mobileBox.textContent).toContain(
+      'TP coverage shortfall 0.64 / 1.285 ETH'
+    )
+    expect(mobileBox.textContent).toContain('Partial TP price 2900.00')
+    const priceDiv = Array.from(protTd.querySelectorAll('div')).find(
+      (d) => d.textContent === 'Partial TP price 2900.00'
+    )
+    expect(priceDiv).toBeTruthy()
+    expect(priceDiv!.classList.contains('hidden')).toBe(false)
+    expect(priceDiv!.classList.contains('whitespace-nowrap')).toBe(true)
+    expect(screen.queryByText(/Missing stop-loss/)).toBeNull()
+  })
+
+  it('keeps th/td visibility tokens equal per column and SL/TP on @[510px] container breakpoint in outer @container', () => {
+    renderTab({
+      positions: [positions[0], partialPos],
+      startContext: partialCtx,
+    })
+    const closeBtn = screen.getAllByRole('button', { name: '平仓' })[0]
+    const table = closeBtn.closest('table') as HTMLTableElement
+    const scrollWrap = table.parentElement as HTMLElement
+    expect(scrollWrap.className).toContain('overflow-x-auto')
+    const outerWrap = scrollWrap.parentElement as HTMLElement
+    expect(outerWrap.classList.contains('@container')).toBe(true)
+    expect(scrollWrap.classList.contains('@container')).toBe(false)
+    const ths = Array.from(table.querySelectorAll('thead th'))
+    expect(ths).toHaveLength(15)
+    for (const tr of Array.from(table.querySelectorAll('tbody tr'))) {
+      const tds = Array.from(tr.children).filter((el) => el.tagName === 'TD')
+      expect(tds).toHaveLength(ths.length)
+      for (let i = 0; i < ths.length; i++) {
+        expect(visTokens(tds[i]), `row cell ${i} visibility`).toEqual(
+          visTokens(ths[i])
+        )
+      }
+      expect(visTokens(tds[10])).toEqual(['@[510px]:table-cell', 'hidden'])
+    }
+    expect(visTokens(ths[10])).toEqual(['@[510px]:table-cell', 'hidden'])
+    expect(visTokens(ths[0])).toEqual([])
+    expect(visTokens(ths[2])).toEqual([])
+  })
+
+  it('keeps close, add-protection and menu trigger in one flex-nowrap row and SL label on one nowrap line', () => {
+    renderTab({ positions: [positions[0]], startContext })
+    const closeBtn = screen.getByRole('button', { name: '平仓' })
+    const addBtn = screen.getByRole('button', { name: '补止损并接管' })
+    const moreBtn = screen.getByRole('button', { name: '更多操作' })
+    const actionRow = closeBtn.parentElement as HTMLElement
+    expect(addBtn.parentElement).toBe(actionRow)
+    expect(moreBtn.parentElement).toBe(actionRow)
+    expect(actionRow.classList.contains('flex-nowrap')).toBe(true)
+    expect(actionRow.classList.contains('flex-wrap')).toBe(false)
+    const actionTd = closeBtn.closest('td') as HTMLElement
+    const symbolTd = actionTd.parentElement!.children[0] as HTMLElement
+    expect(actionTd.className).not.toMatch(/min-w-\[\d+px\]/)
+    expect(symbolTd.className).not.toMatch(/min-w-\[\d+px\]/)
+    const protTd = symbolTd.parentElement!.children[10] as HTMLElement
+    const slBadge = Array.from(protTd.querySelectorAll('span')).find(
+      (s) => s.textContent === '待补止损'
+    ) as HTMLElement
+    expect(slBadge).toBeTruthy()
+    expect(slBadge.classList.contains('whitespace-nowrap')).toBe(true)
+    const slRow = slBadge.parentElement as HTMLElement
+    expect(slRow.classList.contains('flex-nowrap')).toBe(true)
+    expect(slRow.classList.contains('flex-wrap')).toBe(false)
+  })
+
+  it('P5 SL shortfall has complementary single-visible blocks and partial SL price in both tiers', () => {
+    const slShortPos: Position = {
+      ...positions[0],
+      stop_loss: 0,
+      stop_loss_covered_quantity: 0.1,
+      observed_stop_loss_price: 3150,
+      protection_coverage_valid: false,
+      issues: [{ code: 'coverage_short', params: { kind: 'stop_loss' } }],
+    }
+    renderTab({ positions: [slShortPos], startContext })
+    expect(screen.getAllByTestId('sl-gap-mobile')).toHaveLength(1)
+    const mobileBox = screen.getByTestId('mobile-shortfall-box')
+    expect(visTokens(mobileBox)).toEqual(['@[510px]:hidden'])
+    expect(mobileBox.textContent).toContain('止损覆盖不足 0.10 / 0.25 BTC')
+    expect(mobileBox.textContent).toContain('部分止损价 3150.00')
+    const protTd = (mobileBox.closest('tr') as HTMLElement)
+      .children[10] as HTMLElement
+    expect(visTokens(protTd)).toEqual(['@[510px]:table-cell', 'hidden'])
+    const priceDiv = Array.from(protTd.querySelectorAll('div')).find(
+      (d) => d.textContent === '部分止损价 3150.00'
+    )
+    expect(priceDiv).toBeTruthy()
+    expect(priceDiv!.classList.contains('hidden')).toBe(false)
+  })
+})
