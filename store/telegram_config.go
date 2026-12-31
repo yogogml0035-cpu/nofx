@@ -22,6 +22,7 @@ type TelegramConfig struct {
 	ChatID        int64     `gorm:"column:chat_id"`
 	Username      string    `gorm:"column:username"` // @username for display
 	BoundSenderID *int64    `gorm:"column:bound_sender_id"`
+	BoundNonce    string    `gorm:"column:bound_nonce;not null;default:''"`
 	BoundAt       time.Time `gorm:"column:bound_at"`
 	ModelID       string    `gorm:"column:model_id;default:''"` // AI model used for Telegram replies
 	Language      string    `gorm:"column:language;default:''"` // "zh" or "en"; empty = not chosen yet
@@ -132,9 +133,13 @@ func (s *telegramConfigStore) BackfillBoundSender(chatID, senderID int64) (bool,
 	if chatID <= 0 || cfg.ChatID == 0 || cfg.ChatID != chatID || senderID != chatID {
 		return false, nil
 	}
+	nonce, err := newBoundNonce()
+	if err != nil {
+		return false, err
+	}
 	res := s.db.Model(&TelegramConfig{}).
 		Where("id = 1 AND bound_sender_id IS NULL AND chat_id = ?", chatID).
-		Updates(map[string]any{"bound_sender_id": senderID, "updated_at": time.Now().UTC()})
+		Updates(map[string]any{"bound_sender_id": senderID, "bound_nonce": nonce, "updated_at": time.Now().UTC()})
 	if res.Error != nil {
 		return false, res.Error
 	}
@@ -217,10 +222,14 @@ func (s *telegramConfigStore) ConsumeBindToken(rawToken, userID string, chatID, 
 	}
 
 	delete(s.bindTokens, key)
+	nonce, err := newBoundNonce()
+	if err != nil {
+		return err
+	}
 	boundAt := s.nextBoundAtLocked(cfg.BoundAt)
 	updates := map[string]any{
 		"chat_id": chatID, "username": username, "bound_sender_id": senderID,
-		"bound_at": boundAt, "updated_at": now,
+		"bound_at": boundAt, "bound_nonce": nonce, "updated_at": now,
 	}
 	if err := s.upsertRowLocked(updates); err != nil {
 		return err
@@ -263,6 +272,14 @@ func (s *telegramConfigStore) upsertRowLocked(updates map[string]any) error {
 	return s.db.Model(&TelegramConfig{}).Where("id = 1").Updates(updates).Error
 }
 
+func newBoundNonce() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 func (s *telegramConfigStore) SaveToken(botToken string) error {
 	return s.Save(botToken, "")
 }
@@ -298,9 +315,13 @@ func (s *telegramConfigStore) BindUser(chatID int64, username string) error {
 	now := time.Now().UTC()
 	boundAt := s.nextBoundAtLocked(cfg.BoundAt)
 	senderID := chatID
+	nonce, err := newBoundNonce()
+	if err != nil {
+		return err
+	}
 	return s.upsertRowLocked(map[string]any{
 		"chat_id": chatID, "username": username, "bound_sender_id": senderID,
-		"bound_at": boundAt, "updated_at": now,
+		"bound_at": boundAt, "bound_nonce": nonce, "updated_at": now,
 	})
 }
 
@@ -343,7 +364,7 @@ func (s *telegramConfigStore) Unbind() error {
 	s.bindTokens = make(map[string]bindTokenEntry)
 	return s.db.Model(&TelegramConfig{}).Where("id = 1").Updates(map[string]interface{}{
 		"chat_id": 0, "username": "", "bound_sender_id": nil,
-		"bound_at": time.Time{}, "updated_at": time.Now().UTC(),
+		"bound_at": time.Time{}, "bound_nonce": "", "updated_at": time.Now().UTC(),
 	}).Error
 }
 

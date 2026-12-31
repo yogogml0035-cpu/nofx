@@ -252,6 +252,7 @@ func TestTelegramFinalizeExecutingSucceedsWithCancelledContext(t *testing.T) {
 	a := New(port, "bot-token-test", "user-a", nil, testPrompt)
 	a.st = st
 	a.chatID = 1001
+	a.SetBotSelfID(testBotSelfID)
 	a.permCheck = func(string, int64, string) (bool, string) { return true, "" }
 
 	trRow, err := st.Trader().GetByID("tr-n5")

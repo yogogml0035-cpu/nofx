@@ -107,6 +107,7 @@ func (e *tgTestEnv) newManager(llm *mockLLM, extraOpts ...ManagerOption) *Manage
 	t := e.t
 	opts := append([]ManagerOption{
 		WithStore(e.st),
+		WithBotSelfID(testBotSelfID),
 		WithClock(func() time.Time { return e.now }),
 		WithLangFunc(func() string { return "zh" }),
 	}, extraOpts...)

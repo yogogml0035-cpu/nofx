@@ -222,6 +222,7 @@ func TestWaveC_HandoverRequiredMessageOnTelegramStart(t *testing.T) {
 	t.Cleanup(func() { SetTaskSubmitterFactory(nil) })
 	mgr := NewManager(port, "tok", "alice@example.com", "user-a", mockGetLLM(llm),
 		WithStore(env.st),
+		WithBotSelfID(testBotSelfID),
 		WithLangFunc(func() string { return "zh" }),
 	)
 	out := mgr.RunWithHooks(context.Background(), 1001, "start", RunHooks{})

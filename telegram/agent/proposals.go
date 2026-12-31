@@ -55,6 +55,7 @@ type BindingSnapshot struct {
 	ChatID        int64  `json:"chat_id"`
 	BoundAtNano   int64  `json:"bound_at_nano"`
 	BoundSenderID int64  `json:"bound_sender_id,omitempty"`
+	BindNonce     string `json:"bind_nonce,omitempty"`
 }
 
 // PermissionProvider decides whether the bound user/chat may execute actionKind.
@@ -179,23 +180,22 @@ func (a *Agent) verifyTelegramCardEnvelopeDB(db *gorm.DB, callerUserID string, c
 	if cfg.ChatID != callerChatID || *cfg.BoundSenderID != auth.SenderID {
 		return ErrBindingChanged
 	}
-	botSelfID := auth.BotSelfID
-	if botSelfID == 0 {
-		botSelfID = a.botSelfID
-	}
-	if botSelfID == 0 || auth.MsgSenderID != botSelfID {
+	if a.botSelfID == 0 || auth.MsgSenderID != a.botSelfID {
 		return ErrBindingChanged
 	}
-	if env.BotSelfID != 0 && env.BotSelfID != botSelfID {
+	if auth.BotSelfID != 0 && auth.BotSelfID != a.botSelfID {
 		return ErrBindingChanged
 	}
-	if a.botSelfID != 0 && a.botSelfID != botSelfID {
+	if env.BotSelfID != 0 && env.BotSelfID != a.botSelfID {
 		return ErrBindingChanged
 	}
 	if row.TelegramMessageID == nil || *row.TelegramMessageID == 0 || *row.TelegramMessageID != auth.MsgID {
 		return ErrBindingChanged
 	}
 	if cfg.BoundAt.UTC().UnixNano() != env.Binding.BoundAtNano {
+		return ErrBindingChanged
+	}
+	if cfg.BoundNonce == "" || env.Binding.BindNonce == "" || cfg.BoundNonce != env.Binding.BindNonce {
 		return ErrBindingChanged
 	}
 	if env.Binding.BoundSenderID != 0 && *cfg.BoundSenderID != env.Binding.BoundSenderID {
@@ -319,6 +319,7 @@ func (a *Agent) captureBinding() (BindingSnapshot, error) {
 		ChatID:        cfg.ChatID,
 		BoundAtNano:   cfg.BoundAt.UTC().UnixNano(),
 		BoundSenderID: derefInt64(cfg.BoundSenderID),
+		BindNonce:     cfg.BoundNonce,
 	}, nil
 }
 
