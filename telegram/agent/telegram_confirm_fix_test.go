@@ -210,6 +210,7 @@ func TestFix26_B1_ConcurrentDualAgentClaimExecutesAtMostOnce(t *testing.T) {
 	t.Cleanup(func() { SetTaskSubmitterFactory(nil) })
 	mgr := NewManager(racePort, "tok", "alice@example.com", "user-a", mockGetLLM(llm),
 		WithStore(env.st),
+		WithBotSelfID(testBotSelfID),
 		WithClock(func() time.Time { return env.now }),
 		WithLangFunc(func() string { return "zh" }),
 		WithEquityFetcher(eqFn),
@@ -222,6 +223,7 @@ func TestFix26_B1_ConcurrentDualAgentClaimExecutesAtMostOnce(t *testing.T) {
 	newReplica := func() *Agent {
 		a := New(racePort, "tok", "user-a", mockGetLLM(llm), "")
 		a.st, a.chatID, a.equityFn, a.tradeExec = env.st, 1001, eqFn, execFn
+		a.SetBotSelfID(testBotSelfID)
 		a.nowFn = func() time.Time { return env.now }
 		return a
 	}

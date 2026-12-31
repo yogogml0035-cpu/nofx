@@ -483,12 +483,24 @@ func TestBotLoopEndToEndEvidenceDouble(t *testing.T) {
 	}}
 	require.Eventually(t, func() bool {
 		for _, s := range fake.snapshot() {
-			if s.Kind == "edit" && s.MessageID == blockedCard.MessageID && strings.Contains(s.Text, "绑定或权限已变化") {
+			if s.Kind == "callback" && s.CallbackID == "cb-perm-denied" && strings.Contains(s.Text, "绑定或权限已变化") {
 				return true
 			}
 		}
 		return false
 	}, 5*time.Second, 10*time.Millisecond)
+	blockedEdits := 0
+	for _, s := range fake.snapshot() {
+		if (s.Kind == "edit" || s.Kind == "markup_edit") && s.MessageID == blockedCard.MessageID {
+			blockedEdits++
+		}
+	}
+	assert.Zero(t, blockedEdits, "rejected permission callback must leave original card message and keyboard untouched")
+	blockedPID, _, cbOK := tgagent.DecodeCallbackData(*blockedCard.Buttons[0].CallbackData)
+	require.True(t, cbOK)
+	blockedRow, err := st.ActionProposal().GetForUser(context.Background(), "user-1", blockedPID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ProposalStatusPending, blockedRow.Status)
 
 	// 8. Close updates channel and assert full bot evidence transcript.
 	close(fake.updates)

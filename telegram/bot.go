@@ -356,15 +356,34 @@ func runBotLoop(ctx context.Context, bot BotClient, cfg *config.Config, st *stor
 				MsgSenderID: msgSenderID, BotSelfID: bot.SelfID(), MsgID: int64(msgID),
 				IsCallback: true, OrdinaryReply: false, IsForwarded: isFwd,
 			}
-			reply, out, _ := agents.HandleCallback(ctx, chatID, botUserID, proposalID, option, lang, auth)
-			answerCallback(bot, cq.ID, "Processed")
-			if msgID != 0 {
-				edit := tgbotapi.NewEditMessageText(chatID, msgID, reply)
-				bot.Send(edit) //nolint:errcheck
-			} else {
-				sendMsg(bot, chatID, reply)
+			reply, out, cbErr := agents.HandleCallback(ctx, chatID, botUserID, proposalID, option, lang, auth)
+			if cbErr != nil {
+				toast := strings.TrimSpace(reply)
+				if toast == "" {
+					toast = localText(lang, "操作未执行，请核对卡片状态后重试。", "Action not executed. Check card status and retry.")
+				}
+				if r := []rune(toast); len(r) > 180 {
+					toast = string(r[:180])
+				}
+				answerCallback(bot, cq.ID, toast)
+				continue
 			}
-			if out != nil && out.StopOp != nil && msgID != 0 {
+			if msgID != 0 {
+				editText := reply
+				if editText == "" && out != nil {
+					editText = out.DisplayText
+				}
+				if editText != "" {
+					edit := tgbotapi.NewEditMessageText(chatID, msgID, editText)
+					bot.Send(edit) //nolint:errcheck
+				}
+			}
+			toast := localText(lang, "已完成", "Done")
+			if out != nil && out.Result != nil && out.Result.AlreadyProcessed {
+				toast = localText(lang, "已返回原处理结果", "Original result returned")
+			}
+			answerCallback(bot, cq.ID, toast)
+			if cbErr == nil && out != nil && out.StopOp != nil && msgID != 0 {
 				registerStopTracker(agents, chatID, msgID, out, lang)
 				if (rc.asyncUpdates || rc.enableStopPolling) && agent.HasPendingCancels(out.StopOp.Status, out.StopOp.CancelItems) {
 					go pollStopUpdates(ctx, bot, agents, chatID, out.StopOp.OperationID, rc.pollInterval, rc.maxPolls)

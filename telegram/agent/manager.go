@@ -143,7 +143,6 @@ func (m *Manager) RunWithHooks(ctx context.Context, chatID int64, userMessage st
 // HandleCallback executes an inline confirmation or cancel button deterministically
 // (zero LLM call) bound strictly to the Telegram channel and live binding.
 func (m *Manager) HandleCallback(ctx context.Context, chatID int64, userID, proposalID, option, lang string, auth TelegramCardAuth) (string, *ConfirmOutcome, error) {
-	_ = auth
 	a, lane := m.getOrCreate(chatID)
 	select {
 	case lane <- struct{}{}:

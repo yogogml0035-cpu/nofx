@@ -73,6 +73,7 @@ func newT06TelegramManager(t *testing.T, st *store.Store, llm *mockLLM, opts ...
 	}).Error)
 	allOpts := append([]ManagerOption{
 		WithStore(st),
+		WithBotSelfID(testBotSelfID),
 		WithLangFunc(func() string { return "zh" }),
 		WithEquityFetcher(func(_ context.Context, _ string, _ *store.Exchange, _ string) (float64, float64, float64, error) {
 			return 1000, 1000, 100000, nil

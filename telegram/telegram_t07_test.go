@@ -78,8 +78,10 @@ func t07SeedBotUser(t *testing.T, st *store.Store, userID string, chatID, boundS
 	updates := map[string]any{"chat_id": chatID, "username": "@t07user", "language": lang}
 	if boundSenderID != 0 {
 		updates["bound_sender_id"] = boundSenderID
+		updates["bound_nonce"] = strings.ReplaceAll(uuid.NewString(), "-", "")
 	} else {
 		updates["bound_sender_id"] = nil
+		updates["bound_nonce"] = ""
 	}
 	if chatID != 0 {
 		updates["bound_at"] = time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
@@ -202,6 +204,7 @@ func t07SeedPendingStrategyCard(t *testing.T, st *store.Store, userID string, ch
 		"binding": map[string]any{
 			"user_id": userID, "chat_id": cfg.ChatID, "bound_at_nano": cfg.BoundAt.UTC().UnixNano(),
 			"bound_sender_id": boundSenderID,
+			"bind_nonce":      cfg.BoundNonce,
 		},
 		"payload":     json.RawMessage(payloadRaw),
 		"bot_self_id": t07BotID,
