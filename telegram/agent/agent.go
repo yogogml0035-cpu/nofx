@@ -397,14 +397,8 @@ func ExecuteHarnessTool(ctx context.Context, st *store.Store, req harness.ToolRe
 			}
 		}
 	}
-	if !json.Valid([]byte(payload)) {
-		encoded, err := json.Marshal(map[string]string{"result": payload})
-		if err != nil {
-			return harness.ToolResult{}, err
-		}
-		payload = string(encoded)
-	}
-	return harness.ToolResult{CallID: req.CallID, OK: true, Payload: json.RawMessage(payload)}, nil
+	normPayload, ok := nofxiagent.NormalizeBusinessToolResultForHarness(payload, 0)
+	return harness.ToolResult{CallID: req.CallID, OK: ok, Payload: json.RawMessage(normPayload)}, nil
 }
 
 // IssueHarnessCredential re-authorizes a stored Telegram task and issues its
@@ -1008,6 +1002,19 @@ func (a *Agent) handleTextProposalIntent(ctx context.Context, text, lang string,
 func formatProposalErr(err error, lang string) (string, bool) {
 	if err == nil {
 		return labelOr("操作已完成。", "Action completed.", lang), false
+	}
+	if code, params, card, _, _, ok := nofxiagent.ProposalFailureWireInfo(err); ok {
+		reason := ""
+		if card != nil {
+			reason = nofxiagent.RenderCardReasonText(*card, lang)
+		}
+		if reason == "" {
+			reason = nofxiagent.RenderProposalCodeText(code, params, lang)
+		}
+		if code == "ACCOUNT_BUSY" || code == "HANDOVER_REQUIRED" || code == "delivery_unconfirmed" || strings.HasPrefix(code, "ACCOUNT_") {
+			return reason, false
+		}
+		return labelOr("操作失败：", "Action failed: ", lang) + reason, false
 	}
 	var safe interface{ UserSafeMessage() string }
 	if errors.As(err, &safe) && strings.TrimSpace(safe.UserSafeMessage()) != "" {

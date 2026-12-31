@@ -299,7 +299,7 @@ func TestT06TradePendingVerificationReadbackJoinsLiveIntentDualDB(t *testing.T) 
 		res, err := a1.ConfirmProposal(uhta24TradeCtx(), "user-a", card.ProposalID, ProposalOptionConfirm, "", "zh")
 		require.NoError(t, err)
 		assert.Equal(t, "pending_verification", res.Stage)
-		assert.NotContains(t, res.Message, "已成交", "pending_verification must never claim filled")
+		assert.NotContains(t, FormatProposalResultText(*res, "zh"), "已成交", "pending_verification must never claim filled")
 		intent, err := primary.ExecutionIntent().GetByAccountAction(accountKey, manualOperationID(card.ProposalID))
 		require.NoError(t, err)
 		require.NotNil(t, intent)
@@ -341,9 +341,9 @@ func TestT06TradeConfirmedNeverRedispatches(t *testing.T) {
 	gen, err := env.store.AgentTask().CurrentGeneration(context.Background(), "user-a", store.AgentTaskChannelWeb)
 	require.NoError(t, err)
 	card, err := env.agent.ensureProposals().Create(context.Background(), "user-a", proposalMeta{
-		TaskID: "", SessionGeneration: generationPtr(gen), ObjectType: "trade", ArgsJSON: `{"action":"open_long"}`, Lang: "zh",
+		TaskID: "", SessionGeneration: generationPtr(gen), ObjectType: "trade", ArgsJSON: `{"action":"open_long"}`,
 	}, ActionProposal{
-		ActionKind: ProposalActionTradeExecute, Title: "open", Options: defaultConfirmCancelOptions("zh", "primary"),
+		ActionKind: ProposalActionTradeExecute, TargetName: "open", Options: defaultConfirmCancelOptions("zh", "primary"),
 	})
 	require.NoError(t, err)
 	ctx := uhta24TradeCtx()

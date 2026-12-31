@@ -39,8 +39,9 @@ describe('agent API client', () => {
     const proposalPayload = {
       proposal_id: 'prop_abc123',
       action_kind: 'strategy.update',
-      title: 'Confirm strategy update: Momentum',
-      summary: 'Update 1 field on Momentum.',
+      target_name: 'Momentum',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [
         {
@@ -51,7 +52,7 @@ describe('agent API client', () => {
           runtime_status: 'restricted',
         },
       ],
-      options: [{ key: 'confirm', label: 'Confirm', style: 'primary' }],
+      options: [{ key: 'confirm', style: 'primary' }],
       expires_at: '2099-01-01T00:05:00Z',
       status: 'pending',
     }
@@ -134,6 +135,8 @@ describe('agent API client', () => {
       parseActionProposal({
         proposal_id: 'prop_abc123',
         action_kind: 'strategy.update',
+        target_name: 'Momentum',
+        status: 'pending',
         affected_traders: [
           {
             trader_id: 't-1',
@@ -292,7 +295,6 @@ describe('agent API client', () => {
       status: 'confirmed',
       action_kind: 'strategy.update',
       option: 'fork_for_trader',
-      message: 'Forked strategy.',
       refresh_scopes: ['workspace_summary', 'traders', 'strategies'],
     }
     const fetchMock = vi
@@ -324,6 +326,7 @@ describe('agent API client', () => {
       { token: 'jwt-2' }
     )
     expect(out).toEqual(result)
+    expect('message' in out).toBe(false)
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
       option: 'fork_for_trader',
       session_version: 0,
@@ -344,8 +347,7 @@ describe('agent API client', () => {
       status: 'confirmed',
       action_kind: 'trader.update',
       option: 'confirm',
-      message: 'This action was already processed. Returning the original result.',
-      warnings: ['Config saved but the trader did not restart.'],
+      warnings: [{ code: 'initial_balance_reset', params: {} }],
       result: {
         object_type: 'trader',
         object_id: 'trader-1',
@@ -423,20 +425,19 @@ describe('agent API client', () => {
     const reDisplay = {
       proposal_id: 'prop_new',
       action_kind: 'strategy.update',
-      title: 'Confirm strategy update: Momentum v2',
-      summary: 'The strategy changed. Review the new diff.',
+      target_name: 'Momentum v2',
       diff: [
         {
           field: 'ai_config.risk_control.max_leverage',
-          label: 'Max leverage',
           before: '7',
           after: '12',
         },
       ],
+      warnings: [],
       affected_traders: [
         { trader_id: 'trader-1', trader_name: 'Trader One', is_running: false },
       ],
-      options: [{ key: 'confirm', label: 'Confirm', style: 'primary' }],
+      options: [{ key: 'confirm', style: 'primary' }],
       expires_at: '2099-01-01T00:05:00Z',
       status: 'pending',
       channel: 'web',
@@ -446,8 +447,7 @@ describe('agent API client', () => {
       object_id: 'strat-1',
       object_version: 8,
       risk: 'medium',
-      data_reliability: 'saved config only',
-      parameter_digest: 'digest-2',
+      params: {},
     }
     vi.stubGlobal(
       'fetch',
@@ -470,15 +470,27 @@ describe('agent API client', () => {
     expect(isAgentApiError(err)).toBe(true)
     expect((err as AgentApiError).status).toBe(409)
     expect((err as AgentApiError).code).toBe('PROPOSAL_STALE')
-    expect((err as AgentApiError).proposal).toEqual(reDisplay)
+    expect((err as AgentApiError).proposal).toMatchObject({
+      proposal_id: 'prop_new',
+      target_name: 'Momentum v2',
+      object_version: 8,
+      status: 'pending',
+      params: {},
+      warnings: [],
+    })
+    expect(Object.keys((err as AgentApiError).proposal!).sort()).toEqual(
+      Object.keys(reDisplay).sort()
+    )
+    expect('label' in (err as AgentApiError).proposal!.options[0]).toBe(false)
   })
 
   it('ignores a proposal field on non-stale errors and malformed stale cards', async () => {
     const staleCard = {
       proposal_id: 'prop_new',
       action_kind: 'strategy.update',
-      title: 'Refreshed',
-      summary: '',
+      target_name: 'Refreshed',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [],
@@ -533,11 +545,10 @@ describe('agent API client', () => {
     const base = {
       proposal_id: 'prop_status',
       action_kind: 'strategy.update',
-      title: 'Confirm strategy update: Momentum',
-      summary: '',
+      target_name: 'Momentum',
       diff: [],
       affected_traders: [],
-      options: [{ key: 'confirm', label: 'Confirm' }],
+      options: [{ key: 'confirm' }],
       expires_at: '2099-01-01T00:05:00Z',
     }
     expect(
@@ -555,14 +566,14 @@ describe('agent API client', () => {
     const parsed = parseActionProposal({
       proposal_id: 'prop_full',
       action_kind: 'strategy.create',
-      title: 'Create strategy: Momentum',
-      summary: 'Create a new strategy.',
+      target_name: 'Momentum',
       diff: [
         {
           field: 'name',
-          label: 'Name',
           before: '',
           after: 'Momentum',
+          unit: 'x',
+          label: 'should be dropped',
         },
       ],
       affected_traders: [
@@ -572,9 +583,13 @@ describe('agent API client', () => {
           is_running: false,
         },
       ],
-      warnings: ['The strategy is not bound to a trader.'],
+      warnings: [
+        { code: 'create_does_not_start', params: {} },
+        'legacy string warning must be dropped',
+      ],
       options: [{ key: 'confirm', label: 'Confirm', style: 'primary' }],
       expires_at: '2099-01-01T00:05:00Z',
+      created_at: '2099-01-01T00:00:00Z',
       status: 'pending',
       channel: 'web',
       session_generation: 4,
@@ -583,24 +598,21 @@ describe('agent API client', () => {
       object_id: 'strat-1',
       object_version: 7,
       risk: 'medium',
-      data_reliability: 'saved config only',
-      parameter_digest: 'digest-1',
+      params: { occupant_owner_user_id: 'must-strip', safe_reason: 'ok' },
     })
 
     expect(parsed).toEqual({
       proposal_id: 'prop_full',
       action_kind: 'strategy.create',
-      title: 'Create strategy: Momentum',
-      summary: 'Create a new strategy.',
-      diff: [
-        { field: 'name', label: 'Name', before: '', after: 'Momentum' },
-      ],
+      target_name: 'Momentum',
+      diff: [{ field: 'name', before: '', after: 'Momentum', unit: 'x' }],
       affected_traders: [
         { trader_id: 'trader-1', trader_name: 'Trader One', is_running: false },
       ],
-      warnings: ['The strategy is not bound to a trader.'],
-      options: [{ key: 'confirm', label: 'Confirm', style: 'primary' }],
+      warnings: [{ code: 'create_does_not_start', params: {} }],
+      options: [{ key: 'confirm', style: 'primary' }],
       expires_at: '2099-01-01T00:05:00Z',
+      created_at: '2099-01-01T00:00:00Z',
       status: 'pending',
       channel: 'web',
       session_generation: 4,
@@ -609,15 +621,17 @@ describe('agent API client', () => {
       object_id: 'strat-1',
       object_version: 7,
       risk: 'medium',
-      data_reliability: 'saved config only',
-      parameter_digest: 'digest-1',
+      params: { safe_reason: 'ok' },
     })
+    const expectedKeys = Object.keys(parsed!).sort()
+    for (const forbidden of ['title', 'summary', 'parameter_digest', 'error_message', 'label']) {
+      expect(expectedKeys).not.toContain(forbidden)
+    }
 
     const minimal = parseActionProposal({
       proposal_id: 'prop_min',
       action_kind: 'trade.execute',
-      title: 'Confirm trade',
-      summary: '',
+      target_name: 'BTCUSDT',
       diff: [],
       affected_traders: [],
       options: [],
@@ -633,16 +647,20 @@ describe('agent API client', () => {
     expect(minimal).toMatchObject({
       proposal_id: 'prop_min',
       action_kind: 'trade.execute',
+      target_name: 'BTCUSDT',
       channel: 'web',
       session_generation: 0,
       object_type: 'trade',
       object_id: 'trade-1',
       object_version: 0,
       risk: 'high',
+      params: {},
+      warnings: [],
     })
     expect(minimal?.task_id).toBeUndefined()
-    expect(minimal?.data_reliability).toBeUndefined()
-    expect(minimal?.parameter_digest).toBeUndefined()
+    expect(minimal && 'code' in minimal).toBe(false)
+    expect(minimal && 'result' in minimal).toBe(false)
+    expect(parseActionProposal({ ...minimal, status: 'unknown_status' } as never)).toBeNull()
   })
 
   it('clears backend agent session with caller sessionVersion directly without GET', async () => {
@@ -676,7 +694,7 @@ describe('agent API client', () => {
     await expect(clearAgentSession('en', 2)).rejects.toMatchObject({
       name: 'AgentApiError',
       status: 500,
-      message: 'boom',
+      message: 'Request failed (500)',
     })
     expect(fetchMock.mock.calls[0][0]).toBe('/api/agent/session?session_version=2')
   })
@@ -966,8 +984,8 @@ describe('agent API client', () => {
 
   it('returns false from isPositionRefStaleError for non-stale 409 codes and codeless 409', async () => {
     const cases: Array<{ code?: string; params?: Record<string, unknown> }> = [
-      { code: 'REQUEST_CONFLICT', params: { request_id: 'req-pr-1' } },
-      { code: 'PROPOSAL_STALE', params: { proposal_id: 'prop-1' } },
+      { code: 'REQUEST_CONFLICT', params: { reason_key: 'not_sent' } },
+      { code: 'PROPOSAL_STALE', params: { field: 'option' } },
       {},
     ]
     try {
@@ -1076,11 +1094,10 @@ describe('agent API client', () => {
       {
         proposal_id: 'prop_a',
         action_kind: 'strategy.update',
-        title: 'Update strategy A',
-        summary: '',
+        target_name: 'Strategy A',
         diff: [],
         affected_traders: [],
-        options: [{ key: 'confirm', label: 'Confirm' }],
+        options: [{ key: 'confirm' }],
         expires_at: '2099-01-01T00:05:00Z',
         status: 'pending',
         channel: 'web',
@@ -1095,11 +1112,10 @@ describe('agent API client', () => {
       {
         proposal_id: 'prop_b',
         action_kind: 'trade.execute',
-        title: 'Execute trade B',
-        summary: '',
+        target_name: 'BTCUSDT',
         diff: [],
         affected_traders: [],
-        options: [{ key: 'confirm', label: 'Confirm' }],
+        options: [{ key: 'confirm' }],
         expires_at: '2099-01-01T00:05:00Z',
         status: 'pending',
         channel: 'web',
@@ -1171,10 +1187,11 @@ describe('agent proposal runtime failure error payloads', () => {
   it('parses failed proposal from ACCOUNT_BUSY and PROPOSAL_EXECUTION_FAILED error bodies', async () => {
     const failedCard = {
       proposal_id: 'prop_failed_busy',
-      error_message: '这个交易所账户当前由「长线」自主运行。',
       action_kind: 'trader.start',
-      title: 'Confirm starting trader',
-      summary: 'Start trader',
+      target_name: '短线',
+      code: 'ACCOUNT_BUSY',
+      params: { occupant_name: '长线' },
+      warnings: [],
       diff: [],
       affected_traders: [],
       options: [],
@@ -1192,8 +1209,8 @@ describe('agent proposal runtime failure error payloads', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            error: 'Account is busy.',
             code: 'ACCOUNT_BUSY',
+            params: { occupant_name: '长线' },
             proposal: failedCard,
           }),
           { status: 409 }
@@ -1202,9 +1219,13 @@ describe('agent proposal runtime failure error payloads', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            error: 'Start failed.',
             code: 'PROPOSAL_EXECUTION_FAILED',
-            proposal: failedCard,
+            params: {},
+            proposal: {
+              ...failedCard,
+              code: 'PROPOSAL_EXECUTION_FAILED',
+              params: { reason_key: 'start_failed' },
+            },
           }),
           { status: 500 }
         )
@@ -1218,23 +1239,26 @@ describe('agent proposal runtime failure error payloads', () => {
     expect(first.code).toBe('ACCOUNT_BUSY')
     expect(first.proposal?.status).toBe('failed')
     expect(first.proposal?.proposal_id).toBe('prop_failed_busy')
-    expect(first.proposal?.error_message).toBe(
-      '这个交易所账户当前由「长线」自主运行。'
-    )
+    expect(first.proposal?.code).toBe('ACCOUNT_BUSY')
+    expect(first.proposal?.params).toEqual({ occupant_name: '长线' })
+    expect(first.message).toBe('Request failed (409)')
+    expect(first.proposal && 'error_message' in first.proposal).toBe(false)
 
     const second = await confirmAgentProposal('prop_failed_busy', { session_version: 0 }, {}).catch(
       (err: unknown) => err as AgentApiError
     )
     expect(second.code).toBe('PROPOSAL_EXECUTION_FAILED')
     expect(second.proposal?.status).toBe('failed')
+    expect(second.proposal?.code).toBe('PROPOSAL_EXECUTION_FAILED')
   })
 
   it('parses failed proposal for all runtime domain error codes, not just a whitelist', async () => {
     const baseCard = {
       proposal_id: 'prop_domain_failed',
       action_kind: 'trader.start',
-      title: 'Confirm start',
-      summary: 'Start',
+      target_name: 'Alpha',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [],

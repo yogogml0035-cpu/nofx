@@ -13,25 +13,34 @@ export function normalizeStorageUserId(value: unknown): string | undefined {
   return undefined
 }
 
-export function chatStorageKey(userId?: string) {
-  return `nofxi-agent-chat:${userId || 'guest'}`
+export function chatStorageKey(userId?: string): string | undefined {
+  const uid = normalizeStorageUserId(userId)
+  return uid ? `nofxi-agent-chat:${uid}` : undefined
 }
 
-export function chatDraftStorageKey(userId?: string) {
-  return `nofxi-agent-chat-draft:${userId || 'guest'}`
+export function chatDraftStorageKey(userId?: string): string | undefined {
+  const uid = normalizeStorageUserId(userId)
+  return uid ? `nofxi-agent-chat-draft:${uid}` : undefined
 }
 
-export function sessionVersionStorageKey(userId?: string) {
-  return `${SESSION_VERSION_STORAGE_PREFIX}${userId || 'guest'}`
+export function sessionVersionStorageKey(
+  userId?: string
+): string | undefined {
+  const uid = normalizeStorageUserId(userId)
+  return uid ? `${SESSION_VERSION_STORAGE_PREFIX}${uid}` : undefined
 }
 
-export function clearEpochStorageKey(userId?: string) {
-  return `${CLEAR_EPOCH_STORAGE_PREFIX}${userId || 'guest'}`
+export function clearEpochStorageKey(userId?: string): string | undefined {
+  const uid = normalizeStorageUserId(userId)
+  return uid ? `${CLEAR_EPOCH_STORAGE_PREFIX}${uid}` : undefined
 }
 
-export function getStoredAuthUserId(storage: Storage = window.localStorage) {
+export function getStoredAuthUserId(
+  storage?: Storage
+): string | undefined {
   try {
-    const raw = storage.getItem('auth_user')
+    const s = storage ?? window.localStorage
+    const raw = s.getItem('auth_user')
     if (!raw) return undefined
     const parsed = JSON.parse(raw)
     return normalizeStorageUserId(parsed?.id)
@@ -51,16 +60,19 @@ function loadMessagesFromKey<T>(storage: Storage, key: string): T[] {
   }
 }
 
-// Each user only reads their own storage key; never fall back to guest or the
-// legacy shared key so account switches cannot leak or backfill history.
+// Each user only reads their own storage key. Without a user id there is no
+// storage read or write at all (zero anonymous shared key fallback).
 export function loadAgentMessages<T>(storage: Storage, userId?: string) {
   const key = chatStorageKey(userId)
+  if (!key) return { messages: [] as T[], sourceKey: '' }
   return { messages: loadMessagesFromKey<T>(storage, key), sourceKey: key }
 }
 
 export function getAgentClearEpoch(storage: Storage, userId?: string): number {
+  const key = clearEpochStorageKey(userId)
+  if (!key) return 0
   try {
-    const raw = storage.getItem(clearEpochStorageKey(userId))
+    const raw = storage.getItem(key)
     if (!raw) return 0
     const parsed = Number.parseInt(raw, 10)
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
@@ -75,13 +87,15 @@ export function persistAgentMessages<T>(
   messages: T[],
   options?: { clearEpoch?: number }
 ): boolean {
+  const key = chatStorageKey(userId)
+  if (!key) return false
   if (
     options?.clearEpoch !== undefined &&
     options.clearEpoch !== getAgentClearEpoch(storage, userId)
   ) {
     return false
   }
-  storage.setItem(chatStorageKey(userId), JSON.stringify(messages))
+  storage.setItem(key, JSON.stringify(messages))
   return true
 }
 
@@ -89,8 +103,10 @@ export function loadAgentSessionVersion(
   storage: Storage,
   userId?: string
 ): number | undefined {
+  const key = sessionVersionStorageKey(userId)
+  if (!key) return undefined
   try {
-    const raw = storage.getItem(sessionVersionStorageKey(userId))
+    const raw = storage.getItem(key)
     if (raw === null || raw === '') return undefined
     const parsed = Number.parseInt(raw, 10)
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
@@ -104,13 +120,17 @@ export function persistAgentSessionVersion(
   userId: string | undefined,
   sessionVersion: number
 ) {
+  const key = sessionVersionStorageKey(userId)
+  if (!key) return
   if (!Number.isFinite(sessionVersion) || sessionVersion < 0) return
-  storage.setItem(sessionVersionStorageKey(userId), String(sessionVersion))
+  storage.setItem(key, String(sessionVersion))
 }
 
-export function loadAgentDraft(storage: Storage, userId?: string) {
+export function loadAgentDraft(storage: Storage, userId?: string): string {
+  const key = chatDraftStorageKey(userId)
+  if (!key) return ''
   try {
-    return storage.getItem(chatDraftStorageKey(userId)) || ''
+    return storage.getItem(key) || ''
   } catch {
     return ''
   }
@@ -121,14 +141,15 @@ export function persistAgentDraft(
   userId: string | undefined,
   draft: string
 ) {
-  storage.setItem(chatDraftStorageKey(userId), draft)
+  const key = chatDraftStorageKey(userId)
+  if (!key) return
+  storage.setItem(key, draft)
 }
 
 export function clearAgentDraft(storage: Storage, userId?: string) {
-  storage.removeItem(chatDraftStorageKey(userId))
-  if (!userId) {
-    storage.removeItem(chatDraftStorageKey('guest'))
-  }
+  const key = chatDraftStorageKey(userId)
+  if (!key) return
+  storage.removeItem(key)
 }
 
 export function prepareAgentMessagesForPersistence<
@@ -137,16 +158,14 @@ export function prepareAgentMessagesForPersistence<
     text?: string
     steps?: unknown[]
     toolCalls?: Array<{
-      name: string
-      status: 'running' | 'completed'
-      count?: number
+      state?: string
     }>
     time?: string
   },
 >(messages: T[]): T[] {
   return messages.map((message) => {
     const hasRunningTool = message.toolCalls?.some(
-      (call) => call.status === 'running'
+      (call) => call.state === 'running'
     )
     if (!message.streaming && !hasRunningTool) {
       return message
@@ -158,27 +177,27 @@ export function prepareAgentMessagesForPersistence<
       ...(message.toolCalls
         ? {
             toolCalls: message.toolCalls.map((call) =>
-              call.status === 'running'
-                ? { ...call, status: 'completed' as const }
-                : call
-            ),
+              call.state === 'running' ? { ...call, state: 'unknown' } : call
+            ) as T['toolCalls'],
           }
         : {}),
     }
   })
 }
 
-// Legacy migration from guest/shared keys is retired so another user's cached
-// thread can never be copied into a signed-in account.
+// Cross-key history migration is retired so one account's cache never leaks
+// into another account or an anonymous shared namespace.
 export function migrateAgentMessages(_storage: Storage, _userId?: string) {
   return
 }
 
-export function clearAgentMessages(storage: Storage, userId?: string) {
+export function clearAgentMessages(storage: Storage, userId?: string): number {
+  const chatKey = chatStorageKey(userId)
+  const epochKey = clearEpochStorageKey(userId)
+  if (!chatKey || !epochKey) return 0
   const nextEpoch = getAgentClearEpoch(storage, userId) + 1
-  storage.setItem(clearEpochStorageKey(userId), String(nextEpoch))
-  storage.removeItem(chatStorageKey(userId))
-  storage.removeItem(chatStorageKey('guest'))
+  storage.setItem(epochKey, String(nextEpoch))
+  storage.removeItem(chatKey)
   storage.removeItem(LEGACY_AGENT_CHAT_STORAGE_KEY)
   clearAgentDraft(storage, userId)
   return nextEpoch

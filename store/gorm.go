@@ -56,7 +56,9 @@ func InitGormPostgres(host string, port int, user, password, dbname, sslmode str
 		host, port, user, password, dbname, sslmode,
 	)
 
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+	// PreferSimpleProtocol avoids pgx server-side statement cache retaining stale
+	// SELECT * plans across transactional DDL (e.g. DROP COLUMN in T08 cutover).
+	db, err := gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 		// Use UTC for all auto-generated timestamps (autoCreateTime, autoUpdateTime)
 		NowFunc: func() time.Time {

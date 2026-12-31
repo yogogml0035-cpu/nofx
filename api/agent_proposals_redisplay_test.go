@@ -19,6 +19,7 @@ import (
 type staleConfirmBody struct {
 	Error    string                `json:"error"`
 	Code     string                `json:"code"`
+	Params   map[string]any        `json:"params"`
 	Proposal *agent.ActionProposal `json:"proposal"`
 }
 
@@ -94,7 +95,8 @@ func TestAgentProposalEndpoints_Stale409RedisplaysCurrentCardAndSessionRestoresI
 	body := decodeStaleConfirmBody(t, w)
 	t.Logf("DECISIVE AC-05 409 body: %s", w.Body.String())
 	assert.Equal(t, "PROPOSAL_STALE", body.Code)
-	assert.NotEmpty(t, body.Error)
+	assert.NotNil(t, body.Params)
+	assert.Empty(t, body.Error, "v2 stale error body must not carry v1 error string")
 	require.NotNil(t, body.Proposal, "the 409 body must re-display the current card")
 	assert.Equal(t, agent.ProposalActionStrategyUpdate, body.Proposal.ActionKind)
 	assert.Equal(t, agent.ProposalStatusPending, body.Proposal.Status)

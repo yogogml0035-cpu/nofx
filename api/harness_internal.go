@@ -106,6 +106,8 @@ type HarnessInternalConfig struct {
 	Credentials     HarnessCredentialIssuer
 	Events          HarnessEventSink
 	Identity        func(*http.Request) (harness.Identity, error)
+	// MissingMigrations gates every mTLS callback with 503 until all migrations apply.
+	MissingMigrations func() ([]string, error)
 }
 
 // HarnessInternalHandler serves the backend side of the Harness protocol.
@@ -136,8 +138,24 @@ func (h *HarnessInternalHandler) RegisterRoutes(group gin.IRouter) {
 	group.GET("/tasks/:id/status", h.HandleTaskStatus)
 }
 
+func (h *HarnessInternalHandler) requireMigrationsReady(c *gin.Context) bool {
+	if h == nil || h.cfg.MissingMigrations == nil {
+		return true
+	}
+	missing, err := h.cfg.MissingMigrations()
+	if err != nil || len(missing) > 0 {
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "MIGRATION_INCOMPLETE", "params": gin.H{}})
+		return false
+	}
+	return true
+}
+
 // HandleTaskAccept registers a task and stores its identity for re-authorization.
 func (h *HarnessInternalHandler) HandleTaskAccept(c *gin.Context) {
+	if !h.requireMigrationsReady(c) {
+		return
+	}
 	if _, ok := h.peer(c, harness.ServiceBackend); !ok {
 		return
 	}
@@ -186,6 +204,9 @@ func (h *HarnessInternalHandler) HandleTaskAccept(c *gin.Context) {
 
 // HandleToolExecute re-authorizes the stored identity and executes a tool.
 func (h *HarnessInternalHandler) HandleToolExecute(c *gin.Context) {
+	if !h.requireMigrationsReady(c) {
+		return
+	}
 	peer, ok := h.peer(c, harness.ServiceHarness)
 	if !ok {
 		return
@@ -255,6 +276,9 @@ func (h *HarnessInternalHandler) HandleToolExecute(c *gin.Context) {
 
 // HandleCredentialIssue re-authorizes the stored identity and issues a credential.
 func (h *HarnessInternalHandler) HandleCredentialIssue(c *gin.Context) {
+	if !h.requireMigrationsReady(c) {
+		return
+	}
 	peer, ok := h.peer(c, harness.ServiceHarness)
 	if !ok {
 		return
@@ -313,6 +337,9 @@ func (h *HarnessInternalHandler) HandleCredentialIssue(c *gin.Context) {
 
 // HandleEventReturn receives a durable progress event.
 func (h *HarnessInternalHandler) HandleEventReturn(c *gin.Context) {
+	if !h.requireMigrationsReady(c) {
+		return
+	}
 	peer, ok := h.peer(c, harness.ServiceHarness)
 	if !ok {
 		return
@@ -376,6 +403,9 @@ func (h *HarnessInternalHandler) HandleEventReturn(c *gin.Context) {
 
 // HandleTaskStatus returns the stored task state for recovery revalidation.
 func (h *HarnessInternalHandler) HandleTaskStatus(c *gin.Context) {
+	if !h.requireMigrationsReady(c) {
+		return
+	}
 	peer, ok := h.peerAny(c, harness.ServiceBackend, harness.ServiceHarness)
 	if !ok {
 		return

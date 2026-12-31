@@ -208,7 +208,7 @@ func (a *Agent) ExecuteExternalManualTrade(
 	if err != nil {
 		return nil, err
 	}
-	payload := result.Payload
+	payload := store.ProjectSafeProposalResultMap(result)
 	if payload == nil {
 		payload = map[string]any{}
 	}
@@ -221,9 +221,21 @@ func (a *Agent) ExecuteExternalManualTrade(
 	}
 	switch strings.ToLower(strings.TrimSpace(stage)) {
 	case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled, "rejected":
-		reason, _ := payload["error"].(string)
-		if strings.TrimSpace(reason) == "" {
-			reason = fmt.Sprintf("manual trade %s", stage)
+		reason := ""
+		if result.Payload != nil {
+			if sr, ok := result.Payload["safe_reason"].(string); ok {
+				reason = strings.TrimSpace(sr)
+			}
+		}
+		if reason == "" {
+			// Go-internal diagnostic only (never placed on payload map, DB result,
+			// model context or user-visible message by Web or Telegram callers).
+			if intent, ierr := a.store.ExecutionIntent().GetByAccountAction(spec.AccountKey, manualOperationID(row.ID)); ierr == nil && intent != nil && strings.TrimSpace(intent.LastError) != "" {
+				reason = strings.TrimSpace(intent.LastError)
+			}
+		}
+		if reason == "" {
+			reason = tradeProposalMessage("zh", stage, nil, false)
 		}
 		return payload, fmt.Errorf("manual trade %s: %s", stage, reason)
 	}

@@ -13,6 +13,7 @@ import {
 } from './WorkspaceCopilotPanel'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import { httpClient } from '../../lib/httpClient'
+import { formatProposalReason } from './proposalV2Labels'
 import type {
   ActionProposal,
   AskNofxiPayload,
@@ -431,26 +432,25 @@ describe('WorkspaceCopilotPanel', () => {
     const stopProposal: ActionProposal = {
       proposal_id: 'prop_stop_1',
       action_kind: 'trader.stop',
-      title: 'Confirm stop trader: Alpha',
-      summary: 'Stop running trader Alpha.',
+      target_name: 'Alpha',
       diff: [
         {
           field: 'is_running',
-          label: 'Run Status',
-          before: 'Running',
-          after: 'Stopped',
+          before: 'running',
+          after: 'stopped',
         },
       ],
       affected_traders: [
         { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: true },
       ],
-      warnings: ['Open positions remain on the exchange.'],
+      warnings: [{ code: 'positions_protection_retained', params: {} }],
       options: [
-        { key: 'confirm', label: 'Confirm', style: 'danger' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'confirm', style: 'danger' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',
+      params: {},
     }
 
     let resolveConfirm: ((res: Response) => void) | undefined
@@ -460,11 +460,19 @@ describe('WorkspaceCopilotPanel', () => {
           taskSSEResponse(id, [
             {
               type: 'tool_granted',
-              payload: { call_id: 'c-1', name: 'get_trader_protection_status' },
+              payload: { call_id: 'c-1', kind: 'protection_status', state: 'running' },
             },
             {
               type: 'tool_granted',
-              payload: { call_id: 'c-2', name: 'get_positions' },
+              payload: { call_id: 'c-2', kind: 'positions', state: 'running' },
+            },
+            {
+              type: 'tool_result',
+              payload: { call_id: 'c-1', kind: 'protection_status', state: 'completed' },
+            },
+            {
+              type: 'tool_result',
+              payload: { call_id: 'c-2', kind: 'positions', state: 'completed' },
             },
             { type: 'action_proposal', payload: stopProposal },
             {
@@ -505,15 +513,16 @@ describe('WorkspaceCopilotPanel', () => {
     ).toBeInTheDocument()
     expect(within(tracePanel).getByText('Positions')).toBeInTheDocument()
     expect(
-      within(tracePanel).getByText('get_trader_protection_status')
-    ).toBeInTheDocument()
+      within(tracePanel).queryByText('get_trader_protection_status')
+    ).toBeNull()
+    expect(tracePanel.textContent).not.toContain('protection_status')
 
     const card = await screen.findByTestId('action-proposal-card-prop_stop_1')
-    expect(card).toHaveTextContent('Confirm stop trader: Alpha')
-    expect(card).toHaveTextContent('Run Status')
-    expect(card).toHaveTextContent('Running')
-    expect(card).toHaveTextContent('Stopped')
-    expect(card).toHaveTextContent('Open positions remain on the exchange.')
+    expect(card).toHaveTextContent('Confirm stopping trader: Alpha')
+    expect(card).toHaveTextContent('Status')
+    expect(card).toHaveTextContent('running')
+    expect(card).toHaveTextContent('stopped')
+    expect(card).toHaveTextContent('Existing positions and protective stop-loss/take-profit orders are retained.')
 
     const confirmBtn = within(card).getByRole('button', { name: /^Confirm$/i })
     fireEvent.click(confirmBtn)
@@ -529,8 +538,6 @@ describe('WorkspaceCopilotPanel', () => {
       session_version: 0,
     })
 
-    const inFlightWarning =
-      'Stopped. In-flight exchange requests cannot be recalled.'
     resolveConfirm?.(
       new Response(
         JSON.stringify({
@@ -538,16 +545,16 @@ describe('WorkspaceCopilotPanel', () => {
           status: 'confirmed',
           action_kind: 'trader.stop',
           option: 'confirm',
-          message: 'Trader stopped.',
-          warnings: [inFlightWarning],
+          warnings: [{ code: 'in_flight_order_stop', params: {} }],
+          result: { in_flight_cancel_risk: true },
           refresh_scopes: ['workspace_summary', 'traders', 'trader:tr-alpha'],
         }),
         { status: 200 }
       )
     )
 
-    await waitFor(() => expect(card).toHaveTextContent('Trader stopped.'))
-    expect(card).toHaveTextContent(inFlightWarning)
+    await waitFor(() => expect(card).toHaveTextContent('cannot be recalled'))
+    expect(card.textContent?.match(/cannot be recalled/g)).toHaveLength(1)
     expect(
       within(card).queryByRole('button', { name: /^Confirm$/i })
     ).toBeNull()
@@ -563,35 +570,36 @@ describe('WorkspaceCopilotPanel', () => {
     const cancelProposal: ActionProposal = {
       proposal_id: 'prop_cancel_1',
       action_kind: 'trader.delete',
-      title: 'Confirm trader deletion: Beta',
-      summary: 'Delete Beta.',
+      target_name: 'Beta',
       diff: [
         {
           field: 'trader',
-          label: 'Trader',
           before: 'Beta',
-          after: '(deleted)',
+          after: 'deleted',
         },
       ],
       affected_traders: [
         { trader_id: 'tr-beta', trader_name: 'Beta', is_running: false },
       ],
+      warnings: [],
+      params: {},
       options: [
-        { key: 'confirm', label: 'Confirm', style: 'danger' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'confirm', style: 'danger' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',
+      params: {},
     }
     const expiredProposal: ActionProposal = {
       ...cancelProposal,
       proposal_id: 'prop_expired_1',
-      title: 'Confirm trader update: Beta',
+      action_kind: 'trader.update',
     }
     const alreadyResolvedProposal: ActionProposal = {
       ...cancelProposal,
       proposal_id: 'prop_resolved_1',
-      title: 'Confirm trader start: Beta',
+      action_kind: 'trader.start',
     }
 
     useAgentChatStore.setState({
@@ -617,7 +625,6 @@ describe('WorkspaceCopilotPanel', () => {
               status: 'cancelled',
               action_kind: 'trader.delete',
               option: 'cancel',
-              message: 'Action proposal cancelled.',
             }),
             { status: 200 }
           )
@@ -658,7 +665,7 @@ describe('WorkspaceCopilotPanel', () => {
     )
 
     await waitFor(() =>
-      expect(cancelCard).toHaveTextContent('Action proposal cancelled.')
+      expect(cancelCard).toHaveTextContent('Action cancelled')
     )
     expect(within(cancelCard).queryByRole('button')).toBeNull()
     expect(onRefreshScopes).not.toHaveBeenCalled()
@@ -689,12 +696,10 @@ describe('WorkspaceCopilotPanel', () => {
     const sharedProposal: ActionProposal = {
       proposal_id: 'prop_shared_1',
       action_kind: 'strategy.update',
-      title: 'Confirm strategy update: Momentum',
-      summary: 'Update 1 field on strategy "Momentum".',
+      target_name: 'Momentum',
       diff: [
         {
           field: 'risk_control.position_percent',
-          label: 'Position Percent (%)',
           before: '10',
           after: '20',
         },
@@ -703,26 +708,15 @@ describe('WorkspaceCopilotPanel', () => {
         { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: true },
         { trader_id: 'tr-beta', trader_name: 'Beta', is_running: false },
       ],
-      warnings: ['This strategy is shared by 2 traders (Alpha, Beta).'],
+      warnings: [{ code: 'strategy_shared_scope', params: { count: 2 } }],
       options: [
-        {
-          key: 'apply_shared',
-          label: 'Apply to all 2 traders',
-          style: 'danger',
-        },
-        {
-          key: 'fork_for_trader',
-          label: 'Fork independent strategy for one trader',
-          style: 'primary',
-        },
-        {
-          key: 'cancel',
-          label: 'Cancel',
-          style: 'secondary',
-        },
+        { key: 'apply_shared', style: 'danger' },
+        { key: 'fork_for_trader', style: 'primary' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',
+      params: {},
     }
 
     useAgentChatStore.setState({
@@ -746,7 +740,6 @@ describe('WorkspaceCopilotPanel', () => {
           status: 'confirmed',
           action_kind: 'strategy.update',
           option: 'fork_for_trader',
-          message: 'Forked independent strategy for Beta.',
           refresh_scopes: [
             'workspace_summary',
             'traders',
@@ -768,8 +761,9 @@ describe('WorkspaceCopilotPanel', () => {
     expect(
       within(card).getByRole('button', { name: /Apply to all 2 traders/i })
     ).toBeInTheDocument()
+    expect(card).toHaveTextContent('shared by 2 traders')
     const forkBtn = within(card).getByRole('button', {
-      name: /Fork independent strategy for one trader/i,
+      name: /Fork independent strategy/i,
     })
     expect(forkBtn).toBeInTheDocument()
 
@@ -781,11 +775,12 @@ describe('WorkspaceCopilotPanel', () => {
     fireEvent.click(selectTrigger)
     fireEvent.click(screen.getByRole('option', { name: /Beta/i }))
     expect(selectTrigger).toHaveTextContent('Beta')
+    expect(forkBtn).toHaveTextContent('Beta')
 
     fireEvent.click(forkBtn)
 
     await waitFor(() =>
-      expect(card).toHaveTextContent('Forked independent strategy for Beta.')
+      expect(card).toHaveTextContent('Strategy updated.')
     )
 
     expect(fetchMock).toHaveBeenCalledWith(
@@ -812,18 +807,19 @@ describe('WorkspaceCopilotPanel', () => {
     const pendingProposal: ActionProposal = {
       proposal_id: 'prop_text_1',
       action_kind: 'trader.stop',
-      title: 'Confirm stop trader: Alpha',
-      summary: 'Stop Alpha.',
+      target_name: 'Alpha',
       diff: [],
       affected_traders: [
         { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: true },
       ],
+      warnings: [],
       options: [
-        { key: 'confirm', label: 'Confirm', style: 'danger' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'confirm', style: 'danger' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',
+      params: {},
     }
 
     useAgentChatStore.setState({
@@ -845,8 +841,7 @@ describe('WorkspaceCopilotPanel', () => {
       status: 'confirmed',
       action_kind: 'trader.stop',
       option: 'confirm',
-      message: 'Stopped Alpha via chat confirmation.',
-      warnings: ['Open positions remain on the exchange.'],
+      warnings: [{ code: 'positions_protection_retained', params: {} }],
       refresh_scopes: ['workspace_summary', 'traders', 'trader:tr-alpha'],
     }
 
@@ -868,9 +863,9 @@ describe('WorkspaceCopilotPanel', () => {
 
     const card = screen.getByTestId('action-proposal-card-prop_text_1')
     await waitFor(() =>
-      expect(card).toHaveTextContent('Stopped Alpha via chat confirmation.')
+      expect(card).toHaveTextContent('Existing positions and protective stop-loss/take-profit orders are retained.')
     )
-    expect(card).toHaveTextContent('Open positions remain on the exchange.')
+    expect(card).toHaveTextContent('Stopped')
     expect(
       within(card).queryByRole('button', { name: /^Confirm$/i })
     ).toBeNull()
@@ -887,7 +882,7 @@ describe('WorkspaceCopilotPanel', () => {
         taskSSEResponse(id, [
           {
             type: 'tool_result',
-            payload: { call_id: 'c-mut', name: 'manage_trader', ok: true },
+            payload: { call_id: 'c-mut', kind: 'trader_write', state: 'completed' },
           },
           { type: 'delta', payload: { text: 'Created trader Gamma.' } },
         ]),
@@ -1290,8 +1285,12 @@ describe('WorkspaceCopilotPanel', () => {
     expect(localStorage.getItem('nofxi-agent-chat:u-1')).toBeNull()
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(
-      "Couldn't clear the conversation on the server: server down"
+      "Couldn't clear the conversation on the server:"
     )
+    expect(alert).toHaveTextContent(
+      formatProposalReason('PROPOSAL_INTERNAL_ERROR', undefined, 'en')
+    )
+    expect(alert).not.toHaveTextContent('server down')
 
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
 
@@ -1566,21 +1565,19 @@ describe('WorkspaceCopilotPanel', () => {
       action_kind: 'trader.stop',
       object_type: 'trader',
       object_id: 'tr-grid-1',
-      title: 'Confirm stopping Grid Alpha',
-      summary: 'Stop Grid Alpha.',
+      target_name: 'Grid Alpha',
       diff: [],
       affected_traders: [
         { trader_id: 'tr-grid-1', trader_name: 'Grid Alpha', is_running: true },
       ],
-      warnings: [
-        'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
-      ],
+      warnings: [{ code: 'in_flight_order_stop', params: {} }],
       options: [
-        { key: 'confirm', label: 'Confirm', style: 'danger' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'confirm', style: 'danger' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',
+      params: {},
     }
 
     useAgentChatStore.setState({
@@ -1636,7 +1633,7 @@ describe('WorkspaceCopilotPanel', () => {
     )
 
     fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(card).toHaveTextContent('Cancelled.'))
+    await waitFor(() => expect(card).toHaveTextContent('Action cancelled'))
     expect(
       vi
         .mocked(httpClient.request)
@@ -1657,13 +1654,12 @@ describe('WorkspaceCopilotPanel', () => {
     const pendingProposal: ActionProposal = {
       proposal_id: 'prop_clear_panel',
       action_kind: 'strategy.update',
-      title: 'Confirm update before clear',
-      summary: 'Update leverage.',
+      target_name: 'Momentum',
       diff: [],
       affected_traders: [],
       options: [
         { key: 'confirm', label: 'Confirm', style: 'primary' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T12:05:00Z',
       status: 'pending',

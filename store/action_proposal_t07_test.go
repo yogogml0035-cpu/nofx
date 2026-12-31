@@ -25,6 +25,7 @@ var t07ExpectedMigrationIDs = []string{
 	"strategy_run_snapshot_v1",
 	"strategy_v2_market_reference",
 	"strategy_version_v1",
+	"structured_v2_cutover_v1",
 	"trader_run_strategy_version_v1",
 	"trader_runtime_state_v1",
 	"workspace_query_v1",
@@ -39,9 +40,9 @@ func t07NewProposalRow(t *testing.T, st *Store, userID, channel, actionKind stri
 		UserID: userID, Channel: channel, SessionGeneration: gen,
 		ObjectType: "trader", ObjectID: "trader-" + userID, ObjectVersion: 1,
 		ActionKind: actionKind, ToolName: "draft_trader_action",
-		ArgsJSON: `{"binding":{"user_id":"` + userID + `"}}`,
-		Lang:     "zh", Title: "T07 card", Summary: "s", Diff: `[]`, Warnings: `[]`,
-		Options:     `[{"key":"confirm","label":"确认"},{"key":"cancel","label":"取消"}]`,
+		ArgsJSON:   `{"binding":{"user_id":"` + userID + `"}}`,
+		TargetName: "T07交易员", Diff: `[]`, Warnings: `[]`,
+		Options:     `[{"key":"confirm"},{"key":"cancel"}]`,
 		AffectedSet: `[]`, Risk: "low",
 		ExpiresAt: now.Add(5 * time.Minute).UnixMilli(),
 	}
@@ -162,6 +163,6 @@ func TestT07FreshSchemaColumnsAndMigrationIDs(t *testing.T) {
 		assert.True(t, st.GormDB().Migrator().HasColumn("action_proposals", "telegram_message_id"), "fresh DB must have action_proposals.telegram_message_id")
 		var ids []string
 		require.NoError(t, st.GormDB().Table("schema_migrations").Order("id").Pluck("id", &ids).Error)
-		assert.Equal(t, t07ExpectedMigrationIDs, ids, "schema_migrations ID set must equal pre-T07 16-ID baseline without temporary migration IDs")
+		assert.Equal(t, t07ExpectedMigrationIDs, ids, "schema_migrations ID set must equal 16 pre-T08 IDs plus single T08 cutover ID")
 	})
 }

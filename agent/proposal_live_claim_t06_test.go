@@ -624,7 +624,7 @@ func TestT06ExecutingDispatchingAndClearSessionProtectInFlightTrade(t *testing.T
 			assert.Equal(t, ProposalStatusExecuting, view.Status)
 			assert.Equal(t, store.IntentStageDispatching, view.Stage,
 				"live intent stage dispatching must override stale prepared snapshot on read model")
-			assert.NotContains(t, view.Message, "已成交")
+			assert.NotContains(t, FormatProposalResultText(*view, "zh"), "已成交")
 
 			h2 := NewWebHandler(a2, slog.Default())
 			confRec := httptest.NewRecorder()
@@ -796,7 +796,7 @@ func TestT06Tx2FailureAfterExchangeOutcomeReadsRealIntentOnLaterRead(t *testing.
 			assert.True(t, again.AlreadyProcessed)
 			assert.Equal(t, ProposalStatusConfirmed, again.Status)
 			assert.Equal(t, store.IntentStageSent, again.Stage)
-			assert.NotContains(t, again.Message, "未发送")
+			assert.NotContains(t, FormatProposalResultText(*again, "zh"), "未发送")
 			assert.Equal(t, int32(1), adapter.closeCalls.Load(), "recovery must never resend")
 		})
 	})
@@ -827,8 +827,8 @@ func TestT06Tx2FailureAfterExchangeOutcomeReadsRealIntentOnLaterRead(t *testing.
 			require.NoError(t, againErr)
 			assert.Equal(t, ProposalStatusConfirmed, again.Status)
 			assert.Equal(t, "pending_verification", again.Stage)
-			assert.Contains(t, again.Message, "待核")
-			assert.NotContains(t, again.Message, "已成交")
+			assert.Contains(t, FormatProposalResultText(*again, "zh"), "待核")
+			assert.NotContains(t, FormatProposalResultText(*again, "zh"), "已成交")
 			assert.Equal(t, store.IntentStageUnknown, t06IntentByOp(t, peer, card.ProposalID).Stage)
 			assert.Equal(t, int32(1), adapter.closeCalls.Load(), "unknown outcome must never blind-resend")
 		})

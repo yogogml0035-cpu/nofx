@@ -48,12 +48,10 @@ function makeProposal(
   return {
     proposal_id: 'prop-a1',
     action_kind: 'strategy.update',
-    title: 'Confirm strategy update',
-    summary: 'Update leverage cap.',
+    target_name: 'Momentum',
     diff: [
       {
         field: 'risk_control.btc_eth_max_leverage',
-        label: 'BTC/ETH Max Leverage',
         before: '5',
         after: '10',
       },
@@ -62,15 +60,15 @@ function makeProposal(
       { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: true },
       { trader_id: 'tr-beta', trader_name: 'Beta', is_running: false },
     ],
-    warnings: ['Verify risk tolerance before applying.'],
+    warnings: [{ code: 'strategy_shared_scope', params: { count: 2 } }],
     options: [
-      { key: 'confirm', label: 'Confirm', style: 'primary' },
-      { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      { key: 'confirm', style: 'primary' },
+      { key: 'cancel', style: 'secondary' },
     ],
     expires_at: '2099-01-01T12:05:00Z',
     status: 'pending',
     risk: 'high',
-    data_reliability: 'Live account equity snapshot (UTC).',
+    params: {},
     ...overrides,
   }
 }
@@ -95,19 +93,18 @@ beforeEach(() => {
 })
 
 describe('ActionProposalCard', () => {
-  it('renders diff, affected traders with runtime state, risk, reliability, options, expiry, and status (AC-01)', () => {
+  it('renders diff, affected traders with runtime state, risk, structured warnings, options, expiry, and status (AC-01)', () => {
     renderCard({
       proposal: makeProposal({
         action_kind: 'trade.execute',
-        title: 'Confirm large Manual long BTCUSDT · ex-1',
+        target_name: 'BTCUSDT',
+        warnings: [{ code: 'large_order_review', params: { notional: '25000' } }],
         options: [
           {
             key: 'confirm_large',
-            label: 'Confirm large trade',
-            description: 'Reached the large-order threshold.',
             style: 'danger',
           },
-          { key: 'cancel', label: 'Cancel', style: 'secondary' },
+          { key: 'cancel', style: 'secondary' },
         ],
       }),
     })
@@ -115,7 +112,7 @@ describe('ActionProposalCard', () => {
     const card = screen.getByTestId('action-proposal-card-prop-a1')
     expect(card).toHaveTextContent('Pending confirmation')
     expect(card).toHaveTextContent('High')
-    expect(card).toHaveTextContent('Live account equity snapshot (UTC).')
+    expect(card).toHaveTextContent('Confirm large trade: BTCUSDT')
     expect(card).toHaveTextContent('BTC/ETH Max Leverage')
     expect(card).toHaveTextContent('5')
     expect(card).toHaveTextContent('10')
@@ -123,7 +120,7 @@ describe('ActionProposalCard', () => {
     expect(card).toHaveTextContent(/RUNNING/i)
     expect(card).toHaveTextContent('Beta')
     expect(card).toHaveTextContent(/STOPPED/i)
-    expect(card).toHaveTextContent('Verify risk tolerance before applying.')
+    expect(card).toHaveTextContent('estimated notional 25000 USDT')
     expect(card).toHaveTextContent('Large order review')
     expect(card).toHaveTextContent('Confirm large trade')
     expect(card).toHaveTextContent('Expires at')
@@ -157,7 +154,11 @@ describe('ActionProposalCard', () => {
 
     rerender(
       <ActionProposalCard
-        proposal={makeProposal({ status: 'failed', resolutionMessage: 'boom' })}
+        proposal={makeProposal({
+          status: 'failed',
+          code: 'PROPOSAL_EXECUTION_FAILED',
+          params: { reason_key: 'start_failed' },
+        })}
         focusContext={focusAlpha}
         language="en"
         onResolve={vi.fn()}
@@ -166,7 +167,7 @@ describe('ActionProposalCard', () => {
     card = screen.getByTestId('action-proposal-card-prop-a1')
     expect(card).toHaveTextContent('Failed')
     expect(card).not.toHaveTextContent('Pending confirmation')
-    expect(card).toHaveTextContent('boom')
+    expect(card).toHaveTextContent('Starting the trader failed')
     expect(within(card).queryAllByRole('button')).toHaveLength(0)
 
     rerender(
@@ -208,12 +209,14 @@ describe('ActionProposalCard', () => {
     card = screen.getByTestId('action-proposal-card-prop-a1')
     expect(card).toHaveTextContent('Confirmed')
     expect(card).toHaveTextContent('Returned original result')
-    expect(card).toHaveTextContent('op-trade-7')
-    expect(card).toHaveTextContent('pending_verification')
-    expect(card).toHaveTextContent('ord-99')
-    expect(card).toHaveTextContent('verified')
+    expect(card).not.toHaveTextContent('op-trade-7')
+    expect(card).not.toHaveTextContent('ord-99')
+    expect(card).not.toHaveTextContent('pending_verification')
+    expect(card).toHaveTextContent('Pending verification (not resent)')
+    expect(card).toHaveTextContent('Protection verified')
     expect(card).toHaveTextContent('0.25')
-    expect(card).toHaveTextContent('not_needed_no_position')
+    expect(card).toHaveTextContent('Not needed (no position)')
+    expect(card).not.toHaveTextContent('not_needed_no_position')
   })
 
   it('pins the fork target across focus switches and never transfers an old card to the new trader (AC-06)', async () => {
@@ -224,13 +227,12 @@ describe('ActionProposalCard', () => {
         { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: true },
       ],
       options: [
-        { key: 'apply_shared', label: 'Apply to all', style: 'danger' },
+        { key: 'apply_shared', style: 'danger' },
         {
           key: 'fork_for_trader',
-          label: 'Fork for trader',
           style: 'primary',
         },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'cancel', style: 'secondary' },
       ],
     })
 
@@ -263,7 +265,7 @@ describe('ActionProposalCard', () => {
     expect(
       screen.getByTestId('action-proposal-card-prop-a1')
     ).toHaveTextContent('Bound target')
-    fireEvent.click(screen.getByRole('button', { name: /Fork for trader/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Fork independent strategy/i }))
     await waitFor(() =>
       expect(onResolve).toHaveBeenCalledWith(
         expect.objectContaining({ proposal_id: 'prop-a1' }),
@@ -306,7 +308,7 @@ describe('ActionProposalCard', () => {
         proposal_id: 'prop-stop-grid',
         action_kind: 'trader.stop',
         object_id: 'tr-grid-1',
-        title: '确认停止「网格交易员」',
+        target_name: '网格交易员',
         affected_traders: [
           {
             trader_id: 'tr-grid-1',
@@ -314,9 +316,7 @@ describe('ActionProposalCard', () => {
             is_running: true,
           },
         ],
-        warnings: [
-          '已停止。检查点之后已经送达交易所的订单/请求无法撤回，可能仍会成交。',
-        ],
+        warnings: [{ code: 'in_flight_order_stop', params: {} }],
       }),
     })
 
@@ -337,8 +337,7 @@ describe('ActionProposalCard', () => {
   })
 
   it('never duplicates the in-flight stop warning after transitioning from preview to pending-cancel or resolved state (AC-04)', () => {
-    const inFlight =
-      '已停止。检查点之后已经送达交易所的订单/请求无法撤回，可能仍会成交。'
+    const inFlightW = { code: 'in_flight_order_stop', params: {} }
     const { rerender } = renderCard({
       language: 'zh',
       proposal: makeProposal({
@@ -346,14 +345,17 @@ describe('ActionProposalCard', () => {
         action_kind: 'trader.stop',
         object_id: 'tr-grid-1',
         status: 'confirmed',
-        warnings: [inFlight],
-        resolutionWarnings: [inFlight],
-        resolutionMessage:
-          '已停止新增决策，但仍有 1 笔网格撤单未决（操作 op-1），正在回查更新。',
+        warnings: [inFlightW],
+        resolutionWarnings: [inFlightW],
         stopOutcomeKind: 'warning',
         stopPolling: true,
         operationId: 'op-1',
         stage: 'succeeded',
+        resultPayload: {
+          status: 'succeeded',
+          cancel_items: [{ order_id: 'g1', status: 'pending' }],
+          in_flight_cancel_risk: true,
+        },
       }),
     })
 
@@ -367,14 +369,20 @@ describe('ActionProposalCard', () => {
           action_kind: 'trader.stop',
           object_id: 'tr-grid-1',
           status: 'confirmed',
-          warnings: [inFlight],
+          warnings: [inFlightW],
           resolutionWarnings: [],
-          resolutionMessage:
-            '已停止。若已有请求送达交易所，无法撤回，仍可能成交。网格撤单结果：已撤 1 笔，竞态成交 1 笔。',
           stopOutcomeKind: 'success',
           stopPolling: false,
           operationId: 'op-1',
           stage: 'succeeded',
+          resultPayload: {
+            status: 'succeeded',
+            cancel_items: [
+              { order_id: 'g1', status: 'cancelled' },
+              { order_id: 'g2', status: 'filled' },
+            ],
+            in_flight_cancel_risk: true,
+          },
         })}
         focusContext={focusAlpha}
         language="zh"
@@ -390,7 +398,7 @@ describe('ActionProposalCard', () => {
       'ExtremelyLongTraderNameWithoutSpaces_1234567890_ABCDEFGHIJKLMN'
     renderCard({
       proposal: makeProposal({
-        title: `Confirm ${longName}`,
+        target_name: longName,
         affected_traders: [
           { trader_id: 'tr-long', trader_name: longName, is_running: true },
         ],
@@ -469,13 +477,12 @@ describe('ActionProposalCard', () => {
           },
         ],
         options: [
-          { key: 'apply_shared', label: 'Apply to all', style: 'danger' },
+          { key: 'apply_shared', style: 'danger' },
           {
             key: 'fork_for_trader',
-            label: 'Fork for trader',
-            style: 'primary',
+              style: 'primary',
           },
-          { key: 'cancel', label: 'Cancel', style: 'secondary' },
+          { key: 'cancel', style: 'secondary' },
         ],
       }),
     })

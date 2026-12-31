@@ -502,7 +502,9 @@ func TestT06WebHTTPSessionVersionMatrixAcrossCardStatuses(t *testing.T) {
 						assert.Equal(t, tc.confStatus, body["status"], wc.Body.String())
 						assert.Equal(t, true, body["already_processed"], wc.Body.String())
 						if tc.status == store.ProposalStatusFailed {
-							assert.Equal(t, "账户已被占用，未启动", body["message"], "failed repeat confirm must keep same clean reason")
+							resMap, ok := body["result"].(map[string]any)
+							require.True(t, ok, "failed repeat confirm result map required: %s", wc.Body.String())
+							assert.Equal(t, "账户已被占用，未启动", resMap["error"], "failed repeat confirm must keep same clean reason")
 						}
 					}
 					if tc.confCodeV != "" {

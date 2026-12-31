@@ -416,12 +416,19 @@ func TestT06F01FailedTradeRawMarkerNeverLeaksHTTPOrModelContext(t *testing.T) {
 		assertFailedWire := func(t *testing.T, body map[string]interface{}, raw, wantMsg string) {
 			t.Helper()
 			assert.Equal(t, "failed", body["status"], "body=%s", raw)
-			msg, _ := body["message"].(string)
-			assert.NotEmpty(t, msg)
-			assert.Equal(t, wantMsg, msg, "body=%s", raw)
+			assert.NotContains(t, body, "message")
+			assert.NotContains(t, body, "error")
+			lang := "zh"
+			if strings.Contains(wantMsg, "The trade") {
+				lang = "en"
+			}
 			resMap, ok := body["result"].(map[string]interface{})
 			require.True(t, ok, "result must be an object: %s", raw)
-			assert.Equal(t, msg, resMap["error"], "result.error must equal clean message: %s", raw)
+			assert.Equal(t, wantMsg, resMap["error"], "result.error must equal clean message: %s", raw)
+			bodyRaw, _ := json.Marshal(body)
+			var pr ProposalExecutionResult
+			require.NoError(t, json.Unmarshal(bodyRaw, &pr))
+			assert.Equal(t, wantMsg, FormatProposalResultText(pr, lang), "v2 structured fields must render exact clean text: %s", raw)
 			for k := range resMap {
 				assert.False(t, strings.HasSuffix(k, "_error"), "failed wire result must not carry raw *_error key %q: %s", k, raw)
 			}
@@ -438,14 +445,22 @@ func TestT06F01FailedTradeRawMarkerNeverLeaksHTTPOrModelContext(t *testing.T) {
 			card := t06F01SessionCard(t, mSess, pid)
 			require.NotNil(t, card, "failed card must appear in recent_proposals: %s", rawSess)
 			assert.Equal(t, "failed", card["status"])
-			assert.Equal(t, wantMsg, card["error_message"], "session error_message must be clean and match confirm message: %s", rawSess)
+			assert.NotContains(t, card, "error_message")
+			cardRaw, _ := json.Marshal(card)
+			var wc ActionProposal
+			require.NoError(t, json.Unmarshal(cardRaw, &wc))
+			lang := "zh"
+			if strings.Contains(wantMsg, "The trade") {
+				lang = "en"
+			}
+			assert.Equal(t, wantMsg, RenderCardReasonText(wc, lang), "session structured code/params must render clean reason: %s", rawSess)
 
 			row, err := peer.ActionProposal().GetForUser(ctx, uid, pid)
 			require.NoError(t, err)
 			require.Equal(t, store.ProposalStatusFailed, row.Status)
 			modelCtx := ag.buildRecentProposalsContext(store.AgentTask{
 				UserID: row.UserID, Channel: row.Channel, SessionGeneration: row.SessionGeneration,
-			}, "zh")
+			}, lang)
 			assert.Contains(t, modelCtx, "[failed]")
 			assert.Contains(t, modelCtx, wantMsg, "model context must carry the clean failure line: %s", modelCtx)
 			assert.NotContains(t, modelCtx, marker)
@@ -511,7 +526,8 @@ func TestT06F01FailedTradeRawMarkerNeverLeaksHTTPOrModelContext(t *testing.T) {
 			require.Equal(t, http.StatusOK, st1, raw1)
 			wantMsg := "提交前校验未通过，交易未发送。"
 			assertFailedWire(t, m1, raw1, wantMsg)
-			assert.Contains(t, fmt.Sprint(m1["message"]), "未发送")
+			resErr1, _ := m1["result"].(map[string]interface{})["error"].(string)
+			assert.Contains(t, resErr1, "未发送")
 			assert.Equal(t, "not_sent", m1["stage"], "body=%s", raw1)
 			assert.NotContains(t, raw1, marker)
 			assert.NotContains(t, raw1, "SERVER_ERROR")
@@ -523,7 +539,8 @@ func TestT06F01FailedTradeRawMarkerNeverLeaksHTTPOrModelContext(t *testing.T) {
 				require.Equal(t, http.StatusOK, stR, rawR)
 				assert.Equal(t, true, mR["already_processed"])
 				assertFailedWire(t, mR, rawR, wantMsg)
-				assert.Contains(t, fmt.Sprint(mR["message"]), "未发送")
+				resErrR, _ := mR["result"].(map[string]interface{})["error"].(string)
+				assert.Contains(t, resErrR, "未发送")
 				assert.NotContains(t, rawR, marker)
 				assert.NotContains(t, rawR, "SERVER_ERROR")
 			}
@@ -589,7 +606,7 @@ func TestT06F01FailedFixturePayloadErrorKeysFilteredOnWire(t *testing.T) {
 		require.NoError(t, primary.ActionProposal().Create(ctx, &store.ActionProposal{
 			ID: pid, UserID: uid, Channel: store.AgentTaskChannelWeb, SessionGeneration: 0,
 			ObjectType: "trade", ObjectID: "ex-fixture", ActionKind: ProposalActionTradeExecute,
-			Title: "确认平仓 BTCUSDT", Status: store.ProposalStatusFailed,
+			TargetName: "BTCUSDT", Status: store.ProposalStatusFailed,
 			Options: `[{"key":"confirm"}]`, Result: string(rawResult),
 			ExpiresAt: now + 300000, CreatedAt: now, UpdatedAt: now,
 		}))
@@ -600,7 +617,7 @@ func TestT06F01FailedFixturePayloadErrorKeysFilteredOnWire(t *testing.T) {
 			require.Equal(t, http.StatusOK, st, raw)
 			assert.Equal(t, "failed", m["status"])
 			assert.Equal(t, true, m["already_processed"])
-			assert.Equal(t, "交易执行失败。", m["message"])
+			assert.NotContains(t, m, "message")
 			resMap, ok := m["result"].(map[string]interface{})
 			require.True(t, ok)
 			assert.Equal(t, "交易执行失败。", resMap["error"])
@@ -615,7 +632,10 @@ func TestT06F01FailedFixturePayloadErrorKeysFilteredOnWire(t *testing.T) {
 		}
 		card := t06F01SessionCard(t, mSess, pid)
 		require.NotNil(t, card, "fixture card in session: %s", rawSess)
-		assert.Equal(t, "交易执行失败。", card["error_message"])
+		cardRaw2, _ := json.Marshal(card)
+		var wc2 ActionProposal
+		require.NoError(t, json.Unmarshal(cardRaw2, &wc2))
+		assert.Equal(t, "交易执行失败。", RenderCardReasonText(wc2, "zh"))
 		modelCtx := ag.buildRecentProposalsContext(store.AgentTask{
 			UserID: uid, Channel: store.AgentTaskChannelWeb, SessionGeneration: 0,
 		}, "zh")
@@ -652,9 +672,9 @@ func TestT06F01LossAtStopCapSafeReasonPreservedOverHTTP(t *testing.T) {
 		st1, raw1, m1 := t06F01HTTP(t, srv, http.MethodPost, "/api/agent/proposals/"+cardID+"/confirm", tok, t06F01ConfirmBody("zh"))
 		require.Equal(t, http.StatusOK, st1, raw1)
 		assert.Equal(t, "failed", m1["status"], raw1)
-		msg1, _ := m1["message"].(string)
 		resMap1, ok := m1["result"].(map[string]interface{})
 		require.True(t, ok, raw1)
+		msg1, _ := resMap1["error"].(string)
 		assert.Contains(t, fmt.Sprint(resMap1["error"]), "exceeds", "loss-at-stop principal cap reason must reach result.error: %s", raw1)
 		assert.Contains(t, msg1, "exceeds", "loss-at-stop principal cap reason must reach card message: %s", raw1)
 		assert.Contains(t, msg1, "loss at stop")
@@ -663,13 +683,17 @@ func TestT06F01LossAtStopCapSafeReasonPreservedOverHTTP(t *testing.T) {
 		stR, rawR, mR := t06F01HTTP(t, srv, http.MethodPost, "/api/agent/proposals/"+cardID+"/confirm", tok, t06F01ConfirmBody("zh"))
 		require.Equal(t, http.StatusOK, stR, rawR)
 		assert.Equal(t, true, mR["already_processed"])
-		assert.Equal(t, msg1, mR["message"])
-		assert.Contains(t, fmt.Sprint(mR["message"]), "exceeds")
+		msgR, _ := mR["result"].(map[string]interface{})["error"].(string)
+		assert.Equal(t, msg1, msgR)
+		assert.Contains(t, msgR, "exceeds")
 
 		_, rawSess, mSess := t06F01HTTP(t, srv, http.MethodGet, "/api/agent/session", tok, nil)
 		card := t06F01SessionCard(t, mSess, cardID)
 		require.NotNil(t, card, rawSess)
-		assert.Contains(t, fmt.Sprint(card["error_message"]), "exceeds")
+		cardRaw3, _ := json.Marshal(card)
+		var wc3 ActionProposal
+		require.NoError(t, json.Unmarshal(cardRaw3, &wc3))
+		assert.Contains(t, RenderCardReasonText(wc3, "zh"), "exceeds")
 
 		row, err := peer.ActionProposal().GetForUser(context.Background(), uid, cardID)
 		require.NoError(t, err)

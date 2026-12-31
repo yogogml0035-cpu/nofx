@@ -202,16 +202,17 @@ type ClearAgentSessionResult struct {
 // AgentTaskSnapshot is the deterministic terminal compression of a task's
 // events. It is built without a model call.
 type AgentTaskSnapshot struct {
-	TaskID           string                  `json:"task_id"`
-	State            string                  `json:"state"`
-	TerminalReason   string                  `json:"terminal_reason,omitempty"`
-	Text             string                  `json:"text"`
-	Steps            []AgentTaskSnapshotStep `json:"steps,omitempty"`
-	Tools            []AgentTaskSnapshotTool `json:"tools,omitempty"`
-	PromptTokens     int                     `json:"prompt_tokens"`
-	CompletionTokens int                     `json:"completion_tokens"`
-	EventCount       int                     `json:"event_count"`
-	LastSeq          int64                   `json:"last_seq"`
+	TaskID           string                      `json:"task_id"`
+	State            string                      `json:"state"`
+	TerminalReason   string                      `json:"terminal_reason,omitempty"`
+	Text             string                      `json:"text"`
+	Steps            []AgentTaskSnapshotStep     `json:"steps,omitempty"`
+	Tools            []AgentTaskSnapshotTool     `json:"tools,omitempty"`
+	Proposals        []AgentTaskSnapshotProposal `json:"proposals"`
+	PromptTokens     int                         `json:"prompt_tokens"`
+	CompletionTokens int                         `json:"completion_tokens"`
+	EventCount       int                         `json:"event_count"`
+	LastSeq          int64                       `json:"last_seq"`
 }
 
 type AgentTaskSnapshotStep struct {
@@ -220,10 +221,16 @@ type AgentTaskSnapshotStep struct {
 }
 
 type AgentTaskSnapshotTool struct {
-	Seq    int64  `json:"seq"`
-	CallID string `json:"call_id"`
-	Name   string `json:"name,omitempty"`
-	OK     *bool  `json:"ok,omitempty"`
+	Seq            int64                `json:"seq"`
+	CallID         string               `json:"call_id"`
+	Kind           string               `json:"kind"`
+	State          string               `json:"state"`
+	TargetLabel    string               `json:"target_label,omitempty"`
+	AccountChoices []AgentAccountChoice `json:"account_choices,omitempty"`
+}
+
+type AgentTaskSnapshotProposal struct {
+	ProposalID string `json:"proposal_id"`
 }
 
 // AgentTaskStore stores assistant tasks, their session generation and their
@@ -459,6 +466,9 @@ func (s *AgentTaskStore) AppendTaskEvent(ctx context.Context, input AppendAgentT
 	}
 	if !json.Valid([]byte(input.Payload)) {
 		return AgentTaskEvent{}, false, fmt.Errorf("%w: payload must be valid JSON", ErrAgentTaskInvalidTask)
+	}
+	if norm, changed := NormalizeAgentToolEventPayload(input.Type, []byte(input.Payload)); changed {
+		input.Payload = string(norm)
 	}
 	task, err := s.GetTask(ctx, input.TaskID)
 	if err != nil {
@@ -969,9 +979,11 @@ func CompressAgentTaskEvents(task AgentTask, events []AgentTaskEvent, state, rea
 	snapshot := AgentTaskSnapshot{
 		TaskID: task.ID, State: state, TerminalReason: reason,
 		LastSeq: task.LastSeq, EventCount: len(events),
+		Proposals: make([]AgentTaskSnapshotProposal, 0),
 	}
 	tools := map[string]*AgentTaskSnapshotTool{}
 	var order []string
+	seenProps := map[string]bool{}
 	for _, event := range events {
 		switch event.Type {
 		case AgentTaskEventTypeDelta:
@@ -982,12 +994,15 @@ func CompressAgentTaskEvents(task AgentTask, events []AgentTaskEvent, state, rea
 				snapshot.Text += p.Text
 			}
 		case "tool_granted", "tool_result":
+			norm, _ := NormalizeAgentToolEventPayload(event.Type, []byte(event.Payload))
 			var p struct {
-				CallID string `json:"call_id"`
-				Name   string `json:"name"`
-				OK     *bool  `json:"ok"`
+				CallID         string               `json:"call_id"`
+				Kind           string               `json:"kind"`
+				State          string               `json:"state"`
+				TargetLabel    string               `json:"target_label"`
+				AccountChoices []AgentAccountChoice `json:"account_choices"`
 			}
-			if json.Unmarshal([]byte(event.Payload), &p) != nil || p.CallID == "" {
+			if json.Unmarshal(norm, &p) != nil || p.CallID == "" {
 				continue
 			}
 			tool, ok := tools[p.CallID]
@@ -996,11 +1011,27 @@ func CompressAgentTaskEvents(task AgentTask, events []AgentTaskEvent, state, rea
 				tools[p.CallID] = tool
 				order = append(order, p.CallID)
 			}
-			if p.Name != "" {
-				tool.Name = p.Name
+			if p.Kind != "" && (tool.Kind == "" || (tool.Kind == "other" && p.Kind != "other")) {
+				tool.Kind = p.Kind
 			}
-			if p.OK != nil {
-				tool.OK = p.OK
+			if tool.State == "" || tool.State == "running" {
+				if tool.State == "" || p.State != "running" {
+					tool.State = p.State
+				}
+			}
+			if p.TargetLabel != "" {
+				tool.TargetLabel = p.TargetLabel
+			}
+			if len(p.AccountChoices) > 0 {
+				tool.AccountChoices = p.AccountChoices
+			}
+		case "action_proposal":
+			var p struct {
+				ProposalID string `json:"proposal_id"`
+			}
+			if json.Unmarshal([]byte(event.Payload), &p) == nil && p.ProposalID != "" && !seenProps[p.ProposalID] {
+				seenProps[p.ProposalID] = true
+				snapshot.Proposals = append(snapshot.Proposals, AgentTaskSnapshotProposal{ProposalID: p.ProposalID})
 			}
 		case AgentTaskEventTypeUsage:
 			var p struct {
@@ -1029,7 +1060,18 @@ func CompressAgentTaskEvents(task AgentTask, events []AgentTaskEvent, state, rea
 		}
 	}
 	for _, callID := range order {
+		if tools[callID].State == "" {
+			tools[callID].State = "unknown"
+		}
 		snapshot.Tools = append(snapshot.Tools, *tools[callID])
+	}
+	switch snapshot.State {
+	case AgentTaskCompleted, AgentTaskFailed, AgentTaskInterrupted, AgentTaskCancelled:
+		for i := range snapshot.Tools {
+			if snapshot.Tools[i].State == "running" {
+				snapshot.Tools[i].State = "unknown"
+			}
+		}
 	}
 	return snapshot
 }

@@ -38,6 +38,9 @@ type Server struct {
 	modelReloadMu sync.Mutex
 	// modelReloadWg lets tests wait for the asynchronous force reload to finish.
 	modelReloadWg sync.WaitGroup
+	// missingMigrationsFn defaults to store.MissingMigrations and is overridable in tests.
+	missingMigrationsFn  func() ([]string, error)
+	migrationGateMounted bool
 }
 
 // NewServer Creates API server
@@ -46,9 +49,6 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 	gin.SetMode(gin.ReleaseMode)
 
 	router := gin.Default()
-
-	// Enable CORS
-	router.Use(corsMiddleware())
 
 	// Create crypto handler
 	cryptoHandler := NewCryptoHandler(cryptoService)
@@ -65,6 +65,16 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 		// hostile to online password brute-force.
 		authLimiter: newIPRateLimiter(1.0/6.0, 8),
 	}
+	s.missingMigrationsFn = func() ([]string, error) {
+		if s.store == nil {
+			return nil, nil
+		}
+		return s.store.MissingMigrations()
+	}
+	// Mount readiness gate before CORS and before every route group (including
+	// routes registered later by RegisterAgentHandler).
+	s.mountMigrationGate()
+	router.Use(corsMiddleware())
 	// The stop contract reports what the commit wrote; the post-stop protection
 	// keeper gets its own probe adapter from the same exchange constructors.
 	if traderManager != nil {
@@ -141,6 +151,7 @@ func corsMiddleware() gin.HandlerFunc {
 
 // setupRoutes Setup routes
 func (s *Server) setupRoutes() {
+	s.mountMigrationGate()
 	// Ensure the auth throttle exists even when the Server was constructed
 	// directly (e.g. in tests) rather than via NewServer.
 	if s.authLimiter == nil {
@@ -449,6 +460,36 @@ Returns: {"total_trades":<int>,"winning_trades":<int>,"win_rate":<float>,"total_
 				s.handleStatistics)
 
 		}
+	}
+}
+
+func (s *Server) mountMigrationGate() {
+	if s == nil || s.router == nil || s.migrationGateMounted {
+		return
+	}
+	s.migrationGateMounted = true
+	s.router.Use(s.migrationReadinessMiddleware())
+}
+
+func (s *Server) migrationReadinessMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		checker := s.missingMigrationsFn
+		if checker == nil && s.store != nil {
+			checker = s.store.MissingMigrations
+		}
+		if checker == nil {
+			c.Next()
+			return
+		}
+		missing, err := checker()
+		if err != nil || len(missing) > 0 {
+			c.Header("Cache-Control", "no-store")
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"code": "MIGRATION_INCOMPLETE", "params": gin.H{},
+			})
+			return
+		}
+		c.Next()
 	}
 }
 

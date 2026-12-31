@@ -18,7 +18,7 @@ func generationPtr(v int64) *int64 { return &v }
 
 func t06ProposalCard(actionKind string) ActionProposal {
 	return ActionProposal{
-		ActionKind: actionKind, Title: "t06 binding", Summary: "t06 binding",
+		ActionKind: actionKind, TargetName: "t06 binding",
 		Options: defaultConfirmCancelOptions("zh", "primary"),
 	}
 }
@@ -37,7 +37,7 @@ func TestT06ProposalMetaExplicitSessionGeneration(t *testing.T) {
 
 	before := countRows()
 	_, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		SessionGeneration: nil, ObjectType: "strategy", ObjectID: "strat-a1", ArgsJSON: `{}`, Lang: "zh",
+		SessionGeneration: nil, ObjectType: "strategy", ObjectID: "strat-a1", ArgsJSON: `{}`,
 	}, t06ProposalCard(ProposalActionStrategyUpdate))
 	require.Error(t, err, "proposalMeta with nil SessionGeneration must be rejected")
 	assert.Equal(t, before, countRows(), "nil SessionGeneration must insert zero rows")
@@ -46,13 +46,13 @@ func TestT06ProposalMetaExplicitSessionGeneration(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = a.ensureProposals().Create(ctx, uid, proposalMeta{
-		SessionGeneration: generationPtr(0), ObjectType: "strategy", ObjectID: "strat-a1", ArgsJSON: `{}`, Lang: "zh",
+		SessionGeneration: generationPtr(0), ObjectType: "strategy", ObjectID: "strat-a1", ArgsJSON: `{}`,
 	}, t06ProposalCard(ProposalActionStrategyUpdate))
 	assert.Error(t, err, "explicit generation 0 on a generation-1 session must be rejected, not rebound to gen 1")
 	assert.Equal(t, before, countRows(), "rejected late gen-0 create must write zero rows")
 
 	okCard, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		SessionGeneration: generationPtr(1), ObjectType: "strategy", ObjectID: "strat-a1", ArgsJSON: `{}`, Lang: "zh",
+		SessionGeneration: generationPtr(1), ObjectType: "strategy", ObjectID: "strat-a1", ArgsJSON: `{}`,
 	}, t06ProposalCard(ProposalActionStrategyUpdate))
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), okCard.SessionGeneration)
@@ -169,7 +169,7 @@ func t06CreateCloseProposalForBinding(t *testing.T, a *Agent) ActionProposal {
 	gen, err := a.store.AgentTask().CurrentGeneration(context.Background(), "user-a", store.AgentTaskChannelWeb)
 	require.NoError(t, err)
 	card, err := a.ensureProposals().Create(context.Background(), "user-a", proposalMeta{
-		SessionGeneration: generationPtr(gen), ObjectType: "trade", ArgsJSON: `{"action":"open_long"}`, Lang: "zh",
+		SessionGeneration: generationPtr(gen), ObjectType: "trade", ArgsJSON: `{"action":"open_long"}`,
 	}, t06ProposalCard(ProposalActionTradeExecute))
 	require.NoError(t, err)
 	return card

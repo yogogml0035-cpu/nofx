@@ -138,125 +138,139 @@ func extractProposalIDFromPath(path, suffix string) string {
 	return id
 }
 
+func writeAgentError(rw http.ResponseWriter, status int, code string, params map[string]any, extra ...map[string]any) {
+	if code == "" {
+		code = "AGENT_TASK_FAILED"
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	body := map[string]any{"code": code, "params": params}
+	for _, ex := range extra {
+		for k, v := range ex {
+			if k != "code" && k != "params" && v != nil {
+				body[k] = v
+			}
+		}
+	}
+	writeJSON(rw, status, body)
+}
+
 func writeProposalError(rw http.ResponseWriter, err error) {
-	var runtimeFailure *proposalRuntimeFailure
+	if code, params, card, httpStatus, opID, ok := ProposalFailureWireInfo(err); ok {
+		extra := map[string]any{}
+		if card != nil {
+			extra["proposal"] = *card
+		}
+		if opID != "" {
+			extra["operation_id"] = opID
+		}
+		writeAgentError(rw, httpStatus, code, params, extra)
+		return
+	}
 	switch {
-	case errors.As(err, &runtimeFailure):
-		// Authoritative terminal failure card: precedes every sentinel branch so
-		// wrapped errors or stale causes cannot override the failed card.
-		status := runtimeFailure.HTTPStatus
-		if status <= 0 {
-			status = http.StatusInternalServerError
-		}
-		code := runtimeFailure.Code
-		if code == "" {
-			code = "PROPOSAL_EXECUTION_FAILED"
-		}
-		body := map[string]any{
-			"error": runtimeFailure.Error(),
-			"code":  code,
-		}
-		if runtimeFailure.Card != nil {
-			body["proposal"] = *runtimeFailure.Card
-		}
-		writeJSON(rw, status, body)
 	case errors.Is(err, ErrProposalNotFound):
-		writeJSON(rw, http.StatusNotFound, map[string]string{
-			"error": "action proposal not found; please ask NOFXi to propose again",
-			"code":  "PROPOSAL_NOT_FOUND",
-		})
+		writeAgentError(rw, http.StatusNotFound, "PROPOSAL_NOT_FOUND", map[string]any{})
 	case errors.Is(err, ErrProposalForbidden):
-		writeJSON(rw, http.StatusForbidden, map[string]string{
-			"error": "action proposal does not belong to current user",
-			"code":  "PROPOSAL_FORBIDDEN",
-		})
+		writeAgentError(rw, http.StatusForbidden, "PROPOSAL_FORBIDDEN", map[string]any{})
 	case errors.Is(err, ErrProposalExpired):
-		writeJSON(rw, http.StatusGone, map[string]string{
-			"error": "action proposal has expired",
-			"code":  "PROPOSAL_EXPIRED",
-		})
+		writeAgentError(rw, http.StatusGone, "PROPOSAL_EXPIRED", map[string]any{})
 	case errors.Is(err, ErrProposalAlreadyResolved):
-		writeJSON(rw, http.StatusConflict, map[string]string{
-			"error": "action proposal has already been resolved",
-			"code":  "PROPOSAL_ALREADY_RESOLVED",
-		})
+		writeAgentError(rw, http.StatusConflict, "PROPOSAL_ALREADY_RESOLVED", map[string]any{})
 	case errors.Is(err, ErrProposalStale):
-		body := map[string]any{
-			"error": "action proposal no longer matches the current object; review the refreshed card and confirm again",
-			"code":  "PROPOSAL_STALE",
-		}
+		extra := map[string]any{}
 		var stale *ProposalStaleError
 		if errors.As(err, &stale) && stale.Card != nil {
-			body["proposal"] = *stale.Card
+			extra["proposal"] = *stale.Card
 		}
-		writeJSON(rw, http.StatusConflict, body)
+		writeAgentError(rw, http.StatusConflict, "PROPOSAL_STALE", map[string]any{}, extra)
 	case errors.Is(err, ErrProposalInvalidOption):
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": err.Error(),
-			"code":  "PROPOSAL_INVALID_OPTION",
-		})
+		writeAgentError(rw, http.StatusBadRequest, "PROPOSAL_INVALID_OPTION", map[string]any{})
 	case errors.Is(err, ErrProposalValidation):
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": err.Error(),
-			"code":  "PROPOSAL_VALIDATION_FAILED",
-		})
+		writeAgentError(rw, http.StatusBadRequest, "PROPOSAL_VALIDATION_FAILED", map[string]any{})
 	case errors.Is(err, ErrProposalExecution):
-		writeJSON(rw, http.StatusInternalServerError, map[string]string{
-			"error": err.Error(),
-			"code":  "PROPOSAL_EXECUTION_FAILED",
-		})
+		writeAgentError(rw, http.StatusInternalServerError, "PROPOSAL_EXECUTION_FAILED", map[string]any{})
 	case errors.Is(err, store.ErrProposalInvalid):
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": err.Error(),
-			"code":  "PROPOSAL_INVALID",
-		})
+		writeAgentError(rw, http.StatusBadRequest, "PROPOSAL_INVALID", map[string]any{})
 	default:
-		writeJSON(rw, http.StatusInternalServerError, map[string]string{
-			"error": "failed to process action proposal",
-			"code":  "PROPOSAL_INTERNAL_ERROR",
-		})
+		writeAgentError(rw, http.StatusInternalServerError, "PROPOSAL_INTERNAL_ERROR", map[string]any{})
 	}
+}
+
+func decodeProposalBody(r *http.Request) (map[string]json.RawMessage, bool) {
+	m := map[string]json.RawMessage{}
+	if r.Body == nil {
+		return m, true
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, 16*1024))
+	err := dec.Decode(&m)
+	if errors.Is(err, io.EOF) {
+		return m, true
+	}
+	if err != nil {
+		return nil, false
+	}
+	return m, true
+}
+
+func decodeSessionVersionField(m map[string]json.RawMessage) (int64, bool) {
+	raw, ok := m["session_version"]
+	if !ok {
+		return 0, false
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || strings.HasPrefix(trimmed, `"`) {
+		return 0, false
+	}
+	var sv int64
+	if err := json.Unmarshal(raw, &sv); err != nil || sv < 0 {
+		return 0, false
+	}
+	return sv, true
+}
+
+func decodeOptionalStringField(m map[string]json.RawMessage, key string) string {
+	raw, ok := m[key]
+	if !ok {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return s
 }
 
 // HandleConfirmProposal handles POST /api/agent/proposals/:id/confirm.
 func (w *WebHandler) HandleConfirmProposal(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		writeAgentError(rw, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", map[string]any{})
 		return
 	}
 	proposalID := extractProposalIDFromPath(r.URL.Path, "/confirm")
 	if proposalID == "" {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "proposal id required"})
+		writeAgentError(rw, http.StatusBadRequest, "PROPOSAL_INVALID", map[string]any{"field": "proposal_id"})
 		return
 	}
-
-	var req struct {
-		Option         string `json:"option"`
-		TargetTraderID string `json:"target_trader_id"`
-		Lang           string `json:"lang"`
-		SessionVersion *int64 `json:"session_version"`
-	}
-	if r.Body != nil {
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid request"})
-			return
-		}
-	}
-
-	if req.SessionVersion == nil || *req.SessionVersion < 0 {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": "session_version is required and must be >= 0", "code": "SESSION_VERSION_REQUIRED",
-		})
+	bodyMap, ok := decodeProposalBody(r)
+	if !ok {
+		writeAgentError(rw, http.StatusBadRequest, "INVALID_TASK_REQUEST", map[string]any{})
 		return
 	}
-	if strings.TrimSpace(req.Option) == "" {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": "option is required on confirm", "code": "PROPOSAL_INVALID_OPTION",
-		})
+	sessionVersion, ok := decodeSessionVersionField(bodyMap)
+	if !ok {
+		writeAgentError(rw, http.StatusBadRequest, "SESSION_VERSION_REQUIRED", map[string]any{})
 		return
 	}
+	option := decodeOptionalStringField(bodyMap, "option")
+	if strings.TrimSpace(option) == "" {
+		writeAgentError(rw, http.StatusBadRequest, "PROPOSAL_INVALID_OPTION", map[string]any{})
+		return
+	}
+	targetTraderID := decodeOptionalStringField(bodyMap, "target_trader_id")
+	lang := decodeOptionalStringField(bodyMap, "lang")
 
-	res, err := w.agent.ConfirmProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Option, req.TargetTraderID, req.Lang, *req.SessionVersion)
+	res, err := w.agent.ConfirmProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, option, targetTraderID, lang, sessionVersion)
 	if err != nil {
 		writeProposalError(rw, err)
 		return
@@ -267,42 +281,35 @@ func (w *WebHandler) HandleConfirmProposal(rw http.ResponseWriter, r *http.Reque
 // HandleCancelProposal handles POST /api/agent/proposals/:id/cancel.
 func (w *WebHandler) HandleCancelProposal(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		writeAgentError(rw, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", map[string]any{})
 		return
 	}
 	proposalID := extractProposalIDFromPath(r.URL.Path, "/cancel")
 	if proposalID == "" {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "proposal id required"})
+		writeAgentError(rw, http.StatusBadRequest, "PROPOSAL_INVALID", map[string]any{"field": "proposal_id"})
 		return
 	}
-
-	var req struct {
-		Lang           string          `json:"lang"`
-		SessionVersion *int64          `json:"session_version"`
-		Option         json.RawMessage `json:"option"`
-		TargetTraderID json.RawMessage `json:"target_trader_id"`
-	}
-	if r.Body != nil {
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid request"})
-			return
-		}
-	}
-
-	if req.SessionVersion == nil || *req.SessionVersion < 0 {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": "session_version is required and must be >= 0", "code": "SESSION_VERSION_REQUIRED",
-		})
+	bodyMap, ok := decodeProposalBody(r)
+	if !ok {
+		writeAgentError(rw, http.StatusBadRequest, "INVALID_TASK_REQUEST", map[string]any{})
 		return
 	}
-	if nonEmptyJSONValue(req.Option) || nonEmptyJSONValue(req.TargetTraderID) {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": "cancel does not accept option or target_trader_id", "code": "PROPOSAL_VALIDATION_FAILED",
-		})
+	sessionVersion, ok := decodeSessionVersionField(bodyMap)
+	if !ok {
+		writeAgentError(rw, http.StatusBadRequest, "SESSION_VERSION_REQUIRED", map[string]any{})
 		return
 	}
+	if _, exists := bodyMap["option"]; exists {
+		writeAgentError(rw, http.StatusBadRequest, "PROPOSAL_VALIDATION_FAILED", map[string]any{"field": "option"})
+		return
+	}
+	if _, exists := bodyMap["target_trader_id"]; exists {
+		writeAgentError(rw, http.StatusBadRequest, "PROPOSAL_VALIDATION_FAILED", map[string]any{"field": "target_trader_id"})
+		return
+	}
+	lang := decodeOptionalStringField(bodyMap, "lang")
 
-	res, err := w.agent.CancelProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, req.Lang, *req.SessionVersion)
+	res, err := w.agent.CancelProposal(r.Context(), storeUserIDFromContext(r.Context()), proposalID, lang, sessionVersion)
 	if err != nil {
 		writeProposalError(rw, err)
 		return
@@ -310,23 +317,11 @@ func (w *WebHandler) HandleCancelProposal(rw http.ResponseWriter, r *http.Reques
 	writeJSON(rw, http.StatusOK, res)
 }
 
-func nonEmptyJSONValue(raw json.RawMessage) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return false
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil && s == "" {
-		return false
-	}
-	return true
-}
-
 // HandleCreateTask handles POST /api/agent/tasks. The create is idempotent on
 // request_id within the session generation; `/clear` bypasses the model gate.
 func (w *WebHandler) HandleCreateTask(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		writeAgentError(rw, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", map[string]any{})
 		return
 	}
 	var body struct {
@@ -341,9 +336,7 @@ func (w *WebHandler) HandleCreateTask(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.SessionVersion == nil {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": "session_version is required", "code": "SESSION_VERSION_REQUIRED",
-		})
+		writeAgentError(rw, http.StatusBadRequest, "SESSION_VERSION_REQUIRED", map[string]any{})
 		return
 	}
 	var wc *WorkspaceContext
@@ -378,7 +371,7 @@ func (w *WebHandler) HandleCreateTask(rw http.ResponseWriter, r *http.Request) {
 // HandleGetSession handles GET /api/agent/session.
 func (w *WebHandler) HandleGetSession(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		writeAgentError(rw, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", map[string]any{})
 		return
 	}
 	view, err := w.tasks.Session(r.Context(), storeUserIDFromContext(r.Context()))
@@ -450,12 +443,12 @@ func (w *WebHandler) sseIntervals() (time.Duration, time.Duration) {
 // compacted) and tails live updates over SSE; otherwise it returns JSON.
 func (w *WebHandler) HandleGetTaskEvents(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		writeAgentError(rw, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", map[string]any{})
 		return
 	}
 	taskID := extractTaskIDFromPath(r.URL.Path, "/events")
 	if taskID == "" {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "task id required", "code": "INVALID_TASK_REQUEST"})
+		writeAgentError(rw, http.StatusBadRequest, "INVALID_TASK_REQUEST", map[string]any{})
 		return
 	}
 	rawAfter := strings.TrimSpace(r.URL.Query().Get("after"))
@@ -466,7 +459,7 @@ func (w *WebHandler) HandleGetTaskEvents(rw http.ResponseWriter, r *http.Request
 	if rawAfter != "" {
 		parsed, err := strconv.ParseInt(rawAfter, 10, 64)
 		if err != nil || parsed < 0 {
-			writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid event cursor", "code": "INVALID_CURSOR"})
+			writeAgentError(rw, http.StatusBadRequest, "INVALID_CURSOR", map[string]any{})
 			return
 		}
 		after = parsed
@@ -638,12 +631,12 @@ func (w *WebHandler) streamTaskEvents(rw http.ResponseWriter, r *http.Request, u
 // and reports pending until the terminal state is committed.
 func (w *WebHandler) HandleCancelTask(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		writeAgentError(rw, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", map[string]any{})
 		return
 	}
 	taskID := extractTaskIDFromPath(r.URL.Path, "/cancel")
 	if taskID == "" {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "task id required", "code": "INVALID_TASK_REQUEST"})
+		writeAgentError(rw, http.StatusBadRequest, "INVALID_TASK_REQUEST", map[string]any{})
 		return
 	}
 	result, err := w.tasks.Cancel(r.Context(), storeUserIDFromContext(r.Context()), taskID)
@@ -662,19 +655,17 @@ func (w *WebHandler) HandleCancelTask(rw http.ResponseWriter, r *http.Request) {
 // prevents a delayed clear from wiping a newer session.
 func (w *WebHandler) HandleClearSession(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
-		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		writeAgentError(rw, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", map[string]any{})
 		return
 	}
 	raw := strings.TrimSpace(r.URL.Query().Get("session_version"))
 	if raw == "" {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{
-			"error": "session_version is required", "code": "SESSION_VERSION_REQUIRED",
-		})
+		writeAgentError(rw, http.StatusBadRequest, "SESSION_VERSION_REQUIRED", map[string]any{})
 		return
 	}
 	expected, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || expected < 0 {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid session_version", "code": "SESSION_VERSION_REQUIRED"})
+		writeAgentError(rw, http.StatusBadRequest, "SESSION_VERSION_REQUIRED", map[string]any{})
 		return
 	}
 	result, err := w.tasks.Clear(r.Context(), storeUserIDFromContext(r.Context()), expected)
@@ -692,7 +683,7 @@ func decodeTaskBody(rw http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 64*1024))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		writeJSON(rw, http.StatusBadRequest, map[string]string{"error": "invalid request", "code": "INVALID_TASK_REQUEST"})
+		writeAgentError(rw, http.StatusBadRequest, "INVALID_TASK_REQUEST", map[string]any{})
 		return false
 	}
 	return true
@@ -714,39 +705,35 @@ func extractTaskIDFromPath(path, suffix string) string {
 func (w *WebHandler) writeTaskError(rw http.ResponseWriter, err error, staleStatus int) {
 	var refErr *PositionRefError
 	if errors.As(err, &refErr) {
-		payload := map[string]any{"error": refErr.Message, "code": refErr.Code}
-		if len(refErr.Params) > 0 {
-			payload["params"] = refErr.Params
-		}
-		writeJSON(rw, refErr.HTTPStatus, payload)
+		writeAgentError(rw, refErr.HTTPStatus, refErr.Code, refErr.Params)
 		return
 	}
-	status, code, message := http.StatusInternalServerError, "AGENT_TASK_FAILED", "failed to process the assistant task"
+	status, code := http.StatusInternalServerError, "AGENT_TASK_FAILED"
 	switch {
 	case errors.Is(err, ErrProposalTargetRequired):
-		status, code, message = http.StatusBadRequest, "PROPOSAL_TARGET_REQUIRED", "confirm or cancel through the buttons on a specific proposal card"
+		status, code = http.StatusBadRequest, "PROPOSAL_TARGET_REQUIRED"
 	case errors.Is(err, ErrModelNotConfigured):
-		status, code, message = http.StatusBadRequest, "MODEL_NOT_CONFIGURED", "no usable AI model is configured for this account"
+		status, code = http.StatusBadRequest, "MODEL_NOT_CONFIGURED"
 	case errors.Is(err, ErrModelUnavailable):
-		status, code, message = http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "the selected AI model is not available for this account"
+		status, code = http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE"
 	case errors.Is(err, ErrCredentialInput):
-		status, code, message = http.StatusBadRequest, "CREDENTIAL_INPUT", "credential-like input is not accepted"
+		status, code = http.StatusBadRequest, "CREDENTIAL_INPUT"
 	case errors.Is(err, ErrInvalidTaskRequest):
-		status, code, message = http.StatusBadRequest, "INVALID_TASK_REQUEST", err.Error()
+		status, code = http.StatusBadRequest, "INVALID_TASK_REQUEST"
 	case errors.Is(err, store.ErrAgentTaskRequestConflict):
-		status, code, message = http.StatusConflict, "REQUEST_CONFLICT", "request_id was already used with a different payload"
+		status, code = http.StatusConflict, "REQUEST_CONFLICT"
 	case errors.Is(err, store.ErrAgentTaskStaleGeneration):
 		status = http.StatusConflict
 		if staleStatus > 0 {
 			status = staleStatus
 		}
-		code, message = "SESSION_EXPIRED", "the session generation is no longer current"
+		code = "SESSION_EXPIRED"
 	case errors.Is(err, store.ErrAgentTaskNotFound):
-		status, code, message = http.StatusNotFound, "TASK_NOT_FOUND", "assistant task not found"
+		status, code = http.StatusNotFound, "TASK_NOT_FOUND"
 	case errors.Is(err, store.ErrAgentTaskInvalidCursor):
-		status, code, message = http.StatusBadRequest, "INVALID_CURSOR", "event cursor is invalid"
+		status, code = http.StatusBadRequest, "INVALID_CURSOR"
 	}
-	writeJSON(rw, status, map[string]string{"error": message, "code": code})
+	writeAgentError(rw, status, code, map[string]any{})
 }
 
 // HandleTickers 返回请求币种的 24h 行情（Gate 公开接口，成交量=USDT 成交额，D6）。

@@ -10,6 +10,7 @@ import type {
 } from '../../types'
 import type { AgentTaskStreamFrame } from '../../types/agent'
 import { useCopilotChat } from './useCopilotChat'
+import { formatProposalCardReason, formatProposalOutcomeMessage, formatProposalReason } from './proposalV2Labels'
 
 const h = vi.hoisted(() => ({
   user: { id: 'u-1', email: 'trader@example.com' } as
@@ -109,13 +110,14 @@ function proposalFixture(
   return {
     proposal_id: 'prop_1',
     action_kind: 'strategy.update',
-    title: 'Confirm strategy update: Momentum',
-    summary: 'Update 1 field on Momentum.',
+    target_name: 'Momentum',
+    warnings: [],
+    params: {},
     diff: [],
     affected_traders: [],
     options: [
-      { key: 'confirm', label: 'Confirm', style: 'primary' },
-      { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      { key: 'confirm', style: 'primary' },
+      { key: 'cancel', style: 'secondary' },
     ],
     expires_at: '2099-01-01T00:05:00Z',
     status: 'pending',
@@ -148,13 +150,14 @@ function wireProposal(
   return {
     proposal_id: proposalId,
     action_kind: 'strategy.update',
-    title: `Confirm strategy update: ${proposalId}`,
-    summary: 'Update 1 field.',
+    target_name: `Strategy ${proposalId}`,
+    warnings: [],
+    params: {},
     diff: [],
     affected_traders: [],
     options: [
-      { key: 'confirm', label: 'Confirm', style: 'primary' },
-      { key: 'cancel', label: 'Cancel', style: 'secondary' },
+      { key: 'confirm', style: 'primary' },
+      { key: 'cancel', style: 'secondary' },
     ],
     expires_at: '2099-01-01T00:05:00Z',
     status: 'pending',
@@ -255,9 +258,7 @@ describe('useCopilotChat proposal resolution', () => {
       status: 'confirmed',
       action_kind: proposal.action_kind,
       option: 'confirm',
-      message:
-        'This action was already processed. Returning the original result.',
-      warnings: ['Config saved but the trader did not restart.'],
+      warnings: [{ code: 'initial_balance_reset', params: {} }],
       result: {
         initial_balance_reset: true,
         start_blocked: true,
@@ -278,11 +279,11 @@ describe('useCopilotChat proposal resolution', () => {
     expect(firstProposal()).toMatchObject({
       status: 'confirmed',
       resolvedOption: 'confirm',
-      resolutionMessage:
-        'This action was already processed. Returning the original result.',
-      resolutionWarnings: ['Config saved but the trader did not restart.'],
+      resolutionWarnings: [{ code: 'initial_balance_reset', params: {} }],
       alreadyProcessed: true,
     })
+    expect(firstProposal()).not.toHaveProperty('resolutionMessage')
+    expect(formatProposalOutcomeMessage(firstProposal(), 'en')).toBe('Strategy updated.')
     expect(firstProposal().alreadyResolved).not.toBe(true)
   })
 
@@ -291,11 +292,7 @@ describe('useCopilotChat proposal resolution', () => {
     const proposal = proposalFixture()
     seedProposal(proposal)
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
-      new AgentApiError(
-        'action proposal no longer matches the current object; review the refreshed card and confirm again',
-        409,
-        'PROPOSAL_STALE'
-      )
+      new AgentApiError('Request failed (409)', 409, 'PROPOSAL_STALE', undefined, {})
     )
 
     await act(async () => {
@@ -305,9 +302,9 @@ describe('useCopilotChat proposal resolution', () => {
     expect(firstProposal()).toMatchObject({
       status: 'superseded',
       stale: true,
-      resolutionMessage:
-        'This proposal no longer matches the current object. Review the refreshed card and confirm again.',
+      errorCode: 'PROPOSAL_STALE',
     })
+    expect(formatProposalCardReason(firstProposal(), 'en')).toContain('Review the refreshed card')
     expect(firstProposal().alreadyResolved).not.toBe(true)
   })
 
@@ -316,11 +313,7 @@ describe('useCopilotChat proposal resolution', () => {
     const proposal = proposalFixture()
     seedProposal(proposal)
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
-      new AgentApiError(
-        'action proposal has already been resolved',
-        409,
-        'PROPOSAL_ALREADY_RESOLVED'
-      )
+      new AgentApiError('Request failed (409)', 409, 'PROPOSAL_ALREADY_RESOLVED', undefined, {})
     )
 
     await act(async () => {
@@ -329,9 +322,9 @@ describe('useCopilotChat proposal resolution', () => {
 
     expect(firstProposal()).toMatchObject({
       alreadyResolved: true,
-      resolutionMessage:
-        'This confirmation proposal has already been resolved.',
+      errorCode: 'PROPOSAL_ALREADY_RESOLVED',
     })
+    expect(formatProposalCardReason(firstProposal(), 'en')).toContain('already been resolved')
     expect(firstProposal().stale).toBeUndefined()
   })
 
@@ -353,8 +346,8 @@ describe('useCopilotChat proposal resolution', () => {
       channel: 'web',
       tasks: [],
       pending_proposals: [
-        wireProposal('prop_1', { title: 'Refreshed prop_1' }),
-        wireProposal('prop_2', { title: 'New prop_2' }),
+        wireProposal('prop_1', { target_name: 'Refreshed prop_1' }),
+        wireProposal('prop_2', { target_name: 'New prop_2' }),
       ],
     })
 
@@ -366,7 +359,7 @@ describe('useCopilotChat proposal resolution', () => {
     })
     expect(proposalsById('prop_1')[0]).toMatchObject({
       proposal_id: 'prop_1',
-      title: 'Refreshed prop_1',
+      target_name: 'Refreshed prop_1',
       object_version: 2,
     })
     expect(proposalsById('prop_2')[0]).toMatchObject({
@@ -382,12 +375,12 @@ describe('useCopilotChat proposal resolution', () => {
     const proposal = proposalFixture()
     seedProposal(proposal)
     const refreshed = wireProposal('prop_2', {
-      title: 'Confirm strategy update: Momentum v2',
+      target_name: 'Momentum v2',
       object_version: 8,
     })
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
       new AgentApiError(
-        'action proposal no longer matches the current object; review the refreshed card and confirm again',
+        'Request failed (409)',
         409,
         'PROPOSAL_STALE',
         refreshed
@@ -407,7 +400,7 @@ describe('useCopilotChat proposal resolution', () => {
     expect(proposalsById('prop_2')[0]).toMatchObject({
       proposal_id: 'prop_2',
       status: 'pending',
-      title: 'Confirm strategy update: Momentum v2',
+      target_name: 'Momentum v2',
       object_version: 8,
     })
   })
@@ -429,7 +422,6 @@ describe('useCopilotChat proposal resolution', () => {
       status: 'confirmed',
       action_kind: 'trade.execute',
       option: 'confirm_large',
-      message: 'Trade submitted.',
       operation_id: 'op_trade_1',
       stage: 'protection_unverified',
       result: {
@@ -516,21 +508,17 @@ describe('useCopilotChat proposal resolution', () => {
       })
     })
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
-      new AgentApiError(
-        'option "bogus" is not valid for this proposal',
-        400,
-        'PROPOSAL_INVALID_OPTION'
-      )
+      new AgentApiError('Request failed (400)', 400, 'PROPOSAL_INVALID_OPTION')
     )
 
     await act(async () => {
       await result.current.handleResolveProposal(invalidProposal, {
         key: 'bogus',
-        label: 'Bogus',
       })
     })
     expect(firstProposal().errorCode).toBe('PROPOSAL_INVALID_OPTION')
-    expect(firstProposal().errorMessage).toContain('Ask NOFXi again')
+    expect(firstProposal().status).toBe('pending')
+    expect(formatProposalCardReason(firstProposal(), 'en')).toContain('Ask NOFXi again')
   })
 
   it('polls pending grid stop cancels by operation_id and updates the original card in place with zero toasts or duplicate warnings (AC-04)', async () => {
@@ -550,20 +538,16 @@ describe('useCopilotChat proposal resolution', () => {
     })
     seedProposal(stopCard)
 
-    const inFlightWarning =
-      'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.'
     vi.mocked(api.confirmAgentProposal).mockResolvedValueOnce({
       proposal_id: 'prop_grid_stop',
       status: 'confirmed',
       action_kind: 'trader.stop',
       option: 'confirm',
-      message: 'Trader stopped.',
-      warnings: [inFlightWarning],
+      warnings: [{ code: 'in_flight_order_stop', params: {} }],
       operation_id: 'op-grid-77',
       stage: 'succeeded',
       result: {
         object_id: 'tr-grid-1',
-        warning: inFlightWarning,
         cancel_items: [
           { order_id: 'g-1', status: 'pending' },
           { order_id: 'g-2', status: 'cancelled' },
@@ -599,7 +583,7 @@ describe('useCopilotChat proposal resolution', () => {
       stopPolling: true,
       stopOutcomeKind: 'warning',
     })
-    expect(firstProposal().resolutionMessage).toContain(
+    expect(formatProposalOutcomeMessage(firstProposal(), 'en')).toContain(
       '1 grid cancel(s) pending'
     )
     expect(toast.success).not.toHaveBeenCalled()
@@ -620,7 +604,7 @@ describe('useCopilotChat proposal resolution', () => {
         stopOutcomeKind: 'success',
       })
     )
-    expect(firstProposal().resolutionMessage).toContain(
+    expect(formatProposalOutcomeMessage(firstProposal(), 'en')).toContain(
       '1 cancelled, 1 filled during race'
     )
     // No duplicate warnings or second notification toast emitted.
@@ -698,9 +682,9 @@ describe('useCopilotChat model selection', () => {
 
     localStorage.clear()
     h.user = { id: undefined, email: undefined }
-    const { result: guest } = renderChat()
-    act(() => guest.current.selectModel('zeta'))
-    expect(guest.current.selectedModelId).toBe('zeta')
+    const { result: noUserSession } = renderChat()
+    act(() => noUserSession.current.selectModel('zeta'))
+    expect(noUserSession.current.selectedModelId).toBe('zeta')
     expect(
       Object.keys(localStorage).filter((key) =>
         key.startsWith('nofxi:selectedModel:')
@@ -1156,7 +1140,8 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
     act(() => result.current.handleClearChat())
     expect(useAgentChatStore.getState().messages).toEqual([])
     expect(localStorage.getItem('nofxi-agent-chat:u-1')).toBeNull()
-    await waitFor(() => expect(result.current.clearError).toBe('server down'))
+    await waitFor(() => expect(result.current.clearError).toBe(formatProposalReason('PROPOSAL_INTERNAL_ERROR', undefined, 'en')))
+    expect(result.current.clearError).not.toContain('server down')
 
     await act(async () => {
       await result.current.retryClear()
@@ -1227,11 +1212,7 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
       .mockResolvedValueOnce({ session_version: 1, channel: 'web', tasks: [] })
     vi.mocked(api.clearAgentSession)
       .mockRejectedValueOnce(
-        new AgentApiError(
-          'the session generation is no longer current',
-          409,
-          'SESSION_EXPIRED'
-        )
+        new AgentApiError('Request failed (409)', 409, 'SESSION_EXPIRED', undefined, {})
       )
       .mockResolvedValueOnce({
         cleared: true,
@@ -1249,7 +1230,7 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
 
     await waitFor(() =>
       expect(result.current.clearError).toBe(
-        'the session generation is no longer current'
+        formatProposalReason('SESSION_EXPIRED', {}, 'en')
       )
     )
     expect(api.clearAgentSession).toHaveBeenNthCalledWith(1, 'en', 0, {
@@ -1304,7 +1285,7 @@ describe('useCopilotChat subscription, reconnect, gap backfill, stop, clear, and
 
     await waitFor(() =>
       expect(result.current.clearError).toBe(
-        'the session generation is no longer current'
+        formatProposalReason('SESSION_EXPIRED', {}, 'en')
       )
     )
     // Refresh GET has NOT resolved yet.
@@ -1426,7 +1407,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       proposal_id: card.proposal_id,
       status: 'confirmed',
       action_kind: card.action_kind,
-      message: 'ok',
     })
     await act(async () => {
       await result.current.handleResolveProposal(card, card.options[0])
@@ -1447,7 +1427,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       proposal_id: cancelCard.proposal_id,
       status: 'cancelled',
       action_kind: cancelCard.action_kind,
-      message: 'cancelled',
     })
     const cancelOpt =
       cancelCard.options.find((o) => o.key === 'cancel') ?? cancelCard.options[1]
@@ -1472,10 +1451,13 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     const failedWire = wireProposal('prop_busy_start', {
       action_kind: 'trader.start',
       status: 'failed',
+      code: 'ACCOUNT_BUSY',
+      params: { occupant_name: 'Alpha' },
     })
-    const message = 'This account is currently run autonomously by "Alpha".'
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
-      new AgentApiError(message, 409, 'ACCOUNT_BUSY', failedWire)
+      new AgentApiError('Request failed (409)', 409, 'ACCOUNT_BUSY', failedWire, {
+        occupant_name: 'Alpha',
+      })
     )
 
     await act(async () => {
@@ -1483,8 +1465,9 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     })
 
     expect(firstProposal().status).toBe('failed')
-    expect(firstProposal().resolutionMessage).toContain(message)
     expect(firstProposal().errorCode).toBe('ACCOUNT_BUSY')
+    expect(formatProposalCardReason(firstProposal(), 'en')).toContain('Alpha')
+    expect(formatProposalCardReason(firstProposal(), 'zh')).toContain('Alpha')
   })
 
   it('moves card to failed terminal status on PROPOSAL_EXECUTION_FAILED 500 with failed proposal', async () => {
@@ -1495,15 +1478,19 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       status: 'pending',
     })
     seedProposal(card)
+    const failedWire = wireProposal('prop_exec_failed_with_card', {
+      action_kind: 'trader.start',
+      status: 'failed',
+      code: 'PROPOSAL_EXECUTION_FAILED',
+      params: { reason_key: 'start_failed' },
+    })
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
       new AgentApiError(
-        'start failed: gate refused',
+        'Request failed (500)',
         500,
         'PROPOSAL_EXECUTION_FAILED',
-        wireProposal('prop_exec_failed_with_card', {
-          action_kind: 'trader.start',
-          status: 'failed',
-        })
+        failedWire,
+        { reason_key: 'start_failed' }
       )
     )
 
@@ -1512,8 +1499,9 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     })
 
     expect(firstProposal().status).toBe('failed')
-    expect(firstProposal().resolutionMessage).toContain(
-      'start failed: gate refused'
+    expect(firstProposal().errorCode).toBe('PROPOSAL_EXECUTION_FAILED')
+    expect(formatProposalCardReason(firstProposal(), 'en')).toContain(
+      'Starting the trader failed'
     )
   })
 
@@ -1525,8 +1513,8 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       status: 'pending',
     })
     seedProposal(card)
-    vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
-      new AgentApiError('start failed: gate refused', 500, 'PROPOSAL_EXECUTION_FAILED')
+    vi.mocked(api.confirmAgentProposal).mockRejectedValue(
+      new AgentApiError('Request failed (500)', 500, 'PROPOSAL_EXECUTION_FAILED')
     )
 
     await act(async () => {
@@ -1534,7 +1522,14 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     })
 
     expect(firstProposal().status).toBe('pending')
-    expect(firstProposal().errorMessage).toBe('start failed: gate refused')
+    expect(firstProposal().errorCode).toBe('PROPOSAL_EXECUTION_FAILED')
+    expect(firstProposal().reconcileRequired).toBe(true)
+    expect(formatProposalCardReason(firstProposal(), 'en').length).toBeGreaterThan(0)
+
+    await act(async () => {
+      await result.current.handleResolveProposal(firstProposal(), firstProposal().options[0])
+    })
+    expect(api.confirmAgentProposal).toHaveBeenCalledTimes(1)
   })
 
   it('reconciles stale localStorage pending cards with session recent_proposals even when pending_proposals is empty', async () => {
@@ -1566,10 +1561,11 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       ],
       { clearEpoch: 0 }
     )
-    const serverFailed = {
-      ...wireProposal('prop_zombie_failed', { status: 'failed' }),
-      error_message: '这个交易所账户当前由「Alpha」自主运行。',
-    } as ActionProposal
+    const serverFailed = wireProposal('prop_zombie_failed', {
+      status: 'failed',
+      code: 'ACCOUNT_BUSY',
+      params: { occupant_name: 'Alpha' },
+    })
     vi.mocked(api.getAgentSession).mockResolvedValueOnce({
       session_version: 0,
       channel: 'web',
@@ -1593,9 +1589,7 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     const failedCard = proposals.find(
       (p) => p.proposal_id === 'prop_zombie_failed'
     )
-    expect(
-      failedCard?.resolutionMessage + (failedCard?.errorMessage ?? '')
-    ).toContain('Alpha')
+    expect(formatProposalCardReason(failedCard!, 'zh')).toContain('Alpha')
     expect(failedCard?.alreadyResolved).not.toBe(true)
 
     const missingCard = proposals.find(
@@ -1649,7 +1643,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     )
 
     renderChat()
-    // Simulate an SSE card arriving AFTER the session request started.
     const freshCard = proposalFixture({
       proposal_id: 'prop_arrived_during_fetch',
       status: 'pending',
@@ -1742,7 +1735,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       status: 'confirmed',
       action_kind: 'strategy.update',
       option: 'confirm',
-      message: 'Started and confirmed.',
       operation_id: 'op_c1',
       stage: 'running',
     })
@@ -1763,13 +1755,13 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       })
       await sessionPromise
     })
-    // Give hydrate .then() a tick to apply if scheduled.
     await act(async () => {
       await Promise.resolve()
     })
 
     expect(firstProposal().status).toBe('confirmed')
-    expect(firstProposal().resolutionMessage).toBe('Started and confirmed.')
+    expect(firstProposal().resolvedOption).toBe('confirm')
+    expect(firstProposal().stage).toBe('running')
   })
 
   it('marks card failed for HANDOVER_REQUIRED 409 when response carries failed proposal', async () => {
@@ -1782,12 +1774,13 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
     seedProposal(card)
     vi.mocked(api.confirmAgentProposal).mockRejectedValueOnce(
       new AgentApiError(
-        '账户存在持仓，需要先确认持仓交接后再启动。',
+        'Request failed (409)',
         409,
         'HANDOVER_REQUIRED',
         wireProposal('prop_handover_card', {
           action_kind: 'trader.start',
           status: 'failed',
+          code: 'HANDOVER_REQUIRED',
         })
       )
     )
@@ -1795,6 +1788,6 @@ describe('useCopilotChat proposal runtime failure state sync', () => {
       await result.current.handleResolveProposal(card, card.options[0])
     })
     expect(firstProposal().status).toBe('failed')
-    expect(firstProposal().resolutionMessage).toContain('持仓')
+    expect(formatProposalCardReason(firstProposal(), 'zh')).toContain('持仓')
   })
 })

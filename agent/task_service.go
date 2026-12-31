@@ -391,9 +391,10 @@ func (s *TaskService) ReadEventsAfter(ctx context.Context, storeUserID, taskID s
 	view.Events = append(view.Events, events...)
 	if after < task.SnapshotSeq && task.SnapshotJSON != "" {
 		var snapshot store.AgentTaskSnapshot
-		if err := json.Unmarshal([]byte(task.SnapshotJSON), &snapshot); err == nil {
-			view.Snapshot = &snapshot
+		if err := json.Unmarshal([]byte(task.SnapshotJSON), &snapshot); err != nil {
+			return AgentTaskEventsView{}, fmt.Errorf("decode task snapshot: %w", err)
 		}
+		view.Snapshot = &snapshot
 	}
 	return view, nil
 }

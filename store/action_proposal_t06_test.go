@@ -96,9 +96,9 @@ func newT06StoreProposal(t *testing.T, st *Store, uid, channel string, gen int64
 	p := &ActionProposal{
 		UserID: uid, Channel: channel, SessionGeneration: gen, TaskID: taskID,
 		ActionKind: kind, ObjectType: "strategy", ObjectID: "strat-t06", ObjectVersion: 1,
-		ArgsJSON: `{"action":"update"}`, Lang: "zh", Title: "t06", Summary: "t06",
+		ArgsJSON: `{"action":"update"}`, TargetName: "t06策略",
 		Diff: `[]`, Warnings: `[]`, AffectedSet: `[]`,
-		Options:   `[{"key":"confirm","label":"ok"},{"key":"cancel","label":"no"}]`,
+		Options:   `[{"key":"confirm"},{"key":"cancel"}]`,
 		Risk:      "medium",
 		ExpiresAt: now.Add(5 * time.Minute).UnixMilli(),
 	}

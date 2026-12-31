@@ -157,7 +157,8 @@ func (m *Manager) HandleCallback(ctx context.Context, chatID int64, userID, prop
 			msg, _ := formatProposalErr(err, lang)
 			return msg, nil, err
 		}
-		return res.Message, &ConfirmOutcome{Result: res, DisplayText: res.Message}, nil
+		msg := nofxiagent.FormatProposalResultText(*res, lang)
+		return msg, &ConfirmOutcome{Result: res, DisplayText: msg}, nil
 	}
 	out, err := a.ConfirmProposal(ctx, userID, chatID, proposalID, option, "", lang, auth)
 	if err != nil {
@@ -182,7 +183,8 @@ func (m *Manager) HandleCardReply(ctx context.Context, chatID int64, userID, pro
 			msg, _ := formatProposalErr(err, lang)
 			return msg, nil, err
 		}
-		return res.Message, &ConfirmOutcome{Result: res, DisplayText: res.Message}, nil
+		msg := nofxiagent.FormatProposalResultText(*res, lang)
+		return msg, &ConfirmOutcome{Result: res, DisplayText: msg}, nil
 	}
 	out, err := a.ConfirmProposal(ctx, userID, chatID, proposalID, nofxiagent.ProposalOptionConfirm, "", lang, auth)
 	if err != nil {

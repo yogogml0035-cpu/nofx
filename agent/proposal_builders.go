@@ -15,6 +15,7 @@ import (
 	"nofx/kernel"
 	"nofx/store"
 	"nofx/trader"
+	"nofx/trader/types"
 )
 
 type manageStrategyArgs struct {
@@ -148,6 +149,8 @@ type preparedStrategyUpdate struct {
 	mergedConfig   store.StrategyConfig
 	configJSON     string
 	warnings       []string
+	clampWarnings  []ProposalWarning
+	tokenWarnings  []ProposalWarning
 }
 
 func (a *Agent) prepareStrategyUpdate(storeUserID, lang string, args manageStrategyArgs) (*preparedStrategyUpdate, string) {
@@ -223,6 +226,7 @@ func (a *Agent) prepareStrategyUpdate(storeUserID, lang string, args manageStrat
 		return nil, marshalToolError(formatRiskControlRefusalPrompt(cfgLang, clampWarnings, riskControlConfirmPhrase(cfgLang)))
 	}
 	prep.warnings = append(prep.warnings, clampWarnings...)
+	prep.clampWarnings = strategyClampWarningItems(beforeClamp, merged)
 
 	boundModels, allDisabled := a.boundModelsForStrategy(uid, existing.ID)
 	basis := a.livePromptBasisForStrategy(uid, existing.ID, &merged)
@@ -253,6 +257,7 @@ func (a *Agent) prepareStrategyUpdate(storeUserID, lang string, args manageStrat
 		return nil, string(payload)
 	}
 	prep.warnings = append(prep.warnings, estimate.StrategyTokenWarnings(cfgLang)...)
+	prep.tokenWarnings = tokenBudgetWarningItems(estimate)
 
 	normalized, err := json.Marshal(merged)
 	if err != nil {
@@ -615,19 +620,14 @@ func formatPendingProposalReply(raw, lang string) string {
 		Proposal ActionProposal `json:"proposal"`
 	}
 	_ = json.Unmarshal([]byte(raw), &parsed)
-	title := strings.TrimSpace(parsed.Proposal.Title)
-	summary := strings.TrimSpace(parsed.Proposal.Summary)
-
+	title := RenderProposalTitle(parsed.Proposal.ActionKind, parsed.Proposal.TargetName, false, lang)
 	if normalizeProposalLang(lang) == "en" {
-		if title != "" && summary != "" {
-			return fmt.Sprintf("Confirmation required (%s): %s Please confirm or cancel on the card, or reply \"confirm\" / \"cancel\".", title, summary)
+		if title != "" {
+			return fmt.Sprintf("Confirmation required: %s Operation has not taken effect. Use the buttons on the card to confirm or cancel.", title)
 		}
-		return "A confirmation card has been sent. No changes have taken effect yet—please confirm or cancel to proceed."
+		return "A confirmation card has been sent. No changes have taken effect yet. Use the card buttons to confirm or cancel."
 	}
-	if title != "" && summary != "" {
-		return fmt.Sprintf("已生成确认卡片（%s）：%s 操作尚未生效，请在卡片上确认或取消（也可回复“确认”/“取消”）。", title, summary)
-	}
-	return "已发送确认卡片，操作尚未生效，请在卡片上确认或取消。"
+	return fmt.Sprintf("已生成确认卡片（%s），操作尚未生效。请在原卡下方按钮确认或取消。", title)
 }
 
 func (a *Agent) maybeGateStrategyWriteTool(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string) (string, bool) {
@@ -676,9 +676,6 @@ func (a *Agent) maybeGateTraderWriteTool(ctx context.Context, storeUserID string
 	}
 }
 
-// proposeStrategyDuplicate shows a create card for a copy of an owned
-// strategy, so the duplicate action cannot create a template without the
-// user seeing and confirming the full target.
 func (a *Agent) proposeStrategyDuplicate(ctx context.Context, storeUserID string, userID int64, lang string, args manageStrategyArgs) string {
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	name := strings.TrimSpace(args.Name)
@@ -693,8 +690,6 @@ func (a *Agent) proposeStrategyDuplicate(ctx context.Context, storeUserID string
 	if err := json.Unmarshal([]byte(source.Config), &config); err != nil {
 		return marshalToolError("failed to load source strategy config: " + err.Error())
 	}
-	// System enforced fields ride along in a stored config but are not
-	// editable input; the merged defaults already carry them.
 	for _, scope := range []map[string]any{config, mapValue(config, "ai_config")} {
 		if risk, ok := scope["risk_control"].(map[string]any); ok {
 			delete(risk, "max_positions")
@@ -720,9 +715,6 @@ func mapValue(m map[string]any, key string) map[string]any {
 	return value
 }
 
-// proposeStrategyCreate shows the full target (name, type, key config), the
-// data reliability and the fact that a template cannot trade on its own. The
-// model-supplied `confirmed` flag is ignored: only the card authorizes.
 func (a *Agent) proposeStrategyCreate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageStrategyArgs) string {
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	lang = normalizeProposalLang(lang)
@@ -741,7 +733,7 @@ func (a *Agent) proposeStrategyCreate(ctx context.Context, storeUserID string, u
 	}
 	defaultConfig := store.GetDefaultStrategyConfig(lang)
 	var cfg any = defaultConfig
-	var warnings []string
+	var structuredWarnings []ProposalWarning
 	if len(args.Config) > 0 {
 		merged, err := store.MergeStrategyConfig(defaultConfig, args.Config)
 		if err != nil {
@@ -753,9 +745,10 @@ func (a *Agent) proposeStrategyCreate(ctx context.Context, storeUserID string, u
 		if cfgLang == "" {
 			cfgLang = lang
 		}
-		warnings = store.StrategyClampWarnings(before, merged, cfgLang)
-		if len(warnings) > 0 && !args.AllowClamped {
-			return marshalToolError(formatRiskControlRefusalPrompt(cfgLang, warnings, riskControlConfirmPhrase(cfgLang)))
+		clampStrings := store.StrategyClampWarnings(before, merged, cfgLang)
+		structuredWarnings = strategyClampWarningItems(before, merged)
+		if len(clampStrings) > 0 && !args.AllowClamped {
+			return marshalToolError(formatRiskControlRefusalPrompt(cfgLang, clampStrings, riskControlConfirmPhrase(cfgLang)))
 		}
 		cfg = merged
 	}
@@ -765,29 +758,19 @@ func (a *Agent) proposeStrategyCreate(ctx context.Context, storeUserID string, u
 	if err != nil {
 		return marshalToolError("failed to serialize strategy arguments: " + err.Error())
 	}
-
-	diff := diffStrategyConfigs(defaultConfig, cfg.(store.StrategyConfig), lang)
-	title := fmt.Sprintf("确认创建策略「%s」", name)
-	summary := fmt.Sprintf("将创建策略模板「%s」，包含 %d 项配置。模板本身不会运行，需要绑定交易员后单独启动。", name, len(diff))
-	reliability := "配置来自本次对话；未使用实时行情或账户数据。"
-	if lang == "en" {
-		title = fmt.Sprintf("Confirm creating strategy %q", name)
-		summary = fmt.Sprintf("Create strategy template %q with %d setting(s). A template cannot run by itself; bind it to a trader and start that trader separately.", name, len(diff))
-		reliability = "Configuration comes from this conversation; no live market or account data was used."
-	}
+	diff := diffStrategyConfigs(defaultConfig, cfg.(store.StrategyConfig))
 	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "strategy", Risk: "low", DataReliability: reliability,
-		ToolName: "manage_strategy", ArgsJSON: string(storedArgs), Lang: lang,
+		ObjectType: "strategy", Risk: "low",
+		ToolName: "manage_strategy", ArgsJSON: string(storedArgs),
 	}, ActionProposal{
 		ActionKind:      ProposalActionStrategyCreate,
-		Title:           title,
-		Summary:         summary,
+		TargetName:      name,
 		Diff:            diff,
 		AffectedTraders: []ProposalAffectedTrader{},
-		Warnings:        dedupeNonEmptyStrings(warnings),
+		Warnings:        dedupeProposalWarnings(structuredWarnings),
 		Options:         defaultConfirmCancelOptions(lang, "primary"),
 	})
 	if err != nil {
@@ -797,9 +780,728 @@ func (a *Agent) proposeStrategyCreate(ctx context.Context, storeUserID string, u
 	return marshalPendingProposalToolResult(proposal, lang)
 }
 
-// proposeTraderCreate shows the complete target (bindings, scan interval,
-// margin mode, initial balance) and states that the trader is created stopped.
-// Starting it is a separate card.
+func buildSharedStrategyUpdateOptions(lang string, affectedCount int, defaultTargetID, defaultTargetName string) []ProposalOption {
+	return []ProposalOption{
+		{Key: ProposalOptionApplyShared, Style: "danger"},
+		{
+			Key: ProposalOptionForkForTrader, Style: "primary",
+			TargetTraderID: defaultTargetID, TargetTraderName: defaultTargetName,
+		},
+		{Key: ProposalOptionCancel, Style: "secondary"},
+	}
+}
+
+func defaultConfirmCancelOptions(lang, confirmStyle string) []ProposalOption {
+	_ = lang
+	return []ProposalOption{
+		{Key: ProposalOptionConfirm, Style: confirmStyle},
+		{Key: ProposalOptionCancel, Style: "secondary"},
+	}
+}
+
+func BuildManualTradeProposalOptions(requiresLarge bool) []ProposalOption {
+	if requiresLarge {
+		return []ProposalOption{
+			{Key: ProposalOptionConfirmLarge, Style: "danger"},
+			{Key: ProposalOptionCancel, Style: "secondary"},
+		}
+	}
+	return defaultConfirmCancelOptions("zh", "primary")
+}
+
+// BuildManualTradeProposalDiff produces the C2 structured business facts shared
+// by Web and Telegram manual trade cards (no stored localized labels, no IDs).
+func BuildManualTradeProposalDiff(ex *store.Exchange, spec ManualTradeSpec) []ProposalDiffItem {
+	diff := []ProposalDiffItem{
+		{Field: "account", Before: "", After: manualAccountLabel(ex)},
+		{Field: "action", Before: "", After: spec.Action},
+		{Field: "symbol", Before: "", After: strings.ToUpper(strings.TrimSpace(spec.Symbol))},
+		{Field: "notional", Before: "", After: fmt.Sprintf("%.2f", spec.EstimatedNotional), Unit: "USDT"},
+	}
+	if spec.Quantity > 0 {
+		diff = append(diff, ProposalDiffItem{Field: "quantity", Before: "", After: strconv.FormatFloat(spec.Quantity, 'f', -1, 64)})
+	}
+	if spec.Leverage > 0 {
+		diff = append(diff, ProposalDiffItem{Field: "leverage", Before: "", After: strconv.Itoa(spec.Leverage), Unit: "x"})
+	}
+	if spec.EquityAtProposal > 0 {
+		diff = append(diff, ProposalDiffItem{Field: "equity", Before: "", After: fmt.Sprintf("%.2f", spec.EquityAtProposal), Unit: "USDT"})
+	}
+	riskSrc := strings.TrimSpace(spec.RiskSource)
+	if riskSrc == "" {
+		riskSrc = "default"
+	}
+	diff = append(diff, ProposalDiffItem{Field: "risk_source", Before: "", After: riskSrc})
+	if strings.HasPrefix(spec.Action, "open_") {
+		if spec.StopLoss > 0 {
+			diff = append(diff, ProposalDiffItem{Field: "stop_loss", Before: "", After: strconv.FormatFloat(spec.StopLoss, 'f', -1, 64)})
+		}
+		if spec.TakeProfit > 0 {
+			diff = append(diff, ProposalDiffItem{Field: "take_profit", Before: "", After: strconv.FormatFloat(spec.TakeProfit, 'f', -1, 64)})
+		}
+	} else {
+		if spec.PositionSide != "" {
+			diff = append(diff, ProposalDiffItem{Field: "position_side", Before: "", After: strings.ToLower(spec.PositionSide)})
+		}
+		if spec.PositionQuantity > 0 {
+			diff = append(diff, ProposalDiffItem{Field: "position_quantity", Before: "", After: strconv.FormatFloat(spec.PositionQuantity, 'f', -1, 64)})
+		}
+		if spec.LifecycleRevision > 0 {
+			diff = append(diff, ProposalDiffItem{Field: "revision", Before: "", After: strconv.FormatInt(spec.LifecycleRevision, 10)})
+		}
+	}
+	if spec.Action == "update_stop_loss" || spec.Action == "update_take_profit" {
+		target := spec.StopLoss
+		if spec.Action == "update_take_profit" {
+			target = spec.TakeProfit
+		}
+		diff = append(diff, ProposalDiffItem{Field: "target_price", Before: "", After: strconv.FormatFloat(target, 'f', -1, 64)})
+	}
+	if spec.ObservedTakeProfitPrice > 0 || spec.ObservedTakeProfitQuantity > 0 {
+		diff = append(diff,
+			ProposalDiffItem{Field: "observed_take_profit_price", Before: "", After: strconv.FormatFloat(spec.ObservedTakeProfitPrice, 'f', -1, 64)},
+			ProposalDiffItem{Field: "observed_take_profit_quantity", Before: "", After: strconv.FormatFloat(spec.ObservedTakeProfitQuantity, 'f', -1, 64)},
+		)
+	}
+	if spec.ObservedStopLossPrice > 0 {
+		diff = append(diff, ProposalDiffItem{Field: "observed_stop_loss_price", Before: "", After: strconv.FormatFloat(spec.ObservedStopLossPrice, 'f', -1, 64)})
+	}
+	if spec.ProtectionImpact != "" {
+		diff = append(diff, ProposalDiffItem{Field: "protection_impact", Before: "", After: spec.ProtectionImpact})
+	}
+	if spec.Action == "set_trailing_stop" {
+		diff = append(diff, ProposalDiffItem{Field: "trailing_offset_pct", Before: "", After: strconv.FormatFloat(spec.TrailingOffsetPct, 'f', -1, 64), Unit: "%"})
+		if spec.TrailingActivationPrice > 0 {
+			diff = append(diff, ProposalDiffItem{Field: "trailing_activation_price", Before: "", After: strconv.FormatFloat(spec.TrailingActivationPrice, 'f', -1, 64)})
+		}
+	}
+	if spec.MaxLossAtStopUSD > 0 {
+		diff = append(diff, ProposalDiffItem{Field: "max_loss_at_stop", Before: "", After: fmt.Sprintf("%.2f", spec.MaxLossAtStopUSD), Unit: "USDT"})
+	}
+	if spec.EstLiqPrice > 0 {
+		diff = append(diff, ProposalDiffItem{Field: "est_liq_price", Before: "", After: strconv.FormatFloat(spec.EstLiqPrice, 'f', -1, 64)})
+	}
+	return diff
+}
+
+func BuildManualTradeProposalWarnings(spec ManualTradeSpec) []ProposalWarning {
+	out := []ProposalWarning{}
+	if strings.HasPrefix(spec.Action, "open_") {
+		out = append(out, ProposalWarning{Code: "manual_protection_tag", Params: map[string]any{"tag": types.OrderTextManual}})
+	}
+	if spec.RequiresLarge {
+		out = append(out, ProposalWarning{
+			Code: "large_order_review", Params: map[string]any{"notional": fmt.Sprintf("%.2f", spec.EstimatedNotional), "unit": "USDT"},
+		})
+	}
+	if spec.ProtectionImpact == "cancel_all_partial_and_replace_full" {
+		p := map[string]any{}
+		if sym := strings.TrimSpace(spec.Symbol); sym != "" {
+			p["symbol"] = strings.ToUpper(sym)
+		}
+		out = append(out, ProposalWarning{Code: "protection_replace_full", Params: p})
+	}
+	return out
+}
+
+func (a *Agent) formatModelLabel(storeUserID, modelID string) string {
+	if m, err := a.store.AIModel().Get(storeUserID, modelID); err == nil && m != nil {
+		name := strings.TrimSpace(m.Name)
+		custom := strings.TrimSpace(m.CustomModelName)
+		if name != "" {
+			if custom != "" && !strings.EqualFold(custom, name) {
+				return name + " · " + custom
+			}
+			return name
+		}
+		if custom != "" {
+			return custom
+		}
+	}
+	return ""
+}
+
+func (a *Agent) formatExchangeLabel(storeUserID, exchangeID string) string {
+	if ex, err := a.store.Exchange().GetByID(storeUserID, exchangeID); err == nil && ex != nil {
+		return manualAccountLabel(ex)
+	}
+	return ""
+}
+
+func (a *Agent) formatStrategyLabel(storeUserID, strategyID string) string {
+	if st, err := a.store.Strategy().Get(storeUserID, strategyID); err == nil && st != nil && strings.TrimSpace(st.Name) != "" {
+		return st.Name
+	}
+	return ""
+}
+
+func formatMarginMode(isCross bool) string {
+	if isCross {
+		return "cross"
+	}
+	return "isolated"
+}
+
+func diffStrategyConfigs(before, after store.StrategyConfig) []ProposalDiffItem {
+	beforeMap := structToJSONMap(before)
+	afterMap := structToJSONMap(after)
+	var items []ProposalDiffItem
+	collectJSONMapDiff("", beforeMap, afterMap, &items)
+	return items
+}
+
+func structToJSONMap(v any) map[string]any {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+func collectJSONMapDiff(prefix string, before, after map[string]any, out *[]ProposalDiffItem) {
+	keysSet := make(map[string]struct{}, len(before)+len(after))
+	for k := range before {
+		keysSet[k] = struct{}{}
+	}
+	for k := range after {
+		keysSet[k] = struct{}{}
+	}
+	keys := make([]string, 0, len(keysSet))
+	for k := range keysSet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		path := k
+		if prefix != "" {
+			path = prefix + "." + k
+		}
+		bv := before[k]
+		av := after[k]
+		bm, bIsMap := bv.(map[string]any)
+		am, aIsMap := av.(map[string]any)
+		if bIsMap || aIsMap {
+			if bm == nil {
+				bm = map[string]any{}
+			}
+			if am == nil {
+				am = map[string]any{}
+			}
+			collectJSONMapDiff(path, bm, am, out)
+			continue
+		}
+		bStr := formatDiffScalar(bv)
+		aStr := formatDiffScalar(av)
+		if bStr == aStr {
+			continue
+		}
+		*out = append(*out, ProposalDiffItem{Field: path, Before: bStr, After: aStr})
+	}
+}
+
+func formatDiffScalar(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return ""
+	case string:
+		runes := []rune(val)
+		if len(runes) > 120 {
+			return string(runes[:120]) + "..."
+		}
+		return val
+	case bool:
+		return strconv.FormatBool(val)
+	case float64:
+		if math.Trunc(val) == val {
+			return strconv.FormatInt(int64(val), 10)
+		}
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	case []any:
+		parts := make([]string, 0, len(val))
+		for _, elem := range val {
+			parts = append(parts, formatDiffScalar(elem))
+		}
+		return strings.Join(parts, ", ")
+	default:
+		b, _ := json.Marshal(val)
+		return string(b)
+	}
+}
+
+func dedupeNonEmptyStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// BuildStrategyClampWarnings returns structured clamp warnings for channels.
+func BuildStrategyClampWarnings(before, after store.StrategyConfig) []ProposalWarning {
+	return strategyClampWarningItems(before, after)
+}
+
+func strategyClampWarningItems(before, after store.StrategyConfig) []ProposalWarning {
+	out := []ProposalWarning{}
+	intField := func(field string, b, a int) {
+		if b != a {
+			out = append(out, ProposalWarning{Code: "strategy_clamp_field", Params: map[string]any{
+				"field": field, "before": b, "after": a,
+			}})
+		}
+	}
+	fltField := func(field string, b, a float64) {
+		if math.Abs(b-a) > 1e-9 {
+			out = append(out, ProposalWarning{Code: "strategy_clamp_field", Params: map[string]any{
+				"field": field, "before": b, "after": a,
+			}})
+		}
+	}
+	intField("risk_control.max_positions", before.RiskControl.MaxPositions, after.RiskControl.MaxPositions)
+	intField("risk_control.btc_eth_max_leverage", before.RiskControl.BTCETHMaxLeverage, after.RiskControl.BTCETHMaxLeverage)
+	intField("risk_control.altcoin_max_leverage", before.RiskControl.AltcoinMaxLeverage, after.RiskControl.AltcoinMaxLeverage)
+	fltField("risk_control.position_percent", before.RiskControl.PositionPercent, after.RiskControl.PositionPercent)
+	fltField("risk_control.min_risk_reward_ratio", before.RiskControl.MinRiskRewardRatio, after.RiskControl.MinRiskRewardRatio)
+	fltField("risk_control.max_margin_usage", before.RiskControl.MaxMarginUsage, after.RiskControl.MaxMarginUsage)
+	intField("risk_control.min_confidence", before.RiskControl.MinConfidence, after.RiskControl.MinConfidence)
+	intField("indicators.klines.primary_count", before.Indicators.Klines.PrimaryCount, after.Indicators.Klines.PrimaryCount)
+	if before.Indicators.Klines.PrimaryTimeframe != after.Indicators.Klines.PrimaryTimeframe {
+		out = append(out, ProposalWarning{Code: "strategy_clamp_field", Params: map[string]any{
+			"field": "indicators.klines.primary_timeframe", "before": before.Indicators.Klines.PrimaryTimeframe, "after": after.Indicators.Klines.PrimaryTimeframe,
+		}})
+	}
+	return out
+}
+
+func tokenBudgetWarningItems(estimate store.TokenEstimate) []ProposalWarning {
+	exceeded := estimate.ExceededModelLimits()
+	basis := "estimated"
+	if estimate.ObservedInputTokens > 0 {
+		basis = "observed"
+	}
+	out := []ProposalWarning{}
+	if len(exceeded) > 0 {
+		out = append(out, ProposalWarning{Code: "token_budget_notice", Params: map[string]any{"basis": basis, "count": len(exceeded)}})
+	}
+	return out
+}
+
+func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang = normalizeProposalLang(lang)
+	prep, errPayload := a.prepareTraderStart(uid, traderID)
+	if errPayload != "" {
+		return errPayload
+	}
+	tr := prep.fullCfg.Trader
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
+	channel := proposalChannelFromContext(ctx)
+	diff := []ProposalDiffItem{{
+		Field: "is_running", Before: "stopped", After: "running",
+	}}
+	if fullCfg := prep.fullCfg; fullCfg.Strategy != nil && fullCfg.Strategy.Version > 0 {
+		diff = append(diff, ProposalDiffItem{Field: "strategy_version", Before: "", After: strconv.FormatInt(fullCfg.Strategy.Version, 10)})
+	}
+	warnings := []ProposalWarning{}
+	conflictWarnings := a.traderStartAccountConflictWarnings(ctx, uid, channel, *sessionGeneration, tr, prep.fullCfg.Exchange)
+	warnings = append(warnings, conflictWarnings...)
+
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
+		Channel:    channel,
+		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
+		Risk: "high", ToolName: "manage_trader", ArgsJSON: argsJSON,
+	}, ActionProposal{
+		ActionKind: ProposalActionTraderStart,
+		TargetName: tr.Name,
+		Diff:       diff,
+		AffectedTraders: []ProposalAffectedTrader{{
+			TraderID: tr.ID, TraderName: tr.Name, IsRunning: false,
+			DesiredState: tr.DesiredState, RuntimeStatus: tr.RuntimeStatus,
+		}},
+		Warnings: dedupeProposalWarnings(warnings),
+		Options:  defaultConfirmCancelOptions(lang, "primary"),
+	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
+	emitActionProposalEvent(ctx, proposal)
+	return marshalPendingProposalToolResult(proposal, lang)
+}
+
+func (a *Agent) traderStartAccountConflictWarnings(ctx context.Context, uid, channel string, generation int64, tr *store.Trader, ex *store.Exchange) []ProposalWarning {
+	if tr == nil || a.store == nil {
+		return nil
+	}
+	holderID := ""
+	targetKey := ""
+	if ex != nil {
+		targetKey = strings.TrimSpace(ex.AccountKey)
+	}
+	if a.traderManager != nil {
+		if targetKey != "" {
+			holderID = a.traderManager.LiveAuthorityTraderID(targetKey, tr.ID)
+		} else {
+			for id, instance := range a.traderManager.GetAllTraders() {
+				if id == tr.ID || instance == nil {
+					continue
+				}
+				if running, ok := instance.GetStatus()["is_running"].(bool); !ok || !running {
+					continue
+				}
+				otherRow, err := a.store.Trader().GetByID(id)
+				if err == nil && otherRow != nil && otherRow.ExchangeID == tr.ExchangeID {
+					holderID = id
+					break
+				}
+			}
+		}
+	}
+	out := BuildStartOccupancyWarnings(a.store, holderID, uid)
+	out = append(out, BuildStartCardMutexWarnings(ctx, a.store, uid, channel, generation, tr, ex)...)
+	return dedupeProposalWarnings(out)
+}
+
+// BuildStartOccupancyWarnings projects a verified live holder into safe warning
+// codes, naming only same-user occupants and returning an opaque code otherwise.
+func BuildStartOccupancyWarnings(st *store.Store, holderID, uid string) []ProposalWarning {
+	if strings.TrimSpace(holderID) == "" || st == nil {
+		return nil
+	}
+	if occupant, err := st.Trader().GetByID(holderID); err == nil && occupant != nil && occupant.UserID == uid {
+		return []ProposalWarning{{Code: "account_occupied_running", Params: map[string]any{"occupant_name": occupant.Name}}}
+	}
+	return []ProposalWarning{{Code: "account_occupied_opaque", Params: map[string]any{}}}
+}
+
+// BuildStartCardMutexWarnings warns when another pending start card in the
+// exact same (user, channel, generation) targets the same real account.
+func BuildStartCardMutexWarnings(ctx context.Context, st *store.Store, uid, channel string, generation int64, tr *store.Trader, ex *store.Exchange) []ProposalWarning {
+	if tr == nil || st == nil || uid == "" {
+		return nil
+	}
+	if strings.TrimSpace(channel) == "" {
+		channel = store.AgentTaskChannelWeb
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_, _ = st.ActionProposal().ExpireDue(cctx, time.Now().UTC())
+	pending, err := st.ActionProposal().ListPendingByAction(cctx, uid, channel, ProposalActionTraderStart, generation, tr.ID, 50)
+	if err != nil || len(pending) == 0 {
+		return nil
+	}
+	targetKey := ""
+	if ex != nil {
+		targetKey = strings.TrimSpace(ex.AccountKey)
+	}
+	keyCache := map[string]string{}
+	exchangeKey := func(exchangeID string) string {
+		if cached, ok := keyCache[exchangeID]; ok {
+			return cached
+		}
+		val := ""
+		if exRow, qErr := st.Exchange().GetByID(uid, exchangeID); qErr == nil && exRow != nil {
+			val = strings.TrimSpace(exRow.AccountKey)
+		}
+		keyCache[exchangeID] = val
+		return val
+	}
+	for _, row := range pending {
+		if row.ObjectID == tr.ID {
+			continue
+		}
+		otherTrader, tErr := st.Trader().GetByID(row.ObjectID)
+		if tErr != nil || otherTrader == nil || otherTrader.UserID != uid {
+			continue
+		}
+		otherKey := exchangeKey(otherTrader.ExchangeID)
+		sameAccount := (targetKey != "" && otherKey == targetKey) ||
+			((targetKey == "" || otherKey == "") && tr.ExchangeID != "" && otherTrader.ExchangeID == tr.ExchangeID)
+		if !sameAccount {
+			continue
+		}
+		return []ProposalWarning{{Code: "account_start_card_mutex", Params: map[string]any{"other_trader_name": otherTrader.Name}}}
+	}
+	return nil
+}
+
+// BuildPersistedLiveOccupantHolder returns the holder trader ID from the active
+// execution grant for the account (used by Telegram backend where TraderManager
+// is not in-process). Returns "" when no active grant exists.
+func BuildPersistedLiveOccupantHolder(st *store.Store, accountKey string) string {
+	if st == nil || strings.TrimSpace(accountKey) == "" {
+		return ""
+	}
+	var holderID string
+	_ = st.GormDB().Raw("SELECT trader_id FROM account_execution WHERE account_key = ? AND status = ? LIMIT 1", strings.TrimSpace(accountKey), store.AccountExecutionGranted).Scan(&holderID).Error
+	return strings.TrimSpace(holderID)
+}
+
+func (a *Agent) proposeTraderStop(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang = normalizeProposalLang(lang)
+	prep, errPayload := a.prepareTraderStop(uid, traderID)
+	if errPayload != "" {
+		return errPayload
+	}
+	tr := prep.fullCfg.Trader
+	diff := []ProposalDiffItem{{Field: "is_running", Before: "running", After: "stopped"}}
+	warnings := []ProposalWarning{
+		{Code: "in_flight_order_stop", Params: map[string]any{}},
+		{Code: "positions_protection_retained", Params: map[string]any{}},
+	}
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
+		Risk: "high", ToolName: "manage_trader", ArgsJSON: argsJSON,
+	}, ActionProposal{
+		ActionKind: ProposalActionTraderStop,
+		TargetName: tr.Name,
+		Diff:       diff,
+		AffectedTraders: []ProposalAffectedTrader{{
+			TraderID: tr.ID, TraderName: tr.Name, IsRunning: true,
+			DesiredState: tr.DesiredState, RuntimeStatus: tr.RuntimeStatus,
+		}},
+		Warnings: dedupeProposalWarnings(warnings),
+		Options:  defaultConfirmCancelOptions(lang, "danger"),
+	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
+	emitActionProposalEvent(ctx, proposal)
+	return marshalPendingProposalToolResult(proposal, lang)
+}
+
+func (a *Agent) proposeTraderDelete(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang = normalizeProposalLang(lang)
+	existing, errPayload := a.prepareTraderDelete(uid, traderID)
+	if errPayload != "" {
+		return errPayload
+	}
+	diff := []ProposalDiffItem{{Field: "trader", Before: existing.Name, After: "deleted"}}
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
+		Risk: "high", ToolName: "manage_trader", ArgsJSON: argsJSON,
+	}, ActionProposal{
+		ActionKind: ProposalActionTraderDelete,
+		TargetName: existing.Name,
+		Diff:       diff,
+		AffectedTraders: []ProposalAffectedTrader{{
+			TraderID: existing.ID, TraderName: existing.Name, IsRunning: false,
+			DesiredState: existing.DesiredState, RuntimeStatus: existing.RuntimeStatus,
+		}},
+		Warnings: []ProposalWarning{{Code: "irreversible_delete", Params: map[string]any{"kind": "trader"}}},
+		Options:  defaultConfirmCancelOptions(lang, "danger"),
+	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
+	emitActionProposalEvent(ctx, proposal)
+	return marshalPendingProposalToolResult(proposal, lang)
+}
+
+func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageStrategyArgs) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang = normalizeProposalLang(lang)
+	prep, errPayload := a.prepareStrategyUpdate(uid, lang, args)
+	if errPayload != "" {
+		return errPayload
+	}
+	diff := make([]ProposalDiffItem, 0)
+	if prep.name != prep.existing.Name {
+		diff = append(diff, ProposalDiffItem{Field: "name", Before: prep.existing.Name, After: prep.name})
+	}
+	if prep.description != prep.existing.Description {
+		diff = append(diff, ProposalDiffItem{Field: "description", Before: prep.existing.Description, After: prep.description})
+	}
+	if prep.hasConfig {
+		baseline := prep.existingConfig
+		baseline.ClampLimits()
+		diff = append(diff, diffStrategyConfigs(baseline, prep.mergedConfig)...)
+	}
+	affected, err := a.listOwnedBoundTraders(uid, prep.existing.ID)
+	if err != nil {
+		return marshalToolError("failed to list bound traders: " + err.Error())
+	}
+	var defaultTargetID, defaultTargetName string
+	if wc := WorkspaceContextFromContext(ctx); wc != nil && strings.TrimSpace(wc.TraderID) != "" {
+		for _, tr := range affected {
+			if tr.TraderID == wc.TraderID {
+				defaultTargetID = tr.TraderID
+				defaultTargetName = tr.TraderName
+				break
+			}
+		}
+	}
+	warnings := append([]ProposalWarning{}, prep.clampWarnings...)
+	warnings = append(warnings, prep.tokenWarnings...)
+	var options []ProposalOption
+	if len(affected) >= 2 {
+		warnings = append(warnings, ProposalWarning{Code: "strategy_shared_scope", Params: map[string]any{"count": len(affected)}})
+		options = buildSharedStrategyUpdateOptions(lang, len(affected), defaultTargetID, defaultTargetName)
+	} else {
+		if len(affected) == 1 && affected[0].IsRunning {
+			warnings = append(warnings, ProposalWarning{Code: "strategy_running_version_hold", Params: map[string]any{"trader_name": affected[0].TraderName}})
+		}
+		options = defaultConfirmCancelOptions(lang, "primary")
+	}
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "strategy", ObjectID: prep.existing.ID, ObjectVersion: prep.existing.Version,
+		Risk: "medium", ToolName: "manage_strategy", ArgsJSON: argsJSON,
+	}, ActionProposal{
+		ActionKind:      ProposalActionStrategyUpdate,
+		TargetName:      prep.existing.Name,
+		Diff:            diff,
+		AffectedTraders: affected,
+		Warnings:        dedupeProposalWarnings(warnings),
+		Options:         options,
+	})
+	if err != nil {
+		return marshalToolError("failed to persist strategy proposal: " + err.Error())
+	}
+	emitActionProposalEvent(ctx, proposal)
+	return marshalPendingProposalToolResult(proposal, lang)
+}
+
+func (a *Agent) proposeStrategyDelete(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageStrategyArgs) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang = normalizeProposalLang(lang)
+	strategyID := strings.TrimSpace(args.StrategyID)
+	if strategyID == "" {
+		return marshalToolError("strategy_id is required for delete")
+	}
+	existing, err := a.store.Strategy().Get(uid, strategyID)
+	if err != nil || existing == nil {
+		return marshalToolError("strategy not found")
+	}
+	if existing.IsDefault {
+		return marshalToolError("cannot delete system default strategy")
+	}
+	if existing.UserID != uid {
+		return marshalToolError("strategy not found")
+	}
+	affected, err := a.listOwnedBoundTraders(uid, strategyID)
+	if err != nil {
+		return marshalToolError("failed to check bound traders: " + err.Error())
+	}
+	if len(affected) > 0 {
+		return marshalToolError(fmt.Sprintf("cannot delete strategy in use by %d trader(s) - reassign those traders first", len(affected)))
+	}
+	diff := []ProposalDiffItem{{Field: "strategy", Before: existing.Name, After: "deleted"}}
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "strategy", ObjectID: existing.ID, ObjectVersion: existing.Version,
+		Risk: "high", ToolName: "manage_strategy", ArgsJSON: argsJSON,
+	}, ActionProposal{
+		ActionKind:      ProposalActionStrategyDelete,
+		TargetName:      existing.Name,
+		Diff:            diff,
+		AffectedTraders: affected,
+		Warnings:        []ProposalWarning{{Code: "irreversible_delete", Params: map[string]any{"kind": "strategy"}}},
+		Options:         defaultConfirmCancelOptions(lang, "danger"),
+	})
+	if err != nil {
+		return marshalToolError("failed to persist strategy proposal: " + err.Error())
+	}
+	emitActionProposalEvent(ctx, proposal)
+	return marshalPendingProposalToolResult(proposal, lang)
+}
+
+func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageTraderArgs) string {
+	uid := normalizeWorkspaceStoreUserID(storeUserID)
+	lang = normalizeProposalLang(lang)
+	prep, errPayload := a.prepareTraderUpdate(uid, args)
+	if errPayload != "" {
+		return errPayload
+	}
+	existing := prep.existing
+	warnings := []ProposalWarning{}
+	diff := make([]ProposalDiffItem, 0, 5)
+	if prep.aiModelID != existing.AIModelID {
+		diff = append(diff, ProposalDiffItem{
+			Field: "ai_model_id", Before: a.formatModelLabel(uid, existing.AIModelID), After: a.formatModelLabel(uid, prep.aiModelID),
+		})
+	}
+	if prep.exchangeID != existing.ExchangeID {
+		diff = append(diff, ProposalDiffItem{
+			Field: "exchange_id", Before: a.formatExchangeLabel(uid, existing.ExchangeID), After: a.formatExchangeLabel(uid, prep.exchangeID),
+		})
+		warnings = append(warnings, ProposalWarning{Code: "initial_balance_reset", Params: map[string]any{}})
+	}
+	if prep.strategyID != existing.StrategyID {
+		diff = append(diff, ProposalDiffItem{
+			Field: "strategy_id", Before: a.formatStrategyLabel(uid, existing.StrategyID), After: a.formatStrategyLabel(uid, prep.strategyID),
+		})
+	}
+	if prep.scanIntervalMinutes != existing.ScanIntervalMinutes {
+		diff = append(diff, ProposalDiffItem{
+			Field: "scan_interval_minutes", Before: strconv.Itoa(existing.ScanIntervalMinutes),
+			After: strconv.Itoa(prep.scanIntervalMinutes), Unit: "min",
+		})
+	}
+	if prep.isCrossMargin != existing.IsCrossMargin {
+		diff = append(diff, ProposalDiffItem{
+			Field: "is_cross_margin", Before: formatMarginMode(existing.IsCrossMargin), After: formatMarginMode(prep.isCrossMargin),
+		})
+	}
+	isRunning := a.isTraderRunningForProposal(existing)
+	if isRunning {
+		warnings = append(warnings, ProposalWarning{Code: "trader_running_reload", Params: map[string]any{"trader_name": existing.Name}})
+	}
+	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
+	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
+		TaskID: taskID, SessionGeneration: sessionGeneration,
+		Channel:    proposalChannelFromContext(ctx),
+		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
+		Risk: "medium", ToolName: "manage_trader", ArgsJSON: argsJSON,
+	}, ActionProposal{
+		ActionKind: ProposalActionTraderUpdate,
+		TargetName: existing.Name,
+		Diff:       diff,
+		AffectedTraders: []ProposalAffectedTrader{{
+			TraderID: existing.ID, TraderName: existing.Name, IsRunning: isRunning,
+			DesiredState: existing.DesiredState, RuntimeStatus: existing.RuntimeStatus,
+		}},
+		Warnings: dedupeProposalWarnings(warnings),
+		Options:  defaultConfirmCancelOptions(lang, "primary"),
+	})
+	if err != nil {
+		return marshalToolError("failed to persist trader proposal: " + err.Error())
+	}
+	emitActionProposalEvent(ctx, proposal)
+	return marshalPendingProposalToolResult(proposal, lang)
+}
+
 func (a *Agent) proposeTraderCreate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageTraderArgs) string {
 	uid := normalizeWorkspaceStoreUserID(storeUserID)
 	lang = normalizeProposalLang(lang)
@@ -840,54 +1542,37 @@ func (a *Agent) proposeTraderCreate(ctx context.Context, storeUserID string, use
 		exchangeIDShort = exchangeIDShort[:8]
 	}
 	effective := proposalTraderCreateArgs{
-		Name:                name,
-		AIModelID:           strings.TrimSpace(args.AIModelID),
-		ExchangeID:          strings.TrimSpace(args.ExchangeID),
-		StrategyID:          strings.TrimSpace(args.StrategyID),
-		ScanIntervalMinutes: scanInterval,
-		IsCrossMargin:       isCrossMargin,
-		InitialBalance:      initialBalance,
-		TraderID:            fmt.Sprintf("%s_%s_%s", exchangeIDShort, strings.TrimSpace(args.AIModelID), uuid.NewString()),
+		Name: name, AIModelID: strings.TrimSpace(args.AIModelID), ExchangeID: strings.TrimSpace(args.ExchangeID),
+		StrategyID: strings.TrimSpace(args.StrategyID), ScanIntervalMinutes: scanInterval, IsCrossMargin: isCrossMargin,
+		InitialBalance: initialBalance,
+		TraderID:       fmt.Sprintf("%s_%s_%s", exchangeIDShort, strings.TrimSpace(args.AIModelID), uuid.NewString()),
 	}
 	storedArgs, err := json.Marshal(effective)
 	if err != nil {
 		return marshalToolError("failed to serialize trader arguments: " + err.Error())
 	}
 	diff := []ProposalDiffItem{
-		{Field: "name", Label: traderDiffFieldLabel("name", lang), Before: "（无）", After: name},
-		{Field: "ai_model_id", Label: traderDiffFieldLabel("ai_model_id", lang), Before: "（无）", After: a.formatModelLabel(uid, effective.AIModelID)},
-		{Field: "exchange_id", Label: traderDiffFieldLabel("exchange_id", lang), Before: "（无）", After: a.formatExchangeLabel(uid, effective.ExchangeID)},
-		{Field: "strategy_id", Label: traderDiffFieldLabel("strategy_id", lang), Before: "（无）", After: a.formatStrategyLabel(uid, effective.StrategyID)},
-		{Field: "scan_interval_minutes", Label: traderDiffFieldLabel("scan_interval_minutes", lang), Before: "（无）", After: fmt.Sprintf("%d min", scanInterval)},
-		{Field: "is_cross_margin", Label: traderDiffFieldLabel("is_cross_margin", lang), Before: "（无）", After: formatMarginMode(isCrossMargin, lang)},
-		{Field: "initial_balance", Label: "初始余额", Before: "（无）", After: fmt.Sprintf("%.2f", initialBalance)},
-	}
-	if lang == "en" {
-		for i := range diff {
-			diff[i].Before = "(none)"
-		}
-		diff[6].Label = "Initial Balance"
-	}
-	title := fmt.Sprintf("确认创建交易员「%s」（默认停止）", name)
-	summary := fmt.Sprintf("将创建交易员「%s」并绑定模型、交易所与策略。创建后默认停止，不会自动交易；启动需要另行确认。", name)
-	reliability := fmt.Sprintf("初始余额来自交易所实时查询（%s UTC）；其余为本地配置。", time.Now().UTC().Format("2006-01-02 15:04"))
-	if lang == "en" {
-		title = fmt.Sprintf("Confirm creating trader %q (stopped by default)", name)
-		summary = fmt.Sprintf("Create trader %q with its model, exchange and strategy bindings. It is created stopped and will not trade; starting it needs a separate confirmation.", name)
-		reliability = fmt.Sprintf("Initial balance comes from a live exchange query (%s UTC); the rest is local configuration.", time.Now().UTC().Format("2006-01-02 15:04"))
+		{Field: "name", Before: "", After: name},
+		{Field: "ai_model_id", Before: "", After: a.formatModelLabel(uid, effective.AIModelID)},
+		{Field: "exchange_id", Before: "", After: a.formatExchangeLabel(uid, effective.ExchangeID)},
+		{Field: "strategy_id", Before: "", After: a.formatStrategyLabel(uid, effective.StrategyID)},
+		{Field: "scan_interval_minutes", Before: "", After: strconv.Itoa(scanInterval), Unit: "min"},
+		{Field: "is_cross_margin", Before: "", After: formatMarginMode(isCrossMargin)},
+		{Field: "initial_balance", Before: "", After: strconv.FormatFloat(initialBalance, 'f', 2, 64), Unit: "USDT"},
+		{Field: "desired_state", Before: "", After: "stopped"},
 	}
 	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
 	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
 		TaskID: taskID, SessionGeneration: sessionGeneration,
 		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", Risk: "medium", DataReliability: reliability,
-		ToolName: "manage_trader", ArgsJSON: string(storedArgs), Lang: lang,
+		ObjectType: "trader", Risk: "medium",
+		ToolName: "manage_trader", ArgsJSON: string(storedArgs),
 	}, ActionProposal{
 		ActionKind:      ProposalActionTraderCreate,
-		Title:           title,
-		Summary:         summary,
+		TargetName:      name,
 		Diff:            diff,
 		AffectedTraders: []ProposalAffectedTrader{},
+		Warnings:        []ProposalWarning{{Code: "create_does_not_start", Params: map[string]any{}}},
 		Options:         defaultConfirmCancelOptions(lang, "primary"),
 	})
 	if err != nil {
@@ -895,795 +1580,4 @@ func (a *Agent) proposeTraderCreate(ctx context.Context, storeUserID string, use
 	}
 	emitActionProposalEvent(ctx, proposal)
 	return marshalPendingProposalToolResult(proposal, lang)
-}
-
-func (a *Agent) proposeStrategyUpdate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageStrategyArgs) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	lang = normalizeProposalLang(lang)
-
-	prep, errPayload := a.prepareStrategyUpdate(uid, lang, args)
-	if errPayload != "" {
-		return errPayload
-	}
-
-	diff := make([]ProposalDiffItem, 0)
-	if prep.name != prep.existing.Name {
-		diff = append(diff, ProposalDiffItem{
-			Field:  "name",
-			Label:  strategyDiffFieldLabel("name", lang),
-			Before: prep.existing.Name,
-			After:  prep.name,
-		})
-	}
-	if prep.description != prep.existing.Description {
-		diff = append(diff, ProposalDiffItem{
-			Field:  "description",
-			Label:  strategyDiffFieldLabel("description", lang),
-			Before: prep.existing.Description,
-			After:  prep.description,
-		})
-	}
-	if prep.hasConfig {
-		baseline := prep.existingConfig
-		baseline.ClampLimits()
-		diff = append(diff, diffStrategyConfigs(baseline, prep.mergedConfig, lang)...)
-	}
-
-	affected, err := a.listOwnedBoundTraders(uid, prep.existing.ID)
-	if err != nil {
-		return marshalToolError("failed to list bound traders: " + err.Error())
-	}
-
-	var defaultTargetID, defaultTargetName string
-	if wc := WorkspaceContextFromContext(ctx); wc != nil && strings.TrimSpace(wc.TraderID) != "" {
-		for _, tr := range affected {
-			if tr.TraderID == wc.TraderID {
-				defaultTargetID = tr.TraderID
-				defaultTargetName = tr.TraderName
-				break
-			}
-		}
-	}
-
-	warnings := append([]string(nil), prep.warnings...)
-	var options []ProposalOption
-	if len(affected) >= 2 {
-		names := make([]string, 0, len(affected))
-		for _, tr := range affected {
-			names = append(names, tr.TraderName)
-		}
-		if lang == "en" {
-			warnings = append(warnings, fmt.Sprintf("This strategy is shared by %d traders (%s). Applying directly updates all of them.", len(affected), strings.Join(names, ", ")))
-		} else {
-			warnings = append(warnings, fmt.Sprintf("该策略当前被 %d 个交易员共用（%s），直接修改会影响所有关联交易员。", len(affected), strings.Join(names, "、")))
-		}
-		options = buildSharedStrategyUpdateOptions(lang, len(affected), defaultTargetID, defaultTargetName)
-	} else {
-		if len(affected) == 1 && affected[0].IsRunning {
-			if lang == "en" {
-				warnings = append(warnings, fmt.Sprintf("Trader %s is currently running; it keeps its current strategy version until its next explicit start.", affected[0].TraderName))
-			} else {
-				warnings = append(warnings, fmt.Sprintf("交易员「%s」正在运行，本次保存不会影响当前运行版本，将在下次主动启动时生效。", affected[0].TraderName))
-			}
-		}
-		options = defaultConfirmCancelOptions(lang, "primary")
-	}
-
-	title := fmt.Sprintf("确认修改策略「%s」", prep.existing.Name)
-	summary := fmt.Sprintf("将修改策略「%s」的 %d 项配置。", prep.existing.Name, len(diff))
-	reliability := "本地已保存配置；未使用实时行情。"
-	if lang == "en" {
-		title = fmt.Sprintf("Confirm strategy update: %s", prep.existing.Name)
-		summary = fmt.Sprintf("Update %d field(s) on strategy %q.", len(diff), prep.existing.Name)
-		reliability = "Local saved config; no live market data was used."
-	}
-
-	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
-	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		TaskID: taskID, SessionGeneration: sessionGeneration,
-		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "strategy", ObjectID: prep.existing.ID, ObjectVersion: prep.existing.Version,
-		Risk: "medium", DataReliability: reliability,
-		ToolName: "manage_strategy", ArgsJSON: argsJSON, Lang: lang,
-	}, ActionProposal{
-		ActionKind:      ProposalActionStrategyUpdate,
-		Title:           title,
-		Summary:         summary,
-		Diff:            diff,
-		AffectedTraders: affected,
-		Warnings:        dedupeNonEmptyStrings(warnings),
-		Options:         options,
-	})
-	if err != nil {
-		return marshalToolError("failed to persist strategy proposal: " + err.Error())
-	}
-	emitActionProposalEvent(ctx, proposal)
-	return marshalPendingProposalToolResult(proposal, lang)
-}
-
-func (a *Agent) proposeStrategyDelete(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageStrategyArgs) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	lang = normalizeProposalLang(lang)
-	strategyID := strings.TrimSpace(args.StrategyID)
-	if strategyID == "" {
-		return marshalToolError("strategy_id is required for delete")
-	}
-	existing, err := a.store.Strategy().Get(uid, strategyID)
-	if err != nil || existing == nil {
-		return marshalToolError("strategy not found")
-	}
-	if existing.IsDefault {
-		return marshalToolError("cannot delete system default strategy")
-	}
-	if existing.UserID != uid {
-		return marshalToolError("strategy not found")
-	}
-	affected, err := a.listOwnedBoundTraders(uid, strategyID)
-	if err != nil {
-		return marshalToolError("failed to check bound traders: " + err.Error())
-	}
-	if len(affected) > 0 {
-		return marshalToolError(fmt.Sprintf("cannot delete strategy in use by %d trader(s) - reassign those traders first", len(affected)))
-	}
-
-	title := fmt.Sprintf("确认删除策略「%s」", existing.Name)
-	summary := fmt.Sprintf("将永久删除策略模板「%s」（ID: %s）。", existing.Name, existing.ID)
-	warnings := []string{"策略删除后无法恢复，请确认不再需要该模板。"}
-	diff := []ProposalDiffItem{{
-		Field:  "strategy",
-		Label:  "策略模板",
-		Before: existing.Name,
-		After:  "（已删除）",
-	}}
-	reliability := "本地已保存配置；未使用实时行情。"
-	if lang == "en" {
-		title = fmt.Sprintf("Confirm strategy deletion: %s", existing.Name)
-		summary = fmt.Sprintf("Permanently delete strategy template %q (ID: %s).", existing.Name, existing.ID)
-		warnings = []string{"Deleting a strategy template cannot be undone."}
-		diff[0].Label = "Strategy"
-		diff[0].After = "(deleted)"
-		reliability = "Local saved config; no live market data was used."
-	}
-
-	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
-	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		TaskID: taskID, SessionGeneration: sessionGeneration,
-		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "strategy", ObjectID: existing.ID, ObjectVersion: existing.Version,
-		Risk: "high", DataReliability: reliability,
-		ToolName: "manage_strategy", ArgsJSON: argsJSON, Lang: lang,
-	}, ActionProposal{
-		ActionKind:      ProposalActionStrategyDelete,
-		Title:           title,
-		Summary:         summary,
-		Diff:            diff,
-		AffectedTraders: affected,
-		Warnings:        warnings,
-		Options:         defaultConfirmCancelOptions(lang, "danger"),
-	})
-	if err != nil {
-		return marshalToolError("failed to persist strategy proposal: " + err.Error())
-	}
-	emitActionProposalEvent(ctx, proposal)
-	return marshalPendingProposalToolResult(proposal, lang)
-}
-
-func (a *Agent) proposeTraderUpdate(ctx context.Context, storeUserID string, userID int64, lang, argsJSON string, args manageTraderArgs) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	lang = normalizeProposalLang(lang)
-
-	prep, errPayload := a.prepareTraderUpdate(uid, args)
-	if errPayload != "" {
-		return errPayload
-	}
-
-	existing := prep.existing
-	warnings := append([]string(nil), prep.warnings...)
-	diff := make([]ProposalDiffItem, 0, 5)
-	if prep.aiModelID != existing.AIModelID {
-		diff = append(diff, ProposalDiffItem{
-			Field:  "ai_model_id",
-			Label:  traderDiffFieldLabel("ai_model_id", lang),
-			Before: a.formatModelLabel(uid, existing.AIModelID),
-			After:  a.formatModelLabel(uid, prep.aiModelID),
-		})
-	}
-	if prep.exchangeID != existing.ExchangeID {
-		diff = append(diff, ProposalDiffItem{
-			Field:  "exchange_id",
-			Label:  traderDiffFieldLabel("exchange_id", lang),
-			Before: a.formatExchangeLabel(uid, existing.ExchangeID),
-			After:  a.formatExchangeLabel(uid, prep.exchangeID),
-		})
-		if lang == "en" {
-			warnings = append(warnings, "Rebinding the exchange resets initial_balance so it is re-derived from the new account.")
-		} else {
-			warnings = append(warnings, "换绑交易所将重置初始余额（initial_balance），并在重新加载时按新账户重建。")
-		}
-	}
-	if prep.strategyID != existing.StrategyID {
-		diff = append(diff, ProposalDiffItem{
-			Field:  "strategy_id",
-			Label:  traderDiffFieldLabel("strategy_id", lang),
-			Before: a.formatStrategyLabel(uid, existing.StrategyID),
-			After:  a.formatStrategyLabel(uid, prep.strategyID),
-		})
-	}
-	if prep.scanIntervalMinutes != existing.ScanIntervalMinutes {
-		diff = append(diff, ProposalDiffItem{
-			Field:  "scan_interval_minutes",
-			Label:  traderDiffFieldLabel("scan_interval_minutes", lang),
-			Before: fmt.Sprintf("%d min", existing.ScanIntervalMinutes),
-			After:  fmt.Sprintf("%d min", prep.scanIntervalMinutes),
-		})
-	}
-	if prep.isCrossMargin != existing.IsCrossMargin {
-		diff = append(diff, ProposalDiffItem{
-			Field:  "is_cross_margin",
-			Label:  traderDiffFieldLabel("is_cross_margin", lang),
-			Before: formatMarginMode(existing.IsCrossMargin, lang),
-			After:  formatMarginMode(prep.isCrossMargin, lang),
-		})
-	}
-
-	isRunning := a.isTraderRunningForProposal(existing)
-	if isRunning {
-		if lang == "en" {
-			warnings = append(warnings, fmt.Sprintf("Trader %s is running and will reload with the new configuration after confirmation.", existing.Name))
-		} else {
-			warnings = append(warnings, fmt.Sprintf("交易员「%s」正在运行，确认后将重载配置。", existing.Name))
-		}
-	}
-
-	title := fmt.Sprintf("确认修改交易员「%s」", existing.Name)
-	summary := fmt.Sprintf("将更新交易员「%s」的 %d 项配置。", existing.Name, len(diff))
-	reliability := "本地已保存配置；未使用实时行情。"
-	if lang == "en" {
-		title = fmt.Sprintf("Confirm trader update: %s", existing.Name)
-		summary = fmt.Sprintf("Update %d setting(s) on trader %q.", len(diff), existing.Name)
-		reliability = "Local saved config; no live market data was used."
-	}
-
-	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
-	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		TaskID: taskID, SessionGeneration: sessionGeneration,
-		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
-		Risk: "medium", DataReliability: reliability,
-		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
-	}, ActionProposal{
-		ActionKind: ProposalActionTraderUpdate,
-		Title:      title,
-		Summary:    summary,
-		Diff:       diff,
-		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:      existing.ID,
-			TraderName:    existing.Name,
-			IsRunning:     isRunning,
-			DesiredState:  existing.DesiredState,
-			RuntimeStatus: existing.RuntimeStatus,
-		}},
-		Warnings: dedupeNonEmptyStrings(warnings),
-		Options:  defaultConfirmCancelOptions(lang, "primary"),
-	})
-	if err != nil {
-		return marshalToolError("failed to persist trader proposal: " + err.Error())
-	}
-	emitActionProposalEvent(ctx, proposal)
-	return marshalPendingProposalToolResult(proposal, lang)
-}
-
-func (a *Agent) proposeTraderStart(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	lang = normalizeProposalLang(lang)
-
-	prep, errPayload := a.prepareTraderStart(uid, traderID)
-	if errPayload != "" {
-		return errPayload
-	}
-
-	tr := prep.fullCfg.Trader
-	warnings := append([]string(nil), prep.gate.Notices...)
-	title := fmt.Sprintf("确认启动交易员「%s」", tr.Name)
-	summary := fmt.Sprintf("将启动交易员「%s」开始按周期自动决策与执行。", tr.Name)
-	diff := []ProposalDiffItem{{
-		Field:  "is_running",
-		Label:  "运行状态",
-		Before: "已停止",
-		After:  "运行中",
-	}}
-	reliability := "启动采用最后保存的策略版本；模型容量门禁已在生成卡片时检查。"
-	if lang == "en" {
-		title = fmt.Sprintf("Confirm starting trader: %s", tr.Name)
-		summary = fmt.Sprintf("Start trader %q for automated decision cycles.", tr.Name)
-		diff[0].Label = "Status"
-		diff[0].Before = "stopped"
-		diff[0].After = "running"
-		reliability = "Start adopts the last saved strategy version; model token gate was checked when generating this card."
-	}
-
-	conflictWarnings := a.traderStartAccountConflictWarnings(ctx, uid, tr, prep.fullCfg.Exchange, lang)
-	if len(conflictWarnings) > 0 {
-		if lang == "en" {
-			summary += " Note: " + conflictWarnings[0]
-		} else {
-			summary += " 注意：" + conflictWarnings[0]
-		}
-		warnings = append(warnings, conflictWarnings...)
-	}
-
-	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
-	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		TaskID: taskID, SessionGeneration: sessionGeneration,
-		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
-		Risk: "high", DataReliability: reliability,
-		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
-	}, ActionProposal{
-		ActionKind: ProposalActionTraderStart,
-		Title:      title,
-		Summary:    summary,
-		Diff:       diff,
-		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:      tr.ID,
-			TraderName:    tr.Name,
-			IsRunning:     false,
-			DesiredState:  tr.DesiredState,
-			RuntimeStatus: tr.RuntimeStatus,
-		}},
-		Warnings: dedupeNonEmptyStrings(warnings),
-		Options:  defaultConfirmCancelOptions(lang, "primary"),
-	})
-	if err != nil {
-		return marshalToolError("failed to persist trader proposal: " + err.Error())
-	}
-	emitActionProposalEvent(ctx, proposal)
-	return marshalPendingProposalToolResult(proposal, lang)
-}
-
-// traderStartAccountConflictWarnings builds non-blocking mutual-exclusion
-// warnings for a start proposal. Occupant names are shown only for traders
-// owned by the same user; cross-user or unverifiable holders get an opaque
-// message with no name or ID.
-func (a *Agent) traderStartAccountConflictWarnings(ctx context.Context, uid string, tr *store.Trader, ex *store.Exchange, lang string) []string {
-	if tr == nil || a.store == nil || a.traderManager == nil {
-		return nil
-	}
-	en := lang == "en"
-	var warnings []string
-
-	targetKey := ""
-	if ex != nil {
-		targetKey = strings.TrimSpace(ex.AccountKey)
-	}
-	holderID := ""
-	if targetKey != "" {
-		holderID = a.traderManager.LiveAuthorityTraderID(targetKey, tr.ID)
-	} else {
-		for id, instance := range a.traderManager.GetAllTraders() {
-			if id == tr.ID || instance == nil {
-				continue
-			}
-			if running, ok := instance.GetStatus()["is_running"].(bool); !ok || !running {
-				continue
-			}
-			otherRow, err := a.store.Trader().GetByID(id)
-			if err == nil && otherRow != nil && otherRow.ExchangeID == tr.ExchangeID {
-				holderID = id
-				break
-			}
-		}
-	}
-	if holderID != "" {
-		occupant, err := a.store.Trader().GetByID(holderID)
-		if err == nil && occupant != nil && occupant.UserID == uid {
-			if en {
-				warnings = append(warnings, fmt.Sprintf("Trader %q is running on this exchange account; only one trader may run per account. Stop it first or confirm only one of the start cards.", occupant.Name))
-			} else {
-				warnings = append(warnings, fmt.Sprintf("交易员「%s」正在该交易所账户运行，同一账户同时只能运行一名交易员；确认前请先停止「%s」，或只确认一张启动卡。", occupant.Name, occupant.Name))
-			}
-		} else {
-			if en {
-				warnings = append(warnings, "This exchange account is currently occupied. Only one trader may run per account; starting while occupied is refused and never stops the occupant.")
-			} else {
-				warnings = append(warnings, "该交易所账户当前已被占用，同一账户同时只能运行一名交易员；若确认时仍被占用，启动将被拒绝且不会停止占用方。")
-			}
-		}
-	}
-
-	channel, generation := a.CurrentProposalSession(ctx, uid)
-	now := a.ensureProposals().now()
-	_, _ = a.store.ActionProposal().ExpireDue(ctx, now)
-	pending, err := a.store.ActionProposal().ListPendingByAction(ctx, uid, channel, ProposalActionTraderStart, generation, tr.ID, 50)
-	if err == nil && len(pending) > 0 {
-		keyCache := map[string]string{}
-		exchangeKey := func(exchangeID string) string {
-			if cached, ok := keyCache[exchangeID]; ok {
-				return cached
-			}
-			exRow, qErr := a.store.Exchange().GetByID(uid, exchangeID)
-			val := ""
-			if qErr == nil && exRow != nil {
-				val = strings.TrimSpace(exRow.AccountKey)
-			}
-			keyCache[exchangeID] = val
-			return val
-		}
-		for _, row := range pending {
-			if row.ObjectID == tr.ID {
-				continue
-			}
-			otherTrader, tErr := a.store.Trader().GetByID(row.ObjectID)
-			if tErr != nil || otherTrader == nil || otherTrader.UserID != uid {
-				continue
-			}
-			otherKey := exchangeKey(otherTrader.ExchangeID)
-			sameAccount := (targetKey != "" && otherKey == targetKey) ||
-				((targetKey == "" || otherKey == "") && tr.ExchangeID != "" && otherTrader.ExchangeID == tr.ExchangeID)
-			if !sameAccount {
-				continue
-			}
-			if en {
-				warnings = append(warnings, fmt.Sprintf("Another pending start card for %q targets the same exchange account; only one can run at a time. Confirm only one card and cancel the other.", otherTrader.Name))
-			} else {
-				warnings = append(warnings, fmt.Sprintf("同一账户已有「%s」的待确认启动卡，同一账户同时只能运行一名交易员；同账户启动卡互斥，请只确认其中一张（另一张可先取消）。", otherTrader.Name))
-			}
-			break
-		}
-	}
-	return warnings
-}
-
-func (a *Agent) proposeTraderStop(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	lang = normalizeProposalLang(lang)
-
-	prep, errPayload := a.prepareTraderStop(uid, traderID)
-	if errPayload != "" {
-		return errPayload
-	}
-
-	tr := prep.fullCfg.Trader
-	warnings := []string{kernel.InFlightOrderStopWarning(lang)}
-	title := fmt.Sprintf("确认停止交易员「%s」", tr.Name)
-	summary := fmt.Sprintf("将停止正在运行的交易员「%s」。", tr.Name)
-	diff := []ProposalDiffItem{{
-		Field:  "is_running",
-		Label:  "运行状态",
-		Before: "运行中",
-		After:  "已停止",
-	}}
-	reliability := "停止说明与统一停止契约同源；取消不会撤销任何交易所委托。"
-	if lang == "en" {
-		title = fmt.Sprintf("Confirm stopping trader: %s", tr.Name)
-		summary = fmt.Sprintf("Stop running trader %q.", tr.Name)
-		diff[0].Label = "Status"
-		diff[0].Before = "running"
-		diff[0].After = "stopped"
-		reliability = "Stop details share the canonical stop contract; cancelling sends zero exchange order cancellations."
-	}
-
-	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
-	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		TaskID: taskID, SessionGeneration: sessionGeneration,
-		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", ObjectID: tr.ID, ObjectVersion: traderConfigVersion(tr),
-		Risk: "high", DataReliability: reliability,
-		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
-	}, ActionProposal{
-		ActionKind: ProposalActionTraderStop,
-		Title:      title,
-		Summary:    summary,
-		Diff:       diff,
-		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:      tr.ID,
-			TraderName:    tr.Name,
-			IsRunning:     true,
-			DesiredState:  tr.DesiredState,
-			RuntimeStatus: tr.RuntimeStatus,
-		}},
-		Warnings: dedupeNonEmptyStrings(warnings),
-		Options:  defaultConfirmCancelOptions(lang, "danger"),
-	})
-	if err != nil {
-		return marshalToolError("failed to persist trader proposal: " + err.Error())
-	}
-	emitActionProposalEvent(ctx, proposal)
-	return marshalPendingProposalToolResult(proposal, lang)
-}
-
-func (a *Agent) proposeTraderDelete(ctx context.Context, storeUserID string, userID int64, lang, argsJSON, traderID string) string {
-	uid := normalizeWorkspaceStoreUserID(storeUserID)
-	lang = normalizeProposalLang(lang)
-
-	existing, errPayload := a.prepareTraderDelete(uid, traderID)
-	if errPayload != "" {
-		return errPayload
-	}
-
-	title := fmt.Sprintf("确认删除交易员「%s」", existing.Name)
-	summary := fmt.Sprintf("将永久删除交易员「%s」（ID: %s）。", existing.Name, existing.ID)
-	warnings := []string{"删除交易员后配置与运行记录将不再显示，此操作无法撤销。"}
-	diff := []ProposalDiffItem{{
-		Field:  "trader",
-		Label:  "交易员",
-		Before: existing.Name,
-		After:  "（已删除）",
-	}}
-	reliability := "本地已保存配置；删除前已检查运行状态与遗留责任。"
-	if lang == "en" {
-		title = fmt.Sprintf("Confirm trader deletion: %s", existing.Name)
-		summary = fmt.Sprintf("Permanently delete trader %q (ID: %s).", existing.Name, existing.ID)
-		warnings = []string{"Deleting a trader cannot be undone."}
-		diff[0].Label = "Trader"
-		diff[0].After = "(deleted)"
-		reliability = "Local saved config; verified stopped with no blocking responsibilities before deletion."
-	}
-
-	taskID, sessionGeneration := a.proposalMetaBinding(ctx, uid)
-	proposal, err := a.ensureProposals().Create(ctx, uid, proposalMeta{
-		TaskID: taskID, SessionGeneration: sessionGeneration,
-		Channel:    proposalChannelFromContext(ctx),
-		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderConfigVersion(existing),
-		Risk: "high", DataReliability: reliability,
-		ToolName: "manage_trader", ArgsJSON: argsJSON, Lang: lang,
-	}, ActionProposal{
-		ActionKind: ProposalActionTraderDelete,
-		Title:      title,
-		Summary:    summary,
-		Diff:       diff,
-		AffectedTraders: []ProposalAffectedTrader{{
-			TraderID:      existing.ID,
-			TraderName:    existing.Name,
-			IsRunning:     false,
-			DesiredState:  existing.DesiredState,
-			RuntimeStatus: existing.RuntimeStatus,
-		}},
-		Warnings: warnings,
-		Options:  defaultConfirmCancelOptions(lang, "danger"),
-	})
-	if err != nil {
-		return marshalToolError("failed to persist trader proposal: " + err.Error())
-	}
-	emitActionProposalEvent(ctx, proposal)
-	return marshalPendingProposalToolResult(proposal, lang)
-}
-
-func buildSharedStrategyUpdateOptions(lang string, affectedCount int, defaultTargetID, defaultTargetName string) []ProposalOption {
-	sharedLabel := fmt.Sprintf("全部修改（影响 %d 个交易员）", affectedCount)
-	sharedDesc := "直接更新共用策略模板，所有绑定交易员都会生效。"
-	forkLabel := "复制独立策略并仅改单个交易员"
-	forkDesc := "复制一份包含本次修改的新策略，只切绑目标交易员，其余交易员与原策略不受影响。"
-	cancelLabel := "取消"
-
-	if lang == "en" {
-		sharedLabel = fmt.Sprintf("Apply to all %d traders", affectedCount)
-		sharedDesc = "Modify the shared strategy in place; affects every bound trader."
-		forkLabel = "Fork independent strategy for one trader"
-		forkDesc = "Duplicate this strategy with the proposed edits and rebind only the target trader."
-		cancelLabel = "Cancel"
-		if defaultTargetName != "" {
-			forkLabel = fmt.Sprintf("Fork independent strategy for %s", defaultTargetName)
-			forkDesc = fmt.Sprintf("Create a new strategy with these changes and bind only %s; keep original strategy for other traders.", defaultTargetName)
-		}
-	} else if defaultTargetName != "" {
-		forkLabel = fmt.Sprintf("复制独立策略仅改「%s」", defaultTargetName)
-		forkDesc = fmt.Sprintf("基于当前策略复制新策略并应用修改，仅重新绑定「%s」，原策略与其他交易员保持不变。", defaultTargetName)
-	}
-
-	return []ProposalOption{
-		{
-			Key:         ProposalOptionApplyShared,
-			Label:       sharedLabel,
-			Description: sharedDesc,
-			Style:       "danger",
-		},
-		{
-			Key:            ProposalOptionForkForTrader,
-			Label:          forkLabel,
-			Description:    forkDesc,
-			Style:          "primary",
-			TargetTraderID: defaultTargetID,
-		},
-		{
-			Key:   ProposalOptionCancel,
-			Label: cancelLabel,
-			Style: "secondary",
-		},
-	}
-}
-
-func defaultConfirmCancelOptions(lang, confirmStyle string) []ProposalOption {
-	if lang == "en" {
-		return []ProposalOption{
-			{Key: ProposalOptionConfirm, Label: "Confirm", Style: confirmStyle},
-			{Key: ProposalOptionCancel, Label: "Cancel", Style: "secondary"},
-		}
-	}
-	return []ProposalOption{
-		{Key: ProposalOptionConfirm, Label: "确认执行", Style: confirmStyle},
-		{Key: ProposalOptionCancel, Label: "取消", Style: "secondary"},
-	}
-}
-
-func dedupeNonEmptyStrings(items []string) []string {
-	if len(items) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(items))
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		trimmed := strings.TrimSpace(item)
-		if trimmed == "" {
-			continue
-		}
-		if _, ok := seen[trimmed]; ok {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		out = append(out, trimmed)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func (a *Agent) formatModelLabel(storeUserID, modelID string) string {
-	if m, err := a.store.AIModel().Get(storeUserID, modelID); err == nil && m != nil && strings.TrimSpace(m.Name) != "" {
-		return fmt.Sprintf("%s (%s)", m.Name, m.ID)
-	}
-	return modelID
-}
-
-func (a *Agent) formatExchangeLabel(storeUserID, exchangeID string) string {
-	if ex, err := a.store.Exchange().GetByID(storeUserID, exchangeID); err == nil && ex != nil {
-		label := strings.TrimSpace(ex.AccountName)
-		if label == "" {
-			label = strings.TrimSpace(ex.Name)
-		}
-		if label != "" {
-			return fmt.Sprintf("%s (%s)", label, ex.ID)
-		}
-	}
-	return exchangeID
-}
-
-func (a *Agent) formatStrategyLabel(storeUserID, strategyID string) string {
-	if st, err := a.store.Strategy().Get(storeUserID, strategyID); err == nil && st != nil && strings.TrimSpace(st.Name) != "" {
-		return fmt.Sprintf("%s (%s)", st.Name, st.ID)
-	}
-	return strategyID
-}
-
-func formatMarginMode(isCross bool, lang string) string {
-	if lang == "en" {
-		if isCross {
-			return "Cross"
-		}
-		return "Isolated"
-	}
-	if isCross {
-		return "全仓"
-	}
-	return "逐仓"
-}
-
-func traderDiffFieldLabel(field, lang string) string {
-	labels := traderDiffLabelsZh
-	if lang == "en" {
-		labels = traderDiffLabelsEn
-	}
-	if label, ok := labels[field]; ok {
-		return label
-	}
-	return field
-}
-
-func strategyDiffFieldLabel(field, lang string) string {
-	lookup := strings.TrimPrefix(strings.TrimPrefix(field, "ai_config."), "grid_config.")
-	labels := strategyDiffLabelsZh
-	if lang == "en" {
-		labels = strategyDiffLabelsEn
-	}
-	if label, ok := labels[lookup]; ok {
-		return label
-	}
-	return field
-}
-
-func diffStrategyConfigs(before, after store.StrategyConfig, lang string) []ProposalDiffItem {
-	beforeMap := structToJSONMap(before)
-	afterMap := structToJSONMap(after)
-	var items []ProposalDiffItem
-	collectJSONMapDiff("", beforeMap, afterMap, lang, &items)
-	return items
-}
-
-func structToJSONMap(v any) map[string]any {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil
-	}
-	return m
-}
-
-func collectJSONMapDiff(prefix string, before, after map[string]any, lang string, out *[]ProposalDiffItem) {
-	keysSet := make(map[string]struct{}, len(before)+len(after))
-	for k := range before {
-		keysSet[k] = struct{}{}
-	}
-	for k := range after {
-		keysSet[k] = struct{}{}
-	}
-	keys := make([]string, 0, len(keysSet))
-	for k := range keysSet {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	for _, k := range keys {
-		path := k
-		if prefix != "" {
-			path = prefix + "." + k
-		}
-		bv := before[k]
-		av := after[k]
-		bm, bIsMap := bv.(map[string]any)
-		am, aIsMap := av.(map[string]any)
-		if bIsMap || aIsMap {
-			if bm == nil {
-				bm = map[string]any{}
-			}
-			if am == nil {
-				am = map[string]any{}
-			}
-			collectJSONMapDiff(path, bm, am, lang, out)
-			continue
-		}
-		bStr := formatDiffScalar(bv)
-		aStr := formatDiffScalar(av)
-		if bStr == aStr {
-			continue
-		}
-		*out = append(*out, ProposalDiffItem{
-			Field:  path,
-			Label:  strategyDiffFieldLabel(path, lang),
-			Before: bStr,
-			After:  aStr,
-		})
-	}
-}
-
-func formatDiffScalar(v any) string {
-	switch val := v.(type) {
-	case nil:
-		return ""
-	case string:
-		runes := []rune(val)
-		if len(runes) > 120 {
-			return string(runes[:120]) + "..."
-		}
-		return val
-	case bool:
-		return strconv.FormatBool(val)
-	case float64:
-		if math.Trunc(val) == val {
-			return strconv.FormatInt(int64(val), 10)
-		}
-		return strconv.FormatFloat(val, 'f', -1, 64)
-	case []any:
-		parts := make([]string, 0, len(val))
-		for _, elem := range val {
-			parts = append(parts, formatDiffScalar(elem))
-		}
-		return strings.Join(parts, ", ")
-	default:
-		b, _ := json.Marshal(val)
-		return string(b)
-	}
 }

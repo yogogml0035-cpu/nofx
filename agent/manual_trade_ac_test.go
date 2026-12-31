@@ -488,7 +488,8 @@ func TestUHTA24AC01AccountClarificationAndExplicitSelection(t *testing.T) {
 	require.NoError(t, jsonUnmarshalString(raw, &pending), raw)
 	require.Equal(t, "pending_confirmation", pending.Status, raw)
 	require.Equal(t, ProposalActionTradeExecute, pending.Proposal.ActionKind)
-	assert.Contains(t, pending.Proposal.Title, "ex-account-b")
+	assert.Equal(t, "BTCUSDT", pending.Proposal.TargetName)
+	assert.Equal(t, "ex-account-b", pending.Proposal.ObjectID, "binding targets account B via ObjectID without putting exchange ID into title text")
 	aOpen, _, _, _, _, _ = exA.counts()
 	bOpen, _, _, _, _, _ = exB.counts()
 	assert.Zero(t, aOpen)
@@ -760,7 +761,7 @@ func TestUHTA24AC05SecondCheckTerminatesChangedPositionWithoutClose(t *testing.T
 	assert.Equal(t, store.IntentStageNotSent, res.Stage, "the pre-send check must leave intent not_sent")
 	_, closeLong, closeShort, _, _, _ := adapter.counts()
 	assert.Zero(t, closeLong+closeShort, "a changed position must not receive a new close order")
-	assert.Contains(t, res.Message, "未发送")
+	assert.Contains(t, FormatProposalResultText(*res, "zh"), "未发送")
 
 	intent, err := env.store.ExecutionIntent().GetByAccountAction(spec.AccountKey, res.OperationID)
 	require.NoError(t, err)
@@ -806,7 +807,7 @@ func TestUHTA24CloseIncompleteReturnsStructuredHonestResult(t *testing.T) {
 	res, err := env.agent.ConfirmProposal(uhta24TradeCtx(), "user-a", proposal.ProposalID, ProposalOptionConfirm, "", "zh")
 	require.NoError(t, err, "close_incomplete must be a structured result, not a 500")
 	assert.Equal(t, "close_incomplete", res.Stage)
-	assert.Contains(t, res.Message, "未完全平仓")
+	assert.Contains(t, FormatProposalResultText(*res, "zh"), "未完全平仓")
 	assert.Equal(t, 0.25, res.Result["requested_quantity"])
 	remaining, ok := res.Result["remaining"].(map[string]any)
 	require.True(t, ok, "close_incomplete must carry quantity details: %+v", res.Result)
@@ -1103,7 +1104,7 @@ func TestUHTA24AC11ProtectedOpenTimeoutNeverClosesIndependentSameSidePosition(t 
 	verification, ok := res.Result["verification"].(map[string]any)
 	require.True(t, ok, "result must include independent-position verification: %+v", res.Result)
 	assert.Equal(t, "unproven", verification["position_attribution"])
-	assert.GreaterOrEqual(t, verification["matching_positions"], 1)
+	assert.GreaterOrEqual(t, toFloat(verification["matching_positions"]), float64(1))
 }
 
 // AC-12: no implicit route to the sorted first running trader. Multiple

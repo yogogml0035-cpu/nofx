@@ -23,6 +23,7 @@ interface AgentChatStoreState {
   setHydrated: (hydrated: boolean) => void
   setStreamController: (controller: AbortController | null) => void
   abortActiveStream: () => void
+  clearAllSessionMemory: () => void
   resetForUser: (userId?: string, messages?: AgentMessage[]) => void
 }
 
@@ -61,6 +62,18 @@ export const useAgentChatStore = create<AgentChatStoreState>((set, get) => ({
     if (!controller) return
     set({ streamController: null })
     controller.abort()
+  },
+  clearAllSessionMemory: () => {
+    const controller = get().streamController
+    set({
+      activeUserId: undefined,
+      messages: [],
+      draftText: '',
+      loading: false,
+      hydrated: false,
+      streamController: null,
+    })
+    controller?.abort()
   },
   resetForUser: (userId, messages = []) =>
     set({

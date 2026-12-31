@@ -26,7 +26,7 @@ func TestStepwiseCreateCardsAndSharedStrategySave(t *testing.T) {
 			`{"action":"create","name":"New Trend","config":{"risk_control":{"btc_eth_max_leverage":8}}}`)
 		assert.Equal(t, ProposalActionStrategyCreate, p.ActionKind)
 		assert.Equal(t, "low", p.Risk)
-		assert.NotEmpty(t, p.DataReliability)
+		assert.Equal(t, "New Trend", p.TargetName)
 		assert.NotEmpty(t, p.Diff)
 		_, exists := findStrategyByName(t, env.store, "user-a", "New Trend")
 		require.False(t, exists, "nothing may be created before confirm")
@@ -43,8 +43,8 @@ func TestStepwiseCreateCardsAndSharedStrategySave(t *testing.T) {
 			`{"action":"create","name":"New Trader","ai_model_id":"model-user-a","exchange_id":"ex-user-a","strategy_id":"strat-a1","scan_interval_minutes":5}`)
 		assert.Equal(t, ProposalActionTraderCreate, p.ActionKind)
 		assert.Equal(t, "medium", p.Risk)
-		assert.Contains(t, p.Summary, "默认停止")
-		assert.NotEmpty(t, p.DataReliability)
+		assert.Equal(t, "New Trader", p.TargetName)
+		assert.Contains(t, t08WarningsText(p.Warnings, "zh"), "默认保持停止")
 		require.Empty(t, listTradersNamed(t, env.store, "user-a", "New Trader"), "nothing may be created before confirm")
 
 		res, err := env.agent.ConfirmProposal(context.Background(), "user-a", p.ProposalID, ProposalOptionConfirm, "", "zh")
@@ -104,7 +104,7 @@ func TestStepwiseCreateCardsAndSharedStrategySave(t *testing.T) {
 			`{"action":"duplicate","strategy_id":"strat-a1","name":"Alpha Copy"}`)
 		require.Len(t, cards, 1, "duplicate must go through a card: %s", raw)
 		assert.Equal(t, ProposalActionStrategyCreate, cards[0].ActionKind)
-		assert.Contains(t, cards[0].Title, "Alpha Copy")
+		assert.Contains(t, RenderProposalTitle(cards[0].ActionKind, cards[0].TargetName, false, "zh"), "Alpha Copy")
 		_, exists := findStrategyByName(t, env.store, "user-a", "Alpha Copy")
 		require.False(t, exists, "nothing may be created before confirm")
 
@@ -151,7 +151,7 @@ func TestTradeProposalReturnsStableOperationID(t *testing.T) {
 		ObjectType:        "trade", Risk: "high", ToolName: "execute_trade",
 		ArgsJSON: `{"action":"open_long","symbol":"BTCUSDT","quantity":0.01}`,
 	}, ActionProposal{
-		ActionKind: ProposalActionTradeExecute, Title: "确认开多 BTC",
+		ActionKind: ProposalActionTradeExecute, TargetName: "BTCUSDT",
 		Options: defaultConfirmCancelOptions("zh", "primary"),
 	})
 	require.NoError(t, err)

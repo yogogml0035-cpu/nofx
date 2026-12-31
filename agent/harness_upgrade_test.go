@@ -626,7 +626,8 @@ func TestAgentAnalyzeTradeSetupNotionalTrailingAndMonotonicGuards(t *testing.T) 
 	assert.Equal(t, 1, stub.trailCalls)
 	assert.Equal(t, 0.8, stub.lastTrailReq.CallbackPercent)
 	card := manualTradeCard(&store.Exchange{ID: "ex-1"}, manualTradeSpec{Action: trailTrade.Action, Symbol: trailTrade.Symbol, TrailingOffsetPct: trailTrade.TrailingOffsetPct}, manualRiskProfile{Source: "default"}, "zh")
-	assert.Contains(t, card.Summary, "追踪")
+	assert.True(t, t08HasDiffField(card.Diff, "trailing_offset_pct"), "trailing offset diff must be structured on card: %+v", card.Diff)
+	assert.Contains(t, RenderProposalDiffFieldLabel("trailing_offset_pct", "zh"), "追踪")
 
 	// Cancel trailing stop works cleanly.
 	cancelTrail := &TradeAction{Action: "cancel_trailing_stop", Symbol: "BTCUSDT", PositionSide: "long"}

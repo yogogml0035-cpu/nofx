@@ -21,7 +21,7 @@ func TestProposalPermissionLossIsStaleSupersededAndDoesNotExecute(t *testing.T) 
 		ObjectType:        "trade", Risk: "high", ToolName: "execute_trade",
 		ArgsJSON: `{"action":"open_long","symbol":"BTCUSDT","quantity":0.01}`,
 	}, ActionProposal{
-		ActionKind: ProposalActionTradeExecute, Title: "确认开多 BTC",
+		ActionKind: ProposalActionTradeExecute, TargetName: "BTCUSDT",
 		Options: defaultConfirmCancelOptions("zh", "primary"),
 	})
 	require.NoError(t, err)

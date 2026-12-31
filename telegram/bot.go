@@ -636,7 +636,7 @@ func sendProposalCard(ctx context.Context, bot BotClient, agents *agent.Manager,
 		if err != nil {
 			continue
 		}
-		buttons = append(buttons, tgbotapi.NewInlineKeyboardButtonData(opt.Label, data))
+		buttons = append(buttons, tgbotapi.NewInlineKeyboardButtonData(agent.ProposalOptionLabel(opt, lang, len(card.AffectedTraders)), data))
 	}
 	if len(buttons) > 0 {
 		msg.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(buttons)

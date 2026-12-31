@@ -15,7 +15,6 @@ import (
 	"gorm.io/gorm"
 
 	nofxiagent "nofx/agent"
-	"nofx/kernel"
 	"nofx/store"
 )
 
@@ -74,15 +73,12 @@ type proposalDraftInput struct {
 	ObjectVersion   int64
 	ActionKind      string
 	ToolName        string
-	Title           string
-	Summary         string
+	TargetName      string
 	Diff            []nofxiagent.ProposalDiffItem
 	AffectedTraders []nofxiagent.ProposalAffectedTrader
-	Warnings        []string
+	Warnings        []nofxiagent.ProposalWarning
 	Options         []nofxiagent.ProposalOption
 	Risk            string
-	DataReliability string
-	Lang            string
 	Payload         any
 	ExpiresAt       time.Time
 }
@@ -284,7 +280,7 @@ func BuildTelegramPendingListPrompt(ctx context.Context, st *store.Store, userID
 		if r.Status != store.ProposalStatusPending || r.SessionGeneration != gen || r.ExpiresAt <= nowMS {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("- %s", r.Title))
+		lines = append(lines, fmt.Sprintf("- %s", nofxiagent.RenderProposalTitle(r.ActionKind, r.TargetName, false, lang)))
 		if len(lines) >= 10 {
 			break
 		}
@@ -374,6 +370,26 @@ func permissionDeniedText(reason string) string {
 	return "permission denied: " + reason
 }
 
+func (a *Agent) resolveProposalGeneration(ctx context.Context, taskID, userID string) (int64, error) {
+	var generation int64
+	if b, ok := nofxiagent.ProposalTaskBindingFromContext(ctx); ok && strings.TrimSpace(b.TaskID) != "" {
+		generation = b.SessionGeneration
+	} else if strings.TrimSpace(taskID) != "" {
+		task, terr := a.st.AgentTask().GetTaskForUser(ctx, userID, ChannelTelegram, strings.TrimSpace(taskID))
+		if terr != nil {
+			return 0, fmt.Errorf("bind telegram proposal task %s: %w", taskID, terr)
+		}
+		generation = task.SessionGeneration
+	} else {
+		current, cerr := a.st.AgentTask().CurrentGeneration(ctx, userID, ChannelTelegram)
+		if cerr != nil {
+			return 0, cerr
+		}
+		generation = current
+	}
+	return generation, nil
+}
+
 func (a *Agent) persistProposal(ctx context.Context, taskID string, binding BindingSnapshot, in proposalDraftInput) (nofxiagent.ActionProposal, error) {
 	payloadRaw, err := json.Marshal(in.Payload)
 	if err != nil {
@@ -383,21 +399,9 @@ func (a *Agent) persistProposal(ctx context.Context, taskID string, binding Bind
 	if err != nil {
 		return nofxiagent.ActionProposal{}, err
 	}
-	var generation int64
-	if b, ok := nofxiagent.ProposalTaskBindingFromContext(ctx); ok && strings.TrimSpace(b.TaskID) != "" {
-		generation = b.SessionGeneration
-	} else if strings.TrimSpace(taskID) != "" {
-		task, terr := a.st.AgentTask().GetTaskForUser(ctx, binding.UserID, ChannelTelegram, strings.TrimSpace(taskID))
-		if terr != nil {
-			return nofxiagent.ActionProposal{}, fmt.Errorf("bind telegram proposal task %s: %w", taskID, terr)
-		}
-		generation = task.SessionGeneration
-	} else {
-		current, cerr := a.st.AgentTask().CurrentGeneration(ctx, binding.UserID, ChannelTelegram)
-		if cerr != nil {
-			return nofxiagent.ActionProposal{}, cerr
-		}
-		generation = current
+	generation, err := a.resolveProposalGeneration(ctx, taskID, binding.UserID)
+	if err != nil {
+		return nofxiagent.ActionProposal{}, err
 	}
 	now := a.proposalNow()
 	expiresAt := in.ExpiresAt
@@ -411,10 +415,20 @@ func (a *Agent) persistProposal(ctx context.Context, taskID string, binding Bind
 		in.AffectedTraders = []nofxiagent.ProposalAffectedTrader{}
 	}
 	if in.Warnings == nil {
-		in.Warnings = []string{}
+		in.Warnings = []nofxiagent.ProposalWarning{}
 	}
 	if in.Risk == "" {
 		in.Risk = "medium"
+	}
+	targetName := strings.TrimSpace(in.TargetName)
+	if targetName == "" {
+		if m, ok := in.Payload.(map[string]any); ok {
+			if s, _ := m["name"].(string); strings.TrimSpace(s) != "" {
+				targetName = strings.TrimSpace(s)
+			} else if s, _ := m["symbol"].(string); strings.TrimSpace(s) != "" {
+				targetName = strings.TrimSpace(s)
+			}
+		}
 	}
 	row := &store.ActionProposal{
 		UserID:            binding.UserID,
@@ -427,16 +441,13 @@ func (a *Agent) persistProposal(ctx context.Context, taskID string, binding Bind
 		ActionKind:        in.ActionKind,
 		ToolName:          in.ToolName,
 		ArgsJSON:          string(envRaw),
-		Lang:              normLang(in.Lang),
-		Title:             in.Title,
-		Summary:           in.Summary,
+		TargetName:        targetName,
 		Diff:              mustMarshalString(in.Diff, "[]"),
 		AffectedSet:       mustMarshalString(in.AffectedTraders, "[]"),
 		Warnings:          mustMarshalString(in.Warnings, "[]"),
 		Options:           mustMarshalString(in.Options, "[]"),
 		ParameterDigest:   store.ProposalParameterDigest(string(payloadRaw)),
 		Risk:              in.Risk,
-		DataReliability:   in.DataReliability,
 		ExpiresAt:         expiresAt.UnixMilli(),
 		CreatedAt:         now.UnixMilli(),
 		UpdatedAt:         now.UnixMilli(),
@@ -444,36 +455,45 @@ func (a *Agent) persistProposal(ctx context.Context, taskID string, binding Bind
 	if err := a.st.ActionProposal().Create(ctx, row); err != nil {
 		return nofxiagent.ActionProposal{}, err
 	}
-	return wireCardFromRow(row), nil
+	return nofxiagent.ProjectProposalWire(a.st, row, binding.UserID)
 }
 
-func wireCardFromRow(row *store.ActionProposal) nofxiagent.ActionProposal {
-	card := nofxiagent.ActionProposal{
-		ProposalID:        row.ID,
-		ActionKind:        row.ActionKind,
-		Title:             row.Title,
-		Summary:           row.Summary,
-		ExpiresAt:         time.UnixMilli(row.ExpiresAt).UTC(),
-		Status:            nofxiagent.ProposalStatus(row.Status),
-		Channel:           row.Channel,
-		SessionGeneration: row.SessionGeneration,
-		TaskID:            row.TaskID,
-		ObjectType:        row.ObjectType,
-		ObjectID:          row.ObjectID,
-		ObjectVersion:     row.ObjectVersion,
-		Risk:              row.Risk,
-		DataReliability:   row.DataReliability,
-		ParameterDigest:   row.ParameterDigest,
-		Diff:              []nofxiagent.ProposalDiffItem{},
-		AffectedTraders:   []nofxiagent.ProposalAffectedTrader{},
-		Warnings:          []string{},
-		Options:           []nofxiagent.ProposalOption{},
+func tgModelLabel(st *store.Store, userID, modelID string) string {
+	if st == nil || strings.TrimSpace(modelID) == "" {
+		return ""
 	}
-	_ = json.Unmarshal([]byte(row.Diff), &card.Diff)
-	_ = json.Unmarshal([]byte(row.AffectedSet), &card.AffectedTraders)
-	_ = json.Unmarshal([]byte(row.Warnings), &card.Warnings)
-	_ = json.Unmarshal([]byte(row.Options), &card.Options)
-	return card
+	if m, err := st.AIModel().GetOwned(userID, strings.TrimSpace(modelID)); err == nil && m != nil {
+		name := strings.TrimSpace(m.Name)
+		custom := strings.TrimSpace(m.CustomModelName)
+		if name != "" && custom != "" && !strings.EqualFold(name, custom) {
+			return name + " · " + custom
+		}
+		if name != "" {
+			return name
+		}
+		return custom
+	}
+	return ""
+}
+
+func tgExchangeLabel(st *store.Store, userID, exchangeID string) string {
+	if st == nil || strings.TrimSpace(exchangeID) == "" {
+		return ""
+	}
+	if ex, err := st.Exchange().GetByID(userID, strings.TrimSpace(exchangeID)); err == nil && ex != nil {
+		return nofxiagent.ManualAccountBusinessLabel(ex)
+	}
+	return ""
+}
+
+func tgStrategyLabel(st *store.Store, userID, strategyID string) string {
+	if st == nil || strings.TrimSpace(strategyID) == "" {
+		return ""
+	}
+	if s, err := st.Strategy().Get(userID, strings.TrimSpace(strategyID)); err == nil && s != nil {
+		return strings.TrimSpace(s.Name)
+	}
+	return ""
 }
 
 func (a *Agent) draftStrategyAction(ctx context.Context, taskID, lang, argsJSON string) (string, *nofxiagent.ActionProposal) {
@@ -543,7 +563,7 @@ func (a *Agent) draftStrategyCreate(ctx context.Context, taskID string, binding 
 		}
 	}
 	merged := baseCfg
-	warnings := []string{}
+	clampItems := []nofxiagent.ProposalWarning{}
 	if len(args.Config) > 0 {
 		m, err := store.MergeStrategyConfig(baseCfg, args.Config)
 		if err != nil {
@@ -551,33 +571,27 @@ func (a *Agent) draftStrategyCreate(ctx context.Context, taskID string, binding 
 		}
 		before := m
 		m.ClampLimits()
-		warnings = store.StrategyClampWarnings(before, m, normLang(lang))
-		if len(warnings) > 0 && !args.AllowClamped {
-			return marshalJSONError("strategy parameters exceed risk limits: " + strings.Join(warnings, "; ")), nil
+		rawWarnings := store.StrategyClampWarnings(before, m, normLang(lang))
+		if len(rawWarnings) > 0 && !args.AllowClamped {
+			return marshalJSONError("strategy parameters exceed risk limits: " + strings.Join(rawWarnings, "; ")), nil
 		}
 		merged = m
+		clampItems = nofxiagent.BuildStrategyClampWarnings(before, m)
 	}
 	rawCfg, err := json.Marshal(merged)
 	if err != nil {
 		return marshalJSONError("failed to encode strategy config"), nil
 	}
 	stratID := fmt.Sprintf("strategy_%d", a.proposalNow().UnixNano())
-	title := labelOr(fmt.Sprintf("确认创建策略「%s」", name), fmt.Sprintf("Confirm creating strategy %q", name), lang)
-	summary := labelOr(
-		fmt.Sprintf("将创建策略模板「%s」。模板本身不会交易，绑定交易员后仍需单独确认启动。", name),
-		fmt.Sprintf("Create strategy template %q. A template does not trade; starting any trader requires separate confirmation.", name),
-		lang,
-	)
-	reliability := labelOr("配置来自本次对话；未使用实时行情或账户数据。", "Draft derived from this conversation; no live market or account data was used.", lang)
 	diff := []nofxiagent.ProposalDiffItem{
-		{Field: "name", Label: labelOr("策略名称", "Strategy Name", lang), Before: labelOr("（无）", "(none)", lang), After: name},
-		{Field: "strategy_type", Label: labelOr("策略类型", "Strategy Type", lang), Before: labelOr("（无）", "(none)", lang), After: merged.StrategyType},
+		{Field: "name", Before: "", After: name},
+		{Field: "strategy_type", Before: "", After: merged.StrategyType},
 	}
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "strategy", ObjectID: stratID, ObjectVersion: 0,
 		ActionKind: nofxiagent.ProposalActionStrategyCreate, ToolName: "draft_strategy_action",
-		Title: title, Summary: summary, Diff: diff, Warnings: warnings,
-		Options: defaultOptions(lang, "primary"), Risk: "low", DataReliability: reliability, Lang: lang,
+		TargetName: name, Diff: diff, Warnings: clampItems,
+		Options: defaultOptions(lang, "primary"), Risk: "low",
 		Payload: strategyWritePayload{StrategyID: stratID, Name: name, Description: desc, ConfigJSON: string(rawCfg)},
 	})
 	if err != nil {
@@ -609,13 +623,13 @@ func (a *Agent) draftStrategyUpdate(ctx context.Context, taskID string, binding 
 		desc = trimmed
 	}
 	cfgJSON := existing.Config
-	warnings := []string{}
+	warnings := []nofxiagent.ProposalWarning{}
 	diff := []nofxiagent.ProposalDiffItem{}
 	if name != existing.Name {
-		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "name", Label: labelOr("策略名称", "Strategy Name", lang), Before: existing.Name, After: name})
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "name", Before: existing.Name, After: name})
 	}
 	if desc != existing.Description {
-		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "description", Label: labelOr("描述", "Description", lang), Before: existing.Description, After: desc})
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "description", Before: existing.Description, After: desc})
 	}
 	if len(args.Config) > 0 {
 		var curCfg store.StrategyConfig
@@ -630,17 +644,18 @@ func (a *Agent) draftStrategyUpdate(ctx context.Context, taskID string, binding 
 		}
 		before := merged
 		merged.ClampLimits()
-		warnings = store.StrategyClampWarnings(before, merged, normLang(lang))
-		if len(warnings) > 0 && !args.AllowClamped {
-			return marshalJSONError("strategy parameters exceed risk limits: " + strings.Join(warnings, "; ")), nil
+		rawWarnings := store.StrategyClampWarnings(before, merged, normLang(lang))
+		if len(rawWarnings) > 0 && !args.AllowClamped {
+			return marshalJSONError("strategy parameters exceed risk limits: " + strings.Join(rawWarnings, "; ")), nil
 		}
+		warnings = append(warnings, nofxiagent.BuildStrategyClampWarnings(before, merged)...)
 		raw, err := json.Marshal(merged)
 		if err != nil {
 			return marshalJSONError("failed to encode merged strategy config"), nil
 		}
 		cfgJSON = string(raw)
 		if cfgJSON != existing.Config {
-			diff = append(diff, nofxiagent.ProposalDiffItem{Field: "config", Label: labelOr("策略配置", "Config", lang), Before: fmt.Sprintf("v%d", existing.Version), After: labelOr("已修改配置项", "updated fields", lang)})
+			diff = append(diff, nofxiagent.ProposalDiffItem{Field: "config", Before: fmt.Sprintf("v%d", existing.Version), After: "modified"})
 		}
 	}
 
@@ -650,28 +665,21 @@ func (a *Agent) draftStrategyUpdate(ctx context.Context, taskID string, binding 
 	}
 	options := defaultOptions(lang, "primary")
 	if len(affected) >= 2 {
-		warnings = append(warnings, labelOr(
-			fmt.Sprintf("该策略被 %d 个交易员共用，请选择全部修改或复制独立策略。", len(affected)),
-			fmt.Sprintf("This strategy is shared by %d traders. Choose apply_shared or fork_for_trader.", len(affected)),
-			lang,
-		))
+		warnings = append(warnings, nofxiagent.ProposalWarning{Code: "strategy_shared_scope", Params: map[string]any{"count": len(affected)}})
 		options = []nofxiagent.ProposalOption{
-			{Key: nofxiagent.ProposalOptionApplyShared, Label: labelOr("全部修改", "Apply to all", lang), Style: "danger"},
-			{Key: nofxiagent.ProposalOptionForkForTrader, Label: labelOr("复制独立策略", "Fork for one trader", lang), Style: "primary", TargetTraderID: affected[0].TraderID},
-			{Key: nofxiagent.ProposalOptionCancel, Label: labelOr("取消", "Cancel", lang), Style: "secondary"},
+			{Key: nofxiagent.ProposalOptionApplyShared, Style: "danger"},
+			{Key: nofxiagent.ProposalOptionForkForTrader, Style: "primary", TargetTraderID: affected[0].TraderID, TargetTraderName: affected[0].TraderName},
+			{Key: nofxiagent.ProposalOptionCancel, Style: "secondary"},
 		}
+	} else if len(affected) == 1 && affected[0].IsRunning {
+		warnings = append(warnings, nofxiagent.ProposalWarning{Code: "strategy_running_version_hold", Params: map[string]any{"trader_name": affected[0].TraderName}})
 	}
-	title := labelOr(fmt.Sprintf("确认修改策略「%s」", existing.Name), fmt.Sprintf("Confirm updating strategy %q", existing.Name), lang)
-	summary := labelOr(fmt.Sprintf("将修改策略「%s」（v%d），影响 %d 个绑定交易员。", existing.Name, existing.Version, len(affected)),
-		fmt.Sprintf("Update strategy %q (v%d), affecting %d bound trader(s).", existing.Name, existing.Version, len(affected)), lang)
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "strategy", ObjectID: existing.ID, ObjectVersion: existing.Version,
 		ActionKind: nofxiagent.ProposalActionStrategyUpdate, ToolName: "draft_strategy_action",
-		Title: title, Summary: summary, Diff: diff, AffectedTraders: affected, Warnings: warnings,
+		TargetName: existing.Name, Diff: diff, AffectedTraders: affected, Warnings: warnings,
 		Options: options, Risk: "medium",
-		DataReliability: labelOr("本地已保存配置；未使用实时行情。", "Local saved config; no live market data was used.", lang),
-		Lang:            lang,
-		Payload:         strategyWritePayload{StrategyID: existing.ID, Name: name, Description: desc, ConfigJSON: cfgJSON},
+		Payload: strategyWritePayload{StrategyID: existing.ID, Name: name, Description: desc, ConfigJSON: cfgJSON},
 	})
 	if err != nil {
 		return marshalJSONError("failed to persist strategy update proposal: " + err.Error()), nil
@@ -698,15 +706,12 @@ func (a *Agent) draftStrategyDelete(ctx context.Context, taskID string, binding 
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "strategy", ObjectID: existing.ID, ObjectVersion: existing.Version,
 		ActionKind: nofxiagent.ProposalActionStrategyDelete, ToolName: "draft_strategy_action",
-		Title:           labelOr(fmt.Sprintf("确认删除策略「%s」", existing.Name), fmt.Sprintf("Confirm deleting strategy %q", existing.Name), lang),
-		Summary:         labelOr(fmt.Sprintf("将永久删除策略模板「%s」。", existing.Name), fmt.Sprintf("Permanently delete strategy %q.", existing.Name), lang),
-		Diff:            []nofxiagent.ProposalDiffItem{{Field: "strategy", Label: labelOr("策略模板", "Strategy", lang), Before: existing.Name, After: labelOr("（已删除）", "(deleted)", lang)}},
+		TargetName:      existing.Name,
+		Diff:            []nofxiagent.ProposalDiffItem{{Field: "strategy", Before: existing.Name, After: "deleted"}},
 		AffectedTraders: affected,
-		Warnings:        []string{labelOr("策略删除后不可恢复。", "Deleting a strategy cannot be undone.", lang)},
+		Warnings:        []nofxiagent.ProposalWarning{{Code: "irreversible_delete", Params: map[string]any{"kind": "strategy"}}},
 		Options:         defaultOptions(lang, "danger"), Risk: "high",
-		DataReliability: labelOr("本地已保存配置；已核对无绑定交易员。", "Local saved config; verified zero bound traders.", lang),
-		Lang:            lang,
-		Payload:         strategyWritePayload{StrategyID: existing.ID, Name: existing.Name},
+		Payload: strategyWritePayload{StrategyID: existing.ID, Name: existing.Name},
 	})
 	if err != nil {
 		return marshalJSONError("failed to persist strategy delete proposal: " + err.Error()), nil
@@ -798,28 +803,27 @@ func (a *Agent) draftTraderCreate(ctx context.Context, taskID string, binding Bi
 		ExchangeID: strings.TrimSpace(args.ExchangeID), StrategyID: strings.TrimSpace(args.StrategyID),
 		ScanIntervalMinutes: scan, IsCrossMargin: cross,
 	}
-	reliability := labelOr("绑定配置已核验；创建后默认停止，不会自动连接交易所下单。", "Bindings verified; trader defaults to stopped and places no orders.", lang)
 	if ex, err := a.st.Exchange().GetByID(binding.UserID, payload.ExchangeID); err == nil && ex != nil && a.equityFn != nil {
 		if eq, _, _, eqErr := a.equityFn(ctx, binding.UserID, ex, ""); eqErr == nil && eq > 0 {
 			payload.InitialBalance = eq
-			reliability = labelOr("初始余额来自实时账户查询；交易员默认保持停止。", "Initial balance from live account query; trader remains stopped by default.", lang)
 		}
 	}
 	diff := []nofxiagent.ProposalDiffItem{
-		{Field: "name", Label: labelOr("名称", "Name", lang), Before: labelOr("（无）", "(none)", lang), After: name},
-		{Field: "ai_model_id", Label: labelOr("绑定模型", "AI Model", lang), Before: labelOr("（无）", "(none)", lang), After: payload.AIModelID},
-		{Field: "exchange_id", Label: labelOr("绑定交易所", "Exchange", lang), Before: labelOr("（无）", "(none)", lang), After: payload.ExchangeID},
-		{Field: "strategy_id", Label: labelOr("绑定策略", "Strategy", lang), Before: labelOr("（无）", "(none)", lang), After: payload.StrategyID},
-		{Field: "desired_state", Label: labelOr("初始状态", "Initial State", lang), Before: labelOr("（无）", "(none)", lang), After: labelOr("停止（需另行确认启动）", "stopped (start requires separate confirmation)", lang)},
+		{Field: "name", Before: "", After: name},
+		{Field: "ai_model_id", Before: "", After: tgModelLabel(a.st, binding.UserID, payload.AIModelID)},
+		{Field: "exchange_id", Before: "", After: tgExchangeLabel(a.st, binding.UserID, payload.ExchangeID)},
+		{Field: "strategy_id", Before: "", After: tgStrategyLabel(a.st, binding.UserID, payload.StrategyID)},
+		{Field: "desired_state", Before: "", After: "stopped"},
+	}
+	if payload.InitialBalance > 0 {
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "initial_balance", Before: "", After: fmt.Sprintf("%.2f", payload.InitialBalance), Unit: "USDT"})
 	}
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "trader", ObjectID: tid, ObjectVersion: 0,
 		ActionKind: nofxiagent.ProposalActionTraderCreate, ToolName: "draft_trader_action",
-		Title:    labelOr(fmt.Sprintf("确认创建交易员「%s」（默认停止）", name), fmt.Sprintf("Confirm creating trader %q (stopped by default)", name), lang),
-		Summary:  labelOr(fmt.Sprintf("将创建交易员「%s」，创建后默认保持停止；如需启动须另行确认与复核。", name), fmt.Sprintf("Create trader %q in stopped state. Starting it requires a separate confirmation and re-verification.", name), lang),
-		Diff:     diff,
-		Warnings: []string{labelOr("创建不会自动启动交易员。", "Creation never starts the trader automatically.", lang)},
-		Options:  defaultOptions(lang, "primary"), Risk: "medium", DataReliability: reliability, Lang: lang,
+		TargetName: name, Diff: diff,
+		Warnings: []nofxiagent.ProposalWarning{{Code: "create_does_not_start", Params: map[string]any{}}},
+		Options:  defaultOptions(lang, "primary"), Risk: "medium",
 		Payload: payload,
 	})
 	if err != nil {
@@ -876,31 +880,36 @@ func (a *Agent) draftTraderUpdate(ctx context.Context, taskID string, binding Bi
 	}
 	diff := []nofxiagent.ProposalDiffItem{}
 	if modelID != existing.AIModelID {
-		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "ai_model_id", Label: labelOr("绑定模型", "AI Model", lang), Before: existing.AIModelID, After: modelID})
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "ai_model_id", Before: tgModelLabel(a.st, binding.UserID, existing.AIModelID), After: tgModelLabel(a.st, binding.UserID, modelID)})
 	}
 	if exID != existing.ExchangeID {
-		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "exchange_id", Label: labelOr("绑定交易所", "Exchange", lang), Before: existing.ExchangeID, After: exID})
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "exchange_id", Before: tgExchangeLabel(a.st, binding.UserID, existing.ExchangeID), After: tgExchangeLabel(a.st, binding.UserID, exID)})
 	}
 	if stratID != existing.StrategyID {
-		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "strategy_id", Label: labelOr("绑定策略", "Strategy", lang), Before: existing.StrategyID, After: stratID})
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "strategy_id", Before: tgStrategyLabel(a.st, binding.UserID, existing.StrategyID), After: tgStrategyLabel(a.st, binding.UserID, stratID)})
 	}
 	if scan != existing.ScanIntervalMinutes {
-		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "scan_interval_minutes", Label: labelOr("扫描间隔", "Scan Interval", lang), Before: fmt.Sprintf("%d", existing.ScanIntervalMinutes), After: fmt.Sprintf("%d", scan)})
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "scan_interval_minutes", Before: fmt.Sprintf("%d", existing.ScanIntervalMinutes), After: fmt.Sprintf("%d", scan), Unit: "min"})
 	}
 	if cross != existing.IsCrossMargin {
-		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "is_cross_margin", Label: labelOr("保证金模式", "Margin Mode", lang), Before: fmt.Sprintf("%v", existing.IsCrossMargin), After: fmt.Sprintf("%v", cross)})
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "is_cross_margin", Before: fmt.Sprintf("%v", existing.IsCrossMargin), After: fmt.Sprintf("%v", cross)})
+	}
+	warnings := []nofxiagent.ProposalWarning{}
+	if exID != existing.ExchangeID {
+		warnings = append(warnings, nofxiagent.ProposalWarning{Code: "initial_balance_reset", Params: map[string]any{}})
+	}
+	if existing.ActiveDesire() {
+		warnings = append(warnings, nofxiagent.ProposalWarning{Code: "trader_running_reload", Params: map[string]any{"trader_name": existing.Name}})
 	}
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderVersion(existing),
 		ActionKind: nofxiagent.ProposalActionTraderUpdate, ToolName: "draft_trader_action",
-		Title:           labelOr(fmt.Sprintf("确认修改交易员「%s」", existing.Name), fmt.Sprintf("Confirm updating trader %q", existing.Name), lang),
-		Summary:         labelOr(fmt.Sprintf("将更新交易员「%s」的 %d 项绑定或参数。", existing.Name, len(diff)), fmt.Sprintf("Update %d field(s) on trader %q.", len(diff), existing.Name), lang),
+		TargetName:      existing.Name,
 		Diff:            diff,
 		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: existing.ActiveDesire(), DesiredState: existing.DesiredState, RuntimeStatus: existing.RuntimeStatus}},
+		Warnings:        warnings,
 		Options:         defaultOptions(lang, "primary"), Risk: "medium",
-		DataReliability: labelOr("本地已保存配置；修改不自动启动交易员。", "Local saved config; update never auto-starts the trader.", lang),
-		Lang:            lang,
-		Payload:         traderUpdatePayload{TraderID: existing.ID, AIModelID: modelID, ExchangeID: exID, StrategyID: stratID, ScanIntervalMinutes: scan, IsCrossMargin: cross},
+		Payload: traderUpdatePayload{TraderID: existing.ID, AIModelID: modelID, ExchangeID: exID, StrategyID: stratID, ScanIntervalMinutes: scan, IsCrossMargin: cross},
 	})
 	if err != nil {
 		return marshalJSONError("failed to persist trader update proposal: " + err.Error()), nil
@@ -926,18 +935,27 @@ func (a *Agent) draftTraderStart(ctx context.Context, taskID string, binding Bin
 	if full.Strategy != nil {
 		stratVer = full.Strategy.Version
 	}
+	gen, genErr := a.resolveProposalGeneration(ctx, taskID, binding.UserID)
+	if genErr != nil {
+		return marshalJSONError(genErr.Error()), nil
+	}
+	warnings := []nofxiagent.ProposalWarning{}
+	holderID := nofxiagent.BuildPersistedLiveOccupantHolder(a.st, full.Exchange.AccountKey)
+	warnings = append(warnings, nofxiagent.BuildStartOccupancyWarnings(a.st, holderID, binding.UserID)...)
+	warnings = append(warnings, nofxiagent.BuildStartCardMutexWarnings(ctx, a.st, binding.UserID, ChannelTelegram, gen, full.Trader, full.Exchange)...)
+	diff := []nofxiagent.ProposalDiffItem{{Field: "is_running", Before: "stopped", After: "running"}}
+	if stratVer > 0 {
+		diff = append(diff, nofxiagent.ProposalDiffItem{Field: "strategy_version", Before: "", After: fmt.Sprintf("%d", stratVer)})
+	}
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "trader", ObjectID: full.Trader.ID, ObjectVersion: traderVersion(full.Trader),
 		ActionKind: nofxiagent.ProposalActionTraderStart, ToolName: "draft_trader_action",
-		Title:           labelOr(fmt.Sprintf("确认启动交易员「%s」", full.Trader.Name), fmt.Sprintf("Confirm starting trader %q", full.Trader.Name), lang),
-		Summary:         labelOr(fmt.Sprintf("将单独复核并启动交易员「%s」（采用策略版本 v%d）。", full.Trader.Name, stratVer), fmt.Sprintf("Re-verify and start trader %q (strategy v%d).", full.Trader.Name, stratVer), lang),
-		Diff:            []nofxiagent.ProposalDiffItem{{Field: "desired_state", Label: labelOr("运行状态", "Status", lang), Before: labelOr("已停止", "stopped", lang), After: labelOr("运行中", "running", lang)}},
+		TargetName:      full.Trader.Name,
+		Diff:            diff,
 		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: full.Trader.ID, TraderName: full.Trader.Name, IsRunning: false, DesiredState: full.Trader.DesiredState, RuntimeStatus: full.Trader.RuntimeStatus}},
-		Warnings:        []string{labelOr("确认启动时将再次复核绑定、模型可用性与权限。", "Bindings, model status and permissions will be re-verified on confirmation.", lang)},
+		Warnings:        warnings,
 		Options:         defaultOptions(lang, "primary"), Risk: "high",
-		DataReliability: labelOr(fmt.Sprintf("策略版本 v%d 与模型状态已读取；最终启动前由后端再次核验账户锁与风险门禁。", stratVer), fmt.Sprintf("Strategy v%d and model status read; backend re-checks account authority and gates on start.", stratVer), lang),
-		Lang:            lang,
-		Payload:         map[string]any{"trader_id": full.Trader.ID, "strategy_version": stratVer},
+		Payload: map[string]any{"trader_id": full.Trader.ID, "strategy_version": stratVer},
 	})
 	if err != nil {
 		return marshalJSONError("failed to persist trader start proposal: " + err.Error()), nil
@@ -952,39 +970,19 @@ func (a *Agent) draftTraderStop(ctx context.Context, taskID string, binding Bind
 		return marshalJSONError("trader not found"), nil
 	}
 	preview := BuildStopPreview(ctx, a.st, a.execClient, binding.UserID, tid, lang)
-	warnings := FormatStopWarnings(preview, lang)
+	warnings := StopProposalWarningItems(preview)
 	opID := preview.OperationID
 	if opID == "" {
 		opID = fmt.Sprintf("tg_stop_%d", a.proposalNow().UnixNano())
 	}
-	summary := labelOr(
-		fmt.Sprintf("将停止交易员「%s」。确认前请核对撤单范围与保护说明。", existing.Name),
-		fmt.Sprintf("Stop trader %q. Review cancel scope and protection notices before confirming.", existing.Name),
-		lang,
-	)
-	reliability := labelOr("停止说明与停止契约同源；取消零撤单。", "Stop preview shares the canonical stop contract; cancelling sends zero cancels.", lang)
-	if preview.IsGrid {
-		count := 0
-		if preview.GridScope != nil {
-			count = len(preview.GridScope.CancelItems)
-		}
-		summary = labelOr(
-			fmt.Sprintf("将停止网格交易员「%s」：只撤本人 %d 笔未成交增险单，保留持仓与保护。", existing.Name, count),
-			fmt.Sprintf("Stop grid trader %q: cancel only %d own unfilled risk-increasing order(s); keep positions and protection.", existing.Name, count),
-			lang,
-		)
-		reliability = labelOr("网格撤单范围源自 GridStopScope/stop-context；取消零撤单。", "Grid cancel scope comes from GridStopScope/stop-context; cancelling sends zero cancels.", lang)
-	}
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderVersion(existing),
 		ActionKind: nofxiagent.ProposalActionTraderStop, ToolName: "draft_trader_action",
-		Title:           labelOr(fmt.Sprintf("确认停止交易员「%s」", existing.Name), fmt.Sprintf("Confirm stopping trader %q", existing.Name), lang),
-		Summary:         summary,
-		Diff:            []nofxiagent.ProposalDiffItem{{Field: "desired_state", Label: labelOr("运行状态", "Status", lang), Before: labelOr("运行中", "running", lang), After: labelOr("已停止", "stopped", lang)}},
+		TargetName:      existing.Name,
+		Diff:            []nofxiagent.ProposalDiffItem{{Field: "is_running", Before: "running", After: "stopped"}},
 		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: existing.ActiveDesire(), DesiredState: existing.DesiredState, RuntimeStatus: existing.RuntimeStatus}},
 		Warnings:        warnings,
 		Options:         defaultOptions(lang, "danger"), Risk: "high",
-		DataReliability: reliability, Lang: lang,
 		Payload: traderStopPayload{TraderID: existing.ID, RunID: preview.RunID, OperationID: opID, IsGrid: preview.IsGrid},
 	})
 	if err != nil {
@@ -1016,15 +1014,12 @@ func (a *Agent) draftTraderDelete(ctx context.Context, taskID string, binding Bi
 	card, err := a.persistProposal(ctx, taskID, binding, proposalDraftInput{
 		ObjectType: "trader", ObjectID: existing.ID, ObjectVersion: traderVersion(existing),
 		ActionKind: nofxiagent.ProposalActionTraderDelete, ToolName: "draft_trader_action",
-		Title:           labelOr(fmt.Sprintf("确认删除交易员「%s」", existing.Name), fmt.Sprintf("Confirm deleting trader %q", existing.Name), lang),
-		Summary:         labelOr(fmt.Sprintf("将永久删除交易员「%s」。", existing.Name), fmt.Sprintf("Permanently delete trader %q.", existing.Name), lang),
-		Diff:            []nofxiagent.ProposalDiffItem{{Field: "trader", Label: labelOr("交易员", "Trader", lang), Before: existing.Name, After: labelOr("（已删除）", "(deleted)", lang)}},
+		TargetName:      existing.Name,
+		Diff:            []nofxiagent.ProposalDiffItem{{Field: "trader", Before: existing.Name, After: "deleted"}},
 		AffectedTraders: []nofxiagent.ProposalAffectedTrader{{TraderID: existing.ID, TraderName: existing.Name, IsRunning: false, DesiredState: existing.DesiredState, RuntimeStatus: existing.RuntimeStatus}},
-		Warnings:        []string{labelOr("删除操作不可撤销。", "Deleting a trader cannot be undone.", lang)},
+		Warnings:        []nofxiagent.ProposalWarning{{Code: "irreversible_delete", Params: map[string]any{"kind": "trader"}}},
 		Options:         defaultOptions(lang, "danger"), Risk: "high",
-		DataReliability: labelOr("本地已保存配置；已核对无运行态与未决责任。", "Local saved config; verified stopped with no blocking responsibilities.", lang),
-		Lang:            lang,
-		Payload:         map[string]any{"trader_id": existing.ID},
+		Payload: map[string]any{"trader_id": existing.ID},
 	})
 	if err != nil {
 		return marshalJSONError("failed to persist trader delete proposal: " + err.Error()), nil
@@ -1060,18 +1055,15 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 	}
 	option = effOption
 	effLang := normLang(lang)
-	if strings.TrimSpace(lang) == "" {
-		effLang = normLang(row.Lang)
-	}
 	if row.Status == store.ProposalStatusExecuting && row.ActionKind == nofxiagent.ProposalActionTradeExecute {
 		row, _ = nofxiagent.ReconcileTradeProposalRowForRead(ctx, a.st, a.proposalNow(), row)
 	}
 
 	switch row.Status {
 	case store.ProposalStatusConfirmed:
-		return a.alreadyExternalOutcome(ctx, row, option, effLang), nil
+		return a.alreadyExternalOutcome(ctx, row, callerUserID, option, effLang), nil
 	case store.ProposalStatusFailed:
-		return a.alreadyExternalOutcome(ctx, row, option, effLang), nil
+		return a.alreadyExternalOutcome(ctx, row, callerUserID, option, effLang), nil
 	case store.ProposalStatusExpired:
 		return nil, store.ErrProposalExpired
 	case store.ProposalStatusPending:
@@ -1121,27 +1113,17 @@ func (a *Agent) ConfirmProposal(ctx context.Context, callerUserID string, caller
 		return nil, err
 	}
 	if committed.Status == store.ProposalStatusFailed {
-		return a.alreadyExternalOutcome(ctx, committed, resolvedOption, effLang), nil
+		return a.alreadyExternalOutcome(ctx, committed, callerUserID, resolvedOption, effLang), nil
 	}
-	storedRes, _ := committed.DecodeResult()
-	msg := formatConfirmSuccess(row.ActionKind, effLang, already)
-	res := &nofxiagent.ProposalExecutionResult{
-		ProposalID:       committed.ID,
-		Status:           nofxiagent.ProposalStatus(committed.Status),
-		ActionKind:       committed.ActionKind,
-		Option:           resolvedOption,
-		Message:          msg,
-		Result:           storedRes.Payload,
-		RefreshScopes:    storedRes.RefreshScopes,
-		OperationID:      storedRes.OperationID,
-		Stage:            storedRes.Stage,
-		ProcessedAt:      storedRes.ProcessedAt,
-		AlreadyProcessed: already,
+	res, projErr := nofxiagent.ProjectChannelExecutionResult(a.st, committed, callerUserID, resolvedOption, effLang, already, a.proposalNow())
+	if projErr != nil {
+		return nil, projErr
 	}
-	return &ConfirmOutcome{
-		Result:      res,
-		DisplayText: msg,
-	}, nil
+	msg := formatConfirmSuccess(row.ActionKind, effLang, false)
+	if already {
+		msg = labelOr("该操作已处理，返回原结果。", "Already processed; returning the original result.", effLang)
+	}
+	return &ConfirmOutcome{Result: res, DisplayText: msg}, nil
 }
 
 func isExternalProposalAction(kind string) bool {
@@ -1153,57 +1135,35 @@ func isExternalProposalAction(kind string) bool {
 	}
 }
 
-func (a *Agent) alreadyExternalOutcome(ctx context.Context, row *store.ActionProposal, option, effLang string) *ConfirmOutcome {
-	prev, _ := row.DecodeResult()
-	if row.Status == store.ProposalStatusFailed {
-		msg := cleanTelegramFailureText(row, effLang)
-		payload := make(map[string]any, len(prev.Payload)+1)
-		for k, v := range prev.Payload {
-			if k != "error" && k != "error_user_safe" {
-				payload[k] = v
-			}
+func (a *Agent) alreadyExternalOutcome(_ context.Context, row *store.ActionProposal, viewerUserID, option, effLang string) *ConfirmOutcome {
+	res, err := nofxiagent.ProjectChannelExecutionResult(a.st, row, viewerUserID, option, effLang, true, a.proposalNow())
+	if err != nil {
+		res = &nofxiagent.ProposalExecutionResult{
+			ProposalID: row.ID, Status: nofxiagent.ProposalStatus(row.Status), ActionKind: row.ActionKind,
+			Option: option, Code: "PROPOSAL_EXECUTION_FAILED", Params: map[string]any{}, AlreadyProcessed: true,
 		}
-		payload["error"] = msg
-		res := &nofxiagent.ProposalExecutionResult{
-			ProposalID: row.ID, Status: nofxiagent.ProposalStatusFailed, ActionKind: row.ActionKind,
-			Option: option, Message: msg,
-			Result: payload, RefreshScopes: prev.RefreshScopes, OperationID: prev.OperationID,
-			Stage: prev.Stage, ProcessedAt: prev.ProcessedAt, AlreadyProcessed: true,
+	}
+	var msg string
+	if res.Status == nofxiagent.ProposalStatusFailed {
+		if card, cErr := nofxiagent.ProjectProposalWire(a.st, row, viewerUserID); cErr == nil {
+			msg = nofxiagent.RenderCardReasonText(card, effLang)
 		}
-		return &ConfirmOutcome{Result: res, DisplayText: msg}
-	}
-	stage := a.reconciledTelegramTradeStage(row, prev)
-	if stage != "" {
-		prev.Stage = stage
-	}
-	msg := labelOr("该操作已处理，返回原结果。", "Already processed; returning original result.", effLang)
-	if row.ActionKind == nofxiagent.ProposalActionTradeExecute && stage == "pending_verification" {
-		msg = labelOr("该操作已处理：交易结果待核，未盲目重发，不代表已成交。", "Already processed: trade outcome is pending verification and was not resent.", effLang)
-	}
-	res := &nofxiagent.ProposalExecutionResult{
-		ProposalID: row.ID, Status: nofxiagent.ProposalStatusConfirmed, ActionKind: row.ActionKind,
-		Option: option, Message: msg,
-		Result: prev.Payload, RefreshScopes: prev.RefreshScopes, OperationID: prev.OperationID,
-		Stage: prev.Stage, ProcessedAt: prev.ProcessedAt, AlreadyProcessed: true,
+		if msg == "" {
+			msg = nofxiagent.RenderProposalCodeText("PROPOSAL_EXECUTION_FAILED", nil, effLang)
+		}
+		if res.Result == nil {
+			res.Result = map[string]any{}
+		}
+		res.Result["error"] = msg
+		if res.Code == "" {
+			res.Code = "PROPOSAL_EXECUTION_FAILED"
+		}
+	} else if row.ActionKind == nofxiagent.ProposalActionTradeExecute {
+		msg = nofxiagent.FormatProposalResultText(*res, effLang)
+	} else {
+		msg = labelOr("该操作已处理，返回原结果。", "Already processed; returning the original result.", effLang)
 	}
 	return &ConfirmOutcome{Result: res, DisplayText: msg}
-}
-
-func cleanTelegramFailureText(row *store.ActionProposal, lang string) string {
-	if row != nil {
-		if res, err := row.DecodeResult(); err == nil && res.Payload != nil {
-			if s, ok := res.Payload["error"].(string); ok && strings.TrimSpace(s) != "" {
-				if safe, _ := res.Payload["error_user_safe"].(bool); safe {
-					return truncateRunesSimple(strings.TrimSpace(s), 240)
-				}
-			}
-		}
-	}
-	return labelOr(
-		"操作执行失败，本次操作未生效。请核对当前状态后再重试。",
-		"Action execution failed and did not take effect. Check current state before retrying.",
-		lang,
-	)
 }
 
 func truncateRunesSimple(s string, max int) string {
@@ -1212,22 +1172,6 @@ func truncateRunesSimple(s string, max int) string {
 		return s
 	}
 	return string(r[:max])
-}
-
-// reconciledTelegramTradeStage joins live execution_intents on Telegram readback
-// for executing or prepared/pending_verification snapshot stages.
-func (a *Agent) reconciledTelegramTradeStage(row *store.ActionProposal, prev store.ProposalResult) string {
-	if a == nil || a.st == nil || row == nil || row.ActionKind != nofxiagent.ProposalActionTradeExecute {
-		return prev.Stage
-	}
-	if row.Status != store.ProposalStatusExecuting && prev.Stage != "prepared" && prev.Stage != "pending_verification" {
-		return prev.Stage
-	}
-	_, stage := nofxiagent.ReconcileTradeProposalRowForRead(context.Background(), a.st, a.proposalNow(), row)
-	if stage != "" {
-		return stage
-	}
-	return prev.Stage
 }
 
 func (a *Agent) confirmExternalProposal(
@@ -1259,7 +1203,7 @@ func (a *Agent) confirmExternalProposal(
 			return nil, err
 		}
 		if already {
-			return a.alreadyExternalOutcome(ctx, preflight, option, effLang), nil
+			return a.alreadyExternalOutcome(ctx, preflight, callerUserID, option, effLang), nil
 		}
 		resolvedOpt, err := store.ResolveProposalOption(preflight.Options, option)
 		if err != nil {
@@ -1315,12 +1259,15 @@ func (a *Agent) confirmExternalProposal(
 		return nil, err
 	}
 	if already {
-		return a.alreadyExternalOutcome(ctx, claimed, resolvedOption, effLang), nil
+		return a.alreadyExternalOutcome(ctx, claimed, callerUserID, resolvedOption, effLang), nil
 	}
 
 	var (
-		result  store.ProposalResult
-		execErr error
+		result         store.ProposalResult
+		execErr        error
+		errHTTPStat    int
+		internalLogMsg string
+		rawCause       error
 	)
 	switch claimed.ActionKind {
 	case nofxiagent.ProposalActionTraderStart:
@@ -1330,15 +1277,27 @@ func (a *Agent) confirmExternalProposal(
 		_ = json.Unmarshal(env.Payload, &p)
 		started, startErr := a.execClient.StartTrader(ctx, p.TraderID)
 		if startErr != nil {
-			if strings.Contains(startErr.Error(), "API error 409") && strings.Contains(startErr.Error(), "HANDOVER_REQUIRED") {
-				execErr = errors.New(labelOr(
-					"该账户当前有持仓，请先前往 Web 工作台确认交接后再启动。",
-					"This account has open positions. Please confirm handover in the Web Workspace before starting.",
-					effLang,
-				))
-			} else {
-				execErr = startErr
+			code, httpStatus, wireParams, dbMeta := classifyTelegramStartFailure(a.st, callerUserID, p.TraderID, startErr)
+			errHTTPStat = httpStatus
+			rawCause = startErr
+			payload := map[string]any{"code": code}
+			safeDbParams := store.SanitizeSafeParamsMap(wireParams)
+			delete(safeDbParams, "occupant_name")
+			if len(safeDbParams) > 0 {
+				payload["params"] = safeDbParams
 			}
+			for k, v := range dbMeta {
+				payload[k] = v
+			}
+			result = store.ProposalResult{
+				OperationID:   "op_start_" + p.TraderID,
+				Stage:         "failed",
+				Code:          code,
+				RefreshScopes: []string{"workspace_summary", "traders", "status", "trader:" + p.TraderID},
+				Payload:       payload,
+			}
+			safeMsg := nofxiagent.RenderProposalCodeText(code, wireParams, effLang)
+			execErr = nofxiagent.NewProposalRuntimeError(code, httpStatus, wireParams, safeMsg, "", nil, startErr)
 		} else {
 			result = store.ProposalResult{
 				OperationID:   "op_start_" + p.TraderID,
@@ -1358,7 +1317,14 @@ func (a *Agent) confirmExternalProposal(
 		}
 		resp, stopErr := a.execClient.StopTrader(ctx, p.TraderID, opID, p.RunID)
 		if stopErr != nil && resp == nil {
-			execErr = stopErr
+			errHTTPStat = 500
+			rawCause = stopErr
+			result = store.ProposalResult{
+				OperationID: opID, Stage: "failed", Code: "PROPOSAL_EXECUTION_FAILED",
+				RefreshScopes: []string{"workspace_summary", "traders", "status", "positions", "trader:" + p.TraderID},
+			}
+			safeMsg := nofxiagent.RenderProposalCodeText("PROPOSAL_EXECUTION_FAILED", nil, effLang)
+			execErr = nofxiagent.NewProposalRuntimeError("PROPOSAL_EXECUTION_FAILED", 500, nil, safeMsg, "", nil, stopErr)
 		} else {
 			stopResp = resp
 			if stopResp.OperationID == "" {
@@ -1369,13 +1335,12 @@ func (a *Agent) confirmExternalProposal(
 				Stage:         stopResp.Status,
 				RefreshScopes: []string{"workspace_summary", "traders", "status", "positions", "trader:" + p.TraderID},
 				Payload: map[string]any{
-					"operation_id":      stopResp.OperationID,
-					"status":            stopResp.Status,
-					"reason":            stopResp.Reason,
-					"intent_written":    stopResp.IntentWritten,
-					"authority_revoked": stopResp.AuthorityRevoked,
-					"cancel_items":      stopResp.CancelItems,
-					"warning":           kernel.InFlightOrderStopWarning(effLang),
+					"operation_id":          stopResp.OperationID,
+					"status":                stopResp.Status,
+					"intent_written":        stopResp.IntentWritten,
+					"authority_revoked":     stopResp.AuthorityRevoked,
+					"cancel_items":          stopResp.CancelItems,
+					"in_flight_cancel_risk": true,
 				},
 			}
 		}
@@ -1389,29 +1354,50 @@ func (a *Agent) confirmExternalProposal(
 		}
 		opID := "op_" + strings.TrimPrefix(claimed.ID, "prop_")
 		if tradeErr != nil {
-			execErr = tradeErr
+			rawCause = tradeErr
 			if stage == "" {
 				stage = store.IntentStageFailed
 			}
+			safeMsg := nofxiagent.RenderTradeStageText(effLang, stage, map[string]any{})
+			execErr = nofxiagent.NewProposalRuntimeError("PROPOSAL_EXECUTION_FAILED", 500, nil, safeMsg, "", nil, tradeErr)
+			errHTTPStat = 500
 		}
 		if stage == "" {
 			stage = store.IntentStageSent
+		}
+		payload := map[string]any{}
+		for k, v := range tradeRes {
+			payload[k] = v
+		}
+		wireParams := map[string]any{}
+		if sr, ok := payload["safe_reason"].(string); ok && sr != "" {
+			wireParams["safe_reason"] = sr
 		}
 		switch stage {
 		case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled, "rejected":
 			if execErr == nil {
 				reason, _ := tradeRes["error"].(string)
-				if strings.TrimSpace(reason) == "" {
-					reason = fmt.Sprintf("manual trade %s", stage)
+				internalLogMsg = fmt.Sprintf("manual trade %s", stage)
+				if strings.TrimSpace(reason) != "" {
+					internalLogMsg += ": " + strings.TrimSpace(reason)
 				}
-				execErr = fmt.Errorf("manual trade %s: %s", stage, reason)
+				rk := "trade_failed"
+				if stage == store.IntentStageNotSent {
+					rk = "not_sent"
+					wireParams["reason_key"] = "not_sent"
+				}
+				payload["reason_key"] = rk
+				safeMsg := nofxiagent.RenderTradeStageText(effLang, stage, wireParams)
+				execErr = nofxiagent.NewProposalRuntimeError("PROPOSAL_EXECUTION_FAILED", 500, wireParams, safeMsg, internalLogMsg, nil, errors.New(internalLogMsg))
+				errHTTPStat = 500
 			}
 		}
 		result = store.ProposalResult{
 			OperationID:   opID,
 			Stage:         stage,
+			Code:          resultCodeForTradeStage(stage),
 			RefreshScopes: []string{"positions", "account", "orders", "workspace_summary"},
-			Payload:       tradeRes,
+			Payload:       payload,
 		}
 	}
 
@@ -1423,13 +1409,37 @@ func (a *Agent) confirmExternalProposal(
 		return nil, finalizeErr
 	}
 	if execErr != nil {
-		return nil, execErr
+		finalCard, cardErr := nofxiagent.ProjectProposalWire(a.st, finalRow, callerUserID)
+		if cardErr != nil {
+			return nil, cardErr
+		}
+		code := finalCard.Code
+		if code == "" {
+			code = "PROPOSAL_EXECUTION_FAILED"
+		}
+		params := finalCard.Params
+		if params == nil {
+			params = map[string]any{}
+		}
+		httpStatus := errHTTPStat
+		if httpStatus <= 0 {
+			httpStatus = 500
+		}
+		safeMsg := nofxiagent.RenderCardReasonText(finalCard, effLang)
+		if strings.TrimSpace(safeMsg) == "" {
+			safeMsg = nofxiagent.RenderProposalCodeText(code, params, effLang)
+		}
+		finalErr := nofxiagent.NewProposalRuntimeError(code, httpStatus, params, safeMsg, internalLogMsg, &finalCard, execErr)
+		if rawCause != nil {
+			return nil, &tgProposalCauseError{inner: finalErr, cause: rawCause}
+		}
+		return nil, finalErr
 	}
-	storedRes, _ := finalRow.DecodeResult()
+	res, projErr := nofxiagent.ProjectChannelExecutionResult(a.st, finalRow, callerUserID, resolvedOption, effLang, false, a.proposalNow())
+	if projErr != nil {
+		return nil, projErr
+	}
 	msg := formatConfirmSuccess(finalRow.ActionKind, effLang, false)
-	if finalRow.ActionKind == nofxiagent.ProposalActionTradeExecute && storedRes.Stage == "pending_verification" {
-		msg = labelOr("交易结果待核：已核对真实委托与持仓，未盲目重发，不代表已成交。", "Trade outcome is pending verification; orders and positions were checked and not resent.", effLang)
-	}
 	if stopResp != nil {
 		extra := []string{}
 		if stopResp.Warning != "" {
@@ -1437,18 +1447,8 @@ func (a *Agent) confirmExternalProposal(
 		}
 		msg = FormatStopOutcome(stopResp.OperationID, stopTID, stopResp.Status, stopResp.Reason, stopResp.CancelItems, effLang, extra)
 	}
-	res := &nofxiagent.ProposalExecutionResult{
-		ProposalID:       finalRow.ID,
-		Status:           nofxiagent.ProposalStatusConfirmed,
-		ActionKind:       finalRow.ActionKind,
-		Option:           resolvedOption,
-		Message:          msg,
-		Result:           storedRes.Payload,
-		RefreshScopes:    storedRes.RefreshScopes,
-		OperationID:      storedRes.OperationID,
-		Stage:            storedRes.Stage,
-		ProcessedAt:      storedRes.ProcessedAt,
-		AlreadyProcessed: false,
+	if finalRow.ActionKind == nofxiagent.ProposalActionTradeExecute {
+		msg = nofxiagent.FormatProposalResultText(*res, effLang)
 	}
 	return &ConfirmOutcome{
 		Result:      res,
@@ -1457,6 +1457,175 @@ func (a *Agent) confirmExternalProposal(
 		TraderID:    stopTID,
 		DisplayText: msg,
 	}, nil
+}
+
+// tgProposalCauseError keeps Go error-chain identity (errors.Is/As, including the
+// typed runtime failure and original cause) while Error() exposes only clean text.
+type tgProposalCauseError struct {
+	inner error
+	cause error
+}
+
+func (e *tgProposalCauseError) Error() string { return e.inner.Error() }
+
+func (e *tgProposalCauseError) Unwrap() []error {
+	if e.cause != nil {
+		return []error{e.inner, e.cause}
+	}
+	return []error{e.inner}
+}
+
+func resultCodeForTradeStage(stage string) string {
+	switch stage {
+	case store.IntentStageNotSent, store.IntentStageFailed, store.IntentStageCancelled, "rejected":
+		return "PROPOSAL_EXECUTION_FAILED"
+	}
+	return ""
+}
+
+// reconciledTelegramTradeStage joins live execution_intents on Telegram readback
+// for executing or prepared/pending_verification snapshot stages.
+func (a *Agent) reconciledTelegramTradeStage(row *store.ActionProposal, prev store.ProposalResult) string {
+	if a == nil || a.st == nil || row == nil || row.ActionKind != nofxiagent.ProposalActionTradeExecute {
+		return prev.Stage
+	}
+	if row.Status != store.ProposalStatusExecuting && prev.Stage != "prepared" && prev.Stage != "pending_verification" {
+		return prev.Stage
+	}
+	_, stage := nofxiagent.ReconcileTradeProposalRowForRead(context.Background(), a.st, a.proposalNow(), row)
+	if stage != "" {
+		return stage
+	}
+	return prev.Stage
+}
+
+func classifyTelegramStartFailure(st *store.Store, uid, traderID string, startErr error) (string, int, map[string]any, map[string]any) {
+	code := ""
+	reasonKey := ""
+	withPos := false
+	occTraderID := ""
+	occOwnerID, occName := "", ""
+	raw := ""
+	if startErr != nil {
+		raw = startErr.Error()
+	}
+	if idx := strings.Index(raw, "{"); idx >= 0 {
+		var body map[string]any
+		if json.Unmarshal([]byte(raw[idx:]), &body) == nil {
+			if s, ok := body["code"].(string); ok {
+				code = strings.TrimSpace(s)
+			}
+			if s, ok := body["error_key"].(string); ok {
+				switch s {
+				case "trader.start.model_disabled":
+					reasonKey = "model_disabled"
+				case "trader.start.exchange_not_found", "trader.start.exchange_disabled":
+					reasonKey = "exchange_disabled"
+				case "trader.start.token_over_limit":
+					reasonKey = "token_over_limit"
+				}
+			}
+			if s, ok := body["occupant_trader_id"].(string); ok {
+				occTraderID = strings.TrimSpace(s)
+			}
+			if p, ok := body["params"].(map[string]any); ok {
+				if occTraderID == "" {
+					if s, ok := p["occupant_trader_id"].(string); ok {
+						occTraderID = strings.TrimSpace(s)
+					}
+				}
+				if b, ok := p["with_positions"].(bool); ok {
+					withPos = b
+				}
+			}
+			if b, ok := body["with_positions"].(bool); ok {
+				withPos = b
+			}
+		}
+	}
+	isKnown := func(c string) bool {
+		switch c {
+		case "ACCOUNT_BUSY", "HANDOVER_REQUIRED", "ACCOUNT_HANDOFF_REQUIRED", "ACCOUNT_IDENTITY_UNVERIFIED", "ACCOUNT_IDENTITY_UNSUPPORTED", "ACCOUNT_LOCK_UNAVAILABLE", "ACCOUNT_STATE_UNAVAILABLE":
+			return true
+		}
+		return false
+	}
+	if !isKnown(code) {
+		code = ""
+		for _, cand := range []string{"ACCOUNT_BUSY", "ACCOUNT_HANDOFF_REQUIRED", "HANDOVER_REQUIRED", "ACCOUNT_IDENTITY_UNVERIFIED", "ACCOUNT_IDENTITY_UNSUPPORTED", "ACCOUNT_LOCK_UNAVAILABLE", "ACCOUNT_STATE_UNAVAILABLE"} {
+			if strings.Contains(raw, cand) {
+				code = cand
+				break
+			}
+		}
+	}
+	accountKey := ""
+	if st != nil && traderID != "" {
+		if tr, err := st.Trader().GetByID(traderID); err == nil && tr != nil {
+			if ex, err := st.Exchange().GetByID(uid, tr.ExchangeID); err == nil && ex != nil {
+				accountKey = ex.AccountKey
+			}
+		}
+	}
+	if code == "HANDOVER_REQUIRED" && accountKey != "" {
+		if holderID := nofxiagent.BuildPersistedLiveOccupantHolder(st, accountKey); holderID != "" {
+			code = "ACCOUNT_BUSY"
+			withPos = true
+			occTraderID = holderID
+		}
+	}
+	params := map[string]any{}
+	meta := map[string]any{}
+	switch code {
+	case "ACCOUNT_BUSY":
+		if occTraderID != "" && st != nil {
+			if row, err := st.Trader().GetByID(occTraderID); err == nil && row != nil {
+				occOwnerID = row.UserID
+				if row.UserID == uid {
+					occName = row.Name
+				}
+			}
+		}
+		if occOwnerID != "" {
+			meta["occupant_owner_user_id"] = occOwnerID
+		}
+		if occTraderID != "" {
+			meta["occupant_trader_id"] = occTraderID
+		}
+		if occName != "" {
+			meta["occupant_name_at_failure"] = occName
+			params["occupant_name"] = occName
+		}
+		if withPos {
+			params["with_positions"] = true
+			meta["with_positions"] = true
+		}
+		return code, 409, params, meta
+	case "HANDOVER_REQUIRED":
+		params["reason_key"] = "handover_required"
+		return code, 409, params, meta
+	case "ACCOUNT_HANDOFF_REQUIRED":
+		params["reason_key"] = "account_handoff_required"
+		return code, 409, params, meta
+	case "ACCOUNT_IDENTITY_UNVERIFIED":
+		params["reason_key"] = "identity_unverified"
+		return code, 400, params, meta
+	case "ACCOUNT_IDENTITY_UNSUPPORTED":
+		params["reason_key"] = "identity_unsupported"
+		return code, 400, params, meta
+	case "ACCOUNT_LOCK_UNAVAILABLE":
+		params["reason_key"] = "lock_unavailable"
+		return code, 503, params, meta
+	case "ACCOUNT_STATE_UNAVAILABLE":
+		params["reason_key"] = "state_unavailable"
+		return code, 503, params, meta
+	default:
+		if reasonKey == "" {
+			reasonKey = "start_failed"
+		}
+		params["reason_key"] = reasonKey
+		return "PROPOSAL_EXECUTION_FAILED", 500, params, meta
+	}
 }
 
 func (a *Agent) preflightExternalTrade(ctx context.Context, callerUserID string, callerChatID int64, proposalID, option string, auth TelegramCardAuth) (*store.ActionProposal, bool, error) {
@@ -1564,7 +1733,7 @@ func (a *Agent) supersedeIfPending(ctx context.Context, callerUserID, proposalID
 
 // CancelProposal cancels a pending Telegram proposal with zero side effects and
 // rejects cross-channel, binding-mismatched, or already-executing requests.
-func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerChatID int64, proposalID, lang string, auth TelegramCardAuth) (*nofxiagent.ProposalExecutionResult, error) {
+func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerChatID int64, proposalID, _ string, auth TelegramCardAuth) (*nofxiagent.ProposalExecutionResult, error) {
 	if a.st == nil {
 		return nil, errors.New("store unavailable")
 	}
@@ -1588,17 +1757,11 @@ func (a *Agent) CancelProposal(ctx context.Context, callerUserID string, callerC
 	if err != nil {
 		return nil, err
 	}
-	effLang := normLang(lang)
-	if strings.TrimSpace(lang) == "" {
-		effLang = normLang(cancelled.Lang)
-	}
-	msg := labelOr("已取消该操作，未执行任何修改，零撤单。", "Action cancelled. No changes were made and zero order cancellations were sent.", effLang)
 	return &nofxiagent.ProposalExecutionResult{
 		ProposalID:    cancelled.ID,
 		Status:        nofxiagent.ProposalStatusCancelled,
 		ActionKind:    cancelled.ActionKind,
 		Option:        nofxiagent.ProposalOptionCancel,
-		Message:       msg,
 		RefreshScopes: []string{"workspace_summary", "traders", "strategies"},
 		ProcessedAt:   cancelled.UpdatedAt,
 	}, nil
@@ -2005,22 +2168,16 @@ func expandOptionCode(code string) string {
 func FormatProposalCard(card nofxiagent.ActionProposal, lang string) string {
 	en := isEnglish(lang)
 	var b strings.Builder
-	b.WriteString(card.Title + "\n")
-	if card.Summary != "" {
-		b.WriteString(card.Summary + "\n")
-	}
-	if card.DataReliability != "" {
-		if en {
-			fmt.Fprintf(&b, "\nData reliability: %s\n", card.DataReliability)
-		} else {
-			fmt.Fprintf(&b, "\n数据可靠性：%s\n", card.DataReliability)
+	b.WriteString(nofxiagent.RenderProposalTitle(card.ActionKind, card.TargetName, false, lang) + "\n")
+	if card.Risk == "high" || card.Risk == "medium" {
+		riskText := labelOr("中", "Medium", lang)
+		if card.Risk == "high" {
+			riskText = labelOr("高", "High", lang)
 		}
-	}
-	if card.Risk != "" {
 		if en {
-			fmt.Fprintf(&b, "Risk level: %s\n", card.Risk)
+			fmt.Fprintf(&b, "Risk: %s\n", riskText)
 		} else {
-			fmt.Fprintf(&b, "风险等级：%s\n", card.Risk)
+			fmt.Fprintf(&b, "风险等级：%s\n", riskText)
 		}
 	}
 	if len(card.Diff) > 0 {
@@ -2030,10 +2187,17 @@ func FormatProposalCard(card nofxiagent.ActionProposal, lang string) string {
 			b.WriteString("\n变更明细：\n")
 		}
 		for _, d := range card.Diff {
-			fmt.Fprintf(&b, "- %s: %s -> %s\n", d.Label, d.Before, d.After)
+			fieldLabel := nofxiagent.RenderProposalDiffFieldLabel(d.Field, lang)
+			afterVal := nofxiagent.RenderProposalDiffValue(d.Field, d.After, d.Unit, lang)
+			if strings.TrimSpace(d.Before) != "" {
+				beforeVal := nofxiagent.RenderProposalDiffValue(d.Field, d.Before, d.Unit, lang)
+				fmt.Fprintf(&b, "- %s: %s -> %s\n", fieldLabel, beforeVal, afterVal)
+			} else {
+				fmt.Fprintf(&b, "- %s: %s\n", fieldLabel, afterVal)
+			}
 		}
 	}
-	if len(card.AffectedTraders) > 0 {
+	if len(card.AffectedTraders) > 1 {
 		names := make([]string, 0, len(card.AffectedTraders))
 		for _, tr := range card.AffectedTraders {
 			state := labelOr("停止", "stopped", lang)
@@ -2048,8 +2212,25 @@ func FormatProposalCard(card nofxiagent.ActionProposal, lang string) string {
 			fmt.Fprintf(&b, "\n影响范围：%s\n", strings.Join(names, "、"))
 		}
 	}
+	seenWarnings := map[string]bool{}
 	for _, w := range card.Warnings {
-		fmt.Fprintf(&b, "\n⚠️ %s", w)
+		key := w.Code + "|" + mustMarshalString(w.Params, "{}")
+		if seenWarnings[key] {
+			continue
+		}
+		seenWarnings[key] = true
+		fmt.Fprintf(&b, "\n⚠️ %s", nofxiagent.RenderProposalWarning(w, lang))
+	}
+	if card.Code != "" || card.Status == nofxiagent.ProposalStatusFailed {
+		reason := nofxiagent.RenderCardReasonText(card, lang)
+		if reason == "" {
+			code := card.Code
+			if code == "" {
+				code = "PROPOSAL_EXECUTION_FAILED"
+			}
+			reason = nofxiagent.RenderProposalCodeText(code, card.Params, lang)
+		}
+		fmt.Fprintf(&b, "\n%s", reason)
 	}
 	if en {
 		fmt.Fprintf(&b, "\n\nExpires %s UTC\nTap a button on this card, or reply directly to this card with \"confirm\" / \"cancel\". Plain \"confirm\" text only lists pending cards.",
@@ -2103,10 +2284,16 @@ func isChainedCreateAndStartRequest(text string) bool {
 }
 
 func defaultOptions(lang, style string) []nofxiagent.ProposalOption {
+	_ = lang
 	return []nofxiagent.ProposalOption{
-		{Key: nofxiagent.ProposalOptionConfirm, Label: labelOr("确认执行", "Confirm", lang), Style: style},
-		{Key: nofxiagent.ProposalOptionCancel, Label: labelOr("取消", "Cancel", lang), Style: "secondary"},
+		{Key: nofxiagent.ProposalOptionConfirm, Style: style},
+		{Key: nofxiagent.ProposalOptionCancel, Style: "secondary"},
 	}
+}
+
+// ProposalOptionLabel renders localized button labels from option key for Telegram keyboards.
+func ProposalOptionLabel(opt nofxiagent.ProposalOption, lang string, affectedCount int) string {
+	return nofxiagent.ProposalOptionLabel(opt, lang, affectedCount)
 }
 
 func marshalPendingCardResult(card nofxiagent.ActionProposal, lang string) string {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentTaskEvent } from '../../types/agent'
+import { formatProposalOutcomeMessage } from './proposalV2Labels'
 import {
   applyTaskEvent,
   applyTaskSnapshot,
@@ -122,17 +123,18 @@ describe('copilotStream ordered task reducer', () => {
 
   it('deduplicates tool calls by call_id and proposals by proposal_id on replay', () => {
     let state = createTaskStreamState('task-1', 0)
-    const granted = JSON.stringify({ call_id: 'c-1', name: 'get_positions' })
+    const granted = JSON.stringify({ call_id: 'c-1', kind: 'positions', state: 'running' })
     const result = JSON.stringify({
       call_id: 'c-1',
-      name: 'get_positions',
-      ok: true,
+      kind: 'positions',
+      state: 'completed',
     })
     const proposal = JSON.stringify({
       proposal_id: 'p-1',
       action_kind: 'trader.stop',
-      title: 'Stop Alpha',
-      summary: 'Stop Alpha',
+      target_name: 'Alpha',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [],
@@ -147,9 +149,9 @@ describe('copilotStream ordered task reducer', () => {
 
     expect(state.toolOrder).toEqual(['c-1'])
     expect(state.toolsByCallId['c-1']).toEqual({
-      name: 'get_positions',
-      status: 'completed',
-      count: 1,
+      call_id: 'c-1',
+      kind: 'positions',
+      state: 'completed',
     })
     expect(state.proposals).toHaveLength(1)
     expect(state.proposals[0].proposal_id).toBe('p-1')
@@ -160,13 +162,14 @@ describe('copilotStream ordered task reducer', () => {
     const proposal = JSON.stringify({
       proposal_id: 'p-live-failed',
       action_kind: 'trader.start',
-      title: 'Start Short',
-      summary: 'Start Short',
+      target_name: 'Short',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [
-        { key: 'confirm', label: 'Confirm', style: 'primary' },
-        { key: 'cancel', label: 'Cancel', style: 'secondary' },
+        { key: 'confirm', style: 'primary' },
+        { key: 'cancel', style: 'secondary' },
       ],
       expires_at: '2099-01-01T00:00:00Z',
       status: 'pending',
@@ -184,7 +187,8 @@ describe('copilotStream ordered task reducer', () => {
           {
             ...state.proposals[0],
             status: 'failed',
-            resolutionMessage: '账户已被「长线」占用，未启动。',
+            code: 'ACCOUNT_BUSY',
+            params: { occupant_name: '长线' },
           },
         ],
       },
@@ -196,9 +200,8 @@ describe('copilotStream ordered task reducer', () => {
       '12:01'
     )
     expect(out[0].proposals?.[0]?.status).toBe('failed')
-    expect(out[0].proposals?.[0]?.resolutionMessage).toBe(
-      '账户已被「长线」占用，未启动。'
-    )
+    expect(out[0].proposals?.[0]?.code).toBe('ACCOUNT_BUSY')
+    expect(out[0].proposals?.[0]?.params).toEqual({ occupant_name: '长线' })
   })
 
   it('applyTaskStreamStateToMessages keeps locally hydrated cards missing from streamProposals', () => {
@@ -206,8 +209,9 @@ describe('copilotStream ordered task reducer', () => {
     const proposal = JSON.stringify({
       proposal_id: 'p-in-stream',
       action_kind: 'trader.start',
-      title: 'Start A',
-      summary: 'Start A',
+      target_name: 'A',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [],
@@ -227,7 +231,7 @@ describe('copilotStream ordered task reducer', () => {
           {
             ...state.proposals[0],
             proposal_id: 'p-hydrated-only',
-            title: 'Hydrated other card',
+            target_name: 'Hydrated other card',
           },
         ],
       },
@@ -242,12 +246,13 @@ describe('copilotStream ordered task reducer', () => {
     expect(ids).toEqual(['p-in-stream', 'p-hydrated-only'])
   })
 
-  it('stream commits preserve local errorMessage and alreadyResolved on a pending card and stop warning fields', () => {
+  it('stream commits preserve local errorCode and alreadyResolved on a pending card and stop warning fields', () => {
     const base = (id: string, kind: string, status: string) => ({
       proposal_id: id,
       action_kind: kind,
-      title: 'T',
-      summary: 'S',
+      target_name: 'Alpha',
+      warnings: [],
+      params: {},
       diff: [],
       affected_traders: [],
       options: [],
@@ -266,13 +271,22 @@ describe('copilotStream ordered task reducer', () => {
         text: '',
         time: '12:00',
         proposals: [
-          { ...base('p-err', 'trader.start', 'pending'), errorMessage: 'transient error' },
+          {
+            ...base('p-err', 'trader.start', 'pending'),
+            errorCode: 'PROPOSAL_INTERNAL_ERROR',
+            reconcileRequired: true,
+          },
           {
             ...base('p-stop', 'trader.stop', 'confirmed'),
             status: 'confirmed' as const,
             stopOutcomeKind: 'warning' as const,
             stopPolling: true,
-            resolutionMessage: 'partial cancel pending',
+            stage: 'succeeded',
+            operationId: 'op-9',
+            resultPayload: {
+              status: 'succeeded',
+              cancel_items: [{ order_id: 'g1', status: 'pending' }],
+            },
           },
         ],
       },
@@ -280,15 +294,17 @@ describe('copilotStream ordered task reducer', () => {
     const out = applyTaskStreamStateToMessages(messages, 'bot-1', state as never, '12:01')
     const pErr = out[0].proposals?.find((p) => p.proposal_id === 'p-err')
     const pStop = out[0].proposals?.find((p) => p.proposal_id === 'p-stop')
-    expect(pErr?.errorMessage).toBe('transient error')
+    expect(pErr?.errorCode).toBe('PROPOSAL_INTERNAL_ERROR')
+    expect(pErr?.reconcileRequired).toBe(true)
     expect(pStop?.status).toBe('confirmed')
     expect(pStop?.stopOutcomeKind).toBe('warning')
     expect(pStop?.stopPolling).toBe(true)
+    expect(formatProposalOutcomeMessage(pStop!, 'en')).toContain('1 grid cancel(s) pending')
 
-    // alreadyResolved local flag also survives while status remains pending locally.
     messages[0].proposals![0] = {
       ...messages[0].proposals![0],
-      errorMessage: undefined,
+      errorCode: undefined,
+      reconcileRequired: false,
       alreadyResolved: true,
     }
     const out2 = applyTaskStreamStateToMessages(
@@ -487,8 +503,12 @@ describe('copilotStream ordered task reducer', () => {
     }
     const payload = JSON.stringify({
       call_id: 'call-clarify',
-      name: 'execute_trade',
-      ok: true,
+      kind: 'trade_execute',
+      state: 'completed',
+      account_choices: clarification.accounts.map((a) => ({
+        ...a,
+        internal_secret: 'must-drop',
+      })),
       result: JSON.stringify(clarification),
     })
 
@@ -496,6 +516,11 @@ describe('copilotStream ordered task reducer', () => {
     state = applyTaskEvent(state, ev(1, 'tool_result', payload))
 
     expect(state.accountClarifications).toHaveLength(1)
-    expect(state.accountClarifications[0]).toEqual(clarification)
+    expect(state.accountClarifications[0]).toEqual({
+      status: 'account_clarification_required',
+      requires_account_selection: true,
+      message: '',
+      accounts: clarification.accounts,
+    })
   })
 })
