@@ -2140,4 +2140,60 @@ describe('T09 two-tier workspace shell and floating copilot (AC-01 / AC-02)', ()
       }
     }
   )
+
+  it.each([390, 1023])(
+    'keeps narrow main content wrapper flex-grow contract so inline-size container cannot collapse at %ipx',
+    async (width) => {
+      setInnerWidth(width)
+      renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
+
+      const stage = await screen.findByTestId('workspace-trader-stage')
+      const mainWrapper = stage.closest(
+        '.\\@container'
+      ) as HTMLElement | null
+      expect(mainWrapper).not.toBeNull()
+
+      const strip = screen.getByTestId('workspace-overview-strip')
+      const flexRow = strip?.parentElement
+        ?.nextElementSibling as HTMLElement | null
+      expect(flexRow).not.toBeNull()
+      expect(flexRow!.classList.contains('flex')).toBe(true)
+      expect(flexRow!.classList.contains('flex-col')).toBe(false)
+      expect(mainWrapper!.parentElement).toBe(flexRow)
+      expect(mainWrapper!.closest('[data-panel]')).toBeNull()
+
+      // @container applies inline-size containment (zero intrinsic inline
+      // width), so as a row flex item the main wrapper must grow and shrink.
+      expect(mainWrapper!).toHaveClass('flex-1')
+      expect(mainWrapper!).toHaveClass('min-w-0')
+      expect(mainWrapper!.className).not.toMatch(
+        /(?:^|\s)(?:flex-none|w-0|w-\[[^\]]+\])(?=\s|$)/
+      )
+    }
+  )
+
+  it('keeps narrow overview main content flex-grow contract inside row flex shell', async () => {
+    setInnerWidth(390)
+    renderWorkspace({ initialPath: '/workspace?view=overview' })
+
+    const overviewHeading = await screen.findByRole('heading', {
+      level: 1,
+      name: 'Portfolio Overview',
+    })
+    const mainWrapper = overviewHeading.closest(
+      '.\\@container'
+    ) as HTMLElement | null
+    expect(mainWrapper).not.toBeNull()
+    const strip = screen.getByTestId('workspace-overview-strip')
+    const flexRow = strip?.parentElement
+      ?.nextElementSibling as HTMLElement | null
+    expect(flexRow).not.toBeNull()
+    expect(flexRow!.classList.contains('flex')).toBe(true)
+    expect(mainWrapper!.parentElement).toBe(flexRow)
+    expect(mainWrapper!).toHaveClass('flex-1')
+    expect(mainWrapper!).toHaveClass('min-w-0')
+    expect(mainWrapper!.className).not.toMatch(
+      /(?:^|\s)(?:flex-none|w-0|w-\[[^\]]+\])(?=\s|$)/
+    )
+  })
 })
