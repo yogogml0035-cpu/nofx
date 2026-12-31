@@ -1,5 +1,6 @@
+import '@/components/ui/test-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SWRConfig } from 'swr'
 import { ConfirmDialogProvider } from '../common/ConfirmDialog'
 import { WorkspacePositionsTab } from './WorkspacePositionsTab'
@@ -10,6 +11,7 @@ import type { Position, StartContextResponse } from '../../types'
 const h = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  toastWarning: vi.fn(),
 }))
 
 vi.mock('../../lib/notify', async (importOriginal) => {
@@ -19,7 +21,7 @@ vi.mock('../../lib/notify', async (importOriginal) => {
     notify: {
       success: (...args: unknown[]) => h.toastSuccess(...args),
       error: (...args: unknown[]) => h.toastError(...args),
-      warning: vi.fn(),
+      warning: (...args: unknown[]) => h.toastWarning(...args),
       info: vi.fn(),
     },
   }
@@ -50,6 +52,14 @@ const positions: Position[] = [
     protection_coverage_valid: false,
     protection_reason: 'stop loss missing',
     protection_captured_at_ms: Date.now() - 1_000,
+    position_quantity: 0.25,
+    stop_loss_covered_quantity: 0,
+    take_profit_covered_quantity: 0.25,
+    observed_stop_loss_price: 0,
+    observed_take_profit_price: 98000,
+    observed_stop_loss_quantity: 0,
+    observed_take_profit_quantity: 0.25,
+    issues: [{ code: 'missing', params: { kind: 'stop_loss' } }],
   },
   {
     symbol: 'SOLUSDT',
@@ -66,6 +76,14 @@ const positions: Position[] = [
     stop_loss: 170,
     protection_coverage_valid: true,
     protection_captured_at_ms: Date.now() - 1_000,
+    position_quantity: 10,
+    stop_loss_covered_quantity: 10,
+    take_profit_covered_quantity: 10,
+    observed_stop_loss_price: 170,
+    observed_take_profit_price: 200,
+    observed_stop_loss_quantity: 10,
+    observed_take_profit_quantity: 10,
+    issues: [],
   },
   {
     symbol: 'AVAXUSDT',
@@ -82,6 +100,14 @@ const positions: Position[] = [
     stop_loss: 36,
     protection_coverage_valid: true,
     protection_captured_at_ms: Date.now() - 1_000,
+    position_quantity: 5,
+    stop_loss_covered_quantity: 5,
+    take_profit_covered_quantity: 5,
+    observed_stop_loss_price: 36,
+    observed_take_profit_price: 45,
+    observed_stop_loss_quantity: 5,
+    observed_take_profit_quantity: 5,
+    issues: [],
   },
 ]
 
@@ -112,6 +138,14 @@ const startContext: StartContextResponse = {
         coverage_valid: false,
         readable: true,
         reason: 'stop loss missing',
+        position_quantity: 0.25,
+        stop_loss_covered_quantity: 0,
+        take_profit_covered_quantity: 0.25,
+        observed_stop_loss_price: 0,
+        observed_take_profit_price: 98000,
+        observed_stop_loss_quantity: 0,
+        observed_take_profit_quantity: 0.25,
+        issues: [{ code: 'missing', params: { kind: 'stop_loss' } }],
       },
       pending_orders: [
         {
@@ -153,6 +187,14 @@ const startContext: StartContextResponse = {
         take_profit: 0,
         coverage_valid: true,
         readable: true,
+        position_quantity: 10,
+        stop_loss_covered_quantity: 10,
+        take_profit_covered_quantity: 10,
+        observed_stop_loss_price: 170,
+        observed_take_profit_price: 200,
+        observed_stop_loss_quantity: 10,
+        observed_take_profit_quantity: 10,
+        issues: [],
       },
       pending_orders: [],
       permissions: { visible: true, manage: false, add_risk: true },
@@ -184,6 +226,14 @@ const startContext: StartContextResponse = {
         take_profit: 0,
         coverage_valid: true,
         readable: true,
+        position_quantity: 5,
+        stop_loss_covered_quantity: 5,
+        take_profit_covered_quantity: 5,
+        observed_stop_loss_price: 36,
+        observed_take_profit_price: 45,
+        observed_stop_loss_quantity: 5,
+        observed_take_profit_quantity: 5,
+        issues: [],
       },
       pending_orders: [],
       permissions: { visible: true, manage: false, add_risk: true },
@@ -215,6 +265,35 @@ const startContext: StartContextResponse = {
     total_notional: 33545,
     by_symbol: { BTCUSDT: 22625, SOLUSDT: 1820, AVAXUSDT: 205 },
   },
+  position_snapshot_known: true,
+  position_count: 3,
+  pending_intents: 0,
+  pending_stop_ops: 0,
+  active_protection_replacements: 0,
+  quiet_stopped: false,
+  alert_reasons: [],
+}
+
+async function openRowMenu(rowIndex = 0, label = '更多操作') {
+  const triggers = screen.getAllByRole('button', { name: label })
+  const trigger = triggers[rowIndex]
+  fireEvent(
+    trigger,
+    new MouseEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      ctrlKey: false,
+    })
+  )
+  fireEvent.click(trigger)
+  await screen.findByRole('menu')
+  return trigger
+}
+
+async function clickMenuItem(name: string | RegExp) {
+  const item = await screen.findByRole('menuitem', { name })
+  fireEvent.click(item)
 }
 
 function renderTab(props: Partial<Parameters<typeof WorkspacePositionsTab>[0]> = {}) {
@@ -249,7 +328,7 @@ describe('WorkspacePositionsTab lifecycle badges and actions', () => {
     expect(screen.getByTestId('badge-manual-lc-avax')).toHaveTextContent('仅人工')
     expect(screen.getByText(/未决冲突（1）/)).toBeInTheDocument()
     expect(screen.getByText('不可增险')).toBeInTheDocument()
-    expect(screen.getByText(/待补止损/)).toBeInTheDocument()
+    expect(screen.getAllByText(/待补止损/).length).toBeGreaterThanOrEqual(1)
 
     // Rotate away and back with refreshed startContext.
     rerender(
@@ -298,21 +377,25 @@ describe('WorkspacePositionsTab lifecycle badges and actions', () => {
 
     renderTab({ onRequestAddProtection })
 
-    fireEvent.click(screen.getByRole('button', { name: '补保护' }))
+    fireEvent.click(screen.getByRole('button', { name: '补止损并接管' }))
     expect(onRequestAddProtection).toHaveBeenCalledWith('lc-btc')
 
     // Click manual_only on BTC row, then cancel -> zero requests.
-    const manualButtons = screen.getAllByRole('button', { name: '仅人工' })
-    fireEvent.click(manualButtons[0])
+    await openRowMenu(0)
+    await clickMenuItem('仅人工')
     expect(await screen.findByText('确认转为永久仅人工？')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await waitFor(() =>
       expect(screen.queryByText('确认转为永久仅人工？')).toBeNull()
     )
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: '更多操作' })[0]).toHaveFocus()
+    )
     expect(api.updatePositionManagement).not.toHaveBeenCalled()
 
     // Confirm manual_only -> sends request.
-    fireEvent.click(manualButtons[0])
+    await openRowMenu(0)
+    await clickMenuItem('仅人工')
     fireEvent.click(await screen.findByRole('button', { name: '确认' }))
     await waitFor(() =>
       expect(api.updatePositionManagement).toHaveBeenCalledTimes(1)
@@ -324,8 +407,8 @@ describe('WorkspacePositionsTab lifecycle badges and actions', () => {
     )
 
     // Lift restriction on SOL timed no_touch row.
-    const liftButtons = screen.getAllByRole('button', { name: '解除限制' })
-    fireEvent.click(liftButtons[0])
+    await openRowMenu(1)
+    await clickMenuItem('解除限制')
     fireEvent.click(await screen.findByRole('button', { name: '确认' }))
     await waitFor(() =>
       expect(api.updatePositionManagement).toHaveBeenCalledTimes(2)
@@ -349,15 +432,22 @@ describe('WorkspacePositionsTab lifecycle badges and actions', () => {
 
     renderTab()
 
-    const noTouchButtons = screen.getAllByRole('button', { name: '限时禁动' })
-    fireEvent.click(noTouchButtons[0])
+    await openRowMenu(0)
+    await clickMenuItem('限时禁动')
     expect(await screen.findByText(/设置 BTCUSDT LONG 限时禁动/)).toBeInTheDocument()
 
-    const cancelBtns = screen.getAllByRole('button', { name: '取消' })
-    fireEvent.click(cancelBtns[cancelBtns.length - 1])
+    fireEvent.click(
+      within(screen.getByTestId('notouch-dialog')).getByRole('button', {
+        name: '取消',
+      })
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId('notouch-dialog')).toBeNull()
+    )
     expect(api.updatePositionManagement).not.toHaveBeenCalled()
 
-    fireEvent.click(noTouchButtons[0])
+    await openRowMenu(0)
+    await clickMenuItem('限时禁动')
     const input = await screen.findByLabelText('自定义分钟数')
     fireEvent.change(input, { target: { value: '90' } })
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
@@ -385,8 +475,8 @@ describe('WorkspacePositionsTab lifecycle badges and actions', () => {
 
     renderTab({ onRefreshStartContext })
 
-    const noTouchButtons = screen.getAllByRole('button', { name: '限时禁动' })
-    fireEvent.click(noTouchButtons[0])
+    await openRowMenu(0)
+    await clickMenuItem('限时禁动')
     const submitBtn = await screen.findByRole('button', { name: '确认设置禁动' })
     fireEvent.click(submitBtn)
     fireEvent.click(submitBtn)
@@ -467,7 +557,7 @@ describe('WorkspacePositionsTab Ask NOFXi draft target payload', () => {
     vi.clearAllMocks()
   })
 
-  it('passes exact 3-key positionRef with account traderId and upper symbol on ETH short prefill with zero network calls', () => {
+  it('passes exact 3-key positionRef with account traderId and upper symbol on ETH short prefill with zero network calls', async () => {
     const onAskNofxi = vi.fn()
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)
@@ -478,9 +568,10 @@ describe('WorkspacePositionsTab Ask NOFXi draft target payload', () => {
       onAskNofxi,
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '问 NOFXi' }))
+    await openRowMenu(0)
+    await clickMenuItem('问 NOFXi')
 
-    expect(onAskNofxi).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(onAskNofxi).toHaveBeenCalledTimes(1))
     const payload = onAskNofxi.mock.calls[0][0]
     expect(payload.prompt).toContain('ETHUSDT')
     expect(payload.focus).toEqual({ active_symbol: 'ETHUSDT' })
@@ -504,7 +595,7 @@ describe('WorkspacePositionsTab Ask NOFXi draft target payload', () => {
     expect(api.updatePositionManagement).not.toHaveBeenCalled()
   })
 
-  it('omits target instead of fabricating lifecycle identity when lifecyclePos or revision is missing', () => {
+  it('omits target instead of fabricating lifecycle identity when lifecyclePos or revision is missing', async () => {
     const onAskNofxi = vi.fn()
     const { rerender } = renderTab({
       positions: [ethShortPos],
@@ -512,8 +603,9 @@ describe('WorkspacePositionsTab Ask NOFXi draft target payload', () => {
       onAskNofxi,
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '问 NOFXi' }))
-    expect(onAskNofxi).toHaveBeenCalledTimes(1)
+    await openRowMenu(0)
+    await clickMenuItem('问 NOFXi')
+    await waitFor(() => expect(onAskNofxi).toHaveBeenCalledTimes(1))
     expect('target' in onAskNofxi.mock.calls[0][0]).toBe(false)
     expect(onAskNofxi.mock.calls[0][0].focus).toEqual({
       active_symbol: 'ETHUSDT',
@@ -537,8 +629,233 @@ describe('WorkspacePositionsTab Ask NOFXi draft target payload', () => {
         </ConfirmDialogProvider>
       </SWRConfig>
     )
-    fireEvent.click(screen.getByRole('button', { name: '问 NOFXi' }))
-    expect(onAskNofxi).toHaveBeenCalledTimes(1)
+    await openRowMenu(0)
+    await clickMenuItem('问 NOFXi')
+    await waitFor(() => expect(onAskNofxi).toHaveBeenCalledTimes(1))
     expect('target' in onAskNofxi.mock.calls[0][0]).toBe(false)
+  })
+})
+
+describe('WorkspacePositionsTab T11 AC-03 per-side coverage, DropdownMenu, permissions and Dialog', () => {
+  const ethPartialPos: Position = {
+    ...positions[0],
+    symbol: 'ETHUSDT',
+    side: 'short',
+    entry_price: 3100,
+    mark_price: 3050,
+    quantity: 1.285,
+    protection_status: 'sl_only',
+    protection_coverage_valid: false,
+    protection_reason: undefined,
+    protection_captured_at_ms: Date.now() - 2_000,
+    stop_loss: 3300,
+    take_profit: 0,
+    position_quantity: 1.285,
+    stop_loss_covered_quantity: 1.285,
+    take_profit_covered_quantity: 0.64,
+    observed_stop_loss_price: 3300,
+    observed_take_profit_price: 2900,
+    observed_stop_loss_quantity: 1.285,
+    observed_take_profit_quantity: 0.64,
+    issues: [{ code: 'coverage_short', params: { kind: 'take_profit' } }],
+  }
+
+  const ethPartialLp: StartContextResponse['positions'][number] = {
+    ...startContext.positions[0],
+    lifecycle_id: 'lc-eth-partial',
+    revision: 2,
+    symbol: 'ETHUSDT',
+    contract: 'ETHUSDT',
+    side: 'short',
+    quantity: 1.285,
+    protection: {
+      status: 'sl_only',
+      stop_loss: 3300,
+      take_profit: 0,
+      coverage_valid: false,
+      readable: true,
+      position_quantity: 1.285,
+      stop_loss_covered_quantity: 1.285,
+      take_profit_covered_quantity: 0.64,
+      observed_stop_loss_price: 3300,
+      observed_take_profit_price: 2900,
+      observed_stop_loss_quantity: 1.285,
+      observed_take_profit_quantity: 0.64,
+      issues: [{ code: 'coverage_short', params: { kind: 'take_profit' } }],
+    },
+    permissions: { visible: true, manage: false, add_risk: false },
+    restriction: { type: '', until: 0, active: false },
+    handover: {
+      candidate: true,
+      default: 'take_over',
+      choices: ['take_over', 'manual_only', 'close'],
+    },
+    conflict_pending: false,
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('P4 zh: ETH 0.64 / 1.285 partial TP shows unit and partial price, never 待补止损 or add-protection entry', async () => {
+    renderTab({
+      positions: [ethPartialPos],
+      startContext: { ...startContext, positions: [ethPartialLp] },
+    })
+
+    expect(screen.getAllByText(/止盈覆盖不足 0\.64 \/ 1\.285 ETH/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/2900/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText(/待补止损/)).toBeNull()
+    expect(screen.queryByRole('button', { name: '补止损并接管' })).toBeNull()
+    expect(screen.getByRole('button', { name: '平仓' })).toBeInTheDocument()
+
+    await openRowMenu(0)
+    expect(screen.queryByRole('menuitem', { name: /补止损|止盈/ })).toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
+  it('P4 en: renders TP coverage shortfall 0.64 / 1.285 ETH and never Missing stop-loss or add-protection', () => {
+    renderTab({
+      language: 'en',
+      positions: [ethPartialPos],
+      startContext: { ...startContext, positions: [ethPartialLp] },
+    })
+    expect(
+      screen.getAllByText(/TP coverage shortfall 0\.64 \/ 1\.285 ETH/).length
+    ).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText(/Missing stop-loss|Needs stop-loss/)).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Add stop-loss & handover' })
+    ).toBeNull()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
+  })
+
+  it('P5/P7: permissions.manage=false and add_risk=false on open position still show close and menu management items', async () => {
+    const unreadableLp: StartContextResponse['positions'][number] = {
+      ...ethPartialLp,
+      lifecycle_id: 'lc-unreadable',
+      protection: {
+        ...ethPartialLp.protection,
+        readable: false,
+        status: 'unreadable',
+      },
+      handover: {
+        candidate: true,
+        default: '',
+        choices: ['add_protection', 'close', 'manual_only'],
+      },
+    }
+    const unreadablePos: Position = {
+      ...ethPartialPos,
+      protection_status: 'unreadable',
+      issues: [{ code: 'unreadable_quantity', params: { kind: 'stop_loss' } }],
+    }
+    renderTab({
+      positions: [unreadablePos],
+      startContext: { ...startContext, positions: [unreadableLp] },
+    })
+    expect(screen.queryByRole('button', { name: '补止损并接管' })).toBeNull()
+    expect(screen.getByRole('button', { name: '平仓' })).toBeInTheDocument()
+
+    await openRowMenu(0)
+    expect(await screen.findByRole('menuitem', { name: '限时禁动' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '仅人工' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '补止损并接管' })).toBeNull()
+  })
+
+  it('P7 DropdownMenu: mouse and keyboard open/select/Escape never bubble to row onSelectSymbol', async () => {
+    const onSelectSymbol = vi.fn()
+    const onAskNofxi = vi.fn()
+    renderTab({
+      positions: [ethPartialPos],
+      startContext: { ...startContext, positions: [ethPartialLp] },
+      onSelectSymbol,
+      onAskNofxi,
+    })
+
+    // Mouse click trigger + mouse click item.
+    const trigger = await openRowMenu(0)
+    expect(onSelectSymbol).not.toHaveBeenCalled()
+    await clickMenuItem('问 NOFXi')
+    await waitFor(() => expect(onAskNofxi).toHaveBeenCalledTimes(1))
+    expect(onSelectSymbol).not.toHaveBeenCalled()
+
+    // Keyboard ArrowDown opens menu, Escape closes and restores focus to trigger.
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    await screen.findByRole('menu')
+    fireEvent.keyDown(document, { key: 'ArrowDown', code: 'ArrowDown' })
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    await waitFor(() => expect(trigger).toHaveFocus())
+
+    // Keyboard ArrowDown open + Enter selects menuitem without row bubble.
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    const item = await screen.findByRole('menuitem', { name: '问 NOFXi' })
+    item.focus()
+    fireEvent.keyDown(item, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(onAskNofxi).toHaveBeenCalledTimes(2))
+    expect(onSelectSymbol).not.toHaveBeenCalled()
+  })
+
+  it('P7 noTouch shadcn Dialog closes on Escape with zero management requests and validates minutes', async () => {
+    renderTab({ positions: [positions[0]], startContext })
+    const trigger = await openRowMenu(0)
+    await clickMenuItem('限时禁动')
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveAttribute('data-testid', 'notouch-dialog')
+
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByTestId('notouch-dialog')).toBeNull()
+    )
+    expect(api.updatePositionManagement).not.toHaveBeenCalled()
+    await waitFor(() => expect(trigger).toHaveFocus())
+
+    // Reopen via keyboard, enter invalid custom minutes.
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    await screen.findByRole('menu')
+    await clickMenuItem('限时禁动')
+    const input = await screen.findByLabelText('自定义分钟数')
+    fireEvent.change(input, { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认设置禁动' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '请输入 1 到 10080 之间的分钟数。'
+    )
+    expect(api.updatePositionManagement).not.toHaveBeenCalled()
+  })
+
+  it('P7 close_incomplete reports localized remaining quantity and never auto-resends full close', async () => {
+    vi.mocked(api.closePosition).mockResolvedValueOnce({
+      message: 'partial',
+      stage: 'close_incomplete',
+      remaining_quantity: 0.25,
+      remaining: { remaining_quantity: 0.25, quantity_known: true },
+    } as unknown as Awaited<ReturnType<typeof api.closePosition>>)
+
+    renderTab()
+    fireEvent.click(screen.getAllByRole('button', { name: '平仓' })[0])
+    fireEvent.click(await screen.findByRole('button', { name: '确认' }))
+
+    await waitFor(() => expect(api.closePosition).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(h.toastWarning).toHaveBeenCalledWith('剩余 0.25 BTC')
+    )
+    expect(h.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('uses localized failure toast instead of raw err.message on management error', async () => {
+    vi.mocked(api.updatePositionManagement).mockRejectedValueOnce(
+      new Error('sql: connection refused 10.0.0.4:5432 internal')
+    )
+    renderTab()
+    await openRowMenu(0)
+    await clickMenuItem('仅人工')
+    fireEvent.click(await screen.findByRole('button', { name: '确认' }))
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('操作失败'))
+    for (const call of h.toastError.mock.calls) {
+      expect(String(call[0])).not.toContain('sql:')
+      expect(String(call[0])).not.toContain('10.0.0.4')
+    }
   })
 })

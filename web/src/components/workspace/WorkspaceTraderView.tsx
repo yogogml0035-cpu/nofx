@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   BarChart3,
   Check,
   Copy,
@@ -9,6 +10,8 @@ import {
   Loader2,
   Pencil,
   Play,
+  Shield,
+  ShieldAlert,
   Square,
   TrendingUp,
   Wallet,
@@ -27,7 +30,6 @@ import type {
   WorkspaceTraderSummary,
 } from '../../types'
 import { ChartTabs } from '../charts/ChartTabs'
-import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
 import { GridRiskPanel } from '../strategy/GridRiskPanel'
 import { DecisionCard } from '../trader/DecisionCard'
 import { PositionHistory } from '../trader/PositionHistory'
@@ -38,7 +40,6 @@ import {
   isPerpDexExchange,
   truncateAddress,
 } from '../trader/model-constants'
-import { formatMoment } from '../trader/positionDisplay'
 import {
   Select,
   SelectContent,
@@ -49,6 +50,8 @@ import {
 import { isTraderActive } from '../../lib/api/traders'
 import { WorkspacePositionsTab } from './WorkspacePositionsTab'
 import { getEffectiveRuntimeStatus } from './workspaceRefresh'
+import { buildProtectionRuntimeDisplay } from './protectionRuntimeDisplay'
+import { Button } from '@/components/ui/button'
 
 type DetailTab = 'positions' | 'decisions' | 'history'
 
@@ -97,31 +100,29 @@ function MetricCard({
   loading?: boolean
 }) {
   return (
-    <div className="nofx-workspace-card group relative overflow-hidden">
-      <Icon className="absolute right-3.5 top-3.5 h-6 w-6 text-[#dce4f2] transition-colors group-hover:text-[#c2cfe2]" />
-      <div className="text-xs font-medium text-nofx-text-muted">{title}</div>
+    <div className="nofx-workspace-card group relative overflow-hidden text-card-foreground">
+      <Icon className="absolute right-3.5 top-3.5 h-6 w-6 text-primary/15" aria-hidden="true" />
+      <div className="text-xs font-medium text-muted-foreground">{title}</div>
       {loading ? (
         <div className="mt-2 space-y-2">
-          <div className="h-6 w-24 animate-pulse rounded bg-nofx-bg-deeper" />
-          <div className="h-3 w-16 animate-pulse rounded bg-nofx-bg-deeper" />
+          <div className="h-6 w-24 animate-pulse rounded bg-muted" />
+          <div className="h-3 w-16 animate-pulse rounded bg-muted" />
         </div>
       ) : (
         <>
-          <div className="mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold text-nofx-text-main">
+          <div className="mt-2 flex items-baseline gap-1 font-mono text-xl font-semibold text-foreground">
             <span>{value}</span>
             {unit && (
-              <span className="text-xs font-medium text-nofx-text-muted">
+              <span className="text-xs font-medium text-muted-foreground">
                 {unit}
               </span>
             )}
           </div>
-          {change !== undefined && (
+          {change !== undefined && Number.isFinite(change) && (
             <div
-              className={`mt-1 flex items-center gap-1 text-xs font-semibold ${
-                positive ? 'text-nofx-success' : 'text-nofx-danger'
-              }`}
+              className="mt-1 flex items-center gap-1 text-xs font-semibold text-foreground"
             >
-              <span>{positive ? '▲' : '▼'}</span>
+              <span aria-hidden="true">{positive ? '▲' : '▼'}</span>
               <span>
                 {positive ? '+' : ''}
                 {change.toFixed(2)}%
@@ -129,7 +130,7 @@ function MetricCard({
             </div>
           )}
           {subtitle && (
-            <div className="mt-1 text-xs text-nofx-text-muted">{subtitle}</div>
+            <div className="mt-1 text-xs text-muted-foreground">{subtitle}</div>
           )}
         </>
       )}
@@ -140,17 +141,24 @@ function MetricCard({
 function runtimeStatusDotClass(status: TraderRuntimeStatus): string {
   switch (status) {
     case 'running':
-      return 'bg-nofx-success'
+      return 'bg-success'
     case 'recovering':
       return 'bg-sky-600'
     case 'restricted':
       return 'bg-amber-600'
     case 'failed':
-      return 'bg-nofx-danger'
+      return 'bg-destructive'
     case 'stopped':
     default:
-      return 'bg-nofx-text-muted/60'
+      return 'bg-muted-foreground/60'
   }
+}
+
+function keeperBadgeClass(tone: 'neutral' | 'warning' | 'danger'): string {
+  if (tone === 'neutral') {
+    return 'inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-xs font-semibold text-secondary-foreground'
+  }
+  return 'inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-foreground'
 }
 
 export function WorkspaceTraderView({
@@ -199,7 +207,6 @@ export function WorkspaceTraderView({
         runtime_status: traderSummary?.runtime_status,
         is_running: isRunning,
       })
-  const runtimeReason = traderSummary?.reason
   const displayedRunning = isToggling ? !isRunning : isRunning
   const aiModel = traderSummary?.ai_model ?? ''
   const exchangeId = traderSummary?.exchange_id
@@ -255,65 +262,76 @@ export function WorkspaceTraderView({
     })
   }
 
-  const safeModeActive = Boolean(status?.safe_mode || traderSummary?.safe_mode)
-  const safeModeReason =
-    status?.safe_mode_reason || traderSummary?.safe_mode_reason
-  const openBlocked = Boolean(
-    status?.protection_monitor?.open_blocked || traderSummary?.open_blocked
+  const runtimeView = buildProtectionRuntimeDisplay(
+    {
+      isRunning,
+      runtimeStatus,
+      quietStopped: status?.quiet_stopped ?? traderSummary?.quiet_stopped,
+      positionSnapshotKnown:
+        status?.position_snapshot_known ??
+        traderSummary?.position_snapshot_known,
+      positionCount:
+        status?.position_count ?? traderSummary?.position_count,
+      pendingIntents:
+        status?.pending_intents ?? traderSummary?.pending_intents,
+      pendingStopOps:
+        status?.pending_stop_ops ?? traderSummary?.pending_stop_ops,
+      activeProtectionReplacements:
+        status?.active_protection_replacements ??
+        traderSummary?.active_protection_replacements,
+      keeperState: status?.keeper_state ?? traderSummary?.keeper_state,
+      protectionMonitorState:
+        status?.protection_monitor_state ??
+        traderSummary?.protection_monitor_state,
+      openBlocked: Boolean(
+        status?.protection_monitor?.open_blocked ??
+          traderSummary?.open_blocked
+      ),
+      safeMode: Boolean(status?.safe_mode || traderSummary?.safe_mode),
+      alertReasons:
+        status?.alert_reasons ?? traderSummary?.alert_reasons ?? [],
+    },
+    language
   )
-  const openBlockReason =
-    status?.protection_monitor?.open_block_reason ||
-    traderSummary?.open_block_reason
+  const formatMetricValue = (v?: number, digits = 2): string =>
+    typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '--'
   const positionCount = positions?.length ?? account?.position_count ?? 0
 
   return (
     <div data-testid="workspace-trader-stage" className="min-w-0 space-y-4">
-      <div className="nofx-workspace-card space-y-3">
+      <div className="nofx-workspace-card space-y-3 text-card-foreground">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
-            <div className="relative shrink-0">
-              <PunkAvatar
-                seed={getTraderAvatar(traderId, traderName)}
-                size={44}
-                className="rounded-xl"
-              />
-              <span
-                data-testid="trader-avatar-status-dot"
-                aria-hidden="true"
-                className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-white ${runtimeStatusDotClass(runtimeStatus)}`}
-              />
-            </div>
-
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-lg font-semibold tracking-tight text-nofx-text-main">
+                <h1 className="break-words text-lg font-semibold tracking-tight text-foreground">
                   {traderName}
                 </h1>
               </div>
 
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-nofx-text-muted">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                 {aiModel && (
-                  <span className="rounded border border-[#295be8]/20 bg-[#edf2ff] px-2 py-0.5 font-medium text-[#295be8]">
+                  <span className="rounded border border-primary/20 bg-accent px-2 py-0.5 font-medium text-accent-foreground">
                     {getModelDisplayName(aiModel.split('_').pop() || aiModel)}
                   </span>
                 )}
-                <span className="rounded border border-[var(--line)] bg-[#f8fafd] px-2 py-0.5 font-medium text-nofx-text-main">
+                <span className="rounded border border-border bg-muted px-2 py-0.5 font-medium text-foreground">
                   {getExchangeDisplayName(exchangeId, exchanges ?? [])}
                 </span>
-                <span className="rounded border border-[var(--line)] bg-[#f8fafd] px-2 py-0.5 font-medium text-nofx-text-main">
+                <span className="rounded border border-border bg-muted px-2 py-0.5 font-medium text-foreground">
                   {strategyName || t('dashboardPage.noStrategy', language)}
                 </span>
                 {status && (
                   <>
-                    <span className="px-1 text-nofx-text-muted">
+                    <span className="px-1 text-muted-foreground">
                       {t('dashboardPage.cycles', language)}:{' '}
-                      <strong className="font-mono text-nofx-text-main">
+                      <strong className="font-mono text-foreground">
                         {status.call_count}
                       </strong>
                     </span>
-                    <span className="px-1 text-nofx-text-muted">
+                    <span className="px-1 text-muted-foreground">
                       {t('dashboardPage.runtime', language)}:{' '}
-                      <strong className="font-mono text-nofx-text-main">
+                      <strong className="font-mono text-foreground">
                         {status.runtime_minutes}{' '}
                         {t('dashboardPage.minutes', language)}
                       </strong>
@@ -323,9 +341,9 @@ export function WorkspaceTraderView({
               </div>
 
               {exchanges && isPerpDex && walletAddress && (
-                <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-nofx-text-muted">
+                <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   <span>{t('dashboardPage.wallet', language)}:</span>
-                  <span className="font-mono text-nofx-text-main">
+                  <span className="font-mono text-foreground">
                     {showWalletAddress
                       ? walletAddress
                       : truncateAddress(walletAddress)}
@@ -333,7 +351,12 @@ export function WorkspaceTraderView({
                   <button
                     type="button"
                     onClick={() => setShowWalletAddress((prev) => !prev)}
-                    className="rounded p-0.5 hover:bg-nofx-bg-deeper"
+                    aria-label={
+                      showWalletAddress
+                        ? t('traderDashboard.hideAddress', language)
+                        : t('traderDashboard.showFullAddress', language)
+                    }
+                    className="rounded p-0.5 hover:bg-muted"
                     title={
                       showWalletAddress
                         ? t('traderDashboard.hideAddress', language)
@@ -341,21 +364,22 @@ export function WorkspaceTraderView({
                     }
                   >
                     {showWalletAddress ? (
-                      <EyeOff className="h-3 w-3" />
+                      <EyeOff className="h-3 w-3" aria-hidden="true" />
                     ) : (
-                      <Eye className="h-3 w-3" />
+                      <Eye className="h-3 w-3" aria-hidden="true" />
                     )}
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyAddress}
-                    className="rounded p-0.5 hover:bg-nofx-bg-deeper"
+                    aria-label={t('traderDashboard.copyAddress', language)}
+                    className="rounded p-0.5 hover:bg-muted"
                     title={t('traderDashboard.copyAddress', language)}
                   >
                     {copiedAddress ? (
-                      <Check className="h-3 w-3 text-nofx-success" />
+                      <Check className="h-3 w-3 text-primary" aria-hidden="true" />
                     ) : (
-                      <Copy className="h-3 w-3" />
+                      <Copy className="h-3 w-3" aria-hidden="true" />
                     )}
                   </button>
                 </div>
@@ -364,143 +388,110 @@ export function WorkspaceTraderView({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={() => onEditTrader(traderId)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-white px-3 py-1.5 text-xs font-semibold text-nofx-text-main transition-colors hover:border-[#c8d7fc] hover:bg-[#f4f7ff] hover:text-[#295be8]"
+              className="border-border bg-card text-xs font-semibold text-foreground hover:bg-accent hover:text-accent-foreground"
             >
               {isRunning ? (
-                <Eye className="h-3.5 w-3.5" />
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
-                <Pencil className="h-3.5 w-3.5" />
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               {isRunning ? t('viewConfig', language) : t('edit', language)}
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant={displayedRunning ? 'destructive' : 'default'}
+              size="sm"
               onClick={() => onToggleTrader(traderId, isRunning, traderName)}
               disabled={isToggling}
               aria-busy={isToggling}
-              className={`inline-flex min-w-[5.25rem] items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-wait disabled:opacity-70 ${
-                displayedRunning
-                  ? 'border-nofx-danger/30 bg-nofx-danger/10 text-nofx-danger hover:bg-nofx-danger/15'
-                  : 'border-nofx-success/30 bg-nofx-success/10 text-nofx-success hover:bg-nofx-success/15'
-              }`}
+              className="min-w-[5.25rem] gap-1.5 text-xs font-semibold"
             >
               {isToggling ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : displayedRunning ? (
-                <Square className="h-3 w-3 fill-current" />
+                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
               ) : (
-                <Play className="h-3 w-3 fill-current" />
+                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
               )}
               {displayedRunning ? t('stop', language) : t('start', language)}
-            </button>
+            </Button>
           </div>
         </div>
 
         <div
-          className="nofx-workspace-status-bar"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-foreground"
           data-testid="workspace-status-bar"
         >
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span
-              className={
-                runtimeStatus === 'running'
-                  ? 'font-semibold text-nofx-success'
-                  : runtimeStatus === 'recovering'
-                    ? 'font-semibold text-sky-700'
-                    : runtimeStatus === 'restricted'
-                      ? 'font-semibold text-amber-800'
-                      : runtimeStatus === 'failed'
-                        ? 'font-semibold text-nofx-danger'
-                        : 'font-semibold text-nofx-text-muted'
-              }
-            >
-              {runtimeStatus === 'running'
-                ? t('dashboardStatus.running', language)
-                : runtimeStatus === 'recovering'
-                  ? t('workspace.overview.statusRecovering', language)
-                  : runtimeStatus === 'restricted'
-                    ? t('workspace.overview.statusRestricted', language)
-                    : runtimeStatus === 'failed'
-                      ? t('workspace.overview.statusFailed', language)
-                      : t('dashboardStatus.stopped', language)}
-              {runtimeReason ? `: ${runtimeReason}` : ''}
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs font-semibold text-foreground">
+              <span
+                data-testid="trader-avatar-status-dot"
+                aria-hidden="true"
+                className={`h-2 w-2 shrink-0 rounded-full ${runtimeStatusDotClass(runtimeStatus)}`}
+              />
+              <span>{runtimeView.runtimeLabel}</span>
             </span>
 
-            {status?.protection_monitor && (
-              <>
-                <span
-                  className={
-                    status.protection_monitor.open_blocked ||
-                    status.protection_monitor.alert_level === 'critical'
-                      ? 'font-semibold text-nofx-danger'
-                      : status.protection_monitor.state === 'degraded' ||
-                          status.protection_monitor.alert_level === 'warning'
-                        ? 'font-semibold text-amber-700'
-                        : status.protection_monitor.state === 'running'
-                          ? 'text-nofx-success'
-                          : 'text-nofx-text-muted'
-                  }
-                  title={
-                    status.protection_monitor.open_block_reason ||
-                    status.protection_monitor.alert_message ||
-                    status.protection_monitor.last_reconcile_error ||
-                    ''
-                  }
-                >
-                  {t('dashboardStatus.protMonitor', language)}:{' '}
-                  {status.protection_monitor.state}
-                  {status.protection_monitor.ws_state !== 'disabled'
-                    ? ` (WS:${status.protection_monitor.ws_state})`
-                    : ''}
-                </span>
-                {status.protection_monitor.last_reconcile_at_ms > 0 && (
-                  <span className="text-nofx-text-muted">
-                    {t('dashboardStatus.reconcile', language)}{' '}
-                    {formatMoment(
-                      status.protection_monitor.last_reconcile_at_ms,
-                      language
-                    )}
-                  </span>
-                )}
-              </>
-            )}
-
-            {openBlocked && (
+            {runtimeView.keeperLabel && (
               <span
-                className="rounded bg-nofx-danger/12 px-1.5 py-0.5 font-semibold text-nofx-danger"
-                role="alert"
+                data-testid="keeper-state-badge"
+                className={keeperBadgeClass(runtimeView.keeperTone)}
               >
-                {t('dashboardStatus.opensBlocked', language)}
-                {openBlockReason ? `: ${openBlockReason}` : ''}
+                {runtimeView.keeperTone === 'neutral' ? (
+                  <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{runtimeView.keeperLabel}</span>
               </span>
             )}
 
-            {safeModeActive && (
+            {runtimeView.riskItems.map((item) => (
               <span
-                className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-800"
+                key={item.key}
+                className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{item.text}</span>
+              </span>
+            ))}
+
+            {runtimeView.openBlockedLabel && (
+              <span
+                className="inline-flex items-center gap-1 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-xs font-semibold text-foreground"
                 role="alert"
               >
-                {t('dashboardStatus.safeMode', language)}
-                {safeModeReason ? `: ${safeModeReason}` : ''}
+                {runtimeView.openBlockedLabel}
+              </span>
+            )}
+
+            {runtimeView.safeModeLabel && (
+              <span
+                className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-xs font-semibold text-foreground"
+                role="alert"
+              >
+                {runtimeView.safeModeLabel}
               </span>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             {account ? (
-              <span>
+              <span className="text-muted-foreground">
                 {t('dashboardStatus.updated', language)} {lastUpdate}
               </span>
             ) : accountFailed ? (
-              <span className="text-nofx-danger">
+              <span className="font-medium text-foreground">
                 {t('traderDashboard.accountFetchFailed', language)}
               </span>
             ) : (
-              <span className="inline-block h-3 w-20 animate-pulse rounded bg-nofx-bg-deeper" />
+              <span className="inline-block h-3 w-20 animate-pulse rounded bg-muted" />
             )}
           </div>
         </div>
@@ -513,10 +504,14 @@ export function WorkspaceTraderView({
           value={
             accountFailed && !account
               ? '--'
-              : `${account?.total_equity?.toFixed(2) ?? '--'}`
+              : formatMetricValue(account?.total_equity)
           }
           unit="USDT"
-          change={account ? account.total_pnl_pct || 0 : undefined}
+          change={
+            account && Number.isFinite(account.total_pnl_pct)
+              ? account.total_pnl_pct
+              : undefined
+          }
           positive={(account?.total_pnl ?? 0) >= 0}
           loading={!account && !accountFailed}
         />
@@ -526,20 +521,16 @@ export function WorkspaceTraderView({
           value={
             accountFailed && !account
               ? '--'
-              : `${account?.available_balance?.toFixed(2) ?? '--'}`
+              : formatMetricValue(account?.available_balance)
           }
           unit="USDT"
           subtitle={
-            accountFailed && !account
-              ? '--'
-              : `${
-                  account?.available_balance && account?.total_equity
-                    ? (
-                        (account.available_balance / account.total_equity) *
-                        100
-                      ).toFixed(1)
-                    : '--'
-                }% ${t('free', language)}`
+            account &&
+            Number.isFinite(account.available_balance) &&
+            Number.isFinite(account.total_equity) &&
+            account.total_equity > 0
+              ? `${((account.available_balance / account.total_equity) * 100).toFixed(1)}% ${t('free', language)}`
+              : `--% ${t('free', language)}`
           }
           loading={!account && !accountFailed}
         />
@@ -549,14 +540,17 @@ export function WorkspaceTraderView({
           value={
             accountFailed && !account
               ? '--'
-              : `${
-                  account?.total_pnl !== undefined && account.total_pnl >= 0
-                    ? '+'
-                    : ''
-                }${account?.total_pnl?.toFixed(2) ?? '--'}`
+              : typeof account?.total_pnl === 'number' &&
+                  Number.isFinite(account.total_pnl)
+                ? `${account.total_pnl >= 0 ? '+' : ''}${account.total_pnl.toFixed(2)}`
+                : '--'
           }
           unit="USDT"
-          change={account ? account.total_pnl_pct || 0 : undefined}
+          change={
+            account && Number.isFinite(account.total_pnl_pct)
+              ? account.total_pnl_pct
+              : undefined
+          }
           positive={(account?.total_pnl ?? 0) >= 0}
           loading={!account && !accountFailed}
         />
@@ -566,13 +560,17 @@ export function WorkspaceTraderView({
           value={
             accountFailed && !account
               ? '--'
-              : `${account?.position_count ?? '--'}`
+              : account && Number.isFinite(account.position_count)
+                ? `${account.position_count}`
+                : '--'
           }
           unit="ACTIVE"
           subtitle={
-            accountFailed && !account
-              ? `${t('margin', language)}: --`
-              : `${t('margin', language)}: ${account?.margin_used_pct?.toFixed(1) ?? '--'}%`
+            `${t('margin', language)}: ${
+              account && Number.isFinite(account.margin_used_pct)
+                ? `${account.margin_used_pct.toFixed(1)}%`
+                : '--'
+            }`
           }
           loading={!account && !accountFailed}
         />
@@ -590,7 +588,7 @@ export function WorkspaceTraderView({
 
       <div
         ref={chartSectionRef}
-        className="scroll-mt-28 min-w-0 h-[460px] lg:h-[500px]"
+        className="scroll-mt-28 min-h-[460px] min-w-0 lg:h-[500px]"
       >
         <ChartTabs
           traderId={traderId}
@@ -601,8 +599,8 @@ export function WorkspaceTraderView({
         />
       </div>
 
-      <section className="nofx-workspace-card min-w-0">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
+      <section className="nofx-workspace-card min-w-0 text-card-foreground">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
           <div role="tablist" className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -628,8 +626,8 @@ export function WorkspaceTraderView({
                 onClick={() => setActiveTab(tab.id)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                   activeTab === tab.id
-                    ? 'bg-[#edf2ff] text-[#295be8]'
-                    : 'text-nofx-text-muted hover:bg-[#f4f7fc] hover:text-nofx-text-main'
+                    ? 'bg-accent text-accent-foreground'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                 }`}
               >
                 {tab.label}
@@ -640,7 +638,7 @@ export function WorkspaceTraderView({
           {activeTab === 'decisions' && (
             <div className="flex items-center gap-2">
               {decisions && decisions.length > 0 && (
-                <span className="text-xs text-nofx-text-muted">
+                <span className="text-xs text-muted-foreground">
                   {t('lastCycles', language, { count: decisions.length })}
                 </span>
               )}
@@ -696,15 +694,15 @@ export function WorkspaceTraderView({
                 />
               ))
             ) : decisionsFailed ? (
-              <div className="py-10 text-center text-sm text-nofx-text-muted">
+              <div className="py-10 text-center text-sm text-muted-foreground">
                 {t('traderDashboard.decisionsFetchFailed', language)}
               </div>
             ) : (
               <div className="py-10 text-center">
-                <div className="text-sm font-semibold text-nofx-text-main">
+                <div className="text-sm font-semibold text-foreground">
                   {t('noDecisionsYet', language)}
                 </div>
-                <div className="mt-1 text-xs text-nofx-text-muted">
+                <div className="mt-1 text-xs text-muted-foreground">
                   {t('aiDecisionsWillAppear', language)}
                 </div>
               </div>

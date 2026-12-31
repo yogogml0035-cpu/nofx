@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { createChart } from 'lightweight-charts'
 import { LanguageProvider } from '../../contexts/LanguageContext'
 import { httpClient } from '../../lib/httpClient'
 import { AdvancedChart } from './AdvancedChart'
@@ -139,5 +140,32 @@ describe('AdvancedChart protection overlay', () => {
       expect(screen.getByText(/SL 92000 \(0\.01\)/)).toBeTruthy()
       expect(screen.getByText(/TP 105000 \(0\.01\)/)).toBeTruthy()
     })
+  })
+
+  it('renders clean canvas without TradingView attribution link or logo', async () => {
+    vi.mocked(httpClient.request).mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/klines')) {
+        return { success: true, data: [] }
+      }
+      return { success: true, data: [] }
+    })
+
+    const { container } = render(
+      <LanguageProvider>
+        <AdvancedChart symbol="BTCUSDT" traderID="trader-1" />
+      </LanguageProvider>
+    )
+
+    await vi.advanceTimersByTimeAsync(1100)
+
+    expect(createChart).toHaveBeenCalledWith(
+      expect.any(HTMLElement),
+      expect.objectContaining({
+        layout: expect.objectContaining({ attributionLogo: false }),
+      })
+    )
+    expect(container.querySelector('a[href*="tradingview.com"]')).toBeNull()
+    expect(container.textContent).not.toContain('TradingView')
+    expect(container.textContent).not.toContain('Lightweight Charts')
   })
 })

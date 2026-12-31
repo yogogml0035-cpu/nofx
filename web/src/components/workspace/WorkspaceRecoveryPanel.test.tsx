@@ -1,3 +1,4 @@
+import '@/components/ui/test-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { WorkspaceRecoveryPanel } from './WorkspaceRecoveryPanel'
@@ -81,6 +82,8 @@ describe('WorkspaceRecoveryPanel', () => {
 
     fireEvent.click(confirmBtn)
     fireEvent.click(confirmBtn)
+    ;(confirmBtn as HTMLButtonElement).click()
+    ;(confirmBtn as HTMLButtonElement).click()
     await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1))
     expect(onResolve).toHaveBeenCalledWith(
       expect.objectContaining({

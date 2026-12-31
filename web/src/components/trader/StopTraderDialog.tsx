@@ -6,11 +6,13 @@ import { newClientRequestId } from '../../lib/api/traders'
 import type { StopContextResponse } from '../../types'
 import {
   AlertDialog,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogTitle,
 } from '../ui/alert-dialog'
+import { Button } from '@/components/ui/button'
 import {
   emitStopToast,
   formatStopError,
@@ -52,38 +54,38 @@ export function StopPreviewList({
     (action) => action.authorized
   )
   const itemClass = compact
-    ? 'rounded-lg border border-[var(--line)] bg-[#f8fafd] px-2.5 py-1.5'
-    : 'rounded-lg border border-[var(--line)] bg-[#f8fafd] px-3 py-2'
+    ? 'rounded-lg border border-border bg-muted px-2.5 py-1.5'
+    : 'rounded-lg border border-border bg-muted px-3 py-2'
 
   return (
     <div
       className={compact ? 'space-y-1.5 text-[11px]' : 'space-y-2.5 text-xs'}
     >
       {contextLoadFailed ? (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/8 px-2.5 py-1.5 text-amber-900">
+        <div className="rounded-lg border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 text-foreground">
           {t('traders.stop.contextLoadFailed', language)}
         </div>
       ) : null}
 
       <ul
-        className={`${compact ? 'space-y-1.5' : 'space-y-2.5'} text-nofx-text-main`}
+        className={`${compact ? 'space-y-1.5' : 'space-y-2.5'} text-foreground`}
       >
         <li className={itemClass}>
-          <div className="font-semibold text-nofx-text-main">
+          <div className="font-semibold text-foreground">
             {t('traders.stop.inFlightLabel', language)}
           </div>
-          <p className="mt-0.5 break-words text-nofx-text-muted">
+          <p className="mt-0.5 break-words text-foreground">
             {t('traders.stop.inFlightBody', language)}
           </p>
         </li>
 
         <li className={itemClass}>
-          <div className="flex items-center gap-1.5 font-semibold text-nofx-text-main">
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+          <div className="flex items-center gap-1.5 font-semibold text-foreground">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-foreground" aria-hidden="true" />
             <span>{t('traders.stop.emergencyLabel', language)}</span>
           </div>
           {emergencyActions.length > 0 ? (
-            <ul className="mt-1 list-disc space-y-1 pl-4 text-nofx-text-muted">
+            <ul className="mt-1 list-disc space-y-1 pl-4 text-foreground">
               {emergencyActions.map((action, idx) => (
                 <li key={`${action.kind}-${idx}`} className="break-words">
                   {action.description}
@@ -91,20 +93,20 @@ export function StopPreviewList({
               ))}
             </ul>
           ) : (
-            <p className="mt-0.5 break-words text-nofx-text-muted">
+            <p className="mt-0.5 break-words text-foreground">
               {t('traders.stop.emergencyNone', language)}
             </p>
           )}
         </li>
 
         <li className={itemClass}>
-          <div className="font-semibold text-nofx-text-main">
+          <div className="font-semibold text-foreground">
             {t('traders.stop.gridLabel', language)}
           </div>
           {gridScope ? (
-            <div className="mt-0.5 space-y-1 text-nofx-text-muted">
+            <div className="mt-0.5 space-y-1 text-foreground">
               {gridScope.analysis_only ? (
-                <p className="break-words text-amber-800">
+                <p className="break-words font-medium text-foreground">
                   {t('traders.stop.gridAnalysisOnly', language)}
                 </p>
               ) : null}
@@ -121,7 +123,7 @@ export function StopPreviewList({
                       count: gridOrderIds.length,
                     })}
                   </p>
-                  <div className="max-h-24 overflow-y-auto break-all rounded border border-[var(--line)] bg-white px-2 py-1 font-mono text-[10.5px] text-nofx-text-main">
+                  <div className="max-h-24 overflow-y-auto break-all rounded border border-border bg-card px-2 py-1 font-mono text-[10.5px] text-foreground">
                     {gridOrderIds.join(', ')}
                   </div>
                 </>
@@ -132,23 +134,23 @@ export function StopPreviewList({
               ) : null}
             </div>
           ) : (
-            <p className="mt-0.5 break-words text-nofx-text-muted">
+          <p className="mt-0.5 break-words text-foreground">
               {t('traders.stop.gridGenericBody', language)}
             </p>
           )}
         </li>
 
         <li className={itemClass}>
-          <div className="font-semibold text-nofx-text-main">
+          <div className="font-semibold text-foreground">
             {t('traders.stop.positionsLabel', language)}
           </div>
-          <p className="mt-0.5 break-words text-nofx-text-muted">
+          <p className="mt-0.5 break-words text-foreground">
             {t('traders.stop.positionsBody', language)}
           </p>
         </li>
       </ul>
 
-      <p className="break-words text-[10.5px] text-nofx-text-muted">
+      <p className="break-words text-[11px] text-muted-foreground">
         {t('traders.stop.cancelChangesNothing', language)}
       </p>
     </div>
@@ -165,6 +167,13 @@ export function StopTraderDialog({
   onConfirm,
   onCancel,
 }: StopTraderDialogProps) {
+  const [returnFocusEl] = useState<HTMLElement | null>(() =>
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null
+  )
+
   return (
     <AlertDialog
       open={isOpen}
@@ -174,20 +183,29 @@ export function StopTraderDialog({
     >
       <AlertDialogContent
         data-testid="stop-trader-dialog"
-        className="max-h-[85vh] w-[calc(100vw-24px)] max-w-lg overflow-y-auto bg-white p-5 sm:p-6"
+        onEscapeKeyDown={(e) => {
+          if (isSubmitting) e.preventDefault()
+        }}
+        onCloseAutoFocus={(e) => {
+          if (returnFocusEl && returnFocusEl.isConnected) {
+            e.preventDefault()
+            returnFocusEl.focus()
+          }
+        }}
+        className="max-h-[85vh] w-[calc(100vw-24px)] max-w-lg overflow-y-auto border border-border bg-card p-5 text-card-foreground sm:p-6"
       >
         <div className="space-y-3 text-left">
           <div className="flex items-start gap-2.5">
-            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/12 text-amber-700">
-              <AlertTriangle className="h-4 w-4" />
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/12 text-foreground">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <AlertDialogTitle className="text-base font-semibold text-nofx-text-main">
+              <AlertDialogTitle className="text-base font-semibold text-foreground">
                 {t('traders.stop.confirmTitle', language, {
                   name: traderName,
                 })}
               </AlertDialogTitle>
-              <AlertDialogDescription className="mt-0.5 text-xs text-nofx-text-muted">
+              <AlertDialogDescription className="mt-0.5 text-xs text-muted-foreground">
                 {t('traders.stop.confirmSubtitle', language)}
               </AlertDialogDescription>
             </div>
@@ -200,29 +218,29 @@ export function StopTraderDialog({
           />
         </div>
 
-        <AlertDialogFooter className="mt-2 flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <button
+        <AlertDialogFooter className="mt-2 flex-col-reverse gap-2 sm:flex-row sm:justify-end sm:space-x-0">
+          <AlertDialogCancel
             type="button"
             disabled={isSubmitting}
-            onClick={onCancel}
-            className="inline-flex h-9 items-center justify-center rounded-lg border border-[var(--line)] bg-white px-4 text-xs font-semibold text-nofx-text-main transition-colors hover:bg-[#f4f7fc] disabled:cursor-not-allowed disabled:opacity-50"
+            className="mt-0 h-9 border-border bg-card px-4 text-xs font-semibold text-foreground hover:bg-accent"
           >
             {t('traders.stop.cancelBtn', language)}
-          </button>
-          <button
+          </AlertDialogCancel>
+          <Button
             type="button"
+            variant="destructive"
             disabled={isSubmitting}
             aria-busy={isSubmitting}
             onClick={onConfirm}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-nofx-danger px-4 text-xs font-semibold text-white transition-colors hover:brightness-95 disabled:cursor-wait disabled:opacity-70"
+            className="h-9 gap-1.5 px-4 text-xs font-semibold"
           >
             {isSubmitting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : null}
             {isSubmitting
               ? t('traders.stop.submitting', language)
               : t('traders.stop.confirmOk', language)}
-          </button>
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

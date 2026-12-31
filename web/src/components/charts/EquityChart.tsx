@@ -95,32 +95,44 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
     0
   )
 
+  const equityText =
+    typeof account?.total_equity === 'number' &&
+    Number.isFinite(account.total_equity)
+      ? account.total_equity.toFixed(2)
+      : '--'
+  const returnPct =
+    typeof series?.return === 'number' && Number.isFinite(series.return)
+      ? series.return * 100
+      : null
+
+  const cardClass =
+    'rounded-lg border border-border bg-card text-card-foreground'
+
   // Loading state - show skeleton
   if (isLoading) {
     return (
       <div
         className={
-          embedded ? 'flex h-full min-h-0 flex-col p-6' : 'binance-card p-6'
+          embedded
+            ? 'flex h-full min-h-0 flex-col p-6'
+            : `${cardClass} p-6`
         }
       >
         {!embedded && (
-          <h3
-            className="text-lg font-semibold mb-6"
-            style={{ color: '#192434' }}
-          >
+          <h3 className="mb-6 text-lg font-semibold text-card-foreground">
             {t('accountEquityCurve', language)}
           </h3>
         )}
         <div
           className={
-            embedded ? 'animate-pulse flex-1 min-h-0' : 'animate-pulse'
+            embedded ? 'flex-1 min-h-0' : undefined
           }
         >
           <div
             className={
               embedded
-                ? 'skeleton h-full min-h-64 w-full rounded'
-                : 'skeleton h-64 w-full rounded'
+                ? 'animate-pulse rounded bg-muted h-full min-h-64 w-full'
+                : 'animate-pulse rounded bg-muted h-64 w-full'
             }
           ></div>
         </div>
@@ -134,24 +146,16 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         className={
           embedded
             ? 'flex h-full min-h-0 items-center justify-center p-6'
-            : 'binance-card p-6'
+            : `${cardClass} p-6`
         }
       >
         <div
-          className="flex items-center gap-3 p-4 rounded"
-          style={{
-            background: 'rgba(214, 67, 58, 0.1)',
-            border: '1px solid rgba(214, 67, 58, 0.2)',
-          }}
+          role="alert"
+          className="flex items-center gap-3 rounded-md border border-border bg-muted p-4 text-foreground"
         >
-          <AlertTriangle className="w-6 h-6" style={{ color: '#D6433A' }} />
-          <div>
-            <div className="font-semibold" style={{ color: '#D6433A' }}>
-              {t('loadingError', language)}
-            </div>
-            <div className="text-sm" style={{ color: '#707e92' }}>
-              {error.message}
-            </div>
+          <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <div className="font-semibold text-sm">
+            {t('loadingError', language)}
           </div>
         </div>
       </div>
@@ -164,20 +168,17 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         className={
           embedded
             ? 'flex h-full min-h-0 flex-col items-center justify-center p-6'
-            : 'binance-card p-6'
+            : `${cardClass} p-6`
         }
       >
         {!embedded && (
-          <h3
-            className="text-lg font-semibold mb-6"
-            style={{ color: '#192434' }}
-          >
+          <h3 className="mb-6 text-lg font-semibold text-card-foreground">
             {t('accountEquityCurve', language)}
           </h3>
         )}
-        <div className="text-center py-16" style={{ color: '#707e92' }}>
+        <div className="py-16 text-center text-muted-foreground">
           <div className="mb-4 flex justify-center opacity-50">
-            <BarChart3 className="w-16 h-16" />
+            <BarChart3 className="h-16 w-16" aria-hidden="true" />
           </div>
           <div className="text-lg font-semibold mb-2">
             {t('noHistoricalData', language)}
@@ -192,8 +193,6 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
   const parsedNet = rawNet == null ? null : Number(rawNet)
   const currentNet =
     parsedNet !== null && Number.isFinite(parsedNet) ? parsedNet : null
-  const returnPct =
-    series?.return !== undefined ? series.return * 100 : null
   const isProfit = currentNet === null || currentNet >= 0
 
   // 计算Y轴范围
@@ -226,15 +225,10 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
           border: '1px solid rgba(25,36,52, 0.14)',
         }}
       >
-        <div className="text-xs mb-1" style={{ color: '#707e92' }}>
+        <div className="mb-1 text-xs text-muted-foreground">
           {new Date(data.timestamp).toLocaleString()}
         </div>
-        <div
-          className="text-sm mono font-bold"
-          style={{
-            color: present[present.length - 1] >= 0 ? '#2E8B57' : '#D6433A',
-          }}
-        >
+        <div className="mono text-sm font-bold text-foreground">
           {present[present.length - 1] >= 0 ? '+' : ''}
           {present[present.length - 1].toFixed(2)} USDT
         </div>
@@ -250,62 +244,44 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
       className={
         embedded
           ? 'flex h-full min-h-0 flex-col p-3 sm:p-5'
-          : 'binance-card p-3 sm:p-5 animate-fade-in'
+          : `${cardClass} p-3 sm:p-5`
       }
     >
       {/* Header */}
       <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
         <div className="flex-1">
           {!embedded && (
-            <h3
-              className="text-base sm:text-lg font-bold mb-2"
-              style={{ color: '#192434' }}
-            >
+            <h3 className="mb-2 text-base font-bold text-card-foreground sm:text-lg">
               {t('accountEquityCurve', language)}
             </h3>
           )}
           <div className="flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-4">
-            <span
-              className="text-2xl sm:text-3xl font-bold mono"
-              style={{ color: '#192434' }}
-            >
-              {account?.total_equity?.toFixed(2) ?? '0.00'}
-              <span
-                className="text-base sm:text-lg ml-1"
-                style={{ color: '#707e92' }}
-              >
+            <span className="mono text-2xl font-bold text-foreground sm:text-3xl">
+              <span data-testid="equity-total-value">{equityText}</span>
+              <span className="ml-1 text-base text-muted-foreground sm:text-lg">
                 USDT
               </span>
             </span>
             <div className="flex items-center gap-2 flex-wrap">
               <span
-                className="text-sm sm:text-lg font-bold mono px-2 sm:px-3 py-1 rounded flex items-center gap-1"
+                className="mono flex items-center gap-1 rounded border border-border px-2 py-1 text-sm font-bold text-foreground sm:px-3 sm:text-lg"
                 style={{
-                  color: isProfit ? '#2E8B57' : '#D6433A',
                   background: isProfit
                     ? 'rgba(46, 139, 87, 0.1)'
                     : 'rgba(214, 67, 58, 0.1)',
-                  border: `1px solid ${
-                    isProfit
-                      ? 'rgba(46, 139, 87, 0.2)'
-                      : 'rgba(214, 67, 58, 0.2)'
-                  }`,
                 }}
               >
                 {isProfit ? (
-                  <ArrowUp className="w-4 h-4" />
+                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
                 ) : (
-                  <ArrowDown className="w-4 h-4" />
+                  <ArrowDown className="h-4 w-4" aria-hidden="true" />
                 )}
                 {currentNet === null
                   ? '--'
                   : `${isProfit ? '+' : ''}${currentNet.toFixed(2)} USDT`}
               </span>
               {returnPct !== null ? (
-                <span
-                  className="text-xs sm:text-sm mono"
-                  style={{ color: '#707e92' }}
-                >
+                <span className="mono text-xs text-muted-foreground sm:text-sm">
                   ({returnPct >= 0 ? '+' : ''}
                   {returnPct.toFixed(2)}%)
                 </span>
@@ -324,19 +300,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         }
       >
         {/* NOFX Watermark */}
-        <div
-          style={{
-            position: 'absolute',
-            top: '15px',
-            right: '15px',
-            fontSize: '20px',
-            fontWeight: 'bold',
-            color: 'rgba(41,91,232, 0.15)',
-            zIndex: 10,
-            pointerEvents: 'none',
-            fontFamily: 'monospace',
-          }}
-        >
+        <div className="pointer-events-none absolute right-[15px] top-[15px] z-10 font-mono text-xl font-bold text-primary/15">
           NOFX
         </div>
         <ResponsiveContainer width="100%" height={embedded ? '100%' : 280}>
@@ -405,61 +369,37 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         className="mt-3 shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 pt-3"
         style={{ borderTop: '1px solid rgba(25,36,52, 0.14)' }}
       >
-        <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">
-          <div
-            className="text-xs mb-1 uppercase tracking-wider"
-            style={{ color: '#707e92' }}
-          >
+        <div className="rounded bg-muted p-2">
+          <div className="mb-1 text-xs text-muted-foreground">
             {t('totalPnL', language)}
           </div>
-          <div
-            className="text-xs sm:text-sm font-bold mono"
-            style={{ color: '#192434' }}
-          >
+          <div className="mono text-xs font-bold text-foreground sm:text-sm">
             {currentNet === null
               ? '--'
               : `${isProfit ? '+' : ''}${currentNet.toFixed(2)} USDT`}
           </div>
         </div>
-        <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">
-          <div
-            className="text-xs mb-1 uppercase tracking-wider"
-            style={{ color: '#707e92' }}
-          >
+        <div className="rounded bg-muted p-2">
+          <div className="mb-1 text-xs text-muted-foreground">
             {t('currentEquity', language)}
           </div>
-          <div
-            className="text-xs sm:text-sm font-bold mono"
-            style={{ color: '#192434' }}
-          >
-            {account?.total_equity?.toFixed(2) ?? '--'} USDT
+          <div className="mono text-xs font-bold text-foreground sm:text-sm">
+            {equityText} {equityText !== '--' ? 'USDT' : ''}
           </div>
         </div>
-        <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">
-          <div
-            className="text-xs mb-1 uppercase tracking-wider"
-            style={{ color: '#707e92' }}
-          >
+        <div className="rounded bg-muted p-2">
+          <div className="mb-1 text-xs text-muted-foreground">
             {t('historicalCycles', language)}
           </div>
-          <div
-            className="text-xs sm:text-sm font-bold mono"
-            style={{ color: '#192434' }}
-          >
+          <div className="mono text-xs font-bold text-foreground sm:text-sm">
             {pointCount} {t('cycles', language)}
           </div>
         </div>
-        <div className="rounded bg-nofx-accent/5 p-2 transition-all hover:bg-nofx-accent/50">
-          <div
-            className="text-xs mb-1 uppercase tracking-wider"
-            style={{ color: '#707e92' }}
-          >
+        <div className="rounded bg-muted p-2">
+          <div className="mb-1 text-xs text-muted-foreground">
             {t('displayRange', language)}
           </div>
-          <div
-            className="text-xs sm:text-sm font-bold mono"
-            style={{ color: '#192434' }}
-          >
+          <div className="mono text-xs font-bold text-foreground sm:text-sm">
             {t('allData', language)}
           </div>
         </div>
