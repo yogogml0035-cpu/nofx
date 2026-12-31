@@ -1,3 +1,4 @@
+import '@/components/ui/test-dom'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   act,
@@ -832,6 +833,38 @@ describe('WorkspacePage strip, overview, and empty state', () => {
   })
 })
 
+async function openPositionRowAskNofxi(symbol: string) {
+  let row: HTMLElement | undefined
+  await waitFor(() => {
+    row = screen
+      .getAllByRole('row')
+      .find(
+        (r) =>
+          r.textContent?.includes(symbol) &&
+          within(r).queryByRole('button', {
+            name: /^(More actions|更多操作)$/i,
+          })
+      )
+    expect(row).toBeTruthy()
+  })
+  const trigger = within(row as HTMLElement).getByRole('button', {
+    name: /^(More actions|更多操作)$/i,
+  })
+  fireEvent(
+    trigger,
+    new MouseEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      ctrlKey: false,
+    })
+  )
+  fireEvent.click(trigger)
+  fireEvent.click(
+    await screen.findByRole('menuitem', { name: /^(Ask NOFXi|问 NOFXi)$/i })
+  )
+}
+
 describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge', () => {
   it('renders identity header, operational alerts, 4 metrics, full-width ChartTabs, GridRiskPanel, and opens read-only config for running trader', async () => {
     vi.mocked(api.getStatus).mockResolvedValue({
@@ -840,6 +873,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
       grid_symbol: 'BTCUSDT',
       safe_mode: true,
       safe_mode_reason: 'exchange read error',
+      alert_reasons: [{ code: 'push_disconnected', params: {} }],
       protection_monitor: {
         state: 'degraded',
         ws_state: 'reconnecting',
@@ -881,10 +915,13 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     ).toBeInTheDocument()
 
     const statusBar = screen.getByTestId('workspace-status-bar')
-    expect(statusBar).toHaveTextContent('SAFE MODE')
-    expect(statusBar).toHaveTextContent('exchange read error')
-    expect(statusBar).toHaveTextContent('PROT: degraded (WS:reconnecting)')
-    expect(statusBar).toHaveTextContent('OPENS BLOCKED: protection unreadable')
+    expect(statusBar).toHaveTextContent('Running')
+    expect(statusBar).toHaveTextContent('Monitor degraded')
+    expect(statusBar).toHaveTextContent('Safe Mode')
+    expect(statusBar).toHaveTextContent('Opens Blocked')
+    expect(statusBar).not.toHaveTextContent(
+      /SAFE MODE|exchange read error|PROT:|WS:|OPENS BLOCKED|protection unreadable|push_disconnected/
+    )
 
     for (const label of [
       'Total Equity',
@@ -954,8 +991,7 @@ describe('WorkspacePage single-trader detail, bottom 3 tabs, and copilot bridge'
     expect(positionsTab).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('BTCUSDT')).toBeInTheDocument()
 
-    const askButtons = screen.getAllByRole('button', { name: /Ask NOFXi/i })
-    fireEvent.click(askButtons[0])
+    await openPositionRowAskNofxi('BTCUSDT')
 
     const copilot = await screen.findByTestId('copilot-slot')
     expect(copilot).toHaveTextContent('BTCUSDT')
@@ -1434,9 +1470,19 @@ describe('WorkspacePage safe start/stop controls', () => {
       },
     })
 
+    vi.mocked(api.getPositions).mockResolvedValue([
+      {
+        ...samplePositions[0],
+        protection_status: 'tp_only',
+        protection_coverage_valid: false,
+        stop_loss: 0,
+        issues: [{ code: 'missing', params: { kind: 'stop_loss' } }],
+      },
+    ])
+
     renderWorkspace({ initialPath: '/workspace?trader=running-2222' })
     const addProtBtn = await screen.findByRole('button', {
-      name: /^Add protection$/i,
+      name: /^Add stop-loss & handover$/i,
     })
     fireEvent.click(addProtBtn)
 
@@ -1574,8 +1620,7 @@ describe('WorkspacePage safe start/stop controls', () => {
     fireEvent.click(within(strip).getByRole('button', { name: /Close NOFXi/i }))
     expect(screen.queryByTestId('workspace-copilot-panel')).toBeNull()
 
-    const askBtn = await screen.findByRole('button', { name: /Ask NOFXi/i })
-    fireEvent.click(askBtn)
+    await openPositionRowAskNofxi('BTCUSDT')
 
     const focusBar = await screen.findByTestId('copilot-focus-bar')
     expect(focusBar).toHaveTextContent('Alpha')

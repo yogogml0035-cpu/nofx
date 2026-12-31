@@ -1,3 +1,4 @@
+import '@/components/ui/test-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   act,
@@ -3554,8 +3555,32 @@ describe('T09 end-to-end Ask NOFXi, empty-state conflict and standalone fallback
       </LanguageProvider>
     )
 
-    const askButtons = await screen.findAllByRole('button', { name: 'Ask NOFXi' })
-    fireEvent.click(askButtons[0])
+    let positionRow: HTMLElement | undefined
+    await waitFor(() => {
+      positionRow = screen
+        .getAllByRole('row')
+        .find(
+          (r) =>
+            r.textContent?.includes('ETHUSDT') &&
+            within(r).queryByRole('button', { name: 'More actions' })
+        )
+      expect(positionRow).toBeTruthy()
+    })
+    const rowMenuTrigger = within(positionRow as HTMLElement).getByRole(
+      'button',
+      { name: 'More actions' }
+    )
+    fireEvent(
+      rowMenuTrigger,
+      new MouseEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        ctrlKey: false,
+      })
+    )
+    fireEvent.click(rowMenuTrigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Ask NOFXi' }))
 
     const targetBar = await screen.findByTestId('copilot-draft-target')
     expect(targetBar).toHaveTextContent('Account A Alpha')
