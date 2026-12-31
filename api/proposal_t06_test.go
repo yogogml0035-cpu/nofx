@@ -220,18 +220,23 @@ func TestT06TaskCreateStandaloneDirectiveInterceptorHTTP(t *testing.T) {
 		require.NoError(t, err)
 		return len(tasks)
 	}
+	submittedCount := func() int {
+		sub.mu.Lock()
+		defer sub.mu.Unlock()
+		return len(sub.submitted)
+	}
 
 	directives := []string{"确认", "confirm", "Confirm", "CONFIRM", "prop_test123", "prop_abc-DEF_09", "  确认。  ", "confirm!"}
 	for _, msg := range directives {
 		for _, modelID := range []string{"model-user-a", ""} {
 			beforeTasks := countTasks()
-			beforeSubmits := len(sub.submitted)
+			beforeSubmits := submittedCount()
 			w, decoded := postAgentTask(t, srv, tokenA, taskCreateBody("req-dir-"+uuid.NewString(), msg, modelID, 0))
 			require.Equal(t, http.StatusBadRequest, w.Code, "directive %q (model=%q) must return 400, body=%s", msg, modelID, w.Body.String())
 			assert.Equal(t, "PROPOSAL_TARGET_REQUIRED", decoded["code"], "directive %q (model=%q) got body %s", msg, modelID, w.Body.String())
 			assert.Equal(t, beforeTasks, countTasks(), "intercepted directive must create zero agent_tasks rows")
 			h.RunTaskOnce(ctx)
-			assert.Equal(t, beforeSubmits, len(sub.submitted), "intercepted directive must cause zero model submissions")
+			assert.Equal(t, beforeSubmits, submittedCount(), "intercepted directive must cause zero model submissions")
 		}
 	}
 
@@ -245,7 +250,9 @@ func TestT06TaskCreateStandaloneDirectiveInterceptorHTTP(t *testing.T) {
 		assert.Equal(t, beforeTasks+1, countTasks(), "normal question must create a task row")
 	}
 	h.RunTaskOnce(ctx)
-	assert.GreaterOrEqual(t, len(sub.submitted), len(positiveQuestions), "normal questions must reach Harness/model submitter boundary")
+	require.Eventually(t, func() bool {
+		return submittedCount() >= len(positiveQuestions)
+	}, 5*time.Second, 10*time.Millisecond, "normal questions must reach Harness/model submitter boundary")
 
 	// Without model, normal question hits model gate while standalone directive still gets PROPOSAL_TARGET_REQUIRED.
 	wNoModelQ, decNoModelQ := postAgentTask(t, srv, tokenA, taskCreateBody("req-nm-q", "帮我确认一下 ETH 止损在不在", "", 0))
