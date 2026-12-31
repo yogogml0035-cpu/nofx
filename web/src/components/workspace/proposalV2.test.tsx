@@ -170,7 +170,12 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
           action_kind: 'trade.execute',
           status: 'confirmed',
           stage: 'close_incomplete',
-          result: { stage: 'close_incomplete', remaining_quantity: 0.25, operation_id: 'op-x' },
+          result: {
+            stage: 'close_incomplete',
+            remaining_quantity: 0.25,
+            remaining: { quantity_known: true, remaining_quantity: 0.25 },
+            operation_id: 'op-x',
+          },
         })}
         focusContext={focus}
         language="en"
@@ -490,6 +495,115 @@ describe('T08 N7 user-switch isolation and v2 dictionary completeness', () => {
         expect(text).not.toMatch(/\{[a-z_]+\}/)
       }
       expect(labels.formatDiffFieldLabel('totally_unknown_field', lang)).not.toContain('totally_unknown_field')
+    }
+  })
+})
+
+describe('T10 copilotUi whitelist maps and template completeness', () => {
+  it('every explicit whitelist map value resolves to a real zh/en string, never raw key or {placeholder}', async () => {
+    const labels = await import('./proposalV2Labels')
+    const maps = labels.COPILOT_LABEL_KEY_MAPS
+    expect(maps).toBeTypeOf('object')
+    expect(Object.keys(maps).length).toBeGreaterThanOrEqual(14)
+    for (const [group, map] of Object.entries(maps)) {
+      expect(Object.keys(map).length, group).toBeGreaterThan(0)
+      for (const [code, fullKey] of Object.entries(map)) {
+        expect(fullKey.startsWith('copilotUi.'), `${group}.${code}`).toBe(true)
+        const zh = t(fullKey, 'zh')
+        const en = t(fullKey, 'en')
+        expect(zh, `${group}.${code} zh`).not.toBe(fullKey)
+        expect(en, `${group}.${code} en`).not.toBe(fullKey)
+      }
+    }
+    for (const lang of ['zh', 'en'] as const) {
+      for (const actionKind of [
+        'strategy.create',
+        'strategy.update',
+        'strategy.delete',
+        'trader.create',
+        'trader.update',
+        'trader.start',
+        'trader.stop',
+        'trader.delete',
+        'trade.execute',
+      ]) {
+        expect(
+          labels.formatCardTitle(
+            { action_kind: actionKind, target_name: 'Alpha' },
+            true,
+            lang
+          )
+        ).not.toContain('{')
+      }
+      for (const key of [
+        'confirm',
+        'confirm_large',
+        'apply_shared',
+        'fork_for_trader',
+        'cancel',
+      ]) {
+        const opt = { key, target_trader_name: 'Alpha' }
+        expect(
+          labels.formatCardOptionLabel(opt, 2, 'Alpha', lang)
+        ).not.toContain('{')
+        expect(
+          labels.formatCardOptionDescription(opt, 2, lang)
+        ).not.toContain('{')
+      }
+      expect(
+        labels.formatCardOptionLabel(
+          { key: 'fork_for_trader' },
+          2,
+          undefined,
+          lang
+        )
+      ).not.toContain('{')
+    }
+  })
+
+  it('all backend warning codes and error codes render without raw code, key path, or placeholder residue even with empty params', async () => {
+    const labels = await import('./proposalV2Labels')
+    const { translations } = await import('../../i18n/translations')
+    const richParams = {
+      occupant_name: '长线',
+      other_trader_name: '网格',
+      trader_name: '短线',
+      count: 2,
+      notional: '25000',
+      field: 'leverage',
+      before: '10',
+      after: '5',
+      kind: 'trader',
+      basis: 'observed',
+      tag: 't-nofx-manual',
+    }
+    const warningCodes = [
+      ...Object.keys(translations.en.workspace.proposalV2.warnings),
+      'irreversible_delete',
+      'mystery_future_warning',
+    ]
+    for (const lang of ['zh', 'en'] as const) {
+      for (const code of warningCodes) {
+        for (const params of [richParams, {}]) {
+          const text = labels.formatCardWarning({ code, params }, lang)
+          expect(text).not.toBe(code)
+          expect(text).not.toContain('copilotUi.')
+          expect(text).not.toMatch(/\{[a-zA-Z_]+\}/)
+          expect(text).not.toContain('mystery_future_warning')
+        }
+      }
+      for (const code of Object.keys(labels.ERROR_LABEL_KEYS)) {
+        for (const params of [richParams, {}]) {
+          const text = labels.formatCardErrorReason(
+            {
+              ...cardV2({ status: 'failed', errorCode: code, reasonParams: params }),
+            } as never,
+            lang
+          )
+          expect(text).not.toContain('copilotUi.')
+          expect(text).not.toMatch(/\{[a-zA-Z_]+\}/)
+        }
+      }
     }
   })
 })
