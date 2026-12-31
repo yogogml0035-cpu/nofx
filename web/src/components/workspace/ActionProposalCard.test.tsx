@@ -170,7 +170,13 @@ describe('ActionProposalCard', () => {
     expect(card).toHaveTextContent('Failed')
     expect(card).not.toHaveTextContent('Pending confirmation')
     expect(card).toHaveTextContent('Starting the trader failed')
-    expect(within(card).queryAllByRole('button')).toHaveLength(0)
+    expect(
+      within(card).queryByRole('button', { name: /Confirm|Cancel/ })
+    ).toBeNull()
+    expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+    for (const b of within(card).queryAllByRole('button')) {
+      expect(b).toHaveTextContent('Details')
+    }
 
     rerender(
       <ActionProposalCard

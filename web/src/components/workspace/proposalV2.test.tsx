@@ -152,7 +152,11 @@ describe('T08 ActionProposalCard minimal v2 consumer and C3 live language switch
     expect(card).not.toHaveTextContent('请先停止')
     expect(card).not.toHaveTextContent('raw-ish legacy sentence')
     expect(card.innerHTML).not.toContain('occupant_owner_user_id')
-    expect(within(card).queryAllByRole('button')).toHaveLength(0)
+    expect(within(card).queryByRole('button', { name: /Confirm|确认|Cancel|取消/ })).toBeNull()
+    expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+    for (const b of within(card).queryAllByRole('button')) {
+      expect(b).toHaveTextContent('详情')
+    }
     expect(card).not.toHaveTextContent('Expires at')
 
     rerender(
@@ -759,17 +763,18 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
       modelsState: 'loaded' as const,
       onRetryModels: vi.fn(),
     }
-    const view = render(
+    const renderTree = (lang: 'zh' | 'en') => (
       <SWRConfig value={{ provider: () => new Map() }}>
         <MemoryRouter>
-          <WorkspaceCopilotPanel {...props} />
+          <WorkspaceCopilotPanel {...props} language={lang} />
         </MemoryRouter>
       </SWRConfig>
     )
+    const view = render(renderTree(initialLang))
     const textarea = await screen.findByRole('textbox')
     fireEvent.change(textarea, { target: { value: '测试卡片详情与阶段' } })
     fireEvent.keyDown(textarea, { key: 'Enter', code: 'Enter' })
-    return { ...view, props, fetchMock }
+    return { ...view, fetchMock, renderTree }
   }
 
   it('exposes safe 详情 from wire code and result.operation_id via real SSE, expands with 0 requests, localizes with 0 requests', async () => {
@@ -795,7 +800,7 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
       params: { occupant_name: '长线' },
       result: { stage: 'failed', operation_id: 'op-1' },
     }
-    const { rerender, props, fetchMock } = await renderPanelWithSse([wireCard])
+    const { rerender, fetchMock, renderTree } = await renderPanelWithSse([wireCard])
     const card = await screen.findByTestId(
       'action-proposal-card-prop-t10r2-sse-code',
       undefined,
@@ -819,13 +824,7 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
     expect(fetchMock.mock.calls.length).toBe(callsBeforeExpand)
     expect(api.confirmAgentProposal).not.toHaveBeenCalled()
 
-    rerender(
-      <SWRConfig value={{ provider: () => new Map() }}>
-        <MemoryRouter>
-          <WorkspaceCopilotPanel {...props} language="en" />
-        </MemoryRouter>
-      </SWRConfig>
-    )
+    rerender(renderTree('en'))
     const enDetails = within(card).getByRole('button', { name: 'Details' })
     expect(enDetails).toHaveAttribute('aria-expanded', 'true')
     expect(card.textContent).toContain('Error code')
@@ -862,7 +861,7 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
       params: {},
       result: { stage: 'not_sent', operation_id: 'op-ns-panel' },
     }
-    const { rerender, props } = await renderPanelWithSse([wireCard])
+    const { rerender, renderTree } = await renderPanelWithSse([wireCard])
     const card = await screen.findByTestId(
       'action-proposal-card-prop-t10r2-sse-ns',
       undefined,
@@ -877,16 +876,41 @@ describe('T10 R2 real SSE action_proposal through parseActionProposal into Works
     expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
     expect(card.querySelector('svg.lucide-check-circle-2')).toBeNull()
 
-    rerender(
-      <SWRConfig value={{ provider: () => new Map() }}>
-        <MemoryRouter>
-          <WorkspaceCopilotPanel {...props} language="en" />
-        </MemoryRouter>
-      </SWRConfig>
-    )
+    rerender(renderTree('en'))
     expect(card.textContent.toLowerCase()).toContain('not sent')
     expect(within(card).queryByRole('button', { name: 'Confirm' })).toBeNull()
     expect(within(card).queryByRole('button', { name: 'Cancel' })).toBeNull()
     expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+  })
+
+  it('keeps A9 failed card 详情 strictly limited to safe code with zero onResolve and zero network writes', async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const onResolve = vi.fn().mockResolvedValue(undefined)
+    const p = cardV2({
+      status: 'failed',
+      code: 'ACCOUNT_BUSY',
+      params: { occupant_name: '长线', with_positions: true },
+      result: { code: 'ACCOUNT_BUSY', stage: 'failed', error: 'raw-ish legacy sentence' },
+    })
+    const { container } = render(
+      <ActionProposalCard proposal={p} focusContext={focus} language="zh" onResolve={onResolve} />
+    )
+    const card = container.querySelector('[data-testid^="action-proposal-card-"]') as HTMLElement
+    expect(within(card).queryByRole('button', { name: /Confirm|确认|Cancel|取消/ })).toBeNull()
+    expect(within(card).queryByTestId('proposal-countdown')).toBeNull()
+    const toggle = within(card).getByRole('button', { name: '详情' })
+    fireEvent.click(toggle)
+    const dl = card.querySelector('dl')
+    expect(dl?.textContent).toContain('ACCOUNT_BUSY')
+    expect(dl?.textContent).not.toContain('Operation ID')
+    expect(dl?.textContent).not.toContain('操作号')
+    expect(dl?.textContent).not.toContain('occupant_name')
+    expect(dl?.textContent).not.toContain('raw-ish')
+    expect(dl?.textContent).not.toContain('prop-ui-1')
+    expect(dl?.textContent).not.toContain('tr-1')
+    expect(card.innerHTML).not.toContain('occupant_owner_user_id')
+    expect(onResolve).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })
