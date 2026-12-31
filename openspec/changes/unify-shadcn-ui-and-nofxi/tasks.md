@@ -21,7 +21,7 @@
 
 ## 3. 工作台与 NOFXi
 
-- [ ] 3.1 实现双层顶栏、可调悬浮分栏与窄屏抽屉，保留输入、选模、偏好和任务，去掉多余常驻元素。用 `npm --prefix web run test -- WorkspacePage WorkspaceCopilotPanel ChatInput`、V3 的 1023/1024、125%–200% 缩放和手机键盘验证 N3–N5。
+- [x] 3.1 实现双层顶栏、可调悬浮分栏与窄屏抽屉，保留输入、选模、偏好和任务，去掉多余常驻元素。用 `npm --prefix web run test -- WorkspacePage WorkspaceCopilotPanel ChatInput`、V3 的 1023/1024、125%–200% 缩放和手机键盘验证 N3–N5。
 - [x] 3.2 完成逐仓预填、草稿冲突处理、`409 POSITION_REF_STALE` 保留草稿并提示重绑/清除目标，彻底移除 `AskNofxiPayload.autoSend` 并补负例测试。用 `npm --prefix web run test -- WorkspacePositionsTab WorkspaceTraderView useCopilotChat` 验证 N6–N7、P4，以及换人、决策预填、解除焦点和无模型无请求。
 - [ ] 3.3 用 shadcn 组件完成工具折叠行、回答、可读确认卡、错误详情、倒计时及结果回查的视觉与交互收敛。用 `npm --prefix web run test -- ActionProposalCard WorkspaceCopilotPanel copilotStream useCopilotChat` 对照 V3–V5，验证状态、语言、失败防重与原卡刷新。
 - [ ] 3.4 迁移总览、图表、交易员、持仓、决策、历史、交接、冲突与停止视图，保护异常精确到侧并保留部分止盈价，移除误导入口。用 `npm --prefix web run test -- src/components/workspace src/components/trader src/components/charts` 和 V1/V2 核对 U6、P1–P7、C10 与持仓管理读回。
