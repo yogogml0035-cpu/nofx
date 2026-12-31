@@ -88,13 +88,14 @@ func TestWorkspaceReadOnlyToolsProjectKeeperCoverageAndRuntimeT03(t *testing.T) 
 			{Code: "coverage_short", Params: map[string]string{"kind": "take_profit"}},
 		},
 	}
+	lookupNowMs := time.Now().UTC().UnixMilli()
 	tm.SetWorkspaceRuntimeLookup(func(traderID string) (manager.WorkspaceTraderRuntime, bool) {
 		if traderID == "trader-a1" {
 			return &stubAgentWorkspaceRuntime{
 				isRunning: false,
 				health: types.ProtectionMonitorHealth{
 					State: "running", WSState: "connected", ReconcileIntervalMs: 20_000,
-					LastReconcileAtMs: time.Now().UTC().UnixMilli(), PositionSnapshotAtMs: time.Now().UTC().UnixMilli(),
+					LastReconcileAtMs: lookupNowMs, PositionSnapshotAtMs: lookupNowMs,
 				},
 				snapshots: map[string]types.EffectiveProtectionSnapshot{"ETHUSDT_short": partialSnap},
 			}, true
