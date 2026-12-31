@@ -14,6 +14,7 @@ import {
 } from './WorkspaceCopilotPanel'
 import { useAgentChatStore } from '../../stores/agentChatStore'
 import { httpClient } from '../../lib/httpClient'
+import { persistAgentMessages } from '../../lib/agentChatStorage'
 import { api } from '../../lib/api'
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet'
 import { SWRConfig } from 'swr'
@@ -39,6 +40,7 @@ import type {
   ActionProposal,
   AskNofxiPayload,
   AIModel,
+  MessageActionProposal,
   StartContextResponse,
   WorkspaceFocusContext,
 } from '../../types'
@@ -532,7 +534,7 @@ describe('WorkspaceCopilotPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     const traceToggle = await screen.findByRole('button', {
-      name: /2 checks completed/i,
+      name: /2 tool checks completed/i,
     })
     expect(traceToggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText('get_trader_protection_status')).toBeNull()
@@ -552,8 +554,8 @@ describe('WorkspaceCopilotPanel', () => {
     const card = await screen.findByTestId('action-proposal-card-prop_stop_1')
     expect(card).toHaveTextContent('Confirm stopping trader: Alpha')
     expect(card).toHaveTextContent('Status')
-    expect(card).toHaveTextContent('running')
-    expect(card).toHaveTextContent('stopped')
+    expect(card).toHaveTextContent('Running')
+    expect(card).toHaveTextContent('Stopped')
     expect(card).toHaveTextContent('Existing positions and protective stop-loss/take-profit orders are retained.')
 
     const confirmBtn = within(card).getByRole('button', { name: /^Confirm$/i })
@@ -709,7 +711,19 @@ describe('WorkspaceCopilotPanel', () => {
     )
 
     await waitFor(() => expect(expiredCard).toHaveTextContent(/Expired/i))
-    expect(within(expiredCard).queryByRole('button')).toBeNull()
+    expect(
+      within(expiredCard).queryByRole('button', {
+        name: /^(Confirm|Cancel)$/i,
+      })
+    ).toBeNull()
+    expect(
+      within(expiredCard).queryByTestId('proposal-countdown')
+    ).toBeNull()
+    expect(
+      within(expiredCard)
+        .queryAllByRole('button')
+        .every((btn) => /详情|Details/.test(btn.textContent || ''))
+    ).toBe(true)
 
     const resolvedCard = screen.getByTestId(
       'action-proposal-card-prop_resolved_1'
@@ -720,7 +734,19 @@ describe('WorkspaceCopilotPanel', () => {
     await waitFor(() =>
       expect(resolvedCard).toHaveTextContent(/already been resolved/i)
     )
-    expect(within(resolvedCard).queryByRole('button')).toBeNull()
+    expect(
+      within(resolvedCard).queryByRole('button', {
+        name: /^(Confirm|Cancel)$/i,
+      })
+    ).toBeNull()
+    expect(
+      within(resolvedCard).queryByTestId('proposal-countdown')
+    ).toBeNull()
+    expect(
+      within(resolvedCard)
+        .queryAllByRole('button')
+        .every((btn) => /详情|Details/.test(btn.textContent || ''))
+    ).toBe(true)
   })
 
   it('supports shared-strategy apply_shared and fork_for_trader with target trader picker', async () => {
@@ -3661,5 +3687,476 @@ describe('T09 end-to-end Ask NOFXi, empty-state conflict and standalone fallback
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
     expect(netPosts).toHaveLength(0)
+  })
+})
+
+describe('T10 AC-04 copilot panel language fidelity and wiring', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  const jointExpiresAt = '2026-12-30T12:05:00Z'
+
+  function seedJointMessages() {
+    const freeMarkdown =
+      '自由回答：先核对 0.64 / 1.285，**结果待核实**。\nSecond line stays English verbatim.'
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      loading: false,
+      messages: [
+        {
+          id: 'm-joint',
+          role: 'bot',
+          text: freeMarkdown,
+          time: '12:00',
+          taskState: 'completed',
+          toolCalls: [
+            { call_id: 'joint-t1', kind: 'positions', state: 'completed' },
+            { call_id: 'joint-t2', kind: 'positions', state: 'failed' },
+            { call_id: 'joint-t3', kind: 'positions', state: 'unknown' },
+          ],
+          proposals: [
+            {
+              proposal_id: 'prop-joint-fork',
+              action_kind: 'strategy.update',
+              target_name: 'SharedStrategyMomentum',
+              diff: [
+                {
+                  field: 'risk_control.max_positions',
+                  before: '2',
+                  after: '3',
+                },
+              ],
+              affected_traders: [
+                { trader_id: 'tr-beta', trader_name: 'Beta', is_running: false },
+                { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: true },
+              ],
+              warnings: [
+                { code: 'strategy_shared_scope', params: { count: 2 } },
+              ],
+              options: [
+                { key: 'apply_shared', style: 'secondary' },
+                { key: 'fork_for_trader', style: 'primary' },
+                { key: 'cancel', style: 'secondary' },
+              ],
+              expires_at: jointExpiresAt,
+              status: 'pending',
+              session_generation: 0,
+              params: {},
+            },
+            {
+              proposal_id: 'prop-joint-failed',
+              action_kind: 'trader.start',
+              target_name: '短线',
+              diff: [],
+              affected_traders: [],
+              warnings: [],
+              options: [
+                { key: 'confirm', style: 'primary' },
+                { key: 'cancel', style: 'secondary' },
+              ],
+              expires_at: jointExpiresAt,
+              status: 'failed',
+              errorCode: 'ACCOUNT_BUSY',
+              reasonParams: { occupant_name: '长线' },
+              operationId: 'op-joint-err',
+              session_generation: 0,
+              params: {},
+            },
+          ],
+        },
+      ],
+    })
+    return freeMarkdown
+  }
+
+  it('joint language switch re-renders all system UI with zero fetch/API calls, keeps expansions, countdown, fork choice and free text', async () => {
+    const fixedNow = new Date('2026-12-30T12:00:00Z').getTime()
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow)
+    const freeMarkdown = seedJointMessages()
+    const getSessionSpy = vi
+      .spyOn(api, 'getAgentSession')
+      .mockResolvedValue({
+        session_version: 0,
+        channel: 'web',
+        tasks: [],
+      })
+    const createTaskSpy = vi.spyOn(api, 'createAgentTask')
+    const confirmSpy = vi.spyOn(api, 'confirmAgentProposal')
+    const cancelSpy = vi.spyOn(api, 'cancelAgentProposal')
+    const getStopSpy = vi
+      .spyOn(api, 'getStopContext')
+      .mockRejectedValue(new Error('no stop context'))
+
+    const { rerender } = renderPanel({ language: 'en' })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const fetchMock = vi.mocked(fetch)
+
+    const trace = screen.getByTestId('copilot-tool-trace')
+    const traceTrigger = within(trace).getByRole('button')
+    expect(traceTrigger.textContent).toContain('failed: 1')
+    fireEvent.click(traceTrigger)
+    expect(traceTrigger).toHaveAttribute('aria-expanded', 'true')
+
+    const failedCard = screen.getByTestId('action-proposal-card-prop-joint-failed')
+    fireEvent.click(within(failedCard).getByRole('button', { name: 'Details' }))
+    expect(
+      within(failedCard).getByRole('button', { name: 'Details' })
+    ).toHaveAttribute('aria-expanded', 'true')
+
+    const forkCard = screen.getByTestId('action-proposal-card-prop-joint-fork')
+    const forkTrigger = within(forkCard).getByTestId(
+      'proposal-fork-target-prop-joint-fork'
+    )
+    fireEvent.click(forkTrigger)
+    fireEvent.click(await screen.findByRole('option', { name: /Beta/ }))
+    expect(forkTrigger).toHaveTextContent('Beta')
+    expect(forkCard).toHaveTextContent('Expires in 5 min 0 s')
+
+    const freeLineExpected = '自由回答：先核对 0.64 / 1.285，结果待核实。'
+    const findFreeLine = () =>
+      screen.getByText(
+        (_, el) => el?.tagName === 'DIV' && el.textContent === freeLineExpected
+      )
+    const freeLineBefore = findFreeLine().textContent
+
+    const countsBefore = {
+      fetch: fetchMock.mock.calls.length,
+      getSession: getSessionSpy.mock.calls.length,
+      createTask: createTaskSpy.mock.calls.length,
+      confirm: confirmSpy.mock.calls.length,
+      cancel: cancelSpy.mock.calls.length,
+      getStop: getStopSpy.mock.calls.length,
+    }
+
+    rerender(panelElement({ language: 'zh' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(fetchMock.mock.calls.length).toBe(countsBefore.fetch)
+    expect(getSessionSpy.mock.calls.length).toBe(countsBefore.getSession)
+    expect(createTaskSpy.mock.calls.length).toBe(countsBefore.createTask)
+    expect(confirmSpy.mock.calls.length).toBe(countsBefore.confirm)
+    expect(cancelSpy.mock.calls.length).toBe(countsBefore.cancel)
+    expect(getStopSpy.mock.calls.length).toBe(countsBefore.getStop)
+
+    expect(forkCard.textContent).toContain('确认修改策略')
+    expect(forkCard.textContent).toContain('全部修改')
+    expect(forkCard.textContent).toContain('共用')
+    expect(forkCard.textContent).not.toContain('Apply to all')
+    expect(forkCard.textContent).toContain('确认有效期剩余 5 分 0 秒')
+    expect(forkTrigger).toHaveTextContent('Beta')
+
+    const zhDetailsBtn = within(failedCard).getByRole('button', { name: '详情' })
+    expect(zhDetailsBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(failedCard.textContent).toContain('错误码')
+    expect(failedCard.textContent).toContain('ACCOUNT_BUSY')
+    expect(failedCard.textContent).toContain('长线')
+    expect(failedCard.textContent).not.toContain('Error code')
+
+    expect(traceTrigger).toHaveAttribute('aria-expanded', 'true')
+    expect(traceTrigger.textContent).toContain('失败 1')
+    const rows = screen.getAllByTestId('copilot-tool-row')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('当前持仓')
+    expect(rows[0].textContent).toContain('失败 1')
+    expect(rows[0].textContent).toContain('未知 1')
+
+    expect(findFreeLine().textContent).toBe(freeLineBefore)
+    expect(useAgentChatStore.getState().messages[0].text).toBe(freeMarkdown)
+    expect(
+      useAgentChatStore
+        .getState()
+        .messages[0].proposals?.find((p) => p.proposal_id === 'prop-joint-fork')
+        ?.expires_at
+    ).toBe(jointExpiresAt)
+
+    rerender(panelElement({ language: 'en' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(forkCard.textContent).toContain('Confirm updating strategy')
+    expect(
+      within(failedCard).getByRole('button', { name: 'Details' })
+    ).toHaveAttribute('aria-expanded', 'true')
+    expect(failedCard.textContent).toContain('Error code')
+    expect(traceTrigger.textContent).toContain('failed: 1')
+    expect(screen.getAllByTestId('copilot-tool-row')[0].textContent).toContain(
+      'Positions'
+    )
+    expect(forkCard.textContent).toContain('Expires in 5 min 0 s')
+    expect(findFreeLine().textContent).toBe(freeLineBefore)
+    expect(fetchMock.mock.calls.length).toBe(countsBefore.fetch)
+    expect(getSessionSpy.mock.calls.length).toBe(countsBefore.getSession)
+    expect(createTaskSpy.mock.calls.length).toBe(countsBefore.createTask)
+    expect(confirmSpy.mock.calls.length).toBe(countsBefore.confirm)
+    expect(cancelSpy.mock.calls.length).toBe(countsBefore.cancel)
+  })
+
+  it('passes overview focus without trader_id to cards when focus is detached so single scope list appears', () => {
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'm-focus-card',
+          role: 'bot',
+          text: '',
+          time: '12:00',
+          proposals: [
+            {
+              proposal_id: 'prop-focus-only',
+              action_kind: 'strategy.update',
+              target_name: 'FocusTarget',
+              diff: [{ field: 'leverage', before: '3', after: '4' }],
+              affected_traders: [
+                { trader_id: 'tr-alpha', trader_name: 'Alpha', is_running: true },
+              ],
+              warnings: [],
+              options: [{ key: 'confirm' }, { key: 'cancel' }],
+              expires_at: '2099-01-01T12:05:00Z',
+              status: 'pending',
+              params: {},
+            },
+          ],
+        },
+      ],
+    })
+    renderPanel({ language: 'en' })
+    const card = screen.getByTestId('action-proposal-card-prop-focus-only')
+    expect(within(card).queryByTestId('proposal-affected-traders')).toBeNull()
+
+    fireEvent.click(
+      within(screen.getByTestId('copilot-focus-bar')).getByRole('button', {
+        name: /Detach focus/i,
+      })
+    )
+    expect(
+      within(card).getByTestId('proposal-affected-traders')
+    ).toHaveTextContent('Alpha')
+
+    fireEvent.click(
+      within(screen.getByTestId('copilot-focus-bar')).getByRole('button', {
+        name: /Restore focus/i,
+      })
+    )
+    expect(within(card).queryByTestId('proposal-affected-traders')).toBeNull()
+  })
+
+  it('S6: confirmed but pending_verification card plus free answer switches language with 0 new requests and identical free text', async () => {
+    const freeText = '结果待核实：已确认成交量 0.2，不重复下单。 Pending verification.'
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'm-s6',
+          role: 'bot',
+          text: freeText,
+          time: '12:00',
+          taskState: 'completed',
+          toolCalls: [{ call_id: 's6-call', kind: 'positions', state: 'completed' }],
+          proposals: [
+            {
+              proposal_id: 'prop-s6',
+              action_kind: 'trade.execute',
+              target_name: 'BTCUSDT',
+              diff: [{ field: 'quantity', before: '', after: '0.2' }],
+              affected_traders: [],
+              warnings: [],
+              options: [{ key: 'confirm' }, { key: 'cancel' }],
+              expires_at: '2099-01-01T12:05:00Z',
+              status: 'confirmed',
+              stage: 'pending_verification',
+              resultPayload: {
+                stage: 'pending_verification',
+                filled_quantity: 0.2,
+              },
+              params: {},
+            },
+          ],
+        },
+      ],
+    })
+    const createTaskSpy = vi.spyOn(api, 'createAgentTask')
+    const confirmSpy = vi.spyOn(api, 'confirmAgentProposal')
+    const { rerender } = renderPanel({ language: 'en' })
+
+    const traceTrigger = within(
+      screen.getByTestId('copilot-tool-trace')
+    ).getByRole('button')
+    fireEvent.click(traceTrigger)
+    const banner = screen.getByTestId('proposal-outcome-banner')
+    expect(banner.textContent).toContain('Outcome pending verification')
+    expect(banner.textContent).toContain('0.2')
+    expect(screen.getByText(freeText).textContent).toBe(freeText)
+
+    const fetchMock = vi.mocked(fetch)
+    const fetchBefore = fetchMock.mock.calls.length
+    rerender(panelElement({ language: 'zh' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(banner.textContent).toContain('结果待核实')
+    expect(banner.textContent).toContain('0.2')
+    expect(traceTrigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('copilot-tool-row').textContent).toContain('当前持仓')
+    expect(screen.getByText(freeText).textContent).toBe(freeText)
+    expect(fetchMock.mock.calls.length).toBe(fetchBefore)
+    expect(createTaskSpy).not.toHaveBeenCalled()
+    expect(confirmSpy).not.toHaveBeenCalled()
+  })
+
+  it('re-entering session from persisted structured cards keeps target, values, expires_at and current language without new POSTs', async () => {
+    const fixedNow = new Date('2026-12-30T12:00:00Z').getTime()
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow)
+    const expiresAt = '2026-12-30T12:03:00Z'
+    const serverCard = {
+      proposal_id: 'prop-reentry',
+      action_kind: 'strategy.update',
+      target_name: 'ReentryTarget',
+      diff: [{ field: 'leverage', before: '3', after: '5' }],
+      affected_traders: [],
+      warnings: [],
+      options: [
+        { key: 'confirm', style: 'primary' },
+        { key: 'cancel', style: 'secondary' },
+      ],
+      expires_at: expiresAt,
+      status: 'pending' as const,
+      session_generation: 0,
+      object_version: 4,
+      params: {},
+    } satisfies MessageActionProposal
+    persistAgentMessages(
+      window.localStorage,
+      'u-1',
+      [
+        {
+          id: 'persisted-bot',
+          role: 'bot',
+          text: '持久化自由正文 Persisted free text',
+          time: '12:00',
+          taskId: 'task-persisted',
+          taskState: 'completed',
+          completedAt: '12:01',
+          sessionVersion: 0,
+          proposals: [serverCard],
+        },
+      ],
+      { clearEpoch: 0 }
+    )
+    const getSessionSpy = vi
+      .spyOn(api, 'getAgentSession')
+      .mockResolvedValue({
+        session_version: 0,
+        channel: 'web',
+        tasks: [],
+        pending_proposals: [serverCard],
+        recent_proposals: [serverCard],
+      })
+    const createTaskSpy = vi.spyOn(api, 'createAgentTask')
+    const confirmSpy = vi.spyOn(api, 'confirmAgentProposal')
+    const postSpy = vi.spyOn(httpClient, 'post')
+
+    const first = renderPanel({ language: 'en' })
+    const card = await screen.findByTestId('action-proposal-card-prop-reentry')
+    await waitFor(() => expect(useAgentChatStore.getState().hydrated).toBe(true))
+    expect(card).toHaveTextContent('ReentryTarget')
+    expect(card).toHaveTextContent('Expires in 3 min 0 s')
+    expect(createTaskSpy).not.toHaveBeenCalled()
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(postSpy).not.toHaveBeenCalled()
+
+    const getCalls = getSessionSpy.mock.calls.length
+    first.rerender(panelElement({ language: 'zh' }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(card).toHaveTextContent('ReentryTarget')
+    expect(card).toHaveTextContent('确认有效期剩余 3 分 0 秒')
+    expect(getSessionSpy.mock.calls.length).toBe(getCalls)
+    expect(createTaskSpy).not.toHaveBeenCalled()
+    expect(confirmSpy).not.toHaveBeenCalled()
+
+    first.unmount()
+    renderPanel({ language: 'zh' })
+    const cardAgain = await screen.findByTestId('action-proposal-card-prop-reentry')
+    expect(cardAgain).toHaveTextContent('ReentryTarget')
+    expect(cardAgain).toHaveTextContent('确认有效期剩余 3 分 0 秒')
+    expect(createTaskSpy).not.toHaveBeenCalled()
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(postSpy).not.toHaveBeenCalled()
+  })
+
+  it('system task prompts prefer localized terminalReason and never print raw m.errorText while m.text stays verbatim', () => {
+    useAgentChatStore.setState({
+      activeUserId: 'u-1',
+      hydrated: true,
+      messages: [
+        {
+          id: 'sys-1',
+          role: 'bot',
+          text: '自由正文 M1 keep',
+          time: '12:00',
+          taskState: 'failed',
+          terminalReason: 'MODEL_REQUEST_REJECTED',
+          errorText: 'RAW_UPSTREAM_400_SECRET',
+        },
+        {
+          id: 'sys-2',
+          role: 'bot',
+          text: '自由正文 M2 keep',
+          time: '12:00',
+          taskState: 'interrupted',
+          errorText: 'RAW_STREAM_ERR_OLD_LANG',
+        },
+        {
+          id: 'sys-3',
+          role: 'bot',
+          text: '自由正文 M3 keep',
+          time: '12:00',
+          taskState: 'running',
+          cancelPending: true,
+          errorText: 'OLD_LANG_CANCEL_ERROR',
+        },
+      ],
+    })
+    const { rerender } = renderPanel({ language: 'en' })
+    expect(screen.getByTestId('copilot-task-failed').textContent).toContain(
+      'The model service rejected this request.'
+    )
+    expect(screen.getByTestId('copilot-task-failed').textContent).not.toContain(
+      'RAW_UPSTREAM_400_SECRET'
+    )
+    expect(screen.getByTestId('copilot-interrupted').textContent).toBe(
+      'Response interrupted before completion.'
+    )
+    expect(screen.getByTestId('copilot-cancel-pending').textContent).toContain(
+      'Stop requested; waiting for server confirmation'
+    )
+
+    rerender(panelElement({ language: 'zh' }))
+    expect(screen.getByTestId('copilot-task-failed').textContent).toContain(
+      '模型服务拒绝了本次请求'
+    )
+    expect(screen.getByTestId('copilot-task-failed').textContent).not.toContain(
+      'RAW_UPSTREAM_400_SECRET'
+    )
+    expect(screen.getByTestId('copilot-interrupted').textContent).toBe(
+      '回复在完成前中断。'
+    )
+    expect(screen.getByTestId('copilot-cancel-pending').textContent).toContain(
+      '已请求停止'
+    )
+    for (const tLine of ['自由正文 M1 keep', '自由正文 M2 keep', '自由正文 M3 keep']) {
+      expect(screen.getByText(tLine).textContent).toBe(tLine)
+    }
   })
 })

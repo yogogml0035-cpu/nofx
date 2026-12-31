@@ -458,4 +458,7 @@ export interface MessageActionProposal extends ActionProposal {
   invalidated?: boolean
   clearEpoch?: number
   boundTargetTraderId?: string
+  rechecking?: boolean
+  recheckNotice?: 'failed' | 'not_found'
+  hasLocalError?: boolean
 }

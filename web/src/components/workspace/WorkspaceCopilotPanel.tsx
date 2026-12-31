@@ -326,6 +326,9 @@ function WorkspaceCopilotPanelView({
     [focusContext, focusDetached, hasTraders, language]
   )
   const canSend = selectedModelId !== undefined && !positionRefIssue
+  const cardFocusContext: WorkspaceFocusContext = focusDetached
+    ? { view_mode: 'overview' }
+    : focusContext
   const clearFailure = clearError
     ? t('workspace.copilotClearFailed', language, { message: clearError })
     : undefined
@@ -600,22 +603,25 @@ function WorkspaceCopilotPanelView({
                         <ActionProposalCard
                           key={proposal.proposal_id}
                           proposal={proposal}
-                          focusContext={focusContext}
+                          focusContext={cardFocusContext}
                           language={language}
                           onResolve={handleResolveProposal}
                           onCheckStopOperation={handleCheckStopOperation}
+                          onRecheckProposal={chat.handleRecheckProposal}
                         />
                       ))}
                     {m.cancelPending && (
                       <div
                         role="status"
                         data-testid="copilot-cancel-pending"
-                        className="mt-1.5 flex items-center gap-1.5 rounded-md border border-[#f1dfb8] bg-[#fffaf0] px-2 py-1 text-[11px] text-[#7a4f0a]"
+                        className="mt-1.5 flex items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1 text-xs text-foreground"
                       >
-                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                        <Loader2
+                          className="h-3 w-3 shrink-0 animate-spin"
+                          aria-hidden="true"
+                        />
                         <span>
-                          {m.errorText ||
-                            t('workspace.copilotCancelPending', language)}
+                          {t('workspace.copilotCancelPending', language)}
                         </span>
                       </div>
                     )}
@@ -638,10 +644,9 @@ function WorkspaceCopilotPanelView({
                         <div
                           role="alert"
                           data-testid="copilot-interrupted"
-                          className="mt-1.5 rounded-md border border-[#f3d3cf] bg-[#fdf1f0] px-2 py-1 text-[11px] text-[#a53128]"
+                          className="mt-1.5 rounded-md border border-border bg-muted px-2 py-1 text-xs text-foreground"
                         >
-                          {m.errorText ||
-                            formatTerminalReason(m.terminalReason, language) ||
+                          {formatTerminalReason(m.terminalReason, language) ||
                             t('workspace.copilotInterrupted', language)}
                         </div>
                       )}
@@ -649,12 +654,11 @@ function WorkspaceCopilotPanelView({
                       <div
                         role="alert"
                         data-testid="copilot-task-failed"
-                        className="mt-1.5 rounded-md border border-[#f3d3cf] bg-[#fdf1f0] px-2 py-1 text-[11px] text-[#a53128]"
+                        className="mt-1.5 rounded-md border border-border bg-muted px-2 py-1 text-xs text-foreground"
                       >
                         {t('workspace.copilotTaskFailed', language, {
                           reason:
                             formatTerminalReason(m.terminalReason, language) ||
-                            m.errorText ||
                             t('operationFailed', language),
                         })}
                       </div>

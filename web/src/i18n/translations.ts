@@ -2476,6 +2476,427 @@ export const translations = {
       accountClarificationLive: 'Live',
     },
 
+    copilotUi: {
+      tools: {
+        summaryRunning: 'Checking tools ({count})…',
+        summaryPending: 'Tool checks: {count}, awaiting confirmation',
+        summaryWithFailed: 'Tool checks: {count}, failed: {failed}',
+        summaryWithUnknown: 'Tool checks: {count}, unknown: {unknown}',
+        summaryOne: '1 tool check completed',
+        summaryMany: '{count} tool checks completed',
+        failedBadge: '{count} failed',
+        unknownBadge: '{count} unknown',
+        pendingBadge: '{count} awaiting confirmation',
+      },
+      card: {
+        titles: {
+          strategyCreate: 'Confirm creating strategy: {name}',
+          strategyUpdate: 'Confirm updating strategy: {name}',
+          strategyDelete: 'Confirm deleting strategy: {name}',
+          traderCreate: 'Confirm creating trader (stopped by default): {name}',
+          traderUpdate: 'Confirm updating trader: {name}',
+          traderStart: 'Confirm starting trader: {name}',
+          traderStop: 'Confirm stopping trader: {name}',
+          traderDelete: 'Confirm deleting trader: {name}',
+          tradeExecute: 'Confirm trade: {name}',
+          tradeExecuteLarge: 'Confirm large trade: {name}',
+          generic: 'Confirm action: {name}',
+        },
+        status: {
+          pending: 'Pending confirmation',
+          executing: 'Executing',
+          confirmed: 'Confirmed',
+          cancelled: 'Cancelled',
+          expired: 'Expired',
+          superseded: 'Superseded',
+          failed: 'Failed',
+          invalidated: 'Invalidated',
+          resolved: 'Resolved',
+          unknown: 'Unknown status',
+        },
+        riskMedium: 'Medium risk',
+        riskHigh: 'High risk',
+        largeOrderBadge: 'Large order review',
+        notCaptured: 'Not captured',
+        accountClarifyTitle: 'Select trading account',
+        accountClarifyHint:
+          'Multiple trading accounts are available. Specify the account name in your reply.',
+        unnamedAccount: 'Unnamed account',
+        diffTitle: 'Changes',
+        affectedTraders: 'Affected traders',
+        forkTargetLabel: 'Target trader to fork for',
+        forkPlaceholder: 'Select trader',
+        forkSearch: 'Search traders…',
+        forkEmpty: 'No matching traders',
+        sameNameHint:
+          'Traders share a name. Check their runtime state; clarify with account or strategy details if still ambiguous.',
+        unnamedTrader: 'Unnamed trader',
+        insufficientInfo: 'Insufficient details to confirm',
+        expiredShort: 'Expired',
+        submitting: 'Submitting…',
+        reproposeHint: 'Ask NOFXi again to generate a new confirmation card.',
+        alreadyProcessed: 'Original result returned',
+        expiresIn: 'Expires in {m} min {s} s',
+        details: 'Details',
+        errorCodeLabel: 'Error code',
+        operationIdLabel: 'Operation ID',
+        recheck: 'Re-check',
+        rechecking: 'Checking…',
+        recheckStillUnverified:
+          'Original card status is not verified yet. Do not resubmit.',
+        recheckFailed: 'Re-check failed. Please try again shortly.',
+        checkNow: 'Check now',
+        emergencyStages: {
+          notNeededNoPosition: 'No remaining position for emergency close',
+          sent: 'Emergency close submitted',
+          confirmed: 'Emergency close filled',
+          pendingVerification: 'Emergency close pending verification',
+          failed: 'Emergency close failed',
+          prepared: 'Emergency close not sent',
+          generic: 'Emergency close status unverified',
+        },
+        protectionStates: {
+          verified: 'Protection verified',
+          protected: 'Protection active',
+          unverified: 'Protection unverified',
+          pending: 'Protection pending',
+          unprotected: 'Protection insufficient',
+          missing: 'Protection missing',
+          unknown: 'Protection status unknown',
+        },
+        outcome: {
+          pendingVerificationTitle: 'Outcome pending verification',
+          pendingVerificationBodyChecked:
+            'Real orders and positions checked. Not resent.',
+          pendingVerificationBodyPending:
+            'Not resent. Checking the exchange receipt.',
+          filledQuantityLabel: 'Confirmed filled quantity',
+          filledUnverified: 'Filled quantity unverified',
+          toBeVerified: 'Unverified',
+          closeIncompleteTitle: 'Position close incomplete',
+          closeIncompleteBody:
+            'Close order accepted but not fully closed. The system did not resend automatically.',
+          filledLabel: 'Filled',
+          remainingLabel: 'Remaining quantity',
+          remainingUnknown: 'Unknown (unverified)',
+          protectionUnverifiedTitle: 'Protection unverified',
+          protectionUnprotectedTitle: 'Protection insufficient',
+          protectionFailedClosedTitle: 'Protection action needs review',
+          protectionBody:
+            'Protection is abnormal. Check positions and protective orders now; protection completion is not confirmed.',
+          notSentTitle: 'Not sent',
+          notSentBody: 'Not sent to the exchange',
+          dispatchingTitle: 'Submitting',
+          filledTitle: 'Filled',
+          submittedTitle: 'Order submitted',
+          submittedBody: 'Order submitted. Awaiting fill confirmation.',
+          fillPriceLabel: 'Fill price',
+          symbolLabel: 'Symbol',
+          protectionLabel: 'Protection',
+          emergencyLabel: 'Emergency close',
+        },
+        stopResult: {
+          inFlight:
+            'Requests already sent to the exchange cannot be recalled and may still fill.',
+          cancelled:
+            'Action cancelled. No changes were made and zero order cancellations were sent.',
+          stopped: 'Stopped trading decisions',
+          alreadyStopped: 'Already stopped',
+          cancelPendingTitle: 'Decisions stopped; some cancellations still pending',
+          cancelFailedTitle: 'Decisions stopped; some cancellations unconfirmed',
+          pendingCountLabel: 'Cancellations pending',
+          failedCountLabel: 'Cancellations failed',
+          cancelledCountLabel: 'Cancelled orders',
+          filledCountLabel: 'Filled during stop',
+        },
+        fields: {
+          generic: 'Parameter',
+          account: 'Account',
+          action: 'Action',
+          symbol: 'Symbol',
+          positionSide: 'Position side',
+          positionQuantity: 'Position quantity',
+          revision: 'Position revision',
+          quantity: 'Quantity',
+          notional: 'Estimated notional',
+          leverage: 'Leverage',
+          equity: 'Account equity',
+          riskSource: 'Risk basis',
+          stopLoss: 'Stop loss',
+          takeProfit: 'Take profit',
+          targetPrice: 'Target trigger price',
+          observedTakeProfitPrice: 'Observed take-profit price',
+          observedTakeProfitQuantity: 'Observed TP covered qty',
+          observedStopLossPrice: 'Observed stop-loss price',
+          environment: 'Environment',
+          protectionImpact: 'Protection impact',
+          trailingOffsetPct: 'Trailing callback',
+          trailingActivationPrice: 'Trailing activation',
+          maxLossAtStop: 'Max loss at stop',
+          estLiqPrice: 'Est. liquidation price',
+          strategyVersion: 'Strategy version',
+          isRunning: 'Status',
+          desiredState: 'Desired state',
+          config: 'Strategy config',
+          trader: 'Trader',
+          strategy: 'Strategy',
+          name: 'Name',
+          initialBalance: 'Initial balance',
+          isCrossMargin: 'Margin mode',
+          scanIntervalMinutes: 'Scan interval',
+          aiModelId: 'AI model',
+          exchangeId: 'Exchange',
+          strategyId: 'Strategy',
+          description: 'Description',
+          strategyType: 'Strategy type',
+          riskBtcEthMaxLeverage: 'BTC/ETH Max Leverage',
+          riskAltcoinMaxLeverage: 'Altcoin Max Leverage',
+          riskPositionPercent: 'Position Percent (%)',
+          riskMaxPositions: 'Max Positions',
+          riskMinRiskRewardRatio: 'Min Risk/Reward Ratio',
+          riskMaxMarginUsage: 'Max Margin Usage',
+          riskMinConfidence: 'Min Confidence',
+          coinStaticCoins: 'Static Coins',
+          coinExcludedCoins: 'Excluded Coins',
+          indicatorsPrimaryTimeframe: 'Primary Timeframe',
+          indicatorsPrimaryCount: 'Primary Kline Count',
+          indicatorsSelectedTimeframes: 'Selected Timeframes',
+          customPrompt: 'Custom Prompt',
+          gridCount: 'Grid Count',
+          totalInvestment: 'Total Investment',
+          upperPrice: 'Upper Price',
+          lowerPrice: 'Lower Price',
+          stopLossPct: 'Stop Loss (%)',
+          maxDrawdownPct: 'Max Drawdown (%)',
+        },
+        values: {
+          unknownValue: 'Updated',
+          stopped: 'Stopped',
+          running: 'Running',
+          testnet: 'Testnet',
+          live: 'Live',
+          cross: 'Cross',
+          isolated: 'Isolated',
+          aiTrading: 'AI trading',
+          gridTrading: 'Grid trading',
+          modified: 'Modified',
+          long: 'Long',
+          short: 'Short',
+          yes: 'Yes',
+          no: 'No',
+          deleted: 'Deleted',
+          defaultRisk: 'Default risk limits',
+          runningTraderRisk: 'Running trader limits',
+          cancelPartialReplaceFull: 'Cancel partial protection, then replace at full size',
+          openLong: 'Open long',
+          openShort: 'Open short',
+          closeLong: 'Close long',
+          closeShort: 'Close short',
+          closeAll: 'Close all',
+          closeLongPartial: 'Partial close long',
+          closeShortPartial: 'Partial close short',
+          updateStopLoss: 'Update stop loss',
+          updateTakeProfit: 'Update take profit',
+          setTrailingStop: 'Set trailing stop',
+          cancelTrailingStop: 'Cancel trailing stop',
+          manualOrderTag: 'manual',
+        },
+        runtime: {
+          recovering: 'Recovering',
+          restricted: 'Restricted',
+          failed: 'Failed',
+          running: 'Running',
+          stopped: 'Stopped',
+        },
+        warnings: {
+          unknown: 'Review the risk and impact notes on this card before confirming.',
+          accountOccupiedRunning:
+            'Trader "{name}" is currently occupying this exchange account. Only one trader may run on the same account.',
+          accountOccupiedOpaque:
+            'This exchange account is currently occupied. Only one trader may run per account; starting while occupied is refused and never stops the occupant.',
+          accountStartCardMutex:
+            'Another pending start card for "{other}" targets the same account. Only one of these start cards can run; confirm at most one.',
+          initialBalanceReset:
+            'Rebinding the exchange resets the initial balance, which is re-derived from the new account.',
+          strategySharedScope:
+            'This strategy is shared by {count} traders; applying to all updates every bound trader.',
+          strategyRunningVersionHold:
+            'Trader "{name}" is running and keeps its current strategy version until its next explicit start.',
+          traderRunningReload:
+            'Trader "{name}" is running and will reload the new configuration after confirmation.',
+          largeOrderReview:
+            'Large-order review triggered (estimated notional {notional} USDT); explicit large confirmation is required.',
+          manualProtectionTag:
+            'Protected manual open uses order tag {tag}; stop-loss and take-profit are verified after fill.',
+          protectionReplaceFull:
+            'Existing partial protection orders will be cancelled first and replaced with full-position protection orders.',
+          strategyClampField: '{field} clamped from {before} to {after}.',
+          tokenBudgetNotice:
+            'Estimated prompt tokens plus output budget exceed a bound model context window.',
+          tokenBudgetNoticeObserved:
+            'Recent observed prompt tokens plus output budget exceed a bound model context window.',
+          inFlightOrderStop:
+            'Stopped. Requests already sent to the exchange cannot be recalled and may still fill.',
+          positionsProtectionRetained:
+            'Existing positions and protective stop-loss/take-profit orders are retained.',
+          gridCancelScope:
+            'Grid stop cancels only this grid\'s own unfilled risk-increasing orders (count {count}); manual, other-trader and protective orders are untouched.',
+          emergencyActionNotice:
+            'Authorized emergency protection actions may still execute where required by protection rules.',
+          cancelConfirmationNoop:
+            'Cancelling this confirmation changes nothing and sends zero cancel requests.',
+          createDoesNotStart:
+            'The trader is created stopped and never starts automatically; starting requires a separate confirmation card.',
+          traderUpdateStartBlocked:
+            'Configuration was updated, but the start gate was not passed and the trader remained stopped.',
+          irreversibleDeleteTrader:
+            'Deleting a trader is permanent and cannot be undone.',
+          irreversibleDeleteStrategy:
+            'Deleting a strategy template is permanent and cannot be undone.',
+        },
+        options: {
+          labels: {
+            confirm: 'Confirm',
+            confirmLarge: 'Confirm large trade',
+            applyShared: 'Apply to all {count} traders',
+            forkForTrader: 'Fork independent strategy for {name}',
+            forkForTraderGeneric: 'Fork independent strategy',
+            cancel: 'Cancel',
+          },
+          descriptions: {
+            confirm: 'Execute once with the parameters shown on this card.',
+            confirmLarge:
+              'Large-order review threshold reached; submits the shown large order once.',
+            applyShared:
+              'Update the shared strategy itself, affecting all {count} bound traders.',
+            forkForTrader:
+              'Copy an independent strategy and bind only the target trader; other traders stay unchanged.',
+            cancel:
+              'Cancel this confirmation without making changes or sending cancellations.',
+          },
+        },
+        confirmed: {
+          strategyCreate: 'Strategy created.',
+          strategyUpdate: 'Strategy updated.',
+          strategyDelete: 'Strategy deleted.',
+          traderCreate: 'Trader created in the stopped state.',
+          traderUpdate: 'Trader configuration updated.',
+          traderStart: 'Trader started.',
+          traderStop: 'Trader stopped.',
+          traderDelete: 'Trader deleted.',
+          tradeExecute: 'Trade submitted.',
+          generic: 'Applied.',
+        },
+        messages: {
+          executingBody:
+            'This action is currently executing. Wait for the result before retrying.',
+          cancelledBody:
+            'Action cancelled. No changes were made and zero order cancellations were sent.',
+          expiredBody: 'This confirmation proposal has expired.',
+          supersededBody: 'This proposal was superseded by newer content.',
+          invalidatedBody:
+            'This proposal was invalidated and can no longer be confirmed.',
+          statusUnknownBody:
+            'Current status cannot be confirmed. Refresh session state to verify.',
+        },
+        errors: {
+          genericFailure:
+            'The action could not be completed as requested. Check the current state before trying again.',
+          lockedUnconfirmed:
+            'The action outcome is unconfirmed. Re-check the original card before retrying; do not resubmit.',
+          localNetworkError:
+            'The request result is unconfirmed. Check the original card status before acting.',
+          deliveryUnconfirmed:
+            'Card delivery was not confirmed and no action took effect. Please request a new card.',
+          handoverRequired:
+            'This exchange account has open positions that require handover review in the Web Workspace before starting. Nothing was started.',
+          accountHandoffRequired:
+            'This exchange account is assigned to another environment. Complete explicit handoff there before starting here.',
+          accountIdentityUnverified:
+            'The exchange could not confirm account identity, so autonomous start was refused. Check API key permissions and try again.',
+          accountIdentityUnsupported:
+            'This exchange adapter cannot prove account identity, so autonomous start is unavailable.',
+          accountLockUnavailable:
+            'The account execution lock is unavailable, so start was refused to protect account exclusivity. Try again later.',
+          accountStateUnavailable:
+            'Account positions and state could not be checked right now, so autonomous start was refused. Try again later.',
+          proposalAlreadyResolved:
+            'This proposal has already been resolved or is executing.',
+          proposalExpired: 'This proposal has expired.',
+          proposalStale:
+            'Proposal target, version or session changed. Review the refreshed card and confirm again.',
+          proposalInvalidOption: 'Invalid proposal option for this card.',
+          proposalValidationFailed:
+            'Invalid request parameters for this action.',
+          proposalNotFound:
+            'Proposal not found or not accessible on this channel.',
+          proposalForbidden:
+            'This account is not permitted to execute this proposal.',
+          proposalTargetRequired:
+            'Use the confirm or cancel buttons on a specific proposal card.',
+          positionRefStale:
+            'Target position changed; rebind to the current position revision before submitting.',
+          proposalExecutionFailed:
+            'Action execution failed and did not take effect. Check current state before retrying.',
+          proposalInternalError:
+            'An internal error occurred while processing the proposal; the action is not confirmed as effective.',
+          sessionExpired:
+            'The session generation expired or changed. Refresh the session and try again.',
+          sessionVersionRequired:
+            'Session version is missing or invalid. Refresh the session and try again.',
+          taskNotFound: 'Task not found or not accessible.',
+          modelNotConfigured:
+            'No usable AI model is configured. Enable a model with valid credentials first.',
+          modelUnavailable:
+            'The selected AI model is unavailable. Check the model list or configure another model.',
+          credentialInput:
+            'Input contains credential-shaped content and was rejected for safety.',
+          migrationIncomplete:
+            'Database upgrade is still completing. Please retry shortly.',
+          invalidProposalStatus:
+            'The server returned an invalid proposal status. Refresh the session to verify.',
+          requestConflict:
+            'This request conflicts with an in-flight operation. Check current state before retrying.',
+          proposalInvalid: 'Proposal parameters are invalid. Please propose again.',
+          invalidTaskRequest: 'The request format is invalid. Check and retry.',
+        },
+        busy: {
+          withPositionsNamed:
+            'This exchange account is currently run autonomously by "{name}" and has open positions requiring handover review. Only one trader may run on an account; nothing new was started.',
+          named:
+            'This exchange account is currently occupied by "{name}". Only one trader may run on an account; nothing new was started and no occupant was stopped.',
+          generic:
+            'This exchange account is currently in use by another occupant. Only one trader may run on an account; nothing new was started and no occupant was stopped.',
+        },
+        reasonKeys: {
+          modelDisabled:
+            'The bound AI model is disabled, so start did not take effect. Enable the model first and propose start again.',
+          exchangeDisabled:
+            'The bound exchange configuration is missing or disabled, so start did not take effect.',
+          tokenOverLimit:
+            'Start pre-check exceeded the model context budget; nothing was started.',
+          notSent: 'The trade was not sent because the pre-send check failed.',
+          lossAtStopCap: 'The trade was not executed.',
+          tradeFailed: 'The trade was not executed.',
+          tradeCancelled: 'The trade was cancelled before execution.',
+          startFailed:
+            'Starting the trader failed and nothing was started. Check model, account and backend state, or ask NOFXi to prepare a new start card.',
+          handoverRequired:
+            'This exchange account has open positions that require handover review in the Web Workspace before starting. Nothing was started.',
+          accountHandoffRequired:
+            'This exchange account is assigned to another environment. Complete explicit handoff there before starting here.',
+          identityUnverified:
+            'The exchange could not confirm account identity, so autonomous start was refused. Check API key permissions and try again.',
+          identityUnsupported:
+            'This exchange adapter cannot prove account identity, so autonomous start is unavailable.',
+          lockUnavailable:
+            'The account execution lock is unavailable, so start was refused to protect account exclusivity. Try again later.',
+          stateUnavailable:
+            'Account positions and state could not be checked right now, so autonomous start was refused. Try again later.',
+        },
+      },
+    },
+
     strategy: {
       // Strategy version and activation (ticket 08)
       version: {
@@ -4934,6 +5355,399 @@ export const translations = {
       accountClarificationTitle: '请选择交易账户',
       accountClarificationTestnet: '测试网',
       accountClarificationLive: '实盘',
+    },
+
+    copilotUi: {
+      tools: {
+        summaryRunning: '正在查询（{count}）…',
+        summaryPending: '已查询 {count} 项 · 待确认',
+        summaryWithFailed: '已查询 {count} 项 · 失败 {failed}',
+        summaryWithUnknown: '已查询 {count} 项 · 未知 {unknown}',
+        summaryOne: '已完成 1 项查询',
+        summaryMany: '已完成 {count} 项查询',
+        failedBadge: '失败 {count}',
+        unknownBadge: '未知 {count}',
+        pendingBadge: '待确认 {count}',
+      },
+      card: {
+        titles: {
+          strategyCreate: '确认创建策略「{name}」',
+          strategyUpdate: '确认修改策略「{name}」',
+          strategyDelete: '确认删除策略「{name}」',
+          traderCreate: '确认创建交易员「{name}」（默认停止）',
+          traderUpdate: '确认修改交易员「{name}」',
+          traderStart: '确认启动交易员「{name}」',
+          traderStop: '确认停止交易员「{name}」',
+          traderDelete: '确认删除交易员「{name}」',
+          tradeExecute: '确认交易 {name}',
+          tradeExecuteLarge: '确认大额交易 {name}',
+          generic: '确认操作「{name}」',
+        },
+        status: {
+          pending: '待确认',
+          executing: '执行中',
+          confirmed: '已确认',
+          cancelled: '已取消',
+          expired: '已过期',
+          superseded: '已替代',
+          failed: '失败',
+          invalidated: '已作废',
+          resolved: '已处理',
+          unknown: '状态未知',
+        },
+        riskMedium: '中风险',
+        riskHigh: '高风险',
+        largeOrderBadge: '大额复核',
+        notCaptured: '未采集',
+        accountClarifyTitle: '请选择交易账户',
+        accountClarifyHint: '找到多个可用交易账户，请在回复中写明账户名称。',
+        unnamedAccount: '未命名账户',
+        diffTitle: '变更明细',
+        affectedTraders: '受影响交易员',
+        forkTargetLabel: '选择要独立复制的目标交易员',
+        forkPlaceholder: '请选择交易员',
+        forkSearch: '搜索交易员…',
+        forkEmpty: '无匹配交易员',
+        sameNameHint:
+          '存在同名交易员，请按运行状态辨认；仍无法区分时请补充账户或策略说明。',
+        unnamedTrader: '未命名交易员',
+        insufficientInfo: '信息不足，无法确认',
+        expiredShort: '已过期',
+        submitting: '提交中…',
+        reproposeHint: '如需继续，请重新向 NOFXi 发起以生成新确认卡。',
+        alreadyProcessed: '已返回原结果',
+        expiresIn: '确认有效期剩余 {m} 分 {s} 秒',
+        details: '详情',
+        errorCodeLabel: '错误码',
+        operationIdLabel: '操作号',
+        recheck: '重新核对',
+        rechecking: '核对中…',
+        recheckStillUnverified: '暂未核实到原卡状态，请核对后再操作，勿重复提交。',
+        recheckFailed: '重新核对失败，请稍后重试。',
+        checkNow: '立即回查',
+        emergencyStages: {
+          notNeededNoPosition: '无剩余持仓需应急平仓',
+          sent: '应急平仓已提交',
+          confirmed: '应急平仓已成交',
+          pendingVerification: '应急平仓待核实',
+          failed: '应急平仓失败',
+          prepared: '应急平仓未发出',
+          generic: '应急平仓状态待核实',
+        },
+        protectionStates: {
+          verified: '保护已核实',
+          protected: '保护有效',
+          unverified: '保护待核',
+          pending: '保护待核',
+          unprotected: '保护不足',
+          missing: '保护缺失',
+          unknown: '保护状态待核',
+        },
+        outcome: {
+          pendingVerificationTitle: '结果待核实',
+          pendingVerificationBodyChecked:
+            '已核对真实委托与持仓，未自动重发。',
+          pendingVerificationBodyPending:
+            '未自动重发，正在核对交易所回执。',
+          filledQuantityLabel: '已确认成交量',
+          filledUnverified: '成交量待核实',
+          toBeVerified: '待核实',
+          closeIncompleteTitle: '平仓未完成',
+          closeIncompleteBody:
+            '平仓委托已受理但未完全平仓，系统未自动重发。',
+          filledLabel: '已成交',
+          remainingLabel: '剩余数量',
+          remainingUnknown: '未知（待回读）',
+          protectionUnverifiedTitle: '保护未核实',
+          protectionUnprotectedTitle: '保护不足',
+          protectionFailedClosedTitle: '保护异常待核查',
+          protectionBody:
+            '保护状态异常，请立即核对持仓与保护单。本次结果未确认保护完成。',
+          notSentTitle: '未发出',
+          notSentBody: '未送达交易所',
+          dispatchingTitle: '提交中',
+          filledTitle: '已成交',
+          submittedTitle: '已提交委托',
+          submittedBody: '委托已提交，成交结果待确认。',
+          fillPriceLabel: '成交价',
+          symbolLabel: '合约',
+          protectionLabel: '保护状态',
+          emergencyLabel: '应急平仓',
+        },
+        stopResult: {
+          inFlight: '已送达交易所的请求无法撤回，仍可能成交。',
+          cancelled: '已取消该操作，未执行任何修改，零撤单。',
+          stopped: '已停止自动决策',
+          alreadyStopped: '已处于停止状态',
+          cancelPendingTitle: '决策已停止，部分撤单仍待确认',
+          cancelFailedTitle: '决策已停止，部分撤单未确认',
+          pendingCountLabel: '撤单待确认',
+          failedCountLabel: '撤单失败',
+          cancelledCountLabel: '已撤单',
+          filledCountLabel: '撤单窗口成交',
+        },
+        fields: {
+          generic: '配置项',
+          account: '交易账户',
+          action: '动作',
+          symbol: '合约',
+          positionSide: '持仓方向',
+          positionQuantity: '原仓数量',
+          revision: '持仓修订',
+          quantity: '数量',
+          notional: '预估名义金额',
+          leverage: '杠杆',
+          equity: '账户权益',
+          riskSource: '风控口径',
+          stopLoss: '止损价',
+          takeProfit: '止盈价',
+          targetPrice: '目标触发价',
+          observedTakeProfitPrice: '已观测止盈价',
+          observedTakeProfitQuantity: '已观测止盈覆盖量',
+          observedStopLossPrice: '已观测止损价',
+          environment: '交易环境',
+          protectionImpact: '保护单替换影响',
+          trailingOffsetPct: '追踪回调比例',
+          trailingActivationPrice: '追踪激活价',
+          maxLossAtStop: '止损最大亏损',
+          estLiqPrice: '估算强平价',
+          strategyVersion: '策略版本',
+          isRunning: '运行状态',
+          desiredState: '运行状态',
+          config: '策略配置',
+          trader: '交易员',
+          strategy: '策略',
+          name: '名称',
+          initialBalance: '初始余额',
+          isCrossMargin: '保证金模式',
+          scanIntervalMinutes: '扫描间隔',
+          aiModelId: '绑定模型',
+          exchangeId: '绑定交易所',
+          strategyId: '绑定策略',
+          description: '描述',
+          strategyType: '策略类型',
+          riskBtcEthMaxLeverage: 'BTC/ETH 最大杠杆',
+          riskAltcoinMaxLeverage: '山寨币最大杠杆',
+          riskPositionPercent: '单仓占比(%)',
+          riskMaxPositions: '最大持仓数',
+          riskMinRiskRewardRatio: '最小盈亏比',
+          riskMaxMarginUsage: '最大保证金使用率',
+          riskMinConfidence: '最低置信度',
+          coinStaticCoins: '交易币种',
+          coinExcludedCoins: '排除币种',
+          indicatorsPrimaryTimeframe: '主周期',
+          indicatorsPrimaryCount: '主周期 K 线数量',
+          indicatorsSelectedTimeframes: '多周期列表',
+          customPrompt: '自定义提示词',
+          gridCount: '网格数量',
+          totalInvestment: '总投入金额',
+          upperPrice: '网格上限',
+          lowerPrice: '网格下限',
+          stopLossPct: '止损比例(%)',
+          maxDrawdownPct: '最大回撤(%)',
+        },
+        values: {
+          unknownValue: '已更新',
+          stopped: '已停止',
+          running: '运行中',
+          testnet: '测试网',
+          live: '实盘',
+          cross: '全仓',
+          isolated: '逐仓',
+          aiTrading: 'AI 自主交易',
+          gridTrading: '网格交易',
+          modified: '已修改配置项',
+          long: '多头',
+          short: '空头',
+          yes: '是',
+          no: '否',
+          deleted: '已删除',
+          defaultRisk: '默认风控与硬限额',
+          runningTraderRisk: '运行中交易员风控',
+          cancelPartialReplaceFull: '先撤部分保护单再按全仓替换',
+          openLong: '开多',
+          openShort: '开空',
+          closeLong: '平多',
+          closeShort: '平空',
+          closeAll: '全部平仓',
+          closeLongPartial: '部分平多',
+          closeShortPartial: '部分平空',
+          updateStopLoss: '调整止损',
+          updateTakeProfit: '调整止盈',
+          setTrailingStop: '设置追踪止损',
+          cancelTrailingStop: '取消追踪止损',
+          manualOrderTag: '人工单',
+        },
+        runtime: {
+          recovering: '恢复中',
+          restricted: '受限',
+          failed: '异常',
+          running: '运行中',
+          stopped: '已停止',
+        },
+        warnings: {
+          unknown: '确认前请核对本卡的风险与影响提示。',
+          accountOccupiedRunning:
+            '交易员「{name}」正在占用该交易所账户，同一账户只能运行一名交易员。',
+          accountOccupiedOpaque:
+            '该交易所账户当前已被占用，同一账户只能运行一名交易员；占用期间确认启动会被拒绝且不会停止占用方。',
+          accountStartCardMutex:
+            '同一账户已有「{other}」的待确认启动卡，同一账户只能运行一名交易员；这些同账户启动卡互斥，只能确认其一。',
+          initialBalanceReset:
+            '换绑交易所将重置初始余额，并按新账户重新计算。',
+          strategySharedScope:
+            '该策略被 {count} 个交易员共用，全部修改会同步影响所有绑定交易员。',
+          strategyRunningVersionHold:
+            '交易员「{name}」正在运行，本次保存不影响当前运行版本，将在下次主动启动时生效。',
+          traderRunningReload: '交易员「{name}」正在运行，确认后将重载配置。',
+          largeOrderReview:
+            '已触发大额复核（预估名义 {notional} USDT），需明确选择大额确认。',
+          manualProtectionTag:
+            '受保护手动开仓使用订单备注 {tag}，成交后核对止损止盈。',
+          protectionReplaceFull:
+            '已有部分保护单将先撤销，再按全仓数量放置替换保护单。',
+          strategyClampField: '{field}已从 {before} 夹紧调整为 {after}。',
+          tokenBudgetNotice:
+            '预估 prompt 输入加上输出预算超过绑定模型上下文上限。',
+          tokenBudgetNoticeObserved:
+            '最近实测 prompt 输入加上输出预算超过绑定模型上下文上限。',
+          inFlightOrderStop:
+            '已停止。检查点之后已经送达交易所的订单/请求无法撤回，可能仍会成交。',
+          positionsProtectionRetained:
+            '保留持仓与保护单（止损/止盈保护单不会被撤销）。',
+          gridCancelScope:
+            '网格撤单范围：只撤本人增险单（本网格未成交增险单共 {count} 笔），不撤人工单、他人挂单或保护单。',
+          emergencyActionNotice: '已授权应急动作仍可能按保护规则执行。',
+          cancelConfirmationNoop: '取消本次确认不会改变状态，零撤单。',
+          createDoesNotStart:
+            '交易员创建后默认保持停止，不会自动启动；启动需要另行确认。',
+          traderUpdateStartBlocked:
+            '配置已更新，但未通过启动门禁，交易员已保持停止状态。',
+          irreversibleDeleteTrader:
+            '删除交易员不可撤销，配置与运行记录将不再显示。',
+          irreversibleDeleteStrategy: '删除策略模板不可恢复，请确认不再需要该模板。',
+        },
+        options: {
+          labels: {
+            confirm: '确认执行',
+            confirmLarge: '确认大额交易',
+            applyShared: '全部修改（影响 {count} 个交易员）',
+            forkForTrader: '复制独立策略仅改「{name}」',
+            forkForTraderGeneric: '复制独立策略',
+            cancel: '取消',
+          },
+          descriptions: {
+            confirm: '按本卡所示参数执行一次。',
+            confirmLarge: '已触发大额复核，确认后按所示大额计划提交一次。',
+            applyShared: '更新共用策略本身，会同步影响全部 {count} 个绑定交易员。',
+            forkForTrader:
+              '复制一份独立策略并只切绑目标交易员，其他交易员不变。',
+            cancel: '取消本次确认，不执行修改，零撤单。',
+          },
+        },
+        confirmed: {
+          strategyCreate: '策略已创建。',
+          strategyUpdate: '策略已更新。',
+          strategyDelete: '策略已删除。',
+          traderCreate: '交易员已创建，默认保持停止。',
+          traderUpdate: '交易员配置已更新。',
+          traderStart: '交易员已启动。',
+          traderStop: '交易员已停止。',
+          traderDelete: '交易员已删除。',
+          tradeExecute: '交易已提交。',
+          generic: '操作已生效。',
+        },
+        messages: {
+          executingBody: '该操作正在执行中，请等待结果返回后再试。',
+          cancelledBody: '已取消该操作，未执行任何修改，零撤单。',
+          expiredBody: '该确认提案已过期。',
+          supersededBody: '该提案已被新内容替代。',
+          invalidatedBody: '会话已清空或提案已作废，不可再确认。',
+          statusUnknownBody: '当前状态不可确认，请刷新会话核对。',
+        },
+        errors: {
+          genericFailure:
+            '本次操作未完成，未确认生效。请核对当前状态后再重试。',
+          lockedUnconfirmed: '操作未确认完成，请核对原卡状态，勿重复提交。',
+          localNetworkError: '请求结果未确认，请核对原卡状态后再操作。',
+          deliveryUnconfirmed:
+            '卡片投递未确认，本次操作未生效，请重新发起新卡。',
+          handoverRequired:
+            '该交易所账户当前存在持仓，需要先前往 Web 工作台确认持仓交接后才能启动；本次启动未生效。',
+          accountHandoffRequired:
+            '该交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。',
+          accountIdentityUnverified:
+            '暂时无法通过交易所确认账户真实身份，未授予自主运行资格；请检查密钥权限后重试。',
+          accountIdentityUnsupported:
+            '该交易所适配器暂不支持核验真实账户身份，无法授予自主运行资格。',
+          accountLockUnavailable:
+            '账户运行锁目录暂不可用，为避免同一账户被重复运行已拒绝启动；请稍后重试。',
+          accountStateUnavailable:
+            '暂时无法核对账户持仓与状态，未授予自主运行资格；请稍后重试。',
+          proposalAlreadyResolved: '该提案已处理或正在处理中，不能重复操作。',
+          proposalExpired: '该确认提案已过期。',
+          proposalStale:
+            '提案绑定的对象、版本或会话已变化，请核对最新卡片后重新授权。',
+          proposalInvalidOption: '确认选项无效或不在原卡可选项内。',
+          proposalValidationFailed: '请求参数不合法或包含该操作不接受的字段。',
+          proposalNotFound: '未找到该提案或无权在当前渠道访问。',
+          proposalForbidden: '当前账号无权执行该提案。',
+          proposalTargetRequired:
+            '请通过具体原卡上的确认或取消按钮操作，不支持单独文字确认。',
+          positionRefStale:
+            '目标持仓已变化（版本已更新），请重新绑定最新仓位后再提交。',
+          proposalExecutionFailed:
+            '操作执行失败，本次操作未生效。请核对当前状态后再重试。',
+          proposalInternalError:
+            '处理提案时出现内部错误，本次操作未确认生效。',
+          sessionExpired: '会话代已过期或已变化，请刷新会话后再重试。',
+          sessionVersionRequired: '缺少或非法的会话版本，请刷新会话后重试。',
+          taskNotFound: '未找到该任务或无权访问。',
+          modelNotConfigured:
+            '未配置可用的 AI 模型，请先启用一个带有效凭证的模型。',
+          modelUnavailable:
+            '当前选中的 AI 模型不可用，请检查模型列表或配置其他模型。',
+          credentialInput: '输入包含凭证样式内容，为保障安全已拒绝提交。',
+          migrationIncomplete: '数据库升级尚未完成，请稍后重试。',
+          invalidProposalStatus: '服务端返回了无效的提案状态，请刷新会话核对。',
+          requestConflict: '该请求与正在进行的操作冲突，请核对当前状态后再重试。',
+          proposalInvalid: '提案参数无效，请重新发起。',
+          invalidTaskRequest: '请求格式不正确，请检查后重试。',
+        },
+        busy: {
+          withPositionsNamed:
+            '该交易所账户当前由「{name}」自主运行且账户存在持仓需交接核对，同一账户只能运行一名交易员；本次启动未生效。',
+          named: '该交易所账户当前由「{name}」占用，同一账户同时只能运行一名交易员；本次启动未生效，未停止任何占用方。',
+          generic:
+            '该交易所账户当前被其他占用方使用，同一账户只能运行一名交易员；本次启动未生效，未停止任何占用方。',
+        },
+        reasonKeys: {
+          modelDisabled:
+            '绑定的 AI 模型当前已停用，启动未生效；请先启用模型后重新发起启动。',
+          exchangeDisabled:
+            '绑定的交易所配置不存在或未启用，启动未生效；请检查交易所配置。',
+          tokenOverLimit:
+            '启动预检超出模型上下文容量限制，本次启动未生效；请检查策略提示词或模型配置。',
+          notSent: '提交前校验未通过，交易未发送。',
+          lossAtStopCap: '交易执行失败。',
+          tradeFailed: '交易执行失败。',
+          tradeCancelled: '交易在执行前已取消，未发送新订单。',
+          startFailed:
+            '启动交易员失败，本次启动未生效。请检查模型、账户配置与后端运行状态后重试。',
+          handoverRequired:
+            '该交易所账户当前存在持仓，需要先前往 Web 工作台确认持仓交接后才能启动；本次启动未生效。',
+          accountHandoffRequired:
+            '该交易所账户当前归属另一个运行环境，需先在原环境停止并完成显式交接后再启动；本次启动未生效。',
+          identityUnverified:
+            '暂时无法通过交易所确认账户真实身份，未授予自主运行资格；请检查密钥权限后重试。',
+          identityUnsupported:
+            '该交易所适配器暂不支持核验真实账户身份，无法授予自主运行资格。',
+          lockUnavailable:
+            '账户运行锁目录暂不可用，为避免同一账户被重复运行已拒绝启动；请稍后重试。',
+          stateUnavailable:
+            '暂时无法核对账户持仓与状态，未授予自主运行资格；请稍后重试。',
+        },
+      },
     },
 
     strategy: {
