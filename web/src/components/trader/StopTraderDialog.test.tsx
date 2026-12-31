@@ -421,3 +421,147 @@ describe('StopTraderDialog (AC-08)', () => {
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('StopTraderDialog R2 persistent-mount focus return', () => {
+  it('persistent isOpen returns focus to opener A on Escape and opener B on second-open Cancel with exact callback counts', async () => {
+    const onCancel = vi.fn()
+    const onConfirm = vi.fn()
+    function Host() {
+      const [open, setOpen] = useState(false)
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            入口A
+          </button>
+          <button type="button" onClick={() => setOpen(true)}>
+            入口B
+          </button>
+          <StopTraderDialog
+            isOpen={open}
+            traderName="Alpha"
+            context={null}
+            language="zh"
+            isSubmitting={false}
+            onConfirm={onConfirm}
+            onCancel={() => {
+              onCancel()
+              setOpen(false)
+            }}
+          />
+        </div>
+      )
+    }
+    render(<Host />)
+    expect(document.activeElement).toBe(document.body)
+    const btnA = screen.getByRole('button', { name: '入口A' })
+    const btnB = screen.getByRole('button', { name: '入口B' })
+    btnA.focus()
+    fireEvent.click(btnA)
+    const dialog1 = await screen.findByTestId('stop-trader-dialog')
+    await waitFor(() =>
+      expect(dialog1.contains(document.activeElement)).toBe(true)
+    )
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(btnA))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    btnB.focus()
+    fireEvent.click(btnB)
+    const dialog2 = await screen.findByTestId('stop-trader-dialog')
+    await waitFor(() =>
+      expect(dialog2.contains(document.activeElement)).toBe(true)
+    )
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(btnB))
+    expect(onCancel).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(btnA)
+    await screen.findByTestId('stop-trader-dialog')
+    fireEvent.click(screen.getByRole('button', { name: '确认停止' }))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onCancel).toHaveBeenCalledTimes(2)
+  })
+
+  it('programmatic isOpen false->true->false rerender without unmount or onCancel returns focus to pre-open button', async () => {
+    const onCancel = vi.fn()
+    const view = (open: boolean) => (
+      <div>
+        <button type="button" data-testid="r2-stop-pre">
+          pre
+        </button>
+        <StopTraderDialog
+          isOpen={open}
+          traderName="Alpha"
+          context={null}
+          language="zh"
+          isSubmitting={false}
+          onConfirm={vi.fn()}
+          onCancel={onCancel}
+        />
+      </div>
+    )
+    const { rerender } = render(view(false))
+    const pre = screen.getByTestId('r2-stop-pre')
+    pre.focus()
+    rerender(view(true))
+    const dialog = await screen.findByTestId('stop-trader-dialog')
+    await waitFor(() =>
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    )
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement).toBe(pre))
+    expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('open with body focus or disconnected opener never throws or leaves focus on a detached node', async () => {
+    const view = (open: boolean) => (
+      <div>
+        <StopTraderDialog
+          isOpen={open}
+          traderName="Alpha"
+          context={null}
+          language="zh"
+          isSubmitting={false}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </div>
+    )
+    const { rerender } = render(view(false))
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur()
+    expect(document.activeElement).toBe(document.body)
+    rerender(view(true))
+    await screen.findByTestId('stop-trader-dialog')
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement?.isConnected).toBe(true))
+    expect(document.activeElement?.closest('[role="alertdialog"]')).toBeNull()
+
+    const btn = document.createElement('button')
+    btn.textContent = 'temporary opener'
+    document.body.appendChild(btn)
+    btn.focus()
+    rerender(view(true))
+    await screen.findByTestId('stop-trader-dialog')
+    btn.remove()
+    rerender(view(false))
+    await waitFor(() =>
+      expect(screen.queryByTestId('stop-trader-dialog')).toBeNull()
+    )
+    await waitFor(() => expect(document.activeElement?.isConnected).toBe(true))
+    expect(document.activeElement).not.toBe(btn)
+  })
+})
